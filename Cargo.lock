@@ -27,6 +27,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "stel-sim"
+version = "0.1.0"
+dependencies = [
+ "stel-compiler",
+ "stel-core",
+]
+
+[[package]]
 name = "stel-vfio"
 version = "0.1.0"
 dependencies = [

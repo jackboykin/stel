@@ -1,0 +1,729 @@
+//! One wave32 executing: its registers, memory as the dispatch maps it, and
+//! the scalar, branch, memory and vector semantics of each instruction.
+//!
+//! Scalar and memory semantics are AMD's RDNA4 ISA pseudocode (tinygrad's
+//! extraction of it) and its chapters on buffer addressing (§9.4, the V#
+//! layout of §9.6) and LDS (§3.3.5.1); lane arithmetic lives in `valu`,
+//! image descriptors, texels and filtering in `image`.
+
+use std::cell::Cell;
+
+use crate::SimError;
+use crate::decode::{self, Dst, EXEC_LO, Inst, NULL, Op::*, Src, Unit, VCC_LO};
+use crate::image::{self, Filter, Ssharp, Tsharp};
+use crate::valu::{self, Fp};
+
+pub const LANES: usize = 32;
+const TTMP0: u8 = 108;
+const TTMP15: u8 = 123;
+const SIGN: u32 = 0x8000_0000;
+
+/// Float inline constants 240..=248 as f32 and f64 bits (§7.2, operand table).
+const F32_INLINE: [u32; 9] = [
+    0x3f00_0000,
+    0xbf00_0000,
+    0x3f80_0000,
+    0xbf80_0000,
+    0x4000_0000,
+    0xc000_0000,
+    0x4080_0000,
+    0xc080_0000,
+    0x3e22_f983,
+];
+const F64_INLINE: [u64; 9] = [
+    0x3fe0_0000_0000_0000,
+    0xbfe0_0000_0000_0000,
+    0x3ff0_0000_0000_0000,
+    0xbff0_0000_0000_0000,
+    0x4000_0000_0000_0000,
+    0xc000_0000_0000_0000,
+    0x4010_0000_0000_0000,
+    0xc010_0000_0000_0000,
+    0x3fc4_5f30_6dc9_c882,
+];
+
+#[derive(Default)]
+pub struct Memory {
+    pub regions: Vec<(u64, Vec<u8>)>,
+}
+
+impl Memory {
+    fn locate(&self, va: u64, n: usize) -> Result<(usize, usize), SimError> {
+        self.regions
+            .iter()
+            .enumerate()
+            .find_map(|(i, (base, bytes))| {
+                let off = va.checked_sub(*base)? as usize;
+                (off.checked_add(n)? <= bytes.len()).then_some((i, off))
+            })
+            .ok_or_else(|| SimError::Fault(format!("{n} bytes at unmapped va {va:#x}")))
+    }
+
+    pub fn read(&self, va: u64, out: &mut [u8]) -> Result<(), SimError> {
+        let (r, off) = self.locate(va, out.len())?;
+        out.copy_from_slice(&self.regions[r].1[off..off + out.len()]);
+        Ok(())
+    }
+
+    fn write(&mut self, va: u64, data: &[u8]) -> Result<(), SimError> {
+        let (r, off) = self.locate(va, data.len())?;
+        self.regions[r].1[off..off + data.len()].copy_from_slice(data);
+        Ok(())
+    }
+}
+
+pub struct Program<'a> {
+    code: &'a [u32],
+    cache: Vec<Option<Inst>>,
+    pub fp: Fp,
+}
+
+impl<'a> Program<'a> {
+    pub fn new(code: &'a [u32], fp: Fp) -> Program<'a> {
+        Program {
+            code,
+            cache: vec![None; code.len()],
+            fp,
+        }
+    }
+
+    fn fetch(&mut self, pc: usize) -> Result<Inst, SimError> {
+        match self.cache.get(pc) {
+            Some(Some(i)) => Ok(*i),
+            Some(None) => {
+                let i = decode::decode(self.code, pc)?;
+                self.cache[pc] = Some(i);
+                Ok(i)
+            }
+            None => Err(SimError::Decode(format!(
+                "pc ran off the code to byte {:#x}",
+                pc * 4
+            ))),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flow {
+    Next,
+    Signal,
+    Wait,
+    End,
+}
+
+pub struct Env<'a> {
+    pub mem: &'a mut Memory,
+    pub lds: &'a mut [u8],
+    pub approx: &'a mut Vec<&'static str>,
+}
+
+/// A buffer resource (V#) as §9.6 lays it out.
+struct Vsharp {
+    base: u64,
+    stride: u64,
+    records: u64,
+    oob: u32,
+    unbound: bool,
+}
+
+impl Vsharp {
+    fn parse(w: [u32; 4]) -> Result<Vsharp, SimError> {
+        let scale = [1, 4, 8, 32][((w[3] >> 18) & 3) as usize];
+        let swizzle = w[1] >> 30;
+        let add_tid = (w[3] >> 23) & 1;
+        let ty = w[3] >> 30;
+        if swizzle != 0 || add_tid != 0 || ty != 0 {
+            return Err(SimError::Unsupported(format!(
+                "V# {w:08x?}: swizzle {swizzle}, add_tid {add_tid}, type {ty}"
+            )));
+        }
+        Ok(Vsharp {
+            base: u64::from(w[0]) | (u64::from(w[1] & 0xffff) << 32),
+            stride: u64::from((w[1] >> 16) & 0x3fff) * scale,
+            records: u64::from(w[2]),
+            oob: (w[3] >> 28) & 3,
+            // §9.6 "Unbound Resources": data format 0 without add_tid.
+            unbound: (w[3] >> 12) & 0x3f == 0,
+        })
+    }
+
+    /// Table 56 for one dword at byte `off` of record `idx`; `soff` is the
+    /// SGPR offset, which mode 3 takes out of num_records.
+    fn out_of_bounds(&self, idx: u64, off: u64, soff: u64) -> bool {
+        let end = off + 4;
+        self.unbound
+            || match self.oob {
+                0 => idx >= self.records || end > self.stride,
+                1 => idx >= self.records,
+                2 => self.records == 0,
+                _ => (self.stride * idx + end) as i64 > self.records as i64 - soff as i64,
+            }
+    }
+}
+
+pub struct Wave {
+    sgpr: [u32; 128],
+    vgpr: Vec<[u32; LANES]>,
+    sdef: u128,
+    vdef: Vec<u32>,
+    scc: bool,
+    pc: usize,
+    pub steps: u64,
+    /// The byte offset of the first instruction that read a register
+    /// nothing wrote: hardware gives whatever the register last held.
+    pub undefined: Cell<Option<usize>>,
+}
+
+fn sext16(x: u16) -> u32 {
+    x as i16 as i32 as u32
+}
+
+fn data_dwords(op: decode::Op) -> usize {
+    match op {
+        SLoadB32 | BufferLoadB32 | BufferStoreB32 | DsLoadB32 | DsStoreB32 => 1,
+        SLoadB64 | BufferLoadB64 | BufferStoreB64 | DsLoadB64 | DsStoreB64 => 2,
+        SLoadB96 | BufferLoadB96 | BufferStoreB96 | DsLoadB96 | DsStoreB96 => 3,
+        SLoadB128 | BufferLoadB128 | BufferStoreB128 | DsLoadB128 | DsStoreB128 => 4,
+        SLoadB256 => 8,
+        _ => 16,
+    }
+}
+
+impl Wave {
+    pub fn new(vgprs: usize) -> Wave {
+        Wave {
+            sgpr: [0; 128],
+            vgpr: vec![[0; LANES]; vgprs],
+            sdef: 1 << NULL,
+            vdef: vec![0; vgprs],
+            scc: false,
+            pc: 0,
+            steps: 0,
+            undefined: Cell::new(None),
+        }
+    }
+
+    pub fn set_sgpr(&mut self, code: u8, v: u32) {
+        if let Some(s) = self.sgpr.get_mut(usize::from(code)) {
+            *s = v;
+            self.sdef |= 1 << code;
+        }
+    }
+
+    pub fn set_vgpr(&mut self, r: usize, lane: usize, v: u32) {
+        if let Some(l) = self.vgpr.get_mut(r).and_then(|x| x.get_mut(lane)) {
+            *l = v;
+            self.vdef[r] |= 1 << lane;
+        }
+    }
+
+    fn note_undefined(&self) {
+        if self.undefined.get().is_none() {
+            self.undefined.set(Some(self.pc * 4));
+        }
+    }
+
+    fn s(&self, n: usize) -> u32 {
+        if self.sdef >> n & 1 == 0 {
+            self.note_undefined();
+        }
+        self.sgpr[n]
+    }
+
+    fn exec(&self) -> u32 {
+        self.sgpr[usize::from(EXEC_LO)]
+    }
+
+    fn v(&self, r: usize, lane: usize) -> Result<u32, SimError> {
+        let x = self.vgpr.get(r).ok_or_else(|| self.vgpr_range(r))?;
+        if self.vdef[r] >> lane & 1 == 0 {
+            self.note_undefined();
+        }
+        Ok(x[lane])
+    }
+
+    fn vgpr_range(&self, r: usize) -> SimError {
+        SimError::Unsupported(format!(
+            "v{r} beyond the {} allocated vgprs at byte {:#x}",
+            self.vgpr.len(),
+            self.pc * 4
+        ))
+    }
+
+    fn put_v(&mut self, r: usize, lane: usize, x: u32) -> Result<(), SimError> {
+        let e = self.vgpr_range(r);
+        if let Some(l) = self.vgpr.get_mut(r).ok_or(e)?.get_mut(lane) {
+            *l = x;
+            self.vdef[r] |= 1 << lane;
+        }
+        Ok(())
+    }
+
+    fn read(&self, s: Src, lane: usize) -> Result<u32, SimError> {
+        Ok(match s {
+            Src::Sgpr(NULL) => 0,
+            Src::Sgpr(n) => self.s(usize::from(n)),
+            Src::Vgpr(r) => self.v(usize::from(r), lane)?,
+            Src::Inline(c @ 128..=192) => u32::from(c - 128),
+            Src::Inline(c @ 193..=208) => (192 - i32::from(c)) as u32,
+            Src::Inline(c) => F32_INLINE[usize::from(c.saturating_sub(240)).min(8)],
+            Src::Lit(v) => v,
+            Src::Scc => u32::from(self.scc),
+        })
+    }
+
+    fn read64(&self, s: Src) -> Result<u64, SimError> {
+        Ok(match s {
+            Src::Sgpr(NULL) => 0,
+            Src::Sgpr(n) if n % 2 == 0 && n < 127 => {
+                u64::from(self.s(usize::from(n))) | (u64::from(self.s(usize::from(n) + 1)) << 32)
+            }
+            Src::Inline(128..=208) => i64::from(self.read(s, 0)? as i32) as u64,
+            Src::Inline(c) => F64_INLINE[usize::from(c.saturating_sub(240)).min(8)],
+            Src::Scc => u64::from(self.scc),
+            _ => return Err(SimError::Unsupported(format!("64-bit source {s:?}"))),
+        })
+    }
+
+    fn write_s(&mut self, d: Dst, x: u32) {
+        if let Dst::Sgpr(n) = d
+            && writable(n)
+        {
+            self.set_sgpr(n, x);
+        }
+    }
+
+    pub fn step(&mut self, prog: &mut Program, env: &mut Env) -> Result<Flow, SimError> {
+        let i = prog.fetch(self.pc)?;
+        self.steps += 1;
+        let next = self.pc + usize::from(i.words);
+        let flow = match i.unit {
+            Unit::Salu => self.salu(&i)?,
+            Unit::Sopp => return self.sopp(&i),
+            Unit::Smem => self.smem(&i, env.mem).map(|_| Flow::Next)?,
+            Unit::Valu => self.valu(&i, prog.fp, env.approx).map(|_| Flow::Next)?,
+            Unit::Buffer => self.buffer(&i, env.mem).map(|_| Flow::Next)?,
+            Unit::Lds => self.lds(&i, env.lds).map(|_| Flow::Next)?,
+            Unit::Image => self.image(&i, env).map(|_| Flow::Next)?,
+        };
+        self.pc = next;
+        Ok(flow)
+    }
+
+    fn sopp(&mut self, i: &Inst) -> Result<Flow, SimError> {
+        let vcc = || self.s(usize::from(VCC_LO));
+        let taken = match i.op {
+            SBranch => true,
+            SCbranchScc0 => !self.scc,
+            SCbranchScc1 => self.scc,
+            SCbranchVccz => vcc() == 0,
+            SCbranchVccnz => vcc() != 0,
+            SCbranchExecz => self.exec() == 0,
+            SCbranchExecnz => self.exec() != 0,
+            SEndpgm => return Ok(Flow::End),
+            SBarrierWait if i.imm == 0xffff => {
+                self.pc += 1;
+                return Ok(Flow::Wait);
+            }
+            SBarrierWait | SCodeEnd => {
+                return Err(SimError::Unsupported(format!(
+                    "{} {:#x} at byte {:#x}",
+                    i.op.name(),
+                    i.imm,
+                    self.pc * 4
+                )));
+            }
+            _ => false,
+        };
+        let target = (self.pc as i64 + 1 + i64::from(i.imm as i16)) as usize;
+        self.pc = if taken { target } else { self.pc + 1 };
+        Ok(Flow::Next)
+    }
+
+    fn salu(&mut self, i: &Inst) -> Result<Flow, SimError> {
+        if i.op == SMovB64 {
+            let v = self.read64(i.src[0])?;
+            if let Dst::Sgpr(n) = i.dst
+                && n % 2 == 0
+            {
+                self.write_s(i.dst, v as u32);
+                self.write_s(Dst::Sgpr(n + 1), (v >> 32) as u32);
+                return Ok(Flow::Next);
+            }
+            return Err(SimError::Unsupported(format!("s_mov_b64 to {:?}", i.dst)));
+        }
+        if i.op == SBarrierSignal {
+            return match i.src[0] {
+                Src::Inline(193) => Ok(Flow::Signal),
+                s => Err(SimError::Unsupported(format!("s_barrier_signal {s:?}"))),
+            };
+        }
+        // An SALU op that cannot write its destination changes nothing,
+        // SCC included, except that SAVEEXEC and WREXEC still write EXEC
+        // (§3.3.1.3, and NULL in the §7.2 operand table).
+        let saves = matches!(
+            i.op,
+            SAndSaveexecB32
+                | SOrSaveexecB32
+                | SXorSaveexecB32
+                | SAndNot1SaveexecB32
+                | SAndNot1WrexecB32
+        );
+        if matches!(i.dst, Dst::Sgpr(n) if !writable(n)) && !saves {
+            return Ok(Flow::Next);
+        }
+        let (a, b) = (self.read(i.src[0], 0)?, self.read(i.src[1], 0)?);
+        let d = match i.dst {
+            Dst::Sgpr(n) if matches!(i.op, SAddkCoI32 | SMulkI32) => self.s(usize::from(n)),
+            _ => 0,
+        };
+        let (r, scc) = self.salu_value(i, a, b, d)?;
+        if let Some(r) = r {
+            self.write_s(i.dst, r);
+        }
+        self.scc = scc;
+        Ok(Flow::Next)
+    }
+
+    fn salu_value(
+        &mut self,
+        i: &Inst,
+        a: u32,
+        b: u32,
+        d: u32,
+    ) -> Result<(Option<u32>, bool), SimError> {
+        let scc = self.scc;
+        let nz = |r: u32| (Some(r), r != 0);
+        let (ai, bi) = (a as i32, b as i32);
+        let k = sext16(i.imm);
+        Ok(match i.op {
+            SMovB32 => (Some(a), scc),
+            SNotB32 => nz(!a),
+            SAbsI32 => nz(ai.wrapping_abs() as u32),
+            SAndSaveexecB32 | SOrSaveexecB32 | SXorSaveexecB32 | SAndNot1SaveexecB32 => {
+                let e = self.exec();
+                let n = match i.op {
+                    SAndSaveexecB32 => a & e,
+                    SOrSaveexecB32 => a | e,
+                    SXorSaveexecB32 => a ^ e,
+                    _ => a & !e,
+                };
+                self.sgpr[usize::from(EXEC_LO)] = n;
+                (Some(e), n != 0)
+            }
+            SAndNot1WrexecB32 => {
+                let n = a & !self.exec();
+                self.sgpr[usize::from(EXEC_LO)] = n;
+                (Some(n), n != 0)
+            }
+            SAddCoU32 => (Some(a.wrapping_add(b)), a.checked_add(b).is_none()),
+            SSubCoU32 => (Some(a.wrapping_sub(b)), b > a),
+            SAddCoI32 => (
+                Some(ai.wrapping_add(bi) as u32),
+                ai.checked_add(bi).is_none(),
+            ),
+            SSubCoI32 => (
+                Some(ai.wrapping_sub(bi) as u32),
+                ai.checked_sub(bi).is_none(),
+            ),
+            SAddCoCiU32 => {
+                let t = u64::from(a) + u64::from(b) + u64::from(scc);
+                (Some(t as u32), t >> 32 != 0)
+            }
+            SSubCoCiU32 => {
+                let t = a.wrapping_sub(b).wrapping_sub(u32::from(scc));
+                (Some(t), u64::from(b) + u64::from(scc) > u64::from(a))
+            }
+            SMinI32 => (Some(if ai < bi { a } else { b }), ai < bi),
+            SMinU32 => (Some(a.min(b)), a < b),
+            SMaxI32 => (Some(if ai >= bi { a } else { b }), ai >= bi),
+            SMaxU32 => (Some(a.max(b)), a >= b),
+            SCselectB32 => (Some(if scc { a } else { b }), scc),
+            SAndB32 => nz(a & b),
+            SOrB32 => nz(a | b),
+            SXorB32 => nz(a ^ b),
+            SAndNot1B32 => nz(a & !b),
+            SOrNot1B32 => nz(a | !b),
+            SLshlB32 => nz(a << (b & 31)),
+            SLshrB32 => nz(a >> (b & 31)),
+            SAshrI32 => nz((ai >> (b & 31)) as u32),
+            SBfeU32 | SBfeI32 => nz(sbfe(i.op == SBfeI32, a, b)),
+            SMulI32 => (Some(ai.wrapping_mul(bi) as u32), scc),
+            SMulHiU32 => (Some(((u64::from(a) * u64::from(b)) >> 32) as u32), scc),
+            SMulHiI32 => (Some(((i64::from(ai) * i64::from(bi)) >> 32) as u32), scc),
+            SMovkI32 => (Some(k), scc),
+            SAddkCoI32 => {
+                let (di, ki) = (d as i32, k as i32);
+                (
+                    Some(di.wrapping_add(ki) as u32),
+                    di.checked_add(ki).is_none(),
+                )
+            }
+            SMulkI32 => (Some((d as i32).wrapping_mul(k as i32) as u32), scc),
+            op => match scmp(op, a, b) {
+                Some(c) => (None, c),
+                None => return Err(SimError::Unsupported(format!("{} on the SALU", op.name()))),
+            },
+        })
+    }
+
+    fn smem(&mut self, i: &Inst, mem: &Memory) -> Result<(), SimError> {
+        let m = i.mem;
+        let base = self.read64(Src::Sgpr(m.base))? & 0xffff_ffff_ffff;
+        let soff = self.read(Src::Sgpr(m.soffset), 0)?;
+        let va = base
+            .wrapping_add(i64::from(m.offset as i32) as u64)
+            .wrapping_add(u64::from(soff))
+            & !3;
+        let n = data_dwords(i.op);
+        let mut bytes = vec![0u8; n * 4];
+        mem.read(va, &mut bytes)?;
+        let Dst::Sgpr(d) = i.dst else {
+            return Ok(());
+        };
+        // SMEM cannot load into NULL, M0 or EXEC (§3.3.1.3).
+        for (k, c) in bytes.as_chunks::<4>().0.iter().enumerate() {
+            let r = d.saturating_add(k as u8);
+            if r < NULL {
+                self.write_s(Dst::Sgpr(r), u32::from_le_bytes(*c));
+            }
+        }
+        Ok(())
+    }
+
+    /// The source values one lane reads, with VOP3 abs then neg applied.
+    fn lane_sources(&self, i: &Inst, lane: usize) -> Result<[u32; 3], SimError> {
+        let mut s = [0u32; 3];
+        for (k, v) in s.iter_mut().enumerate() {
+            *v = self.read(i.src[k], lane)?;
+            let data = i.op != VCndmaskB32 || k < 2;
+            if data && i.abs >> k & 1 != 0 {
+                *v &= !SIGN;
+            }
+            if data && i.neg >> k & 1 != 0 {
+                *v ^= SIGN;
+            }
+        }
+        Ok(s)
+    }
+
+    fn check_mods(&self, i: &Inst) -> Result<(), SimError> {
+        let bad_in = (i.abs | i.neg) != 0 && !valu::float_sources(i.op);
+        let bad_out = (i.omod != 0 || i.clamp) && !valu::float_result(i.op);
+        if bad_in || bad_out || i.opsel != 0 {
+            return Err(SimError::Unsupported(format!(
+                "{} with modifiers abs {} neg {} omod {} clamp {} opsel {} at byte {:#x}",
+                i.op.name(),
+                i.abs,
+                i.neg,
+                i.omod,
+                i.clamp,
+                i.opsel,
+                self.pc * 4
+            )));
+        }
+        Ok(())
+    }
+
+    fn valu(&mut self, i: &Inst, fp: Fp, approx: &mut Vec<&'static str>) -> Result<(), SimError> {
+        self.check_mods(i)?;
+        let exec = self.exec();
+        if i.op == VNop {
+            return Ok(());
+        }
+        if i.op == VReadfirstlaneB32 {
+            let lane = if exec == 0 { 0 } else { exec.trailing_zeros() };
+            let x = self.read(i.src[0], lane as usize)?;
+            self.write_s(i.dst, x);
+            return Ok(());
+        }
+        if valu::approximate(i.op) && exec != 0 && !approx.contains(&i.op.name()) {
+            approx.push(i.op.name());
+        }
+        let mut mask = 0u32;
+        for lane in (0..LANES).filter(|l| exec >> l & 1 != 0) {
+            let s = self.lane_sources(i, lane)?;
+            let (mut r, bit) = valu::eval(i.op, s, lane as u32, fp)?;
+            if valu::float_result(i.op) {
+                r = valu::out_mods(r, i.omod, i.clamp);
+            }
+            mask |= u32::from(bit) << lane;
+            if let Dst::Vgpr(d) = i.dst {
+                self.put_v(usize::from(d), lane, r)?;
+            }
+        }
+        // Inactive lanes write 0 into a compare or carry mask (§7.2.3).
+        self.write_s(i.sdst, mask);
+        Ok(())
+    }
+
+    /// The `N` dwords of a descriptor from SGPR `s`, which starts on a quad.
+    fn descriptor<const N: usize>(&self, s: u8) -> Result<[u32; N], SimError> {
+        let b = usize::from(s);
+        if b % 4 != 0 || b + N > usize::from(NULL) {
+            return Err(SimError::Unsupported(format!(
+                "a {N}-dword descriptor at s{b}"
+            )));
+        }
+        Ok(std::array::from_fn(|k| self.s(b + k)))
+    }
+
+    fn buffer(&mut self, i: &Inst, mem: &mut Memory) -> Result<(), SimError> {
+        let m = i.mem;
+        let rsrc = Vsharp::parse(self.descriptor(m.base)?)?;
+        let soff = u64::from(self.read(Src::Sgpr(m.soffset), 0)?);
+        let store = matches!(
+            i.op,
+            BufferStoreB32 | BufferStoreB64 | BufferStoreB96 | BufferStoreB128
+        );
+        let exec = self.exec();
+        for lane in (0..LANES).filter(|l| exec >> l & 1 != 0) {
+            let va = usize::from(m.vaddr);
+            let idx = if m.idxen { self.v(va, lane)? } else { 0 };
+            let voff = if m.offen {
+                self.v(va + usize::from(m.idxen), lane)?
+            } else {
+                0
+            };
+            for k in 0..data_dwords(i.op) {
+                let off = u64::from(m.offset.wrapping_add(voff).wrapping_add(4 * k as u32));
+                let oob = rsrc.out_of_bounds(u64::from(idx), off, soff);
+                let addr = rsrc.base + soff + rsrc.stride * u64::from(idx) + off;
+                let reg = usize::from(m.data) + k;
+                if store {
+                    let x = self.v(reg, lane)?;
+                    if !oob {
+                        mem.write(addr, &x.to_le_bytes())?;
+                    }
+                    continue;
+                }
+                let mut w = [0u8; 4];
+                if !oob {
+                    mem.read(addr, &mut w)?;
+                }
+                self.put_v(reg, lane, u32::from_le_bytes(w))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Image loads, stores and samples. The components DMASK enables sit in
+    /// consecutive data VGPRs; a store writes 0 for those it leaves out
+    /// (the ISA's description of DMASK).
+    fn image(&mut self, i: &Inst, env: &mut Env) -> Result<(), SimError> {
+        let g = i.img;
+        let t = Tsharp::parse(self.descriptor(g.rsrc)?)?;
+        let samp = match i.op {
+            ImageSampleLz => Some(Ssharp::parse(self.descriptor(g.samp)?)?),
+            _ => None,
+        };
+        if i.op == ImageStore {
+            t.check_store()?;
+        }
+        let exec = self.exec();
+        let approx = samp.is_some_and(|s| s.filter == Filter::Linear) && exec != 0;
+        if approx && !env.approx.contains(&i.op.name()) {
+            env.approx.push(i.op.name());
+        }
+        let coords = 2 + usize::from(g.array);
+        let enabled = || (0..4).filter(move |c| g.dmask >> c & 1 != 0);
+        let mut bytes = [0u8; 16];
+        let bytes = &mut bytes[..t.texel_bytes()];
+        for lane in (0..LANES).filter(|l| exec >> l & 1 != 0) {
+            let mut a = [0u32; 3];
+            for (k, v) in a.iter_mut().enumerate().take(coords) {
+                *v = self.v(usize::from(g.addr[k]), lane)?;
+            }
+            let c = match samp {
+                Some(s) => {
+                    image::sample(&t, s, a.map(f32::from_bits), |va, b| env.mem.read(va, b))?
+                }
+                None => {
+                    let at = t.texel(a[0], a[1], a[2])?;
+                    if i.op == ImageStore {
+                        let mut c = [0u32; 4];
+                        for (k, ch) in enabled().enumerate() {
+                            c[ch] = self.v(usize::from(g.data) + k, lane)?;
+                        }
+                        t.store(c, bytes);
+                        env.mem.write(at, bytes)?;
+                        continue;
+                    }
+                    env.mem.read(at, bytes)?;
+                    t.load(bytes)
+                }
+            };
+            for (k, ch) in enabled().enumerate() {
+                self.put_v(usize::from(g.data) + k, lane, c[ch])?;
+            }
+        }
+        Ok(())
+    }
+
+    /// DS loads and stores; out-of-range LDS reads a dword as 0 if any of
+    /// its bytes is outside, and stores drop only the outside bytes
+    /// (§3.3.5.1, unaligned mode, which SH_MEM_CONFIG selects).
+    fn lds(&mut self, i: &Inst, lds: &mut [u8]) -> Result<(), SimError> {
+        let m = i.mem;
+        let store = matches!(i.op, DsStoreB32 | DsStoreB64 | DsStoreB96 | DsStoreB128);
+        let exec = self.exec();
+        let Dst::Vgpr(vdst) = i.dst else {
+            return Ok(());
+        };
+        for lane in (0..LANES).filter(|l| exec >> l & 1 != 0) {
+            let addr = self.v(usize::from(m.base), lane)?.wrapping_add(m.offset) as usize;
+            for k in 0..data_dwords(i.op) {
+                let a = addr + 4 * k;
+                if store {
+                    let x = self.v(usize::from(m.data) + k, lane)?.to_le_bytes();
+                    lds.iter_mut().skip(a).zip(x).for_each(|(d, b)| *d = b);
+                    continue;
+                }
+                let w = lds
+                    .get(a..a + 4)
+                    .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+                self.put_v(usize::from(vdst) + k, lane, w)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether a shader may write SGPR code `n`: not NULL, and not a TTMP
+/// outside the trap handler (§3.3.1.3).
+fn writable(n: u8) -> bool {
+    n != NULL && !(TTMP0..=TTMP15).contains(&n)
+}
+
+/// S_BFE_{U,I}32: offset S1[4:0], width S1[22:16].
+fn sbfe(signed: bool, a: u32, b: u32) -> u32 {
+    let (off, w) = (b & 31, (b >> 16) & 0x7f);
+    let mask = if w >= 32 { u32::MAX } else { (1u32 << w) - 1 };
+    let t = if signed {
+        ((a as i32) >> off) as u32 & mask
+    } else {
+        (a >> off) & mask
+    };
+    match (signed, w) {
+        (false, _) | (true, 32..) => t,
+        (true, 0) => 0,
+        (true, w) => ((t << (32 - w)) as i32 >> (32 - w)) as u32,
+    }
+}
+
+fn scmp(op: decode::Op, a: u32, b: u32) -> Option<bool> {
+    let (i, j) = (a as i32, b as i32);
+    Some(match op {
+        SCmpEqI32 | SCmpEqU32 => a == b,
+        SCmpLgI32 | SCmpLgU32 => a != b,
+        SCmpGtI32 => i > j,
+        SCmpGeI32 => i >= j,
+        SCmpLtI32 => i < j,
+        SCmpLeI32 => i <= j,
+        SCmpGtU32 => a > b,
+        SCmpGeU32 => a >= b,
+        SCmpLtU32 => a < b,
+        SCmpLeU32 => a <= b,
+        _ => return None,
+    })
+}

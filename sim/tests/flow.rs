@@ -1,0 +1,209 @@
+//! Control flow run end to end: each shader under `tests/flow/` is compiled
+//! by stel and run in the simulator, and every lane's result is checked
+//! against the same program written in Rust. The shapes are the ones lanes
+//! leave a construct by: break, continue, return, switch fallthrough, each
+//! uniform and divergent and nested; `*_o.spv` are glslang's `-Os` builds
+//! of the same source, which reach the compiler as phis instead of variables.
+//! Rebuild them with `glslangValidator -V --target-env vulkan1.0 [-Os]`.
+
+use stel_compiler::{BindingDesc, BindingKind, PipelineLayoutDesc, SetLayoutDesc, compile_compute};
+use stel_sim::{Buffer, Dispatch, run_compute};
+
+const LANES: usize = 64;
+
+fn layout() -> PipelineLayoutDesc {
+    let b = |binding| BindingDesc {
+        binding,
+        kind: BindingKind::SingleSlot,
+        count: 1,
+    };
+    PipelineLayoutDesc {
+        sets: vec![SetLayoutDesc {
+            bindings: vec![b(0), b(1)],
+        }],
+        push_bytes: 8,
+    }
+}
+
+fn inputs() -> Vec<u32> {
+    let mut s = 0x5eed_u64;
+    (0..LANES)
+        .map(|_| {
+            s = s.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let z = (s ^ (s >> 31)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            (z ^ (z >> 29)) as u32
+        })
+        .collect()
+}
+
+/// Run `name` (and its `-Os` build) with push words `push`; `want` gives
+/// each lane's expected output from its input, `None` for an untouched lane.
+fn check(name: &str, push: [u32; 2], want: impl Fn(u32) -> u32) {
+    let ia = inputs();
+    for spv in [format!("{name}.spv"), format!("{name}_o.spv")] {
+        let path = format!("{}/tests/flow/{spv}", env!("CARGO_MANIFEST_DIR"));
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let words: Vec<u32> = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| u32::from_le_bytes(*c))
+            .collect();
+        let sh =
+            compile_compute(&words, "main", &layout()).unwrap_or_else(|e| panic!("{spv}: {e}"));
+        let d = Dispatch {
+            groups: [1, 1, 1],
+            buffers: vec![
+                Buffer {
+                    set: 0,
+                    binding: 0,
+                    element: 0,
+                    data: ia.iter().flat_map(|v| v.to_le_bytes()).collect(),
+                },
+                Buffer {
+                    set: 0,
+                    binding: 1,
+                    element: 0,
+                    data: vec![0xee; 2 * LANES * 4],
+                },
+            ],
+            images: vec![],
+            push: push.to_vec(),
+            max_steps: 1 << 20,
+        };
+        let out = run_compute(&sh, &d).unwrap_or_else(|e| panic!("{spv}: {e:?}"));
+        let ou = &out.buffers[1];
+        for (i, &x) in ia.iter().enumerate() {
+            let got = u32::from_le_bytes(ou[i * 4..i * 4 + 4].try_into().unwrap());
+            assert_eq!(got, want(x), "{spv} push {push:?} lane {i} input {x:#x}");
+        }
+    }
+}
+
+#[test]
+fn break_out_of_a_divergent_loop() {
+    check("brk", [0, 0], |x| x & 7);
+}
+
+#[test]
+fn continue_in_a_uniform_loop_with_divergent_skips() {
+    check("cont", [0, 0], |x| {
+        (0..8u32)
+            .filter(|k| (x >> k) & 1 == 0)
+            .map(|k| k * k + 1)
+            .sum()
+    });
+}
+
+#[test]
+fn inner_break_and_continue_and_outer_continue() {
+    check("nest", [0, 0], |x| {
+        let mut a = 0u32;
+        for j in 0..(x & 3) + 1 {
+            let mut k = 0u32;
+            loop {
+                if k > ((x >> 4) & 7) + j {
+                    break;
+                }
+                if (x >> k) & 1 == 1 {
+                    k += 2;
+                    continue;
+                }
+                a = a.wrapping_add(k);
+                k += 1;
+            }
+            if (x >> 8) & (1 << j) != 0 {
+                continue;
+            }
+            a = a.wrapping_mul(3).wrapping_add(j);
+        }
+        a
+    });
+}
+
+#[test]
+fn uniform_branch_inside_a_divergent_one() {
+    for pu0 in [13, 12] {
+        check("uniindiv", [pu0, 0], |x| match (x & 1, pu0) {
+            (1, 13) => x.wrapping_add(1),
+            (1, _) => x.wrapping_mul(2),
+            _ => 3,
+        });
+    }
+}
+
+#[test]
+fn divergent_if_else_chain_with_values() {
+    check("ifelse", [0, 0], |x| match x & 3 {
+        1 => x.wrapping_mul(3),
+        2 => x.wrapping_add(7),
+        _ => 5 ^ x,
+    });
+}
+
+#[test]
+fn return_inside_a_loop_inside_an_if() {
+    check("retloop", [0, 0], |x| {
+        if x & 2 != 0 { ((x >> 2) & 3) + 100 } else { 5 }
+    });
+}
+
+#[test]
+fn scalar_counter_read_after_a_divergent_break() {
+    check("scalarout", [0, 40], |x| {
+        (0..16u32).find(|k| k * k > (x & 255)).unwrap_or(16) + 40
+    });
+}
+
+#[test]
+fn uniform_switch_with_fallthrough() {
+    for pu0 in [0, 1, 2, 3, 7] {
+        check("sw", [pu0, 0], |x| match pu0 {
+            0 => x,
+            1 | 2 => x.wrapping_add(1).wrapping_mul(5),
+            3 => 0,
+            _ => 9,
+        });
+    }
+}
+
+#[test]
+fn divergent_switch_with_fallthrough() {
+    check("divsw", [0, 0], |x| match x & 3 {
+        0 => 10,
+        1 => x.wrapping_add(3),
+        2 => 3,
+        _ => 7,
+    });
+}
+
+#[test]
+fn do_while_with_a_divergent_back_edge() {
+    check("dowhile", [0, 0], |x| {
+        let (mut k, mut s) = (0u32, 1u32);
+        loop {
+            s = s.wrapping_mul(3).wrapping_add(k);
+            k += 1;
+            if k >= x & 7 {
+                break s;
+            }
+        }
+    });
+}
+
+#[test]
+fn return_and_continue_in_one_loop() {
+    check("retcont", [0, 0], |x| {
+        let mut s = 0u32;
+        for k in 0..8u32 {
+            if k == x & 15 {
+                return s;
+            }
+            if (x >> k) & 1 != 0 {
+                continue;
+            }
+            s += k;
+        }
+        s + 1000
+    });
+}

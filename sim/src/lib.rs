@@ -1,0 +1,504 @@
+//! `stel-sim`: run a compiled gfx12 compute shader's machine code on the cpu.
+//!
+//! A dispatch is laid out the way stel's driver lays it out (raw buffer and
+//! image descriptors in 32-byte slots, set addresses and push constants in
+//! user SGPRs), then each workgroup runs its wave32 waves to completion, all
+//! of them meeting at each barrier. The result is every buffer's and
+//! image's bytes after the dispatch.
+
+mod decode;
+mod exec;
+mod image;
+mod valu;
+
+use stel_compiler::gfx12::isa_defs as d;
+use stel_compiler::{ComputeShader, PushLoc};
+use stel_core::gc::v12_0_rsrc::{self as rsrc, ImageView, Sampler, raw_buffer};
+
+use exec::{Env, Flow, LANES, Memory, Program, Wave};
+
+#[derive(Clone, Debug)]
+pub struct Buffer {
+    pub set: u32,
+    pub binding: u32,
+    pub element: u32,
+    pub data: Vec<u8>,
+}
+
+/// One image bound for the dispatch, at array element `element` of
+/// `set.binding`: its descriptor is `view`'s with `va` where the simulator
+/// places `texels`, and with a sampler the next slot holds the sampler's,
+/// as a combined image sampler. `texels` is level 0 of every layer of the
+/// image, row-major, layer after layer, each texel the view format's size;
+/// the simulator reaches texels by coordinate, not by `view.tiling`.
+#[derive(Clone, Debug)]
+pub struct Image {
+    pub set: u32,
+    pub binding: u32,
+    pub element: u32,
+    pub view: ImageView,
+    pub sampler: Option<Sampler>,
+    pub texels: Vec<u8>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Dispatch {
+    pub groups: [u32; 3],
+    pub buffers: Vec<Buffer>,
+    pub images: Vec<Image>,
+    pub push: Vec<u32>,
+    pub max_steps: u64,
+}
+
+#[derive(Debug)]
+pub struct Output {
+    pub buffers: Vec<Vec<u8>>,
+    pub images: Vec<Vec<u8>>,
+    /// The approximate operations the dispatch executed (hardware is only
+    /// specified to an ulp there), by name.
+    pub approximate: Vec<&'static str>,
+    /// Byte offsets of instructions that read a register no instruction
+    /// had written, where hardware sees leftover contents and this
+    /// simulator sees zero.
+    pub undefined: Vec<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SimError {
+    Decode(String),
+    Unsupported(String),
+    Fault(String),
+    StepLimit(u64),
+    Deadlock,
+}
+
+impl std::fmt::Display for SimError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SimError::Decode(m) => write!(f, "decode: {m}"),
+            SimError::Unsupported(m) => write!(f, "unsupported: {m}"),
+            SimError::Fault(m) => write!(f, "fault: {m}"),
+            SimError::StepLimit(n) => write!(f, "a wave ran past {n} instructions"),
+            SimError::Deadlock => write!(f, "barrier deadlock"),
+        }
+    }
+}
+
+impl std::error::Error for SimError {}
+
+const SLOT: usize = stel_compiler::DESCRIPTOR_SLOT_BYTES as usize;
+/// Push-constant bytes the driver uploads for an indirect push
+/// (`vk/src/physical.rs`: `MAX_PUSH_CONSTANT_BYTES`).
+const PUSH_BYTES: usize = 128;
+/// Each region starts on its own 64 KiB, so overrunning one faults rather
+/// than reading the next.
+const REGION_ALIGN: u64 = 1 << 16;
+const BASE_VA: u64 = 0x10_0000_0000;
+const TTMP7: u8 = 115;
+const TTMP9: u8 = 117;
+const MAX_WORKGROUP: u32 = 1024;
+
+pub(crate) fn field(v: u32, f: (u32, u32)) -> u32 {
+    (v & f.1) >> f.0
+}
+
+struct Layout {
+    mem: Memory,
+    next: u64,
+}
+
+impl Layout {
+    fn map(&mut self, bytes: Vec<u8>) -> u64 {
+        let va = self.next;
+        self.next = (va + bytes.len() as u64 + 1).next_multiple_of(REGION_ALIGN);
+        self.mem.regions.push((va, bytes));
+        va
+    }
+}
+
+struct Desc {
+    set: u32,
+    binding: u32,
+    element: u32,
+    slots: usize,
+    words: Vec<u32>,
+}
+
+/// Each buffer's raw descriptor, and each image's followed by its
+/// sampler's: an image descriptor fills its slot, so the sampler's starts
+/// the next.
+fn descriptors(d: &Dispatch, vas: &[u64], views: &[ImageView]) -> Vec<Desc> {
+    let bufs = d.buffers.iter().zip(vas).map(|(b, &va)| Desc {
+        set: b.set,
+        binding: b.binding,
+        element: b.element,
+        slots: 1,
+        words: raw_buffer(va, b.data.len() as u32).to_vec(),
+    });
+    let images = d.images.iter().zip(views).map(|(im, v)| {
+        let mut words = rsrc::image(v).to_vec();
+        words.extend(im.sampler.iter().flat_map(rsrc::sampler));
+        Desc {
+            set: im.set,
+            binding: im.binding,
+            element: im.element,
+            slots: 1 + usize::from(im.sampler.is_some()),
+            words,
+        }
+    });
+    bufs.chain(images).collect()
+}
+
+fn map_sets(l: &mut Layout, descs: &[Desc]) -> Vec<u64> {
+    let nsets = descs.iter().map(|x| x.set as usize + 1).max().unwrap_or(0);
+    (0..nsets as u32)
+        .map(|s| {
+            let mine: Vec<&Desc> = descs.iter().filter(|x| x.set == s).collect();
+            let mut bindings: Vec<u32> = mine.iter().map(|x| x.binding).collect();
+            bindings.sort_unstable();
+            bindings.dedup();
+            let mut at = Vec::new();
+            let mut bytes = 0;
+            for &n in &bindings {
+                let e = || mine.iter().filter(move |x| x.binding == n);
+                let stride = e().map(|x| x.slots * SLOT).max().unwrap_or(0);
+                at.push((n, bytes, stride));
+                bytes += e().map(|x| x.element as usize + 1).max().unwrap_or(0) * stride;
+            }
+            let mut set = vec![0u8; bytes];
+            for x in &mine {
+                let (base, stride) = at
+                    .iter()
+                    .find(|a| a.0 == x.binding)
+                    .map_or((0, 0), |a| (a.1, a.2));
+                let off = base + x.element as usize * stride;
+                for (k, w) in x.words.iter().enumerate() {
+                    set[off + 4 * k..off + 4 * k + 4].copy_from_slice(&w.to_le_bytes());
+                }
+            }
+            l.map(set)
+        })
+        .collect()
+}
+
+fn user_data(sh: &ComputeShader, d: &Dispatch, l: &mut Layout, sets: &[u64]) -> [u32; 16] {
+    let mut u = [0u32; 16];
+    let mut put = |at: u8, v: u32| {
+        if let Some(s) = u.get_mut(usize::from(at)) {
+            *s = v;
+        }
+    };
+    let ud = &sh.user_data;
+    for (i, sgpr) in ud.sets.iter().enumerate() {
+        if let Some(s) = sgpr {
+            let va = sets.get(i).copied().unwrap_or(0);
+            put(*s, va as u32);
+            put(s.saturating_add(1), (va >> 32) as u32);
+        }
+    }
+    if let Some(g) = ud.grid_size {
+        for (k, &n) in d.groups.iter().enumerate() {
+            put(g.saturating_add(k as u8), n);
+        }
+    }
+    match ud.push {
+        PushLoc::None => {}
+        PushLoc::Inline { sgpr, dwords } => {
+            for k in 0..dwords {
+                put(
+                    sgpr.saturating_add(k),
+                    d.push.get(usize::from(k)).copied().unwrap_or(0),
+                );
+            }
+        }
+        PushLoc::Indirect { sgpr } => {
+            let mut bytes: Vec<u8> = d.push.iter().flat_map(|w| w.to_le_bytes()).collect();
+            bytes.resize(bytes.len().max(PUSH_BYTES), 0);
+            let va = l.map(bytes);
+            put(sgpr, va as u32);
+            put(sgpr.saturating_add(1), (va >> 32) as u32);
+        }
+    }
+    u
+}
+
+struct Config {
+    vgprs: usize,
+    user_sgprs: usize,
+    tgid: [bool; 3],
+    tidig: u32,
+    lds_bytes: usize,
+}
+
+fn config(sh: &ComputeShader) -> Result<Config, SimError> {
+    let [r1, r2, _] = sh.rsrc;
+    let threads = sh.workgroup.iter().try_fold(1u32, |n, &w| n.checked_mul(w));
+    if !threads.is_some_and(|n| n <= MAX_WORKGROUP) {
+        return Err(SimError::Unsupported(format!(
+            "workgroup {:?}",
+            sh.workgroup
+        )));
+    }
+    if field(r2, d::COMPUTE_PGM_RSRC2_SCRATCH_EN) != 0 {
+        return Err(SimError::Unsupported("scratch".into()));
+    }
+    if field(r2, d::COMPUTE_PGM_RSRC2_TG_SIZE_EN) != 0 {
+        return Err(SimError::Unsupported("the tg_size SGPR".into()));
+    }
+    // LDS_SIZE counts 512-byte units; gfx10.3+ allocates in 1 KiB
+    // (`ac_shader_get_lds_alloc_granularity`).
+    let lds = field(r2, d::COMPUTE_PGM_RSRC2_LDS_SIZE) as usize * 512;
+    Ok(Config {
+        vgprs: (field(r1, d::COMPUTE_PGM_RSRC1_VGPRS) as usize + 1) * 8,
+        user_sgprs: field(r2, d::COMPUTE_PGM_RSRC2_USER_SGPR) as usize,
+        tgid: [
+            field(r2, d::COMPUTE_PGM_RSRC2_TGID_X_EN) != 0,
+            field(r2, d::COMPUTE_PGM_RSRC2_TGID_Y_EN) != 0,
+            field(r2, d::COMPUTE_PGM_RSRC2_TGID_Z_EN) != 0,
+        ],
+        tidig: field(r2, d::COMPUTE_PGM_RSRC2_TIDIG_COMP_CNT),
+        lds_bytes: lds.next_multiple_of(1024),
+    })
+}
+
+/// The waves of workgroup `group` at their first instruction: user SGPRs,
+/// workgroup ids in ttmp9 and ttmp7 (gfx12, `ac_shader_args.h`), the
+/// local id packed x | y << 10 | z << 20 in v0, exec over live lanes.
+fn waves(sh: &ComputeShader, c: &Config, user: &[u32; 16], group: [u32; 3]) -> Vec<Wave> {
+    let [wx, wy, wz] = sh.workgroup;
+    let threads = (wx * wy * wz) as usize;
+    let keep = [true, c.tidig >= 1, c.tidig >= 2];
+    (0..threads.div_ceil(LANES))
+        .map(|w| {
+            let mut wave = Wave::new(c.vgprs);
+            for (i, &u) in user.iter().enumerate().take(c.user_sgprs) {
+                wave.set_sgpr(i as u8, u);
+            }
+            let id = |k: usize| if c.tgid[k] { group[k] } else { 0 };
+            wave.set_sgpr(TTMP9, id(0));
+            wave.set_sgpr(TTMP7, id(1) | (id(2) << 16));
+            let mut exec = 0u32;
+            for lane in 0..LANES {
+                let t = (w * LANES + lane) as u32;
+                if t as usize >= threads {
+                    continue;
+                }
+                exec |= 1 << lane;
+                let xyz = [t % wx, (t / wx) % wy, t / (wx * wy)];
+                let packed = (0..3)
+                    .filter(|&k| keep[k])
+                    .fold(0, |p, k| p | (xyz[k] << (10 * k)));
+                wave.set_vgpr(0, lane, packed);
+            }
+            wave.set_sgpr(decode::EXEC_LO, exec);
+            wave
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum State {
+    Run,
+    Waiting,
+    Done,
+}
+
+struct Barrier {
+    state: Vec<State>,
+    passed: Vec<bool>,
+    signals: usize,
+}
+
+impl Barrier {
+    fn live(&self) -> usize {
+        self.state.iter().filter(|s| **s != State::Done).count()
+    }
+
+    /// Complete the barrier once every live wave has signalled; waves that
+    /// end leave it, so their exit can complete it too.
+    fn settle(&mut self) {
+        if self.signals == 0 || self.signals < self.live() {
+            return;
+        }
+        self.signals = 0;
+        for (s, p) in self.state.iter_mut().zip(&mut self.passed) {
+            match *s {
+                State::Waiting => *s = State::Run,
+                State::Run => *p = true,
+                State::Done => {}
+            }
+        }
+    }
+}
+
+fn run_wave(w: &mut Wave, prog: &mut Program, env: &mut Env, max: u64) -> Result<Flow, SimError> {
+    loop {
+        if w.steps >= max {
+            return Err(SimError::StepLimit(max));
+        }
+        match w.step(prog, env)? {
+            Flow::Next => {}
+            f => return Ok(f),
+        }
+    }
+}
+
+fn run_group(
+    waves: &mut [Wave],
+    prog: &mut Program,
+    env: &mut Env,
+    max: u64,
+) -> Result<(), SimError> {
+    let n = waves.len();
+    let mut b = Barrier {
+        state: vec![State::Run; n],
+        passed: vec![false; n],
+        signals: 0,
+    };
+    while b.state.iter().any(|s| *s != State::Done) {
+        let Some(i) = b.state.iter().position(|s| *s == State::Run) else {
+            return Err(SimError::Deadlock);
+        };
+        match run_wave(&mut waves[i], prog, env, max)? {
+            Flow::Signal => b.signals += 1,
+            Flow::Wait if b.passed[i] => b.passed[i] = false,
+            Flow::Wait => b.state[i] = State::Waiting,
+            Flow::End | Flow::Next => b.state[i] = State::Done,
+        }
+        b.settle();
+    }
+    Ok(())
+}
+
+pub fn run_compute(sh: &ComputeShader, d: &Dispatch) -> Result<Output, SimError> {
+    let c = config(sh)?;
+    let fp = valu::Fp::from_float_mode(field(sh.rsrc[0], d::COMPUTE_PGM_RSRC1_FLOAT_MODE))?;
+    let code = &sh.code[..(sh.exec_size / 4).min(sh.code.len())];
+    let mut prog = Program::new(code, fp);
+    let mut l = Layout {
+        mem: Memory::default(),
+        next: BASE_VA,
+    };
+    let vas: Vec<u64> = d.buffers.iter().map(|b| l.map(b.data.clone())).collect();
+    let views: Vec<ImageView> = d
+        .images
+        .iter()
+        .map(|im| ImageView {
+            va: l.map(im.texels.clone()),
+            ..im.view
+        })
+        .collect();
+    let sets = map_sets(&mut l, &descriptors(d, &vas, &views));
+    let user = user_data(sh, d, &mut l, &sets);
+    let mut approx = Vec::new();
+    let mut undefined = Vec::new();
+    let [gx, gy, gz] = d.groups.map(u64::from);
+    for g in 0..gx * gy * gz {
+        let id = [g % gx, (g / gx) % gy, g / (gx * gy)].map(|v| v as u32);
+        let mut lds = vec![0u8; c.lds_bytes];
+        let mut env = Env {
+            mem: &mut l.mem,
+            lds: &mut lds,
+            approx: &mut approx,
+        };
+        let mut ws = waves(sh, &c, &user, id);
+        run_group(&mut ws, &mut prog, &mut env, d.max_steps)?;
+        undefined.extend(ws.iter().filter_map(|w| w.undefined.get()));
+    }
+    undefined.sort_unstable();
+    undefined.dedup();
+    let mut kept = l
+        .mem
+        .regions
+        .drain(..d.buffers.len() + d.images.len())
+        .map(|r| r.1);
+    let buffers = kept.by_ref().take(d.buffers.len()).collect();
+    Ok(Output {
+        buffers,
+        images: kept.collect(),
+        approximate: approx,
+        undefined,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use stel_compiler::{BindingDesc, BindingKind, PipelineLayoutDesc, SetLayoutDesc};
+
+    /// Two waves per workgroup meet at a barrier to reverse 64 words
+    /// through LDS: user SGPRs, ttmp9, v0, raw buffers, LDS and the
+    /// barrier all have to be right for the words to land reversed.
+    #[test]
+    fn lds_reverse_reverses_each_workgroup() {
+        let spv = include_bytes!("../../vk/check/shaders/lds_reverse.spv");
+        let words: Vec<u32> = spv
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| u32::from_le_bytes(*c))
+            .collect();
+        let binding = |b| BindingDesc {
+            binding: b,
+            kind: BindingKind::SingleSlot,
+            count: 1,
+        };
+        let layout = PipelineLayoutDesc {
+            sets: vec![SetLayoutDesc {
+                bindings: vec![binding(0), binding(1)],
+            }],
+            push_bytes: 0,
+        };
+        let sh = stel_compiler::compile_compute(&words, "main", &layout).unwrap();
+        let src: Vec<u8> = (0..256u32)
+            .flat_map(|i| (i * 7 + 1).to_le_bytes())
+            .collect();
+        let buf = |binding, data| Buffer {
+            set: 0,
+            binding,
+            element: 0,
+            data,
+        };
+        let d = Dispatch {
+            groups: [4, 1, 1],
+            buffers: vec![buf(0, src), buf(1, vec![0; 1024])],
+            images: vec![],
+            push: vec![],
+            max_steps: 1 << 16,
+        };
+        let out = run_compute(&sh, &d).unwrap();
+        let got: Vec<u32> = out.buffers[1]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| u32::from_le_bytes(*c))
+            .collect();
+        let want: Vec<u32> = (0..256u32).map(|i| (i ^ 63) * 7 + 1).collect();
+        assert_eq!(got, want);
+        assert!(out.undefined.is_empty());
+    }
+
+    #[test]
+    fn an_endless_loop_stops_at_the_step_bound() {
+        let s_branch_self = 0xbfa0_ffff;
+        let sh = ComputeShader {
+            code: vec![s_branch_self],
+            exec_size: 4,
+            rsrc: [0xc0 << 12, 0, 0],
+            resource_limits: 0,
+            workgroup: [1, 1, 1],
+            user_data: Default::default(),
+            lds_bytes: 0,
+            num_sgprs: 0,
+            num_vgprs: 1,
+        };
+        let d = Dispatch {
+            groups: [1, 1, 1],
+            buffers: vec![],
+            images: vec![],
+            push: vec![],
+            max_steps: 1000,
+        };
+        assert_eq!(run_compute(&sh, &d).unwrap_err(), SimError::StepLimit(1000));
+    }
+}

@@ -8,6 +8,7 @@ members = [
     "hosts/vfio",
     "vk",
     "vk/check",
+    "sim",
 ]
 
 [workspace.package]

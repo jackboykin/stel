@@ -1,0 +1,491 @@
+//! The driver's copy and blit shaders (`vk/shaders/*.comp`) run end to end:
+//! each set and push block is built as `vk/src/internal.rs` builds it, and
+//! every texel and byte afterwards is checked against what the Vulkan spec
+//! says the command leaves (copies chapter: buffer and image addressing,
+//! `vkCmdCopyImage`, `vkCmdBlitImage`; textures chapter for filtering).
+
+use stel_compiler::{
+    BindingDesc, BindingKind, ComputeShader, PipelineLayoutDesc, SetLayoutDesc, compile_compute,
+};
+use stel_core::gc::v12_0_regs as r;
+use stel_core::gc::v12_0_rsrc::{ImageView, Sampler, Swizzle, border_swizzle};
+use stel_core::gc::v12_0_surface::Tiling;
+use stel_sim::{Buffer, Dispatch, Image, Output, run_compute};
+
+#[derive(Clone, Copy)]
+struct Format {
+    img: u32,
+    bpe: usize,
+    swizzle: [Swizzle; 4],
+}
+
+const RGBA8_UNORM: Format = Format {
+    img: 42,
+    bpe: 4,
+    swizzle: [0, 1, 2, 3],
+};
+const RGBA32_FLOAT: Format = Format {
+    img: 63,
+    bpe: 16,
+    swizzle: [0, 1, 2, 3],
+};
+
+fn raw(bpe: usize) -> Format {
+    let (img, swizzle) = match bpe {
+        1 => (5, [0, 4, 4, 5]),
+        2 => (11, [0, 4, 4, 5]),
+        4 => (20, [0, 4, 4, 5]),
+        8 => (48, [0, 1, 4, 5]),
+        _ => (61, [0, 1, 2, 3]),
+    };
+    Format { img, bpe, swizzle }
+}
+
+/// Bytes no two neighbours of which agree.
+fn pattern(n: usize, seed: u32) -> Vec<u8> {
+    (0..n as u32)
+        .map(|i| (i.wrapping_add(seed << 16).wrapping_mul(0x9e37_79b1) >> 24) as u8)
+        .collect()
+}
+
+struct Img {
+    f: Format,
+    w: u32,
+    h: u32,
+    layers: u32,
+    texels: Vec<u8>,
+}
+
+impl Img {
+    fn new(f: Format, w: u32, h: u32, layers: u32, seed: u32) -> Img {
+        let texels = pattern((w * h * layers) as usize * f.bpe, seed);
+        Img {
+            f,
+            w,
+            h,
+            layers,
+            texels,
+        }
+    }
+
+    fn at(&self, x: u32, y: u32, l: u32) -> usize {
+        ((l * self.h + y) * self.w + x) as usize * self.f.bpe
+    }
+
+    fn texel(&self, x: u32, y: u32, l: u32) -> &[u8] {
+        &self.texels[self.at(x, y, l)..][..self.f.bpe]
+    }
+
+    fn each(&self) -> impl Iterator<Item = (u32, u32, u32)> + use<> {
+        let (w, h) = (self.w, self.h);
+        (0..self.layers).flat_map(move |l| (0..h).flat_map(move |y| (0..w).map(move |x| (x, y, l))))
+    }
+
+    /// `subresource_view`: a 2d array view of level 0 and layers
+    /// `base..base + count`, read as plain 2d when the image has one layer.
+    fn bind(&self, binding: u32, base: u32, count: u32, sampler: Option<Sampler>) -> Image {
+        let dim = if self.layers > 1 {
+            r::SQ_RSRC_IMG_2D_ARRAY
+        } else {
+            r::SQ_RSRC_IMG_2D
+        };
+        let view = ImageView {
+            va: 0,
+            tiling: Tiling::Swizzle64K2d,
+            format: self.f.img,
+            swizzle: self.f.swizzle,
+            border_swizzle: border_swizzle(self.f.swizzle),
+            dim,
+            width: self.w,
+            height: self.h,
+            levels: 1,
+            base_level: 0,
+            last_level: 0,
+            base_layer: base,
+            last_layer: base + count - 1,
+            uav3d: false,
+            pitch: None,
+        };
+        Image {
+            set: 0,
+            binding,
+            element: 0,
+            view,
+            sampler,
+            texels: self.texels.clone(),
+        }
+    }
+}
+
+fn shader(name: &str) -> ComputeShader {
+    let path = format!("{}/../vk/shaders/{name}.spv", env!("CARGO_MANIFEST_DIR"));
+    let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let words: Vec<u32> = bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| u32::from_le_bytes(*c))
+        .collect();
+    let blit = name == "blit";
+    let binding = |binding, kind| BindingDesc {
+        binding,
+        kind,
+        count: 1,
+    };
+    let src = if blit {
+        BindingKind::CombinedImageSampler
+    } else {
+        BindingKind::SingleSlot
+    };
+    let layout = PipelineLayoutDesc {
+        sets: vec![SetLayoutDesc {
+            bindings: vec![binding(0, src), binding(1, BindingKind::SingleSlot)],
+        }],
+        push_bytes: if blit { 40 } else { 32 },
+    };
+    compile_compute(&words, "main", &layout).unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+fn dispatch(
+    name: &str,
+    push: Vec<u32>,
+    extent: [u32; 3],
+    buffers: Vec<Buffer>,
+    images: Vec<Image>,
+) -> Output {
+    let d = Dispatch {
+        groups: [extent[0].div_ceil(8), extent[1].div_ceil(8), extent[2]],
+        buffers,
+        images,
+        push,
+        max_steps: 1 << 16,
+    };
+    let out = run_compute(&shader(name), &d).unwrap_or_else(|e| panic!("{name}: {e}"));
+    assert!(out.undefined.is_empty(), "{name}: {:?}", out.undefined);
+    out
+}
+
+/// A `VkBufferImageCopy`: buffer offset, `bufferRowLength`,
+/// `bufferImageHeight`, the image offset and extent, the first layer and
+/// the layer count.
+struct Region {
+    offset: usize,
+    row: u32,
+    rows: u32,
+    at: (u32, u32),
+    extent: (u32, u32),
+    base: u32,
+    layers: u32,
+}
+
+impl Region {
+    /// The spec's texelOffset of texel (x, y) of layer l, each counted
+    /// from the region's first.
+    fn texel_offset(&self, bpe: usize, x: u32, y: u32, l: u32) -> usize {
+        let row = self.row.max(self.extent.0) as usize * bpe;
+        let slice = self.rows.max(self.extent.1) as usize * row;
+        self.offset + x as usize * bpe + y as usize * row + l as usize * slice
+    }
+
+    fn end(&self, bpe: usize) -> usize {
+        self.texel_offset(bpe, self.extent.0, self.extent.1 - 1, self.layers - 1)
+    }
+
+    fn inside(&self, x: u32, y: u32, l: u32) -> Option<(u32, u32, u32)> {
+        let (rx, ry) = (x.checked_sub(self.at.0)?, y.checked_sub(self.at.1)?);
+        let rl = l.checked_sub(self.base)?;
+        (rx < self.extent.0 && ry < self.extent.1 && rl < self.layers).then_some((rx, ry, rl))
+    }
+
+    /// `buffer_image`: the image in binding 0, the buffer from the word
+    /// holding the offset in binding 1, the rest of the offset pushed.
+    fn run(&self, name: &str, img: &Img, buf: &[u8]) -> Output {
+        let image = img.bind(0, self.base, self.layers, None);
+        let buffer = Buffer {
+            set: 0,
+            binding: 1,
+            element: 0,
+            data: buf[self.offset & !3..].to_vec(),
+        };
+        let push = vec![
+            self.at.0,
+            self.at.1,
+            self.extent.0,
+            self.extent.1,
+            self.row,
+            self.rows,
+            (self.offset & 3) as u32,
+            img.f.bpe as u32,
+        ];
+        let extent = [self.extent.0, self.extent.1, self.layers];
+        dispatch(name, push, extent, vec![buffer], vec![image])
+    }
+}
+
+#[test]
+fn buffer_to_image_writes_the_region_and_nothing_else() {
+    for bpe in [1, 2, 4, 8, 16] {
+        let img = Img::new(raw(bpe), 7, 5, 3, 1);
+        let reg = Region {
+            offset: 3 * bpe,
+            row: 6,
+            rows: 4,
+            at: (2, 1),
+            extent: (4, 3),
+            base: 1,
+            layers: 2,
+        };
+        let buf = pattern(reg.end(bpe) + 5, 2);
+        let out = reg.run("copy_btoi", &img, &buf);
+        let got = &out.images[0];
+        for (x, y, l) in img.each() {
+            let want = match reg.inside(x, y, l) {
+                Some((rx, ry, rl)) => &buf[reg.texel_offset(bpe, rx, ry, rl)..][..bpe],
+                None => img.texel(x, y, l),
+            };
+            let at = img.at(x, y, l);
+            assert_eq!(
+                &got[at..at + bpe],
+                want,
+                "bpe {bpe} texel ({x}, {y}) layer {l}"
+            );
+        }
+    }
+}
+
+#[test]
+fn image_to_buffer_writes_each_texel_and_leaves_the_gaps() {
+    for bpe in [4, 8, 16] {
+        let img = Img::new(raw(bpe), 6, 5, 3, 3);
+        let reg = Region {
+            offset: 2 * bpe,
+            row: 7,
+            rows: 5,
+            at: (1, 2),
+            extent: (4, 3),
+            base: 1,
+            layers: 2,
+        };
+        let mut want = vec![0xee; reg.end(bpe) + 12];
+        let out = reg.run("copy_itob", &img, &want);
+        for (x, y, l) in img.each() {
+            if let Some((rx, ry, rl)) = reg.inside(x, y, l) {
+                let at = reg.texel_offset(bpe, rx, ry, rl);
+                want[at..at + bpe].copy_from_slice(img.texel(x, y, l));
+            }
+        }
+        assert_eq!(out.buffers[0], want[reg.offset & !3..], "bpe {bpe}");
+    }
+}
+
+#[test]
+fn image_to_image_moves_the_region_between_offsets_and_layers() {
+    for bpe in [1, 2, 4, 8, 16] {
+        let src = Img::new(raw(bpe), 6, 5, 3, 4);
+        let dst = Img::new(raw(bpe), 7, 6, 2, 5);
+        let (from, to, (w, h), layers) = ((2, 1), (1, 3), (3, 2), 2);
+        let push = vec![from.0, from.1, to.0, to.1, w, h, 0, 0];
+        let images = vec![src.bind(0, 1, layers, None), dst.bind(1, 0, layers, None)];
+        let out = dispatch("copy_itoi", push, [w, h, layers], vec![], images);
+        let got = &out.images[1];
+        for (x, y, l) in dst.each() {
+            let (rx, ry) = (x.wrapping_sub(to.0), y.wrapping_sub(to.1));
+            let want = if rx < w && ry < h {
+                src.texel(from.0 + rx, from.1 + ry, 1 + l)
+            } else {
+                dst.texel(x, y, l)
+            };
+            let at = dst.at(x, y, l);
+            assert_eq!(
+                &got[at..at + bpe],
+                want,
+                "bpe {bpe} texel ({x}, {y}) layer {l}"
+            );
+        }
+    }
+}
+
+/// `blit_axis` in `internal.rs`: the destination's first texel and count,
+/// the source point of its first corner, and the source texels one
+/// destination texel spans, a backwards destination turned forwards.
+fn blit_axis(dst: (i32, i32), src: (i32, i32)) -> (i32, u32, f32, f32) {
+    let (dst, src) = if dst.1 < dst.0 {
+        ((dst.1, dst.0), (src.1, src.0))
+    } else {
+        (dst, src)
+    };
+    let count = dst.1.abs_diff(dst.0);
+    let scale = (src.1 - src.0) as f32 / count.max(1) as f32;
+    (dst.0, count, src.0 as f32, scale)
+}
+
+/// The sampler `cmd_blit_image` builds (`view::sampler` with a card
+/// whose own truncation is not conformant): clamped to the edge, nearest
+/// mip, coordinates truncated only when nearest.
+fn blit_sampler(linear: bool) -> Sampler {
+    let filter = if linear {
+        r::SQ_TEX_XY_FILTER_BILINEAR
+    } else {
+        r::SQ_TEX_XY_FILTER_POINT
+    };
+    Sampler {
+        clamp: [r::SQ_TEX_CLAMP_LAST_TEXEL; 3],
+        max_aniso_ratio: 0,
+        depth_compare: r::SQ_TEX_DEPTH_COMPARE_NEVER,
+        unnormalized: false,
+        cube_wrap: true,
+        trunc_coord: !linear,
+        filter_mode: r::SQ_IMG_FILTER_MODE_BLEND,
+        mag_filter: filter,
+        min_filter: filter,
+        mip_filter: r::SQ_TEX_MIP_FILTER_POINT,
+        min_lod: 0.0,
+        max_lod: 0.0,
+        lod_bias: 0.0,
+        border_color_type: r::SQ_TEX_BORDER_COLOR_TRANS_BLACK,
+    }
+}
+
+/// A `VkImageBlit` of level 0: the source's and destination's corners as
+/// (x, y), their first layers, and the layer count.
+struct Blit {
+    src: [(i32, i32); 2],
+    dst: [(i32, i32); 2],
+    src_base: u32,
+    dst_base: u32,
+    layers: u32,
+}
+
+impl Blit {
+    fn run(&self, src: &Img, dst: &Img, linear: bool) -> Output {
+        let [s0, s1] = self.src;
+        let [d0, d1] = self.dst;
+        let (x, width, ox, sx) = blit_axis((d0.0, d1.0), (s0.0, s1.0));
+        let (y, height, oy, sy) = blit_axis((d0.1, d1.1), (s0.1, s1.1));
+        let side = |n: u32| 1.0 / n as f32;
+        let push = vec![
+            ox.to_bits(),
+            oy.to_bits(),
+            sx.to_bits(),
+            sy.to_bits(),
+            side(src.w).to_bits(),
+            side(src.h).to_bits(),
+            x as u32,
+            y as u32,
+            width,
+            height,
+        ];
+        let images = vec![
+            src.bind(0, self.src_base, self.layers, Some(blit_sampler(linear))),
+            dst.bind(1, self.dst_base, self.layers, None),
+        ];
+        dispatch("blit", push, [width, height, self.layers], vec![], images)
+    }
+
+    /// The spec's source texel for destination texel (i, j) under nearest
+    /// filtering, or none outside the destination box: u = (i + 1/2 -
+    /// x_dst0) * (x_src1 - x_src0) / (x_dst1 - x_dst0) + x_src0, floored
+    /// and clamped to the edge.
+    fn nearest(&self, src: &Img, i: u32, j: u32) -> Option<(u32, u32)> {
+        let axis = |k: usize, n: u32, size: u32| {
+            let (d0, d1) = (self.dst[0], self.dst[1]);
+            let (s0, s1) = (self.src[0], self.src[1]);
+            let pick = |p: (i32, i32)| f64::from(if k == 0 { p.0 } else { p.1 });
+            let (d0, d1, s0, s1) = (pick(d0), pick(d1), pick(s0), pick(s1));
+            let c = f64::from(n) + 0.5;
+            if c < d0.min(d1) || c > d0.max(d1) {
+                return None;
+            }
+            let u = (c - d0) * (s1 - s0) / (d1 - d0) + s0;
+            Some(u.floor().clamp(0.0, f64::from(size - 1)) as u32)
+        };
+        Some((axis(0, i, src.w)?, axis(1, j, src.h)?))
+    }
+}
+
+/// Nearest blits: the destination's texels in the box are the spec's
+/// source texels, through unorm to float and back, which keeps their
+/// bits; those outside keep theirs.
+#[test]
+fn nearest_blits_scale_and_mirror() {
+    let up = Blit {
+        src: [(0, 0), (4, 4)],
+        dst: [(1, 1), (9, 9)],
+        src_base: 0,
+        dst_base: 0,
+        layers: 1,
+    };
+    let mirror = Blit {
+        src: [(0, 4), (4, 0)],
+        dst: [(4, 0), (0, 4)],
+        src_base: 1,
+        dst_base: 0,
+        layers: 2,
+    };
+    for (b, src, dst) in [
+        (
+            up,
+            Img::new(RGBA8_UNORM, 4, 4, 1, 6),
+            Img::new(RGBA8_UNORM, 10, 10, 1, 7),
+        ),
+        (
+            mirror,
+            Img::new(RGBA8_UNORM, 4, 4, 3, 8),
+            Img::new(RGBA8_UNORM, 4, 4, 2, 9),
+        ),
+    ] {
+        let out = b.run(&src, &dst, false);
+        let got = &out.images[1];
+        for (x, y, l) in dst.each() {
+            let want = match b.nearest(&src, x, y) {
+                Some((i, j)) => src.texel(i, j, b.src_base + l - b.dst_base),
+                None => dst.texel(x, y, l),
+            };
+            let at = dst.at(x, y, l);
+            assert_eq!(&got[at..at + 4], want, "texel ({x}, {y}) layer {l}");
+        }
+    }
+}
+
+/// A linear 2x2 to 4x4 blit into rgba32 float. Along either axis,
+/// destination texel n samples u = (n + 1/2) * 2/4, so u - 1/2 is -1/4,
+/// 1/4, 3/4, 5/4: texels (-1, 0), (0, 1), (0, 1), (1, 2) clamped to the
+/// edge, the second weighing 3/4, 1/4, 3/4, 1/4. Source texel 1's weight
+/// is so 0, 1/4, 3/4, 1, and texel 0's the rest. Each source channel is 0
+/// or 255, so each destination channel is a sum of weight products, exact.
+#[test]
+fn a_linear_blit_weighs_the_four_nearest_texels() {
+    let mut src = Img::new(RGBA8_UNORM, 2, 2, 1, 0);
+    // Texel (i, j)'s channel c is 255 when c is 2j + i: red at (0, 0),
+    // green at (1, 0), blue at (0, 1), alpha at (1, 1).
+    for (i, j, _) in src.each() {
+        let at = src.at(i, j, 0);
+        for c in 0..4 {
+            src.texels[at + c] = if c as u32 == 2 * j + i { 255 } else { 0 };
+        }
+    }
+    let dst = Img::new(RGBA32_FLOAT, 4, 4, 1, 10);
+    let b = Blit {
+        src: [(0, 0), (2, 2)],
+        dst: [(0, 0), (4, 4)],
+        src_base: 0,
+        dst_base: 0,
+        layers: 1,
+    };
+    let out = b.run(&src, &dst, true);
+    let one = [0.0f32, 0.25, 0.75, 1.0];
+    let weight = |n: u32, texel: u32| {
+        let w1 = one[n as usize];
+        if texel == 1 { w1 } else { 1.0 - w1 }
+    };
+    for (x, y, _) in dst.each() {
+        let at = dst.at(x, y, 0);
+        for c in 0..4u32 {
+            let want = weight(x, c % 2) * weight(y, c / 2);
+            let got = &out.images[1][at + 4 * c as usize..][..4];
+            let got = f32::from_le_bytes(got.try_into().unwrap());
+            assert_eq!(got, want, "texel ({x}, {y}) channel {c}");
+        }
+    }
+    assert_eq!(out.approximate, ["image_sample_lz"]);
+}

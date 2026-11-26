@@ -1,0 +1,9 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) readonly buffer IA { uint ia[]; };
+layout(set = 0, binding = 1) buffer OU { uint ou[]; };
+layout(push_constant) uniform P { uint pu0; uint pu1; } p;
+void main() {
+  uint i = gl_GlobalInvocationID.x; uint x = ia[i];
+uint y = 5u; if ((x & 3u) == 1u) { y = x * 3u; } else if ((x & 3u) == 2u) { y = x + 7u; ou[i + 64u] = y; } else { y = y ^ x; } ou[i] = y;
+}
