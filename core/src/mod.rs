@@ -20,6 +20,7 @@ pub mod vm;
 pub mod vm_defs;
 
 pub mod dcn {
+    pub mod v4_1_0;
     #[rustfmt::skip]
     pub mod v4_1_0_regs;
 }
@@ -64,11 +65,13 @@ pub mod nbif {
 pub mod psp {
     #[rustfmt::skip]
     pub mod gfx_if_defs;
+    pub mod v14_0;
     #[rustfmt::skip]
     pub mod v14_0_regs;
 }
 
 pub mod smu {
+    pub mod v14_0_2;
     #[rustfmt::skip]
     pub mod v14_0_2_defs;
 }
