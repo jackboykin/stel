@@ -1,7 +1,7 @@
 //! Cargo entry point for `stel-core`.
 //!
-//! The modules live in `src/mod.rs` so a kernel module can include them as a
-//! submodule: `#![no_std]` lives only here, and nothing under `src/` uses a
+//! Kbuild includes `src/mod.rs` directly as a submodule of the kernel module
+//! crate, so `#![no_std]` lives only here and nothing under `src/` uses a
 //! `crate::` path.
 
 #![no_std]

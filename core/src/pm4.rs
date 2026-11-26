@@ -20,7 +20,9 @@ use super::gmc::v12_0::GmcConfig;
 use super::mem::{BlockAllocator, PAGE_SIZE, PageCarver, VramBlock};
 use super::mes::v12_0::{AddGfxQueueParams, MesContext};
 use super::nbif::v6_3_1::flush_hdp;
-use super::nbif::v6_3_1_regs::AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START;
+use super::nbif::v6_3_1_regs::{
+    AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_END, AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START,
+};
 use super::platform::{Platform, field_set};
 use super::pm4_defs::{
     BOTTOM_OF_PIPE_TS, CACHE_FLUSH_AND_INV_TS_EVENT, CS_PARTIAL_FLUSH, PACKET_TYPE3,
@@ -54,10 +56,15 @@ pub const GFX_RING_BYTES: u64 = 64 * 1024; // 64 KiB = 16384 dwords
 const OFF_RING: u64 = 0x0000_0000;
 const OFF_RPTR: u64 = 0x0001_0000;
 const OFF_WPTR: u64 = 0x0001_1000;
-pub(super) const OFF_FENCE: u64 = 0x0001_2000;
+pub const OFF_FENCE: u64 = 0x0001_2000;
 const OFF_CSA: u64 = 0x0001_3000; // >= 484 bytes (`MQD_FWWORKAREA_SIZE`)
 const OFF_SHADOW: u64 = 0x0002_0000; // >= 73728 bytes (72 KiB, `MQD_SHADOW_BASE_SIZE`)
 const SHADOW_BYTES: u64 = 72 * 1024;
+
+/// GFX user-queue doorbell slots reserved below `CP_RB_DOORBELL_RANGE`'s upper
+/// bound (`0x8d..=0xff`, disjoint from MES aggregated doorbells at `0x200..`).
+pub const MAX_GFX_QUEUE_SLOTS: u32 =
+    AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_END - AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START + 1;
 
 /// GPU permissions for each 4 KiB region of the queue's 2 MiB block.
 ///
@@ -554,18 +561,34 @@ impl GfxQueue {
         queue_slot: u32,
     ) -> Result<Self, Error> {
         let mem_block = ctx.vram.alloc_block()?;
-        let base_va = match space.reserve_va(1) {
-            Ok(va) => va,
+        match Self::create_with_block(ctx, space, queue_slot, mem_block) {
+            Ok(q) => Ok(q),
             Err(e) => {
                 ctx.vram.free_block(mem_block);
-                return Err(e);
+                Err(e)
             }
-        };
+        }
+    }
+
+    /// Map caller-owned `mem_block` into `space`, initialize `v12_gfx_mqd`, and
+    /// register the queue with MES 12. On error `mem_block` stays unmapped and
+    /// still belongs to the caller.
+    pub fn create_with_block<P: Platform>(
+        ctx: &mut QueueCtx<'_, P>,
+        space: &mut AddressSpace,
+        queue_slot: u32,
+        mem_block: VramBlock,
+    ) -> Result<Self, Error> {
+        if queue_slot >= MAX_GFX_QUEUE_SLOTS {
+            return Err(ErrorKind::QueueFull
+                .at("gfx queue doorbell slot", 0u8, queue_slot)
+                .want(MAX_GFX_QUEUE_SLOTS));
+        }
+        let base_va = space.reserve_va(1)?;
 
         let mqd_vram = match ctx.carver.alloc_page(ctx.vram) {
             Ok(o) => o,
             Err(e) => {
-                ctx.vram.free_block(mem_block);
                 let _ = space.unmap_blocks(ctx.p, base_va, 1);
                 return Err(e);
             }
@@ -574,7 +597,6 @@ impl GfxQueue {
             Ok(o) => o,
             Err(e) => {
                 ctx.carver.free_pages(ctx.vram, mqd_vram, 1);
-                ctx.vram.free_block(mem_block);
                 let _ = space.unmap_blocks(ctx.p, base_va, 1);
                 return Err(e);
             }
@@ -584,7 +606,6 @@ impl GfxQueue {
             Err(e) => {
                 ctx.carver.free_pages(ctx.vram, gang_ctx_vram, 1);
                 ctx.carver.free_pages(ctx.vram, mqd_vram, 1);
-                ctx.vram.free_block(mem_block);
                 let _ = space.unmap_blocks(ctx.p, base_va, 1);
                 return Err(e);
             }
@@ -598,7 +619,6 @@ impl GfxQueue {
             ctx.carver.free_pages(ctx.vram, ptb_vram, 1);
             ctx.carver.free_pages(ctx.vram, gang_ctx_vram, 1);
             ctx.carver.free_pages(ctx.vram, mqd_vram, 1);
-            ctx.vram.free_block(mem_block);
             // Nothing was mapped: this only returns the va.
             let _ = space.unmap_blocks(ctx.p, base_va, 1);
             return Err(e);
@@ -616,7 +636,7 @@ impl GfxQueue {
         if let Err(e) = register_queue(ctx, space, &q) {
             ctx.carver.free_pages(ctx.vram, gang_ctx_vram, 1);
             ctx.carver.free_pages(ctx.vram, mqd_vram, 1);
-            rollback_block_map(ctx, space, base_va, mem_block, ptb_vram);
+            rollback_block_map(ctx, space, base_va, ptb_vram);
             return Err(e);
         }
 
@@ -662,6 +682,20 @@ impl GfxQueue {
         ctx: &mut QueueCtx<'_, P>,
         space: &mut AddressSpace,
     ) -> Result<(), Error> {
+        let block = self.destroy_unmapped(ctx, space)?;
+        ctx.vram.free_block(block);
+        Ok(())
+    }
+
+    /// Unmap the queue from MES, clear its mapping, flush TLBs, free internal
+    /// carved pages, and return `mem_block` to the caller when it is safe to
+    /// release. On error the GPU may still touch the block and pages, so none
+    /// are freed or returned.
+    pub fn destroy_unmapped<P: Platform>(
+        self,
+        ctx: &mut QueueCtx<'_, P>,
+        space: &mut AddressSpace,
+    ) -> Result<VramBlock, Error> {
         ctx.mes.remove_gfx_queue(
             ctx.p,
             ctx.ips,
@@ -679,8 +713,7 @@ impl GfxQueue {
         ctx.carver.free_pages(ctx.vram, self.gang_ctx_vram, 1);
         ctx.carver.free_pages(ctx.vram, self.mqd_vram, 1);
         ctx.carver.free_pages(ctx.vram, self.ptb_vram, 1);
-        ctx.vram.free_block(self.mem_block);
-        Ok(())
+        Ok(self.mem_block)
     }
 }
 
@@ -735,13 +768,11 @@ fn rollback_block_map<P: Platform>(
     ctx: &mut QueueCtx<'_, P>,
     space: &mut AddressSpace,
     va: u64,
-    block: VramBlock,
     ptb_vram: u64,
 ) {
-    // Only called before `add_gfx_queue` succeeds, so no GPU queue can observe `block`.
+    // Only called before `add_gfx_queue` succeeds, so no GPU queue can observe it.
     if space.unmap_blocks(ctx.p, va, 1).is_ok() {
         ctx.carver.free_pages(ctx.vram, ptb_vram, 1);
-        ctx.vram.free_block(block);
     }
 }
 

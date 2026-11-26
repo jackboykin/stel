@@ -21,6 +21,7 @@ pub mod props;
 pub mod vm;
 #[rustfmt::skip]
 pub mod vm_defs;
+pub mod wire;
 
 pub mod dcn {
     pub mod v4_1_0;

@@ -379,11 +379,9 @@ impl<P: Platform> Device<P> {
         }
     }
 
-    /// Suspend queues, clear page
-    /// table entries, flush HDP + TLBs, resume queues, then release the blocks.
-    ///
-    /// If TLB invalidation fails, blocks are NOT freed back to the allocator so
-    /// the GPU can never suffer a use-after-free.
+    /// Unmap and free `count` blocks mapped from `va`, which the page tables
+    /// name. If the unmap fails, the blocks are not freed, so the gpu can
+    /// never reach a block handed out again.
     pub fn unmap_and_free(
         &mut self,
         space: &mut AddressSpace,
@@ -403,6 +401,79 @@ impl<P: Platform> Device<P> {
                 .mapped_block(&self.platform, at)?
                 .ok_or(ErrorKind::InvalidArgument.at("mapped block at va", at, 0u8))?;
         }
+        self.unmap(space, va, count)?;
+        self.free_blocks(&blocks[..count as usize]);
+        Ok(())
+    }
+
+    /// Take `out.len()` free blocks, adjacent in vram when `contiguous`, as
+    /// a surface the display scans out must be.
+    pub fn alloc_blocks(&mut self, out: &mut [VramBlock], contiguous: bool) -> Result<(), Error> {
+        let free = self.vram.free_blocks();
+        let count = u32::try_from(out.len()).ok().filter(|&n| n <= free).ok_or(
+            ErrorKind::OutOfVram
+                .at("free vram blocks", 0u8, free)
+                .want(out.len()),
+        )?;
+        if contiguous {
+            let first = self.vram.alloc_contiguous(count)?;
+            for (i, b) in out.iter_mut().enumerate() {
+                *b = VramBlock(first.0 + i as u32);
+            }
+            return Ok(());
+        }
+        for i in 0..out.len() {
+            match self.vram.alloc_block() {
+                Ok(b) => out[i] = b,
+                Err(e) => {
+                    self.free_blocks(&out[..i]);
+                    return Err(e);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn free_blocks(&mut self, blocks: &[VramBlock]) {
+        for &b in blocks {
+            self.vram.free_block(b);
+        }
+    }
+
+    pub fn map(
+        &mut self,
+        space: &mut AddressSpace,
+        blocks: &[VramBlock],
+        mtype: MemType,
+    ) -> Result<u64, Error> {
+        let va = space.reserve_va(blocks.len())?;
+        let mapped = space.map_blocks(
+            &self.platform,
+            &mut self.vram,
+            &mut self.carver,
+            va,
+            blocks,
+            mtype,
+        );
+        if let Err(e) = mapped {
+            // Nothing has used the mapping yet; its entries go straight away.
+            let _ = space.unmap_blocks(&self.platform, va, blocks.len());
+            return Err(e);
+        }
+        nbif6::flush_hdp(&self.platform, &self.props.ips)?;
+        self.mes.invalidate_tlbs(
+            &self.platform,
+            &self.props.ips,
+            &self.gmc,
+            space.pasid as u16,
+        )?;
+        Ok(va)
+    }
+
+    /// Suspend the queues, clear the entries of `count` blocks from `va`,
+    /// flush the hdp and tlbs, resume.
+    /// The blocks stay allocated; once no space maps them they may be freed.
+    pub fn unmap(&mut self, space: &mut AddressSpace, va: u64, count: u32) -> Result<(), Error> {
         let suspended = space.has_active_queues();
         if suspended {
             self.mes
@@ -426,14 +497,8 @@ impl<P: Platform> Device<P> {
         } else {
             Ok(())
         };
-
         unmap_flush_res?;
-        resume_res?;
-
-        for &b in &blocks[..count as usize] {
-            self.vram.free_block(b);
-        }
-        Ok(())
+        resume_res
     }
 
     pub fn create_gfx_queue(
@@ -450,6 +515,23 @@ impl<P: Platform> Device<P> {
             mes: &mut self.mes,
         };
         GfxQueue::create(&mut ctx, space, slot)
+    }
+
+    pub fn create_gfx_queue_with_block(
+        &mut self,
+        space: &mut AddressSpace,
+        slot: u32,
+        mem_block: VramBlock,
+    ) -> Result<GfxQueue, Error> {
+        let mut ctx = QueueCtx {
+            p: &self.platform,
+            ips: &self.props.ips,
+            gmc: &self.gmc,
+            vram: &mut self.vram,
+            carver: &mut self.carver,
+            mes: &mut self.mes,
+        };
+        GfxQueue::create_with_block(&mut ctx, space, slot, mem_block)
     }
 
     pub fn dump_engines(&self) {
@@ -472,6 +554,22 @@ impl<P: Platform> Device<P> {
             mes: &mut self.mes,
         };
         queue.destroy(&mut ctx, space)
+    }
+
+    pub fn destroy_gfx_queue_unmapped(
+        &mut self,
+        queue: GfxQueue,
+        space: &mut AddressSpace,
+    ) -> Result<VramBlock, Error> {
+        let mut ctx = QueueCtx {
+            p: &self.platform,
+            ips: &self.props.ips,
+            gmc: &self.gmc,
+            vram: &mut self.vram,
+            carver: &mut self.carver,
+            mes: &mut self.mes,
+        };
+        queue.destroy_unmapped(&mut ctx, space)
     }
 
     pub fn destroy_address_space(&mut self, space: AddressSpace) {

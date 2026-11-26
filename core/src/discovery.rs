@@ -123,7 +123,7 @@ pub fn parse_discovery_binary(bin: &[u8], props: &mut DeviceProps) -> Result<(),
     Ok(())
 }
 
-fn table(d: &Le, list: usize, id: usize) -> Result<(usize, u16), Error> {
+fn table(d: &Le<'_>, list: usize, id: usize) -> Result<(usize, u16), Error> {
     let info = list + id * TABLE_INFO_SIZE;
     Ok((
         d.u16(info + TABLE_INFO_OFFSET)? as usize,
@@ -141,7 +141,7 @@ fn check_sum(bytes: &[u8], at: usize, want: u16) -> Result<(), Error> {
     Ok(())
 }
 
-fn parse_ip_table(d: &Le, at: usize, sum: u16) -> Result<IpTable, Error> {
+fn parse_ip_table(d: &Le<'_>, at: usize, sum: u16) -> Result<IpTable, Error> {
     let sig = d.u32(at + IP_DISCOVERY_HDR_SIGNATURE)?;
     if sig != DISCOVERY_TABLE_SIGNATURE {
         return Err(d
@@ -174,7 +174,13 @@ fn parse_ip_table(d: &Le, at: usize, sum: u16) -> Result<IpTable, Error> {
     Ok(ips)
 }
 
-fn parse_die(d: &Le, at: usize, index: usize, wide: bool, ips: &mut IpTable) -> Result<(), Error> {
+fn parse_die(
+    d: &Le<'_>,
+    at: usize,
+    index: usize,
+    wide: bool,
+    ips: &mut IpTable,
+) -> Result<(), Error> {
     let id = d.u16(at + DIE_HDR_DIE_ID)?;
     if id as usize != index {
         return Err(d.fail("die id", at + DIE_HDR_DIE_ID, id).want(index));
@@ -212,7 +218,7 @@ fn parse_die(d: &Le, at: usize, index: usize, wide: bool, ips: &mut IpTable) -> 
     Ok(())
 }
 
-fn parse_gc_info(d: &Le, at: usize, sum: u16) -> Result<GcTopology, Error> {
+fn parse_gc_info(d: &Le<'_>, at: usize, sum: u16) -> Result<GcTopology, Error> {
     let id = d.u32(at + GPU_INFO_HDR_TABLE_ID)?;
     if id != GC_TABLE_ID {
         return Err(d.fail("gc table id", at, id).want(GC_TABLE_ID));

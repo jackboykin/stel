@@ -1324,3 +1324,24 @@ fn forged_fence_ring_wrap_only_resumes_at_core_headers() {
     dev.destroy_address_space(space);
     dev.shutdown().unwrap();
 }
+
+#[test]
+fn unmapping_a_shared_block_leaves_it_allocated() {
+    let mut card = Local::open(MockPlatform::new(false, false)).unwrap();
+    let mem = card.alloc(BLOCK_SIZE).unwrap();
+    let block = card.block_at(mem.va).unwrap().unwrap();
+    let dev = card.device();
+    let mut other = dev.create_address_space().unwrap();
+    let va = dev.map(&mut other, &[block], MemType::Uc).unwrap();
+    assert_eq!(other.mapped_block(dev.platform(), va).unwrap(), Some(block));
+    dev.unmap(&mut other, va, 1).unwrap();
+    assert_eq!(other.mapped_block(dev.platform(), va).unwrap(), None);
+    dev.destroy_address_space(other);
+
+    let fresh = card.alloc(BLOCK_SIZE).unwrap();
+    assert_ne!(card.block_at(fresh.va).unwrap(), Some(block), "still held");
+    assert_eq!(card.block_at(mem.va).unwrap(), Some(block));
+    card.free(fresh).unwrap();
+    card.free(mem).unwrap();
+    card.close().unwrap();
+}

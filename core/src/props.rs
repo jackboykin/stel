@@ -9,6 +9,7 @@ pub const MAX_BASE_SEGMENTS: usize = 6;
 pub const MAX_IP_ENTRIES: usize = 32;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(C)]
 pub struct IpVersion {
     pub major: u8,
     pub minor: u8,
@@ -26,6 +27,7 @@ impl IpVersion {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
+#[repr(C)]
 pub struct IpEntry {
     pub hw_id: u16,
     pub instance: u8,
@@ -35,6 +37,7 @@ pub struct IpEntry {
 }
 
 #[derive(Debug, Clone, Copy)]
+#[repr(C)]
 pub struct IpTable {
     entries: [IpEntry; MAX_IP_ENTRIES],
     count: usize,
@@ -129,6 +132,7 @@ impl IpTable {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
+#[repr(C)]
 pub struct GcTopology {
     pub num_shader_engines: u32,
     pub num_shader_arrays_per_se: u32,
@@ -148,6 +152,7 @@ pub struct GcTopology {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
+#[repr(C)]
 pub struct IsaCaps {
     pub gfx_major: u8,
     pub gfx_minor: u8,
@@ -172,6 +177,7 @@ impl IsaCaps {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
+#[repr(C)]
 pub struct ScanoutReservation {
     pub active: bool,
     pub pipe_index: u8,
@@ -183,12 +189,14 @@ pub struct ScanoutReservation {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
+#[repr(C)]
 pub struct ClockRange {
     pub min_mhz: u16,
     pub max_mhz: u16,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
+#[repr(C)]
 pub struct ClockCaps {
     pub gfxclk: ClockRange,
     pub uclk: ClockRange,
@@ -199,6 +207,7 @@ pub struct ClockCaps {
 
 /// Unified record of everything that varies by card.
 #[derive(Debug, Clone, Copy)]
+#[repr(C)]
 pub struct DeviceProps {
     pub vendor_id: u16,
     pub device_id: u16,

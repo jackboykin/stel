@@ -1,0 +1,248 @@
+use super::error::{Error, ErrorKind};
+
+pub const ABI_MAJOR: i32 = 1;
+pub const ABI_MINOR: i32 = 0;
+
+pub const INFO: u32 = 0;
+pub const ALLOC: u32 = 1;
+pub const MEMORY: u32 = 2;
+pub const QUEUE_CREATE: u32 = 3;
+pub const QUEUE_DESTROY: u32 = 4;
+pub const SUBMIT: u32 = 5;
+pub const WAIT: u32 = 6;
+pub const FLUSH_HDP: u32 = 7;
+pub const CALLS: u32 = 8;
+
+pub const WHAT_BYTES: usize = 64;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WireError {
+    pub kind: u32,
+    pub has_want: u32,
+    pub at: u64,
+    pub read: u64,
+    pub want: u64,
+    pub what: [u8; WHAT_BYTES],
+}
+
+pub const NO_ERROR: u32 = u32::MAX;
+
+const KINDS: [ErrorKind; 23] = [
+    ErrorKind::InvalidArgument,
+    ErrorKind::UnsupportedHardware,
+    ErrorKind::DiscoveryInvalid,
+    ErrorKind::DiscoveryChecksum,
+    ErrorKind::FirmwareMissing,
+    ErrorKind::FirmwareMalformed,
+    ErrorKind::OutOfVram,
+    ErrorKind::OutOfMemory,
+    ErrorKind::AddressSpaceFull,
+    ErrorKind::MappingConflict,
+    ErrorKind::PspTimeout,
+    ErrorKind::PspFailed,
+    ErrorKind::SmuTimeout,
+    ErrorKind::SmuFailed,
+    ErrorKind::ResetFailed,
+    ErrorKind::GmcTimeout,
+    ErrorKind::GcTimeout,
+    ErrorKind::MesTimeout,
+    ErrorKind::MesFailed,
+    ErrorKind::QueueTimeout,
+    ErrorKind::QueueFull,
+    ErrorKind::PlatformIo,
+    ErrorKind::Unsupported,
+];
+
+impl WireError {
+    pub const NONE: Self = Self {
+        kind: NO_ERROR,
+        has_want: 0,
+        at: 0,
+        read: 0,
+        want: 0,
+        what: [0; WHAT_BYTES],
+    };
+
+    pub fn new(e: Error) -> Self {
+        let mut what = [0; WHAT_BYTES];
+        let mut len = e.what.len().min(WHAT_BYTES);
+        while !e.what.is_char_boundary(len) {
+            len -= 1;
+        }
+        what[..len].copy_from_slice(&e.what.as_bytes()[..len]);
+        Self {
+            kind: e.kind as u32,
+            has_want: e.want.is_some() as u32,
+            at: e.at,
+            read: e.read,
+            want: e.want.unwrap_or(0),
+            what,
+        }
+    }
+
+    pub fn kind(&self) -> Option<ErrorKind> {
+        KINDS.get(self.kind as usize).copied()
+    }
+
+    pub fn what(&self) -> &str {
+        let len = self.what.iter().position(|&b| b == 0).unwrap_or(WHAT_BYTES);
+        core::str::from_utf8(&self.what[..len]).unwrap_or("check name not utf-8")
+    }
+}
+
+/// The card's properties and free vram. `props` is the caller's buffer of
+/// `props_bytes` bytes for a `DeviceProps` (may be 0 when `props == 0` to query
+/// only `free_vram` and `props_bytes`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct Info {
+    pub props_bytes: u32,
+    pub pad: u32,
+    pub props: u64,
+    pub free_vram: u64,
+    pub err: WireError,
+}
+
+pub const ALLOC_CONTIGUOUS: u32 = 1;
+
+/// Where an allocation is: its handle, gpu address, size and the offset at
+/// which mapping the device file shows it to the cpu.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct Placement {
+    pub handle: u32,
+    pub pad: u32,
+    pub va: u64,
+    pub bytes: u64,
+    pub map_offset: u64,
+}
+
+/// In: `bytes` and `flags`. Out: the placement.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct Alloc {
+    pub bytes: u64,
+    pub flags: u32,
+    pub pad: u32,
+    pub out: Placement,
+    pub err: WireError,
+}
+
+/// In: `at.handle`, a handle this open holds, made here or accepted from
+/// another process. Out: the rest of its placement in this open.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct Memory {
+    pub at: Placement,
+    pub err: WireError,
+}
+
+/// Out: a new queue. Its creator may map one 4 KiB page read-only at
+/// `fence_offset` to read the 64-bit fence word at byte 0; nothing else of the
+/// queue is mapped into the process.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct QueueCreate {
+    pub id: u32,
+    pub pad: u32,
+    pub fence_offset: u64,
+    pub err: WireError,
+}
+
+/// In: `id`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct QueueDestroy {
+    pub id: u32,
+    pub pad: u32,
+    pub err: WireError,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WireIb {
+    pub va: u64,
+    pub dwords: u32,
+    pub pad: u32,
+}
+
+/// In: `id`, `count`, user pointer `ibs` to `count` `WireIb` entries (may be 0
+/// when `count == 0`). Out: `seq`, the submission's fence sequence number.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct Submit {
+    pub id: u32,
+    pub count: u32,
+    pub ibs: u64,
+    pub seq: u64,
+    pub err: WireError,
+}
+
+/// In: `id`, `value`, `timeout_ns`. Out: `reached`, nonzero if the fence
+/// word reached `value` in time.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct Wait {
+    pub id: u32,
+    pub reached: u32,
+    pub value: u64,
+    pub timeout_ns: u64,
+    pub err: WireError,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct FlushHdp {
+    pub err: WireError,
+}
+
+const _: () = {
+    assert!(size_of::<WireError>() == 96);
+    assert!(size_of::<Info>() == 120);
+    assert!(size_of::<Placement>() == 32);
+    assert!(size_of::<Alloc>() == 144);
+    assert!(size_of::<Memory>() == 128);
+    assert!(size_of::<QueueCreate>() == 112);
+    assert!(size_of::<QueueDestroy>() == 104);
+    assert!(size_of::<WireIb>() == 16);
+    assert!(size_of::<Submit>() == 120);
+    assert!(size_of::<Wait>() == 120);
+    assert!(size_of::<FlushHdp>() == 96);
+};
+
+pub const fn record_bytes(call: u32) -> usize {
+    match call {
+        INFO => size_of::<Info>(),
+        ALLOC => size_of::<Alloc>(),
+        MEMORY => size_of::<Memory>(),
+        QUEUE_CREATE => size_of::<QueueCreate>(),
+        QUEUE_DESTROY => size_of::<QueueDestroy>(),
+        SUBMIT => size_of::<Submit>(),
+        WAIT => size_of::<Wait>(),
+        FLUSH_HDP => size_of::<FlushHdp>(),
+        _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_kind_is_coded_by_its_index() {
+        assert_eq!(KINDS.len(), ErrorKind::Unsupported as usize + 1);
+        for (i, k) in KINDS.iter().enumerate() {
+            assert_eq!(*k as usize, i);
+        }
+    }
+
+    #[test]
+    fn a_long_name_is_cut_at_a_character_boundary() {
+        let name = "aéééééééééééééééééééééééééééééééé";
+        let e = WireError::new(ErrorKind::QueueFull.at(name, 1u8, 2u8).want(3u8));
+        assert_eq!(e.kind(), Some(ErrorKind::QueueFull));
+        assert_eq!(e.what(), &name[..63]);
+        assert_eq!((e.at, e.read, e.has_want, e.want), (1, 2, 1, 3));
+    }
+}
