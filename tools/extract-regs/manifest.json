@@ -1,0 +1,2199 @@
+{
+  "files": [
+    {
+      "output": "core/src/discovery_defs.rs",
+      "doc": "IP discovery signatures, table indices, hardware IP IDs, and table layouts.",
+      "consts": [
+        {
+          "header": "drivers/gpu/drm/amd/include/discovery.h",
+          "type": "u32",
+          "names": [
+            "BINARY_SIGNATURE",
+            "DISCOVERY_TABLE_SIGNATURE",
+            "GC_TABLE_ID",
+            "IP_DISCOVERY",
+            "GC"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/amdgpu/amdgpu_discovery.h",
+          "type": "u64",
+          "names": [
+            "DISCOVERY_TMR_SIZE",
+            "DISCOVERY_TMR_OFFSET"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/include/soc15_hw_ip.h",
+          "type": "u16",
+          "names": [
+            "MP1_HWID",
+            "THM_HWID",
+            "SMUIO_HWID",
+            "GC_HWID",
+            "UVD_HWID",
+            "DMU_HWID",
+            "MMHUB_HWID",
+            "ATHUB_HWID",
+            "OSSSYS_HWID",
+            "HDP_HWID",
+            "SDMA0_HWID",
+            "SDMA1_HWID",
+            "DF_HWID",
+            "PCIE_HWID",
+            "LSDMA_HWID",
+            "NBIF_HWID",
+            "UMC_HWID",
+            "MP0_HWID"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/amdgpu/amdgpu_discovery.c",
+          "type": "u32",
+          "names": [
+            "mmRCC_CONFIG_MEMSIZE",
+            "mmMP0_SMN_C2PMSG_33",
+            "mmDRIVER_SCRATCH_0",
+            "mmDRIVER_SCRATCH_1",
+            "mmDRIVER_SCRATCH_2"
+          ]
+        }
+      ],
+      "c_structs": [
+        {
+          "header": "drivers/gpu/drm/amd/include/discovery.h",
+          "type": "usize",
+          "defines": [
+            "__counted_by(n)",
+            "DECLARE_FLEX_ARRAY(T, N) struct { struct { } __empty_##N; T N[]; }",
+            "LITTLEENDIAN_CPU"
+          ],
+          "structs": [
+            {
+              "c": "struct binary_header",
+              "prefix": "BINARY_HDR",
+              "size": true,
+              "fields": [
+                "binary_signature",
+                "version_major",
+                "version_minor",
+                "binary_checksum",
+                "binary_size",
+                "table_list"
+              ]
+            },
+            {
+              "c": "struct binary_header_v2",
+              "prefix": "BINARY_HDR_V2",
+              "fields": [
+                "num_tables",
+                "table_list"
+              ]
+            },
+            {
+              "c": "struct table_info",
+              "prefix": "TABLE_INFO",
+              "size": true,
+              "fields": [
+                "offset",
+                "checksum",
+                {
+                  "c": "size",
+                  "rust": "TABLE_SIZE"
+                }
+              ]
+            },
+            {
+              "c": "struct ip_discovery_header",
+              "prefix": "IP_DISCOVERY_HDR",
+              "size": true,
+              "fields": [
+                "signature",
+                "version",
+                {
+                  "c": "size",
+                  "rust": "TABLE_SIZE"
+                },
+                "num_dies",
+                "die_info",
+                {
+                  "c": "padding",
+                  "rust": "FLAGS"
+                }
+              ],
+              "bitfields": [
+                "base_addr_64_bit"
+              ]
+            },
+            {
+              "c": "struct die_info",
+              "prefix": "DIE_INFO",
+              "size": true,
+              "fields": [
+                "die_id",
+                "die_offset"
+              ]
+            },
+            {
+              "c": "struct die_header",
+              "prefix": "DIE_HDR",
+              "size": true,
+              "fields": [
+                "die_id",
+                "num_ips"
+              ]
+            },
+            {
+              "c": "struct ip_v4",
+              "prefix": "IP_V4",
+              "size": true,
+              "fields": [
+                "hw_id",
+                "instance_number",
+                "num_base_address",
+                "major",
+                "minor",
+                "revision",
+                "base_address"
+              ]
+            },
+            {
+              "c": "struct gpu_info_header",
+              "prefix": "GPU_INFO_HDR",
+              "size": true,
+              "fields": [
+                "table_id",
+                "version_major",
+                "version_minor",
+                {
+                  "c": "size",
+                  "rust": "TABLE_SIZE"
+                }
+              ]
+            },
+            {
+              "c": "struct gc_info_v1_0",
+              "prefix": "GC_INFO_V1",
+              "size": true,
+              "fields": [
+                {
+                  "c": "gc_num_se",
+                  "rust": "NUM_SE"
+                },
+                {
+                  "c": "gc_num_wgp0_per_sa",
+                  "rust": "NUM_WGP0_PER_SA"
+                },
+                {
+                  "c": "gc_num_wgp1_per_sa",
+                  "rust": "NUM_WGP1_PER_SA"
+                },
+                {
+                  "c": "gc_num_rb_per_se",
+                  "rust": "NUM_RB_PER_SE"
+                },
+                {
+                  "c": "gc_wave_size",
+                  "rust": "WAVE_SIZE"
+                },
+                {
+                  "c": "gc_max_waves_per_simd",
+                  "rust": "MAX_WAVES_PER_SIMD"
+                },
+                {
+                  "c": "gc_lds_size",
+                  "rust": "LDS_SIZE"
+                },
+                {
+                  "c": "gc_num_sa_per_se",
+                  "rust": "NUM_SA_PER_SE"
+                }
+              ]
+            },
+            {
+              "c": "struct gc_info_v2_0",
+              "prefix": "GC_INFO_V2",
+              "size": true,
+              "fields": [
+                {
+                  "c": "gc_num_se",
+                  "rust": "NUM_SE"
+                },
+                {
+                  "c": "gc_num_cu_per_sh",
+                  "rust": "NUM_CU_PER_SH"
+                },
+                {
+                  "c": "gc_num_sh_per_se",
+                  "rust": "NUM_SH_PER_SE"
+                },
+                {
+                  "c": "gc_num_rb_per_se",
+                  "rust": "NUM_RB_PER_SE"
+                },
+                {
+                  "c": "gc_wave_size",
+                  "rust": "WAVE_SIZE"
+                },
+                {
+                  "c": "gc_max_waves_per_simd",
+                  "rust": "MAX_WAVES_PER_SIMD"
+                },
+                {
+                  "c": "gc_lds_size",
+                  "rust": "LDS_SIZE"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "output": "core/src/fw_defs.rs",
+      "doc": "PSP TOC/SOS binary entry types, firmware header layouts, and kicker PCI list.",
+      "consts": [
+        {
+          "header": "drivers/gpu/drm/amd/amdgpu/amdgpu_ucode.h",
+          "type": "u32",
+          "names": [
+            "PSP_FW_TYPE_PSP_SOS",
+            "PSP_FW_TYPE_PSP_SYS_DRV",
+            "PSP_FW_TYPE_PSP_KDB",
+            "PSP_FW_TYPE_PSP_TOC",
+            "PSP_FW_TYPE_PSP_SPL",
+            "PSP_FW_TYPE_PSP_RL",
+            "PSP_FW_TYPE_PSP_SOC_DRV",
+            "PSP_FW_TYPE_PSP_INTF_DRV",
+            "PSP_FW_TYPE_PSP_DBG_DRV",
+            "PSP_FW_TYPE_PSP_RAS_DRV",
+            "PSP_FW_TYPE_PSP_IPKEYMGR_DRV"
+          ]
+        }
+      ],
+      "c_pairs": [
+        {
+          "header": "drivers/gpu/drm/amd/amdgpu/amdgpu_ucode.c",
+          "tables": [
+            {
+              "c": "kicker_device_list",
+              "rust": "KICKER_DEVICES",
+              "types": [
+                "u16",
+                "u8"
+              ]
+            }
+          ]
+        }
+      ],
+      "c_structs": [
+        {
+          "header": "drivers/gpu/drm/amd/amdgpu/amdgpu_ucode.h",
+          "type": "usize",
+          "structs": [
+            {
+              "c": "struct common_firmware_header",
+              "prefix": "COMMON_HDR",
+              "size": true,
+              "fields": [
+                "size_bytes",
+                "header_size_bytes",
+                "header_version_major",
+                "header_version_minor",
+                "ip_version_major",
+                "ip_version_minor",
+                "ucode_version",
+                "ucode_size_bytes",
+                "ucode_array_offset_bytes",
+                "crc32"
+              ]
+            },
+            {
+              "c": "struct psp_fw_bin_desc",
+              "prefix": "PSP_BIN_DESC",
+              "size": true,
+              "fields": [
+                "fw_type",
+                "fw_version",
+                "offset_bytes",
+                "size_bytes"
+              ]
+            },
+            {
+              "c": "struct psp_firmware_header_v2_0",
+              "prefix": "PSP_HDR_V2_0",
+              "fields": [
+                "psp_fw_bin_count",
+                "psp_fw_bin"
+              ]
+            },
+            {
+              "c": "struct psp_firmware_header_v2_1",
+              "prefix": "PSP_HDR_V2_1",
+              "fields": [
+                "psp_fw_bin_count",
+                "psp_fw_bin"
+              ]
+            },
+            {
+              "c": "struct sdma_firmware_header_v2_0",
+              "prefix": "SDMA_HDR_V2_0",
+              "fields": [
+                "ctx_ucode_size_bytes",
+                "ctl_ucode_offset",
+                "ctl_ucode_size_bytes"
+              ]
+            },
+            {
+              "c": "struct sdma_firmware_header_v3_0",
+              "prefix": "SDMA_HDR_V3_0",
+              "fields": [
+                "ucode_offset_bytes",
+                "ucode_size_bytes"
+              ]
+            },
+            {
+              "c": "struct imu_firmware_header_v1_0",
+              "prefix": "IMU_HDR_V1_0",
+              "fields": [
+                "imu_iram_ucode_size_bytes",
+                "imu_dram_ucode_size_bytes"
+              ]
+            },
+            {
+              "c": "struct rlc_firmware_header_v2_1",
+              "prefix": "RLC_HDR_V2_1",
+              "fields": [
+                "save_restore_list_gpm_size_bytes",
+                "save_restore_list_gpm_offset_bytes",
+                "save_restore_list_srm_size_bytes",
+                "save_restore_list_srm_offset_bytes"
+              ]
+            },
+            {
+              "c": "struct rlc_firmware_header_v2_2",
+              "prefix": "RLC_HDR_V2_2",
+              "fields": [
+                "rlc_iram_ucode_size_bytes",
+                "rlc_iram_ucode_offset_bytes",
+                "rlc_dram_ucode_size_bytes",
+                "rlc_dram_ucode_offset_bytes"
+              ]
+            },
+            {
+              "c": "struct gfx_firmware_header_v2_0",
+              "prefix": "GFX_HDR_V2_0",
+              "fields": [
+                "ucode_size_bytes",
+                "ucode_offset_bytes",
+                "data_size_bytes",
+                "data_offset_bytes",
+                "ucode_start_addr_lo",
+                "ucode_start_addr_hi"
+              ]
+            },
+            {
+              "c": "struct mes_firmware_header_v1_0",
+              "prefix": "MES_HDR_V1_0",
+              "fields": [
+                "mes_ucode_version",
+                "mes_ucode_size_bytes",
+                "mes_ucode_offset_bytes",
+                "mes_ucode_data_size_bytes",
+                "mes_ucode_data_offset_bytes",
+                "mes_uc_start_addr_lo",
+                "mes_uc_start_addr_hi",
+                "mes_data_start_addr_lo",
+                "mes_data_start_addr_hi"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "output": "core/src/vm_defs.rs",
+      "doc": "GFX12 page-table entry flags and memory types.",
+      "consts": [
+        {
+          "header": "drivers/gpu/drm/amd/amdgpu/amdgpu_vm.h",
+          "type": "u64",
+          "names": [
+            "AMDGPU_PTE_VALID",
+            "AMDGPU_PTE_EXECUTABLE",
+            "AMDGPU_PTE_READABLE",
+            "AMDGPU_PTE_WRITEABLE",
+            "AMDGPU_PDE_PTE_GFX12"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/include/soc24_enum.h",
+          "type": "u64",
+          "names": [
+            "MTYPE_NC",
+            "MTYPE_UC"
+          ]
+        }
+      ]
+    },
+    {
+      "output": "core/src/dcn/v4_1_0_regs.rs",
+      "doc": "DCN 4.1.0 display registers used to detect the firmware scanout framebuffer.",
+      "regs": [
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h",
+          "names": [
+            "regOTG0_OTG_CONTROL",
+            "regHUBP0_DCHUBP_CNTL",
+            "regHUBP0_DCSURF_SURFACE_CONFIG",
+            "regHUBP0_DCSURF_PRI_VIEWPORT_DIMENSION",
+            "regHUBPREQ0_DCSURF_SURFACE_PITCH",
+            "regHUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS",
+            "regHUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH",
+            "regHUBP1_DCHUBP_CNTL",
+            "regHUBP1_DCSURF_SURFACE_CONFIG",
+            "regHUBP1_DCSURF_PRI_VIEWPORT_DIMENSION",
+            "regHUBPREQ1_DCSURF_SURFACE_PITCH",
+            "regHUBPREQ1_DCSURF_PRIMARY_SURFACE_ADDRESS",
+            "regHUBPREQ1_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH",
+            "regHUBP2_DCHUBP_CNTL",
+            "regHUBP2_DCSURF_SURFACE_CONFIG",
+            "regHUBP2_DCSURF_PRI_VIEWPORT_DIMENSION",
+            "regHUBPREQ2_DCSURF_SURFACE_PITCH",
+            "regHUBPREQ2_DCSURF_PRIMARY_SURFACE_ADDRESS",
+            "regHUBPREQ2_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH",
+            "regHUBP3_DCHUBP_CNTL",
+            "regHUBP3_DCSURF_SURFACE_CONFIG",
+            "regHUBP3_DCSURF_PRI_VIEWPORT_DIMENSION",
+            "regHUBPREQ3_DCSURF_SURFACE_PITCH",
+            "regHUBPREQ3_DCSURF_PRIMARY_SURFACE_ADDRESS",
+            "regHUBPREQ3_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH"
+          ]
+        }
+      ],
+      "fields": [
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_sh_mask.h",
+          "names": [
+            "OTG0_OTG_CONTROL__OTG_MASTER_EN",
+            "HUBP0_DCHUBP_CNTL__HUBP_BLANK_EN",
+            "HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION__PRI_VIEWPORT_WIDTH",
+            "HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION__PRI_VIEWPORT_HEIGHT",
+            "HUBPREQ0_DCSURF_SURFACE_PITCH__PITCH"
+          ]
+        }
+      ]
+    },
+    {
+      "output": "core/src/nbif/v6_3_1_regs.rs",
+      "doc": "NBIF 6.3.1 registers for doorbell aperture, HDP remap, SMN indirect access, and PCIe setup.",
+      "regs": [
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/nbif/nbif_6_3_1_offset.h",
+          "names": [
+            "regBIF_BX_PF0_RSMU_INDEX",
+            "regBIF_BX_PF0_RSMU_DATA",
+            "regRCC_STRAP0_RCC_DEV0_EPF0_STRAP0",
+            "regBIF_BX0_REMAP_HDP_MEM_FLUSH_CNTL",
+            "regBIF_BX0_REMAP_HDP_REG_FLUSH_CNTL",
+            "regBIF_BX_PF0_HDP_MEM_COHERENCY_FLUSH_CNTL",
+            "regBIF_BX_PF0_HDP_REG_COHERENCY_FLUSH_CNTL",
+            "regBIF_BX0_BIF_FB_EN",
+            "regBIF_BX0_BIF_DOORBELL_INT_CNTL",
+            "regBIF_BX0_INTERRUPT_CNTL",
+            "regBIF_BX0_INTERRUPT_CNTL2",
+            "regBIF_BX_PF0_DOORBELL_SELFRING_GPA_APER_BASE_LOW",
+            "regBIF_BX_PF0_DOORBELL_SELFRING_GPA_APER_BASE_HIGH",
+            "regBIF_BX_PF0_DOORBELL_SELFRING_GPA_APER_CNTL",
+            "regRCC_DEV0_EPF0_RCC_DOORBELL_APER_EN",
+            "regGDC_S2A0_S2A_DOORBELL_ENTRY_0_CTRL",
+            "regGDC_S2A0_S2A_DOORBELL_ENTRY_1_CTRL",
+            "regGDC_S2A0_S2A_DOORBELL_ENTRY_3_CTRL"
+          ]
+        }
+      ],
+      "fields": [
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/nbif/nbif_6_3_1_sh_mask.h",
+          "names": [
+            "BIF_BX0_BIF_FB_EN__FB_READ_EN",
+            "BIF_BX0_BIF_FB_EN__FB_WRITE_EN",
+            "RCC_STRAP0_RCC_DEV0_EPF0_STRAP0__STRAP_ATI_REV_ID_DEV0_F0",
+            "BIF_BX0_BIF_DOORBELL_INT_CNTL__DOORBELL_INTERRUPT_DISABLE",
+            "BIF_BX0_INTERRUPT_CNTL__IH_DUMMY_RD_OVERRIDE",
+            "BIF_BX0_INTERRUPT_CNTL__IH_REQ_NONSNOOP_EN",
+            "BIF_BX_PF0_DOORBELL_SELFRING_GPA_APER_CNTL__DOORBELL_SELFRING_GPA_APER_EN",
+            "BIF_BX_PF0_DOORBELL_SELFRING_GPA_APER_CNTL__DOORBELL_SELFRING_GPA_APER_MODE",
+            "BIF_BX_PF0_DOORBELL_SELFRING_GPA_APER_CNTL__DOORBELL_SELFRING_GPA_APER_SIZE",
+            "GDC_S2A0_S2A_DOORBELL_ENTRY_0_CTRL__S2A_DOORBELL_PORT0_ENABLE",
+            "GDC_S2A0_S2A_DOORBELL_ENTRY_0_CTRL__S2A_DOORBELL_PORT0_AWID",
+            "GDC_S2A0_S2A_DOORBELL_ENTRY_0_CTRL__S2A_DOORBELL_PORT0_RANGE_OFFSET",
+            "GDC_S2A0_S2A_DOORBELL_ENTRY_0_CTRL__S2A_DOORBELL_PORT0_RANGE_SIZE",
+            "GDC_S2A0_S2A_DOORBELL_ENTRY_0_CTRL__S2A_DOORBELL_PORT0_AWADDR_31_28_VALUE",
+            "GDC_S2A0_S2A_DOORBELL_ENTRY_1_CTRL__S2A_DOORBELL_PORT1_ENABLE",
+            "GDC_S2A0_S2A_DOORBELL_ENTRY_1_CTRL__S2A_DOORBELL_PORT1_AWID",
+            "GDC_S2A0_S2A_DOORBELL_ENTRY_1_CTRL__S2A_DOORBELL_PORT1_RANGE_OFFSET",
+            "GDC_S2A0_S2A_DOORBELL_ENTRY_1_CTRL__S2A_DOORBELL_PORT1_RANGE_SIZE",
+            "GDC_S2A0_S2A_DOORBELL_ENTRY_1_CTRL__S2A_DOORBELL_PORT1_AWADDR_31_28_VALUE",
+            "GDC_S2A0_S2A_DOORBELL_ENTRY_3_CTRL__S2A_DOORBELL_PORT3_ENABLE",
+            "GDC_S2A0_S2A_DOORBELL_ENTRY_3_CTRL__S2A_DOORBELL_PORT3_AWID",
+            "GDC_S2A0_S2A_DOORBELL_ENTRY_3_CTRL__S2A_DOORBELL_PORT3_RANGE_OFFSET",
+            "GDC_S2A0_S2A_DOORBELL_ENTRY_3_CTRL__S2A_DOORBELL_PORT3_RANGE_SIZE",
+            "GDC_S2A0_S2A_DOORBELL_ENTRY_3_CTRL__S2A_DOORBELL_PORT3_AWADDR_31_28_VALUE"
+          ]
+        }
+      ],
+      "consts": [
+        {
+          "header": "drivers/gpu/drm/amd/amdgpu/amdgpu_doorbell.h",
+          "type": "u32",
+          "names": [
+            "AMDGPU_NAVI10_DOORBELL_KIQ",
+            "AMDGPU_NAVI10_DOORBELL_GFX_RING0",
+            "AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START",
+            "AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_END",
+            "AMDGPU_NAVI10_DOORBELL_USERQUEUE_END",
+            "AMDGPU_NAVI10_DOORBELL_MES_RING0",
+            "AMDGPU_NAVI10_DOORBELL_MES_RING1",
+            "AMDGPU_NAVI10_DOORBELL_IH",
+            "AMDGPU_NAVI10_DOORBELL_MAX_ASSIGNMENT"
+          ]
+        },
+        {
+          "header": "include/uapi/linux/kfd_ioctl.h",
+          "type": "u32",
+          "names": [
+            "KFD_MMIO_REMAP_HDP_REG_FLUSH_CNTL"
+          ]
+        }
+      ]
+    },
+    {
+      "output": "core/src/gmc/mmhub_v4_1_0_regs.rs",
+      "doc": "MMHUB 4.1.0 VM and aperture registers and extracted L2 cache defaults.",
+      "regs": [
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/mmhub/mmhub_4_1_0_offset.h",
+          "names": [
+            "regMMMC_VM_FB_LOCATION_BASE",
+            "regMMMC_VM_FB_LOCATION_TOP",
+            "regMMMC_VM_FB_OFFSET",
+            "regMMMC_VM_AGP_BASE",
+            "regMMMC_VM_AGP_BOT",
+            "regMMMC_VM_AGP_TOP",
+            "regMMMC_VM_SYSTEM_APERTURE_LOW_ADDR",
+            "regMMMC_VM_SYSTEM_APERTURE_HIGH_ADDR",
+            "regMMMC_VM_SYSTEM_APERTURE_DEFAULT_ADDR_LSB",
+            "regMMMC_VM_SYSTEM_APERTURE_DEFAULT_ADDR_MSB",
+            "regMMMC_VM_MX_L1_TLB_CNTL",
+            "regMMVM_L2_CNTL",
+            "regMMVM_L2_CNTL2",
+            "regMMVM_L2_CNTL3",
+            "regMMVM_L2_CNTL4",
+            "regMMVM_L2_CNTL5",
+            "regMMVM_L2_PROTECTION_FAULT_CNTL",
+            "regMMVM_L2_PROTECTION_FAULT_CNTL2",
+            "regMMVM_L2_PROTECTION_FAULT_DEFAULT_ADDR_LO32",
+            "regMMVM_L2_PROTECTION_FAULT_DEFAULT_ADDR_HI32",
+            "regMMVM_L2_PROTECTION_FAULT_STATUS_LO32",
+            "regMMVM_L2_PROTECTION_FAULT_ADDR_LO32",
+            "regMMVM_L2_PROTECTION_FAULT_ADDR_HI32",
+            "regMMVM_L2_CONTEXT1_IDENTITY_APERTURE_LOW_ADDR_LO32",
+            "regMMVM_L2_CONTEXT1_IDENTITY_APERTURE_LOW_ADDR_HI32",
+            "regMMVM_L2_CONTEXT1_IDENTITY_APERTURE_HIGH_ADDR_LO32",
+            "regMMVM_L2_CONTEXT1_IDENTITY_APERTURE_HIGH_ADDR_HI32",
+            "regMMVM_L2_CONTEXT_IDENTITY_PHYSICAL_OFFSET_LO32",
+            "regMMVM_L2_CONTEXT_IDENTITY_PHYSICAL_OFFSET_HI32",
+            "regMMVM_L2_BANK_SELECT_RESERVED_CID2",
+            "regMMVM_CONTEXT0_CNTL",
+            "regMMVM_CONTEXT1_CNTL",
+            "regMMVM_CONTEXTS_DISABLE",
+            "regMMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32",
+            "regMMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32",
+            "regMMVM_CONTEXT0_PAGE_TABLE_START_ADDR_LO32",
+            "regMMVM_CONTEXT0_PAGE_TABLE_START_ADDR_HI32",
+            "regMMVM_CONTEXT0_PAGE_TABLE_END_ADDR_LO32",
+            "regMMVM_CONTEXT0_PAGE_TABLE_END_ADDR_HI32",
+            "regMMVM_CONTEXT1_PAGE_TABLE_START_ADDR_LO32",
+            "regMMVM_CONTEXT1_PAGE_TABLE_START_ADDR_HI32",
+            "regMMVM_CONTEXT1_PAGE_TABLE_END_ADDR_LO32",
+            "regMMVM_CONTEXT1_PAGE_TABLE_END_ADDR_HI32",
+            "regMMVM_INVALIDATE_ENG0_SEM",
+            "regMMVM_INVALIDATE_ENG0_REQ",
+            "regMMVM_INVALIDATE_ENG0_ACK",
+            "regMMVM_INVALIDATE_ENG0_ADDR_RANGE_LO32",
+            "regMMVM_INVALIDATE_ENG0_ADDR_RANGE_HI32",
+            "regMMVM_INVALIDATE_ENG1_REQ",
+            "regMMVM_INVALIDATE_ENG1_ADDR_RANGE_LO32"
+          ]
+        }
+      ],
+      "fields": [
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/mmhub/mmhub_4_1_0_sh_mask.h",
+          "names": [
+            "MMMC_VM_FB_LOCATION_BASE__FB_BASE",
+            "MMMC_VM_MX_L1_TLB_CNTL__ENABLE_L1_TLB",
+            "MMMC_VM_MX_L1_TLB_CNTL__SYSTEM_ACCESS_MODE",
+            "MMMC_VM_MX_L1_TLB_CNTL__SYSTEM_APERTURE_UNMAPPED_ACCESS",
+            "MMMC_VM_MX_L1_TLB_CNTL__ENABLE_ADVANCED_DRIVER_MODEL",
+            "MMMC_VM_MX_L1_TLB_CNTL__MTYPE",
+            "MMVM_L2_CNTL__ENABLE_L2_CACHE",
+            "MMVM_L2_CNTL__ENABLE_L2_FRAGMENT_PROCESSING",
+            "MMVM_L2_CNTL__ENABLE_DEFAULT_PAGE_OUT_TO_SYSTEM_MEMORY",
+            "MMVM_L2_CNTL__L2_PDE0_CACHE_TAG_GENERATION_MODE",
+            "MMVM_L2_CNTL__PDE_FAULT_CLASSIFICATION",
+            "MMVM_L2_CNTL__CONTEXT1_IDENTITY_ACCESS_MODE",
+            "MMVM_L2_CNTL__IDENTITY_MODE_FRAGMENT_SIZE",
+            "MMVM_L2_CNTL2__INVALIDATE_ALL_L1_TLBS",
+            "MMVM_L2_CNTL2__INVALIDATE_L2_CACHE",
+            "MMVM_L2_CNTL3__BANK_SELECT",
+            "MMVM_L2_CNTL3__L2_CACHE_BIGK_FRAGMENT_SIZE",
+            "MMVM_L2_CNTL4__VMC_TAP_PDE_REQUEST_PHYSICAL",
+            "MMVM_L2_CNTL4__VMC_TAP_PTE_REQUEST_PHYSICAL",
+            "MMVM_L2_CNTL5__L2_CACHE_SMALLK_FRAGMENT_SIZE",
+            "MMVM_L2_BANK_SELECT_RESERVED_CID2__RESERVED_CACHE_PRIVATE_INVALIDATION",
+            "MMVM_L2_PROTECTION_FAULT_CNTL2__ACTIVE_PAGE_MIGRATION_PTE_READ_RETRY",
+            "MMVM_CONTEXT0_CNTL__ENABLE_CONTEXT",
+            "MMVM_CONTEXT0_CNTL__PAGE_TABLE_DEPTH",
+            "MMVM_CONTEXT0_CNTL__RETRY_PERMISSION_OR_INVALID_PAGE_FAULT",
+            "MMVM_CONTEXT1_CNTL__ENABLE_CONTEXT",
+            "MMVM_CONTEXT1_CNTL__PAGE_TABLE_DEPTH",
+            "MMVM_CONTEXT1_CNTL__RANGE_PROTECTION_FAULT_ENABLE_DEFAULT",
+            "MMVM_CONTEXT1_CNTL__DUMMY_PAGE_PROTECTION_FAULT_ENABLE_DEFAULT",
+            "MMVM_CONTEXT1_CNTL__PDE0_PROTECTION_FAULT_ENABLE_DEFAULT",
+            "MMVM_CONTEXT1_CNTL__VALID_PROTECTION_FAULT_ENABLE_DEFAULT",
+            "MMVM_CONTEXT1_CNTL__READ_PROTECTION_FAULT_ENABLE_DEFAULT",
+            "MMVM_CONTEXT1_CNTL__WRITE_PROTECTION_FAULT_ENABLE_DEFAULT",
+            "MMVM_CONTEXT1_CNTL__EXECUTE_PROTECTION_FAULT_ENABLE_DEFAULT",
+            "MMVM_CONTEXT1_CNTL__PAGE_TABLE_BLOCK_SIZE",
+            "MMVM_CONTEXT1_CNTL__RETRY_PERMISSION_OR_INVALID_PAGE_FAULT",
+            "MMVM_INVALIDATE_ENG0_REQ__PER_VMID_INVALIDATE_REQ",
+            "MMVM_INVALIDATE_ENG0_REQ__FLUSH_TYPE",
+            "MMVM_INVALIDATE_ENG0_REQ__INVALIDATE_L2_PTES",
+            "MMVM_INVALIDATE_ENG0_REQ__INVALIDATE_L2_PDE0",
+            "MMVM_INVALIDATE_ENG0_REQ__INVALIDATE_L2_PDE1",
+            "MMVM_INVALIDATE_ENG0_REQ__INVALIDATE_L2_PDE2",
+            "MMVM_INVALIDATE_ENG0_REQ__INVALIDATE_L1_PTES",
+            "MMVM_INVALIDATE_ENG0_REQ__CLEAR_PROTECTION_FAULT_STATUS_ADDR"
+          ]
+        }
+      ],
+      "consts": [
+        {
+          "header": "drivers/gpu/drm/amd/amdgpu/mmhub_v4_1_0.c",
+          "type": "u32",
+          "names": [
+            "regMMVM_L2_CNTL3_DEFAULT",
+            "regMMVM_L2_CNTL4_DEFAULT",
+            "regMMVM_L2_CNTL5_DEFAULT"
+          ]
+        }
+      ]
+    },
+    {
+      "output": "core/src/gmc/gfxhub_v12_0_regs.rs",
+      "doc": "GFXHUB 12.0 VM and aperture registers (under GC block) and extracted L2 cache defaults.",
+      "regs": [
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/gc/gc_12_0_0_offset.h",
+          "names": [
+            "regGCMC_VM_FB_LOCATION_BASE",
+            "regGCMC_VM_FB_LOCATION_TOP",
+            "regGCMC_VM_FB_OFFSET",
+            "regGCMC_VM_AGP_BASE",
+            "regGCMC_VM_AGP_BOT",
+            "regGCMC_VM_AGP_TOP",
+            "regGCMC_VM_SYSTEM_APERTURE_LOW_ADDR",
+            "regGCMC_VM_SYSTEM_APERTURE_HIGH_ADDR",
+            "regGCMC_VM_SYSTEM_APERTURE_DEFAULT_ADDR_LSB",
+            "regGCMC_VM_SYSTEM_APERTURE_DEFAULT_ADDR_MSB",
+            "regGCMC_VM_MX_L1_TLB_CNTL",
+            "regGCVM_L2_CNTL",
+            "regGCVM_L2_CNTL2",
+            "regGCVM_L2_CNTL3",
+            "regGCVM_L2_CNTL4",
+            "regGCVM_L2_CNTL5",
+            "regGCVM_L2_PROTECTION_FAULT_CNTL",
+            "regGCVM_L2_PROTECTION_FAULT_CNTL2",
+            "regGCVM_L2_PROTECTION_FAULT_DEFAULT_ADDR_LO32",
+            "regGCVM_L2_PROTECTION_FAULT_DEFAULT_ADDR_HI32",
+            "regGCVM_L2_PROTECTION_FAULT_STATUS_LO32",
+            "regGCVM_L2_PROTECTION_FAULT_ADDR_LO32",
+            "regGCVM_L2_PROTECTION_FAULT_ADDR_HI32",
+            "regGCVM_L2_CONTEXT1_IDENTITY_APERTURE_LOW_ADDR_LO32",
+            "regGCVM_L2_CONTEXT1_IDENTITY_APERTURE_LOW_ADDR_HI32",
+            "regGCVM_L2_CONTEXT1_IDENTITY_APERTURE_HIGH_ADDR_LO32",
+            "regGCVM_L2_CONTEXT1_IDENTITY_APERTURE_HIGH_ADDR_HI32",
+            "regGCVM_L2_CONTEXT_IDENTITY_PHYSICAL_OFFSET_LO32",
+            "regGCVM_L2_CONTEXT_IDENTITY_PHYSICAL_OFFSET_HI32",
+            "regGCVM_CONTEXT0_CNTL",
+            "regGCVM_CONTEXT1_CNTL",
+            "regGCVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32",
+            "regGCVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32",
+            "regGCVM_CONTEXT0_PAGE_TABLE_START_ADDR_LO32",
+            "regGCVM_CONTEXT0_PAGE_TABLE_START_ADDR_HI32",
+            "regGCVM_CONTEXT0_PAGE_TABLE_END_ADDR_LO32",
+            "regGCVM_CONTEXT0_PAGE_TABLE_END_ADDR_HI32",
+            "regGCVM_CONTEXT1_PAGE_TABLE_START_ADDR_LO32",
+            "regGCVM_CONTEXT1_PAGE_TABLE_START_ADDR_HI32",
+            "regGCVM_CONTEXT1_PAGE_TABLE_END_ADDR_LO32",
+            "regGCVM_CONTEXT1_PAGE_TABLE_END_ADDR_HI32",
+            "regGCVM_INVALIDATE_ENG0_SEM",
+            "regGCVM_INVALIDATE_ENG0_REQ",
+            "regGCVM_INVALIDATE_ENG0_ACK",
+            "regGCVM_INVALIDATE_ENG0_ADDR_RANGE_LO32",
+            "regGCVM_INVALIDATE_ENG0_ADDR_RANGE_HI32",
+            "regGCVM_INVALIDATE_ENG1_REQ",
+            "regGCVM_INVALIDATE_ENG1_ADDR_RANGE_LO32"
+          ]
+        }
+      ],
+      "fields": [
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/gc/gc_12_0_0_sh_mask.h",
+          "names": [
+            "GCMC_VM_FB_LOCATION_BASE__FB_BASE",
+            "GCMC_VM_MX_L1_TLB_CNTL__ENABLE_L1_TLB",
+            "GCMC_VM_MX_L1_TLB_CNTL__SYSTEM_ACCESS_MODE",
+            "GCMC_VM_MX_L1_TLB_CNTL__SYSTEM_APERTURE_UNMAPPED_ACCESS",
+            "GCMC_VM_MX_L1_TLB_CNTL__ENABLE_ADVANCED_DRIVER_MODEL",
+            "GCMC_VM_MX_L1_TLB_CNTL__MTYPE",
+            "GCVM_L2_CNTL__ENABLE_L2_CACHE",
+            "GCVM_L2_CNTL__ENABLE_L2_FRAGMENT_PROCESSING",
+            "GCVM_L2_CNTL__ENABLE_DEFAULT_PAGE_OUT_TO_SYSTEM_MEMORY",
+            "GCVM_L2_CNTL__L2_PDE0_CACHE_TAG_GENERATION_MODE",
+            "GCVM_L2_CNTL__PDE_FAULT_CLASSIFICATION",
+            "GCVM_L2_CNTL__CONTEXT1_IDENTITY_ACCESS_MODE",
+            "GCVM_L2_CNTL__IDENTITY_MODE_FRAGMENT_SIZE",
+            "GCVM_L2_CNTL2__INVALIDATE_ALL_L1_TLBS",
+            "GCVM_L2_CNTL2__INVALIDATE_L2_CACHE",
+            "GCVM_L2_CNTL3__BANK_SELECT",
+            "GCVM_L2_CNTL3__L2_CACHE_BIGK_FRAGMENT_SIZE",
+            "GCVM_L2_CNTL4__VMC_TAP_PDE_REQUEST_PHYSICAL",
+            "GCVM_L2_CNTL4__VMC_TAP_PTE_REQUEST_PHYSICAL",
+            "GCVM_L2_CNTL5__L2_CACHE_SMALLK_FRAGMENT_SIZE",
+            "GCVM_L2_PROTECTION_FAULT_CNTL2__ACTIVE_PAGE_MIGRATION_PTE_READ_RETRY",
+            "GCVM_CONTEXT0_CNTL__ENABLE_CONTEXT",
+            "GCVM_CONTEXT0_CNTL__PAGE_TABLE_DEPTH",
+            "GCVM_CONTEXT0_CNTL__RETRY_PERMISSION_OR_INVALID_PAGE_FAULT",
+            "GCVM_CONTEXT1_CNTL__ENABLE_CONTEXT",
+            "GCVM_CONTEXT1_CNTL__PAGE_TABLE_DEPTH",
+            "GCVM_CONTEXT1_CNTL__RANGE_PROTECTION_FAULT_ENABLE_DEFAULT",
+            "GCVM_CONTEXT1_CNTL__DUMMY_PAGE_PROTECTION_FAULT_ENABLE_DEFAULT",
+            "GCVM_CONTEXT1_CNTL__PDE0_PROTECTION_FAULT_ENABLE_DEFAULT",
+            "GCVM_CONTEXT1_CNTL__VALID_PROTECTION_FAULT_ENABLE_DEFAULT",
+            "GCVM_CONTEXT1_CNTL__READ_PROTECTION_FAULT_ENABLE_DEFAULT",
+            "GCVM_CONTEXT1_CNTL__WRITE_PROTECTION_FAULT_ENABLE_DEFAULT",
+            "GCVM_CONTEXT1_CNTL__EXECUTE_PROTECTION_FAULT_ENABLE_DEFAULT",
+            "GCVM_CONTEXT1_CNTL__PAGE_TABLE_BLOCK_SIZE",
+            "GCVM_CONTEXT1_CNTL__RETRY_PERMISSION_OR_INVALID_PAGE_FAULT"
+          ]
+        }
+      ],
+      "consts": [
+        {
+          "header": "drivers/gpu/drm/amd/amdgpu/gfxhub_v12_0.c",
+          "type": "u32",
+          "names": [
+            "regGCVM_L2_CNTL3_DEFAULT",
+            "regGCVM_L2_CNTL4_DEFAULT",
+            "regGCVM_L2_CNTL5_DEFAULT",
+            "regGRBM_GFX_INDEX_DEFAULT"
+          ]
+        }
+      ]
+    },
+    {
+      "output": "core/src/ih/v7_0_regs.rs",
+      "doc": "OSSSYS 7.0.0 interrupt handler registers.",
+      "regs": [
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/oss/osssys_7_0_0_offset.h",
+          "names": [
+            "regIH_RB_CNTL",
+            "regIH_RB_BASE",
+            "regIH_RB_BASE_HI",
+            "regIH_RB_RPTR",
+            "regIH_RB_WPTR",
+            "regIH_RB_WPTR_ADDR_LO",
+            "regIH_RB_WPTR_ADDR_HI",
+            "regIH_DOORBELL_RPTR",
+            "regIH_CNTL2",
+            "regIH_CHICKEN",
+            "regIH_STORM_CLIENT_LIST_CNTL",
+            "regIH_INT_FLOOD_CNTL"
+          ]
+        }
+      ],
+      "fields": [
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/oss/osssys_7_0_0_sh_mask.h",
+          "names": [
+            "IH_RB_CNTL__RB_ENABLE",
+            "IH_RB_CNTL__RB_SIZE",
+            "IH_RB_CNTL__WPTR_WRITEBACK_ENABLE",
+            "IH_RB_CNTL__WPTR_OVERFLOW_CLEAR",
+            "IH_RB_CNTL__WPTR_OVERFLOW_ENABLE",
+            "IH_RB_CNTL__MC_SPACE",
+            "IH_RB_CNTL__MC_SNOOP",
+            "IH_RB_CNTL__MC_RO",
+            "IH_RB_CNTL__MC_VMID",
+            "IH_RB_CNTL__ENABLE_INTR",
+            "IH_DOORBELL_RPTR__OFFSET",
+            "IH_DOORBELL_RPTR__ENABLE",
+            "IH_CHICKEN__MC_SPACE_GPA_ENABLE",
+            "IH_STORM_CLIENT_LIST_CNTL__CLIENT18_IS_STORM_CLIENT",
+            "IH_INT_FLOOD_CNTL__FLOOD_CNTL_ENABLE"
+          ]
+        }
+      ]
+    },
+    {
+      "output": "core/src/psp/v14_0_regs.rs",
+      "doc": "MP0/MPASP 14.0.2/14.0.3 mailbox registers and MP1 firmware status SMN address.",
+      "regs": [
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/mp/mp_14_0_2_offset.h",
+          "names": [
+            "regMPASP_SMN_C2PMSG_33",
+            "regMPASP_SMN_C2PMSG_35",
+            "regMPASP_SMN_C2PMSG_36",
+            "regMPASP_SMN_C2PMSG_64",
+            "regMPASP_SMN_C2PMSG_67",
+            "regMPASP_SMN_C2PMSG_69",
+            "regMPASP_SMN_C2PMSG_70",
+            "regMPASP_SMN_C2PMSG_71",
+            "regMPASP_SMN_C2PMSG_81",
+            "regMP1_SMN_C2PMSG_53",
+            "regMP1_SMN_C2PMSG_54",
+            "regMP1_SMN_C2PMSG_66",
+            "regMP1_SMN_C2PMSG_75",
+            "regMP1_SMN_C2PMSG_82",
+            "regMP1_SMN_C2PMSG_90"
+          ]
+        }
+      ],
+      "fields": [
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/mp/mp_14_0_2_sh_mask.h",
+          "names": [
+            "MP1_CRU1_MP1_FIRMWARE_FLAGS__INTERRUPTS_ENABLED"
+          ]
+        }
+      ],
+      "consts": [
+        {
+          "header": "drivers/gpu/drm/amd/pm/swsmu/inc/smu_v14_0.h",
+          "type": "u32",
+          "names": [
+            "MP1_Public",
+            "smnMP1_FIRMWARE_FLAGS"
+          ]
+        }
+      ]
+    },
+    {
+      "output": "core/src/psp/gfx_if_defs.rs",
+      "doc": "PSP bootloader commands, mailbox masks, KM ring command IDs, and firmware types.",
+      "consts": [
+        {
+          "header": "drivers/gpu/drm/amd/amdgpu/amdgpu_psp.h",
+          "env_headers": [
+            "drivers/gpu/drm/amd/amdgpu/psp_gfx_if.h"
+          ],
+          "type": "u32",
+          "names": [
+            "MBOX_STATUS_MASK",
+            "MBOX_READY_FLAG",
+            "MBOX_TOS_READY_FLAG",
+            "MBOX_TOS_READY_MASK",
+            "MBOX_TOS_RESP_FLAG",
+            "MBOX_TOS_RESP_MASK",
+            "PSP_RING_TYPE__KM",
+            "PSP_BL__LOAD_SYSDRV",
+            "PSP_BL__LOAD_SOSDRV",
+            "PSP_BL__LOAD_KEY_DATABASE",
+            "PSP_BL__LOAD_SOCDRV",
+            "PSP_BL__LOAD_HADDRV",
+            "PSP_BL__LOAD_INTFDRV",
+            "PSP_BL__LOAD_RASDRV",
+            "PSP_BL__LOAD_IPKEYMGRDRV",
+            "PSP_BL__LOAD_TOS_SPL_TABLE"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/amdgpu/psp_gfx_if.h",
+          "type": "u32",
+          "names": [
+            "GFX_CTRL_CMD_ID_DESTROY_RINGS",
+            "GFX_CMD_ID_LOAD_IP_FW",
+            "GFX_CMD_ID_LOAD_TOC",
+            "GFX_CMD_ID_AUTOLOAD_RLC",
+            "GFX_CMD_ID_FB_FW_RESERV_ADDR",
+            "GFX_CMD_ID_FB_FW_RESERV_EXT_ADDR",
+            "GFX_FW_TYPE_SMU",
+            "GFX_FW_TYPE_CP_MES",
+            "GFX_FW_TYPE_MES_STACK",
+            "GFX_FW_TYPE_CP_MES_KIQ",
+            "GFX_FW_TYPE_MES_KIQ_STACK",
+            "GFX_FW_TYPE_RLC_G",
+            "GFX_FW_TYPE_RLC_IRAM",
+            "GFX_FW_TYPE_RLC_DRAM_BOOT",
+            "GFX_FW_TYPE_RLC_RESTORE_LIST_GPM_MEM",
+            "GFX_FW_TYPE_RLC_RESTORE_LIST_SRM_MEM",
+            "GFX_FW_TYPE_IMU_I",
+            "GFX_FW_TYPE_IMU_D",
+            "GFX_FW_TYPE_SDMA_UCODE_TH0",
+            "GFX_FW_TYPE_SDMA_UCODE_TH1",
+            "GFX_FW_TYPE_RS64_PFP",
+            "GFX_FW_TYPE_RS64_ME",
+            "GFX_FW_TYPE_RS64_MEC",
+            "GFX_FW_TYPE_RS64_PFP_P0_STACK",
+            "GFX_FW_TYPE_RS64_ME_P0_STACK",
+            "GFX_FW_TYPE_RS64_MEC_P0_STACK",
+            "GFX_FW_TYPE_RS64_MEC_P1_STACK",
+            "GFX_FW_TYPE_REG_LIST"
+          ]
+        }
+      ],
+      "c_structs": [
+        {
+          "header": "drivers/gpu/drm/amd/amdgpu/psp_gfx_if.h",
+          "type": "u64",
+          "structs": [
+            {
+              "c": "struct psp_gfx_cmd_resp",
+              "prefix": "PSP_CMD_RESP",
+              "size": true,
+              "fields": [
+                "cmd_id",
+                {
+                  "c": "cmd.cmd_load_ip_fw.fw_phy_addr_lo",
+                  "rust": "LOAD_IP_FW_ADDR_LO"
+                },
+                {
+                  "c": "cmd.cmd_load_ip_fw.fw_phy_addr_hi",
+                  "rust": "LOAD_IP_FW_ADDR_HI"
+                },
+                {
+                  "c": "cmd.cmd_load_ip_fw.fw_size",
+                  "rust": "LOAD_IP_FW_SIZE"
+                },
+                {
+                  "c": "cmd.cmd_load_ip_fw.fw_type",
+                  "rust": "LOAD_IP_FW_TYPE"
+                },
+                {
+                  "c": "cmd.cmd_load_toc.toc_phy_addr_lo",
+                  "rust": "LOAD_TOC_ADDR_LO"
+                },
+                {
+                  "c": "cmd.cmd_load_toc.toc_phy_addr_hi",
+                  "rust": "LOAD_TOC_ADDR_HI"
+                },
+                {
+                  "c": "cmd.cmd_load_toc.toc_size",
+                  "rust": "LOAD_TOC_SIZE"
+                },
+                {
+                  "c": "resp.status",
+                  "rust": "RESP_STATUS"
+                },
+                {
+                  "c": "resp.tmr_size",
+                  "rust": "RESP_TMR_SIZE"
+                },
+                {
+                  "c": "resp.uresp.fw_reserve_info.reserve_base_address_hi",
+                  "rust": "RESP_FW_RESERV_HI"
+                },
+                {
+                  "c": "resp.uresp.fw_reserve_info.reserve_base_address_lo",
+                  "rust": "RESP_FW_RESERV_LO"
+                },
+                {
+                  "c": "resp.uresp.fw_reserve_info.reserve_size",
+                  "rust": "RESP_FW_RESERV_SIZE"
+                }
+              ]
+            },
+            {
+              "c": "struct psp_gfx_rb_frame",
+              "prefix": "PSP_RB_FRAME",
+              "size": true,
+              "fields": [
+                "cmd_buf_addr_lo",
+                "cmd_buf_addr_hi",
+                "cmd_buf_size",
+                "fence_addr_lo",
+                "fence_addr_hi",
+                "fence_value"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "output": "core/src/smu/v14_0_2_defs.rs",
+      "doc": "SMU 14.0.2/14.0.3 PPSMC and DEBUGSMC message opcodes, results, clock IDs, and the metrics table layout.",
+      "consts": [
+        {
+          "header": "drivers/gpu/drm/amd/pm/swsmu/inc/pmfw_if/smu_v14_0_2_ppsmc.h",
+          "type": "u32",
+          "names": [
+            "PPSMC_Result_OK",
+            "PPSMC_Result_Failed",
+            "PPSMC_Result_UnknownCmd",
+            "PPSMC_Result_CmdRejectedPrereq",
+            "PPSMC_Result_CmdRejectedBusy",
+            "PPSMC_MSG_TestMessage",
+            "PPSMC_MSG_GetSmuVersion",
+            "PPSMC_MSG_GetDriverIfVersion",
+            "PPSMC_MSG_SetAllowedFeaturesMaskLow",
+            "PPSMC_MSG_SetAllowedFeaturesMaskHigh",
+            "PPSMC_MSG_EnableAllSmuFeatures",
+            "PPSMC_MSG_DisableAllSmuFeatures",
+            "PPSMC_MSG_GetRunningSmuFeaturesLow",
+            "PPSMC_MSG_GetRunningSmuFeaturesHigh",
+            "PPSMC_MSG_SetDriverDramAddrHigh",
+            "PPSMC_MSG_SetDriverDramAddrLow",
+            "PPSMC_MSG_TransferTableSmu2Dram",
+            "PPSMC_MSG_TransferTableDram2Smu",
+            "PPSMC_MSG_SetSoftMinByFreq",
+            "PPSMC_MSG_SetSoftMaxByFreq",
+            "PPSMC_MSG_GetDpmFreqByIndex",
+            "PPSMC_MSG_GetDcModeMaxDpmFreq",
+            "PPSMC_MSG_RunDcBtc",
+            "PPSMC_MSG_PrepareMp1ForUnload"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/pm/swsmu/smu14/smu_v14_0_2_ppt.c",
+          "type": "u32",
+          "names": [
+            "DEBUGSMC_MSG_Mode1Reset"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/pm/swsmu/inc/pmfw_if/smu14_driver_if_v14_0.h",
+          "type": "u32",
+          "names": [
+            "PPCLK_GFXCLK",
+            "PPCLK_SOCCLK",
+            "PPCLK_UCLK",
+            "PPCLK_FCLK",
+            "FEATURE_DPM_GFXCLK_BIT",
+            "FEATURE_DPM_UCLK_BIT",
+            "FEATURE_DPM_FCLK_BIT",
+            "FEATURE_DPM_SOCCLK_BIT",
+            "FEATURE_PWR_ALL",
+            "TABLE_SMU_METRICS"
+          ]
+        }
+      ],
+      "c_structs": [
+        {
+          "header": "drivers/gpu/drm/amd/pm/swsmu/inc/pmfw_if/smu14_driver_if_v14_0.h",
+          "type": "usize",
+          "structs": [
+            {
+              "c": "SmuMetricsExternal_t",
+              "prefix": "SMU_METRICS",
+              "size": true,
+              "fields": [
+                {
+                  "c": "SmuMetrics.CurrClock[PPCLK_GFXCLK]",
+                  "rust": "CURR_GFXCLK",
+                  "width": true
+                },
+                {
+                  "c": "SmuMetrics.CurrClock[PPCLK_UCLK]",
+                  "rust": "CURR_UCLK",
+                  "width": true
+                },
+                {
+                  "c": "SmuMetrics.CurrClock[PPCLK_FCLK]",
+                  "rust": "CURR_FCLK",
+                  "width": true
+                },
+                {
+                  "c": "SmuMetrics.CurrClock[PPCLK_SOCCLK]",
+                  "rust": "CURR_SOCCLK",
+                  "width": true
+                },
+                {
+                  "c": "SmuMetrics.AverageGfxActivity",
+                  "rust": "AVERAGE_GFX_ACTIVITY",
+                  "width": true
+                },
+                {
+                  "c": "SmuMetrics.AverageSocketPower",
+                  "rust": "AVERAGE_SOCKET_POWER",
+                  "width": true
+                },
+                {
+                  "c": "SmuMetrics.AvgTemperature[TEMP_EDGE]",
+                  "rust": "TEMP_EDGE",
+                  "width": true
+                },
+                {
+                  "c": "SmuMetrics.AvgTemperature[TEMP_HOTSPOT]",
+                  "rust": "TEMP_HOTSPOT",
+                  "width": true
+                },
+                {
+                  "c": "SmuMetrics.AvgTemperature[TEMP_MEM]",
+                  "rust": "TEMP_MEM",
+                  "width": true
+                },
+                {
+                  "c": "SmuMetrics.MetricsCounter",
+                  "rust": "METRICS_COUNTER",
+                  "width": true
+                },
+                {
+                  "c": "SmuMetrics.AverageGfxclkFrequencyPreDs",
+                  "rust": "AVERAGE_GFXCLK_PRE_DS",
+                  "width": true
+                },
+                {
+                  "c": "SmuMetrics.AverageGfxclkFrequencyPostDs",
+                  "rust": "AVERAGE_GFXCLK_POST_DS",
+                  "width": true
+                },
+                {
+                  "c": "SmuMetrics.AvgVoltage[SVI_PLANE_VDD_GFX]",
+                  "rust": "VDD_GFX_MV",
+                  "width": true
+                },
+                {
+                  "c": "SmuMetrics.AvgVoltage[SVI_PLANE_VDD_SOC]",
+                  "rust": "VDD_SOC_MV",
+                  "width": true
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "output": "core/src/gc/v12_0_regs.rs",
+      "doc": "GC 12.0.0/12.0.1 registers, bitfields, golden settings, clear-state extents, and MQD defaults.",
+      "regs": [
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/gc/gc_12_0_0_offset.h",
+          "names": [
+            "regGRBM_CNTL",
+            "regGRBM_GFX_INDEX",
+            "regGRBM_GFX_CNTL",
+            "regGRBM_STATUS",
+            "regGRBM_STATUS2",
+            "regGRBM_STATUS3",
+            "regGB_ADDR_CONFIG",
+            "regTA_CNTL2",
+            "regDB_MEM_CONFIG",
+            "regCB_HW_CONTROL_1",
+            "regGL2C_CTRL5",
+            "regCP_STAT",
+            "regCP_GFX_ERROR",
+            "regCP_GFX_HQD_ACTIVE",
+            "regCP_GFX_HQD_RPTR",
+            "regCP_ME_CNTL",
+            "regCP_MEC_RS64_CNTL",
+            "regCP_MES_CNTL",
+            "regCP_PFP_IC_BASE_LO",
+            "regCP_PFP_IC_BASE_HI",
+            "regCP_PFP_IC_BASE_CNTL",
+            "regCP_PFP_PRGRM_CNTR_START",
+            "regCP_PFP_PRGRM_CNTR_START_HI",
+            "regCP_ME_IC_BASE_LO",
+            "regCP_ME_IC_BASE_HI",
+            "regCP_ME_IC_BASE_CNTL",
+            "regCP_ME_PRGRM_CNTR_START",
+            "regCP_ME_PRGRM_CNTR_START_HI",
+            "regCP_MEC_RS64_PRGRM_CNTR_START",
+            "regCP_MEC_RS64_PRGRM_CNTR_START_HI",
+            "regCP_MES_IC_BASE_LO",
+            "regCP_MES_IC_BASE_HI",
+            "regCP_MES_PRGRM_CNTR_START",
+            "regCP_MES_PRGRM_CNTR_START_HI",
+            "regCP_MES_IC_BASE_CNTL",
+            "regCP_MES_MIBOUND_LO",
+            "regCP_MES_INSTR_PNTR",
+            "regCP_MES_GP3_LO",
+            "regCP_MES_DOORBELL_CONTROL1",
+            "regCP_MES_DOORBELL_CONTROL2",
+            "regCP_MES_DOORBELL_CONTROL3",
+            "regCP_MES_DOORBELL_CONTROL4",
+            "regCP_MES_DOORBELL_CONTROL5",
+            "regCP_RB_DOORBELL_RANGE_LOWER",
+            "regCP_RB_DOORBELL_RANGE_UPPER",
+            "regCP_MEC_DOORBELL_RANGE_LOWER",
+            "regCP_MEC_DOORBELL_RANGE_UPPER",
+            "regCP_HQD_VMID",
+            "regCP_HQD_PQ_DOORBELL_CONTROL",
+            "regCP_MQD_BASE_ADDR",
+            "regCP_MQD_BASE_ADDR_HI",
+            "regCP_MQD_CONTROL",
+            "regCP_HQD_PQ_BASE",
+            "regCP_HQD_PQ_BASE_HI",
+            "regCP_HQD_PQ_RPTR_REPORT_ADDR",
+            "regCP_HQD_PQ_RPTR_REPORT_ADDR_HI",
+            "regCP_HQD_PQ_CONTROL",
+            "regCP_HQD_PQ_WPTR_POLL_ADDR",
+            "regCP_HQD_PQ_WPTR_POLL_ADDR_HI",
+            "regCP_HQD_PERSISTENT_STATE",
+            "regCP_HQD_ACTIVE",
+            "regCP_HQD_GFX_CONTROL",
+            "regCP_UNMAPPED_DOORBELL",
+            "regRLC_CNTL",
+            "regRLC_SAFE_MODE",
+            "regRLC_RLCS_BOOTLOAD_STATUS",
+            "regRLC_SRM_CNTL",
+            "regRLC_CP_SCHEDULERS",
+            "regRLC_CSIB_ADDR_LO",
+            "regRLC_CSIB_ADDR_HI",
+            "regRLC_CSIB_LENGTH",
+            "regSH_MEM_CONFIG",
+            "regSH_MEM_BASES",
+            "regGFX_IMU_RLC_BOOTLOADER_ADDR_HI",
+            "regGFX_IMU_RLC_BOOTLOADER_ADDR_LO",
+            "regGFX_IMU_RLC_BOOTLOADER_SIZE",
+            "regRLC_CGTT_MGCG_OVERRIDE",
+            "regRLC_CGCG_CGLS_CTRL",
+            "regRLC_CGCG_CGLS_CTRL_3D",
+            "regCP_RB_WPTR_POLL_CNTL",
+            "regCP_INT_CNTL",
+            "regCP_INT_CNTL_RING0",
+            "regSDMA0_RLC_CGCG_CTRL",
+            "regSDMA1_RLC_CGCG_CTRL",
+            "regCOMPUTE_PGM_LO",
+            "regCOMPUTE_START_X",
+            "regCOMPUTE_PGM_HI",
+            "regCOMPUTE_PGM_RSRC1",
+            "regCOMPUTE_PGM_RSRC2",
+            "regCOMPUTE_PGM_RSRC3",
+            "regCOMPUTE_RESOURCE_LIMITS",
+            "regCOMPUTE_NUM_THREAD_X",
+            "regCOMPUTE_NUM_THREAD_Y",
+            "regCOMPUTE_NUM_THREAD_Z",
+            "regCOMPUTE_USER_DATA_0",
+            "regCOMPUTE_TMPRING_SIZE",
+            "regCB_COLOR0_BASE",
+            "regCB_COLOR0_BASE_EXT",
+            "regCB_COLOR0_VIEW",
+            "regCB_COLOR0_VIEW2",
+            "regCB_COLOR0_ATTRIB",
+            "regCB_COLOR0_FDCC_CONTROL",
+            "regCB_COLOR0_ATTRIB2",
+            "regCB_COLOR0_ATTRIB3",
+            "regCB_COLOR0_INFO",
+            "regCB_TARGET_MASK",
+            "regCB_SHADER_MASK",
+            "regPA_SC_WINDOW_SCISSOR_TL",
+            "regPA_SC_WINDOW_SCISSOR_BR",
+            "regPA_SC_SCREEN_SCISSOR_TL",
+            "regPA_SC_SCREEN_SCISSOR_BR",
+            "regPA_SC_VPORT_SCISSOR_0_TL",
+            "regPA_SC_VPORT_SCISSOR_0_BR",
+            "regPA_CL_VPORT_XSCALE",
+            "regPA_CL_VPORT_XOFFSET",
+            "regPA_CL_VPORT_YSCALE",
+            "regPA_CL_VPORT_YOFFSET",
+            "regPA_CL_VPORT_ZSCALE",
+            "regPA_CL_VPORT_ZOFFSET",
+            "regPA_SC_VPORT_ZMIN_0",
+            "regPA_SC_VPORT_ZMAX_0",
+            "regCB_COLOR_CONTROL",
+            "regCB_BLEND0_CONTROL",
+            "regDB_Z_INFO",
+            "regDB_STENCIL_INFO",
+            "regDB_DEPTH_CONTROL",
+            "regDB_VIEWPORT_CONTROL",
+            "regPA_SC_HIZ_INFO",
+            "regPA_SU_SC_MODE_CNTL",
+            "regPA_CL_CLIP_CNTL",
+            "regPA_CL_VTE_CNTL",
+            "regVGT_PRIMITIVE_TYPE",
+            "regCB_COLOR1_BASE",
+            "regCB_COLOR1_BASE_EXT",
+            "regCB_COLOR1_VIEW",
+            "regCB_COLOR1_VIEW2",
+            "regCB_COLOR1_ATTRIB",
+            "regCB_COLOR1_FDCC_CONTROL",
+            "regCB_COLOR1_ATTRIB2",
+            "regCB_COLOR1_ATTRIB3",
+            "regCB_COLOR1_INFO",
+            "regCB_COLOR2_BASE",
+            "regCB_COLOR2_BASE_EXT",
+            "regCB_COLOR2_VIEW",
+            "regCB_COLOR2_VIEW2",
+            "regCB_COLOR2_ATTRIB",
+            "regCB_COLOR2_FDCC_CONTROL",
+            "regCB_COLOR2_ATTRIB2",
+            "regCB_COLOR2_ATTRIB3",
+            "regCB_COLOR2_INFO",
+            "regCB_COLOR3_BASE",
+            "regCB_COLOR3_BASE_EXT",
+            "regCB_COLOR3_VIEW",
+            "regCB_COLOR3_VIEW2",
+            "regCB_COLOR3_ATTRIB",
+            "regCB_COLOR3_FDCC_CONTROL",
+            "regCB_COLOR3_ATTRIB2",
+            "regCB_COLOR3_ATTRIB3",
+            "regCB_COLOR3_INFO",
+            "regCB_COLOR4_BASE",
+            "regCB_COLOR4_BASE_EXT",
+            "regCB_COLOR4_VIEW",
+            "regCB_COLOR4_VIEW2",
+            "regCB_COLOR4_ATTRIB",
+            "regCB_COLOR4_FDCC_CONTROL",
+            "regCB_COLOR4_ATTRIB2",
+            "regCB_COLOR4_ATTRIB3",
+            "regCB_COLOR4_INFO",
+            "regCB_COLOR5_BASE",
+            "regCB_COLOR5_BASE_EXT",
+            "regCB_COLOR5_VIEW",
+            "regCB_COLOR5_VIEW2",
+            "regCB_COLOR5_ATTRIB",
+            "regCB_COLOR5_FDCC_CONTROL",
+            "regCB_COLOR5_ATTRIB2",
+            "regCB_COLOR5_ATTRIB3",
+            "regCB_COLOR5_INFO",
+            "regCB_COLOR6_BASE",
+            "regCB_COLOR6_BASE_EXT",
+            "regCB_COLOR6_VIEW",
+            "regCB_COLOR6_VIEW2",
+            "regCB_COLOR6_ATTRIB",
+            "regCB_COLOR6_FDCC_CONTROL",
+            "regCB_COLOR6_ATTRIB2",
+            "regCB_COLOR6_ATTRIB3",
+            "regCB_COLOR6_INFO",
+            "regCB_COLOR7_BASE",
+            "regCB_COLOR7_BASE_EXT",
+            "regCB_COLOR7_VIEW",
+            "regCB_COLOR7_VIEW2",
+            "regCB_COLOR7_ATTRIB",
+            "regCB_COLOR7_FDCC_CONTROL",
+            "regCB_COLOR7_ATTRIB2",
+            "regCB_COLOR7_ATTRIB3",
+            "regCB_COLOR7_INFO",
+            "regCB_BLEND1_CONTROL",
+            "regCB_BLEND2_CONTROL",
+            "regCB_BLEND3_CONTROL",
+            "regCB_BLEND4_CONTROL",
+            "regCB_BLEND5_CONTROL",
+            "regCB_BLEND6_CONTROL",
+            "regCB_BLEND7_CONTROL",
+            "regCB_BLEND_RED",
+            "regCB_BLEND_GREEN",
+            "regCB_BLEND_BLUE",
+            "regCB_BLEND_ALPHA",
+            "regDB_DEPTH_VIEW",
+            "regDB_DEPTH_VIEW1",
+            "regDB_RENDER_OVERRIDE",
+            "regDB_RENDER_OVERRIDE2",
+            "regDB_DEPTH_SIZE_XY",
+            "regDB_Z_READ_BASE",
+            "regDB_Z_READ_BASE_HI",
+            "regDB_Z_WRITE_BASE",
+            "regDB_Z_WRITE_BASE_HI",
+            "regDB_STENCIL_READ_BASE",
+            "regDB_STENCIL_READ_BASE_HI",
+            "regDB_STENCIL_WRITE_BASE",
+            "regDB_STENCIL_WRITE_BASE_HI",
+            "regDB_STENCIL_CONTROL",
+            "regDB_STENCIL_REF",
+            "regDB_STENCIL_READ_MASK",
+            "regDB_STENCIL_WRITE_MASK",
+            "regDB_DEPTH_BOUNDS_MIN",
+            "regDB_DEPTH_BOUNDS_MAX",
+            "regPA_SU_POLY_OFFSET_DB_FMT_CNTL",
+            "regPA_SU_POLY_OFFSET_CLAMP",
+            "regPA_SU_POLY_OFFSET_FRONT_SCALE",
+            "regPA_SU_POLY_OFFSET_FRONT_OFFSET",
+            "regPA_SU_POLY_OFFSET_BACK_SCALE",
+            "regPA_SU_POLY_OFFSET_BACK_OFFSET",
+            "regPA_SU_LINE_CNTL",
+            "regPA_SC_LINE_STIPPLE_RESET",
+            "regVGT_INDEX_TYPE",
+            "regGE_MULTI_PRIM_IB_RESET_EN",
+            "regVGT_MULTI_PRIM_IB_RESET_INDX",
+            "regSPI_SHADER_PGM_LO_ES",
+            "regSPI_SHADER_PGM_HI_ES",
+            "regSPI_SHADER_PGM_RSRC1_GS",
+            "regSPI_SHADER_PGM_RSRC2_GS",
+            "regSPI_SHADER_PGM_RSRC4_GS",
+            "regSPI_SHADER_USER_DATA_GS_0",
+            "regSPI_SHADER_PGM_LO_PS",
+            "regSPI_SHADER_PGM_HI_PS",
+            "regSPI_SHADER_PGM_RSRC1_PS",
+            "regSPI_SHADER_PGM_RSRC2_PS",
+            "regSPI_SHADER_PGM_RSRC4_PS",
+            "regSPI_SHADER_USER_DATA_PS_0",
+            "regSPI_SHADER_GS_OUT_CONFIG_PS",
+            "regSPI_PS_IN_CONTROL",
+            "regSPI_SHADER_IDX_FORMAT",
+            "regSPI_SHADER_POS_FORMAT",
+            "regSPI_SHADER_Z_FORMAT",
+            "regSPI_SHADER_COL_FORMAT",
+            "regSPI_BARYC_CNTL",
+            "regSPI_PS_INPUT_ENA",
+            "regSPI_PS_INPUT_ADDR",
+            "regSPI_PS_INPUT_CNTL_0",
+            "regSX_PS_DOWNCONVERT",
+            "regSX_BLEND_OPT_EPSILON",
+            "regSX_BLEND_OPT_CONTROL",
+            "regDB_SHADER_CONTROL",
+            "regPA_SC_HISZ_CONTROL",
+            "regVGT_SHADER_STAGES_EN",
+            "regPA_CL_VS_OUT_CNTL",
+            "regVGT_GS_INSTANCE_CNT",
+            "regGE_MAX_OUTPUT_PER_SUBGROUP",
+            "regGE_NGG_SUBGRP_CNTL",
+            "regGE_CNTL",
+            "regVGT_PRIMITIVEID_EN",
+            "regVGT_GS_OUT_PRIM_TYPE",
+            "regPA_SC_AA_MASK_X0Y0_X1Y0",
+            "regPA_SC_AA_MASK_X0Y1_X1Y1",
+            "regPA_SC_AA_CONFIG",
+            "regPA_SC_MODE_CNTL_0",
+            "regPA_SC_MODE_CNTL_1",
+            "regDB_ALPHA_TO_MASK",
+            "regDB_EQAA",
+            "regPA_SC_CONSERVATIVE_RASTERIZATION_CNTL",
+            "regPA_SC_SAMPLE_PROPERTIES",
+            "regPA_SC_CLIPRECT_RULE",
+            "regPA_CL_GB_VERT_CLIP_ADJ",
+            "regPA_SU_HARDWARE_SCREEN_OFFSET",
+            "regPA_SC_BINNER_CNTL_0"
+          ]
+        }
+      ],
+      "fields": [
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/gc/gc_12_0_0_sh_mask.h",
+          "names": [
+            "TA_CNTL2__TRUNCATE_COORD_MODE",
+            "GRBM_CNTL__READ_TIMEOUT",
+            "GRBM_GFX_CNTL__MEID",
+            "GRBM_GFX_CNTL__PIPEID",
+            "GRBM_GFX_CNTL__QUEUEID",
+            "GRBM_GFX_CNTL__VMID",
+            "CP_ME_CNTL__PFP_HALT",
+            "CP_ME_CNTL__ME_HALT",
+            "CP_ME_CNTL__PFP_PIPE0_RESET",
+            "CP_ME_CNTL__ME_PIPE0_RESET",
+            "CP_MEC_RS64_CNTL__MEC_HALT",
+            "CP_MEC_RS64_CNTL__MEC_INVALIDATE_ICACHE",
+            "CP_MEC_RS64_CNTL__MEC_PIPE0_RESET",
+            "CP_MEC_RS64_CNTL__MEC_PIPE1_RESET",
+            "CP_MEC_RS64_CNTL__MEC_PIPE2_RESET",
+            "CP_MEC_RS64_CNTL__MEC_PIPE3_RESET",
+            "CP_MEC_RS64_CNTL__MEC_PIPE0_ACTIVE",
+            "CP_MEC_RS64_CNTL__MEC_PIPE1_ACTIVE",
+            "CP_MEC_RS64_CNTL__MEC_PIPE2_ACTIVE",
+            "CP_MEC_RS64_CNTL__MEC_PIPE3_ACTIVE",
+            "CP_MES_CNTL__MES_PIPE0_ACTIVE",
+            "CP_MES_CNTL__MES_PIPE1_ACTIVE",
+            "CP_MES_CNTL__MES_PIPE0_RESET",
+            "CP_MES_CNTL__MES_PIPE1_RESET",
+            "CP_MES_CNTL__MES_INVALIDATE_ICACHE",
+            "CP_MES_CNTL__MES_HALT",
+            "CP_HQD_GFX_CONTROL__DB_UPDATED_MSG_EN",
+            "CP_UNMAPPED_DOORBELL__PROC_LSB",
+            "CP_UNMAPPED_DOORBELL__ENABLE",
+            "CP_MES_IC_BASE_CNTL__VMID",
+            "CP_MES_IC_BASE_CNTL__CACHE_POLICY",
+            "CP_MES_IC_BASE_CNTL__EXE_DISABLE",
+            "CP_MES_DOORBELL_CONTROL1__DOORBELL_OFFSET",
+            "CP_MES_DOORBELL_CONTROL1__DOORBELL_EN",
+            "CP_MES_DOORBELL_CONTROL1__DOORBELL_HIT",
+            "CP_GFX_MQD_CONTROL__VMID",
+            "CP_GFX_MQD_CONTROL__PRIV_STATE",
+            "CP_GFX_MQD_CONTROL__CACHE_POLICY",
+            "CP_GFX_HQD_VMID__VMID",
+            "CP_GFX_HQD_QUEUE_PRIORITY__PRIORITY_LEVEL",
+            "CP_GFX_HQD_QUANTUM__QUANTUM_EN",
+            "CP_GFX_HQD_CNTL__RB_BUFSZ",
+            "CP_GFX_HQD_CNTL__RB_BLKSZ",
+            "CP_GFX_HQD_CNTL__KMD_QUEUE",
+            "CP_GFX_HQD_CNTL__RB_NON_PRIV",
+            "CP_RB_DOORBELL_CONTROL__DOORBELL_OFFSET",
+            "CP_RB_DOORBELL_CONTROL__DOORBELL_EN",
+            "CP_MQD_CONTROL__VMID",
+            "CP_HQD_VMID__VMID",
+            "CP_HQD_EOP_CONTROL__EOP_SIZE",
+            "CP_HQD_PQ_CONTROL__QUEUE_SIZE",
+            "CP_HQD_PQ_CONTROL__RPTR_BLOCK_SIZE",
+            "CP_HQD_PQ_CONTROL__UNORD_DISPATCH",
+            "CP_HQD_PQ_CONTROL__TUNNEL_DISPATCH",
+            "CP_HQD_PQ_CONTROL__PRIV_STATE",
+            "CP_HQD_PQ_CONTROL__KMD_QUEUE",
+            "CP_HQD_PQ_CONTROL__NO_UPDATE_RPTR",
+            "CP_HQD_PQ_DOORBELL_CONTROL__DOORBELL_OFFSET",
+            "CP_HQD_PQ_DOORBELL_CONTROL__DOORBELL_EN",
+            "CP_HQD_PQ_DOORBELL_CONTROL__DOORBELL_SOURCE",
+            "CP_HQD_PQ_DOORBELL_CONTROL__DOORBELL_HIT",
+            "CP_HQD_PERSISTENT_STATE__PRELOAD_SIZE",
+            "RLC_RLCS_BOOTLOAD_STATUS__BOOTLOAD_COMPLETE",
+            "RLC_SRM_CNTL__AUTO_INCR_ADDR",
+            "RLC_SRM_CNTL__SRM_ENABLE",
+            "SH_MEM_CONFIG__ADDRESS_MODE",
+            "SH_MEM_CONFIG__ALIGNMENT_MODE",
+            "SH_MEM_CONFIG__INITIAL_INST_PREFETCH",
+            "SH_MEM_BASES__PRIVATE_BASE",
+            "SH_MEM_BASES__SHARED_BASE",
+            "RLC_SAFE_MODE__CMD",
+            "RLC_SAFE_MODE__MESSAGE",
+            "RLC_CGTT_MGCG_OVERRIDE__GFXIP_CGCG_OVERRIDE",
+            "RLC_CGTT_MGCG_OVERRIDE__GFXIP_CGLS_OVERRIDE",
+            "RLC_CGTT_MGCG_OVERRIDE__GFXIP_GFX3D_CG_OVERRIDE",
+            "RLC_CGTT_MGCG_OVERRIDE__GRBM_CGTT_SCLK_OVERRIDE",
+            "RLC_CGTT_MGCG_OVERRIDE__RLC_CGTT_SCLK_OVERRIDE",
+            "RLC_CGTT_MGCG_OVERRIDE__GFXIP_MGCG_OVERRIDE",
+            "RLC_CGTT_MGCG_OVERRIDE__GFXIP_REPEATER_FGCG_OVERRIDE",
+            "RLC_CGTT_MGCG_OVERRIDE__RLC_REPEATER_FGCG_OVERRIDE",
+            "RLC_CGTT_MGCG_OVERRIDE__GFXIP_FGCG_OVERRIDE",
+            "RLC_CGTT_MGCG_OVERRIDE__PERFMON_CLOCK_STATE",
+            "RLC_CGCG_CGLS_CTRL__CGCG_GFX_IDLE_THRESHOLD",
+            "RLC_CGCG_CGLS_CTRL__CGCG_EN",
+            "RLC_CGCG_CGLS_CTRL__CGLS_REP_COMPANSAT_DELAY",
+            "RLC_CGCG_CGLS_CTRL__CGLS_EN",
+            "RLC_CGCG_CGLS_CTRL_3D__CGCG_GFX_IDLE_THRESHOLD",
+            "RLC_CGCG_CGLS_CTRL_3D__CGCG_EN",
+            "RLC_CGCG_CGLS_CTRL_3D__CGLS_REP_COMPANSAT_DELAY",
+            "RLC_CGCG_CGLS_CTRL_3D__CGLS_EN",
+            "CP_RB_WPTR_POLL_CNTL__POLL_FREQUENCY",
+            "CP_RB_WPTR_POLL_CNTL__IDLE_POLL_COUNT",
+            "CP_INT_CNTL__CNTX_BUSY_INT_ENABLE",
+            "CP_INT_CNTL__CNTX_EMPTY_INT_ENABLE",
+            "CP_INT_CNTL__CMP_BUSY_INT_ENABLE",
+            "CP_INT_CNTL__GFX_IDLE_INT_ENABLE",
+            "CP_INT_CNTL_RING0__CNTX_BUSY_INT_ENABLE",
+            "CP_INT_CNTL_RING0__CNTX_EMPTY_INT_ENABLE",
+            "CP_INT_CNTL_RING0__CMP_BUSY_INT_ENABLE",
+            "CP_INT_CNTL_RING0__GFX_IDLE_INT_ENABLE",
+            "SDMA0_RLC_CGCG_CTRL__CGCG_INT_ENABLE",
+            "SDMA1_RLC_CGCG_CTRL__CGCG_INT_ENABLE",
+            "COMPUTE_DISPATCH_INITIATOR__COMPUTE_SHADER_EN",
+            "COMPUTE_DISPATCH_INITIATOR__FORCE_START_AT_000",
+            "COMPUTE_DISPATCH_INITIATOR__CS_W32_EN",
+            "CB_COLOR0_INFO__FORMAT",
+            "CB_COLOR0_INFO__NUMBER_TYPE",
+            "CB_COLOR0_INFO__COMP_SWAP",
+            "CB_COLOR0_INFO__BLEND_CLAMP",
+            "CB_COLOR0_INFO__SIMPLE_FLOAT",
+            "CB_COLOR0_INFO__ROUND_MODE",
+            "CB_COLOR0_VIEW__SLICE_START",
+            "CB_COLOR0_VIEW__SLICE_MAX",
+            "CB_COLOR0_VIEW2__MIP_LEVEL",
+            "CB_COLOR0_ATTRIB2__MIP0_HEIGHT",
+            "CB_COLOR0_ATTRIB2__MIP0_WIDTH",
+            "CB_COLOR0_ATTRIB3__MIP0_DEPTH",
+            "CB_COLOR0_ATTRIB3__MAX_MIP",
+            "CB_COLOR0_ATTRIB3__RESOURCE_TYPE",
+            "CB_COLOR0_ATTRIB3__COLOR_SW_MODE",
+            "CB_COLOR0_FDCC_CONTROL__MAX_UNCOMPRESSED_BLOCK_SIZE",
+            "CB_TARGET_MASK__TARGET0_ENABLE",
+            "PA_SC_WINDOW_SCISSOR_TL__TL_X",
+            "PA_SC_WINDOW_SCISSOR_TL__TL_Y",
+            "PA_SC_WINDOW_SCISSOR_BR__BR_X",
+            "PA_SC_WINDOW_SCISSOR_BR__BR_Y",
+            "PA_SC_SCREEN_SCISSOR_TL__TL_X",
+            "PA_SC_SCREEN_SCISSOR_TL__TL_Y",
+            "PA_SC_SCREEN_SCISSOR_BR__BR_X",
+            "PA_SC_SCREEN_SCISSOR_BR__BR_Y",
+            "PA_SC_VPORT_SCISSOR_0_TL__TL_X",
+            "PA_SC_VPORT_SCISSOR_0_TL__TL_Y",
+            "PA_SC_VPORT_SCISSOR_0_BR__BR_X",
+            "PA_SC_VPORT_SCISSOR_0_BR__BR_Y",
+            "CB_COLOR0_INFO__BLEND_BYPASS",
+            "CB_COLOR0_FDCC_CONTROL__ENABLE_MAX_COMP_FRAG_OVERRIDE",
+            "CB_COLOR0_ATTRIB__FORCE_DST_ALPHA_1",
+            "CB_COLOR0_BASE_EXT__BASE_256B",
+            "CB_COLOR_CONTROL__MODE",
+            "CB_COLOR_CONTROL__ROP3",
+            "DB_Z_INFO__FORMAT",
+            "DB_STENCIL_INFO__FORMAT",
+            "DB_STENCIL_INFO__TILE_STENCIL_DISABLE",
+            "PA_SU_SC_MODE_CNTL__CULL_FRONT",
+            "PA_SU_SC_MODE_CNTL__CULL_BACK",
+            "PA_SU_SC_MODE_CNTL__FACE",
+            "PA_SU_SC_MODE_CNTL__POLYMODE_FRONT_PTYPE",
+            "PA_SU_SC_MODE_CNTL__POLYMODE_BACK_PTYPE",
+            "PA_CL_CLIP_CNTL__DX_CLIP_SPACE_DEF",
+            "PA_CL_CLIP_CNTL__DX_LINEAR_ATTR_CLIP_ENA",
+            "PA_CL_VTE_CNTL__VPORT_X_SCALE_ENA",
+            "PA_CL_VTE_CNTL__VPORT_X_OFFSET_ENA",
+            "PA_CL_VTE_CNTL__VPORT_Y_SCALE_ENA",
+            "PA_CL_VTE_CNTL__VPORT_Y_OFFSET_ENA",
+            "PA_CL_VTE_CNTL__VPORT_Z_SCALE_ENA",
+            "PA_CL_VTE_CNTL__VPORT_Z_OFFSET_ENA",
+            "PA_CL_VTE_CNTL__VTX_W0_FMT",
+            "VGT_PRIMITIVE_TYPE__PRIM_TYPE",
+            "CB_BLEND0_CONTROL__COLOR_SRCBLEND",
+            "CB_BLEND0_CONTROL__COLOR_COMB_FCN",
+            "CB_BLEND0_CONTROL__COLOR_DESTBLEND",
+            "CB_BLEND0_CONTROL__ALPHA_SRCBLEND",
+            "CB_BLEND0_CONTROL__ALPHA_COMB_FCN",
+            "CB_BLEND0_CONTROL__ALPHA_DESTBLEND",
+            "CB_BLEND0_CONTROL__SEPARATE_ALPHA_BLEND",
+            "CB_BLEND0_CONTROL__ENABLE",
+            "CB_BLEND0_CONTROL__DISABLE_ROP3",
+            "CB_COLOR_CONTROL__DISABLE_DUAL_QUAD",
+            "CB_TARGET_MASK__TARGET1_ENABLE",
+            "CB_TARGET_MASK__TARGET2_ENABLE",
+            "CB_TARGET_MASK__TARGET3_ENABLE",
+            "CB_TARGET_MASK__TARGET4_ENABLE",
+            "CB_TARGET_MASK__TARGET5_ENABLE",
+            "CB_TARGET_MASK__TARGET6_ENABLE",
+            "CB_TARGET_MASK__TARGET7_ENABLE",
+            "DB_DEPTH_CONTROL__Z_ENABLE",
+            "DB_DEPTH_CONTROL__Z_WRITE_ENABLE",
+            "DB_DEPTH_CONTROL__ZFUNC",
+            "DB_DEPTH_CONTROL__DEPTH_BOUNDS_ENABLE",
+            "DB_DEPTH_CONTROL__STENCIL_ENABLE",
+            "DB_DEPTH_CONTROL__BACKFACE_ENABLE",
+            "DB_DEPTH_CONTROL__STENCILFUNC",
+            "DB_DEPTH_CONTROL__STENCILFUNC_BF",
+            "DB_STENCIL_CONTROL__STENCILFAIL",
+            "DB_STENCIL_CONTROL__STENCILZPASS",
+            "DB_STENCIL_CONTROL__STENCILZFAIL",
+            "DB_STENCIL_CONTROL__STENCILFAIL_BF",
+            "DB_STENCIL_CONTROL__STENCILZPASS_BF",
+            "DB_STENCIL_CONTROL__STENCILZFAIL_BF",
+            "DB_STENCIL_REF__TESTVAL",
+            "DB_STENCIL_REF__TESTVAL_BF",
+            "DB_STENCIL_READ_MASK__TESTMASK",
+            "DB_STENCIL_READ_MASK__TESTMASK_BF",
+            "DB_STENCIL_WRITE_MASK__WRITEMASK",
+            "DB_STENCIL_WRITE_MASK__WRITEMASK_BF",
+            "DB_RENDER_OVERRIDE__FORCE_STENCIL_READ",
+            "DB_RENDER_OVERRIDE2__CENTROID_COMPUTATION_MODE",
+            "DB_RENDER_OVERRIDE2__DECOMPRESS_Z_ON_FLUSH",
+            "PA_SU_POLY_OFFSET_DB_FMT_CNTL__POLY_OFFSET_NEG_NUM_DB_BITS",
+            "PA_SU_POLY_OFFSET_DB_FMT_CNTL__POLY_OFFSET_DB_IS_FLOAT_FMT",
+            "PA_SU_SC_MODE_CNTL__POLY_OFFSET_FRONT_ENABLE",
+            "PA_SU_SC_MODE_CNTL__POLY_OFFSET_BACK_ENABLE",
+            "PA_SU_SC_MODE_CNTL__POLY_OFFSET_PARA_ENABLE",
+            "PA_SU_SC_MODE_CNTL__POLY_MODE",
+            "PA_SU_LINE_CNTL__WIDTH",
+            "PA_SC_LINE_STIPPLE_RESET__AUTO_RESET_CNTL",
+            "PA_CL_CLIP_CNTL__ZCLIP_NEAR_DISABLE",
+            "PA_CL_CLIP_CNTL__ZCLIP_FAR_DISABLE",
+            "PA_CL_CLIP_CNTL__DX_RASTERIZATION_KILL",
+            "DB_VIEWPORT_CONTROL__DISABLE_VIEWPORT_CLAMP",
+            "DB_DEPTH_VIEW__SLICE_START",
+            "DB_DEPTH_VIEW__SLICE_MAX",
+            "DB_DEPTH_VIEW1__MIPID",
+            "DB_DEPTH_VIEW1__Z_READ_ONLY",
+            "DB_DEPTH_VIEW1__STENCIL_READ_ONLY",
+            "DB_DEPTH_SIZE_XY__X_MAX",
+            "DB_DEPTH_SIZE_XY__Y_MAX",
+            "DB_Z_INFO__NUM_SAMPLES",
+            "DB_Z_INFO__SW_MODE",
+            "DB_Z_INFO__MAXMIP",
+            "DB_STENCIL_INFO__SW_MODE",
+            "DB_Z_READ_BASE_HI__BASE_HI",
+            "GE_MULTI_PRIM_IB_RESET_EN__RESET_EN",
+            "GE_MULTI_PRIM_IB_RESET_EN__DISABLE_FOR_AUTO_INDEX",
+            "VGT_INDEX_TYPE__INDEX_TYPE",
+            "DB_Z_WRITE_BASE_HI__BASE_HI",
+            "DB_STENCIL_READ_BASE_HI__BASE_HI",
+            "DB_STENCIL_WRITE_BASE_HI__BASE_HI",
+            "SPI_SHADER_GS_OUT_CONFIG_PS__VS_EXPORT_COUNT",
+            "SPI_SHADER_GS_OUT_CONFIG_PS__PRIM_EXPORT_COUNT",
+            "SPI_SHADER_GS_OUT_CONFIG_PS__NO_PC_EXPORT",
+            "SPI_SHADER_GS_OUT_CONFIG_PS__NUM_INTERP",
+            "SPI_PS_IN_CONTROL__PS_W32_EN",
+            "SPI_SHADER_IDX_FORMAT__IDX0_EXPORT_FORMAT",
+            "SPI_SHADER_POS_FORMAT__POS0_EXPORT_FORMAT",
+            "SPI_SHADER_Z_FORMAT__Z_EXPORT_FORMAT",
+            "SPI_BARYC_CNTL__POS_FLOAT_LOCATION",
+            "SPI_BARYC_CNTL__POS_FLOAT_ULC",
+            "SPI_BARYC_CNTL__FRONT_FACE_ALL_BITS",
+            "SPI_PS_INPUT_CNTL_0__OFFSET",
+            "SPI_PS_INPUT_CNTL_0__DEFAULT_VAL",
+            "SPI_PS_INPUT_CNTL_0__FLAT_SHADE",
+            "DB_SHADER_CONTROL__Z_EXPORT_ENABLE",
+            "DB_SHADER_CONTROL__Z_ORDER",
+            "DB_SHADER_CONTROL__KILL_ENABLE",
+            "DB_SHADER_CONTROL__DEPTH_BEFORE_SHADER",
+            "DB_SHADER_CONTROL__EXEC_ON_HIER_FAIL",
+            "DB_SHADER_CONTROL__EXEC_ON_NOOP",
+            "PA_SC_HISZ_CONTROL__ROUND",
+            "VGT_SHADER_STAGES_EN__GS_EN",
+            "VGT_SHADER_STAGES_EN__GS_W32_EN",
+            "VGT_SHADER_STAGES_EN__PRIMGEN_PASSTHRU_NO_MSG",
+            "VGT_GS_INSTANCE_CNT__ENABLE",
+            "VGT_GS_INSTANCE_CNT__CNT",
+            "GE_MAX_OUTPUT_PER_SUBGROUP__MAX_VERTS_PER_SUBGROUP",
+            "GE_NGG_SUBGRP_CNTL__PRIM_AMP_FACTOR",
+            "GE_CNTL__PRIMS_PER_SUBGRP",
+            "GE_CNTL__VERTS_PER_SUBGRP",
+            "GE_CNTL__PRIM_GRP_SIZE",
+            "GE_CNTL__DIS_PG_SIZE_ADJUST_FOR_STRIP",
+            "VGT_GS_OUT_PRIM_TYPE__OUTPRIM_TYPE",
+            "SX_BLEND_OPT_CONTROL__MRT0_COLOR_OPT_DISABLE",
+            "SX_BLEND_OPT_CONTROL__MRT0_ALPHA_OPT_DISABLE",
+            "PA_SC_MODE_CNTL_0__VPORT_SCISSOR_ENABLE",
+            "PA_SC_MODE_CNTL_0__ALTERNATE_RBS_PER_TILE",
+            "PA_SC_MODE_CNTL_0__LINE_STIPPLE_ENABLE",
+            "PA_SC_MODE_CNTL_1__WALK_ALIGN8_PRIM_FITS_ST",
+            "PA_SC_MODE_CNTL_1__WALK_FENCE_ENABLE",
+            "PA_SC_MODE_CNTL_1__WALK_FENCE_SIZE",
+            "PA_SC_MODE_CNTL_1__SUPERTILE_WALK_ORDER_ENABLE",
+            "PA_SC_MODE_CNTL_1__TILE_WALK_ORDER_ENABLE",
+            "PA_SC_MODE_CNTL_1__MULTI_SHADER_ENGINE_PRIM_DISCARD_ENABLE",
+            "PA_SC_MODE_CNTL_1__FORCE_EOV_CNTDWN_ENABLE",
+            "PA_SC_MODE_CNTL_1__FORCE_EOV_REZ_ENABLE",
+            "DB_ALPHA_TO_MASK__ALPHA_TO_MASK_OFFSET0",
+            "DB_ALPHA_TO_MASK__ALPHA_TO_MASK_OFFSET1",
+            "DB_ALPHA_TO_MASK__ALPHA_TO_MASK_OFFSET2",
+            "DB_ALPHA_TO_MASK__ALPHA_TO_MASK_OFFSET3",
+            "DB_ALPHA_TO_MASK__OFFSET_ROUND",
+            "DB_EQAA__HIGH_QUALITY_INTERSECTIONS",
+            "DB_EQAA__STATIC_ANCHOR_ASSOCIATIONS",
+            "PA_SC_CONSERVATIVE_RASTERIZATION_CNTL__NULL_SQUAD_AA_MASK_ENABLE",
+            "PA_SC_SAMPLE_PROPERTIES__MAX_SAMPLE_DIST",
+            "PA_SU_HARDWARE_SCREEN_OFFSET__HW_SCREEN_OFFSET_X",
+            "PA_SU_HARDWARE_SCREEN_OFFSET__HW_SCREEN_OFFSET_Y",
+            "PA_SC_BINNER_CNTL_0__BINNING_MODE",
+            "PA_SC_BINNER_CNTL_0__BIN_SIZE_X_EXTEND",
+            "PA_SC_BINNER_CNTL_0__BIN_SIZE_Y_EXTEND",
+            "PA_SC_BINNER_CNTL_0__DISABLE_START_OF_PRIM",
+            "PA_SC_BINNER_CNTL_0__FPOVS_PER_BATCH",
+            "PA_SC_BINNER_CNTL_0__OPTIMAL_BIN_SELECTION",
+            "PA_SC_BINNER_CNTL_0__FLUSH_ON_BINNING_TRANSITION",
+            "GB_ADDR_CONFIG__NUM_PIPES"
+          ]
+        }
+      ],
+      "consts": [
+        {
+          "header": "drivers/gpu/drm/amd/amdgpu/gfx_v12_0.c",
+          "env_headers": [
+            "drivers/gpu/drm/amd/include/soc24_enum.h",
+            "drivers/gpu/drm/amd/include/asic_reg/gc/gc_12_0_0_sh_mask.h"
+          ],
+          "type": "u32",
+          "names": [
+            "DEFAULT_SH_MEM_CONFIG",
+            "regCP_GFX_MQD_CONTROL_DEFAULT",
+            "regCP_GFX_HQD_VMID_DEFAULT",
+            "regCP_GFX_HQD_QUEUE_PRIORITY_DEFAULT",
+            "regCP_GFX_HQD_QUANTUM_DEFAULT",
+            "regCP_GFX_HQD_CNTL_DEFAULT",
+            "regCP_RB_DOORBELL_CONTROL_DEFAULT",
+            "regCP_GFX_HQD_RPTR_DEFAULT",
+            "regCP_HQD_EOP_CONTROL_DEFAULT",
+            "regCP_MQD_CONTROL_DEFAULT",
+            "regCP_HQD_PQ_CONTROL_DEFAULT",
+            "regCP_HQD_PERSISTENT_STATE_DEFAULT",
+            "regCP_HQD_IB_CONTROL_DEFAULT"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/gc/gc_11_0_0_default.h",
+          "type": "u32",
+          "names": [
+            "regCP_HQD_QUANTUM_DEFAULT",
+            "regCP_HQD_IQ_TIMER_DEFAULT"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/include/soc24_enum.h",
+          "type": "u32",
+          "names": [
+            "SQ_SEL_X",
+            "SQ_OOB_COMPLETE",
+            "SQ_SEL_0",
+            "SQ_SEL_1",
+            "SQ_RSRC_IMG_1D",
+            "SQ_RSRC_IMG_2D",
+            "SQ_RSRC_IMG_3D",
+            "SQ_RSRC_IMG_CUBE",
+            "SQ_RSRC_IMG_1D_ARRAY",
+            "SQ_RSRC_IMG_2D_ARRAY",
+            "SQ_TEX_WRAP",
+            "SQ_TEX_MIRROR",
+            "SQ_TEX_CLAMP_LAST_TEXEL",
+            "SQ_TEX_MIRROR_ONCE_LAST_TEXEL",
+            "SQ_TEX_CLAMP_BORDER",
+            "SQ_TEX_DEPTH_COMPARE_NEVER",
+            "SQ_TEX_DEPTH_COMPARE_LESS",
+            "SQ_TEX_DEPTH_COMPARE_EQUAL",
+            "SQ_TEX_DEPTH_COMPARE_LESSEQUAL",
+            "SQ_TEX_DEPTH_COMPARE_GREATER",
+            "SQ_TEX_DEPTH_COMPARE_NOTEQUAL",
+            "SQ_TEX_DEPTH_COMPARE_GREATEREQUAL",
+            "SQ_TEX_DEPTH_COMPARE_ALWAYS",
+            "SQ_TEX_BORDER_COLOR_TRANS_BLACK",
+            "SQ_TEX_BORDER_COLOR_OPAQUE_BLACK",
+            "SQ_TEX_BORDER_COLOR_OPAQUE_WHITE",
+            "SQ_TEX_XY_FILTER_POINT",
+            "SQ_TEX_XY_FILTER_BILINEAR",
+            "SQ_TEX_XY_FILTER_ANISO_POINT",
+            "SQ_TEX_XY_FILTER_ANISO_BILINEAR",
+            "SQ_TEX_MIP_FILTER_POINT",
+            "SQ_TEX_MIP_FILTER_LINEAR",
+            "SQ_IMG_FILTER_MODE_BLEND",
+            "SQ_IMG_FILTER_MODE_MIN",
+            "SQ_IMG_FILTER_MODE_MAX"
+          ]
+        }
+      ],
+      "golden": [
+        {
+          "header": "drivers/gpu/drm/amd/amdgpu/gfx_v12_0.c",
+          "reg_header": "drivers/gpu/drm/amd/include/asic_reg/gc/gc_12_0_0_offset.h",
+          "tables": [
+            {
+              "c": "golden_settings_gc_12_0",
+              "rust": "GOLDEN_SETTINGS_GC_12_0"
+            },
+            {
+              "c": "golden_settings_gc_12_0_rev0",
+              "rust": "GOLDEN_SETTINGS_GC_12_0_REV0"
+            }
+          ]
+        }
+      ],
+      "cs_extents": [
+        {
+          "header": "drivers/gpu/drm/amd/amdgpu/clearstate_gfx12.h",
+          "tables": [
+            {
+              "c": "gfx12_SECT_CONTEXT_defs",
+              "rust": "GFX12_CS_EXTENTS"
+            }
+          ]
+        }
+      ],
+      "c_structs": [
+        {
+          "header": "drivers/gpu/drm/amd/include/v12_structs.h",
+          "type": "u64",
+          "structs": [
+            {
+              "c": "struct v12_compute_mqd",
+              "prefix": "CMQD",
+              "size": true,
+              "fields": [
+                "header",
+                "compute_pipelinestat_enable",
+                "compute_static_thread_mgmt_se0",
+                "compute_static_thread_mgmt_se1",
+                "compute_static_thread_mgmt_se2",
+                "compute_static_thread_mgmt_se3",
+                "compute_misc_reserved",
+                "cp_mqd_base_addr_lo",
+                "cp_mqd_base_addr_hi",
+                "cp_hqd_active",
+                "cp_hqd_vmid",
+                "cp_hqd_persistent_state",
+                "cp_hqd_quantum",
+                "cp_hqd_pq_base_lo",
+                "cp_hqd_pq_base_hi",
+                "cp_hqd_pq_rptr",
+                "cp_hqd_pq_rptr_report_addr_lo",
+                "cp_hqd_pq_rptr_report_addr_hi",
+                "cp_hqd_pq_wptr_poll_addr_lo",
+                "cp_hqd_pq_wptr_poll_addr_hi",
+                "cp_hqd_pq_doorbell_control",
+                "cp_hqd_pq_control",
+                "cp_hqd_ib_control",
+                "cp_hqd_iq_timer",
+                "cp_mqd_control",
+                "cp_hqd_eop_base_addr_lo",
+                "cp_hqd_eop_base_addr_hi",
+                "cp_hqd_eop_control",
+                "cp_hqd_pq_wptr_lo",
+                "cp_hqd_pq_wptr_hi",
+                "reserved_184"
+              ]
+            },
+            {
+              "c": "struct v12_gfx_mqd",
+              "prefix": "GMQD",
+              "size": true,
+              "fields": [
+                "shadow_base_lo",
+                "shadow_base_hi",
+                "fw_work_area_base_lo",
+                "fw_work_area_base_hi",
+                "cp_mqd_base_addr",
+                "cp_mqd_base_addr_hi",
+                "cp_gfx_hqd_active",
+                "cp_gfx_hqd_vmid",
+                "cp_gfx_hqd_queue_priority",
+                "cp_gfx_hqd_quantum",
+                "cp_gfx_hqd_base",
+                "cp_gfx_hqd_base_hi",
+                "cp_gfx_hqd_rptr",
+                "cp_gfx_hqd_rptr_addr",
+                "cp_gfx_hqd_rptr_addr_hi",
+                "cp_rb_wptr_poll_addr_lo",
+                "cp_rb_wptr_poll_addr_hi",
+                "cp_rb_doorbell_control",
+                "cp_gfx_hqd_cntl",
+                "cp_gfx_hqd_wptr",
+                "cp_gfx_hqd_wptr_hi",
+                "cp_gfx_mqd_control",
+                "fence_address_lo",
+                "fence_address_hi"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "output": "core/src/mes/v12_api_defs.rs",
+      "doc": "MES 12 scheduler API opcodes, version mask, queue types, priority levels, and compiled packet layouts/bitfields.",
+      "consts": [
+        {
+          "header": "drivers/gpu/drm/amd/amdgpu/amdgpu_mes.h",
+          "type": "u32",
+          "names": [
+            "AMDGPU_MES_VERSION_MASK"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/include/mes_v12_api_def.h",
+          "type": "u32",
+          "names": [
+            "API_FRAME_SIZE_IN_DWORDS",
+            "MES_API_TYPE_SCHEDULER",
+            "MES_SCH_API_SET_HW_RSRC",
+            "MES_SCH_API_ADD_QUEUE",
+            "MES_SCH_API_REMOVE_QUEUE",
+            "MES_SCH_API_SUSPEND",
+            "MES_SCH_API_RESUME",
+            "MES_SCH_API_QUERY_SCHEDULER_STATUS",
+            "MES_SCH_API_SET_HW_RSRC_1",
+            "MES_SCH_API_INV_TLBS",
+            "MES_QUEUE_TYPE_GFX",
+            "MES_QUEUE_TYPE_SCHQ",
+            "AMD_PRIORITY_LEVEL_NORMAL"
+          ]
+        }
+      ],
+      "c_structs": [
+        {
+          "header": "drivers/gpu/drm/amd/include/mes_v12_api_def.h",
+          "type": "usize",
+          "structs": [
+            {
+              "c": "union MES_API_HEADER",
+              "prefix": "MES_API_HEADER",
+              "bitfields": [
+                "type",
+                "opcode",
+                "dwsize"
+              ]
+            },
+            {
+              "c": "union MESAPI_SET_HW_RESOURCES",
+              "prefix": "MES_SET_HW_RSRC",
+              "size": true,
+              "fields": [
+                "g_sch_ctx_gpu_mc_ptr",
+                "gc_base",
+                "api_status",
+                {
+                  "c": "uint32_all",
+                  "rust": "FLAGS"
+                },
+                "oversubscription_timer",
+                "doorbell_info",
+                "os_tdr_timeout_in_sec"
+              ],
+              "bitfields": [
+                "disable_reset",
+                "use_different_vmid_compute",
+                "disable_mes_log",
+                "enable_level_process_quantum_check",
+                "enable_reg_active_poll",
+                "unmapped_doorbell_handling"
+              ]
+            },
+            {
+              "c": "union MESAPI_SET_HW_RESOURCES_1",
+              "prefix": "MES_SET_HW_RSRC_1",
+              "size": true,
+              "fields": [
+                "api_status",
+                "timestamp",
+                "mes_kiq_unmap_timeout",
+                "cleaner_shader_fence_mc_addr"
+              ]
+            },
+            {
+              "c": "union MESAPI__ADD_QUEUE",
+              "prefix": "MES_ADD_QUEUE",
+              "size": true,
+              "fields": [
+                "page_table_base_addr",
+                "doorbell_offset",
+                "mqd_addr",
+                "wptr_addr",
+                "queue_type",
+                "vm_context_cntl",
+                "api_status",
+                "pipe_id",
+                "queue_id"
+              ],
+              "bitfields": [
+                "map_legacy_kq"
+              ]
+            },
+            {
+              "c": "union MESAPI__REMOVE_QUEUE",
+              "prefix": "MES_REMOVE_QUEUE",
+              "size": true,
+              "fields": [
+                "doorbell_offset",
+                "gang_context_addr",
+                "api_status",
+                "queue_type"
+              ]
+            },
+            {
+              "c": "union MESAPI__SUSPEND",
+              "prefix": "MES_SUSPEND",
+              "size": true,
+              "fields": [
+                "gang_context_addr",
+                "suspend_fence_addr",
+                "api_status",
+                "doorbell_offset"
+              ],
+              "bitfields": [
+                "suspend_all_gangs"
+              ]
+            },
+            {
+              "c": "union MESAPI__RESUME",
+              "prefix": "MES_RESUME",
+              "size": true,
+              "fields": [
+                "gang_context_addr",
+                "api_status",
+                "doorbell_offset"
+              ],
+              "bitfields": [
+                "resume_all_gangs"
+              ]
+            },
+            {
+              "c": "union MESAPI__QUERY_MES_STATUS",
+              "prefix": "MES_QUERY_STATUS",
+              "size": true,
+              "fields": [
+                "subopcode",
+                "api_status",
+                "timestamp"
+              ]
+            },
+            {
+              "c": "union MESAPI__INV_TLBS",
+              "prefix": "MES_INV_TLBS",
+              "size": true,
+              "fields": [
+                "api_status",
+                {
+                  "c": "invalidate_tlbs.inv_sel",
+                  "rust": "INV_SEL"
+                },
+                {
+                  "c": "invalidate_tlbs.flush_type",
+                  "rust": "FLUSH_TYPE"
+                },
+                {
+                  "c": "invalidate_tlbs.inv_sel_id",
+                  "rust": "INV_SEL_ID"
+                },
+                {
+                  "c": "invalidate_tlbs.hub_id",
+                  "rust": "HUB_ID"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "output": "core/src/pm4_defs.rs",
+      "doc": "PM4 Type-3 packet opcodes and fields, release_mem/write_data flags, and VGT event types.",
+      "consts": [
+        {
+          "header": "drivers/gpu/drm/amd/amdgpu/nvd.h",
+          "type": "u32",
+          "names": [
+            "PACKET_TYPE3",
+            "PACKET3_NOP",
+            "PACKET3_WRITE_DATA",
+            "PACKET3_WAIT_REG_MEM",
+            "PACKET3_RELEASE_MEM",
+            "PACKET3_ACQUIRE_MEM",
+            "PACKET3_EVENT_WRITE",
+            "PACKET3_EVENT_WRITE__EVENT_INDEX__CS_PARTIAL_FLUSH",
+            "WR_CONFIRM",
+            "PACKET3_WRITE_DATA__DST_SEL__TC_L2",
+            "PACKET3_WRITE_DATA__DST_SEL__MEMORY",
+            "PACKET3_RELEASE_MEM_GCR_GLM_WB",
+            "PACKET3_RELEASE_MEM_GCR_GLV_INV",
+            "PACKET3_RELEASE_MEM_GCR_GL2_INV",
+            "PACKET3_RELEASE_MEM_GCR_GL2_WB",
+            "PACKET3_RELEASE_MEM_GCR_SEQ",
+            "PACKET3_INDIRECT_BUFFER",
+            "PACKET3_DMA_DATA",
+            "PACKET3_DMA_DATA_CP_SYNC",
+            "PACKET3_DMA_DATA_CMD_RAW_WAIT",
+            "PACKET3_DISPATCH_DIRECT",
+            "PACKET3_SET_SH_REG",
+            "PACKET3_SET_SH_REG_INDEX",
+            "PACKET3_SET_SH_REG_START",
+            "PACKET3_SET_CONTEXT_REG",
+            "PACKET3_SET_CONTEXT_REG_START",
+            "PACKET3_SET_UCONFIG_REG_INDEX",
+            "PACKET3_SET_UCONFIG_REG_START",
+            "PACKET3_SET_UCONFIG_REG",
+            "PACKET3_CONTEXT_CONTROL",
+            "PACKET3_SET_BASE",
+            "PACKET3_INDEX_BASE",
+            "PACKET3_INDEX_BUFFER_SIZE",
+            "PACKET3_NUM_INSTANCES",
+            "PACKET3_DRAW_INDEX_AUTO",
+            "PACKET3_DRAW_INDEX_2"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/include/soc24_enum.h",
+          "type": "u32",
+          "names": [
+            "BOTTOM_OF_PIPE_TS",
+            "CS_PARTIAL_FLUSH",
+            "CACHE_FLUSH_AND_INV_TS_EVENT"
+          ]
+        }
+      ],
+      "shifts": [
+        {
+          "header": "drivers/gpu/drm/amd/amdgpu/nvd.h",
+          "names": [
+            "PACKET3_DMA_DATA_ENGINE",
+            "PACKET3_DMA_DATA_DST_SEL",
+            "PACKET3_DMA_DATA_SRC_SEL"
+          ]
+        }
+      ]
+    }
+  ]
+}
