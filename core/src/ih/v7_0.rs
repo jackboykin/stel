@@ -1,0 +1,241 @@
+use super::super::discovery_defs::OSSSYS_HWID;
+use super::super::error::Error;
+use super::super::gmc::v12_0::GmcConfig;
+use super::super::mem::{BlockAllocator, PAGE_SIZE, PageCarver};
+use super::super::nbif::v6_3_1_regs::AMDGPU_NAVI10_DOORBELL_IH;
+use super::super::platform::{Platform, field_set, rreg32, wreg32};
+use super::super::props::IpTable;
+use super::v7_0_regs::{
+    IH_DOORBELL_RPTR, IH_DOORBELL_RPTR_ENABLE, IH_DOORBELL_RPTR_OFFSET, IH_INT_FLOOD_CNTL,
+    IH_INT_FLOOD_CNTL_FLOOD_CNTL_ENABLE, IH_RB_BASE, IH_RB_BASE_HI, IH_RB_CNTL,
+    IH_RB_CNTL_ENABLE_INTR, IH_RB_CNTL_MC_RO, IH_RB_CNTL_MC_SNOOP, IH_RB_CNTL_MC_SPACE,
+    IH_RB_CNTL_MC_VMID, IH_RB_CNTL_RB_ENABLE, IH_RB_CNTL_RB_SIZE, IH_RB_CNTL_WPTR_OVERFLOW_CLEAR,
+    IH_RB_CNTL_WPTR_OVERFLOW_ENABLE, IH_RB_CNTL_WPTR_WRITEBACK_ENABLE, IH_RB_RPTR, IH_RB_WPTR,
+    IH_RB_WPTR_ADDR_HI, IH_RB_WPTR_ADDR_LO, IH_STORM_CLIENT_LIST_CNTL,
+    IH_STORM_CLIENT_LIST_CNTL_CLIENT18_IS_STORM_CLIENT,
+};
+
+/// 4 KiB IH ring holds 128 32-byte IV entries (`RB_SIZE = log2(4096/4) = 10`).
+pub const IH_RING_BYTES: usize = PAGE_SIZE as usize;
+const IH_RING_SIZE_LOG2_DW: u32 = 10;
+const IV_ENTRY_BYTES: u32 = 32;
+
+/// Minimal non-blocking I/O trait for the interrupt half.
+///
+/// Intentionally exposes neither sleep nor DMA allocation.
+pub trait IrqIo {
+    fn mmio_read32(&self, dword_offset: u32) -> u32;
+    fn mmio_write32(&self, dword_offset: u32, val: u32);
+    fn vram_read32(&self, byte_offset: u64) -> Result<u32, Error>;
+    fn doorbell_write64(&self, dword_index: u32, val: u64) -> Result<(), Error>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IrqEvent {
+    pub client_id: u8,
+    pub src_id: u8,
+    pub ring_id: u8,
+    pub vmid: u8,
+    pub pasid: u16,
+    pub src_data: [u32; 4],
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct IrqHandler {
+    ring_vram_offset: u64,
+    wptr_vram_offset: u64,
+    rptr: u32,
+    doorbell_dword: u32,
+    reg_ih_rb_rptr: u32,
+    reg_ih_rb_wptr: u32,
+}
+
+impl IrqHandler {
+    /// Drain pending IH ring entries into `out` and return how many events were decoded.
+    pub fn poll<I: IrqIo>(&mut self, io: &I, out: &mut [IrqEvent]) -> Result<usize, Error> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        let wptr_raw = io
+            .vram_read32(self.wptr_vram_offset)
+            .unwrap_or_else(|_| io.mmio_read32(self.reg_ih_rb_wptr));
+        let mask = (IH_RING_BYTES as u32) - 1;
+        let wptr = wptr_raw & mask;
+        let mut count = 0usize;
+
+        while self.rptr != wptr && count < out.len() {
+            let entry_off = self.ring_vram_offset + (self.rptr as u64);
+            let dw0 = io.vram_read32(entry_off)?;
+            let dw3 = io.vram_read32(entry_off + 12)?;
+            let d0 = io.vram_read32(entry_off + 16)?;
+            let d1 = io.vram_read32(entry_off + 20)?;
+            let d2 = io.vram_read32(entry_off + 24)?;
+            let d3 = io.vram_read32(entry_off + 28)?;
+
+            out[count] = IrqEvent {
+                client_id: (dw0 & 0xff) as u8,
+                src_id: ((dw0 >> 8) & 0xff) as u8,
+                ring_id: ((dw0 >> 16) & 0xff) as u8,
+                vmid: ((dw0 >> 24) & 0x0f) as u8,
+                pasid: (dw3 & 0xffff) as u16,
+                src_data: [d0, d1, d2, d3],
+            };
+            count += 1;
+            self.rptr = (self.rptr + IV_ENTRY_BYTES) & mask;
+        }
+
+        if count > 0 {
+            io.doorbell_write64(self.doorbell_dword, self.rptr as u64)?;
+            io.mmio_write32(self.reg_ih_rb_rptr, self.rptr);
+        }
+        Ok(count)
+    }
+
+    pub const fn ring_vram_offset(&self) -> u64 {
+        self.ring_vram_offset
+    }
+
+    pub const fn wptr_vram_offset(&self) -> u64 {
+        self.wptr_vram_offset
+    }
+}
+
+pub fn init<P: Platform>(
+    p: &P,
+    ips: &IpTable,
+    gmc: &GmcConfig,
+    vram: &mut BlockAllocator,
+    carver: &mut PageCarver,
+) -> Result<IrqHandler, Error> {
+    let ring_off = carver.alloc_page(vram)?;
+    let wptr_off = match carver.alloc_page(vram) {
+        Ok(o) => o,
+        Err(e) => {
+            carver.free_pages(vram, ring_off, 1);
+            return Err(e);
+        }
+    };
+    p.vram_zero(ring_off, IH_RING_BYTES)?;
+    p.vram_zero(wptr_off, PAGE_SIZE as usize)?;
+
+    let reg_cntl = ips.reg_offset(OSSSYS_HWID, IH_RB_CNTL)?;
+    let reg_rptr = ips.reg_offset(OSSSYS_HWID, IH_RB_RPTR)?;
+    let reg_wptr = ips.reg_offset(OSSSYS_HWID, IH_RB_WPTR)?;
+
+    let mut cntl = rreg32(p, reg_cntl);
+    cntl = field_set(cntl, IH_RB_CNTL_RB_ENABLE, 0);
+    cntl = field_set(cntl, IH_RB_CNTL_ENABLE_INTR, 0);
+    wreg32(p, reg_cntl, cntl);
+
+    let ring_mc = gmc.vram_to_mc(ring_off);
+    let wptr_mc = gmc.vram_to_mc(wptr_off);
+    let doorbell_dword = AMDGPU_NAVI10_DOORBELL_IH << 1;
+    program_ih_ring_regs(p, ips, ring_mc, wptr_mc, doorbell_dword)?;
+
+    // Enable ring with writeback into VRAM (MC_SPACE = 4 -> VRAM/FB).
+    cntl = field_set(cntl, IH_RB_CNTL_RB_SIZE, IH_RING_SIZE_LOG2_DW);
+    cntl = field_set(cntl, IH_RB_CNTL_WPTR_WRITEBACK_ENABLE, 1);
+    cntl = field_set(cntl, IH_RB_CNTL_WPTR_OVERFLOW_ENABLE, 1);
+    cntl = field_set(cntl, IH_RB_CNTL_WPTR_OVERFLOW_CLEAR, 1);
+    cntl = field_set(cntl, IH_RB_CNTL_MC_SPACE, 4);
+    cntl = field_set(cntl, IH_RB_CNTL_MC_SNOOP, 0);
+    cntl = field_set(cntl, IH_RB_CNTL_MC_RO, 0);
+    cntl = field_set(cntl, IH_RB_CNTL_MC_VMID, 0);
+    cntl = field_set(cntl, IH_RB_CNTL_RB_ENABLE, 1);
+    cntl = field_set(cntl, IH_RB_CNTL_ENABLE_INTR, 1);
+    wreg32(p, reg_cntl, cntl);
+
+    Ok(IrqHandler {
+        ring_vram_offset: ring_off,
+        wptr_vram_offset: wptr_off,
+        rptr: 0,
+        doorbell_dword,
+        reg_ih_rb_rptr: reg_rptr,
+        reg_ih_rb_wptr: reg_wptr,
+    })
+}
+
+fn program_ih_ring_regs<P: Platform>(
+    p: &P,
+    ips: &IpTable,
+    ring_mc: u64,
+    wptr_mc: u64,
+    doorbell_dword: u32,
+) -> Result<(), Error> {
+    wreg32(
+        p,
+        ips.reg_offset(OSSSYS_HWID, IH_RB_BASE)?,
+        (ring_mc >> 8) as u32,
+    );
+    wreg32(
+        p,
+        ips.reg_offset(OSSSYS_HWID, IH_RB_BASE_HI)?,
+        ((ring_mc >> 40) & 0xff) as u32,
+    );
+    wreg32(
+        p,
+        ips.reg_offset(OSSSYS_HWID, IH_RB_WPTR_ADDR_LO)?,
+        wptr_mc as u32,
+    );
+    wreg32(
+        p,
+        ips.reg_offset(OSSSYS_HWID, IH_RB_WPTR_ADDR_HI)?,
+        ((wptr_mc >> 32) & 0xffff) as u32,
+    );
+    wreg32(p, ips.reg_offset(OSSSYS_HWID, IH_RB_RPTR)?, 0);
+    wreg32(p, ips.reg_offset(OSSSYS_HWID, IH_RB_WPTR)?, 0);
+
+    let mut db = 0u32;
+    db = field_set(db, IH_DOORBELL_RPTR_OFFSET, doorbell_dword);
+    db = field_set(db, IH_DOORBELL_RPTR_ENABLE, 1);
+    wreg32(p, ips.reg_offset(OSSSYS_HWID, IH_DOORBELL_RPTR)?, db);
+
+    // Enable storm/flood control matching `ih_v7_0.c:353-360`.
+    let storm_reg = ips.reg_offset(OSSSYS_HWID, IH_STORM_CLIENT_LIST_CNTL)?;
+    wreg32(
+        p,
+        storm_reg,
+        field_set(
+            rreg32(p, storm_reg),
+            IH_STORM_CLIENT_LIST_CNTL_CLIENT18_IS_STORM_CLIENT,
+            1,
+        ),
+    );
+    let flood_reg = ips.reg_offset(OSSSYS_HWID, IH_INT_FLOOD_CNTL)?;
+    wreg32(
+        p,
+        flood_reg,
+        field_set(rreg32(p, flood_reg), IH_INT_FLOOD_CNTL_FLOOD_CNTL_ENABLE, 1),
+    );
+    Ok(())
+}
+
+pub fn disable<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
+    let reg_cntl = ips.reg_offset(OSSSYS_HWID, IH_RB_CNTL)?;
+    let mut cntl = rreg32(p, reg_cntl);
+    cntl = field_set(cntl, IH_RB_CNTL_RB_ENABLE, 0);
+    cntl = field_set(cntl, IH_RB_CNTL_ENABLE_INTR, 0);
+    wreg32(p, reg_cntl, cntl);
+    Ok(())
+}
+
+pub struct PlatformIrqIo<'a, P: Platform>(pub &'a P);
+
+impl<P: Platform> IrqIo for PlatformIrqIo<'_, P> {
+    fn mmio_read32(&self, dword_offset: u32) -> u32 {
+        rreg32(self.0, dword_offset)
+    }
+
+    fn mmio_write32(&self, dword_offset: u32, val: u32) {
+        wreg32(self.0, dword_offset, val);
+    }
+
+    fn vram_read32(&self, byte_offset: u64) -> Result<u32, Error> {
+        self.0.vram_read32(byte_offset)
+    }
+
+    fn doorbell_write64(&self, dword_index: u32, val: u64) -> Result<(), Error> {
+        self.0.write_barrier();
+        self.0.doorbell_write64(dword_index, val)
+    }
+}

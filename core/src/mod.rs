@@ -15,6 +15,7 @@ pub mod pm4_fields;
 #[rustfmt::skip]
 pub mod pm4_gcr_defs;
 pub mod props;
+pub mod vm;
 #[rustfmt::skip]
 pub mod vm_defs;
 
@@ -40,9 +41,11 @@ pub mod gmc {
     pub mod gfxhub_v12_0_regs;
     #[rustfmt::skip]
     pub mod mmhub_v4_1_0_regs;
+    pub mod v12_0;
 }
 
 pub mod ih {
+    pub mod v7_0;
     #[rustfmt::skip]
     pub mod v7_0_regs;
 }
@@ -53,6 +56,7 @@ pub mod mes {
 }
 
 pub mod nbif {
+    pub mod v6_3_1;
     #[rustfmt::skip]
     pub mod v6_3_1_regs;
 }
