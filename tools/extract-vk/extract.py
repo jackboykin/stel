@@ -1,0 +1,423 @@
+#!/usr/bin/env python3
+"""Extract Vulkan types, enumerants and commands from a pinned vk.xml into
+plain Rust, for the hand-kept list of names in manifest.json.
+
+Every struct and union also gets compile-time checks of its size and of each
+field's offset, taken from a C probe compiled against the same pin's
+vulkan_core.h, so a wrong mapping cannot build.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+import subprocess
+import sys
+import tempfile
+import tomllib
+import xml.etree.ElementTree as ET
+
+C_TYPES = {
+    "void": "c_void",
+    "char": "c_char",
+    "float": "f32",
+    "double": "f64",
+    "uint8_t": "u8",
+    "uint16_t": "u16",
+    "uint32_t": "u32",
+    "uint64_t": "u64",
+    "int8_t": "i8",
+    "int16_t": "i16",
+    "int32_t": "i32",
+    "int64_t": "i64",
+    "size_t": "usize",
+    "int": "i32",
+}
+BASE_TYPES = {
+    "VkBool32": "u32",
+    "VkFlags": "u32",
+    "VkFlags64": "u64",
+    "VkDeviceSize": "u64",
+    "VkDeviceAddress": "u64",
+    "VkSampleMask": "u32",
+}
+RUST_KEYWORDS = {"type", "fn", "match", "ref", "move", "loop", "in", "as", "impl"}
+
+
+def for_vulkan(el: ET.Element) -> bool:
+    api = el.get("api")
+    return api is None or "vulkan" in api.split(",")
+
+
+class Registry:
+    def __init__(self, root: ET.Element):
+        self.types: dict[str, ET.Element] = {}
+        for t in root.find("types"):
+            if t.tag != "type" or not for_vulkan(t):
+                continue
+            named = t.find("name") if t.find("name") is not None else t.find("proto/name")
+            name = t.get("name") or (named.text if named is not None else None)
+            if name:
+                self.types[name] = t
+        self.consts: dict[str, str] = {}
+        self.enumerants: dict[str, int] = {}
+        self.parent: dict[str, str] = {}
+        self.enum_rust: dict[str, str] = {}
+        self.aliases: dict[str, str] = {}
+        for enums in root.iter("enums"):
+            kind = enums.get("type")
+            if kind == "bitmask":
+                self.enum_rust[enums.get("name")] = "u64" if enums.get("bitwidth") == "64" else "u32"
+            elif kind == "enum":
+                self.enum_rust[enums.get("name")] = "i32"
+            for e in enums.iter("enum"):
+                if not for_vulkan(e):
+                    continue
+                name = e.get("name")
+                if e.get("alias"):
+                    self.aliases[name] = e.get("alias")
+                elif enums.get("name") == "API Constants":
+                    self.consts[name] = (e.get("type"), e.get("value"))
+                else:
+                    self.enumerants[name] = self.value(e, None)
+                    self.parent[name] = enums.get("name")
+        # An extension's own name and spec version.
+        self.ext_consts: dict[str, str] = {}
+        for ext in root.iter("extension"):
+            for e in ext.iter("enum"):
+                if e.get("extends") is None and e.get("value") is not None:
+                    self.ext_consts[e.get("name")] = e.get("value")
+        for parent in list(root.iter("feature")) + list(root.iter("extension")):
+            if not for_vulkan(parent) and parent.tag == "feature":
+                continue
+            ext_number = parent.get("number") if parent.tag == "extension" else None
+            for e in parent.iter("enum"):
+                if e.get("extends") is None or not for_vulkan(e):
+                    continue
+                name = e.get("name")
+                if e.get("alias"):
+                    self.aliases.setdefault(name, e.get("alias"))
+                    continue
+                self.enumerants.setdefault(name, self.value(e, ext_number))
+                self.parent.setdefault(name, e.get("extends"))
+        self.commands: dict[str, ET.Element] = {}
+        for c in root.find("commands"):
+            if not for_vulkan(c):
+                continue
+            if c.get("alias"):
+                self.aliases[c.get("name")] = c.get("alias")
+                continue
+            self.commands[c.find("proto/name").text] = c
+
+    @staticmethod
+    def value(e: ET.Element, ext_number: str | None) -> int:
+        if e.get("value") is not None:
+            v = e.get("value")
+            return int(v, 0)
+        if e.get("bitpos") is not None:
+            return 1 << int(e.get("bitpos"))
+        if e.get("offset") is not None:
+            number = int(e.get("extnumber") or ext_number)
+            v = 1_000_000_000 + (number - 1) * 1000 + int(e.get("offset"))
+            return -v if e.get("dir") == "-" else v
+        raise SystemExit(f"enum {e.get('name')} has no value")
+
+    def resolve(self, name: str) -> str:
+        while name in self.aliases:
+            name = self.aliases[name]
+        return name
+
+
+def rust_type(reg: Registry, base: str) -> str:
+    if base in C_TYPES:
+        return C_TYPES[base]
+    if base in BASE_TYPES:
+        return BASE_TYPES[base]
+    t = reg.types.get(base)
+    if t is not None and t.get("category") == "funcpointer":
+        # Driver-side callbacks are never called through these types.
+        return "*const c_void"
+    return base
+
+
+def member_decl(reg: Registry, m: ET.Element) -> tuple[str, str]:
+    """(field name, Rust type) for a <member> or <param>."""
+    base = m.find("type").text
+    name = m.find("name").text
+    text = (m.text or "") + "".join(
+        "".join(c.itertext()) + (c.tail or "") if c.tag != "comment" else (c.tail or "")
+        for c in m
+    )
+    after = text.split(name, 1)[1]
+    before = text.split(name, 1)[0]
+    stars = before.count("*")
+    consts = before.count("const")
+    ty = rust_type(reg, base)
+    if stars == 1:
+        ty = f"*{'const' if consts else 'mut'} {ty}"
+    elif stars == 2:
+        # `const char* const*`: the outer pointer's constness is the last const.
+        inner = "const" if consts >= 1 else "mut"
+        outer = "const" if consts >= 2 else "mut"
+        ty = f"*{outer} *{inner} {ty}"
+    if after.strip().startswith("["):
+        dims = []
+        enum = m.find("enum")
+        if enum is not None:
+            dims.append(enum.text)
+        else:
+            dims += [d.split("]")[0] for d in after.split("[")[1:]]
+        for d in reversed(dims):
+            ty = f"[{ty}; {d}]" if d.isdigit() else f"[{ty}; {d} as usize]"
+    if ":" in after:
+        raise SystemExit(f"bitfield member {name}: not supported")
+    rust_name = f"{name}_" if name in RUST_KEYWORDS else name
+    return rust_name, ty
+
+
+def emit_type(reg: Registry, name: str, out: list[str], probes: list[str]) -> None:
+    t = reg.types.get(name)
+    if t is None:
+        raise SystemExit(f"type {name} not in vk.xml")
+    if t.get("alias"):
+        out.append(f"pub type {name} = {t.get('alias')};")
+        return
+    cat = t.get("category")
+    if cat == "handle":
+        dispatchable = t.find("type").text == "VK_DEFINE_HANDLE"
+        out.append(f"pub type {name} = {'*mut c_void' if dispatchable else 'u64'};")
+    elif cat in ("enum",):
+        out.append(f"pub type {name} = {reg.enum_rust.get(name, 'i32')};")
+    elif cat == "bitmask":
+        base = t.find("type").text
+        out.append(f"pub type {name} = {BASE_TYPES[base]};")
+    elif cat in ("struct", "union"):
+        kw = "struct" if cat == "struct" else "union"
+        out.append("#[repr(C)]")
+        out.append("#[derive(Clone, Copy)]")
+        out.append(f"pub {kw} {name} {{")
+        fields = []
+        for m in t.findall("member"):
+            if not for_vulkan(m):
+                continue
+            fname, fty = member_decl(reg, m)
+            fields.append((fname, m.find("name").text))
+            out.append(f"    pub {fname}: {fty},")
+        out.append("}")
+        probes.append(f'    printf("SIZE {name} %zu\\n", sizeof({name}));')
+        for rust_name, c_name in fields:
+            probes.append(
+                f'    printf("OFF {name} {rust_name} %zu\\n", offsetof({name}, {c_name}));'
+            )
+    elif cat == "basetype" and name in BASE_TYPES:
+        out.append(f"pub type {name} = {BASE_TYPES[name]};")
+    else:
+        raise SystemExit(f"type {name}: category {cat} not supported")
+
+
+def emit_command(reg: Registry, name: str, out: list[str]) -> None:
+    c = reg.commands.get(reg.resolve(name))
+    if c is None:
+        raise SystemExit(f"command {name} not in vk.xml")
+    ret = c.find("proto/type").text
+    params = [member_decl(reg, p) for p in c.findall("param") if for_vulkan(p)]
+    # A C array parameter is a pointer to its first element (every one in
+    # vk.xml is const), so it passes as a pointer to the array.
+    params = [(n, f"*const {t}" if t.startswith("[") else t) for n, t in params]
+    args = ", ".join(f"{n}: {t}" for n, t in params)
+    ret_s = "" if ret == "void" else f" -> {rust_type(reg, ret)}"
+    out.append(f'pub type PFN_{name} = unsafe extern "system" fn({args}){ret_s};')
+
+
+DEVICE_HANDLES = {"VkDevice", "VkQueue", "VkCommandBuffer"}
+
+
+def emit_requires(reg: Registry, root: ET.Element, manifest: dict, out: list[str]) -> None:
+    """Every version's and named extension's commands, by require block, and
+    what each named extension depends on."""
+    names = {
+        n[: -len("_EXTENSION_NAME")]
+        for n in manifest.get("extension_constants", [])
+        if n.endswith("_EXTENSION_NAME")
+    }
+    providers = []
+    for f in root.findall("feature"):
+        if for_vulkan(f):
+            providers.append((f"VK_VERSION_{f.get('number').replace('.', '_')}", f))
+    extensions = []
+    for e in root.iter("extension"):
+        consts = [en.get("name") for en in e.iter("enum")]
+        if any(c and c.endswith("_EXTENSION_NAME") and c[: -len("_EXTENSION_NAME")] in names for c in consts):
+            providers.append((e.get("name"), e))
+            extensions.append(e)
+    out.append("/// The commands a version or extension (`by`) brings, needed once")
+    out.append("/// `depends` holds as well (vk.xml's expression: `,` is or, `+` is and;")
+    out.append("/// empty when unconditional). Device commands are those whose first")
+    out.append("/// parameter is a device, queue or command buffer.")
+    out.append("pub struct Require {")
+    out.append("    pub by: &'static str,")
+    out.append("    pub depends: &'static str,")
+    out.append("    pub instance: &'static [&'static str],")
+    out.append("    pub device: &'static [&'static str],")
+    out.append("}")
+    out.append("")
+    out.append("pub const REQUIRES: &[Require] = &[")
+    for by, el in providers:
+        for r in el.findall("require"):
+            if not for_vulkan(r):
+                continue
+            cmds = [c.get("name") for c in r.findall("command") if for_vulkan(c)]
+            if not cmds:
+                continue
+            level = {"instance": [], "device": []}
+            for c in cmds:
+                first = reg.commands[reg.resolve(c)].find("param/type").text
+                level["device" if first in DEVICE_HANDLES else "instance"].append(c)
+            lists = {k: ", ".join(f'"{c}"' for c in v) for k, v in level.items()}
+            out.append(
+                f'    Require {{ by: "{by}", depends: "{r.get("depends") or ""}", '
+                f'instance: &[{lists["instance"]}], device: &[{lists["device"]}] }},'
+            )
+    out.append("];")
+    out.append("")
+    out.append("/// Every feature structure a device can be asked for (`structextends`")
+    out.append("/// `VkPhysicalDeviceFeatures2`) by its type, and its members after the")
+    out.append("/// header, every one a `VkBool32`.")
+    out.append("pub const FEATURE_STRUCTS: &[(VkStructureType, usize)] = &[")
+    for name, t in reg.types.items():
+        if t.get("alias") or "VkPhysicalDeviceFeatures2" not in (t.get("structextends") or "").split(","):
+            continue
+        members = [m for m in t.findall("member") if for_vulkan(m)]
+        stype = members[0].get("values")
+        if stype is not None and reg.resolve(stype) not in reg.enumerants:
+            # Vulkan SC's own structures.
+            continue
+        if stype is None or [m.find("name").text for m in members[:2]] != ["sType", "pNext"]:
+            raise SystemExit(f"feature structure {name} has no header")
+        if any(m.find("type").text != "VkBool32" or "[" in "".join(m.itertext()) for m in members[2:]):
+            raise SystemExit(f"feature structure {name} holds more than VkBool32s")
+        out.append(f"    ({reg.enumerants[reg.resolve(stype)]}, {len(members) - 2}),")
+    out.append("];")
+    out.append("")
+    out.append("/// What an extension needs beside it, as a vk.xml expression.")
+    out.append("pub const EXTENSION_DEPENDS: &[(&str, &str)] = &[")
+    for e in extensions:
+        out.append(f'    ("{e.get("name")}", "{e.get("depends") or ""}"),')
+    out.append("];")
+    out.append("")
+
+
+def probe_layouts(include: pathlib.Path, probes: list[str]) -> list[str]:
+    src = "\n".join(
+        [
+            "#include <stddef.h>",
+            "#include <stdio.h>",
+            "#include <vulkan/vulkan_core.h>",
+            "int main(void) {",
+            *probes,
+            "    return 0;",
+            "}",
+        ]
+    )
+    with tempfile.TemporaryDirectory(prefix="stel-vk-") as tmp:
+        c = pathlib.Path(tmp) / "probe.c"
+        exe = pathlib.Path(tmp) / "probe"
+        c.write_text(src + "\n", encoding="utf-8")
+        res = subprocess.run(
+            ["cc", f"-I{include}", str(c), "-o", str(exe)], capture_output=True, text=True
+        )
+        if res.returncode != 0:
+            raise SystemExit(f"layout probe failed to compile:\n{res.stderr}")
+        run = subprocess.run([str(exe)], capture_output=True, text=True, check=True)
+    lines = []
+    for ln in run.stdout.splitlines():
+        parts = ln.split()
+        if parts[0] == "SIZE":
+            lines.append(f"const _: () = assert!(size_of::<{parts[1]}>() == {parts[2]});")
+        else:
+            lines.append(
+                f"const _: () = assert!(offset_of!({parts[1]}, {parts[2]}) == {parts[3]});"
+            )
+    return lines
+
+
+def generate(headers: pathlib.Path, pin: dict, manifest: dict) -> str:
+    root = ET.parse(headers / "registry" / "vk.xml").getroot()
+    reg = Registry(root)
+    out = [
+        "//! Vulkan types, enumerants and commands the driver uses.",
+        "//!",
+        f"//! Generated mechanically from Vulkan-Headers {pin['tag']} ({pin['commit']})",
+        "//! `registry/vk.xml` by `tools/extract-vk/extract.py`; layouts are checked",
+        "//! against the same pin's `vulkan_core.h`.",
+        "",
+        "#![allow(non_camel_case_types, non_snake_case, dead_code)]",
+        "",
+        "use core::ffi::{c_char, c_void};",
+        "use core::mem::{offset_of, size_of};",
+        "",
+    ]
+    for name in manifest["constants"]:
+        c_ty, v = reg.consts[name]
+        ty = C_TYPES[c_ty]
+        v = v.strip("()").rstrip("LUF")
+        v = f"!{v[1:].rstrip('LUF')}" if v.startswith("~") else v
+        out.append(f"pub const {name}: {ty} = {v};")
+    for name in manifest.get("extension_constants", []):
+        v = reg.ext_consts[name]
+        if v.startswith('"'):
+            out.append(f"pub const {name}: &core::ffi::CStr = c{v};")
+        else:
+            out.append(f"pub const {name}: u32 = {v};")
+    out.append("")
+    probes: list[str] = []
+    for name in manifest["types"]:
+        emit_type(reg, name, out, probes)
+    out.append("")
+    for name in manifest["enumerants"]:
+        real = reg.resolve(name)
+        if real not in reg.enumerants:
+            raise SystemExit(f"enumerant {name} not in vk.xml")
+        parent = reg.parent[real]
+        if parent not in manifest["types"]:
+            raise SystemExit(f"enumerant {name} needs its type {parent} in the manifest")
+        out.append(f"pub const {name}: {parent} = {reg.enumerants[real]};")
+    out.append("")
+    for name in manifest["commands"]:
+        emit_command(reg, name, out)
+    out.append("")
+    emit_requires(reg, root, manifest, out)
+    out += probe_layouts(headers / "include", probes)
+    return "\n".join(out) + "\n"
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--headers", type=pathlib.Path, required=True, help="pinned Vulkan-Headers checkout")
+    ap.add_argument("--check", action="store_true", help="verify the output matches the file on disk")
+    args = ap.parse_args()
+
+    tool = pathlib.Path(__file__).resolve().parent
+    pin = tomllib.loads((tool / "pin.toml").read_text(encoding="utf-8"))
+    head = subprocess.run(
+        ["git", "-C", str(args.headers), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    if head != pin["commit"]:
+        raise SystemExit(f"{args.headers} is at {head}, pinned {pin['commit']} ({pin['tag']})")
+    manifest = json.loads((tool / "manifest.json").read_text(encoding="utf-8"))
+    out_path = tool.parent.parent / manifest["output"]
+    content = generate(args.headers, pin, manifest)
+    if args.check:
+        if not out_path.exists() or out_path.read_text(encoding="utf-8") != content:
+            print(f"out of date: {manifest['output']}", file=sys.stderr)
+            return 1
+        print(f"verified {manifest['output']}")
+        return 0
+    out_path.write_text(content, encoding="utf-8")
+    print(f"wrote {manifest['output']}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

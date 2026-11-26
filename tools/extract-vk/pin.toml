@@ -1,0 +1,6 @@
+# Pinned Vulkan-Headers whose registry/vk.xml and include/ generate vk/src/vk_defs.rs.
+# Keep the checkout outside this repository and pass its root to tools/extract-vk/extract.py.
+
+repo = "https://github.com/KhronosGroup/Vulkan-Headers.git"
+tag = "v1.4.363"
+commit = "6802bb4733b63ed5efd3adb308a6c885ef180ea1"
