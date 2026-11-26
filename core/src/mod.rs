@@ -30,10 +30,14 @@ pub mod dcn {
 
 pub mod gc {
     pub mod v12_0;
+    pub mod v12_0_cb;
     #[rustfmt::skip]
     pub mod v12_0_cb_defs;
+    pub mod v12_0_db;
+    pub mod v12_0_rsrc;
     #[rustfmt::skip]
     pub mod v12_0_rsrc_defs;
+    pub mod v12_0_surface;
     #[cfg(test)]
     #[rustfmt::skip]
     pub mod v12_0_surface_cases;

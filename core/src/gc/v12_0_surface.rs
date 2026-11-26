@@ -1,0 +1,182 @@
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tiling {
+    Linear,
+    /// `AMD_FMT_MOD_TILE_GFX12_64K_2D`.
+    Swizzle64K2d,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dim {
+    D1,
+    D2,
+    /// Laid out on a 2d swizzle mode, each slice holds a whole mip chain,
+    /// as each layer of a 2d array does (addrlib's addressing).
+    D3,
+}
+
+/// The widest side the layout is checked to (the addrlib cases' largest).
+pub const MAX_SIDE: u32 = 32768;
+
+pub const MAX_LEVELS: usize = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Surface {
+    pub tiling: Tiling,
+    pub dim: Dim,
+    pub bpe: u32,
+    /// Samples per pixel, a power of two up to 8; more than one only tiled
+    /// and with one level.
+    pub samples: u32,
+    pub width: u32,
+    pub height: u32,
+    pub layers: u32,
+    pub levels: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Level {
+    /// Bytes from the layer's start. Levels in the mip tail share one block
+    /// at the layer's start and are placed inside it by the hardware.
+    pub offset: u64,
+    pub pitch: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Layout {
+    pub surface: Surface,
+    pub levels: [Level; MAX_LEVELS],
+    pub first_in_tail: u32,
+    pub layer_bytes: u64,
+    pub bytes: u64,
+    pub align: u64,
+}
+
+impl Layout {
+    /// The row pitch a linear 2d surface of one level and one layer has of
+    /// its own (mesa's 256-byte pitch), which descriptors state; None where
+    /// the hardware derives the pitch from the width.
+    pub fn custom_pitch(&self) -> Option<u32> {
+        custom_pitch(&self.surface).then_some(self.levels[0].pitch)
+    }
+}
+
+/// Mesa's 256-byte linear pitch: for 2d linear surfaces of one level, one
+/// layer and one sample only (`gfx12_compute_surface`).
+fn custom_pitch(s: &Surface) -> bool {
+    s.tiling == Tiling::Linear && s.dim == Dim::D2 && s.levels == 1 && s.layers == 1
+}
+
+const fn align(v: u32, a: u32) -> u32 {
+    v.div_ceil(a) * a
+}
+
+/// The layout of `s` by addrlib's gfx12 rules (`Gfx12Lib::GetMipOffset` and
+/// its helpers, with mesa's custom pitch), or None for a surface the rules
+/// do not cover.
+///
+/// The samples of a pixel sit together, so a multisampled surface lays out
+/// as one of elements that many times larger.
+/// A 2^n-byte block of 2^b-byte elements is 2^(n/2 - b/2) elements wide and
+/// 2^(n/2 - b/2 - b%2) high (linear: one row of 256 bytes). Levels too small
+/// for a block of their own share one, the mip tail: those no larger than
+/// half a block's width and a block's height, among the last twelve levels.
+/// The tail comes first in a layer, then the levels from the smallest up; a
+/// linear chain is placed smallest first too, and its rows are 128-byte
+/// multiples sized for the layer as 256-byte ones.
+pub fn layout(s: Surface) -> Option<Layout> {
+    let max_levels = 32 - s.width.max(s.height).leading_zeros();
+    let tiled_samples = s.samples == 1 || (s.tiling != Tiling::Linear && s.levels == 1);
+    if !s.bpe.is_power_of_two()
+        || s.bpe > 16
+        || !s.samples.is_power_of_two()
+        || s.samples > 8
+        || !tiled_samples
+        || (s.dim == Dim::D1 && s.height != 1)
+        || (s.dim == Dim::D3 && s.tiling == Tiling::Linear)
+        || s.width == 0
+        || s.height == 0
+        || s.layers == 0
+        || s.levels == 0
+        || s.levels > max_levels
+        || s.levels as usize > MAX_LEVELS
+    {
+        return None;
+    }
+    let bpe = s.bpe * s.samples;
+    let b = bpe.ilog2();
+    let linear = s.tiling == Tiling::Linear;
+    let block_log2: u32 = if linear { 8 } else { 16 };
+    let block = 1u64 << block_log2;
+    let (bw, bh) = if linear {
+        (1 << (8 - b), 1)
+    } else {
+        let w = block_log2 / 2 - b / 2;
+        (1 << w, 1 << (w - b % 2))
+    };
+    // A 64 KiB block's tail holds a level up to half its width (an even
+    // block log2 halves the width), and at most 16 - 4 levels.
+    let (tail_w, tail_h, tail_levels) = (bw / 2, bh, block_log2 - 4);
+    let has_tail = !linear && s.levels > 1;
+    let custom_pitch = custom_pitch(&s);
+
+    let mut levels = [Level::default(); MAX_LEVELS];
+    let mut sizes = [0u64; MAX_LEVELS];
+    let mut first_in_tail = s.levels;
+    let mut chain = 0u64;
+    for i in 0..s.levels {
+        let (w, h) = (s.width.div_ceil(1 << i), s.height.div_ceil(1 << i));
+        if has_tail && w <= tail_w && h <= tail_h && s.levels - i <= tail_levels {
+            first_in_tail = i;
+            chain += block;
+            break;
+        }
+        let (pitch, slice_pitch) = if linear {
+            let p = align(w, if custom_pitch { 256 } else { 128 } >> b);
+            (p, align(p, 256 >> b))
+        } else {
+            (align(w, bw), align(w, bw))
+        };
+        let height = align(h, bh);
+        let mut size = slice_pitch as u64 * height as u64 * bpe as u64;
+        if i == 0 && linear && s.layers == 1 {
+            // The last linear level in memory need not pad its rows out.
+            size = (pitch as u64 * height as u64 * bpe as u64).next_multiple_of(block);
+        }
+        levels[i as usize] = Level {
+            offset: 0,
+            pitch,
+            height,
+        };
+        sizes[i as usize] = size;
+        chain += size;
+    }
+
+    let mut offset = if first_in_tail < s.levels { block } else { 0 };
+    for i in (0..first_in_tail as usize).rev() {
+        levels[i].offset = offset;
+        offset += sizes[i];
+    }
+    // Inside the tail (`GetMipOrigin`): each level's place in the block, and
+    // its size as the tail's largest halved, in whole micro blocks.
+    let micro = 8 - b;
+    let (mw, mh) = (1 << (micro / 2 + micro % 2), 1 << (micro / 2));
+    let (mut w, mut h) = (tail_w, tail_h);
+    for i in first_in_tail..s.levels {
+        let m = (tail_levels - 1).saturating_sub(i - first_in_tail);
+        levels[i as usize] = Level {
+            offset: if m > 6 { 16 << m } else { (m as u64) << 8 },
+            pitch: align(w, mw),
+            height: align(h, mh),
+        };
+        (w, h) = ((w / 2).max(1), (h / 2).max(1));
+    }
+    Some(Layout {
+        surface: s,
+        levels,
+        first_in_tail,
+        layer_bytes: chain,
+        bytes: chain * s.layers as u64,
+        align: block,
+    })
+}
