@@ -1,3 +1,4 @@
+pub mod device;
 pub mod discovery;
 #[rustfmt::skip]
 pub mod discovery_defs;
@@ -5,6 +6,7 @@ pub mod error;
 pub mod fw;
 #[rustfmt::skip]
 pub mod fw_defs;
+pub mod iface;
 pub mod le;
 pub mod mem;
 pub mod platform;
