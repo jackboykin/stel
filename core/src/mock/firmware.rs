@@ -1,0 +1,132 @@
+use std::vec;
+use std::vec::Vec;
+
+use super::super::fw_defs::{
+    PSP_FW_TYPE_PSP_DBG_DRV, PSP_FW_TYPE_PSP_INTF_DRV, PSP_FW_TYPE_PSP_IPKEYMGR_DRV,
+    PSP_FW_TYPE_PSP_KDB, PSP_FW_TYPE_PSP_RAS_DRV, PSP_FW_TYPE_PSP_RL, PSP_FW_TYPE_PSP_SOC_DRV,
+    PSP_FW_TYPE_PSP_SOS, PSP_FW_TYPE_PSP_SPL, PSP_FW_TYPE_PSP_SYS_DRV, PSP_FW_TYPE_PSP_TOC,
+};
+
+fn write_common_hdr(
+    buf: &mut [u8],
+    hdr_sz: u32,
+    maj: u16,
+    min: u16,
+    ucode_ver: u32,
+    off: u32,
+    sz: u32,
+) {
+    let total = buf.len() as u32;
+    buf[0..4].copy_from_slice(&total.to_le_bytes());
+    buf[4..8].copy_from_slice(&hdr_sz.to_le_bytes());
+    buf[8..10].copy_from_slice(&maj.to_le_bytes());
+    buf[10..12].copy_from_slice(&min.to_le_bytes());
+    buf[16..20].copy_from_slice(&ucode_ver.to_le_bytes());
+    buf[20..24].copy_from_slice(&sz.to_le_bytes());
+    buf[24..28].copy_from_slice(&off.to_le_bytes());
+}
+
+pub(super) fn psp_package() -> Vec<u8> {
+    const TYPES: [u32; 11] = [
+        PSP_FW_TYPE_PSP_KDB,
+        PSP_FW_TYPE_PSP_SPL,
+        PSP_FW_TYPE_PSP_SYS_DRV,
+        PSP_FW_TYPE_PSP_SOC_DRV,
+        PSP_FW_TYPE_PSP_INTF_DRV,
+        PSP_FW_TYPE_PSP_DBG_DRV,
+        PSP_FW_TYPE_PSP_RAS_DRV,
+        PSP_FW_TYPE_PSP_IPKEYMGR_DRV,
+        PSP_FW_TYPE_PSP_SOS,
+        PSP_FW_TYPE_PSP_TOC,
+        PSP_FW_TYPE_PSP_RL,
+    ];
+    // Matches real psp_14_0_3_sos.bin: ucode_array_offset_bytes = 256, each entry's
+    // `offset_bytes` is relative to 256, and `$PS1` sits at `256 + offset_bytes + 16`.
+    let base = 256usize;
+    let entry_sz = 256usize;
+    let mut buf = vec![0u8; base + TYPES.len() * entry_sz];
+    write_common_hdr(
+        &mut buf,
+        256,
+        2,
+        1,
+        0x003a_1214,
+        base as u32,
+        (TYPES.len() * entry_sz) as u32,
+    );
+    buf[32..36].copy_from_slice(&(TYPES.len() as u32).to_le_bytes());
+    for (i, &ty) in TYPES.iter().enumerate() {
+        let rel_off = (i * entry_sz) as u32;
+        let rec = 40 + i * 16;
+        buf[rec..rec + 4].copy_from_slice(&ty.to_le_bytes());
+        buf[rec + 4..rec + 8].copy_from_slice(&0x003a_1214u32.to_le_bytes());
+        buf[rec + 8..rec + 12].copy_from_slice(&rel_off.to_le_bytes());
+        buf[rec + 12..rec + 16].copy_from_slice(&(entry_sz as u32).to_le_bytes());
+        let abs = base + rel_off as usize;
+        buf[abs + 16..abs + 20].copy_from_slice(b"$PS1");
+    }
+    buf
+}
+
+pub(super) fn smc() -> Vec<u8> {
+    let mut buf = vec![0xab; 512];
+    write_common_hdr(&mut buf, 256, 2, 0, 0x0068_0e00, 256, 256);
+    buf
+}
+
+pub(super) fn sdma_v3() -> Vec<u8> {
+    let mut buf = vec![0xcd; 512];
+    write_common_hdr(&mut buf, 256, 3, 0, 1, 256, 256);
+    buf[36..40].copy_from_slice(&256u32.to_le_bytes());
+    buf[40..44].copy_from_slice(&256u32.to_le_bytes());
+    buf
+}
+
+pub(super) fn imu() -> Vec<u8> {
+    let mut buf = vec![0x33; 512];
+    write_common_hdr(&mut buf, 256, 1, 0, 1, 256, 256);
+    buf[32..36].copy_from_slice(&128u32.to_le_bytes());
+    buf[40..44].copy_from_slice(&128u32.to_le_bytes());
+    buf
+}
+
+pub(super) fn rlc() -> Vec<u8> {
+    let mut buf = vec![0x44; 1024];
+    write_common_hdr(&mut buf, 256, 2, 2, 1, 256, 128);
+    for (sz_off, off_off, data_off) in [
+        (132, 136, 384u32),
+        (148, 152, 512),
+        (156, 160, 640),
+        (164, 168, 768),
+    ] {
+        buf[sz_off..sz_off + 4].copy_from_slice(&128u32.to_le_bytes());
+        buf[off_off..off_off + 4].copy_from_slice(&data_off.to_le_bytes());
+    }
+    buf
+}
+
+pub(super) fn rs64(ucode_ver: u32, start_addr: u64) -> Vec<u8> {
+    let mut buf = vec![0x55; 768];
+    write_common_hdr(&mut buf, 256, 2, 0, ucode_ver, 256, 512);
+    buf[36..40].copy_from_slice(&256u32.to_le_bytes());
+    buf[40..44].copy_from_slice(&256u32.to_le_bytes());
+    buf[44..48].copy_from_slice(&256u32.to_le_bytes());
+    buf[48..52].copy_from_slice(&512u32.to_le_bytes());
+    buf[52..56].copy_from_slice(&(start_addr as u32).to_le_bytes());
+    buf[56..60].copy_from_slice(&((start_addr >> 32) as u32).to_le_bytes());
+    buf
+}
+
+pub(super) fn uni_mes(fw_ver: u32) -> Vec<u8> {
+    let mut buf = vec![0x66; 768];
+    write_common_hdr(&mut buf, 256, 1, 0, 0, 256, 512);
+    buf[32..36].copy_from_slice(&0u32.to_le_bytes());
+    buf[36..40].copy_from_slice(&256u32.to_le_bytes());
+    buf[40..44].copy_from_slice(&256u32.to_le_bytes());
+    buf[48..52].copy_from_slice(&256u32.to_le_bytes());
+    buf[52..56].copy_from_slice(&512u32.to_le_bytes());
+    buf[56..60].copy_from_slice(&0x0000_4000u32.to_le_bytes());
+    buf[64..68].copy_from_slice(&0x0000_8000u32.to_le_bytes());
+    buf[256 + 96..256 + 100].copy_from_slice(&fw_ver.to_le_bytes());
+    buf
+}

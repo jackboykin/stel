@@ -1,0 +1,997 @@
+use std::vec;
+
+use super::device::Device;
+use super::discovery::parse_discovery_binary;
+use super::discovery_defs::{GC_HWID, MMHUB_HWID, MP0_HWID, MP1_HWID, NBIF_HWID};
+use super::error::ErrorKind;
+use super::fw_defs::KICKER_DEVICES;
+use super::gmc::v12_0::GmcConfig;
+use super::iface::{Interface, Local};
+use super::ih::v7_0::{IrqEvent, PlatformIrqIo};
+use super::mem::{BLOCK_SIZE, BlockAllocator, PAGES_PER_BLOCK, PageCarver};
+use super::mes::v12_api_defs::{
+    MES_SCH_API_ADD_QUEUE, MES_SCH_API_INV_TLBS, MES_SCH_API_QUERY_SCHEDULER_STATUS,
+    MES_SCH_API_REMOVE_QUEUE, MES_SCH_API_RESUME, MES_SCH_API_SET_HW_RSRC,
+    MES_SCH_API_SET_HW_RSRC_1, MES_SCH_API_SUSPEND,
+};
+use super::mock::{
+    MOCK_FB_OFFSET, MOCK_METRICS_COUNTER, MOCK_VRAM_BYTES, MockPlatform, NAVI48_DISCOVERY,
+};
+use super::platform::Platform;
+use super::pm4::{Pm4Builder, Ring};
+use super::props::{DeviceProps, IpVersion};
+use super::psp::gfx_if_defs::{
+    GFX_FW_TYPE_CP_MES, GFX_FW_TYPE_CP_MES_KIQ, GFX_FW_TYPE_IMU_D, GFX_FW_TYPE_IMU_I,
+    GFX_FW_TYPE_MES_KIQ_STACK, GFX_FW_TYPE_MES_STACK, GFX_FW_TYPE_REG_LIST,
+    GFX_FW_TYPE_RLC_DRAM_BOOT, GFX_FW_TYPE_RLC_G, GFX_FW_TYPE_RLC_IRAM,
+    GFX_FW_TYPE_RLC_RESTORE_LIST_GPM_MEM, GFX_FW_TYPE_RLC_RESTORE_LIST_SRM_MEM,
+    GFX_FW_TYPE_RS64_ME, GFX_FW_TYPE_RS64_ME_P0_STACK, GFX_FW_TYPE_RS64_MEC,
+    GFX_FW_TYPE_RS64_MEC_P0_STACK, GFX_FW_TYPE_RS64_MEC_P1_STACK, GFX_FW_TYPE_RS64_PFP,
+    GFX_FW_TYPE_RS64_PFP_P0_STACK, GFX_FW_TYPE_SDMA_UCODE_TH0, GFX_FW_TYPE_SMU, MBOX_STATUS_MASK,
+    PSP_BL__LOAD_SYSDRV,
+};
+use super::vm::{AddressSpace, MemType};
+use super::vm_defs::{
+    AMDGPU_PDE_PTE_GFX12, AMDGPU_PTE_EXECUTABLE, AMDGPU_PTE_READABLE, AMDGPU_PTE_VALID,
+    AMDGPU_PTE_WRITEABLE, MTYPE_NC, MTYPE_UC,
+};
+
+/// The card's own table parses to what amdgpu's sysfs `ip_discovery` and
+/// the rx 9070 xt's published 64 compute units say it holds.
+#[test]
+fn discovery_reads_the_cards_own_table() {
+    let mut props = DeviceProps::new();
+    parse_discovery_binary(NAVI48_DISCOVERY, &mut props).expect("the card's table parses");
+
+    let ip = |hw_id| props.ips.find(hw_id, 0).expect("ip block present");
+    let bases = |hw_id| {
+        let e = ip(hw_id);
+        e.bases[..e.num_bases as usize].to_vec()
+    };
+    assert_eq!(ip(GC_HWID).version, IpVersion::new(12, 0, 1));
+    assert_eq!(ip(MP0_HWID).version, IpVersion::new(14, 0, 3));
+    assert_eq!(ip(MP1_HWID).version, IpVersion::new(14, 0, 3));
+    assert_eq!(ip(NBIF_HWID).version, IpVersion::new(6, 3, 1));
+    assert_eq!(bases(GC_HWID), [0x1260, 0xa000, 0x1c000, 0x2402c00]);
+    assert_eq!(bases(MMHUB_HWID), [0x1a000, 0x2408800]);
+    assert_eq!(
+        bases(NBIF_HWID),
+        [0, 0x14, 0xd20, 0x10400, 0x241b000, 0x4040000]
+    );
+    assert_eq!(&bases(MP1_HWID)[..3], [0x16000, 0x16200, 0x1ce00]);
+
+    assert_eq!(props.gc.num_shader_engines, 4);
+    assert_eq!(props.gc.num_shader_arrays_per_se, 2);
+    assert_eq!(props.gc.num_cu_total, 64);
+    assert_eq!(props.gc.wave_size, 32);
+}
+
+#[test]
+fn discovery_refuses_a_corrupt_table() {
+    let mut bin = NAVI48_DISCOVERY.to_vec();
+    bin[0x100] ^= 1;
+    let err = parse_discovery_binary(&bin, &mut DeviceProps::new()).unwrap_err();
+    assert_eq!((err.kind, err.at), (ErrorKind::DiscoveryChecksum, 10));
+}
+
+#[test]
+fn vram_bitmap_reservations_exhaustion_and_carver_reclaim() {
+    let mut vram = BlockAllocator::new();
+    vram.init(16 * BLOCK_SIZE).unwrap();
+    assert_eq!(vram.total_blocks(), 16);
+
+    vram.reserve_range(0, 3 * 1024 * 1024);
+    vram.reserve_range(14 * BLOCK_SIZE, 2 * BLOCK_SIZE);
+    assert_eq!(vram.free_blocks(), 12);
+    assert!(vram.is_used(0) && vram.is_used(1) && !vram.is_used(2));
+    assert!(vram.is_used(14) && vram.is_used(15));
+
+    let mut carver = PageCarver::new();
+    let mut pages = vec![];
+    for _ in 0..(PAGES_PER_BLOCK + 1) {
+        pages.push(carver.alloc_page(&mut vram).unwrap());
+    }
+    assert_eq!(vram.free_blocks(), 10);
+    for p in pages {
+        carver.free_pages(&mut vram, p, 1);
+    }
+    assert_eq!(vram.free_blocks(), 12);
+
+    let mut held = vec![];
+    for _ in 0..12 {
+        held.push(vram.alloc_block().unwrap());
+    }
+    assert_eq!(
+        vram.alloc_block().map_err(|e| e.kind),
+        Err(ErrorKind::OutOfVram)
+    );
+    for b in held {
+        vram.free_block(b);
+    }
+    assert_eq!(vram.free_blocks(), 12);
+}
+
+#[test]
+fn gfx12_page_tables_map_2mib_huge_pdes_and_reject_conflicts() {
+    let p = MockPlatform::new(false, false);
+    let mut vram = BlockAllocator::new();
+    vram.init(MOCK_VRAM_BYTES as u64).unwrap();
+    vram.reserve_range(0, BLOCK_SIZE);
+    let mut carver = PageCarver::new();
+
+    let gmc = GmcConfig {
+        fb_offset: MOCK_FB_OFFSET,
+        ..Default::default()
+    };
+    let mut space = AddressSpace::init(&p, &gmc, &mut vram, &mut carver, 7).unwrap();
+    let b0 = vram.alloc_block().unwrap();
+    let b1 = vram.alloc_block().unwrap();
+    let va = space.reserve_va(2).unwrap();
+
+    space
+        .map_blocks(&p, &mut vram, &mut carver, va, &[b0, b1], MemType::Uc)
+        .unwrap();
+
+    let pde0 = space.read_pdb0_entry(&p, va).unwrap().unwrap();
+    let pde1 = space.read_pdb0_entry(&p, va + BLOCK_SIZE).unwrap().unwrap();
+
+    let expected_flags = AMDGPU_PDE_PTE_GFX12
+        | AMDGPU_PTE_VALID
+        | AMDGPU_PTE_READABLE
+        | AMDGPU_PTE_WRITEABLE
+        | AMDGPU_PTE_EXECUTABLE
+        | (MTYPE_UC << 54);
+    assert_eq!(pde0, gmc.vram_to_phys(b0.offset()) | expected_flags);
+    assert_eq!(pde1, gmc.vram_to_phys(b1.offset()) | expected_flags);
+    assert_ne!(MTYPE_NC, MTYPE_UC);
+
+    assert_eq!(
+        space
+            .map_blocks(&p, &mut vram, &mut carver, va, &[b0], MemType::Nc)
+            .map_err(|e| e.kind),
+        Err(ErrorKind::MappingConflict)
+    );
+
+    space.unmap_blocks(&p, va, 2).unwrap();
+    assert_eq!(space.read_pdb0_entry(&p, va).unwrap(), Some(0));
+    space.destroy(&mut vram, &mut carver);
+}
+
+#[test]
+fn an_address_space_reuses_the_va_it_unmapped() {
+    let p = MockPlatform::new(false, false);
+    let mut vram = BlockAllocator::new();
+    vram.init(MOCK_VRAM_BYTES as u64).unwrap();
+    vram.reserve_range(0, BLOCK_SIZE);
+    let mut carver = PageCarver::new();
+    let gmc = GmcConfig {
+        fb_offset: MOCK_FB_OFFSET,
+        ..Default::default()
+    };
+    let mut space = AddressSpace::init(&p, &gmc, &mut vram, &mut carver, 7).unwrap();
+    let blk = vram.alloc_block().unwrap();
+    let first = space.reserve_va(1).unwrap();
+    space.unmap_blocks(&p, first, 1).unwrap();
+    for _ in 0..40_000 {
+        let va = space.reserve_va(1).unwrap();
+        assert_eq!(va, first);
+        space
+            .map_blocks(&p, &mut vram, &mut carver, va, &[blk], MemType::Nc)
+            .unwrap();
+        space.unmap_blocks(&p, va, 1).unwrap();
+    }
+    space.destroy(&mut vram, &mut carver);
+}
+
+#[test]
+fn cold_bring_up_satisfies_oracle_invariants_and_lands_pm4_write() {
+    let mut dev = Device::bring_up(MockPlatform::new(false, true)).expect("cold bring-up");
+    dev.platform().assert_all_hardware_invariants();
+    assert!(!dev.reset_performed());
+    assert_eq!(dev.platform().smu_mode1_resets(), 0);
+    assert!(!dev.platform().aspm_l1_enabled());
+
+    let props = *dev.props();
+    assert!(props.scanout.active);
+    assert_eq!((props.scanout.width, props.scanout.height), (3840, 2160));
+    assert_eq!(dev.platform().vram_read32(0).unwrap(), 0x5ca0_1234);
+
+    assert_eq!(
+        (props.clocks.gfxclk.min_mhz, props.clocks.gfxclk.max_mhz),
+        (500, 2970)
+    );
+    assert_eq!(
+        (props.clocks.uclk.min_mhz, props.clocks.uclk.max_mhz),
+        (97, 1259)
+    );
+    assert_ne!(props.clocks.dpm_features_enabled, 0);
+    assert_eq!(dev.read_metrics().unwrap().counter, MOCK_METRICS_COUNTER);
+
+    // amdgpu's ucode order and tinygrad's: imu and rlc last, RLC_G just
+    // before autoload, the register list after.
+    assert_eq!(
+        dev.platform().psp_loaded_fw_types(),
+        vec![
+            GFX_FW_TYPE_SMU,
+            GFX_FW_TYPE_SDMA_UCODE_TH0,
+            GFX_FW_TYPE_RS64_PFP,
+            GFX_FW_TYPE_RS64_PFP_P0_STACK,
+            GFX_FW_TYPE_RS64_ME,
+            GFX_FW_TYPE_RS64_ME_P0_STACK,
+            GFX_FW_TYPE_RS64_MEC,
+            GFX_FW_TYPE_RS64_MEC_P0_STACK,
+            GFX_FW_TYPE_RS64_MEC_P1_STACK,
+            GFX_FW_TYPE_CP_MES,
+            GFX_FW_TYPE_MES_STACK,
+            GFX_FW_TYPE_CP_MES_KIQ,
+            GFX_FW_TYPE_MES_KIQ_STACK,
+            GFX_FW_TYPE_IMU_I,
+            GFX_FW_TYPE_IMU_D,
+            GFX_FW_TYPE_RLC_RESTORE_LIST_GPM_MEM,
+            GFX_FW_TYPE_RLC_RESTORE_LIST_SRM_MEM,
+            GFX_FW_TYPE_RLC_IRAM,
+            GFX_FW_TYPE_RLC_DRAM_BOOT,
+            GFX_FW_TYPE_RLC_G,
+            GFX_FW_TYPE_REG_LIST,
+        ]
+    );
+
+    let mes_ops = dev.platform().mes_opcodes();
+    assert!(mes_ops.contains(&(1, MES_SCH_API_SET_HW_RSRC)));
+    assert!(mes_ops.contains(&(1, MES_SCH_API_SET_HW_RSRC_1)));
+    assert!(mes_ops.contains(&(1, MES_SCH_API_ADD_QUEUE)));
+    assert!(mes_ops.contains(&(0, MES_SCH_API_SET_HW_RSRC)));
+    assert!(mes_ops.contains(&(0, MES_SCH_API_SET_HW_RSRC_1)));
+    assert!(mes_ops.contains(&(0, MES_SCH_API_QUERY_SCHEDULER_STATUS)));
+
+    let mut space = dev.create_address_space().unwrap();
+    let target_va = dev.alloc_and_map(&mut space, 1, MemType::Uc).unwrap();
+    let target = space
+        .mapped_block(dev.platform(), target_va)
+        .unwrap()
+        .unwrap();
+    assert!(target.offset() >= props.scanout.fb_size);
+    assert!(
+        dev.platform()
+            .mes_opcodes()
+            .contains(&(1, MES_SCH_API_INV_TLBS))
+    );
+    assert!(
+        !dev.platform()
+            .mes_opcodes()
+            .contains(&(0, MES_SCH_API_INV_TLBS))
+    );
+
+    let queue = dev.create_gfx_queue(&mut space, 0).unwrap();
+    let view = dev.platform().vram_view(1).unwrap();
+    dev.platform()
+        .vram_view_block(view, 0, queue.mem_block.offset())
+        .unwrap();
+    // SAFETY: `view` shows the queue's block.
+    let map = unsafe { queue.map(dev.platform(), &dev.props().ips, 0, view) };
+    let mut ring = Ring::new(map.unwrap());
+    let magic = [0xdead_beef, 0xcafe_babe, 0x1337_c0de, 0xfeed_face];
+    let mut pkt_buf = [0u32; 16];
+    let mut pm4 = Pm4Builder::new(&mut pkt_buf);
+    pm4.write_data(target_va + 64, &magic, false).unwrap();
+
+    let seq = ring.submit(pm4.dwords()).unwrap();
+    assert!(dev.platform().vram_read64(queue.fence_vram()).unwrap() >= seq);
+
+    for (i, &expected) in magic.iter().enumerate() {
+        let got = dev
+            .platform()
+            .vram_read32(target.offset() + 64 + (i as u64) * 4)
+            .unwrap();
+        assert_eq!(got, expected);
+    }
+
+    let mut irq = dev.irq_handler();
+    let ring_off = irq.ring_vram_offset();
+    let wptr_off = irq.wptr_vram_offset();
+    dev.platform()
+        .vram_write32(ring_off, 0x14 | (0xb5 << 8) | (1 << 16) | (2 << 24))
+        .unwrap();
+    dev.platform().vram_write32(ring_off + 12, 42).unwrap();
+    dev.platform()
+        .vram_write32(ring_off + 16, 0xabcd_1234)
+        .unwrap();
+    dev.platform().vram_write32(wptr_off, 32).unwrap();
+    let mut events = [IrqEvent {
+        client_id: 0,
+        src_id: 0,
+        ring_id: 0,
+        vmid: 0,
+        pasid: 0,
+        src_data: [0; 4],
+    }; 4];
+    let io = PlatformIrqIo(dev.platform());
+    assert_eq!(irq.poll(&io, &mut events).unwrap(), 1);
+    assert_eq!(
+        (events[0].client_id, events[0].src_id, events[0].pasid),
+        (0x14, 0xb5, 42)
+    );
+
+    dev.unmap_and_free(&mut space, target_va, 1).unwrap();
+    let ops_after = dev.platform().mes_opcodes();
+    assert!(ops_after.contains(&(0, MES_SCH_API_SUSPEND)));
+    assert!(ops_after.contains(&(0, MES_SCH_API_RESUME)));
+
+    dev.destroy_gfx_queue(queue, &mut space).unwrap();
+    assert!(
+        dev.platform()
+            .mes_opcodes()
+            .contains(&(0, MES_SCH_API_REMOVE_QUEUE))
+    );
+    dev.destroy_address_space(space);
+
+    let mock = dev.shutdown().expect("clean shutdown");
+    mock.assert_engines_quiesced();
+    assert_eq!(mock.vram_read32(0).unwrap(), 0x5ca0_1234);
+}
+
+#[test]
+fn warm_bring_up_triggers_mode1_reset_and_proves_c81_cleared() {
+    let dev = Device::bring_up(MockPlatform::new(true, false)).expect("warm bring-up");
+    dev.platform().assert_all_hardware_invariants();
+    assert!(dev.reset_performed());
+    assert_eq!(dev.platform().smu_mode1_resets(), 1);
+    assert_eq!(dev.platform().psp_bl_cmds().len(), 9);
+
+    let mut card = Local::from_device(dev).unwrap();
+    let mem = card.alloc(1).unwrap();
+    // PSP reported top-of-VRAM reservations (34+4 MiB) as VRAM offsets; if the
+    // driver wrongly subtracted mc_base it would saturate to 0 and eat bottom VRAM.
+    let vram_off = card.block_at(mem.va).unwrap().unwrap().offset();
+    assert!(
+        vram_off < 16 * 1024 * 1024,
+        "bottom VRAM was falsely reserved (got block at 0x{vram_off:x})"
+    );
+    let queue = card.create_queue().unwrap();
+    let mut ring = Ring::new(queue);
+
+    let mut buf = [0u32; 8];
+    let mut pm4 = Pm4Builder::new(&mut buf);
+    pm4.write_data(mem.va, &[0x4242_1337], true).unwrap();
+    let seq = ring.submit(pm4.dwords()).unwrap();
+    assert!(card.wait(&queue, seq, 1_000_000).unwrap());
+    // SAFETY: `mem` is live and its cpu view spans its blocks.
+    assert_eq!(
+        unsafe { core::ptr::read_volatile(mem.cpu.cast::<u32>()) },
+        0x4242_1337
+    );
+
+    card.destroy_queue(queue).unwrap();
+    card.free(mem).unwrap();
+    card.close().expect("clean shutdown");
+}
+
+/// Bring-up, a queue with one submission, free and shutdown write exactly
+/// the recorded sequence, cold and after a reset. The card ran this
+/// sequence; nothing else here pins its order. When a change is meant, set
+/// `STEL_TRACE` to a directory, compare `cold.txt` and `warm.txt` in it
+/// with the previous build's, and record the new sums.
+#[test]
+fn bring_up_and_shutdown_write_the_recorded_sequence() {
+    let run = |warm: bool| {
+        let dev = Device::bring_up(MockPlatform::new(warm, !warm)).expect("bring-up");
+        let mut card = Local::from_device(dev).unwrap();
+        let mem = card.alloc(3 * BLOCK_SIZE).unwrap();
+        let queue = card.create_queue().unwrap();
+        let mut ring = Ring::new(queue);
+        let mut buf = [0u32; 8];
+        let mut pm4 = Pm4Builder::new(&mut buf);
+        pm4.write_data(mem.va, &[0x4242_1337], true).unwrap();
+        let seq = ring.submit(pm4.dwords()).unwrap();
+        assert!(card.wait(&queue, seq, 1_000_000).unwrap());
+        card.free(mem).unwrap();
+        card.destroy_queue(queue).unwrap();
+        let text = card.close().expect("shutdown").trace();
+        if let Some(dir) = std::env::var_os("STEL_TRACE") {
+            let name = if warm { "warm.txt" } else { "cold.txt" };
+            std::fs::write(std::path::Path::new(&dir).join(name), &text).unwrap();
+        }
+        let sum = text.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+            (h ^ b as u64).wrapping_mul(0x100_0000_01b3)
+        });
+        (text.lines().count(), sum)
+    };
+    assert_eq!(run(false), (1181, 0x8af9_edd4_8455_6f3e), "cold");
+    assert_eq!(run(true), (1202, 0x9427_c035_594d_853a), "warm");
+}
+
+#[test]
+fn psp_bootloader_failure_stops_immediately_and_never_touches_gc() {
+    let mock = MockPlatform::new(false, false);
+    mock.set_reject_psp_bl_stage(Some(PSP_BL__LOAD_SYSDRV));
+    let spy = mock.clone();
+    let err = Device::bring_up(mock)
+        .err()
+        .expect("rejected PSP stage must fail");
+    assert_eq!(err.kind, ErrorKind::PspFailed);
+    assert_eq!(err.read as u32 & MBOX_STATUS_MASK, 0x0001);
+    assert!(
+        !spy.gc_touched_before_autoload(),
+        "error dump before RLC autoload must NEVER read GC or write GRBM_GFX_CNTL"
+    );
+}
+
+#[test]
+fn mode1_reset_fails_fast_on_wedged_pci_config_without_touching_mmio() {
+    let mock = MockPlatform::new(true, false);
+    mock.set_wedge_pci_on_mode1(true);
+    let spy = mock.clone();
+    let err = Device::bring_up(mock)
+        .err()
+        .expect("wedged PCI config space must fail mode1 reset");
+    assert_eq!(err.kind, ErrorKind::ResetFailed);
+    assert!(
+        !spy.mmio_while_wedged(),
+        "driver must not issue MMIO reads after mode1 when PCI config 0x08 stays 0xffffffff"
+    );
+}
+
+#[test]
+fn mode1_reset_restores_rebar_before_bars_with_memory_decode_off() {
+    let mock = MockPlatform::new(true, false);
+    mock.set_rebar_drift_writable_on_mode1(true);
+    let dev = Device::bring_up(mock).expect("direct-host ReBAR restore should succeed");
+    let (writes, mem_on, after_bar0) = dev.platform().rebar_restore_stats();
+    assert_eq!(writes, 1, "drifted ReBAR BAR0 must be restored once");
+    assert!(
+        !mem_on,
+        "ReBAR control must only be written with PCI_COMMAND.MEMORY off"
+    );
+    assert!(
+        !after_bar0,
+        "ReBAR control must be written BEFORE BARs (drivers/pci/pci.c:1873-1881)"
+    );
+    dev.shutdown().unwrap();
+}
+
+#[test]
+fn mode1_reset_fails_loudly_if_rebar_bar0_shrinks() {
+    let mock = MockPlatform::new(true, false);
+    mock.set_shrink_rebar_on_mode1(true);
+    let err = Device::bring_up(mock)
+        .err()
+        .expect("shrunk ReBAR BAR0 across Mode1Reset must fail");
+    assert_eq!(err.kind, ErrorKind::ResetFailed);
+}
+
+#[test]
+fn mes_init_failure_quiesces_mes_cp_ih_psp_and_smu() {
+    let mock = MockPlatform::new(false, false);
+    mock.set_fail_mes_set_hw_rsrc(true);
+    let spy = mock.clone();
+    assert!(matches!(
+        Device::bring_up(mock).err(),
+        Some(e) if e.kind == ErrorKind::MesFailed
+    ));
+    spy.assert_engines_quiesced();
+}
+
+#[test]
+fn zero_fb_base_is_refused_before_touching_mmhub() {
+    let mock = MockPlatform::new(false, true);
+    mock.set_fb_location_base_zero();
+    let spy = mock.clone();
+    assert_eq!(
+        Device::bring_up(mock).err().map(|e| e.kind),
+        Some(ErrorKind::UnsupportedHardware)
+    );
+    assert!(
+        !spy.mmhub_ctx0_written(),
+        "MMHUB VMID 0 must not be programmed when MMMC_VM_FB_LOCATION_BASE is 0"
+    );
+}
+
+#[test]
+fn kicker_device_is_rejected_with_unsupported_hardware() {
+    let &(kicker_did, kicker_rev) = KICKER_DEVICES.last().expect("extracted kicker list");
+    let mock = MockPlatform::new(false, false);
+    mock.set_pci_id_rev(kicker_did, kicker_rev);
+    let err = Device::bring_up(mock)
+        .err()
+        .expect("kicker SKU must be refused rather than loading wrong firmware");
+    assert_eq!(err.kind, ErrorKind::UnsupportedHardware);
+}
+
+#[test]
+fn old_gc_firmware_fails_userq_version_gate() {
+    let mock = MockPlatform::new(false, false);
+    mock.set_override_pfp_ver(Some(3189));
+    assert_eq!(
+        Device::bring_up(mock).err().map(|e| e.kind),
+        Some(ErrorKind::UnsupportedHardware)
+    );
+}
+
+#[test]
+fn mode1_reset_fails_if_sos_c2pmsg_81_never_clears() {
+    let mock = MockPlatform::new(true, false);
+    mock.set_stall_mode1_c81(true);
+    let err = Device::bring_up(mock)
+        .err()
+        .expect("stuck C2PMSG_81 must fail reset");
+    assert_eq!(err.kind, ErrorKind::ResetFailed);
+}
+
+#[test]
+fn failed_tlb_invalidation_does_not_free_blocks_into_gpu_uaf() {
+    let mut dev = Device::bring_up(MockPlatform::new(false, false)).unwrap();
+    let mut space = dev.create_address_space().unwrap();
+    let va = dev.alloc_and_map(&mut space, 1, MemType::Uc).unwrap();
+    let free_before = dev.free_vram_bytes();
+
+    dev.platform().set_fail_next_mes_inv_tlbs(true);
+    let res = dev.unmap_and_free(&mut space, va, 1);
+    assert!(matches!(res, Err(e) if e.kind == ErrorKind::MesFailed));
+    assert_eq!(
+        dev.free_vram_bytes(),
+        free_before,
+        "VRAM block MUST NOT be freed when TLB flush fails"
+    );
+
+    dev.destroy_address_space(space);
+    dev.shutdown().unwrap();
+}
+
+#[test]
+fn indirect_buffer_runs_dma_fill_then_copy() {
+    let mut card = Local::open(MockPlatform::new(false, false)).unwrap();
+    let mem = card.alloc(1).unwrap();
+    let queue = card.create_queue().unwrap();
+    let mut ring = Ring::new(queue);
+
+    let mut ib = [0u32; 32];
+    let mut pm4 = Pm4Builder::new(&mut ib);
+    pm4.dma_data(mem.va + 0x2000, 0x5a5a_5a5a, 256, true, true)
+        .unwrap();
+    pm4.dma_data(mem.va + 0x3000, mem.va + 0x2000, 256, false, true)
+        .unwrap();
+    let ib_dwords = pm4.dwords().len();
+    for (i, &dw) in pm4.dwords().iter().enumerate() {
+        // SAFETY: `mem` is live and its cpu view spans its blocks.
+        unsafe { core::ptr::write_volatile(mem.cpu.add(0x1000).cast::<u32>().add(i), dw) };
+    }
+
+    let mut buf = [0u32; 8];
+    let mut call = Pm4Builder::new(&mut buf);
+    call.indirect_buffer(mem.va + 0x1000, ib_dwords as u32)
+        .unwrap();
+    let seq = ring.submit(call.dwords()).unwrap();
+    assert!(card.wait(&queue, seq, 1_000_000).unwrap());
+
+    for i in 0..64 {
+        // SAFETY: as above.
+        let got = unsafe { core::ptr::read_volatile(mem.cpu.add(0x3000).cast::<u32>().add(i)) };
+        assert_eq!(got, 0x5a5a_5a5a, "dword {i} of the copy");
+    }
+    card.destroy_queue(queue).unwrap();
+    card.free(mem).unwrap();
+    card.close().unwrap();
+}
+
+#[test]
+fn gfx12_surface_layouts_match_addrlib() {
+    use super::gc::v12_0_cb_defs::{
+        ADDR_RSRC_TEX_1D, ADDR_RSRC_TEX_2D, ADDR_RSRC_TEX_3D, ADDR3_64KB_2D, ADDR3_LINEAR,
+    };
+    use super::gc::v12_0_surface::{Dim, Surface, Tiling, layout};
+    use super::gc::v12_0_surface_cases::CASES;
+    for c in CASES {
+        // Depth and stencil surfaces lay out as colour ones of their bytes
+        // per element; the cases say so by holding all three.
+        let dim = match c.resource {
+            ADDR_RSRC_TEX_1D => Dim::D1,
+            ADDR_RSRC_TEX_2D => Dim::D2,
+            ADDR_RSRC_TEX_3D => Dim::D3,
+            r => panic!("resource type {r}"),
+        };
+        let tiling = match c.swizzle {
+            ADDR3_LINEAR => Tiling::Linear,
+            ADDR3_64KB_2D => Tiling::Swizzle64K2d,
+            m => panic!("swizzle mode {m}"),
+        };
+        let l = layout(Surface {
+            tiling,
+            dim,
+            bpe: c.bpe,
+            samples: c.samples,
+            width: c.width,
+            height: c.height,
+            layers: c.layers,
+            levels: c.levels,
+        })
+        .unwrap();
+        let what = (
+            c.swizzle, c.resource, c.samples, c.bpe, c.width, c.height, c.layers, c.levels,
+        );
+        assert_eq!(
+            (l.bytes, l.layer_bytes, l.align, l.first_in_tail),
+            (c.bytes, c.slice, c.align, c.first_in_tail),
+            "{what:?}"
+        );
+        for (i, &(offset, pitch, height)) in c.mips.iter().enumerate() {
+            let got = l.levels[i];
+            assert_eq!(
+                (got.offset, got.pitch, got.height),
+                (offset, pitch, height),
+                "{what:?} level {i}"
+            );
+        }
+    }
+    let widest = CASES.iter().map(|c| c.width.max(c.height)).max();
+    assert_eq!(widest, Some(super::gc::v12_0_surface::MAX_SIDE));
+}
+
+#[test]
+fn allocations_take_scattered_blocks_behind_one_cpu_view() {
+    let mut card = Local::open(MockPlatform::new(false, false)).unwrap();
+    let a = card.alloc(BLOCK_SIZE).unwrap();
+    let hole = card.alloc(BLOCK_SIZE).unwrap();
+    let c = card.alloc(BLOCK_SIZE).unwrap();
+    let hole_block = card.block_at(hole.va).unwrap().unwrap();
+    card.free(hole).unwrap();
+
+    let d = card.alloc(2 * BLOCK_SIZE).unwrap();
+    let first = card.block_at(d.va).unwrap().unwrap();
+    let second = card.block_at(d.va + BLOCK_SIZE).unwrap().unwrap();
+    assert_eq!(first, hole_block, "the hole is reused");
+    assert_ne!(
+        second.0,
+        first.0 + 1,
+        "the second block is not the next one"
+    );
+
+    let words = d.cpu.cast::<u32>();
+    let seam = (BLOCK_SIZE / 4) as usize - 2;
+    for i in 0..4 {
+        // SAFETY: `d` is live; its view spans both blocks.
+        unsafe { words.add(seam + i).write_volatile(0xa0 + i as u32) };
+    }
+    let queue = card.create_queue().unwrap();
+    let mut ring = Ring::new(queue);
+    let mut buf = [0u32; 8];
+    let mut pm4 = Pm4Builder::new(&mut buf);
+    pm4.dma_data(d.va, d.va + seam as u64 * 4, 16, false, true)
+        .unwrap();
+    let seq = ring.submit(pm4.dwords()).unwrap();
+    assert!(card.wait(&queue, seq, 1_000_000).unwrap());
+    for i in 0..4 {
+        // SAFETY: as above.
+        assert_eq!(unsafe { words.add(i).read_volatile() }, 0xa0 + i as u32);
+    }
+    let p = card.device().platform();
+    assert_eq!(
+        p.vram_read32(second.offset()).unwrap(),
+        0xa2,
+        "the view's second block is that block"
+    );
+
+    card.destroy_queue(queue).unwrap();
+    for m in [a, c, d] {
+        card.free(m).unwrap();
+    }
+    card.close().unwrap();
+}
+
+/// A raw buffer descriptor holds the bytes mesa's `ac_build_raw_buffer_descriptor`
+/// builds for gfx12, worked from its source: word 0 the address's low bits,
+/// word 1 its high bits (stride and swizzle 0), word 2 the byte count, and
+/// word 3 the swizzle x,y,z,w (sq_sel 4..7 at bits 0, 3, 6, 9), format
+/// 32_FLOAT (22 at bit 12) and the raw bounds check (3 at bit 28): 0x30016fac.
+#[test]
+fn raw_buffer_descriptor_matches_mesas_gfx12_rule() {
+    use super::gc::v12_0_regs::SQ_OOB_COMPLETE;
+    use super::gc::v12_0_rsrc::raw_buffer;
+    use super::gc::v12_0_rsrc_defs::OOB_SELECT_RAW;
+    // The kernel's and mesa's names for the bounds check are one value.
+    assert_eq!(SQ_OOB_COMPLETE, OOB_SELECT_RAW);
+    assert_eq!(
+        raw_buffer(0x0000_8123_4567_8900, 0x1234),
+        [0x4567_8900, 0x0000_8123, 0x1234, 0x3001_6fac]
+    );
+}
+
+/// The attribute ring's descriptor strides 16 bytes per parameter, at least
+/// one (radv's `load_ring_attr_amd`): with a stride of 0 no attribute
+/// reached the ring on the card. Word 1 holds the stride at bit 16 beside
+/// 16-byte swizzling (3 at bit 30); word 3 is what drew equal to radv.
+#[test]
+fn attribute_ring_strides_by_its_parameters() {
+    use super::gc::v12_0_rsrc::attr_ring;
+    let desc = |params| attr_ring(0x1_0020_0000, 0xa8_0000, params);
+    assert_eq!(desc(1), [0x0020_0000, 0xc010_0001, 0xa8_0000, 0x0043_ffac]);
+    assert_eq!(desc(0)[1], 0xc010_0001);
+    assert_eq!(desc(3)[1], 0xc030_0001);
+}
+
+/// A texel buffer descriptor is radv's `radv_make_texel_buffer_descriptor`
+/// for gfx12, worked from its source and mesa's database: a bgra8 view of
+/// 4 KiB at 0x80_0000_1000 has the stride 4 (bit 16) beside the address's
+/// high bits, 0x400 elements, the format's swizzle z,y,x,w (sq_sel 6, 5, 4,
+/// 7), format 8_8_8_8_UNORM (42 at bit 12) and structured bounds (1 at bit
+/// 28).
+#[test]
+fn texel_buffer_descriptor_matches_radvs_gfx12_rule() {
+    use super::gc::v12_0_rsrc::texel_buffer;
+    assert_eq!(
+        texel_buffer(0x80_0000_1000, 0x1000, 4, 42, [2, 1, 0, 3]),
+        [0x0000_1000, 0x0004_0080, 0x400, 0x1002_af2e]
+    );
+}
+
+/// Image descriptors are mesa's gfx12 texture descriptors, worked from
+/// `ac_build_gfx12_texture_descriptor` with mesa's own database. A view of
+/// levels 2..4 and layers 1..2 of a 1000x700, 10-level, 3-layer rgba8
+/// (format 42) 64 KiB 2d image at 0x12_3456_0000: word 1 has MAX_MIP 9 (bit
+/// 12), the format (bit 17), BASE_LEVEL 2 (bit 25) and width-1's low bits 3
+/// (bit 30); word 2 the rest of 999 and height-1 699 (bit 14); word 3 the
+/// selectors 4..7, LAST_LEVEL 4 (bit 15), swizzle mode 3 (bit 20) and type
+/// 2D_ARRAY (13 at bit 28); word 4 the last layer 2 and BASE_ARRAY 1 (bit
+/// 16); PERF_MOD 4 (bit 20) and the 256-byte uncompressed block (bit 15).
+/// A linear bgra8 100x60 image of one level and layer gives its 128-texel
+/// pitch in DEPTH, reads z,y,x,w, and takes border swizzle ZYXW (4 at bit
+/// 25) as 2D (9).
+#[test]
+fn image_descriptors_match_mesas_gfx12_rule() {
+    use super::gc::v12_0_regs::{SQ_RSRC_IMG_2D, SQ_RSRC_IMG_2D_ARRAY};
+    use super::gc::v12_0_rsrc::{ImageView, border_swizzle, image};
+    use super::gc::v12_0_surface::Tiling;
+    let tiled = ImageView {
+        va: 0x12_3456_0000,
+        tiling: Tiling::Swizzle64K2d,
+        format: 42,
+        swizzle: [0, 1, 2, 3],
+        border_swizzle: border_swizzle([0, 1, 2, 3]),
+        dim: SQ_RSRC_IMG_2D_ARRAY,
+        width: 1000,
+        height: 700,
+        levels: 10,
+        base_level: 2,
+        last_level: 4,
+        base_layer: 1,
+        last_layer: 2,
+        uav3d: false,
+        pitch: None,
+    };
+    assert_eq!(
+        image(&tiled),
+        [
+            0x1234_5600,
+            0xc454_9000,
+            0x00ae_c0f9,
+            0xd032_0fac,
+            0x0001_0002,
+            0x0040_0000,
+            0x8000,
+            0
+        ]
+    );
+    let linear = ImageView {
+        va: 0x1000_0000,
+        tiling: Tiling::Linear,
+        swizzle: [2, 1, 0, 3],
+        border_swizzle: border_swizzle([2, 1, 0, 3]),
+        dim: SQ_RSRC_IMG_2D,
+        width: 100,
+        height: 60,
+        levels: 1,
+        base_level: 0,
+        last_level: 0,
+        base_layer: 0,
+        last_layer: 0,
+        uav3d: false,
+        pitch: Some(128),
+        ..tiled
+    };
+    let d = image(&linear);
+    assert_eq!((d[3], d[4]), (0x9800_0f2e, 0x7f));
+}
+
+/// Sampler descriptors are mesa's gfx12 ones (`ac_build_sampler_descriptor`),
+/// worked from its source and mesa's database: wrap x, mirror y (1 at bit
+/// 3), border z (6 at bit 6); 16x anisotropy as ratio 4 (bit 9), threshold
+/// 2 (bit 16) and bias 4 (bit 21); compare less (1 at bit 12); lods 0.5 and
+/// 17 (clamped from 20) as 8.8 fixed point (bits 0 and 13); bias -1.5 as
+/// signed 8.8 in 14 bits; aniso bilinear both ways (3 at bits 20 and 22),
+/// linear mips (2 at bit 26), the single-level anisotropy override (bit
+/// 29), perf mip 4 + 6 split over bits 30-31 and the next word's 0-1; and
+/// opaque white (2 at bit 30).
+#[test]
+fn sampler_descriptors_match_mesas_gfx12_rule() {
+    use super::gc::v12_0_regs as r;
+    use super::gc::v12_0_rsrc::{Sampler, sampler};
+    let s = Sampler {
+        clamp: [r::SQ_TEX_WRAP, r::SQ_TEX_MIRROR, r::SQ_TEX_CLAMP_BORDER],
+        max_aniso_ratio: 4,
+        depth_compare: r::SQ_TEX_DEPTH_COMPARE_LESS,
+        unnormalized: false,
+        cube_wrap: true,
+        trunc_coord: false,
+        filter_mode: r::SQ_IMG_FILTER_MODE_BLEND,
+        mag_filter: r::SQ_TEX_XY_FILTER_ANISO_BILINEAR,
+        min_filter: r::SQ_TEX_XY_FILTER_ANISO_BILINEAR,
+        mip_filter: r::SQ_TEX_MIP_FILTER_LINEAR,
+        min_lod: 0.5,
+        max_lod: 20.0,
+        lod_bias: -1.5,
+        border_color_type: r::SQ_TEX_BORDER_COLOR_OPAQUE_WHITE,
+    };
+    assert_eq!(
+        sampler(&s),
+        [0x0082_1988, 0x0220_0080, 0xa8f0_3e80, 0x8000_0002]
+    );
+}
+
+/// Colour target registers hold what mesa's gfx12 rules give, worked from
+/// `ac_init_cb_surface` and its gfx12 half with mesa's own register database
+/// (not the kernel headers the code reads). A 100x60 linear bgra8 target at
+/// 0x8123_4567_8900 rows its 128-texel pitch (MIP0_WIDTH 127, height 59),
+/// swaps alt (1 at bit 11), clamps blends as unorm (bit 15), and sits at
+/// base va >> 8 with 0x81 above it. A 64 KiB 2d r32 uint target reads its
+/// true width 100, bypasses blending (bit 16), rounds (bit 18), forces
+/// destination alpha to one, and has swizzle mode 3 at bit 15. Level 3 and
+/// layers 2 to 4 of a 9-level, 6-layer 64 KiB 2d rgba32 float target keep
+/// the surface's base and true width: slice start 2 and max 4 (bit 14),
+/// mip level 3, last layer index 5 and last level 8 (bit 19).
+#[test]
+fn color_target_registers_match_mesas_gfx12_rules() {
+    use super::gc::v12_0_cb::{ColorEncoding, ColorTarget, color_target};
+    use super::gc::v12_0_cb_defs as e;
+    use super::gc::v12_0_surface::Tiling;
+    let enc = |format, number, swap, no_alpha| ColorEncoding {
+        format,
+        number,
+        swap,
+        no_alpha,
+    };
+    let bgra8 = enc(e::COLOR_8_8_8_8, e::NUMBER_UNORM, e::SWAP_ALT, false);
+    let r32ui = enc(e::COLOR_32, e::NUMBER_UINT, e::SWAP_STD, true);
+    let rgba32f = enc(e::COLOR_32_32_32_32, e::NUMBER_FLOAT, e::SWAP_STD, false);
+    let target = |format: ColorEncoding, tiling, va| ColorTarget {
+        format,
+        tiling,
+        pitch: (tiling == Tiling::Linear).then_some(128),
+        width: 100,
+        height: 60,
+        levels: 1,
+        layers: 1,
+        level: 0,
+        first_layer: 0,
+        last_layer: 0,
+        va,
+    };
+    let values = |t| color_target(&t, 0).map(|(_, v)| v);
+    // BASE, VIEW, VIEW2, ATTRIB, FDCC_CONTROL, ATTRIB2, ATTRIB3, BASE_EXT, INFO.
+    assert_eq!(
+        values(target(bgra8, Tiling::Linear, 0x8123_4567_8900)),
+        [
+            0x2345_6789,
+            0,
+            0,
+            0,
+            0x1000_0004,
+            0x007f_003b,
+            0x0100_0000,
+            0x81,
+            0x0002_880a
+        ]
+    );
+    assert_eq!(
+        values(target(r32ui, Tiling::Swizzle64K2d, 0x12_3456_0000)),
+        [
+            0x1234_5600,
+            0,
+            0,
+            4,
+            0x1000_0004,
+            0x0063_003b,
+            0x0101_8000,
+            0,
+            0x0007_0404
+        ]
+    );
+    let deep = ColorTarget {
+        levels: 9,
+        layers: 6,
+        level: 3,
+        first_layer: 2,
+        last_layer: 4,
+        ..target(rgba32f, Tiling::Swizzle64K2d, 0x12_3456_0000)
+    };
+    let v = values(deep);
+    assert_eq!(
+        [v[0], v[1], v[2], v[5], v[6]],
+        [0x1234_5600, 0x0001_0002, 3, 0x0063_003b, 0x0141_8005]
+    );
+    let five = color_target(&deep, 5);
+    assert_eq!(five.map(|(_, v)| v), color_target(&deep, 0).map(|(_, v)| v));
+    let regs = five.map(|(r, _)| r);
+    assert_eq!(
+        [regs[0], regs[1], regs[7], regs[8]],
+        [
+            super::gc::v12_0_regs::CB_COLOR5_BASE,
+            super::gc::v12_0_regs::CB_COLOR5_VIEW,
+            super::gc::v12_0_regs::CB_COLOR5_BASE_EXT,
+            super::gc::v12_0_regs::CB_COLOR5_INFO
+        ]
+    );
+}
+
+/// Depth target registers hold what mesa's gfx12 rules give, worked from
+/// `ac_init_gfx12_ds_surface` and radv's gfx12 emission with mesa's own
+/// register database. Level 2 and layers 1 to 3 of a 5-level 100x60 d32s8
+/// surface at 0x8123_4560_0000, stencil 4 MiB on, stencil read-only: slice
+/// start 1 and max 3 (bit 16); mip 2 at bit 26 with stencil read-only (bit
+/// 25); centroids the gfx10.3 way (1 at bit 27); x and y max 99 and 59;
+/// z format 32 float (3) in swizzle mode 3 (bit 4) with last level 4 (bit
+/// 15); stencil 8 (1) in mode 3 with tile stencil off (bit 29); every base
+/// va >> 8 with 0x81 in its high register; hiz off.
+#[test]
+fn depth_target_registers_match_mesas_gfx12_rules() {
+    use super::gc::v12_0_cb_defs::Z_32_FLOAT;
+    use super::gc::v12_0_db::{DepthTarget, depth_target};
+    let t = DepthTarget {
+        format: Z_32_FLOAT,
+        stencil: true,
+        width: 100,
+        height: 60,
+        levels: 5,
+        level: 2,
+        first_layer: 1,
+        last_layer: 3,
+        va: 0x8123_4560_0000,
+        stencil_va: 0x8123_4600_0000,
+        depth_read_only: false,
+        stencil_read_only: true,
+    };
+    // VIEW, VIEW1, OVERRIDE2, SIZE_XY, Z_INFO, STENCIL_INFO, then z read and
+    // write bases, stencil read and write bases (each low then high), hiz.
+    assert_eq!(
+        depth_target(&t).map(|(_, v)| v),
+        [
+            0x0003_0001,
+            0x0a00_0000,
+            0x0800_0000,
+            0x003b_0063,
+            0x0002_0033,
+            0x2000_0031,
+            0x2345_6000,
+            0x81,
+            0x2345_6000,
+            0x81,
+            0x2346_0000,
+            0x81,
+            0x2346_0000,
+            0x81,
+            0
+        ]
+    );
+}
+
+#[test]
+fn compute_barrier_matches_mesas_gfx12_sequence() {
+    let mut words = [0u32; 16];
+    let mut pm4 = super::pm4::Pm4Builder::new(&mut words);
+    pm4.compute_barrier().unwrap();
+    // EVENT_WRITE(CS_PARTIAL_FLUSH=7, EVENT_INDEX=4) followed by
+    // ACQUIRE_MEM(ME, full range, GCR_CNTL = GLI_INV(ALL)|GLK_INV|GLV_INV|GL2_INV|GL2_WB).
+    assert_eq!(
+        pm4.dwords(),
+        &[
+            0xc000_4600,
+            0x0000_0407,
+            0xc006_5800,
+            0x0000_0000,
+            0xffff_ffff,
+            0x00ff_ffff,
+            0x0000_0000,
+            0x0000_0000,
+            0x0000_000a,
+            0x0000_c181,
+        ]
+    );
+}

@@ -1,0 +1,1129 @@
+use std::alloc::{Layout, alloc_zeroed, dealloc};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::fmt;
+use std::rc::Rc;
+use std::vec;
+use std::vec::Vec;
+
+use super::dcn::v4_1_0_regs as dcn;
+use super::discovery_defs::{DISCOVERY_TMR_OFFSET, MMMP0_SMN_C2PMSG_33, MMRCC_CONFIG_MEMSIZE};
+use super::error::{Error, ErrorKind};
+use super::gc::v12_0_regs as gc;
+use super::gmc::gfxhub_v12_0_regs as gh;
+use super::gmc::mmhub_v4_1_0_regs as mh;
+use super::ih::v7_0_regs as ih_r;
+use super::mem::BLOCK_SIZE;
+use super::nbif::v6_3_1_regs as nbif;
+use super::platform::{DmaBuf, LogLevel, Platform};
+use super::psp::gfx_if_defs::MBOX_READY_FLAG;
+use super::psp::v14_0_regs as psp_r;
+use super::vm_defs::AMDGPU_PTE_VALID;
+
+mod firmware;
+mod model;
+
+pub const MOCK_VRAM_BYTES: usize = 128 * 1024 * 1024;
+pub const MOCK_MC_BASE: u64 = 0x0000_0080_0000_0000;
+/// Non-zero physical VRAM offset (`MMMC_VM_FB_OFFSET << 24 = 256 MiB`) so dropping
+/// `fb_offset` from VM PT bases/PDEs or adding it to `mc_base` immediately fails tests.
+pub const MOCK_FB_OFFSET: u64 = 0x10 << 24;
+pub const MOCK_METRICS_COUNTER: u32 = 0x5eed;
+pub const MOCK_DOORBELL_BAR: u64 = 0x0000_00fc_0000_0000;
+const MOCK_FW_RESERVE_BYTES: u64 = 34 * 1024 * 1024;
+const MOCK_FW_RESERVE_EXT_BYTES: u64 = 4 * 1024 * 1024;
+
+/// The card's own discovery table, read from amdgpu's debugfs `amdgpu_discovery`.
+pub const NAVI48_DISCOVERY: &[u8] = include_bytes!("../testdata/navi48-discovery.bin");
+
+// Register bases as the card's table lists them (and amdgpu's sysfs
+// `ip_discovery` reports), kept here apart from the parser so a parser
+// that misreads the table addresses registers the oracle never answers.
+const BASE_MP0: &[u32] = &[0x0001_6000, 0x0001_6200, 0x0001_ce00, 0x00dc_0000];
+const BASE_MP1: &[u32] = BASE_MP0;
+const BASE_GC: &[u32] = &[0x0000_1260, 0x0000_a000, 0x0001_c000, 0x0240_2c00];
+const BASE_MMHUB: &[u32] = &[0x0001_a000, 0x0240_8800];
+const BASE_NBIF: &[u32] = &[0x0000_0000, 0x0000_0014, 0x0000_0d20, 0x0001_0400];
+const BASE_OSSSYS: &[u32] = &[0x0000_10a0, 0x0240_a000];
+const BASE_DMU: &[u32] = &[0x0000_0012, 0x0000_00c0, 0x0000_34c0, 0x0000_9000];
+
+fn reg_addr(bases: &[u32], reg: (u8, u32)) -> u32 {
+    bases[reg.0 as usize] + reg.1
+}
+
+#[derive(Clone, Copy, Default)]
+struct MappedUserQueue {
+    ring_va: u64,
+    ring_dwords: u64,
+    doorbell_dword: u32,
+    root_pd_vram: u64,
+    rptr_dw: u64,
+    active: bool,
+}
+
+struct OracleState {
+    pci_cfg: [u8; 4096],
+    regs: BTreeMap<u32, u32>,
+    vram: MockVram,
+    /// The doorbell bar's cpu view, as qwords, and what the oracle last saw
+    /// in it: a queue owner rings by writing here, and the oracle notices at
+    /// its next platform call.
+    doorbell_page: Vec<u64>,
+    doorbell_seen: Vec<u64>,
+    /// The register bar's cpu view, for hdp flushes written by queue owners.
+    mmio_page: Vec<u32>,
+    dma_regions: Vec<(u64, usize)>,
+    next_iova: u64,
+    trace: Vec<(char, u64, u64)>,
+
+    smu_fw_loaded: bool,
+    smu_interrupts_ready: bool,
+    smu_fw_ready_polls: u32,
+    rlc_autoload_triggered: bool,
+    rlc_autoloaded: bool,
+    gc_touched_before_autoload: bool,
+    sh_mem_bases_by_vmid: [Option<u32>; 16],
+    rlc_sched_before_mes_enable: bool,
+    smu_dpm_mask: u64,
+    smu_dram_mc: u64,
+    smu_unloaded: bool,
+    smu_mode1_resets: u32,
+    smu_dbg_seq: Vec<u8>,
+    reset_sleep_remaining_ms: u32,
+    reset_mmio_violated: bool,
+    gfxhub_fb_overwritten: bool,
+
+    psp_ring_vram: u64,
+    psp_bl_cmds: Vec<u32>,
+    psp_loaded_fw: Vec<u32>,
+
+    mes_pipe_ring: [u64; 2],
+    mes_pipe_rptr: [u64; 2],
+    mes_pipe_db: [u32; 2],
+    mes_opcodes: Vec<(usize, u32)>,
+    mes_gfx_hqd_mask: u32,
+    mes_compute_hqd_mask: [u32; 2],
+    mes_agg_dbs: [u32; 5],
+    mes_suspended: bool,
+    user_queues: Vec<MappedUserQueue>,
+
+    fail_next_mes_inv_tlbs: bool,
+    fail_mes_set_hw_rsrc: bool,
+    reject_psp_bl_stage: Option<u32>,
+    stall_mode1_c81: bool,
+    shrink_rebar_on_mode1: bool,
+    rebar_drift_writable_on_mode1: bool,
+    bar0_restored_after_mode1: bool,
+    rebar_written_with_mem_on: bool,
+    rebar_written_after_bar0: bool,
+    rebar_restore_writes: u32,
+    wedge_pci_on_mode1: bool,
+    wedged_post_reset: bool,
+    mmio_while_wedged: bool,
+    override_pfp_ver: Option<u32>,
+}
+
+/// The oracle's vram: a shared memory file, so cpu views of scattered blocks
+/// are real remappings of the same bytes, as they are of bar0 on the card.
+struct MockVram {
+    fd: i32,
+    ptr: *mut u8,
+    len: usize,
+}
+
+const PROT_READ: i32 = 1;
+const PROT_WRITE: i32 = 2;
+const MAP_SHARED: i32 = 0x01;
+const MAP_PRIVATE: i32 = 0x02;
+const MAP_FIXED: i32 = 0x10;
+const MAP_ANONYMOUS: i32 = 0x20;
+
+unsafe extern "C" {
+    fn memfd_create(name: *const core::ffi::c_char, flags: u32) -> i32;
+    fn ftruncate(fd: i32, len: i64) -> i32;
+    fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
+    fn munmap(addr: *mut core::ffi::c_void, len: usize) -> i32;
+}
+
+impl MockVram {
+    fn new(len: usize) -> Self {
+        // SAFETY: a fresh memory file, sized and mapped whole.
+        unsafe {
+            let fd = memfd_create(c"stel-mock-vram".as_ptr(), 0);
+            assert!(fd >= 0 && ftruncate(fd, len as i64) == 0, "mock vram file");
+            let ptr = mmap(
+                core::ptr::null_mut(),
+                len,
+                PROT_READ | PROT_WRITE,
+                MAP_SHARED,
+                fd,
+                0,
+            );
+            assert!(ptr as isize != -1, "mock vram map");
+            Self { fd, ptr, len }
+        }
+    }
+}
+
+impl Default for MockVram {
+    fn default() -> Self {
+        Self {
+            fd: -1,
+            ptr: core::ptr::NonNull::dangling().as_ptr(),
+            len: 0,
+        }
+    }
+}
+
+impl core::ops::Deref for MockVram {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        // SAFETY: `ptr` maps `len` bytes for the mock's lifetime.
+        unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
+    }
+}
+
+impl core::ops::DerefMut for MockVram {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        // SAFETY: as above.
+        unsafe { core::slice::from_raw_parts_mut(self.ptr, self.len) }
+    }
+}
+
+impl Drop for MockVram {
+    fn drop(&mut self) {
+        if self.fd >= 0 {
+            // SAFETY: the mapping and file this value made.
+            unsafe {
+                munmap(self.ptr.cast(), self.len);
+                close(self.fd);
+            }
+        }
+    }
+}
+
+unsafe extern "C" {
+    fn close(fd: i32) -> i32;
+}
+
+impl Default for OracleState {
+    fn default() -> Self {
+        Self {
+            pci_cfg: [0; 4096],
+            regs: BTreeMap::new(),
+            vram: MockVram::default(),
+            doorbell_page: Vec::new(),
+            doorbell_seen: Vec::new(),
+            mmio_page: Vec::new(),
+            dma_regions: Vec::new(),
+            next_iova: 0,
+            trace: Vec::new(),
+            smu_fw_loaded: false,
+            smu_interrupts_ready: false,
+            smu_fw_ready_polls: 0,
+            rlc_autoload_triggered: false,
+            rlc_autoloaded: false,
+            gc_touched_before_autoload: false,
+            sh_mem_bases_by_vmid: [None; 16],
+            rlc_sched_before_mes_enable: false,
+            smu_dpm_mask: 0,
+            smu_dram_mc: 0,
+            smu_unloaded: false,
+            smu_mode1_resets: 0,
+            smu_dbg_seq: Vec::new(),
+            reset_sleep_remaining_ms: 0,
+            reset_mmio_violated: false,
+            gfxhub_fb_overwritten: false,
+            psp_ring_vram: 0,
+            psp_bl_cmds: Vec::new(),
+            psp_loaded_fw: Vec::new(),
+            mes_pipe_ring: [0; 2],
+            mes_pipe_rptr: [0; 2],
+            mes_pipe_db: [0; 2],
+            mes_opcodes: Vec::new(),
+            mes_gfx_hqd_mask: 0,
+            mes_compute_hqd_mask: [0; 2],
+            mes_agg_dbs: [0; 5],
+            mes_suspended: false,
+            user_queues: Vec::new(),
+            fail_next_mes_inv_tlbs: false,
+            fail_mes_set_hw_rsrc: false,
+            reject_psp_bl_stage: None,
+            stall_mode1_c81: false,
+            shrink_rebar_on_mode1: false,
+            rebar_drift_writable_on_mode1: false,
+            bar0_restored_after_mode1: false,
+            rebar_written_with_mem_on: false,
+            rebar_written_after_bar0: false,
+            rebar_restore_writes: 0,
+            wedge_pci_on_mode1: false,
+            wedged_post_reset: false,
+            mmio_while_wedged: false,
+            override_pfp_ver: None,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct MockPlatform {
+    state: Rc<RefCell<OracleState>>,
+}
+
+impl MockPlatform {
+    fn note(&self, space: char, at: u64, val: u64) {
+        self.state.borrow_mut().trace.push((space, at, val));
+    }
+
+    pub fn trace(&self) -> std::string::String {
+        use core::fmt::Write;
+        let mut text = std::string::String::new();
+        for &(space, at, val) in &self.state.borrow().trace {
+            let _ = writeln!(text, "{space} {at:x} {val:x}");
+        }
+        text
+    }
+
+    pub fn new(warm_sos_alive: bool, lit_scanout: bool) -> Self {
+        let mut st = OracleState {
+            vram: MockVram::new(MOCK_VRAM_BYTES),
+            doorbell_page: vec![0u64; 8192],
+            doorbell_seen: vec![0u64; 8192],
+            mmio_page: vec![0u32; 0x10000],
+            next_iova: 0x1000_0000,
+            ..Default::default()
+        };
+
+        // PCI Type-0 header for RX 9070 XT (1002:7550 rev 0xc0) + PCIe cap at 0x40.
+        st.pci_cfg[0x00..0x02].copy_from_slice(&0x1002u16.to_le_bytes());
+        st.pci_cfg[0x02..0x04].copy_from_slice(&0x7550u16.to_le_bytes());
+        st.pci_cfg[0x04..0x06].copy_from_slice(&0x0002u16.to_le_bytes());
+        st.pci_cfg[0x08..0x0c].copy_from_slice(&0x0300_00c0u32.to_le_bytes()); // VGA class + rev 0xc0
+        st.pci_cfg[0x10..0x14].copy_from_slice(&0xf800_000cu32.to_le_bytes()); // BAR0
+        st.pci_cfg[0x18..0x1c].copy_from_slice(&(MOCK_DOORBELL_BAR as u32).to_le_bytes());
+        st.pci_cfg[0x34] = 0x40;
+        st.pci_cfg[0x40] = 0x10; // PCIe cap
+        st.pci_cfg[0x42..0x44].copy_from_slice(&0x0002u16.to_le_bytes()); // PCIe cap v2
+        st.pci_cfg[0x48..0x4a].copy_from_slice(&0x2930u16.to_le_bytes()); // DEVCTL
+        st.pci_cfg[0x50..0x52].copy_from_slice(&0x0002u16.to_le_bytes()); // LNKCTL (ASPM L1)
+        st.pci_cfg[0x68..0x6a].copy_from_slice(&0x0010u16.to_le_bytes()); // DEVCTL2
+        // Resizable BAR extended capability at 0x100: BAR0 = 128 MiB (size code 7).
+        st.pci_cfg[0x100..0x104].copy_from_slice(&0x0001_0015u32.to_le_bytes());
+        st.pci_cfg[0x104..0x108].copy_from_slice(&0x0000_ff00u32.to_le_bytes());
+        let rebar_ctrl0 = (1u32 << 5) | (7u32 << 8); // num_bars=1, bar_idx=0, size=128 MiB
+        st.pci_cfg[0x108..0x10c].copy_from_slice(&rebar_ctrl0.to_le_bytes());
+
+        // Power-on register defaults from Linux v7.3 headers/sources.
+        st.regs.insert(
+            reg_addr(BASE_NBIF, nbif::RCC_STRAP0_RCC_DEV0_EPF0_STRAP0),
+            1 << 24,
+        );
+        st.regs.insert(MMMP0_SMN_C2PMSG_33, 0x8000_0000);
+        st.regs
+            .insert(MMRCC_CONFIG_MEMSIZE, (MOCK_VRAM_BYTES >> 20) as u32);
+        st.regs.insert(
+            reg_addr(BASE_MMHUB, mh::MMMC_VM_FB_LOCATION_BASE),
+            (MOCK_MC_BASE >> 24) as u32,
+        );
+        // Non-zero FB_OFFSET catches any bug that wrongly adds `fb_offset` to `mc_base`
+        // OR forgets to add `fb_offset` to physical VRAM page-table addresses.
+        st.regs.insert(
+            reg_addr(BASE_MMHUB, mh::MMMC_VM_FB_OFFSET),
+            (MOCK_FB_OFFSET >> 24) as u32,
+        );
+        st.regs.insert(
+            reg_addr(BASE_MMHUB, mh::MMVM_L2_CNTL3),
+            mh::MMVM_L2_CNTL3_DEFAULT,
+        );
+        st.regs.insert(
+            reg_addr(BASE_MMHUB, mh::MMVM_L2_CNTL4),
+            mh::MMVM_L2_CNTL4_DEFAULT,
+        );
+        st.regs.insert(
+            reg_addr(BASE_MMHUB, mh::MMVM_L2_CNTL5),
+            mh::MMVM_L2_CNTL5_DEFAULT,
+        );
+        st.regs.insert(
+            reg_addr(BASE_GC, gh::GCMC_VM_FB_LOCATION_BASE),
+            (MOCK_MC_BASE >> 24) as u32,
+        );
+        st.regs.insert(
+            reg_addr(BASE_GC, gh::GCVM_L2_CNTL3),
+            gh::GCVM_L2_CNTL3_DEFAULT,
+        );
+        st.regs.insert(
+            reg_addr(BASE_GC, gh::GCVM_L2_CNTL4),
+            gh::GCVM_L2_CNTL4_DEFAULT,
+        );
+        st.regs.insert(
+            reg_addr(BASE_GC, gh::GCVM_L2_CNTL5),
+            gh::GCVM_L2_CNTL5_DEFAULT,
+        );
+        st.regs
+            .insert(reg_addr(BASE_GC, gc::GB_ADDR_CONFIG), 0x0000_0345);
+        st.regs.insert(reg_addr(BASE_GC, gc::CP_STAT), 0);
+        // Medium grain gating is "disabled by HW by default" (gfx_v12_0.c,
+        // `update_medium_grain_clock_gating`): the overrides start set.
+        st.regs.insert(
+            reg_addr(BASE_GC, gc::RLC_CGTT_MGCG_OVERRIDE),
+            gc::RLC_CGTT_MGCG_OVERRIDE_GFXIP_MGCG_OVERRIDE.1
+                | gc::RLC_CGTT_MGCG_OVERRIDE_GFXIP_FGCG_OVERRIDE.1
+                | gc::RLC_CGTT_MGCG_OVERRIDE_GFXIP_CGCG_OVERRIDE.1,
+        );
+        st.regs
+            .insert(reg_addr(BASE_GC, gc::CP_MES_GP3_LO), 0x0000_0097);
+
+        let mm_eng_dist = mh::MMVM_INVALIDATE_ENG1_REQ.1 - mh::MMVM_INVALIDATE_ENG0_REQ.1;
+        st.regs.insert(
+            reg_addr(BASE_MMHUB, mh::MMVM_INVALIDATE_ENG0_SEM) + mm_eng_dist * 17,
+            1,
+        );
+
+        st.regs.insert(
+            reg_addr(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_35),
+            MBOX_READY_FLAG,
+        );
+        st.regs.insert(
+            reg_addr(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_64),
+            MBOX_READY_FLAG,
+        );
+        st.regs.insert(
+            reg_addr(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_81),
+            if warm_sos_alive { 0x003a_1214 } else { 0 },
+        );
+        // Cold SMU starts with C2PMSG_90 = 0 and INTERRUPTS_ENABLED = 0.
+        st.regs
+            .insert(reg_addr(BASE_MP1, psp_r::MP1_SMN_C2PMSG_90), 0);
+        st.regs
+            .insert(reg_addr(BASE_MP1, psp_r::MP1_SMN_C2PMSG_82), 0);
+
+        if lit_scanout {
+            st.regs.insert(reg_addr(BASE_DMU, dcn::OTG0_OTG_CONTROL), 1);
+            st.regs
+                .insert(reg_addr(BASE_DMU, dcn::HUBP0_DCHUBP_CNTL), 0);
+            st.regs.insert(
+                reg_addr(BASE_DMU, dcn::HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION),
+                3840 | (2160 << 16),
+            );
+            st.regs
+                .insert(reg_addr(BASE_DMU, dcn::HUBPREQ0_DCSURF_SURFACE_PITCH), 3839);
+            st.regs.insert(
+                reg_addr(BASE_DMU, dcn::HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS),
+                MOCK_MC_BASE as u32,
+            );
+            st.regs.insert(
+                reg_addr(BASE_DMU, dcn::HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH),
+                (MOCK_MC_BASE >> 32) as u32,
+            );
+            st.vram[0..4].copy_from_slice(&0x5ca0_1234u32.to_le_bytes());
+        } else {
+            st.regs.insert(reg_addr(BASE_DMU, dcn::OTG0_OTG_CONTROL), 0);
+            st.regs
+                .insert(reg_addr(BASE_DMU, dcn::HUBP0_DCHUBP_CNTL), 1 << 1);
+        }
+
+        let tmr_off = MOCK_VRAM_BYTES - (DISCOVERY_TMR_OFFSET as usize);
+        st.vram[tmr_off..tmr_off + NAVI48_DISCOVERY.len()].copy_from_slice(NAVI48_DISCOVERY);
+
+        Self {
+            state: Rc::new(RefCell::new(st)),
+        }
+    }
+
+    pub fn set_fail_next_mes_inv_tlbs(&self, v: bool) {
+        self.state.borrow_mut().fail_next_mes_inv_tlbs = v;
+    }
+
+    pub fn set_fail_mes_set_hw_rsrc(&self, v: bool) {
+        self.state.borrow_mut().fail_mes_set_hw_rsrc = v;
+    }
+
+    pub fn assert_engines_quiesced(&self) {
+        let st = self.state.borrow();
+        let mes_cntl = *st
+            .regs
+            .get(&reg_addr(BASE_GC, gc::CP_MES_CNTL))
+            .unwrap_or(&0);
+        assert_ne!(
+            mes_cntl & gc::CP_MES_CNTL_MES_HALT.1,
+            0,
+            "MES must be halted on teardown (CP_MES_CNTL=0x{mes_cntl:08x})"
+        );
+        assert_eq!(
+            mes_cntl & (gc::CP_MES_CNTL_MES_PIPE0_ACTIVE.1 | gc::CP_MES_CNTL_MES_PIPE1_ACTIVE.1),
+            0,
+            "MES pipes must be inactive on teardown (CP_MES_CNTL=0x{mes_cntl:08x})"
+        );
+
+        let me_cntl = *st
+            .regs
+            .get(&reg_addr(BASE_GC, gc::CP_ME_CNTL))
+            .unwrap_or(&0);
+        assert_eq!(
+            me_cntl & (gc::CP_ME_CNTL_PFP_HALT.1 | gc::CP_ME_CNTL_ME_HALT.1),
+            gc::CP_ME_CNTL_PFP_HALT.1 | gc::CP_ME_CNTL_ME_HALT.1,
+            "CP PFP/ME must be halted on teardown (CP_ME_CNTL=0x{me_cntl:08x})"
+        );
+
+        let mec_cntl = *st
+            .regs
+            .get(&reg_addr(BASE_GC, gc::CP_MEC_RS64_CNTL))
+            .unwrap_or(&0);
+        assert_ne!(
+            mec_cntl & gc::CP_MEC_RS64_CNTL_MEC_HALT.1,
+            0,
+            "CP MEC must be halted on teardown (CP_MEC_RS64_CNTL=0x{mec_cntl:08x})"
+        );
+
+        let ih_cntl = *st
+            .regs
+            .get(&reg_addr(BASE_OSSSYS, ih_r::IH_RB_CNTL))
+            .unwrap_or(&0);
+        assert_eq!(
+            ih_cntl & ih_r::IH_RB_CNTL_RB_ENABLE.1,
+            0,
+            "IH ring must be disabled on teardown (IH_RB_CNTL=0x{ih_cntl:08x})"
+        );
+
+        let psp_ring_sz = *st
+            .regs
+            .get(&reg_addr(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_71))
+            .unwrap_or(&0);
+        assert_eq!(psp_ring_sz, 0, "PSP KM ring must be destroyed on teardown");
+        assert!(
+            st.smu_unloaded,
+            "SMU PrepareMp1ForUnload must be sent on teardown"
+        );
+    }
+
+    pub fn set_reject_psp_bl_stage(&self, bl_cmd: Option<u32>) {
+        self.state.borrow_mut().reject_psp_bl_stage = bl_cmd;
+    }
+
+    pub fn set_stall_mode1_c81(&self, v: bool) {
+        self.state.borrow_mut().stall_mode1_c81 = v;
+    }
+
+    pub fn set_shrink_rebar_on_mode1(&self, v: bool) {
+        self.state.borrow_mut().shrink_rebar_on_mode1 = v;
+    }
+
+    pub fn set_rebar_drift_writable_on_mode1(&self, v: bool) {
+        self.state.borrow_mut().rebar_drift_writable_on_mode1 = v;
+    }
+
+    pub fn rebar_restore_stats(&self) -> (u32, bool, bool) {
+        let st = self.state.borrow();
+        (
+            st.rebar_restore_writes,
+            st.rebar_written_with_mem_on,
+            st.rebar_written_after_bar0,
+        )
+    }
+
+    pub fn set_wedge_pci_on_mode1(&self, v: bool) {
+        self.state.borrow_mut().wedge_pci_on_mode1 = v;
+    }
+
+    pub fn mmio_while_wedged(&self) -> bool {
+        self.state.borrow().mmio_while_wedged
+    }
+
+    pub fn set_pci_id_rev(&self, device_id: u16, rev_id: u8) {
+        let mut st = self.state.borrow_mut();
+        st.pci_cfg[0x02..0x04].copy_from_slice(&device_id.to_le_bytes());
+        st.pci_cfg[0x08] = rev_id;
+    }
+
+    pub fn set_override_pfp_ver(&self, ver: Option<u32>) {
+        self.state.borrow_mut().override_pfp_ver = ver;
+    }
+
+    pub fn set_fb_location_base_zero(&self) {
+        self.state
+            .borrow_mut()
+            .regs
+            .insert(reg_addr(BASE_MMHUB, mh::MMMC_VM_FB_LOCATION_BASE), 0);
+    }
+
+    pub fn mmhub_ctx0_written(&self) -> bool {
+        self.state
+            .borrow()
+            .regs
+            .contains_key(&reg_addr(BASE_MMHUB, mh::MMVM_CONTEXT0_CNTL))
+    }
+
+    pub fn gc_touched_before_autoload(&self) -> bool {
+        self.state.borrow().gc_touched_before_autoload
+    }
+
+    pub fn smu_mode1_resets(&self) -> u32 {
+        self.state.borrow().smu_mode1_resets
+    }
+
+    pub fn psp_bl_cmds(&self) -> Vec<u32> {
+        self.state.borrow().psp_bl_cmds.clone()
+    }
+
+    pub fn psp_loaded_fw_types(&self) -> Vec<u32> {
+        self.state.borrow().psp_loaded_fw.clone()
+    }
+
+    pub fn mes_opcodes(&self) -> Vec<(usize, u32)> {
+        self.state.borrow().mes_opcodes.clone()
+    }
+
+    pub fn aspm_l1_enabled(&self) -> bool {
+        let st = self.state.borrow();
+        (u16::from_le_bytes([st.pci_cfg[0x50], st.pci_cfg[0x51]]) & 0x2) != 0
+    }
+
+    pub fn assert_all_hardware_invariants(&self) {
+        let st = self.state.borrow();
+        // A live gfx block has its clocks gated: amdgpu gates them at late init
+        // for GC 12.0.1 (`gfx_v12_0_update_gfx_clock_gating`, gfx_v12_0.c:4344;
+        // cg_flags in soc24.c:368). Ungated, the card idled at about 270 W
+        // with the smu seeing 100% gfx activity; gated, at 7 W.
+        let rd = |reg| *st.regs.get(&reg_addr(BASE_GC, reg)).unwrap_or(&0);
+        let cgcg = rd(gc::RLC_CGCG_CGLS_CTRL);
+        assert!(
+            cgcg & gc::RLC_CGCG_CGLS_CTRL_CGCG_EN.1 != 0
+                && cgcg & gc::RLC_CGCG_CGLS_CTRL_CGLS_EN.1 != 0,
+            "gfx coarse grain clock gating off (RLC_CGCG_CGLS_CTRL=0x{cgcg:08x})"
+        );
+        let overrides = gc::RLC_CGTT_MGCG_OVERRIDE_GFXIP_CGCG_OVERRIDE.1
+            | gc::RLC_CGTT_MGCG_OVERRIDE_GFXIP_MGCG_OVERRIDE.1
+            | gc::RLC_CGTT_MGCG_OVERRIDE_GFXIP_FGCG_OVERRIDE.1;
+        let ov = rd(gc::RLC_CGTT_MGCG_OVERRIDE);
+        assert_eq!(
+            ov & overrides,
+            0,
+            "gfx clock gating overridden (RLC_CGTT_MGCG_OVERRIDE=0x{ov:08x})"
+        );
+        assert!(
+            !st.reset_mmio_violated,
+            "MMIO accessed during 1000ms Mode1Reset window"
+        );
+        assert!(
+            !st.gc_touched_before_autoload,
+            "GC register accessed before RLC autoload completed"
+        );
+        assert!(
+            !st.gfxhub_fb_overwritten,
+            "bare-metal driver overwrote GCMC_VM_FB_LOCATION_*"
+        );
+        assert_eq!(
+            u16::from_le_bytes([st.pci_cfg[0x48], st.pci_cfg[0x49]]),
+            0x2930,
+            "PCIe DEVCTL not preserved/restored across reset"
+        );
+        assert_eq!(
+            u16::from_le_bytes([st.pci_cfg[0x68], st.pci_cfg[0x69]]),
+            0x0010,
+            "PCIe DEVCTL2 not preserved/restored across reset"
+        );
+
+        assert_eq!(
+            st.regs.get(&reg_addr(
+                BASE_NBIF,
+                nbif::GDC_S2A0_S2A_DOORBELL_ENTRY_0_CTRL
+            )),
+            Some(&0x3000_0007)
+        );
+        assert_eq!(
+            st.regs.get(&reg_addr(
+                BASE_NBIF,
+                nbif::GDC_S2A0_S2A_DOORBELL_ENTRY_3_CTRL
+            )),
+            Some(&0x3000_000d)
+        );
+        let p1 = *st
+            .regs
+            .get(&reg_addr(
+                BASE_NBIF,
+                nbif::GDC_S2A0_S2A_DOORBELL_ENTRY_1_CTRL,
+            ))
+            .unwrap_or(&0);
+        assert_eq!(p1 & 1, 1, "NBIF S2A port 1 (IH) not enabled");
+        let hdp_mem = *st
+            .regs
+            .get(&reg_addr(BASE_NBIF, nbif::BIF_BX0_REMAP_HDP_MEM_FLUSH_CNTL))
+            .unwrap_or(&0);
+        let hdp_reg = *st
+            .regs
+            .get(&reg_addr(BASE_NBIF, nbif::BIF_BX0_REMAP_HDP_REG_FLUSH_CNTL))
+            .unwrap_or(&0);
+        assert_eq!(hdp_reg, hdp_mem + 4, "HDP reg remap must be mem_flush + 4");
+        let ih_dummy = *st
+            .regs
+            .get(&reg_addr(BASE_NBIF, nbif::BIF_BX0_INTERRUPT_CNTL2))
+            .unwrap_or(&0);
+        assert_ne!(ih_dummy, 0, "IH dummy page address must be non-zero");
+        let ih_cntl = *st
+            .regs
+            .get(&reg_addr(BASE_NBIF, nbif::BIF_BX0_INTERRUPT_CNTL))
+            .unwrap_or(&0);
+        assert_eq!(
+            ih_cntl & nbif::BIF_BX0_INTERRUPT_CNTL_IH_REQ_NONSNOOP_EN.1,
+            0,
+            "IH_REQ_NONSNOOP_EN must be 0 per nbif_v6_3_1.c:406-407"
+        );
+
+        let mm_l2_3 = *st
+            .regs
+            .get(&reg_addr(BASE_MMHUB, mh::MMVM_L2_CNTL3))
+            .unwrap_or(&0);
+        let gc_l2_3 = *st
+            .regs
+            .get(&reg_addr(BASE_GC, gh::GCVM_L2_CNTL3))
+            .unwrap_or(&0);
+        assert_eq!(
+            mm_l2_3 & 0x8010_0000,
+            0x8010_0000,
+            "MMVM_L2_CNTL3 missing default bits"
+        );
+        assert_eq!(
+            gc_l2_3 & 0x8012_0000,
+            0x8012_0000,
+            "GCVM_L2_CNTL3 missing default bits"
+        );
+        let mm_pf_lo = *st
+            .regs
+            .get(&reg_addr(
+                BASE_MMHUB,
+                mh::MMVM_L2_PROTECTION_FAULT_DEFAULT_ADDR_LO32,
+            ))
+            .unwrap_or(&0);
+        let gc_pf_lo = *st
+            .regs
+            .get(&reg_addr(
+                BASE_GC,
+                gh::GCVM_L2_PROTECTION_FAULT_DEFAULT_ADDR_LO32,
+            ))
+            .unwrap_or(&0);
+        assert_ne!(
+            mm_pf_lo, 0,
+            "MMHUB fault default addr must not be 0 (scanout)"
+        );
+        assert_ne!(
+            gc_pf_lo, 0,
+            "GFXHUB fault default addr must not be 0 (scanout)"
+        );
+        let mm_pf2 = *st
+            .regs
+            .get(&reg_addr(BASE_MMHUB, mh::MMVM_L2_PROTECTION_FAULT_CNTL2))
+            .unwrap_or(&0);
+        let gc_pf2 = *st
+            .regs
+            .get(&reg_addr(BASE_GC, gh::GCVM_L2_PROTECTION_FAULT_CNTL2))
+            .unwrap_or(&0);
+        assert_ne!(mm_pf2 & (1 << 18), 0, "MMHUB FAULT_CNTL2 retry bit not set");
+        assert_ne!(
+            gc_pf2 & (1 << 18),
+            0,
+            "GFXHUB FAULT_CNTL2 retry bit not set"
+        );
+        assert_eq!(
+            st.regs.get(&reg_addr(
+                BASE_MMHUB,
+                mh::MMVM_CONTEXT0_PAGE_TABLE_START_ADDR_LO32
+            )),
+            Some(&0)
+        );
+        assert_eq!(
+            st.regs.get(&reg_addr(
+                BASE_MMHUB,
+                mh::MMVM_CONTEXT0_PAGE_TABLE_END_ADDR_LO32
+            )),
+            Some(&0)
+        );
+        let mm_ctx0_base = (*st
+            .regs
+            .get(&reg_addr(
+                BASE_MMHUB,
+                mh::MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32,
+            ))
+            .unwrap_or(&0) as u64)
+            | ((*st
+                .regs
+                .get(&reg_addr(
+                    BASE_MMHUB,
+                    mh::MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32,
+                ))
+                .unwrap_or(&0) as u64)
+                << 32);
+        let gc_ctx0_base = (*st
+            .regs
+            .get(&reg_addr(
+                BASE_GC,
+                gh::GCVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32,
+            ))
+            .unwrap_or(&0) as u64)
+            | ((*st
+                .regs
+                .get(&reg_addr(
+                    BASE_GC,
+                    gh::GCVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32,
+                ))
+                .unwrap_or(&0) as u64)
+                << 32);
+        for (hub, base) in [("MMHUB", mm_ctx0_base), ("GFXHUB", gc_ctx0_base)] {
+            assert_ne!(
+                base & AMDGPU_PTE_VALID,
+                0,
+                "{hub} VMID 0 PT base must carry AMDGPU_PTE_VALID"
+            );
+            let phys = base & !0xfff;
+            assert!(
+                phys > MOCK_FB_OFFSET && phys < MOCK_FB_OFFSET + (MOCK_VRAM_BYTES as u64),
+                "{hub} VMID 0 PT base 0x{phys:x} must include fb_offset 0x{MOCK_FB_OFFSET:x} and not point at VRAM 0"
+            );
+        }
+
+        let db_cfg = *st
+            .regs
+            .get(&reg_addr(BASE_GC, gc::DB_MEM_CONFIG))
+            .unwrap_or(&0);
+        assert_eq!(
+            db_cfg & 0x8000,
+            0x8000,
+            "golden_settings_gc_12_0 not applied"
+        );
+        let grbm_cntl = *st.regs.get(&reg_addr(BASE_GC, gc::GRBM_CNTL)).unwrap_or(&0);
+        assert_eq!(
+            grbm_cntl & 0xfff,
+            0xff,
+            "GRBM_CNTL.READ_TIMEOUT not set to 0xff"
+        );
+        let sh_cfg = *st
+            .regs
+            .get(&reg_addr(BASE_GC, gc::SH_MEM_CONFIG))
+            .unwrap_or(&0);
+        assert_eq!(
+            sh_cfg,
+            gc::DEFAULT_SH_MEM_CONFIG,
+            "SH_MEM_CONFIG != DEFAULT_SH_MEM_CONFIG"
+        );
+        assert_eq!(
+            st.sh_mem_bases_by_vmid[0], None,
+            "VMID 0 SH_MEM_BASES must be left untouched (gfx_v12_0.c:1859)"
+        );
+        for (vmid, &val) in st.sh_mem_bases_by_vmid.iter().enumerate().skip(1) {
+            assert_eq!(
+                val,
+                Some((0x2000 << 16) | 0x1000),
+                "VMID {vmid} SH_MEM_BASES mismatch"
+            );
+        }
+        let csib_len = *st
+            .regs
+            .get(&reg_addr(BASE_GC, gc::RLC_CSIB_LENGTH))
+            .unwrap_or(&0);
+        assert_eq!(csib_len, 75, "RLC_CSIB_LENGTH mismatch");
+        let rlc_sched = *st
+            .regs
+            .get(&reg_addr(BASE_GC, gc::RLC_CP_SCHEDULERS))
+            .unwrap_or(&0);
+        assert_ne!(rlc_sched & 0x80, 0, "RLC_CP_SCHEDULERS bit 7 not set");
+        assert!(
+            st.rlc_sched_before_mes_enable,
+            "RLC_CP_SCHEDULERS must be written before enabling MES pipes"
+        );
+
+        assert_eq!(st.mes_gfx_hqd_mask, 0xff);
+        assert_eq!(st.mes_compute_hqd_mask, [0x0f, 0x0f]);
+        assert!(st.mes_agg_dbs.iter().all(|&d| d >= 0x400));
+    }
+}
+
+impl Platform for MockPlatform {
+    fn pci_read_u16(&self, offset: u16) -> Result<u16, Error> {
+        let st = self.state.borrow();
+        let o = offset as usize;
+        if o + 2 > st.pci_cfg.len() {
+            return Err(ErrorKind::InvalidArgument.at("mock access", o, 0u8));
+        }
+        Ok(u16::from_le_bytes([st.pci_cfg[o], st.pci_cfg[o + 1]]))
+    }
+
+    fn pci_read_u32(&self, offset: u16) -> Result<u32, Error> {
+        let st = self.state.borrow();
+        let o = offset as usize;
+        if o + 4 > st.pci_cfg.len() {
+            return Err(ErrorKind::InvalidArgument.at("mock access", o, 0u8));
+        }
+        Ok(u32::from_le_bytes(st.pci_cfg[o..o + 4].try_into().unwrap()))
+    }
+
+    fn pci_write_u16(&self, offset: u16, val: u16) -> Result<(), Error> {
+        self.note('c', offset as u64, val as u64);
+        let mut st = self.state.borrow_mut();
+        let o = offset as usize;
+        if o + 2 > st.pci_cfg.len() {
+            return Err(ErrorKind::InvalidArgument.at("mock access", o, 0u8));
+        }
+        st.pci_cfg[o..o + 2].copy_from_slice(&val.to_le_bytes());
+        Ok(())
+    }
+
+    fn pci_write_u32(&self, offset: u16, val: u32) -> Result<(), Error> {
+        self.note('C', offset as u64, val as u64);
+        let mut st = self.state.borrow_mut();
+        let o = offset as usize;
+        if o + 4 > st.pci_cfg.len() {
+            return Err(ErrorKind::InvalidArgument.at("mock access", o, 0u8));
+        }
+        if o == 0x10 && st.smu_mode1_resets > 0 {
+            st.bar0_restored_after_mode1 = true;
+        }
+        if o == 0x108 {
+            let cmd = u16::from_le_bytes([st.pci_cfg[0x04], st.pci_cfg[0x05]]);
+            if (cmd & 0x0002) != 0 {
+                st.rebar_written_with_mem_on = true;
+            }
+            if st.bar0_restored_after_mode1 {
+                st.rebar_written_after_bar0 = true;
+            }
+            st.rebar_restore_writes += 1;
+            // Model VFIO silently dropping writes to Resizable BAR ext cap (`vfio_pci_config.c:669-670`).
+            if st.shrink_rebar_on_mode1 {
+                return Ok(());
+            }
+        }
+        st.pci_cfg[o..o + 4].copy_from_slice(&val.to_le_bytes());
+        Ok(())
+    }
+
+    fn mmio_size(&self) -> usize {
+        512 * 1024
+    }
+
+    fn mmio_read32(&self, dword_offset: u32) -> u32 {
+        let mut st = self.state.borrow_mut();
+        if st.reset_sleep_remaining_ms > 0 {
+            st.reset_mmio_violated = true;
+            return u32::MAX;
+        }
+        if st.wedged_post_reset {
+            st.mmio_while_wedged = true;
+            return u32::MAX;
+        }
+        if !st.pci_mmio_decoded() {
+            return u32::MAX;
+        }
+        if !st.rlc_autoloaded && st.is_gc_reg(dword_offset) {
+            st.gc_touched_before_autoload = true;
+        }
+        *st.regs.get(&dword_offset).unwrap_or(&0)
+    }
+
+    fn mmio_write32(&self, dword_offset: u32, val: u32) {
+        self.note('r', dword_offset as u64, val as u64);
+        self.state.borrow_mut().handle_mmio_write(dword_offset, val);
+    }
+
+    fn vram_size(&self) -> u64 {
+        MOCK_VRAM_BYTES as u64
+    }
+
+    fn vram_read32(&self, byte_offset: u64) -> Result<u32, Error> {
+        let st = self.state.borrow();
+        let o = byte_offset as usize;
+        if o + 4 > st.vram.len() {
+            return Err(ErrorKind::InvalidArgument.at("mock access", o, 0u8));
+        }
+        Ok(st.read_u32_vram(byte_offset))
+    }
+
+    fn vram_write32(&self, byte_offset: u64, val: u32) -> Result<(), Error> {
+        self.note('v', byte_offset, val as u64);
+        let mut st = self.state.borrow_mut();
+        let o = byte_offset as usize;
+        if o + 4 > st.vram.len() {
+            return Err(ErrorKind::InvalidArgument.at("mock access", o, 0u8));
+        }
+        st.write_u32_vram(byte_offset, val);
+        Ok(())
+    }
+
+    fn vram_read64(&self, byte_offset: u64) -> Result<u64, Error> {
+        self.state.borrow_mut().sync_doorbells();
+        let st = self.state.borrow();
+        let o = byte_offset as usize;
+        if o + 8 > st.vram.len() {
+            return Err(ErrorKind::InvalidArgument.at("mock access", o, 0u8));
+        }
+        Ok(st.read_u64_vram(byte_offset))
+    }
+
+    fn vram_write64(&self, byte_offset: u64, val: u64) -> Result<(), Error> {
+        self.note('V', byte_offset, val);
+        let mut st = self.state.borrow_mut();
+        let o = byte_offset as usize;
+        if o + 8 > st.vram.len() {
+            return Err(ErrorKind::InvalidArgument.at("mock access", o, 0u8));
+        }
+        st.write_u64_vram(byte_offset, val);
+        Ok(())
+    }
+
+    fn vram_read_bytes(&self, byte_offset: u64, dst: &mut [u8]) -> Result<(), Error> {
+        let st = self.state.borrow();
+        let o = byte_offset as usize;
+        if o + dst.len() > st.vram.len() {
+            return Err(ErrorKind::InvalidArgument.at("mock access", o, 0u8));
+        }
+        dst.copy_from_slice(&st.vram[o..o + dst.len()]);
+        Ok(())
+    }
+
+    fn vram_write_bytes(&self, byte_offset: u64, src: &[u8]) -> Result<(), Error> {
+        let sum = src.iter().fold(src.len() as u64, |h, &b| {
+            h.wrapping_mul(0x100_0000_01b3) ^ b as u64
+        });
+        self.note('b', byte_offset, sum);
+        let mut st = self.state.borrow_mut();
+        let o = byte_offset as usize;
+        if o + src.len() > st.vram.len() {
+            return Err(ErrorKind::InvalidArgument.at("mock access", o, 0u8));
+        }
+        st.vram[o..o + src.len()].copy_from_slice(src);
+        Ok(())
+    }
+
+    fn vram_zero(&self, byte_offset: u64, len: usize) -> Result<(), Error> {
+        self.note('z', byte_offset, len as u64);
+        let mut st = self.state.borrow_mut();
+        let o = byte_offset as usize;
+        if o + len > st.vram.len() {
+            return Err(ErrorKind::InvalidArgument.at("mock access", o, 0u8));
+        }
+        st.vram[o..o + len].fill(0);
+        Ok(())
+    }
+
+    fn vram_view(&self, blocks: usize) -> Result<*mut u8, Error> {
+        let len = blocks * BLOCK_SIZE as usize;
+        // SAFETY: an anonymous inaccessible reservation.
+        let base = unsafe {
+            mmap(
+                core::ptr::null_mut(),
+                len,
+                0,
+                MAP_PRIVATE | MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        if base as isize == -1 {
+            return Err(ErrorKind::OutOfMemory.at("mock view reservation", 0u8, len));
+        }
+        Ok(base)
+    }
+
+    fn vram_view_block(&self, view: *mut u8, index: usize, vram_offset: u64) -> Result<(), Error> {
+        let st = self.state.borrow();
+        if vram_offset as usize + BLOCK_SIZE as usize > st.vram.len() {
+            return Err(ErrorKind::InvalidArgument.at("mock view block", vram_offset, 0u8));
+        }
+        // SAFETY: maps the vram file's block over the view's slot.
+        let at = view.wrapping_add(index * BLOCK_SIZE as usize);
+        let got = unsafe {
+            mmap(
+                at,
+                BLOCK_SIZE as usize,
+                PROT_READ | PROT_WRITE,
+                MAP_SHARED | MAP_FIXED,
+                st.vram.fd,
+                vram_offset as i64,
+            )
+        };
+        if got != at {
+            return Err(ErrorKind::OutOfMemory.at("mock view block map", vram_offset, 0u8));
+        }
+        Ok(())
+    }
+
+    fn vram_unview(&self, view: *mut u8, blocks: usize) {
+        // SAFETY: a view this mock made.
+        unsafe { munmap(view.cast(), blocks * BLOCK_SIZE as usize) };
+    }
+
+    fn doorbell_cpu(&self) -> *mut u8 {
+        self.state.borrow_mut().doorbell_page.as_mut_ptr().cast()
+    }
+
+    fn mmio_cpu(&self) -> *mut u8 {
+        self.state.borrow_mut().mmio_page.as_mut_ptr().cast()
+    }
+
+    fn doorbell_bar_addr(&self) -> u64 {
+        MOCK_DOORBELL_BAR
+    }
+
+    fn doorbell_bar_size(&self) -> u64 {
+        8 * 1024 * 1024
+    }
+
+    fn doorbell_write64(&self, dword_index: u32, val: u64) -> Result<(), Error> {
+        self.note('d', dword_index as u64, val);
+        self.state.borrow_mut().handle_doorbell(dword_index, val);
+        Ok(())
+    }
+
+    fn write_barrier(&self) {}
+
+    fn dma_alloc(&mut self, size: usize, align: usize) -> Result<DmaBuf, Error> {
+        let layout = Layout::from_size_align(size.max(4096), align.max(4096))
+            .map_err(|_| ErrorKind::InvalidArgument.at("mock dma layout", size, align))?;
+        let cpu_ptr = unsafe { alloc_zeroed(layout) };
+        if cpu_ptr.is_null() {
+            return Err(ErrorKind::OutOfMemory.at("mock dma alloc", 0u8, size));
+        }
+        let mut st = self.state.borrow_mut();
+        let iova = st.next_iova;
+        st.next_iova += layout.size() as u64;
+        st.dma_regions.push((iova, layout.size()));
+        Ok(DmaBuf {
+            cpu_ptr,
+            device_addr: iova,
+            size: layout.size(),
+        })
+    }
+
+    fn dma_free(&mut self, buf: DmaBuf) {
+        if !buf.cpu_ptr.is_null() && buf.size > 0 {
+            let layout = Layout::from_size_align(buf.size, 4096).unwrap();
+            unsafe { dealloc(buf.cpu_ptr, layout) };
+        }
+    }
+
+    fn delay_us(&self, _us: u32) {}
+
+    fn sleep_ms(&self, ms: u32) {
+        let mut st = self.state.borrow_mut();
+        st.reset_sleep_remaining_ms = st.reset_sleep_remaining_ms.saturating_sub(ms);
+    }
+
+    fn load_firmware(&self, name: &str, dst: &mut [u8]) -> Result<usize, Error> {
+        let pfp_ver = self.state.borrow().override_pfp_ver.unwrap_or(3220);
+        let blob = match name {
+            "psp_14_0_3_sos.bin" => firmware::psp_package(),
+            "smu_14_0_3.bin" => firmware::smc(),
+            "sdma_7_0_1.bin" => firmware::sdma_v3(),
+            "gc_12_0_1_imu.bin" => firmware::imu(),
+            "gc_12_0_1_rlc.bin" => firmware::rlc(),
+            "gc_12_0_1_pfp.bin" => firmware::rs64(pfp_ver, 0x0000_2000),
+            "gc_12_0_1_me.bin" => firmware::rs64(3110, 0x0000_2000),
+            "gc_12_0_1_mec.bin" => firmware::rs64(3490, 0x0000_2000),
+            "gc_12_0_1_uni_mes.bin" => firmware::uni_mes(0x0097),
+            _ => return Err(ErrorKind::FirmwareMissing.at("mock firmware", 0u8, 0u8)),
+        };
+        if blob.len() > dst.len() {
+            return Err(ErrorKind::OutOfMemory.at("mock firmware size", 0u8, blob.len()));
+        }
+        dst[..blob.len()].copy_from_slice(&blob);
+        Ok(blob.len())
+    }
+
+    fn log(&self, _level: LogLevel, _args: fmt::Arguments<'_>) {}
+}
