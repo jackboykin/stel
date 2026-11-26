@@ -8,6 +8,7 @@ pub mod fw_defs;
 pub mod le;
 pub mod mem;
 pub mod platform;
+pub mod pm4;
 #[rustfmt::skip]
 pub mod pm4_defs;
 #[rustfmt::skip]
@@ -26,6 +27,7 @@ pub mod dcn {
 }
 
 pub mod gc {
+    pub mod v12_0;
     #[rustfmt::skip]
     pub mod v12_0_cb_defs;
     #[rustfmt::skip]
@@ -52,6 +54,7 @@ pub mod ih {
 }
 
 pub mod mes {
+    pub mod v12_0;
     #[rustfmt::skip]
     pub mod v12_api_defs;
 }
