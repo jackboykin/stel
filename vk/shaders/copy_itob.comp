@@ -1,0 +1,29 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(push_constant) uniform PC {
+    ivec2 image_offset;
+    uvec2 extent;
+    uint row;
+    uint rows;
+    uint offset;
+    uint bpe;
+} pc;
+layout(set = 0, binding = 0, rgba32ui) uniform readonly uimage2DArray src;
+layout(set = 0, binding = 1) writeonly buffer Dst { uint dst[]; };
+
+void main() {
+    uvec3 at = gl_GlobalInvocationID;
+    if (at.x >= pc.extent.x || at.y >= pc.extent.y) {
+        return;
+    }
+    uvec4 v = imageLoad(src, ivec3(pc.image_offset + ivec2(at.xy), at.z));
+    uint w = (pc.offset + ((at.z * pc.rows + at.y) * pc.row + at.x) * pc.bpe) >> 2;
+    dst[w] = v.x;
+    if (pc.bpe >= 8) {
+        dst[w + 1] = v.y;
+    }
+    if (pc.bpe == 16) {
+        dst[w + 2] = v.z;
+        dst[w + 3] = v.w;
+    }
+}

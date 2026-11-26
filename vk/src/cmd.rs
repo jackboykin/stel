@@ -1,0 +1,661 @@
+use core::ffi::c_void;
+
+use stel_core::pm4::Pm4Builder;
+
+use super::descriptor::{self, Set};
+use super::device::Device;
+use super::draw::{DrawState, Rendering};
+use super::dynamic;
+use super::event::Event;
+use super::handle::{
+    dispatchable, drop_dispatchable, drop_handle, handle, new_dispatchable, new_handle,
+};
+use super::memory::{Chunk, PAGE, write_words};
+use super::pass::InPass;
+use super::physical::{MAX_BOUND_SETS, MAX_PUSH_CONSTANT_BYTES};
+use super::report;
+use super::resource::Buffer;
+use super::shader::{ComputePipeline, GraphicsPipeline, Grid, Pipeline, emit_dispatch};
+use super::state_defs::MAX_VBS;
+use super::vertex::{Bound, IndexBuffer};
+use super::vk_defs::*;
+use stel_compiler::PushLoc;
+
+pub struct CommandPool {
+    device: *const Device,
+    buffers: Vec<VkCommandBuffer>,
+}
+
+#[derive(Clone, Copy)]
+pub struct State {
+    pub compute: Option<*const ComputePipeline>,
+    pub graphics: Option<*const GraphicsPipeline>,
+    pub push: [u8; MAX_PUSH_CONSTANT_BYTES as usize],
+    pub sets: [u64; MAX_BOUND_SETS as usize],
+    pub rendering: Option<Rendering>,
+    pub draw: DrawState,
+    pub vertex_buffers: [Bound; MAX_VBS as usize],
+    pub index: Option<IndexBuffer>,
+    pub pass: Option<InPass>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            compute: None,
+            graphics: None,
+            push: [0; MAX_PUSH_CONSTANT_BYTES as usize],
+            sets: [0; MAX_BOUND_SETS as usize],
+            rendering: None,
+            draw: DrawState::default(),
+            vertex_buffers: [Bound::default(); MAX_VBS as usize],
+            index: None,
+            pass: None,
+        }
+    }
+}
+
+pub struct CommandBuffer {
+    device: *const Device,
+    words: Vec<u32>,
+    pub state: State,
+    ib: Option<Chunk>,
+    upload: Vec<Chunk>,
+    upload_used: u64,
+    last_seq: u64,
+    error: Option<VkResult>,
+}
+
+// SAFETY: the device outlives its pools and buffers.
+unsafe impl Send for CommandBuffer {}
+
+impl CommandBuffer {
+    pub fn device(&self) -> &Device {
+        // SAFETY: see the Send impl.
+        unsafe { &*self.device }
+    }
+
+    pub fn ib(&self) -> Option<(u64, u32)> {
+        self.ib
+            .filter(|_| !self.words.is_empty())
+            .map(|c| (c.va, self.words.len() as u32))
+    }
+
+    pub fn submitted(&mut self, seq: u64) {
+        self.last_seq = seq;
+    }
+
+    fn reset(&mut self) {
+        if self.ib.is_some() || !self.upload.is_empty() {
+            if let Err(r) = self.device().queue().wait(self.last_seq, u64::MAX) {
+                eprintln!(
+                    "[stel-vk] lost the queue while freeing a command buffer ({r}); its memory stays reserved"
+                );
+                return;
+            }
+            let dev = self.device;
+            for c in self.ib.take().into_iter().chain(self.upload.drain(..)) {
+                // SAFETY: see the Send impl.
+                unsafe { (*dev).free(c) };
+            }
+        }
+        self.upload_used = 0;
+        self.words.clear();
+        self.state = State::default();
+        self.error = None;
+    }
+
+    pub fn emit(&mut self, f: impl FnOnce(&mut Pm4Builder) -> Result<(), stel_core::error::Error>) {
+        self.emit_from_state(|p, _| f(p));
+    }
+
+    pub fn with_state(&mut self, st: State, f: impl FnOnce(&mut Self)) {
+        let bound = core::mem::replace(&mut self.state, st);
+        f(self);
+        self.state = bound;
+    }
+
+    /// Append the packets `f` builds from the current state, recording the
+    /// first failure. Room for the largest group: a draw with every target.
+    pub fn emit_from_state(
+        &mut self,
+        f: impl FnOnce(&mut Pm4Builder, &State) -> Result<(), stel_core::error::Error>,
+    ) {
+        let mut buf = [0u32; 1024];
+        let mut pm4 = Pm4Builder::new(&mut buf);
+        match f(&mut pm4, &self.state) {
+            Ok(()) => self.words.extend_from_slice(pm4.dwords()),
+            Err(e) => {
+                report("recording", &e);
+                self.error.get_or_insert(VK_ERROR_UNKNOWN);
+            }
+        }
+    }
+
+    pub fn upload(&mut self, bytes: u64) -> Result<(u64, *mut u8), VkResult> {
+        let at = self.upload_used.next_multiple_of(UPLOAD_ALIGN);
+        let room = self.upload.last().is_some_and(|c| at + bytes <= c.bytes());
+        let at = if room {
+            at
+        } else {
+            let chunk = self.device().alloc(bytes.max(UPLOAD_CHUNK), PAGE)?;
+            self.upload.push(chunk);
+            0
+        };
+        self.upload_used = at + bytes;
+        let c = self.upload.last().expect("a chunk was just ensured");
+        // SAFETY: `at + bytes` lies inside the chunk.
+        Ok((c.va + at, unsafe { c.cpu.add(at as usize) }))
+    }
+
+    pub fn upload_words(&mut self, words: &[u32]) -> Result<u64, VkResult> {
+        let (va, cpu) = self.upload(words.len() as u64 * 4)?;
+        // SAFETY: the upload holds the words.
+        unsafe { write_words(cpu, words) };
+        Ok(va)
+    }
+
+    pub fn upload_push(&mut self, loc: PushLoc) -> Result<Option<u64>, ()> {
+        let PushLoc::Indirect { .. } = loc else {
+            return Ok(None);
+        };
+        let bytes = self.state.push.as_chunks::<4>().0;
+        let words: [u32; MAX_PUSH_CONSTANT_BYTES as usize / 4] =
+            core::array::from_fn(|i| u32::from_le_bytes(bytes[i]));
+        match self.upload_words(&words) {
+            Ok(va) => Ok(Some(va)),
+            Err(r) => {
+                self.fail(r, "no memory for indirect push constants");
+                Err(())
+            }
+        }
+    }
+
+    pub fn fail(&mut self, r: VkResult, why: &str) {
+        eprintln!("[stel-vk] recording: {why}");
+        self.error.get_or_insert(r);
+    }
+}
+
+/// # Safety
+/// `h` is this driver's command buffer.
+pub unsafe fn cb<'a>(h: VkCommandBuffer) -> &'a mut CommandBuffer {
+    // SAFETY: per the contract above.
+    unsafe { dispatchable::<CommandBuffer>(h) }
+}
+
+pub unsafe extern "system" fn create_command_pool(
+    h: VkDevice,
+    _info: *const VkCommandPoolCreateInfo,
+    _alloc: *const VkAllocationCallbacks,
+    out: *mut VkCommandPool,
+) -> VkResult {
+    // SAFETY: this driver's device; valid out pointer.
+    unsafe {
+        *out = new_handle(CommandPool {
+            device: dispatchable::<Device>(h),
+            buffers: Vec::new(),
+        })
+    };
+    VK_SUCCESS
+}
+
+pub unsafe extern "system" fn destroy_command_pool(
+    _h: VkDevice,
+    p: VkCommandPool,
+    _alloc: *const VkAllocationCallbacks,
+) {
+    // SAFETY: this driver's pool and its buffers.
+    unsafe {
+        if let Some(pool) = drop_handle::<CommandPool>(p) {
+            for b in pool.buffers {
+                cb(b).reset();
+                drop_dispatchable::<CommandBuffer>(b);
+            }
+        }
+    }
+}
+
+/// A pool keeps no memory its buffers do not hold, so there is nothing to
+/// trim.
+pub unsafe extern "system" fn trim_command_pool(
+    _h: VkDevice,
+    _p: VkCommandPool,
+    _flags: VkCommandPoolTrimFlags,
+) {
+}
+
+/// The group has one device, so the mask is always that device.
+pub unsafe extern "system" fn cmd_set_device_mask(_h: VkCommandBuffer, _mask: u32) {}
+
+pub unsafe extern "system" fn reset_command_pool(
+    _h: VkDevice,
+    p: VkCommandPool,
+    _flags: VkCommandPoolResetFlags,
+) -> VkResult {
+    // SAFETY: this driver's pool and its buffers.
+    unsafe {
+        for &b in &handle::<CommandPool>(p).buffers {
+            cb(b).reset();
+        }
+    }
+    VK_SUCCESS
+}
+
+pub unsafe extern "system" fn allocate_command_buffers(
+    _h: VkDevice,
+    info: *const VkCommandBufferAllocateInfo,
+    out: *mut VkCommandBuffer,
+) -> VkResult {
+    // SAFETY: valid info naming this driver's pool; `out` holds the count.
+    unsafe {
+        let pool = handle::<CommandPool>((*info).commandPool);
+        for i in 0..(*info).commandBufferCount as usize {
+            let b = new_dispatchable(CommandBuffer {
+                device: pool.device,
+                words: Vec::new(),
+                state: State::default(),
+                ib: None,
+                upload: Vec::new(),
+                upload_used: 0,
+                last_seq: 0,
+                error: None,
+            });
+            pool.buffers.push(b);
+            *out.add(i) = b;
+        }
+    }
+    VK_SUCCESS
+}
+
+pub unsafe extern "system" fn free_command_buffers(
+    _h: VkDevice,
+    p: VkCommandPool,
+    n: u32,
+    bufs: *const VkCommandBuffer,
+) {
+    // SAFETY: this driver's pool; `bufs` holds `n` of its buffers.
+    unsafe {
+        let pool = handle::<CommandPool>(p);
+        for i in 0..n as usize {
+            let b = *bufs.add(i);
+            if b.is_null() {
+                continue;
+            }
+            cb(b).reset();
+            pool.buffers.retain(|&x| x != b);
+            drop_dispatchable::<CommandBuffer>(b);
+        }
+    }
+}
+
+pub unsafe extern "system" fn begin_command_buffer(
+    h: VkCommandBuffer,
+    _info: *const VkCommandBufferBeginInfo,
+) -> VkResult {
+    // SAFETY: this driver's command buffer.
+    unsafe { cb(h).reset() };
+    VK_SUCCESS
+}
+
+pub unsafe extern "system" fn reset_command_buffer(
+    h: VkCommandBuffer,
+    _flags: VkCommandBufferResetFlags,
+) -> VkResult {
+    // SAFETY: this driver's command buffer.
+    unsafe { cb(h).reset() };
+    VK_SUCCESS
+}
+
+pub unsafe extern "system" fn end_command_buffer(h: VkCommandBuffer) -> VkResult {
+    // SAFETY: this driver's command buffer.
+    let c = unsafe { cb(h) };
+    if let Some(r) = c.error {
+        return r;
+    }
+    if c.words.is_empty() {
+        return VK_SUCCESS;
+    }
+    dump_ib(&c.words);
+    let bytes = c.words.len() as u64 * 4;
+    match c.device().alloc(bytes, PAGE) {
+        Ok(chunk) => {
+            // SAFETY: the chunk holds `bytes`.
+            unsafe { write_words(chunk.cpu, &c.words) };
+            c.ib = Some(chunk);
+            VK_SUCCESS
+        }
+        Err(r) => r,
+    }
+}
+
+/// With `STEL_DUMP_IB` naming a directory, the queue preamble and every
+/// recording that ends are written there as `ib-N.bin`, raw dwords in
+/// order, for a pm4 decoder.
+pub fn dump_ib(words: &[u32]) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static SEQ: AtomicU32 = AtomicU32::new(0);
+    let Some(dir) = std::env::var_os("STEL_DUMP_IB") else {
+        return;
+    };
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let path = std::path::Path::new(&dir).join(format!("ib-{n}.bin"));
+    if let Err(e) = std::fs::write(&path, bytes) {
+        eprintln!("[stel-vk] dump {}: {e}", path.display());
+    }
+}
+
+/// Upload memory comes in pieces of this size, or one piece as large as a
+/// single request that does not fit.
+const UPLOAD_CHUNK: u64 = 64 * 1024;
+/// Everything uploaded starts on a descriptor slot, which also meets the
+/// shader's scalar loads.
+const UPLOAD_ALIGN: u64 = descriptor::SLOT;
+
+/// CP dma moves at most this many bytes per packet (`nvd.h`: 26-bit count),
+/// rounded down to dwords.
+const DMA_MAX: u64 = ((1 << 26) - 1) & !3;
+
+pub unsafe extern "system" fn cmd_fill_buffer(
+    h: VkCommandBuffer,
+    dst: VkBuffer,
+    offset: VkDeviceSize,
+    size: VkDeviceSize,
+    data: u32,
+) {
+    // SAFETY: this driver's command buffer and buffer.
+    let (c, b) = unsafe { (cb(h), handle::<Buffer>(dst)) };
+    let size = if size == VK_WHOLE_SIZE {
+        (b.size - offset) & !3
+    } else {
+        size
+    };
+    let mut done = 0;
+    while done < size {
+        let n = (size - done).min(DMA_MAX);
+        let at = b.va + offset + done;
+        done += n;
+        let last = done == size;
+        c.emit(|p| p.dma_data(at, data as u64, n as u32, true, last));
+    }
+}
+
+pub unsafe extern "system" fn cmd_copy_buffer(
+    h: VkCommandBuffer,
+    src: VkBuffer,
+    dst: VkBuffer,
+    n: u32,
+    regions: *const VkBufferCopy,
+) {
+    // SAFETY: this driver's objects; `regions` holds `n` copies.
+    let (c, s, d) = unsafe { (cb(h), handle::<Buffer>(src), handle::<Buffer>(dst)) };
+    for i in 0..n as usize {
+        // SAFETY: as above.
+        let r = unsafe { *regions.add(i) };
+        let mut done = 0;
+        while done < r.size {
+            let len = (r.size - done).min(DMA_MAX);
+            let (from, to) = (s.va + r.srcOffset + done, d.va + r.dstOffset + done);
+            done += len;
+            let last = i + 1 == n as usize && done == r.size;
+            c.emit(|p| p.dma_data(to, from, len as u32, false, last));
+        }
+    }
+}
+
+pub unsafe extern "system" fn cmd_update_buffer(
+    h: VkCommandBuffer,
+    dst: VkBuffer,
+    offset: VkDeviceSize,
+    size: VkDeviceSize,
+    data: *const c_void,
+) {
+    // SAFETY: this driver's command buffer and buffer.
+    let (c, b) = unsafe { (cb(h), handle::<Buffer>(dst)) };
+    let from = match c.upload(size) {
+        Ok((va, cpu)) => {
+            // SAFETY: `data` holds `size` bytes (at most 65536), and so
+            // does the upload.
+            unsafe { core::ptr::copy_nonoverlapping(data.cast::<u8>(), cpu, size as usize) };
+            va
+        }
+        Err(r) => return c.fail(r, "no memory for buffer update data"),
+    };
+    let to = b.va + offset;
+    c.emit(|p| p.dma_data(to, from, size as u32, false, true));
+}
+
+/// Emit a GFX12 pipeline barrier: fast compute barrier for pure compute/transfer
+/// synchronization, and full PWS CB/DB + L2/L0/I$ graphics barrier whenever any
+/// graphics stage or catch-all stage is involved.
+pub unsafe extern "system" fn cmd_pipeline_barrier(
+    h: VkCommandBuffer,
+    src: VkPipelineStageFlags,
+    dst: VkPipelineStageFlags,
+    _dep: VkDependencyFlags,
+    _nm: u32,
+    _m: *const VkMemoryBarrier,
+    _nb: u32,
+    _b: *const VkBufferMemoryBarrier,
+    _ni: u32,
+    _i: *const VkImageMemoryBarrier,
+) {
+    const PURE_COMPUTE_OR_TRANSFER: VkPipelineStageFlags = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+        | VK_PIPELINE_STAGE_TRANSFER_BIT
+        | VK_PIPELINE_STAGE_HOST_BIT;
+    let stages = src | dst;
+    let pure_compute = stages != 0 && (stages & !PURE_COMPUTE_OR_TRANSFER) == 0;
+    // SAFETY: this driver's command buffer.
+    let c = unsafe { cb(h) };
+    if pure_compute {
+        c.emit(|p| p.compute_barrier());
+    } else {
+        c.emit(|p| p.graphics_barrier());
+    }
+}
+
+pub unsafe extern "system" fn cmd_bind_pipeline(
+    h: VkCommandBuffer,
+    point: VkPipelineBindPoint,
+    p: VkPipeline,
+) {
+    // SAFETY: this driver's command buffer and pipeline.
+    unsafe {
+        let pipe = handle::<Pipeline>(p);
+        let st = &mut cb(h).state;
+        match (point, pipe) {
+            (VK_PIPELINE_BIND_POINT_COMPUTE, Pipeline::Compute(c)) => {
+                st.compute = Some(c);
+            }
+            (_, Pipeline::Graphics(g)) => {
+                let g: &GraphicsPipeline = g;
+                st.graphics = Some(g);
+                st.draw = dynamic::bind(&st.draw, &g.draw, g.dynamic);
+            }
+            _ => {
+                cb(h).fail(VK_ERROR_UNKNOWN, "pipeline bind point mismatch");
+            }
+        }
+    }
+}
+
+pub unsafe extern "system" fn cmd_push_constants(
+    h: VkCommandBuffer,
+    _layout: VkPipelineLayout,
+    _stages: VkShaderStageFlags,
+    offset: u32,
+    size: u32,
+    values: *const c_void,
+) {
+    // SAFETY: this driver's command buffer; `values` holds `size` bytes.
+    unsafe {
+        let c = cb(h);
+        let end = offset as usize + size as usize;
+        if end > c.state.push.len() {
+            return c.fail(VK_ERROR_UNKNOWN, "push constants past the limit");
+        }
+        core::ptr::copy_nonoverlapping(
+            values.cast::<u8>(),
+            c.state.push[offset as usize..].as_mut_ptr(),
+            size as usize,
+        );
+    }
+}
+
+pub unsafe extern "system" fn cmd_dispatch(h: VkCommandBuffer, x: u32, y: u32, z: u32) {
+    // SAFETY: this driver's command buffer.
+    unsafe { dispatch(h, [x, y, z].into()) }
+}
+
+pub unsafe extern "system" fn cmd_dispatch_base(
+    h: VkCommandBuffer,
+    bx: u32,
+    by: u32,
+    bz: u32,
+    x: u32,
+    y: u32,
+    z: u32,
+) {
+    let grid = Grid {
+        base: [bx, by, bz],
+        count: [x, y, z],
+    };
+    // SAFETY: this driver's command buffer.
+    unsafe { dispatch(h, grid) }
+}
+
+/// Not built: the grid would have to reach the shader's grid-size
+/// registers from memory.
+pub unsafe extern "system" fn cmd_dispatch_indirect(
+    h: VkCommandBuffer,
+    _buffer: VkBuffer,
+    _offset: VkDeviceSize,
+) {
+    // SAFETY: this driver's command buffer.
+    unsafe { cb(h) }.fail(VK_ERROR_FEATURE_NOT_PRESENT, "indirect dispatch");
+}
+
+pub unsafe extern "system" fn cmd_execute_commands(
+    h: VkCommandBuffer,
+    _n: u32,
+    _buffers: *const VkCommandBuffer,
+) {
+    // SAFETY: this driver's command buffer.
+    unsafe { cb(h) }.fail(VK_ERROR_FEATURE_NOT_PRESENT, "secondary command buffers");
+}
+
+/// # Safety
+/// `h` is this driver's command buffer.
+unsafe fn dispatch(h: VkCommandBuffer, grid: Grid) {
+    // SAFETY: per the contract above.
+    let c = unsafe { cb(h) };
+    let Some(pipe) = c.state.compute else {
+        return c.fail(VK_ERROR_UNKNOWN, "dispatch without a compute pipeline");
+    };
+    // SAFETY: a bound pipeline outlives the recording that uses it.
+    let pipe = unsafe { &*pipe };
+    let Ok(push_va) = c.upload_push(pipe.shader.user_data.push) else {
+        return;
+    };
+    let ips = c.device().shared.props.ips;
+    let state = c.state;
+    c.emit(|p| emit_dispatch(p, &ips, pipe.code.va, &pipe.shader, &state, push_va, grid));
+}
+
+pub unsafe extern "system" fn cmd_bind_descriptor_sets(
+    h: VkCommandBuffer,
+    _point: VkPipelineBindPoint,
+    _layout: VkPipelineLayout,
+    first: u32,
+    n: u32,
+    sets: *const VkDescriptorSet,
+    ndyn: u32,
+    dyn_offsets: *const u32,
+) {
+    // SAFETY: this driver's command buffer; `sets` holds `n` of its sets and
+    // `dyn_offsets` `ndyn` offsets.
+    let c = unsafe { cb(h) };
+    let offsets = if ndyn == 0 {
+        &[][..]
+    } else {
+        unsafe { core::slice::from_raw_parts(dyn_offsets, ndyn as usize) }
+    };
+    let mut taken = 0;
+    for i in 0..n as usize {
+        if first as usize + i >= c.state.sets.len() {
+            return c.fail(VK_ERROR_UNKNOWN, "descriptor set index past the limit");
+        }
+        // SAFETY: as above.
+        let set = unsafe { handle::<Set>(*sets.add(i)) };
+        let k = set.dynamic_count();
+        let Some(mine) = offsets.get(taken..taken + k) else {
+            return c.fail(
+                VK_ERROR_UNKNOWN,
+                "fewer dynamic offsets than dynamic buffers",
+            );
+        };
+        taken += k;
+        // A set with dynamic buffers is bound as a copy with each moved by
+        // its offset, so the shader finds every binding where it always does.
+        let va = if k == 0 {
+            set.va
+        } else {
+            let mut words = vec![0; (set.bytes() / 4) as usize];
+            set.with_offsets(mine, &mut words);
+            match c.upload_words(&words) {
+                Ok(va) => va,
+                Err(r) => return c.fail(r, "no memory for a dynamic set's copy"),
+            }
+        };
+        c.state.sets[first as usize + i] = va;
+    }
+}
+
+/// Set or reset an event once all work recorded before it has finished: an
+/// end-of-pipe write, whatever the stage mask (later is always correct).
+fn cmd_write_event(h: VkCommandBuffer, e: VkEvent, value: u64) {
+    // SAFETY: this driver's command buffer and event.
+    let (c, va) = unsafe { (cb(h), handle::<Event>(e).va()) };
+    c.emit(|p| p.release_mem_fence64(va, value));
+}
+
+pub unsafe extern "system" fn cmd_set_event(
+    h: VkCommandBuffer,
+    e: VkEvent,
+    _stages: VkPipelineStageFlags,
+) {
+    cmd_write_event(h, e, 1);
+}
+
+pub unsafe extern "system" fn cmd_reset_event(
+    h: VkCommandBuffer,
+    e: VkEvent,
+    _stages: VkPipelineStageFlags,
+) {
+    cmd_write_event(h, e, 0);
+}
+
+/// The command processor waits for every event to be set; the memory
+/// barriers are what `cmd_pipeline_barrier` makes of them (nothing yet).
+pub unsafe extern "system" fn cmd_wait_events(
+    h: VkCommandBuffer,
+    n: u32,
+    events: *const VkEvent,
+    _src: VkPipelineStageFlags,
+    _dst: VkPipelineStageFlags,
+    _nm: u32,
+    _m: *const VkMemoryBarrier,
+    _nb: u32,
+    _b: *const VkBufferMemoryBarrier,
+    _ni: u32,
+    _i: *const VkImageMemoryBarrier,
+) {
+    // SAFETY: this driver's command buffer; `events` holds `n` of its events.
+    let c = unsafe { cb(h) };
+    for i in 0..n as usize {
+        // SAFETY: as above.
+        let va = unsafe { handle::<Event>(*events.add(i)) }.va();
+        c.emit(|p| p.wait_mem_geq(va, 1, u32::MAX));
+    }
+}

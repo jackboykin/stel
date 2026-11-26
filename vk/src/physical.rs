@@ -1,0 +1,745 @@
+use core::ffi::{c_char, c_void};
+use std::sync::Arc;
+
+use stel_compiler::{DESCRIPTOR_SLOT_BYTES, MAX_SET_BYTES};
+use stel_core::gc::v12_0_cb::ColorEncoding;
+use stel_core::gc::v12_0_cb_defs::{Z_16, Z_32_FLOAT};
+use stel_core::gc::v12_0_surface::MAX_SIDE;
+use stel_core::mem::BLOCK_SIZE;
+
+use super::format_caps_defs::caps;
+use super::format_defs::{Format, format};
+use super::handle::{dispatchable, enumerate};
+use super::instance::{find_in_chain, put_chained as put};
+use super::internal::buffer_copies;
+use super::state_defs::{
+    IMAGE_MAX_ARRAY_LAYERS, IMAGE_MAX_DEPTH, IMAGE_MAX_HEIGHT, IMAGE_MAX_WIDTH, radv_limits,
+};
+use super::vk_defs::*;
+use super::{Shared, advert};
+
+const MAX_WORKGROUP_INVOCATIONS: u32 = 1024;
+/// Driver decision: push constants this driver passes in user data.
+pub const MAX_PUSH_CONSTANT_BYTES: u32 = 128;
+/// Descriptor sets bound at once, each one address: as many as the compiler
+/// gives a shader, which is also Vulkan's floor.
+pub const MAX_BOUND_SETS: u32 = stel_compiler::MAX_SETS as u32;
+
+pub struct PhysicalDevice {
+    pub shared: Arc<Shared>,
+}
+
+impl PhysicalDevice {
+    pub fn new(shared: Arc<Shared>) -> Self {
+        Self { shared }
+    }
+}
+
+/// # Safety
+/// `h` is a physical device this driver made.
+unsafe fn phys<'a>(h: VkPhysicalDevice) -> &'a PhysicalDevice {
+    // SAFETY: per the contract above.
+    unsafe { dispatchable::<PhysicalDevice>(h) }
+}
+
+pub fn properties(shared: &Shared) -> VkPhysicalDeviceProperties {
+    let p = &shared.props;
+    // SAFETY: VkPhysicalDeviceProperties is plain data; zero is a valid start.
+    let mut out: VkPhysicalDeviceProperties = unsafe { core::mem::zeroed() };
+    out.apiVersion = advert::api_version();
+    out.driverVersion = 1;
+    out.vendorID = p.vendor_id as u32;
+    out.deviceID = p.device_id as u32;
+    out.deviceType = VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+    let name = format!(
+        "stel gfx{}.{} ({:04x}:{:04x}, {} CUs)",
+        p.isa.gfx_major, p.isa.gfx_minor, p.vendor_id, p.device_id, p.gc.num_cu_total
+    );
+    for (dst, &b) in out.deviceName.iter_mut().zip(name.as_bytes()) {
+        *dst = b as c_char;
+    }
+    out.pipelineCacheUUID[..2].copy_from_slice(&[p.isa.gfx_major, p.isa.gfx_minor]);
+    out.limits = limits(shared);
+    out
+}
+
+fn limits(shared: &Shared) -> VkPhysicalDeviceLimits {
+    let p = &shared.props;
+    // SAFETY: plain data; every limit not set below is zero, a feature this
+    // driver does not offer yet.
+    let mut l: VkPhysicalDeviceLimits = unsafe { core::mem::zeroed() };
+    // radv's, where this driver's paths take what radv's take; then what
+    // this driver decides itself.
+    radv_limits(&mut l);
+    l.maxMemoryAllocationCount = u32::MAX;
+    // A buffer range is u32 in Vulkan; shaders reach 4 GiB and more by 64-bit
+    // loads, which the type caps one byte short of.
+    l.maxStorageBufferRange = u32::MAX;
+    l.maxUniformBufferRange = u32::MAX;
+    l.maxPushConstantsSize = MAX_PUSH_CONSTANT_BYTES;
+    l.maxBoundDescriptorSets = MAX_BOUND_SETS;
+    // Each limit counts descriptors that take a slot apiece, a combined image
+    // and sampler counting as a sampler and an image, so six kinds at their
+    // limits fill six slots each, and that must fit one set.
+    let descriptors = MAX_SET_BYTES / (6 * DESCRIPTOR_SLOT_BYTES);
+    for limit in [
+        &mut l.maxPerStageDescriptorSamplers,
+        &mut l.maxPerStageDescriptorUniformBuffers,
+        &mut l.maxPerStageDescriptorStorageBuffers,
+        &mut l.maxPerStageDescriptorSampledImages,
+        &mut l.maxPerStageDescriptorStorageImages,
+        &mut l.maxPerStageDescriptorInputAttachments,
+        &mut l.maxPerStageResources,
+        &mut l.maxDescriptorSetSamplers,
+        &mut l.maxDescriptorSetUniformBuffers,
+        &mut l.maxDescriptorSetUniformBuffersDynamic,
+        &mut l.maxDescriptorSetStorageBuffers,
+        &mut l.maxDescriptorSetStorageBuffersDynamic,
+        &mut l.maxDescriptorSetSampledImages,
+        &mut l.maxDescriptorSetStorageImages,
+        &mut l.maxDescriptorSetInputAttachments,
+        &mut l.maxFragmentCombinedOutputResources,
+    ] {
+        *limit = descriptors;
+    }
+    l.bufferImageGranularity = 1;
+    l.maxComputeSharedMemorySize = p.gc.lds_size_per_cu_bytes;
+    l.maxComputeWorkGroupInvocations = MAX_WORKGROUP_INVOCATIONS;
+    l.maxComputeWorkGroupSize = [MAX_WORKGROUP_INVOCATIONS; 3];
+    l.maxComputeWorkGroupCount = [u32::MAX; 3];
+    l.maxImageDimension1D = MAX_SIDE.min(IMAGE_MAX_WIDTH);
+    l.maxImageDimension2D = max_extent();
+    l.maxImageDimension3D = max_extent_3d();
+    l.maxImageDimensionCube = max_extent();
+    // One viewport and scissor until the draw path writes more.
+    l.maxViewports = 1;
+    l.minMemoryMapAlignment = 4096;
+    // CP and shader access needs dword alignment; storage offsets follow the
+    // 4-byte granularity of buffer descriptors.
+    l.minStorageBufferOffsetAlignment = 4;
+    l.minUniformBufferOffsetAlignment = 4;
+    l.optimalBufferCopyOffsetAlignment = 4;
+    l.optimalBufferCopyRowPitchAlignment = 4;
+    l.nonCoherentAtomSize = 4;
+    l.framebufferColorSampleCounts = VK_SAMPLE_COUNT_1_BIT;
+    l.framebufferDepthSampleCounts = VK_SAMPLE_COUNT_1_BIT;
+    l.framebufferStencilSampleCounts = VK_SAMPLE_COUNT_1_BIT;
+    l.framebufferNoAttachmentsSampleCounts = VK_SAMPLE_COUNT_1_BIT;
+    l.sampledImageColorSampleCounts = VK_SAMPLE_COUNT_1_BIT;
+    l.sampledImageIntegerSampleCounts = VK_SAMPLE_COUNT_1_BIT;
+    l.sampledImageDepthSampleCounts = VK_SAMPLE_COUNT_1_BIT;
+    l.sampledImageStencilSampleCounts = VK_SAMPLE_COUNT_1_BIT;
+    l.storageImageSampleCounts = VK_SAMPLE_COUNT_1_BIT;
+    l.maxSamplerAllocationCount = 4000;
+    // `BLOCK_SIZE` is the interface's allocation granularity, not a card fact.
+    l.sparseAddressSpaceSize = BLOCK_SIZE;
+    l
+}
+
+pub unsafe extern "system" fn get_properties(
+    h: VkPhysicalDevice,
+    out: *mut VkPhysicalDeviceProperties,
+) {
+    // SAFETY: the loader passes this driver's handle and a valid out pointer.
+    unsafe { *out = properties(&phys(h).shared) };
+}
+
+pub unsafe extern "system" fn get_properties2(
+    h: VkPhysicalDevice,
+    out: *mut VkPhysicalDeviceProperties2,
+) {
+    // SAFETY: as above; the chain is the caller's, each entry of its type.
+    unsafe {
+        let shared = &phys(h).shared;
+        (*out).properties = properties(shared);
+        let mut next = (*out).pNext.cast::<VkBaseOutStructure>();
+        while !next.is_null() {
+            chained_properties(shared, (*next).sType, next.cast());
+            next = (*next).pNext;
+        }
+    }
+}
+
+/// Fill the property structure `s` of type `ty` in a `VkPhysicalDeviceProperties2`
+/// chain, keeping its `sType` and `pNext`; others are left as they are.
+///
+/// # Safety
+/// `s` points at a structure of type `ty`.
+unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_void) {
+    let p = &shared.props;
+    // SAFETY: plain data, filled below; `s` per the contract above.
+    unsafe {
+        match ty {
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES => {
+                let mut v: VkPhysicalDeviceIDProperties = core::mem::zeroed();
+                v.deviceUUID[..4].copy_from_slice(&[0x02, 0x10, 0x50, 0x75]);
+                v.deviceUUID[4..6].copy_from_slice(&p.vendor_id.to_le_bytes());
+                v.deviceUUID[6..8].copy_from_slice(&p.device_id.to_le_bytes());
+                v.driverUUID[..4].copy_from_slice(b"stel");
+                v.driverUUID[4..6].copy_from_slice(&[p.isa.gfx_major, p.isa.gfx_minor]);
+                put(s, v);
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES => {
+                let mut v: VkPhysicalDeviceSubgroupProperties = core::mem::zeroed();
+                // Waves are 32 lanes, always; Vulkan 1.1's floor of stages
+                // and operations.
+                v.subgroupSize = 32;
+                v.supportedStages = VK_SHADER_STAGE_COMPUTE_BIT;
+                v.supportedOperations = VK_SUBGROUP_FEATURE_BASIC_BIT;
+                put(s, v);
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_POINT_CLIPPING_PROPERTIES => {
+                let mut v: VkPhysicalDevicePointClippingProperties = core::mem::zeroed();
+                v.pointClippingBehavior = VK_POINT_CLIPPING_BEHAVIOR_ALL_CLIP_PLANES;
+                put(s, v);
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES => {
+                let mut v: VkPhysicalDeviceMaintenance3Properties = core::mem::zeroed();
+                // A set's slots are 32 bytes, addressed by 32-bit offsets.
+                v.maxPerSetDescriptors = u32::MAX / 32;
+                v.maxMemoryAllocationSize = p.vram_size_bytes;
+                put(s, v);
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES => {
+                // No image has more than one sample, so no resolve is ever
+                // asked; the mode every driver must offer is offered.
+                let mut v: VkPhysicalDeviceDepthStencilResolveProperties = core::mem::zeroed();
+                v.supportedDepthResolveModes = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+                v.supportedStencilResolveModes = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+                put(s, v);
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_PROPERTIES_KHR => {
+                // Buffer descriptors bound ranges in 4-byte units.
+                let mut v: VkPhysicalDeviceRobustness2PropertiesKHR = core::mem::zeroed();
+                v.robustStorageBufferAccessSizeAlignment = 4;
+                v.robustUniformBufferAccessSizeAlignment = 4;
+                put(s, v);
+            }
+            // A view is a replay into a layer: any of the view mask's 32
+            // bits, and the instance index untouched (read signed in shaders).
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_PROPERTIES => {
+                let mut v: VkPhysicalDeviceMultiviewProperties = core::mem::zeroed();
+                if advert::shown(advert::MULTIVIEW) {
+                    v.maxMultiviewViewCount = 32;
+                    v.maxMultiviewInstanceIndex = i32::MAX as u32;
+                }
+                put(s, v);
+            }
+            // Protected memory and maintenance5's guarantees: none offered,
+            // which their zeroed limits say.
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROTECTED_MEMORY_PROPERTIES => put(
+                s,
+                core::mem::zeroed::<VkPhysicalDeviceProtectedMemoryProperties>(),
+            ),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_PROPERTIES => put(
+                s,
+                core::mem::zeroed::<VkPhysicalDeviceMaintenance5Properties>(),
+            ),
+            _ => {}
+        }
+    }
+}
+
+pub unsafe extern "system" fn get_features(
+    _h: VkPhysicalDevice,
+    out: *mut VkPhysicalDeviceFeatures,
+) {
+    // SAFETY: valid out pointer.
+    unsafe { *out = advert::features() };
+}
+
+pub unsafe extern "system" fn get_features2(
+    _h: VkPhysicalDevice,
+    out: *mut VkPhysicalDeviceFeatures2,
+) {
+    // SAFETY: valid out pointer and chain.
+    unsafe {
+        (*out).features = advert::features();
+        let mut next = (*out).pNext.cast::<VkBaseOutStructure>();
+        while !next.is_null() {
+            advert::chained_features((*next).sType, next.cast());
+            next = (*next).pNext;
+        }
+    }
+}
+
+/// The one heap: vram, host-visible, not cached.
+fn memory_properties(shared: &Shared) -> VkPhysicalDeviceMemoryProperties {
+    // SAFETY: plain data.
+    let mut m: VkPhysicalDeviceMemoryProperties = unsafe { core::mem::zeroed() };
+    m.memoryTypeCount = 1;
+    m.memoryTypes[0] = VkMemoryType {
+        propertyFlags: (VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
+            | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+            | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT),
+        heapIndex: 0,
+    };
+    m.memoryHeapCount = 1;
+    m.memoryHeaps[0] = VkMemoryHeap {
+        size: shared.props.vram_size_bytes,
+        flags: VK_MEMORY_HEAP_DEVICE_LOCAL_BIT,
+    };
+    m
+}
+
+pub unsafe extern "system" fn get_memory_properties(
+    h: VkPhysicalDevice,
+    out: *mut VkPhysicalDeviceMemoryProperties,
+) {
+    // SAFETY: as above.
+    unsafe { *out = memory_properties(&phys(h).shared) };
+}
+
+pub unsafe extern "system" fn get_memory_properties2(
+    h: VkPhysicalDevice,
+    out: *mut VkPhysicalDeviceMemoryProperties2,
+) {
+    // SAFETY: as above.
+    unsafe { (*out).memoryProperties = memory_properties(&phys(h).shared) };
+}
+
+fn queue_family() -> VkQueueFamilyProperties {
+    VkQueueFamilyProperties {
+        queueFlags: (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT),
+        queueCount: 1,
+        timestampValidBits: 0,
+        minImageTransferGranularity: VkExtent3D {
+            width: 1,
+            height: 1,
+            depth: 1,
+        },
+    }
+}
+
+pub unsafe extern "system" fn get_queue_family_properties(
+    _h: VkPhysicalDevice,
+    count: *mut u32,
+    out: *mut VkQueueFamilyProperties,
+) {
+    // SAFETY: two-call buffers.
+    unsafe { enumerate(&[queue_family()], count, out) };
+}
+
+pub unsafe extern "system" fn get_queue_family_properties2(
+    _h: VkPhysicalDevice,
+    count: *mut u32,
+    out: *mut VkQueueFamilyProperties2,
+) {
+    // SAFETY: two-call buffers; the caller fills sType and pNext.
+    unsafe {
+        if out.is_null() {
+            *count = 1;
+        } else if *count >= 1 {
+            (*out).queueFamilyProperties = queue_family();
+            *count = 1;
+        }
+    }
+}
+
+pub fn color_encoding(f: VkFormat) -> Option<ColorEncoding> {
+    let c = caps(f)?.color?;
+    Some(ColorEncoding {
+        format: c.format,
+        number: c.number,
+        swap: c.swap,
+        no_alpha: format(f)?.swizzle[3] == SWIZZLE_ONE,
+    })
+}
+
+/// The widest 2d image side: radv's, as far as the layout code is checked
+/// against addrlib.
+pub fn max_extent() -> u32 {
+    MAX_SIDE.min(IMAGE_MAX_WIDTH).min(IMAGE_MAX_HEIGHT)
+}
+
+/// The widest 3d image side: radv's (its smallest of the three).
+fn max_extent_3d() -> u32 {
+    max_extent().min(IMAGE_MAX_DEPTH)
+}
+
+const SWIZZLE_ONE: u8 = 5;
+
+/// Of what radv says a colour image of a format supports, what this driver
+/// has built: views for sampling (filtered too) and storage, colour targets
+/// with blending, blits (`blit`); copies by texel size (`transfer`).
+const IMAGE_BUILT: VkFormatFeatureFlags = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT
+    | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT
+    | VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT
+    | VK_FORMAT_FEATURE_STORAGE_IMAGE_ATOMIC_BIT
+    | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT
+    | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT
+    | VK_FORMAT_FEATURE_BLIT_SRC_BIT
+    | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+
+/// Of a depth or stencil image's: depth targets; copies of the depth plane
+/// by its texel size.
+const DEPTH_BUILT: VkFormatFeatureFlags = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT;
+
+/// A blit samples its source and stores to its destination through a
+/// storage view (`internal.rs`), so a destination needs storage too.
+fn blit(features: VkFormatFeatureFlags) -> VkFormatFeatureFlags {
+    if features & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT == 0 {
+        features & !VK_FORMAT_FEATURE_BLIT_DST_BIT
+    } else {
+        features
+    }
+}
+
+/// The copies built for an image whose first plane has `bpe`-byte texels:
+/// readback makes it a source (`vkCmdCopyImage` takes any size), upload
+/// and image copies a destination.
+fn transfer(bpe: u32) -> VkFormatFeatureFlags {
+    let (readback, upload) = buffer_copies(bpe);
+    (readback as u32 * VK_FORMAT_FEATURE_TRANSFER_SRC_BIT)
+        | (upload as u32 * VK_FORMAT_FEATURE_TRANSFER_DST_BIT)
+}
+
+const BUFFER_BUILT: VkFormatFeatureFlags = VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT
+    | VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT
+    | VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT
+    | VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_ATOMIC_BIT;
+
+/// A format's features: radv's for gfx12, cut to what is built, and for
+/// images to the formats `create_image` makes.
+pub fn format_features(f: VkFormat) -> VkFormatProperties {
+    let (Some(c), Some(d)) = (caps(f), format(f)) else {
+        return VkFormatProperties {
+            linearTilingFeatures: 0,
+            optimalTilingFeatures: 0,
+            bufferFeatures: 0,
+        };
+    };
+    let image = match (image_format(f, &d), d.depth_stencil) {
+        (false, _) => 0,
+        (true, false) => IMAGE_BUILT | transfer(d.bytes),
+        (true, true) => {
+            let depth_bpe = match c.depth {
+                Some(Z_32_FLOAT) => 4,
+                Some(Z_16) => 2,
+                _ => 0,
+            };
+            DEPTH_BUILT | transfer(depth_bpe)
+        }
+    };
+    VkFormatProperties {
+        linearTilingFeatures: blit(c.linear as u32 & image),
+        optimalTilingFeatures: blit(c.optimal as u32 & image),
+        bufferFeatures: c.buffer as u32 & BUFFER_BUILT,
+    }
+}
+
+/// The formats images are made in: colour formats a texture reads, and the
+/// depth and stencil formats radv makes targets of (not d24s8).
+pub fn image_format(f: VkFormat, d: &Format) -> bool {
+    let target = caps(f)
+        .is_some_and(|c| c.optimal & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT as u64 != 0);
+    !d.buffers_only && (!d.depth_stencil || target)
+}
+
+pub unsafe extern "system" fn get_format_properties(
+    _h: VkPhysicalDevice,
+    format: VkFormat,
+    out: *mut VkFormatProperties,
+) {
+    // SAFETY: valid out pointer.
+    unsafe { *out = format_features(format) };
+}
+
+pub unsafe extern "system" fn enumerate_device_extension_properties(
+    _h: VkPhysicalDevice,
+    _layer: *const c_char,
+    count: *mut u32,
+    out: *mut VkExtensionProperties,
+) -> VkResult {
+    let exts = advert::extensions(advert::DEVICE_EXTENSIONS);
+    // SAFETY: two-call buffers.
+    unsafe { enumerate(&exts, count, out) }
+}
+
+pub unsafe extern "system" fn get_image_format_properties(
+    h: VkPhysicalDevice,
+    format: VkFormat,
+    ty: VkImageType,
+    tiling: VkImageTiling,
+    usage: VkImageUsageFlags,
+    flags: VkImageCreateFlags,
+    out: *mut VkImageFormatProperties,
+) -> VkResult {
+    // SAFETY: this driver's physical device.
+    let vram = unsafe { dispatchable::<PhysicalDevice>(h) }
+        .shared
+        .props
+        .vram_size_bytes;
+    let props = image_format_properties(format, ty, tiling, usage, flags, vram);
+    // SAFETY: valid out pointer. A combination not supported reads as all
+    // zeros, as Vulkan requires.
+    unsafe { *out = props.unwrap_or(core::mem::zeroed()) };
+    match props {
+        Some(_) => VK_SUCCESS,
+        None => VK_ERROR_FORMAT_NOT_SUPPORTED,
+    }
+}
+
+fn image_format_properties(
+    format: VkFormat,
+    ty: VkImageType,
+    tiling: VkImageTiling,
+    usage: VkImageUsageFlags,
+    flags: VkImageCreateFlags,
+    vram: u64,
+) -> Option<VkImageFormatProperties> {
+    let props = format_features(format);
+    let features = if tiling == VK_IMAGE_TILING_LINEAR {
+        props.linearTilingFeatures
+    } else {
+        props.optimalTilingFeatures
+    };
+    let needs = [
+        (
+            VK_IMAGE_USAGE_SAMPLED_BIT,
+            VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT,
+        ),
+        (
+            VK_IMAGE_USAGE_STORAGE_BIT,
+            VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT,
+        ),
+        (
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+            VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT,
+        ),
+        (
+            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+            VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT,
+        ),
+    ];
+    let unmet = needs
+        .iter()
+        .any(|&(u, f)| usage & u != 0 && features & f == 0);
+    // 1d images are linear whatever is asked (mesa), and 3d ones tiled;
+    // depth and stencil are 2d only.
+    let depth_stencil = super::format_defs::format(format).is_some_and(|d| d.depth_stencil);
+    let (extent, layers) = match ty {
+        VK_IMAGE_TYPE_1D if !depth_stencil => {
+            let w = MAX_SIDE.min(IMAGE_MAX_WIDTH);
+            ((w, 1, 1), IMAGE_MAX_ARRAY_LAYERS)
+        }
+        VK_IMAGE_TYPE_2D => ((max_extent(), max_extent(), 1), IMAGE_MAX_ARRAY_LAYERS),
+        VK_IMAGE_TYPE_3D if !depth_stencil && tiling != VK_IMAGE_TILING_LINEAR => {
+            let s = max_extent_3d();
+            ((s, s, s), 1)
+        }
+        _ => return None,
+    };
+    // Views take their own format and type, so these flags ask nothing of
+    // the image itself.
+    let free = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT
+        | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT
+        | if ty == VK_IMAGE_TYPE_2D {
+            VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT
+        } else {
+            0
+        };
+    if features == 0 || unmet || flags & !free != 0 {
+        return None;
+    }
+    let widest = extent.0.max(extent.1).max(extent.2);
+    Some(VkImageFormatProperties {
+        maxExtent: VkExtent3D {
+            width: extent.0,
+            height: extent.1,
+            depth: extent.2,
+        },
+        maxMipLevels: widest.ilog2() + 1,
+        maxArrayLayers: layers,
+        // Multisampled images lay out, but neither render nor sample yet.
+        sampleCounts: VK_SAMPLE_COUNT_1_BIT,
+        maxResourceSize: vram,
+    })
+}
+
+pub unsafe extern "system" fn get_sparse_image_format_properties(
+    _h: VkPhysicalDevice,
+    _format: VkFormat,
+    _ty: VkImageType,
+    _samples: VkSampleCountFlagBits,
+    _usage: VkImageUsageFlags,
+    _tiling: VkImageTiling,
+    count: *mut u32,
+    _out: *mut VkSparseImageFormatProperties,
+) {
+    // SAFETY: valid count pointer.
+    unsafe { *count = 0 };
+}
+
+pub unsafe extern "system" fn get_format_properties2(
+    _h: VkPhysicalDevice,
+    format: VkFormat,
+    out: *mut VkFormatProperties2,
+) {
+    // SAFETY: valid out pointer.
+    unsafe { (*out).formatProperties = format_features(format) };
+}
+
+pub unsafe extern "system" fn get_image_format_properties2(
+    h: VkPhysicalDevice,
+    info: *const VkPhysicalDeviceImageFormatInfo2,
+    out: *mut VkImageFormatProperties2,
+) -> VkResult {
+    // SAFETY: valid info and out pointers, their chains valid.
+    unsafe {
+        let i = &*info;
+        // No external handle type is offered for any image.
+        let external = find_in_chain(
+            i.pNext as *mut c_void,
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
+        );
+        if external
+            .is_some_and(|e| (*e.cast::<VkPhysicalDeviceExternalImageFormatInfo>()).handleType != 0)
+        {
+            return VK_ERROR_FORMAT_NOT_SUPPORTED;
+        }
+        if let Some(p) = find_in_chain(
+            (*out).pNext,
+            VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES,
+        ) {
+            put(p, core::mem::zeroed::<VkExternalImageFormatProperties>());
+        }
+        get_image_format_properties(
+            h,
+            i.format,
+            i.type_,
+            i.tiling,
+            i.usage,
+            i.flags,
+            &mut (*out).imageFormatProperties,
+        )
+    }
+}
+
+pub unsafe extern "system" fn get_sparse_image_format_properties2(
+    _h: VkPhysicalDevice,
+    _info: *const VkPhysicalDeviceSparseImageFormatInfo2,
+    count: *mut u32,
+    _out: *mut VkSparseImageFormatProperties2,
+) {
+    // SAFETY: valid count pointer.
+    unsafe { *count = 0 };
+}
+
+pub unsafe extern "system" fn enumerate_physical_device_groups(
+    i: VkInstance,
+    count: *mut u32,
+    out: *mut VkPhysicalDeviceGroupProperties,
+) -> VkResult {
+    let mut n = 0;
+    // SAFETY: this driver's instance; the caller's two-call buffers.
+    unsafe {
+        let r = super::instance::enumerate_physical_devices(i, &mut n, core::ptr::null_mut());
+        if r != VK_SUCCESS || n == 0 {
+            *count = 0;
+            return r;
+        }
+        let mut dev = core::ptr::null_mut();
+        let mut one = 1;
+        super::instance::enumerate_physical_devices(i, &mut one, &mut dev);
+        if out.is_null() {
+            *count = 1;
+            return VK_SUCCESS;
+        }
+        if *count == 0 {
+            return VK_INCOMPLETE;
+        }
+        let g = &mut *out;
+        g.physicalDeviceCount = 1;
+        g.physicalDevices[0] = dev;
+        g.subsetAllocation = 0;
+        *count = 1;
+    }
+    VK_SUCCESS
+}
+
+/// No buffer memory crosses a process yet.
+pub unsafe extern "system" fn get_external_buffer_properties(
+    _h: VkPhysicalDevice,
+    _info: *const VkPhysicalDeviceExternalBufferInfo,
+    out: *mut VkExternalBufferProperties,
+) {
+    // SAFETY: valid out pointer; zero is "no handle type".
+    unsafe { (*out).externalMemoryProperties = core::mem::zeroed() };
+}
+
+pub unsafe extern "system" fn get_external_fence_properties(
+    _h: VkPhysicalDevice,
+    _info: *const VkPhysicalDeviceExternalFenceInfo,
+    out: *mut VkExternalFenceProperties,
+) {
+    // SAFETY: valid out pointer.
+    unsafe {
+        let o = &mut *out;
+        o.exportFromImportedHandleTypes = 0;
+        o.compatibleHandleTypes = 0;
+        o.externalFenceFeatures = 0;
+    }
+}
+
+/// No semaphore crosses a process yet.
+pub unsafe extern "system" fn get_external_semaphore_properties(
+    _h: VkPhysicalDevice,
+    _info: *const VkPhysicalDeviceExternalSemaphoreInfo,
+    out: *mut VkExternalSemaphoreProperties,
+) {
+    // SAFETY: valid out pointer.
+    unsafe {
+        let o = &mut *out;
+        o.exportFromImportedHandleTypes = 0;
+        o.compatibleHandleTypes = 0;
+        o.externalSemaphoreFeatures = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use stel_core::gc::v12_0_cb_defs as e;
+
+    /// radv lets bgra8 be sampled, filtered, stored, rendered to, blended,
+    /// blitted, copied and min-maxed in both tilings; of that, sampling,
+    /// filtering, storage, rendering and blending are built (bits 0, 12, 1,
+    /// 7 and 8; storage atomics are radv's for 32-bit integers only). As a
+    /// target it is 8_8_8_8 unorm with the alternate swap (mesa's rules
+    /// worked by hand). Depth formats are depth targets when tiled (bit 9)
+    /// and nothing linear; radv refuses d24s8 outright. 96-bit texels have
+    /// no tiled layout, but are vertex input (bit 3 of a buffer's).
+    #[test]
+    fn format_features_are_radvs_cut_to_what_is_built() {
+        let bgra8 = format_features(VK_FORMAT_B8G8R8A8_UNORM);
+        assert_eq!(bgra8.optimalTilingFeatures, 0xdd83);
+        assert_eq!(bgra8.linearTilingFeatures, 0xdd83);
+        // No storage store writes srgb, so a blit can read it and not write it.
+        let srgb = format_features(VK_FORMAT_B8G8R8A8_SRGB).optimalTilingFeatures;
+        assert_eq!(srgb & 0xc00, 0x400);
+        assert_eq!(
+            color_encoding(VK_FORMAT_B8G8R8A8_UNORM),
+            Some(ColorEncoding {
+                format: e::COLOR_8_8_8_8,
+                number: e::NUMBER_UNORM,
+                swap: e::SWAP_ALT,
+                no_alpha: false,
+            })
+        );
+        let d32 = format_features(VK_FORMAT_D32_SFLOAT);
+        assert_eq!(
+            (d32.linearTilingFeatures, d32.optimalTilingFeatures),
+            (0, 0xc200)
+        );
+        let r8 = format_features(VK_FORMAT_R8_UNORM).optimalTilingFeatures;
+        assert_eq!(r8 & 0xc000, 0x8000);
+        let d16 = format_features(VK_FORMAT_D16_UNORM).optimalTilingFeatures;
+        assert_eq!(d16 & 0xc000, 0x8000);
+        let d24s8 = format_features(VK_FORMAT_D24_UNORM_S8_UINT);
+        assert_eq!(d24s8.optimalTilingFeatures, 0);
+        let rgb32 = format_features(VK_FORMAT_R32G32B32_SFLOAT);
+        assert_eq!(rgb32.optimalTilingFeatures, 0);
+        assert_eq!(rgb32.bufferFeatures & 0x8, 0x8);
+    }
+}

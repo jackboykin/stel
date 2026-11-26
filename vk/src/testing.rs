@@ -1,0 +1,28 @@
+use stel_core::discovery::parse_discovery_binary;
+use stel_core::props::DeviceProps;
+
+pub fn navi48() -> DeviceProps {
+    let mut props = DeviceProps::new();
+    parse_discovery_binary(
+        include_bytes!("../../core/testdata/navi48-discovery.bin"),
+        &mut props,
+    )
+    .unwrap();
+    props
+}
+
+pub fn packets(dw: &[u32]) -> Vec<(u32, u32, &[u32])> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < dw.len() {
+        let n = ((dw[i] >> 16) & 0x3fff) as usize + 1;
+        out.push((dw[i], (dw[i] >> 8) & 0xff, &dw[i + 1..i + 1 + n]));
+        i += 1 + n;
+    }
+    out
+}
+
+#[unsafe(no_mangle)]
+fn stel_open_card() -> Result<super::Card, stel_core::error::Error> {
+    Err(stel_core::error::ErrorKind::Unsupported.at("card in a test", 0u32, 0u32))
+}

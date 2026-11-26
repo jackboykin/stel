@@ -1,0 +1,24 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(push_constant) uniform PC {
+    // The source point, in texels, of the destination region's first
+    // corner, and the source texels one destination texel spans (negative
+    // where the blit mirrors).
+    vec2 origin;
+    vec2 scale;
+    vec2 inv_size;
+    ivec2 dst_offset;
+    uvec2 extent;
+} pc;
+layout(set = 0, binding = 0) uniform sampler2DArray src;
+layout(set = 0, binding = 1, rgba32f) uniform writeonly image2DArray dst;
+
+void main() {
+    uvec3 at = gl_GlobalInvocationID;
+    if (at.x >= pc.extent.x || at.y >= pc.extent.y) {
+        return;
+    }
+    vec2 p = (pc.origin + (vec2(at.xy) + 0.5) * pc.scale) * pc.inv_size;
+    vec4 v = textureLod(src, vec3(p, float(at.z)), 0.0);
+    imageStore(dst, ivec3(pc.dst_offset + ivec2(at.xy), at.z), v);
+}

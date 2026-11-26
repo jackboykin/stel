@@ -1,0 +1,352 @@
+//! Fences and semaphores over the queue's fence sequence numbers.
+//!
+//! A fence is the sequence number of the submission that signals it. A
+//! semaphore, timeline or binary, is a list of (value, sequence number)
+//! points plus the last value the host signalled: its value is the highest
+//! of those whose submission has completed. Binary semaphores are timelines
+//! whose every signal is the next value.
+
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use super::device::{Device, Queue};
+use super::handle::{dispatchable, drop_handle, handle, new_handle};
+use super::instance::find_in_chain;
+use super::vk_defs::*;
+
+pub struct Fence {
+    queue: *const Queue,
+    /// 0: not submitted since creation or reset.
+    seq: Mutex<u64>,
+    created_signaled: Mutex<bool>,
+}
+
+// SAFETY: the queue outlives every fence made on its device.
+unsafe impl Send for Fence {}
+unsafe impl Sync for Fence {}
+
+impl Fence {
+    pub fn submitted(&self, seq: u64) {
+        *self.seq.lock().unwrap_or_else(|e| e.into_inner()) = seq;
+    }
+
+    fn queue(&self) -> &Queue {
+        // SAFETY: see the Send impl.
+        unsafe { &*self.queue }
+    }
+
+    fn signaled(&self) -> bool {
+        let seq = *self.seq.lock().unwrap_or_else(|e| e.into_inner());
+        *self
+            .created_signaled
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            || (seq != 0 && self.queue().completed() >= seq)
+    }
+}
+
+pub struct Semaphore {
+    queue: *const Queue,
+    timeline: bool,
+    state: Mutex<SemState>,
+}
+
+// SAFETY: as for Fence.
+unsafe impl Send for Semaphore {}
+unsafe impl Sync for Semaphore {}
+
+#[derive(Default)]
+struct SemState {
+    host: u64,
+    last: u64,
+    points: Vec<(u64, u64)>,
+}
+
+impl Semaphore {
+    fn queue(&self) -> &Queue {
+        // SAFETY: as for Fence.
+        unsafe { &*self.queue }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, SemState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn value(&self) -> u64 {
+        let done = self.queue().completed();
+        let mut st = self.lock();
+        let reached = st
+            .points
+            .iter()
+            .filter(|p| p.1 <= done)
+            .map(|p| p.0)
+            .max()
+            .unwrap_or(0);
+        st.points.retain(|p| p.1 > done);
+        st.host = st.host.max(reached);
+        st.host
+    }
+
+    pub fn signal_at(&self, value: Option<u64>, seq: u64) {
+        let mut st = self.lock();
+        let v = if self.timeline {
+            value.unwrap_or(0)
+        } else {
+            st.last + 1
+        };
+        st.last = st.last.max(v);
+        st.points.push((v, seq));
+    }
+
+    /// A submission waits for `value` (the last signal if binary). The one
+    /// queue runs in order, so a value an earlier submission signals is met;
+    /// one only the host could signal later is not supported yet.
+    pub fn gpu_wait(&self, value: Option<u64>) -> Result<(), VkResult> {
+        let target = if self.timeline {
+            value.unwrap_or(0)
+        } else {
+            self.lock().last
+        };
+        let current = self.value();
+        let promised = self.lock().points.iter().any(|p| p.0 >= target);
+        if current >= target || promised {
+            return Ok(());
+        }
+        // A client that waits on the queue for a value the host signals later
+        // will need the submission held back and released by that signal:
+        // a deferred list on the queue, flushed from vkSignalSemaphore.
+        eprintln!(
+            "[stel-vk] a queue wait on a value only the host can signal is not supported yet"
+        );
+        Err(VK_ERROR_FEATURE_NOT_PRESENT)
+    }
+
+    fn host_wait(&self, target: u64, deadline: Option<Instant>) -> Result<bool, VkResult> {
+        loop {
+            if self.value() >= target {
+                return Ok(true);
+            }
+            let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
+            if left == Some(Duration::ZERO) {
+                return Ok(false);
+            }
+            let point = self
+                .lock()
+                .points
+                .iter()
+                .filter(|p| p.0 >= target)
+                .map(|p| p.1)
+                .min();
+            match point {
+                Some(seq) => {
+                    let ns = left.map_or(u64::MAX, |d| d.as_nanos() as u64);
+                    if !self.queue().wait(seq, ns)? {
+                        return Ok(false);
+                    }
+                }
+                None => std::thread::sleep(Duration::from_micros(100)),
+            }
+        }
+    }
+}
+
+/// # Safety
+/// `h` is this driver's device.
+unsafe fn queue_of(h: VkDevice) -> *const Queue {
+    // SAFETY: per the contract above.
+    unsafe { dispatchable::<Device>(h).queue() }
+}
+
+fn deadline(timeout_ns: u64) -> Option<Instant> {
+    Instant::now().checked_add(Duration::from_nanos(timeout_ns))
+}
+
+pub unsafe extern "system" fn create_fence(
+    h: VkDevice,
+    info: *const VkFenceCreateInfo,
+    _alloc: *const VkAllocationCallbacks,
+    out: *mut VkFence,
+) -> VkResult {
+    // SAFETY: this driver's device; valid info and out pointer.
+    unsafe {
+        let signaled = (*info).flags & VK_FENCE_CREATE_SIGNALED_BIT != 0;
+        *out = new_handle(Fence {
+            queue: queue_of(h),
+            seq: Mutex::new(0),
+            created_signaled: Mutex::new(signaled),
+        });
+    }
+    VK_SUCCESS
+}
+
+pub unsafe extern "system" fn destroy_fence(
+    _h: VkDevice,
+    f: VkFence,
+    _alloc: *const VkAllocationCallbacks,
+) {
+    // SAFETY: this driver's fence.
+    unsafe { drop_handle::<Fence>(f) };
+}
+
+pub unsafe extern "system" fn reset_fences(
+    _h: VkDevice,
+    n: u32,
+    fences: *const VkFence,
+) -> VkResult {
+    for i in 0..n as usize {
+        // SAFETY: `fences` holds `n` of this driver's fences.
+        let f = unsafe { handle::<Fence>(*fences.add(i)) };
+        f.submitted(0);
+        *f.created_signaled.lock().unwrap_or_else(|e| e.into_inner()) = false;
+    }
+    VK_SUCCESS
+}
+
+pub unsafe extern "system" fn get_fence_status(_h: VkDevice, f: VkFence) -> VkResult {
+    // SAFETY: this driver's fence.
+    if unsafe { handle::<Fence>(f) }.signaled() {
+        VK_SUCCESS
+    } else {
+        VK_NOT_READY
+    }
+}
+
+pub unsafe extern "system" fn wait_for_fences(
+    _h: VkDevice,
+    n: u32,
+    fences: *const VkFence,
+    wait_all: VkBool32,
+    timeout_ns: u64,
+) -> VkResult {
+    // SAFETY: `fences` holds `n` of this driver's fences.
+    let fences: Vec<&Fence> = (0..n as usize)
+        .map(|i| &*unsafe { handle::<Fence>(*fences.add(i)) })
+        .collect();
+    let end = deadline(timeout_ns);
+    loop {
+        let done = fences.iter().filter(|f| f.signaled()).count();
+        if (wait_all != 0 && done == fences.len()) || (wait_all == 0 && done > 0) {
+            return VK_SUCCESS;
+        }
+        let left = end.map(|d| d.saturating_duration_since(Instant::now()));
+        if left == Some(Duration::ZERO) {
+            return VK_TIMEOUT;
+        }
+        // Sleep on the first unsignalled submitted fence; one never submitted
+        // can only be waited out.
+        let next = fences
+            .iter()
+            .map(|f| *f.seq.lock().unwrap_or_else(|e| e.into_inner()))
+            .find(|&s| s != 0);
+        let ns = left.map_or(u64::MAX, |d| d.as_nanos() as u64);
+        match next {
+            Some(seq) => match fences[0].queue().wait(seq, ns) {
+                Ok(_) => {}
+                Err(r) => return r,
+            },
+            None => std::thread::sleep(
+                left.unwrap_or(Duration::from_millis(1))
+                    .min(Duration::from_millis(1)),
+            ),
+        }
+    }
+}
+
+pub unsafe extern "system" fn create_semaphore(
+    h: VkDevice,
+    info: *const VkSemaphoreCreateInfo,
+    _alloc: *const VkAllocationCallbacks,
+    out: *mut VkSemaphore,
+) -> VkResult {
+    // SAFETY: this driver's device; valid info chain and out pointer.
+    unsafe {
+        let ty = find_in_chain(
+            (*info).pNext as *mut _,
+            VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
+        )
+        .map(|t| &*t.cast::<VkSemaphoreTypeCreateInfo>());
+        let timeline = ty.is_some_and(|t| t.semaphoreType == VK_SEMAPHORE_TYPE_TIMELINE);
+        let initial = ty.map_or(0, |t| t.initialValue);
+        *out = new_handle(Semaphore {
+            queue: queue_of(h),
+            timeline,
+            state: Mutex::new(SemState {
+                host: initial,
+                last: initial,
+                points: Vec::new(),
+            }),
+        });
+    }
+    VK_SUCCESS
+}
+
+pub unsafe extern "system" fn destroy_semaphore(
+    _h: VkDevice,
+    s: VkSemaphore,
+    _alloc: *const VkAllocationCallbacks,
+) {
+    // SAFETY: this driver's semaphore.
+    unsafe { drop_handle::<Semaphore>(s) };
+}
+
+pub unsafe extern "system" fn get_semaphore_counter_value(
+    _h: VkDevice,
+    s: VkSemaphore,
+    out: *mut u64,
+) -> VkResult {
+    // SAFETY: this driver's semaphore; valid out pointer.
+    unsafe { *out = handle::<Semaphore>(s).value() };
+    VK_SUCCESS
+}
+
+pub unsafe extern "system" fn wait_semaphores(
+    _h: VkDevice,
+    info: *const VkSemaphoreWaitInfo,
+    timeout_ns: u64,
+) -> VkResult {
+    // SAFETY: valid info naming this driver's semaphores.
+    let info = unsafe { &*info };
+    let end = deadline(timeout_ns);
+    let any = info.flags & 1 != 0; // VK_SEMAPHORE_WAIT_ANY_BIT
+    let all: Vec<(&Semaphore, u64)> = (0..info.semaphoreCount as usize)
+        .map(|i| unsafe {
+            (
+                &*handle::<Semaphore>(*info.pSemaphores.add(i)),
+                *info.pValues.add(i),
+            )
+        })
+        .collect();
+    if any {
+        loop {
+            if all.iter().any(|(s, v)| s.value() >= *v) {
+                return VK_SUCCESS;
+            }
+            if end.is_some_and(|d| Instant::now() >= d) {
+                return VK_TIMEOUT;
+            }
+            std::thread::sleep(Duration::from_micros(100));
+        }
+    }
+    for (s, v) in all {
+        match s.host_wait(v, end) {
+            Ok(true) => {}
+            Ok(false) => return VK_TIMEOUT,
+            Err(r) => return r,
+        }
+    }
+    VK_SUCCESS
+}
+
+pub unsafe extern "system" fn signal_semaphore(
+    _h: VkDevice,
+    info: *const VkSemaphoreSignalInfo,
+) -> VkResult {
+    // SAFETY: valid info naming this driver's semaphore.
+    unsafe {
+        let s = handle::<Semaphore>((*info).semaphore);
+        let mut st = s.lock();
+        st.host = st.host.max((*info).value);
+        st.last = st.last.max((*info).value);
+    }
+    VK_SUCCESS
+}

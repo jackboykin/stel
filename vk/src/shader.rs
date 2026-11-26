@@ -1,0 +1,836 @@
+use std::sync::Arc;
+
+use stel_compiler::{
+    ComputeShader, MAX_COMPUTE_USER_SGPRS, PipelineLayoutDesc, PixelShader, PushLoc, VertexShader,
+    compile_compute, compile_pixel, compile_vertex,
+};
+use stel_core::discovery_defs::GC_HWID;
+use stel_core::error::{Error, ErrorKind};
+use stel_core::gc::v12_0_cb::TARGETS;
+use stel_core::gc::v12_0_regs as gc;
+use stel_core::pm4::Pm4Builder;
+use stel_core::pm4_defs::{PACKET3_DISPATCH_DIRECT, PACKET3_SET_SH_REG, PACKET3_SET_SH_REG_START};
+use stel_core::props::IpTable;
+
+use super::blend::{Attachment, Blend};
+use super::cmd::State;
+use super::depth::{DepthBias, DepthStencil, StencilFace};
+use super::descriptor::SetLayout;
+use super::device::Device;
+use super::draw::{DrawState, Raster};
+use super::dynamic;
+use super::handle::{dispatchable, drop_handle, handle, new_handle};
+use super::memory::{Chunk, PAGE, write_words};
+use super::physical::{MAX_BOUND_SETS, MAX_PUSH_CONSTANT_BYTES};
+use super::state_defs::{MAX_VBS, MAX_VERTEX_ATTRIBS};
+use super::vertex::{Attribute, VertexInput};
+use super::vk_defs::*;
+
+pub struct ShaderModule {
+    pub spirv: Vec<u32>,
+}
+
+pub struct PipelineLayout {
+    pub sets: Vec<Arc<SetLayout>>,
+    pub push_bytes: u32,
+}
+
+impl PipelineLayout {
+    pub fn to_compiler_desc(&self) -> PipelineLayoutDesc {
+        PipelineLayoutDesc {
+            sets: self.sets.iter().map(|s| s.desc.clone()).collect(),
+            push_bytes: self.push_bytes,
+        }
+    }
+}
+
+pub fn compile(
+    spirv: &[u32],
+    entry: &str,
+    layout: &PipelineLayout,
+) -> Result<ComputeShader, Error> {
+    if layout.push_bytes > MAX_PUSH_CONSTANT_BYTES || layout.sets.len() > MAX_BOUND_SETS as usize {
+        return Err(ErrorKind::InvalidArgument.at(
+            "pipeline layout sets and push bytes",
+            layout.sets.len() as u32,
+            layout.push_bytes,
+        ));
+    }
+    let desc = layout.to_compiler_desc();
+    compile_compute(spirv, entry, &desc).map_err(|e| {
+        eprintln!("[stel-vk] compiler: {e}");
+        ErrorKind::Unsupported.at("compiling compute shader", 0u8, 0u8)
+    })
+}
+
+pub fn upload_code(dev: &Device, code: &[u32]) -> Result<Chunk, VkResult> {
+    let bytes = ((code.len() * 4) as u64).max(4);
+    let chunk = dev.alloc(bytes, PAGE)?;
+    // SAFETY: `chunk` holds at least `code.len() * 4` bytes.
+    unsafe { write_words(chunk.cpu, code) };
+    Ok(chunk)
+}
+
+pub struct ComputePipeline {
+    pub shader: ComputeShader,
+    /// The code in vram, 4 KiB (>= 256 B) aligned (`COMPUTE_PGM_LO` holds va >> 8).
+    pub code: Chunk,
+}
+
+pub struct GraphicsPipeline {
+    pub vs: VertexShader,
+    pub vs_code: Chunk,
+    pub ps: PixelShader,
+    pub ps_code: Chunk,
+    pub draw: DrawState,
+    pub dynamic: u32,
+}
+
+pub enum Pipeline {
+    Compute(ComputePipeline),
+    Graphics(Box<GraphicsPipeline>),
+}
+
+pub unsafe extern "system" fn create_shader_module(
+    _h: VkDevice,
+    info: *const VkShaderModuleCreateInfo,
+    _alloc: *const VkAllocationCallbacks,
+    out: *mut VkShaderModule,
+) -> VkResult {
+    // SAFETY: valid info holding `codeSize` bytes of SPIR-V; valid out pointer.
+    unsafe {
+        let words = (*info).codeSize / 4;
+        let spirv = core::slice::from_raw_parts((*info).pCode, words).to_vec();
+        *out = new_handle(ShaderModule { spirv });
+    }
+    VK_SUCCESS
+}
+
+/// A stage's SPIR-V: its module's, or (maintenance5) that of the module
+/// create info chained in place of a module.
+///
+/// # Safety
+/// `s` is a valid stage naming this driver's module or chaining one's info.
+unsafe fn stage_spirv(s: &VkPipelineShaderStageCreateInfo) -> &[u32] {
+    // SAFETY: per the contract above.
+    unsafe {
+        if s.module != 0 {
+            return &(*(s.module as *const ShaderModule)).spirv;
+        }
+        match super::instance::find_in_chain(
+            s.pNext as *mut _,
+            VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+        ) {
+            Some(m) => {
+                let m = &*m.cast::<VkShaderModuleCreateInfo>();
+                core::slice::from_raw_parts(m.pCode, m.codeSize / 4)
+            }
+            None => &[],
+        }
+    }
+}
+
+pub unsafe extern "system" fn destroy_shader_module(
+    _h: VkDevice,
+    m: VkShaderModule,
+    _alloc: *const VkAllocationCallbacks,
+) {
+    // SAFETY: this driver's module.
+    unsafe { drop_handle::<ShaderModule>(m) };
+}
+
+pub unsafe extern "system" fn create_pipeline_layout(
+    _h: VkDevice,
+    info: *const VkPipelineLayoutCreateInfo,
+    _alloc: *const VkAllocationCallbacks,
+    out: *mut VkPipelineLayout,
+) -> VkResult {
+    // SAFETY: valid info and out pointer.
+    unsafe {
+        let info = &*info;
+        let push_bytes = (0..info.pushConstantRangeCount as usize)
+            .map(|i| {
+                let r = &*info.pPushConstantRanges.add(i);
+                r.offset + r.size
+            })
+            .max()
+            .unwrap_or(0);
+        let sets = (0..info.setLayoutCount as usize)
+            .map(|i| {
+                let l = *info.pSetLayouts.add(i);
+                if l == 0 {
+                    Arc::new(SetLayout::new(Vec::new()))
+                } else {
+                    Arc::clone(handle::<Arc<SetLayout>>(l))
+                }
+            })
+            .collect();
+        *out = new_handle(PipelineLayout { sets, push_bytes });
+    }
+    VK_SUCCESS
+}
+
+pub unsafe extern "system" fn destroy_pipeline_layout(
+    _h: VkDevice,
+    l: VkPipelineLayout,
+    _alloc: *const VkAllocationCallbacks,
+) {
+    // SAFETY: this driver's layout.
+    unsafe { drop_handle::<PipelineLayout>(l) };
+}
+
+pub unsafe extern "system" fn create_compute_pipelines(
+    h: VkDevice,
+    _cache: VkPipelineCache,
+    n: u32,
+    infos: *const VkComputePipelineCreateInfo,
+    _alloc: *const VkAllocationCallbacks,
+    out: *mut VkPipeline,
+) -> VkResult {
+    // SAFETY: this driver's device; `infos` and `out` hold `n` entries.
+    unsafe {
+        let dev = dispatchable::<Device>(h);
+        for i in 0..n as usize {
+            *out.add(i) = 0;
+        }
+        for i in 0..n as usize {
+            let info = &*infos.add(i);
+            let layout = &*(info.layout as *const PipelineLayout);
+            let entry = core::ffi::CStr::from_ptr(info.stage.pName)
+                .to_str()
+                .unwrap_or("main");
+            let shader = match compile(stage_spirv(&info.stage), entry, layout) {
+                Ok(s) => s,
+                Err(e) => {
+                    super::report("creating a compute pipeline", &e);
+                    return VK_ERROR_UNKNOWN;
+                }
+            };
+            let code = match upload_code(dev, &shader.code) {
+                Ok(c) => c,
+                Err(r) => return r,
+            };
+            *out.add(i) = new_handle(Pipeline::Compute(ComputePipeline { shader, code }));
+        }
+    }
+    VK_SUCCESS
+}
+
+/// Minimal SPIR-V fragment shader (`void main() {}`) used when a graphics
+/// pipeline has no fragment stage (e.g. depth-only pass).
+const DUMMY_PS_SPIRV: &[u32] = &[
+    0x0723_0203, // magic
+    0x0001_0000, // version 1.0
+    0x0000_0000, // generator
+    6,           // bound
+    0,           // schema
+    (2 << 16) | 17,
+    1, // OpCapability Shader
+    (3 << 16) | 14,
+    0,
+    1, // OpMemoryModel Logical GLSL450
+    (5 << 16) | 15,
+    4,
+    4,
+    0x6e69_616d,
+    0, // OpEntryPoint Fragment %4 "main"
+    (3 << 16) | 16,
+    4,
+    7, // OpExecutionMode %4 OriginUpperLeft
+    (2 << 16) | 19,
+    2, // %2 = OpTypeVoid
+    (3 << 16) | 33,
+    3,
+    2, // %3 = OpTypeFunction %2
+    (5 << 16) | 54,
+    2,
+    4,
+    0,
+    3, // OpFunction %2 %4 None %3
+    (2 << 16) | 248,
+    5,               // %5 = OpLabel
+    (1 << 16) | 253, // OpReturn
+    (1 << 16) | 56,  // OpFunctionEnd
+];
+
+pub unsafe extern "system" fn create_graphics_pipelines(
+    h: VkDevice,
+    _cache: VkPipelineCache,
+    n: u32,
+    infos: *const VkGraphicsPipelineCreateInfo,
+    _alloc: *const VkAllocationCallbacks,
+    out: *mut VkPipeline,
+) -> VkResult {
+    // SAFETY: this driver's device; `infos` and `out` hold `n` entries.
+    unsafe {
+        let dev = dispatchable::<Device>(h);
+        for i in 0..n as usize {
+            *out.add(i) = 0;
+        }
+        for i in 0..n as usize {
+            let info = &*infos.add(i);
+            let layout = &*(info.layout as *const PipelineLayout);
+            if layout.push_bytes > MAX_PUSH_CONSTANT_BYTES
+                || layout.sets.len() > MAX_BOUND_SETS as usize
+            {
+                eprintln!("[stel-vk] graphics pipeline layout exceeds driver limits");
+                return VK_ERROR_UNKNOWN;
+            }
+            let layout_desc = layout.to_compiler_desc();
+            let stages = core::slice::from_raw_parts(info.pStages, info.stageCount as usize);
+            let mut vs_stage: Option<&VkPipelineShaderStageCreateInfo> = None;
+            let mut ps_stage: Option<&VkPipelineShaderStageCreateInfo> = None;
+            for s in stages {
+                match s.stage {
+                    VK_SHADER_STAGE_VERTEX_BIT => vs_stage = Some(s),
+                    VK_SHADER_STAGE_FRAGMENT_BIT => ps_stage = Some(s),
+                    other => {
+                        eprintln!("[stel-vk] unsupported graphics shader stage 0x{other:x}");
+                        return VK_ERROR_UNKNOWN;
+                    }
+                }
+            }
+            let Some(vs_stage) = vs_stage else {
+                eprintln!("[stel-vk] graphics pipeline missing vertex stage");
+                return VK_ERROR_UNKNOWN;
+            };
+            let vs_entry = core::ffi::CStr::from_ptr(vs_stage.pName)
+                .to_str()
+                .unwrap_or("main");
+            let vs = match compile_vertex(stage_spirv(vs_stage), vs_entry, &layout_desc) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("[stel-vk] compiler (vertex): {e}");
+                    return VK_ERROR_UNKNOWN;
+                }
+            };
+            let ps = match ps_stage {
+                Some(s) => {
+                    let ps_entry = core::ffi::CStr::from_ptr(s.pName)
+                        .to_str()
+                        .unwrap_or("main");
+                    match compile_pixel(stage_spirv(s), ps_entry, &layout_desc) {
+                        Ok(s) => s,
+                        Err(e) => {
+                            eprintln!("[stel-vk] compiler (pixel): {e}");
+                            return VK_ERROR_UNKNOWN;
+                        }
+                    }
+                }
+                None => match compile_pixel(DUMMY_PS_SPIRV, "main", &PipelineLayoutDesc::default())
+                {
+                    Ok(s) => s,
+                    Err(e) => {
+                        eprintln!("[stel-vk] compiler (dummy pixel): {e}");
+                        return VK_ERROR_UNKNOWN;
+                    }
+                },
+            };
+
+            let vs_code = match upload_code(dev, &vs.code) {
+                Ok(c) => c,
+                Err(r) => return r,
+            };
+            let ps_code = match upload_code(dev, &ps.code) {
+                Ok(c) => c,
+                Err(r) => {
+                    dev.free(vs_code);
+                    return r;
+                }
+            };
+
+            let mut vertex_input = VertexInput::default();
+            if let Some(vi) = info.pVertexInputState.as_ref() {
+                if !vi.pVertexBindingDescriptions.is_null() {
+                    let bindings = core::slice::from_raw_parts(
+                        vi.pVertexBindingDescriptions,
+                        vi.vertexBindingDescriptionCount as usize,
+                    );
+                    for b in bindings {
+                        if b.binding < MAX_VBS {
+                            vertex_input.strides[b.binding as usize] = b.stride;
+                            if b.inputRate == VK_VERTEX_INPUT_RATE_INSTANCE {
+                                vertex_input.per_instance |= 1 << b.binding;
+                            }
+                        }
+                    }
+                }
+                if !vi.pVertexAttributeDescriptions.is_null() {
+                    let attrs = core::slice::from_raw_parts(
+                        vi.pVertexAttributeDescriptions,
+                        vi.vertexAttributeDescriptionCount as usize,
+                    );
+                    for a in attrs {
+                        if a.location < MAX_VERTEX_ATTRIBS {
+                            vertex_input.attributes[a.location as usize] = Some(Attribute {
+                                binding: a.binding,
+                                format: a.format,
+                                offset: a.offset,
+                            });
+                        }
+                    }
+                }
+            }
+
+            let mut raster = Raster::default();
+            if let Some(ia) = info.pInputAssemblyState.as_ref() {
+                raster.topology = ia.topology;
+                raster.primitive_restart = ia.primitiveRestartEnable != 0;
+            }
+            let mut bias = DepthBias::default();
+            if let Some(rs) = info.pRasterizationState.as_ref() {
+                raster.depth_clamp = rs.depthClampEnable != 0;
+                raster.discard = rs.rasterizerDiscardEnable != 0;
+                raster.polygon_mode = rs.polygonMode;
+                raster.cull = rs.cullMode;
+                raster.front_face = rs.frontFace;
+                raster.depth_bias = rs.depthBiasEnable != 0;
+                raster.line_width = rs.lineWidth;
+                bias = DepthBias {
+                    constant: rs.depthBiasConstantFactor,
+                    clamp: rs.depthBiasClamp,
+                    slope: rs.depthBiasSlopeFactor,
+                };
+            }
+
+            let states = match info.pDynamicState.as_ref() {
+                Some(ds) if !ds.pDynamicStates.is_null() => {
+                    core::slice::from_raw_parts(ds.pDynamicStates, ds.dynamicStateCount as usize)
+                }
+                _ => &[],
+            };
+            let dynamic = match dynamic::mask(states) {
+                Ok(m) => m,
+                Err(s) => {
+                    eprintln!("[stel-vk] dynamic state {s} is not kept");
+                    return VK_ERROR_UNKNOWN;
+                }
+            };
+            let leaves = |s| dynamic::is_dynamic(dynamic, s);
+
+            let mut viewport = None;
+            let mut scissor = None;
+            if let Some(vp) = info.pViewportState.as_ref() {
+                let counted = leaves(VK_DYNAMIC_STATE_VIEWPORT_WITH_COUNT);
+                if !leaves(VK_DYNAMIC_STATE_VIEWPORT)
+                    && !counted
+                    && vp.viewportCount >= 1
+                    && !vp.pViewports.is_null()
+                {
+                    viewport = Some(*vp.pViewports);
+                }
+                let counted = leaves(VK_DYNAMIC_STATE_SCISSOR_WITH_COUNT);
+                if !leaves(VK_DYNAMIC_STATE_SCISSOR)
+                    && !counted
+                    && vp.scissorCount >= 1
+                    && !vp.pScissors.is_null()
+                {
+                    scissor = Some(*vp.pScissors);
+                }
+            }
+
+            let mut depth = DepthStencil::default();
+            if let Some(ds) = info.pDepthStencilState.as_ref() {
+                let face = |s: VkStencilOpState| StencilFace {
+                    fail: s.failOp,
+                    pass: s.passOp,
+                    depth_fail: s.depthFailOp,
+                    compare: s.compareOp,
+                    compare_mask: s.compareMask,
+                    write_mask: s.writeMask,
+                    reference: s.reference,
+                };
+                depth = DepthStencil {
+                    depth_test: ds.depthTestEnable != 0,
+                    depth_write: ds.depthWriteEnable != 0,
+                    compare: ds.depthCompareOp,
+                    bounds_test: ds.depthBoundsTestEnable != 0,
+                    bounds: [ds.minDepthBounds, ds.maxDepthBounds],
+                    stencil_test: ds.stencilTestEnable != 0,
+                    front: face(ds.front),
+                    back: face(ds.back),
+                };
+            }
+
+            let mut blend = Blend::default();
+            if let Some(cb) = info.pColorBlendState.as_ref() {
+                blend.logic_op = (cb.logicOpEnable != 0).then_some(cb.logicOp);
+                blend.constants = cb.blendConstants;
+                if !cb.pAttachments.is_null() {
+                    let count = (cb.attachmentCount as usize).min(TARGETS);
+                    let atts = core::slice::from_raw_parts(cb.pAttachments, count);
+                    for (slot, a) in blend.attachments.iter_mut().zip(atts) {
+                        *slot = Attachment {
+                            enable: a.blendEnable != 0,
+                            src_color: a.srcColorBlendFactor,
+                            dst_color: a.dstColorBlendFactor,
+                            color_op: a.colorBlendOp,
+                            src_alpha: a.srcAlphaBlendFactor,
+                            dst_alpha: a.dstAlphaBlendFactor,
+                            alpha_op: a.alphaBlendOp,
+                            write_mask: a.colorWriteMask,
+                        };
+                    }
+                }
+            }
+
+            *out.add(i) = new_handle(Pipeline::Graphics(Box::new(GraphicsPipeline {
+                vs,
+                vs_code,
+                ps,
+                ps_code,
+                draw: DrawState {
+                    viewport,
+                    scissor,
+                    raster,
+                    depth,
+                    bias,
+                    blend,
+                    vertex_input,
+                },
+                dynamic,
+            })));
+        }
+    }
+    VK_SUCCESS
+}
+
+pub unsafe extern "system" fn destroy_pipeline(
+    h: VkDevice,
+    p: VkPipeline,
+    _alloc: *const VkAllocationCallbacks,
+) {
+    // SAFETY: this driver's device and pipeline, no longer in use.
+    unsafe {
+        if let Some(pipe) = drop_handle::<Pipeline>(p) {
+            let dev = dispatchable::<Device>(h);
+            match pipe {
+                Pipeline::Compute(c) => dev.free(c.code),
+                Pipeline::Graphics(g) => {
+                    dev.free(g.vs_code);
+                    dev.free(g.ps_code);
+                }
+            }
+        }
+    }
+}
+
+/// A register space: the packet that writes it, and the space's first
+/// register, which the packet's offsets count from.
+#[derive(Clone, Copy)]
+pub struct Space {
+    pub packet: u32,
+    pub start: u32,
+}
+
+pub const SH: Space = Space {
+    packet: PACKET3_SET_SH_REG,
+    start: PACKET3_SET_SH_REG_START,
+};
+
+pub fn set_regs(
+    p: &mut Pm4Builder,
+    ips: &IpTable,
+    space: Space,
+    reg: (u8, u32),
+    values: &[u32],
+) -> Result<(), Error> {
+    let at = ips.reg_offset(GC_HWID, reg)? - space.start;
+    p.push(Pm4Builder::type3_header(space.packet, 1 + values.len()))?;
+    p.push(at)?;
+    for &v in values {
+        p.push(v)?;
+    }
+    Ok(())
+}
+
+pub fn set_sh(
+    p: &mut Pm4Builder,
+    ips: &IpTable,
+    reg: (u8, u32),
+    values: &[u32],
+) -> Result<(), Error> {
+    set_regs(p, ips, SH, reg, values)
+}
+
+#[derive(Clone, Copy)]
+pub struct Grid {
+    pub base: [u32; 3],
+    pub count: [u32; 3],
+}
+
+impl From<[u32; 3]> for Grid {
+    fn from(count: [u32; 3]) -> Self {
+        Self {
+            base: [0; 3],
+            count,
+        }
+    }
+}
+
+pub struct UserData {
+    pub reg0: (u8, u32),
+    pub count: u8,
+}
+
+impl UserData {
+    pub fn set(
+        &self,
+        p: &mut Pm4Builder,
+        ips: &IpTable,
+        sgpr: Option<u8>,
+        values: &[u32],
+    ) -> Result<(), Error> {
+        let Some(sgpr) = sgpr else { return Ok(()) };
+        if sgpr as usize + values.len() > self.count as usize {
+            return Err(ErrorKind::InvalidArgument.at(
+                "user data past the stage's last register",
+                sgpr,
+                values.len(),
+            ));
+        }
+        set_sh(p, ips, (self.reg0.0, self.reg0.1 + sgpr as u32), values)
+    }
+
+    pub fn set_va(
+        &self,
+        p: &mut Pm4Builder,
+        ips: &IpTable,
+        sgpr: Option<u8>,
+        va: u64,
+    ) -> Result<(), Error> {
+        self.set(p, ips, sgpr, &[va as u32, (va >> 32) as u32])
+    }
+
+    pub fn set_sets(
+        &self,
+        p: &mut Pm4Builder,
+        ips: &IpTable,
+        sgprs: &[Option<u8>],
+        st: &State,
+    ) -> Result<(), Error> {
+        let mut sets = sgprs.iter().zip(st.sets);
+        sets.try_for_each(|(&sgpr, va)| self.set_va(p, ips, sgpr, va))
+    }
+
+    pub fn set_push(
+        &self,
+        p: &mut Pm4Builder,
+        ips: &IpTable,
+        push: PushLoc,
+        st: &State,
+        push_va: Option<u64>,
+    ) -> Result<(), Error> {
+        match push {
+            PushLoc::None => Ok(()),
+            PushLoc::Inline { sgpr, dwords } => {
+                let mut words = [0u32; MAX_PUSH_CONSTANT_BYTES as usize / 4];
+                for (w, b) in words.iter_mut().zip(st.push.as_chunks::<4>().0) {
+                    *w = u32::from_le_bytes(*b);
+                }
+                let words = words.get(..dwords as usize).ok_or_else(|| {
+                    ErrorKind::InvalidArgument.at(
+                        "inline push constants past the block",
+                        sgpr,
+                        dwords,
+                    )
+                })?;
+                self.set(p, ips, Some(sgpr), words)
+            }
+            PushLoc::Indirect { sgpr } => {
+                let va = push_va.ok_or_else(|| {
+                    ErrorKind::InvalidArgument.at("indirect push constant VA missing", sgpr, 0u8)
+                })?;
+                self.set_va(p, ips, Some(sgpr), va)
+            }
+        }
+    }
+}
+
+pub fn emit_dispatch(
+    p: &mut Pm4Builder,
+    ips: &IpTable,
+    code_va: u64,
+    s: &ComputeShader,
+    st: &State,
+    push_va: Option<u64>,
+    groups: Grid,
+) -> Result<(), Error> {
+    if s.user_data.count > MAX_COMPUTE_USER_SGPRS {
+        return Err(ErrorKind::InvalidArgument.at(
+            "compute user sgpr count exceeds COMPUTE_USER_DATA_0..15",
+            MAX_COMPUTE_USER_SGPRS,
+            s.user_data.count,
+        ));
+    }
+    let va = code_va;
+    set_sh(
+        p,
+        ips,
+        gc::COMPUTE_PGM_LO,
+        &[(va >> 8) as u32, (va >> 40) as u32],
+    )?;
+    set_sh(p, ips, gc::COMPUTE_PGM_RSRC1, &s.rsrc[..2])?;
+    set_sh(p, ips, gc::COMPUTE_PGM_RSRC3, &s.rsrc[2..])?;
+    set_sh(p, ips, gc::COMPUTE_RESOURCE_LIMITS, &[s.resource_limits])?;
+    set_sh(p, ips, gc::COMPUTE_NUM_THREAD_X, &s.workgroup)?;
+    // No shader has scratch memory: the compiler does not spill.
+    set_sh(p, ips, gc::COMPUTE_TMPRING_SIZE, &[0])?;
+
+    let user = UserData {
+        reg0: gc::COMPUTE_USER_DATA_0,
+        count: MAX_COMPUTE_USER_SGPRS,
+    };
+    let ud = &s.user_data;
+    user.set_sets(p, ips, &ud.sets, st)?;
+    user.set(p, ips, ud.grid_size, &groups.count)?;
+    user.set_push(p, ips, ud.push, st, push_va)?;
+
+    // A base moves the first workgroup's id; the packet then takes end
+    // values, not counts (radv_get_dispatch_params).
+    let mut initiator = gc::COMPUTE_DISPATCH_INITIATOR_COMPUTE_SHADER_EN.1
+        | gc::COMPUTE_DISPATCH_INITIATOR_CS_W32_EN.1;
+    if groups.base == [0; 3] {
+        initiator |= gc::COMPUTE_DISPATCH_INITIATOR_FORCE_START_AT_000.1;
+    } else {
+        set_sh(p, ips, gc::COMPUTE_START_X, &groups.base)?;
+    }
+    p.push(Pm4Builder::type3_compute_header(PACKET3_DISPATCH_DIRECT, 4))?;
+    for (b, n) in groups.base.iter().zip(groups.count) {
+        p.push(b + n)?;
+    }
+    p.push(initiator)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{navi48, packets};
+    use stel_compiler::ComputeUserData;
+
+    fn base_shader(user_data: ComputeUserData) -> ComputeShader {
+        ComputeShader {
+            code: Vec::new(),
+            exec_size: 0,
+            rsrc: [0x11, 0x22, 0x33],
+            resource_limits: 0x1_0000,
+            workgroup: [64, 1, 1],
+            user_data,
+            lds_bytes: 0,
+            num_sgprs: 16,
+            num_vgprs: 8,
+        }
+    }
+
+    /// User data lands where the record says: set 1's address in sgprs 2..3
+    /// (low, high), grid size in sgprs 4..6, and eight inline push dwords from
+    /// sgpr 7; `COMPUTE_RESOURCE_LIMITS` is written; and `DISPATCH_DIRECT`
+    /// sets `PACKET3_COMPUTE` (bit 1) and wave32.
+    #[test]
+    fn dispatch_writes_user_data_where_the_record_says() {
+        let props = navi48();
+        let shader = base_shader(ComputeUserData {
+            sets: [None, Some(2), None, None],
+            push: PushLoc::Inline { sgpr: 7, dwords: 8 },
+            grid_size: Some(4),
+            count: 15,
+        });
+        let mut st = State::default();
+        st.sets[1] = 0x0000_0081_2345_6780;
+        for (i, b) in st.push.iter_mut().enumerate() {
+            *b = i as u8;
+        }
+        let mut buf = [0u32; 160];
+        let mut pm4 = Pm4Builder::new(&mut buf);
+        emit_dispatch(
+            &mut pm4,
+            &props.ips,
+            0x1_0000_0000,
+            &shader,
+            &st,
+            None,
+            [3, 2, 1].into(),
+        )
+        .unwrap();
+
+        let sh_off = |reg| props.ips.reg_offset(GC_HWID, reg).unwrap() - PACKET3_SET_SH_REG_START;
+        let user0 = sh_off(gc::COMPUTE_USER_DATA_0);
+        let rlimits = sh_off(gc::COMPUTE_RESOURCE_LIMITS);
+        let pk = packets(pm4.dwords());
+        let sh: Vec<Vec<u32>> = pk
+            .iter()
+            .filter(|p| p.1 == PACKET3_SET_SH_REG)
+            .map(|p| p.2.to_vec())
+            .collect();
+        assert!(
+            sh.contains(&vec![rlimits, 0x1_0000]),
+            "COMPUTE_RESOURCE_LIMITS written"
+        );
+        assert!(
+            sh.contains(&vec![user0 + 2, 0x2345_6780, 0x81]),
+            "set 1 address in sgprs 2..3"
+        );
+        assert!(
+            sh.contains(&vec![user0 + 4, 3, 2, 1]),
+            "grid size in sgprs 4..6"
+        );
+        let push: Vec<u32> = (0..8u32)
+            .map(|i| {
+                u32::from_le_bytes([
+                    4 * i as u8,
+                    4 * i as u8 + 1,
+                    4 * i as u8 + 2,
+                    4 * i as u8 + 3,
+                ])
+            })
+            .collect();
+        assert!(
+            sh.iter().any(|b| b[0] == user0 + 7 && b[1..] == push[..]),
+            "inline push constants from sgpr 7"
+        );
+        let last = pk.last().unwrap();
+        assert_eq!(last.1, PACKET3_DISPATCH_DIRECT);
+        assert_ne!(last.0 & (1 << 1), 0, "PACKET3_COMPUTE shader type bit set");
+        assert_eq!(last.2[..3], [3, 2, 1]);
+        assert_ne!(
+            last.2[3] & gc::COMPUTE_DISPATCH_INITIATOR_CS_W32_EN.1,
+            0,
+            "wave32"
+        );
+    }
+
+    #[test]
+    fn dispatch_writes_indirect_push_va() {
+        let props = navi48();
+        let shader = base_shader(ComputeUserData {
+            sets: [Some(0), None, None, None],
+            push: PushLoc::Indirect { sgpr: 2 },
+            grid_size: None,
+            count: 4,
+        });
+        let st = State::default();
+        let mut buf = [0u32; 160];
+        let mut pm4 = Pm4Builder::new(&mut buf);
+        emit_dispatch(
+            &mut pm4,
+            &props.ips,
+            0x1_0000_0000,
+            &shader,
+            &st,
+            Some(0x0000_0099_abcd_ef00),
+            [1, 1, 1].into(),
+        )
+        .unwrap();
+        let user0 = props
+            .ips
+            .reg_offset(GC_HWID, gc::COMPUTE_USER_DATA_0)
+            .unwrap()
+            - PACKET3_SET_SH_REG_START;
+        let pk = packets(pm4.dwords());
+        assert!(
+            pk.iter()
+                .any(|p| p.1 == PACKET3_SET_SH_REG && p.2 == [user0 + 2, 0xabcd_ef00, 0x99]),
+            "indirect push VA written to sgprs 2..3"
+        );
+    }
+}

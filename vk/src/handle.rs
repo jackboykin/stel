@@ -1,0 +1,83 @@
+//! Vulkan handles: boxed driver objects.
+//!
+//! A dispatchable handle points at an object whose first word the loader
+//! owns (it starts as `ICD_LOADER_MAGIC` and the loader replaces it with its
+//! dispatch table). A non-dispatchable handle is a boxed object as a u64.
+
+use core::ffi::c_void;
+
+/// What a dispatchable object's first word must hold when created
+/// (`vk_icd.h`, `ICD_LOADER_MAGIC`).
+const ICD_LOADER_MAGIC: usize = 0x01CD_C0DE;
+
+#[repr(C)]
+pub struct Dispatchable<T> {
+    loader: usize,
+    pub obj: T,
+}
+
+pub fn new_dispatchable<T>(obj: T) -> *mut c_void {
+    Box::into_raw(Box::new(Dispatchable {
+        loader: ICD_LOADER_MAGIC,
+        obj,
+    }))
+    .cast()
+}
+
+/// # Safety
+/// `h` came from `new_dispatchable::<T>` and is live.
+pub unsafe fn dispatchable<'a, T>(h: *mut c_void) -> &'a mut T {
+    // SAFETY: per the contract above.
+    unsafe { &mut (*h.cast::<Dispatchable<T>>()).obj }
+}
+
+/// # Safety
+/// As `dispatchable`; the handle is dead afterwards.
+pub unsafe fn drop_dispatchable<T>(h: *mut c_void) {
+    if !h.is_null() {
+        // SAFETY: per the contract above.
+        drop(unsafe { Box::from_raw(h.cast::<Dispatchable<T>>()) });
+    }
+}
+
+pub fn new_handle<T>(obj: T) -> u64 {
+    Box::into_raw(Box::new(obj)) as u64
+}
+
+/// # Safety
+/// `h` came from `new_handle::<T>` and is live.
+pub unsafe fn handle<'a, T>(h: u64) -> &'a mut T {
+    // SAFETY: per the contract above.
+    unsafe { &mut *(h as *mut T) }
+}
+
+/// # Safety
+/// As `handle`; the handle is dead afterwards. A null handle is ignored, as
+/// Vulkan's destroy commands require.
+pub unsafe fn drop_handle<T>(h: u64) -> Option<T> {
+    // SAFETY: per the contract above.
+    (h != 0).then(|| *unsafe { Box::from_raw(h as *mut T) })
+}
+
+/// Write `items` into a Vulkan two-call enumeration (`pCount`, `pItems`).
+///
+/// # Safety
+/// `count` is valid; `out`, when not null, holds `*count` items.
+pub unsafe fn enumerate<T: Copy>(items: &[T], count: *mut u32, out: *mut T) -> i32 {
+    use super::vk_defs::{VK_INCOMPLETE, VK_SUCCESS};
+    // SAFETY: per the contract above.
+    unsafe {
+        if out.is_null() {
+            *count = items.len() as u32;
+            return VK_SUCCESS;
+        }
+        let n = (*count as usize).min(items.len());
+        core::ptr::copy_nonoverlapping(items.as_ptr(), out, n);
+        *count = n as u32;
+        if n < items.len() {
+            VK_INCOMPLETE
+        } else {
+            VK_SUCCESS
+        }
+    }
+}
