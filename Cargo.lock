@@ -27,6 +27,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "stel-vfio"
+version = "0.1.0"
+dependencies = [
+ "stel-core",
+ "stel-vk",
+]
+
+[[package]]
 name = "stel-vk"
 version = "0.1.0"
 dependencies = [

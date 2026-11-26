@@ -5,6 +5,7 @@ members = [
     "core",
     "hosts/describe",
     "hosts/mock",
+    "hosts/vfio",
     "vk",
 ]
 

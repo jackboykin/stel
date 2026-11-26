@@ -1,0 +1,175 @@
+pub mod vfio;
+
+// The driver's `vk_icd*` exports reach the shared object only if it is linked.
+extern crate stel_vk;
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use stel_core::error::{Error, ErrorKind};
+use stel_core::iface::{Interface, Local, Memory, Mode};
+use stel_core::pm4::QueueMap;
+use stel_core::props::DeviceProps;
+
+use crate::vfio::VfioPlatform;
+
+/// A run stops once hotspot or memory reaches this: about 25 C under the
+/// card's pptable limits (hotspot 110 C, memory 108 C, as amdgpu's hwmon
+/// `temp2_crit` and `temp3_crit` report them on this card).
+pub const HOT_LIMIT_C: u32 = 85;
+
+const DEFAULT_PCI: &str = "0000:03:00.0";
+const DEFAULT_GROUP: u32 = 14;
+const DEFAULT_FW_DIR: &str = "/run/current-system/firmware/amdgpu";
+const GUARD_EVERY: Duration = Duration::from_millis(100);
+
+struct Opened {
+    card: Option<Local<VfioPlatform>>,
+    checked: Instant,
+    started: Instant,
+    log_periodic: bool,
+}
+
+// SAFETY: the platform's raw views are of the card's bars and dma memory,
+// valid from any thread; the driver serialises every call through a mutex.
+unsafe impl Send for Opened {}
+
+impl Opened {
+    fn card(&mut self) -> &mut Local<VfioPlatform> {
+        self.card.as_mut().expect("the card is open until drop")
+    }
+
+    fn log_metrics(&mut self, when: &str) -> Result<u32, Error> {
+        let m = self.card().device().read_metrics()?;
+        eprintln!(
+            "[stel-vfio] {when}: gfxclk {}/{} MHz (pre/post deep sleep), gfx {}%, {} W, hotspot {} C, mem {} C",
+            m.gfxclk_pre_ds_mhz,
+            m.gfxclk_post_ds_mhz,
+            m.gfx_activity_pct,
+            m.socket_power_w,
+            m.temp_hotspot_c,
+            m.temp_mem_c
+        );
+        Ok(m.temp_hotspot_c.max(m.temp_mem_c))
+    }
+
+    fn guard(&mut self) -> Result<(), Error> {
+        if self.checked.elapsed() < GUARD_EVERY {
+            return Ok(());
+        }
+        self.checked = Instant::now();
+        let m = self.card().device().read_metrics()?;
+        if self.log_periodic {
+            let ms = self.started.elapsed().as_millis();
+            eprintln!(
+                "[stel-vfio] t+{ms}ms: gfxclk {}/{} MHz (pre/post deep sleep), gfx {}%, {} W, vddgfx {} mV, hotspot {} C, mem {} C",
+                m.gfxclk_pre_ds_mhz,
+                m.gfxclk_post_ds_mhz,
+                m.gfx_activity_pct,
+                m.socket_power_w,
+                m.vdd_gfx_mv,
+                m.temp_hotspot_c,
+                m.temp_mem_c
+            );
+        }
+        let hottest = m.temp_hotspot_c.max(m.temp_mem_c);
+        if hottest >= HOT_LIMIT_C {
+            return Err(ErrorKind::Unsupported
+                .at("card temperature under the guard (C)", 0u8, hottest)
+                .want(HOT_LIMIT_C));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        let _ = self.log_metrics("closing");
+        // A fault nothing waited on would otherwise go unseen.
+        if let Some(card) = self.card.as_mut() {
+            card.device().dump_engines();
+        }
+        if let Some(card) = self.card.take()
+            && let Err(e) = card.close()
+        {
+            eprintln!("[stel-vfio] closing the card: {e}");
+        }
+    }
+}
+
+impl Interface for Opened {
+    fn props(&self) -> &DeviceProps {
+        self.card.as_ref().expect("open").props()
+    }
+    fn free_vram(&self) -> u64 {
+        self.card.as_ref().expect("open").free_vram()
+    }
+    fn alloc(&mut self, bytes: u64) -> Result<Memory, Error> {
+        self.card().alloc(bytes)
+    }
+    fn free(&mut self, mem: Memory) -> Result<(), Error> {
+        self.card().free(mem)
+    }
+    fn share(&mut self, mem: &Memory) -> Result<u64, Error> {
+        self.card().share(mem)
+    }
+    fn accept(&mut self, name: u64) -> Result<Memory, Error> {
+        self.card().accept(name)
+    }
+    fn create_queue(&mut self) -> Result<QueueMap, Error> {
+        self.card().create_queue()
+    }
+    fn destroy_queue(&mut self, queue: QueueMap) -> Result<(), Error> {
+        self.card().destroy_queue(queue)
+    }
+    fn wait(&mut self, queue: &QueueMap, value: u64, timeout_ns: u64) -> Result<bool, Error> {
+        let end = Instant::now().checked_add(Duration::from_nanos(timeout_ns));
+        loop {
+            self.guard()?;
+            let slice = GUARD_EVERY.as_nanos() as u64;
+            if self.card().wait(queue, value, slice)? {
+                return Ok(true);
+            }
+            if end.is_some_and(|e| Instant::now() >= e) {
+                // A wait that times out is the moment the engines' state explains.
+                self.card().device().dump_engines();
+                return Ok(false);
+            }
+        }
+    }
+    fn mode(&self) -> Option<Mode> {
+        self.card.as_ref().expect("open").mode()
+    }
+    fn flip(&mut self, va: u64) -> Result<(), Error> {
+        self.card().flip(va)
+    }
+}
+
+/// The icd's way in: bring the card named by `STEL_PCI`, `STEL_GROUP` and
+/// `STEL_FW_DIR` (defaults: this machine's card) up and open it.
+#[unsafe(no_mangle)]
+pub fn stel_open_card() -> Result<Box<dyn Interface + Send>, Error> {
+    let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_string());
+    let pci = env("STEL_PCI", DEFAULT_PCI);
+    let group = env("STEL_GROUP", &DEFAULT_GROUP.to_string())
+        .parse()
+        .unwrap_or(DEFAULT_GROUP);
+    let fw = PathBuf::from(env("STEL_FW_DIR", DEFAULT_FW_DIR));
+    let platform = VfioPlatform::open(group, &pci, fw, std::env::var("STEL_VERBOSE").is_ok())
+        .map_err(|e| {
+            eprintln!("[stel-vfio] opening {pci}: {e}");
+            ErrorKind::PlatformIo.at(
+                "vfio open (errno)",
+                0u8,
+                e.raw_os_error().unwrap_or(0) as u32,
+            )
+        })?;
+    let mut opened = Opened {
+        card: Some(Local::open(platform)?),
+        checked: Instant::now(),
+        started: Instant::now(),
+        log_periodic: std::env::var("STEL_LOG_METRICS").is_ok(),
+    };
+    opened.log_metrics("opened")?;
+    Ok(Box::new(opened))
+}
