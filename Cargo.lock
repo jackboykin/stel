@@ -41,3 +41,7 @@ dependencies = [
  "stel-compiler",
  "stel-core",
 ]
+
+[[package]]
+name = "stel-vk-check"
+version = "0.1.0"
