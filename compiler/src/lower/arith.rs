@@ -1,0 +1,458 @@
+use super::{LowerCtx, LoweredVal, need_op, need_result};
+use crate::ir::{Bank, BinOp, BlockId, CmpOp, Op, UnOp, Val, ValInfo};
+use crate::record::CompileError;
+use crate::spirv::SpvInst;
+use crate::spirv_defs as spv;
+
+impl LowerCtx<'_> {
+    fn un(&mut self, blk: BlockId, info: ValInfo, op: UnOp, a: Val) -> Val {
+        self.func.emit(blk, info, Op::Un(op, a))
+    }
+
+    pub(super) fn bin(&mut self, blk: BlockId, info: ValInfo, op: BinOp, a: Val, b: Val) -> Val {
+        self.func.emit(blk, info, Op::Bin(op, a, b))
+    }
+
+    fn select(
+        &mut self,
+        blk: BlockId,
+        info: ValInfo,
+        cond: Val,
+        if_true: Val,
+        if_false: Val,
+    ) -> Val {
+        let op = Op::Select {
+            cond,
+            if_true,
+            if_false,
+        };
+        self.func.emit(blk, info, op)
+    }
+
+    pub(super) fn lower_bin_elem(
+        &mut self,
+        blk: BlockId,
+        op: u16,
+        a: Val,
+        b: Val,
+    ) -> Result<Val, CompileError> {
+        const V: ValInfo = ValInfo::V1;
+        let div = self.is_divergent_bin(a, b);
+        let int = if div { V } else { ValInfo::S1 };
+        let direct = match op {
+            spv::OPIADD => Some((int, BinOp::Add)),
+            spv::OPISUB => Some((int, BinOp::Sub)),
+            spv::OPIMUL => Some((int, BinOp::Mul)),
+            spv::OPBITWISEAND => Some((int, BinOp::And)),
+            spv::OPBITWISEOR => Some((int, BinOp::Or)),
+            spv::OPBITWISEXOR => Some((int, BinOp::Xor)),
+            spv::OPSHIFTLEFTLOGICAL => Some((int, BinOp::Shl)),
+            spv::OPSHIFTRIGHTLOGICAL => Some((int, BinOp::Lshr)),
+            spv::OPSHIFTRIGHTARITHMETIC => Some((int, BinOp::Ashr)),
+            spv::OPFADD => Some((V, BinOp::AddF)),
+            spv::OPFSUB => Some((V, BinOp::SubF)),
+            spv::OPFMUL => Some((V, BinOp::MulF)),
+            _ => None,
+        };
+        if let Some((info, bop)) = direct {
+            return Ok(self.bin(blk, info, bop, a, b));
+        }
+        let int_cmp = match op {
+            spv::OPIEQUAL | spv::OPLOGICALEQUAL => Some(CmpOp::EqU32),
+            spv::OPINOTEQUAL | spv::OPLOGICALNOTEQUAL => Some(CmpOp::NeU32),
+            spv::OPULESSTHAN => Some(CmpOp::LtU32),
+            spv::OPULESSTHANEQUAL => Some(CmpOp::LeU32),
+            spv::OPUGREATERTHAN => Some(CmpOp::GtU32),
+            spv::OPUGREATERTHANEQUAL => Some(CmpOp::GeU32),
+            spv::OPSLESSTHAN => Some(CmpOp::LtI32),
+            spv::OPSLESSTHANEQUAL => Some(CmpOp::LeI32),
+            spv::OPSGREATERTHAN => Some(CmpOp::GtI32),
+            spv::OPSGREATERTHANEQUAL => Some(CmpOp::GeI32),
+            _ => None,
+        };
+        let float_cmp = match op {
+            spv::OPFORDEQUAL => Some(CmpOp::EqF32),
+            spv::OPFORDNOTEQUAL => Some(CmpOp::NeF32),
+            spv::OPFORDLESSTHAN => Some(CmpOp::LtF32),
+            spv::OPFORDLESSTHANEQUAL => Some(CmpOp::LeF32),
+            spv::OPFORDGREATERTHAN => Some(CmpOp::GtF32),
+            spv::OPFORDGREATERTHANEQUAL => Some(CmpOp::GeF32),
+            spv::OPFUNORDEQUAL => Some(CmpOp::UnordEqF32),
+            spv::OPFUNORDNOTEQUAL => Some(CmpOp::UnordNeF32),
+            spv::OPFUNORDLESSTHAN => Some(CmpOp::UnordLtF32),
+            spv::OPFUNORDLESSTHANEQUAL => Some(CmpOp::UnordLeF32),
+            spv::OPFUNORDGREATERTHAN => Some(CmpOp::UnordGtF32),
+            spv::OPFUNORDGREATERTHANEQUAL => Some(CmpOp::UnordGeF32),
+            _ => None,
+        };
+        let res = match op {
+            spv::OPFDIV => {
+                let rcp = self.un(blk, V, UnOp::Rcp, b);
+                self.bin(blk, V, BinOp::MulF, a, rcp)
+            }
+            spv::OPLOGICALAND | spv::OPLOGICALOR => {
+                let bop = if op == spv::OPLOGICALAND {
+                    BinOp::And
+                } else {
+                    BinOp::Or
+                };
+                let per_lane = |v| matches!(self.func.info(v).bank, Bank::Vcc | Bank::Vgpr);
+                if per_lane(a) || per_lane(b) {
+                    let va = self.ensure_vcc(blk, a);
+                    let vb = self.ensure_vcc(blk, b);
+                    self.bin(blk, ValInfo::VCC, bop, va, vb)
+                } else {
+                    let sa = self.ensure_bank(blk, a, Bank::Sgpr);
+                    let sb = self.ensure_bank(blk, b, Bank::Sgpr);
+                    self.bin(blk, ValInfo::S1, bop, sa, sb)
+                }
+            }
+            spv::OPUDIV => {
+                // Exact for every b != 0:
+                // 1) `r = floor(rcp(b) * (2^32 - 2048))` keeps `b * r <= 2^32` even with the
+                //    u32 to f32 conversion rounding down and `v_rcp_f32` one ulp off.
+                // 2) One integer Newton step: `e = -b*r (mod 2^32); r += mul_hi(r, e)`.
+                // 3) `q = mul_hi(a, r)` is then at most 2 below the quotient, which two
+                //    steps of `if rem >= b { q += 1; rem -= b }` recover.
+                let bf = self.un(blk, V, UnOp::CvtF32U32, b);
+                let rcp = self.un(blk, V, UnOp::Rcp, bf);
+                let scale = self.emit_const_s(blk, 0x4f7f_fff8);
+                let rf = self.bin(blk, V, BinOp::MulF, rcp, scale);
+                let r0 = self.un(blk, V, UnOp::CvtU32F32, rf);
+                let br = self.bin(blk, V, BinOp::Mul, b, r0);
+                let zero = self.emit_const_s(blk, 0);
+                let err = self.bin(blk, V, BinOp::Sub, zero, br);
+                let corr = self.bin(blk, V, BinOp::MulHiU, r0, err);
+                let r1 = self.bin(blk, V, BinOp::Add, r0, corr);
+                let q0 = self.bin(blk, V, BinOp::MulHiU, a, r1);
+                let qb = self.bin(blk, V, BinOp::Mul, q0, b);
+                let rem0 = self.bin(blk, V, BinOp::Sub, a, qb);
+                let one = self.emit_const_s(blk, 1);
+
+                let ge1 = self
+                    .func
+                    .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::GeU32, rem0, b));
+                let q1_inc = self.bin(blk, V, BinOp::Add, q0, one);
+                let q1 = self.select(blk, V, ge1, q1_inc, q0);
+                let rem1_dec = self.bin(blk, V, BinOp::Sub, rem0, b);
+                let rem1 = self.select(blk, V, ge1, rem1_dec, rem0);
+
+                let ge2 = self
+                    .func
+                    .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::GeU32, rem1, b));
+                let q2_inc = self.bin(blk, V, BinOp::Add, q1, one);
+                self.select(blk, V, ge2, q2_inc, q1)
+            }
+            spv::OPUMOD => {
+                let q = self.lower_bin_elem(blk, spv::OPUDIV, a, b)?;
+                let qb = self.bin(blk, V, BinOp::Mul, q, b);
+                self.bin(blk, V, BinOp::Sub, a, qb)
+            }
+            _ => match (int_cmp, float_cmp) {
+                (Some(c), _) if !div => self.func.emit(blk, ValInfo::SCC, Op::Cmp(c, a, b)),
+                (Some(c), _) | (None, Some(c)) => {
+                    self.func.emit(blk, ValInfo::VCC, Op::Cmp(c, a, b))
+                }
+                (None, None) => {
+                    return Err(CompileError::new(format!(
+                        "unsupported binary spir-v op {op}"
+                    )));
+                }
+            },
+        };
+        Ok(res)
+    }
+
+    pub(super) fn lower_alu(
+        &mut self,
+        blk: BlockId,
+        op: u16,
+        operands: &[u32],
+    ) -> Result<LoweredVal, CompileError> {
+        const V: ValInfo = ValInfo::V1;
+        match op {
+            spv::OPSNEGATE
+            | spv::OPFNEGATE
+            | spv::OPNOT
+            | spv::OPLOGICALNOT
+            | spv::OPCONVERTSTOF
+            | spv::OPCONVERTUTOF
+            | spv::OPCONVERTFTOS
+            | spv::OPCONVERTFTOU => {
+                let x_id = need_op(operands, 0, "unary ALU")?;
+                let xs = self.get_val(blk, x_id)?.as_components()?;
+                let mut out = Vec::with_capacity(xs.len());
+                for x in xs {
+                    let bank = self.func.info(x).bank;
+                    let int = if bank == Bank::Vgpr { V } else { ValInfo::S1 };
+                    out.push(match op {
+                        spv::OPSNEGATE => self.un(blk, int, UnOp::Neg, x),
+                        spv::OPNOT => self.un(blk, int, UnOp::Not, x),
+                        spv::OPFNEGATE => self.un(blk, V, UnOp::NegF, x),
+                        spv::OPCONVERTSTOF => self.un(blk, V, UnOp::CvtF32I32, x),
+                        spv::OPCONVERTUTOF => self.un(blk, V, UnOp::CvtF32U32, x),
+                        spv::OPCONVERTFTOS => self.un(blk, V, UnOp::CvtI32F32, x),
+                        spv::OPCONVERTFTOU => self.un(blk, V, UnOp::CvtU32F32, x),
+                        _ if bank == Bank::Vcc => self.un(blk, ValInfo::VCC, UnOp::Not, x),
+                        _ => {
+                            let (x, info) = match bank {
+                                Bank::Vgpr => (x, ValInfo::VCC),
+                                _ => (self.ensure_bank(blk, x, Bank::Sgpr), ValInfo::SCC),
+                            };
+                            let z = self.emit_const_s(blk, 0);
+                            self.func.emit(blk, info, Op::Cmp(CmpOp::EqU32, x, z))
+                        }
+                    });
+                }
+                Ok(LoweredVal::from_components(out))
+            }
+            spv::OPSELECT => {
+                let c_id = need_op(operands, 0, "OpSelect")?;
+                let t_id = need_op(operands, 1, "OpSelect")?;
+                let f_id = need_op(operands, 2, "OpSelect")?;
+                let conds = self.get_val(blk, c_id)?.as_components()?;
+                let ts = self.get_val(blk, t_id)?.as_components()?;
+                let fs = self.get_val(blk, f_id)?.as_components()?;
+                if conds.is_empty() || fs.len() < ts.len() {
+                    return Err(CompileError::new("OpSelect operand width mismatch"));
+                }
+                let mut out = Vec::with_capacity(ts.len());
+                for i in 0..ts.len() {
+                    let (c, t, f) = (conds[i.min(conds.len() - 1)], ts[i], fs[i]);
+                    let bank = |v| self.func.info(v).bank;
+                    out.push(
+                        if bank(c) == Bank::Scc && bank(t) == Bank::Sgpr && bank(f) == Bank::Sgpr {
+                            self.select(blk, ValInfo::S1, c, t, f)
+                        } else {
+                            let vcc = self.ensure_vcc(blk, c);
+                            let vf = self.ensure_vgpr(blk, f);
+                            self.select(blk, V, vcc, t, vf)
+                        },
+                    );
+                }
+                Ok(LoweredVal::from_components(out))
+            }
+            spv::OPBITFIELDUEXTRACT | spv::OPBITFIELDSEXTRACT => {
+                let base_id = need_op(operands, 0, "OpBitFieldExtract")?;
+                let off_id = need_op(operands, 1, "OpBitFieldExtract")?;
+                let cnt_id = need_op(operands, 2, "OpBitFieldExtract")?;
+                let src = self.get_val(blk, base_id)?.as_scalar()?;
+                let offset = self
+                    .spv
+                    .const_u32(off_id)
+                    .ok_or_else(|| CompileError::new("dynamic bitfield offset unsupported"))?
+                    as u8;
+                let width = self
+                    .spv
+                    .const_u32(cnt_id)
+                    .ok_or_else(|| CompileError::new("dynamic bitfield count unsupported"))?
+                    as u8;
+                let unsigned = op == spv::OPBITFIELDUEXTRACT;
+                let info = if unsigned && self.func.info(src).bank == Bank::Sgpr {
+                    ValInfo::S1
+                } else {
+                    V
+                };
+                let bfe = if unsigned {
+                    Op::BfeU32 { src, offset, width }
+                } else {
+                    Op::BfeI32 { src, offset, width }
+                };
+                Ok(LoweredVal::Scalar(self.func.emit(blk, info, bfe)))
+            }
+            _ => {
+                if operands.len() < 2 {
+                    return Err(CompileError::new(format!(
+                        "unsupported spir-v opcode {op} with {} operands",
+                        operands.len()
+                    )));
+                }
+                let a = self.get_val(blk, operands[0])?.as_components()?;
+                let b = self.get_val(blk, operands[1])?.as_components()?;
+                let n = a.len().max(b.len());
+                let mut out = Vec::with_capacity(n);
+                for i in 0..n {
+                    let av = a[i.min(a.len() - 1)];
+                    let bv = b[i.min(b.len() - 1)];
+                    out.push(self.lower_bin_elem(blk, op, av, bv)?);
+                }
+                Ok(LoweredVal::from_components(out))
+            }
+        }
+    }
+
+    pub(super) fn lower_glsl450(
+        &mut self,
+        blk: BlockId,
+        ext_op: u32,
+        args: &[u32],
+    ) -> Result<LoweredVal, CompileError> {
+        const V: ValInfo = ValInfo::V1;
+        let a = self.get_val(blk, args[0])?.as_components()?;
+        let n = a.len();
+        let mut out = Vec::with_capacity(n);
+        let unary = match ext_op {
+            spv::GLSL_STD_450_FABS => Some(UnOp::AbsF),
+            spv::GLSL_STD_450_SABS => Some(UnOp::Abs),
+            spv::GLSL_STD_450_FLOOR => Some(UnOp::Floor),
+            spv::GLSL_STD_450_CEIL => Some(UnOp::Ceil),
+            spv::GLSL_STD_450_TRUNC => Some(UnOp::Trunc),
+            spv::GLSL_STD_450_ROUNDEVEN => Some(UnOp::Rndne),
+            spv::GLSL_STD_450_SQRT => Some(UnOp::Sqrt),
+            spv::GLSL_STD_450_INVERSESQRT => Some(UnOp::Rsq),
+            spv::GLSL_STD_450_EXP2 => Some(UnOp::Exp2),
+            spv::GLSL_STD_450_LOG2 => Some(UnOp::Log2),
+            spv::GLSL_STD_450_SIN => Some(UnOp::Sin),
+            spv::GLSL_STD_450_COS => Some(UnOp::Cos),
+            _ => None,
+        };
+        // Float minimum and maximum are per lane; the integer ones are uniform when
+        // both operands are. gfx12's float ones are IEEE's minimumNumber and
+        // maximumNumber, which return the operand that is not NaN: that is
+        // `NMin` and `NMax`, and one of the results `FMin` and `FMax` allow.
+        let min_max = match ext_op {
+            spv::GLSL_STD_450_FMIN | spv::GLSL_STD_450_NMIN => Some((BinOp::MinF, true)),
+            spv::GLSL_STD_450_FMAX | spv::GLSL_STD_450_NMAX => Some((BinOp::MaxF, true)),
+            spv::GLSL_STD_450_UMIN => Some((BinOp::MinU, false)),
+            spv::GLSL_STD_450_UMAX => Some((BinOp::MaxU, false)),
+            spv::GLSL_STD_450_SMIN => Some((BinOp::MinI, false)),
+            spv::GLSL_STD_450_SMAX => Some((BinOp::MaxI, false)),
+            _ => None,
+        };
+        let clamp = match ext_op {
+            spv::GLSL_STD_450_FCLAMP => Some((BinOp::MaxF, BinOp::MinF)),
+            spv::GLSL_STD_450_UCLAMP => Some((BinOp::MaxU, BinOp::MinU)),
+            spv::GLSL_STD_450_SCLAMP => Some((BinOp::MaxI, BinOp::MinI)),
+            _ => None,
+        };
+        if let Some(un) = unary {
+            for mut x in a {
+                if matches!(un, UnOp::Sin | UnOp::Cos) {
+                    let inv_2pi =
+                        self.emit_const_s(blk, (1.0f32 / core::f32::consts::TAU).to_bits());
+                    x = self.bin(blk, V, BinOp::MulF, x, inv_2pi);
+                }
+                out.push(self.un(blk, V, un, x));
+            }
+        } else if let Some((bop, float)) = min_max {
+            let b = self.get_val(blk, args[1])?.as_components()?;
+            for i in 0..n {
+                let (x, y) = (a[i], b[i.min(b.len() - 1)]);
+                let per_lane = float || self.is_divergent_bin(x, y);
+                let info = if per_lane { V } else { ValInfo::S1 };
+                out.push(self.bin(blk, info, bop, x, y));
+            }
+        } else if let Some((max, min)) = clamp {
+            let lo = self.get_val(blk, args[1])?.as_components()?;
+            let hi = self.get_val(blk, args[2])?.as_components()?;
+            for i in 0..n {
+                let (x, l, h) = (a[i], lo[i.min(lo.len() - 1)], hi[i.min(hi.len() - 1)]);
+                let t = self.bin(blk, V, max, x, l);
+                out.push(self.bin(blk, V, min, t, h));
+            }
+        } else if ext_op == spv::GLSL_STD_450_FMA {
+            let b = self.get_val(blk, args[1])?.as_components()?;
+            let c = self.get_val(blk, args[2])?.as_components()?;
+            for i in 0..n {
+                let fma = Op::VFmaF32(a[i], b[i.min(b.len() - 1)], c[i.min(c.len() - 1)]);
+                out.push(self.func.emit(blk, V, fma));
+            }
+        } else if ext_op == spv::GLSL_STD_450_FMIX {
+            let y = self.get_val(blk, args[1])?.as_components()?;
+            let t = self.get_val(blk, args[2])?.as_components()?;
+            for i in 0..n {
+                let (x, y, t) = (a[i], y[i.min(y.len() - 1)], t[i.min(t.len() - 1)]);
+                let d = self.bin(blk, V, BinOp::SubF, y, x);
+                out.push(self.func.emit(blk, V, Op::VFmaF32(d, t, x)));
+            }
+        } else if ext_op == spv::GLSL_STD_450_POW {
+            // exp2(y * log2(x)): GLSL leaves x < 0, and x = 0 with y <= 0, undefined.
+            let y = self.get_val(blk, args[1])?.as_components()?;
+            for i in 0..n {
+                let l = self.un(blk, V, UnOp::Log2, a[i]);
+                let p = self.bin(blk, V, BinOp::MulF, y[i.min(y.len() - 1)], l);
+                out.push(self.un(blk, V, UnOp::Exp2, p));
+            }
+        } else if ext_op == spv::GLSL_STD_450_FSIGN {
+            // 1.0 above zero, -1.0 below, and x itself otherwise: zeros keep
+            // their sign and NaN stays NaN.
+            let zero = self.emit_const_s(blk, 0);
+            let one = self.emit_const_s(blk, 1.0f32.to_bits());
+            let minus_one = self.emit_const_s(blk, (-1.0f32).to_bits());
+            for &x in &a {
+                let above = self
+                    .func
+                    .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::GtF32, x, zero));
+                let below = self
+                    .func
+                    .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::LtF32, x, zero));
+                let s = self.select(blk, V, below, minus_one, x);
+                out.push(self.select(blk, V, above, one, s));
+            }
+        } else {
+            return Err(CompileError::new(format!(
+                "unsupported GLSL.std.450 op {ext_op}"
+            )));
+        }
+        Ok(LoweredVal::from_components(out))
+    }
+
+    pub(super) fn lower_derivative(
+        &mut self,
+        blk: BlockId,
+        inst: &SpvInst,
+    ) -> Result<(), CompileError> {
+        let res = need_result(inst, "a derivative")?;
+        if !self.whole_quads {
+            return Err(CompileError::new(
+                "a derivative outside a pixel shader running in whole quads",
+            ));
+        }
+        // ACO's quad permutes: the lane subtracted, then the lane spread. A
+        // plain derivative is the coarse one.
+        let (fine, x, y) = match inst.opcode {
+            spv::OPDPDX | spv::OPDPDXCOARSE => (false, true, false),
+            spv::OPDPDY | spv::OPDPDYCOARSE => (false, false, true),
+            spv::OPFWIDTH | spv::OPFWIDTHCOARSE => (false, true, true),
+            spv::OPDPDXFINE => (true, true, false),
+            spv::OPDPDYFINE => (true, false, true),
+            _ => (true, true, true),
+        };
+        let perms = |along_x: bool| match (fine, along_x) {
+            (false, true) => (0x00, 0x55),
+            (false, false) => (0x00, 0xaa),
+            (true, true) => (0xa0, 0xf5),
+            (true, false) => (0x44, 0xee),
+        };
+        let src = self
+            .get_val(blk, need_op(&inst.operands, 0, "a derivative")?)?
+            .as_components()?;
+        let mut out = Vec::with_capacity(src.len());
+        for v in src {
+            let v = self.ensure_vgpr(blk, v);
+            let mut axis = |along_x| {
+                let (sub, spread) = perms(along_x);
+                self.func.emit(
+                    blk,
+                    ValInfo::V1,
+                    Op::Derivative {
+                        src: v,
+                        sub,
+                        spread,
+                    },
+                )
+            };
+            out.push(match (x, y) {
+                (true, true) => {
+                    let (dx, dy) = (axis(true), axis(false));
+                    let dx = self.un(blk, ValInfo::V1, UnOp::AbsF, dx);
+                    let dy = self.un(blk, ValInfo::V1, UnOp::AbsF, dy);
+                    self.bin(blk, ValInfo::V1, BinOp::AddF, dx, dy)
+                }
+                _ => axis(x),
+            });
+        }
+        self.vals.insert(res, LoweredVal::from_components(out));
+        Ok(())
+    }
+}

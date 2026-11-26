@@ -1,0 +1,604 @@
+use std::collections::HashMap;
+
+use super::{
+    AddrExpr, LowerCtx, LoweredCompute, LoweredVal, Ptr, analyze_function, collect_referenced_ids,
+};
+use crate::ir::{BinOp, BlockId, CmpOp, Function, Op, Val, ValInfo};
+use crate::record::{
+    CompileError, ComputeUserData, MAX_COMPUTE_USER_SGPRS, MAX_SETS, PipelineLayoutDesc, PushLoc,
+};
+use crate::spirv::{Decorations, EntryPoint, SpvFunc, SpvModule, SpvType};
+use crate::spirv_defs as spv;
+
+pub fn lower_compute(
+    spv: &SpvModule,
+    entry_name: &str,
+    layout: &PipelineLayoutDesc,
+) -> Result<LoweredCompute, CompileError> {
+    let (ep, spv_fn) = entry_point(spv, spv::EXEC_MODEL_GLCOMPUTE, "compute", entry_name)?;
+
+    let workgroup = spv
+        .local_sizes
+        .get(&ep.func_id)
+        .copied()
+        .unwrap_or([1, 1, 1]);
+
+    let mut sgprs = UserSgprs::default();
+    let mut uses_grid_size = false;
+    let mut lds_offsets: HashMap<u32, u32> = HashMap::new();
+    let mut lds_bytes = 0u32;
+
+    let referenced_ids = collect_referenced_ids(spv_fn);
+
+    for (&gid, gvar) in &spv.globals {
+        if !referenced_ids.contains(&gid) {
+            continue;
+        }
+        let dec = spv.decorations.get(&gid);
+        sgprs.note_global(gvar.storage, dec)?;
+        match gvar.storage {
+            spv::STORAGE_WORKGROUP => {
+                let pointee = match spv.types.get(&gvar.ptr_ty) {
+                    Some(SpvType::Pointer { pointee, .. }) => *pointee,
+                    _ => return Err(CompileError::new("workgroup variable lacks pointer type")),
+                };
+                let sz = spv.type_size_bytes(pointee)?;
+                lds_bytes = lds_bytes.next_multiple_of(4);
+                lds_offsets.insert(gid, lds_bytes);
+                lds_bytes = lds_bytes
+                    .checked_add(sz)
+                    .ok_or_else(|| CompileError::new("LDS size overflow"))?;
+            }
+            spv::STORAGE_INPUT => {
+                if let Some(spv::BUILTIN_NUMWORKGROUPS) = dec.and_then(|d| d.builtin) {
+                    uses_grid_size = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let sets = sgprs.sets();
+    let grid_size = uses_grid_size.then(|| sgprs.take(3));
+    let push = sgprs.push(
+        layout.push_bytes,
+        MAX_COMPUTE_USER_SGPRS,
+        "",
+        "COMPUTE_USER_DATA",
+    )?;
+    let user_data = ComputeUserData {
+        sets,
+        push,
+        grid_size,
+        count: sgprs.next,
+    };
+
+    let analysis = analyze_function(spv, spv_fn)?;
+
+    let mut func = Function::new(0, user_data.count as u32, 1);
+    func.workgroup = workgroup;
+    func.lds_bytes = lds_bytes;
+
+    let mut ctx = LowerCtx::new(
+        spv,
+        spv_fn,
+        layout,
+        &mut func,
+        analysis,
+        lds_offsets,
+        user_data.push,
+    );
+    ctx.lower_entry(&user_data)?;
+    Ok(LoweredCompute { func, user_data })
+}
+
+pub(super) fn entry_point<'a>(
+    spv: &'a SpvModule,
+    model: u32,
+    stage: &str,
+    name: &str,
+) -> Result<(&'a EntryPoint, &'a SpvFunc), CompileError> {
+    let ep = spv
+        .entry_points
+        .iter()
+        .find(|e| e.model == model && e.name == name)
+        .ok_or_else(|| CompileError::new(format!("{stage} entry point '{name}' not found")))?;
+    let body = spv
+        .functions
+        .get(&ep.func_id)
+        .ok_or_else(|| CompileError::new(format!("{stage} entry point function body missing")))?;
+    Ok((ep, body))
+}
+
+#[derive(Default)]
+pub(super) struct UserSgprs {
+    used_sets: [bool; MAX_SETS],
+    uses_push: bool,
+    pub(super) next: u8,
+}
+
+impl UserSgprs {
+    pub(super) fn note_global(
+        &mut self,
+        storage: u32,
+        dec: Option<&Decorations>,
+    ) -> Result<(), CompileError> {
+        match storage {
+            spv::STORAGE_STORAGEBUFFER | spv::STORAGE_UNIFORM | spv::STORAGE_UNIFORMCONSTANT => {
+                let set = dec.and_then(|d| d.descriptor_set).unwrap_or(0) as usize;
+                if set >= MAX_SETS {
+                    return Err(CompileError::new(format!(
+                        "descriptor set {set} exceeds max {MAX_SETS}"
+                    )));
+                }
+                self.used_sets[set] = true;
+            }
+            spv::STORAGE_PUSHCONSTANT => self.uses_push = true,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub(super) fn take(&mut self, n: u8) -> u8 {
+        let at = self.next;
+        self.next += n;
+        at
+    }
+
+    /// A 64-bit address: two sgprs, the first even.
+    pub(super) fn take_va(&mut self) -> u8 {
+        self.next = self.next.next_multiple_of(2);
+        self.take(2)
+    }
+
+    pub(super) fn sets(&mut self) -> [Option<u8>; MAX_SETS] {
+        self.used_sets.map(|used| used.then(|| self.take_va()))
+    }
+
+    /// Push constants last: in the sgprs themselves where they fit under the
+    /// stage's `limit`, else as the address of an upload. `stage` and
+    /// `registers` name the stage in the refusal.
+    pub(super) fn push(
+        &mut self,
+        push_bytes: u32,
+        limit: u8,
+        stage: &str,
+        registers: &str,
+    ) -> Result<PushLoc, CompileError> {
+        let mut loc = PushLoc::None;
+        if self.uses_push {
+            let dwords = push_bytes.div_ceil(4).max(1);
+            if dwords <= (limit - self.next) as u32 {
+                let dwords = dwords as u8;
+                let sgpr = self.take(dwords);
+                loc = PushLoc::Inline { sgpr, dwords };
+            } else {
+                if self.next.next_multiple_of(2) + 2 > limit {
+                    return Err(CompileError::new(format!(
+                        "{stage}user SGPRs exceed GFX12 {registers} limit ({limit})"
+                    )));
+                }
+                let sgpr = self.take_va();
+                loc = PushLoc::Indirect { sgpr };
+            }
+        }
+        if self.next > limit {
+            return Err(CompileError::new(format!(
+                "{stage}user SGPR count {} exceeds GFX12 limit {limit}",
+                self.next
+            )));
+        }
+        Ok(loc)
+    }
+}
+
+impl LowerCtx<'_> {
+    pub(super) fn emit_common_user_sgprs(
+        &mut self,
+        entry: BlockId,
+        sets: &[Option<u8>; MAX_SETS],
+        push: PushLoc,
+    ) {
+        for (i, slot) in sets.iter().enumerate() {
+            if let Some(sgpr) = *slot {
+                let v = self.func.emit(
+                    entry,
+                    ValInfo::S2,
+                    Op::UserSgpr {
+                        idx: sgpr,
+                        width: 2,
+                    },
+                );
+                self.set_va_sgprs[i] = Some(v);
+            }
+        }
+        match push {
+            PushLoc::None => {}
+            PushLoc::Inline { sgpr, dwords } => {
+                for i in 0..dwords {
+                    let v = self.func.emit(
+                        entry,
+                        ValInfo::S1,
+                        Op::UserSgpr {
+                            idx: sgpr + i,
+                            width: 1,
+                        },
+                    );
+                    self.push_inline_sgprs.push(v);
+                }
+            }
+            PushLoc::Indirect { sgpr } => {
+                let v = self.func.emit(
+                    entry,
+                    ValInfo::S2,
+                    Op::UserSgpr {
+                        idx: sgpr,
+                        width: 2,
+                    },
+                );
+                self.push_indirect_va = Some(v);
+            }
+        }
+    }
+
+    pub(super) fn register_common_globals(&mut self) -> Result<(), CompileError> {
+        for (&gid, gvar) in &self.spv.globals {
+            let pointee = match self.spv.types.get(&gvar.ptr_ty) {
+                Some(SpvType::Pointer { pointee, .. }) => *pointee,
+                _ => continue,
+            };
+            let dec = self.spv.decorations.get(&gid);
+            match gvar.storage {
+                spv::STORAGE_STORAGEBUFFER | spv::STORAGE_UNIFORM => {
+                    let set = dec.and_then(|d| d.descriptor_set).unwrap_or(0);
+                    let binding = dec.and_then(|d| d.binding).unwrap_or(0);
+                    if self
+                        .set_va_sgprs
+                        .get(set as usize)
+                        .copied()
+                        .flatten()
+                        .is_some()
+                    {
+                        let rsrc = self.get_or_load_buffer_rsrc(set, binding)?;
+                        let coherent = dec.is_some_and(|d| d.coherent);
+                        self.vals.insert(
+                            gid,
+                            LoweredVal::Ptr(Ptr::Buffer {
+                                rsrc,
+                                offset: AddrExpr::Const(0),
+                                coherent,
+                                pointee_ty: pointee,
+                            }),
+                        );
+                    }
+                }
+                spv::STORAGE_UNIFORMCONSTANT => {
+                    let set = dec.and_then(|d| d.descriptor_set).unwrap_or(0);
+                    let binding = dec.and_then(|d| d.binding).unwrap_or(0);
+                    let allocated = self
+                        .set_va_sgprs
+                        .get(set as usize)
+                        .copied()
+                        .flatten()
+                        .is_some();
+                    if allocated {
+                        let coherent = dec.is_some_and(|d| d.coherent);
+                        if let Some(ptr) =
+                            self.bind_image_or_sampler(set, binding, pointee, coherent)?
+                        {
+                            self.vals.insert(gid, LoweredVal::Ptr(ptr));
+                        }
+                    }
+                }
+                spv::STORAGE_PUSHCONSTANT => {
+                    self.vals.insert(
+                        gid,
+                        LoweredVal::Ptr(Ptr::PushConst {
+                            offset: AddrExpr::Const(0),
+                            pointee_ty: pointee,
+                        }),
+                    );
+                }
+                spv::STORAGE_WORKGROUP => {
+                    if let Some(&off) = self.lds_offsets.get(&gid) {
+                        self.vals.insert(
+                            gid,
+                            LoweredVal::Ptr(Ptr::Workgroup {
+                                offset: AddrExpr::Const(off),
+                                pointee_ty: pointee,
+                            }),
+                        );
+                    }
+                }
+                spv::STORAGE_PRIVATE => {
+                    if let Some(init_id) = gvar.init
+                        && let Some(elems) = self.extract_const_array(init_id)
+                    {
+                        self.vals.insert(
+                            gid,
+                            LoweredVal::Ptr(Ptr::ConstArray {
+                                elems,
+                                idx: None,
+                                comp: None,
+                            }),
+                        );
+                    }
+                }
+                spv::STORAGE_INPUT => {
+                    if let Some(bi) = dec.and_then(|d| d.builtin) {
+                        self.vals.insert(
+                            gid,
+                            LoweredVal::Ptr(Ptr::Builtin {
+                                builtin: bi,
+                                comp: None,
+                            }),
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn lower_entry(&mut self, ud: &ComputeUserData) -> Result<(), CompileError> {
+        let entry = self.func.new_block();
+        self.entry_blk = entry;
+
+        self.emit_common_user_sgprs(entry, &ud.sets, ud.push);
+        if let Some(sgpr) = ud.grid_size {
+            let v = self.func.emit(
+                entry,
+                ValInfo::sgpr(3),
+                Op::UserSgpr {
+                    idx: sgpr,
+                    width: 3,
+                },
+            );
+            self.grid_size_sgpr = Some(v);
+        }
+        self.register_common_globals()?;
+        self.register_function_vars(entry, self.spv_fn.blocks[0].label)?;
+
+        self.sealed.insert(entry);
+        self.lower_body_after(entry)?;
+        self.finish_layout();
+        Ok(())
+    }
+
+    fn get_local_id_packed(&mut self) -> Val {
+        if let Some(v) = self.local_id_packed {
+            return v;
+        }
+        let v = self
+            .func
+            .emit(self.entry_blk, ValInfo::V1, Op::LocalIdPacked);
+        self.local_id_packed = Some(v);
+        v
+    }
+
+    fn get_workgroup_id(&mut self, axis: usize) -> Val {
+        if let Some(v) = self.workgroup_id_vals[axis] {
+            return v;
+        }
+        self.func.uses_tgid[axis] = true;
+        let v = self
+            .func
+            .emit(self.entry_blk, ValInfo::S1, Op::WorkgroupId(axis as u8));
+        self.workgroup_id_vals[axis] = Some(v);
+        v
+    }
+
+    pub(super) fn load_builtin(
+        &mut self,
+        blk: BlockId,
+        bi: u32,
+        comp: Option<usize>,
+    ) -> Result<LoweredVal, CompileError> {
+        match bi {
+            spv::BUILTIN_WORKGROUPID => {
+                if let Some(c) = comp {
+                    Ok(LoweredVal::Scalar(self.get_workgroup_id(c)))
+                } else {
+                    Ok(LoweredVal::Vec(vec![
+                        self.get_workgroup_id(0),
+                        self.get_workgroup_id(1),
+                        self.get_workgroup_id(2),
+                    ]))
+                }
+            }
+            spv::BUILTIN_LOCALINVOCATIONID => {
+                let packed = self.get_local_id_packed();
+                let mut extract_axis = |axis: usize| -> Result<Val, CompileError> {
+                    if axis >= 3 {
+                        return Err(CompileError::new(format!(
+                            "LocalInvocationId component {axis} out of range (0..3)"
+                        )));
+                    }
+                    self.func.uses_tidig[axis] = true;
+                    Ok(match axis {
+                        0 => {
+                            let mask = self.emit_const_s(blk, 0x3ff);
+                            self.func
+                                .emit(blk, ValInfo::V1, Op::Bin(BinOp::And, mask, packed))
+                        }
+                        1 => self.func.emit(
+                            blk,
+                            ValInfo::V1,
+                            Op::BfeU32 {
+                                src: packed,
+                                offset: 10,
+                                width: 10,
+                            },
+                        ),
+                        _ => self.func.emit(
+                            blk,
+                            ValInfo::V1,
+                            Op::BfeU32 {
+                                src: packed,
+                                offset: 20,
+                                width: 10,
+                            },
+                        ),
+                    })
+                };
+                if let Some(c) = comp {
+                    Ok(LoweredVal::Scalar(extract_axis(c)?))
+                } else {
+                    Ok(LoweredVal::Vec(vec![
+                        extract_axis(0)?,
+                        extract_axis(1)?,
+                        extract_axis(2)?,
+                    ]))
+                }
+            }
+            spv::BUILTIN_GLOBALINVOCATIONID => {
+                let axes: Vec<usize> = match comp {
+                    Some(c) => vec![c],
+                    None => vec![0, 1, 2],
+                };
+                let mut out = Vec::with_capacity(axes.len());
+                for axis in axes {
+                    let wg = self.get_workgroup_id(axis);
+                    let lid = self
+                        .load_builtin(blk, spv::BUILTIN_LOCALINVOCATIONID, Some(axis))?
+                        .as_scalar()?;
+                    let ls = self.func.workgroup[axis];
+                    let g = if ls == 1 {
+                        self.func
+                            .emit(blk, ValInfo::V1, Op::Bin(BinOp::Add, wg, lid))
+                    } else if ls.is_power_of_two() {
+                        let sh = ls.trailing_zeros() as u8;
+                        let wg_v = self.ensure_vgpr(blk, wg);
+                        self.func.emit(
+                            blk,
+                            ValInfo::V1,
+                            Op::VLshlAddU32 {
+                                a: wg_v,
+                                shift: sh,
+                                b: lid,
+                            },
+                        )
+                    } else {
+                        let lsc = self.emit_const_s(blk, ls);
+                        let base = self
+                            .func
+                            .emit(blk, ValInfo::S1, Op::Bin(BinOp::Mul, wg, lsc));
+                        self.func
+                            .emit(blk, ValInfo::V1, Op::Bin(BinOp::Add, base, lid))
+                    };
+                    out.push(g);
+                }
+                if comp.is_some() {
+                    Ok(LoweredVal::Scalar(out[0]))
+                } else {
+                    Ok(LoweredVal::Vec(out))
+                }
+            }
+            spv::BUILTIN_LOCALINVOCATIONINDEX => {
+                let lx = self
+                    .load_builtin(blk, spv::BUILTIN_LOCALINVOCATIONID, Some(0))?
+                    .as_scalar()?;
+                let [wx, wy, wz] = self.func.workgroup;
+                let mut acc = lx;
+                if wy > 1 {
+                    let ly = self
+                        .load_builtin(blk, spv::BUILTIN_LOCALINVOCATIONID, Some(1))?
+                        .as_scalar()?;
+                    let cwx = self.emit_const_s(blk, wx);
+                    let term = self
+                        .func
+                        .emit(blk, ValInfo::V1, Op::Bin(BinOp::Mul, ly, cwx));
+                    acc = self
+                        .func
+                        .emit(blk, ValInfo::V1, Op::Bin(BinOp::Add, acc, term));
+                }
+                if wz > 1 {
+                    let lz = self
+                        .load_builtin(blk, spv::BUILTIN_LOCALINVOCATIONID, Some(2))?
+                        .as_scalar()?;
+                    let c = self.emit_const_s(blk, wx * wy);
+                    let term = self.func.emit(blk, ValInfo::V1, Op::Bin(BinOp::Mul, lz, c));
+                    acc = self
+                        .func
+                        .emit(blk, ValInfo::V1, Op::Bin(BinOp::Add, acc, term));
+                }
+                Ok(LoweredVal::Scalar(acc))
+            }
+            spv::BUILTIN_WORKGROUPSIZE => {
+                let wg = self.func.workgroup;
+                if let Some(c) = comp {
+                    Ok(LoweredVal::Scalar(self.emit_const_s(blk, wg[c])))
+                } else {
+                    Ok(LoweredVal::Vec(vec![
+                        self.emit_const_s(blk, wg[0]),
+                        self.emit_const_s(blk, wg[1]),
+                        self.emit_const_s(blk, wg[2]),
+                    ]))
+                }
+            }
+            spv::BUILTIN_NUMWORKGROUPS => {
+                let g = self
+                    .grid_size_sgpr
+                    .ok_or_else(|| CompileError::new("NumWorkgroups SGPR not allocated"))?;
+                if let Some(c) = comp {
+                    Ok(LoweredVal::Scalar(self.func.emit(
+                        blk,
+                        ValInfo::S1,
+                        Op::Extract(g, c as u8),
+                    )))
+                } else {
+                    Ok(LoweredVal::Vec(vec![
+                        self.func.emit(blk, ValInfo::S1, Op::Extract(g, 0)),
+                        self.func.emit(blk, ValInfo::S1, Op::Extract(g, 1)),
+                        self.func.emit(blk, ValInfo::S1, Op::Extract(g, 2)),
+                    ]))
+                }
+            }
+            spv::BUILTIN_VERTEXINDEX => {
+                let v = self
+                    .vs_vertex_index
+                    .ok_or_else(|| CompileError::new("VertexIndex used outside vertex shader"))?;
+                Ok(LoweredVal::Scalar(v))
+            }
+            spv::BUILTIN_INSTANCEINDEX => {
+                let v = self
+                    .vs_instance_index
+                    .ok_or_else(|| CompileError::new("InstanceIndex used outside vertex shader"))?;
+                Ok(LoweredVal::Scalar(v))
+            }
+            spv::BUILTIN_VIEWINDEX => {
+                let v = self
+                    .view_index
+                    .ok_or_else(|| CompileError::new("ViewIndex with no user sgpr for it"))?;
+                Ok(LoweredVal::Scalar(v))
+            }
+            spv::BUILTIN_FRAGCOORD => {
+                let fc = self
+                    .ps_frag_coord
+                    .ok_or_else(|| CompileError::new("FragCoord used outside fragment shader"))?;
+                if let Some(c) = comp {
+                    let v = *fc.get(c).ok_or_else(|| {
+                        CompileError::new(format!("FragCoord component {c} out of range"))
+                    })?;
+                    Ok(LoweredVal::Scalar(v))
+                } else {
+                    Ok(LoweredVal::Vec(fc.to_vec()))
+                }
+            }
+            spv::BUILTIN_FRONTFACING => {
+                let ff = self
+                    .ps_front_face
+                    .ok_or_else(|| CompileError::new("FrontFacing used outside fragment shader"))?;
+                let zero = self.emit_const_s(blk, 0);
+                let mask = self
+                    .func
+                    .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::NeU32, ff, zero));
+                Ok(LoweredVal::Scalar(mask))
+            }
+            other => Err(CompileError::new(format!(
+                "unsupported shader builtin {other}"
+            ))),
+        }
+    }
+}

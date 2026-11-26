@@ -1,0 +1,19 @@
+#version 450
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+layout(set = 0, binding = 0) readonly buffer In { float data[]; } src;
+layout(set = 0, binding = 1) buffer Out { float data[]; } dst;
+layout(push_constant) uniform PC {
+    uint n;
+    uint iters;
+    float scale;
+    float bias;
+} pc;
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= pc.n) return;
+    float x = src.data[idx];
+    for (uint i = 0u; i < pc.iters; ++i) {
+        x = fma(x, pc.scale, pc.bias);
+    }
+    dst.data[idx] = x;
+}

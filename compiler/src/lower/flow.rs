@@ -1,0 +1,1049 @@
+//! Structured control flow under the wave's exec mask.
+//!
+//! One rule covers every construct. Exec always holds exactly the lanes
+//! whose own execution is at the current point of the linear program. Every
+//! other live lane waits at one join ahead in layout: a merge, a continue
+//! target, a loop's latch or exit, the next case, or the function's exit.
+//!
+//! - A split computes, before anything runs, the lanes of every region it
+//!   chooses between; entering a region sets exec to its lanes.
+//! - An arrival at a join that is not next in layout adds exec to that
+//!   join's waiting mask and leaves exec empty; the program then goes to
+//!   the next point where waiting lanes resume. Entering a join ORs its
+//!   waiting mask into exec.
+//! - Nothing is ever restored from a saved copy, so lanes that left through
+//!   break, continue, return or kill never reappear before their join.
+//! - A uniform split leaves exec alone and branches. An arrival is a plain
+//!   branch when no lanes can be waiting between it and its join.
+//! - Code is skipped when exec is empty, which is exactly what running it
+//!   would have left behind.
+//!
+//! Because waiting lanes are inactive until their join, a vector register
+//! keeps, per lane, the value written while that lane last ran. So vector
+//! phis are logical: copies sit at the end of the block where the lanes of
+//! that edge are exec, and the waiting lanes keep them. Scalar values are
+//! shared by the whole wave, so scalar phis follow the linear branches, and
+//! a scalar value that lanes leave a loop with at different iterations is
+//! copied into a vector register on each exit edge.
+
+use std::collections::HashSet;
+
+use super::{LowerCtx, LoweredVal, need_op, need_result};
+use crate::ir::{Bank, BinOp, BlockId, CmpOp, Op, Phi, Term, UnOp, Val, ValInfo};
+use crate::record::CompileError;
+use crate::spirv_defs as spv;
+use crate::structure::{Body, End, If, Item, Loop, Merge, Switch, Target};
+
+pub(super) struct Join {
+    pub blk: BlockId,
+    /// The block its edges reach logically: the join itself, or for a
+    /// latch the loop header that the back edge carries lanes to.
+    lblk: BlockId,
+    label: Option<u32>,
+    wait: usize,
+    banked: bool,
+    depth: usize,
+    edges: Vec<(u32, BlockId)>,
+    lin_edges: Vec<(u32, BlockId)>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Frame {
+    Sel(bool),
+    Loop(usize),
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct LoopJoins {
+    exit: usize,
+    cont: usize,
+    latch: usize,
+}
+
+#[derive(Clone, Copy)]
+struct Flow {
+    join: usize,
+    adjacent: bool,
+    fall: Option<(usize, bool)>,
+}
+
+impl LowerCtx<'_> {
+    fn place(&mut self, b: BlockId) {
+        self.placed.push(b);
+    }
+
+    fn link(&mut self, from: BlockId, to: BlockId) {
+        self.func.blocks[from.0].term = Term::Branch(to);
+        self.add_ir_pred(to, from);
+    }
+
+    fn link_execz(&mut self, from: BlockId, zero: BlockId, nonzero: BlockId) {
+        self.func.blocks[from.0].term = Term::CondBranchExecZ {
+            if_zero: zero,
+            if_nonzero: nonzero,
+        };
+        self.add_ir_pred(zero, from);
+        self.add_ir_pred(nonzero, from);
+    }
+
+    fn lpred(&mut self, blk: BlockId, pred: BlockId) {
+        let ps = self.lpreds.entry(blk).or_default();
+        if !ps.contains(&pred) {
+            ps.push(pred);
+        }
+    }
+
+    fn open(&mut self, from: BlockId) -> BlockId {
+        let b = self.func.new_block();
+        self.lpred(b, from);
+        b
+    }
+
+    fn enter(&mut self, b: BlockId) {
+        self.place(b);
+        self.seal_block(b);
+    }
+
+    fn new_join(&mut self, label: Option<u32>, init_at: BlockId) -> usize {
+        let blk = self.func.new_block();
+        let wait = self.alloc_local_var(init_at, Bank::Sgpr, 1, Some(0));
+        let zero = self.var_defs[&(init_at, wait, 0)];
+        self.zero_vals.insert(zero);
+        self.joins.push(Join {
+            blk,
+            lblk: blk,
+            label,
+            wait,
+            banked: false,
+            depth: self.frames.len(),
+            edges: Vec::new(),
+            lin_edges: Vec::new(),
+        });
+        self.joins.len() - 1
+    }
+
+    fn resume_point(&self) -> BlockId {
+        self.resume.last().map_or(self.joins[0].blk, |r| r.0)
+    }
+
+    fn after(&self, flow: Flow) -> BlockId {
+        if flow.adjacent {
+            self.joins[flow.join].blk
+        } else {
+            self.resume_point()
+        }
+    }
+
+    fn direct(&self, j: usize) -> bool {
+        let depth = self.joins[j].depth;
+        self.frames[depth.min(self.frames.len())..]
+            .iter()
+            .all(|f| match *f {
+                Frame::Sel(d) => !d,
+                Frame::Loop(id) => self.loop_quiet(id, j),
+            })
+    }
+
+    fn loop_quiet(&self, id: usize, j: usize) -> bool {
+        let Some(lj) = self.loop_joins.get(&id).copied() else {
+            return true;
+        };
+        if j == lj.cont || j == lj.latch {
+            return true;
+        }
+        let held = self.joins[lj.cont].banked || self.joins[lj.latch].banked;
+        if j == lj.exit {
+            return !held;
+        }
+        !held && !self.joins[lj.exit].banked && !self.analysis.div.split_exit.contains(&id)
+    }
+
+    fn arrive(
+        &mut self,
+        cur: BlockId,
+        j: usize,
+        from: Option<u32>,
+        adjacent: bool,
+    ) -> Result<(), CompileError> {
+        let (jb, lb) = (self.joins[j].blk, self.joins[j].lblk);
+        if let Some(f) = from {
+            self.joins[j].edges.push((f, cur));
+        }
+        self.lpred(lb, cur);
+        if adjacent || self.direct(j) {
+            if let Some(f) = from {
+                self.joins[j].lin_edges.push((f, cur));
+            }
+            self.link(cur, jb);
+            return Ok(());
+        }
+        let a = self.func.new_block();
+        self.link(cur, a);
+        self.enter(a);
+        self.bank(a, j);
+        self.bank_log.push(j);
+        let (r, absolute) = self
+            .resume
+            .last()
+            .copied()
+            .unwrap_or((self.joins[0].blk, false));
+        if !absolute {
+            let zero = self.emit_const_s(a, 0);
+            self.func.emit_void(a, Op::ExecSet(zero));
+        }
+        self.link(a, r);
+        Ok(())
+    }
+
+    fn bank(&mut self, blk: BlockId, j: usize) {
+        let slot = self.joins[j].wait;
+        let w = self.read_var(blk, slot, 0);
+        let e = self.func.emit(blk, ValInfo::S1, Op::ExecRead);
+        let w2 = if self.zero_vals.contains(&w) {
+            e
+        } else {
+            self.func.emit(blk, ValInfo::S1, Op::Bin(BinOp::Or, w, e))
+        };
+        self.write_var(blk, slot, 0, w2);
+        self.joins[j].banked = true;
+    }
+
+    fn enter_join(&mut self, j: usize) -> Result<BlockId, CompileError> {
+        let b = self.joins[j].blk;
+        self.enter(b);
+        if self.joins[j].banked {
+            let w = self.read_var(b, self.joins[j].wait, 0);
+            self.func.emit_void(b, Op::ExecOr(w));
+        }
+        if let Some(l) = self.joins[j].label {
+            let (edges, lin) = (self.joins[j].edges.clone(), self.joins[j].lin_edges.clone());
+            self.resolve_phis(l, b, &edges, &lin)?;
+        }
+        Ok(b)
+    }
+
+    /// When lanes may have left the construct begun at `log_mark`, whose own
+    /// joins are numbered from `outside` up, skip the rest of `flow`'s body
+    /// if none remain.
+    fn skip_if_empty(
+        &mut self,
+        b: BlockId,
+        log_mark: usize,
+        outside: usize,
+        flow: Flow,
+    ) -> BlockId {
+        if !self.bank_log[log_mark..].iter().any(|&j| j < outside) {
+            return b;
+        }
+        let next = self.open(b);
+        let after = self.after(flow);
+        self.link_execz(b, after, next);
+        self.enter(next);
+        next
+    }
+
+    pub(super) fn lower_body_after(&mut self, entry: BlockId) -> Result<(), CompileError> {
+        self.layout_base = self.func.blocks.len();
+        let first = self.open(entry);
+        self.link(entry, first);
+        self.lower_body_top(first)?;
+        Ok(())
+    }
+
+    pub(super) fn finish_layout(&mut self) {
+        let n = self.func.blocks.len();
+        let mut placed = vec![false; n];
+        let mut order: Vec<BlockId> = (0..self.layout_base.min(n)).map(BlockId).collect();
+        for b in &order {
+            placed[b.0] = true;
+        }
+        for &b in &self.placed {
+            if !placed[b.0] {
+                placed[b.0] = true;
+                order.push(b);
+            }
+        }
+        order.extend((0..n).filter(|&i| !placed[i]).map(BlockId));
+        self.func.reorder_blocks(&order);
+    }
+
+    fn lower_body_top(&mut self, first: BlockId) -> Result<BlockId, CompileError> {
+        let tree = self
+            .analysis
+            .tree
+            .take()
+            .ok_or_else(|| CompileError::new("function body lowered twice"))?;
+        let exit = self.new_join(None, first);
+        self.exit_blk = self.joins[exit].blk;
+        self.func.blocks[self.exit_blk.0].term = Term::EndPgm;
+        self.enter(first);
+        let flow = Flow {
+            join: exit,
+            adjacent: true,
+            fall: None,
+        };
+        self.body(&tree, first, flow)?;
+        self.enter_join(exit)
+    }
+
+    fn body(&mut self, b: &Body, mut cur: BlockId, flow: Flow) -> Result<(), CompileError> {
+        let base = self.frames.len();
+        for item in &b.items {
+            let next = match item {
+                Item::Block(l) => Some(self.block(cur, *l)?),
+                Item::If(i) => self.lower_if(cur, i, flow)?,
+                Item::Loop(lp) => self.lower_loop(cur, lp, flow)?,
+                Item::Switch(s) => self.lower_switch(cur, s, flow)?,
+                Item::CondJump {
+                    from,
+                    cond,
+                    when,
+                    to,
+                } => Some(self.cond_jump(cur, *from, *cond, *when, *to, flow)?),
+            };
+            match next {
+                Some(n) => cur = n,
+                None => {
+                    self.frames.truncate(base);
+                    return Ok(());
+                }
+            }
+        }
+        let fall_adj = |j: usize| flow.fall.is_some_and(|(f, a)| a && f == j);
+        match b.end {
+            End::Flow { from } => {
+                self.arrive(cur, flow.join, Some(from), flow.adjacent)?;
+            }
+            End::Jump { from, to } => {
+                let j = self.target(to, flow)?;
+                let adj = (flow.adjacent && j == flow.join) || fall_adj(j);
+                self.arrive(cur, j, Some(from), adj)?;
+            }
+            End::Return { from } => {
+                let adj = flow.adjacent && flow.join == 0;
+                self.arrive(cur, 0, Some(from), adj)?;
+            }
+            End::Kill { .. } => {
+                let zero = self.emit_const_s(cur, 0);
+                self.func.emit_void(cur, Op::ExecSet(zero));
+                self.bank_log.push(0);
+                let after = self.after(flow);
+                self.link(cur, after);
+            }
+            End::Unreachable => {
+                let after = self.after(flow);
+                self.link(cur, after);
+            }
+            End::Joined => {}
+        }
+        self.frames.truncate(base);
+        Ok(())
+    }
+
+    fn target(&self, t: Target, flow: Flow) -> Result<usize, CompileError> {
+        let lj = |id: usize| {
+            self.loop_joins
+                .get(&id)
+                .copied()
+                .ok_or_else(|| CompileError::new(format!("jump to unknown construct {id}")))
+        };
+        Ok(match t {
+            Target::Break(id) => match self.switch_exits.get(&id) {
+                Some(&j) => j,
+                None => lj(id)?.exit,
+            },
+            Target::Continue(id) => lj(id)?.cont,
+            Target::Back(id) => lj(id)?.latch,
+            Target::Fall => flow
+                .fall
+                .map(|f| f.0)
+                .ok_or_else(|| CompileError::new("case fallthrough outside a switch"))?,
+            Target::Flow => flow.join,
+        })
+    }
+
+    fn block(&mut self, cur: BlockId, l: u32) -> Result<BlockId, CompileError> {
+        let insts = &self.spv_fn.blocks[self.analysis.blk_by_label[&l]].insts;
+        let mut cur = cur;
+        let body_len = insts.len().saturating_sub(1);
+        let resolved = self.phis_resolved.contains(&l);
+        for inst in &insts[..body_len] {
+            match inst.opcode {
+                spv::OPNOP | spv::OPVARIABLE | spv::OPSELECTIONMERGE | spv::OPLOOPMERGE => {}
+                spv::OPPHI if resolved => {}
+                spv::OPPHI => {
+                    let res = need_result(inst, "OpPhi")?;
+                    if inst.operands.len() != 2 {
+                        return Err(CompileError::new(format!(
+                            "OpPhi %{res} in %{l}, which is not a join, has several incoming values"
+                        )));
+                    }
+                    let v = self.get_val(cur, need_op(&inst.operands, 0, "OpPhi")?)?;
+                    self.vals.insert(res, v);
+                }
+                _ => cur = self.lower_inst(cur, inst)?,
+            }
+        }
+        Ok(cur)
+    }
+
+    fn resolve_phis(
+        &mut self,
+        l: u32,
+        at: BlockId,
+        edges: &[(u32, BlockId)],
+        lin: &[(u32, BlockId)],
+    ) -> Result<(), CompileError> {
+        self.phis_resolved.insert(l);
+        let insts = &self.spv_fn.blocks[self.analysis.blk_by_label[&l]].insts;
+        for inst in insts.iter().filter(|i| i.opcode == spv::OPPHI) {
+            let res = need_result(inst, "OpPhi")?;
+            let dst = match self.vals.get(&res) {
+                Some(LoweredVal::Scalar(d)) => *d,
+                _ => self.phi_dst(res),
+            };
+            let incoming = self.phi_incoming(inst.operands.as_chunks::<2>().0, dst, edges, lin)?;
+            self.func.blocks[at.0].phis.push(Phi { dst, incoming });
+        }
+        Ok(())
+    }
+
+    fn phi_dst(&mut self, res: u32) -> Val {
+        let bank = if self.analysis.div.ids.contains(&res) {
+            Bank::Vgpr
+        } else {
+            Bank::Sgpr
+        };
+        let dst = self.func.new_val(ValInfo { bank, width: 1 });
+        self.vals.insert(res, LoweredVal::Scalar(dst));
+        dst
+    }
+
+    fn phi_incoming(
+        &mut self,
+        pairs: &[[u32; 2]],
+        dst: Val,
+        edges: &[(u32, BlockId)],
+        lin: &[(u32, BlockId)],
+    ) -> Result<Vec<(BlockId, Val)>, CompileError> {
+        let bank = self.func.info(dst).bank;
+        let mut out = Vec::new();
+        for &[val, pred] in pairs {
+            let via = if bank == Bank::Vgpr { edges } else { lin };
+            if bank != Bank::Vgpr
+                && edges.iter().filter(|e| e.0 == pred).count()
+                    != via.iter().filter(|e| e.0 == pred).count()
+            {
+                return Err(CompileError::new(format!(
+                    "uniform phi %{dst:?} reached from %{pred} by lanes that diverged"
+                )));
+            }
+            for &(_, b) in via.iter().filter(|e| e.0 == pred) {
+                let v = self.get_val(b, val)?.as_scalar()?;
+                let v = self.ensure_bank(b, v, bank);
+                out.push((b, v));
+            }
+        }
+        Ok(out)
+    }
+
+    /// The condition and whether it is divergent. The analysis decides, since
+    /// the banks of the phis at the join follow it; a uniform value that
+    /// lowering placed in vector registers is read from the first active lane.
+    fn divergent_cond(&mut self, cur: BlockId, cond: u32) -> Result<(Val, bool), CompileError> {
+        let v = self.get_val(cur, cond)?.as_scalar()?;
+        if self.analysis.div.ids.contains(&cond) {
+            return Ok((v, true));
+        }
+        let v = match self.func.info(v).bank {
+            Bank::Vgpr | Bank::Vcc => self.ensure_bank(cur, v, Bank::Sgpr),
+            _ => v,
+        };
+        Ok((v, false))
+    }
+
+    fn scc_cond(&mut self, cur: BlockId, v: Val) -> Result<Val, CompileError> {
+        match self.func.info(v).bank {
+            Bank::Scc => {
+                let last = self.func.blocks[cur.0].insts.last().and_then(|i| i.dst);
+                if last == Some(v) {
+                    return Ok(v);
+                }
+                let def = self
+                    .func
+                    .blocks
+                    .iter()
+                    .flat_map(|b| b.insts.iter())
+                    .find(|i| i.dst == Some(v))
+                    .map(|i| i.op.clone());
+                match def {
+                    Some(op @ Op::Cmp(..)) => Ok(self.func.emit(cur, ValInfo::SCC, op)),
+                    _ => Err(CompileError::new(
+                        "uniform branch condition was computed in scc and is no longer there",
+                    )),
+                }
+            }
+            _ => {
+                let s = self.ensure_bank(cur, v, Bank::Sgpr);
+                let zero = self.emit_const_s(cur, 0);
+                Ok(self
+                    .func
+                    .emit(cur, ValInfo::SCC, Op::Cmp(CmpOp::NeU32, s, zero)))
+            }
+        }
+    }
+
+    fn merge_join(
+        &mut self,
+        m: Merge,
+        flow: Flow,
+        init_at: BlockId,
+    ) -> Result<usize, CompileError> {
+        Ok(match m {
+            Merge::Own(l) => self.new_join(Some(l), init_at),
+            Merge::Flow => flow.join,
+            Merge::To(t) => self.target(t, flow)?,
+        })
+    }
+
+    fn last_flow(m: Merge, j: usize, flow: Flow) -> Flow {
+        match m {
+            Merge::Own(_) => Flow {
+                join: j,
+                adjacent: true,
+                fall: flow.fall.map(|(f, _)| (f, false)),
+            },
+            Merge::Flow => flow,
+            Merge::To(_) => Flow {
+                join: j,
+                adjacent: false,
+                fall: flow.fall.map(|(f, _)| (f, false)),
+            },
+        }
+    }
+
+    fn inner_flow(j: usize, flow: Flow) -> Flow {
+        Flow {
+            join: j,
+            adjacent: false,
+            fall: flow.fall.map(|(f, _)| (f, false)),
+        }
+    }
+
+    fn finish(
+        &mut self,
+        m: Merge,
+        j: usize,
+        mark: usize,
+        outside: usize,
+        flow: Flow,
+    ) -> Result<Option<BlockId>, CompileError> {
+        match m {
+            Merge::Own(_) => {
+                let b = self.enter_join(j)?;
+                Ok(Some(self.skip_if_empty(b, mark, outside, flow)))
+            }
+            Merge::Flow | Merge::To(_) => Ok(None),
+        }
+    }
+
+    fn lower_if(
+        &mut self,
+        b0: BlockId,
+        i: &If,
+        flow: Flow,
+    ) -> Result<Option<BlockId>, CompileError> {
+        let (c, divergent) = self.divergent_cond(b0, i.cond)?;
+        let mark = self.bank_log.len();
+        let outside = self.joins.len();
+        let j = self.merge_join(i.merge, flow, b0)?;
+        let last = Self::last_flow(i.merge, j, flow);
+        let then_blk = self.open(b0);
+        let else_blk = self.open(b0);
+        if divergent {
+            let c = self.ensure_vcc(b0, c);
+            let saved = self.func.emit(b0, ValInfo::S1, Op::ExecSaveAnd(c));
+            let else_mask = self
+                .func
+                .emit(b0, ValInfo::S1, Op::Bin(BinOp::AndN2, saved, c));
+            let else_entry = self.func.new_block();
+            self.link_execz(b0, else_entry, then_blk);
+            self.frames.push(Frame::Sel(true));
+            self.enter(then_blk);
+            // The else entry sets exec outright, so arrivals need not empty it.
+            self.resume.push((else_entry, true));
+            self.body(&i.then, then_blk, Self::inner_flow(j, flow))?;
+            self.resume.pop();
+            self.enter(else_entry);
+            self.func.emit_void(else_entry, Op::ExecSet(else_mask));
+            if i.els.items.is_empty() {
+                self.link(else_entry, else_blk);
+            } else {
+                let after = self.after(last);
+                self.link_execz(else_entry, after, else_blk);
+            }
+        } else {
+            let scc = self.scc_cond(b0, c)?;
+            self.func.blocks[b0.0].term = Term::CondBranchScc {
+                cond: scc,
+                if_true: then_blk,
+                if_false: else_blk,
+            };
+            self.add_ir_pred(then_blk, b0);
+            self.add_ir_pred(else_blk, b0);
+            self.frames.push(Frame::Sel(false));
+            self.enter(then_blk);
+            self.body(&i.then, then_blk, Self::inner_flow(j, flow))?;
+        }
+        self.enter(else_blk);
+        let own = matches!(i.merge, Merge::Own(_));
+        if own {
+            self.resume.push((self.joins[j].blk, false));
+        }
+        self.body(&i.els, else_blk, last)?;
+        if own {
+            self.resume.pop();
+        }
+        self.frames.pop();
+        self.finish(i.merge, j, mark, outside, flow)
+    }
+
+    fn cond_jump(
+        &mut self,
+        cur: BlockId,
+        from: u32,
+        cond: u32,
+        when: bool,
+        to: Target,
+        flow: Flow,
+    ) -> Result<BlockId, CompileError> {
+        let j = self.target(to, flow)?;
+        let (c, divergent) = self.divergent_cond(cur, cond)?;
+        let stay = self.open(cur);
+        let xj = self.open(cur);
+        if divergent {
+            let c = self.ensure_vcc(cur, c);
+            let jc = if when {
+                c
+            } else {
+                self.func.emit(cur, ValInfo::VCC, Op::Un(UnOp::Not, c))
+            };
+            let saved = self.func.emit(cur, ValInfo::S1, Op::ExecSaveAnd(jc));
+            let stay_mask = self
+                .func
+                .emit(cur, ValInfo::S1, Op::Bin(BinOp::AndN2, saved, jc));
+            let aj = self.func.new_block();
+            self.link_execz(cur, aj, xj);
+            self.enter(xj);
+            self.joins[j].edges.push((from, xj));
+            let lb = self.joins[j].lblk;
+            self.lpred(lb, xj);
+            self.link(xj, aj);
+            self.enter(aj);
+            self.bank(aj, j);
+            self.bank_log.push(j);
+            self.func.emit_void(aj, Op::ExecSet(stay_mask));
+            let after = self.after(flow);
+            self.link_execz(aj, after, stay);
+        } else {
+            let scc = self.scc_cond(cur, c)?;
+            let (if_true, if_false) = if when { (xj, stay) } else { (stay, xj) };
+            self.func.blocks[cur.0].term = Term::CondBranchScc {
+                cond: scc,
+                if_true,
+                if_false,
+            };
+            self.add_ir_pred(xj, cur);
+            self.add_ir_pred(stay, cur);
+            self.enter(xj);
+            self.arrive(xj, j, Some(from), false)?;
+        }
+        self.enter(stay);
+        self.frames.push(Frame::Sel(divergent));
+        Ok(stay)
+    }
+
+    fn lower_loop(
+        &mut self,
+        pre: BlockId,
+        lp: &Loop,
+        flow: Flow,
+    ) -> Result<Option<BlockId>, CompileError> {
+        let mark = self.bank_log.len();
+        let depth = self.frames.len();
+        let outside = self.joins.len();
+        let exit = self.merge_join(lp.merge, flow, pre)?;
+        let h = self.func.new_block();
+        self.link(pre, h);
+        self.lpred(h, pre);
+        self.place(h);
+        let latch = self.new_join(None, h);
+        self.joins[latch].lblk = h;
+        let cont = match lp.cont_label {
+            Some(c) => self.new_join(Some(c), h),
+            None => latch,
+        };
+        self.joins[latch].depth = depth + 1;
+        self.joins[cont].depth = depth + 1;
+        self.loop_joins
+            .insert(lp.id, LoopJoins { exit, cont, latch });
+        let header_phis = self.header_phis(lp.header);
+        self.frames.push(Frame::Loop(lp.id));
+        let body_flow = Flow {
+            join: cont,
+            adjacent: true,
+            fall: None,
+        };
+        self.resume.push((self.joins[cont].blk, false));
+        self.body(&lp.body, h, body_flow)?;
+        self.resume.pop();
+        if let Some(c) = &lp.cont {
+            let cb = self.enter_join(cont)?;
+            self.resume.push((self.joins[latch].blk, false));
+            let f = Flow {
+                join: latch,
+                ..body_flow
+            };
+            self.body(c, cb, f)?;
+            self.resume.pop();
+        }
+        let lb = self.enter_join(latch)?;
+        let leaves = self.bank_log[mark..].iter().any(|&b| b < latch);
+        if leaves {
+            let after = match lp.merge {
+                Merge::Own(_) => self.joins[exit].blk,
+                _ => self.after(flow),
+            };
+            self.link_execz(lb, after, h);
+        } else {
+            self.link(lb, h);
+        }
+        self.seal_block(h);
+        self.fill_header_phis(lp, pre, lb, latch, &header_phis)?;
+        self.frames.pop();
+        self.lcssa(lp, exit)?;
+        self.finish(lp.merge, exit, mark, outside, flow)
+    }
+
+    fn header_phis(&mut self, header: u32) -> Vec<(Val, Vec<[u32; 2]>)> {
+        self.phis_resolved.insert(header);
+        let insts = &self.spv_fn.blocks[self.analysis.blk_by_label[&header]].insts;
+        let phis: Vec<_> = insts
+            .iter()
+            .filter(|i| i.opcode == spv::OPPHI)
+            .filter_map(|i| Some((i.result?, i.operands.as_chunks::<2>().0.to_vec())))
+            .collect();
+        phis.into_iter()
+            .map(|(res, pairs)| (self.phi_dst(res), pairs))
+            .collect()
+    }
+
+    fn fill_header_phis(
+        &mut self,
+        lp: &Loop,
+        pre: BlockId,
+        lb: BlockId,
+        latch: usize,
+        phis: &[(Val, Vec<[u32; 2]>)],
+    ) -> Result<(), CompileError> {
+        let h = self.func.blocks[lb.0].term.succs().into_iter().last();
+        let Some(h) = h else {
+            return Err(CompileError::new("loop latch has no back edge"));
+        };
+        let mut edges = self.joins[latch].edges.clone();
+        let mut lin: Vec<(u32, BlockId)> = edges.iter().map(|&(f, _)| (f, lb)).collect();
+        lin.dedup();
+        if let Some(p) = lp.pre {
+            edges.push((p, pre));
+            lin.push((p, pre));
+        } else if !phis.is_empty() {
+            return Err(CompileError::new(format!(
+                "phi at loop header %{} that is entered from several blocks",
+                lp.header
+            )));
+        }
+        for (dst, pairs) in phis {
+            let incoming = self.phi_incoming(pairs, *dst, &edges, &lin)?;
+            self.func.blocks[h.0].phis.push(Phi {
+                dst: *dst,
+                incoming,
+            });
+        }
+        Ok(())
+    }
+
+    /// Scalar values that lanes leave a loop with at different iterations are
+    /// snapshotted into vector registers on each exit edge.
+    fn lcssa(&mut self, lp: &Loop, exit: usize) -> Result<(), CompileError> {
+        if !self.analysis.div.split_exit.contains(&lp.id) {
+            return Ok(());
+        }
+        let ids = self
+            .analysis
+            .div
+            .live_out
+            .get(&lp.id)
+            .cloned()
+            .unwrap_or_default();
+        let edges: Vec<BlockId> = {
+            let mut seen = HashSet::new();
+            self.joins[exit]
+                .edges
+                .iter()
+                .map(|e| e.1)
+                .filter(|b| seen.insert(*b))
+                .collect()
+        };
+        let own = matches!(lp.merge, Merge::Own(_));
+        for id in ids {
+            let comps = match self.vals.get(&id) {
+                Some(LoweredVal::Scalar(v)) => vec![*v],
+                Some(LoweredVal::Vec(vs)) => vs.clone(),
+                Some(LoweredVal::Ptr(_)) => {
+                    return Err(CompileError::new(format!(
+                        "pointer %{id} is used after a loop that lanes leave at different iterations"
+                    )));
+                }
+                None => continue,
+            };
+            if comps.iter().all(|&v| self.func.info(v).bank == Bank::Vgpr) {
+                continue;
+            }
+            if !own {
+                return Err(CompileError::new(format!(
+                    "%{id} leaves a divergent loop whose merge is not its own"
+                )));
+            }
+            let at = self.joins[exit].blk;
+            let mut out = Vec::with_capacity(comps.len());
+            for v in comps {
+                let dst = self.func.new_val(ValInfo::V1);
+                let mut incoming = Vec::with_capacity(edges.len());
+                for &b in &edges {
+                    incoming.push((b, self.ensure_vgpr(b, v)));
+                }
+                self.func.blocks[at.0].phis.push(Phi { dst, incoming });
+                out.push(dst);
+            }
+            self.vals.insert(id, LoweredVal::from_components(out));
+        }
+        Ok(())
+    }
+
+    fn lower_switch(
+        &mut self,
+        b0: BlockId,
+        s: &Switch,
+        flow: Flow,
+    ) -> Result<Option<BlockId>, CompileError> {
+        let (sel, divergent) = self.divergent_cond(b0, s.sel)?;
+        let mark = self.bank_log.len();
+        let outside = self.joins.len();
+        let j = self.merge_join(s.merge, flow, b0)?;
+        self.switch_exits.insert(s.id, j);
+        let label = |c: &crate::structure::Case| (!divergent).then_some(c.label);
+        let entries: Vec<usize> = s
+            .cases
+            .iter()
+            .map(|c| self.new_join(label(c), b0))
+            .collect();
+        if divergent {
+            // Lanes falling into a case meet its own lanes one block in.
+            for &e in &entries {
+                self.joins[e].lblk = self.func.new_block();
+            }
+        }
+        self.frames.push(Frame::Sel(divergent));
+        let masks = if divergent {
+            self.switch_masks(b0, s, sel, &entries, j)?
+        } else {
+            self.switch_chain(b0, s, sel, &entries, j)?;
+            Vec::new()
+        };
+        let last = Self::last_flow(s.merge, j, flow);
+        for (k, c) in s.cases.iter().enumerate() {
+            let next = entries.get(k + 1).copied();
+            let cb = match masks.get(k) {
+                Some(&m) => {
+                    let skip = next.map_or(self.after(last), |n| self.joins[n].blk);
+                    self.resume.push((skip, false));
+                    self.case_entry(entries[k], (k == 0, c.label, s.from), m, b0, skip)?
+                }
+                None => self.enter_join(entries[k])?,
+            };
+            let f = Flow {
+                fall: next.map(|n| (n, true)),
+                ..if next.is_none() {
+                    last
+                } else {
+                    Self::inner_flow(j, flow)
+                }
+            };
+            self.body(&c.body, cb, f)?;
+            if divergent {
+                self.resume.pop();
+            }
+        }
+        self.frames.pop();
+        self.finish(s.merge, j, mark, outside, flow)
+    }
+
+    /// The lanes of each case of a divergent switch, computed before any case
+    /// runs. Lanes whose target is the merge itself arrive there at once.
+    fn switch_masks(
+        &mut self,
+        b0: BlockId,
+        s: &Switch,
+        sel: Val,
+        entries: &[usize],
+        merge: usize,
+    ) -> Result<Vec<Val>, CompileError> {
+        let sel = self.ensure_vgpr(b0, sel);
+        let all = self.func.emit(b0, ValInfo::S1, Op::ExecRead);
+        let mut taken: Option<Val> = None;
+        let mut lits_mask = |this: &mut Self, lits: &[u32]| -> Option<Val> {
+            let mut m: Option<Val> = None;
+            for &lit in lits {
+                let k = this.emit_const_s(b0, lit);
+                let c = this
+                    .func
+                    .emit(b0, ValInfo::VCC, Op::Cmp(CmpOp::EqU32, sel, k));
+                let c = this.func.emit(b0, ValInfo::S1, Op::Copy(c));
+                m = Some(m.map_or(c, |p| {
+                    this.func.emit(b0, ValInfo::S1, Op::Bin(BinOp::Or, p, c))
+                }));
+            }
+            if let Some(m) = m {
+                taken = Some(taken.map_or(m, |t| {
+                    this.func.emit(b0, ValInfo::S1, Op::Bin(BinOp::Or, t, m))
+                }));
+            }
+            m
+        };
+        let case_lits: Vec<Option<Val>> =
+            s.cases.iter().map(|c| lits_mask(self, &c.lits)).collect();
+        let merge_lits = lits_mask(self, &s.merge_lits);
+        let rest = match taken {
+            Some(t) => self
+                .func
+                .emit(b0, ValInfo::S1, Op::Bin(BinOp::AndN2, all, t)),
+            None => all,
+        };
+        let zero = self.emit_const_s(b0, 0);
+        let with_default = |this: &mut Self, m: Option<Val>, d: bool| match (m, d) {
+            (Some(m), true) => this.func.emit(b0, ValInfo::S1, Op::Bin(BinOp::Or, m, rest)),
+            (Some(m), false) => m,
+            (None, true) => rest,
+            (None, false) => zero,
+        };
+        let masks: Vec<Val> = s
+            .cases
+            .iter()
+            .zip(case_lits)
+            .map(|(c, m)| with_default(self, m, c.default))
+            .collect();
+        let to_merge = with_default(self, merge_lits, s.merge_default);
+        let first = entries
+            .first()
+            .map_or(self.joins[merge].blk, |&e| self.joins[e].blk);
+        if merge_lits.is_some() || s.merge_default {
+            let xm = self.open(b0);
+            self.link(b0, xm);
+            self.enter(xm);
+            self.func.emit_void(xm, Op::ExecSet(to_merge));
+            self.joins[merge].edges.push((s.from, xm));
+            let lb = self.joins[merge].lblk;
+            self.lpred(lb, xm);
+            let am = self.func.new_block();
+            self.link(xm, am);
+            self.enter(am);
+            self.bank(am, merge);
+            self.link(am, first);
+        } else {
+            self.link(b0, first);
+        }
+        Ok(masks)
+    }
+
+    fn case_entry(
+        &mut self,
+        e: usize,
+        (first, label, from): (bool, u32, u32),
+        mask: Val,
+        b0: BlockId,
+        skip: BlockId,
+    ) -> Result<BlockId, CompileError> {
+        let y = self.joins[e].lblk;
+        let falls = self.joins[e].banked || !self.joins[e].edges.is_empty();
+        let b = self.enter_join(e)?;
+        self.lpred(b, b0);
+        let fallen = (!first && falls).then(|| self.func.emit(b, ValInfo::S1, Op::ExecRead));
+        self.func.emit_void(b, Op::ExecSet(mask));
+        self.lpred(y, b);
+        self.link(b, y);
+        self.enter(y);
+        let mut edges = vec![(from, b)];
+        edges.extend(self.joins[e].edges.iter().copied());
+        self.resolve_phis(label, y, &edges, &[])?;
+        if let Some(f) = fallen {
+            self.func.emit_void(y, Op::ExecOr(f));
+        }
+        let body = self.open(y);
+        self.link_execz(y, skip, body);
+        self.enter(body);
+        Ok(body)
+    }
+
+    fn switch_chain(
+        &mut self,
+        b0: BlockId,
+        s: &Switch,
+        sel: Val,
+        entries: &[usize],
+        merge: usize,
+    ) -> Result<(), CompileError> {
+        let sel = self.ensure_bank(b0, sel, Bank::Sgpr);
+        let mut t = b0;
+        let tests = s
+            .cases
+            .iter()
+            .zip(entries)
+            .flat_map(|(c, &e)| c.lits.iter().map(move |&l| (l, e)))
+            .chain(s.merge_lits.iter().map(|&l| (l, merge)));
+        for (lit, e) in tests.collect::<Vec<_>>() {
+            let k = self.emit_const_s(t, lit);
+            let scc = self
+                .func
+                .emit(t, ValInfo::SCC, Op::Cmp(CmpOp::EqU32, sel, k));
+            let next = self.open(t);
+            let eb = self.joins[e].blk;
+            self.func.blocks[t.0].term = Term::CondBranchScc {
+                cond: scc,
+                if_true: eb,
+                if_false: next,
+            };
+            self.add_ir_pred(eb, t);
+            self.add_ir_pred(next, t);
+            self.record_edge(e, s.from, t);
+            self.enter(next);
+            t = next;
+        }
+        let default = s
+            .cases
+            .iter()
+            .zip(entries)
+            .find(|(c, _)| c.default)
+            .map_or(merge, |(_, &e)| e);
+        self.record_edge(default, s.from, t);
+        let db = self.joins[default].blk;
+        self.link(t, db);
+        Ok(())
+    }
+
+    fn record_edge(&mut self, j: usize, from: u32, b: BlockId) {
+        self.joins[j].edges.push((from, b));
+        self.joins[j].lin_edges.push((from, b));
+        let jb = self.joins[j].blk;
+        self.lpred(jb, b);
+    }
+}

@@ -1,0 +1,502 @@
+use std::collections::HashMap;
+
+use super::{
+    LowerCtx, LoweredVal, LoweredVertex, Ptr, analyze_function, collect_referenced_ids,
+    spv_scalar_count,
+    stage::{UserSgprs, entry_point},
+};
+use crate::gfx12::encode::{EXP_POS0, EXP_PRIM};
+use crate::ir::{Bank, BinOp, CmpOp, Function, Op, Term, Val, ValInfo};
+use crate::record::{CompileError, MAX_GRAPHICS_USER_SGPRS, PipelineLayoutDesc, VertexUserData};
+use crate::spirv::{SpvModule, SpvType};
+use crate::spirv_defs as spv;
+
+pub fn lower_vertex(
+    spv: &SpvModule,
+    entry_name: &str,
+    layout: &PipelineLayoutDesc,
+) -> Result<LoweredVertex, CompileError> {
+    let (_, spv_fn) = entry_point(spv, spv::EXEC_MODEL_VERTEX, "vertex", entry_name)?;
+    let referenced_ids = collect_referenced_ids(spv_fn);
+
+    let mut sgprs = UserSgprs::default();
+    let mut uses_vertex_index = false;
+    let mut uses_instance_index = false;
+    let mut uses_view_index = false;
+    let mut input_locs: Vec<(u8, u32, usize)> = Vec::new(); // (loc, gid, comps)
+    let mut output_locs: Vec<(u8, u32, usize)> = Vec::new(); // (loc, gid, comps)
+
+    for (&gid, gvar) in &spv.globals {
+        if !referenced_ids.contains(&gid) {
+            continue;
+        }
+        let dec = spv.decorations.get(&gid);
+        let pointee = match spv.types.get(&gvar.ptr_ty) {
+            Some(SpvType::Pointer { pointee, .. }) => *pointee,
+            _ => continue,
+        };
+        sgprs.note_global(gvar.storage, dec)?;
+        match gvar.storage {
+            spv::STORAGE_INPUT => {
+                if let Some(bi) = dec.and_then(|d| d.builtin) {
+                    match bi {
+                        spv::BUILTIN_VERTEXINDEX => uses_vertex_index = true,
+                        spv::BUILTIN_INSTANCEINDEX => uses_instance_index = true,
+                        spv::BUILTIN_VIEWINDEX => uses_view_index = true,
+                        _ => {}
+                    }
+                } else if let Some(loc) = dec.and_then(|d| d.location) {
+                    if loc >= 32 {
+                        return Err(CompileError::new(format!(
+                            "vertex input location {loc} exceeds max 32"
+                        )));
+                    }
+                    let comps = spv_scalar_count(spv, pointee)?;
+                    input_locs.push((loc as u8, gid, comps));
+                }
+            }
+            spv::STORAGE_OUTPUT => {
+                if dec.and_then(|d| d.builtin).is_none()
+                    && let Some(loc) = dec.and_then(|d| d.location)
+                {
+                    if loc >= 32 {
+                        return Err(CompileError::new(format!(
+                            "vertex output location {loc} exceeds max 32"
+                        )));
+                    }
+                    let comps = spv_scalar_count(spv, pointee)?;
+                    output_locs.push((loc as u8, gid, comps));
+                }
+            }
+            _ => {}
+        }
+    }
+    input_locs.sort_by_key(|&(loc, _, _)| loc);
+    output_locs.sort_by_key(|&(loc, _, _)| loc);
+
+    let inputs_mask = input_locs
+        .iter()
+        .fold(0u32, |m, &(loc, _, _)| m | (1u32 << loc));
+    let outputs: Vec<u8> = output_locs.iter().map(|&(loc, _, _)| loc).collect();
+    let has_inputs = inputs_mask != 0;
+    let has_outputs = !outputs.is_empty();
+    let uses_instance_id = uses_instance_index || has_inputs;
+
+    // SPI_SHADER_USER_DATA_GS_0..31, which the hardware loads into s8..s39.
+    // The attribute ring's descriptor is four dwords and must be 4-aligned, so it goes first.
+    let attr_ring = has_outputs.then(|| sgprs.take(4));
+    let sets = sgprs.sets();
+    let vertex_table = has_inputs.then(|| sgprs.take_va());
+    let per_instance = has_inputs.then(|| sgprs.take(1));
+    let base_vertex = (uses_vertex_index || has_inputs).then(|| sgprs.take(1));
+    let base_instance = uses_instance_id.then(|| sgprs.take(1));
+    let view_index = uses_view_index.then(|| sgprs.take(1));
+    let push = sgprs.push(
+        layout.push_bytes,
+        MAX_GRAPHICS_USER_SGPRS,
+        "vertex ",
+        "SPI_SHADER_USER_DATA_GS",
+    )?;
+    let ud = VertexUserData {
+        attr_ring,
+        sets,
+        push,
+        vertex_table,
+        per_instance,
+        base_vertex,
+        base_instance,
+        view_index,
+        count: sgprs.next,
+    };
+
+    let analysis = analyze_function(spv, spv_fn)?;
+    // Hardware preloads s0..s7 + user_sgprs; v0..v3 (or v0..v4 with instance_id).
+    let min_sgprs = 8 + ud.count as u32;
+    let min_vgprs = if uses_instance_id { 5 } else { 4 };
+    let mut func = Function::new(8, min_sgprs, min_vgprs);
+
+    let mut ctx = LowerCtx::new(
+        spv,
+        spv_fn,
+        layout,
+        &mut func,
+        analysis,
+        HashMap::new(),
+        ud.push,
+    );
+    ctx.lower_vertex_entry(&ud, &input_locs, &output_locs)?;
+
+    Ok(LoweredVertex {
+        func,
+        user_data: ud,
+        inputs: inputs_mask,
+        outputs,
+        uses_instance_id,
+    })
+}
+
+impl LowerCtx<'_> {
+    fn lower_vertex_entry(
+        &mut self,
+        ud: &VertexUserData,
+        input_locs: &[(u8, u32, usize)],
+        output_locs: &[(u8, u32, usize)],
+    ) -> Result<(), CompileError> {
+        let entry = self.func.new_block();
+        self.entry_blk = entry;
+        let es_setup_blk = self.func.new_block();
+        let prim_check_blk = self.func.new_block();
+        let prim_blk = self.func.new_block();
+        let end_blk = self.func.new_block();
+        self.func.blocks[end_blk.0].term = Term::EndPgm;
+
+        // Hardware preloaded system registers on GFX12 NGG merged ES+GS:
+        // s3 = merged_wave_info, s5 = gs_attr_offset, v0 = packed passthrough prim,
+        // v3 = vertex_id, v4 = instance_id.
+        let merged_info = self.func.emit(entry, ValInfo::S1, Op::SysSgpr(3));
+        let gs_attr_off = if ud.attr_ring.is_some() {
+            Some(self.func.emit(entry, ValInfo::S1, Op::SysSgpr(5)))
+        } else {
+            None
+        };
+        let prim_v0 = self.func.emit(entry, ValInfo::V1, Op::SysVgpr(0));
+        let raw_vid = self.func.emit(entry, ValInfo::V1, Op::SysVgpr(3));
+        let raw_iid = if ud.base_instance.is_some() {
+            Some(self.func.emit(entry, ValInfo::V1, Op::SysVgpr(4)))
+        } else {
+            None
+        };
+
+        let attr_ring_rsrc = ud.attr_ring.map(|s| {
+            self.func
+                .emit(entry, ValInfo::S4, Op::UserSgpr { idx: s, width: 4 })
+        });
+        self.emit_common_user_sgprs(entry, &ud.sets, ud.push);
+        self.view_index = ud.view_index.map(|s| {
+            self.func
+                .emit(entry, ValInfo::S1, Op::UserSgpr { idx: s, width: 1 })
+        });
+        let vtx_table_va = ud.vertex_table.map(|s| {
+            self.func
+                .emit(entry, ValInfo::S2, Op::UserSgpr { idx: s, width: 2 })
+        });
+        let per_instance_sgpr = ud.per_instance.map(|s| {
+            self.func
+                .emit(entry, ValInfo::S1, Op::UserSgpr { idx: s, width: 1 })
+        });
+        let base_vertex_sgpr = ud.base_vertex.map(|s| {
+            self.func
+                .emit(entry, ValInfo::S1, Op::UserSgpr { idx: s, width: 1 })
+        });
+        let base_instance_sgpr = ud.base_instance.map(|s| {
+            self.func
+                .emit(entry, ValInfo::S1, Op::UserSgpr { idx: s, width: 1 })
+        });
+
+        self.register_common_globals()?;
+
+        let mut vtx_rsrcs: Vec<(u8, u32, usize, Val)> = Vec::with_capacity(input_locs.len());
+        if let Some(vt_va) = vtx_table_va {
+            for &(loc, gid, comps) in input_locs {
+                let rsrc = self.func.emit(
+                    entry,
+                    ValInfo::S4,
+                    Op::SLoad {
+                        base: vt_va,
+                        offset: (loc as i32) * 16,
+                        width: 4,
+                        coherent: false,
+                    },
+                );
+                vtx_rsrcs.push((loc, gid, comps, rsrc));
+            }
+        }
+
+        // Vertices first: lanes below the vertex count run the body and
+        // export a position. The primitive export comes last, as mesa
+        // orders it on gfx11 and later (`has_ngg_early_prim_export`); a
+        // primitive exported first, with `done`, leaves the vertices'
+        // positions unsent and nothing is rasterized. With
+        // `PRIMGEN_PASSTHRU_NO_MSG` no `GS_ALLOC_REQ` message is sent.
+        //
+        // The wave's lanes are given by the counts, not by the exec it
+        // launches with: on the card that is one lane (seen on navi 48), and a
+        // compare under it would leave every other vertex unexported. So
+        // exec holds every lane before the counts are compared, as mesa sets
+        // it from the counts alone (`s_bfm_b64` into exec).
+        let all = self.emit_const_s(entry, u32::MAX);
+        self.func.emit_void(entry, Op::ExecSet(all));
+        let lane = self.func.emit(entry, ValInfo::V1, Op::LaneId);
+        let num_es = self.func.emit(
+            entry,
+            ValInfo::S1,
+            Op::BfeU32 {
+                src: merged_info,
+                offset: 0,
+                width: 8,
+            },
+        );
+        let is_es = self
+            .func
+            .emit(entry, ValInfo::VCC, Op::Cmp(CmpOp::LtU32, lane, num_es));
+        let wave_exec = self.func.emit(entry, ValInfo::S1, Op::ExecSaveAnd(is_es));
+        self.func.blocks[entry.0].term = Term::CondBranchExecZ {
+            if_zero: prim_check_blk,
+            if_nonzero: es_setup_blk,
+        };
+        self.add_ir_pred(prim_check_blk, entry);
+        self.add_ir_pred(es_setup_blk, entry);
+        self.sealed.insert(entry);
+
+        let vtx_idx = if let Some(bv) = base_vertex_sgpr {
+            self.func
+                .emit(es_setup_blk, ValInfo::V1, Op::Bin(BinOp::Add, raw_vid, bv))
+        } else {
+            raw_vid
+        };
+        self.vs_vertex_index = Some(vtx_idx);
+
+        let inst_idx = if let (Some(ri), Some(bi)) = (raw_iid, base_instance_sgpr) {
+            let v = self
+                .func
+                .emit(es_setup_blk, ValInfo::V1, Op::Bin(BinOp::Add, ri, bi));
+            self.vs_instance_index = Some(v);
+            Some(v)
+        } else {
+            None
+        };
+
+        for (loc, gid, comps, rsrc) in vtx_rsrcs {
+            let idx = if let (Some(pi_mask), Some(ii)) = (per_instance_sgpr, inst_idx) {
+                let bit = self.emit_const_s(es_setup_blk, 1u32 << loc);
+                let masked =
+                    self.func
+                        .emit(es_setup_blk, ValInfo::S1, Op::Bin(BinOp::And, pi_mask, bit));
+                let zero = self.emit_const_s(es_setup_blk, 0);
+                let is_inst = self.func.emit(
+                    es_setup_blk,
+                    ValInfo::SCC,
+                    Op::Cmp(CmpOp::NeU32, masked, zero),
+                );
+                let all_ones = self.emit_const_s(es_setup_blk, 0xffff_ffff);
+                let mask_vcc = self.func.emit(
+                    es_setup_blk,
+                    ValInfo::VCC,
+                    Op::Select {
+                        cond: is_inst,
+                        if_true: all_ones,
+                        if_false: zero,
+                    },
+                );
+                self.func.emit(
+                    es_setup_blk,
+                    ValInfo::V1,
+                    Op::Select {
+                        cond: mask_vcc,
+                        if_false: vtx_idx,
+                        if_true: ii,
+                    },
+                )
+            } else {
+                vtx_idx
+            };
+            let loaded = self.func.emit(
+                es_setup_blk,
+                ValInfo::vgpr(comps as u8),
+                Op::BufferLoadFormat {
+                    rsrc,
+                    vindex: idx,
+                    offset: 0,
+                    width: comps as u8,
+                },
+            );
+            let vals = if comps == 1 {
+                vec![loaded]
+            } else {
+                (0..comps)
+                    .map(|c| {
+                        self.func
+                            .emit(es_setup_blk, ValInfo::V1, Op::Extract(loaded, c as u8))
+                    })
+                    .collect()
+            };
+            self.vals
+                .insert(gid, LoweredVal::Ptr(Ptr::StageInput { vals, comp: None }));
+        }
+
+        let pos_slot = self.alloc_local_var(es_setup_blk, Bank::Vgpr, 4, Some(0));
+        self.vs_pos_slot = Some(pos_slot);
+        let psize_slot = self.alloc_local_var(es_setup_blk, Bank::Vgpr, 1, Some(1.0f32.to_bits()));
+        self.vs_psize_slot = Some(psize_slot);
+
+        let mut out_slots: Vec<(usize, usize)> = Vec::with_capacity(output_locs.len());
+        for &(_loc, gid, comps) in output_locs {
+            let slot = self.alloc_local_var(es_setup_blk, Bank::Vgpr, comps, Some(0));
+            let pointee = match self.spv.types.get(&self.spv.globals[&gid].ptr_ty) {
+                Some(SpvType::Pointer { pointee, .. }) => *pointee,
+                _ => 0,
+            };
+            self.vals.insert(
+                gid,
+                LoweredVal::Ptr(Ptr::LocalVar {
+                    slot,
+                    base: 0,
+                    pointee_ty: pointee,
+                }),
+            );
+            out_slots.push((slot, comps));
+        }
+
+        for (&gid, gvar) in &self.spv.globals {
+            if gvar.storage != spv::STORAGE_OUTPUT || self.vals.contains_key(&gid) {
+                continue;
+            }
+            let pointee = match self.spv.types.get(&gvar.ptr_ty) {
+                Some(SpvType::Pointer { pointee, .. }) => *pointee,
+                _ => continue,
+            };
+            let dec = self.spv.decorations.get(&gid);
+            if dec.and_then(|d| d.builtin) == Some(spv::BUILTIN_POSITION) {
+                self.vals.insert(
+                    gid,
+                    LoweredVal::Ptr(Ptr::LocalVar {
+                        slot: pos_slot,
+                        base: 0,
+                        pointee_ty: pointee,
+                    }),
+                );
+            } else if matches!(self.spv.types.get(&pointee), Some(SpvType::Struct { .. })) {
+                self.vals.insert(
+                    gid,
+                    LoweredVal::Ptr(Ptr::OutputStruct { struct_ty: pointee }),
+                );
+            }
+        }
+
+        self.register_function_vars(es_setup_blk, self.spv_fn.blocks[0].label)?;
+
+        self.sealed.insert(es_setup_blk);
+
+        self.lower_body_after(es_setup_blk)?;
+
+        let exit = self.exit_blk;
+        let px = self.read_var(exit, pos_slot, 0);
+        let py = self.read_var(exit, pos_slot, 1);
+        let pz = self.read_var(exit, pos_slot, 2);
+        let pw = self.read_var(exit, pos_slot, 3);
+        self.func.emit_void(
+            exit,
+            Op::Exp {
+                dest: EXP_POS0,
+                srcs: [Some(px), Some(py), Some(pz), Some(pw)],
+                enabled_mask: 0xf,
+                done: true,
+            },
+        );
+
+        if let (Some(ar_rsrc), Some(raw_attr_off)) = (attr_ring_rsrc, gs_attr_off)
+            && !out_slots.is_empty()
+        {
+            // `ac_nir_lower_intrinsics_to_args.c:312`: (gs_attr_offset & 0x7fff) << 9 (512B increments).
+            let off_lo = self.func.emit(
+                exit,
+                ValInfo::S1,
+                Op::BfeU32 {
+                    src: raw_attr_off,
+                    offset: 0,
+                    width: 15,
+                },
+            );
+            let nine = self.emit_const_s(exit, 9);
+            let attr_byte_off =
+                self.func
+                    .emit(exit, ValInfo::S1, Op::Bin(BinOp::Shl, off_lo, nine));
+            // `local_invocation_index` = (subgroup_id << 5) | lane_id.
+            let subgrp_id = self.func.emit(
+                exit,
+                ValInfo::S1,
+                Op::BfeU32 {
+                    src: merged_info,
+                    offset: 24,
+                    width: 4,
+                },
+            );
+            let subgrp_v = self.ensure_vgpr(exit, subgrp_id);
+            let vindex = self.func.emit(
+                exit,
+                ValInfo::V1,
+                Op::VLshlAddU32 {
+                    a: subgrp_v,
+                    shift: 5,
+                    b: lane,
+                },
+            );
+            let zero_s = self.emit_const_s(exit, 0);
+            let zero_v = self.ensure_vgpr(exit, zero_s);
+            for (param_idx, (slot, comps)) in out_slots.into_iter().enumerate() {
+                let mut vec4 = Vec::with_capacity(4);
+                for c in 0..4 {
+                    if c < comps {
+                        let v = self.read_var(exit, slot, c);
+                        vec4.push(self.ensure_vgpr(exit, v));
+                    } else {
+                        vec4.push(zero_v);
+                    }
+                }
+                let data = self.func.emit(exit, ValInfo::V4, Op::Combine(vec4));
+                self.func.emit_void(
+                    exit,
+                    Op::BufferStoreFormat {
+                        rsrc: ar_rsrc,
+                        vindex,
+                        soffset: attr_byte_off,
+                        data,
+                        offset: (param_idx as u32) * 16,
+                        coherent: true,
+                    },
+                );
+            }
+        }
+        self.func.blocks[exit.0].term = Term::Branch(prim_check_blk);
+        self.add_ir_pred(prim_check_blk, exit);
+        self.sealed.insert(prim_check_blk);
+
+        self.func.emit_void(prim_check_blk, Op::ExecSet(wave_exec));
+        let num_gs = self.func.emit(
+            prim_check_blk,
+            ValInfo::S1,
+            Op::BfeU32 {
+                src: merged_info,
+                offset: 8,
+                width: 8,
+            },
+        );
+        let is_gs = self.func.emit(
+            prim_check_blk,
+            ValInfo::VCC,
+            Op::Cmp(CmpOp::LtU32, lane, num_gs),
+        );
+        self.func
+            .emit(prim_check_blk, ValInfo::S1, Op::ExecSaveAnd(is_gs));
+        self.func.blocks[prim_check_blk.0].term = Term::CondBranchExecZ {
+            if_zero: end_blk,
+            if_nonzero: prim_blk,
+        };
+        self.add_ir_pred(end_blk, prim_check_blk);
+        self.add_ir_pred(prim_blk, prim_check_blk);
+        self.func.emit_void(
+            prim_blk,
+            Op::Exp {
+                dest: EXP_PRIM,
+                srcs: [Some(prim_v0), None, None, None],
+                enabled_mask: 0x1,
+                done: true,
+            },
+        );
+        self.func.blocks[prim_blk.0].term = Term::EndPgm;
+        self.sealed.insert(prim_blk);
+        self.sealed.insert(end_blk);
+        self.finish_layout();
+        Ok(())
+    }
+}

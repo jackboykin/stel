@@ -1,0 +1,15 @@
+#version 450
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+layout(set = 0, binding = 0) readonly buffer In { uint data[]; } src;
+layout(set = 0, binding = 1) buffer Out { uint data[]; } dst;
+void main() {
+    uint base = gl_GlobalInvocationID.x * 4u;
+    uint a = src.data[base + 0u];
+    uint b = src.data[base + 1u];
+    uint c = src.data[base + 2u];
+    uint d = src.data[base + 3u];
+    dst.data[base + 0u] = a ^ 0x11111111u;
+    dst.data[base + 1u] = b ^ 0x22222222u;
+    dst.data[base + 2u] = c ^ 0x33333333u;
+    dst.data[base + 3u] = d ^ 0x44444444u;
+}

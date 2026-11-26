@@ -1,0 +1,13 @@
+#version 450
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+layout(set = 0, binding = 0) buffer Out { uint data[]; } dst;
+layout(push_constant) uniform PC {
+    uint k[32];
+} pc;
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    uint a = pc.k[0];
+    uint b = pc.k[15];
+    uint c = pc.k[31];
+    dst.data[idx] = (a + b + c) ^ idx;
+}

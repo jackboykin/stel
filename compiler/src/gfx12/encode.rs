@@ -1,0 +1,948 @@
+use super::isa_defs as d;
+
+/// GFX12 hardware register / operand encoding (9-bit field in VOP3, 8-bit in
+/// SOP/VOP1/VOP2/VOPC).
+///
+/// Notable GFX11/GFX12 special SGPR encodings (verified against LLVM 23.1.6):
+/// - `s0..s105`  : 0x00..0x69
+/// - `vcc_lo`    : 0x6a, `vcc_hi` : 0x6b
+/// - `ttmp0..15` : 0x6c..0x7b (`ttmp7 = 0x73`, `ttmp9 = 0x75`)
+/// - `null`      : 0x7c (124; swapped with `m0` starting in GFX11)
+/// - `m0`        : 0x7d (125)
+/// - `exec_lo`   : 0x7e (126), `exec_hi` : 0x7f (127)
+/// - inline ints : 0..=64 -> 0x80..=0xc0; -1..=-16 -> 0xc1..=0xd0
+/// - inline f32  : 0.5,-0.5,1.0,-1.0,2.0,-2.0,4.0,-4.0 -> 0xf0..=0xf7
+/// - literal     : 0xff (followed by one 32-bit literal dword)
+/// - `v0..v255`  : 0x100..=0x1ff
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Src {
+    Sgpr(u8),
+    VccLo,
+    VccHi,
+    Ttmp(u8),
+    Null,
+    M0,
+    ExecLo,
+    ExecHi,
+    Inline(u8),
+    Lit(u32),
+    Vgpr(u8),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sdst {
+    Sgpr(u8),
+    VccLo,
+    VccHi,
+    Null,
+    M0,
+    ExecLo,
+    ExecHi,
+}
+
+impl Sdst {
+    #[inline]
+    pub const fn enc(self) -> u32 {
+        match self {
+            Self::Sgpr(r) => r as u32,
+            Self::VccLo => 0x6a,
+            Self::VccHi => 0x6b,
+            Self::Null => 0x7c,
+            Self::M0 => 0x7d,
+            Self::ExecLo => 0x7e,
+            Self::ExecHi => 0x7f,
+        }
+    }
+
+    #[inline]
+    pub const fn as_src(self) -> Src {
+        match self {
+            Self::Sgpr(r) => Src::Sgpr(r),
+            Self::VccLo => Src::VccLo,
+            Self::VccHi => Src::VccHi,
+            Self::Null => Src::Null,
+            Self::M0 => Src::M0,
+            Self::ExecLo => Src::ExecLo,
+            Self::ExecHi => Src::ExecHi,
+        }
+    }
+}
+
+/// GFX12 `s_wait_alu` (`s_waitcnt_depctr`) canonical masks for individual
+/// dependency counters (verified against LLVM 23.1.6).
+pub const WAIT_ALU_SA_SDST_0: u16 = 0xff9e;
+pub const WAIT_ALU_VA_VCC_0: u16 = 0xff9d;
+pub const WAIT_ALU_VA_SDST_0: u16 = 0xf19f;
+pub const WAIT_ALU_VA_VDST_0: u16 = 0x0f9f;
+
+/// GFX12 workgroup barrier ID (`-1` inline constant for `s_barrier_signal`,
+/// `0xffff` for `s_barrier_wait`).
+pub const BARRIER_WORKGROUP_SRC: Src = Src::Inline(0xc1);
+pub const BARRIER_WORKGROUP_IMM: u16 = 0xffff;
+
+/// GFX12 cache policy bits (`scope | (temporal_hint << 2)`).
+/// Default 0 = CU scope, regular temporal hint (NT=0).
+/// `scope = 2` (DEV) + `th = 0` or `th = 3` (bypass L0/L1) for coherent access.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Cpol {
+    pub scope: u8,
+    pub th: u8,
+}
+
+impl Cpol {
+    pub const DEFAULT: Self = Self { scope: 0, th: 0 };
+    pub const DEVICE_COHERENT: Self = Self { scope: 2, th: 3 };
+
+    #[inline]
+    pub const fn enc(self) -> u32 {
+        ((self.scope & 0x3) as u32) | (((self.th & 0x7) as u32) << 2)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Vop3Mods {
+    pub abs: [bool; 3],
+    pub neg: [bool; 3],
+    pub clamp: bool,
+    pub omod: u8,
+}
+
+impl Src {
+    pub const fn imm_u32(v: u32) -> Self {
+        let s = v as i32;
+        if s >= 0 && s <= 64 {
+            Self::Inline(0x80 + s as u8)
+        } else if s >= -16 && s <= -1 {
+            Self::Inline(0xc0 + (-s) as u8)
+        } else {
+            Self::Lit(v)
+        }
+    }
+
+    pub const fn imm_f32_bits(bits: u32) -> Self {
+        match bits {
+            0x0000_0000 => Self::Inline(0x80), // +0.0 == int 0
+            0x3f00_0000 => Self::Inline(0xf0), // 0.5
+            0xbf00_0000 => Self::Inline(0xf1), // -0.5
+            0x3f80_0000 => Self::Inline(0xf2), // 1.0
+            0xbf80_0000 => Self::Inline(0xf3), // -1.0
+            0x4000_0000 => Self::Inline(0xf4), // 2.0
+            0xc000_0000 => Self::Inline(0xf5), // -2.0
+            0x4080_0000 => Self::Inline(0xf6), // 4.0
+            0xc080_0000 => Self::Inline(0xf7), // -4.0
+            _ => Self::Lit(bits),
+        }
+    }
+
+    #[inline]
+    pub const fn enc(self) -> u32 {
+        match self {
+            Self::Sgpr(r) => r as u32,
+            Self::VccLo => 0x6a,
+            Self::VccHi => 0x6b,
+            Self::Ttmp(t) => 0x6c + t as u32,
+            Self::Null => 0x7c,
+            Self::M0 => 0x7d,
+            Self::ExecLo => 0x7e,
+            Self::ExecHi => 0x7f,
+            Self::Inline(c) => c as u32,
+            Self::Lit(_) => 0xff,
+            Self::Vgpr(v) => 0x100 + v as u32,
+        }
+    }
+
+    const fn exists(self) -> bool {
+        match self {
+            Self::Sgpr(r) => r <= 105,
+            Self::Ttmp(t) => t <= 15,
+            _ => true,
+        }
+    }
+
+    #[inline]
+    pub const fn lit(self) -> Option<u32> {
+        match self {
+            Self::Lit(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub const fn is_vgpr(self) -> bool {
+        matches!(self, Self::Vgpr(_))
+    }
+
+    #[inline]
+    pub const fn vgpr_index(self) -> Option<u8> {
+        match self {
+            Self::Vgpr(v) => Some(v),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Label(pub usize);
+
+/// The src0 that says a DPP16 dword follows.
+const DPP16_SRC: u32 = 0xfa;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AsmError(pub String);
+
+impl core::fmt::Display for AsmError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for AsmError {}
+
+#[derive(Default)]
+pub struct Asm {
+    code: Vec<u32>,
+    labels: Vec<Option<usize>>,
+    fixups: Vec<(usize, Label)>,
+    /// The first operand rule an instruction broke. `finish` returns it, so
+    /// no caller checks each instruction and no input can panic the encoder.
+    broken: Option<&'static str>,
+}
+
+impl Asm {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn dwords(&self) -> &[u32] {
+        &self.code
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.code.is_empty()
+    }
+
+    pub fn new_label(&mut self) -> Label {
+        let id = self.labels.len();
+        self.labels.push(None);
+        Label(id)
+    }
+
+    fn need(&mut self, ok: bool, rule: &'static str) {
+        if !ok {
+            self.broken.get_or_insert(rule);
+        }
+    }
+
+    fn src(&mut self, s: Src) -> u32 {
+        self.need(s.exists(), "register index out of range");
+        s.enc()
+    }
+
+    fn sdst(&mut self, d: Sdst) -> u32 {
+        self.src(d.as_src())
+    }
+
+    fn ssrc(&mut self, s: Src) -> u32 {
+        self.need(!s.is_vgpr(), "scalar instruction with a vgpr source");
+        self.src(s)
+    }
+
+    pub fn bind(&mut self, label: Label) {
+        self.need(self.labels[label.0].is_none(), "label bound twice");
+        self.labels[label.0] = Some(self.code.len());
+    }
+
+    fn emit_lit(&mut self, srcs: &[Src]) {
+        let mut lit = None;
+        for &s in srcs {
+            if let Some(v) = s.lit() {
+                self.need(
+                    lit.is_none_or(|prev| prev == v),
+                    "two distinct literals in one instruction",
+                );
+                lit = Some(v);
+            }
+        }
+        if let Some(v) = lit {
+            self.code.push(v);
+        }
+    }
+
+    pub fn sop1(&mut self, op: u32, dst: Sdst, src0: Src) {
+        let w = (0b101111101u32 << 23)
+            | (self.sdst(dst) << 16)
+            | ((op & 0xff) << 8)
+            | (self.ssrc(src0) & 0xff);
+        self.code.push(w);
+        self.emit_lit(&[src0]);
+    }
+
+    pub fn sop2(&mut self, op: u32, dst: Sdst, src0: Src, src1: Src) {
+        let w = (0b10u32 << 30)
+            | ((op & 0x7f) << 23)
+            | (self.sdst(dst) << 16)
+            | ((self.ssrc(src1) & 0xff) << 8)
+            | (self.ssrc(src0) & 0xff);
+        self.code.push(w);
+        self.emit_lit(&[src0, src1]);
+    }
+
+    pub fn sopc(&mut self, op: u32, src0: Src, src1: Src) {
+        let w = (0b101111110u32 << 23)
+            | ((op & 0x7f) << 16)
+            | ((self.ssrc(src1) & 0xff) << 8)
+            | (self.ssrc(src0) & 0xff);
+        self.code.push(w);
+        self.emit_lit(&[src0, src1]);
+    }
+
+    pub fn sopp(&mut self, op: u32, imm16: u16) {
+        let w = (0b101111111u32 << 23) | ((op & 0x7f) << 16) | (imm16 as u32);
+        self.code.push(w);
+    }
+
+    pub fn sopp_branch(&mut self, op: u32, target: Label) {
+        let pos = self.code.len();
+        self.sopp(op, 0);
+        self.fixups.push((pos, target));
+    }
+
+    /// Emit a GFX12 SMEM load (`s_load_b32/b64/b128/b256`).
+    /// `sbase` is the base SGPR pair index (must be even).
+    /// `offset` is a signed 24-bit byte offset; `soffset` is an SGPR or `Sdst::Null`.
+    pub fn smem_load(
+        &mut self,
+        op: u32,
+        sdata: u8,
+        sbase: u8,
+        offset: i32,
+        soffset: Sdst,
+        cpol: Cpol,
+    ) {
+        self.need(sbase & 1 == 0, "smem base sgpr is odd");
+        self.need(
+            (-(1 << 23)..(1 << 23)).contains(&offset),
+            "smem offset outside signed 24 bits",
+        );
+        let dw0 = (0b111101u32 << 26)
+            | (cpol.enc() << 21)
+            | ((op & 0xff) << 13)
+            | ((sdata as u32 & 0x7f) << 6)
+            | ((sbase as u32) >> 1);
+        let dw1 = (self.sdst(soffset) << 25) | ((offset as u32) & 0x00ff_ffff);
+        self.code.push(dw0);
+        self.code.push(dw1);
+    }
+
+    pub fn vop1(&mut self, op: u32, vdst: u8, src0: Src) {
+        let w = (0b0111111u32 << 25)
+            | ((vdst as u32) << 17)
+            | ((op & 0xff) << 9)
+            | (self.src(src0) & 0x1ff);
+        self.code.push(w);
+        self.emit_lit(&[src0]);
+    }
+
+    pub fn v_readfirstlane(&mut self, sdst: Sdst, vsrc0: u8) {
+        let w = (0b0111111u32 << 25)
+            | ((self.sdst(sdst) & 0xff) << 17)
+            | ((d::OP_V_READFIRSTLANE_B32 & 0xff) << 9)
+            | (Src::Vgpr(vsrc0).enc() & 0x1ff);
+        self.code.push(w);
+    }
+
+    /// VOP2 (`e32`): `src0` may be SGPR/VGPR/inline/literal; `vsrc1` must be a VGPR.
+    pub fn vop2(&mut self, op: u32, vdst: u8, src0: Src, vsrc1: u8) {
+        let w = ((op & 0x3f) << 25)
+            | ((vdst as u32) << 17)
+            | ((vsrc1 as u32) << 9)
+            | (self.src(src0) & 0x1ff);
+        self.code.push(w);
+        self.emit_lit(&[src0]);
+    }
+
+    /// The second dword of DPP16: `src0` read through the quad permute
+    /// `perm` (lane `i` of each quad reads lane `perm >> 2i & 3`), every row
+    /// and bank written.
+    fn dpp16(&mut self, src0: u8, perm: u8) {
+        self.code
+            .push((0xf << 28) | (0xf << 24) | ((perm as u32) << 8) | (src0 as u32));
+    }
+
+    pub fn vop2_dpp(&mut self, op: u32, vdst: u8, src0: u8, vsrc1: u8, perm: u8) {
+        self.code
+            .push(((op & 0x3f) << 25) | ((vdst as u32) << 17) | ((vsrc1 as u32) << 9) | DPP16_SRC);
+        self.dpp16(src0, perm);
+    }
+
+    pub fn vop1_dpp(&mut self, op: u32, vdst: u8, src0: u8, perm: u8) {
+        self.code
+            .push((0b0111111u32 << 25) | ((vdst as u32) << 17) | ((op & 0xff) << 9) | DPP16_SRC);
+        self.dpp16(src0, perm);
+    }
+
+    /// VOP3 (`e64`): `vop3_op` is the full 10-bit VOP3 opcode:
+    /// - native VOP3: `d::OP_*` as extracted
+    /// - promoted VOP2: `d::OP_* + 0x100`
+    /// - promoted VOP1: `d::OP_* + 0x180`
+    /// - promoted VOPC: `d::OP_*` (`dst` is an SGPR/vcc encoding!)
+    pub fn vop3(&mut self, vop3_op: u32, dst: u8, src0: Src, src1: Src, src2: Src, mods: Vop3Mods) {
+        let abs = (mods.abs[0] as u32) | ((mods.abs[1] as u32) << 1) | ((mods.abs[2] as u32) << 2);
+        let dw0 = (0b110101u32 << 26)
+            | ((vop3_op & 0x3ff) << 16)
+            | ((mods.clamp as u32) << 15)
+            | (abs << 8)
+            | (dst as u32);
+        let neg = (mods.neg[0] as u32) | ((mods.neg[1] as u32) << 1) | ((mods.neg[2] as u32) << 2);
+        let dw1 = (neg << 29)
+            | (((mods.omod & 0x3) as u32) << 27)
+            | ((self.src(src2) & 0x1ff) << 18)
+            | ((self.src(src1) & 0x1ff) << 9)
+            | (self.src(src0) & 0x1ff);
+        self.code.push(dw0);
+        self.code.push(dw1);
+        self.emit_lit(&[src0, src1, src2]);
+    }
+
+    /// Emit a GFX12 3-dword `buffer_load_b*` or `buffer_store_b*`.
+    /// `srsrc` is the first SGPR of the 4-SGPR `SQ_BUF_RSRC` descriptor (4-aligned).
+    /// `soffset` is an SGPR or `Sdst::Null` (GFX12 uses `null`, never inline `0`).
+    /// `offset` is an unsigned 24-bit byte offset.
+    #[allow(clippy::too_many_arguments)]
+    pub fn vbuffer(
+        &mut self,
+        op: u32,
+        vdata: u8,
+        vaddr: u8,
+        srsrc: u8,
+        soffset: Sdst,
+        offset: u32,
+        offen: bool,
+        idxen: bool,
+        cpol: Cpol,
+    ) {
+        self.need(srsrc & 3 == 0, "buffer resource sgpr is not 4-aligned");
+        self.need(offset < (1 << 24), "buffer offset exceeds 24 bits");
+        let dw0 = (0b110001u32 << 26) | ((op & 0xff) << 14) | (self.sdst(soffset) & 0x7f);
+        let dw1 = ((idxen as u32) << 31)
+            | ((offen as u32) << 30)
+            | (1u32 << 23)
+            | (cpol.enc() << 18)
+            | ((srsrc as u32) << 9)
+            | (vdata as u32);
+        let dw2 = ((offset & 0x00ff_ffff) << 8) | (vaddr as u32);
+        self.code.push(dw0);
+        self.code.push(dw1);
+        self.code.push(dw2);
+    }
+
+    pub fn ds_load(&mut self, op: u32, vdst: u8, vaddr: u8, offset: u16) {
+        let dw0 = (0b110110u32 << 26) | ((op & 0xff) << 18) | (offset as u32);
+        let dw1 = ((vdst as u32) << 24) | (vaddr as u32);
+        self.code.push(dw0);
+        self.code.push(dw1);
+    }
+
+    pub fn ds_store(&mut self, op: u32, vaddr: u8, vdata: u8, offset: u16) {
+        let dw0 = (0b110110u32 << 26) | ((op & 0xff) << 18) | (offset as u32);
+        let dw1 = ((vdata as u32) << 8) | (vaddr as u32);
+        self.code.push(dw0);
+        self.code.push(dw1);
+    }
+
+    /// Emit a GFX12 `exp` instruction (2 dwords).
+    /// `dest`: 0..7 = MRT0..MRT7, 8 = MRTZ, 12 = POS0, 20 = PRIM,
+    /// 21 = DUAL_SRC_BLEND0, 22 = DUAL_SRC_BLEND1.
+    /// `enabled_mask`: 4-bit channel mask (`0` for GFX11+ null export on MRT0).
+    pub fn exp(&mut self, dest: u8, vsrcs: [u8; 4], enabled_mask: u8, done: bool, row_en: bool) {
+        let dw0 = (0b111110u32 << 26)
+            | ((row_en as u32) << 13)
+            | ((done as u32) << 11)
+            | (((dest as u32) & 0x3f) << 4)
+            | ((enabled_mask as u32) & 0xf);
+        let dw1 = (vsrcs[0] as u32)
+            | ((vsrcs[1] as u32) << 8)
+            | ((vsrcs[2] as u32) << 16)
+            | ((vsrcs[3] as u32) << 24);
+        self.code.push(dw0);
+        self.code.push(dw1);
+    }
+
+    pub fn lds_param_load(&mut self, vdst: u8, attr: u8, chan: u8, wait_vdst: u8, wait_vsrc: bool) {
+        self.need(attr < 33, "attribute index out of range");
+        self.need(chan < 4, "attribute channel out of range");
+        let w = (0b11001110u32 << 24)
+            | ((wait_vsrc as u32) << 23)
+            | ((d::OP_LDS_PARAM_LOAD & 0x3) << 20)
+            | (((wait_vdst as u32) & 0xf) << 16)
+            | (((attr as u32) & 0x3f) << 10)
+            | (((chan as u32) & 0x3) << 8)
+            | (vdst as u32);
+        self.code.push(w);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn v_interp_inreg(
+        &mut self,
+        op: u32,
+        vdst: u8,
+        src0: u8,
+        src1: u8,
+        src2: u8,
+        wait_exp: u8,
+        opsel: u8,
+        clamp: bool,
+    ) {
+        let dw0 = (0b11001101u32 << 24)
+            | ((op & 0x7f) << 16)
+            | ((clamp as u32) << 15)
+            | (((opsel as u32) & 0xf) << 11)
+            | (((wait_exp as u32) & 0x7) << 8)
+            | (vdst as u32);
+        let dw1 = ((Src::Vgpr(src2).enc() & 0x1ff) << 18)
+            | ((Src::Vgpr(src1).enc() & 0x1ff) << 9)
+            | (Src::Vgpr(src0).enc() & 0x1ff);
+        self.code.push(dw0);
+        self.code.push(dw1);
+    }
+
+    /// Emit GFX12 `image_load` or `image_store` (`VIMAGE`, 3 dwords).
+    /// `dim`: 0 = 1D, 1 = 2D, 2 = 3D, 3 = CUBE, 4 = 1D_ARRAY, 5 = 2D_ARRAY.
+    /// `srsrc`: first SGPR of 8-SGPR T# image descriptor (4-aligned).
+    /// `vaddrs`: up to 5 coordinate VGPRs (unused slots set to 0).
+    #[allow(clippy::too_many_arguments)]
+    pub fn vimage(
+        &mut self,
+        op: u32,
+        vdata: u8,
+        vaddrs: [u8; 5],
+        srsrc: u8,
+        dmask: u8,
+        dim: u8,
+        cpol: Cpol,
+    ) {
+        self.need(srsrc & 3 == 0, "image resource sgpr is not 4-aligned");
+        let dw0 = (0b110100u32 << 26)
+            | (((dmask as u32) & 0xf) << 22)
+            | ((op & 0xff) << 14)
+            | ((dim as u32) & 0x7);
+        let dw1 = ((vaddrs[4] as u32) << 24)
+            | (cpol.enc() << 18)
+            | ((srsrc as u32) << 9)
+            | (vdata as u32);
+        let dw2 = (vaddrs[0] as u32)
+            | ((vaddrs[1] as u32) << 8)
+            | ((vaddrs[2] as u32) << 16)
+            | ((vaddrs[3] as u32) << 24);
+        self.code.push(dw0);
+        self.code.push(dw1);
+        self.code.push(dw2);
+    }
+
+    /// Emit GFX12 `image_sample*` (`VSAMPLE`, 3 dwords): `srsrc` the first
+    /// of the image's 8 sgprs, `ssamp` the first of the sampler's 4, both
+    /// 4-aligned; up to 4 address vgprs, each its own (unused slots 0).
+    #[allow(clippy::too_many_arguments)]
+    pub fn vsample(
+        &mut self,
+        op: u32,
+        vdata: u8,
+        vaddrs: [u8; 4],
+        srsrc: u8,
+        ssamp: u8,
+        dmask: u8,
+        dim: u8,
+    ) {
+        self.need(srsrc & 3 == 0, "image resource sgpr is not 4-aligned");
+        self.need(ssamp & 3 == 0, "sampler sgpr is not 4-aligned");
+        let dw0 = (0b111001u32 << 26)
+            | (((dmask as u32) & 0xf) << 22)
+            | ((op & 0xff) << 14)
+            | ((dim as u32) & 0x7);
+        let dw1 = ((ssamp as u32) << 23) | ((srsrc as u32) << 9) | (vdata as u32);
+        let dw2 = (vaddrs[0] as u32)
+            | ((vaddrs[1] as u32) << 8)
+            | ((vaddrs[2] as u32) << 16)
+            | ((vaddrs[3] as u32) << 24);
+        self.code.push(dw0);
+        self.code.push(dw1);
+        self.code.push(dw2);
+    }
+
+    /// Resolve all symbolic branches, append `s_code_end` markers and GFX12
+    /// icache prefetch padding (`ac_align_shader_binary_for_prefetch(GFX12, 3, exec_size)`),
+    /// and return `(padded_code, exec_size_bytes)`.
+    pub fn finish(mut self) -> Result<(Vec<u32>, usize), AsmError> {
+        if let Some(rule) = self.broken {
+            return Err(AsmError(rule.into()));
+        }
+        for &(pos, label) in &self.fixups {
+            let target = self.labels[label.0]
+                .ok_or_else(|| AsmError(format!("unbound label {}", label.0)))?;
+            let rel = (target as isize) - (pos as isize) - 1;
+            let imm = i16::try_from(rel)
+                .map_err(|_| AsmError(format!("branch offset {rel} exceeds i16")))?;
+            self.code[pos] = (self.code[pos] & 0xffff_0000) | ((imm as u16) as u32);
+        }
+        let exec_size = self.code.len() * 4;
+        // GFX12 prefetch alignment (`ac_binary.c:137-138`):
+        // SQ prefetches up to 3 * 64 = 192 bytes past PC; pad with `s_code_end`
+        // (`0xbf9f_0000`) to a 128-byte boundary at least 192 bytes past `exec_size`.
+        let code_end = (0b101111111u32 << 23) | (d::OP_S_CODE_END << 16);
+        let padded_bytes = (exec_size + 192).next_multiple_of(128);
+        let padded_dwords = (padded_bytes / 4).max(self.code.len() + 5);
+        self.code.resize(padded_dwords, code_end);
+        Ok((self.code, exec_size))
+    }
+}
+
+pub const EXP_MRT0: u8 = 0;
+pub const EXP_MRTZ: u8 = 8;
+pub const EXP_POS0: u8 = 12;
+pub const EXP_PRIM: u8 = 20;
+pub const EXP_DUAL_SRC_BLEND0: u8 = 21;
+pub const EXP_DUAL_SRC_BLEND1: u8 = 22;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::assemble;
+
+    #[test]
+    fn encode_matches_llvm_every_format() {
+        let mut a = Asm::new();
+        let l_skip = a.new_label();
+        let l_loop = a.new_label();
+
+        a.sop1(d::OP_S_MOV_B32, Sdst::Sgpr(0), Src::Ttmp(9));
+        a.sop2(
+            d::OP_S_BFE_U32,
+            Sdst::Sgpr(1),
+            Src::Ttmp(7),
+            Src::Lit(0x0010_0000),
+        );
+        a.sop2(
+            d::OP_S_BFE_U32,
+            Sdst::Sgpr(2),
+            Src::Ttmp(7),
+            Src::Lit(0x0010_0010),
+        );
+        a.sop2(d::OP_S_ADD_U32, Sdst::Sgpr(3), Src::Sgpr(0), Src::Sgpr(1));
+        a.sop2(
+            d::OP_S_ADD_U32,
+            Sdst::Sgpr(3),
+            Src::Sgpr(0),
+            Src::imm_u32(0x12345),
+        );
+        a.sopc(d::OP_S_CMP_LT_U32, Src::Sgpr(0), Src::Sgpr(1));
+        a.sopp_branch(d::OP_S_CBRANCH_SCC0, l_skip);
+        a.sop1(d::OP_S_AND_SAVEEXEC_B32, Sdst::Sgpr(5), Src::VccLo);
+        a.sop2(d::OP_S_ANDN2_B32, Sdst::ExecLo, Src::Sgpr(5), Src::ExecLo);
+        a.sop2(d::OP_S_OR_B32, Sdst::ExecLo, Src::ExecLo, Src::Sgpr(5));
+        a.bind(l_skip);
+
+        a.smem_load(d::OP_S_LOAD_DWORDX4, 8, 0, 0x20, Sdst::Null, Cpol::DEFAULT);
+        a.sopp(d::OP_S_WAIT_KMCNT, 0);
+
+        a.vop1(d::OP_V_MOV_B32, 1, Src::imm_f32_bits(1.0f32.to_bits()));
+        a.vop2(d::OP_V_AND_B32, 1, Src::imm_u32(0x3ff), 0);
+        a.vop3(
+            d::OP_V_BFE_U32,
+            2,
+            Src::Vgpr(0),
+            Src::imm_u32(10),
+            Src::imm_u32(10),
+            Vop3Mods::default(),
+        );
+        a.vop2(d::OP_V_ADD_U32, 3, Src::Vgpr(1), 2);
+        a.vop2(d::OP_V_ADD_U32, 3, Src::imm_u32(1000), 2);
+        a.vop3(
+            d::OP_V_MUL_LO_U32,
+            4,
+            Src::Vgpr(1),
+            Src::Vgpr(2),
+            Src::imm_u32(0),
+            Vop3Mods::default(),
+        );
+        a.vop3(
+            d::OP_V_FMA_F32,
+            5,
+            Src::Vgpr(1),
+            Src::Vgpr(2),
+            Src::Vgpr(5),
+            Vop3Mods::default(),
+        );
+        a.vop3(
+            d::OP_V_CMP_LT_U32,
+            Sdst::VccLo.enc() as u8,
+            Src::Vgpr(0),
+            Src::Sgpr(0),
+            Src::imm_u32(0),
+            Vop3Mods::default(),
+        );
+        a.vop3(
+            d::OP_V_CMP_LT_U32,
+            6,
+            Src::Vgpr(0),
+            Src::Sgpr(0),
+            Src::imm_u32(0),
+            Vop3Mods::default(),
+        );
+        a.vop2(d::OP_V_CNDMASK_B32, 7, Src::Vgpr(1), 2);
+        a.vop3(
+            d::OP_V_CNDMASK_B32 + 0x100,
+            7,
+            Src::Vgpr(1),
+            Src::Vgpr(2),
+            Src::Sgpr(6),
+            Vop3Mods::default(),
+        );
+        a.v_readfirstlane(Sdst::Sgpr(7), 0);
+
+        a.bind(l_loop);
+        a.vbuffer(
+            d::OP_BUFFER_LOAD_DWORD,
+            4,
+            1,
+            8,
+            Sdst::Null,
+            16,
+            true,
+            false,
+            Cpol::DEFAULT,
+        );
+        a.sopp(d::OP_S_WAIT_LOADCNT, 0);
+        a.vbuffer(
+            d::OP_BUFFER_STORE_DWORD,
+            4,
+            1,
+            8,
+            Sdst::Null,
+            16,
+            true,
+            false,
+            Cpol::DEFAULT,
+        );
+        a.sopp(d::OP_S_WAIT_STORECNT, 0);
+        a.ds_load(d::OP_DS_READ_B32, 4, 2, 16);
+        a.ds_store(d::OP_DS_WRITE_B32, 2, 4, 16);
+        a.sopp(d::OP_S_WAIT_DSCNT, 0);
+        a.sopp(d::OP_S_WAIT_LOADCNT_DSCNT, 0);
+        a.sop1(d::OP_S_BARRIER_SIGNAL, Sdst::Sgpr(0), BARRIER_WORKGROUP_SRC);
+        a.sopp(d::OP_S_BARRIER_WAIT, BARRIER_WORKGROUP_IMM);
+        a.sopp(d::OP_S_WAITCNT_DEPCTR, WAIT_ALU_SA_SDST_0);
+        a.sopp_branch(d::OP_S_BRANCH, l_loop);
+        a.sopp(d::OP_S_ENDPGM, 0);
+
+        let (padded, exec_size) = a.finish().unwrap();
+        let emitted = &padded[..exec_size / 4];
+
+        assert!(padded.len() * 4 >= exec_size + 192);
+        assert_eq!((padded.len() * 4) % 128, 0);
+        assert!(padded[exec_size / 4..].iter().all(|&w| w == 0xbf9f_0000));
+
+        // Golden check on key instructions (portable, no external binary needed).
+        assert_eq!(emitted[0], 0xbe80_0075); // s_mov_b32 s0, ttmp9
+        assert_eq!(*emitted.last().unwrap(), 0xbfb0_0000); // s_endpgm
+
+        let ref_asm = r#"
+            s_mov_b32 s0, ttmp9
+            s_bfe_u32 s1, ttmp7, 0x00100000
+            s_bfe_u32 s2, ttmp7, 0x00100010
+            s_add_u32 s3, s0, s1
+            s_add_u32 s3, s0, 0x12345
+            s_cmp_lt_u32 s0, s1
+            s_cbranch_scc0 .Lskip
+            s_and_saveexec_b32 s5, vcc_lo
+            s_andn2_b32 exec_lo, s5, exec_lo
+            s_or_b32 exec_lo, exec_lo, s5
+        .Lskip:
+            s_load_b128 s[8:11], s[0:1], 0x20
+            s_wait_kmcnt 0
+            v_mov_b32 v1, 1.0
+            v_and_b32 v1, 0x3ff, v0
+            v_bfe_u32 v2, v0, 10, 10
+            v_add_nc_u32 v3, v1, v2
+            v_add_nc_u32 v3, 1000, v2
+            v_mul_lo_u32 v4, v1, v2
+            v_fma_f32 v5, v1, v2, v5
+            v_cmp_lt_u32_e64 vcc_lo, v0, s0
+            v_cmp_lt_u32_e64 s6, v0, s0
+            v_cndmask_b32 v7, v1, v2, vcc_lo
+            v_cndmask_b32_e64 v7, v1, v2, s6
+            v_readfirstlane_b32 s7, v0
+        .Lloop:
+            buffer_load_b32 v4, v1, s[8:11], null offen offset:16
+            s_wait_loadcnt 0
+            buffer_store_b32 v4, v1, s[8:11], null offen offset:16
+            s_wait_storecnt 0
+            ds_load_b32 v4, v2 offset:16
+            ds_store_b32 v2, v4 offset:16
+            s_wait_dscnt 0
+            s_wait_loadcnt_dscnt 0
+            s_barrier_signal -1
+            s_barrier_wait -1
+            s_wait_alu depctr_sa_sdst(0)
+            s_branch .Lloop
+            s_endpgm
+        "#;
+        assert_eq!(
+            format!("{emitted:08x?}"),
+            format!("{:08x?}", assemble(ref_asm))
+        );
+    }
+
+    #[test]
+    fn encode_graphics_and_image_matches_llvm() {
+        let mut a = Asm::new();
+        a.exp(EXP_PRIM, [0, 0, 0, 0], 0x1, true, false);
+        a.exp(EXP_POS0, [1, 2, 3, 4], 0xf, true, false);
+        a.exp(EXP_MRT0, [0, 1, 2, 3], 0xf, true, false);
+        a.exp(EXP_MRT0, [0, 0, 0, 0], 0x0, true, false);
+        a.exp(EXP_MRTZ, [5, 0, 0, 0], 0x1, false, false);
+        a.exp(EXP_DUAL_SRC_BLEND0, [0, 1, 0, 0], 0x3, false, false);
+        a.exp(EXP_DUAL_SRC_BLEND1, [2, 3, 0, 0], 0x3, true, false);
+
+        a.sop1(d::OP_S_MOV_B32, Sdst::M0, Src::Sgpr(4));
+        a.lds_param_load(4, 0, 0, 0, false);
+        a.lds_param_load(5, 1, 3, 2, true);
+        a.v_interp_inreg(d::OP_V_INTERP_P10_F32_INREG, 6, 4, 0, 4, 0, 0, false);
+        a.v_interp_inreg(d::OP_V_INTERP_P2_F32_INREG, 6, 4, 1, 6, 0, 0, false);
+
+        a.vop3(
+            d::OP_V_MBCNT_LO_U32_B32,
+            7,
+            Src::Inline(0xc1),
+            Src::Inline(0x80),
+            Src::Inline(0x80),
+            Vop3Mods::default(),
+        );
+        a.vop2(d::OP_V_CVT_PKRTZ_F16_F32, 0, Src::Vgpr(0), 1);
+        a.vop3(
+            d::OP_V_CVT_PKNORM_U16_F32,
+            0,
+            Src::Vgpr(0),
+            Src::Vgpr(1),
+            Src::Inline(0x80),
+            Vop3Mods::default(),
+        );
+        a.vop3(
+            d::OP_V_CVT_PK_U16_U32,
+            0,
+            Src::Vgpr(0),
+            Src::Vgpr(1),
+            Src::Inline(0x80),
+            Vop3Mods::default(),
+        );
+        a.sop1(d::OP_S_SETPC_B64, Sdst::Sgpr(0), Src::Sgpr(2));
+
+        a.vbuffer(
+            d::OP_BUFFER_LOAD_FORMAT_XYZW,
+            8,
+            3,
+            12,
+            Sdst::Null,
+            0,
+            false,
+            true,
+            Cpol::DEFAULT,
+        );
+        a.vbuffer(
+            d::OP_BUFFER_STORE_FORMAT_XYZW,
+            8,
+            7,
+            16,
+            Sdst::Sgpr(3),
+            16,
+            false,
+            true,
+            Cpol::DEFAULT,
+        );
+
+        a.vimage(
+            d::OP_IMAGE_LOAD,
+            8,
+            [2, 3, 0, 0, 0],
+            4,
+            0xf,
+            1,
+            Cpol::DEFAULT,
+        );
+        a.vimage(
+            d::OP_IMAGE_STORE,
+            8,
+            [2, 3, 0, 0, 0],
+            4,
+            0xf,
+            1,
+            Cpol::DEFAULT,
+        );
+
+        a.vsample(d::OP_IMAGE_SAMPLE, 0, [4, 5, 0, 0], 8, 16, 0xf, 1);
+        a.vsample(d::OP_IMAGE_SAMPLE_L, 0, [4, 5, 6, 0], 8, 16, 0xf, 1);
+        a.vsample(d::OP_IMAGE_SAMPLE_LZ, 0, [4, 5, 0, 0], 0, 12, 0xf, 1);
+        a.vimage(
+            d::OP_IMAGE_LOAD_MIP,
+            0,
+            [4, 5, 6, 0, 0],
+            8,
+            0xf,
+            1,
+            Cpol::DEFAULT,
+        );
+        a.sop1(d::OP_S_WQM_B32, Sdst::ExecLo, Src::ExecLo);
+
+        a.vop2_dpp(d::OP_V_SUBREV_F32, 1, 0, 0, 0x00);
+        a.vop1_dpp(d::OP_V_MOV_B32, 1, 1, 0x55);
+        a.vop2_dpp(d::OP_V_SUBREV_F32, 3, 2, 2, 0xa0);
+        a.vop1_dpp(d::OP_V_MOV_B32, 3, 3, 0xaa);
+
+        let (padded, exec_size) = a.finish().unwrap();
+        let emitted = &padded[..exec_size / 4];
+
+        let ref_asm = r#"
+            exp prim v0, off, off, off done
+            exp pos0 v1, v2, v3, v4 done
+            exp mrt0 v0, v1, v2, v3 done
+            exp mrt0 off, off, off, off done
+            exp mrtz v5, off, off, off
+            exp dual_src_blend0 v0, v1, off, off
+            exp dual_src_blend1 v2, v3, off, off done
+            s_mov_b32 m0, s4
+            ds_param_load v4, attr0.x wait_va_vdst:0 wait_vm_vsrc:0
+            ds_param_load v5, attr1.w wait_va_vdst:2 wait_vm_vsrc:1
+            v_interp_p10_f32 v6, v4, v0, v4 wait_exp:0
+            v_interp_p2_f32 v6, v4, v1, v6 wait_exp:0
+            v_mbcnt_lo_u32_b32 v7, -1, 0
+            v_cvt_pk_rtz_f16_f32_e32 v0, v0, v1
+            v_cvt_pk_norm_u16_f32 v0, v0, v1
+            v_cvt_pk_u16_u32 v0, v0, v1
+            s_setpc_b64 s[2:3]
+            buffer_load_format_xyzw v[8:11], v3, s[12:15], null idxen
+            buffer_store_format_xyzw v[8:11], v7, s[16:19], s3 idxen offset:16
+            image_load v[8:11], [v2, v3], s[4:11] dmask:0xf dim:SQ_RSRC_IMG_2D
+            image_store v[8:11], [v2, v3], s[4:11] dmask:0xf dim:SQ_RSRC_IMG_2D
+            image_sample v[0:3], [v4, v5], s[8:15], s[16:19] dmask:0xf dim:SQ_RSRC_IMG_2D
+            image_sample_l v[0:3], [v4, v5, v6], s[8:15], s[16:19] dmask:0xf dim:SQ_RSRC_IMG_2D
+            image_sample_lz v[0:3], [v4, v5], s[0:7], s[12:15] dmask:0xf dim:SQ_RSRC_IMG_2D
+            image_load_mip v[0:3], [v4, v5, v6], s[8:15] dmask:0xf dim:SQ_RSRC_IMG_2D
+            s_wqm_b32 exec_lo, exec_lo
+            v_subrev_f32_dpp v1, v0, v0 quad_perm:[0,0,0,0] row_mask:0xf bank_mask:0xf
+            v_mov_b32_dpp v1, v1 quad_perm:[1,1,1,1] row_mask:0xf bank_mask:0xf
+            v_subrev_f32_dpp v3, v2, v2 quad_perm:[0,0,2,2] row_mask:0xf bank_mask:0xf
+            v_mov_b32_dpp v3, v3 quad_perm:[2,2,2,2] row_mask:0xf bank_mask:0xf
+        "#;
+        assert_eq!(
+            format!("{emitted:08x?}"),
+            format!("{:08x?}", assemble(ref_asm))
+        );
+    }
+
+    #[test]
+    fn a_broken_operand_rule_is_an_error_at_finish() {
+        let mut a = Asm::new();
+        a.sop1(d::OP_S_MOV_B32, Sdst::Sgpr(106), Src::Vgpr(0));
+        a.sopp(d::OP_S_ENDPGM, 0);
+        assert!(a.finish().is_err());
+    }
+}

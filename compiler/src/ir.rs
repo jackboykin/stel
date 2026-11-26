@@ -1,0 +1,645 @@
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Val(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct BlockId(pub usize);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Bank {
+    Sgpr,
+    Vgpr,
+    Scc,
+    Vcc,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ValInfo {
+    pub bank: Bank,
+    pub width: u8,
+}
+
+impl ValInfo {
+    pub const S1: Self = Self {
+        bank: Bank::Sgpr,
+        width: 1,
+    };
+    pub const S2: Self = Self {
+        bank: Bank::Sgpr,
+        width: 2,
+    };
+    pub const S4: Self = Self {
+        bank: Bank::Sgpr,
+        width: 4,
+    };
+    pub const V1: Self = Self {
+        bank: Bank::Vgpr,
+        width: 1,
+    };
+    pub const V2: Self = Self {
+        bank: Bank::Vgpr,
+        width: 2,
+    };
+    pub const V4: Self = Self {
+        bank: Bank::Vgpr,
+        width: 4,
+    };
+    pub const SCC: Self = Self {
+        bank: Bank::Scc,
+        width: 1,
+    };
+    pub const VCC: Self = Self {
+        bank: Bank::Vcc,
+        width: 1,
+    };
+
+    pub const fn sgpr(width: u8) -> Self {
+        Self {
+            bank: Bank::Sgpr,
+            width,
+        }
+    }
+
+    pub const fn vgpr(width: u8) -> Self {
+        Self {
+            bank: Bank::Vgpr,
+            width,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CmpOp {
+    EqI32,
+    NeI32,
+    LtI32,
+    LeI32,
+    GtI32,
+    GeI32,
+    EqU32,
+    NeU32,
+    LtU32,
+    LeU32,
+    GtU32,
+    GeU32,
+    EqF32,
+    NeF32,
+    LtF32,
+    LeF32,
+    GtF32,
+    GeF32,
+    UnordEqF32,
+    UnordNeF32,
+    UnordLtF32,
+    UnordLeF32,
+    UnordGtF32,
+    UnordGeF32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnOp {
+    Not,
+    Neg,
+    Abs,
+    NegF,
+    AbsF,
+    Rcp,
+    Rsq,
+    Sqrt,
+    Exp2,
+    Log2,
+    /// Sine and cosine take their argument in turns, not radians.
+    Sin,
+    Cos,
+    Floor,
+    Ceil,
+    Trunc,
+    Rndne,
+    /// Conversions are named as the instruction is: result type, then source type.
+    CvtF32I32,
+    CvtF32U32,
+    CvtI32F32,
+    CvtU32F32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    MulHiU,
+    And,
+    Or,
+    Xor,
+    AndN2,
+    Shl,
+    Lshr,
+    Ashr,
+    MinI,
+    MaxI,
+    MinU,
+    MaxU,
+    AddF,
+    SubF,
+    MulF,
+    MinF,
+    MaxF,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Op {
+    Const(u32),
+    Undef,
+    UserSgpr {
+        idx: u8,
+        width: u8,
+    },
+    SysSgpr(u8),
+    SysVgpr(u8),
+    /// Hardware workgroup ID component (0 = X from `ttmp9`, 1 = Y from `ttmp7[15:0]`,
+    /// 2 = Z from `ttmp7[31:16]` on GFX12).
+    WorkgroupId(u8),
+    /// Hardware packed `LocalInvocationId` in `v0` (`[9:0]=x, [19:10]=y, [29:20]=z`).
+    LocalIdPacked,
+    LaneId,
+
+    Copy(Val),
+    ReadFirstLane(Val),
+    Combine(Vec<Val>),
+    Extract(Val, u8),
+
+    Un(UnOp, Val),
+    /// Two-operand arithmetic: the vector instruction where the result is a
+    /// `Vgpr`, the scalar one elsewhere (a uniform value or a lane mask).
+    Bin(BinOp, Val, Val),
+    Cmp(CmpOp, Val, Val),
+    /// `cond ? if_true : if_false`: on `scc` for a scalar result (`s_cselect_b32`,
+    /// which reads the `scc` the instruction before it left), per lane on a
+    /// mask for a vector one (`v_cndmask_b32`).
+    Select {
+        cond: Val,
+        if_true: Val,
+        if_false: Val,
+    },
+    BfeU32 {
+        src: Val,
+        offset: u8,
+        width: u8,
+    },
+    BfeI32 {
+        src: Val,
+        offset: u8,
+        width: u8,
+    },
+    VLshlAddU32 {
+        a: Val,
+        shift: u8,
+        b: Val,
+    },
+    VFmaF32(Val, Val, Val),
+
+    SLoad {
+        base: Val,
+        offset: i32,
+        width: u8,
+        coherent: bool,
+    },
+    BufferLoad {
+        rsrc: Val,
+        voff: Option<Val>,
+        offset: u32,
+        width: u8,
+        coherent: bool,
+    },
+    BufferStore {
+        rsrc: Val,
+        voff: Option<Val>,
+        data: Val,
+        offset: u32,
+        width: u8,
+        coherent: bool,
+    },
+    BufferLoadFormat {
+        rsrc: Val,
+        vindex: Val,
+        offset: u32,
+        width: u8,
+    },
+    BufferStoreFormat {
+        rsrc: Val,
+        vindex: Val,
+        soffset: Val,
+        data: Val,
+        offset: u32,
+        coherent: bool,
+    },
+    /// GFX12 `image_load` or `image_load_mip` (`op`) from an 8-SGPR T#
+    /// descriptor, the level last among `coords` for the latter.
+    ImageLoad {
+        op: u32,
+        rsrc: Val,
+        coords: Vec<Val>,
+        dim: u8,
+        dmask: u8,
+        coherent: bool,
+    },
+    ImageStore {
+        rsrc: Val,
+        coords: Vec<Val>,
+        data: Val,
+        dim: u8,
+        dmask: u8,
+        coherent: bool,
+    },
+    /// GFX12 `image_sample*` (`op` names which) through an 8-SGPR T# and a
+    /// 4-SGPR S#, at `coords` with any lod last.
+    ImageSample {
+        op: u32,
+        rsrc: Val,
+        samp: Val,
+        coords: Vec<Val>,
+        dim: u8,
+        dmask: u8,
+    },
+    /// A derivative across the quad: each lane takes `src` minus `src` at
+    /// the lane the quad permute `sub` names, then that difference at the
+    /// lane `spread` names (ACO's `ddx` and `ddy`, by DPP16).
+    Derivative {
+        src: Val,
+        sub: u8,
+        spread: u8,
+    },
+    DsLoad {
+        vaddr: Val,
+        offset: u16,
+        width: u8,
+    },
+    DsStore {
+        vaddr: Val,
+        data: Val,
+        offset: u16,
+        width: u8,
+    },
+
+    SetM0(Val),
+    LdsParamLoad {
+        attr: u8,
+        chan: u8,
+    },
+    LdsParamRaw {
+        attr: u8,
+        chan: u8,
+    },
+    VInterpP10 {
+        p: Val,
+        i: Val,
+    },
+    VInterpP2 {
+        p: Val,
+        j: Val,
+        acc: Val,
+    },
+    Exp {
+        dest: u8,
+        srcs: [Option<Val>; 4],
+        enabled_mask: u8,
+        done: bool,
+    },
+
+    WorkgroupBarrier,
+    ExecSaveAnd(Val),
+    ExecSet(Val),
+    ExecOr(Val),
+    ExecMaskOff(Val),
+    ExecRead,
+    /// `exec_lo` takes every lane of each quad with a lane in it
+    /// (`s_wqm_b32 exec_lo, exec_lo`): helper lanes run for their quad.
+    ExecWqm,
+}
+
+/// The values an operation reads, in one order for reading and rewriting:
+/// `$iter` is `iter` over `&Op` and `iter_mut` over `&mut Op`.
+macro_rules! each_use {
+    ($op:expr, $f:expr, $iter:ident) => {{
+        let mut f = $f;
+        match $op {
+            Op::Const(_)
+            | Op::Undef
+            | Op::UserSgpr { .. }
+            | Op::SysSgpr(_)
+            | Op::SysVgpr(_)
+            | Op::WorkgroupId(_)
+            | Op::LocalIdPacked
+            | Op::LaneId
+            | Op::LdsParamLoad { .. }
+            | Op::LdsParamRaw { .. }
+            | Op::WorkgroupBarrier
+            | Op::ExecRead
+            | Op::ExecWqm => {}
+            Op::Copy(a)
+            | Op::ReadFirstLane(a)
+            | Op::Extract(a, _)
+            | Op::Un(_, a)
+            | Op::BfeU32 { src: a, .. }
+            | Op::BfeI32 { src: a, .. }
+            | Op::SLoad { base: a, .. }
+            | Op::DsLoad { vaddr: a, .. }
+            | Op::Derivative { src: a, .. }
+            | Op::SetM0(a)
+            | Op::ExecSaveAnd(a)
+            | Op::ExecOr(a)
+            | Op::ExecSet(a)
+            | Op::ExecMaskOff(a) => f(a),
+            Op::Combine(vs) => vs.$iter().for_each(f),
+            Op::Bin(_, a, b)
+            | Op::Cmp(_, a, b)
+            | Op::VLshlAddU32 { a, b, .. }
+            | Op::DsStore {
+                vaddr: a, data: b, ..
+            }
+            | Op::BufferLoadFormat {
+                rsrc: a, vindex: b, ..
+            }
+            | Op::VInterpP10 { p: a, i: b } => {
+                f(a);
+                f(b);
+            }
+            Op::Select {
+                cond: a,
+                if_true: b,
+                if_false: c,
+            }
+            | Op::VFmaF32(a, b, c)
+            | Op::VInterpP2 { p: a, j: b, acc: c } => {
+                f(a);
+                f(b);
+                f(c);
+            }
+            Op::BufferLoad { rsrc, voff, .. } => {
+                f(rsrc);
+                voff.$iter().for_each(f);
+            }
+            Op::BufferStore {
+                rsrc, voff, data, ..
+            } => {
+                f(rsrc);
+                voff.$iter().for_each(&mut f);
+                f(data);
+            }
+            Op::BufferStoreFormat {
+                rsrc,
+                vindex,
+                soffset,
+                data,
+                ..
+            } => {
+                f(rsrc);
+                f(vindex);
+                f(soffset);
+                f(data);
+            }
+            Op::ImageLoad { rsrc, coords, .. } => {
+                f(rsrc);
+                coords.$iter().for_each(f);
+            }
+            Op::ImageStore {
+                rsrc, coords, data, ..
+            } => {
+                f(rsrc);
+                coords.$iter().for_each(&mut f);
+                f(data);
+            }
+            Op::ImageSample {
+                rsrc, samp, coords, ..
+            } => {
+                f(rsrc);
+                f(samp);
+                coords.$iter().for_each(f);
+            }
+            Op::Exp { srcs, .. } => srcs.$iter().flatten().for_each(f),
+        }
+    }};
+}
+
+impl Op {
+    pub fn has_side_effects(&self) -> bool {
+        matches!(
+            self,
+            Self::BufferStore { .. }
+                | Self::BufferStoreFormat { .. }
+                | Self::ImageStore { .. }
+                | Self::DsStore { .. }
+                | Self::SetM0(_)
+                | Self::Exp { .. }
+                | Self::WorkgroupBarrier
+                | Self::ExecSaveAnd(_)
+                | Self::ExecOr(_)
+                | Self::ExecSet(_)
+                | Self::ExecMaskOff(_)
+                | Self::ExecRead
+                | Self::ExecWqm
+        )
+    }
+
+    pub fn is_load(&self) -> bool {
+        matches!(
+            self,
+            Self::SLoad { .. }
+                | Self::BufferLoad { .. }
+                | Self::BufferLoadFormat { .. }
+                | Self::ImageLoad { .. }
+                | Self::DsLoad { .. }
+        )
+    }
+
+    pub fn visit_uses(&self, mut f: impl FnMut(Val)) {
+        each_use!(self, |v: &Val| f(*v), iter)
+    }
+
+    pub fn map_uses(&mut self, f: impl FnMut(&mut Val)) {
+        each_use!(self, f, iter_mut)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Inst {
+    pub dst: Option<Val>,
+    pub op: Op,
+}
+
+#[derive(Debug, Clone)]
+pub struct Phi {
+    pub dst: Val,
+    pub incoming: Vec<(BlockId, Val)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Term {
+    Branch(BlockId),
+    CondBranchScc {
+        cond: Val,
+        if_true: BlockId,
+        if_false: BlockId,
+    },
+    CondBranchExecZ {
+        if_zero: BlockId,
+        if_nonzero: BlockId,
+    },
+    TailJump {
+        pc: Val,
+        outputs: Vec<(u8, Val)>,
+    },
+    EndPgm,
+}
+
+impl Term {
+    pub fn succs(&self) -> Vec<BlockId> {
+        match *self {
+            Self::Branch(t) => vec![t],
+            Self::CondBranchScc {
+                if_true, if_false, ..
+            } => vec![if_true, if_false],
+            Self::CondBranchExecZ {
+                if_zero,
+                if_nonzero,
+            } => vec![if_zero, if_nonzero],
+            Self::TailJump { .. } | Self::EndPgm => vec![],
+        }
+    }
+
+    pub fn visit_uses(&self, mut f: impl FnMut(Val)) {
+        match self {
+            Self::CondBranchScc { cond, .. } => f(*cond),
+            Self::TailJump { pc, outputs } => {
+                f(*pc);
+                for &(_, v) in outputs {
+                    f(v);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn map_uses(&mut self, mut f: impl FnMut(&mut Val)) {
+        match self {
+            Self::CondBranchScc { cond, .. } => f(cond),
+            Self::TailJump { pc, outputs } => {
+                f(pc);
+                for (_, v) in outputs {
+                    f(v);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Block {
+    pub id: BlockId,
+    pub phis: Vec<Phi>,
+    pub insts: Vec<Inst>,
+    pub term: Term,
+}
+
+#[derive(Debug, Clone)]
+pub struct Function {
+    pub values: Vec<ValInfo>,
+    pub blocks: Vec<Block>,
+    pub workgroup: [u32; 3],
+    /// First hardware SGPR for `Op::UserSgpr { idx }` (0 for compute/PS, 8 for NGG VS).
+    pub user_sgpr_base: u8,
+    pub min_sgprs: u32,
+    pub min_vgprs: u32,
+    pub uses_tgid: [bool; 3],
+    pub uses_tidig: [bool; 3],
+    pub lds_bytes: u32,
+}
+
+impl Function {
+    pub fn new(user_sgpr_base: u8, min_sgprs: u32, min_vgprs: u32) -> Self {
+        Self {
+            values: Vec::new(),
+            blocks: Vec::new(),
+            workgroup: [1, 1, 1],
+            user_sgpr_base,
+            min_sgprs,
+            min_vgprs: min_vgprs.max(1),
+            uses_tgid: [false; 3],
+            uses_tidig: [false; 3],
+            lds_bytes: 0,
+        }
+    }
+
+    pub fn new_val(&mut self, info: ValInfo) -> Val {
+        let id = Val(self.values.len() as u32);
+        self.values.push(info);
+        id
+    }
+
+    pub fn info(&self, v: Val) -> ValInfo {
+        self.values[v.0 as usize]
+    }
+
+    pub fn new_block(&mut self) -> BlockId {
+        let id = BlockId(self.blocks.len());
+        self.blocks.push(Block {
+            id,
+            phis: Vec::new(),
+            insts: Vec::new(),
+            term: Term::EndPgm,
+        });
+        id
+    }
+
+    pub fn emit(&mut self, blk: BlockId, info: ValInfo, op: Op) -> Val {
+        let dst = self.new_val(info);
+        self.blocks[blk.0].insts.push(Inst { dst: Some(dst), op });
+        dst
+    }
+
+    pub fn emit_void(&mut self, blk: BlockId, op: Op) {
+        self.blocks[blk.0].insts.push(Inst { dst: None, op });
+    }
+
+    pub fn reorder_blocks(&mut self, order: &[BlockId]) {
+        let mut new_id = vec![BlockId(0); self.blocks.len()];
+        for (i, b) in order.iter().enumerate() {
+            new_id[b.0] = BlockId(i);
+        }
+        let mut old = core::mem::take(&mut self.blocks);
+        let ren = |b: &mut BlockId| *b = new_id[b.0];
+        for &b in order {
+            let mut blk = core::mem::replace(
+                &mut old[b.0],
+                Block {
+                    id: b,
+                    phis: Vec::new(),
+                    insts: Vec::new(),
+                    term: Term::EndPgm,
+                },
+            );
+            ren(&mut blk.id);
+            for p in &mut blk.phis {
+                p.incoming.iter_mut().for_each(|(b, _)| ren(b));
+            }
+            match &mut blk.term {
+                Term::Branch(t) => ren(t),
+                Term::CondBranchScc {
+                    if_true, if_false, ..
+                } => {
+                    ren(if_true);
+                    ren(if_false);
+                }
+                Term::CondBranchExecZ {
+                    if_zero,
+                    if_nonzero,
+                } => {
+                    ren(if_zero);
+                    ren(if_nonzero);
+                }
+                Term::TailJump { .. } | Term::EndPgm => {}
+            }
+            self.blocks.push(blk);
+        }
+    }
+}

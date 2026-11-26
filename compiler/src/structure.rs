@@ -1,0 +1,524 @@
+//! Structured control flow of one spir-v function, as a tree.
+//!
+//! spir-v's structured rules let every branch be named by what it does to
+//! the constructs around it: fall to the construct's own continuation, break
+//! out of a loop or switch, continue a loop, or take the loop's back edge.
+//! The tree holds exactly that, so lowering never rediscovers it from labels.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::record::CompileError;
+use crate::spirv::{SpvFunc, SpvInst};
+use crate::spirv_defs as spv;
+
+#[derive(Debug)]
+pub struct Body {
+    pub items: Vec<Item>,
+    pub end: End,
+}
+
+#[derive(Debug)]
+pub enum Item {
+    Block(u32),
+    If(Box<If>),
+    Loop(Box<Loop>),
+    Switch(Box<Switch>),
+    /// A conditional branch without a selection: lanes whose `cond` equals
+    /// `when` take `to`, the others go on with the rest of the body.
+    CondJump {
+        from: u32,
+        cond: u32,
+        when: bool,
+        to: Target,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Merge {
+    Own(u32),
+    /// The enclosing body's own continuation: the body ends with this construct.
+    Flow,
+    /// A jump target of an enclosing construct: the body ends with this construct.
+    To(Target),
+}
+
+#[derive(Debug)]
+pub struct If {
+    pub from: u32,
+    pub cond: u32,
+    pub then: Body,
+    pub els: Body,
+    pub merge: Merge,
+}
+
+#[derive(Debug)]
+pub struct Loop {
+    pub id: usize,
+    /// The block outside the loop that branches to the header, if there is one.
+    pub pre: Option<u32>,
+    pub header: u32,
+    /// The continue target, when it is not the header itself.
+    pub cont_label: Option<u32>,
+    pub body: Body,
+    pub cont: Option<Body>,
+    pub merge: Merge,
+}
+
+#[derive(Debug)]
+pub struct Case {
+    pub label: u32,
+    pub lits: Vec<u32>,
+    pub default: bool,
+    pub body: Body,
+}
+
+#[derive(Debug)]
+pub struct Switch {
+    pub id: usize,
+    pub from: u32,
+    pub sel: u32,
+    /// In operand order, which is the only order fallthrough may follow.
+    pub cases: Vec<Case>,
+    /// Literals whose target is the merge itself, and whether default is.
+    pub merge_lits: Vec<u32>,
+    pub merge_default: bool,
+    pub merge: Merge,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Break(usize),
+    Continue(usize),
+    Back(usize),
+    Fall,
+    /// The enclosing body's own continuation, taken early.
+    Flow,
+}
+
+#[derive(Debug)]
+pub enum End {
+    Flow {
+        from: u32,
+    },
+    Jump {
+        from: u32,
+        to: Target,
+    },
+    Return {
+        from: u32,
+    },
+    Kill {
+        from: u32,
+    },
+    Unreachable,
+    /// The last item is a construct whose merge is not its own.
+    Joined,
+}
+
+#[derive(Clone, Copy)]
+struct LoopScope {
+    id: usize,
+    header: u32,
+    cont: u32,
+    merge: u32,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Scope {
+    flow: Option<u32>,
+    lp: Option<LoopScope>,
+    sw: Option<(usize, u32)>,
+    fall: Option<u32>,
+}
+
+enum Dest {
+    Flow,
+    Jump(Target),
+    Chain,
+}
+
+struct Builder<'a> {
+    f: &'a SpvFunc,
+    idx: HashMap<u32, usize>,
+    seen: HashSet<u32>,
+    /// Merge labels of every enclosing construct: a branch to one that is
+    /// not a named jump leaves the structure.
+    merges: Vec<u32>,
+    next_id: usize,
+    sel_bits: &'a dyn Fn(u32) -> Option<u32>,
+}
+
+/// Build the tree of `f`. `sel_bits` gives the bit width of an integer id,
+/// needed to read `OpSwitch` literals.
+pub fn build(f: &SpvFunc, sel_bits: &dyn Fn(u32) -> Option<u32>) -> Result<Body, CompileError> {
+    let first = f
+        .blocks
+        .first()
+        .ok_or_else(|| CompileError::new("function has no blocks"))?
+        .label;
+    let mut b = Builder {
+        f,
+        idx: f
+            .blocks
+            .iter()
+            .enumerate()
+            .map(|(i, b)| (b.label, i))
+            .collect(),
+        seen: HashSet::new(),
+        merges: Vec::new(),
+        next_id: 0,
+        sel_bits,
+    };
+    b.region(first, None, Scope::default(), false)
+}
+
+fn op(inst: &SpvInst, i: usize) -> Result<u32, CompileError> {
+    inst.operands
+        .get(i)
+        .copied()
+        .ok_or_else(|| CompileError::new(format!("opcode {}: missing operand {i}", inst.opcode)))
+}
+
+impl<'a> Builder<'a> {
+    fn insts(&self, lbl: u32) -> Result<&'a [SpvInst], CompileError> {
+        let i = self
+            .idx
+            .get(&lbl)
+            .ok_or_else(|| CompileError::new(format!("branch to unknown block %{lbl}")))?;
+        let f: &'a SpvFunc = self.f;
+        Ok(&f.blocks[*i].insts)
+    }
+
+    fn classify(&self, t: u32, s: &Scope) -> Result<Dest, CompileError> {
+        if s.flow == Some(t) {
+            return Ok(Dest::Flow);
+        }
+        if let Some(l) = s.lp {
+            if t == l.merge {
+                return Ok(Dest::Jump(Target::Break(l.id)));
+            }
+            if t == l.header {
+                return Ok(Dest::Jump(Target::Back(l.id)));
+            }
+            if t == l.cont {
+                return Ok(Dest::Jump(Target::Continue(l.id)));
+            }
+        }
+        if let Some((id, m)) = s.sw
+            && t == m
+        {
+            return Ok(Dest::Jump(Target::Break(id)));
+        }
+        if s.fall == Some(t) {
+            return Ok(Dest::Jump(Target::Fall));
+        }
+        if self.merges.contains(&t) {
+            return Err(CompileError::new(format!(
+                "unstructured branch to the merge %{t} of an enclosing construct"
+            )));
+        }
+        Ok(Dest::Chain)
+    }
+
+    fn go(&mut self, t: u32, from: u32, s: Scope) -> Result<Body, CompileError> {
+        let end = match self.classify(t, &s)? {
+            Dest::Flow => End::Flow { from },
+            Dest::Jump(to) => End::Jump { from, to },
+            Dest::Chain => return self.region(t, Some(from), s, false),
+        };
+        Ok(Body {
+            items: Vec::new(),
+            end,
+        })
+    }
+
+    fn merge_of(&self, m: u32, s: &Scope) -> Result<(Merge, Scope), CompileError> {
+        let mut inner = s.to_owned();
+        let merge = match self.classify(m, s)? {
+            Dest::Chain => {
+                inner.flow = Some(m);
+                Merge::Own(m)
+            }
+            Dest::Flow => Merge::Flow,
+            Dest::Jump(t) => Merge::To(t),
+        };
+        Ok((merge, inner))
+    }
+
+    fn region(
+        &mut self,
+        start: u32,
+        from: Option<u32>,
+        s: Scope,
+        is_header: bool,
+    ) -> Result<Body, CompileError> {
+        let mut items = Vec::new();
+        let mut lbl = start;
+        let mut prev = from;
+        let mut header = is_header;
+        loop {
+            let insts = self.insts(lbl)?;
+            let n = insts.len();
+            let term = insts
+                .last()
+                .ok_or_else(|| CompileError::new(format!("block %{lbl} is empty")))?;
+            let merge = n
+                .checked_sub(2)
+                .map(|i| &insts[i])
+                .filter(|i| matches!(i.opcode, spv::OPSELECTIONMERGE | spv::OPLOOPMERGE));
+            if !header && merge.is_some_and(|m| m.opcode == spv::OPLOOPMERGE) {
+                let (lp, next) = self.lp(lbl, prev, &s)?;
+                items.push(Item::Loop(Box::new(lp)));
+                match next {
+                    Some(m) => {
+                        (lbl, prev) = (m, None);
+                        continue;
+                    }
+                    None => {
+                        return Ok(Body {
+                            items,
+                            end: End::Joined,
+                        });
+                    }
+                }
+            }
+            if !self.seen.insert(lbl) {
+                return Err(CompileError::new(format!(
+                    "block %{lbl} is reached twice: control flow is not structured"
+                )));
+            }
+            header = false;
+            items.push(Item::Block(lbl));
+            let sel = merge.filter(|m| m.opcode == spv::OPSELECTIONMERGE);
+            let step = match term.opcode {
+                spv::OPBRANCH => self.branch(lbl, op(term, 0)?, &s)?,
+                spv::OPBRANCHCONDITIONAL => match sel {
+                    Some(m) => self.select(lbl, term, op(m, 0)?, &s, &mut items)?,
+                    None => self.cond_jump(lbl, term, &s, &mut items)?,
+                },
+                spv::OPSWITCH => {
+                    let m = sel.ok_or_else(|| {
+                        CompileError::new(format!("OpSwitch in %{lbl} without OpSelectionMerge"))
+                    })?;
+                    self.switch(lbl, term, op(m, 0)?, &s, &mut items)?
+                }
+                spv::OPRETURN => Step::End(End::Return { from: lbl }),
+                spv::OPKILL | spv::OPTERMINATEINVOCATION => Step::End(End::Kill { from: lbl }),
+                spv::OPUNREACHABLE => Step::End(End::Unreachable),
+                other => {
+                    return Err(CompileError::new(format!(
+                        "block %{lbl} ends in unsupported opcode {other}"
+                    )));
+                }
+            };
+            match step {
+                Step::End(end) => return Ok(Body { items, end }),
+                Step::Next(t, p) => (lbl, prev) = (t, p),
+            }
+        }
+    }
+
+    fn branch(&mut self, lbl: u32, t: u32, s: &Scope) -> Result<Step, CompileError> {
+        Ok(match self.classify(t, s)? {
+            Dest::Flow => Step::End(End::Flow { from: lbl }),
+            Dest::Jump(to) => Step::End(End::Jump { from: lbl, to }),
+            Dest::Chain => Step::Next(t, Some(lbl)),
+        })
+    }
+
+    fn after(&self, merge: Merge) -> Step {
+        match merge {
+            Merge::Own(m) => Step::Next(m, None),
+            Merge::Flow | Merge::To(_) => Step::End(End::Joined),
+        }
+    }
+
+    fn select(
+        &mut self,
+        lbl: u32,
+        term: &SpvInst,
+        m: u32,
+        s: &Scope,
+        items: &mut Vec<Item>,
+    ) -> Result<Step, CompileError> {
+        let (cond, t, f) = (op(term, 0)?, op(term, 1)?, op(term, 2)?);
+        let (merge, inner) = self.merge_of(m, s)?;
+        self.merges.push(m);
+        let then = self.go(t, lbl, inner)?;
+        let els = self.go(f, lbl, inner)?;
+        self.merges.pop();
+        items.push(Item::If(Box::new(If {
+            from: lbl,
+            cond,
+            then,
+            els,
+            merge,
+        })));
+        Ok(self.after(merge))
+    }
+
+    fn cond_jump(
+        &mut self,
+        lbl: u32,
+        term: &SpvInst,
+        s: &Scope,
+        items: &mut Vec<Item>,
+    ) -> Result<Step, CompileError> {
+        let (cond, t, f) = (op(term, 0)?, op(term, 1)?, op(term, 2)?);
+        if t == f {
+            return self.branch(lbl, t, s);
+        }
+        let dest = |d: Dest| match d {
+            Dest::Flow => Some(Target::Flow),
+            Dest::Jump(x) => Some(x),
+            Dest::Chain => None,
+        };
+        let (dt, df) = (dest(self.classify(t, s)?), dest(self.classify(f, s)?));
+        let (when, to, rest) = match (dt, df) {
+            (Some(x), _) => (true, x, f),
+            (None, Some(y)) => (false, y, t),
+            (None, None) => {
+                return Err(CompileError::new(format!(
+                    "conditional branch in %{lbl} to %{t} and %{f} without a merge"
+                )));
+            }
+        };
+        items.push(Item::CondJump {
+            from: lbl,
+            cond,
+            when,
+            to,
+        });
+        self.branch(lbl, rest, s)
+    }
+
+    fn lp(
+        &mut self,
+        header: u32,
+        pre: Option<u32>,
+        s: &Scope,
+    ) -> Result<(Loop, Option<u32>), CompileError> {
+        let insts = self.insts(header)?;
+        let lm = &insts[insts.len() - 2];
+        let (m, c) = (op(lm, 0)?, op(lm, 1)?);
+        let (merge, _) = self.merge_of(m, s)?;
+        let id = self.next_id;
+        self.next_id += 1;
+        let ls = LoopScope {
+            id,
+            header,
+            cont: c,
+            merge: m,
+        };
+        let cont_label = (c != header).then_some(c);
+        let scope = Scope {
+            flow: cont_label,
+            lp: Some(ls),
+            sw: None,
+            fall: None,
+        };
+        self.merges.push(m);
+        let body = self.region(header, pre, scope, true)?;
+        let cont = match cont_label {
+            Some(c) => Some(self.region(
+                c,
+                None,
+                Scope {
+                    flow: None,
+                    ..scope
+                },
+                false,
+            )?),
+            None => None,
+        };
+        self.merges.pop();
+        let next = match merge {
+            Merge::Own(m) => Some(m),
+            _ => None,
+        };
+        let lp = Loop {
+            id,
+            pre,
+            header,
+            cont_label,
+            body,
+            cont,
+            merge,
+        };
+        Ok((lp, next))
+    }
+
+    fn switch(
+        &mut self,
+        lbl: u32,
+        term: &SpvInst,
+        m: u32,
+        s: &Scope,
+        items: &mut Vec<Item>,
+    ) -> Result<Step, CompileError> {
+        let sel = op(term, 0)?;
+        if (self.sel_bits)(sel) != Some(32) {
+            return Err(CompileError::new(format!(
+                "OpSwitch in %{lbl} on a selector that is not a 32-bit integer"
+            )));
+        }
+        let (merge, mut inner) = self.merge_of(m, s)?;
+        let id = self.next_id;
+        self.next_id += 1;
+        inner.sw = Some((id, m));
+        // Default first, then the literal targets: OpSwitch operand order.
+        let mut order: Vec<(u32, Vec<u32>, bool)> = vec![(op(term, 1)?, Vec::new(), true)];
+        for pair in term.operands[2..].chunks(2) {
+            let [lit, target] = pair else {
+                return Err(CompileError::new(format!(
+                    "OpSwitch in %{lbl}: odd operand list"
+                )));
+            };
+            match order.iter_mut().find(|c| c.0 == *target) {
+                Some(c) => c.1.push(*lit),
+                None => order.push((*target, vec![*lit], false)),
+            }
+        }
+        let (mut merge_lits, mut merge_default) = (Vec::new(), false);
+        order.retain(|(t, lits, d)| {
+            let to_merge = *t == m;
+            if to_merge {
+                merge_lits.extend(lits);
+                merge_default |= *d;
+            }
+            !to_merge
+        });
+        self.merges.push(m);
+        let mut cases = Vec::with_capacity(order.len());
+        for k in 0..order.len() {
+            let (label, ref lits, default) = order[k];
+            let scope = Scope {
+                fall: order.get(k + 1).map(|c| c.0),
+                ..inner
+            };
+            let body = self.region(label, Some(lbl), scope, false)?;
+            cases.push(Case {
+                label,
+                lits: lits.clone(),
+                default,
+                body,
+            });
+        }
+        self.merges.pop();
+        items.push(Item::Switch(Box::new(Switch {
+            id,
+            from: lbl,
+            sel,
+            cases,
+            merge_lits,
+            merge_default,
+            merge,
+        })));
+        Ok(self.after(merge))
+    }
+}
+
+enum Step {
+    End(End),
+    Next(u32, Option<u32>),
+}

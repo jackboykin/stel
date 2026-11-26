@@ -1,0 +1,628 @@
+pub mod gfx12;
+pub mod ir;
+pub mod lower;
+pub mod opt;
+pub mod record;
+pub mod regalloc;
+pub mod spirv;
+#[rustfmt::skip]
+pub mod spirv_defs;
+pub mod structure;
+
+pub use record::{
+    BindingDesc, BindingKind, CompileError, ComputeShader, ComputeUserData, DESCRIPTOR_SLOT_BYTES,
+    ExportFormat, InterpMode, MAX_COLOR_TARGETS, MAX_COMPUTE_USER_SGPRS, MAX_GRAPHICS_USER_SGPRS,
+    MAX_SET_BYTES, MAX_SETS, PipelineLayoutDesc, PixelShader, PixelTail, PixelTailKey,
+    PixelUserData, PsInput, PushLoc, SetLayoutDesc, VertexShader, VertexUserData,
+};
+
+pub fn compile_compute(
+    spirv_words: &[u32],
+    entry: &str,
+    layout: &PipelineLayoutDesc,
+) -> Result<ComputeShader, CompileError> {
+    let module = spirv::SpvModule::parse(spirv_words)?;
+    let mut lc = lower::lower_compute(&module, entry, layout)?;
+    opt::optimize(&mut lc.func);
+    let ra = regalloc::allocate(&lc.func)?;
+    gfx12::emit::emit_compute(&lc, &ra)
+}
+
+pub fn compile_vertex(
+    spirv_words: &[u32],
+    entry: &str,
+    layout: &PipelineLayoutDesc,
+) -> Result<VertexShader, CompileError> {
+    let module = spirv::SpvModule::parse(spirv_words)?;
+    let mut lv = lower::lower_vertex(&module, entry, layout)?;
+    opt::optimize(&mut lv.func);
+    let ra = regalloc::allocate(&lv.func)?;
+    gfx12::emit::emit_vertex(&lv, &ra)
+}
+
+pub fn compile_pixel(
+    spirv_words: &[u32],
+    entry: &str,
+    layout: &PipelineLayoutDesc,
+) -> Result<PixelShader, CompileError> {
+    let module = spirv::SpvModule::parse(spirv_words)?;
+    let mut lp = lower::lower_pixel(&module, entry, layout)?;
+    opt::optimize(&mut lp.func);
+    let ra = regalloc::allocate(&lp.func)?;
+    gfx12::emit::emit_pixel(&lp, &ra)
+}
+
+pub fn compile_pixel_tail(key: &PixelTailKey) -> Result<PixelTail, CompileError> {
+    gfx12::tail::emit_pixel_tail(key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Run a tool the dev shell provides and return what it printed. A tool
+    /// that is missing or fails is a failed test, never a skipped one.
+    pub(crate) fn run(cmd: &mut Command) -> Vec<u8> {
+        let name = cmd.get_program().to_string_lossy().into_owned();
+        let out = cmd
+            .output()
+            .unwrap_or_else(|e| panic!("{name}: {e}; run the tests inside `nix develop`"));
+        assert!(
+            out.status.success(),
+            "{name} failed:\n{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    }
+
+    pub(crate) fn scratch(ext: &str) -> std::path::PathBuf {
+        static SEQ: AtomicUsize = AtomicUsize::new(0);
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!("stel_{}_{n}.{ext}", std::process::id()))
+    }
+
+    pub(crate) fn words(bytes: &[u8]) -> Vec<u32> {
+        assert_eq!(bytes.len() % 4, 0);
+        let chunks = bytes.as_chunks::<4>().0;
+        chunks.iter().map(|c| u32::from_le_bytes(*c)).collect()
+    }
+
+    fn compile_glsl_stage(ext: &str, src: &str) -> Vec<u32> {
+        let (glsl, spv) = (scratch(ext), scratch("spv"));
+        std::fs::write(&glsl, src).unwrap();
+        run(Command::new("glslangValidator")
+            .args(["-V", "--target-env", "vulkan1.2", "-o"])
+            .arg(&spv)
+            .arg(&glsl));
+        let bytes = std::fs::read(&spv).unwrap();
+        let _ = (std::fs::remove_file(&glsl), std::fs::remove_file(&spv));
+        words(&bytes)
+    }
+
+    fn compile_glsl(src: &str) -> Vec<u32> {
+        compile_glsl_stage("comp", src)
+    }
+
+    pub(crate) fn assemble(text: &str) -> Vec<u32> {
+        let (asm, obj, bin) = (scratch("s"), scratch("o"), scratch("bin"));
+        std::fs::write(&asm, format!(".text\n{text}\n")).unwrap();
+        run(Command::new("clang")
+            .args(["-target", "amdgcn-amd-amdhsa", "-mcpu=gfx1201", "-c"])
+            .arg(&asm)
+            .arg("-o")
+            .arg(&obj));
+        run(Command::new("llvm-objcopy")
+            .args(["-O", "binary", "--only-section=.text"])
+            .arg(&obj)
+            .arg(&bin));
+        let bytes = std::fs::read(&bin).unwrap();
+        for f in [&asm, &obj, &bin] {
+            let _ = std::fs::remove_file(f);
+        }
+        words(&bytes)
+    }
+
+    fn disassemble_gfx12(dwords: &[u32]) -> String {
+        let (asm, obj) = (scratch("s"), scratch("o"));
+        let longs: String = dwords
+            .iter()
+            .map(|w| format!(".long 0x{w:08x}\n"))
+            .collect();
+        std::fs::write(&asm, format!(".text\n{longs}")).unwrap();
+        run(Command::new("clang")
+            .args(["-target", "amdgcn-amd-amdhsa", "-mcpu=gfx1201", "-c"])
+            .arg(&asm)
+            .arg("-o")
+            .arg(&obj));
+        let text = run(Command::new("llvm-objdump")
+            .args(["--mcpu=gfx1201", "-d"])
+            .arg(&obj));
+        let _ = (std::fs::remove_file(&asm), std::fs::remove_file(&obj));
+        let text = String::from_utf8(text).unwrap();
+        let body = text
+            .split_once("Disassembly of section .text:")
+            .map_or(text.as_str(), |(_, b)| b);
+        assert!(
+            !body.contains("invalid") && !body.contains(".long") && !body.contains("unknown"),
+            "llvm could not decode an emitted instruction:\n{text}"
+        );
+        text
+    }
+
+    fn ssbo_layout(n_bindings: u32, push_bytes: u32) -> PipelineLayoutDesc {
+        PipelineLayoutDesc {
+            sets: vec![SetLayoutDesc {
+                bindings: (0..n_bindings)
+                    .map(|b| BindingDesc {
+                        binding: b,
+                        kind: BindingKind::SingleSlot,
+                        count: 1,
+                    })
+                    .collect(),
+            }],
+            push_bytes,
+        }
+    }
+
+    #[test]
+    fn compile_wide_load_store_merging() {
+        let spv = compile_glsl(
+            r#"
+            #version 450
+            layout(local_size_x = 64) in;
+            layout(set = 0, binding = 0) readonly buffer In { uint src[]; };
+            layout(set = 0, binding = 1) writeonly buffer Out { uint dst[]; };
+            void main() {
+                uint base = gl_GlobalInvocationID.x * 4u;
+                uint x0 = src[base + 0u];
+                uint x1 = src[base + 1u];
+                uint x2 = src[base + 2u];
+                uint x3 = src[base + 3u];
+                dst[base + 0u] = x0 + 1u;
+                dst[base + 1u] = x1 + 2u;
+                dst[base + 2u] = x2 + 3u;
+                dst[base + 3u] = x3 + 4u;
+            }
+            "#,
+        );
+        let sh = compile_compute(&spv, "main", &ssbo_layout(2, 0)).unwrap();
+        let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
+        assert!(
+            dis.contains("buffer_load_b128"),
+            "expected b128 load merge:\n{dis}"
+        );
+        assert!(
+            dis.contains("buffer_store_b128"),
+            "expected b128 store merge:\n{dis}"
+        );
+    }
+
+    #[test]
+    fn compile_lds_and_split_barrier() {
+        let spv = compile_glsl(
+            r#"
+            #version 450
+            layout(local_size_x = 64) in;
+            layout(set = 0, binding = 0) buffer Data { uint d[]; };
+            shared uint scratch[64];
+            void main() {
+                uint lid = gl_LocalInvocationID.x;
+                scratch[lid] = d[gl_GlobalInvocationID.x];
+                barrier();
+                d[gl_GlobalInvocationID.x] = scratch[63u - lid];
+            }
+            "#,
+        );
+        let sh = compile_compute(&spv, "main", &ssbo_layout(1, 0)).unwrap();
+        assert_eq!(sh.lds_bytes, 256);
+        let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
+        assert!(dis.contains("ds_store_b32"));
+        assert!(dis.contains("s_barrier_signal -1"));
+        assert!(dis.contains("s_barrier_wait 0xffff"));
+        assert!(dis.contains("ds_load_b32"));
+    }
+
+    #[test]
+    fn large_push_constants_fall_back_to_indirect_under_16_sgpr_limit() {
+        let spv = compile_glsl(
+            r#"
+            #version 450
+            layout(local_size_x = 1) in;
+            layout(set = 0, binding = 0) buffer Out { uint d[]; };
+            layout(push_constant) uniform PC { uint k[32]; } pc;
+            void main() {
+                d[0] = pc.k[0] + pc.k[31];
+            }
+            "#,
+        );
+        let sh = compile_compute(&spv, "main", &ssbo_layout(1, 128)).unwrap();
+        assert_eq!(sh.user_data.push, PushLoc::Indirect { sgpr: 2 });
+        assert!(sh.user_data.count <= MAX_COMPUTE_USER_SGPRS);
+        let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
+        assert!(dis.contains("s_load_b32"));
+    }
+
+    #[test]
+    fn compile_and_disassemble_all_vk_check_shaders() {
+        let cases: &[(&str, &[u8], u32, u32)] = &[
+            (
+                "const_store",
+                include_bytes!("../../vk/check/shaders/const_store.spv"),
+                2,
+                0,
+            ),
+            (
+                "lds_reverse",
+                include_bytes!("../../vk/check/shaders/lds_reverse.spv"),
+                2,
+                0,
+            ),
+            (
+                "arith_loop",
+                include_bytes!("../../vk/check/shaders/arith_loop.spv"),
+                2,
+                16,
+            ),
+            (
+                "wide_copy",
+                include_bytes!("../../vk/check/shaders/wide_copy.spv"),
+                2,
+                0,
+            ),
+            (
+                "stress_fma",
+                include_bytes!("../../vk/check/shaders/stress_fma.spv"),
+                1,
+                16,
+            ),
+            (
+                "indirect_push",
+                include_bytes!("../../vk/check/shaders/indirect_push.spv"),
+                1,
+                128,
+            ),
+        ];
+        for &(name, bytes, bindings, push_bytes) in cases {
+            let sh = compile_compute(&words(bytes), "main", &ssbo_layout(bindings, push_bytes))
+                .unwrap_or_else(|e| panic!("{name} failed to compile: {e}"));
+            assert!(sh.user_data.count <= MAX_COMPUTE_USER_SGPRS);
+            let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
+            assert!(dis.contains("s_endpgm"), "{name} missing s_endpgm");
+        }
+    }
+
+    #[test]
+    fn register_exhaustion_returns_compile_error_without_panicking() {
+        let mut func = ir::Function::new(0, 0, 1);
+        let b0 = func.new_block();
+        let lid = func.emit(b0, ir::ValInfo::V1, ir::Op::LocalIdPacked);
+        // Create 260 simultaneously live VGPR values (exceeds GFX12's 254 allocatable VGPRs).
+        let mut vals = Vec::with_capacity(260);
+        for i in 0..260u32 {
+            let c = func.emit(b0, ir::ValInfo::S1, ir::Op::Const(i));
+            vals.push(func.emit(b0, ir::ValInfo::V1, ir::Op::Bin(ir::BinOp::Add, lid, c)));
+        }
+        let mut acc = vals[0];
+        for &v in &vals[1..] {
+            acc = func.emit(b0, ir::ValInfo::V1, ir::Op::Bin(ir::BinOp::Add, acc, v));
+        }
+        let _ = acc;
+        func.blocks[b0.0].term = ir::Term::EndPgm;
+        let err = regalloc::allocate(&func)
+            .err()
+            .expect("260 live VGPRs must return CompileError, not panic");
+        assert!(
+            err.msg.contains("VGPR"),
+            "expected VGPR exhaustion message, got: {}",
+            err.msg
+        );
+    }
+
+    #[test]
+    fn malformed_spirv_returns_compile_error_without_panicking() {
+        let layout = ssbo_layout(1, 0);
+        assert!(compile_compute(&[], "main", &layout).is_err());
+        assert!(compile_compute(&[0, 0, 0, 1, 0], "main", &layout).is_err());
+        assert!(
+            compile_compute(
+                &[spirv_defs::SPIRV_MAGIC, 0x10000, 0, 10, 0, 0x0009_000f],
+                "main",
+                &layout
+            )
+            .is_err()
+        );
+        assert!(
+            compile_compute(
+                &[spirv_defs::SPIRV_MAGIC, 0x10000, 0, 10, 0],
+                "main",
+                &layout
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn sibling_branches_recompute_and_u32_division_is_exact() {
+        // Sibling uniform branches must not reuse `i << 2` computed in the other branch.
+        let spv_sib = compile_glsl(
+            r#"
+            #version 450
+            layout(local_size_x = 64) in;
+            layout(set = 0, binding = 0) buffer Out { uint ou[]; };
+            layout(push_constant) uniform PC { uint pu1; } p;
+            void main() {
+                uint i = gl_GlobalInvocationID.x;
+                if (p.pu1 == 13u) ou[i] = 1u; else ou[i] = 2u;
+            }
+            "#,
+        );
+        let sh_sib = compile_compute(&spv_sib, "main", &ssbo_layout(1, 4)).unwrap();
+        let dis = disassemble_gfx12(&sh_sib.code[..sh_sib.exec_size / 4]);
+        assert!(
+            dis.matches("v_lshlrev_b32").count() >= 2,
+            "both branches must compute their own shifted byte offset:\n{dis}"
+        );
+
+        // u32 division must use exact 32-bit fixed-point reciprocal (`v_mul_hi_u32`).
+        let spv_div = compile_glsl(
+            r#"
+            #version 450
+            layout(local_size_x = 64) in;
+            layout(set = 0, binding = 0) buffer In { uint ia[]; };
+            layout(set = 0, binding = 1) buffer Out { uint ou[]; };
+            void main() {
+                uint i = gl_GlobalInvocationID.x;
+                ou[i] = ia[i] / 1u;
+            }
+            "#,
+        );
+        let sh_div = compile_compute(&spv_div, "main", &ssbo_layout(2, 0)).unwrap();
+        let dis = disassemble_gfx12(&sh_div.code[..sh_div.exec_size / 4]);
+        assert!(
+            dis.matches("v_mul_hi_u32").count() >= 2,
+            "exact u32 division must use two v_mul_hi_u32 instructions:\n{dis}"
+        );
+    }
+
+    #[test]
+    fn compile_and_disassemble_graphics_and_image_copy() {
+        let empty = PipelineLayoutDesc::default();
+
+        let vs_rgb_spv = compile_glsl_stage(
+            "vert",
+            r#"
+            #version 450
+            layout(location = 0) out vec3 v_color;
+            void main() {
+                const vec2 pos[3] = vec2[](
+                    vec2( 0.0, -0.5),
+                    vec2( 0.5,  0.5),
+                    vec2(-0.5,  0.5)
+                );
+                const vec3 col[3] = vec3[](
+                    vec3(1.0, 0.0, 0.0),
+                    vec3(0.0, 1.0, 0.0),
+                    vec3(0.0, 0.0, 1.0)
+                );
+                gl_Position = vec4(pos[gl_VertexIndex], 0.0, 1.0);
+                v_color = col[gl_VertexIndex];
+            }
+            "#,
+        );
+        let vs_rgb = compile_vertex(&vs_rgb_spv, "main", &empty).unwrap();
+        assert_eq!(vs_rgb.inputs, 0);
+        assert_eq!(vs_rgb.outputs, vec![0]);
+        assert_eq!(vs_rgb.user_data.attr_ring, Some(0));
+        let dis = disassemble_gfx12(&vs_rgb.code[..vs_rgb.exec_size / 4]);
+        assert!(dis.contains("export prim"));
+        assert!(dis.contains("export pos0"));
+        assert!(dis.contains("buffer_store_format_xyzw"));
+
+        let vs_vbuf_spv = compile_glsl_stage(
+            "vert",
+            r#"
+            #version 450
+            layout(location = 0) in vec3 in_pos;
+            layout(location = 1) in vec4 in_col;
+            layout(location = 0) out vec4 v_col;
+            void main() {
+                gl_Position = vec4(in_pos, 1.0);
+                v_col = in_col;
+            }
+            "#,
+        );
+        let vs_vbuf = compile_vertex(&vs_vbuf_spv, "main", &empty).unwrap();
+        assert_eq!(vs_vbuf.inputs, 0b11);
+        assert_eq!(vs_vbuf.outputs, vec![0]);
+        assert!(vs_vbuf.user_data.vertex_table.is_some());
+        let dis = disassemble_gfx12(&vs_vbuf.code[..vs_vbuf.exec_size / 4]);
+        assert!(dis.contains("buffer_load_format_xyz"));
+        assert!(dis.contains("buffer_load_format_xyzw"));
+
+        let ps_rgb_spv = compile_glsl_stage(
+            "frag",
+            r#"
+            #version 450
+            layout(location = 0) in vec3 v_color;
+            layout(location = 0) out vec4 out_color;
+            void main() {
+                out_color = vec4(v_color, 1.0);
+            }
+            "#,
+        );
+        let ps_rgb = compile_pixel(&ps_rgb_spv, "main", &empty).unwrap();
+        assert_eq!(ps_rgb.inputs.len(), 1);
+        assert_eq!(ps_rgb.outputs_written, 1);
+        let dis = disassemble_gfx12(&ps_rgb.code[..ps_rgb.exec_size / 4]);
+        assert!(dis.contains("s_mov_b32 m0"));
+        assert!(dis.contains("ds_param_load"));
+        assert!(dis.contains("v_interp_p10_f32"));
+        assert!(dis.contains("v_interp_p2_f32"));
+        assert!(dis.contains("s_setpc_b64"));
+
+        let mut tail_key = PixelTailKey {
+            written_mask: 1,
+            ..Default::default()
+        };
+        tail_key.formats[0] = ExportFormat::Fp16Abgr;
+        let tail_fp16 = compile_pixel_tail(&tail_key).unwrap();
+        let dis = disassemble_gfx12(&tail_fp16.code[..tail_fp16.exec_size / 4]);
+        assert!(dis.contains("v_cvt_pk_rtz_f16_f32"));
+        assert!(dis.contains("export mrt0"));
+        assert!(dis.contains("s_endpgm"));
+
+        let tail_null = compile_pixel_tail(&PixelTailKey::default()).unwrap();
+        let dis = disassemble_gfx12(&tail_null.code[..tail_null.exec_size / 4]);
+        assert!(dis.contains("export mrt0, off, off, off, off done"));
+
+        let img_copy_spv = compile_glsl_stage(
+            "comp",
+            r#"
+            #version 450
+            layout(local_size_x = 8, local_size_y = 8) in;
+            layout(set = 0, binding = 0, r32ui) uniform readonly uimage2D src_img;
+            layout(set = 0, binding = 1) buffer Dst { uint out_data[]; };
+            layout(push_constant) uniform PC {
+                uint width;
+                uint height;
+                uint row_stride;
+                uint dst_offset;
+                uint src_x;
+                uint src_y;
+            } pc;
+            void main() {
+                uint x = gl_GlobalInvocationID.x;
+                uint y = gl_GlobalInvocationID.y;
+                if (x >= pc.width || y >= pc.height) return;
+                uvec4 t = imageLoad(src_img, ivec2(pc.src_x + x, pc.src_y + y));
+                out_data[pc.dst_offset + y * pc.row_stride + x] = t.x;
+            }
+            "#,
+        );
+        let img_copy = compile_compute(&img_copy_spv, "main", &ssbo_layout(2, 24)).unwrap();
+        let dis = disassemble_gfx12(&img_copy.code[..img_copy.exec_size / 4]);
+        assert!(dis.contains("s_load_b256"));
+        assert!(dis.contains("image_load"));
+        assert!(dis.contains("buffer_store_b32"));
+    }
+
+    /// An export reads its VGPRs and exec after it issues: nothing may
+    /// write either until `s_wait_expcnt` (ACO's rule). The vertex shader
+    /// of the interpolated triangle reuses its position registers for the
+    /// attribute stores and then restores exec for the primitive export.
+    /// Lanes that return early wait at the exit and must be back in exec
+    /// when the position is exported, or they export nothing.
+    #[test]
+    fn returned_lanes_rejoin_before_the_position_export() {
+        let spv = words(include_bytes!("../tests/early_return.vert.spv"));
+        let vs = compile_vertex(&spv, "main", &PipelineLayoutDesc::default()).unwrap();
+        let dis = disassemble_gfx12(&vs.code[..vs.exec_size / 4]);
+        let mut last_exec_write = None;
+        for line in dis.lines().map(str::trim) {
+            if line.starts_with("export pos0") {
+                break;
+            }
+            let dst = line.split([' ', ',']).filter(|w| !w.is_empty()).nth(1);
+            if dst == Some("exec_lo") {
+                last_exec_write = Some(line.to_string());
+            }
+        }
+        let w = last_exec_write.expect("exec is written before the export");
+        assert!(
+            w.starts_with("s_or_b32 exec_lo, exec_lo"),
+            "last exec write: {w}"
+        );
+    }
+
+    /// A vertex wave launches with one lane in exec (navi 48), so its exec
+    /// must be set outright before any vector instruction or saveexec reads it.
+    #[test]
+    fn a_vertex_wave_sets_exec_before_reading_it() {
+        let spv = words(include_bytes!("../../vk/check/shaders/tri_solid.vert.spv"));
+        let vs = compile_vertex(&spv, "main", &PipelineLayoutDesc::default()).unwrap();
+        let dis = disassemble_gfx12(&vs.code[..vs.exec_size / 4]);
+        let first = dis
+            .lines()
+            .map(|l| l.split("//").next().unwrap_or("").trim())
+            .find(|l| l.starts_with("v_") || l.starts_with("export") || l.contains("exec"))
+            .unwrap_or("");
+        assert!(
+            first.starts_with("s_mov_b32 exec_lo,"),
+            "exec is read before it is set, at `{first}`:\n{dis}"
+        );
+    }
+
+    /// A pixel wave launches with exactly its covered lanes, so a shader
+    /// whose derivatives read its quad enters whole quads before it
+    /// interpolates the coordinates they are taken of.
+    #[test]
+    fn a_pixel_shader_that_samples_runs_in_whole_quads() {
+        let spv = compile_glsl_stage(
+            "frag",
+            "#version 450\n\
+             layout(set = 0, binding = 0) uniform sampler2D tex;\n\
+             layout(location = 0) in vec2 uv;\n\
+             layout(location = 0) out vec4 color;\n\
+             void main() { color = texture(tex, uv); }\n",
+        );
+        let binding = BindingDesc {
+            binding: 0,
+            kind: BindingKind::CombinedImageSampler,
+            count: 1,
+        };
+        let layout = PipelineLayoutDesc {
+            sets: vec![SetLayoutDesc {
+                bindings: vec![binding],
+            }],
+            push_bytes: 0,
+        };
+        let ps = compile_pixel(&spv, "main", &layout).unwrap();
+        let dis = disassemble_gfx12(&ps.code[..ps.exec_size / 4]);
+        let first = dis
+            .lines()
+            .map(|l| l.split("//").next().unwrap_or("").trim())
+            .find(|l| l.starts_with("v_") || l.starts_with("ds_") || l.contains("exec"))
+            .unwrap_or("");
+        assert!(
+            first.starts_with("s_wqm_b32 exec_lo, exec_lo"),
+            "a sampling pixel shader leaves exact lanes at `{first}`:\n{dis}"
+        );
+        assert!(dis.contains("image_sample"), "{dis}");
+    }
+
+    #[test]
+    fn nothing_overwrites_what_an_export_reads() {
+        let spv = words(include_bytes!("../../vk/check/shaders/tri_rgb.vert.spv"));
+        let vs = compile_vertex(&spv, "main", &PipelineLayoutDesc::default()).unwrap();
+        let dis = disassemble_gfx12(&vs.code[..vs.exec_size / 4]);
+        let mut pending: Vec<String> = Vec::new();
+        for line in dis.lines() {
+            let line = line.split("//").next().unwrap_or("").trim();
+            let (op, args) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+            let args = args.trim();
+            let regs: Vec<String> = args.split(", ").map(|a| a.trim().to_string()).collect();
+            if op == "s_wait_expcnt" {
+                pending.clear();
+            } else if op == "export" {
+                pending.extend(
+                    regs[1..]
+                        .iter()
+                        .filter(|r| *r != "off" && !r.ends_with("done"))
+                        .cloned(),
+                );
+                pending.push("exec_lo".into());
+            } else if let Some(dst) = regs
+                .first()
+                .filter(|_| !op.starts_with("s_cbranch") && op != "s_branch")
+            {
+                assert!(
+                    !pending.contains(dst),
+                    "{line} overwrites a pending export's source:\n{dis}"
+                );
+            }
+        }
+    }
+}

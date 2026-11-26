@@ -1,0 +1,247 @@
+pub const MAX_SETS: usize = 4;
+
+/// Hardware limit on `COMPUTE_USER_DATA_0..15` on GFX12.
+pub const MAX_COMPUTE_USER_SGPRS: u8 = 16;
+
+/// Hardware limit on `SPI_SHADER_USER_DATA_{GS,PS}_0..31` on GFX12.
+pub const MAX_GRAPHICS_USER_SGPRS: u8 = 32;
+
+pub const MAX_COLOR_TARGETS: usize = 8;
+
+/// One descriptor slot in bytes: the largest descriptor the hardware has, an
+/// image's, so a layout does not change as descriptor kinds are added.
+pub const DESCRIPTOR_SLOT_BYTES: u32 = 32;
+
+/// The most bytes of descriptors a set may hold: a binding's offset in its
+/// set is a scalar load's immediate, which is signed 24 bits (`smem_load`).
+pub const MAX_SET_BYTES: u32 = 1 << 23;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BindingKind {
+    SingleSlot,
+    /// A combined image and sampler: the image's descriptor, then the sampler's.
+    CombinedImageSampler,
+}
+
+impl BindingKind {
+    #[inline]
+    pub const fn stride_bytes(self) -> u32 {
+        match self {
+            Self::SingleSlot => DESCRIPTOR_SLOT_BYTES,
+            Self::CombinedImageSampler => DESCRIPTOR_SLOT_BYTES * 2,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BindingDesc {
+    pub binding: u32,
+    pub kind: BindingKind,
+    pub count: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SetLayoutDesc {
+    pub bindings: Vec<BindingDesc>,
+}
+
+impl SetLayoutDesc {
+    /// Byte offset of `binding` in a set. Bindings are packed in binding
+    /// order, so it is the size of every binding numbered below it. The
+    /// driver places its sets by this function.
+    pub fn binding_offset(&self, binding: u32) -> Option<u32> {
+        self.bindings.iter().find(|b| b.binding == binding)?;
+        let below = self.bindings.iter().filter(|b| b.binding < binding);
+        below
+            .map(|b| b.kind.stride_bytes().checked_mul(b.count))
+            .sum()
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PipelineLayoutDesc {
+    pub sets: Vec<SetLayoutDesc>,
+    pub push_bytes: u32,
+}
+
+impl PipelineLayoutDesc {
+    pub fn binding_offset(&self, set: u32, binding: u32) -> Option<u32> {
+        self.sets.get(set as usize)?.binding_offset(binding)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PushLoc {
+    #[default]
+    None,
+    Inline {
+        sgpr: u8,
+        dwords: u8,
+    },
+    Indirect {
+        sgpr: u8,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ComputeUserData {
+    pub sets: [Option<u8>; MAX_SETS],
+    pub push: PushLoc,
+    pub grid_size: Option<u8>,
+    pub count: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComputeShader {
+    /// GFX12 machine code dwords, already padded with `s_code_end` for icache
+    /// prefetch safety; upload to 256-byte-aligned executable VRAM.
+    pub code: Vec<u32>,
+    pub exec_size: usize,
+    pub rsrc: [u32; 3],
+    pub resource_limits: u32,
+    pub workgroup: [u32; 3],
+    pub user_data: ComputeUserData,
+    pub lds_bytes: u32,
+    pub num_sgprs: u32,
+    pub num_vgprs: u32,
+}
+
+/// User SGPR assignments for a GFX12 NGG vertex shader (`SPI_SHADER_USER_DATA_GS_0..31`,
+/// hardware registers `s8..s39`, `count <= 32`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct VertexUserData {
+    /// First user SGPR of the 4-dword attribute ring buffer descriptor (`SQ_BUF_RSRC`),
+    /// 4-aligned (0 when present), allocated when the vertex shader exports varyings.
+    pub attr_ring: Option<u8>,
+    pub sets: [Option<u8>; MAX_SETS],
+    pub push: PushLoc,
+    /// First user SGPR of the 2-SGPR 64-bit vertex descriptor table VA (`16 B` per location),
+    /// allocated when the vertex shader reads any vertex input location.
+    pub vertex_table: Option<u8>,
+    /// User SGPR holding the 32-bit per-instance attribute bitmask (`bit loc = 1` => instanced).
+    pub per_instance: Option<u8>,
+    /// User SGPR holding `first_vertex` (direct) or `vertex_offset` (indexed).
+    pub base_vertex: Option<u8>,
+    pub base_instance: Option<u8>,
+    pub view_index: Option<u8>,
+    pub count: u8,
+}
+
+/// Compiled GFX12 wave32 NGG passthrough vertex shader (hardware GS stage).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VertexShader {
+    pub code: Vec<u32>,
+    pub exec_size: usize,
+    pub rsrc: [u32; 3],
+    pub user_data: VertexUserData,
+    pub inputs: u32,
+    /// Sorted SPIR-V varying output locations exported to the attribute ring;
+    /// `outputs[slot]` is stored at attribute ring offset `slot * 16`.
+    pub outputs: Vec<u8>,
+    pub num_sgprs: u32,
+    pub num_vgprs: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum InterpMode {
+    Smooth,
+    NoPerspective,
+    Flat,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PsInput {
+    pub location: u8,
+    pub mode: InterpMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ExportFormat {
+    #[default]
+    Zero,
+    R32,
+    Gr32,
+    Ar32,
+    Fp16Abgr,
+    Unorm16Abgr,
+    Snorm16Abgr,
+    Uint16Abgr,
+    Sint16Abgr,
+    Abgr32,
+}
+
+/// User SGPR assignments for a GFX12 pixel shader (`SPI_SHADER_USER_DATA_PS_0..31`,
+/// hardware registers `s0..s31`, followed by `prim_mask` at `s[count]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PixelUserData {
+    pub epilog_pc: u8,
+    pub sets: [Option<u8>; MAX_SETS],
+    pub push: PushLoc,
+    pub view_index: Option<u8>,
+    pub count: u8,
+}
+
+/// Compiled GFX12 wave32 pixel shader body; places outputs in `v[4*slot..4*slot+4]`
+/// (and optional `FragDepth` in `v[depth_vgpr]`) and jumps via `s_setpc_b64` to a
+/// format-keyed [`PixelTail`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PixelShader {
+    pub code: Vec<u32>,
+    pub exec_size: usize,
+    pub rsrc: [u32; 3],
+    pub user_data: PixelUserData,
+    /// Value for both `SPI_PS_INPUT_ENA` and `SPI_PS_INPUT_ADDR`.
+    pub spi_ps_input_ena: u32,
+    pub inputs: Vec<PsInput>,
+    pub outputs_written: u8,
+    /// True if location 0 index 1 (dual-source blend second output) is written at `v[4..8]`.
+    pub dual_src_written: bool,
+    pub writes_depth: bool,
+    pub depth_vgpr: u8,
+    /// True if `OpKill` / `OpDemoteToHelperInvocation` is present (`DB_SHADER_CONTROL.KILL_ENABLE`).
+    pub can_discard: bool,
+    pub early_fragment_tests: bool,
+    /// True if shader writes to storage buffers or images (`LATE_Z` required).
+    pub writes_memory: bool,
+    pub num_sgprs: u32,
+    pub num_vgprs: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct PixelTailKey {
+    pub formats: [ExportFormat; MAX_COLOR_TARGETS],
+    pub written_mask: u8,
+    pub dual_src: bool,
+    pub writes_depth: bool,
+    pub depth_vgpr: u8,
+    /// Bitmasks of MRTs whose target format is 8-bit or 10-bit integer (clamped before packing).
+    pub int8_mask: u8,
+    pub int10_mask: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PixelTail {
+    pub code: Vec<u32>,
+    pub exec_size: usize,
+    /// Minimum VGPRs required by the tail (`RSRC1_PS.VGPRS = max(body, tail)`).
+    pub num_vgprs: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompileError {
+    pub msg: String,
+}
+
+impl CompileError {
+    pub fn new(msg: impl Into<String>) -> Self {
+        Self { msg: msg.into() }
+    }
+}
+
+impl core::fmt::Display for CompileError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(&self.msg)
+    }
+}
+
+impl std::error::Error for CompileError {}

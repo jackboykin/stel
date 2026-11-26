@@ -1,0 +1,740 @@
+use std::collections::{HashMap, HashSet};
+
+use crate::ir::{Bank, BinOp, BlockId, CmpOp, Function, Op, Val, ValInfo};
+use crate::record::{
+    CompileError, ComputeUserData, MAX_SETS, PipelineLayoutDesc, PixelUserData, PsInput, PushLoc,
+    VertexUserData,
+};
+use crate::spirv::{Constant, SpvConst, SpvFunc, SpvInst, SpvModule, SpvType};
+use crate::spirv_defs as spv;
+use crate::structure::{self, Body};
+
+mod arith;
+mod divergence;
+mod flow;
+mod image;
+mod memory;
+mod pixel;
+mod ssa;
+mod stage;
+mod vertex;
+
+pub use pixel::lower_pixel;
+pub use stage::lower_compute;
+pub use vertex::lower_vertex;
+
+#[derive(Debug, Clone)]
+enum LoweredVal {
+    Scalar(Val),
+    Vec(Vec<Val>),
+    Ptr(Ptr),
+}
+
+#[derive(Debug, Clone)]
+enum Ptr {
+    /// Storage or uniform buffer: `(rsrc_s4, byte_offset_val, coherent)`.
+    Buffer {
+        rsrc: Val,
+        offset: AddrExpr,
+        coherent: bool,
+        pointee_ty: u32,
+    },
+    Image {
+        rsrc: Val,
+        sampler: Option<Val>,
+        dim: u8,
+        coherent: bool,
+    },
+    Sampler(Val),
+    PushConst {
+        offset: AddrExpr,
+        pointee_ty: u32,
+    },
+    Workgroup {
+        offset: AddrExpr,
+        pointee_ty: u32,
+    },
+    LocalVar {
+        slot: usize,
+        base: usize,
+        pointee_ty: u32,
+    },
+    Builtin {
+        builtin: u32,
+        comp: Option<usize>,
+    },
+    StageInput {
+        vals: Vec<Val>,
+        comp: Option<usize>,
+    },
+    OutputStruct {
+        struct_ty: u32,
+    },
+    ConstArray {
+        elems: Vec<Vec<u32>>,
+        idx: Option<Val>,
+        comp: Option<usize>,
+    },
+}
+
+pub struct LoweredCompute {
+    pub func: Function,
+    pub user_data: ComputeUserData,
+}
+
+pub struct LoweredVertex {
+    pub func: Function,
+    pub user_data: VertexUserData,
+    pub inputs: u32,
+    pub outputs: Vec<u8>,
+    pub uses_instance_id: bool,
+}
+
+pub struct LoweredPixel {
+    pub func: Function,
+    pub user_data: PixelUserData,
+    pub spi_ps_input_ena: u32,
+    pub inputs: Vec<PsInput>,
+    pub outputs_written: u8,
+    pub dual_src_written: bool,
+    pub writes_depth: bool,
+    pub depth_vgpr: u8,
+    pub can_discard: bool,
+    pub early_fragment_tests: bool,
+    pub writes_memory: bool,
+}
+
+#[derive(Debug, Clone)]
+enum AddrExpr {
+    Const(u32),
+    Dyn(Val, u32),
+}
+
+impl LoweredVal {
+    fn as_scalar(&self) -> Result<Val, CompileError> {
+        match self {
+            Self::Scalar(v) => Ok(*v),
+            Self::Vec(vs) if vs.len() == 1 => Ok(vs[0]),
+            _ => Err(CompileError::new("expected scalar lowered value")),
+        }
+    }
+
+    fn from_components(c: Vec<Val>) -> Self {
+        match c[..] {
+            [v] => Self::Scalar(v),
+            _ => Self::Vec(c),
+        }
+    }
+
+    fn as_components(&self) -> Result<Vec<Val>, CompileError> {
+        match self {
+            Self::Scalar(v) => Ok(vec![*v]),
+            Self::Vec(vs) => Ok(vs.clone()),
+            Self::Ptr(_) => Err(CompileError::new("expected data value, found pointer")),
+        }
+    }
+}
+
+struct LocalVarInfo {
+    bank: Bank,
+}
+
+fn spv_scalar_count(spv: &SpvModule, ty_id: u32) -> Result<usize, CompileError> {
+    match spv.types.get(&ty_id) {
+        Some(SpvType::Bool | SpvType::Int { bits: 32, .. } | SpvType::Float { bits: 32 }) => Ok(1),
+        Some(SpvType::Vector { count, .. }) => Ok(*count as usize),
+        other => Err(CompileError::new(format!(
+            "unsupported stage IO scalar/vector type {ty_id}: {other:?}"
+        ))),
+    }
+}
+
+fn collect_referenced_ids(f: &SpvFunc) -> HashSet<u32> {
+    let mut set = HashSet::new();
+    for b in &f.blocks {
+        for inst in &b.insts {
+            for &op in &inst.operands {
+                set.insert(op);
+            }
+        }
+    }
+    set
+}
+
+struct Analysis {
+    blk_by_label: HashMap<u32, usize>,
+    div: divergence::Divergence,
+    tree: Option<Body>,
+}
+
+#[inline]
+fn need_op(ops: &[u32], idx: usize, what: &str) -> Result<u32, CompileError> {
+    ops.get(idx)
+        .copied()
+        .ok_or_else(|| CompileError::new(format!("{what}: missing operand {idx}")))
+}
+
+#[inline]
+fn need_result(inst: &SpvInst, what: &str) -> Result<u32, CompileError> {
+    inst.result
+        .ok_or_else(|| CompileError::new(format!("{what}: missing result id")))
+}
+
+#[inline]
+fn need_ty(inst: &SpvInst, what: &str) -> Result<u32, CompileError> {
+    inst.ty
+        .ok_or_else(|| CompileError::new(format!("{what}: missing result type")))
+}
+
+fn analyze_function(spv: &SpvModule, f: &SpvFunc) -> Result<Analysis, CompileError> {
+    let blk_by_label = f
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.label, i))
+        .collect();
+    let types: HashMap<u32, u32> = f
+        .blocks
+        .iter()
+        .flat_map(|b| b.insts.iter())
+        .filter_map(|i| Some((i.result?, i.ty?)))
+        .collect();
+    let bits = |id: u32| {
+        let ty = types
+            .get(&id)
+            .copied()
+            .or_else(|| spv.constants.get(&id).map(|c| c.ty))?;
+        match spv.types.get(&ty) {
+            Some(SpvType::Int { bits, .. }) => Some(*bits),
+            _ => None,
+        }
+    };
+    let tree = structure::build(f, &bits)?;
+    let div = divergence::analyze(spv, f, &tree);
+    Ok(Analysis {
+        blk_by_label,
+        div,
+        tree: Some(tree),
+    })
+}
+
+struct LowerCtx<'a> {
+    spv: &'a SpvModule,
+    spv_fn: &'a SpvFunc,
+    layout: &'a PipelineLayoutDesc,
+    func: &'a mut Function,
+    analysis: Analysis,
+    lds_offsets: HashMap<u32, u32>,
+    push_loc: PushLoc,
+    entry_blk: BlockId,
+    exit_blk: BlockId,
+    vals: HashMap<u32, LoweredVal>,
+    set_va_sgprs: [Option<Val>; MAX_SETS],
+    push_inline_sgprs: Vec<Val>,
+    push_indirect_va: Option<Val>,
+    grid_size_sgpr: Option<Val>,
+    buf_rsrc_cache: HashMap<(u32, u32), Val>,
+    img_rsrc_cache: HashMap<(u32, u32), Val>,
+    local_id_packed: Option<Val>,
+    workgroup_id_vals: [Option<Val>; 3],
+    vs_vertex_index: Option<Val>,
+    vs_instance_index: Option<Val>,
+    vs_pos_slot: Option<usize>,
+    vs_psize_slot: Option<usize>,
+    ps_frag_coord: Option<[Val; 4]>,
+    ps_front_face: Option<Val>,
+    view_index: Option<Val>,
+    /// The pixel stage runs in whole quads (`ExecWqm` at entry), so quad
+    /// neighbours' values exist for implicit derivatives.
+    whole_quads: bool,
+    local_vars: Vec<LocalVarInfo>,
+    local_var_id_to_slot: HashMap<u32, usize>,
+    /// Per `(block, slot, comp)` current SSA value (Braun et al. SSA construction).
+    var_defs: HashMap<(BlockId, usize, usize), Val>,
+    incomplete_phis: HashMap<BlockId, Vec<(Val, usize, usize)>>,
+    sealed: HashSet<BlockId>,
+    /// Linear predecessors: the branches the program takes.
+    ir_preds: HashMap<BlockId, Vec<BlockId>>,
+    /// Logical predecessors: the edges lanes take (see `flow`).
+    lpreds: HashMap<BlockId, Vec<BlockId>>,
+    placed: Vec<BlockId>,
+    layout_base: usize,
+    joins: Vec<flow::Join>,
+    frames: Vec<flow::Frame>,
+    /// Where the program goes once every lane of the current region has left.
+    /// (block, whether it sets exec outright rather than ORing into it).
+    resume: Vec<(BlockId, bool)>,
+    loop_joins: HashMap<usize, flow::LoopJoins>,
+    switch_exits: HashMap<usize, usize>,
+    bank_log: Vec<usize>,
+    zero_vals: HashSet<Val>,
+    phis_resolved: HashSet<u32>,
+}
+
+impl<'a> LowerCtx<'a> {
+    fn new(
+        spv: &'a SpvModule,
+        spv_fn: &'a SpvFunc,
+        layout: &'a PipelineLayoutDesc,
+        func: &'a mut Function,
+        analysis: Analysis,
+        lds_offsets: HashMap<u32, u32>,
+        push_loc: PushLoc,
+    ) -> Self {
+        Self {
+            spv,
+            spv_fn,
+            layout,
+            func,
+            analysis,
+            lds_offsets,
+            push_loc,
+            entry_blk: BlockId(0),
+            exit_blk: BlockId(0),
+            vals: HashMap::new(),
+            set_va_sgprs: [None; MAX_SETS],
+            push_inline_sgprs: Vec::new(),
+            push_indirect_va: None,
+            grid_size_sgpr: None,
+            buf_rsrc_cache: HashMap::new(),
+            img_rsrc_cache: HashMap::new(),
+            local_id_packed: None,
+            workgroup_id_vals: [None; 3],
+            vs_vertex_index: None,
+            vs_instance_index: None,
+            vs_pos_slot: None,
+            vs_psize_slot: None,
+            ps_frag_coord: None,
+            ps_front_face: None,
+            view_index: None,
+            whole_quads: false,
+            local_vars: Vec::new(),
+            local_var_id_to_slot: HashMap::new(),
+            var_defs: HashMap::new(),
+            incomplete_phis: HashMap::new(),
+            sealed: HashSet::new(),
+            ir_preds: HashMap::new(),
+            lpreds: HashMap::new(),
+            placed: Vec::new(),
+            layout_base: 0,
+            joins: Vec::new(),
+            frames: Vec::new(),
+            resume: Vec::new(),
+            loop_joins: HashMap::new(),
+            switch_exits: HashMap::new(),
+            bank_log: Vec::new(),
+            zero_vals: HashSet::new(),
+            phis_resolved: HashSet::new(),
+        }
+    }
+
+    fn extract_const_array(&self, const_id: u32) -> Option<Vec<Vec<u32>>> {
+        let c = self.spv.constants.get(&const_id)?;
+        let SpvConst::Composite(elem_ids) = &c.val else {
+            return None;
+        };
+        if !matches!(self.spv.types.get(&c.ty), Some(SpvType::Array { .. })) {
+            return None;
+        }
+        let mut out = Vec::with_capacity(elem_ids.len());
+        for &eid in elem_ids {
+            let ec = self.spv.constants.get(&eid)?;
+            match &ec.val {
+                SpvConst::Scalar(v) => out.push(vec![*v]),
+                SpvConst::Bool(b) => out.push(vec![*b as u32]),
+                SpvConst::Composite(cs) => {
+                    let mut v = Vec::with_capacity(cs.len());
+                    for &cid in cs {
+                        v.push(self.spv.const_u32(cid)?);
+                    }
+                    out.push(v);
+                }
+                SpvConst::Null => {
+                    let n = spv_scalar_count(self.spv, ec.ty).ok()?;
+                    out.push(vec![0u32; n]);
+                }
+                SpvConst::Scalar64(_) => return None,
+            }
+        }
+        Some(out)
+    }
+
+    fn add_ir_pred(&mut self, blk: BlockId, pred: BlockId) {
+        let ps = self.ir_preds.entry(blk).or_default();
+        if !ps.contains(&pred) {
+            ps.push(pred);
+        }
+    }
+
+    fn flat_components(&self, ty_id: u32) -> Result<usize, CompileError> {
+        match self.spv.types.get(&ty_id) {
+            Some(SpvType::Struct { fields }) => {
+                fields.iter().map(|&f| self.flat_components(f)).sum()
+            }
+            Some(&SpvType::Array { elem, len_const }) => {
+                let len = self
+                    .spv
+                    .const_u32(len_const)
+                    .ok_or_else(|| CompileError::new("array length is not a constant"))?;
+                Ok(len as usize * self.flat_components(elem)?)
+            }
+            _ => self.scalar_component_count(ty_id),
+        }
+    }
+
+    fn scalar_component_count(&self, ty_id: u32) -> Result<usize, CompileError> {
+        match self.spv.types.get(&ty_id) {
+            Some(SpvType::Bool | SpvType::Int { bits: 32, .. } | SpvType::Float { bits: 32 }) => {
+                Ok(1)
+            }
+            Some(SpvType::Vector { count, .. }) => Ok(*count as usize),
+            other => Err(CompileError::new(format!(
+                "unsupported scalar/vector type {ty_id}: {other:?}"
+            ))),
+        }
+    }
+
+    fn emit_const_s(&mut self, blk: BlockId, v: u32) -> Val {
+        self.func.emit(blk, ValInfo::S1, Op::Const(v))
+    }
+
+    fn ensure_vgpr(&mut self, blk: BlockId, v: Val) -> Val {
+        match self.func.info(v).bank {
+            Bank::Vgpr => v,
+            Bank::Sgpr => self.func.emit(blk, ValInfo::V1, Op::Copy(v)),
+            Bank::Scc => {
+                let one = self.emit_const_s(blk, 1);
+                let zero = self.emit_const_s(blk, 0);
+                let s = self.func.emit(
+                    blk,
+                    ValInfo::S1,
+                    Op::Select {
+                        cond: v,
+                        if_true: one,
+                        if_false: zero,
+                    },
+                );
+                self.func.emit(blk, ValInfo::V1, Op::Copy(s))
+            }
+            Bank::Vcc => {
+                let one = self.emit_const_s(blk, 1);
+                let zero = self.emit_const_s(blk, 0);
+                let vz = self.func.emit(blk, ValInfo::V1, Op::Copy(zero));
+                self.func.emit(
+                    blk,
+                    ValInfo::V1,
+                    Op::Select {
+                        cond: v,
+                        if_false: vz,
+                        if_true: one,
+                    },
+                )
+            }
+        }
+    }
+
+    fn ensure_bank(&mut self, blk: BlockId, v: Val, want: Bank) -> Val {
+        let got = self.func.info(v).bank;
+        if got == want {
+            return v;
+        }
+        match want {
+            Bank::Vgpr => self.ensure_vgpr(blk, v),
+            Bank::Sgpr => match got {
+                Bank::Scc => {
+                    let one = self.emit_const_s(blk, 1);
+                    let zero = self.emit_const_s(blk, 0);
+                    self.func.emit(
+                        blk,
+                        ValInfo::S1,
+                        Op::Select {
+                            cond: v,
+                            if_true: one,
+                            if_false: zero,
+                        },
+                    )
+                }
+                Bank::Vgpr => self.func.emit(blk, ValInfo::S1, Op::ReadFirstLane(v)),
+                Bank::Vcc => self.func.emit(blk, ValInfo::S1, Op::Copy(v)),
+                Bank::Sgpr => v,
+            },
+            Bank::Vcc => self.ensure_vcc(blk, v),
+            Bank::Scc => {
+                let s = self.ensure_bank(blk, v, Bank::Sgpr);
+                let zero = self.emit_const_s(blk, 0);
+                self.func
+                    .emit(blk, ValInfo::SCC, Op::Cmp(CmpOp::NeU32, s, zero))
+            }
+        }
+    }
+
+    fn ensure_vcc(&mut self, blk: BlockId, v: Val) -> Val {
+        match self.func.info(v).bank {
+            Bank::Vcc => v,
+            Bank::Vgpr => {
+                let zero = self.emit_const_s(blk, 0);
+                self.func
+                    .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::NeU32, v, zero))
+            }
+            Bank::Sgpr => {
+                let vg = self.ensure_vgpr(blk, v);
+                let zero = self.emit_const_s(blk, 0);
+                self.func
+                    .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::NeU32, vg, zero))
+            }
+            Bank::Scc => {
+                let all = self.emit_const_s(blk, 0xffff_ffff);
+                let zero = self.emit_const_s(blk, 0);
+                self.func.emit(
+                    blk,
+                    ValInfo::VCC,
+                    Op::Select {
+                        cond: v,
+                        if_true: all,
+                        if_false: zero,
+                    },
+                )
+            }
+        }
+    }
+
+    fn get_val(&mut self, blk: BlockId, id: u32) -> Result<LoweredVal, CompileError> {
+        if let Some(v) = self.vals.get(&id) {
+            return Ok(v.clone());
+        }
+        if let Some(c) = self.spv.constants.get(&id).cloned() {
+            return self.lower_const(blk, &c);
+        }
+        Err(CompileError::new(format!("undefined spir-v id %{id}")))
+    }
+
+    fn lower_const(&mut self, blk: BlockId, c: &Constant) -> Result<LoweredVal, CompileError> {
+        match &c.val {
+            SpvConst::Bool(b) => Ok(LoweredVal::Scalar(self.emit_const_s(blk, *b as u32))),
+            SpvConst::Scalar(v) => Ok(LoweredVal::Scalar(self.emit_const_s(blk, *v))),
+            SpvConst::Scalar64(_) => Err(CompileError::new(
+                "64-bit scalar constants not yet supported",
+            )),
+            SpvConst::Composite(elems) => {
+                let mut vs = Vec::with_capacity(elems.len());
+                for &eid in elems {
+                    vs.push(self.get_val(blk, eid)?.as_scalar()?);
+                }
+                Ok(LoweredVal::Vec(vs))
+            }
+            SpvConst::Null => {
+                let n = self.scalar_component_count(c.ty)?;
+                if n == 1 {
+                    Ok(LoweredVal::Scalar(self.emit_const_s(blk, 0)))
+                } else {
+                    let mut vs = Vec::with_capacity(n);
+                    for _ in 0..n {
+                        vs.push(self.emit_const_s(blk, 0));
+                    }
+                    Ok(LoweredVal::Vec(vs))
+                }
+            }
+        }
+    }
+
+    fn is_divergent_bin(&self, a: Val, b: Val) -> bool {
+        self.func.info(a).bank == Bank::Vgpr || self.func.info(b).bank == Bank::Vgpr
+    }
+
+    fn lower_inst(&mut self, blk: BlockId, inst: &SpvInst) -> Result<BlockId, CompileError> {
+        let op = inst.opcode;
+        match op {
+            spv::OPUNDEF => {
+                let ty = need_ty(inst, "OpUndef")?;
+                let res = need_result(inst, "OpUndef")?;
+                let n = self.scalar_component_count(ty)?;
+                if n == 1 {
+                    let v = self.func.emit(blk, ValInfo::S1, Op::Undef);
+                    self.vals.insert(res, LoweredVal::Scalar(v));
+                } else {
+                    let vs = (0..n)
+                        .map(|_| self.func.emit(blk, ValInfo::S1, Op::Undef))
+                        .collect();
+                    self.vals.insert(res, LoweredVal::Vec(vs));
+                }
+            }
+            spv::OPACCESSCHAIN | spv::OPINBOUNDSACCESSCHAIN => {
+                let res = need_result(inst, "OpAccessChain")?;
+                let base_id = need_op(&inst.operands, 0, "OpAccessChain")?;
+                let base = self.get_val(blk, base_id)?;
+                let ptr = match base {
+                    LoweredVal::Ptr(p) => p,
+                    _ => return Err(CompileError::new("OpAccessChain base is not a pointer")),
+                };
+                let indices = &inst.operands[1..];
+                let new_ptr = self.lower_access_chain(blk, ptr, indices)?;
+                self.vals.insert(res, LoweredVal::Ptr(new_ptr));
+            }
+            spv::OPLOAD => {
+                let res = need_result(inst, "OpLoad")?;
+                let res_ty = need_ty(inst, "OpLoad")?;
+                let ptr_id = need_op(&inst.operands, 0, "OpLoad")?;
+                let ptr = match self.get_val(blk, ptr_id)? {
+                    LoweredVal::Ptr(p) => p,
+                    _ => return Err(CompileError::new("OpLoad operand is not a pointer")),
+                };
+                let loaded = self.lower_load(blk, ptr, res_ty)?;
+                self.vals.insert(res, loaded);
+            }
+            spv::OPSTORE => {
+                let ptr_id = need_op(&inst.operands, 0, "OpStore")?;
+                let val_id = need_op(&inst.operands, 1, "OpStore")?;
+                let ptr = match self.get_val(blk, ptr_id)? {
+                    LoweredVal::Ptr(p) => p,
+                    _ => return Err(CompileError::new("OpStore target is not a pointer")),
+                };
+                if let Ptr::ConstArray { .. } = ptr {
+                    let elems = self.extract_const_array(val_id).ok_or_else(|| {
+                        CompileError::new(
+                            "array local variable only supports constant array initializers",
+                        )
+                    })?;
+                    self.vals.insert(
+                        ptr_id,
+                        LoweredVal::Ptr(Ptr::ConstArray {
+                            elems,
+                            idx: None,
+                            comp: None,
+                        }),
+                    );
+                } else {
+                    let val = self.get_val(blk, val_id)?;
+                    self.lower_store(blk, ptr, val)?;
+                }
+            }
+            spv::OPIMAGEREAD
+            | spv::OPIMAGEWRITE
+            | spv::OPSAMPLEDIMAGE
+            | spv::OPIMAGE
+            | spv::OPIMAGESAMPLEIMPLICITLOD
+            | spv::OPIMAGESAMPLEEXPLICITLOD
+            | spv::OPIMAGESAMPLEPROJIMPLICITLOD
+            | spv::OPIMAGEFETCH => self.lower_image(blk, inst)?,
+            spv::OPDPDX
+            | spv::OPDPDY
+            | spv::OPFWIDTH
+            | spv::OPDPDXFINE
+            | spv::OPDPDYFINE
+            | spv::OPFWIDTHFINE
+            | spv::OPDPDXCOARSE
+            | spv::OPDPDYCOARSE
+            | spv::OPFWIDTHCOARSE => self.lower_derivative(blk, inst)?,
+            spv::OPARRAYLENGTH => self.lower_array_length(blk, inst)?,
+            spv::OPDEMOTETOHELPERINVOCATION => {
+                let cur = self.func.emit(blk, ValInfo::S1, Op::ExecRead);
+                self.func.emit_void(blk, Op::ExecMaskOff(cur));
+            }
+            spv::OPVECTORTIMESSCALAR => {
+                let res = need_result(inst, "OpVectorTimesScalar")?;
+                let vec_id = need_op(&inst.operands, 0, "OpVectorTimesScalar")?;
+                let sc_id = need_op(&inst.operands, 1, "OpVectorTimesScalar")?;
+                let vec = self.get_val(blk, vec_id)?.as_components()?;
+                let sc = self.get_val(blk, sc_id)?.as_scalar()?;
+                let out: Vec<Val> = vec
+                    .into_iter()
+                    .map(|v| {
+                        self.func
+                            .emit(blk, ValInfo::V1, Op::Bin(BinOp::MulF, v, sc))
+                    })
+                    .collect();
+                self.vals.insert(res, LoweredVal::Vec(out));
+            }
+            spv::OPCOMPOSITECONSTRUCT => {
+                let res = need_result(inst, "OpCompositeConstruct")?;
+                let mut comps = Vec::new();
+                for &oid in &inst.operands {
+                    comps.extend(self.get_val(blk, oid)?.as_components()?);
+                }
+                self.vals.insert(res, LoweredVal::Vec(comps));
+            }
+            spv::OPCOMPOSITEEXTRACT => {
+                let res = need_result(inst, "OpCompositeExtract")?;
+                let src_id = need_op(&inst.operands, 0, "OpCompositeExtract")?;
+                let idx = need_op(&inst.operands, 1, "OpCompositeExtract")? as usize;
+                let comps = self.get_val(blk, src_id)?.as_components()?;
+                let v = *comps
+                    .get(idx)
+                    .ok_or_else(|| CompileError::new("OpCompositeExtract index out of bounds"))?;
+                self.vals.insert(res, LoweredVal::Scalar(v));
+            }
+            spv::OPCOMPOSITEINSERT => {
+                let res = need_result(inst, "OpCompositeInsert")?;
+                let elem_id = need_op(&inst.operands, 0, "OpCompositeInsert")?;
+                let comp_id = need_op(&inst.operands, 1, "OpCompositeInsert")?;
+                let idx = need_op(&inst.operands, 2, "OpCompositeInsert")? as usize;
+                let elem = self.get_val(blk, elem_id)?.as_scalar()?;
+                let mut comps = self.get_val(blk, comp_id)?.as_components()?;
+                if idx >= comps.len() {
+                    return Err(CompileError::new("OpCompositeInsert index out of bounds"));
+                }
+                comps[idx] = elem;
+                self.vals.insert(res, LoweredVal::Vec(comps));
+            }
+            spv::OPVECTORSHUFFLE => {
+                let res = need_result(inst, "OpVectorShuffle")?;
+                let a_id = need_op(&inst.operands, 0, "OpVectorShuffle")?;
+                let b_id = need_op(&inst.operands, 1, "OpVectorShuffle")?;
+                let a = self.get_val(blk, a_id)?.as_components()?;
+                let b = self.get_val(blk, b_id)?.as_components()?;
+                let mut out = Vec::with_capacity(inst.operands.len() - 2);
+                for &idx in &inst.operands[2..] {
+                    let i = idx as usize;
+                    let v = if i < a.len() {
+                        a[i]
+                    } else if i - a.len() < b.len() {
+                        b[i - a.len()]
+                    } else {
+                        self.func.emit(blk, ValInfo::S1, Op::Undef)
+                    };
+                    out.push(v);
+                }
+                self.vals.insert(res, LoweredVal::Vec(out));
+            }
+            spv::OPBITCAST => {
+                let res = need_result(inst, "OpBitcast")?;
+                let src_id = need_op(&inst.operands, 0, "OpBitcast")?;
+                let v = self.get_val(blk, src_id)?;
+                self.vals.insert(res, v);
+            }
+            spv::OPCONTROLBARRIER => {
+                let exec_scope = inst
+                    .operands
+                    .first()
+                    .and_then(|&id| self.spv.const_u32(id))
+                    .unwrap_or(spv::SCOPE_WORKGROUP);
+                if exec_scope == spv::SCOPE_WORKGROUP {
+                    self.func.emit_void(blk, Op::WorkgroupBarrier);
+                }
+            }
+            spv::OPMEMORYBARRIER => {
+                // Memory ordering handled via waitcnt + coherent cache policy bits.
+            }
+            spv::OPEXTINST => {
+                let res = need_result(inst, "OpExtInst")?;
+                let set_id = need_op(&inst.operands, 0, "OpExtInst")?;
+                if self.spv.glsl_std_450 != Some(set_id) {
+                    return Err(CompileError::new(
+                        "unsupported OpExtInst set (only GLSL.std.450)",
+                    ));
+                }
+                let ext_op = need_op(&inst.operands, 1, "OpExtInst")?;
+                let args = &inst.operands[2..];
+                let out = self.lower_glsl450(blk, ext_op, args)?;
+                self.vals.insert(res, out);
+            }
+            _ => {
+                let res = inst.result.ok_or_else(|| {
+                    CompileError::new(format!("unsupported void spir-v opcode {op}"))
+                })?;
+                let out = self.lower_alu(blk, op, &inst.operands)?;
+                self.vals.insert(res, out);
+            }
+        }
+        Ok(blk)
+    }
+}
