@@ -32,8 +32,8 @@ use super::super::mes::v12_api_defs::{
 };
 use super::super::nbif::v6_3_1_regs as nbif;
 use super::super::pm4_defs::{
-    PACKET3_DMA_DATA, PACKET3_DMA_DATA_SRC_SEL_SHIFT, PACKET3_INDIRECT_BUFFER, PACKET3_RELEASE_MEM,
-    PACKET3_WRITE_DATA,
+    PACKET_TYPE3, PACKET3_DMA_DATA, PACKET3_DMA_DATA_SRC_SEL_SHIFT, PACKET3_INDIRECT_BUFFER,
+    PACKET3_NOP, PACKET3_RELEASE_MEM, PACKET3_WAIT_REG_MEM, PACKET3_WRITE_DATA,
 };
 use super::super::pm4_fields::{PFP_INDIRECT_BUFFER_IB_SIZE, PFP_INDIRECT_BUFFER_INHERIT_VMID};
 use super::super::psp::gfx_if_defs::{
@@ -55,7 +55,8 @@ use super::super::smu::v14_0_2_defs::{
     PPSMC_RESULT_OK, SMU_METRICS_METRICS_COUNTER, SMU_METRICS_SIZE, TABLE_SMU_METRICS,
 };
 use super::super::vm_defs::{
-    AMDGPU_PDE_PTE_GFX12, AMDGPU_PTE_EXECUTABLE, AMDGPU_PTE_VALID, AMDGPU_PTE_WRITEABLE,
+    AMDGPU_PDE_PTE_GFX12, AMDGPU_PTE_EXECUTABLE, AMDGPU_PTE_IS_PTE, AMDGPU_PTE_READABLE,
+    AMDGPU_PTE_VALID, AMDGPU_PTE_WRITEABLE,
 };
 
 use super::{
@@ -160,6 +161,11 @@ impl OracleState {
             if (sched & 0x80) != 0 {
                 self.rlc_sched_before_mes_enable = true;
             }
+        }
+
+        if addr == reg_addr(BASE_NBIF, nbif::BIF_BX_PF0_HDP_MEM_COHERENCY_FLUSH_CNTL) {
+            self.poll_user_gfx_queues();
+            return;
         }
 
         // SMN indirect read via NBIF RSMU_INDEX -> RSMU_DATA (`nbif_v6_3_1.c:449-463`).
@@ -544,18 +550,6 @@ impl OracleState {
         }
     }
 
-    /// Act on doorbells rung through the cpu view since the last look.
-    pub(super) fn sync_doorbells(&mut self) {
-        for i in 0..self.doorbell_page.len() {
-            // SAFETY: in bounds; queue owners write this page through a raw view.
-            let now = unsafe { core::ptr::read_volatile(self.doorbell_page.as_ptr().add(i)) };
-            if now != self.doorbell_seen[i] {
-                self.doorbell_seen[i] = now;
-                self.handle_doorbell((i * 2) as u32, now);
-            }
-        }
-    }
-
     pub(super) fn handle_doorbell(&mut self, dword_index: u32, val: u64) {
         for pipe in 0..2usize {
             if self.mes_pipe_db[pipe] == dword_index && self.mes_pipe_ring[pipe] != 0 {
@@ -568,7 +562,17 @@ impl OracleState {
             .iter()
             .position(|q| q.active && q.doorbell_dword == dword_index)
         {
-            self.process_user_gfx_queue(idx, val);
+            self.user_queues[idx].wptr_dw = val;
+            self.process_user_gfx_queue(idx);
+        }
+    }
+
+    pub(super) fn poll_user_gfx_queues(&mut self) {
+        for idx in 0..self.user_queues.len() {
+            let q = self.user_queues[idx];
+            if q.active && q.rptr_dw < q.wptr_dw {
+                self.process_user_gfx_queue(idx);
+            }
         }
     }
 
@@ -648,16 +652,25 @@ impl OracleState {
                         self.mes_pipe_rptr[0] = 0;
                     } else if pipe == 0 && qtype == 0 {
                         let root_pd = self.read_u64_vram(slot_off + 8) & !0xfff;
-                        let ring_lo = self.read_u32_vram(mqd_off + 136 * 4) as u64;
-                        let ring_hi = self.read_u32_vram(mqd_off + 137 * 4) as u64;
+                        let ring_lo = self.read_u32_vram(mqd_off + gc::GMQD_CP_GFX_HQD_BASE) as u64;
+                        let ring_hi =
+                            self.read_u32_vram(mqd_off + gc::GMQD_CP_GFX_HQD_BASE_HI) as u64;
                         let ring_va = (ring_lo | (ring_hi << 32)) << 8;
+                        let wptr_lo =
+                            self.read_u32_vram(mqd_off + gc::GMQD_CP_RB_WPTR_POLL_ADDR_LO) as u64;
+                        let wptr_hi =
+                            self.read_u32_vram(mqd_off + gc::GMQD_CP_RB_WPTR_POLL_ADDR_HI) as u64;
+                        let wptr_va = wptr_lo | (wptr_hi << 32);
                         let q_dwords = self.read_u32_vram(slot_off + 120) as u64;
                         self.user_queues.push(MappedUserQueue {
                             ring_va,
+                            wptr_va,
                             ring_dwords: q_dwords,
                             doorbell_dword: db,
                             root_pd_vram: root_pd,
                             rptr_dw: 0,
+                            wptr_dw: 0,
+                            ib_rptr: 0,
                             active: true,
                         });
                     }
@@ -686,7 +699,9 @@ impl OracleState {
         }
     }
 
-    /// Walk to `va`'s vram offset, refusing a leaf lacking any `need` bit.
+    /// Walk GFX12 4-level page tables (`PDB2 -> PDB1 -> PDB0 [-> PTB]`,
+    /// `gmc_v12_0.c:450-483`, `amdgpu_vm.h:57-68, 140`) to `va`'s vram offset,
+    /// refusing any leaf lacking `AMDGPU_PTE_VALID` or any bit in `need`.
     fn translate_va(&self, root_pd_phys: u64, va: u64, need: u64) -> Option<u64> {
         let idx2 = (va >> 39) & 0x1ff;
         let idx1 = (va >> 30) & 0x1ff;
@@ -694,60 +709,117 @@ impl OracleState {
 
         let root_pd_vram = root_pd_phys.checked_sub(MOCK_FB_OFFSET)?;
         let pde2 = self.read_u64_vram(root_pd_vram + idx2 * 8);
-        if pde2 & AMDGPU_PTE_VALID == 0 {
+        if pde2 & AMDGPU_PTE_VALID == 0 || pde2 & AMDGPU_PDE_PTE_GFX12 != 0 {
             return None;
         }
         let pdb1 = (pde2 & 0x0000_ffff_ffff_f000).checked_sub(MOCK_FB_OFFSET)?;
         let pde1 = self.read_u64_vram(pdb1 + idx1 * 8);
-        if pde1 & AMDGPU_PTE_VALID == 0 {
+        if pde1 & AMDGPU_PTE_VALID == 0 || pde1 & AMDGPU_PDE_PTE_GFX12 != 0 {
             return None;
         }
         let pdb0 = (pde1 & 0x0000_ffff_ffff_f000).checked_sub(MOCK_FB_OFFSET)?;
         let pde0 = self.read_u64_vram(pdb0 + idx0 * 8);
-        if pde0 & AMDGPU_PTE_VALID == 0 || pde0 & AMDGPU_PDE_PTE_GFX12 == 0 || pde0 & need != need {
+        if pde0 & AMDGPU_PTE_VALID == 0 {
             return None;
         }
-        let blk_vram = (pde0 & 0x0000_ffff_ffe0_0000).checked_sub(MOCK_FB_OFFSET)?;
-        Some(blk_vram + (va & 0x001f_ffff))
+        if pde0 & AMDGPU_PDE_PTE_GFX12 != 0 {
+            // 2 MiB huge-page leaf at PDB0 (`AMDGPU_PDE_PTE_GFX12`, bit 63).
+            if pde0 & need != need {
+                return None;
+            }
+            let blk_vram = (pde0 & 0x0000_ffff_ffe0_0000).checked_sub(MOCK_FB_OFFSET)?;
+            Some(blk_vram + (va & 0x001f_ffff))
+        } else {
+            // 4 KiB leaf PTE in PTB (`gmc_v12_0.c:450-469`).
+            let ptb = (pde0 & 0x0000_ffff_ffff_f000).checked_sub(MOCK_FB_OFFSET)?;
+            let idx_ptb = (va >> 12) & 0x1ff;
+            let pte = self.read_u64_vram(ptb + idx_ptb * 8);
+            let need = need | AMDGPU_PTE_VALID | AMDGPU_PTE_IS_PTE;
+            if pte & need != need {
+                return None;
+            }
+            let page_vram = (pte & 0x0000_ffff_ffff_f000).checked_sub(MOCK_FB_OFFSET)?;
+            Some(page_vram + (va & 0xfff))
+        }
     }
 
-    fn process_user_gfx_queue(&mut self, idx: usize, target_wptr: u64) {
+    fn process_user_gfx_queue(&mut self, idx: usize) {
         let q = self.user_queues[idx];
-        // The CP fetches the ring as instructions: on the card a ring mapped
-        // without EXECUTABLE faulted in CPF with permission fault 0x8.
-        let Some(ring_vram) = self.translate_va(q.root_pd_vram, q.ring_va, AMDGPU_PTE_EXECUTABLE)
-        else {
+        // CP polls wptr in the queue's address space (readable) and fetches the
+        // ring as instructions (readable + executable: on the card a ring mapped
+        // without EXECUTABLE faulted in CPF with permission fault 0x8).
+        if self
+            .translate_va(q.root_pd_vram, q.wptr_va, AMDGPU_PTE_READABLE)
+            .is_none()
+        {
             return;
-        };
+        }
         let mask = q.ring_dwords - 1;
-        let at = |i: u64| ring_vram + (i & mask) * 4;
-        self.user_queues[idx].rptr_dw =
-            self.exec_packets(q.root_pd_vram, &at, q.rptr_dw, target_wptr, true);
+        let va_of = |i: u64| q.ring_va + (i & mask) * 4;
+        let mut ib_rptr = q.ib_rptr;
+        let rptr = self.exec_packets(
+            q.root_pd_vram,
+            &va_of,
+            q.rptr_dw,
+            q.wptr_dw,
+            true,
+            &mut ib_rptr,
+        );
+        self.user_queues[idx].rptr_dw = rptr;
+        self.user_queues[idx].ib_rptr = ib_rptr;
     }
 
-    /// Run the packets in dwords `from..to` of a stream whose dword `i` sits
-    /// at vram offset `at(i)`; returns where it stopped. Indirect buffers run
-    /// only from the ring (`allow_ib`), one level deep.
+    fn fetch_pm4(&self, root: u64, va: u64) -> Option<u32> {
+        let off = self.translate_va(root, va, AMDGPU_PTE_READABLE | AMDGPU_PTE_EXECUTABLE)?;
+        Some(self.read_u32_vram(off))
+    }
+
+    /// Run the packets in dwords `from..to` of a stream whose dword `i` sits at
+    /// GPU VA `va_of(i)`; returns where it stopped. Indirect buffers run only
+    /// from the ring (`allow_ib`), one level deep.
     fn exec_packets(
         &mut self,
         root: u64,
-        at: &dyn Fn(u64) -> u64,
+        va_of: &dyn Fn(u64) -> u64,
         from: u64,
         to: u64,
         allow_ib: bool,
+        ib_rptr: &mut u64,
     ) -> u64 {
         let mut rptr = from;
         while rptr < to {
-            let hdr = self.read_u32_vram(at(rptr));
+            let Some(hdr) = self.fetch_pm4(root, va_of(rptr)) else {
+                return rptr;
+            };
             let count = ((hdr >> 16) & 0x3fff) as u64 + 1;
             let opcode = (hdr >> 8) & 0xff;
-            let dw = |s: &Self, i: u64| s.read_u32_vram(at(rptr + i));
-            let qw = |s: &Self, i: u64| dw(s, i) as u64 | (dw(s, i + 1) as u64) << 32;
+            let dw = |s: &Self, i: u64| s.fetch_pm4(root, va_of(rptr + i));
+            let qw = |s: &Self, i: u64| Some(dw(s, i)? as u64 | (dw(s, i + 1)? as u64) << 32);
+            if allow_ib {
+                let valid_ring_pkt = (hdr >> 30) == PACKET_TYPE3
+                    && match opcode {
+                        PACKET3_NOP => true,
+                        PACKET3_INDIRECT_BUFFER => {
+                            count == 3
+                                && dw(self, 3)
+                                    .is_some_and(|c| c & PFP_INDIRECT_BUFFER_INHERIT_VMID.2 != 0)
+                        }
+                        PACKET3_RELEASE_MEM => count == 7,
+                        _ => false,
+                    };
+                if !valid_ring_pkt {
+                    self.bad_ring_headers.push((rptr, hdr));
+                }
+            }
             match opcode {
                 PACKET3_WRITE_DATA if count >= 4 => {
-                    let dst_va = qw(self, 2);
+                    let Some(dst_va) = qw(self, 2) else {
+                        return rptr;
+                    };
                     for i in 0..(count - 3) {
-                        let w = dw(self, 4 + i);
+                        let Some(w) = dw(self, 4 + i) else {
+                            return rptr;
+                        };
                         if let Some(off) =
                             self.translate_va(root, dst_va + i * 4, AMDGPU_PTE_WRITEABLE)
                         {
@@ -756,38 +828,82 @@ impl OracleState {
                     }
                 }
                 PACKET3_RELEASE_MEM if count >= 7 => {
-                    let (fence_va, val) = (qw(self, 3), qw(self, 5));
+                    let (Some(fence_va), Some(val)) = (qw(self, 3), qw(self, 5)) else {
+                        return rptr;
+                    };
                     if let Some(off) = self.translate_va(root, fence_va, AMDGPU_PTE_WRITEABLE) {
                         self.write_u64_vram(off, val);
+                    }
+                }
+                // `nvd.h:166-215`: poll memory until `(*addr & mask) <op> ref`.
+                PACKET3_WAIT_REG_MEM if count == 6 => {
+                    let (Some(ctrl), Some(addr), Some(reference), Some(mask)) =
+                        (dw(self, 1), qw(self, 2), dw(self, 4), dw(self, 5))
+                    else {
+                        return rptr;
+                    };
+                    let mem_space = (ctrl >> 4) & 3;
+                    if mem_space == 1 {
+                        let Some(off) = self.translate_va(root, addr, AMDGPU_PTE_READABLE) else {
+                            return rptr;
+                        };
+                        let val = self.read_u32_vram(off) & mask;
+                        let met = match ctrl & 7 {
+                            0 => true,
+                            1 => val < reference,
+                            2 => val <= reference,
+                            3 => val == reference,
+                            4 => val != reference,
+                            5 => val >= reference,
+                            6 => val > reference,
+                            _ => false,
+                        };
+                        if !met {
+                            return rptr;
+                        }
                     }
                 }
                 // A gfx queue's buffer runs in the queue's vmid only if it
                 // inherits it: on the card one that did not was fetched in
                 // vmid 0 and faulted (AMD's gfx12 pm4 table: pfp bit 22).
                 PACKET3_INDIRECT_BUFFER if count == 3 && allow_ib => {
-                    let control = dw(self, 3);
+                    let (Some(va), Some(control)) = (qw(self, 1), dw(self, 3)) else {
+                        return rptr;
+                    };
                     let size = ((control & PFP_INDIRECT_BUFFER_IB_SIZE.2)
                         >> PFP_INDIRECT_BUFFER_IB_SIZE.1) as u64;
                     let inherits = control & PFP_INDIRECT_BUFFER_INHERIT_VMID.2 != 0;
-                    let va = qw(self, 1);
-                    if let Some(base) = self
-                        .translate_va(root, va, AMDGPU_PTE_EXECUTABLE)
-                        .filter(|_| inherits)
-                    {
-                        self.exec_packets(root, &|i| base + i * 4, 0, size, false);
+                    if inherits {
+                        let mut nested = 0;
+                        let end = self.exec_packets(
+                            root,
+                            &|i| va + i * 4,
+                            *ib_rptr,
+                            size,
+                            false,
+                            &mut nested,
+                        );
+                        if end < size {
+                            *ib_rptr = end;
+                            return rptr;
+                        }
+                        *ib_rptr = 0;
                     }
                 }
                 // nvd.h: control, src or data, src hi, dst lo, dst hi, command | byte count.
                 PACKET3_DMA_DATA if count == 6 => {
-                    let control = dw(self, 1);
+                    let (Some(control), Some(src), Some(dst), Some(dw6)) =
+                        (dw(self, 1), qw(self, 2), qw(self, 4), dw(self, 6))
+                    else {
+                        return rptr;
+                    };
                     let fill = (control >> PACKET3_DMA_DATA_SRC_SEL_SHIFT) & 3 == 2;
-                    let (src, dst) = (qw(self, 2), qw(self, 4));
-                    let bytes = (dw(self, 6) & 0x3ff_ffff) as u64;
+                    let bytes = (dw6 & 0x3ff_ffff) as u64;
                     for i in (0..bytes).step_by(4) {
                         let w = if fill {
                             src as u32
                         } else {
-                            match self.translate_va(root, src + i, 0) {
+                            match self.translate_va(root, src + i, AMDGPU_PTE_READABLE) {
                                 Some(off) => self.read_u32_vram(off),
                                 None => continue,
                             }

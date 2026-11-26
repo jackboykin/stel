@@ -5,9 +5,9 @@ use std::ptr;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use stel_core::iface::{Interface, Local};
+use stel_core::iface::{IndirectBuffer, Interface, Local, Memory, Queue};
 use stel_core::mem::BLOCK_SIZE;
-use stel_core::pm4::{Pm4Builder, QueueMap, Ring};
+use stel_core::pm4::Pm4Builder;
 
 use stel_vfio::HOT_LIMIT_C;
 use stel_vfio::vfio::VfioPlatform;
@@ -138,6 +138,26 @@ fn run(args: Args) -> Result<(), String> {
     }
 }
 
+fn submit_ib(
+    card: &mut Local<VfioPlatform>,
+    queue: &Queue,
+    mem: &Memory,
+    off: u64,
+    words: &[u32],
+) -> Result<u64, String> {
+    let dst = unsafe { mem.cpu.add(off as usize).cast::<u32>() };
+    for (i, &w) in words.iter().enumerate() {
+        // SAFETY: caller places `words` inside the live allocation `mem`.
+        unsafe { ptr::write_volatile(dst.add(i), w) };
+    }
+    let ib = IndirectBuffer {
+        va: mem.va + off,
+        dwords: words.len() as u32,
+    };
+    card.submit(queue, &[ib])
+        .map_err(|e| format!("submit failed: {e}"))
+}
+
 fn run_pm4_write_test(card: &mut Local<VfioPlatform>, phases: Phases) -> Result<(), String> {
     let mem = card.alloc(1).map_err(|e| format!("alloc failed: {e}"))?;
     let words = mem.cpu.cast::<u32>();
@@ -149,15 +169,12 @@ fn run_pm4_write_test(card: &mut Local<VfioPlatform>, phases: Phases) -> Result<
     let queue = card
         .create_queue()
         .map_err(|e| format!("create_queue failed: {e}"))?;
-    let mut ring = Ring::new(queue);
 
     let mut pkt_buf = [0u32; 16];
     let mut pm4 = Pm4Builder::new(&mut pkt_buf);
     pm4.write_data(mem.va, &TEST_PATTERN, false)
         .map_err(|e| format!("pm4 build failed: {e}"))?;
-    let seq = ring
-        .submit(pm4.dwords())
-        .map_err(|e| format!("submit failed: {e}"))?;
+    let seq = submit_ib(card, &queue, &mem, 4096, pm4.dwords())?;
     wait(card, &queue, seq)?;
 
     let mut readback = [0u32; 4];
@@ -166,7 +183,7 @@ fn run_pm4_write_test(card: &mut Local<VfioPlatform>, phases: Phases) -> Result<
         *slot = unsafe { ptr::read_volatile(words.add(i)) };
     }
 
-    let clocks_res = watch_power(card, &mut ring, mem.va, phases);
+    let clocks_res = watch_power(card, &queue, &mem, phases);
 
     card.destroy_queue(queue)
         .map_err(|e| format!("destroy_queue failed: {e}"))?;
@@ -189,7 +206,6 @@ fn run_alloc_checks(card: &mut Local<VfioPlatform>) -> Result<(), String> {
     let block = BLOCK_SIZE;
     let e = |what: &'static str| move |err: stel_core::error::Error| format!("{what}: {err}");
     let queue = card.create_queue().map_err(e("create_queue"))?;
-    let mut ring = Ring::new(queue);
 
     let a = card.alloc(block).map_err(e("alloc"))?;
     let hole = card.alloc(block).map_err(e("alloc"))?;
@@ -208,7 +224,7 @@ fn run_alloc_checks(card: &mut Local<VfioPlatform>) -> Result<(), String> {
     let mut pm4 = Pm4Builder::new(&mut buf);
     pm4.dma_data(d.va, d.va + seam as u64 * 4, 16, false, true)
         .map_err(e("pm4"))?;
-    let seq = ring.submit(pm4.dwords()).map_err(e("submit"))?;
+    let seq = submit_ib(card, &queue, &d, 4096, pm4.dwords())?;
     wait(card, &queue, seq)?;
     // SAFETY: as above.
     let got: Vec<u32> = (0..4)
@@ -234,7 +250,7 @@ fn run_alloc_checks(card: &mut Local<VfioPlatform>) -> Result<(), String> {
         pm4.dma_data(big.va + off, 0x5e00 + k as u64, 4, true, k == 2)
             .map_err(e("pm4"))?;
     }
-    let seq = ring.submit(pm4.dwords()).map_err(e("submit"))?;
+    let seq = submit_ib(card, &queue, &big, 0, pm4.dwords())?;
     wait(card, &queue, seq)?;
     // SAFETY: `big` is live; its view spans all its blocks.
     let read: Vec<u32> = probes
@@ -256,7 +272,7 @@ fn run_alloc_checks(card: &mut Local<VfioPlatform>) -> Result<(), String> {
     }
 }
 
-fn wait(card: &mut Local<VfioPlatform>, queue: &QueueMap, seq: u64) -> Result<(), String> {
+fn wait(card: &mut Local<VfioPlatform>, queue: &Queue, seq: u64) -> Result<(), String> {
     match card.wait(queue, seq, 2_000_000_000) {
         Ok(true) => Ok(()),
         Ok(false) => {
@@ -271,8 +287,8 @@ const SAMPLE_EVERY: Duration = Duration::from_millis(100);
 
 fn watch_power(
     card: &mut Local<VfioPlatform>,
-    ring: &mut Ring,
-    target_va: u64,
+    queue: &Queue,
+    mem: &Memory,
     phases: Phases,
 ) -> Result<(), String> {
     let start = Instant::now();
@@ -285,22 +301,33 @@ fn watch_power(
     }
 
     const PACKETS: u64 = 8;
+    const IB_OFF: u64 = 0x10000;
     let payload = [0x5a5a_5a5au32; 1024];
     let mut buf = vec![0u32; PACKETS as usize * (payload.len() + 4)];
+    let mut pm4 = Pm4Builder::new(&mut buf);
+    for i in 0..PACKETS {
+        pm4.write_data(mem.va + 4096 * (1 + i), &payload, false)
+            .map_err(|e| format!("pm4 build failed: {e}"))?;
+    }
+    let ib_words = pm4.dwords();
+    let dst = unsafe { mem.cpu.add(IB_OFF as usize).cast::<u32>() };
+    for (i, &w) in ib_words.iter().enumerate() {
+        // SAFETY: `IB_OFF` + ~32 KiB sits inside the 2 MiB block `mem`.
+        unsafe { ptr::write_volatile(dst.add(i), w) };
+    }
+    let ib = IndirectBuffer {
+        va: mem.va + IB_OFF,
+        dwords: ib_words.len() as u32,
+    };
+
     let start = Instant::now();
     let mut next_sample = start;
     let mut submissions = 0u64;
     while start.elapsed() < phases.busy {
-        let mut pm4 = Pm4Builder::new(&mut buf);
-        for i in 0..PACKETS {
-            pm4.write_data(target_va + 4096 * (1 + i), &payload, false)
-                .map_err(|e| format!("pm4 build failed: {e}"))?;
-        }
-        let seq = ring
-            .submit(pm4.dwords())
+        let seq = card
+            .submit(queue, &[ib])
             .map_err(|e| format!("submit failed: {e}"))?;
-        let queue = *ring.map();
-        wait(card, &queue, seq)?;
+        wait(card, queue, seq)?;
         submissions += 1;
         if Instant::now() >= next_sample {
             sample_metrics(card, "busy")?;

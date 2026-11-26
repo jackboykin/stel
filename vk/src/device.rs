@@ -1,18 +1,12 @@
-//! Devices, their one queue, device memory, and submission.
-//!
-//! There is one kind of queue: a mes gfx queue whose ring the
-//! driver writes itself. A submission puts one indirect-buffer packet per
-//! command buffer on the ring; the ring ends it with a fence write of its
-//! sequence number, which fences and semaphores are expressed in.
-
 use core::ffi::c_void;
+use core::sync::atomic::{AtomicU64, Ordering};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use stel_compiler::{PixelTailKey, compile_pixel_tail};
 use stel_core::error::{Error, ErrorKind};
 use stel_core::gc::v12_0_surface::{Dim, Surface, Tiling, layout};
-use stel_core::pm4::{Pm4Builder, QueueMap, Ring};
+use stel_core::iface::{IndirectBuffer, Queue as CoreQueue};
 
 use super::cmd::CommandBuffer;
 use super::handle::{
@@ -20,16 +14,13 @@ use super::handle::{
 };
 use super::instance::find_in_chain;
 use super::internal::COPIES;
-use super::memory::{Chunk, Heap, PAGE};
+use super::memory::{Chunk, Heap, PAGE, write_words};
 use super::physical::PhysicalDevice;
 use super::preamble;
 use super::shader::{ComputePipeline, GraphicsPipeline, upload_code};
 use super::sync::{Fence, Semaphore};
 use super::vk_defs::*;
 use super::{Shared, advert, report};
-
-/// How long a submission waits for room on a full ring before giving up.
-const RING_FULL_WAIT_NS: u64 = 5_000_000_000;
 
 pub struct CachedTail {
     pub va: u64,
@@ -53,8 +44,8 @@ pub struct Device {
 }
 
 /// Give the queue its rings and run its preamble, before anything else is
-/// submitted. The rings stay for the device's life; destroying the device
-/// releases them with the rest of its memory.
+/// submitted. The rings stay for the device's life; the temporary preamble IB
+/// is freed once it finishes so it holds no memory or address space afterward.
 fn start_queue(dev: &Device) -> Result<(), VkResult> {
     let gc = dev.shared.props.gc;
     let ring_info = preamble::rings(&gc);
@@ -68,14 +59,31 @@ fn start_queue(dev: &Device) -> Result<(), VkResult> {
         report("building the queue preamble", &e);
         VK_ERROR_INITIALIZATION_FAILED
     })?;
+    let ib = dev.alloc((words.len() * 4) as u64, PAGE)?;
+    // SAFETY: `ib` holds `words.len() * 4` bytes of live VRAM.
+    unsafe { write_words(ib.cpu, &words) };
     super::cmd::dump_ib(&words);
-    dev.queue().submit(&words).map(drop)
+    let seq = match dev.queue().submit(&[IndirectBuffer {
+        va: ib.va,
+        dwords: words.len() as u32,
+    }]) {
+        Ok(s) => s,
+        Err(r) => {
+            dev.free(ib);
+            return Err(r);
+        }
+    };
+    if !dev.queue().wait(seq, u64::MAX)? {
+        return Err(VK_ERROR_DEVICE_LOST);
+    }
+    dev.free(ib);
+    Ok(())
 }
 
 pub struct Queue {
     pub shared: Arc<Shared>,
-    pub map: QueueMap,
-    pub ring: Mutex<Ring>,
+    pub handle: CoreQueue,
+    last_seq: AtomicU64,
 }
 
 impl Device {
@@ -129,23 +137,14 @@ impl Device {
 }
 
 impl Queue {
-    pub fn ring(&self) -> MutexGuard<'_, Ring> {
-        self.ring.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Make host writes to device memory reach the gpu now, as each
-    /// submission does: the hdp flush (`Ring::submit`).
     pub fn make_host_writes_visible(&self) {
-        let ring = self.ring();
-        // SAFETY: the flush register's view lives with the queue.
-        unsafe {
-            core::ptr::write_volatile(ring.map().hdp_flush, 0);
-            core::ptr::read_volatile(ring.map().hdp_flush);
+        if let Err(e) = self.shared.card().flush_hdp() {
+            report("flushing host writes", &e);
         }
     }
 
     pub fn completed(&self) -> u64 {
-        self.ring().completed()
+        self.handle.completed()
     }
 
     pub fn wait(&self, seq: u64, timeout_ns: u64) -> Result<bool, VkResult> {
@@ -154,34 +153,20 @@ impl Queue {
         }
         self.shared
             .card()
-            .wait(&self.map, seq, timeout_ns)
+            .wait(&self.handle, seq, timeout_ns)
             .map_err(|e| {
                 report("waiting on the queue", &e);
                 VK_ERROR_DEVICE_LOST
             })
     }
 
-    /// Put `packets` on the ring, waiting for room if it is full.
-    fn submit(&self, packets: &[u32]) -> Result<u64, VkResult> {
-        let mut ring = self.ring();
-        loop {
-            match ring.submit(packets) {
-                Ok(seq) => return Ok(seq),
-                Err(e) if e.kind == ErrorKind::QueueFull => {
-                    let next = ring.completed() + 1;
-                    drop(ring);
-                    if !self.wait(next, RING_FULL_WAIT_NS)? {
-                        report("waiting for ring space", &e);
-                        return Err(VK_ERROR_DEVICE_LOST);
-                    }
-                    ring = self.ring();
-                }
-                Err(e) => {
-                    report("submitting", &e);
-                    return Err(VK_ERROR_DEVICE_LOST);
-                }
-            }
-        }
+    fn submit(&self, ibs: &[IndirectBuffer]) -> Result<u64, VkResult> {
+        let seq = self.shared.card().submit(&self.handle, ibs).map_err(|e| {
+            report("submitting", &e);
+            VK_ERROR_DEVICE_LOST
+        })?;
+        self.last_seq.fetch_max(seq, Ordering::Relaxed);
+        Ok(seq)
     }
 }
 
@@ -198,8 +183,8 @@ pub unsafe extern "system" fn create_device(
     }
     // SAFETY: this driver's physical device.
     let shared = Arc::clone(&unsafe { dispatchable::<PhysicalDevice>(phys) }.shared);
-    let map = match shared.card().create_queue() {
-        Ok(m) => m,
+    let handle = match shared.card().create_queue() {
+        Ok(q) => q,
         Err(e) => {
             report("creating the queue", &e);
             return VK_ERROR_INITIALIZATION_FAILED;
@@ -207,8 +192,8 @@ pub unsafe extern "system" fn create_device(
     };
     let queue = new_dispatchable(Queue {
         shared: Arc::clone(&shared),
-        map,
-        ring: Mutex::new(Ring::new(map)),
+        handle,
+        last_seq: AtomicU64::new(0),
     });
     let device = Device {
         shared,
@@ -237,9 +222,9 @@ pub unsafe extern "system" fn destroy_device(h: VkDevice, _alloc: *const VkAlloc
     // SAFETY: this driver's device; the application has no work in flight.
     unsafe {
         let dev = dispatchable::<Device>(h);
-        let map = dev.queue().map;
+        let q = dev.queue().handle;
         let mut card = dev.shared.card();
-        if let Err(e) = card.destroy_queue(map) {
+        if let Err(e) = card.destroy_queue(q) {
             // If the queue hung and MES could not unmap it, skip per-block
             // `heap.release` (which would call `mes.suspend_gang` on each
             // block) so `Opened::drop` halts MES and CP immediately.
@@ -461,21 +446,15 @@ unsafe fn submit_one(queue: &Queue, s: &VkSubmitInfo) -> Result<u64, VkResult> {
             sem.gpu_wait(value)?;
         }
 
-        let mut packets = Vec::with_capacity(4 * s.commandBufferCount as usize);
+        let mut ibs = Vec::with_capacity(s.commandBufferCount as usize);
         for i in 0..s.commandBufferCount as usize {
             let cb = dispatchable::<CommandBuffer>(*s.pCommandBuffers.add(i));
-            let mut buf = [0u32; 4];
-            let mut pm4 = Pm4Builder::new(&mut buf);
             let Some((va, dwords)) = cb.ib() else {
                 continue;
             };
-            pm4.indirect_buffer(va, dwords).map_err(|e| {
-                report("recording the indirect buffer", &e);
-                VK_ERROR_UNKNOWN
-            })?;
-            packets.extend_from_slice(pm4.dwords());
+            ibs.push(IndirectBuffer { va, dwords });
         }
-        let seq = queue.submit(&packets)?;
+        let seq = queue.submit(&ibs)?;
         for i in 0..s.commandBufferCount as usize {
             dispatchable::<CommandBuffer>(*s.pCommandBuffers.add(i)).submitted(seq);
         }
@@ -497,7 +476,7 @@ unsafe fn submit_one(queue: &Queue, s: &VkSubmitInfo) -> Result<u64, VkResult> {
 pub unsafe extern "system" fn queue_wait_idle(q: VkQueue) -> VkResult {
     // SAFETY: this driver's queue.
     let queue = unsafe { dispatchable::<Queue>(q) };
-    let last = queue.ring().next_seq() - 1;
+    let last = queue.last_seq.load(Ordering::Relaxed);
     match queue.wait(last, u64::MAX) {
         Ok(true) => VK_SUCCESS,
         Ok(false) => VK_TIMEOUT,

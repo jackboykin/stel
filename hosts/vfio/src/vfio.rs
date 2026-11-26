@@ -442,14 +442,6 @@ impl Platform for VfioPlatform {
         unsafe { munmap(view.cast(), blocks * BLOCK_SIZE as usize) };
     }
 
-    fn doorbell_cpu(&self) -> *mut u8 {
-        self.doorbell_bar.ptr
-    }
-
-    fn mmio_cpu(&self) -> *mut u8 {
-        self.mmio_bar.ptr
-    }
-
     fn doorbell_bar_addr(&self) -> u64 {
         self.doorbell_bus_addr
     }

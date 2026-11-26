@@ -1,18 +1,10 @@
-//! GFX12 4-level GPU virtual address space and 2 MiB huge-page builder.
-//!
-//! Uses a 4-level hierarchy (`PDB2 -> PDB1 -> PDB0 -> PTB`, depth = 3) covering
-//! 48-bit virtual addresses (`[0..256 TiB)`). Client allocations are mapped
-//! directly as 2 MiB huge pages at `PDB0` using `AMDGPU_PDE_PTE_GFX12`, avoiding
-//! 4 KiB leaf page tables altogether. Page-table pages live in VRAM carved from
-//! 2 MiB blocks, and `AddressSpace` storage is owned by the caller.
-
 use super::error::{Error, ErrorKind};
 use super::gmc::v12_0::GmcConfig;
 use super::mem::{BLOCK_SIZE, BlockAllocator, MAX_BLOCKS, PAGE_SIZE, PageCarver, VramBlock};
 use super::platform::Platform;
 use super::vm_defs::{
-    AMDGPU_PDE_PTE_GFX12, AMDGPU_PTE_EXECUTABLE, AMDGPU_PTE_READABLE, AMDGPU_PTE_VALID,
-    AMDGPU_PTE_WRITEABLE, MTYPE_NC, MTYPE_UC,
+    AMDGPU_PDE_PTE_GFX12, AMDGPU_PTE_EXECUTABLE, AMDGPU_PTE_IS_PTE, AMDGPU_PTE_READABLE,
+    AMDGPU_PTE_VALID, AMDGPU_PTE_WRITEABLE, MTYPE_NC, MTYPE_UC,
 };
 
 /// Default base VA handed out to client allocations (4 GiB, leaving low addresses unmapped
@@ -48,6 +40,24 @@ impl MemType {
             Self::Uc => MTYPE_UC,
         };
         (m & 0x3) << GFX12_MTYPE_SHIFT
+    }
+}
+
+/// GPU access permissions for a 4 KiB GFX12 PTE (`amdgpu_vm.h:65-68`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PagePerms {
+    Ro,
+    Rx,
+    Rw,
+}
+
+impl PagePerms {
+    pub const fn pte_bits(self) -> u64 {
+        match self {
+            Self::Ro => AMDGPU_PTE_READABLE,
+            Self::Rx => AMDGPU_PTE_READABLE | AMDGPU_PTE_EXECUTABLE,
+            Self::Rw => AMDGPU_PTE_READABLE | AMDGPU_PTE_WRITEABLE,
+        }
     }
 }
 
@@ -153,6 +163,43 @@ impl AddressSpace {
             self.map_one_block(p, vram, carver, cur_va, blk, mtype)?;
         }
         Ok(())
+    }
+
+    /// Attach a caller-populated 4 KiB PTB page at 2 MiB-aligned `va`'s PDB0
+    /// slot (non-leaf PDE, `AMDGPU_PDE_PTE_GFX12` clear). The caller owns
+    /// `ptb_vram_offset` and frees it only after `unmap_blocks` and a TLB flush.
+    pub fn map_ptb<P: Platform>(
+        &mut self,
+        p: &P,
+        vram: &mut BlockAllocator,
+        carver: &mut PageCarver,
+        va: u64,
+        ptb_vram_offset: u64,
+    ) -> Result<(), Error> {
+        check_block_span(va, 1)?;
+        if !ptb_vram_offset.is_multiple_of(PAGE_SIZE) {
+            return Err(ErrorKind::InvalidArgument.at(
+                "page-aligned ptb vram offset",
+                ptb_vram_offset,
+                ptb_vram_offset & (PAGE_SIZE - 1),
+            ));
+        }
+        let idx2 = (va >> 39) & 0x1ff;
+        let idx1 = (va >> 30) & 0x1ff;
+        let idx0 = (va >> 21) & 0x1ff;
+
+        let pdb1_off = self.ensure_child_table(p, vram, carver, self.root_vram_offset, idx2)?;
+        let pdb0_off = self.ensure_child_table(p, vram, carver, pdb1_off, idx1)?;
+
+        let entry_off = pdb0_off + idx0 * 8;
+        let existing = p.vram_read64(entry_off)?;
+        if existing & AMDGPU_PTE_VALID != 0 {
+            return Err(ErrorKind::MappingConflict.at("pde0 entry for va", va, existing));
+        }
+
+        let pde =
+            (self.gmc.vram_to_phys(ptb_vram_offset) & 0x0000_ffff_ffff_f000) | AMDGPU_PTE_VALID;
+        p.vram_write64(entry_off, pde)
     }
 
     /// Unmap `num_blocks` 2 MiB pages starting at `va` by clearing their PDB0
@@ -307,12 +354,22 @@ fn check_block_span(va: u64, num_blocks: usize) -> Result<(), Error> {
     Ok(())
 }
 
+/// Encode a GFX12 4 KiB leaf PTE in a PTB from a physical VRAM address
+/// (`gmc_v12_0.c:450-469`, `amdgpu_vm_pt.c:684-697`).
+#[inline]
+pub const fn make_pte(vram_phys_addr: u64, perms: PagePerms, mtype: MemType) -> u64 {
+    // gfx12 marks every 4 KiB entry as a pte (`gmc_v12_0.c:540`, `:648`);
+    // without the mark the card does not walk it.
+    let flags = AMDGPU_PTE_IS_PTE | AMDGPU_PTE_VALID | perms.pte_bits() | mtype.pte_bits();
+    (vram_phys_addr & 0x0000_ffff_ffff_f000) | flags
+}
+
 /// Encode a GFX12 2 MiB huge-page PDE at level PDB0 from a physical VRAM address.
 ///
 /// Setting `AMDGPU_PDE_PTE_GFX12` (bit 63) tells the GFX12 walker that this
 /// PDB0 entry terminates the walk and maps a 2 MiB physical VRAM block directly.
 /// Every mapping is executable, as mesa and tinygrad map all memory: the CP
-/// fetches rings and shaders from ordinary memory.
+/// fetches shaders and indirect buffers from ordinary memory.
 #[inline]
 pub const fn make_huge_pde(vram_phys_addr: u64, mtype: MemType) -> u64 {
     let flags = AMDGPU_PDE_PTE_GFX12

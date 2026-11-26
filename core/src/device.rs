@@ -293,6 +293,11 @@ impl<P: Platform> Device<P> {
         self.reset_performed
     }
 
+    /// Flush the HDP write buffer so CPU writes to VRAM are visible to the GPU.
+    pub fn flush_hdp(&self) -> Result<(), Error> {
+        nbif6::flush_hdp(&self.platform, &self.props.ips)
+    }
+
     pub fn read_metrics(&mut self) -> Result<SmuMetrics, Error> {
         self.smu
             .read_metrics(&self.platform, &self.props.ips, self.smu_table_vram)

@@ -423,6 +423,7 @@
             "AMDGPU_PTE_EXECUTABLE",
             "AMDGPU_PTE_READABLE",
             "AMDGPU_PTE_WRITEABLE",
+            "AMDGPU_PTE_IS_PTE",
             "AMDGPU_PDE_PTE_GFX12"
           ]
         },

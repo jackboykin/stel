@@ -6,7 +6,7 @@ use super::discovery_defs::{GC_HWID, MMHUB_HWID, MP0_HWID, MP1_HWID, NBIF_HWID};
 use super::error::ErrorKind;
 use super::fw_defs::KICKER_DEVICES;
 use super::gmc::v12_0::GmcConfig;
-use super::iface::{Interface, Local};
+use super::iface::{IndirectBuffer, Interface, Local};
 use super::ih::v7_0::{IrqEvent, PlatformIrqIo};
 use super::mem::{BLOCK_SIZE, BlockAllocator, PAGES_PER_BLOCK, PageCarver};
 use super::mes::v12_api_defs::{
@@ -263,20 +263,25 @@ fn cold_bring_up_satisfies_oracle_invariants_and_lands_pm4_write() {
     );
 
     let queue = dev.create_gfx_queue(&mut space, 0).unwrap();
-    let view = dev.platform().vram_view(1).unwrap();
-    dev.platform()
-        .vram_view_block(view, 0, queue.mem_block.offset())
-        .unwrap();
-    // SAFETY: `view` shows the queue's block.
-    let map = unsafe { queue.map(dev.platform(), &dev.props().ips, 0, view) };
-    let mut ring = Ring::new(map.unwrap());
+    let mut ring = Ring::new(queue);
     let magic = [0xdead_beef, 0xcafe_babe, 0x1337_c0de, 0xfeed_face];
     let mut pkt_buf = [0u32; 16];
     let mut pm4 = Pm4Builder::new(&mut pkt_buf);
     pm4.write_data(target_va + 64, &magic, false).unwrap();
+    for (i, &dw) in pm4.dwords().iter().enumerate() {
+        dev.platform()
+            .vram_write32(target.offset() + 4096 + (i as u64) * 4, dw)
+            .unwrap();
+    }
 
-    let seq = ring.submit(pm4.dwords()).unwrap();
-    assert!(dev.platform().vram_read64(queue.fence_vram()).unwrap() >= seq);
+    let ib = IndirectBuffer {
+        va: target_va + 4096,
+        dwords: pm4.dwords().len() as u32,
+    };
+    let seq = ring
+        .submit(dev.platform(), &dev.props().ips, &[ib])
+        .unwrap();
+    assert!(ring.completed(dev.platform()).unwrap() >= seq);
 
     for (i, &expected) in magic.iter().enumerate() {
         let got = dev
@@ -317,7 +322,8 @@ fn cold_bring_up_satisfies_oracle_invariants_and_lands_pm4_write() {
     assert!(ops_after.contains(&(0, MES_SCH_API_SUSPEND)));
     assert!(ops_after.contains(&(0, MES_SCH_API_RESUME)));
 
-    dev.destroy_gfx_queue(queue, &mut space).unwrap();
+    dev.destroy_gfx_queue(ring.into_queue(), &mut space)
+        .unwrap();
     assert!(
         dev.platform()
             .mes_opcodes()
@@ -348,13 +354,21 @@ fn warm_bring_up_triggers_mode1_reset_and_proves_c81_cleared() {
         "bottom VRAM was falsely reserved (got block at 0x{vram_off:x})"
     );
     let queue = card.create_queue().unwrap();
-    let mut ring = Ring::new(queue);
 
     let mut buf = [0u32; 8];
     let mut pm4 = Pm4Builder::new(&mut buf);
     pm4.write_data(mem.va, &[0x4242_1337], true).unwrap();
-    let seq = ring.submit(pm4.dwords()).unwrap();
+    for (i, &dw) in pm4.dwords().iter().enumerate() {
+        // SAFETY: `mem` is live and its cpu view spans its blocks.
+        unsafe { core::ptr::write_volatile(mem.cpu.add(4096).cast::<u32>().add(i), dw) };
+    }
+    let ib = IndirectBuffer {
+        va: mem.va + 4096,
+        dwords: pm4.dwords().len() as u32,
+    };
+    let seq = card.submit(&queue, &[ib]).unwrap();
     assert!(card.wait(&queue, seq, 1_000_000).unwrap());
+    assert!(queue.completed() >= seq);
     // SAFETY: `mem` is live and its cpu view spans its blocks.
     assert_eq!(
         unsafe { core::ptr::read_volatile(mem.cpu.cast::<u32>()) },
@@ -378,11 +392,18 @@ fn bring_up_and_shutdown_write_the_recorded_sequence() {
         let mut card = Local::from_device(dev).unwrap();
         let mem = card.alloc(3 * BLOCK_SIZE).unwrap();
         let queue = card.create_queue().unwrap();
-        let mut ring = Ring::new(queue);
         let mut buf = [0u32; 8];
         let mut pm4 = Pm4Builder::new(&mut buf);
         pm4.write_data(mem.va, &[0x4242_1337], true).unwrap();
-        let seq = ring.submit(pm4.dwords()).unwrap();
+        for (i, &dw) in pm4.dwords().iter().enumerate() {
+            // SAFETY: `mem` is live and its cpu view spans its blocks.
+            unsafe { core::ptr::write_volatile(mem.cpu.add(4096).cast::<u32>().add(i), dw) };
+        }
+        let ib = IndirectBuffer {
+            va: mem.va + 4096,
+            dwords: pm4.dwords().len() as u32,
+        };
+        let seq = card.submit(&queue, &[ib]).unwrap();
         assert!(card.wait(&queue, seq, 1_000_000).unwrap());
         card.free(mem).unwrap();
         card.destroy_queue(queue).unwrap();
@@ -396,8 +417,8 @@ fn bring_up_and_shutdown_write_the_recorded_sequence() {
         });
         (text.lines().count(), sum)
     };
-    assert_eq!(run(false), (1181, 0x8af9_edd4_8455_6f3e), "cold");
-    assert_eq!(run(true), (1202, 0x9427_c035_594d_853a), "warm");
+    assert_eq!(run(false), (1239, 0xd30b_c78a_612e_4284), "cold");
+    assert_eq!(run(true), (1260, 0xde93_3c83_4d21_49b4), "warm");
 }
 
 #[test]
@@ -542,7 +563,6 @@ fn indirect_buffer_runs_dma_fill_then_copy() {
     let mut card = Local::open(MockPlatform::new(false, false)).unwrap();
     let mem = card.alloc(1).unwrap();
     let queue = card.create_queue().unwrap();
-    let mut ring = Ring::new(queue);
 
     let mut ib = [0u32; 32];
     let mut pm4 = Pm4Builder::new(&mut ib);
@@ -556,11 +576,15 @@ fn indirect_buffer_runs_dma_fill_then_copy() {
         unsafe { core::ptr::write_volatile(mem.cpu.add(0x1000).cast::<u32>().add(i), dw) };
     }
 
-    let mut buf = [0u32; 8];
-    let mut call = Pm4Builder::new(&mut buf);
-    call.indirect_buffer(mem.va + 0x1000, ib_dwords as u32)
+    let seq = card
+        .submit(
+            &queue,
+            &[IndirectBuffer {
+                va: mem.va + 0x1000,
+                dwords: ib_dwords as u32,
+            }],
+        )
         .unwrap();
-    let seq = ring.submit(call.dwords()).unwrap();
     assert!(card.wait(&queue, seq, 1_000_000).unwrap());
 
     for i in 0..64 {
@@ -652,12 +676,23 @@ fn allocations_take_scattered_blocks_behind_one_cpu_view() {
         unsafe { words.add(seam + i).write_volatile(0xa0 + i as u32) };
     }
     let queue = card.create_queue().unwrap();
-    let mut ring = Ring::new(queue);
     let mut buf = [0u32; 8];
     let mut pm4 = Pm4Builder::new(&mut buf);
     pm4.dma_data(d.va, d.va + seam as u64 * 4, 16, false, true)
         .unwrap();
-    let seq = ring.submit(pm4.dwords()).unwrap();
+    for (i, &dw) in pm4.dwords().iter().enumerate() {
+        // SAFETY: `d` is live; its view spans both blocks.
+        unsafe { words.add(1024 + i).write_volatile(dw) };
+    }
+    let seq = card
+        .submit(
+            &queue,
+            &[IndirectBuffer {
+                va: d.va + 4096,
+                dwords: pm4.dwords().len() as u32,
+            }],
+        )
+        .unwrap();
     assert!(card.wait(&queue, seq, 1_000_000).unwrap());
     for i in 0..4 {
         // SAFETY: as above.
@@ -994,4 +1029,298 @@ fn compute_barrier_matches_mesas_gfx12_sequence() {
             0x0000_c181,
         ]
     );
+}
+
+#[test]
+fn gpu_write_to_ring_or_wptr_is_refused() {
+    let mut dev = Device::bring_up(MockPlatform::new(false, false)).unwrap();
+    let mut space = dev.create_address_space().unwrap();
+    let client_va = dev.alloc_and_map(&mut space, 1, MemType::Uc).unwrap();
+    let client_blk = space
+        .mapped_block(dev.platform(), client_va)
+        .unwrap()
+        .unwrap();
+    let queue = dev.create_gfx_queue(&mut space, 0).unwrap();
+
+    let pde0 = space
+        .read_pdb0_entry(dev.platform(), queue.base_va)
+        .unwrap()
+        .unwrap();
+    assert_eq!(pde0 & AMDGPU_PTE_VALID, AMDGPU_PTE_VALID);
+    assert_eq!(pde0 & AMDGPU_PDE_PTE_GFX12, 0);
+    let read_pte = |page: u64| {
+        dev.platform()
+            .vram_read64(queue.ptb_vram + page * 8)
+            .unwrap()
+    };
+    let ring_pte = read_pte(0);
+    assert_eq!(ring_pte & AMDGPU_PTE_WRITEABLE, 0);
+    assert_eq!(
+        ring_pte & (AMDGPU_PTE_VALID | AMDGPU_PTE_READABLE | AMDGPU_PTE_EXECUTABLE),
+        AMDGPU_PTE_VALID | AMDGPU_PTE_READABLE | AMDGPU_PTE_EXECUTABLE
+    );
+    let wptr_pte = read_pte(0x11);
+    assert_eq!(wptr_pte & AMDGPU_PTE_WRITEABLE, 0);
+    assert_eq!(
+        wptr_pte & (AMDGPU_PTE_VALID | AMDGPU_PTE_READABLE),
+        AMDGPU_PTE_VALID | AMDGPU_PTE_READABLE
+    );
+    let fence_pte = read_pte(0x12);
+    assert_eq!(
+        fence_pte & (AMDGPU_PTE_VALID | AMDGPU_PTE_READABLE | AMDGPU_PTE_WRITEABLE),
+        AMDGPU_PTE_VALID | AMDGPU_PTE_READABLE | AMDGPU_PTE_WRITEABLE
+    );
+    assert_eq!(read_pte(0x40), 0, "unused queue block pages stay unmapped");
+
+    let mut ring = Ring::new(queue);
+
+    let mut ib_words = [0u32; 32];
+    let mut ib = Pm4Builder::new(&mut ib_words);
+    ib.write_data(ring.queue().ring_va() + 0x1000, &[0xdead_beef], false)
+        .unwrap();
+    ib.dma_data(ring.queue().ring_va() + 0x2000, 0xface_b00c, 4, true, true)
+        .unwrap();
+    ib.write_data(ring.queue().wptr_va(), &[0xbad0_c0de], false)
+        .unwrap();
+    ib.write_data(client_va + 64, &[0x1234_5678], false)
+        .unwrap();
+    for (i, &dw) in ib.dwords().iter().enumerate() {
+        dev.platform()
+            .vram_write32(client_blk.offset() + 0x1000 + (i as u64) * 4, dw)
+            .unwrap();
+    }
+
+    let seq = ring
+        .submit(
+            dev.platform(),
+            &dev.props().ips,
+            &[IndirectBuffer {
+                va: client_va + 0x1000,
+                dwords: ib.dwords().len() as u32,
+            }],
+        )
+        .unwrap();
+    assert!(ring.completed(dev.platform()).unwrap() >= seq);
+
+    assert_eq!(
+        dev.platform()
+            .vram_read32(client_blk.offset() + 64)
+            .unwrap(),
+        0x1234_5678,
+        "control write to writable client memory must land"
+    );
+    assert_eq!(
+        dev.platform()
+            .vram_read32(ring.queue().ring_vram() + 0x1000)
+            .unwrap(),
+        0,
+        "WRITE_DATA to read-only ring page must be refused"
+    );
+    assert_eq!(
+        dev.platform()
+            .vram_read32(ring.queue().ring_vram() + 0x2000)
+            .unwrap(),
+        0,
+        "DMA_DATA to read-only ring page must be refused"
+    );
+    assert_ne!(
+        dev.platform()
+            .vram_read32(ring.queue().wptr_vram())
+            .unwrap(),
+        0xbad0_c0de,
+        "WRITE_DATA to read-only wptr page must be refused"
+    );
+
+    dev.destroy_gfx_queue(ring.into_queue(), &mut space)
+        .unwrap();
+    dev.unmap_and_free(&mut space, client_va, 1).unwrap();
+    dev.destroy_address_space(space);
+    dev.shutdown().unwrap();
+}
+
+#[test]
+fn empty_submit_bad_ib_and_forged_fence_stay_harmless() {
+    let mut dev = Device::bring_up(MockPlatform::new(false, false)).unwrap();
+    let mut space = dev.create_address_space().unwrap();
+    let client_va = dev.alloc_and_map(&mut space, 1, MemType::Uc).unwrap();
+    let client_blk = space
+        .mapped_block(dev.platform(), client_va)
+        .unwrap()
+        .unwrap();
+    let queue = dev.create_gfx_queue(&mut space, 0).unwrap();
+    let mut ring = Ring::new(queue);
+
+    let s1 = ring.submit(dev.platform(), &dev.props().ips, &[]).unwrap();
+    assert_eq!(s1, 1);
+    assert_eq!(ring.completed(dev.platform()).unwrap(), 1);
+
+    for bad in [
+        IndirectBuffer {
+            va: client_va + 2,
+            dwords: 4,
+        },
+        IndirectBuffer {
+            va: client_va,
+            dwords: 0,
+        },
+        IndirectBuffer {
+            va: client_va,
+            dwords: 1 << 20,
+        },
+    ] {
+        assert_eq!(
+            ring.submit(dev.platform(), &dev.props().ips, &[bad])
+                .map_err(|e| e.kind),
+            Err(ErrorKind::InvalidArgument)
+        );
+    }
+    let too_many = vec![
+        IndirectBuffer {
+            va: client_va,
+            dwords: 1,
+        };
+        5000
+    ];
+    assert_eq!(
+        ring.submit(dev.platform(), &dev.props().ips, &too_many)
+            .map_err(|e| e.kind),
+        Err(ErrorKind::InvalidArgument)
+    );
+
+    let mut ib_words = [0u32; 16];
+    let mut ib = Pm4Builder::new(&mut ib_words);
+    ib.write_data(ring.queue().fence_va(), &[u32::MAX, u32::MAX], false)
+        .unwrap();
+    for (i, &dw) in ib.dwords().iter().enumerate() {
+        dev.platform()
+            .vram_write32(client_blk.offset() + (i as u64) * 4, dw)
+            .unwrap();
+    }
+    let s2 = ring
+        .submit(
+            dev.platform(),
+            &dev.props().ips,
+            &[IndirectBuffer {
+                va: client_va,
+                dwords: ib.dwords().len() as u32,
+            }],
+        )
+        .unwrap();
+    assert_eq!(s2, 2);
+    dev.platform()
+        .vram_write64(ring.queue().fence_vram(), u64::MAX)
+        .unwrap();
+    let s3 = ring.submit(dev.platform(), &dev.props().ips, &[]).unwrap();
+    assert_eq!(s3, 3);
+    assert_eq!(ring.completed(dev.platform()).unwrap(), 3);
+
+    dev.destroy_gfx_queue(ring.into_queue(), &mut space)
+        .unwrap();
+    dev.unmap_and_free(&mut space, client_va, 1).unwrap();
+    dev.destroy_address_space(space);
+    dev.shutdown().unwrap();
+}
+
+/// Forging the fence word lets a process wrap the ring over packets the CP has
+/// not finished yet. With fixed 16-dword `[4, 4, 8]` units dividing the ring,
+/// every packet boundary of any old lap stays a core-chosen header on every
+/// new lap, so the CP never fetches a caller-chosen word or non-header word.
+#[test]
+fn forged_fence_ring_wrap_only_resumes_at_core_headers() {
+    let mut dev = Device::bring_up(MockPlatform::new(false, false)).unwrap();
+    let mut space = dev.create_address_space().unwrap();
+    let client_va = dev.alloc_and_map(&mut space, 1, MemType::Uc).unwrap();
+    let client_blk = space
+        .mapped_block(dev.platform(), client_va)
+        .unwrap()
+        .unwrap();
+    let queue = dev.create_gfx_queue(&mut space, 0).unwrap();
+    let mut ring = Ring::new(queue);
+
+    let flag_va = client_va + 64;
+    let flag_vram = client_blk.offset() + 64;
+    let mut wait_words = [0u32; 24];
+    let mut wait_pm4 = Pm4Builder::new(&mut wait_words);
+    wait_pm4
+        .write_data(ring.queue().fence_va(), &[u32::MAX, u32::MAX], false)
+        .unwrap();
+    wait_pm4.wait_mem_geq(flag_va, 1, u32::MAX).unwrap();
+    for (i, &dw) in wait_pm4.dwords().iter().enumerate() {
+        dev.platform()
+            .vram_write32(client_blk.offset() + 0x1000 + (i as u64) * 4, dw)
+            .unwrap();
+    }
+    let ib_wait = IndirectBuffer {
+        va: client_va + 0x1000,
+        dwords: wait_pm4.dwords().len() as u32,
+    };
+
+    let mut noop_words = [0u32; 8];
+    let mut noop_pm4 = Pm4Builder::new(&mut noop_words);
+    noop_pm4
+        .write_data(client_va + 128, &[0x1111_2222], false)
+        .unwrap();
+    for (i, &dw) in noop_pm4.dwords().iter().enumerate() {
+        dev.platform()
+            .vram_write32(client_blk.offset() + 0x2000 + (i as u64) * 4, dw)
+            .unwrap();
+    }
+    let ib_noop = IndirectBuffer {
+        va: client_va + 0x2000,
+        dwords: noop_pm4.dwords().len() as u32,
+    };
+    let ib_hostile = IndirectBuffer {
+        va: 0xc002_3f00_c002_3f00,
+        dwords: 4,
+    };
+
+    // Round 1: park CP inside `ib_wait` at ring offset 0, wrap the ring past
+    // 16384 dwords with a mix of 0/1/2/3-IB submits, then unblock `ib_wait`
+    // so the CP resumes at the old packet boundary.
+    ring.submit(dev.platform(), &dev.props().ips, &[ib_wait])
+        .unwrap();
+    for i in 0..1600 {
+        match i % 4 {
+            0 => ring.submit(dev.platform(), &dev.props().ips, &[]),
+            1 => ring.submit(dev.platform(), &dev.props().ips, &[ib_noop]),
+            2 => ring.submit(dev.platform(), &dev.props().ips, &[ib_noop, ib_noop]),
+            _ => ring.submit(
+                dev.platform(),
+                &dev.props().ips,
+                &[ib_noop, ib_noop, ib_noop],
+            ),
+        }
+        .unwrap();
+    }
+    dev.platform().vram_write32(flag_vram, 1).unwrap();
+    dev.flush_hdp().unwrap();
+    assert_eq!(
+        dev.platform().bad_ring_headers(),
+        [],
+        "CP resumed at a non-core ring header after forged-fence wrap"
+    );
+
+    // Round 2: park CP again and wrap a full lap (1024 units = 16384 dwords)
+    // plus 6 units with hostile IBs whose VA encodes `PACKET3_INDIRECT_BUFFER`
+    // headers; CP must never fetch them as headers.
+    dev.platform().vram_write32(flag_vram, 0).unwrap();
+    ring.submit(dev.platform(), &dev.props().ips, &[ib_wait])
+        .unwrap();
+    for _ in 0..1030 {
+        ring.submit(dev.platform(), &dev.props().ips, &[ib_hostile, ib_noop])
+            .unwrap();
+    }
+    dev.platform().vram_write32(flag_vram, 1).unwrap();
+    dev.flush_hdp().unwrap();
+    assert_eq!(
+        dev.platform().bad_ring_headers(),
+        [],
+        "CP fetched a caller-chosen word as header after 2-IB wrap"
+    );
+
+    dev.destroy_gfx_queue(ring.into_queue(), &mut space)
+        .unwrap();
+    dev.unmap_and_free(&mut space, client_va, 1).unwrap();
+    dev.destroy_address_space(space);
+    dev.shutdown().unwrap();
 }

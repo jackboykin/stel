@@ -85,15 +85,11 @@ pub trait Platform {
 
     /// Reserve one contiguous cpu view of `blocks` 2 MiB vram blocks, to be
     /// filled by `vram_view_block`. Memory the core hands above itself
-    /// (allocations, rings, fence words) is read and written through views;
+    /// (allocations and fence words) is read and written through views;
     /// their blocks need not be adjacent in vram.
     fn vram_view(&self, blocks: usize) -> Result<*mut u8, Error>;
     fn vram_view_block(&self, view: *mut u8, index: usize, vram_offset: u64) -> Result<(), Error>;
     fn vram_unview(&self, view: *mut u8, blocks: usize);
-    /// The cpu view of the doorbell bar, where a queue's owner rings it.
-    fn doorbell_cpu(&self) -> *mut u8;
-    /// The cpu view of the register bar, where a queue's owner flushes the hdp.
-    fn mmio_cpu(&self) -> *mut u8;
 
     /// Doorbell BAR2 physical/PCI bus address (needed for self-ring aperture).
     fn doorbell_bar_addr(&self) -> u64;

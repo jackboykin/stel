@@ -1,11 +1,3 @@
-//! PM4 Type-3 packet builder, MES-backed GFX user queue, and its ring.
-//!
-//! Encodes GFX12 PM4 packets (`NOP`, `WRITE_DATA`, `RELEASE_MEM`, `WAIT_REG_MEM`).
-//! A `GfxQueue`'s ring, shadow buffer, CSA, rptr, wptr and fence word live in
-//! one 2 MiB VRAM block mapped into the queue's `AddressSpace`. The queue's
-//! owner runs work through a `Ring` over the cpu views in its `QueueMap`.
-
-use super::discovery_defs::NBIF_HWID;
 use super::error::{Error, ErrorKind};
 use super::gc::v12_0_cb_defs::{DI_SRC_SEL_AUTO_INDEX, DI_SRC_SEL_DMA};
 use super::gc::v12_0_regs::{
@@ -28,16 +20,14 @@ use super::gmc::v12_0::GmcConfig;
 use super::mem::{BlockAllocator, PAGE_SIZE, PageCarver, VramBlock};
 use super::mes::v12_0::{AddGfxQueueParams, MesContext};
 use super::nbif::v6_3_1::flush_hdp;
-use super::nbif::v6_3_1_regs::{
-    AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START, BIF_BX_PF0_HDP_MEM_COHERENCY_FLUSH_CNTL,
-};
+use super::nbif::v6_3_1_regs::AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START;
 use super::platform::{Platform, field_set};
 use super::pm4_defs::{
     BOTTOM_OF_PIPE_TS, CACHE_FLUSH_AND_INV_TS_EVENT, CS_PARTIAL_FLUSH, PACKET_TYPE3,
     PACKET3_ACQUIRE_MEM, PACKET3_DMA_DATA, PACKET3_DMA_DATA_CMD_RAW_WAIT, PACKET3_DMA_DATA_CP_SYNC,
     PACKET3_DMA_DATA_DST_SEL_SHIFT, PACKET3_DMA_DATA_SRC_SEL_SHIFT, PACKET3_DRAW_INDEX_2,
     PACKET3_DRAW_INDEX_AUTO, PACKET3_EVENT_WRITE,
-    PACKET3_EVENT_WRITE__EVENT_INDEX__CS_PARTIAL_FLUSH, PACKET3_INDIRECT_BUFFER,
+    PACKET3_EVENT_WRITE__EVENT_INDEX__CS_PARTIAL_FLUSH, PACKET3_INDIRECT_BUFFER, PACKET3_NOP,
     PACKET3_NUM_INSTANCES, PACKET3_RELEASE_MEM, PACKET3_RELEASE_MEM_GCR_GL2_INV,
     PACKET3_RELEASE_MEM_GCR_GL2_WB, PACKET3_RELEASE_MEM_GCR_GLM_WB,
     PACKET3_RELEASE_MEM_GCR_GLV_INV, PACKET3_RELEASE_MEM_GCR_SEQ, PACKET3_WAIT_REG_MEM,
@@ -57,16 +47,31 @@ use super::pm4_gcr_defs::{
     GLI_ALL,
 };
 use super::props::IpTable;
-use super::vm::{AddressSpace, MemType};
+use super::vm::{AddressSpace, MemType, PagePerms, make_pte};
 
-/// Layout inside the queue's single 2 MiB VRAM block (driver-chosen, 256-byte aligned).
+/// Layout inside the queue's single 2 MiB VRAM block (driver-chosen, 4 KiB page aligned).
 pub const GFX_RING_BYTES: u64 = 64 * 1024; // 64 KiB = 16384 dwords
 const OFF_RING: u64 = 0x0000_0000;
 const OFF_RPTR: u64 = 0x0001_0000;
 const OFF_WPTR: u64 = 0x0001_1000;
-const OFF_FENCE: u64 = 0x0001_2000;
-const OFF_CSA: u64 = 0x0001_3000; // >= 484 bytes
-const OFF_SHADOW: u64 = 0x0002_0000; // >= 73728 bytes (72 KiB)
+pub(super) const OFF_FENCE: u64 = 0x0001_2000;
+const OFF_CSA: u64 = 0x0001_3000; // >= 484 bytes (`MQD_FWWORKAREA_SIZE`)
+const OFF_SHADOW: u64 = 0x0002_0000; // >= 73728 bytes (72 KiB, `MQD_SHADOW_BASE_SIZE`)
+const SHADOW_BYTES: u64 = 72 * 1024;
+
+/// GPU permissions for each 4 KiB region of the queue's 2 MiB block.
+///
+/// The ring and wptr are mapped without write permission so no indirect buffer
+/// in the process's address space can rewrite upcoming ring words or tamper
+/// with the write pointer. Unused pages stay unmapped.
+const QUEUE_REGIONS: &[(u64, u64, PagePerms)] = &[
+    (OFF_RING, GFX_RING_BYTES, PagePerms::Rx),
+    (OFF_RPTR, PAGE_SIZE, PagePerms::Rw),
+    (OFF_WPTR, PAGE_SIZE, PagePerms::Ro),
+    (OFF_FENCE, PAGE_SIZE, PagePerms::Rw),
+    (OFF_CSA, PAGE_SIZE, PagePerms::Rw),
+    (OFF_SHADOW, SHADOW_BYTES, PagePerms::Rw),
+];
 
 /// EOP event index for `RELEASE_MEM` (`nvd.h`: `EVENT_INDEX(5)`).
 const EVENT_INDEX_EOP: u32 = 5;
@@ -353,80 +358,130 @@ impl<'a> Pm4Builder<'a> {
 pub struct GfxQueue {
     pub mem_block: VramBlock,
     pub base_va: u64,
+    pub ptb_vram: u64,
     pub mqd_vram: u64,
     pub gang_ctx_vram: u64,
     /// Doorbell dword index (`qword_index * 2`).
     pub doorbell_dword: u32,
 }
 
-/// What a queue's owner writes to run work: cpu views of the queue's ring,
-/// write pointer and fence word in vram, its doorbell, and the hdp flush that
-/// makes cpu writes to vram visible to the gpu before the doorbell.
-#[derive(Debug, Clone, Copy)]
-pub struct QueueMap {
-    pub id: u32,
-    pub ring: *mut u32,
-    pub ring_dwords: u32,
-    pub wptr: *mut u64,
-    pub fence: *const u64,
-    pub fence_va: u64,
-    pub doorbell: *mut u64,
-    pub hdp_flush: *mut u32,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IndirectBuffer {
+    pub va: u64,
+    pub dwords: u32,
 }
-
-// SAFETY: the views are to device memory and registers, valid for the
-// queue's lifetime whichever thread holds them.
-unsafe impl Send for QueueMap {}
 
 const RING_INFLIGHT: usize = 64;
 
-/// A queue's owner side: writes packets into the ring, ends each submission
-/// with a fence write of its sequence number, and rings the doorbell.
+/// Fixed ring unit size in dwords: `[IB|NOP4, IB|NOP4, RELEASE_MEM|NOP8]`.
+///
+/// `UNIT_DWORDS` divides `GFX_RING_BYTES / 4`, so every packet boundary of any
+/// old lap (`0, 4, 8 mod 16`) is a packet boundary of every new lap and holds
+/// only a core-chosen Type-3 header (`INDIRECT_BUFFER` with `INHERIT_VMID`,
+/// `RELEASE_MEM`, or a `NOP` of the same length). Caller-chosen words (`va`,
+/// `dwords`) only ever occupy body offsets `1..3` and `5..7 mod 16`, and even
+/// a padded 4-dword `NOP` keeps `INHERIT_VMID` set in its 4th word so a torn
+/// overwrite can never drop it. A process forging its own fence word and
+/// wrapping the ring can therefore only skip or replay its own indirect
+/// buffers in its own VMID.
+const UNIT_DWORDS: u64 = 16;
+const _: () = assert!((GFX_RING_BYTES / 4).is_multiple_of(UNIT_DWORDS));
+
+const NOP4: [u32; 4] = [
+    Pm4Builder::type3_header(PACKET3_NOP, 3),
+    0,
+    0,
+    PFP_INDIRECT_BUFFER_INHERIT_VMID.2,
+];
+const NOP8: [u32; 8] = [
+    Pm4Builder::type3_header(PACKET3_NOP, 7),
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+];
+
+/// Core-owned queue submission state: writes top-level `INDIRECT_BUFFER`
+/// packets (always with `INHERIT_VMID` set) and a trailing fence write onto
+/// the ring, advances `wptr`, flushes HDP and rings the doorbell.
 pub struct Ring {
-    map: QueueMap,
+    queue: GfxQueue,
     wptr: u64,
     seq: u64,
     ends: [u64; RING_INFLIGHT],
 }
 
 impl Ring {
-    pub const fn new(map: QueueMap) -> Self {
+    pub const fn new(queue: GfxQueue) -> Self {
         Self {
-            map,
+            queue,
             wptr: 0,
             seq: 0,
             ends: [0; RING_INFLIGHT],
         }
     }
 
-    pub const fn map(&self) -> &QueueMap {
-        &self.map
+    pub const fn queue(&self) -> &GfxQueue {
+        &self.queue
     }
 
-    /// The highest sequence number the gpu has finished.
-    pub fn completed(&self) -> u64 {
-        // SAFETY: `fence` is the queue's fence word, live with the queue.
-        unsafe { core::ptr::read_volatile(self.map.fence) }
+    pub const fn into_queue(self) -> GfxQueue {
+        self.queue
     }
 
-    /// The sequence number the next `submit` will signal.
-    pub const fn next_seq(&self) -> u64 {
-        self.seq + 1
+    /// The highest sequence number written to this queue's fence word.
+    ///
+    /// A process's own indirect buffers can write this word, so it speaks only
+    /// for its own process's work.
+    pub fn completed<P: Platform>(&self, p: &P) -> Result<u64, Error> {
+        p.vram_read64(self.queue.fence_vram())
     }
 
-    /// Write `packets` and a trailing fence write, flush the hdp and ring the
-    /// doorbell. Returns the submission's sequence number. A full ring is an
-    /// error the caller answers by waiting on an earlier sequence number.
-    pub fn submit(&mut self, packets: &[u32]) -> Result<u64, Error> {
+    pub fn submit<P: Platform>(
+        &mut self,
+        p: &P,
+        ips: &IpTable,
+        ibs: &[IndirectBuffer],
+    ) -> Result<u64, Error> {
+        const RING_DWORDS: u64 = GFX_RING_BYTES / 4;
+        const FENCE_DWORDS: usize = 8;
+        const MAX_UNITS: usize = (RING_DWORDS / UNIT_DWORDS) as usize - 1;
+        const MAX_IBS: usize = MAX_UNITS * 2;
+
+        if ibs.len() > MAX_IBS {
+            return Err(ErrorKind::InvalidArgument
+                .at("indirect buffers per submission", 0u8, ibs.len())
+                .want(MAX_IBS));
+        }
+        let max_ib_dwords = PFP_INDIRECT_BUFFER_IB_SIZE.2 >> PFP_INDIRECT_BUFFER_IB_SIZE.1;
+        for ib in ibs {
+            if ib.va & 3 != 0 || ib.dwords == 0 || ib.dwords > max_ib_dwords {
+                return Err(ErrorKind::InvalidArgument.at(
+                    "indirect buffer dwords at va",
+                    ib.va,
+                    ib.dwords,
+                ));
+            }
+        }
+
         let seq = self.seq + 1;
-        let mut tail_buf = [0u32; 8];
+        let mut tail_buf = [0u32; FENCE_DWORDS];
         let mut tail = Pm4Builder::new(&mut tail_buf);
-        tail.release_mem_fence64(self.map.fence_va, seq)?;
+        tail.release_mem_fence64(self.queue.fence_va(), seq)?;
 
-        let done = self.completed();
-        if self.seq - done >= RING_INFLIGHT as u64 {
+        // A process's indirect buffer can forge its own fence word ahead of
+        // `self.seq` or back to 0; clamp `done` so ring accounting never
+        // underflows or indexes a stale `ends` slot. Even if `fence` is forged
+        // and the ring wraps over packets the CP has not reached, fixed
+        // 16-dword `[4, 4, 8]` units keep every resume point a core header.
+        let done = self.completed(p)?.min(self.seq);
+        let inflight = self.seq - done;
+        if inflight >= RING_INFLIGHT as u64 {
             return Err(ErrorKind::QueueFull
-                .at("submissions in flight", done, self.seq - done)
+                .at("submissions in flight", done, inflight)
                 .want(RING_INFLIGHT - 1));
         }
         let consumed = if done == 0 {
@@ -434,32 +489,51 @@ impl Ring {
         } else {
             self.ends[done as usize % RING_INFLIGHT]
         };
-        let free = self.map.ring_dwords as u64 - (self.wptr - consumed);
-        let need = (packets.len() + tail.dwords().len()) as u64;
+        let free = (RING_DWORDS - UNIT_DWORDS).saturating_sub(self.wptr.saturating_sub(consumed));
+        let units = ibs.len().div_ceil(2).max(1);
+        let need = units as u64 * UNIT_DWORDS;
         if need > free {
             return Err(ErrorKind::QueueFull
                 .at("ring dwords free", self.wptr, free)
                 .want(need));
         }
 
-        let mask = self.map.ring_dwords as u64 - 1;
-        for &dw in packets.iter().chain(tail.dwords()) {
-            // SAFETY: the slot is masked into the ring.
-            unsafe {
-                core::ptr::write_volatile(self.map.ring.add((self.wptr & mask) as usize), dw)
-            };
-            self.wptr += 1;
+        let ring_base = self.queue.ring_vram();
+        let mask = RING_DWORDS - 1;
+        let mut wptr = self.wptr;
+        let mut emit = |words: &[u32]| -> Result<(), Error> {
+            for &dw in words {
+                p.vram_write32(ring_base + (wptr & mask) * 4, dw)?;
+                wptr += 1;
+            }
+            Ok(())
+        };
+        for u in 0..units {
+            for slot in 0..2 {
+                if let Some(ib) = ibs.get(u * 2 + slot) {
+                    let mut pkt_buf = [0u32; 4];
+                    let mut pkt = Pm4Builder::new(&mut pkt_buf);
+                    pkt.indirect_buffer(ib.va, ib.dwords)?;
+                    emit(pkt.dwords())?;
+                } else {
+                    emit(&NOP4)?;
+                }
+            }
+            if u + 1 == units {
+                emit(tail.dwords())?;
+            } else {
+                emit(&NOP8)?;
+            }
         }
+
+        p.vram_write64(self.queue.wptr_vram(), wptr)?;
+        flush_hdp(p, ips)?;
+        p.write_barrier();
+        p.doorbell_write64(self.queue.doorbell_dword, wptr)?;
+
+        self.wptr = wptr;
         self.seq = seq;
-        self.ends[seq as usize % RING_INFLIGHT] = self.wptr;
-        // SAFETY: the views are the queue's, live with it.
-        unsafe {
-            core::ptr::write_volatile(self.map.wptr, self.wptr);
-            core::ptr::write_volatile(self.map.hdp_flush, 0);
-            core::ptr::read_volatile(self.map.hdp_flush);
-            core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
-            core::ptr::write_volatile(self.map.doorbell, self.wptr);
-        }
+        self.ends[seq as usize % RING_INFLIGHT] = wptr;
         Ok(seq)
     }
 }
@@ -488,25 +562,11 @@ impl GfxQueue {
             }
         };
 
-        // Uncached (MTYPE_UC) so CPU-polled rptr/fence and GPU-polled wptr stay coherent.
-        if let Err(e) = space.map_blocks(
-            ctx.p,
-            ctx.vram,
-            ctx.carver,
-            base_va,
-            &[mem_block],
-            MemType::Uc,
-        ) {
-            ctx.vram.free_block(mem_block);
-            // Nothing was mapped: this only returns the va.
-            let _ = space.unmap_blocks(ctx.p, base_va, 1);
-            return Err(e);
-        }
-
         let mqd_vram = match ctx.carver.alloc_page(ctx.vram) {
             Ok(o) => o,
             Err(e) => {
-                rollback_block_map(ctx, space, base_va, mem_block);
+                ctx.vram.free_block(mem_block);
+                let _ = space.unmap_blocks(ctx.p, base_va, 1);
                 return Err(e);
             }
         };
@@ -514,14 +574,40 @@ impl GfxQueue {
             Ok(o) => o,
             Err(e) => {
                 ctx.carver.free_pages(ctx.vram, mqd_vram, 1);
-                rollback_block_map(ctx, space, base_va, mem_block);
+                ctx.vram.free_block(mem_block);
+                let _ = space.unmap_blocks(ctx.p, base_va, 1);
+                return Err(e);
+            }
+        };
+        let ptb_vram = match ctx.carver.alloc_page(ctx.vram) {
+            Ok(o) => o,
+            Err(e) => {
+                ctx.carver.free_pages(ctx.vram, gang_ctx_vram, 1);
+                ctx.carver.free_pages(ctx.vram, mqd_vram, 1);
+                ctx.vram.free_block(mem_block);
+                let _ = space.unmap_blocks(ctx.p, base_va, 1);
                 return Err(e);
             }
         };
 
+        // Uncached (MTYPE_UC) 4 KiB PTEs so CPU-polled rptr/fence and GPU-polled
+        // wptr stay coherent while ring and wptr stay read-only to the GPU.
+        if let Err(e) = write_queue_ptb(ctx, ptb_vram, mem_block)
+            .and_then(|()| space.map_ptb(ctx.p, ctx.vram, ctx.carver, base_va, ptb_vram))
+        {
+            ctx.carver.free_pages(ctx.vram, ptb_vram, 1);
+            ctx.carver.free_pages(ctx.vram, gang_ctx_vram, 1);
+            ctx.carver.free_pages(ctx.vram, mqd_vram, 1);
+            ctx.vram.free_block(mem_block);
+            // Nothing was mapped: this only returns the va.
+            let _ = space.unmap_blocks(ctx.p, base_va, 1);
+            return Err(e);
+        }
+
         let q = Self {
             mem_block,
             base_va,
+            ptb_vram,
             mqd_vram,
             gang_ctx_vram,
             doorbell_dword: (AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START + queue_slot) << 1,
@@ -530,12 +616,32 @@ impl GfxQueue {
         if let Err(e) = register_queue(ctx, space, &q) {
             ctx.carver.free_pages(ctx.vram, gang_ctx_vram, 1);
             ctx.carver.free_pages(ctx.vram, mqd_vram, 1);
-            rollback_block_map(ctx, space, base_va, mem_block);
+            rollback_block_map(ctx, space, base_va, mem_block, ptb_vram);
             return Err(e);
         }
 
         space.note_queue_added();
         Ok(q)
+    }
+
+    #[inline]
+    pub const fn ring_va(&self) -> u64 {
+        self.base_va + OFF_RING
+    }
+
+    #[inline]
+    pub const fn ring_vram(&self) -> u64 {
+        self.mem_block.offset() + OFF_RING
+    }
+
+    #[inline]
+    pub const fn wptr_va(&self) -> u64 {
+        self.base_va + OFF_WPTR
+    }
+
+    #[inline]
+    pub const fn wptr_vram(&self) -> u64 {
+        self.mem_block.offset() + OFF_WPTR
     }
 
     #[inline]
@@ -546,43 +652,6 @@ impl GfxQueue {
     #[inline]
     pub const fn fence_vram(&self) -> u64 {
         self.mem_block.offset() + OFF_FENCE
-    }
-
-    /// The cpu views its owner needs to run work on this queue.
-    ///
-    /// # Safety
-    /// `view` is a live cpu view of the queue's block.
-    pub unsafe fn map<P: Platform>(
-        &self,
-        p: &P,
-        ips: &IpTable,
-        id: u32,
-        view: *mut u8,
-    ) -> Result<QueueMap, Error> {
-        let hdp = ips.reg_offset(NBIF_HWID, BIF_BX_PF0_HDP_MEM_COHERENCY_FLUSH_CNTL)? as usize * 4;
-        if hdp + 4 > p.mmio_size() {
-            return Err(ErrorKind::Unsupported.at(
-                "hdp flush register within the register bar",
-                hdp,
-                p.mmio_size(),
-            ));
-        }
-        // SAFETY: the offsets lie in this queue's block and the host's bar views.
-        unsafe {
-            Ok(QueueMap {
-                id,
-                ring: view.add(OFF_RING as usize).cast(),
-                ring_dwords: (GFX_RING_BYTES / 4) as u32,
-                wptr: view.add(OFF_WPTR as usize).cast(),
-                fence: view.add(OFF_FENCE as usize).cast(),
-                fence_va: self.fence_va(),
-                doorbell: p
-                    .doorbell_cpu()
-                    .add(self.doorbell_dword as usize * 4)
-                    .cast(),
-                hdp_flush: p.mmio_cpu().add(hdp).cast(),
-            })
-        }
     }
 
     /// Unmap the queue from MES, clear its mapping, flush TLBs, and release its
@@ -609,9 +678,29 @@ impl GfxQueue {
 
         ctx.carver.free_pages(ctx.vram, self.gang_ctx_vram, 1);
         ctx.carver.free_pages(ctx.vram, self.mqd_vram, 1);
+        ctx.carver.free_pages(ctx.vram, self.ptb_vram, 1);
         ctx.vram.free_block(self.mem_block);
         Ok(())
     }
+}
+
+fn write_queue_ptb<P: Platform>(
+    ctx: &QueueCtx<'_, P>,
+    ptb_vram: u64,
+    mem_block: VramBlock,
+) -> Result<(), Error> {
+    ctx.p.vram_zero(ptb_vram, PAGE_SIZE as usize)?;
+    for &(off, len, perms) in QUEUE_REGIONS {
+        let first = off / PAGE_SIZE;
+        let pages = len / PAGE_SIZE;
+        for i in 0..pages {
+            let page = first + i;
+            let phys = ctx.gmc.vram_to_phys(mem_block.offset() + page * PAGE_SIZE);
+            ctx.p
+                .vram_write64(ptb_vram + page * 8, make_pte(phys, perms, MemType::Uc))?;
+        }
+    }
+    Ok(())
 }
 
 fn register_queue<P: Platform>(
@@ -647,9 +736,11 @@ fn rollback_block_map<P: Platform>(
     space: &mut AddressSpace,
     va: u64,
     block: VramBlock,
+    ptb_vram: u64,
 ) {
     // Only called before `add_gfx_queue` succeeds, so no GPU queue can observe `block`.
     if space.unmap_blocks(ctx.p, va, 1).is_ok() {
+        ctx.carver.free_pages(ctx.vram, ptb_vram, 1);
         ctx.vram.free_block(block);
     }
 }

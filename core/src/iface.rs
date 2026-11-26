@@ -3,17 +3,21 @@
 //! One trait, implemented in-process here by `Local` over a `Device`, and by
 //! a system call later; the caller cannot tell which it has. Each open has one
 //! address space. Memory is whole 2 MiB blocks at a gpu address the call
-//! chooses, with one contiguous cpu view; it never moves. Queues belong to
-//! their creator, who writes the ring and rings the doorbell itself through
-//! the queue's `QueueMap`; the interface only waits on its fence word.
+//! chooses, with one contiguous cpu view; it never moves. The core owns each
+//! queue's ring, write pointer, doorbell and hdp flush: callers submit
+//! indirect buffers in their own address space and receive only a read-only
+//! view of the queue's fence word to read (`completed`) and `wait` on.
 
 use super::device::Device;
 use super::error::{Error, ErrorKind};
 use super::mem::{BLOCK_SIZE, VramBlock};
 use super::platform::Platform;
-use super::pm4::{GfxQueue, QueueMap};
+pub use super::pm4::IndirectBuffer;
+use super::pm4::{GFX_RING_BYTES, OFF_FENCE, Ring};
 use super::props::DeviceProps;
 use super::vm::{AddressSpace, MemType};
+
+const RING_FULL_WAIT_NS: u64 = 5_000_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Memory {
@@ -25,6 +29,41 @@ pub struct Memory {
 
 // SAFETY: `cpu` views device memory that lives until `free`.
 unsafe impl Send for Memory {}
+
+/// A live queue handle above the interface.
+///
+/// Carries only the queue's id and a read-only view of its fence word; no
+/// ring, write pointer, doorbell or hdp pointer crosses the interface.
+#[derive(Debug, Clone, Copy)]
+pub struct Queue {
+    pub id: u32,
+    fence: *const u64,
+}
+
+// SAFETY: `fence` is a read-only view of device memory live until `destroy_queue`.
+unsafe impl Send for Queue {}
+// SAFETY: `fence` is only read via volatile loads.
+unsafe impl Sync for Queue {}
+
+impl Queue {
+    /// Construct a queue handle from its id and a read-only view of its fence word.
+    ///
+    /// # Safety
+    /// `fence` must point to a live, 8-byte aligned, readable fence word until
+    /// `destroy_queue` is called.
+    pub const unsafe fn from_raw(id: u32, fence: *const u64) -> Self {
+        Self { id, fence }
+    }
+
+    /// The highest sequence number written to this queue's fence word.
+    ///
+    /// A process's own indirect buffers can write this word, so it speaks only
+    /// for its own process's work.
+    pub fn completed(&self) -> u64 {
+        // SAFETY: `fence` is the queue's fence word, live until `destroy_queue`.
+        unsafe { core::ptr::read_volatile(self.fence) }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mode {
@@ -44,11 +83,21 @@ pub trait Interface {
     fn share(&mut self, mem: &Memory) -> Result<u64, Error>;
     fn accept(&mut self, name: u64) -> Result<Memory, Error>;
 
-    fn create_queue(&mut self) -> Result<QueueMap, Error>;
-    fn destroy_queue(&mut self, queue: QueueMap) -> Result<(), Error>;
+    fn create_queue(&mut self) -> Result<Queue, Error>;
+    fn destroy_queue(&mut self, queue: Queue) -> Result<(), Error>;
+    /// Submit `ibs` in order on `queue`, end with a fence write, and return
+    /// the submission's sequence number. An empty slice is a submission too.
+    /// Waits for ring space if the ring is full.
+    fn submit(&mut self, queue: &Queue, ibs: &[IndirectBuffer]) -> Result<u64, Error>;
     /// Sleep until `queue`'s fence word reaches `value` or `timeout_ns`
     /// passes; true if it was reached.
-    fn wait(&mut self, queue: &QueueMap, value: u64, timeout_ns: u64) -> Result<bool, Error>;
+    ///
+    /// A process's indirect buffers can write its own fence word, so this word
+    /// speaks only for its own process's work.
+    fn wait(&mut self, queue: &Queue, value: u64, timeout_ns: u64) -> Result<bool, Error>;
+    /// Flush the host data path write buffer so CPU writes to VRAM made
+    /// outside a submission (such as setting an event) are visible to the GPU.
+    fn flush_hdp(&mut self) -> Result<(), Error>;
 
     fn mode(&self) -> Option<Mode>;
     fn flip(&mut self, va: u64) -> Result<(), Error>;
@@ -57,12 +106,12 @@ pub trait Interface {
 pub const MAX_QUEUES: usize = 8;
 
 /// The interface in-process: the core and the caller share one process, as
-/// under the vfio host. It owns the device and this open's address space.
+/// under the vfio host. It owns the device, this open's address space, and
+/// each queue's ring.
 pub struct Local<P: Platform> {
     dev: Device<P>,
     space: AddressSpace,
-    /// Each live queue with the cpu view of its block.
-    queues: [Option<(GfxQueue, *mut u8)>; MAX_QUEUES],
+    queues: [Option<(Ring, *mut u8)>; MAX_QUEUES],
 }
 
 impl<P: Platform> Local<P> {
@@ -82,16 +131,19 @@ impl<P: Platform> Local<P> {
         Ok(Self {
             dev,
             space,
-            queues: [None; MAX_QUEUES],
+            queues: [const { None }; MAX_QUEUES],
         })
     }
 
     pub fn close(mut self) -> Result<P, Error> {
         let mut first = None;
         for slot in 0..MAX_QUEUES {
-            if let Some((q, view)) = self.queues[slot].take() {
+            if let Some((ring, view)) = self.queues[slot].take() {
                 self.dev.platform().vram_unview(view, 1);
-                if let Err(e) = self.dev.destroy_gfx_queue(q, &mut self.space) {
+                if let Err(e) = self
+                    .dev
+                    .destroy_gfx_queue(ring.into_queue(), &mut self.space)
+                {
                     first.get_or_insert(e);
                 }
             }
@@ -110,6 +162,31 @@ impl<P: Platform> Local<P> {
 
     pub fn device(&mut self) -> &mut Device<P> {
         &mut self.dev
+    }
+
+    pub fn try_submit(&mut self, queue: &Queue, ibs: &[IndirectBuffer]) -> Result<u64, Error> {
+        let (ring, _) = self
+            .queues
+            .get_mut(queue.id as usize)
+            .and_then(Option::as_mut)
+            .ok_or(ErrorKind::InvalidArgument.at("queue id", 0u8, queue.id))?;
+        ring.submit(self.dev.platform(), &self.dev.props().ips, ibs)
+    }
+
+    pub fn read_ring(&self, queue: &Queue, dst: &mut [u8]) -> Result<(), Error> {
+        if dst.len() != GFX_RING_BYTES as usize {
+            return Err(ErrorKind::InvalidArgument
+                .at("ring dump byte length", 0u8, dst.len())
+                .want(GFX_RING_BYTES));
+        }
+        let (ring, _) = self
+            .queues
+            .get(queue.id as usize)
+            .and_then(Option::as_ref)
+            .ok_or(ErrorKind::InvalidArgument.at("queue id", 0u8, queue.id))?;
+        self.dev
+            .platform()
+            .vram_read_bytes(ring.queue().ring_vram(), dst)
     }
 }
 
@@ -176,7 +253,7 @@ impl<P: Platform> Interface for Local<P> {
         Err(ErrorKind::Unsupported.at("accept memory in-process", name, 0u8))
     }
 
-    fn create_queue(&mut self) -> Result<QueueMap, Error> {
+    fn create_queue(&mut self) -> Result<Queue, Error> {
         let slot = self
             .queues
             .iter()
@@ -189,16 +266,14 @@ impl<P: Platform> Interface for Local<P> {
                 .map(|_| v)
                 .inspect_err(|_| p.vram_unview(v, 1))
         });
-        let map = view.and_then(|v| {
-            // SAFETY: `v` is a view of the queue's block, made just above.
-            unsafe { q.map(p, &self.dev.props().ips, slot as u32, v) }
-                .inspect_err(|_| p.vram_unview(v, 1))
-                .map(|m| (m, v))
-        });
-        match map {
-            Ok((m, v)) => {
-                self.queues[slot] = Some((q, v));
-                Ok(m)
+        match view {
+            Ok(v) => {
+                // SAFETY: `v` maps the queue's 2 MiB block until `destroy_queue`;
+                // `OFF_FENCE` is 8-byte aligned within it.
+                let handle =
+                    unsafe { Queue::from_raw(slot as u32, v.add(OFF_FENCE as usize).cast()) };
+                self.queues[slot] = Some((Ring::new(q), v));
+                Ok(handle)
             }
             Err(e) => {
                 let _ = self.dev.destroy_gfx_queue(q, &mut self.space);
@@ -207,33 +282,56 @@ impl<P: Platform> Interface for Local<P> {
         }
     }
 
-    fn destroy_queue(&mut self, queue: QueueMap) -> Result<(), Error> {
-        let (q, view) = self
+    fn destroy_queue(&mut self, queue: Queue) -> Result<(), Error> {
+        let (ring, view) = self
             .queues
             .get_mut(queue.id as usize)
             .and_then(Option::take)
             .ok_or(ErrorKind::InvalidArgument.at("queue id", 0u8, queue.id))?;
         self.dev.platform().vram_unview(view, 1);
-        self.dev.destroy_gfx_queue(q, &mut self.space)
+        self.dev
+            .destroy_gfx_queue(ring.into_queue(), &mut self.space)
     }
 
-    fn wait(&mut self, queue: &QueueMap, value: u64, timeout_ns: u64) -> Result<bool, Error> {
-        let q = self
+    fn submit(&mut self, queue: &Queue, ibs: &[IndirectBuffer]) -> Result<u64, Error> {
+        loop {
+            match self.try_submit(queue, ibs) {
+                Ok(seq) => return Ok(seq),
+                Err(e) if e.kind == ErrorKind::QueueFull => {
+                    let next = queue.completed().saturating_add(1);
+                    if !self.wait(queue, next, RING_FULL_WAIT_NS)? {
+                        return Err(e);
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    fn wait(&mut self, queue: &Queue, value: u64, timeout_ns: u64) -> Result<bool, Error> {
+        // The fence word lives in the process's writable queue page, so a
+        // process's own indirect buffers can forge it. It speaks only for that
+        // process's work; the core never trusts it for memory reclamation or
+        // cross-process isolation.
+        let fence_vram = self
             .queues
             .get(queue.id as usize)
-            .copied()
-            .flatten()
-            .map(|(q, _)| q)
+            .and_then(Option::as_ref)
+            .map(|(r, _)| r.queue().fence_vram())
             .ok_or(ErrorKind::InvalidArgument.at("queue id", 0u8, queue.id))?;
         // No interrupts under this host: poll every 20 us.
         let steps = (timeout_ns / 20_000).max(1);
         for _ in 0..steps {
-            if self.dev.platform().vram_read64(q.fence_vram())? >= value {
+            if self.dev.platform().vram_read64(fence_vram)? >= value {
                 return Ok(true);
             }
             self.dev.platform().delay_us(20);
         }
-        Ok(self.dev.platform().vram_read64(q.fence_vram())? >= value)
+        Ok(self.dev.platform().vram_read64(fence_vram)? >= value)
+    }
+
+    fn flush_hdp(&mut self) -> Result<(), Error> {
+        self.dev.flush_hdp()
     }
 
     fn mode(&self) -> Option<Mode> {

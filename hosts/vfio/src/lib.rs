@@ -7,8 +7,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use stel_core::error::{Error, ErrorKind};
-use stel_core::iface::{Interface, Local, Memory, Mode};
-use stel_core::pm4::QueueMap;
+use stel_core::iface::{IndirectBuffer, Interface, Local, Memory, Mode, Queue};
 use stel_core::props::DeviceProps;
 
 use crate::vfio::VfioPlatform;
@@ -116,13 +115,29 @@ impl Interface for Opened {
     fn accept(&mut self, name: u64) -> Result<Memory, Error> {
         self.card().accept(name)
     }
-    fn create_queue(&mut self) -> Result<QueueMap, Error> {
+    fn create_queue(&mut self) -> Result<Queue, Error> {
         self.card().create_queue()
     }
-    fn destroy_queue(&mut self, queue: QueueMap) -> Result<(), Error> {
+    fn destroy_queue(&mut self, queue: Queue) -> Result<(), Error> {
         self.card().destroy_queue(queue)
     }
-    fn wait(&mut self, queue: &QueueMap, value: u64, timeout_ns: u64) -> Result<bool, Error> {
+    fn submit(&mut self, queue: &Queue, ibs: &[IndirectBuffer]) -> Result<u64, Error> {
+        const RING_FULL_WAIT_NS: u64 = 5_000_000_000;
+        loop {
+            self.guard()?;
+            match self.card().try_submit(queue, ibs) {
+                Ok(seq) => return Ok(seq),
+                Err(e) if e.kind == ErrorKind::QueueFull => {
+                    let next = queue.completed().saturating_add(1);
+                    if !self.wait(queue, next, RING_FULL_WAIT_NS)? {
+                        return Err(e);
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    fn wait(&mut self, queue: &Queue, value: u64, timeout_ns: u64) -> Result<bool, Error> {
         let end = Instant::now().checked_add(Duration::from_nanos(timeout_ns));
         loop {
             self.guard()?;
@@ -136,6 +151,9 @@ impl Interface for Opened {
                 return Ok(false);
             }
         }
+    }
+    fn flush_hdp(&mut self) -> Result<(), Error> {
+        self.card().flush_hdp()
     }
     fn mode(&self) -> Option<Mode> {
         self.card.as_ref().expect("open").mode()

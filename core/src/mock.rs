@@ -3,7 +3,6 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::rc::Rc;
-use std::vec;
 use std::vec::Vec;
 
 use super::dcn::v4_1_0_regs as dcn;
@@ -54,10 +53,13 @@ fn reg_addr(bases: &[u32], reg: (u8, u32)) -> u32 {
 #[derive(Clone, Copy, Default)]
 struct MappedUserQueue {
     ring_va: u64,
+    wptr_va: u64,
     ring_dwords: u64,
     doorbell_dword: u32,
     root_pd_vram: u64,
     rptr_dw: u64,
+    wptr_dw: u64,
+    ib_rptr: u64,
     active: bool,
 }
 
@@ -65,13 +67,6 @@ struct OracleState {
     pci_cfg: [u8; 4096],
     regs: BTreeMap<u32, u32>,
     vram: MockVram,
-    /// The doorbell bar's cpu view, as qwords, and what the oracle last saw
-    /// in it: a queue owner rings by writing here, and the oracle notices at
-    /// its next platform call.
-    doorbell_page: Vec<u64>,
-    doorbell_seen: Vec<u64>,
-    /// The register bar's cpu view, for hdp flushes written by queue owners.
-    mmio_page: Vec<u32>,
     dma_regions: Vec<(u64, usize)>,
     next_iova: u64,
     trace: Vec<(char, u64, u64)>,
@@ -106,6 +101,7 @@ struct OracleState {
     mes_agg_dbs: [u32; 5],
     mes_suspended: bool,
     user_queues: Vec<MappedUserQueue>,
+    bad_ring_headers: Vec<(u64, u32)>,
 
     fail_next_mes_inv_tlbs: bool,
     fail_mes_set_hw_rsrc: bool,
@@ -212,9 +208,6 @@ impl Default for OracleState {
             pci_cfg: [0; 4096],
             regs: BTreeMap::new(),
             vram: MockVram::default(),
-            doorbell_page: Vec::new(),
-            doorbell_seen: Vec::new(),
-            mmio_page: Vec::new(),
             dma_regions: Vec::new(),
             next_iova: 0,
             trace: Vec::new(),
@@ -246,6 +239,7 @@ impl Default for OracleState {
             mes_agg_dbs: [0; 5],
             mes_suspended: false,
             user_queues: Vec::new(),
+            bad_ring_headers: Vec::new(),
             fail_next_mes_inv_tlbs: false,
             fail_mes_set_hw_rsrc: false,
             reject_psp_bl_stage: None,
@@ -286,9 +280,6 @@ impl MockPlatform {
     pub fn new(warm_sos_alive: bool, lit_scanout: bool) -> Self {
         let mut st = OracleState {
             vram: MockVram::new(MOCK_VRAM_BYTES),
-            doorbell_page: vec![0u64; 8192],
-            doorbell_seen: vec![0u64; 8192],
-            mmio_page: vec![0u32; 0x10000],
             next_iova: 0x1000_0000,
             ..Default::default()
         };
@@ -570,6 +561,10 @@ impl MockPlatform {
 
     pub fn mes_opcodes(&self) -> Vec<(usize, u32)> {
         self.state.borrow().mes_opcodes.clone()
+    }
+
+    pub fn bad_ring_headers(&self) -> Vec<(u64, u32)> {
+        self.state.borrow().bad_ring_headers.clone()
     }
 
     pub fn aspm_l1_enabled(&self) -> bool {
@@ -946,7 +941,6 @@ impl Platform for MockPlatform {
     }
 
     fn vram_read64(&self, byte_offset: u64) -> Result<u64, Error> {
-        self.state.borrow_mut().sync_doorbells();
         let st = self.state.borrow();
         let o = byte_offset as usize;
         if o + 8 > st.vram.len() {
@@ -1046,14 +1040,6 @@ impl Platform for MockPlatform {
     fn vram_unview(&self, view: *mut u8, blocks: usize) {
         // SAFETY: a view this mock made.
         unsafe { munmap(view.cast(), blocks * BLOCK_SIZE as usize) };
-    }
-
-    fn doorbell_cpu(&self) -> *mut u8 {
-        self.state.borrow_mut().doorbell_page.as_mut_ptr().cast()
-    }
-
-    fn mmio_cpu(&self) -> *mut u8 {
-        self.state.borrow_mut().mmio_page.as_mut_ptr().cast()
     }
 
     fn doorbell_bar_addr(&self) -> u64 {
