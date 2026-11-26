@@ -55,5 +55,12 @@
         LIBGLVND_DEV = "${pkgs.libglvnd.dev}";
         GFXRECONSTRUCT = "${pkgs.gfxreconstruct}";
       };
+
+      # What scripts/guest.sh boots a guest with, and the one binary the guest's initramfs runs.
+      packages.${system}.guest = pkgs.runCommand "stel-guest-tools" { } ''
+        mkdir -p $out/bin $out/share
+        ln -s ${pkgs.qemu_kvm}/bin/qemu-system-x86_64 ${pkgs.pkgsStatic.busybox}/bin/busybox $out/bin
+        ln -s ${pkgs.OVMF.fd}/FV/OVMF_CODE.fd ${pkgs.OVMF.fd}/FV/OVMF_VARS.fd $out/share
+      '';
     };
 }

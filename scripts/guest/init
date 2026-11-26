@@ -1,0 +1,12 @@
+#!/bin/busybox sh
+# The guest's first process: mounts what the stages read, runs the stage the
+# kernel command line names (stel_stage=<name>, passed here as a variable),
+# prints its exit status for the host to read, and powers the guest off.
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev
+mount -t debugfs debug /sys/kernel/debug
+sh "/stage/${stel_stage:?no stel_stage on the command line}"
+echo "stel-guest: rc $?"
+poweroff -f
