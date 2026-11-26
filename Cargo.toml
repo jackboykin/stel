@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "compiler",
     "core",
+    "hosts/describe",
     "hosts/mock",
     "vk",
 ]
