@@ -1,0 +1,197 @@
+# The zink the probe runs: zink's own code from the pinned mesa (read with
+# `git show`, so the sparse checkout used by extract-mesa is enough). The
+# Vulkan loader is the dev shell's, named by `VULKAN_LOADER`.
+#
+# Each paste is a verbatim range of a pinned file; its sha256 is of the
+# range's text, so a moved pin that shifts a range is refused rather than
+# pasted wrong. A `stage` paste is one step of `zink_internal_create_screen`
+# (or `zink_drm_create_screen`), run in order, wrapped as
+# `bool stage(struct zink_screen *screen) { <text> return true; fail: return false; }`.
+
+[mesa]
+repo = "https://gitlab.freedesktop.org/mesa/mesa.git"
+tag = "mesa-26.3.1"
+commit = "fec8830e9c94b1d67f3d8469467d5529fb2978cd"
+
+# The fields of `struct zink_screen` the pasted and generated code touch,
+# each declaration taken from zink_types.h's own struct.
+[screen]
+fields = [
+    "vendor_name", "device_name", "loader_lib", "vk_GetInstanceProcAddr",
+    "vk_GetDeviceProcAddr", "is_cpu", "driver_name_is_inferred", "drm_fd",
+    "heap_map", "heap_count", "resizable_bar", "instance", "instance_info",
+    "pdev", "vk_version", "info", "have_X8_D24_UNORM_PACK32",
+    "have_D24_UNORM_S8_UINT", "have_D32_SFLOAT_S8_UINT",
+    "have_dynamic_state_vertex_input_binding_stride", "gfx_queue",
+    "sparse_queue", "max_queues", "timestamp_valid_bits", "vk",
+]
+
+[[paste]]
+file = "src/gallium/drivers/zink/zink_types.h"
+lines = [93, 93]
+sha256 = "26ecc83f4b1c2eb81513861a4f86ce454e77c243cf9e12328a09d70655970d0a"
+into = "header"
+
+[[paste]]
+file = "src/gallium/drivers/zink/zink_types.h"
+lines = [111, 111]
+sha256 = "cea2a0de93e4d008767add754f018d664ca96f7d6ef289f872454cb41be7a795"
+into = "header"
+
+[[paste]]
+file = "src/gallium/drivers/zink/zink_types.h"
+lines = [124, 124]
+sha256 = "6782f61ea921b4a9171bb1fbdaef8903bc1e704921f295ffe313b36832e39186"
+into = "header"
+
+[[paste]]
+file = "src/gallium/drivers/zink/zink_types.h"
+lines = [227, 235]
+sha256 = "bdb7be18a31b82a546d936352d3022f6e8aa03524e4a8717ef009a0b5f03166f"
+into = "header"
+
+[[paste]]
+file = "src/gallium/drivers/zink/zink_types.h"
+lines = [242, 268]
+sha256 = "166b1dd93671a2c38cc99d6ef1acb2473b57bbc1b07604e78b88ecacc446799c"
+into = "header"
+
+[[paste]]
+file = "src/gallium/drivers/zink/zink_bo.h"
+lines = [50, 76]
+sha256 = "43958c6c7385e35a0c1fb7d816ddaf698e48570996de18fd37fb8bc0085b8ecd"
+into = "after_screen"
+
+[[paste]]
+file = "src/gallium/drivers/zink/zink_screen.h"
+lines = [135, 142]
+sha256 = "b976c2f63e332ca2d486dae656876b9d3da8bf5f0ab5d35f7e1c840cb04eeb2e"
+into = "after_screen"
+
+[[paste]]
+file = "src/gallium/drivers/zink/zink_screen.h"
+lines = [195, 195]
+sha256 = "481e2822c451e4a887888bebd751f10c5ae959875163e81d912085f076e6c5ee"
+into = "after_screen"
+
+[[paste]]
+file = "src/gallium/drivers/zink/zink_screen.c"
+lines = [156, 159]
+sha256 = "4e5e0c98aa89c0cace2bcdaed8a95a55f7d28ec8c2425c70e83f2b102b80d33e"
+into = "screen"
+
+[[paste]]
+file = "src/gallium/drivers/zink/zink_screen.c"
+lines = [187, 209]
+sha256 = "029a743da38b2b54f9241c06e71bd345309adbe87e43e981d1e99f88932e022e"
+into = "screen"
+
+# zink_picks_device, zink_get_display_device, zink_get_cpu_device_type,
+# zink_match_adapter_luid, choose_pdev.
+[[paste]]
+file = "src/gallium/drivers/zink/zink_screen.c"
+lines = [1767, 1928]
+sha256 = "70ec4c27ebbb4ef741fa59537733d53aab4e7a38760744c794afa3a58ccd37e2"
+into = "screen"
+
+[[paste]]
+file = "src/gallium/drivers/zink/zink_screen.c"
+lines = [1930, 1962]
+sha256 = "592d3cc69b024bc26870f1e9f51fe16d47fa62a18c7f6882331c6c693c6b81c1"
+into = "screen"
+
+[[paste]]
+file = "src/gallium/drivers/zink/zink_screen.c"
+lines = [2016, 2023]
+sha256 = "5fcd401543acf712e68d14e97d0cbe200b061183264cbae4a285758cb1a91a92"
+into = "screen"
+
+[[paste]]
+file = "src/gallium/drivers/zink/zink_screen.c"
+lines = [2208, 2258]
+sha256 = "63c90e8440dbc2cda2918b0015a80e0f23d37f534ce521bbe9814c9fadbdbdb0"
+into = "screen"
+
+[[paste]]
+file = "src/gallium/drivers/zink/zink_screen.c"
+lines = [2666, 2686]
+sha256 = "e4202f593cf83277a121a5f3b824370f71eee8a044473fec6a02ba34d3e48321"
+into = "screen"
+
+[[paste]]
+file = "src/gallium/drivers/zink/zink_screen.c"
+lines = [2946, 2983]
+sha256 = "a130fcaeadd8d2c0f52a4a4695b9c16fafc1e50e935726663b883f02a4bb5a77"
+into = "screen"
+
+[[paste]]
+file = "src/gallium/drivers/zink/zink_screen.c"
+lines = [3497, 3498]
+sha256 = "33e0d5e5fcc273203c17635a0a29f13c4acea2215a9763f42261188cbb5f5499"
+stage = "screen defaults"
+
+[[paste]]
+file = "src/gallium/drivers/zink/zink_screen.c"
+lines = [3516, 3530]
+sha256 = "778d75fbf06497eebe93e688d9f7aaf0aa04f86f6a8710d196a44414180d2c80"
+stage = "load the vulkan loader"
+
+[[paste]]
+file = "src/gallium/drivers/zink/zink_screen.c"
+lines = [3541, 3565]
+sha256 = "d0bad20ff50e71a1d88daa3431e2a64f80ca6f79c86f71779114c618bf91bed9"
+stage = "create the instance"
+needed = true
+
+[[paste]]
+file = "src/gallium/drivers/zink/zink_screen.c"
+lines = [3567, 3574]
+sha256 = "5dc3633f65d456ac1eacdd97b85082deee83751ed5169cc82eea45f2bad5c408"
+stage = "load the instance dispatch"
+
+[[paste]]
+file = "src/gallium/drivers/zink/zink_screen.c"
+lines = [3582, 3598]
+sha256 = "0a97029205eb884ad4edfcce609d353a01ca8cb274d5160fa7095a4aaac47b05"
+stage = "choose the physical device"
+needed = true
+
+[[paste]]
+file = "src/gallium/drivers/zink/zink_screen.c"
+lines = [3600, 3604]
+sha256 = "944f94007742f0be52ef416057c7dedc577684f10a67cd587ec0af4c7e177070"
+stage = "device extensions and features"
+
+[[paste]]
+file = "src/gallium/drivers/zink/zink_screen.c"
+lines = [3606, 3609]
+sha256 = "048b8ac9eb074adaefe44c1d6e1dd9193e7924f7e0a7afcb4f9da524e0659b90"
+stage = "robustness2 nullDescriptor"
+
+[[paste]]
+file = "src/gallium/drivers/zink/zink_screen.c"
+lines = [3611, 3655]
+sha256 = "a7f737bde601adfd3855bf8c89b29561f7c2d9567bf04d8736b6b2690f8498ff"
+stage = "driver strings and memory heaps"
+
+[[paste]]
+file = "src/gallium/drivers/zink/zink_screen.c"
+lines = [3664, 3676]
+sha256 = "732ead3e957ed220ad6c9f6e4a71557fa12a23c9e904159465f99b5a5bb5018a"
+stage = "timeline semaphores and driver age"
+
+# Run where it stands, after device creation; it only warns.
+[[paste]]
+file = "src/gallium/drivers/zink/zink_screen.c"
+lines = [3734, 3734]
+sha256 = "4ececfc8f2862c17621a33d1c46b88f2f55124ae3f9827c36ebf446fa1f5d015"
+stage = "base requirements (warnings)"
+after_device = true
+
+# zink_drm_create_screen, the gbm path, after zink_internal_create_screen.
+[[paste]]
+file = "src/gallium/drivers/zink/zink_screen.c"
+lines = [4027, 4039]
+sha256 = "fde1e8b8c8006c69b7a834a651f53380afa1a2fc158379d43510d06a2d9061ae"
+stage = "gbm: external memory fd"
+gbm = true
