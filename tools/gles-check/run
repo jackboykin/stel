@@ -1,0 +1,19 @@
+#!/bin/sh
+# Build gles-check and run it through mesa's zink on one Vulkan driver:
+#   tools/gles-check/run <icd.json>
+# Inside `nix develop`, which gives glvnd. mesa is the system's, found by
+# its EGL vendor file (MESA_EGL_VENDOR, by default where NixOS puts it).
+# zink needs a render node to open: on a card unbound from amdgpu, load
+# vgem first. The unproven entries are on, since zink needs them.
+set -eu
+icd=${1:?usage: run <icd.json>}
+here=$(cd "$(dirname "$0")" && pwd)
+out=$here/../../target/gles-check
+if [ ! -x "$out" ] || [ "$here/check.c" -nt "$out" ]; then
+    cc -O1 -Wall -Werror -I"${LIBGLVND_DEV:?run inside nix develop}/include" -o "$out" \
+        "$here/check.c" -L"$LIBGLVND/lib" -Wl,-rpath,"$LIBGLVND/lib" -lEGL -lGLESv2
+fi
+exec env STEL_UNPROVEN=1 VK_DRIVER_FILES="$(realpath "$icd")" MESA_LOADER_DRIVER_OVERRIDE=zink \
+    MESA_SHADER_CACHE_DISABLE=1 \
+    __EGL_VENDOR_LIBRARY_FILENAMES="${MESA_EGL_VENDOR:-/run/opengl-driver/share/glvnd/egl_vendor.d/50_mesa.json}" \
+    "$out"
