@@ -2,6 +2,7 @@ pub mod decode;
 pub mod emit;
 pub mod encode;
 mod hazard;
+pub mod hazardcheck;
 mod rsrc;
 pub mod tail;
 mod wait;

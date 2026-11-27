@@ -38,7 +38,10 @@ pub fn compile_compute(
     regcheck::check(&lc.func, &ra)?;
     let sh = gfx12::emit::emit_compute(&lc, &ra)?;
     #[cfg(debug_assertions)]
-    gfx12::waitcheck::check(&sh.code[..sh.exec_size / 4])?;
+    {
+        gfx12::waitcheck::check(&sh.code[..sh.exec_size / 4])?;
+        gfx12::hazardcheck::check(&sh.code[..sh.exec_size / 4])?;
+    }
     Ok(sh)
 }
 
@@ -55,7 +58,10 @@ pub fn compile_vertex(
     regcheck::check(&lv.func, &ra)?;
     let sh = gfx12::emit::emit_vertex(&lv, &ra)?;
     #[cfg(debug_assertions)]
-    gfx12::waitcheck::check(&sh.code[..sh.exec_size / 4])?;
+    {
+        gfx12::waitcheck::check(&sh.code[..sh.exec_size / 4])?;
+        gfx12::hazardcheck::check(&sh.code[..sh.exec_size / 4])?;
+    }
     Ok(sh)
 }
 
@@ -72,14 +78,20 @@ pub fn compile_pixel(
     regcheck::check(&lp.func, &ra)?;
     let sh = gfx12::emit::emit_pixel(&lp, &ra)?;
     #[cfg(debug_assertions)]
-    gfx12::waitcheck::check(&sh.code[..sh.exec_size / 4])?;
+    {
+        gfx12::waitcheck::check(&sh.code[..sh.exec_size / 4])?;
+        gfx12::hazardcheck::check(&sh.code[..sh.exec_size / 4])?;
+    }
     Ok(sh)
 }
 
 pub fn compile_pixel_tail(key: &PixelTailKey) -> Result<PixelTail, CompileError> {
     let tail = gfx12::tail::emit_pixel_tail(key)?;
     #[cfg(debug_assertions)]
-    gfx12::waitcheck::check(&tail.code[..tail.exec_size / 4])?;
+    {
+        gfx12::waitcheck::check(&tail.code[..tail.exec_size / 4])?;
+        gfx12::hazardcheck::check(&tail.code[..tail.exec_size / 4])?;
+    }
     Ok(tail)
 }
 
