@@ -64,7 +64,14 @@ use super::{
 };
 
 impl OracleState {
+    /// The card reads vram: the gpu, or a firmware.
     pub(super) fn read_u32_vram(&self, off: u64) -> u32 {
+        self.staging.read(off, 4);
+        self.cpu_u32_vram(off)
+    }
+
+    /// The cpu reads vram, which sees its own writes wherever they are.
+    pub(super) fn cpu_u32_vram(&self, off: u64) -> u32 {
         let i = off as usize;
         u32::from_le_bytes([
             self.vram[i],
@@ -85,12 +92,18 @@ impl OracleState {
     }
 
     pub(super) fn read_u64_vram(&self, off: u64) -> u64 {
+        self.staging.read(off, 8);
+        self.cpu_u64_vram(off)
+    }
+
+    pub(super) fn cpu_u64_vram(&self, off: u64) -> u64 {
         let i = off as usize;
         u64::from_le_bytes(self.vram[i..i + 8].try_into().unwrap())
     }
 
     fn check_ps1_sig(&self, vram_off: u64) -> bool {
         let i = vram_off as usize;
+        self.staging.read(vram_off + 16, 4);
         i + 20 <= self.vram.len() && &self.vram[i + 16..i + 20] == b"$PS1"
     }
 
@@ -163,6 +176,7 @@ impl OracleState {
         }
 
         if addr == reg_addr(BASE_NBIF, nbif::BIF_BX_PF0_HDP_MEM_COHERENCY_FLUSH_CNTL) {
+            self.staging.flush();
             self.poll_user_gfx_queues();
             return;
         }

@@ -21,7 +21,8 @@ use super::error::{Error, ErrorKind};
 use super::iface::IndirectBuffer;
 use super::mem::{BLOCK_SIZE, VramBlock};
 use super::mock::MockPlatform;
-use super::platform::Platform;
+use super::nbif::v6_3_1_regs::AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START;
+use super::platform::{Platform, ring_doorbell};
 use super::pm4::{MAX_GFX_QUEUE_SLOTS, Pm4Builder, Ring};
 use super::vm::{AddressSpace, MemType};
 
@@ -550,6 +551,12 @@ impl World {
                 }
             }
         }
+        // What the card reads of vram has been flushed to it.
+        if let Some(at) = p.read_early() {
+            return Err(format!(
+                "the card read vram at {at:x}, which the driver had written and not yet flushed"
+            ));
+        }
         // Whatever the gpu may still translate, at its worst, is what the
         // space holds. A lost space's translations are why it is lost.
         for reach in p.gpu_may_reach() {
@@ -783,6 +790,16 @@ fn each_invariant_refuses_what_it_forbids() {
     }
     world.written.clear();
     broken(&mut world, "may still reach");
+
+    // Work rung in before it was flushed: a word written into the ring
+    // past the last submission, and the doorbell told it is there.
+    let mut world = small_world();
+    let queue = world.clients[0].as_ref().unwrap().queues[0].ring.queue();
+    let (next, doorbell) = (16, (AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START + 5) << 1);
+    let p = world.dev.platform();
+    p.vram_write32(queue.ring_vram() + next * 4, 0).unwrap();
+    ring_doorbell(p, doorbell, next + 16).unwrap();
+    broken(&mut world, "not yet flushed");
 
     // A space that maps another block than it was given.
     let mut world = small_world();

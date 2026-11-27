@@ -21,6 +21,7 @@ use super::vm_defs::{AMDGPU_PTE_READABLE, AMDGPU_PTE_VALID, AMDGPU_PTE_WRITEABLE
 
 mod firmware;
 mod model;
+mod staging;
 mod tlb;
 
 pub use tlb::Reach;
@@ -111,6 +112,7 @@ struct OracleState {
     mes_suspended: bool,
     user_queues: Vec<MappedUserQueue>,
     tlb: tlb::Tlb,
+    staging: staging::Staging,
     bad_ring_headers: Vec<(u64, u32)>,
 
     fail_next_mes_inv_tlbs: bool,
@@ -254,6 +256,7 @@ impl Default for OracleState {
             mes_suspended: false,
             user_queues: Vec::new(),
             tlb: tlb::Tlb::default(),
+            staging: staging::Staging::default(),
             bad_ring_headers: Vec::new(),
             fail_next_mes_inv_tlbs: false,
             fail_mes_set_hw_rsrc: false,
@@ -620,7 +623,14 @@ impl MockPlatform {
         } else {
             AMDGPU_PTE_READABLE
         };
-        self.state.borrow().translate_va(root_pd, va, need)
+        let st = self.state.borrow();
+        st.staging.unobserved(|| st.translate_va(root_pd, va, need))
+    }
+
+    /// Where the card first read vram that a write was still on its way to
+    /// (`mock/staging.rs`).
+    pub fn read_early(&self) -> Option<u64> {
+        self.state.borrow().staging.read_early.get()
     }
 
     /// Every translation the gpu may hold, at its worst (`mock/tlb.rs`).
@@ -656,6 +666,11 @@ impl MockPlatform {
         assert_eq!(
             st.tlb.unfollowed, None,
             "a page table a queue walks was written other than entry by entry"
+        );
+        assert_eq!(
+            st.staging.read_early.get(),
+            None,
+            "the card read vram the driver had written and not yet flushed to it"
         );
     }
 
@@ -1009,7 +1024,7 @@ impl Platform for MockPlatform {
         if o + 4 > st.vram.len() {
             return Err(ErrorKind::InvalidArgument.at("mock access", o, 0u8));
         }
-        Ok(st.read_u32_vram(byte_offset))
+        Ok(st.cpu_u32_vram(byte_offset))
     }
 
     fn vram_write32(&self, byte_offset: u64, val: u32) -> Result<(), Error> {
@@ -1021,6 +1036,7 @@ impl Platform for MockPlatform {
             return Err(ErrorKind::InvalidArgument.at("mock access", o, 0u8));
         }
         st.tlb_before_other_write(byte_offset, 4);
+        st.staging.wrote(byte_offset, 4);
         st.write_u32_vram(byte_offset, val);
         Ok(())
     }
@@ -1032,7 +1048,7 @@ impl Platform for MockPlatform {
         if o + 8 > st.vram.len() {
             return Err(ErrorKind::InvalidArgument.at("mock access", o, 0u8));
         }
-        Ok(st.read_u64_vram(byte_offset))
+        Ok(st.cpu_u64_vram(byte_offset))
     }
 
     fn vram_write64(&self, byte_offset: u64, val: u64) -> Result<(), Error> {
@@ -1044,6 +1060,7 @@ impl Platform for MockPlatform {
             return Err(ErrorKind::InvalidArgument.at("mock access", o, 0u8));
         }
         st.tlb_before_write64(byte_offset, val);
+        st.staging.wrote(byte_offset, 8);
         st.write_u64_vram(byte_offset, val);
         Ok(())
     }
@@ -1071,6 +1088,7 @@ impl Platform for MockPlatform {
             return Err(ErrorKind::InvalidArgument.at("mock access", o, 0u8));
         }
         st.tlb_before_other_write(byte_offset, src.len() as u64);
+        st.staging.wrote(byte_offset, src.len() as u64);
         st.vram[o..o + src.len()].copy_from_slice(src);
         Ok(())
     }
@@ -1084,6 +1102,7 @@ impl Platform for MockPlatform {
             return Err(ErrorKind::InvalidArgument.at("mock access", o, 0u8));
         }
         st.tlb_before_zero(byte_offset, len as u64);
+        st.staging.wrote(byte_offset, len as u64);
         st.vram[o..o + len].fill(0);
         Ok(())
     }
@@ -1152,7 +1171,9 @@ impl Platform for MockPlatform {
         Ok(())
     }
 
-    fn write_barrier(&self) {}
+    fn write_barrier(&self) {
+        self.state.borrow_mut().staging.barrier();
+    }
 
     fn dma_alloc(&mut self, size: usize, align: usize) -> Result<DmaBuf, Error> {
         self.fault("dma_alloc")?;

@@ -8,7 +8,9 @@
 //! The model follows the tables as the driver writes them, from the root
 //! each queue was registered with: PDB2, PDB1, PDB0, then a 2 MiB leaf or a
 //! PTB of 4 KiB leaves (`amdgpu_vm.h:57-68`, `gmc_v12_0.c:450-483`). Only
-//! leaves are cached, not the directory entries on the way to them.
+//! leaves are cached, not the directory entries on the way to them. An entry
+//! counts from when it is written, not from when it is flushed: nothing
+//! says a write cannot arrive early.
 
 use std::collections::BTreeMap;
 use std::vec::Vec;
@@ -97,7 +99,7 @@ impl OracleState {
         }
         self.tlb.tables.insert(page, table);
         for index in 0..ENTRIES {
-            let e = self.read_u64_vram(page + index * 8);
+            let e = self.cpu_u64_vram(page + index * 8);
             self.tlb_see(table, index, e);
         }
     }
@@ -133,7 +135,7 @@ impl OracleState {
             return;
         };
         for index in 0..ENTRIES {
-            if let Entry::Table(below) = entry(table.shift, self.read_u64_vram(page + index * 8)) {
+            if let Entry::Table(below) = entry(table.shift, self.cpu_u64_vram(page + index * 8)) {
                 self.tlb_forget(below);
             }
         }
@@ -161,7 +163,7 @@ impl OracleState {
             self.tlb.unfollowed = Some(off);
             return;
         }
-        if let Entry::Table(below) = entry(table.shift, self.read_u64_vram(off)) {
+        if let Entry::Table(below) = entry(table.shift, self.cpu_u64_vram(off)) {
             self.tlb_forget(below);
         }
         self.tlb_see(table, (off & (TABLE_BYTES - 1)) / 8, val);
