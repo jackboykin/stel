@@ -1,0 +1,25 @@
+# kwin's session in the kwin stage, not a stage of its own: shows wl-fill's
+# picture fullscreen, records what kwin composites with, screenshots the
+# screen through kwin's ScreenShot2 and judges the shot, each into a file
+# under $out (default /tmp) for the stage to read once kwin has ended.
+out=${out:-/tmp}
+wl-fill show 60 > "$out/fill.txt" 2>&1 &
+fill=$!
+# Until kwin has drawn the picture, at most a minute: startup may be slow.
+for _ in $(seq 120); do
+  grep -q shown "$out/fill.txt" && break
+  sleep 0.5
+done
+dbus-send --session --print-reply --dest=org.kde.KWin /KWin org.kde.KWin.supportInformation \
+  > "$out/support.txt"
+# kwin writes the pixels to the descriptor it is handed, after replying.
+busctl --address="$DBUS_SESSION_BUS_ADDRESS" call org.kde.KWin.ScreenShot2 \
+  /org/kde/KWin/ScreenShot2 org.kde.KWin.ScreenShot2 CaptureActiveScreen 'a{sv}h' 0 3 \
+  3> "$out/shot.raw" > "$out/shot.txt" 2>&1
+sleep 2
+kill $fill
+field() { sed -n "s/.*\"$1\" [us] \"\{0,1\}\([0-9a-z]*\).*/\1/p" "$out/shot.txt"; }
+wl-fill judge "$out/shot.raw" "$(field width)" "$(field height)" "$(field stride)" \
+  "$(field format)" > "$out/judge.txt" 2>&1
+echo $? > "$out/judge.rc"
+wait

@@ -1,2 +1,4 @@
-# A guest stage: vk/check through libvulkan.so.1 and the drm icd.
-with-stel /bin/stel-vk-check --loader /lib/libvulkan.so.1 --icd /etc/stel_icd.json
+# A guest stage: vk/check through libvulkan.so.1 and the drm icd, with the
+# unproven entries shown, so their scenes run on the card too.
+with-stel env STEL_UNPROVEN=1 /bin/stel-vk-check --loader /lib/libvulkan.so.1 \
+  --icd /etc/stel_icd.json

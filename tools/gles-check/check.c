@@ -1,18 +1,27 @@
 /* Drive OpenGL ES 2 through mesa's EGL on the surfaceless platform and
  * judge what comes back: a clear, a triangle and a sampled texture drawn
- * into a framebuffer object and read back, then that target exported as a
- * dma-buf, imported again and sampled, as a compositor takes a client's
- * buffer. With MESA_LOADER_DRIVER_OVERRIDE=zink and stel's
- * icd as the only Vulkan driver, this is zink running on stel. */
+ * into a framebuffer object and read back; a bgra texture filled by
+ * sub-image uploads from a wider image, as kwin uploads a client's shared
+ * memory; then a target exported as a dma-buf, imported again and sampled,
+ * as a compositor takes a client's buffer. The target is 64 x 64 unless
+ * given: gles-check [width height]. With MESA_LOADER_DRIVER_OVERRIDE=zink
+ * and stel's icd as the only Vulkan driver, this is zink running on stel. */
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES2/gl2.h>
 #include <GLES2/gl2ext.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
-enum { W = 64, H = 64 };
+static int W = 64, H = 64;
+
+#define P(px, y, x) ((px) + ((size_t)(y) * W + (x)) * 4)
+
+static unsigned char *target_px(void) {
+    return malloc((size_t)W * H * 4);
+}
 
 static int failures;
 
@@ -35,7 +44,7 @@ static GLuint shader(GLenum type, const char *src) {
     return s;
 }
 
-static void read_px(unsigned char px[H][W][4]) {
+static void read_px(unsigned char *px) {
     glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, px);
 }
 
@@ -47,16 +56,77 @@ static int near(const unsigned char *p, int r, int g, int b, int a) {
     return 1;
 }
 
-static int quadrants(unsigned char px[H][W][4], const char *name) {
+static int quadrants(unsigned char *px, const char *name) {
     char what[128];
-    snprintf(what, sizeof what, "%s: %d,%d,%d %d,%d,%d %d,%d,%d %d,%d,%d", name,
-             px[16][16][0], px[16][16][1], px[16][16][2], px[16][48][0], px[16][48][1],
-             px[16][48][2], px[48][16][0], px[48][16][1], px[48][16][2], px[48][48][0],
-             px[48][48][1], px[48][48][2]);
-    int ok = near(px[16][16], 255, 0, 0, 255) && near(px[16][48], 0, 255, 0, 255) &&
-             near(px[48][16], 0, 0, 255, 255) && near(px[48][48], 255, 255, 255, 255);
+    const unsigned char *a = P(px, H / 4, W / 4), *b = P(px, H / 4, 3 * W / 4),
+                        *c = P(px, 3 * H / 4, W / 4), *d = P(px, 3 * H / 4, 3 * W / 4);
+    snprintf(what, sizeof what, "%s: %d,%d,%d %d,%d,%d %d,%d,%d %d,%d,%d", name, a[0], a[1],
+             a[2], b[0], b[1], b[2], c[0], c[1], c[2], d[0], d[1], d[2]);
+    int ok = near(a, 255, 0, 0, 255) && near(b, 0, 255, 0, 255) && near(c, 0, 0, 255, 255) &&
+             near(d, 255, 255, 255, 255);
     check(ok, what);
     return ok;
+}
+
+/* Fill a bgra texture as kwin uploads a client's shared memory: allocated
+ * empty, then each half from an image of wider rows (GL_EXT_unpack_subimage),
+ * and draw it with the bound program; it must read back as the quadrants. */
+static void bgra_upload(void) {
+    const char *ext = (const char *)glGetString(GL_EXTENSIONS);
+    int bgra = strstr(ext, "GL_EXT_texture_format_BGRA8888") != NULL;
+    int unpack = strstr(ext, "GL_EXT_unpack_subimage") != NULL;
+    printf("bgra textures %d, unpack subimage %d\n", bgra, unpack);
+    if (!bgra)
+        return;
+    const int ROW = W + 16;
+    unsigned char *img = malloc((size_t)H * ROW * 4);
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < ROW; x++) {
+            unsigned char *t = img + ((size_t)y * ROW + x) * 4;
+            /* The quadrants, rgb, stored b, g, r, a; the bottom row first. */
+            static const unsigned char q[2][2][3] = {{{255, 0, 0}, {0, 255, 0}},
+                                                     {{0, 0, 255}, {255, 255, 255}}};
+            const unsigned char *c = q[y >= H / 2][x >= W / 2];
+            t[0] = c[2], t[1] = c[1], t[2] = c[0], t[3] = 255;
+        }
+    GLuint t;
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_BGRA_EXT, W, H, 0, GL_BGRA_EXT, GL_UNSIGNED_BYTE, NULL);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    if (unpack) {
+        glPixelStorei(GL_UNPACK_ROW_LENGTH_EXT, ROW);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, W / 2, H, GL_BGRA_EXT, GL_UNSIGNED_BYTE, img);
+        glPixelStorei(GL_UNPACK_SKIP_PIXELS_EXT, W / 2);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, W / 2, 0, W / 2, H, GL_BGRA_EXT, GL_UNSIGNED_BYTE, img);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH_EXT, 0);
+        glPixelStorei(GL_UNPACK_SKIP_PIXELS_EXT, 0);
+    } else {
+        unsigned char *packed = target_px();
+        for (int y = 0; y < H; y++)
+            memcpy(P(packed, y, 0), img + (size_t)y * ROW * 4, (size_t)W * 4);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, W, H, GL_BGRA_EXT, GL_UNSIGNED_BYTE, packed);
+    }
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    unsigned char *px = target_px();
+    read_px(px);
+    quadrants(px, "bgra upload");
+
+    /* kwin's screenshot: a bgra target drawn into and read back as rgba. */
+    GLuint target, fbo;
+    glGenTextures(1, &target);
+    glBindTexture(GL_TEXTURE_2D, target);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_BGRA_EXT, W, H, 0, GL_BGRA_EXT, GL_UNSIGNED_BYTE, NULL);
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target, 0);
+    check(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE,
+          "bgra target complete");
+    glBindTexture(GL_TEXTURE_2D, t);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    read_px(px);
+    quadrants(px, "bgra target read as rgba");
 }
 
 /* Export the texture `src` as a dma-buf, import that as a new texture, and
@@ -116,12 +186,14 @@ static void dmabuf_roundtrip(EGLDisplay dpy, EGLContext ctx, GLuint src) {
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target, 0);
     glBindTexture(GL_TEXTURE_2D, imported);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-    static unsigned char px[H][W][4];
+    unsigned char *px = target_px();
     read_px(px);
     quadrants(px, "dma-buf sampled");
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc == 3)
+        W = atoi(argv[1]), H = atoi(argv[2]);
     PFNEGLGETPLATFORMDISPLAYEXTPROC get_display =
         (PFNEGLGETPLATFORMDISPLAYEXTPROC)eglGetProcAddress("eglGetPlatformDisplayEXT");
     if (!get_display) {
@@ -154,14 +226,15 @@ int main(void) {
     check(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE, "framebuffer complete");
     glViewport(0, 0, W, H);
 
-    static unsigned char px[H][W][4];
+    unsigned char *px = target_px();
     char what[128];
 
     glClearColor(0.0f, 0.25f, 0.5f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
     read_px(px);
-    snprintf(what, sizeof what, "clear: px=%d,%d,%d,%d", px[5][5][0], px[5][5][1], px[5][5][2], px[5][5][3]);
-    check(near(px[5][5], 0, 64, 128, 255), what);
+    snprintf(what, sizeof what, "clear: px=%d,%d,%d,%d", P(px, 5, 5)[0], P(px, 5, 5)[1],
+             P(px, 5, 5)[2], P(px, 5, 5)[3]);
+    check(near(P(px, 5, 5), 0, 64, 128, 255), what);
 
     const char *vs = "attribute vec2 pos;\n"
                      "void main() { gl_Position = vec4(pos, 0.0, 1.0); }\n";
@@ -192,10 +265,10 @@ int main(void) {
     glEnableVertexAttribArray(0);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     read_px(px);
+    const unsigned char *mid = P(px, H / 2, W / 2), *corner = P(px, H * 15 / 16, 2);
     snprintf(what, sizeof what, "triangle: mid=%d,%d,%d,%d corner=%d,%d,%d,%d",
-             px[32][32][0], px[32][32][1], px[32][32][2], px[32][32][3],
-             px[60][2][0], px[60][2][1], px[60][2][2], px[60][2][3]);
-    check(near(px[32][32], 255, 128, 64, 255) && near(px[60][2], 0, 64, 128, 255), what);
+             mid[0], mid[1], mid[2], mid[3], corner[0], corner[1], corner[2], corner[3]);
+    check(near(mid, 255, 128, 64, 255) && near(corner, 0, 64, 128, 255), what);
 
     /* A 2x2 texture, nearest, over the whole target: each quadrant is one
      * texel, its first row at the bottom. */
@@ -231,6 +304,7 @@ int main(void) {
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     read_px(px);
     quadrants(px, "texture");
+    bgra_upload();
     dmabuf_roundtrip(dpy, ctx, tex);
 
     eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);

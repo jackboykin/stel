@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Boots a packed guest (scripts/guest-pack.sh) on q35 with ovmf, runs one
 # stage from scripts/guest/stage, and exits with the stage's status. The
-# serial console, carrying the firmware, the kernel and the stage, goes to the
-# log file.
+# host's nix store is shared read-only for the guest to mount, and a
+# directory beside the log (<log without its extension>.d) writable for what
+# the stage keeps. The serial console, carrying the firmware, the kernel and
+# the stage, goes to the log file.
 #
 #   scripts/guest.sh <dir> <stage> <log> [pci address]
 #
@@ -11,8 +13,13 @@
 #   sudo scripts/vfio-run.sh scripts/guest.sh <dir> load <log> 0000:03:00.0
 # Without one it needs no root, and the caller bounds it:
 #   timeout 300 scripts/guest.sh <dir> load <log>
+# GUEST_ENV adds name=value words to the kernel command line, which reach
+# the stage as its environment (MESA_DEBUG=1, say); through vfio-run.sh, set
+# it in the payload (sudo scripts/vfio-run.sh env GUEST_ENV=... scripts/guest.sh ...).
 set -euo pipefail
 dir=$1 stage=$2 log=$3 pci=${4:-}
+out=${log%.*}.d
+mkdir -p "$out"
 vars=$(mktemp)
 trap 'rm -f "$vars"' EXIT
 cp "$dir/tools/share/OVMF_VARS.fd" "$vars"
@@ -29,8 +36,10 @@ fi
   -drive if=pflash,format=raw,readonly=on,file="$dir/tools/share/OVMF_CODE.fd" \
   -drive if=pflash,format=raw,file="$vars" \
   -fw_cfg name=opt/ovmf/X-PciMmio64Mb,string=65536 \
+  -virtfs local,path=/nix/store,mount_tag=store,security_model=none,readonly=on \
+  -virtfs local,path="$out",mount_tag=out,security_model=none \
   -kernel "$dir/bzImage" -initrd "$dir/initrd" \
-  -append "console=ttyS0,115200 ignore_loglevel panic=-1 oops=panic panic_on_warn=1 stel_stage=$stage" \
+  -append "console=ttyS0,115200 ignore_loglevel panic=-1 oops=panic panic_on_warn=1 stel_stage=$stage ${GUEST_ENV:-}" \
   -serial "file:$log" \
   "${card[@]}"
 rc=$(grep -ao 'stel-guest: rc [0-9]*' "$log" | tail -1 | cut -d' ' -f3)

@@ -1,13 +1,18 @@
 #!/bin/busybox sh
-# The guest's first process: mounts what the stages read, runs the stage the
-# kernel command line names (stel_stage=<name>, passed here as a variable),
-# prints its exit status for the host to read, and powers the guest off.
+# The guest's first process: mounts what the stages read, the host's nix
+# store among them, runs the stage the kernel command line names
+# (stel_stage=<name>, passed here as a variable), prints its exit status for
+# the host to read, and powers the guest off.
 /bin/busybox --install -s /bin
 mount -t proc proc /proc
 mount -t sysfs sys /sys
 mount -t devtmpfs dev /dev
 mount -t tmpfs tmp /tmp
 mount -t debugfs debug /sys/kernel/debug
+for m in /lib/store/*.ko; do insmod "$m"; done
+mount -t 9p -o trans=virtio,version=9p2000.L,ro,cache=loose,msize=1048576 store /nix/store
+mkdir -p /out
+mount -t 9p -o trans=virtio,version=9p2000.L out /out
 sh "/stage/${stel_stage:?no stel_stage on the command line}"
 echo "stel-guest: rc $?"
 poweroff -f

@@ -41,6 +41,24 @@
           cp -a LLVM-${version}-Linux-X64/bin $out
         '';
       };
+
+      wl-fill = pkgs.stdenv.mkDerivation {
+        name = "wl-fill";
+        src = ./tools/wl-fill;
+        nativeBuildInputs = [
+          pkgs.pkg-config
+          pkgs.wayland-scanner
+        ];
+        buildInputs = [ pkgs.wayland ];
+        buildPhase = ''
+          x=${pkgs.wayland-protocols}/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml
+          wayland-scanner client-header $x xdg-shell-client-protocol.h
+          wayland-scanner private-code $x xdg-shell-protocol.c
+          $CC -O1 -Wall -Werror -o wl-fill fill.c xdg-shell-protocol.c \
+            $(pkg-config --cflags --libs wayland-client)
+        '';
+        installPhase = "install -D wl-fill $out/bin/wl-fill";
+      };
     in
     {
       devShells.${system}.default = pkgs.mkShellNoCC {
@@ -59,6 +77,7 @@
       packages.${system}.guest = pkgs.runCommand "stel-guest-tools" { } ''
         mkdir -p $out/bin $out/lib $out/share
         ln -s ${pkgs.qemu_kvm}/bin/qemu-system-x86_64 ${pkgs.pkgsStatic.busybox}/bin/busybox $out/bin
+        ln -s ${wl-fill}/bin/wl-fill $out/bin
         ln -s ${pkgs.vulkan-loader}/lib/libvulkan.so.1 $out/lib/libvulkan.so.1
         ln -s ${pkgs.OVMF.fd}/FV/OVMF_CODE.fd ${pkgs.OVMF.fd}/FV/OVMF_VARS.fd $out/share
       '';

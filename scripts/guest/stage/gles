@@ -1,5 +1,6 @@
 # A guest stage: gles-check through mesa's zink on the drm icd, over the
-# render node.
+# render node, on a small target and on one of a desktop's size.
 with-stel env LD_LIBRARY_PATH=/lib STEL_UNPROVEN=1 VK_DRIVER_FILES=/etc/stel_icd.json \
   MESA_LOADER_DRIVER_OVERRIDE=zink MESA_SHADER_CACHE_DISABLE=1 \
-  __EGL_VENDOR_LIBRARY_FILENAMES=/etc/egl_mesa.json /bin/gles-check
+  __EGL_VENDOR_LIBRARY_FILENAMES=/etc/egl_mesa.json \
+  sh -c '/bin/gles-check && /bin/gles-check 1280 800'
