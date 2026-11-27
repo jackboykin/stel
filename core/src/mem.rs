@@ -45,14 +45,14 @@ impl BlockAllocator {
     }
 
     pub fn init(&mut self, vram_bytes: u64) -> Result<(), Error> {
-        let blocks = (vram_bytes / BLOCK_SIZE) as usize;
-        if blocks == 0 || blocks > MAX_BLOCKS {
+        let blocks = vram_bytes / BLOCK_SIZE;
+        if blocks == 0 || blocks > MAX_BLOCKS as u64 {
             return Err(ErrorKind::UnsupportedHardware
                 .at("vram blocks", 0u8, blocks)
                 .want(MAX_BLOCKS));
         }
         self.bitmap = [u64::MAX; BITMAP_WORDS];
-        let full_words = blocks / 64;
+        let full_words = (blocks / 64) as usize;
         let rem_bits = blocks % 64;
 
         let mut word_idx = 0;
