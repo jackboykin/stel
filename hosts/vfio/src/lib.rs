@@ -23,7 +23,9 @@ const DEFAULT_FW_DIR: &str = "/run/current-system/firmware/amdgpu";
 const GUARD_EVERY: Duration = Duration::from_millis(100);
 
 struct Opened {
+    /// Taken only when dropped, to be closed.
     card: Option<Local<VfioPlatform>>,
+    props: DeviceProps,
     checked: Instant,
     started: Instant,
     log_periodic: bool,
@@ -34,12 +36,14 @@ struct Opened {
 unsafe impl Send for Opened {}
 
 impl Opened {
-    fn card(&mut self) -> &mut Local<VfioPlatform> {
-        self.card.as_mut().expect("the card is open until drop")
+    fn card(&mut self) -> Result<&mut Local<VfioPlatform>, Error> {
+        self.card
+            .as_mut()
+            .ok_or(ErrorKind::Lost.at("card closed", 0u8, 0u8))
     }
 
     fn log_metrics(&mut self, when: &str) -> Result<u32, Error> {
-        let m = self.card().device().read_metrics()?;
+        let m = self.card()?.device().read_metrics()?;
         eprintln!(
             "[stel-vfio] {when}: gfxclk {}/{} MHz (pre/post deep sleep), gfx {}%, {} W, hotspot {} C, mem {} C",
             m.gfxclk_pre_ds_mhz,
@@ -57,7 +61,7 @@ impl Opened {
             return Ok(());
         }
         self.checked = Instant::now();
-        let m = self.card().device().read_metrics()?;
+        let m = self.card()?.device().read_metrics()?;
         if self.log_periodic {
             let ms = self.started.elapsed().as_millis();
             eprintln!(
@@ -101,28 +105,28 @@ impl Drop for Opened {
 
 impl Interface for Opened {
     fn props(&self) -> &DeviceProps {
-        self.card.as_ref().expect("open").props()
+        &self.props
     }
     fn free_vram(&self) -> u64 {
-        self.card.as_ref().expect("open").free_vram()
+        self.card.as_ref().map_or(0, Local::free_vram)
     }
     fn alloc(&mut self, bytes: u64, blocks: Blocks) -> Result<Memory, Error> {
-        self.card().alloc(bytes, blocks)
+        self.card()?.alloc(bytes, blocks)
     }
     fn free(&mut self, mem: Memory) -> Result<(), Error> {
-        self.card().free(mem)
+        self.card()?.free(mem)
     }
     fn create_queue(&mut self) -> Result<Queue, Error> {
-        self.card().create_queue()
+        self.card()?.create_queue()
     }
     fn destroy_queue(&mut self, queue: Queue) -> Result<(), Error> {
-        self.card().destroy_queue(queue)
+        self.card()?.destroy_queue(queue)
     }
     fn submit(&mut self, queue: &Queue, ibs: &[IndirectBuffer]) -> Result<u64, Error> {
         const RING_FULL_WAIT_NS: u64 = 5_000_000_000;
         loop {
             self.guard()?;
-            match self.card().try_submit(queue, ibs) {
+            match self.card()?.try_submit(queue, ibs) {
                 Ok(seq) => return Ok(seq),
                 Err(e) if e.kind == ErrorKind::QueueFull => {
                     let next = queue.completed().saturating_add(1);
@@ -139,18 +143,18 @@ impl Interface for Opened {
         loop {
             self.guard()?;
             let slice = GUARD_EVERY.as_nanos() as u64;
-            if self.card().wait(queue, value, slice)? {
+            if self.card()?.wait(queue, value, slice)? {
                 return Ok(true);
             }
             if end.is_some_and(|e| Instant::now() >= e) {
                 // A wait that times out is the moment the engines' state explains.
-                self.card().device().dump_engines();
+                self.card()?.device().dump_engines();
                 return Ok(false);
             }
         }
     }
     fn flush_hdp(&mut self) -> Result<(), Error> {
-        self.card().flush_hdp()
+        self.card()?.flush_hdp()
     }
 }
 
@@ -173,8 +177,10 @@ pub fn stel_open_card() -> Result<Box<dyn Interface + Send>, Error> {
                 e.raw_os_error().unwrap_or(0) as u32,
             )
         })?;
+    let card = Local::open(platform)?;
     let mut opened = Opened {
-        card: Some(Local::open(platform)?),
+        props: *card.props(),
+        card: Some(card),
         checked: Instant::now(),
         started: Instant::now(),
         log_periodic: std::env::var("STEL_LOG_METRICS").is_ok(),
