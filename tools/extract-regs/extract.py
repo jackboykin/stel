@@ -84,9 +84,6 @@ def parse_header(path: pathlib.Path, seed_env: Optional[Dict[str, int]] = None) 
         if not m or not m.group(2):
             continue
         name, val_expr = m.group(1), m.group(2).strip()
-        # Skip function-like macros (param list immediately after name)
-        if re.match(rf"^\s*#\s*define\s+{re.escape(name)}\(", line):
-            continue
         v = eval_c_expr(val_expr, env)
         if v is not None:
             env[name] = v
