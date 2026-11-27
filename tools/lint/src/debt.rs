@@ -134,7 +134,6 @@ pub(crate) const DEEPS: &[(&str, usize)] = &[
     ("compiler/src/regalloc.rs: linear_scan", 1),
     ("compiler/src/regcheck.rs: build_cfg", 1),
     ("compiler/src/regcheck.rs: verify_edges", 1),
-    ("vk/src/shader.rs: create_graphics_pipelines", 2),
 ];
 
 pub(crate) const ASK: List = List {

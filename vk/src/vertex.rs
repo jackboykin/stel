@@ -29,6 +29,34 @@ impl Default for VertexInput {
     }
 }
 
+impl VertexInput {
+    /// What a pipeline declares, within the bindings and locations the
+    /// driver keeps; one past them is dropped.
+    pub(crate) fn new(
+        bindings: &[VkVertexInputBindingDescription],
+        attributes: &[VkVertexInputAttributeDescription],
+    ) -> Self {
+        let mut input = Self::default();
+        for b in bindings.iter().filter(|b| b.binding < MAX_VBS) {
+            input.strides[b.binding as usize] = b.stride;
+            if b.inputRate == VK_VERTEX_INPUT_RATE_INSTANCE {
+                input.per_instance |= 1 << b.binding;
+            }
+        }
+        for a in attributes
+            .iter()
+            .filter(|a| a.location < MAX_VERTEX_ATTRIBS)
+        {
+            input.attributes[a.location as usize] = Some(Attribute {
+                binding: a.binding,
+                format: a.format,
+                offset: a.offset,
+            });
+        }
+        input
+    }
+}
+
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(crate) struct Bound {
     pub va: u64,

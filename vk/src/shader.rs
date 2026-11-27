@@ -20,11 +20,10 @@ use super::descriptor::SetLayout;
 use super::device::Device;
 use super::draw::{DrawState, Raster};
 use super::dynamic;
-use super::handle::{dispatchable, drop_handle, handle, new_handle};
+use super::handle::{dispatchable, drop_handle, handle, new_handle, slice};
 use super::memory::{Chunk, PAGE, write_words};
 use super::physical::{MAX_BOUND_SETS, MAX_PUSH_CONSTANT_BYTES};
-use super::state_defs::{MAX_VBS, MAX_VERTEX_ATTRIBS};
-use super::vertex::{Attribute, VertexInput};
+use super::vertex::VertexInput;
 use super::vk_defs::*;
 
 pub(crate) struct ShaderModule {
@@ -351,38 +350,19 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
                 }
             };
 
-            let mut vertex_input = VertexInput::default();
-            if let Some(vi) = info.pVertexInputState.as_ref() {
-                if !vi.pVertexBindingDescriptions.is_null() {
-                    let bindings = core::slice::from_raw_parts(
+            let vertex_input = match info.pVertexInputState.as_ref() {
+                Some(vi) => VertexInput::new(
+                    slice(
                         vi.pVertexBindingDescriptions,
-                        vi.vertexBindingDescriptionCount as usize,
-                    );
-                    for b in bindings {
-                        if b.binding < MAX_VBS {
-                            vertex_input.strides[b.binding as usize] = b.stride;
-                            if b.inputRate == VK_VERTEX_INPUT_RATE_INSTANCE {
-                                vertex_input.per_instance |= 1 << b.binding;
-                            }
-                        }
-                    }
-                }
-                if !vi.pVertexAttributeDescriptions.is_null() {
-                    let attrs = core::slice::from_raw_parts(
+                        vi.vertexBindingDescriptionCount,
+                    ),
+                    slice(
                         vi.pVertexAttributeDescriptions,
-                        vi.vertexAttributeDescriptionCount as usize,
-                    );
-                    for a in attrs {
-                        if a.location < MAX_VERTEX_ATTRIBS {
-                            vertex_input.attributes[a.location as usize] = Some(Attribute {
-                                binding: a.binding,
-                                format: a.format,
-                                offset: a.offset,
-                            });
-                        }
-                    }
-                }
-            }
+                        vi.vertexAttributeDescriptionCount,
+                    ),
+                ),
+                None => VertexInput::default(),
+            };
 
             let mut raster = Raster::default();
             if let Some(ia) = info.pInputAssemblyState.as_ref() {
