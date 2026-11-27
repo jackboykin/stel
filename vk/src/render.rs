@@ -32,7 +32,7 @@ fn upload_vertex_table(c: &mut CommandBuffer) -> Option<(u64, u32)> {
     }
 }
 
-pub fn record_draw_on(c: &mut CommandBuffer, draw: Draw) {
+pub(crate) fn record_draw_on(c: &mut CommandBuffer, draw: Draw) {
     let Some(pipe_ptr) = c.state.graphics else {
         return c.fail(VK_ERROR_UNKNOWN, "draw without a graphics pipeline");
     };
@@ -97,7 +97,7 @@ fn record_draw(h: VkCommandBuffer, draw: Draw) {
     record_draw_on(unsafe { cb(h) }, draw);
 }
 
-pub unsafe extern "system" fn cmd_draw(
+pub(crate) unsafe extern "system" fn cmd_draw(
     h: VkCommandBuffer,
     vertices: u32,
     instances: u32,
@@ -115,7 +115,7 @@ pub unsafe extern "system" fn cmd_draw(
     );
 }
 
-pub unsafe extern "system" fn cmd_draw_indexed(
+pub(crate) unsafe extern "system" fn cmd_draw_indexed(
     h: VkCommandBuffer,
     indices: u32,
     instances: u32,
@@ -143,7 +143,7 @@ unsafe fn indirect(b: VkBuffer, offset: u64, indexed: bool) -> Draw {
     Draw::Indirect { va, indexed }
 }
 
-pub unsafe extern "system" fn cmd_draw_indirect(
+pub(crate) unsafe extern "system" fn cmd_draw_indirect(
     h: VkCommandBuffer,
     b: VkBuffer,
     offset: VkDeviceSize,
@@ -154,7 +154,7 @@ pub unsafe extern "system" fn cmd_draw_indirect(
     record_draw(h, unsafe { indirect(b, offset, false) });
 }
 
-pub unsafe extern "system" fn cmd_draw_indexed_indirect(
+pub(crate) unsafe extern "system" fn cmd_draw_indexed_indirect(
     h: VkCommandBuffer,
     b: VkBuffer,
     offset: VkDeviceSize,
@@ -165,7 +165,7 @@ pub unsafe extern "system" fn cmd_draw_indexed_indirect(
     record_draw(h, unsafe { indirect(b, offset, true) });
 }
 
-pub unsafe extern "system" fn cmd_bind_vertex_buffers(
+pub(crate) unsafe extern "system" fn cmd_bind_vertex_buffers(
     h: VkCommandBuffer,
     first: u32,
     n: u32,
@@ -176,7 +176,7 @@ pub unsafe extern "system" fn cmd_bind_vertex_buffers(
     unsafe { cmd_bind_vertex_buffers2(h, first, n, buffers, offsets, null(), null()) }
 }
 
-pub unsafe extern "system" fn cmd_bind_vertex_buffers2(
+pub(crate) unsafe extern "system" fn cmd_bind_vertex_buffers2(
     h: VkCommandBuffer,
     first: u32,
     n: u32,
@@ -224,7 +224,7 @@ pub unsafe extern "system" fn cmd_bind_vertex_buffers2(
     }
 }
 
-pub unsafe extern "system" fn cmd_bind_index_buffer(
+pub(crate) unsafe extern "system" fn cmd_bind_index_buffer(
     h: VkCommandBuffer,
     b: VkBuffer,
     offset: VkDeviceSize,
@@ -235,7 +235,7 @@ pub unsafe extern "system" fn cmd_bind_index_buffer(
 }
 
 /// Indices from `offset`, `size` bytes of them; no buffer reads as none.
-pub unsafe extern "system" fn cmd_bind_index_buffer2(
+pub(crate) unsafe extern "system" fn cmd_bind_index_buffer2(
     h: VkCommandBuffer,
     b: VkBuffer,
     offset: VkDeviceSize,
@@ -266,7 +266,7 @@ pub unsafe extern "system" fn cmd_bind_index_buffer2(
     });
 }
 
-pub unsafe extern "system" fn cmd_set_viewport(
+pub(crate) unsafe extern "system" fn cmd_set_viewport(
     h: VkCommandBuffer,
     first: u32,
     n: u32,
@@ -280,7 +280,7 @@ pub unsafe extern "system" fn cmd_set_viewport(
     }
 }
 
-pub unsafe extern "system" fn cmd_set_scissor(
+pub(crate) unsafe extern "system" fn cmd_set_scissor(
     h: VkCommandBuffer,
     first: u32,
     n: u32,
@@ -294,12 +294,12 @@ pub unsafe extern "system" fn cmd_set_scissor(
     }
 }
 
-pub unsafe extern "system" fn cmd_set_line_width(h: VkCommandBuffer, width: f32) {
+pub(crate) unsafe extern "system" fn cmd_set_line_width(h: VkCommandBuffer, width: f32) {
     // SAFETY: this driver's command buffer.
     unsafe { cb(h).state.draw.raster.line_width = width };
 }
 
-pub unsafe extern "system" fn cmd_set_depth_bias(
+pub(crate) unsafe extern "system" fn cmd_set_depth_bias(
     h: VkCommandBuffer,
     constant: f32,
     clamp: f32,
@@ -310,12 +310,15 @@ pub unsafe extern "system" fn cmd_set_depth_bias(
     (b.constant, b.clamp, b.slope) = (constant, clamp, slope);
 }
 
-pub unsafe extern "system" fn cmd_set_blend_constants(h: VkCommandBuffer, c: *const [f32; 4]) {
+pub(crate) unsafe extern "system" fn cmd_set_blend_constants(
+    h: VkCommandBuffer,
+    c: *const [f32; 4],
+) {
     // SAFETY: this driver's command buffer; four constants.
     unsafe { cb(h).state.draw.blend.constants = *c };
 }
 
-pub unsafe extern "system" fn cmd_set_depth_bounds(h: VkCommandBuffer, min: f32, max: f32) {
+pub(crate) unsafe extern "system" fn cmd_set_depth_bounds(h: VkCommandBuffer, min: f32, max: f32) {
     // SAFETY: this driver's command buffer.
     unsafe { cb(h).state.draw.depth.bounds = [min, max] };
 }
@@ -335,7 +338,7 @@ fn stencil(
     }
 }
 
-pub unsafe extern "system" fn cmd_set_stencil_compare_mask(
+pub(crate) unsafe extern "system" fn cmd_set_stencil_compare_mask(
     h: VkCommandBuffer,
     faces: VkStencilFaceFlags,
     mask: u32,
@@ -343,7 +346,7 @@ pub unsafe extern "system" fn cmd_set_stencil_compare_mask(
     stencil(h, faces, |f| f.compare_mask = mask);
 }
 
-pub unsafe extern "system" fn cmd_set_stencil_write_mask(
+pub(crate) unsafe extern "system" fn cmd_set_stencil_write_mask(
     h: VkCommandBuffer,
     faces: VkStencilFaceFlags,
     mask: u32,
@@ -351,7 +354,7 @@ pub unsafe extern "system" fn cmd_set_stencil_write_mask(
     stencil(h, faces, |f| f.write_mask = mask);
 }
 
-pub unsafe extern "system" fn cmd_set_stencil_reference(
+pub(crate) unsafe extern "system" fn cmd_set_stencil_reference(
     h: VkCommandBuffer,
     faces: VkStencilFaceFlags,
     reference: u32,
@@ -359,17 +362,17 @@ pub unsafe extern "system" fn cmd_set_stencil_reference(
     stencil(h, faces, |f| f.reference = reference);
 }
 
-pub unsafe extern "system" fn cmd_set_cull_mode(h: VkCommandBuffer, mode: VkCullModeFlags) {
+pub(crate) unsafe extern "system" fn cmd_set_cull_mode(h: VkCommandBuffer, mode: VkCullModeFlags) {
     // SAFETY: this driver's command buffer.
     unsafe { cb(h).state.draw.raster.cull = mode };
 }
 
-pub unsafe extern "system" fn cmd_set_front_face(h: VkCommandBuffer, face: VkFrontFace) {
+pub(crate) unsafe extern "system" fn cmd_set_front_face(h: VkCommandBuffer, face: VkFrontFace) {
     // SAFETY: this driver's command buffer.
     unsafe { cb(h).state.draw.raster.front_face = face };
 }
 
-pub unsafe extern "system" fn cmd_set_primitive_topology(
+pub(crate) unsafe extern "system" fn cmd_set_primitive_topology(
     h: VkCommandBuffer,
     topology: VkPrimitiveTopology,
 ) {
@@ -378,7 +381,7 @@ pub unsafe extern "system" fn cmd_set_primitive_topology(
 }
 
 /// The device has one viewport, so the count is one.
-pub unsafe extern "system" fn cmd_set_viewport_with_count(
+pub(crate) unsafe extern "system" fn cmd_set_viewport_with_count(
     h: VkCommandBuffer,
     n: u32,
     v: *const VkViewport,
@@ -388,7 +391,7 @@ pub unsafe extern "system" fn cmd_set_viewport_with_count(
 }
 
 /// The device has one viewport, so the count is one.
-pub unsafe extern "system" fn cmd_set_scissor_with_count(
+pub(crate) unsafe extern "system" fn cmd_set_scissor_with_count(
     h: VkCommandBuffer,
     n: u32,
     r: *const VkRect2D,
@@ -397,32 +400,35 @@ pub unsafe extern "system" fn cmd_set_scissor_with_count(
     unsafe { cmd_set_scissor(h, 0, n, r) }
 }
 
-pub unsafe extern "system" fn cmd_set_depth_test_enable(h: VkCommandBuffer, on: VkBool32) {
+pub(crate) unsafe extern "system" fn cmd_set_depth_test_enable(h: VkCommandBuffer, on: VkBool32) {
     // SAFETY: this driver's command buffer.
     unsafe { cb(h).state.draw.depth.depth_test = on != 0 };
 }
 
-pub unsafe extern "system" fn cmd_set_depth_write_enable(h: VkCommandBuffer, on: VkBool32) {
+pub(crate) unsafe extern "system" fn cmd_set_depth_write_enable(h: VkCommandBuffer, on: VkBool32) {
     // SAFETY: this driver's command buffer.
     unsafe { cb(h).state.draw.depth.depth_write = on != 0 };
 }
 
-pub unsafe extern "system" fn cmd_set_depth_compare_op(h: VkCommandBuffer, op: VkCompareOp) {
+pub(crate) unsafe extern "system" fn cmd_set_depth_compare_op(h: VkCommandBuffer, op: VkCompareOp) {
     // SAFETY: this driver's command buffer.
     unsafe { cb(h).state.draw.depth.compare = op };
 }
 
-pub unsafe extern "system" fn cmd_set_depth_bounds_test_enable(h: VkCommandBuffer, on: VkBool32) {
+pub(crate) unsafe extern "system" fn cmd_set_depth_bounds_test_enable(
+    h: VkCommandBuffer,
+    on: VkBool32,
+) {
     // SAFETY: this driver's command buffer.
     unsafe { cb(h).state.draw.depth.bounds_test = on != 0 };
 }
 
-pub unsafe extern "system" fn cmd_set_stencil_test_enable(h: VkCommandBuffer, on: VkBool32) {
+pub(crate) unsafe extern "system" fn cmd_set_stencil_test_enable(h: VkCommandBuffer, on: VkBool32) {
     // SAFETY: this driver's command buffer.
     unsafe { cb(h).state.draw.depth.stencil_test = on != 0 };
 }
 
-pub unsafe extern "system" fn cmd_set_stencil_op(
+pub(crate) unsafe extern "system" fn cmd_set_stencil_op(
     h: VkCommandBuffer,
     faces: VkStencilFaceFlags,
     fail: VkStencilOp,
@@ -464,7 +470,9 @@ unsafe fn attached<'a>(
 ///
 /// # Safety
 /// Valid rendering info naming this driver's views of its images.
-pub unsafe fn rendering(info: &VkRenderingInfo) -> Result<(Rendering, ClearSpec), &'static str> {
+pub(crate) unsafe fn rendering(
+    info: &VkRenderingInfo,
+) -> Result<(Rendering, ClearSpec), &'static str> {
     let n = info.colorAttachmentCount as usize;
     if n > TARGETS {
         return Err("more colour attachments than targets");
@@ -528,7 +536,7 @@ pub unsafe fn rendering(info: &VkRenderingInfo) -> Result<(Rendering, ClearSpec)
 ///
 /// # Safety
 /// Valid rendering info naming this driver's views.
-pub unsafe fn begin_rendering_on(c: &mut CommandBuffer, info: &VkRenderingInfo) {
+pub(crate) unsafe fn begin_rendering_on(c: &mut CommandBuffer, info: &VkRenderingInfo) {
     // SAFETY: per the contract above.
     match unsafe { rendering(info) } {
         Ok((r, clear)) => {
@@ -539,7 +547,7 @@ pub unsafe fn begin_rendering_on(c: &mut CommandBuffer, info: &VkRenderingInfo) 
     }
 }
 
-pub unsafe extern "system" fn cmd_begin_rendering(
+pub(crate) unsafe extern "system" fn cmd_begin_rendering(
     h: VkCommandBuffer,
     info: *const VkRenderingInfo,
 ) {
@@ -547,7 +555,7 @@ pub unsafe extern "system" fn cmd_begin_rendering(
     unsafe { begin_rendering_on(cb(h), &*info) };
 }
 
-pub unsafe extern "system" fn cmd_end_rendering(h: VkCommandBuffer) {
+pub(crate) unsafe extern "system" fn cmd_end_rendering(h: VkCommandBuffer) {
     // SAFETY: this driver's command buffer.
     let c = unsafe { cb(h) };
     c.state.rendering = None;

@@ -2,7 +2,7 @@
 //! which is all a position is.
 
 #[derive(Debug, PartialEq)]
-pub enum Value {
+pub(crate) enum Value {
     Null,
     Bool(bool),
     Number(u64),
@@ -12,14 +12,14 @@ pub enum Value {
 }
 
 impl Value {
-    pub fn get(&self, key: &str) -> Option<&Value> {
+    pub(crate) fn get(&self, key: &str) -> Option<&Value> {
         let Value::Object(fields) = self else {
             return None;
         };
         fields.iter().find(|(k, _)| k == key).map(|(_, v)| v)
     }
 
-    pub fn str(&self) -> Option<&str> {
+    pub(crate) fn str(&self) -> Option<&str> {
         match self {
             Value::String(s) => Some(s),
             Value::Null
@@ -30,7 +30,7 @@ impl Value {
         }
     }
 
-    pub fn number(&self) -> Option<u64> {
+    pub(crate) fn number(&self) -> Option<u64> {
         match self {
             Value::Number(n) => Some(*n),
             Value::Null
@@ -42,7 +42,7 @@ impl Value {
     }
 }
 
-pub fn parse(text: &str) -> Option<Value> {
+pub(crate) fn parse(text: &str) -> Option<Value> {
     let mut p = Parser {
         bytes: text.as_bytes(),
         at: 0,

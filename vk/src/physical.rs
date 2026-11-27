@@ -21,17 +21,17 @@ use super::{Shared, advert};
 
 const MAX_WORKGROUP_INVOCATIONS: u32 = 1024;
 /// Driver decision: push constants this driver passes in user data.
-pub const MAX_PUSH_CONSTANT_BYTES: u32 = 128;
+pub(crate) const MAX_PUSH_CONSTANT_BYTES: u32 = 128;
 /// Descriptor sets bound at once, each one address: as many as the compiler
 /// gives a shader, which is also Vulkan's floor.
-pub const MAX_BOUND_SETS: u32 = stel_compiler::MAX_SETS as u32;
+pub(crate) const MAX_BOUND_SETS: u32 = stel_compiler::MAX_SETS as u32;
 
-pub struct PhysicalDevice {
+pub(crate) struct PhysicalDevice {
     pub shared: Arc<Shared>,
 }
 
 impl PhysicalDevice {
-    pub fn new(shared: Arc<Shared>) -> Self {
+    pub(crate) fn new(shared: Arc<Shared>) -> Self {
         Self { shared }
     }
 }
@@ -43,7 +43,7 @@ unsafe fn phys<'a>(h: VkPhysicalDevice) -> &'a PhysicalDevice {
     unsafe { dispatchable::<PhysicalDevice>(h) }
 }
 
-pub fn properties(shared: &Shared) -> VkPhysicalDeviceProperties {
+pub(crate) fn properties(shared: &Shared) -> VkPhysicalDeviceProperties {
     let p = &shared.props;
     // SAFETY: VkPhysicalDeviceProperties is plain data; zero is a valid start.
     let mut out: VkPhysicalDeviceProperties = unsafe { core::mem::zeroed() };
@@ -137,7 +137,7 @@ fn limits(shared: &Shared) -> VkPhysicalDeviceLimits {
     l
 }
 
-pub unsafe extern "system" fn get_properties(
+pub(crate) unsafe extern "system" fn get_properties(
     h: VkPhysicalDevice,
     out: *mut VkPhysicalDeviceProperties,
 ) {
@@ -145,7 +145,7 @@ pub unsafe extern "system" fn get_properties(
     unsafe { *out = properties(&phys(h).shared) };
 }
 
-pub unsafe extern "system" fn get_properties2(
+pub(crate) unsafe extern "system" fn get_properties2(
     h: VkPhysicalDevice,
     out: *mut VkPhysicalDeviceProperties2,
 ) {
@@ -253,7 +253,7 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
     }
 }
 
-pub unsafe extern "system" fn get_features(
+pub(crate) unsafe extern "system" fn get_features(
     _h: VkPhysicalDevice,
     out: *mut VkPhysicalDeviceFeatures,
 ) {
@@ -261,7 +261,7 @@ pub unsafe extern "system" fn get_features(
     unsafe { *out = advert::features() };
 }
 
-pub unsafe extern "system" fn get_features2(
+pub(crate) unsafe extern "system" fn get_features2(
     _h: VkPhysicalDevice,
     out: *mut VkPhysicalDeviceFeatures2,
 ) {
@@ -295,7 +295,7 @@ fn memory_properties(shared: &Shared) -> VkPhysicalDeviceMemoryProperties {
     m
 }
 
-pub unsafe extern "system" fn get_memory_properties(
+pub(crate) unsafe extern "system" fn get_memory_properties(
     h: VkPhysicalDevice,
     out: *mut VkPhysicalDeviceMemoryProperties,
 ) {
@@ -303,7 +303,7 @@ pub unsafe extern "system" fn get_memory_properties(
     unsafe { *out = memory_properties(&phys(h).shared) };
 }
 
-pub unsafe extern "system" fn get_memory_properties2(
+pub(crate) unsafe extern "system" fn get_memory_properties2(
     h: VkPhysicalDevice,
     out: *mut VkPhysicalDeviceMemoryProperties2,
 ) {
@@ -324,7 +324,7 @@ fn queue_family() -> VkQueueFamilyProperties {
     }
 }
 
-pub unsafe extern "system" fn get_queue_family_properties(
+pub(crate) unsafe extern "system" fn get_queue_family_properties(
     _h: VkPhysicalDevice,
     count: *mut u32,
     out: *mut VkQueueFamilyProperties,
@@ -333,7 +333,7 @@ pub unsafe extern "system" fn get_queue_family_properties(
     unsafe { enumerate(&[queue_family()], count, out) };
 }
 
-pub unsafe extern "system" fn get_queue_family_properties2(
+pub(crate) unsafe extern "system" fn get_queue_family_properties2(
     _h: VkPhysicalDevice,
     count: *mut u32,
     out: *mut VkQueueFamilyProperties2,
@@ -349,7 +349,7 @@ pub unsafe extern "system" fn get_queue_family_properties2(
     }
 }
 
-pub fn color_encoding(f: VkFormat) -> Option<ColorEncoding> {
+pub(crate) fn color_encoding(f: VkFormat) -> Option<ColorEncoding> {
     let c = caps(f)?.color?;
     Some(ColorEncoding {
         format: c.format,
@@ -361,7 +361,7 @@ pub fn color_encoding(f: VkFormat) -> Option<ColorEncoding> {
 
 /// The widest 2d image side: radv's, as far as the layout code is checked
 /// against addrlib.
-pub fn max_extent() -> u32 {
+pub(crate) fn max_extent() -> u32 {
     MAX_SIDE.min(IMAGE_MAX_WIDTH).min(IMAGE_MAX_HEIGHT)
 }
 
@@ -414,7 +414,7 @@ const BUFFER_BUILT: VkFormatFeatureFlags = VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT
 
 /// A format's features: radv's for gfx12, cut to what is built, and for
 /// images to the formats `create_image` makes.
-pub fn format_features(f: VkFormat) -> VkFormatProperties {
+pub(crate) fn format_features(f: VkFormat) -> VkFormatProperties {
     let (Some(c), Some(d)) = (caps(f), format(f)) else {
         return VkFormatProperties {
             linearTilingFeatures: 0,
@@ -443,13 +443,13 @@ pub fn format_features(f: VkFormat) -> VkFormatProperties {
 
 /// The formats images are made in: colour formats a texture reads, and the
 /// depth and stencil formats radv makes targets of (not d24s8).
-pub fn image_format(f: VkFormat, d: &Format) -> bool {
+pub(crate) fn image_format(f: VkFormat, d: &Format) -> bool {
     let target = caps(f)
         .is_some_and(|c| c.optimal & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT as u64 != 0);
     !d.buffers_only && (!d.depth_stencil || target)
 }
 
-pub unsafe extern "system" fn get_format_properties(
+pub(crate) unsafe extern "system" fn get_format_properties(
     _h: VkPhysicalDevice,
     format: VkFormat,
     out: *mut VkFormatProperties,
@@ -458,7 +458,7 @@ pub unsafe extern "system" fn get_format_properties(
     unsafe { *out = format_features(format) };
 }
 
-pub unsafe extern "system" fn enumerate_device_extension_properties(
+pub(crate) unsafe extern "system" fn enumerate_device_extension_properties(
     _h: VkPhysicalDevice,
     _layer: *const c_char,
     count: *mut u32,
@@ -469,7 +469,7 @@ pub unsafe extern "system" fn enumerate_device_extension_properties(
     unsafe { enumerate(&exts, count, out) }
 }
 
-pub unsafe extern "system" fn get_image_format_properties(
+pub(crate) unsafe extern "system" fn get_image_format_properties(
     h: VkPhysicalDevice,
     format: VkFormat,
     ty: VkImageType,
@@ -493,7 +493,7 @@ pub unsafe extern "system" fn get_image_format_properties(
     }
 }
 
-pub fn image_format_properties(
+pub(crate) fn image_format_properties(
     format: VkFormat,
     ty: VkImageType,
     tiling: VkImageTiling,
@@ -570,7 +570,7 @@ pub fn image_format_properties(
     })
 }
 
-pub unsafe extern "system" fn get_sparse_image_format_properties(
+pub(crate) unsafe extern "system" fn get_sparse_image_format_properties(
     _h: VkPhysicalDevice,
     _format: VkFormat,
     _ty: VkImageType,
@@ -584,7 +584,7 @@ pub unsafe extern "system" fn get_sparse_image_format_properties(
     unsafe { *count = 0 };
 }
 
-pub unsafe extern "system" fn get_format_properties2(
+pub(crate) unsafe extern "system" fn get_format_properties2(
     _h: VkPhysicalDevice,
     format: VkFormat,
     out: *mut VkFormatProperties2,
@@ -628,7 +628,7 @@ pub unsafe extern "system" fn get_format_properties2(
 
 /// The one drm format modifier: `DRM_FORMAT_MOD_LINEAR`, which is linear
 /// tiling (`drm_fourcc.h`).
-pub const MOD_LINEAR: u64 = 0;
+pub(crate) const MOD_LINEAR: u64 = 0;
 
 /// The tiling a requested one means: a drm modifier tiling is linear when
 /// the modifier the chain names (or one of those it lists) is linear, and
@@ -636,7 +636,10 @@ pub const MOD_LINEAR: u64 = 0;
 ///
 /// # Safety
 /// `next` is a valid input chain.
-pub unsafe fn tiling_of(tiling: VkImageTiling, next: *const c_void) -> Option<VkImageTiling> {
+pub(crate) unsafe fn tiling_of(
+    tiling: VkImageTiling,
+    next: *const c_void,
+) -> Option<VkImageTiling> {
     if tiling != VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT {
         return Some(tiling);
     }
@@ -665,7 +668,7 @@ pub unsafe fn tiling_of(tiling: VkImageTiling, next: *const c_void) -> Option<Vk
     linear.then_some(VK_IMAGE_TILING_LINEAR)
 }
 
-pub unsafe extern "system" fn get_image_format_properties2(
+pub(crate) unsafe extern "system" fn get_image_format_properties2(
     h: VkPhysicalDevice,
     info: *const VkPhysicalDeviceImageFormatInfo2,
     out: *mut VkImageFormatProperties2,
@@ -711,7 +714,7 @@ pub unsafe extern "system" fn get_image_format_properties2(
     }
 }
 
-pub unsafe extern "system" fn get_sparse_image_format_properties2(
+pub(crate) unsafe extern "system" fn get_sparse_image_format_properties2(
     _h: VkPhysicalDevice,
     _info: *const VkPhysicalDeviceSparseImageFormatInfo2,
     count: *mut u32,
@@ -721,7 +724,7 @@ pub unsafe extern "system" fn get_sparse_image_format_properties2(
     unsafe { *count = 0 };
 }
 
-pub unsafe extern "system" fn enumerate_physical_device_groups(
+pub(crate) unsafe extern "system" fn enumerate_physical_device_groups(
     i: VkInstance,
     count: *mut u32,
     out: *mut VkPhysicalDeviceGroupProperties,
@@ -755,7 +758,7 @@ pub unsafe extern "system" fn enumerate_physical_device_groups(
 
 /// The handle types memory crosses a process as: a dma-buf fd either way,
 /// an opaque fd being a dma-buf only this driver reads.
-pub const SHARE_HANDLES: VkExternalMemoryHandleTypeFlags =
+pub(crate) const SHARE_HANDLES: VkExternalMemoryHandleTypeFlags =
     VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT | VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
 
 fn external_memory(ty: VkExternalMemoryHandleTypeFlagBits) -> VkExternalMemoryProperties {
@@ -772,7 +775,7 @@ fn external_memory(ty: VkExternalMemoryHandleTypeFlagBits) -> VkExternalMemoryPr
     }
 }
 
-pub unsafe extern "system" fn get_external_buffer_properties(
+pub(crate) unsafe extern "system" fn get_external_buffer_properties(
     _h: VkPhysicalDevice,
     info: *const VkPhysicalDeviceExternalBufferInfo,
     out: *mut VkExternalBufferProperties,
@@ -781,7 +784,7 @@ pub unsafe extern "system" fn get_external_buffer_properties(
     unsafe { (*out).externalMemoryProperties = external_memory((*info).handleType) };
 }
 
-pub unsafe extern "system" fn get_external_fence_properties(
+pub(crate) unsafe extern "system" fn get_external_fence_properties(
     _h: VkPhysicalDevice,
     _info: *const VkPhysicalDeviceExternalFenceInfo,
     out: *mut VkExternalFenceProperties,
@@ -795,7 +798,7 @@ pub unsafe extern "system" fn get_external_fence_properties(
     }
 }
 
-pub unsafe extern "system" fn get_external_semaphore_properties(
+pub(crate) unsafe extern "system" fn get_external_semaphore_properties(
     _h: VkPhysicalDevice,
     info: *const VkPhysicalDeviceExternalSemaphoreInfo,
     out: *mut VkExternalSemaphoreProperties,

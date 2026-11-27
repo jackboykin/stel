@@ -9,7 +9,7 @@ use super::debt;
 
 const SURVIVORS: &str = include_str!("survivors.txt");
 
-pub fn check(dir: &str) -> Result<Vec<String>, String> {
+pub(crate) fn check(dir: &str) -> Result<Vec<String>, String> {
     let mut survivors: BTreeMap<String, usize> = BTreeMap::new();
     let mut examined = BTreeSet::new();
     // A mutant the tests never finish under was noticed too.

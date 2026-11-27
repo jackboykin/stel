@@ -22,7 +22,7 @@ use stel_core::props::GcTopology;
 
 use super::preamble_defs as mesa;
 
-pub struct Env {
+pub(crate) struct Env {
     pub gc: GcTopology,
     pub rings_va: u64,
 }
@@ -33,7 +33,7 @@ type Build = fn(&mut Vec<u32>, &Env) -> Result<(), Error>;
 /// firmware keeps of everything after it.
 const PARTS: &[Build] = &[shadowing, graphics, compute, ge_rings];
 
-pub fn build(env: &Env) -> Result<Vec<u32>, Error> {
+pub(crate) fn build(env: &Env) -> Result<Vec<u32>, Error> {
     let mut words = Vec::new();
     for part in PARTS {
         part(&mut words, env)?;
@@ -44,7 +44,7 @@ pub fn build(env: &Env) -> Result<Vec<u32>, Error> {
 /// Bytes of the attribute, position and primitive rings, laid out in that
 /// order, each start 64 KiB aligned (the base registers hold va >> 16).
 #[derive(Debug, PartialEq, Eq)]
-pub struct Rings {
+pub(crate) struct Rings {
     pub attribute_per_se: u32,
     pub pos_per_se: u32,
     pub prim_per_se: u32,
@@ -57,7 +57,7 @@ pub struct Rings {
 /// KiB aligned per shader engine; 16 bytes per position export and 4 per
 /// primitive export, 32 aligned; the position and primitive rings hold one
 /// share per pair of shader engines, each 64 KiB aligned.
-pub fn rings(gc: &GcTopology) -> Rings {
+pub(crate) fn rings(gc: &GcTopology) -> Rings {
     let (se, se2) = (
         gc.num_shader_engines as u64,
         (gc.num_shader_engines as u64).pow(2),
@@ -205,7 +205,7 @@ const SPACES: [(u32, u32, u32); 3] = [
     ),
 ];
 
-pub fn set_regs(words: &mut Vec<u32>, regs: &[(&str, u32, u32)]) -> Result<(), Error> {
+pub(crate) fn set_regs(words: &mut Vec<u32>, regs: &[(&str, u32, u32)]) -> Result<(), Error> {
     let mut i = 0;
     while i < regs.len() {
         let (_, at, _) = regs[i];

@@ -5,14 +5,14 @@ use super::state_defs::{MAX_VBS, MAX_VERTEX_ATTRIBS};
 use super::vk_defs::*;
 
 #[derive(Clone, Copy, PartialEq)]
-pub struct Attribute {
+pub(crate) struct Attribute {
     pub binding: u32,
     pub format: VkFormat,
     pub offset: u32,
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub struct VertexInput {
+pub(crate) struct VertexInput {
     pub attributes: [Option<Attribute>; MAX_VERTEX_ATTRIBS as usize],
     pub strides: [u32; MAX_VBS as usize],
     /// Bit `b` set: binding `b` advances per instance.
@@ -30,19 +30,19 @@ impl Default for VertexInput {
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
-pub struct Bound {
+pub(crate) struct Bound {
     pub va: u64,
     pub bytes: u64,
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub struct IndexBuffer {
+pub(crate) struct IndexBuffer {
     pub va: u64,
     pub bytes: u64,
     pub ty: VkIndexType,
 }
 
-pub struct VertexTable {
+pub(crate) struct VertexTable {
     pub descriptors: Vec<[u32; SQ_BUF_RSRC_DWORDS]>,
     pub per_instance: u32,
 }
@@ -54,7 +54,10 @@ pub struct VertexTable {
 /// when the stride is 0, which a 0-stride descriptor counts in bytes). A
 /// location without an attribute, or whose binding has no buffer, is all
 /// zeros, which reads zeros. None for a format with no buffer form.
-pub fn vertex_table(input: &VertexInput, bound: &[Bound; MAX_VBS as usize]) -> Option<VertexTable> {
+pub(crate) fn vertex_table(
+    input: &VertexInput,
+    bound: &[Bound; MAX_VBS as usize],
+) -> Option<VertexTable> {
     let used = input
         .attributes
         .iter()

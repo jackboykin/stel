@@ -10,7 +10,7 @@ use super::state_defs::stencil_op;
 use super::vk_defs::*;
 
 #[derive(Clone, Copy, PartialEq)]
-pub struct StencilFace {
+pub(crate) struct StencilFace {
     pub fail: VkStencilOp,
     pub pass: VkStencilOp,
     pub depth_fail: VkStencilOp,
@@ -35,7 +35,7 @@ impl Default for StencilFace {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub struct DepthStencil {
+pub(crate) struct DepthStencil {
     pub depth_test: bool,
     pub depth_write: bool,
     pub compare: VkCompareOp,
@@ -62,7 +62,7 @@ impl Default for DepthStencil {
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
-pub struct DepthBias {
+pub(crate) struct DepthBias {
     pub constant: f32,
     pub clamp: f32,
     pub slope: f32,
@@ -78,7 +78,10 @@ pub struct DepthBias {
 /// `CompareFrag` counts the same, which a test checks). Mesa goes on to
 /// rewrite state whose result cannot differ (an equal test writes nothing,
 /// and the like); that saves bandwidth, not correctness, and is not done.
-pub fn depth_regs(ds: &DepthStencil, t: Option<&DepthTarget>) -> Option<[((u8, u32), u32); 8]> {
+pub(crate) fn depth_regs(
+    ds: &DepthStencil,
+    t: Option<&DepthTarget>,
+) -> Option<[((u8, u32), u32); 8]> {
     let has_depth = t.is_some_and(|t| t.format != e::Z_INVALID);
     let has_stencil = t.is_some_and(|t| t.stencil);
     let depth = has_depth && ds.depth_test;
@@ -177,7 +180,7 @@ pub fn depth_regs(ds: &DepthStencil, t: Option<&DepthTarget>) -> Option<[((u8, u
 /// run from `PA_SU_POLY_OFFSET_CLAMP` (the slope is in sixteenths), then
 /// `PA_SU_POLY_OFFSET_DB_FMT_CNTL`, how the bias reads the target's depth
 /// format: unorm16 counts 16 bits, float32 23 bits of mantissa.
-pub fn bias_regs(b: &DepthBias, t: Option<&DepthTarget>) -> ([u32; 5], u32) {
+pub(crate) fn bias_regs(b: &DepthBias, t: Option<&DepthTarget>) -> ([u32; 5], u32) {
     let slope = (b.slope * 16.0).to_bits();
     let fmt = match t.map(|t| t.format) {
         Some(e::Z_16) => field_set(

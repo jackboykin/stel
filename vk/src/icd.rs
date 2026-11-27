@@ -301,18 +301,24 @@ fn lookup(table: fn(&CStr) -> Option<Void>, name: *const c_char) -> Option<Void>
     table(unsafe { CStr::from_ptr(name) })
 }
 
-pub unsafe extern "system" fn get_instance_proc_addr(_i: VkInstance, name: *const c_char) -> Void {
+pub(crate) unsafe extern "system" fn get_instance_proc_addr(
+    _i: VkInstance,
+    name: *const c_char,
+) -> Void {
     lookup(instance_command, name)
         .or_else(|| lookup(device_command, name))
         .unwrap_or(core::ptr::null())
 }
 
-pub unsafe extern "system" fn get_device_proc_addr(_d: VkDevice, name: *const c_char) -> Void {
+pub(crate) unsafe extern "system" fn get_device_proc_addr(
+    _d: VkDevice,
+    name: *const c_char,
+) -> Void {
     lookup(device_command, name).unwrap_or(core::ptr::null())
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn vk_icdNegotiateLoaderICDInterfaceVersion(
+pub(crate) unsafe extern "system" fn vk_icdNegotiateLoaderICDInterfaceVersion(
     version: *mut u32,
 ) -> VkResult {
     // SAFETY: the loader passes the version it supports.
@@ -321,7 +327,7 @@ pub unsafe extern "system" fn vk_icdNegotiateLoaderICDInterfaceVersion(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn vk_icdGetInstanceProcAddr(
+pub(crate) unsafe extern "system" fn vk_icdGetInstanceProcAddr(
     i: VkInstance,
     name: *const c_char,
 ) -> Void {
@@ -330,7 +336,7 @@ pub unsafe extern "system" fn vk_icdGetInstanceProcAddr(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn vk_icdGetPhysicalDeviceProcAddr(
+pub(crate) unsafe extern "system" fn vk_icdGetPhysicalDeviceProcAddr(
     _i: VkInstance,
     name: *const c_char,
 ) -> Void {

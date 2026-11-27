@@ -23,7 +23,7 @@ use super::vk_defs::*;
 /// (`VK_FORMAT_D24_UNORM_S8_UINT`) still has its `depth` format; its
 /// features say it is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Caps {
+pub(crate) struct Caps {
     pub linear: u64,
     pub optimal: u64,
     pub buffer: u64,
@@ -38,14 +38,14 @@ pub struct Caps {
 /// (`ac_get_cb_format`), number type (`ac_get_cb_number_type`) and swap
 /// (`ac_translate_colorswap`), and whether radv lets it blend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Color {
+pub(crate) struct Color {
     pub format: u32,
     pub number: u32,
     pub swap: u32,
     pub blend: bool,
 }
 
-pub fn caps(f: VkFormat) -> Option<Caps> {
+pub(crate) fn caps(f: VkFormat) -> Option<Caps> {
     Some(match f {
         VK_FORMAT_R8_UNORM => Caps { linear: 0x080000018001dd83, optimal: 0x080000018001dd83, buffer: 0x0000000180000058, color: Some(Color { format: 1, number: 0, swap: 0, blend: true }), depth: None, stencil: false },
         VK_FORMAT_R8_SNORM => Caps { linear: 0x080000018001dd83, optimal: 0x080000018001dd83, buffer: 0x0000000180000058, color: Some(Color { format: 1, number: 1, swap: 0, blend: true }), depth: None, stencil: false },

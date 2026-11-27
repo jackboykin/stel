@@ -948,6 +948,9 @@ def main():
     for entry in manifest["files"]:
         out = tool.parent.parent / entry["output"]
         content = generate(args.mesa, pin, entry, tool)
+        # A table in a module its crate keeps to itself is not exported.
+        if entry.get("crate_private"):
+            content = re.sub(r"^pub ", "pub(crate) ", content, flags=re.M)
         if args.check:
             if not out.exists() or out.read_text() != content:
                 stale.append(entry["output"])

@@ -7,14 +7,14 @@ use super::physical::{PhysicalDevice, image_format_properties, max_extent};
 use super::vk_defs::*;
 use super::wayland::Connection;
 
-pub struct Surface {
+pub(crate) struct Surface {
     conn: Result<Mutex<Connection>, &'static str>,
 }
 
 impl Surface {
     /// The compositor, held for one call: one thread dispatches the
     /// driver's queue at a time.
-    pub fn conn(&self) -> Result<MutexGuard<'_, Connection>, VkResult> {
+    pub(crate) fn conn(&self) -> Result<MutexGuard<'_, Connection>, VkResult> {
         match &self.conn {
             Ok(c) => Ok(c.lock().unwrap_or_else(|e| e.into_inner())),
             Err(why) => {
@@ -32,7 +32,7 @@ const fn fourcc(code: &[u8; 4]) -> u32 {
 
 /// A colour format a swapchain is made in, and the drm formats of the same
 /// bytes the compositor reads it as: alpha ignored, and alpha premultiplied.
-pub struct Shown {
+pub(crate) struct Shown {
     pub format: VkFormat,
     pub opaque: u32,
     pub alpha: u32,
@@ -40,7 +40,7 @@ pub struct Shown {
 
 /// sRGB first and 8-bit before 10-bit, as mesa lists them: applications
 /// take the first.
-pub const FORMATS: [Shown; 6] = [
+pub(crate) const FORMATS: [Shown; 6] = [
     Shown {
         format: VK_FORMAT_B8G8R8A8_SRGB,
         opaque: fourcc(b"XR24"),
@@ -87,7 +87,7 @@ fn color_spaces() -> Vec<VkColorSpaceKHR> {
 /// The formats a swapchain on `conn`'s surface is made in: those whose
 /// both readings the compositor takes linear, so either composite alpha
 /// works, in every colour space.
-pub fn formats(conn: &Connection) -> Vec<VkSurfaceFormatKHR> {
+pub(crate) fn formats(conn: &Connection) -> Vec<VkSurfaceFormatKHR> {
     let spaces = color_spaces();
     FORMATS
         .iter()
@@ -105,17 +105,17 @@ pub fn formats(conn: &Connection) -> Vec<VkSurfaceFormatKHR> {
 /// into, and one the compositor has not yet released when the next is
 /// shown. FIFO waits for the refresh before showing, so no image waits
 /// queued and mailbox needs none more.
-pub const MIN_IMAGES: u32 = 3;
+pub(crate) const MIN_IMAGES: u32 = 3;
 
-pub const PRESENT_MODES: [VkPresentModeKHR; 2] =
+pub(crate) const PRESENT_MODES: [VkPresentModeKHR; 2] =
     [VK_PRESENT_MODE_FIFO_KHR, VK_PRESENT_MODE_MAILBOX_KHR];
 
-pub const COMPOSITE_ALPHA: VkCompositeAlphaFlagsKHR =
+pub(crate) const COMPOSITE_ALPHA: VkCompositeAlphaFlagsKHR =
     VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR | VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
 
 /// The usages a swapchain image may have: a swapchain image is a linear
 /// image, so those every format's linear image takes.
-pub fn usage(vram: u64) -> VkImageUsageFlags {
+pub(crate) fn usage(vram: u64) -> VkImageUsageFlags {
     [
         VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
         VK_IMAGE_USAGE_TRANSFER_DST_BIT,
@@ -170,7 +170,7 @@ fn capabilities(vram: u64) -> VkSurfaceCapabilitiesKHR {
 
 /// # Safety
 /// `h` is this driver's physical device.
-pub unsafe fn vram(h: VkPhysicalDevice) -> u64 {
+pub(crate) unsafe fn vram(h: VkPhysicalDevice) -> u64 {
     // SAFETY: per the contract above.
     unsafe { dispatchable::<PhysicalDevice>(h) }
         .shared
@@ -178,7 +178,7 @@ pub unsafe fn vram(h: VkPhysicalDevice) -> u64 {
         .vram_size_bytes
 }
 
-pub unsafe extern "system" fn create_wayland_surface(
+pub(crate) unsafe extern "system" fn create_wayland_surface(
     _i: VkInstance,
     info: *const VkWaylandSurfaceCreateInfoKHR,
     _alloc: *const VkAllocationCallbacks,
@@ -197,7 +197,7 @@ pub unsafe extern "system" fn create_wayland_surface(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn destroy_surface(
+pub(crate) unsafe extern "system" fn destroy_surface(
     _i: VkInstance,
     s: VkSurfaceKHR,
     _alloc: *const VkAllocationCallbacks,
@@ -206,7 +206,7 @@ pub unsafe extern "system" fn destroy_surface(
     unsafe { drop_handle::<Surface>(s) };
 }
 
-pub unsafe extern "system" fn get_wayland_presentation_support(
+pub(crate) unsafe extern "system" fn get_wayland_presentation_support(
     _p: VkPhysicalDevice,
     family: u32,
     _display: *mut c_void,
@@ -214,7 +214,7 @@ pub unsafe extern "system" fn get_wayland_presentation_support(
     (family == 0) as VkBool32
 }
 
-pub unsafe extern "system" fn get_surface_support(
+pub(crate) unsafe extern "system" fn get_surface_support(
     _p: VkPhysicalDevice,
     family: u32,
     s: VkSurfaceKHR,
@@ -229,7 +229,7 @@ pub unsafe extern "system" fn get_surface_support(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn get_surface_capabilities(
+pub(crate) unsafe extern "system" fn get_surface_capabilities(
     p: VkPhysicalDevice,
     s: VkSurfaceKHR,
     out: *mut VkSurfaceCapabilitiesKHR,
@@ -244,7 +244,7 @@ pub unsafe extern "system" fn get_surface_capabilities(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn get_surface_formats(
+pub(crate) unsafe extern "system" fn get_surface_formats(
     _p: VkPhysicalDevice,
     s: VkSurfaceKHR,
     count: *mut u32,
@@ -259,7 +259,7 @@ pub unsafe extern "system" fn get_surface_formats(
     }
 }
 
-pub unsafe extern "system" fn get_surface_present_modes(
+pub(crate) unsafe extern "system" fn get_surface_present_modes(
     _p: VkPhysicalDevice,
     s: VkSurfaceKHR,
     count: *mut u32,
@@ -274,7 +274,7 @@ pub unsafe extern "system" fn get_surface_present_modes(
     }
 }
 
-pub unsafe extern "system" fn get_device_group_surface_present_modes(
+pub(crate) unsafe extern "system" fn get_device_group_surface_present_modes(
     _d: VkDevice,
     _s: VkSurfaceKHR,
     out: *mut VkDeviceGroupPresentModeFlagsKHR,
@@ -284,7 +284,7 @@ pub unsafe extern "system" fn get_device_group_surface_present_modes(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn get_device_group_present_capabilities(
+pub(crate) unsafe extern "system" fn get_device_group_present_capabilities(
     _d: VkDevice,
     out: *mut VkDeviceGroupPresentCapabilitiesKHR,
 ) -> VkResult {
@@ -299,7 +299,7 @@ pub unsafe extern "system" fn get_device_group_present_capabilities(
 
 /// The surface's size is the swapchain's, so where it shows is unknown:
 /// the whole of any size.
-pub unsafe extern "system" fn get_present_rectangles(
+pub(crate) unsafe extern "system" fn get_present_rectangles(
     _p: VkPhysicalDevice,
     _s: VkSurfaceKHR,
     count: *mut u32,

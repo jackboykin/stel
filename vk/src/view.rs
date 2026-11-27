@@ -21,7 +21,7 @@ use super::physical::color_encoding;
 use super::resource::{Buffer, Image};
 use super::vk_defs::*;
 
-pub struct ImageView {
+pub(crate) struct ImageView {
     pub image: VkImage,
     pub base_level: u32,
     pub base_layer: u32,
@@ -35,11 +35,11 @@ pub struct ImageView {
     pub storage: [u32; SQ_IMG_RSRC_DWORDS],
 }
 
-pub struct BufferView {
+pub(crate) struct BufferView {
     pub desc: [u32; SQ_BUF_RSRC_DWORDS],
 }
 
-pub struct Sampler {
+pub(crate) struct Sampler {
     pub desc: [u32; SQ_IMG_SAMP_DWORDS],
 }
 
@@ -83,7 +83,10 @@ fn dim(image: Dim, view: VkImageViewType, layers: u32, storage: bool) -> u32 {
     }
 }
 
-pub fn image_view(img: &Image, info: &VkImageViewCreateInfo) -> Result<ImageView, &'static str> {
+pub(crate) fn image_view(
+    img: &Image,
+    info: &VkImageViewCreateInfo,
+) -> Result<ImageView, &'static str> {
     let f = format(info.format).ok_or("view format not supported")?;
     let range = &info.subresourceRange;
     let levels = img.layout.surface.levels;
@@ -151,7 +154,7 @@ pub fn image_view(img: &Image, info: &VkImageViewCreateInfo) -> Result<ImageView
     })
 }
 
-pub unsafe extern "system" fn create_image_view(
+pub(crate) unsafe extern "system" fn create_image_view(
     _h: VkDevice,
     info: *const VkImageViewCreateInfo,
     _alloc: *const VkAllocationCallbacks,
@@ -171,7 +174,7 @@ pub unsafe extern "system" fn create_image_view(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn destroy_image_view(
+pub(crate) unsafe extern "system" fn destroy_image_view(
     _h: VkDevice,
     v: VkImageView,
     _alloc: *const VkAllocationCallbacks,
@@ -180,7 +183,7 @@ pub unsafe extern "system" fn destroy_image_view(
     unsafe { drop_handle::<ImageView>(v) };
 }
 
-pub unsafe extern "system" fn create_buffer_view(
+pub(crate) unsafe extern "system" fn create_buffer_view(
     _h: VkDevice,
     info: *const VkBufferViewCreateInfo,
     _alloc: *const VkAllocationCallbacks,
@@ -207,7 +210,7 @@ pub unsafe extern "system" fn create_buffer_view(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn destroy_buffer_view(
+pub(crate) unsafe extern "system" fn destroy_buffer_view(
     _h: VkDevice,
     v: VkBufferView,
     _alloc: *const VkAllocationCallbacks,
@@ -219,7 +222,7 @@ pub unsafe extern "system" fn destroy_buffer_view(
 /// A sampler's fields by radv's rules (`radv_make_sampler_descriptor`).
 /// `conformant` is the card's own coordinate truncation, under which every
 /// sampler may truncate; otherwise only nearest-only samplers do.
-pub fn sampler(
+pub(crate) fn sampler(
     s: &VkSamplerCreateInfo,
     reduction: VkSamplerReductionMode,
     conformant: bool,
@@ -296,7 +299,7 @@ pub fn sampler(
     }
 }
 
-pub unsafe extern "system" fn create_sampler(
+pub(crate) unsafe extern "system" fn create_sampler(
     h: VkDevice,
     info: *const VkSamplerCreateInfo,
     _alloc: *const VkAllocationCallbacks,
@@ -323,7 +326,7 @@ pub unsafe extern "system" fn create_sampler(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn destroy_sampler(
+pub(crate) unsafe extern "system" fn destroy_sampler(
     _h: VkDevice,
     s: VkSampler,
     _alloc: *const VkAllocationCallbacks,
@@ -334,7 +337,7 @@ pub unsafe extern "system" fn destroy_sampler(
 
 /// `samplerYcbcrConversion` is not offered, so no conversion is ever asked
 /// for; Vulkan 1.1 still names the commands.
-pub unsafe extern "system" fn create_ycbcr_conversion(
+pub(crate) unsafe extern "system" fn create_ycbcr_conversion(
     _h: VkDevice,
     _info: *const VkSamplerYcbcrConversionCreateInfo,
     _alloc: *const VkAllocationCallbacks,
@@ -343,7 +346,7 @@ pub unsafe extern "system" fn create_ycbcr_conversion(
     VK_ERROR_FEATURE_NOT_PRESENT
 }
 
-pub unsafe extern "system" fn destroy_ycbcr_conversion(
+pub(crate) unsafe extern "system" fn destroy_ycbcr_conversion(
     _h: VkDevice,
     _c: VkSamplerYcbcrConversion,
     _alloc: *const VkAllocationCallbacks,

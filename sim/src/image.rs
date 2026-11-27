@@ -117,7 +117,7 @@ impl Format {
     }
 }
 
-pub struct Tsharp {
+pub(crate) struct Tsharp {
     va: u64,
     format: Format,
     width: u32,
@@ -131,7 +131,7 @@ pub struct Tsharp {
 }
 
 impl Tsharp {
-    pub fn parse(w: [u32; 8]) -> Result<Tsharp, SimError> {
+    pub(crate) fn parse(w: [u32; 8]) -> Result<Tsharp, SimError> {
         let level = field(w[1], d::SQ_IMG_RSRC_WORD1_BASE_LEVEL);
         if level != 0 {
             return Err(unsupported(format!("an image view of level {level}")));
@@ -175,14 +175,14 @@ impl Tsharp {
         })
     }
 
-    pub fn texel_bytes(&self) -> usize {
+    pub(crate) fn texel_bytes(&self) -> usize {
         self.format.bytes()
     }
 
     /// The address of texel (x, y) of the view's layer `l`; one outside the
     /// view faults, as what the hardware reads or drops there is not
     /// modelled.
-    pub fn texel(&self, x: u32, y: u32, l: u32) -> Result<u64, SimError> {
+    pub(crate) fn texel(&self, x: u32, y: u32, l: u32) -> Result<u64, SimError> {
         let l = if self.array { l } else { 0 };
         if x >= self.width || y >= self.height || l >= self.layers {
             return Err(SimError::Fault(format!(
@@ -195,7 +195,7 @@ impl Tsharp {
         Ok(self.va + at * self.format.bytes() as u64)
     }
 
-    pub fn load(&self, b: &[u8]) -> [u32; 4] {
+    pub(crate) fn load(&self, b: &[u8]) -> [u32; 4] {
         self.swizzle(self.format.decode(b))
     }
 
@@ -209,7 +209,7 @@ impl Tsharp {
 
     /// Stores write channel k from component k; a swizzle that moves a
     /// stored channel elsewhere is not modelled.
-    pub fn check_store(&self) -> Result<(), SimError> {
+    pub(crate) fn check_store(&self) -> Result<(), SimError> {
         let moved = (0..self.format.channels).any(|k| self.sel[k] != r::SQ_SEL_X + k as u32);
         if moved {
             return Err(unsupported(format!(
@@ -220,13 +220,13 @@ impl Tsharp {
         Ok(())
     }
 
-    pub fn store(&self, c: [u32; 4], out: &mut [u8]) {
+    pub(crate) fn store(&self, c: [u32; 4], out: &mut [u8]) {
         self.format.encode(c, out);
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Filter {
+pub(crate) enum Filter {
     Nearest,
     Linear,
 }
@@ -235,7 +235,7 @@ pub enum Filter {
 /// the edge, no lod bias or minimum, a weighted average, and the filter it
 /// applies at lod 0.
 #[derive(Clone, Copy)]
-pub struct Ssharp {
+pub(crate) struct Ssharp {
     pub filter: Filter,
     /// TRUNC_COORD, under which a card without conformant truncation
     /// truncates the array layer too (radv rounds the layer in the shader
@@ -244,7 +244,7 @@ pub struct Ssharp {
 }
 
 impl Ssharp {
-    pub fn parse(w: [u32; 4]) -> Result<Ssharp, SimError> {
+    pub(crate) fn parse(w: [u32; 4]) -> Result<Ssharp, SimError> {
         Ok(Ssharp {
             filter: filter(w)?,
             trunc: field(w[0], d::SQ_IMG_SAMP_WORD0_TRUNC_COORD) != 0,
@@ -303,7 +303,7 @@ fn edge(i: f32, size: u32) -> u32 {
 /// Sample the view at lod 0: normalized `(s, t)` scaled by the level's
 /// size, the layer `clamp(RNE(a), 0, layers - 1)`. `fetch` reads the bytes
 /// at a texel's address.
-pub fn sample(
+pub(crate) fn sample(
     t: &Tsharp,
     samp: Ssharp,
     [s, tc, a]: [f32; 3],

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::debt::{self, List};
 use super::find::{self, Find};
 
-pub fn lint() -> Result<Vec<String>, String> {
+pub(crate) fn lint() -> Result<Vec<String>, String> {
     let mut problems = Vec::new();
     samples(&mut problems)?;
     let finds = find::scan()?;
@@ -242,7 +242,7 @@ fn normal(path: &str) -> String {
 impl List {
     /// A key the tree holds more of than the list allows is growth; one it
     /// holds less of has been paid down, and the list must say so.
-    pub fn judge(
+    pub(crate) fn judge(
         &self,
         allowed: &BTreeMap<&str, usize>,
         found: &BTreeMap<&str, usize>,

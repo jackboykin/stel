@@ -12,13 +12,13 @@ use std::sync::OnceLock;
 use super::vk_defs::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Status {
+pub(crate) enum Status {
     Proven,
     Unproven,
 }
 use Status::*;
 
-pub fn shown(status: Status) -> bool {
+pub(crate) fn shown(status: Status) -> bool {
     static UNPROVEN: OnceLock<bool> = OnceLock::new();
     status == Proven || *UNPROVEN.get_or_init(|| std::env::var_os("STEL_UNPROVEN").is_some())
 }
@@ -30,9 +30,9 @@ fn on(status: Status) -> VkBool32 {
 /// Vulkan 1.1 once its commands exist; it requires `MULTIVIEW`.
 const VULKAN_1_1: Status = Unproven;
 
-pub const MULTIVIEW: Status = Proven;
+pub(crate) const MULTIVIEW: Status = Proven;
 
-pub fn api_version() -> u32 {
+pub(crate) fn api_version() -> u32 {
     if shown(VULKAN_1_1) {
         (1 << 22) | (1 << 12)
     } else {
@@ -40,7 +40,7 @@ pub fn api_version() -> u32 {
     }
 }
 
-pub struct Extension {
+pub(crate) struct Extension {
     pub name: &'static CStr,
     pub spec: u32,
     pub status: Status,
@@ -50,13 +50,13 @@ const fn ext(name: &'static CStr, spec: u32, status: Status) -> Extension {
     Extension { name, spec, status }
 }
 
-pub const WSI: Status = Proven;
+pub(crate) const WSI: Status = Proven;
 
 /// Colour spaces beyond sRGB: pass-through, which wayland's surfaces are
 /// without a colour protocol.
-pub const SWAPCHAIN_COLOR_SPACE: Status = Proven;
+pub(crate) const SWAPCHAIN_COLOR_SPACE: Status = Proven;
 
-pub const INSTANCE_EXTENSIONS: &[Extension] = &[
+pub(crate) const INSTANCE_EXTENSIONS: &[Extension] = &[
     ext(
         VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME,
         VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_SPEC_VERSION,
@@ -89,7 +89,7 @@ pub const INSTANCE_EXTENSIONS: &[Extension] = &[
     ),
 ];
 
-pub const DEVICE_EXTENSIONS: &[Extension] = &[
+pub(crate) const DEVICE_EXTENSIONS: &[Extension] = &[
     ext(
         VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME,
         VK_KHR_TIMELINE_SEMAPHORE_SPEC_VERSION,
@@ -229,7 +229,7 @@ pub const DEVICE_EXTENSIONS: &[Extension] = &[
     ),
 ];
 
-pub fn extensions(list: &[Extension]) -> Vec<VkExtensionProperties> {
+pub(crate) fn extensions(list: &[Extension]) -> Vec<VkExtensionProperties> {
     list.iter()
         .filter(|e| shown(e.status))
         .map(|e| extension(e.name, e.spec))
@@ -246,7 +246,7 @@ fn extension(name: &CStr, spec: u32) -> VkExtensionProperties {
     e
 }
 
-pub fn features() -> VkPhysicalDeviceFeatures {
+pub(crate) fn features() -> VkPhysicalDeviceFeatures {
     // SAFETY: plain data; every feature starts off.
     let mut f: VkPhysicalDeviceFeatures = unsafe { core::mem::zeroed() };
     f.fullDrawIndexUint32 = on(Proven);
@@ -324,7 +324,7 @@ fn offered(ty: VkStructureType) -> Option<Vec<VkBool32>> {
 ///
 /// # Safety
 /// `s` points at a structure of type `ty`.
-pub unsafe fn chained_features(ty: VkStructureType, s: *mut c_void) {
+pub(crate) unsafe fn chained_features(ty: VkStructureType, s: *mut c_void) {
     if let Some(v) = offered(ty) {
         // SAFETY: per the contract above, `s` has `v.len()` members past its header.
         unsafe { core::ptr::copy_nonoverlapping(v.as_ptr(), s.byte_add(16).cast(), v.len()) };
@@ -336,7 +336,7 @@ pub unsafe fn chained_features(ty: VkStructureType, s: *mut c_void) {
 ///
 /// # Safety
 /// `info` is valid, with its names and chain.
-pub unsafe fn refusal(info: &VkDeviceCreateInfo) -> Option<(VkResult, String)> {
+pub(crate) unsafe fn refusal(info: &VkDeviceCreateInfo) -> Option<(VkResult, String)> {
     // SAFETY: per the contract above.
     unsafe {
         for k in 0..info.enabledExtensionCount as usize {

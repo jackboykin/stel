@@ -10,7 +10,7 @@ use super::sync::{Fence, Semaphore};
 use super::vk_defs::*;
 use super::wayland::{Buffer, Frame, Plane};
 
-pub struct Swapchain {
+pub(crate) struct Swapchain {
     dev: VkDevice,
     /// The surface outlives its swapchains (`vkDestroySurfaceKHR`).
     surface: *const Surface,
@@ -187,7 +187,7 @@ unsafe fn presentable(
     Ok(())
 }
 
-pub unsafe extern "system" fn create_swapchain(
+pub(crate) unsafe extern "system" fn create_swapchain(
     h: VkDevice,
     info: *const VkSwapchainCreateInfoKHR,
     _alloc: *const VkAllocationCallbacks,
@@ -241,7 +241,7 @@ pub unsafe extern "system" fn create_swapchain(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn destroy_swapchain(
+pub(crate) unsafe extern "system" fn destroy_swapchain(
     _h: VkDevice,
     s: VkSwapchainKHR,
     _alloc: *const VkAllocationCallbacks,
@@ -250,7 +250,7 @@ pub unsafe extern "system" fn destroy_swapchain(
     unsafe { drop_handle::<Swapchain>(s) };
 }
 
-pub unsafe extern "system" fn get_swapchain_images(
+pub(crate) unsafe extern "system" fn get_swapchain_images(
     _h: VkDevice,
     s: VkSwapchainKHR,
     count: *mut u32,
@@ -272,7 +272,7 @@ pub unsafe extern "system" fn get_swapchain_images(
 ///
 /// # Safety
 /// `s` is this driver's swapchain and `index` one of its images.
-pub unsafe fn image_va(s: VkSwapchainKHR, index: u32) -> u64 {
+pub(crate) unsafe fn image_va(s: VkSwapchainKHR, index: u32) -> u64 {
     // SAFETY: per the contract above.
     unsafe { handle::<Image>(handle::<Swapchain>(s).images[index as usize].image).va }
 }
@@ -305,7 +305,7 @@ fn acquire(chain: &mut Swapchain, timeout_ns: u64) -> Result<u32, VkResult> {
     }
 }
 
-pub unsafe extern "system" fn acquire_next_image(
+pub(crate) unsafe extern "system" fn acquire_next_image(
     h: VkDevice,
     s: VkSwapchainKHR,
     timeout_ns: u64,
@@ -334,7 +334,7 @@ pub unsafe extern "system" fn acquire_next_image(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn acquire_next_image2(
+pub(crate) unsafe extern "system" fn acquire_next_image2(
     h: VkDevice,
     info: *const VkAcquireNextImageInfoKHR,
     index: *mut u32,
@@ -378,7 +378,10 @@ fn present(chain: &mut Swapchain, index: u32) -> VkResult {
 /// for that point is not handed over instead, since the compositor would
 /// need a protocol to take it: kwin offers only linux-drm-syncobj, whose
 /// timelines are drm syncobjs this kernel has none of.
-pub unsafe extern "system" fn queue_present(q: VkQueue, info: *const VkPresentInfoKHR) -> VkResult {
+pub(crate) unsafe extern "system" fn queue_present(
+    q: VkQueue,
+    info: *const VkPresentInfoKHR,
+) -> VkResult {
     // SAFETY: this driver's queue; a valid info naming its swapchains.
     unsafe {
         let r = device::queue_wait_idle(q);
@@ -406,7 +409,7 @@ pub unsafe extern "system" fn queue_present(q: VkQueue, info: *const VkPresentIn
 ///
 /// # Safety
 /// `next` is a valid create info chain.
-pub unsafe fn aliased(next: *const c_void) -> bool {
+pub(crate) unsafe fn aliased(next: *const c_void) -> bool {
     let ty = VK_STRUCTURE_TYPE_IMAGE_SWAPCHAIN_CREATE_INFO_KHR;
     // SAFETY: per the contract above; a structure of the type found.
     unsafe {

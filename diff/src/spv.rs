@@ -189,7 +189,7 @@ impl Reader {
     }
 }
 
-pub fn words(bytes: &[u8]) -> Result<Vec<u32>, String> {
+pub(crate) fn words(bytes: &[u8]) -> Result<Vec<u32>, String> {
     if !bytes.len().is_multiple_of(4) || bytes.len() < 20 {
         return Err("spir-v length is not a whole number of words".into());
     }
@@ -201,7 +201,7 @@ pub fn words(bytes: &[u8]) -> Result<Vec<u32>, String> {
         .collect())
 }
 
-pub fn interface(words: &[u32]) -> Result<Interface, String> {
+pub(crate) fn interface(words: &[u32]) -> Result<Interface, String> {
     if words[0] != 0x0723_0203 {
         return Err("not spir-v".into());
     }
@@ -264,7 +264,7 @@ pub fn interface(words: &[u32]) -> Result<Interface, String> {
 /// One record per (set, binding): aliases merged, writable if any alias is,
 /// the block of the first alias whose element is a struct kept for seeding
 /// (quant blocks carry the layout that matters), else the first.
-pub fn merged(iface: &Interface) -> Vec<Binding> {
+pub(crate) fn merged(iface: &Interface) -> Vec<Binding> {
     let mut out: Vec<Binding> = Vec::new();
     for b in &iface.bindings {
         match out

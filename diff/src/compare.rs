@@ -165,7 +165,7 @@ fn diff_case(case: &Case, a: &[u8], b: &[u8]) -> Diff {
     d
 }
 
-pub fn compare(args: &[String]) -> Result<u32, String> {
+pub(crate) fn compare(args: &[String]) -> Result<u32, String> {
     let [r, t, paths @ ..] = args else {
         return Err("compare <ref dir> <test dir> <spv or dir>...".into());
     };

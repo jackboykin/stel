@@ -11,13 +11,13 @@ use super::memory::Chunk;
 use super::physical::{MOD_LINEAR, image_format, tiling_of};
 use super::vk_defs::*;
 
-pub struct Buffer {
+pub(crate) struct Buffer {
     pub size: u64,
     pub va: u64,
     pub cpu: *mut u8,
 }
 
-pub struct Image {
+pub(crate) struct Image {
     pub vk_format: VkFormat,
     pub format: Format,
     pub depth: Option<u32>,
@@ -33,7 +33,7 @@ pub struct Image {
 }
 
 impl Image {
-    pub fn target(
+    pub(crate) fn target(
         &self,
         format: ColorEncoding,
         level: u32,
@@ -65,7 +65,7 @@ impl Image {
         s.dim == Dim::D2 && s.samples == 1
     }
 
-    pub fn depth_target(
+    pub(crate) fn depth_target(
         &self,
         level: u32,
         layers: (u32, u32),
@@ -95,7 +95,7 @@ impl Image {
 /// dwords.
 const BUFFER_ALIGN: u64 = 4;
 
-pub unsafe extern "system" fn create_buffer(
+pub(crate) unsafe extern "system" fn create_buffer(
     _h: VkDevice,
     info: *const VkBufferCreateInfo,
     _alloc: *const VkAllocationCallbacks,
@@ -112,7 +112,7 @@ pub unsafe extern "system" fn create_buffer(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn destroy_buffer(
+pub(crate) unsafe extern "system" fn destroy_buffer(
     _h: VkDevice,
     b: VkBuffer,
     _alloc: *const VkAllocationCallbacks,
@@ -129,7 +129,7 @@ fn buffer_requirements(b: &Buffer) -> VkMemoryRequirements {
     }
 }
 
-pub unsafe extern "system" fn get_buffer_memory_requirements(
+pub(crate) unsafe extern "system" fn get_buffer_memory_requirements(
     _h: VkDevice,
     b: VkBuffer,
     out: *mut VkMemoryRequirements,
@@ -138,7 +138,7 @@ pub unsafe extern "system" fn get_buffer_memory_requirements(
     unsafe { *out = buffer_requirements(handle::<Buffer>(b)) };
 }
 
-pub unsafe extern "system" fn get_buffer_memory_requirements2(
+pub(crate) unsafe extern "system" fn get_buffer_memory_requirements2(
     _h: VkDevice,
     info: *const VkBufferMemoryRequirementsInfo2,
     out: *mut VkMemoryRequirements2,
@@ -162,7 +162,7 @@ unsafe fn bind_buffer(b: VkBuffer, mem: VkDeviceMemory, offset: u64) {
     }
 }
 
-pub unsafe extern "system" fn bind_buffer_memory(
+pub(crate) unsafe extern "system" fn bind_buffer_memory(
     _h: VkDevice,
     b: VkBuffer,
     mem: VkDeviceMemory,
@@ -173,7 +173,7 @@ pub unsafe extern "system" fn bind_buffer_memory(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn bind_buffer_memory2(
+pub(crate) unsafe extern "system" fn bind_buffer_memory2(
     _h: VkDevice,
     n: u32,
     infos: *const VkBindBufferMemoryInfo,
@@ -188,7 +188,7 @@ pub unsafe extern "system" fn bind_buffer_memory2(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn get_buffer_device_address(
+pub(crate) unsafe extern "system" fn get_buffer_device_address(
     _h: VkDevice,
     info: *const VkBufferDeviceAddressInfo,
 ) -> VkDeviceAddress {
@@ -201,7 +201,7 @@ pub unsafe extern "system" fn get_buffer_device_address(
 /// 64 KiB 2d only (mesa: they cannot be linear), each a plane of its own,
 /// the stencil plane on the first block boundary after the depth plane
 /// (`gfx12_compute_surface`). A 3d image's slices are its layers.
-pub unsafe extern "system" fn create_image(
+pub(crate) unsafe extern "system" fn create_image(
     _h: VkDevice,
     info: *const VkImageCreateInfo,
     _alloc: *const VkAllocationCallbacks,
@@ -332,7 +332,7 @@ unsafe fn explicit_plane_fits(info: &VkImageCreateInfo, layout: &Layout) -> Resu
 }
 
 /// Every image made with a drm modifier tiling is linear (`tiling_of`).
-pub unsafe extern "system" fn get_image_drm_format_modifier_properties(
+pub(crate) unsafe extern "system" fn get_image_drm_format_modifier_properties(
     _h: VkDevice,
     _i: VkImage,
     out: *mut VkImageDrmFormatModifierPropertiesEXT,
@@ -342,7 +342,7 @@ pub unsafe extern "system" fn get_image_drm_format_modifier_properties(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn destroy_image(
+pub(crate) unsafe extern "system" fn destroy_image(
     _h: VkDevice,
     i: VkImage,
     _alloc: *const VkAllocationCallbacks,
@@ -351,7 +351,7 @@ pub unsafe extern "system" fn destroy_image(
     unsafe { drop_handle::<Image>(i) };
 }
 
-pub unsafe extern "system" fn get_image_memory_requirements(
+pub(crate) unsafe extern "system" fn get_image_memory_requirements(
     _h: VkDevice,
     i: VkImage,
     out: *mut VkMemoryRequirements,
@@ -367,7 +367,7 @@ pub unsafe extern "system" fn get_image_memory_requirements(
     }
 }
 
-pub unsafe extern "system" fn bind_image_memory(
+pub(crate) unsafe extern "system" fn bind_image_memory(
     _h: VkDevice,
     i: VkImage,
     mem: VkDeviceMemory,
@@ -378,7 +378,7 @@ pub unsafe extern "system" fn bind_image_memory(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn get_image_memory_requirements2(
+pub(crate) unsafe extern "system" fn get_image_memory_requirements2(
     h: VkDevice,
     info: *const VkImageMemoryRequirementsInfo2,
     out: *mut VkMemoryRequirements2,
@@ -395,7 +395,7 @@ pub unsafe extern "system" fn get_image_memory_requirements2(
 ///
 /// # Safety
 /// `next` is a valid output chain.
-pub unsafe fn dedicated(next: *mut core::ffi::c_void) {
+pub(crate) unsafe fn dedicated(next: *mut core::ffi::c_void) {
     // SAFETY: per the contract above.
     unsafe {
         if let Some(d) = find_in_chain(next, VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS) {
@@ -406,7 +406,7 @@ pub unsafe fn dedicated(next: *mut core::ffi::c_void) {
     }
 }
 
-pub unsafe extern "system" fn bind_image_memory2(
+pub(crate) unsafe extern "system" fn bind_image_memory2(
     h: VkDevice,
     n: u32,
     infos: *const VkBindImageMemoryInfo,
@@ -431,7 +431,7 @@ pub unsafe extern "system" fn bind_image_memory2(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn get_image_sparse_memory_requirements(
+pub(crate) unsafe extern "system" fn get_image_sparse_memory_requirements(
     _h: VkDevice,
     _i: VkImage,
     count: *mut u32,
@@ -441,7 +441,7 @@ pub unsafe extern "system" fn get_image_sparse_memory_requirements(
     unsafe { *count = 0 };
 }
 
-pub unsafe extern "system" fn get_image_sparse_memory_requirements2(
+pub(crate) unsafe extern "system" fn get_image_sparse_memory_requirements2(
     _h: VkDevice,
     _info: *const VkImageSparseMemoryRequirementsInfo2,
     count: *mut u32,
@@ -452,7 +452,7 @@ pub unsafe extern "system" fn get_image_sparse_memory_requirements2(
 }
 
 /// No queue family offers sparse binding, so no valid program calls this.
-pub unsafe extern "system" fn queue_bind_sparse(
+pub(crate) unsafe extern "system" fn queue_bind_sparse(
     _q: VkQueue,
     _n: u32,
     _info: *const VkBindSparseInfo,
@@ -501,7 +501,7 @@ fn subresource_layout(img: &Image, s: &VkImageSubresource) -> VkSubresourceLayou
     }
 }
 
-pub unsafe extern "system" fn get_image_subresource_layout(
+pub(crate) unsafe extern "system" fn get_image_subresource_layout(
     _h: VkDevice,
     i: VkImage,
     s: *const VkImageSubresource,
@@ -511,7 +511,7 @@ pub unsafe extern "system" fn get_image_subresource_layout(
     unsafe { *out = subresource_layout(handle::<Image>(i), &*s) };
 }
 
-pub unsafe extern "system" fn get_image_subresource_layout2(
+pub(crate) unsafe extern "system" fn get_image_subresource_layout2(
     _h: VkDevice,
     i: VkImage,
     sub: *const VkImageSubresource2,
@@ -523,7 +523,7 @@ pub unsafe extern "system" fn get_image_subresource_layout2(
     };
 }
 
-pub unsafe extern "system" fn get_device_image_subresource_layout(
+pub(crate) unsafe extern "system" fn get_device_image_subresource_layout(
     _h: VkDevice,
     info: *const VkDeviceImageSubresourceInfo,
     out: *mut VkSubresourceLayout2,

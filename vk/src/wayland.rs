@@ -32,7 +32,7 @@ struct Message {
 
 /// `struct wl_interface`.
 #[repr(C)]
-pub struct Interface {
+pub(crate) struct Interface {
     name: *const c_char,
     version: c_int,
     method_count: c_int,
@@ -73,21 +73,21 @@ const MOD_LINEAR: u64 = 0;
 /// Request opcodes, in each interface's order in `wayland.xml` and
 /// `linux-dmabuf-v1.xml`.
 mod op {
-    pub const DISPLAY_GET_REGISTRY: u32 = 1;
-    pub const REGISTRY_BIND: u32 = 0;
-    pub const SURFACE_ATTACH: u32 = 1;
-    pub const SURFACE_DAMAGE: u32 = 2;
-    pub const SURFACE_FRAME: u32 = 3;
-    pub const SURFACE_COMMIT: u32 = 6;
-    pub const SURFACE_DAMAGE_BUFFER: u32 = 9;
+    pub(super) const DISPLAY_GET_REGISTRY: u32 = 1;
+    pub(super) const REGISTRY_BIND: u32 = 0;
+    pub(super) const SURFACE_ATTACH: u32 = 1;
+    pub(super) const SURFACE_DAMAGE: u32 = 2;
+    pub(super) const SURFACE_FRAME: u32 = 3;
+    pub(super) const SURFACE_COMMIT: u32 = 6;
+    pub(super) const SURFACE_DAMAGE_BUFFER: u32 = 9;
     /// `wl_surface.damage_buffer` exists from this version.
-    pub const DAMAGE_BUFFER_SINCE: u32 = 4;
-    pub const BUFFER_DESTROY: u32 = 0;
-    pub const DMABUF_DESTROY: u32 = 0;
-    pub const DMABUF_CREATE_PARAMS: u32 = 1;
-    pub const PARAMS_DESTROY: u32 = 0;
-    pub const PARAMS_ADD: u32 = 1;
-    pub const PARAMS_CREATE_IMMED: u32 = 3;
+    pub(super) const DAMAGE_BUFFER_SINCE: u32 = 4;
+    pub(super) const BUFFER_DESTROY: u32 = 0;
+    pub(super) const DMABUF_DESTROY: u32 = 0;
+    pub(super) const DMABUF_CREATE_PARAMS: u32 = 1;
+    pub(super) const PARAMS_DESTROY: u32 = 0;
+    pub(super) const PARAMS_ADD: u32 = 1;
+    pub(super) const PARAMS_CREATE_IMMED: u32 = 3;
 }
 
 unsafe extern "C" {
@@ -368,7 +368,7 @@ unsafe extern "C" fn done(pending: *const AtomicPtr<c_void>, cb: Proxy, _: u32) 
 
 static CALLBACK_LISTENER: CallbackListener = CallbackListener { done };
 
-pub struct Connection {
+pub(crate) struct Connection {
     lib: &'static Lib,
     display: *mut c_void,
     queue: *mut c_void,
@@ -388,7 +388,10 @@ impl Connection {
     /// # Safety
     /// `display` and `surface` are the application's live `wl_display` and
     /// `wl_surface` on it.
-    pub unsafe fn new(display: *mut c_void, surface: *mut c_void) -> Result<Self, &'static str> {
+    pub(crate) unsafe fn new(
+        display: *mut c_void,
+        surface: *mut c_void,
+    ) -> Result<Self, &'static str> {
         let lib = lib()?;
         // SAFETY: per the contract above; each proxy made below is ended by
         // `drop` or before returning.
@@ -440,13 +443,13 @@ impl Connection {
         }
     }
 
-    pub fn takes(&self, fourcc: u32) -> bool {
+    pub(crate) fn takes(&self, fourcc: u32) -> bool {
         // SAFETY: written only while the queue dispatches, under `&mut self`
         // or before `new` returned.
         unsafe { (*self.linear).contains(&fourcc) }
     }
 
-    pub fn buffer(&mut self, fd: OwnedFd, plane: Plane) -> Result<Buffer, &'static str> {
+    pub(crate) fn buffer(&mut self, fd: OwnedFd, plane: Plane) -> Result<Buffer, &'static str> {
         let lib = self.lib;
         let refused = AtomicBool::new(false);
         let held = Box::new(AtomicBool::new(false));
@@ -515,7 +518,7 @@ impl Connection {
         }
     }
 
-    pub fn show(&mut self, b: &Buffer, frame: Option<&Frame>) {
+    pub(crate) fn show(&mut self, b: &Buffer, frame: Option<&Frame>) {
         let (lib, s) = (self.lib, self.surface);
         let none = core::ptr::null();
         // SAFETY: live proxies; each request's arguments as the protocol has them.
@@ -568,7 +571,7 @@ impl Connection {
     /// to `timeout` (`None`: without end) for some when none have come.
     /// False when the time ran out with none; an error when the connection
     /// has failed.
-    pub fn dispatch(&mut self, timeout: Option<Duration>) -> Result<bool, ()> {
+    pub(crate) fn dispatch(&mut self, timeout: Option<Duration>) -> Result<bool, ()> {
         let t = timeout.map(|t| Timespec {
             sec: t.as_secs().min(i64::MAX as u64) as i64,
             nsec: t.subsec_nanos() as i64,
@@ -607,7 +610,7 @@ impl Drop for Connection {
     }
 }
 
-pub struct Plane {
+pub(crate) struct Plane {
     pub width: u32,
     pub height: u32,
     pub stride: u32,
@@ -615,7 +618,7 @@ pub struct Plane {
     pub fourcc: u32,
 }
 
-pub struct Buffer {
+pub(crate) struct Buffer {
     lib: &'static Lib,
     proxy: Proxy,
     /// Shown and not yet released: the compositor may still read it.
@@ -626,7 +629,7 @@ pub struct Buffer {
 unsafe impl Send for Buffer {}
 
 impl Buffer {
-    pub fn held(&self) -> bool {
+    pub(crate) fn held(&self) -> bool {
         self.held.load(Ordering::Acquire)
     }
 }
@@ -647,12 +650,12 @@ impl Drop for Buffer {
 }
 
 #[derive(Default)]
-pub struct Frame {
+pub(crate) struct Frame {
     pending: AtomicPtr<c_void>,
 }
 
 impl Frame {
-    pub fn pending(&self) -> bool {
+    pub(crate) fn pending(&self) -> bool {
         !self.pending.load(Ordering::Acquire).is_null()
     }
 }

@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 
 use crate::spv::{self, Binding, Interface, Ty};
 
-pub const SEED: u64 = 0x5eed_57e1_d1ff_0001;
-pub const DEFAULT_BYTES: u32 = 64 << 10;
+pub(crate) const SEED: u64 = 0x5eed_57e1_d1ff_0001;
+pub(crate) const DEFAULT_BYTES: u32 = 64 << 10;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Fill {
@@ -28,7 +28,7 @@ pub struct Case {
     pub push: Vec<u32>,
 }
 
-pub fn splitmix(x: &mut u64) -> u64 {
+pub(crate) fn splitmix(x: &mut u64) -> u64 {
     *x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
     let mut z = *x;
     z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -113,7 +113,7 @@ impl Case {
     }
 }
 
-pub fn parse_u32(s: &str) -> Result<u32, String> {
+pub(crate) fn parse_u32(s: &str) -> Result<u32, String> {
     let r = match s.strip_prefix("0x") {
         Some(h) => u32::from_str_radix(h, 16),
         None if s.starts_with('-') => s.parse::<i32>().map(|v| v as u32),
@@ -122,7 +122,7 @@ pub fn parse_u32(s: &str) -> Result<u32, String> {
     r.map_err(|_| format!("bad number {s}"))
 }
 
-pub fn seed(case: &Case, index: usize, elem: u32) -> Vec<u8> {
+pub(crate) fn seed(case: &Case, index: usize, elem: u32) -> Vec<u8> {
     let b = &case.buffers[index];
     let mut out = vec![0u8; b.bytes as usize];
     if b.fill == Fill::Zero {
@@ -232,7 +232,7 @@ fn f16_bits(v: f32) -> u16 {
     sign | ((exp as u16) << 10) | man
 }
 
-pub fn spv_files(paths: &[String]) -> Vec<PathBuf> {
+pub(crate) fn spv_files(paths: &[String]) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for p in paths {
         let p = PathBuf::from(p);

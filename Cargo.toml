@@ -23,7 +23,7 @@ license = "MIT"
 # tree is allowed here until the commit that cures it turns it to deny.
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
-unreachable_pub = "allow"
+unreachable_pub = "deny"
 
 [workspace.lints.clippy]
 dbg_macro = "deny"

@@ -20,7 +20,7 @@ const INTERRUPT: &str = "stel_irq";
 /// What a call pushes before the callee's frame begins.
 const RETURN_ADDRESS: u64 = 8;
 
-pub fn check(dir: &str) -> Result<Vec<String>, String> {
+pub(crate) fn check(dir: &str) -> Result<Vec<String>, String> {
     let (host, module) = (format!("{dir}/host.o"), format!("{dir}/stel.o"));
     let mut problems = Vec::new();
     asks(&host, &mut problems)?;

@@ -17,7 +17,7 @@ const QUIET: u32 = 0x0040_0000;
 const DEFAULT_NAN: u32 = 0xffc0_0000;
 
 #[derive(Clone, Copy, Debug)]
-pub struct Fp {
+pub(crate) struct Fp {
     keep_in: bool,
     keep_out: bool,
 }
@@ -25,7 +25,7 @@ pub struct Fp {
 impl Fp {
     /// From `COMPUTE_PGM_RSRC1.FLOAT_MODE`: bits 1:0 single-precision
     /// rounding, 5:4 single-precision denormals as { allow out, allow in }.
-    pub fn from_float_mode(mode: u32) -> Result<Fp, SimError> {
+    pub(crate) fn from_float_mode(mode: u32) -> Result<Fp, SimError> {
         if mode & 3 != 0 {
             return Err(SimError::Unsupported(format!(
                 "fp32 round mode {} (only nearest-even is modelled)",
@@ -183,7 +183,7 @@ fn icmp(op: Op, a: u32, b: u32) -> bool {
     }
 }
 
-pub fn is_fcmp(op: Op) -> bool {
+pub(crate) fn is_fcmp(op: Op) -> bool {
     matches!(
         op,
         VCmpEqF32
@@ -203,7 +203,7 @@ pub fn is_fcmp(op: Op) -> bool {
     )
 }
 
-pub fn is_icmp(op: Op) -> bool {
+pub(crate) fn is_icmp(op: Op) -> bool {
     matches!(
         op,
         VCmpEqI32
@@ -223,12 +223,12 @@ pub fn is_icmp(op: Op) -> bool {
 
 /// Sources read as f32, so VOP3 abs and neg apply. v_cndmask takes them
 /// too, as sign-bit operations on its two data sources.
-pub fn float_sources(op: Op) -> bool {
+pub(crate) fn float_sources(op: Op) -> bool {
     is_fcmp(op) || float_result(op) || matches!(op, VCvtU32F32 | VCvtI32F32 | VCndmaskB32)
 }
 
 /// Results are f32, so VOP3 omod and clamp apply.
-pub fn float_result(op: Op) -> bool {
+pub(crate) fn float_result(op: Op) -> bool {
     matches!(
         op,
         VAddF32
@@ -248,7 +248,7 @@ pub fn float_result(op: Op) -> bool {
     ) || approximate(op)
 }
 
-pub fn approximate(op: Op) -> bool {
+pub(crate) fn approximate(op: Op) -> bool {
     matches!(
         op,
         VExpF32 | VLogF32 | VRcpF32 | VRsqF32 | VSqrtF32 | VSinF32 | VCosF32
@@ -257,7 +257,7 @@ pub fn approximate(op: Op) -> bool {
 
 /// Output modifiers of §7.2.3.1: omod scales (and flushes denormals,
 /// -0 becoming +0), then clamp to [0, 1] with NaN to 0.
-pub fn out_mods(x: u32, omod: u8, clamp: bool) -> u32 {
+pub(crate) fn out_mods(x: u32, omod: u8, clamp: bool) -> u32 {
     let mut r = x;
     if omod != 0 && !is_nan(r) {
         let k = [1.0, 2.0, 4.0, 0.5][usize::from(omod & 3)];
@@ -354,7 +354,7 @@ fn int_op(op: Op, s: [u32; 3], lane: u32) -> Option<u32> {
     })
 }
 
-pub fn eval(op: Op, s: [u32; 3], lane: u32, fp: Fp) -> Result<(u32, bool), SimError> {
+pub(crate) fn eval(op: Op, s: [u32; 3], lane: u32, fp: Fp) -> Result<(u32, bool), SimError> {
     let [a, b, _] = s;
     if is_fcmp(op) {
         return Ok((0, fcmp(fp, op, a, b)));

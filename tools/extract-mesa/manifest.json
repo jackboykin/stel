@@ -555,6 +555,7 @@
     },
     {
       "output": "vk/src/format_defs.rs",
+      "crate_private": true,
       "doc": "Vulkan formats as mesa describes them for gfx11 and later: image format, block and swizzle.",
       "source": "mesa's `vk_format.c`, `u_format.yaml` and `gfx10_format_table.py`, run as mesa runs it",
       "formats": {
@@ -595,6 +596,7 @@
     },
     {
       "output": "vk/src/preamble_defs.rs",
+      "crate_private": true,
       "doc": "The gfx12 queue preamble as mesa emits it, and the ring sizes it rests on.",
       "source": "radv's queue setup (`radv_queue.c`) over mesa's `ac_cmdbuf.c`, `ac_cmdbuf_cp.c` and `ac_gpu_info.c`, run by `tools/extract-mesa/preamble_probe.c`",
       "preamble": {
@@ -611,12 +613,14 @@
     },
     {
       "output": "vk/src/format_caps_defs.rs",
+      "crate_private": true,
       "doc": "What radv says of each Vulkan format on gfx12: format features, colour-buffer encoding and depth format.",
       "source": "radv's `radv_formats.c` over mesa's `ac_formats.c`, `u_format.yaml` and `vk_format.c`, run by `tools/extract-mesa/formats_probe.c`",
       "format_caps": {"probe": "formats_probe.c", "formats_of": "vk/src/format_defs.rs"}
     },
     {
       "output": "vk/src/state_defs.rs",
+      "crate_private": true,
       "doc": "Draw state as radv translates it for gfx12: Vulkan enumerants to register values, blend equations, limits.",
       "source": "radv's own translations, blend equation and image properties, run by `tools/extract-mesa/state_probe.c`",
       "state": {

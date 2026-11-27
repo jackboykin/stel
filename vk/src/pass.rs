@@ -14,20 +14,20 @@ struct Subpass {
     view_mask: u32,
 }
 
-pub struct RenderPass {
+pub(crate) struct RenderPass {
     attachments: Vec<VkAttachmentDescription>,
     subpasses: Vec<Subpass>,
     first_use: Vec<u32>,
 }
 
-pub struct Framebuffer {
+pub(crate) struct Framebuffer {
     views: Vec<VkImageView>,
 }
 
 const MAX_PASS_CLEARS: usize = 16;
 
 #[derive(Clone, Copy)]
-pub struct InPass {
+pub(crate) struct InPass {
     pass: *const RenderPass,
     framebuffer: *const Framebuffer,
     subpass: u32,
@@ -71,7 +71,7 @@ fn render_pass(
     }
 }
 
-pub unsafe extern "system" fn create_render_pass(
+pub(crate) unsafe extern "system" fn create_render_pass(
     _h: VkDevice,
     info: *const VkRenderPassCreateInfo,
     _alloc: *const VkAllocationCallbacks,
@@ -118,7 +118,7 @@ pub unsafe extern "system" fn create_render_pass(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn create_render_pass2(
+pub(crate) unsafe extern "system" fn create_render_pass2(
     _h: VkDevice,
     info: *const VkRenderPassCreateInfo2,
     _alloc: *const VkAllocationCallbacks,
@@ -169,7 +169,7 @@ pub unsafe extern "system" fn create_render_pass2(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn destroy_render_pass(
+pub(crate) unsafe extern "system" fn destroy_render_pass(
     _h: VkDevice,
     p: VkRenderPass,
     _alloc: *const VkAllocationCallbacks,
@@ -179,7 +179,7 @@ pub unsafe extern "system" fn destroy_render_pass(
 }
 
 /// Any render area is as fast as any other.
-pub unsafe extern "system" fn get_render_area_granularity(
+pub(crate) unsafe extern "system" fn get_render_area_granularity(
     _h: VkDevice,
     _p: VkRenderPass,
     out: *mut VkExtent2D,
@@ -193,7 +193,7 @@ pub unsafe extern "system" fn get_render_area_granularity(
     };
 }
 
-pub unsafe extern "system" fn get_rendering_area_granularity(
+pub(crate) unsafe extern "system" fn get_rendering_area_granularity(
     _h: VkDevice,
     _info: *const VkRenderingAreaInfo,
     out: *mut VkExtent2D,
@@ -207,7 +207,7 @@ pub unsafe extern "system" fn get_rendering_area_granularity(
     };
 }
 
-pub unsafe extern "system" fn create_framebuffer(
+pub(crate) unsafe extern "system" fn create_framebuffer(
     _h: VkDevice,
     info: *const VkFramebufferCreateInfo,
     _alloc: *const VkAllocationCallbacks,
@@ -223,7 +223,7 @@ pub unsafe extern "system" fn create_framebuffer(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn destroy_framebuffer(
+pub(crate) unsafe extern "system" fn destroy_framebuffer(
     _h: VkDevice,
     f: VkFramebuffer,
     _alloc: *const VkAllocationCallbacks,
@@ -297,7 +297,7 @@ fn begin_subpass(h: VkCommandBuffer, at: InPass) {
     c.state.pass = Some(at);
 }
 
-pub unsafe extern "system" fn cmd_begin_render_pass(
+pub(crate) unsafe extern "system" fn cmd_begin_render_pass(
     h: VkCommandBuffer,
     info: *const VkRenderPassBeginInfo,
     _contents: VkSubpassContents,
@@ -325,7 +325,10 @@ pub unsafe extern "system" fn cmd_begin_render_pass(
     begin_subpass(h, at);
 }
 
-pub unsafe extern "system" fn cmd_next_subpass(h: VkCommandBuffer, _contents: VkSubpassContents) {
+pub(crate) unsafe extern "system" fn cmd_next_subpass(
+    h: VkCommandBuffer,
+    _contents: VkSubpassContents,
+) {
     // SAFETY: this driver's command buffer.
     let c = unsafe { cb(h) };
     match c.state.pass {
@@ -340,7 +343,7 @@ pub unsafe extern "system" fn cmd_next_subpass(h: VkCommandBuffer, _contents: Vk
     }
 }
 
-pub unsafe extern "system" fn cmd_end_render_pass(h: VkCommandBuffer) {
+pub(crate) unsafe extern "system" fn cmd_end_render_pass(h: VkCommandBuffer) {
     // SAFETY: this driver's command buffer.
     let c = unsafe { cb(h) };
     c.state.rendering = None;
@@ -348,7 +351,7 @@ pub unsafe extern "system" fn cmd_end_render_pass(h: VkCommandBuffer) {
     c.emit(|p| p.graphics_barrier());
 }
 
-pub unsafe extern "system" fn cmd_begin_render_pass2(
+pub(crate) unsafe extern "system" fn cmd_begin_render_pass2(
     h: VkCommandBuffer,
     begin: *const VkRenderPassBeginInfo,
     sub: *const VkSubpassBeginInfo,
@@ -357,7 +360,7 @@ pub unsafe extern "system" fn cmd_begin_render_pass2(
     unsafe { cmd_begin_render_pass(h, begin, (*sub).contents) }
 }
 
-pub unsafe extern "system" fn cmd_next_subpass2(
+pub(crate) unsafe extern "system" fn cmd_next_subpass2(
     h: VkCommandBuffer,
     begin: *const VkSubpassBeginInfo,
     _end: *const VkSubpassEndInfo,
@@ -366,7 +369,7 @@ pub unsafe extern "system" fn cmd_next_subpass2(
     unsafe { cmd_next_subpass(h, (*begin).contents) }
 }
 
-pub unsafe extern "system" fn cmd_end_render_pass2(
+pub(crate) unsafe extern "system" fn cmd_end_render_pass2(
     h: VkCommandBuffer,
     _end: *const VkSubpassEndInfo,
 ) {

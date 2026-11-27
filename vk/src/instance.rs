@@ -6,11 +6,11 @@ use super::physical::PhysicalDevice;
 use super::vk_defs::*;
 use super::{Shared, report};
 
-pub struct Instance {
+pub(crate) struct Instance {
     physical: Option<VkPhysicalDevice>,
 }
 
-pub unsafe extern "system" fn create_instance(
+pub(crate) unsafe extern "system" fn create_instance(
     _info: *const VkInstanceCreateInfo,
     _alloc: *const VkAllocationCallbacks,
     out: *mut VkInstance,
@@ -20,7 +20,7 @@ pub unsafe extern "system" fn create_instance(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn destroy_instance(
+pub(crate) unsafe extern "system" fn destroy_instance(
     h: VkInstance,
     _alloc: *const VkAllocationCallbacks,
 ) {
@@ -36,7 +36,7 @@ pub unsafe extern "system" fn destroy_instance(
     }
 }
 
-pub unsafe extern "system" fn enumerate_physical_devices(
+pub(crate) unsafe extern "system" fn enumerate_physical_devices(
     h: VkInstance,
     count: *mut u32,
     out: *mut VkPhysicalDevice,
@@ -59,7 +59,7 @@ pub unsafe extern "system" fn enumerate_physical_devices(
     unsafe { enumerate(&list, count, out) }
 }
 
-pub unsafe extern "system" fn enumerate_instance_extension_properties(
+pub(crate) unsafe extern "system" fn enumerate_instance_extension_properties(
     _layer: *const c_char,
     count: *mut u32,
     out: *mut VkExtensionProperties,
@@ -69,7 +69,7 @@ pub unsafe extern "system" fn enumerate_instance_extension_properties(
     unsafe { enumerate(&exts, count, out) }
 }
 
-pub unsafe extern "system" fn enumerate_instance_version(version: *mut u32) -> VkResult {
+pub(crate) unsafe extern "system" fn enumerate_instance_version(version: *mut u32) -> VkResult {
     // SAFETY: the caller's out pointer.
     unsafe { *version = super::advert::api_version() };
     VK_SUCCESS
@@ -79,7 +79,10 @@ pub unsafe extern "system" fn enumerate_instance_version(version: *mut u32) -> V
 ///
 /// # Safety
 /// `next` is a valid Vulkan pNext chain.
-pub unsafe fn find_in_chain(mut next: *mut c_void, ty: VkStructureType) -> Option<*mut c_void> {
+pub(crate) unsafe fn find_in_chain(
+    mut next: *mut c_void,
+    ty: VkStructureType,
+) -> Option<*mut c_void> {
     while !next.is_null() {
         // SAFETY: every chained structure starts like VkBaseOutStructure.
         let base = unsafe { &*next.cast::<VkBaseOutStructure>() };
@@ -96,7 +99,7 @@ pub unsafe fn find_in_chain(mut next: *mut c_void, ty: VkStructureType) -> Optio
 ///
 /// # Safety
 /// `s` points at a `T`, which starts like `VkBaseOutStructure`.
-pub unsafe fn put_chained<T>(s: *mut c_void, mut v: T) {
+pub(crate) unsafe fn put_chained<T>(s: *mut c_void, mut v: T) {
     // SAFETY: per the contract above.
     unsafe {
         let base = &mut *(&mut v as *mut T).cast::<VkBaseOutStructure>();

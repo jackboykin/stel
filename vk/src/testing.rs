@@ -1,7 +1,7 @@
 use stel_core::discovery::parse_discovery_binary;
 use stel_core::props::DeviceProps;
 
-pub fn navi48() -> DeviceProps {
+pub(crate) fn navi48() -> DeviceProps {
     let mut props = DeviceProps::new();
     parse_discovery_binary(
         include_bytes!("../../core/testdata/navi48-discovery.bin"),
@@ -11,7 +11,7 @@ pub fn navi48() -> DeviceProps {
     props
 }
 
-pub fn packets(dw: &[u32]) -> Vec<(u32, u32, &[u32])> {
+pub(crate) fn packets(dw: &[u32]) -> Vec<(u32, u32, &[u32])> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < dw.len() {

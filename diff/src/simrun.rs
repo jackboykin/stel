@@ -89,7 +89,7 @@ fn opts(args: &[String]) -> Result<Opts, String> {
     Ok(o)
 }
 
-pub fn corpus(args: &[String]) -> Result<u32, String> {
+pub(crate) fn corpus(args: &[String]) -> Result<u32, String> {
     let o = opts(args)?;
     std::fs::create_dir_all(&o.out).map_err(|e| e.to_string())?;
     let open = |n: &str| std::fs::File::create(o.out.join(n)).map_err(|e| e.to_string());

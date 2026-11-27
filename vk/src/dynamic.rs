@@ -79,21 +79,21 @@ const STATES: &[(VkDynamicState, Keep)] = &[
 
 /// The mask of `states`, or the first one the driver does not keep: a
 /// pipeline that leaves such a state dynamic could not draw as asked.
-pub fn mask(states: &[VkDynamicState]) -> Result<u32, VkDynamicState> {
+pub(crate) fn mask(states: &[VkDynamicState]) -> Result<u32, VkDynamicState> {
     states.iter().try_fold(0, |m, &s| {
         let i = STATES.iter().position(|&(d, _)| d == s).ok_or(s)?;
         Ok(m | 1 << i)
     })
 }
 
-pub fn is_dynamic(mask: u32, state: VkDynamicState) -> bool {
+pub(crate) fn is_dynamic(mask: u32, state: VkDynamicState) -> bool {
     STATES
         .iter()
         .position(|&(d, _)| d == state)
         .is_some_and(|i| mask & 1 << i != 0)
 }
 
-pub fn bind(current: &DrawState, baked: &DrawState, mask: u32) -> DrawState {
+pub(crate) fn bind(current: &DrawState, baked: &DrawState, mask: u32) -> DrawState {
     let mut next = *baked;
     for (i, &(_, keep)) in STATES.iter().enumerate() {
         if mask & 1 << i != 0 {

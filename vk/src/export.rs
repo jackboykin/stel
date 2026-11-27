@@ -9,7 +9,7 @@ use super::draw::Rendering;
 /// blend state, and pixel shader record (`ac_choose_spi_color_formats` +
 /// `ac_set_sx_downconvert_state_for_mrt`).
 #[derive(Clone, Copy)]
-pub struct PixelExportState {
+pub(crate) struct PixelExportState {
     pub tail_key: PixelTailKey,
     pub col_format: u32,
     pub cb_shader_mask: u32,
@@ -85,7 +85,7 @@ fn compact_spi_col_format(raw: u32) -> u32 {
     out
 }
 
-pub fn build_pixel_export_state(
+pub(crate) fn build_pixel_export_state(
     rendering: &Rendering,
     blend: &Blend,
     ps: &PixelShader,

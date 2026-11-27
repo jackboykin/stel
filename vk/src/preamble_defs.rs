@@ -10,16 +10,16 @@
 /// mesa's gfx12 ring sizing (`ac_gpu_info.c`): attribute ring bytes per
 /// shader engine before 64 KiB alignment, and the position and primitive
 /// exports one shader engine's share of the other two rings holds.
-pub const ATTRIBUTE_RING_BYTES_PER_SE: u32 = 1433600;
-pub const POS_RING_EXPORTS: u32 = 16384;
-pub const PRIM_RING_EXPORTS: u32 = 16368;
+pub(crate) const ATTRIBUTE_RING_BYTES_PER_SE: u32 = 1433600;
+pub(crate) const POS_RING_EXPORTS: u32 = 16384;
+pub(crate) const PRIM_RING_EXPORTS: u32 = 16368;
 
 /// The inputs mesa's preamble was run with: navi 48's 4 shader engines
 /// and 16 render backends, the rings at this address, no border colour
 /// table, and every compute unit enabled.
-pub const SHADER_ENGINES: u32 = 4;
-pub const RENDER_BACKENDS: u32 = 16;
-pub const RING_VA: u64 = 0x800000400000;
+pub(crate) const SHADER_ENGINES: u32 = 4;
+pub(crate) const RENDER_BACKENDS: u32 = 16;
+pub(crate) const RING_VA: u64 = 0x800000400000;
 
 /// What one part of the preamble writes: registers as (name, byte offset
 /// in the register space, value), the last write of each; registers
@@ -27,12 +27,12 @@ pub const RING_VA: u64 = 0x800000400000;
 /// and the dwords written outside register writes. Left out, because the
 /// dispatch and draw paths write them with each shader's address: `COMPUTE_PGM_HI`, `SPI_SHADER_PGM_HI_ES`, `SPI_SHADER_PGM_HI_LS`, `SPI_SHADER_PGM_HI_PS`.
 /// Also left out: radv's loop over the 16 viewports' depth range at `R_0282D0_PA_SC_VPORT_ZMIN_0`, which is where those registers sit before gfx12; on gfx12 it writes the user clip planes, `PA_RATE_CNTL` and unnamed registers, so every write in that range is dropped (the draw path writes the gfx12 depth range).
-pub struct Part {
+pub(crate) struct Part {
     pub regs: &'static [(&'static str, u32, u32)],
     pub indexed: &'static [(&'static str, u32, u32, u32)],
     pub dwords: &'static [u32],
 }
-pub const GRAPHICS: Part = Part {
+pub(crate) const GRAPHICS: Part = Part {
     regs: &[
         ("SPI_SHADER_PGM_RSRC3_PS", 0x0b018, 0x0000ffff),
         ("SPI_SHADER_REQ_CTRL_PS", 0x0b0c0, 0x00000007),
@@ -132,7 +132,7 @@ pub const GRAPHICS: Part = Part {
     ],
     dwords: &[0xc0012800, 0x80000000, 0x80000000, 0xc0024600, 0x00000138, 0x07fffc00, 0x00000000],
 };
-pub const COMPUTE: Part = Part {
+pub(crate) const COMPUTE: Part = Part {
     regs: &[
         ("TA_CS_BC_BASE_ADDR", 0x30e00, 0x00000000),
         ("TA_CS_BC_BASE_ADDR_HI", 0x30e04, 0x00000000),
@@ -162,7 +162,7 @@ pub const COMPUTE: Part = Part {
     ],
     dwords: &[],
 };
-pub const GE_RINGS: Part = Part {
+pub(crate) const GE_RINGS: Part = Part {
     regs: &[
         ("SPI_GS_THROTTLE_CNTL1", 0x31110, 0x12355123),
         ("SPI_GS_THROTTLE_CNTL2", 0x31114, 0x0001544d),

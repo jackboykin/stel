@@ -21,19 +21,19 @@ use super::sync::{Fence, Semaphore};
 use super::vk_defs::*;
 use super::{Shared, advert, preamble, report};
 
-pub struct CachedTail {
+pub(crate) struct CachedTail {
     pub va: u64,
     pub _code: Chunk,
     pub num_vgprs: u32,
 }
 
 #[derive(Default)]
-pub struct InternalPipelines {
+pub(crate) struct InternalPipelines {
     pub clear_gfx: Option<Box<GraphicsPipeline>>,
     pub copies: [Option<Box<ComputePipeline>>; COPIES],
 }
 
-pub struct Device {
+pub(crate) struct Device {
     pub shared: Arc<Shared>,
     pub heap: Mutex<Heap>,
     pub queue: VkQueue,
@@ -79,23 +79,23 @@ fn start_queue(dev: &Device) -> Result<(), VkResult> {
     Ok(())
 }
 
-pub struct Queue {
+pub(crate) struct Queue {
     pub shared: Arc<Shared>,
     pub handle: CoreQueue,
     last_seq: AtomicU64,
 }
 
 impl Device {
-    pub fn heap(&self) -> MutexGuard<'_, Heap> {
+    pub(crate) fn heap(&self) -> MutexGuard<'_, Heap> {
         self.heap.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub fn queue(&self) -> &Queue {
+    pub(crate) fn queue(&self) -> &Queue {
         // SAFETY: the device's queue lives as long as the device.
         unsafe { dispatchable::<Queue>(self.queue) }
     }
 
-    pub fn alloc(&self, bytes: u64, align: u64) -> Result<Chunk, VkResult> {
+    pub(crate) fn alloc(&self, bytes: u64, align: u64) -> Result<Chunk, VkResult> {
         let mut card = self.shared.card();
         self.heap().alloc(&mut **card, bytes, align).map_err(|e| {
             report("allocating device memory", &e);
@@ -103,14 +103,14 @@ impl Device {
         })
     }
 
-    pub fn free(&self, chunk: Chunk) {
+    pub(crate) fn free(&self, chunk: Chunk) {
         let mut card = self.shared.card();
         if let Err(e) = self.heap().free(&mut **card, chunk) {
             report("freeing device memory", &e);
         }
     }
 
-    pub fn pixel_tail(&self, key: PixelTailKey) -> Result<(u64, u32), Error> {
+    pub(crate) fn pixel_tail(&self, key: PixelTailKey) -> Result<(u64, u32), Error> {
         let mut cache = self.pixel_tails.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(t) = cache.get(&key) {
             return Ok((t.va, t.num_vgprs));
@@ -136,17 +136,17 @@ impl Device {
 }
 
 impl Queue {
-    pub fn make_host_writes_visible(&self) {
+    pub(crate) fn make_host_writes_visible(&self) {
         if let Err(e) = self.shared.card().flush_hdp() {
             report("flushing host writes", &e);
         }
     }
 
-    pub fn completed(&self) -> u64 {
+    pub(crate) fn completed(&self) -> u64 {
         self.handle.completed()
     }
 
-    pub fn wait(&self, seq: u64, timeout_ns: u64) -> Result<bool, VkResult> {
+    pub(crate) fn wait(&self, seq: u64, timeout_ns: u64) -> Result<bool, VkResult> {
         if seq == 0 || self.completed() >= seq {
             return Ok(true);
         }
@@ -169,7 +169,7 @@ impl Queue {
     }
 }
 
-pub unsafe extern "system" fn create_device(
+pub(crate) unsafe extern "system" fn create_device(
     phys: VkPhysicalDevice,
     info: *const VkDeviceCreateInfo,
     _alloc: *const VkAllocationCallbacks,
@@ -214,7 +214,10 @@ pub unsafe extern "system" fn create_device(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn destroy_device(h: VkDevice, _alloc: *const VkAllocationCallbacks) {
+pub(crate) unsafe extern "system" fn destroy_device(
+    h: VkDevice,
+    _alloc: *const VkAllocationCallbacks,
+) {
     if h.is_null() {
         return;
     }
@@ -237,7 +240,7 @@ pub unsafe extern "system" fn destroy_device(h: VkDevice, _alloc: *const VkAlloc
     }
 }
 
-pub unsafe extern "system" fn get_device_queue(
+pub(crate) unsafe extern "system" fn get_device_queue(
     h: VkDevice,
     _family: u32,
     _index: u32,
@@ -247,7 +250,7 @@ pub unsafe extern "system" fn get_device_queue(
     unsafe { *out = dispatchable::<Device>(h).queue };
 }
 
-pub unsafe extern "system" fn get_device_queue2(
+pub(crate) unsafe extern "system" fn get_device_queue2(
     h: VkDevice,
     _info: *const VkDeviceQueueInfo2,
     out: *mut VkQueue,
@@ -258,7 +261,7 @@ pub unsafe extern "system" fn get_device_queue2(
 }
 
 /// One device in its group: it reaches its own memory every way.
-pub unsafe extern "system" fn get_peer_memory_features(
+pub(crate) unsafe extern "system" fn get_peer_memory_features(
     _h: VkDevice,
     _heap: u32,
     _local: u32,
@@ -274,7 +277,7 @@ pub unsafe extern "system" fn get_peer_memory_features(
     };
 }
 
-pub unsafe extern "system" fn allocate_memory(
+pub(crate) unsafe extern "system" fn allocate_memory(
     h: VkDevice,
     info: *const VkMemoryAllocateInfo,
     _alloc: *const VkAllocationCallbacks,
@@ -330,7 +333,7 @@ impl Device {
     }
 }
 
-pub unsafe extern "system" fn get_memory_fd(
+pub(crate) unsafe extern "system" fn get_memory_fd(
     h: VkDevice,
     info: *const VkMemoryGetFdInfoKHR,
     fd: *mut i32,
@@ -355,7 +358,7 @@ pub unsafe extern "system" fn get_memory_fd(
 }
 
 /// Any dma-buf this driver can import is in the one memory type.
-pub unsafe extern "system" fn get_memory_fd_properties(
+pub(crate) unsafe extern "system" fn get_memory_fd_properties(
     _h: VkDevice,
     ty: VkExternalMemoryHandleTypeFlagBits,
     _fd: i32,
@@ -386,7 +389,7 @@ fn max_resource_align() -> u64 {
     layout(one).map_or(PAGE, |l| l.align.max(PAGE))
 }
 
-pub unsafe extern "system" fn free_memory(
+pub(crate) unsafe extern "system" fn free_memory(
     h: VkDevice,
     mem: VkDeviceMemory,
     _alloc: *const VkAllocationCallbacks,
@@ -400,7 +403,7 @@ pub unsafe extern "system" fn free_memory(
 }
 
 /// No memory type is lazily allocated, so nothing is committed lazily.
-pub unsafe extern "system" fn get_device_memory_commitment(
+pub(crate) unsafe extern "system" fn get_device_memory_commitment(
     _h: VkDevice,
     _mem: VkDeviceMemory,
     out: *mut VkDeviceSize,
@@ -409,7 +412,7 @@ pub unsafe extern "system" fn get_device_memory_commitment(
     unsafe { *out = 0 };
 }
 
-pub unsafe extern "system" fn map_memory(
+pub(crate) unsafe extern "system" fn map_memory(
     _h: VkDevice,
     mem: VkDeviceMemory,
     offset: VkDeviceSize,
@@ -423,11 +426,11 @@ pub unsafe extern "system" fn map_memory(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn unmap_memory(_h: VkDevice, _mem: VkDeviceMemory) {}
+pub(crate) unsafe extern "system" fn unmap_memory(_h: VkDevice, _mem: VkDeviceMemory) {}
 
 /// The heap is coherent: cpu writes reach the gpu through the hdp flush every
 /// submission makes, and gpu writes are written back by its fence.
-pub unsafe extern "system" fn flush_mapped_ranges(
+pub(crate) unsafe extern "system" fn flush_mapped_ranges(
     _h: VkDevice,
     _n: u32,
     _r: *const VkMappedMemoryRange,
@@ -435,7 +438,7 @@ pub unsafe extern "system" fn flush_mapped_ranges(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn queue_submit(
+pub(crate) unsafe extern "system" fn queue_submit(
     q: VkQueue,
     count: u32,
     submits: *const VkSubmitInfo,
@@ -517,7 +520,7 @@ unsafe fn submit_one(queue: &Queue, s: &VkSubmitInfo) -> Result<u64, VkResult> {
     }
 }
 
-pub unsafe extern "system" fn queue_wait_idle(q: VkQueue) -> VkResult {
+pub(crate) unsafe extern "system" fn queue_wait_idle(q: VkQueue) -> VkResult {
     // SAFETY: this driver's queue.
     let queue = unsafe { dispatchable::<Queue>(q) };
     let last = queue.last_seq.load(Ordering::Relaxed);
@@ -528,7 +531,7 @@ pub unsafe extern "system" fn queue_wait_idle(q: VkQueue) -> VkResult {
     }
 }
 
-pub unsafe extern "system" fn device_wait_idle(h: VkDevice) -> VkResult {
+pub(crate) unsafe extern "system" fn device_wait_idle(h: VkDevice) -> VkResult {
     // SAFETY: this driver's device.
     unsafe { queue_wait_idle(dispatchable::<Device>(h).queue) }
 }

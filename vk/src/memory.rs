@@ -4,12 +4,12 @@ use stel_core::mem::BLOCK_SIZE;
 
 /// Carving granularity: one cpu page, which also meets every alignment the
 /// driver hands out so far.
-pub const PAGE: u64 = 4096;
+pub(crate) const PAGE: u64 = 4096;
 const PAGES: usize = (BLOCK_SIZE / PAGE) as usize;
 const WORDS: usize = PAGES / 64;
 
 #[derive(Debug, Clone, Copy)]
-pub struct Chunk {
+pub(crate) struct Chunk {
     pub va: u64,
     pub cpu: *mut u8,
     backing: Backing,
@@ -19,7 +19,7 @@ pub struct Chunk {
 ///
 /// # Safety
 /// `cpu` views at least `words.len() * 4` bytes of device memory.
-pub unsafe fn write_words(cpu: *mut u8, words: &[u32]) {
+pub(crate) unsafe fn write_words(cpu: *mut u8, words: &[u32]) {
     for (i, &w) in words.iter().enumerate() {
         // SAFETY: per the contract above; vram is written volatile.
         unsafe { cpu.cast::<u32>().add(i).write_volatile(w) };
@@ -45,7 +45,7 @@ enum Backing {
 
 #[cfg(test)]
 impl Chunk {
-    pub fn host(va: u64, cpu: *mut u8) -> Self {
+    pub(crate) fn host(va: u64, cpu: *mut u8) -> Self {
         Self {
             va,
             cpu,
@@ -59,7 +59,7 @@ impl Chunk {
 }
 
 impl Chunk {
-    pub fn shared(mem: Memory) -> Self {
+    pub(crate) fn shared(mem: Memory) -> Self {
         Self {
             va: mem.va,
             cpu: mem.cpu,
@@ -67,14 +67,14 @@ impl Chunk {
         }
     }
 
-    pub fn shared_memory(&self) -> Option<&Memory> {
+    pub(crate) fn shared_memory(&self) -> Option<&Memory> {
         match &self.backing {
             Backing::Shared(m) => Some(m),
             _ => None,
         }
     }
 
-    pub fn bytes(&self) -> u64 {
+    pub(crate) fn bytes(&self) -> u64 {
         match self.backing {
             Backing::Own(m) | Backing::Shared(m) => m.bytes,
             Backing::Carved { count, .. } => count as u64 * PAGE,
@@ -88,12 +88,12 @@ struct Slab {
 }
 
 #[derive(Default)]
-pub struct Heap {
+pub(crate) struct Heap {
     slabs: Vec<Slab>,
 }
 
 impl Heap {
-    pub fn alloc(
+    pub(crate) fn alloc(
         &mut self,
         card: &mut dyn Interface,
         bytes: u64,
@@ -139,7 +139,7 @@ impl Heap {
         })
     }
 
-    pub fn free(&mut self, card: &mut dyn Interface, chunk: Chunk) -> Result<(), Error> {
+    pub(crate) fn free(&mut self, card: &mut dyn Interface, chunk: Chunk) -> Result<(), Error> {
         match chunk.backing {
             Backing::Own(mem) | Backing::Shared(mem) => card.free(mem),
             Backing::Carved {
@@ -160,7 +160,7 @@ impl Heap {
         }
     }
 
-    pub fn release(&mut self, card: &mut dyn Interface) {
+    pub(crate) fn release(&mut self, card: &mut dyn Interface) {
         for slab in self.slabs.drain(..) {
             // The device is going away; a failure is logged by the card and
             // its blocks stay reserved, which is the safe side.
@@ -173,7 +173,7 @@ fn is_used(used: &[u64], bit: usize) -> bool {
     used[bit / 64] & (1 << (bit % 64)) != 0
 }
 
-pub fn mark(used: &mut [u64], first: usize, count: usize, on: bool) {
+pub(crate) fn mark(used: &mut [u64], first: usize, count: usize, on: bool) {
     for b in first..first + count {
         if on {
             used[b / 64] |= 1 << (b % 64);
@@ -183,7 +183,7 @@ pub fn mark(used: &mut [u64], first: usize, count: usize, on: bool) {
     }
 }
 
-pub fn free_run(used: &[u64], len: usize, count: usize, step: usize) -> Option<usize> {
+pub(crate) fn free_run(used: &[u64], len: usize, count: usize, step: usize) -> Option<usize> {
     (0..len)
         .step_by(step)
         .take_while(|&s| s + count <= len)

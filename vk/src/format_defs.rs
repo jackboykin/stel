@@ -14,7 +14,7 @@ use super::vk_defs::*;
 /// texels of one block, and where each of x, y, z and w comes from
 /// (0 to 3: a stored channel; 4: zero; 5: one; 6: none).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Format {
+pub(crate) struct Format {
     pub img: u32,
     pub buffers_only: bool,
     pub bytes: u32,
@@ -24,7 +24,7 @@ pub struct Format {
     pub depth_stencil: bool,
 }
 
-pub fn format(f: VkFormat) -> Option<Format> {
+pub(crate) fn format(f: VkFormat) -> Option<Format> {
     Some(match f {
         VK_FORMAT_R8_UNORM => Format { img: 1, buffers_only: false, bytes: 1, block: (1, 1), swizzle: [0, 4, 4, 5], srgb: false, depth_stencil: false },
         VK_FORMAT_R8_SNORM => Format { img: 2, buffers_only: false, bytes: 1, block: (1, 1), swizzle: [0, 4, 4, 5], srgb: false, depth_stencil: false },

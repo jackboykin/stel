@@ -12,7 +12,7 @@ use super::resource::Buffer;
 use super::view::{BufferView, ImageView, Sampler};
 use super::vk_defs::*;
 
-pub const SLOT: u64 = DESCRIPTOR_SLOT_BYTES as u64;
+pub(crate) const SLOT: u64 = DESCRIPTOR_SLOT_BYTES as u64;
 const SLOT_DWORDS: usize = SQ_IMG_RSRC_DWORDS;
 const _: () = assert!(SLOT_DWORDS * 4 == SLOT as usize);
 
@@ -24,7 +24,7 @@ fn kind(ty: VkDescriptorType) -> BindingKind {
     }
 }
 
-pub fn stride(ty: VkDescriptorType) -> u64 {
+pub(crate) fn stride(ty: VkDescriptorType) -> u64 {
     kind(ty).stride_bytes() as u64
 }
 
@@ -33,7 +33,7 @@ fn is_dynamic(ty: VkDescriptorType) -> bool {
         || ty == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC
 }
 
-pub struct Binding {
+pub(crate) struct Binding {
     pub binding: u32,
     pub ty: VkDescriptorType,
     pub count: u32,
@@ -49,7 +49,7 @@ impl Binding {
 
 /// Shared by the layout's handle, the sets made from it and the pipeline
 /// layouts naming it, so any of them may be destroyed first.
-pub struct SetLayout {
+pub(crate) struct SetLayout {
     pub desc: SetLayoutDesc,
     pub bindings: Vec<Binding>,
     pub bytes: u64,
@@ -59,7 +59,7 @@ pub struct SetLayout {
     pub samplers: Vec<(u64, [u32; SQ_IMG_SAMP_DWORDS])>,
 }
 
-pub struct LayoutBinding {
+pub(crate) struct LayoutBinding {
     pub binding: u32,
     pub ty: VkDescriptorType,
     pub count: u32,
@@ -67,7 +67,7 @@ pub struct LayoutBinding {
 }
 
 impl SetLayout {
-    pub fn new(mut list: Vec<LayoutBinding>) -> Self {
+    pub(crate) fn new(mut list: Vec<LayoutBinding>) -> Self {
         list.sort_by_key(|b| b.binding);
         let desc = SetLayoutDesc {
             bindings: list
@@ -128,7 +128,7 @@ impl SetLayout {
     }
 }
 
-pub struct Pool {
+pub(crate) struct Pool {
     device: *const Device,
     mem: Option<Chunk>,
     mirror: Box<[u32]>,
@@ -139,7 +139,7 @@ pub struct Pool {
     free: Vec<u32>,
 }
 
-pub struct Set {
+pub(crate) struct Set {
     pub va: u64,
     first: usize,
     layout: Option<Arc<SetLayout>>,
@@ -189,7 +189,7 @@ impl Set {
     /// `out` (the set's size in dwords). The set's other descriptors cannot
     /// change after it is bound: a layout with dynamic buffers may not be
     /// updated after bind, so the copy is the set as the gpu would read it.
-    pub fn with_offsets(&self, offsets: &[u32], out: &mut [u32]) {
+    pub(crate) fn with_offsets(&self, offsets: &[u32], out: &mut [u32]) {
         out.copy_from_slice(self.words());
         for (&at, &off) in self.layout().dynamic.iter().zip(offsets) {
             let at = (at / 4) as usize;
@@ -199,11 +199,11 @@ impl Set {
         }
     }
 
-    pub fn dynamic_count(&self) -> usize {
+    pub(crate) fn dynamic_count(&self) -> usize {
         self.layout().dynamic.len()
     }
 
-    pub fn bytes(&self) -> u64 {
+    pub(crate) fn bytes(&self) -> u64 {
         self.layout().bytes
     }
 }
@@ -279,7 +279,7 @@ impl Pool {
     }
 }
 
-pub unsafe extern "system" fn create_set_layout(
+pub(crate) unsafe extern "system" fn create_set_layout(
     _h: VkDevice,
     info: *const VkDescriptorSetLayoutCreateInfo,
     _alloc: *const VkAllocationCallbacks,
@@ -312,7 +312,7 @@ pub unsafe extern "system" fn create_set_layout(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn destroy_set_layout(
+pub(crate) unsafe extern "system" fn destroy_set_layout(
     _h: VkDevice,
     l: VkDescriptorSetLayout,
     _alloc: *const VkAllocationCallbacks,
@@ -321,7 +321,7 @@ pub unsafe extern "system" fn destroy_set_layout(
     unsafe { drop_handle::<Arc<SetLayout>>(l) };
 }
 
-pub unsafe extern "system" fn create_pool(
+pub(crate) unsafe extern "system" fn create_pool(
     h: VkDevice,
     info: *const VkDescriptorPoolCreateInfo,
     _alloc: *const VkAllocationCallbacks,
@@ -360,7 +360,7 @@ pub unsafe extern "system" fn create_pool(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn destroy_pool(
+pub(crate) unsafe extern "system" fn destroy_pool(
     _h: VkDevice,
     p: VkDescriptorPool,
     _alloc: *const VkAllocationCallbacks,
@@ -376,7 +376,7 @@ pub unsafe extern "system" fn destroy_pool(
     }
 }
 
-pub unsafe extern "system" fn reset_pool(
+pub(crate) unsafe extern "system" fn reset_pool(
     _h: VkDevice,
     p: VkDescriptorPool,
     _flags: VkDescriptorPoolResetFlags,
@@ -386,7 +386,7 @@ pub unsafe extern "system" fn reset_pool(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn allocate_sets(
+pub(crate) unsafe extern "system" fn allocate_sets(
     _h: VkDevice,
     info: *const VkDescriptorSetAllocateInfo,
     out: *mut VkDescriptorSet,
@@ -414,7 +414,7 @@ pub unsafe extern "system" fn allocate_sets(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn free_sets(
+pub(crate) unsafe extern "system" fn free_sets(
     _h: VkDevice,
     p: VkDescriptorPool,
     n: u32,
@@ -551,7 +551,7 @@ unsafe fn copy(c: &VkCopyDescriptorSet) -> Result<(), &'static str> {
     Ok(())
 }
 
-pub unsafe extern "system" fn update_sets(
+pub(crate) unsafe extern "system" fn update_sets(
     _h: VkDevice,
     nw: u32,
     writes: *const VkWriteDescriptorSet,
@@ -573,7 +573,7 @@ pub unsafe extern "system" fn update_sets(
     }
 }
 
-pub unsafe extern "system" fn get_set_layout_support(
+pub(crate) unsafe extern "system" fn get_set_layout_support(
     _h: VkDevice,
     _info: *const VkDescriptorSetLayoutCreateInfo,
     out: *mut VkDescriptorSetLayoutSupport,
@@ -582,11 +582,11 @@ pub unsafe extern "system" fn get_set_layout_support(
     unsafe { (*out).supported = 1 };
 }
 
-pub struct Template {
+pub(crate) struct Template {
     entries: Vec<VkDescriptorUpdateTemplateEntry>,
 }
 
-pub unsafe extern "system" fn create_update_template(
+pub(crate) unsafe extern "system" fn create_update_template(
     _h: VkDevice,
     info: *const VkDescriptorUpdateTemplateCreateInfo,
     _alloc: *const VkAllocationCallbacks,
@@ -607,7 +607,7 @@ pub unsafe extern "system" fn create_update_template(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn destroy_update_template(
+pub(crate) unsafe extern "system" fn destroy_update_template(
     _h: VkDevice,
     t: VkDescriptorUpdateTemplate,
     _alloc: *const VkAllocationCallbacks,
@@ -616,7 +616,7 @@ pub unsafe extern "system" fn destroy_update_template(
     unsafe { drop_handle::<Template>(t) };
 }
 
-pub unsafe extern "system" fn update_set_with_template(
+pub(crate) unsafe extern "system" fn update_set_with_template(
     _h: VkDevice,
     set: VkDescriptorSet,
     t: VkDescriptorUpdateTemplate,

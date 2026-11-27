@@ -16,7 +16,7 @@ use crate::decode::{self, Dst, EXEC_LO, Inst, NULL, Src, Unit, VCC_LO};
 use crate::image::{self, Filter, Ssharp, Tsharp};
 use crate::valu::{self, Fp};
 
-pub const LANES: usize = 32;
+pub(crate) const LANES: usize = 32;
 const TTMP0: u8 = 108;
 const TTMP15: u8 = 123;
 const SIGN: u32 = 0x8000_0000;
@@ -46,7 +46,7 @@ const F64_INLINE: [u64; 9] = [
 ];
 
 #[derive(Default)]
-pub struct Memory {
+pub(crate) struct Memory {
     pub regions: Vec<(u64, Vec<u8>)>,
 }
 
@@ -62,7 +62,7 @@ impl Memory {
             .ok_or_else(|| SimError::Fault(format!("{n} bytes at unmapped va {va:#x}")))
     }
 
-    pub fn read(&self, va: u64, out: &mut [u8]) -> Result<(), SimError> {
+    pub(crate) fn read(&self, va: u64, out: &mut [u8]) -> Result<(), SimError> {
         let (r, off) = self.locate(va, out.len())?;
         out.copy_from_slice(&self.regions[r].1[off..off + out.len()]);
         Ok(())
@@ -75,14 +75,14 @@ impl Memory {
     }
 }
 
-pub struct Program<'a> {
+pub(crate) struct Program<'a> {
     code: &'a [u32],
     cache: Vec<Option<Inst>>,
     pub fp: Fp,
 }
 
 impl<'a> Program<'a> {
-    pub fn new(code: &'a [u32], fp: Fp) -> Program<'a> {
+    pub(crate) fn new(code: &'a [u32], fp: Fp) -> Program<'a> {
         Program {
             code,
             cache: vec![None; code.len()],
@@ -107,14 +107,14 @@ impl<'a> Program<'a> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Flow {
+pub(crate) enum Flow {
     Next,
     Signal,
     Wait,
     End,
 }
 
-pub struct Env<'a> {
+pub(crate) struct Env<'a> {
     pub mem: &'a mut Memory,
     pub lds: &'a mut [u8],
     pub approx: &'a mut Vec<&'static str>,
@@ -164,7 +164,7 @@ impl Vsharp {
     }
 }
 
-pub struct Wave {
+pub(crate) struct Wave {
     sgpr: [u32; 128],
     vgpr: Vec<[u32; LANES]>,
     sdef: u128,
@@ -193,7 +193,7 @@ fn data_dwords(op: decode::Op) -> usize {
 }
 
 impl Wave {
-    pub fn new(vgprs: usize) -> Wave {
+    pub(crate) fn new(vgprs: usize) -> Wave {
         Wave {
             sgpr: [0; 128],
             vgpr: vec![[0; LANES]; vgprs],
@@ -206,14 +206,14 @@ impl Wave {
         }
     }
 
-    pub fn set_sgpr(&mut self, code: u8, v: u32) {
+    pub(crate) fn set_sgpr(&mut self, code: u8, v: u32) {
         if let Some(s) = self.sgpr.get_mut(usize::from(code)) {
             *s = v;
             self.sdef |= 1 << code;
         }
     }
 
-    pub fn set_vgpr(&mut self, r: usize, lane: usize, v: u32) {
+    pub(crate) fn set_vgpr(&mut self, r: usize, lane: usize, v: u32) {
         if let Some(l) = self.vgpr.get_mut(r).and_then(|x| x.get_mut(lane)) {
             *l = v;
             self.vdef[r] |= 1 << lane;
@@ -296,7 +296,7 @@ impl Wave {
         }
     }
 
-    pub fn step(&mut self, prog: &mut Program, env: &mut Env) -> Result<Flow, SimError> {
+    pub(crate) fn step(&mut self, prog: &mut Program, env: &mut Env) -> Result<Flow, SimError> {
         let i = prog.fetch(self.pc)?;
         self.steps += 1;
         let next = self.pc + usize::from(i.words);

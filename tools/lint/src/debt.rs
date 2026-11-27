@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-pub struct List {
+pub(crate) struct List {
     /// The constant that holds the entries, and its file.
     pub name: &'static str,
     /// What an entry counts, as the failure message says it.
@@ -15,19 +15,19 @@ pub struct List {
 }
 
 /// A list of names allows each once.
-pub fn once(names: &[&'static str]) -> BTreeMap<&'static str, usize> {
+pub(crate) fn once(names: &[&'static str]) -> BTreeMap<&'static str, usize> {
     names.iter().map(|&n| (n, 1)).collect()
 }
 
 /// Kbuild compiles this file as the kernel module's crate root; cargo never sees it.
-pub const KBUILD_ROOT: &str = "hosts/linux/host.rs";
+pub(crate) const KBUILD_ROOT: &str = "hosts/linux/host.rs";
 
-pub const UNSAFE: List = List {
+pub(crate) const UNSAFE: List = List {
     name: "UNSAFE_FILES in tools/lint/src/debt.rs",
     what: "`unsafe`",
     instead: "Decode the raw thing once in a file already on the list and pass safe values from there.",
 };
-pub const UNSAFE_FILES: &[&str] = &[
+pub(crate) const UNSAFE_FILES: &[&str] = &[
     "core/src/device.rs",
     "core/src/iface.rs",
     "core/src/mes/v12_0.rs",
@@ -74,12 +74,12 @@ pub const UNSAFE_FILES: &[&str] = &[
     "vk/src/wayland.rs",
 ];
 
-pub const OS: List = List {
+pub(crate) const OS: List = List {
     name: "OS_FILES in tools/lint/src/debt.rs",
     what: "a touch of the OS outside tests (std's env, fs, io, net, os, process, thread or time, or an extern block)",
     instead: "Take what is needed as an argument, or go through a file already on the list.",
 };
-pub const OS_FILES: &[&str] = &[
+pub(crate) const OS_FILES: &[&str] = &[
     "core/src/mock.rs",
     "diff/src/case.rs",
     "diff/src/compare.rs",
@@ -106,23 +106,23 @@ pub const OS_FILES: &[&str] = &[
     "vk/src/wayland.rs",
 ];
 
-pub const TRANSMUTE: List = List {
+pub(crate) const TRANSMUTE: List = List {
     name: "TRANSMUTES in tools/lint/src/debt.rs",
     what: "`transmute`",
     instead: "Convert through a function that names both types: `from_bits`, `from_ne_bytes`, a pointer cast.",
 };
-pub const TRANSMUTES: &[(&str, usize)] = &[
+pub(crate) const TRANSMUTES: &[(&str, usize)] = &[
     ("diff/src/runner.rs", 3),
     ("vk/check/src/main.rs", 4),
     ("vk/src/wayland.rs", 1),
 ];
 
-pub const ASK: List = List {
+pub(crate) const ASK: List = List {
     name: "ASKS in tools/lint/src/debt.rs",
     what: "a symbol the module's Rust half leaves undefined",
     instead: "If the driver has to ask the kernel, the glue or `core` for it, add it to the list. If it is a panic, make the code that reaches it total.",
 };
-pub const ASKS: &[&str] = &[
+pub(crate) const ASKS: &[&str] = &[
     "<core::ffi::c_str::CStr>::from_bytes_with_nul",
     "<core::fmt::Arguments as kernel::fmt::Display>::fmt",
     "<core::fmt::Formatter>::write_str",
@@ -174,12 +174,12 @@ pub const ASKS: &[&str] = &[
     "stel_glue_wait",
 ];
 
-pub const PANIC: List = List {
+pub(crate) const PANIC: List = List {
     name: "PANIC_SITES in tools/lint/src/debt.rs",
     what: "a call that panics",
     instead: "Make the new site total: `checked_`, `wrapping_` or widened arithmetic, `get`, a length the type carries.",
 };
-pub const PANIC_SITES: &[(&str, usize)] = &[
+pub(crate) const PANIC_SITES: &[(&str, usize)] = &[
     ("core::panicking::panic_bounds_check", 12),
     (
         "core::panicking::panic_const::panic_const_add_overflow",
@@ -191,7 +191,7 @@ pub const PANIC_SITES: &[(&str, usize)] = &[
     ("core::slice::index::slice_index_fail", 52),
 ];
 
-pub const SURVIVOR: List = List {
+pub(crate) const SURVIVOR: List = List {
     name: "tools/lint/src/survivors.txt",
     what: "a mutant no test notices",
     instead: "Pin the behaviour it breaks with a test that fails on it, or, if no behaviour changes, write the code so the mutant cannot be made.",

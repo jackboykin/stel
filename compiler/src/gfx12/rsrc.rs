@@ -25,7 +25,7 @@ fn inst_pref_size(exec_size_bytes: usize) -> u32 {
 /// following mesa's `radv_postprocess_binary_config` (`radv_shader.c:2335-2525`).
 /// `user_sgprs` here and in the other stages is within the stage's registers:
 /// lowering refuses a shader that wants more before any count exists.
-pub struct ComputeRsrcConfig {
+pub(super) struct ComputeRsrcConfig {
     pub num_vgprs: u32,
     pub user_sgprs: u32,
     pub uses_tgid: [bool; 3],
@@ -34,7 +34,7 @@ pub struct ComputeRsrcConfig {
     pub exec_size_bytes: usize,
 }
 
-pub fn compute_pgm_rsrc(cfg: &ComputeRsrcConfig) -> [u32; 3] {
+pub(super) fn compute_pgm_rsrc(cfg: &ComputeRsrcConfig) -> [u32; 3] {
     let mut rsrc1 = 0u32;
     rsrc1 = field_set(
         rsrc1,
@@ -83,7 +83,7 @@ pub fn compute_pgm_rsrc(cfg: &ComputeRsrcConfig) -> [u32; 3] {
 
 /// Compute `COMPUTE_RESOURCE_LIMITS` for wave32, following `radv_get_compute_resource_limits`
 /// (`radv_pipeline_compute.c:30-45`) and `ac_get_compute_resource_limits` (`ac_gpu_info.c:2499`).
-pub fn compute_resource_limits(workgroup: [u32; 3]) -> u32 {
+pub(super) fn compute_resource_limits(workgroup: [u32; 3]) -> u32 {
     let threads = workgroup[0]
         .saturating_mul(workgroup[1])
         .saturating_mul(workgroup[2])
@@ -103,7 +103,7 @@ pub fn compute_resource_limits(workgroup: [u32; 3]) -> u32 {
 /// `SPI_SHADER_PGM_RSRC1_GS`, `RSRC2_GS` and `RSRC4_GS` of a wave32 ngg vertex
 /// shader. It uses no lds, and ngg never runs in wgp mode on this generation
 /// (`radv_should_use_wgp_mode`).
-pub fn gs_pgm_rsrc(
+pub(super) fn gs_pgm_rsrc(
     num_vgprs: u32,
     user_sgprs: u32,
     uses_instance_id: bool,
@@ -149,7 +149,7 @@ pub fn gs_pgm_rsrc(
     [rsrc1, rsrc2, rsrc4]
 }
 
-pub fn ps_pgm_rsrc(num_vgprs: u32, user_sgprs: u32, exec_size_bytes: usize) -> [u32; 3] {
+pub(super) fn ps_pgm_rsrc(num_vgprs: u32, user_sgprs: u32, exec_size_bytes: usize) -> [u32; 3] {
     let mut rsrc1 = 0u32;
     rsrc1 = field_set(
         rsrc1,

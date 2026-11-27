@@ -9,11 +9,11 @@ use super::handle::{dispatchable, drop_handle, handle, new_handle};
 use super::physical::properties;
 use super::vk_defs::*;
 
-pub struct PipelineCache {
+pub(crate) struct PipelineCache {
     header: VkPipelineCacheHeaderVersionOne,
 }
 
-pub unsafe extern "system" fn create_pipeline_cache(
+pub(crate) unsafe extern "system" fn create_pipeline_cache(
     h: VkDevice,
     _info: *const VkPipelineCacheCreateInfo,
     _alloc: *const VkAllocationCallbacks,
@@ -33,7 +33,7 @@ pub unsafe extern "system" fn create_pipeline_cache(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn destroy_pipeline_cache(
+pub(crate) unsafe extern "system" fn destroy_pipeline_cache(
     _h: VkDevice,
     c: VkPipelineCache,
     _alloc: *const VkAllocationCallbacks,
@@ -42,7 +42,7 @@ pub unsafe extern "system" fn destroy_pipeline_cache(
     unsafe { drop_handle::<PipelineCache>(c) };
 }
 
-pub unsafe extern "system" fn get_pipeline_cache_data(
+pub(crate) unsafe extern "system" fn get_pipeline_cache_data(
     _h: VkDevice,
     c: VkPipelineCache,
     size: *mut usize,
@@ -71,7 +71,7 @@ pub unsafe extern "system" fn get_pipeline_cache_data(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn merge_pipeline_caches(
+pub(crate) unsafe extern "system" fn merge_pipeline_caches(
     _h: VkDevice,
     _dst: VkPipelineCache,
     _n: u32,

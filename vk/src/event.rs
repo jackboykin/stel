@@ -11,12 +11,12 @@ use super::handle::{dispatchable, drop_handle, handle, new_handle};
 use super::memory::{Chunk, PAGE};
 use super::vk_defs::*;
 
-pub struct Event {
+pub(crate) struct Event {
     word: Chunk,
 }
 
 impl Event {
-    pub fn va(&self) -> u64 {
+    pub(crate) fn va(&self) -> u64 {
         self.word.va
     }
 
@@ -32,7 +32,7 @@ impl Event {
     }
 }
 
-pub unsafe extern "system" fn create_event(
+pub(crate) unsafe extern "system" fn create_event(
     h: VkDevice,
     _info: *const VkEventCreateInfo,
     _alloc: *const VkAllocationCallbacks,
@@ -52,7 +52,7 @@ pub unsafe extern "system" fn create_event(
     }
 }
 
-pub unsafe extern "system" fn destroy_event(
+pub(crate) unsafe extern "system" fn destroy_event(
     h: VkDevice,
     e: VkEvent,
     _alloc: *const VkAllocationCallbacks,
@@ -65,7 +65,7 @@ pub unsafe extern "system" fn destroy_event(
     }
 }
 
-pub unsafe extern "system" fn get_event_status(_h: VkDevice, e: VkEvent) -> VkResult {
+pub(crate) unsafe extern "system" fn get_event_status(_h: VkDevice, e: VkEvent) -> VkResult {
     // SAFETY: this driver's event.
     match unsafe { handle::<Event>(e) }.read() {
         0 => VK_EVENT_RESET,
@@ -73,13 +73,13 @@ pub unsafe extern "system" fn get_event_status(_h: VkDevice, e: VkEvent) -> VkRe
     }
 }
 
-pub unsafe extern "system" fn set_event(h: VkDevice, e: VkEvent) -> VkResult {
+pub(crate) unsafe extern "system" fn set_event(h: VkDevice, e: VkEvent) -> VkResult {
     // SAFETY: this driver's device and event.
     unsafe { handle::<Event>(e).write(dispatchable::<Device>(h), 1) };
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn reset_event(h: VkDevice, e: VkEvent) -> VkResult {
+pub(crate) unsafe extern "system" fn reset_event(h: VkDevice, e: VkEvent) -> VkResult {
     // SAFETY: as above.
     unsafe { handle::<Event>(e).write(dispatchable::<Device>(h), 0) };
     VK_SUCCESS

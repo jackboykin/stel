@@ -26,17 +26,17 @@ use super::state_defs::{MAX_VBS, MAX_VERTEX_ATTRIBS};
 use super::vertex::{Attribute, VertexInput};
 use super::vk_defs::*;
 
-pub struct ShaderModule {
+pub(crate) struct ShaderModule {
     pub spirv: Vec<u32>,
 }
 
-pub struct PipelineLayout {
+pub(crate) struct PipelineLayout {
     pub sets: Vec<Arc<SetLayout>>,
     pub push_bytes: u32,
 }
 
 impl PipelineLayout {
-    pub fn to_compiler_desc(&self) -> PipelineLayoutDesc {
+    pub(crate) fn to_compiler_desc(&self) -> PipelineLayoutDesc {
         PipelineLayoutDesc {
             sets: self.sets.iter().map(|s| s.desc.clone()).collect(),
             push_bytes: self.push_bytes,
@@ -44,7 +44,7 @@ impl PipelineLayout {
     }
 }
 
-pub fn compile(
+pub(crate) fn compile(
     spirv: &[u32],
     entry: &str,
     layout: &PipelineLayout,
@@ -63,7 +63,7 @@ pub fn compile(
     })
 }
 
-pub fn upload_code(dev: &Device, code: &[u32]) -> Result<Chunk, VkResult> {
+pub(crate) fn upload_code(dev: &Device, code: &[u32]) -> Result<Chunk, VkResult> {
     let bytes = ((code.len() * 4) as u64).max(4);
     let chunk = dev.alloc(bytes, PAGE)?;
     // SAFETY: `chunk` holds at least `code.len() * 4` bytes.
@@ -71,13 +71,13 @@ pub fn upload_code(dev: &Device, code: &[u32]) -> Result<Chunk, VkResult> {
     Ok(chunk)
 }
 
-pub struct ComputePipeline {
+pub(crate) struct ComputePipeline {
     pub shader: ComputeShader,
     /// The code in vram, 4 KiB (>= 256 B) aligned (`COMPUTE_PGM_LO` holds va >> 8).
     pub code: Chunk,
 }
 
-pub struct GraphicsPipeline {
+pub(crate) struct GraphicsPipeline {
     pub vs: VertexShader,
     pub vs_code: Chunk,
     pub ps: PixelShader,
@@ -86,12 +86,12 @@ pub struct GraphicsPipeline {
     pub dynamic: u32,
 }
 
-pub enum Pipeline {
+pub(crate) enum Pipeline {
     Compute(ComputePipeline),
     Graphics(Box<GraphicsPipeline>),
 }
 
-pub unsafe extern "system" fn create_shader_module(
+pub(crate) unsafe extern "system" fn create_shader_module(
     _h: VkDevice,
     info: *const VkShaderModuleCreateInfo,
     _alloc: *const VkAllocationCallbacks,
@@ -130,7 +130,7 @@ unsafe fn stage_spirv(s: &VkPipelineShaderStageCreateInfo) -> &[u32] {
     }
 }
 
-pub unsafe extern "system" fn destroy_shader_module(
+pub(crate) unsafe extern "system" fn destroy_shader_module(
     _h: VkDevice,
     m: VkShaderModule,
     _alloc: *const VkAllocationCallbacks,
@@ -139,7 +139,7 @@ pub unsafe extern "system" fn destroy_shader_module(
     unsafe { drop_handle::<ShaderModule>(m) };
 }
 
-pub unsafe extern "system" fn create_pipeline_layout(
+pub(crate) unsafe extern "system" fn create_pipeline_layout(
     _h: VkDevice,
     info: *const VkPipelineLayoutCreateInfo,
     _alloc: *const VkAllocationCallbacks,
@@ -170,7 +170,7 @@ pub unsafe extern "system" fn create_pipeline_layout(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn destroy_pipeline_layout(
+pub(crate) unsafe extern "system" fn destroy_pipeline_layout(
     _h: VkDevice,
     l: VkPipelineLayout,
     _alloc: *const VkAllocationCallbacks,
@@ -179,7 +179,7 @@ pub unsafe extern "system" fn destroy_pipeline_layout(
     unsafe { drop_handle::<PipelineLayout>(l) };
 }
 
-pub unsafe extern "system" fn create_compute_pipelines(
+pub(crate) unsafe extern "system" fn create_compute_pipelines(
     h: VkDevice,
     _cache: VkPipelineCache,
     n: u32,
@@ -253,7 +253,7 @@ const DUMMY_PS_SPIRV: &[u32] = &[
     (1 << 16) | 56,  // OpFunctionEnd
 ];
 
-pub unsafe extern "system" fn create_graphics_pipelines(
+pub(crate) unsafe extern "system" fn create_graphics_pipelines(
     h: VkDevice,
     _cache: VkPipelineCache,
     n: u32,
@@ -495,7 +495,7 @@ pub unsafe extern "system" fn create_graphics_pipelines(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn destroy_pipeline(
+pub(crate) unsafe extern "system" fn destroy_pipeline(
     h: VkDevice,
     p: VkPipeline,
     _alloc: *const VkAllocationCallbacks,
@@ -518,17 +518,17 @@ pub unsafe extern "system" fn destroy_pipeline(
 /// A register space: the packet that writes it, and the space's first
 /// register, which the packet's offsets count from.
 #[derive(Clone, Copy)]
-pub struct Space {
+pub(crate) struct Space {
     pub packet: u32,
     pub start: u32,
 }
 
-pub const SH: Space = Space {
+pub(crate) const SH: Space = Space {
     packet: PACKET3_SET_SH_REG,
     start: PACKET3_SET_SH_REG_START,
 };
 
-pub fn set_regs(
+pub(crate) fn set_regs(
     p: &mut Pm4Builder,
     ips: &IpTable,
     space: Space,
@@ -544,7 +544,7 @@ pub fn set_regs(
     Ok(())
 }
 
-pub fn set_sh(
+pub(crate) fn set_sh(
     p: &mut Pm4Builder,
     ips: &IpTable,
     reg: (u8, u32),
@@ -554,7 +554,7 @@ pub fn set_sh(
 }
 
 #[derive(Clone, Copy)]
-pub struct Grid {
+pub(crate) struct Grid {
     pub base: [u32; 3],
     pub count: [u32; 3],
 }
@@ -568,13 +568,13 @@ impl From<[u32; 3]> for Grid {
     }
 }
 
-pub struct UserData {
+pub(crate) struct UserData {
     pub reg0: (u8, u32),
     pub count: u8,
 }
 
 impl UserData {
-    pub fn set(
+    pub(crate) fn set(
         &self,
         p: &mut Pm4Builder,
         ips: &IpTable,
@@ -592,7 +592,7 @@ impl UserData {
         set_sh(p, ips, (self.reg0.0, self.reg0.1 + sgpr as u32), values)
     }
 
-    pub fn set_va(
+    pub(crate) fn set_va(
         &self,
         p: &mut Pm4Builder,
         ips: &IpTable,
@@ -602,7 +602,7 @@ impl UserData {
         self.set(p, ips, sgpr, &[va as u32, (va >> 32) as u32])
     }
 
-    pub fn set_sets(
+    pub(crate) fn set_sets(
         &self,
         p: &mut Pm4Builder,
         ips: &IpTable,
@@ -613,7 +613,7 @@ impl UserData {
         sets.try_for_each(|(&sgpr, va)| self.set_va(p, ips, sgpr, va))
     }
 
-    pub fn set_push(
+    pub(crate) fn set_push(
         &self,
         p: &mut Pm4Builder,
         ips: &IpTable,
@@ -647,7 +647,7 @@ impl UserData {
     }
 }
 
-pub fn emit_dispatch(
+pub(crate) fn emit_dispatch(
     p: &mut Pm4Builder,
     ips: &IpTable,
     code_va: u64,

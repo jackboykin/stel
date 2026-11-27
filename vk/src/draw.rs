@@ -37,7 +37,7 @@ const UCONFIG: Space = Space {
 };
 
 #[derive(Clone, Copy)]
-pub struct Rendering {
+pub(crate) struct Rendering {
     pub colors: [Option<ColorTarget>; TARGETS],
     pub depth: Option<DepthTarget>,
     pub area: VkRect2D,
@@ -45,7 +45,7 @@ pub struct Rendering {
 }
 
 impl Rendering {
-    pub fn view(&self, view: u32) -> Self {
+    pub(crate) fn view(&self, view: u32) -> Self {
         let mut r = *self;
         for t in r.colors.iter_mut().flatten() {
             t.first_layer += view;
@@ -63,7 +63,7 @@ impl Rendering {
 /// default is Vulkan's: no culling, counter-clockwise front, triangle list,
 /// filled polygons, lines one pixel wide, depth clipped and not clamped.
 #[derive(Clone, Copy)]
-pub struct Raster {
+pub(crate) struct Raster {
     pub cull: VkCullModeFlags,
     pub front_face: VkFrontFace,
     pub topology: VkPrimitiveTopology,
@@ -95,7 +95,7 @@ impl Default for Raster {
 /// one, binding it replaces the command buffer's, and the states the
 /// pipeline leaves dynamic keep the command buffer's own (`dynamic.rs`).
 #[derive(Clone, Copy, Default)]
-pub struct DrawState {
+pub(crate) struct DrawState {
     pub viewport: Option<VkViewport>,
     pub scissor: Option<VkRect2D>,
     pub raster: Raster,
@@ -106,7 +106,7 @@ pub struct DrawState {
 }
 
 #[derive(Clone, Copy)]
-pub enum Draw {
+pub(crate) enum Draw {
     Direct {
         vertices: u32,
         instances: u32,
@@ -127,7 +127,7 @@ pub enum Draw {
 }
 
 #[derive(Clone, Copy)]
-pub struct DrawResources {
+pub(crate) struct DrawResources {
     pub rings_va: u64,
     pub rings_bytes: u32,
     pub vertex_table_va: u64,
@@ -463,7 +463,7 @@ fn emit_shaders_and_draw(
     }
 }
 
-pub fn emit_draw(
+pub(crate) fn emit_draw(
     p: &mut Pm4Builder,
     ips: &IpTable,
     tile_pipes: u32,
@@ -500,7 +500,7 @@ fn emit_inputs(
     Ok(())
 }
 
-pub fn emit_state(
+pub(crate) fn emit_state(
     p: &mut Pm4Builder,
     ips: &IpTable,
     tile_pipes: u32,

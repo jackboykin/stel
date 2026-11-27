@@ -5,7 +5,7 @@
 use super::cmd::cb;
 use super::vk_defs::*;
 
-pub unsafe extern "system" fn create_query_pool(
+pub(crate) unsafe extern "system" fn create_query_pool(
     _h: VkDevice,
     _info: *const VkQueryPoolCreateInfo,
     _alloc: *const VkAllocationCallbacks,
@@ -14,14 +14,14 @@ pub unsafe extern "system" fn create_query_pool(
     VK_ERROR_FEATURE_NOT_PRESENT
 }
 
-pub unsafe extern "system" fn destroy_query_pool(
+pub(crate) unsafe extern "system" fn destroy_query_pool(
     _h: VkDevice,
     _pool: VkQueryPool,
     _alloc: *const VkAllocationCallbacks,
 ) {
 }
 
-pub unsafe extern "system" fn get_query_pool_results(
+pub(crate) unsafe extern "system" fn get_query_pool_results(
     _h: VkDevice,
     _pool: VkQueryPool,
     _first: u32,
@@ -41,7 +41,7 @@ unsafe fn refuse(h: VkCommandBuffer) {
     unsafe { cb(h) }.fail(VK_ERROR_FEATURE_NOT_PRESENT, "queries");
 }
 
-pub unsafe extern "system" fn cmd_begin_query(
+pub(crate) unsafe extern "system" fn cmd_begin_query(
     h: VkCommandBuffer,
     _pool: VkQueryPool,
     _query: u32,
@@ -51,12 +51,16 @@ pub unsafe extern "system" fn cmd_begin_query(
     unsafe { refuse(h) }
 }
 
-pub unsafe extern "system" fn cmd_end_query(h: VkCommandBuffer, _pool: VkQueryPool, _query: u32) {
+pub(crate) unsafe extern "system" fn cmd_end_query(
+    h: VkCommandBuffer,
+    _pool: VkQueryPool,
+    _query: u32,
+) {
     // SAFETY: this driver's command buffer.
     unsafe { refuse(h) }
 }
 
-pub unsafe extern "system" fn cmd_reset_query_pool(
+pub(crate) unsafe extern "system" fn cmd_reset_query_pool(
     h: VkCommandBuffer,
     _pool: VkQueryPool,
     _first: u32,
@@ -66,7 +70,7 @@ pub unsafe extern "system" fn cmd_reset_query_pool(
     unsafe { refuse(h) }
 }
 
-pub unsafe extern "system" fn cmd_write_timestamp(
+pub(crate) unsafe extern "system" fn cmd_write_timestamp(
     h: VkCommandBuffer,
     _stage: VkPipelineStageFlagBits,
     _pool: VkQueryPool,
@@ -76,7 +80,7 @@ pub unsafe extern "system" fn cmd_write_timestamp(
     unsafe { refuse(h) }
 }
 
-pub unsafe extern "system" fn cmd_copy_query_pool_results(
+pub(crate) unsafe extern "system" fn cmd_copy_query_pool_results(
     h: VkCommandBuffer,
     _pool: VkQueryPool,
     _first: u32,

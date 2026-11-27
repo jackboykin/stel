@@ -20,13 +20,13 @@ use super::vertex::{Bound, IndexBuffer};
 use super::vk_defs::*;
 use super::{dynamic, report};
 
-pub struct CommandPool {
+pub(crate) struct CommandPool {
     device: *const Device,
     buffers: Vec<VkCommandBuffer>,
 }
 
 #[derive(Clone, Copy)]
-pub struct State {
+pub(crate) struct State {
     pub compute: Option<*const ComputePipeline>,
     pub graphics: Option<*const GraphicsPipeline>,
     pub push: [u8; MAX_PUSH_CONSTANT_BYTES as usize],
@@ -54,7 +54,7 @@ impl Default for State {
     }
 }
 
-pub struct CommandBuffer {
+pub(crate) struct CommandBuffer {
     device: *const Device,
     words: Vec<u32>,
     pub state: State,
@@ -69,18 +69,18 @@ pub struct CommandBuffer {
 unsafe impl Send for CommandBuffer {}
 
 impl CommandBuffer {
-    pub fn device(&self) -> &Device {
+    pub(crate) fn device(&self) -> &Device {
         // SAFETY: see the Send impl.
         unsafe { &*self.device }
     }
 
-    pub fn ib(&self) -> Option<(u64, u32)> {
+    pub(crate) fn ib(&self) -> Option<(u64, u32)> {
         self.ib
             .filter(|_| !self.words.is_empty())
             .map(|c| (c.va, self.words.len() as u32))
     }
 
-    pub fn submitted(&mut self, seq: u64) {
+    pub(crate) fn submitted(&mut self, seq: u64) {
         self.last_seq = seq;
     }
 
@@ -104,11 +104,14 @@ impl CommandBuffer {
         self.error = None;
     }
 
-    pub fn emit(&mut self, f: impl FnOnce(&mut Pm4Builder) -> Result<(), stel_core::error::Error>) {
+    pub(crate) fn emit(
+        &mut self,
+        f: impl FnOnce(&mut Pm4Builder) -> Result<(), stel_core::error::Error>,
+    ) {
         self.emit_from_state(|p, _| f(p));
     }
 
-    pub fn with_state(&mut self, st: State, f: impl FnOnce(&mut Self)) {
+    pub(crate) fn with_state(&mut self, st: State, f: impl FnOnce(&mut Self)) {
         let bound = core::mem::replace(&mut self.state, st);
         f(self);
         self.state = bound;
@@ -116,7 +119,7 @@ impl CommandBuffer {
 
     /// Append the packets `f` builds from the current state, recording the
     /// first failure. Room for the largest group: a draw with every target.
-    pub fn emit_from_state(
+    pub(crate) fn emit_from_state(
         &mut self,
         f: impl FnOnce(&mut Pm4Builder, &State) -> Result<(), stel_core::error::Error>,
     ) {
@@ -131,7 +134,7 @@ impl CommandBuffer {
         }
     }
 
-    pub fn upload(&mut self, bytes: u64) -> Result<(u64, *mut u8), VkResult> {
+    pub(crate) fn upload(&mut self, bytes: u64) -> Result<(u64, *mut u8), VkResult> {
         let at = self.upload_used.next_multiple_of(UPLOAD_ALIGN);
         let room = self.upload.last().is_some_and(|c| at + bytes <= c.bytes());
         let at = if room {
@@ -147,14 +150,14 @@ impl CommandBuffer {
         Ok((c.va + at, unsafe { c.cpu.add(at as usize) }))
     }
 
-    pub fn upload_words(&mut self, words: &[u32]) -> Result<u64, VkResult> {
+    pub(crate) fn upload_words(&mut self, words: &[u32]) -> Result<u64, VkResult> {
         let (va, cpu) = self.upload(words.len() as u64 * 4)?;
         // SAFETY: the upload holds the words.
         unsafe { write_words(cpu, words) };
         Ok(va)
     }
 
-    pub fn upload_push(&mut self, loc: PushLoc) -> Result<Option<u64>, ()> {
+    pub(crate) fn upload_push(&mut self, loc: PushLoc) -> Result<Option<u64>, ()> {
         let PushLoc::Indirect { .. } = loc else {
             return Ok(None);
         };
@@ -170,7 +173,7 @@ impl CommandBuffer {
         }
     }
 
-    pub fn fail(&mut self, r: VkResult, why: &str) {
+    pub(crate) fn fail(&mut self, r: VkResult, why: &str) {
         eprintln!("[stel-vk] recording: {why}");
         self.error.get_or_insert(r);
     }
@@ -178,12 +181,12 @@ impl CommandBuffer {
 
 /// # Safety
 /// `h` is this driver's command buffer.
-pub unsafe fn cb<'a>(h: VkCommandBuffer) -> &'a mut CommandBuffer {
+pub(crate) unsafe fn cb<'a>(h: VkCommandBuffer) -> &'a mut CommandBuffer {
     // SAFETY: per the contract above.
     unsafe { dispatchable::<CommandBuffer>(h) }
 }
 
-pub unsafe extern "system" fn create_command_pool(
+pub(crate) unsafe extern "system" fn create_command_pool(
     h: VkDevice,
     _info: *const VkCommandPoolCreateInfo,
     _alloc: *const VkAllocationCallbacks,
@@ -199,7 +202,7 @@ pub unsafe extern "system" fn create_command_pool(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn destroy_command_pool(
+pub(crate) unsafe extern "system" fn destroy_command_pool(
     _h: VkDevice,
     p: VkCommandPool,
     _alloc: *const VkAllocationCallbacks,
@@ -217,7 +220,7 @@ pub unsafe extern "system" fn destroy_command_pool(
 
 /// A pool keeps no memory its buffers do not hold, so there is nothing to
 /// trim.
-pub unsafe extern "system" fn trim_command_pool(
+pub(crate) unsafe extern "system" fn trim_command_pool(
     _h: VkDevice,
     _p: VkCommandPool,
     _flags: VkCommandPoolTrimFlags,
@@ -225,9 +228,9 @@ pub unsafe extern "system" fn trim_command_pool(
 }
 
 /// The group has one device, so the mask is always that device.
-pub unsafe extern "system" fn cmd_set_device_mask(_h: VkCommandBuffer, _mask: u32) {}
+pub(crate) unsafe extern "system" fn cmd_set_device_mask(_h: VkCommandBuffer, _mask: u32) {}
 
-pub unsafe extern "system" fn reset_command_pool(
+pub(crate) unsafe extern "system" fn reset_command_pool(
     _h: VkDevice,
     p: VkCommandPool,
     _flags: VkCommandPoolResetFlags,
@@ -241,7 +244,7 @@ pub unsafe extern "system" fn reset_command_pool(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn allocate_command_buffers(
+pub(crate) unsafe extern "system" fn allocate_command_buffers(
     _h: VkDevice,
     info: *const VkCommandBufferAllocateInfo,
     out: *mut VkCommandBuffer,
@@ -267,7 +270,7 @@ pub unsafe extern "system" fn allocate_command_buffers(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn free_command_buffers(
+pub(crate) unsafe extern "system" fn free_command_buffers(
     _h: VkDevice,
     p: VkCommandPool,
     n: u32,
@@ -288,7 +291,7 @@ pub unsafe extern "system" fn free_command_buffers(
     }
 }
 
-pub unsafe extern "system" fn begin_command_buffer(
+pub(crate) unsafe extern "system" fn begin_command_buffer(
     h: VkCommandBuffer,
     _info: *const VkCommandBufferBeginInfo,
 ) -> VkResult {
@@ -297,7 +300,7 @@ pub unsafe extern "system" fn begin_command_buffer(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn reset_command_buffer(
+pub(crate) unsafe extern "system" fn reset_command_buffer(
     h: VkCommandBuffer,
     _flags: VkCommandBufferResetFlags,
 ) -> VkResult {
@@ -306,7 +309,7 @@ pub unsafe extern "system" fn reset_command_buffer(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn end_command_buffer(h: VkCommandBuffer) -> VkResult {
+pub(crate) unsafe extern "system" fn end_command_buffer(h: VkCommandBuffer) -> VkResult {
     // SAFETY: this driver's command buffer.
     let c = unsafe { cb(h) };
     if let Some(r) = c.error {
@@ -331,7 +334,7 @@ pub unsafe extern "system" fn end_command_buffer(h: VkCommandBuffer) -> VkResult
 /// With `STEL_DUMP_IB` naming a directory, the queue preamble and every
 /// recording that ends are written there as `ib-N.bin`, raw dwords in
 /// order, for a pm4 decoder.
-pub fn dump_ib(words: &[u32]) {
+pub(crate) fn dump_ib(words: &[u32]) {
     use std::sync::atomic::{AtomicU32, Ordering};
     static SEQ: AtomicU32 = AtomicU32::new(0);
     let Some(dir) = std::env::var_os("STEL_DUMP_IB") else {
@@ -356,7 +359,7 @@ const UPLOAD_ALIGN: u64 = descriptor::SLOT;
 /// rounded down to dwords.
 const DMA_MAX: u64 = ((1 << 26) - 1) & !3;
 
-pub unsafe extern "system" fn cmd_fill_buffer(
+pub(crate) unsafe extern "system" fn cmd_fill_buffer(
     h: VkCommandBuffer,
     dst: VkBuffer,
     offset: VkDeviceSize,
@@ -380,7 +383,7 @@ pub unsafe extern "system" fn cmd_fill_buffer(
     }
 }
 
-pub unsafe extern "system" fn cmd_copy_buffer(
+pub(crate) unsafe extern "system" fn cmd_copy_buffer(
     h: VkCommandBuffer,
     src: VkBuffer,
     dst: VkBuffer,
@@ -403,7 +406,7 @@ pub unsafe extern "system" fn cmd_copy_buffer(
     }
 }
 
-pub unsafe extern "system" fn cmd_update_buffer(
+pub(crate) unsafe extern "system" fn cmd_update_buffer(
     h: VkCommandBuffer,
     dst: VkBuffer,
     offset: VkDeviceSize,
@@ -428,7 +431,7 @@ pub unsafe extern "system" fn cmd_update_buffer(
 /// Emit a GFX12 pipeline barrier: fast compute barrier for pure compute/transfer
 /// synchronization, and full PWS CB/DB + L2/L0/I$ graphics barrier whenever any
 /// graphics stage or catch-all stage is involved.
-pub unsafe extern "system" fn cmd_pipeline_barrier(
+pub(crate) unsafe extern "system" fn cmd_pipeline_barrier(
     h: VkCommandBuffer,
     src: VkPipelineStageFlags,
     dst: VkPipelineStageFlags,
@@ -454,7 +457,7 @@ pub unsafe extern "system" fn cmd_pipeline_barrier(
     }
 }
 
-pub unsafe extern "system" fn cmd_bind_pipeline(
+pub(crate) unsafe extern "system" fn cmd_bind_pipeline(
     h: VkCommandBuffer,
     point: VkPipelineBindPoint,
     p: VkPipeline,
@@ -479,7 +482,7 @@ pub unsafe extern "system" fn cmd_bind_pipeline(
     }
 }
 
-pub unsafe extern "system" fn cmd_push_constants(
+pub(crate) unsafe extern "system" fn cmd_push_constants(
     h: VkCommandBuffer,
     _layout: VkPipelineLayout,
     _stages: VkShaderStageFlags,
@@ -502,12 +505,12 @@ pub unsafe extern "system" fn cmd_push_constants(
     }
 }
 
-pub unsafe extern "system" fn cmd_dispatch(h: VkCommandBuffer, x: u32, y: u32, z: u32) {
+pub(crate) unsafe extern "system" fn cmd_dispatch(h: VkCommandBuffer, x: u32, y: u32, z: u32) {
     // SAFETY: this driver's command buffer.
     unsafe { dispatch(h, [x, y, z].into()) }
 }
 
-pub unsafe extern "system" fn cmd_dispatch_base(
+pub(crate) unsafe extern "system" fn cmd_dispatch_base(
     h: VkCommandBuffer,
     bx: u32,
     by: u32,
@@ -526,7 +529,7 @@ pub unsafe extern "system" fn cmd_dispatch_base(
 
 /// Not built: the grid would have to reach the shader's grid-size
 /// registers from memory.
-pub unsafe extern "system" fn cmd_dispatch_indirect(
+pub(crate) unsafe extern "system" fn cmd_dispatch_indirect(
     h: VkCommandBuffer,
     _buffer: VkBuffer,
     _offset: VkDeviceSize,
@@ -535,7 +538,7 @@ pub unsafe extern "system" fn cmd_dispatch_indirect(
     unsafe { cb(h) }.fail(VK_ERROR_FEATURE_NOT_PRESENT, "indirect dispatch");
 }
 
-pub unsafe extern "system" fn cmd_execute_commands(
+pub(crate) unsafe extern "system" fn cmd_execute_commands(
     h: VkCommandBuffer,
     _n: u32,
     _buffers: *const VkCommandBuffer,
@@ -562,7 +565,7 @@ unsafe fn dispatch(h: VkCommandBuffer, grid: Grid) {
     c.emit(|p| emit_dispatch(p, &ips, pipe.code.va, &pipe.shader, &state, push_va, grid));
 }
 
-pub unsafe extern "system" fn cmd_bind_descriptor_sets(
+pub(crate) unsafe extern "system" fn cmd_bind_descriptor_sets(
     h: VkCommandBuffer,
     _point: VkPipelineBindPoint,
     _layout: VkPipelineLayout,
@@ -619,7 +622,7 @@ fn cmd_write_event(h: VkCommandBuffer, e: VkEvent, value: u64) {
     c.emit(|p| p.release_mem_fence64(va, value, FenceSignal::Silent));
 }
 
-pub unsafe extern "system" fn cmd_set_event(
+pub(crate) unsafe extern "system" fn cmd_set_event(
     h: VkCommandBuffer,
     e: VkEvent,
     _stages: VkPipelineStageFlags,
@@ -627,7 +630,7 @@ pub unsafe extern "system" fn cmd_set_event(
     cmd_write_event(h, e, 1);
 }
 
-pub unsafe extern "system" fn cmd_reset_event(
+pub(crate) unsafe extern "system" fn cmd_reset_event(
     h: VkCommandBuffer,
     e: VkEvent,
     _stages: VkPipelineStageFlags,
@@ -637,7 +640,7 @@ pub unsafe extern "system" fn cmd_reset_event(
 
 /// The command processor waits for every event to be set; the memory
 /// barriers are what `cmd_pipeline_barrier` makes of them (nothing yet).
-pub unsafe extern "system" fn cmd_wait_events(
+pub(crate) unsafe extern "system" fn cmd_wait_events(
     h: VkCommandBuffer,
     n: u32,
     events: *const VkEvent,

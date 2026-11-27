@@ -10,7 +10,7 @@
 use super::vk_defs::*;
 
 /// `radv_translate_prim` on gfx12, for every core `VkPrimitiveTopology`.
-pub fn topology(v: VkPrimitiveTopology) -> Option<u32> {
+pub(crate) fn topology(v: VkPrimitiveTopology) -> Option<u32> {
     Some(match v {
         VK_PRIMITIVE_TOPOLOGY_POINT_LIST => 0x1,
         VK_PRIMITIVE_TOPOLOGY_LINE_LIST => 0x2,
@@ -28,7 +28,7 @@ pub fn topology(v: VkPrimitiveTopology) -> Option<u32> {
 }
 
 /// `radv_translate_fill` on gfx12, for every core `VkPolygonMode`.
-pub fn polygon_mode(v: VkPolygonMode) -> Option<u32> {
+pub(crate) fn polygon_mode(v: VkPolygonMode) -> Option<u32> {
     Some(match v {
         VK_POLYGON_MODE_FILL => 0x2,
         VK_POLYGON_MODE_LINE => 0x1,
@@ -38,7 +38,7 @@ pub fn polygon_mode(v: VkPolygonMode) -> Option<u32> {
 }
 
 /// `radv_translate_stencil_op` on gfx12, for every core `VkStencilOp`.
-pub fn stencil_op(v: VkStencilOp) -> Option<u32> {
+pub(crate) fn stencil_op(v: VkStencilOp) -> Option<u32> {
     Some(match v {
         VK_STENCIL_OP_KEEP => 0x0,
         VK_STENCIL_OP_ZERO => 0x1,
@@ -53,7 +53,7 @@ pub fn stencil_op(v: VkStencilOp) -> Option<u32> {
 }
 
 /// `radv_translate_blend_logic_op` on gfx12, for every core `VkLogicOp`.
-pub fn logic_op(v: VkLogicOp) -> Option<u32> {
+pub(crate) fn logic_op(v: VkLogicOp) -> Option<u32> {
     Some(match v {
         VK_LOGIC_OP_CLEAR => 0x0,
         VK_LOGIC_OP_AND => 0x88,
@@ -76,7 +76,7 @@ pub fn logic_op(v: VkLogicOp) -> Option<u32> {
 }
 
 /// `radv_translate_blend_function` on gfx12, for every core `VkBlendOp`.
-pub fn blend_op(v: VkBlendOp) -> Option<u32> {
+pub(crate) fn blend_op(v: VkBlendOp) -> Option<u32> {
     Some(match v {
         VK_BLEND_OP_ADD => 0x0,
         VK_BLEND_OP_SUBTRACT => 0x1,
@@ -88,7 +88,7 @@ pub fn blend_op(v: VkBlendOp) -> Option<u32> {
 }
 
 /// `radv_translate_blend_factor` on gfx12, for every core `VkBlendFactor`.
-pub fn blend_factor(v: VkBlendFactor) -> Option<u32> {
+pub(crate) fn blend_factor(v: VkBlendFactor) -> Option<u32> {
     Some(match v {
         VK_BLEND_FACTOR_ZERO => 0x0,
         VK_BLEND_FACTOR_ONE => 0x1,
@@ -114,7 +114,7 @@ pub fn blend_factor(v: VkBlendFactor) -> Option<u32> {
 }
 
 /// `vk_to_index_type` on gfx12, for every core `VkIndexType`.
-pub fn index_type(v: VkIndexType) -> Option<u32> {
+pub(crate) fn index_type(v: VkIndexType) -> Option<u32> {
     Some(match v {
         VK_INDEX_TYPE_UINT16 => 0x0,
         VK_INDEX_TYPE_UINT32 => 0x1,
@@ -123,7 +123,7 @@ pub fn index_type(v: VkIndexType) -> Option<u32> {
 }
 
 /// `radv_get_primitive_restart_index` on gfx12, for every core `VkIndexType`.
-pub fn restart_index(v: VkIndexType) -> Option<u32> {
+pub(crate) fn restart_index(v: VkIndexType) -> Option<u32> {
     Some(match v {
         VK_INDEX_TYPE_UINT16 => 0xffff,
         VK_INDEX_TYPE_UINT32 => 0xffffffff,
@@ -132,19 +132,19 @@ pub fn restart_index(v: VkIndexType) -> Option<u32> {
 }
 
 /// radv's limits (`radv_constants.h`).
-pub const MAX_RTS: u32 = 8;
-pub const MAX_VBS: u32 = 32;
-pub const MAX_VERTEX_ATTRIBS: u32 = 32;
+pub(crate) const MAX_RTS: u32 = 8;
+pub(crate) const MAX_VBS: u32 = 32;
+pub(crate) const MAX_VERTEX_ATTRIBS: u32 = 32;
 
 /// radv's gfx12 image limits (`radv_init_image_properties`).
-pub const IMAGE_MAX_WIDTH: u32 = 32768;
-pub const IMAGE_MAX_HEIGHT: u32 = 32768;
-pub const IMAGE_MAX_DEPTH: u32 = 16384;
-pub const IMAGE_MAX_ARRAY_LAYERS: u32 = 8192;
+pub(crate) const IMAGE_MAX_WIDTH: u32 = 32768;
+pub(crate) const IMAGE_MAX_HEIGHT: u32 = 32768;
+pub(crate) const IMAGE_MAX_DEPTH: u32 = 16384;
+pub(crate) const IMAGE_MAX_ARRAY_LAYERS: u32 = 8192;
 
 /// radv's gfx12 limits, as `radv_get_physical_device_properties` sets
 /// them (its expressions evaluated by the probe).
-pub fn radv_limits(l: &mut VkPhysicalDeviceLimits) {
+pub(crate) fn radv_limits(l: &mut VkPhysicalDeviceLimits) {
     l.maxImageArrayLayers = 8192;
     l.maxTexelBufferElements = 536870912;
     l.maxVertexInputAttributes = 32;
@@ -187,14 +187,14 @@ pub fn radv_limits(l: &mut VkPhysicalDeviceLimits) {
 
 /// The core blend factors and operations, in the order of the blend
 /// cases below.
-pub const BLEND_FACTORS: [VkBlendFactor; 19] = [VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_SRC_COLOR, VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR, VK_BLEND_FACTOR_DST_COLOR, VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR, VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_FACTOR_DST_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA, VK_BLEND_FACTOR_CONSTANT_COLOR, VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR, VK_BLEND_FACTOR_CONSTANT_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA, VK_BLEND_FACTOR_SRC_ALPHA_SATURATE, VK_BLEND_FACTOR_SRC1_COLOR, VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR, VK_BLEND_FACTOR_SRC1_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA];
-pub const BLEND_OPS: [VkBlendOp; 5] = [VK_BLEND_OP_ADD, VK_BLEND_OP_SUBTRACT, VK_BLEND_OP_REVERSE_SUBTRACT, VK_BLEND_OP_MIN, VK_BLEND_OP_MAX];
+pub(crate) const BLEND_FACTORS: [VkBlendFactor; 19] = [VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_SRC_COLOR, VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR, VK_BLEND_FACTOR_DST_COLOR, VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR, VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_FACTOR_DST_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA, VK_BLEND_FACTOR_CONSTANT_COLOR, VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR, VK_BLEND_FACTOR_CONSTANT_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA, VK_BLEND_FACTOR_SRC_ALPHA_SATURATE, VK_BLEND_FACTOR_SRC1_COLOR, VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR, VK_BLEND_FACTOR_SRC1_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA];
+pub(crate) const BLEND_OPS: [VkBlendOp; 5] = [VK_BLEND_OP_ADD, VK_BLEND_OP_SUBTRACT, VK_BLEND_OP_REVERSE_SUBTRACT, VK_BLEND_OP_MIN, VK_BLEND_OP_MAX];
 
 /// `CB_BLEND0_CONTROL` as `radv_translate_blend_equation` gives it, for
 /// each (operation, source, destination) in the orders above: with alpha
 /// blended as colour (`SAME`), and with colour fixed at (add, one, zero)
 /// and alpha taking each (`ALPHA`).
-pub const BLEND_SAME: [u32; 1805] = [
+pub(crate) const BLEND_SAME: [u32; 1805] = [
     0x40000000, 0x40000100, 0x40000200, 0x40000300, 0x40000800, 0x40000900, 0x40000400, 0x40000500,
     0x40000600, 0x40000700, 0x40000b00, 0x40000c00, 0x40001100, 0x40001200, 0x40000a00, 0x40000d00,
     0x40000e00, 0x40000f00, 0x40001000, 0x40000001, 0x40000101, 0x40000201, 0x40000301, 0x40000801,
@@ -422,7 +422,7 @@ pub const BLEND_SAME: [u32; 1805] = [
     0x40000161, 0x40000161, 0x40000161, 0x40000161, 0x40000161, 0x40000161, 0x40000161, 0x40000161,
     0x40000161, 0x40000161, 0x40000161, 0x40000161, 0x40000161,
 ];
-pub const BLEND_ALPHA: [u32; 1805] = [
+pub(crate) const BLEND_ALPHA: [u32; 1805] = [
     0x60000001, 0x61000001, 0x62000001, 0x63000001, 0x68000001, 0x69000001, 0x64000001, 0x65000001,
     0x66000001, 0x67000001, 0x6b000001, 0x6c000001, 0x71000001, 0x72000001, 0x6a000001, 0x6d000001,
     0x6e000001, 0x6f000001, 0x70000001, 0x40000001, 0x61010001, 0x62010001, 0x63010001, 0x68010001,

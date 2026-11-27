@@ -11,12 +11,12 @@ use core::ffi::c_void;
 const ICD_LOADER_MAGIC: usize = 0x01CD_C0DE;
 
 #[repr(C)]
-pub struct Dispatchable<T> {
+pub(crate) struct Dispatchable<T> {
     loader: usize,
     pub obj: T,
 }
 
-pub fn new_dispatchable<T>(obj: T) -> *mut c_void {
+pub(crate) fn new_dispatchable<T>(obj: T) -> *mut c_void {
     Box::into_raw(Box::new(Dispatchable {
         loader: ICD_LOADER_MAGIC,
         obj,
@@ -26,27 +26,27 @@ pub fn new_dispatchable<T>(obj: T) -> *mut c_void {
 
 /// # Safety
 /// `h` came from `new_dispatchable::<T>` and is live.
-pub unsafe fn dispatchable<'a, T>(h: *mut c_void) -> &'a mut T {
+pub(crate) unsafe fn dispatchable<'a, T>(h: *mut c_void) -> &'a mut T {
     // SAFETY: per the contract above.
     unsafe { &mut (*h.cast::<Dispatchable<T>>()).obj }
 }
 
 /// # Safety
 /// As `dispatchable`; the handle is dead afterwards.
-pub unsafe fn drop_dispatchable<T>(h: *mut c_void) {
+pub(crate) unsafe fn drop_dispatchable<T>(h: *mut c_void) {
     if !h.is_null() {
         // SAFETY: per the contract above.
         drop(unsafe { Box::from_raw(h.cast::<Dispatchable<T>>()) });
     }
 }
 
-pub fn new_handle<T>(obj: T) -> u64 {
+pub(crate) fn new_handle<T>(obj: T) -> u64 {
     Box::into_raw(Box::new(obj)) as u64
 }
 
 /// # Safety
 /// `h` came from `new_handle::<T>` and is live.
-pub unsafe fn handle<'a, T>(h: u64) -> &'a mut T {
+pub(crate) unsafe fn handle<'a, T>(h: u64) -> &'a mut T {
     // SAFETY: per the contract above.
     unsafe { &mut *(h as *mut T) }
 }
@@ -54,7 +54,7 @@ pub unsafe fn handle<'a, T>(h: u64) -> &'a mut T {
 /// # Safety
 /// As `handle`; the handle is dead afterwards. A null handle is ignored, as
 /// Vulkan's destroy commands require.
-pub unsafe fn drop_handle<T>(h: u64) -> Option<T> {
+pub(crate) unsafe fn drop_handle<T>(h: u64) -> Option<T> {
     // SAFETY: per the contract above.
     (h != 0).then(|| *unsafe { Box::from_raw(h as *mut T) })
 }
@@ -63,7 +63,7 @@ pub unsafe fn drop_handle<T>(h: u64) -> Option<T> {
 ///
 /// # Safety
 /// `count` is valid; `out`, when not null, holds `*count` items.
-pub unsafe fn enumerate<T: Copy>(items: &[T], count: *mut u32, out: *mut T) -> i32 {
+pub(crate) unsafe fn enumerate<T: Copy>(items: &[T], count: *mut u32, out: *mut T) -> i32 {
     use super::vk_defs::{VK_INCOMPLETE, VK_SUCCESS};
     // SAFETY: per the contract above.
     unsafe {

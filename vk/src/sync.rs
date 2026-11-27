@@ -19,7 +19,7 @@ use super::instance::find_in_chain;
 use super::report;
 use super::vk_defs::*;
 
-pub struct Fence {
+pub(crate) struct Fence {
     queue: *const Queue,
     /// 0: not submitted since creation or reset.
     seq: Mutex<u64>,
@@ -31,7 +31,7 @@ unsafe impl Send for Fence {}
 unsafe impl Sync for Fence {}
 
 impl Fence {
-    pub fn submitted(&self, seq: u64) {
+    pub(crate) fn submitted(&self, seq: u64) {
         *self.seq.lock().unwrap_or_else(|e| e.into_inner()) = seq;
     }
 
@@ -50,7 +50,7 @@ impl Fence {
     }
 }
 
-pub struct Semaphore {
+pub(crate) struct Semaphore {
     queue: *const Queue,
     timeline: bool,
     state: Mutex<SemState>,
@@ -92,7 +92,7 @@ impl Semaphore {
         st.host
     }
 
-    pub fn signal_at(&self, value: Option<u64>, seq: u64) {
+    pub(crate) fn signal_at(&self, value: Option<u64>, seq: u64) {
         let mut st = self.lock();
         let v = if self.timeline {
             value.unwrap_or(0)
@@ -106,7 +106,7 @@ impl Semaphore {
     /// A submission waits for `value` (the last signal if binary). The one
     /// queue runs in order, so a value an earlier submission signals is met;
     /// one only the host could signal later is not supported yet.
-    pub fn gpu_wait(&self, value: Option<u64>) -> Result<(), VkResult> {
+    pub(crate) fn gpu_wait(&self, value: Option<u64>) -> Result<(), VkResult> {
         let target = if self.timeline {
             value.unwrap_or(0)
         } else {
@@ -168,7 +168,7 @@ fn deadline(timeout_ns: u64) -> Option<Instant> {
     Instant::now().checked_add(Duration::from_nanos(timeout_ns))
 }
 
-pub unsafe extern "system" fn create_fence(
+pub(crate) unsafe extern "system" fn create_fence(
     h: VkDevice,
     info: *const VkFenceCreateInfo,
     _alloc: *const VkAllocationCallbacks,
@@ -186,7 +186,7 @@ pub unsafe extern "system" fn create_fence(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn destroy_fence(
+pub(crate) unsafe extern "system" fn destroy_fence(
     _h: VkDevice,
     f: VkFence,
     _alloc: *const VkAllocationCallbacks,
@@ -195,7 +195,7 @@ pub unsafe extern "system" fn destroy_fence(
     unsafe { drop_handle::<Fence>(f) };
 }
 
-pub unsafe extern "system" fn reset_fences(
+pub(crate) unsafe extern "system" fn reset_fences(
     _h: VkDevice,
     n: u32,
     fences: *const VkFence,
@@ -209,7 +209,7 @@ pub unsafe extern "system" fn reset_fences(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn get_fence_status(_h: VkDevice, f: VkFence) -> VkResult {
+pub(crate) unsafe extern "system" fn get_fence_status(_h: VkDevice, f: VkFence) -> VkResult {
     // SAFETY: this driver's fence.
     if unsafe { handle::<Fence>(f) }.signaled() {
         VK_SUCCESS
@@ -218,7 +218,7 @@ pub unsafe extern "system" fn get_fence_status(_h: VkDevice, f: VkFence) -> VkRe
     }
 }
 
-pub unsafe extern "system" fn wait_for_fences(
+pub(crate) unsafe extern "system" fn wait_for_fences(
     _h: VkDevice,
     n: u32,
     fences: *const VkFence,
@@ -259,7 +259,7 @@ pub unsafe extern "system" fn wait_for_fences(
     }
 }
 
-pub unsafe extern "system" fn create_semaphore(
+pub(crate) unsafe extern "system" fn create_semaphore(
     h: VkDevice,
     info: *const VkSemaphoreCreateInfo,
     _alloc: *const VkAllocationCallbacks,
@@ -287,7 +287,7 @@ pub unsafe extern "system" fn create_semaphore(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn destroy_semaphore(
+pub(crate) unsafe extern "system" fn destroy_semaphore(
     _h: VkDevice,
     s: VkSemaphore,
     _alloc: *const VkAllocationCallbacks,
@@ -296,7 +296,7 @@ pub unsafe extern "system" fn destroy_semaphore(
     unsafe { drop_handle::<Semaphore>(s) };
 }
 
-pub unsafe extern "system" fn get_semaphore_counter_value(
+pub(crate) unsafe extern "system" fn get_semaphore_counter_value(
     _h: VkDevice,
     s: VkSemaphore,
     out: *mut u64,
@@ -306,7 +306,7 @@ pub unsafe extern "system" fn get_semaphore_counter_value(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn wait_semaphores(
+pub(crate) unsafe extern "system" fn wait_semaphores(
     _h: VkDevice,
     info: *const VkSemaphoreWaitInfo,
     timeout_ns: u64,
@@ -344,7 +344,7 @@ pub unsafe extern "system" fn wait_semaphores(
     VK_SUCCESS
 }
 
-pub const SYNC_FD: VkExternalSemaphoreHandleTypeFlagBits =
+pub(crate) const SYNC_FD: VkExternalSemaphoreHandleTypeFlagBits =
     VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
 
 /// The payload goes out as the host's sync file for the submission that
@@ -354,7 +354,7 @@ pub const SYNC_FD: VkExternalSemaphoreHandleTypeFlagBits =
 /// signalled, and goes out as `-1`, which a signalled semaphore may export
 /// as (Vulkan 1.4.363, `synchronization.adoc:5233-5238`, a note). A host
 /// with no sync files (vfio) has the signal waited out here instead.
-pub unsafe extern "system" fn get_semaphore_fd(
+pub(crate) unsafe extern "system" fn get_semaphore_fd(
     _h: VkDevice,
     info: *const VkSemaphoreGetFdInfoKHR,
     fd: *mut i32,
@@ -398,7 +398,7 @@ pub unsafe extern "system" fn get_semaphore_fd(
 /// A sync file's payload, imported temporarily, is waited out at once: a
 /// sync file stands for work already submitted, which finishes without
 /// anything this process does next. `-1` is a payload already signalled.
-pub unsafe extern "system" fn import_semaphore_fd(
+pub(crate) unsafe extern "system" fn import_semaphore_fd(
     h: VkDevice,
     info: *const VkImportSemaphoreFdInfoKHR,
 ) -> VkResult {
@@ -424,7 +424,7 @@ pub unsafe extern "system" fn import_semaphore_fd(
     VK_SUCCESS
 }
 
-pub unsafe extern "system" fn signal_semaphore(
+pub(crate) unsafe extern "system" fn signal_semaphore(
     _h: VkDevice,
     info: *const VkSemaphoreSignalInfo,
 ) -> VkResult {

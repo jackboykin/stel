@@ -75,7 +75,7 @@ fn compile(
     })
 }
 
-pub fn stages(args: &[String]) -> Result<u32, String> {
+pub(crate) fn stages(args: &[String]) -> Result<u32, String> {
     let (dump, paths) = crate::dump_arg(args);
     std::panic::set_hook(Box::new(|_| {}));
     let (mut ok, mut total) = (0, 0);

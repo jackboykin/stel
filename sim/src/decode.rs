@@ -17,9 +17,9 @@ use crate::SimError;
 macro_rules! ops {
     ($($v:ident $n:literal,)*) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        pub enum Op { $($v,)* }
+        pub(crate) enum Op { $($v,)* }
         impl Op {
-            pub fn name(self) -> &'static str {
+            pub(crate) fn name(self) -> &'static str {
                 match self { $(Op::$v => $n,)* }
             }
         }
@@ -324,14 +324,14 @@ const DIM_2D_ARRAY: u32 = 5;
 const VOP3_FROM_VOP2: u32 = 0x100;
 const VOP3_FROM_VOP1: u32 = 0x180;
 
-pub const VCC_LO: u8 = 106;
-pub const NULL: u8 = 124;
-pub const EXEC_LO: u8 = 126;
+pub(crate) const VCC_LO: u8 = 106;
+pub(crate) const NULL: u8 = 124;
+pub(crate) const EXEC_LO: u8 = 126;
 
 /// A source operand. Inline constants keep their code: their value
 /// depends on the width the instruction reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Src {
+pub(crate) enum Src {
     Sgpr(u8),
     Vgpr(u8),
     Inline(u8),
@@ -340,14 +340,14 @@ pub enum Src {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Dst {
+pub(crate) enum Dst {
     None,
     Sgpr(u8),
     Vgpr(u8),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Mem {
+pub(crate) struct Mem {
     pub base: u8,
     pub soffset: u8,
     pub vaddr: u8,
@@ -358,7 +358,7 @@ pub struct Mem {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Img {
+pub(crate) struct Img {
     pub rsrc: u8,
     pub samp: u8,
     pub addr: [u8; 3],
@@ -368,7 +368,7 @@ pub struct Img {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Unit {
+pub(crate) enum Unit {
     Salu,
     Sopp,
     Smem,
@@ -379,7 +379,7 @@ pub enum Unit {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Inst {
+pub(crate) struct Inst {
     pub op: Op,
     pub unit: Unit,
     pub words: u8,
@@ -480,7 +480,7 @@ impl Words<'_> {
     }
 }
 
-pub fn decode(code: &[u32], pc: usize) -> Result<Inst, SimError> {
+pub(crate) fn decode(code: &[u32], pc: usize) -> Result<Inst, SimError> {
     let w = Words { code, pc };
     let w0 = w.at(0)?;
     match (w0 >> 23, w0 >> 25, w0 >> 26, w0 >> 28, w0 >> 30) {

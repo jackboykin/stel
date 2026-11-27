@@ -2,7 +2,7 @@
 
 use super::json::{self, Value};
 
-pub struct Find {
+pub(crate) struct Find {
     pub rule: String,
     pub file: String,
     /// One-based, as an editor counts.
@@ -16,12 +16,12 @@ pub struct Find {
 }
 
 impl Find {
-    pub fn holds(&self, other: &Find) -> bool {
+    pub(crate) fn holds(&self, other: &Find) -> bool {
         self.file == other.file && self.start <= other.start && other.end <= self.end
     }
 }
 
-pub fn scan() -> Result<Vec<Find>, String> {
+pub(crate) fn scan() -> Result<Vec<Find>, String> {
     let out = super::run("ast-grep", &["scan", "--json=stream"])?;
     let text = String::from_utf8(out.stdout).map_err(|e| format!("ast-grep scan: {e}"))?;
     let finds: Vec<Find> = text

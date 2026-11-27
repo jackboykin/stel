@@ -11,7 +11,7 @@ use super::state_defs::{blend_factor, blend_op, logic_op};
 use super::vk_defs::*;
 
 #[derive(Clone, Copy, PartialEq)]
-pub struct Attachment {
+pub(crate) struct Attachment {
     pub enable: bool,
     pub src_color: VkBlendFactor,
     pub dst_color: VkBlendFactor,
@@ -39,7 +39,7 @@ impl Default for Attachment {
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
-pub struct Blend {
+pub(crate) struct Blend {
     pub attachments: [Attachment; TARGETS],
     pub logic_op: Option<VkLogicOp>,
     pub constants: [f32; 4],
@@ -59,7 +59,7 @@ impl Blend {
     /// Whether attachment 0 blends with a second source (radv: ignored
     /// unless it blends, and min and max read no factors). The pixel
     /// shader's tail then exports both sources, and only target 0 blends.
-    pub fn dual_source(&self) -> bool {
+    pub(crate) fn dual_source(&self) -> bool {
         let a = &self.attachments[0];
         let minmax = |op| op == VK_BLEND_OP_MIN || op == VK_BLEND_OP_MAX;
         a.enable
@@ -94,7 +94,7 @@ fn rewrite(
     (op, src, dst)
 }
 
-pub fn blend_control(a: &Attachment) -> Option<u32> {
+pub(crate) fn blend_control(a: &Attachment) -> Option<u32> {
     let color = rewrite(
         a.color_op,
         a.src_color,
@@ -149,7 +149,7 @@ const RBPLUS: bool = true;
 /// `SX_MRTn_BLEND_OPT`, rb+'s hints of which blend inputs it may skip, is
 /// left at its zero ("no optimization"): it belongs with
 /// `SX_PS_DOWNCONVERT`, which needs the pixel shader's export formats.
-pub fn blend_regs(
+pub(crate) fn blend_regs(
     b: &Blend,
     targets: &[Option<ColorTarget>; TARGETS],
 ) -> Option<[((u8, u32), u32); TARGETS + 6]> {

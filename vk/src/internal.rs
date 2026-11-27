@@ -19,13 +19,13 @@ use super::view::{ImageView, image_view, sampler};
 use super::vk_defs::*;
 
 #[derive(Clone, Copy, Default)]
-pub struct ClearSpec {
+pub(crate) struct ClearSpec {
     pub colors: [Option<[f32; 4]>; TARGETS],
     pub depth: Option<f32>,
 }
 
 impl ClearSpec {
-    pub fn any(&self) -> bool {
+    pub(crate) fn any(&self) -> bool {
         self.depth.is_some() || self.colors.iter().any(Option::is_some)
     }
 }
@@ -84,14 +84,14 @@ fn clear_pipeline(dev: &Device) -> Result<*const GraphicsPipeline, VkResult> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Copy {
+pub(crate) enum Copy {
     BufferToImage,
     ImageToBuffer,
     ImageToImage,
     Blit,
 }
 
-pub const COPIES: usize = 4;
+pub(crate) const COPIES: usize = 4;
 
 impl Copy {
     /// The set: the source then the destination, a blit's source a
@@ -141,7 +141,7 @@ fn words(spv: &[u8]) -> Vec<u32> {
         .collect()
 }
 
-pub fn record_clear_on_load(c: &mut CommandBuffer, r: &Rendering, clear: &ClearSpec) {
+pub(crate) fn record_clear_on_load(c: &mut CommandBuffer, r: &Rendering, clear: &ClearSpec) {
     if !clear.any() {
         return;
     }
@@ -185,7 +185,7 @@ pub fn record_clear_on_load(c: &mut CommandBuffer, r: &Rendering, clear: &ClearS
 
 /// `vkCmdClearAttachments`: the clear-on-load draw, cut to each rectangle.
 /// A rectangle's layers past the first, and stencil, are not built.
-pub unsafe extern "system" fn cmd_clear_attachments(
+pub(crate) unsafe extern "system" fn cmd_clear_attachments(
     h: VkCommandBuffer,
     na: u32,
     attachments: *const VkClearAttachment,
@@ -433,7 +433,7 @@ unsafe fn slice<'a, T>(p: *const T, n: u32) -> &'a [T] {
 }
 
 /// `vkCmdCopyImageToBuffer`: readback, for texels of 4, 8 or 16 bytes.
-pub unsafe extern "system" fn cmd_copy_image_to_buffer(
+pub(crate) unsafe extern "system" fn cmd_copy_image_to_buffer(
     h: VkCommandBuffer,
     src_image: VkImage,
     _src_layout: VkImageLayout,
@@ -458,7 +458,7 @@ pub unsafe extern "system" fn cmd_copy_image_to_buffer(
 /// A copy is a command in queue order, so it is gpu work: a cpu copy
 /// through addrlib's equations would have to wait for the queue to idle at
 /// submit to see the buffer and image as the commands before it left them.
-pub unsafe extern "system" fn cmd_copy_buffer_to_image(
+pub(crate) unsafe extern "system" fn cmd_copy_buffer_to_image(
     h: VkCommandBuffer,
     src_buffer: VkBuffer,
     dst_image: VkImage,
@@ -481,7 +481,7 @@ pub unsafe extern "system" fn cmd_copy_buffer_to_image(
 /// The texel sizes each way between a buffer and an image moves. Readback
 /// writes whole words, so a texel under 4 bytes would share its word with a
 /// neighbour another lane writes.
-pub fn buffer_copies(bpe: u32) -> (bool, bool) {
+pub(crate) fn buffer_copies(bpe: u32) -> (bool, bool) {
     let upload = raw(bpe).is_some();
     (upload && bpe >= 4, upload)
 }
@@ -545,7 +545,7 @@ unsafe fn buffer_image(
 
 /// `vkCmdCopyImage`: texels move as raw bits between views of their size,
 /// so any two formats of one texel size copy.
-pub unsafe extern "system" fn cmd_copy_image(
+pub(crate) unsafe extern "system" fn cmd_copy_image(
     h: VkCommandBuffer,
     src: VkImage,
     _src_layout: VkImageLayout,
@@ -614,7 +614,7 @@ fn blit_axis(dst: (i32, i32), src: (i32, i32)) -> (i32, u32, f32, f32) {
 /// `vkCmdBlitImage`: sampled through the filter and stored through the
 /// destination's format, which converts. Formats the store cannot write
 /// (srgb) do not offer blits to them.
-pub unsafe extern "system" fn cmd_blit_image(
+pub(crate) unsafe extern "system" fn cmd_blit_image(
     h: VkCommandBuffer,
     src: VkImage,
     _src_layout: VkImageLayout,
@@ -685,7 +685,7 @@ pub unsafe extern "system" fn cmd_blit_image(
     });
 }
 
-pub unsafe extern "system" fn cmd_resolve_image(
+pub(crate) unsafe extern "system" fn cmd_resolve_image(
     h: VkCommandBuffer,
     _src: VkImage,
     _src_layout: VkImageLayout,
@@ -698,7 +698,7 @@ pub unsafe extern "system" fn cmd_resolve_image(
     unsafe { cb(h) }.fail(VK_ERROR_FEATURE_NOT_PRESENT, "resolves");
 }
 
-pub unsafe extern "system" fn cmd_clear_color_image(
+pub(crate) unsafe extern "system" fn cmd_clear_color_image(
     h: VkCommandBuffer,
     _image: VkImage,
     _layout: VkImageLayout,
@@ -710,7 +710,7 @@ pub unsafe extern "system" fn cmd_clear_color_image(
     unsafe { cb(h) }.fail(VK_ERROR_FEATURE_NOT_PRESENT, "clearing a colour image");
 }
 
-pub unsafe extern "system" fn cmd_clear_depth_stencil_image(
+pub(crate) unsafe extern "system" fn cmd_clear_depth_stencil_image(
     h: VkCommandBuffer,
     _image: VkImage,
     _layout: VkImageLayout,
