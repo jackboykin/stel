@@ -99,7 +99,10 @@
     };
 
     packages.${system} = {
-      module = pkgs.callPackage ./hosts/linux {inherit kernel;};
+      module = pkgs.callPackage ./hosts/linux {
+        inherit kernel;
+        strict = true;
+      };
 
       guest = pkgs.runCommand "stel-guest-tools" {} ''
         mkdir -p $out/bin $out/lib $out/share

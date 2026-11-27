@@ -8,6 +8,9 @@
   lib,
   stdenv,
   kernel,
+  # A warning from either compiler fails the build. For a pinned kernel and
+  # toolchain; another compiler's new warning should not stop a user.
+  strict ? false,
 }:
 stdenv.mkDerivation {
   pname = "stel";
@@ -26,7 +29,8 @@ stdenv.mkDerivation {
     ++ [
       "-C"
       "${kernel.dev}/lib/modules/${kernel.modDirVersion}/build"
-    ];
+    ]
+    ++ lib.optional strict "W=e";
   preBuild = ''
     makeFlagsArray+=("M=$PWD/hosts/linux" "INSTALL_MOD_PATH=$out")
   '';
