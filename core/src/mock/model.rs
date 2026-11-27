@@ -611,6 +611,21 @@ impl OracleState {
         }
     }
 
+    /// The scheduler maps its queues again, and each takes up where its
+    /// write pointer in memory says its work ends, whatever a doorbell said
+    /// before (the queue's `CP_RB_WPTR_POLL_ADDR`).
+    fn queues_remapped(&mut self) {
+        for idx in 0..self.user_queues.len() {
+            let q = self.user_queues[idx];
+            if !q.active {
+                continue;
+            }
+            if let Some(at) = self.translate_va(q.root_pd_vram, q.wptr_va, AMDGPU_PTE_READABLE) {
+                self.user_queues[idx].wptr_dw = self.read_u64_vram(at);
+            }
+        }
+    }
+
     /// Each queue runs its packets, unless the scheduler has the queues
     /// suspended.
     pub(super) fn run_queues(&mut self) {
@@ -693,6 +708,7 @@ impl OracleState {
                 MES_SCH_API_RESUME => {
                     self.mes_suspended = false;
                     self.tlb_resumed();
+                    self.queues_remapped();
                 }
                 MES_SCH_API_ADD_QUEUE => {
                     let qtype = self.read_u32_vram(slot_off + 112);
@@ -835,11 +851,13 @@ impl OracleState {
         let mask = q.ring_dwords - 1;
         let va_of = |i: u64| q.ring_va + (i & mask) * 4;
         let mut ib_rptr = q.ib_rptr;
+        // A write pointer read from memory the driver never wrote may say
+        // anything; a run stops after more laps than the driver can hand over.
         let rptr = self.exec_packets(
             q.root_pd_vram,
             &va_of,
             q.rptr_dw,
-            q.wptr_dw,
+            q.wptr_dw.min(q.rptr_dw + 64 * q.ring_dwords),
             true,
             &mut ib_rptr,
         );
@@ -936,7 +954,10 @@ impl OracleState {
             let opcode = (hdr >> 8) & 0xff;
             let dw = |s: &Self, i: u64| s.fetch_pm4(root, va_of(rptr + i));
             let qw = |s: &Self, i: u64| Some(dw(s, i)? as u64 | (dw(s, i + 1)? as u64) << 32);
-            if allow_ib && let Some(bad) = self.bad_ring_header(root, &|i| va_of(rptr + i), count) {
+            if allow_ib
+                && self.bad_ring_headers.len() < 64
+                && let Some(bad) = self.bad_ring_header(root, &|i| va_of(rptr + i), count)
+            {
                 self.bad_ring_headers.push((rptr, bad));
             }
             match opcode {
