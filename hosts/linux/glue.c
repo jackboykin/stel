@@ -101,9 +101,14 @@ static void stel_bo_free(struct drm_gem_object *obj)
 static int stel_bo_open(struct drm_gem_object *obj, struct drm_file *file)
 {
 	struct stel_bo *bo = to_bo(obj);
+	bool reached;
+	int r = stel_open_map(to_sd(obj->dev)->card, file->driver_priv, (u64)(uintptr_t)obj,
+			      bo->blocks, bo->count, bo->gen, &reached);
 
-	return stel_open_map(to_sd(obj->dev)->card, file->driver_priv, (u64)(uintptr_t)obj,
-			     bo->blocks, bo->count, bo->gen);
+	/* No close follows a failed open, so the blocks are given up here. */
+	if (reached)
+		bo->borrowed = true;
+	return r;
 }
 
 static void stel_bo_close(struct drm_gem_object *obj, struct drm_file *file)

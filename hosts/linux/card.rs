@@ -701,7 +701,11 @@ extern "C" fn stel_open_map(
     blocks: *const u32,
     count: u32,
     bo_gen: u64,
+    reached_out: *mut bool,
 ) -> c_int {
+    // A mapping that failed and could not be undone either: the space is
+    // lost with the blocks still in its tables.
+    let mut reached = false;
     let r = card(p).with_open(
         open(o),
         |dev, _, epoch, OpenParts { space, maps, .. }| -> Result<(), Error> {
@@ -710,11 +714,15 @@ extern "C" fn stel_open_map(
             }
             maps.reserve(1, GFP_KERNEL)
                 .map_err(|_| ErrorKind::OutOfMemory.at("mapping record", 0u8, 0u8))?;
-            let va = dev.map(space, blocks_of(blocks, count), MemType::Uc)?;
+            let va = dev
+                .map(space, blocks_of(blocks, count), MemType::Uc)
+                .inspect_err(|_| reached = space.is_lost())?;
             maps.push(Mapping { key, va, count }, GFP_KERNEL)
                 .map_err(|_| ErrorKind::OutOfMemory.at("mapping record", 0u8, 0u8))
         },
     );
+    // SAFETY: glue.c passes a writable `reached_out`.
+    unsafe { reached_out.write(reached) };
     match r {
         Ok(()) => 0,
         Err(e) => {
