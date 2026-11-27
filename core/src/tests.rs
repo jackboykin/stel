@@ -3,7 +3,7 @@ use std::vec;
 use super::device::Device;
 use super::discovery::parse_discovery_binary;
 use super::discovery_defs::{GC_HWID, MMHUB_HWID, MP0_HWID, MP1_HWID, NBIF_HWID, OSSSYS_HWID};
-use super::error::ErrorKind;
+use super::error::{Error, ErrorKind};
 use super::fw_defs::KICKER_DEVICES;
 use super::gmc::v12_0::GmcConfig;
 use super::iface::{Blocks, IndirectBuffer, Interface, Local};
@@ -663,6 +663,44 @@ fn failed_tlb_invalidation_does_not_free_blocks_into_gpu_uaf() {
         "VRAM block MUST NOT be freed when TLB flush fails"
     );
 
+    dev.destroy_address_space(space);
+    dev.shutdown().unwrap();
+}
+
+/// A lost space is refused by every call that takes one, and nothing is
+/// asked of the card for it.
+#[test]
+fn a_lost_space_is_refused_before_the_card_is_asked() {
+    let mut dev = Device::bring_up(MockPlatform::new(false, false)).unwrap();
+    let mut space = dev.create_address_space().unwrap();
+    let va = dev
+        .alloc_and_map(&mut space, 1, false, MemType::Uc)
+        .unwrap();
+    let queue = dev.create_gfx_queue(&mut space, 0).unwrap();
+    let mut blk = [VramBlock(0)];
+    dev.alloc_blocks(&mut blk, false).unwrap();
+
+    dev.platform().set_fail_next_mes_inv_tlbs(true);
+    assert!(dev.unmap(&mut space, va, 1).is_err());
+    assert!(space.is_lost());
+
+    let (asked, written) = (dev.platform().fallible_calls(), dev.platform().trace());
+    let free = dev.free_vram_bytes();
+    let refused = |r: Result<(), Error>| assert_eq!(r.map_err(|e| e.kind), Err(ErrorKind::Lost));
+    refused(dev.map(&mut space, &blk, MemType::Uc).map(drop));
+    refused(
+        dev.alloc_and_map(&mut space, 1, false, MemType::Uc)
+            .map(drop),
+    );
+    refused(dev.unmap(&mut space, va, 1));
+    refused(dev.unmap_and_free(&mut space, va, 1));
+    refused(dev.create_gfx_queue(&mut space, 1).map(drop));
+    refused(dev.destroy_gfx_queue(queue, &mut space));
+    assert_eq!(dev.platform().fallible_calls(), asked);
+    assert!(dev.platform().trace() == written, "the card was written");
+    assert_eq!(dev.free_vram_bytes(), free);
+
+    dev.free_blocks(&blk);
     dev.destroy_address_space(space);
     dev.shutdown().unwrap();
 }
