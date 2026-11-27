@@ -637,7 +637,7 @@ impl OracleState {
         }
         for idx in 0..self.user_queues.len() {
             let q = self.user_queues[idx];
-            if q.active && !q.faulted && q.rptr_dw < q.wptr_dw {
+            if q.active && !q.faulted {
                 self.process_user_gfx_queue(idx);
             }
         }
@@ -841,15 +841,20 @@ impl OracleState {
         let q = self.user_queues[idx];
         // CP polls wptr in the queue's address space (readable) and fetches the
         // ring as instructions (readable + executable: on the card a ring mapped
-        // without EXECUTABLE faulted in CPF with permission fault 0x8).
+        // without EXECUTABLE faulted in CPF with permission fault 0x8). It
+        // polls as well as taking the doorbell's (`CP_RB_WPTR_POLL_CNTL`, which
+        // bring-up sets), so work whose doorbell never rang runs too.
         self.fault_va.set(None);
         self.fault_stops.set(false);
-        if self
-            .gpu_at(q.root_pd_vram, q.wptr_va, AMDGPU_PTE_READABLE)
-            .is_none()
-        {
+        let Some(at) = self.gpu_at(q.root_pd_vram, q.wptr_va, AMDGPU_PTE_READABLE) else {
             self.fault_stops.set(true);
             return self.queue_faulted(idx);
+        };
+        let polled = self.read_u64_vram(at);
+        self.user_queues[idx].wptr_dw = q.wptr_dw.max(polled);
+        let q = self.user_queues[idx];
+        if q.rptr_dw >= q.wptr_dw {
+            return;
         }
         let mask = q.ring_dwords - 1;
         let va_of = |i: u64| q.ring_va + (i & mask) * 4;
