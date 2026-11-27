@@ -137,13 +137,12 @@ unsafe fn presentable(
         if r != VK_SUCCESS {
             return Err(r);
         }
-        chain.images.push(Presentable {
+        let p = chain.images.push_mut(Presentable {
             image,
             memory: 0,
             buffer: None,
             acquired: false,
         });
-        let p = chain.images.last_mut().unwrap();
         let mut reqs: VkMemoryRequirements = core::mem::zeroed();
         resource::get_image_memory_requirements(dev, image, &mut reqs);
         let export = VkExportMemoryAllocateInfo {
@@ -224,10 +223,9 @@ pub(crate) unsafe extern "system" fn create_swapchain(
             );
             return VK_ERROR_INITIALIZATION_FAILED;
         }
-        let shown = FORMATS
-            .iter()
-            .find(|s| s.format == info.imageFormat)
-            .unwrap();
+        let Some(shown) = FORMATS.iter().find(|s| s.format == info.imageFormat) else {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        };
         let fourcc = if info.compositeAlpha == VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR {
             shown.opaque
         } else {
@@ -377,8 +375,10 @@ fn present(chain: &mut Swapchain, index: u32) -> VkResult {
             return VK_ERROR_SURFACE_LOST_KHR;
         }
     }
-    let frame = chain.fifo.then_some(&chain.frame);
-    conn.show(chain.images[p].buffer.as_ref().unwrap(), frame);
+    let Some(buffer) = chain.images[p].buffer.as_ref() else {
+        return VK_ERROR_SURFACE_LOST_KHR;
+    };
+    conn.show(buffer, chain.fifo.then_some(&chain.frame));
     VK_SUCCESS
 }
 

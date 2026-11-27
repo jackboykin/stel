@@ -90,7 +90,8 @@ pub(crate) fn build_pixel_export_state(
     blend: &Blend,
     ps: &PixelShader,
 ) -> PixelExportState {
-    let dual_src = blend.dual_source() && ps.dual_src_written && rendering.colors[0].is_some();
+    let dual_src_target =
+        rendering.colors[0].filter(|_| blend.dual_source() && ps.dual_src_written);
     let mut formats = [ExportFormat::Zero; TARGETS];
     let mut int8_mask = 0u8;
     let mut raw_col_format = 0u32;
@@ -101,8 +102,9 @@ pub(crate) fn build_pixel_export_state(
 
     for i in 0..TARGETS {
         let Some(t) = rendering.colors[i] else {
-            if i == 1 && dual_src {
-                let t0 = rendering.colors[0].unwrap();
+            if i == 1
+                && let Some(t0) = dual_src_target
+            {
                 let (ef, is_int8) = choose_export_format(&t0);
                 formats[1] = ef;
                 if is_int8 {
@@ -182,7 +184,7 @@ pub(crate) fn build_pixel_export_state(
     let tail_key = PixelTailKey {
         formats,
         written_mask: ps.outputs_written,
-        dual_src,
+        dual_src: dual_src_target.is_some(),
         writes_depth: ps.writes_depth,
         depth_vgpr: ps.depth_vgpr,
         int8_mask,

@@ -81,6 +81,17 @@ pub(crate) struct LayoutBinding {
     pub immutable: Vec<[u32; SQ_IMG_SAMP_DWORDS]>,
 }
 
+/// What a free set record is laid out as: nothing.
+static NO_LAYOUT: SetLayout = SetLayout {
+    desc: SetLayoutDesc {
+        bindings: Vec::new(),
+    },
+    bindings: Vec::new(),
+    bytes: 0,
+    dynamic: Vec::new(),
+    samplers: Vec::new(),
+};
+
 impl SetLayout {
     pub(crate) fn new(mut list: Vec<LayoutBinding>) -> Self {
         list.sort_by_key(|b| b.binding);
@@ -172,7 +183,7 @@ impl Set {
     };
 
     fn layout(&self) -> &SetLayout {
-        self.layout.as_deref().expect("a live set has a layout")
+        self.layout.as_deref().unwrap_or(&NO_LAYOUT)
     }
 
     /// Write `words` at dword `at` of the set, to vram and the host copy.
@@ -204,14 +215,20 @@ impl Set {
     /// `out` (the set's size in dwords). The set's other descriptors cannot
     /// change after it is bound: a layout with dynamic buffers may not be
     /// updated after bind, so the copy is the set as the gpu would read it.
-    pub(crate) fn with_offsets(&self, offsets: &[u32], out: &mut [u32]) {
+    pub(crate) fn with_offsets(
+        &self,
+        offsets: &[u32],
+        out: &mut [u32],
+    ) -> Result<(), &'static str> {
         out.copy_from_slice(self.words());
         for (&at, &off) in self.layout().dynamic.iter().zip(offsets) {
-            let at = (at / 4) as usize;
-            let d: &mut [u32; SQ_BUF_RSRC_DWORDS] =
-                (&mut out[at..at + SQ_BUF_RSRC_DWORDS]).try_into().unwrap();
+            let d = out
+                .get_mut((at / 4) as usize..)
+                .and_then(<[u32]>::first_chunk_mut::<SQ_BUF_RSRC_DWORDS>)
+                .ok_or("a dynamic buffer past its set")?;
             *d = raw_buffer(raw_buffer_va(d) + off as u64, d[2]);
         }
+        Ok(())
     }
 
     pub(crate) fn dynamic_count(&self) -> usize {
@@ -862,7 +879,8 @@ mod tests {
         write_buffer(set, 1, 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &info(0, 0x80));
         let mut out = vec![0; 2 * SLOT_DWORDS];
         // SAFETY: a live set.
-        unsafe { handle::<Set>(set) }.with_offsets(&[0x200], &mut out);
+        let moved = unsafe { handle::<Set>(set) }.with_offsets(&[0x200], &mut out);
+        assert_eq!(moved, Ok(()));
         assert_eq!(out[..4], raw_buffer(0x80_0000_0140, 0x100));
         assert_eq!(
             out[SLOT_DWORDS..SLOT_DWORDS + 4],

@@ -145,18 +145,18 @@ impl CommandBuffer {
 
     pub(crate) fn upload(&mut self, bytes: u64) -> Result<(u64, *mut u8), VkResult> {
         let at = self.upload_used.next_multiple_of(UPLOAD_ALIGN);
-        let room = self.upload.last().is_some_and(|c| at + bytes <= c.bytes());
-        let at = if room {
-            at
-        } else {
-            let chunk = self.device().alloc(bytes.max(UPLOAD_CHUNK), PAGE)?;
-            self.upload.push(chunk);
-            0
+        let (at, va, cpu) = match self.upload.last() {
+            Some(c) if at + bytes <= c.bytes() => (at, c.va, c.cpu),
+            _ => {
+                let chunk = self.device().alloc(bytes.max(UPLOAD_CHUNK), PAGE)?;
+                let start = (0, chunk.va, chunk.cpu);
+                self.upload.push(chunk);
+                start
+            }
         };
         self.upload_used = at + bytes;
-        let c = self.upload.last().expect("a chunk was just ensured");
         // SAFETY: `at + bytes` lies inside the chunk.
-        Ok((c.va + at, unsafe { c.cpu.add(at as usize) }))
+        Ok((va + at, unsafe { cpu.add(at as usize) }))
     }
 
     pub(crate) fn upload_words(&mut self, words: &[u32]) -> Result<u64, VkResult> {
@@ -613,7 +613,9 @@ pub(crate) unsafe extern "system" fn cmd_bind_descriptor_sets(
             set.va
         } else {
             let mut words = vec![0; (set.bytes() / 4) as usize];
-            set.with_offsets(mine, &mut words);
+            if let Err(why) = set.with_offsets(mine, &mut words) {
+                return c.fail(VK_ERROR_UNKNOWN, why);
+            }
             match c.upload_words(&words) {
                 Ok(va) => va,
                 Err(r) => return c.fail(r, "no memory for a dynamic set's copy"),
