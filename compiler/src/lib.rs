@@ -13,6 +13,8 @@ pub mod regalloc;
 pub mod spirv;
 #[rustfmt::skip]
 pub mod spirv_defs;
+#[rustfmt::skip]
+pub(crate) mod spirv_operands;
 pub mod structure;
 
 pub use record::{

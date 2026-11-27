@@ -819,7 +819,8 @@
           "OpTerminateInvocation", "OpDemoteToHelperInvocation", "OpVectorTimesScalar",
           "OpMatrixTimesVector", "OpTypeSampler", "OpTypeSampledImage", "OpSampledImage",
           "OpImage", "OpImageSampleImplicitLod", "OpImageSampleExplicitLod",
-          "OpImageSampleProjImplicitLod", "OpImageFetch", "OpDPdx", "OpDPdy", "OpFwidth",
+          "OpImageSampleProjImplicitLod", "OpImageFetch", "OpImageGather", "OpCopyMemory",
+          "OpGroupNonUniformIAdd", "OpExtInstWithForwardRefsKHR", "OpDPdx", "OpDPdy", "OpFwidth",
           "OpDPdxFine", "OpDPdyFine", "OpFwidthFine", "OpDPdxCoarse", "OpDPdyCoarse",
           "OpFwidthCoarse", "OpArrayLength"
         ],
@@ -875,6 +876,16 @@
             "Scope",
             "SCOPE",
             ["Device", "Workgroup", "Subgroup", "Invocation"]
+          ],
+          [
+            "MemoryAccess",
+            "MEM_ACCESS",
+            ["Aligned", "MakePointerAvailable", "MakePointerVisible"]
+          ],
+          [
+            "GroupOperation",
+            "GROUP_OP",
+            ["Reduce", "ClusteredReduce"]
           ]
         ],
         "glsl_std_450": [
@@ -883,6 +894,13 @@
           "Fma", "Sin", "Cos", "NMin", "NMax", "FMix", "Pow", "FSign"
         ]
       }
+    },
+    {
+      "output": "compiler/src/spirv_operands.rs",
+      "crate_private": true,
+      "doc": "SPIR-V instruction operand shapes (result/type presence, id positions, and mask/enum parameter layouts).",
+      "source": "mesa's pinned SPIR-V grammar (`src/compiler/spirv/spirv.core.grammar.json`)",
+      "spirv_operands": true
     }
   ]
 }

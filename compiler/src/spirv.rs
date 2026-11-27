@@ -2,9 +2,11 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 use alloc::{format, vec};
+use core::cell::Cell;
 
 use crate::record::CompileError;
 use crate::spirv_defs as spv;
+use crate::spirv_operands::{self as spv_ops, OpShape, Tail};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntryPoint {
@@ -106,53 +108,168 @@ pub struct SpvInst {
     pub operands: Vec<u32>,
 }
 
-macro_rules! each_id_operand {
-    ($inst:expr, $f:expr, $iter:ident) => {{
-        let mut f = $f;
-        let op = $inst.opcode;
-        for (i, w) in $inst.operands.$iter().enumerate() {
-            let is_id = match op {
-                spv::OPNOP
-                | spv::OPUNDEF
-                | spv::OPRETURN
-                | spv::OPKILL
-                | spv::OPTERMINATEINVOCATION
-                | spv::OPDEMOTETOHELPERINVOCATION
-                | spv::OPUNREACHABLE => false,
-                spv::OPVARIABLE => i == 1,
-                spv::OPCOMPOSITEEXTRACT
-                | spv::OPARRAYLENGTH
-                | spv::OPSELECTIONMERGE
-                | spv::OPBRANCH
-                | spv::OPLOAD => i == 0,
-                spv::OPCOMPOSITEINSERT | spv::OPVECTORSHUFFLE | spv::OPLOOPMERGE | spv::OPSTORE => {
-                    i < 2
-                }
-                spv::OPBRANCHCONDITIONAL => i < 3,
-                spv::OPEXTINST => i != 1,
-                spv::OPSWITCH => i < 2 || i % 2 == 1,
-                spv::OPIMAGEREAD
-                | spv::OPIMAGEFETCH
-                | spv::OPIMAGESAMPLEIMPLICITLOD
-                | spv::OPIMAGESAMPLEEXPLICITLOD
-                | spv::OPIMAGESAMPLEPROJIMPLICITLOD => i != 2,
-                spv::OPIMAGEWRITE => i != 3,
-                _ => true,
-            };
-            if is_id {
-                f(w);
-            }
-        }
-    }};
-}
-
 impl SpvInst {
     pub fn visit_id_operands(&self, mut f: impl FnMut(u32)) {
-        each_id_operand!(self, |w: &u32| f(*w), iter);
+        if let Some(shape) = spv_ops::op_shape(self.opcode) {
+            walk_shape(
+                shape,
+                self.operands.len(),
+                &|i| self.operands[i],
+                &mut |i| f(self.operands[i]),
+            );
+        }
     }
 
-    pub fn map_id_operands(&mut self, f: impl FnMut(&mut u32)) {
-        each_id_operand!(self, f, iter_mut);
+    pub fn map_id_operands(&mut self, mut f: impl FnMut(&mut u32)) {
+        if let Some(shape) = spv_ops::op_shape(self.opcode) {
+            let cells = Cell::from_mut(self.operands.as_mut_slice()).as_slice_of_cells();
+            walk_shape(shape, cells.len(), &|i| cells[i].get(), &mut |i| {
+                let mut v = cells[i].get();
+                f(&mut v);
+                cells[i].set(v);
+            });
+        }
+    }
+}
+
+fn walk_shape(
+    mut shape: OpShape,
+    len: usize,
+    get: &impl Fn(usize) -> u32,
+    on_id: &mut impl FnMut(usize),
+) {
+    let mut base = 0usize;
+    loop {
+        let prefix = usize::from(shape.prefix_len).min(len - base);
+        for k in 0..prefix {
+            if (shape.prefix_ids & (1u16 << k)) != 0 {
+                on_id(base + k);
+            }
+        }
+        let i = base + prefix;
+        if i >= len {
+            return;
+        }
+        if shape.tail == Tail::SpecConstantOp {
+            let Ok(inner_op) = u16::try_from(get(i)) else {
+                return;
+            };
+            let Some(inner_shape) = spv_ops::op_shape(inner_op) else {
+                return;
+            };
+            if base != 0 {
+                return;
+            }
+            base = i + 1;
+            shape = inner_shape;
+            continue;
+        }
+        walk_tail(shape.tail, i, len, get, on_id);
+        return;
+    }
+}
+
+fn walk_tail(
+    tail: Tail,
+    mut i: usize,
+    len: usize,
+    get: &impl Fn(usize) -> u32,
+    on_id: &mut impl FnMut(usize),
+) {
+    match tail {
+        Tail::None | Tail::SpecConstantOp => {}
+        Tail::Ids => {
+            for idx in i..len {
+                on_id(idx);
+            }
+        }
+        Tail::PairLitId => {
+            i += 1;
+            while i < len {
+                on_id(i);
+                i += 2;
+            }
+        }
+        Tail::PairIdLit => {
+            while i < len {
+                on_id(i);
+                i += 2;
+            }
+        }
+        Tail::ImageOperands => {
+            walk_bitmask(spv_ops::IMAGE_OPERANDS_PARAMS, &mut i, len, get, on_id);
+        }
+        Tail::MemoryAccess => {
+            while i < len {
+                walk_bitmask(spv_ops::MEMORY_ACCESS_PARAMS, &mut i, len, get, on_id);
+            }
+        }
+        Tail::TensorOperands => {
+            walk_bitmask(spv_ops::TENSOR_OPERANDS_PARAMS, &mut i, len, get, on_id);
+        }
+        Tail::MemoryAccessThenTensorAddr => {
+            walk_bitmask(spv_ops::MEMORY_ACCESS_PARAMS, &mut i, len, get, on_id);
+            if i < len {
+                walk_bitmask(spv_ops::TENSOR_ADDRESSING_PARAMS, &mut i, len, get, on_id);
+            }
+        }
+        Tail::StringThenIds => {
+            while i < len {
+                let w = get(i);
+                i += 1;
+                if w.to_le_bytes().contains(&0) {
+                    break;
+                }
+            }
+            for idx in i..len {
+                on_id(idx);
+            }
+        }
+        Tail::Decoration => {
+            walk_enum_ids(spv_ops::DECORATION_ID_PARAMS, i, len, get, on_id);
+        }
+        Tail::ExecutionMode => {
+            walk_enum_ids(spv_ops::EXECUTION_MODE_ID_PARAMS, i, len, get, on_id);
+        }
+    }
+}
+
+fn walk_bitmask(
+    params: &[spv_ops::BitParam],
+    i: &mut usize,
+    len: usize,
+    get: &impl Fn(usize) -> u32,
+    on_id: &mut impl FnMut(usize),
+) {
+    let mask = get(*i);
+    *i += 1;
+    for &(bit, count, is_id) in params {
+        if (mask & bit) != 0 {
+            let end = (*i + usize::from(count)).min(len);
+            if is_id {
+                for idx in *i..end {
+                    on_id(idx);
+                }
+            }
+            *i = end;
+        }
+    }
+}
+
+fn walk_enum_ids(
+    params: &[(u32, u8)],
+    at: usize,
+    len: usize,
+    get: &impl Fn(usize) -> u32,
+    on_id: &mut impl FnMut(usize),
+) {
+    let val = get(at);
+    if let Ok(pos) = params.binary_search_by_key(&val, |&(v, _)| v) {
+        let start = at + 1;
+        let end = (start + usize::from(params[pos].1)).min(len);
+        for idx in start..end {
+            on_id(idx);
+        }
     }
 }
 
@@ -254,6 +371,9 @@ impl SpvModule {
             let ops = &words[pc + 1..pc + count];
             pc += count;
 
+            let shape = spv_ops::op_shape(op)
+                .ok_or_else(|| CompileError::new(format!("unknown spir-v opcode {op}")))?;
+
             if let Some(ref mut func) = cur_fn {
                 match op {
                     spv::OPFUNCTIONEND => {
@@ -281,7 +401,16 @@ impl SpvModule {
                         let blk = cur_blk.as_mut().ok_or_else(|| {
                             CompileError::new(format!("instruction {op} outside basic block"))
                         })?;
-                        let inst = decode_fn_inst(op, ops)?;
+                        let inst = decode_fn_inst(op, shape, ops)?;
+                        // Only GLSL.std.450 is supported; its extended operands are all ids.
+                        // Other sets can carry literal operands, so refuse them rather than guess.
+                        if (op == spv::OPEXTINST || op == spv::OPEXTINSTWITHFORWARDREFSKHR)
+                            && inst.operands.first().copied() != m.glsl_std_450
+                        {
+                            return Err(CompileError::new(
+                                "unsupported OpExtInst set (only GLSL.std.450)",
+                            ));
+                        }
                         blk.insts.push(inst);
                     }
                 }
@@ -888,44 +1017,335 @@ fn apply_decoration(dec: &mut Decorations, kind: u32, args: &[u32]) {
     }
 }
 
-fn decode_fn_inst(op: u16, ops: &[u32]) -> Result<SpvInst, CompileError> {
-    let has_result_and_type = !matches!(
-        op,
-        spv::OPNOP
-            | spv::OPSTORE
-            | spv::OPIMAGEWRITE
-            | spv::OPKILL
-            | spv::OPTERMINATEINVOCATION
-            | spv::OPDEMOTETOHELPERINVOCATION
-            | spv::OPBRANCH
-            | spv::OPBRANCHCONDITIONAL
-            | spv::OPSWITCH
-            | spv::OPRETURN
-            | spv::OPRETURNVALUE
-            | spv::OPUNREACHABLE
-            | spv::OPSELECTIONMERGE
-            | spv::OPLOOPMERGE
-            | spv::OPCONTROLBARRIER
-            | spv::OPMEMORYBARRIER
-    );
-    if has_result_and_type {
-        if ops.len() < 2 {
-            return Err(CompileError::new(format!(
-                "spir-v opcode {op} missing result type/id"
-            )));
-        }
-        Ok(SpvInst {
-            opcode: op,
-            ty: Some(ops[0]),
-            result: Some(ops[1]),
-            operands: ops[2..].to_vec(),
-        })
+fn decode_fn_inst(op: u16, shape: OpShape, ops: &[u32]) -> Result<SpvInst, CompileError> {
+    let mut idx = 0usize;
+    let ty = if shape.has_type {
+        let t = *ops
+            .get(idx)
+            .ok_or_else(|| CompileError::new(format!("spir-v opcode {op} missing result type")))?;
+        idx += 1;
+        Some(t)
     } else {
-        Ok(SpvInst {
-            opcode: op,
-            ty: None,
-            result: None,
-            operands: ops.to_vec(),
-        })
+        None
+    };
+    let result = if shape.has_result {
+        let r = *ops
+            .get(idx)
+            .ok_or_else(|| CompileError::new(format!("spir-v opcode {op} missing result id")))?;
+        idx += 1;
+        Some(r)
+    } else {
+        None
+    };
+    Ok(SpvInst {
+        opcode: op,
+        ty,
+        result,
+        operands: ops[idx..].to_vec(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn inst(op: u16, operands: &[u32]) -> Vec<u32> {
+        let mut w = Vec::with_capacity(1 + operands.len());
+        w.push((((1 + operands.len()) as u32) << 16) | u32::from(op));
+        w.extend_from_slice(operands);
+        w
+    }
+
+    fn module_with_fn(bound: u32, globals: &[Vec<u32>], body: &[Vec<u32>]) -> Vec<u32> {
+        let mut words = vec![spv::SPIRV_MAGIC, 0x0001_0500, 0, bound, 0];
+        for g in globals {
+            words.extend_from_slice(g);
+        }
+        for b in body {
+            words.extend_from_slice(b);
+        }
+        words
+    }
+
+    #[test]
+    fn compaction_preserves_literal_operands_from_grammar() {
+        // Choose raw ids that also collide with literal values used below (e.g. 12 and 16)
+        // so mistaking any literal for an id either remaps it to a different id or zeroes it.
+        const VOID_TY: u32 = 10;
+        const FN_TY: u32 = 11;
+        const U32_TY: u32 = 12;
+        const PTR_TY: u32 = 13;
+        const IMG_TY: u32 = 14;
+        const SAMP_IMG_TY: u32 = 15;
+        const VEC4_TY: u32 = 16;
+        const VAR_DST: u32 = 20;
+        const VAR_SRC: u32 = 21;
+        const SCOPE_A: u32 = 22;
+        const SCOPE_B: u32 = 23;
+        const IMG_VAL: u32 = 24;
+        const COORD: u32 = 25;
+        const COMP: u32 = 26;
+        const DX: u32 = 27;
+        const DY: u32 = 28;
+        const CONST_OFF: u32 = 29;
+        const VAL: u32 = 30;
+        const CLUSTER_SZ: u32 = 31;
+        const FUNC: u32 = 40;
+        const ENTRY: u32 = 41;
+        const RES_GATHER: u32 = 50;
+        const RES_GROUP: u32 = 51;
+
+        let copy_mask1 = spv::MEM_ACCESS_ALIGNED | spv::MEM_ACCESS_MAKEPOINTERAVAILABLE;
+        let copy_align1 = 16;
+        let copy_mask2 = spv::MEM_ACCESS_ALIGNED | spv::MEM_ACCESS_MAKEPOINTERVISIBLE;
+        let copy_align2 = 4;
+        let gather_mask = spv::IMAGE_OPERANDS_GRAD | spv::IMAGE_OPERANDS_CONSTOFFSET;
+        let group_op = spv::GROUP_OP_CLUSTEREDREDUCE;
+
+        let words = module_with_fn(
+            64,
+            &[
+                inst(spv::OPTYPEVOID, &[VOID_TY]),
+                inst(spv::OPTYPEFUNCTION, &[FN_TY, VOID_TY]),
+                inst(spv::OPTYPEINT, &[U32_TY, 32, 0]),
+                inst(spv::OPTYPEPOINTER, &[PTR_TY, spv::STORAGE_FUNCTION, U32_TY]),
+                inst(
+                    spv::OPTYPEIMAGE,
+                    &[IMG_TY, U32_TY, spv::DIM_2D, 0, 0, 0, 1, 0],
+                ),
+                inst(spv::OPTYPESAMPLEDIMAGE, &[SAMP_IMG_TY, IMG_TY]),
+                inst(spv::OPTYPEVECTOR, &[VEC4_TY, U32_TY, 4]),
+                inst(spv::OPCONSTANT, &[U32_TY, SCOPE_A, spv::SCOPE_SUBGROUP]),
+                inst(spv::OPCONSTANT, &[U32_TY, SCOPE_B, spv::SCOPE_WORKGROUP]),
+                inst(spv::OPCONSTANT, &[U32_TY, COORD, 1]),
+                inst(spv::OPCONSTANT, &[U32_TY, COMP, 0]),
+                inst(spv::OPCONSTANT, &[U32_TY, DX, 2]),
+                inst(spv::OPCONSTANT, &[U32_TY, DY, 3]),
+                inst(spv::OPCONSTANT, &[U32_TY, CONST_OFF, 4]),
+                inst(spv::OPCONSTANT, &[U32_TY, VAL, 5]),
+                inst(spv::OPCONSTANT, &[U32_TY, CLUSTER_SZ, 8]),
+                inst(spv::OPVARIABLE, &[PTR_TY, VAR_DST, spv::STORAGE_PRIVATE]),
+                inst(spv::OPVARIABLE, &[PTR_TY, VAR_SRC, spv::STORAGE_PRIVATE]),
+                inst(
+                    spv::OPVARIABLE,
+                    &[SAMP_IMG_TY, IMG_VAL, spv::STORAGE_UNIFORMCONSTANT],
+                ),
+            ],
+            &[
+                inst(spv::OPFUNCTION, &[VOID_TY, FUNC, 0, FN_TY]),
+                inst(spv::OPLABEL, &[ENTRY]),
+                inst(
+                    spv::OPCOPYMEMORY,
+                    &[
+                        VAR_DST,
+                        VAR_SRC,
+                        copy_mask1,
+                        copy_align1,
+                        SCOPE_A,
+                        copy_mask2,
+                        copy_align2,
+                        SCOPE_B,
+                    ],
+                ),
+                inst(
+                    spv::OPIMAGEGATHER,
+                    &[
+                        VEC4_TY,
+                        RES_GATHER,
+                        IMG_VAL,
+                        COORD,
+                        COMP,
+                        gather_mask,
+                        DX,
+                        DY,
+                        CONST_OFF,
+                    ],
+                ),
+                inst(
+                    spv::OPGROUPNONUNIFORMIADD,
+                    &[U32_TY, RES_GROUP, SCOPE_A, group_op, VAL, CLUSTER_SZ],
+                ),
+                inst(spv::OPRETURN, &[]),
+                inst(spv::OPFUNCTIONEND, &[]),
+            ],
+        );
+
+        let m = SpvModule::parse(&words).unwrap();
+        // Compact ids preserve ascending raw-id order starting at 1.
+        let raw_ids = [
+            VOID_TY,
+            FN_TY,
+            U32_TY,
+            PTR_TY,
+            IMG_TY,
+            SAMP_IMG_TY,
+            VEC4_TY,
+            VAR_DST,
+            VAR_SRC,
+            SCOPE_A,
+            SCOPE_B,
+            IMG_VAL,
+            COORD,
+            COMP,
+            DX,
+            DY,
+            CONST_OFF,
+            VAL,
+            CLUSTER_SZ,
+            FUNC,
+            ENTRY,
+            RES_GATHER,
+            RES_GROUP,
+        ];
+        let compact = |raw: u32| (raw_ids.iter().position(|&x| x == raw).unwrap() + 1) as u32;
+
+        let func = m.function(compact(FUNC)).unwrap();
+        let insts = &func.blocks[0].insts;
+
+        // OpCopyMemory: no result/type; masks and alignments untouched, pointers and scopes remapped.
+        let copy = &insts[0];
+        assert_eq!(copy.opcode, spv::OPCOPYMEMORY);
+        assert_eq!(copy.ty, None);
+        assert_eq!(copy.result, None);
+        assert_eq!(
+            copy.operands,
+            vec![
+                compact(VAR_DST),
+                compact(VAR_SRC),
+                copy_mask1,
+                copy_align1,
+                compact(SCOPE_A),
+                copy_mask2,
+                copy_align2,
+                compact(SCOPE_B),
+            ]
+        );
+        let mut copy_ids = Vec::new();
+        copy.visit_id_operands(|id| copy_ids.push(id));
+        assert_eq!(
+            copy_ids,
+            vec![
+                compact(VAR_DST),
+                compact(VAR_SRC),
+                compact(SCOPE_A),
+                compact(SCOPE_B)
+            ]
+        );
+
+        // OpImageGather: ImageOperands mask (12, colliding with U32_TY) untouched; all ids remapped.
+        let gather = &insts[1];
+        assert_eq!(gather.opcode, spv::OPIMAGEGATHER);
+        assert_eq!(gather.ty, Some(compact(VEC4_TY)));
+        assert_eq!(gather.result, Some(compact(RES_GATHER)));
+        assert_eq!(
+            gather.operands,
+            vec![
+                compact(IMG_VAL),
+                compact(COORD),
+                compact(COMP),
+                gather_mask,
+                compact(DX),
+                compact(DY),
+                compact(CONST_OFF),
+            ]
+        );
+        let mut gather_ids = Vec::new();
+        gather.visit_id_operands(|id| gather_ids.push(id));
+        assert_eq!(
+            gather_ids,
+            vec![
+                compact(IMG_VAL),
+                compact(COORD),
+                compact(COMP),
+                compact(DX),
+                compact(DY),
+                compact(CONST_OFF),
+            ]
+        );
+
+        // OpGroupNonUniformIAdd: GroupOperation literal untouched; IdScope, Value, ClusterSize remapped.
+        let group = &insts[2];
+        assert_eq!(group.opcode, spv::OPGROUPNONUNIFORMIADD);
+        assert_eq!(group.ty, Some(compact(U32_TY)));
+        assert_eq!(group.result, Some(compact(RES_GROUP)));
+        assert_eq!(
+            group.operands,
+            vec![
+                compact(SCOPE_A),
+                group_op,
+                compact(VAL),
+                compact(CLUSTER_SZ),
+            ]
+        );
+        let mut group_ids = Vec::new();
+        group.visit_id_operands(|id| group_ids.push(id));
+        assert_eq!(
+            group_ids,
+            vec![compact(SCOPE_A), compact(VAL), compact(CLUSTER_SZ)]
+        );
+    }
+
+    #[test]
+    fn unknown_opcode_and_unsupported_extinst_set_are_refused() {
+        const UNKNOWN_OP: u16 = 0xfffe;
+        let mod_unknown = module_with_fn(10, &[inst(UNKNOWN_OP, &[1, 2])], &[]);
+        let err = SpvModule::parse(&mod_unknown).unwrap_err();
+        assert!(
+            err.msg.contains("65534"),
+            "expected opcode in error, got: {}",
+            err.msg
+        );
+
+        let fn_unknown = module_with_fn(
+            10,
+            &[
+                inst(spv::OPTYPEVOID, &[1]),
+                inst(spv::OPTYPEFUNCTION, &[2, 1]),
+            ],
+            &[
+                inst(spv::OPFUNCTION, &[1, 3, 0, 2]),
+                inst(spv::OPLABEL, &[4]),
+                inst(UNKNOWN_OP, &[1, 5]),
+                inst(spv::OPRETURN, &[]),
+                inst(spv::OPFUNCTIONEND, &[]),
+            ],
+        );
+        let err = SpvModule::parse(&fn_unknown).unwrap_err();
+        assert!(
+            err.msg.contains("65534"),
+            "expected opcode in error, got: {}",
+            err.msg
+        );
+
+        // OpExtInstImport "OpenCL.std" followed by OpExtInst in a function must be refused.
+        let opencl = [
+            u32::from_le_bytes(*b"Open"),
+            u32::from_le_bytes(*b"CL.s"),
+            u32::from_le_bytes(*b"td\0\0"),
+        ];
+        let mut import_ops = vec![5];
+        import_ops.extend_from_slice(&opencl);
+        let bad_ext = module_with_fn(
+            16,
+            &[
+                inst(spv::OPEXTINSTIMPORT, &import_ops),
+                inst(spv::OPTYPEVOID, &[1]),
+                inst(spv::OPTYPEFUNCTION, &[2, 1]),
+                inst(spv::OPTYPEINT, &[6, 32, 0]),
+            ],
+            &[
+                inst(spv::OPFUNCTION, &[1, 3, 0, 2]),
+                inst(spv::OPLABEL, &[4]),
+                inst(spv::OPEXTINST, &[6, 7, 5, 1, 6]),
+                inst(spv::OPRETURN, &[]),
+                inst(spv::OPFUNCTIONEND, &[]),
+            ],
+        );
+        let err = SpvModule::parse(&bad_ext).unwrap_err();
+        assert!(
+            err.msg.contains("OpExtInst"),
+            "expected OpExtInst rejection, got: {}",
+            err.msg
+        );
     }
 }
