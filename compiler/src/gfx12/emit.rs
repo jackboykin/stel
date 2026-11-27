@@ -81,8 +81,12 @@ pub fn emit_pixel(lp: &LoweredPixel, ra: &RegAlloc) -> Result<PixelShader, Compi
 }
 
 fn emit_raw(func: &Function, ra: &RegAlloc) -> Result<(Vec<u32>, usize, u32, u32), CompileError> {
-    let mut e = Emitter::new(func, ra);
+    let mut e = Emitter::new(func, ra, None);
     e.emit_function()?;
+    if let Some(seed_in) = back_edge_valu_reads(func, &e.block_entry_reads, &e.block_gen_reads) {
+        e = Emitter::new(func, ra, Some(seed_in));
+        e.emit_function()?;
+    }
     let used_scratch_vgpr = e.used_scratch_vgpr;
     let used_scratch_sgpr = e.used_scratch_sgpr;
     let (code, exec_size) = e
@@ -126,10 +130,43 @@ struct Emitter<'a> {
     used_scratch_vgpr: bool,
     inline_consts: Vec<Option<u32>>,
     materialized_consts: Vec<bool>,
+    seed_valu_reads: Option<Vec<u64>>,
+    block_entry_reads: Vec<u64>,
+    block_gen_reads: Vec<u64>,
+}
+
+/// Propagate per-block VALU SGPR-pair reads across the CFG (including loop
+/// back-edges). Returns `Some(in_reads)` only if at least one block can see a
+/// VALU-read SGPR pair on entry that was not yet known during the linear pass.
+fn back_edge_valu_reads(
+    func: &Function,
+    entry_seen: &[u64],
+    block_gen: &[u64],
+) -> Option<Vec<u64>> {
+    let n = func.blocks.len();
+    let mut in_reads = vec![0u64; n];
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (bi, blk) in func.blocks.iter().enumerate() {
+            let out = in_reads[bi] | block_gen[bi];
+            for succ in blk.term.succs() {
+                if (in_reads[succ.0] | out) != in_reads[succ.0] {
+                    in_reads[succ.0] |= out;
+                    changed = true;
+                }
+            }
+        }
+    }
+    let needs_reemit = in_reads
+        .iter()
+        .zip(entry_seen)
+        .any(|(&need, &seen)| (need & !seen) != 0);
+    needs_reemit.then_some(in_reads)
 }
 
 impl<'a> Emitter<'a> {
-    fn new(func: &'a Function, ra: &'a RegAlloc) -> Self {
+    fn new(func: &'a Function, ra: &'a RegAlloc, seed_valu_reads: Option<Vec<u64>>) -> Self {
         let mut asm = Asm::new();
         let labels = (0..func.blocks.len()).map(|_| asm.new_label()).collect();
         let n = func.values.len();
@@ -230,6 +267,7 @@ impl<'a> Emitter<'a> {
                 }
             }
         }
+        let nblks = func.blocks.len();
         Self {
             func,
             ra,
@@ -241,6 +279,9 @@ impl<'a> Emitter<'a> {
             used_scratch_vgpr: false,
             inline_consts,
             materialized_consts,
+            seed_valu_reads,
+            block_entry_reads: vec![0; nblks],
+            block_gen_reads: vec![0; nblks],
         }
     }
 
@@ -431,6 +472,11 @@ impl<'a> Emitter<'a> {
             // pending waits and resolved hazards before jumping.
             self.wait.clear_all();
             self.haz.clear_all();
+            if let Some(seed) = &self.seed_valu_reads {
+                self.haz.add_read_pairs(seed[bi]);
+            }
+            self.block_entry_reads[bi] = self.haz.read_pairs_mask();
+            let _ = self.haz.take_block_reads();
 
             let blk = &self.func.blocks[bi];
             for inst in &blk.insts {
@@ -510,6 +556,7 @@ impl<'a> Emitter<'a> {
                     (d::OP_S_CBRANCH_EXECNZ, *if_nonzero),
                 )?,
             }
+            self.block_gen_reads[bi] = self.haz.take_block_reads();
         }
         Ok(())
     }

@@ -723,7 +723,7 @@ mod tests {
             }
             "#,
         );
-        let layout = ssbo_layout(2, 4);
+        let layout = ssbo_layout(2, 8);
         let module = spirv::SpvModule::parse(&spv).unwrap();
         let mut lc = lower::lower_compute(&module, "main", &layout).unwrap();
         opt::optimize(&mut lc.func);
@@ -854,6 +854,33 @@ mod tests {
         assert!(
             saw_resolved_edge_copy,
             "expected resolved edge copy before s_branch:\n{dis}"
+        );
+    }
+
+    #[test]
+    fn loop_back_edge_resolves_valu_read_sgpr_hazard() {
+        let spv = words(include_bytes!("../../sim/tests/flow/scalarout_o.spv"));
+        let sh = compile_compute(&spv, "main", &ssbo_layout(2, 8)).unwrap();
+        let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
+        let lines: Vec<&str> = dis
+            .lines()
+            .map(|l| l.split("//").next().unwrap_or("").trim())
+            .filter(|l| !l.is_empty())
+            .collect();
+        let mul_idx = lines
+            .iter()
+            .position(|l| l.starts_with("s_mul_i32 "))
+            .unwrap_or_else(|| panic!("expected s_mul_i32:\n{dis}"));
+        let cmp_idx = lines[mul_idx + 1..]
+            .iter()
+            .position(|l| l.starts_with("v_cmp_"))
+            .map(|o| mul_idx + 1 + o)
+            .unwrap_or_else(|| panic!("expected v_cmp after s_mul_i32:\n{dis}"));
+        assert!(
+            lines[mul_idx + 1..cmp_idx]
+                .iter()
+                .any(|l| l.contains("depctr_sa_sdst(0)")),
+            "missing s_wait_alu depctr_sa_sdst(0) between s_mul_i32 and v_cmp:\n{dis}"
         );
     }
 }

@@ -6,6 +6,8 @@ use crate::gfx12::isa_defs as d;
 /// GFX12 `VALUReadSGPRHazard` tracker (`aco_insert_NOPs.cpp:1603-1682`).
 pub(super) struct HazardState {
     sgpr_pair_read_by_valu: [bool; 64],
+    /// SGPR pairs read by VALU instructions since the last `take_block_reads`.
+    block_valu_reads: u64,
     /// Number of intervening SALU ops since SALU wrote `s` after VALU read `s/2`.
     /// `None` means no pending hazard.
     salu_wr_age: [Option<u8>; 124],
@@ -16,6 +18,7 @@ impl Default for HazardState {
     fn default() -> Self {
         Self {
             sgpr_pair_read_by_valu: [false; 64],
+            block_valu_reads: 0,
             salu_wr_age: [None; 124],
             valu_wr_pending: [false; 124],
         }
@@ -26,6 +29,28 @@ impl HazardState {
     pub(super) fn clear_all(&mut self) {
         self.salu_wr_age.fill(None);
         self.valu_wr_pending.fill(false);
+    }
+
+    pub(super) fn read_pairs_mask(&self) -> u64 {
+        let mut mask = 0u64;
+        for (i, &b) in self.sgpr_pair_read_by_valu.iter().enumerate() {
+            if b {
+                mask |= 1u64 << i;
+            }
+        }
+        mask
+    }
+
+    pub(super) fn add_read_pairs(&mut self, mask: u64) {
+        for (i, slot) in self.sgpr_pair_read_by_valu.iter_mut().enumerate() {
+            if (mask >> i) & 1 != 0 {
+                *slot = true;
+            }
+        }
+    }
+
+    pub(super) fn take_block_reads(&mut self) -> u64 {
+        core::mem::take(&mut self.block_valu_reads)
     }
 
     pub(super) fn before_alu(&mut self, asm: &mut Asm, is_valu: bool, srcs: &[Src]) {
@@ -47,6 +72,7 @@ impl HazardState {
             }
             if is_valu {
                 self.sgpr_pair_read_by_valu[r / 2] = true;
+                self.block_valu_reads |= 1u64 << (r / 2);
             }
             if self.valu_wr_pending[r] {
                 if r == 0x6a || r == 0x6b {
