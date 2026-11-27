@@ -235,8 +235,14 @@ pub(crate) fn rreg32_smn<P: Platform>(p: &P, ips: &IpTable, smn_addr: u32) -> Re
     Ok(rreg32(p, data))
 }
 
+/// Make what the cpu wrote to vram the gpu's to read. The write-combining
+/// buffers drain into the host data path first, then the path is flushed:
+/// amdgpu's order (`mb()` then `amdgpu_device_flush_hdp`,
+/// `amdgpu_gart.c:499-501`). Flushed first, the path would be flushed of
+/// bytes that had not reached it.
 pub(crate) fn flush_hdp<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
     let reg = ips.reg_offset(NBIF_HWID, BIF_BX_PF0_HDP_MEM_COHERENCY_FLUSH_CNTL)?;
+    p.write_barrier();
     wreg32(p, reg, 0);
     flush_mmio_read(p, reg);
     Ok(())

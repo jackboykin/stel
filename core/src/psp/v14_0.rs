@@ -529,7 +529,6 @@ impl PspContext {
         )?;
         p.vram_write32(frame_off + PSP_RB_FRAME_FENCE_VALUE, seq)?;
         flush_hdp(p, ips)?;
-        p.write_barrier();
 
         let next_wptr = (cur_wptr + frame_dw) % ring_size_dw;
         wreg32(p, c67, next_wptr);
