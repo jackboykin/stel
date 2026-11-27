@@ -1,11 +1,3 @@
-//! The describe host: the Vulkan icd over a card that is only described.
-//!
-//! It opens nothing. The card is navi 48 as its own discovery table and its
-//! pci id and vram size state it, so what the driver reports before a device
-//! exists can be read without the card; every call that would need the card
-//! is refused.
-
-// The driver's `vk_icd*` exports reach the shared object only if it is linked.
 extern crate stel_vk;
 
 use stel_core::discovery::parse_discovery_binary;
@@ -13,7 +5,6 @@ use stel_core::error::{Error, ErrorKind};
 use stel_core::iface::{Blocks, IndirectBuffer, Interface, Memory, Queue};
 use stel_core::props::DeviceProps;
 
-/// navi 48's discovery table, read from amdgpu's debugfs `amdgpu_discovery`.
 const DISCOVERY: &[u8] = include_bytes!("../../../core/testdata/navi48-discovery.bin");
 
 const VENDOR_ID: u16 = 0x1002;

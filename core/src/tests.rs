@@ -37,12 +37,12 @@ use super::vm_defs::{
     AMDGPU_PTE_WRITEABLE, MTYPE_NC, MTYPE_UC,
 };
 
-/// The card's own table parses to what amdgpu's sysfs `ip_discovery` and
+/// navi 48's table parses to what amdgpu's sysfs `ip_discovery` and
 /// the rx 9070 xt's published 64 compute units say it holds.
 #[test]
 fn discovery_reads_the_cards_own_table() {
     let mut props = DeviceProps::new();
-    parse_discovery_binary(NAVI48_DISCOVERY, &mut props).expect("the card's table parses");
+    parse_discovery_binary(NAVI48_DISCOVERY, &mut props).expect("navi 48's table parses");
 
     let ip = |hw_id| props.ips.find(hw_id, 0).expect("ip block present");
     let bases = |hw_id| {

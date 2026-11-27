@@ -32,7 +32,6 @@ pub const MOCK_DOORBELL_BAR: u64 = 0x0000_00fc_0000_0000;
 const MOCK_FW_RESERVE_BYTES: u64 = 34 * 1024 * 1024;
 const MOCK_FW_RESERVE_EXT_BYTES: u64 = 4 * 1024 * 1024;
 
-/// The card's own discovery table, read from amdgpu's debugfs `amdgpu_discovery`.
 pub const NAVI48_DISCOVERY: &[u8] = include_bytes!("../testdata/navi48-discovery.bin");
 
 // Register bases as the card's table lists them (and amdgpu's sysfs

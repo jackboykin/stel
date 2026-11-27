@@ -19,4 +19,5 @@ step core-no-std nice cargo build -p stel-core
 step extract-regs python3 tools/extract-regs/extract.py --linux $R/linux-v7.3 --check
 step extract-mesa python3 tools/extract-mesa/extract.py --mesa $R/mesa --check
 step extract-vk python3 tools/extract-vk/extract.py --headers $R/Vulkan-Headers --check
+step discovery sh -c "cc -std=c11 -Wall -Werror -I $R/linux-v7.3/drivers/gpu/drm/amd/include -o $O/discovery core/testdata/navi48-discovery.c && $O/discovery | cmp - core/testdata/navi48-discovery.bin"
 exit $bad
