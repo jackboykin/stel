@@ -62,7 +62,9 @@ fn start_queue(dev: &Device) -> Result<(), VkResult> {
     let gc = dev.shared.props.gc;
     let ring_info = preamble::rings(&gc);
     let rings = dev.alloc(ring_info.bytes, 64 << 10)?;
-    let _ = dev.rings.set((rings.va, ring_info.bytes as u32));
+    dev.rings
+        .set((rings.va, ring_info.bytes as u32))
+        .map_err(|_| VK_ERROR_INITIALIZATION_FAILED)?;
     let words = preamble::build(&preamble::Env {
         gc,
         rings_va: rings.va,

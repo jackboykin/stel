@@ -162,9 +162,12 @@ impl Heap {
 
     pub(crate) fn release(&mut self, card: &mut dyn Interface) {
         for slab in self.slabs.drain(..) {
-            // The device is going away; a failure is logged by the card and
-            // its blocks stay reserved, which is the safe side.
-            let _ = card.free(slab.mem);
+            // The device is going away; a slab that will not free keeps its
+            // blocks reserved, which is the safe side.
+            let va = slab.mem.va;
+            if let Err(e) = card.free(slab.mem) {
+                eprintln!("[stel-vk] releasing the slab at {va:#x}: {e}");
+            }
         }
     }
 }
