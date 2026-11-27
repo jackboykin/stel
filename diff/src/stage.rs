@@ -168,7 +168,11 @@ fn check_one(model: u32, words: &[u32], l: &PipelineLayoutDesc) -> CheckOutcome 
     let Ok((code, exec_size)) = emitted else {
         return CheckOutcome::Refused;
     };
-    match gfx12::waitcheck::check(&code[..exec_size / 4]) {
+    let exec = &code[..exec_size / 4];
+    if let Err(e) = gfx12::waitcheck::check(exec) {
+        return CheckOutcome::Failed(format!("{e}"));
+    }
+    match gfx12::hazardcheck::check(exec) {
         Ok(()) => CheckOutcome::Ok,
         Err(e) => CheckOutcome::Failed(format!("{e}")),
     }
