@@ -237,17 +237,18 @@ pub struct Sampler {
     pub mag_filter: u32,
     pub min_filter: u32,
     pub mip_filter: u32,
-    pub min_lod: f32,
-    pub max_lod: f32,
-    pub lod_bias: f32,
+    /// The three lods are fixed point, in 256ths of a level.
+    pub min_lod: i32,
+    pub max_lod: i32,
+    pub lod_bias: i32,
     pub border_color_type: u32,
 }
 
-/// A float as unsigned fixed point with 8 fraction bits, clamped to
-/// `0..=max` first (`util_unsigned_fixed`).
-fn ufixed8(v: f32, max: f32) -> u32 {
-    (v.clamp(0.0, max) * 256.0) as u32
-}
+/// The lod fields hold 0 to 17 levels, and the bias -32 to 31
+/// (`ac_build_sampler_descriptor`).
+const LOD_MAX: i32 = 17 << 8;
+const LOD_BIAS_MIN: i32 = -32 << 8;
+const LOD_BIAS_MAX: i32 = 31 << 8;
 
 /// A sampler descriptor, as `ac_build_sampler_descriptor` builds it for
 /// gfx12, with single-level anisotropy and no custom border colour.
@@ -280,10 +281,17 @@ pub fn sampler(s: &Sampler) -> [u32; SQ_IMG_SAMP_DWORDS] {
     );
     w0 = field_set(w0, d::SQ_IMG_SAMP_WORD0_TRUNC_COORD, s.trunc_coord as u32);
     w0 = field_set(w0, d::SQ_IMG_SAMP_WORD0_FILTER_MODE, s.filter_mode);
-    let mut w1 = field_set(0, d::SQ_IMG_SAMP_WORD1_MIN_LOD, ufixed8(s.min_lod, 17.0));
-    w1 = field_set(w1, d::SQ_IMG_SAMP_WORD1_MAX_LOD, ufixed8(s.max_lod, 17.0));
-    // Signed fixed point, truncated toward zero (`util_signed_fixed`).
-    let bias = (s.lod_bias.clamp(-32.0, 31.0) * 256.0) as i32 as u32;
+    let mut w1 = field_set(
+        0,
+        d::SQ_IMG_SAMP_WORD1_MIN_LOD,
+        s.min_lod.clamp(0, LOD_MAX) as u32,
+    );
+    w1 = field_set(
+        w1,
+        d::SQ_IMG_SAMP_WORD1_MAX_LOD,
+        s.max_lod.clamp(0, LOD_MAX) as u32,
+    );
+    let bias = s.lod_bias.clamp(LOD_BIAS_MIN, LOD_BIAS_MAX) as u32;
     let mut w2 = field_set(0, d::SQ_IMG_SAMP_WORD2_LOD_BIAS, bias);
     w2 = field_set(w2, d::SQ_IMG_SAMP_WORD2_XY_MAG_FILTER, s.mag_filter);
     w2 = field_set(w2, d::SQ_IMG_SAMP_WORD2_XY_MIN_FILTER, s.min_filter);

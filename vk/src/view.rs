@@ -219,6 +219,12 @@ pub(crate) unsafe extern "system" fn destroy_buffer_view(
     unsafe { drop_handle::<BufferView>(v) };
 }
 
+/// A level of detail as fixed point in 256ths, truncated toward zero
+/// (`util_signed_fixed`); the core clamps it to what the field holds.
+fn lod_fixed(lod: f32) -> i32 {
+    (lod * 256.0) as i32
+}
+
 /// A sampler's fields by radv's rules (`radv_make_sampler_descriptor`).
 /// `conformant` is the card's own coordinate truncation, under which every
 /// sampler may truncate; otherwise only nearest-only samplers do.
@@ -292,9 +298,9 @@ pub(crate) fn sampler(
         } else {
             r::SQ_TEX_MIP_FILTER_POINT
         },
-        min_lod: s.minLod,
-        max_lod: s.maxLod,
-        lod_bias: s.mipLodBias,
+        min_lod: lod_fixed(s.minLod),
+        max_lod: lod_fixed(s.maxLod),
+        lod_bias: lod_fixed(s.mipLodBias),
         border_color_type,
     }
 }

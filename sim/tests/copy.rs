@@ -339,9 +339,9 @@ fn blit_sampler(linear: bool) -> Sampler {
         mag_filter: filter,
         min_filter: filter,
         mip_filter: r::SQ_TEX_MIP_FILTER_POINT,
-        min_lod: 0.0,
-        max_lod: 0.0,
-        lod_bias: 0.0,
+        min_lod: 0,
+        max_lod: 0,
+        lod_bias: 0,
         border_color_type: r::SQ_TEX_BORDER_COLOR_TRANS_BLACK,
     }
 }

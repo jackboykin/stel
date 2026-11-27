@@ -5,6 +5,8 @@
 //! `crate::` path.
 
 #![no_std]
+// A kernel gives the core no float registers.
+#![deny(clippy::float_arithmetic)]
 
 #[cfg(any(test, feature = "mock"))]
 extern crate std;
