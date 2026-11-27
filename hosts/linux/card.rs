@@ -291,7 +291,7 @@ fn bring_up_into(
         // SAFETY: `out` points to `Card.props`, exclusive before initial publication.
         unsafe { core::ptr::copy_nonoverlapping(dev.props(), out, 1) };
     }
-    Ok(dev.irq_handler())
+    dev.irq_handler()
 }
 
 #[unsafe(no_mangle)]

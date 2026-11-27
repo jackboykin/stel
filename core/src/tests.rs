@@ -294,7 +294,7 @@ fn cold_bring_up_satisfies_oracle_invariants_and_lands_pm4_write() {
         assert_eq!(got, expected);
     }
 
-    let mut irq = dev.irq_handler();
+    let mut irq = dev.irq_handler().unwrap();
     let ring_off = irq.ring_vram_offset();
     let wptr_off = irq.wptr_vram_offset();
     dev.platform()
@@ -380,7 +380,7 @@ impl IrqIo for OverflowedIh<'_> {
 #[test]
 fn an_overflowed_interrupt_ring_resumes_at_its_oldest_entry_and_drains() {
     let dev = Device::bring_up(MockPlatform::new(false, true)).expect("cold bring-up");
-    let mut irq = dev.irq_handler();
+    let mut irq = dev.irq_handler().unwrap();
     let ips = &dev.props().ips;
     let (ring, wb) = (irq.ring_vram_offset(), irq.wptr_vram_offset());
     // The hardware wrote up to 0x20 and lapped the reader: the oldest entry

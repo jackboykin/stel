@@ -331,8 +331,9 @@ impl<P: Platform> Device<P> {
         smu.read_metrics(&self.platform, &self.props.ips, self.smu_table_vram)
     }
 
-    pub fn irq_handler(&self) -> IrqHandler {
-        self.irq.expect("irq handler initialized at bring-up")
+    pub fn irq_handler(&self) -> Result<IrqHandler, Error> {
+        self.irq
+            .ok_or(ErrorKind::InvalidArgument.at("irq handler live", 0u8, 0u8))
     }
 
     pub fn create_address_space(&mut self) -> Result<AddressSpace, Error> {
