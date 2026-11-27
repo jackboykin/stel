@@ -26,11 +26,13 @@ mkdir -p $O
 arm64="RUSTC_BOOTSTRAP=1 RUSTFLAGS=-Dwarnings __CARGO_TESTS_ONLY_SRC_ROOT=${RUST_LIB_SRC:-} cargo check -Zbuild-std"
 # Every shell file: the ones shfmt knows by name or first line, and the guest's, which busybox runs.
 shell='$(git ls-files | xargs shfmt -f) $(git ls-files scripts/guest)'
+# Every C file, listed when the step runs: a list written out here would break the table's lines.
+c='$(git ls-files "*.c" "*.h" "*.cpp")'
 
 # name | cost | in the gate | command
 steps() {
   cat << E
-fmt|under a second|gate|cargo fmt --all --check && ruff format --check . && shfmt -i 2 -sr -d $shell && alejandra --quiet --check . && clang-format --dry-run --Werror $(git ls-files "*.c" "*.h" "*.cpp")
+fmt|under a second|gate|cargo fmt --all --check && ruff format --check . && shfmt -i 2 -sr -d $shell && alejandra --quiet --check . && clang-format --dry-run --Werror $c
 lint|under a second|gate|cargo lint
 check|seconds|gate|cargo check --workspace --all-targets && $arm64=core,alloc --target aarch64-unknown-none -p stel-core -p stel-compiler -p stel-sim && $arm64=std --target aarch64-unknown-linux-gnu -p stel-compiler -p stel-vk
 clippy|a minute|gate|cargo clippy --workspace --all-targets -- -D warnings
