@@ -16,8 +16,21 @@ use super::nbif::v6_3_1_regs as nbif;
 use super::platform::{Barrier, DmaBuf, LogLevel, Platform};
 use super::psp::gfx_if_defs::MBOX_READY_FLAG;
 use super::psp::v14_0_regs as psp_r;
-use super::reg::{Reg, RegAt};
+use super::reg::RegAt;
 use super::vm_defs::{AMDGPU_PTE_READABLE, AMDGPU_PTE_VALID, AMDGPU_PTE_WRITEABLE};
+
+/// A register's address on the mock's card, settled as the mock is built:
+/// a register whose base the mock does not list does not compile.
+macro_rules! reg_addr {
+    ($bases:expr, $reg:expr $(,)?) => {
+        const {
+            match $reg.at($bases) {
+                Some(at) => at.dword(),
+                None => panic!("the mock lists no base for the register"),
+            }
+        }
+    };
+}
 
 mod firmware;
 mod ih;
@@ -50,12 +63,6 @@ const BASE_MMHUB: &[u32] = &[0x0001_a000, 0x0240_8800];
 const BASE_NBIF: &[u32] = &[0x0000_0000, 0x0000_0014, 0x0000_0d20, 0x0001_0400];
 const BASE_OSSSYS: &[u32] = &[0x0000_10a0, 0x0240_a000];
 const BASE_DMU: &[u32] = &[0x0000_0012, 0x0000_00c0, 0x0000_34c0, 0x0000_9000];
-
-fn reg_addr(bases: &[u32], reg: Reg) -> u32 {
-    reg.at(bases)
-        .expect("the mock has the register's base")
-        .dword()
-}
 
 #[derive(Clone, Copy, Default)]
 struct MappedUserQueue {
@@ -460,112 +467,116 @@ impl MockPlatform {
 
         // Power-on register defaults from Linux v7.3 headers/sources.
         st.regs.insert(
-            reg_addr(BASE_NBIF, nbif::RCC_STRAP0_RCC_DEV0_EPF0_STRAP0),
+            reg_addr!(BASE_NBIF, nbif::RCC_STRAP0_RCC_DEV0_EPF0_STRAP0),
             1 << 24,
         );
         st.regs.insert(MMMP0_SMN_C2PMSG_33.dword(), 0x8000_0000);
         st.regs
             .insert(MMRCC_CONFIG_MEMSIZE.dword(), (MOCK_VRAM_BYTES >> 20) as u32);
         st.regs.insert(
-            reg_addr(BASE_MMHUB, mh::MMMC_VM_FB_LOCATION_BASE),
+            reg_addr!(BASE_MMHUB, mh::MMMC_VM_FB_LOCATION_BASE),
             (MOCK_MC_BASE >> 24) as u32,
         );
         // Non-zero FB_OFFSET catches any bug that wrongly adds `fb_offset` to `mc_base`
         // OR forgets to add `fb_offset` to physical VRAM page-table addresses.
         st.regs.insert(
-            reg_addr(BASE_MMHUB, mh::MMMC_VM_FB_OFFSET),
+            reg_addr!(BASE_MMHUB, mh::MMMC_VM_FB_OFFSET),
             (MOCK_FB_OFFSET >> 24) as u32,
         );
         st.regs.insert(
-            reg_addr(BASE_MMHUB, mh::MMVM_L2_CNTL3),
+            reg_addr!(BASE_MMHUB, mh::MMVM_L2_CNTL3),
             mh::MMVM_L2_CNTL3_DEFAULT,
         );
         st.regs.insert(
-            reg_addr(BASE_MMHUB, mh::MMVM_L2_CNTL4),
+            reg_addr!(BASE_MMHUB, mh::MMVM_L2_CNTL4),
             mh::MMVM_L2_CNTL4_DEFAULT,
         );
         st.regs.insert(
-            reg_addr(BASE_MMHUB, mh::MMVM_L2_CNTL5),
+            reg_addr!(BASE_MMHUB, mh::MMVM_L2_CNTL5),
             mh::MMVM_L2_CNTL5_DEFAULT,
         );
         st.regs.insert(
-            reg_addr(BASE_GC, gh::GCMC_VM_FB_LOCATION_BASE),
+            reg_addr!(BASE_GC, gh::GCMC_VM_FB_LOCATION_BASE),
             (MOCK_MC_BASE >> 24) as u32,
         );
         st.regs.insert(
-            reg_addr(BASE_GC, gh::GCVM_L2_CNTL3),
+            reg_addr!(BASE_GC, gh::GCVM_L2_CNTL3),
             gh::GCVM_L2_CNTL3_DEFAULT,
         );
         st.regs.insert(
-            reg_addr(BASE_GC, gh::GCVM_L2_CNTL4),
+            reg_addr!(BASE_GC, gh::GCVM_L2_CNTL4),
             gh::GCVM_L2_CNTL4_DEFAULT,
         );
         st.regs.insert(
-            reg_addr(BASE_GC, gh::GCVM_L2_CNTL5),
+            reg_addr!(BASE_GC, gh::GCVM_L2_CNTL5),
             gh::GCVM_L2_CNTL5_DEFAULT,
         );
         st.regs
-            .insert(reg_addr(BASE_GC, gc::GB_ADDR_CONFIG), 0x0000_0345);
-        st.regs.insert(reg_addr(BASE_GC, gc::CP_STAT), 0);
+            .insert(reg_addr!(BASE_GC, gc::GB_ADDR_CONFIG), 0x0000_0345);
+        st.regs.insert(reg_addr!(BASE_GC, gc::CP_STAT), 0);
         // Medium grain gating is "disabled by HW by default" (gfx_v12_0.c,
         // `update_medium_grain_clock_gating`): the overrides start set.
         st.regs.insert(
-            reg_addr(BASE_GC, gc::RLC_CGTT_MGCG_OVERRIDE),
+            reg_addr!(BASE_GC, gc::RLC_CGTT_MGCG_OVERRIDE),
             gc::RLC_CGTT_MGCG_OVERRIDE_GFXIP_MGCG_OVERRIDE.mask()
                 | gc::RLC_CGTT_MGCG_OVERRIDE_GFXIP_FGCG_OVERRIDE.mask()
                 | gc::RLC_CGTT_MGCG_OVERRIDE_GFXIP_CGCG_OVERRIDE.mask(),
         );
         st.regs
-            .insert(reg_addr(BASE_GC, gc::CP_MES_GP3_LO), 0x0000_0097);
+            .insert(reg_addr!(BASE_GC, gc::CP_MES_GP3_LO), 0x0000_0097);
 
         let mm_eng_dist =
             mh::MMVM_INVALIDATE_ENG1_REQ.offset() - mh::MMVM_INVALIDATE_ENG0_REQ.offset();
         st.regs.insert(
-            reg_addr(BASE_MMHUB, mh::MMVM_INVALIDATE_ENG0_SEM) + mm_eng_dist * 17,
+            reg_addr!(BASE_MMHUB, mh::MMVM_INVALIDATE_ENG0_SEM) + mm_eng_dist * 17,
             1,
         );
 
         st.regs.insert(
-            reg_addr(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_35),
+            reg_addr!(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_35),
             MBOX_READY_FLAG,
         );
         st.regs.insert(
-            reg_addr(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_64),
+            reg_addr!(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_64),
             MBOX_READY_FLAG,
         );
         st.regs.insert(
-            reg_addr(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_81),
+            reg_addr!(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_81),
             if warm_sos_alive { 0x003a_1214 } else { 0 },
         );
         // Cold SMU starts with C2PMSG_90 = 0 and INTERRUPTS_ENABLED = 0.
         st.regs
-            .insert(reg_addr(BASE_MP1, psp_r::MP1_SMN_C2PMSG_90), 0);
+            .insert(reg_addr!(BASE_MP1, psp_r::MP1_SMN_C2PMSG_90), 0);
         st.regs
-            .insert(reg_addr(BASE_MP1, psp_r::MP1_SMN_C2PMSG_82), 0);
+            .insert(reg_addr!(BASE_MP1, psp_r::MP1_SMN_C2PMSG_82), 0);
 
         if lit_scanout {
-            st.regs.insert(reg_addr(BASE_DMU, dcn::OTG0_OTG_CONTROL), 1);
             st.regs
-                .insert(reg_addr(BASE_DMU, dcn::HUBP0_DCHUBP_CNTL), 0);
+                .insert(reg_addr!(BASE_DMU, dcn::OTG0_OTG_CONTROL), 1);
+            st.regs
+                .insert(reg_addr!(BASE_DMU, dcn::HUBP0_DCHUBP_CNTL), 0);
             st.regs.insert(
-                reg_addr(BASE_DMU, dcn::HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION),
+                reg_addr!(BASE_DMU, dcn::HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION),
                 3840 | (2160 << 16),
             );
-            st.regs
-                .insert(reg_addr(BASE_DMU, dcn::HUBPREQ0_DCSURF_SURFACE_PITCH), 3839);
             st.regs.insert(
-                reg_addr(BASE_DMU, dcn::HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS),
+                reg_addr!(BASE_DMU, dcn::HUBPREQ0_DCSURF_SURFACE_PITCH),
+                3839,
+            );
+            st.regs.insert(
+                reg_addr!(BASE_DMU, dcn::HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS),
                 MOCK_MC_BASE as u32,
             );
             st.regs.insert(
-                reg_addr(BASE_DMU, dcn::HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH),
+                reg_addr!(BASE_DMU, dcn::HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH),
                 (MOCK_MC_BASE >> 32) as u32,
             );
             st.vram[0..4].copy_from_slice(&0x5ca0_1234u32.to_le_bytes());
         } else {
-            st.regs.insert(reg_addr(BASE_DMU, dcn::OTG0_OTG_CONTROL), 0);
             st.regs
-                .insert(reg_addr(BASE_DMU, dcn::HUBP0_DCHUBP_CNTL), 1 << 1);
+                .insert(reg_addr!(BASE_DMU, dcn::OTG0_OTG_CONTROL), 0);
+            st.regs
+                .insert(reg_addr!(BASE_DMU, dcn::HUBP0_DCHUBP_CNTL), 1 << 1);
         }
 
         let tmr_off = MOCK_VRAM_BYTES - (DISCOVERY_TMR_OFFSET as usize);
@@ -629,7 +640,7 @@ impl MockPlatform {
         let st = self.state.borrow();
         let mes_cntl = *st
             .regs
-            .get(&reg_addr(BASE_GC, gc::CP_MES_CNTL))
+            .get(&reg_addr!(BASE_GC, gc::CP_MES_CNTL))
             .unwrap_or(&0);
         assert_ne!(
             mes_cntl & gc::CP_MES_CNTL_MES_HALT.mask(),
@@ -646,7 +657,7 @@ impl MockPlatform {
 
         let me_cntl = *st
             .regs
-            .get(&reg_addr(BASE_GC, gc::CP_ME_CNTL))
+            .get(&reg_addr!(BASE_GC, gc::CP_ME_CNTL))
             .unwrap_or(&0);
         assert_eq!(
             me_cntl & (gc::CP_ME_CNTL_PFP_HALT.mask() | gc::CP_ME_CNTL_ME_HALT.mask()),
@@ -656,7 +667,7 @@ impl MockPlatform {
 
         let mec_cntl = *st
             .regs
-            .get(&reg_addr(BASE_GC, gc::CP_MEC_RS64_CNTL))
+            .get(&reg_addr!(BASE_GC, gc::CP_MEC_RS64_CNTL))
             .unwrap_or(&0);
         assert_ne!(
             mec_cntl & gc::CP_MEC_RS64_CNTL_MEC_HALT.mask(),
@@ -666,7 +677,7 @@ impl MockPlatform {
 
         let ih_cntl = *st
             .regs
-            .get(&reg_addr(BASE_OSSSYS, ih_r::IH_RB_CNTL))
+            .get(&reg_addr!(BASE_OSSSYS, ih_r::IH_RB_CNTL))
             .unwrap_or(&0);
         assert_eq!(
             ih_cntl & ih_r::IH_RB_CNTL_RB_ENABLE.mask(),
@@ -676,7 +687,7 @@ impl MockPlatform {
 
         let psp_ring_sz = *st
             .regs
-            .get(&reg_addr(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_71))
+            .get(&reg_addr!(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_71))
             .unwrap_or(&0);
         assert_eq!(psp_ring_sz, 0, "PSP KM ring must be destroyed on teardown");
         assert!(
@@ -732,14 +743,14 @@ impl MockPlatform {
         self.state
             .borrow_mut()
             .regs
-            .insert(reg_addr(BASE_MMHUB, mh::MMMC_VM_FB_LOCATION_BASE), 0);
+            .insert(reg_addr!(BASE_MMHUB, mh::MMMC_VM_FB_LOCATION_BASE), 0);
     }
 
     pub fn mmhub_ctx0_written(&self) -> bool {
         self.state
             .borrow()
             .regs
-            .contains_key(&reg_addr(BASE_MMHUB, mh::MMVM_CONTEXT0_CNTL))
+            .contains_key(&reg_addr!(BASE_MMHUB, mh::MMVM_CONTEXT0_CNTL))
     }
 
     pub fn gc_touched_before_autoload(&self) -> bool {
@@ -828,8 +839,7 @@ impl MockPlatform {
         // for GC 12.0.1 (`gfx_v12_0_update_gfx_clock_gating`, gfx_v12_0.c:4344;
         // cg_flags in soc24.c:368). Ungated, the card idled at about 270 W
         // with the smu seeing 100% gfx activity; gated, at 7 W.
-        let rd = |reg| *st.regs.get(&reg_addr(BASE_GC, reg)).unwrap_or(&0);
-        let cgcg = rd(gc::RLC_CGCG_CGLS_CTRL);
+        let cgcg = st.reg(reg_addr!(BASE_GC, gc::RLC_CGCG_CGLS_CTRL));
         assert!(
             cgcg & gc::RLC_CGCG_CGLS_CTRL_CGCG_EN.mask() != 0
                 && cgcg & gc::RLC_CGCG_CGLS_CTRL_CGLS_EN.mask() != 0,
@@ -838,7 +848,7 @@ impl MockPlatform {
         let overrides = gc::RLC_CGTT_MGCG_OVERRIDE_GFXIP_CGCG_OVERRIDE.mask()
             | gc::RLC_CGTT_MGCG_OVERRIDE_GFXIP_MGCG_OVERRIDE.mask()
             | gc::RLC_CGTT_MGCG_OVERRIDE_GFXIP_FGCG_OVERRIDE.mask();
-        let ov = rd(gc::RLC_CGTT_MGCG_OVERRIDE);
+        let ov = st.reg(reg_addr!(BASE_GC, gc::RLC_CGTT_MGCG_OVERRIDE));
         assert_eq!(
             ov & overrides,
             0,
@@ -856,14 +866,14 @@ impl MockPlatform {
         );
 
         assert_eq!(
-            st.regs.get(&reg_addr(
+            st.regs.get(&reg_addr!(
                 BASE_NBIF,
                 nbif::GDC_S2A0_S2A_DOORBELL_ENTRY_0_CTRL
             )),
             Some(&0x3000_0007)
         );
         assert_eq!(
-            st.regs.get(&reg_addr(
+            st.regs.get(&reg_addr!(
                 BASE_NBIF,
                 nbif::GDC_S2A0_S2A_DOORBELL_ENTRY_3_CTRL
             )),
@@ -871,7 +881,7 @@ impl MockPlatform {
         );
         let p1 = *st
             .regs
-            .get(&reg_addr(
+            .get(&reg_addr!(
                 BASE_NBIF,
                 nbif::GDC_S2A0_S2A_DOORBELL_ENTRY_1_CTRL,
             ))
@@ -879,21 +889,27 @@ impl MockPlatform {
         assert_eq!(p1 & 1, 1, "NBIF S2A port 1 (IH) not enabled");
         let hdp_mem = *st
             .regs
-            .get(&reg_addr(BASE_NBIF, nbif::BIF_BX0_REMAP_HDP_MEM_FLUSH_CNTL))
+            .get(&reg_addr!(
+                BASE_NBIF,
+                nbif::BIF_BX0_REMAP_HDP_MEM_FLUSH_CNTL
+            ))
             .unwrap_or(&0);
         let hdp_reg = *st
             .regs
-            .get(&reg_addr(BASE_NBIF, nbif::BIF_BX0_REMAP_HDP_REG_FLUSH_CNTL))
+            .get(&reg_addr!(
+                BASE_NBIF,
+                nbif::BIF_BX0_REMAP_HDP_REG_FLUSH_CNTL
+            ))
             .unwrap_or(&0);
         assert_eq!(hdp_reg, hdp_mem + 4, "HDP reg remap must be mem_flush + 4");
         let ih_dummy = *st
             .regs
-            .get(&reg_addr(BASE_NBIF, nbif::BIF_BX0_INTERRUPT_CNTL2))
+            .get(&reg_addr!(BASE_NBIF, nbif::BIF_BX0_INTERRUPT_CNTL2))
             .unwrap_or(&0);
         assert_ne!(ih_dummy, 0, "IH dummy page address must be non-zero");
         let ih_cntl = *st
             .regs
-            .get(&reg_addr(BASE_NBIF, nbif::BIF_BX0_INTERRUPT_CNTL))
+            .get(&reg_addr!(BASE_NBIF, nbif::BIF_BX0_INTERRUPT_CNTL))
             .unwrap_or(&0);
         assert_eq!(
             ih_cntl & nbif::BIF_BX0_INTERRUPT_CNTL_IH_REQ_NONSNOOP_EN.mask(),
@@ -903,11 +919,11 @@ impl MockPlatform {
 
         let mm_l2_3 = *st
             .regs
-            .get(&reg_addr(BASE_MMHUB, mh::MMVM_L2_CNTL3))
+            .get(&reg_addr!(BASE_MMHUB, mh::MMVM_L2_CNTL3))
             .unwrap_or(&0);
         let gc_l2_3 = *st
             .regs
-            .get(&reg_addr(BASE_GC, gh::GCVM_L2_CNTL3))
+            .get(&reg_addr!(BASE_GC, gh::GCVM_L2_CNTL3))
             .unwrap_or(&0);
         assert_eq!(
             mm_l2_3 & 0x8010_0000,
@@ -921,14 +937,14 @@ impl MockPlatform {
         );
         let mm_pf_lo = *st
             .regs
-            .get(&reg_addr(
+            .get(&reg_addr!(
                 BASE_MMHUB,
                 mh::MMVM_L2_PROTECTION_FAULT_DEFAULT_ADDR_LO32,
             ))
             .unwrap_or(&0);
         let gc_pf_lo = *st
             .regs
-            .get(&reg_addr(
+            .get(&reg_addr!(
                 BASE_GC,
                 gh::GCVM_L2_PROTECTION_FAULT_DEFAULT_ADDR_LO32,
             ))
@@ -943,11 +959,11 @@ impl MockPlatform {
         );
         let mm_pf2 = *st
             .regs
-            .get(&reg_addr(BASE_MMHUB, mh::MMVM_L2_PROTECTION_FAULT_CNTL2))
+            .get(&reg_addr!(BASE_MMHUB, mh::MMVM_L2_PROTECTION_FAULT_CNTL2))
             .unwrap_or(&0);
         let gc_pf2 = *st
             .regs
-            .get(&reg_addr(BASE_GC, gh::GCVM_L2_PROTECTION_FAULT_CNTL2))
+            .get(&reg_addr!(BASE_GC, gh::GCVM_L2_PROTECTION_FAULT_CNTL2))
             .unwrap_or(&0);
         assert_ne!(mm_pf2 & (1 << 18), 0, "MMHUB FAULT_CNTL2 retry bit not set");
         assert_ne!(
@@ -956,14 +972,14 @@ impl MockPlatform {
             "GFXHUB FAULT_CNTL2 retry bit not set"
         );
         assert_eq!(
-            st.regs.get(&reg_addr(
+            st.regs.get(&reg_addr!(
                 BASE_MMHUB,
                 mh::MMVM_CONTEXT0_PAGE_TABLE_START_ADDR_LO32
             )),
             Some(&0)
         );
         assert_eq!(
-            st.regs.get(&reg_addr(
+            st.regs.get(&reg_addr!(
                 BASE_MMHUB,
                 mh::MMVM_CONTEXT0_PAGE_TABLE_END_ADDR_LO32
             )),
@@ -971,14 +987,14 @@ impl MockPlatform {
         );
         let mm_ctx0_base = (*st
             .regs
-            .get(&reg_addr(
+            .get(&reg_addr!(
                 BASE_MMHUB,
                 mh::MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32,
             ))
             .unwrap_or(&0) as u64)
             | ((*st
                 .regs
-                .get(&reg_addr(
+                .get(&reg_addr!(
                     BASE_MMHUB,
                     mh::MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32,
                 ))
@@ -986,14 +1002,14 @@ impl MockPlatform {
                 << 32);
         let gc_ctx0_base = (*st
             .regs
-            .get(&reg_addr(
+            .get(&reg_addr!(
                 BASE_GC,
                 gh::GCVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32,
             ))
             .unwrap_or(&0) as u64)
             | ((*st
                 .regs
-                .get(&reg_addr(
+                .get(&reg_addr!(
                     BASE_GC,
                     gh::GCVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32,
                 ))
@@ -1014,14 +1030,17 @@ impl MockPlatform {
 
         let db_cfg = *st
             .regs
-            .get(&reg_addr(BASE_GC, gc::DB_MEM_CONFIG))
+            .get(&reg_addr!(BASE_GC, gc::DB_MEM_CONFIG))
             .unwrap_or(&0);
         assert_eq!(
             db_cfg & 0x8000,
             0x8000,
             "golden_settings_gc_12_0 not applied"
         );
-        let grbm_cntl = *st.regs.get(&reg_addr(BASE_GC, gc::GRBM_CNTL)).unwrap_or(&0);
+        let grbm_cntl = *st
+            .regs
+            .get(&reg_addr!(BASE_GC, gc::GRBM_CNTL))
+            .unwrap_or(&0);
         assert_eq!(
             grbm_cntl & 0xfff,
             0xff,
@@ -1029,7 +1048,7 @@ impl MockPlatform {
         );
         let sh_cfg = *st
             .regs
-            .get(&reg_addr(BASE_GC, gc::SH_MEM_CONFIG))
+            .get(&reg_addr!(BASE_GC, gc::SH_MEM_CONFIG))
             .unwrap_or(&0);
         assert_eq!(
             sh_cfg,
@@ -1049,12 +1068,12 @@ impl MockPlatform {
         }
         let csib_len = *st
             .regs
-            .get(&reg_addr(BASE_GC, gc::RLC_CSIB_LENGTH))
+            .get(&reg_addr!(BASE_GC, gc::RLC_CSIB_LENGTH))
             .unwrap_or(&0);
         assert_eq!(csib_len, 75, "RLC_CSIB_LENGTH mismatch");
         let rlc_sched = *st
             .regs
-            .get(&reg_addr(BASE_GC, gc::RLC_CP_SCHEDULERS))
+            .get(&reg_addr!(BASE_GC, gc::RLC_CP_SCHEDULERS))
             .unwrap_or(&0);
         assert_ne!(rlc_sched & 0x80, 0, "RLC_CP_SCHEDULERS bit 7 not set");
         assert!(

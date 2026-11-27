@@ -67,10 +67,15 @@ use super::super::vm_defs::{
 use super::{
     BASE_GC, BASE_MMHUB, BASE_MP0, BASE_MP1, BASE_NBIF, MOCK_FB_OFFSET, MOCK_FW_RESERVE_BYTES,
     MOCK_FW_RESERVE_EXT_BYTES, MOCK_MC_BASE, MOCK_METRICS_COUNTER, MOCK_VRAM_BYTES,
-    MappedUserQueue, OracleState, reg_addr,
+    MappedUserQueue, OracleState,
 };
 
 impl OracleState {
+    /// A register as the card holds it; one never written reads as zero.
+    pub(super) fn reg(&self, at: u32) -> u32 {
+        self.regs.get(&at).copied().unwrap_or(0)
+    }
+
     /// The card reads vram: the gpu, or a firmware.
     pub(super) fn read_u32_vram(&self, off: u64) -> u32 {
         self.staging.read(off, 4);
@@ -121,15 +126,15 @@ impl OracleState {
     }
 
     pub(super) fn is_gc_reg(&self, addr: u32) -> bool {
-        addr == reg_addr(BASE_GC, gc::GRBM_STATUS)
-            || addr == reg_addr(BASE_GC, gc::GRBM_STATUS2)
-            || addr == reg_addr(BASE_GC, gc::GRBM_STATUS3)
-            || addr == reg_addr(BASE_GC, gc::GRBM_GFX_CNTL)
-            || addr == reg_addr(BASE_GC, gc::CP_GFX_ERROR)
-            || addr == reg_addr(BASE_GC, gc::CP_MES_CNTL)
-            || addr == reg_addr(BASE_GC, gc::CP_MES_INSTR_PNTR)
-            || addr == reg_addr(BASE_GC, gc::CP_MES_GP3_LO)
-            || addr == reg_addr(BASE_GC, gh::GCVM_L2_PROTECTION_FAULT_STATUS_LO32)
+        addr == reg_addr!(BASE_GC, gc::GRBM_STATUS)
+            || addr == reg_addr!(BASE_GC, gc::GRBM_STATUS2)
+            || addr == reg_addr!(BASE_GC, gc::GRBM_STATUS3)
+            || addr == reg_addr!(BASE_GC, gc::GRBM_GFX_CNTL)
+            || addr == reg_addr!(BASE_GC, gc::CP_GFX_ERROR)
+            || addr == reg_addr!(BASE_GC, gc::CP_MES_CNTL)
+            || addr == reg_addr!(BASE_GC, gc::CP_MES_INSTR_PNTR)
+            || addr == reg_addr!(BASE_GC, gc::CP_MES_GP3_LO)
+            || addr == reg_addr!(BASE_GC, gh::GCVM_L2_PROTECTION_FAULT_STATUS_LO32)
     }
 
     pub(super) fn handle_mmio_write(&mut self, addr: u32, val: u32) {
@@ -144,9 +149,9 @@ impl OracleState {
             self.gc_touched_before_autoload = true;
         }
         // Detect illegal bare-metal overwrite of GFXHUB FB location registers.
-        if addr == reg_addr(BASE_GC, gh::GCMC_VM_FB_LOCATION_BASE)
-            || addr == reg_addr(BASE_GC, gh::GCMC_VM_FB_LOCATION_TOP)
-            || addr == reg_addr(BASE_GC, gh::GCMC_VM_FB_OFFSET)
+        if addr == reg_addr!(BASE_GC, gh::GCMC_VM_FB_LOCATION_BASE)
+            || addr == reg_addr!(BASE_GC, gh::GCMC_VM_FB_LOCATION_TOP)
+            || addr == reg_addr!(BASE_GC, gh::GCMC_VM_FB_OFFSET)
         {
             self.gfxhub_fb_overwritten = true;
         }
@@ -155,14 +160,14 @@ impl OracleState {
 
         // The RLC acknowledges a safe-mode request by clearing CMD, which
         // amdgpu polls for (`gfx_v12_0_set_safe_mode`, gfx_v12_0.c:4043).
-        if addr == reg_addr(BASE_GC, gc::RLC_SAFE_MODE) {
+        if addr == reg_addr!(BASE_GC, gc::RLC_SAFE_MODE) {
             self.regs.insert(addr, val & !gc::RLC_SAFE_MODE_CMD.mask());
         }
 
-        if addr == reg_addr(BASE_GC, gc::SH_MEM_BASES) {
+        if addr == reg_addr!(BASE_GC, gc::SH_MEM_BASES) {
             let grbm = *self
                 .regs
-                .get(&reg_addr(BASE_GC, gc::GRBM_GFX_CNTL))
+                .get(&reg_addr!(BASE_GC, gc::GRBM_GFX_CNTL))
                 .unwrap_or(&0);
             let vmid =
                 ((grbm & gc::GRBM_GFX_CNTL_VMID.mask()) >> gc::GRBM_GFX_CNTL_VMID.shift()) as usize;
@@ -171,25 +176,25 @@ impl OracleState {
             }
         }
         // Check `RLC_CP_SCHEDULERS` bit 7 is already set when MES pipes are activated.
-        if addr == reg_addr(BASE_GC, gc::CP_MES_CNTL)
+        if addr == reg_addr!(BASE_GC, gc::CP_MES_CNTL)
             && (val & gc::CP_MES_CNTL_MES_PIPE0_ACTIVE.mask()) != 0
         {
             let sched = *self
                 .regs
-                .get(&reg_addr(BASE_GC, gc::RLC_CP_SCHEDULERS))
+                .get(&reg_addr!(BASE_GC, gc::RLC_CP_SCHEDULERS))
                 .unwrap_or(&0);
             if (sched & 0x80) != 0 {
                 self.rlc_sched_before_mes_enable = true;
             }
         }
 
-        if addr == reg_addr(BASE_NBIF, nbif::BIF_BX_PF0_HDP_MEM_COHERENCY_FLUSH_CNTL) {
+        if addr == reg_addr!(BASE_NBIF, nbif::BIF_BX_PF0_HDP_MEM_COHERENCY_FLUSH_CNTL) {
             self.staging.flush();
             return;
         }
 
         // SMN indirect read via NBIF RSMU_INDEX -> RSMU_DATA (`nbif_v6_3_1.c:449-463`).
-        if addr == reg_addr(BASE_NBIF, nbif::BIF_BX_PF0_RSMU_INDEX) {
+        if addr == reg_addr!(BASE_NBIF, nbif::BIF_BX_PF0_RSMU_INDEX) {
             let data_val = if val == (psp_r::MP1_PUBLIC | psp_r::SMNMP1_FIRMWARE_FLAGS) {
                 if self.smu_fw_loaded {
                     if self.smu_fw_ready_polls > 0 {
@@ -204,39 +209,39 @@ impl OracleState {
                 0
             };
             self.regs
-                .insert(reg_addr(BASE_NBIF, nbif::BIF_BX_PF0_RSMU_DATA), data_val);
+                .insert(reg_addr!(BASE_NBIF, nbif::BIF_BX_PF0_RSMU_DATA), data_val);
             return;
         }
 
         // PSP bootloader command (`C2PMSG_35`).
-        if addr == reg_addr(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_35) && (val & MBOX_READY_FLAG) == 0 {
+        if addr == reg_addr!(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_35) && (val & MBOX_READY_FLAG) == 0 {
             self.handle_psp_bootloader(val);
             return;
         }
         // PSP KM ring create / destroy (`C2PMSG_64`).
-        if addr == reg_addr(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_64) && (val & MBOX_READY_FLAG) == 0 {
+        if addr == reg_addr!(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_64) && (val & MBOX_READY_FLAG) == 0 {
             self.handle_psp_ctrl(val);
             return;
         }
         // PSP KM ring wptr (`C2PMSG_67`).
-        if addr == reg_addr(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_67) {
+        if addr == reg_addr!(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_67) {
             self.handle_psp_ring_submit();
             return;
         }
         // SMU debug mailbox write-order tracking (`53` param -> `75` msg -> `54` clear resp).
-        if addr == reg_addr(BASE_MP1, psp_r::MP1_SMN_C2PMSG_53) {
+        if addr == reg_addr!(BASE_MP1, psp_r::MP1_SMN_C2PMSG_53) {
             self.smu_dbg_seq.clear();
             self.smu_dbg_seq.push(53);
             return;
         }
-        if addr == reg_addr(BASE_MP1, psp_r::MP1_SMN_C2PMSG_75) {
+        if addr == reg_addr!(BASE_MP1, psp_r::MP1_SMN_C2PMSG_75) {
             self.smu_dbg_seq.push(75);
             return;
         }
-        if addr == reg_addr(BASE_MP1, psp_r::MP1_SMN_C2PMSG_54) && val == 0 {
+        if addr == reg_addr!(BASE_MP1, psp_r::MP1_SMN_C2PMSG_54) && val == 0 {
             let msg = *self
                 .regs
-                .get(&reg_addr(BASE_MP1, psp_r::MP1_SMN_C2PMSG_75))
+                .get(&reg_addr!(BASE_MP1, psp_r::MP1_SMN_C2PMSG_75))
                 .unwrap_or(&0);
             if msg == DEBUGSMC_MSG_MODE1RESET && self.smu_dbg_seq == [53, 75] {
                 self.handle_mode1_reset();
@@ -244,7 +249,7 @@ impl OracleState {
             return;
         }
         // SMU normal mailbox (`C2PMSG_66`).
-        if addr == reg_addr(BASE_MP1, psp_r::MP1_SMN_C2PMSG_66) {
+        if addr == reg_addr!(BASE_MP1, psp_r::MP1_SMN_C2PMSG_66) {
             self.handle_smu_msg(val);
             return;
         }
@@ -252,33 +257,33 @@ impl OracleState {
             mh::MMVM_INVALIDATE_ENG1_REQ.offset() - mh::MMVM_INVALIDATE_ENG0_REQ.offset();
         let gc_eng_dist =
             gh::GCVM_INVALIDATE_ENG1_REQ.offset() - gh::GCVM_INVALIDATE_ENG0_REQ.offset();
-        if addr == reg_addr(BASE_MMHUB, mh::MMVM_INVALIDATE_ENG0_REQ) + mm_eng_dist * 17 {
+        if addr == reg_addr!(BASE_MMHUB, mh::MMVM_INVALIDATE_ENG0_REQ) + mm_eng_dist * 17 {
             self.regs.insert(
-                reg_addr(BASE_MMHUB, mh::MMVM_INVALIDATE_ENG0_ACK) + mm_eng_dist * 17,
+                reg_addr!(BASE_MMHUB, mh::MMVM_INVALIDATE_ENG0_ACK) + mm_eng_dist * 17,
                 val & 0xffff,
             );
             return;
         }
-        if addr == reg_addr(BASE_GC, gh::GCVM_INVALIDATE_ENG0_REQ) + gc_eng_dist * 17 {
+        if addr == reg_addr!(BASE_GC, gh::GCVM_INVALIDATE_ENG0_REQ) + gc_eng_dist * 17 {
             self.regs.insert(
-                reg_addr(BASE_GC, gh::GCVM_INVALIDATE_ENG0_ACK) + gc_eng_dist * 17,
+                reg_addr!(BASE_GC, gh::GCVM_INVALIDATE_ENG0_ACK) + gc_eng_dist * 17,
                 val & 0xffff,
             );
             return;
         }
-        if addr == reg_addr(BASE_GC, gc::CP_HQD_ACTIVE) && val == 1 {
+        if addr == reg_addr!(BASE_GC, gc::CP_HQD_ACTIVE) && val == 1 {
             let pq_lo = *self
                 .regs
-                .get(&reg_addr(BASE_GC, gc::CP_HQD_PQ_BASE))
+                .get(&reg_addr!(BASE_GC, gc::CP_HQD_PQ_BASE))
                 .unwrap_or(&0) as u64;
             let pq_hi = *self
                 .regs
-                .get(&reg_addr(BASE_GC, gc::CP_HQD_PQ_BASE_HI))
+                .get(&reg_addr!(BASE_GC, gc::CP_HQD_PQ_BASE_HI))
                 .unwrap_or(&0) as u64;
             let ring_mc = (pq_lo | (pq_hi << 32)) << 8;
             let db_ctl = *self
                 .regs
-                .get(&reg_addr(BASE_GC, gc::CP_HQD_PQ_DOORBELL_CONTROL))
+                .get(&reg_addr!(BASE_GC, gc::CP_HQD_PQ_DOORBELL_CONTROL))
                 .unwrap_or(&0);
             self.mes_pipe_ring[1] = ring_mc.saturating_sub(MOCK_MC_BASE);
             self.mes_pipe_db[1] = (db_ctl >> 2) & 0x03ff_ffff;
@@ -288,8 +293,8 @@ impl OracleState {
     }
 
     fn handle_psp_bootloader(&mut self, bl_cmd: u32) {
-        let c35 = reg_addr(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_35);
-        let c36 = reg_addr(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_36);
+        let c35 = reg_addr!(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_35);
+        let c36 = reg_addr!(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_36);
         let mc_addr = (*self.regs.get(&c36).unwrap_or(&0) as u64) << 20;
         let vram_off = mc_addr.saturating_sub(MOCK_MC_BASE);
 
@@ -301,29 +306,29 @@ impl OracleState {
         self.regs.insert(c35, MBOX_READY_FLAG);
         if bl_cmd == PSP_BL__LOAD_SOSDRV {
             self.regs
-                .insert(reg_addr(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_81), 0x003a_1214);
+                .insert(reg_addr!(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_81), 0x003a_1214);
             self.regs.insert(
-                reg_addr(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_64),
+                reg_addr!(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_64),
                 MBOX_READY_FLAG,
             );
         }
     }
 
     fn handle_psp_ctrl(&mut self, val: u32) {
-        let c64 = reg_addr(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_64);
+        let c64 = reg_addr!(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_64);
         if val == GFX_CTRL_CMD_ID_DESTROY_RINGS {
             self.regs
-                .insert(reg_addr(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_71), 0);
+                .insert(reg_addr!(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_71), 0);
             self.regs.insert(c64, MBOX_TOS_RESP_FLAG);
             return;
         }
         let lo = *self
             .regs
-            .get(&reg_addr(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_69))
+            .get(&reg_addr!(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_69))
             .unwrap_or(&0) as u64;
         let hi = *self
             .regs
-            .get(&reg_addr(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_70))
+            .get(&reg_addr!(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_70))
             .unwrap_or(&0) as u64;
         self.psp_ring_vram = (lo | (hi << 32)).saturating_sub(MOCK_MC_BASE);
         self.regs.insert(c64, MBOX_TOS_RESP_FLAG);
@@ -332,7 +337,7 @@ impl OracleState {
     fn handle_psp_ring_submit(&mut self) {
         let wptr_dw = *self
             .regs
-            .get(&reg_addr(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_67))
+            .get(&reg_addr!(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_67))
             .unwrap_or(&0);
         let prev_dw = if wptr_dw == 0 {
             1024 - 16
@@ -404,7 +409,7 @@ impl OracleState {
                             self.smu_interrupts_ready = false;
                             self.smu_fw_ready_polls = 2;
                             self.regs
-                                .insert(reg_addr(BASE_MP1, psp_r::MP1_SMN_C2PMSG_90), 0);
+                                .insert(reg_addr!(BASE_MP1, psp_r::MP1_SMN_C2PMSG_90), 0);
                         }
                     }
                 }
@@ -429,7 +434,7 @@ impl OracleState {
         if self.rlc_autoload_triggered && self.smu_dpm_mask != 0 {
             self.rlc_autoloaded = true;
             self.regs
-                .insert(reg_addr(BASE_GC, gc::RLC_RLCS_BOOTLOAD_STATUS), 1 << 31);
+                .insert(reg_addr!(BASE_GC, gc::RLC_RLCS_BOOTLOAD_STATUS), 1 << 31);
         }
     }
 
@@ -468,25 +473,25 @@ impl OracleState {
         }
         if !self.stall_mode1_c81 {
             self.regs
-                .insert(reg_addr(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_81), 0);
+                .insert(reg_addr!(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_81), 0);
         }
         self.regs.insert(
-            reg_addr(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_35),
+            reg_addr!(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_35),
             MBOX_READY_FLAG,
         );
         self.regs.insert(
-            reg_addr(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_64),
+            reg_addr!(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_64),
             MBOX_READY_FLAG,
         );
         self.regs
-            .insert(reg_addr(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_71), 0);
+            .insert(reg_addr!(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_71), 0);
         self.regs
-            .insert(reg_addr(BASE_MP1, psp_r::MP1_SMN_C2PMSG_90), 0);
+            .insert(reg_addr!(BASE_MP1, psp_r::MP1_SMN_C2PMSG_90), 0);
     }
 
     fn handle_smu_msg(&mut self, msg: u32) {
-        let r_arg = reg_addr(BASE_MP1, psp_r::MP1_SMN_C2PMSG_82);
-        let r_resp = reg_addr(BASE_MP1, psp_r::MP1_SMN_C2PMSG_90);
+        let r_arg = reg_addr!(BASE_MP1, psp_r::MP1_SMN_C2PMSG_82);
+        let r_resp = reg_addr!(BASE_MP1, psp_r::MP1_SMN_C2PMSG_90);
         if !self.smu_fw_loaded || !self.smu_interrupts_ready {
             self.regs.insert(r_resp, PPSMC_RESULT_FAILED);
             return;
@@ -674,7 +679,7 @@ impl OracleState {
                     }
                     let rlc_sched = *self
                         .regs
-                        .get(&reg_addr(BASE_GC, gc::RLC_CP_SCHEDULERS))
+                        .get(&reg_addr!(BASE_GC, gc::RLC_CP_SCHEDULERS))
                         .unwrap_or(&0);
                     if (rlc_sched & 0x80) == 0 {
                         ok = false;

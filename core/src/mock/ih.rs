@@ -20,7 +20,7 @@
 
 use super::super::ih::v7_0_regs as ih;
 use super::super::platform::field_get;
-use super::{BASE_OSSSYS, MOCK_MC_BASE, OracleState, reg_addr};
+use super::{BASE_OSSSYS, MOCK_MC_BASE, OracleState};
 
 const ENTRY_BYTES: u32 = 32;
 
@@ -40,13 +40,9 @@ pub(super) struct Ih {
 }
 
 impl OracleState {
-    fn ih_reg(&self, reg: super::Reg) -> u32 {
-        *self.regs.get(&reg_addr(BASE_OSSSYS, reg)).unwrap_or(&0)
-    }
-
     /// The ring's bytes, if it is enabled.
     fn ih_bytes(&self) -> Option<u32> {
-        let cntl = self.ih_reg(ih::IH_RB_CNTL);
+        let cntl = self.reg(reg_addr!(BASE_OSSSYS, ih::IH_RB_CNTL));
         (field_get(cntl, ih::IH_RB_CNTL_RB_ENABLE) != 0)
             .then(|| 4 << field_get(cntl, ih::IH_RB_CNTL_RB_SIZE))
     }
@@ -55,9 +51,9 @@ impl OracleState {
     /// `pasid` and with the first source data words.
     pub(super) fn ih_raise(&mut self, client: u8, src: u8, pasid: u16, data: [u32; 2]) {
         let Some(bytes) = self.ih_bytes() else { return };
-        let cntl = self.ih_reg(ih::IH_RB_CNTL);
-        let base = u64::from(self.ih_reg(ih::IH_RB_BASE))
-            | u64::from(self.ih_reg(ih::IH_RB_BASE_HI)) << 32;
+        let cntl = self.reg(reg_addr!(BASE_OSSSYS, ih::IH_RB_CNTL));
+        let base = u64::from(self.reg(reg_addr!(BASE_OSSSYS, ih::IH_RB_BASE)))
+            | u64::from(self.reg(reg_addr!(BASE_OSSSYS, ih::IH_RB_BASE_HI))) << 32;
         let ring = (base << 8).wrapping_sub(MOCK_MC_BASE);
         let at = self.ih.wptr;
         self.ih.numbered += 1;
@@ -77,12 +73,12 @@ impl OracleState {
         }
         let wptr = self.ih_wptr();
         if field_get(cntl, ih::IH_RB_CNTL_WPTR_WRITEBACK_ENABLE) != 0 {
-            let wb = u64::from(self.ih_reg(ih::IH_RB_WPTR_ADDR_LO))
-                | u64::from(self.ih_reg(ih::IH_RB_WPTR_ADDR_HI)) << 32;
+            let wb = u64::from(self.reg(reg_addr!(BASE_OSSSYS, ih::IH_RB_WPTR_ADDR_LO)))
+                | u64::from(self.reg(reg_addr!(BASE_OSSSYS, ih::IH_RB_WPTR_ADDR_HI))) << 32;
             self.write_u32_vram(wb.wrapping_sub(MOCK_MC_BASE), wptr);
         }
         self.regs
-            .insert(reg_addr(BASE_OSSSYS, ih::IH_RB_WPTR), wptr);
+            .insert(reg_addr!(BASE_OSSSYS, ih::IH_RB_WPTR), wptr);
         self.ih.msi |= field_get(cntl, ih::IH_RB_CNTL_ENABLE_INTR) != 0;
     }
 
@@ -97,18 +93,18 @@ impl OracleState {
 
     /// The driver wrote one of the interrupt handler's registers.
     pub(super) fn ih_mmio_write(&mut self, addr: u32, val: u32) {
-        if addr == reg_addr(BASE_OSSSYS, ih::IH_RB_CNTL) {
+        if addr == reg_addr!(BASE_OSSSYS, ih::IH_RB_CNTL) {
             let clearing = field_get(val, ih::IH_RB_CNTL_WPTR_OVERFLOW_CLEAR) != 0;
             if clearing && !self.ih.clearing {
                 self.ih.overflow = false;
             }
             self.ih.clearing = clearing;
             self.regs
-                .insert(reg_addr(BASE_OSSSYS, ih::IH_RB_WPTR), self.ih_wptr());
-        } else if addr == reg_addr(BASE_OSSSYS, ih::IH_RB_WPTR) {
+                .insert(reg_addr!(BASE_OSSSYS, ih::IH_RB_WPTR), self.ih_wptr());
+        } else if addr == reg_addr!(BASE_OSSSYS, ih::IH_RB_WPTR) {
             self.ih.wptr = val & !(ENTRY_BYTES - 1);
             self.ih.lapped = false;
-        } else if addr == reg_addr(BASE_OSSSYS, ih::IH_RB_RPTR) {
+        } else if addr == reg_addr!(BASE_OSSSYS, ih::IH_RB_RPTR) {
             self.ih_read_to(val);
         }
     }
@@ -116,7 +112,7 @@ impl OracleState {
     /// A doorbell, which is the ring's read pointer if it is the ring's.
     /// Returns whether it was.
     pub(super) fn ih_doorbell(&mut self, dword_index: u32, val: u64) -> bool {
-        let db = self.ih_reg(ih::IH_DOORBELL_RPTR);
+        let db = self.reg(reg_addr!(BASE_OSSSYS, ih::IH_DOORBELL_RPTR));
         let ours = field_get(db, ih::IH_DOORBELL_RPTR_ENABLE) != 0
             && field_get(db, ih::IH_DOORBELL_RPTR_OFFSET) == dword_index;
         if ours {
@@ -132,7 +128,7 @@ impl OracleState {
         };
         self.ih.rptr = rptr & (bytes - 1) & !(ENTRY_BYTES - 1);
         self.ih.lapped = false;
-        let cntl = self.ih_reg(ih::IH_RB_CNTL);
+        let cntl = self.reg(reg_addr!(BASE_OSSSYS, ih::IH_RB_CNTL));
         if field_get(cntl, ih::IH_RB_CNTL_RPTR_REARM) != 0 && self.ih.rptr != self.ih.wptr {
             self.ih.msi |= field_get(cntl, ih::IH_RB_CNTL_ENABLE_INTR) != 0;
         }

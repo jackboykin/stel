@@ -33,11 +33,14 @@ impl Reg {
 
     /// Where the register is, given its block's bases. `None` when the block
     /// has no such base or the sum does not fit.
-    pub fn at(self, bases: &[u32]) -> Option<RegAt> {
-        bases
-            .get(usize::from(self.base))?
-            .checked_add(self.offset)
-            .map(RegAt)
+    pub const fn at(self, bases: &[u32]) -> Option<RegAt> {
+        let Some((_, [base, ..])) = bases.split_at_checked(self.base as usize) else {
+            return None;
+        };
+        match base.checked_add(self.offset) {
+            Some(dword) => Some(RegAt(dword)),
+            None => None,
+        }
     }
 }
 
