@@ -115,6 +115,52 @@ pub struct Vop3Mods {
     pub omod: u8,
 }
 
+/// A `buffer_load_*` or `buffer_store_*` (3 dwords). `srsrc` is the first
+/// of the 4 sgprs of the `SQ_BUF_RSRC` descriptor (4-aligned), `soffset` an
+/// sgpr or `Sdst::Null` (gfx12 uses `null`, never inline `0`), `offset` an
+/// unsigned 24-bit byte offset.
+#[derive(Debug, Clone, Copy)]
+pub struct VBuffer {
+    pub op: u32,
+    pub vdata: u8,
+    pub vaddr: u8,
+    pub srsrc: u8,
+    pub soffset: Sdst,
+    pub offset: u32,
+    pub offen: bool,
+    pub idxen: bool,
+    pub cpol: Cpol,
+}
+
+/// An `image_load` or `image_store` (`VIMAGE`, 3 dwords). `dim`: 0 = 1D,
+/// 1 = 2D, 2 = 3D, 3 = CUBE, 4 = 1D_ARRAY, 5 = 2D_ARRAY. `srsrc` is the
+/// first of the image's 8 sgprs (4-aligned); `vaddrs` up to 5 coordinate
+/// vgprs (unused slots 0).
+#[derive(Debug, Clone, Copy)]
+pub struct VImage {
+    pub op: u32,
+    pub vdata: u8,
+    pub vaddrs: [u8; 5],
+    pub srsrc: u8,
+    pub dmask: u8,
+    pub dim: u8,
+    pub cpol: Cpol,
+}
+
+/// An `image_sample*` (`VSAMPLE`, 3 dwords): `srsrc` the first of the
+/// image's 8 sgprs, `ssamp` the first of the sampler's 4, both 4-aligned;
+/// up to 4 address vgprs, each its own (unused slots 0).
+#[derive(Debug, Clone, Copy)]
+pub struct VSample {
+    pub op: u32,
+    pub vdata: u8,
+    pub vaddrs: [u8; 4],
+    pub srsrc: u8,
+    pub ssamp: u8,
+    pub dmask: u8,
+    pub dim: u8,
+}
+
 impl Src {
     pub const fn imm_u32(v: u32) -> Self {
         let s = v as i32;
@@ -421,23 +467,18 @@ impl Asm {
         self.emit_lit(&[src0, src1, src2]);
     }
 
-    /// Emit a GFX12 3-dword `buffer_load_b*` or `buffer_store_b*`.
-    /// `srsrc` is the first SGPR of the 4-SGPR `SQ_BUF_RSRC` descriptor (4-aligned).
-    /// `soffset` is an SGPR or `Sdst::Null` (GFX12 uses `null`, never inline `0`).
-    /// `offset` is an unsigned 24-bit byte offset.
-    #[allow(clippy::too_many_arguments)]
-    pub fn vbuffer(
-        &mut self,
-        op: u32,
-        vdata: u8,
-        vaddr: u8,
-        srsrc: u8,
-        soffset: Sdst,
-        offset: u32,
-        offen: bool,
-        idxen: bool,
-        cpol: Cpol,
-    ) {
+    pub fn vbuffer(&mut self, i: VBuffer) {
+        let VBuffer {
+            op,
+            vdata,
+            vaddr,
+            srsrc,
+            soffset,
+            offset,
+            offen,
+            idxen,
+            cpol,
+        } = i;
         self.need(srsrc & 3 == 0, "buffer resource sgpr is not 4-aligned");
         self.need(offset < (1 << 24), "buffer offset exceeds 24 bits");
         let dw0 = (0b110001u32 << 26) | ((op & 0xff) << 14) | (self.sdst(soffset) & 0x7f);
@@ -498,24 +539,9 @@ impl Asm {
         self.code.push(w);
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn v_interp_inreg(
-        &mut self,
-        op: u32,
-        vdst: u8,
-        src0: u8,
-        src1: u8,
-        src2: u8,
-        wait_exp: u8,
-        opsel: u8,
-        clamp: bool,
-    ) {
-        let dw0 = (0b11001101u32 << 24)
-            | ((op & 0x7f) << 16)
-            | ((clamp as u32) << 15)
-            | (((opsel as u32) & 0xf) << 11)
-            | (((wait_exp as u32) & 0x7) << 8)
-            | (vdst as u32);
+    /// With no clamp, no operand select and no wait for exports.
+    pub fn v_interp_inreg(&mut self, op: u32, vdst: u8, src0: u8, src1: u8, src2: u8) {
+        let dw0 = (0b11001101u32 << 24) | ((op & 0x7f) << 16) | (vdst as u32);
         let dw1 = ((Src::Vgpr(src2).enc() & 0x1ff) << 18)
             | ((Src::Vgpr(src1).enc() & 0x1ff) << 9)
             | (Src::Vgpr(src0).enc() & 0x1ff);
@@ -523,21 +549,16 @@ impl Asm {
         self.code.push(dw1);
     }
 
-    /// Emit GFX12 `image_load` or `image_store` (`VIMAGE`, 3 dwords).
-    /// `dim`: 0 = 1D, 1 = 2D, 2 = 3D, 3 = CUBE, 4 = 1D_ARRAY, 5 = 2D_ARRAY.
-    /// `srsrc`: first SGPR of 8-SGPR T# image descriptor (4-aligned).
-    /// `vaddrs`: up to 5 coordinate VGPRs (unused slots set to 0).
-    #[allow(clippy::too_many_arguments)]
-    pub fn vimage(
-        &mut self,
-        op: u32,
-        vdata: u8,
-        vaddrs: [u8; 5],
-        srsrc: u8,
-        dmask: u8,
-        dim: u8,
-        cpol: Cpol,
-    ) {
+    pub fn vimage(&mut self, i: VImage) {
+        let VImage {
+            op,
+            vdata,
+            vaddrs,
+            srsrc,
+            dmask,
+            dim,
+            cpol,
+        } = i;
         self.need(srsrc & 3 == 0, "image resource sgpr is not 4-aligned");
         let dw0 = (0b110100u32 << 26)
             | (((dmask as u32) & 0xf) << 22)
@@ -556,20 +577,16 @@ impl Asm {
         self.code.push(dw2);
     }
 
-    /// Emit GFX12 `image_sample*` (`VSAMPLE`, 3 dwords): `srsrc` the first
-    /// of the image's 8 sgprs, `ssamp` the first of the sampler's 4, both
-    /// 4-aligned; up to 4 address vgprs, each its own (unused slots 0).
-    #[allow(clippy::too_many_arguments)]
-    pub fn vsample(
-        &mut self,
-        op: u32,
-        vdata: u8,
-        vaddrs: [u8; 4],
-        srsrc: u8,
-        ssamp: u8,
-        dmask: u8,
-        dim: u8,
-    ) {
+    pub fn vsample(&mut self, i: VSample) {
+        let VSample {
+            op,
+            vdata,
+            vaddrs,
+            srsrc,
+            ssamp,
+            dmask,
+            dim,
+        } = i;
         self.need(srsrc & 3 == 0, "image resource sgpr is not 4-aligned");
         self.need(ssamp & 3 == 0, "sampler sgpr is not 4-aligned");
         let dw0 = (0b111001u32 << 26)
@@ -717,29 +734,29 @@ mod tests {
         a.v_readfirstlane(Sdst::Sgpr(7), 0);
 
         a.bind(l_loop);
-        a.vbuffer(
-            d::OP_BUFFER_LOAD_DWORD,
-            4,
-            1,
-            8,
-            Sdst::Null,
-            16,
-            true,
-            false,
-            Cpol::DEFAULT,
-        );
+        a.vbuffer(VBuffer {
+            op: d::OP_BUFFER_LOAD_DWORD,
+            vdata: 4,
+            vaddr: 1,
+            srsrc: 8,
+            soffset: Sdst::Null,
+            offset: 16,
+            offen: true,
+            idxen: false,
+            cpol: Cpol::DEFAULT,
+        });
         a.sopp(d::OP_S_WAIT_LOADCNT, 0);
-        a.vbuffer(
-            d::OP_BUFFER_STORE_DWORD,
-            4,
-            1,
-            8,
-            Sdst::Null,
-            16,
-            true,
-            false,
-            Cpol::DEFAULT,
-        );
+        a.vbuffer(VBuffer {
+            op: d::OP_BUFFER_STORE_DWORD,
+            vdata: 4,
+            vaddr: 1,
+            srsrc: 8,
+            soffset: Sdst::Null,
+            offset: 16,
+            offen: true,
+            idxen: false,
+            cpol: Cpol::DEFAULT,
+        });
         a.sopp(d::OP_S_WAIT_STORECNT, 0);
         a.ds_load(d::OP_DS_READ_B32, 4, 2, 16);
         a.ds_store(d::OP_DS_WRITE_B32, 2, 4, 16);
@@ -825,8 +842,8 @@ mod tests {
         a.sop1(d::OP_S_MOV_B32, Sdst::M0, Src::Sgpr(4));
         a.lds_param_load(4, 0, 0, 0, false);
         a.lds_param_load(5, 1, 3, 2, true);
-        a.v_interp_inreg(d::OP_V_INTERP_P10_F32_INREG, 6, 4, 0, 4, 0, 0, false);
-        a.v_interp_inreg(d::OP_V_INTERP_P2_F32_INREG, 6, 4, 1, 6, 0, 0, false);
+        a.v_interp_inreg(d::OP_V_INTERP_P10_F32_INREG, 6, 4, 0, 4);
+        a.v_interp_inreg(d::OP_V_INTERP_P2_F32_INREG, 6, 4, 1, 6);
 
         a.vop3(
             d::OP_V_MBCNT_LO_U32_B32,
@@ -855,60 +872,84 @@ mod tests {
         );
         a.sop1(d::OP_S_SETPC_B64, Sdst::Sgpr(0), Src::Sgpr(2));
 
-        a.vbuffer(
-            d::OP_BUFFER_LOAD_FORMAT_XYZW,
-            8,
-            3,
-            12,
-            Sdst::Null,
-            0,
-            false,
-            true,
-            Cpol::DEFAULT,
-        );
-        a.vbuffer(
-            d::OP_BUFFER_STORE_FORMAT_XYZW,
-            8,
-            7,
-            16,
-            Sdst::Sgpr(3),
-            16,
-            false,
-            true,
-            Cpol::DEFAULT,
-        );
+        a.vbuffer(VBuffer {
+            op: d::OP_BUFFER_LOAD_FORMAT_XYZW,
+            vdata: 8,
+            vaddr: 3,
+            srsrc: 12,
+            soffset: Sdst::Null,
+            offset: 0,
+            offen: false,
+            idxen: true,
+            cpol: Cpol::DEFAULT,
+        });
+        a.vbuffer(VBuffer {
+            op: d::OP_BUFFER_STORE_FORMAT_XYZW,
+            vdata: 8,
+            vaddr: 7,
+            srsrc: 16,
+            soffset: Sdst::Sgpr(3),
+            offset: 16,
+            offen: false,
+            idxen: true,
+            cpol: Cpol::DEFAULT,
+        });
 
-        a.vimage(
-            d::OP_IMAGE_LOAD,
-            8,
-            [2, 3, 0, 0, 0],
-            4,
-            0xf,
-            1,
-            Cpol::DEFAULT,
-        );
-        a.vimage(
-            d::OP_IMAGE_STORE,
-            8,
-            [2, 3, 0, 0, 0],
-            4,
-            0xf,
-            1,
-            Cpol::DEFAULT,
-        );
+        a.vimage(VImage {
+            op: d::OP_IMAGE_LOAD,
+            vdata: 8,
+            vaddrs: [2, 3, 0, 0, 0],
+            srsrc: 4,
+            dmask: 0xf,
+            dim: 1,
+            cpol: Cpol::DEFAULT,
+        });
+        a.vimage(VImage {
+            op: d::OP_IMAGE_STORE,
+            vdata: 8,
+            vaddrs: [2, 3, 0, 0, 0],
+            srsrc: 4,
+            dmask: 0xf,
+            dim: 1,
+            cpol: Cpol::DEFAULT,
+        });
 
-        a.vsample(d::OP_IMAGE_SAMPLE, 0, [4, 5, 0, 0], 8, 16, 0xf, 1);
-        a.vsample(d::OP_IMAGE_SAMPLE_L, 0, [4, 5, 6, 0], 8, 16, 0xf, 1);
-        a.vsample(d::OP_IMAGE_SAMPLE_LZ, 0, [4, 5, 0, 0], 0, 12, 0xf, 1);
-        a.vimage(
-            d::OP_IMAGE_LOAD_MIP,
-            0,
-            [4, 5, 6, 0, 0],
-            8,
-            0xf,
-            1,
-            Cpol::DEFAULT,
-        );
+        a.vsample(VSample {
+            op: d::OP_IMAGE_SAMPLE,
+            vdata: 0,
+            vaddrs: [4, 5, 0, 0],
+            srsrc: 8,
+            ssamp: 16,
+            dmask: 0xf,
+            dim: 1,
+        });
+        a.vsample(VSample {
+            op: d::OP_IMAGE_SAMPLE_L,
+            vdata: 0,
+            vaddrs: [4, 5, 6, 0],
+            srsrc: 8,
+            ssamp: 16,
+            dmask: 0xf,
+            dim: 1,
+        });
+        a.vsample(VSample {
+            op: d::OP_IMAGE_SAMPLE_LZ,
+            vdata: 0,
+            vaddrs: [4, 5, 0, 0],
+            srsrc: 0,
+            ssamp: 12,
+            dmask: 0xf,
+            dim: 1,
+        });
+        a.vimage(VImage {
+            op: d::OP_IMAGE_LOAD_MIP,
+            vdata: 0,
+            vaddrs: [4, 5, 6, 0, 0],
+            srsrc: 8,
+            dmask: 0xf,
+            dim: 1,
+            cpol: Cpol::DEFAULT,
+        });
         a.sop1(d::OP_S_WQM_B32, Sdst::ExecLo, Src::ExecLo);
 
         a.vop2_dpp(d::OP_V_SUBREV_F32, 1, 0, 0, 0x00);

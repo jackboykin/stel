@@ -254,10 +254,12 @@ pub fn lower_pixel(
         &ps_outputs,
         depth_gid,
         depth_vgpr,
-        persp_ij,
-        linear_ij,
-        frag_coord_vgprs,
-        front_face_vgpr,
+        EntryVgprs {
+            persp_ij,
+            linear_ij,
+            frag_coord: frag_coord_vgprs,
+            front_face: front_face_vgpr,
+        },
     )?;
 
     let inputs = ps_inputs
@@ -280,8 +282,16 @@ pub fn lower_pixel(
     })
 }
 
+/// The vgprs the rasterizer fills before a pixel shader's first instruction,
+/// each present when its `SPI_PS_INPUT_ENA` bits are set.
+struct EntryVgprs {
+    persp_ij: Option<(u8, u8)>,
+    linear_ij: Option<(u8, u8)>,
+    frag_coord: Option<[u8; 4]>,
+    front_face: Option<u8>,
+}
+
 impl LowerCtx<'_> {
-    #[allow(clippy::too_many_arguments)]
     fn lower_pixel_entry(
         &mut self,
         ud: &PixelUserData,
@@ -289,11 +299,14 @@ impl LowerCtx<'_> {
         ps_outputs: &[(u8, u8, u32, usize)],
         depth_gid: Option<u32>,
         depth_vgpr: u8,
-        persp_ij: Option<(u8, u8)>,
-        linear_ij: Option<(u8, u8)>,
-        frag_coord_vgprs: Option<[u8; 4]>,
-        front_face_vgpr: Option<u8>,
+        vgprs: EntryVgprs,
     ) -> Result<(), CompileError> {
+        let EntryVgprs {
+            persp_ij,
+            linear_ij,
+            frag_coord,
+            front_face,
+        } = vgprs;
         let entry = self.func.new_block();
         self.entry_blk = entry;
 
@@ -328,7 +341,7 @@ impl LowerCtx<'_> {
                 self.func.emit(entry, ValInfo::V1, Op::SysVgpr(vj)),
             )
         });
-        if let Some([vx, vy, vz, vw]) = frag_coord_vgprs {
+        if let Some([vx, vy, vz, vw]) = frag_coord {
             self.ps_frag_coord = Some([
                 self.func.emit(entry, ValInfo::V1, Op::SysVgpr(vx)),
                 self.func.emit(entry, ValInfo::V1, Op::SysVgpr(vy)),
@@ -336,7 +349,7 @@ impl LowerCtx<'_> {
                 self.func.emit(entry, ValInfo::V1, Op::SysVgpr(vw)),
             ]);
         }
-        if let Some(vf) = front_face_vgpr {
+        if let Some(vf) = front_face {
             self.ps_front_face = Some(self.func.emit(entry, ValInfo::V1, Op::SysVgpr(vf)));
         }
 

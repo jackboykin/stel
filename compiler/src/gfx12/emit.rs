@@ -8,7 +8,7 @@ use super::rsrc::{
 use super::wait::WaitState;
 use crate::gfx12::encode::{
     Asm, BARRIER_WORKGROUP_IMM, BARRIER_WORKGROUP_SRC, Cpol, Label, MAX_SGPRS, MAX_VGPRS, Sdst,
-    Src, Vop3Mods,
+    Src, VBuffer, VImage, VSample, Vop3Mods,
 };
 use crate::gfx12::isa_defs as d;
 use crate::ir::{Bank, BinOp, BlockId, CmpOp, Function, Op, Term, UnOp, Val};
@@ -1089,17 +1089,17 @@ impl<'a> Emitter<'a> {
                     }
                 };
                 let cpol = cpol(coherent);
-                self.asm.vbuffer(
-                    buf_op,
-                    vdst,
+                self.asm.vbuffer(VBuffer {
+                    op: buf_op,
+                    vdata: vdst,
                     vaddr,
                     srsrc,
-                    Sdst::Null,
+                    soffset: Sdst::Null,
                     offset,
                     offen,
-                    false,
+                    idxen: false,
                     cpol,
-                );
+                });
                 self.wait.load.issue(vdst..vdst + width);
             }
             Op::BufferStore {
@@ -1128,17 +1128,17 @@ impl<'a> Emitter<'a> {
                     }
                 };
                 let cpol = cpol(coherent);
-                self.asm.vbuffer(
-                    buf_op,
+                self.asm.vbuffer(VBuffer {
+                    op: buf_op,
                     vdata,
                     vaddr,
                     srsrc,
-                    Sdst::Null,
+                    soffset: Sdst::Null,
                     offset,
                     offen,
-                    false,
+                    idxen: false,
                     cpol,
-                );
+                });
                 let read = (vdata..vdata + width).chain(offen.then_some(vaddr));
                 self.wait.store.issue(read);
             }
@@ -1162,17 +1162,17 @@ impl<'a> Emitter<'a> {
                         )));
                     }
                 };
-                self.asm.vbuffer(
-                    buf_op,
-                    vdst,
-                    vidx,
+                self.asm.vbuffer(VBuffer {
+                    op: buf_op,
+                    vdata: vdst,
+                    vaddr: vidx,
                     srsrc,
-                    Sdst::Null,
+                    soffset: Sdst::Null,
                     offset,
-                    false,
-                    true,
-                    Cpol::DEFAULT,
-                );
+                    offen: false,
+                    idxen: true,
+                    cpol: Cpol::DEFAULT,
+                });
                 self.wait.load.issue(vdst..vdst + width);
             }
             Op::BufferStoreFormat {
@@ -1188,17 +1188,17 @@ impl<'a> Emitter<'a> {
                 let vidx = self.vgpr_num(vindex)?;
                 let vdata = self.vgpr_num(data)?;
                 let cpol = cpol(coherent);
-                self.asm.vbuffer(
-                    d::OP_BUFFER_STORE_FORMAT_XYZW,
+                self.asm.vbuffer(VBuffer {
+                    op: d::OP_BUFFER_STORE_FORMAT_XYZW,
                     vdata,
-                    vidx,
+                    vaddr: vidx,
                     srsrc,
-                    Sdst::Sgpr(soff),
+                    soffset: Sdst::Sgpr(soff),
                     offset,
-                    false,
-                    true,
+                    offen: false,
+                    idxen: true,
                     cpol,
-                );
+                });
                 self.wait.store.issue((vdata..vdata + 4).chain([vidx]));
             }
             Op::ImageLoad {
@@ -1216,7 +1216,15 @@ impl<'a> Emitter<'a> {
                 }
                 let vdst = self.vdst_of(Self::need_dst(dst, "ImageLoad")?)?;
                 let cpol = cpol(coherent);
-                self.asm.vimage(op, vdst, vaddrs, srsrc, dmask, dim, cpol);
+                self.asm.vimage(VImage {
+                    op,
+                    vdata: vdst,
+                    vaddrs,
+                    srsrc,
+                    dmask,
+                    dim,
+                    cpol,
+                });
                 self.wait.load.issue(vdst..vdst + dmask.count_ones() as u8);
             }
             Op::ImageSample {
@@ -1237,7 +1245,15 @@ impl<'a> Emitter<'a> {
                     vaddrs[i] = self.vgpr_num(c)?;
                 }
                 let vdst = self.vdst_of(Self::need_dst(dst, "ImageSample")?)?;
-                self.asm.vsample(op, vdst, vaddrs, srsrc, ssamp, dmask, dim);
+                self.asm.vsample(VSample {
+                    op,
+                    vdata: vdst,
+                    vaddrs,
+                    srsrc,
+                    ssamp,
+                    dmask,
+                    dim,
+                });
                 self.wait
                     .sample
                     .issue(vdst..vdst + dmask.count_ones() as u8);
@@ -1269,8 +1285,15 @@ impl<'a> Emitter<'a> {
                 }
                 let vdata = self.vgpr_num(data)?;
                 let cpol = cpol(coherent);
-                self.asm
-                    .vimage(d::OP_IMAGE_STORE, vdata, vaddrs, srsrc, dmask, dim, cpol);
+                self.asm.vimage(VImage {
+                    op: d::OP_IMAGE_STORE,
+                    vdata,
+                    vaddrs,
+                    srsrc,
+                    dmask,
+                    dim,
+                    cpol,
+                });
                 let coords = vaddrs.iter().take(coords.len()).copied();
                 let read = (vdata..vdata + dmask.count_ones() as u8).chain(coords);
                 self.wait.store.issue(read);
@@ -1293,7 +1316,7 @@ impl<'a> Emitter<'a> {
                 let vi = self.vgpr_num(i)?;
                 let vd = self.vdst_of(Self::need_dst(dst, "VInterpP10")?)?;
                 self.asm
-                    .v_interp_inreg(d::OP_V_INTERP_P10_F32_INREG, vd, vp, vi, vp, 0, 0, false);
+                    .v_interp_inreg(d::OP_V_INTERP_P10_F32_INREG, vd, vp, vi, vp);
             }
             Op::VInterpP2 { p, j, acc } => {
                 let vp = self.vgpr_num(p)?;
@@ -1301,7 +1324,7 @@ impl<'a> Emitter<'a> {
                 let vacc = self.vgpr_num(acc)?;
                 let vd = self.vdst_of(Self::need_dst(dst, "VInterpP2")?)?;
                 self.asm
-                    .v_interp_inreg(d::OP_V_INTERP_P2_F32_INREG, vd, vp, vj, vacc, 0, 0, false);
+                    .v_interp_inreg(d::OP_V_INTERP_P2_F32_INREG, vd, vp, vj, vacc);
             }
             Op::Exp {
                 dest,
