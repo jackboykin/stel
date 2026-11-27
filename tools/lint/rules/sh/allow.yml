@@ -1,0 +1,9 @@
+# Blind spot: the guest's scripts under scripts/guest, as for comments.
+id: allow-sh
+language: bash
+severity: error
+message: >-
+  a check switched off where it stands: cure what shellcheck found
+rule:
+  kind: comment
+  regex: shellcheck\s+(disable|source=/dev/null)

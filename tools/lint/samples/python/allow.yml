@@ -1,0 +1,8 @@
+id: allow-python
+valid:
+  - "# why the next line is so\nx = 1"
+  - "x = 'noqa'"
+invalid:
+  - "import os  # noqa: F401"
+  - "x = f()  # type: ignore"
+  - "# fmt: off\nx = [1,\n     2]"

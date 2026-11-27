@@ -1,0 +1,15 @@
+id: allow
+valid:
+  - "#[rustfmt::skip]\nmod m;"
+  - "#[derive(Clone)]\nstruct S;"
+  - "#[cfg(test)]\nmod tests {}"
+  - "#[test]\nfn allow() {}"
+  - "#[cfg_attr(test, derive(Debug))]\nstruct S;"
+  - "fn f() { let ignore = expect(allow); }"
+invalid:
+  - "#[allow(dead_code)]\nfn f() {}"
+  - "#![allow(non_snake_case)]"
+  - "#[expect(unused)]\nfn f() {}"
+  - "#[test]\n#[ignore]\nfn t() {}"
+  - "#[ignore = \"slow\"]\nfn t() {}"
+  - "#[cfg_attr(test, allow(dead_code))]\nfn f() {}"

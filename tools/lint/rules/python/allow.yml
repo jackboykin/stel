@@ -1,0 +1,9 @@
+id: allow-python
+language: python
+severity: error
+message: >-
+  a check switched off where it stands: cure what it found, or, when the check is wrong for the
+  whole tree, say so once in its configuration
+rule:
+  kind: comment
+  regex: \b(noqa|type:\s*ignore|pylint:|fmt:\s*(off|skip))

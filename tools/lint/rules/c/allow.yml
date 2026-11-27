@@ -1,0 +1,11 @@
+id: allow-c
+language: c
+severity: error
+message: >-
+  a warning switched off where it stands: cure what the compiler found
+rule:
+  any:
+    - kind: preproc_call
+      regex: ^#\s*pragma\s+(GCC|clang)\s+diagnostic
+    - kind: comment
+      regex: \bNOLINT|clang-format\s+off

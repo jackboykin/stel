@@ -1,0 +1,15 @@
+# The Vulkan table's names are Khronos's, and its extractor writes the one allow over them.
+# Blind spot: an attribute a macro writes.
+id: allow
+language: rust
+severity: error
+message: >-
+  a lint switched off or a test skipped where it stands: cure what it found, or, when the lint
+  is wrong for a whole build, say so once in that build's flags
+ignores:
+  - vk/defs/src/defs.rs
+rule:
+  any:
+    - kind: attribute_item
+    - kind: inner_attribute_item
+  regex: ^#!?\[\s*(cfg_attr\s*\([^\]]*\b)?(allow|expect|ignore)\b

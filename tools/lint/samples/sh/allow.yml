@@ -1,0 +1,5 @@
+id: allow-sh
+valid:
+  - "# shellcheck would want quotes here, and gets them\necho \"$x\""
+invalid:
+  - "# shellcheck disable=SC2086\necho $x"
