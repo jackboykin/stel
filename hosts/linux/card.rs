@@ -223,15 +223,25 @@ impl Card {
         let dev = unsafe { dev.assume_init_mut() };
         let r = f(dev, queue_slots, *epoch);
         if let Err(e) = &r
-            && matches!(e.kind, ErrorKind::MesTimeout | ErrorKind::MesFailed)
+            && self.ended_by(dead, e)
         {
             pr_err!("card: mes error ({}); scheduling mode1 reset\n", Show(*e));
+        }
+        r
+    }
+
+    /// A scheduler that failed or never answered ends this generation of the
+    /// card: nothing more is asked of it, and a reset is scheduled. Says
+    /// whether `e` was that.
+    fn ended_by(&self, dead: &mut bool, e: &Error) -> bool {
+        let ended = matches!(e.kind, ErrorKind::MesTimeout | ErrorKind::MesFailed);
+        if ended {
             *dead = true;
             self.fault_pending.store(true, Ordering::Release);
             // SAFETY: `self.drm` outlives `Card`.
             unsafe { stel_glue_schedule_reset(self.drm) };
         }
-        r
+        ended
     }
 
     fn with_open<R>(
@@ -481,19 +491,17 @@ extern "C" fn stel_card_irq(p: *mut Card) -> u32 {
                 if d.lost {
                     pr_warn!("irq: ring overflowed, events lost\n");
                 }
-                for ev in &events[..d.events] {
-                    if ev.is_gfx_vm_fault() {
-                        if !card.fault_pending.swap(true, Ordering::AcqRel) {
-                            pr_err!(
-                                "irq: gfx vm fault pasid={} vmid={} va={:#x} flags={:#x}; scheduling mode1 reset\n",
-                                ev.pasid,
-                                ev.vmid,
-                                ev.fault_va(),
-                                ev.src_data[1],
-                            );
-                        }
-                        seen |= STEL_IRQ_FAULT | STEL_IRQ_FENCE;
+                for ev in events[..d.events].iter().filter(|ev| ev.is_gfx_vm_fault()) {
+                    if !card.fault_pending.swap(true, Ordering::AcqRel) {
+                        pr_err!(
+                            "irq: gfx vm fault pasid={} vmid={} va={:#x} flags={:#x}; scheduling mode1 reset\n",
+                            ev.pasid,
+                            ev.vmid,
+                            ev.fault_va(),
+                            ev.src_data[1],
+                        );
                     }
+                    seen |= STEL_IRQ_FAULT | STEL_IRQ_FENCE;
                 }
                 // Any event, or any lost, wakes the fence waiters, who each read
                 // their own word.
@@ -610,12 +618,7 @@ extern "C" fn stel_open_quiesce(p: *mut Card, o: *mut Open, file: *mut DrmFile) 
                         }
                         Err(e) => {
                             pr_err!("close queue: {}\n", Show(e));
-                            if matches!(e.kind, ErrorKind::MesTimeout | ErrorKind::MesFailed) {
-                                *dead = true;
-                                c.fault_pending.store(true, Ordering::Release);
-                                // SAFETY: `c.drm` outlives `Card`.
-                                unsafe { stel_glue_schedule_reset(c.drm) };
-                            }
+                            c.ended_by(dead, &e);
                             true
                         }
                     };
@@ -770,12 +773,7 @@ extern "C" fn stel_open_unmap(p: *mut Card, o: *mut Open, key: u64) -> c_int {
     match dev.unmap(space, m.va, m.count) {
         Ok(()) => 0,
         Err(e) => {
-            if matches!(e.kind, ErrorKind::MesTimeout | ErrorKind::MesFailed) {
-                g.dead = true;
-                c.fault_pending.store(true, Ordering::Release);
-                // SAFETY: `c.drm` outlives `Card`.
-                unsafe { stel_glue_schedule_reset(c.drm) };
-            }
+            c.ended_by(&mut g.dead, &e);
             pr_err!("unmap: {}\n", Show(e));
             errno(&e)
         }
@@ -849,14 +847,8 @@ pub(crate) fn queue_destroy(
         },
     )?;
     let (bo, err) = outcome;
-    if let Some(e) = &err
-        && matches!(e.kind, ErrorKind::MesTimeout | ErrorKind::MesFailed)
-    {
-        let mut g = card.inner.lock();
-        g.dead = true;
-        card.fault_pending.store(true, Ordering::Release);
-        // SAFETY: `card.drm` outlives `Card`.
-        unsafe { stel_glue_schedule_reset(card.drm) };
+    if let Some(e) = &err {
+        card.ended_by(&mut card.inner.lock().dead, e);
     }
     // SAFETY: `bo` came from `stel_glue_fence_bo_create` on `file`.
     unsafe { stel_glue_fence_bo_release(file, bo, err.is_some()) };
