@@ -24,7 +24,10 @@
 
 use super::super::gc::v12_0_regs as gc;
 use super::super::gmc::{gfxhub_v12_0_regs as gh, mmhub_v4_1_0_regs as mh};
-use super::super::ih::v7_0_regs::{GFX_12_0_0__SRCID__CP_EOP_INTERRUPT, SOC21_IH_CLIENTID_GRBM_CP};
+use super::super::ih::v7_0_regs::{
+    GFX_12_0_0__SRCID__CP_EOP_INTERRUPT, GFX_12_0_0__SRCID__UTCL2_FAULT, SOC21_IH_CLIENTID_GFX,
+    SOC21_IH_CLIENTID_GRBM_CP,
+};
 use super::super::mes::v12_api_defs::{
     API_FRAME_SIZE_IN_DWORDS, MES_SCH_API_ADD_QUEUE, MES_SCH_API_INV_TLBS,
     MES_SCH_API_QUERY_SCHEDULER_STATUS, MES_SCH_API_REMOVE_QUEUE, MES_SCH_API_RESUME,
@@ -616,7 +619,7 @@ impl OracleState {
         }
         for idx in 0..self.user_queues.len() {
             let q = self.user_queues[idx];
-            if q.active && q.rptr_dw < q.wptr_dw {
+            if q.active && !q.faulted && q.rptr_dw < q.wptr_dw {
                 self.process_user_gfx_queue(idx);
             }
         }
@@ -734,6 +737,8 @@ impl OracleState {
                             wptr_dw: 0,
                             ib_rptr: 0,
                             active: true,
+                            pasid,
+                            faulted: false,
                         });
                     }
                 }
@@ -818,11 +823,14 @@ impl OracleState {
         // CP polls wptr in the queue's address space (readable) and fetches the
         // ring as instructions (readable + executable: on the card a ring mapped
         // without EXECUTABLE faulted in CPF with permission fault 0x8).
+        self.fault_va.set(None);
+        self.fault_stops.set(false);
         if self
-            .translate_va(q.root_pd_vram, q.wptr_va, AMDGPU_PTE_READABLE)
+            .gpu_at(q.root_pd_vram, q.wptr_va, AMDGPU_PTE_READABLE)
             .is_none()
         {
-            return;
+            self.fault_stops.set(true);
+            return self.queue_faulted(idx);
         }
         let mask = q.ring_dwords - 1;
         let va_of = |i: u64| q.ring_va + (i & mask) * 4;
@@ -840,6 +848,24 @@ impl OracleState {
         }
         self.user_queues[idx].rptr_dw = rptr;
         self.user_queues[idx].ib_rptr = ib_rptr;
+        if self.fault_va.get().is_some() {
+            self.queue_faulted(idx);
+        }
+    }
+
+    /// A queue touched what its tables do not allow. Its utcl2 reports the
+    /// address and pasid (`gmc_v12_0_process_interrupt`).
+    fn queue_faulted(&mut self, idx: usize) {
+        let va = self.fault_va.take().unwrap_or(0);
+        let q = &mut self.user_queues[idx];
+        q.faulted |= self.fault_stops.get();
+        let pasid = q.pasid;
+        self.ih_raise(
+            SOC21_IH_CLIENTID_GFX,
+            GFX_12_0_0__SRCID__UTCL2_FAULT,
+            pasid,
+            [(va >> 12) as u32, ((va >> 44) & 0xf) as u32],
+        );
     }
 
     /// A header the cp may read for the ring packet whose dword `i` is at
@@ -868,9 +894,25 @@ impl OracleState {
         })
     }
 
+    /// A fetch that faults stops the queue there: on the card the cp stayed
+    /// where its fetch faulted.
     fn fetch_pm4(&self, root: u64, va: u64) -> Option<u32> {
-        let off = self.translate_va(root, va, AMDGPU_PTE_READABLE | AMDGPU_PTE_EXECUTABLE)?;
+        let Some(off) = self.gpu_at(root, va, AMDGPU_PTE_READABLE | AMDGPU_PTE_EXECUTABLE) else {
+            self.fault_stops.set(true);
+            return None;
+        };
         Some(self.read_u32_vram(off))
+    }
+
+    /// A queue's access to `va`, which faults if the tables do not allow it.
+    /// A write that faults is dropped, and the queue goes on. The queue's
+    /// first fault in a run is the one reported.
+    fn gpu_at(&self, root: u64, va: u64, need: u64) -> Option<u64> {
+        let at = self.translate_va(root, va, need);
+        if at.is_none() && self.fault_va.get().is_none() {
+            self.fault_va.set(Some(va));
+        }
+        at
     }
 
     /// Run the packets in dwords `from..to` of a stream whose dword `i` sits at
@@ -906,9 +948,7 @@ impl OracleState {
                         let Some(w) = dw(self, 4 + i) else {
                             return rptr;
                         };
-                        if let Some(off) =
-                            self.translate_va(root, dst_va + i * 4, AMDGPU_PTE_WRITEABLE)
-                        {
+                        if let Some(off) = self.gpu_at(root, dst_va + i * 4, AMDGPU_PTE_WRITEABLE) {
                             self.write_u32_vram(off, w);
                         }
                     }
@@ -919,13 +959,15 @@ impl OracleState {
                     else {
                         return rptr;
                     };
-                    if let Some(off) = self.translate_va(root, fence_va, AMDGPU_PTE_WRITEABLE) {
+                    if let Some(off) = self.gpu_at(root, fence_va, AMDGPU_PTE_WRITEABLE) {
                         self.write_u64_vram(off, val);
                     }
                     if field_get(data, PFP_RELEASE_MEM_INT_SEL.1) != 0 {
                         self.ih_raise(
                             SOC21_IH_CLIENTID_GRBM_CP,
                             GFX_12_0_0__SRCID__CP_EOP_INTERRUPT,
+                            0,
+                            [0, 0],
                         );
                     }
                 }
@@ -938,7 +980,8 @@ impl OracleState {
                     };
                     let mem_space = (ctrl >> 4) & 3;
                     if mem_space == 1 {
-                        let Some(off) = self.translate_va(root, addr, AMDGPU_PTE_READABLE) else {
+                        let Some(off) = self.gpu_at(root, addr, AMDGPU_PTE_READABLE) else {
+                            self.fault_stops.set(true);
                             return rptr;
                         };
                         let val = self.read_u32_vram(off) & mask;
@@ -997,14 +1040,12 @@ impl OracleState {
                     for i in (0..bytes).step_by(4) {
                         let w = if fill {
                             src as u32
-                        } else if let Some(off) =
-                            self.translate_va(root, src + i, AMDGPU_PTE_READABLE)
-                        {
+                        } else if let Some(off) = self.gpu_at(root, src + i, AMDGPU_PTE_READABLE) {
                             self.read_u32_vram(off)
                         } else {
                             continue;
                         };
-                        if let Some(off) = self.translate_va(root, dst + i, AMDGPU_PTE_WRITEABLE) {
+                        if let Some(off) = self.gpu_at(root, dst + i, AMDGPU_PTE_WRITEABLE) {
                             self.write_u32_vram(off, w);
                         }
                     }

@@ -118,13 +118,19 @@ pub(super) struct World {
     baseline: u64,
     /// An invariant a step saw broken as it happened.
     broken: Option<String>,
-    /// The scheduler firmware timed out or failed. The kernel host resets
-    /// the card at that; the runner asks nothing more of it but to shut down.
+    /// The scheduler firmware timed out or failed, or the card reported a
+    /// fault. The kernel host resets the card at that; the runner asks
+    /// nothing more of it but to shut down.
     dead: bool,
+    /// The card reported a fault, which a sound card does when a client
+    /// touches what it does not hold.
+    faulted: bool,
     /// The host's copy of the interrupt half, as the kernel host keeps one.
     irq: IrqHandler,
     /// The number of the last interrupt entry the driver read.
     heard: u64,
+    /// Where each client touched what it does not hold, by its pasid.
+    touches: Vec<(u16, u64)>,
     /// The fallible platform calls the program's own steps made, as the
     /// card counts them: the ones a fault can be put at.
     pub(super) faultable: Vec<u64>,
@@ -150,8 +156,10 @@ impl World {
             baseline,
             broken: None,
             dead: false,
+            faulted: false,
             irq,
             heard: 0,
+            touches: Vec::new(),
             faultable: Vec::new(),
             log: String::new(),
         }
@@ -237,6 +245,10 @@ impl World {
                     };
                     self.write(c, step, q, m, word, buffers);
                 }
+            }
+            28 if queues > 0 && mems > 0 && pick("touch", 8) == 0 => {
+                let (q, m) = (pick("queue", queues), pick("mem", mems));
+                self.touch(c, step, q, m, pick("at", 64));
             }
             28 if queues > 0 => self.empty(c, step, pick("queue", queues)),
             29 | 30 if queues > 0 && mems > 0 => {
@@ -598,11 +610,16 @@ impl World {
                 } else if n != heard + 1 && !drained.lost {
                     "and said nothing of those between"
                 } else {
-                    continue;
+                    ""
                 };
-                self.broken.get_or_insert(format!(
-                    "the driver read interrupt {n} after {heard}, {said}"
-                ));
+                if !said.is_empty() {
+                    self.broken.get_or_insert(format!(
+                        "the driver read interrupt {n} after {heard}, {said}"
+                    ));
+                }
+                if event.is_gfx_vm_fault() {
+                    return self.faulted(step, event.pasid, event.fault_va());
+                }
             }
             let lost = if drained.lost { ", some lost" } else { "" };
             let _ = writeln!(self.log, "{step}: interrupt read to {}{lost}", self.heard);
@@ -610,6 +627,38 @@ impl World {
                 p.run_gpu();
             }
         }
+    }
+
+    /// The card reported a fault, and the host resets it, as the kernel host
+    /// does. Only a client's touch of what it does not hold faults.
+    fn faulted(&mut self, step: u64, pasid: u16, va: u64) {
+        if !self.touches.contains(&(pasid, va)) {
+            self.broken.get_or_insert(format!(
+                "the gpu faulted at {va:x} for pasid {pasid}, which no client touched there"
+            ));
+        }
+        (self.dead, self.faulted) = (true, true);
+        let _ = writeln!(
+            self.log,
+            "{step}: the gpu faulted at {va:x} for pasid {pasid}"
+        );
+    }
+
+    /// A hostile submission: the client's own buffer writes where the client
+    /// holds nothing, at an address it gave back if it has one.
+    fn touch(&mut self, c: usize, step: u64, q: usize, m: usize, pick: usize) {
+        let client = self.clients[c].as_ref().expect("live");
+        let stale: Vec<u64> = client.stale.iter().copied().collect();
+        let va = stale
+            .get(pick % (stale.len() + 1))
+            .copied()
+            .unwrap_or(1 << 46);
+        let pasid = client.space.pasid;
+        let result = self.submit(c, q, m, va, &[0x0bad_0bad], 1);
+        if result.is_ok() {
+            self.touches.push((pasid, va));
+        }
+        let _ = writeln!(self.log, "{step}: touch {c} {va:x}: {result:?}");
     }
 
     /// The invariants, as one sentence each. `Err` names the first broken.
@@ -885,7 +934,7 @@ pub(super) fn over_seeds(default: u64, each: impl Fn(u64, bool) -> Result<(), St
 /// Run one seed's program on a sound card, shut the card down, and return the log.
 fn run(seed: u64) -> Result<String, String> {
     let world = run_until_closed(seed, None)?;
-    if world.dead {
+    if world.dead && !world.faulted {
         return Err(format!(
             "a sound card's scheduler stopped answering\n{}",
             world.log
@@ -1062,6 +1111,19 @@ fn each_invariant_refuses_what_it_forbids() {
     world.dev.platform().run_gpu();
     world.interrupt(0, 6);
     broken(&mut world, "which it had read");
+
+    // Honest work on memory the core took away behind the client's back.
+    let mut world = small_world();
+    let client = world.clients[0].as_mut().unwrap();
+    let va = client.mems[0].va;
+    client
+        .space
+        .unmap_blocks(world.dev.platform(), va, 2)
+        .unwrap();
+    world.write(0, 4, 0, 0, 0x0000_0001_0bad_f00d, 1);
+    world.dev.platform().run_gpu();
+    world.interrupt(0, 5);
+    broken(&mut world, "which no client touched there");
 
     // A ring that overflowed with the flag held clear.
     let mut world = small_world();

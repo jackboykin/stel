@@ -70,6 +70,9 @@ struct MappedUserQueue {
     wptr_dw: u64,
     ib_rptr: u64,
     active: bool,
+    pasid: u16,
+    /// A fault stopped the queue.
+    faulted: bool,
 }
 
 struct OracleState {
@@ -124,6 +127,10 @@ struct OracleState {
     torn: torn::Torn,
     ih: ih::Ih,
     bad_ring_headers: Vec<(u64, u32)>,
+    /// The first address the running queue touched and may not, and
+    /// whether a fault stopped it.
+    fault_va: core::cell::Cell<Option<u64>>,
+    fault_stops: core::cell::Cell<bool>,
 
     fail_next_mes_inv_tlbs: bool,
     fail_mes_set_hw_rsrc: bool,
@@ -271,6 +278,8 @@ impl Default for OracleState {
             staging: staging::Staging::default(),
             torn: torn::Torn::default(),
             ih: ih::Ih::default(),
+            fault_va: core::cell::Cell::new(None),
+            fault_stops: core::cell::Cell::new(false),
             bad_ring_headers: Vec::new(),
             fail_next_mes_inv_tlbs: false,
             fail_mes_set_hw_rsrc: false,

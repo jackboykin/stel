@@ -51,8 +51,9 @@ impl OracleState {
             .then(|| 4 << field_get(cntl, ih::IH_RB_CNTL_RB_SIZE))
     }
 
-    /// The card raises an interrupt, as a client and source would.
-    pub(super) fn ih_raise(&mut self, client: u8, src: u8) {
+    /// The card raises an interrupt, as a client and source would, for
+    /// `pasid` and with the first source data words.
+    pub(super) fn ih_raise(&mut self, client: u8, src: u8, pasid: u16, data: [u32; 2]) {
         let Some(bytes) = self.ih_bytes() else { return };
         let cntl = self.ih_reg(ih::IH_RB_CNTL);
         let base = u64::from(self.ih_reg(ih::IH_RB_BASE))
@@ -62,6 +63,8 @@ impl OracleState {
         self.ih.numbered += 1;
         let mut entry = [0u32; 8];
         entry[0] = u32::from(client) | u32::from(src) << 8;
+        entry[3] = u32::from(pasid);
+        entry[4..6].copy_from_slice(&data);
         entry[7] = self.ih.numbered as u32;
         for (i, dw) in (0u64..).zip(entry) {
             self.write_u32_vram(ring + u64::from(at) + i * 4, dw);
