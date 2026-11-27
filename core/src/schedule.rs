@@ -112,8 +112,10 @@ impl World {
     fn step(&mut self, seed: u64, step: u64) {
         let live = self.live();
         let pick = |site: &str, n: usize| (draw(seed, site, step) % n.max(1) as u64) as usize;
-        let kind = draw(seed, "step", step) % 16;
-        if live.is_empty() || (kind == 0 && live.len() < MAX_CLIENTS) {
+        // Out of 32: opens outnumber closes so several clients are alive at
+        // once, and most steps are memory moving and work submitted.
+        let kind = draw(seed, "step", step) % 32;
+        if live.is_empty() || (kind < 3 && live.len() < MAX_CLIENTS) {
             return self.open(step);
         }
         let c = live[pick("client", live.len())];
@@ -122,33 +124,33 @@ impl World {
             (client.mems.len(), client.queues.len())
         };
         match kind {
-            1 => self.close(c, step),
-            2..=4 => self.alloc(
+            3 => self.close(c, step),
+            4..=9 => self.alloc(
                 c,
                 step,
                 1 + pick("blocks", 3) as u32,
                 pick("adjacent", 2) == 1,
             ),
-            5 | 6 if mems > 0 => self.free(c, step, pick("mem", mems), pick("path", 2) == 1),
-            7 if mems > 0 && live.len() > 1 => {
+            10..=13 if mems > 0 => self.free(c, step, pick("mem", mems), pick("path", 2) == 1),
+            14..=16 if mems > 0 && live.len() > 1 => {
                 let to = live[pick("to", live.len())];
                 if to != c {
                     self.share(c, pick("mem", mems), to, step);
                 }
             }
-            8 | 9 if queues < 2 && !self.free_slots.is_empty() => {
+            17..=19 if queues < 2 && !self.free_slots.is_empty() => {
                 let slot = self
                     .free_slots
                     .swap_remove(pick("slot", self.free_slots.len()));
                 self.queue(c, step, slot);
             }
-            10 if queues > 0 => self.unqueue(c, step, pick("queue", queues)),
-            11..=13 if queues > 0 && mems > 0 => {
+            20 if queues > 0 => self.unqueue(c, step, pick("queue", queues)),
+            21..=27 if queues > 0 && mems > 0 => {
                 let word = draw(seed, "word", step);
                 self.write(c, step, pick("queue", queues), pick("mem", mems), word);
             }
-            14 if queues > 0 => self.empty(c, step, pick("queue", queues)),
-            15 if queues > 0 && mems > 0 => {
+            28 if queues > 0 => self.empty(c, step, pick("queue", queues)),
+            29 | 30 if queues > 0 && mems > 0 => {
                 self.forge(c, step, pick("queue", queues), pick("mem", mems));
             }
             _ => {}
@@ -505,7 +507,7 @@ impl World {
 /// Run one seed's program to its end and return its log.
 pub(super) fn run(seed: u64) -> Result<String, String> {
     let mut world = World::new();
-    let steps = 24 + draw(seed, "steps", 0) % 72;
+    let steps = 48 + draw(seed, "steps", 0) % 144;
     for step in 0..steps {
         world.step(seed, step);
         world
