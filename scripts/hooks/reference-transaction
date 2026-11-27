@@ -14,7 +14,7 @@ status=0
 while read -r _ new ref; do
   [ "$ref" = refs/heads/master ] || continue
   case $new in *[!0]*) ;; *) continue ;; esac
-  if ! "$(git rev-parse --show-toplevel)/scripts/gate.sh" --passed "$new" > /dev/null; then
+  if ! env -u GIT_DIR "$(dirname "$0")/../gate.sh" --passed "$new" > /dev/null; then
     echo "master moves only to a tree the gate passed: run scripts/gate.sh on $new, then git push . $new:master" >&2
     status=1
   fi
