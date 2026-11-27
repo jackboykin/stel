@@ -42,7 +42,7 @@ use super::super::nbif::v6_3_1::flush_hdp;
 use super::super::nbif::v6_3_1_regs::{
     AMDGPU_NAVI10_DOORBELL_MES_RING0, AMDGPU_NAVI10_DOORBELL_MES_RING1,
 };
-use super::super::platform::{LogLevel, Platform, field_set, rreg32, wreg32};
+use super::super::platform::{LogLevel, Platform, field_set, ring_doorbell, rreg32, wreg32};
 use super::super::props::IpTable;
 use super::super::vm::MAX_VM_PFN;
 use super::v12_api_defs::{
@@ -720,8 +720,7 @@ impl MesContext {
 
         p.vram_write64(ps.wptr_vram, ps.wptr_dw)?;
         flush_hdp(p, ips)?;
-        p.write_barrier();
-        p.doorbell_write64(ps.doorbell_dword, ps.wptr_dw)?;
+        ring_doorbell(p, ps.doorbell_dword, ps.wptr_dw)?;
 
         let mut fence = 0;
         for _ in 0..20_000 {

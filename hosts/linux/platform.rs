@@ -9,7 +9,7 @@ use kernel::str::CStr;
 
 use super::stel::error::{Error, ErrorKind};
 use super::stel::ih::v7_0::IrqIo;
-use super::stel::platform::{DmaBuf, LogLevel, Platform};
+use super::stel::platform::{Barrier, DmaBuf, LogLevel, Platform};
 
 /// Raw views of the card's bars, valid while the card is bound. Plain
 /// pointers, so the interrupt half holds its own copy and takes no lock.
@@ -275,7 +275,7 @@ impl Platform for Kp {
         self.bars.doorbells_len
     }
 
-    fn doorbell_write64(&self, dword_index: u32, val: u64) -> Result<(), Error> {
+    fn doorbell_write64(&self, dword_index: u32, val: u64, _after: Barrier) -> Result<(), Error> {
         self.bars.doorbell_write64(dword_index, val)
     }
 

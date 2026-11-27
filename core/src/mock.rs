@@ -14,7 +14,7 @@ use super::gmc::mmhub_v4_1_0_regs as mh;
 use super::ih::v7_0_regs as ih_r;
 use super::mem::BLOCK_SIZE;
 use super::nbif::v6_3_1_regs as nbif;
-use super::platform::{DmaBuf, LogLevel, Platform};
+use super::platform::{Barrier, DmaBuf, LogLevel, Platform};
 use super::psp::gfx_if_defs::MBOX_READY_FLAG;
 use super::psp::v14_0_regs as psp_r;
 use super::vm_defs::AMDGPU_PTE_VALID;
@@ -1049,7 +1049,7 @@ impl Platform for MockPlatform {
         8 * 1024 * 1024
     }
 
-    fn doorbell_write64(&self, dword_index: u32, val: u64) -> Result<(), Error> {
+    fn doorbell_write64(&self, dword_index: u32, val: u64, _after: Barrier) -> Result<(), Error> {
         self.note('d', dword_index as u64, val);
         self.state.borrow_mut().handle_doorbell(dword_index, val);
         Ok(())

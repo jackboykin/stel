@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use stel_core::error::{Error, ErrorKind};
 use stel_core::mem::BLOCK_SIZE;
-use stel_core::platform::{DmaBuf, LogLevel, Platform};
+use stel_core::platform::{Barrier, DmaBuf, LogLevel, Platform};
 
 // Linux `_IO(';', 100 + n)` ioctl numbers (all VFIO ioctls use `_IO`, verified in vfio.h).
 const VFIO_TYPE: c_ulong = b';' as c_ulong;
@@ -450,7 +450,7 @@ impl Platform for VfioPlatform {
         self.doorbell_bar.size as u64
     }
 
-    fn doorbell_write64(&self, dword_index: u32, val: u64) -> Result<(), Error> {
+    fn doorbell_write64(&self, dword_index: u32, val: u64, _after: Barrier) -> Result<(), Error> {
         let off = check_range((dword_index as u64) * 4, 8, self.doorbell_bar.size)?;
         unsafe { ptr::write_volatile(self.doorbell_bar.ptr.add(off).cast::<u64>(), val) };
         Ok(())

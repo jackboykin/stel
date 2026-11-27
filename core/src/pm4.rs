@@ -23,7 +23,7 @@ use super::nbif::v6_3_1::flush_hdp;
 use super::nbif::v6_3_1_regs::{
     AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_END, AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START,
 };
-use super::platform::{Platform, field_set};
+use super::platform::{Platform, field_set, ring_doorbell};
 use super::pm4_defs::{
     BOTTOM_OF_PIPE_TS, CACHE_FLUSH_AND_INV_TS_EVENT, CS_PARTIAL_FLUSH, PACKET_TYPE3,
     PACKET3_ACQUIRE_MEM, PACKET3_DMA_DATA, PACKET3_DMA_DATA_CMD_RAW_WAIT, PACKET3_DMA_DATA_CP_SYNC,
@@ -566,8 +566,7 @@ impl Ring {
 
         p.vram_write64(self.queue.wptr_vram(), wptr)?;
         flush_hdp(p, ips)?;
-        p.write_barrier();
-        p.doorbell_write64(self.queue.doorbell_dword, wptr)?;
+        ring_doorbell(p, self.queue.doorbell_dword, wptr)?;
 
         self.wptr = wptr;
         self.seq = seq;

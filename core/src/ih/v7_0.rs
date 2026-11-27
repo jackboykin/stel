@@ -3,7 +3,7 @@ use super::super::error::Error;
 use super::super::gmc::v12_0::GmcConfig;
 use super::super::mem::{BlockAllocator, PAGE_SIZE, PageCarver};
 use super::super::nbif::v6_3_1_regs::AMDGPU_NAVI10_DOORBELL_IH;
-use super::super::platform::{Platform, field_get, field_set, rreg32, wreg32};
+use super::super::platform::{Platform, field_get, field_set, ring_doorbell, rreg32, wreg32};
 use super::super::props::IpTable;
 use super::v7_0_regs::{
     IH_DOORBELL_RPTR, IH_DOORBELL_RPTR_ENABLE, IH_DOORBELL_RPTR_OFFSET, IH_INT_FLOOD_CNTL,
@@ -32,6 +32,7 @@ pub trait IrqIo {
     fn mmio_read32(&self, dword_offset: u32) -> u32;
     fn mmio_write32(&self, dword_offset: u32, val: u32);
     fn vram_read32(&self, byte_offset: u64) -> Result<u32, Error>;
+    /// Rings after a write barrier, as `ring_doorbell` does.
     fn doorbell_write64(&self, dword_index: u32, val: u64) -> Result<(), Error>;
 }
 
@@ -285,7 +286,6 @@ impl<P: Platform> IrqIo for PlatformIrqIo<'_, P> {
     }
 
     fn doorbell_write64(&self, dword_index: u32, val: u64) -> Result<(), Error> {
-        self.0.write_barrier();
-        self.0.doorbell_write64(dword_index, val)
+        ring_doorbell(self.0, dword_index, val)
     }
 }

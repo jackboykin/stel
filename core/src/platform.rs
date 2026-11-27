@@ -94,10 +94,10 @@ pub trait Platform {
     /// Doorbell BAR2 physical/PCI bus address (needed for self-ring aperture).
     fn doorbell_bar_addr(&self) -> u64;
     fn doorbell_bar_size(&self) -> u64;
-    /// Write a 64-bit doorbell at `dword_index * 4` in BAR2.
-    ///
-    /// Callers must issue `write_barrier()` before ringing a doorbell.
-    fn doorbell_write64(&self, dword_index: u32, val: u64) -> Result<(), Error>;
+    /// Write a 64-bit doorbell at `dword_index * 4` in BAR2. Only
+    /// `ring_doorbell` can make the `Barrier` this takes, so the core rings
+    /// through it and the barrier always comes first.
+    fn doorbell_write64(&self, dword_index: u32, val: u64, after: Barrier) -> Result<(), Error>;
 
     /// Ensure prior volatile writes to VRAM/DMA are visible to the GPU before
     /// a doorbell or MMIO trigger write.
@@ -112,6 +112,16 @@ pub trait Platform {
     fn load_firmware(&self, name: &str, dst: &mut [u8]) -> Result<usize, Error>;
 
     fn log(&self, level: LogLevel, args: fmt::Arguments<'_>);
+}
+
+/// Proof that `write_barrier` has just run.
+pub struct Barrier(());
+
+/// Ring a doorbell. The gpu acts on the ring as soon as it sees the write, so
+/// everything written for it is made visible first.
+pub fn ring_doorbell<P: Platform>(p: &P, dword_index: u32, val: u64) -> Result<(), Error> {
+    p.write_barrier();
+    p.doorbell_write64(dword_index, val, Barrier(()))
 }
 
 // Indirect MMIO register indices (always at fixed BAR5 offsets 0, 1, 6).
