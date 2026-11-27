@@ -109,6 +109,12 @@ impl PasidMap {
     }
 }
 
+impl Default for PasidMap {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct AddressSpace {
     pub pasid: u16,

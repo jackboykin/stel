@@ -35,6 +35,10 @@ pub trait IrqIo {
     fn doorbell_write64(&self, dword_index: u32, val: u64) -> Result<(), Error>;
 }
 
+/// SOC21 IH client ID for GFXHUB UTCL2 VM protection faults (`soc15_ih_clientid.h`).
+pub const IH_CLIENT_GFX: u8 = 0x0a;
+pub const IH_SRC_GFX_UTCL2_FAULT: u8 = 0;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IrqEvent {
     pub client_id: u8,
@@ -43,6 +47,16 @@ pub struct IrqEvent {
     pub vmid: u8,
     pub pasid: u16,
     pub src_data: [u32; 4],
+}
+
+impl IrqEvent {
+    pub const fn is_gfx_vm_fault(&self) -> bool {
+        self.client_id == IH_CLIENT_GFX && self.src_id == IH_SRC_GFX_UTCL2_FAULT
+    }
+
+    pub const fn fault_va(&self) -> u64 {
+        (self.src_data[0] as u64) << 12
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

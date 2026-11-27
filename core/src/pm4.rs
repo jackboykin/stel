@@ -40,8 +40,11 @@ use super::pm4_fields::{
     PFP_ACQUIRE_MEM_PWS_COUNTER_SEL, PFP_ACQUIRE_MEM_PWS_COUNTER_SEL_TS_SELECT,
     PFP_ACQUIRE_MEM_PWS_ENA, PFP_ACQUIRE_MEM_PWS_ENA2, PFP_ACQUIRE_MEM_PWS_STAGE_SEL,
     PFP_ACQUIRE_MEM_PWS_STAGE_SEL_CP_PFP, PFP_EVENT_WRITE_EVENT_INDEX, PFP_INDIRECT_BUFFER_IB_SIZE,
-    PFP_INDIRECT_BUFFER_INHERIT_VMID, PFP_RELEASE_MEM_EVENT_INDEX,
+    PFP_INDIRECT_BUFFER_INHERIT_VMID, PFP_RELEASE_MEM_DATA_SEL,
+    PFP_RELEASE_MEM_DATA_SEL_SEND_64_BIT_DATA, PFP_RELEASE_MEM_DST_SEL,
+    PFP_RELEASE_MEM_DST_SEL_MEMORY_CONTROLLER, PFP_RELEASE_MEM_EVENT_INDEX,
     PFP_RELEASE_MEM_EVENT_INDEX_END_OF_PIPE, PFP_RELEASE_MEM_EVENT_TYPE, PFP_RELEASE_MEM_GLK_INV,
+    PFP_RELEASE_MEM_INT_SEL, PFP_RELEASE_MEM_INT_SEL_SEND_INTERRUPT_AFTER_WRITE_CONFIRM,
     PFP_RELEASE_MEM_PWS_ENABLE,
 };
 use super::pm4_gcr_defs::{
@@ -79,6 +82,12 @@ const QUEUE_REGIONS: &[(u64, u64, PagePerms)] = &[
     (OFF_CSA, PAGE_SIZE, PagePerms::Rw),
     (OFF_SHADOW, SHADOW_BYTES, PagePerms::Rw),
 ];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FenceSignal {
+    Silent,
+    Interrupt,
+}
 
 /// EOP event index for `RELEASE_MEM` (`nvd.h`: `EVENT_INDEX(5)`).
 const EVENT_INDEX_EOP: u32 = 5;
@@ -196,7 +205,12 @@ impl<'a> Pm4Builder<'a> {
         self.push(bytes | PACKET3_DMA_DATA_CMD_RAW_WAIT)
     }
 
-    pub fn release_mem_fence64(&mut self, fence_va: u64, value: u64) -> Result<(), Error> {
+    pub fn release_mem_fence64(
+        &mut self,
+        fence_va: u64,
+        value: u64,
+        signal: FenceSignal,
+    ) -> Result<(), Error> {
         if (fence_va & 7) != 0 {
             return Err(ErrorKind::InvalidArgument.at(
                 "8-byte aligned fence va",
@@ -209,8 +223,19 @@ impl<'a> Pm4Builder<'a> {
             | PACKET3_RELEASE_MEM_GCR_GL2_WB
             | PACKET3_RELEASE_MEM_GCR_GLM_WB
             | PACKET3_RELEASE_MEM_GCR_SEQ;
-        // dw2: dst_sel=0 (MEM), int_sel=0 (none), data_sel=2 (64-bit immediate)
-        let data_dw = 2u32 << 29;
+        let field = |f: (usize, u32, u32), v| field_set(0, (f.1, f.2), v);
+        let int_sel = match signal {
+            FenceSignal::Silent => 0,
+            FenceSignal::Interrupt => PFP_RELEASE_MEM_INT_SEL_SEND_INTERRUPT_AFTER_WRITE_CONFIRM,
+        };
+        let data_dw = field(
+            PFP_RELEASE_MEM_DST_SEL,
+            PFP_RELEASE_MEM_DST_SEL_MEMORY_CONTROLLER,
+        ) | field(PFP_RELEASE_MEM_INT_SEL, int_sel)
+            | field(
+                PFP_RELEASE_MEM_DATA_SEL,
+                PFP_RELEASE_MEM_DATA_SEL_SEND_64_BIT_DATA,
+            );
         self.push(Self::type3_header(PACKET3_RELEASE_MEM, 7))?;
         self.push(event_dw)?;
         self.push(data_dw)?;
@@ -477,7 +502,9 @@ impl Ring {
         let seq = self.seq + 1;
         let mut tail_buf = [0u32; FENCE_DWORDS];
         let mut tail = Pm4Builder::new(&mut tail_buf);
-        tail.release_mem_fence64(self.queue.fence_va(), seq)?;
+        // Waiters sleep on this word, so its landing raises the cp's
+        // end-of-pipe interrupt.
+        tail.release_mem_fence64(self.queue.fence_va(), seq, FenceSignal::Interrupt)?;
 
         // A process's indirect buffer can forge its own fence word ahead of
         // `self.seq` or back to 0; clamp `done` so ring accounting never

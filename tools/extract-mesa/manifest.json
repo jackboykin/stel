@@ -37,7 +37,10 @@
         ["pfp", "RELEASE_MEM", "event_index"],
         ["pfp", "RELEASE_MEM", "gcr_cntl"],
         ["pfp", "RELEASE_MEM", "glk_inv"],
-        ["pfp", "RELEASE_MEM", "pws_enable"]
+        ["pfp", "RELEASE_MEM", "pws_enable"],
+        ["pfp", "RELEASE_MEM", "dst_sel"],
+        ["pfp", "RELEASE_MEM", "int_sel"],
+        ["pfp", "RELEASE_MEM", "data_sel"]
       ],
       "pm4_enums": [
         ["pfp", "EVENT_WRITE", "event_index", "pixel_pipe_stat_control_or_dump"],
@@ -47,7 +50,10 @@
         ["pfp", "ACQUIRE_MEM", "pws_stage_sel", "cp_pfp"],
         ["pfp", "ACQUIRE_MEM", "pws_stage_sel", "cp_me"],
         ["pfp", "ACQUIRE_MEM", "pws_counter_sel", "ts_select"],
-        ["pfp", "RELEASE_MEM", "event_index", "end_of_pipe"]
+        ["pfp", "RELEASE_MEM", "event_index", "end_of_pipe"],
+        ["pfp", "RELEASE_MEM", "dst_sel", "memory_controller"],
+        ["pfp", "RELEASE_MEM", "int_sel", "send_interrupt_after_write_confirm"],
+        ["pfp", "RELEASE_MEM", "data_sel", "send_64_bit_data"]
       ],
       "c_defines": {
         "header": "src/amd/common/sid.h",

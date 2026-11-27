@@ -688,7 +688,17 @@ pub const fn build_vm_cntx_cntl() -> u32 {
     );
     v = field_set(
         v,
+        gh::GCVM_CONTEXT1_CNTL_RANGE_PROTECTION_FAULT_ENABLE_INTERRUPT,
+        1,
+    );
+    v = field_set(
+        v,
         gh::GCVM_CONTEXT1_CNTL_RANGE_PROTECTION_FAULT_ENABLE_DEFAULT,
+        1,
+    );
+    v = field_set(
+        v,
+        gh::GCVM_CONTEXT1_CNTL_DUMMY_PAGE_PROTECTION_FAULT_ENABLE_INTERRUPT,
         1,
     );
     v = field_set(
@@ -698,7 +708,17 @@ pub const fn build_vm_cntx_cntl() -> u32 {
     );
     v = field_set(
         v,
+        gh::GCVM_CONTEXT1_CNTL_PDE0_PROTECTION_FAULT_ENABLE_INTERRUPT,
+        1,
+    );
+    v = field_set(
+        v,
         gh::GCVM_CONTEXT1_CNTL_PDE0_PROTECTION_FAULT_ENABLE_DEFAULT,
+        1,
+    );
+    v = field_set(
+        v,
+        gh::GCVM_CONTEXT1_CNTL_VALID_PROTECTION_FAULT_ENABLE_INTERRUPT,
         1,
     );
     v = field_set(
@@ -708,12 +728,27 @@ pub const fn build_vm_cntx_cntl() -> u32 {
     );
     v = field_set(
         v,
+        gh::GCVM_CONTEXT1_CNTL_READ_PROTECTION_FAULT_ENABLE_INTERRUPT,
+        1,
+    );
+    v = field_set(
+        v,
         gh::GCVM_CONTEXT1_CNTL_READ_PROTECTION_FAULT_ENABLE_DEFAULT,
         1,
     );
     v = field_set(
         v,
+        gh::GCVM_CONTEXT1_CNTL_WRITE_PROTECTION_FAULT_ENABLE_INTERRUPT,
+        1,
+    );
+    v = field_set(
+        v,
         gh::GCVM_CONTEXT1_CNTL_WRITE_PROTECTION_FAULT_ENABLE_DEFAULT,
+        1,
+    );
+    v = field_set(
+        v,
+        gh::GCVM_CONTEXT1_CNTL_EXECUTE_PROTECTION_FAULT_ENABLE_INTERRUPT,
         1,
     );
     v = field_set(

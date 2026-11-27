@@ -9,9 +9,11 @@
 #include <linux/aperture.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
+#include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/pci.h>
 #include <linux/wait.h>
+#include <linux/workqueue.h>
 
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
@@ -40,6 +42,7 @@ struct stel_device {
 	struct stel_card *card;
 	struct stel_bars bars;
 	wait_queue_head_t fence_wq;
+	struct work_struct reset_work;
 	int irq;
 	bool lit;
 	struct stel_mode mode;
@@ -63,6 +66,10 @@ struct stel_bo {
 	bool contiguous;
 	/* Backing block for a queue: exposes only the 4 KiB fence page RO. */
 	bool fence_only;
+	/* Set on queue destroy so sleeping fence waiters wake at once. */
+	bool queue_dead;
+	/* Card generation whose allocator handed out `blocks`. */
+	u64 gen;
 	u32 count;
 	u32 blocks[] __counted_by(count);
 };
@@ -77,16 +84,19 @@ static void stel_bo_free(struct drm_gem_object *obj)
 	struct stel_bo *bo = to_bo(obj);
 
 	if (!bo->borrowed)
-		stel_blocks_free(to_sd(obj->dev)->card, bo->blocks, bo->count);
+		stel_blocks_free(to_sd(obj->dev)->card, bo->blocks, bo->count,
+				 bo->gen);
 	drm_gem_object_release(obj);
 	kfree(bo);
 }
 
 static int stel_bo_open(struct drm_gem_object *obj, struct drm_file *file)
 {
+	struct stel_bo *bo = to_bo(obj);
+
 	return stel_open_map(to_sd(obj->dev)->card, file->driver_priv,
-			     (u64)(uintptr_t)obj, to_bo(obj)->blocks,
-			     to_bo(obj)->count);
+			     (u64)(uintptr_t)obj, bo->blocks, bo->count,
+			     bo->gen);
 }
 
 static void stel_bo_close(struct drm_gem_object *obj, struct drm_file *file)
@@ -102,21 +112,25 @@ static int stel_bo_mmap(struct drm_gem_object *obj, struct vm_area_struct *vma)
 {
 	struct stel_bo *bo = to_bo(obj);
 	struct drm_device *dev = obj->dev;
-	u64 vram_bus = to_sd(dev)->bars.vram_bus;
+	struct stel_device *sd = to_sd(dev);
+	u64 vram_bus = sd->bars.vram_bus;
 	unsigned long len = vma->vm_end - vma->vm_start;
 	int idx;
 	u32 i;
 	int r;
 
 	/*
-	 * Only through our own file: unplugging zaps those mappings, while one
-	 * made through a dma-buf's file would outlive the card. Importers use
-	 * the memory without mapping it here.
+	 * Only through our own file: unplugging and reset zap those mappings,
+	 * while one made through a dma-buf's file would outlive the card.
 	 */
 	if (vma->vm_file->f_op != &stel_fops)
 		return -EINVAL;
 	if (!drm_dev_enter(dev, &idx))
 		return -ENODEV;
+	if (stel_card_faulting(sd->card) || bo->gen != stel_card_gen(sd->card)) {
+		r = -EIO;
+		goto out;
+	}
 
 	if (bo->fence_only) {
 		if ((vma->vm_flags & VM_WRITE) ||
@@ -205,7 +219,7 @@ int stel_glue_bo_create(struct drm_file *file, u32 count, bool contiguous,
 	bo = stel_bo_new(sd, count, (size_t)count * stel_block_bytes);
 	if (!bo)
 		return -ENOMEM;
-	r = stel_blocks_alloc(sd->card, bo->blocks, count, contiguous);
+	r = stel_blocks_alloc(sd->card, bo->blocks, count, contiguous, &bo->gen);
 	if (r) {
 		bo->borrowed = true;
 		drm_gem_object_put(&bo->base);
@@ -230,7 +244,7 @@ int stel_glue_fence_bo_create(struct drm_file *file, u32 *block_out,
 	if (!bo)
 		return -ENOMEM;
 	bo->fence_only = true;
-	r = stel_blocks_alloc(sd->card, bo->blocks, 1, false);
+	r = stel_blocks_alloc(sd->card, bo->blocks, 1, false, &bo->gen);
 	if (r) {
 		bo->borrowed = true;
 		drm_gem_object_put(&bo->base);
@@ -263,7 +277,10 @@ void stel_glue_fence_bo_put(void *bo_ptr)
 void stel_glue_fence_bo_release(struct drm_file *file, void *bo_ptr, bool leak)
 {
 	struct stel_bo *bo = bo_ptr;
+	struct stel_device *sd = to_sd(bo->base.dev);
 
+	WRITE_ONCE(bo->queue_dead, true);
+	wake_up_all(&sd->fence_wq);
 	drm_vma_node_revoke(&bo->base.vma_node, file);
 	if (leak)
 		bo->borrowed = true;
@@ -296,32 +313,86 @@ struct stel_open *stel_glue_open(struct drm_file *file)
 	return file->driver_priv;
 }
 
-/* An unplugged card counts as reached, so its waiters leave at once. */
-static bool stel_fence_reached(struct stel_device *sd, u64 fence_vram, u64 value)
+void stel_glue_schedule_reset(struct drm_device *dev)
+{
+	struct stel_device *sd = to_sd(dev);
+
+	wake_up_all(&sd->fence_wq);
+	schedule_work(&sd->reset_work);
+}
+
+static bool stel_fence_word_reached(struct stel_device *sd, u64 fence_vram,
+				    u64 value)
 {
 	bool reached;
 	int idx;
 
 	if (!drm_dev_enter(&sd->drm, &idx))
-		return true;
+		return false;
 	reached = readq(sd->bars.vram + fence_vram) >= value;
 	drm_dev_exit(idx);
 	return reached;
 }
 
-long stel_glue_wait(struct drm_device *dev, u64 fence_vram, u64 value,
-		    u64 timeout_ns)
+/* Unplug, fault/reset, or queue destruction all wake waiters immediately. */
+static bool stel_wait_done(struct stel_device *sd, struct stel_bo *bo,
+			   u64 fence_vram, u64 value)
+{
+	bool done;
+	int idx;
+
+	if (!drm_dev_enter(&sd->drm, &idx))
+		return true;
+	if (READ_ONCE(bo->queue_dead) ||
+	    stel_card_faulting(sd->card) ||
+	    bo->gen != stel_card_gen(sd->card)) {
+		drm_dev_exit(idx);
+		return true;
+	}
+	done = readq(sd->bars.vram + fence_vram) >= value;
+	drm_dev_exit(idx);
+	return done;
+}
+
+long stel_glue_wait(struct drm_device *dev, void *fence_bo, u64 fence_vram,
+		    u64 value, u64 timeout_ns)
 {
 	struct stel_device *sd = to_sd(dev);
+	struct stel_bo *bo = fence_bo;
+	u64 jiffies_wait;
 	long r;
 
 	if (fence_vram + 8 > sd->bars.vram_len)
 		return -EINVAL;
-	r = wait_event_interruptible_timeout(sd->fence_wq,
-					     stel_fence_reached(sd, fence_vram, value),
-					     nsecs_to_jiffies64(timeout_ns));
+	if (timeout_ns == 0) {
+		if (drm_dev_is_unplugged(dev))
+			return -ENODEV;
+		if (stel_card_faulting(sd->card) ||
+		    bo->gen != stel_card_gen(sd->card))
+			return -EIO;
+		if (stel_fence_word_reached(sd, fence_vram, value))
+			return 1;
+		return READ_ONCE(bo->queue_dead) ? -EINVAL : 0;
+	}
+	jiffies_wait = nsecs_to_jiffies64(timeout_ns);
+	if (jiffies_wait == 0)
+		jiffies_wait = 1;
+	if (jiffies_wait > MAX_SCHEDULE_TIMEOUT)
+		jiffies_wait = MAX_SCHEDULE_TIMEOUT;
+
+	r = wait_event_interruptible_timeout(
+		sd->fence_wq, stel_wait_done(sd, bo, fence_vram, value),
+		(long)jiffies_wait);
+	if (r == -ERESTARTSYS)
+		return -ERESTARTSYS;
 	if (drm_dev_is_unplugged(dev))
 		return -ENODEV;
+	if (stel_card_faulting(sd->card) || bo->gen != stel_card_gen(sd->card))
+		return -EIO;
+	if (stel_fence_word_reached(sd, fence_vram, value))
+		return 1;
+	if (READ_ONCE(bo->queue_dead))
+		return -EINVAL;
 	return r > 0 ? 1 : r;
 }
 
@@ -570,6 +641,7 @@ static struct drm_framebuffer *stel_firmware_fb(struct stel_device *sd)
 		return ERR_PTR(-ENOMEM);
 	bo->borrowed = true;
 	bo->contiguous = true;
+	bo->gen = stel_card_gen(sd->card);
 	for (i = 0; i < count; i++)
 		bo->blocks[i] = first + i;
 	fb = kzalloc(sizeof(*fb), GFP_KERNEL);
@@ -702,7 +774,40 @@ static irqreturn_t stel_irq(int irq, void *arg)
 
 	if (seen & STEL_IRQ_FENCE)
 		wake_up_all(&sd->fence_wq);
+	if (seen & STEL_IRQ_FAULT)
+		schedule_work(&sd->reset_work);
 	return seen ? IRQ_HANDLED : IRQ_NONE;
+}
+
+static void stel_reset_work_fn(struct work_struct *work)
+{
+	struct stel_device *sd = container_of(work, struct stel_device, reset_work);
+	int idx;
+	int r;
+
+	if (!drm_dev_enter(&sd->drm, &idx))
+		return;
+	disable_irq(sd->irq);
+	if (!stel_card_quiesce_for_reset(sd->card)) {
+		enable_irq(sd->irq);
+		drm_dev_exit(idx);
+		return;
+	}
+	wake_up_all(&sd->fence_wq);
+	/* Zap every pre-reset CPU mapping before fresh blocks can be handed out. */
+	unmap_mapping_range(sd->drm.anon_inode->i_mapping, 0, 0, 1);
+
+	r = stel_card_rebring_up(sd->card);
+	if (r) {
+		drm_err(&sd->drm, "stel: mode1 recovery failed (%d)\n", r);
+	} else {
+		/* Drain what bring-up raised and rearm the msi before enabling. */
+		stel_irq(sd->irq, sd);
+		drm_info(&sd->drm, "stel: mode1 recovery complete\n");
+	}
+	enable_irq(sd->irq);
+	wake_up_all(&sd->fence_wq);
+	drm_dev_exit(idx);
 }
 
 static int stel_map_bars(struct pci_dev *pdev, struct stel_bars *b)
@@ -747,12 +852,13 @@ static int stel_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	if (IS_ERR(sd))
 		return PTR_ERR(sd);
 	init_waitqueue_head(&sd->fence_wq);
+	INIT_WORK(&sd->reset_work, stel_reset_work_fn);
 	r = stel_map_bars(pdev, &sd->bars);
 	if (r)
 		return r;
 	pci_set_drvdata(pdev, sd);
 
-	sd->card = stel_card_bring_up(pdev, &sd->bars);
+	sd->card = stel_card_bring_up(pdev, &sd->drm, &sd->bars);
 	if (!sd->card)
 		return -EIO;
 	/* Files may outlive the card's hardware; its memory goes with the last. */
@@ -804,9 +910,10 @@ static void stel_remove(struct pci_dev *pdev)
 
 	drm_dev_unplug(&sd->drm);
 	wake_up_all(&sd->fence_wq);
+	free_irq(sd->irq, sd);
+	cancel_work_sync(&sd->reset_work);
 	if (sd->lit)
 		drm_atomic_helper_shutdown(&sd->drm);
-	free_irq(sd->irq, sd);
 	pci_free_irq_vectors(pdev);
 	stel_card_shut_down(sd->card);
 }

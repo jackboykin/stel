@@ -393,6 +393,15 @@ pub fn finish_init<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
         (AMDGPU_NAVI10_DOORBELL_USERQUEUE_END * 2) << 2,
     );
 
+    // A fence's end-of-pipe interrupt reaches the ih only with these set on
+    // the gfx pipe, as amdgpu arms them for user queues
+    // (`gfx_v12_0_set_gfx_eop_interrupt_state`).
+    set_bits(
+        p,
+        ips.reg_offset(GC_HWID, r::CP_INT_CNTL_RING0)?,
+        r::CP_INT_CNTL_RING0_TIME_STAMP_INT_ENABLE.1 | r::CP_INT_CNTL_RING0_GENERIC0_INT_ENABLE.1,
+    );
+
     set_cp_halt(p, ips, false)
 }
 

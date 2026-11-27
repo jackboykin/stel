@@ -42,15 +42,26 @@ unsafe extern "C" {
     ) -> c_int;
     fn stel_glue_wait(
         dev: *mut bindings::drm_device,
+        fence_bo: *mut c_void,
         fence_vram: u64,
         value: u64,
         timeout_ns: u64,
     ) -> i64;
 }
 
-/// A call failed in the kernel's own plumbing rather than a core check.
-fn plumbing(what: &'static str, ret: c_int) -> Error {
-    ErrorKind::PlatformIo.at(what, 0u8, ret as u32)
+fn from_errno(what: &'static str, ret: c_int) -> Error {
+    let kind = if ret == ENOMEM.to_errno() {
+        ErrorKind::OutOfVram
+    } else if ret == ENOSPC.to_errno() {
+        ErrorKind::AddressSpaceFull
+    } else if ret == EIO.to_errno() || ret == ENODEV.to_errno() {
+        ErrorKind::Lost
+    } else if ret == EINVAL.to_errno() {
+        ErrorKind::InvalidArgument
+    } else {
+        ErrorKind::PlatformIo
+    };
+    kind.at(what, 0u8, ret as u32)
 }
 
 fn finish(r: Result<(), Error>, err: &mut WireError) -> c_int {
@@ -142,7 +153,7 @@ fn alloc(c: &Card, o: &Open, file: *mut bindings::drm_file, r: &mut Alloc) -> Re
     // SAFETY: `file` is the call's; `handle` is writable.
     let ret = unsafe { stel_glue_bo_create(file, count, contiguous, &mut handle) };
     if ret != 0 {
-        return Err(plumbing("gem object create", ret));
+        return Err(from_errno("gem object create", ret));
     }
     r.out = placement(c, o, file, handle)?;
     Ok(())
@@ -235,9 +246,17 @@ fn submit(
                 err,
             }) => {
                 // SAFETY: `dev` is the call's; `fence` holds its block.
-                let ret = unsafe { stel_glue_wait(dev, fence.vram, want_seq, RING_FULL_WAIT_NS) };
+                let ret = unsafe {
+                    stel_glue_wait(dev, fence.bo, fence.vram, want_seq, RING_FULL_WAIT_NS)
+                };
                 if ret < 0 {
-                    return Err((None, ret as c_int));
+                    let code = ret as c_int;
+                    let err = if code == ERESTARTSYS.to_errno() {
+                        None
+                    } else {
+                        Some(from_errno("wait for ring space", code))
+                    };
+                    return Err((err, code));
                 }
                 if ret == 0 {
                     let code = errno(&err);
@@ -267,9 +286,15 @@ fn wait(
         (Some(e), code)
     })?;
     // SAFETY: `dev` is the call's; `fence` holds its block.
-    let ret = unsafe { stel_glue_wait(dev, fence.vram, r.value, r.timeout_ns) };
+    let ret = unsafe { stel_glue_wait(dev, fence.bo, fence.vram, r.value, r.timeout_ns) };
     if ret < 0 {
-        return Err((None, ret as c_int));
+        let code = ret as c_int;
+        let err = if code == ERESTARTSYS.to_errno() {
+            None
+        } else {
+            Some(from_errno("wait for fence", code))
+        };
+        return Err((err, code));
     }
     r.reached = ret as u32;
     Ok(())
