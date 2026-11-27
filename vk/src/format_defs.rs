@@ -5,8 +5,6 @@
 //!
 //! Upstream's copyright and license notice is in `NOTICE`.
 
-#![allow(dead_code)]
-
 use super::vk_defs::*;
 
 /// A format as mesa describes it: the image format the texture unit

@@ -5,8 +5,6 @@
 //!
 //! Upstream's copyright and license notice is in `NOTICE`.
 
-#![allow(dead_code)]
-
 pub const SQ_BUF_RSRC_DWORDS: usize = 4;
 pub const SQ_IMG_RSRC_DWORDS: usize = 8;
 pub const SQ_IMG_SAMP_DWORDS: usize = 4;

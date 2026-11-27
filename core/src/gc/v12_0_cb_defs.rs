@@ -5,8 +5,6 @@
 //!
 //! Upstream's copyright and license notice is in `NOTICE`.
 
-#![allow(dead_code)]
-
 pub const SPI_ATTRIBUTE_RING_SIZE_MEM_SIZE: (u32, u32) = (0, 0x000000ff);
 pub const GE_POS_RING_SIZE_MEM_SIZE: (u32, u32) = (0, 0x00003fff);
 pub const GE_PRIM_RING_SIZE_MEM_SIZE: (u32, u32) = (0, 0x000007ff);

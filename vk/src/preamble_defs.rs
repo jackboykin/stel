@@ -5,8 +5,6 @@
 //!
 //! Upstream's copyright and license notice is in `NOTICE`.
 
-#![allow(dead_code)]
-
 /// mesa's gfx12 ring sizing (`ac_gpu_info.c`): attribute ring bytes per
 /// shader engine before 64 KiB alignment, and the position and primitive
 /// exports one shader engine's share of the other two rings holds.
@@ -17,8 +15,11 @@ pub(crate) const PRIM_RING_EXPORTS: u32 = 16368;
 /// The inputs mesa's preamble was run with: navi 48's 4 shader engines
 /// and 16 render backends, the rings at this address, no border colour
 /// table, and every compute unit enabled.
+#[cfg(test)]
 pub(crate) const SHADER_ENGINES: u32 = 4;
+#[cfg(test)]
 pub(crate) const RENDER_BACKENDS: u32 = 16;
+#[cfg(test)]
 pub(crate) const RING_VA: u64 = 0x800000400000;
 
 /// What one part of the preamble writes: registers as (name, byte offset
@@ -30,6 +31,7 @@ pub(crate) const RING_VA: u64 = 0x800000400000;
 pub(crate) struct Part {
     pub regs: &'static [(&'static str, u32, u32)],
     pub indexed: &'static [(&'static str, u32, u32, u32)],
+    #[cfg(test)]
     pub dwords: &'static [u32],
 }
 pub(crate) const GRAPHICS: Part = Part {
@@ -130,6 +132,7 @@ pub(crate) const GRAPHICS: Part = Part {
     ],
     indexed: &[
     ],
+    #[cfg(test)]
     dwords: &[0xc0012800, 0x80000000, 0x80000000, 0xc0024600, 0x00000138, 0x07fffc00, 0x00000000],
 };
 pub(crate) const COMPUTE: Part = Part {
@@ -160,6 +163,7 @@ pub(crate) const COMPUTE: Part = Part {
     indexed: &[
         ("COMPUTE_DISPATCH_INTERLEAVE", 0x0b8bc, 0x00000040, 2),
     ],
+    #[cfg(test)]
     dwords: &[],
 };
 pub(crate) const GE_RINGS: Part = Part {
@@ -175,5 +179,6 @@ pub(crate) const GE_RINGS: Part = Part {
     ],
     indexed: &[
     ],
+    #[cfg(test)]
     dwords: &[],
 };

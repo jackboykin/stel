@@ -5,8 +5,6 @@
 //!
 //! Upstream's copyright and license notice is in `NOTICE`.
 
-#![allow(dead_code)]
-
 pub const PFP_INDIRECT_BUFFER_IB_SIZE: (usize, u32, u32) = (3, 0, 0x000fffff);
 pub const PFP_INDIRECT_BUFFER_INHERIT_VMID: (usize, u32, u32) = (3, 22, 0x00400000);
 pub const PFP_SET_UCONFIG_REG_INDEX_INDEX: (usize, u32, u32) = (1, 28, 0xf0000000);

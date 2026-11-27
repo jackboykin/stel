@@ -69,7 +69,7 @@ const NBIF_GC_S2A_PORT3_CTRL: u32 = field_set(
     1,
 );
 
-pub fn init<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
+pub(crate) fn init<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
     enable_pci_memory_and_master(p)?;
     disable_aspm_l1(p)?;
 
@@ -183,7 +183,7 @@ fn init_s2a_doorbell_ports<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Erro
 ///
 /// `dummy_page_dma_addr` must be a valid non-zero IOMMU-mapped 4 KiB DMA page
 /// so non-MSI dummy PCIe reads never target bus address 0.
-pub fn init_ih_control<P: Platform>(
+pub(crate) fn init_ih_control<P: Platform>(
     p: &P,
     ips: &IpTable,
     dummy_page_dma_addr: u64,
@@ -213,7 +213,7 @@ pub fn init_ih_control<P: Platform>(
 }
 
 /// Read the ASIC silicon revision strap (`nbif_v6_3_1.c:113-125`).
-pub fn read_rev_id<P: Platform>(p: &P, ips: &IpTable) -> Result<u8, Error> {
+pub(crate) fn read_rev_id<P: Platform>(p: &P, ips: &IpTable) -> Result<u8, Error> {
     let reg = ips.reg_offset(NBIF_HWID, RCC_STRAP0_RCC_DEV0_EPF0_STRAP0)?;
     let val = rreg32(p, reg);
     Ok(field_get(
@@ -224,7 +224,7 @@ pub fn read_rev_id<P: Platform>(p: &P, ips: &IpTable) -> Result<u8, Error> {
 
 /// Read a 32-bit SMN register via NBIF `RSMU_INDEX`/`RSMU_DATA`
 /// (`nbif_v6_3_1.c:449-463`, `amdgpu_reg_access.c:597-606`).
-pub fn rreg32_smn<P: Platform>(p: &P, ips: &IpTable, smn_addr: u32) -> Result<u32, Error> {
+pub(crate) fn rreg32_smn<P: Platform>(p: &P, ips: &IpTable, smn_addr: u32) -> Result<u32, Error> {
     let idx = ips.reg_offset(NBIF_HWID, BIF_BX_PF0_RSMU_INDEX)?;
     let data = ips.reg_offset(NBIF_HWID, BIF_BX_PF0_RSMU_DATA)?;
     wreg32(p, idx, smn_addr);
@@ -232,7 +232,7 @@ pub fn rreg32_smn<P: Platform>(p: &P, ips: &IpTable, smn_addr: u32) -> Result<u3
     Ok(rreg32(p, data))
 }
 
-pub fn flush_hdp<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
+pub(crate) fn flush_hdp<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
     let reg = ips.reg_offset(NBIF_HWID, BIF_BX_PF0_HDP_MEM_COHERENCY_FLUSH_CNTL)?;
     wreg32(p, reg, 0);
     flush_mmio_read(p, reg);
@@ -240,7 +240,7 @@ pub fn flush_hdp<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
 }
 
 /// Clear PCI Bus Master before issuing a mode1 reset so no rogue DMA lands mid-reset.
-pub fn set_bus_master<P: Platform>(p: &P, enable: bool) -> Result<(), Error> {
+pub(crate) fn set_bus_master<P: Platform>(p: &P, enable: bool) -> Result<(), Error> {
     let cmd = p.pci_read_u16(PCI_COMMAND)?;
     let next = if enable {
         cmd | PCI_COMMAND_MASTER | PCI_COMMAND_MEMORY

@@ -66,7 +66,7 @@ const PIPES: [HubpPipeRegs; 4] = [
 ///
 /// `mc_fb_base` is the GPU framebuffer aperture base (`MMMC_VM_FB_LOCATION_BASE << 24`),
 /// used to translate the HUBP surface address into a VRAM byte offset.
-pub fn detect_live_scanout<P: Platform>(
+pub(crate) fn detect_live_scanout<P: Platform>(
     p: &P,
     ips: &IpTable,
     mc_fb_base: u64,

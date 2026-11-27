@@ -37,7 +37,11 @@ use super::v12_0_regs::{
 /// Without it the RLC reports gfx busy while GRBM is idle, and the smu holds
 /// gfxclk near its top at full voltage: about 270 W at idle on the card.
 /// `two_sdma` says whether SDMA1 exists. The numeric values are amdgpu's.
-pub fn enable_clock_gating<P: Platform>(p: &P, ips: &IpTable, two_sdma: bool) -> Result<(), Error> {
+pub(crate) fn enable_clock_gating<P: Platform>(
+    p: &P,
+    ips: &IpTable,
+    two_sdma: bool,
+) -> Result<(), Error> {
     let reg = |x| ips.reg_offset(GC_HWID, x);
     let safe_mode = reg(r::RLC_SAFE_MODE)?;
     wreg32(
@@ -160,13 +164,13 @@ fn clear_bits<P: Platform>(p: &P, reg: u32, bits: u32) {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-pub struct Rs64StartAddrs {
+pub(crate) struct Rs64StartAddrs {
     pub pfp: u64,
     pub me: u64,
     pub mec: u64,
 }
 
-pub fn grbm_select<P: Platform>(
+pub(crate) fn grbm_select<P: Platform>(
     p: &P,
     ips: &IpTable,
     me: u32,
@@ -185,7 +189,7 @@ pub fn grbm_select<P: Platform>(
     Ok(())
 }
 
-pub fn wait_rlc_autoload<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
+pub(crate) fn wait_rlc_autoload<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
     let cp_stat_reg = ips.reg_offset(GC_HWID, CP_STAT)?;
     let boot_reg = ips.reg_offset(GC_HWID, RLC_RLCS_BOOTLOAD_STATUS)?;
 
@@ -210,20 +214,23 @@ pub fn wait_rlc_autoload<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error>
     ))
 }
 
-pub fn read_gb_addr_config<P: Platform>(p: &P, ips: &IpTable) -> Result<u32, Error> {
+pub(crate) fn read_gb_addr_config<P: Platform>(p: &P, ips: &IpTable) -> Result<u32, Error> {
     Ok(rreg32(p, ips.reg_offset(GC_HWID, GB_ADDR_CONFIG)?))
 }
 
 /// Whether texture coordinates truncate conformantly, as the kernel reads it
 /// (`gfx_v12_0_constants_init`).
-pub fn read_conformant_trunc_coord<P: Platform>(p: &P, ips: &IpTable) -> Result<bool, Error> {
+pub(crate) fn read_conformant_trunc_coord<P: Platform>(
+    p: &P,
+    ips: &IpTable,
+) -> Result<bool, Error> {
     let v = rreg32(p, ips.reg_offset(GC_HWID, r::TA_CNTL2)?);
     Ok(field_get(v, r::TA_CNTL2_TRUNCATE_COORD_MODE) != 0)
 }
 
 /// Program extracted golden register settings (`gfx_v12_0.c:3678-3690`) and
 /// `GRBM_CNTL.READ_TIMEOUT = 0xff` (`gfx_v12_0.c:1830`).
-pub fn init_golden_and_constants<P: Platform>(
+pub(crate) fn init_golden_and_constants<P: Platform>(
     p: &P,
     ips: &IpTable,
     revision_id: u8,
@@ -253,7 +260,7 @@ fn apply_golden_table<P: Platform>(
 
 /// Build the GFX12 clear-state buffer (CSB) in VRAM from extracted
 /// `GFX12_CS_EXTENTS` and program `RLC_CSIB_*` (`gfx_v12_0.c:1938-1946`).
-pub fn init_csb<P: Platform>(
+pub(crate) fn init_csb<P: Platform>(
     p: &P,
     ips: &IpTable,
     gmc: &GmcConfig,
@@ -289,7 +296,11 @@ pub fn init_csb<P: Platform>(
     Ok(())
 }
 
-pub fn config_rs64<P: Platform>(p: &P, ips: &IpTable, addrs: Rs64StartAddrs) -> Result<(), Error> {
+pub(crate) fn config_rs64<P: Platform>(
+    p: &P,
+    ips: &IpTable,
+    addrs: Rs64StartAddrs,
+) -> Result<(), Error> {
     let me_cntl_reg = ips.reg_offset(GC_HWID, CP_ME_CNTL)?;
     let mec_cntl_reg = ips.reg_offset(GC_HWID, CP_MEC_RS64_CNTL)?;
 
@@ -345,7 +356,7 @@ pub fn config_rs64<P: Platform>(p: &P, ips: &IpTable, addrs: Rs64StartAddrs) -> 
     Ok(())
 }
 
-pub fn finish_init<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
+pub(crate) fn finish_init<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
     let srm_reg = ips.reg_offset(GC_HWID, RLC_SRM_CNTL)?;
     let mut srm = rreg32(p, srm_reg);
     srm = field_set(srm, RLC_SRM_CNTL_AUTO_INCR_ADDR, 1);
@@ -405,7 +416,7 @@ pub fn finish_init<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
     set_cp_halt(p, ips, false)
 }
 
-pub fn set_cp_halt<P: Platform>(p: &P, ips: &IpTable, halt: bool) -> Result<(), Error> {
+pub(crate) fn set_cp_halt<P: Platform>(p: &P, ips: &IpTable, halt: bool) -> Result<(), Error> {
     let halt_bit = u32::from(halt);
     let active_bit = u32::from(!halt);
     let me_reg = ips.reg_offset(GC_HWID, CP_ME_CNTL)?;
@@ -429,7 +440,7 @@ pub fn set_cp_halt<P: Platform>(p: &P, ips: &IpTable, halt: bool) -> Result<(), 
     Ok(())
 }
 
-pub fn dump_regs<P: Platform>(p: &P, ips: &IpTable) {
+pub(crate) fn dump_regs<P: Platform>(p: &P, ips: &IpTable) {
     let rd = |reg| {
         ips.reg_offset(GC_HWID, reg)
             .map(|r| rreg32(p, r))

@@ -7,8 +7,6 @@
 //!
 //! Upstream's copyright and license notice is in `NOTICE`.
 
-#![allow(dead_code)]
-
 pub const AMDGPU_MES_VERSION_MASK: u32 = 0x00000fff;
 
 pub const API_FRAME_SIZE_IN_DWORDS: u32 = 0x00000040;

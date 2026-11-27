@@ -65,17 +65,16 @@
     },
     {
       "output": "core/src/pm4_gcr_defs.rs",
+      "crate_private": true,
       "doc": "PM4 ACQUIRE_MEM GCR_CNTL bitfields and enumerants.",
       "table": "src/amd/registers/pkt3.json",
       "source": "AMD's PM4 Type-3 packet register database",
       "rsrc_fields": [
         ["GCR_CNTL", "GLI_INV"],
-        ["GCR_CNTL", "GLK_WB"],
         ["GCR_CNTL", "GLK_INV"],
         ["GCR_CNTL", "GLV_INV"],
         ["GCR_CNTL", "GL2_INV"],
-        ["GCR_CNTL", "GL2_WB"],
-        ["GCR_CNTL", "SEQ"]
+        ["GCR_CNTL", "GL2_WB"]
       ],
       "rsrc_enums": [
         ["GCR_GLI_INV", "GLI_ALL"]
@@ -597,6 +596,7 @@
     {
       "output": "vk/src/preamble_defs.rs",
       "crate_private": true,
+      "test_only": ["SHADER_ENGINES", "RENDER_BACKENDS", "RING_VA", "dwords"],
       "doc": "The gfx12 queue preamble as mesa emits it, and the ring sizes it rests on.",
       "source": "radv's queue setup (`radv_queue.c`) over mesa's `ac_cmdbuf.c`, `ac_cmdbuf_cp.c` and `ac_gpu_info.c`, run by `tools/extract-mesa/preamble_probe.c`",
       "preamble": {
@@ -621,6 +621,7 @@
     {
       "output": "vk/src/state_defs.rs",
       "crate_private": true,
+      "test_only": ["BLEND_FACTORS", "BLEND_OPS", "BLEND_SAME", "BLEND_ALPHA"],
       "doc": "Draw state as radv translates it for gfx12: Vulkan enumerants to register values, blend equations, limits.",
       "source": "radv's own translations, blend equation and image properties, run by `tools/extract-mesa/state_probe.c`",
       "state": {
@@ -635,7 +636,7 @@
           ["index_type", "VkIndexType", "vk_to_index_type({})"],
           ["restart_index", "VkIndexType", "radv_get_primitive_restart_index({})"]
         ],
-        "constants": ["MAX_RTS", "MAX_VBS", "MAX_VERTEX_ATTRIBS"],
+        "constants": ["MAX_VBS", "MAX_VERTEX_ATTRIBS"],
         "limits": [
           ["maxImageArrayLayers", "u32"],
           ["maxTexelBufferElements", "u32"],

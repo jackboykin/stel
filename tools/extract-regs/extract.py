@@ -454,8 +454,6 @@ def generate_file(
     lines.append("//!")
     lines.append("//! Upstream's copyright and license notice is in `NOTICE`.")
     lines.append("")
-    lines.append("#![allow(dead_code)]")
-    lines.append("")
 
     # Registers: (base_idx, dword_offset)
     for group in entry.get("regs", []):
@@ -621,6 +619,9 @@ def main() -> int:
     for entry in manifest["files"]:
         out_path = repo_root / entry["output"]
         content = generate_file(entry, args.linux, cache, pin)
+        # A table in a module its crate keeps to itself is not exported.
+        if entry.get("crate_private"):
+            content = re.sub(r"^pub ", "pub(crate) ", content, flags=re.M)
         if args.check:
             existing = out_path.read_text(encoding="utf-8") if out_path.exists() else None
             if existing != content:

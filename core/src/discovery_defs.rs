@@ -9,8 +9,6 @@
 //!
 //! Upstream's copyright and license notice is in `NOTICE`.
 
-#![allow(dead_code)]
-
 pub const BINARY_SIGNATURE: u32 = 0x28211407;
 pub const DISCOVERY_TABLE_SIGNATURE: u32 = 0x53445049;
 pub const GC_TABLE_ID: u32 = 0x00004347;

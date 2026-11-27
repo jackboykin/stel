@@ -5,13 +5,9 @@
 //!
 //! Upstream's copyright and license notice is in `NOTICE`.
 
-#![allow(dead_code)]
-
-pub const GCR_CNTL_GLI_INV: (u32, u32) = (0, 0x00000003);
-pub const GCR_CNTL_GLK_WB: (u32, u32) = (6, 0x00000040);
-pub const GCR_CNTL_GLK_INV: (u32, u32) = (7, 0x00000080);
-pub const GCR_CNTL_GLV_INV: (u32, u32) = (8, 0x00000100);
-pub const GCR_CNTL_GL2_INV: (u32, u32) = (14, 0x00004000);
-pub const GCR_CNTL_GL2_WB: (u32, u32) = (15, 0x00008000);
-pub const GCR_CNTL_SEQ: (u32, u32) = (16, 0x00030000);
-pub const GLI_ALL: u32 = 1;
+pub(crate) const GCR_CNTL_GLI_INV: (u32, u32) = (0, 0x00000003);
+pub(crate) const GCR_CNTL_GLK_INV: (u32, u32) = (7, 0x00000080);
+pub(crate) const GCR_CNTL_GLV_INV: (u32, u32) = (8, 0x00000100);
+pub(crate) const GCR_CNTL_GL2_INV: (u32, u32) = (14, 0x00004000);
+pub(crate) const GCR_CNTL_GL2_WB: (u32, u32) = (15, 0x00008000);
+pub(crate) const GLI_ALL: u32 = 1;

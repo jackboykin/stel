@@ -12,8 +12,6 @@
 //!
 //! Upstream's copyright and license notice is in `NOTICE`.
 
-#![allow(dead_code)]
-
 pub const GRBM_CNTL: (u8, u32) = (0, 0x0da0);
 pub const GRBM_GFX_INDEX: (u8, u32) = (1, 0x2200);
 pub const GRBM_GFX_CNTL: (u8, u32) = (1, 0x0900);

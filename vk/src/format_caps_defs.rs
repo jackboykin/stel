@@ -5,8 +5,6 @@
 //!
 //! Upstream's copyright and license notice is in `NOTICE`.
 
-#![allow(dead_code)]
-
 use super::vk_defs::*;
 
 /// What radv's own code says of a format on gfx12 (navi 48), as it runs

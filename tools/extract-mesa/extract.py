@@ -886,8 +886,6 @@ def generate(mesa, pin, entry, tool):
         "//!",
         "//! Upstream's copyright and license notice is in `NOTICE`.",
         "",
-        "#![allow(dead_code)]",
-        "",
     ]
     if "formats" in entry:
         formats(mesa, entry["formats"], out)
@@ -951,6 +949,13 @@ def main():
         # A table in a module its crate keeps to itself is not exported.
         if entry.get("crate_private"):
             content = re.sub(r"^pub ", "pub(crate) ", content, flags=re.M)
+        # What only the tests read, as their expected values, is compiled only for them:
+        # an item by its name, and a struct's field wherever it is declared or filled.
+        for name in entry.get("test_only", []):
+            item = rf"^( *)((?:pub(?:\(crate\))? )?(?:(?:const|static|fn|struct) )?{name}\b)"
+            content, n = re.subn(item, r"\1#[cfg(test)]\n\1\2", content, flags=re.M)
+            if n == 0:
+                raise SystemExit(f"{entry['output']}: nothing named {name} to keep for tests")
         if args.check:
             if not out.exists() or out.read_text() != content:
                 stale.append(entry["output"])

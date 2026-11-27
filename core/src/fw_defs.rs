@@ -7,8 +7,6 @@
 //!
 //! Upstream's copyright and license notice is in `NOTICE`.
 
-#![allow(dead_code)]
-
 pub const PSP_FW_TYPE_PSP_SOS: u32 = 0x00000001;
 pub const PSP_FW_TYPE_PSP_SYS_DRV: u32 = 0x00000002;
 pub const PSP_FW_TYPE_PSP_KDB: u32 = 0x00000003;

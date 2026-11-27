@@ -5,8 +5,6 @@
 //!
 //! Upstream's copyright and license notice is in `NOTICE`.
 
-#![allow(dead_code)]
-
 pub const OP_S_MOV_B32: u32 = 0x000;
 pub const OP_S_MOV_B64: u32 = 0x001;
 pub const OP_S_NOT_B32: u32 = 0x01e;

@@ -7,8 +7,6 @@
 //!
 //! Upstream's copyright and license notice is in `NOTICE`.
 
-#![allow(dead_code)]
-
 pub const PACKET3_DMA_DATA_ENGINE_SHIFT: u32 = 0;
 pub const PACKET3_DMA_DATA_DST_SEL_SHIFT: u32 = 20;
 pub const PACKET3_DMA_DATA_SRC_SEL_SHIFT: u32 = 29;

@@ -5,8 +5,6 @@
 //!
 //! Upstream's copyright and license notice is in `NOTICE`.
 
-#![allow(dead_code)]
-
 pub const SPIRV_MAGIC: u32 = 0x07230203;
 pub const OPNOP: u16 = 0;
 pub const OPUNDEF: u16 = 1;

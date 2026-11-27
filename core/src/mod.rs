@@ -7,7 +7,7 @@ pub mod fw;
 #[rustfmt::skip]
 pub mod fw_defs;
 pub mod iface;
-pub mod le;
+pub(crate) mod le;
 pub mod mem;
 pub mod platform;
 pub mod pm4;
@@ -16,21 +16,21 @@ pub mod pm4_defs;
 #[rustfmt::skip]
 pub mod pm4_fields;
 #[rustfmt::skip]
-pub mod pm4_gcr_defs;
+pub(crate) mod pm4_gcr_defs;
 pub mod props;
 pub mod vm;
 #[rustfmt::skip]
-pub mod vm_defs;
+pub(crate) mod vm_defs;
 pub mod wire;
 
-pub mod dcn {
-    pub mod v4_1_0;
+pub(crate) mod dcn {
+    pub(crate) mod v4_1_0;
     #[rustfmt::skip]
-    pub mod v4_1_0_regs;
+    pub(crate) mod v4_1_0_regs;
 }
 
 pub mod gc {
-    pub mod v12_0;
+    pub(crate) mod v12_0;
     pub mod v12_0_cb;
     #[rustfmt::skip]
     pub mod v12_0_cb_defs;
@@ -46,44 +46,44 @@ pub mod gc {
     pub mod v12_0_regs;
 }
 
-pub mod gmc {
+pub(crate) mod gmc {
     #[rustfmt::skip]
-    pub mod gfxhub_v12_0_regs;
+    pub(crate) mod gfxhub_v12_0_regs;
     #[rustfmt::skip]
-    pub mod mmhub_v4_1_0_regs;
-    pub mod v12_0;
+    pub(crate) mod mmhub_v4_1_0_regs;
+    pub(crate) mod v12_0;
 }
 
 pub mod ih {
     pub mod v7_0;
     #[rustfmt::skip]
-    pub mod v7_0_regs;
+    pub(crate) mod v7_0_regs;
 }
 
 pub mod mes {
-    pub mod v12_0;
+    pub(crate) mod v12_0;
     #[rustfmt::skip]
     pub mod v12_api_defs;
 }
 
-pub mod nbif {
-    pub mod v6_3_1;
+pub(crate) mod nbif {
+    pub(crate) mod v6_3_1;
     #[rustfmt::skip]
-    pub mod v6_3_1_regs;
+    pub(crate) mod v6_3_1_regs;
 }
 
-pub mod psp {
+pub(crate) mod psp {
     #[rustfmt::skip]
-    pub mod gfx_if_defs;
-    pub mod v14_0;
+    pub(crate) mod gfx_if_defs;
+    pub(crate) mod v14_0;
     #[rustfmt::skip]
-    pub mod v14_0_regs;
+    pub(crate) mod v14_0_regs;
 }
 
-pub mod smu {
-    pub mod v14_0_2;
+pub(crate) mod smu {
+    pub(crate) mod v14_0_2;
     #[rustfmt::skip]
-    pub mod v14_0_2_defs;
+    pub(crate) mod v14_0_2_defs;
 }
 
 #[cfg(any(test, feature = "mock"))]

@@ -5,8 +5,6 @@
 //!
 //! Upstream's copyright and license notice is in `NOTICE`.
 
-#![allow(dead_code)]
-
 /// One surface as addrlib lays it out: the inputs, then the surface's
 /// bytes, one layer's bytes, alignment and first level in the mip tail,
 /// and each level's (offset in the layer, pitch, height), in elements.

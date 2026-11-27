@@ -39,7 +39,7 @@ const MIN_SOS_VER_FW_RESERV_14_0_2: u32 = 0x003b_0e0d;
 const MIN_SOS_VER_FW_RESERV_14_0_3: u32 = 0x003a_0e14;
 
 #[derive(Debug, Clone, Copy)]
-pub struct PspContext {
+pub(crate) struct PspContext {
     /// 2 MiB VRAM staging block (naturally 1 MiB aligned for `C2PMSG_36 >> 20`).
     fw_pri_block: VramBlock,
     ring_vram_offset: u64,
@@ -52,18 +52,18 @@ pub struct PspContext {
 ///
 /// Both addresses returned by PSP are VRAM byte offsets (`amdgpu_psp.c:1100`).
 #[derive(Debug, Clone, Copy, Default)]
-pub struct FwReserveRegion {
+pub(crate) struct FwReserveRegion {
     pub vram_offset: u64,
     pub size: u64,
 }
 
 /// Returns true if PSP secure OS is already alive (`MPASP_SMN_C2PMSG_81 != 0`).
-pub fn is_sos_alive<P: Platform>(p: &P, ips: &IpTable) -> Result<bool, Error> {
+pub(crate) fn is_sos_alive<P: Platform>(p: &P, ips: &IpTable) -> Result<bool, Error> {
     let reg = ips.reg_offset(MP0_HWID, MPASP_SMN_C2PMSG_81)?;
     Ok(rreg32(p, reg) != 0)
 }
 
-pub fn dump_regs<P: Platform>(p: &P, ips: &IpTable) {
+pub(crate) fn dump_regs<P: Platform>(p: &P, ips: &IpTable) {
     let rd = |reg| {
         ips.reg_offset(MP0_HWID, reg)
             .map(|r| rreg32(p, r))
@@ -85,7 +85,7 @@ pub fn dump_regs<P: Platform>(p: &P, ips: &IpTable) {
 }
 
 impl PspContext {
-    pub fn start<P: Platform>(
+    pub(crate) fn start<P: Platform>(
         p: &P,
         ips: &IpTable,
         gmc: &GmcConfig,
@@ -148,7 +148,7 @@ impl PspContext {
         self.create_km_ring(p, ips, gmc)
     }
 
-    pub fn load_ip_fw<P: Platform>(
+    pub(crate) fn load_ip_fw<P: Platform>(
         &mut self,
         p: &P,
         ips: &IpTable,
@@ -184,7 +184,7 @@ impl PspContext {
         self.submit_cmd(p, ips, gmc)
     }
 
-    pub fn autoload_rlc<P: Platform>(
+    pub(crate) fn autoload_rlc<P: Platform>(
         &mut self,
         p: &P,
         ips: &IpTable,
@@ -195,7 +195,7 @@ impl PspContext {
     }
 
     /// Load the PSP register list (`RL`) after RLC autoload (`amdgpu_psp.c:3627`).
-    pub fn load_reg_list<P: Platform>(
+    pub(crate) fn load_reg_list<P: Platform>(
         &mut self,
         p: &P,
         ips: &IpTable,
@@ -209,7 +209,7 @@ impl PspContext {
         Ok(())
     }
 
-    pub fn shutdown<P: Platform>(
+    pub(crate) fn shutdown<P: Platform>(
         self,
         p: &P,
         ips: &IpTable,
@@ -230,7 +230,7 @@ impl PspContext {
         res
     }
 
-    pub fn free(self, vram: &mut BlockAllocator, carver: &mut PageCarver) {
+    pub(crate) fn free(self, vram: &mut BlockAllocator, carver: &mut PageCarver) {
         carver.free_pages(vram, self.fence_vram_offset, 1);
         carver.free_pages(vram, self.cmd_vram_offset, 1);
         carver.free_pages(vram, self.ring_vram_offset, 1);

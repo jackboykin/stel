@@ -7,7 +7,7 @@ use super::super::vm_defs::{AMDGPU_PTE_VALID, MTYPE_UC};
 use super::{gfxhub_v12_0_regs as gh, mmhub_v4_1_0_regs as mh};
 
 /// 4-level page tables (`PDB2 -> PDB1 -> PDB0 -> PTB`) correspond to `PAGE_TABLE_DEPTH = 3`.
-pub const GFX12_PAGE_TABLE_DEPTH: u32 = 3;
+pub(crate) const GFX12_PAGE_TABLE_DEPTH: u32 = 3;
 
 /// TLB invalidation engine index used by bare-metal GMC (`gmc_v12_0.c:211`).
 const TLB_INV_ENG: u32 = 17;
@@ -46,7 +46,7 @@ impl GmcConfig {
     }
 }
 
-pub fn probe_aperture<P: Platform>(
+pub(crate) fn probe_aperture<P: Platform>(
     p: &P,
     ips: &IpTable,
     vram_size: u64,
@@ -93,7 +93,7 @@ fn check_hub_inputs(
     }
 }
 
-pub fn init_mmhub<P: Platform>(
+pub(crate) fn init_mmhub<P: Platform>(
     p: &P,
     ips: &IpTable,
     cfg: &GmcConfig,
@@ -314,7 +314,7 @@ fn init_mmhub_contexts<P: Platform>(
     Ok(())
 }
 
-pub fn init_gfxhub<P: Platform>(
+pub(crate) fn init_gfxhub<P: Platform>(
     p: &P,
     ips: &IpTable,
     cfg: &GmcConfig,
@@ -547,7 +547,11 @@ fn init_gfxhub_contexts<P: Platform>(
 
 /// Invalidate TLBs for `vmid_mask` on GFXHUB 12.0 using engine 17 without semaphore
 /// (`gmc_v12_0_use_invalidate_semaphore` returns false for GFXHUB).
-pub fn flush_gfxhub_tlb<P: Platform>(p: &P, ips: &IpTable, vmid_mask: u16) -> Result<(), Error> {
+pub(crate) fn flush_gfxhub_tlb<P: Platform>(
+    p: &P,
+    ips: &IpTable,
+    vmid_mask: u16,
+) -> Result<(), Error> {
     let eng_dist = gh::GCVM_INVALIDATE_ENG1_REQ.1 - gh::GCVM_INVALIDATE_ENG0_REQ.1;
     let addr_dist =
         gh::GCVM_INVALIDATE_ENG1_ADDR_RANGE_LO32.1 - gh::GCVM_INVALIDATE_ENG0_ADDR_RANGE_LO32.1;
@@ -645,7 +649,7 @@ fn dump_hub_fault<P: Platform>(p: &P, ips: &IpTable, hub: u16, regs: [(u8, u32);
 }
 
 /// Safe whenever MMHUB is alive.
-pub fn dump_mmhub_fault_reg<P: Platform>(p: &P, ips: &IpTable) {
+pub(crate) fn dump_mmhub_fault_reg<P: Platform>(p: &P, ips: &IpTable) {
     dump_hub_fault(
         p,
         ips,
@@ -659,7 +663,7 @@ pub fn dump_mmhub_fault_reg<P: Platform>(p: &P, ips: &IpTable) {
 }
 
 /// Only call once GC is powered.
-pub fn dump_gfxhub_fault_reg<P: Platform>(p: &P, ips: &IpTable) {
+pub(crate) fn dump_gfxhub_fault_reg<P: Platform>(p: &P, ips: &IpTable) {
     dump_hub_fault(
         p,
         ips,
@@ -676,7 +680,7 @@ pub fn dump_gfxhub_fault_reg<P: Platform>(p: &P, ips: &IpTable) {
 /// fault until `PROTECTION_FAULT_CNTL`'s clear bit is written, as amdgpu does
 /// once it has read it (`gmc_v12_0_process_interrupt`). A status that cannot
 /// be read counts as held. Only call once GC is powered.
-pub fn fault_held<P: Platform>(p: &P, ips: &IpTable) -> bool {
+pub(crate) fn fault_held<P: Platform>(p: &P, ips: &IpTable) -> bool {
     [
         (MMHUB_HWID, mh::MMVM_L2_PROTECTION_FAULT_STATUS_LO32),
         (GC_HWID, gh::GCVM_L2_PROTECTION_FAULT_STATUS_LO32),
@@ -685,12 +689,12 @@ pub fn fault_held<P: Platform>(p: &P, ips: &IpTable) -> bool {
     .any(|(hub, reg)| ips.reg_offset(hub, reg).map(|r| rreg32(p, r)).ok() != Some(0))
 }
 
-pub fn dump_fault_regs<P: Platform>(p: &P, ips: &IpTable) {
+pub(crate) fn dump_fault_regs<P: Platform>(p: &P, ips: &IpTable) {
     dump_mmhub_fault_reg(p, ips);
     dump_gfxhub_fault_reg(p, ips);
 }
 
-pub const fn build_vm_cntx_cntl() -> u32 {
+pub(crate) const fn build_vm_cntx_cntl() -> u32 {
     let mut v = 0u32;
     v = field_set(v, gh::GCVM_CONTEXT1_CNTL_ENABLE_CONTEXT, 1);
     v = field_set(

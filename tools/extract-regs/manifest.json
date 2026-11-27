@@ -413,6 +413,7 @@
     },
     {
       "output": "core/src/vm_defs.rs",
+      "crate_private": true,
       "doc": "GFX12 page-table entry flags and memory types.",
       "consts": [
         {
@@ -439,6 +440,7 @@
     },
     {
       "output": "core/src/dcn/v4_1_0_regs.rs",
+      "crate_private": true,
       "doc": "DCN 4.1.0 display registers used to detect the firmware scanout framebuffer.",
       "regs": [
         {
@@ -446,25 +448,21 @@
           "names": [
             "regOTG0_OTG_CONTROL",
             "regHUBP0_DCHUBP_CNTL",
-            "regHUBP0_DCSURF_SURFACE_CONFIG",
             "regHUBP0_DCSURF_PRI_VIEWPORT_DIMENSION",
             "regHUBPREQ0_DCSURF_SURFACE_PITCH",
             "regHUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS",
             "regHUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH",
             "regHUBP1_DCHUBP_CNTL",
-            "regHUBP1_DCSURF_SURFACE_CONFIG",
             "regHUBP1_DCSURF_PRI_VIEWPORT_DIMENSION",
             "regHUBPREQ1_DCSURF_SURFACE_PITCH",
             "regHUBPREQ1_DCSURF_PRIMARY_SURFACE_ADDRESS",
             "regHUBPREQ1_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH",
             "regHUBP2_DCHUBP_CNTL",
-            "regHUBP2_DCSURF_SURFACE_CONFIG",
             "regHUBP2_DCSURF_PRI_VIEWPORT_DIMENSION",
             "regHUBPREQ2_DCSURF_SURFACE_PITCH",
             "regHUBPREQ2_DCSURF_PRIMARY_SURFACE_ADDRESS",
             "regHUBPREQ2_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH",
             "regHUBP3_DCHUBP_CNTL",
-            "regHUBP3_DCSURF_SURFACE_CONFIG",
             "regHUBP3_DCSURF_PRI_VIEWPORT_DIMENSION",
             "regHUBPREQ3_DCSURF_SURFACE_PITCH",
             "regHUBPREQ3_DCSURF_PRIMARY_SURFACE_ADDRESS",
@@ -487,6 +485,7 @@
     },
     {
       "output": "core/src/nbif/v6_3_1_regs.rs",
+      "crate_private": true,
       "doc": "NBIF 6.3.1 registers for doorbell aperture, HDP remap, SMN indirect access, and PCIe setup.",
       "regs": [
         {
@@ -498,7 +497,6 @@
             "regBIF_BX0_REMAP_HDP_MEM_FLUSH_CNTL",
             "regBIF_BX0_REMAP_HDP_REG_FLUSH_CNTL",
             "regBIF_BX_PF0_HDP_MEM_COHERENCY_FLUSH_CNTL",
-            "regBIF_BX_PF0_HDP_REG_COHERENCY_FLUSH_CNTL",
             "regBIF_BX0_BIF_FB_EN",
             "regBIF_BX0_BIF_DOORBELL_INT_CNTL",
             "regBIF_BX0_INTERRUPT_CNTL",
@@ -528,8 +526,6 @@
             "BIF_BX_PF0_DOORBELL_SELFRING_GPA_APER_CNTL__DOORBELL_SELFRING_GPA_APER_SIZE",
             "GDC_S2A0_S2A_DOORBELL_ENTRY_0_CTRL__S2A_DOORBELL_PORT0_ENABLE",
             "GDC_S2A0_S2A_DOORBELL_ENTRY_0_CTRL__S2A_DOORBELL_PORT0_AWID",
-            "GDC_S2A0_S2A_DOORBELL_ENTRY_0_CTRL__S2A_DOORBELL_PORT0_RANGE_OFFSET",
-            "GDC_S2A0_S2A_DOORBELL_ENTRY_0_CTRL__S2A_DOORBELL_PORT0_RANGE_SIZE",
             "GDC_S2A0_S2A_DOORBELL_ENTRY_0_CTRL__S2A_DOORBELL_PORT0_AWADDR_31_28_VALUE",
             "GDC_S2A0_S2A_DOORBELL_ENTRY_1_CTRL__S2A_DOORBELL_PORT1_ENABLE",
             "GDC_S2A0_S2A_DOORBELL_ENTRY_1_CTRL__S2A_DOORBELL_PORT1_AWID",
@@ -538,8 +534,6 @@
             "GDC_S2A0_S2A_DOORBELL_ENTRY_1_CTRL__S2A_DOORBELL_PORT1_AWADDR_31_28_VALUE",
             "GDC_S2A0_S2A_DOORBELL_ENTRY_3_CTRL__S2A_DOORBELL_PORT3_ENABLE",
             "GDC_S2A0_S2A_DOORBELL_ENTRY_3_CTRL__S2A_DOORBELL_PORT3_AWID",
-            "GDC_S2A0_S2A_DOORBELL_ENTRY_3_CTRL__S2A_DOORBELL_PORT3_RANGE_OFFSET",
-            "GDC_S2A0_S2A_DOORBELL_ENTRY_3_CTRL__S2A_DOORBELL_PORT3_RANGE_SIZE",
             "GDC_S2A0_S2A_DOORBELL_ENTRY_3_CTRL__S2A_DOORBELL_PORT3_AWADDR_31_28_VALUE"
           ]
         }
@@ -556,8 +550,7 @@
             "AMDGPU_NAVI10_DOORBELL_USERQUEUE_END",
             "AMDGPU_NAVI10_DOORBELL_MES_RING0",
             "AMDGPU_NAVI10_DOORBELL_MES_RING1",
-            "AMDGPU_NAVI10_DOORBELL_IH",
-            "AMDGPU_NAVI10_DOORBELL_MAX_ASSIGNMENT"
+            "AMDGPU_NAVI10_DOORBELL_IH"
           ]
         },
         {
@@ -571,13 +564,13 @@
     },
     {
       "output": "core/src/gmc/mmhub_v4_1_0_regs.rs",
+      "crate_private": true,
       "doc": "MMHUB 4.1.0 VM and aperture registers and extracted L2 cache defaults.",
       "regs": [
         {
           "header": "drivers/gpu/drm/amd/include/asic_reg/mmhub/mmhub_4_1_0_offset.h",
           "names": [
             "regMMMC_VM_FB_LOCATION_BASE",
-            "regMMMC_VM_FB_LOCATION_TOP",
             "regMMMC_VM_FB_OFFSET",
             "regMMMC_VM_AGP_BASE",
             "regMMMC_VM_AGP_BOT",
@@ -592,7 +585,6 @@
             "regMMVM_L2_CNTL3",
             "regMMVM_L2_CNTL4",
             "regMMVM_L2_CNTL5",
-            "regMMVM_L2_PROTECTION_FAULT_CNTL",
             "regMMVM_L2_PROTECTION_FAULT_CNTL2",
             "regMMVM_L2_PROTECTION_FAULT_DEFAULT_ADDR_LO32",
             "regMMVM_L2_PROTECTION_FAULT_DEFAULT_ADDR_HI32",
@@ -605,10 +597,8 @@
             "regMMVM_L2_CONTEXT1_IDENTITY_APERTURE_HIGH_ADDR_HI32",
             "regMMVM_L2_CONTEXT_IDENTITY_PHYSICAL_OFFSET_LO32",
             "regMMVM_L2_CONTEXT_IDENTITY_PHYSICAL_OFFSET_HI32",
-            "regMMVM_L2_BANK_SELECT_RESERVED_CID2",
             "regMMVM_CONTEXT0_CNTL",
             "regMMVM_CONTEXT1_CNTL",
-            "regMMVM_CONTEXTS_DISABLE",
             "regMMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32",
             "regMMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32",
             "regMMVM_CONTEXT0_PAGE_TABLE_START_ADDR_LO32",
@@ -622,10 +612,7 @@
             "regMMVM_INVALIDATE_ENG0_SEM",
             "regMMVM_INVALIDATE_ENG0_REQ",
             "regMMVM_INVALIDATE_ENG0_ACK",
-            "regMMVM_INVALIDATE_ENG0_ADDR_RANGE_LO32",
-            "regMMVM_INVALIDATE_ENG0_ADDR_RANGE_HI32",
-            "regMMVM_INVALIDATE_ENG1_REQ",
-            "regMMVM_INVALIDATE_ENG1_ADDR_RANGE_LO32"
+            "regMMVM_INVALIDATE_ENG1_REQ"
           ]
         }
       ],
@@ -653,22 +640,10 @@
             "MMVM_L2_CNTL4__VMC_TAP_PDE_REQUEST_PHYSICAL",
             "MMVM_L2_CNTL4__VMC_TAP_PTE_REQUEST_PHYSICAL",
             "MMVM_L2_CNTL5__L2_CACHE_SMALLK_FRAGMENT_SIZE",
-            "MMVM_L2_BANK_SELECT_RESERVED_CID2__RESERVED_CACHE_PRIVATE_INVALIDATION",
             "MMVM_L2_PROTECTION_FAULT_CNTL2__ACTIVE_PAGE_MIGRATION_PTE_READ_RETRY",
             "MMVM_CONTEXT0_CNTL__ENABLE_CONTEXT",
             "MMVM_CONTEXT0_CNTL__PAGE_TABLE_DEPTH",
             "MMVM_CONTEXT0_CNTL__RETRY_PERMISSION_OR_INVALID_PAGE_FAULT",
-            "MMVM_CONTEXT1_CNTL__ENABLE_CONTEXT",
-            "MMVM_CONTEXT1_CNTL__PAGE_TABLE_DEPTH",
-            "MMVM_CONTEXT1_CNTL__RANGE_PROTECTION_FAULT_ENABLE_DEFAULT",
-            "MMVM_CONTEXT1_CNTL__DUMMY_PAGE_PROTECTION_FAULT_ENABLE_DEFAULT",
-            "MMVM_CONTEXT1_CNTL__PDE0_PROTECTION_FAULT_ENABLE_DEFAULT",
-            "MMVM_CONTEXT1_CNTL__VALID_PROTECTION_FAULT_ENABLE_DEFAULT",
-            "MMVM_CONTEXT1_CNTL__READ_PROTECTION_FAULT_ENABLE_DEFAULT",
-            "MMVM_CONTEXT1_CNTL__WRITE_PROTECTION_FAULT_ENABLE_DEFAULT",
-            "MMVM_CONTEXT1_CNTL__EXECUTE_PROTECTION_FAULT_ENABLE_DEFAULT",
-            "MMVM_CONTEXT1_CNTL__PAGE_TABLE_BLOCK_SIZE",
-            "MMVM_CONTEXT1_CNTL__RETRY_PERMISSION_OR_INVALID_PAGE_FAULT",
             "MMVM_INVALIDATE_ENG0_REQ__PER_VMID_INVALIDATE_REQ",
             "MMVM_INVALIDATE_ENG0_REQ__FLUSH_TYPE",
             "MMVM_INVALIDATE_ENG0_REQ__INVALIDATE_L2_PTES",
@@ -694,6 +669,7 @@
     },
     {
       "output": "core/src/gmc/gfxhub_v12_0_regs.rs",
+      "crate_private": true,
       "doc": "GFXHUB 12.0 VM and aperture registers (under GC block) and extracted L2 cache defaults.",
       "regs": [
         {
@@ -715,7 +691,6 @@
             "regGCVM_L2_CNTL3",
             "regGCVM_L2_CNTL4",
             "regGCVM_L2_CNTL5",
-            "regGCVM_L2_PROTECTION_FAULT_CNTL",
             "regGCVM_L2_PROTECTION_FAULT_CNTL2",
             "regGCVM_L2_PROTECTION_FAULT_DEFAULT_ADDR_LO32",
             "regGCVM_L2_PROTECTION_FAULT_DEFAULT_ADDR_HI32",
@@ -740,7 +715,6 @@
             "regGCVM_CONTEXT1_PAGE_TABLE_START_ADDR_HI32",
             "regGCVM_CONTEXT1_PAGE_TABLE_END_ADDR_LO32",
             "regGCVM_CONTEXT1_PAGE_TABLE_END_ADDR_HI32",
-            "regGCVM_INVALIDATE_ENG0_SEM",
             "regGCVM_INVALIDATE_ENG0_REQ",
             "regGCVM_INVALIDATE_ENG0_ACK",
             "regGCVM_INVALIDATE_ENG0_ADDR_RANGE_LO32",
@@ -754,7 +728,6 @@
         {
           "header": "drivers/gpu/drm/amd/include/asic_reg/gc/gc_12_0_0_sh_mask.h",
           "names": [
-            "GCMC_VM_FB_LOCATION_BASE__FB_BASE",
             "GCMC_VM_MX_L1_TLB_CNTL__ENABLE_L1_TLB",
             "GCMC_VM_MX_L1_TLB_CNTL__SYSTEM_ACCESS_MODE",
             "GCMC_VM_MX_L1_TLB_CNTL__SYSTEM_APERTURE_UNMAPPED_ACCESS",
@@ -806,14 +779,14 @@
           "names": [
             "regGCVM_L2_CNTL3_DEFAULT",
             "regGCVM_L2_CNTL4_DEFAULT",
-            "regGCVM_L2_CNTL5_DEFAULT",
-            "regGRBM_GFX_INDEX_DEFAULT"
+            "regGCVM_L2_CNTL5_DEFAULT"
           ]
         }
       ]
     },
     {
       "output": "core/src/ih/v7_0_regs.rs",
+      "crate_private": true,
       "doc": "OSSSYS 7.0.0 interrupt handler registers.",
       "regs": [
         {
@@ -827,8 +800,6 @@
             "regIH_RB_WPTR_ADDR_LO",
             "regIH_RB_WPTR_ADDR_HI",
             "regIH_DOORBELL_RPTR",
-            "regIH_CNTL2",
-            "regIH_CHICKEN",
             "regIH_STORM_CLIENT_LIST_CNTL",
             "regIH_INT_FLOOD_CNTL"
           ]
@@ -852,7 +823,6 @@
             "IH_RB_WPTR__RB_OVERFLOW",
             "IH_DOORBELL_RPTR__OFFSET",
             "IH_DOORBELL_RPTR__ENABLE",
-            "IH_CHICKEN__MC_SPACE_GPA_ENABLE",
             "IH_STORM_CLIENT_LIST_CNTL__CLIENT18_IS_STORM_CLIENT",
             "IH_INT_FLOOD_CNTL__FLOOD_CNTL_ENABLE"
           ]
@@ -861,6 +831,7 @@
     },
     {
       "output": "core/src/psp/v14_0_regs.rs",
+      "crate_private": true,
       "doc": "MP0/MPASP 14.0.2/14.0.3 mailbox registers and MP1 firmware status SMN address.",
       "regs": [
         {
@@ -905,6 +876,7 @@
     },
     {
       "output": "core/src/psp/gfx_if_defs.rs",
+      "crate_private": true,
       "doc": "PSP bootloader commands, mailbox masks, KM ring command IDs, and firmware types.",
       "consts": [
         {
@@ -955,7 +927,6 @@
             "GFX_FW_TYPE_IMU_I",
             "GFX_FW_TYPE_IMU_D",
             "GFX_FW_TYPE_SDMA_UCODE_TH0",
-            "GFX_FW_TYPE_SDMA_UCODE_TH1",
             "GFX_FW_TYPE_RS64_PFP",
             "GFX_FW_TYPE_RS64_ME",
             "GFX_FW_TYPE_RS64_MEC",
@@ -1035,7 +1006,6 @@
               "fields": [
                 "cmd_buf_addr_lo",
                 "cmd_buf_addr_hi",
-                "cmd_buf_size",
                 "fence_addr_lo",
                 "fence_addr_hi",
                 "fence_value"
@@ -1047,6 +1017,7 @@
     },
     {
       "output": "core/src/smu/v14_0_2_defs.rs",
+      "crate_private": true,
       "doc": "SMU 14.0.2/14.0.3 PPSMC and DEBUGSMC message opcodes, results, clock IDs, and the metrics table layout.",
       "consts": [
         {
@@ -1055,26 +1026,19 @@
           "names": [
             "PPSMC_Result_OK",
             "PPSMC_Result_Failed",
-            "PPSMC_Result_UnknownCmd",
             "PPSMC_Result_CmdRejectedPrereq",
-            "PPSMC_Result_CmdRejectedBusy",
-            "PPSMC_MSG_TestMessage",
             "PPSMC_MSG_GetSmuVersion",
-            "PPSMC_MSG_GetDriverIfVersion",
             "PPSMC_MSG_SetAllowedFeaturesMaskLow",
             "PPSMC_MSG_SetAllowedFeaturesMaskHigh",
             "PPSMC_MSG_EnableAllSmuFeatures",
-            "PPSMC_MSG_DisableAllSmuFeatures",
             "PPSMC_MSG_GetRunningSmuFeaturesLow",
             "PPSMC_MSG_GetRunningSmuFeaturesHigh",
             "PPSMC_MSG_SetDriverDramAddrHigh",
             "PPSMC_MSG_SetDriverDramAddrLow",
             "PPSMC_MSG_TransferTableSmu2Dram",
-            "PPSMC_MSG_TransferTableDram2Smu",
             "PPSMC_MSG_SetSoftMinByFreq",
             "PPSMC_MSG_SetSoftMaxByFreq",
             "PPSMC_MSG_GetDpmFreqByIndex",
-            "PPSMC_MSG_GetDcModeMaxDpmFreq",
             "PPSMC_MSG_RunDcBtc",
             "PPSMC_MSG_PrepareMp1ForUnload"
           ]

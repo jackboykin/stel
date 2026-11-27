@@ -347,7 +347,7 @@ pub struct MesContext {
     pub kiq_version: u32,
 }
 
-pub fn dump_regs<P: Platform>(p: &P, ips: &IpTable) {
+pub(crate) fn dump_regs<P: Platform>(p: &P, ips: &IpTable) {
     let cntl = ips
         .reg_offset(GC_HWID, CP_MES_CNTL)
         .map(|r| rreg32(p, r))
@@ -814,7 +814,7 @@ fn free_pipe(vram: &mut BlockAllocator, carver: &mut PageCarver, ps: &MesPipeSta
     }
 }
 
-pub fn halt_pipes<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
+pub(crate) fn halt_pipes<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
     enable_mes_pipes(p, ips, false, 0)
 }
 

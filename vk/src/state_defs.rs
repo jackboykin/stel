@@ -5,8 +5,6 @@
 //!
 //! Upstream's copyright and license notice is in `NOTICE`.
 
-#![allow(dead_code)]
-
 use super::vk_defs::*;
 
 /// `radv_translate_prim` on gfx12, for every core `VkPrimitiveTopology`.
@@ -132,7 +130,6 @@ pub(crate) fn restart_index(v: VkIndexType) -> Option<u32> {
 }
 
 /// radv's limits (`radv_constants.h`).
-pub(crate) const MAX_RTS: u32 = 8;
 pub(crate) const MAX_VBS: u32 = 32;
 pub(crate) const MAX_VERTEX_ATTRIBS: u32 = 32;
 
@@ -187,13 +184,16 @@ pub(crate) fn radv_limits(l: &mut VkPhysicalDeviceLimits) {
 
 /// The core blend factors and operations, in the order of the blend
 /// cases below.
+#[cfg(test)]
 pub(crate) const BLEND_FACTORS: [VkBlendFactor; 19] = [VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_SRC_COLOR, VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR, VK_BLEND_FACTOR_DST_COLOR, VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR, VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_FACTOR_DST_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA, VK_BLEND_FACTOR_CONSTANT_COLOR, VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR, VK_BLEND_FACTOR_CONSTANT_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA, VK_BLEND_FACTOR_SRC_ALPHA_SATURATE, VK_BLEND_FACTOR_SRC1_COLOR, VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR, VK_BLEND_FACTOR_SRC1_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA];
+#[cfg(test)]
 pub(crate) const BLEND_OPS: [VkBlendOp; 5] = [VK_BLEND_OP_ADD, VK_BLEND_OP_SUBTRACT, VK_BLEND_OP_REVERSE_SUBTRACT, VK_BLEND_OP_MIN, VK_BLEND_OP_MAX];
 
 /// `CB_BLEND0_CONTROL` as `radv_translate_blend_equation` gives it, for
 /// each (operation, source, destination) in the orders above: with alpha
 /// blended as colour (`SAME`), and with colour fixed at (add, one, zero)
 /// and alpha taking each (`ALPHA`).
+#[cfg(test)]
 pub(crate) const BLEND_SAME: [u32; 1805] = [
     0x40000000, 0x40000100, 0x40000200, 0x40000300, 0x40000800, 0x40000900, 0x40000400, 0x40000500,
     0x40000600, 0x40000700, 0x40000b00, 0x40000c00, 0x40001100, 0x40001200, 0x40000a00, 0x40000d00,
@@ -422,6 +422,7 @@ pub(crate) const BLEND_SAME: [u32; 1805] = [
     0x40000161, 0x40000161, 0x40000161, 0x40000161, 0x40000161, 0x40000161, 0x40000161, 0x40000161,
     0x40000161, 0x40000161, 0x40000161, 0x40000161, 0x40000161,
 ];
+#[cfg(test)]
 pub(crate) const BLEND_ALPHA: [u32; 1805] = [
     0x60000001, 0x61000001, 0x62000001, 0x63000001, 0x68000001, 0x69000001, 0x64000001, 0x65000001,
     0x66000001, 0x67000001, 0x6b000001, 0x6c000001, 0x71000001, 0x72000001, 0x6a000001, 0x6d000001,

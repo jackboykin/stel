@@ -77,12 +77,12 @@ struct SavedPciState {
 /// after cold SMU firmware load, `C2PMSG_90` starts at 0, so the very first
 /// message must skip the pre-poll of `C2PMSG_90 != 0`.
 #[derive(Debug, Clone, Copy)]
-pub struct SmuState {
+pub(crate) struct SmuState {
     first_msg_pending: bool,
 }
 
 impl SmuState {
-    pub const fn after_fw_load() -> Self {
+    pub(crate) const fn after_fw_load() -> Self {
         Self {
             first_msg_pending: true,
         }
@@ -92,7 +92,7 @@ impl SmuState {
     ///
     /// Always writes `C2PMSG_82` (`0` when `arg` is `None`), matching
     /// `__smu_msg_v1_send` (`smu_cmn.c:316-326`), so stale arguments never leak.
-    pub fn send_msg<P: Platform>(
+    pub(crate) fn send_msg<P: Platform>(
         &mut self,
         p: &P,
         ips: &IpTable,
@@ -173,7 +173,7 @@ impl SmuState {
     /// Have the smu copy its metrics table into the driver table at
     /// `table_vram` (`TransferTableSmu2Dram`) and read it there. HDP 7.0 keeps
     /// no read cache to invalidate first (`hdp_v7_0_funcs`).
-    pub fn read_metrics<P: Platform>(
+    pub(crate) fn read_metrics<P: Platform>(
         &mut self,
         p: &P,
         ips: &IpTable,
@@ -222,7 +222,7 @@ impl SmuState {
     }
 }
 
-pub fn dump_regs<P: Platform>(p: &P, ips: &IpTable) {
+pub(crate) fn dump_regs<P: Platform>(p: &P, ips: &IpTable) {
     let rd = |reg| {
         ips.reg_offset(MP1_HWID, reg)
             .map(|r| rreg32(p, r))
@@ -260,7 +260,7 @@ pub fn dump_regs<P: Platform>(p: &P, ips: &IpTable) {
 /// 5. Restore PCI config state and prove real MMIO recovery (`RCC_CONFIG_MEMSIZE`),
 ///    PSP sOS reset (`C2PMSG_81 == 0`), PSP bootloader ready (`C2PMSG_35` bit 31),
 ///    and BAR0 VRAM span.
-pub fn mode1_reset<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
+pub(crate) fn mode1_reset<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
     let r_arg = ips.reg_offset(MP1_HWID, MP1_SMN_C2PMSG_53)?;
     let r_resp = ips.reg_offset(MP1_HWID, MP1_SMN_C2PMSG_54)?;
     let r_msg = ips.reg_offset(MP1_HWID, MP1_SMN_C2PMSG_75)?;
@@ -517,7 +517,7 @@ fn verify_vram_bar_spans<P: Platform>(
     Ok(())
 }
 
-pub fn init_and_enable_dpm<P: Platform>(
+pub(crate) fn init_and_enable_dpm<P: Platform>(
     p: &P,
     ips: &IpTable,
     gmc: &GmcConfig,
@@ -599,7 +599,7 @@ pub fn init_and_enable_dpm<P: Platform>(
     Ok((smu, smu_version, clocks))
 }
 
-pub fn prepare_for_unload<P: Platform>(
+pub(crate) fn prepare_for_unload<P: Platform>(
     smu: &mut SmuState,
     p: &P,
     ips: &IpTable,
