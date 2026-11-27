@@ -94,22 +94,16 @@ impl PspContext {
         carver: &mut PageCarver,
         sos_blob: &[u8],
         pkg: &PspPackage,
-    ) -> Result<(Self, [Option<FwReserveRegion>; 2]), Error> {
+    ) -> Result<(Self, Option<[FwReserveRegion; 2]>), Error> {
         let mut ctx = Self::alloc(p, vram, carver)?;
-        if let Err(e) = ctx.start_inner(p, ips, gmc, sos_blob, pkg) {
-            dump_regs(p, ips);
-            ctx.free(vram, carver);
-            return Err(e);
+        match ctx.start_inner(p, ips, gmc, sos_blob, pkg) {
+            Ok(reserves) => Ok((ctx, reserves)),
+            Err(e) => {
+                dump_regs(p, ips);
+                ctx.free(vram, carver);
+                Err(e)
+            }
         }
-        let reserves = ctx.query_fw_reserves(p, ips, gmc, sos_blob, pkg);
-        if let Some(toc) = pkg.entry_bytes(sos_blob, PSP_FW_TYPE_PSP_TOC)?
-            && let Err(e) = ctx.load_toc(p, ips, gmc, toc)
-        {
-            dump_regs(p, ips);
-            ctx.free(vram, carver);
-            return Err(e);
-        }
-        Ok((ctx, reserves))
     }
 
     fn alloc<P: Platform>(
@@ -142,11 +136,16 @@ impl PspContext {
         gmc: &GmcConfig,
         sos_blob: &[u8],
         pkg: &PspPackage,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<[FwReserveRegion; 2]>, Error> {
         if !is_sos_alive(p, ips)? {
             self.boot_sos_chain(p, ips, gmc, sos_blob, pkg)?;
         }
-        self.create_km_ring(p, ips, gmc)
+        self.create_km_ring(p, ips, gmc)?;
+        let reserves = self.query_fw_reserves(p, ips, gmc, sos_blob, pkg)?;
+        if let Some(toc) = pkg.entry_bytes(sos_blob, PSP_FW_TYPE_PSP_TOC)? {
+            self.load_toc(p, ips, gmc, toc)?;
+        }
+        Ok(reserves)
     }
 
     pub(crate) fn load_ip_fw<P: Platform>(
@@ -394,6 +393,10 @@ impl PspContext {
         )
     }
 
+    /// The vram the firmware keeps for itself, where it can say: `None` from
+    /// a secure os older than the query (`amdgpu_psp.c:1077-1090`). A query
+    /// that fails ends bring-up, as it does in `psp_hw_start`: going on
+    /// would hand the firmware's memory out.
     fn query_fw_reserves<P: Platform>(
         &mut self,
         p: &P,
@@ -401,8 +404,7 @@ impl PspContext {
         gmc: &GmcConfig,
         sos_blob: &[u8],
         pkg: &PspPackage,
-    ) -> [Option<FwReserveRegion>; 2] {
-        // Gate `FB_FW_RESERV[_EXT]_ADDR` on MP0 IP + sOS version (`amdgpu_psp.c:1077-1090`).
+    ) -> Result<Option<[FwReserveRegion; 2]>, Error> {
         let sos_ver = pkg
             .find(sos_blob, PSP_FW_TYPE_PSP_SOS)
             .ok()
@@ -423,15 +425,12 @@ impl PspContext {
             _ => false,
         };
         if !supported {
-            return [None, None];
+            return Ok(None);
         }
-        let primary = self
-            .query_one_fw_reserve(p, ips, gmc, GFX_CMD_ID_FB_FW_RESERV_ADDR)
-            .ok();
-        let extended = self
-            .query_one_fw_reserve(p, ips, gmc, GFX_CMD_ID_FB_FW_RESERV_EXT_ADDR)
-            .ok();
-        [primary, extended]
+        Ok(Some([
+            self.query_one_fw_reserve(p, ips, gmc, GFX_CMD_ID_FB_FW_RESERV_ADDR)?,
+            self.query_one_fw_reserve(p, ips, gmc, GFX_CMD_ID_FB_FW_RESERV_EXT_ADDR)?,
+        ]))
     }
 
     fn query_one_fw_reserve<P: Platform>(

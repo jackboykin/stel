@@ -1005,9 +1005,7 @@ fn boot_psp_package<P: Platform>(
     let (psp, reserves) = PspContext::start(p, &props.ips, gmc, vram, carver, blob, &pkg)?;
     *psp_slot = Some(psp);
     for resv in reserves.into_iter().flatten() {
-        if resv.size > 0 && resv.vram_offset < props.vram_size_bytes {
-            vram.reserve_range(resv.vram_offset, resv.size);
-        }
+        vram.reserve_range(resv.vram_offset, resv.size);
     }
     Ok(sos_name)
 }
