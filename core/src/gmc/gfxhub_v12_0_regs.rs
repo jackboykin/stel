@@ -10,8 +10,11 @@
 
 use super::super::reg::{Field, Reg};
 
+#[cfg(any(test, feature = "mock"))]
 pub(crate) const GCMC_VM_FB_LOCATION_BASE: Reg = Reg::extracted(0, 0x1614);
+#[cfg(any(test, feature = "mock"))]
 pub(crate) const GCMC_VM_FB_LOCATION_TOP: Reg = Reg::extracted(0, 0x1615);
+#[cfg(any(test, feature = "mock"))]
 pub(crate) const GCMC_VM_FB_OFFSET: Reg = Reg::extracted(0, 0x15a7);
 pub(crate) const GCMC_VM_AGP_BASE: Reg = Reg::extracted(0, 0x1618);
 pub(crate) const GCMC_VM_AGP_BOT: Reg = Reg::extracted(0, 0x1617);

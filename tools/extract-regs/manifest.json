@@ -582,6 +582,7 @@
     },
     {
       "output": "core/src/gmc/mmhub_v4_1_0_regs.rs",
+      "model_only": ["MMVM_INVALIDATE_ENG0_SEM", "MMVM_INVALIDATE_ENG0_REQ", "MMVM_INVALIDATE_ENG0_ACK", "MMVM_INVALIDATE_ENG1_REQ"],
       "crate_private": true,
       "doc": "MMHUB 4.1.0 VM and aperture registers and extracted L2 cache defaults.",
       "regs": [
@@ -687,6 +688,7 @@
     },
     {
       "output": "core/src/gmc/gfxhub_v12_0_regs.rs",
+      "model_only": ["GCMC_VM_FB_LOCATION_BASE", "GCMC_VM_FB_LOCATION_TOP", "GCMC_VM_FB_OFFSET"],
       "crate_private": true,
       "doc": "GFXHUB 12.0 VM and aperture registers (under GC block) and extracted L2 cache defaults.",
       "regs": [
@@ -1035,6 +1037,7 @@
     },
     {
       "output": "core/src/smu/v14_0_2_defs.rs",
+      "model_only": ["PPSMC_RESULT_FAILED"],
       "crate_private": true,
       "doc": "SMU 14.0.2/14.0.3 PPSMC and DEBUGSMC message opcodes, results, clock IDs, and the metrics table layout.",
       "consts": [

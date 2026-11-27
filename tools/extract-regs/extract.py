@@ -636,6 +636,14 @@ def main() -> int:
         # A table in a module its crate keeps to itself is not exported.
         if entry.get("crate_private"):
             content = re.sub(r"^pub ", "pub(crate) ", content, flags=re.M)
+        # What only the model of the card reads is compiled only with it.
+        for name in entry.get("model_only", []):
+            item = rf"^(pub(?:\(crate\))? const {name}:)"
+            content, n = re.subn(
+                item, r'#[cfg(any(test, feature = "mock"))]\n\1', content, flags=re.M
+            )
+            if n != 1:
+                raise SystemExit(f"{entry['output']}: no one constant named {name}")
         if args.check:
             existing = out_path.read_text(encoding="utf-8") if out_path.exists() else None
             if existing != content:

@@ -9,6 +9,7 @@
 //! Upstream's copyright and license notice is in `NOTICE`.
 
 pub(crate) const PPSMC_RESULT_OK: u32 = 0x00000001;
+#[cfg(any(test, feature = "mock"))]
 pub(crate) const PPSMC_RESULT_FAILED: u32 = 0x000000ff;
 pub(crate) const PPSMC_RESULT_CMDREJECTEDPREREQ: u32 = 0x000000fd;
 pub(crate) const PPSMC_MSG_GETSMUVERSION: u32 = 0x00000002;
