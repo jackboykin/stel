@@ -727,8 +727,60 @@ unsafe fn pipeline_cache(vk: &Vk) -> Result<u32, String> {
     Ok(failures)
 }
 
-/// Memory for `req` of a type with the `want` flags, its allocate info
-/// chaining `next`, mapped if asked.
+unsafe fn opaque_fd_roundtrip(vk: &Vk) -> u32 {
+    unsafe {
+        let export = VkExportMemoryAllocateInfo {
+            sType: VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
+            pNext: null(),
+            handleTypes: VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT,
+        };
+        let req = VkMemoryRequirements {
+            size: 1 << 21,
+            alignment: 0,
+            memoryTypeBits: 1,
+        };
+        let Ok((a, a_cpu)) = alloc_for(vk, &req, HOST_MEMORY, true, (&raw const export).cast())
+        else {
+            println!("FAIL external memory: exportable memory is allocated");
+            return 1;
+        };
+        a_cpu.cast::<u32>().write_volatile(0x5e1_f00d);
+        let get = VkMemoryGetFdInfoKHR {
+            sType: VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR,
+            pNext: null(),
+            memory: a,
+            handleType: VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT,
+        };
+        let mut fd = -1;
+        let failed = if cmd!(vk, PFN_vkGetMemoryFdKHR)(vk.device, &get, &mut fd) != VK_SUCCESS {
+            println!("skip external memory: this host shares no memory");
+            0
+        } else {
+            let import = VkImportMemoryFdInfoKHR {
+                sType: VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR,
+                pNext: null(),
+                handleType: VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT,
+                fd,
+            };
+            let made = alloc_for(vk, &req, HOST_MEMORY, true, (&raw const import).cast());
+            let seen = made
+                .as_ref()
+                .map(|(_, cpu)| cpu.cast::<u32>().read_volatile());
+            let ok = seen == Ok(0x5e1_f00d);
+            println!(
+                "{} external memory: an imported fd reads back its export ({seen:x?})",
+                if ok { "pass" } else { "FAIL" }
+            );
+            if let Ok((b, _)) = made {
+                cmd!(vk, PFN_vkFreeMemory)(vk.device, b, null());
+            }
+            !ok as u32
+        };
+        cmd!(vk, PFN_vkFreeMemory)(vk.device, a, null());
+        failed
+    }
+}
+
 unsafe fn alloc_for(
     vk: &Vk,
     req: &VkMemoryRequirements,
@@ -3191,10 +3243,6 @@ unsafe fn floor_scenes(
             cmd!(vk, PFN_vkFreeMemory)(d, out_mem, null());
         }
 
-        // No handle type is offered, so no buffer or image is exportable
-        // (`capabilities.adoc`: an incompatible handle type makes the image
-        // query VK_ERROR_FORMAT_NOT_SUPPORTED), and memory that exports no
-        // handle type is plain memory. That is all the extensions show.
         if vk.has(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME)
             && vk.has(VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME)
         {
@@ -3233,13 +3281,18 @@ unsafe fn floor_scenes(
                 &mut img_props,
             );
             let features = props.externalMemoryProperties.externalMemoryFeatures;
+            let both = VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT
+                | VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT;
+            let image = ext_props.externalMemoryProperties.externalMemoryFeatures;
             check(
-                features == 0 && r == VK_ERROR_FORMAT_NOT_SUPPORTED,
+                features == both && r == VK_SUCCESS && image == both,
                 &format!(
-                    "external memory: no opaque fd buffer (features {features:#x}) or image ({r})"
+                    "external memory: opaque fd buffers (features {features:#x}) and images ({r}, \
+                     {image:#x}) cross both ways"
                 ),
                 &mut failures,
             );
+            failures += opaque_fd_roundtrip(vk);
             let export = VkExportMemoryAllocateInfo {
                 sType: VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
                 pNext: null(),
