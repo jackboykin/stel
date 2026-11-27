@@ -122,14 +122,7 @@ pub(crate) const DEEP: List = List {
     what: "a level of control flow past the fourth in one function",
     instead: "Leave the outer levels early, or give the inner ones a function that names what they do.",
 };
-pub(crate) const DEEPS: &[(&str, usize)] = &[
-    (
-        "compiler/src/gfx12/hazardcheck.rs: check_and_step_valu_read_sgpr",
-        1,
-    ),
-    ("compiler/src/regcheck.rs: build_cfg", 1),
-    ("compiler/src/regcheck.rs: verify_edges", 1),
-];
+pub(crate) const DEEPS: &[(&str, usize)] = &[];
 
 pub(crate) const ASK: List = List {
     name: "ASKS in tools/lint/src/debt.rs",

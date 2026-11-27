@@ -403,46 +403,14 @@ fn check_and_step_valu_read_sgpr(
         inst.unit == Unit::Salu || matches!(inst.op, Op::SCbranchVccz | Op::SCbranchVccnz);
 
     if is_valu || is_salu_read {
-        let expiry = if is_valu {
-            SALU_EXPIRY_VALU
-        } else {
-            SALU_EXPIRY_SALU
-        };
         let mut reads = Vec::new();
         collect_sgpr_reads(inst, &mut reads);
         for r in reads {
-            if verify && state.valu_then_salu[usize::from(r)] < expiry {
-                return Err(CompileError::new(format!(
-                    "hazardcheck: word {pc} (byte {:#x}) {} reads {} written by SALU {} SALUs ago after VALU read (VALUReadSGPRHazard, need s_wait_alu depctr_sa_sdst(0))",
-                    pc * 4,
-                    inst.op.name(),
-                    sgpr_name(r),
-                    state.valu_then_salu[usize::from(r)]
-                )));
+            if verify {
+                check_sgpr_read(pc, inst, wait, state, r)?;
             }
             if is_valu {
                 state.sgpr_read_by_valu |= 1u64 << (r / 2);
-                if verify && (state.valu_then_valu >> r) & 1 != 0 {
-                    let is_vcc = r == VCC_LO || r == VCC_HI;
-                    let dep = if is_vcc {
-                        "depctr_va_vcc(0)"
-                    } else {
-                        "depctr_va_sdst(0)"
-                    };
-                    let ok = if is_vcc {
-                        wait.va_vcc == 0
-                    } else {
-                        wait.va_sdst == 0
-                    };
-                    if !ok {
-                        return Err(CompileError::new(format!(
-                            "hazardcheck: word {pc} (byte {:#x}) {} reads {} written by VALU after VALU read (VALUReadSGPRHazard, need s_wait_alu {dep})",
-                            pc * 4,
-                            inst.op.name(),
-                            sgpr_name(r)
-                        )));
-                    }
-                }
             }
         }
     }
@@ -457,13 +425,12 @@ fn check_and_step_valu_read_sgpr(
         }
     }
 
+    let vcc = (1u128 << VCC_LO) | (1u128 << VCC_HI);
     if wait.va_sdst == 0 {
-        let vcc_mask = (1u128 << VCC_LO) | (1u128 << VCC_HI);
-        state.valu_then_valu &= vcc_mask;
+        state.valu_then_valu &= vcc;
     }
     if wait.va_vcc == 0 {
-        let vcc_mask = (1u128 << VCC_LO) | (1u128 << VCC_HI);
-        state.valu_then_valu &= !vcc_mask;
+        state.valu_then_valu &= !vcc;
     }
 
     if is_valu {
@@ -492,6 +459,48 @@ fn check_and_step_valu_read_sgpr(
     }
 
     Ok(())
+}
+
+/// Refuses a read of `r` that a `VALUReadSGPRHazard` still covers.
+fn check_sgpr_read(
+    pc: usize,
+    inst: &Inst,
+    wait: DepctrWait,
+    state: &HazardState,
+    r: u8,
+) -> Result<(), CompileError> {
+    let is_valu = inst.unit == Unit::Valu;
+    let expiry = if is_valu {
+        SALU_EXPIRY_VALU
+    } else {
+        SALU_EXPIRY_SALU
+    };
+    let age = state.valu_then_salu[usize::from(r)];
+    if age < expiry {
+        return Err(CompileError::new(format!(
+            "hazardcheck: word {pc} (byte {:#x}) {} reads {} written by SALU {age} SALUs ago after VALU read (VALUReadSGPRHazard, need s_wait_alu depctr_sa_sdst(0))",
+            pc * 4,
+            inst.op.name(),
+            sgpr_name(r),
+        )));
+    }
+    if !is_valu || (state.valu_then_valu >> r) & 1 == 0 {
+        return Ok(());
+    }
+    let (dep, waited) = if r == VCC_LO || r == VCC_HI {
+        ("depctr_va_vcc(0)", wait.va_vcc == 0)
+    } else {
+        ("depctr_va_sdst(0)", wait.va_sdst == 0)
+    };
+    if waited {
+        return Ok(());
+    }
+    Err(CompileError::new(format!(
+        "hazardcheck: word {pc} (byte {:#x}) {} reads {} written by VALU after VALU read (VALUReadSGPRHazard, need s_wait_alu {dep})",
+        pc * 4,
+        inst.op.name(),
+        sgpr_name(r)
+    )))
 }
 
 fn record_vmem_ds_vgprs(inst: &Inst, state: &mut HazardState) {

@@ -897,20 +897,13 @@ fn build_cfg(func: &Function, ra: &RegAlloc) -> CfgInfo {
     let mut scalar_phis = vec![Vec::new(); n];
     let mut vector_phis = vec![Vec::new(); n];
     let mut vec_phi_preds = vec![BTreeSet::new(); n];
-    let mut logical_sets = vec![BTreeSet::new(); n];
     let mut const_zero = vec![false; func.values.len()];
 
     for (bi, blk) in func.blocks.iter().enumerate() {
-        let succ = BlockId(bi);
         for (pi, phi) in blk.phis.iter().enumerate() {
             if func.info(phi.dst).bank == Bank::Vgpr {
                 vector_phis[bi].push(pi);
-                for &(pred, _) in &phi.incoming {
-                    vec_phi_preds[bi].insert(pred);
-                    if !lin_succs[pred.0].contains(&succ) {
-                        logical_sets[pred.0].insert(succ);
-                    }
-                }
+                vec_phi_preds[bi].extend(phi.incoming.iter().map(|&(pred, _)| pred));
             } else {
                 scalar_phis[bi].push(pi);
             }
@@ -921,7 +914,12 @@ fn build_cfg(func: &Function, ra: &RegAlloc) -> CfgInfo {
             }
         }
     }
-    for &(from, to) in ra.edge_copies.keys() {
+    let phi_edges = vec_phi_preds
+        .iter()
+        .enumerate()
+        .flat_map(|(to, preds)| preds.iter().map(move |&from| (from, BlockId(to))));
+    let mut logical_sets = vec![BTreeSet::new(); n];
+    for (from, to) in phi_edges.chain(ra.edge_copies.keys().copied()) {
         if !lin_succs[from.0].contains(&to) {
             logical_sets[from.0].insert(to);
         }
@@ -1473,52 +1471,55 @@ impl Ctx<'_> {
                 }
             }
         }
-        if !self.cfg.logical_targets[from.0].is_empty()
-            && let VectorState::Known(vk) = &st.active.vector
-        {
-            let s_ref = match &st.active.scalar {
-                ScalarState::Known(sk) => Some(sk),
-                ScalarState::Top => None,
-            };
-            let mut v_log = vk.clone();
-            for &target in &self.cfg.logical_targets[from.0] {
-                let site = Site::Edge(target);
-                for &pi in &self.cfg.vector_phis[target.0] {
-                    let phi = &self.func.blocks[target.0].phis[pi];
-                    for &(pred, iv) in &phi.incoming {
-                        if pred == from {
-                            self.check_val_present(
-                                &st.active.scalar,
-                                &st.active.vector,
-                                from,
-                                site,
-                                iv,
-                            )?;
-                        }
+        self.verify_logical_edges(from, st)
+    }
+
+    /// Checks the edges a divergent branch takes for its vector phis, which
+    /// the linear successors do not name.
+    fn verify_logical_edges(&self, from: BlockId, st: &BlockState) -> Result<(), CheckError> {
+        let targets = &self.cfg.logical_targets[from.0];
+        let VectorState::Known(vk) = &st.active.vector else {
+            return Ok(());
+        };
+        if targets.is_empty() {
+            return Ok(());
+        }
+        let s_ref = match &st.active.scalar {
+            ScalarState::Known(sk) => Some(sk),
+            ScalarState::Top => None,
+        };
+        let mut v_log = vk.clone();
+        for &target in targets {
+            let site = Site::Edge(target);
+            for &pi in &self.cfg.vector_phis[target.0] {
+                let phi = &self.func.blocks[target.0].phis[pi];
+                for &(pred, iv) in &phi.incoming {
+                    if pred == from {
+                        self.check_val_present(
+                            &st.active.scalar,
+                            &st.active.vector,
+                            from,
+                            site,
+                            iv,
+                        )?;
                     }
                 }
-                if let Some(copies) = self.ra.edge_copies.get(&(from, target)) {
-                    apply_vector_copies(&mut v_log, s_ref, copies);
-                }
             }
-            for &target in &self.cfg.logical_targets[from.0] {
-                let mut v_edge = v_log.clone();
-                let pairs = phi_pairs_for_edge(
-                    &self.func.blocks[target.0].phis,
-                    &self.cfg.vector_phis[target.0],
-                    from,
-                );
-                v_edge.parallel_rename(&pairs, self.func);
-                let v_state = VectorState::Known(v_edge);
-                for &(dst, _) in &pairs {
-                    self.check_val_present(
-                        &st.active.scalar,
-                        &v_state,
-                        from,
-                        Site::Edge(target),
-                        dst,
-                    )?;
-                }
+            if let Some(copies) = self.ra.edge_copies.get(&(from, target)) {
+                apply_vector_copies(&mut v_log, s_ref, copies);
+            }
+        }
+        for &target in targets {
+            let mut v_edge = v_log.clone();
+            let pairs = phi_pairs_for_edge(
+                &self.func.blocks[target.0].phis,
+                &self.cfg.vector_phis[target.0],
+                from,
+            );
+            v_edge.parallel_rename(&pairs, self.func);
+            let v_state = VectorState::Known(v_edge);
+            for &(dst, _) in &pairs {
+                self.check_val_present(&st.active.scalar, &v_state, from, Site::Edge(target), dst)?;
             }
         }
         Ok(())
