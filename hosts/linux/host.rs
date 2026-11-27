@@ -1,4 +1,5 @@
-#[allow(missing_docs, unreachable_pub, dead_code)]
+//! stel as a Linux drm driver: the core, and the kernel as its platform.
+
 #[path = "../../core/src/mod.rs"]
 mod stel;
 
