@@ -28,10 +28,16 @@ use super::pm4_defs::{PACKET_TYPE3, PACKET3_NOP};
 use super::vm::{AddressSpace, MemType};
 
 const MAX_CLIENTS: usize = 4;
-/// Where in a block's first page a submission's indirect buffer is written,
-/// and where the words it writes land: apart, so neither overwrites the other.
+/// Where in a block a submission's indirect buffer is written: a place for
+/// each of the 64 submissions a queue may have in flight and one for the
+/// next, so none is overwritten before the gpu has read it.
 const IB_AT: u64 = 0;
-const DATA_AT: u64 = 0x1000;
+const IB_BYTES: u64 = 64;
+const IBS: u64 = 65;
+/// Where the words a queue's submissions write land: apart from every
+/// buffer and from every other queue's words, so which of two queues the
+/// gpu runs first never decides what a word holds.
+const DATA_AT: u64 = IB_AT + MAX_GFX_QUEUE_SLOTS as u64 * IBS * IB_BYTES;
 const DATA_WORDS: u64 = 64;
 
 /// Whether an error is the card's end for the host.
@@ -65,6 +71,15 @@ struct Queue {
     seen: Option<u64>,
 }
 
+/// A word a submission writes, known only once its queue's fence says the
+/// submission is done.
+struct Pending {
+    slot: u32,
+    seq: u64,
+    at: u64,
+    value: u32,
+}
+
 struct Client {
     space: AddressSpace,
     mems: Vec<Mem>,
@@ -93,6 +108,8 @@ pub(super) struct World {
     held: BTreeMap<u64, u32>,
     /// Every word a submission wrote through the gpu, by vram offset.
     written: BTreeMap<u64, u32>,
+    /// Words submitted and not yet known to be written.
+    pending: Vec<Pending>,
     free_slots: Vec<u32>,
     /// Free vram once bring-up is done, which the last close must restore.
     baseline: u64,
@@ -120,6 +137,7 @@ impl World {
             clients: (0..MAX_CLIENTS).map(|_| None).collect(),
             held: BTreeMap::new(),
             written: BTreeMap::new(),
+            pending: Vec::new(),
             free_slots: (0..MAX_GFX_QUEUE_SLOTS).collect(),
             baseline,
             broken: None,
@@ -157,9 +175,10 @@ impl World {
     fn step(&mut self, seed: u64, step: u64) {
         let live = self.live();
         let pick = |site: &str, n: usize| (draw(seed, site, step) % n.max(1) as u64) as usize;
-        // Out of 32: opens outnumber closes so several clients are alive at
-        // once, and most steps are memory moving and work submitted.
-        let kind = draw(seed, "step", step) % 32;
+        // Out of 36: opens outnumber closes so several clients are alive at
+        // once, and most steps are memory moving and work submitted, which
+        // the gpu runs when the cpu waits or here, a step of its own.
+        let kind = draw(seed, "step", step) % 36;
         if live.is_empty() || kind < 3 {
             return self.open(step);
         }
@@ -191,12 +210,25 @@ impl World {
             }
             20 if queues > 0 => self.unqueue(c, step, pick("queue", queues)),
             21..=27 if queues > 0 && mems > 0 => {
-                let word = draw(seed, "word", step);
-                self.write(c, step, pick("queue", queues), pick("mem", mems), word);
+                // Now and then a long run of work, enough to fill a ring.
+                let burst = if pick("long", 8) == 0 {
+                    1 + pick("burst", 96)
+                } else {
+                    1
+                };
+                let (q, m) = (pick("queue", queues), pick("mem", mems));
+                for i in 0..burst as u64 {
+                    let word = draw(seed, "word", step << 8 | i);
+                    self.write(c, step, q, m, word);
+                }
             }
             28 if queues > 0 => self.empty(c, step, pick("queue", queues)),
             29 | 30 if queues > 0 && mems > 0 => {
                 self.forge(c, step, pick("queue", queues), pick("mem", mems));
+            }
+            32.. => {
+                self.dev.platform().run_gpu();
+                let _ = writeln!(self.log, "{step}: the gpu runs");
             }
             _ => {}
         }
@@ -293,6 +325,12 @@ impl World {
     /// `together` takes the core's one-call path when nothing is shared.
     /// A failure leaves the client holding the mapping, lost or not.
     fn free(&mut self, c: usize, step: u64, m: usize, together: bool) {
+        // A client's work on memory is done before the memory is freed, as
+        // `vkFreeMemory` requires. Work left stalled on a mapping would run
+        // again on whatever the address maps next, past what a book here
+        // could follow.
+        self.dev.platform().run_gpu();
+        self.settle();
         let client = self.clients[c].as_mut().expect("live");
         let mem = client.mems.swap_remove(m);
         let count = mem.blocks.len() as u32;
@@ -382,25 +420,34 @@ impl World {
     }
 
     fn unqueue(&mut self, c: usize, step: u64, q: usize) {
+        self.settle();
         let client = self.clients[c].as_mut().expect("live");
         let queue = client.queues.swap_remove(q);
         let at = queue.ring.queue().ring_va() & !(BLOCK_SIZE - 1);
+        let (slot, ring) = (queue.slot, queue.ring);
         let result = self
             .dev
-            .destroy_gfx_queue(queue.ring.into_queue(), &mut client.space);
+            .destroy_gfx_queue(ring.into_queue(), &mut client.space);
+        // What the gpu ran of the queue before it went, no fence says now,
+        // and the slot may be another queue's next.
+        let written = &mut self.written;
+        self.pending.retain(|pending| {
+            let gone = pending.slot == slot;
+            if gone {
+                written.remove(&pending.at);
+            }
+            !gone
+        });
         if let Err(e) = result {
             self.dead |= ends_the_card(&e);
             // The slot is not offered again: the card may still hold the queue.
-            let _ = writeln!(
-                self.log,
-                "{step}: unqueue {c} slot {}: {:?}",
-                queue.slot, e.kind
-            );
+            let _ = writeln!(self.log, "{step}: unqueue {c} slot {slot}: {:?}", e.kind);
             return;
         }
-        self.free_slots.push(queue.slot);
+        self.free_slots.push(slot);
+        let client = self.clients[c].as_mut().expect("live");
         client.stale.insert(at);
-        let _ = writeln!(self.log, "{step}: unqueue {c} slot {}", queue.slot);
+        let _ = writeln!(self.log, "{step}: unqueue {c} slot {slot}");
     }
 
     fn empty(&mut self, c: usize, step: u64, q: usize) {
@@ -425,7 +472,10 @@ impl World {
         words: &[u32],
     ) -> Result<u64, ErrorKind> {
         let client = self.clients[c].as_mut().expect("live");
-        let (ib_va, ib_at) = (client.mems[m].va + IB_AT, client.mems[m].blocks[0] + IB_AT);
+        let queue = &client.queues[q];
+        let ib =
+            IB_AT + (u64::from(queue.slot) * IBS + (queue.ring.submitted() + 1) % IBS) * IB_BYTES;
+        let (ib_va, ib_at) = (client.mems[m].va + ib, client.mems[m].blocks[0] + ib);
         let mut buffer = [0u32; 16];
         let mut ib = Pm4Builder::new(&mut buffer);
         ib.write_data(to, words, false).map_err(|e| e.kind)?;
@@ -447,15 +497,24 @@ impl World {
     /// A well-behaved submission: one word into the client's own memory,
     /// which the cpu then reads back.
     fn write(&mut self, c: usize, step: u64, q: usize, m: usize, word: u64) {
-        let (va, at) = {
-            let mem = &self.clients[c].as_ref().expect("live").mems[m];
-            let offset = DATA_AT + (word >> 32) % DATA_WORDS * 4;
-            (mem.va + offset, mem.blocks[0] + offset)
-        };
+        let client = self.clients[c].as_ref().expect("live");
+        let (slot, honest) = (client.queues[q].slot, client.queues[q].seen.is_some());
+        let mem = &client.mems[m];
+        let offset = DATA_AT + (u64::from(slot) * DATA_WORDS + (word >> 32) % DATA_WORDS) * 4;
+        let (va, at) = (mem.va + offset, mem.blocks[0] + offset);
         let value = word as u32;
         let result = self.submit(c, q, m, va, &[value]);
-        if result.is_ok() {
-            self.written.insert(at, value);
+        match result {
+            Ok(seq) if honest => self.pending.push(Pending {
+                slot,
+                seq,
+                at,
+                value,
+            }),
+            // No fence speaks for a forged queue's work, so what the word
+            // holds is not known from here.
+            Ok(_) => _ = self.written.remove(&at),
+            Err(_) => {}
         }
         let _ = writeln!(
             self.log,
@@ -480,6 +539,7 @@ impl World {
         if let Some(broken) = &self.broken {
             return Err(broken.clone());
         }
+        self.settle();
         // A free block is reached by no translation, a lost space's included.
         // Which blocks are free is asked of the core by taking them all.
         let mut free = vec![VramBlock(0); (self.dev.free_vram_bytes() / BLOCK_SIZE) as usize];
@@ -626,6 +686,30 @@ impl World {
         Ok(())
     }
 
+    /// What the gpu wrote for submissions whose fence says they are done.
+    /// Each fence is read once, so a queue's work lands in its order. A
+    /// submission whose fence no longer speaks for it (forged, or its
+    /// client lost) is forgotten.
+    fn settle(&mut self) {
+        let p = self.dev.platform();
+        let honest = (self.clients.iter().flatten())
+            .filter(|client| !client.lost())
+            .flat_map(|client| client.queues.iter())
+            .filter(|queue| queue.seen.is_some());
+        let fences: BTreeMap<u32, u64> = honest
+            .filter_map(|queue| Some((queue.slot, queue.ring.completed(p).ok()?)))
+            .collect();
+        for pending in core::mem::take(&mut self.pending) {
+            match fences.get(&pending.slot) {
+                Some(&now) if now >= pending.seq => {
+                    self.written.insert(pending.at, pending.value);
+                }
+                Some(_) => self.pending.push(pending),
+                None => _ = self.written.remove(&pending.at),
+            }
+        }
+    }
+
     /// Close everything; free vram is then what bring-up left, unless a lost
     /// client keeps some of it or the card died first.
     fn finish(mut self, steps: u64) -> Result<World, String> {
@@ -648,6 +732,10 @@ impl World {
 /// fallible call after bring-up, if one is named. `Err` is a broken invariant.
 pub(super) fn run_until_closed(seed: u64, fault: Option<u64>) -> Result<World, String> {
     let mut world = World::new(fault);
+    if draw(seed, "slow queues", 0) % 2 == 1 {
+        world.dev.platform().hold_queues();
+        let _ = writeln!(world.log, "the queues run only when the gpu does");
+    }
     let steps = 48 + draw(seed, "steps", 0) % 144;
     for step in 0..steps {
         if world.dead {
@@ -749,6 +837,7 @@ fn small_world() -> World {
     world.alloc(0, 1, 2, false);
     world.queue(0, 2, 5);
     world.write(0, 3, 0, 0, 0x0000_0003_1234_5678);
+    world.dev.platform().run_gpu();
     world.check().expect("a sound world");
     world
 }
@@ -808,6 +897,7 @@ fn each_invariant_refuses_what_it_forbids() {
     let nop = (PACKET_TYPE3 << 30) | (14 << 16) | (PACKET3_NOP << 8);
     p.vram_write32(queue.ring_vram() + next * 4, nop).unwrap();
     ring_doorbell(p, doorbell, next + 16).unwrap();
+    p.run_gpu();
     broken(&mut world, "not yet flushed");
 
     // A packet in a ring that the core would not have written.
@@ -819,6 +909,7 @@ fn each_invariant_refuses_what_it_forbids() {
         .unwrap();
     world.dev.flush_hdp().unwrap();
     ring_doorbell(p, doorbell, next + 16).unwrap();
+    p.run_gpu();
     broken(&mut world, "from a ring");
 
     // A space that maps another block than it was given.
@@ -853,6 +944,15 @@ fn each_invariant_refuses_what_it_forbids() {
     let mut world = small_world();
     let at = *world.written.keys().next().unwrap();
     world.dev.platform().vram_write32(at, 0).unwrap();
+    broken(&mut world, "was written");
+
+    // A submission the fence says is done that never ran, as a core that
+    // lost one would leave it.
+    let mut world = small_world();
+    world.write(0, 4, 0, 0, 0x0000_0009_0bad_f00d);
+    let ring = &world.clients[0].as_ref().unwrap().queues[0].ring;
+    let (fence, submitted) = (ring.queue().fence_vram(), ring.submitted());
+    world.dev.platform().vram_write64(fence, submitted).unwrap();
     broken(&mut world, "was written");
 
     // A fence past what was submitted, and one that went back.

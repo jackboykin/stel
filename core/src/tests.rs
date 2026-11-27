@@ -284,6 +284,7 @@ fn cold_bring_up_satisfies_oracle_invariants_and_lands_pm4_write() {
     let seq = ring
         .submit(dev.platform(), &dev.props().ips, &[ib])
         .unwrap();
+    dev.platform().run_gpu();
     assert!(ring.completed(dev.platform()).unwrap() >= seq);
 
     for (i, &expected) in magic.iter().enumerate() {
@@ -1290,6 +1291,7 @@ fn gpu_write_to_ring_or_wptr_is_refused() {
             }],
         )
         .unwrap();
+    dev.platform().run_gpu();
     assert!(ring.completed(dev.platform()).unwrap() >= seq);
 
     assert_eq!(
@@ -1344,6 +1346,7 @@ fn empty_submit_bad_ib_and_forged_fence_stay_harmless() {
 
     let s1 = ring.submit(dev.platform(), &dev.props().ips, &[]).unwrap();
     assert_eq!(s1, 1);
+    dev.platform().run_gpu();
     assert_eq!(ring.completed(dev.platform()).unwrap(), 1);
 
     for bad in [
@@ -1404,6 +1407,7 @@ fn empty_submit_bad_ib_and_forged_fence_stay_harmless() {
         .unwrap();
     let s3 = ring.submit(dev.platform(), &dev.props().ips, &[]).unwrap();
     assert_eq!(s3, 3);
+    dev.platform().run_gpu();
     assert_eq!(ring.completed(dev.platform()).unwrap(), 3);
 
     dev.destroy_gfx_queue(ring.into_queue(), &mut space)
@@ -1473,6 +1477,7 @@ fn forged_fence_ring_wrap_only_resumes_at_core_headers() {
     // so the CP resumes at the old packet boundary.
     ring.submit(dev.platform(), &dev.props().ips, &[ib_wait])
         .unwrap();
+    dev.platform().run_gpu();
     for i in 0..1600 {
         match i % 4 {
             0 => ring.submit(dev.platform(), &dev.props().ips, &[]),
@@ -1488,6 +1493,7 @@ fn forged_fence_ring_wrap_only_resumes_at_core_headers() {
     }
     dev.platform().vram_write32(flag_vram, 1).unwrap();
     dev.flush_hdp().unwrap();
+    dev.platform().run_gpu();
     assert_eq!(
         dev.platform().bad_ring_headers(),
         [],
@@ -1500,12 +1506,14 @@ fn forged_fence_ring_wrap_only_resumes_at_core_headers() {
     dev.platform().vram_write32(flag_vram, 0).unwrap();
     ring.submit(dev.platform(), &dev.props().ips, &[ib_wait])
         .unwrap();
+    dev.platform().run_gpu();
     for _ in 0..1030 {
         ring.submit(dev.platform(), &dev.props().ips, &[ib_hostile, ib_noop])
             .unwrap();
     }
     dev.platform().vram_write32(flag_vram, 1).unwrap();
     dev.flush_hdp().unwrap();
+    dev.platform().run_gpu();
     assert_eq!(
         dev.platform().bad_ring_headers(),
         [],

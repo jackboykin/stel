@@ -177,7 +177,6 @@ impl OracleState {
 
         if addr == reg_addr(BASE_NBIF, nbif::BIF_BX_PF0_HDP_MEM_COHERENCY_FLUSH_CNTL) {
             self.staging.flush();
-            self.poll_user_gfx_queues();
             return;
         }
 
@@ -276,6 +275,7 @@ impl OracleState {
             self.mes_pipe_ring[1] = ring_mc.saturating_sub(MOCK_MC_BASE);
             self.mes_pipe_db[1] = (db_ctl >> 2) & 0x03ff_ffff;
             self.mes_pipe_rptr[1] = 0;
+            self.mes_pipe_wptr[1] = 0;
         }
     }
 
@@ -565,24 +565,47 @@ impl OracleState {
         }
     }
 
+    /// A doorbell only tells the card where a ring's writes end; the work
+    /// waits for the card to run.
     pub(super) fn handle_doorbell(&mut self, dword_index: u32, val: u64) {
         for pipe in 0..2usize {
             if self.mes_pipe_db[pipe] == dword_index && self.mes_pipe_ring[pipe] != 0 {
-                self.process_mes_ring(pipe, val);
+                self.mes_pipe_wptr[pipe] = val;
                 return;
             }
         }
-        if let Some(idx) = self
-            .user_queues
-            .iter()
-            .position(|q| q.active && q.doorbell_dword == dword_index)
+        if let Some(q) =
+            (self.user_queues.iter_mut()).find(|q| q.active && q.doorbell_dword == dword_index)
         {
-            self.user_queues[idx].wptr_dw = val;
-            self.process_user_gfx_queue(idx);
+            q.wptr_dw = val;
         }
     }
 
-    pub(super) fn poll_user_gfx_queues(&mut self) {
+    /// The cpu waits, and the card runs meanwhile: the firmware always, the
+    /// queues unless they are held.
+    pub(super) fn wait(&mut self) {
+        self.run_firmware();
+        if !self.queues_held {
+            self.run_queues();
+        }
+    }
+
+    /// The scheduler firmware answers what it has been handed, in order on
+    /// each pipe.
+    pub(super) fn run_firmware(&mut self) {
+        for pipe in 0..2usize {
+            if self.mes_pipe_ring[pipe] != 0 {
+                self.process_mes_ring(pipe, self.mes_pipe_wptr[pipe]);
+            }
+        }
+    }
+
+    /// Each queue runs its packets, unless the scheduler has the queues
+    /// suspended.
+    pub(super) fn run_queues(&mut self) {
+        if self.mes_suspended {
+            return;
+        }
         for idx in 0..self.user_queues.len() {
             let q = self.user_queues[idx];
             if q.active && q.rptr_dw < q.wptr_dw {
@@ -672,6 +695,7 @@ impl OracleState {
                             ((pq_lo | (pq_hi << 32)) << 8).saturating_sub(MOCK_MC_BASE);
                         self.mes_pipe_db[0] = db;
                         self.mes_pipe_rptr[0] = 0;
+                        self.mes_pipe_wptr[0] = 0;
                     } else if pipe == 0 && qtype == 0 {
                         let root_pd = self.read_u64_vram(slot_off + 8) & !0xfff;
                         let ring_lo = self.read_u32_vram(mqd_off + gc::GMQD_CP_GFX_HQD_BASE) as u64;

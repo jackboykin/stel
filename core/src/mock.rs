@@ -104,6 +104,10 @@ struct OracleState {
 
     mes_pipe_ring: [u64; 2],
     mes_pipe_rptr: [u64; 2],
+    /// Where each pipe's doorbell last said its commands end.
+    mes_pipe_wptr: [u64; 2],
+    /// The queues run only when told to, not whenever the cpu waits.
+    queues_held: bool,
     mes_pipe_db: [u32; 2],
     mes_opcodes: Vec<(usize, u32)>,
     mes_gfx_hqd_mask: u32,
@@ -248,6 +252,8 @@ impl Default for OracleState {
             psp_loaded_fw: Vec::new(),
             mes_pipe_ring: [0; 2],
             mes_pipe_rptr: [0; 2],
+            mes_pipe_wptr: [0; 2],
+            queues_held: false,
             mes_pipe_db: [0; 2],
             mes_opcodes: Vec::new(),
             mes_gfx_hqd_mask: 0,
@@ -476,6 +482,19 @@ impl MockPlatform {
         Self {
             state: Rc::new(RefCell::new(st)),
         }
+    }
+
+    /// Let the card run all it has been handed.
+    pub fn run_gpu(&self) {
+        let mut st = self.state.borrow_mut();
+        st.run_firmware();
+        st.run_queues();
+    }
+
+    /// Have the queues run only when told to by `run_gpu`, however long the
+    /// cpu waits: a card whose queues are as slow as they may be.
+    pub fn hold_queues(&self) {
+        self.state.borrow_mut().queues_held = true;
     }
 
     pub fn set_fail_next_mes_inv_tlbs(&self, v: bool) {
@@ -1211,10 +1230,13 @@ impl Platform for MockPlatform {
         }
     }
 
-    fn delay_us(&self, _us: u32) {}
+    fn delay_us(&self, _us: u32) {
+        self.state.borrow_mut().wait();
+    }
 
     fn sleep_ms(&self, ms: u32) {
         let mut st = self.state.borrow_mut();
+        st.wait();
         st.reset_sleep_remaining_ms = st.reset_sleep_remaining_ms.saturating_sub(ms);
     }
 
