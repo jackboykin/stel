@@ -12,7 +12,6 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
-mod decode;
 mod exec;
 mod image;
 mod math;
@@ -23,7 +22,7 @@ use alloc::vec::Vec;
 use alloc::{format, vec};
 
 use exec::{Env, Flow, LANES, Memory, Program, Wave};
-use stel_compiler::gfx12::isa_defs as d;
+use stel_compiler::gfx12::{decode, isa_defs as d};
 use stel_compiler::{ComputeShader, PushLoc};
 use stel_core::gc::v12_0_rsrc::{self as rsrc, ImageView, Sampler, raw_buffer};
 

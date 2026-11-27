@@ -10,9 +10,12 @@ use alloc::vec::Vec;
 use alloc::{format, vec};
 use core::cell::Cell;
 
+use stel_compiler::gfx12::decode::Op::*;
+use stel_compiler::gfx12::decode::{
+    self, DIM_2D, DIM_2D_ARRAY, Dst, EXEC_LO, Inst, NULL, Src, Unit, VCC_LO,
+};
+
 use crate::SimError;
-use crate::decode::Op::*;
-use crate::decode::{self, Dst, EXEC_LO, Inst, NULL, Src, Unit, VCC_LO};
 use crate::image::{self, Filter, Ssharp, Tsharp};
 use crate::valu::{self, Fp};
 
@@ -94,7 +97,8 @@ impl<'a> Program<'a> {
         match self.cache.get(pc) {
             Some(Some(i)) => Ok(*i),
             Some(None) => {
-                let i = decode::decode(self.code, pc)?;
+                let i = decode::decode(self.code, pc).map_err(|e| SimError::Decode(e.0))?;
+                check_supported(&i, pc)?;
                 self.cache[pc] = Some(i);
                 Ok(i)
             }
@@ -104,6 +108,47 @@ impl<'a> Program<'a> {
             ))),
         }
     }
+}
+
+fn check_supported(i: &Inst, pc: usize) -> Result<(), SimError> {
+    if i.dpp {
+        return Err(SimError::Unsupported(format!(
+            "{} with dpp at byte {:#x}",
+            i.op.name(),
+            pc * 4
+        )));
+    }
+    if i.unit == Unit::Buffer && i.mem.tfe {
+        return Err(SimError::Unsupported(format!(
+            "{} with tfe at byte {:#x}",
+            i.op.name(),
+            pc * 4
+        )));
+    }
+    if i.unit == Unit::Image {
+        let m = i.img;
+        let checks = [
+            ("tfe", m.tfe),
+            ("lwe", m.lwe),
+            ("unnormalized coordinates", m.unrm),
+            ("r128", m.r128),
+            ("d16", m.d16),
+            ("a16", m.a16),
+            ("dmask 0", m.dmask == 0),
+            (
+                "a dim other than 2d or 2d array",
+                m.dim != DIM_2D && m.dim != DIM_2D_ARRAY,
+            ),
+        ];
+        if let Some((what, _)) = checks.into_iter().find(|x| x.1) {
+            return Err(SimError::Unsupported(format!(
+                "{} with {what} at byte {:#x}",
+                i.op.name(),
+                pc * 4
+            )));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -308,6 +353,13 @@ impl Wave {
             Unit::Buffer => self.buffer(&i, env.mem).map(|_| Flow::Next)?,
             Unit::Lds => self.lds(&i, env.lds).map(|_| Flow::Next)?,
             Unit::Image => self.image(&i, env).map(|_| Flow::Next)?,
+            Unit::Export | Unit::LdsDir => {
+                return Err(SimError::Unsupported(format!(
+                    "{} at byte {:#x}",
+                    i.op.name(),
+                    self.pc * 4
+                )));
+            }
         };
         self.pc = next;
         Ok(flow)
@@ -628,7 +680,7 @@ impl Wave {
         if approx && !env.approx.contains(&i.op.name()) {
             env.approx.push(i.op.name());
         }
-        let coords = 2 + usize::from(g.array);
+        let coords = 2 + usize::from(g.dim == DIM_2D_ARRAY);
         let enabled = || (0..4).filter(move |c| g.dmask >> c & 1 != 0);
         let mut bytes = [0u8; 16];
         let bytes = &mut bytes[..t.texel_bytes()];
@@ -729,4 +781,61 @@ fn scmp(op: decode::Op, a: u32, b: u32) -> Option<bool> {
         SCmpLeU32 => a <= b,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::string::String;
+    use alloc::vec::Vec;
+    use std::process::Command;
+
+    use super::*;
+
+    fn assemble(lines: &[String]) -> Vec<u32> {
+        let dir =
+            std::env::temp_dir().join(format!("stel_sim_{}_{}", std::process::id(), lines.len()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (s, o, b) = (dir.join("t.s"), dir.join("t.o"), dir.join("t.bin"));
+        std::fs::write(&s, format!(".text\n{}\n", lines.join("\n"))).unwrap();
+        let ok = |c: &mut Command| {
+            let name = c.get_program().to_string_lossy().into_owned();
+            let out = c
+                .output()
+                .unwrap_or_else(|e| panic!("{name}: {e}; run the tests inside `nix develop`"));
+            let err = String::from_utf8_lossy(&out.stderr).into_owned();
+            assert!(out.status.success(), "{name} failed:\n{err}");
+        };
+        ok(Command::new("clang")
+            .args(["-target", "amdgcn-amd-amdhsa", "-mcpu=gfx1201", "-c"])
+            .arg(&s)
+            .arg("-o")
+            .arg(&o));
+        ok(Command::new("llvm-objcopy")
+            .args(["-O", "binary", "--only-section=.text"])
+            .arg(&o)
+            .arg(&b));
+        let bytes = std::fs::read(&b).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let chunks = bytes.as_chunks::<4>().0;
+        chunks.iter().map(|c| u32::from_le_bytes(*c)).collect()
+    }
+
+    #[test]
+    fn unmodelled_image_modes_are_refused() {
+        let lines: Vec<String> = [
+            "image_load v[4:5], [v1, v2], s[8:15] dmask:0x1 dim:SQ_RSRC_IMG_2D tfe",
+            "image_load v4, [v1, v2], s[8:15] dmask:0x1 dim:SQ_RSRC_IMG_2D d16",
+            "image_load v4, [v1], s[8:15] dmask:0x1 dim:SQ_RSRC_IMG_2D a16",
+            "image_load v4, [v1, v2, v3], s[8:15] dmask:0x1 dim:SQ_RSRC_IMG_3D",
+            "image_sample_lz v[4:5], [v1, v2], s[8:15], s[16:19] dmask:0x1 dim:SQ_RSRC_IMG_2D tfe",
+        ]
+        .map(String::from)
+        .to_vec();
+        let words = assemble(&lines);
+        let mut prog = Program::new(&words, Fp::from_float_mode(0).unwrap());
+        for (k, line) in lines.iter().enumerate() {
+            let e = prog.fetch(3 * k);
+            assert!(matches!(e, Err(SimError::Unsupported(_))), "{line}: {e:?}");
+        }
+    }
 }

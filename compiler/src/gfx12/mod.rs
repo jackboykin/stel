@@ -1,3 +1,4 @@
+pub mod decode;
 pub mod emit;
 pub mod encode;
 mod hazard;

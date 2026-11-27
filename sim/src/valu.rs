@@ -7,7 +7,8 @@
 
 use alloc::format;
 
-use crate::decode::Op::{self, *};
+use stel_compiler::gfx12::decode::Op::{self, *};
+
 use crate::{SimError, math};
 
 const SIGN: u32 = 0x8000_0000;

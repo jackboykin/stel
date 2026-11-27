@@ -1,25 +1,36 @@
-//! Decoding gfx12 machine code into instructions the executor runs.
+//! Decoding gfx12 machine code into instructions.
 //!
 //! Encodings and field positions are AMD's RDNA4 ISA (the machine-readable
-//! XML as tinygrad ships it, `autogen/amd/rdna4/ins.py`). Opcode numbers come
-//! from stel-compiler's `isa_defs` (extracted from mesa's `aco_opcodes.py`)
-//! where it has them, and from the same AMD XML (`enum.py`) where it does
-//! not. Operands are normalised here so the executor sees one shape per
-//! instruction whatever its encoding: e32 forms name VCC explicitly, `v_fmac`
-//! names its accumulator, VOPC names its mask destination.
+//! XML as tinygrad ships it, `autogen/amd/rdna4/ins.py`, and mesa's
+//! `aco_assembler.cpp`). Opcode numbers come from `isa_defs` (extracted
+//! from mesa's `aco_opcodes.py`) where it has them, and from the same AMD
+//! XML (`enum.py`) where it does not. Operands are normalised here so
+//! consumers see one shape per instruction whatever its encoding: e32
+//! forms name VCC explicitly, `v_fmac` names its accumulator, VOPC names
+//! its mask destination.
 
 use alloc::format;
+use alloc::string::String;
 
-use stel_compiler::gfx12::isa_defs as d;
+use super::isa_defs as d;
 
-use crate::SimError;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecodeError(pub String);
+
+impl core::fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl core::error::Error for DecodeError {}
 
 macro_rules! ops {
     ($($v:ident $n:literal,)*) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        pub(crate) enum Op { $($v,)* }
+        pub enum Op { $($v,)* }
         impl Op {
-            pub(crate) fn name(self) -> &'static str {
+            pub fn name(self) -> &'static str {
                 match self { $(Op::$v => $n,)* }
             }
         }
@@ -27,10 +38,12 @@ macro_rules! ops {
 }
 
 ops! {
-    SMovB32 "s_mov_b32", SMovB64 "s_mov_b64", SNotB32 "s_not_b32", SAbsI32 "s_abs_i32",
+    SMovB32 "s_mov_b32", SMovB64 "s_mov_b64", SNotB32 "s_not_b32", SNotB64 "s_not_b64",
+    SAbsI32 "s_abs_i32", SWqmB32 "s_wqm_b32",
     SAndSaveexecB32 "s_and_saveexec_b32", SOrSaveexecB32 "s_or_saveexec_b32",
     SXorSaveexecB32 "s_xor_saveexec_b32", SAndNot1SaveexecB32 "s_and_not1_saveexec_b32",
-    SAndNot1WrexecB32 "s_and_not1_wrexec_b32", SBarrierSignal "s_barrier_signal",
+    SAndNot1WrexecB32 "s_and_not1_wrexec_b32", SSetpcB64 "s_setpc_b64",
+    SBarrierSignal "s_barrier_signal",
     SAddCoU32 "s_add_co_u32", SSubCoU32 "s_sub_co_u32", SAddCoI32 "s_add_co_i32",
     SSubCoI32 "s_sub_co_i32", SAddCoCiU32 "s_add_co_ci_u32", SSubCoCiU32 "s_sub_co_ci_u32",
     SMinI32 "s_min_i32", SMinU32 "s_min_u32", SMaxI32 "s_max_i32", SMaxU32 "s_max_u32",
@@ -52,11 +65,13 @@ ops! {
     SCbranchScc0 "s_cbranch_scc0", SCbranchScc1 "s_cbranch_scc1",
     SCbranchVccz "s_cbranch_vccz", SCbranchVccnz "s_cbranch_vccnz",
     SCbranchExecz "s_cbranch_execz", SCbranchExecnz "s_cbranch_execnz", SEndpgm "s_endpgm",
+    SSendmsg "s_sendmsg",
     SLoadB32 "s_load_b32", SLoadB64 "s_load_b64", SLoadB96 "s_load_b96",
     SLoadB128 "s_load_b128", SLoadB256 "s_load_b256", SLoadB512 "s_load_b512",
     VNop "v_nop", VMovB32 "v_mov_b32", VReadfirstlaneB32 "v_readfirstlane_b32",
     VCvtF32I32 "v_cvt_f32_i32", VCvtF32U32 "v_cvt_f32_u32", VCvtU32F32 "v_cvt_u32_f32",
-    VCvtI32F32 "v_cvt_i32_f32", VTruncF32 "v_trunc_f32", VCeilF32 "v_ceil_f32",
+    VCvtI32F32 "v_cvt_i32_f32", VCvtF16F32 "v_cvt_f16_f32", VCvtF32F16 "v_cvt_f32_f16",
+    VTruncF32 "v_trunc_f32", VCeilF32 "v_ceil_f32",
     VRndneF32 "v_rndne_f32", VFloorF32 "v_floor_f32", VExpF32 "v_exp_f32", VLogF32 "v_log_f32",
     VRcpF32 "v_rcp_f32", VRsqF32 "v_rsq_f32", VSqrtF32 "v_sqrt_f32", VSinF32 "v_sin_f32",
     VCosF32 "v_cos_f32", VNotB32 "v_not_b32",
@@ -67,9 +82,12 @@ ops! {
     VLshlrevB32 "v_lshlrev_b32", VLshrrevB32 "v_lshrrev_b32", VAshrrevI32 "v_ashrrev_i32",
     VAndB32 "v_and_b32", VOrB32 "v_or_b32", VXorB32 "v_xor_b32", VAddNcU32 "v_add_nc_u32",
     VSubNcU32 "v_sub_nc_u32", VSubrevNcU32 "v_subrev_nc_u32",
+    VCvtPkrtzF16F32 "v_cvt_pk_rtz_f16_f32",
     VFmaF32 "v_fma_f32", VBfeU32 "v_bfe_u32", VBfeI32 "v_bfe_i32", VBfiB32 "v_bfi_b32",
     VMulLoU32 "v_mul_lo_u32", VMulHiU32 "v_mul_hi_u32", VMulHiI32 "v_mul_hi_i32",
     VLshlAddU32 "v_lshl_add_u32", VAdd3U32 "v_add3_u32", VMbcntLoU32B32 "v_mbcnt_lo_u32_b32",
+    VCvtPknormU16F32 "v_cvt_pk_norm_u16_f32", VCvtPknormI16F32 "v_cvt_pk_norm_i16_f32",
+    VCvtPkU16U32 "v_cvt_pk_u16_u32", VCvtPkI16I32 "v_cvt_pk_i16_i32",
     VAddCoU32 "v_add_co_u32", VSubCoU32 "v_sub_co_u32",
     VCmpEqI32 "v_cmp_eq_i32", VCmpNeI32 "v_cmp_ne_i32", VCmpLtI32 "v_cmp_lt_i32",
     VCmpLeI32 "v_cmp_le_i32", VCmpGtI32 "v_cmp_gt_i32", VCmpGeI32 "v_cmp_ge_i32",
@@ -80,14 +98,22 @@ ops! {
     VCmpOF32 "v_cmp_o_f32", VCmpUF32 "v_cmp_u_f32", VCmpNgeF32 "v_cmp_nge_f32",
     VCmpNlgF32 "v_cmp_nlg_f32", VCmpNgtF32 "v_cmp_ngt_f32", VCmpNleF32 "v_cmp_nle_f32",
     VCmpNeqF32 "v_cmp_neq_f32", VCmpNltF32 "v_cmp_nlt_f32",
+    VInterpP10F32 "v_interp_p10_f32", VInterpP2F32 "v_interp_p2_f32",
     BufferLoadB32 "buffer_load_b32", BufferLoadB64 "buffer_load_b64",
     BufferLoadB96 "buffer_load_b96", BufferLoadB128 "buffer_load_b128",
     BufferStoreB32 "buffer_store_b32", BufferStoreB64 "buffer_store_b64",
     BufferStoreB96 "buffer_store_b96", BufferStoreB128 "buffer_store_b128",
+    BufferLoadFormatX "buffer_load_format_x", BufferLoadFormatXy "buffer_load_format_xy",
+    BufferLoadFormatXyz "buffer_load_format_xyz", BufferLoadFormatXyzw "buffer_load_format_xyzw",
+    BufferStoreFormatXyzw "buffer_store_format_xyzw",
     DsLoadB32 "ds_load_b32", DsLoadB64 "ds_load_b64", DsLoadB96 "ds_load_b96",
     DsLoadB128 "ds_load_b128", DsStoreB32 "ds_store_b32", DsStoreB64 "ds_store_b64",
     DsStoreB96 "ds_store_b96", DsStoreB128 "ds_store_b128",
-    ImageLoad "image_load", ImageStore "image_store", ImageSampleLz "image_sample_lz",
+    ImageLoad "image_load", ImageLoadMip "image_load_mip", ImageStore "image_store",
+    ImageSample "image_sample", ImageSampleL "image_sample_l",
+    ImageSampleLz "image_sample_lz", ImageSampleD "image_sample_d",
+    LdsParamLoad "ds_param_load", LdsDirectLoad "ds_direct_load",
+    Exp "export",
 }
 
 use Op::*;
@@ -96,12 +122,15 @@ const SOP1: &[(u32, Op)] = &[
     (d::OP_S_MOV_B32, SMovB32),
     (d::OP_S_MOV_B64, SMovB64),
     (d::OP_S_NOT_B32, SNotB32),
+    (d::OP_S_NOT_B64, SNotB64),
     (d::OP_S_ABS_I32, SAbsI32),
+    (d::OP_S_WQM_B32, SWqmB32),
     (d::OP_S_AND_SAVEEXEC_B32, SAndSaveexecB32),
     (d::OP_S_OR_SAVEEXEC_B32, SOrSaveexecB32),
     (d::OP_S_XOR_SAVEEXEC_B32, SXorSaveexecB32),
     (d::OP_S_ANDN2_SAVEEXEC_B32, SAndNot1SaveexecB32),
     (d::OP_S_ANDN2_WREXEC_B32, SAndNot1WrexecB32),
+    (d::OP_S_SETPC_B64, SSetpcB64),
     (d::OP_S_BARRIER_SIGNAL, SBarrierSignal),
 ];
 
@@ -179,6 +208,7 @@ const SOPP: &[(u32, Op)] = &[
     (d::OP_S_CBRANCH_EXECZ, SCbranchExecz),
     (d::OP_S_CBRANCH_EXECNZ, SCbranchExecnz),
     (d::OP_S_ENDPGM, SEndpgm),
+    (d::OP_S_SENDMSG, SSendmsg),
 ];
 
 // s_load_b96 and s_load_b512 from AMD's XML.
@@ -199,6 +229,8 @@ const VOP1: &[(u32, Op)] = &[
     (d::OP_V_CVT_F32_U32, VCvtF32U32),
     (d::OP_V_CVT_U32_F32, VCvtU32F32),
     (d::OP_V_CVT_I32_F32, VCvtI32F32),
+    (d::OP_V_CVT_F16_F32, VCvtF16F32),
+    (d::OP_V_CVT_F32_F16, VCvtF32F16),
     (d::OP_V_TRUNC_F32, VTruncF32),
     (d::OP_V_CEIL_F32, VCeilF32),
     (d::OP_V_RNDNE_F32, VRndneF32),
@@ -235,9 +267,9 @@ const VOP2: &[(u32, Op)] = &[
     (d::OP_V_ADD_U32, VAddNcU32),
     (d::OP_V_SUB_U32, VSubNcU32),
     (d::OP_V_SUBREV_U32, VSubrevNcU32),
+    (d::OP_V_CVT_PKRTZ_F16_F32, VCvtPkrtzF16F32),
 ];
 
-// v_mbcnt_lo_u32_b32 from AMD's XML.
 const VOP3: &[(u32, Op)] = &[
     (d::OP_V_FMA_F32, VFmaF32),
     (d::OP_V_BFE_U32, VBfeU32),
@@ -248,7 +280,11 @@ const VOP3: &[(u32, Op)] = &[
     (d::OP_V_MUL_HI_I32, VMulHiI32),
     (d::OP_V_LSHL_ADD_U32, VLshlAddU32),
     (d::OP_V_ADD3_U32, VAdd3U32),
-    (0x31f, VMbcntLoU32B32),
+    (d::OP_V_MBCNT_LO_U32_B32, VMbcntLoU32B32),
+    (d::OP_V_CVT_PKNORM_U16_F32, VCvtPknormU16F32),
+    (d::OP_V_CVT_PKNORM_I16_F32, VCvtPknormI16F32),
+    (d::OP_V_CVT_PK_U16_U32, VCvtPkU16U32),
+    (d::OP_V_CVT_PK_I16_I32, VCvtPkI16I32),
 ];
 
 const VOP3SD: &[(u32, Op)] = &[
@@ -286,6 +322,11 @@ const VOPC: &[(u32, Op)] = &[
     (0x1e, VCmpNltF32),
 ];
 
+const VINTERP: &[(u32, Op)] = &[
+    (d::OP_V_INTERP_P10_F32_INREG, VInterpP10F32),
+    (d::OP_V_INTERP_P2_F32_INREG, VInterpP2F32),
+];
+
 const VBUFFER: &[(u32, Op)] = &[
     (d::OP_BUFFER_LOAD_DWORD, BufferLoadB32),
     (d::OP_BUFFER_LOAD_DWORDX2, BufferLoadB64),
@@ -295,6 +336,11 @@ const VBUFFER: &[(u32, Op)] = &[
     (d::OP_BUFFER_STORE_DWORDX2, BufferStoreB64),
     (d::OP_BUFFER_STORE_DWORDX3, BufferStoreB96),
     (d::OP_BUFFER_STORE_DWORDX4, BufferStoreB128),
+    (d::OP_BUFFER_LOAD_FORMAT_X, BufferLoadFormatX),
+    (d::OP_BUFFER_LOAD_FORMAT_XY, BufferLoadFormatXy),
+    (d::OP_BUFFER_LOAD_FORMAT_XYZ, BufferLoadFormatXyz),
+    (d::OP_BUFFER_LOAD_FORMAT_XYZW, BufferLoadFormatXyzw),
+    (d::OP_BUFFER_STORE_FORMAT_XYZW, BufferStoreFormatXyzw),
 ];
 
 // ds_load_b96 and ds_store_b96 from AMD's XML.
@@ -311,27 +357,42 @@ const DS: &[(u32, Op)] = &[
 
 const VIMAGE: &[(u32, Op)] = &[
     (d::OP_IMAGE_LOAD, ImageLoad),
+    (d::OP_IMAGE_LOAD_MIP, ImageLoadMip),
     (d::OP_IMAGE_STORE, ImageStore),
 ];
 
-const VSAMPLE: &[(u32, Op)] = &[(d::OP_IMAGE_SAMPLE_LZ, ImageSampleLz)];
+const VSAMPLE: &[(u32, Op)] = &[
+    (d::OP_IMAGE_SAMPLE, ImageSample),
+    (d::OP_IMAGE_SAMPLE_L, ImageSampleL),
+    (d::OP_IMAGE_SAMPLE_LZ, ImageSampleLz),
+    (d::OP_IMAGE_SAMPLE_D, ImageSampleD),
+];
+
+// ds_direct_load (opcode 1) from AMD's XML.
+const LDSDIR: &[(u32, Op)] = &[(d::OP_LDS_PARAM_LOAD, LdsParamLoad), (0x01, LdsDirectLoad)];
 
 /// An image instruction's DIM field (llvm's `dim:SQ_RSRC_IMG_*`).
-const DIM_2D: u32 = 1;
-const DIM_2D_ARRAY: u32 = 5;
+pub const DIM_2D: u8 = 1;
+pub const DIM_2D_ARRAY: u8 = 5;
 
 /// Where VOP3 places the VOPC, VOP2 and VOP1 opcodes (AMD's XML).
 const VOP3_FROM_VOP2: u32 = 0x100;
 const VOP3_FROM_VOP1: u32 = 0x180;
 
-pub(crate) const VCC_LO: u8 = 106;
-pub(crate) const NULL: u8 = 124;
-pub(crate) const EXEC_LO: u8 = 126;
+/// DPP16 source marker in VOP1/VOP2 src0 (AMD's XML).
+const SRC_DPP16: u32 = 250;
+
+pub const VCC_LO: u8 = 106;
+pub const VCC_HI: u8 = 107;
+pub const NULL: u8 = 124;
+pub const M0: u8 = 125;
+pub const EXEC_LO: u8 = 126;
+pub const EXEC_HI: u8 = 127;
 
 /// A source operand. Inline constants keep their code: their value
 /// depends on the width the instruction reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Src {
+pub enum Src {
     Sgpr(u8),
     Vgpr(u8),
     Inline(u8),
@@ -340,14 +401,14 @@ pub(crate) enum Src {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Dst {
+pub enum Dst {
     None,
     Sgpr(u8),
     Vgpr(u8),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Mem {
+pub struct Mem {
     pub base: u8,
     pub soffset: u8,
     pub vaddr: u8,
@@ -355,20 +416,44 @@ pub(crate) struct Mem {
     pub offset: u32,
     pub offen: bool,
     pub idxen: bool,
+    pub tfe: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Img {
+pub struct Img {
     pub rsrc: u8,
     pub samp: u8,
-    pub addr: [u8; 3],
+    pub addr: [u8; 5],
     pub data: u8,
     pub dmask: u8,
-    pub array: bool,
+    pub dim: u8,
+    pub r128: bool,
+    pub d16: bool,
+    pub a16: bool,
+    pub tfe: bool,
+    pub lwe: bool,
+    pub unrm: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Exp {
+    pub target: u8,
+    pub vsrc: [u8; 4],
+    pub en: u8,
+    pub done: bool,
+    pub row_en: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LdsDir {
+    pub wait_vdst: u8,
+    pub wait_vsrc: bool,
+    pub attr: u8,
+    pub chan: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Unit {
+pub enum Unit {
     Salu,
     Sopp,
     Smem,
@@ -376,10 +461,12 @@ pub(crate) enum Unit {
     Buffer,
     Lds,
     Image,
+    Export,
+    LdsDir,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Inst {
+pub struct Inst {
     pub op: Op,
     pub unit: Unit,
     pub words: u8,
@@ -391,9 +478,13 @@ pub(crate) struct Inst {
     pub clamp: bool,
     pub omod: u8,
     pub opsel: u8,
+    pub dpp: bool,
+    pub wait_exp: u8,
     pub imm: u16,
     pub mem: Mem,
     pub img: Img,
+    pub exp: Exp,
+    pub ldsdir: LdsDir,
 }
 
 impl Inst {
@@ -410,9 +501,13 @@ impl Inst {
             clamp: false,
             omod: 0,
             opsel: 0,
+            dpp: false,
+            wait_exp: 7,
             imm: 0,
             mem: Mem::default(),
             img: Img::default(),
+            exp: Exp::default(),
+            ldsdir: LdsDir::default(),
         }
     }
 }
@@ -421,13 +516,13 @@ fn bits(w: u32, hi: u32, lo: u32) -> u32 {
     (w >> lo) & ((1u32 << (hi - lo + 1)) - 1)
 }
 
-fn find(table: &[(u32, Op)], code: u32, enc: &str, pc: usize) -> Result<Op, SimError> {
+fn find(table: &[(u32, Op)], code: u32, enc: &str, pc: usize) -> Result<Op, DecodeError> {
     table
         .iter()
         .find(|(c, _)| *c == code)
         .map(|(_, op)| *op)
         .ok_or_else(|| {
-            SimError::Decode(format!(
+            DecodeError(format!(
                 "unknown {enc} opcode {code:#x} at byte {:#x}",
                 pc * 4
             ))
@@ -440,16 +535,16 @@ struct Words<'a> {
 }
 
 impl Words<'_> {
-    fn at(&self, i: usize) -> Result<u32, SimError> {
+    fn at(&self, i: usize) -> Result<u32, DecodeError> {
         self.code.get(self.pc + i).copied().ok_or_else(|| {
-            SimError::Decode(format!(
+            DecodeError(format!(
                 "instruction at byte {:#x} runs past the code",
                 self.pc * 4
             ))
         })
     }
 
-    fn src(&self, code: u32, base: usize, lit: &mut bool) -> Result<Src, SimError> {
+    fn src(&self, code: u32, base: usize, lit: &mut bool) -> Result<Src, DecodeError> {
         Ok(match code {
             0..=105 | 106..=123 | 125..=127 => Src::Sgpr(code as u8),
             124 => Src::Sgpr(NULL),
@@ -461,7 +556,7 @@ impl Words<'_> {
             }
             256..=511 => Src::Vgpr((code - 256) as u8),
             _ => {
-                return Err(SimError::Decode(format!(
+                return Err(DecodeError(format!(
                     "source operand {code} (dpp, aperture or reserved) at byte {:#x}",
                     self.pc * 4
                 )));
@@ -469,10 +564,10 @@ impl Words<'_> {
         })
     }
 
-    fn sdst(&self, code: u32) -> Result<Dst, SimError> {
+    fn sdst(&self, code: u32) -> Result<Dst, DecodeError> {
         match code {
             0..=127 => Ok(Dst::Sgpr(code as u8)),
-            _ => Err(SimError::Decode(format!(
+            _ => Err(DecodeError(format!(
                 "scalar destination {code} at byte {:#x}",
                 self.pc * 4
             ))),
@@ -480,32 +575,41 @@ impl Words<'_> {
     }
 }
 
-pub(crate) fn decode(code: &[u32], pc: usize) -> Result<Inst, SimError> {
+pub fn decode(code: &[u32], pc: usize) -> Result<Inst, DecodeError> {
     let w = Words { code, pc };
     let w0 = w.at(0)?;
-    match (w0 >> 23, w0 >> 25, w0 >> 26, w0 >> 28, w0 >> 30) {
+    match (w0 >> 23, w0 >> 24, w0 >> 25, w0 >> 26, w0 >> 28, w0 >> 30) {
         (0b1_0111_1101, ..) => sop1(&w, w0),
         (0b1_0111_1110, ..) => sopc(&w, w0),
         (0b1_0111_1111, ..) => sopp(&w, w0),
-        (_, 0b011_1111, ..) => vop1(&w, w0),
-        (_, 0b011_1110, ..) => vopc(&w, w0),
-        (_, _, 0b11_0101, ..) => vop3(&w, w0),
-        (_, _, 0b11_1101, ..) => smem(&w, w0),
-        (_, _, 0b11_0001, ..) => vbuffer(&w, w0),
-        (_, _, 0b11_0110, ..) => ds(&w, w0),
-        (_, _, 0b11_0100, ..) => vimage(&w, w0),
-        (_, _, 0b11_1001, ..) => vsample(&w, w0),
-        (_, _, _, 0b1011, _) => sopk(&w, w0),
-        (_, _, _, _, 0b10) => sop2(&w, w0),
+        (_, 0b1100_1101, ..) => vinterp(&w, w0),
+        (_, 0b1100_1110, ..) => ldsdir(&w, w0),
+        (_, _, 0b011_1111, ..) => vop1(&w, w0),
+        (_, _, 0b011_1110, ..) => vopc(&w, w0),
+        (_, _, _, 0b11_0101, ..) => vop3(&w, w0),
+        (_, _, _, 0b11_1101, ..) => smem(&w, w0),
+        (_, _, _, 0b11_1110, ..) => exp(&w, w0),
+        (_, _, _, 0b11_0001, ..) => vbuffer(&w, w0),
+        (_, _, _, 0b11_0110, ..) => ds(&w, w0),
+        (_, _, _, 0b11_0100, ..) => vimage(&w, w0),
+        (_, _, _, 0b11_1001, ..) => vsample(&w, w0),
+        (_, _, _, _, 0b1011, _) => sopk(&w, w0),
+        (_, _, _, _, _, 0b10) => sop2(&w, w0),
         _ if w0 >> 31 == 0 => vop2(&w, w0),
-        _ => Err(SimError::Decode(format!(
+        _ => Err(DecodeError(format!(
             "unknown encoding {w0:#010x} at byte {:#x}",
             pc * 4
         ))),
     }
 }
 
-fn salu(w: &Words, op: Op, base: usize, srcs: &[u32], dst: Option<u32>) -> Result<Inst, SimError> {
+fn salu(
+    w: &Words,
+    op: Op,
+    base: usize,
+    srcs: &[u32],
+    dst: Option<u32>,
+) -> Result<Inst, DecodeError> {
     let mut lit = false;
     let mut i = Inst::new(op, Unit::Salu, 1);
     for (k, &s) in srcs.iter().enumerate() {
@@ -518,37 +622,42 @@ fn salu(w: &Words, op: Op, base: usize, srcs: &[u32], dst: Option<u32>) -> Resul
     Ok(i)
 }
 
-fn sop1(w: &Words, w0: u32) -> Result<Inst, SimError> {
+fn sop1(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
     let op = find(SOP1, bits(w0, 15, 8), "SOP1", w.pc)?;
-    salu(w, op, 1, &[bits(w0, 7, 0)], Some(bits(w0, 22, 16)))
+    let dst = if matches!(op, SSetpcB64 | SBarrierSignal) {
+        None
+    } else {
+        Some(bits(w0, 22, 16))
+    };
+    salu(w, op, 1, &[bits(w0, 7, 0)], dst)
 }
 
-fn sop2(w: &Words, w0: u32) -> Result<Inst, SimError> {
+fn sop2(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
     let op = find(SOP2, bits(w0, 29, 23), "SOP2", w.pc)?;
     let srcs = [bits(w0, 7, 0), bits(w0, 15, 8)];
     salu(w, op, 1, &srcs, Some(bits(w0, 22, 16)))
 }
 
-fn sopc(w: &Words, w0: u32) -> Result<Inst, SimError> {
+fn sopc(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
     let op = find(SOPC, bits(w0, 22, 16), "SOPC", w.pc)?;
     salu(w, op, 1, &[bits(w0, 7, 0), bits(w0, 15, 8)], None)
 }
 
-fn sopk(w: &Words, w0: u32) -> Result<Inst, SimError> {
+fn sopk(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
     let op = find(SOPK, bits(w0, 27, 23), "SOPK", w.pc)?;
     let mut i = salu(w, op, 1, &[], Some(bits(w0, 22, 16)))?;
     i.imm = w0 as u16;
     Ok(i)
 }
 
-fn sopp(w: &Words, w0: u32) -> Result<Inst, SimError> {
+fn sopp(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
     let op = find(SOPP, bits(w0, 22, 16), "SOPP", w.pc)?;
     let mut i = Inst::new(op, Unit::Sopp, 1);
     i.imm = w0 as u16;
     Ok(i)
 }
 
-fn smem(w: &Words, w0: u32) -> Result<Inst, SimError> {
+fn smem(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
     let op = find(SMEM, bits(w0, 18, 13), "SMEM", w.pc)?;
     let w1 = w.at(1)?;
     let mut i = Inst::new(op, Unit::Smem, 2);
@@ -564,11 +673,22 @@ fn smem(w: &Words, w0: u32) -> Result<Inst, SimError> {
     Ok(i)
 }
 
-fn vop1(w: &Words, w0: u32) -> Result<Inst, SimError> {
+fn vop1(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
     let op = find(VOP1, bits(w0, 16, 9), "VOP1", w.pc)?;
     let mut lit = false;
     let mut i = Inst::new(op, Unit::Valu, 1);
-    i.src[0] = w.src(bits(w0, 8, 0), 1, &mut lit)?;
+    let src0 = bits(w0, 8, 0);
+    if src0 == SRC_DPP16 {
+        let w1 = w.at(1)?;
+        i.src[0] = Src::Vgpr(bits(w1, 7, 0) as u8);
+        i.neg = bits(w1, 20, 20) as u8;
+        i.abs = bits(w1, 21, 21) as u8;
+        i.dpp = true;
+        i.words = 2;
+    } else {
+        i.src[0] = w.src(src0, 1, &mut lit)?;
+        i.words += u8::from(lit);
+    }
     let vdst = bits(w0, 24, 17);
     i.dst = if op == VReadfirstlaneB32 {
         w.sdst(vdst)?
@@ -578,16 +698,26 @@ fn vop1(w: &Words, w0: u32) -> Result<Inst, SimError> {
     if op == VNop {
         i.dst = Dst::None;
     }
-    i.words += u8::from(lit);
     Ok(i)
 }
 
-fn vop2(w: &Words, w0: u32) -> Result<Inst, SimError> {
+fn vop2(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
     let op = find(VOP2, bits(w0, 30, 25), "VOP2", w.pc)?;
     let mut lit = false;
     let mut i = Inst::new(op, Unit::Valu, 1);
     let vdst = bits(w0, 24, 17) as u8;
-    i.src[0] = w.src(bits(w0, 8, 0), 1, &mut lit)?;
+    let src0 = bits(w0, 8, 0);
+    if src0 == SRC_DPP16 {
+        let w1 = w.at(1)?;
+        i.src[0] = Src::Vgpr(bits(w1, 7, 0) as u8);
+        i.neg = (bits(w1, 20, 20) | (bits(w1, 22, 22) << 1)) as u8;
+        i.abs = (bits(w1, 21, 21) | (bits(w1, 23, 23) << 1)) as u8;
+        i.dpp = true;
+        i.words = 2;
+    } else {
+        i.src[0] = w.src(src0, 1, &mut lit)?;
+        i.words += u8::from(lit);
+    }
     i.src[1] = Src::Vgpr(bits(w0, 16, 9) as u8);
     i.dst = Dst::Vgpr(vdst);
     i.src[2] = match op {
@@ -595,11 +725,10 @@ fn vop2(w: &Words, w0: u32) -> Result<Inst, SimError> {
         VFmacF32 => Src::Vgpr(vdst),
         _ => Src::Inline(128),
     };
-    i.words += u8::from(lit);
     Ok(i)
 }
 
-fn vopc(w: &Words, w0: u32) -> Result<Inst, SimError> {
+fn vopc(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
     let op = find(VOPC, bits(w0, 24, 17), "VOPC", w.pc)?;
     let mut lit = false;
     let mut i = Inst::new(op, Unit::Valu, 1);
@@ -610,7 +739,7 @@ fn vopc(w: &Words, w0: u32) -> Result<Inst, SimError> {
     Ok(i)
 }
 
-fn vop3_op(code: u32, pc: usize) -> Result<(Op, usize), SimError> {
+fn vop3_op(code: u32, pc: usize) -> Result<(Op, usize), DecodeError> {
     let arity = |op: Op| match op {
         VNop => 0,
         VFmaF32 | VBfeU32 | VBfeI32 | VBfiB32 | VLshlAddU32 | VAdd3U32 | VCndmaskB32 => 3,
@@ -631,7 +760,7 @@ fn vop3_op(code: u32, pc: usize) -> Result<(Op, usize), SimError> {
     Ok((op, arity(op)))
 }
 
-fn vop3(w: &Words, w0: u32) -> Result<Inst, SimError> {
+fn vop3(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
     let (op, n) = vop3_op(bits(w0, 25, 16), w.pc)?;
     let w1 = w.at(1)?;
     let mut lit = false;
@@ -667,16 +796,63 @@ fn vop3(w: &Words, w0: u32) -> Result<Inst, SimError> {
     Ok(i)
 }
 
-fn vbuffer(w: &Words, w0: u32) -> Result<Inst, SimError> {
-    let op = find(VBUFFER, bits(w0, 21, 14), "VBUFFER", w.pc)?;
-    let (w1, w2) = (w.at(1)?, w.at(2)?);
-    if bits(w0, 22, 22) != 0 {
-        return Err(SimError::Unsupported(format!(
-            "{} with tfe at byte {:#x}",
+fn vinterp(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
+    let op = find(VINTERP, bits(w0, 22, 16), "VINTERP", w.pc)?;
+    let w1 = w.at(1)?;
+    let mut lit = false;
+    let mut i = Inst::new(op, Unit::Valu, 2);
+    i.dst = Dst::Vgpr(bits(w0, 7, 0) as u8);
+    i.wait_exp = bits(w0, 10, 8) as u8;
+    i.opsel = bits(w0, 14, 11) as u8;
+    i.clamp = bits(w0, 15, 15) != 0;
+    for (k, s) in i.src.iter_mut().enumerate() {
+        *s = w.src(bits(w1, 9 * k as u32 + 8, 9 * k as u32), 2, &mut lit)?;
+    }
+    i.neg = bits(w1, 31, 29) as u8;
+    if lit {
+        return Err(DecodeError(format!(
+            "{} cannot take a literal at byte {:#x}",
             op.name(),
             w.pc * 4
         )));
     }
+    Ok(i)
+}
+
+fn ldsdir(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
+    let op = find(LDSDIR, bits(w0, 21, 20), "LDSDIR", w.pc)?;
+    let mut i = Inst::new(op, Unit::LdsDir, 1);
+    i.dst = Dst::Vgpr(bits(w0, 7, 0) as u8);
+    i.ldsdir = LdsDir {
+        wait_vdst: bits(w0, 19, 16) as u8,
+        wait_vsrc: bits(w0, 23, 23) != 0,
+        attr: bits(w0, 15, 10) as u8,
+        chan: bits(w0, 9, 8) as u8,
+    };
+    Ok(i)
+}
+
+fn exp(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
+    let w1 = w.at(1)?;
+    let mut i = Inst::new(Exp, Unit::Export, 2);
+    i.exp = self::Exp {
+        target: bits(w0, 9, 4) as u8,
+        vsrc: [
+            bits(w1, 7, 0) as u8,
+            bits(w1, 15, 8) as u8,
+            bits(w1, 23, 16) as u8,
+            bits(w1, 31, 24) as u8,
+        ],
+        en: bits(w0, 3, 0) as u8,
+        done: bits(w0, 11, 11) != 0,
+        row_en: bits(w0, 13, 13) != 0,
+    };
+    Ok(i)
+}
+
+fn vbuffer(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
+    let op = find(VBUFFER, bits(w0, 21, 14), "VBUFFER", w.pc)?;
+    let (w1, w2) = (w.at(1)?, w.at(2)?);
     let mut i = Inst::new(op, Unit::Buffer, 3);
     i.mem = Mem {
         base: bits(w1, 17, 9) as u8,
@@ -686,11 +862,12 @@ fn vbuffer(w: &Words, w0: u32) -> Result<Inst, SimError> {
         offset: bits(w2, 31, 8),
         offen: bits(w1, 30, 30) != 0,
         idxen: bits(w1, 31, 31) != 0,
+        tfe: bits(w0, 22, 22) != 0,
     };
     Ok(i)
 }
 
-fn ds(w: &Words, w0: u32) -> Result<Inst, SimError> {
+fn ds(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
     let op = find(DS, bits(w0, 25, 18), "DS", w.pc)?;
     let w1 = w.at(1)?;
     let mut i = Inst::new(op, Unit::Lds, 2);
@@ -704,95 +881,68 @@ fn ds(w: &Words, w0: u32) -> Result<Inst, SimError> {
     Ok(i)
 }
 
-fn vimage(w: &Words, w0: u32) -> Result<Inst, SimError> {
+fn vimage(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
     let op = find(VIMAGE, bits(w0, 21, 14), "VIMAGE", w.pc)?;
-    let w1 = w.at(1)?;
-    image(w, op, w0, &[("tfe", bits(w1, 23, 23))], 0)
-}
-
-fn vsample(w: &Words, w0: u32) -> Result<Inst, SimError> {
-    let op = find(VSAMPLE, bits(w0, 21, 14), "VSAMPLE", w.pc)?;
-    let w1 = w.at(1)?;
-    let refused = [
-        ("tfe", bits(w0, 3, 3)),
-        ("lwe", bits(w1, 8, 8)),
-        ("unnormalized coordinates", bits(w0, 13, 13)),
-    ];
-    image(w, op, w0, &refused, bits(w1, 31, 23))
-}
-
-fn image(w: &Words, op: Op, w0: u32, refused: &[(&str, u32)], samp: u32) -> Result<Inst, SimError> {
     let (w1, w2) = (w.at(1)?, w.at(2)?);
-    let dim = bits(w0, 2, 0);
-    let dmask = bits(w0, 25, 22);
-    let shared = [
-        ("r128", bits(w0, 4, 4)),
-        ("d16", bits(w0, 5, 5)),
-        ("a16", bits(w0, 6, 6)),
-        ("dmask 0", u32::from(dmask == 0)),
-        (
-            "a dim other than 2d or 2d array",
-            u32::from(dim != DIM_2D && dim != DIM_2D_ARRAY),
-        ),
-    ];
-    if let Some((what, _)) = refused.iter().chain(&shared).find(|x| x.1 != 0) {
-        return Err(SimError::Unsupported(format!(
-            "{} with {what} at byte {:#x}",
-            op.name(),
-            w.pc * 4
-        )));
-    }
     let mut i = Inst::new(op, Unit::Image, 3);
     i.img = Img {
         rsrc: bits(w1, 17, 9) as u8,
-        samp: samp as u8,
-        addr: [w2 as u8, (w2 >> 8) as u8, (w2 >> 16) as u8],
+        samp: 0,
+        addr: [
+            w2 as u8,
+            (w2 >> 8) as u8,
+            (w2 >> 16) as u8,
+            (w2 >> 24) as u8,
+            (w1 >> 24) as u8,
+        ],
         data: w1 as u8,
-        dmask: dmask as u8,
-        array: dim == DIM_2D_ARRAY,
+        dmask: bits(w0, 25, 22) as u8,
+        dim: bits(w0, 2, 0) as u8,
+        r128: bits(w0, 4, 4) != 0,
+        d16: bits(w0, 5, 5) != 0,
+        a16: bits(w0, 6, 6) != 0,
+        tfe: bits(w1, 23, 23) != 0,
+        lwe: false,
+        unrm: false,
+    };
+    Ok(i)
+}
+
+fn vsample(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
+    let op = find(VSAMPLE, bits(w0, 21, 14), "VSAMPLE", w.pc)?;
+    let (w1, w2) = (w.at(1)?, w.at(2)?);
+    let mut i = Inst::new(op, Unit::Image, 3);
+    i.img = Img {
+        rsrc: bits(w1, 17, 9) as u8,
+        samp: bits(w1, 31, 23) as u8,
+        addr: [
+            w2 as u8,
+            (w2 >> 8) as u8,
+            (w2 >> 16) as u8,
+            (w2 >> 24) as u8,
+            0,
+        ],
+        data: w1 as u8,
+        dmask: bits(w0, 25, 22) as u8,
+        dim: bits(w0, 2, 0) as u8,
+        r128: bits(w0, 4, 4) != 0,
+        d16: bits(w0, 5, 5) != 0,
+        a16: bits(w0, 6, 6) != 0,
+        tfe: bits(w0, 3, 3) != 0,
+        lwe: bits(w1, 8, 8) != 0,
+        unrm: bits(w0, 13, 13) != 0,
     };
     Ok(i)
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::{String, ToString};
+    use alloc::string::String;
     use alloc::vec;
     use alloc::vec::Vec;
-    use std::process::Command;
 
     use super::*;
-
-    /// Assemble `lines` with llvm for gfx1201 and return the code words. The
-    /// dev shell provides llvm; without it the test fails.
-    fn assemble(lines: &[String]) -> Vec<u32> {
-        let dir =
-            std::env::temp_dir().join(format!("stel_sim_{}_{}", std::process::id(), lines.len()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let (s, o, b) = (dir.join("t.s"), dir.join("t.o"), dir.join("t.bin"));
-        std::fs::write(&s, format!(".text\n{}\n", lines.join("\n"))).unwrap();
-        let ok = |c: &mut Command| {
-            let name = c.get_program().to_string_lossy().into_owned();
-            let out = c
-                .output()
-                .unwrap_or_else(|e| panic!("{name}: {e}; run the tests inside `nix develop`"));
-            let err = String::from_utf8_lossy(&out.stderr).into_owned();
-            assert!(out.status.success(), "{name} failed:\n{err}");
-        };
-        ok(Command::new("clang")
-            .args(["-target", "amdgcn-amd-amdhsa", "-mcpu=gfx1201", "-c"])
-            .arg(&s)
-            .arg("-o")
-            .arg(&o));
-        ok(Command::new("llvm-objcopy")
-            .args(["-O", "binary", "--only-section=.text"])
-            .arg(&o)
-            .arg(&b));
-        let bytes = std::fs::read(&b).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-        let chunks = bytes.as_chunks::<4>().0;
-        chunks.iter().map(|c| u32::from_le_bytes(*c)).collect()
-    }
+    use crate::tests::assemble;
 
     fn smem_dst(op: Op) -> &'static str {
         match op {
@@ -806,25 +956,32 @@ mod tests {
     }
 
     fn vdata(op: Op) -> &'static str {
-        match op.name().rsplit('_').next() {
-            Some("b32") => "v5",
-            Some("b64") => "v[4:5]",
-            Some("b96") => "v[4:6]",
-            _ => "v[4:7]",
+        match op {
+            BufferLoadFormatX => "v5",
+            BufferLoadFormatXy => "v[4:5]",
+            BufferLoadFormatXyz => "v[4:6]",
+            BufferLoadFormatXyzw | BufferStoreFormatXyzw => "v[4:7]",
+            _ => match op.name().rsplit('_').next() {
+                Some("b32") => "v5",
+                Some("b64") => "v[4:5]",
+                Some("b96") => "v[4:6]",
+                _ => "v[4:7]",
+            },
         }
     }
 
-    fn sopp(op: Op) -> String {
+    fn sopp_sample(op: Op) -> String {
         let n = op.name();
         match op {
             SEndpgm | SCodeEnd | SWaitIdle => n.into(),
             SDelayAlu => format!("{n} instid0(VALU_DEP_1)"),
             SBarrierWait => format!("{n} 0xffff"),
+            SSendmsg => format!("{n} sendmsg(MSG_DEALLOC_VGPRS)"),
             _ => format!("{n} 0x3"),
         }
     }
 
-    fn valu(op: Op) -> Vec<String> {
+    fn valu_sample(op: Op) -> Vec<String> {
         let n = op.name();
         match op {
             VNop => vec!["v_nop".into()],
@@ -833,8 +990,14 @@ mod tests {
                 format!("{n}_e32 v5, v7, v9, vcc_lo"),
                 format!("{n}_e64 v5, s7, v9, s11"),
             ],
-            VMulLoU32 | VMulHiU32 | VMulHiI32 | VMbcntLoU32B32 => vec![format!("{n} v5, v7, s9")],
+            VMulLoU32 | VMulHiU32 | VMulHiI32 | VMbcntLoU32B32 | VCvtPknormU16F32
+            | VCvtPknormI16F32 | VCvtPkU16U32 | VCvtPkI16I32 => {
+                vec![format!("{n} v5, v7, s9")]
+            }
             VAddCoU32 | VSubCoU32 => vec![format!("{n} v5, s7, v9, 64")],
+            VCvtF16F32 => vec![format!("{n}_e32 v5.l, v7"), format!("{n}_e64 v5.l, s7")],
+            VCvtF32F16 => vec![format!("{n}_e32 v5, v7.l"), format!("{n}_e64 v5, s7")],
+            VInterpP10F32 | VInterpP2F32 => vec![format!("{n} v5, v7, v9, v11 wait_exp:2")],
             _ if VOP1.iter().any(|t| t.1 == op) => {
                 vec![format!("{n}_e32 v5, v7"), format!("{n}_e64 v5, s7")]
             }
@@ -855,22 +1018,38 @@ mod tests {
         let n = op.name();
         let one = |s: String| vec![s];
         match op {
-            SMovB64 => one(format!("{n} s[4:5], s[6:7]")),
+            SMovB64 | SNotB64 => one(format!("{n} s[4:5], s[6:7]")),
+            SSetpcB64 => one(format!("{n} s[4:5]")),
             SBarrierSignal => one(format!("{n} -1")),
             ImageLoad => one(format!(
                 "{n} v[4:7], [v1, v2, v3], s[8:15] dmask:0xf dim:SQ_RSRC_IMG_2D_ARRAY"
             )),
+            ImageLoadMip => one(format!(
+                "{n} v[4:7], [v1, v2, v3], s[8:15] dmask:0xf dim:SQ_RSRC_IMG_2D"
+            )),
             ImageStore => one(format!(
                 "{n} v[4:5], [v1, v2], s[8:15] dmask:0x3 dim:SQ_RSRC_IMG_2D"
+            )),
+            ImageSample => one(format!(
+                "{n} v[4:7], [v1, v2], s[8:15], s[16:19] dmask:0xf dim:SQ_RSRC_IMG_2D"
+            )),
+            ImageSampleL => one(format!(
+                "{n} v[4:7], [v1, v2, v3], s[8:15], s[16:19] dmask:0xf dim:SQ_RSRC_IMG_2D"
             )),
             ImageSampleLz => one(format!(
                 "{n} v[4:7], [v1, v2, v3], s[8:15], s[16:19] dmask:0xf dim:SQ_RSRC_IMG_2D_ARRAY"
             )),
+            ImageSampleD => one(format!(
+                "{n} v[4:7], [v1, v2, v3, v[10:12]], s[8:15], s[16:19] dmask:0xf dim:SQ_RSRC_IMG_2D"
+            )),
+            LdsParamLoad => one("ds_param_load v5, attr2.y wait_va_vdst:3 wait_vm_vsrc:0".into()),
+            LdsDirectLoad => one("ds_direct_load v5 wait_va_vdst:1 wait_vm_vsrc:0".into()),
+            Exp => one("export mrt0, v1, v2, v3, v4 done".into()),
             _ if SOP1.iter().any(|t| t.1 == op) => one(format!("{n} s5, s7")),
             _ if SOP2.iter().any(|t| t.1 == op) => one(format!("{n} s5, s7, 0x12345")),
             _ if SOPK.iter().any(|t| t.1 == op) => one(format!("{n} s5, 0x1234")),
             _ if SOPC.iter().any(|t| t.1 == op) => one(format!("{n} s5, 17")),
-            _ if SOPP.iter().any(|t| t.1 == op) => one(sopp(op)),
+            _ if SOPP.iter().any(|t| t.1 == op) => one(sopp_sample(op)),
             _ if SMEM.iter().any(|t| t.1 == op) => {
                 one(format!("{n} {}, s[2:3], 0x10", smem_dst(op)))
             }
@@ -880,18 +1059,19 @@ mod tests {
             )),
             _ if n.starts_with("ds_load") => one(format!("{n} {}, v7 offset:16", vdata(op))),
             _ if n.starts_with("ds_store") => one(format!("{n} v7, {} offset:16", vdata(op))),
-            _ => valu(op),
+            _ => valu_sample(op),
         }
     }
 
     fn samples() -> Vec<(Op, String)> {
         [
-            SOP1, SOP2, SOPK, SOPC, SOPP, SMEM, VOP1, VOP2, VOP3, VOP3SD, VOPC, VBUFFER, DS,
-            VIMAGE, VSAMPLE,
+            SOP1, SOP2, SOPK, SOPC, SOPP, SMEM, VOP1, VOP2, VOP3, VOP3SD, VOPC, VINTERP, VBUFFER,
+            DS, VIMAGE, VSAMPLE, LDSDIR,
         ]
         .iter()
         .flat_map(|t| t.iter())
         .flat_map(|&(_, op)| sample(op).into_iter().map(move |s| (op, s)))
+        .chain(sample(Exp).into_iter().map(|s| (Exp, s)))
         .collect()
     }
 
@@ -909,8 +1089,12 @@ mod tests {
     #[test]
     fn every_known_opcode_decodes_as_llvm_assembles_it() {
         let samples = samples();
-        let lines: Vec<String> = samples.iter().map(|s| s.1.clone()).collect();
-        let words = assemble(&lines);
+        let text: String = samples
+            .iter()
+            .map(|s| s.1.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let words = assemble(&text);
         let insts = decode_all(&words);
         assert_eq!(insts.len(), samples.len(), "lengths disagree with llvm");
         for ((op, line), i) in samples.iter().zip(&insts) {
@@ -945,6 +1129,48 @@ mod tests {
             i.sdst == Dst::Sgpr(VCC_LO)
         }),
         ("v_readfirstlane_b32 s5, v7", |i| i.dst == Dst::Sgpr(5)),
+        (
+            "v_mov_b32_dpp v5, v7 quad_perm:[1,1,3,3] row_mask:0xf bank_mask:0xf",
+            |i| i.dst == Dst::Vgpr(5) && i.src[0] == Src::Vgpr(7) && i.dpp && i.words == 2,
+        ),
+        (
+            "v_subrev_f32_dpp v5, v7, v9 quad_perm:[1,0,3,2] row_mask:0xf bank_mask:0xf",
+            |i| {
+                i.dst == Dst::Vgpr(5)
+                    && i.src[..2] == [Src::Vgpr(7), Src::Vgpr(9)]
+                    && i.dpp
+                    && i.words == 2
+            },
+        ),
+        ("v_interp_p10_f32 v5, v7, v9, v11 wait_exp:3", |i| {
+            i.dst == Dst::Vgpr(5)
+                && i.src == [Src::Vgpr(7), Src::Vgpr(9), Src::Vgpr(11)]
+                && i.wait_exp == 3
+                && i.words == 2
+        }),
+        (
+            "ds_param_load v5, attr3.z wait_va_vdst:4 wait_vm_vsrc:1",
+            |i| {
+                i.dst == Dst::Vgpr(5)
+                    && i.ldsdir.attr == 3
+                    && i.ldsdir.chan == 2
+                    && i.ldsdir.wait_vdst == 4
+                    && i.ldsdir.wait_vsrc
+            },
+        ),
+        ("export pos0, v1, v2, v3, v4 done", |i| {
+            i.exp.target == 12
+                && i.exp.vsrc == [1, 2, 3, 4]
+                && i.exp.en == 0xf
+                && i.exp.done
+                && !i.exp.row_en
+        }),
+        ("export mrt0, off, off, off, off done", |i| {
+            i.exp.target == 0 && i.exp.en == 0 && i.exp.done
+        }),
+        ("s_setpc_b64 s[6:7]", |i| {
+            i.dst == Dst::None && i.src[0] == Src::Sgpr(6)
+        }),
         ("s_branch 0xfffd", |i| i.imm == 0xfffd),
         ("s_add_co_u32 s5, scc, exec_lo", |i| {
             i.dst == Dst::Sgpr(5) && i.src[..2] == [Src::Scc, Src::Sgpr(EXEC_LO)]
@@ -969,6 +1195,7 @@ mod tests {
                         offset: 44,
                         offen: true,
                         idxen: true,
+                        tfe: false,
                     }
             },
         ),
@@ -982,7 +1209,8 @@ mod tests {
             "image_load v[4:5], [v1, v2, v3], s[8:15] dmask:0x9 dim:SQ_RSRC_IMG_2D_ARRAY",
             |i| {
                 let m = i.img;
-                (m.rsrc, m.addr, m.data, m.dmask, m.array) == (8, [1, 2, 3], 4, 9, true)
+                (m.rsrc, &m.addr[..3], m.data, m.dmask, m.dim)
+                    == (8, &[1, 2, 3][..], 4, 9, DIM_2D_ARRAY)
             },
         ),
         (
@@ -995,36 +1223,18 @@ mod tests {
                     m.addr[..2] == [1, 2],
                     m.data,
                     m.dmask,
-                    m.array,
-                ) == (12, 20, true, 5, 2, false)
+                    m.dim,
+                ) == (12, 20, true, 5, 2, DIM_2D)
             },
         ),
     ];
 
     #[test]
     fn operand_fields_decode_as_llvm_assembles_them() {
-        let lines: Vec<String> = FIELDS.iter().map(|c| c.0.to_string()).collect();
-        let words = assemble(&lines);
+        let text: String = FIELDS.iter().map(|c| c.0).collect::<Vec<_>>().join("\n");
+        let words = assemble(&text);
         for (&(line, check), i) in FIELDS.iter().zip(decode_all(&words)) {
             assert!(check(&i), "{line} decoded as {i:?}");
-        }
-    }
-
-    #[test]
-    fn unmodelled_image_modes_are_refused() {
-        let lines: Vec<String> = [
-            "image_load v[4:5], [v1, v2], s[8:15] dmask:0x1 dim:SQ_RSRC_IMG_2D tfe",
-            "image_load v4, [v1, v2], s[8:15] dmask:0x1 dim:SQ_RSRC_IMG_2D d16",
-            "image_load v4, [v1], s[8:15] dmask:0x1 dim:SQ_RSRC_IMG_2D a16",
-            "image_load v4, [v1, v2, v3], s[8:15] dmask:0x1 dim:SQ_RSRC_IMG_3D",
-            "image_sample_lz v[4:5], [v1, v2], s[8:15], s[16:19] dmask:0x1 dim:SQ_RSRC_IMG_2D tfe",
-        ]
-        .map(String::from)
-        .to_vec();
-        let words = assemble(&lines);
-        for (k, line) in lines.iter().enumerate() {
-            let e = decode(&words, 3 * k);
-            assert!(matches!(e, Err(SimError::Unsupported(_))), "{line}: {e:?}");
         }
     }
 }
