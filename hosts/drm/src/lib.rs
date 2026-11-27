@@ -251,7 +251,9 @@ impl DrmCard {
                 handle: u64::from(handle),
             }),
             Err(e) => {
-                let _ = self.release(handle);
+                if let Err(r) = self.release(handle) {
+                    eprintln!("[stel-drm] releasing handle {handle} after its view failed: {r}");
+                }
                 Err(e)
             }
         }
@@ -345,7 +347,9 @@ impl Interface for DrmCard {
         mem.at.handle = prime.handle;
         // SAFETY: `mem` matches `STEL_IOCTL_MEMORY`.
         if let Err(e) = unsafe { ioctl_retry(self.raw_fd(), STEL_IOCTL_MEMORY, &mut mem) } {
-            let _ = self.release(prime.handle);
+            if let Err(r) = self.release(prime.handle) {
+                eprintln!("[stel-drm] releasing an imported handle the core refused: {r}");
+            }
             return Err(wire_err("stel memory", e, &mem.err));
         }
         let at = mem.at;
@@ -364,7 +368,7 @@ impl Interface for DrmCard {
             return Err(wire_err("stel queue create", e, &req.err));
         }
         let off = i64::try_from(req.fence_offset).map_err(|_| {
-            let _ = self.destroy_queue_id(req.id);
+            self.undo_queue(req.id, "its fence offset is out of range");
             ErrorKind::InvalidArgument.at("fence mmap offset", req.fence_offset, 0u8)
         })?;
         // SAFETY: mapping the 4 KiB read-only fence page returned by `QUEUE_CREATE`.
@@ -380,7 +384,7 @@ impl Interface for DrmCard {
         };
         if ptr == MAP_FAILED {
             let err = io::Error::last_os_error();
-            let _ = self.destroy_queue_id(req.id);
+            self.undo_queue(req.id, "its fence page would not map");
             return Err(os_err("mmap fence page", &err));
         }
         let slot = req.id as usize;
@@ -533,6 +537,13 @@ fn drm_nodes(file: &File) -> Option<DrmNodes> {
 }
 
 impl DrmCard {
+    /// Destroy a queue just made, which cannot be handed out.
+    fn undo_queue(&self, id: u32, why: &str) {
+        if let Err(e) = self.destroy_queue_id(id) {
+            eprintln!("[stel-drm] destroying queue {id}, as {why}: {e}");
+        }
+    }
+
     fn destroy_queue_id(&self, id: u32) -> Result<(), Error> {
         // SAFETY: zeroed record satisfies unfilled-field checks.
         let mut req: QueueDestroy = unsafe { zeroed() };

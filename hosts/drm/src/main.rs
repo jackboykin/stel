@@ -1017,9 +1017,8 @@ fn stage_unplug(pci: &str) -> Result<(), String> {
         &format!("post-unplug ioctl got {r:?}, want ENODEV"),
     )?;
 
-    let _ = card.free(bo);
-    let _ = card.free(gate);
-    let _ = card.destroy_queue(q);
+    let freed = (card.free(bo), card.free(gate), card.destroy_queue(q));
+    println!("unplug: freeing after the unplug returned {freed:?}");
     drop(card);
 
     let bind_path = Path::new("/sys/bus/pci/drivers/stel/bind");
@@ -1113,11 +1112,14 @@ fn stage_fault() -> Result<(), String> {
         &format!("B post-fault submit did not fail with Lost: {sb1:?}"),
     )?;
 
-    let _ = a.free(bo_a);
-    let _ = a.free(gate_a);
-    let _ = b.free(gate_b);
-    let _ = a.destroy_queue(qa);
-    let _ = b.destroy_queue(qb);
+    let freed = (
+        a.free(bo_a),
+        a.free(gate_a),
+        b.free(gate_b),
+        a.destroy_queue(qa),
+        b.destroy_queue(qb),
+    );
+    println!("fault: freeing after the fault returned {freed:?}");
     drop(a);
     drop(b);
     println!("fault: pre-reset opens A and B closed cleanly");
