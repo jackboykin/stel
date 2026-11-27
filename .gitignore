@@ -1,3 +1,4 @@
 /target/
+/proofs/.lake/
 __pycache__/
 *.pyc
