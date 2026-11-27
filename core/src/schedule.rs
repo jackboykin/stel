@@ -500,7 +500,7 @@ impl World {
     fn empty(&mut self, c: usize, step: u64, q: usize) {
         let client = self.clients[c].as_mut().expect("live");
         let ring = &mut client.queues[q].ring;
-        let result = ring.submit(self.dev.platform(), &self.dev.props().ips, &[]);
+        let result = self.dev.submit(ring, &[]);
         self.log += &format!(
             "{step}: submit {c} nothing: {:?}\n",
             result.map_err(|e| e.kind)
@@ -536,15 +536,9 @@ impl World {
             };
             buffers
         ];
-        let ring = &mut client.queues[q].ring;
-        let before = ring.submitted();
-        // A submission whose write pointer reached memory stands, even if
-        // what came after failed.
-        ring.submit(p, &self.dev.props().ips, &ibs)
-            .or_else(|e| match ring.submitted() {
-                now if now > before => Ok(now),
-                _ => Err(e.kind),
-            })
+        (self.dev)
+            .submit(&mut client.queues[q].ring, &ibs)
+            .map_err(|e| e.kind)
     }
 
     /// A well-behaved submission: one word into the client's own memory,
@@ -1093,7 +1087,7 @@ fn each_invariant_refuses_what_it_forbids() {
     let (next, doorbell) = (16, (AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START + 5) << 1);
     let p = world.dev.platform();
     p.vram_write32(queue.ring_dword(next), 0x1234_5678);
-    world.dev.flush_hdp().unwrap();
+    world.dev.flush_hdp();
     ring_doorbell(p, doorbell, next + 16);
     p.run_gpu();
     broken(&mut world, "from a ring");

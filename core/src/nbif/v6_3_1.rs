@@ -2,6 +2,7 @@ use super::super::discovery_defs::NBIF_HWID;
 use super::super::error::{Error, ErrorKind};
 use super::super::platform::{Platform, field_get, field_set, flush_mmio_read, rreg32, wreg32};
 use super::super::props::IpTable;
+use super::super::reg::RegAt;
 use super::v6_3_1_regs::{
     AMDGPU_NAVI10_DOORBELL_IH, BIF_BX_PF0_DOORBELL_SELFRING_GPA_APER_BASE_HIGH,
     BIF_BX_PF0_DOORBELL_SELFRING_GPA_APER_BASE_LOW, BIF_BX_PF0_DOORBELL_SELFRING_GPA_APER_CNTL,
@@ -235,16 +236,32 @@ pub(crate) fn rreg32_smn<P: Platform>(p: &P, ips: &IpTable, smn_addr: u32) -> Re
     Ok(rreg32(p, data))
 }
 
-/// Make what the cpu wrote to vram the gpu's to read. The write-combining
-/// buffers drain into the host data path first, then the path is flushed:
-/// amdgpu's order (`mb()` then `amdgpu_device_flush_hdp`,
-/// `amdgpu_gart.c:499-501`). Flushed first, the path would be flushed of
-/// bytes that had not reached it.
+/// The register that flushes the host data path, found once: what is
+/// settled when the card comes up is not looked up again at each use.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Hdp(RegAt);
+
+impl Hdp {
+    pub(crate) fn find(ips: &IpTable) -> Result<Self, Error> {
+        ips.reg_offset(NBIF_HWID, BIF_BX_PF0_HDP_MEM_COHERENCY_FLUSH_CNTL)
+            .map(Self)
+    }
+
+    /// Make what the cpu wrote to vram the gpu's to read. The
+    /// write-combining buffers drain into the host data path first, then
+    /// the path is flushed: amdgpu's order (`mb()` then
+    /// `amdgpu_device_flush_hdp`, `amdgpu_gart.c:499-501`). Flushed first,
+    /// the path would be flushed of bytes that had not reached it.
+    pub(crate) fn flush<P: Platform>(self, p: &P) {
+        p.write_barrier();
+        wreg32(p, self.0, 0);
+        flush_mmio_read(p, self.0);
+    }
+}
+
+/// Flush the host data path while the card is still coming up.
 pub(crate) fn flush_hdp<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
-    let reg = ips.reg_offset(NBIF_HWID, BIF_BX_PF0_HDP_MEM_COHERENCY_FLUSH_CNTL)?;
-    p.write_barrier();
-    wreg32(p, reg, 0);
-    flush_mmio_read(p, reg);
+    Hdp::find(ips)?.flush(p);
     Ok(())
 }
 

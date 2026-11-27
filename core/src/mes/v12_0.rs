@@ -38,7 +38,7 @@ use super::super::gc::v12_0_regs::{
 };
 use super::super::gmc::v12_0::GmcConfig;
 use super::super::mem::{BlockAllocator, PAGE_SIZE, Page, PageCarver};
-use super::super::nbif::v6_3_1::flush_hdp;
+use super::super::nbif::v6_3_1::Hdp;
 use super::super::nbif::v6_3_1_regs::{
     AMDGPU_NAVI10_DOORBELL_MES_RING0, AMDGPU_NAVI10_DOORBELL_MES_RING1,
 };
@@ -343,6 +343,7 @@ pub struct AddGfxQueueParams {
 #[derive(Debug, Clone, Copy)]
 pub struct MesContext {
     pipes: [MesPipeState; 2],
+    hdp: Hdp,
     /// A command went to the firmware and its answer was never read, so what
     /// the firmware holds now is unknown. Nothing more is asked of it: every
     /// later command times out here, and the host resets the card.
@@ -384,6 +385,10 @@ pub(crate) fn dump_regs<P: Platform>(p: &P, ips: &IpTable) {
 }
 
 impl MesContext {
+    pub(crate) const fn hdp(&self) -> Hdp {
+        self.hdp
+    }
+
     pub fn init<P: Platform>(
         p: &P,
         ips: &IpTable,
@@ -406,6 +411,7 @@ impl MesContext {
         };
         let mut ctx = Self {
             pipes: [sched, kiq],
+            hdp: Hdp::find(ips)?,
             unanswered: false,
             aggregated_doorbells,
             sched_version: 0,
@@ -450,23 +456,22 @@ impl MesContext {
         self.kiq_version = read_mes_version(p, ips, PIPE_KIQ as u32)?;
 
         self.set_hw_resources(p, ips, gmc, PIPE_KIQ)?;
-        self.set_hw_resources_1(p, ips, gmc, PIPE_KIQ)?;
+        self.set_hw_resources_1(p, gmc, PIPE_KIQ)?;
         enable_unmapped_doorbell(p, ips, true)?;
 
         init_pipe_mqd(p, gmc, &self.pipes[PIPE_SCHED]);
-        self.map_sched_pipe(p, ips, gmc)?;
+        self.map_sched_pipe(p, gmc)?;
         self.sched_version = read_mes_version(p, ips, PIPE_SCHED as u32)?;
 
         self.set_hw_resources(p, ips, gmc, PIPE_SCHED)?;
-        self.set_hw_resources_1(p, ips, gmc, PIPE_SCHED)?;
+        self.set_hw_resources_1(p, gmc, PIPE_SCHED)?;
         init_aggregated_doorbells(p, ips, &self.aggregated_doorbells)?;
-        self.query_scheduler_status(p, ips, gmc, PIPE_SCHED)
+        self.query_scheduler_status(p, gmc, PIPE_SCHED)
     }
 
     pub fn add_gfx_queue<P: Platform>(
         &mut self,
         p: &P,
-        ips: &IpTable,
         gmc: &GmcConfig,
         params: &AddGfxQueueParams,
     ) -> Result<(), Error> {
@@ -492,13 +497,12 @@ impl MesContext {
         pkt.vm_context_cntl = params.vm_context_cntl;
 
         let status_off = core::mem::offset_of!(MesAddQueue, api_status);
-        self.submit_and_poll(p, ips, gmc, PIPE_SCHED, as_bytes(&pkt), status_off)
+        self.submit_and_poll(p, gmc, PIPE_SCHED, as_bytes(&pkt), status_off)
     }
 
     pub fn remove_gfx_queue<P: Platform>(
         &mut self,
         p: &P,
-        ips: &IpTable,
         gmc: &GmcConfig,
         doorbell_dword: u32,
         gang_context_mc: u64,
@@ -510,14 +514,13 @@ impl MesContext {
         pkt.queue_type = MES_QUEUE_TYPE_GFX;
 
         let status_off = core::mem::offset_of!(MesRemoveQueue, api_status);
-        self.submit_and_poll(p, ips, gmc, PIPE_SCHED, as_bytes(&pkt), status_off)
+        self.submit_and_poll(p, gmc, PIPE_SCHED, as_bytes(&pkt), status_off)
     }
 
     /// Suspend one gang (or all gangs when `gang_context_mc == 0`).
     pub fn suspend_gang<P: Platform>(
         &mut self,
         p: &P,
-        ips: &IpTable,
         gmc: &GmcConfig,
         gang_context_mc: u64,
         doorbell_dword: u32,
@@ -533,14 +536,13 @@ impl MesContext {
         pkt.doorbell_offset = doorbell_dword;
 
         let status_off = core::mem::offset_of!(MesSuspend, api_status);
-        self.submit_and_poll(p, ips, gmc, PIPE_SCHED, as_bytes(&pkt), status_off)
+        self.submit_and_poll(p, gmc, PIPE_SCHED, as_bytes(&pkt), status_off)
     }
 
     /// Resume one gang (or all gangs when `gang_context_mc == 0`).
     pub fn resume_gang<P: Platform>(
         &mut self,
         p: &P,
-        ips: &IpTable,
         gmc: &GmcConfig,
         gang_context_mc: u64,
         doorbell_dword: u32,
@@ -558,7 +560,7 @@ impl MesContext {
         let status_off = core::mem::offset_of!(MesResume, api_status);
         // Queues a resume never reached stay suspended, every process's,
         // until the card is reset: a scheduler failure, whatever stopped it.
-        self.submit_and_poll(p, ips, gmc, PIPE_SCHED, as_bytes(&pkt), status_off)
+        self.submit_and_poll(p, gmc, PIPE_SCHED, as_bytes(&pkt), status_off)
             .map_err(|e| match e.kind {
                 ErrorKind::MesTimeout | ErrorKind::MesFailed => e,
                 _ => Error {
@@ -574,7 +576,6 @@ impl MesContext {
     pub fn invalidate_tlbs<P: Platform>(
         &mut self,
         p: &P,
-        ips: &IpTable,
         gmc: &GmcConfig,
         pasid: u16,
     ) -> Result<(), Error> {
@@ -589,7 +590,7 @@ impl MesContext {
         pkt.hub_id = 0;
 
         let status_off = core::mem::offset_of!(MesInvTlbs, api_status);
-        self.submit_and_poll(p, ips, gmc, PIPE_KIQ, as_bytes(&pkt), status_off)
+        self.submit_and_poll(p, gmc, PIPE_KIQ, as_bytes(&pkt), status_off)
     }
 
     /// Take `count` blocks' entries from `va` of `space` away from the gpu:
@@ -600,7 +601,6 @@ impl MesContext {
     pub fn revoke<P: Platform>(
         &mut self,
         p: &P,
-        ips: &IpTable,
         gmc: &GmcConfig,
         space: &mut AddressSpace,
         va: u64,
@@ -608,19 +608,19 @@ impl MesContext {
     ) -> Result<(), Error> {
         let suspended = space.has_active_queues();
         let mut revoked = if suspended {
-            self.suspend_gang(p, ips, gmc, 0, 0)
+            self.suspend_gang(p, gmc, 0, 0)
         } else {
             Ok(())
         };
         if revoked.is_ok() {
             revoked = space
                 .unmap_blocks(p, va, count)
-                .and_then(|()| flush_hdp(p, ips))
-                .and_then(|()| self.invalidate_tlbs(p, ips, gmc, space.pasid));
+                .map(|()| self.hdp.flush(p))
+                .and_then(|()| self.invalidate_tlbs(p, gmc, space.pasid));
             // Every process's queues were suspended with this one's, and
             // run again whatever became of the entries.
             if suspended {
-                revoked = revoked.and(self.resume_gang(p, ips, gmc, 0, 0));
+                revoked = revoked.and(self.resume_gang(p, gmc, 0, 0));
             }
         }
         if revoked.is_err() {
@@ -643,12 +643,7 @@ impl MesContext {
         res
     }
 
-    fn map_sched_pipe<P: Platform>(
-        &mut self,
-        p: &P,
-        ips: &IpTable,
-        gmc: &GmcConfig,
-    ) -> Result<(), Error> {
+    fn map_sched_pipe<P: Platform>(&mut self, p: &P, gmc: &GmcConfig) -> Result<(), Error> {
         let sched = self.pipes[PIPE_SCHED];
         let mut pkt = zeroed::<MesAddQueue>();
         pkt.header = mes_header(MES_SCH_API_ADD_QUEUE);
@@ -661,7 +656,7 @@ impl MesContext {
         pkt.flags = field_set(0, MES_ADD_QUEUE_MAP_LEGACY_KQ, 1);
 
         let status_off = core::mem::offset_of!(MesAddQueue, api_status);
-        self.submit_and_poll(p, ips, gmc, PIPE_KIQ, as_bytes(&pkt), status_off)
+        self.submit_and_poll(p, gmc, PIPE_KIQ, as_bytes(&pkt), status_off)
     }
 
     fn set_hw_resources<P: Platform>(
@@ -705,13 +700,12 @@ impl MesContext {
         pkt.oversubscription_timer = 50;
 
         let status_off = core::mem::offset_of!(MesSetHwResources, api_status);
-        self.submit_and_poll(p, ips, gmc, pipe, as_bytes(&pkt), status_off)
+        self.submit_and_poll(p, gmc, pipe, as_bytes(&pkt), status_off)
     }
 
     fn set_hw_resources_1<P: Platform>(
         &mut self,
         p: &P,
-        ips: &IpTable,
         gmc: &GmcConfig,
         pipe: usize,
     ) -> Result<(), Error> {
@@ -722,26 +716,24 @@ impl MesContext {
             gmc.vram_to_mc(self.pipes[pipe].cleaner_fence_vram.offset());
 
         let status_off = core::mem::offset_of!(MesSetHwResources1, api_status);
-        self.submit_and_poll(p, ips, gmc, pipe, as_bytes(&pkt), status_off)
+        self.submit_and_poll(p, gmc, pipe, as_bytes(&pkt), status_off)
     }
 
     fn query_scheduler_status<P: Platform>(
         &mut self,
         p: &P,
-        ips: &IpTable,
         gmc: &GmcConfig,
         pipe: usize,
     ) -> Result<(), Error> {
         let mut pkt = zeroed::<MesQueryStatus>();
         pkt.header = mes_header(MES_SCH_API_QUERY_SCHEDULER_STATUS);
         let status_off = core::mem::offset_of!(MesQueryStatus, api_status);
-        self.submit_and_poll(p, ips, gmc, pipe, as_bytes(&pkt), status_off)
+        self.submit_and_poll(p, gmc, pipe, as_bytes(&pkt), status_off)
     }
 
     fn submit_and_poll<P: Platform>(
         &mut self,
         p: &P,
-        ips: &IpTable,
         gmc: &GmcConfig,
         pipe: usize,
         pkt_bytes: &[u8],
@@ -784,7 +776,7 @@ impl MesContext {
         write_ring_frame(p, ps, ps.wptr_dw.wrapping_add(frame_dw), &qframe);
         let wptr = ps.wptr_dw.wrapping_add(2 * frame_dw);
         p.vram_write64(ps.wptr_vram.at(0), wptr);
-        flush_hdp(p, ips)?;
+        self.hdp.flush(p);
         ring_doorbell(p, ps.doorbell_dword, wptr);
         ps.wptr_dw = wptr;
         ps.fence_seq = seq;

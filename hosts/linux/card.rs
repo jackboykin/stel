@@ -864,7 +864,7 @@ pub(crate) fn queue_try_submit(
             .get_mut(id as usize)
             .and_then(Option::as_mut)
             .ok_or(ErrorKind::InvalidArgument.at("queue id", 0u8, id))?;
-        match lq.ring.submit(dev.platform(), &dev.props().ips, ibs) {
+        match dev.submit(&mut lq.ring, ibs) {
             Ok(seq) => Ok(SubmitTry::Submitted(seq)),
             Err(err) if err.kind == ErrorKind::QueueFull => {
                 let done = lq.ring.completed(dev.platform());
@@ -917,7 +917,10 @@ pub(crate) fn queue_fence(card: &Card, o: &Open, id: u32) -> Result<Fence, Error
 }
 
 pub(crate) fn flush_hdp(card: &Card) -> Result<(), Error> {
-    card.with(|dev, _, _| dev.flush_hdp())
+    card.with(|dev, _, _| {
+        dev.flush_hdp();
+        Ok(())
+    })
 }
 
 pub(crate) fn mapping_va(card: &Card, o: &Open, key: u64) -> Result<u64, Error> {

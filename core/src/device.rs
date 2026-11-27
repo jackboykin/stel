@@ -16,9 +16,9 @@ use super::ih::v7_0::{self as ih7, IrqHandler};
 use super::mem::{BLOCK_SIZE, BlockAllocator, PAGE_SIZE, Page, PageCarver, VramBlock};
 use super::mes::v12_0::{self as mes12, MesContext};
 use super::mes::v12_api_defs::AMDGPU_MES_VERSION_MASK;
-use super::nbif::v6_3_1 as nbif6;
+use super::nbif::v6_3_1::{self as nbif6, Hdp};
 use super::platform::{DmaBuf, LogLevel, Platform};
-use super::pm4::{GfxQueue, QueueCtx};
+use super::pm4::{GfxQueue, IndirectBuffer, QueueCtx, Ring};
 use super::props::{DeviceProps, IpTable, IpVersion};
 use super::psp::gfx_if_defs::{
     GFX_FW_TYPE_CP_MES, GFX_FW_TYPE_CP_MES_KIQ, GFX_FW_TYPE_IMU_D, GFX_FW_TYPE_IMU_I,
@@ -81,6 +81,7 @@ pub struct Device<P: Platform> {
     mes: Option<MesContext>,
     irq: Option<IrqHandler>,
     dummy_dma: DmaBuf,
+    hdp: Hdp,
     own: Option<OwnPages>,
     pasids: PasidMap,
     reset_performed: bool,
@@ -228,8 +229,8 @@ impl<P: Platform> Device<P> {
     pub fn bring_up_in_place(slot: &mut MaybeUninit<Self>, platform: P) -> Result<(), Error> {
         let ptr = slot.as_mut_ptr();
         // SAFETY: initialize every field of `*ptr` in place before forming `&mut Device<P>`.
-        // Plain numeric/array sub-structs (`props`, `gmc`, `vram`, `carver`) are
-        // zero-valid; `platform` and typed fields are written explicitly so `Option`
+        // Plain numeric/array sub-structs (`props`, `gmc`, `hdp`, `vram`, `carver`)
+        // are zero-valid; `platform` and typed fields are written explicitly so `Option`
         // discriminants and `DeviceProps` defaults are exact.
         unsafe {
             core::ptr::write_bytes(ptr, 0, 1);
@@ -322,8 +323,13 @@ impl<P: Platform> Device<P> {
     }
 
     /// Flush the HDP write buffer so CPU writes to VRAM are visible to the GPU.
-    pub fn flush_hdp(&self) -> Result<(), Error> {
-        nbif6::flush_hdp(&self.platform, &self.props.ips)
+    pub fn flush_hdp(&self) {
+        self.hdp.flush(&self.platform);
+    }
+
+    /// Hand `ibs` to `ring`'s queue (`Ring::submit`).
+    pub fn submit(&self, ring: &mut Ring, ibs: &[IndirectBuffer]) -> Result<u64, Error> {
+        ring.submit(&self.platform, self.hdp, ibs)
     }
 
     pub fn read_metrics(&mut self) -> Result<SmuMetrics, Error> {
@@ -428,12 +434,12 @@ impl<P: Platform> Device<P> {
 
     /// Let the gpu see the entries just written for `space`.
     fn show_mappings(&mut self, space: &AddressSpace) -> Result<(), Error> {
-        nbif6::flush_hdp(&self.platform, &self.props.ips)?;
+        self.hdp.flush(&self.platform);
         let mes =
             self.mes
                 .as_mut()
                 .ok_or(ErrorKind::InvalidArgument.at("mes context live", 0u8, 0u8))?;
-        mes.invalidate_tlbs(&self.platform, &self.props.ips, &self.gmc, space.pasid)
+        mes.invalidate_tlbs(&self.platform, &self.gmc, space.pasid)
     }
 
     /// Undo a mapping whose address was never handed out. A client's buffer
@@ -553,14 +559,7 @@ impl<P: Platform> Device<P> {
             self.mes
                 .as_mut()
                 .ok_or(ErrorKind::InvalidArgument.at("mes context live", 0u8, 0u8))?;
-        mes.revoke(
-            &self.platform,
-            &self.props.ips,
-            &self.gmc,
-            space,
-            va,
-            count as usize,
-        )
+        mes.revoke(&self.platform, &self.gmc, space, va, count as usize)
     }
 
     pub fn create_gfx_queue(
@@ -575,7 +574,6 @@ impl<P: Platform> Device<P> {
                 .ok_or(ErrorKind::InvalidArgument.at("mes context live", 0u8, 0u8))?;
         let mut ctx = QueueCtx {
             p: &self.platform,
-            ips: &self.props.ips,
             gmc: &self.gmc,
             vram: &mut self.vram,
             carver: &mut self.carver,
@@ -597,7 +595,6 @@ impl<P: Platform> Device<P> {
                 .ok_or(ErrorKind::InvalidArgument.at("mes context live", 0u8, 0u8))?;
         let mut ctx = QueueCtx {
             p: &self.platform,
-            ips: &self.props.ips,
             gmc: &self.gmc,
             vram: &mut self.vram,
             carver: &mut self.carver,
@@ -628,7 +625,6 @@ impl<P: Platform> Device<P> {
                 .ok_or(ErrorKind::InvalidArgument.at("mes context live", 0u8, 0u8))?;
         let mut ctx = QueueCtx {
             p: &self.platform,
-            ips: &self.props.ips,
             gmc: &self.gmc,
             vram: &mut self.vram,
             carver: &mut self.carver,
@@ -649,7 +645,6 @@ impl<P: Platform> Device<P> {
                 .ok_or(ErrorKind::InvalidArgument.at("mes context live", 0u8, 0u8))?;
         let mut ctx = QueueCtx {
             p: &self.platform,
-            ips: &self.props.ips,
             gmc: &self.gmc,
             vram: &mut self.vram,
             carver: &mut self.carver,
@@ -767,6 +762,7 @@ impl<P: Platform> Device<P> {
         }
 
         nbif6::init(&self.platform, &self.props.ips)?;
+        self.hdp = Hdp::find(&self.props.ips)?;
         self.gmc =
             gmc12::probe_aperture(&self.platform, &self.props.ips, self.props.vram_size_bytes)?;
         self.props.scanout = dcn4::detect_live_scanout(

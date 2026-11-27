@@ -202,7 +202,7 @@ impl<P: Platform> Local<P> {
             .get_mut(queue.id as usize)
             .and_then(Option::as_mut)
             .ok_or(ErrorKind::InvalidArgument.at("queue id", 0u8, queue.id))?;
-        ring.submit(self.dev.platform(), &self.dev.props().ips, ibs)
+        self.dev.submit(ring, ibs)
     }
 
     pub fn read_ring(&self, queue: &Queue, dst: &mut [u8]) -> Result<(), Error> {
@@ -368,6 +368,7 @@ impl<P: Platform> Interface for Local<P> {
     }
 
     fn flush_hdp(&mut self) -> Result<(), Error> {
-        self.dev.flush_hdp()
+        self.dev.flush_hdp();
+        Ok(())
     }
 }

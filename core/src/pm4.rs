@@ -19,7 +19,7 @@ use super::gc::v12_0_regs::{
 use super::gmc::v12_0::GmcConfig;
 use super::mem::{BlockAllocator, PAGE_SIZE, Page, PageCarver, VramAt, VramBlock};
 use super::mes::v12_0::{AddGfxQueueParams, MesContext};
-use super::nbif::v6_3_1::flush_hdp;
+use super::nbif::v6_3_1::Hdp;
 use super::nbif::v6_3_1_regs::{
     AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_END, AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START,
 };
@@ -51,7 +51,6 @@ use super::pm4_gcr_defs::{
     GCR_CNTL_GL2_INV, GCR_CNTL_GL2_WB, GCR_CNTL_GLI_INV, GCR_CNTL_GLK_INV, GCR_CNTL_GLV_INV,
     GLI_ALL,
 };
-use super::props::IpTable;
 use super::reg::Field;
 use super::vm::{AddressSpace, MemType, PagePerms, make_pte};
 
@@ -484,10 +483,10 @@ impl Ring {
         p.vram_read64(self.queue.fence_vram())
     }
 
-    pub fn submit<P: Platform>(
+    pub(crate) fn submit<P: Platform>(
         &mut self,
         p: &P,
-        ips: &IpTable,
+        hdp: Hdp,
         ibs: &[IndirectBuffer],
     ) -> Result<u64, Error> {
         const RING_DWORDS: u64 = GFX_RING_BYTES / 4;
@@ -563,14 +562,13 @@ impl Ring {
         }
 
         // The write pointer in memory is where the scheduler resumes the
-        // queue from, so once it is written the submission stands, whatever
-        // fails after: `submitted` says so, and the queue's next doorbell
-        // carries it.
+        // queue from: once it is written the submission stands, and nothing
+        // after it can fail.
         p.vram_write64(self.queue.wptr_vram(), wptr);
         self.wptr = wptr;
         self.seq = seq;
         self.ends[seq as usize % RING_INFLIGHT] = wptr;
-        flush_hdp(p, ips)?;
+        hdp.flush(p);
         ring_doorbell(p, self.queue.doorbell_dword, wptr);
         Ok(seq)
     }
@@ -578,7 +576,6 @@ impl Ring {
 
 pub struct QueueCtx<'a, P: Platform> {
     pub p: &'a P,
-    pub ips: &'a IpTable,
     pub gmc: &'a GmcConfig,
     pub vram: &'a mut BlockAllocator,
     pub carver: &'a mut PageCarver,
@@ -667,10 +664,7 @@ impl GfxQueue {
             // Another queue of the space may have walked the table by now,
             // and the firmware may hold this one's pages if its answer was
             // what failed: all of it is free only once the table is revoked.
-            if (ctx.mes)
-                .revoke(ctx.p, ctx.ips, ctx.gmc, space, base_va, 1)
-                .is_ok()
-            {
+            if (ctx.mes).revoke(ctx.p, ctx.gmc, space, base_va, 1).is_ok() {
                 ctx.carver.free_page(ctx.vram, ptb);
                 ctx.carver.free_page(ctx.vram, gang_ctx);
                 ctx.carver.free_page(ctx.vram, mqd);
@@ -736,7 +730,6 @@ impl GfxQueue {
     ) -> Result<VramBlock, Error> {
         let removed = ctx.mes.remove_gfx_queue(
             ctx.p,
-            ctx.ips,
             ctx.gmc,
             self.doorbell_dword,
             ctx.gmc.vram_to_mc(self.gang_ctx.offset()),
@@ -746,7 +739,7 @@ impl GfxQueue {
             return Err(e);
         }
         space.note_queue_removed();
-        (ctx.mes).revoke(ctx.p, ctx.ips, ctx.gmc, space, self.base_va, 1)?;
+        (ctx.mes).revoke(ctx.p, ctx.gmc, space, self.base_va, 1)?;
 
         ctx.carver.free_page(ctx.vram, self.gang_ctx);
         ctx.carver.free_page(ctx.vram, self.mqd);
@@ -780,7 +773,7 @@ fn register_queue<P: Platform>(
     ctx.p.vram_zero(q.gang_ctx.at(0), PAGE_SIZE as usize);
 
     init_gfx_mqd(ctx.p, ctx.gmc, q);
-    flush_hdp(ctx.p, ctx.ips)?;
+    ctx.mes.hdp().flush(ctx.p);
 
     let params = AddGfxQueueParams {
         process_id: space.pasid.into(),
@@ -793,7 +786,7 @@ fn register_queue<P: Platform>(
         queue_size_dwords: (GFX_RING_BYTES / 4) as u32,
         vm_context_cntl: ctx.gmc.vm_cntx_cntl,
     };
-    ctx.mes.add_gfx_queue(ctx.p, ctx.ips, ctx.gmc, &params)
+    ctx.mes.add_gfx_queue(ctx.p, ctx.gmc, &params)
 }
 
 fn init_gfx_mqd<P: Platform>(p: &P, gmc: &GmcConfig, q: &GfxQueue) {

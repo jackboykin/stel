@@ -287,9 +287,7 @@ fn cold_bring_up_satisfies_oracle_invariants_and_lands_pm4_write() {
         va: target_va + 4096,
         dwords: pm4.dwords().len() as u32,
     };
-    let seq = ring
-        .submit(dev.platform(), &dev.props().ips, &[ib])
-        .unwrap();
+    let seq = dev.submit(&mut ring, &[ib]).unwrap();
     dev.platform().run_gpu();
     assert!(ring.completed(dev.platform()) >= seq);
 
@@ -1176,10 +1174,9 @@ fn gpu_write_to_ring_or_wptr_is_refused() {
             .vram_write32(client_blk.at(0x1000 + (i as u64) * 4), dw);
     }
 
-    let seq = ring
+    let seq = dev
         .submit(
-            dev.platform(),
-            &dev.props().ips,
+            &mut ring,
             &[IndirectBuffer {
                 va: client_va + 0x1000,
                 dwords: ib.dwords().len() as u32,
@@ -1231,7 +1228,7 @@ fn empty_submit_bad_ib_and_forged_fence_stay_harmless() {
     let queue = dev.create_gfx_queue(&mut space, 0).unwrap();
     let mut ring = Ring::new(queue);
 
-    let s1 = ring.submit(dev.platform(), &dev.props().ips, &[]).unwrap();
+    let s1 = dev.submit(&mut ring, &[]).unwrap();
     assert_eq!(s1, 1);
     dev.platform().run_gpu();
     assert_eq!(ring.completed(dev.platform()), 1);
@@ -1251,8 +1248,7 @@ fn empty_submit_bad_ib_and_forged_fence_stay_harmless() {
         },
     ] {
         assert_eq!(
-            ring.submit(dev.platform(), &dev.props().ips, &[bad])
-                .map_err(|e| e.kind),
+            dev.submit(&mut ring, &[bad]).map_err(|e| e.kind),
             Err(ErrorKind::InvalidArgument)
         );
     }
@@ -1264,8 +1260,7 @@ fn empty_submit_bad_ib_and_forged_fence_stay_harmless() {
         5000
     ];
     assert_eq!(
-        ring.submit(dev.platform(), &dev.props().ips, &too_many)
-            .map_err(|e| e.kind),
+        dev.submit(&mut ring, &too_many).map_err(|e| e.kind),
         Err(ErrorKind::InvalidArgument)
     );
 
@@ -1277,10 +1272,9 @@ fn empty_submit_bad_ib_and_forged_fence_stay_harmless() {
         dev.platform()
             .vram_write32(client_blk.at((i as u64) * 4), dw);
     }
-    let s2 = ring
+    let s2 = dev
         .submit(
-            dev.platform(),
-            &dev.props().ips,
+            &mut ring,
             &[IndirectBuffer {
                 va: client_va,
                 dwords: ib.dwords().len() as u32,
@@ -1290,7 +1284,7 @@ fn empty_submit_bad_ib_and_forged_fence_stay_harmless() {
     assert_eq!(s2, 2);
     dev.platform()
         .vram_write64(ring.queue().fence_vram(), u64::MAX);
-    let s3 = ring.submit(dev.platform(), &dev.props().ips, &[]).unwrap();
+    let s3 = dev.submit(&mut ring, &[]).unwrap();
     assert_eq!(s3, 3);
     dev.platform().run_gpu();
     assert_eq!(ring.completed(dev.platform()), 3);
@@ -1358,24 +1352,19 @@ fn forged_fence_ring_wrap_only_resumes_at_core_headers() {
     // Round 1: park CP inside `ib_wait` at ring offset 0, wrap the ring past
     // 16384 dwords with a mix of 0/1/2/3-IB submits, then unblock `ib_wait`
     // so the CP resumes at the old packet boundary.
-    ring.submit(dev.platform(), &dev.props().ips, &[ib_wait])
-        .unwrap();
+    dev.submit(&mut ring, &[ib_wait]).unwrap();
     dev.platform().run_gpu();
     for i in 0..1600 {
         match i % 4 {
-            0 => ring.submit(dev.platform(), &dev.props().ips, &[]),
-            1 => ring.submit(dev.platform(), &dev.props().ips, &[ib_noop]),
-            2 => ring.submit(dev.platform(), &dev.props().ips, &[ib_noop, ib_noop]),
-            _ => ring.submit(
-                dev.platform(),
-                &dev.props().ips,
-                &[ib_noop, ib_noop, ib_noop],
-            ),
+            0 => dev.submit(&mut ring, &[]),
+            1 => dev.submit(&mut ring, &[ib_noop]),
+            2 => dev.submit(&mut ring, &[ib_noop, ib_noop]),
+            _ => dev.submit(&mut ring, &[ib_noop, ib_noop, ib_noop]),
         }
         .unwrap();
     }
     dev.platform().vram_write32(vram_at(flag_vram), 1);
-    dev.flush_hdp().unwrap();
+    dev.flush_hdp();
     dev.platform().run_gpu();
     assert_eq!(
         dev.platform().bad_ring_headers(),
@@ -1387,15 +1376,13 @@ fn forged_fence_ring_wrap_only_resumes_at_core_headers() {
     // plus 6 units with hostile IBs whose VA encodes `PACKET3_INDIRECT_BUFFER`
     // headers; CP must never fetch them as headers.
     dev.platform().vram_write32(vram_at(flag_vram), 0);
-    ring.submit(dev.platform(), &dev.props().ips, &[ib_wait])
-        .unwrap();
+    dev.submit(&mut ring, &[ib_wait]).unwrap();
     dev.platform().run_gpu();
     for _ in 0..1030 {
-        ring.submit(dev.platform(), &dev.props().ips, &[ib_hostile, ib_noop])
-            .unwrap();
+        dev.submit(&mut ring, &[ib_hostile, ib_noop]).unwrap();
     }
     dev.platform().vram_write32(vram_at(flag_vram), 1);
-    dev.flush_hdp().unwrap();
+    dev.flush_hdp();
     dev.platform().run_gpu();
     assert_eq!(
         dev.platform().bad_ring_headers(),
