@@ -184,17 +184,16 @@ impl LowerCtx<'_> {
                 self.func.emit(blk, info, Op::Undef)
             }
         };
-        // A read around a loop back to `blk` may have handed out `dst`
-        // already: every such use becomes `v`.
-        if incoming.iter().any(|&(_, x)| x == dst) {
-            for d in self.var_defs.values_mut().filter(|d| **d == dst) {
-                *d = v;
-            }
-            for b in &mut self.func.blocks {
-                for p in &mut b.phis {
-                    for (_, x) in p.incoming.iter_mut().filter(|(_, x)| *x == dst) {
-                        *x = v;
-                    }
+        // A recursive read around a loop may have handed out `dst` to another
+        // block's `var_defs` or phi incoming list even when `dst` does not
+        // appear in its own `incoming`; rewrite every reference to `v`.
+        for d in self.var_defs.values_mut().filter(|d| **d == dst) {
+            *d = v;
+        }
+        for b in &mut self.func.blocks {
+            for p in &mut b.phis {
+                for (_, x) in p.incoming.iter_mut().filter(|(_, x)| *x == dst) {
+                    *x = v;
                 }
             }
         }

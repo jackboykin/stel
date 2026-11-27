@@ -684,4 +684,41 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn loop_inside_divergent_branch_leaves_no_unallocated_phi_incoming() {
+        let spv = compile_glsl(
+            r#"
+            #version 450
+            layout(local_size_x = 64) in;
+            layout(set = 0, binding = 0) readonly buffer In { uint ia[]; };
+            layout(set = 0, binding = 1) buffer Out { uint ou[]; };
+            layout(push_constant) uniform P { uint n; } p;
+            void main() {
+                uint i = gl_GlobalInvocationID.x;
+                uint r = 0u;
+                if ((ia[i] & 1u) != 0u) {
+                    for (uint k = 0u; k < p.n; k++) r += k;
+                }
+                ou[i] = r;
+            }
+            "#,
+        );
+        let layout = ssbo_layout(2, 4);
+        let module = spirv::SpvModule::parse(&spv).unwrap();
+        let mut lc = lower::lower_compute(&module, "main", &layout).unwrap();
+        opt::optimize(&mut lc.func);
+        let ra = regalloc::allocate(&lc.func).unwrap();
+        for blk in &lc.func.blocks {
+            for phi in &blk.phis {
+                for &(_, iv) in &phi.incoming {
+                    assert!(
+                        ra.loc[iv.0 as usize].is_some(),
+                        "phi {:?} has unallocated incoming {iv:?}",
+                        phi.dst
+                    );
+                }
+            }
+        }
+    }
 }

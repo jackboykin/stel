@@ -193,9 +193,12 @@ pub fn allocate(func: &Function) -> Result<RegAlloc, CompileError> {
             };
             let width = func.info(phi.dst).width;
             for &(pred, iv) in &phi.incoming {
-                let Some(src_loc) = loc[iv.0 as usize] else {
-                    continue;
-                };
+                let src_loc = loc[iv.0 as usize].ok_or_else(|| {
+                    CompileError::new(format!(
+                        "regalloc: unallocated phi incoming {iv:?} for {:?} in bb{bi} from bb{}",
+                        phi.dst, pred.0
+                    ))
+                })?;
                 if dst_loc != src_loc {
                     by_pred
                         .entry(pred)
