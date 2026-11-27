@@ -807,7 +807,23 @@
     {
       "output": "core/src/ih/v7_0_regs.rs",
       "crate_private": true,
-      "doc": "OSSSYS 7.0.0 interrupt handler registers.",
+      "doc": "OSSSYS 7.0.0 interrupt handler registers, clients and sources.",
+      "consts": [
+        {
+          "header": "drivers/gpu/drm/amd/include/soc15_ih_clientid.h",
+          "type": "u8",
+          "names": [
+            "SOC21_IH_CLIENTID_GFX"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/include/ivsrcid/gfx/irqsrcs_gfx_12_0_0.h",
+          "type": "u8",
+          "names": [
+            "GFX_12_0_0__SRCID__UTCL2_FAULT"
+          ]
+        }
+      ],
       "regs": [
         {
           "header": "drivers/gpu/drm/amd/include/asic_reg/oss/osssys_7_0_0_offset.h",

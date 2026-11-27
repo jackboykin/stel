@@ -1,9 +1,11 @@
-//! OSSSYS 7.0.0 interrupt handler registers.
+//! OSSSYS 7.0.0 interrupt handler registers, clients and sources.
 //!
 //! Generated mechanically from Linux v7.3 (c03c1a14507dfaf8b856c2608f9ac216021fc222).
 //! Source headers:
 //! - `drivers/gpu/drm/amd/include/asic_reg/oss/osssys_7_0_0_offset.h`
 //! - `drivers/gpu/drm/amd/include/asic_reg/oss/osssys_7_0_0_sh_mask.h`
+//! - `drivers/gpu/drm/amd/include/soc15_ih_clientid.h`
+//! - `drivers/gpu/drm/amd/include/ivsrcid/gfx/irqsrcs_gfx_12_0_0.h`
 //!
 //! Upstream's copyright and license notice is in `NOTICE`.
 
@@ -36,3 +38,7 @@ pub(crate) const IH_DOORBELL_RPTR_OFFSET: Field = Field::extracted(0, 0x03ffffff
 pub(crate) const IH_DOORBELL_RPTR_ENABLE: Field = Field::extracted(28, 0x10000000);
 pub(crate) const IH_STORM_CLIENT_LIST_CNTL_CLIENT18_IS_STORM_CLIENT: Field = Field::extracted(18, 0x00040000);
 pub(crate) const IH_INT_FLOOD_CNTL_FLOOD_CNTL_ENABLE: Field = Field::extracted(3, 0x00000008);
+
+pub(crate) const SOC21_IH_CLIENTID_GFX: u8 = 0x0a;
+
+pub(crate) const GFX_12_0_0__SRCID__UTCL2_FAULT: u8 = 0x00;

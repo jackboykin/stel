@@ -7,14 +7,14 @@ use super::super::platform::{Platform, field_get, field_set, ring_doorbell, rreg
 use super::super::props::IpTable;
 use super::super::reg::RegAt;
 use super::v7_0_regs::{
-    IH_DOORBELL_RPTR, IH_DOORBELL_RPTR_ENABLE, IH_DOORBELL_RPTR_OFFSET, IH_INT_FLOOD_CNTL,
-    IH_INT_FLOOD_CNTL_FLOOD_CNTL_ENABLE, IH_RB_BASE, IH_RB_BASE_HI, IH_RB_CNTL,
-    IH_RB_CNTL_ENABLE_INTR, IH_RB_CNTL_MC_RO, IH_RB_CNTL_MC_SNOOP, IH_RB_CNTL_MC_SPACE,
-    IH_RB_CNTL_MC_VMID, IH_RB_CNTL_RB_ENABLE, IH_RB_CNTL_RB_SIZE, IH_RB_CNTL_RPTR_REARM,
-    IH_RB_CNTL_WPTR_OVERFLOW_CLEAR, IH_RB_CNTL_WPTR_OVERFLOW_ENABLE,
+    GFX_12_0_0__SRCID__UTCL2_FAULT, IH_DOORBELL_RPTR, IH_DOORBELL_RPTR_ENABLE,
+    IH_DOORBELL_RPTR_OFFSET, IH_INT_FLOOD_CNTL, IH_INT_FLOOD_CNTL_FLOOD_CNTL_ENABLE, IH_RB_BASE,
+    IH_RB_BASE_HI, IH_RB_CNTL, IH_RB_CNTL_ENABLE_INTR, IH_RB_CNTL_MC_RO, IH_RB_CNTL_MC_SNOOP,
+    IH_RB_CNTL_MC_SPACE, IH_RB_CNTL_MC_VMID, IH_RB_CNTL_RB_ENABLE, IH_RB_CNTL_RB_SIZE,
+    IH_RB_CNTL_RPTR_REARM, IH_RB_CNTL_WPTR_OVERFLOW_CLEAR, IH_RB_CNTL_WPTR_OVERFLOW_ENABLE,
     IH_RB_CNTL_WPTR_WRITEBACK_ENABLE, IH_RB_RPTR, IH_RB_WPTR, IH_RB_WPTR_ADDR_HI,
     IH_RB_WPTR_ADDR_LO, IH_RB_WPTR_RB_OVERFLOW, IH_STORM_CLIENT_LIST_CNTL,
-    IH_STORM_CLIENT_LIST_CNTL_CLIENT18_IS_STORM_CLIENT,
+    IH_STORM_CLIENT_LIST_CNTL_CLIENT18_IS_STORM_CLIENT, SOC21_IH_CLIENTID_GFX,
 };
 
 /// 4 KiB IH ring holds 128 32-byte IV entries (`RB_SIZE = log2(4096/4) = 10`).
@@ -37,10 +37,6 @@ pub trait IrqIo {
     fn doorbell_write64(&self, dword_index: u32, val: u64) -> Result<(), Error>;
 }
 
-/// SOC21 IH client ID for GFXHUB UTCL2 VM protection faults (`soc15_ih_clientid.h`).
-pub const IH_CLIENT_GFX: u8 = 0x0a;
-pub const IH_SRC_GFX_UTCL2_FAULT: u8 = 0;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IrqEvent {
     pub client_id: u8,
@@ -53,7 +49,7 @@ pub struct IrqEvent {
 
 impl IrqEvent {
     pub const fn is_gfx_vm_fault(&self) -> bool {
-        self.client_id == IH_CLIENT_GFX && self.src_id == IH_SRC_GFX_UTCL2_FAULT
+        self.client_id == SOC21_IH_CLIENTID_GFX && self.src_id == GFX_12_0_0__SRCID__UTCL2_FAULT
     }
 
     pub const fn fault_va(&self) -> u64 {
