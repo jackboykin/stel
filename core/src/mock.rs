@@ -1,9 +1,9 @@
 use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::fmt;
 use std::rc::Rc;
 use std::vec::Vec;
+use std::{fmt, format};
 
 use super::dcn::v4_1_0_regs as dcn;
 use super::discovery_defs::{DISCOVERY_TMR_OFFSET, MMMP0_SMN_C2PMSG_33, MMRCC_CONFIG_MEMSIZE};
@@ -425,12 +425,12 @@ impl MockPlatform {
     }
 
     pub fn trace(&self) -> std::string::String {
-        use core::fmt::Write;
-        let mut text = std::string::String::new();
-        for &(space, at, val) in &self.state.borrow().trace {
-            let _ = writeln!(text, "{space} {at:x} {val:x}");
-        }
-        text
+        self.state
+            .borrow()
+            .trace
+            .iter()
+            .map(|&(space, at, val)| format!("{space} {at:x} {val:x}\n"))
+            .collect()
     }
 
     pub fn new(warm_sos_alive: bool, lit_scanout: bool) -> Self {

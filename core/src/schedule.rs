@@ -9,7 +9,6 @@
 //! by its last holder.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write;
 use std::string::String;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -201,7 +200,7 @@ impl World {
             self.dropped_in = Some(step);
         }
         if let (None, Some(call)) = (before, failed(self)) {
-            let _ = writeln!(self.log, "    the platform failed {call} in that");
+            self.log += &format!("    the platform failed {call} in that\n");
         }
     }
 
@@ -274,7 +273,7 @@ impl World {
             31 => self.interrupt(seed, step),
             32.. => {
                 self.dev.platform().run_gpu();
-                let _ = writeln!(self.log, "{step}: the gpu runs");
+                self.log += &format!("{step}: the gpu runs\n");
             }
             _ => {}
         }
@@ -292,11 +291,11 @@ impl World {
                     queues: vec![],
                     stale: BTreeSet::new(),
                 });
-                let _ = writeln!(self.log, "{step}: open {c}");
+                self.log += &format!("{step}: open {c}\n");
             }
             Err(e) => {
                 self.dead |= ends_the_card(&e);
-                let _ = writeln!(self.log, "{step}: open {c} refused: {:?}", e.kind);
+                self.log += &format!("{step}: open {c} refused: {:?}\n", e.kind);
             }
         }
     }
@@ -328,7 +327,7 @@ impl World {
         }
         let client = self.clients[c].take().expect("live");
         self.dev.destroy_address_space(client.space);
-        let _ = writeln!(self.log, "{step}: close {c}");
+        self.log += &format!("{step}: close {c}\n");
     }
 
     fn alloc(&mut self, c: usize, step: u64, blocks: u32, adjacent: bool) {
@@ -357,12 +356,12 @@ impl World {
                 for i in 0..u64::from(blocks) {
                     client.stale.remove(&(va + i * BLOCK_SIZE));
                 }
-                let _ = writeln!(self.log, "{step}: alloc {c} {blocks} at {va:x}");
+                self.log += &format!("{step}: alloc {c} {blocks} at {va:x}\n");
                 client.mems.push(Mem { va, blocks: found });
             }
             Err(e) => {
                 self.dead |= ends_the_card(&e);
-                let _ = writeln!(self.log, "{step}: alloc {c} {blocks} refused: {:?}", e.kind);
+                self.log += &format!("{step}: alloc {c} {blocks} refused: {:?}\n", e.kind);
             }
         }
     }
@@ -401,7 +400,7 @@ impl World {
         };
         if let Err(e) = result {
             self.dead |= ends_the_card(&e);
-            let _ = writeln!(self.log, "{step}: free {c} {:x}: {:?}", mem.va, e.kind);
+            self.log += &format!("{step}: free {c} {:x}: {:?}\n", mem.va, e.kind);
             client.mems.push(mem);
             return;
         }
@@ -415,7 +414,7 @@ impl World {
                     .retain(|at, _| at / BLOCK_SIZE != block / BLOCK_SIZE);
             }
         }
-        let _ = writeln!(self.log, "{step}: free {c} {:x}", mem.va);
+        self.log += &format!("{step}: free {c} {:x}\n", mem.va);
     }
 
     fn share(&mut self, from: usize, m: usize, to: usize, step: u64) {
@@ -434,15 +433,11 @@ impl World {
                     client.stale.remove(&(va + i as u64 * BLOCK_SIZE));
                 }
                 client.mems.push(Mem { va, blocks });
-                let _ = writeln!(self.log, "{step}: share {from} to {to} at {va:x}");
+                self.log += &format!("{step}: share {from} to {to} at {va:x}\n");
             }
             Err(e) => {
                 self.dead |= ends_the_card(&e);
-                let _ = writeln!(
-                    self.log,
-                    "{step}: share {from} to {to} refused: {:?}",
-                    e.kind
-                );
+                self.log += &format!("{step}: share {from} to {to} refused: {:?}\n", e.kind);
             }
         }
     }
@@ -458,7 +453,7 @@ impl World {
                     slot,
                     seen: Some(0),
                 });
-                let _ = writeln!(self.log, "{step}: queue {c} on slot {slot}");
+                self.log += &format!("{step}: queue {c} on slot {slot}\n");
             }
             Err(e) => {
                 self.dead |= ends_the_card(&e);
@@ -466,7 +461,7 @@ impl World {
                 if !client.lost() {
                     self.free_slots.push(slot);
                 }
-                let _ = writeln!(self.log, "{step}: queue {c} refused: {:?}", e.kind);
+                self.log += &format!("{step}: queue {c} refused: {:?}\n", e.kind);
             }
         }
     }
@@ -493,22 +488,21 @@ impl World {
         if let Err(e) = result {
             self.dead |= ends_the_card(&e);
             // The slot is not offered again: the card may still hold the queue.
-            let _ = writeln!(self.log, "{step}: unqueue {c} slot {slot}: {:?}", e.kind);
+            self.log += &format!("{step}: unqueue {c} slot {slot}: {:?}\n", e.kind);
             return;
         }
         self.free_slots.push(slot);
         let client = self.clients[c].as_mut().expect("live");
         client.stale.insert(at);
-        let _ = writeln!(self.log, "{step}: unqueue {c} slot {slot}");
+        self.log += &format!("{step}: unqueue {c} slot {slot}\n");
     }
 
     fn empty(&mut self, c: usize, step: u64, q: usize) {
         let client = self.clients[c].as_mut().expect("live");
         let ring = &mut client.queues[q].ring;
         let result = ring.submit(self.dev.platform(), &self.dev.props().ips, &[]);
-        let _ = writeln!(
-            self.log,
-            "{step}: submit {c} nothing: {:?}",
+        self.log += &format!(
+            "{step}: submit {c} nothing: {:?}\n",
             result.map_err(|e| e.kind)
         );
     }
@@ -576,10 +570,7 @@ impl World {
             Ok(_) => _ = self.written.remove(&at),
             Err(_) => {}
         }
-        let _ = writeln!(
-            self.log,
-            "{step}: submit {c} {value:x} to {va:x} in {buffers}: {result:?}"
-        );
+        self.log += &format!("{step}: submit {c} {value:x} to {va:x} in {buffers}: {result:?}\n");
     }
 
     /// A hostile submission: the client's own indirect buffer overwrites its
@@ -591,7 +582,7 @@ impl World {
             .fence_va();
         let result = self.submit(c, q, m, fence, &[u32::MAX, u32::MAX], 1);
         self.clients[c].as_mut().expect("live").queues[q].seen = None;
-        let _ = writeln!(self.log, "{step}: forge {c} fence: {result:?}");
+        self.log += &format!("{step}: forge {c} fence: {result:?}\n");
     }
 
     /// The host's interrupt half, as the kernel host's: when the card has
@@ -617,7 +608,7 @@ impl World {
                 Err(e) => {
                     // The interrupt half can no longer read the card.
                     self.dead = true;
-                    let _ = writeln!(self.log, "{step}: interrupt refused: {:?}", e.kind);
+                    self.log += &format!("{step}: interrupt refused: {:?}\n", e.kind);
                     return;
                 }
             };
@@ -648,7 +639,7 @@ impl World {
                 }
             }
             let lost = if drained.lost { ", some lost" } else { "" };
-            let _ = writeln!(self.log, "{step}: interrupt read to {}{lost}", self.heard);
+            self.log += &format!("{step}: interrupt read to {}{lost}\n", self.heard);
             if draw(seed, "meanwhile", step << 8 | batch).is_multiple_of(4) {
                 p.run_gpu();
             }
@@ -668,10 +659,8 @@ impl World {
             ));
         }
         (self.dead, self.faulted) = (true, true);
-        let _ = writeln!(
-            self.log,
-            "{step}: interrupt says the gpu faulted at {va:x} for pasid {pasid}"
-        );
+        self.log +=
+            &format!("{step}: interrupt says the gpu faulted at {va:x} for pasid {pasid}\n");
     }
 
     /// A hostile submission: the client's own buffer writes where the client
@@ -688,7 +677,7 @@ impl World {
         if result.is_ok() {
             self.touches.push((pasid, va));
         }
-        let _ = writeln!(self.log, "{step}: touch {c} {va:x}: {result:?}");
+        self.log += &format!("{step}: touch {c} {va:x}: {result:?}\n");
     }
 
     /// The invariants, as one sentence each. `Err` names the first broken.
@@ -931,15 +920,17 @@ pub(super) fn run_until_closed(
     let mut world = World::new(fault, drop);
     if draw(seed, "slow queues", 0) % 2 == 1 {
         world.dev.platform().hold_queues();
-        let _ = writeln!(world.log, "the queues run only when the gpu does");
+        world.log += "the queues run only when the gpu does
+";
     } else if draw(seed, "eager queues", 0) % 2 == 1 {
         world.dev.platform().eager_queues();
-        let _ = writeln!(world.log, "the queues run as soon as they are rung");
+        world.log += "the queues run as soon as they are rung
+";
     }
     let steps = 48 + draw(seed, "steps", 0) % 144;
     for step in 0..steps {
         if world.dead {
-            let _ = writeln!(world.log, "{step}: the card is dead");
+            world.log += &format!("{step}: the card is dead\n");
             break;
         }
         world.noting(step, |world| world.step(seed, step));
@@ -1012,7 +1003,7 @@ fn run(seed: u64) -> Result<String, String> {
     }
     let (p, mut log) = world.shut_down()?;
     p.assert_all_hardware_invariants();
-    let _ = writeln!(log, "trace {:x}", draw(0, &p.trace(), 0));
+    log += &format!("trace {:x}\n", draw(0, &p.trace(), 0));
     Ok(log)
 }
 
