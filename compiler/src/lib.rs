@@ -141,7 +141,8 @@ mod tests {
             .arg(&spv)
             .arg(&glsl));
         let bytes = std::fs::read(&spv).unwrap();
-        let _ = (std::fs::remove_file(&glsl), std::fs::remove_file(&spv));
+        std::fs::remove_file(&glsl).unwrap();
+        std::fs::remove_file(&spv).unwrap();
         words(&bytes)
     }
 
@@ -163,7 +164,7 @@ mod tests {
             .arg(&bin));
         let bytes = std::fs::read(&bin).unwrap();
         for f in [&asm, &obj, &bin] {
-            let _ = std::fs::remove_file(f);
+            std::fs::remove_file(f).unwrap();
         }
         words(&bytes)
     }
@@ -183,7 +184,8 @@ mod tests {
         let text = run(Command::new("llvm-objdump")
             .args(["--mcpu=gfx1201", "-d"])
             .arg(&obj));
-        let _ = (std::fs::remove_file(&asm), std::fs::remove_file(&obj));
+        std::fs::remove_file(&asm).unwrap();
+        std::fs::remove_file(&obj).unwrap();
         let text = String::from_utf8(text).unwrap();
         let body = text
             .split_once("Disassembly of section .text:")

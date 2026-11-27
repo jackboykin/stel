@@ -824,7 +824,7 @@ mod tests {
             .arg(&o)
             .arg(&b));
         let bytes = std::fs::read(&b).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
         let chunks = bytes.as_chunks::<4>().0;
         chunks.iter().map(|c| u32::from_le_bytes(*c)).collect()
     }
