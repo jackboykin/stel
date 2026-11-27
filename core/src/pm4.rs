@@ -589,17 +589,14 @@ impl GfxQueue {
         queue_slot: u32,
     ) -> Result<Self, Error> {
         let mem_block = ctx.vram.alloc_block()?;
-        Self::create_with_block(ctx, space, queue_slot, mem_block).inspect_err(|_| {
-            if !space.is_lost() {
-                ctx.vram.free_block(mem_block);
-            }
-        })
+        Self::create_with_block(ctx, space, queue_slot, mem_block)
+            .inspect_err(|_| ctx.vram.free_block(mem_block))
     }
 
-    /// Map caller-owned `mem_block` into `space`, initialize `v12_gfx_mqd`, and
-    /// register the queue with MES 12. On error `mem_block` still belongs to
-    /// the caller, unmapped, unless undoing the mapping lost the space: then
-    /// the gpu may reach the block, and it is not to be freed.
+    /// Map caller-owned `mem_block` into `space`, initialize `v12_gfx_mqd`,
+    /// and register the queue with MES 12. Refused, it leaves nothing
+    /// behind and `mem_block` is the caller's as before. Past that it fails
+    /// only as the device ends.
     pub fn create_with_block<P: Platform>(
         ctx: &mut QueueCtx<'_, P>,
         space: &mut AddressSpace,
@@ -612,45 +609,16 @@ impl GfxQueue {
                 .want(MAX_GFX_QUEUE_SLOTS));
         }
         let base_va = space.reserve_va(1)?;
-
-        let mqd = match ctx.carver.alloc_page(ctx.vram) {
-            Ok(o) => o,
+        let pages = space
+            .ensure_tables(ctx.p, ctx.vram, ctx.carver, base_va, 1)
+            .and_then(|()| ctx.carver.alloc_pages(ctx.vram));
+        let [mqd, gang_ctx, ptb] = match pages {
+            Ok(pages) => pages,
             Err(e) => {
                 space.release_va(base_va, 1);
                 return Err(e);
             }
         };
-        let gang_ctx = match ctx.carver.alloc_page(ctx.vram) {
-            Ok(o) => o,
-            Err(e) => {
-                ctx.carver.free_page(ctx.vram, mqd);
-                space.release_va(base_va, 1);
-                return Err(e);
-            }
-        };
-        let ptb = match ctx.carver.alloc_page(ctx.vram) {
-            Ok(o) => o,
-            Err(e) => {
-                ctx.carver.free_page(ctx.vram, gang_ctx);
-                ctx.carver.free_page(ctx.vram, mqd);
-                space.release_va(base_va, 1);
-                return Err(e);
-            }
-        };
-
-        // Uncached (MTYPE_UC) 4 KiB PTEs so CPU-polled rptr/fence and GPU-polled
-        // wptr stay coherent while ring and wptr stay read-only to the GPU.
-        write_queue_ptb(ctx, ptb, mem_block);
-        if let Err(e) = space.map_ptb(ctx.p, ctx.vram, ctx.carver, base_va, ptb) {
-            // The table never hung from the space: its last write is the
-            // entry that hangs it.
-            ctx.carver.free_page(ctx.vram, ptb);
-            ctx.carver.free_page(ctx.vram, gang_ctx);
-            ctx.carver.free_page(ctx.vram, mqd);
-            space.release_va(base_va, 1);
-            return Err(e);
-        }
-
         let q = Self {
             mem_block,
             base_va,
@@ -660,18 +628,13 @@ impl GfxQueue {
             doorbell_dword: (AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START + queue_slot) << 1,
         };
 
-        if let Err(e) = register_queue(ctx, space, &q) {
-            // Another queue of the space may have walked the table by now,
-            // and the firmware may hold this one's pages if its answer was
-            // what failed: all of it is free only once the table is revoked.
-            if (ctx.mes).revoke(ctx.p, ctx.gmc, space, base_va, 1).is_ok() {
-                ctx.carver.free_page(ctx.vram, ptb);
-                ctx.carver.free_page(ctx.vram, gang_ctx);
-                ctx.carver.free_page(ctx.vram, mqd);
-            }
-            return Err(e);
-        }
-
+        // Uncached (MTYPE_UC) 4 KiB PTEs so CPU-polled rptr/fence and GPU-polled
+        // wptr stay coherent while ring and wptr stay read-only to the GPU.
+        write_queue_ptb(ctx, ptb, mem_block);
+        space
+            .map_ptb(ctx.p, base_va, ptb)
+            .inspect_err(|_| ctx.mes.end())?;
+        register_queue(ctx, space, &q)?;
         space.note_queue_added();
         Ok(q)
     }
@@ -721,29 +684,24 @@ impl GfxQueue {
 
     /// Remove the queue from the scheduler, revoke its mapping, free its
     /// carved pages, and return `mem_block` to the caller, which is then safe
-    /// to release. On an error the gpu may still touch the block and the
-    /// pages: none are freed or returned, and the space is lost.
+    /// to release. It fails only as the device ends.
     pub fn destroy_unmapped<P: Platform>(
         self,
         ctx: &mut QueueCtx<'_, P>,
         space: &mut AddressSpace,
     ) -> Result<VramBlock, Error> {
-        let removed = ctx.mes.remove_gfx_queue(
+        ctx.mes.remove_gfx_queue(
             ctx.p,
             ctx.gmc,
             self.doorbell_dword,
             ctx.gmc.vram_to_mc(self.gang_ctx.offset()),
-        );
-        if let Err(e) = removed {
-            space.mark_lost();
-            return Err(e);
-        }
+        )?;
         space.note_queue_removed();
         (ctx.mes).revoke(ctx.p, ctx.gmc, space, self.base_va, 1)?;
 
-        ctx.carver.free_page(ctx.vram, self.gang_ctx);
-        ctx.carver.free_page(ctx.vram, self.mqd);
-        ctx.carver.free_page(ctx.vram, self.ptb);
+        for page in [self.gang_ctx, self.mqd, self.ptb] {
+            ctx.carver.free_page(ctx.vram, page);
+        }
         Ok(self.mem_block)
     }
 }

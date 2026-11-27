@@ -127,10 +127,6 @@ pub struct AddressSpace {
     pt_pages: [Page; MAX_TRACKED_PT_PAGES],
     pt_count: usize,
     active_queues: u32,
-    /// Something of this space could not be taken away from the gpu, which
-    /// may still reach it. Nothing the space mapped is reused before the
-    /// card is reset, and every later call on the space is refused.
-    lost: bool,
 }
 
 impl AddressSpace {
@@ -158,22 +154,15 @@ impl AddressSpace {
         carver: &mut PageCarver,
         pasid: u16,
     ) -> Result<(), Error> {
-        let root = carver.alloc_page(vram)?;
-        let proc_ctx = match carver.alloc_page(vram) {
-            Ok(page) => page,
-            Err(e) => {
-                carver.free_page(vram, root);
-                return Err(e);
-            }
-        };
-        p.vram_zero(root.at(0), PAGE_SIZE as usize);
-        p.vram_zero(proc_ctx.at(0), PAGE_SIZE as usize);
-
         let ptr = slot.as_mut_ptr();
         // SAFETY: `AddressSpace` consists of plain integer/array fields whose
         // all-zero bit pattern is valid, and every field is then set below.
+        // The two pages are the last thing that can be refused, so nothing
+        // is ever taken back.
         unsafe {
             core::ptr::write_bytes(ptr, 0, 1);
+            (*ptr).va.init(VA_WINDOW_BLOCKS as u64 * BLOCK_SIZE)?;
+            let [root, proc_ctx] = carver.alloc_pages(vram)?;
             (&raw mut (*ptr).pasid).write(pasid);
             (&raw mut (*ptr).root).write(root);
             (&raw mut (*ptr).proc_ctx).write(proc_ctx);
@@ -181,11 +170,8 @@ impl AddressSpace {
             (*ptr).pt_pages[0] = root;
             (&raw mut (*ptr).pt_count).write(1);
             (&raw mut (*ptr).active_queues).write(0);
-            if let Err(e) = (*ptr).va.init(VA_WINDOW_BLOCKS as u64 * BLOCK_SIZE) {
-                carver.free_page(vram, proc_ctx);
-                carver.free_page(vram, root);
-                return Err(e);
-            }
+            p.vram_zero(root.at(0), PAGE_SIZE as usize);
+            p.vram_zero(proc_ctx.at(0), PAGE_SIZE as usize);
         }
         Ok(())
     }
@@ -193,23 +179,6 @@ impl AddressSpace {
     #[inline]
     pub const fn has_active_queues(&self) -> bool {
         self.active_queues > 0
-    }
-
-    #[inline]
-    pub const fn is_lost(&self) -> bool {
-        self.lost
-    }
-
-    pub(super) fn mark_lost(&mut self) {
-        self.lost = true;
-    }
-
-    /// Refuses a lost space.
-    pub(super) fn usable(&self) -> Result<(), Error> {
-        if self.lost {
-            return Err(ErrorKind::Lost.at("address space of pasid", self.pasid, 0u8));
-        }
-        Ok(())
     }
 
     pub(super) fn note_queue_added(&mut self) {
@@ -250,37 +219,52 @@ impl AddressSpace {
         }
     }
 
-    pub fn map_blocks<P: Platform>(
+    /// Make the tables that lead to `count` blocks' entries from `va` on,
+    /// where they are missing. A table holds nothing until an entry is
+    /// written to it, so one made here is safe to leave behind if the caller
+    /// goes no further. This is the last step of a mapping that can be
+    /// refused.
+    pub fn ensure_tables<P: Platform>(
         &mut self,
         p: &P,
         vram: &mut BlockAllocator,
         carver: &mut PageCarver,
         va: u64,
-        blocks: &[VramBlock],
-        mtype: MemType,
+        count: usize,
     ) -> Result<(), Error> {
-        check_block_span(va, blocks.len())?;
-        for (i, &blk) in blocks.iter().enumerate() {
-            let cur_va = va + (i as u64) * BLOCK_SIZE;
-            self.map_one_block(p, vram, carver, cur_va, blk, mtype)?;
+        let end = check_block_span(va, count)?;
+        // One table of 2 MiB entries serves a gigabyte: each is visited once.
+        let mut at = va;
+        while at < end {
+            let [idx2, idx1, _] = table_indexes(at);
+            let pdb1 = self.ensure_child_table(p, vram, carver, self.root.at(idx2 * 8))?;
+            self.ensure_child_table(p, vram, carver, pdb1.at(idx1 * 8))?;
+            at = (at | ((1 << 30) - 1)).saturating_add(1);
         }
         Ok(())
     }
 
-    /// Hang a table the caller filled at `va`'s 2 MiB entry, as a directory
-    /// entry and not a leaf (`AMDGPU_PDE_PTE_GFX12` clear). The caller owns
-    /// `ptb` and frees it only once the entry is revoked.
-    pub fn map_ptb<P: Platform>(
-        &mut self,
+    /// Write `va`'s entry for `blk`, in tables `ensure_tables` made. It
+    /// fails only where the tables are not as the core left them: the entry
+    /// is set already, or a table that leads to it is gone.
+    pub fn map_block<P: Platform>(
+        &self,
         p: &P,
-        vram: &mut BlockAllocator,
-        carver: &mut PageCarver,
         va: u64,
-        ptb: Page,
+        blk: VramBlock,
+        mtype: MemType,
     ) -> Result<(), Error> {
-        check_block_span(va, 1)?;
+        let pde = make_huge_pde(self.gmc.vram_to_phys(blk.offset()), mtype);
+        self.set_entry(p, va, pde)
+    }
+
+    /// Hang a table the caller filled at `va`'s 2 MiB entry, as a directory
+    /// entry and not a leaf (`AMDGPU_PDE_PTE_GFX12` clear), in tables
+    /// `ensure_tables` made. The caller owns `ptb` and frees it only once
+    /// the entry is revoked. It fails as `map_block` does.
+    pub fn map_ptb<P: Platform>(&self, p: &P, va: u64, ptb: Page) -> Result<(), Error> {
         let pde = (self.gmc.vram_to_phys(ptb.offset()) & 0x0000_ffff_ffff_f000) | AMDGPU_PTE_VALID;
-        self.set_entry(p, vram, carver, va, pde)
+        self.set_entry(p, va, pde)
     }
 
     /// Unmap `num_blocks` 2 MiB pages starting at `va` by clearing their PDB0
@@ -337,33 +321,13 @@ impl AddressSpace {
         self.pt_count = 0;
     }
 
-    fn map_one_block<P: Platform>(
-        &mut self,
-        p: &P,
-        vram: &mut BlockAllocator,
-        carver: &mut PageCarver,
-        va: u64,
-        blk: VramBlock,
-        mtype: MemType,
-    ) -> Result<(), Error> {
-        let pde = make_huge_pde(self.gmc.vram_to_phys(blk.offset()), mtype);
-        self.set_entry(p, vram, carver, va, pde)
-    }
-
-    /// Write `pde` as `va`'s 2 MiB entry, which must be clear, making the
-    /// tables that lead to it where they are missing.
-    fn set_entry<P: Platform>(
-        &mut self,
-        p: &P,
-        vram: &mut BlockAllocator,
-        carver: &mut PageCarver,
-        va: u64,
-        pde: u64,
-    ) -> Result<(), Error> {
-        let [idx2, idx1, idx0] = table_indexes(va);
-        let pdb1 = self.ensure_child_table(p, vram, carver, self.root.at(idx2 * 8))?;
-        let pdb0 = self.ensure_child_table(p, vram, carver, pdb1.at(idx1 * 8))?;
-        let entry = pdb0.at(idx0 * 8);
+    /// Write `pde` as `va`'s 2 MiB entry, which must be clear.
+    fn set_entry<P: Platform>(&self, p: &P, va: u64, pde: u64) -> Result<(), Error> {
+        let entry = self.entry_of(p, va)?.ok_or(ErrorKind::MappingConflict.at(
+            "tables that lead to va",
+            va,
+            0u8,
+        ))?;
         let existing = p.vram_read64(entry);
         if existing & AMDGPU_PTE_VALID != 0 {
             return Err(ErrorKind::MappingConflict.at("pde0 entry for va", va, existing));
@@ -442,14 +406,14 @@ const fn table_indexes(va: u64) -> [u64; 3] {
     [(va >> 39) & 0x1ff, (va >> 30) & 0x1ff, (va >> 21) & 0x1ff]
 }
 
-fn check_block_span(va: u64, num_blocks: usize) -> Result<(), Error> {
-    let end = (num_blocks as u64)
+/// Where `num_blocks` blocks from `va` end, if they start on a block and end
+/// within the address space.
+pub(super) fn check_block_span(va: u64, num_blocks: usize) -> Result<u64, Error> {
+    (num_blocks as u64)
         .checked_mul(BLOCK_SIZE)
-        .and_then(|size| va.checked_add(size));
-    if !va.is_multiple_of(BLOCK_SIZE) || end.is_none() {
-        return Err(ErrorKind::InvalidArgument.at("block-aligned va span", va, num_blocks));
-    }
-    Ok(())
+        .and_then(|size| va.checked_add(size))
+        .filter(|_| va.is_multiple_of(BLOCK_SIZE))
+        .ok_or(ErrorKind::InvalidArgument.at("block-aligned va span", va, num_blocks))
 }
 
 /// Encode a GFX12 4 KiB leaf PTE in a PTB from a physical VRAM address

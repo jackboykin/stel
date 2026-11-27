@@ -360,6 +360,7 @@ impl<P: Platform> Device<P> {
         &mut self,
         slot: &mut MaybeUninit<AddressSpace>,
     ) -> Result<(), Error> {
+        self.live()?;
         let pasid = self.pasids.alloc()?;
         AddressSpace::init_in_place(
             slot,
@@ -372,10 +373,55 @@ impl<P: Platform> Device<P> {
         .inspect_err(|_| self.pasids.free(pasid))
     }
 
+    /// Whether the device has ended: the scheduler refused a command or
+    /// never answered one, or the core found the card's memory or its own
+    /// books not as it left them. What the gpu can still reach is then
+    /// unknown, so nothing is ever handed out again: every call that would
+    /// hand something out, or ask the card for anything, is refused until
+    /// the host resets the card. What is given back to an ended device is
+    /// simply never reused.
+    pub fn ended(&self) -> bool {
+        self.mes.as_ref().is_none_or(MesContext::ended)
+    }
+
+    fn live(&self) -> Result<(), Error> {
+        if self.ended() {
+            return Err(ErrorKind::Lost.at("card, which ended earlier", 0u8, 0u8));
+        }
+        Ok(())
+    }
+
+    /// End the device over `e`, which is what the caller then returns.
+    fn end(&mut self, e: Error) -> Error {
+        if let Some(mes) = &mut self.mes {
+            mes.end();
+        }
+        e
+    }
+
+    /// What a queue is made and unmade with, of a device that has not ended.
+    fn queue_ctx(&mut self) -> Result<QueueCtx<'_, P>, Error> {
+        self.live()?;
+        let mes =
+            self.mes
+                .as_mut()
+                .ok_or(ErrorKind::InvalidArgument.at("mes context live", 0u8, 0u8))?;
+        Ok(QueueCtx {
+            p: &self.platform,
+            gmc: &self.gmc,
+            vram: &mut self.vram,
+            carver: &mut self.carver,
+            mes,
+        })
+    }
+
     /// Allocate `count` 2 MiB blocks, wherever they are free or adjacent in
     /// vram when `contiguous`, and map them in order at one new va in
     /// `space`. The page tables are the record of which blocks they are
     /// (`AddressSpace::mapped_block`).
+    ///
+    /// Everything that can be refused is asked first, and a refusal leaves
+    /// nothing behind. Past that the call fails only as the device ends.
     pub fn alloc_and_map(
         &mut self,
         space: &mut AddressSpace,
@@ -383,53 +429,55 @@ impl<P: Platform> Device<P> {
         contiguous: bool,
         mtype: MemType,
     ) -> Result<u64, Error> {
-        space.usable()?;
+        self.live()?;
+        let va = space.reserve_va(count as usize)?;
+        let run = match self.reserve_blocks(space, va, count, contiguous) {
+            Ok(run) => run,
+            Err(e) => {
+                space.release_va(va, count as usize);
+                return Err(e);
+            }
+        };
+        for i in 0..count {
+            // The free count said these were to be had.
+            let block = match run {
+                Some(first) => VramBlock(first.0 + i),
+                None => self.vram.alloc_block().map_err(|e| self.end(e))?,
+            };
+            space
+                .map_block(&self.platform, va + i as u64 * BLOCK_SIZE, block, mtype)
+                .map_err(|e| self.end(e))?;
+        }
+        self.show_mappings(space)?;
+        Ok(va)
+    }
+
+    /// The last of a mapping that can be refused: the tables that lead to
+    /// it, and the blocks, taken now if they must be adjacent and counted
+    /// if not.
+    fn reserve_blocks(
+        &mut self,
+        space: &mut AddressSpace,
+        va: u64,
+        count: u32,
+        contiguous: bool,
+    ) -> Result<Option<VramBlock>, Error> {
+        space.ensure_tables(
+            &self.platform,
+            &mut self.vram,
+            &mut self.carver,
+            va,
+            count as usize,
+        )?;
+        if contiguous {
+            return self.vram.alloc_contiguous(count).map(Some);
+        }
         if count > self.vram.free_blocks() {
             return Err(ErrorKind::OutOfVram
                 .at("free vram blocks", 0u8, self.vram.free_blocks())
                 .want(count));
         }
-        let va = space.reserve_va(count as usize)?;
-        let run = match contiguous.then(|| self.vram.alloc_contiguous(count)) {
-            Some(Err(e)) => {
-                space.release_va(va, count as usize);
-                return Err(e);
-            }
-            run => run.and_then(Result::ok),
-        };
-        for i in 0..count {
-            let at = va + i as u64 * BLOCK_SIZE;
-            let block = match run {
-                Some(first) => Ok(VramBlock(first.0 + i)),
-                None => self.vram.alloc_block(),
-            };
-            let mapped = block.and_then(|blk| {
-                space
-                    .map_blocks(
-                        &self.platform,
-                        &mut self.vram,
-                        &mut self.carver,
-                        at,
-                        &[blk],
-                        mtype,
-                    )
-                    .inspect_err(|_| self.vram.free_block(blk))
-            });
-            if let Err(e) = mapped {
-                // The rest of the run was never mapped, nor the address past here.
-                if let Some(first) = run {
-                    (i + 1..count).for_each(|j| self.vram.free_block(VramBlock(first.0 + j)));
-                }
-                space.release_va(at, (count - i) as usize);
-                self.take_back(space, va, i);
-                return Err(e);
-            }
-        }
-        if let Err(e) = self.show_mappings(space) {
-            self.take_back(space, va, count);
-            return Err(e);
-        }
-        Ok(va)
+        Ok(None)
     }
 
     /// Let the gpu see the entries just written for `space`.
@@ -442,31 +490,16 @@ impl<P: Platform> Device<P> {
         mes.invalidate_tlbs(&self.platform, &self.gmc, space.pasid)
     }
 
-    /// Undo a mapping whose address was never handed out. A client's buffer
-    /// can touch any address of its space, so the gpu may have walked the
-    /// entries all the same: they go as any mapping goes, and the blocks are
-    /// free only once they have. If they cannot, the space is lost and
-    /// keeps them.
-    fn take_back(&mut self, space: &mut AddressSpace, va: u64, count: u32) {
-        if let Err(e) = self.unmap_and_free(space, va, count) {
-            self.platform.log(
-                LogLevel::Error,
-                format_args!("a mapping left half made could not be undone: {e}"),
-            );
-            space.mark_lost();
-        }
-    }
-
     /// Unmap and free `count` blocks mapped from `va`, which the page tables
-    /// name. If the unmap fails, the blocks are not freed, so the gpu can
-    /// never reach a block handed out again.
+    /// name. If the unmap fails the device has ended and the blocks are not
+    /// freed, so the gpu can never reach a block handed out again.
     pub fn unmap_and_free(
         &mut self,
         space: &mut AddressSpace,
         va: u64,
         count: u32,
     ) -> Result<(), Error> {
-        space.usable()?;
+        self.live()?;
         let mut done = 0;
         while done < count {
             let batch = (count - done).min(FREE_BATCH as u32);
@@ -489,6 +522,7 @@ impl<P: Platform> Device<P> {
     /// Take `out.len()` free blocks, adjacent in vram when `contiguous`, as
     /// a surface the display scans out must be.
     pub fn alloc_blocks(&mut self, out: &mut [VramBlock], contiguous: bool) -> Result<(), Error> {
+        self.live()?;
         let free = self.vram.free_blocks();
         let count = u32::try_from(out.len()).ok().filter(|&n| n <= free).ok_or(
             ErrorKind::OutOfVram
@@ -502,59 +536,56 @@ impl<P: Platform> Device<P> {
             }
             return Ok(());
         }
-        for i in 0..out.len() {
-            match self.vram.alloc_block() {
-                Ok(b) => out[i] = b,
-                Err(e) => {
-                    self.free_blocks(&out[..i]);
-                    return Err(e);
-                }
-            }
+        for slot in out {
+            // The free count said these were to be had.
+            *slot = self.vram.alloc_block().map_err(|e| self.end(e))?;
         }
         Ok(())
     }
 
+    /// Give `blocks` back, which no space maps any more.
     pub fn free_blocks(&mut self, blocks: &[VramBlock]) {
         for &b in blocks {
             self.vram.free_block(b);
         }
     }
 
+    /// Map `blocks`, which the caller holds, in order at one new va in
+    /// `space`. Refused, it leaves nothing behind; past that it fails only
+    /// as the device ends.
     pub fn map(
         &mut self,
         space: &mut AddressSpace,
         blocks: &[VramBlock],
         mtype: MemType,
     ) -> Result<u64, Error> {
-        space.usable()?;
+        self.live()?;
         let va = space.reserve_va(blocks.len())?;
-        let mapped = space.map_blocks(
+        let tables = space.ensure_tables(
             &self.platform,
             &mut self.vram,
             &mut self.carver,
             va,
-            blocks,
-            mtype,
+            blocks.len(),
         );
-        if let Err(e) = mapped.and_then(|()| self.show_mappings(space)) {
-            // The blocks leave with the caller, who frees none of them if
-            // undoing this lost the space.
-            if let Err(undo) = self.unmap(space, va, blocks.len() as u32) {
-                self.platform.log(
-                    LogLevel::Error,
-                    format_args!("a mapping left half made could not be undone: {undo}"),
-                );
-            }
+        if let Err(e) = tables {
+            space.release_va(va, blocks.len());
             return Err(e);
         }
+        for (i, &block) in blocks.iter().enumerate() {
+            space
+                .map_block(&self.platform, va + i as u64 * BLOCK_SIZE, block, mtype)
+                .map_err(|e| self.end(e))?;
+        }
+        self.show_mappings(space)?;
         Ok(va)
     }
 
     /// Take the entries of `count` blocks from `va` away from the gpu
     /// (`MesContext::revoke`). The blocks stay allocated; once no space maps
-    /// them they may be freed. On an error the space is lost.
+    /// them they may be freed.
     pub fn unmap(&mut self, space: &mut AddressSpace, va: u64, count: u32) -> Result<(), Error> {
-        space.usable()?;
+        self.live()?;
         let mes =
             self.mes
                 .as_mut()
@@ -567,19 +598,7 @@ impl<P: Platform> Device<P> {
         space: &mut AddressSpace,
         slot: u32,
     ) -> Result<GfxQueue, Error> {
-        space.usable()?;
-        let mes =
-            self.mes
-                .as_mut()
-                .ok_or(ErrorKind::InvalidArgument.at("mes context live", 0u8, 0u8))?;
-        let mut ctx = QueueCtx {
-            p: &self.platform,
-            gmc: &self.gmc,
-            vram: &mut self.vram,
-            carver: &mut self.carver,
-            mes,
-        };
-        GfxQueue::create(&mut ctx, space, slot)
+        GfxQueue::create(&mut self.queue_ctx()?, space, slot)
     }
 
     pub fn create_gfx_queue_with_block(
@@ -588,19 +607,7 @@ impl<P: Platform> Device<P> {
         slot: u32,
         mem_block: VramBlock,
     ) -> Result<GfxQueue, Error> {
-        space.usable()?;
-        let mes =
-            self.mes
-                .as_mut()
-                .ok_or(ErrorKind::InvalidArgument.at("mes context live", 0u8, 0u8))?;
-        let mut ctx = QueueCtx {
-            p: &self.platform,
-            gmc: &self.gmc,
-            vram: &mut self.vram,
-            carver: &mut self.carver,
-            mes,
-        };
-        GfxQueue::create_with_block(&mut ctx, space, slot, mem_block)
+        GfxQueue::create_with_block(&mut self.queue_ctx()?, space, slot, mem_block)
     }
 
     pub fn fault_held(&self) -> bool {
@@ -618,19 +625,7 @@ impl<P: Platform> Device<P> {
         queue: GfxQueue,
         space: &mut AddressSpace,
     ) -> Result<(), Error> {
-        space.usable()?;
-        let mes =
-            self.mes
-                .as_mut()
-                .ok_or(ErrorKind::InvalidArgument.at("mes context live", 0u8, 0u8))?;
-        let mut ctx = QueueCtx {
-            p: &self.platform,
-            gmc: &self.gmc,
-            vram: &mut self.vram,
-            carver: &mut self.carver,
-            mes,
-        };
-        queue.destroy(&mut ctx, space)
+        queue.destroy(&mut self.queue_ctx()?, space)
     }
 
     pub fn destroy_gfx_queue_unmapped(
@@ -638,32 +633,16 @@ impl<P: Platform> Device<P> {
         queue: GfxQueue,
         space: &mut AddressSpace,
     ) -> Result<VramBlock, Error> {
-        space.usable()?;
-        let mes =
-            self.mes
-                .as_mut()
-                .ok_or(ErrorKind::InvalidArgument.at("mes context live", 0u8, 0u8))?;
-        let mut ctx = QueueCtx {
-            p: &self.platform,
-            gmc: &self.gmc,
-            vram: &mut self.vram,
-            carver: &mut self.carver,
-            mes,
-        };
-        queue.destroy_unmapped(&mut ctx, space)
+        queue.destroy_unmapped(&mut self.queue_ctx()?, space)
     }
 
-    /// Give back a space's tables and its pasid. A lost space keeps both:
-    /// the gpu may still walk the tables, under that pasid.
+    /// Give back a space's tables and its pasid.
     pub fn destroy_address_space(&mut self, mut space: AddressSpace) {
         self.destroy_address_space_in_place(&mut space);
     }
 
     #[inline(never)]
     pub fn destroy_address_space_in_place(&mut self, space: &mut AddressSpace) {
-        if space.is_lost() {
-            return;
-        }
         self.pasids.free(space.pasid);
         space.destroy_in_place(&mut self.vram, &mut self.carver);
     }

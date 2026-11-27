@@ -32,10 +32,9 @@ fn bring_up_ends_at_each_platform_failure() {
     }
 }
 
-/// Through a schedule: each fallible call a seed's program makes is failed in
-/// a run of its own. The invariants hold after every step, what no lost
-/// client holds is given back by the end, and the card shuts down as a sound
-/// one does. `STEL_FAULT` with `STEL_SEED` replays one such run.
+/// Through a schedule: each thing that can fail in a seed's program fails
+/// in a run of its own. The invariants hold after every step, and the card
+/// shuts down as a sound one does. `STEL_FAULT` with `STEL_SEED` replays one such run.
 ///
 /// The ordinary suite fails about a hundred of the calls, evenly spaced;
 /// `STEL_FAULTS_EVERY=1`, as the gate's `faults` step sets it, fails each.

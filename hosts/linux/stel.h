@@ -80,9 +80,8 @@ extern const u64 stel_off_fence;
 int stel_blocks_alloc(struct stel_card *card, u32 *blocks, u32 count, bool contiguous,
 		      u64 *gen_out);
 void stel_blocks_free(struct stel_card *card, const u32 *blocks, u32 count, u64 gen);
-/* `*reached` if the mapping failed and the card may reach the blocks all the same. */
 int stel_open_map(struct stel_card *card, struct stel_open *open, u64 key, const u32 *blocks,
-		  u32 count, u64 bo_gen, bool *reached);
+		  u32 count, u64 bo_gen);
 /* Nonzero if the card may still reach the blocks: they must then never be freed. */
 int stel_open_unmap(struct stel_card *card, struct stel_open *open, u64 key);
 

@@ -45,7 +45,7 @@ use super::super::nbif::v6_3_1_regs::{
 use super::super::platform::{LogLevel, Platform, field_set, ring_doorbell, rreg32, wreg32};
 use super::super::props::IpTable;
 use super::super::reg::Reg;
-use super::super::vm::{AddressSpace, MAX_VM_PFN};
+use super::super::vm::{AddressSpace, MAX_VM_PFN, check_block_span};
 use super::v12_api_defs::{
     AMD_PRIORITY_LEVEL_NORMAL, API_FRAME_SIZE_IN_DWORDS, MES_ADD_QUEUE_API_STATUS,
     MES_ADD_QUEUE_DOORBELL_OFFSET, MES_ADD_QUEUE_MAP_LEGACY_KQ, MES_ADD_QUEUE_MQD_ADDR,
@@ -344,10 +344,9 @@ pub struct AddGfxQueueParams {
 pub struct MesContext {
     pipes: [MesPipeState; 2],
     hdp: Hdp,
-    /// A command went to the firmware and its answer was never read, so what
-    /// the firmware holds now is unknown. Nothing more is asked of it: every
-    /// later command times out here, and the host resets the card.
-    unanswered: bool,
+    /// The device has ended (`Device::ended`): nothing more is asked of the
+    /// scheduler.
+    ended: bool,
     aggregated_doorbells: [u32; 5],
     pub sched_version: u32,
     pub kiq_version: u32,
@@ -389,6 +388,14 @@ impl MesContext {
         self.hdp
     }
 
+    pub(crate) const fn ended(&self) -> bool {
+        self.ended
+    }
+
+    pub(crate) const fn end(&mut self) {
+        self.ended = true;
+    }
+
     pub fn init<P: Platform>(
         p: &P,
         ips: &IpTable,
@@ -412,7 +419,7 @@ impl MesContext {
         let mut ctx = Self {
             pipes: [sched, kiq],
             hdp: Hdp::find(ips)?,
-            unanswered: false,
+            ended: false,
             aggregated_doorbells,
             sched_version: 0,
             kiq_version: 0,
@@ -596,8 +603,8 @@ impl MesContext {
     /// Take `count` blocks' entries from `va` of `space` away from the gpu:
     /// the queues suspended if the space has any, the entries cleared, the
     /// hdp and the tlbs flushed, the queues resumed. This is the one way an
-    /// entry the gpu could have walked leaves a space. If any of it fails
-    /// the gpu may still reach what was mapped, and the space is lost.
+    /// entry the gpu could have walked leaves a space. Past the check of
+    /// its arguments it fails only as the device ends.
     pub fn revoke<P: Platform>(
         &mut self,
         p: &P,
@@ -606,27 +613,20 @@ impl MesContext {
         va: u64,
         count: usize,
     ) -> Result<(), Error> {
+        check_block_span(va, count)?;
         let suspended = space.has_active_queues();
-        let mut revoked = if suspended {
-            self.suspend_gang(p, gmc, 0, 0)
-        } else {
-            Ok(())
-        };
-        if revoked.is_ok() {
-            revoked = space
-                .unmap_blocks(p, va, count)
-                .map(|()| self.hdp.flush(p))
-                .and_then(|()| self.invalidate_tlbs(p, gmc, space.pasid));
-            // Every process's queues were suspended with this one's, and
-            // run again whatever became of the entries.
-            if suspended {
-                revoked = revoked.and(self.resume_gang(p, gmc, 0, 0));
-            }
+        if suspended {
+            self.suspend_gang(p, gmc, 0, 0)?;
         }
-        if revoked.is_err() {
-            space.mark_lost();
+        space
+            .unmap_blocks(p, va, count)
+            .inspect_err(|_| self.end())?;
+        self.hdp.flush(p);
+        self.invalidate_tlbs(p, gmc, space.pasid)?;
+        if suspended {
+            self.resume_gang(p, gmc, 0, 0)?;
         }
-        revoked
+        Ok(())
     }
 
     pub fn shutdown<P: Platform>(
@@ -745,8 +745,8 @@ impl MesContext {
                 .want(MES_FRAME_BYTES));
         }
 
-        if self.unanswered {
-            return Err(ErrorKind::MesTimeout.at("mes answer to an earlier command", pipe, 0u8));
+        if self.ended {
+            return Err(ErrorKind::Lost.at("card, which ended earlier", pipe, 0u8));
         }
         let ps = &mut self.pipes[pipe];
         let status_mc = gmc.vram_to_mc(ps.status_vram.offset());
@@ -782,9 +782,9 @@ impl MesContext {
         ps.fence_seq = seq;
 
         let (fence_vram, status_vram) = (ps.fence_vram, ps.status_vram);
-        // From here the firmware has the command: an answer that cannot be
-        // read is one never given.
-        self.unanswered = true;
+        // From here the firmware has the command, and the device has ended
+        // unless it answers, and answers well.
+        self.ended = true;
         let mut fence = 0;
         for _ in 0..20_000 {
             fence = p.vram_read64(fence_vram.at(0));
@@ -799,7 +799,6 @@ impl MesContext {
                 .want(seq));
         }
         let status = p.vram_read64(status_vram.at(0));
-        self.unanswered = false;
         if (status as u32) == 0 {
             return Err(ErrorKind::MesFailed.at(
                 "mes api status in vram",
@@ -807,6 +806,7 @@ impl MesContext {
                 status,
             ));
         }
+        self.ended = false;
         Ok(())
     }
 }

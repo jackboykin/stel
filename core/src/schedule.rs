@@ -17,7 +17,7 @@ use std::{format, panic, vec};
 
 use super::device::Device;
 use super::discovery_defs::OSSSYS_HWID;
-use super::error::{Error, ErrorKind};
+use super::error::ErrorKind;
 use super::iface::IndirectBuffer;
 use super::ih::v7_0::{IH_RING_ENTRIES, IrqEvent, IrqHandler, PlatformIrqIo};
 use super::ih::v7_0_regs::{IH_RB_CNTL, IH_RB_CNTL_WPTR_OVERFLOW_CLEAR};
@@ -41,11 +41,6 @@ const IBS: u64 = 65;
 /// gpu runs first never decides what a word holds.
 const DATA_AT: u64 = IB_AT + MAX_GFX_QUEUE_SLOTS as u64 * IBS * IB_BYTES;
 const DATA_WORDS: u64 = 64;
-
-/// Whether an error is the card's end for the host.
-fn ends_the_card(e: &Error) -> bool {
-    matches!(e.kind, ErrorKind::MesTimeout | ErrorKind::MesFailed)
-}
 
 /// One draw of the seed, named by what it decides and what it is about, so a
 /// change that adds a draw elsewhere moves no other (splitmix64 over a hash
@@ -88,18 +83,15 @@ struct Client {
     queues: Vec<Queue>,
     /// Addresses this client unmapped and has not been handed again.
     stale: BTreeSet<u64>,
+    /// The device ended in the middle of a call for this client, so what
+    /// it held may be half let go. The runner asks nothing more for it and
+    /// never frees what it held.
+    cut: bool,
 }
 
 impl Client {
     fn root(&self) -> u64 {
         self.space.root_pd_addr() & !0xfff
-    }
-
-    /// The core could not take something of this client's away from the
-    /// gpu. The runner then asks nothing more of the space, as the core
-    /// would refuse, and never frees what the client held.
-    fn lost(&self) -> bool {
-        self.space.is_lost()
     }
 }
 
@@ -177,11 +169,7 @@ impl World {
     /// The clients a step may act for.
     fn live(&self) -> Vec<usize> {
         (0..MAX_CLIENTS)
-            .filter(|&c| {
-                self.clients[c]
-                    .as_ref()
-                    .is_some_and(|client| !client.lost())
-            })
+            .filter(|&c| self.clients[c].as_ref().is_some_and(|client| !client.cut))
             .collect()
     }
 
@@ -290,11 +278,12 @@ impl World {
                     mems: vec![],
                     queues: vec![],
                     stale: BTreeSet::new(),
+                    cut: false,
                 });
                 self.log += &format!("{step}: open {c}\n");
             }
             Err(e) => {
-                self.dead |= ends_the_card(&e);
+                self.dead |= self.dev.ended();
                 self.log += &format!("{step}: open {c} refused: {:?}\n", e.kind);
             }
         }
@@ -305,7 +294,7 @@ impl World {
         let has = |world: &World| {
             let client = world.clients[c].as_ref().expect("live");
             (
-                client.lost() || world.dead,
+                client.cut || world.dead,
                 client.queues.len(),
                 client.mems.len(),
             )
@@ -317,12 +306,6 @@ impl World {
             self.free(c, step, 0, false);
         }
         if has(self).0 {
-            // A host that asks anyway: the core keeps a lost space's tables
-            // and its pasid.
-            let client = self.clients[c].as_mut().expect("live");
-            if client.lost() {
-                self.dev.destroy_address_space_in_place(&mut client.space);
-            }
             return;
         }
         let client = self.clients[c].take().expect("live");
@@ -360,7 +343,8 @@ impl World {
                 client.mems.push(Mem { va, blocks: found });
             }
             Err(e) => {
-                self.dead |= ends_the_card(&e);
+                client.cut |= self.dev.ended();
+                self.dead |= client.cut;
                 self.log += &format!("{step}: alloc {c} {blocks} refused: {:?}\n", e.kind);
             }
         }
@@ -368,7 +352,7 @@ impl World {
 
     /// Unmap a mapping, and free each block this was the last holder of.
     /// `together` takes the core's one-call path when nothing is shared.
-    /// A failure leaves the client holding the mapping, lost or not.
+    /// A failure leaves the client holding the mapping, cut or not.
     fn free(&mut self, c: usize, step: u64, m: usize, together: bool) {
         // A client's work on memory is done before the memory is freed, as
         // `vkFreeMemory` requires. Work left stalled on a mapping would run
@@ -399,7 +383,8 @@ impl World {
                 .map(|()| self.dev.free_blocks(&last))
         };
         if let Err(e) = result {
-            self.dead |= ends_the_card(&e);
+            client.cut |= self.dev.ended();
+            self.dead |= client.cut;
             self.log += &format!("{step}: free {c} {:x}: {:?}\n", mem.va, e.kind);
             client.mems.push(mem);
             return;
@@ -436,7 +421,8 @@ impl World {
                 self.log += &format!("{step}: share {from} to {to} at {va:x}\n");
             }
             Err(e) => {
-                self.dead |= ends_the_card(&e);
+                client.cut |= self.dev.ended();
+                self.dead |= client.cut;
                 self.log += &format!("{step}: share {from} to {to} refused: {:?}\n", e.kind);
             }
         }
@@ -456,9 +442,10 @@ impl World {
                 self.log += &format!("{step}: queue {c} on slot {slot}\n");
             }
             Err(e) => {
-                self.dead |= ends_the_card(&e);
-                // A lost space's queue may be the card's still, slot and all.
-                if !client.lost() {
+                client.cut |= self.dev.ended();
+                self.dead |= client.cut;
+                // A cut client's queue may be the card's still, slot and all.
+                if !client.cut {
                     self.free_slots.push(slot);
                 }
                 self.log += &format!("{step}: queue {c} refused: {:?}\n", e.kind);
@@ -486,7 +473,8 @@ impl World {
             !gone
         });
         if let Err(e) = result {
-            self.dead |= ends_the_card(&e);
+            client.cut |= self.dev.ended();
+            self.dead |= client.cut;
             // The slot is not offered again: the card may still hold the queue.
             self.log += &format!("{step}: unqueue {c} slot {slot}: {:?}\n", e.kind);
             return;
@@ -633,12 +621,12 @@ impl World {
 
     /// The card reported a fault, and the host resets it, as the kernel host
     /// does. Only a client's touch of what it does not hold faults, or the
-    /// work of a lost space, whose tables the core could not finish taking
-    /// apart.
+    /// work of a cut client, whose tables the core was taking apart when the
+    /// device ended.
     fn faulted(&mut self, step: u64, pasid: u16, va: u64) {
-        let lost = (self.clients.iter().flatten())
-            .any(|client| client.space.pasid == pasid && client.lost());
-        if !lost && !self.touches.contains(&(pasid, va)) {
+        let cut =
+            (self.clients.iter().flatten()).any(|client| client.space.pasid == pasid && client.cut);
+        if !cut && !self.touches.contains(&(pasid, va)) {
             self.broken.get_or_insert(format!(
                 "the gpu faulted at {va:x} for pasid {pasid}, which no client touched there"
             ));
@@ -671,7 +659,7 @@ impl World {
             return Err(broken.clone());
         }
         self.settle();
-        // A free block is reached by no translation, a lost space's included.
+        // A free block is reached by no translation, a cut client's included.
         // Which blocks are free is asked of the core by taking them all.
         let mut free = vec![VramBlock(0); (self.dev.free_vram_bytes() / BLOCK_SIZE) as usize];
         if self.dev.alloc_blocks(&mut free, false).is_ok() {
@@ -698,10 +686,10 @@ impl World {
                 for (i, &block) in mem.blocks.iter().enumerate() {
                     let va = mem.va + i as u64 * BLOCK_SIZE;
                     *holders.entry(block).or_default() += 1;
-                    // A space maps exactly the blocks it was given; a lost one
-                    // may have let go of some.
+                    // A space maps exactly the blocks it was given; a cut
+                    // client's may have let go of some.
                     let sees = p.gpu_sees(root, va, true);
-                    if sees != Some(block) && !(client.lost() && sees.is_none()) {
+                    if sees != Some(block) && !(client.cut && sees.is_none()) {
                         return Err(format!(
                             "client {c} at {va:x} is given block {block:x} and the gpu sees {:x?}",
                             p.gpu_sees(root, va, true)
@@ -710,16 +698,16 @@ impl World {
                 }
             }
             // What a space gave back, the gpu no longer reaches through it.
-            // A lost one is lost for what it could not give back.
-            for &va in client.stale.iter().filter(|_| !client.lost()) {
+            // A cut client is cut for what it could not give back.
+            for &va in client.stale.iter().filter(|_| !client.cut) {
                 if let Some(block) = p.gpu_sees(root, va, false) {
                     return Err(format!(
                         "client {c} unmapped {va:x} and the gpu still sees block {block:x} there"
                     ));
                 }
             }
-            let lost = client.lost();
-            for queue in client.queues.iter_mut().filter(|_| !lost) {
+            let cut = client.cut;
+            for queue in client.queues.iter_mut().filter(|_| !cut) {
                 let ring = queue.ring.queue();
                 // A ring and its write pointer are the gpu's to read, never to write.
                 for (name, va) in [("ring", ring.ring_va()), ("write pointer", ring.wptr_va())] {
@@ -765,7 +753,7 @@ impl World {
             ));
         }
         // Whatever the gpu may still translate, at its worst, is what the
-        // space holds. A lost space's translations are why it is lost.
+        // space holds. A cut client's translations are why it is cut.
         for reach in p.gpu_may_reach() {
             let whose = self.clients.iter().enumerate().find_map(|(c, client)| {
                 let client = client.as_ref()?;
@@ -790,7 +778,7 @@ impl World {
                 let queue = queue.ring.queue();
                 within(block_of(queue.ring_va()), queue.mem_block.offset())
             });
-            if !held && !client.lost() {
+            if !held && !client.cut {
                 return Err(format!(
                     "client {c}'s gpu may still reach {:x} through {:x}, which the client does not hold",
                     reach.vram, reach.va
@@ -835,11 +823,11 @@ impl World {
     /// What the gpu wrote for submissions whose fence says they are done.
     /// Each fence is read once, so a queue's work lands in its order. A
     /// submission whose fence no longer speaks for it (forged, or its
-    /// client lost) is forgotten.
+    /// client cut) is forgotten.
     fn settle(&mut self) {
         let p = self.dev.platform();
         let honest = (self.clients.iter().flatten())
-            .filter(|client| !client.lost())
+            .filter(|client| !client.cut)
             .flat_map(|client| client.queues.iter())
             .filter(|queue| queue.seen.is_some());
         let fences: BTreeMap<u32, u64> = honest
@@ -856,8 +844,8 @@ impl World {
         }
     }
 
-    /// Close everything; free vram is then what bring-up left, unless a lost
-    /// client keeps some of it or the card died first.
+    /// Close everything; free vram is then what bring-up left, unless the
+    /// card died first.
     fn finish(mut self, steps: u64) -> Result<World, String> {
         // Work submitted is done once the gpu has run, unless no fence speaks
         // for it.
@@ -865,7 +853,7 @@ impl World {
             self.dev.platform().run_gpu();
             let p = self.dev.platform();
             for (c, client) in self.clients.iter().enumerate() {
-                let Some(client) = client.as_ref().filter(|client| !client.lost()) else {
+                let Some(client) = client.as_ref().filter(|client| !client.cut) else {
                     continue;
                 };
                 for queue in client.queues.iter().filter(|queue| queue.seen.is_some()) {
@@ -1097,17 +1085,17 @@ fn each_invariant_refuses_what_it_forbids() {
     world.clients[0].as_mut().unwrap().mems[0].blocks.swap(0, 1);
     broken(&mut world, "is given block");
 
-    // A lost space may have let go of a block, never taken another.
+    // A cut client may have let go of a block, never taken another.
     let mut world = small_world();
     let client = world.clients[0].as_mut().unwrap();
-    client.space.mark_lost();
+    client.cut = true;
     client.mems[0].blocks.swap(0, 1);
     broken(&mut world, "is given block");
 
-    // A block a lost space still reaches, freed.
+    // A block a cut client still reaches, freed.
     let mut world = small_world();
     let client = world.clients[0].as_mut().unwrap();
-    client.space.mark_lost();
+    client.cut = true;
     let block = client.mems[0].blocks[1];
     world
         .dev

@@ -168,15 +168,10 @@ struct OpenState {
 }
 
 impl OpenState {
-    /// Whether the space may be worked on. Not once the card has reset since
-    /// the space was made, nor once the core has lost it (the card may still
-    /// reach what it maps); neither ever turns back.
+    /// Whether the space may be worked on: not once the card has reset
+    /// since the space was made, which never turns back.
     fn usable(&self, epoch: u64) -> bool {
-        if self.state != SpaceState::Live || self.epoch != epoch {
-            return false;
-        }
-        // SAFETY: `space` is initialized while the state is `Live`.
-        !unsafe { self.space.assume_init_ref() }.is_lost()
+        self.state == SpaceState::Live && self.epoch == epoch
     }
 }
 
@@ -222,26 +217,27 @@ impl Card {
         // SAFETY: `dev` is initialized while `live` is true.
         let dev = unsafe { dev.assume_init_mut() };
         let r = f(dev, queue_slots, *epoch);
-        if let Err(e) = &r
-            && self.ended_by(dead, e)
-        {
-            pr_err!("card: mes error ({}); scheduling mode1 reset\n", Show(*e));
+        if self.ended(dead, dev.ended()) {
+            match &r {
+                Err(e) => pr_err!("card: mes error ({}); scheduling mode1 reset\n", Show(*e)),
+                Ok(_) => pr_err!("card: ended; scheduling mode1 reset\n"),
+            }
         }
         r
     }
 
-    /// A scheduler that failed or never answered ends this generation of the
-    /// card: nothing more is asked of it, and a reset is scheduled. Says
-    /// whether `e` was that.
-    fn ended_by(&self, dead: &mut bool, e: &Error) -> bool {
-        let ended = matches!(e.kind, ErrorKind::MesTimeout | ErrorKind::MesFailed);
-        if ended {
+    /// Once the core's device has ended (`Device::ended`), this generation
+    /// of the card is asked nothing more and a reset is scheduled. Says
+    /// whether that is news.
+    fn ended(&self, dead: &mut bool, ended: bool) -> bool {
+        let news = ended && !*dead;
+        if news {
             *dead = true;
             self.fault_pending.store(true, Ordering::Release);
             // SAFETY: `self.drm` outlives `Card`.
             unsafe { stel_glue_schedule_reset(self.drm) };
         }
-        ended
+        news
     }
 
     fn with_open<R>(
@@ -613,7 +609,7 @@ extern "C" fn stel_open_quiesce(p: *mut Card, o: *mut Open, file: *mut DrmFile) 
                         }
                         Err(e) => {
                             pr_err!("close queue: {}\n", Show(e));
-                            c.ended_by(dead, &e);
+                            c.ended(dead, dev.ended());
                             true
                         }
                     };
@@ -711,11 +707,7 @@ extern "C" fn stel_open_map(
     blocks: *const u32,
     count: u32,
     bo_gen: u64,
-    reached_out: *mut bool,
 ) -> c_int {
-    // A mapping that failed and could not be undone either: the space is
-    // lost with the blocks still in its tables.
-    let mut reached = false;
     let r = card(p).with_open(
         open(o),
         |dev, _, epoch, OpenParts { space, maps, .. }| -> Result<(), Error> {
@@ -724,15 +716,11 @@ extern "C" fn stel_open_map(
             }
             maps.reserve(1, GFP_KERNEL)
                 .map_err(|_| ErrorKind::OutOfMemory.at("mapping record", 0u8, 0u8))?;
-            let va = dev
-                .map(space, blocks_of(blocks, count), MemType::Uc)
-                .inspect_err(|_| reached = space.is_lost())?;
+            let va = dev.map(space, blocks_of(blocks, count), MemType::Uc)?;
             maps.push(Mapping { key, va, count }, GFP_KERNEL)
                 .map_err(|_| ErrorKind::OutOfMemory.at("mapping record", 0u8, 0u8))
         },
     );
-    // SAFETY: glue.c passes a writable `reached_out`.
-    unsafe { reached_out.write(reached) };
     match r {
         Ok(()) => 0,
         Err(e) => {
@@ -765,10 +753,12 @@ extern "C" fn stel_open_unmap(p: *mut Card, o: *mut Open, key: u64) -> c_int {
     // SAFETY: `g.dev` and `st.space` are live in the same generation.
     let dev = unsafe { g.dev.assume_init_mut() };
     let space = unsafe { st.space.assume_init_mut() };
-    match dev.unmap(space, m.va, m.count) {
+    let unmapped = dev.unmap(space, m.va, m.count);
+    let ended = dev.ended();
+    c.ended(&mut g.dead, ended);
+    match unmapped {
         Ok(()) => 0,
         Err(e) => {
-            c.ended_by(&mut g.dead, &e);
             pr_err!("unmap: {}\n", Show(e));
             errno(&e)
         }
@@ -842,9 +832,6 @@ pub(crate) fn queue_destroy(
         },
     )?;
     let (bo, err) = outcome;
-    if let Some(e) = &err {
-        card.ended_by(&mut card.inner.lock().dead, e);
-    }
     // SAFETY: `bo` came from `stel_glue_fence_bo_create` on `file`.
     unsafe { stel_glue_fence_bo_release(file, bo, err.is_some()) };
     match err {

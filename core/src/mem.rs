@@ -304,6 +304,26 @@ impl PageCarver {
         Ok(block.page(0))
     }
 
+    /// `N` pages, or none: what was taken goes back if not all can be had.
+    pub fn alloc_pages<const N: usize>(
+        &mut self,
+        vram: &mut BlockAllocator,
+    ) -> Result<[Page; N], Error> {
+        let mut pages = [Page(0); N];
+        for i in 0..N {
+            match self.alloc_page(vram) {
+                Ok(page) => pages[i] = page,
+                Err(e) => {
+                    for &taken in &pages[..i] {
+                        self.free_page(vram, taken);
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        Ok(pages)
+    }
+
     /// Give back `page`. A block whose pages are all free again returns to
     /// `vram`.
     pub fn free_page(&mut self, vram: &mut BlockAllocator, page: Page) {

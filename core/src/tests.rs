@@ -137,7 +137,11 @@ fn gfx12_page_tables_map_2mib_huge_pdes_and_reject_conflicts() {
     let va = space.reserve_va(2).unwrap();
 
     space
-        .map_blocks(&p, &mut vram, &mut carver, va, &[b0, b1], MemType::Uc)
+        .ensure_tables(&p, &mut vram, &mut carver, va, 2)
+        .unwrap();
+    space.map_block(&p, va, b0, MemType::Uc).unwrap();
+    space
+        .map_block(&p, va + BLOCK_SIZE, b1, MemType::Uc)
         .unwrap();
 
     let pde0 = space.read_pdb0_entry(&p, va).unwrap().unwrap();
@@ -154,9 +158,7 @@ fn gfx12_page_tables_map_2mib_huge_pdes_and_reject_conflicts() {
     assert_ne!(MTYPE_NC, MTYPE_UC);
 
     assert_eq!(
-        space
-            .map_blocks(&p, &mut vram, &mut carver, va, &[b0], MemType::Nc)
-            .map_err(|e| e.kind),
+        space.map_block(&p, va, b0, MemType::Nc).map_err(|e| e.kind),
         Err(ErrorKind::MappingConflict)
     );
 
@@ -184,8 +186,9 @@ fn an_address_space_reuses_the_va_it_unmapped() {
         let va = space.reserve_va(1).unwrap();
         assert_eq!(va, first);
         space
-            .map_blocks(&p, &mut vram, &mut carver, va, &[blk], MemType::Nc)
+            .ensure_tables(&p, &mut vram, &mut carver, va, 1)
             .unwrap();
+        space.map_block(&p, va, blk, MemType::Nc).unwrap();
         space.unmap_blocks(&p, va, 1).unwrap();
     }
     space.destroy_in_place(&mut vram, &mut carver);
@@ -544,32 +547,10 @@ fn mode1_reset_fails_if_sos_c2pmsg_81_never_clears() {
     assert_eq!(err.kind, ErrorKind::ResetFailed);
 }
 
+/// Once the scheduler has failed the device has ended: nothing is handed
+/// out again, and nothing more is asked of the card.
 #[test]
-fn failed_tlb_invalidation_does_not_free_blocks_into_gpu_uaf() {
-    let mut dev = Device::bring_up(MockPlatform::new(false, false)).unwrap();
-    let mut space = dev.create_address_space().unwrap();
-    let va = dev
-        .alloc_and_map(&mut space, 1, false, MemType::Uc)
-        .unwrap();
-    let free_before = dev.free_vram_bytes();
-
-    dev.platform().set_fail_next_mes_inv_tlbs(true);
-    let res = dev.unmap_and_free(&mut space, va, 1);
-    assert!(matches!(res, Err(e) if e.kind == ErrorKind::MesFailed));
-    assert_eq!(
-        dev.free_vram_bytes(),
-        free_before,
-        "VRAM block MUST NOT be freed when TLB flush fails"
-    );
-
-    dev.destroy_address_space(space);
-    dev.shutdown().unwrap();
-}
-
-/// A lost space is refused by every call that takes one, and nothing is
-/// asked of the card for it.
-#[test]
-fn a_lost_space_is_refused_before_the_card_is_asked() {
+fn an_ended_device_hands_nothing_out_and_asks_nothing_of_the_card() {
     let mut dev = Device::bring_up(MockPlatform::new(false, false)).unwrap();
     let mut space = dev.create_address_space().unwrap();
     let va = dev
@@ -579,12 +560,13 @@ fn a_lost_space_is_refused_before_the_card_is_asked() {
     let mut blk = [VramBlock(0)];
     dev.alloc_blocks(&mut blk, false).unwrap();
 
+    assert!(!dev.ended());
     dev.platform().set_fail_next_mes_inv_tlbs(true);
-    assert!(dev.unmap(&mut space, va, 1).is_err());
-    assert!(space.is_lost());
+    let failed = dev.map(&mut space, &blk, MemType::Uc);
+    assert_eq!(failed.map_err(|e| e.kind), Err(ErrorKind::MesFailed));
+    assert!(dev.ended());
 
     let (asked, written) = (dev.platform().fallible_calls(), dev.platform().trace());
-    let free = dev.free_vram_bytes();
     let refused = |r: Result<(), Error>| assert_eq!(r.map_err(|e| e.kind), Err(ErrorKind::Lost));
     refused(dev.map(&mut space, &blk, MemType::Uc).map(drop));
     refused(
@@ -595,30 +577,13 @@ fn a_lost_space_is_refused_before_the_card_is_asked() {
     refused(dev.unmap_and_free(&mut space, va, 1));
     refused(dev.create_gfx_queue(&mut space, 1).map(drop));
     refused(dev.destroy_gfx_queue(queue, &mut space));
+    refused(dev.alloc_blocks(&mut [VramBlock(0)], false));
+    refused(dev.create_address_space().map(drop));
+    dev.free_blocks(&blk);
+    dev.destroy_address_space(space);
     assert_eq!(dev.platform().fallible_calls(), asked);
     assert!(dev.platform().trace() == written, "the card was written");
-    assert_eq!(dev.free_vram_bytes(), free);
 
-    dev.free_blocks(&blk);
-    dev.destroy_address_space(space);
-    dev.shutdown().unwrap();
-}
-
-#[test]
-fn an_unconfirmed_map_leaves_no_entry() {
-    let mut dev = Device::bring_up(MockPlatform::new(false, true)).expect("cold bring-up");
-    let mut space = dev.create_address_space().unwrap();
-    let mut blk = [VramBlock(0)];
-    dev.alloc_blocks(&mut blk, false).unwrap();
-    let va = dev.map(&mut space, &blk, MemType::Uc).unwrap();
-    dev.unmap(&mut space, va, 1).unwrap();
-
-    dev.platform().set_fail_next_mes_inv_tlbs(true);
-    assert!(dev.map(&mut space, &blk, MemType::Uc).is_err());
-    assert_eq!(space.mapped_block(dev.platform(), va).unwrap(), None);
-
-    dev.free_blocks(&blk);
-    dev.destroy_address_space(space);
     dev.shutdown().unwrap();
 }
 
