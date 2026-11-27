@@ -87,7 +87,9 @@ impl Opened {
 
 impl Drop for Opened {
     fn drop(&mut self) {
-        let _ = self.log_metrics("closing");
+        if let Err(e) = self.log_metrics("closing") {
+            eprintln!("[stel-vfio] closing: reading metrics: {e}");
+        }
         // A fault nothing waited on would otherwise go unseen. A clean close
         // holds none, and its idle engines are nothing to show.
         if let Some(card) = self.card.as_mut()
