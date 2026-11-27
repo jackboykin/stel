@@ -45,7 +45,7 @@ use super::super::nbif::v6_3_1_regs::{
 use super::super::platform::{LogLevel, Platform, field_set, ring_doorbell, rreg32, wreg32};
 use super::super::props::IpTable;
 use super::super::reg::Reg;
-use super::super::vm::MAX_VM_PFN;
+use super::super::vm::{AddressSpace, MAX_VM_PFN};
 use super::v12_api_defs::{
     AMD_PRIORITY_LEVEL_NORMAL, API_FRAME_SIZE_IN_DWORDS, MES_ADD_QUEUE_API_STATUS,
     MES_ADD_QUEUE_DOORBELL_OFFSET, MES_ADD_QUEUE_MAP_LEGACY_KQ, MES_ADD_QUEUE_MQD_ADDR,
@@ -576,6 +576,43 @@ impl MesContext {
 
         let status_off = core::mem::offset_of!(MesInvTlbs, api_status);
         self.submit_and_poll(p, ips, gmc, PIPE_KIQ, as_bytes(&pkt), status_off)
+    }
+
+    /// Take `count` blocks' entries from `va` of `space` away from the gpu:
+    /// the queues suspended if the space has any, the entries cleared, the
+    /// hdp and the tlbs flushed, the queues resumed. This is the one way an
+    /// entry the gpu could have walked leaves a space. If any of it fails
+    /// the gpu may still reach what was mapped, and the space is lost.
+    pub fn revoke<P: Platform>(
+        &mut self,
+        p: &P,
+        ips: &IpTable,
+        gmc: &GmcConfig,
+        space: &mut AddressSpace,
+        va: u64,
+        count: usize,
+    ) -> Result<(), Error> {
+        let suspended = space.has_active_queues();
+        let mut revoked = if suspended {
+            self.suspend_gang(p, ips, gmc, 0, 0)
+        } else {
+            Ok(())
+        };
+        if revoked.is_ok() {
+            revoked = space
+                .unmap_blocks(p, va, count)
+                .and_then(|()| flush_hdp(p, ips))
+                .and_then(|()| self.invalidate_tlbs(p, ips, gmc, space.pasid));
+            // Every process's queues were suspended with this one's, and
+            // run again whatever became of the entries.
+            if suspended {
+                revoked = revoked.and(self.resume_gang(p, ips, gmc, 0, 0));
+            }
+        }
+        if revoked.is_err() {
+            space.mark_lost();
+        }
+        revoked
     }
 
     pub fn shutdown<P: Platform>(

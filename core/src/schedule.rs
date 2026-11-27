@@ -69,15 +69,18 @@ struct Client {
     queues: Vec<Queue>,
     /// Addresses this client unmapped and has not been handed again.
     stale: BTreeSet<u64>,
-    /// The core could not finish taking something of this client's down. As
-    /// the kernel host does, the runner then asks nothing more of the space
-    /// and never frees what it held: the gpu may still reach it.
-    lost: bool,
 }
 
 impl Client {
     fn root(&self) -> u64 {
         self.space.root_pd_addr() & !0xfff
+    }
+
+    /// The core could not take something of this client's away from the
+    /// gpu. The runner then asks nothing more of the space, as the core
+    /// would refuse, and never frees what the client held.
+    fn lost(&self) -> bool {
+        self.space.is_lost()
     }
 }
 
@@ -127,7 +130,11 @@ impl World {
     /// The clients a step may act for.
     fn live(&self) -> Vec<usize> {
         (0..MAX_CLIENTS)
-            .filter(|&c| self.clients[c].as_ref().is_some_and(|client| !client.lost))
+            .filter(|&c| {
+                self.clients[c]
+                    .as_ref()
+                    .is_some_and(|client| !client.lost())
+            })
             .collect()
     }
 
@@ -204,7 +211,6 @@ impl World {
                     mems: vec![],
                     queues: vec![],
                     stale: BTreeSet::new(),
-                    lost: false,
                 });
                 let _ = writeln!(self.log, "{step}: open {c}");
             }
@@ -220,7 +226,7 @@ impl World {
         let has = |world: &World| {
             let client = world.clients[c].as_ref().expect("live");
             (
-                client.lost || world.dead,
+                client.lost() || world.dead,
                 client.queues.len(),
                 client.mems.len(),
             )
@@ -232,6 +238,12 @@ impl World {
             self.free(c, step, 0, false);
         }
         if has(self).0 {
+            // A host that asks anyway: the core keeps a lost space's tables
+            // and its pasid.
+            let client = self.clients[c].as_mut().expect("live");
+            if client.lost() {
+                self.dev.destroy_address_space_in_place(&mut client.space);
+            }
             return;
         }
         let client = self.clients[c].take().expect("live");
@@ -246,12 +258,10 @@ impl World {
             .alloc_and_map(&mut client.space, blocks, adjacent, MemType::Uc)
         {
             Ok(va) => {
-                let root = client.root();
+                let (root, p) = (client.root(), self.dev.platform());
                 let found: Vec<u64> = (0..u64::from(blocks))
                     .map(|i| {
-                        self.dev
-                            .platform()
-                            .gpu_sees(root, va + i * BLOCK_SIZE, false)
+                        p.gpu_sees(root, va + i * BLOCK_SIZE, false)
                             .unwrap_or(u64::MAX)
                     })
                     .collect();
@@ -279,6 +289,7 @@ impl World {
 
     /// Unmap a mapping, and free each block this was the last holder of.
     /// `together` takes the core's one-call path when nothing is shared.
+    /// A failure leaves the client holding the mapping, lost or not.
     fn free(&mut self, c: usize, step: u64, m: usize, together: bool) {
         let client = self.clients[c].as_mut().expect("live");
         let mem = client.mems.swap_remove(m);
@@ -298,13 +309,8 @@ impl World {
         };
         if let Err(e) = result {
             self.dead |= ends_the_card(&e);
-            let _ = writeln!(
-                self.log,
-                "{step}: free {c} {:x}: {:?}, lost",
-                mem.va, e.kind
-            );
+            let _ = writeln!(self.log, "{step}: free {c} {:x}: {:?}", mem.va, e.kind);
             client.mems.push(mem);
-            client.lost = true;
             return;
         }
         for (i, block) in mem.blocks.iter().enumerate() {
@@ -364,7 +370,10 @@ impl World {
             }
             Err(e) => {
                 self.dead |= ends_the_card(&e);
-                self.free_slots.push(slot);
+                // A lost space's queue may be the card's still, slot and all.
+                if !client.lost() {
+                    self.free_slots.push(slot);
+                }
                 let _ = writeln!(self.log, "{step}: queue {c} refused: {:?}", e.kind);
             }
         }
@@ -382,10 +391,9 @@ impl World {
             // The slot is not offered again: the card may still hold the queue.
             let _ = writeln!(
                 self.log,
-                "{step}: unqueue {c} slot {}: {:?}, lost",
+                "{step}: unqueue {c} slot {}: {:?}",
                 queue.slot, e.kind
             );
-            client.lost = true;
             return;
         }
         self.free_slots.push(queue.slot);
@@ -482,7 +490,7 @@ impl World {
                     // A space maps exactly the blocks it was given; a lost one
                     // may have let go of some.
                     let sees = p.gpu_sees(root, va, true);
-                    if sees != Some(block) && !(client.lost && sees.is_none()) {
+                    if sees != Some(block) && !(client.lost() && sees.is_none()) {
                         return Err(format!(
                             "client {c} at {va:x} is given block {block:x} and the gpu sees {:x?}",
                             p.gpu_sees(root, va, true)
@@ -491,14 +499,16 @@ impl World {
                 }
             }
             // What a space gave back, the gpu no longer reaches through it.
-            for &va in &client.stale {
+            // A lost one is lost for what it could not give back.
+            for &va in client.stale.iter().filter(|_| !client.lost()) {
                 if let Some(block) = p.gpu_sees(root, va, false) {
                     return Err(format!(
                         "client {c} unmapped {va:x} and the gpu still sees block {block:x} there"
                     ));
                 }
             }
-            for queue in client.queues.iter_mut().filter(|_| !client.lost) {
+            let lost = client.lost();
+            for queue in client.queues.iter_mut().filter(|_| !lost) {
                 let ring = queue.ring.queue();
                 // A ring and its write pointer are the gpu's to read, never to write.
                 for (name, va) in [("ring", ring.ring_va()), ("write pointer", ring.wptr_va())] {
@@ -719,7 +729,7 @@ fn each_invariant_refuses_what_it_forbids() {
     // A lost space may have let go of a block, never taken another.
     let mut world = small_world();
     let client = world.clients[0].as_mut().unwrap();
-    client.lost = true;
+    client.space.mark_lost();
     client.mems[0].blocks.swap(0, 1);
     broken(&mut world, "is given block");
 

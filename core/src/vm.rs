@@ -125,6 +125,10 @@ pub struct AddressSpace {
     pt_pages: [u64; MAX_TRACKED_PT_PAGES],
     pt_count: usize,
     active_queues: u32,
+    /// Something of this space could not be taken away from the gpu, which
+    /// may still reach it. Nothing the space mapped is reused before the
+    /// card is reset, and every later call on the space is refused.
+    lost: bool,
 }
 
 impl AddressSpace {
@@ -197,6 +201,23 @@ impl AddressSpace {
         self.active_queues > 0
     }
 
+    #[inline]
+    pub const fn is_lost(&self) -> bool {
+        self.lost
+    }
+
+    pub(super) fn mark_lost(&mut self) {
+        self.lost = true;
+    }
+
+    /// Refuses a lost space.
+    pub(super) fn usable(&self) -> Result<(), Error> {
+        if self.lost {
+            return Err(ErrorKind::Lost.at("address space of pasid", self.pasid, 0u8));
+        }
+        Ok(())
+    }
+
     pub(super) fn note_queue_added(&mut self) {
         self.active_queues = self.active_queues.saturating_add(1);
     }
@@ -221,6 +242,18 @@ impl AddressSpace {
         let count = u32::try_from(num_blocks).map_err(|_| full())?;
         let first = self.va.alloc_contiguous(count).map_err(|_| full())?;
         Ok(USER_VA_BASE + first.offset())
+    }
+
+    /// Give back `num_blocks` of address from `va` that were reserved and
+    /// never mapped.
+    pub(super) fn release_va(&mut self, va: u64, num_blocks: usize) {
+        let Some(first) = va.checked_sub(USER_VA_BASE) else {
+            return;
+        };
+        for i in 0..num_blocks as u64 {
+            let block = (first / BLOCK_SIZE).wrapping_add(i);
+            self.va.free_block(VramBlock(block as u32));
+        }
     }
 
     pub fn map_blocks<P: Platform>(
@@ -293,9 +326,7 @@ impl AddressSpace {
             if let Some(pdb0_entry_off) = self.lookup_pdb0_entry_offset(p, cur_va)? {
                 p.vram_write64(pdb0_entry_off, 0)?;
             }
-            if let Some(blk) = cur_va.checked_sub(USER_VA_BASE) {
-                self.va.free_block(VramBlock((blk / BLOCK_SIZE) as u32));
-            }
+            self.release_va(cur_va, 1);
         }
         Ok(())
     }

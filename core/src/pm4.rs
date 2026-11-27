@@ -592,18 +592,17 @@ impl GfxQueue {
         queue_slot: u32,
     ) -> Result<Self, Error> {
         let mem_block = ctx.vram.alloc_block()?;
-        match Self::create_with_block(ctx, space, queue_slot, mem_block) {
-            Ok(q) => Ok(q),
-            Err(e) => {
+        Self::create_with_block(ctx, space, queue_slot, mem_block).inspect_err(|_| {
+            if !space.is_lost() {
                 ctx.vram.free_block(mem_block);
-                Err(e)
             }
-        }
+        })
     }
 
     /// Map caller-owned `mem_block` into `space`, initialize `v12_gfx_mqd`, and
-    /// register the queue with MES 12. On error `mem_block` stays unmapped and
-    /// still belongs to the caller.
+    /// register the queue with MES 12. On error `mem_block` still belongs to
+    /// the caller, unmapped, unless undoing the mapping lost the space: then
+    /// the gpu may reach the block, and it is not to be freed.
     pub fn create_with_block<P: Platform>(
         ctx: &mut QueueCtx<'_, P>,
         space: &mut AddressSpace,
@@ -620,7 +619,7 @@ impl GfxQueue {
         let mqd_vram = match ctx.carver.alloc_page(ctx.vram) {
             Ok(o) => o,
             Err(e) => {
-                let _ = space.unmap_blocks(ctx.p, base_va, 1);
+                space.release_va(base_va, 1);
                 return Err(e);
             }
         };
@@ -628,7 +627,7 @@ impl GfxQueue {
             Ok(o) => o,
             Err(e) => {
                 ctx.carver.free_pages(ctx.vram, mqd_vram, 1);
-                let _ = space.unmap_blocks(ctx.p, base_va, 1);
+                space.release_va(base_va, 1);
                 return Err(e);
             }
         };
@@ -637,7 +636,7 @@ impl GfxQueue {
             Err(e) => {
                 ctx.carver.free_pages(ctx.vram, gang_ctx_vram, 1);
                 ctx.carver.free_pages(ctx.vram, mqd_vram, 1);
-                let _ = space.unmap_blocks(ctx.p, base_va, 1);
+                space.release_va(base_va, 1);
                 return Err(e);
             }
         };
@@ -647,11 +646,12 @@ impl GfxQueue {
         if let Err(e) = write_queue_ptb(ctx, ptb_vram, mem_block)
             .and_then(|()| space.map_ptb(ctx.p, ctx.vram, ctx.carver, base_va, ptb_vram))
         {
+            // The table never hung from the space: its last write is the
+            // entry that hangs it.
             ctx.carver.free_pages(ctx.vram, ptb_vram, 1);
             ctx.carver.free_pages(ctx.vram, gang_ctx_vram, 1);
             ctx.carver.free_pages(ctx.vram, mqd_vram, 1);
-            // Nothing was mapped: this only returns the va.
-            let _ = space.unmap_blocks(ctx.p, base_va, 1);
+            space.release_va(base_va, 1);
             return Err(e);
         }
 
@@ -665,9 +665,17 @@ impl GfxQueue {
         };
 
         if let Err(e) = register_queue(ctx, space, &q) {
-            ctx.carver.free_pages(ctx.vram, gang_ctx_vram, 1);
-            ctx.carver.free_pages(ctx.vram, mqd_vram, 1);
-            rollback_block_map(ctx, space, base_va, ptb_vram);
+            // Another queue of the space may have walked the table by now,
+            // and the firmware may hold this one's pages if its answer was
+            // what failed: all of it is free only once the table is revoked.
+            if (ctx.mes)
+                .revoke(ctx.p, ctx.ips, ctx.gmc, space, base_va, 1)
+                .is_ok()
+            {
+                ctx.carver.free_pages(ctx.vram, ptb_vram, 1);
+                ctx.carver.free_pages(ctx.vram, gang_ctx_vram, 1);
+                ctx.carver.free_pages(ctx.vram, mqd_vram, 1);
+            }
             return Err(e);
         }
 
@@ -705,9 +713,7 @@ impl GfxQueue {
         self.mem_block.offset() + OFF_FENCE
     }
 
-    /// Unmap the queue from MES, clear its mapping, flush TLBs, and release its
-    /// VRAM. If MES removal or TLB invalidation fails, VRAM is intentionally
-    /// leaked rather than reused while the GPU may still touch it.
+    /// `destroy_unmapped`, and the block freed with it.
     pub fn destroy<P: Platform>(
         self,
         ctx: &mut QueueCtx<'_, P>,
@@ -718,28 +724,28 @@ impl GfxQueue {
         Ok(())
     }
 
-    /// Unmap the queue from MES, clear its mapping, flush TLBs, free internal
-    /// carved pages, and return `mem_block` to the caller when it is safe to
-    /// release. On error the GPU may still touch the block and pages, so none
-    /// are freed or returned.
+    /// Remove the queue from the scheduler, revoke its mapping, free its
+    /// carved pages, and return `mem_block` to the caller, which is then safe
+    /// to release. On an error the gpu may still touch the block and the
+    /// pages: none are freed or returned, and the space is lost.
     pub fn destroy_unmapped<P: Platform>(
         self,
         ctx: &mut QueueCtx<'_, P>,
         space: &mut AddressSpace,
     ) -> Result<VramBlock, Error> {
-        ctx.mes.remove_gfx_queue(
+        let removed = ctx.mes.remove_gfx_queue(
             ctx.p,
             ctx.ips,
             ctx.gmc,
             self.doorbell_dword,
             ctx.gmc.vram_to_mc(self.gang_ctx_vram),
-        )?;
+        );
+        if let Err(e) = removed {
+            space.mark_lost();
+            return Err(e);
+        }
         space.note_queue_removed();
-
-        space.unmap_blocks(ctx.p, self.base_va, 1)?;
-        flush_hdp(ctx.p, ctx.ips)?;
-        ctx.mes
-            .invalidate_tlbs(ctx.p, ctx.ips, ctx.gmc, space.pasid)?;
+        (ctx.mes).revoke(ctx.p, ctx.ips, ctx.gmc, space, self.base_va, 1)?;
 
         ctx.carver.free_pages(ctx.vram, self.gang_ctx_vram, 1);
         ctx.carver.free_pages(ctx.vram, self.mqd_vram, 1);
@@ -793,18 +799,6 @@ fn register_queue<P: Platform>(
         vm_context_cntl: ctx.gmc.vm_cntx_cntl,
     };
     ctx.mes.add_gfx_queue(ctx.p, ctx.ips, ctx.gmc, &params)
-}
-
-fn rollback_block_map<P: Platform>(
-    ctx: &mut QueueCtx<'_, P>,
-    space: &mut AddressSpace,
-    va: u64,
-    ptb_vram: u64,
-) {
-    // Only called before `add_gfx_queue` succeeds, so no GPU queue can observe it.
-    if space.unmap_blocks(ctx.p, va, 1).is_ok() {
-        ctx.carver.free_pages(ctx.vram, ptb_vram, 1);
-    }
 }
 
 fn init_gfx_mqd<P: Platform>(p: &P, gmc: &GmcConfig, q: &GfxQueue) -> Result<(), Error> {

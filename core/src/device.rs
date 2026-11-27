@@ -371,6 +371,7 @@ impl<P: Platform> Device<P> {
         contiguous: bool,
         mtype: MemType,
     ) -> Result<u64, Error> {
+        space.usable()?;
         if count > self.vram.free_blocks() {
             return Err(ErrorKind::OutOfVram
                 .at("free vram blocks", 0u8, self.vram.free_blocks())
@@ -379,7 +380,7 @@ impl<P: Platform> Device<P> {
         let va = space.reserve_va(count as usize)?;
         let run = match contiguous.then(|| self.vram.alloc_contiguous(count)) {
             Some(Err(e)) => {
-                let _ = space.unmap_blocks(&self.platform, va, count as usize);
+                space.release_va(va, count as usize);
                 return Err(e);
             }
             run => run.and_then(Result::ok),
@@ -403,20 +404,17 @@ impl<P: Platform> Device<P> {
                     .inspect_err(|_| self.vram.free_block(blk))
             });
             if let Err(e) = mapped {
-                // Nothing has used the mapping yet; its blocks go straight
-                // back, with the rest of the run, and the va it did not reach.
-                self.release_mapped(space, va, i);
+                // The rest of the run was never mapped, nor the address past here.
                 if let Some(first) = run {
                     (i + 1..count).for_each(|j| self.vram.free_block(VramBlock(first.0 + j)));
                 }
-                let rest = va + i as u64 * BLOCK_SIZE;
-                let _ = space.unmap_blocks(&self.platform, rest, (count - i) as usize);
+                space.release_va(at, (count - i) as usize);
+                self.take_back(space, va, i);
                 return Err(e);
             }
         }
-
         if let Err(e) = self.show_mappings(space) {
-            self.release_mapped(space, va, count);
+            self.take_back(space, va, count);
             return Err(e);
         }
         Ok(va)
@@ -432,14 +430,18 @@ impl<P: Platform> Device<P> {
         mes.invalidate_tlbs(&self.platform, &self.props.ips, &self.gmc, space.pasid)
     }
 
-    fn release_mapped(&mut self, space: &mut AddressSpace, va: u64, count: u32) {
-        for i in 0..count {
-            let at = va + i as u64 * BLOCK_SIZE;
-            if let Ok(Some(blk)) = space.mapped_block(&self.platform, at)
-                && space.unmap_blocks(&self.platform, at, 1).is_ok()
-            {
-                self.vram.free_block(blk);
-            }
+    /// Undo a mapping whose address was never handed out. A client's buffer
+    /// can touch any address of its space, so the gpu may have walked the
+    /// entries all the same: they go as any mapping goes, and the blocks are
+    /// free only once they have. If they cannot, the space is lost and
+    /// keeps them.
+    fn take_back(&mut self, space: &mut AddressSpace, va: u64, count: u32) {
+        if let Err(e) = self.unmap_and_free(space, va, count) {
+            self.platform.log(
+                LogLevel::Error,
+                format_args!("a mapping left half made could not be undone: {e}"),
+            );
+            space.mark_lost();
         }
     }
 
@@ -452,6 +454,7 @@ impl<P: Platform> Device<P> {
         va: u64,
         count: u32,
     ) -> Result<(), Error> {
+        space.usable()?;
         let mut done = 0;
         while done < count {
             let batch = (count - done).min(FREE_BATCH as u32);
@@ -511,6 +514,7 @@ impl<P: Platform> Device<P> {
         blocks: &[VramBlock],
         mtype: MemType,
     ) -> Result<u64, Error> {
+        space.usable()?;
         let va = space.reserve_va(blocks.len())?;
         let mapped = space.map_blocks(
             &self.platform,
@@ -521,40 +525,36 @@ impl<P: Platform> Device<P> {
             mtype,
         );
         if let Err(e) = mapped.and_then(|()| self.show_mappings(space)) {
-            // No one holds the va yet, so nothing has used the entries: they go
-            // straight away, and the blocks are free to leave with the caller.
-            let _ = space.unmap_blocks(&self.platform, va, blocks.len());
+            // The blocks leave with the caller, who frees none of them if
+            // undoing this lost the space.
+            if let Err(undo) = self.unmap(space, va, blocks.len() as u32) {
+                self.platform.log(
+                    LogLevel::Error,
+                    format_args!("a mapping left half made could not be undone: {undo}"),
+                );
+            }
             return Err(e);
         }
         Ok(va)
     }
 
-    /// Suspend the queues, clear the entries of `count` blocks from `va`,
-    /// flush the hdp and tlbs, resume.
-    /// The blocks stay allocated; once no space maps them they may be freed.
+    /// Take the entries of `count` blocks from `va` away from the gpu
+    /// (`MesContext::revoke`). The blocks stay allocated; once no space maps
+    /// them they may be freed. On an error the space is lost.
     pub fn unmap(&mut self, space: &mut AddressSpace, va: u64, count: u32) -> Result<(), Error> {
+        space.usable()?;
         let mes =
             self.mes
                 .as_mut()
                 .ok_or(ErrorKind::InvalidArgument.at("mes context live", 0u8, 0u8))?;
-        let suspended = space.has_active_queues();
-        if suspended {
-            mes.suspend_gang(&self.platform, &self.props.ips, &self.gmc, 0, 0)?;
-        }
-
-        let unmap_flush_res = (|| -> Result<(), Error> {
-            space.unmap_blocks(&self.platform, va, count as usize)?;
-            nbif6::flush_hdp(&self.platform, &self.props.ips)?;
-            mes.invalidate_tlbs(&self.platform, &self.props.ips, &self.gmc, space.pasid)
-        })();
-
-        let resume_res = if suspended {
-            mes.resume_gang(&self.platform, &self.props.ips, &self.gmc, 0, 0)
-        } else {
-            Ok(())
-        };
-        unmap_flush_res?;
-        resume_res
+        mes.revoke(
+            &self.platform,
+            &self.props.ips,
+            &self.gmc,
+            space,
+            va,
+            count as usize,
+        )
     }
 
     pub fn create_gfx_queue(
@@ -562,6 +562,7 @@ impl<P: Platform> Device<P> {
         space: &mut AddressSpace,
         slot: u32,
     ) -> Result<GfxQueue, Error> {
+        space.usable()?;
         let mes =
             self.mes
                 .as_mut()
@@ -583,6 +584,7 @@ impl<P: Platform> Device<P> {
         slot: u32,
         mem_block: VramBlock,
     ) -> Result<GfxQueue, Error> {
+        space.usable()?;
         let mes =
             self.mes
                 .as_mut()
@@ -613,6 +615,7 @@ impl<P: Platform> Device<P> {
         queue: GfxQueue,
         space: &mut AddressSpace,
     ) -> Result<(), Error> {
+        space.usable()?;
         let mes =
             self.mes
                 .as_mut()
@@ -633,6 +636,7 @@ impl<P: Platform> Device<P> {
         queue: GfxQueue,
         space: &mut AddressSpace,
     ) -> Result<VramBlock, Error> {
+        space.usable()?;
         let mes =
             self.mes
                 .as_mut()
@@ -648,13 +652,17 @@ impl<P: Platform> Device<P> {
         queue.destroy_unmapped(&mut ctx, space)
     }
 
-    pub fn destroy_address_space(&mut self, space: AddressSpace) {
-        self.pasids.free(space.pasid);
-        space.destroy(&mut self.vram, &mut self.carver);
+    /// Give back a space's tables and its pasid. A lost space keeps both:
+    /// the gpu may still walk the tables, under that pasid.
+    pub fn destroy_address_space(&mut self, mut space: AddressSpace) {
+        self.destroy_address_space_in_place(&mut space);
     }
 
     #[inline(never)]
     pub fn destroy_address_space_in_place(&mut self, space: &mut AddressSpace) {
+        if space.is_lost() {
+            return;
+        }
         self.pasids.free(space.pasid);
         space.destroy_in_place(&mut self.vram, &mut self.carver);
     }
