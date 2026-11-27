@@ -9,6 +9,7 @@
 mod decode;
 mod exec;
 mod image;
+mod math;
 mod valu;
 
 use stel_compiler::gfx12::isa_defs as d;

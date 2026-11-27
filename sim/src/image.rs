@@ -14,7 +14,7 @@
 use stel_core::gc::v12_0_regs as r;
 use stel_core::gc::v12_0_rsrc_defs as d;
 
-use crate::{SimError, field};
+use crate::{SimError, field, math};
 
 const FORMAT_8_UINT: u32 = 5;
 const FORMAT_16_UINT: u32 = 11;
@@ -105,7 +105,8 @@ impl Format {
         for (&ch, bytes) in c.iter().zip(out.chunks_exact_mut(n)).take(self.channels) {
             let v = match self.number {
                 Number::Unorm => {
-                    (f32::from_bits(ch).clamp(0.0, 1.0) * self.unorm_max()).round_ties_even() as u32
+                    math::round_ties_even_f32(f32::from_bits(ch).clamp(0.0, 1.0) * self.unorm_max())
+                        as u32
                 }
                 _ => ch,
             };
@@ -306,12 +307,12 @@ pub fn sample(
     [s, tc, a]: [f32; 3],
     mut fetch: impl FnMut(u64, &mut [u8]) -> Result<(), SimError>,
 ) -> Result<[u32; 4], SimError> {
-    if samp.trunc && t.array && a.fract() != 0.0 {
+    if samp.trunc && t.array && math::fract_f32(a) != 0.0 {
         return Err(unsupported(format!(
             "layer {a} under coordinate truncation, which some cards truncate"
         )));
     }
-    let l = a.round_ties_even().clamp(0.0, (t.layers - 1) as f32) as u32;
+    let l = math::round_ties_even_f32(a).clamp(0.0, (t.layers - 1) as f32) as u32;
     let (u, v) = (s * t.width as f32, tc * t.height as f32);
     let mut texel = |x: f32, y: f32| -> Result<[u32; 4], SimError> {
         let mut b = [0u8; 16];
@@ -320,12 +321,12 @@ pub fn sample(
         Ok(t.format.decode(b))
     };
     if samp.filter == Filter::Nearest {
-        return Ok(t.swizzle(texel(u.floor(), v.floor())?));
+        return Ok(t.swizzle(texel(math::floor_f32(u), math::floor_f32(v))?));
     }
     if t.format.number == Number::Uint {
         return Err(unsupported("linear filtering of integers".into()));
     }
-    let (x0, y0) = ((u - 0.5).floor(), (v - 0.5).floor());
+    let (x0, y0) = (math::floor_f32(u - 0.5), math::floor_f32(v - 0.5));
     let (al, be) = (u - 0.5 - x0, v - 0.5 - y0);
     let mut sum = [0f32; 4];
     for (dx, dy, wt) in [

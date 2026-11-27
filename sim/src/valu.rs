@@ -7,6 +7,7 @@
 
 use crate::SimError;
 use crate::decode::Op::{self, *};
+use crate::math;
 
 const SIGN: u32 = 0x8000_0000;
 const QUIET: u32 = 0x0040_0000;
@@ -122,8 +123,8 @@ fn turns(fp: Fp, a: u32, cos: bool) -> u32 {
     if x.is_infinite() {
         return DEFAULT_NAN;
     }
-    let t = x.fract();
-    let q = (t * 4.0).round();
+    let t = math::fract_f64(x);
+    let q = math::round_f64(t * 4.0);
     let r = t - q * 0.25;
     let k = (q as i64 + i64::from(cos)).rem_euclid(4);
     if r == 0.0 {
@@ -134,12 +135,12 @@ fn turns(fp: Fp, a: u32, cos: bool) -> u32 {
             _ => 0,
         };
     }
-    let th = std::f64::consts::TAU * r;
+    let th = core::f64::consts::TAU * r;
     let v = match k {
-        0 => th.sin(),
-        1 => th.cos(),
-        2 => -th.sin(),
-        _ => -th.cos(),
+        0 => math::sin_reduced(th),
+        1 => math::cos_reduced(th),
+        2 => -math::sin_reduced(th),
+        _ => -math::cos_reduced(th),
     };
     fp.output((v as f32).to_bits())
 }
@@ -289,7 +290,7 @@ fn float_op(op: Op, s: [u32; 3], fp: Fp) -> Option<u32> {
         VSubF32 => arith(fp, [a, b], |[x, y]| x - y),
         VSubrevF32 => arith(fp, [a, b], |[x, y]| y - x),
         VMulF32 => arith(fp, [a, b], |[x, y]| x * y),
-        VFmacF32 | VFmaF32 => arith(fp, [a, b, c], |[x, y, z]| x.mul_add(y, z)),
+        VFmacF32 | VFmaF32 => arith(fp, [a, b, c], |[x, y, z]| math::fma_f32(x, y, z)),
         VMinNumF32 => min_max(fp, a, b, false),
         VMaxNumF32 => min_max(fp, a, b, true),
         VCvtF32I32 => fp.output((a as i32 as f32).to_bits()),
@@ -297,15 +298,15 @@ fn float_op(op: Op, s: [u32; 3], fp: Fp) -> Option<u32> {
         // §16.8: out of range saturates, NaN converts to 0; Rust's `as` is that.
         VCvtU32F32 => f(fp.input(a)) as u32,
         VCvtI32F32 => f(fp.input(a)) as i32 as u32,
-        VTruncF32 => round(fp, a, f32::trunc),
-        VCeilF32 => round(fp, a, f32::ceil),
-        VRndneF32 => round(fp, a, f32::round_ties_even),
-        VFloorF32 => round(fp, a, f32::floor),
-        VExpF32 => approx(a, f64::exp2),
-        VLogF32 => approx(a, f64::log2),
+        VTruncF32 => round(fp, a, math::trunc_f32),
+        VCeilF32 => round(fp, a, math::ceil_f32),
+        VRndneF32 => round(fp, a, math::round_ties_even_f32),
+        VFloorF32 => round(fp, a, math::floor_f32),
+        VExpF32 => approx(a, math::exp2_f64),
+        VLogF32 => approx(a, math::log2_f64),
         VRcpF32 => approx(a, |x| 1.0 / x),
-        VRsqF32 => approx(a, |x| 1.0 / x.sqrt()),
-        VSqrtF32 => approx(a, f64::sqrt),
+        VRsqF32 => approx(a, |x| 1.0 / math::sqrt_f64(x)),
+        VSqrtF32 => approx(a, math::sqrt_f64),
         VSinF32 => turns(fp, a, false),
         VCosF32 => turns(fp, a, true),
         _ => return None,
