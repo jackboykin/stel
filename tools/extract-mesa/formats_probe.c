@@ -28,60 +28,79 @@
  * copy, no acceleration structures, no video, no texture compression
  * emulation (no ETC or ASTC format is asked about). */
 struct radv_physical_device {
-   struct radeon_info info;
-   bool emulate_etc2, emulate_astc, video_decode_enabled, video_encode_enabled;
-   int enc_hw_ver;
+	struct radeon_info info;
+	bool emulate_etc2, emulate_astc, video_decode_enabled, video_encode_enabled;
+	int enc_hw_ver;
 };
 #define RADV_VIDEO_ENC_HW_5 5
-static bool radv_compute_queue_enabled(const struct radv_physical_device *p) { return false; }
-static bool radv_transfer_queue_enabled(const struct radv_physical_device *p) { return false; }
-static bool radv_host_image_copy_enabled(const struct radv_physical_device *p) { return false; }
-static bool vk_acceleration_struct_vtx_format_supported(VkFormat f) { return false; }
-static VkFormat vk_texcompress_etc2_emulation_format(VkFormat f) { return VK_FORMAT_UNDEFINED; }
-static VkFormat vk_texcompress_astc_emulation_format(VkFormat f) { return VK_FORMAT_UNDEFINED; }
+static bool radv_compute_queue_enabled(const struct radv_physical_device *p)
+{
+	return false;
+}
+static bool radv_transfer_queue_enabled(const struct radv_physical_device *p)
+{
+	return false;
+}
+static bool radv_host_image_copy_enabled(const struct radv_physical_device *p)
+{
+	return false;
+}
+static bool vk_acceleration_struct_vtx_format_supported(VkFormat f)
+{
+	return false;
+}
+static VkFormat vk_texcompress_etc2_emulation_format(VkFormat f)
+{
+	return VK_FORMAT_UNDEFINED;
+}
+static VkFormat vk_texcompress_astc_emulation_format(VkFormat f)
+{
+	return VK_FORMAT_UNDEFINED;
+}
 
 /* gen_enum_to_str.py's extension numbers, as the formats they add say. */
 #define _VK_KHR_sampler_ycbcr_conversion_number VK_ENUM_EXTENSION(VK_FORMAT_G8B8G8R8_422_UNORM)
-#define _VK_EXT_ycbcr_2plane_444_formats_number \
-   VK_ENUM_EXTENSION(VK_FORMAT_G8_B8R8_2PLANE_444_UNORM_EXT)
+#define _VK_EXT_ycbcr_2plane_444_formats_number                                                    \
+	VK_ENUM_EXTENSION(VK_FORMAT_G8_B8R8_2PLANE_444_UNORM_EXT)
 
 #include "bodies.c"
 #include "asked.h"
 
 int main(void)
 {
-   struct radv_physical_device pdev = {
-      .info = { .gfx_level = GFX12, .family = CHIP_GFX1201 },
-   };
-   static const VkFormat asked[] = {
+	struct radv_physical_device pdev = {
+		.info = {.gfx_level = GFX12, .family = CHIP_GFX1201},
+	};
+	static const VkFormat asked[] = {
 #define X(f) f,
-      ASKED
+		ASKED
 #undef X
-   };
-   static const char *names[] = {
+	};
+	static const char *names[] = {
 #define X(f) #f,
-      ASKED
+		ASKED
 #undef X
-   };
-   for (unsigned i = 0; i < sizeof(asked) / sizeof(asked[0]); i++) {
-      VkFormat vk = asked[i];
-      VkFormatProperties3 p = { 0 };
-      radv_physical_device_get_format_properties(&pdev, vk, &p);
-      const struct util_format_description *desc = radv_format_description(vk);
-      long cb = -1, ntype = -1, swap = -1, blend = -1, db = -1, stencil = 0;
-      if (!vk_format_is_depth_or_stencil(vk) && radv_is_colorbuffer_format_supported(&pdev, vk)) {
-         cb = ac_get_cb_format(GFX12, desc->format);
-         ntype = ac_get_cb_number_type(desc->format);
-         swap = ac_translate_colorswap(GFX12, desc->format, false);
-         blend = radv_is_colorbuffer_format_blendable(&pdev, vk);
-      }
-      if (vk_format_has_depth(vk))
-         db = ac_translate_dbformat(desc->format);
-      stencil = vk_format_has_stencil(vk);
-      printf("%s %llu %llu %llu %ld %ld %ld %ld %ld %ld\n", names[i],
-             (unsigned long long)p.linearTilingFeatures,
-             (unsigned long long)p.optimalTilingFeatures,
-             (unsigned long long)p.bufferFeatures, cb, ntype, swap, blend, db, stencil);
-   }
-   return 0;
+	};
+	for (unsigned i = 0; i < sizeof(asked) / sizeof(asked[0]); i++) {
+		VkFormat vk = asked[i];
+		VkFormatProperties3 p = {0};
+		radv_physical_device_get_format_properties(&pdev, vk, &p);
+		const struct util_format_description *desc = radv_format_description(vk);
+		long cb = -1, ntype = -1, swap = -1, blend = -1, db = -1, stencil = 0;
+		if (!vk_format_is_depth_or_stencil(vk) &&
+		    radv_is_colorbuffer_format_supported(&pdev, vk)) {
+			cb = ac_get_cb_format(GFX12, desc->format);
+			ntype = ac_get_cb_number_type(desc->format);
+			swap = ac_translate_colorswap(GFX12, desc->format, false);
+			blend = radv_is_colorbuffer_format_blendable(&pdev, vk);
+		}
+		if (vk_format_has_depth(vk))
+			db = ac_translate_dbformat(desc->format);
+		stencil = vk_format_has_stencil(vk);
+		printf("%s %llu %llu %llu %ld %ld %ld %ld %ld %ld\n", names[i],
+		       (unsigned long long)p.linearTilingFeatures,
+		       (unsigned long long)p.optimalTilingFeatures,
+		       (unsigned long long)p.bufferFeatures, cb, ntype, swap, blend, db, stencil);
+	}
+	return 0;
 }

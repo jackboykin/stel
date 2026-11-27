@@ -31,43 +31,53 @@
 #include "sid.h"
 
 struct radv_physical_device {
-   struct { enum amd_gfx_level gfx_level; } info;
-   struct { struct { uint32_t width, height, depth; } max_dims; uint32_t max_array_layers; } image_props;
+	struct {
+		enum amd_gfx_level gfx_level;
+	} info;
+	struct {
+		struct {
+			uint32_t width, height, depth;
+		} max_dims;
+		uint32_t max_array_layers;
+	} image_props;
 };
 
 #include "bodies.c"
 #include "asked.h"
 
-static const VkBlendFactor factors[] = { FACTORS };
-static const VkBlendOp ops[] = { OPS };
+static const VkBlendFactor factors[] = {FACTORS};
+static const VkBlendOp ops[] = {OPS};
 #define N(a) (sizeof(a) / sizeof((a)[0]))
 
 int main(void)
 {
-   struct radv_physical_device pdev = { .info = { .gfx_level = GFX12 } };
-   uint32_t cb, sx;
+	struct radv_physical_device pdev = {.info = {.gfx_level = GFX12}};
+	uint32_t cb, sx;
 
-   translations();
+	translations();
 
-   for (unsigned o = 0; o < N(ops); o++)
-      for (unsigned s = 0; s < N(factors); s++)
-         for (unsigned d = 0; d < N(factors); d++) {
-            radv_translate_blend_equation(&pdev, ops[o], factors[s], factors[d], ops[o], factors[s],
-                                          factors[d], &cb, &sx);
-            printf("blend same %u\n", cb);
-         }
-   for (unsigned o = 0; o < N(ops); o++)
-      for (unsigned s = 0; s < N(factors); s++)
-         for (unsigned d = 0; d < N(factors); d++) {
-            radv_translate_blend_equation(&pdev, VK_BLEND_OP_ADD, VK_BLEND_FACTOR_ONE,
-                                          VK_BLEND_FACTOR_ZERO, ops[o], factors[s], factors[d], &cb,
-                                          &sx);
-            printf("blend alpha %u\n", cb);
-         }
+	for (unsigned o = 0; o < N(ops); o++)
+		for (unsigned s = 0; s < N(factors); s++)
+			for (unsigned d = 0; d < N(factors); d++) {
+				radv_translate_blend_equation(&pdev, ops[o], factors[s], factors[d],
+							      ops[o], factors[s], factors[d], &cb,
+							      &sx);
+				printf("blend same %u\n", cb);
+			}
+	for (unsigned o = 0; o < N(ops); o++)
+		for (unsigned s = 0; s < N(factors); s++)
+			for (unsigned d = 0; d < N(factors); d++) {
+				radv_translate_blend_equation(&pdev, VK_BLEND_OP_ADD,
+							      VK_BLEND_FACTOR_ONE,
+							      VK_BLEND_FACTOR_ZERO, ops[o],
+							      factors[s], factors[d], &cb, &sx);
+				printf("blend alpha %u\n", cb);
+			}
 
-   radv_init_image_properties(&pdev);
-   limits(&pdev);
-   printf("image %u %u %u %u\n", pdev.image_props.max_dims.width, pdev.image_props.max_dims.height,
-          pdev.image_props.max_dims.depth, pdev.image_props.max_array_layers);
-   return 0;
+	radv_init_image_properties(&pdev);
+	limits(&pdev);
+	printf("image %u %u %u %u\n", pdev.image_props.max_dims.width,
+	       pdev.image_props.max_dims.height, pdev.image_props.max_dims.depth,
+	       pdev.image_props.max_array_layers);
+	return 0;
 }

@@ -29,7 +29,7 @@ shell='$(git ls-files | xargs shfmt -f) $(git ls-files scripts/guest)'
 # name | cost | in the gate | command
 steps() {
   cat << E
-fmt|under a second|gate|cargo fmt --all --check && ruff format --check . && shfmt -i 2 -sr -d $shell && alejandra --quiet --check .
+fmt|under a second|gate|cargo fmt --all --check && ruff format --check . && shfmt -i 2 -sr -d $shell && alejandra --quiet --check . && clang-format --dry-run --Werror $(git ls-files "*.c" "*.h" "*.cpp")
 lint|under a second|gate|cargo lint
 check|seconds|gate|cargo check --workspace --all-targets && $arm64=core,alloc --target aarch64-unknown-none -p stel-core -p stel-compiler -p stel-sim && $arm64=std --target aarch64-unknown-linux-gnu -p stel-compiler -p stel-vk
 clippy|a minute|gate|cargo clippy --workspace --all-targets -- -D warnings

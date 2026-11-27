@@ -59,24 +59,24 @@ typedef int simple_mtx_t;
 struct util_dl_library;
 static inline struct util_dl_library *util_dl_open(const char *path)
 {
-   return (struct util_dl_library *)dlopen(path, RTLD_LAZY | RTLD_LOCAL);
+	return (struct util_dl_library *)dlopen(path, RTLD_LAZY | RTLD_LOCAL);
 }
 static inline void *util_dl_get_proc_address(struct util_dl_library *lib, const char *name)
 {
-   return dlsym((void *)lib, name);
+	return dlsym((void *)lib, name);
 }
 
 static inline const char *util_get_process_name(void)
 {
-   return program_invocation_short_name;
+	return program_invocation_short_name;
 }
 
 static inline bool debug_get_bool_option(const char *name, bool dfault)
 {
-   const char *v = getenv(name);
-   if (!v)
-      return dfault;
-   return !strcmp(v, "1") || !strcmp(v, "true") || !strcmp(v, "yes");
+	const char *v = getenv(name);
+	if (!v)
+		return dfault;
+	return !strcmp(v, "1") || !strcmp(v, "true") || !strcmp(v, "yes");
 }
 
 #endif

@@ -18,7 +18,12 @@
 #define LITTLEENDIAN_CPU
 #define __counted_by(n)
 #define __packed __attribute__((packed))
-#define DECLARE_FLEX_ARRAY(T, n) struct { struct {} __empty_##n; T n[]; }
+#define DECLARE_FLEX_ARRAY(T, n)                                                                   \
+	struct {                                                                                   \
+		struct {                                                                           \
+		} __empty_##n;                                                                     \
+		T n[];                                                                             \
+	}
 #include "discovery.h"
 
 /* hw_id, instance, major, minor, revision, variant, sub_revision, then the
@@ -47,8 +52,12 @@ static const uint32_t ips[][8 + 15] = {
 	{41, 0, 7, 0, 0, 0, 0, 2, 0xf20, 0x240a400},
 	{91, 0, 7, 0, 1, 0, 0, 2, 0x11400, 0x2456800},
 	{34, 0, 4, 1, 0, 0, 0, 2, 0x1a000, 0x2408800},
-	{255, 0, 14, 0, 3, 0, 0, 15, 0x16000, 0x16200, 0x1ce00, 0xdc0000, 0xe00000, 0xe40000, 0xe80000, 0xec0000, 0xf00000, 0x2400400, 0x243fc00, 0x244d400, 0x3200000, 0x3240000, 0x3280000},
-	{1, 0, 14, 0, 3, 0, 0, 15, 0x16000, 0x16200, 0x1ce00, 0xdc0000, 0xe00000, 0xe40000, 0xe80000, 0xec0000, 0xf00000, 0x2400400, 0x243fc00, 0x244d400, 0x3200000, 0x3240000, 0x3280000},
+	{255,	   0,	      14,	 0,	    3,	       0,	  0,	    15,
+	 0x16000,  0x16200,   0x1ce00,	 0xdc0000,  0xe00000,  0xe40000,  0xe80000, 0xec0000,
+	 0xf00000, 0x2400400, 0x243fc00, 0x244d400, 0x3200000, 0x3240000, 0x3280000},
+	{1,	   0,	      14,	 0,	    3,	       0,	  0,	    15,
+	 0x16000,  0x16200,   0x1ce00,	 0xdc0000,  0xe00000,  0xe40000,  0xe80000, 0xec0000,
+	 0xf00000, 0x2400400, 0x243fc00, 0x244d400, 0x3200000, 0x3240000, 0x3280000},
 	{108, 0, 6, 3, 1, 0, 0, 6, 0, 0x14, 0xd20, 0x10400, 0x241b000, 0x4040000},
 	{40, 0, 7, 0, 0, 0, 0, 2, 0x10a0, 0x240a000},
 	{70, 0, 6, 1, 0, 0, 0, 3, 0x2411800, 0x68c0000, 0x20000000},
@@ -158,7 +167,8 @@ int main(void)
 	h->version_major = 1;
 	h->version_minor = 3;
 	h->binary_size = at;
-	h->table_list[IP_DISCOVERY] = (table_info){sizeof *h, sum(sizeof *h, ih->size), ih->size, 0};
+	h->table_list[IP_DISCOVERY] =
+		(table_info){sizeof *h, sum(sizeof *h, ih->size), ih->size, 0};
 	h->table_list[GC] = (table_info){gc_at, sum(gc_at, sizeof gc), sizeof gc, 0};
 	size_t body = offsetof(binary_header, binary_checksum) + sizeof h->binary_checksum;
 	h->binary_checksum = sum(body, at - body);

@@ -50,8 +50,7 @@ struct stel_mode {
 #define STEL_IRQ_FLIP (1u << 1)
 #define STEL_IRQ_FAULT (1u << 2)
 
-struct stel_card *stel_card_bring_up(struct pci_dev *pdev,
-				     struct drm_device *drm,
+struct stel_card *stel_card_bring_up(struct pci_dev *pdev, struct drm_device *drm,
 				     const struct stel_bars *bars);
 /* Quiesce the hardware; later calls fail, until stel_card_free. */
 void stel_card_shut_down(struct stel_card *card);
@@ -72,36 +71,31 @@ int stel_card_flip(struct stel_card *card, u64 vram_offset, u32 pitch_bytes);
 
 struct stel_open *stel_open_new(struct stel_card *card);
 /* Destroys the open's queues, so closing its handles suspends nothing. */
-void stel_open_quiesce(struct stel_card *card, struct stel_open *open,
-		       struct drm_file *file);
-void stel_open_free(struct stel_card *card, struct stel_open *open,
-		    struct drm_file *file);
+void stel_open_quiesce(struct stel_card *card, struct stel_open *open, struct drm_file *file);
+void stel_open_free(struct stel_card *card, struct stel_open *open, struct drm_file *file);
 
 extern const u64 stel_block_bytes;
 extern const u64 stel_off_fence;
 
-int stel_blocks_alloc(struct stel_card *card, u32 *blocks, u32 count,
-		      bool contiguous, u64 *gen_out);
-void stel_blocks_free(struct stel_card *card, const u32 *blocks, u32 count,
-		      u64 gen);
-int stel_open_map(struct stel_card *card, struct stel_open *open, u64 key,
-		  const u32 *blocks, u32 count, u64 bo_gen);
+int stel_blocks_alloc(struct stel_card *card, u32 *blocks, u32 count, bool contiguous,
+		      u64 *gen_out);
+void stel_blocks_free(struct stel_card *card, const u32 *blocks, u32 count, u64 gen);
+int stel_open_map(struct stel_card *card, struct stel_open *open, u64 key, const u32 *blocks,
+		  u32 count, u64 bo_gen);
 /* Nonzero if the card may still reach the blocks: they must then never be freed. */
 int stel_open_unmap(struct stel_card *card, struct stel_open *open, u64 key);
 
 struct stel_card *stel_glue_card(struct drm_device *dev);
 struct stel_open *stel_glue_open(struct drm_file *file);
 void stel_glue_schedule_reset(struct drm_device *dev);
-int stel_glue_bo_create(struct drm_file *file, u32 count, bool contiguous,
-			u32 *handle);
-int stel_glue_bo_lookup(struct drm_file *file, u32 handle, u64 *key,
-			u64 *map_offset, u32 *count);
+int stel_glue_bo_create(struct drm_file *file, u32 count, bool contiguous, u32 *handle);
+int stel_glue_bo_lookup(struct drm_file *file, u32 handle, u64 *key, u64 *map_offset, u32 *count);
 /*
  * Hidden 1-block gem object backing a queue: exposes only the 4 KiB fence page
  * read-only to `file` so the block outlives any process mapping of the fence.
  */
-int stel_glue_fence_bo_create(struct drm_file *file, u32 *block_out,
-			      u64 *map_offset, void **bo_out);
+int stel_glue_fence_bo_create(struct drm_file *file, u32 *block_out, u64 *map_offset,
+			      void **bo_out);
 void stel_glue_fence_bo_release(struct drm_file *file, void *bo_ptr, bool leak);
 void stel_glue_fence_bo_get(void *bo_ptr);
 void stel_glue_fence_bo_put(void *bo_ptr);
@@ -109,14 +103,13 @@ void stel_glue_fence_bo_put(void *bo_ptr);
  * 1 if the fence word at fence_vram reached value, 0 on timeout,
  * -ENODEV once unplugged, -EIO on fault/reset, -EINVAL if queue destroyed.
  */
-long stel_glue_wait(struct drm_device *dev, void *fence_bo, u64 fence_vram,
-		    u64 value, u64 timeout_ns);
+long stel_glue_wait(struct drm_device *dev, void *fence_bo, u64 fence_vram, u64 value,
+		    u64 timeout_ns);
 /*
  * A new sync file fd whose fence signals once the fence word at fence_vram
  * reaches value, or with -ENODEV, -EIO or -ECANCELED as stel_glue_wait
  * would end; or a negative errno. The caller holds fence_bo for the call.
  */
-int stel_glue_sync_file(struct drm_device *dev, void *fence_bo, u64 fence_vram,
-			u64 value);
+int stel_glue_sync_file(struct drm_device *dev, void *fence_bo, u64 fence_vram, u64 value);
 
 #endif

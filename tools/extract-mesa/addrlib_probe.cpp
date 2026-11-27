@@ -23,64 +23,69 @@
 #include "amdgpu_asic_addr.h"
 #include "addrlib.h" // CIASICIDGFXENGINE_ARCTICISLAND
 
-static void *alloc_sys_mem(const ADDR_ALLOCSYSMEM_INPUT *in) { return malloc(in->sizeInBytes); }
+static void *alloc_sys_mem(const ADDR_ALLOCSYSMEM_INPUT *in)
+{
+	return malloc(in->sizeInBytes);
+}
 static ADDR_E_RETURNCODE free_sys_mem(const ADDR_FREESYSMEM_INPUT *in)
 {
-   free(in->pVirtAddr);
-   return ADDR_OK;
+	free(in->pVirtAddr);
+	return ADDR_OK;
 }
 
 int main()
 {
-   ADDR_CREATE_INPUT ci = {};
-   ADDR_CREATE_OUTPUT co = {};
-   ci.size = sizeof(ci);
-   co.size = sizeof(co);
-   ci.chipEngine = CIASICIDGFXENGINE_ARCTICISLAND;
-   ci.chipFamily = FAMILY_NV4;
-   ci.chipRevision = 0x50; // the start of AMDGPU_GFX1201_RANGE
-   ci.callbacks.allocSysMem = alloc_sys_mem;
-   ci.callbacks.freeSysMem = free_sys_mem;
-   if (AddrCreate(&ci, &co) != ADDR_OK) {
-      fprintf(stderr, "AddrCreate failed\n");
-      return 1;
-   }
-   unsigned mode, bpe, w, h, layers, levels, rsrc, samples, holds;
-   while (scanf("%u %u %u %u %u %u %u %u %u", &mode, &bpe, &w, &h, &layers, &levels, &rsrc,
-                &samples, &holds) == 9) {
-      ADDR3_COMPUTE_SURFACE_INFO_INPUT in = {};
-      ADDR3_COMPUTE_SURFACE_INFO_OUTPUT out = {};
-      ADDR3_MIP_INFO mips[16] = {};
-      in.size = sizeof(in);
-      out.size = sizeof(out);
-      out.pMipInfo = mips;
-      in.swizzleMode = (Addr3SwizzleMode)mode;
-      in.resourceType = (AddrResourceType)rsrc;
-      in.flags.depth = holds == 1;
-      in.flags.stencil = holds == 2;
-      in.bpp = bpe * 8;
-      in.width = w;
-      in.height = h;
-      in.numSlices = layers;
-      in.numMipLevels = levels;
-      in.numSamples = samples;
-      if (mode == ADDR3_LINEAR && rsrc == ADDR_RSRC_TEX_2D && layers == 1 && levels == 1 &&
-          samples == 1 && holds == 0)
-         in.pitchInElement = (w + 256 / bpe - 1) / (256 / bpe) * (256 / bpe);
-      if (Addr3ComputeSurfaceInfo(co.hLib, &in, &out) != ADDR_OK) {
-         fprintf(stderr, "Addr3ComputeSurfaceInfo failed: %u %u %u %u %u %u %u %u %u\n", mode,
-                 bpe, w, h, layers, levels, rsrc, samples, holds);
-         return 1;
-      }
-      printf("%u %u %u %u %u %u %u %u %u %llu %llu %u %u", mode, bpe, w, h, layers, levels, rsrc,
-             samples, holds,
-             (unsigned long long)out.surfSize, (unsigned long long)out.sliceSize, out.baseAlign,
-             out.firstMipIdInTail);
-      for (unsigned i = 0; i < levels; i++)
-         printf(" %llu %u %u", (unsigned long long)(mips[i].macroBlockOffset + mips[i].mipTailOffset),
-                mips[i].pitch, mips[i].height);
-      printf("\n");
-   }
-   AddrDestroy(co.hLib);
-   return 0;
+	ADDR_CREATE_INPUT ci = {};
+	ADDR_CREATE_OUTPUT co = {};
+	ci.size = sizeof(ci);
+	co.size = sizeof(co);
+	ci.chipEngine = CIASICIDGFXENGINE_ARCTICISLAND;
+	ci.chipFamily = FAMILY_NV4;
+	ci.chipRevision = 0x50; // the start of AMDGPU_GFX1201_RANGE
+	ci.callbacks.allocSysMem = alloc_sys_mem;
+	ci.callbacks.freeSysMem = free_sys_mem;
+	if (AddrCreate(&ci, &co) != ADDR_OK) {
+		fprintf(stderr, "AddrCreate failed\n");
+		return 1;
+	}
+	unsigned mode, bpe, w, h, layers, levels, rsrc, samples, holds;
+	while (scanf("%u %u %u %u %u %u %u %u %u", &mode, &bpe, &w, &h, &layers, &levels, &rsrc,
+		     &samples, &holds) == 9) {
+		ADDR3_COMPUTE_SURFACE_INFO_INPUT in = {};
+		ADDR3_COMPUTE_SURFACE_INFO_OUTPUT out = {};
+		ADDR3_MIP_INFO mips[16] = {};
+		in.size = sizeof(in);
+		out.size = sizeof(out);
+		out.pMipInfo = mips;
+		in.swizzleMode = (Addr3SwizzleMode)mode;
+		in.resourceType = (AddrResourceType)rsrc;
+		in.flags.depth = holds == 1;
+		in.flags.stencil = holds == 2;
+		in.bpp = bpe * 8;
+		in.width = w;
+		in.height = h;
+		in.numSlices = layers;
+		in.numMipLevels = levels;
+		in.numSamples = samples;
+		if (mode == ADDR3_LINEAR && rsrc == ADDR_RSRC_TEX_2D && layers == 1 &&
+		    levels == 1 && samples == 1 && holds == 0)
+			in.pitchInElement = (w + 256 / bpe - 1) / (256 / bpe) * (256 / bpe);
+		if (Addr3ComputeSurfaceInfo(co.hLib, &in, &out) != ADDR_OK) {
+			fprintf(stderr,
+				"Addr3ComputeSurfaceInfo failed: %u %u %u %u %u %u %u %u %u\n",
+				mode, bpe, w, h, layers, levels, rsrc, samples, holds);
+			return 1;
+		}
+		printf("%u %u %u %u %u %u %u %u %u %llu %llu %u %u", mode, bpe, w, h, layers,
+		       levels, rsrc, samples, holds, (unsigned long long)out.surfSize,
+		       (unsigned long long)out.sliceSize, out.baseAlign, out.firstMipIdInTail);
+		for (unsigned i = 0; i < levels; i++)
+			printf(" %llu %u %u",
+			       (unsigned long long)(mips[i].macroBlockOffset +
+						    mips[i].mipTailOffset),
+			       mips[i].pitch, mips[i].height);
+		printf("\n");
+	}
+	AddrDestroy(co.hLib);
+	return 0;
 }

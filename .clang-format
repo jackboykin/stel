@@ -1,0 +1,13 @@
+# One style for all C here: the kernel's, at the 100 columns the rest of the tree keeps.
+BasedOnStyle: LLVM
+UseTab: Always
+TabWidth: 8
+IndentWidth: 8
+ContinuationIndentWidth: 8
+ColumnLimit: 100
+BreakBeforeBraces: Linux
+IndentCaseLabels: false
+AllowShortFunctionsOnASingleLine: None
+AllowShortIfStatementsOnASingleLine: Never
+SortIncludes: Never
+PenaltyBreakBeforeFirstCallParameter: 30

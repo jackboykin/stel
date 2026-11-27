@@ -93,8 +93,7 @@ static void stel_bo_free(struct drm_gem_object *obj)
 	struct stel_bo *bo = to_bo(obj);
 
 	if (!bo->borrowed)
-		stel_blocks_free(to_sd(obj->dev)->card, bo->blocks, bo->count,
-				 bo->gen);
+		stel_blocks_free(to_sd(obj->dev)->card, bo->blocks, bo->count, bo->gen);
 	drm_gem_object_release(obj);
 	kfree(bo);
 }
@@ -103,15 +102,13 @@ static int stel_bo_open(struct drm_gem_object *obj, struct drm_file *file)
 {
 	struct stel_bo *bo = to_bo(obj);
 
-	return stel_open_map(to_sd(obj->dev)->card, file->driver_priv,
-			     (u64)(uintptr_t)obj, bo->blocks, bo->count,
-			     bo->gen);
+	return stel_open_map(to_sd(obj->dev)->card, file->driver_priv, (u64)(uintptr_t)obj,
+			     bo->blocks, bo->count, bo->gen);
 }
 
 static void stel_bo_close(struct drm_gem_object *obj, struct drm_file *file)
 {
-	if (stel_open_unmap(to_sd(obj->dev)->card, file->driver_priv,
-			    (u64)(uintptr_t)obj))
+	if (stel_open_unmap(to_sd(obj->dev)->card, file->driver_priv, (u64)(uintptr_t)obj))
 		to_bo(obj)->borrowed = true;
 }
 
@@ -143,18 +140,18 @@ static int stel_bo_mmap(struct drm_gem_object *obj, struct vm_area_struct *vma)
 
 	if (bo->fence_only) {
 		if ((vma->vm_flags & VM_WRITE) ||
-		    vma->vm_pgoff - drm_vma_node_start(&obj->vma_node) != 0 ||
-		    len != PAGE_SIZE) {
+		    vma->vm_pgoff - drm_vma_node_start(&obj->vma_node) != 0 || len != PAGE_SIZE) {
 			r = -EINVAL;
 			goto out;
 		}
 		vm_flags_clear(vma, VM_MAYWRITE);
 		vm_flags_set(vma, VM_IO | VM_PFNMAP | VM_DONTEXPAND | VM_DONTDUMP);
 		vma->vm_page_prot = pgprot_noncached(vm_get_page_prot(vma->vm_flags));
-		r = io_remap_pfn_range(vma, vma->vm_start,
-				       (vram_bus + (u64)bo->blocks[0] * stel_block_bytes +
-					stel_off_fence) >> PAGE_SHIFT,
-				       PAGE_SIZE, vma->vm_page_prot);
+		r = io_remap_pfn_range(
+			vma, vma->vm_start,
+			(vram_bus + (u64)bo->blocks[0] * stel_block_bytes + stel_off_fence) >>
+				PAGE_SHIFT,
+			PAGE_SIZE, vma->vm_page_prot);
 		goto out;
 	}
 
@@ -167,7 +164,8 @@ static int stel_bo_mmap(struct drm_gem_object *obj, struct vm_area_struct *vma)
 	vma->vm_page_prot = pgprot_writecombine(vm_get_page_prot(vma->vm_flags));
 	for (i = 0; i < bo->count; i++) {
 		r = io_remap_pfn_range(vma, vma->vm_start + i * stel_block_bytes,
-				       (vram_bus + (u64)bo->blocks[i] * stel_block_bytes) >> PAGE_SHIFT,
+				       (vram_bus + (u64)bo->blocks[i] * stel_block_bytes) >>
+					       PAGE_SHIFT,
 				       stel_block_bytes, vma->vm_page_prot);
 		if (r)
 			goto out;
@@ -191,8 +189,7 @@ static const struct drm_gem_object_funcs stel_bo_funcs = {
 	.vm_ops = &stel_bo_vm_ops,
 };
 
-static struct stel_bo *stel_bo_new(struct stel_device *sd, u32 count,
-				   size_t gem_size)
+static struct stel_bo *stel_bo_new(struct stel_device *sd, u32 count, size_t gem_size)
 {
 	struct stel_bo *bo = kzalloc(struct_size(bo, blocks, count), GFP_KERNEL);
 
@@ -216,8 +213,7 @@ static void stel_blocks_zero(struct stel_device *sd, const u32 *blocks, u32 coun
 	wmb();
 }
 
-int stel_glue_bo_create(struct drm_file *file, u32 count, bool contiguous,
-			u32 *handle)
+int stel_glue_bo_create(struct drm_file *file, u32 count, bool contiguous, u32 *handle)
 {
 	struct stel_device *sd = to_sd(file->minor->dev);
 	struct stel_bo *bo;
@@ -243,8 +239,7 @@ int stel_glue_bo_create(struct drm_file *file, u32 count, bool contiguous,
 	return r;
 }
 
-int stel_glue_fence_bo_create(struct drm_file *file, u32 *block_out,
-			      u64 *map_offset, void **bo_out)
+int stel_glue_fence_bo_create(struct drm_file *file, u32 *block_out, u64 *map_offset, void **bo_out)
 {
 	struct stel_device *sd = to_sd(file->minor->dev);
 	struct stel_bo *bo = stel_bo_new(sd, 1, PAGE_SIZE);
@@ -298,8 +293,7 @@ void stel_glue_fence_bo_release(struct drm_file *file, void *bo_ptr, bool leak)
 	drm_gem_object_put(&bo->base);
 }
 
-int stel_glue_bo_lookup(struct drm_file *file, u32 handle, u64 *key,
-			u64 *map_offset, u32 *count)
+int stel_glue_bo_lookup(struct drm_file *file, u32 handle, u64 *key, u64 *map_offset, u32 *count)
 {
 	struct drm_gem_object *obj = drm_gem_object_lookup(file, handle);
 	int r;
@@ -338,8 +332,7 @@ void stel_glue_schedule_reset(struct drm_device *dev)
  * on a fault or after a reset, -ECANCELED once its queue is destroyed. A
  * fault outranks the word, which nothing on a faulted card vouches for.
  */
-static int stel_point(struct stel_device *sd, struct stel_bo *bo,
-		      u64 fence_vram, u64 value)
+static int stel_point(struct stel_device *sd, struct stel_bo *bo, u64 fence_vram, u64 value)
 {
 	int idx;
 	int r;
@@ -356,8 +349,8 @@ static int stel_point(struct stel_device *sd, struct stel_bo *bo,
 	return r;
 }
 
-long stel_glue_wait(struct drm_device *dev, void *fence_bo, u64 fence_vram,
-		    u64 value, u64 timeout_ns)
+long stel_glue_wait(struct drm_device *dev, void *fence_bo, u64 fence_vram, u64 value,
+		    u64 timeout_ns)
 {
 	struct stel_device *sd = to_sd(dev);
 	struct stel_bo *bo = fence_bo;
@@ -425,7 +418,8 @@ static void stel_signal(struct stel_device *sd)
 	int s;
 
 	spin_lock_irqsave(&sd->points_lock, flags);
-	list_for_each_entry_safe(f, n, &sd->points, link) {
+	list_for_each_entry_safe(f, n, &sd->points, link)
+	{
 		s = stel_point(sd, f->bo, f->fence_vram, f->base.seqno);
 		if (!s)
 			continue;
@@ -434,7 +428,8 @@ static void stel_signal(struct stel_device *sd)
 		list_move_tail(&f->link, &done);
 	}
 	spin_unlock_irqrestore(&sd->points_lock, flags);
-	list_for_each_entry_safe(f, n, &done, link) {
+	list_for_each_entry_safe(f, n, &done, link)
+	{
 		dma_fence_signal(&f->base);
 		dma_fence_put(&f->base);
 	}
@@ -451,8 +446,7 @@ static void stel_wake(struct stel_device *sd)
 	stel_signal(sd);
 }
 
-int stel_glue_sync_file(struct drm_device *dev, void *fence_bo, u64 fence_vram,
-			u64 value)
+int stel_glue_sync_file(struct drm_device *dev, void *fence_bo, u64 fence_vram, u64 value)
 {
 	struct stel_device *sd = to_sd(dev);
 	struct stel_bo *bo = fence_bo;
@@ -546,7 +540,7 @@ static struct drm_driver stel_driver = {
  * kms over the adopted pipe: one primary plane, one crtc, one encoder and
  * one connector, the mode fixed to the live one, linear framebuffers only.
  */
-static const u64 stel_modifiers[] = { DRM_FORMAT_MOD_LINEAR, DRM_FORMAT_MOD_INVALID };
+static const u64 stel_modifiers[] = {DRM_FORMAT_MOD_LINEAR, DRM_FORMAT_MOD_INVALID};
 
 static bool stel_bo_scanout(struct stel_bo *bo)
 {
@@ -558,15 +552,13 @@ static bool stel_bo_scanout(struct stel_bo *bo)
 	return true;
 }
 
-static struct drm_framebuffer *stel_fb_create(struct drm_device *dev,
-					      struct drm_file *file,
+static struct drm_framebuffer *stel_fb_create(struct drm_device *dev, struct drm_file *file,
 					      const struct drm_format_info *info,
 					      const struct drm_mode_fb_cmd2 *cmd)
 {
 	struct drm_framebuffer *fb;
 
-	if (!(cmd->flags & DRM_MODE_FB_MODIFIERS) ||
-	    cmd->modifier[0] != DRM_FORMAT_MOD_LINEAR)
+	if (!(cmd->flags & DRM_MODE_FB_MODIFIERS) || cmd->modifier[0] != DRM_FORMAT_MOD_LINEAR)
 		return ERR_PTR(-EINVAL);
 	fb = drm_gem_fb_create(dev, file, info, cmd);
 	if (IS_ERR(fb))
@@ -584,8 +576,7 @@ static const struct drm_mode_config_funcs stel_mode_config_funcs = {
 	.atomic_commit = drm_atomic_helper_commit,
 };
 
-static int stel_plane_atomic_check(struct drm_plane *plane,
-				   struct drm_atomic_commit *state)
+static int stel_plane_atomic_check(struct drm_plane *plane, struct drm_atomic_commit *state)
 {
 	struct drm_plane_state *ps = drm_atomic_get_new_plane_state(state, plane);
 	struct drm_crtc_state *cs;
@@ -594,8 +585,8 @@ static int stel_plane_atomic_check(struct drm_plane *plane,
 	if (!ps->crtc)
 		return 0;
 	cs = drm_atomic_get_new_crtc_state(state, ps->crtc);
-	r = drm_atomic_helper_check_plane_state(ps, cs, DRM_PLANE_NO_SCALING,
-						DRM_PLANE_NO_SCALING, false, false);
+	r = drm_atomic_helper_check_plane_state(ps, cs, DRM_PLANE_NO_SCALING, DRM_PLANE_NO_SCALING,
+						false, false);
 	if (r || !ps->visible)
 		return r;
 	/* The pipe scans the whole surface, from wherever it starts in its blocks. */
@@ -604,8 +595,7 @@ static int stel_plane_atomic_check(struct drm_plane *plane,
 	return 0;
 }
 
-static void stel_plane_atomic_update(struct drm_plane *plane,
-				     struct drm_atomic_commit *state)
+static void stel_plane_atomic_update(struct drm_plane *plane, struct drm_atomic_commit *state)
 {
 	struct drm_plane_state *ps = drm_atomic_get_new_plane_state(state, plane);
 	struct stel_device *sd = to_sd(plane->dev);
@@ -659,8 +649,7 @@ static enum drm_mode_status stel_crtc_mode_valid(struct drm_crtc *crtc,
 }
 
 /* The pipe is never reprogrammed: a modeset must ask for what it already is. */
-static int stel_crtc_atomic_check(struct drm_crtc *crtc,
-				  struct drm_atomic_commit *state)
+static int stel_crtc_atomic_check(struct drm_crtc *crtc, struct drm_atomic_commit *state)
 {
 	struct drm_crtc_state *cs = drm_atomic_get_new_crtc_state(state, crtc);
 
@@ -720,9 +709,9 @@ static struct drm_framebuffer *stel_firmware_fb(struct stel_device *sd)
 		.height = m->height,
 		.pixel_format = m->fourcc,
 		.flags = DRM_MODE_FB_MODIFIERS,
-		.pitches = { m->pitch_bytes },
-		.offsets = { m->fb_offset - (u64)first * stel_block_bytes },
-		.modifier = { DRM_FORMAT_MOD_LINEAR },
+		.pitches = {m->pitch_bytes},
+		.offsets = {m->fb_offset - (u64)first * stel_block_bytes},
+		.modifier = {DRM_FORMAT_MOD_LINEAR},
 	};
 	static const struct drm_framebuffer_funcs funcs = {
 		.destroy = drm_gem_fb_destroy,
@@ -827,14 +816,12 @@ static int stel_kms_init(struct stel_device *sd)
 	dev->mode_config.preferred_depth = 24;
 
 	sd->format = sd->mode.fourcc;
-	r = drm_universal_plane_init(dev, &sd->plane, 1, &stel_plane_funcs,
-				     &sd->format, 1, stel_modifiers,
-				     DRM_PLANE_TYPE_PRIMARY, NULL);
+	r = drm_universal_plane_init(dev, &sd->plane, 1, &stel_plane_funcs, &sd->format, 1,
+				     stel_modifiers, DRM_PLANE_TYPE_PRIMARY, NULL);
 	if (r)
 		return r;
 	drm_plane_helper_add(&sd->plane, &stel_plane_helper_funcs);
-	r = drm_crtc_init_with_planes(dev, &sd->crtc, &sd->plane, NULL,
-				      &stel_crtc_funcs, NULL);
+	r = drm_crtc_init_with_planes(dev, &sd->crtc, &sd->plane, NULL, &stel_crtc_funcs, NULL);
 	if (r)
 		return r;
 	drm_crtc_helper_add(&sd->crtc, &stel_crtc_helper_funcs);
@@ -1020,10 +1007,7 @@ static void stel_remove(struct pci_dev *pdev)
 }
 
 /* Only the card that has been run: navi 48. */
-static const struct pci_device_id stel_ids[] = {
-	{ PCI_DEVICE(PCI_VENDOR_ID_ATI, 0x7550) },
-	{}
-};
+static const struct pci_device_id stel_ids[] = {{PCI_DEVICE(PCI_VENDOR_ID_ATI, 0x7550)}, {}};
 MODULE_DEVICE_TABLE(pci, stel_ids);
 
 static struct pci_driver stel_pci_driver = {
