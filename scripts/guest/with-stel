@@ -1,0 +1,20 @@
+#!/bin/busybox sh
+# Runs one check with stel loaded: clears the kernel log and kmemleak, loads
+# stel, runs the command given, and unloads. Fails if the command fails,
+# stel will not unload, kmemleak finds anything left, or the kernel reports
+# a bug, a warning, a lock problem or a failed probe.
+leak=/sys/kernel/debug/kmemleak
+dmesg -c > /dev/null
+echo clear > "$leak" || exit 1
+insmod /stel.ko || exit 1
+bad=0
+"$@" || bad=1
+rmmod stel || bad=1
+# kmemleak reports nothing younger than 5 s.
+sleep 6
+echo scan > "$leak"
+# debugfs files have no size, so the report is read to see if it is empty.
+left=$(cat "$leak")
+[ -n "$left" ] && { echo "KMEMLEAK:"; echo "$left"; bad=1; }
+dmesg | grep -E 'BUG:|WARNING:|INFO:|Oops|KASAN|possible circular|possible recursive|inconsistent lock|probe of .* failed' && bad=1
+exit "$bad"

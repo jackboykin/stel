@@ -1,27 +1,15 @@
-# A guest stage: loads stel, requires every amd display device to be bound to
-# it, unloads it, and fails on any kernel report on the way or anything
-# kmemleak finds left behind. With no card, the module must load and unload
-# with nothing bound.
-leak=/sys/kernel/debug/kmemleak
-dmesg -c > /dev/null
-echo clear > "$leak" || exit 1
-insmod /stel.ko || exit 1
-sleep 2
-bad=0
-for d in /sys/bus/pci/devices/*; do
-  case "$(cat "$d/vendor") $(cat "$d/class")" in
-    "0x1002 0x03"*)
-      drv=$(basename "$(readlink "$d/driver")" 2>/dev/null)
-      echo "load: ${d##*/} bound to ${drv:-nothing}"
-      [ "$drv" = stel ] || bad=1 ;;
-  esac
-done
-rmmod stel || exit 1
-# kmemleak reports nothing younger than 5 s.
-sleep 6
-echo scan > "$leak"
-# debugfs files have no size, so the report is read to see if it is empty.
-left=$(cat "$leak")
-[ -n "$left" ] && { echo "$left"; bad=1; }
-dmesg | grep -E 'BUG:|WARNING:|INFO:|Oops|probe of .* failed' && bad=1
-exit "$bad"
+# A guest stage: every amd display device must bind to stel, and stel must
+# unload with nothing left. With no card, it loads and unloads with nothing
+# bound.
+with-stel sh -c '
+  sleep 2
+  bad=0
+  for d in /sys/bus/pci/devices/*; do
+    case "$(cat "$d/vendor") $(cat "$d/class")" in
+      "0x1002 0x03"*)
+        drv=$(basename "$(readlink "$d/driver")" 2>/dev/null)
+        echo "load: ${d##*/} bound to ${drv:-nothing}"
+        [ "$drv" = stel ] || bad=1 ;;
+    esac
+  done
+  exit $bad'

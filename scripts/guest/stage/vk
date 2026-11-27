@@ -1,0 +1,2 @@
+# A guest stage: vk/check through libvulkan.so.1 and the drm icd.
+with-stel /bin/stel-vk-check --loader /lib/libvulkan.so.1 --icd /etc/stel_icd.json

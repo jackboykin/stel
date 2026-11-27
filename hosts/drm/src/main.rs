@@ -1,0 +1,968 @@
+//! Exercise the `stel` Linux kernel DRM driver from user space.
+//!
+//! Subcommands:
+//!   `stel-drm open`    - alloc/zero/map/submit/wait/interrupts/ring-wrap/PRIME share
+//!   `stel-drm hostile` - unfilled fields, invalid args, RO fence mmap, queue limits,
+//!                        wait across queue destroy, open/close churn
+//!   `stel-drm unplug <pci>` - hold open + active wait while unbinding the PCI device
+//!   `stel-drm fault`   - submit a faulting IB (unmapped VA) and observe behavior
+
+use std::mem::zeroed;
+use std::path::Path;
+use std::process::ExitCode;
+use std::ptr::{null_mut, read_volatile, write_volatile};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use stel_core::iface::{IndirectBuffer, Interface, MAX_QUEUES};
+use stel_core::mem::{BLOCK_SIZE, PAGE_SIZE};
+use stel_core::pm4::Pm4Builder;
+use stel_core::wire::{
+    ALLOC_CONTIGUOUS, Alloc, FlushHdp, Info, Memory as WireMemory, QueueCreate, QueueDestroy,
+    Submit, Wait, WireIb,
+};
+use stel_drm::uapi::{
+    DRM_IOCTL_GEM_CLOSE, DrmGemClose, EBUSY, EINVAL, ENODEV, ENOMEM, MAP_FAILED, MAP_SHARED,
+    PROT_READ, PROT_WRITE, STEL_IOCTL_ALLOC, STEL_IOCTL_FLUSH_HDP, STEL_IOCTL_INFO,
+    STEL_IOCTL_MEMORY, STEL_IOCTL_QUEUE_CREATE, STEL_IOCTL_QUEUE_DESTROY, STEL_IOCTL_SUBMIT,
+    STEL_IOCTL_WAIT, close, ioctl_raw, mmap, mprotect, munmap,
+};
+use stel_drm::{DrmCard, find_stel_node, probe_version};
+
+fn check(cond: bool, msg: &str) -> Result<(), String> {
+    if cond { Ok(()) } else { Err(msg.to_string()) }
+}
+
+fn write_dwords(dst: *mut u8, offset: usize, dwords: &[u32]) {
+    for (i, &w) in dwords.iter().enumerate() {
+        // SAFETY: caller ensures `offset + i * 4` is within the mapped BO.
+        unsafe { write_volatile(dst.add(offset + i * 4).cast::<u32>(), w) };
+    }
+}
+
+fn read_dwords(src: *const u8, offset: usize, count: usize) -> Vec<u32> {
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        // SAFETY: caller ensures `offset + i * 4` is within the mapped BO.
+        out.push(unsafe { read_volatile(src.add(offset + i * 4).cast::<u32>()) });
+    }
+    out
+}
+
+fn stage_open() -> Result<(), String> {
+    let node = find_stel_node().ok_or("no stel drm node under /dev/dri")?;
+    println!("open: found stel at {}", node.display());
+    let mut card = DrmCard::open_path(&node).map_err(|e| format!("open: {e}"))?;
+    let (name, major, minor) = probe_version(card.raw_fd()).map_err(|e| format!("ver: {e}"))?;
+    println!("open: driver={name} abi={major}.{minor}");
+
+    let p = *card.props();
+    println!(
+        "open: pci={:#06x}:{:#06x} vram={} MiB cus={} gfx={}.{} clocks={}..{} MHz",
+        p.vendor_id,
+        p.device_id,
+        p.vram_size_bytes / (1024 * 1024),
+        p.gc.num_cu_total,
+        p.isa.gfx_major,
+        p.isa.gfx_minor,
+        p.clocks.gfxclk.min_mhz,
+        p.clocks.gfxclk.max_mhz,
+    );
+    check(p.vendor_id == 0x1002, "vendor_id != 0x1002")?;
+    check(p.device_id == 0x7550, "device_id != 0x7550")?;
+    check(p.gc.num_cu_total > 0, "num_cu_total == 0")?;
+
+    let free0 = card.free_vram();
+    check(free0 > 1024 * 1024 * 1024, "free_vram suspiciously low")?;
+
+    let mem1 = card.alloc(BLOCK_SIZE).map_err(|e| format!("alloc1: {e}"))?;
+    check(mem1.bytes == BLOCK_SIZE, "alloc1 size")?;
+    let free1 = card.free_vram();
+    check(
+        free1 == free0 - BLOCK_SIZE,
+        "free_vram did not drop by 1 block",
+    )?;
+    for off in (0..BLOCK_SIZE as usize).step_by(4096) {
+        let w = read_dwords(mem1.cpu, off, 4);
+        check(w == [0, 0, 0, 0], "fresh block not zeroed")?;
+    }
+    write_dwords(mem1.cpu, 0, &[0x5a5a_5a5a; 16]);
+    write_dwords(mem1.cpu, BLOCK_SIZE as usize - 64, &[0xa5a5_a5a5; 16]);
+    card.free(mem1).map_err(|e| format!("free1: {e}"))?;
+    check(
+        card.free_vram() == free0,
+        "free_vram not restored after free1",
+    )?;
+
+    let mem2 = card.alloc(BLOCK_SIZE).map_err(|e| format!("alloc2: {e}"))?;
+    let head = read_dwords(mem2.cpu, 0, 16);
+    let tail = read_dwords(mem2.cpu, BLOCK_SIZE as usize - 64, 16);
+    check(
+        head.iter().all(|&w| w == 0),
+        "reallocated block head not zeroed",
+    )?;
+    check(
+        tail.iter().all(|&w| w == 0),
+        "reallocated block tail not zeroed",
+    )?;
+    card.free(mem2).map_err(|e| format!("free2: {e}"))?;
+    println!(
+        "open: alloc/zero/free ok (free_vram={} MiB)",
+        free0 / (1024 * 1024)
+    );
+
+    let contig = card
+        .alloc_flags(2 * BLOCK_SIZE, ALLOC_CONTIGUOUS)
+        .map_err(|e| format!("alloc contig: {e}"))?;
+    check(contig.bytes == 2 * BLOCK_SIZE, "contig bytes")?;
+    card.free(contig).map_err(|e| format!("free contig: {e}"))?;
+
+    let q = card
+        .create_queue()
+        .map_err(|e| format!("create_queue: {e}"))?;
+    check(q.completed() == 0, "fresh queue completed != 0")?;
+    card.flush_hdp().map_err(|e| format!("flush_hdp: {e}"))?;
+
+    let t0 = Instant::now();
+    let seq1 = card
+        .submit(&q, &[])
+        .map_err(|e| format!("empty submit: {e}"))?;
+    check(seq1 == 1, "first seq != 1")?;
+    let reached = card
+        .wait_ioctl(&q, seq1, 2_000_000_000)
+        .map_err(|e| format!("wait_ioctl 1: {e}"))?;
+    let dt1 = t0.elapsed();
+    check(reached, "empty submit timed out (interrupt missing?)")?;
+    check(q.completed() >= seq1, "fence mmap did not advance")?;
+    println!("open: empty submit+wait_ioctl seq={seq1} ok in {:?}", dt1);
+
+    let buf = card
+        .alloc(2 * BLOCK_SIZE)
+        .map_err(|e| format!("alloc 2blk: {e}"))?;
+    let ib_off = 0usize;
+    let dst_off = BLOCK_SIZE as usize - 16; // straddles the 2 MiB block seam!
+    let magic = [
+        0xdead_beef,
+        0xcafe_babe,
+        0x1234_5678,
+        0x90ab_cdef,
+        0x1122_3344,
+        0x5566_7788,
+    ];
+    let mut pm4_buf = [0u32; 64];
+    let mut b = Pm4Builder::new(&mut pm4_buf);
+    b.write_data(buf.va + dst_off as u64, &magic, true)
+        .map_err(|e| format!("write_data build: {e}"))?;
+    let ib_dwords = b.dwords();
+    write_dwords(buf.cpu, ib_off, ib_dwords);
+    card.flush_hdp().map_err(|e| format!("flush_hdp ib: {e}"))?;
+
+    let t0 = Instant::now();
+    let seq2 = card
+        .submit(
+            &q,
+            &[IndirectBuffer {
+                va: buf.va + ib_off as u64,
+                dwords: ib_dwords.len() as u32,
+            }],
+        )
+        .map_err(|e| format!("submit write_data: {e}"))?;
+    let reached = card
+        .wait_ioctl(&q, seq2, 2_000_000_000)
+        .map_err(|e| format!("wait_ioctl 2: {e}"))?;
+    let dt2 = t0.elapsed();
+    check(reached, "WRITE_DATA submit timed out")?;
+    let got = read_dwords(buf.cpu, dst_off, magic.len());
+    check(
+        got == magic,
+        &format!("WRITE_DATA mismatch: got {got:#x?} want {magic:#x?}"),
+    )?;
+    println!("open: PM4 WRITE_DATA across 2 MiB seam landed in {:?}", dt2);
+
+    let fill_off = BLOCK_SIZE as usize - 4096;
+    let copy_off = BLOCK_SIZE as usize + 4096;
+    let mut pm4_buf = [0u32; 64];
+    let mut b = Pm4Builder::new(&mut pm4_buf);
+    b.dma_data(buf.va + fill_off as u64, 0x3344_5566, 8192, true, true)
+        .map_err(|e| format!("dma fill: {e}"))?;
+    b.dma_data(
+        buf.va + copy_off as u64,
+        buf.va + fill_off as u64,
+        8192,
+        false,
+        true,
+    )
+    .map_err(|e| format!("dma copy: {e}"))?;
+    let ib_dwords = b.dwords();
+    write_dwords(buf.cpu, ib_off, ib_dwords);
+    card.flush_hdp()
+        .map_err(|e| format!("flush_hdp dma: {e}"))?;
+
+    let seq3 = card
+        .submit(
+            &q,
+            &[IndirectBuffer {
+                va: buf.va + ib_off as u64,
+                dwords: ib_dwords.len() as u32,
+            }],
+        )
+        .map_err(|e| format!("submit dma: {e}"))?;
+    check(
+        card.wait_ioctl(&q, seq3, 2_000_000_000)
+            .map_err(|e| format!("wait_ioctl 3: {e}"))?,
+        "DMA_DATA timed out",
+    )?;
+    let copied_head = read_dwords(buf.cpu, copy_off, 4);
+    let copied_tail = read_dwords(buf.cpu, copy_off + 8192 - 16, 4);
+    check(copied_head == [0x3344_5566; 4], "DMA copy head mismatch")?;
+    check(copied_tail == [0x3344_5566; 4], "DMA copy tail mismatch")?;
+    println!("open: CP DMA fill+copy across 2 MiB seam ok");
+
+    let t0 = Instant::now();
+    let mut last_seq = seq3;
+    for _ in 0..1400 {
+        last_seq = card
+            .submit(&q, &[])
+            .map_err(|e| format!("burst submit: {e}"))?;
+    }
+    check(
+        card.wait_ioctl(&q, last_seq, 5_000_000_000)
+            .map_err(|e| format!("burst wait: {e}"))?,
+        "burst wait timed out",
+    )?;
+    println!(
+        "open: 1400-submit ring wraparound (seq={last_seq}) ok in {:?}",
+        t0.elapsed()
+    );
+
+    let mut card_b = DrmCard::open_path(&node).map_err(|e| format!("open B: {e}"))?;
+    let shared_a = card
+        .alloc(BLOCK_SIZE)
+        .map_err(|e| format!("alloc shared: {e}"))?;
+    write_dwords(shared_a.cpu, 0, &[0x1111_2222, 0x3333_4444]);
+    let dmabuf_fd = card.share(&shared_a).map_err(|e| format!("share: {e}"))?;
+    let shared_b = card_b
+        .accept(dmabuf_fd)
+        .map_err(|e| format!("accept: {e}"))?;
+    // SAFETY: close the transferred dma-buf fd after import.
+    unsafe { close(dmabuf_fd as i32) };
+
+    let seen_b = read_dwords(shared_b.cpu, 0, 2);
+    check(
+        seen_b == [0x1111_2222, 0x3333_4444],
+        "B did not see A's CPU write",
+    )?;
+
+    let qb = card_b
+        .create_queue()
+        .map_err(|e| format!("create_queue B: {e}"))?;
+    let ib_b = card_b
+        .alloc(BLOCK_SIZE)
+        .map_err(|e| format!("alloc ib_b: {e}"))?;
+    let mut pm4_buf = [0u32; 32];
+    let mut b = Pm4Builder::new(&mut pm4_buf);
+    b.write_data(shared_b.va + 64, &[0xfeed_face, 0xbaad_f00d], true)
+        .map_err(|e| format!("write_data B: {e}"))?;
+    write_dwords(ib_b.cpu, 0, b.dwords());
+    card_b.flush_hdp().map_err(|e| format!("flush B: {e}"))?;
+    let seq_b = card_b
+        .submit(
+            &qb,
+            &[IndirectBuffer {
+                va: ib_b.va,
+                dwords: b.dwords().len() as u32,
+            }],
+        )
+        .map_err(|e| format!("submit B: {e}"))?;
+    check(
+        card_b
+            .wait_ioctl(&qb, seq_b, 2_000_000_000)
+            .map_err(|e| format!("wait B: {e}"))?,
+        "B submit timed out",
+    )?;
+    let seen_a = read_dwords(shared_a.cpu, 64, 2);
+    check(
+        seen_a == [0xfeed_face, 0xbaad_f00d],
+        "A did not see B's GPU write",
+    )?;
+
+    card.free(shared_a)
+        .map_err(|e| format!("free shared_a: {e}"))?;
+    let still_b = read_dwords(shared_b.cpu, 64, 2);
+    check(
+        still_b == [0xfeed_face, 0xbaad_f00d],
+        "B lost data after A freed handle",
+    )?;
+    card_b
+        .destroy_queue(qb)
+        .map_err(|e| format!("destroy qb: {e}"))?;
+    card_b.free(ib_b).map_err(|e| format!("free ib_b: {e}"))?;
+    card_b
+        .free(shared_b)
+        .map_err(|e| format!("free shared_b: {e}"))?;
+    drop(card_b);
+    println!("open: two opens + PRIME share/accept + cross-open GPU write ok");
+
+    card.destroy_queue(q)
+        .map_err(|e| format!("destroy q: {e}"))?;
+    card.free(buf).map_err(|e| format!("free buf: {e}"))?;
+    check(
+        card.free_vram() == free0,
+        "vram leaked at end of open stage",
+    )?;
+    println!("open: ALL CHECKS PASSED");
+    Ok(())
+}
+
+fn expect_err<T>(res: Result<(), i32>, want: i32, label: &str, rec: &T) -> Result<(), String> {
+    let _ = rec;
+    match res {
+        Ok(()) => Err(format!("{label}: unexpectedly succeeded")),
+        Err(e) if e == want => Ok(()),
+        Err(e) => Err(format!("{label}: got errno {e}, want {want}")),
+    }
+}
+
+fn stage_hostile() -> Result<(), String> {
+    let node = find_stel_node().ok_or("no stel drm node under /dev/dri")?;
+    let mut card = DrmCard::open_path(&node).map_err(|e| format!("open: {e}"))?;
+    let fd = card.raw_fd();
+
+    // 1. Unfilled padding / output fields MUST be rejected with EINVAL on every ioctl.
+    {
+        let mut r: Info = unsafe { zeroed() };
+        r.pad = 1;
+        expect_err(
+            unsafe { ioctl_raw(fd, STEL_IOCTL_INFO, &mut r) },
+            EINVAL,
+            "info pad",
+            &r,
+        )?;
+        let mut r: Info = unsafe { zeroed() };
+        r.free_vram = 1;
+        expect_err(
+            unsafe { ioctl_raw(fd, STEL_IOCTL_INFO, &mut r) },
+            EINVAL,
+            "info free_vram",
+            &r,
+        )?;
+        let mut r: Info = unsafe { zeroed() };
+        r.err.kind = 1;
+        expect_err(
+            unsafe { ioctl_raw(fd, STEL_IOCTL_INFO, &mut r) },
+            EINVAL,
+            "info err",
+            &r,
+        )?;
+
+        let mut r: Alloc = unsafe { zeroed() };
+        r.bytes = BLOCK_SIZE;
+        r.pad = 1;
+        expect_err(
+            unsafe { ioctl_raw(fd, STEL_IOCTL_ALLOC, &mut r) },
+            EINVAL,
+            "alloc pad",
+            &r,
+        )?;
+        let mut r: Alloc = unsafe { zeroed() };
+        r.bytes = BLOCK_SIZE;
+        r.out.va = 1;
+        expect_err(
+            unsafe { ioctl_raw(fd, STEL_IOCTL_ALLOC, &mut r) },
+            EINVAL,
+            "alloc out.va",
+            &r,
+        )?;
+        let mut r: Alloc = unsafe { zeroed() };
+        r.bytes = 0;
+        expect_err(
+            unsafe { ioctl_raw(fd, STEL_IOCTL_ALLOC, &mut r) },
+            EINVAL,
+            "alloc bytes=0",
+            &r,
+        )?;
+        let mut r: Alloc = unsafe { zeroed() };
+        r.bytes = BLOCK_SIZE;
+        r.flags = 2;
+        expect_err(
+            unsafe { ioctl_raw(fd, STEL_IOCTL_ALLOC, &mut r) },
+            EINVAL,
+            "alloc bad flags",
+            &r,
+        )?;
+        let mut r: Alloc = unsafe { zeroed() };
+        r.bytes = u64::MAX;
+        expect_err(
+            unsafe { ioctl_raw(fd, STEL_IOCTL_ALLOC, &mut r) },
+            ENOMEM,
+            "alloc u64::MAX",
+            &r,
+        )?;
+        let mut r: Alloc = unsafe { zeroed() };
+        r.bytes = 64 * 1024 * 1024 * 1024;
+        expect_err(
+            unsafe { ioctl_raw(fd, STEL_IOCTL_ALLOC, &mut r) },
+            ENOMEM,
+            "alloc 64 GiB",
+            &r,
+        )?;
+
+        let mut r: WireMemory = unsafe { zeroed() };
+        r.at.handle = 1;
+        r.at.va = 1;
+        expect_err(
+            unsafe { ioctl_raw(fd, STEL_IOCTL_MEMORY, &mut r) },
+            EINVAL,
+            "memory va",
+            &r,
+        )?;
+        let mut r: WireMemory = unsafe { zeroed() };
+        r.at.handle = 99999;
+        expect_err(
+            unsafe { ioctl_raw(fd, STEL_IOCTL_MEMORY, &mut r) },
+            EINVAL,
+            "memory bogus handle",
+            &r,
+        )?;
+
+        let mut r: QueueCreate = unsafe { zeroed() };
+        r.id = 1;
+        expect_err(
+            unsafe { ioctl_raw(fd, STEL_IOCTL_QUEUE_CREATE, &mut r) },
+            EINVAL,
+            "qcreate id",
+            &r,
+        )?;
+        let mut r: QueueCreate = unsafe { zeroed() };
+        r.fence_offset = 1;
+        expect_err(
+            unsafe { ioctl_raw(fd, STEL_IOCTL_QUEUE_CREATE, &mut r) },
+            EINVAL,
+            "qcreate off",
+            &r,
+        )?;
+
+        let mut r: QueueDestroy = unsafe { zeroed() };
+        r.pad = 1;
+        expect_err(
+            unsafe { ioctl_raw(fd, STEL_IOCTL_QUEUE_DESTROY, &mut r) },
+            EINVAL,
+            "qdestroy pad",
+            &r,
+        )?;
+        let mut r: QueueDestroy = unsafe { zeroed() };
+        r.id = 99;
+        expect_err(
+            unsafe { ioctl_raw(fd, STEL_IOCTL_QUEUE_DESTROY, &mut r) },
+            EINVAL,
+            "qdestroy bogus",
+            &r,
+        )?;
+
+        let mut r: Submit = unsafe { zeroed() };
+        r.seq = 1;
+        expect_err(
+            unsafe { ioctl_raw(fd, STEL_IOCTL_SUBMIT, &mut r) },
+            EINVAL,
+            "submit seq",
+            &r,
+        )?;
+        let mut r: Submit = unsafe { zeroed() };
+        r.count = 2047;
+        expect_err(
+            unsafe { ioctl_raw(fd, STEL_IOCTL_SUBMIT, &mut r) },
+            EINVAL,
+            "submit count>2046",
+            &r,
+        )?;
+        let mut r: Submit = unsafe { zeroed() };
+        r.count = 1;
+        r.ibs = 0;
+        expect_err(
+            unsafe { ioctl_raw(fd, STEL_IOCTL_SUBMIT, &mut r) },
+            EINVAL,
+            "submit null ibs",
+            &r,
+        )?;
+        let mut bad_ib = WireIb {
+            va: 0,
+            dwords: 4,
+            pad: 1,
+        };
+        let mut r: Submit = unsafe { zeroed() };
+        r.count = 1;
+        r.ibs = (&raw mut bad_ib) as u64;
+        expect_err(
+            unsafe { ioctl_raw(fd, STEL_IOCTL_SUBMIT, &mut r) },
+            EINVAL,
+            "submit ib.pad",
+            &r,
+        )?;
+
+        let mut r: Wait = unsafe { zeroed() };
+        r.reached = 1;
+        expect_err(
+            unsafe { ioctl_raw(fd, STEL_IOCTL_WAIT, &mut r) },
+            EINVAL,
+            "wait reached",
+            &r,
+        )?;
+        let mut r: Wait = unsafe { zeroed() };
+        r.id = 99;
+        expect_err(
+            unsafe { ioctl_raw(fd, STEL_IOCTL_WAIT, &mut r) },
+            EINVAL,
+            "wait bogus id",
+            &r,
+        )?;
+
+        let mut r: FlushHdp = unsafe { zeroed() };
+        r.err.what[0] = b'x';
+        expect_err(
+            unsafe { ioctl_raw(fd, STEL_IOCTL_FLUSH_HDP, &mut r) },
+            EINVAL,
+            "flush err",
+            &r,
+        )?;
+    }
+    println!("hostile: unfilled/invalid ioctl rejection ok");
+
+    {
+        let mut qc: QueueCreate = unsafe { zeroed() };
+        unsafe { ioctl_raw(fd, STEL_IOCTL_QUEUE_CREATE, &mut qc) }
+            .map_err(|e| format!("qcreate raw: {e}"))?;
+        let off = qc.fence_offset as i64;
+
+        let p = unsafe {
+            mmap(
+                null_mut(),
+                PAGE_SIZE as usize,
+                PROT_READ | PROT_WRITE,
+                MAP_SHARED,
+                fd,
+                off,
+            )
+        };
+        check(
+            p == MAP_FAILED,
+            "writable mmap of fence page unexpectedly succeeded",
+        )?;
+
+        let p = unsafe {
+            mmap(
+                null_mut(),
+                2 * PAGE_SIZE as usize,
+                PROT_READ,
+                MAP_SHARED,
+                fd,
+                off,
+            )
+        };
+        check(
+            p == MAP_FAILED,
+            "2-page mmap of fence page unexpectedly succeeded",
+        )?;
+
+        // RO mmap succeeds, mprotect RW MUST fail (VM_MAYWRITE cleared).
+        let p = unsafe {
+            mmap(
+                null_mut(),
+                PAGE_SIZE as usize,
+                PROT_READ,
+                MAP_SHARED,
+                fd,
+                off,
+            )
+        };
+        check(p != MAP_FAILED, "RO mmap of fence page failed")?;
+        let mp = unsafe { mprotect(p, PAGE_SIZE as usize, PROT_READ | PROT_WRITE) };
+        check(mp != 0, "mprotect RW on fence page unexpectedly succeeded")?;
+        unsafe { munmap(p, PAGE_SIZE as usize) };
+
+        let mut qd: QueueDestroy = unsafe { zeroed() };
+        qd.id = qc.id;
+        unsafe { ioctl_raw(fd, STEL_IOCTL_QUEUE_DESTROY, &mut qd) }
+            .map_err(|e| format!("qdestroy 1: {e}"))?;
+        let mut qd2: QueueDestroy = unsafe { zeroed() };
+        qd2.id = qc.id;
+        expect_err(
+            unsafe { ioctl_raw(fd, STEL_IOCTL_QUEUE_DESTROY, &mut qd2) },
+            EINVAL,
+            "double qdestroy",
+            &qd2,
+        )?;
+
+        let p = unsafe {
+            mmap(
+                null_mut(),
+                PAGE_SIZE as usize,
+                PROT_READ,
+                MAP_SHARED,
+                fd,
+                off,
+            )
+        };
+        check(
+            p == MAP_FAILED,
+            "mmap of revoked fence page unexpectedly succeeded",
+        )?;
+
+        let mut al: Alloc = unsafe { zeroed() };
+        al.bytes = BLOCK_SIZE;
+        unsafe { ioctl_raw(fd, STEL_IOCTL_ALLOC, &mut al) }
+            .map_err(|e| format!("alloc raw: {e}"))?;
+        let p = unsafe {
+            mmap(
+                null_mut(),
+                PAGE_SIZE as usize,
+                PROT_READ | PROT_WRITE,
+                MAP_SHARED,
+                fd,
+                al.out.map_offset as i64,
+            )
+        };
+        check(
+            p == MAP_FAILED,
+            "partial-size mmap of BO unexpectedly succeeded",
+        )?;
+
+        let mem = stel_core::iface::Memory {
+            va: al.out.va,
+            bytes: al.out.bytes,
+            cpu: null_mut(),
+            handle: al.out.handle as u64,
+        };
+        let dmabuf_fd = card
+            .share(&mem)
+            .map_err(|e| format!("share for mmap check: {e}"))?;
+        let p = unsafe {
+            mmap(
+                null_mut(),
+                BLOCK_SIZE as usize,
+                PROT_READ | PROT_WRITE,
+                MAP_SHARED,
+                dmabuf_fd as i32,
+                0,
+            )
+        };
+        check(
+            p == MAP_FAILED,
+            "mmap on exported dma-buf fd unexpectedly succeeded",
+        )?;
+        unsafe { close(dmabuf_fd as i32) };
+        let mut gc = DrmGemClose {
+            handle: al.out.handle,
+            pad: 0,
+        };
+        unsafe { ioctl_raw(fd, DRM_IOCTL_GEM_CLOSE, &mut gc) }
+            .map_err(|e| format!("gem close: {e}"))?;
+    }
+    println!("hostile: mmap hardening (fence RO/mprotect/revoke, BO size, dma-buf) ok");
+
+    {
+        let mut qs = Vec::new();
+        for i in 0..MAX_QUEUES {
+            qs.push(card.create_queue().map_err(|e| format!("q {i}: {e}"))?);
+        }
+        let mut extra: QueueCreate = unsafe { zeroed() };
+        expect_err(
+            unsafe { ioctl_raw(fd, STEL_IOCTL_QUEUE_CREATE, &mut extra) },
+            EBUSY,
+            "9th queue",
+            &extra,
+        )?;
+        for q in qs {
+            card.destroy_queue(q)
+                .map_err(|e| format!("destroy q: {e}"))?;
+        }
+        let q = card
+            .create_queue()
+            .map_err(|e| format!("recreate q: {e}"))?;
+        let seq = card.submit(&q, &[]).map_err(|e| format!("resubmit: {e}"))?;
+        check(
+            card.wait_ioctl(&q, seq, 2_000_000_000)
+                .map_err(|e| format!("rewait: {e}"))?,
+            "rewait",
+        )?;
+        check(
+            card.wait_ioctl(&q, seq, 0)
+                .map_err(|e| format!("wait0 hit: {e}"))?,
+            "wait0 hit",
+        )?;
+        check(
+            !card
+                .wait_ioctl(&q, seq + 10, 0)
+                .map_err(|e| format!("wait0 miss: {e}"))?,
+            "wait0 miss",
+        )?;
+        check(
+            card.wait_ioctl(&q, seq, u64::MAX)
+                .map_err(|e| format!("waitMAX hit: {e}"))?,
+            "waitMAX hit",
+        )?;
+        card.destroy_queue(q)
+            .map_err(|e| format!("destroy q2: {e}"))?;
+    }
+    println!("hostile: queue slot limit/reuse & wait edge timeouts ok");
+
+    {
+        let q = card
+            .create_queue()
+            .map_err(|e| format!("q for race: {e}"))?;
+        let qid = q.id;
+        let waiter_fd = fd;
+        let started = Arc::new(AtomicBool::new(false));
+        let started2 = started.clone();
+        let t0 = Instant::now();
+        let handle = thread::spawn(move || {
+            started2.store(true, Ordering::Release);
+            let mut w: Wait = unsafe { zeroed() };
+            w.id = qid;
+            w.value = 9999;
+            w.timeout_ns = 3_000_000_000;
+            let r = unsafe { ioctl_raw(waiter_fd, STEL_IOCTL_WAIT, &mut w) };
+            (r, w.reached, t0.elapsed())
+        });
+        while !started.load(Ordering::Acquire) {
+            thread::yield_now();
+        }
+        thread::sleep(Duration::from_millis(50));
+        card.destroy_queue(q)
+            .map_err(|e| format!("race destroy_queue: {e}"))?;
+        let (res, reached, dt) = handle.join().map_err(|_| "waiter panicked")?;
+        println!("hostile: wait-across-destroy returned {res:?} reached={reached} in {dt:?}");
+        check(
+            res == Err(EINVAL),
+            &format!("wait-across-destroy got {res:?}, want Err(EINVAL={EINVAL})"),
+        )?;
+        check(
+            dt < Duration::from_millis(500),
+            &format!("wait-across-destroy did not wake promptly: {dt:?}"),
+        )?;
+    }
+
+    // 5. Open/close churn (100 opens with alloc + queue + submit + close without explicit destroy).
+    for i in 0..100 {
+        let mut c = DrmCard::open_path(&node).map_err(|e| format!("churn open {i}: {e}"))?;
+        let _m = c
+            .alloc(BLOCK_SIZE)
+            .map_err(|e| format!("churn alloc {i}: {e}"))?;
+        let q = c.create_queue().map_err(|e| format!("churn q {i}: {e}"))?;
+        let s = c
+            .submit(&q, &[])
+            .map_err(|e| format!("churn sub {i}: {e}"))?;
+        check(
+            c.wait(&q, s, 2_000_000_000)
+                .map_err(|e| format!("churn wait {i}: {e}"))?,
+            "churn wait",
+        )?;
+        // Deliberately drop without calling free/destroy_queue to test stel_release + postclose cleanup!
+    }
+    println!("hostile: 100 open/submit/implicit-close cycles ok");
+
+    println!("hostile: ALL CHECKS PASSED");
+    Ok(())
+}
+
+fn stage_unplug(pci: &str) -> Result<(), String> {
+    let node = find_stel_node().ok_or("no stel drm node under /dev/dri")?;
+    let mut card = DrmCard::open_path(&node).map_err(|e| format!("open: {e}"))?;
+    let bo = card.alloc(BLOCK_SIZE).map_err(|e| format!("alloc: {e}"))?;
+    let q = card.create_queue().map_err(|e| format!("q: {e}"))?;
+    let seq = card.submit(&q, &[]).map_err(|e| format!("sub: {e}"))?;
+    check(
+        card.wait_ioctl(&q, seq, 2_000_000_000)
+            .map_err(|e| format!("w1: {e}"))?,
+        "w1",
+    )?;
+
+    let fd = card.raw_fd();
+    let qid = q.id;
+    let t0 = Instant::now();
+    let waiter = thread::spawn(move || {
+        let mut w: Wait = unsafe { zeroed() };
+        w.id = qid;
+        w.value = 9999;
+        w.timeout_ns = 10_000_000_000;
+        let r = unsafe { ioctl_raw(fd, STEL_IOCTL_WAIT, &mut w) };
+        (r, t0.elapsed())
+    });
+
+    thread::sleep(Duration::from_millis(100));
+    let unbind_path = Path::new("/sys/bus/pci/drivers/stel/unbind");
+    std::fs::write(unbind_path, pci).map_err(|e| format!("unbind {pci}: {e}"))?;
+
+    let (res, dt) = waiter.join().map_err(|_| "waiter panicked")?;
+    println!("unplug: waiter returned {res:?} in {dt:?}");
+    check(
+        res == Err(ENODEV),
+        &format!("unplug waiter got {res:?}, want Err(ENODEV={ENODEV})"),
+    )?;
+    check(
+        dt < Duration::from_secs(2),
+        &format!("unplug waiter took too long: {dt:?}"),
+    )?;
+
+    let mut f: FlushHdp = unsafe { zeroed() };
+    let r = unsafe { ioctl_raw(fd, STEL_IOCTL_FLUSH_HDP, &mut f) };
+    check(
+        r == Err(ENODEV),
+        &format!("post-unplug ioctl got {r:?}, want ENODEV"),
+    )?;
+
+    let _ = card.free(bo);
+    let _ = card.destroy_queue(q);
+    drop(card);
+
+    let bind_path = Path::new("/sys/bus/pci/drivers/stel/bind");
+    std::fs::write(bind_path, pci).map_err(|e| format!("rebind {pci}: {e}"))?;
+    let mut card2 = DrmCard::open().map_err(|e| format!("reopen after rebind: {e}"))?;
+    let q2 = card2.create_queue().map_err(|e| format!("rebind q: {e}"))?;
+    let s2 = card2
+        .submit(&q2, &[])
+        .map_err(|e| format!("rebind sub: {e}"))?;
+    check(
+        card2
+            .wait_ioctl(&q2, s2, 2_000_000_000)
+            .map_err(|e| format!("rebind wait: {e}"))?,
+        "rebind wait",
+    )?;
+    card2
+        .destroy_queue(q2)
+        .map_err(|e| format!("rebind dq: {e}"))?;
+    println!("unplug: ALL CHECKS PASSED (unbind woke waiter in {dt:?}, rebind works)");
+    Ok(())
+}
+
+fn stage_fault() -> Result<(), String> {
+    let node = find_stel_node().ok_or("no stel drm node under /dev/dri")?;
+    let mut a = DrmCard::open_path(&node).map_err(|e| format!("open A: {e}"))?;
+    let mut b = DrmCard::open_path(&node).map_err(|e| format!("open B: {e}"))?;
+    let bo_a = a.alloc(BLOCK_SIZE).map_err(|e| format!("alloc A: {e}"))?;
+    write_dwords(bo_a.cpu, 0, &[0x1234_5678]);
+    let qa = a.create_queue().map_err(|e| format!("qA: {e}"))?;
+    let qb = b.create_queue().map_err(|e| format!("qB: {e}"))?;
+
+    let sb0 = b
+        .submit(&qb, &[])
+        .map_err(|e| format!("B pre-fault sub: {e}"))?;
+    check(
+        b.wait_ioctl(&qb, sb0, 2_000_000_000)
+            .map_err(|e| format!("B pre-fault wait: {e}"))?,
+        "B pre-fault",
+    )?;
+    println!("fault: B baseline ok");
+
+    // Submit an IB at unmapped VA 0x7000_0000 on A.
+    let t0 = Instant::now();
+    let sa = a
+        .submit(
+            &qa,
+            &[IndirectBuffer {
+                va: 0x7000_0000,
+                dwords: 4,
+            }],
+        )
+        .map_err(|e| format!("A fault submit: {e}"))?;
+    let ra = a.wait_ioctl(&qa, sa, 5_000_000_000);
+    let dt_a = t0.elapsed();
+    println!("fault: A wait returned {ra:?} in {dt_a:?}");
+    check(
+        matches!(ra, Err(e) if e.kind == stel_core::error::ErrorKind::Lost),
+        &format!("A wait did not fail with Lost: {ra:?}"),
+    )?;
+    check(
+        dt_a < Duration::from_secs(1),
+        &format!("A wait did not wake immediately on VM fault IRQ: {dt_a:?}"),
+    )?;
+
+    let sb1 = b.submit(&qb, &[]);
+    println!("fault: B post-fault submit returned {sb1:?}");
+    check(
+        matches!(sb1, Err(e) if e.kind == stel_core::error::ErrorKind::Lost),
+        &format!("B post-fault submit did not fail with Lost: {sb1:?}"),
+    )?;
+
+    let _ = a.free(bo_a);
+    let _ = a.destroy_queue(qa);
+    let _ = b.destroy_queue(qb);
+    drop(a);
+    drop(b);
+    println!("fault: pre-reset opens A and B closed cleanly");
+
+    let mut c = None;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if let Ok(card) = DrmCard::open_path(&node) {
+            c = Some(card);
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    let mut c = c.ok_or("card did not recover after mode1 reset within 10s")?;
+    let bo_c = c.alloc(BLOCK_SIZE).map_err(|e| format!("C alloc: {e}"))?;
+    check(
+        read_dwords(bo_c.cpu, 0, 4) == [0; 4],
+        "post-reset block not zeroed",
+    )?;
+    let qc = c.create_queue().map_err(|e| format!("C q: {e}"))?;
+    let magic = [0xdead_beef, 0xcafe_babe, 0xfeed_face, 0x1337_c0de];
+    let mut pm4_buf = [0u32; 32];
+    let mut pb = Pm4Builder::new(&mut pm4_buf);
+    pb.write_data(bo_c.va + 256, &magic, true)
+        .map_err(|e| format!("C write_data: {e}"))?;
+    write_dwords(bo_c.cpu, 0, pb.dwords());
+    c.flush_hdp().map_err(|e| format!("C flush: {e}"))?;
+    let t1 = Instant::now();
+    let sc = c
+        .submit(
+            &qc,
+            &[IndirectBuffer {
+                va: bo_c.va,
+                dwords: pb.dwords().len() as u32,
+            }],
+        )
+        .map_err(|e| format!("C submit: {e}"))?;
+    check(
+        c.wait_ioctl(&qc, sc, 2_000_000_000)
+            .map_err(|e| format!("C wait: {e}"))?,
+        "C wait timed out",
+    )?;
+    let got = read_dwords(bo_c.cpu, 256, magic.len());
+    check(got == magic, &format!("C readback mismatch: {got:#x?}"))?;
+    println!(
+        "fault: post-recovery open C PM4 WRITE_DATA landed in {:?}",
+        t1.elapsed()
+    );
+    c.destroy_queue(qc)
+        .map_err(|e| format!("C destroy q: {e}"))?;
+    c.free(bo_c).map_err(|e| format!("C free: {e}"))?;
+    println!("fault: AUTOMATIC MODE1 RECOVERY PASSED");
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().collect();
+    let res = match args.get(1).map(String::as_str) {
+        Some("open") => stage_open(),
+        Some("hostile") => stage_hostile(),
+        Some("unplug") => {
+            let pci = args.get(2).map(String::as_str).unwrap_or("0000:01:00.0");
+            stage_unplug(pci)
+        }
+        Some("fault") => stage_fault(),
+        _ => {
+            eprintln!("usage: stel-drm <open|hostile|unplug [pci]|fault>");
+            return ExitCode::FAILURE;
+        }
+    };
+    match res {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("FAIL: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}

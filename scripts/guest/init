@@ -6,6 +6,7 @@
 mount -t proc proc /proc
 mount -t sysfs sys /sys
 mount -t devtmpfs dev /dev
+mount -t tmpfs tmp /tmp
 mount -t debugfs debug /sys/kernel/debug
 sh "/stage/${stel_stage:?no stel_stage on the command line}"
 echo "stel-guest: rc $?"

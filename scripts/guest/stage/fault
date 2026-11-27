@@ -1,0 +1,3 @@
+# A guest stage: a gpu fault in one open's indirect buffer, how it and a
+# second open fare, and the card's recovery.
+with-stel /bin/stel-drm fault

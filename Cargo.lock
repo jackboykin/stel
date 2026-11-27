@@ -27,6 +27,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "stel-drm"
+version = "0.1.0"
+dependencies = [
+ "stel-core",
+ "stel-vk",
+]
+
+[[package]]
 name = "stel-mock"
 version = "0.1.0"
 dependencies = [
