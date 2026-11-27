@@ -700,8 +700,7 @@ impl MesContext {
         let fence_mc = gmc.vram_to_mc(ps.fence_vram);
 
         p.vram_write64(ps.status_vram, 0)?;
-        ps.fence_seq = ps.fence_seq.wrapping_add(1);
-        let seq = ps.fence_seq;
+        let seq = ps.fence_seq.wrapping_add(1);
 
         let mut frame = [0u8; MES_FRAME_BYTES];
         frame[..pkt_bytes.len()].copy_from_slice(pkt_bytes);
@@ -716,12 +715,18 @@ impl MesContext {
         let qbytes = as_bytes(&qpkt);
         qframe[..qbytes.len()].copy_from_slice(qbytes);
 
-        write_ring_frame(p, ps, &frame)?;
-        write_ring_frame(p, ps, &qframe)?;
-
-        p.vram_write64(ps.wptr_vram, ps.wptr_dw)?;
+        // The pipe's write pointer and sequence move only once the doorbell
+        // has handed both frames to the firmware. A failure before it leaves
+        // nothing in the ring that a later command would carry along.
+        let frame_dw = API_FRAME_SIZE_IN_DWORDS as u64;
+        write_ring_frame(p, ps, ps.wptr_dw, &frame)?;
+        write_ring_frame(p, ps, ps.wptr_dw.wrapping_add(frame_dw), &qframe)?;
+        let wptr = ps.wptr_dw.wrapping_add(2 * frame_dw);
+        p.vram_write64(ps.wptr_vram, wptr)?;
         flush_hdp(p, ips)?;
-        ring_doorbell(p, ps.doorbell_dword, ps.wptr_dw)?;
+        ring_doorbell(p, ps.doorbell_dword, wptr)?;
+        ps.wptr_dw = wptr;
+        ps.fence_seq = seq;
 
         let mut fence = 0;
         for _ in 0..20_000 {
@@ -747,14 +752,12 @@ impl MesContext {
 
 fn write_ring_frame<P: Platform>(
     p: &P,
-    ps: &mut MesPipeState,
+    ps: &MesPipeState,
+    at_dw: u64,
     frame: &[u8; MES_FRAME_BYTES],
 ) -> Result<(), Error> {
     let ring_dw_mask = ((MES_RING_BYTES / 4) - 1) as u64;
-    let byte_off = (ps.wptr_dw & ring_dw_mask) * 4;
-    p.vram_write_bytes(ps.ring_vram + byte_off, frame)?;
-    ps.wptr_dw = ps.wptr_dw.wrapping_add(API_FRAME_SIZE_IN_DWORDS as u64);
-    Ok(())
+    p.vram_write_bytes(ps.ring_vram + (at_dw & ring_dw_mask) * 4, frame)
 }
 
 fn alloc_pipe<P: Platform>(
