@@ -11,11 +11,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::string::String;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::vec::Vec;
-use std::{format, vec};
+use std::{format, panic, vec};
 
 use super::device::Device;
-use super::error::ErrorKind;
+use super::error::{Error, ErrorKind};
 use super::iface::IndirectBuffer;
 use super::mem::{BLOCK_SIZE, VramBlock};
 use super::mock::MockPlatform;
@@ -29,6 +31,11 @@ const MAX_CLIENTS: usize = 4;
 const IB_AT: u64 = 0;
 const DATA_AT: u64 = 0x1000;
 const DATA_WORDS: u64 = 64;
+
+/// Whether an error is the card's end for the host.
+fn ends_the_card(e: &Error) -> bool {
+    matches!(e.kind, ErrorKind::MesTimeout | ErrorKind::MesFailed)
+}
 
 /// One draw of the seed, named by what it decides and what it is about, so a
 /// change that adds a draw elsewhere moves no other (splitmix64 over a hash
@@ -62,6 +69,10 @@ struct Client {
     queues: Vec<Queue>,
     /// Addresses this client unmapped and has not been handed again.
     stale: BTreeSet<u64>,
+    /// The core could not finish taking something of this client's down. As
+    /// the kernel host does, the runner then asks nothing more of the space
+    /// and never frees what it held: the gpu may still reach it.
+    lost: bool,
 }
 
 impl Client {
@@ -82,13 +93,23 @@ pub(super) struct World {
     baseline: u64,
     /// An invariant a step saw broken as it happened.
     broken: Option<String>,
+    /// The scheduler firmware timed out or failed. The kernel host resets
+    /// the card at that; the runner asks nothing more of it but to shut down.
+    dead: bool,
+    /// The fallible platform calls the program's own steps made, as the
+    /// card counts them: the ones a fault can be put at.
+    pub(super) faultable: Vec<u64>,
     log: String,
 }
 
 impl World {
-    pub(super) fn new() -> World {
+    /// A card brought up, which will fail its `fault`th fallible call if one is named.
+    pub(super) fn new(fault: Option<u64>) -> World {
         let dev = Device::bring_up(MockPlatform::new(false, false)).expect("cold bring-up");
         let baseline = dev.free_vram_bytes();
+        if let Some(n) = fault {
+            dev.platform().fail_at(n);
+        }
         World {
             dev,
             clients: (0..MAX_CLIENTS).map(|_| None).collect(),
@@ -97,14 +118,29 @@ impl World {
             free_slots: (0..MAX_GFX_QUEUE_SLOTS).collect(),
             baseline,
             broken: None,
+            dead: false,
+            faultable: Vec::new(),
             log: String::new(),
         }
     }
 
+    /// The clients a step may act for.
     fn live(&self) -> Vec<usize> {
         (0..MAX_CLIENTS)
-            .filter(|&c| self.clients[c].is_some())
+            .filter(|&c| self.clients[c].as_ref().is_some_and(|client| !client.lost))
             .collect()
+    }
+
+    /// Run part of the program, noting the fallible calls it made.
+    fn noting(&mut self, part: impl FnOnce(&mut World)) {
+        let made = |world: &World| world.dev.platform().fallible_calls();
+        let failed = |world: &World| world.dev.platform().failed();
+        let (from, before) = (made(self), failed(self));
+        part(self);
+        self.faultable.extend(from..made(self));
+        if let (None, Some(call)) = (before, failed(self)) {
+            let _ = writeln!(self.log, "    the platform failed {call} in that");
+        }
     }
 
     /// One step of the program. What the core refuses is logged and is part
@@ -115,7 +151,7 @@ impl World {
         // Out of 32: opens outnumber closes so several clients are alive at
         // once, and most steps are memory moving and work submitted.
         let kind = draw(seed, "step", step) % 32;
-        if live.is_empty() || (kind < 3 && live.len() < MAX_CLIENTS) {
+        if live.is_empty() || kind < 3 {
             return self.open(step);
         }
         let c = live[pick("client", live.len())];
@@ -168,21 +204,35 @@ impl World {
                     mems: vec![],
                     queues: vec![],
                     stale: BTreeSet::new(),
+                    lost: false,
                 });
                 let _ = writeln!(self.log, "{step}: open {c}");
             }
             Err(e) => {
+                self.dead |= ends_the_card(&e);
                 let _ = writeln!(self.log, "{step}: open {c} refused: {:?}", e.kind);
             }
         }
     }
 
     fn close(&mut self, c: usize, step: u64) {
-        while !self.clients[c].as_ref().expect("live").queues.is_empty() {
+        // (lost, queues, mappings) of the client, as each teardown leaves it.
+        let has = |world: &World| {
+            let client = world.clients[c].as_ref().expect("live");
+            (
+                client.lost || world.dead,
+                client.queues.len(),
+                client.mems.len(),
+            )
+        };
+        while let (false, 1.., _) = has(self) {
             self.unqueue(c, step, 0);
         }
-        while !self.clients[c].as_ref().expect("live").mems.is_empty() {
+        while let (false, _, 1..) = has(self) {
             self.free(c, step, 0, false);
+        }
+        if has(self).0 {
+            return;
         }
         let client = self.clients[c].take().expect("live");
         self.dev.destroy_address_space(client.space);
@@ -221,6 +271,7 @@ impl World {
                 client.mems.push(Mem { va, blocks: found });
             }
             Err(e) => {
+                self.dead |= ends_the_card(&e);
                 let _ = writeln!(self.log, "{step}: alloc {c} {blocks} refused: {:?}", e.kind);
             }
         }
@@ -245,6 +296,17 @@ impl World {
                 .unmap(&mut client.space, mem.va, count)
                 .map(|()| self.dev.free_blocks(&last))
         };
+        if let Err(e) = result {
+            self.dead |= ends_the_card(&e);
+            let _ = writeln!(
+                self.log,
+                "{step}: free {c} {:x}: {:?}, lost",
+                mem.va, e.kind
+            );
+            client.mems.push(mem);
+            client.lost = true;
+            return;
+        }
         for (i, block) in mem.blocks.iter().enumerate() {
             client.stale.insert(mem.va + i as u64 * BLOCK_SIZE);
             let holders = self.held.get_mut(block).expect("held");
@@ -255,12 +317,7 @@ impl World {
                     .retain(|at, _| at / BLOCK_SIZE != block / BLOCK_SIZE);
             }
         }
-        let _ = writeln!(
-            self.log,
-            "{step}: free {c} {:x}: {:?}",
-            mem.va,
-            result.map_err(|e| e.kind)
-        );
+        let _ = writeln!(self.log, "{step}: free {c} {:x}", mem.va);
     }
 
     fn share(&mut self, from: usize, m: usize, to: usize, step: u64) {
@@ -282,6 +339,7 @@ impl World {
                 let _ = writeln!(self.log, "{step}: share {from} to {to} at {va:x}");
             }
             Err(e) => {
+                self.dead |= ends_the_card(&e);
                 let _ = writeln!(
                     self.log,
                     "{step}: share {from} to {to} refused: {:?}",
@@ -305,6 +363,7 @@ impl World {
                 let _ = writeln!(self.log, "{step}: queue {c} on slot {slot}");
             }
             Err(e) => {
+                self.dead |= ends_the_card(&e);
                 self.free_slots.push(slot);
                 let _ = writeln!(self.log, "{step}: queue {c} refused: {:?}", e.kind);
             }
@@ -314,19 +373,24 @@ impl World {
     fn unqueue(&mut self, c: usize, step: u64, q: usize) {
         let client = self.clients[c].as_mut().expect("live");
         let queue = client.queues.swap_remove(q);
-        self.free_slots.push(queue.slot);
-        client
-            .stale
-            .insert(queue.ring.queue().ring_va() & !(BLOCK_SIZE - 1));
+        let at = queue.ring.queue().ring_va() & !(BLOCK_SIZE - 1);
         let result = self
             .dev
             .destroy_gfx_queue(queue.ring.into_queue(), &mut client.space);
-        let _ = writeln!(
-            self.log,
-            "{step}: unqueue {c} slot {}: {:?}",
-            queue.slot,
-            result.map_err(|e| e.kind)
-        );
+        if let Err(e) = result {
+            self.dead |= ends_the_card(&e);
+            // The slot is not offered again: the card may still hold the queue.
+            let _ = writeln!(
+                self.log,
+                "{step}: unqueue {c} slot {}: {:?}, lost",
+                queue.slot, e.kind
+            );
+            client.lost = true;
+            return;
+        }
+        self.free_slots.push(queue.slot);
+        client.stale.insert(at);
+        let _ = writeln!(self.log, "{step}: unqueue {c} slot {}", queue.slot);
     }
 
     fn empty(&mut self, c: usize, step: u64, q: usize) {
@@ -415,8 +479,10 @@ impl World {
                 for (i, &block) in mem.blocks.iter().enumerate() {
                     let va = mem.va + i as u64 * BLOCK_SIZE;
                     *holders.entry(block).or_default() += 1;
-                    // A space maps exactly the blocks it was given.
-                    if p.gpu_sees(root, va, true) != Some(block) {
+                    // A space maps exactly the blocks it was given; a lost one
+                    // may have let go of some.
+                    let sees = p.gpu_sees(root, va, true);
+                    if sees != Some(block) && !(client.lost && sees.is_none()) {
                         return Err(format!(
                             "client {c} at {va:x} is given block {block:x} and the gpu sees {:x?}",
                             p.gpu_sees(root, va, true)
@@ -432,7 +498,7 @@ impl World {
                     ));
                 }
             }
-            for queue in &mut client.queues {
+            for queue in client.queues.iter_mut().filter(|_| !client.lost) {
                 let ring = queue.ring.queue();
                 // A ring and its write pointer are the gpu's to read, never to write.
                 for (name, va) in [("ring", ring.ring_va()), ("write pointer", ring.wptr_va())] {
@@ -484,72 +550,125 @@ impl World {
         Ok(())
     }
 
-    /// Close everything; free vram is then what bring-up left.
-    fn finish(mut self, steps: u64) -> Result<String, String> {
+    /// Close everything; free vram is then what bring-up left, unless a lost
+    /// client keeps some of it or the card died first.
+    fn finish(mut self, steps: u64) -> Result<World, String> {
         for c in self.live() {
-            self.close(c, steps);
+            self.noting(|world| world.close(c, steps));
             self.check()?;
         }
         let free = self.dev.free_vram_bytes();
-        if free != self.baseline {
+        if free != self.baseline && self.clients.iter().all(Option::is_none) && !self.dead {
             return Err(format!(
                 "after the last close {free:x} bytes are free, and bring-up left {:x}",
                 self.baseline
             ));
         }
-        let p = self.dev.shutdown().map_err(|e| format!("shutdown: {e}"))?;
-        p.assert_all_hardware_invariants();
-        let _ = writeln!(self.log, "trace {:x}", draw(0, &p.trace(), 0));
-        Ok(self.log)
+        Ok(self)
     }
 }
 
-/// Run one seed's program to its end and return its log.
-pub(super) fn run(seed: u64) -> Result<String, String> {
-    let mut world = World::new();
+/// Run one seed's program to its end over a card that fails its `fault`th
+/// fallible call after bring-up, if one is named. `Err` is a broken invariant.
+pub(super) fn run_until_closed(seed: u64, fault: Option<u64>) -> Result<World, String> {
+    let mut world = World::new(fault);
     let steps = 48 + draw(seed, "steps", 0) % 144;
     for step in 0..steps {
-        world.step(seed, step);
+        if world.dead {
+            let _ = writeln!(world.log, "{step}: the card is dead");
+            break;
+        }
+        world.noting(|world| world.step(seed, step));
         world
             .check()
             .map_err(|broken| format!("step {step}: {broken}\n{}", world.log))?;
     }
-    world.finish(steps)
+    let log = world.log.clone();
+    world
+        .finish(steps)
+        .map_err(|broken| format!("closing: {broken}\n{log}"))
 }
 
-/// `STEL_SEED` replays one seed and prints its log; `STEL_SEEDS` sets how
-/// many run, from `STEL_SEEDS_FROM` on.
+impl World {
+    /// Shut the card down, and hand back the model and the log.
+    pub(super) fn shut_down(self) -> Result<(MockPlatform, String), String> {
+        let p = self.dev.shutdown().map_err(|e| format!("shutdown: {e}"))?;
+        Ok((p, self.log))
+    }
+}
+
+/// Hold every seed a test runs to `each`, on every processor. `STEL_SEED`
+/// names one seed, which `each` is then told to print its log for;
+/// `STEL_SEEDS` sets how many run, from `STEL_SEEDS_FROM` on. The failure
+/// reported is the lowest seed's, whichever thread found it.
+pub(super) fn over_seeds(default: u64, each: impl Fn(u64, bool) -> Result<(), String> + Sync) {
+    let number = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<u64>().ok());
+    let one = number("STEL_SEED");
+    let from = one.unwrap_or_else(|| number("STEL_SEEDS_FROM").unwrap_or(0));
+    let until = from + one.map_or_else(|| number("STEL_SEEDS").unwrap_or(default), |_| 1);
+    let next = AtomicU64::new(from);
+    let first_broken = Mutex::new(None::<(u64, String)>);
+    std::thread::scope(|threads| {
+        for _ in 0..std::thread::available_parallelism().map_or(1, usize::from) {
+            threads.spawn(|| {
+                loop {
+                    let seed = next.fetch_add(1, Ordering::Relaxed);
+                    if seed >= until {
+                        break;
+                    }
+                    if let Err(broken) = each(seed, one.is_some()) {
+                        let mut first = first_broken.lock().expect("no thread panics");
+                        if first.as_ref().is_none_or(|(lowest, _)| seed < *lowest) {
+                            *first = Some((seed, broken));
+                        }
+                        next.store(until, Ordering::Relaxed);
+                    }
+                }
+            });
+        }
+    });
+    if let Some((seed, broken)) = first_broken.into_inner().expect("no thread panics") {
+        panic!("seed {seed}, {broken}");
+    }
+}
+
+/// Run one seed's program on a sound card, shut the card down, and return the log.
+fn run(seed: u64) -> Result<String, String> {
+    let world = run_until_closed(seed, None)?;
+    if world.dead {
+        return Err(format!(
+            "a sound card's scheduler stopped answering\n{}",
+            world.log
+        ));
+    }
+    let (p, mut log) = world.shut_down()?;
+    p.assert_all_hardware_invariants();
+    let _ = writeln!(log, "trace {:x}", draw(0, &p.trace(), 0));
+    Ok(log)
+}
+
 #[test]
 fn every_seed_keeps_the_invariants_and_writes_one_log() {
-    let number = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<u64>().ok());
-    let (from, count) = match number("STEL_SEED") {
-        Some(seed) => (seed, 1),
-        None => (
-            number("STEL_SEEDS_FROM").unwrap_or(0),
-            number("STEL_SEEDS").unwrap_or(64),
-        ),
-    };
-    for seed in from..from + count {
+    over_seeds(64, |seed, replaying| {
         let replay = format!(
             "replay with STEL_SEED={seed} cargo test -p stel-core every_seed -- --nocapture"
         );
-        let first = run(seed).unwrap_or_else(|broken| panic!("seed {seed}, {broken}{replay}"));
-        let second =
-            run(seed).unwrap_or_else(|broken| panic!("seed {seed}, second run, {broken}{replay}"));
-        assert!(
-            first == second,
-            "seed {seed} wrote two logs:\n{first}\n{second}\n{replay}"
-        );
-        if count == 1 {
+        let first = run(seed).map_err(|broken| format!("{broken}{replay}"))?;
+        let second = run(seed).map_err(|broken| format!("second run, {broken}{replay}"))?;
+        if first != second {
+            return Err(format!("two logs:\n{first}\n{second}\n{replay}"));
+        }
+        if replaying {
             std::println!("{first}");
         }
-    }
+        Ok(())
+    });
 }
 
 /// A world with one client that has two blocks, a queue, and one word
 /// written through the gpu, which every invariant holds for.
 fn small_world() -> World {
-    let mut world = World::new();
+    let mut world = World::new(None);
     world.open(0);
     world.alloc(0, 1, 2, false);
     world.queue(0, 2, 5);
@@ -595,6 +714,13 @@ fn each_invariant_refuses_what_it_forbids() {
     // A space that maps another block than it was given.
     let mut world = small_world();
     world.clients[0].as_mut().unwrap().mems[0].blocks.swap(0, 1);
+    broken(&mut world, "is given block");
+
+    // A lost space may have let go of a block, never taken another.
+    let mut world = small_world();
+    let client = world.clients[0].as_mut().unwrap();
+    client.lost = true;
+    client.mems[0].blocks.swap(0, 1);
     broken(&mut world, "is given block");
 
     // A block handed to two mappings the host counted as one.

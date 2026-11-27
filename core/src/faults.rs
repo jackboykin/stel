@@ -6,6 +6,7 @@ use std::format;
 
 use super::device::Device;
 use super::mock::MockPlatform;
+use super::schedule;
 
 /// Bring-up ends in an error at each of its fallible calls, with its dma
 /// memory given back and the card never touched where it must not be.
@@ -27,4 +28,44 @@ fn bring_up_ends_at_each_platform_failure() {
         assert_eq!(mock.dma_live(), 0, "dma memory was left behind {what}");
         mock.assert_never_violated();
     }
+}
+
+/// Through a schedule: each fallible call a seed's program makes is failed in
+/// a run of its own. The invariants hold after every step, what no lost
+/// client holds is given back by the end, and the card shuts down as a sound
+/// one does. `STEL_FAULT` with `STEL_SEED` replays one such run.
+#[test]
+fn a_schedule_keeps_its_invariants_past_each_platform_failure() {
+    let only = std::env::var("STEL_FAULT")
+        .ok()
+        .and_then(|n| n.parse::<u64>().ok());
+    schedule::over_seeds(1, |seed, replaying| {
+        let sound = schedule::run_until_closed(seed, None)?;
+        for &n in &sound.faultable {
+            if only.is_some_and(|only| only != n) {
+                continue;
+            }
+            let ran = schedule::run_until_closed(seed, Some(n)).and_then(|world| {
+                let (mock, log) = world.shut_down()?;
+                if mock.failed().is_none() {
+                    return Err(format!("the failure was never reached\n{log}"));
+                }
+                if mock.dma_live() != 0 {
+                    return Err(format!("dma memory was left behind\n{log}"));
+                }
+                mock.assert_all_hardware_invariants();
+                Ok(log)
+            });
+            let log = ran.map_err(|broken| {
+                format!(
+                    "with fallible call {n} failed, {broken}\nreplay with STEL_SEED={seed} \
+                     STEL_FAULT={n} cargo test -p stel-core each_platform_failure -- --nocapture"
+                )
+            })?;
+            if replaying && only.is_some() {
+                std::println!("{log}");
+            }
+        }
+        Ok(())
+    });
 }

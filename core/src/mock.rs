@@ -290,10 +290,9 @@ impl MockPlatform {
         Ok(())
     }
 
-    /// Fail the `n`th call that may fail, counting from now.
+    /// Fail the `n`th call that may fail, counting from the card's first.
     pub fn fail_at(&self, n: u64) {
-        let mut st = self.state.borrow_mut();
-        st.fail_at = Some(st.fallible_calls + n);
+        self.state.borrow_mut().fail_at = Some(n);
     }
 
     pub fn fallible_calls(&self) -> u64 {
