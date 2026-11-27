@@ -1,0 +1,16 @@
+# Found for the driver, which counts how deep control flow nests in each function. An `if`
+# that continues an `else` is its chain's next branch, not a level, and is not found.
+# Blind spot: control flow written inside a macro's arguments.
+id: flow
+language: rust
+severity: hint
+rule:
+  any:
+    - kind: if_expression
+      not:
+        inside:
+          kind: else_clause
+    - kind: while_expression
+    - kind: for_expression
+    - kind: loop_expression
+    - kind: match_expression

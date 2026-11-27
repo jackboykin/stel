@@ -1,0 +1,7 @@
+id: function
+valid:
+  - "const F: fn() = g;"
+  - "trait T { fn f(&self); }"
+invalid:
+  - "fn f() {}"
+  - "impl S { fn f(&self) {} }"

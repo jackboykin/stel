@@ -1,0 +1,6 @@
+# Found for the driver: where each function begins and ends.
+id: function
+language: rust
+severity: hint
+rule:
+  kind: function_item

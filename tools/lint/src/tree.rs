@@ -58,6 +58,12 @@ pub(crate) fn lint() -> Result<Vec<String>, String> {
         &count("transmute", false, false),
         &mut problems,
     );
+    let deep = deep(&finds);
+    debt::DEEP.judge(
+        &debt::DEEPS.iter().copied().collect(),
+        &deep.iter().map(|(k, &n)| (k.as_str(), n)).collect(),
+        &mut problems,
+    );
     Ok(problems)
 }
 
@@ -82,6 +88,50 @@ fn trailing(finds: &[Find], problems: &mut Vec<String>) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Control flow nests at most this deep in a function.
+const DEPTH: usize = 4;
+
+/// The levels past `DEPTH` that control flow reaches in each function, as
+/// `file: function`. A closure is part of the function that holds it; a
+/// function written inside another is its own.
+fn deep(finds: &[Find]) -> BTreeMap<String, usize> {
+    let of = |rule: &str| -> Vec<&Find> { finds.iter().filter(|f| f.rule == rule).collect() };
+    let (functions, flows) = (of("function"), of("flow"));
+    let owner = |flow: &Find| {
+        functions
+            .iter()
+            .filter(|f| f.holds(flow))
+            .max_by_key(|f| f.start)
+            .copied()
+    };
+    let owned: Vec<(&Find, &Find)> = flows
+        .iter()
+        .filter_map(|&flow| Some((flow, owner(flow)?)))
+        .collect();
+    let mut deep = BTreeMap::new();
+    for &(flow, function) in &owned {
+        let depth = owned
+            .iter()
+            .filter(|(outer, of)| core::ptr::eq(*of, function) && outer.holds(flow))
+            .count();
+        if depth > DEPTH {
+            let name = function
+                .text
+                .split("fn ")
+                .nth(1)
+                .unwrap_or_default()
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                .next()
+                .unwrap_or_default();
+            let past = deep
+                .entry(format!("{}: {name}", function.file))
+                .or_insert(0);
+            *past = (depth - DEPTH).max(*past);
+        }
+    }
+    deep
 }
 
 /// A rule is trusted only once it has said no: each has a sample file, and

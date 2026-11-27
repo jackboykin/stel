@@ -1,0 +1,10 @@
+id: flow
+valid:
+  - "fn f() -> u32 { g()? }"
+  - "fn f(a: Option<u32>) { let Some(b) = a else { return }; }"
+invalid:
+  - "fn f(a: bool) { if a {} }"
+  - "fn f(a: u32) { match a { _ => {} } }"
+  - "fn f() { loop {} }"
+  - "fn f() { while g() {} }"
+  - "fn f(v: &[u32]) { for _ in v {} }"
