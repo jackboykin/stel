@@ -762,4 +762,34 @@ mod tests {
             "expected s_cmp_eq_u32 ..., 1 immediately before s_cselect_b32, got `{prev}`:\n{dis}"
         );
     }
+
+    #[test]
+    fn smem_loads_wait_for_kmcnt_zero() {
+        let spv = compile_glsl(
+            r#"
+            #version 450
+            layout(local_size_x = 1) in;
+            layout(set = 0, binding = 0) buffer Out { uint d[]; };
+            layout(push_constant) uniform PC { uint k[32]; } pc;
+            void main() {
+                d[0] = pc.k[0] + pc.k[15] + pc.k[31];
+            }
+            "#,
+        );
+        let sh = compile_compute(&spv, "main", &ssbo_layout(1, 128)).unwrap();
+        let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
+        for line in dis.lines() {
+            let trimmed = line.split("//").next().unwrap_or("").trim();
+            if let Some(arg) = trimmed.strip_prefix("s_wait_kmcnt ") {
+                assert!(
+                    arg == "0x0" || arg == "0",
+                    "unordered smem load must wait for kmcnt 0, got `{trimmed}`:\n{dis}"
+                );
+            }
+        }
+        assert!(
+            dis.contains("s_wait_kmcnt"),
+            "expected s_wait_kmcnt:\n{dis}"
+        );
+    }
 }

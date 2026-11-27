@@ -29,7 +29,7 @@ impl Counter {
     pub(super) fn remaining(&self, r: u8, w: u8) -> Option<u16> {
         let end = (r as usize + w as usize).min(self.ticket.len());
         let need = *self.ticket[r as usize..end].iter().max()?;
-        (need > 0).then(|| self.issued.saturating_sub(need).min(63) as u16)
+        (need > 0).then(|| self.issued.saturating_sub(need).min(62) as u16)
     }
 
     pub(super) fn settle(&mut self, remaining: u16) {
@@ -82,8 +82,10 @@ impl Default for WaitState {
 
 impl WaitState {
     pub(super) fn wait_sgpr(&mut self, asm: &mut Asm, r: u8, w: u8) {
-        if let Some(rem) = self.km.remaining(r, w) {
-            self.km.drain(asm, rem);
+        // SMEM returns out of order on GFX12 (`aco_insert_waitcnt.cpp:unordered_events`),
+        // so any pending s_load destination requires `s_wait_kmcnt 0`.
+        if self.km.remaining(r, w).is_some() {
+            self.km.drain(asm, 0);
         }
     }
 
