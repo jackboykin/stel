@@ -4,6 +4,8 @@
 //! Source headers:
 //! - `drivers/gpu/drm/amd/amdgpu/amdgpu_psp.h`
 //! - `drivers/gpu/drm/amd/amdgpu/psp_gfx_if.h`
+//!
+//! Upstream's copyright and license notice is in `NOTICE`.
 
 #![allow(dead_code)]
 

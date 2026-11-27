@@ -2,6 +2,8 @@
 //!
 //! Generated mechanically from mesa mesa-26.3.1 (fec8830e9c94b1d67f3d8469467d5529fb2978cd)
 //! radv's own translations, blend equation and image properties, run by `tools/extract-mesa/state_probe.c`.
+//!
+//! Upstream's copyright and license notice is in `NOTICE`.
 
 #![allow(dead_code)]
 

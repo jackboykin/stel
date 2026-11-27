@@ -4,6 +4,8 @@
 //! Source headers:
 //! - `drivers/gpu/drm/amd/amdgpu/nvd.h`
 //! - `drivers/gpu/drm/amd/include/soc24_enum.h`
+//!
+//! Upstream's copyright and license notice is in `NOTICE`.
 
 #![allow(dead_code)]
 

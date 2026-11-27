@@ -6,6 +6,8 @@
 //! - `drivers/gpu/drm/amd/amdgpu/amdgpu_discovery.h`
 //! - `drivers/gpu/drm/amd/include/soc15_hw_ip.h`
 //! - `drivers/gpu/drm/amd/amdgpu/amdgpu_discovery.c`
+//!
+//! Upstream's copyright and license notice is in `NOTICE`.
 
 #![allow(dead_code)]
 

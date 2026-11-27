@@ -5,6 +5,8 @@
 //! - `drivers/gpu/drm/amd/include/asic_reg/mp/mp_14_0_2_offset.h`
 //! - `drivers/gpu/drm/amd/include/asic_reg/mp/mp_14_0_2_sh_mask.h`
 //! - `drivers/gpu/drm/amd/pm/swsmu/inc/smu_v14_0.h`
+//!
+//! Upstream's copyright and license notice is in `NOTICE`.
 
 #![allow(dead_code)]
 

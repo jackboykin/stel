@@ -4,6 +4,8 @@
 //! Source headers:
 //! - `drivers/gpu/drm/amd/include/asic_reg/oss/osssys_7_0_0_offset.h`
 //! - `drivers/gpu/drm/amd/include/asic_reg/oss/osssys_7_0_0_sh_mask.h`
+//!
+//! Upstream's copyright and license notice is in `NOTICE`.
 
 #![allow(dead_code)]
 

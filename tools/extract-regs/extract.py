@@ -453,6 +453,8 @@ def generate_file(
     ]
     for h in headers_used:
         lines.append(f"//! - `{h}`")
+    lines.append("//!")
+    lines.append("//! Upstream's copyright and license notice is in `NOTICE`.")
     lines.append("")
     lines.append("#![allow(dead_code)]")
     lines.append("")

@@ -2,6 +2,8 @@
 //!
 //! Generated mechanically from mesa mesa-26.3.1 (fec8830e9c94b1d67f3d8469467d5529fb2978cd)
 //! `src/amd/registers/pkt3.json`, AMD's PM4 Type-3 packet register database.
+//!
+//! Upstream's copyright and license notice is in `NOTICE`.
 
 #![allow(dead_code)]
 

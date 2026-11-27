@@ -4,6 +4,8 @@
 //! Source headers:
 //! - `drivers/gpu/drm/amd/amdgpu/amdgpu_mes.h`
 //! - `drivers/gpu/drm/amd/include/mes_v12_api_def.h`
+//!
+//! Upstream's copyright and license notice is in `NOTICE`.
 
 #![allow(dead_code)]
 

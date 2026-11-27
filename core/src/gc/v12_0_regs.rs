@@ -9,6 +9,8 @@
 //! - `drivers/gpu/drm/amd/include/asic_reg/gc/gc_11_0_0_default.h`
 //! - `drivers/gpu/drm/amd/amdgpu/clearstate_gfx12.h`
 //! - `drivers/gpu/drm/amd/include/v12_structs.h`
+//!
+//! Upstream's copyright and license notice is in `NOTICE`.
 
 #![allow(dead_code)]
 

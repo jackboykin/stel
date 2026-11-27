@@ -3,6 +3,8 @@
 //! Generated mechanically from Vulkan-Headers v1.4.363 (6802bb4733b63ed5efd3adb308a6c885ef180ea1)
 //! `registry/vk.xml` by `tools/extract-vk/extract.py`; layouts are checked
 //! against the same pin's `vulkan_core.h` and `vulkan_wayland.h`.
+//!
+//! Upstream's copyright and license notice is in `NOTICE`.
 
 #![allow(non_camel_case_types, non_snake_case, dead_code)]
 

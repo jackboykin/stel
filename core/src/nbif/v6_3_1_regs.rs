@@ -6,6 +6,8 @@
 //! - `drivers/gpu/drm/amd/include/asic_reg/nbif/nbif_6_3_1_sh_mask.h`
 //! - `drivers/gpu/drm/amd/amdgpu/amdgpu_doorbell.h`
 //! - `include/uapi/linux/kfd_ioctl.h`
+//!
+//! Upstream's copyright and license notice is in `NOTICE`.
 
 #![allow(dead_code)]
 

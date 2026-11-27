@@ -2,6 +2,8 @@
 //!
 //! Generated mechanically from mesa mesa-26.3.1 (fec8830e9c94b1d67f3d8469467d5529fb2978cd)
 //! mesa's `vk_format.c`, `u_format.yaml` and `gfx10_format_table.py`, run as mesa runs it.
+//!
+//! Upstream's copyright and license notice is in `NOTICE`.
 
 #![allow(dead_code)]
 

@@ -2,6 +2,8 @@
 //!
 //! Generated mechanically from mesa mesa-26.3.1 (fec8830e9c94b1d67f3d8469467d5529fb2978cd)
 //! `src/amd/registers/gfx12.json`, AMD's gfx12 register database, and addrlib's addrtypes.h.
+//!
+//! Upstream's copyright and license notice is in `NOTICE`.
 
 #![allow(dead_code)]
 

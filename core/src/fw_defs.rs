@@ -4,6 +4,8 @@
 //! Source headers:
 //! - `drivers/gpu/drm/amd/amdgpu/amdgpu_ucode.h`
 //! - `drivers/gpu/drm/amd/amdgpu/amdgpu_ucode.c`
+//!
+//! Upstream's copyright and license notice is in `NOTICE`.
 
 #![allow(dead_code)]
 

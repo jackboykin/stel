@@ -5,6 +5,8 @@
 //! - `drivers/gpu/drm/amd/include/asic_reg/mmhub/mmhub_4_1_0_offset.h`
 //! - `drivers/gpu/drm/amd/include/asic_reg/mmhub/mmhub_4_1_0_sh_mask.h`
 //! - `drivers/gpu/drm/amd/amdgpu/mmhub_v4_1_0.c`
+//!
+//! Upstream's copyright and license notice is in `NOTICE`.
 
 #![allow(dead_code)]
 

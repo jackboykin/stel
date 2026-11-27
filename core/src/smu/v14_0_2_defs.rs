@@ -5,6 +5,8 @@
 //! - `drivers/gpu/drm/amd/pm/swsmu/inc/pmfw_if/smu_v14_0_2_ppsmc.h`
 //! - `drivers/gpu/drm/amd/pm/swsmu/smu14/smu_v14_0_2_ppt.c`
 //! - `drivers/gpu/drm/amd/pm/swsmu/inc/pmfw_if/smu14_driver_if_v14_0.h`
+//!
+//! Upstream's copyright and license notice is in `NOTICE`.
 
 #![allow(dead_code)]
 

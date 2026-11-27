@@ -701,6 +701,8 @@ def generate(mesa, pin, entry, tool):
         "//!",
         f"//! Generated mechanically from mesa {pin['tag']} ({pin['commit']})",
         f"//! {'`' + entry['table'] + '`, ' if 'table' in entry else ''}{entry['source']}.",
+        "//!",
+        "//! Upstream's copyright and license notice is in `NOTICE`.",
         "",
         "#![allow(dead_code)]",
         "",

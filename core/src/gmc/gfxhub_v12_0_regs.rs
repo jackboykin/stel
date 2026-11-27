@@ -5,6 +5,8 @@
 //! - `drivers/gpu/drm/amd/include/asic_reg/gc/gc_12_0_0_offset.h`
 //! - `drivers/gpu/drm/amd/include/asic_reg/gc/gc_12_0_0_sh_mask.h`
 //! - `drivers/gpu/drm/amd/amdgpu/gfxhub_v12_0.c`
+//!
+//! Upstream's copyright and license notice is in `NOTICE`.
 
 #![allow(dead_code)]
 

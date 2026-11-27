@@ -2,6 +2,8 @@
 //!
 //! Generated mechanically from mesa mesa-26.3.1 (fec8830e9c94b1d67f3d8469467d5529fb2978cd)
 //! radv's queue setup (`radv_queue.c`) over mesa's `ac_cmdbuf.c`, `ac_cmdbuf_cp.c` and `ac_gpu_info.c`, run by `tools/extract-mesa/preamble_probe.c`.
+//!
+//! Upstream's copyright and license notice is in `NOTICE`.
 
 #![allow(dead_code)]
 
