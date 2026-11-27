@@ -145,9 +145,6 @@ struct LiveQueue {
 enum SpaceState {
     Absent,
     Live,
-    /// Work on the space failed where the card may still reach it, or the card
-    /// reset since this open was created, so it is never used again.
-    Lost,
 }
 
 struct OpenState {
@@ -158,11 +155,23 @@ struct OpenState {
     maps: KVec<Mapping>,
 }
 
+impl OpenState {
+    /// Whether the space may be worked on. Not once the card has reset since
+    /// the space was made, nor once the core has lost it (the card may still
+    /// reach what it maps); neither ever turns back.
+    fn usable(&self, epoch: u64) -> bool {
+        if self.state != SpaceState::Live || self.epoch != epoch {
+            return false;
+        }
+        // SAFETY: `space` is initialized while the state is `Live`.
+        !unsafe { self.space.assume_init_ref() }.is_lost()
+    }
+}
+
 struct OpenParts<'a> {
     space: &'a mut AddressSpace,
     queues: &'a mut [Option<LiveQueue>; MAX_QUEUES],
     maps: &'a mut KVec<Mapping>,
-    state: &'a mut SpaceState,
 }
 
 pub(crate) struct Open {
@@ -221,17 +230,11 @@ impl Card {
         self.with(|dev, slots, epoch| {
             // SAFETY: an open's state is reached only here, under the card's mutex.
             let st = unsafe { &mut *open.st.get() };
-            if st.state == SpaceState::Live && st.epoch != epoch {
-                st.state = SpaceState::Lost;
+            if st.state == SpaceState::Absent {
+                return Err(ErrorKind::InvalidArgument.at("open address space live", 0u8, 0u8));
             }
-            match st.state {
-                SpaceState::Live => {}
-                SpaceState::Lost => {
-                    return Err(ErrorKind::Lost.at("open address space", st.epoch, epoch));
-                }
-                SpaceState::Absent => {
-                    return Err(ErrorKind::InvalidArgument.at("open address space live", 0u8, 0u8));
-                }
+            if !st.usable(epoch) {
+                return Err(ErrorKind::Lost.at("open address space", st.epoch, epoch));
             }
             // SAFETY: `st.space` is initialized while the space is live.
             let space = unsafe { st.space.assume_init_mut() };
@@ -239,7 +242,6 @@ impl Card {
                 space,
                 queues: &mut st.queues,
                 maps: &mut st.maps,
-                state: &mut st.state,
             };
             f(dev, slots, epoch, parts)
         })
@@ -576,8 +578,7 @@ extern "C" fn stel_open_quiesce(p: *mut Card, o: *mut Open, file: *mut bindings:
             && !g.dead
             && !g.resetting
             && !c.fault_pending.load(Ordering::Acquire)
-            && st.state == SpaceState::Live
-            && st.epoch == g.epoch;
+            && st.usable(g.epoch);
         if same_gen {
             let Inner {
                 dev,
@@ -597,7 +598,6 @@ extern "C" fn stel_open_quiesce(p: *mut Card, o: *mut Open, file: *mut bindings:
                         }
                         Err(e) => {
                             pr_err!("close queue: {}\n", Show(e));
-                            st.state = SpaceState::Lost;
                             if matches!(e.kind, ErrorKind::MesTimeout | ErrorKind::MesFailed) {
                                 *dead = true;
                                 c.fault_pending.store(true, Ordering::Release);
@@ -643,7 +643,7 @@ extern "C" fn stel_open_free(p: *mut Card, o: *mut Open, file: *mut bindings::dr
     if st.state == SpaceState::Live {
         let c = card(p);
         let mut g = c.inner.lock();
-        if g.live && !g.dead && !g.resetting && !c.fault_pending.load(Ordering::Acquire) && st.epoch == g.epoch {
+        if g.live && !g.dead && !g.resetting && !c.fault_pending.load(Ordering::Acquire) && st.usable(g.epoch) {
             // SAFETY: `g.dev` is live and `st.space` is live in the same generation.
             let dev = unsafe { g.dev.assume_init_mut() };
             dev.destroy_address_space_in_place(unsafe { st.space.assume_init_mut() });
@@ -741,7 +741,7 @@ extern "C" fn stel_open_unmap(p: *mut Card, o: *mut Open, key: u64) -> c_int {
     if !g.live || g.resetting || st.epoch != g.epoch {
         return 0;
     }
-    if g.dead || c.fault_pending.load(Ordering::Acquire) || st.state != SpaceState::Live {
+    if g.dead || c.fault_pending.load(Ordering::Acquire) || !st.usable(g.epoch) {
         return EIO.to_errno();
     }
     // SAFETY: `g.dev` and `st.space` are live in the same generation.
@@ -750,7 +750,6 @@ extern "C" fn stel_open_unmap(p: *mut Card, o: *mut Open, key: u64) -> c_int {
     match dev.unmap(space, m.va, m.count) {
         Ok(()) => 0,
         Err(e) => {
-            st.state = SpaceState::Lost;
             if matches!(e.kind, ErrorKind::MesTimeout | ErrorKind::MesFailed) {
                 g.dead = true;
                 c.fault_pending.store(true, Ordering::Release);
@@ -815,12 +814,7 @@ pub(crate) fn queue_destroy(
         |dev,
          slots,
          _,
-         OpenParts {
-             space,
-             queues,
-             state,
-             ..
-         }| {
+         OpenParts { space, queues, .. }| {
             let lq = queues
                 .get_mut(id as usize)
                 .and_then(Option::take)
@@ -830,10 +824,7 @@ pub(crate) fn queue_destroy(
                     slots[lq.card_slot as usize / 64] &= !(1 << (lq.card_slot % 64));
                     Ok((lq.fence_bo, None))
                 }
-                Err(e) => {
-                    *state = SpaceState::Lost;
-                    Ok((lq.fence_bo, Some(e)))
-                }
+                Err(e) => Ok((lq.fence_bo, Some(e))),
             }
         },
     )?;
