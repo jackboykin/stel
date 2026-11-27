@@ -29,7 +29,7 @@ steps() {
   cat <<E
 fmt|under a second|gate|cargo fmt --all --check
 lint|under a second|gate|cargo lint
-check|seconds|gate|cargo check --workspace --all-targets && $arm64=core,alloc --target aarch64-unknown-none -p stel-core && $arm64=std --target aarch64-unknown-linux-gnu -p stel-compiler -p stel-vk
+check|seconds|gate|cargo check --workspace --all-targets && $arm64=core,alloc --target aarch64-unknown-none -p stel-core -p stel-compiler -p stel-sim && $arm64=std --target aarch64-unknown-linux-gnu -p stel-compiler -p stel-vk
 clippy|a minute|gate|cargo clippy --workspace --all-targets -- -D warnings
 test|a minute|gate|cargo test --workspace
 object|a minute|gate|nix build .#module.obj --out-link $O/module && cargo lint object $O/module-obj
