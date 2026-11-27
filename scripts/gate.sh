@@ -52,6 +52,7 @@ extract|gate|$regs & r=\$!; $mesa & m=\$!; $vk & v=\$!; $discovery; d=\$?; wait 
 seeds||STEL_SEEDS=\${1:-40000} cargo test --package stel-core every_seed
 faults||STEL_SEEDS=\${1:-8} STEL_FAULTS_EVERY=1 cargo test --package stel-core each_platform_failure
 seams||STEL_SEEDS=\${1:-32} cargo test --release --package stel-core each_kind_of_write -- --nocapture
+proofs||proofs/extract.sh --check && cd proofs && lake exe cache get && lake build --wfail
 mutants||{ cargo mutants --package stel-core --jobs 8 --output $O \${1:+--file \$1}; s=\$?; [ \$s = 0 ] || [ \$s = 2 ] || [ \$s = 3 ]; } && cargo lint mutants $O/mutants.out
 E
 }

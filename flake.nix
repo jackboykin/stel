@@ -86,6 +86,8 @@
         pkgs.shfmt
         pkgs.alejandra
         pkgs.clang-tools
+        # lake, at the Lean toolchain proofs/lean-toolchain names.
+        pkgs.elan
       ];
       # scripts/gate.sh enters this shell unless it is already inside it.
       STEL_SHELL = "1";
