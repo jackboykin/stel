@@ -421,7 +421,8 @@ impl<P: Platform> Device<P> {
     /// (`AddressSpace::mapped_block`).
     ///
     /// Everything that can be refused is asked first, and a refusal leaves
-    /// nothing behind. Past that the call fails only as the device ends.
+    /// nothing behind but tables that hold nothing. Past that the call
+    /// fails only as the device ends.
     pub fn alloc_and_map(
         &mut self,
         space: &mut AddressSpace,

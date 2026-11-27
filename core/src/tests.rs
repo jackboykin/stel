@@ -30,7 +30,7 @@ use super::psp::gfx_if_defs::{
     GFX_FW_TYPE_RS64_PFP_P0_STACK, GFX_FW_TYPE_SDMA_UCODE_TH0, GFX_FW_TYPE_SMU, MBOX_STATUS_MASK,
     PSP_BL__LOAD_SYSDRV,
 };
-use super::vm::{AddressSpace, MemType};
+use super::vm::{AddressSpace, MemType, USER_VA_BASE};
 use super::vm_defs::{
     AMDGPU_PDE_PTE_GFX12, AMDGPU_PTE_EXECUTABLE, AMDGPU_PTE_READABLE, AMDGPU_PTE_VALID,
     AMDGPU_PTE_WRITEABLE, MTYPE_NC, MTYPE_UC,
@@ -117,6 +117,24 @@ fn vram_bitmap_reservations_exhaustion_and_carver_reclaim() {
         vram.free_block(b);
     }
     assert_eq!(vram.free_blocks(), 12);
+}
+
+#[test]
+fn the_carver_gives_every_page_asked_for_or_none() {
+    let mut vram = BlockAllocator::new();
+    vram.init(BLOCK_SIZE).unwrap();
+    let mut carver = PageCarver::new();
+    for _ in 0..PAGES_PER_BLOCK - 2 {
+        carver.alloc_page(&mut vram).unwrap();
+    }
+    // Two pages are left and no block: three cannot be had, and the two
+    // are there for whoever asks next.
+    let three = carver.alloc_pages::<3>(&mut vram);
+    assert_eq!(three.map_err(|e| e.kind), Err(ErrorKind::OutOfVram));
+    let [a, b] = carver.alloc_pages(&mut vram).unwrap();
+    assert_ne!(a, b);
+    let none = carver.alloc_page(&mut vram);
+    assert_eq!(none.map_err(|e| e.kind), Err(ErrorKind::OutOfVram));
 }
 
 #[test]
@@ -545,6 +563,68 @@ fn mode1_reset_fails_if_sos_c2pmsg_81_never_clears() {
         .err()
         .expect("stuck C2PMSG_81 must fail reset");
     assert_eq!(err.kind, ErrorKind::ResetFailed);
+}
+
+/// A call that cannot have all it needs is refused before it writes an
+/// entry, and leaves nothing behind but a table that holds nothing: the
+/// address it would have had is the next one's, and no page or block stays
+/// taken.
+#[test]
+fn a_refused_call_leaves_nothing_behind() {
+    let mut dev = Device::bring_up(MockPlatform::new(false, false)).unwrap();
+    let mut space = dev.create_address_space().unwrap();
+    // No block is left, so the carver cannot grow, and spaces take its
+    // pages until fewer than a space's two remain.
+    let mut rest = vec![VramBlock(0); (dev.free_vram_bytes() / BLOCK_SIZE) as usize];
+    dev.alloc_blocks(&mut rest, false).unwrap();
+    let mut spaces = vec![];
+    let full = (0..PAGES_PER_BLOCK).find_map(|_| match dev.create_address_space() {
+        Ok(another) => {
+            spaces.push(another);
+            None
+        }
+        Err(e) => Some(e.kind),
+    });
+    assert_eq!(full, Some(ErrorKind::OutOfVram));
+    let refused =
+        |r: Result<(), Error>| assert_eq!(r.map_err(|e| e.kind), Err(ErrorKind::OutOfVram));
+
+    // The space has no table for any address yet, and they cannot all be
+    // made. The first try may make one of them; no later try writes.
+    refused(dev.map(&mut space, &rest[..1], MemType::Uc).map(drop));
+    let written = dev.platform().trace();
+    refused(dev.map(&mut space, &rest[..1], MemType::Uc).map(drop));
+    refused(
+        dev.create_gfx_queue_with_block(&mut space, 0, rest[0])
+            .map(drop),
+    );
+    refused(
+        dev.alloc_and_map(&mut space, 1, false, MemType::Uc)
+            .map(drop),
+    );
+    assert!(dev.platform().trace() == written, "the card was written");
+    assert!(!dev.ended());
+
+    // With the blocks back, each is done, at the address the refused one
+    // would have had.
+    dev.free_blocks(&rest);
+    let first = dev.map(&mut space, &rest[..1], MemType::Uc).unwrap();
+    assert_eq!(first, USER_VA_BASE);
+    dev.unmap(&mut space, first, 1).unwrap();
+    assert_eq!(
+        dev.alloc_and_map(&mut space, 1, false, MemType::Uc),
+        Ok(first)
+    );
+    dev.unmap_and_free(&mut space, first, 1).unwrap();
+    let queue = dev.create_gfx_queue(&mut space, 0).unwrap();
+    assert_eq!(queue.base_va, first);
+    dev.destroy_gfx_queue(queue, &mut space).unwrap();
+
+    for space in spaces {
+        dev.destroy_address_space(space);
+    }
+    dev.destroy_address_space(space);
+    dev.shutdown().unwrap();
 }
 
 /// Once the scheduler has failed the device has ended: nothing is handed
