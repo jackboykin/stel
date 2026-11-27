@@ -110,7 +110,9 @@ impl OracleState {
 
     pub(super) fn cpu_u64_vram(&self, off: u64) -> u64 {
         let i = off as usize;
-        u64::from_le_bytes(self.vram[i..i + 8].try_into().unwrap())
+        let mut w = [0; 8];
+        w.copy_from_slice(&self.vram[i..i + 8]);
+        u64::from_le_bytes(w)
     }
 
     fn check_ps1_sig(&self, vram_off: u64) -> bool {
@@ -121,7 +123,8 @@ impl OracleState {
 
     pub(super) fn pci_mmio_decoded(&self) -> bool {
         let cmd = u16::from_le_bytes([self.pci_cfg[0x04], self.pci_cfg[0x05]]);
-        let bar0 = u32::from_le_bytes(self.pci_cfg[0x10..0x14].try_into().unwrap());
+        let c = &self.pci_cfg;
+        let bar0 = u32::from_le_bytes([c[0x10], c[0x11], c[0x12], c[0x13]]);
         (cmd & 0x0002) != 0 && bar0 != 0
     }
 

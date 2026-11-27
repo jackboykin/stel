@@ -1108,10 +1108,10 @@ impl Platform for MockPlatform {
         self.fault("pci_read_u32")?;
         let st = self.state.borrow();
         let o = offset as usize;
-        if o + 4 > st.pci_cfg.len() {
+        let Some(bytes) = st.pci_cfg.get(o..).and_then(<[u8]>::first_chunk) else {
             return Err(ErrorKind::InvalidArgument.at("mock access", o, 0u8));
-        }
-        Ok(u32::from_le_bytes(st.pci_cfg[o..o + 4].try_into().unwrap()))
+        };
+        Ok(u32::from_le_bytes(*bytes))
     }
 
     fn pci_write_u16(&self, offset: u16, val: u16) -> Result<(), Error> {
