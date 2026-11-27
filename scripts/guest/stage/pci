@@ -3,10 +3,13 @@
 seen=0
 bad=0
 for d in /sys/bus/pci/devices/*; do
-  drv=$(basename "$(readlink "$d/driver")" 2>/dev/null)
+  drv=$(basename "$(readlink "$d/driver")" 2> /dev/null)
   echo "pci ${d##*/} $(cat "$d/vendor"):$(cat "$d/device") class $(cat "$d/class") driver ${drv:-none}"
   case "$(cat "$d/vendor") $(cat "$d/class")" in
-    "0x1002 0x03"*) seen=1; [ -z "$drv" ] || bad=1 ;;
+  "0x1002 0x03"*)
+    seen=1
+    [ -z "$drv" ] || bad=1
+    ;;
   esac
 done
 [ "$seen" = 1 ] && [ "$bad" = 0 ]

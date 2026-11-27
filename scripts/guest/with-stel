@@ -15,6 +15,10 @@ sleep 6
 echo scan > "$leak"
 # debugfs files have no size, so the report is read to see if it is empty.
 left=$(cat "$leak")
-[ -n "$left" ] && { echo "KMEMLEAK:"; echo "$left"; bad=1; }
+[ -n "$left" ] && {
+  echo "KMEMLEAK:"
+  echo "$left"
+  bad=1
+}
 dmesg | grep -E 'BUG:|WARNING:|INFO:|Oops|KASAN|possible circular|possible recursive|inconsistent lock|probe of .* failed' && bad=1
 exit "$bad"

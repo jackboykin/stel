@@ -34,6 +34,6 @@ GFXRECON_CAPTURE_FILE="$out/kwin.gfxr" dbus-run-session -- \
   > "$out/kwin.log" 2>&1
 # Services the private bus activated outlive it; end them by their marker.
 for p in $(pgrep -u "$(id -u)"); do
-  tr '\0' '\n' < /proc/$p/environ 2>/dev/null | grep -qx "STEL_NEST_OUT=$out" && kill $p
+  tr '\0' '\n' < /proc/$p/environ 2> /dev/null | grep -qx "STEL_NEST_OUT=$out" && kill $p
 done
 true

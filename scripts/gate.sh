@@ -23,11 +23,13 @@ mkdir -p $O
 # The toolchain ships no arm64 library, so cargo builds it from the pinned source,
 # which stable cargo does only when told it is building the toolchain itself.
 arm64="RUSTC_BOOTSTRAP=1 __CARGO_TESTS_ONLY_SRC_ROOT=${RUST_LIB_SRC:-} cargo check -Zbuild-std"
+# Every shell file: the ones shfmt knows by name or first line, and the guest's, which busybox runs.
+shell='$(git ls-files | xargs shfmt -f) $(git ls-files scripts/guest)'
 
 # name | cost | in the gate | command
 steps() {
-  cat <<E
-fmt|under a second|gate|cargo fmt --all --check && ruff format --check .
+  cat << E
+fmt|under a second|gate|cargo fmt --all --check && ruff format --check . && shfmt -i 2 -sr -d $shell
 lint|under a second|gate|cargo lint
 check|seconds|gate|cargo check --workspace --all-targets && $arm64=core,alloc --target aarch64-unknown-none -p stel-core -p stel-compiler -p stel-sim && $arm64=std --target aarch64-unknown-linux-gnu -p stel-compiler -p stel-vk
 clippy|a minute|gate|cargo clippy --workspace --all-targets -- -D warnings
@@ -52,7 +54,7 @@ case ${1:-} in
   ;;
 --passed)
   if [ -n "${2:-}" ]; then on=$(git rev-parse --verify --quiet "$2^{tree}") || exit 2; else on=$(tree); fi
-  git notes --ref=gate show "$on" 2>/dev/null
+  git notes --ref=gate show "$on" 2> /dev/null
   exit
   ;;
 esac
@@ -76,7 +78,10 @@ for name; do
 done
 # A pass is of one tree: if a file changed under the run, nothing is recorded.
 if [ -n "$passed" ] && [ "$(tree)" = "$before" ]; then
-  all=$({ git notes --ref=gate show "$before" 2>/dev/null; printf '%s\n' $passed; } | sort -u)
-  git notes --ref=gate add --force --message "$all" "$before" 2>/dev/null
+  all=$({
+    git notes --ref=gate show "$before" 2> /dev/null
+    printf '%s\n' $passed
+  } | sort -u)
+  git notes --ref=gate add --force --message "$all" "$before" 2> /dev/null
 fi
 exit $bad

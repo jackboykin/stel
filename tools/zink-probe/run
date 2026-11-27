@@ -37,20 +37,26 @@ VK_UTIL = "src/vulkan/util"
 
 
 def show(mesa, commit, path):
-    return subprocess.run(["git", "-C", str(mesa), "show", f"{commit}:{path}"],
-                          capture_output=True, text=True, check=True).stdout
+    return subprocess.run(
+        ["git", "-C", str(mesa), "show", f"{commit}:{path}"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
 
 
 def lines(text, span, path, sha):
     """Lines `span` (1-based, inclusive) of `text`, refused unless their
     sha256 is the pinned one."""
     a, b = span
-    got = "".join(text.splitlines(keepends=True)[a - 1:b])
+    got = "".join(text.splitlines(keepends=True)[a - 1 : b])
     digest = hashlib.sha256(got.encode()).hexdigest()
     if digest != sha:
         first = got.splitlines()[0] if got else ""
-        raise SystemExit(f"{path}:{a}-{b} is not the pinned text "
-                         f"(sha256 {digest}, pinned {sha}); it starts: {first!r}")
+        raise SystemExit(
+            f"{path}:{a}-{b} is not the pinned text "
+            f"(sha256 {digest}, pinned {sha}); it starts: {first!r}"
+        )
     return got
 
 
@@ -64,11 +70,17 @@ def generate(mesa, commit, tmp):
     """zink's and mesa's generated sources, made as mesa's meson does, in `tmp/gen`."""
     src = tmp / "src"
     src.mkdir()
-    for path in [f"{ZINK}/zink_device_info.py", f"{ZINK}/zink_instance.py",
-                 f"{ZINK}/zink_extensions.py", f"{VK_UTIL}/vk_dispatch_table_gen.py",
-                 f"{VK_UTIL}/vk_entrypoints.py", f"{VK_UTIL}/vk_extensions.py",
-                 f"{VK_UTIL}/vk_extensions_gen.py", f"{VK_UTIL}/gen_enum_to_str.py",
-                 "src/vulkan/registry/vk.xml"]:
+    for path in [
+        f"{ZINK}/zink_device_info.py",
+        f"{ZINK}/zink_instance.py",
+        f"{ZINK}/zink_extensions.py",
+        f"{VK_UTIL}/vk_dispatch_table_gen.py",
+        f"{VK_UTIL}/vk_entrypoints.py",
+        f"{VK_UTIL}/vk_extensions.py",
+        f"{VK_UTIL}/vk_extensions_gen.py",
+        f"{VK_UTIL}/gen_enum_to_str.py",
+        "src/vulkan/registry/vk.xml",
+    ]:
         (src / pathlib.Path(path).name).write_text(show(mesa, commit, path))
     gen = tmp / "gen"
     gen.mkdir()
@@ -76,13 +88,40 @@ def generate(mesa, commit, tmp):
 
     def run(script, *args):
         subprocess.run([*py, str(src / script), *map(str, args)], cwd=tmp, check=True)
-    run("vk_dispatch_table_gen.py", "--xml", xml, "--out-c", gen / "vk_dispatch_table.c",
-        "--out-h", gen / "vk_dispatch_table.h", "--beta", "false")
-    run("vk_extensions_gen.py", "--xml", xml, "--out-c", gen / "vk_extensions.c",
-        "--out-h", gen / "vk_extensions.h")
-    run("gen_enum_to_str.py", "--xml", xml, "--out-c", gen / "vk_enum_to_str.c",
-        "--out-h", gen / "vk_enum_to_str.h", "--out-d", gen / "vk_enum_defines.h",
-        "--beta", "false")
+
+    run(
+        "vk_dispatch_table_gen.py",
+        "--xml",
+        xml,
+        "--out-c",
+        gen / "vk_dispatch_table.c",
+        "--out-h",
+        gen / "vk_dispatch_table.h",
+        "--beta",
+        "false",
+    )
+    run(
+        "vk_extensions_gen.py",
+        "--xml",
+        xml,
+        "--out-c",
+        gen / "vk_extensions.c",
+        "--out-h",
+        gen / "vk_extensions.h",
+    )
+    run(
+        "gen_enum_to_str.py",
+        "--xml",
+        xml,
+        "--out-c",
+        gen / "vk_enum_to_str.c",
+        "--out-h",
+        gen / "vk_enum_to_str.h",
+        "--out-d",
+        gen / "vk_enum_defines.h",
+        "--beta",
+        "false",
+    )
     run("zink_device_info.py", gen / "zink_device_info.h", gen / "zink_device_info.c", xml)
     run("zink_instance.py", gen / "zink_instance.h", gen / "zink_instance.c", xml)
     go_on(gen / "zink_device_info.c")
@@ -104,7 +143,7 @@ def screen_fields(types_h, names):
     """The declarations of `names` in zink_types.h's `struct zink_screen`, as
     written there and in its order."""
     at = types_h.index("\nstruct zink_screen {\n")
-    body = types_h[at:types_h.index("\n};\n", at)].splitlines()[2:]
+    body = types_h[at : types_h.index("\n};\n", at)].splitlines()[2:]
     found, depth = {}, 0
     for ln in body:
         code = ln.split("//")[0]
@@ -141,26 +180,53 @@ def assemble(pin, mesa, commit, tmp):
         else:
             part[p["into"]].append(text)
     fields = screen_fields(show(mesa, commit, f"{ZINK}/zink_types.h"), pin["screen"]["fields"])
-    (tmp / "zink_screen.h").write_text("\n".join([
-        "/* zink_screen.h cut down: pasted from the pinned mesa by tools/zink-probe/run. */",
-        "#ifndef ZINK_SCREEN_H", "#define ZINK_SCREEN_H",
-        '#include "probe_stubs.h"', '#include "vk_dispatch_table.h"',
-        '#include "zink_instance.h"', '#include "zink_device_info.h"',
-        *part["header"], "struct zink_screen {", *fields, "};", *part["after_screen"],
-        "#endif", ""]))
-    out = ["/* zink's screen creation: pasted from the pinned mesa by tools/zink-probe/run. */",
-           *part["screen"]]
+    (tmp / "zink_screen.h").write_text(
+        "\n".join(
+            [
+                "/* zink_screen.h cut down: pasted from the pinned mesa by tools/zink-probe/run. */",
+                "#ifndef ZINK_SCREEN_H",
+                "#define ZINK_SCREEN_H",
+                '#include "probe_stubs.h"',
+                '#include "vk_dispatch_table.h"',
+                '#include "zink_instance.h"',
+                '#include "zink_device_info.h"',
+                *part["header"],
+                "struct zink_screen {",
+                *fields,
+                "};",
+                *part["after_screen"],
+                "#endif",
+                "",
+            ]
+        )
+    )
+    out = [
+        "/* zink's screen creation: pasted from the pinned mesa by tools/zink-probe/run. */",
+        *part["screen"],
+    ]
     table = []
     for i, (p, text) in enumerate(stages):
-        out += [f"static bool probe_stage_{i}(struct zink_screen *screen)", "{",
-                "   struct zink_screen *ret = screen;", text,
-                "   return true;", "fail:", "   return false;", "}"]
+        out += [
+            f"static bool probe_stage_{i}(struct zink_screen *screen)",
+            "{",
+            "   struct zink_screen *ret = screen;",
+            text,
+            "   return true;",
+            "fail:",
+            "   return false;",
+            "}",
+        ]
         a, b = p["lines"]
         where = f"{pathlib.Path(p['file']).name}:{a}" + (f"-{b}" if b != a else "")
         flags = [str(p.get(k, False)).lower() for k in ("needed", "after_device", "gbm")]
         table.append(f'   {{ "{p["stage"]}", "{where}", probe_stage_{i}, {", ".join(flags)} }},')
-    out += ['#line 1 "zink_pasted.c"', "static const struct probe_stage probe_stages[] = {",
-            *table, "};", ""]
+    out += [
+        '#line 1 "zink_pasted.c"',
+        "static const struct probe_stage probe_stages[] = {",
+        *table,
+        "};",
+        "",
+    ]
     (tmp / "zink_pasted.c").write_text("\n".join(out))
 
 
@@ -171,41 +237,82 @@ def build(pin, mesa, headers, tmp):
     inc = tmp / "include"
     (inc / "vulkan").mkdir(parents=True)
     (inc / "vulkan/vk_android_native_buffer.h").write_text(
-        show(mesa, commit, "include/vulkan/vk_android_native_buffer.h"))
+        show(mesa, commit, "include/vulkan/vk_android_native_buffer.h")
+    )
     (inc / "util").mkdir()
     for h in ("u_memory.h", "u_process.h", "macros.h"):
         (inc / "util" / h).write_text('#include "probe_stubs.h"\n')
     shutil.copy(TOOL / "probe_stubs.h", tmp)
     exe = tmp / "probe"
-    loader = os.environ.get("VULKAN_LOADER") or sys.exit("VULKAN_LOADER is unset; run inside `nix develop`")
-    subprocess.run(["cc", "-std=gnu11", "-O1", "-w", "-D_GNU_SOURCE",
-                    f'-DVK_LIBNAME="{loader}"', f"-I{tmp}", f"-I{gen}", f"-I{inc}",
-                    f"-I{headers / 'include'}", str(TOOL / "probe.c"),
-                    *[str(gen / f) for f in ("zink_device_info.c", "zink_instance.c",
-                                             "vk_dispatch_table.c", "vk_enum_to_str.c")],
-                    "-ldl", "-o", str(exe)], check=True)
+    loader = os.environ.get("VULKAN_LOADER") or sys.exit(
+        "VULKAN_LOADER is unset; run inside `nix develop`"
+    )
+    subprocess.run(
+        [
+            "cc",
+            "-std=gnu11",
+            "-O1",
+            "-w",
+            "-D_GNU_SOURCE",
+            f'-DVK_LIBNAME="{loader}"',
+            f"-I{tmp}",
+            f"-I{gen}",
+            f"-I{inc}",
+            f"-I{headers / 'include'}",
+            str(TOOL / "probe.c"),
+            *[
+                str(gen / f)
+                for f in (
+                    "zink_device_info.c",
+                    "zink_instance.c",
+                    "vk_dispatch_table.c",
+                    "vk_enum_to_str.c",
+                )
+            ],
+            "-ldl",
+            "-o",
+            str(exe),
+        ],
+        check=True,
+    )
     return exe
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     home = pathlib.Path.home() / ".cache/stel/ref"
-    ap.add_argument("--mesa", type=pathlib.Path, default=home / "mesa",
-                    help="a mesa clone holding the pinned commit")
-    ap.add_argument("--headers", type=pathlib.Path, default=home / "Vulkan-Headers",
-                    help="Vulkan-Headers matching the pinned mesa's vk.xml")
-    ap.add_argument("--gbm", action="store_true",
-                    help="zink as gbm opens it (a drm fd), as kwin does")
-    ap.add_argument("--icd", type=pathlib.Path,
-                    help="probe another driver's icd json instead of the describe host's")
+    ap.add_argument(
+        "--mesa",
+        type=pathlib.Path,
+        default=home / "mesa",
+        help="a mesa clone holding the pinned commit",
+    )
+    ap.add_argument(
+        "--headers",
+        type=pathlib.Path,
+        default=home / "Vulkan-Headers",
+        help="Vulkan-Headers matching the pinned mesa's vk.xml",
+    )
+    ap.add_argument(
+        "--gbm", action="store_true", help="zink as gbm opens it (a drm fd), as kwin does"
+    )
+    ap.add_argument(
+        "--icd",
+        type=pathlib.Path,
+        help="probe another driver's icd json instead of the describe host's",
+    )
     args = ap.parse_args()
     pin = tomllib.loads((TOOL / "pin.toml").read_text())
 
     icd = args.icd
     if icd is None:
-        subprocess.run(["nice", "cargo", "build", "--quiet", "--release", "-p", "stel-describe"],
-                       cwd=REPO, check=True)
+        subprocess.run(
+            ["nice", "cargo", "build", "--quiet", "--release", "-p", "stel-describe"],
+            cwd=REPO,
+            check=True,
+        )
         icd = REPO / "hosts/describe/stel_icd.json"
     env = dict(os.environ, VK_DRIVER_FILES=str(icd))
     with tempfile.TemporaryDirectory(prefix="stel-zink-", dir="/tmp") as tmp:
