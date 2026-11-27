@@ -556,7 +556,16 @@ impl MesContext {
         pkt.doorbell_offset = doorbell_dword;
 
         let status_off = core::mem::offset_of!(MesResume, api_status);
+        // Queues a resume never reached stay suspended, every process's,
+        // until the card is reset: a scheduler failure, whatever stopped it.
         self.submit_and_poll(p, ips, gmc, PIPE_SCHED, as_bytes(&pkt), status_off)
+            .map_err(|e| match e.kind {
+                ErrorKind::MesTimeout | ErrorKind::MesFailed => e,
+                _ => Error {
+                    kind: ErrorKind::MesFailed,
+                    ..e
+                },
+            })
     }
 
     /// Ask MES to invalidate TLBs for `pasid` on GFXHUB (`hub_id = 0`).
