@@ -62,6 +62,10 @@ pub(super) struct LoopJoins {
     latch: usize,
 }
 
+/// A phi of a loop header: where it lands, and its (value, predecessor)
+/// pairs as the module lists them.
+type HeaderPhi = (Val, Vec<[u32; 2]>);
+
 #[derive(Clone, Copy)]
 struct Flow {
     join: usize,
@@ -365,7 +369,7 @@ impl LowerCtx<'_> {
     }
 
     fn block(&mut self, cur: BlockId, l: u32) -> Result<BlockId, CompileError> {
-        let insts = &self.spv_fn.blocks[self.analysis.blk(l)].insts;
+        let insts = &self.spv_fn.blocks[self.analysis.blk(l)?].insts;
         let mut cur = cur;
         let body_len = insts.len().saturating_sub(1);
         let resolved = self.phis_resolved[l as usize];
@@ -397,7 +401,7 @@ impl LowerCtx<'_> {
         lin: &[(u32, BlockId)],
     ) -> Result<(), CompileError> {
         self.phis_resolved[l as usize] = true;
-        let insts = &self.spv_fn.blocks[self.analysis.blk(l)].insts;
+        let insts = &self.spv_fn.blocks[self.analysis.blk(l)?].insts;
         for inst in insts.iter().filter(|i| i.opcode == spv::OPPHI) {
             let res = need_result(inst, "OpPhi")?;
             let dst = match self.val(res) {
@@ -705,7 +709,7 @@ impl LowerCtx<'_> {
         self.joins[cont].depth = depth + 1;
         self.loop_joins
             .insert(lp.id, LoopJoins { exit, cont, latch });
-        let header_phis = self.header_phis(lp.header);
+        let header_phis = self.header_phis(lp.header)?;
         self.frames.push(Frame::Loop(lp.id));
         let body_flow = Flow {
             join: cont,
@@ -743,17 +747,18 @@ impl LowerCtx<'_> {
         self.finish(lp.merge, exit, mark, outside, flow)
     }
 
-    fn header_phis(&mut self, header: u32) -> Vec<(Val, Vec<[u32; 2]>)> {
+    fn header_phis(&mut self, header: u32) -> Result<Vec<HeaderPhi>, CompileError> {
         self.phis_resolved[header as usize] = true;
-        let insts = &self.spv_fn.blocks[self.analysis.blk(header)].insts;
+        let insts = &self.spv_fn.blocks[self.analysis.blk(header)?].insts;
         let phis: Vec<_> = insts
             .iter()
             .filter(|i| i.opcode == spv::OPPHI)
             .filter_map(|i| Some((i.result?, i.operands.as_chunks::<2>().0.to_vec())))
             .collect();
-        phis.into_iter()
+        Ok(phis
+            .into_iter()
             .map(|(res, pairs)| (self.phi_dst(res), pairs))
-            .collect()
+            .collect())
     }
 
     fn fill_header_phis(
@@ -762,7 +767,7 @@ impl LowerCtx<'_> {
         pre: BlockId,
         lb: BlockId,
         latch: usize,
-        phis: &[(Val, Vec<[u32; 2]>)],
+        phis: &[HeaderPhi],
     ) -> Result<(), CompileError> {
         let h = self.func.blocks[lb.0].term.succs().into_iter().last();
         let Some(h) = h else {

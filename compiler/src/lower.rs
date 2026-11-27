@@ -172,8 +172,12 @@ struct Analysis {
 }
 
 impl Analysis {
-    fn blk(&self, label: u32) -> usize {
-        self.blk_by_label[label as usize].expect("label validated by structure")
+    fn blk(&self, label: u32) -> Result<usize, CompileError> {
+        self.blk_by_label
+            .get(label as usize)
+            .copied()
+            .flatten()
+            .ok_or_else(|| CompileError::new(format!("label {label} names no block")))
     }
 }
 

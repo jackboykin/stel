@@ -38,7 +38,7 @@ impl LowerCtx<'_> {
         init_blk: BlockId,
         first_lbl: u32,
     ) -> Result<(), CompileError> {
-        let first_spv = &self.spv_fn.blocks[self.analysis.blk(first_lbl)];
+        let first_spv = &self.spv_fn.blocks[self.analysis.blk(first_lbl)?];
         for inst in &first_spv.insts {
             if inst.opcode == spv::OPVARIABLE
                 && let (Some(ty), Some(res)) = (inst.ty, inst.result)
