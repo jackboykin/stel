@@ -36,7 +36,10 @@ pub fn compile_compute(
     let ra = regalloc::allocate(&lc.func)?;
     #[cfg(debug_assertions)]
     regcheck::check(&lc.func, &ra)?;
-    gfx12::emit::emit_compute(&lc, &ra)
+    let sh = gfx12::emit::emit_compute(&lc, &ra)?;
+    #[cfg(debug_assertions)]
+    gfx12::waitcheck::check(&sh.code[..sh.exec_size / 4])?;
+    Ok(sh)
 }
 
 pub fn compile_vertex(
@@ -50,7 +53,10 @@ pub fn compile_vertex(
     let ra = regalloc::allocate(&lv.func)?;
     #[cfg(debug_assertions)]
     regcheck::check(&lv.func, &ra)?;
-    gfx12::emit::emit_vertex(&lv, &ra)
+    let sh = gfx12::emit::emit_vertex(&lv, &ra)?;
+    #[cfg(debug_assertions)]
+    gfx12::waitcheck::check(&sh.code[..sh.exec_size / 4])?;
+    Ok(sh)
 }
 
 pub fn compile_pixel(
@@ -64,11 +70,17 @@ pub fn compile_pixel(
     let ra = regalloc::allocate(&lp.func)?;
     #[cfg(debug_assertions)]
     regcheck::check(&lp.func, &ra)?;
-    gfx12::emit::emit_pixel(&lp, &ra)
+    let sh = gfx12::emit::emit_pixel(&lp, &ra)?;
+    #[cfg(debug_assertions)]
+    gfx12::waitcheck::check(&sh.code[..sh.exec_size / 4])?;
+    Ok(sh)
 }
 
 pub fn compile_pixel_tail(key: &PixelTailKey) -> Result<PixelTail, CompileError> {
-    gfx12::tail::emit_pixel_tail(key)
+    let tail = gfx12::tail::emit_pixel_tail(key)?;
+    #[cfg(debug_assertions)]
+    gfx12::waitcheck::check(&tail.code[..tail.exec_size / 4])?;
+    Ok(tail)
 }
 
 #[cfg(test)]

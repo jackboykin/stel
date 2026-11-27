@@ -5,6 +5,7 @@ mod hazard;
 mod rsrc;
 pub mod tail;
 mod wait;
+pub mod waitcheck;
 #[rustfmt::skip]
 pub mod isa_defs;
 

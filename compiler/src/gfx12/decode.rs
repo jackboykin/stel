@@ -9,8 +9,9 @@
 //! forms name VCC explicitly, `v_fmac` names its accumulator, VOPC names
 //! its mask destination.
 
-use alloc::format;
 use alloc::string::String;
+use alloc::vec::Vec;
+use alloc::{format, vec};
 
 use super::isa_defs as d;
 
@@ -933,6 +934,186 @@ fn vsample(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
         unrm: bits(w0, 13, 13) != 0,
     };
     Ok(i)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DecodedInst {
+    pub pc: usize,
+    pub inst: Inst,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct MachineBlock {
+    pub start: usize,
+    pub end: usize,
+    pub succs: Vec<usize>,
+    pub exits_with_setpc: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct MachineCfg {
+    pub insts: Vec<DecodedInst>,
+    pub blocks: Vec<MachineBlock>,
+    pub rpo: Vec<usize>,
+}
+
+fn branch_target_pc(pc: usize, imm: u16) -> Option<usize> {
+    let target = (pc as isize)
+        .checked_add(1)?
+        .checked_add(isize::from(imm as i16))?;
+    usize::try_from(target).ok()
+}
+
+fn is_cond_branch(op: Op) -> bool {
+    matches!(
+        op,
+        SCbranchScc0 | SCbranchScc1 | SCbranchVccz | SCbranchVccnz | SCbranchExecz | SCbranchExecnz
+    )
+}
+
+fn is_terminator(op: Op) -> bool {
+    op == SBranch || is_cond_branch(op) || matches!(op, SEndpgm | SSetpcB64 | SCodeEnd)
+}
+
+/// Decode all executable GFX12 words and reconstruct the machine CFG and RPO
+/// traversal order of reachable blocks from word 0.
+pub(crate) fn build_cfg(code: &[u32]) -> Result<MachineCfg, DecodeError> {
+    if code.is_empty() {
+        return Err(DecodeError("empty shader code".into()));
+    }
+    let mut insts = Vec::new();
+    let mut word_to_idx: Vec<Option<usize>> = vec![None; code.len()];
+    let mut pc = 0usize;
+    while pc < code.len() {
+        let inst = decode(code, pc)?;
+        let idx = insts.len();
+        word_to_idx[pc] = Some(idx);
+        insts.push(DecodedInst { pc, inst });
+        pc += usize::from(inst.words);
+    }
+
+    let mut is_leader = vec![false; insts.len()];
+    is_leader[0] = true;
+    for (idx, di) in insts.iter().enumerate() {
+        let op = di.inst.op;
+        if op == SBranch || is_cond_branch(op) {
+            let target_pc = branch_target_pc(di.pc, di.inst.imm).ok_or_else(|| {
+                DecodeError(format!(
+                    "branch at word {} (byte {:#x}) has out-of-range target",
+                    di.pc,
+                    di.pc * 4
+                ))
+            })?;
+            let target_idx = word_to_idx
+                .get(target_pc)
+                .copied()
+                .flatten()
+                .ok_or_else(|| {
+                    DecodeError(format!(
+                        "branch at word {} (byte {:#x}) targets invalid word {} (byte {:#x})",
+                        di.pc,
+                        di.pc * 4,
+                        target_pc,
+                        target_pc * 4
+                    ))
+                })?;
+            is_leader[target_idx] = true;
+        }
+        if is_terminator(op) && idx + 1 < insts.len() {
+            is_leader[idx + 1] = true;
+        }
+    }
+
+    let mut idx_to_block = vec![0usize; insts.len()];
+    let mut blocks = Vec::new();
+    let mut start = 0usize;
+    for idx in 0..insts.len() {
+        if idx > 0 && is_leader[idx] {
+            let b = blocks.len();
+            blocks.push(MachineBlock {
+                start,
+                end: idx,
+                succs: Vec::new(),
+                exits_with_setpc: false,
+            });
+            for slot in &mut idx_to_block[start..idx] {
+                *slot = b;
+            }
+            start = idx;
+        }
+    }
+    let last_b = blocks.len();
+    blocks.push(MachineBlock {
+        start,
+        end: insts.len(),
+        succs: Vec::new(),
+        exits_with_setpc: false,
+    });
+    for slot in &mut idx_to_block[start..insts.len()] {
+        *slot = last_b;
+    }
+
+    let n_blocks = blocks.len();
+    for (b, blk) in blocks.iter_mut().enumerate() {
+        let last = insts[blk.end - 1];
+        let op = last.inst.op;
+        if op == SBranch {
+            let target_pc = branch_target_pc(last.pc, last.inst.imm).unwrap_or(0);
+            let target_idx = word_to_idx[target_pc].unwrap_or(0);
+            blk.succs.push(idx_to_block[target_idx]);
+        } else if is_cond_branch(op) {
+            let target_pc = branch_target_pc(last.pc, last.inst.imm).unwrap_or(0);
+            let target_idx = word_to_idx[target_pc].unwrap_or(0);
+            let tb = idx_to_block[target_idx];
+            blk.succs.push(tb);
+            if b + 1 >= n_blocks {
+                return Err(DecodeError(format!(
+                    "conditional branch at word {} (byte {:#x}) falls off end of code",
+                    last.pc,
+                    last.pc * 4
+                )));
+            }
+            if b + 1 != tb {
+                blk.succs.push(b + 1);
+            }
+        } else if matches!(op, SEndpgm | SSetpcB64 | SCodeEnd) {
+            blk.exits_with_setpc = op == SSetpcB64;
+        } else if b + 1 < n_blocks {
+            blk.succs.push(b + 1);
+        } else {
+            return Err(DecodeError(format!(
+                "shader falls off end of code at word {} (byte {:#x}) without s_endpgm or s_setpc_b64",
+                last.pc,
+                last.pc * 4
+            )));
+        }
+    }
+
+    let rpo = compute_rpo(&blocks);
+    Ok(MachineCfg { insts, blocks, rpo })
+}
+
+fn compute_rpo(blocks: &[MachineBlock]) -> Vec<usize> {
+    let mut visited = vec![false; blocks.len()];
+    let mut postorder = Vec::new();
+    let mut stack: Vec<(usize, usize)> = vec![(0, 0)];
+    visited[0] = true;
+    while let Some((b, next_succ)) = stack.last_mut() {
+        let blk = *b;
+        if *next_succ < blocks[blk].succs.len() {
+            let s = blocks[blk].succs[*next_succ];
+            *next_succ += 1;
+            if !visited[s] {
+                visited[s] = true;
+                stack.push((s, 0));
+            }
+        } else {
+            postorder.push(blk);
+            stack.pop();
+        }
+    }
+    postorder.reverse();
+    postorder
 }
 
 #[cfg(test)]
