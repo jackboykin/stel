@@ -33,8 +33,8 @@ use super::psp::v14_0::{self as psp14, PspContext};
 use super::smu::v14_0_2::{self as smu14, SmuMetrics, SmuState};
 use super::vm::{AddressSpace, MemType, PasidMap};
 
-/// Blocks `unmap_and_free` frees per suspend of the queues; larger frees
-/// split, keeping the stack bounded.
+/// Blocks `unmap_and_free` frees per suspend of the queues; a larger free
+/// takes several, keeping the stack bounded.
 const FREE_BATCH: usize = 128;
 /// Driver-chosen host staging buffer size for decompressed firmware blobs.
 const FW_STAGING_BYTES: usize = 2 * 1024 * 1024;
@@ -443,21 +443,22 @@ impl<P: Platform> Device<P> {
         va: u64,
         count: u32,
     ) -> Result<(), Error> {
-        if count as usize > FREE_BATCH {
-            let half = count / 2;
-            self.unmap_and_free(space, va, half)?;
-            return self.unmap_and_free(space, va + half as u64 * BLOCK_SIZE, count - half);
+        let mut done = 0;
+        while done < count {
+            let batch = (count - done).min(FREE_BATCH as u32);
+            let from = va + done as u64 * BLOCK_SIZE;
+            // The blocks are read from the page tables before the entries go.
+            let mut blocks = [VramBlock(0); FREE_BATCH];
+            for (i, slot) in blocks.iter_mut().take(batch as usize).enumerate() {
+                let at = from + i as u64 * BLOCK_SIZE;
+                *slot = space
+                    .mapped_block(&self.platform, at)?
+                    .ok_or(ErrorKind::InvalidArgument.at("mapped block at va", at, 0u8))?;
+            }
+            self.unmap(space, from, batch)?;
+            self.free_blocks(&blocks[..batch as usize]);
+            done += batch;
         }
-        // The blocks are read from the page tables before the entries go.
-        let mut blocks = [VramBlock(0); FREE_BATCH];
-        for (i, slot) in blocks.iter_mut().take(count as usize).enumerate() {
-            let at = va + i as u64 * BLOCK_SIZE;
-            *slot = space
-                .mapped_block(&self.platform, at)?
-                .ok_or(ErrorKind::InvalidArgument.at("mapped block at va", at, 0u8))?;
-        }
-        self.unmap(space, va, count)?;
-        self.free_blocks(&blocks[..count as usize]);
         Ok(())
     }
 
