@@ -117,13 +117,6 @@ pub(crate) const TRANSMUTES: &[(&str, usize)] = &[
     ("vk/src/wayland.rs", 1),
 ];
 
-pub(crate) const DEEP: List = List {
-    name: "DEEPS in tools/lint/src/debt.rs",
-    what: "a level of control flow past the fourth in one function",
-    instead: "Leave the outer levels early, or give the inner ones a function that names what they do.",
-};
-pub(crate) const DEEPS: &[(&str, usize)] = &[];
-
 pub(crate) const ASK: List = List {
     name: "ASKS in tools/lint/src/debt.rs",
     what: "a symbol the module's Rust half leaves undefined",

@@ -58,12 +58,12 @@ pub(crate) fn lint() -> Result<Vec<String>, String> {
         &count("transmute", false, false),
         &mut problems,
     );
-    let deep = deep(&finds);
-    debt::DEEP.judge(
-        &debt::DEEPS.iter().copied().collect(),
-        &deep.iter().map(|(k, &n)| (k.as_str(), n)).collect(),
-        &mut problems,
-    );
+    for (function, depth) in deep(&finds) {
+        problems.push(format!(
+            "{function}: control flow nests {depth} deep, past {DEPTH}. Leave the outer levels \
+             early, or give the inner ones a function that names what they do."
+        ));
+    }
     Ok(problems)
 }
 
@@ -93,7 +93,7 @@ fn trailing(finds: &[Find], problems: &mut Vec<String>) -> Result<(), String> {
 /// Control flow nests at most this deep in a function.
 const DEPTH: usize = 4;
 
-/// The levels past `DEPTH` that control flow reaches in each function, as
+/// How deep control flow nests in each function that passes `DEPTH`, as
 /// `file: function`. A closure is part of the function that holds it; a
 /// function written inside another is its own.
 fn deep(finds: &[Find]) -> BTreeMap<String, usize> {
@@ -125,10 +125,10 @@ fn deep(finds: &[Find]) -> BTreeMap<String, usize> {
                 .split(|c: char| !c.is_alphanumeric() && c != '_')
                 .next()
                 .unwrap_or_default();
-            let past = deep
+            let deepest = deep
                 .entry(format!("{}: {name}", function.file))
                 .or_insert(0);
-            *past = (depth - DEPTH).max(*past);
+            *deepest = depth.max(*deepest);
         }
     }
     deep
