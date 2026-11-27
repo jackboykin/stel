@@ -40,5 +40,9 @@ pub(crate) const IH_STORM_CLIENT_LIST_CNTL_CLIENT18_IS_STORM_CLIENT: Field = Fie
 pub(crate) const IH_INT_FLOOD_CNTL_FLOOD_CNTL_ENABLE: Field = Field::extracted(3, 0x00000008);
 
 pub(crate) const SOC21_IH_CLIENTID_GFX: u8 = 0x0a;
+#[cfg(any(test, feature = "mock"))]
+pub(crate) const SOC21_IH_CLIENTID_GRBM_CP: u8 = 0x14;
 
 pub(crate) const GFX_12_0_0__SRCID__UTCL2_FAULT: u8 = 0x00;
+#[cfg(any(test, feature = "mock"))]
+pub(crate) const GFX_12_0_0__SRCID__CP_EOP_INTERRUPT: u8 = 0xb5;

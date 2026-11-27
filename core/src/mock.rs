@@ -20,6 +20,7 @@ use super::reg::{Reg, RegAt};
 use super::vm_defs::{AMDGPU_PTE_READABLE, AMDGPU_PTE_VALID, AMDGPU_PTE_WRITEABLE};
 
 mod firmware;
+mod ih;
 mod model;
 mod staging;
 mod tlb;
@@ -121,6 +122,7 @@ struct OracleState {
     tlb: tlb::Tlb,
     staging: staging::Staging,
     torn: torn::Torn,
+    ih: ih::Ih,
     bad_ring_headers: Vec<(u64, u32)>,
 
     fail_next_mes_inv_tlbs: bool,
@@ -268,6 +270,7 @@ impl Default for OracleState {
             tlb: tlb::Tlb::default(),
             staging: staging::Staging::default(),
             torn: torn::Torn::default(),
+            ih: ih::Ih::default(),
             bad_ring_headers: Vec::new(),
             fail_next_mes_inv_tlbs: false,
             fail_mes_set_hw_rsrc: false,
@@ -494,6 +497,28 @@ impl MockPlatform {
         let mut st = self.state.borrow_mut();
         st.run_firmware();
         st.run_queues();
+    }
+
+    /// The host takes the card's interrupt: whether one was raised since
+    /// it last did.
+    pub fn take_interrupt(&self) -> bool {
+        self.state.borrow_mut().ih_take()
+    }
+
+    /// Whether an interrupt is raised and not yet taken.
+    pub fn interrupt_raised(&self) -> bool {
+        self.state.borrow().ih_raised()
+    }
+
+    /// Whether the interrupt ring holds entries the driver has not read.
+    pub fn interrupts_unread(&self) -> bool {
+        self.state.borrow().ih_unread()
+    }
+
+    /// How many entries the card has written to its interrupt ring. The
+    /// model numbers each in its last source data word.
+    pub fn interrupts_raised(&self) -> u64 {
+        self.state.borrow().ih_numbered()
     }
 
     /// Have the queues run only when told to by `run_gpu`, however long the

@@ -24,17 +24,21 @@
 
 use super::super::gc::v12_0_regs as gc;
 use super::super::gmc::{gfxhub_v12_0_regs as gh, mmhub_v4_1_0_regs as mh};
+use super::super::ih::v7_0_regs::{GFX_12_0_0__SRCID__CP_EOP_INTERRUPT, SOC21_IH_CLIENTID_GRBM_CP};
 use super::super::mes::v12_api_defs::{
     API_FRAME_SIZE_IN_DWORDS, MES_SCH_API_ADD_QUEUE, MES_SCH_API_INV_TLBS,
     MES_SCH_API_QUERY_SCHEDULER_STATUS, MES_SCH_API_REMOVE_QUEUE, MES_SCH_API_RESUME,
     MES_SCH_API_SET_HW_RSRC, MES_SCH_API_SET_HW_RSRC_1, MES_SCH_API_SUSPEND,
 };
 use super::super::nbif::v6_3_1_regs as nbif;
+use super::super::platform::field_get;
 use super::super::pm4_defs::{
     PACKET_TYPE3, PACKET3_DMA_DATA, PACKET3_DMA_DATA_SRC_SEL_SHIFT, PACKET3_INDIRECT_BUFFER,
     PACKET3_NOP, PACKET3_RELEASE_MEM, PACKET3_WAIT_REG_MEM, PACKET3_WRITE_DATA,
 };
-use super::super::pm4_fields::{PFP_INDIRECT_BUFFER_IB_SIZE, PFP_INDIRECT_BUFFER_INHERIT_VMID};
+use super::super::pm4_fields::{
+    PFP_INDIRECT_BUFFER_IB_SIZE, PFP_INDIRECT_BUFFER_INHERIT_VMID, PFP_RELEASE_MEM_INT_SEL,
+};
 use super::super::psp::gfx_if_defs::{
     GFX_CMD_ID_AUTOLOAD_RLC, GFX_CMD_ID_FB_FW_RESERV_ADDR, GFX_CMD_ID_FB_FW_RESERV_EXT_ADDR,
     GFX_CMD_ID_LOAD_IP_FW, GFX_CMD_ID_LOAD_TOC, GFX_CTRL_CMD_ID_DESTROY_RINGS,
@@ -144,6 +148,7 @@ impl OracleState {
             self.gfxhub_fb_overwritten = true;
         }
         self.regs.insert(addr, val);
+        self.ih_mmio_write(addr, val);
 
         // The RLC acknowledges a safe-mode request by clearing CMD, which
         // amdgpu polls for (`gfx_v12_0_set_safe_mode`, gfx_v12_0.c:4043).
@@ -568,6 +573,9 @@ impl OracleState {
     /// A doorbell only tells the card where a ring's writes end; the work
     /// waits for the card to run.
     pub(super) fn handle_doorbell(&mut self, dword_index: u32, val: u64) {
+        if self.ih_doorbell(dword_index, val) {
+            return;
+        }
         for pipe in 0..2usize {
             if self.mes_pipe_db[pipe] == dword_index && self.mes_pipe_ring[pipe] != 0 {
                 self.mes_pipe_wptr[pipe] = val;
@@ -906,11 +914,19 @@ impl OracleState {
                     }
                 }
                 PACKET3_RELEASE_MEM if count >= 7 => {
-                    let (Some(fence_va), Some(val)) = (qw(self, 3), qw(self, 5)) else {
+                    let (Some(data), Some(fence_va), Some(val)) =
+                        (dw(self, 2), qw(self, 3), qw(self, 5))
+                    else {
                         return rptr;
                     };
                     if let Some(off) = self.translate_va(root, fence_va, AMDGPU_PTE_WRITEABLE) {
                         self.write_u64_vram(off, val);
+                    }
+                    if field_get(data, PFP_RELEASE_MEM_INT_SEL.1) != 0 {
+                        self.ih_raise(
+                            SOC21_IH_CLIENTID_GRBM_CP,
+                            GFX_12_0_0__SRCID__CP_EOP_INTERRUPT,
+                        );
                     }
                 }
                 // `nvd.h:166-215`: poll memory until `(*addr & mask) <op> ref`.

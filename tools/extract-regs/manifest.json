@@ -806,6 +806,7 @@
     },
     {
       "output": "core/src/ih/v7_0_regs.rs",
+      "model_only": ["SOC21_IH_CLIENTID_GRBM_CP", "GFX_12_0_0__SRCID__CP_EOP_INTERRUPT"],
       "crate_private": true,
       "doc": "OSSSYS 7.0.0 interrupt handler registers, clients and sources.",
       "consts": [
@@ -813,14 +814,16 @@
           "header": "drivers/gpu/drm/amd/include/soc15_ih_clientid.h",
           "type": "u8",
           "names": [
-            "SOC21_IH_CLIENTID_GFX"
+            "SOC21_IH_CLIENTID_GFX",
+            "SOC21_IH_CLIENTID_GRBM_CP"
           ]
         },
         {
           "header": "drivers/gpu/drm/amd/include/ivsrcid/gfx/irqsrcs_gfx_12_0_0.h",
           "type": "u8",
           "names": [
-            "GFX_12_0_0__SRCID__UTCL2_FAULT"
+            "GFX_12_0_0__SRCID__UTCL2_FAULT",
+            "GFX_12_0_0__SRCID__CP_EOP_INTERRUPT"
           ]
         }
       ],

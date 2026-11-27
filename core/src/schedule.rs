@@ -17,12 +17,15 @@ use std::vec::Vec;
 use std::{format, panic, vec};
 
 use super::device::Device;
+use super::discovery_defs::OSSSYS_HWID;
 use super::error::{Error, ErrorKind};
 use super::iface::IndirectBuffer;
+use super::ih::v7_0::{IH_RING_ENTRIES, IrqEvent, IrqHandler, PlatformIrqIo};
+use super::ih::v7_0_regs::{IH_RB_CNTL, IH_RB_CNTL_WPTR_OVERFLOW_CLEAR};
 use super::mem::{BLOCK_SIZE, VramBlock};
 use super::mock::MockPlatform;
 use super::nbif::v6_3_1_regs::AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START;
-use super::platform::{Platform, ring_doorbell};
+use super::platform::{Platform, field_set, ring_doorbell, rreg32, wreg32};
 use super::pm4::{MAX_GFX_QUEUE_SLOTS, Pm4Builder, Ring};
 use super::pm4_defs::{PACKET_TYPE3, PACKET3_NOP};
 use super::vm::{AddressSpace, MemType};
@@ -118,6 +121,10 @@ pub(super) struct World {
     /// The scheduler firmware timed out or failed. The kernel host resets
     /// the card at that; the runner asks nothing more of it but to shut down.
     dead: bool,
+    /// The host's copy of the interrupt half, as the kernel host keeps one.
+    irq: IrqHandler,
+    /// The number of the last interrupt entry the driver read.
+    heard: u64,
     /// The fallible platform calls the program's own steps made, as the
     /// card counts them: the ones a fault can be put at.
     pub(super) faultable: Vec<u64>,
@@ -129,6 +136,7 @@ impl World {
     pub(super) fn new(fault: Option<u64>) -> World {
         let dev = Device::bring_up(MockPlatform::new(false, false)).expect("cold bring-up");
         let baseline = dev.free_vram_bytes();
+        let irq = dev.irq_handler().expect("brought up");
         if let Some(n) = fault {
             dev.platform().fail_at(n);
         }
@@ -142,6 +150,8 @@ impl World {
             baseline,
             broken: None,
             dead: false,
+            irq,
+            heard: 0,
             faultable: Vec::new(),
             log: String::new(),
         }
@@ -232,6 +242,7 @@ impl World {
             29 | 30 if queues > 0 && mems > 0 => {
                 self.forge(c, step, pick("queue", queues), pick("mem", mems));
             }
+            31 => self.interrupt(seed, step),
             32.. => {
                 self.dev.platform().run_gpu();
                 let _ = writeln!(self.log, "{step}: the gpu runs");
@@ -545,6 +556,62 @@ impl World {
         let _ = writeln!(self.log, "{step}: forge {c} fence: {result:?}");
     }
 
+    /// The host's interrupt half, as the kernel host's: when the card has
+    /// raised an interrupt it reads the ring in batches, a bounded number of
+    /// them, and the card may write more meanwhile.
+    fn interrupt(&mut self, seed: u64, step: u64) {
+        const BATCH: usize = 16;
+        if !self.dev.platform().take_interrupt() {
+            return;
+        }
+        let mut events = [IrqEvent {
+            client_id: 0,
+            src_id: 0,
+            ring_id: 0,
+            vmid: 0,
+            pasid: 0,
+            src_data: [0; 4],
+        }; BATCH];
+        for batch in 0..IH_RING_ENTRIES.div_ceil(BATCH) as u64 {
+            let p = self.dev.platform();
+            let drained = match self.irq.poll(&PlatformIrqIo(p), &mut events) {
+                Ok(drained) => drained,
+                Err(e) => {
+                    // The interrupt half can no longer read the card.
+                    self.dead = true;
+                    let _ = writeln!(self.log, "{step}: interrupt refused: {:?}", e.kind);
+                    return;
+                }
+            };
+            if drained.events == 0 && !drained.lost {
+                break;
+            }
+            let raised = p.interrupts_raised();
+            for event in &events[..drained.events] {
+                // The model numbers its entries in the last source data word.
+                let n = u64::from(event.src_data[3]);
+                let heard = core::mem::replace(&mut self.heard, n);
+                let said = if n == 0 || n > raised {
+                    "which the card never wrote"
+                } else if n <= heard {
+                    "which it had read"
+                } else if n != heard + 1 && !drained.lost {
+                    "and said nothing of those between"
+                } else {
+                    continue;
+                };
+                self.broken.get_or_insert(format!(
+                    "the driver read interrupt {n} after {heard}, {said}"
+                ));
+            }
+            let lost = if drained.lost { ", some lost" } else { "" };
+            let _ = writeln!(self.log, "{step}: interrupt read to {}{lost}", self.heard);
+            if draw(seed, "meanwhile", step << 8 | batch).is_multiple_of(4) {
+                p.run_gpu();
+            }
+        }
+    }
+
     /// The invariants, as one sentence each. `Err` names the first broken.
     pub(super) fn check(&mut self) -> Result<(), String> {
         if let Some(broken) = &self.broken {
@@ -628,6 +695,14 @@ impl World {
         if let Some(&(at, header)) = p.bad_ring_headers().first() {
             return Err(format!(
                 "the gpu took header {header:x} from a ring, at dword {at}"
+            ));
+        }
+        // What the card writes to its interrupt ring is read, or an
+        // interrupt will say it is there.
+        if p.interrupts_unread() && !p.interrupt_raised() && !self.dead {
+            return Err(format!(
+                "entries wait in the interrupt ring after {}, and no interrupt will say so",
+                self.heard
             ));
         }
         // What the card reads of vram has been flushed to it.
@@ -965,6 +1040,49 @@ fn each_invariant_refuses_what_it_forbids() {
     let (fence, submitted) = (ring.queue().fence_vram(), ring.submitted());
     world.dev.platform().vram_write64(fence, submitted).unwrap();
     broken(&mut world, "was written");
+
+    // An interrupt taken and its entries left in the ring.
+    let mut world = small_world();
+    world.dev.platform().take_interrupt();
+    broken(&mut world, "no interrupt will say so");
+
+    // An entry the card never wrote.
+    let mut world = small_world();
+    let entry = world.irq.ring_vram_offset();
+    world.dev.platform().vram_write32(entry + 28, 7).unwrap();
+    world.interrupt(0, 4);
+    broken(&mut world, "which the card never wrote");
+
+    // A reader that forgot how far it read.
+    let mut world = small_world();
+    let before = world.irq;
+    world.interrupt(0, 4);
+    world.irq = before;
+    world.write(0, 5, 0, 0, 0x0000_0004_0bad_f00d, 1);
+    world.dev.platform().run_gpu();
+    world.interrupt(0, 6);
+    broken(&mut world, "which it had read");
+
+    // A ring that overflowed with the flag held clear.
+    let mut world = small_world();
+    let p = world.dev.platform();
+    let cntl = world
+        .dev
+        .props()
+        .ips
+        .reg_offset(OSSSYS_HWID, IH_RB_CNTL)
+        .unwrap();
+    wreg32(
+        p,
+        cntl,
+        field_set(rreg32(p, cntl), IH_RB_CNTL_WPTR_OVERFLOW_CLEAR, 1),
+    );
+    for i in 0..IH_RING_ENTRIES as u64 {
+        world.write(0, 5, 0, 0, i << 32, 1);
+        world.dev.platform().run_gpu();
+    }
+    world.interrupt(0, 6);
+    broken(&mut world, "said nothing of those between");
 
     // A fence past what was submitted, and one that went back.
     let mut world = small_world();
