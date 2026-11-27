@@ -1,4 +1,5 @@
-//! Vulkan handles: boxed driver objects.
+//! Vulkan handles: boxed driver objects. And the arrays a command is handed
+//! beside them.
 //!
 //! A dispatchable handle points at an object whose first word the loader
 //! owns (it starts as `ICD_LOADER_MAGIC` and the loader replaces it with its
@@ -22,6 +23,19 @@ pub(crate) fn new_dispatchable<T>(obj: T) -> *mut c_void {
         obj,
     }))
     .cast()
+}
+
+/// An array a command is handed as a pointer and a count; none when either
+/// is null.
+///
+/// # Safety
+/// A `p` that is not null holds `n` elements.
+pub(crate) unsafe fn slice<'a, T>(p: *const T, n: u32) -> &'a [T] {
+    if p.is_null() || n == 0 {
+        return &[];
+    }
+    // SAFETY: per the contract above.
+    unsafe { core::slice::from_raw_parts(p, n as usize) }
 }
 
 /// # Safety

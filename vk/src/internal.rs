@@ -11,7 +11,7 @@ use super::cmd::{CommandBuffer, State, cb};
 use super::depth::DepthStencil;
 use super::device::Device;
 use super::draw::{Draw, DrawState, Rendering};
-use super::handle::handle;
+use super::handle::{handle, slice};
 use super::render::record_draw_on;
 use super::resource::{Buffer, Image};
 use super::shader::{ComputePipeline, GraphicsPipeline, emit_dispatch, upload_code};
@@ -420,16 +420,6 @@ fn record_regions<R>(
         }
     }
     c.emit(|p| p.compute_barrier());
-}
-
-/// # Safety
-/// `p` holds `n` elements.
-unsafe fn slice<'a, T>(p: *const T, n: u32) -> &'a [T] {
-    if n == 0 {
-        return &[];
-    }
-    // SAFETY: per the contract above.
-    unsafe { core::slice::from_raw_parts(p, n as usize) }
 }
 
 /// `vkCmdCopyImageToBuffer`: readback, for texels of 4, 8 or 16 bytes.

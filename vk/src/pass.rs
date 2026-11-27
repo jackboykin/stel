@@ -2,7 +2,7 @@ use core::ffi::c_void;
 
 use super::cmd::cb;
 use super::format_caps_defs::caps;
-use super::handle::{drop_handle, handle, new_handle};
+use super::handle::{drop_handle, handle, new_handle, slice};
 use super::instance::find_in_chain;
 use super::render::begin_rendering_on;
 use super::vk_defs::*;
@@ -34,17 +34,6 @@ pub(crate) struct InPass {
     area: VkRect2D,
     clear_values: [VkClearValue; MAX_PASS_CLEARS],
     clear_count: u32,
-}
-
-/// # Safety
-/// `p` holds `n` elements (or `n` is 0).
-unsafe fn slice<'a, T>(p: *const T, n: u32) -> &'a [T] {
-    if n == 0 {
-        &[]
-    } else {
-        // SAFETY: per the contract above.
-        unsafe { core::slice::from_raw_parts(p, n as usize) }
-    }
 }
 
 fn render_pass(
