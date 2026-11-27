@@ -20,14 +20,14 @@ const ALIGN: u64 = 256;
 
 macro_rules! fns {
     ($($n:ident: $t:ident),* $(,)?) => {
-        #[allow(non_snake_case)]
         struct Fns { $($n: $t,)* }
         impl Fns {
             unsafe fn load(gipa: GetProc, inst: VkInstance) -> Result<Fns, String> {
                 Ok(Fns { $($n: unsafe {
-                    let p = gipa(inst, concat!(stringify!($n), "\0").as_ptr().cast());
+                    let name = concat!(stringify!($t), "\0");
+                    let p = gipa(inst, name["PFN_".len()..].as_ptr().cast());
                     if p.is_null() {
-                        return Err(format!("{} not found", stringify!($n)));
+                        return Err(format!("{} not found", stringify!($t)));
                     }
                     core::mem::transmute::<*const c_void, $t>(p)
                 },)* })
@@ -37,50 +37,50 @@ macro_rules! fns {
 }
 
 fns! {
-    vkDestroyInstance: PFN_vkDestroyInstance,
-    vkEnumeratePhysicalDevices: PFN_vkEnumeratePhysicalDevices,
-    vkGetPhysicalDeviceProperties: PFN_vkGetPhysicalDeviceProperties,
-    vkGetPhysicalDeviceFeatures: PFN_vkGetPhysicalDeviceFeatures,
-    vkGetPhysicalDeviceFeatures2: PFN_vkGetPhysicalDeviceFeatures2,
-    vkGetPhysicalDeviceMemoryProperties: PFN_vkGetPhysicalDeviceMemoryProperties,
-    vkCreateDevice: PFN_vkCreateDevice,
-    vkDestroyDevice: PFN_vkDestroyDevice,
-    vkGetDeviceQueue: PFN_vkGetDeviceQueue,
-    vkAllocateMemory: PFN_vkAllocateMemory,
-    vkFreeMemory: PFN_vkFreeMemory,
-    vkMapMemory: PFN_vkMapMemory,
-    vkFlushMappedMemoryRanges: PFN_vkFlushMappedMemoryRanges,
-    vkInvalidateMappedMemoryRanges: PFN_vkInvalidateMappedMemoryRanges,
-    vkCreateBuffer: PFN_vkCreateBuffer,
-    vkDestroyBuffer: PFN_vkDestroyBuffer,
-    vkBindBufferMemory: PFN_vkBindBufferMemory,
-    vkCreateCommandPool: PFN_vkCreateCommandPool,
-    vkDestroyCommandPool: PFN_vkDestroyCommandPool,
-    vkAllocateCommandBuffers: PFN_vkAllocateCommandBuffers,
-    vkBeginCommandBuffer: PFN_vkBeginCommandBuffer,
-    vkEndCommandBuffer: PFN_vkEndCommandBuffer,
-    vkCmdPipelineBarrier: PFN_vkCmdPipelineBarrier,
-    vkQueueSubmit: PFN_vkQueueSubmit,
-    vkCreateFence: PFN_vkCreateFence,
-    vkDestroyFence: PFN_vkDestroyFence,
-    vkResetFences: PFN_vkResetFences,
-    vkWaitForFences: PFN_vkWaitForFences,
-    vkCreateDescriptorSetLayout: PFN_vkCreateDescriptorSetLayout,
-    vkDestroyDescriptorSetLayout: PFN_vkDestroyDescriptorSetLayout,
-    vkCreateDescriptorPool: PFN_vkCreateDescriptorPool,
-    vkDestroyDescriptorPool: PFN_vkDestroyDescriptorPool,
-    vkAllocateDescriptorSets: PFN_vkAllocateDescriptorSets,
-    vkUpdateDescriptorSets: PFN_vkUpdateDescriptorSets,
-    vkCmdBindDescriptorSets: PFN_vkCmdBindDescriptorSets,
-    vkCreateShaderModule: PFN_vkCreateShaderModule,
-    vkDestroyShaderModule: PFN_vkDestroyShaderModule,
-    vkCreatePipelineLayout: PFN_vkCreatePipelineLayout,
-    vkDestroyPipelineLayout: PFN_vkDestroyPipelineLayout,
-    vkCreateComputePipelines: PFN_vkCreateComputePipelines,
-    vkDestroyPipeline: PFN_vkDestroyPipeline,
-    vkCmdBindPipeline: PFN_vkCmdBindPipeline,
-    vkCmdPushConstants: PFN_vkCmdPushConstants,
-    vkCmdDispatch: PFN_vkCmdDispatch,
+    destroy_instance: PFN_vkDestroyInstance,
+    enumerate_physical_devices: PFN_vkEnumeratePhysicalDevices,
+    get_physical_device_properties: PFN_vkGetPhysicalDeviceProperties,
+    get_physical_device_features: PFN_vkGetPhysicalDeviceFeatures,
+    get_physical_device_features2: PFN_vkGetPhysicalDeviceFeatures2,
+    get_physical_device_memory_properties: PFN_vkGetPhysicalDeviceMemoryProperties,
+    create_device: PFN_vkCreateDevice,
+    destroy_device: PFN_vkDestroyDevice,
+    get_device_queue: PFN_vkGetDeviceQueue,
+    allocate_memory: PFN_vkAllocateMemory,
+    free_memory: PFN_vkFreeMemory,
+    map_memory: PFN_vkMapMemory,
+    flush_mapped_memory_ranges: PFN_vkFlushMappedMemoryRanges,
+    invalidate_mapped_memory_ranges: PFN_vkInvalidateMappedMemoryRanges,
+    create_buffer: PFN_vkCreateBuffer,
+    destroy_buffer: PFN_vkDestroyBuffer,
+    bind_buffer_memory: PFN_vkBindBufferMemory,
+    create_command_pool: PFN_vkCreateCommandPool,
+    destroy_command_pool: PFN_vkDestroyCommandPool,
+    allocate_command_buffers: PFN_vkAllocateCommandBuffers,
+    begin_command_buffer: PFN_vkBeginCommandBuffer,
+    end_command_buffer: PFN_vkEndCommandBuffer,
+    cmd_pipeline_barrier: PFN_vkCmdPipelineBarrier,
+    queue_submit: PFN_vkQueueSubmit,
+    create_fence: PFN_vkCreateFence,
+    destroy_fence: PFN_vkDestroyFence,
+    reset_fences: PFN_vkResetFences,
+    wait_for_fences: PFN_vkWaitForFences,
+    create_descriptor_set_layout: PFN_vkCreateDescriptorSetLayout,
+    destroy_descriptor_set_layout: PFN_vkDestroyDescriptorSetLayout,
+    create_descriptor_pool: PFN_vkCreateDescriptorPool,
+    destroy_descriptor_pool: PFN_vkDestroyDescriptorPool,
+    allocate_descriptor_sets: PFN_vkAllocateDescriptorSets,
+    update_descriptor_sets: PFN_vkUpdateDescriptorSets,
+    cmd_bind_descriptor_sets: PFN_vkCmdBindDescriptorSets,
+    create_shader_module: PFN_vkCreateShaderModule,
+    destroy_shader_module: PFN_vkDestroyShaderModule,
+    create_pipeline_layout: PFN_vkCreatePipelineLayout,
+    destroy_pipeline_layout: PFN_vkDestroyPipelineLayout,
+    create_compute_pipelines: PFN_vkCreateComputePipelines,
+    destroy_pipeline: PFN_vkDestroyPipeline,
+    cmd_bind_pipeline: PFN_vkCmdBindPipeline,
+    cmd_push_constants: PFN_vkCmdPushConstants,
+    cmd_dispatch: PFN_vkCmdDispatch,
 }
 
 /// Everything that outlives a case. Drop tears down device and instance
@@ -104,17 +104,17 @@ impl Drop for Vk {
         unsafe {
             if !self.device.is_null() {
                 if self.fence != 0 {
-                    (self.f.vkDestroyFence)(self.device, self.fence, null());
+                    (self.f.destroy_fence)(self.device, self.fence, null());
                 }
                 if self.cpool != 0 {
-                    (self.f.vkDestroyCommandPool)(self.device, self.cpool, null());
+                    (self.f.destroy_command_pool)(self.device, self.cpool, null());
                 }
                 if self.mem != 0 {
-                    (self.f.vkFreeMemory)(self.device, self.mem, null());
+                    (self.f.free_memory)(self.device, self.mem, null());
                 }
-                (self.f.vkDestroyDevice)(self.device, null());
+                (self.f.destroy_device)(self.device, null());
             }
-            (self.f.vkDestroyInstance)(self.instance, null());
+            (self.f.destroy_instance)(self.instance, null());
         }
     }
 }
@@ -320,12 +320,12 @@ unsafe fn open_device(vk: &mut Vk) -> Result<(), String> {
     unsafe {
         let mut n = 1u32;
         let mut phys = null_mut();
-        let r = (vk.f.vkEnumeratePhysicalDevices)(vk.instance, &mut n, &mut phys);
+        let r = (vk.f.enumerate_physical_devices)(vk.instance, &mut n, &mut phys);
         if (r != VK_SUCCESS && r != VK_INCOMPLETE) || n == 0 {
             return Err(format!("no physical device ({r})"));
         }
         let mut props: VkPhysicalDeviceProperties = core::mem::zeroed();
-        (vk.f.vkGetPhysicalDeviceProperties)(phys, &mut props);
+        (vk.f.get_physical_device_properties)(phys, &mut props);
         let name = CStr::from_ptr(props.deviceName.as_ptr()).to_string_lossy();
         let api = props.apiVersion;
         println!("device: {name}, api {}.{}", api >> 22, (api >> 12) & 0x3ff);
@@ -360,9 +360,9 @@ unsafe fn open_device(vk: &mut Vk) -> Result<(), String> {
         let modern = (api >> 12) & 0x3ff >= 1;
         if modern {
             f2.pNext = chain;
-            (vk.f.vkGetPhysicalDeviceFeatures2)(phys, &mut f2);
+            (vk.f.get_physical_device_features2)(phys, &mut f2);
         } else {
-            (vk.f.vkGetPhysicalDeviceFeatures)(phys, &mut f2.features);
+            (vk.f.get_physical_device_features)(phys, &mut f2.features);
         }
         let prio = 1.0f32;
         let qci = VkDeviceQueueCreateInfo {
@@ -390,10 +390,10 @@ unsafe fn open_device(vk: &mut Vk) -> Result<(), String> {
             pEnabledFeatures: if modern { null() } else { &f2.features },
         };
         ok(
-            (vk.f.vkCreateDevice)(phys, &dci, null(), &mut vk.device),
+            (vk.f.create_device)(phys, &dci, null(), &mut vk.device),
             "vkCreateDevice",
         )?;
-        (vk.f.vkGetDeviceQueue)(vk.device, 0, 0, &mut vk.queue);
+        (vk.f.get_device_queue)(vk.device, 0, 0, &mut vk.queue);
         open_memory(vk, phys)?;
 
         let pci = VkCommandPoolCreateInfo {
@@ -403,7 +403,7 @@ unsafe fn open_device(vk: &mut Vk) -> Result<(), String> {
             queueFamilyIndex: 0,
         };
         ok(
-            (vk.f.vkCreateCommandPool)(vk.device, &pci, null(), &mut vk.cpool),
+            (vk.f.create_command_pool)(vk.device, &pci, null(), &mut vk.cpool),
             "command pool",
         )?;
         let ai = VkCommandBufferAllocateInfo {
@@ -414,7 +414,7 @@ unsafe fn open_device(vk: &mut Vk) -> Result<(), String> {
             commandBufferCount: 1,
         };
         ok(
-            (vk.f.vkAllocateCommandBuffers)(vk.device, &ai, &mut vk.cbuf),
+            (vk.f.allocate_command_buffers)(vk.device, &ai, &mut vk.cbuf),
             "command buffer",
         )?;
         let fci = VkFenceCreateInfo {
@@ -423,7 +423,7 @@ unsafe fn open_device(vk: &mut Vk) -> Result<(), String> {
             flags: 0,
         };
         ok(
-            (vk.f.vkCreateFence)(vk.device, &fci, null(), &mut vk.fence),
+            (vk.f.create_fence)(vk.device, &fci, null(), &mut vk.fence),
             "fence",
         )
     }
@@ -432,7 +432,7 @@ unsafe fn open_device(vk: &mut Vk) -> Result<(), String> {
 unsafe fn open_memory(vk: &mut Vk, phys: VkPhysicalDevice) -> Result<(), String> {
     unsafe {
         let mut mp: VkPhysicalDeviceMemoryProperties = core::mem::zeroed();
-        (vk.f.vkGetPhysicalDeviceMemoryProperties)(phys, &mut mp);
+        (vk.f.get_physical_device_memory_properties)(phys, &mut mp);
         let types = &mp.memoryTypes[..mp.memoryTypeCount as usize];
         let has = |t: &VkMemoryType, bits: u32| t.propertyFlags & bits == bits;
         let hv = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
@@ -450,12 +450,12 @@ unsafe fn open_memory(vk: &mut Vk, phys: VkPhysicalDevice) -> Result<(), String>
             memoryTypeIndex: index as u32,
         };
         ok(
-            (vk.f.vkAllocateMemory)(vk.device, &ai, null(), &mut vk.mem),
+            (vk.f.allocate_memory)(vk.device, &ai, null(), &mut vk.mem),
             "allocate",
         )?;
         let mut cpu = null_mut();
         ok(
-            (vk.f.vkMapMemory)(vk.device, vk.mem, 0, VK_WHOLE_SIZE, 0, &mut cpu),
+            (vk.f.map_memory)(vk.device, vk.mem, 0, VK_WHOLE_SIZE, 0, &mut cpu),
             "map",
         )?;
         vk.cpu = cpu.cast();
@@ -484,22 +484,22 @@ unsafe fn destroy(vk: &Vk, o: &Objects) {
     unsafe {
         let d = vk.device;
         for &b in &o.buffers {
-            (vk.f.vkDestroyBuffer)(d, b, null());
+            (vk.f.destroy_buffer)(d, b, null());
         }
         if o.dpool != 0 {
-            (vk.f.vkDestroyDescriptorPool)(d, o.dpool, null());
+            (vk.f.destroy_descriptor_pool)(d, o.dpool, null());
         }
         if o.pipeline != 0 {
-            (vk.f.vkDestroyPipeline)(d, o.pipeline, null());
+            (vk.f.destroy_pipeline)(d, o.pipeline, null());
         }
         if o.module != 0 {
-            (vk.f.vkDestroyShaderModule)(d, o.module, null());
+            (vk.f.destroy_shader_module)(d, o.module, null());
         }
         if o.pipeline_layout != 0 {
-            (vk.f.vkDestroyPipelineLayout)(d, o.pipeline_layout, null());
+            (vk.f.destroy_pipeline_layout)(d, o.pipeline_layout, null());
         }
         for &l in &o.set_layouts {
-            (vk.f.vkDestroyDescriptorSetLayout)(d, l, null());
+            (vk.f.destroy_descriptor_set_layout)(d, l, null());
         }
     }
 }
@@ -564,7 +564,7 @@ unsafe fn dispatch_case(
             };
             let mut l = 0;
             ok(
-                (vk.f.vkCreateDescriptorSetLayout)(d, &ci, null(), &mut l),
+                (vk.f.create_descriptor_set_layout)(d, &ci, null(), &mut l),
                 "set layout",
             )?;
             o.set_layouts.push(l);
@@ -585,7 +585,7 @@ unsafe fn dispatch_case(
             pPushConstantRanges: &range,
         };
         ok(
-            (vk.f.vkCreatePipelineLayout)(d, &plci, null(), &mut o.pipeline_layout),
+            (vk.f.create_pipeline_layout)(d, &plci, null(), &mut o.pipeline_layout),
             "pipeline layout",
         )?;
         let smci = VkShaderModuleCreateInfo {
@@ -596,7 +596,7 @@ unsafe fn dispatch_case(
             pCode: case.words.as_ptr(),
         };
         ok(
-            (vk.f.vkCreateShaderModule)(d, &smci, null(), &mut o.module),
+            (vk.f.create_shader_module)(d, &smci, null(), &mut o.module),
             "shader module",
         )?;
         let cpci = VkComputePipelineCreateInfo {
@@ -616,7 +616,7 @@ unsafe fn dispatch_case(
             basePipelineHandle: 0,
             basePipelineIndex: -1,
         };
-        let r = (vk.f.vkCreateComputePipelines)(d, 0, 1, &cpci, null(), &mut o.pipeline);
+        let r = (vk.f.create_compute_pipelines)(d, 0, 1, &cpci, null(), &mut o.pipeline);
         if r != VK_SUCCESS {
             o.pipeline = 0;
             return Ok(Outcome::Refused(format!(
@@ -666,7 +666,7 @@ unsafe fn bind_buffers(
             pPoolSizes: sizes.as_ptr(),
         };
         ok(
-            (vk.f.vkCreateDescriptorPool)(d, &dpci, null(), &mut o.dpool),
+            (vk.f.create_descriptor_pool)(d, &dpci, null(), &mut o.dpool),
             "descriptor pool",
         )?;
         let ai = VkDescriptorSetAllocateInfo {
@@ -677,7 +677,7 @@ unsafe fn bind_buffers(
             pSetLayouts: o.set_layouts.as_ptr(),
         };
         ok(
-            (vk.f.vkAllocateDescriptorSets)(d, &ai, sets.as_mut_ptr()),
+            (vk.f.allocate_descriptor_sets)(d, &ai, sets.as_mut_ptr()),
             "descriptor sets",
         )?;
         let mut at = 0u64;
@@ -698,9 +698,9 @@ unsafe fn bind_buffers(
                     pQueueFamilyIndices: null(),
                 };
                 let mut buf = 0;
-                ok((vk.f.vkCreateBuffer)(d, &ci, null(), &mut buf), "buffer")?;
+                ok((vk.f.create_buffer)(d, &ci, null(), &mut buf), "buffer")?;
                 o.buffers.push(buf);
-                ok((vk.f.vkBindBufferMemory)(d, buf, vk.mem, at), "bind buffer")?;
+                ok((vk.f.bind_buffer_memory)(d, buf, vk.mem, at), "bind buffer")?;
                 let seed = case::seed(case, i, e);
                 core::ptr::copy_nonoverlapping(seed.as_ptr(), vk.cpu.add(at as usize), seed.len());
                 let bi = VkDescriptorBufferInfo {
@@ -716,7 +716,7 @@ unsafe fn bind_buffers(
                 w.descriptorCount = 1;
                 w.descriptorType = dtype(b);
                 w.pBufferInfo = &bi;
-                (vk.f.vkUpdateDescriptorSets)(d, 1, &w, 0, null());
+                (vk.f.update_descriptor_sets)(d, 1, &w, 0, null());
                 at = (at + bytes).next_multiple_of(ALIGN);
             }
         }
@@ -728,7 +728,7 @@ unsafe fn bind_buffers(
                 offset: 0,
                 size: VK_WHOLE_SIZE,
             };
-            ok((vk.f.vkFlushMappedMemoryRanges)(d, 1, &r), "flush")?;
+            ok((vk.f.flush_mapped_memory_ranges)(d, 1, &r), "flush")?;
         }
         Ok(sets)
     }
@@ -750,11 +750,11 @@ unsafe fn record_and_wait(
             flags: VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
             pInheritanceInfo: null(),
         };
-        ok((vk.f.vkBeginCommandBuffer)(cb, &begin), "begin")?;
-        (vk.f.vkCmdBindPipeline)(cb, VK_PIPELINE_BIND_POINT_COMPUTE, o.pipeline);
+        ok((vk.f.begin_command_buffer)(cb, &begin), "begin")?;
+        (vk.f.cmd_bind_pipeline)(cb, VK_PIPELINE_BIND_POINT_COMPUTE, o.pipeline);
         if !sets.is_empty() {
             let bp = VK_PIPELINE_BIND_POINT_COMPUTE;
-            (vk.f.vkCmdBindDescriptorSets)(
+            (vk.f.cmd_bind_descriptor_sets)(
                 cb,
                 bp,
                 o.pipeline_layout,
@@ -768,7 +768,7 @@ unsafe fn record_and_wait(
         if !case.push.is_empty() {
             let bytes = case.push.len() as u32 * 4;
             let stage = VK_SHADER_STAGE_COMPUTE_BIT;
-            (vk.f.vkCmdPushConstants)(
+            (vk.f.cmd_push_constants)(
                 cb,
                 o.pipeline_layout,
                 stage,
@@ -778,7 +778,7 @@ unsafe fn record_and_wait(
             );
         }
         let [x, y, z] = case.groups;
-        (vk.f.vkCmdDispatch)(cb, x, y, z);
+        (vk.f.cmd_dispatch)(cb, x, y, z);
         let mb = VkMemoryBarrier {
             sType: VK_STRUCTURE_TYPE_MEMORY_BARRIER,
             pNext: null(),
@@ -789,9 +789,9 @@ unsafe fn record_and_wait(
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             VK_PIPELINE_STAGE_HOST_BIT,
         );
-        (vk.f.vkCmdPipelineBarrier)(cb, src, dst, 0, 1, &mb, 0, null(), 0, null());
-        ok((vk.f.vkEndCommandBuffer)(cb), "end")?;
-        ok((vk.f.vkResetFences)(d, 1, &vk.fence), "reset fence")?;
+        (vk.f.cmd_pipeline_barrier)(cb, src, dst, 0, 1, &mb, 0, null(), 0, null());
+        ok((vk.f.end_command_buffer)(cb), "end")?;
+        ok((vk.f.reset_fences)(d, 1, &vk.fence), "reset fence")?;
         let submit = VkSubmitInfo {
             sType: VK_STRUCTURE_TYPE_SUBMIT_INFO,
             pNext: null(),
@@ -804,10 +804,10 @@ unsafe fn record_and_wait(
             pSignalSemaphores: null(),
         };
         ok(
-            (vk.f.vkQueueSubmit)(vk.queue, 1, &submit, vk.fence),
+            (vk.f.queue_submit)(vk.queue, 1, &submit, vk.fence),
             "submit",
         )?;
-        match (vk.f.vkWaitForFences)(d, 1, &vk.fence, 1, timeout_ms * 1_000_000) {
+        match (vk.f.wait_for_fences)(d, 1, &vk.fence, 1, timeout_ms * 1_000_000) {
             VK_SUCCESS => {}
             VK_TIMEOUT => return Ok(Outcome::Hung),
             r => return Err(format!("vkWaitForFences returned {r}")),
@@ -821,7 +821,7 @@ unsafe fn record_and_wait(
                 size: VK_WHOLE_SIZE,
             };
             ok(
-                (vk.f.vkInvalidateMappedMemoryRanges)(d, 1, &r),
+                (vk.f.invalidate_mapped_memory_ranges)(d, 1, &r),
                 "invalidate",
             )?;
         }
