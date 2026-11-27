@@ -6,11 +6,22 @@
 //! of them meeting at each barrier. The result is every buffer's and
 //! image's bytes after the dispatch.
 
+#![no_std]
+
+extern crate alloc;
+#[cfg(test)]
+extern crate std;
+
 mod decode;
 mod exec;
 mod image;
 mod math;
 mod valu;
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
 
 use stel_compiler::gfx12::isa_defs as d;
 use stel_compiler::{ComputeShader, PushLoc};
@@ -73,8 +84,8 @@ pub enum SimError {
     Deadlock,
 }
 
-impl std::fmt::Display for SimError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for SimError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             SimError::Decode(m) => write!(f, "decode: {m}"),
             SimError::Unsupported(m) => write!(f, "unsupported: {m}"),
@@ -85,7 +96,7 @@ impl std::fmt::Display for SimError {
     }
 }
 
-impl std::error::Error for SimError {}
+impl core::error::Error for SimError {}
 
 const SLOT: usize = stel_compiler::DESCRIPTOR_SLOT_BYTES as usize;
 /// Push-constant bytes the driver uploads for an indirect push

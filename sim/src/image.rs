@@ -11,6 +11,9 @@
 //! (fundamentals, "Fixed-Point Data Conversions"; textures, "Unnormalized
 //! Texel Coordinate Operations" and "Texel Filtering").
 
+use alloc::format;
+use alloc::string::String;
+
 use stel_core::gc::v12_0_regs as r;
 use stel_core::gc::v12_0_rsrc_defs as d;
 

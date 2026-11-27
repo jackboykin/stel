@@ -8,6 +8,8 @@
 //! instruction whatever its encoding: e32 forms name VCC explicitly, `v_fmac`
 //! names its accumulator, VOPC names its mask destination.
 
+use alloc::format;
+
 use stel_compiler::gfx12::isa_defs as d;
 
 use crate::SimError;
@@ -754,8 +756,12 @@ fn image(w: &Words, op: Op, w0: u32, refused: &[(&str, u32)], samp: u32) -> Resu
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use alloc::string::{String, ToString};
+    use alloc::vec;
+    use alloc::vec::Vec;
     use std::process::Command;
+
+    use super::*;
 
     /// Assemble `lines` with llvm for gfx1201 and return the code words. The
     /// dev shell provides llvm; without it the test fails.

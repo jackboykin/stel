@@ -6,7 +6,10 @@
 //! layout of §9.6) and LDS (§3.3.5.1); lane arithmetic lives in `valu`,
 //! image descriptors, texels and filtering in `image`.
 
-use std::cell::Cell;
+use alloc::format;
+use alloc::vec;
+use alloc::vec::Vec;
+use core::cell::Cell;
 
 use crate::SimError;
 use crate::decode::{self, Dst, EXEC_LO, Inst, NULL, Op::*, Src, Unit, VCC_LO};
@@ -565,7 +568,7 @@ impl Wave {
                 "a {N}-dword descriptor at s{b}"
             )));
         }
-        Ok(std::array::from_fn(|k| self.s(b + k)))
+        Ok(core::array::from_fn(|k| self.s(b + k)))
     }
 
     fn buffer(&mut self, i: &Inst, mem: &mut Memory) -> Result<(), SimError> {

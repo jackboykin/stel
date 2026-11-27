@@ -323,6 +323,8 @@ pub(crate) fn cos_reduced(th: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use alloc::vec::Vec;
+
     use super::*;
 
     fn sample_f32s() -> Vec<f32> {

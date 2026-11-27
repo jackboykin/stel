@@ -5,6 +5,8 @@
 //! NaN rules (§13.3), the conversion notes of §16.8 and the functional
 //! examples given for the transcendentals.
 
+use alloc::format;
+
 use crate::SimError;
 use crate::decode::Op::{self, *};
 use crate::math;
@@ -146,7 +148,7 @@ fn turns(fp: Fp, a: u32, cos: bool) -> u32 {
 }
 
 fn fcmp(fp: Fp, op: Op, a: u32, b: u32) -> bool {
-    use std::cmp::Ordering::{Equal, Greater, Less};
+    use core::cmp::Ordering::{Equal, Greater, Less};
     let o = f(fp.input(a)).partial_cmp(&f(fp.input(b)));
     match op {
         VCmpEqF32 => o == Some(Equal),
