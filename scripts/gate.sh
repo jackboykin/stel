@@ -23,7 +23,7 @@ mkdir -p $O
 
 # The toolchain ships no arm64 library, so cargo builds it from the pinned source,
 # which stable cargo does only when told it is building the toolchain itself.
-arm64="RUSTC_BOOTSTRAP=1 __CARGO_TESTS_ONLY_SRC_ROOT=${RUST_LIB_SRC:-} cargo check -Zbuild-std"
+arm64="RUSTC_BOOTSTRAP=1 RUSTFLAGS=-Dwarnings __CARGO_TESTS_ONLY_SRC_ROOT=${RUST_LIB_SRC:-} cargo check -Zbuild-std"
 # Every shell file: the ones shfmt knows by name or first line, and the guest's, which busybox runs.
 shell='$(git ls-files | xargs shfmt -f) $(git ls-files scripts/guest)'
 
