@@ -86,7 +86,10 @@ struct OracleState {
     pci_cfg: [u8; 4096],
     regs: BTreeMap<u32, u32>,
     vram: MockVram,
-    dma_regions: Vec<(u64, usize)>,
+    /// Dma memory not yet freed, by device address.
+    dma: BTreeMap<u64, Layout>,
+    /// A device address freed that was not live.
+    dma_freed_dead: Option<u64>,
     next_iova: u64,
     trace: Vec<(char, u64, u64)>,
     /// Calls that may fail, counted; the one numbered `fail_at` does.
@@ -100,7 +103,6 @@ struct OracleState {
     dropped: Option<(&'static str, u64, u64)>,
     client_writing: bool,
     write_log: Vec<(&'static str, u64, u64)>,
-    dma_live: u32,
 
     smu_fw_loaded: bool,
     smu_interrupts_ready: bool,
@@ -253,7 +255,8 @@ impl Default for OracleState {
             pci_cfg: [0; 4096],
             regs: BTreeMap::new(),
             vram: MockVram::default(),
-            dma_regions: Vec::new(),
+            dma: BTreeMap::new(),
+            dma_freed_dead: None,
             next_iova: 0,
             trace: Vec::new(),
             fallible_calls: 0,
@@ -264,7 +267,6 @@ impl Default for OracleState {
             dropped: None,
             fail_at: None,
             failed: None,
-            dma_live: 0,
             smu_fw_loaded: false,
             smu_interrupts_ready: false,
             smu_fw_ready_polls: 0,
@@ -418,8 +420,8 @@ impl MockPlatform {
     }
 
     /// Dma allocations not yet freed.
-    pub fn dma_live(&self) -> u32 {
-        self.state.borrow().dma_live
+    pub fn dma_live(&self) -> usize {
+        self.state.borrow().dma.len()
     }
 
     pub fn trace(&self) -> std::string::String {
@@ -829,6 +831,10 @@ impl MockPlatform {
             st.staging.read_early.get(),
             None,
             "the card read vram the driver had written and not yet flushed to it"
+        );
+        assert_eq!(
+            st.dma_freed_dead, None,
+            "dma memory freed that was not live"
         );
     }
 
@@ -1395,8 +1401,7 @@ impl Platform for MockPlatform {
         let mut st = self.state.borrow_mut();
         let iova = st.next_iova;
         st.next_iova += layout.size() as u64;
-        st.dma_regions.push((iova, layout.size()));
-        st.dma_live += 1;
+        st.dma.insert(iova, layout);
         Ok(DmaBuf {
             cpu_ptr,
             device_addr: iova,
@@ -1405,10 +1410,13 @@ impl Platform for MockPlatform {
     }
 
     fn dma_free(&mut self, buf: DmaBuf) {
-        if !buf.cpu_ptr.is_null() && buf.size > 0 {
-            let layout = Layout::from_size_align(buf.size, 4096).unwrap();
-            unsafe { dealloc(buf.cpu_ptr, layout) };
-            self.state.borrow_mut().dma_live -= 1;
+        if buf.cpu_ptr.is_null() {
+            return;
+        }
+        let mut st = self.state.borrow_mut();
+        match st.dma.remove(&buf.device_addr) {
+            Some(layout) => unsafe { dealloc(buf.cpu_ptr, layout) },
+            None => st.dma_freed_dead = Some(buf.device_addr),
         }
     }
 
