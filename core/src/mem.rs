@@ -55,8 +55,10 @@ impl BlockAllocator {
         let full_words = blocks / 64;
         let rem_bits = blocks % 64;
 
-        for w in self.bitmap.iter_mut().take(full_words) {
-            *w = 0;
+        let mut word_idx = 0;
+        while word_idx < full_words {
+            self.bitmap[word_idx] = 0;
+            word_idx += 1;
         }
         if rem_bits > 0 {
             self.bitmap[full_words] = !((1u64 << rem_bits) - 1);
@@ -83,18 +85,20 @@ impl BlockAllocator {
         if self.free_blocks == 0 {
             return Err(self.exhausted(1));
         }
-        for (word_idx, word) in self.bitmap.iter_mut().enumerate() {
-            let inv = !*word;
+        let mut word_idx = 0;
+        while word_idx < BITMAP_WORDS {
+            let inv = !self.bitmap[word_idx];
             if inv != 0 {
                 let bit = inv.trailing_zeros();
                 let block = (word_idx as u32) * 64 + bit;
                 if block >= self.total_blocks {
                     break;
                 }
-                *word |= 1u64 << bit;
+                self.bitmap[word_idx] |= 1u64 << bit;
                 self.free_blocks -= 1;
                 return Ok(VramBlock(block));
             }
+            word_idx += 1;
         }
         Err(self.exhausted(1))
     }
