@@ -21,6 +21,9 @@ use super::vm_defs::{AMDGPU_PTE_READABLE, AMDGPU_PTE_VALID, AMDGPU_PTE_WRITEABLE
 
 mod firmware;
 mod model;
+mod tlb;
+
+pub use tlb::Reach;
 
 pub const MOCK_VRAM_BYTES: usize = 128 * 1024 * 1024;
 pub const MOCK_MC_BASE: u64 = 0x0000_0080_0000_0000;
@@ -107,6 +110,7 @@ struct OracleState {
     mes_agg_dbs: [u32; 5],
     mes_suspended: bool,
     user_queues: Vec<MappedUserQueue>,
+    tlb: tlb::Tlb,
     bad_ring_headers: Vec<(u64, u32)>,
 
     fail_next_mes_inv_tlbs: bool,
@@ -249,6 +253,7 @@ impl Default for OracleState {
             mes_agg_dbs: [0; 5],
             mes_suspended: false,
             user_queues: Vec::new(),
+            tlb: tlb::Tlb::default(),
             bad_ring_headers: Vec::new(),
             fail_next_mes_inv_tlbs: false,
             fail_mes_set_hw_rsrc: false,
@@ -618,6 +623,11 @@ impl MockPlatform {
         self.state.borrow().translate_va(root_pd, va, need)
     }
 
+    /// Every translation the gpu may hold, at its worst (`mock/tlb.rs`).
+    pub fn gpu_may_reach(&self) -> Vec<Reach> {
+        self.state.borrow().tlb.reach()
+    }
+
     pub fn bad_ring_headers(&self) -> Vec<(u64, u32)> {
         self.state.borrow().bad_ring_headers.clone()
     }
@@ -642,6 +652,10 @@ impl MockPlatform {
         assert!(
             !st.gfxhub_fb_overwritten,
             "bare-metal driver overwrote GCMC_VM_FB_LOCATION_*"
+        );
+        assert_eq!(
+            st.tlb.unfollowed, None,
+            "a page table a queue walks was written other than entry by entry"
         );
     }
 
@@ -1006,6 +1020,7 @@ impl Platform for MockPlatform {
         if o + 4 > st.vram.len() {
             return Err(ErrorKind::InvalidArgument.at("mock access", o, 0u8));
         }
+        st.tlb_before_other_write(byte_offset, 4);
         st.write_u32_vram(byte_offset, val);
         Ok(())
     }
@@ -1028,6 +1043,7 @@ impl Platform for MockPlatform {
         if o + 8 > st.vram.len() {
             return Err(ErrorKind::InvalidArgument.at("mock access", o, 0u8));
         }
+        st.tlb_before_write64(byte_offset, val);
         st.write_u64_vram(byte_offset, val);
         Ok(())
     }
@@ -1054,6 +1070,7 @@ impl Platform for MockPlatform {
         if o + src.len() > st.vram.len() {
             return Err(ErrorKind::InvalidArgument.at("mock access", o, 0u8));
         }
+        st.tlb_before_other_write(byte_offset, src.len() as u64);
         st.vram[o..o + src.len()].copy_from_slice(src);
         Ok(())
     }
@@ -1066,6 +1083,7 @@ impl Platform for MockPlatform {
         if o + len > st.vram.len() {
             return Err(ErrorKind::InvalidArgument.at("mock access", o, 0u8));
         }
+        st.tlb_before_zero(byte_offset, len as u64);
         st.vram[o..o + len].fill(0);
         Ok(())
     }

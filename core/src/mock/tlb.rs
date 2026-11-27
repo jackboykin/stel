@@ -1,0 +1,240 @@
+//! The gpu's translation cache, at its worst for the driver. While a queue of
+//! a process is registered, the process's own buffers can touch any address,
+//! so a translation counts as cached from the moment the walker could read
+//! it, and stays cached until the process's translations are invalidated.
+//! What is cached is what the gpu may still reach, whatever the tables say
+//! by then.
+//!
+//! The model follows the tables as the driver writes them, from the root
+//! each queue was registered with: PDB2, PDB1, PDB0, then a 2 MiB leaf or a
+//! PTB of 4 KiB leaves (`amdgpu_vm.h:57-68`, `gmc_v12_0.c:450-483`). Only
+//! leaves are cached, not the directory entries on the way to them.
+
+use std::collections::BTreeMap;
+use std::vec::Vec;
+
+use super::super::vm_defs::{AMDGPU_PDE_PTE_GFX12, AMDGPU_PTE_VALID, AMDGPU_PTE_WRITEABLE};
+use super::{MOCK_FB_OFFSET, OracleState};
+
+const TABLE_BYTES: u64 = 4096;
+const ENTRIES: u64 = TABLE_BYTES / 8;
+const ROOT_SHIFT: u8 = 39;
+const HUGE_SHIFT: u8 = 21;
+const PAGE_SHIFT: u8 = 12;
+
+/// A table some registered queue's walk reaches: whose it is, the address
+/// bits one entry spans, and the address of its first entry.
+#[derive(Clone, Copy)]
+struct Table {
+    pasid: u16,
+    shift: u8,
+    va: u64,
+}
+
+enum Entry {
+    Absent,
+    Table(u64),
+    Leaf { vram: u64, write: bool },
+}
+
+/// What the walker makes of `e` in a table whose entries span `1 << shift`.
+/// A leaf above PDB0 is not walked, and a PTB entry is one only when marked.
+fn entry(shift: u8, e: u64) -> Entry {
+    if e & AMDGPU_PTE_VALID == 0 {
+        return Entry::Absent;
+    }
+    let leaf = e & AMDGPU_PDE_PTE_GFX12 != 0;
+    let address = match (shift, leaf) {
+        (PAGE_SHIFT, true) | (_, false) => e & 0x0000_ffff_ffff_f000,
+        (HUGE_SHIFT, true) => e & 0x0000_ffff_ffe0_0000,
+        _ => return Entry::Absent,
+    };
+    match (address.checked_sub(MOCK_FB_OFFSET), shift, leaf) {
+        (Some(vram), _, true) => Entry::Leaf {
+            vram,
+            write: e & AMDGPU_PTE_WRITEABLE != 0,
+        },
+        (Some(page), HUGE_SHIFT.., false) => Entry::Table(page),
+        _ => Entry::Absent,
+    }
+}
+
+/// One translation the gpu may hold: `len` bytes at `va` of the process
+/// `pasid`, which are the bytes at `vram`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reach {
+    pub pasid: u16,
+    pub va: u64,
+    pub vram: u64,
+    pub len: u64,
+    pub write: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Tlb {
+    /// Each root table a queue is registered with: whose, and how many queues.
+    roots: BTreeMap<u64, (u16, u32)>,
+    /// Every table a walk from one of those roots reaches now.
+    tables: BTreeMap<u64, Table>,
+    cached: BTreeMap<(u16, u64), Reach>,
+    /// A write into a followed table that was neither a whole entry nor a
+    /// zeroing: the model lost track of that table.
+    pub(super) unfollowed: Option<u64>,
+}
+
+impl Tlb {
+    pub(super) fn reach(&self) -> Vec<Reach> {
+        self.cached.values().copied().collect()
+    }
+}
+
+impl OracleState {
+    /// The gpu can walk the table at `page` from here on: its leaves are
+    /// cached and its tables followed.
+    fn tlb_follow(&mut self, page: u64, table: Table) {
+        if page as usize + TABLE_BYTES as usize > self.vram.len() {
+            return;
+        }
+        self.tlb.tables.insert(page, table);
+        for index in 0..ENTRIES {
+            let e = self.read_u64_vram(page + index * 8);
+            self.tlb_see(table, index, e);
+        }
+    }
+
+    fn tlb_see(&mut self, table: Table, index: u64, e: u64) {
+        let va = table.va + (index << table.shift);
+        match entry(table.shift, e) {
+            Entry::Absent => {}
+            Entry::Leaf { vram, write } => {
+                let reach = Reach {
+                    pasid: table.pasid,
+                    va,
+                    vram,
+                    len: 1 << table.shift,
+                    write,
+                };
+                self.tlb.cached.insert((table.pasid, va), reach);
+            }
+            Entry::Table(page) => {
+                let below = Table {
+                    shift: table.shift - 9,
+                    va,
+                    ..table
+                };
+                self.tlb_follow(page, below);
+            }
+        }
+    }
+
+    /// No walk reaches the table at `page` any more, nor what hangs from it.
+    fn tlb_forget(&mut self, page: u64) {
+        let Some(table) = self.tlb.tables.remove(&page) else {
+            return;
+        };
+        for index in 0..ENTRIES {
+            if let Entry::Table(below) = entry(table.shift, self.read_u64_vram(page + index * 8)) {
+                self.tlb_forget(below);
+            }
+        }
+    }
+
+    fn tlb_follow_root(&mut self, root: u64, pasid: u16) {
+        let table = Table {
+            pasid,
+            shift: ROOT_SHIFT,
+            va: 0,
+        };
+        self.tlb_follow(root, table);
+    }
+
+    /// The driver is about to write the entry `val` at `off`. With the
+    /// queues suspended nothing walks, and the resume looks again.
+    pub(super) fn tlb_before_write64(&mut self, off: u64, val: u64) {
+        let Some(&table) = self.tlb.tables.get(&(off & !(TABLE_BYTES - 1))) else {
+            return;
+        };
+        if self.mes_suspended {
+            return;
+        }
+        if !off.is_multiple_of(8) {
+            self.tlb.unfollowed = Some(off);
+            return;
+        }
+        if let Entry::Table(below) = entry(table.shift, self.read_u64_vram(off)) {
+            self.tlb_forget(below);
+        }
+        self.tlb_see(table, (off & (TABLE_BYTES - 1)) / 8, val);
+    }
+
+    /// The driver is about to zero `len` bytes at `off`.
+    pub(super) fn tlb_before_zero(&mut self, off: u64, len: u64) {
+        let mut at = off;
+        while at < off + len {
+            let page = at & !(TABLE_BYTES - 1);
+            let end = (page + TABLE_BYTES).min(off + len);
+            if self.tlb.tables.contains_key(&page) {
+                for entry_off in (at..end).step_by(8) {
+                    self.tlb_before_write64(entry_off, 0);
+                }
+            }
+            at = end;
+        }
+    }
+
+    /// The driver is about to write `len` bytes at `off` in some other way,
+    /// which no table is written by.
+    pub(super) fn tlb_before_other_write(&mut self, off: u64, len: u64) {
+        let first = off & !(TABLE_BYTES - 1);
+        if self.tlb.tables.range(first..off + len).next().is_some() {
+            self.tlb.unfollowed = Some(off);
+        }
+    }
+
+    pub(super) fn tlb_queue_added(&mut self, root: u64, pasid: u16) {
+        let queues = &mut self.tlb.roots.entry(root).or_insert((pasid, 0)).1;
+        *queues += 1;
+        if *queues == 1 && !self.mes_suspended {
+            self.tlb_follow_root(root, pasid);
+        }
+    }
+
+    pub(super) fn tlb_queue_removed(&mut self, root: u64) {
+        let Some((_, queues)) = self.tlb.roots.get_mut(&root) else {
+            return;
+        };
+        *queues -= 1;
+        if *queues == 0 {
+            self.tlb.roots.remove(&root);
+            self.tlb_forget(root);
+        }
+    }
+
+    /// The process's translations are dropped; with a queue registered, its
+    /// buffers touch everything still mapped at once.
+    pub(super) fn tlb_invalidated(&mut self, pasid: u16) {
+        self.tlb.cached.retain(|&(of, _), _| of != pasid);
+        if !self.mes_suspended {
+            self.tlb_walk_roots(Some(pasid));
+        }
+    }
+
+    /// The queues run again, and walk whatever the tables became meanwhile.
+    pub(super) fn tlb_resumed(&mut self) {
+        self.tlb.tables.clear();
+        self.tlb_walk_roots(None);
+    }
+
+    fn tlb_walk_roots(&mut self, only: Option<u16>) {
+        let roots: Vec<(u64, u16)> = self
+            .tlb
+            .roots
+            .iter()
+            .map(|(&root, &(pasid, _))| (root, pasid))
+            .filter(|&(_, pasid)| only.is_none_or(|only| only == pasid))
+            .collect();
+        for (root, pasid) in roots {
+            self.tlb_follow_root(root, pasid);
+        }
+    }
+}

@@ -478,6 +478,24 @@ impl World {
         if let Some(broken) = &self.broken {
             return Err(broken.clone());
         }
+        // A free block is reached by no translation, a lost space's included.
+        // Which blocks are free is asked of the core by taking them all.
+        let mut free = vec![VramBlock(0); (self.dev.free_vram_bytes() / BLOCK_SIZE) as usize];
+        if self.dev.alloc_blocks(&mut free, false).is_ok() {
+            self.dev.free_blocks(&free);
+        } else {
+            free.clear();
+        }
+        for reach in self.dev.platform().gpu_may_reach() {
+            if free.contains(&VramBlock((reach.vram / BLOCK_SIZE) as u32)) {
+                return Err(format!(
+                    "block {:x} is free, and pasid {}'s gpu may still reach it through {:x}",
+                    reach.vram & !(BLOCK_SIZE - 1),
+                    reach.pasid,
+                    reach.va
+                ));
+            }
+        }
         let p = self.dev.platform();
         let mut holders: BTreeMap<u64, u32> = BTreeMap::new();
         for (c, client) in self.clients.iter_mut().enumerate() {
@@ -530,6 +548,39 @@ impl World {
                     }
                     queue.seen = Some(now);
                 }
+            }
+        }
+        // Whatever the gpu may still translate, at its worst, is what the
+        // space holds. A lost space's translations are why it is lost.
+        for reach in p.gpu_may_reach() {
+            let whose = self.clients.iter().enumerate().find_map(|(c, client)| {
+                let client = client.as_ref()?;
+                (client.space.pasid == reach.pasid).then_some((c, client))
+            });
+            let Some((c, client)) = whose else {
+                return Err(format!(
+                    "no space has pasid {}, and its gpu may still reach {:x} through {:x}",
+                    reach.pasid, reach.vram, reach.va
+                ));
+            };
+            let within = |va: u64, block: u64| {
+                (va..va + BLOCK_SIZE).contains(&reach.va)
+                    && reach.va - va + reach.len <= BLOCK_SIZE
+                    && reach.vram == block + (reach.va - va)
+            };
+            let block_of = |at: u64| at & !(BLOCK_SIZE - 1);
+            let held = client.mems.iter().any(|mem| {
+                (mem.blocks.iter().enumerate())
+                    .any(|(i, &block)| within(mem.va + i as u64 * BLOCK_SIZE, block))
+            }) || client.queues.iter().any(|queue| {
+                let queue = queue.ring.queue();
+                within(block_of(queue.ring_va()), block_of(queue.ring_vram()))
+            });
+            if !held && !client.lost() {
+                return Err(format!(
+                    "client {c}'s gpu may still reach {:x} through {:x}, which the client does not hold",
+                    reach.vram, reach.va
+                ));
             }
         }
         // A block is held by exactly the mappings it was handed to, so none is handed out twice.
@@ -707,19 +758,31 @@ fn each_invariant_refuses_what_it_forbids() {
     }
     broken(&mut world, "which is still held");
 
-    // A mapping that outlives its unmap.
+    // A mapping that outlives its unmap: the block is someone's again (the
+    // host's here, so it is not free), and still mapped where it was.
     let mut world = small_world();
-    let client = world.clients[0].as_mut().unwrap();
-    let (va, block) = (client.mems[0].va, client.mems[0].blocks[0]);
+    let va = world.clients[0].as_ref().unwrap().mems[0].va;
     world.free(0, 4, 0, true);
+    let mut taken = [VramBlock(0); 2];
+    world.dev.alloc_blocks(&mut taken, false).unwrap();
     let client = world.clients[0].as_mut().unwrap();
-    let again = world.dev.map(
-        &mut client.space,
-        &[VramBlock((block / BLOCK_SIZE) as u32)],
-        MemType::Uc,
-    );
+    let again = world.dev.map(&mut client.space, &taken[..1], MemType::Uc);
     assert_eq!(again.ok(), Some(va), "the address is reused");
     broken(&mut world, "the gpu still sees");
+
+    // An entry cleared with the translations left as they were: the gpu
+    // still reaches the block, whatever the tables say.
+    let mut world = small_world();
+    let client = world.clients[0].as_mut().unwrap();
+    let mem = client.mems.remove(0);
+    let p = world.dev.platform();
+    client.space.unmap_blocks(p, mem.va, 2).unwrap();
+    for (i, block) in mem.blocks.iter().enumerate() {
+        client.stale.insert(mem.va + i as u64 * BLOCK_SIZE);
+        world.held.remove(block);
+    }
+    world.written.clear();
+    broken(&mut world, "may still reach");
 
     // A space that maps another block than it was given.
     let mut world = small_world();
@@ -732,6 +795,16 @@ fn each_invariant_refuses_what_it_forbids() {
     client.space.mark_lost();
     client.mems[0].blocks.swap(0, 1);
     broken(&mut world, "is given block");
+
+    // A block a lost space still reaches, freed.
+    let mut world = small_world();
+    let client = world.clients[0].as_mut().unwrap();
+    client.space.mark_lost();
+    let block = client.mems[0].blocks[1];
+    world
+        .dev
+        .free_blocks(&[VramBlock((block / BLOCK_SIZE) as u32)]);
+    broken(&mut world, "is free, and pasid");
 
     // A block handed to two mappings the host counted as one.
     let mut world = small_world();

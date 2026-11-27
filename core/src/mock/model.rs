@@ -635,10 +635,17 @@ impl OracleState {
                     if pipe != 1 || self.fail_next_mes_inv_tlbs {
                         self.fail_next_mes_inv_tlbs = false;
                         ok = false;
+                    } else {
+                        // `MESAPI__INV_TLBS`: by pasid, which follows the status.
+                        let pasid = self.read_u32_vram(slot_off + 24) >> 16;
+                        self.tlb_invalidated(pasid as u16);
                     }
                 }
                 MES_SCH_API_SUSPEND => self.mes_suspended = true,
-                MES_SCH_API_RESUME => self.mes_suspended = false,
+                MES_SCH_API_RESUME => {
+                    self.mes_suspended = false;
+                    self.tlb_resumed();
+                }
                 MES_SCH_API_ADD_QUEUE => {
                     let qtype = self.read_u32_vram(slot_off + 112);
                     let db = self.read_u32_vram(slot_off + 72);
@@ -663,6 +670,10 @@ impl OracleState {
                             self.read_u32_vram(mqd_off + gc::GMQD_CP_RB_WPTR_POLL_ADDR_HI) as u64;
                         let wptr_va = wptr_lo | (wptr_hi << 32);
                         let q_dwords = self.read_u32_vram(slot_off + 120) as u64;
+                        let pasid = self.read_u32_vram(slot_off + 4) as u16;
+                        if let Some(root) = root_pd.checked_sub(MOCK_FB_OFFSET) {
+                            self.tlb_queue_added(root, pasid);
+                        }
                         self.user_queues.push(MappedUserQueue {
                             ring_va,
                             wptr_va,
@@ -678,9 +689,13 @@ impl OracleState {
                 }
                 MES_SCH_API_REMOVE_QUEUE => {
                     let db = self.read_u32_vram(slot_off + 4);
-                    for q in &mut self.user_queues {
-                        if q.doorbell_dword == db {
-                            q.active = false;
+                    for i in 0..self.user_queues.len() {
+                        let q = self.user_queues[i];
+                        if q.doorbell_dword == db && q.active {
+                            self.user_queues[i].active = false;
+                            if let Some(root) = q.root_pd_vram.checked_sub(MOCK_FB_OFFSET) {
+                                self.tlb_queue_removed(root);
+                            }
                         }
                     }
                 }
