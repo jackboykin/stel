@@ -2,9 +2,8 @@
 //! set, and the registers it becomes by radv's gfx12 rules
 //! (`radv_emit_depth_stencil_state`, `radv_emit_depth_bias_state`).
 
-use stel_core::gc::v12_0_cb_defs as e;
 use stel_core::gc::v12_0_db::DepthTarget;
-use stel_core::gc::v12_0_regs as r;
+use stel_core::gc::{v12_0_cb_defs as e, v12_0_regs as r};
 use stel_core::platform::field_set;
 
 use super::state_defs::stencil_op;

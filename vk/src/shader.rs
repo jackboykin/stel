@@ -704,9 +704,10 @@ pub fn emit_dispatch(
 
 #[cfg(test)]
 mod tests {
+    use stel_compiler::ComputeUserData;
+
     use super::*;
     use crate::testing::{navi48, packets};
-    use stel_compiler::ComputeUserData;
 
     fn base_shader(user_data: ComputeUserData) -> ComputeShader {
         ComputeShader {

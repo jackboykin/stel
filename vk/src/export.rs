@@ -1,7 +1,6 @@
 use stel_compiler::{ExportFormat, PixelShader, PixelTailKey};
 use stel_core::gc::v12_0_cb::{ColorTarget, TARGETS};
-use stel_core::gc::v12_0_cb_defs as e;
-use stel_core::gc::v12_0_regs as r;
+use stel_core::gc::{v12_0_cb_defs as e, v12_0_regs as r};
 
 use super::blend::Blend;
 use super::draw::Rendering;

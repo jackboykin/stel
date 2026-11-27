@@ -387,8 +387,9 @@ pub unsafe fn refusal(info: &VkDeviceCreateInfo) -> Option<(VkResult, String)> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use core::ffi::c_char;
+
+    use super::*;
 
     fn advertised(shown: impl Fn(Status) -> bool) -> Vec<String> {
         let minor = if shown(VULKAN_1_1) { 1 } else { 0 };

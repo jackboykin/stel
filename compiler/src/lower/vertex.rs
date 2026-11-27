@@ -1,11 +1,10 @@
-use alloc::format;
-use alloc::vec;
 use alloc::vec::Vec;
+use alloc::{format, vec};
 
+use super::stage::{UserSgprs, entry_point};
 use super::{
     LowerCtx, LoweredVal, LoweredVertex, Ptr, analyze_function, collect_referenced_ids,
     spv_scalar_count,
-    stage::{UserSgprs, entry_point},
 };
 use crate::gfx12::encode::{EXP_POS0, EXP_PRIM};
 use crate::ir::{Bank, BinOp, CmpOp, Function, Op, Term, Val, ValInfo};

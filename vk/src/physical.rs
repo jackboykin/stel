@@ -829,8 +829,9 @@ pub unsafe extern "system" fn get_external_semaphore_properties(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use stel_core::gc::v12_0_cb_defs as e;
+
+    use super::*;
 
     /// radv lets bgra8 be sampled, filtered, stored, rendered to, blended,
     /// blitted, copied and min-maxed in both tilings; of that, sampling,

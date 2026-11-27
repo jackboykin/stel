@@ -9,9 +9,8 @@ use super::super::platform::{field_get, field_set};
 use super::v12_0_cb_defs::{ADDR3_64KB_2D, ADDR3_LINEAR};
 use super::v12_0_regs::{SQ_OOB_COMPLETE, SQ_SEL_0, SQ_SEL_1, SQ_SEL_X};
 use super::v12_0_rsrc_defs as d;
-use super::v12_0_surface::Tiling;
-
 pub use super::v12_0_rsrc_defs::{SQ_BUF_RSRC_DWORDS, SQ_IMG_RSRC_DWORDS, SQ_IMG_SAMP_DWORDS};
+use super::v12_0_surface::Tiling;
 
 /// Where a component comes from, in mesa's `pipe_swizzle` numbering: 0 to 3
 /// a stored channel x, y, z, w; 4 zero; 5 one; 6 none.

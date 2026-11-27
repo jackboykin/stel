@@ -1,6 +1,5 @@
-use alloc::format;
-use alloc::vec;
 use alloc::vec::Vec;
+use alloc::{format, vec};
 
 use super::hazard::HazardState;
 use super::rsrc::{

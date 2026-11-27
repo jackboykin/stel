@@ -14,8 +14,7 @@
 use alloc::format;
 use alloc::string::String;
 
-use stel_core::gc::v12_0_regs as r;
-use stel_core::gc::v12_0_rsrc_defs as d;
+use stel_core::gc::{v12_0_regs as r, v12_0_rsrc_defs as d};
 
 use crate::{SimError, field, math};
 

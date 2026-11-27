@@ -1,7 +1,6 @@
 use alloc::collections::BTreeMap;
-use alloc::format;
-use alloc::vec;
 use alloc::vec::Vec;
+use alloc::{format, vec};
 
 use crate::ir::{Bank, BlockId, Function, Op, Val};
 use crate::record::CompileError;

@@ -5,14 +5,13 @@
 //! `radv_buffer_view.c`, `radv_sampler.c`), cited at each; the encodings are
 //! the core's.
 
+use stel_core::gc::v12_0_cb::ColorEncoding;
 use stel_core::gc::v12_0_regs as r;
 use stel_core::gc::v12_0_rsrc::{
     self as rsrc, SQ_BUF_RSRC_DWORDS, SQ_IMG_RSRC_DWORDS, SQ_IMG_SAMP_DWORDS, SWIZZLE_0, SWIZZLE_1,
     Swizzle,
 };
 use stel_core::gc::v12_0_surface::{Dim, Tiling};
-
-use stel_core::gc::v12_0_cb::ColorEncoding;
 
 use super::device::Device;
 use super::format_defs::{Format, format};

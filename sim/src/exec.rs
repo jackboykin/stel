@@ -6,13 +6,13 @@
 //! layout of §9.6) and LDS (§3.3.5.1); lane arithmetic lives in `valu`,
 //! image descriptors, texels and filtering in `image`.
 
-use alloc::format;
-use alloc::vec;
 use alloc::vec::Vec;
+use alloc::{format, vec};
 use core::cell::Cell;
 
 use crate::SimError;
-use crate::decode::{self, Dst, EXEC_LO, Inst, NULL, Op::*, Src, Unit, VCC_LO};
+use crate::decode::Op::*;
+use crate::decode::{self, Dst, EXEC_LO, Inst, NULL, Src, Unit, VCC_LO};
 use crate::image::{self, Filter, Ssharp, Tsharp};
 use crate::valu::{self, Fp};
 

@@ -7,9 +7,8 @@
 
 use alloc::format;
 
-use crate::SimError;
 use crate::decode::Op::{self, *};
-use crate::math;
+use crate::{SimError, math};
 
 const SIGN: u32 = 0x8000_0000;
 const QUIET: u32 = 0x0040_0000;

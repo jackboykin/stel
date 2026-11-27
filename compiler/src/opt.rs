@@ -96,30 +96,28 @@ fn fold_constants_and_offsets(func: &mut Function) {
                 Op::Combine(vs) => {
                     combines[di] = Some(vs);
                 }
-                Op::Bin(BinOp::Add, a, b) => {
-                    match (consts[a.0 as usize], consts[b.0 as usize]) {
-                        (Some(ca), Some(cb)) => {
-                            let v = ca.wrapping_add(cb);
-                            inst.op = Op::Const(v);
-                            consts[di] = Some(v);
-                        }
-                        (Some(0), None) => {
-                            inst.op = Op::Copy(b);
-                            copies[di] = Some(b);
-                        }
-                        (None, Some(0)) => {
-                            inst.op = Op::Copy(a);
-                            copies[di] = Some(a);
-                        }
-                        (Some(ca), None) => {
-                            add_const[di] = Some((b, ca));
-                        }
-                        (None, Some(cb)) => {
-                            add_const[di] = Some((a, cb));
-                        }
-                        _ => {}
+                Op::Bin(BinOp::Add, a, b) => match (consts[a.0 as usize], consts[b.0 as usize]) {
+                    (Some(ca), Some(cb)) => {
+                        let v = ca.wrapping_add(cb);
+                        inst.op = Op::Const(v);
+                        consts[di] = Some(v);
                     }
-                }
+                    (Some(0), None) => {
+                        inst.op = Op::Copy(b);
+                        copies[di] = Some(b);
+                    }
+                    (None, Some(0)) => {
+                        inst.op = Op::Copy(a);
+                        copies[di] = Some(a);
+                    }
+                    (Some(ca), None) => {
+                        add_const[di] = Some((b, ca));
+                    }
+                    (None, Some(cb)) => {
+                        add_const[di] = Some((a, cb));
+                    }
+                    _ => {}
+                },
                 Op::Bin(BinOp::Sub, a, b) => {
                     if let (Some(ca), Some(cb)) = (consts[a.0 as usize], consts[b.0 as usize]) {
                         let v = ca.wrapping_sub(cb);
@@ -130,28 +128,26 @@ fn fold_constants_and_offsets(func: &mut Function) {
                         copies[di] = Some(a);
                     }
                 }
-                Op::Bin(BinOp::Mul, a, b) => {
-                    match (consts[a.0 as usize], consts[b.0 as usize]) {
-                        (Some(ca), Some(cb)) => {
-                            let v = ca.wrapping_mul(cb);
-                            inst.op = Op::Const(v);
-                            consts[di] = Some(v);
-                        }
-                        (Some(0), _) | (_, Some(0)) => {
-                            inst.op = Op::Const(0);
-                            consts[di] = Some(0);
-                        }
-                        (Some(1), None) => {
-                            inst.op = Op::Copy(b);
-                            copies[di] = Some(b);
-                        }
-                        (None, Some(1)) => {
-                            inst.op = Op::Copy(a);
-                            copies[di] = Some(a);
-                        }
-                        _ => {}
+                Op::Bin(BinOp::Mul, a, b) => match (consts[a.0 as usize], consts[b.0 as usize]) {
+                    (Some(ca), Some(cb)) => {
+                        let v = ca.wrapping_mul(cb);
+                        inst.op = Op::Const(v);
+                        consts[di] = Some(v);
                     }
-                }
+                    (Some(0), _) | (_, Some(0)) => {
+                        inst.op = Op::Const(0);
+                        consts[di] = Some(0);
+                    }
+                    (Some(1), None) => {
+                        inst.op = Op::Copy(b);
+                        copies[di] = Some(b);
+                    }
+                    (None, Some(1)) => {
+                        inst.op = Op::Copy(a);
+                        copies[di] = Some(a);
+                    }
+                    _ => {}
+                },
                 Op::Bin(BinOp::Shl, a, b) => {
                     if let (Some(ca), Some(cb)) = (consts[a.0 as usize], consts[b.0 as usize]) {
                         let v = ca.wrapping_shl(cb & 31);

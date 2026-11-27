@@ -227,9 +227,10 @@ pub fn set_regs(words: &mut Vec<u32>, regs: &[(&str, u32, u32)]) -> Result<(), E
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
     use crate::testing::{navi48, packets};
-    use std::collections::HashMap;
 
     fn decode(words: &[u32]) -> (HashMap<u32, u32>, Vec<Vec<u32>>) {
         let (mut regs, mut other) = (HashMap::new(), Vec::new());

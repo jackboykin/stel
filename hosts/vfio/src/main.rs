@@ -1,14 +1,11 @@
-use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::ptr;
-use std::thread;
 use std::time::{Duration, Instant};
+use std::{env, ptr, thread};
 
 use stel_core::iface::{Blocks, IndirectBuffer, Interface, Local, Memory, Queue};
 use stel_core::mem::BLOCK_SIZE;
 use stel_core::pm4::Pm4Builder;
-
 use stel_vfio::HOT_LIMIT_C;
 use stel_vfio::vfio::VfioPlatform;
 

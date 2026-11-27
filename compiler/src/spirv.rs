@@ -1,8 +1,7 @@
 use alloc::collections::BTreeMap;
-use alloc::format;
 use alloc::string::String;
-use alloc::vec;
 use alloc::vec::Vec;
+use alloc::{format, vec};
 
 use crate::record::CompileError;
 use crate::spirv_defs as spv;
@@ -126,10 +125,9 @@ macro_rules! each_id_operand {
                 | spv::OPSELECTIONMERGE
                 | spv::OPBRANCH
                 | spv::OPLOAD => i == 0,
-                spv::OPCOMPOSITEINSERT
-                | spv::OPVECTORSHUFFLE
-                | spv::OPLOOPMERGE
-                | spv::OPSTORE => i < 2,
+                spv::OPCOMPOSITEINSERT | spv::OPVECTORSHUFFLE | spv::OPLOOPMERGE | spv::OPSTORE => {
+                    i < 2
+                }
                 spv::OPBRANCHCONDITIONAL => i < 3,
                 spv::OPEXTINST => i != 1,
                 spv::OPSWITCH => i < 2 || i % 2 == 1,
@@ -806,7 +804,11 @@ fn compact(raw: RawModule) -> Result<SpvModule, CompileError> {
 
 fn remap_type(t: SpvType, remap: impl Fn(u32) -> u32) -> SpvType {
     match t {
-        SpvType::Void | SpvType::Bool | SpvType::Int { .. } | SpvType::Float { .. } | SpvType::Sampler => t,
+        SpvType::Void
+        | SpvType::Bool
+        | SpvType::Int { .. }
+        | SpvType::Float { .. }
+        | SpvType::Sampler => t,
         SpvType::Vector { elem, count } => SpvType::Vector {
             elem: remap(elem),
             count,

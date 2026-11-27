@@ -1,14 +1,12 @@
 use std::ffi::{CString, c_int, c_ulong, c_void};
-use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::ptr;
 use std::sync::atomic::{Ordering, fence};
-use std::thread;
 use std::time::{Duration, Instant};
+use std::{fmt, ptr, thread};
 
 use stel_core::error::{Error, ErrorKind};
 use stel_core::mem::BLOCK_SIZE;
@@ -680,7 +678,6 @@ fn missing() -> Error {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use stel_core::fw::{
         GfxRs64Image, ImuImage, MesImage, PspPackage, RlcImage, SdmaImage, SmcImage,
     };
@@ -690,6 +687,8 @@ mod tests {
         PSP_FW_TYPE_PSP_SOS, PSP_FW_TYPE_PSP_SPL, PSP_FW_TYPE_PSP_SYS_DRV, PSP_FW_TYPE_PSP_TOC,
     };
     use stel_core::mes::v12_api_defs::AMDGPU_MES_VERSION_MASK;
+
+    use super::*;
 
     #[test]
     fn parse_real_rx_9070_xt_firmware_blobs_from_disk() {

@@ -7,9 +7,8 @@
 
 use alloc::borrow::ToOwned;
 use alloc::boxed::Box;
-use alloc::format;
-use alloc::vec;
 use alloc::vec::Vec;
+use alloc::{format, vec};
 
 use crate::record::CompileError;
 use crate::spirv::{SpvFunc, SpvInst};

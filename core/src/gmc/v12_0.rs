@@ -4,8 +4,7 @@ use super::super::platform::{LogLevel, Platform, field_get, field_set, rreg32, w
 use super::super::props::IpTable;
 use super::super::vm::MAX_VM_PFN;
 use super::super::vm_defs::{AMDGPU_PTE_VALID, MTYPE_UC};
-use super::gfxhub_v12_0_regs as gh;
-use super::mmhub_v4_1_0_regs as mh;
+use super::{gfxhub_v12_0_regs as gh, mmhub_v4_1_0_regs as mh};
 
 /// 4-level page tables (`PDB2 -> PDB1 -> PDB0 -> PTB`) correspond to `PAGE_TABLE_DEPTH = 3`.
 pub const GFX12_PAGE_TABLE_DEPTH: u32 = 3;

@@ -1,5 +1,4 @@
-use stel_core::gc::v12_0_cb::ColorEncoding;
-use stel_core::gc::v12_0_cb::ColorTarget;
+use stel_core::gc::v12_0_cb::{ColorEncoding, ColorTarget};
 use stel_core::gc::v12_0_cb_defs::{Z_16, Z_32_FLOAT, Z_INVALID};
 use stel_core::gc::v12_0_db::DepthTarget;
 use stel_core::gc::v12_0_surface::{Dim, Layout, Surface, Tiling, layout};

@@ -1,5 +1,4 @@
-use core::fmt;
-use core::ptr;
+use core::{fmt, ptr};
 
 use super::error::{Error, ErrorKind};
 

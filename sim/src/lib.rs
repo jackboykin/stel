@@ -18,16 +18,14 @@ mod image;
 mod math;
 mod valu;
 
-use alloc::format;
 use alloc::string::String;
-use alloc::vec;
 use alloc::vec::Vec;
+use alloc::{format, vec};
 
+use exec::{Env, Flow, LANES, Memory, Program, Wave};
 use stel_compiler::gfx12::isa_defs as d;
 use stel_compiler::{ComputeShader, PushLoc};
 use stel_core::gc::v12_0_rsrc::{self as rsrc, ImageView, Sampler, raw_buffer};
-
-use exec::{Env, Flow, LANES, Memory, Program, Wave};
 
 #[derive(Clone, Debug)]
 pub struct Buffer {
@@ -435,8 +433,9 @@ pub fn run_compute(sh: &ComputeShader, d: &Dispatch) -> Result<Output, SimError>
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use stel_compiler::{BindingDesc, BindingKind, PipelineLayoutDesc, SetLayoutDesc};
+
+    use super::*;
 
     /// Two waves per workgroup meet at a barrier to reverse 64 words
     /// through LDS: user SGPRs, ttmp9, v0, raw buffers, LDS and the

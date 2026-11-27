@@ -1,7 +1,6 @@
 use alloc::collections::{BTreeMap, BTreeSet};
-use alloc::format;
-use alloc::vec;
 use alloc::vec::Vec;
+use alloc::{format, vec};
 
 use crate::ir::{Bank, BinOp, BlockId, CmpOp, Function, Op, Val, ValInfo};
 use crate::record::{

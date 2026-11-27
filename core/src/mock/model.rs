@@ -23,8 +23,7 @@
 //!   `gfx_hqd_mask[0] == 0xff`, and rejects aggregated doorbells below `0x400`.
 
 use super::super::gc::v12_0_regs as gc;
-use super::super::gmc::gfxhub_v12_0_regs as gh;
-use super::super::gmc::mmhub_v4_1_0_regs as mh;
+use super::super::gmc::{gfxhub_v12_0_regs as gh, mmhub_v4_1_0_regs as mh};
 use super::super::mes::v12_api_defs::{
     API_FRAME_SIZE_IN_DWORDS, MES_SCH_API_ADD_QUEUE, MES_SCH_API_INV_TLBS,
     MES_SCH_API_QUERY_SCHEDULER_STATUS, MES_SCH_API_REMOVE_QUEUE, MES_SCH_API_RESUME,
@@ -58,7 +57,6 @@ use super::super::vm_defs::{
     AMDGPU_PDE_PTE_GFX12, AMDGPU_PTE_EXECUTABLE, AMDGPU_PTE_IS_PTE, AMDGPU_PTE_READABLE,
     AMDGPU_PTE_VALID, AMDGPU_PTE_WRITEABLE,
 };
-
 use super::{
     BASE_GC, BASE_MMHUB, BASE_MP0, BASE_MP1, BASE_NBIF, MOCK_FB_OFFSET, MOCK_FW_RESERVE_BYTES,
     MOCK_FW_RESERVE_EXT_BYTES, MOCK_MC_BASE, MOCK_METRICS_COUNTER, MOCK_VRAM_BYTES,

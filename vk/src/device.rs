@@ -16,11 +16,10 @@ use super::instance::find_in_chain;
 use super::internal::COPIES;
 use super::memory::{Chunk, Heap, PAGE, write_words};
 use super::physical::{PhysicalDevice, SHARE_HANDLES};
-use super::preamble;
 use super::shader::{ComputePipeline, GraphicsPipeline, upload_code};
 use super::sync::{Fence, Semaphore};
 use super::vk_defs::*;
-use super::{Shared, advert, report};
+use super::{Shared, advert, preamble, report};
 
 pub struct CachedTail {
     pub va: u64,

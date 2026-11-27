@@ -1,10 +1,10 @@
 use alloc::format;
 use alloc::vec::Vec;
 
+use super::stage::{UserSgprs, entry_point};
 use super::{
     LowerCtx, LoweredPixel, LoweredVal, Ptr, analyze_function, collect_referenced_ids,
     spv_scalar_count,
-    stage::{UserSgprs, entry_point},
 };
 use crate::gfx12::isa_defs as d;
 use crate::ir::{Bank, Function, Op, Term, Val, ValInfo};

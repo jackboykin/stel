@@ -80,7 +80,8 @@
           pkgs.cargo
           pkgs.rustc
           pkgs.clippy
-          pkgs.rustfmt
+          # The import and doc-comment options in rustfmt.toml are still unstable ones.
+          (pkgs.rustfmt.override { asNightly = true; })
           pkgs.ast-grep
           pkgs.cargo-mutants
           pkgs.python3

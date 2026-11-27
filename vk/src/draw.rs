@@ -2,10 +2,9 @@ use stel_compiler::{InterpMode, MAX_GRAPHICS_USER_SGPRS};
 use stel_core::discovery_defs::GC_HWID;
 use stel_core::error::{Error, ErrorKind};
 use stel_core::gc::v12_0_cb::{ColorTarget, TARGETS, color_target, no_color_target};
-use stel_core::gc::v12_0_cb_defs as e;
 use stel_core::gc::v12_0_db::{DepthTarget, depth_target, no_depth_target};
-use stel_core::gc::v12_0_regs as r;
 use stel_core::gc::v12_0_rsrc::attr_ring;
+use stel_core::gc::{v12_0_cb_defs as e, v12_0_regs as r};
 use stel_core::platform::field_set;
 use stel_core::pm4::Pm4Builder;
 use stel_core::pm4_defs::{
@@ -915,14 +914,16 @@ fn emit_index(p: &mut Pm4Builder, ips: &IpTable, st: &State, draw: Draw) -> Resu
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
+    use stel_core::gc::v12_0_cb::ColorEncoding;
+    use stel_core::gc::v12_0_cb_defs::{COLOR_8_8_8_8, NUMBER_UNORM, SWAP_ALT};
+    use stel_core::gc::v12_0_surface::Tiling;
+
     use super::*;
     use crate::blend::Attachment;
     use crate::depth::{DepthBias, DepthStencil, StencilFace};
     use crate::testing::{navi48, packets};
-    use std::collections::HashMap;
-    use stel_core::gc::v12_0_cb::ColorEncoding;
-    use stel_core::gc::v12_0_cb_defs::{COLOR_8_8_8_8, NUMBER_UNORM, SWAP_ALT};
-    use stel_core::gc::v12_0_surface::Tiling;
 
     struct Written {
         regs: HashMap<u32, u32>,

@@ -4,8 +4,7 @@
 //! (`radv_translate_blend_equation`, `radv_emit_cb_render_state`).
 
 use stel_core::gc::v12_0_cb::{BLEND_CONTROL, ColorTarget, TARGETS};
-use stel_core::gc::v12_0_cb_defs as e;
-use stel_core::gc::v12_0_regs as r;
+use stel_core::gc::{v12_0_cb_defs as e, v12_0_regs as r};
 use stel_core::platform::field_set;
 
 use super::state_defs::{blend_factor, blend_op, logic_op};

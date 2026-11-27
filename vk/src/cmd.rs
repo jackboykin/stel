@@ -1,11 +1,11 @@
 use core::ffi::c_void;
 
+use stel_compiler::PushLoc;
 use stel_core::pm4::{FenceSignal, Pm4Builder};
 
 use super::descriptor::{self, Set};
 use super::device::Device;
 use super::draw::{DrawState, Rendering};
-use super::dynamic;
 use super::event::Event;
 use super::handle::{
     dispatchable, drop_dispatchable, drop_handle, handle, new_dispatchable, new_handle,
@@ -13,13 +13,12 @@ use super::handle::{
 use super::memory::{Chunk, PAGE, write_words};
 use super::pass::InPass;
 use super::physical::{MAX_BOUND_SETS, MAX_PUSH_CONSTANT_BYTES};
-use super::report;
 use super::resource::Buffer;
 use super::shader::{ComputePipeline, GraphicsPipeline, Grid, Pipeline, emit_dispatch};
 use super::state_defs::MAX_VBS;
 use super::vertex::{Bound, IndexBuffer};
 use super::vk_defs::*;
-use stel_compiler::PushLoc;
+use super::{dynamic, report};
 
 pub struct CommandPool {
     device: *const Device,

@@ -64,10 +64,9 @@ pub fn compile_pixel_tail(key: &PixelTailKey) -> Result<PixelTail, CompileError>
 
 #[cfg(test)]
 mod tests {
-    use alloc::format;
     use alloc::string::{String, ToString};
-    use alloc::vec;
     use alloc::vec::Vec;
+    use alloc::{format, vec};
     use std::process::Command;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
