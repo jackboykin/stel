@@ -61,11 +61,11 @@ impl LowerCtx<'_> {
                     ));
                 }
             };
-        let arr_ty = match self.spv.types.get(&block_ty) {
+        let arr_ty = match self.spv.ty(block_ty) {
             Some(SpvType::Struct { fields }) => fields.get(member as usize).copied(),
             _ => None,
         };
-        let elem = match arr_ty.and_then(|t| self.spv.types.get(&t)) {
+        let elem = match arr_ty.and_then(|t| self.spv.ty(t)) {
             Some(&SpvType::RuntimeArray { elem }) => elem,
             _ => {
                 return Err(CompileError::new(
@@ -95,7 +95,7 @@ impl LowerCtx<'_> {
         ty: u32,
         coherent: bool,
     ) -> Result<Option<Ptr>, CompileError> {
-        let (image_ty, sampled) = match self.spv.types.get(&ty) {
+        let (image_ty, sampled) = match self.spv.ty(ty) {
             Some(SpvType::Image { .. }) => (ty, false),
             Some(SpvType::SampledImage { image }) => (*image, true),
             Some(SpvType::Sampler) => {
@@ -104,7 +104,7 @@ impl LowerCtx<'_> {
             }
             _ => return Ok(None),
         };
-        let Some(&SpvType::Image { dim, arrayed, .. }) = self.spv.types.get(&image_ty) else {
+        let Some(&SpvType::Image { dim, arrayed, .. }) = self.spv.ty(image_ty) else {
             return Err(CompileError::new("a sampled image of no image type"));
         };
         let hw_dim = match (dim, arrayed) {
@@ -234,7 +234,7 @@ impl LowerCtx<'_> {
                     let idx = self.spv.const_u32(idx_id).ok_or_else(|| {
                         CompileError::new("dynamic index into local variable unsupported")
                     })? as usize;
-                    (base, pointee_ty) = match self.spv.types.get(&pointee_ty) {
+                    (base, pointee_ty) = match self.spv.ty(pointee_ty) {
                         Some(&SpvType::Vector { elem, .. }) => (base + idx, elem),
                         Some(&SpvType::Array { elem, .. }) => {
                             (base + idx * self.flat_components(elem)?, elem)
@@ -310,7 +310,7 @@ impl LowerCtx<'_> {
                 let member_idx = self.spv.const_u32(member_idx_id).ok_or_else(|| {
                     CompileError::new("dynamic output struct member index unsupported")
                 })?;
-                let field_ty = match self.spv.types.get(&struct_ty) {
+                let field_ty = match self.spv.ty(struct_ty) {
                     Some(SpvType::Struct { fields }) => {
                         *fields.get(member_idx as usize).ok_or_else(|| {
                             CompileError::new("output struct member index out of range")
@@ -340,7 +340,7 @@ impl LowerCtx<'_> {
                     let c = self.spv.const_u32(indices[1]).ok_or_else(|| {
                         CompileError::new("dynamic component index on gl_Position unsupported")
                     })?;
-                    let elem = match self.spv.types.get(&field_ty) {
+                    let elem = match self.spv.ty(field_ty) {
                         Some(&SpvType::Vector { elem, .. }) => elem,
                         _ => field_ty,
                     };
@@ -388,7 +388,7 @@ impl LowerCtx<'_> {
         ty_id: u32,
         idx_id: u32,
     ) -> Result<(AddrExpr, u32), CompileError> {
-        match self.spv.types.get(&ty_id).cloned() {
+        match self.spv.ty(ty_id).cloned() {
             Some(SpvType::Struct { fields }) => {
                 let idx = self
                     .spv

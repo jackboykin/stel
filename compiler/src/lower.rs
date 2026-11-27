@@ -140,7 +140,7 @@ struct LocalVarInfo {
 }
 
 fn spv_scalar_count(spv: &SpvModule, ty_id: u32) -> Result<usize, CompileError> {
-    match spv.types.get(&ty_id) {
+    match spv.ty(ty_id) {
         Some(SpvType::Bool | SpvType::Int { bits: 32, .. } | SpvType::Float { bits: 32 }) => Ok(1),
         Some(SpvType::Vector { count, .. }) => Ok(*count as usize),
         other => Err(CompileError::new(format!(
@@ -153,9 +153,9 @@ fn collect_referenced_ids(f: &SpvFunc) -> HashSet<u32> {
     let mut set = HashSet::new();
     for b in &f.blocks {
         for inst in &b.insts {
-            for &op in &inst.operands {
+            inst.visit_id_operands(|op| {
                 set.insert(op);
-            }
+            });
         }
     }
     set
@@ -203,8 +203,8 @@ fn analyze_function(spv: &SpvModule, f: &SpvFunc) -> Result<Analysis, CompileErr
         let ty = types
             .get(&id)
             .copied()
-            .or_else(|| spv.constants.get(&id).map(|c| c.ty))?;
-        match spv.types.get(&ty) {
+            .or_else(|| spv.constant(id).map(|c| c.ty))?;
+        match spv.ty(ty) {
             Some(SpvType::Int { bits, .. }) => Some(*bits),
             _ => None,
         }
@@ -329,16 +329,16 @@ impl<'a> LowerCtx<'a> {
     }
 
     fn extract_const_array(&self, const_id: u32) -> Option<Vec<Vec<u32>>> {
-        let c = self.spv.constants.get(&const_id)?;
+        let c = self.spv.constant(const_id)?;
         let SpvConst::Composite(elem_ids) = &c.val else {
             return None;
         };
-        if !matches!(self.spv.types.get(&c.ty), Some(SpvType::Array { .. })) {
+        if !matches!(self.spv.ty(c.ty), Some(SpvType::Array { .. })) {
             return None;
         }
         let mut out = Vec::with_capacity(elem_ids.len());
         for &eid in elem_ids {
-            let ec = self.spv.constants.get(&eid)?;
+            let ec = self.spv.constant(eid)?;
             match &ec.val {
                 SpvConst::Scalar(v) => out.push(vec![*v]),
                 SpvConst::Bool(b) => out.push(vec![*b as u32]),
@@ -367,7 +367,7 @@ impl<'a> LowerCtx<'a> {
     }
 
     fn flat_components(&self, ty_id: u32) -> Result<usize, CompileError> {
-        match self.spv.types.get(&ty_id) {
+        match self.spv.ty(ty_id) {
             Some(SpvType::Struct { fields }) => {
                 fields.iter().map(|&f| self.flat_components(f)).sum()
             }
@@ -383,7 +383,7 @@ impl<'a> LowerCtx<'a> {
     }
 
     fn scalar_component_count(&self, ty_id: u32) -> Result<usize, CompileError> {
-        match self.spv.types.get(&ty_id) {
+        match self.spv.ty(ty_id) {
             Some(SpvType::Bool | SpvType::Int { bits: 32, .. } | SpvType::Float { bits: 32 }) => {
                 Ok(1)
             }
@@ -502,7 +502,7 @@ impl<'a> LowerCtx<'a> {
         if let Some(v) = self.vals.get(&id) {
             return Ok(v.clone());
         }
-        if let Some(c) = self.spv.constants.get(&id).cloned() {
+        if let Some(c) = self.spv.constant(id).cloned() {
             return self.lower_const(blk, &c);
         }
         Err(CompileError::new(format!("undefined spir-v id %{id}")))

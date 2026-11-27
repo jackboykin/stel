@@ -103,6 +103,57 @@ pub struct SpvInst {
     pub operands: Vec<u32>,
 }
 
+macro_rules! each_id_operand {
+    ($inst:expr, $f:expr, $iter:ident) => {{
+        let mut f = $f;
+        let op = $inst.opcode;
+        for (i, w) in $inst.operands.$iter().enumerate() {
+            let is_id = match op {
+                spv::OPNOP
+                | spv::OPUNDEF
+                | spv::OPRETURN
+                | spv::OPKILL
+                | spv::OPTERMINATEINVOCATION
+                | spv::OPDEMOTETOHELPERINVOCATION
+                | spv::OPUNREACHABLE => false,
+                spv::OPVARIABLE => i == 1,
+                spv::OPCOMPOSITEEXTRACT
+                | spv::OPARRAYLENGTH
+                | spv::OPSELECTIONMERGE
+                | spv::OPBRANCH
+                | spv::OPLOAD => i == 0,
+                spv::OPCOMPOSITEINSERT
+                | spv::OPVECTORSHUFFLE
+                | spv::OPLOOPMERGE
+                | spv::OPSTORE => i < 2,
+                spv::OPBRANCHCONDITIONAL => i < 3,
+                spv::OPEXTINST => i != 1,
+                spv::OPSWITCH => i < 2 || i % 2 == 1,
+                spv::OPIMAGEREAD
+                | spv::OPIMAGEFETCH
+                | spv::OPIMAGESAMPLEIMPLICITLOD
+                | spv::OPIMAGESAMPLEEXPLICITLOD
+                | spv::OPIMAGESAMPLEPROJIMPLICITLOD => i != 2,
+                spv::OPIMAGEWRITE => i != 3,
+                _ => true,
+            };
+            if is_id {
+                f(w);
+            }
+        }
+    }};
+}
+
+impl SpvInst {
+    pub fn visit_id_operands(&self, mut f: impl FnMut(u32)) {
+        each_id_operand!(self, |w: &u32| f(*w), iter);
+    }
+
+    pub fn map_id_operands(&mut self, f: impl FnMut(&mut u32)) {
+        each_id_operand!(self, f, iter_mut);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpvBlock {
     pub label: u32,
@@ -121,16 +172,33 @@ pub struct SpvFunc {
 pub struct SpvModule {
     pub version: u32,
     pub bound: u32,
+    /// Number of compact id slots (`0` is unused; valid ids are `1..id_count`).
+    pub id_count: usize,
     pub glsl_std_450: Option<u32>,
     pub entry_points: Vec<EntryPoint>,
-    pub local_sizes: BTreeMap<u32, [u32; 3]>,
-    pub exec_modes: BTreeMap<u32, Vec<u32>>,
-    pub decorations: BTreeMap<u32, Decorations>,
+    pub local_sizes: Vec<Option<[u32; 3]>>,
+    pub exec_modes: Vec<Vec<u32>>,
+    pub decorations: Vec<Option<Decorations>>,
     pub member_decorations: BTreeMap<(u32, u32), Decorations>,
-    pub types: BTreeMap<u32, SpvType>,
-    pub constants: BTreeMap<u32, Constant>,
-    pub globals: BTreeMap<u32, GlobalVar>,
-    pub functions: BTreeMap<u32, SpvFunc>,
+    pub types: Vec<Option<SpvType>>,
+    pub constants: Vec<Option<Constant>>,
+    pub globals: Vec<Option<GlobalVar>>,
+    pub functions: Vec<Option<SpvFunc>>,
+}
+
+struct RawModule {
+    version: u32,
+    bound: u32,
+    glsl_std_450: Option<u32>,
+    entry_points: Vec<EntryPoint>,
+    local_sizes: BTreeMap<u32, [u32; 3]>,
+    exec_modes: BTreeMap<u32, Vec<u32>>,
+    decorations: BTreeMap<u32, Decorations>,
+    member_decorations: BTreeMap<(u32, u32), Decorations>,
+    types: BTreeMap<u32, SpvType>,
+    constants: BTreeMap<u32, Constant>,
+    globals: BTreeMap<u32, GlobalVar>,
+    functions: BTreeMap<u32, SpvFunc>,
 }
 
 impl SpvModule {
@@ -152,7 +220,7 @@ impl SpvModule {
             return Err(CompileError::new("spir-v id bound is zero"));
         }
 
-        let mut m = Self {
+        let mut m = RawModule {
             version,
             bound,
             glsl_std_450: None,
@@ -473,11 +541,39 @@ impl SpvModule {
         if cur_fn.is_some() {
             return Err(CompileError::new("unterminated OpFunction in spir-v"));
         }
-        Ok(m)
+        compact(m)
+    }
+
+    pub fn local_size(&self, id: u32) -> Option<[u32; 3]> {
+        self.local_sizes.get(id as usize).copied().flatten()
+    }
+
+    pub fn exec_modes(&self, id: u32) -> &[u32] {
+        self.exec_modes.get(id as usize).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn decoration(&self, id: u32) -> Option<&Decorations> {
+        self.decorations.get(id as usize).and_then(Option::as_ref)
+    }
+
+    pub fn ty(&self, id: u32) -> Option<&SpvType> {
+        self.types.get(id as usize).and_then(Option::as_ref)
+    }
+
+    pub fn constant(&self, id: u32) -> Option<&Constant> {
+        self.constants.get(id as usize).and_then(Option::as_ref)
+    }
+
+    pub fn global(&self, id: u32) -> Option<&GlobalVar> {
+        self.globals.get(id as usize).and_then(Option::as_ref)
+    }
+
+    pub fn function(&self, id: u32) -> Option<&SpvFunc> {
+        self.functions.get(id as usize).and_then(Option::as_ref)
     }
 
     pub fn const_u32(&self, id: u32) -> Option<u32> {
-        match &self.constants.get(&id)?.val {
+        match &self.constant(id)?.val {
             SpvConst::Scalar(v) => Some(*v),
             SpvConst::Null => Some(0),
             _ => None,
@@ -485,7 +581,7 @@ impl SpvModule {
     }
 
     pub fn type_size_bytes(&self, ty_id: u32) -> Result<u32, CompileError> {
-        match self.types.get(&ty_id) {
+        match self.ty(ty_id) {
             Some(SpvType::Bool) => Ok(4),
             Some(SpvType::Int { bits, .. } | SpvType::Float { bits }) => Ok(bits / 8),
             Some(SpvType::Vector { elem, count }) => Ok(self.type_size_bytes(*elem)? * count),
@@ -494,8 +590,7 @@ impl SpvModule {
                     .const_u32(*len_const)
                     .ok_or_else(|| CompileError::new("array length is not a constant u32"))?;
                 let stride = self
-                    .decorations
-                    .get(&ty_id)
+                    .decoration(ty_id)
                     .and_then(|d| d.array_stride)
                     .unwrap_or(self.type_size_bytes(*elem)?);
                 stride
@@ -522,7 +617,7 @@ impl SpvModule {
     }
 
     pub fn array_stride(&self, arr_ty: u32, elem_ty: u32) -> Result<u32, CompileError> {
-        if let Some(s) = self.decorations.get(&arr_ty).and_then(|d| d.array_stride) {
+        if let Some(s) = self.decoration(arr_ty).and_then(|d| d.array_stride) {
             return Ok(s);
         }
         self.type_size_bytes(elem_ty)
@@ -537,7 +632,7 @@ impl SpvModule {
             return Ok(off);
         }
         // Fallback for non-Block structs (e.g., Workgroup/Function structs): packed layout.
-        if let Some(SpvType::Struct { fields }) = self.types.get(&struct_ty) {
+        if let Some(SpvType::Struct { fields }) = self.ty(struct_ty) {
             let mut off = 0u32;
             for &fty in fields.iter().take(idx as usize) {
                 off += self.type_size_bytes(fty)?;
@@ -547,6 +642,199 @@ impl SpvModule {
         Err(CompileError::new(format!(
             "missing member offset for struct {struct_ty} field {idx}"
         )))
+    }
+}
+
+fn compact(raw: RawModule) -> Result<SpvModule, CompileError> {
+    let mut id_map: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut record = |id: u32| -> Result<(), CompileError> {
+        if id == 0 || id >= raw.bound {
+            return Err(CompileError::new(format!(
+                "spir-v id %{id} outside 1..{}",
+                raw.bound
+            )));
+        }
+        id_map.insert(id, 0);
+        Ok(())
+    };
+    if let Some(id) = raw.glsl_std_450 {
+        record(id)?;
+    }
+    for &id in raw.types.keys() {
+        record(id)?;
+    }
+    for &id in raw.constants.keys() {
+        record(id)?;
+    }
+    for &id in raw.globals.keys() {
+        record(id)?;
+    }
+    for (&id, f) in &raw.functions {
+        record(id)?;
+        for b in &f.blocks {
+            record(b.label)?;
+            for inst in &b.insts {
+                if let Some(r) = inst.result {
+                    record(r)?;
+                }
+            }
+        }
+    }
+
+    let mut next = 1u32;
+    for dst in id_map.values_mut() {
+        *dst = next;
+        next += 1;
+    }
+    let id_count = next as usize;
+    let remap = |id: u32| id_map.get(&id).copied().unwrap_or(0);
+
+    let entry_points = raw
+        .entry_points
+        .into_iter()
+        .map(|ep| EntryPoint {
+            model: ep.model,
+            func_id: remap(ep.func_id),
+            name: ep.name,
+            interface: ep.interface.into_iter().map(remap).collect(),
+        })
+        .collect();
+
+    let mut local_sizes = vec![None; id_count];
+    for (id, sz) in raw.local_sizes {
+        let c = remap(id);
+        if c != 0 {
+            local_sizes[c as usize] = Some(sz);
+        }
+    }
+    let mut exec_modes = vec![Vec::new(); id_count];
+    for (id, ms) in raw.exec_modes {
+        let c = remap(id);
+        if c != 0 {
+            exec_modes[c as usize] = ms;
+        }
+    }
+    let mut decorations = vec![None; id_count];
+    for (id, d) in raw.decorations {
+        let c = remap(id);
+        if c != 0 {
+            decorations[c as usize] = Some(d);
+        }
+    }
+    let mut member_decorations = BTreeMap::new();
+    for ((id, member), d) in raw.member_decorations {
+        let c = remap(id);
+        if c != 0 {
+            member_decorations.insert((c, member), d);
+        }
+    }
+    let mut types = vec![None; id_count];
+    for (id, t) in raw.types {
+        let c = remap(id);
+        types[c as usize] = Some(remap_type(t, remap));
+    }
+    let mut constants = vec![None; id_count];
+    for (id, k) in raw.constants {
+        let c = remap(id);
+        let val = match k.val {
+            SpvConst::Composite(es) => SpvConst::Composite(es.into_iter().map(remap).collect()),
+            other => other,
+        };
+        constants[c as usize] = Some(Constant {
+            ty: remap(k.ty),
+            val,
+        });
+    }
+    let mut globals = vec![None; id_count];
+    for (id, g) in raw.globals {
+        let c = remap(id);
+        globals[c as usize] = Some(GlobalVar {
+            id: c,
+            ptr_ty: remap(g.ptr_ty),
+            storage: g.storage,
+            init: g.init.map(remap),
+        });
+    }
+    let mut functions = vec![None; id_count];
+    for (id, f) in raw.functions {
+        let c = remap(id);
+        let blocks = f
+            .blocks
+            .into_iter()
+            .map(|b| SpvBlock {
+                label: remap(b.label),
+                insts: b
+                    .insts
+                    .into_iter()
+                    .map(|mut inst| {
+                        inst.ty = inst.ty.map(remap);
+                        inst.result = inst.result.map(remap);
+                        inst.map_id_operands(|w| *w = remap(*w));
+                        inst
+                    })
+                    .collect(),
+            })
+            .collect();
+        functions[c as usize] = Some(SpvFunc {
+            id: c,
+            ret_ty: remap(f.ret_ty),
+            fn_ty: remap(f.fn_ty),
+            blocks,
+        });
+    }
+
+    Ok(SpvModule {
+        version: raw.version,
+        bound: raw.bound,
+        id_count,
+        glsl_std_450: raw.glsl_std_450.map(remap),
+        entry_points,
+        local_sizes,
+        exec_modes,
+        decorations,
+        member_decorations,
+        types,
+        constants,
+        globals,
+        functions,
+    })
+}
+
+fn remap_type(t: SpvType, remap: impl Fn(u32) -> u32) -> SpvType {
+    match t {
+        SpvType::Void | SpvType::Bool | SpvType::Int { .. } | SpvType::Float { .. } | SpvType::Sampler => t,
+        SpvType::Vector { elem, count } => SpvType::Vector {
+            elem: remap(elem),
+            count,
+        },
+        SpvType::Array { elem, len_const } => SpvType::Array {
+            elem: remap(elem),
+            len_const: remap(len_const),
+        },
+        SpvType::RuntimeArray { elem } => SpvType::RuntimeArray { elem: remap(elem) },
+        SpvType::Struct { fields } => SpvType::Struct {
+            fields: fields.into_iter().map(remap).collect(),
+        },
+        SpvType::Image {
+            sampled_ty,
+            dim,
+            arrayed,
+        } => SpvType::Image {
+            sampled_ty: remap(sampled_ty),
+            dim,
+            arrayed,
+        },
+        SpvType::SampledImage { image } => SpvType::SampledImage {
+            image: remap(image),
+        },
+        SpvType::Pointer { storage, pointee } => SpvType::Pointer {
+            storage,
+            pointee: remap(pointee),
+        },
+        SpvType::Function { ret, params } => SpvType::Function {
+            ret: remap(ret),
+            params: params.into_iter().map(remap).collect(),
+        },
     }
 }
 

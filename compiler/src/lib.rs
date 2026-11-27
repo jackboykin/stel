@@ -345,6 +345,53 @@ mod tests {
     }
 
     #[test]
+    fn hostile_spirv_bound_does_not_size_allocations() {
+        let orig = words(include_bytes!("../../vk/check/shaders/const_store.spv"));
+        let layout = ssbo_layout(2, 0);
+        let expected = compile_compute(&orig, "main", &layout).unwrap();
+
+        let mut huge_bound = orig.clone();
+        huge_bound[3] = 0x7fff_ffff;
+        let parsed = spirv::SpvModule::parse(&huge_bound).unwrap();
+        assert!(
+            parsed.id_count <= huge_bound.len(),
+            "id_count {} grew with header bound {}",
+            parsed.id_count,
+            parsed.bound
+        );
+        assert_eq!(parsed.types.len(), parsed.id_count);
+        let got = compile_compute(&huge_bound, "main", &layout).unwrap();
+        assert_eq!(got.code, expected.code);
+
+        // A tiny module whose defined id sits near 0x7fff_ffff compacts to a small table.
+        let sparse_id = 0x7fff_fffe;
+        let sparse = [
+            spirv_defs::SPIRV_MAGIC,
+            0x10000,
+            0,
+            0x7fff_ffff,
+            0,
+            (2u32 << 16) | u32::from(spirv_defs::OPTYPEVOID),
+            sparse_id,
+        ];
+        let parsed_sparse = spirv::SpvModule::parse(&sparse).unwrap();
+        assert_eq!(parsed_sparse.id_count, 2);
+        assert_eq!(parsed_sparse.ty(1), Some(&spirv::SpvType::Void));
+
+        // An id at or above the header bound is refused.
+        let oob = [
+            spirv_defs::SPIRV_MAGIC,
+            0x10000,
+            0,
+            5,
+            0,
+            (2u32 << 16) | u32::from(spirv_defs::OPTYPEVOID),
+            5,
+        ];
+        assert!(spirv::SpvModule::parse(&oob).is_err());
+    }
+
+    #[test]
     fn sibling_branches_recompute_and_u32_division_is_exact() {
         // Sibling uniform branches must not reuse `i << 2` computed in the other branch.
         let spv_sib = compile_glsl(

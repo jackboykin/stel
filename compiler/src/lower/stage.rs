@@ -17,11 +17,7 @@ pub fn lower_compute(
 ) -> Result<LoweredCompute, CompileError> {
     let (ep, spv_fn) = entry_point(spv, spv::EXEC_MODEL_GLCOMPUTE, "compute", entry_name)?;
 
-    let workgroup = spv
-        .local_sizes
-        .get(&ep.func_id)
-        .copied()
-        .unwrap_or([1, 1, 1]);
+    let workgroup = spv.local_size(ep.func_id).unwrap_or([1, 1, 1]);
 
     let mut sgprs = UserSgprs::default();
     let mut uses_grid_size = false;
@@ -30,15 +26,16 @@ pub fn lower_compute(
 
     let referenced_ids = collect_referenced_ids(spv_fn);
 
-    for (&gid, gvar) in &spv.globals {
+    for gvar in spv.globals.iter().flatten() {
+        let gid = gvar.id;
         if !referenced_ids.contains(&gid) {
             continue;
         }
-        let dec = spv.decorations.get(&gid);
+        let dec = spv.decoration(gid);
         sgprs.note_global(gvar.storage, dec)?;
         match gvar.storage {
             spv::STORAGE_WORKGROUP => {
-                let pointee = match spv.types.get(&gvar.ptr_ty) {
+                let pointee = match spv.ty(gvar.ptr_ty) {
                     Some(SpvType::Pointer { pointee, .. }) => *pointee,
                     _ => return Err(CompileError::new("workgroup variable lacks pointer type")),
                 };
@@ -104,8 +101,7 @@ pub(super) fn entry_point<'a>(
         .find(|e| e.model == model && e.name == name)
         .ok_or_else(|| CompileError::new(format!("{stage} entry point '{name}' not found")))?;
     let body = spv
-        .functions
-        .get(&ep.func_id)
+        .function(ep.func_id)
         .ok_or_else(|| CompileError::new(format!("{stage} entry point function body missing")))?;
     Ok((ep, body))
 }
@@ -242,12 +238,13 @@ impl LowerCtx<'_> {
     }
 
     pub(super) fn register_common_globals(&mut self) -> Result<(), CompileError> {
-        for (&gid, gvar) in &self.spv.globals {
-            let pointee = match self.spv.types.get(&gvar.ptr_ty) {
+        for gvar in self.spv.globals.iter().flatten() {
+            let gid = gvar.id;
+            let pointee = match self.spv.ty(gvar.ptr_ty) {
                 Some(SpvType::Pointer { pointee, .. }) => *pointee,
                 _ => continue,
             };
-            let dec = self.spv.decorations.get(&gid);
+            let dec = self.spv.decoration(gid);
             match gvar.storage {
                 spv::STORAGE_STORAGEBUFFER | spv::STORAGE_UNIFORM => {
                     let set = dec.and_then(|d| d.descriptor_set).unwrap_or(0);

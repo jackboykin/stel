@@ -41,11 +41,11 @@ impl LowerCtx<'_> {
             if inst.opcode == spv::OPVARIABLE
                 && let (Some(ty), Some(res)) = (inst.ty, inst.result)
             {
-                let pointee = match self.spv.types.get(&ty) {
+                let pointee = match self.spv.ty(ty) {
                     Some(SpvType::Pointer { pointee, .. }) => *pointee,
                     _ => return Err(CompileError::new("OpVariable missing pointer type")),
                 };
-                if matches!(self.spv.types.get(&pointee), Some(SpvType::Array { .. })) {
+                if matches!(self.spv.ty(pointee), Some(SpvType::Array { .. })) {
                     if let Some(init_id) = inst.operands.get(1).copied()
                         && let Some(elems) = self.extract_const_array(init_id)
                     {

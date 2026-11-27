@@ -22,9 +22,9 @@ pub fn lower_pixel(
     let (ep, spv_fn) = entry_point(spv, spv::EXEC_MODEL_FRAGMENT, "fragment", entry_name)?;
     let referenced_ids = collect_referenced_ids(spv_fn);
 
-    let modes = spv.exec_modes.get(&ep.func_id);
-    let early_fragment_tests =
-        modes.is_some_and(|ms| ms.contains(&spv::EXEC_MODE_EARLYFRAGMENTTESTS));
+    let early_fragment_tests = spv
+        .exec_modes(ep.func_id)
+        .contains(&spv::EXEC_MODE_EARLYFRAGMENTTESTS);
 
     let mut sgprs = UserSgprs::default();
     let mut uses_frag_coord = false;
@@ -34,12 +34,13 @@ pub fn lower_pixel(
     let mut ps_outputs: Vec<(u8, u8, u32, usize)> = Vec::new(); // (loc, index, gid, comps)
     let mut depth_gid: Option<u32> = None;
 
-    for (&gid, gvar) in &spv.globals {
+    for gvar in spv.globals.iter().flatten() {
+        let gid = gvar.id;
         if !referenced_ids.contains(&gid) {
             continue;
         }
-        let dec = spv.decorations.get(&gid);
-        let pointee = match spv.types.get(&gvar.ptr_ty) {
+        let dec = spv.decoration(gid);
+        let pointee = match spv.ty(gvar.ptr_ty) {
             Some(SpvType::Pointer { pointee, .. }) => *pointee,
             _ => continue,
         };
@@ -125,8 +126,7 @@ pub fn lower_pixel(
             if inst.opcode == spv::OPSTORE
                 && let Some(&ptr) = inst.operands.first()
                 && spv
-                    .globals
-                    .get(&ptr)
+                    .global(ptr)
                     .is_some_and(|g| g.storage == spv::STORAGE_STORAGEBUFFER)
             {
                 writes_memory = true;
@@ -139,7 +139,8 @@ pub fn lower_pixel(
     let storage = spv
         .globals
         .iter()
-        .any(|(gid, g)| referenced_ids.contains(gid) && g.storage == spv::STORAGE_STORAGEBUFFER);
+        .flatten()
+        .any(|g| referenced_ids.contains(&g.id) && g.storage == spv::STORAGE_STORAGEBUFFER);
     if whole_quads && (writes_memory || storage) {
         return Err(CompileError::new(
             "a pixel shader that runs in whole quads and writes memory",
@@ -401,7 +402,7 @@ impl LowerCtx<'_> {
         for &(loc, idx, gid, comps) in ps_outputs {
             let slot_idx = if idx == 1 { 1u8 } else { loc };
             let local = self.alloc_local_var(entry, Bank::Vgpr, comps, Some(0));
-            let pointee = match self.spv.types.get(&self.spv.globals[&gid].ptr_ty) {
+            let pointee = match self.spv.global(gid).and_then(|g| self.spv.ty(g.ptr_ty)) {
                 Some(SpvType::Pointer { pointee, .. }) => *pointee,
                 _ => 0,
             };
@@ -417,7 +418,7 @@ impl LowerCtx<'_> {
         }
         let depth_slot = if let Some(dgid) = depth_gid {
             let local = self.alloc_local_var(entry, Bank::Vgpr, 1, Some(0));
-            let pointee = match self.spv.types.get(&self.spv.globals[&dgid].ptr_ty) {
+            let pointee = match self.spv.global(dgid).and_then(|g| self.spv.ty(g.ptr_ty)) {
                 Some(SpvType::Pointer { pointee, .. }) => *pointee,
                 _ => 0,
             };

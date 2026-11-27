@@ -26,12 +26,13 @@ pub fn lower_vertex(
     let mut input_locs: Vec<(u8, u32, usize)> = Vec::new(); // (loc, gid, comps)
     let mut output_locs: Vec<(u8, u32, usize)> = Vec::new(); // (loc, gid, comps)
 
-    for (&gid, gvar) in &spv.globals {
+    for gvar in spv.globals.iter().flatten() {
+        let gid = gvar.id;
         if !referenced_ids.contains(&gid) {
             continue;
         }
-        let dec = spv.decorations.get(&gid);
-        let pointee = match spv.types.get(&gvar.ptr_ty) {
+        let dec = spv.decoration(gid);
+        let pointee = match spv.ty(gvar.ptr_ty) {
             Some(SpvType::Pointer { pointee, .. }) => *pointee,
             _ => continue,
         };
@@ -332,7 +333,7 @@ impl LowerCtx<'_> {
         let mut out_slots: Vec<(usize, usize)> = Vec::with_capacity(output_locs.len());
         for &(_loc, gid, comps) in output_locs {
             let slot = self.alloc_local_var(es_setup_blk, Bank::Vgpr, comps, Some(0));
-            let pointee = match self.spv.types.get(&self.spv.globals[&gid].ptr_ty) {
+            let pointee = match self.spv.global(gid).and_then(|g| self.spv.ty(g.ptr_ty)) {
                 Some(SpvType::Pointer { pointee, .. }) => *pointee,
                 _ => 0,
             };
@@ -347,15 +348,16 @@ impl LowerCtx<'_> {
             out_slots.push((slot, comps));
         }
 
-        for (&gid, gvar) in &self.spv.globals {
+        for gvar in self.spv.globals.iter().flatten() {
+            let gid = gvar.id;
             if gvar.storage != spv::STORAGE_OUTPUT || self.vals.contains_key(&gid) {
                 continue;
             }
-            let pointee = match self.spv.types.get(&gvar.ptr_ty) {
+            let pointee = match self.spv.ty(gvar.ptr_ty) {
                 Some(SpvType::Pointer { pointee, .. }) => *pointee,
                 _ => continue,
             };
-            let dec = self.spv.decorations.get(&gid);
+            let dec = self.spv.decoration(gid);
             if dec.and_then(|d| d.builtin) == Some(spv::BUILTIN_POSITION) {
                 self.vals.insert(
                     gid,
@@ -365,7 +367,7 @@ impl LowerCtx<'_> {
                         pointee_ty: pointee,
                     }),
                 );
-            } else if matches!(self.spv.types.get(&pointee), Some(SpvType::Struct { .. })) {
+            } else if matches!(self.spv.ty(pointee), Some(SpvType::Struct { .. })) {
                 self.vals.insert(
                     gid,
                     LoweredVal::Ptr(Ptr::OutputStruct { struct_ty: pointee }),

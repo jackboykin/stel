@@ -108,8 +108,9 @@ pub(super) fn analyze(spv: &SpvModule, f: &SpvFunc, tree: &Body) -> Divergence {
 
 fn seed(spv: &SpvModule) -> HashSet<u32> {
     let mut ids = HashSet::new();
-    for (&gid, g) in &spv.globals {
-        let bi = spv.decorations.get(&gid).and_then(|d| d.builtin);
+    for g in spv.globals.iter().flatten() {
+        let gid = g.id;
+        let bi = spv.decoration(gid).and_then(|d| d.builtin);
         let uniform_input = matches!(
             bi,
             Some(
@@ -326,7 +327,7 @@ impl Walk<'_> {
                     spv::OPPHI => join_here || self.any_div(inst.operands.iter().step_by(2), l),
                     spv::OPLOAD => inst.operands.first().is_some_and(|&p| {
                         let root = self.ptr_root.get(&p).copied().unwrap_or(p);
-                        let mem = self.spv.globals.get(&root).is_some_and(|g| {
+                        let mem = self.spv.global(root).is_some_and(|g| {
                             matches!(
                                 g.storage,
                                 spv::STORAGE_STORAGEBUFFER
@@ -336,7 +337,15 @@ impl Walk<'_> {
                         });
                         mem || self.div(p) || self.div(root)
                     }),
-                    _ => self.any_div(inst.operands.iter(), l),
+                    _ => {
+                        let mut any = false;
+                        inst.visit_id_operands(|o| {
+                            if self.div(o) || self.temporal(o, l) {
+                                any = true;
+                            }
+                        });
+                        any
+                    }
                 };
                 if d {
                     self.mark(res);
@@ -358,16 +367,16 @@ impl Walk<'_> {
         for b in &self.f.blocks {
             let here = self.label_loops.get(&b.label).cloned().unwrap_or_default();
             for inst in &b.insts {
-                for o in &inst.operands {
-                    let Some(def) = self.def_loops.get(o) else {
-                        continue;
+                inst.visit_id_operands(|o| {
+                    let Some(def) = self.def_loops.get(&o) else {
+                        return;
                     };
                     for &k in def.iter().filter(|k| !here.contains(k)) {
-                        if seen.insert((k, *o)) {
-                            out.entry(k).or_default().push(*o);
+                        if seen.insert((k, o)) {
+                            out.entry(k).or_default().push(o);
                         }
                     }
-                }
+                });
             }
         }
         out
