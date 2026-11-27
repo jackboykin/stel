@@ -3,6 +3,7 @@
 //! ```text
 //! stel-diff compile [--dump DIR] <spv or dir>...     stel's compiler alone, no card
 //! stel-diff stages [--dump DIR] <spv or dir>...      the same, any stage, layout from the module
+//! stel-diff check <spv or dir>...                    run compiler checkers on every allocated shader
 //! stel-diff tails --dump DIR                         a pixel tail per export format
 //! stel-diff run --loader L --icd J --out DIR [--skip-done] <spv or dir>...
 //! stel-diff compare <ref DIR> <test DIR> <spv or dir>...
@@ -183,9 +184,10 @@ fn main() -> ExitCode {
         Some("compare") => compare::compare(&args[1..]),
         Some("iface") => iface(&args[1..]),
         Some("stages") => stage::stages(&args[1..]),
+        Some("check") => stage::check(&args[1..]),
         Some("tails") => tails(&args[1..]),
         Some("sim") => simrun::corpus(&args[1..]),
-        _ => Err("usage: stel-diff compile|stages|tails|run|compare|sim ...".into()),
+        _ => Err("usage: stel-diff compile|stages|check|tails|run|compare|sim ...".into()),
     };
     match r {
         Ok(0) => ExitCode::SUCCESS,

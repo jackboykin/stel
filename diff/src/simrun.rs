@@ -14,15 +14,30 @@ enum Outcome {
     Failed(String),
 }
 
+fn compile_checked(
+    words: &[u32],
+    desc: &stel_compiler::PipelineLayoutDesc,
+) -> Result<stel_compiler::ComputeShader, Outcome> {
+    let module = stel_compiler::spirv::SpvModule::parse(words)
+        .map_err(|e| Outcome::Refused(e.msg.replace('\n', " ")))?;
+    let mut lc = stel_compiler::lower::lower_compute(&module, "main", desc)
+        .map_err(|e| Outcome::Refused(e.msg.replace('\n', " ")))?;
+    stel_compiler::opt::optimize(&mut lc.func);
+    let ra = stel_compiler::regalloc::allocate(&lc.func)
+        .map_err(|e| Outcome::Refused(e.msg.replace('\n', " ")))?;
+    stel_compiler::regcheck::check(&lc.func, &ra).map_err(|e| Outcome::Failed(format!("{e}")))?;
+    stel_compiler::gfx12::emit::emit_compute(&lc, &ra)
+        .map_err(|e| Outcome::Refused(e.msg.replace('\n', " ")))
+}
+
 fn run_case(case: &case::Case) -> Outcome {
     if case.iface.uses_images {
         return Outcome::Failed("images and samplers are not seeded".into());
     }
     let desc = crate::layout_desc(case);
-    let compiled = catch_unwind(|| stel_compiler::compile_compute(&case.words, "main", &desc));
-    let sh = match compiled {
+    let sh = match catch_unwind(|| compile_checked(&case.words, &desc)) {
         Ok(Ok(sh)) => sh,
-        Ok(Err(e)) => return Outcome::Refused(e.msg.replace('\n', " ")),
+        Ok(Err(outcome)) => return outcome,
         Err(p) => return Outcome::Refused(format!("panic {}", crate::panic_text(p))),
     };
     let mut buffers = Vec::new();

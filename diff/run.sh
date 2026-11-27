@@ -10,8 +10,9 @@ D=$HOME/.cache/stel/diff
 L=${VULKAN_LOADER:?run inside nix develop}
 RADV=/run/opengl-driver/share/vulkan/icd.d/radeon_icd.x86_64.json
 nice cargo build --release -p stel-diff -p stel-vfio
-python3 -I diff/synth/gen.py $D/synth > /dev/null
-python3 -I diff/synth/reduce.py $D/reduce > /dev/null
+python3 -I diff/synth/gen.py --check ./target/release/stel-diff "$D/synth" > /dev/null
+python3 -I diff/synth/reduce.py "$D/reduce" > /dev/null
+./target/release/stel-diff check "$D/reduce/spv" > /dev/null
 [ -d $D/llama/spv ] || sh diff/llama/gen.sh
 sets="$D/synth/spv $D/reduce/spv $D/llama/run"
 for s in $sets; do ./target/release/stel-diff compile "$s"; done > $D/$name-compile.txt

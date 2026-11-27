@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
 
-use stel_compiler::{BindingDesc, BindingKind, CompileError, PipelineLayoutDesc, SetLayoutDesc};
+use stel_compiler::{
+    BindingDesc, BindingKind, CompileError, PipelineLayoutDesc, SetLayoutDesc, ir, lower, opt,
+    regalloc, regcheck, spirv,
+};
 
 use crate::{case, spv};
 
@@ -108,4 +111,61 @@ pub(crate) fn stages(args: &[String]) -> Result<u32, String> {
     }
     println!("compiled {ok} of {total}");
     Ok(0)
+}
+
+enum CheckOutcome {
+    Ok,
+    Refused,
+    Failed(String),
+}
+
+fn check_one(model: u32, words: &[u32], l: &PipelineLayoutDesc) -> CheckOutcome {
+    let Ok(module) = spirv::SpvModule::parse(words) else {
+        return CheckOutcome::Refused;
+    };
+    let func: Result<ir::Function, CompileError> = match model {
+        MODEL_VERTEX => lower::lower_vertex(&module, "main", l).map(|v| v.func),
+        MODEL_FRAGMENT => lower::lower_pixel(&module, "main", l).map(|p| p.func),
+        MODEL_COMPUTE => lower::lower_compute(&module, "main", l).map(|c| c.func),
+        _ => return CheckOutcome::Refused,
+    };
+    let Ok(mut func) = func else {
+        return CheckOutcome::Refused;
+    };
+    opt::optimize(&mut func);
+    let Ok(ra) = regalloc::allocate(&func) else {
+        return CheckOutcome::Refused;
+    };
+    match regcheck::check(&func, &ra) {
+        Ok(()) => CheckOutcome::Ok,
+        Err(e) => CheckOutcome::Failed(format!("{e}")),
+    }
+}
+
+pub(crate) fn check(paths: &[String]) -> Result<u32, String> {
+    std::panic::set_hook(Box::new(|_| {}));
+    let (mut ok, mut failed, mut total) = (0u32, 0u32, 0u32);
+    for p in case::spv_files(paths) {
+        total += 1;
+        let name = p.file_stem().unwrap_or_default().to_string_lossy();
+        let words = std::fs::read(&p)
+            .map_err(|e| e.to_string())
+            .and_then(|b| spv::words(&b))?;
+        let iface = spv::interface(&words)?;
+        let l = layout(&iface);
+        match std::panic::catch_unwind(|| check_one(iface.model, &words, &l)) {
+            Ok(CheckOutcome::Ok) => ok += 1,
+            Ok(CheckOutcome::Refused) => {}
+            Ok(CheckOutcome::Failed(why)) => {
+                failed += 1;
+                println!("FAIL {name}: {why}");
+            }
+            Err(p) => {
+                failed += 1;
+                println!("FAIL {name}: panic {}", crate::panic_text(p));
+            }
+        }
+    }
+    println!("checked {ok} of {total} ({failed} failed)");
+    Ok(failed)
 }

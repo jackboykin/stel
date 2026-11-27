@@ -1,13 +1,19 @@
 """Generate the synthetic corpus: one small compute shader per operation,
 type, operand source and control shape, each with its `.case`.
 
-python3 -I gen.py <out dir>   (writes <out>/src/*.comp and <out>/spv/*.spv)
+python3 -I gen.py <out dir> [--check <stel-diff>]
 """
 
 import os, subprocess, sys
 
 GLSLANG = "glslangValidator"
-out = sys.argv[1]
+args = sys.argv[1:]
+checker = None
+if "--check" in args:
+    idx = args.index("--check")
+    checker = args[idx + 1]
+    del args[idx : idx + 2]
+out = args[0]
 os.makedirs(f"{out}/src", exist_ok=True)
 os.makedirs(f"{out}/spv", exist_ok=True)
 
@@ -382,3 +388,7 @@ for name, (src, case) in sorted(cases.items()):
         fails += 1
         print(f"glslang {name}: {r.stdout.strip().splitlines()[-2:]}")
 print(f"{len(cases)} shaders, {fails} rejected by glslang")
+if checker:
+    r = subprocess.run([checker, "check", f"{out}/spv"])
+    if r.returncode:
+        sys.exit(r.returncode)
