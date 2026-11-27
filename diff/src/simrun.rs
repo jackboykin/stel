@@ -26,8 +26,11 @@ fn compile_checked(
     let ra = stel_compiler::regalloc::allocate(&lc.func)
         .map_err(|e| Outcome::Refused(e.msg.replace('\n', " ")))?;
     stel_compiler::regcheck::check(&lc.func, &ra).map_err(|e| Outcome::Failed(format!("{e}")))?;
-    stel_compiler::gfx12::emit::emit_compute(&lc, &ra)
-        .map_err(|e| Outcome::Refused(e.msg.replace('\n', " ")))
+    let sh = stel_compiler::gfx12::emit::emit_compute(&lc, &ra)
+        .map_err(|e| Outcome::Refused(e.msg.replace('\n', " ")))?;
+    stel_compiler::gfx12::waitcheck::check(&sh.code[..sh.exec_size / 4])
+        .map_err(|e| Outcome::Failed(format!("{e}")))?;
+    Ok(sh)
 }
 
 fn run_case(case: &case::Case) -> Outcome {

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use stel_compiler::{
-    BindingDesc, BindingKind, CompileError, PipelineLayoutDesc, SetLayoutDesc, ir, lower, opt,
+    BindingDesc, BindingKind, CompileError, PipelineLayoutDesc, SetLayoutDesc, gfx12, lower, opt,
     regalloc, regcheck, spirv,
 };
 
@@ -123,20 +123,52 @@ fn check_one(model: u32, words: &[u32], l: &PipelineLayoutDesc) -> CheckOutcome 
     let Ok(module) = spirv::SpvModule::parse(words) else {
         return CheckOutcome::Refused;
     };
-    let func: Result<ir::Function, CompileError> = match model {
-        MODEL_VERTEX => lower::lower_vertex(&module, "main", l).map(|v| v.func),
-        MODEL_FRAGMENT => lower::lower_pixel(&module, "main", l).map(|p| p.func),
-        MODEL_COMPUTE => lower::lower_compute(&module, "main", l).map(|c| c.func),
+    let emitted = match model {
+        MODEL_VERTEX => {
+            let Ok(mut lv) = lower::lower_vertex(&module, "main", l) else {
+                return CheckOutcome::Refused;
+            };
+            opt::optimize(&mut lv.func);
+            let Ok(ra) = regalloc::allocate(&lv.func) else {
+                return CheckOutcome::Refused;
+            };
+            if let Err(e) = regcheck::check(&lv.func, &ra) {
+                return CheckOutcome::Failed(format!("{e}"));
+            }
+            gfx12::emit::emit_vertex(&lv, &ra).map(|s| (s.code, s.exec_size))
+        }
+        MODEL_FRAGMENT => {
+            let Ok(mut lp) = lower::lower_pixel(&module, "main", l) else {
+                return CheckOutcome::Refused;
+            };
+            opt::optimize(&mut lp.func);
+            let Ok(ra) = regalloc::allocate(&lp.func) else {
+                return CheckOutcome::Refused;
+            };
+            if let Err(e) = regcheck::check(&lp.func, &ra) {
+                return CheckOutcome::Failed(format!("{e}"));
+            }
+            gfx12::emit::emit_pixel(&lp, &ra).map(|s| (s.code, s.exec_size))
+        }
+        MODEL_COMPUTE => {
+            let Ok(mut lc) = lower::lower_compute(&module, "main", l) else {
+                return CheckOutcome::Refused;
+            };
+            opt::optimize(&mut lc.func);
+            let Ok(ra) = regalloc::allocate(&lc.func) else {
+                return CheckOutcome::Refused;
+            };
+            if let Err(e) = regcheck::check(&lc.func, &ra) {
+                return CheckOutcome::Failed(format!("{e}"));
+            }
+            gfx12::emit::emit_compute(&lc, &ra).map(|s| (s.code, s.exec_size))
+        }
         _ => return CheckOutcome::Refused,
     };
-    let Ok(mut func) = func else {
+    let Ok((code, exec_size)) = emitted else {
         return CheckOutcome::Refused;
     };
-    opt::optimize(&mut func);
-    let Ok(ra) = regalloc::allocate(&func) else {
-        return CheckOutcome::Refused;
-    };
-    match regcheck::check(&func, &ra) {
+    match gfx12::waitcheck::check(&code[..exec_size / 4]) {
         Ok(()) => CheckOutcome::Ok,
         Err(e) => CheckOutcome::Failed(format!("{e}")),
     }
