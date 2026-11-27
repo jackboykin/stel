@@ -92,7 +92,9 @@ struct OracleState {
     dma_freed_dead: Option<u64>,
     next_iova: u64,
     trace: Vec<(char, u64, u64)>,
-    /// Calls that may fail, counted; the one numbered `fail_at` does.
+    /// What can fail, counted: a call the host can fail is one, a command
+    /// the firmware answers is one for each way it can go wrong. The one
+    /// numbered `fail_at` does.
     fallible_calls: u64,
     fail_at: Option<u64>,
     failed: Option<&'static str>,
@@ -141,6 +143,8 @@ struct OracleState {
     mes_compute_hqd_mask: [u32; 2],
     mes_agg_dbs: [u32; 5],
     mes_suspended: bool,
+    /// The scheduler firmware has hung: it reads no more commands.
+    mes_hung: bool,
     user_queues: Vec<MappedUserQueue>,
     tlb: tlb::Tlb,
     staging: staging::Staging,
@@ -300,6 +304,7 @@ impl Default for OracleState {
             mes_compute_hqd_mask: [0; 2],
             mes_agg_dbs: [0; 5],
             mes_suspended: false,
+            mes_hung: false,
             user_queues: Vec::new(),
             tlb: tlb::Tlb::default(),
             staging: staging::Staging::default(),
@@ -342,16 +347,14 @@ impl MockPlatform {
         self.state.borrow_mut().trace.push((space, at, val));
     }
 
-    /// Counts a call that may fail, and fails the one `fail_at` chose.
+    /// Counts a call the host can fail, and fails the one `fail_at` chose.
     fn fault(&self, call: &'static str) -> Result<(), Error> {
         let mut st = self.state.borrow_mut();
         let n = st.fallible_calls;
-        st.fallible_calls += 1;
-        if st.fail_at == Some(n) {
-            st.failed = Some(call);
-            return Err(ErrorKind::InvalidArgument.at("injected platform failure", n, 0u8));
+        match st.failure(call, 1) {
+            Some(_) => Err(ErrorKind::InvalidArgument.at("injected platform failure", n, 0u8)),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     /// Whether `len` bytes at `at` lie in vram. An access that does not is
@@ -427,7 +430,7 @@ impl MockPlatform {
         self.state.borrow().dropped
     }
 
-    /// Fail the `n`th call that may fail, counting from the card's first.
+    /// Fail the `n`th of what can fail, counting from the card's first.
     pub fn fail_at(&self, n: u64) {
         self.state.borrow_mut().fail_at = Some(n);
     }

@@ -651,28 +651,42 @@ impl OracleState {
         }
     }
 
+    /// The next `ways` numbers of what can fail, and which of them
+    /// `fail_at` chose, if it chose one of these.
+    pub(super) fn failure(&mut self, what: &'static str, ways: u64) -> Option<u64> {
+        let first = self.fallible_calls;
+        self.fallible_calls += ways;
+        let way = self.fail_at?.checked_sub(first).filter(|&way| way < ways)?;
+        self.failed = Some(what);
+        Some(way)
+    }
+
     fn process_mes_ring(&mut self, pipe: usize, target_wptr: u64) {
         let ring_off = self.mes_pipe_ring[pipe];
         let ring_dw = 1024u64;
-        while self.mes_pipe_rptr[pipe] < target_wptr {
+        while self.mes_pipe_rptr[pipe] < target_wptr && !self.mes_hung {
             let slot_off = ring_off + (self.mes_pipe_rptr[pipe] % ring_dw) * 4;
             let hdr = self.read_u32_vram(slot_off);
             let opcode = (hdr >> 4) & 0xff;
+            // A command can go wrong four ways: refused or never answered,
+            // and either way carried out or not. A firmware that does not
+            // answer has hung, and reads nothing more. The status query
+            // that follows each command is how it answers, not a command.
+            let wrong = match opcode {
+                MES_SCH_API_QUERY_SCHEDULER_STATUS => None,
+                _ => self.failure("a scheduler command", 4),
+            };
+            let (refused, carried_out) = (wrong.is_some(), wrong.is_none_or(|way| way % 2 == 1));
+            self.mes_hung = wrong.is_some_and(|way| way >= 2);
+            if !carried_out {
+                if !self.mes_hung {
+                    self.answer_mes(slot_off, opcode, false);
+                    self.mes_pipe_rptr[pipe] += API_FRAME_SIZE_IN_DWORDS as u64;
+                }
+                continue;
+            }
             self.mes_opcodes.push((pipe, opcode));
 
-            let status_off = match opcode {
-                MES_SCH_API_SET_HW_RSRC => 200u64,
-                MES_SCH_API_SET_HW_RSRC_1
-                | MES_SCH_API_QUERY_SCHEDULER_STATUS
-                | MES_SCH_API_INV_TLBS => 8,
-                MES_SCH_API_ADD_QUEUE => 152,
-                MES_SCH_API_REMOVE_QUEUE => 24,
-                MES_SCH_API_SUSPEND => 32,
-                MES_SCH_API_RESUME => 16,
-                _ => 8,
-            };
-            let fence_mc = self.read_u64_vram(slot_off + status_off);
-            let fence_val = self.read_u64_vram(slot_off + status_off + 8);
             let mut ok = true;
 
             match opcode {
@@ -788,16 +802,34 @@ impl OracleState {
                 _ => {}
             }
 
-            if fence_mc >= MOCK_MC_BASE {
-                let out_off = fence_mc - MOCK_MC_BASE;
-                if ok {
-                    self.write_u64_vram(out_off, fence_val);
-                } else {
-                    // Write error code in upper 32 bits, keep low 32 bits == 0 so driver sees failure.
-                    self.write_u64_vram(out_off, 0xbad0_0001u64 << 32);
-                }
+            if self.mes_hung {
+                return;
             }
+            self.answer_mes(slot_off, opcode, ok && !refused);
             self.mes_pipe_rptr[pipe] += API_FRAME_SIZE_IN_DWORDS as u64;
+        }
+    }
+
+    /// Write a command's status where the command names it: the value it
+    /// asked for if it went well, and a word whose low half is zero if not.
+    fn answer_mes(&mut self, slot_off: u64, opcode: u32, ok: bool) {
+        let status_off = match opcode {
+            MES_SCH_API_SET_HW_RSRC => 200u64,
+            MES_SCH_API_SET_HW_RSRC_1
+            | MES_SCH_API_QUERY_SCHEDULER_STATUS
+            | MES_SCH_API_INV_TLBS => 8,
+            MES_SCH_API_ADD_QUEUE => 152,
+            MES_SCH_API_REMOVE_QUEUE => 24,
+            MES_SCH_API_SUSPEND => 32,
+            MES_SCH_API_RESUME => 16,
+            _ => 8,
+        };
+        let fence_mc = self.read_u64_vram(slot_off + status_off);
+        let fence_val = self.read_u64_vram(slot_off + status_off + 8);
+        if fence_mc >= MOCK_MC_BASE {
+            let out_off = fence_mc - MOCK_MC_BASE;
+            let status = if ok { fence_val } else { 0xbad0_0001u64 << 32 };
+            self.write_u64_vram(out_off, status);
         }
     }
 

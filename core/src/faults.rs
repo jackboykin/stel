@@ -1,5 +1,7 @@
-//! Every call the platform can fail, failed once each. A failure stands for
-//! whatever error could surface at that point: the core must end what it was
+//! Everything that can fail, failed once each: a call the host can fail (pci
+//! config space, dma memory, a firmware file, a cpu view), and a command the
+//! scheduler firmware can refuse or never answer, having carried it out or
+//! not. Memory the card decodes cannot fail. The core must end what it was
 //! doing with an error, and leave nothing behind.
 
 use std::format;
