@@ -343,6 +343,10 @@ pub struct AddGfxQueueParams {
 #[derive(Debug, Clone, Copy)]
 pub struct MesContext {
     pipes: [MesPipeState; 2],
+    /// A command went to the firmware and its answer was never read, so what
+    /// the firmware holds now is unknown. Nothing more is asked of it: every
+    /// later command times out here, and the host resets the card.
+    unanswered: bool,
     aggregated_doorbells: [u32; 5],
     pub sched_version: u32,
     pub kiq_version: u32,
@@ -402,6 +406,7 @@ impl MesContext {
         };
         let mut ctx = Self {
             pipes: [sched, kiq],
+            unanswered: false,
             aggregated_doorbells,
             sched_version: 0,
             kiq_version: 0,
@@ -695,6 +700,9 @@ impl MesContext {
                 .want(MES_FRAME_BYTES));
         }
 
+        if self.unanswered {
+            return Err(ErrorKind::MesTimeout.at("mes answer to an earlier command", pipe, 0u8));
+        }
         let ps = &mut self.pipes[pipe];
         let status_mc = gmc.vram_to_mc(ps.status_vram);
         let fence_mc = gmc.vram_to_mc(ps.fence_vram);
@@ -728,9 +736,11 @@ impl MesContext {
         ps.wptr_dw = wptr;
         ps.fence_seq = seq;
 
+        let (fence_vram, status_vram) = (ps.fence_vram, ps.status_vram);
+        self.unanswered = true;
         let mut fence = 0;
         for _ in 0..20_000 {
-            fence = p.vram_read64(ps.fence_vram)?;
+            fence = p.vram_read64(fence_vram)?;
             if fence >= seq {
                 break;
             }
@@ -738,13 +748,13 @@ impl MesContext {
         }
         if fence < seq {
             return Err(ErrorKind::MesTimeout
-                .at("mes fence in vram", ps.fence_vram, fence)
+                .at("mes fence in vram", fence_vram, fence)
                 .want(seq));
         }
-
-        let status = p.vram_read64(ps.status_vram)?;
+        let status = p.vram_read64(status_vram)?;
+        self.unanswered = false;
         if (status as u32) == 0 {
-            return Err(ErrorKind::MesFailed.at("mes api status in vram", ps.status_vram, status));
+            return Err(ErrorKind::MesFailed.at("mes api status in vram", status_vram, status));
         }
         Ok(())
     }
