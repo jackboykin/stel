@@ -87,14 +87,22 @@ fn vram_bitmap_reservations_exhaustion_and_carver_reclaim() {
     assert!(vram.is_used(14) && vram.is_used(15));
 
     let mut carver = PageCarver::new();
-    let mut pages = vec![];
-    for _ in 0..(PAGES_PER_BLOCK + 1) {
-        pages.push(carver.alloc_page(&mut vram).unwrap());
-    }
+    let pages: std::vec::Vec<_> = (0..PAGES_PER_BLOCK + 1)
+        .map(|_| carver.alloc_page(&mut vram).unwrap())
+        .collect();
     assert_eq!(vram.free_blocks(), 10);
-    for p in pages {
-        carver.free_page(&mut vram, p);
+    // A page freed, even twice, is one page free, and the next handed out.
+    carver.free_page(&mut vram, pages[70]);
+    carver.free_page(&mut vram, pages[70]);
+    assert_eq!(carver.alloc_page(&mut vram).unwrap(), pages[70]);
+    // The second block returns with its only page, the first with its last.
+    carver.free_page(&mut vram, pages[PAGES_PER_BLOCK]);
+    assert_eq!(vram.free_blocks(), 11);
+    for &page in &pages[1..PAGES_PER_BLOCK] {
+        carver.free_page(&mut vram, page);
     }
+    assert_eq!(vram.free_blocks(), 11);
+    carver.free_page(&mut vram, pages[0]);
     assert_eq!(vram.free_blocks(), 12);
 
     let mut held = vec![];

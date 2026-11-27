@@ -189,23 +189,12 @@
 1 core/src/le.rs: replace Le<'a>::u64 -> Result<u64, Error> with Ok(0)
 1 core/src/le.rs: replace Le<'a>::u64 -> Result<u64, Error> with Ok(1)
 1 core/src/mem.rs: replace & with | in BlockAllocator::free_block
-1 core/src/mem.rs: replace & with | in PageCarver::free_pages
-1 core/src/mem.rs: replace && with || in PageCarver::free_pages
-1 core/src/mem.rs: replace &= with |= in PageCarver::free_pages
 1 core/src/mem.rs: replace * with +
 1 core/src/mem.rs: replace * with / in BlockAllocator::alloc_block
-1 core/src/mem.rs: replace * with / in PageCarver::alloc_pages
-1 core/src/mem.rs: replace + with * in PageCarver::free_pages
-1 core/src/mem.rs: replace + with - in PageCarver::alloc_pages
-1 core/src/mem.rs: replace == with != in find_and_claim_pages
 1 core/src/mem.rs: replace > with == in BlockAllocator::alloc_contiguous
-1 core/src/mem.rs: replace > with == in PageCarver::alloc_pages
 1 core/src/mem.rs: replace > with >= in BlockAllocator::alloc_contiguous
-1 core/src/mem.rs: replace > with >= in PageCarver::alloc_pages
 1 core/src/mem.rs: replace || with && in BlockAllocator::init
 1 core/src/mem.rs: replace || with && in BlockAllocator::reserve_range
-1 core/src/mem.rs: replace || with && in PageCarver::alloc_pages
-1 core/src/mem.rs: replace || with && in PageCarver::free_pages
 1 core/src/mes/v12_0.rs: replace != with == in free_pipe
 1 core/src/mes/v12_0.rs: replace + with - in init_kiq_hqd_regs
 1 core/src/mes/v12_0.rs: replace + with - in init_pipe_mqd
