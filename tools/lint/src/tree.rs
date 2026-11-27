@@ -262,9 +262,11 @@ impl List {
             }
             problems.push(match (found, allowed) {
                 (_, 0) => format!("{key}: {what} is new here. {instead}"),
-                (0, _) => format!("{key}: {what} is gone from here; take it off {name} in tools/lint/src/debt.rs"),
-                _ if found > allowed => format!("{key}: {what}, {found} times where {name} allows {allowed}. {instead}"),
-                _ => format!("{key}: {what}, {found} times, down from {allowed}; lower {name} in tools/lint/src/debt.rs"),
+                (0, _) => format!("{key}: {what} is gone from here; take it off {name}"),
+                _ if found > allowed => {
+                    format!("{key}: {what}, {found} times where {name} allows {allowed}. {instead}")
+                }
+                _ => format!("{key}: {what}, {found} times, down from {allowed}; lower {name}"),
             });
         }
     }
@@ -306,11 +308,11 @@ mod tests {
         );
         assert_eq!(
             judge(&[("a", 3)], &[("a", 1)]),
-            ["a: x, 1 times, down from 3; lower L in tools/lint/src/debt.rs"]
+            ["a: x, 1 times, down from 3; lower L"]
         );
         assert_eq!(
             judge(&[("a", 3)], &[]),
-            ["a: x is gone from here; take it off L in tools/lint/src/debt.rs"]
+            ["a: x is gone from here; take it off L"]
         );
     }
 }

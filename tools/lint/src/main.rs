@@ -3,11 +3,13 @@
 //! With no argument it judges the tree: every ast-grep rule has samples and
 //! passes them, no rule of severity `error` matches, and what the finder
 //! rules report agrees with the lists in `debt.rs`. `object <dir>` judges
-//! the kernel module's objects instead.
+//! the kernel module's objects instead, and `mutants <dir>` a cargo-mutants
+//! run.
 
 mod debt;
 mod find;
 mod json;
+mod mutants;
 mod object;
 mod tree;
 
@@ -24,7 +26,8 @@ fn main() -> ExitCode {
             .map_err(|e| format!("{ROOT}: {e}"))
             .and_then(|()| tree::lint()),
         ["object", dir] => object::check(dir),
-        _ => Err("usage: cargo lint [object <dir holding stel.o, host.o and glue.su>]".into()),
+        ["mutants", dir] => mutants::check(dir),
+        _ => Err("usage: cargo lint [object <dir holding stel.o, host.o and glue.su> | mutants <cargo-mutants' mutants.out>]".into()),
     };
     match problems {
         Ok(problems) if problems.is_empty() => ExitCode::SUCCESS,

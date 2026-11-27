@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 pub struct List {
-    /// The constant below that holds the entries.
+    /// The constant that holds the entries, and its file.
     pub name: &'static str,
     /// What an entry counts, as the failure message says it.
     pub what: &'static str,
@@ -23,7 +23,7 @@ pub fn once(names: &[&'static str]) -> BTreeMap<&'static str, usize> {
 pub const KBUILD_ROOT: &str = "hosts/linux/host.rs";
 
 pub const UNSAFE: List = List {
-    name: "UNSAFE_FILES",
+    name: "UNSAFE_FILES in tools/lint/src/debt.rs",
     what: "`unsafe`",
     instead: "Decode the raw thing once in a file already on the list and pass safe values from there.",
 };
@@ -75,7 +75,7 @@ pub const UNSAFE_FILES: &[&str] = &[
 ];
 
 pub const OS: List = List {
-    name: "OS_FILES",
+    name: "OS_FILES in tools/lint/src/debt.rs",
     what: "a touch of the OS outside tests (std's env, fs, io, net, os, process, thread or time, or an extern block)",
     instead: "Take what is needed as an argument, or go through a file already on the list.",
 };
@@ -107,7 +107,7 @@ pub const OS_FILES: &[&str] = &[
 ];
 
 pub const TRANSMUTE: List = List {
-    name: "TRANSMUTES",
+    name: "TRANSMUTES in tools/lint/src/debt.rs",
     what: "`transmute`",
     instead: "Convert through a function that names both types: `from_bits`, `from_ne_bytes`, a pointer cast.",
 };
@@ -118,7 +118,7 @@ pub const TRANSMUTES: &[(&str, usize)] = &[
 ];
 
 pub const ASK: List = List {
-    name: "ASKS",
+    name: "ASKS in tools/lint/src/debt.rs",
     what: "a symbol the module's Rust half leaves undefined",
     instead: "If the driver has to ask the kernel, the glue or `core` for it, add it to the list. If it is a panic, make the code that reaches it total.",
 };
@@ -175,7 +175,7 @@ pub const ASKS: &[&str] = &[
 ];
 
 pub const PANIC: List = List {
-    name: "PANIC_SITES",
+    name: "PANIC_SITES in tools/lint/src/debt.rs",
     what: "a call that panics",
     instead: "Make the new site total: `checked_`, `wrapping_` or widened arithmetic, `get`, a length the type carries.",
 };
@@ -190,3 +190,9 @@ pub const PANIC_SITES: &[(&str, usize)] = &[
     ("core::panicking::panic_const::panic_const_sub_overflow", 12),
     ("core::slice::index::slice_index_fail", 52),
 ];
+
+pub const SURVIVOR: List = List {
+    name: "tools/lint/src/survivors.txt",
+    what: "a mutant no test notices",
+    instead: "Pin the behaviour it breaks with a test that fails on it, or, if no behaviour changes, write the code so the mutant cannot be made.",
+};

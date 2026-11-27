@@ -1,0 +1,4 @@
+# The mock is the model the core is tested against, not the driver.
+exclude_globs = ["core/src/mock.rs", "core/src/mock/**"]
+# `|` for `^` joins flag bits that never overlap, so nothing changes.
+exclude_re = ['replace \| with \^']

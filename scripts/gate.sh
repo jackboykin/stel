@@ -2,7 +2,7 @@
 # One door to every check, from any directory and any prompt:
 #
 #   scripts/gate.sh             the gate: every step master's tip must pass
-#   scripts/gate.sh step...     only these steps
+#   scripts/gate.sh step...     only these steps; `mutants` takes a file to keep to
 #   scripts/gate.sh --list      each step, its cost, and the bare command behind it
 #   scripts/gate.sh --passed [revision]
 #                               the steps recorded as passed on that revision's
@@ -36,6 +36,7 @@ clippy|a minute|gate|cargo clippy --workspace --all-targets -- -D warnings
 test|a minute|gate|cargo test --workspace
 object|a minute|gate|nix build .#module.obj --out-link $O/module && cargo lint object $O/module-obj
 extract|seconds|gate|python3 tools/extract-regs/extract.py --linux $R/linux-v7.3 --check && python3 tools/extract-mesa/extract.py --mesa $R/mesa --check && python3 tools/extract-vk/extract.py --headers $R/Vulkan-Headers --check && cc -std=c11 -Wall -Werror -I $R/linux-v7.3/drivers/gpu/drm/amd/include -o $O/discovery core/testdata/navi48-discovery.c && $O/discovery > $O/discovery.bin && cmp $O/discovery.bin core/testdata/navi48-discovery.bin
+mutants|minutes||{ cargo mutants --package stel-core --jobs 8 --output $O \${1:+--file \$1}; s=\$?; [ \$s = 0 ] || [ \$s = 2 ]; } && cargo lint mutants $O/mutants.out
 E
 }
 
@@ -63,12 +64,20 @@ esac
 before=$(tree)
 passed=
 bad=0
-for name; do
+while [ $# -gt 0 ]; do
+  name=$1
+  shift
+  # A word that names no step is the argument of the step before it.
+  argument=
+  if [ $# -gt 0 ] && ! steps | grep -q "^$1|"; then
+    argument=$1
+    shift
+  fi
   command=$(steps | grep "^$name|" | cut -d'|' -f4-)
   if [ -z "$command" ]; then
     echo "FAIL  $name (no such step; --list names them)"
     bad=1
-  elif nice sh -c "$command" > "$O/$name.log" 2>&1; then
+  elif nice sh -c "$command" "$name" $argument > "$O/$name.log" 2>&1; then
     echo "ok    $name"
     passed="$passed $name"
   else
