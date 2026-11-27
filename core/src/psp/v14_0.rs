@@ -100,7 +100,7 @@ impl PspContext {
             ctx.free(vram, carver);
             return Err(e);
         }
-        let reserves = ctx.query_fw_reserves(p, ips, gmc, pkg);
+        let reserves = ctx.query_fw_reserves(p, ips, gmc, sos_blob, pkg);
         if let Some(toc) = pkg.entry_bytes(sos_blob, PSP_FW_TYPE_PSP_TOC)?
             && let Err(e) = ctx.load_toc(p, ips, gmc, toc)
         {
@@ -398,11 +398,14 @@ impl PspContext {
         p: &P,
         ips: &IpTable,
         gmc: &GmcConfig,
+        sos_blob: &[u8],
         pkg: &PspPackage,
     ) -> [Option<FwReserveRegion>; 2] {
         // Gate `FB_FW_RESERV[_EXT]_ADDR` on MP0 IP + sOS version (`amdgpu_psp.c:1077-1090`).
         let sos_ver = pkg
-            .find(PSP_FW_TYPE_PSP_SOS)
+            .find(sos_blob, PSP_FW_TYPE_PSP_SOS)
+            .ok()
+            .flatten()
             .map(|e| e.fw_version)
             .unwrap_or(pkg.common.ucode_version);
         let supported = match ips.version(MP0_HWID, 0) {

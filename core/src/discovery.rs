@@ -89,6 +89,7 @@ pub fn discover_device<P: Platform>(
     parse_discovery_binary(bin, props)
 }
 
+#[inline(never)]
 pub fn parse_discovery_binary(bin: &[u8], props: &mut DeviceProps) -> Result<(), Error> {
     let d = Le::new(bin, ErrorKind::DiscoveryInvalid);
     let sig = d.u32(BINARY_HDR_BINARY_SIGNATURE)?;
@@ -111,14 +112,14 @@ pub fn parse_discovery_binary(bin: &[u8], props: &mut DeviceProps) -> Result<(),
     };
 
     let (ip_at, ip_sum) = table(&d, list, IP_DISCOVERY as usize)?;
-    props.ips = parse_ip_table(&d, ip_at, ip_sum)?;
+    parse_ip_table(&d, ip_at, ip_sum, &mut props.ips)?;
     if let Some(v) = props.ips.version(GC_HWID, 0) {
         props.isa = IsaCaps::from_gc_version(v);
     }
 
     let (gc_at, gc_sum) = table(&d, list, GC as usize)?;
     if gc_at != 0 {
-        props.gc = parse_gc_info(&d, gc_at, gc_sum)?;
+        parse_gc_info(&d, gc_at, gc_sum, &mut props.gc)?;
     }
     Ok(())
 }
@@ -141,7 +142,8 @@ fn check_sum(bytes: &[u8], at: usize, want: u16) -> Result<(), Error> {
     Ok(())
 }
 
-fn parse_ip_table(d: &Le<'_>, at: usize, sum: u16) -> Result<IpTable, Error> {
+#[inline(never)]
+fn parse_ip_table(d: &Le<'_>, at: usize, sum: u16, ips: &mut IpTable) -> Result<(), Error> {
     let sig = d.u32(at + IP_DISCOVERY_HDR_SIGNATURE)?;
     if sig != DISCOVERY_TABLE_SIGNATURE {
         return Err(d
@@ -165,13 +167,13 @@ fn parse_ip_table(d: &Le<'_>, at: usize, sum: u16) -> Result<IpTable, Error> {
         & IP_DISCOVERY_HDR_BASE_ADDR_64_BIT.1
         != 0;
 
-    let mut ips = IpTable::new();
+    ips.clear();
     for die in 0..num_dies {
         let info = at + IP_DISCOVERY_HDR_DIE_INFO + die * DIE_INFO_SIZE;
         let die_at = d.u16(info + DIE_INFO_DIE_OFFSET)? as usize;
-        parse_die(d, die_at, die, wide, &mut ips)?;
+        parse_die(d, die_at, die, wide, ips)?;
     }
-    Ok(ips)
+    Ok(())
 }
 
 fn parse_die(
@@ -198,6 +200,7 @@ fn parse_die(
                 d.u8(ip + IP_V4_REVISION)?,
             ),
             num_bases: num_bases.min(MAX_BASE_SEGMENTS) as u8,
+            pad: 0,
             bases: [0; MAX_BASE_SEGMENTS],
         };
         for (k, slot) in entry.bases.iter_mut().take(num_bases).enumerate() {
@@ -218,7 +221,8 @@ fn parse_die(
     Ok(())
 }
 
-fn parse_gc_info(d: &Le<'_>, at: usize, sum: u16) -> Result<GcTopology, Error> {
+#[inline(never)]
+fn parse_gc_info(d: &Le<'_>, at: usize, sum: u16, out: &mut GcTopology) -> Result<(), Error> {
     let id = d.u32(at + GPU_INFO_HDR_TABLE_ID)?;
     if id != GC_TABLE_ID {
         return Err(d.fail("gc table id", at, id).want(GC_TABLE_ID));
@@ -251,23 +255,23 @@ fn parse_gc_info(d: &Le<'_>, at: usize, sum: u16) -> Result<GcTopology, Error> {
         )
     };
 
-    Ok(GcTopology {
-        num_shader_engines: num_se,
-        num_shader_arrays_per_se: sa_per_se,
-        max_cu_per_sh,
-        num_cu_total: num_se
-            .saturating_mul(sa_per_se)
-            .saturating_mul(max_cu_per_sh),
-        num_rb_pipes: num_se.saturating_mul(f(GC_INFO_V1_NUM_RB_PER_SE, GC_INFO_V2_NUM_RB_PER_SE)?),
-        wave_size: f(GC_INFO_V1_WAVE_SIZE, GC_INFO_V2_WAVE_SIZE)?,
-        lds_size_per_cu_bytes: f(GC_INFO_V1_LDS_SIZE, GC_INFO_V2_LDS_SIZE)?.saturating_mul(1024),
-        max_waves_per_simd: f(GC_INFO_V1_MAX_WAVES_PER_SIMD, GC_INFO_V2_MAX_WAVES_PER_SIMD)?,
-        num_simds_per_cu: 2,
-        num_pipes: 2,
-        num_queues_per_pipe: 8,
-        gb_addr_config: 0,
-        conformant_trunc_coord: false,
-    })
+    out.num_shader_engines = num_se;
+    out.num_shader_arrays_per_se = sa_per_se;
+    out.max_cu_per_sh = max_cu_per_sh;
+    out.num_cu_total = num_se
+        .saturating_mul(sa_per_se)
+        .saturating_mul(max_cu_per_sh);
+    out.num_rb_pipes =
+        num_se.saturating_mul(f(GC_INFO_V1_NUM_RB_PER_SE, GC_INFO_V2_NUM_RB_PER_SE)?);
+    out.wave_size = f(GC_INFO_V1_WAVE_SIZE, GC_INFO_V2_WAVE_SIZE)?;
+    out.lds_size_per_cu_bytes = f(GC_INFO_V1_LDS_SIZE, GC_INFO_V2_LDS_SIZE)?.saturating_mul(1024);
+    out.max_waves_per_simd = f(GC_INFO_V1_MAX_WAVES_PER_SIMD, GC_INFO_V2_MAX_WAVES_PER_SIMD)?;
+    out.num_simds_per_cu = 2;
+    out.num_pipes = 2;
+    out.num_queues_per_pipe = 8;
+    out.gb_addr_config = 0;
+    out.conformant_trunc_coord = false;
+    Ok(())
 }
 
 pub fn checksum16(bytes: &[u8]) -> u16 {

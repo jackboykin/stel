@@ -1,4 +1,5 @@
 use core::fmt::{self, Write};
+use core::mem::MaybeUninit;
 
 use super::dcn::v4_1_0 as dcn4;
 use super::discovery::discover_device;
@@ -30,11 +31,11 @@ use super::psp::gfx_if_defs::{
 };
 use super::psp::v14_0::{self as psp14, PspContext};
 use super::smu::v14_0_2::{self as smu14, SmuMetrics, SmuState};
-use super::vm::{AddressSpace, MemType};
+use super::vm::{AddressSpace, MemType, PasidMap};
 
 /// Blocks `unmap_and_free` frees per suspend of the queues; larger frees
 /// split, keeping the stack bounded.
-const FREE_BATCH: usize = 512;
+const FREE_BATCH: usize = 128;
 /// Driver-chosen host staging buffer size for decompressed firmware blobs.
 const FW_STAGING_BYTES: usize = 2 * 1024 * 1024;
 /// Driver-chosen conservative top-of-VRAM reservation before PSP reports exact bounds.
@@ -65,24 +66,26 @@ enum BringUpStage {
 
 /// Live control-half GPU device state.
 ///
-/// Only constructed by `Device::bring_up`; every sub-context (`psp`, `smu`,
-/// `mes`, `irq`, `dummy_dma`) is guaranteed initialized while a `Device` exists.
+/// Constructed in place in caller storage by `Device::bring_up_in_place` (or
+/// `Device::bring_up`) and torn down in place by `Device::shutdown_in_place`
+/// (or `Device::shutdown`) so the several-KiB device never moves on the stack.
 pub struct Device<P: Platform> {
     platform: P,
+    stage: BringUpStage,
     props: DeviceProps,
     gmc: GmcConfig,
     vram: BlockAllocator,
     carver: PageCarver,
-    psp: PspContext,
-    smu: SmuState,
-    mes: MesContext,
-    irq: IrqHandler,
+    psp: Option<PspContext>,
+    smu: Option<SmuState>,
+    mes: Option<MesContext>,
+    irq: Option<IrqHandler>,
     dummy_dma: DmaBuf,
     scratch_page_vram: u64,
     vmid0_pt_vram: u64,
     smu_table_vram: u64,
     csb_vram: u64,
-    next_pasid: u32,
+    pasids: PasidMap,
     reset_performed: bool,
 }
 
@@ -212,69 +215,91 @@ const IP_FW_TABLE: &[FwStep] = &[
 ];
 
 impl<P: Platform> Device<P> {
-    pub fn bring_up(mut platform: P) -> Result<Self, Error> {
-        let mut staging = platform.dma_alloc(FW_STAGING_BYTES, PAGE_SIZE as usize)?;
-        let dummy_dma = match platform.dma_alloc(PAGE_SIZE as usize, PAGE_SIZE as usize) {
+    pub fn bring_up(platform: P) -> Result<Self, Error> {
+        let mut slot = MaybeUninit::uninit();
+        Self::bring_up_in_place(&mut slot, platform)?;
+        // SAFETY: `bring_up_in_place` initialized every field on `Ok(())`.
+        Ok(unsafe { slot.assume_init() })
+    }
+
+    /// Execute the single core bring-up path directly into caller storage `slot`
+    /// without placing a `Device<P>` on the stack.
+    ///
+    /// On `Err`, hardware reached so far is quiesced, temporary DMA is freed,
+    /// `platform` is dropped, and `slot` must be treated as uninitialized.
+    #[inline(never)]
+    pub fn bring_up_in_place(slot: &mut MaybeUninit<Self>, platform: P) -> Result<(), Error> {
+        let ptr = slot.as_mut_ptr();
+        // SAFETY: initialize every field of `*ptr` in place before forming `&mut Device<P>`.
+        // Plain numeric/array sub-structs (`props`, `gmc`, `vram`, `carver`) are
+        // zero-valid; `platform` and typed fields are written explicitly so `Option`
+        // discriminants and `DeviceProps` defaults are exact.
+        unsafe {
+            core::ptr::write_bytes(ptr, 0, 1);
+            (&raw mut (*ptr).platform).write(platform);
+            (&raw mut (*ptr).stage).write(BringUpStage::Discovery);
+            (&raw mut (*ptr).props.gc.wave_size).write(32);
+            (&raw mut (*ptr).props.gc.lds_size_per_cu_bytes).write(65536);
+            (&raw mut (*ptr).props.gc.max_waves_per_simd).write(16);
+            (&raw mut (*ptr).props.gc.num_simds_per_cu).write(2);
+            (&raw mut (*ptr).psp).write(None);
+            (&raw mut (*ptr).smu).write(None);
+            (&raw mut (*ptr).mes).write(None);
+            (&raw mut (*ptr).irq).write(None);
+            (&raw mut (*ptr).dummy_dma).write(DmaBuf {
+                cpu_ptr: core::ptr::null_mut(),
+                device_addr: 0,
+                size: 0,
+            });
+            (&raw mut (*ptr).pasids).write(PasidMap::new());
+            (&raw mut (*ptr).reset_performed).write(false);
+        }
+        // SAFETY: every field of `*ptr` is now initialized.
+        let dev = unsafe { &mut *ptr };
+        if let Err(e) = dev.bring_up_body() {
+            dump_bringup_error(&dev.platform, &dev.props.ips, dev.stage, e);
+            let _ = dev.teardown_in_place();
+            // SAFETY: caller treats `slot` as uninitialized on `Err`.
+            unsafe { core::ptr::drop_in_place(ptr) };
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn bring_up_body(&mut self) -> Result<(), Error> {
+        let mut staging = self
+            .platform
+            .dma_alloc(FW_STAGING_BYTES, PAGE_SIZE as usize)?;
+        let dummy_dma = match self
+            .platform
+            .dma_alloc(PAGE_SIZE as usize, PAGE_SIZE as usize)
+        {
             Ok(d) => d,
             Err(e) => {
-                platform.dma_free(staging);
+                self.platform.dma_free(staging);
                 return Err(e);
             }
         };
         if let Err(e) = dummy_dma.zero(0, PAGE_SIZE as usize) {
-            platform.dma_free(dummy_dma);
-            platform.dma_free(staging);
+            self.platform.dma_free(dummy_dma);
+            self.platform.dma_free(staging);
             return Err(e);
         }
+        self.dummy_dma = dummy_dma;
 
-        let mut props = DeviceProps::new();
-        let mut progress = BringUpProgress::new();
-        let res = bring_up_inner(
-            &platform,
-            &mut staging,
-            dummy_dma.device_addr,
-            &mut props,
-            &mut progress,
-        );
-        platform.dma_free(staging);
+        let res = self.bring_up_stages(&mut staging);
+        self.platform.dma_free(staging);
+        res?;
 
-        match res {
-            Ok(()) => {
-                let (Some(psp), Some(smu), Some(irq), Some(mes)) =
-                    (progress.psp, progress.smu, progress.irq, progress.mes)
-                else {
-                    return Err(ErrorKind::InvalidArgument.at(
-                        "bring-up finished every stage",
-                        0u8,
-                        progress.stage as u8,
-                    ));
-                };
-                Ok(Self {
-                    platform,
-                    props,
-                    gmc: progress.gmc,
-                    vram: progress.vram,
-                    carver: progress.carver,
-                    psp,
-                    smu,
-                    mes,
-                    irq,
-                    dummy_dma,
-                    scratch_page_vram: progress.scratch_page_vram,
-                    vmid0_pt_vram: progress.vmid0_pt_vram,
-                    smu_table_vram: progress.smu_table_vram,
-                    csb_vram: progress.csb_vram,
-                    next_pasid: 1,
-                    reset_performed: progress.reset_performed,
-                })
-            }
-            Err(e) => {
-                dump_bringup_error(&platform, &props.ips, progress.stage, e);
-                // Teardown logs each error it meets; the bring-up error is returned.
-                let _ = progress.teardown(&mut platform, &props.ips, dummy_dma);
-                Err(e)
-            }
+        if self.psp.is_none() || self.smu.is_none() || self.irq.is_none() || self.mes.is_none() {
+            return Err(ErrorKind::InvalidArgument.at(
+                "bring-up finished every stage",
+                0u8,
+                self.stage as u8,
+            ));
         }
+        Ok(())
     }
 
     pub fn props(&self) -> &DeviceProps {
@@ -299,24 +324,39 @@ impl<P: Platform> Device<P> {
     }
 
     pub fn read_metrics(&mut self) -> Result<SmuMetrics, Error> {
-        self.smu
-            .read_metrics(&self.platform, &self.props.ips, self.smu_table_vram)
+        let smu =
+            self.smu
+                .as_mut()
+                .ok_or(ErrorKind::InvalidArgument.at("smu context live", 0u8, 0u8))?;
+        smu.read_metrics(&self.platform, &self.props.ips, self.smu_table_vram)
     }
 
     pub fn irq_handler(&self) -> IrqHandler {
-        self.irq
+        self.irq.expect("irq handler initialized at bring-up")
     }
 
     pub fn create_address_space(&mut self) -> Result<AddressSpace, Error> {
-        let pasid = self.next_pasid;
-        self.next_pasid = self.next_pasid.wrapping_add(1).max(1);
-        AddressSpace::init(
+        let mut slot = MaybeUninit::uninit();
+        self.create_address_space_in_place(&mut slot)?;
+        // SAFETY: `create_address_space_in_place` initialized `slot` on `Ok(())`.
+        Ok(unsafe { slot.assume_init() })
+    }
+
+    #[inline(never)]
+    pub fn create_address_space_in_place(
+        &mut self,
+        slot: &mut MaybeUninit<AddressSpace>,
+    ) -> Result<(), Error> {
+        let pasid = self.pasids.alloc()?;
+        AddressSpace::init_in_place(
+            slot,
             &self.platform,
             &self.gmc,
             &mut self.vram,
             &mut self.carver,
             pasid,
         )
+        .inspect_err(|_| self.pasids.free(pasid))
     }
 
     /// Allocate `count` 2 MiB blocks, wherever they are free, and map them in
@@ -359,12 +399,11 @@ impl<P: Platform> Device<P> {
         }
 
         nbif6::flush_hdp(&self.platform, &self.props.ips)?;
-        self.mes.invalidate_tlbs(
-            &self.platform,
-            &self.props.ips,
-            &self.gmc,
-            space.pasid as u16,
-        )?;
+        let mes =
+            self.mes
+                .as_mut()
+                .ok_or(ErrorKind::InvalidArgument.at("mes context live", 0u8, 0u8))?;
+        mes.invalidate_tlbs(&self.platform, &self.props.ips, &self.gmc, space.pasid)?;
         Ok(va)
     }
 
@@ -455,18 +494,21 @@ impl<P: Platform> Device<P> {
             blocks,
             mtype,
         );
-        if let Err(e) = mapped {
-            // Nothing has used the mapping yet; its entries go straight away.
+        let confirmed = mapped.and_then(|()| {
+            nbif6::flush_hdp(&self.platform, &self.props.ips)?;
+            let mes = self.mes.as_mut().ok_or(ErrorKind::InvalidArgument.at(
+                "mes context live",
+                0u8,
+                0u8,
+            ))?;
+            mes.invalidate_tlbs(&self.platform, &self.props.ips, &self.gmc, space.pasid)
+        });
+        if let Err(e) = confirmed {
+            // No one holds the va yet, so nothing has used the entries: they go
+            // straight away, and the blocks are free to leave with the caller.
             let _ = space.unmap_blocks(&self.platform, va, blocks.len());
             return Err(e);
         }
-        nbif6::flush_hdp(&self.platform, &self.props.ips)?;
-        self.mes.invalidate_tlbs(
-            &self.platform,
-            &self.props.ips,
-            &self.gmc,
-            space.pasid as u16,
-        )?;
         Ok(va)
     }
 
@@ -474,26 +516,23 @@ impl<P: Platform> Device<P> {
     /// flush the hdp and tlbs, resume.
     /// The blocks stay allocated; once no space maps them they may be freed.
     pub fn unmap(&mut self, space: &mut AddressSpace, va: u64, count: u32) -> Result<(), Error> {
+        let mes =
+            self.mes
+                .as_mut()
+                .ok_or(ErrorKind::InvalidArgument.at("mes context live", 0u8, 0u8))?;
         let suspended = space.has_active_queues();
         if suspended {
-            self.mes
-                .suspend_gang(&self.platform, &self.props.ips, &self.gmc, 0, 0)?;
+            mes.suspend_gang(&self.platform, &self.props.ips, &self.gmc, 0, 0)?;
         }
 
         let unmap_flush_res = (|| -> Result<(), Error> {
             space.unmap_blocks(&self.platform, va, count as usize)?;
             nbif6::flush_hdp(&self.platform, &self.props.ips)?;
-            self.mes.invalidate_tlbs(
-                &self.platform,
-                &self.props.ips,
-                &self.gmc,
-                space.pasid as u16,
-            )
+            mes.invalidate_tlbs(&self.platform, &self.props.ips, &self.gmc, space.pasid)
         })();
 
         let resume_res = if suspended {
-            self.mes
-                .resume_gang(&self.platform, &self.props.ips, &self.gmc, 0, 0)
+            mes.resume_gang(&self.platform, &self.props.ips, &self.gmc, 0, 0)
         } else {
             Ok(())
         };
@@ -506,13 +545,17 @@ impl<P: Platform> Device<P> {
         space: &mut AddressSpace,
         slot: u32,
     ) -> Result<GfxQueue, Error> {
+        let mes =
+            self.mes
+                .as_mut()
+                .ok_or(ErrorKind::InvalidArgument.at("mes context live", 0u8, 0u8))?;
         let mut ctx = QueueCtx {
             p: &self.platform,
             ips: &self.props.ips,
             gmc: &self.gmc,
             vram: &mut self.vram,
             carver: &mut self.carver,
-            mes: &mut self.mes,
+            mes,
         };
         GfxQueue::create(&mut ctx, space, slot)
     }
@@ -523,13 +566,17 @@ impl<P: Platform> Device<P> {
         slot: u32,
         mem_block: VramBlock,
     ) -> Result<GfxQueue, Error> {
+        let mes =
+            self.mes
+                .as_mut()
+                .ok_or(ErrorKind::InvalidArgument.at("mes context live", 0u8, 0u8))?;
         let mut ctx = QueueCtx {
             p: &self.platform,
             ips: &self.props.ips,
             gmc: &self.gmc,
             vram: &mut self.vram,
             carver: &mut self.carver,
-            mes: &mut self.mes,
+            mes,
         };
         GfxQueue::create_with_block(&mut ctx, space, slot, mem_block)
     }
@@ -545,13 +592,17 @@ impl<P: Platform> Device<P> {
         queue: GfxQueue,
         space: &mut AddressSpace,
     ) -> Result<(), Error> {
+        let mes =
+            self.mes
+                .as_mut()
+                .ok_or(ErrorKind::InvalidArgument.at("mes context live", 0u8, 0u8))?;
         let mut ctx = QueueCtx {
             p: &self.platform,
             ips: &self.props.ips,
             gmc: &self.gmc,
             vram: &mut self.vram,
             carver: &mut self.carver,
-            mes: &mut self.mes,
+            mes,
         };
         queue.destroy(&mut ctx, space)
     }
@@ -561,96 +612,50 @@ impl<P: Platform> Device<P> {
         queue: GfxQueue,
         space: &mut AddressSpace,
     ) -> Result<VramBlock, Error> {
+        let mes =
+            self.mes
+                .as_mut()
+                .ok_or(ErrorKind::InvalidArgument.at("mes context live", 0u8, 0u8))?;
         let mut ctx = QueueCtx {
             p: &self.platform,
             ips: &self.props.ips,
             gmc: &self.gmc,
             vram: &mut self.vram,
             carver: &mut self.carver,
-            mes: &mut self.mes,
+            mes,
         };
         queue.destroy_unmapped(&mut ctx, space)
     }
 
     pub fn destroy_address_space(&mut self, space: AddressSpace) {
+        self.pasids.free(space.pasid);
         space.destroy(&mut self.vram, &mut self.carver);
     }
 
+    #[inline(never)]
+    pub fn destroy_address_space_in_place(&mut self, space: &mut AddressSpace) {
+        self.pasids.free(space.pasid);
+        space.destroy_in_place(&mut self.vram, &mut self.carver);
+    }
+
     pub fn shutdown(mut self) -> Result<P, Error> {
-        let progress = BringUpProgress {
-            stage: BringUpStage::MesStarted,
-            gmc: self.gmc,
-            vram: self.vram,
-            carver: self.carver,
-            psp: Some(self.psp),
-            smu: Some(self.smu),
-            irq: Some(self.irq),
-            mes: Some(self.mes),
-            scratch_page_vram: self.scratch_page_vram,
-            vmid0_pt_vram: self.vmid0_pt_vram,
-            smu_table_vram: self.smu_table_vram,
-            csb_vram: self.csb_vram,
-            reset_performed: self.reset_performed,
-        };
-        progress.teardown(&mut self.platform, &self.props.ips, self.dummy_dma)?;
+        self.shutdown_in_place()?;
         Ok(self.platform)
     }
-}
 
-struct BringUpProgress {
-    stage: BringUpStage,
-    gmc: GmcConfig,
-    vram: BlockAllocator,
-    carver: PageCarver,
-    psp: Option<PspContext>,
-    smu: Option<SmuState>,
-    irq: Option<IrqHandler>,
-    mes: Option<MesContext>,
-    scratch_page_vram: u64,
-    vmid0_pt_vram: u64,
-    smu_table_vram: u64,
-    csb_vram: u64,
-    reset_performed: bool,
-}
-
-impl BringUpProgress {
-    const fn new() -> Self {
-        Self {
-            stage: BringUpStage::Discovery,
-            gmc: GmcConfig {
-                fb_base: 0,
-                fb_offset: 0,
-                vram_size: 0,
-                vm_cntx_cntl: 0,
-            },
-            vram: BlockAllocator::new(),
-            carver: PageCarver::new(),
-            psp: None,
-            smu: None,
-            irq: None,
-            mes: None,
-            scratch_page_vram: 0,
-            vmid0_pt_vram: 0,
-            smu_table_vram: 0,
-            csb_vram: 0,
-            reset_performed: false,
-        }
+    #[inline(never)]
+    pub fn shutdown_in_place(&mut self) -> Result<(), Error> {
+        self.teardown_in_place()
     }
 
-    /// Single top-down quiesce and resource release path shared by bring-up
-    /// error recovery and `Device::shutdown`.
-    fn teardown<P: Platform>(
-        mut self,
-        p: &mut P,
-        ips: &IpTable,
-        dummy_dma: DmaBuf,
-    ) -> Result<(), Error> {
-        // Every failure is logged; the first is returned.
+    #[inline(never)]
+    fn teardown_in_place(&mut self) -> Result<(), Error> {
+        let ips = &self.props.ips;
         let mut first_err: Option<Error> = None;
-        let log = &*p;
+        let p = &self.platform;
         let mut record = |r: Result<(), Error>| {
             if let Err(e) = r {
-                log.log(LogLevel::Error, format_args!("teardown: {e}"));
+                p.log(LogLevel::Error, format_args!("teardown: {e}"));
                 first_err.get_or_insert(e);
             }
         };
@@ -686,133 +691,194 @@ impl BringUpProgress {
         }
 
         for off in [
-            self.scratch_page_vram,
-            self.vmid0_pt_vram,
-            self.smu_table_vram,
-            self.csb_vram,
+            &mut self.scratch_page_vram,
+            &mut self.vmid0_pt_vram,
+            &mut self.smu_table_vram,
+            &mut self.csb_vram,
         ] {
-            if off != 0 {
-                self.carver.free_pages(&mut self.vram, off, 1);
+            if *off != 0 {
+                self.carver.free_pages(&mut self.vram, *off, 1);
+                *off = 0;
             }
         }
-        p.dma_free(dummy_dma);
+        let dummy = core::mem::replace(
+            &mut self.dummy_dma,
+            DmaBuf {
+                cpu_ptr: core::ptr::null_mut(),
+                device_addr: 0,
+                size: 0,
+            },
+        );
+        self.platform.dma_free(dummy);
+        self.stage = BringUpStage::Discovery;
 
         match first_err {
             Some(e) => Err(e),
             None => Ok(()),
         }
     }
-}
 
-fn bring_up_inner<P: Platform>(
-    p: &P,
-    staging: &mut DmaBuf,
-    dummy_dma_addr: u64,
-    props: &mut DeviceProps,
-    prog: &mut BringUpProgress,
-) -> Result<(), Error> {
-    discover_into(p, staging, props)?;
-    check_supported_device(props)?;
-    prog.stage = BringUpStage::AlwaysOn;
+    #[inline(never)]
+    fn bring_up_stages(&mut self, staging: &mut DmaBuf) -> Result<(), Error> {
+        discover_into(&self.platform, staging, &mut self.props)?;
+        check_supported_device(&self.props)?;
+        self.stage = BringUpStage::AlwaysOn;
 
-    // Single entry path: if PSP sOS is alive, issue SMU Mode1Reset (without
-    // touching potentially power-gated GC registers) and re-run IP discovery.
-    if psp14::is_sos_alive(p, &props.ips)? {
-        p.log(
-            LogLevel::Info,
-            format_args!("psp sOS already alive (MPASP C2PMSG_81 != 0); issuing mode1 reset"),
+        // Single entry path: if PSP sOS is alive, issue SMU Mode1Reset (without
+        // touching potentially power-gated GC registers) and re-run IP discovery.
+        if psp14::is_sos_alive(&self.platform, &self.props.ips)? {
+            self.platform.log(
+                LogLevel::Info,
+                format_args!("psp sOS already alive (MPASP C2PMSG_81 != 0); issuing mode1 reset"),
+            );
+            self.stage = BringUpStage::Discovery;
+            smu14::mode1_reset(&self.platform, &self.props.ips)?;
+            self.reset_performed = true;
+            discover_into(&self.platform, staging, &mut self.props)?;
+            check_supported_device(&self.props)?;
+            self.stage = BringUpStage::AlwaysOn;
+        }
+
+        nbif6::init(&self.platform, &self.props.ips)?;
+        self.gmc =
+            gmc12::probe_aperture(&self.platform, &self.props.ips, self.props.vram_size_bytes)?;
+        self.props.scanout = dcn4::detect_live_scanout(
+            &self.platform,
+            &self.props.ips,
+            self.gmc.fb_base,
+            self.props.vram_size_bytes,
         );
-        prog.stage = BringUpStage::Discovery;
-        smu14::mode1_reset(p, &props.ips)?;
-        prog.reset_performed = true;
-        discover_into(p, staging, props)?;
-        check_supported_device(props)?;
-        prog.stage = BringUpStage::AlwaysOn;
+        init_vram_reservations(&mut self.vram, &self.props)?;
+
+        self.scratch_page_vram =
+            alloc_zeroed_page(&self.platform, &mut self.vram, &mut self.carver)?;
+        self.vmid0_pt_vram = alloc_zeroed_page(&self.platform, &mut self.vram, &mut self.carver)?;
+        self.smu_table_vram = alloc_zeroed_page(&self.platform, &mut self.vram, &mut self.carver)?;
+        self.csb_vram = alloc_zeroed_page(&self.platform, &mut self.vram, &mut self.carver)?;
+
+        gmc12::init_mmhub(
+            &self.platform,
+            &self.props.ips,
+            &self.gmc,
+            self.scratch_page_vram,
+            self.vmid0_pt_vram,
+            self.dummy_dma.device_addr,
+        )?;
+
+        let sos_name = boot_psp_package(
+            &self.platform,
+            staging,
+            &mut self.props,
+            &self.gmc,
+            &mut self.vram,
+            &mut self.carver,
+            &mut self.psp,
+        )?;
+        self.stage = BringUpStage::PspRing;
+
+        let fw_out = {
+            let psp = self.psp.as_mut().ok_or(ErrorKind::InvalidArgument.at(
+                "psp context after start",
+                0u8,
+                0u8,
+            ))?;
+            let out = load_ip_firmware_table(&self.platform, staging, &self.props, &self.gmc, psp)?;
+            psp.autoload_rlc(&self.platform, &self.props.ips, &self.gmc)?;
+            load_psp_reg_list(
+                &self.platform,
+                staging,
+                &self.props.ips,
+                &self.gmc,
+                psp,
+                sos_name.as_str(),
+            )?;
+            out
+        };
+
+        let (smu, smu_ver, clocks) = smu14::init_and_enable_dpm(
+            &self.platform,
+            &self.props.ips,
+            &self.gmc,
+            self.smu_table_vram,
+        )?;
+        self.smu = Some(smu);
+        self.stage = BringUpStage::SmuReady;
+        self.props.smu_version = smu_ver;
+        self.props.clocks = clocks;
+
+        gc12::wait_rlc_autoload(&self.platform, &self.props.ips)?;
+        self.stage = BringUpStage::GcPowered;
+
+        self.bring_up_gc_ih_mes(fw_out)?;
+
+        self.platform.log(
+            LogLevel::Info,
+            format_args!(
+                "bring-up complete: {} MiB VRAM ({} MiB free), GFXCLK {}..{} MHz, UCLK {}..{} MHz, MES sched=0x{:x} kiq=0x{:x}",
+                self.props.vram_size_bytes >> 20,
+                self.vram.free_bytes() >> 20,
+                self.props.clocks.gfxclk.min_mhz,
+                self.props.clocks.gfxclk.max_mhz,
+                self.props.clocks.uclk.min_mhz,
+                self.props.clocks.uclk.max_mhz,
+                self.props.mes_sched_version,
+                self.props.mes_kiq_version,
+            ),
+        );
+        Ok(())
     }
 
-    nbif6::init(p, &props.ips)?;
-    prog.gmc = gmc12::probe_aperture(p, &props.ips, props.vram_size_bytes)?;
-    props.scanout =
-        dcn4::detect_live_scanout(p, &props.ips, prog.gmc.fb_base, props.vram_size_bytes);
-    init_vram_reservations(&mut prog.vram, props)?;
-
-    prog.scratch_page_vram = alloc_zeroed_page(p, &mut prog.vram, &mut prog.carver)?;
-    prog.vmid0_pt_vram = alloc_zeroed_page(p, &mut prog.vram, &mut prog.carver)?;
-    prog.smu_table_vram = alloc_zeroed_page(p, &mut prog.vram, &mut prog.carver)?;
-    prog.csb_vram = alloc_zeroed_page(p, &mut prog.vram, &mut prog.carver)?;
-
-    gmc12::init_mmhub(
-        p,
-        &props.ips,
-        &prog.gmc,
-        prog.scratch_page_vram,
-        prog.vmid0_pt_vram,
-        dummy_dma_addr,
-    )?;
-
-    // The psp loads every firmware, starts RLC autoload and loads the register
-    // list; the smu then enables its features, and only after that does RLC
-    // autoload finish. amdgpu runs psp, smu, then gfx's autoload wait
-    // (`amdgpu_device_fw_loading`, then phase-2 hw_init), and so does tinygrad.
-    let (psp, sos_pkg, sos_name) = boot_psp_package(
-        p,
-        staging,
-        props,
-        &prog.gmc,
-        &mut prog.vram,
-        &mut prog.carver,
-    )?;
-    prog.psp = Some(psp);
-    prog.stage = BringUpStage::PspRing;
-
-    let fw_out = {
-        let psp = prog.psp.as_mut().ok_or(ErrorKind::InvalidArgument.at(
-            "psp context after start",
-            0u8,
-            0u8,
-        ))?;
-        let out = load_ip_firmware_table(p, staging, props, &prog.gmc, psp)?;
-        psp.autoload_rlc(p, &props.ips, &prog.gmc)?;
-        load_psp_reg_list(
+    #[inline(never)]
+    fn bring_up_gc_ih_mes(&mut self, fw_out: FwLoadOut) -> Result<(), Error> {
+        let p = &self.platform;
+        self.props.gc.gb_addr_config = gc12::read_gb_addr_config(p, &self.props.ips)?;
+        self.props.gc.conformant_trunc_coord =
+            gc12::read_conformant_trunc_coord(p, &self.props.ips)?;
+        let rev_strap = nbif6::read_rev_id(p, &self.props.ips)?;
+        gc12::init_golden_and_constants(p, &self.props.ips, rev_strap)?;
+        gc12::init_csb(p, &self.props.ips, &self.gmc, self.csb_vram)?;
+        gc12::config_rs64(p, &self.props.ips, fw_out.rs64)?;
+        gmc12::init_gfxhub(
             p,
-            staging,
-            &props.ips,
-            &prog.gmc,
-            psp,
-            sos_name.as_str(),
-            &sos_pkg,
+            &self.props.ips,
+            &self.gmc,
+            self.scratch_page_vram,
+            self.vmid0_pt_vram,
+            self.dummy_dma.device_addr,
         )?;
-        out
-    };
+        self.stage = BringUpStage::CpEnabled;
+        gc12::finish_init(p, &self.props.ips)?;
 
-    let (smu, smu_ver, clocks) =
-        smu14::init_and_enable_dpm(p, &props.ips, &prog.gmc, prog.smu_table_vram)?;
-    prog.smu = Some(smu);
-    prog.stage = BringUpStage::SmuReady;
-    props.smu_version = smu_ver;
-    props.clocks = clocks;
+        nbif6::init_ih_control(p, &self.props.ips, self.dummy_dma.device_addr)?;
+        self.stage = BringUpStage::IrqEnabled;
+        self.irq = Some(ih7::init(
+            p,
+            &self.props.ips,
+            &self.gmc,
+            &mut self.vram,
+            &mut self.carver,
+        )?);
 
-    gc12::wait_rlc_autoload(p, &props.ips)?;
-    prog.stage = BringUpStage::GcPowered;
+        self.stage = BringUpStage::MesStarted;
+        let mes = MesContext::init(
+            p,
+            &self.props.ips,
+            &self.gmc,
+            &mut self.vram,
+            &mut self.carver,
+            fw_out.mes_uc_start,
+        )?;
+        self.props.mes_sched_version = mes.sched_version;
+        self.props.mes_kiq_version = mes.kiq_version;
+        self.mes = Some(mes);
 
-    // Bring up GC 12.0.x, GFXHUB 12.0, IH 7.0, and unified MES 12.0.
-    bring_up_gc_ih_mes(p, props, prog, dummy_dma_addr, fw_out)?;
-
-    p.log(
-        LogLevel::Info,
-        format_args!(
-            "bring-up complete: {} MiB VRAM ({} MiB free), GFXCLK {}..{} MHz, UCLK {}..{} MHz, MES sched=0x{:x} kiq=0x{:x}",
-            props.vram_size_bytes >> 20,
-            prog.vram.free_bytes() >> 20,
-            props.clocks.gfxclk.min_mhz,
-            props.clocks.gfxclk.max_mhz,
-            props.clocks.uclk.min_mhz,
-            props.clocks.uclk.max_mhz,
-            props.mes_sched_version,
-            props.mes_kiq_version,
-        ),
-    );
-    Ok(())
+        // amdgpu gates gfx clocks at late init, once every engine is up.
+        gc12::enable_clock_gating(
+            p,
+            &self.props.ips,
+            self.props.ips.find(SDMA1_HWID, 0).is_some(),
+        )
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -821,57 +887,7 @@ struct FwLoadOut {
     mes_uc_start: u64,
 }
 
-fn bring_up_gc_ih_mes<P: Platform>(
-    p: &P,
-    props: &mut DeviceProps,
-    prog: &mut BringUpProgress,
-    dummy_dma_addr: u64,
-    fw_out: FwLoadOut,
-) -> Result<(), Error> {
-    props.gc.gb_addr_config = gc12::read_gb_addr_config(p, &props.ips)?;
-    props.gc.conformant_trunc_coord = gc12::read_conformant_trunc_coord(p, &props.ips)?;
-    let rev_strap = nbif6::read_rev_id(p, &props.ips)?;
-    gc12::init_golden_and_constants(p, &props.ips, rev_strap)?;
-    gc12::init_csb(p, &props.ips, &prog.gmc, prog.csb_vram)?;
-    gc12::config_rs64(p, &props.ips, fw_out.rs64)?;
-    gmc12::init_gfxhub(
-        p,
-        &props.ips,
-        &prog.gmc,
-        prog.scratch_page_vram,
-        prog.vmid0_pt_vram,
-        dummy_dma_addr,
-    )?;
-    prog.stage = BringUpStage::CpEnabled;
-    gc12::finish_init(p, &props.ips)?;
-
-    nbif6::init_ih_control(p, &props.ips, dummy_dma_addr)?;
-    prog.stage = BringUpStage::IrqEnabled;
-    prog.irq = Some(ih7::init(
-        p,
-        &props.ips,
-        &prog.gmc,
-        &mut prog.vram,
-        &mut prog.carver,
-    )?);
-
-    prog.stage = BringUpStage::MesStarted;
-    let mes = MesContext::init(
-        p,
-        &props.ips,
-        &prog.gmc,
-        &mut prog.vram,
-        &mut prog.carver,
-        fw_out.mes_uc_start,
-    )?;
-    props.mes_sched_version = mes.sched_version;
-    props.mes_kiq_version = mes.kiq_version;
-    prog.mes = Some(mes);
-
-    // amdgpu gates gfx clocks at late init, once every engine is up.
-    gc12::enable_clock_gating(p, &props.ips, props.ips.find(SDMA1_HWID, 0).is_some())
-}
-
+#[inline(never)]
 fn discover_into<P: Platform>(
     p: &P,
     staging: &mut DmaBuf,
@@ -944,6 +960,7 @@ fn alloc_zeroed_page<P: Platform>(
     Ok(off)
 }
 
+#[inline(never)]
 fn boot_psp_package<P: Platform>(
     p: &P,
     staging: &mut DmaBuf,
@@ -951,7 +968,8 @@ fn boot_psp_package<P: Platform>(
     gmc: &GmcConfig,
     vram: &mut BlockAllocator,
     carver: &mut PageCarver,
-) -> Result<(PspContext, PspPackage, FwName), Error> {
+    psp_slot: &mut Option<PspContext>,
+) -> Result<FwName, Error> {
     let mp0_ver = props
         .ips
         .version(MP0_HWID, 0)
@@ -963,14 +981,16 @@ fn boot_psp_package<P: Platform>(
     let pkg = PspPackage::parse(blob)?;
     props.psp_sos_version = pkg.common.ucode_version;
     let (psp, reserves) = PspContext::start(p, &props.ips, gmc, vram, carver, blob, &pkg)?;
+    *psp_slot = Some(psp);
     for resv in reserves.into_iter().flatten() {
         if resv.size > 0 && resv.vram_offset < props.vram_size_bytes {
             vram.reserve_range(resv.vram_offset, resv.size);
         }
     }
-    Ok((psp, pkg, sos_name))
+    Ok(sos_name)
 }
 
+#[inline(never)]
 fn load_psp_reg_list<P: Platform>(
     p: &P,
     staging: &mut DmaBuf,
@@ -978,14 +998,15 @@ fn load_psp_reg_list<P: Platform>(
     gmc: &GmcConfig,
     psp: &mut PspContext,
     sos_name: &str,
-    sos_pkg: &PspPackage,
 ) -> Result<(), Error> {
     let sos_len = load_fw_into(p, staging, sos_name)?;
     // SAFETY: exclusive host staging access.
     let sos_slice = unsafe { staging.as_mut_slice(sos_len)? };
-    psp.load_reg_list(p, ips, gmc, sos_slice, sos_pkg)
+    let sos_pkg = PspPackage::parse(sos_slice)?;
+    psp.load_reg_list(p, ips, gmc, sos_slice, &sos_pkg)
 }
 
+#[inline(never)]
 fn load_ip_firmware_table<P: Platform>(
     p: &P,
     staging: &mut DmaBuf,
@@ -1112,6 +1133,7 @@ fn load_fw_into<P: Platform>(p: &P, staging: &mut DmaBuf, name: &str) -> Result<
     res
 }
 
+#[inline(never)]
 fn dump_bringup_error<P: Platform>(p: &P, ips: &IpTable, stage: BringUpStage, err: Error) {
     p.log(LogLevel::Error, format_args!("bring-up failed: {err}"));
     if stage < BringUpStage::AlwaysOn || ips.entries().is_empty() {

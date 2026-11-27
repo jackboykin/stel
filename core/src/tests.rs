@@ -2,13 +2,14 @@ use std::vec;
 
 use super::device::Device;
 use super::discovery::parse_discovery_binary;
-use super::discovery_defs::{GC_HWID, MMHUB_HWID, MP0_HWID, MP1_HWID, NBIF_HWID};
+use super::discovery_defs::{GC_HWID, MMHUB_HWID, MP0_HWID, MP1_HWID, NBIF_HWID, OSSSYS_HWID};
 use super::error::ErrorKind;
 use super::fw_defs::KICKER_DEVICES;
 use super::gmc::v12_0::GmcConfig;
 use super::iface::{IndirectBuffer, Interface, Local};
-use super::ih::v7_0::{IrqEvent, PlatformIrqIo};
-use super::mem::{BLOCK_SIZE, BlockAllocator, PAGES_PER_BLOCK, PageCarver};
+use super::ih::v7_0::{IrqEvent, IrqIo, PlatformIrqIo};
+use super::ih::v7_0_regs::{IH_RB_CNTL, IH_RB_CNTL_WPTR_OVERFLOW_CLEAR, IH_RB_WPTR};
+use super::mem::{BLOCK_SIZE, BlockAllocator, PAGES_PER_BLOCK, PageCarver, VramBlock};
 use super::mes::v12_api_defs::{
     MES_SCH_API_ADD_QUEUE, MES_SCH_API_INV_TLBS, MES_SCH_API_QUERY_SCHEDULER_STATUS,
     MES_SCH_API_REMOVE_QUEUE, MES_SCH_API_RESUME, MES_SCH_API_SET_HW_RSRC,
@@ -17,7 +18,7 @@ use super::mes::v12_api_defs::{
 use super::mock::{
     MOCK_FB_OFFSET, MOCK_METRICS_COUNTER, MOCK_VRAM_BYTES, MockPlatform, NAVI48_DISCOVERY,
 };
-use super::platform::Platform;
+use super::platform::{Platform, field_get};
 use super::pm4::{Pm4Builder, Ring};
 use super::props::{DeviceProps, IpVersion};
 use super::psp::gfx_if_defs::{
@@ -311,7 +312,7 @@ fn cold_bring_up_satisfies_oracle_invariants_and_lands_pm4_write() {
         src_data: [0; 4],
     }; 4];
     let io = PlatformIrqIo(dev.platform());
-    assert_eq!(irq.poll(&io, &mut events).unwrap(), 1);
+    assert_eq!(irq.poll(&io, &mut events).unwrap().events, 1);
     assert_eq!(
         (events[0].client_id, events[0].src_id, events[0].pasid),
         (0x14, 0xb5, 42)
@@ -334,6 +335,110 @@ fn cold_bring_up_satisfies_oracle_invariants_and_lands_pm4_write() {
     let mock = dev.shutdown().expect("clean shutdown");
     mock.assert_engines_quiesced();
     assert_eq!(mock.vram_read32(0).unwrap(), 0x5ca0_1234);
+}
+
+/// The interrupt ring's registers as the hardware keeps them: an overflow sets
+/// bit 0 of the write pointer, and writing `WPTR_OVERFLOW_CLEAR` clears it.
+/// The written-back copy in vram is not rewritten by the clear.
+struct OverflowedIh<'a> {
+    vram: PlatformIrqIo<'a, MockPlatform>,
+    reg_cntl: u32,
+    reg_wptr: u32,
+    wptr: core::cell::Cell<u32>,
+    cntl_writes: core::cell::RefCell<std::vec::Vec<u32>>,
+}
+
+impl IrqIo for OverflowedIh<'_> {
+    fn mmio_read32(&self, dword_offset: u32) -> u32 {
+        if dword_offset == self.reg_wptr {
+            self.wptr.get()
+        } else {
+            0
+        }
+    }
+
+    fn mmio_write32(&self, dword_offset: u32, val: u32) {
+        if dword_offset == self.reg_cntl {
+            if field_get(val, IH_RB_CNTL_WPTR_OVERFLOW_CLEAR) != 0 {
+                self.wptr.set(self.wptr.get() & !1);
+            }
+            self.cntl_writes.borrow_mut().push(val);
+        }
+    }
+
+    fn vram_read32(&self, byte_offset: u64) -> Result<u32, super::error::Error> {
+        self.vram.vram_read32(byte_offset)
+    }
+
+    fn doorbell_write64(&self, dword_index: u32, val: u64) -> Result<(), super::error::Error> {
+        self.vram.doorbell_write64(dword_index, val)
+    }
+}
+
+#[test]
+fn an_overflowed_interrupt_ring_resumes_at_its_oldest_entry_and_drains() {
+    let dev = Device::bring_up(MockPlatform::new(false, true)).expect("cold bring-up");
+    let mut irq = dev.irq_handler();
+    let ips = &dev.props().ips;
+    let (ring, wb) = (irq.ring_vram_offset(), irq.wptr_vram_offset());
+    // The hardware wrote up to 0x20 and lapped the reader: the oldest entry
+    // still intact is the one after the write pointer.
+    let wptr = 0x20 | 1;
+    dev.platform().vram_write32(ring + 0x40, 0x77).unwrap();
+    dev.platform().vram_write32(wb, wptr).unwrap();
+    let io = OverflowedIh {
+        vram: PlatformIrqIo(dev.platform()),
+        reg_cntl: ips.reg_offset(OSSSYS_HWID, IH_RB_CNTL).unwrap(),
+        reg_wptr: ips.reg_offset(OSSSYS_HWID, IH_RB_WPTR).unwrap(),
+        wptr: core::cell::Cell::new(wptr),
+        cntl_writes: core::cell::RefCell::new(vec![]),
+    };
+    let mut events = [IrqEvent {
+        client_id: 0,
+        src_id: 0,
+        ring_id: 0,
+        vmid: 0,
+        pasid: 0,
+        src_data: [0; 4],
+    }; 16];
+
+    let first = irq.poll(&io, &mut events).unwrap();
+    assert!(first.lost);
+    assert_eq!(events[0].client_id, 0x77);
+    let clears: std::vec::Vec<u32> = io
+        .cntl_writes
+        .borrow()
+        .iter()
+        .map(|&v| field_get(v, IH_RB_CNTL_WPTR_OVERFLOW_CLEAR))
+        .collect();
+    assert_eq!(clears, [1, 0]);
+
+    let mut drained = first.events;
+    let mut polls = 1;
+    loop {
+        let d = irq.poll(&io, &mut events).unwrap();
+        assert!(!d.lost, "a cleared overflow was taken for a new one");
+        if d.events == 0 {
+            break;
+        }
+        drained += d.events;
+        polls += 1;
+        assert!(polls <= 9, "the ring never read empty");
+    }
+    assert_eq!(drained, (4096 - 0x40 + 0x20) / 32);
+}
+
+#[test]
+fn seventy_thousand_opens_never_share_or_zero_a_pasid() {
+    let mut dev = Device::bring_up(MockPlatform::new(false, true)).expect("cold bring-up");
+    let held = dev.create_address_space().unwrap();
+    for _ in 0..70_000 {
+        let space = dev.create_address_space().unwrap();
+        assert_ne!(space.pasid, 0);
+        assert_ne!(space.pasid, held.pasid);
+        dev.destroy_address_space(space);
+    }
+    dev.destroy_address_space(held);
 }
 
 #[test]
@@ -417,8 +522,8 @@ fn bring_up_and_shutdown_write_the_recorded_sequence() {
         });
         (text.lines().count(), sum)
     };
-    assert_eq!(run(false), (1239, 0xd30b_c78a_612e_4284), "cold");
-    assert_eq!(run(true), (1260, 0xde93_3c83_4d21_49b4), "warm");
+    assert_eq!(run(false), (1239, 0xe027_c8a5_a0aa_e8cc), "cold");
+    assert_eq!(run(true), (1260, 0xd911_615b_798b_f024), "warm");
 }
 
 #[test]
@@ -554,6 +659,24 @@ fn failed_tlb_invalidation_does_not_free_blocks_into_gpu_uaf() {
         "VRAM block MUST NOT be freed when TLB flush fails"
     );
 
+    dev.destroy_address_space(space);
+    dev.shutdown().unwrap();
+}
+
+#[test]
+fn an_unconfirmed_map_leaves_no_entry() {
+    let mut dev = Device::bring_up(MockPlatform::new(false, true)).expect("cold bring-up");
+    let mut space = dev.create_address_space().unwrap();
+    let mut blk = [VramBlock(0)];
+    dev.alloc_blocks(&mut blk, false).unwrap();
+    let va = dev.map(&mut space, &blk, MemType::Uc).unwrap();
+    dev.unmap(&mut space, va, 1).unwrap();
+
+    dev.platform().set_fail_next_mes_inv_tlbs(true);
+    assert!(dev.map(&mut space, &blk, MemType::Uc).is_err());
+    assert_eq!(space.mapped_block(dev.platform(), va).unwrap(), None);
+
+    dev.free_blocks(&blk);
     dev.destroy_address_space(space);
     dev.shutdown().unwrap();
 }

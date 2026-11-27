@@ -841,6 +841,8 @@
             "IH_RB_CNTL__MC_RO",
             "IH_RB_CNTL__MC_VMID",
             "IH_RB_CNTL__ENABLE_INTR",
+            "IH_RB_CNTL__RPTR_REARM",
+            "IH_RB_WPTR__RB_OVERFLOW",
             "IH_DOORBELL_RPTR__OFFSET",
             "IH_DOORBELL_RPTR__ENABLE",
             "IH_CHICKEN__MC_SPACE_GPA_ENABLE",

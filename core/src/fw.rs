@@ -103,11 +103,10 @@ pub struct PspBinEntry {
 
 pub const MAX_PSP_ENTRIES: usize = 32;
 
-/// Parsed PSP v2.0 / v2.1 SOS/TOC package.
 #[derive(Debug, Clone, Copy)]
 pub struct PspPackage {
     pub common: CommonHeader,
-    pub entries: [PspBinEntry; MAX_PSP_ENTRIES],
+    table_start: usize,
     pub count: usize,
 }
 
@@ -127,11 +126,10 @@ impl PspPackage {
             PSP_HDR_V2_0_PSP_FW_BIN
         };
         let payload_base = common.ucode_array_offset_bytes as usize;
-        let mut entries = [PspBinEntry::default(); MAX_PSP_ENTRIES];
-        for (i, slot) in entries.iter_mut().take(count).enumerate() {
+        for i in 0..count {
             let base = table_start + i * PSP_BIN_DESC_SIZE;
-            let fw_type = u32_le(blob, base + PSP_BIN_DESC_FW_TYPE)?;
-            let fw_version = u32_le(blob, base + PSP_BIN_DESC_FW_VERSION)?;
+            let _ = u32_le(blob, base + PSP_BIN_DESC_FW_TYPE)?;
+            let _ = u32_le(blob, base + PSP_BIN_DESC_FW_VERSION)?;
             let offset_bytes = u32_le(blob, base + PSP_BIN_DESC_OFFSET_BYTES)?;
             let size_bytes = u32_le(blob, base + PSP_BIN_DESC_SIZE_BYTES)?;
             slice_range(
@@ -139,29 +137,31 @@ impl PspPackage {
                 payload_base.saturating_add(offset_bytes as usize),
                 size_bytes as usize,
             )?;
-            *slot = PspBinEntry {
-                fw_type,
-                fw_version,
-                offset_bytes,
-                size_bytes,
-            };
         }
         Ok(Self {
             common,
-            entries,
+            table_start,
             count,
         })
     }
 
-    pub fn find(&self, fw_type: u32) -> Option<PspBinEntry> {
-        self.entries[..self.count]
-            .iter()
-            .copied()
-            .find(|e| e.fw_type == fw_type)
+    pub fn find(&self, blob: &[u8], fw_type: u32) -> Result<Option<PspBinEntry>, Error> {
+        for i in 0..self.count {
+            let base = self.table_start + i * PSP_BIN_DESC_SIZE;
+            if u32_le(blob, base + PSP_BIN_DESC_FW_TYPE)? == fw_type {
+                return Ok(Some(PspBinEntry {
+                    fw_type,
+                    fw_version: u32_le(blob, base + PSP_BIN_DESC_FW_VERSION)?,
+                    offset_bytes: u32_le(blob, base + PSP_BIN_DESC_OFFSET_BYTES)?,
+                    size_bytes: u32_le(blob, base + PSP_BIN_DESC_SIZE_BYTES)?,
+                }));
+            }
+        }
+        Ok(None)
     }
 
     pub fn entry_bytes<'a>(&self, blob: &'a [u8], fw_type: u32) -> Result<Option<&'a [u8]>, Error> {
-        let Some(e) = self.find(fw_type) else {
+        let Some(e) = self.find(blob, fw_type)? else {
             return Ok(None);
         };
         let abs_off =

@@ -124,6 +124,7 @@ pub fn detect_live_scanout<P: Platform>(
             width,
             height,
             pitch_pixels,
+            pad: [0; 2],
         };
     }
 

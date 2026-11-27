@@ -25,6 +25,9 @@ pub enum ErrorKind {
     QueueFull,
     PlatformIo,
     Unsupported,
+    PasidsExhausted,
+    /// The card may still reach what failed, so it is abandoned, never reused.
+    Lost,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,6 +101,8 @@ impl fmt::Display for ErrorKind {
             Self::QueueFull => "queue full",
             Self::PlatformIo => "platform i/o failed",
             Self::Unsupported => "not supported by this host",
+            Self::PasidsExhausted => "every pasid in use",
+            Self::Lost => "abandoned: the card may still reach it",
         })
     }
 }

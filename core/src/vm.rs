@@ -61,9 +61,57 @@ impl PagePerms {
     }
 }
 
+/// Process address space ids: 16 bits on the card, 0 meaning none. They are
+/// handed out cyclically, as amdgpu does (`amdgpu_ids.c`), so a freed id comes
+/// back as late as possible and a fault still in the interrupt ring cannot
+/// name its next owner.
+#[derive(Debug, Clone, Copy)]
+pub struct PasidMap {
+    used: [u64; 1024],
+    last: u16,
+}
+
+impl PasidMap {
+    pub const fn new() -> Self {
+        let mut used = [0; 1024];
+        used[0] = 1;
+        Self { used, last: 0 }
+    }
+
+    pub fn alloc(&mut self) -> Result<u16, Error> {
+        let start = (self.last as usize + 1) & 0xffff;
+        let id = self
+            .first_free(start, 1 << 16)
+            .or_else(|| self.first_free(0, start))
+            .ok_or(ErrorKind::PasidsExhausted.at("free pasids", 0u8, 0u8))?;
+        self.used[id / 64] |= 1 << (id % 64);
+        self.last = id as u16;
+        Ok(id as u16)
+    }
+
+    pub fn free(&mut self, id: u16) {
+        if id != 0 {
+            self.used[id as usize / 64] &= !(1 << (id % 64));
+        }
+    }
+
+    fn first_free(&self, lo: usize, hi: usize) -> Option<usize> {
+        let mut i = lo;
+        while i < hi {
+            let free = !self.used[i / 64] & (!0u64 << (i % 64));
+            if free != 0 {
+                let id = i / 64 * 64 + free.trailing_zeros() as usize;
+                return (id < hi).then_some(id);
+            }
+            i = (i / 64 + 1) * 64;
+        }
+        None
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct AddressSpace {
-    pub pasid: u32,
+    pub pasid: u16,
     pub root_vram_offset: u64,
     pub proc_ctx_vram_offset: u64,
     gmc: GmcConfig,
@@ -79,8 +127,25 @@ impl AddressSpace {
         gmc: &GmcConfig,
         vram: &mut BlockAllocator,
         carver: &mut PageCarver,
-        pasid: u32,
+        pasid: u16,
     ) -> Result<Self, Error> {
+        let mut slot = core::mem::MaybeUninit::uninit();
+        Self::init_in_place(&mut slot, p, gmc, vram, carver, pasid)?;
+        // SAFETY: `init_in_place` initialized every field on `Ok(())`.
+        Ok(unsafe { slot.assume_init() })
+    }
+
+    /// Initialize an address space directly in caller storage so its 2 KiB VA
+    /// bitmap and page-table array never live on the stack.
+    #[inline(never)]
+    pub fn init_in_place<P: Platform>(
+        slot: &mut core::mem::MaybeUninit<Self>,
+        p: &P,
+        gmc: &GmcConfig,
+        vram: &mut BlockAllocator,
+        carver: &mut PageCarver,
+        pasid: u16,
+    ) -> Result<(), Error> {
         let root_off = carver.alloc_page(vram)?;
         if let Err(e) = p.vram_zero(root_off, PAGE_SIZE as usize) {
             carver.free_pages(vram, root_off, 1);
@@ -100,21 +165,25 @@ impl AddressSpace {
             return Err(e);
         }
 
-        let mut pt_pages = [0u64; MAX_TRACKED_PT_PAGES];
-        pt_pages[0] = root_off;
-        let mut va = BlockAllocator::new();
-        va.init(VA_WINDOW_BLOCKS as u64 * BLOCK_SIZE)?;
-
-        Ok(Self {
-            pasid,
-            root_vram_offset: root_off,
-            proc_ctx_vram_offset: ctx_off,
-            gmc: *gmc,
-            va,
-            pt_pages,
-            pt_count: 1,
-            active_queues: 0,
-        })
+        let ptr = slot.as_mut_ptr();
+        // SAFETY: `AddressSpace` consists of plain integer/array fields whose
+        // all-zero bit pattern is valid, and every field is then set below.
+        unsafe {
+            core::ptr::write_bytes(ptr, 0, 1);
+            (&raw mut (*ptr).pasid).write(pasid);
+            (&raw mut (*ptr).root_vram_offset).write(root_off);
+            (&raw mut (*ptr).proc_ctx_vram_offset).write(ctx_off);
+            (&raw mut (*ptr).gmc).write(*gmc);
+            (*ptr).pt_pages[0] = root_off;
+            (&raw mut (*ptr).pt_count).write(1);
+            (&raw mut (*ptr).active_queues).write(0);
+            if let Err(e) = (*ptr).va.init(VA_WINDOW_BLOCKS as u64 * BLOCK_SIZE) {
+                carver.free_pages(vram, ctx_off, 1);
+                carver.free_pages(vram, root_off, 1);
+                return Err(e);
+            }
+        }
+        Ok(())
     }
 
     #[inline]
@@ -246,11 +315,20 @@ impl AddressSpace {
         Ok(Some(VramBlock((vram / BLOCK_SIZE) as u32)))
     }
 
-    pub fn destroy(self, vram: &mut BlockAllocator, carver: &mut PageCarver) {
+    pub fn destroy(mut self, vram: &mut BlockAllocator, carver: &mut PageCarver) {
+        self.destroy_in_place(vram, carver);
+    }
+
+    #[inline(never)]
+    pub fn destroy_in_place(&mut self, vram: &mut BlockAllocator, carver: &mut PageCarver) {
         for &off in &self.pt_pages[..self.pt_count] {
             carver.free_pages(vram, off, 1);
         }
-        carver.free_pages(vram, self.proc_ctx_vram_offset, 1);
+        self.pt_count = 0;
+        if self.proc_ctx_vram_offset != 0 {
+            carver.free_pages(vram, self.proc_ctx_vram_offset, 1);
+            self.proc_ctx_vram_offset = 0;
+        }
     }
 
     fn map_one_block<P: Platform>(

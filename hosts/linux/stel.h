@@ -1,0 +1,99 @@
+/* SPDX-License-Identifier: MIT */
+/*
+ * The seam between the kernel host's two halves. glue.c holds the kernel
+ * objects (the pci driver, the drm device, gem objects, the interrupt and the
+ * display); host.rs holds the card. Functions named stel_card_*, stel_open_*
+ * and stel_blocks_* are Rust's; stel_glue_* are C's, for Rust to call.
+ *
+ * Locking: every Rust entry but stel_card_irq takes the card's mutex itself.
+ * stel_card_irq is called only from the interrupt handler, never
+ * concurrently with itself, and takes nothing.
+ */
+#ifndef STEL_H
+#define STEL_H
+
+#include <linux/types.h>
+
+struct pci_dev;
+struct drm_device;
+struct drm_file;
+struct stel_card;
+struct stel_open;
+
+struct stel_bars {
+	void __iomem *regs;
+	u64 regs_len;
+	u64 regs_bus;
+	void __iomem *doorbells;
+	u64 doorbells_len;
+	u64 doorbells_bus;
+	void __iomem *vram;
+	u64 vram_len;
+	u64 vram_bus;
+};
+
+struct stel_mode {
+	u32 width;
+	u32 height;
+	u32 pitch_bytes;
+	u32 fourcc;
+	u64 fb_offset;
+	u64 fb_bytes;
+	u32 htotal;
+	u32 vtotal;
+	u32 clock_khz;
+	u32 pipe;
+};
+
+#define STEL_IRQ_FENCE (1u << 0)
+#define STEL_IRQ_FLIP (1u << 1)
+
+struct stel_card *stel_card_bring_up(struct pci_dev *pdev,
+				     const struct stel_bars *bars);
+/* Quiesce the hardware; later calls fail, until stel_card_free. */
+void stel_card_shut_down(struct stel_card *card);
+void stel_card_free(struct stel_card *card);
+u32 stel_card_irq(struct stel_card *card);
+/* 0 and *mode filled if a pipe is lit, else -ENODEV. */
+int stel_card_mode(struct stel_card *card, struct stel_mode *mode);
+int stel_card_flip(struct stel_card *card, u64 vram_offset, u32 pitch_bytes);
+
+struct stel_open *stel_open_new(struct stel_card *card);
+/* Destroys the open's queues, so closing its handles suspends nothing. */
+void stel_open_quiesce(struct stel_card *card, struct stel_open *open,
+		       struct drm_file *file);
+void stel_open_free(struct stel_card *card, struct stel_open *open,
+		    struct drm_file *file);
+
+extern const u64 stel_block_bytes;
+extern const u64 stel_off_fence;
+
+/* An allocation's blocks, by index into vram's 2 MiB blocks. */
+int stel_blocks_alloc(struct stel_card *card, u32 *blocks, u32 count,
+		      bool contiguous);
+void stel_blocks_free(struct stel_card *card, const u32 *blocks, u32 count);
+int stel_open_map(struct stel_card *card, struct stel_open *open, u64 key,
+		  const u32 *blocks, u32 count);
+/* Nonzero if the card may still reach the blocks: they must then never be freed. */
+int stel_open_unmap(struct stel_card *card, struct stel_open *open, u64 key);
+
+struct stel_card *stel_glue_card(struct drm_device *dev);
+struct stel_open *stel_glue_open(struct drm_file *file);
+int stel_glue_bo_create(struct drm_file *file, u32 count, bool contiguous,
+			u32 *handle);
+int stel_glue_bo_lookup(struct drm_file *file, u32 handle, u64 *key,
+			u64 *map_offset, u32 *count);
+/*
+ * Hidden 1-block gem object backing a queue: exposes only the 4 KiB fence page
+ * read-only to `file` so the block outlives any process mapping of the fence.
+ */
+int stel_glue_fence_bo_create(struct drm_file *file, u32 *block_out,
+			      u64 *map_offset, void **bo_out);
+void stel_glue_fence_bo_release(struct drm_file *file, void *bo_ptr, bool leak);
+void stel_glue_fence_bo_get(void *bo_ptr);
+void stel_glue_fence_bo_put(void *bo_ptr);
+/* 1 if the fence word at fence_vram reached value, 0 on timeout, -ENODEV once unplugged. */
+long stel_glue_wait(struct drm_device *dev, u64 fence_vram, u64 value,
+		    u64 timeout_ns);
+
+#endif

@@ -33,6 +33,7 @@ pub struct IpEntry {
     pub instance: u8,
     pub version: IpVersion,
     pub num_bases: u8,
+    pub pad: u8,
     pub bases: [u32; MAX_BASE_SEGMENTS],
 }
 
@@ -40,7 +41,7 @@ pub struct IpEntry {
 #[repr(C)]
 pub struct IpTable {
     entries: [IpEntry; MAX_IP_ENTRIES],
-    count: usize,
+    count: u32,
 }
 
 impl Default for IpTable {
@@ -57,27 +58,32 @@ impl IpTable {
                 instance: 0,
                 version: IpVersion::new(0, 0, 0),
                 num_bases: 0,
+                pad: 0,
                 bases: [0; MAX_BASE_SEGMENTS],
             }; MAX_IP_ENTRIES],
             count: 0,
         }
     }
 
+    pub fn clear(&mut self) {
+        self.count = 0;
+    }
+
     pub fn push(&mut self, entry: IpEntry) -> bool {
-        if self.count >= MAX_IP_ENTRIES {
+        if self.count as usize >= MAX_IP_ENTRIES {
             return false;
         }
-        self.entries[self.count] = entry;
+        self.entries[self.count as usize] = entry;
         self.count += 1;
         true
     }
 
     pub fn entries(&self) -> &[IpEntry] {
-        &self.entries[..self.count]
+        &self.entries[..self.count as usize]
     }
 
     pub fn find(&self, hw_id: u16, instance: u8) -> Option<&IpEntry> {
-        self.entries[..self.count]
+        self.entries[..self.count as usize]
             .iter()
             .find(|e| e.hw_id == hw_id && e.instance == instance)
     }
@@ -149,6 +155,7 @@ pub struct GcTopology {
     /// Texture coordinates truncate as the specs ask
     /// (`TA_CNTL2.TRUNCATE_COORD_MODE`), so samplers may always truncate.
     pub conformant_trunc_coord: bool,
+    pub pad: [u8; 3],
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -179,13 +186,14 @@ impl IsaCaps {
 #[derive(Debug, Clone, Copy, Default)]
 #[repr(C)]
 pub struct ScanoutReservation {
-    pub active: bool,
-    pub pipe_index: u8,
     pub fb_offset: u64,
     pub fb_size: u64,
     pub width: u32,
     pub height: u32,
     pub pitch_pixels: u32,
+    pub active: bool,
+    pub pipe_index: u8,
+    pub pad: [u8; 2],
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -205,25 +213,55 @@ pub struct ClockCaps {
     pub dpm_features_enabled: u64,
 }
 
-/// Unified record of everything that varies by card.
+/// Unified record of everything that varies by card. It crosses into other
+/// processes as bytes, so no type in it has implicit padding: every byte is
+/// a field, the same in 32-bit and 64-bit processes (checked below).
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
 pub struct DeviceProps {
-    pub vendor_id: u16,
-    pub device_id: u16,
-    pub revision_id: u8,
     pub vram_size_bytes: u64,
     pub visible_vram_bytes: u64,
+    pub clocks: ClockCaps,
+    pub scanout: ScanoutReservation,
     pub ips: IpTable,
     pub gc: GcTopology,
-    pub isa: IsaCaps,
-    pub scanout: ScanoutReservation,
-    pub clocks: ClockCaps,
     pub psp_sos_version: u32,
     pub smu_version: u32,
     pub mes_sched_version: u32,
     pub mes_kiq_version: u32,
+    pub vendor_id: u16,
+    pub device_id: u16,
+    pub revision_id: u8,
+    pub isa: IsaCaps,
+    pub pad: [u8; 5],
 }
+
+/// Each size is the sum of its fields, so none has room for padding.
+const _: () = {
+    use core::mem::size_of;
+    assert!(size_of::<IpVersion>() == 3);
+    assert!(size_of::<IpEntry>() == 2 + 1 + 3 + 1 + 1 + 4 * MAX_BASE_SEGMENTS);
+    assert!(size_of::<IpTable>() == size_of::<IpEntry>() * MAX_IP_ENTRIES + 4);
+    assert!(size_of::<GcTopology>() == 12 * 4 + 1 + 3);
+    assert!(size_of::<IsaCaps>() == 6);
+    assert!(size_of::<ScanoutReservation>() == 8 + 8 + 3 * 4 + 1 + 1 + 2);
+    assert!(size_of::<ClockRange>() == 2 + 2);
+    assert!(size_of::<ClockCaps>() == 4 * size_of::<ClockRange>() + 8);
+    assert!(
+        size_of::<DeviceProps>()
+            == 8 + 8
+                + size_of::<ClockCaps>()
+                + size_of::<ScanoutReservation>()
+                + size_of::<IpTable>()
+                + size_of::<GcTopology>()
+                + 4 * 4
+                + 2
+                + 2
+                + 1
+                + size_of::<IsaCaps>()
+                + 5
+    );
+};
 
 impl Default for DeviceProps {
     fn default() -> Self {
@@ -254,6 +292,7 @@ impl DeviceProps {
                 num_queues_per_pipe: 0,
                 gb_addr_config: 0,
                 conformant_trunc_coord: false,
+                pad: [0; 3],
             },
             isa: IsaCaps {
                 gfx_major: 0,
@@ -264,13 +303,14 @@ impl DeviceProps {
                 wmma: false,
             },
             scanout: ScanoutReservation {
-                active: false,
-                pipe_index: 0,
                 fb_offset: 0,
                 fb_size: 0,
                 width: 0,
                 height: 0,
                 pitch_pixels: 0,
+                active: false,
+                pipe_index: 0,
+                pad: [0; 2],
             },
             clocks: ClockCaps {
                 gfxclk: ClockRange {
@@ -295,6 +335,7 @@ impl DeviceProps {
             smu_version: 0,
             mes_sched_version: 0,
             mes_kiq_version: 0,
+            pad: [0; 5],
         }
     }
 }

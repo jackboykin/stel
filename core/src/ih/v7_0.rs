@@ -3,15 +3,16 @@ use super::super::error::Error;
 use super::super::gmc::v12_0::GmcConfig;
 use super::super::mem::{BlockAllocator, PAGE_SIZE, PageCarver};
 use super::super::nbif::v6_3_1_regs::AMDGPU_NAVI10_DOORBELL_IH;
-use super::super::platform::{Platform, field_set, rreg32, wreg32};
+use super::super::platform::{Platform, field_get, field_set, rreg32, wreg32};
 use super::super::props::IpTable;
 use super::v7_0_regs::{
     IH_DOORBELL_RPTR, IH_DOORBELL_RPTR_ENABLE, IH_DOORBELL_RPTR_OFFSET, IH_INT_FLOOD_CNTL,
     IH_INT_FLOOD_CNTL_FLOOD_CNTL_ENABLE, IH_RB_BASE, IH_RB_BASE_HI, IH_RB_CNTL,
     IH_RB_CNTL_ENABLE_INTR, IH_RB_CNTL_MC_RO, IH_RB_CNTL_MC_SNOOP, IH_RB_CNTL_MC_SPACE,
-    IH_RB_CNTL_MC_VMID, IH_RB_CNTL_RB_ENABLE, IH_RB_CNTL_RB_SIZE, IH_RB_CNTL_WPTR_OVERFLOW_CLEAR,
-    IH_RB_CNTL_WPTR_OVERFLOW_ENABLE, IH_RB_CNTL_WPTR_WRITEBACK_ENABLE, IH_RB_RPTR, IH_RB_WPTR,
-    IH_RB_WPTR_ADDR_HI, IH_RB_WPTR_ADDR_LO, IH_STORM_CLIENT_LIST_CNTL,
+    IH_RB_CNTL_MC_VMID, IH_RB_CNTL_RB_ENABLE, IH_RB_CNTL_RB_SIZE, IH_RB_CNTL_RPTR_REARM,
+    IH_RB_CNTL_WPTR_OVERFLOW_CLEAR, IH_RB_CNTL_WPTR_OVERFLOW_ENABLE,
+    IH_RB_CNTL_WPTR_WRITEBACK_ENABLE, IH_RB_RPTR, IH_RB_WPTR, IH_RB_WPTR_ADDR_HI,
+    IH_RB_WPTR_ADDR_LO, IH_RB_WPTR_RB_OVERFLOW, IH_STORM_CLIENT_LIST_CNTL,
     IH_STORM_CLIENT_LIST_CNTL_CLIENT18_IS_STORM_CLIENT,
 };
 
@@ -19,6 +20,10 @@ use super::v7_0_regs::{
 pub const IH_RING_BYTES: usize = PAGE_SIZE as usize;
 const IH_RING_SIZE_LOG2_DW: u32 = 10;
 const IV_ENTRY_BYTES: u32 = 32;
+pub const IH_RING_ENTRIES: usize = IH_RING_BYTES / IV_ENTRY_BYTES as usize;
+/// An entry's offset in the ring. It drops the wptr's flag bits, so the read
+/// pointer always meets the write pointer.
+const ENTRY_MASK: u32 = (IH_RING_BYTES as u32 - 1) & !(IV_ENTRY_BYTES - 1);
 
 /// Minimal non-blocking I/O trait for the interrupt half.
 ///
@@ -40,27 +45,51 @@ pub struct IrqEvent {
     pub src_data: [u32; 4],
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Drained {
+    pub events: usize,
+    /// The ring overflowed and entries were overwritten before being read,
+    /// so anyone waiting on an interrupt must look for themselves.
+    pub lost: bool,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct IrqHandler {
     ring_vram_offset: u64,
     wptr_vram_offset: u64,
     rptr: u32,
     doorbell_dword: u32,
+    reg_ih_rb_cntl: u32,
     reg_ih_rb_rptr: u32,
     reg_ih_rb_wptr: u32,
 }
 
 impl IrqHandler {
-    /// Drain pending IH ring entries into `out` and return how many events were decoded.
-    pub fn poll<I: IrqIo>(&mut self, io: &I, out: &mut [IrqEvent]) -> Result<usize, Error> {
-        if out.is_empty() {
-            return Ok(0);
-        }
-        let wptr_raw = io
+    pub fn poll<I: IrqIo>(&mut self, io: &I, out: &mut [IrqEvent]) -> Result<Drained, Error> {
+        let mut wptr = io
             .vram_read32(self.wptr_vram_offset)
             .unwrap_or_else(|_| io.mmio_read32(self.reg_ih_rb_wptr));
-        let mask = (IH_RING_BYTES as u32) - 1;
-        let wptr = wptr_raw & mask;
+        let mut lost = false;
+        if field_get(wptr, IH_RB_WPTR_RB_OVERFLOW) != 0 {
+            // The written-back copy keeps a cleared overflow until the next
+            // write, so the register decides (`ih_v7_0_get_wptr`).
+            wptr = io.mmio_read32(self.reg_ih_rb_wptr);
+            if field_get(wptr, IH_RB_WPTR_RB_OVERFLOW) != 0 {
+                lost = true;
+                // The oldest entry not overwritten follows the write pointer.
+                self.rptr = (wptr + IV_ENTRY_BYTES) & ENTRY_MASK;
+                let cntl = io.mmio_read32(self.reg_ih_rb_cntl);
+                io.mmio_write32(
+                    self.reg_ih_rb_cntl,
+                    field_set(cntl, IH_RB_CNTL_WPTR_OVERFLOW_CLEAR, 1),
+                );
+                io.mmio_write32(
+                    self.reg_ih_rb_cntl,
+                    field_set(cntl, IH_RB_CNTL_WPTR_OVERFLOW_CLEAR, 0),
+                );
+            }
+        }
+        let wptr = wptr & ENTRY_MASK;
         let mut count = 0usize;
 
         while self.rptr != wptr && count < out.len() {
@@ -81,14 +110,17 @@ impl IrqHandler {
                 src_data: [d0, d1, d2, d3],
             };
             count += 1;
-            self.rptr = (self.rptr + IV_ENTRY_BYTES) & mask;
+            self.rptr = (self.rptr + IV_ENTRY_BYTES) & ENTRY_MASK;
         }
 
-        if count > 0 {
+        if count > 0 || lost {
             io.doorbell_write64(self.doorbell_dword, self.rptr as u64)?;
             io.mmio_write32(self.reg_ih_rb_rptr, self.rptr);
         }
-        Ok(count)
+        Ok(Drained {
+            events: count,
+            lost,
+        })
     }
 
     pub const fn ring_vram_offset(&self) -> u64 {
@@ -143,6 +175,9 @@ pub fn init<P: Platform>(
     cntl = field_set(cntl, IH_RB_CNTL_MC_VMID, 0);
     cntl = field_set(cntl, IH_RB_CNTL_RB_ENABLE, 1);
     cntl = field_set(cntl, IH_RB_CNTL_ENABLE_INTR, 1);
+    // A read-pointer write that leaves entries behind raises the msi again,
+    // so a handler may stop after a bounded drain. A polling host never sees it.
+    cntl = field_set(cntl, IH_RB_CNTL_RPTR_REARM, 1);
     wreg32(p, reg_cntl, cntl);
 
     Ok(IrqHandler {
@@ -150,6 +185,7 @@ pub fn init<P: Platform>(
         wptr_vram_offset: wptr_off,
         rptr: 0,
         doorbell_dword,
+        reg_ih_rb_cntl: reg_cntl,
         reg_ih_rb_rptr: reg_rptr,
         reg_ih_rb_wptr: reg_wptr,
     })

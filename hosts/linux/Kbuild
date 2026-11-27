@@ -1,0 +1,6 @@
+obj-m := stel.o
+stel-y := glue.o host.o
+
+# The core is written in edition 2024; Kbuild passes 2021 to every Rust object.
+RUSTFLAGS_REMOVE_host.o := --edition=2021
+RUSTFLAGS_host.o := --edition=2024

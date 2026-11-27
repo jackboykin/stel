@@ -708,7 +708,7 @@ impl GfxQueue {
         space.unmap_blocks(ctx.p, self.base_va, 1)?;
         flush_hdp(ctx.p, ctx.ips)?;
         ctx.mes
-            .invalidate_tlbs(ctx.p, ctx.ips, ctx.gmc, space.pasid as u16)?;
+            .invalidate_tlbs(ctx.p, ctx.ips, ctx.gmc, space.pasid)?;
 
         ctx.carver.free_pages(ctx.vram, self.gang_ctx_vram, 1);
         ctx.carver.free_pages(ctx.vram, self.mqd_vram, 1);
@@ -751,7 +751,7 @@ fn register_queue<P: Platform>(
     flush_hdp(ctx.p, ctx.ips)?;
 
     let params = AddGfxQueueParams {
-        process_id: space.pasid,
+        process_id: space.pasid.into(),
         page_table_base_addr: space.root_pd_addr(),
         process_context_mc: ctx.gmc.vram_to_mc(space.proc_ctx_vram_offset),
         gang_context_mc: ctx.gmc.vram_to_mc(q.gang_ctx_vram),

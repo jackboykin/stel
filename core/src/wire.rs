@@ -28,7 +28,7 @@ pub struct WireError {
 
 pub const NO_ERROR: u32 = u32::MAX;
 
-const KINDS: [ErrorKind; 23] = [
+const KINDS: [ErrorKind; 25] = [
     ErrorKind::InvalidArgument,
     ErrorKind::UnsupportedHardware,
     ErrorKind::DiscoveryInvalid,
@@ -52,6 +52,8 @@ const KINDS: [ErrorKind; 23] = [
     ErrorKind::QueueFull,
     ErrorKind::PlatformIo,
     ErrorKind::Unsupported,
+    ErrorKind::PasidsExhausted,
+    ErrorKind::Lost,
 ];
 
 impl WireError {
@@ -91,6 +93,45 @@ impl WireError {
     }
 }
 
+/// What every record holds besides its inputs: outputs and padding. The
+/// caller sends these as zero, and the host refuses a record that does not,
+/// so no field can come to carry meaning by accident.
+pub trait Record {
+    fn unfilled(&self) -> impl Iterator<Item = (&'static str, u64)>;
+
+    fn check_unfilled(&self) -> Result<(), Error> {
+        match self.unfilled().find(|&(_, v)| v != 0) {
+            Some((what, v)) => Err(ErrorKind::InvalidArgument.at(what, 0u8, v)),
+            None => Ok(()),
+        }
+    }
+}
+
+impl WireError {
+    fn any(&self) -> u64 {
+        let words = [
+            self.kind as u64,
+            self.has_want as u64,
+            self.at,
+            self.read,
+            self.want,
+        ];
+        words.iter().fold(0, |a, w| a | w) | self.what.iter().fold(0, |a, &b| a | b as u64)
+    }
+}
+
+impl Placement {
+    fn unfilled_out(&self) -> [(&'static str, u64); 5] {
+        [
+            ("placement handle", self.handle as u64),
+            ("placement pad", self.pad as u64),
+            ("placement va", self.va),
+            ("placement bytes", self.bytes),
+            ("placement map offset", self.map_offset),
+        ]
+    }
+}
+
 /// The card's properties and free vram. `props` is the caller's buffer of
 /// `props_bytes` bytes for a `DeviceProps` (may be 0 when `props == 0` to query
 /// only `free_vram` and `props_bytes`).
@@ -102,6 +143,17 @@ pub struct Info {
     pub props: u64,
     pub free_vram: u64,
     pub err: WireError,
+}
+
+impl Record for Info {
+    fn unfilled(&self) -> impl Iterator<Item = (&'static str, u64)> {
+        [
+            ("info pad", self.pad as u64),
+            ("info free vram", self.free_vram),
+            ("info error", self.err.any()),
+        ]
+        .into_iter()
+    }
 }
 
 pub const ALLOC_CONTIGUOUS: u32 = 1;
@@ -129,6 +181,18 @@ pub struct Alloc {
     pub err: WireError,
 }
 
+impl Record for Alloc {
+    fn unfilled(&self) -> impl Iterator<Item = (&'static str, u64)> {
+        let o = self.out.unfilled_out();
+        [
+            ("alloc pad", self.pad as u64),
+            ("alloc error", self.err.any()),
+        ]
+        .into_iter()
+        .chain(o)
+    }
+}
+
 /// In: `at.handle`, a handle this open holds, made here or accepted from
 /// another process. Out: the rest of its placement in this open.
 #[repr(C)]
@@ -136,6 +200,13 @@ pub struct Alloc {
 pub struct Memory {
     pub at: Placement,
     pub err: WireError,
+}
+
+impl Record for Memory {
+    fn unfilled(&self) -> impl Iterator<Item = (&'static str, u64)> {
+        let [_, rest @ ..] = self.at.unfilled_out();
+        rest.into_iter().chain([("memory error", self.err.any())])
+    }
 }
 
 /// Out: a new queue. Its creator may map one 4 KiB page read-only at
@@ -150,6 +221,18 @@ pub struct QueueCreate {
     pub err: WireError,
 }
 
+impl Record for QueueCreate {
+    fn unfilled(&self) -> impl Iterator<Item = (&'static str, u64)> {
+        [
+            ("queue create id", self.id as u64),
+            ("queue create pad", self.pad as u64),
+            ("queue create fence offset", self.fence_offset),
+            ("queue create error", self.err.any()),
+        ]
+        .into_iter()
+    }
+}
+
 /// In: `id`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -157,6 +240,16 @@ pub struct QueueDestroy {
     pub id: u32,
     pub pad: u32,
     pub err: WireError,
+}
+
+impl Record for QueueDestroy {
+    fn unfilled(&self) -> impl Iterator<Item = (&'static str, u64)> {
+        [
+            ("queue destroy pad", self.pad as u64),
+            ("queue destroy error", self.err.any()),
+        ]
+        .into_iter()
+    }
 }
 
 #[repr(C)]
@@ -179,6 +272,12 @@ pub struct Submit {
     pub err: WireError,
 }
 
+impl Record for Submit {
+    fn unfilled(&self) -> impl Iterator<Item = (&'static str, u64)> {
+        [("submit seq", self.seq), ("submit error", self.err.any())].into_iter()
+    }
+}
+
 /// In: `id`, `value`, `timeout_ns`. Out: `reached`, nonzero if the fence
 /// word reached `value` in time.
 #[repr(C)]
@@ -191,10 +290,26 @@ pub struct Wait {
     pub err: WireError,
 }
 
+impl Record for Wait {
+    fn unfilled(&self) -> impl Iterator<Item = (&'static str, u64)> {
+        [
+            ("wait reached", self.reached as u64),
+            ("wait error", self.err.any()),
+        ]
+        .into_iter()
+    }
+}
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct FlushHdp {
     pub err: WireError,
+}
+
+impl Record for FlushHdp {
+    fn unfilled(&self) -> impl Iterator<Item = (&'static str, u64)> {
+        [("flush hdp error", self.err.any())].into_iter()
+    }
 }
 
 const _: () = {
@@ -231,7 +346,7 @@ mod tests {
 
     #[test]
     fn every_kind_is_coded_by_its_index() {
-        assert_eq!(KINDS.len(), ErrorKind::Unsupported as usize + 1);
+        assert_eq!(KINDS.len(), ErrorKind::Lost as usize + 1);
         for (i, k) in KINDS.iter().enumerate() {
             assert_eq!(*k as usize, i);
         }

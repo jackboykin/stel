@@ -1,0 +1,404 @@
+//! The interface's calls as ioctls on the drm device file: the table glue.c
+//! hands the drm core, and one handler per call over the core's records
+//! (`wire.rs`). Freeing and sharing are drm's own gem close and prime calls.
+
+use core::ffi::{c_int, c_void};
+
+use kernel::bindings;
+use kernel::drm::ioctl::{IOWR, RENDER_ALLOW};
+use kernel::prelude::*;
+use kernel::uaccess::{UserPtr, UserSlice};
+
+use super::card::{self, Card, Open, SubmitTry, errno};
+use super::stel::error::{Error, ErrorKind};
+use super::stel::mem::BLOCK_SIZE;
+use super::stel::pm4::IndirectBuffer;
+use super::stel::props::DeviceProps;
+use super::stel::wire::{
+    self, Alloc, FlushHdp, Info, Memory, Placement, QueueCreate, Record, QueueDestroy, Submit, Wait,
+    WireError, WireIb,
+};
+
+const RING_FULL_WAIT_NS: u64 = 5_000_000_000;
+/// Maximum indirect buffers accepted per `SUBMIT` (matches `Ring::submit`).
+const MAX_SUBMIT_IBS: usize = 2046;
+
+#[allow(improper_ctypes)]
+unsafe extern "C" {
+    fn stel_glue_card(dev: *mut bindings::drm_device) -> *mut Card;
+    fn stel_glue_open(file: *mut bindings::drm_file) -> *mut Open;
+    fn stel_glue_bo_create(
+        file: *mut bindings::drm_file,
+        count: u32,
+        contiguous: bool,
+        handle: *mut u32,
+    ) -> c_int;
+    fn stel_glue_bo_lookup(
+        file: *mut bindings::drm_file,
+        handle: u32,
+        key: *mut u64,
+        map_offset: *mut u64,
+        count: *mut u32,
+    ) -> c_int;
+    fn stel_glue_wait(
+        dev: *mut bindings::drm_device,
+        fence_vram: u64,
+        value: u64,
+        timeout_ns: u64,
+    ) -> i64;
+}
+
+/// A call failed in the kernel's own plumbing rather than a core check.
+fn plumbing(what: &'static str, ret: c_int) -> Error {
+    ErrorKind::PlatformIo.at(what, 0u8, ret as u32)
+}
+
+fn finish(r: Result<(), Error>, err: &mut WireError) -> c_int {
+    match r {
+        Ok(()) => {
+            *err = WireError::NONE;
+            0
+        }
+        Err(e) => {
+            *err = WireError::new(e);
+            errno(&e)
+        }
+    }
+}
+
+/// The card and open behind an ioctl's device and file.
+///
+/// # Safety
+/// `dev` and `file` are the drm core's, for the call's duration.
+unsafe fn parts<'a>(
+    dev: *mut bindings::drm_device,
+    file: *mut bindings::drm_file,
+) -> (&'a Card, &'a Open) {
+    // SAFETY: glue.c sets both before the device registers and the file opens.
+    unsafe {
+        (
+            card::from_c(stel_glue_card(dev)),
+            card::open_from_c(stel_glue_open(file)),
+        )
+    }
+}
+
+fn info(c: &Card, r: &mut Info) -> Result<(), Error> {
+    let want = size_of::<DeviceProps>();
+    r.free_vram = card::free_vram(c)?;
+    if r.props == 0 && r.props_bytes == 0 {
+        r.props_bytes = want as u32;
+        return Ok(());
+    }
+    if (r.props_bytes as usize) < want {
+        r.props_bytes = want as u32;
+        return Err(ErrorKind::InvalidArgument
+            .at("props buffer bytes", 0u8, r.props_bytes)
+            .want(want));
+    }
+    r.props_bytes = want as u32;
+    let props = card::props_ref(c);
+    // SAFETY: `DeviceProps` is `repr(C)` plain data; its bytes are its value.
+    let bytes = unsafe { core::slice::from_raw_parts((props as *const DeviceProps).cast::<u8>(), want) };
+    UserSlice::new(UserPtr::from_addr(r.props as usize), want)
+        .writer()
+        .write_slice(bytes)
+        .map_err(|_| {
+            ErrorKind::InvalidArgument
+                .at("props buffer", r.props, 0u8)
+                .want(want)
+        })
+}
+
+fn placement(
+    c: &Card,
+    o: &Open,
+    file: *mut bindings::drm_file,
+    handle: u32,
+) -> Result<Placement, Error> {
+    let (mut key, mut map_offset, mut count) = (0u64, 0u64, 0u32);
+    // SAFETY: `file` is the call's; the outputs are writable.
+    let ret = unsafe { stel_glue_bo_lookup(file, handle, &mut key, &mut map_offset, &mut count) };
+    if ret != 0 {
+        return Err(ErrorKind::InvalidArgument.at("gem handle", handle, ret as u32));
+    }
+    Ok(Placement {
+        handle,
+        pad: 0,
+        va: card::mapping_va(c, o, key)?,
+        bytes: u64::from(count) * BLOCK_SIZE,
+        map_offset,
+    })
+}
+
+fn alloc(c: &Card, o: &Open, file: *mut bindings::drm_file, r: &mut Alloc) -> Result<(), Error> {
+    if r.bytes == 0 || (r.flags & !wire::ALLOC_CONTIGUOUS) != 0 {
+        return Err(ErrorKind::InvalidArgument.at("alloc args", r.bytes, r.flags));
+    }
+    let count = u32::try_from(r.bytes.div_ceil(BLOCK_SIZE))
+        .map_err(|_| ErrorKind::OutOfVram.at("allocation bytes", 0u8, r.bytes))?;
+    let mut handle = 0u32;
+    let contiguous = r.flags & wire::ALLOC_CONTIGUOUS != 0;
+    // SAFETY: `file` is the call's; `handle` is writable.
+    let ret = unsafe { stel_glue_bo_create(file, count, contiguous, &mut handle) };
+    if ret != 0 {
+        return Err(plumbing("gem object create", ret));
+    }
+    r.out = placement(c, o, file, handle)?;
+    Ok(())
+}
+
+fn queue_create(
+    c: &Card,
+    o: &Open,
+    file: *mut bindings::drm_file,
+    r: &mut QueueCreate,
+) -> Result<(), Error> {
+    let (id, fence_offset) = card::queue_create(c, o, file)?;
+    r.id = id;
+    r.pad = 0;
+    r.fence_offset = fence_offset;
+    Ok(())
+}
+
+fn submit(
+    c: &Card,
+    o: &Open,
+    dev: *mut bindings::drm_device,
+    r: &mut Submit,
+) -> Result<(), (Option<Error>, c_int)> {
+    r.check_unfilled().map_err(|e| {
+        let code = errno(&e);
+        (Some(e), code)
+    })?;
+    let count = r.count as usize;
+    if count > MAX_SUBMIT_IBS {
+        let e = ErrorKind::InvalidArgument
+            .at("indirect buffers per submission", 0u8, count)
+            .want(MAX_SUBMIT_IBS);
+        let code = errno(&e);
+        return Err((Some(e), code));
+    }
+    if count > 0 && r.ibs == 0 {
+        let e = ErrorKind::InvalidArgument.at("submit ibs pointer", 0u8, count);
+        let code = errno(&e);
+        return Err((Some(e), code));
+    }
+    let mut ibs = KVec::with_capacity(count, GFP_KERNEL).map_err(|_| {
+        let e = ErrorKind::OutOfMemory.at("submit ib buffer", 0u8, count);
+        let code = errno(&e);
+        (Some(e), code)
+    })?;
+    if count > 0 {
+        let bytes = count * size_of::<WireIb>();
+        let mut reader = UserSlice::new(UserPtr::from_addr(r.ibs as usize), bytes).reader();
+        for i in 0..count {
+            let mut raw = [0u8; size_of::<WireIb>()];
+            if reader.read_slice(&mut raw).is_err() {
+                let e = ErrorKind::InvalidArgument.at("submit ib read", r.ibs, i);
+                let code = errno(&e);
+                return Err((Some(e), code));
+            }
+            // SAFETY: `WireIb` is `repr(C)` plain integers of 16 bytes.
+            let w: WireIb = unsafe { core::ptr::read_unaligned(raw.as_ptr().cast()) };
+            if w.pad != 0 {
+                let e = ErrorKind::InvalidArgument.at("submit ib pad", i, w.pad);
+                let code = errno(&e);
+                return Err((Some(e), code));
+            }
+            if ibs
+                .push(
+                    IndirectBuffer {
+                        va: w.va,
+                        dwords: w.dwords,
+                    },
+                    GFP_KERNEL,
+                )
+                .is_err()
+            {
+                let e = ErrorKind::OutOfMemory.at("submit ib push", 0u8, i);
+                let code = errno(&e);
+                return Err((Some(e), code));
+            }
+        }
+    }
+
+    loop {
+        match card::queue_try_submit(c, o, r.id, &ibs) {
+            Ok(SubmitTry::Submitted(seq)) => {
+                r.seq = seq;
+                return Ok(());
+            }
+            Ok(SubmitTry::Full {
+                fence,
+                want_seq,
+                err,
+            }) => {
+                // SAFETY: `dev` is the call's; `fence` holds its block.
+                let ret = unsafe { stel_glue_wait(dev, fence.vram, want_seq, RING_FULL_WAIT_NS) };
+                if ret < 0 {
+                    return Err((None, ret as c_int));
+                }
+                if ret == 0 {
+                    let code = errno(&err);
+                    return Err((Some(err), code));
+                }
+            }
+            Err(e) => {
+                let code = errno(&e);
+                return Err((Some(e), code));
+            }
+        }
+    }
+}
+
+fn wait(
+    c: &Card,
+    o: &Open,
+    dev: *mut bindings::drm_device,
+    r: &mut Wait,
+) -> Result<(), (Option<Error>, c_int)> {
+    r.check_unfilled().map_err(|e| {
+        let code = errno(&e);
+        (Some(e), code)
+    })?;
+    let fence = card::queue_fence(c, o, r.id).map_err(|e| {
+        let code = errno(&e);
+        (Some(e), code)
+    })?;
+    // SAFETY: `dev` is the call's; `fence` holds its block.
+    let ret = unsafe { stel_glue_wait(dev, fence.vram, r.value, r.timeout_ns) };
+    if ret < 0 {
+        return Err((None, ret as c_int));
+    }
+    r.reached = ret as u32;
+    Ok(())
+}
+
+macro_rules! handler {
+    ($name:ident, $rec:ty, |$c:ident, $o:ident, $dev:ident, $file:ident, $r:ident| $body:expr) => {
+        unsafe extern "C" fn $name(
+            $dev: *mut bindings::drm_device,
+            data: *mut c_void,
+            $file: *mut bindings::drm_file,
+        ) -> c_int {
+            // SAFETY: the drm core copied in a record of this call's size.
+            let $r = unsafe { &mut *data.cast::<$rec>() };
+            // SAFETY: the drm core passes its device and file.
+            let ($c, $o) = unsafe { parts($dev, $file) };
+            let _ = (&$c, &$o, &$dev, &$file);
+            let res = match $r.check_unfilled() {
+                Ok(()) => $body,
+                Err(e) => Err(e),
+            };
+            finish(res, &mut $r.err)
+        }
+    };
+}
+
+handler!(do_info, Info, |c, o, dev, file, r| info(c, r));
+handler!(do_alloc, Alloc, |c, o, dev, file, r| alloc(c, o, file, r));
+handler!(do_memory, Memory, |c, o, dev, file, r| placement(
+    c,
+    o,
+    file,
+    r.at.handle
+)
+.map(|p| r.at = p));
+handler!(do_queue_create, QueueCreate, |c, o, dev, file, r| {
+    queue_create(c, o, file, r)
+});
+handler!(do_queue_destroy, QueueDestroy, |c, o, dev, file, r| {
+    card::queue_destroy(c, o, file, r.id)
+});
+handler!(do_flush_hdp, FlushHdp, |c, o, dev, file, r| {
+    let _ = r;
+    card::flush_hdp(c)
+});
+
+unsafe extern "C" fn do_submit(
+    dev: *mut bindings::drm_device,
+    data: *mut c_void,
+    file: *mut bindings::drm_file,
+) -> c_int {
+    // SAFETY: the drm core copied in a `Submit` record.
+    let r = unsafe { &mut *data.cast::<Submit>() };
+    // SAFETY: the drm core passes its device and file.
+    let (c, o) = unsafe { parts(dev, file) };
+    match submit(c, o, dev, r) {
+        Ok(()) => {
+            r.err = WireError::NONE;
+            0
+        }
+        Err((Some(e), code)) => {
+            r.err = WireError::new(e);
+            code
+        }
+        Err((None, code)) => {
+            r.err = WireError::NONE;
+            code
+        }
+    }
+}
+
+unsafe extern "C" fn do_wait(
+    dev: *mut bindings::drm_device,
+    data: *mut c_void,
+    file: *mut bindings::drm_file,
+) -> c_int {
+    // SAFETY: the drm core copied in a `Wait` record.
+    let r = unsafe { &mut *data.cast::<Wait>() };
+    // SAFETY: the drm core passes its device and file.
+    let (c, o) = unsafe { parts(dev, file) };
+    match wait(c, o, dev, r) {
+        Ok(()) => {
+            r.err = WireError::NONE;
+            0
+        }
+        Err((Some(e), code)) => {
+            r.err = WireError::new(e);
+            code
+        }
+        Err((None, code)) => {
+            r.err = WireError::NONE;
+            code
+        }
+    }
+}
+
+type Handler =
+    unsafe extern "C" fn(*mut bindings::drm_device, *mut c_void, *mut bindings::drm_file) -> c_int;
+
+const fn desc<T>(
+    call: u32,
+    func: Handler,
+    name: &'static core::ffi::CStr,
+) -> bindings::drm_ioctl_desc {
+    bindings::drm_ioctl_desc {
+        cmd: IOWR::<T>(bindings::DRM_COMMAND_BASE + call),
+        flags: RENDER_ALLOW,
+        func: Some(func),
+        name: name.as_ptr().cast(),
+    }
+}
+
+#[repr(transparent)]
+pub(crate) struct Table([bindings::drm_ioctl_desc; wire::CALLS as usize]);
+
+// SAFETY: the table is immutable and its names are static strings.
+unsafe impl Sync for Table {}
+
+#[unsafe(no_mangle)]
+static stel_ioctls: Table = Table([
+    desc::<Info>(wire::INFO, do_info, c"STEL_INFO"),
+    desc::<Alloc>(wire::ALLOC, do_alloc, c"STEL_ALLOC"),
+    desc::<Memory>(wire::MEMORY, do_memory, c"STEL_MEMORY"),
+    desc::<QueueCreate>(wire::QUEUE_CREATE, do_queue_create, c"STEL_QUEUE_CREATE"),
+    desc::<QueueDestroy>(wire::QUEUE_DESTROY, do_queue_destroy, c"STEL_QUEUE_DESTROY"),
+    desc::<Submit>(wire::SUBMIT, do_submit, c"STEL_SUBMIT"),
+    desc::<Wait>(wire::WAIT, do_wait, c"STEL_WAIT"),
+    desc::<FlushHdp>(wire::FLUSH_HDP, do_flush_hdp, c"STEL_FLUSH_HDP"),
+]);
+
+#[unsafe(no_mangle)]
+static stel_num_ioctls: c_int = wire::CALLS as c_int;
