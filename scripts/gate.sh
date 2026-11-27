@@ -29,6 +29,12 @@ shell='$(git ls-files | xargs shfmt -f) $(git ls-files scripts/guest)'
 # Every C file, listed when the step runs: a list written out here would break the table's lines.
 c='$(git ls-files "*.c" "*.h" "*.cpp")'
 
+# The extractors read apart and take seconds each, so they run side by side.
+regs="python3 tools/extract-regs/extract.py --linux $R/linux-v7.3 --check"
+mesa="python3 tools/extract-mesa/extract.py --mesa $R/mesa --check"
+vk="python3 tools/extract-vk/extract.py --headers $R/Vulkan-Headers --check"
+discovery="cc -std=c11 -Wall -Werror -I $R/linux-v7.3/drivers/gpu/drm/amd/include -o $O/discovery core/testdata/navi48-discovery.c && $O/discovery > $O/discovery.bin && cmp $O/discovery.bin core/testdata/navi48-discovery.bin"
+
 # name | cost | in the gate | command
 steps() {
   cat << E
@@ -38,7 +44,7 @@ check|seconds|gate|cargo check --workspace --all-targets && $arm64=core,alloc --
 clippy|a minute|gate|cargo clippy --workspace --all-targets -- -D warnings
 test|a minute|gate|cargo test --workspace
 object|a minute|gate|nix build .#module.obj --out-link $O/module && cargo lint object $O/module-obj
-extract|seconds|gate|python3 tools/extract-regs/extract.py --linux $R/linux-v7.3 --check && python3 tools/extract-mesa/extract.py --mesa $R/mesa --check && python3 tools/extract-vk/extract.py --headers $R/Vulkan-Headers --check && cc -std=c11 -Wall -Werror -I $R/linux-v7.3/drivers/gpu/drm/amd/include -o $O/discovery core/testdata/navi48-discovery.c && $O/discovery > $O/discovery.bin && cmp $O/discovery.bin core/testdata/navi48-discovery.bin
+extract|seconds|gate|$regs & r=\$!; $mesa & m=\$!; $vk & v=\$!; $discovery; d=\$?; wait \$r && wait \$m && wait \$v && [ \$d = 0 ]
 seeds|a minute for 40000||STEL_SEEDS=\${1:-40000} cargo test --package stel-core every_seed
 faults|a minute for 8||STEL_SEEDS=\${1:-8} STEL_FAULTS_EVERY=1 cargo test --package stel-core each_platform_failure
 mutants|minutes||{ cargo mutants --package stel-core --jobs 8 --output $O \${1:+--file \$1}; s=\$?; [ \$s = 0 ] || [ \$s = 2 ] || [ \$s = 3 ]; } && cargo lint mutants $O/mutants.out
