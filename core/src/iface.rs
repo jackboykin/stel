@@ -1,7 +1,7 @@
 use super::device::Device;
 use super::error::{Error, ErrorKind};
 use super::mem::{BLOCK_SIZE, VramBlock};
-use super::platform::Platform;
+use super::platform::{LogLevel, Platform};
 pub use super::pm4::IndirectBuffer;
 use super::pm4::{GFX_RING_BYTES, OFF_FENCE, Ring};
 use super::props::DeviceProps;
@@ -151,8 +151,12 @@ impl<P: Platform> Local<P> {
         let space = match dev.create_address_space() {
             Ok(s) => s,
             Err(e) => {
-                // Shutdown errors are logged by teardown; the open error is returned.
-                let _ = dev.shutdown();
+                if let Err(t) = dev.shutdown_in_place() {
+                    dev.platform().log(
+                        LogLevel::Error,
+                        format_args!("shutdown after the failed open: {t}"),
+                    );
+                }
                 return Err(e);
             }
         };
@@ -263,7 +267,12 @@ impl<P: Platform> Interface for Local<P> {
                 handle: va,
             }),
             Err(e) => {
-                let _ = self.dev.unmap_and_free(&mut self.space, va, blocks as u32);
+                if let Err(u) = self.dev.unmap_and_free(&mut self.space, va, blocks as u32) {
+                    self.dev.platform().log(
+                        LogLevel::Error,
+                        format_args!("unmapping {va:#x} after its view failed: {u}"),
+                    );
+                }
                 Err(e)
             }
         }
@@ -298,7 +307,12 @@ impl<P: Platform> Interface for Local<P> {
                 Ok(handle)
             }
             Err(e) => {
-                let _ = self.dev.destroy_gfx_queue(q, &mut self.space);
+                if let Err(d) = self.dev.destroy_gfx_queue(q, &mut self.space) {
+                    self.dev.platform().log(
+                        LogLevel::Error,
+                        format_args!("destroying a queue after its view failed: {d}"),
+                    );
+                }
                 Err(e)
             }
         }

@@ -258,7 +258,12 @@ impl<P: Platform> Device<P> {
         let dev = unsafe { &mut *ptr };
         if let Err(e) = dev.bring_up_body() {
             dump_bringup_error(&dev.platform, &dev.props.ips, dev.stage, e);
-            let _ = dev.teardown_in_place();
+            if let Err(t) = dev.teardown_in_place() {
+                dev.platform.log(
+                    LogLevel::Error,
+                    format_args!("teardown after the failed bring-up: {t}"),
+                );
+            }
             // SAFETY: caller treats `slot` as uninitialized on `Err`.
             unsafe { core::ptr::drop_in_place(ptr) };
             return Err(e);
