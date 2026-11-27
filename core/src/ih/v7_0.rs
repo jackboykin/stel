@@ -169,6 +169,7 @@ pub fn init<P: Platform>(
     let mut cntl = rreg32(p, reg_cntl);
     cntl = field_set(cntl, IH_RB_CNTL_RB_ENABLE, 0);
     cntl = field_set(cntl, IH_RB_CNTL_ENABLE_INTR, 0);
+    cntl = field_set(cntl, IH_RB_CNTL_WPTR_OVERFLOW_CLEAR, 0);
     wreg32(p, reg_cntl, cntl);
 
     let ring_mc = gmc.vram_to_mc(ring_off);
@@ -191,6 +192,15 @@ pub fn init<P: Platform>(
     // so a handler may stop after a bounded drain. A polling host never sees it.
     cntl = field_set(cntl, IH_RB_CNTL_RPTR_REARM, 1);
     wreg32(p, reg_cntl, cntl);
+    // The overflow flag clears as `WPTR_OVERFLOW_CLEAR` goes from 0 to 1,
+    // and while it stays 1 no overflow is flagged: on the card a reader
+    // lapped twice over saw no flag (`ih_v6_0.c` clears it; `ih_v7_0.c`
+    // leaves it set).
+    wreg32(
+        p,
+        reg_cntl,
+        field_set(cntl, IH_RB_CNTL_WPTR_OVERFLOW_CLEAR, 0),
+    );
 
     Ok(IrqHandler {
         ring_vram_offset: ring_off,
@@ -263,6 +273,7 @@ pub fn disable<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
     let mut cntl = rreg32(p, reg_cntl);
     cntl = field_set(cntl, IH_RB_CNTL_RB_ENABLE, 0);
     cntl = field_set(cntl, IH_RB_CNTL_ENABLE_INTR, 0);
+    cntl = field_set(cntl, IH_RB_CNTL_WPTR_OVERFLOW_CLEAR, 0);
     wreg32(p, reg_cntl, cntl);
     Ok(())
 }
