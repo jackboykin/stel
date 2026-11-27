@@ -563,13 +563,16 @@ impl Ring {
             wptr += UNIT_DWORDS;
         }
 
+        // The write pointer in memory is where the scheduler resumes the
+        // queue from, so once it is written the submission stands, whatever
+        // fails after: `submitted` says so, and the queue's next doorbell
+        // carries it.
         p.vram_write64(self.queue.wptr_vram(), wptr)?;
-        flush_hdp(p, ips)?;
-        ring_doorbell(p, self.queue.doorbell_dword, wptr)?;
-
         self.wptr = wptr;
         self.seq = seq;
         self.ends[seq as usize % RING_INFLIGHT] = wptr;
+        flush_hdp(p, ips)?;
+        ring_doorbell(p, self.queue.doorbell_dword, wptr)?;
         Ok(seq)
     }
 }

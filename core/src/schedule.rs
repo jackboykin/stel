@@ -543,10 +543,15 @@ impl World {
             };
             buffers
         ];
-        client.queues[q]
-            .ring
-            .submit(p, &self.dev.props().ips, &ibs)
-            .map_err(|e| e.kind)
+        let ring = &mut client.queues[q].ring;
+        let before = ring.submitted();
+        // A submission whose write pointer reached memory stands, even if
+        // what came after failed.
+        ring.submit(p, &self.dev.props().ips, &ibs)
+            .or_else(|e| match ring.submitted() {
+                now if now > before => Ok(now),
+                _ => Err(e.kind),
+            })
     }
 
     /// A well-behaved submission: one word into the client's own memory,
