@@ -4,14 +4,15 @@
 #   scripts/gate.sh             the gate: every step master's tip must pass
 #   scripts/gate.sh step...     only these steps; `mutants` takes a file to keep to,
 #                               `seeds` and `faults` how many seeds to run
-#   scripts/gate.sh --list      each step, its cost, and the bare command behind it
+#   scripts/gate.sh --list      each step, how long it last took here, and the
+#                               bare command behind it
 #   scripts/gate.sh --passed [revision]
 #                               the steps recorded as passed on that revision's
 #                               tree, or on the working tree as it stands
 #
-# A step prints one line and keeps its log under target/gate/. A test in
-# the ordinary suite that runs past three seconds fails it: work that wide
-# belongs to a step that is not the gate. A step that
+# A step prints one line with how long it took, and keeps its log under
+# target/gate/. A test in the ordinary suite that runs past three seconds
+# fails it: work that wide belongs to a step that is not the gate. A step that
 # passes is recorded against the tree it passed on, as a git note on the tree
 # object (refs/notes/gate), so a rebase that changes no file keeps its passes.
 # STEL_REF is the directory holding the pinned linux, mesa and Vulkan-Headers
@@ -30,7 +31,6 @@ arm64="RUSTC_BOOTSTRAP=1 RUSTFLAGS=-Dwarnings __CARGO_TESTS_ONLY_SRC_ROOT=${RUST
 shell='$(git ls-files | xargs shfmt -f) $(git ls-files scripts/guest)'
 # Every C file, listed when the step runs: a list written out here would break the table's lines.
 c='$(git ls-files "*.c" "*.h" "*.cpp")'
-
 # A test past `warn,fail` milliseconds is named, past `fail` fails.
 timed="RUSTC_BOOTSTRAP=1 RUST_TEST_TIME_UNIT=1000,3000 RUST_TEST_TIME_INTEGRATION=1000,3000 RUST_TEST_TIME_DOCTEST=1000,3000"
 # The extractors read apart and take seconds each, so they run side by side.
@@ -39,19 +39,19 @@ mesa="python3 tools/extract-mesa/extract.py --mesa $R/mesa --check"
 vk="python3 tools/extract-vk/extract.py --headers $R/Vulkan-Headers --check"
 discovery="cc -std=c11 -Wall -Werror -I $R/linux-v7.3/drivers/gpu/drm/amd/include -o $O/discovery core/testdata/navi48-discovery.c && $O/discovery > $O/discovery.bin && cmp $O/discovery.bin core/testdata/navi48-discovery.bin"
 
-# name | cost | in the gate | command
+# name | in the gate | command
 steps() {
   cat << E
-fmt|under a second|gate|cargo fmt --all --check && ruff format --check . && shfmt -i 2 -sr -d $shell && alejandra --quiet --check . && clang-format --dry-run --Werror $c
-lint|under a second|gate|cargo lint
-check|seconds|gate|cargo check --workspace --all-targets && $arm64=core,alloc --target aarch64-unknown-none -p stel-core -p stel-compiler -p stel-sim && $arm64=std --target aarch64-unknown-linux-gnu -p stel-compiler -p stel-vk
-clippy|a minute|gate|cargo clippy --workspace --all-targets -- -D warnings
-test|seconds|gate|$timed cargo test --workspace -- -Zunstable-options --ensure-time
-object|a minute|gate|nix build .#module.obj --out-link $O/module && cargo lint object $O/module-obj
-extract|seconds|gate|$regs & r=\$!; $mesa & m=\$!; $vk & v=\$!; $discovery; d=\$?; wait \$r && wait \$m && wait \$v && [ \$d = 0 ]
-seeds|a minute for 40000||STEL_SEEDS=\${1:-40000} cargo test --package stel-core every_seed
-faults|a minute for 8||STEL_SEEDS=\${1:-8} STEL_FAULTS_EVERY=1 cargo test --package stel-core each_platform_failure
-mutants|minutes||{ cargo mutants --package stel-core --jobs 8 --output $O \${1:+--file \$1}; s=\$?; [ \$s = 0 ] || [ \$s = 2 ] || [ \$s = 3 ]; } && cargo lint mutants $O/mutants.out
+fmt|gate|cargo fmt --all --check && ruff format --check . && shfmt -i 2 -sr -d $shell && alejandra --quiet --check . && clang-format --dry-run --Werror $c
+lint|gate|cargo lint
+check|gate|cargo check --workspace --all-targets && $arm64=core,alloc --target aarch64-unknown-none -p stel-core -p stel-compiler -p stel-sim && $arm64=std --target aarch64-unknown-linux-gnu -p stel-compiler -p stel-vk
+clippy|gate|cargo clippy --workspace --all-targets -- -D warnings
+test|gate|$timed cargo test --workspace -- -Zunstable-options --ensure-time
+object|gate|nix build .#module.obj --out-link $O/module && cargo lint object $O/module-obj
+extract|gate|$regs & r=\$!; $mesa & m=\$!; $vk & v=\$!; $discovery; d=\$?; wait \$r && wait \$m && wait \$v && [ \$d = 0 ]
+seeds||STEL_SEEDS=\${1:-40000} cargo test --package stel-core every_seed
+faults||STEL_SEEDS=\${1:-8} STEL_FAULTS_EVERY=1 cargo test --package stel-core each_platform_failure
+mutants||{ cargo mutants --package stel-core --jobs 8 --output $O \${1:+--file \$1}; s=\$?; [ \$s = 0 ] || [ \$s = 2 ] || [ \$s = 3 ]; } && cargo lint mutants $O/mutants.out
 E
 }
 
@@ -63,8 +63,9 @@ tree() {
 
 case ${1:-} in
 --list)
-  steps | while IFS='|' read -r name cost gate command; do
-    printf '%-8s %-15s %s\n         %s\n' "$name" "$cost" "${gate:-not in the gate}" "$command"
+  steps | while IFS='|' read -r name gate command; do
+    took=$(cat "$O/$name.took" 2> /dev/null || echo "not run here yet")
+    printf '%-8s %-20s %s\n         %s\n' "$name" "$took" "${gate:-not in the gate}" "$command"
   done
   exit
   ;;
@@ -88,16 +89,24 @@ while [ $# -gt 0 ]; do
     argument=$1
     shift
   fi
-  command=$(steps | grep "^$name|" | cut -d'|' -f4-)
+  command=$(steps | grep "^$name|" | cut -d'|' -f3-)
   if [ -z "$command" ]; then
     echo "FAIL  $name (no such step; --list names them)"
     bad=1
-  elif nice sh -c "$command" "$name" $argument > "$O/$name.log" 2>&1; then
-    echo "ok    $name"
-    passed="$passed $name"
   else
-    echo "FAIL  $name ($O/$name.log)"
-    bad=1
+    start=$(date +%s%N)
+    nice sh -c "$command" "$name" $argument > "$O/$name.log" 2>&1
+    status=$?
+    ms=$((($(date +%s%N) - start) / 1000000))
+    took=$(printf '%d.%ds%s' $((ms / 1000)) $((ms % 1000 / 100)) "${argument:+ for $argument}")
+    echo "$took" > "$O/$name.took"
+    if [ $status = 0 ]; then
+      printf 'ok    %-8s %s\n' "$name" "$took"
+      passed="$passed $name"
+    else
+      printf 'FAIL  %-8s %s (%s)\n' "$name" "$took" "$O/$name.log"
+      bad=1
+    fi
   fi
 done
 # A pass is of one tree: if a file changed under the run, nothing is recorded.
