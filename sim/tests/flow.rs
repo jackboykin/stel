@@ -72,9 +72,13 @@ fn check(name: &str, push: [u32; 2], want: impl Fn(u32) -> u32) {
             max_steps: 1 << 20,
         };
         let out = run_compute(&sh, &d).unwrap_or_else(|e| panic!("{spv}: {e:?}"));
-        let ou = &out.buffers[1];
-        for (i, &x) in ia.iter().enumerate() {
-            let got = u32::from_le_bytes(ou[i * 4..i * 4 + 4].try_into().unwrap());
+        let ou = out.buffers[1].as_chunks::<4>().0;
+        assert!(
+            ou.len() >= ia.len(),
+            "{spv}: output holds fewer lanes than went in"
+        );
+        for (i, (&x, o)) in ia.iter().zip(ou).enumerate() {
+            let got = u32::from_le_bytes(*o);
             assert_eq!(got, want(x), "{spv} push {push:?} lane {i} input {x:#x}");
         }
     }
