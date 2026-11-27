@@ -1,4 +1,7 @@
-use std::collections::BTreeMap;
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::vec;
+use alloc::vec::Vec;
 
 use crate::ir::{Bank, BlockId, Function, Op, Val};
 use crate::record::CompileError;

@@ -1,3 +1,6 @@
+use alloc::format;
+use alloc::vec::Vec;
+
 use super::{LowerCtx, LoweredVal, Ptr, need_op, need_result, need_ty};
 use crate::gfx12::isa_defs as d;
 use crate::ir::{BinOp, BlockId, Op, UnOp, Val, ValInfo};

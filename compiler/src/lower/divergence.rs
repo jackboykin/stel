@@ -7,7 +7,9 @@
 //! iterations. The analysis runs to a fixed point over the structured tree,
 //! because conditions decide joins and joins decide conditions.
 
-use std::collections::{BTreeMap, BTreeSet};
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::vec;
+use alloc::vec::Vec;
 
 use crate::spirv::{SpvFunc, SpvModule};
 use crate::spirv_defs as spv;

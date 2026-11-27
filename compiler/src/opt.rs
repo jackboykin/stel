@@ -1,4 +1,6 @@
-use std::collections::BTreeMap;
+use alloc::collections::BTreeMap;
+use alloc::vec;
+use alloc::vec::Vec;
 
 use crate::ir::{Bank, BinOp, Function, Inst, Op, Val, ValInfo};
 

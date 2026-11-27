@@ -1,3 +1,7 @@
+use alloc::format;
+use alloc::vec;
+use alloc::vec::Vec;
+
 use super::{
     AddrExpr, LowerCtx, LoweredCompute, LoweredVal, Ptr, analyze_function, collect_referenced_ids,
 };

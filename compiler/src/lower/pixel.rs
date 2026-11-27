@@ -1,3 +1,6 @@
+use alloc::format;
+use alloc::vec::Vec;
+
 use super::{
     LowerCtx, LoweredPixel, LoweredVal, Ptr, analyze_function, collect_referenced_ids,
     spv_scalar_count,

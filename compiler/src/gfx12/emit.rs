@@ -1,3 +1,7 @@
+use alloc::format;
+use alloc::vec;
+use alloc::vec::Vec;
+
 use super::hazard::HazardState;
 use super::rsrc::{
     ComputeRsrcConfig, compute_pgm_rsrc, compute_resource_limits, gs_pgm_rsrc, ps_pgm_rsrc,

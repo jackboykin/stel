@@ -1,3 +1,6 @@
+use alloc::format;
+use alloc::vec::Vec;
+
 use super::{LowerCtx, LoweredVal, need_op, need_result};
 use crate::ir::{Bank, BinOp, BlockId, CmpOp, Op, UnOp, Val, ValInfo};
 use crate::record::CompileError;

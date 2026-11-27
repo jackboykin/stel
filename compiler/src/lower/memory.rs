@@ -1,3 +1,6 @@
+use alloc::format;
+use alloc::vec::Vec;
+
 use super::{AddrExpr, LowerCtx, LoweredVal, Ptr, need_op, need_result};
 use crate::ir::{Bank, BinOp, BlockId, CmpOp, Op, Val, ValInfo};
 use crate::record::{BindingKind, CompileError, DESCRIPTOR_SLOT_BYTES, PushLoc};

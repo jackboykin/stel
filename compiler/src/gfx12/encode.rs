@@ -1,3 +1,7 @@
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
 use super::isa_defs as d;
 
 /// GFX12 hardware register / operand encoding (9-bit field in VOP3, 8-bit in
@@ -196,7 +200,7 @@ impl core::fmt::Display for AsmError {
     }
 }
 
-impl std::error::Error for AsmError {}
+impl core::error::Error for AsmError {}
 
 #[derive(Default)]
 pub struct Asm {

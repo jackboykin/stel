@@ -1,3 +1,7 @@
+use alloc::format;
+use alloc::vec;
+use alloc::vec::Vec;
+
 use super::{
     LowerCtx, LoweredVal, LoweredVertex, Ptr, analyze_function, collect_referenced_ids,
     spv_scalar_count,

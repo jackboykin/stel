@@ -1,3 +1,9 @@
+#![no_std]
+
+extern crate alloc;
+#[cfg(test)]
+extern crate std;
+
 pub mod gfx12;
 pub mod ir;
 pub mod lower;
@@ -58,9 +64,14 @@ pub fn compile_pixel_tail(key: &PixelTailKey) -> Result<PixelTail, CompileError>
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use alloc::format;
+    use alloc::string::{String, ToString};
+    use alloc::vec;
+    use alloc::vec::Vec;
     use std::process::Command;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
 
     /// Run a tool the dev shell provides and return what it printed. A tool
     /// that is missing or fails is a failed test, never a skipped one.

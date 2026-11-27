@@ -5,6 +5,12 @@
 //! out of a loop or switch, continue a loop, or take the loop's back edge.
 //! The tree holds exactly that, so lowering never rediscovers it from labels.
 
+use alloc::borrow::ToOwned;
+use alloc::boxed::Box;
+use alloc::format;
+use alloc::vec;
+use alloc::vec::Vec;
+
 use crate::record::CompileError;
 use crate::spirv::{SpvFunc, SpvInst};
 use crate::spirv_defs as spv;

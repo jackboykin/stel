@@ -1,3 +1,6 @@
+use alloc::string::String;
+use alloc::vec::Vec;
+
 pub const MAX_SETS: usize = 4;
 
 /// Hardware limit on `COMPUTE_USER_DATA_0..15` on GFX12.
@@ -244,4 +247,4 @@ impl core::fmt::Display for CompileError {
     }
 }
 
-impl std::error::Error for CompileError {}
+impl core::error::Error for CompileError {}

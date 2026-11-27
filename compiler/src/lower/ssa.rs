@@ -1,3 +1,5 @@
+use alloc::vec::Vec;
+
 use super::{LocalVarInfo, LowerCtx, LoweredVal, Ptr};
 use crate::ir::{Bank, BlockId, Op, Phi, Val, ValInfo};
 use crate::record::CompileError;

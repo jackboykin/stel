@@ -26,7 +26,10 @@
 //! a scalar value that lanes leave a loop with at different iterations is
 //! copied into a vector register on each exit edge.
 
-use std::collections::BTreeSet;
+use alloc::collections::BTreeSet;
+use alloc::format;
+use alloc::vec;
+use alloc::vec::Vec;
 
 use super::{LowerCtx, LoweredVal, need_op, need_result};
 use crate::ir::{Bank, BinOp, BlockId, CmpOp, Op, Phi, Term, UnOp, Val, ValInfo};

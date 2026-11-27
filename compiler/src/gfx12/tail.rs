@@ -1,3 +1,6 @@
+use alloc::format;
+use alloc::vec::Vec;
+
 use crate::gfx12::encode::{
     Asm, EXP_DUAL_SRC_BLEND0, EXP_DUAL_SRC_BLEND1, EXP_MRT0, EXP_MRTZ, Src, Vop3Mods,
 };
