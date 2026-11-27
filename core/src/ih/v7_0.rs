@@ -74,7 +74,6 @@ pub struct IrqHandler {
     rptr: u32,
     doorbell_dword: u32,
     reg_ih_rb_cntl: RegAt,
-    reg_ih_rb_rptr: RegAt,
     reg_ih_rb_wptr: RegAt,
 }
 
@@ -127,9 +126,10 @@ impl IrqHandler {
             self.rptr = (self.rptr + IV_ENTRY_BYTES) & ENTRY_MASK;
         }
 
+        // The read pointer goes through the ring's doorbell only, as amdgpu
+        // sends it (`ih_v7_0_set_rptr`).
         if count > 0 || lost {
             io.doorbell_write64(self.doorbell_dword, self.rptr as u64)?;
-            io.mmio_write32(self.reg_ih_rb_rptr, self.rptr);
         }
         Ok(Drained {
             events: count,
@@ -165,7 +165,6 @@ pub fn init<P: Platform>(
     p.vram_zero(wptr_off, PAGE_SIZE as usize)?;
 
     let reg_cntl = ips.reg_offset(OSSSYS_HWID, IH_RB_CNTL)?;
-    let reg_rptr = ips.reg_offset(OSSSYS_HWID, IH_RB_RPTR)?;
     let reg_wptr = ips.reg_offset(OSSSYS_HWID, IH_RB_WPTR)?;
 
     let mut cntl = rreg32(p, reg_cntl);
@@ -210,7 +209,6 @@ pub fn init<P: Platform>(
         rptr: 0,
         doorbell_dword,
         reg_ih_rb_cntl: reg_cntl,
-        reg_ih_rb_rptr: reg_rptr,
         reg_ih_rb_wptr: reg_wptr,
     })
 }

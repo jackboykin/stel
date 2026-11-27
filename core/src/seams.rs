@@ -44,14 +44,6 @@ fn kind(call: &str, at: u64, step: &str) -> String {
 /// Kinds of write no seed notices dropped, and why that is right.
 const UNNOTICED: &[(&str, &str)] = &[
     (
-        "doorbell_write64 in interrupt",
-        "the read pointer also goes to IH_RB_RPTR, and either is enough",
-    ),
-    (
-        "mmio_write32 1121 in interrupt",
-        "the read pointer also goes through the ring's doorbell, and either is enough",
-    ),
-    (
         "write_barrier in interrupt",
         "the interrupt ring's doorbell hands the card no memory; the barrier \
          before every doorbell is for the rings that do",
