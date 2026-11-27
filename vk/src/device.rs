@@ -18,7 +18,20 @@ use super::memory::{Chunk, Heap, PAGE, write_words};
 use super::physical::{PhysicalDevice, SHARE_HANDLES};
 use super::shader::{ComputePipeline, GraphicsPipeline, upload_code};
 use super::sync::{Fence, Semaphore};
-use super::vk_defs::*;
+use super::vk_defs::{
+    VK_ERROR_DEVICE_LOST, VK_ERROR_INITIALIZATION_FAILED, VK_ERROR_INVALID_EXTERNAL_HANDLE,
+    VK_ERROR_OUT_OF_DEVICE_MEMORY, VK_ERROR_TOO_MANY_OBJECTS,
+    VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, VK_PEER_MEMORY_FEATURE_COPY_DST_BIT,
+    VK_PEER_MEMORY_FEATURE_COPY_SRC_BIT, VK_PEER_MEMORY_FEATURE_GENERIC_DST_BIT,
+    VK_PEER_MEMORY_FEATURE_GENERIC_SRC_BIT, VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
+    VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR, VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
+    VK_SUCCESS, VK_TIMEOUT, VkAllocationCallbacks, VkDevice, VkDeviceCreateInfo, VkDeviceMemory,
+    VkDeviceQueueInfo2, VkDeviceSize, VkExportMemoryAllocateInfo,
+    VkExternalMemoryHandleTypeFlagBits, VkFence, VkImportMemoryFdInfoKHR, VkMappedMemoryRange,
+    VkMemoryAllocateInfo, VkMemoryFdPropertiesKHR, VkMemoryGetFdInfoKHR, VkMemoryMapFlags,
+    VkPeerMemoryFeatureFlags, VkPhysicalDevice, VkQueue, VkResult, VkSubmitInfo,
+    VkTimelineSemaphoreSubmitInfo,
+};
 use super::{Shared, advert, preamble, report};
 
 pub(crate) struct CachedTail {

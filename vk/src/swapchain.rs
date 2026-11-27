@@ -7,7 +7,20 @@ use super::handle::{dispatchable, drop_handle, enumerate, handle, new_handle};
 use super::resource::{self, Image};
 use super::surface::{self, FORMATS, Surface};
 use super::sync::{Fence, Semaphore};
-use super::vk_defs::*;
+use super::vk_defs::{
+    VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, VK_ERROR_INITIALIZATION_FAILED, VK_ERROR_OUT_OF_DATE_KHR,
+    VK_ERROR_SURFACE_LOST_KHR, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+    VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_TILING_LINEAR, VK_IMAGE_TYPE_2D, VK_NOT_READY,
+    VK_PRESENT_MODE_FIFO_KHR, VK_SAMPLE_COUNT_1_BIT, VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
+    VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, VK_STRUCTURE_TYPE_IMAGE_SWAPCHAIN_CREATE_INFO_KHR,
+    VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR, VK_SUCCESS,
+    VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR, VK_TIMEOUT, VkAcquireNextImageInfoKHR,
+    VkAllocationCallbacks, VkDevice, VkDeviceMemory, VkExportMemoryAllocateInfo, VkExtent2D,
+    VkExtent3D, VkFence, VkImage, VkImageCreateInfo, VkImageSubresource,
+    VkImageSwapchainCreateInfoKHR, VkMemoryAllocateInfo, VkMemoryGetFdInfoKHR,
+    VkMemoryRequirements, VkPresentInfoKHR, VkQueue, VkResult, VkSemaphore, VkSubresourceLayout,
+    VkSurfaceFormatKHR, VkSwapchainCreateInfoKHR, VkSwapchainKHR,
+};
 use super::wayland::{Buffer, Frame, Plane};
 
 pub(crate) struct Swapchain {

@@ -13,7 +13,13 @@ use super::resource::{Buffer, Image};
 use super::state_defs::{MAX_VBS, index_type};
 use super::vertex::{Bound, IndexBuffer, vertex_table};
 use super::view::ImageView;
-use super::vk_defs::*;
+use super::vk_defs::{
+    VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ERROR_UNKNOWN, VK_RESOLVE_MODE_NONE, VK_STENCIL_FACE_BACK_BIT,
+    VK_STENCIL_FACE_FRONT_BIT, VK_WHOLE_SIZE, VkBool32, VkBuffer, VkClearValue, VkCommandBuffer,
+    VkCompareOp, VkCullModeFlags, VkDeviceSize, VkFrontFace, VkIndexType, VkPrimitiveTopology,
+    VkRect2D, VkRenderingAttachmentInfo, VkRenderingInfo, VkStencilFaceFlags, VkStencilOp,
+    VkViewport,
+};
 
 fn upload_vertex_table(c: &mut CommandBuffer) -> Option<(u64, u32)> {
     let Some(t) = vertex_table(&c.state.draw.vertex_input, &c.state.vertex_buffers) else {
@@ -567,6 +573,12 @@ mod tests {
     use super::super::physical::color_encoding;
     use super::super::resource::{create_image, destroy_image};
     use super::super::view::{create_image_view, destroy_image_view};
+    use super::super::vk_defs::{
+        VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT,
+        VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_TYPE_2D,
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_VIEW_TYPE_2D, VK_SAMPLE_COUNT_1_BIT,
+        VK_SUCCESS, VkExtent3D, VkImageCreateInfo, VkImageViewCreateInfo,
+    };
     use super::*;
 
     /// A mutable sRGB image drawn through a unorm view is drawn as unorm:

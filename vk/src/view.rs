@@ -19,7 +19,26 @@ use super::handle::{dispatchable, drop_handle, handle, new_handle};
 use super::instance::find_in_chain;
 use super::physical::color_encoding;
 use super::resource::{Buffer, Image};
-use super::vk_defs::*;
+use super::vk_defs::{
+    VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK, VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE,
+    VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK, VK_BORDER_COLOR_INT_OPAQUE_BLACK,
+    VK_BORDER_COLOR_INT_OPAQUE_WHITE, VK_COMPARE_OP_ALWAYS, VK_COMPARE_OP_EQUAL,
+    VK_COMPARE_OP_GREATER, VK_COMPARE_OP_GREATER_OR_EQUAL, VK_COMPARE_OP_LESS,
+    VK_COMPARE_OP_LESS_OR_EQUAL, VK_COMPARE_OP_NOT_EQUAL, VK_COMPONENT_SWIZZLE_A,
+    VK_COMPONENT_SWIZZLE_B, VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_ONE,
+    VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_ZERO, VK_ERROR_FEATURE_NOT_PRESENT,
+    VK_ERROR_FORMAT_NOT_SUPPORTED, VK_FILTER_LINEAR, VK_FILTER_NEAREST, VK_IMAGE_VIEW_TYPE_CUBE,
+    VK_IMAGE_VIEW_TYPE_CUBE_ARRAY, VK_REMAINING_MIP_LEVELS,
+    VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT,
+    VK_SAMPLER_MIPMAP_MODE_LINEAR, VK_SAMPLER_REDUCTION_MODE_MAX, VK_SAMPLER_REDUCTION_MODE_MIN,
+    VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE,
+    VK_STRUCTURE_TYPE_SAMPLER_REDUCTION_MODE_CREATE_INFO, VK_SUCCESS, VK_WHOLE_SIZE,
+    VkAllocationCallbacks, VkBufferView, VkBufferViewCreateInfo, VkComponentMapping,
+    VkComponentSwizzle, VkDevice, VkImage, VkImageView, VkImageViewCreateInfo, VkImageViewType,
+    VkResult, VkSampler, VkSamplerCreateInfo, VkSamplerReductionMode,
+    VkSamplerReductionModeCreateInfo, VkSamplerYcbcrConversion, VkSamplerYcbcrConversionCreateInfo,
+};
 
 pub(crate) struct ImageView {
     pub image: VkImage,
@@ -362,6 +381,11 @@ pub(crate) unsafe extern "system" fn destroy_ycbcr_conversion(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vk_defs::{
+        VK_COMPONENT_SWIZZLE_IDENTITY, VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_D32_SFLOAT,
+        VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_VIEW_TYPE_1D_ARRAY,
+        VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_VIEW_TYPE_3D,
+    };
 
     /// A view's mapping picks from the format's swizzle: bgra8 stores r, g,
     /// b, a as channels z, y, x, w, so a view reading (b, one, r, zero)

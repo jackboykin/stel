@@ -8,7 +8,9 @@ use stel_core::platform::field_set;
 use stel_core::reg::Reg;
 
 use super::state_defs::stencil_op;
-use super::vk_defs::*;
+use super::vk_defs::{
+    VK_COMPARE_OP_ALWAYS, VK_COMPARE_OP_NEVER, VK_STENCIL_OP_KEEP, VkCompareOp, VkStencilOp,
+};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct StencilFace {
@@ -204,6 +206,10 @@ pub(crate) fn bias_regs(b: &DepthBias, t: Option<&DepthTarget>) -> ([u32; 5], u3
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vk_defs::{
+        VK_COMPARE_OP_EQUAL, VK_COMPARE_OP_GREATER, VK_COMPARE_OP_GREATER_OR_EQUAL,
+        VK_COMPARE_OP_LESS, VK_COMPARE_OP_LESS_OR_EQUAL, VK_COMPARE_OP_NOT_EQUAL,
+    };
 
     /// `VkCompareOp` counts as the hardware's `CompareFrag` does (mesa's
     /// register database), which is why it is written as it is.

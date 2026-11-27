@@ -17,7 +17,15 @@ use super::device::{Device, Queue};
 use super::handle::{dispatchable, drop_handle, handle, new_handle};
 use super::instance::find_in_chain;
 use super::report;
-use super::vk_defs::*;
+use super::vk_defs::{
+    VK_ERROR_FEATURE_NOT_PRESENT, VK_ERROR_INVALID_EXTERNAL_HANDLE, VK_ERROR_UNKNOWN,
+    VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT, VK_FENCE_CREATE_SIGNALED_BIT, VK_NOT_READY,
+    VK_SEMAPHORE_IMPORT_TEMPORARY_BIT, VK_SEMAPHORE_TYPE_TIMELINE,
+    VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, VK_SUCCESS, VK_TIMEOUT, VkAllocationCallbacks,
+    VkBool32, VkDevice, VkExternalSemaphoreHandleTypeFlagBits, VkFence, VkFenceCreateInfo,
+    VkImportSemaphoreFdInfoKHR, VkResult, VkSemaphore, VkSemaphoreCreateInfo,
+    VkSemaphoreGetFdInfoKHR, VkSemaphoreSignalInfo, VkSemaphoreTypeCreateInfo, VkSemaphoreWaitInfo,
+};
 
 pub(crate) struct Fence {
     queue: *const Queue,

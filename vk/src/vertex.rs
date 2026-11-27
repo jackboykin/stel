@@ -2,7 +2,10 @@ use stel_core::gc::v12_0_rsrc::{SQ_BUF_RSRC_DWORDS, vertex_buffer};
 
 use super::format_defs::format;
 use super::state_defs::{MAX_VBS, MAX_VERTEX_ATTRIBS};
-use super::vk_defs::*;
+use super::vk_defs::{
+    VK_VERTEX_INPUT_RATE_INSTANCE, VkFormat, VkIndexType, VkVertexInputAttributeDescription,
+    VkVertexInputBindingDescription,
+};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Attribute {
@@ -130,6 +133,7 @@ pub(crate) fn vertex_table(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vk_defs::VK_FORMAT_R32G32_SFLOAT;
 
     /// Worked from radv's per-attribute rule and mesa's gfx12 buffer
     /// descriptor: rg32 float at offset 8 of a 20-byte-stride binding with

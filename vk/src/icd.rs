@@ -1,6 +1,6 @@
 use core::ffi::{CStr, c_char, c_void};
 
-use super::vk_defs::*;
+use super::vk_defs::{self, VK_SUCCESS, VkDevice, VkInstance, VkResult};
 use super::{
     cmd, descriptor, device, event, instance, pass, physical, pipeline_cache, query, render,
     resource, shader, surface, swapchain, sync, view,
@@ -19,7 +19,7 @@ macro_rules! table {
             let name = name.to_bytes();
             $(
                 if name == &stringify!($pfn).as_bytes()[4..] {
-                    let f: $pfn = $f;
+                    let f: vk_defs::$pfn = $f;
                     // The loader casts the pointer back to the command's own type.
                     return Some(f as Void);
                 }

@@ -7,7 +7,11 @@ use core::ffi::c_void;
 use super::device::Device;
 use super::handle::{dispatchable, drop_handle, handle, new_handle};
 use super::physical::properties;
-use super::vk_defs::*;
+use super::vk_defs::{
+    VK_INCOMPLETE, VK_PIPELINE_CACHE_HEADER_VERSION_ONE, VK_SUCCESS, VkAllocationCallbacks,
+    VkDevice, VkPipelineCache, VkPipelineCacheCreateInfo, VkPipelineCacheHeaderVersionOne,
+    VkResult,
+};
 
 pub(crate) struct PipelineCache {
     header: VkPipelineCacheHeaderVersionOne,

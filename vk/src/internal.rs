@@ -16,7 +16,19 @@ use super::render::record_draw_on;
 use super::resource::{Buffer, Image};
 use super::shader::{ComputePipeline, GraphicsPipeline, emit_dispatch, upload_code};
 use super::view::{ImageView, image_view, sampler};
-use super::vk_defs::*;
+use super::vk_defs::{
+    VK_COMPARE_OP_ALWAYS, VK_ERROR_FEATURE_NOT_PRESENT, VK_ERROR_FORMAT_NOT_SUPPORTED,
+    VK_ERROR_UNKNOWN, VK_FILTER_LINEAR, VK_FILTER_NEAREST, VK_FORMAT_R8_UINT, VK_FORMAT_R16_UINT,
+    VK_FORMAT_R32_UINT, VK_FORMAT_R32G32_UINT, VK_FORMAT_R32G32B32A32_UINT,
+    VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_VIEW_TYPE_2D_ARRAY,
+    VK_REMAINING_ARRAY_LAYERS, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE, VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+    VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, VkBuffer, VkBufferImageCopy, VkClearAttachment,
+    VkClearColorValue, VkClearDepthStencilValue, VkClearRect, VkCommandBuffer, VkFilter, VkFormat,
+    VkImage, VkImageBlit, VkImageCopy, VkImageLayout, VkImageResolve, VkImageSubresourceLayers,
+    VkImageSubresourceRange, VkImageViewCreateInfo, VkRect2D, VkResult, VkSamplerCreateInfo,
+    VkViewport,
+};
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ClearSpec {

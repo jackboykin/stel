@@ -9,7 +9,23 @@ use super::handle::{drop_handle, handle, new_handle};
 use super::instance::find_in_chain;
 use super::memory::Chunk;
 use super::physical::{MOD_LINEAR, image_format, tiling_of};
-use super::vk_defs::*;
+use super::vk_defs::{
+    VK_ERROR_FEATURE_NOT_PRESENT, VK_ERROR_FORMAT_NOT_SUPPORTED,
+    VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT, VK_IMAGE_ASPECT_STENCIL_BIT,
+    VK_IMAGE_TILING_LINEAR, VK_IMAGE_TYPE_1D, VK_IMAGE_TYPE_2D,
+    VK_STRUCTURE_TYPE_BIND_IMAGE_MEMORY_SWAPCHAIN_INFO_KHR,
+    VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
+    VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS, VK_SUCCESS, VkAllocationCallbacks,
+    VkBindBufferMemoryInfo, VkBindImageMemoryInfo, VkBindImageMemorySwapchainInfoKHR,
+    VkBindSparseInfo, VkBuffer, VkBufferCreateInfo, VkBufferDeviceAddressInfo,
+    VkBufferMemoryRequirementsInfo2, VkDevice, VkDeviceAddress, VkDeviceImageSubresourceInfo,
+    VkDeviceMemory, VkDeviceSize, VkExtent3D, VkFence, VkFormat, VkImage, VkImageCreateInfo,
+    VkImageDrmFormatModifierExplicitCreateInfoEXT, VkImageDrmFormatModifierPropertiesEXT,
+    VkImageMemoryRequirementsInfo2, VkImageSparseMemoryRequirementsInfo2, VkImageSubresource,
+    VkImageSubresource2, VkMemoryDedicatedRequirements, VkMemoryRequirements,
+    VkMemoryRequirements2, VkQueue, VkResult, VkSparseImageMemoryRequirements,
+    VkSparseImageMemoryRequirements2, VkSubresourceLayout, VkSubresourceLayout2,
+};
 
 pub(crate) struct Buffer {
     pub size: u64,
@@ -541,6 +557,7 @@ pub(crate) unsafe extern "system" fn get_device_image_subresource_layout(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vk_defs::{VK_FORMAT_R8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT};
 
     /// A 9-level, 6-layer 256x256 linear r8 image (an addrlib case: levels
     /// from the smallest up, 130,816 bytes a layer): level 2 of layer 3

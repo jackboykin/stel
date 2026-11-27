@@ -3,7 +3,11 @@
 //! the recording rather than letting a query read as answered.
 
 use super::cmd::cb;
-use super::vk_defs::*;
+use super::vk_defs::{
+    VK_ERROR_FEATURE_NOT_PRESENT, VkAllocationCallbacks, VkBuffer, VkCommandBuffer, VkDevice,
+    VkDeviceSize, VkPipelineStageFlagBits, VkQueryControlFlags, VkQueryPool, VkQueryPoolCreateInfo,
+    VkQueryResultFlags, VkResult,
+};
 
 pub(crate) unsafe extern "system" fn create_query_pool(
     _h: VkDevice,

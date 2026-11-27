@@ -5,7 +5,18 @@ use super::format_caps_defs::caps;
 use super::handle::{drop_handle, handle, new_handle, slice};
 use super::instance::find_in_chain;
 use super::render::begin_rendering_on;
-use super::vk_defs::*;
+use super::vk_defs::{
+    VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE, VK_ATTACHMENT_UNUSED,
+    VK_ERROR_UNKNOWN, VK_RESOLVE_MODE_AVERAGE_BIT,
+    VK_STRUCTURE_TYPE_RENDER_PASS_MULTIVIEW_CREATE_INFO,
+    VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, VK_STRUCTURE_TYPE_RENDERING_INFO, VK_SUCCESS,
+    VkAllocationCallbacks, VkAttachmentDescription, VkAttachmentReference, VkAttachmentReference2,
+    VkClearValue, VkCommandBuffer, VkDevice, VkExtent2D, VkFramebuffer, VkFramebufferCreateInfo,
+    VkImageView, VkRect2D, VkRenderPass, VkRenderPassBeginInfo, VkRenderPassCreateInfo,
+    VkRenderPassCreateInfo2, VkRenderPassMultiviewCreateInfo, VkRenderingAreaInfo,
+    VkRenderingAttachmentInfo, VkRenderingInfo, VkResult, VkSubpassBeginInfo, VkSubpassContents,
+    VkSubpassEndInfo,
+};
 
 struct Subpass {
     colors: Vec<u32>,
@@ -369,6 +380,9 @@ pub(crate) unsafe extern "system" fn cmd_end_render_pass2(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vk_defs::{
+        VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_DONT_CARE, VkSubpassDescription,
+    };
 
     #[test]
     fn subpasses_load_with_the_attachments_own_op_once() {

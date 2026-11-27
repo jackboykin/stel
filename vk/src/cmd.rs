@@ -17,7 +17,16 @@ use super::resource::Buffer;
 use super::shader::{ComputePipeline, GraphicsPipeline, Grid, Pipeline, emit_dispatch};
 use super::state_defs::MAX_VBS;
 use super::vertex::{Bound, IndexBuffer};
-use super::vk_defs::*;
+use super::vk_defs::{
+    VK_ERROR_FEATURE_NOT_PRESENT, VK_ERROR_UNKNOWN, VK_PIPELINE_BIND_POINT_COMPUTE,
+    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_SUCCESS, VK_WHOLE_SIZE, VkAllocationCallbacks, VkBuffer,
+    VkBufferCopy, VkBufferMemoryBarrier, VkCommandBuffer, VkCommandBufferAllocateInfo,
+    VkCommandBufferBeginInfo, VkCommandBufferResetFlags, VkCommandPool, VkCommandPoolCreateInfo,
+    VkCommandPoolResetFlags, VkCommandPoolTrimFlags, VkDependencyFlags, VkDescriptorSet, VkDevice,
+    VkDeviceSize, VkEvent, VkImageMemoryBarrier, VkMemoryBarrier, VkPipeline, VkPipelineBindPoint,
+    VkPipelineLayout, VkPipelineStageFlags, VkResult, VkShaderStageFlags,
+};
 use super::{dynamic, report};
 
 pub(crate) struct CommandPool {

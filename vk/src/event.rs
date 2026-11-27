@@ -9,7 +9,10 @@
 use super::device::Device;
 use super::handle::{dispatchable, drop_handle, handle, new_handle};
 use super::memory::{Chunk, PAGE};
-use super::vk_defs::*;
+use super::vk_defs::{
+    VK_EVENT_RESET, VK_EVENT_SET, VK_SUCCESS, VkAllocationCallbacks, VkDevice, VkEvent,
+    VkEventCreateInfo, VkResult,
+};
 
 pub(crate) struct Event {
     word: Chunk,

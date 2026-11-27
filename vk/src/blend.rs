@@ -9,7 +9,14 @@ use stel_core::platform::field_set;
 use stel_core::reg::Reg;
 
 use super::state_defs::{blend_factor, blend_op, logic_op};
-use super::vk_defs::*;
+use super::vk_defs::{
+    VK_BLEND_FACTOR_DST_ALPHA, VK_BLEND_FACTOR_DST_COLOR, VK_BLEND_FACTOR_ONE,
+    VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR,
+    VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_SRC_COLOR, VK_BLEND_FACTOR_SRC1_ALPHA,
+    VK_BLEND_FACTOR_SRC1_COLOR, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD, VK_BLEND_OP_MAX,
+    VK_BLEND_OP_MIN, VK_BLEND_OP_REVERSE_SUBTRACT, VK_BLEND_OP_SUBTRACT, VkBlendFactor, VkBlendOp,
+    VkLogicOp,
+};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Attachment {

@@ -26,7 +26,15 @@ use super::export::PixelExportState;
 use super::shader::{Space, UserData, set_regs, set_sh};
 use super::state_defs::{index_type, polygon_mode, restart_index, topology};
 use super::vertex::{IndexBuffer, VertexInput};
-use super::vk_defs::*;
+use super::vk_defs::{
+    VK_CULL_MODE_BACK_BIT, VK_CULL_MODE_FRONT_BIT, VK_CULL_MODE_NONE, VK_FRONT_FACE_CLOCKWISE,
+    VK_FRONT_FACE_COUNTER_CLOCKWISE, VK_INDEX_TYPE_UINT16, VK_POLYGON_MODE_FILL,
+    VK_POLYGON_MODE_LINE, VK_POLYGON_MODE_POINT, VK_PRIMITIVE_TOPOLOGY_LINE_LIST,
+    VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY, VK_PRIMITIVE_TOPOLOGY_LINE_STRIP,
+    VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY, VK_PRIMITIVE_TOPOLOGY_PATCH_LIST,
+    VK_PRIMITIVE_TOPOLOGY_POINT_LIST, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VkCullModeFlags,
+    VkFrontFace, VkPolygonMode, VkPrimitiveTopology, VkRect2D, VkViewport,
+};
 
 const CONTEXT: Space = Space {
     packet: PACKET3_SET_CONTEXT_REG,
@@ -915,6 +923,12 @@ mod tests {
     use crate::blend::Attachment;
     use crate::depth::{DepthBias, DepthStencil, StencilFace};
     use crate::testing::{navi48, packets};
+    use crate::vk_defs::{
+        VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_OP_ADD,
+        VK_COMPARE_OP_EQUAL, VK_COMPARE_OP_LESS, VK_COMPARE_OP_NOT_EQUAL,
+        VK_STENCIL_OP_DECREMENT_AND_WRAP, VK_STENCIL_OP_INCREMENT_AND_CLAMP, VK_STENCIL_OP_INVERT,
+        VK_STENCIL_OP_KEEP, VK_STENCIL_OP_REPLACE, VK_STENCIL_OP_ZERO, VkExtent2D, VkOffset2D,
+    };
 
     struct Written {
         regs: HashMap<u32, u32>,

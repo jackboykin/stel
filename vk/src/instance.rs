@@ -3,7 +3,11 @@ use std::sync::Arc;
 
 use super::handle::{dispatchable, drop_dispatchable, enumerate, new_dispatchable};
 use super::physical::PhysicalDevice;
-use super::vk_defs::*;
+use super::vk_defs::{
+    VK_ERROR_INITIALIZATION_FAILED, VK_SUCCESS, VkAllocationCallbacks, VkBaseOutStructure,
+    VkExtensionProperties, VkInstance, VkInstanceCreateInfo, VkPhysicalDevice, VkResult,
+    VkStructureType,
+};
 use super::{Shared, report};
 
 pub(crate) struct Instance {

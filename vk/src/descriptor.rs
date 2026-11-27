@@ -10,7 +10,22 @@ use super::handle::{dispatchable, drop_handle, handle, new_handle};
 use super::memory::{Chunk, PAGE, free_run, mark};
 use super::resource::Buffer;
 use super::view::{BufferView, ImageView, Sampler};
-use super::vk_defs::*;
+use super::vk_defs::{
+    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT,
+    VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_DESCRIPTOR_TYPE_SAMPLER,
+    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC,
+    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER,
+    VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,
+    VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, VK_DESCRIPTOR_UPDATE_TEMPLATE_TYPE_DESCRIPTOR_SET,
+    VK_ERROR_FEATURE_NOT_PRESENT, VK_ERROR_FRAGMENTED_POOL, VK_ERROR_OUT_OF_POOL_MEMORY,
+    VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, VK_SUCCESS, VK_WHOLE_SIZE, VkAllocationCallbacks,
+    VkCopyDescriptorSet, VkDescriptorBufferInfo, VkDescriptorImageInfo, VkDescriptorPool,
+    VkDescriptorPoolCreateInfo, VkDescriptorPoolResetFlags, VkDescriptorSet,
+    VkDescriptorSetAllocateInfo, VkDescriptorSetLayout, VkDescriptorSetLayoutCreateInfo,
+    VkDescriptorSetLayoutSupport, VkDescriptorType, VkDescriptorUpdateTemplate,
+    VkDescriptorUpdateTemplateCreateInfo, VkDescriptorUpdateTemplateEntry, VkDevice, VkResult,
+    VkSampler, VkWriteDescriptorSet,
+};
 
 pub(crate) const SLOT: u64 = DESCRIPTOR_SLOT_BYTES as u64;
 const SLOT_DWORDS: usize = SQ_IMG_RSRC_DWORDS;

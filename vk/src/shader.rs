@@ -24,7 +24,15 @@ use super::handle::{dispatchable, drop_handle, handle, new_handle, slice};
 use super::memory::{Chunk, PAGE, write_words};
 use super::physical::{MAX_BOUND_SETS, MAX_PUSH_CONSTANT_BYTES};
 use super::vertex::VertexInput;
-use super::vk_defs::*;
+use super::vk_defs::{
+    VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_SCISSOR_WITH_COUNT, VK_DYNAMIC_STATE_VIEWPORT,
+    VK_DYNAMIC_STATE_VIEWPORT_WITH_COUNT, VK_ERROR_UNKNOWN, VK_SHADER_STAGE_FRAGMENT_BIT,
+    VK_SHADER_STAGE_VERTEX_BIT, VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, VK_SUCCESS,
+    VkAllocationCallbacks, VkComputePipelineCreateInfo, VkDevice, VkGraphicsPipelineCreateInfo,
+    VkPipeline, VkPipelineCache, VkPipelineLayout, VkPipelineLayoutCreateInfo,
+    VkPipelineShaderStageCreateInfo, VkResult, VkShaderModule, VkShaderModuleCreateInfo,
+    VkStencilOpState,
+};
 
 pub(crate) struct ShaderModule {
     pub spirv: Vec<u32>,

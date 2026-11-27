@@ -4,7 +4,23 @@ use std::sync::{Mutex, MutexGuard};
 use super::advert;
 use super::handle::{dispatchable, drop_handle, enumerate, handle, new_handle};
 use super::physical::{PhysicalDevice, image_format_properties, max_extent};
-use super::vk_defs::*;
+use super::vk_defs::{
+    VK_COLOR_SPACE_PASS_THROUGH_EXT, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,
+    VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
+    VK_DEVICE_GROUP_PRESENT_MODE_LOCAL_BIT_KHR, VK_ERROR_SURFACE_LOST_KHR,
+    VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_FORMAT_A2R10G10B10_UNORM_PACK32,
+    VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_SRGB,
+    VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_TILING_LINEAR, VK_IMAGE_TYPE_2D,
+    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT,
+    VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+    VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_MAX_DEVICE_GROUP_SIZE, VK_PRESENT_MODE_FIFO_KHR,
+    VK_PRESENT_MODE_MAILBOX_KHR, VK_SUCCESS, VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR,
+    VkAllocationCallbacks, VkBool32, VkColorSpaceKHR, VkCompositeAlphaFlagsKHR, VkDevice,
+    VkDeviceGroupPresentCapabilitiesKHR, VkDeviceGroupPresentModeFlagsKHR, VkExtent2D, VkFormat,
+    VkImageUsageFlags, VkInstance, VkOffset2D, VkPhysicalDevice, VkPresentModeKHR, VkRect2D,
+    VkResult, VkSurfaceCapabilitiesKHR, VkSurfaceFormatKHR, VkSurfaceKHR,
+    VkWaylandSurfaceCreateInfoKHR,
+};
 use super::wayland::Connection;
 
 pub(crate) struct Surface {
