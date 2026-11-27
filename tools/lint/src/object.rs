@@ -7,7 +7,7 @@
 //! out, the deepest path a thread can take plus the deepest the interrupt can
 //! take on top of it stays under the budget.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::debt;
 
@@ -125,21 +125,33 @@ fn asks(host: &str, problems: &mut Vec<String>) -> Result<(), String> {
             .ok_or_else(|| format!("llvm-nm printed what the lint cannot read: {line}"))?;
         asks.insert(name.to_owned(), 1);
     }
-    let mut sites: BTreeMap<String, usize> = BTreeMap::new();
-    let mut code = false;
+    // A site is a place in the source. A panic is handed where it was called
+    // from, a constant its call loads last, so the copies inlining makes of
+    // one site name one constant and count once.
+    let mut sites: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let (mut code, mut constant) = (false, "");
     for line in tool("llvm-objdump", &["--reloc", "--demangle", host])?.lines() {
         if let Some(section) = line.strip_prefix("RELOCATION RECORDS FOR [") {
             code = section.starts_with(".text")
                 || section.starts_with(".init.text")
                 || section.starts_with(".exit.text");
-        } else if let (true, Some((_, target))) = (code, line.split_once(" R_X86_64_PLT32 ")) {
+            constant = "";
+        } else if let (true, Some((at, target))) = (code, line.split_once(" R_X86_64_PLT32 ")) {
             let name = target
                 .trim_start()
                 .rsplit_once(['-', '+'])
                 .map_or(target, |(name, _addend)| name);
             if debt::PANIC_SITES.iter().any(|(panic, _)| *panic == name) {
-                *sites.entry(name.to_owned()).or_default() += 1;
+                // A call that loads no constant is a site of its own.
+                let from = if constant.is_empty() { at } else { constant };
+                sites
+                    .entry(name.to_owned())
+                    .or_default()
+                    .insert(from.to_owned());
             }
+            constant = "";
+        } else if let (true, Some((_, target))) = (code, line.split_once(" R_X86_64_32S ")) {
+            constant = target.trim_start();
         }
     }
     let panics: BTreeMap<&str, usize> = debt::PANIC_SITES.iter().copied().collect();
@@ -151,7 +163,9 @@ fn asks(host: &str, problems: &mut Vec<String>) -> Result<(), String> {
     debt::ASK.judge(&debt::once(debt::ASKS), &asks, problems);
     debt::PANIC.judge(
         &panics,
-        &sites.iter().map(|(name, n)| (name.as_str(), *n)).collect(),
+        &(sites.iter())
+            .map(|(name, from)| (name.as_str(), from.len()))
+            .collect(),
         problems,
     );
     Ok(())

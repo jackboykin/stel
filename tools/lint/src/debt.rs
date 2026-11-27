@@ -176,19 +176,16 @@ pub(crate) const ASKS: &[&str] = &[
 
 pub(crate) const PANIC: List = List {
     name: "PANIC_SITES in tools/lint/src/debt.rs",
-    what: "a call that panics",
+    what: "a place in the source that can panic",
     instead: "Make the new site total: `checked_`, `wrapping_` or widened arithmetic, `get`, a length the type carries.",
 };
 pub(crate) const PANIC_SITES: &[(&str, usize)] = &[
-    ("core::panicking::panic_bounds_check", 12),
-    (
-        "core::panicking::panic_const::panic_const_add_overflow",
-        100,
-    ),
-    ("core::panicking::panic_const::panic_const_mul_overflow", 11),
+    ("core::panicking::panic_bounds_check", 7),
+    ("core::panicking::panic_const::panic_const_add_overflow", 70),
+    ("core::panicking::panic_const::panic_const_mul_overflow", 7),
     ("core::panicking::panic_const::panic_const_shl_overflow", 1),
-    ("core::panicking::panic_const::panic_const_sub_overflow", 12),
-    ("core::slice::index::slice_index_fail", 52),
+    ("core::panicking::panic_const::panic_const_sub_overflow", 6),
+    ("core::slice::index::slice_index_fail", 7),
 ];
 
 pub(crate) const SURVIVOR: List = List {
