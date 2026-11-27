@@ -5,7 +5,7 @@ use std::ptr;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use stel_core::iface::{IndirectBuffer, Interface, Local, Memory, Queue};
+use stel_core::iface::{Blocks, IndirectBuffer, Interface, Local, Memory, Queue};
 use stel_core::mem::BLOCK_SIZE;
 use stel_core::pm4::Pm4Builder;
 
@@ -159,7 +159,9 @@ fn submit_ib(
 }
 
 fn run_pm4_write_test(card: &mut Local<VfioPlatform>, phases: Phases) -> Result<(), String> {
-    let mem = card.alloc(1).map_err(|e| format!("alloc failed: {e}"))?;
+    let mem = card
+        .alloc(1, Blocks::Any)
+        .map_err(|e| format!("alloc failed: {e}"))?;
     let words = mem.cpu.cast::<u32>();
     for i in 0..TEST_PATTERN.len() {
         // SAFETY: `mem` is live and its cpu view spans its blocks.
@@ -207,11 +209,11 @@ fn run_alloc_checks(card: &mut Local<VfioPlatform>) -> Result<(), String> {
     let e = |what: &'static str| move |err: stel_core::error::Error| format!("{what}: {err}");
     let queue = card.create_queue().map_err(e("create_queue"))?;
 
-    let a = card.alloc(block).map_err(e("alloc"))?;
-    let hole = card.alloc(block).map_err(e("alloc"))?;
-    let c = card.alloc(block).map_err(e("alloc"))?;
+    let a = card.alloc(block, Blocks::Any).map_err(e("alloc"))?;
+    let hole = card.alloc(block, Blocks::Any).map_err(e("alloc"))?;
+    let c = card.alloc(block, Blocks::Any).map_err(e("alloc"))?;
     card.free(hole).map_err(e("free"))?;
-    let d = card.alloc(2 * block).map_err(e("alloc"))?;
+    let d = card.alloc(2 * block, Blocks::Any).map_err(e("alloc"))?;
     let blocks = [card.block_at(d.va), card.block_at(d.va + block)]
         .map(|b| b.ok().flatten().map_or(u32::MAX, |b| b.0));
     let seam = (block / 4) as usize - 2;
@@ -242,7 +244,9 @@ fn run_alloc_checks(card: &mut Local<VfioPlatform>) -> Result<(), String> {
     }
 
     let bytes = card.free_vram().saturating_sub(256 << 20) / block * block;
-    let big = card.alloc(bytes).map_err(e("alloc most of vram"))?;
+    let big = card
+        .alloc(bytes, Blocks::Any)
+        .map_err(e("alloc most of vram"))?;
     let n = bytes / block;
     let probes = [0, n / 2, n - 1].map(|i| i * block + block / 2);
     let mut pm4 = Pm4Builder::new(&mut buf);

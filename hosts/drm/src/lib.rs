@@ -3,17 +3,19 @@ pub mod uapi;
 // The driver's `vk_icd*` exports reach the shared object only if it is linked.
 extern crate stel_vk;
 
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::mem::zeroed;
 use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 use std::time::{Duration, Instant};
 
 use stel_core::error::{Error, ErrorKind};
-use stel_core::iface::{IndirectBuffer, Interface, MAX_QUEUES, Memory, Mode, Queue};
+use stel_core::iface::{Blocks, DrmNodes, IndirectBuffer, Interface, MAX_QUEUES, Memory, Queue};
 use stel_core::mem::PAGE_SIZE;
 use stel_core::props::DeviceProps;
 use stel_core::wire::{
@@ -24,9 +26,10 @@ use stel_core::wire::{
 use crate::uapi::{
     DRM_CLOEXEC, DRM_IOCTL_GEM_CLOSE, DRM_IOCTL_PRIME_FD_TO_HANDLE, DRM_IOCTL_PRIME_HANDLE_TO_FD,
     DRM_IOCTL_VERSION, DRM_RDWR, DrmGemClose, DrmPrimeHandle, DrmVersion, EINTR, EINVAL, EIO,
-    MAP_FAILED, MAP_SHARED, PROT_READ, PROT_WRITE, STEL_IOCTL_ALLOC, STEL_IOCTL_FLUSH_HDP,
-    STEL_IOCTL_INFO, STEL_IOCTL_MEMORY, STEL_IOCTL_QUEUE_CREATE, STEL_IOCTL_QUEUE_DESTROY,
-    STEL_IOCTL_SUBMIT, STEL_IOCTL_WAIT, ioctl_raw, ioctl_retry, mmap, munmap,
+    MAP_FAILED, MAP_SHARED, POLLIN, PROT_READ, PROT_WRITE, PollFd, STEL_IOCTL_ALLOC,
+    STEL_IOCTL_FLUSH_HDP, STEL_IOCTL_INFO, STEL_IOCTL_MEMORY, STEL_IOCTL_QUEUE_CREATE,
+    STEL_IOCTL_QUEUE_DESTROY, STEL_IOCTL_SUBMIT, STEL_IOCTL_WAIT, close, ioctl_raw, ioctl_retry,
+    mmap, munmap, poll,
 };
 
 fn wire_err(what: &'static str, errno: i32, w: &WireError) -> Error {
@@ -75,6 +78,11 @@ pub struct DrmCard {
     file: File,
     props: DeviceProps,
     fence_maps: [Option<*mut c_void>; MAX_QUEUES],
+    /// How many live `Memory` values name each gem handle. Drm gives an
+    /// open one handle per object, so memory of its own that it accepts
+    /// comes back as the handle it already holds; the handle is closed
+    /// when the last of them is freed.
+    held: HashMap<u32, u32>,
 }
 
 // SAFETY: the fd and mmap'd device memory views are valid from any thread;
@@ -138,6 +146,7 @@ impl DrmCard {
             file,
             props,
             fence_maps: [None; MAX_QUEUES],
+            held: HashMap::new(),
         })
     }
 
@@ -157,28 +166,6 @@ impl DrmCard {
 
     pub fn raw_fd(&self) -> RawFd {
         self.file.as_raw_fd()
-    }
-
-    /// Allocate VRAM with explicit `wire::Alloc::flags` (e.g. `ALLOC_CONTIGUOUS`).
-    pub fn alloc_flags(&mut self, bytes: u64, flags: u32) -> Result<Memory, Error> {
-        // SAFETY: zeroed record satisfies unfilled-field checks.
-        let mut req: Alloc = unsafe { zeroed() };
-        req.bytes = bytes;
-        req.flags = flags;
-        // SAFETY: `req` matches `STEL_IOCTL_ALLOC`.
-        if let Err(e) = unsafe { ioctl_retry(self.raw_fd(), STEL_IOCTL_ALLOC, &mut req) } {
-            return Err(wire_err("stel alloc", e, &req.err));
-        }
-        let out = req.out;
-        let cpu = self.mmap_bo(out.bytes, out.map_offset).inspect_err(|_| {
-            let _ = self.gem_close(out.handle);
-        })?;
-        Ok(Memory {
-            va: out.va,
-            bytes: out.bytes,
-            cpu,
-            handle: u64::from(out.handle),
-        })
     }
 
     /// Always invoke `STEL_WAIT` without consulting the user-space fence word first.
@@ -239,6 +226,37 @@ impl DrmCard {
         Ok(ptr.cast())
     }
 
+    fn hold(&mut self, handle: u32) {
+        *self.held.entry(handle).or_insert(0) += 1;
+    }
+
+    fn release(&mut self, handle: u32) -> Result<(), Error> {
+        let Some(n) = self.held.get_mut(&handle) else {
+            return Err(ErrorKind::InvalidArgument.at("held gem handle", handle, 0u8));
+        };
+        *n -= 1;
+        if *n > 0 {
+            return Ok(());
+        }
+        self.held.remove(&handle);
+        self.gem_close(handle)
+    }
+
+    fn view(&mut self, handle: u32, va: u64, bytes: u64, map_offset: u64) -> Result<Memory, Error> {
+        match self.mmap_bo(bytes, map_offset) {
+            Ok(cpu) => Ok(Memory {
+                va,
+                bytes,
+                cpu,
+                handle: u64::from(handle),
+            }),
+            Err(e) => {
+                let _ = self.release(handle);
+                Err(e)
+            }
+        }
+    }
+
     fn gem_close(&self, handle: u32) -> Result<(), Error> {
         let mut req = DrmGemClose { handle, pad: 0 };
         // SAFETY: `req` matches `DRM_IOCTL_GEM_CLOSE`.
@@ -274,8 +292,21 @@ impl Interface for DrmCard {
         }
     }
 
-    fn alloc(&mut self, bytes: u64) -> Result<Memory, Error> {
-        self.alloc_flags(bytes, 0)
+    fn alloc(&mut self, bytes: u64, blocks: Blocks) -> Result<Memory, Error> {
+        // SAFETY: zeroed record satisfies unfilled-field checks.
+        let mut req: Alloc = unsafe { zeroed() };
+        req.bytes = bytes;
+        req.flags = match blocks {
+            Blocks::Any => 0,
+            Blocks::Adjacent => wire::ALLOC_CONTIGUOUS,
+        };
+        // SAFETY: `req` matches `STEL_IOCTL_ALLOC`.
+        if let Err(e) = unsafe { ioctl_retry(self.raw_fd(), STEL_IOCTL_ALLOC, &mut req) } {
+            return Err(wire_err("stel alloc", e, &req.err));
+        }
+        let out = req.out;
+        self.hold(out.handle);
+        self.view(out.handle, out.va, out.bytes, out.map_offset)
     }
 
     fn free(&mut self, mem: Memory) -> Result<(), Error> {
@@ -283,7 +314,7 @@ impl Interface for DrmCard {
             // SAFETY: `mem.cpu` was mapped with length `mem.bytes` in `alloc`/`accept`.
             unsafe { munmap(mem.cpu.cast(), mem.bytes as usize) };
         }
-        self.gem_close(mem.handle as u32)
+        self.release(mem.handle as u32)
     }
 
     fn share(&mut self, mem: &Memory) -> Result<u64, Error> {
@@ -307,25 +338,22 @@ impl Interface for DrmCard {
         // SAFETY: `prime` matches `DRM_IOCTL_PRIME_FD_TO_HANDLE`.
         unsafe { ioctl_retry(self.raw_fd(), DRM_IOCTL_PRIME_FD_TO_HANDLE, &mut prime) }
             .map_err(|e| ErrorKind::PlatformIo.at("prime fd to handle", name, e as u32))?;
+        self.hold(prime.handle);
 
         // SAFETY: zeroed record with only `at.handle` filled.
         let mut mem: WireMemory = unsafe { zeroed() };
         mem.at.handle = prime.handle;
         // SAFETY: `mem` matches `STEL_IOCTL_MEMORY`.
         if let Err(e) = unsafe { ioctl_retry(self.raw_fd(), STEL_IOCTL_MEMORY, &mut mem) } {
-            let _ = self.gem_close(prime.handle);
+            let _ = self.release(prime.handle);
             return Err(wire_err("stel memory", e, &mem.err));
         }
         let at = mem.at;
-        let cpu = self.mmap_bo(at.bytes, at.map_offset).inspect_err(|_| {
-            let _ = self.gem_close(prime.handle);
-        })?;
-        Ok(Memory {
-            va: at.va,
-            bytes: at.bytes,
-            cpu,
-            handle: u64::from(at.handle),
-        })
+        let mem = self.view(prime.handle, at.va, at.bytes, at.map_offset)?;
+        // The handle holds the dma-buf now, so the name is done with.
+        // SAFETY: the caller handed over `name`, an fd, consumed on success.
+        unsafe { close(name as i32) };
+        Ok(mem)
     }
 
     fn create_queue(&mut self) -> Result<Queue, Error> {
@@ -433,13 +461,63 @@ impl Interface for DrmCard {
         Ok(())
     }
 
-    fn mode(&self) -> Option<Mode> {
-        None
+    fn wait_file(&mut self, name: u64) -> Result<(), Error> {
+        let fd = i32::try_from(name)
+            .map_err(|_| ErrorKind::InvalidArgument.at("sync file fd", name, 0u8))?;
+        let mut p = PollFd {
+            fd,
+            events: POLLIN,
+            revents: 0,
+        };
+        loop {
+            // SAFETY: one valid `pollfd`; no timeout.
+            if unsafe { poll(&mut p, 1, -1) } >= 0 {
+                break;
+            }
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() != Some(EINTR) {
+                return Err(os_err("poll sync file", &err));
+            }
+        }
+        if p.revents & POLLIN == 0 {
+            return Err(ErrorKind::InvalidArgument.at("sync file poll", name, p.revents as u16));
+        }
+        // SAFETY: the caller handed over `fd`, consumed on success.
+        unsafe { close(fd) };
+        Ok(())
     }
 
-    fn flip(&mut self, va: u64) -> Result<(), Error> {
-        Err(ErrorKind::Unsupported.at("flip", va, 0u8))
+    fn drm(&self) -> Option<DrmNodes> {
+        drm_nodes(&self.file)
     }
+}
+
+/// A device number's major and minor, as glibc encodes them (`sysmacros.h`).
+fn major_minor(dev: u64) -> (u32, u32) {
+    let major = ((dev >> 8) & 0xfff) | ((dev >> 32) & !0xfff);
+    let minor = (dev & 0xff) | ((dev >> 12) & !0xff);
+    (major as u32, minor as u32)
+}
+
+fn drm_nodes(file: &File) -> Option<DrmNodes> {
+    let (major, minor) = major_minor(file.metadata().ok()?.rdev());
+    let dir = format!("/sys/dev/char/{major}:{minor}/device/drm");
+    let mut nodes = DrmNodes::default();
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let slot = if name.starts_with("renderD") {
+            &mut nodes.render
+        } else if name.starts_with("card") {
+            &mut nodes.primary
+        } else {
+            continue;
+        };
+        let dev = std::fs::read_to_string(entry.path().join("dev")).ok()?;
+        let (a, b) = dev.trim().split_once(':')?;
+        *slot = Some((a.parse().ok()?, b.parse().ok()?));
+    }
+    Some(nodes)
 }
 
 impl DrmCard {

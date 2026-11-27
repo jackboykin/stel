@@ -21,6 +21,7 @@ pub const VK_REMAINING_MIP_LEVELS: u32 = !0;
 pub const VK_REMAINING_ARRAY_LAYERS: u32 = !0;
 pub const VK_LOD_CLAMP_NONE: f32 = 1000.0;
 pub const VK_ATTACHMENT_UNUSED: u32 = !0;
+pub const VK_QUEUE_FAMILY_FOREIGN_EXT: u32 = !2;
 pub const VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_get_physical_device_properties2";
 pub const VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_SPEC_VERSION: u32 = 2;
 pub const VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_timeline_semaphore";
@@ -63,6 +64,20 @@ pub const VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_
 pub const VK_KHR_EXTERNAL_MEMORY_FD_SPEC_VERSION: u32 = 1;
 pub const VK_KHR_MULTIVIEW_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_multiview";
 pub const VK_KHR_MULTIVIEW_SPEC_VERSION: u32 = 1;
+pub const VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME: &core::ffi::CStr = c"VK_EXT_external_memory_dma_buf";
+pub const VK_EXT_EXTERNAL_MEMORY_DMA_BUF_SPEC_VERSION: u32 = 1;
+pub const VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME: &core::ffi::CStr = c"VK_EXT_image_drm_format_modifier";
+pub const VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_SPEC_VERSION: u32 = 2;
+pub const VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME: &core::ffi::CStr = c"VK_EXT_queue_family_foreign";
+pub const VK_EXT_QUEUE_FAMILY_FOREIGN_SPEC_VERSION: u32 = 1;
+pub const VK_EXT_PHYSICAL_DEVICE_DRM_EXTENSION_NAME: &core::ffi::CStr = c"VK_EXT_physical_device_drm";
+pub const VK_EXT_PHYSICAL_DEVICE_DRM_SPEC_VERSION: u32 = 1;
+pub const VK_KHR_EXTERNAL_SEMAPHORE_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_external_semaphore";
+pub const VK_KHR_EXTERNAL_SEMAPHORE_SPEC_VERSION: u32 = 1;
+pub const VK_KHR_EXTERNAL_SEMAPHORE_CAPABILITIES_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_external_semaphore_capabilities";
+pub const VK_KHR_EXTERNAL_SEMAPHORE_CAPABILITIES_SPEC_VERSION: u32 = 1;
+pub const VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_external_semaphore_fd";
+pub const VK_KHR_EXTERNAL_SEMAPHORE_FD_SPEC_VERSION: u32 = 1;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -2712,6 +2727,29 @@ pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO: VkStruct
 pub const VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES: VkStructureType = 1000071001;
 pub const VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO: VkStructureType = 1000072002;
 pub const VK_STRUCTURE_TYPE_RENDER_PASS_MULTIVIEW_CREATE_INFO: VkStructureType = 1000053000;
+pub const VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR: VkStructureType = 1000074002;
+pub const VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR: VkStructureType = 1000074001;
+pub const VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT: VkStructureType = 1000158000;
+pub const VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_2_EXT: VkStructureType = 1000158006;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT: VkStructureType = 1000158002;
+pub const VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT: VkStructureType = 1000158003;
+pub const VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT: VkStructureType = 1000158004;
+pub const VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT: VkStructureType = 1000158005;
+pub const VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT: VkImageTiling = 1000158000;
+pub const VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT: VkExternalMemoryHandleTypeFlagBits = 1;
+pub const VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT: VkExternalMemoryHandleTypeFlagBits = 512;
+pub const VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT: VkExternalMemoryFeatureFlagBits = 2;
+pub const VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT: VkExternalMemoryFeatureFlagBits = 4;
+pub const VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR: VkStructureType = 1000079000;
+pub const VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR: VkStructureType = 1000079001;
+pub const VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO: VkStructureType = 1000077000;
+pub const VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT: VkExternalSemaphoreFeatureFlagBits = 1;
+pub const VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT: VkExternalSemaphoreFeatureFlagBits = 2;
+pub const VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT: VkExternalSemaphoreHandleTypeFlagBits = 16;
+pub const VK_SEMAPHORE_IMPORT_TEMPORARY_BIT: VkSemaphoreImportFlagBits = 1;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT: VkStructureType = 1000353000;
+pub const VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT: VkResult = -1000158000;
+pub const VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT: VkImageAspectFlagBits = 128;
 
 pub type PFN_vkCreateInstance = unsafe extern "system" fn(pCreateInfo: *const VkInstanceCreateInfo, pAllocator: *const VkAllocationCallbacks, pInstance: *mut VkInstance) -> VkResult;
 pub type PFN_vkDestroyInstance = unsafe extern "system" fn(instance: VkInstance, pAllocator: *const VkAllocationCallbacks);
@@ -3039,11 +3077,14 @@ pub const REQUIRES: &[Require] = &[
     Require { by: "VK_KHR_maintenance1", depends: "", instance: &[], device: &["vkTrimCommandPoolKHR"] },
     Require { by: "VK_KHR_external_memory_capabilities", depends: "", instance: &["vkGetPhysicalDeviceExternalBufferPropertiesKHR"], device: &[] },
     Require { by: "VK_KHR_external_memory_fd", depends: "", instance: &[], device: &["vkGetMemoryFdKHR", "vkGetMemoryFdPropertiesKHR"] },
+    Require { by: "VK_KHR_external_semaphore_capabilities", depends: "", instance: &["vkGetPhysicalDeviceExternalSemaphorePropertiesKHR"], device: &[] },
+    Require { by: "VK_KHR_external_semaphore_fd", depends: "", instance: &[], device: &["vkImportSemaphoreFdKHR", "vkGetSemaphoreFdKHR"] },
     Require { by: "VK_KHR_descriptor_update_template", depends: "", instance: &[], device: &["vkCreateDescriptorUpdateTemplateKHR", "vkDestroyDescriptorUpdateTemplateKHR", "vkUpdateDescriptorSetWithTemplateKHR"] },
     Require { by: "VK_KHR_descriptor_update_template", depends: "VK_KHR_push_descriptor", instance: &[], device: &["vkCmdPushDescriptorSetWithTemplateKHR"] },
     Require { by: "VK_KHR_create_renderpass2", depends: "", instance: &[], device: &["vkCreateRenderPass2KHR", "vkCmdBeginRenderPass2KHR", "vkCmdNextSubpass2KHR", "vkCmdEndRenderPass2KHR"] },
     Require { by: "VK_KHR_get_memory_requirements2", depends: "", instance: &[], device: &["vkGetImageMemoryRequirements2KHR", "vkGetBufferMemoryRequirements2KHR", "vkGetImageSparseMemoryRequirements2KHR"] },
     Require { by: "VK_KHR_bind_memory2", depends: "", instance: &[], device: &["vkBindBufferMemory2KHR", "vkBindImageMemory2KHR"] },
+    Require { by: "VK_EXT_image_drm_format_modifier", depends: "", instance: &[], device: &["vkGetImageDrmFormatModifierPropertiesEXT"] },
     Require { by: "VK_KHR_maintenance3", depends: "", instance: &[], device: &["vkGetDescriptorSetLayoutSupportKHR"] },
     Require { by: "VK_KHR_timeline_semaphore", depends: "", instance: &[], device: &["vkGetSemaphoreCounterValueKHR", "vkWaitSemaphoresKHR", "vkSignalSemaphoreKHR"] },
     Require { by: "VK_EXT_extended_dynamic_state", depends: "", instance: &[], device: &["vkCmdSetCullModeEXT", "vkCmdSetFrontFaceEXT", "vkCmdSetPrimitiveTopologyEXT", "vkCmdSetViewportWithCountEXT", "vkCmdSetScissorWithCountEXT", "vkCmdBindVertexBuffers2EXT", "vkCmdSetDepthTestEnableEXT", "vkCmdSetDepthWriteEnableEXT", "vkCmdSetDepthCompareOpEXT", "vkCmdSetDepthBoundsTestEnableEXT", "vkCmdSetStencilTestEnableEXT", "vkCmdSetStencilOpEXT"] },
@@ -3345,18 +3386,25 @@ pub const EXTENSION_DEPENDS: &[(&str, &str)] = &[
     ("VK_KHR_external_memory_capabilities", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_KHR_external_memory", "VK_KHR_external_memory_capabilities,VK_VERSION_1_1"),
     ("VK_KHR_external_memory_fd", "VK_KHR_external_memory,VK_VERSION_1_1"),
+    ("VK_KHR_external_semaphore_capabilities", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
+    ("VK_KHR_external_semaphore", "VK_KHR_external_semaphore_capabilities"),
+    ("VK_KHR_external_semaphore_fd", "VK_KHR_external_semaphore,VK_VERSION_1_1"),
     ("VK_KHR_descriptor_update_template", ""),
     ("VK_KHR_create_renderpass2", "(VK_KHR_multiview+VK_KHR_maintenance2),VK_VERSION_1_1"),
     ("VK_KHR_maintenance2", ""),
+    ("VK_EXT_external_memory_dma_buf", "VK_KHR_external_memory_fd"),
+    ("VK_EXT_queue_family_foreign", "VK_KHR_external_memory,VK_VERSION_1_1"),
     ("VK_KHR_dedicated_allocation", "VK_KHR_get_memory_requirements2,VK_VERSION_1_1"),
     ("VK_KHR_get_memory_requirements2", ""),
     ("VK_KHR_image_format_list", ""),
     ("VK_KHR_bind_memory2", ""),
+    ("VK_EXT_image_drm_format_modifier", "(((VK_KHR_bind_memory2+VK_KHR_get_physical_device_properties2+VK_KHR_sampler_ycbcr_conversion),VK_VERSION_1_1)+VK_KHR_image_format_list),VK_VERSION_1_2"),
     ("VK_KHR_maintenance3", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_KHR_depth_stencil_resolve", "VK_KHR_create_renderpass2,VK_VERSION_1_2"),
     ("VK_KHR_timeline_semaphore", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_EXT_extended_dynamic_state", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_EXT_robustness2", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
+    ("VK_EXT_physical_device_drm", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_KHR_maintenance5", "(VK_VERSION_1_1+VK_KHR_dynamic_rendering),VK_VERSION_1_3"),
     ("VK_KHR_robustness2", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
 ];

@@ -4,7 +4,8 @@
 //! semaphore, timeline or binary, is a list of (value, sequence number)
 //! points plus the last value the host signalled: its value is the highest
 //! of those whose submission has completed. Binary semaphores are timelines
-//! whose every signal is the next value.
+//! whose every signal is the next value. A binary semaphore crosses a
+//! process as a sync file, waited out on the cpu either way.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -12,6 +13,7 @@ use std::time::{Duration, Instant};
 use super::device::{Device, Queue};
 use super::handle::{dispatchable, drop_handle, handle, new_handle};
 use super::instance::find_in_chain;
+use super::report;
 use super::vk_defs::*;
 
 pub struct Fence {
@@ -333,6 +335,61 @@ pub unsafe extern "system" fn wait_semaphores(
             Ok(false) => return VK_TIMEOUT,
             Err(r) => return r,
         }
+    }
+    VK_SUCCESS
+}
+
+pub const SYNC_FD: VkExternalSemaphoreHandleTypeFlagBits =
+    VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
+
+/// No kernel object stands for a point on the queue, so the signal the
+/// export carries is waited out here and the payload goes out as `-1`,
+/// which a signalled semaphore may export as (Vulkan 1.4.363,
+/// `synchronization.adoc:5233-5238`, a note).
+pub unsafe extern "system" fn get_semaphore_fd(
+    _h: VkDevice,
+    info: *const VkSemaphoreGetFdInfoKHR,
+    fd: *mut i32,
+) -> VkResult {
+    // SAFETY: valid info naming this driver's semaphore; valid out pointer.
+    unsafe {
+        let s = handle::<Semaphore>((*info).semaphore);
+        let last = s.lock().last;
+        match s.host_wait(last, None) {
+            Ok(_) => {
+                *fd = -1;
+                VK_SUCCESS
+            }
+            Err(r) => r,
+        }
+    }
+}
+
+/// A sync file's payload, imported temporarily, is waited out at once: a
+/// sync file stands for work already submitted, which finishes without
+/// anything this process does next. `-1` is a payload already signalled.
+pub unsafe extern "system" fn import_semaphore_fd(
+    h: VkDevice,
+    info: *const VkImportSemaphoreFdInfoKHR,
+) -> VkResult {
+    // SAFETY: this driver's device; valid info naming its semaphore.
+    unsafe {
+        let i = &*info;
+        if i.handleType != SYNC_FD || i.flags & VK_SEMAPHORE_IMPORT_TEMPORARY_BIT == 0 {
+            return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+        }
+        if i.fd >= 0
+            && let Err(e) = dispatchable::<Device>(h)
+                .shared
+                .card()
+                .wait_file(i.fd as u64)
+        {
+            report("waiting on an imported sync file", &e);
+            return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+        }
+        let mut st = handle::<Semaphore>(i.semaphore).lock();
+        st.last += 1;
+        st.host = st.last;
     }
     VK_SUCCESS
 }

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use stel_core::error::{Error, ErrorKind};
-use stel_core::iface::{IndirectBuffer, Interface, Local, Memory, Mode, Queue};
+use stel_core::iface::{Blocks, IndirectBuffer, Interface, Local, Memory, Queue};
 use stel_core::props::DeviceProps;
 
 use crate::vfio::VfioPlatform;
@@ -103,17 +103,11 @@ impl Interface for Opened {
     fn free_vram(&self) -> u64 {
         self.card.as_ref().expect("open").free_vram()
     }
-    fn alloc(&mut self, bytes: u64) -> Result<Memory, Error> {
-        self.card().alloc(bytes)
+    fn alloc(&mut self, bytes: u64, blocks: Blocks) -> Result<Memory, Error> {
+        self.card().alloc(bytes, blocks)
     }
     fn free(&mut self, mem: Memory) -> Result<(), Error> {
         self.card().free(mem)
-    }
-    fn share(&mut self, mem: &Memory) -> Result<u64, Error> {
-        self.card().share(mem)
-    }
-    fn accept(&mut self, name: u64) -> Result<Memory, Error> {
-        self.card().accept(name)
     }
     fn create_queue(&mut self) -> Result<Queue, Error> {
         self.card().create_queue()
@@ -154,12 +148,6 @@ impl Interface for Opened {
     }
     fn flush_hdp(&mut self) -> Result<(), Error> {
         self.card().flush_hdp()
-    }
-    fn mode(&self) -> Option<Mode> {
-        self.card.as_ref().expect("open").mode()
-    }
-    fn flip(&mut self, va: u64) -> Result<(), Error> {
-        self.card().flip(va)
     }
 }
 

@@ -1,10 +1,14 @@
 /* Drive OpenGL ES 2 through mesa's EGL on the surfaceless platform and
  * judge what comes back: a clear, a triangle and a sampled texture drawn
- * into a framebuffer object and read back. With MESA_LOADER_DRIVER_OVERRIDE=zink and stel's
+ * into a framebuffer object and read back, then that target exported as a
+ * dma-buf, imported again and sampled, as a compositor takes a client's
+ * buffer. With MESA_LOADER_DRIVER_OVERRIDE=zink and stel's
  * icd as the only Vulkan driver, this is zink running on stel. */
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES2/gl2.h>
+#include <GLES2/gl2ext.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -41,6 +45,80 @@ static int near(const unsigned char *p, int r, int g, int b, int a) {
         if (p[i] - want[i] > 2 || want[i] - p[i] > 2)
             return 0;
     return 1;
+}
+
+static int quadrants(unsigned char px[H][W][4], const char *name) {
+    char what[128];
+    snprintf(what, sizeof what, "%s: %d,%d,%d %d,%d,%d %d,%d,%d %d,%d,%d", name,
+             px[16][16][0], px[16][16][1], px[16][16][2], px[16][48][0], px[16][48][1],
+             px[16][48][2], px[48][16][0], px[48][16][1], px[48][16][2], px[48][48][0],
+             px[48][48][1], px[48][48][2]);
+    int ok = near(px[16][16], 255, 0, 0, 255) && near(px[16][48], 0, 255, 0, 255) &&
+             near(px[48][16], 0, 0, 255, 255) && near(px[48][48], 255, 255, 255, 255);
+    check(ok, what);
+    return ok;
+}
+
+/* Export the texture `src` as a dma-buf, import that as a new texture, and
+ * draw it with the bound program into a fresh target, which must read back
+ * as the quadrants. */
+static void dmabuf_roundtrip(EGLDisplay dpy, EGLContext ctx, GLuint src) {
+    PFNEGLCREATEIMAGEKHRPROC create_image =
+        (PFNEGLCREATEIMAGEKHRPROC)eglGetProcAddress("eglCreateImageKHR");
+    PFNEGLEXPORTDMABUFIMAGEQUERYMESAPROC export_query =
+        (PFNEGLEXPORTDMABUFIMAGEQUERYMESAPROC)eglGetProcAddress("eglExportDMABUFImageQueryMESA");
+    PFNEGLEXPORTDMABUFIMAGEMESAPROC export_image =
+        (PFNEGLEXPORTDMABUFIMAGEMESAPROC)eglGetProcAddress("eglExportDMABUFImageMESA");
+    PFNGLEGLIMAGETARGETTEXTURE2DOESPROC target_texture =
+        (PFNGLEGLIMAGETARGETTEXTURE2DOESPROC)eglGetProcAddress("glEGLImageTargetTexture2DOES");
+    if (!create_image || !export_query || !export_image || !target_texture) {
+        check(0, "dma-buf: egl image entry points");
+        return;
+    }
+    EGLImageKHR out = create_image(dpy, ctx, EGL_GL_TEXTURE_2D_KHR,
+                                   (EGLClientBuffer)(uintptr_t)src, NULL);
+    int fourcc = 0, planes = 0, fd = -1;
+    EGLint stride = 0, offset = 0;
+    EGLuint64KHR modifier = 0;
+    int exported = out != EGL_NO_IMAGE_KHR &&
+                   export_query(dpy, out, &fourcc, &planes, &modifier) && planes == 1 &&
+                   export_image(dpy, out, &fd, &stride, &offset) && fd >= 0;
+    char what[160];
+    snprintf(what, sizeof what, "dma-buf export: fourcc=%.4s planes=%d modifier=0x%llx stride=%d "
+             "offset=%d (egl 0x%x)", (char *)&fourcc, planes, (unsigned long long)modifier, stride,
+             offset, eglGetError());
+    check(exported, what);
+    if (!exported)
+        return;
+    const EGLint attrs[] = {
+        EGL_WIDTH, W, EGL_HEIGHT, H, EGL_LINUX_DRM_FOURCC_EXT, fourcc,
+        EGL_DMA_BUF_PLANE0_FD_EXT, fd, EGL_DMA_BUF_PLANE0_OFFSET_EXT, offset,
+        EGL_DMA_BUF_PLANE0_PITCH_EXT, stride,
+        EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT, (EGLint)(modifier & 0xffffffff),
+        EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT, (EGLint)(modifier >> 32), EGL_NONE};
+    EGLImageKHR in = create_image(dpy, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, NULL, attrs);
+    snprintf(what, sizeof what, "dma-buf import (egl 0x%x)", eglGetError());
+    check(in != EGL_NO_IMAGE_KHR, what);
+    if (in == EGL_NO_IMAGE_KHR)
+        return;
+
+    GLuint imported, target, fbo;
+    glGenTextures(1, &imported);
+    glBindTexture(GL_TEXTURE_2D, imported);
+    target_texture(GL_TEXTURE_2D, in);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glGenTextures(1, &target);
+    glBindTexture(GL_TEXTURE_2D, target);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target, 0);
+    glBindTexture(GL_TEXTURE_2D, imported);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    static unsigned char px[H][W][4];
+    read_px(px);
+    quadrants(px, "dma-buf sampled");
 }
 
 int main(void) {
@@ -152,13 +230,8 @@ int main(void) {
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, 0);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     read_px(px);
-    snprintf(what, sizeof what, "texture: %d,%d,%d %d,%d,%d %d,%d,%d %d,%d,%d",
-             px[16][16][0], px[16][16][1], px[16][16][2], px[16][48][0], px[16][48][1],
-             px[16][48][2], px[48][16][0], px[48][16][1], px[48][16][2], px[48][48][0],
-             px[48][48][1], px[48][48][2]);
-    check(near(px[16][16], 255, 0, 0, 255) && near(px[16][48], 0, 255, 0, 255) &&
-              near(px[48][16], 0, 0, 255, 255) && near(px[48][48], 255, 255, 255, 255),
-          what);
+    quadrants(px, "texture");
+    dmabuf_roundtrip(dpy, ctx, tex);
 
     eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     eglDestroyContext(dpy, ctx);

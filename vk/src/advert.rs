@@ -61,6 +61,11 @@ pub const INSTANCE_EXTENSIONS: &[Extension] = &[
         VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_SPEC_VERSION,
         Unproven,
     ),
+    ext(
+        VK_KHR_EXTERNAL_SEMAPHORE_CAPABILITIES_EXTENSION_NAME,
+        VK_KHR_EXTERNAL_SEMAPHORE_CAPABILITIES_SPEC_VERSION,
+        Unproven,
+    ),
 ];
 
 pub const DEVICE_EXTENSIONS: &[Extension] = &[
@@ -144,10 +149,8 @@ pub const DEVICE_EXTENSIONS: &[Extension] = &[
         VK_EXT_EXTENDED_DYNAMIC_STATE_SPEC_VERSION,
         Proven,
     ),
-    // No handle type is offered until the driver shares memory through the
-    // interface (`get_external_buffer_properties`, `get_image_format_properties2`),
-    // so nothing is exported or imported yet. zink asks for the extension
-    // on its drm path whether or not it shares.
+    // Memory crosses a process as a dma-buf, through the host's share and
+    // accept; a host without them refuses at allocation.
     ext(
         VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME,
         VK_KHR_EXTERNAL_MEMORY_SPEC_VERSION,
@@ -156,6 +159,41 @@ pub const DEVICE_EXTENSIONS: &[Extension] = &[
     ext(
         VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
         VK_KHR_EXTERNAL_MEMORY_FD_SPEC_VERSION,
+        Unproven,
+    ),
+    ext(
+        VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME,
+        VK_EXT_EXTERNAL_MEMORY_DMA_BUF_SPEC_VERSION,
+        Unproven,
+    ),
+    ext(
+        VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME,
+        VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_SPEC_VERSION,
+        Unproven,
+    ),
+    // A barrier names no queue family: handing memory to a foreign one
+    // is the same barrier as any other.
+    ext(
+        VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME,
+        VK_EXT_QUEUE_FAMILY_FOREIGN_SPEC_VERSION,
+        Unproven,
+    ),
+    // A binary semaphore crosses as a sync file, waited out on the cpu
+    // (`sync.rs`). zink calls these for every batch touching a shared
+    // image whether they are offered or not.
+    ext(
+        VK_KHR_EXTERNAL_SEMAPHORE_EXTENSION_NAME,
+        VK_KHR_EXTERNAL_SEMAPHORE_SPEC_VERSION,
+        Unproven,
+    ),
+    ext(
+        VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME,
+        VK_KHR_EXTERNAL_SEMAPHORE_FD_SPEC_VERSION,
+        Unproven,
+    ),
+    ext(
+        VK_EXT_PHYSICAL_DEVICE_DRM_EXTENSION_NAME,
+        VK_EXT_PHYSICAL_DEVICE_DRM_SPEC_VERSION,
         Unproven,
     ),
     ext(

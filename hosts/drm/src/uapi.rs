@@ -16,6 +16,8 @@ pub const PROT_WRITE: c_int = 2;
 pub const MAP_SHARED: c_int = 0x01;
 pub const MAP_FAILED: *mut c_void = !0usize as *mut c_void;
 
+pub const POLLIN: i16 = 0x1;
+
 pub const DRM_RDWR: u32 = 0x2;
 pub const DRM_CLOEXEC: u32 = 0x80000;
 
@@ -77,6 +79,13 @@ pub struct DrmPrimeHandle {
     pub fd: i32,
 }
 
+#[repr(C)]
+pub struct PollFd {
+    pub fd: c_int,
+    pub events: i16,
+    pub revents: i16,
+}
+
 pub const DRM_IOCTL_VERSION: c_ulong = drm_iowr::<DrmVersion>(0x00);
 pub const DRM_IOCTL_GEM_CLOSE: c_ulong = drm_iow::<DrmGemClose>(0x09);
 pub const DRM_IOCTL_PRIME_HANDLE_TO_FD: c_ulong = drm_iowr::<DrmPrimeHandle>(0x2d);
@@ -104,6 +113,7 @@ unsafe extern "C" {
     pub fn munmap(addr: *mut c_void, length: usize) -> c_int;
     pub fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
     pub fn close(fd: c_int) -> c_int;
+    pub fn poll(fds: *mut PollFd, nfds: c_ulong, timeout: c_int) -> c_int;
 }
 
 /// Issue one raw ioctl, returning `Ok(())` or the raw errno.

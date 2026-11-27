@@ -15,6 +15,7 @@ use super::internal::buffer_copies;
 use super::state_defs::{
     IMAGE_MAX_ARRAY_LAYERS, IMAGE_MAX_DEPTH, IMAGE_MAX_HEIGHT, IMAGE_MAX_WIDTH, radv_limits,
 };
+use super::sync::SYNC_FD;
 use super::vk_defs::*;
 use super::{Shared, advert};
 
@@ -177,6 +178,18 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
                 v.deviceUUID[6..8].copy_from_slice(&p.device_id.to_le_bytes());
                 v.driverUUID[..4].copy_from_slice(b"stel");
                 v.driverUUID[4..6].copy_from_slice(&[p.isa.gfx_major, p.isa.gfx_minor]);
+                put(s, v);
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT => {
+                let mut v: VkPhysicalDeviceDrmPropertiesEXT = core::mem::zeroed();
+                let nodes = shared.card().drm().unwrap_or_default();
+                if let Some((major, minor)) = nodes.primary {
+                    (v.hasPrimary, v.primaryMajor, v.primaryMinor) =
+                        (1, major as i64, minor as i64);
+                }
+                if let Some((major, minor)) = nodes.render {
+                    (v.hasRender, v.renderMajor, v.renderMinor) = (1, major as i64, minor as i64);
+                }
                 put(s, v);
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES => {
@@ -576,8 +589,80 @@ pub unsafe extern "system" fn get_format_properties2(
     format: VkFormat,
     out: *mut VkFormatProperties2,
 ) {
-    // SAFETY: valid out pointer.
-    unsafe { (*out).formatProperties = format_features(format) };
+    // SAFETY: valid out pointer and chain.
+    unsafe {
+        let f = format_features(format);
+        (*out).formatProperties = f;
+        let linear = f.linearTilingFeatures;
+        let count = (linear != 0) as u32;
+        let listed = |room: u32, asks: bool| if asks { count } else { count.min(room) };
+        let next = (*out).pNext;
+        let list = VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT;
+        if let Some(l) = find_in_chain(next, list) {
+            let l = &mut *l.cast::<VkDrmFormatModifierPropertiesListEXT>();
+            let out = l.pDrmFormatModifierProperties;
+            l.drmFormatModifierCount = listed(l.drmFormatModifierCount, out.is_null());
+            if l.drmFormatModifierCount > 0 && !out.is_null() {
+                *out = VkDrmFormatModifierPropertiesEXT {
+                    drmFormatModifier: MOD_LINEAR,
+                    drmFormatModifierPlaneCount: 1,
+                    drmFormatModifierTilingFeatures: linear,
+                };
+            }
+        }
+        let list = VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_2_EXT;
+        if let Some(l) = find_in_chain(next, list) {
+            let l = &mut *l.cast::<VkDrmFormatModifierPropertiesList2EXT>();
+            let out = l.pDrmFormatModifierProperties;
+            l.drmFormatModifierCount = listed(l.drmFormatModifierCount, out.is_null());
+            if l.drmFormatModifierCount > 0 && !out.is_null() {
+                *out = VkDrmFormatModifierProperties2EXT {
+                    drmFormatModifier: MOD_LINEAR,
+                    drmFormatModifierPlaneCount: 1,
+                    drmFormatModifierTilingFeatures: linear as u64,
+                };
+            }
+        }
+    }
+}
+
+/// The one drm format modifier: `DRM_FORMAT_MOD_LINEAR`, which is linear
+/// tiling (`drm_fourcc.h`).
+pub const MOD_LINEAR: u64 = 0;
+
+/// The tiling a requested one means: a drm modifier tiling is linear when
+/// the modifier the chain names (or one of those it lists) is linear, and
+/// unsupported otherwise.
+///
+/// # Safety
+/// `next` is a valid input chain.
+pub unsafe fn tiling_of(tiling: VkImageTiling, next: *const c_void) -> Option<VkImageTiling> {
+    if tiling != VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT {
+        return Some(tiling);
+    }
+    let next = next as *mut c_void;
+    // SAFETY: per the contract above.
+    let named = |ty| unsafe { find_in_chain(next, ty) };
+    // SAFETY: each structure found is of the type asked.
+    let linear = unsafe {
+        let info = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT;
+        let list = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT;
+        let explicit = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT;
+        if let Some(i) = named(info) {
+            (*i.cast::<VkPhysicalDeviceImageDrmFormatModifierInfoEXT>()).drmFormatModifier
+                == MOD_LINEAR
+        } else if let Some(l) = named(list) {
+            let l = &*l.cast::<VkImageDrmFormatModifierListCreateInfoEXT>();
+            let n = l.drmFormatModifierCount as usize;
+            n > 0 && core::slice::from_raw_parts(l.pDrmFormatModifiers, n).contains(&MOD_LINEAR)
+        } else if let Some(e) = named(explicit) {
+            (*e.cast::<VkImageDrmFormatModifierExplicitCreateInfoEXT>()).drmFormatModifier
+                == MOD_LINEAR
+        } else {
+            false
+        }
+    };
+    linear.then_some(VK_IMAGE_TILING_LINEAR)
 }
 
 pub unsafe extern "system" fn get_image_format_properties2(
@@ -588,27 +673,37 @@ pub unsafe extern "system" fn get_image_format_properties2(
     // SAFETY: valid info and out pointers, their chains valid.
     unsafe {
         let i = &*info;
-        // No external handle type is offered for any image.
-        let external = find_in_chain(
+        let ty = find_in_chain(
             i.pNext as *mut c_void,
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
-        );
-        if external
-            .is_some_and(|e| (*e.cast::<VkPhysicalDeviceExternalImageFormatInfo>()).handleType != 0)
-        {
+        )
+        .map_or(0, |e| {
+            (*e.cast::<VkPhysicalDeviceExternalImageFormatInfo>()).handleType
+        });
+        let memory = external_memory(ty);
+        if ty != 0 && memory.externalMemoryFeatures == 0 {
             return VK_ERROR_FORMAT_NOT_SUPPORTED;
         }
         if let Some(p) = find_in_chain(
             (*out).pNext,
             VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES,
         ) {
-            put(p, core::mem::zeroed::<VkExternalImageFormatProperties>());
+            put(
+                p,
+                VkExternalImageFormatProperties {
+                    externalMemoryProperties: memory,
+                    ..core::mem::zeroed()
+                },
+            );
         }
+        let Some(tiling) = tiling_of(i.tiling, i.pNext) else {
+            return VK_ERROR_FORMAT_NOT_SUPPORTED;
+        };
         get_image_format_properties(
             h,
             i.format,
             i.type_,
-            i.tiling,
+            tiling,
             i.usage,
             i.flags,
             &mut (*out).imageFormatProperties,
@@ -658,14 +753,32 @@ pub unsafe extern "system" fn enumerate_physical_device_groups(
     VK_SUCCESS
 }
 
-/// No buffer memory crosses a process yet.
+/// The handle types memory crosses a process as: a dma-buf fd either way,
+/// an opaque fd being a dma-buf only this driver reads.
+pub const SHARE_HANDLES: VkExternalMemoryHandleTypeFlags =
+    VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT | VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+
+fn external_memory(ty: VkExternalMemoryHandleTypeFlagBits) -> VkExternalMemoryProperties {
+    let shared = ty & SHARE_HANDLES != 0 && ty.count_ones() == 1;
+    let types = if shared { SHARE_HANDLES } else { 0 };
+    VkExternalMemoryProperties {
+        externalMemoryFeatures: if shared {
+            VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT | VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT
+        } else {
+            0
+        },
+        exportFromImportedHandleTypes: types,
+        compatibleHandleTypes: types,
+    }
+}
+
 pub unsafe extern "system" fn get_external_buffer_properties(
     _h: VkPhysicalDevice,
-    _info: *const VkPhysicalDeviceExternalBufferInfo,
+    info: *const VkPhysicalDeviceExternalBufferInfo,
     out: *mut VkExternalBufferProperties,
 ) {
-    // SAFETY: valid out pointer; zero is "no handle type".
-    unsafe { (*out).externalMemoryProperties = core::mem::zeroed() };
+    // SAFETY: valid info and out pointers.
+    unsafe { (*out).externalMemoryProperties = external_memory((*info).handleType) };
 }
 
 pub unsafe extern "system" fn get_external_fence_properties(
@@ -682,18 +795,35 @@ pub unsafe extern "system" fn get_external_fence_properties(
     }
 }
 
-/// No semaphore crosses a process yet.
 pub unsafe extern "system" fn get_external_semaphore_properties(
     _h: VkPhysicalDevice,
-    _info: *const VkPhysicalDeviceExternalSemaphoreInfo,
+    info: *const VkPhysicalDeviceExternalSemaphoreInfo,
     out: *mut VkExternalSemaphoreProperties,
 ) {
-    // SAFETY: valid out pointer.
+    // SAFETY: valid info chain and out pointer.
     unsafe {
+        let i = &*info;
+        let timeline = find_in_chain(
+            i.pNext as *mut c_void,
+            VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
+        )
+        .is_some_and(|t| {
+            (*t.cast::<VkSemaphoreTypeCreateInfo>()).semaphoreType == VK_SEMAPHORE_TYPE_TIMELINE
+        });
+        let types = if i.handleType == SYNC_FD && !timeline {
+            SYNC_FD
+        } else {
+            0
+        };
         let o = &mut *out;
-        o.exportFromImportedHandleTypes = 0;
-        o.compatibleHandleTypes = 0;
-        o.externalSemaphoreFeatures = 0;
+        o.exportFromImportedHandleTypes = types;
+        o.compatibleHandleTypes = types;
+        o.externalSemaphoreFeatures = if types != 0 {
+            VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT
+                | VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT
+        } else {
+            0
+        };
     }
 }
 

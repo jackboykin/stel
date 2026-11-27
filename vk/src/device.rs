@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use stel_compiler::{PixelTailKey, compile_pixel_tail};
 use stel_core::error::{Error, ErrorKind};
 use stel_core::gc::v12_0_surface::{Dim, Surface, Tiling, layout};
-use stel_core::iface::{IndirectBuffer, Queue as CoreQueue};
+use stel_core::iface::{Blocks, IndirectBuffer, Queue as CoreQueue};
 
 use super::cmd::CommandBuffer;
 use super::handle::{
@@ -15,7 +15,7 @@ use super::handle::{
 use super::instance::find_in_chain;
 use super::internal::COPIES;
 use super::memory::{Chunk, Heap, PAGE, write_words};
-use super::physical::PhysicalDevice;
+use super::physical::{PhysicalDevice, SHARE_HANDLES};
 use super::preamble;
 use super::shader::{ComputePipeline, GraphicsPipeline, upload_code};
 use super::sync::{Fence, Semaphore};
@@ -281,20 +281,22 @@ pub unsafe extern "system" fn allocate_memory(
     _alloc: *const VkAllocationCallbacks,
     out: *mut VkDeviceMemory,
 ) -> VkResult {
-    // SAFETY: this driver's device; valid info and out pointer.
+    // SAFETY: this driver's device; valid info chain and out pointer.
     unsafe {
-        // No handle type is offered, so nothing can be imported, nor
-        // allocated for export.
+        let dev = dispatchable::<Device>(h);
         let next = (*info).pNext as *mut c_void;
         let import = find_in_chain(next, VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR)
-            .is_some_and(|i| (*i.cast::<VkImportMemoryFdInfoKHR>()).handleType != 0);
+            .map(|i| &*i.cast::<VkImportMemoryFdInfoKHR>())
+            .filter(|i| i.handleType != 0);
         let export = find_in_chain(next, VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO)
             .is_some_and(|e| (*e.cast::<VkExportMemoryAllocateInfo>()).handleTypes != 0);
-        if import || export {
-            eprintln!("[stel-vk] allocating memory: no external handle type is offered");
-            return VK_ERROR_INVALID_EXTERNAL_HANDLE;
-        }
-        match dispatchable::<Device>(h).alloc((*info).allocationSize, max_resource_align()) {
+        let chunk = match import {
+            Some(i) if i.handleType & !SHARE_HANDLES != 0 => Err(VK_ERROR_INVALID_EXTERNAL_HANDLE),
+            Some(i) => dev.accept(i.fd),
+            None if export => dev.alloc_shared((*info).allocationSize),
+            None => dev.alloc((*info).allocationSize, max_resource_align()),
+        };
+        match chunk {
             Ok(chunk) => {
                 *out = new_handle(chunk);
                 VK_SUCCESS
@@ -302,6 +304,70 @@ pub unsafe extern "system" fn allocate_memory(
             Err(r) => r,
         }
     }
+}
+
+impl Device {
+    /// Memory another process may map, in adjacent blocks of its own: any
+    /// of it may become a surface the display scans out.
+    fn alloc_shared(&self, bytes: u64) -> Result<Chunk, VkResult> {
+        let mem = self.shared.card().alloc(bytes, Blocks::Adjacent);
+        mem.map(Chunk::shared).map_err(|e| {
+            report("allocating shareable memory", &e);
+            VK_ERROR_OUT_OF_DEVICE_MEMORY
+        })
+    }
+
+    /// The memory another process shared as `fd`, which this takes on
+    /// success.
+    fn accept(&self, fd: i32) -> Result<Chunk, VkResult> {
+        let mem = self.shared.card().accept(fd as u32 as u64);
+        mem.map(Chunk::shared).map_err(|e| {
+            report("importing memory", &e);
+            match e.kind {
+                ErrorKind::OutOfVram => VK_ERROR_OUT_OF_DEVICE_MEMORY,
+                _ => VK_ERROR_INVALID_EXTERNAL_HANDLE,
+            }
+        })
+    }
+}
+
+pub unsafe extern "system" fn get_memory_fd(
+    h: VkDevice,
+    info: *const VkMemoryGetFdInfoKHR,
+    fd: *mut i32,
+) -> VkResult {
+    // SAFETY: this driver's device and memory; valid pointers.
+    unsafe {
+        let Some(mem) = handle::<Chunk>((*info).memory).shared_memory().copied() else {
+            eprintln!("[stel-vk] getting a memory fd: the memory was not made shareable");
+            return VK_ERROR_TOO_MANY_OBJECTS;
+        };
+        match dispatchable::<Device>(h).shared.card().share(&mem) {
+            Ok(name) => {
+                *fd = name as i32;
+                VK_SUCCESS
+            }
+            Err(e) => {
+                report("sharing memory", &e);
+                VK_ERROR_TOO_MANY_OBJECTS
+            }
+        }
+    }
+}
+
+/// Any dma-buf this driver can import is in the one memory type.
+pub unsafe extern "system" fn get_memory_fd_properties(
+    _h: VkDevice,
+    ty: VkExternalMemoryHandleTypeFlagBits,
+    _fd: i32,
+    out: *mut VkMemoryFdPropertiesKHR,
+) -> VkResult {
+    if ty != VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT {
+        return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+    }
+    // SAFETY: valid out pointer.
+    unsafe { (*out).memoryTypeBits = 1 };
+    VK_SUCCESS
 }
 
 /// The largest alignment any resource asks of its memory: a bind offset is
@@ -319,27 +385,6 @@ fn max_resource_align() -> u64 {
         levels: 1,
     };
     layout(one).map_or(PAGE, |l| l.align.max(PAGE))
-}
-
-/// No allocation is exportable (`allocate_memory`), so there is never a
-/// handle to give.
-pub unsafe extern "system" fn get_memory_fd(
-    _h: VkDevice,
-    _info: *const VkMemoryGetFdInfoKHR,
-    _fd: *mut i32,
-) -> VkResult {
-    eprintln!("[stel-vk] getting a memory fd: no external handle type is offered");
-    VK_ERROR_TOO_MANY_OBJECTS
-}
-
-/// No handle type is offered, so no fd names memory this device can use.
-pub unsafe extern "system" fn get_memory_fd_properties(
-    _h: VkDevice,
-    _ty: VkExternalMemoryHandleTypeFlagBits,
-    _fd: i32,
-    _out: *mut VkMemoryFdPropertiesKHR,
-) -> VkResult {
-    VK_ERROR_INVALID_EXTERNAL_HANDLE
 }
 
 pub unsafe extern "system" fn free_memory(

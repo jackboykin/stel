@@ -3,7 +3,7 @@ extern crate stel_vk;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use stel_core::error::Error;
-use stel_core::iface::{IndirectBuffer, Interface, Local, Memory, Mode, Queue};
+use stel_core::iface::{Blocks, IndirectBuffer, Interface, Local, Memory, Queue};
 use stel_core::mock::MockPlatform;
 use stel_core::pm4::GFX_RING_BYTES;
 use stel_core::props::DeviceProps;
@@ -38,17 +38,11 @@ impl Interface for Mocked {
     fn free_vram(&self) -> u64 {
         self.0.free_vram()
     }
-    fn alloc(&mut self, bytes: u64) -> Result<Memory, Error> {
-        self.0.alloc(bytes)
+    fn alloc(&mut self, bytes: u64, blocks: Blocks) -> Result<Memory, Error> {
+        self.0.alloc(bytes, blocks)
     }
     fn free(&mut self, mem: Memory) -> Result<(), Error> {
         self.0.free(mem)
-    }
-    fn share(&mut self, mem: &Memory) -> Result<u64, Error> {
-        self.0.share(mem)
-    }
-    fn accept(&mut self, name: u64) -> Result<Memory, Error> {
-        self.0.accept(name)
     }
     fn create_queue(&mut self) -> Result<Queue, Error> {
         self.0.create_queue()
@@ -65,12 +59,6 @@ impl Interface for Mocked {
     }
     fn flush_hdp(&mut self) -> Result<(), Error> {
         self.0.flush_hdp()
-    }
-    fn mode(&self) -> Option<Mode> {
-        self.0.mode()
-    }
-    fn flip(&mut self, va: u64) -> Result<(), Error> {
-        self.0.flip(va)
     }
 }
 

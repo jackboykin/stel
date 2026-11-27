@@ -1,5 +1,5 @@
 use stel_core::error::Error;
-use stel_core::iface::{Interface, Memory};
+use stel_core::iface::{Blocks, Interface, Memory};
 use stel_core::mem::BLOCK_SIZE;
 
 /// Carving granularity: one cpu page, which also meets every alignment the
@@ -33,6 +33,9 @@ unsafe impl Sync for Chunk {}
 #[derive(Debug, Clone, Copy)]
 enum Backing {
     Own(Memory),
+    /// Whole blocks another process may map: allocated adjacent, since any
+    /// of them may be scanned out, or accepted from another process.
+    Shared(Memory),
     Carved {
         block: u64,
         first: usize,
@@ -56,9 +59,24 @@ impl Chunk {
 }
 
 impl Chunk {
+    pub fn shared(mem: Memory) -> Self {
+        Self {
+            va: mem.va,
+            cpu: mem.cpu,
+            backing: Backing::Shared(mem),
+        }
+    }
+
+    pub fn shared_memory(&self) -> Option<&Memory> {
+        match &self.backing {
+            Backing::Shared(m) => Some(m),
+            _ => None,
+        }
+    }
+
     pub fn bytes(&self) -> u64 {
         match self.backing {
-            Backing::Own(m) => m.bytes,
+            Backing::Own(m) | Backing::Shared(m) => m.bytes,
             Backing::Carved { count, .. } => count as u64 * PAGE,
         }
     }
@@ -82,7 +100,7 @@ impl Heap {
         align: u64,
     ) -> Result<Chunk, Error> {
         if bytes > BLOCK_SIZE / 2 || align > BLOCK_SIZE / 2 {
-            let mem = card.alloc(bytes)?;
+            let mem = card.alloc(bytes, Blocks::Any)?;
             return Ok(Chunk {
                 va: mem.va,
                 cpu: mem.cpu,
@@ -100,7 +118,7 @@ impl Heap {
             Some(f) => f,
             None => {
                 self.slabs.push(Slab {
-                    mem: card.alloc(BLOCK_SIZE)?,
+                    mem: card.alloc(BLOCK_SIZE, Blocks::Any)?,
                     used: [0; WORDS],
                 });
                 (self.slabs.len() - 1, 0)
@@ -123,7 +141,7 @@ impl Heap {
 
     pub fn free(&mut self, card: &mut dyn Interface, chunk: Chunk) -> Result<(), Error> {
         match chunk.backing {
-            Backing::Own(mem) => card.free(mem),
+            Backing::Own(mem) | Backing::Shared(mem) => card.free(mem),
             Backing::Carved {
                 block,
                 first,

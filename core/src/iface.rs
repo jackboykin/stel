@@ -1,13 +1,3 @@
-//! The interface above the core: the calls a Vulkan driver makes on a card.
-//!
-//! One trait, implemented in-process here by `Local` over a `Device`, and by
-//! a system call later; the caller cannot tell which it has. Each open has one
-//! address space. Memory is whole 2 MiB blocks at a gpu address the call
-//! chooses, with one contiguous cpu view; it never moves. The core owns each
-//! queue's ring, write pointer, doorbell and hdp flush: callers submit
-//! indirect buffers in their own address space and receive only a read-only
-//! view of the queue's fence word to read (`completed`) and `wait` on.
-
 use super::device::Device;
 use super::error::{Error, ErrorKind};
 use super::mem::{BLOCK_SIZE, VramBlock};
@@ -72,16 +62,47 @@ pub struct Mode {
     pub pitch_pixels: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Blocks {
+    Any,
+    /// Adjacent, as a surface the display scans out of the framebuffer
+    /// aperture must be. Only the Vulkan driver knows which memory another
+    /// process may scan out, so it asks for this on all it may share.
+    Adjacent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DrmNodes {
+    pub primary: Option<(u32, u32)>,
+    pub render: Option<(u32, u32)>,
+}
+
 pub trait Interface {
     fn props(&self) -> &DeviceProps;
     fn free_vram(&self) -> u64;
 
-    fn alloc(&mut self, bytes: u64) -> Result<Memory, Error>;
+    fn alloc(&mut self, bytes: u64, blocks: Blocks) -> Result<Memory, Error>;
     /// Unmap and release `mem`; the caller has no work still using it.
     fn free(&mut self, mem: Memory) -> Result<(), Error>;
-    /// A name another process can `accept` to map the same blocks.
-    fn share(&mut self, mem: &Memory) -> Result<u64, Error>;
-    fn accept(&mut self, name: u64) -> Result<Memory, Error>;
+    /// A new name another process can `accept` to map the same blocks
+    /// (under Linux, a dma-buf fd), which the caller owns.
+    fn share(&mut self, mem: &Memory) -> Result<u64, Error> {
+        Err(ErrorKind::Unsupported.at("share memory", mem.va, 0u8))
+    }
+    /// Map the blocks `name` shares into this open. The name is consumed
+    /// when this succeeds and stays the caller's when it fails.
+    fn accept(&mut self, name: u64) -> Result<Memory, Error> {
+        Err(ErrorKind::Unsupported.at("accept memory", name, 0u8))
+    }
+    /// Sleep until the sync file `name` (another party's work; under Linux
+    /// a sync_file fd) signals, and release it. The name is consumed when
+    /// this succeeds and stays the caller's when it fails.
+    fn wait_file(&mut self, name: u64) -> Result<(), Error> {
+        Err(ErrorKind::Unsupported.at("wait on a sync file", name, 0u8))
+    }
+    fn drm(&self) -> Option<DrmNodes> {
+        None
+    }
 
     fn create_queue(&mut self) -> Result<Queue, Error>;
     fn destroy_queue(&mut self, queue: Queue) -> Result<(), Error>;
@@ -99,15 +120,16 @@ pub trait Interface {
     /// outside a submission (such as setting an event) are visible to the GPU.
     fn flush_hdp(&mut self) -> Result<(), Error>;
 
-    fn mode(&self) -> Option<Mode>;
-    fn flip(&mut self, va: u64) -> Result<(), Error>;
+    fn mode(&self) -> Option<Mode> {
+        None
+    }
+    fn flip(&mut self, va: u64) -> Result<(), Error> {
+        Err(ErrorKind::Unsupported.at("flip", va, 0u8))
+    }
 }
 
 pub const MAX_QUEUES: usize = 8;
 
-/// The interface in-process: the core and the caller share one process, as
-/// under the vfio host. It owns the device, this open's address space, and
-/// each queue's ring.
 pub struct Local<P: Platform> {
     dev: Device<P>,
     space: AddressSpace,
@@ -219,11 +241,14 @@ impl<P: Platform> Interface for Local<P> {
         self.dev.free_vram_bytes()
     }
 
-    fn alloc(&mut self, bytes: u64) -> Result<Memory, Error> {
+    fn alloc(&mut self, bytes: u64, placed: Blocks) -> Result<Memory, Error> {
         let blocks = bytes.div_ceil(BLOCK_SIZE).max(1);
-        let va = self
-            .dev
-            .alloc_and_map(&mut self.space, blocks as u32, MemType::Uc)?;
+        let va = self.dev.alloc_and_map(
+            &mut self.space,
+            blocks as u32,
+            placed == Blocks::Adjacent,
+            MemType::Uc,
+        )?;
         match self.view(va, blocks as usize) {
             Ok(cpu) => Ok(Memory {
                 va,
@@ -242,15 +267,6 @@ impl<P: Platform> Interface for Local<P> {
         let blocks = (mem.bytes / BLOCK_SIZE) as u32;
         self.dev.platform().vram_unview(mem.cpu, blocks as usize);
         self.dev.unmap_and_free(&mut self.space, mem.va, blocks)
-    }
-
-    fn share(&mut self, mem: &Memory) -> Result<u64, Error> {
-        // One process holds the card under this host; there is no other to share with.
-        Err(ErrorKind::Unsupported.at("share memory in-process", mem.va, 0u8))
-    }
-
-    fn accept(&mut self, name: u64) -> Result<Memory, Error> {
-        Err(ErrorKind::Unsupported.at("accept memory in-process", name, 0u8))
     }
 
     fn create_queue(&mut self) -> Result<Queue, Error> {
@@ -332,15 +348,5 @@ impl<P: Platform> Interface for Local<P> {
 
     fn flush_hdp(&mut self) -> Result<(), Error> {
         self.dev.flush_hdp()
-    }
-
-    fn mode(&self) -> Option<Mode> {
-        // This host renders offscreen and flips nothing.
-        None
-    }
-
-    fn flip(&mut self, va: u64) -> Result<(), Error> {
-        // A flip is unproven on the card, so no host flips yet.
-        Err(ErrorKind::Unsupported.at("flip", va, 0u8))
     }
 }

@@ -16,12 +16,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use stel_core::iface::{IndirectBuffer, Interface, MAX_QUEUES};
+use stel_core::iface::{Blocks, IndirectBuffer, Interface, MAX_QUEUES};
 use stel_core::mem::{BLOCK_SIZE, PAGE_SIZE};
 use stel_core::pm4::Pm4Builder;
 use stel_core::wire::{
-    ALLOC_CONTIGUOUS, Alloc, FlushHdp, Info, Memory as WireMemory, QueueCreate, QueueDestroy,
-    Submit, Wait, WireIb,
+    Alloc, FlushHdp, Info, Memory as WireMemory, QueueCreate, QueueDestroy, Submit, Wait, WireIb,
 };
 use stel_drm::uapi::{
     DRM_IOCTL_GEM_CLOSE, DrmGemClose, EBUSY, EINVAL, ENODEV, ENOMEM, MAP_FAILED, MAP_SHARED,
@@ -77,7 +76,9 @@ fn stage_open() -> Result<(), String> {
     let free0 = card.free_vram();
     check(free0 > 1024 * 1024 * 1024, "free_vram suspiciously low")?;
 
-    let mem1 = card.alloc(BLOCK_SIZE).map_err(|e| format!("alloc1: {e}"))?;
+    let mem1 = card
+        .alloc(BLOCK_SIZE, Blocks::Any)
+        .map_err(|e| format!("alloc1: {e}"))?;
     check(mem1.bytes == BLOCK_SIZE, "alloc1 size")?;
     let free1 = card.free_vram();
     check(
@@ -96,7 +97,9 @@ fn stage_open() -> Result<(), String> {
         "free_vram not restored after free1",
     )?;
 
-    let mem2 = card.alloc(BLOCK_SIZE).map_err(|e| format!("alloc2: {e}"))?;
+    let mem2 = card
+        .alloc(BLOCK_SIZE, Blocks::Any)
+        .map_err(|e| format!("alloc2: {e}"))?;
     let head = read_dwords(mem2.cpu, 0, 16);
     let tail = read_dwords(mem2.cpu, BLOCK_SIZE as usize - 64, 16);
     check(
@@ -114,7 +117,7 @@ fn stage_open() -> Result<(), String> {
     );
 
     let contig = card
-        .alloc_flags(2 * BLOCK_SIZE, ALLOC_CONTIGUOUS)
+        .alloc(2 * BLOCK_SIZE, Blocks::Adjacent)
         .map_err(|e| format!("alloc contig: {e}"))?;
     check(contig.bytes == 2 * BLOCK_SIZE, "contig bytes")?;
     card.free(contig).map_err(|e| format!("free contig: {e}"))?;
@@ -139,7 +142,7 @@ fn stage_open() -> Result<(), String> {
     println!("open: empty submit+wait_ioctl seq={seq1} ok in {:?}", dt1);
 
     let buf = card
-        .alloc(2 * BLOCK_SIZE)
+        .alloc(2 * BLOCK_SIZE, Blocks::Any)
         .map_err(|e| format!("alloc 2blk: {e}"))?;
     let ib_off = 0usize;
     let dst_off = BLOCK_SIZE as usize - 16; // straddles the 2 MiB block seam!
@@ -239,15 +242,13 @@ fn stage_open() -> Result<(), String> {
 
     let mut card_b = DrmCard::open_path(&node).map_err(|e| format!("open B: {e}"))?;
     let shared_a = card
-        .alloc(BLOCK_SIZE)
+        .alloc(BLOCK_SIZE, Blocks::Any)
         .map_err(|e| format!("alloc shared: {e}"))?;
     write_dwords(shared_a.cpu, 0, &[0x1111_2222, 0x3333_4444]);
     let dmabuf_fd = card.share(&shared_a).map_err(|e| format!("share: {e}"))?;
     let shared_b = card_b
         .accept(dmabuf_fd)
         .map_err(|e| format!("accept: {e}"))?;
-    // SAFETY: close the transferred dma-buf fd after import.
-    unsafe { close(dmabuf_fd as i32) };
 
     let seen_b = read_dwords(shared_b.cpu, 0, 2);
     check(
@@ -259,7 +260,7 @@ fn stage_open() -> Result<(), String> {
         .create_queue()
         .map_err(|e| format!("create_queue B: {e}"))?;
     let ib_b = card_b
-        .alloc(BLOCK_SIZE)
+        .alloc(BLOCK_SIZE, Blocks::Any)
         .map_err(|e| format!("alloc ib_b: {e}"))?;
     let mut pm4_buf = [0u32; 32];
     let mut b = Pm4Builder::new(&mut pm4_buf);
@@ -287,6 +288,20 @@ fn stage_open() -> Result<(), String> {
         seen_a == [0xfeed_face, 0xbaad_f00d],
         "A did not see B's GPU write",
     )?;
+
+    // A accepting its own share gets the handle it holds, so freeing that
+    // must leave the handle to the first, which then frees cleanly.
+    let own_fd = card
+        .share(&shared_a)
+        .map_err(|e| format!("share own: {e}"))?;
+    let own = card
+        .accept(own_fd)
+        .map_err(|e| format!("accept own: {e}"))?;
+    check(
+        own.handle == shared_a.handle,
+        "own share came back as another handle",
+    )?;
+    card.free(own).map_err(|e| format!("free own: {e}"))?;
 
     card.free(shared_a)
         .map_err(|e| format!("free shared_a: {e}"))?;
@@ -747,7 +762,7 @@ fn stage_hostile() -> Result<(), String> {
     for i in 0..100 {
         let mut c = DrmCard::open_path(&node).map_err(|e| format!("churn open {i}: {e}"))?;
         let _m = c
-            .alloc(BLOCK_SIZE)
+            .alloc(BLOCK_SIZE, Blocks::Any)
             .map_err(|e| format!("churn alloc {i}: {e}"))?;
         let q = c.create_queue().map_err(|e| format!("churn q {i}: {e}"))?;
         let s = c
@@ -769,7 +784,9 @@ fn stage_hostile() -> Result<(), String> {
 fn stage_unplug(pci: &str) -> Result<(), String> {
     let node = find_stel_node().ok_or("no stel drm node under /dev/dri")?;
     let mut card = DrmCard::open_path(&node).map_err(|e| format!("open: {e}"))?;
-    let bo = card.alloc(BLOCK_SIZE).map_err(|e| format!("alloc: {e}"))?;
+    let bo = card
+        .alloc(BLOCK_SIZE, Blocks::Any)
+        .map_err(|e| format!("alloc: {e}"))?;
     let q = card.create_queue().map_err(|e| format!("q: {e}"))?;
     let seq = card.submit(&q, &[]).map_err(|e| format!("sub: {e}"))?;
     check(
@@ -840,7 +857,9 @@ fn stage_fault() -> Result<(), String> {
     let node = find_stel_node().ok_or("no stel drm node under /dev/dri")?;
     let mut a = DrmCard::open_path(&node).map_err(|e| format!("open A: {e}"))?;
     let mut b = DrmCard::open_path(&node).map_err(|e| format!("open B: {e}"))?;
-    let bo_a = a.alloc(BLOCK_SIZE).map_err(|e| format!("alloc A: {e}"))?;
+    let bo_a = a
+        .alloc(BLOCK_SIZE, Blocks::Any)
+        .map_err(|e| format!("alloc A: {e}"))?;
     write_dwords(bo_a.cpu, 0, &[0x1234_5678]);
     let qa = a.create_queue().map_err(|e| format!("qA: {e}"))?;
     let qb = b.create_queue().map_err(|e| format!("qB: {e}"))?;
@@ -902,7 +921,9 @@ fn stage_fault() -> Result<(), String> {
         thread::sleep(Duration::from_millis(100));
     }
     let mut c = c.ok_or("card did not recover after mode1 reset within 10s")?;
-    let bo_c = c.alloc(BLOCK_SIZE).map_err(|e| format!("C alloc: {e}"))?;
+    let bo_c = c
+        .alloc(BLOCK_SIZE, Blocks::Any)
+        .map_err(|e| format!("C alloc: {e}"))?;
     check(
         read_dwords(bo_c.cpu, 0, 4) == [0; 4],
         "post-reset block not zeroed",

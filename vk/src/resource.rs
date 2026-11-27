@@ -9,7 +9,7 @@ use super::format_defs::{Format, format};
 use super::handle::{drop_handle, handle, new_handle};
 use super::instance::find_in_chain;
 use super::memory::Chunk;
-use super::physical::{color_encoding, image_format};
+use super::physical::{MOD_LINEAR, color_encoding, image_format, tiling_of};
 use super::vk_defs::*;
 
 pub struct Buffer {
@@ -227,7 +227,11 @@ fn image(info: &VkImageCreateInfo) -> Result<Image, VkResult> {
     let Some(f) = format(info.format).filter(|f| image_format(info.format, f)) else {
         return Err(VK_ERROR_FORMAT_NOT_SUPPORTED);
     };
-    let linear = info.tiling == VK_IMAGE_TILING_LINEAR || dim == Dim::D1;
+    // SAFETY: the create info's chain is valid.
+    let Some(asked) = (unsafe { tiling_of(info.tiling, info.pNext) }) else {
+        return Err(VK_ERROR_FORMAT_NOT_SUPPORTED);
+    };
+    let linear = asked == VK_IMAGE_TILING_LINEAR || dim == Dim::D1;
     let tiling = if linear {
         Tiling::Linear
     } else {
@@ -284,6 +288,8 @@ fn image(info: &VkImageCreateInfo) -> Result<Image, VkResult> {
     let Some((layout, stencil, bytes)) = planes else {
         return Err(VK_ERROR_FORMAT_NOT_SUPPORTED);
     };
+    // SAFETY: the create info's chain is valid.
+    unsafe { explicit_plane_fits(info, &layout)? };
     Ok(Image {
         vk_format: info.format,
         format: f,
@@ -296,6 +302,41 @@ fn image(info: &VkImageCreateInfo) -> Result<Image, VkResult> {
         bytes,
         va: 0,
     })
+}
+
+/// An image whose one plane's layout the creator states (an import from
+/// another process) must be laid out as it says: from the start of its
+/// binding, with this driver's row pitch. Another layout is refused, not
+/// adopted.
+///
+/// # Safety
+/// `info`'s chain is valid.
+unsafe fn explicit_plane_fits(info: &VkImageCreateInfo, layout: &Layout) -> Result<(), VkResult> {
+    let ty = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT;
+    // SAFETY: per the contract above.
+    let Some(e) = (unsafe { find_in_chain(info.pNext as *mut _, ty) }) else {
+        return Ok(());
+    };
+    // SAFETY: a structure of the type found.
+    let e = unsafe { &*e.cast::<VkImageDrmFormatModifierExplicitCreateInfoEXT>() };
+    // SAFETY: `pPlaneLayouts` holds the count it states.
+    let plane = (e.drmFormatModifierPlaneCount == 1).then(|| unsafe { &*e.pPlaneLayouts });
+    let pitch = layout.levels[0].pitch as u64 * layout.surface.bpe as u64;
+    match plane {
+        Some(p) if p.offset == 0 && p.rowPitch == pitch => Ok(()),
+        _ => Err(VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT),
+    }
+}
+
+/// Every image made with a drm modifier tiling is linear (`tiling_of`).
+pub unsafe extern "system" fn get_image_drm_format_modifier_properties(
+    _h: VkDevice,
+    _i: VkImage,
+    out: *mut VkImageDrmFormatModifierPropertiesEXT,
+) -> VkResult {
+    // SAFETY: valid out pointer.
+    unsafe { (*out).drmFormatModifier = MOD_LINEAR };
+    VK_SUCCESS
 }
 
 pub unsafe extern "system" fn destroy_image(

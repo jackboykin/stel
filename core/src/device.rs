@@ -359,13 +359,15 @@ impl<P: Platform> Device<P> {
         .inspect_err(|_| self.pasids.free(pasid))
     }
 
-    /// Allocate `count` 2 MiB blocks, wherever they are free, and map them in
-    /// order at one new va in `space`. The page tables are the record of
-    /// which blocks they are (`AddressSpace::mapped_block`).
+    /// Allocate `count` 2 MiB blocks, wherever they are free or adjacent in
+    /// vram when `contiguous`, and map them in order at one new va in
+    /// `space`. The page tables are the record of which blocks they are
+    /// (`AddressSpace::mapped_block`).
     pub fn alloc_and_map(
         &mut self,
         space: &mut AddressSpace,
         count: u32,
+        contiguous: bool,
         mtype: MemType,
     ) -> Result<u64, Error> {
         if count > self.vram.free_blocks() {
@@ -374,9 +376,20 @@ impl<P: Platform> Device<P> {
                 .want(count));
         }
         let va = space.reserve_va(count as usize)?;
+        let run = match contiguous.then(|| self.vram.alloc_contiguous(count)) {
+            Some(Err(e)) => {
+                let _ = space.unmap_blocks(&self.platform, va, count as usize);
+                return Err(e);
+            }
+            run => run.and_then(Result::ok),
+        };
         for i in 0..count {
             let at = va + i as u64 * BLOCK_SIZE;
-            let mapped = self.vram.alloc_block().and_then(|blk| {
+            let block = match run {
+                Some(first) => Ok(VramBlock(first.0 + i)),
+                None => self.vram.alloc_block(),
+            };
+            let mapped = block.and_then(|blk| {
                 space
                     .map_blocks(
                         &self.platform,
@@ -390,8 +403,11 @@ impl<P: Platform> Device<P> {
             });
             if let Err(e) = mapped {
                 // Nothing has used the mapping yet; its blocks go straight
-                // back, and the va it did not reach with them.
+                // back, with the rest of the run, and the va it did not reach.
                 self.release_mapped(space, va, i);
+                if let Some(first) = run {
+                    (i + 1..count).for_each(|j| self.vram.free_block(VramBlock(first.0 + j)));
+                }
                 let rest = va + i as u64 * BLOCK_SIZE;
                 let _ = space.unmap_blocks(&self.platform, rest, (count - i) as usize);
                 return Err(e);

@@ -10,7 +10,7 @@ extern crate stel_vk;
 
 use stel_core::discovery::parse_discovery_binary;
 use stel_core::error::{Error, ErrorKind};
-use stel_core::iface::{IndirectBuffer, Interface, Memory, Mode, Queue};
+use stel_core::iface::{Blocks, IndirectBuffer, Interface, Memory, Queue};
 use stel_core::props::DeviceProps;
 
 /// navi 48's discovery table, read from amdgpu's debugfs `amdgpu_discovery`.
@@ -35,17 +35,11 @@ impl Interface for Described {
     fn free_vram(&self) -> u64 {
         0
     }
-    fn alloc(&mut self, bytes: u64) -> Result<Memory, Error> {
+    fn alloc(&mut self, bytes: u64, _blocks: Blocks) -> Result<Memory, Error> {
         Err(ErrorKind::Unsupported.at("alloc on a described card", 0u8, bytes))
     }
     fn free(&mut self, mem: Memory) -> Result<(), Error> {
         Err(ErrorKind::Unsupported.at("free on a described card", mem.va, 0u8))
-    }
-    fn share(&mut self, mem: &Memory) -> Result<u64, Error> {
-        Err(ErrorKind::Unsupported.at("share on a described card", mem.va, 0u8))
-    }
-    fn accept(&mut self, name: u64) -> Result<Memory, Error> {
-        Err(ErrorKind::Unsupported.at("accept on a described card", name, 0u8))
     }
     fn create_queue(&mut self) -> Result<Queue, Error> {
         Err(ErrorKind::Unsupported.at("queue on a described card", 0u8, 0u8))
@@ -61,12 +55,6 @@ impl Interface for Described {
     }
     fn flush_hdp(&mut self) -> Result<(), Error> {
         Err(ErrorKind::Unsupported.at("flush_hdp on a described card", 0u8, 0u8))
-    }
-    fn mode(&self) -> Option<Mode> {
-        None
-    }
-    fn flip(&mut self, va: u64) -> Result<(), Error> {
-        Err(ErrorKind::Unsupported.at("flip on a described card", va, 0u8))
     }
 }
 
