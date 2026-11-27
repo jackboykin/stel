@@ -13,325 +13,278 @@ pub fn optimize(func: &mut Function) {
     dce(func);
 }
 
+/// What the pass knows of a value from its one definition.
+#[derive(Clone)]
+enum Known {
+    Nothing,
+    Const(u32),
+    /// `base + c`.
+    Plus(Val, u32),
+    /// `(base + c) << k`, held as the base, `k` and the bytes `c << k`.
+    ShiftedPlus(Val, u32, u32),
+    /// The parts a `Combine` made.
+    Parts(Vec<Val>),
+}
+
+struct Fold<'a> {
+    values: &'a [ValInfo],
+    known: Vec<Known>,
+    copy_of: Vec<Option<Val>>,
+    /// `(base, k)` to the value `base << k` defined in this block, so
+    /// `(base + c) << k` folds to it and the byte offset `c << k` without
+    /// reusing a shift across sibling branches that do not dominate.
+    shifts: BTreeMap<(Val, u32), Val>,
+}
+
 fn fold_constants_and_offsets(func: &mut Function) {
     let n = func.values.len();
-    let mut consts: Vec<Option<u32>> = vec![None; n];
-    let mut copies: Vec<Option<Val>> = vec![None; n];
-    let mut add_const: Vec<Option<(Val, u32)>> = vec![None; n];
-    // Track `v = x << k` (constant shift) and block-local `(base, k) -> val(base << k)`
-    // so `((base + C) << k)` folds into `(base << k)` + byte offset `(C << k)` without
-    // ever reusing a shift across non-dominating sibling branches.
-    let mut shifted_add: Vec<Option<(Val, u32, u32)>> = vec![None; n];
-    let mut combines: Vec<Option<Vec<Val>>> = vec![None; n];
-
+    let mut fold = Fold {
+        values: &func.values,
+        known: vec![Known::Nothing; n],
+        copy_of: vec![None; n],
+        shifts: BTreeMap::new(),
+    };
     for blk in &mut func.blocks {
-        let mut base_shift: BTreeMap<(Val, u32), Val> = BTreeMap::new();
+        fold.shifts.clear();
         for inst in &mut blk.insts {
-            inst.op.map_uses(|u| {
-                while let Some(src) = copies[u.0 as usize] {
-                    if func.values[src.0 as usize].bank == func.values[u.0 as usize].bank {
-                        *u = src;
-                    } else {
-                        break;
-                    }
-                }
-            });
-
-            if let Op::Extract(tup, idx) = inst.op
-                && let Some(elems) = &combines[tup.0 as usize]
-                && let Some(&e) = elems.get(idx as usize)
-            {
-                inst.op = Op::Copy(e);
-            }
-
-            match &mut inst.op {
-                Op::BufferLoad { voff, offset, .. } | Op::BufferStore { voff, offset, .. } => {
-                    if let Some(vo) = *voff {
-                        if let Some(c) = consts[vo.0 as usize]
-                            && let Some(sum) = offset.checked_add(c)
-                            && sum < (1 << 24)
-                        {
-                            *offset = sum;
-                            *voff = None;
-                        } else if let Some((base, c)) = add_const[vo.0 as usize]
-                            && func.values[base.0 as usize].bank == Bank::Vgpr
-                            && let Some(sum) = offset.checked_add(c)
-                            && sum < (1 << 24)
-                        {
-                            *offset = sum;
-                            *voff = Some(base);
-                        } else if let Some((base, k, byte_add)) = shifted_add[vo.0 as usize]
-                            && let Some(&bs) = base_shift.get(&(base, k))
-                            && func.values[bs.0 as usize].bank == Bank::Vgpr
-                            && let Some(sum) = offset.checked_add(byte_add)
-                            && sum < (1 << 24)
-                        {
-                            *offset = sum;
-                            *voff = Some(bs);
-                        }
-                    }
-                }
-                _ => {}
-            }
-
+            inst.op.map_uses(|u| *u = fold.source(*u));
+            fold.offset(&mut inst.op);
             let Some(dst) = inst.dst else { continue };
-            let di = dst.0 as usize;
-            let bank = func.values[di].bank;
-
-            match inst.op.clone() {
-                Op::Const(c) => {
-                    consts[di] = Some(c);
-                }
-                Op::Copy(s) => {
-                    if let Some(c) = consts[s.0 as usize] {
-                        consts[di] = Some(c);
-                        inst.op = Op::Const(c);
-                    } else {
-                        copies[di] = Some(s);
-                        if let Some(ac) = add_const[s.0 as usize] {
-                            add_const[di] = Some(ac);
-                        }
-                    }
-                }
-                Op::Combine(vs) => {
-                    combines[di] = Some(vs);
-                }
-                Op::Bin(BinOp::Add, a, b) => match (consts[a.0 as usize], consts[b.0 as usize]) {
-                    (Some(ca), Some(cb)) => {
-                        let v = ca.wrapping_add(cb);
-                        inst.op = Op::Const(v);
-                        consts[di] = Some(v);
-                    }
-                    (Some(0), None) => {
-                        inst.op = Op::Copy(b);
-                        copies[di] = Some(b);
-                    }
-                    (None, Some(0)) => {
-                        inst.op = Op::Copy(a);
-                        copies[di] = Some(a);
-                    }
-                    (Some(ca), None) => {
-                        add_const[di] = Some((b, ca));
-                    }
-                    (None, Some(cb)) => {
-                        add_const[di] = Some((a, cb));
-                    }
-                    _ => {}
-                },
-                Op::Bin(BinOp::Sub, a, b) => {
-                    if let (Some(ca), Some(cb)) = (consts[a.0 as usize], consts[b.0 as usize]) {
-                        let v = ca.wrapping_sub(cb);
-                        inst.op = Op::Const(v);
-                        consts[di] = Some(v);
-                    } else if consts[b.0 as usize] == Some(0) {
-                        inst.op = Op::Copy(a);
-                        copies[di] = Some(a);
-                    }
-                }
-                Op::Bin(BinOp::Mul, a, b) => match (consts[a.0 as usize], consts[b.0 as usize]) {
-                    (Some(ca), Some(cb)) => {
-                        let v = ca.wrapping_mul(cb);
-                        inst.op = Op::Const(v);
-                        consts[di] = Some(v);
-                    }
-                    (Some(0), _) | (_, Some(0)) => {
-                        inst.op = Op::Const(0);
-                        consts[di] = Some(0);
-                    }
-                    (Some(1), None) => {
-                        inst.op = Op::Copy(b);
-                        copies[di] = Some(b);
-                    }
-                    (None, Some(1)) => {
-                        inst.op = Op::Copy(a);
-                        copies[di] = Some(a);
-                    }
-                    _ => {}
-                },
-                Op::Bin(BinOp::Shl, a, b) => {
-                    if let (Some(ca), Some(cb)) = (consts[a.0 as usize], consts[b.0 as usize]) {
-                        let v = ca.wrapping_shl(cb & 31);
-                        inst.op = Op::Const(v);
-                        consts[di] = Some(v);
-                    } else if consts[b.0 as usize] == Some(0) {
-                        inst.op = Op::Copy(a);
-                        copies[di] = Some(a);
-                    } else if let Some(k) = consts[b.0 as usize]
-                        && k < 31
-                    {
-                        if let Some((base, c)) = add_const[a.0 as usize] {
-                            if let Some(byte_add) = c.checked_shl(k) {
-                                shifted_add[di] = Some((base, k, byte_add));
-                            }
-                        } else if let Some(&prev) = base_shift.get(&(a, k))
-                            && func.values[prev.0 as usize].bank == bank
-                        {
-                            inst.op = Op::Copy(prev);
-                            copies[di] = Some(prev);
-                        } else {
-                            base_shift.insert((a, k), dst);
-                        }
-                    }
-                }
-                Op::Bin(BinOp::AddF, a, b) if bank == Bank::Vgpr => {
-                    if let (Some(ca), Some(cb)) = (consts[a.0 as usize], consts[b.0 as usize]) {
-                        let v = (f32::from_bits(ca) + f32::from_bits(cb)).to_bits();
-                        inst.op = Op::Const(v);
-                        consts[di] = Some(v);
-                    }
-                }
-                Op::Bin(BinOp::MulF, a, b) if bank == Bank::Vgpr => {
-                    if let (Some(ca), Some(cb)) = (consts[a.0 as usize], consts[b.0 as usize]) {
-                        let v = (f32::from_bits(ca) * f32::from_bits(cb)).to_bits();
-                        inst.op = Op::Const(v);
-                        consts[di] = Some(v);
-                    }
-                }
-                _ => {}
+            while let Some(simpler) = fold.simplify(dst, &inst.op) {
+                inst.op = simpler;
             }
+            fold.learn(dst, &inst.op);
         }
-        blk.term.map_uses(|u| {
-            while let Some(src) = copies[u.0 as usize] {
-                if func.values[src.0 as usize].bank == func.values[u.0 as usize].bank {
-                    *u = src;
-                } else {
-                    break;
-                }
-            }
-        });
+        blk.term.map_uses(|u| *u = fold.source(*u));
     }
 }
 
+impl Fold<'_> {
+    fn bank(&self, v: Val) -> Bank {
+        self.values[v.0 as usize].bank
+    }
+
+    fn known(&self, v: Val) -> &Known {
+        &self.known[v.0 as usize]
+    }
+
+    fn constant(&self, v: Val) -> Option<u32> {
+        match *self.known(v) {
+            Known::Const(c) => Some(c),
+            _ => None,
+        }
+    }
+
+    /// The value `v` copies, through every copy within its bank.
+    fn source(&self, mut v: Val) -> Val {
+        while let Some(src) = self.copy_of[v.0 as usize]
+            && self.bank(src) == self.bank(v)
+        {
+            v = src;
+        }
+        v
+    }
+
+    /// Moves what is known of a buffer access's address into its offset.
+    fn offset(&self, op: &mut Op) {
+        let (Op::BufferLoad { voff, offset, .. } | Op::BufferStore { voff, offset, .. }) = op
+        else {
+            return;
+        };
+        let Some(vo) = *voff else { return };
+        let vgpr = |v: Val| self.bank(v) == Bank::Vgpr;
+        let (base, bytes) = match *self.known(vo) {
+            Known::Const(c) => (None, c),
+            Known::Plus(base, c) if vgpr(base) => (Some(base), c),
+            Known::ShiftedPlus(base, k, bytes) => match self.shifts.get(&(base, k)) {
+                Some(&shifted) if vgpr(shifted) => (Some(shifted), bytes),
+                _ => return,
+            },
+            _ => return,
+        };
+        if let Some(sum) = offset.checked_add(bytes)
+            && sum < (1 << 24)
+        {
+            *offset = sum;
+            *voff = base;
+        }
+    }
+
+    /// An op that computes what `op` does more simply, if there is one.
+    fn simplify(&self, dst: Val, op: &Op) -> Option<Op> {
+        let c = |v: Val| self.constant(v);
+        let bank = self.bank(dst);
+        match *op {
+            Op::Copy(s) => Some(Op::Const(c(s)?)),
+            Op::Extract(tup, idx) => match self.known(tup) {
+                Known::Parts(parts) => Some(Op::Copy(*parts.get(idx as usize)?)),
+                _ => None,
+            },
+            Op::Bin(bin, a, b) => match (bin, c(a), c(b)) {
+                (BinOp::Add, Some(x), Some(y)) => Some(Op::Const(x.wrapping_add(y))),
+                (BinOp::Sub, Some(x), Some(y)) => Some(Op::Const(x.wrapping_sub(y))),
+                (BinOp::Mul, Some(x), Some(y)) => Some(Op::Const(x.wrapping_mul(y))),
+                (BinOp::Shl, Some(x), Some(y)) => Some(Op::Const(x.wrapping_shl(y & 31))),
+                (BinOp::AddF, Some(x), Some(y)) if bank == Bank::Vgpr => {
+                    Some(Op::Const((f32::from_bits(x) + f32::from_bits(y)).to_bits()))
+                }
+                (BinOp::MulF, Some(x), Some(y)) if bank == Bank::Vgpr => {
+                    Some(Op::Const((f32::from_bits(x) * f32::from_bits(y)).to_bits()))
+                }
+                (BinOp::Mul, Some(0), _) | (BinOp::Mul, _, Some(0)) => Some(Op::Const(0)),
+                (BinOp::Add, Some(0), None) | (BinOp::Mul, Some(1), None) => Some(Op::Copy(b)),
+                (BinOp::Add | BinOp::Sub | BinOp::Shl, None, Some(0))
+                | (BinOp::Mul, None, Some(1)) => Some(Op::Copy(a)),
+                (BinOp::Shl, _, Some(k)) if k < 31 && !matches!(self.known(a), Known::Plus(..)) => {
+                    let &prev = self.shifts.get(&(a, k))?;
+                    (self.bank(prev) == bank).then_some(Op::Copy(prev))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Records what `op`, as simple as it will get, says of `dst`.
+    fn learn(&mut self, dst: Val, op: &Op) {
+        let known = match *op {
+            Op::Const(c) => Known::Const(c),
+            Op::Copy(s) => {
+                self.copy_of[dst.0 as usize] = Some(s);
+                self.known(s).clone()
+            }
+            Op::Combine(ref parts) => Known::Parts(parts.clone()),
+            Op::Bin(BinOp::Add, a, b) => match (self.constant(a), self.constant(b)) {
+                (Some(c), None) => Known::Plus(b, c),
+                (None, Some(c)) => Known::Plus(a, c),
+                _ => Known::Nothing,
+            },
+            Op::Bin(BinOp::Shl, a, b) => match (self.known(a), self.constant(b)) {
+                (&Known::Plus(base, c), Some(k)) if k < 31 => c
+                    .checked_shl(k)
+                    .map_or(Known::Nothing, |bytes| Known::ShiftedPlus(base, k, bytes)),
+                (_, Some(k)) if k < 31 => {
+                    self.shifts.insert((a, k), dst);
+                    Known::Nothing
+                }
+                _ => Known::Nothing,
+            },
+            _ => Known::Nothing,
+        };
+        self.known[dst.0 as usize] = known;
+    }
+}
+
+/// What two width-one buffer accesses must share to merge.
+#[derive(Clone, Copy, PartialEq)]
+struct Access {
+    store: bool,
+    rsrc: Val,
+    voff: Option<Val>,
+    coherent: bool,
+}
+
+/// A width-one buffer access, its offset, and the value it moves: a load's
+/// destination or a store's data.
+fn narrow(inst: &Inst) -> Option<(Access, u32, Val)> {
+    let (store, rsrc, voff, offset, coherent, val) = match inst.op {
+        Op::BufferLoad {
+            rsrc,
+            voff,
+            offset,
+            width: 1,
+            coherent,
+        } => (false, rsrc, voff, offset, coherent, inst.dst?),
+        Op::BufferStore {
+            rsrc,
+            voff,
+            data,
+            offset,
+            width: 1,
+            coherent,
+        } => (true, rsrc, voff, offset, coherent, data),
+        _ => return None,
+    };
+    let access = Access {
+        store,
+        rsrc,
+        voff,
+        coherent,
+    };
+    Some((access, offset, val))
+}
+
+/// Merges runs of width-one buffer accesses at consecutive dwords into one
+/// access of two or four.
 fn widen_buffer_ops(func: &mut Function) {
-    let blk_count = func.blocks.len();
-    for bi in 0..blk_count {
+    for bi in 0..func.blocks.len() {
         let old = core::mem::take(&mut func.blocks[bi].insts);
         let mut out: Vec<Inst> = Vec::with_capacity(old.len());
         let mut i = 0;
         while i < old.len() {
-            if let Some(dst0) = old[i].dst
-                && let Op::BufferLoad {
+            let Some((access, offset, first)) = narrow(&old[i]) else {
+                out.push(old[i].clone());
+                i += 1;
+                continue;
+            };
+            let mut vals = vec![first];
+            for inst in old[i + 1..].iter().take(3) {
+                match narrow(inst) {
+                    Some((a, o, v)) if a == access && o == offset + vals.len() as u32 * 4 => {
+                        vals.push(v);
+                    }
+                    _ => break,
+                }
+            }
+            if vals.len() == 3 {
+                vals.pop();
+            }
+            if vals.len() == 1 {
+                out.push(old[i].clone());
+                i += 1;
+                continue;
+            }
+            i += vals.len();
+            let width = vals.len() as u8;
+            let wide = func.new_val(ValInfo::vgpr(width));
+            let Access {
+                store,
+                rsrc,
+                voff,
+                coherent,
+            } = access;
+            if store {
+                out.push(Inst {
+                    dst: Some(wide),
+                    op: Op::Combine(vals),
+                });
+                out.push(Inst {
+                    dst: None,
+                    op: Op::BufferStore {
+                        rsrc,
+                        voff,
+                        data: wide,
+                        offset,
+                        width,
+                        coherent,
+                    },
+                });
+                continue;
+            }
+            out.push(Inst {
+                dst: Some(wide),
+                op: Op::BufferLoad {
                     rsrc,
                     voff,
                     offset,
-                    width: 1,
+                    width,
                     coherent,
-                } = old[i].op
-            {
-                let mut run = vec![dst0];
-                let mut j = i + 1;
-                while j < old.len() && run.len() < 4 {
-                    if let Some(dj) = old[j].dst
-                        && let Op::BufferLoad {
-                            rsrc: rj,
-                            voff: vj,
-                            offset: oj,
-                            width: 1,
-                            coherent: cj,
-                        } = old[j].op
-                        && rj == rsrc
-                        && vj == voff
-                        && cj == coherent
-                        && oj == offset + (run.len() as u32) * 4
-                    {
-                        run.push(dj);
-                        j += 1;
-                    } else {
-                        break;
-                    }
-                }
-                let take = if run.len() == 4 {
-                    4
-                } else if run.len() >= 2 {
-                    2
-                } else {
-                    1
-                };
-                if take > 1 {
-                    let wide = func.new_val(ValInfo::vgpr(take as u8));
-                    out.push(Inst {
-                        dst: Some(wide),
-                        op: Op::BufferLoad {
-                            rsrc,
-                            voff,
-                            offset,
-                            width: take as u8,
-                            coherent,
-                        },
-                    });
-                    for (k, &dk) in run.iter().take(take).enumerate() {
-                        out.push(Inst {
-                            dst: Some(dk),
-                            op: Op::Extract(wide, k as u8),
-                        });
-                    }
-                    i += take;
-                    continue;
-                }
-            }
-
-            if let Op::BufferStore {
-                rsrc,
-                voff,
-                data: d0,
-                offset,
-                width: 1,
-                coherent,
-            } = old[i].op
-            {
-                let mut run = vec![d0];
-                let mut j = i + 1;
-                while j < old.len() && run.len() < 4 {
-                    if let Op::BufferStore {
-                        rsrc: rj,
-                        voff: vj,
-                        data: dj,
-                        offset: oj,
-                        width: 1,
-                        coherent: cj,
-                    } = old[j].op
-                        && rj == rsrc
-                        && vj == voff
-                        && cj == coherent
-                        && oj == offset + (run.len() as u32) * 4
-                    {
-                        run.push(dj);
-                        j += 1;
-                    } else {
-                        break;
-                    }
-                }
-                let take = if run.len() == 4 {
-                    4
-                } else if run.len() >= 2 {
-                    2
-                } else {
-                    1
-                };
-                if take > 1 {
-                    let wide = func.new_val(ValInfo::vgpr(take as u8));
-                    out.push(Inst {
-                        dst: Some(wide),
-                        op: Op::Combine(run[..take].to_vec()),
-                    });
-                    out.push(Inst {
-                        dst: None,
-                        op: Op::BufferStore {
-                            rsrc,
-                            voff,
-                            data: wide,
-                            offset,
-                            width: take as u8,
-                            coherent,
-                        },
-                    });
-                    i += take;
-                    continue;
-                }
-            }
-
-            out.push(old[i].clone());
-            i += 1;
+                },
+            });
+            out.extend(vals.iter().enumerate().map(|(k, &v)| Inst {
+                dst: Some(v),
+                op: Op::Extract(wide, k as u8),
+            }));
         }
         func.blocks[bi].insts = out;
     }

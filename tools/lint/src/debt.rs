@@ -127,8 +127,6 @@ pub(crate) const DEEPS: &[(&str, usize)] = &[
         "compiler/src/gfx12/hazardcheck.rs: check_and_step_valu_read_sgpr",
         1,
     ),
-    ("compiler/src/opt.rs: fold_constants_and_offsets", 2),
-    ("compiler/src/opt.rs: widen_buffer_ops", 1),
     ("compiler/src/regcheck.rs: build_cfg", 1),
     ("compiler/src/regcheck.rs: verify_edges", 1),
 ];
