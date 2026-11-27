@@ -804,4 +804,56 @@ mod tests {
             "expected s_wait_kmcnt:\n{dis}"
         );
     }
+
+    #[test]
+    fn conditional_branch_edge_copies_resolve_valu_sgpr_hazard() {
+        let spv = words(include_bytes!("../../vk/shaders/blit.spv"));
+        let layout = PipelineLayoutDesc {
+            sets: vec![SetLayoutDesc {
+                bindings: vec![
+                    BindingDesc {
+                        binding: 0,
+                        kind: BindingKind::CombinedImageSampler,
+                        count: 1,
+                    },
+                    BindingDesc {
+                        binding: 1,
+                        kind: BindingKind::SingleSlot,
+                        count: 1,
+                    },
+                ],
+            }],
+            push_bytes: 48,
+        };
+        let sh = compile_compute(&spv, "main", &layout).unwrap();
+        let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
+        let lines: Vec<&str> = dis
+            .lines()
+            .map(|l| l.split("//").next().unwrap_or("").trim())
+            .filter(|l| !l.is_empty())
+            .collect();
+        let mut saw_resolved_edge_copy = false;
+        for win in lines.windows(3) {
+            if win[2].starts_with("s_branch ") && win[0].starts_with("s_mov_b32 s") {
+                assert!(
+                    win[1].contains("depctr_sa_sdst(0)"),
+                    "edge copy `{}` branches without resolving VALUReadSGPRHazard:\n{dis}",
+                    win[0]
+                );
+                saw_resolved_edge_copy = true;
+            }
+        }
+        for pair in lines.windows(2) {
+            if pair[1].starts_with("s_branch ") && pair[0].starts_with("s_mov_b32 s") {
+                panic!(
+                    "edge copy `{}` branches directly without s_wait_alu:\n{dis}",
+                    pair[0]
+                );
+            }
+        }
+        assert!(
+            saw_resolved_edge_copy,
+            "expected resolved edge copy before s_branch:\n{dis}"
+        );
+    }
 }

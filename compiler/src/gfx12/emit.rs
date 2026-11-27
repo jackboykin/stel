@@ -546,11 +546,15 @@ impl<'a> Emitter<'a> {
         self.asm.sopp_branch(b.0, on_b);
         if let Some(cs) = copies_a {
             self.emit_copy_list(&cs)?;
+            self.wait.drain_all_for_barrier(&mut self.asm);
+            self.haz.resolve_at_branch(&mut self.asm);
         }
         self.asm.sopp_branch(d::OP_S_BRANCH, label_a);
         self.asm.bind(on_b);
         if let Some(cs) = copies_b {
             self.emit_copy_list(&cs)?;
+            self.wait.drain_all_for_barrier(&mut self.asm);
+            self.haz.resolve_at_branch(&mut self.asm);
         }
         if next != Some(b.1) {
             self.asm.sopp_branch(d::OP_S_BRANCH, label_b);
