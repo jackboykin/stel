@@ -597,6 +597,10 @@ impl<P: Platform> Device<P> {
         GfxQueue::create_with_block(&mut ctx, space, slot, mem_block)
     }
 
+    pub fn fault_held(&self) -> bool {
+        gmc12::fault_held(&self.platform, &self.props.ips)
+    }
+
     pub fn dump_engines(&self) {
         gc12::dump_regs(&self.platform, &self.props.ips);
         gmc12::dump_fault_regs(&self.platform, &self.props.ips);

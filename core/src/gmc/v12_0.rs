@@ -673,6 +673,19 @@ pub fn dump_gfxhub_fault_reg<P: Platform>(p: &P, ips: &IpTable) {
     );
 }
 
+/// Whether either hub holds a protection fault. The status latches the first
+/// fault until `PROTECTION_FAULT_CNTL`'s clear bit is written, as amdgpu does
+/// once it has read it (`gmc_v12_0_process_interrupt`). A status that cannot
+/// be read counts as held. Only call once GC is powered.
+pub fn fault_held<P: Platform>(p: &P, ips: &IpTable) -> bool {
+    [
+        (MMHUB_HWID, mh::MMVM_L2_PROTECTION_FAULT_STATUS_LO32),
+        (GC_HWID, gh::GCVM_L2_PROTECTION_FAULT_STATUS_LO32),
+    ]
+    .into_iter()
+    .any(|(hub, reg)| ips.reg_offset(hub, reg).map(|r| rreg32(p, r)).ok() != Some(0))
+}
+
 pub fn dump_fault_regs<P: Platform>(p: &P, ips: &IpTable) {
     dump_mmhub_fault_reg(p, ips);
     dump_gfxhub_fault_reg(p, ips);

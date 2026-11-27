@@ -84,8 +84,11 @@ impl Opened {
 impl Drop for Opened {
     fn drop(&mut self) {
         let _ = self.log_metrics("closing");
-        // A fault nothing waited on would otherwise go unseen.
-        if let Some(card) = self.card.as_mut() {
+        // A fault nothing waited on would otherwise go unseen. A clean close
+        // holds none, and its idle engines are nothing to show.
+        if let Some(card) = self.card.as_mut()
+            && card.device().fault_held()
+        {
             card.device().dump_engines();
         }
         if let Some(card) = self.card.take()
