@@ -15,15 +15,6 @@ unsafe extern "C" {
 
 type GetProc = unsafe extern "system" fn(VkInstance, *const c_char) -> *const c_void;
 
-const VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT: u32 = 0x2;
-const VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT: u32 = 0x10;
-const VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE: VkStructureType = 6;
-const VK_STRUCTURE_TYPE_MEMORY_BARRIER: VkStructureType = 46;
-const VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT: u32 = 0x1;
-const VK_ACCESS_SHADER_WRITE_BIT: u32 = 0x40;
-const VK_ACCESS_HOST_READ_BIT: u32 = 0x2000;
-const VK_PIPELINE_STAGE_HOST_BIT: u32 = 0x4000;
-
 const POOL: u64 = 256 << 20;
 const ALIGN: u64 = 256;
 
