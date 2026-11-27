@@ -87,6 +87,8 @@ pub(crate) mod smu {
     pub(crate) mod v14_0_2_defs;
 }
 
+#[cfg(test)]
+mod faults;
 #[cfg(any(test, feature = "mock"))]
 pub mod mock;
 #[cfg(test)]

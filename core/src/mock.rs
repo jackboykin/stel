@@ -71,6 +71,11 @@ struct OracleState {
     dma_regions: Vec<(u64, usize)>,
     next_iova: u64,
     trace: Vec<(char, u64, u64)>,
+    /// Calls that may fail, counted; the one numbered `fail_at` does.
+    fallible_calls: u64,
+    fail_at: Option<u64>,
+    failed: Option<&'static str>,
+    dma_live: u32,
 
     smu_fw_loaded: bool,
     smu_interrupts_ready: bool,
@@ -212,6 +217,10 @@ impl Default for OracleState {
             dma_regions: Vec::new(),
             next_iova: 0,
             trace: Vec::new(),
+            fallible_calls: 0,
+            fail_at: None,
+            failed: None,
+            dma_live: 0,
             smu_fw_loaded: false,
             smu_interrupts_ready: false,
             smu_fw_ready_polls: 0,
@@ -267,6 +276,38 @@ pub struct MockPlatform {
 impl MockPlatform {
     fn note(&self, space: char, at: u64, val: u64) {
         self.state.borrow_mut().trace.push((space, at, val));
+    }
+
+    /// Counts a call that may fail, and fails the one `fail_at` chose.
+    fn fault(&self, call: &'static str) -> Result<(), Error> {
+        let mut st = self.state.borrow_mut();
+        let n = st.fallible_calls;
+        st.fallible_calls += 1;
+        if st.fail_at == Some(n) {
+            st.failed = Some(call);
+            return Err(ErrorKind::InvalidArgument.at("injected platform failure", n, 0u8));
+        }
+        Ok(())
+    }
+
+    /// Fail the `n`th call that may fail, counting from now.
+    pub fn fail_at(&self, n: u64) {
+        let mut st = self.state.borrow_mut();
+        st.fail_at = Some(st.fallible_calls + n);
+    }
+
+    pub fn fallible_calls(&self) -> u64 {
+        self.state.borrow().fallible_calls
+    }
+
+    /// The call `fail_at` failed, once it has.
+    pub fn failed(&self) -> Option<&'static str> {
+        self.state.borrow().failed
+    }
+
+    /// Dma allocations not yet freed.
+    pub fn dma_live(&self) -> u32 {
+        self.state.borrow().dma_live
     }
 
     pub fn trace(&self) -> std::string::String {
@@ -587,7 +628,26 @@ impl MockPlatform {
         (u16::from_le_bytes([st.pci_cfg[0x50], st.pci_cfg[0x51]]) & 0x2) != 0
     }
 
+    /// What the driver must never do to the card, whether or not bring-up
+    /// got to its end.
+    pub fn assert_never_violated(&self) {
+        let st = self.state.borrow();
+        assert!(
+            !st.reset_mmio_violated,
+            "MMIO accessed during 1000ms Mode1Reset window"
+        );
+        assert!(
+            !st.gc_touched_before_autoload,
+            "GC register accessed before RLC autoload completed"
+        );
+        assert!(
+            !st.gfxhub_fb_overwritten,
+            "bare-metal driver overwrote GCMC_VM_FB_LOCATION_*"
+        );
+    }
+
     pub fn assert_all_hardware_invariants(&self) {
+        self.assert_never_violated();
         let st = self.state.borrow();
         // A live gfx block has its clocks gated: amdgpu gates them at late init
         // for GC 12.0.1 (`gfx_v12_0_update_gfx_clock_gating`, gfx_v12_0.c:4344;
@@ -608,18 +668,6 @@ impl MockPlatform {
             ov & overrides,
             0,
             "gfx clock gating overridden (RLC_CGTT_MGCG_OVERRIDE=0x{ov:08x})"
-        );
-        assert!(
-            !st.reset_mmio_violated,
-            "MMIO accessed during 1000ms Mode1Reset window"
-        );
-        assert!(
-            !st.gc_touched_before_autoload,
-            "GC register accessed before RLC autoload completed"
-        );
-        assert!(
-            !st.gfxhub_fb_overwritten,
-            "bare-metal driver overwrote GCMC_VM_FB_LOCATION_*"
         );
         assert_eq!(
             u16::from_le_bytes([st.pci_cfg[0x48], st.pci_cfg[0x49]]),
@@ -847,6 +895,7 @@ impl MockPlatform {
 
 impl Platform for MockPlatform {
     fn pci_read_u16(&self, offset: u16) -> Result<u16, Error> {
+        self.fault("pci_read_u16")?;
         let st = self.state.borrow();
         let o = offset as usize;
         if o + 2 > st.pci_cfg.len() {
@@ -856,6 +905,7 @@ impl Platform for MockPlatform {
     }
 
     fn pci_read_u32(&self, offset: u16) -> Result<u32, Error> {
+        self.fault("pci_read_u32")?;
         let st = self.state.borrow();
         let o = offset as usize;
         if o + 4 > st.pci_cfg.len() {
@@ -865,6 +915,7 @@ impl Platform for MockPlatform {
     }
 
     fn pci_write_u16(&self, offset: u16, val: u16) -> Result<(), Error> {
+        self.fault("pci_write_u16")?;
         self.note('c', offset as u64, val as u64);
         let mut st = self.state.borrow_mut();
         let o = offset as usize;
@@ -876,6 +927,7 @@ impl Platform for MockPlatform {
     }
 
     fn pci_write_u32(&self, offset: u16, val: u32) -> Result<(), Error> {
+        self.fault("pci_write_u32")?;
         self.note('C', offset as u64, val as u64);
         let mut st = self.state.borrow_mut();
         let o = offset as usize;
@@ -938,6 +990,7 @@ impl Platform for MockPlatform {
     }
 
     fn vram_read32(&self, byte_offset: u64) -> Result<u32, Error> {
+        self.fault("vram_read32")?;
         let st = self.state.borrow();
         let o = byte_offset as usize;
         if o + 4 > st.vram.len() {
@@ -947,6 +1000,7 @@ impl Platform for MockPlatform {
     }
 
     fn vram_write32(&self, byte_offset: u64, val: u32) -> Result<(), Error> {
+        self.fault("vram_write32")?;
         self.note('v', byte_offset, val as u64);
         let mut st = self.state.borrow_mut();
         let o = byte_offset as usize;
@@ -958,6 +1012,7 @@ impl Platform for MockPlatform {
     }
 
     fn vram_read64(&self, byte_offset: u64) -> Result<u64, Error> {
+        self.fault("vram_read64")?;
         let st = self.state.borrow();
         let o = byte_offset as usize;
         if o + 8 > st.vram.len() {
@@ -967,6 +1022,7 @@ impl Platform for MockPlatform {
     }
 
     fn vram_write64(&self, byte_offset: u64, val: u64) -> Result<(), Error> {
+        self.fault("vram_write64")?;
         self.note('V', byte_offset, val);
         let mut st = self.state.borrow_mut();
         let o = byte_offset as usize;
@@ -978,6 +1034,7 @@ impl Platform for MockPlatform {
     }
 
     fn vram_read_bytes(&self, byte_offset: u64, dst: &mut [u8]) -> Result<(), Error> {
+        self.fault("vram_read_bytes")?;
         let st = self.state.borrow();
         let o = byte_offset as usize;
         if o + dst.len() > st.vram.len() {
@@ -988,6 +1045,7 @@ impl Platform for MockPlatform {
     }
 
     fn vram_write_bytes(&self, byte_offset: u64, src: &[u8]) -> Result<(), Error> {
+        self.fault("vram_write_bytes")?;
         let sum = src.iter().fold(src.len() as u64, |h, &b| {
             h.wrapping_mul(0x100_0000_01b3) ^ b as u64
         });
@@ -1002,6 +1060,7 @@ impl Platform for MockPlatform {
     }
 
     fn vram_zero(&self, byte_offset: u64, len: usize) -> Result<(), Error> {
+        self.fault("vram_zero")?;
         self.note('z', byte_offset, len as u64);
         let mut st = self.state.borrow_mut();
         let o = byte_offset as usize;
@@ -1013,6 +1072,7 @@ impl Platform for MockPlatform {
     }
 
     fn vram_view(&self, blocks: usize) -> Result<*mut u8, Error> {
+        self.fault("vram_view")?;
         let len = blocks * BLOCK_SIZE as usize;
         // SAFETY: an anonymous inaccessible reservation.
         let base = unsafe {
@@ -1032,6 +1092,7 @@ impl Platform for MockPlatform {
     }
 
     fn vram_view_block(&self, view: *mut u8, index: usize, vram_offset: u64) -> Result<(), Error> {
+        self.fault("vram_view_block")?;
         let st = self.state.borrow();
         if vram_offset as usize + BLOCK_SIZE as usize > st.vram.len() {
             return Err(ErrorKind::InvalidArgument.at("mock view block", vram_offset, 0u8));
@@ -1068,6 +1129,7 @@ impl Platform for MockPlatform {
     }
 
     fn doorbell_write64(&self, dword_index: u32, val: u64, _after: Barrier) -> Result<(), Error> {
+        self.fault("doorbell_write64")?;
         self.note('d', dword_index as u64, val);
         self.state.borrow_mut().handle_doorbell(dword_index, val);
         Ok(())
@@ -1076,6 +1138,7 @@ impl Platform for MockPlatform {
     fn write_barrier(&self) {}
 
     fn dma_alloc(&mut self, size: usize, align: usize) -> Result<DmaBuf, Error> {
+        self.fault("dma_alloc")?;
         let layout = Layout::from_size_align(size.max(4096), align.max(4096))
             .map_err(|_| ErrorKind::InvalidArgument.at("mock dma layout", size, align))?;
         let cpu_ptr = unsafe { alloc_zeroed(layout) };
@@ -1086,6 +1149,7 @@ impl Platform for MockPlatform {
         let iova = st.next_iova;
         st.next_iova += layout.size() as u64;
         st.dma_regions.push((iova, layout.size()));
+        st.dma_live += 1;
         Ok(DmaBuf {
             cpu_ptr,
             device_addr: iova,
@@ -1097,6 +1161,7 @@ impl Platform for MockPlatform {
         if !buf.cpu_ptr.is_null() && buf.size > 0 {
             let layout = Layout::from_size_align(buf.size, 4096).unwrap();
             unsafe { dealloc(buf.cpu_ptr, layout) };
+            self.state.borrow_mut().dma_live -= 1;
         }
     }
 
@@ -1108,6 +1173,7 @@ impl Platform for MockPlatform {
     }
 
     fn load_firmware(&self, name: &str, dst: &mut [u8]) -> Result<usize, Error> {
+        self.fault("load_firmware")?;
         let pfp_ver = self.state.borrow().override_pfp_ver.unwrap_or(3220);
         let blob = match name {
             "psp_14_0_3_sos.bin" => firmware::psp_package(),
