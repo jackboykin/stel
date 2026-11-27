@@ -1,9 +1,10 @@
 # kwin's session in the kwin stage, not a stage of its own: shows wl-fill's
-# picture fullscreen, records what kwin composites with, screenshots the
-# screen through kwin's ScreenShot2 and judges the shot, each into a file
-# under $out (default /tmp) for the stage to read once kwin has ended.
+# picture fullscreen (through $through: shm, or egl), records what kwin
+# composites with, screenshots the screen through kwin's ScreenShot2 and
+# judges the shot, each into a file under $out (default /tmp) for the stage
+# to read once kwin has ended.
 out=${out:-/tmp}
-wl-fill show 60 > "$out/fill.txt" 2>&1 &
+wl-fill show "${through:-shm}" 60 > "$out/fill.txt" 2>&1 &
 fill=$!
 # Until kwin has drawn the picture, at most a minute: startup may be slow.
 for _ in $(seq 120); do

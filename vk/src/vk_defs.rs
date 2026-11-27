@@ -2,7 +2,7 @@
 //!
 //! Generated mechanically from Vulkan-Headers v1.4.363 (6802bb4733b63ed5efd3adb308a6c885ef180ea1)
 //! `registry/vk.xml` by `tools/extract-vk/extract.py`; layouts are checked
-//! against the same pin's `vulkan_core.h`.
+//! against the same pin's `vulkan_core.h` and `vulkan_wayland.h`.
 
 #![allow(non_camel_case_types, non_snake_case, dead_code)]
 
@@ -78,6 +78,14 @@ pub const VK_KHR_EXTERNAL_SEMAPHORE_CAPABILITIES_EXTENSION_NAME: &core::ffi::CSt
 pub const VK_KHR_EXTERNAL_SEMAPHORE_CAPABILITIES_SPEC_VERSION: u32 = 1;
 pub const VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_external_semaphore_fd";
 pub const VK_KHR_EXTERNAL_SEMAPHORE_FD_SPEC_VERSION: u32 = 1;
+pub const VK_KHR_SURFACE_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_surface";
+pub const VK_KHR_SURFACE_SPEC_VERSION: u32 = 25;
+pub const VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_wayland_surface";
+pub const VK_KHR_WAYLAND_SURFACE_SPEC_VERSION: u32 = 6;
+pub const VK_KHR_SWAPCHAIN_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_swapchain";
+pub const VK_KHR_SWAPCHAIN_SPEC_VERSION: u32 = 70;
+pub const VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME: &core::ffi::CStr = c"VK_EXT_swapchain_colorspace";
+pub const VK_EXT_SWAPCHAIN_COLOR_SPACE_SPEC_VERSION: u32 = 5;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -1635,8 +1643,8 @@ pub type VkSampler = u64;
 #[derive(Clone, Copy)]
 pub union VkClearColorValue {
     pub float32: [f32; 4],
-    pub int32: i32,
-    pub uint32: u32,
+    pub int32: [i32; 4],
+    pub uint32: [u32; 4],
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -2329,6 +2337,116 @@ pub struct VkBindSparseInfo {
     pub signalSemaphoreCount: u32,
     pub pSignalSemaphores: *const VkSemaphore,
 }
+pub type VkSurfaceKHR = u64;
+pub type VkSwapchainKHR = u64;
+pub type VkSurfaceTransformFlagBitsKHR = u32;
+pub type VkSurfaceTransformFlagsKHR = u32;
+pub type VkPresentModeKHR = i32;
+pub type VkColorSpaceKHR = i32;
+pub type VkCompositeAlphaFlagBitsKHR = u32;
+pub type VkCompositeAlphaFlagsKHR = u32;
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkSurfaceCapabilitiesKHR {
+    pub minImageCount: u32,
+    pub maxImageCount: u32,
+    pub currentExtent: VkExtent2D,
+    pub minImageExtent: VkExtent2D,
+    pub maxImageExtent: VkExtent2D,
+    pub maxImageArrayLayers: u32,
+    pub supportedTransforms: VkSurfaceTransformFlagsKHR,
+    pub currentTransform: VkSurfaceTransformFlagBitsKHR,
+    pub supportedCompositeAlpha: VkCompositeAlphaFlagsKHR,
+    pub supportedUsageFlags: VkImageUsageFlags,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkSurfaceFormatKHR {
+    pub format: VkFormat,
+    pub colorSpace: VkColorSpaceKHR,
+}
+pub type VkWaylandSurfaceCreateFlagsKHR = u32;
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkWaylandSurfaceCreateInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const c_void,
+    pub flags: VkWaylandSurfaceCreateFlagsKHR,
+    pub display: *mut c_void,
+    pub surface: *mut c_void,
+}
+pub type VkSwapchainCreateFlagBitsKHR = u32;
+pub type VkSwapchainCreateFlagsKHR = u32;
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkSwapchainCreateInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const c_void,
+    pub flags: VkSwapchainCreateFlagsKHR,
+    pub surface: VkSurfaceKHR,
+    pub minImageCount: u32,
+    pub imageFormat: VkFormat,
+    pub imageColorSpace: VkColorSpaceKHR,
+    pub imageExtent: VkExtent2D,
+    pub imageArrayLayers: u32,
+    pub imageUsage: VkImageUsageFlags,
+    pub imageSharingMode: VkSharingMode,
+    pub queueFamilyIndexCount: u32,
+    pub pQueueFamilyIndices: *const u32,
+    pub preTransform: VkSurfaceTransformFlagBitsKHR,
+    pub compositeAlpha: VkCompositeAlphaFlagBitsKHR,
+    pub presentMode: VkPresentModeKHR,
+    pub clipped: u32,
+    pub oldSwapchain: VkSwapchainKHR,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPresentInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const c_void,
+    pub waitSemaphoreCount: u32,
+    pub pWaitSemaphores: *const VkSemaphore,
+    pub swapchainCount: u32,
+    pub pSwapchains: *const VkSwapchainKHR,
+    pub pImageIndices: *const u32,
+    pub pResults: *mut VkResult,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkAcquireNextImageInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const c_void,
+    pub swapchain: VkSwapchainKHR,
+    pub timeout: u64,
+    pub semaphore: VkSemaphore,
+    pub fence: VkFence,
+    pub deviceMask: u32,
+}
+pub type VkDeviceGroupPresentModeFlagBitsKHR = u32;
+pub type VkDeviceGroupPresentModeFlagsKHR = u32;
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkDeviceGroupPresentCapabilitiesKHR {
+    pub sType: VkStructureType,
+    pub pNext: *mut c_void,
+    pub presentMask: [u32; VK_MAX_DEVICE_GROUP_SIZE as usize],
+    pub modes: VkDeviceGroupPresentModeFlagsKHR,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkImageSwapchainCreateInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const c_void,
+    pub swapchain: VkSwapchainKHR,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkBindImageMemorySwapchainInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const c_void,
+    pub swapchain: VkSwapchainKHR,
+    pub imageIndex: u32,
+}
 
 pub const VK_SUCCESS: VkResult = 0;
 pub const VK_NOT_READY: VkResult = 1;
@@ -2750,6 +2868,23 @@ pub const VK_SEMAPHORE_IMPORT_TEMPORARY_BIT: VkSemaphoreImportFlagBits = 1;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT: VkStructureType = 1000353000;
 pub const VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT: VkResult = -1000158000;
 pub const VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT: VkImageAspectFlagBits = 128;
+pub const VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR: VkStructureType = 1000006000;
+pub const VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR: VkStructureType = 1000001000;
+pub const VK_STRUCTURE_TYPE_PRESENT_INFO_KHR: VkStructureType = 1000001001;
+pub const VK_STRUCTURE_TYPE_IMAGE_SWAPCHAIN_CREATE_INFO_KHR: VkStructureType = 1000060008;
+pub const VK_STRUCTURE_TYPE_BIND_IMAGE_MEMORY_SWAPCHAIN_INFO_KHR: VkStructureType = 1000060009;
+pub const VK_ERROR_OUT_OF_DATE_KHR: VkResult = -1000001004;
+pub const VK_ERROR_SURFACE_LOST_KHR: VkResult = -1000000000;
+pub const VK_PRESENT_MODE_FIFO_KHR: VkPresentModeKHR = 2;
+pub const VK_PRESENT_MODE_MAILBOX_KHR: VkPresentModeKHR = 1;
+pub const VK_COLOR_SPACE_SRGB_NONLINEAR_KHR: VkColorSpaceKHR = 0;
+pub const VK_COLOR_SPACE_PASS_THROUGH_EXT: VkColorSpaceKHR = 1000104013;
+pub const VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR: VkSurfaceTransformFlagBitsKHR = 1;
+pub const VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR: VkCompositeAlphaFlagBitsKHR = 1;
+pub const VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR: VkCompositeAlphaFlagBitsKHR = 2;
+pub const VK_DEVICE_GROUP_PRESENT_MODE_LOCAL_BIT_KHR: VkDeviceGroupPresentModeFlagBitsKHR = 1;
+pub const VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT: VkImageUsageFlagBits = 128;
+pub const VK_IMAGE_USAGE_TRANSFER_DST_BIT: VkImageUsageFlagBits = 2;
 
 pub type PFN_vkCreateInstance = unsafe extern "system" fn(pCreateInfo: *const VkInstanceCreateInfo, pAllocator: *const VkAllocationCallbacks, pInstance: *mut VkInstance) -> VkResult;
 pub type PFN_vkDestroyInstance = unsafe extern "system" fn(instance: VkInstance, pAllocator: *const VkAllocationCallbacks);
@@ -2992,6 +3127,22 @@ pub type PFN_vkCmdWriteTimestamp = unsafe extern "system" fn(commandBuffer: VkCo
 pub type PFN_vkCmdCopyQueryPoolResults = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, queryPool: VkQueryPool, firstQuery: u32, queryCount: u32, dstBuffer: VkBuffer, dstOffset: u64, stride: u64, flags: VkQueryResultFlags);
 pub type PFN_vkCmdExecuteCommands = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, commandBufferCount: u32, pCommandBuffers: *const VkCommandBuffer);
 pub type PFN_vkCmdDispatchIndirect = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, buffer: VkBuffer, offset: u64);
+pub type PFN_vkCreateWaylandSurfaceKHR = unsafe extern "system" fn(instance: VkInstance, pCreateInfo: *const VkWaylandSurfaceCreateInfoKHR, pAllocator: *const VkAllocationCallbacks, pSurface: *mut VkSurfaceKHR) -> VkResult;
+pub type PFN_vkGetPhysicalDeviceWaylandPresentationSupportKHR = unsafe extern "system" fn(physicalDevice: VkPhysicalDevice, queueFamilyIndex: u32, display: *mut c_void) -> u32;
+pub type PFN_vkDestroySurfaceKHR = unsafe extern "system" fn(instance: VkInstance, surface: VkSurfaceKHR, pAllocator: *const VkAllocationCallbacks);
+pub type PFN_vkGetPhysicalDeviceSurfaceSupportKHR = unsafe extern "system" fn(physicalDevice: VkPhysicalDevice, queueFamilyIndex: u32, surface: VkSurfaceKHR, pSupported: *mut u32) -> VkResult;
+pub type PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR = unsafe extern "system" fn(physicalDevice: VkPhysicalDevice, surface: VkSurfaceKHR, pSurfaceCapabilities: *mut VkSurfaceCapabilitiesKHR) -> VkResult;
+pub type PFN_vkGetPhysicalDeviceSurfaceFormatsKHR = unsafe extern "system" fn(physicalDevice: VkPhysicalDevice, surface: VkSurfaceKHR, pSurfaceFormatCount: *mut u32, pSurfaceFormats: *mut VkSurfaceFormatKHR) -> VkResult;
+pub type PFN_vkGetPhysicalDeviceSurfacePresentModesKHR = unsafe extern "system" fn(physicalDevice: VkPhysicalDevice, surface: VkSurfaceKHR, pPresentModeCount: *mut u32, pPresentModes: *mut VkPresentModeKHR) -> VkResult;
+pub type PFN_vkCreateSwapchainKHR = unsafe extern "system" fn(device: VkDevice, pCreateInfo: *const VkSwapchainCreateInfoKHR, pAllocator: *const VkAllocationCallbacks, pSwapchain: *mut VkSwapchainKHR) -> VkResult;
+pub type PFN_vkDestroySwapchainKHR = unsafe extern "system" fn(device: VkDevice, swapchain: VkSwapchainKHR, pAllocator: *const VkAllocationCallbacks);
+pub type PFN_vkGetSwapchainImagesKHR = unsafe extern "system" fn(device: VkDevice, swapchain: VkSwapchainKHR, pSwapchainImageCount: *mut u32, pSwapchainImages: *mut VkImage) -> VkResult;
+pub type PFN_vkAcquireNextImageKHR = unsafe extern "system" fn(device: VkDevice, swapchain: VkSwapchainKHR, timeout: u64, semaphore: VkSemaphore, fence: VkFence, pImageIndex: *mut u32) -> VkResult;
+pub type PFN_vkQueuePresentKHR = unsafe extern "system" fn(queue: VkQueue, pPresentInfo: *const VkPresentInfoKHR) -> VkResult;
+pub type PFN_vkGetDeviceGroupPresentCapabilitiesKHR = unsafe extern "system" fn(device: VkDevice, pDeviceGroupPresentCapabilities: *mut VkDeviceGroupPresentCapabilitiesKHR) -> VkResult;
+pub type PFN_vkGetDeviceGroupSurfacePresentModesKHR = unsafe extern "system" fn(device: VkDevice, surface: VkSurfaceKHR, pModes: *mut VkDeviceGroupPresentModeFlagsKHR) -> VkResult;
+pub type PFN_vkGetPhysicalDevicePresentRectanglesKHR = unsafe extern "system" fn(physicalDevice: VkPhysicalDevice, surface: VkSurfaceKHR, pRectCount: *mut u32, pRects: *mut VkRect2D) -> VkResult;
+pub type PFN_vkAcquireNextImage2KHR = unsafe extern "system" fn(device: VkDevice, pAcquireInfo: *const VkAcquireNextImageInfoKHR, pImageIndex: *mut u32) -> VkResult;
 
 /// The commands a version or extension (`by`) brings, needed once
 /// `depends` holds as well (vk.xml's expression: `,` is or, `+` is and;
@@ -3072,6 +3223,10 @@ pub const REQUIRES: &[Require] = &[
     Require { by: "VK_VERSION_1_4", depends: "", instance: &[], device: &["vkCmdSetLineStipple"] },
     Require { by: "VK_VERSION_1_4", depends: "", instance: &[], device: &["vkCmdBindIndexBuffer2", "vkGetRenderingAreaGranularity"] },
     Require { by: "VK_VERSION_1_4", depends: "", instance: &[], device: &["vkCmdSetRenderingAttachmentLocations", "vkCmdSetRenderingInputAttachmentIndices"] },
+    Require { by: "VK_KHR_surface", depends: "", instance: &["vkDestroySurfaceKHR", "vkGetPhysicalDeviceSurfaceSupportKHR", "vkGetPhysicalDeviceSurfaceCapabilitiesKHR", "vkGetPhysicalDeviceSurfaceFormatsKHR", "vkGetPhysicalDeviceSurfacePresentModesKHR"], device: &[] },
+    Require { by: "VK_KHR_swapchain", depends: "", instance: &[], device: &["vkCreateSwapchainKHR", "vkDestroySwapchainKHR", "vkGetSwapchainImagesKHR", "vkAcquireNextImageKHR", "vkQueuePresentKHR"] },
+    Require { by: "VK_KHR_swapchain", depends: "VK_VERSION_1_1", instance: &["vkGetPhysicalDevicePresentRectanglesKHR"], device: &["vkGetDeviceGroupPresentCapabilitiesKHR", "vkGetDeviceGroupSurfacePresentModesKHR", "vkAcquireNextImage2KHR"] },
+    Require { by: "VK_KHR_wayland_surface", depends: "", instance: &["vkCreateWaylandSurfaceKHR", "vkGetPhysicalDeviceWaylandPresentationSupportKHR"], device: &[] },
     Require { by: "VK_KHR_dynamic_rendering", depends: "", instance: &[], device: &["vkCmdBeginRenderingKHR", "vkCmdEndRenderingKHR"] },
     Require { by: "VK_KHR_get_physical_device_properties2", depends: "", instance: &["vkGetPhysicalDeviceFeatures2KHR", "vkGetPhysicalDeviceProperties2KHR", "vkGetPhysicalDeviceFormatProperties2KHR", "vkGetPhysicalDeviceImageFormatProperties2KHR", "vkGetPhysicalDeviceQueueFamilyProperties2KHR", "vkGetPhysicalDeviceMemoryProperties2KHR", "vkGetPhysicalDeviceSparseImageFormatProperties2KHR"], device: &[] },
     Require { by: "VK_KHR_maintenance1", depends: "", instance: &[], device: &["vkTrimCommandPoolKHR"] },
@@ -3379,6 +3534,9 @@ pub const FEATURE_STRUCTS: &[(VkStructureType, usize)] = &[
 
 /// What an extension needs beside it, as a vk.xml expression.
 pub const EXTENSION_DEPENDS: &[(&str, &str)] = &[
+    ("VK_KHR_surface", ""),
+    ("VK_KHR_swapchain", "VK_KHR_surface"),
+    ("VK_KHR_wayland_surface", "VK_KHR_surface"),
     ("VK_KHR_dynamic_rendering", "((VK_KHR_get_physical_device_properties2,VK_VERSION_1_1)+VK_KHR_depth_stencil_resolve),VK_VERSION_1_2"),
     ("VK_KHR_multiview", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_KHR_get_physical_device_properties2", ""),
@@ -3390,6 +3548,7 @@ pub const EXTENSION_DEPENDS: &[(&str, &str)] = &[
     ("VK_KHR_external_semaphore", "VK_KHR_external_semaphore_capabilities"),
     ("VK_KHR_external_semaphore_fd", "VK_KHR_external_semaphore,VK_VERSION_1_1"),
     ("VK_KHR_descriptor_update_template", ""),
+    ("VK_EXT_swapchain_colorspace", "VK_KHR_surface"),
     ("VK_KHR_create_renderpass2", "(VK_KHR_multiview+VK_KHR_maintenance2),VK_VERSION_1_1"),
     ("VK_KHR_maintenance2", ""),
     ("VK_EXT_external_memory_dma_buf", "VK_KHR_external_memory_fd"),
@@ -4869,3 +5028,73 @@ const _: () = assert!(offset_of!(VkBindSparseInfo, imageBindCount) == 64);
 const _: () = assert!(offset_of!(VkBindSparseInfo, pImageBinds) == 72);
 const _: () = assert!(offset_of!(VkBindSparseInfo, signalSemaphoreCount) == 80);
 const _: () = assert!(offset_of!(VkBindSparseInfo, pSignalSemaphores) == 88);
+const _: () = assert!(size_of::<VkSurfaceCapabilitiesKHR>() == 52);
+const _: () = assert!(offset_of!(VkSurfaceCapabilitiesKHR, minImageCount) == 0);
+const _: () = assert!(offset_of!(VkSurfaceCapabilitiesKHR, maxImageCount) == 4);
+const _: () = assert!(offset_of!(VkSurfaceCapabilitiesKHR, currentExtent) == 8);
+const _: () = assert!(offset_of!(VkSurfaceCapabilitiesKHR, minImageExtent) == 16);
+const _: () = assert!(offset_of!(VkSurfaceCapabilitiesKHR, maxImageExtent) == 24);
+const _: () = assert!(offset_of!(VkSurfaceCapabilitiesKHR, maxImageArrayLayers) == 32);
+const _: () = assert!(offset_of!(VkSurfaceCapabilitiesKHR, supportedTransforms) == 36);
+const _: () = assert!(offset_of!(VkSurfaceCapabilitiesKHR, currentTransform) == 40);
+const _: () = assert!(offset_of!(VkSurfaceCapabilitiesKHR, supportedCompositeAlpha) == 44);
+const _: () = assert!(offset_of!(VkSurfaceCapabilitiesKHR, supportedUsageFlags) == 48);
+const _: () = assert!(size_of::<VkSurfaceFormatKHR>() == 8);
+const _: () = assert!(offset_of!(VkSurfaceFormatKHR, format) == 0);
+const _: () = assert!(offset_of!(VkSurfaceFormatKHR, colorSpace) == 4);
+const _: () = assert!(size_of::<VkWaylandSurfaceCreateInfoKHR>() == 40);
+const _: () = assert!(offset_of!(VkWaylandSurfaceCreateInfoKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkWaylandSurfaceCreateInfoKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkWaylandSurfaceCreateInfoKHR, flags) == 16);
+const _: () = assert!(offset_of!(VkWaylandSurfaceCreateInfoKHR, display) == 24);
+const _: () = assert!(offset_of!(VkWaylandSurfaceCreateInfoKHR, surface) == 32);
+const _: () = assert!(size_of::<VkSwapchainCreateInfoKHR>() == 104);
+const _: () = assert!(offset_of!(VkSwapchainCreateInfoKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkSwapchainCreateInfoKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkSwapchainCreateInfoKHR, flags) == 16);
+const _: () = assert!(offset_of!(VkSwapchainCreateInfoKHR, surface) == 24);
+const _: () = assert!(offset_of!(VkSwapchainCreateInfoKHR, minImageCount) == 32);
+const _: () = assert!(offset_of!(VkSwapchainCreateInfoKHR, imageFormat) == 36);
+const _: () = assert!(offset_of!(VkSwapchainCreateInfoKHR, imageColorSpace) == 40);
+const _: () = assert!(offset_of!(VkSwapchainCreateInfoKHR, imageExtent) == 44);
+const _: () = assert!(offset_of!(VkSwapchainCreateInfoKHR, imageArrayLayers) == 52);
+const _: () = assert!(offset_of!(VkSwapchainCreateInfoKHR, imageUsage) == 56);
+const _: () = assert!(offset_of!(VkSwapchainCreateInfoKHR, imageSharingMode) == 60);
+const _: () = assert!(offset_of!(VkSwapchainCreateInfoKHR, queueFamilyIndexCount) == 64);
+const _: () = assert!(offset_of!(VkSwapchainCreateInfoKHR, pQueueFamilyIndices) == 72);
+const _: () = assert!(offset_of!(VkSwapchainCreateInfoKHR, preTransform) == 80);
+const _: () = assert!(offset_of!(VkSwapchainCreateInfoKHR, compositeAlpha) == 84);
+const _: () = assert!(offset_of!(VkSwapchainCreateInfoKHR, presentMode) == 88);
+const _: () = assert!(offset_of!(VkSwapchainCreateInfoKHR, clipped) == 92);
+const _: () = assert!(offset_of!(VkSwapchainCreateInfoKHR, oldSwapchain) == 96);
+const _: () = assert!(size_of::<VkPresentInfoKHR>() == 64);
+const _: () = assert!(offset_of!(VkPresentInfoKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkPresentInfoKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkPresentInfoKHR, waitSemaphoreCount) == 16);
+const _: () = assert!(offset_of!(VkPresentInfoKHR, pWaitSemaphores) == 24);
+const _: () = assert!(offset_of!(VkPresentInfoKHR, swapchainCount) == 32);
+const _: () = assert!(offset_of!(VkPresentInfoKHR, pSwapchains) == 40);
+const _: () = assert!(offset_of!(VkPresentInfoKHR, pImageIndices) == 48);
+const _: () = assert!(offset_of!(VkPresentInfoKHR, pResults) == 56);
+const _: () = assert!(size_of::<VkAcquireNextImageInfoKHR>() == 56);
+const _: () = assert!(offset_of!(VkAcquireNextImageInfoKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkAcquireNextImageInfoKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkAcquireNextImageInfoKHR, swapchain) == 16);
+const _: () = assert!(offset_of!(VkAcquireNextImageInfoKHR, timeout) == 24);
+const _: () = assert!(offset_of!(VkAcquireNextImageInfoKHR, semaphore) == 32);
+const _: () = assert!(offset_of!(VkAcquireNextImageInfoKHR, fence) == 40);
+const _: () = assert!(offset_of!(VkAcquireNextImageInfoKHR, deviceMask) == 48);
+const _: () = assert!(size_of::<VkDeviceGroupPresentCapabilitiesKHR>() == 152);
+const _: () = assert!(offset_of!(VkDeviceGroupPresentCapabilitiesKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkDeviceGroupPresentCapabilitiesKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkDeviceGroupPresentCapabilitiesKHR, presentMask) == 16);
+const _: () = assert!(offset_of!(VkDeviceGroupPresentCapabilitiesKHR, modes) == 144);
+const _: () = assert!(size_of::<VkImageSwapchainCreateInfoKHR>() == 24);
+const _: () = assert!(offset_of!(VkImageSwapchainCreateInfoKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkImageSwapchainCreateInfoKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkImageSwapchainCreateInfoKHR, swapchain) == 16);
+const _: () = assert!(size_of::<VkBindImageMemorySwapchainInfoKHR>() == 32);
+const _: () = assert!(offset_of!(VkBindImageMemorySwapchainInfoKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkBindImageMemorySwapchainInfoKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkBindImageMemorySwapchainInfoKHR, swapchain) == 16);
+const _: () = assert!(offset_of!(VkBindImageMemorySwapchainInfoKHR, imageIndex) == 24);

@@ -3,7 +3,7 @@ use core::ffi::{CStr, c_char, c_void};
 use super::vk_defs::*;
 use super::{
     cmd, descriptor, device, event, instance, pass, physical, pipeline_cache, query, render,
-    resource, shader, sync, view,
+    resource, shader, surface, swapchain, sync, view,
 };
 
 const LOADER_INTERFACE: u32 = 5;
@@ -68,6 +68,14 @@ table!(instance_command {
     PFN_vkEnumeratePhysicalDeviceGroups => physical::enumerate_physical_device_groups,
     PFN_vkEnumeratePhysicalDeviceGroupsKHR => physical::enumerate_physical_device_groups,
     PFN_vkCreateDevice => device::create_device,
+    PFN_vkCreateWaylandSurfaceKHR => surface::create_wayland_surface,
+    PFN_vkGetPhysicalDeviceWaylandPresentationSupportKHR => surface::get_wayland_presentation_support,
+    PFN_vkDestroySurfaceKHR => surface::destroy_surface,
+    PFN_vkGetPhysicalDeviceSurfaceSupportKHR => surface::get_surface_support,
+    PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR => surface::get_surface_capabilities,
+    PFN_vkGetPhysicalDeviceSurfaceFormatsKHR => surface::get_surface_formats,
+    PFN_vkGetPhysicalDeviceSurfacePresentModesKHR => surface::get_surface_present_modes,
+    PFN_vkGetPhysicalDevicePresentRectanglesKHR => surface::get_present_rectangles,
 });
 
 table!(device_command {
@@ -275,6 +283,14 @@ table!(device_command {
     PFN_vkCreateComputePipelines => shader::create_compute_pipelines,
     PFN_vkCreateGraphicsPipelines => shader::create_graphics_pipelines,
     PFN_vkDestroyPipeline => shader::destroy_pipeline,
+    PFN_vkCreateSwapchainKHR => swapchain::create_swapchain,
+    PFN_vkDestroySwapchainKHR => swapchain::destroy_swapchain,
+    PFN_vkGetSwapchainImagesKHR => swapchain::get_swapchain_images,
+    PFN_vkAcquireNextImageKHR => swapchain::acquire_next_image,
+    PFN_vkAcquireNextImage2KHR => swapchain::acquire_next_image2,
+    PFN_vkQueuePresentKHR => swapchain::queue_present,
+    PFN_vkGetDeviceGroupPresentCapabilitiesKHR => surface::get_device_group_present_capabilities,
+    PFN_vkGetDeviceGroupSurfacePresentModesKHR => surface::get_device_group_surface_present_modes,
 });
 
 fn lookup(table: fn(&CStr) -> Option<Void>, name: *const c_char) -> Option<Void> {

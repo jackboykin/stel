@@ -233,7 +233,10 @@ fn image(info: &VkImageCreateInfo) -> Result<Image, VkResult> {
     let Some(asked) = (unsafe { tiling_of(info.tiling, info.pNext) }) else {
         return Err(VK_ERROR_FORMAT_NOT_SUPPORTED);
     };
-    let linear = asked == VK_IMAGE_TILING_LINEAR || dim == Dim::D1;
+    // An image aliasing a swapchain's is laid out as they are: linear.
+    // SAFETY: the create info's chain is valid.
+    let aliased = unsafe { super::swapchain::aliased(info.pNext) };
+    let linear = asked == VK_IMAGE_TILING_LINEAR || dim == Dim::D1 || aliased;
     let tiling = if linear {
         Tiling::Linear
     } else {
@@ -413,7 +416,17 @@ pub unsafe extern "system" fn bind_image_memory2(
         // SAFETY: `infos` holds `n` binds of this driver's objects.
         unsafe {
             let info = &*infos.add(i);
-            bind_image_memory(h, info.image, info.memory, info.memoryOffset);
+            let ty = VK_STRUCTURE_TYPE_BIND_IMAGE_MEMORY_SWAPCHAIN_INFO_KHR;
+            match find_in_chain(info.pNext as *mut _, ty) {
+                Some(s) => {
+                    let s = &*s.cast::<VkBindImageMemorySwapchainInfoKHR>();
+                    handle::<Image>(info.image).va =
+                        super::swapchain::image_va(s.swapchain, s.imageIndex);
+                }
+                None => {
+                    bind_image_memory(h, info.image, info.memory, info.memoryOffset);
+                }
+            }
         }
     }
     VK_SUCCESS

@@ -493,7 +493,7 @@ pub unsafe extern "system" fn get_image_format_properties(
     }
 }
 
-fn image_format_properties(
+pub fn image_format_properties(
     format: VkFormat,
     ty: VkImageType,
     tiling: VkImageTiling,

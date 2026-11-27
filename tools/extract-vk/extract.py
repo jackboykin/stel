@@ -138,6 +138,10 @@ def rust_type(reg: Registry, base: str) -> str:
     if t is not None and t.get("category") == "funcpointer":
         # Driver-side callbacks are never called through these types.
         return "*const c_void"
+    if t is not None and t.get("category") is None and t.get("requires"):
+        # A window system's own object (`wl_display`): the driver holds it
+        # only by pointer and hands it back to that system's library.
+        return "c_void"
     return base
 
 
@@ -145,12 +149,19 @@ def member_decl(reg: Registry, m: ET.Element) -> tuple[str, str]:
     """(field name, Rust type) for a <member> or <param>."""
     base = m.find("type").text
     name = m.find("name").text
-    text = (m.text or "") + "".join(
-        "".join(c.itertext()) + (c.tail or "") if c.tag != "comment" else (c.tail or "")
-        for c in m
-    )
-    after = text.split(name, 1)[1]
-    before = text.split(name, 1)[0]
+    # Split at the <name> element itself: its text can recur inside the
+    # type's (`int32_t int32[4]`).
+    before, after, seen = m.text or "", "", False
+    for c in m:
+        if c.tag == "name":
+            seen = True
+            after += c.tail or ""
+            continue
+        part = ("".join(c.itertext()) if c.tag != "comment" else "") + (c.tail or "")
+        if seen:
+            after += part
+        else:
+            before += part
     stars = before.count("*")
     consts = before.count("const")
     ty = rust_type(reg, base)
@@ -314,6 +325,10 @@ def probe_layouts(include: pathlib.Path, probes: list[str]) -> list[str]:
             "#include <stddef.h>",
             "#include <stdio.h>",
             "#include <vulkan/vulkan_core.h>",
+            # A window system's types reach the probe by pointer only.
+            "struct wl_display;",
+            "struct wl_surface;",
+            "#include <vulkan/vulkan_wayland.h>",
             "int main(void) {",
             *probes,
             "    return 0;",
@@ -350,7 +365,7 @@ def generate(headers: pathlib.Path, pin: dict, manifest: dict) -> str:
         "//!",
         f"//! Generated mechanically from Vulkan-Headers {pin['tag']} ({pin['commit']})",
         "//! `registry/vk.xml` by `tools/extract-vk/extract.py`; layouts are checked",
-        "//! against the same pin's `vulkan_core.h`.",
+        "//! against the same pin's `vulkan_core.h` and `vulkan_wayland.h`.",
         "",
         "#![allow(non_camel_case_types, non_snake_case, dead_code)]",
         "",

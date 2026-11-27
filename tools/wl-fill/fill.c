@@ -1,14 +1,18 @@
-/* A wayland client that shows one fixed picture fullscreen from shared
- * memory and holds it for the seconds given: the left half one colour, the
- * right half another, and a square of a third in the middle. A compositor
- * that uploads, samples and composites it right shows exactly those
- * colours once it has drawn it (the frame callback, after which this
- * prints "shown"), so a screenshot then can be judged. The second form
- * judges a raw screenshot as kwin's ScreenShot2 writes one (its QImage
- * format number from the reply).
- *   wl-fill show [seconds]
+/* A wayland client that shows one fixed picture fullscreen and holds it for
+ * the seconds given: the left half one colour, the right half another, and
+ * a square of a third in the middle. It shows it from shared memory, or
+ * drawn with OpenGL ES through EGL, which under zink presents through the
+ * Vulkan driver's swapchain. A compositor that composites it right shows
+ * exactly those colours once it has drawn it (the frame callback, after
+ * which this prints "shown"), so a screenshot then can be judged. The
+ * second form judges a raw screenshot as kwin's ScreenShot2 writes one
+ * (its QImage format number from the reply).
+ *   wl-fill show <shm|egl> [seconds]
  *   wl-fill judge <file> <width> <height> <stride> <format> */
 #define _GNU_SOURCE
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <GLES2/gl2.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,11 +21,34 @@
 #include <time.h>
 #include <unistd.h>
 #include <wayland-client.h>
+#include <wayland-egl.h>
 
 #include "xdg-shell-client-protocol.h"
 
-/* xrgb8888, as wl_shm lays it out in memory: b, g, r, x. */
+/* 0xrrggbb, which is xrgb8888 as wl_shm lays it out in memory: b, g, r, x. */
 enum { LEFT = 0x204080, RIGHT = 0xc06020, SQUARE = 0x30c050, SIDE = 200 };
+
+struct rect {
+    int x, y, w, h;
+    uint32_t rgb;
+};
+
+enum { RECTS = 3 };
+static void picture(int w, int h, struct rect r[RECTS]) {
+    r[0] = (struct rect){0, 0, w / 2, h, LEFT};
+    r[1] = (struct rect){w / 2, 0, w - w / 2, h, RIGHT};
+    r[2] = (struct rect){w / 2 - SIDE / 2, h / 2 - SIDE / 2, SIDE, SIDE, SQUARE};
+}
+
+static uint32_t want(int x, int y, int w, int h) {
+    struct rect r[RECTS];
+    picture(w, h, r);
+    uint32_t rgb = 0;
+    for (int i = 0; i < RECTS; i++)
+        if (x >= r[i].x && x < r[i].x + r[i].w && y >= r[i].y && y < r[i].y + r[i].h)
+            rgb = r[i].rgb;
+    return rgb;
+}
 
 static struct wl_compositor *compositor;
 static struct wl_shm *shm;
@@ -85,20 +112,14 @@ static const struct wl_callback_listener frame_listener = {frame_done};
 static const struct xdg_toplevel_listener toplevel_listener = {toplevel_configure,
                                                                 toplevel_close};
 
-static uint32_t want(int x, int y, int w, int h) {
-    int in_square = abs(x - w / 2) < SIDE / 2 && abs(y - h / 2) < SIDE / 2;
-    return in_square ? SQUARE : x < w / 2 ? LEFT : RIGHT;
-}
-
-/* The picture at the configured size, in a buffer of its own. */
-static struct wl_buffer *picture(void) {
+static int show_shm(struct wl_surface *s) {
     int stride = width * 4, bytes = stride * height;
     int fd = memfd_create("wl-fill", MFD_CLOEXEC);
     if (fd < 0 || ftruncate(fd, bytes) < 0)
-        return NULL;
+        return 0;
     uint32_t *px = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (px == MAP_FAILED)
-        return NULL;
+        return 0;
     for (int y = 0; y < height; y++)
         for (int x = 0; x < width; x++)
             px[y * width + x] = want(x, y, width, height);
@@ -108,7 +129,56 @@ static struct wl_buffer *picture(void) {
         wl_shm_pool_create_buffer(pool, 0, width, height, stride, WL_SHM_FORMAT_XRGB8888);
     wl_shm_pool_destroy(pool);
     close(fd);
-    return b;
+    wl_surface_attach(s, b, 0, 0);
+    wl_surface_damage_buffer(s, 0, 0, width, height);
+    wl_surface_commit(s);
+    return 1;
+}
+
+static int show_egl(struct wl_display *d, struct wl_surface *s) {
+    EGLDisplay e = eglGetPlatformDisplay(EGL_PLATFORM_WAYLAND_KHR, d, NULL);
+    if (!eglInitialize(e, NULL, NULL) || !eglBindAPI(EGL_OPENGL_ES_API))
+        return 0;
+    const EGLint want_config[] = {EGL_SURFACE_TYPE,    EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE,
+                                  EGL_OPENGL_ES2_BIT,  EGL_RED_SIZE,   8,
+                                  EGL_GREEN_SIZE,      8,              EGL_BLUE_SIZE,
+                                  8,                   EGL_NONE};
+    EGLConfig configs[64], config = NULL;
+    EGLint n = 0;
+    eglChooseConfig(e, want_config, configs, 64, &n);
+    /* Exactly xrgb8888, as the picture is: deeper ones sort first, and
+     * with no alpha the compositor reads none. */
+    for (int i = 0; i < n && !config; i++) {
+        EGLint r = 0, g = 0, b = 0, a = -1;
+        eglGetConfigAttrib(e, configs[i], EGL_RED_SIZE, &r);
+        eglGetConfigAttrib(e, configs[i], EGL_GREEN_SIZE, &g);
+        eglGetConfigAttrib(e, configs[i], EGL_BLUE_SIZE, &b);
+        eglGetConfigAttrib(e, configs[i], EGL_ALPHA_SIZE, &a);
+        if (r == 8 && g == 8 && b == 8 && a == 0)
+            config = configs[i];
+    }
+    if (!config)
+        return 0;
+    const EGLint es2[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
+    EGLContext ctx = eglCreateContext(e, config, EGL_NO_CONTEXT, es2);
+    struct wl_egl_window *win = wl_egl_window_create(s, width, height);
+    EGLSurface surf = eglCreatePlatformWindowSurface(e, config, win, NULL);
+    if (ctx == EGL_NO_CONTEXT || surf == EGL_NO_SURFACE || !eglMakeCurrent(e, surf, surf, ctx))
+        return 0;
+    struct rect r[RECTS];
+    picture(width, height, r);
+    glViewport(0, 0, width, height);
+    glEnable(GL_SCISSOR_TEST);
+    for (int i = 0; i < RECTS; i++) {
+        /* GL counts rows from the bottom. */
+        glScissor(r[i].x, height - r[i].y - r[i].h, r[i].w, r[i].h);
+        glClearColor((r[i].rgb >> 16) / 255.0f, (r[i].rgb >> 8 & 0xff) / 255.0f,
+                     (r[i].rgb & 0xff) / 255.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+    }
+    if (glGetError() != GL_NO_ERROR)
+        return 0;
+    return eglSwapBuffers(e, surf);
 }
 
 /* A screenshot's pixel as 0xrrggbb: QImage's 32-bit rgb formats (4, 5, 6)
@@ -154,9 +224,10 @@ static int judge(int argc, char **argv) {
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "judge"))
         return judge(argc, argv);
-    if (argc < 2 || strcmp(argv[1], "show"))
+    if (argc < 3 || strcmp(argv[1], "show") || (strcmp(argv[2], "shm") && strcmp(argv[2], "egl")))
         return 2;
-    int seconds = argc > 2 ? atoi(argv[2]) : 10;
+    int egl = !strcmp(argv[2], "egl");
+    int seconds = argc > 3 ? atoi(argv[3]) : 10;
     struct wl_display *d = wl_display_connect(NULL);
     if (!d) {
         fprintf(stderr, "wl-fill: no wayland display\n");
@@ -179,20 +250,17 @@ int main(int argc, char **argv) {
     while (!configured || !width)
         if (wl_display_dispatch(d) < 0)
             return 1;
-    struct wl_buffer *b = picture();
-    if (!b) {
-        fprintf(stderr, "wl-fill: no shared memory for %dx%d\n", width, height);
+    /* Asked before the commit that shows the picture, which is the next. */
+    wl_callback_add_listener(wl_surface_frame(s), &frame_listener, NULL);
+    if (!(egl ? show_egl(d, s) : show_shm(s))) {
+        fprintf(stderr, "wl-fill: cannot show %dx%d through %s\n", width, height, argv[2]);
         return 1;
     }
-    wl_surface_attach(s, b, 0, 0);
-    wl_surface_damage_buffer(s, 0, 0, width, height);
-    wl_callback_add_listener(wl_surface_frame(s), &frame_listener, NULL);
-    wl_surface_commit(s);
     /* The frame callback comes once the compositor has drawn the picture. */
     while (!presented)
         if (wl_display_dispatch(d) < 0)
             return 1;
-    printf("wl-fill: %dx%d shown\n", width, height);
+    printf("wl-fill: %dx%d shown through %s\n", width, height, argv[2]);
     fflush(stdout);
     time_t end = time(NULL) + seconds;
     while (time(NULL) < end && wl_display_dispatch_pending(d) >= 0) {

@@ -49,13 +49,16 @@
           pkgs.pkg-config
           pkgs.wayland-scanner
         ];
-        buildInputs = [ pkgs.wayland ];
+        buildInputs = [
+          pkgs.wayland
+          pkgs.libglvnd
+        ];
         buildPhase = ''
           x=${pkgs.wayland-protocols}/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml
           wayland-scanner client-header $x xdg-shell-client-protocol.h
           wayland-scanner private-code $x xdg-shell-protocol.c
           $CC -O1 -Wall -Werror -o wl-fill fill.c xdg-shell-protocol.c \
-            $(pkg-config --cflags --libs wayland-client)
+            $(pkg-config --cflags --libs wayland-client wayland-egl egl glesv2)
         '';
         installPhase = "install -D wl-fill $out/bin/wl-fill";
       };

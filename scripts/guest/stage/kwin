@@ -1,6 +1,7 @@
 # A guest stage: kwin_wayland from the host's system on its virtual backend,
 # compositing through zink on the drm icd over the render node, with no kms.
-# Its session (kwin-session) shows wl-fill's picture and screenshots it; the
+# Its session (kwin-session) shows wl-fill's picture, from shared memory
+# unless $through says otherwise (kwin-egl), and screenshots it; the
 # stage passes if kwin composites with OpenGL ES on zink over stel, ends
 # cleanly, and the shot is the picture to the texel. What the session
 # records and kwin's log stay in /out.
@@ -18,7 +19,7 @@ with-stel env PATH="/bin:$s/bin" HOME=/tmp/home XDG_RUNTIME_DIR=/tmp/xdg \
   MESA_LOADER_DRIVER_OVERRIDE=zink MESA_SHADER_CACHE_DISABLE=1 \
   __EGL_VENDOR_LIBRARY_FILENAMES=/etc/egl_mesa.json \
   QT_FORCE_STDERR_LOGGING=1 \
-  out=/out sh -c '
+  through="${through:-shm}" out=/out sh -c '
     dbus-run-session -- kwin_wayland --virtual --socket stel --width 1280 --height 800 \
       --exit-with-session "sh /stage/kwin-session" > /out/kwin.log 2>&1 || exit 1
     grep -E "^(Compositing|OpenGL (renderer|version) string)" /out/support.txt

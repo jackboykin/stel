@@ -50,6 +50,12 @@ const fn ext(name: &'static CStr, spec: u32, status: Status) -> Extension {
     Extension { name, spec, status }
 }
 
+pub const WSI: Status = Proven;
+
+/// Colour spaces beyond sRGB: pass-through, which wayland's surfaces are
+/// without a colour protocol.
+pub const SWAPCHAIN_COLOR_SPACE: Status = Proven;
+
 pub const INSTANCE_EXTENSIONS: &[Extension] = &[
     ext(
         VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME,
@@ -65,6 +71,21 @@ pub const INSTANCE_EXTENSIONS: &[Extension] = &[
         VK_KHR_EXTERNAL_SEMAPHORE_CAPABILITIES_EXTENSION_NAME,
         VK_KHR_EXTERNAL_SEMAPHORE_CAPABILITIES_SPEC_VERSION,
         Unproven,
+    ),
+    ext(
+        VK_KHR_SURFACE_EXTENSION_NAME,
+        VK_KHR_SURFACE_SPEC_VERSION,
+        WSI,
+    ),
+    ext(
+        VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME,
+        VK_KHR_WAYLAND_SURFACE_SPEC_VERSION,
+        WSI,
+    ),
+    ext(
+        VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME,
+        VK_EXT_SWAPCHAIN_COLOR_SPACE_SPEC_VERSION,
+        SWAPCHAIN_COLOR_SPACE,
     ),
 ];
 
@@ -200,6 +221,11 @@ pub const DEVICE_EXTENSIONS: &[Extension] = &[
         VK_EXT_ROBUSTNESS_2_EXTENSION_NAME,
         VK_EXT_ROBUSTNESS_2_SPEC_VERSION,
         Unproven,
+    ),
+    ext(
+        VK_KHR_SWAPCHAIN_EXTENSION_NAME,
+        VK_KHR_SWAPCHAIN_SPEC_VERSION,
+        WSI,
     ),
 ];
 
@@ -498,7 +524,7 @@ mod tests {
 
         let names = [
             c"VK_KHR_timeline_semaphore".as_ptr(),
-            c"VK_KHR_swapchain".as_ptr(),
+            c"VK_KHR_ray_query".as_ptr(),
         ];
         let mut info = device_info(core::ptr::null());
         info.ppEnabledExtensionNames = names.as_ptr();

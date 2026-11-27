@@ -1,0 +1,5 @@
+# A guest stage: the kwin stage with wl-fill's picture drawn through EGL
+# with OpenGL ES, so zink presents it through the Vulkan driver's
+# swapchain on wayland (kopper), and the shot must still be the picture.
+through=egl
+. /stage/kwin

@@ -32,11 +32,14 @@ mod resource;
 mod shader;
 #[rustfmt::skip]
 mod state_defs;
+mod surface;
+mod swapchain;
 mod sync;
 #[cfg(test)]
 mod testing;
 mod vertex;
 mod view;
+mod wayland;
 
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
