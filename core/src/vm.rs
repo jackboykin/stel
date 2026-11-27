@@ -352,10 +352,6 @@ impl AddressSpace {
         Ok(Some(VramBlock((vram / BLOCK_SIZE) as u32)))
     }
 
-    pub fn destroy(mut self, vram: &mut BlockAllocator, carver: &mut PageCarver) {
-        self.destroy_in_place(vram, carver);
-    }
-
     #[inline(never)]
     pub fn destroy_in_place(&mut self, vram: &mut BlockAllocator, carver: &mut PageCarver) {
         for &off in &self.pt_pages[..self.pt_count] {

@@ -155,7 +155,7 @@ fn gfx12_page_tables_map_2mib_huge_pdes_and_reject_conflicts() {
 
     space.unmap_blocks(&p, va, 2).unwrap();
     assert_eq!(space.read_pdb0_entry(&p, va).unwrap(), Some(0));
-    space.destroy(&mut vram, &mut carver);
+    space.destroy_in_place(&mut vram, &mut carver);
 }
 
 #[test]
@@ -181,7 +181,7 @@ fn an_address_space_reuses_the_va_it_unmapped() {
             .unwrap();
         space.unmap_blocks(&p, va, 1).unwrap();
     }
-    space.destroy(&mut vram, &mut carver);
+    space.destroy_in_place(&mut vram, &mut carver);
 }
 
 #[test]
