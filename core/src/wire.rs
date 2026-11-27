@@ -1,7 +1,7 @@
 use super::error::{Error, ErrorKind};
 
 pub const ABI_MAJOR: i32 = 1;
-pub const ABI_MINOR: i32 = 0;
+pub const ABI_MINOR: i32 = 1;
 
 pub const INFO: u32 = 0;
 pub const ALLOC: u32 = 1;
@@ -11,7 +11,8 @@ pub const QUEUE_DESTROY: u32 = 4;
 pub const SUBMIT: u32 = 5;
 pub const WAIT: u32 = 6;
 pub const FLUSH_HDP: u32 = 7;
-pub const CALLS: u32 = 8;
+pub const SYNC_FILE: u32 = 8;
+pub const CALLS: u32 = 9;
 
 pub const WHAT_BYTES: usize = 64;
 
@@ -312,6 +313,31 @@ impl Record for FlushHdp {
     }
 }
 
+/// In: `id`, and `seq`, a number `SUBMIT` returned on that queue (or 0).
+/// Out: `fd`, a sync file that signals once the queue's fence word reaches
+/// `seq`, or with an error once the card faults, resets or goes, or the
+/// queue is destroyed. A number not yet submitted is refused: nothing would
+/// reach it, and a sync file must signal. Like the word, the file speaks
+/// only for the process's own work.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct SyncFile {
+    pub id: u32,
+    pub fd: u32,
+    pub seq: u64,
+    pub err: WireError,
+}
+
+impl Record for SyncFile {
+    fn unfilled(&self) -> impl Iterator<Item = (&'static str, u64)> {
+        [
+            ("sync file fd", self.fd as u64),
+            ("sync file error", self.err.any()),
+        ]
+        .into_iter()
+    }
+}
+
 const _: () = {
     assert!(size_of::<WireError>() == 96);
     assert!(size_of::<Info>() == 120);
@@ -324,6 +350,7 @@ const _: () = {
     assert!(size_of::<Submit>() == 120);
     assert!(size_of::<Wait>() == 120);
     assert!(size_of::<FlushHdp>() == 96);
+    assert!(size_of::<SyncFile>() == 112);
 };
 
 pub const fn record_bytes(call: u32) -> usize {
@@ -336,6 +363,7 @@ pub const fn record_bytes(call: u32) -> usize {
         SUBMIT => size_of::<Submit>(),
         WAIT => size_of::<Wait>(),
         FLUSH_HDP => size_of::<FlushHdp>(),
+        SYNC_FILE => size_of::<SyncFile>(),
         _ => 0,
     }
 }

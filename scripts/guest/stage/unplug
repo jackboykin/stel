@@ -1,6 +1,6 @@
-# A guest stage: unbinds the pci device while a client holds mappings and
-# sleeps in STEL_WAIT; it must get ENODEV promptly, tear down cleanly, and
-# work again after a rebind.
+# A guest stage: unbinds the pci device while a client holds mappings,
+# sleeps in STEL_WAIT and holds a pending sync file; both must end with
+# ENODEV promptly, tear down cleanly, and work again after a rebind.
 with-stel sh -c '
   bdf=$(basename "$(ls -d /sys/bus/pci/drivers/stel/0000:* 2>/dev/null | head -1)")
   [ -n "$bdf" ] || { echo "no bound stel pci device"; exit 1; }

@@ -111,5 +111,12 @@ void stel_glue_fence_bo_put(void *bo_ptr);
  */
 long stel_glue_wait(struct drm_device *dev, void *fence_bo, u64 fence_vram,
 		    u64 value, u64 timeout_ns);
+/*
+ * A new sync file fd whose fence signals once the fence word at fence_vram
+ * reaches value, or with -ENODEV, -EIO or -ECANCELED as stel_glue_wait
+ * would end; or a negative errno. The caller holds fence_bo for the call.
+ */
+int stel_glue_sync_file(struct drm_device *dev, void *fence_bo, u64 fence_vram,
+			u64 value);
 
 #endif

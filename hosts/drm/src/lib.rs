@@ -19,8 +19,8 @@ use stel_core::iface::{Blocks, DrmNodes, IndirectBuffer, Interface, MAX_QUEUES, 
 use stel_core::mem::PAGE_SIZE;
 use stel_core::props::DeviceProps;
 use stel_core::wire::{
-    self, Alloc, FlushHdp, Info, Memory as WireMemory, QueueCreate, QueueDestroy, Submit, Wait,
-    WireError, WireIb,
+    self, Alloc, FlushHdp, Info, Memory as WireMemory, QueueCreate, QueueDestroy, Submit, SyncFile,
+    Wait, WireError, WireIb,
 };
 
 use crate::uapi::{
@@ -28,8 +28,8 @@ use crate::uapi::{
     DRM_IOCTL_VERSION, DRM_RDWR, DrmGemClose, DrmPrimeHandle, DrmVersion, EINTR, EINVAL, EIO,
     MAP_FAILED, MAP_SHARED, POLLIN, PROT_READ, PROT_WRITE, PollFd, STEL_IOCTL_ALLOC,
     STEL_IOCTL_FLUSH_HDP, STEL_IOCTL_INFO, STEL_IOCTL_MEMORY, STEL_IOCTL_QUEUE_CREATE,
-    STEL_IOCTL_QUEUE_DESTROY, STEL_IOCTL_SUBMIT, STEL_IOCTL_WAIT, close, ioctl_raw, ioctl_retry,
-    mmap, munmap, poll,
+    STEL_IOCTL_QUEUE_DESTROY, STEL_IOCTL_SUBMIT, STEL_IOCTL_SYNC_FILE, STEL_IOCTL_WAIT, close,
+    ioctl_raw, ioctl_retry, mmap, munmap, poll,
 };
 
 fn wire_err(what: &'static str, errno: i32, w: &WireError) -> Error {
@@ -485,6 +485,18 @@ impl Interface for DrmCard {
         // SAFETY: the caller handed over `fd`, consumed on success.
         unsafe { close(fd) };
         Ok(())
+    }
+
+    fn sync_file(&mut self, queue: &Queue, seq: u64) -> Result<u64, Error> {
+        // SAFETY: zeroed record satisfies unfilled-field checks.
+        let mut req: SyncFile = unsafe { zeroed() };
+        req.id = queue.id;
+        req.seq = seq;
+        // SAFETY: `req` matches `STEL_IOCTL_SYNC_FILE`.
+        if let Err(e) = unsafe { ioctl_retry(self.raw_fd(), STEL_IOCTL_SYNC_FILE, &mut req) } {
+            return Err(wire_err("stel sync file", e, &req.err));
+        }
+        Ok(u64::from(req.fd))
     }
 
     fn drm(&self) -> Option<DrmNodes> {

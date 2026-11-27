@@ -464,6 +464,10 @@ impl Ring {
         self.queue
     }
 
+    pub const fn submitted(&self) -> u64 {
+        self.seq
+    }
+
     /// The highest sequence number written to this queue's fence word.
     ///
     /// A process's own indirect buffers can write this word, so it speaks only

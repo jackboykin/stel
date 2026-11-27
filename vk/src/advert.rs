@@ -178,8 +178,8 @@ pub const DEVICE_EXTENSIONS: &[Extension] = &[
         VK_EXT_QUEUE_FAMILY_FOREIGN_SPEC_VERSION,
         Unproven,
     ),
-    // A binary semaphore crosses as a sync file, waited out on the cpu
-    // (`sync.rs`). zink calls these for every batch touching a shared
+    // A binary semaphore crosses as a sync file (`sync.rs`), even on a
+    // host without them. zink calls these for every batch touching a shared
     // image whether they are offered or not.
     ext(
         VK_KHR_EXTERNAL_SEMAPHORE_EXTENSION_NAME,

@@ -15,8 +15,8 @@ use super::stel::mem::BLOCK_SIZE;
 use super::stel::pm4::IndirectBuffer;
 use super::stel::props::DeviceProps;
 use super::stel::wire::{
-    self, Alloc, FlushHdp, Info, Memory, Placement, QueueCreate, Record, QueueDestroy, Submit, Wait,
-    WireError, WireIb,
+    self, Alloc, FlushHdp, Info, Memory, Placement, QueueCreate, QueueDestroy, Record, Submit,
+    SyncFile, Wait, WireError, WireIb,
 };
 
 const RING_FULL_WAIT_NS: u64 = 5_000_000_000;
@@ -47,6 +47,12 @@ unsafe extern "C" {
         value: u64,
         timeout_ns: u64,
     ) -> i64;
+    fn stel_glue_sync_file(
+        dev: *mut bindings::drm_device,
+        fence_bo: *mut c_void,
+        fence_vram: u64,
+        value: u64,
+    ) -> c_int;
 }
 
 fn from_errno(what: &'static str, ret: c_int) -> Error {
@@ -300,6 +306,28 @@ fn wait(
     Ok(())
 }
 
+fn sync_file(
+    c: &Card,
+    o: &Open,
+    dev: *mut bindings::drm_device,
+    r: &mut SyncFile,
+) -> Result<(), Error> {
+    let fence = card::queue_fence(c, o, r.id)?;
+    if r.seq > fence.submitted {
+        return Err(ErrorKind::InvalidArgument
+            .at("sync file seq submitted", 0u8, r.seq)
+            .want(fence.submitted));
+    }
+    // SAFETY: `dev` is the call's; `fence` holds its block until the
+    // file's fence is listed.
+    let fd = unsafe { stel_glue_sync_file(dev, fence.bo, fence.vram, r.seq) };
+    if fd < 0 {
+        return Err(from_errno("sync file", fd));
+    }
+    r.fd = fd as u32;
+    Ok(())
+}
+
 macro_rules! handler {
     ($name:ident, $rec:ty, |$c:ident, $o:ident, $dev:ident, $file:ident, $r:ident| $body:expr) => {
         unsafe extern "C" fn $name(
@@ -336,6 +364,9 @@ handler!(do_queue_create, QueueCreate, |c, o, dev, file, r| {
 handler!(do_queue_destroy, QueueDestroy, |c, o, dev, file, r| {
     card::queue_destroy(c, o, file, r.id)
 });
+handler!(do_sync_file, SyncFile, |c, o, dev, file, r| sync_file(
+    c, o, dev, r
+));
 handler!(do_flush_hdp, FlushHdp, |c, o, dev, file, r| {
     let _ = r;
     card::flush_hdp(c)
@@ -423,7 +454,13 @@ static stel_ioctls: Table = Table([
     desc::<Submit>(wire::SUBMIT, do_submit, c"STEL_SUBMIT"),
     desc::<Wait>(wire::WAIT, do_wait, c"STEL_WAIT"),
     desc::<FlushHdp>(wire::FLUSH_HDP, do_flush_hdp, c"STEL_FLUSH_HDP"),
+    desc::<SyncFile>(wire::SYNC_FILE, do_sync_file, c"STEL_SYNC_FILE"),
 ]);
 
 #[unsafe(no_mangle)]
 static stel_num_ioctls: c_int = wire::CALLS as c_int;
+
+#[unsafe(no_mangle)]
+static stel_abi_major: c_int = wire::ABI_MAJOR;
+#[unsafe(no_mangle)]
+static stel_abi_minor: c_int = wire::ABI_MINOR;

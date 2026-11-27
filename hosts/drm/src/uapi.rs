@@ -1,14 +1,16 @@
-//! Raw Linux DRM and stel ioctl numbers, structs, and syscall wrappers.
+//! Raw Linux DRM, sync file and stel ioctl numbers, structs, and syscall
+//! wrappers.
 //!
-//! Layout and ioctl encodings match `include/uapi/drm/drm.h` (Linux v7.3) and
-//! `core/src/wire.rs`.
+//! Layout and ioctl encodings match `include/uapi/drm/drm.h` and
+//! `include/uapi/linux/sync_file.h` (Linux v7.3), and `core/src/wire.rs`.
 
 use std::ffi::{c_char, c_int, c_ulong, c_void};
 use std::io;
 use std::os::fd::RawFd;
 
 use stel_core::wire::{
-    self, Alloc, FlushHdp, Info, Memory as WireMemory, QueueCreate, QueueDestroy, Submit, Wait,
+    self, Alloc, FlushHdp, Info, Memory as WireMemory, QueueCreate, QueueDestroy, Submit, SyncFile,
+    Wait,
 };
 
 pub const PROT_READ: c_int = 1;
@@ -28,6 +30,7 @@ pub const EACCES: i32 = 13;
 pub const EBUSY: i32 = 16;
 pub const ENODEV: i32 = 19;
 pub const EINVAL: i32 = 22;
+pub const ECANCELED: i32 = 125;
 
 const IOC_WRITE: c_ulong = 1;
 const IOC_READ: c_ulong = 2;
@@ -86,6 +89,23 @@ pub struct PollFd {
     pub revents: i16,
 }
 
+#[repr(C)]
+pub struct SyncFileInfo {
+    pub name: [u8; 32],
+    pub status: i32,
+    pub flags: u32,
+    pub num_fences: u32,
+    pub pad: u32,
+    pub sync_fence_info: u64,
+}
+
+pub const SYNC_IOC_FILE_INFO: c_ulong = ioc(
+    IOC_READ | IOC_WRITE,
+    b'>' as c_ulong,
+    4,
+    size_of::<SyncFileInfo>(),
+);
+
 pub const DRM_IOCTL_VERSION: c_ulong = drm_iowr::<DrmVersion>(0x00);
 pub const DRM_IOCTL_GEM_CLOSE: c_ulong = drm_iow::<DrmGemClose>(0x09);
 pub const DRM_IOCTL_PRIME_HANDLE_TO_FD: c_ulong = drm_iowr::<DrmPrimeHandle>(0x2d);
@@ -99,6 +119,7 @@ pub const STEL_IOCTL_QUEUE_DESTROY: c_ulong = stel_iowr::<QueueDestroy>(wire::QU
 pub const STEL_IOCTL_SUBMIT: c_ulong = stel_iowr::<Submit>(wire::SUBMIT);
 pub const STEL_IOCTL_WAIT: c_ulong = stel_iowr::<Wait>(wire::WAIT);
 pub const STEL_IOCTL_FLUSH_HDP: c_ulong = stel_iowr::<FlushHdp>(wire::FLUSH_HDP);
+pub const STEL_IOCTL_SYNC_FILE: c_ulong = stel_iowr::<SyncFile>(wire::SYNC_FILE);
 
 unsafe extern "C" {
     pub fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;

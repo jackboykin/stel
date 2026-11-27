@@ -1,13 +1,17 @@
 //! Exercise the `stel` Linux kernel DRM driver from user space.
 //!
 //! Subcommands:
-//!   `stel-drm open`    - alloc/zero/map/submit/wait/interrupts/ring-wrap/PRIME share
+//!   `stel-drm open`    - alloc/zero/map/submit/wait/interrupts/ring-wrap/PRIME share,
+//!                        sync files pending then signalled
 //!   `stel-drm hostile` - unfilled fields, invalid args, RO fence mmap, queue limits,
-//!                        wait across queue destroy, open/close churn
-//!   `stel-drm unplug <pci>` - hold open + active wait while unbinding the PCI device
+//!                        wait across queue destroy, sync file refusals and their
+//!                        ends at destroy and close, open/close churn
+//!   `stel-drm unplug <pci>` - hold open + active wait + pending sync file while
+//!                        unbinding the PCI device
 //!   `stel-drm fault`   - submit a faulting IB (unmapped VA) and observe behavior
 
 use std::mem::zeroed;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::Path;
 use std::process::ExitCode;
 use std::ptr::{null_mut, read_volatile, write_volatile};
@@ -16,17 +20,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use stel_core::iface::{Blocks, IndirectBuffer, Interface, MAX_QUEUES};
+use stel_core::iface::{Blocks, IndirectBuffer, Interface, MAX_QUEUES, Memory, Queue};
 use stel_core::mem::{BLOCK_SIZE, PAGE_SIZE};
 use stel_core::pm4::Pm4Builder;
 use stel_core::wire::{
-    Alloc, FlushHdp, Info, Memory as WireMemory, QueueCreate, QueueDestroy, Submit, Wait, WireIb,
+    Alloc, FlushHdp, Info, Memory as WireMemory, QueueCreate, QueueDestroy, Submit, SyncFile, Wait,
+    WireIb,
 };
 use stel_drm::uapi::{
-    DRM_IOCTL_GEM_CLOSE, DrmGemClose, EBUSY, EINVAL, ENODEV, ENOMEM, MAP_FAILED, MAP_SHARED,
-    PROT_READ, PROT_WRITE, STEL_IOCTL_ALLOC, STEL_IOCTL_FLUSH_HDP, STEL_IOCTL_INFO,
-    STEL_IOCTL_MEMORY, STEL_IOCTL_QUEUE_CREATE, STEL_IOCTL_QUEUE_DESTROY, STEL_IOCTL_SUBMIT,
-    STEL_IOCTL_WAIT, close, ioctl_raw, mmap, mprotect, munmap,
+    DRM_IOCTL_GEM_CLOSE, DrmGemClose, EBUSY, ECANCELED, EINVAL, EIO, ENODEV, ENOMEM, MAP_FAILED,
+    MAP_SHARED, POLLIN, PROT_READ, PROT_WRITE, PollFd, STEL_IOCTL_ALLOC, STEL_IOCTL_FLUSH_HDP,
+    STEL_IOCTL_INFO, STEL_IOCTL_MEMORY, STEL_IOCTL_QUEUE_CREATE, STEL_IOCTL_QUEUE_DESTROY,
+    STEL_IOCTL_SUBMIT, STEL_IOCTL_SYNC_FILE, STEL_IOCTL_WAIT, SYNC_IOC_FILE_INFO, SyncFileInfo,
+    close, ioctl_raw, mmap, mprotect, munmap, poll,
 };
 use stel_drm::{DrmCard, find_stel_node, probe_version};
 
@@ -48,6 +54,87 @@ fn read_dwords(src: *const u8, offset: usize, count: usize) -> Vec<u32> {
         out.push(unsafe { read_volatile(src.add(offset + i * 4).cast::<u32>()) });
     }
     out
+}
+
+const GATE_WORD: usize = 4096;
+
+fn submit_gated(card: &mut DrmCard, q: &Queue, gate: &Memory) -> Result<u64, String> {
+    write_dwords(gate.cpu, GATE_WORD, &[0]);
+    let mut buf = [0u32; 16];
+    let mut b = Pm4Builder::new(&mut buf);
+    b.wait_mem_geq(gate.va + GATE_WORD as u64, 1, !0)
+        .map_err(|e| format!("gate ib: {e}"))?;
+    write_dwords(gate.cpu, 0, b.dwords());
+    card.flush_hdp().map_err(|e| format!("gate flush: {e}"))?;
+    let ib = IndirectBuffer {
+        va: gate.va,
+        dwords: b.dwords().len() as u32,
+    };
+    card.submit(q, &[ib])
+        .map_err(|e| format!("gated submit: {e}"))
+}
+
+fn open_gate(card: &mut DrmCard, gate: &Memory) -> Result<(), String> {
+    write_dwords(gate.cpu, GATE_WORD, &[1]);
+    card.flush_hdp()
+        .map_err(|e| format!("gate open flush: {e}"))
+}
+
+fn sync_file(card: &mut DrmCard, q: &Queue, seq: u64) -> Result<OwnedFd, String> {
+    let fd = card
+        .sync_file(q, seq)
+        .map_err(|e| format!("sync file for {seq}: {e}"))?;
+    // SAFETY: the call handed over a new fd.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) })
+}
+
+/// A sync file's state as `SYNC_IOC_FILE_INFO` reads it: 1 signalled, 0
+/// pending, or the negative errno it signalled with.
+fn file_status(fd: &OwnedFd) -> Result<i32, String> {
+    // SAFETY: all zero asks for the summary only.
+    let mut info: SyncFileInfo = unsafe { zeroed() };
+    // SAFETY: `info` matches `SYNC_IOC_FILE_INFO`.
+    unsafe { ioctl_raw(fd.as_raw_fd(), SYNC_IOC_FILE_INFO, &mut info) }
+        .map_err(|e| format!("sync file info: errno {e}"))?;
+    Ok(info.status)
+}
+
+fn file_settle(fd: &OwnedFd, limit: Duration) -> Result<(i32, Duration), String> {
+    let t0 = Instant::now();
+    let mut p = PollFd {
+        fd: fd.as_raw_fd(),
+        events: POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one valid `pollfd`.
+    if unsafe { poll(&mut p, 1, limit.as_millis() as i32) } < 0 {
+        return Err(format!(
+            "poll sync file: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok((file_status(fd)?, t0.elapsed()))
+}
+
+fn settles(fd: &OwnedFd, want: i32, limit: Duration, what: &str) -> Result<Duration, String> {
+    let (st, dt) = file_settle(fd, limit)?;
+    check(
+        st == want,
+        &format!("{what}: sync file state {st} after {dt:?}, want {want}"),
+    )?;
+    Ok(dt)
+}
+
+/// A new open once the card is back from a mode1 reset, which takes seconds.
+fn recovered(node: &Path) -> Result<DrmCard, String> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if let Ok(card) = DrmCard::open_path(node) {
+            return Ok(card);
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    Err("card did not recover after mode1 reset within 10s".into())
 }
 
 fn stage_open() -> Result<(), String> {
@@ -319,6 +406,30 @@ fn stage_open() -> Result<(), String> {
         .map_err(|e| format!("free shared_b: {e}"))?;
     drop(card_b);
     println!("open: two opens + PRIME share/accept + cross-open GPU write ok");
+
+    // 8. A sync file for a submission the gpu holds stays pending until the
+    // cpu lets it go, then signals clean from the interrupt; one for a
+    // number already reached is signalled when made.
+    let gate = card
+        .alloc(BLOCK_SIZE, Blocks::Any)
+        .map_err(|e| format!("alloc gate: {e}"))?;
+    let held = submit_gated(&mut card, &q, &gate)?;
+    let done = sync_file(&mut card, &q, held - 1)?;
+    check(
+        file_status(&done)? == 1,
+        "sync file for a reached number not signalled",
+    )?;
+    let f = sync_file(&mut card, &q, held)?;
+    check(file_status(&f)? == 0, "held sync file not pending")?;
+    thread::sleep(Duration::from_millis(200));
+    check(
+        file_status(&f)? == 0,
+        "held sync file signalled before its gate opened",
+    )?;
+    open_gate(&mut card, &gate)?;
+    let dt = settles(&f, 1, Duration::from_secs(2), "released")?;
+    println!("open: held sync file pending, then signalled {dt:?} after its gate opened");
+    card.free(gate).map_err(|e| format!("free gate: {e}"))?;
 
     card.destroy_queue(q)
         .map_err(|e| format!("destroy q: {e}"))?;
@@ -758,7 +869,47 @@ fn stage_hostile() -> Result<(), String> {
         )?;
     }
 
-    // 5. Open/close churn (100 opens with alloc + queue + submit + close without explicit destroy).
+    // 5. Sync files. A number not yet submitted is refused, since nothing
+    // would reach it and a sync file must signal; so are a bogus queue and a
+    // filled output. One pending ends with ECANCELED once its queue is
+    // destroyed, or its open closes.
+    {
+        let mut r: SyncFile = unsafe { zeroed() };
+        r.fd = 1;
+        expect_err(
+            unsafe { ioctl_raw(fd, STEL_IOCTL_SYNC_FILE, &mut r) },
+            EINVAL,
+            "sync file fd",
+            &r,
+        )?;
+        let mut r: SyncFile = unsafe { zeroed() };
+        r.id = 99;
+        expect_err(
+            unsafe { ioctl_raw(fd, STEL_IOCTL_SYNC_FILE, &mut r) },
+            EINVAL,
+            "sync file bogus id",
+            &r,
+        )?;
+        let q = card
+            .create_queue()
+            .map_err(|e| format!("q for sync: {e}"))?;
+        let seq = card.submit(&q, &[]).map_err(|e| format!("sync sub: {e}"))?;
+        for ahead in [seq + 1, u64::MAX] {
+            let mut r: SyncFile = unsafe { zeroed() };
+            r.id = q.id;
+            r.seq = ahead;
+            expect_err(
+                unsafe { ioctl_raw(fd, STEL_IOCTL_SYNC_FILE, &mut r) },
+                EINVAL,
+                "sync file for a number not submitted",
+                &r,
+            )?;
+        }
+        card.destroy_queue(q)
+            .map_err(|e| format!("destroy sync q: {e}"))?;
+    }
+    println!("hostile: sync files refuse unsubmitted numbers, bogus queues and filled outputs");
+
     for i in 0..100 {
         let mut c = DrmCard::open_path(&node).map_err(|e| format!("churn open {i}: {e}"))?;
         let _m = c
@@ -777,6 +928,33 @@ fn stage_hostile() -> Result<(), String> {
     }
     println!("hostile: 100 open/submit/implicit-close cycles ok");
 
+    // 7. An open closing while the gpu holds its queue: its pending sync
+    // file must end with an error at once. A pending point means a busy
+    // queue, since only submitted numbers are taken, and mes cannot yet
+    // remove a queue held in a wait: that fails, and the card resets, so
+    // the error is EIO, or ECANCELED once mes can. Last, as it resets.
+    {
+        let mut c = DrmCard::open_path(&node).map_err(|e| format!("open C: {e}"))?;
+        let gate = c
+            .alloc(BLOCK_SIZE, Blocks::Any)
+            .map_err(|e| format!("alloc gate C: {e}"))?;
+        let q = c.create_queue().map_err(|e| format!("q C: {e}"))?;
+        let held = submit_gated(&mut c, &q, &gate)?;
+        let g = sync_file(&mut c, &q, held)?;
+        check(file_status(&g)? == 0, "held sync file not pending")?;
+        // The view alone goes, so closing the file ends the queue first and
+        // the block, still mapped for the gpu, after it.
+        unsafe { munmap(gate.cpu.cast(), gate.bytes as usize) };
+        drop(c);
+        let (st, dc) = file_settle(&g, Duration::from_secs(1))?;
+        check(
+            st == -ECANCELED || st == -EIO,
+            &format!("open closed: sync file state {st} after {dc:?}"),
+        )?;
+        println!("hostile: held sync file ended {st} in {dc:?} as its open closed");
+        recovered(&node)?;
+    }
+
     println!("hostile: ALL CHECKS PASSED");
     Ok(())
 }
@@ -794,6 +972,13 @@ fn stage_unplug(pci: &str) -> Result<(), String> {
             .map_err(|e| format!("w1: {e}"))?,
         "w1",
     )?;
+
+    let gate = card
+        .alloc(BLOCK_SIZE, Blocks::Any)
+        .map_err(|e| format!("alloc gate: {e}"))?;
+    let held = submit_gated(&mut card, &q, &gate)?;
+    let f = sync_file(&mut card, &q, held)?;
+    check(file_status(&f)? == 0, "held sync file not pending")?;
 
     let fd = card.raw_fd();
     let qid = q.id;
@@ -821,6 +1006,8 @@ fn stage_unplug(pci: &str) -> Result<(), String> {
         dt < Duration::from_secs(2),
         &format!("unplug waiter took too long: {dt:?}"),
     )?;
+    let df = settles(&f, -ENODEV, Duration::from_secs(2), "unplugged")?;
+    println!("unplug: held sync file ended ENODEV in {df:?}");
 
     let mut f: FlushHdp = unsafe { zeroed() };
     let r = unsafe { ioctl_raw(fd, STEL_IOCTL_FLUSH_HDP, &mut f) };
@@ -830,6 +1017,7 @@ fn stage_unplug(pci: &str) -> Result<(), String> {
     )?;
 
     let _ = card.free(bo);
+    let _ = card.free(gate);
     let _ = card.destroy_queue(q);
     drop(card);
 
@@ -874,8 +1062,16 @@ fn stage_fault() -> Result<(), String> {
     )?;
     println!("fault: B baseline ok");
 
-    // Submit an IB at unmapped VA 0x7000_0000 on A.
-    let t0 = Instant::now();
+    // Submit an IB at unmapped VA 0x7000_0000 on A, held behind a gate so
+    // sync files for it and for B's own held work are pending before it
+    // faults: the fault must end both with EIO.
+    let gate_a = a
+        .alloc(BLOCK_SIZE, Blocks::Any)
+        .map_err(|e| format!("alloc gate A: {e}"))?;
+    let gate_b = b
+        .alloc(BLOCK_SIZE, Blocks::Any)
+        .map_err(|e| format!("alloc gate B: {e}"))?;
+    submit_gated(&mut a, &qa, &gate_a)?;
     let sa = a
         .submit(
             &qa,
@@ -885,6 +1081,15 @@ fn stage_fault() -> Result<(), String> {
             }],
         )
         .map_err(|e| format!("A fault submit: {e}"))?;
+    let held_b = submit_gated(&mut b, &qb, &gate_b)?;
+    let fa = sync_file(&mut a, &qa, sa)?;
+    let fb = sync_file(&mut b, &qb, held_b)?;
+    check(
+        file_status(&fa)? == 0 && file_status(&fb)? == 0,
+        "held sync files not pending before the fault",
+    )?;
+    let t0 = Instant::now();
+    open_gate(&mut a, &gate_a)?;
     let ra = a.wait_ioctl(&qa, sa, 5_000_000_000);
     let dt_a = t0.elapsed();
     println!("fault: A wait returned {ra:?} in {dt_a:?}");
@@ -896,6 +1101,9 @@ fn stage_fault() -> Result<(), String> {
         dt_a < Duration::from_secs(1),
         &format!("A wait did not wake immediately on VM fault IRQ: {dt_a:?}"),
     )?;
+    let da = settles(&fa, -EIO, Duration::from_secs(1), "faulting submission")?;
+    let db = settles(&fb, -EIO, Duration::from_secs(1), "other open's held work")?;
+    println!("fault: sync files ended EIO, A's in {da:?}, B's in {db:?}");
 
     let sb1 = b.submit(&qb, &[]);
     println!("fault: B post-fault submit returned {sb1:?}");
@@ -905,22 +1113,15 @@ fn stage_fault() -> Result<(), String> {
     )?;
 
     let _ = a.free(bo_a);
+    let _ = a.free(gate_a);
+    let _ = b.free(gate_b);
     let _ = a.destroy_queue(qa);
     let _ = b.destroy_queue(qb);
     drop(a);
     drop(b);
     println!("fault: pre-reset opens A and B closed cleanly");
 
-    let mut c = None;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline {
-        if let Ok(card) = DrmCard::open_path(&node) {
-            c = Some(card);
-            break;
-        }
-        thread::sleep(Duration::from_millis(100));
-    }
-    let mut c = c.ok_or("card did not recover after mode1 reset within 10s")?;
+    let mut c = recovered(&node)?;
     let bo_c = c
         .alloc(BLOCK_SIZE, Blocks::Any)
         .map_err(|e| format!("C alloc: {e}"))?;

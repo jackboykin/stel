@@ -5,10 +5,13 @@
 //! points plus the last value the host signalled: its value is the highest
 //! of those whose submission has completed. Binary semaphores are timelines
 //! whose every signal is the next value. A binary semaphore crosses a
-//! process as a sync file, waited out on the cpu either way.
+//! process as a sync file: one exported is the host's file for the
+//! submission that signals it, and one imported is waited out on the cpu.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+use stel_core::error::ErrorKind;
 
 use super::device::{Device, Queue};
 use super::handle::{dispatchable, drop_handle, handle, new_handle};
@@ -123,6 +126,15 @@ impl Semaphore {
         Err(VK_ERROR_FEATURE_NOT_PRESENT)
     }
 
+    fn point(&self, target: u64) -> Option<u64> {
+        self.lock()
+            .points
+            .iter()
+            .filter(|p| p.0 >= target)
+            .map(|p| p.1)
+            .min()
+    }
+
     fn host_wait(&self, target: u64, deadline: Option<Instant>) -> Result<bool, VkResult> {
         loop {
             if self.value() >= target {
@@ -132,14 +144,7 @@ impl Semaphore {
             if left == Some(Duration::ZERO) {
                 return Ok(false);
             }
-            let point = self
-                .lock()
-                .points
-                .iter()
-                .filter(|p| p.0 >= target)
-                .map(|p| p.1)
-                .min();
-            match point {
+            match self.point(target) {
                 Some(seq) => {
                     let ns = left.map_or(u64::MAX, |d| d.as_nanos() as u64);
                     if !self.queue().wait(seq, ns)? {
@@ -342,10 +347,13 @@ pub unsafe extern "system" fn wait_semaphores(
 pub const SYNC_FD: VkExternalSemaphoreHandleTypeFlagBits =
     VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
 
-/// No kernel object stands for a point on the queue, so the signal the
-/// export carries is waited out here and the payload goes out as `-1`,
-/// which a signalled semaphore may export as (Vulkan 1.4.363,
-/// `synchronization.adoc:5233-5238`, a note).
+/// The payload goes out as the host's sync file for the submission that
+/// signals it, a copy: the semaphore keeps no hold on it, and as a binary
+/// semaphore's wait, the export changes nothing here, since the next signal
+/// is the next value anyway. A payload with no submission still to come is
+/// signalled, and goes out as `-1`, which a signalled semaphore may export
+/// as (Vulkan 1.4.363, `synchronization.adoc:5233-5238`, a note). A host
+/// with no sync files (vfio) has the signal waited out here instead.
 pub unsafe extern "system" fn get_semaphore_fd(
     _h: VkDevice,
     info: *const VkSemaphoreGetFdInfoKHR,
@@ -355,12 +363,34 @@ pub unsafe extern "system" fn get_semaphore_fd(
     unsafe {
         let s = handle::<Semaphore>((*info).semaphore);
         let last = s.lock().last;
-        match s.host_wait(last, None) {
-            Ok(_) => {
-                *fd = -1;
+        let pending = if s.value() < last {
+            s.point(last)
+        } else {
+            None
+        };
+        let Some(seq) = pending else {
+            *fd = -1;
+            return VK_SUCCESS;
+        };
+        let q = s.queue();
+        // Bound alone, so the card is free again for the wait below.
+        let file = q.shared.card().sync_file(&q.handle, seq);
+        match file {
+            Ok(file) => {
+                *fd = file as i32;
                 VK_SUCCESS
             }
-            Err(r) => r,
+            Err(e) if e.kind == ErrorKind::Unsupported => match s.host_wait(last, None) {
+                Ok(_) => {
+                    *fd = -1;
+                    VK_SUCCESS
+                }
+                Err(r) => r,
+            },
+            Err(e) => {
+                report("exporting a sync file", &e);
+                VK_ERROR_UNKNOWN
+            }
         }
     }
 }

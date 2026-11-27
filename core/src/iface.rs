@@ -100,6 +100,12 @@ pub trait Interface {
     fn wait_file(&mut self, name: u64) -> Result<(), Error> {
         Err(ErrorKind::Unsupported.at("wait on a sync file", name, 0u8))
     }
+    /// A new sync file (under Linux, a sync_file fd), which the caller owns,
+    /// that signals once `queue` reaches `seq`, a number `submit` returned.
+    /// Like the fence word, it speaks only for this process's work.
+    fn sync_file(&mut self, queue: &Queue, seq: u64) -> Result<u64, Error> {
+        Err(ErrorKind::Unsupported.at("sync file for a queue point", seq, queue.id))
+    }
     fn drm(&self) -> Option<DrmNodes> {
         None
     }

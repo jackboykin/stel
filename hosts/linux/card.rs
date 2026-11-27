@@ -886,6 +886,7 @@ pub(crate) fn queue_try_submit(
 pub(crate) struct Fence {
     pub(crate) bo: *mut c_void,
     pub(crate) vram: u64,
+    pub(crate) submitted: u64,
 }
 
 impl Fence {
@@ -895,6 +896,7 @@ impl Fence {
         Self {
             bo: lq.fence_bo,
             vram: lq.ring.queue().fence_vram(),
+            submitted: lq.ring.submitted(),
         }
     }
 }
