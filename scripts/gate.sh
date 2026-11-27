@@ -36,7 +36,7 @@ clippy|a minute|gate|cargo clippy --workspace --all-targets -- -D warnings
 test|a minute|gate|cargo test --workspace
 object|a minute|gate|nix build .#module.obj --out-link $O/module && cargo lint object $O/module-obj
 extract|seconds|gate|python3 tools/extract-regs/extract.py --linux $R/linux-v7.3 --check && python3 tools/extract-mesa/extract.py --mesa $R/mesa --check && python3 tools/extract-vk/extract.py --headers $R/Vulkan-Headers --check && cc -std=c11 -Wall -Werror -I $R/linux-v7.3/drivers/gpu/drm/amd/include -o $O/discovery core/testdata/navi48-discovery.c && $O/discovery > $O/discovery.bin && cmp $O/discovery.bin core/testdata/navi48-discovery.bin
-mutants|minutes||{ cargo mutants --package stel-core --jobs 8 --output $O \${1:+--file \$1}; s=\$?; [ \$s = 0 ] || [ \$s = 2 ]; } && cargo lint mutants $O/mutants.out
+mutants|minutes||{ cargo mutants --package stel-core --jobs 8 --output $O \${1:+--file \$1}; s=\$?; [ \$s = 0 ] || [ \$s = 2 ] || [ \$s = 3 ]; } && cargo lint mutants $O/mutants.out
 E
 }
 
