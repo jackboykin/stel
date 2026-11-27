@@ -181,11 +181,11 @@ pub(crate) const PANIC: List = List {
 };
 pub(crate) const PANIC_SITES: &[(&str, usize)] = &[
     ("core::panicking::panic_bounds_check", 7),
-    ("core::panicking::panic_const::panic_const_add_overflow", 69),
+    ("core::panicking::panic_const::panic_const_add_overflow", 46),
     ("core::panicking::panic_const::panic_const_mul_overflow", 5),
     ("core::panicking::panic_const::panic_const_shl_overflow", 1),
-    ("core::panicking::panic_const::panic_const_sub_overflow", 6),
-    ("core::slice::index::slice_index_fail", 7),
+    ("core::panicking::panic_const::panic_const_sub_overflow", 5),
+    ("core::slice::index::slice_index_fail", 6),
 ];
 
 pub(crate) const SURVIVOR: List = List {
