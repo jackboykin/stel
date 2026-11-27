@@ -24,6 +24,8 @@ result.
 """
 
 import argparse
+import concurrent.futures
+import functools
 import importlib.util
 import json
 import pathlib
@@ -193,6 +195,13 @@ def ring_constants(mesa):
 def gen_amd_headers(mesa, tmp):
     """The register and packet headers mesa's build generates
     (src/amd/common/meson.build), generated the same way into `tmp`."""
+    for name, text in amd_headers(mesa).items():
+        (tmp / name).write_text(text)
+
+
+@functools.cache
+def amd_headers(mesa):
+    """Each header `gen_amd_headers` writes, by name."""
     regs = mesa / "src/amd/registers"
     packets = mesa / "src/amd/packets"
     reg_files = [
@@ -223,12 +232,12 @@ def gen_amd_headers(mesa, tmp):
         packets / "pm4_it_opcodes_gfx12.h",
     ]
 
+    headers = {}
+
     def gen(name, cmd):
-        (tmp / name).write_text(
-            subprocess.run(
-                [sys.executable, "-B", *map(str, cmd)], capture_output=True, text=True, check=True
-            ).stdout
-        )
+        headers[name] = subprocess.run(
+            [sys.executable, "-B", *map(str, cmd)], capture_output=True, text=True, check=True
+        ).stdout
 
     gen(
         "amdgfxregs.h",
@@ -239,6 +248,7 @@ def gen_amd_headers(mesa, tmp):
             f"amd_cp_packets_{g}.h",
             [packets / "parse_cp_pm4_table_data_json.py", *packet_files, g, "packets_h"],
         )
+    return headers
 
 
 def preamble(mesa, tool, spec, out):
@@ -1209,9 +1219,12 @@ def main():
         raise SystemExit(f"{args.mesa} is at {head}, pinned {pin['commit']} ({pin['tag']})")
     manifest = json.loads((tool / "manifest.json").read_text())
     stale = []
-    for entry in manifest["files"]:
+    # Each file is generated apart, most of the time spent waiting on a
+    # compiler or a probe, so they are generated side by side.
+    with concurrent.futures.ThreadPoolExecutor() as pool:
+        made = list(pool.map(lambda e: generate(args.mesa, pin, e, tool), manifest["files"]))
+    for entry, content in zip(manifest["files"], made):
         out = tool.parent.parent / entry["output"]
-        content = generate(args.mesa, pin, entry, tool)
         # In the core a field is a type of its own, which lives at the core's root.
         if entry["output"].startswith("core/src/"):
             content = re.sub(
