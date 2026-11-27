@@ -10,9 +10,8 @@ use alloc::vec::Vec;
 use alloc::{format, vec};
 use core::cell::Cell;
 
-use stel_compiler::gfx12::decode::Op::*;
 use stel_compiler::gfx12::decode::{
-    self, DIM_2D, DIM_2D_ARRAY, Dst, EXEC_LO, Inst, NULL, Src, Unit, VCC_LO,
+    self, DIM_2D, DIM_2D_ARRAY, Dst, EXEC_LO, Inst, NULL, Op, Src, Unit, VCC_LO,
 };
 
 use crate::SimError;
@@ -228,11 +227,15 @@ fn sext16(x: u16) -> u32 {
 
 fn data_dwords(op: decode::Op) -> usize {
     match op {
-        SLoadB32 | BufferLoadB32 | BufferStoreB32 | DsLoadB32 | DsStoreB32 => 1,
-        SLoadB64 | BufferLoadB64 | BufferStoreB64 | DsLoadB64 | DsStoreB64 => 2,
-        SLoadB96 | BufferLoadB96 | BufferStoreB96 | DsLoadB96 | DsStoreB96 => 3,
-        SLoadB128 | BufferLoadB128 | BufferStoreB128 | DsLoadB128 | DsStoreB128 => 4,
-        SLoadB256 => 8,
+        Op::SLoadB32 | Op::BufferLoadB32 | Op::BufferStoreB32 | Op::DsLoadB32 | Op::DsStoreB32 => 1,
+        Op::SLoadB64 | Op::BufferLoadB64 | Op::BufferStoreB64 | Op::DsLoadB64 | Op::DsStoreB64 => 2,
+        Op::SLoadB96 | Op::BufferLoadB96 | Op::BufferStoreB96 | Op::DsLoadB96 | Op::DsStoreB96 => 3,
+        Op::SLoadB128
+        | Op::BufferLoadB128
+        | Op::BufferStoreB128
+        | Op::DsLoadB128
+        | Op::DsStoreB128 => 4,
+        Op::SLoadB256 => 8,
         _ => 16,
     }
 }
@@ -368,19 +371,19 @@ impl Wave {
     fn sopp(&mut self, i: &Inst) -> Result<Flow, SimError> {
         let vcc = || self.s(usize::from(VCC_LO));
         let taken = match i.op {
-            SBranch => true,
-            SCbranchScc0 => !self.scc,
-            SCbranchScc1 => self.scc,
-            SCbranchVccz => vcc() == 0,
-            SCbranchVccnz => vcc() != 0,
-            SCbranchExecz => self.exec() == 0,
-            SCbranchExecnz => self.exec() != 0,
-            SEndpgm => return Ok(Flow::End),
-            SBarrierWait if i.imm == 0xffff => {
+            Op::SBranch => true,
+            Op::SCbranchScc0 => !self.scc,
+            Op::SCbranchScc1 => self.scc,
+            Op::SCbranchVccz => vcc() == 0,
+            Op::SCbranchVccnz => vcc() != 0,
+            Op::SCbranchExecz => self.exec() == 0,
+            Op::SCbranchExecnz => self.exec() != 0,
+            Op::SEndpgm => return Ok(Flow::End),
+            Op::SBarrierWait if i.imm == 0xffff => {
                 self.pc += 1;
                 return Ok(Flow::Wait);
             }
-            SBarrierWait | SCodeEnd => {
+            Op::SBarrierWait | Op::SCodeEnd => {
                 return Err(SimError::Unsupported(format!(
                     "{} {:#x} at byte {:#x}",
                     i.op.name(),
@@ -396,7 +399,7 @@ impl Wave {
     }
 
     fn salu(&mut self, i: &Inst) -> Result<Flow, SimError> {
-        if i.op == SMovB64 {
+        if i.op == Op::SMovB64 {
             let v = self.read64(i.src[0])?;
             if let Dst::Sgpr(n) = i.dst
                 && n % 2 == 0
@@ -407,7 +410,7 @@ impl Wave {
             }
             return Err(SimError::Unsupported(format!("s_mov_b64 to {:?}", i.dst)));
         }
-        if i.op == SBarrierSignal {
+        if i.op == Op::SBarrierSignal {
             return match i.src[0] {
                 Src::Inline(193) => Ok(Flow::Signal),
                 s => Err(SimError::Unsupported(format!("s_barrier_signal {s:?}"))),
@@ -418,18 +421,18 @@ impl Wave {
         // (§3.3.1.3, and NULL in the §7.2 operand table).
         let saves = matches!(
             i.op,
-            SAndSaveexecB32
-                | SOrSaveexecB32
-                | SXorSaveexecB32
-                | SAndNot1SaveexecB32
-                | SAndNot1WrexecB32
+            Op::SAndSaveexecB32
+                | Op::SOrSaveexecB32
+                | Op::SXorSaveexecB32
+                | Op::SAndNot1SaveexecB32
+                | Op::SAndNot1WrexecB32
         );
         if matches!(i.dst, Dst::Sgpr(n) if !writable(n)) && !saves {
             return Ok(Flow::Next);
         }
         let (a, b) = (self.read(i.src[0], 0)?, self.read(i.src[1], 0)?);
         let d = match i.dst {
-            Dst::Sgpr(n) if matches!(i.op, SAddkCoI32 | SMulkI32) => self.s(usize::from(n)),
+            Dst::Sgpr(n) if matches!(i.op, Op::SAddkCoI32 | Op::SMulkI32) => self.s(usize::from(n)),
             _ => 0,
         };
         let (r, scc) = self.salu_value(i, a, b, d)?;
@@ -452,69 +455,72 @@ impl Wave {
         let (ai, bi) = (a as i32, b as i32);
         let k = sext16(i.imm);
         Ok(match i.op {
-            SMovB32 => (Some(a), scc),
-            SNotB32 => nz(!a),
-            SAbsI32 => nz(ai.wrapping_abs() as u32),
-            SAndSaveexecB32 | SOrSaveexecB32 | SXorSaveexecB32 | SAndNot1SaveexecB32 => {
+            Op::SMovB32 => (Some(a), scc),
+            Op::SNotB32 => nz(!a),
+            Op::SAbsI32 => nz(ai.wrapping_abs() as u32),
+            Op::SAndSaveexecB32
+            | Op::SOrSaveexecB32
+            | Op::SXorSaveexecB32
+            | Op::SAndNot1SaveexecB32 => {
                 let e = self.exec();
                 let n = match i.op {
-                    SAndSaveexecB32 => a & e,
-                    SOrSaveexecB32 => a | e,
-                    SXorSaveexecB32 => a ^ e,
+                    Op::SAndSaveexecB32 => a & e,
+                    Op::SOrSaveexecB32 => a | e,
+                    Op::SXorSaveexecB32 => a ^ e,
                     _ => a & !e,
                 };
                 self.sgpr[usize::from(EXEC_LO)] = n;
                 (Some(e), n != 0)
             }
-            SAndNot1WrexecB32 => {
+            Op::SAndNot1WrexecB32 => {
                 let n = a & !self.exec();
                 self.sgpr[usize::from(EXEC_LO)] = n;
                 (Some(n), n != 0)
             }
-            SAddCoU32 => (Some(a.wrapping_add(b)), a.checked_add(b).is_none()),
-            SSubCoU32 => (Some(a.wrapping_sub(b)), b > a),
-            SAddCoI32 => (
+            Op::SAddCoU32 => (Some(a.wrapping_add(b)), a.checked_add(b).is_none()),
+            Op::SSubCoU32 => (Some(a.wrapping_sub(b)), b > a),
+            Op::SAddCoI32 => (
                 Some(ai.wrapping_add(bi) as u32),
                 ai.checked_add(bi).is_none(),
             ),
-            SSubCoI32 => (
+            Op::SSubCoI32 => (
                 Some(ai.wrapping_sub(bi) as u32),
                 ai.checked_sub(bi).is_none(),
             ),
-            SAddCoCiU32 => {
+            Op::SAddCoCiU32 => {
                 let t = u64::from(a) + u64::from(b) + u64::from(scc);
                 (Some(t as u32), t >> 32 != 0)
             }
-            SSubCoCiU32 => {
+            Op::SSubCoCiU32 => {
                 let t = a.wrapping_sub(b).wrapping_sub(u32::from(scc));
                 (Some(t), u64::from(b) + u64::from(scc) > u64::from(a))
             }
-            SMinI32 => (Some(if ai < bi { a } else { b }), ai < bi),
-            SMinU32 => (Some(a.min(b)), a < b),
-            SMaxI32 => (Some(if ai >= bi { a } else { b }), ai >= bi),
-            SMaxU32 => (Some(a.max(b)), a >= b),
-            SCselectB32 => (Some(if scc { a } else { b }), scc),
-            SAndB32 => nz(a & b),
-            SOrB32 => nz(a | b),
-            SXorB32 => nz(a ^ b),
-            SAndNot1B32 => nz(a & !b),
-            SOrNot1B32 => nz(a | !b),
-            SLshlB32 => nz(a << (b & 31)),
-            SLshrB32 => nz(a >> (b & 31)),
-            SAshrI32 => nz((ai >> (b & 31)) as u32),
-            SBfeU32 | SBfeI32 => nz(sbfe(i.op == SBfeI32, a, b)),
-            SMulI32 => (Some(ai.wrapping_mul(bi) as u32), scc),
-            SMulHiU32 => (Some(((u64::from(a) * u64::from(b)) >> 32) as u32), scc),
-            SMulHiI32 => (Some(((i64::from(ai) * i64::from(bi)) >> 32) as u32), scc),
-            SMovkI32 => (Some(k), scc),
-            SAddkCoI32 => {
+            Op::SMinI32 => (Some(if ai < bi { a } else { b }), ai < bi),
+            Op::SMinU32 => (Some(a.min(b)), a < b),
+            Op::SMaxI32 => (Some(if ai >= bi { a } else { b }), ai >= bi),
+            Op::SMaxU32 => (Some(a.max(b)), a >= b),
+            Op::SCselectB32 => (Some(if scc { a } else { b }), scc),
+            Op::SAndB32 => nz(a & b),
+            Op::SOrB32 => nz(a | b),
+            Op::SXorB32 => nz(a ^ b),
+            Op::SAndNot1B32 => nz(a & !b),
+            Op::SOrNot1B32 => nz(a | !b),
+            Op::SLshlB32 => nz(a << (b & 31)),
+            Op::SLshrB32 => nz(a >> (b & 31)),
+            Op::SAshrI32 => nz((ai >> (b & 31)) as u32),
+            Op::SBfeU32 | Op::SBfeI32 => nz(sbfe(i.op == Op::SBfeI32, a, b)),
+            Op::SMulI32 => (Some(ai.wrapping_mul(bi) as u32), scc),
+            Op::SMulHiU32 => (Some(((u64::from(a) * u64::from(b)) >> 32) as u32), scc),
+            Op::SMulHiI32 => (Some(((i64::from(ai) * i64::from(bi)) >> 32) as u32), scc),
+            Op::SMovkI32 => (Some(k), scc),
+            Op::SAddkCoI32 => {
                 let (di, ki) = (d as i32, k as i32);
                 (
                     Some(di.wrapping_add(ki) as u32),
                     di.checked_add(ki).is_none(),
                 )
             }
-            SMulkI32 => (Some((d as i32).wrapping_mul(k as i32) as u32), scc),
+            Op::SMulkI32 => (Some((d as i32).wrapping_mul(k as i32) as u32), scc),
             op => match scmp(op, a, b) {
                 Some(c) => (None, c),
                 None => return Err(SimError::Unsupported(format!("{} on the SALU", op.name()))),
@@ -551,7 +557,7 @@ impl Wave {
         let mut s = [0u32; 3];
         for (k, v) in s.iter_mut().enumerate() {
             *v = self.read(i.src[k], lane)?;
-            let data = i.op != VCndmaskB32 || k < 2;
+            let data = i.op != Op::VCndmaskB32 || k < 2;
             if data && i.abs >> k & 1 != 0 {
                 *v &= !SIGN;
             }
@@ -583,10 +589,10 @@ impl Wave {
     fn valu(&mut self, i: &Inst, fp: Fp, approx: &mut Vec<&'static str>) -> Result<(), SimError> {
         self.check_mods(i)?;
         let exec = self.exec();
-        if i.op == VNop {
+        if i.op == Op::VNop {
             return Ok(());
         }
-        if i.op == VReadfirstlaneB32 {
+        if i.op == Op::VReadfirstlaneB32 {
             let lane = if exec == 0 { 0 } else { exec.trailing_zeros() };
             let x = self.read(i.src[0], lane as usize)?;
             self.write_s(i.dst, x);
@@ -629,7 +635,7 @@ impl Wave {
         let soff = u64::from(self.read(Src::Sgpr(m.soffset), 0)?);
         let store = matches!(
             i.op,
-            BufferStoreB32 | BufferStoreB64 | BufferStoreB96 | BufferStoreB128
+            Op::BufferStoreB32 | Op::BufferStoreB64 | Op::BufferStoreB96 | Op::BufferStoreB128
         );
         let exec = self.exec();
         for lane in (0..LANES).filter(|l| exec >> l & 1 != 0) {
@@ -669,10 +675,10 @@ impl Wave {
         let g = i.img;
         let t = Tsharp::parse(self.descriptor(g.rsrc)?)?;
         let samp = match i.op {
-            ImageSampleLz => Some(Ssharp::parse(self.descriptor(g.samp)?)?),
+            Op::ImageSampleLz => Some(Ssharp::parse(self.descriptor(g.samp)?)?),
             _ => None,
         };
-        if i.op == ImageStore {
+        if i.op == Op::ImageStore {
             t.check_store()?;
         }
         let exec = self.exec();
@@ -695,7 +701,7 @@ impl Wave {
                 }
                 None => {
                     let at = t.texel(a[0], a[1], a[2])?;
-                    if i.op == ImageStore {
+                    if i.op == Op::ImageStore {
                         let mut c = [0u32; 4];
                         for (k, ch) in enabled().enumerate() {
                             c[ch] = self.v(usize::from(g.data) + k, lane)?;
@@ -720,7 +726,10 @@ impl Wave {
     /// (§3.3.5.1, unaligned mode, which SH_MEM_CONFIG selects).
     fn lds(&mut self, i: &Inst, lds: &mut [u8]) -> Result<(), SimError> {
         let m = i.mem;
-        let store = matches!(i.op, DsStoreB32 | DsStoreB64 | DsStoreB96 | DsStoreB128);
+        let store = matches!(
+            i.op,
+            Op::DsStoreB32 | Op::DsStoreB64 | Op::DsStoreB96 | Op::DsStoreB128
+        );
         let exec = self.exec();
         let Dst::Vgpr(vdst) = i.dst else {
             return Ok(());
@@ -769,16 +778,16 @@ fn sbfe(signed: bool, a: u32, b: u32) -> u32 {
 fn scmp(op: decode::Op, a: u32, b: u32) -> Option<bool> {
     let (i, j) = (a as i32, b as i32);
     Some(match op {
-        SCmpEqI32 | SCmpEqU32 => a == b,
-        SCmpLgI32 | SCmpLgU32 => a != b,
-        SCmpGtI32 => i > j,
-        SCmpGeI32 => i >= j,
-        SCmpLtI32 => i < j,
-        SCmpLeI32 => i <= j,
-        SCmpGtU32 => a > b,
-        SCmpGeU32 => a >= b,
-        SCmpLtU32 => a < b,
-        SCmpLeU32 => a <= b,
+        Op::SCmpEqI32 | Op::SCmpEqU32 => a == b,
+        Op::SCmpLgI32 | Op::SCmpLgU32 => a != b,
+        Op::SCmpGtI32 => i > j,
+        Op::SCmpGeI32 => i >= j,
+        Op::SCmpLtI32 => i < j,
+        Op::SCmpLeI32 => i <= j,
+        Op::SCmpGtU32 => a > b,
+        Op::SCmpGeU32 => a >= b,
+        Op::SCmpLtU32 => a < b,
+        Op::SCmpLeU32 => a <= b,
         _ => return None,
     })
 }

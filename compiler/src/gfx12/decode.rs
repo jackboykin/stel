@@ -117,260 +117,261 @@ ops! {
     Exp "export",
 }
 
-use Op::*;
-
 const SOP1: &[(u32, Op)] = &[
-    (d::OP_S_MOV_B32, SMovB32),
-    (d::OP_S_MOV_B64, SMovB64),
-    (d::OP_S_NOT_B32, SNotB32),
-    (d::OP_S_NOT_B64, SNotB64),
-    (d::OP_S_ABS_I32, SAbsI32),
-    (d::OP_S_WQM_B32, SWqmB32),
-    (d::OP_S_AND_SAVEEXEC_B32, SAndSaveexecB32),
-    (d::OP_S_OR_SAVEEXEC_B32, SOrSaveexecB32),
-    (d::OP_S_XOR_SAVEEXEC_B32, SXorSaveexecB32),
-    (d::OP_S_ANDN2_SAVEEXEC_B32, SAndNot1SaveexecB32),
-    (d::OP_S_ANDN2_WREXEC_B32, SAndNot1WrexecB32),
-    (d::OP_S_SETPC_B64, SSetpcB64),
-    (d::OP_S_BARRIER_SIGNAL, SBarrierSignal),
+    (d::OP_S_MOV_B32, Op::SMovB32),
+    (d::OP_S_MOV_B64, Op::SMovB64),
+    (d::OP_S_NOT_B32, Op::SNotB32),
+    (d::OP_S_NOT_B64, Op::SNotB64),
+    (d::OP_S_ABS_I32, Op::SAbsI32),
+    (d::OP_S_WQM_B32, Op::SWqmB32),
+    (d::OP_S_AND_SAVEEXEC_B32, Op::SAndSaveexecB32),
+    (d::OP_S_OR_SAVEEXEC_B32, Op::SOrSaveexecB32),
+    (d::OP_S_XOR_SAVEEXEC_B32, Op::SXorSaveexecB32),
+    (d::OP_S_ANDN2_SAVEEXEC_B32, Op::SAndNot1SaveexecB32),
+    (d::OP_S_ANDN2_WREXEC_B32, Op::SAndNot1WrexecB32),
+    (d::OP_S_SETPC_B64, Op::SSetpcB64),
+    (d::OP_S_BARRIER_SIGNAL, Op::SBarrierSignal),
 ];
 
 const SOP2: &[(u32, Op)] = &[
-    (d::OP_S_ADD_U32, SAddCoU32),
-    (d::OP_S_SUB_U32, SSubCoU32),
-    (d::OP_S_ADD_I32, SAddCoI32),
-    (d::OP_S_SUB_I32, SSubCoI32),
-    (d::OP_S_ADDC_U32, SAddCoCiU32),
-    (d::OP_S_SUBB_U32, SSubCoCiU32),
-    (d::OP_S_MIN_I32, SMinI32),
-    (d::OP_S_MIN_U32, SMinU32),
-    (d::OP_S_MAX_I32, SMaxI32),
-    (d::OP_S_MAX_U32, SMaxU32),
-    (d::OP_S_CSELECT_B32, SCselectB32),
-    (d::OP_S_AND_B32, SAndB32),
-    (d::OP_S_OR_B32, SOrB32),
-    (d::OP_S_XOR_B32, SXorB32),
-    (d::OP_S_ANDN2_B32, SAndNot1B32),
-    (d::OP_S_ORN2_B32, SOrNot1B32),
-    (d::OP_S_LSHL_B32, SLshlB32),
-    (d::OP_S_LSHR_B32, SLshrB32),
-    (d::OP_S_ASHR_I32, SAshrI32),
-    (d::OP_S_BFE_U32, SBfeU32),
-    (d::OP_S_BFE_I32, SBfeI32),
-    (d::OP_S_MUL_I32, SMulI32),
-    (d::OP_S_MUL_HI_U32, SMulHiU32),
-    (d::OP_S_MUL_HI_I32, SMulHiI32),
+    (d::OP_S_ADD_U32, Op::SAddCoU32),
+    (d::OP_S_SUB_U32, Op::SSubCoU32),
+    (d::OP_S_ADD_I32, Op::SAddCoI32),
+    (d::OP_S_SUB_I32, Op::SSubCoI32),
+    (d::OP_S_ADDC_U32, Op::SAddCoCiU32),
+    (d::OP_S_SUBB_U32, Op::SSubCoCiU32),
+    (d::OP_S_MIN_I32, Op::SMinI32),
+    (d::OP_S_MIN_U32, Op::SMinU32),
+    (d::OP_S_MAX_I32, Op::SMaxI32),
+    (d::OP_S_MAX_U32, Op::SMaxU32),
+    (d::OP_S_CSELECT_B32, Op::SCselectB32),
+    (d::OP_S_AND_B32, Op::SAndB32),
+    (d::OP_S_OR_B32, Op::SOrB32),
+    (d::OP_S_XOR_B32, Op::SXorB32),
+    (d::OP_S_ANDN2_B32, Op::SAndNot1B32),
+    (d::OP_S_ORN2_B32, Op::SOrNot1B32),
+    (d::OP_S_LSHL_B32, Op::SLshlB32),
+    (d::OP_S_LSHR_B32, Op::SLshrB32),
+    (d::OP_S_ASHR_I32, Op::SAshrI32),
+    (d::OP_S_BFE_U32, Op::SBfeU32),
+    (d::OP_S_BFE_I32, Op::SBfeI32),
+    (d::OP_S_MUL_I32, Op::SMulI32),
+    (d::OP_S_MUL_HI_U32, Op::SMulHiU32),
+    (d::OP_S_MUL_HI_I32, Op::SMulHiI32),
 ];
 
 const SOPK: &[(u32, Op)] = &[
-    (d::OP_S_MOVK_I32, SMovkI32),
-    (d::OP_S_ADDK_I32, SAddkCoI32),
-    (d::OP_S_MULK_I32, SMulkI32),
+    (d::OP_S_MOVK_I32, Op::SMovkI32),
+    (d::OP_S_ADDK_I32, Op::SAddkCoI32),
+    (d::OP_S_MULK_I32, Op::SMulkI32),
 ];
 
 const SOPC: &[(u32, Op)] = &[
-    (d::OP_S_CMP_EQ_I32, SCmpEqI32),
-    (d::OP_S_CMP_LG_I32, SCmpLgI32),
-    (d::OP_S_CMP_GT_I32, SCmpGtI32),
-    (d::OP_S_CMP_GE_I32, SCmpGeI32),
-    (d::OP_S_CMP_LT_I32, SCmpLtI32),
-    (d::OP_S_CMP_LE_I32, SCmpLeI32),
-    (d::OP_S_CMP_EQ_U32, SCmpEqU32),
-    (d::OP_S_CMP_LG_U32, SCmpLgU32),
-    (d::OP_S_CMP_GT_U32, SCmpGtU32),
-    (d::OP_S_CMP_GE_U32, SCmpGeU32),
-    (d::OP_S_CMP_LT_U32, SCmpLtU32),
-    (d::OP_S_CMP_LE_U32, SCmpLeU32),
+    (d::OP_S_CMP_EQ_I32, Op::SCmpEqI32),
+    (d::OP_S_CMP_LG_I32, Op::SCmpLgI32),
+    (d::OP_S_CMP_GT_I32, Op::SCmpGtI32),
+    (d::OP_S_CMP_GE_I32, Op::SCmpGeI32),
+    (d::OP_S_CMP_LT_I32, Op::SCmpLtI32),
+    (d::OP_S_CMP_LE_I32, Op::SCmpLeI32),
+    (d::OP_S_CMP_EQ_U32, Op::SCmpEqU32),
+    (d::OP_S_CMP_LG_U32, Op::SCmpLgU32),
+    (d::OP_S_CMP_GT_U32, Op::SCmpGtU32),
+    (d::OP_S_CMP_GE_U32, Op::SCmpGeU32),
+    (d::OP_S_CMP_LT_U32, Op::SCmpLtU32),
+    (d::OP_S_CMP_LE_U32, Op::SCmpLeU32),
 ];
 
 // s_clause and s_delay_alu are not in isa_defs; AMD's XML numbers them.
 const SOPP: &[(u32, Op)] = &[
-    (d::OP_S_NOP, SNop),
-    (0x05, SClause),
-    (0x07, SDelayAlu),
-    (d::OP_S_WAITCNT_DEPCTR, SWaitAlu),
-    (d::OP_S_WAIT_IDLE, SWaitIdle),
-    (d::OP_S_WAIT_LOADCNT, SWaitLoadcnt),
-    (d::OP_S_WAIT_STORECNT, SWaitStorecnt),
-    (d::OP_S_WAIT_SAMPLECNT, SWaitSamplecnt),
-    (d::OP_S_WAIT_BVHCNT, SWaitBvhcnt),
-    (d::OP_S_WAIT_EXPCNT, SWaitExpcnt),
-    (d::OP_S_WAIT_DSCNT, SWaitDscnt),
-    (d::OP_S_WAIT_KMCNT, SWaitKmcnt),
-    (d::OP_S_WAIT_LOADCNT_DSCNT, SWaitLoadcntDscnt),
-    (d::OP_S_WAIT_STORECNT_DSCNT, SWaitStorecntDscnt),
-    (d::OP_S_BARRIER_WAIT, SBarrierWait),
-    (d::OP_S_CODE_END, SCodeEnd),
-    (d::OP_S_BRANCH, SBranch),
-    (d::OP_S_CBRANCH_SCC0, SCbranchScc0),
-    (d::OP_S_CBRANCH_SCC1, SCbranchScc1),
-    (d::OP_S_CBRANCH_VCCZ, SCbranchVccz),
-    (d::OP_S_CBRANCH_VCCNZ, SCbranchVccnz),
-    (d::OP_S_CBRANCH_EXECZ, SCbranchExecz),
-    (d::OP_S_CBRANCH_EXECNZ, SCbranchExecnz),
-    (d::OP_S_ENDPGM, SEndpgm),
-    (d::OP_S_SENDMSG, SSendmsg),
+    (d::OP_S_NOP, Op::SNop),
+    (0x05, Op::SClause),
+    (0x07, Op::SDelayAlu),
+    (d::OP_S_WAITCNT_DEPCTR, Op::SWaitAlu),
+    (d::OP_S_WAIT_IDLE, Op::SWaitIdle),
+    (d::OP_S_WAIT_LOADCNT, Op::SWaitLoadcnt),
+    (d::OP_S_WAIT_STORECNT, Op::SWaitStorecnt),
+    (d::OP_S_WAIT_SAMPLECNT, Op::SWaitSamplecnt),
+    (d::OP_S_WAIT_BVHCNT, Op::SWaitBvhcnt),
+    (d::OP_S_WAIT_EXPCNT, Op::SWaitExpcnt),
+    (d::OP_S_WAIT_DSCNT, Op::SWaitDscnt),
+    (d::OP_S_WAIT_KMCNT, Op::SWaitKmcnt),
+    (d::OP_S_WAIT_LOADCNT_DSCNT, Op::SWaitLoadcntDscnt),
+    (d::OP_S_WAIT_STORECNT_DSCNT, Op::SWaitStorecntDscnt),
+    (d::OP_S_BARRIER_WAIT, Op::SBarrierWait),
+    (d::OP_S_CODE_END, Op::SCodeEnd),
+    (d::OP_S_BRANCH, Op::SBranch),
+    (d::OP_S_CBRANCH_SCC0, Op::SCbranchScc0),
+    (d::OP_S_CBRANCH_SCC1, Op::SCbranchScc1),
+    (d::OP_S_CBRANCH_VCCZ, Op::SCbranchVccz),
+    (d::OP_S_CBRANCH_VCCNZ, Op::SCbranchVccnz),
+    (d::OP_S_CBRANCH_EXECZ, Op::SCbranchExecz),
+    (d::OP_S_CBRANCH_EXECNZ, Op::SCbranchExecnz),
+    (d::OP_S_ENDPGM, Op::SEndpgm),
+    (d::OP_S_SENDMSG, Op::SSendmsg),
 ];
 
 // s_load_b96 and s_load_b512 from AMD's XML.
 const SMEM: &[(u32, Op)] = &[
-    (d::OP_S_LOAD_DWORD, SLoadB32),
-    (d::OP_S_LOAD_DWORDX2, SLoadB64),
-    (d::OP_S_LOAD_DWORDX4, SLoadB128),
-    (d::OP_S_LOAD_DWORDX8, SLoadB256),
-    (0x04, SLoadB512),
-    (0x05, SLoadB96),
+    (d::OP_S_LOAD_DWORD, Op::SLoadB32),
+    (d::OP_S_LOAD_DWORDX2, Op::SLoadB64),
+    (d::OP_S_LOAD_DWORDX4, Op::SLoadB128),
+    (d::OP_S_LOAD_DWORDX8, Op::SLoadB256),
+    (0x04, Op::SLoadB512),
+    (0x05, Op::SLoadB96),
 ];
 
 const VOP1: &[(u32, Op)] = &[
-    (d::OP_V_NOP, VNop),
-    (d::OP_V_MOV_B32, VMovB32),
-    (d::OP_V_READFIRSTLANE_B32, VReadfirstlaneB32),
-    (d::OP_V_CVT_F32_I32, VCvtF32I32),
-    (d::OP_V_CVT_F32_U32, VCvtF32U32),
-    (d::OP_V_CVT_U32_F32, VCvtU32F32),
-    (d::OP_V_CVT_I32_F32, VCvtI32F32),
-    (d::OP_V_CVT_F16_F32, VCvtF16F32),
-    (d::OP_V_CVT_F32_F16, VCvtF32F16),
-    (d::OP_V_TRUNC_F32, VTruncF32),
-    (d::OP_V_CEIL_F32, VCeilF32),
-    (d::OP_V_RNDNE_F32, VRndneF32),
-    (d::OP_V_FLOOR_F32, VFloorF32),
-    (d::OP_V_EXP_F32, VExpF32),
-    (d::OP_V_LOG_F32, VLogF32),
-    (d::OP_V_RCP_F32, VRcpF32),
-    (d::OP_V_RSQ_F32, VRsqF32),
-    (d::OP_V_SQRT_F32, VSqrtF32),
-    (d::OP_V_SIN_F32, VSinF32),
-    (d::OP_V_COS_F32, VCosF32),
-    (d::OP_V_NOT_B32, VNotB32),
+    (d::OP_V_NOP, Op::VNop),
+    (d::OP_V_MOV_B32, Op::VMovB32),
+    (d::OP_V_READFIRSTLANE_B32, Op::VReadfirstlaneB32),
+    (d::OP_V_CVT_F32_I32, Op::VCvtF32I32),
+    (d::OP_V_CVT_F32_U32, Op::VCvtF32U32),
+    (d::OP_V_CVT_U32_F32, Op::VCvtU32F32),
+    (d::OP_V_CVT_I32_F32, Op::VCvtI32F32),
+    (d::OP_V_CVT_F16_F32, Op::VCvtF16F32),
+    (d::OP_V_CVT_F32_F16, Op::VCvtF32F16),
+    (d::OP_V_TRUNC_F32, Op::VTruncF32),
+    (d::OP_V_CEIL_F32, Op::VCeilF32),
+    (d::OP_V_RNDNE_F32, Op::VRndneF32),
+    (d::OP_V_FLOOR_F32, Op::VFloorF32),
+    (d::OP_V_EXP_F32, Op::VExpF32),
+    (d::OP_V_LOG_F32, Op::VLogF32),
+    (d::OP_V_RCP_F32, Op::VRcpF32),
+    (d::OP_V_RSQ_F32, Op::VRsqF32),
+    (d::OP_V_SQRT_F32, Op::VSqrtF32),
+    (d::OP_V_SIN_F32, Op::VSinF32),
+    (d::OP_V_COS_F32, Op::VCosF32),
+    (d::OP_V_NOT_B32, Op::VNotB32),
 ];
 
 const VOP2: &[(u32, Op)] = &[
-    (d::OP_V_CNDMASK_B32, VCndmaskB32),
-    (d::OP_V_ADD_F32, VAddF32),
-    (d::OP_V_SUB_F32, VSubF32),
-    (d::OP_V_SUBREV_F32, VSubrevF32),
-    (d::OP_V_MUL_F32, VMulF32),
-    (d::OP_V_FMAC_F32, VFmacF32),
-    (d::OP_V_MIN_F32, VMinNumF32),
-    (d::OP_V_MAX_F32, VMaxNumF32),
-    (d::OP_V_MIN_I32, VMinI32),
-    (d::OP_V_MAX_I32, VMaxI32),
-    (d::OP_V_MIN_U32, VMinU32),
-    (d::OP_V_MAX_U32, VMaxU32),
-    (d::OP_V_LSHLREV_B32, VLshlrevB32),
-    (d::OP_V_LSHRREV_B32, VLshrrevB32),
-    (d::OP_V_ASHRREV_I32, VAshrrevI32),
-    (d::OP_V_AND_B32, VAndB32),
-    (d::OP_V_OR_B32, VOrB32),
-    (d::OP_V_XOR_B32, VXorB32),
-    (d::OP_V_ADD_U32, VAddNcU32),
-    (d::OP_V_SUB_U32, VSubNcU32),
-    (d::OP_V_SUBREV_U32, VSubrevNcU32),
-    (d::OP_V_CVT_PKRTZ_F16_F32, VCvtPkrtzF16F32),
+    (d::OP_V_CNDMASK_B32, Op::VCndmaskB32),
+    (d::OP_V_ADD_F32, Op::VAddF32),
+    (d::OP_V_SUB_F32, Op::VSubF32),
+    (d::OP_V_SUBREV_F32, Op::VSubrevF32),
+    (d::OP_V_MUL_F32, Op::VMulF32),
+    (d::OP_V_FMAC_F32, Op::VFmacF32),
+    (d::OP_V_MIN_F32, Op::VMinNumF32),
+    (d::OP_V_MAX_F32, Op::VMaxNumF32),
+    (d::OP_V_MIN_I32, Op::VMinI32),
+    (d::OP_V_MAX_I32, Op::VMaxI32),
+    (d::OP_V_MIN_U32, Op::VMinU32),
+    (d::OP_V_MAX_U32, Op::VMaxU32),
+    (d::OP_V_LSHLREV_B32, Op::VLshlrevB32),
+    (d::OP_V_LSHRREV_B32, Op::VLshrrevB32),
+    (d::OP_V_ASHRREV_I32, Op::VAshrrevI32),
+    (d::OP_V_AND_B32, Op::VAndB32),
+    (d::OP_V_OR_B32, Op::VOrB32),
+    (d::OP_V_XOR_B32, Op::VXorB32),
+    (d::OP_V_ADD_U32, Op::VAddNcU32),
+    (d::OP_V_SUB_U32, Op::VSubNcU32),
+    (d::OP_V_SUBREV_U32, Op::VSubrevNcU32),
+    (d::OP_V_CVT_PKRTZ_F16_F32, Op::VCvtPkrtzF16F32),
 ];
 
 const VOP3: &[(u32, Op)] = &[
-    (d::OP_V_FMA_F32, VFmaF32),
-    (d::OP_V_BFE_U32, VBfeU32),
-    (d::OP_V_BFE_I32, VBfeI32),
-    (d::OP_V_BFI_B32, VBfiB32),
-    (d::OP_V_MUL_LO_U32, VMulLoU32),
-    (d::OP_V_MUL_HI_U32, VMulHiU32),
-    (d::OP_V_MUL_HI_I32, VMulHiI32),
-    (d::OP_V_LSHL_ADD_U32, VLshlAddU32),
-    (d::OP_V_ADD3_U32, VAdd3U32),
-    (d::OP_V_MBCNT_LO_U32_B32, VMbcntLoU32B32),
-    (d::OP_V_CVT_PKNORM_U16_F32, VCvtPknormU16F32),
-    (d::OP_V_CVT_PKNORM_I16_F32, VCvtPknormI16F32),
-    (d::OP_V_CVT_PK_U16_U32, VCvtPkU16U32),
-    (d::OP_V_CVT_PK_I16_I32, VCvtPkI16I32),
+    (d::OP_V_FMA_F32, Op::VFmaF32),
+    (d::OP_V_BFE_U32, Op::VBfeU32),
+    (d::OP_V_BFE_I32, Op::VBfeI32),
+    (d::OP_V_BFI_B32, Op::VBfiB32),
+    (d::OP_V_MUL_LO_U32, Op::VMulLoU32),
+    (d::OP_V_MUL_HI_U32, Op::VMulHiU32),
+    (d::OP_V_MUL_HI_I32, Op::VMulHiI32),
+    (d::OP_V_LSHL_ADD_U32, Op::VLshlAddU32),
+    (d::OP_V_ADD3_U32, Op::VAdd3U32),
+    (d::OP_V_MBCNT_LO_U32_B32, Op::VMbcntLoU32B32),
+    (d::OP_V_CVT_PKNORM_U16_F32, Op::VCvtPknormU16F32),
+    (d::OP_V_CVT_PKNORM_I16_F32, Op::VCvtPknormI16F32),
+    (d::OP_V_CVT_PK_U16_U32, Op::VCvtPkU16U32),
+    (d::OP_V_CVT_PK_I16_I32, Op::VCvtPkI16I32),
 ];
 
 const VOP3SD: &[(u32, Op)] = &[
-    (d::OP_V_ADD_CO_U32_E64, VAddCoU32),
-    (d::OP_V_SUB_CO_U32_E64, VSubCoU32),
+    (d::OP_V_ADD_CO_U32_E64, Op::VAddCoU32),
+    (d::OP_V_SUB_CO_U32_E64, Op::VSubCoU32),
 ];
 
 // The negated float compares (nge, nlg, ngt, nle, nlt) from AMD's XML.
 const VOPC: &[(u32, Op)] = &[
-    (d::OP_V_CMP_EQ_I32, VCmpEqI32),
-    (d::OP_V_CMP_LG_I32, VCmpNeI32),
-    (d::OP_V_CMP_LT_I32, VCmpLtI32),
-    (d::OP_V_CMP_LE_I32, VCmpLeI32),
-    (d::OP_V_CMP_GT_I32, VCmpGtI32),
-    (d::OP_V_CMP_GE_I32, VCmpGeI32),
-    (d::OP_V_CMP_EQ_U32, VCmpEqU32),
-    (d::OP_V_CMP_LG_U32, VCmpNeU32),
-    (d::OP_V_CMP_LT_U32, VCmpLtU32),
-    (d::OP_V_CMP_LE_U32, VCmpLeU32),
-    (d::OP_V_CMP_GT_U32, VCmpGtU32),
-    (d::OP_V_CMP_GE_U32, VCmpGeU32),
-    (d::OP_V_CMP_EQ_F32, VCmpEqF32),
-    (d::OP_V_CMP_LG_F32, VCmpLgF32),
-    (d::OP_V_CMP_LT_F32, VCmpLtF32),
-    (d::OP_V_CMP_LE_F32, VCmpLeF32),
-    (d::OP_V_CMP_GT_F32, VCmpGtF32),
-    (d::OP_V_CMP_GE_F32, VCmpGeF32),
-    (d::OP_V_CMP_O_F32, VCmpOF32),
-    (d::OP_V_CMP_U_F32, VCmpUF32),
-    (0x19, VCmpNgeF32),
-    (0x1a, VCmpNlgF32),
-    (0x1b, VCmpNgtF32),
-    (0x1c, VCmpNleF32),
-    (d::OP_V_CMP_NEQ_F32, VCmpNeqF32),
-    (0x1e, VCmpNltF32),
+    (d::OP_V_CMP_EQ_I32, Op::VCmpEqI32),
+    (d::OP_V_CMP_LG_I32, Op::VCmpNeI32),
+    (d::OP_V_CMP_LT_I32, Op::VCmpLtI32),
+    (d::OP_V_CMP_LE_I32, Op::VCmpLeI32),
+    (d::OP_V_CMP_GT_I32, Op::VCmpGtI32),
+    (d::OP_V_CMP_GE_I32, Op::VCmpGeI32),
+    (d::OP_V_CMP_EQ_U32, Op::VCmpEqU32),
+    (d::OP_V_CMP_LG_U32, Op::VCmpNeU32),
+    (d::OP_V_CMP_LT_U32, Op::VCmpLtU32),
+    (d::OP_V_CMP_LE_U32, Op::VCmpLeU32),
+    (d::OP_V_CMP_GT_U32, Op::VCmpGtU32),
+    (d::OP_V_CMP_GE_U32, Op::VCmpGeU32),
+    (d::OP_V_CMP_EQ_F32, Op::VCmpEqF32),
+    (d::OP_V_CMP_LG_F32, Op::VCmpLgF32),
+    (d::OP_V_CMP_LT_F32, Op::VCmpLtF32),
+    (d::OP_V_CMP_LE_F32, Op::VCmpLeF32),
+    (d::OP_V_CMP_GT_F32, Op::VCmpGtF32),
+    (d::OP_V_CMP_GE_F32, Op::VCmpGeF32),
+    (d::OP_V_CMP_O_F32, Op::VCmpOF32),
+    (d::OP_V_CMP_U_F32, Op::VCmpUF32),
+    (0x19, Op::VCmpNgeF32),
+    (0x1a, Op::VCmpNlgF32),
+    (0x1b, Op::VCmpNgtF32),
+    (0x1c, Op::VCmpNleF32),
+    (d::OP_V_CMP_NEQ_F32, Op::VCmpNeqF32),
+    (0x1e, Op::VCmpNltF32),
 ];
 
 const VINTERP: &[(u32, Op)] = &[
-    (d::OP_V_INTERP_P10_F32_INREG, VInterpP10F32),
-    (d::OP_V_INTERP_P2_F32_INREG, VInterpP2F32),
+    (d::OP_V_INTERP_P10_F32_INREG, Op::VInterpP10F32),
+    (d::OP_V_INTERP_P2_F32_INREG, Op::VInterpP2F32),
 ];
 
 const VBUFFER: &[(u32, Op)] = &[
-    (d::OP_BUFFER_LOAD_DWORD, BufferLoadB32),
-    (d::OP_BUFFER_LOAD_DWORDX2, BufferLoadB64),
-    (d::OP_BUFFER_LOAD_DWORDX3, BufferLoadB96),
-    (d::OP_BUFFER_LOAD_DWORDX4, BufferLoadB128),
-    (d::OP_BUFFER_STORE_DWORD, BufferStoreB32),
-    (d::OP_BUFFER_STORE_DWORDX2, BufferStoreB64),
-    (d::OP_BUFFER_STORE_DWORDX3, BufferStoreB96),
-    (d::OP_BUFFER_STORE_DWORDX4, BufferStoreB128),
-    (d::OP_BUFFER_LOAD_FORMAT_X, BufferLoadFormatX),
-    (d::OP_BUFFER_LOAD_FORMAT_XY, BufferLoadFormatXy),
-    (d::OP_BUFFER_LOAD_FORMAT_XYZ, BufferLoadFormatXyz),
-    (d::OP_BUFFER_LOAD_FORMAT_XYZW, BufferLoadFormatXyzw),
-    (d::OP_BUFFER_STORE_FORMAT_XYZW, BufferStoreFormatXyzw),
+    (d::OP_BUFFER_LOAD_DWORD, Op::BufferLoadB32),
+    (d::OP_BUFFER_LOAD_DWORDX2, Op::BufferLoadB64),
+    (d::OP_BUFFER_LOAD_DWORDX3, Op::BufferLoadB96),
+    (d::OP_BUFFER_LOAD_DWORDX4, Op::BufferLoadB128),
+    (d::OP_BUFFER_STORE_DWORD, Op::BufferStoreB32),
+    (d::OP_BUFFER_STORE_DWORDX2, Op::BufferStoreB64),
+    (d::OP_BUFFER_STORE_DWORDX3, Op::BufferStoreB96),
+    (d::OP_BUFFER_STORE_DWORDX4, Op::BufferStoreB128),
+    (d::OP_BUFFER_LOAD_FORMAT_X, Op::BufferLoadFormatX),
+    (d::OP_BUFFER_LOAD_FORMAT_XY, Op::BufferLoadFormatXy),
+    (d::OP_BUFFER_LOAD_FORMAT_XYZ, Op::BufferLoadFormatXyz),
+    (d::OP_BUFFER_LOAD_FORMAT_XYZW, Op::BufferLoadFormatXyzw),
+    (d::OP_BUFFER_STORE_FORMAT_XYZW, Op::BufferStoreFormatXyzw),
 ];
 
 // ds_load_b96 and ds_store_b96 from AMD's XML.
 const DS: &[(u32, Op)] = &[
-    (d::OP_DS_READ_B32, DsLoadB32),
-    (d::OP_DS_READ_B64, DsLoadB64),
-    (0xfe, DsLoadB96),
-    (d::OP_DS_READ_B128, DsLoadB128),
-    (d::OP_DS_WRITE_B32, DsStoreB32),
-    (d::OP_DS_WRITE_B64, DsStoreB64),
-    (0xde, DsStoreB96),
-    (d::OP_DS_WRITE_B128, DsStoreB128),
+    (d::OP_DS_READ_B32, Op::DsLoadB32),
+    (d::OP_DS_READ_B64, Op::DsLoadB64),
+    (0xfe, Op::DsLoadB96),
+    (d::OP_DS_READ_B128, Op::DsLoadB128),
+    (d::OP_DS_WRITE_B32, Op::DsStoreB32),
+    (d::OP_DS_WRITE_B64, Op::DsStoreB64),
+    (0xde, Op::DsStoreB96),
+    (d::OP_DS_WRITE_B128, Op::DsStoreB128),
 ];
 
 const VIMAGE: &[(u32, Op)] = &[
-    (d::OP_IMAGE_LOAD, ImageLoad),
-    (d::OP_IMAGE_LOAD_MIP, ImageLoadMip),
-    (d::OP_IMAGE_STORE, ImageStore),
+    (d::OP_IMAGE_LOAD, Op::ImageLoad),
+    (d::OP_IMAGE_LOAD_MIP, Op::ImageLoadMip),
+    (d::OP_IMAGE_STORE, Op::ImageStore),
 ];
 
 const VSAMPLE: &[(u32, Op)] = &[
-    (d::OP_IMAGE_SAMPLE, ImageSample),
-    (d::OP_IMAGE_SAMPLE_L, ImageSampleL),
-    (d::OP_IMAGE_SAMPLE_LZ, ImageSampleLz),
-    (d::OP_IMAGE_SAMPLE_D, ImageSampleD),
+    (d::OP_IMAGE_SAMPLE, Op::ImageSample),
+    (d::OP_IMAGE_SAMPLE_L, Op::ImageSampleL),
+    (d::OP_IMAGE_SAMPLE_LZ, Op::ImageSampleLz),
+    (d::OP_IMAGE_SAMPLE_D, Op::ImageSampleD),
 ];
 
 // ds_direct_load (opcode 1) from AMD's XML.
-const LDSDIR: &[(u32, Op)] = &[(d::OP_LDS_PARAM_LOAD, LdsParamLoad), (0x01, LdsDirectLoad)];
+const LDSDIR: &[(u32, Op)] = &[
+    (d::OP_LDS_PARAM_LOAD, Op::LdsParamLoad),
+    (0x01, Op::LdsDirectLoad),
+];
 
 /// An image instruction's DIM field (llvm's `dim:SQ_RSRC_IMG_*`).
 pub const DIM_2D: u8 = 1;
@@ -625,7 +626,7 @@ fn salu(
 
 fn sop1(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
     let op = find(SOP1, bits(w0, 15, 8), "SOP1", w.pc)?;
-    let dst = if matches!(op, SSetpcB64 | SBarrierSignal) {
+    let dst = if matches!(op, Op::SSetpcB64 | Op::SBarrierSignal) {
         None
     } else {
         Some(bits(w0, 22, 16))
@@ -691,12 +692,12 @@ fn vop1(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
         i.words += u8::from(lit);
     }
     let vdst = bits(w0, 24, 17);
-    i.dst = if op == VReadfirstlaneB32 {
+    i.dst = if op == Op::VReadfirstlaneB32 {
         w.sdst(vdst)?
     } else {
         Dst::Vgpr(vdst as u8)
     };
-    if op == VNop {
+    if op == Op::VNop {
         i.dst = Dst::None;
     }
     Ok(i)
@@ -722,8 +723,8 @@ fn vop2(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
     i.src[1] = Src::Vgpr(bits(w0, 16, 9) as u8);
     i.dst = Dst::Vgpr(vdst);
     i.src[2] = match op {
-        VCndmaskB32 => Src::Sgpr(VCC_LO),
-        VFmacF32 => Src::Vgpr(vdst),
+        Op::VCndmaskB32 => Src::Sgpr(VCC_LO),
+        Op::VFmacF32 => Src::Vgpr(vdst),
         _ => Src::Inline(128),
     };
     Ok(i)
@@ -742,8 +743,14 @@ fn vopc(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
 
 fn vop3_op(code: u32, pc: usize) -> Result<(Op, usize), DecodeError> {
     let arity = |op: Op| match op {
-        VNop => 0,
-        VFmaF32 | VBfeU32 | VBfeI32 | VBfiB32 | VLshlAddU32 | VAdd3U32 | VCndmaskB32 => 3,
+        Op::VNop => 0,
+        Op::VFmaF32
+        | Op::VBfeU32
+        | Op::VBfeI32
+        | Op::VBfiB32
+        | Op::VLshlAddU32
+        | Op::VAdd3U32
+        | Op::VCndmaskB32 => 3,
         _ => 2,
     };
     let op = match code {
@@ -751,7 +758,7 @@ fn vop3_op(code: u32, pc: usize) -> Result<(Op, usize), DecodeError> {
         VOP3_FROM_VOP2..VOP3_FROM_VOP1 => find(VOP2, code - VOP3_FROM_VOP2, "VOP3 (VOP2)", pc)?,
         VOP3_FROM_VOP1..0x200 => {
             let op = find(VOP1, code - VOP3_FROM_VOP1, "VOP3 (VOP1)", pc)?;
-            return Ok((op, usize::from(op != VNop)));
+            return Ok((op, usize::from(op != Op::VNop)));
         }
         _ => match VOP3SD.iter().find(|(c, _)| *c == code) {
             Some(&(_, op)) => op,
@@ -769,7 +776,7 @@ fn vop3(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
     for (k, s) in i.src.iter_mut().enumerate().take(n) {
         *s = w.src(bits(w1, 9 * k as u32 + 8, 9 * k as u32), 2, &mut lit)?;
     }
-    if op == VFmacF32 {
+    if op == Op::VFmacF32 {
         i.src[2] = Src::Vgpr(bits(w0, 7, 0) as u8);
     }
     i.neg = bits(w1, 31, 29) as u8;
@@ -785,9 +792,9 @@ fn vop3(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
     }
     let cmp = VOPC.iter().any(|(_, o)| *o == op);
     i.dst = match op {
-        VNop => Dst::None,
+        Op::VNop => Dst::None,
         _ if cmp => Dst::None,
-        VReadfirstlaneB32 => w.sdst(vdst)?,
+        Op::VReadfirstlaneB32 => w.sdst(vdst)?,
         _ => Dst::Vgpr(vdst as u8),
     };
     if cmp {
@@ -835,7 +842,7 @@ fn ldsdir(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
 
 fn exp(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
     let w1 = w.at(1)?;
-    let mut i = Inst::new(Exp, Unit::Export, 2);
+    let mut i = Inst::new(Op::Exp, Unit::Export, 2);
     i.exp = self::Exp {
         target: bits(w0, 9, 4) as u8,
         vsrc: [
@@ -967,12 +974,19 @@ fn branch_target_pc(pc: usize, imm: u16) -> Option<usize> {
 fn is_cond_branch(op: Op) -> bool {
     matches!(
         op,
-        SCbranchScc0 | SCbranchScc1 | SCbranchVccz | SCbranchVccnz | SCbranchExecz | SCbranchExecnz
+        Op::SCbranchScc0
+            | Op::SCbranchScc1
+            | Op::SCbranchVccz
+            | Op::SCbranchVccnz
+            | Op::SCbranchExecz
+            | Op::SCbranchExecnz
     )
 }
 
 fn is_terminator(op: Op) -> bool {
-    op == SBranch || is_cond_branch(op) || matches!(op, SEndpgm | SSetpcB64 | SCodeEnd)
+    op == Op::SBranch
+        || is_cond_branch(op)
+        || matches!(op, Op::SEndpgm | Op::SSetpcB64 | Op::SCodeEnd)
 }
 
 /// Decode all executable GFX12 words and reconstruct the machine CFG and RPO
@@ -996,7 +1010,7 @@ pub(crate) fn build_cfg(code: &[u32]) -> Result<MachineCfg, DecodeError> {
     is_leader[0] = true;
     for (idx, di) in insts.iter().enumerate() {
         let op = di.inst.op;
-        if op == SBranch || is_cond_branch(op) {
+        if op == Op::SBranch || is_cond_branch(op) {
             let target_pc = branch_target_pc(di.pc, di.inst.imm).ok_or_else(|| {
                 DecodeError(format!(
                     "branch at word {} (byte {:#x}) has out-of-range target",
@@ -1057,7 +1071,7 @@ pub(crate) fn build_cfg(code: &[u32]) -> Result<MachineCfg, DecodeError> {
     for (b, blk) in blocks.iter_mut().enumerate() {
         let last = insts[blk.end - 1];
         let op = last.inst.op;
-        if op == SBranch {
+        if op == Op::SBranch {
             let target_pc = branch_target_pc(last.pc, last.inst.imm).unwrap_or(0);
             let target_idx = word_to_idx[target_pc].unwrap_or(0);
             blk.succs.push(idx_to_block[target_idx]);
@@ -1076,8 +1090,8 @@ pub(crate) fn build_cfg(code: &[u32]) -> Result<MachineCfg, DecodeError> {
             if b + 1 != tb {
                 blk.succs.push(b + 1);
             }
-        } else if matches!(op, SEndpgm | SSetpcB64 | SCodeEnd) {
-            blk.exits_with_setpc = op == SSetpcB64;
+        } else if matches!(op, Op::SEndpgm | Op::SSetpcB64 | Op::SCodeEnd) {
+            blk.exits_with_setpc = op == Op::SSetpcB64;
         } else if b + 1 < n_blocks {
             blk.succs.push(b + 1);
         } else {
@@ -1127,21 +1141,21 @@ mod tests {
 
     fn smem_dst(op: Op) -> &'static str {
         match op {
-            SLoadB32 => "s5",
-            SLoadB64 => "s[4:5]",
-            SLoadB96 => "s[4:6]",
-            SLoadB128 => "s[4:7]",
-            SLoadB256 => "s[8:15]",
+            Op::SLoadB32 => "s5",
+            Op::SLoadB64 => "s[4:5]",
+            Op::SLoadB96 => "s[4:6]",
+            Op::SLoadB128 => "s[4:7]",
+            Op::SLoadB256 => "s[8:15]",
             _ => "s[16:31]",
         }
     }
 
     fn vdata(op: Op) -> &'static str {
         match op {
-            BufferLoadFormatX => "v5",
-            BufferLoadFormatXy => "v[4:5]",
-            BufferLoadFormatXyz => "v[4:6]",
-            BufferLoadFormatXyzw | BufferStoreFormatXyzw => "v[4:7]",
+            Op::BufferLoadFormatX => "v5",
+            Op::BufferLoadFormatXy => "v[4:5]",
+            Op::BufferLoadFormatXyz => "v[4:6]",
+            Op::BufferLoadFormatXyzw | Op::BufferStoreFormatXyzw => "v[4:7]",
             _ => match op.name().rsplit('_').next() {
                 Some("b32") => "v5",
                 Some("b64") => "v[4:5]",
@@ -1154,10 +1168,10 @@ mod tests {
     fn sopp_sample(op: Op) -> String {
         let n = op.name();
         match op {
-            SEndpgm | SCodeEnd | SWaitIdle => n.into(),
-            SDelayAlu => format!("{n} instid0(VALU_DEP_1)"),
-            SBarrierWait => format!("{n} 0xffff"),
-            SSendmsg => format!("{n} sendmsg(MSG_DEALLOC_VGPRS)"),
+            Op::SEndpgm | Op::SCodeEnd | Op::SWaitIdle => n.into(),
+            Op::SDelayAlu => format!("{n} instid0(VALU_DEP_1)"),
+            Op::SBarrierWait => format!("{n} 0xffff"),
+            Op::SSendmsg => format!("{n} sendmsg(MSG_DEALLOC_VGPRS)"),
             _ => format!("{n} 0x3"),
         }
     }
@@ -1165,20 +1179,26 @@ mod tests {
     fn valu_sample(op: Op) -> Vec<String> {
         let n = op.name();
         match op {
-            VNop => vec!["v_nop".into()],
-            VReadfirstlaneB32 => vec![format!("{n} s5, v7")],
-            VCndmaskB32 => vec![
+            Op::VNop => vec!["v_nop".into()],
+            Op::VReadfirstlaneB32 => vec![format!("{n} s5, v7")],
+            Op::VCndmaskB32 => vec![
                 format!("{n}_e32 v5, v7, v9, vcc_lo"),
                 format!("{n}_e64 v5, s7, v9, s11"),
             ],
-            VMulLoU32 | VMulHiU32 | VMulHiI32 | VMbcntLoU32B32 | VCvtPknormU16F32
-            | VCvtPknormI16F32 | VCvtPkU16U32 | VCvtPkI16I32 => {
+            Op::VMulLoU32
+            | Op::VMulHiU32
+            | Op::VMulHiI32
+            | Op::VMbcntLoU32B32
+            | Op::VCvtPknormU16F32
+            | Op::VCvtPknormI16F32
+            | Op::VCvtPkU16U32
+            | Op::VCvtPkI16I32 => {
                 vec![format!("{n} v5, v7, s9")]
             }
-            VAddCoU32 | VSubCoU32 => vec![format!("{n} v5, s7, v9, 64")],
-            VCvtF16F32 => vec![format!("{n}_e32 v5.l, v7"), format!("{n}_e64 v5.l, s7")],
-            VCvtF32F16 => vec![format!("{n}_e32 v5, v7.l"), format!("{n}_e64 v5, s7")],
-            VInterpP10F32 | VInterpP2F32 => vec![format!("{n} v5, v7, v9, v11 wait_exp:2")],
+            Op::VAddCoU32 | Op::VSubCoU32 => vec![format!("{n} v5, s7, v9, 64")],
+            Op::VCvtF16F32 => vec![format!("{n}_e32 v5.l, v7"), format!("{n}_e64 v5.l, s7")],
+            Op::VCvtF32F16 => vec![format!("{n}_e32 v5, v7.l"), format!("{n}_e64 v5, s7")],
+            Op::VInterpP10F32 | Op::VInterpP2F32 => vec![format!("{n} v5, v7, v9, v11 wait_exp:2")],
             _ if VOP1.iter().any(|t| t.1 == op) => {
                 vec![format!("{n}_e32 v5, v7"), format!("{n}_e64 v5, s7")]
             }
@@ -1199,33 +1219,35 @@ mod tests {
         let n = op.name();
         let one = |s: String| vec![s];
         match op {
-            SMovB64 | SNotB64 => one(format!("{n} s[4:5], s[6:7]")),
-            SSetpcB64 => one(format!("{n} s[4:5]")),
-            SBarrierSignal => one(format!("{n} -1")),
-            ImageLoad => one(format!(
+            Op::SMovB64 | Op::SNotB64 => one(format!("{n} s[4:5], s[6:7]")),
+            Op::SSetpcB64 => one(format!("{n} s[4:5]")),
+            Op::SBarrierSignal => one(format!("{n} -1")),
+            Op::ImageLoad => one(format!(
                 "{n} v[4:7], [v1, v2, v3], s[8:15] dmask:0xf dim:SQ_RSRC_IMG_2D_ARRAY"
             )),
-            ImageLoadMip => one(format!(
+            Op::ImageLoadMip => one(format!(
                 "{n} v[4:7], [v1, v2, v3], s[8:15] dmask:0xf dim:SQ_RSRC_IMG_2D"
             )),
-            ImageStore => one(format!(
+            Op::ImageStore => one(format!(
                 "{n} v[4:5], [v1, v2], s[8:15] dmask:0x3 dim:SQ_RSRC_IMG_2D"
             )),
-            ImageSample => one(format!(
+            Op::ImageSample => one(format!(
                 "{n} v[4:7], [v1, v2], s[8:15], s[16:19] dmask:0xf dim:SQ_RSRC_IMG_2D"
             )),
-            ImageSampleL => one(format!(
+            Op::ImageSampleL => one(format!(
                 "{n} v[4:7], [v1, v2, v3], s[8:15], s[16:19] dmask:0xf dim:SQ_RSRC_IMG_2D"
             )),
-            ImageSampleLz => one(format!(
+            Op::ImageSampleLz => one(format!(
                 "{n} v[4:7], [v1, v2, v3], s[8:15], s[16:19] dmask:0xf dim:SQ_RSRC_IMG_2D_ARRAY"
             )),
-            ImageSampleD => one(format!(
+            Op::ImageSampleD => one(format!(
                 "{n} v[4:7], [v1, v2, v3, v[10:12]], s[8:15], s[16:19] dmask:0xf dim:SQ_RSRC_IMG_2D"
             )),
-            LdsParamLoad => one("ds_param_load v5, attr2.y wait_va_vdst:3 wait_vm_vsrc:0".into()),
-            LdsDirectLoad => one("ds_direct_load v5 wait_va_vdst:1 wait_vm_vsrc:0".into()),
-            Exp => one("export mrt0, v1, v2, v3, v4 done".into()),
+            Op::LdsParamLoad => {
+                one("ds_param_load v5, attr2.y wait_va_vdst:3 wait_vm_vsrc:0".into())
+            }
+            Op::LdsDirectLoad => one("ds_direct_load v5 wait_va_vdst:1 wait_vm_vsrc:0".into()),
+            Op::Exp => one("export mrt0, v1, v2, v3, v4 done".into()),
             _ if SOP1.iter().any(|t| t.1 == op) => one(format!("{n} s5, s7")),
             _ if SOP2.iter().any(|t| t.1 == op) => one(format!("{n} s5, s7, 0x12345")),
             _ if SOPK.iter().any(|t| t.1 == op) => one(format!("{n} s5, 0x1234")),
@@ -1252,7 +1274,7 @@ mod tests {
         .iter()
         .flat_map(|t| t.iter())
         .flat_map(|&(_, op)| sample(op).into_iter().map(move |s| (op, s)))
-        .chain(sample(Exp).into_iter().map(|s| (Exp, s)))
+        .chain(sample(Op::Exp).into_iter().map(|s| (Op::Exp, s)))
         .collect()
     }
 
