@@ -427,13 +427,14 @@ impl<'a> LowerCtx<'a> {
             Bank::Vgpr => v,
             Bank::Sgpr => self.func.emit(blk, ValInfo::V1, Op::Copy(v)),
             Bank::Scc => {
+                let cond = self.remat_scc(blk, v).unwrap_or(v);
                 let one = self.emit_const_s(blk, 1);
                 let zero = self.emit_const_s(blk, 0);
                 let s = self.func.emit(
                     blk,
                     ValInfo::S1,
                     Op::Select {
-                        cond: v,
+                        cond,
                         if_true: one,
                         if_false: zero,
                     },
@@ -466,13 +467,14 @@ impl<'a> LowerCtx<'a> {
             Bank::Vgpr => self.ensure_vgpr(blk, v),
             Bank::Sgpr => match got {
                 Bank::Scc => {
+                    let cond = self.remat_scc(blk, v).unwrap_or(v);
                     let one = self.emit_const_s(blk, 1);
                     let zero = self.emit_const_s(blk, 0);
                     self.func.emit(
                         blk,
                         ValInfo::S1,
                         Op::Select {
-                            cond: v,
+                            cond,
                             if_true: one,
                             if_false: zero,
                         },
@@ -507,13 +509,14 @@ impl<'a> LowerCtx<'a> {
                     .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::NeU32, vg, zero))
             }
             Bank::Scc => {
+                let cond = self.remat_scc(blk, v).unwrap_or(v);
                 let all = self.emit_const_s(blk, 0xffff_ffff);
                 let zero = self.emit_const_s(blk, 0);
                 self.func.emit(
                     blk,
                     ValInfo::VCC,
                     Op::Select {
-                        cond: v,
+                        cond,
                         if_true: all,
                         if_false: zero,
                     },

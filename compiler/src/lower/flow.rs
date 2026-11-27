@@ -464,27 +464,13 @@ impl LowerCtx<'_> {
         Ok((v, false))
     }
 
-    fn scc_cond(&mut self, cur: BlockId, v: Val) -> Result<Val, CompileError> {
+    pub(super) fn scc_cond(&mut self, cur: BlockId, v: Val) -> Result<Val, CompileError> {
         match self.func.info(v).bank {
-            Bank::Scc => {
-                let last = self.func.blocks[cur.0].insts.last().and_then(|i| i.dst);
-                if last == Some(v) {
-                    return Ok(v);
-                }
-                let def = self
-                    .func
-                    .blocks
-                    .iter()
-                    .flat_map(|b| b.insts.iter())
-                    .find(|i| i.dst == Some(v))
-                    .map(|i| i.op.clone());
-                match def {
-                    Some(op @ Op::Cmp(..)) => Ok(self.func.emit(cur, ValInfo::SCC, op)),
-                    _ => Err(CompileError::new(
-                        "uniform branch condition was computed in scc and is no longer there",
-                    )),
-                }
-            }
+            Bank::Scc => self.remat_scc(cur, v).ok_or_else(|| {
+                CompileError::new(
+                    "uniform branch condition was computed in scc and is no longer there",
+                )
+            }),
             _ => {
                 let s = self.ensure_bank(cur, v, Bank::Sgpr);
                 let zero = self.emit_const_s(cur, 0);
@@ -493,6 +479,36 @@ impl LowerCtx<'_> {
                     .emit(cur, ValInfo::SCC, Op::Cmp(CmpOp::NeU32, s, zero)))
             }
         }
+    }
+
+    pub(super) fn remat_scc(&mut self, cur: BlockId, v: Val) -> Option<Val> {
+        if self.scc_holds(cur, v) {
+            return Some(v);
+        }
+        let def = self
+            .func
+            .blocks
+            .iter()
+            .flat_map(|b| b.insts.iter())
+            .find(|i| i.dst == Some(v))
+            .map(|i| i.op.clone());
+        match def {
+            Some(op @ Op::Cmp(..)) => Some(self.func.emit(cur, ValInfo::SCC, op)),
+            _ => None,
+        }
+    }
+
+    fn scc_holds(&self, cur: BlockId, v: Val) -> bool {
+        for inst in self.func.blocks[cur.0].insts.iter().rev() {
+            if inst.dst == Some(v) {
+                return true;
+            }
+            let dst_bank = inst.dst.map(|d| self.func.info(d).bank);
+            if dst_bank == Some(Bank::Scc) || crate::gfx12::clobbers_scc(&inst.op, dst_bank) {
+                return false;
+            }
+        }
+        false
     }
 
     fn merge_join(

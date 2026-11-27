@@ -225,6 +225,7 @@ impl LowerCtx<'_> {
                     let bank = |v| self.func.info(v).bank;
                     out.push(
                         if bank(c) == Bank::Scc && bank(t) == Bank::Sgpr && bank(f) == Bank::Sgpr {
+                            let c = self.scc_cond(blk, c)?;
                             self.select(blk, ValInfo::S1, c, t, f)
                         } else {
                             let vcc = self.ensure_vcc(blk, c);

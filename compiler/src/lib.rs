@@ -721,4 +721,38 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn scalar_select_rematerializes_clobbered_scc() {
+        let spv = compile_glsl(
+            r#"
+            #version 450
+            layout(local_size_x = 64) in;
+            layout(set = 0, binding = 0) buffer Out { uint ou[]; };
+            layout(push_constant) uniform P { uint op; } p;
+            void main() {
+                uint i = gl_GlobalInvocationID.x;
+                bool is_one = (p.op == 1u);
+                if (!is_one && p.op != 0u) return;
+                ou[i] = is_one ? 10u : 20u;
+            }
+            "#,
+        );
+        let sh = compile_compute(&spv, "main", &ssbo_layout(1, 4)).unwrap();
+        let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
+        let lines: Vec<&str> = dis
+            .lines()
+            .map(|l| l.split("//").next().unwrap_or("").trim())
+            .filter(|l| !l.is_empty())
+            .collect();
+        let sel = lines
+            .iter()
+            .position(|l| l.starts_with("s_cselect_b32"))
+            .unwrap_or_else(|| panic!("expected s_cselect_b32:\n{dis}"));
+        let prev = lines[sel - 1];
+        assert!(
+            prev.starts_with("s_cmp_eq_u32") && prev.ends_with(", 1"),
+            "expected s_cmp_eq_u32 ..., 1 immediately before s_cselect_b32, got `{prev}`:\n{dis}"
+        );
+    }
 }
