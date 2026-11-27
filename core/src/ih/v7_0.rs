@@ -52,8 +52,10 @@ impl IrqEvent {
         self.client_id == SOC21_IH_CLIENTID_GFX && self.src_id == GFX_12_0_0__SRCID__UTCL2_FAULT
     }
 
+    /// Bits 12 to 43 of the address are the first source data word, 44 to 47
+    /// the low nibble of the second (`gmc_v12_0_process_interrupt`).
     pub const fn fault_va(&self) -> u64 {
-        (self.src_data[0] as u64) << 12
+        (self.src_data[0] as u64) << 12 | ((self.src_data[1] & 0xf) as u64) << 44
     }
 }
 
