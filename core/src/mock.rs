@@ -115,6 +115,8 @@ struct OracleState {
     mes_pipe_wptr: [u64; 2],
     /// The queues run only when told to, not whenever the cpu waits.
     queues_held: bool,
+    /// The queues run as soon as they are rung.
+    queues_eager: bool,
     mes_pipe_db: [u32; 2],
     mes_opcodes: Vec<(usize, u32)>,
     mes_gfx_hqd_mask: u32,
@@ -266,6 +268,7 @@ impl Default for OracleState {
             mes_pipe_ring: [0; 2],
             mes_pipe_rptr: [0; 2],
             mes_pipe_wptr: [0; 2],
+            queues_eager: false,
             queues_held: false,
             mes_pipe_db: [0; 2],
             mes_opcodes: Vec::new(),
@@ -512,6 +515,12 @@ impl MockPlatform {
         let mut st = self.state.borrow_mut();
         st.run_firmware();
         st.run_queues();
+    }
+
+    /// Have the queues run as soon as their doorbell is rung: a card whose
+    /// queues read what they are handed as early as they may.
+    pub fn eager_queues(&self) {
+        self.state.borrow_mut().queues_eager = true;
     }
 
     /// The host takes the card's interrupt: whether one was raised since

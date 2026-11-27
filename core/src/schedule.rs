@@ -908,6 +908,9 @@ pub(super) fn run_until_closed(seed: u64, fault: Option<u64>) -> Result<World, S
     if draw(seed, "slow queues", 0) % 2 == 1 {
         world.dev.platform().hold_queues();
         let _ = writeln!(world.log, "the queues run only when the gpu does");
+    } else if draw(seed, "eager queues", 0) % 2 == 1 {
+        world.dev.platform().eager_queues();
+        let _ = writeln!(world.log, "the queues run as soon as they are rung");
     }
     let steps = 48 + draw(seed, "steps", 0) % 144;
     for step in 0..steps {

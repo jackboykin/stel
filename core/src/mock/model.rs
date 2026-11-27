@@ -589,6 +589,9 @@ impl OracleState {
             (self.user_queues.iter_mut()).find(|q| q.active && q.doorbell_dword == dword_index)
         {
             q.wptr_dw = val;
+            if self.queues_eager && !self.queues_held {
+                self.run_queues();
+            }
         }
     }
 
