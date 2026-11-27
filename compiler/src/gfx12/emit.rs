@@ -676,8 +676,10 @@ impl<'a> Emitter<'a> {
                 self.emit_vop3(
                     d::OP_V_MBCNT_LO_U32_B32,
                     vd,
-                    Src::Inline(0xc1), // -1
-                    Src::Inline(0x80), // 0
+                    // -1
+                    Src::Inline(0xc1),
+                    // 0
+                    Src::Inline(0x80),
                     Src::Inline(0x80),
                     Vop3Mods::default(),
                 );

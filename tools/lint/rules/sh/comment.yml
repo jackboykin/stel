@@ -1,0 +1,8 @@
+# Found for the driver, which refuses a comment with code before it on its line.
+# Blind spot: the guest's scripts under scripts/guest carry no extension, and
+# ast-grep tells a file's language by its name alone, so they are not scanned.
+id: comment-sh
+language: bash
+severity: hint
+rule:
+  kind: comment

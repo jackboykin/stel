@@ -220,38 +220,49 @@ pub(crate) unsafe extern "system" fn create_compute_pipelines(
 /// Minimal SPIR-V fragment shader (`void main() {}`) used when a graphics
 /// pipeline has no fragment stage (e.g. depth-only pass).
 const DUMMY_PS_SPIRV: &[u32] = &[
-    0x0723_0203, // magic
-    0x0001_0000, // version 1.0
-    0x0000_0000, // generator
-    6,           // bound
-    0,           // schema
+    // magic, version 1.0, generator, bound, schema
+    0x0723_0203,
+    0x0001_0000,
+    0x0000_0000,
+    6,
+    0,
+    // OpCapability Shader
     (2 << 16) | 17,
-    1, // OpCapability Shader
+    1,
+    // OpMemoryModel Logical GLSL450
     (3 << 16) | 14,
     0,
-    1, // OpMemoryModel Logical GLSL450
+    1,
+    // OpEntryPoint Fragment %4 "main"
     (5 << 16) | 15,
     4,
     4,
     0x6e69_616d,
-    0, // OpEntryPoint Fragment %4 "main"
+    0,
+    // OpExecutionMode %4 OriginUpperLeft
     (3 << 16) | 16,
     4,
-    7, // OpExecutionMode %4 OriginUpperLeft
+    7,
+    // %2 = OpTypeVoid
     (2 << 16) | 19,
-    2, // %2 = OpTypeVoid
+    2,
+    // %3 = OpTypeFunction %2
     (3 << 16) | 33,
     3,
-    2, // %3 = OpTypeFunction %2
+    2,
+    // OpFunction %2 %4 None %3
     (5 << 16) | 54,
     2,
     4,
     0,
-    3, // OpFunction %2 %4 None %3
+    3,
+    // %5 = OpLabel
     (2 << 16) | 248,
-    5,               // %5 = OpLabel
-    (1 << 16) | 253, // OpReturn
-    (1 << 16) | 56,  // OpFunctionEnd
+    5,
+    // OpReturn
+    (1 << 16) | 253,
+    // OpFunctionEnd
+    (1 << 16) | 56,
 ];
 
 pub(crate) unsafe extern "system" fn create_graphics_pipelines(

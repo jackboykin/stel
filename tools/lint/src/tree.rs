@@ -16,6 +16,8 @@ pub(crate) fn lint() -> Result<Vec<String>, String> {
             .map(|m| format!("{}:{}:{}: {m}", f.file, f.line, f.column))
     }));
 
+    trailing(&finds, &mut problems)?;
+
     let files = source_files("rs")?;
     let reached = Modules {
         files: &files,
@@ -57,6 +59,29 @@ pub(crate) fn lint() -> Result<Vec<String>, String> {
         &mut problems,
     );
     Ok(problems)
+}
+
+/// A comment has its line to itself, in every language. One after code is
+/// read as part of the code and goes stale with it.
+fn trailing(finds: &[Find], problems: &mut Vec<String>) -> Result<(), String> {
+    let mut sources: BTreeMap<&str, String> = BTreeMap::new();
+    for f in finds.iter().filter(|f| f.rule.starts_with("comment")) {
+        if !sources.contains_key(f.file.as_str()) {
+            sources.insert(&f.file, super::read(&f.file)?);
+        }
+        let before = sources
+            .get(f.file.as_str())
+            .and_then(|source| source.get(..f.start as usize))
+            .ok_or_else(|| format!("{}: ast-grep found a comment past its end", f.file))?;
+        let on_its_line = before.rsplit('\n').next().unwrap_or(before);
+        if !on_its_line.trim().is_empty() {
+            problems.push(format!(
+                "{}:{}:{}: a comment after code on its line. Say it in a name, or on the line above",
+                f.file, f.line, f.column
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// A rule is trusted only once it has said no: each has a sample file, and

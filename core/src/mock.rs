@@ -337,19 +337,27 @@ impl MockPlatform {
         st.pci_cfg[0x00..0x02].copy_from_slice(&0x1002u16.to_le_bytes());
         st.pci_cfg[0x02..0x04].copy_from_slice(&0x7550u16.to_le_bytes());
         st.pci_cfg[0x04..0x06].copy_from_slice(&0x0002u16.to_le_bytes());
-        st.pci_cfg[0x08..0x0c].copy_from_slice(&0x0300_00c0u32.to_le_bytes()); // VGA class + rev 0xc0
-        st.pci_cfg[0x10..0x14].copy_from_slice(&0xf800_000cu32.to_le_bytes()); // BAR0
+        // VGA class + rev 0xc0
+        st.pci_cfg[0x08..0x0c].copy_from_slice(&0x0300_00c0u32.to_le_bytes());
+        // BAR0
+        st.pci_cfg[0x10..0x14].copy_from_slice(&0xf800_000cu32.to_le_bytes());
         st.pci_cfg[0x18..0x1c].copy_from_slice(&(MOCK_DOORBELL_BAR as u32).to_le_bytes());
         st.pci_cfg[0x34] = 0x40;
-        st.pci_cfg[0x40] = 0x10; // PCIe cap
-        st.pci_cfg[0x42..0x44].copy_from_slice(&0x0002u16.to_le_bytes()); // PCIe cap v2
-        st.pci_cfg[0x48..0x4a].copy_from_slice(&0x2930u16.to_le_bytes()); // DEVCTL
-        st.pci_cfg[0x50..0x52].copy_from_slice(&0x0002u16.to_le_bytes()); // LNKCTL (ASPM L1)
-        st.pci_cfg[0x68..0x6a].copy_from_slice(&0x0010u16.to_le_bytes()); // DEVCTL2
+        // PCIe cap
+        st.pci_cfg[0x40] = 0x10;
+        // PCIe cap v2
+        st.pci_cfg[0x42..0x44].copy_from_slice(&0x0002u16.to_le_bytes());
+        // DEVCTL
+        st.pci_cfg[0x48..0x4a].copy_from_slice(&0x2930u16.to_le_bytes());
+        // LNKCTL (ASPM L1)
+        st.pci_cfg[0x50..0x52].copy_from_slice(&0x0002u16.to_le_bytes());
+        // DEVCTL2
+        st.pci_cfg[0x68..0x6a].copy_from_slice(&0x0010u16.to_le_bytes());
         // Resizable BAR extended capability at 0x100: BAR0 = 128 MiB (size code 7).
         st.pci_cfg[0x100..0x104].copy_from_slice(&0x0001_0015u32.to_le_bytes());
         st.pci_cfg[0x104..0x108].copy_from_slice(&0x0000_ff00u32.to_le_bytes());
-        let rebar_ctrl0 = (1u32 << 5) | (7u32 << 8); // num_bars=1, bar_idx=0, size=128 MiB
+        // num_bars=1, bar_idx=0, size=128 MiB
+        let rebar_ctrl0 = (1u32 << 5) | (7u32 << 8);
         st.pci_cfg[0x108..0x10c].copy_from_slice(&rebar_ctrl0.to_le_bytes());
 
         // Power-on register defaults from Linux v7.3 headers/sources.

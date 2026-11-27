@@ -24,8 +24,10 @@ pub fn lower_vertex(
     let mut uses_vertex_index = false;
     let mut uses_instance_index = false;
     let mut uses_view_index = false;
-    let mut input_locs: Vec<(u8, u32, usize)> = Vec::new(); // (loc, gid, comps)
-    let mut output_locs: Vec<(u8, u32, usize)> = Vec::new(); // (loc, gid, comps)
+    // (loc, gid, comps)
+    let mut input_locs: Vec<(u8, u32, usize)> = Vec::new();
+    // (loc, gid, comps)
+    let mut output_locs: Vec<(u8, u32, usize)> = Vec::new();
 
     for gvar in spv.globals.iter().flatten() {
         let gid = gvar.id;

@@ -1738,7 +1738,8 @@ unsafe fn compute_shaders(vk: &Vk) -> Result<u32, String> {
 
         let n_elems: u32 = 1000;
         let iters: u32 = 16;
-        let scale: f32 = 1.015625; // 1 + 1/64 exact in IEEE-754
+        // 1 + 1/64 exact in IEEE-754
+        let scale: f32 = 1.015625;
         let bias: f32 = 0.25;
         let sentinel: u32 = 0x55aa_55aa;
         for i in 0..1024usize {

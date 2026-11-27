@@ -16,9 +16,11 @@ pub fn allocate(func: &Function) -> Result<RegAlloc, CompileError> {
     let mut pos = 0usize;
     for (bi, blk) in func.blocks.iter().enumerate() {
         blk_start[bi] = pos;
-        pos += 1; // phi point
+        // phi point
+        pos += 1;
         pos += blk.insts.len();
-        pos += 1; // terminator point
+        // terminator point
+        pos += 1;
         blk_end[bi] = pos;
     }
 

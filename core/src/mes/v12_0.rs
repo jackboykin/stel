@@ -476,9 +476,11 @@ impl MesContext {
         pkt.page_table_base_addr = params.page_table_base_addr;
         pkt.process_va_start = 0;
         pkt.process_va_end = MAX_VM_PFN - 1;
-        pkt.process_quantum = 100_000; // 10 ms (100 ns units)
+        // 10 ms (100 ns units)
+        pkt.process_quantum = 100_000;
         pkt.process_context_addr = params.process_context_mc;
-        pkt.gang_quantum = 10_000; // 1 ms
+        // 1 ms
+        pkt.gang_quantum = 10_000;
         pkt.gang_context_addr = params.gang_context_mc;
         pkt.inprocess_gang_priority = AMD_PRIORITY_LEVEL_NORMAL;
         pkt.gang_global_priority_level = AMD_PRIORITY_LEVEL_NORMAL;
@@ -569,10 +571,13 @@ impl MesContext {
     ) -> Result<(), Error> {
         let mut pkt = zeroed::<MesInvTlbs>();
         pkt.header = mes_header(MES_SCH_API_INV_TLBS);
-        pkt.inv_sel = 0; // by pasid
-        pkt.flush_type = 2; // heavyweight
+        // by pasid
+        pkt.inv_sel = 0;
+        // heavyweight
+        pkt.flush_type = 2;
         pkt.inv_sel_id = pasid;
-        pkt.hub_id = 0; // GFXHUB
+        // GFXHUB
+        pkt.hub_id = 0;
 
         let status_off = core::mem::offset_of!(MesInvTlbs, api_status);
         self.submit_and_poll(p, ips, gmc, PIPE_KIQ, as_bytes(&pkt), status_off)

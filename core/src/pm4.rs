@@ -56,13 +56,15 @@ use super::reg::Field;
 use super::vm::{AddressSpace, MemType, PagePerms, make_pte};
 
 /// Layout inside the queue's single 2 MiB VRAM block (driver-chosen, 4 KiB page aligned).
-pub const GFX_RING_BYTES: u64 = 64 * 1024; // 64 KiB = 16384 dwords
+pub const GFX_RING_BYTES: u64 = 64 * 1024;
 const OFF_RING: u64 = 0x0000_0000;
 const OFF_RPTR: u64 = 0x0001_0000;
 const OFF_WPTR: u64 = 0x0001_1000;
 pub const OFF_FENCE: u64 = 0x0001_2000;
-const OFF_CSA: u64 = 0x0001_3000; // >= 484 bytes (`MQD_FWWORKAREA_SIZE`)
-const OFF_SHADOW: u64 = 0x0002_0000; // >= 73728 bytes (72 KiB, `MQD_SHADOW_BASE_SIZE`)
+// >= 484 bytes (`MQD_FWWORKAREA_SIZE`)
+const OFF_CSA: u64 = 0x0001_3000;
+// >= 73728 bytes (72 KiB, `MQD_SHADOW_BASE_SIZE`)
+const OFF_SHADOW: u64 = 0x0002_0000;
 const SHADOW_BYTES: u64 = 72 * 1024;
 
 /// GFX user-queue doorbell slots reserved below `CP_RB_DOORBELL_RANGE`'s upper
@@ -258,12 +260,18 @@ impl<'a> Pm4Builder<'a> {
     /// `gcr_cntl` in the ME over the full address space (`ac_emit_cp_acquire_mem`).
     pub fn acquire_mem_gcr(&mut self, gcr_cntl: u32) -> Result<(), Error> {
         self.push(Self::type3_header(PACKET3_ACQUIRE_MEM, 7))?;
-        self.push(0)?; // ENGINE_SEL = 0 (ME)
-        self.push(0xffff_ffff)?; // CP_COHER_SIZE
-        self.push(0x00ff_ffff)?; // CP_COHER_SIZE_HI (GFX11+ GFX ring)
-        self.push(0)?; // CP_COHER_BASE
-        self.push(0)?; // CP_COHER_BASE_HI
-        self.push(0x0000_000a)?; // POLL_INTERVAL
+        // ENGINE_SEL = 0 (ME)
+        self.push(0)?;
+        // CP_COHER_SIZE
+        self.push(0xffff_ffff)?;
+        // CP_COHER_SIZE_HI (GFX11+ GFX ring)
+        self.push(0x00ff_ffff)?;
+        // CP_COHER_BASE
+        self.push(0)?;
+        // CP_COHER_BASE_HI
+        self.push(0)?;
+        // POLL_INTERVAL
+        self.push(0x0000_000a)?;
         self.push(gcr_cntl)
     }
 

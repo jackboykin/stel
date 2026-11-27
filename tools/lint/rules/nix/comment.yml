@@ -1,0 +1,6 @@
+# Found for the driver, which refuses a comment with code before it on its line.
+id: comment-nix
+language: nix
+severity: hint
+rule:
+  kind: comment

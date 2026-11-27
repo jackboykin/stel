@@ -1,0 +1,8 @@
+# Found for the driver, which refuses a comment with code before it on its line.
+id: comment
+language: rust
+severity: hint
+rule:
+  any:
+    - kind: line_comment
+    - kind: block_comment

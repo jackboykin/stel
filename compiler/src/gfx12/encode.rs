@@ -129,15 +129,24 @@ impl Src {
 
     pub const fn imm_f32_bits(bits: u32) -> Self {
         match bits {
-            0x0000_0000 => Self::Inline(0x80), // +0.0 == int 0
-            0x3f00_0000 => Self::Inline(0xf0), // 0.5
-            0xbf00_0000 => Self::Inline(0xf1), // -0.5
-            0x3f80_0000 => Self::Inline(0xf2), // 1.0
-            0xbf80_0000 => Self::Inline(0xf3), // -1.0
-            0x4000_0000 => Self::Inline(0xf4), // 2.0
-            0xc000_0000 => Self::Inline(0xf5), // -2.0
-            0x4080_0000 => Self::Inline(0xf6), // 4.0
-            0xc080_0000 => Self::Inline(0xf7), // -4.0
+            // +0.0 == int 0
+            0x0000_0000 => Self::Inline(0x80),
+            // 0.5
+            0x3f00_0000 => Self::Inline(0xf0),
+            // -0.5
+            0xbf00_0000 => Self::Inline(0xf1),
+            // 1.0
+            0x3f80_0000 => Self::Inline(0xf2),
+            // -1.0
+            0xbf80_0000 => Self::Inline(0xf3),
+            // 2.0
+            0x4000_0000 => Self::Inline(0xf4),
+            // -2.0
+            0xc000_0000 => Self::Inline(0xf5),
+            // 4.0
+            0x4080_0000 => Self::Inline(0xf6),
+            // -4.0
+            0xc080_0000 => Self::Inline(0xf7),
             _ => Self::Lit(bits),
         }
     }
@@ -750,8 +759,10 @@ mod tests {
         assert!(padded[exec_size / 4..].iter().all(|&w| w == 0xbf9f_0000));
 
         // Golden check on key instructions (portable, no external binary needed).
-        assert_eq!(emitted[0], 0xbe80_0075); // s_mov_b32 s0, ttmp9
-        assert_eq!(*emitted.last().unwrap(), 0xbfb0_0000); // s_endpgm
+        // s_mov_b32 s0, ttmp9
+        assert_eq!(emitted[0], 0xbe80_0075);
+        // s_endpgm
+        assert_eq!(*emitted.last().unwrap(), 0xbfb0_0000);
 
         let ref_asm = r#"
             s_mov_b32 s0, ttmp9

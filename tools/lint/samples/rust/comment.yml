@@ -1,0 +1,7 @@
+id: comment
+valid:
+  - "fn f() -> u32 { 1 }"
+invalid:
+  - "fn f() -> u32 { 1 } // one"
+  - "/* why */ fn f() {}"
+  - "/// What it is.\nfn f() {}"

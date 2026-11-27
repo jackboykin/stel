@@ -1,0 +1,5 @@
+id: comment-python
+valid:
+  - "x = '# not one'"
+invalid:
+  - "x = 1  # one"

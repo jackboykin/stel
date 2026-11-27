@@ -32,7 +32,8 @@ pub fn lower_pixel(
     let mut uses_front_facing = false;
     let mut uses_view_index = false;
     let mut ps_inputs: Vec<(u8, u32, usize, InterpMode)> = Vec::new();
-    let mut ps_outputs: Vec<(u8, u8, u32, usize)> = Vec::new(); // (loc, index, gid, comps)
+    // (loc, index, gid, comps)
+    let mut ps_outputs: Vec<(u8, u8, u32, usize)> = Vec::new();
     let mut depth_gid: Option<u32> = None;
 
     for gvar in spv.globals.iter().flatten() {
@@ -232,7 +233,8 @@ pub fn lower_pixel(
     let depth_vgpr = (max_color_slot * 4) as u8;
 
     let analysis = analyze_function(spv, spv_fn)?;
-    let min_sgprs = ud.count as u32 + 1; // +1 for hardware prim_mask SGPR
+    // +1 for hardware prim_mask SGPR
+    let min_sgprs = ud.count as u32 + 1;
     let min_vgprs = (next_vgpr as u32).max(1);
     let mut func = Function::new(0, min_sgprs, min_vgprs);
 

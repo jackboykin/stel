@@ -314,7 +314,8 @@ pub(crate) unsafe extern "system" fn wait_semaphores(
     // SAFETY: valid info naming this driver's semaphores.
     let info = unsafe { &*info };
     let end = deadline(timeout_ns);
-    let any = info.flags & 1 != 0; // VK_SEMAPHORE_WAIT_ANY_BIT
+    // VK_SEMAPHORE_WAIT_ANY_BIT
+    let any = info.flags & 1 != 0;
     let all: Vec<(&Semaphore, u64)> = (0..info.semaphoreCount as usize)
         .map(|i| unsafe {
             (

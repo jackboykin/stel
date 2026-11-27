@@ -1,0 +1,6 @@
+id: comment-c
+valid:
+  - "int f(void) { return 1; }"
+invalid:
+  - "int f(void) { return 1; } /* one */"
+  - "// why\nint f(void);"

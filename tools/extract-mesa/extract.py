@@ -24,7 +24,7 @@ result.
 """
 
 import argparse
-import importlib
+import importlib.util
 import json
 import pathlib
 import re
@@ -744,11 +744,9 @@ def git_show(mesa, path):
 def load_yaml(text):
     """YAML read by PyYAML, as plain data."""
     code = "import json, sys, yaml; json.dump(yaml.safe_load(sys.stdin), sys.stdout)"
-    try:
-        import yaml  # noqa: F401
-
+    if importlib.util.find_spec("yaml"):
         cmd = [sys.executable, "-c", code]
-    except ImportError:
+    else:
         cmd = ["uv", "run", "--quiet", "--no-project", "--with", "pyyaml", "python3", "-c", code]
     return json.loads(
         subprocess.run(cmd, input=text, capture_output=True, text=True, check=True).stdout

@@ -1,0 +1,6 @@
+# Found for the driver, which refuses a comment with code before it on its line.
+id: comment-python
+language: python
+severity: hint
+rule:
+  kind: comment

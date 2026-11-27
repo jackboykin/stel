@@ -232,7 +232,8 @@ fn stage_open() -> Result<(), String> {
         .alloc(2 * BLOCK_SIZE, Blocks::Any)
         .map_err(|e| format!("alloc 2blk: {e}"))?;
     let ib_off = 0usize;
-    let dst_off = BLOCK_SIZE as usize - 16; // straddles the 2 MiB block seam!
+    // straddles the 2 MiB block seam!
+    let dst_off = BLOCK_SIZE as usize - 16;
     let magic = [
         0xdead_beef,
         0xcafe_babe,

@@ -1,0 +1,5 @@
+id: comment-sh
+valid:
+  - "echo '# not one'"
+invalid:
+  - "echo one # one"

@@ -251,7 +251,8 @@ impl VfioPlatform {
                 doorbell_bar,
                 mmio_bar,
                 doorbell_bus_addr,
-                next_iova: 0x1000_0000, // 256 MiB
+                // 256 MiB
+                next_iova: 0x1000_0000,
                 fw_dir,
                 verbose,
             })
