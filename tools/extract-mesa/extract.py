@@ -503,7 +503,7 @@ def format_caps(mesa, tool, spec, out):
         )
         res = subprocess.run([str(exe)], capture_output=True, text=True, check=True)
     out += [
-        "use super::vk_defs::*;",
+        "use super::vk_defs;",
         "",
         "/// What radv's own code says of a format on gfx12 (navi 48), as it runs",
         "/// with no separate compute or transfer queue, no host image copy, no",
@@ -541,7 +541,7 @@ def format_caps(mesa, tool, spec, out):
         "    pub blend: bool,",
         "}",
         "",
-        "pub fn caps(f: VkFormat) -> Option<Caps> {",
+        "pub fn caps(f: vk_defs::VkFormat) -> Option<Caps> {",
         "    Some(match f {",
     ]
     lines = res.stdout.splitlines()
@@ -557,7 +557,7 @@ def format_caps(mesa, tool, spec, out):
         )
         depth = "None" if db == "-1" else f"Some({db})"
         out.append(
-            f"        {vk} => Caps {{ linear: 0x{int(lin):016x}, optimal: 0x{int(opt):016x}, "
+            f"        vk_defs::{vk} => Caps {{ linear: 0x{int(lin):016x}, optimal: 0x{int(opt):016x}, "
             f"buffer: 0x{int(buf):016x}, color: {color}, depth: {depth}, "
             f"stencil: {'true' if stencil == '1' else 'false'} }},"
         )
@@ -686,15 +686,15 @@ def state(mesa, tool, spec, out):
             image = [int(x) for x in v]
         elif kind == "limit":
             limits[v[0]] = [float(x) for x in v[1:]]
-    out += ["use super::vk_defs::*;", ""]
+    out += ["use super::vk_defs;", ""]
     for name, ty, call in spec["translations"]:
         fn = call.split("(")[0]
         out += [
             f"/// `{fn}` on gfx12, for every core `{ty}`.",
-            f"pub fn {name}(v: {ty}) -> Option<u32> {{",
+            f"pub fn {name}(v: vk_defs::{ty}) -> Option<u32> {{",
             "    Some(match v {",
         ]
-        out += [f"        {vk} => 0x{val:x}," for vk, val in maps[name]]
+        out += [f"        vk_defs::{vk} => 0x{val:x}," for vk, val in maps[name]]
         out += ["        _ => return None,", "    })", "}", ""]
     out.append("/// radv's limits (`radv_constants.h`).")
     out += [f"pub const {c}: u32 = {v};" for c, v in consts]
@@ -708,7 +708,7 @@ def state(mesa, tool, spec, out):
         "",
         "/// radv's gfx12 limits, as `radv_get_physical_device_properties` sets",
         "/// them (its expressions evaluated by the probe).",
-        "pub fn radv_limits(l: &mut VkPhysicalDeviceLimits) {",
+        "pub fn radv_limits(l: &mut vk_defs::VkPhysicalDeviceLimits) {",
     ]
     for field, ty in spec["limits"]:
         vals = limits[field]
@@ -723,11 +723,11 @@ def state(mesa, tool, spec, out):
         "",
         "/// The core blend factors and operations, in the order of the blend",
         "/// cases below.",
-        f"pub const BLEND_FACTORS: [VkBlendFactor; {len(enums['VkBlendFactor'])}] = ["
-        + ", ".join(enums["VkBlendFactor"])
+        f"pub const BLEND_FACTORS: [vk_defs::VkBlendFactor; {len(enums['VkBlendFactor'])}] = ["
+        + ", ".join(f"vk_defs::{e}" for e in enums["VkBlendFactor"])
         + "];",
-        f"pub const BLEND_OPS: [VkBlendOp; {len(enums['VkBlendOp'])}] = ["
-        + ", ".join(enums["VkBlendOp"])
+        f"pub const BLEND_OPS: [vk_defs::VkBlendOp; {len(enums['VkBlendOp'])}] = ["
+        + ", ".join(f"vk_defs::{e}" for e in enums["VkBlendOp"])
         + "];",
         "",
         "/// `CB_BLEND0_CONTROL` as `radv_translate_blend_equation` gives it, for",
@@ -800,7 +800,7 @@ def formats(mesa, spec, out):
     # A little-endian alias names the same format (`u_format.h` on our hosts).
     by_name = {n: f for f in pipe for n in (f.name, f.le_alias) if n}
     out += [
-        "use super::vk_defs::*;",
+        "use super::vk_defs;",
         "",
         "/// A format as mesa describes it: the image format the texture unit",
         "/// reads it as, whether that holds only for buffers, the bytes and",
@@ -817,7 +817,7 @@ def formats(mesa, spec, out):
         "    pub depth_stencil: bool,",
         "}",
         "",
-        "pub fn format(f: VkFormat) -> Option<Format> {",
+        "pub fn format(f: vk_defs::VkFormat) -> Option<Format> {",
         "    Some(match f {",
     ]
     for vk in spec["vk_formats"]:
@@ -828,7 +828,7 @@ def formats(mesa, spec, out):
         img, *flags = [a.strip() for a in args.split(",")]
         swz = pf.le_swizzles
         out.append(
-            f"        {vk} => Format {{ img: {value[img]}, "
+            f"        vk_defs::{vk} => Format {{ img: {value[img]}, "
             f"buffers_only: {'true' if any('buffers_only' in f for f in flags) else 'false'}, "
             f"bytes: {pf.block_size() // 8}, block: ({pf.block_width}, {pf.block_height}), "
             f"swizzle: [{', '.join(str(x) for x in swz)}], "

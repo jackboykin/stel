@@ -5,126 +5,126 @@
 //!
 //! Upstream's copyright and license notice is in `NOTICE`.
 
-use super::vk_defs::*;
+use super::vk_defs;
 
 /// `radv_translate_prim` on gfx12, for every core `VkPrimitiveTopology`.
-pub(crate) fn topology(v: VkPrimitiveTopology) -> Option<u32> {
+pub(crate) fn topology(v: vk_defs::VkPrimitiveTopology) -> Option<u32> {
     Some(match v {
-        VK_PRIMITIVE_TOPOLOGY_POINT_LIST => 0x1,
-        VK_PRIMITIVE_TOPOLOGY_LINE_LIST => 0x2,
-        VK_PRIMITIVE_TOPOLOGY_LINE_STRIP => 0x3,
-        VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST => 0x4,
-        VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP => 0x6,
-        VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN => 0x5,
-        VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY => 0xa,
-        VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY => 0xb,
-        VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY => 0xc,
-        VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY => 0xd,
-        VK_PRIMITIVE_TOPOLOGY_PATCH_LIST => 0x9,
+        vk_defs::VK_PRIMITIVE_TOPOLOGY_POINT_LIST => 0x1,
+        vk_defs::VK_PRIMITIVE_TOPOLOGY_LINE_LIST => 0x2,
+        vk_defs::VK_PRIMITIVE_TOPOLOGY_LINE_STRIP => 0x3,
+        vk_defs::VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST => 0x4,
+        vk_defs::VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP => 0x6,
+        vk_defs::VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN => 0x5,
+        vk_defs::VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY => 0xa,
+        vk_defs::VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY => 0xb,
+        vk_defs::VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY => 0xc,
+        vk_defs::VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY => 0xd,
+        vk_defs::VK_PRIMITIVE_TOPOLOGY_PATCH_LIST => 0x9,
         _ => return None,
     })
 }
 
 /// `radv_translate_fill` on gfx12, for every core `VkPolygonMode`.
-pub(crate) fn polygon_mode(v: VkPolygonMode) -> Option<u32> {
+pub(crate) fn polygon_mode(v: vk_defs::VkPolygonMode) -> Option<u32> {
     Some(match v {
-        VK_POLYGON_MODE_FILL => 0x2,
-        VK_POLYGON_MODE_LINE => 0x1,
-        VK_POLYGON_MODE_POINT => 0x0,
+        vk_defs::VK_POLYGON_MODE_FILL => 0x2,
+        vk_defs::VK_POLYGON_MODE_LINE => 0x1,
+        vk_defs::VK_POLYGON_MODE_POINT => 0x0,
         _ => return None,
     })
 }
 
 /// `radv_translate_stencil_op` on gfx12, for every core `VkStencilOp`.
-pub(crate) fn stencil_op(v: VkStencilOp) -> Option<u32> {
+pub(crate) fn stencil_op(v: vk_defs::VkStencilOp) -> Option<u32> {
     Some(match v {
-        VK_STENCIL_OP_KEEP => 0x0,
-        VK_STENCIL_OP_ZERO => 0x1,
-        VK_STENCIL_OP_REPLACE => 0x3,
-        VK_STENCIL_OP_INCREMENT_AND_CLAMP => 0x5,
-        VK_STENCIL_OP_DECREMENT_AND_CLAMP => 0x6,
-        VK_STENCIL_OP_INVERT => 0x7,
-        VK_STENCIL_OP_INCREMENT_AND_WRAP => 0x8,
-        VK_STENCIL_OP_DECREMENT_AND_WRAP => 0x9,
+        vk_defs::VK_STENCIL_OP_KEEP => 0x0,
+        vk_defs::VK_STENCIL_OP_ZERO => 0x1,
+        vk_defs::VK_STENCIL_OP_REPLACE => 0x3,
+        vk_defs::VK_STENCIL_OP_INCREMENT_AND_CLAMP => 0x5,
+        vk_defs::VK_STENCIL_OP_DECREMENT_AND_CLAMP => 0x6,
+        vk_defs::VK_STENCIL_OP_INVERT => 0x7,
+        vk_defs::VK_STENCIL_OP_INCREMENT_AND_WRAP => 0x8,
+        vk_defs::VK_STENCIL_OP_DECREMENT_AND_WRAP => 0x9,
         _ => return None,
     })
 }
 
 /// `radv_translate_blend_logic_op` on gfx12, for every core `VkLogicOp`.
-pub(crate) fn logic_op(v: VkLogicOp) -> Option<u32> {
+pub(crate) fn logic_op(v: vk_defs::VkLogicOp) -> Option<u32> {
     Some(match v {
-        VK_LOGIC_OP_CLEAR => 0x0,
-        VK_LOGIC_OP_AND => 0x88,
-        VK_LOGIC_OP_AND_REVERSE => 0x44,
-        VK_LOGIC_OP_COPY => 0xcc,
-        VK_LOGIC_OP_AND_INVERTED => 0x22,
-        VK_LOGIC_OP_NO_OP => 0xaa,
-        VK_LOGIC_OP_XOR => 0x66,
-        VK_LOGIC_OP_OR => 0xee,
-        VK_LOGIC_OP_NOR => 0x11,
-        VK_LOGIC_OP_EQUIVALENT => 0x99,
-        VK_LOGIC_OP_INVERT => 0x55,
-        VK_LOGIC_OP_OR_REVERSE => 0xdd,
-        VK_LOGIC_OP_COPY_INVERTED => 0x33,
-        VK_LOGIC_OP_OR_INVERTED => 0xbb,
-        VK_LOGIC_OP_NAND => 0x77,
-        VK_LOGIC_OP_SET => 0xff,
+        vk_defs::VK_LOGIC_OP_CLEAR => 0x0,
+        vk_defs::VK_LOGIC_OP_AND => 0x88,
+        vk_defs::VK_LOGIC_OP_AND_REVERSE => 0x44,
+        vk_defs::VK_LOGIC_OP_COPY => 0xcc,
+        vk_defs::VK_LOGIC_OP_AND_INVERTED => 0x22,
+        vk_defs::VK_LOGIC_OP_NO_OP => 0xaa,
+        vk_defs::VK_LOGIC_OP_XOR => 0x66,
+        vk_defs::VK_LOGIC_OP_OR => 0xee,
+        vk_defs::VK_LOGIC_OP_NOR => 0x11,
+        vk_defs::VK_LOGIC_OP_EQUIVALENT => 0x99,
+        vk_defs::VK_LOGIC_OP_INVERT => 0x55,
+        vk_defs::VK_LOGIC_OP_OR_REVERSE => 0xdd,
+        vk_defs::VK_LOGIC_OP_COPY_INVERTED => 0x33,
+        vk_defs::VK_LOGIC_OP_OR_INVERTED => 0xbb,
+        vk_defs::VK_LOGIC_OP_NAND => 0x77,
+        vk_defs::VK_LOGIC_OP_SET => 0xff,
         _ => return None,
     })
 }
 
 /// `radv_translate_blend_function` on gfx12, for every core `VkBlendOp`.
-pub(crate) fn blend_op(v: VkBlendOp) -> Option<u32> {
+pub(crate) fn blend_op(v: vk_defs::VkBlendOp) -> Option<u32> {
     Some(match v {
-        VK_BLEND_OP_ADD => 0x0,
-        VK_BLEND_OP_SUBTRACT => 0x1,
-        VK_BLEND_OP_REVERSE_SUBTRACT => 0x4,
-        VK_BLEND_OP_MIN => 0x2,
-        VK_BLEND_OP_MAX => 0x3,
+        vk_defs::VK_BLEND_OP_ADD => 0x0,
+        vk_defs::VK_BLEND_OP_SUBTRACT => 0x1,
+        vk_defs::VK_BLEND_OP_REVERSE_SUBTRACT => 0x4,
+        vk_defs::VK_BLEND_OP_MIN => 0x2,
+        vk_defs::VK_BLEND_OP_MAX => 0x3,
         _ => return None,
     })
 }
 
 /// `radv_translate_blend_factor` on gfx12, for every core `VkBlendFactor`.
-pub(crate) fn blend_factor(v: VkBlendFactor) -> Option<u32> {
+pub(crate) fn blend_factor(v: vk_defs::VkBlendFactor) -> Option<u32> {
     Some(match v {
-        VK_BLEND_FACTOR_ZERO => 0x0,
-        VK_BLEND_FACTOR_ONE => 0x1,
-        VK_BLEND_FACTOR_SRC_COLOR => 0x2,
-        VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR => 0x3,
-        VK_BLEND_FACTOR_DST_COLOR => 0x8,
-        VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR => 0x9,
-        VK_BLEND_FACTOR_SRC_ALPHA => 0x4,
-        VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA => 0x5,
-        VK_BLEND_FACTOR_DST_ALPHA => 0x6,
-        VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA => 0x7,
-        VK_BLEND_FACTOR_CONSTANT_COLOR => 0xb,
-        VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR => 0xc,
-        VK_BLEND_FACTOR_CONSTANT_ALPHA => 0x11,
-        VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA => 0x12,
-        VK_BLEND_FACTOR_SRC_ALPHA_SATURATE => 0xa,
-        VK_BLEND_FACTOR_SRC1_COLOR => 0xd,
-        VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR => 0xe,
-        VK_BLEND_FACTOR_SRC1_ALPHA => 0xf,
-        VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA => 0x10,
+        vk_defs::VK_BLEND_FACTOR_ZERO => 0x0,
+        vk_defs::VK_BLEND_FACTOR_ONE => 0x1,
+        vk_defs::VK_BLEND_FACTOR_SRC_COLOR => 0x2,
+        vk_defs::VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR => 0x3,
+        vk_defs::VK_BLEND_FACTOR_DST_COLOR => 0x8,
+        vk_defs::VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR => 0x9,
+        vk_defs::VK_BLEND_FACTOR_SRC_ALPHA => 0x4,
+        vk_defs::VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA => 0x5,
+        vk_defs::VK_BLEND_FACTOR_DST_ALPHA => 0x6,
+        vk_defs::VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA => 0x7,
+        vk_defs::VK_BLEND_FACTOR_CONSTANT_COLOR => 0xb,
+        vk_defs::VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR => 0xc,
+        vk_defs::VK_BLEND_FACTOR_CONSTANT_ALPHA => 0x11,
+        vk_defs::VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA => 0x12,
+        vk_defs::VK_BLEND_FACTOR_SRC_ALPHA_SATURATE => 0xa,
+        vk_defs::VK_BLEND_FACTOR_SRC1_COLOR => 0xd,
+        vk_defs::VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR => 0xe,
+        vk_defs::VK_BLEND_FACTOR_SRC1_ALPHA => 0xf,
+        vk_defs::VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA => 0x10,
         _ => return None,
     })
 }
 
 /// `vk_to_index_type` on gfx12, for every core `VkIndexType`.
-pub(crate) fn index_type(v: VkIndexType) -> Option<u32> {
+pub(crate) fn index_type(v: vk_defs::VkIndexType) -> Option<u32> {
     Some(match v {
-        VK_INDEX_TYPE_UINT16 => 0x0,
-        VK_INDEX_TYPE_UINT32 => 0x1,
+        vk_defs::VK_INDEX_TYPE_UINT16 => 0x0,
+        vk_defs::VK_INDEX_TYPE_UINT32 => 0x1,
         _ => return None,
     })
 }
 
 /// `radv_get_primitive_restart_index` on gfx12, for every core `VkIndexType`.
-pub(crate) fn restart_index(v: VkIndexType) -> Option<u32> {
+pub(crate) fn restart_index(v: vk_defs::VkIndexType) -> Option<u32> {
     Some(match v {
-        VK_INDEX_TYPE_UINT16 => 0xffff,
-        VK_INDEX_TYPE_UINT32 => 0xffffffff,
+        vk_defs::VK_INDEX_TYPE_UINT16 => 0xffff,
+        vk_defs::VK_INDEX_TYPE_UINT32 => 0xffffffff,
         _ => return None,
     })
 }
@@ -141,7 +141,7 @@ pub(crate) const IMAGE_MAX_ARRAY_LAYERS: u32 = 8192;
 
 /// radv's gfx12 limits, as `radv_get_physical_device_properties` sets
 /// them (its expressions evaluated by the probe).
-pub(crate) fn radv_limits(l: &mut VkPhysicalDeviceLimits) {
+pub(crate) fn radv_limits(l: &mut vk_defs::VkPhysicalDeviceLimits) {
     l.maxImageArrayLayers = 8192;
     l.maxTexelBufferElements = 536870912;
     l.maxVertexInputAttributes = 32;
@@ -185,9 +185,9 @@ pub(crate) fn radv_limits(l: &mut VkPhysicalDeviceLimits) {
 /// The core blend factors and operations, in the order of the blend
 /// cases below.
 #[cfg(test)]
-pub(crate) const BLEND_FACTORS: [VkBlendFactor; 19] = [VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_SRC_COLOR, VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR, VK_BLEND_FACTOR_DST_COLOR, VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR, VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_FACTOR_DST_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA, VK_BLEND_FACTOR_CONSTANT_COLOR, VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR, VK_BLEND_FACTOR_CONSTANT_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA, VK_BLEND_FACTOR_SRC_ALPHA_SATURATE, VK_BLEND_FACTOR_SRC1_COLOR, VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR, VK_BLEND_FACTOR_SRC1_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA];
+pub(crate) const BLEND_FACTORS: [vk_defs::VkBlendFactor; 19] = [vk_defs::VK_BLEND_FACTOR_ZERO, vk_defs::VK_BLEND_FACTOR_ONE, vk_defs::VK_BLEND_FACTOR_SRC_COLOR, vk_defs::VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR, vk_defs::VK_BLEND_FACTOR_DST_COLOR, vk_defs::VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR, vk_defs::VK_BLEND_FACTOR_SRC_ALPHA, vk_defs::VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, vk_defs::VK_BLEND_FACTOR_DST_ALPHA, vk_defs::VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA, vk_defs::VK_BLEND_FACTOR_CONSTANT_COLOR, vk_defs::VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR, vk_defs::VK_BLEND_FACTOR_CONSTANT_ALPHA, vk_defs::VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA, vk_defs::VK_BLEND_FACTOR_SRC_ALPHA_SATURATE, vk_defs::VK_BLEND_FACTOR_SRC1_COLOR, vk_defs::VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR, vk_defs::VK_BLEND_FACTOR_SRC1_ALPHA, vk_defs::VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA];
 #[cfg(test)]
-pub(crate) const BLEND_OPS: [VkBlendOp; 5] = [VK_BLEND_OP_ADD, VK_BLEND_OP_SUBTRACT, VK_BLEND_OP_REVERSE_SUBTRACT, VK_BLEND_OP_MIN, VK_BLEND_OP_MAX];
+pub(crate) const BLEND_OPS: [vk_defs::VkBlendOp; 5] = [vk_defs::VK_BLEND_OP_ADD, vk_defs::VK_BLEND_OP_SUBTRACT, vk_defs::VK_BLEND_OP_REVERSE_SUBTRACT, vk_defs::VK_BLEND_OP_MIN, vk_defs::VK_BLEND_OP_MAX];
 
 /// `CB_BLEND0_CONTROL` as `radv_translate_blend_equation` gives it, for
 /// each (operation, source, destination) in the orders above: with alpha
