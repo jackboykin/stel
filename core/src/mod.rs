@@ -90,4 +90,6 @@ pub(crate) mod smu {
 #[cfg(any(test, feature = "mock"))]
 pub mod mock;
 #[cfg(test)]
+mod schedule;
+#[cfg(test)]
 mod tests;

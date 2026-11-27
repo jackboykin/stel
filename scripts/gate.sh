@@ -2,7 +2,8 @@
 # One door to every check, from any directory and any prompt:
 #
 #   scripts/gate.sh             the gate: every step master's tip must pass
-#   scripts/gate.sh step...     only these steps; `mutants` takes a file to keep to
+#   scripts/gate.sh step...     only these steps; `mutants` takes a file to keep to,
+#                               `seeds` how many to run
 #   scripts/gate.sh --list      each step, its cost, and the bare command behind it
 #   scripts/gate.sh --passed [revision]
 #                               the steps recorded as passed on that revision's
@@ -36,6 +37,7 @@ clippy|a minute|gate|cargo clippy --workspace --all-targets -- -D warnings
 test|a minute|gate|cargo test --workspace
 object|a minute|gate|nix build .#module.obj --out-link $O/module && cargo lint object $O/module-obj
 extract|seconds|gate|python3 tools/extract-regs/extract.py --linux $R/linux-v7.3 --check && python3 tools/extract-mesa/extract.py --mesa $R/mesa --check && python3 tools/extract-vk/extract.py --headers $R/Vulkan-Headers --check && cc -std=c11 -Wall -Werror -I $R/linux-v7.3/drivers/gpu/drm/amd/include -o $O/discovery core/testdata/navi48-discovery.c && $O/discovery > $O/discovery.bin && cmp $O/discovery.bin core/testdata/navi48-discovery.bin
+seeds|a minute for 10000||STEL_SEEDS=\${1:-10000} cargo test --package stel-core every_seed
 mutants|minutes||{ cargo mutants --package stel-core --jobs 8 --output $O \${1:+--file \$1}; s=\$?; [ \$s = 0 ] || [ \$s = 2 ] || [ \$s = 3 ]; } && cargo lint mutants $O/mutants.out
 E
 }

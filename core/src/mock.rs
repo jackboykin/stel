@@ -17,7 +17,7 @@ use super::platform::{Barrier, DmaBuf, LogLevel, Platform};
 use super::psp::gfx_if_defs::MBOX_READY_FLAG;
 use super::psp::v14_0_regs as psp_r;
 use super::reg::{Reg, RegAt};
-use super::vm_defs::AMDGPU_PTE_VALID;
+use super::vm_defs::{AMDGPU_PTE_READABLE, AMDGPU_PTE_VALID, AMDGPU_PTE_WRITEABLE};
 
 mod firmware;
 mod model;
@@ -565,6 +565,17 @@ impl MockPlatform {
 
     pub fn mes_opcodes(&self) -> Vec<(usize, u32)> {
         self.state.borrow().mes_opcodes.clone()
+    }
+
+    /// Where in vram the gpu would read `va`, or write it, through the page
+    /// tables rooted at `root_pd`, by the model's own walk.
+    pub fn gpu_sees(&self, root_pd: u64, va: u64, write: bool) -> Option<u64> {
+        let need = if write {
+            AMDGPU_PTE_WRITEABLE
+        } else {
+            AMDGPU_PTE_READABLE
+        };
+        self.state.borrow().translate_va(root_pd, va, need)
     }
 
     pub fn bad_ring_headers(&self) -> Vec<(u64, u32)> {

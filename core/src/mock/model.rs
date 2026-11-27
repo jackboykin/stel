@@ -703,7 +703,7 @@ impl OracleState {
     /// Walk GFX12 4-level page tables (`PDB2 -> PDB1 -> PDB0 [-> PTB]`,
     /// `gmc_v12_0.c:450-483`, `amdgpu_vm.h:57-68, 140`) to `va`'s vram offset,
     /// refusing any leaf lacking `AMDGPU_PTE_VALID` or any bit in `need`.
-    fn translate_va(&self, root_pd_phys: u64, va: u64, need: u64) -> Option<u64> {
+    pub(super) fn translate_va(&self, root_pd_phys: u64, va: u64, need: u64) -> Option<u64> {
         let idx2 = (va >> 39) & 0x1ff;
         let idx1 = (va >> 30) & 0x1ff;
         let idx0 = (va >> 21) & 0x1ff;

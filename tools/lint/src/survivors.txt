@@ -19,7 +19,7 @@
 2 core/src/device.rs: replace * with /
 1 core/src/device.rs: replace * with / in Device<P>::alloc_and_map
 1 core/src/device.rs: replace * with / in Device<P>::release_mapped
-2 core/src/device.rs: replace * with / in Device<P>::unmap_and_free
+1 core/src/device.rs: replace * with / in Device<P>::unmap_and_free
 1 core/src/device.rs: replace * with / in init_vram_reservations
 3 core/src/device.rs: replace + with * in Device<P>::alloc_and_map
 1 core/src/device.rs: replace + with * in Device<P>::alloc_blocks
@@ -51,8 +51,6 @@
 1 core/src/device.rs: replace Device<P>::fault_held -> bool with false
 1 core/src/device.rs: replace Device<P>::fault_held -> bool with true
 1 core/src/device.rs: replace Device<P>::flush_hdp -> Result<(), Error> with Ok(())
-1 core/src/device.rs: replace Device<P>::free_vram_bytes -> u64 with 0
-1 core/src/device.rs: replace Device<P>::free_vram_bytes -> u64 with 1
 1 core/src/device.rs: replace Device<P>::release_mapped with ()
 1 core/src/device.rs: replace dump_bringup_error with ()
 3 core/src/device.rs: replace || with && in Device<P>::bring_up_body
@@ -217,15 +215,11 @@
 1 core/src/mem.rs: replace * with / in PageCarver::alloc_pages
 1 core/src/mem.rs: replace + with * in PageCarver::free_pages
 1 core/src/mem.rs: replace + with - in PageCarver::alloc_pages
-1 core/src/mem.rs: replace -= with /= in PageCarver::alloc_pages
-1 core/src/mem.rs: replace << with >> in BlockAllocator::free_bytes
 1 core/src/mem.rs: replace == with != in find_and_claim_pages
 1 core/src/mem.rs: replace > with == in BlockAllocator::alloc_contiguous
 1 core/src/mem.rs: replace > with == in PageCarver::alloc_pages
 1 core/src/mem.rs: replace > with >= in BlockAllocator::alloc_contiguous
 1 core/src/mem.rs: replace > with >= in PageCarver::alloc_pages
-1 core/src/mem.rs: replace BlockAllocator::free_bytes -> u64 with 0
-1 core/src/mem.rs: replace BlockAllocator::free_bytes -> u64 with 1
 1 core/src/mem.rs: replace || with && in BlockAllocator::init
 1 core/src/mem.rs: replace || with && in BlockAllocator::reserve_range
 1 core/src/mem.rs: replace || with && in PageCarver::alloc_pages
@@ -276,17 +270,13 @@
 2 core/src/pm4.rs: replace * with + in Ring::submit
 3 core/src/pm4.rs: replace * with / in Ring::submit
 1 core/src/pm4.rs: replace + with *
-1 core/src/pm4.rs: replace + with * in GfxQueue::ring_va
-1 core/src/pm4.rs: replace + with * in GfxQueue::wptr_va
 1 core/src/pm4.rs: replace + with -
 1 core/src/pm4.rs: replace + with - in GfxQueue::create_with_block
 1 core/src/pm4.rs: replace + with - in GfxQueue::ring_va
 1 core/src/pm4.rs: replace + with - in GfxQueue::ring_vram
-1 core/src/pm4.rs: replace + with - in GfxQueue::wptr_va
 2 core/src/pm4.rs: replace + with - in init_gfx_mqd
 1 core/src/pm4.rs: replace - with +
 3 core/src/pm4.rs: replace - with + in Ring::submit
-1 core/src/pm4.rs: replace - with /
 3 core/src/pm4.rs: replace - with / in Ring::submit
 1 core/src/pm4.rs: replace << with >> in Pm4Builder<'a>::dma_data
 1 core/src/pm4.rs: replace << with >> in Pm4Builder<'a>::type3_compute_header
@@ -301,16 +291,12 @@
 1 core/src/pm4.rs: replace >> with << in Pm4Builder<'a>::wait_mem_geq
 1 core/src/pm4.rs: replace >> with << in Ring::submit
 1 core/src/pm4.rs: replace >> with << in init_gfx_mqd
-1 core/src/pm4.rs: replace GfxQueue::ring_va -> u64 with 0
-1 core/src/pm4.rs: replace GfxQueue::wptr_va -> u64 with 0
 1 core/src/pm4.rs: replace Pm4Builder<'a>::draw_index_2 -> Result<(), Error> with Ok(())
 1 core/src/pm4.rs: replace Pm4Builder<'a>::draw_index_auto -> Result<(), Error> with Ok(())
 1 core/src/pm4.rs: replace Pm4Builder<'a>::graphics_barrier -> Result<(), Error> with Ok(())
 1 core/src/pm4.rs: replace Pm4Builder<'a>::num_instances -> Result<(), Error> with Ok(())
 1 core/src/pm4.rs: replace Pm4Builder<'a>::type3_compute_header -> u32 with 0
 1 core/src/pm4.rs: replace Pm4Builder<'a>::type3_compute_header -> u32 with 1
-1 core/src/pm4.rs: replace Ring::submitted -> u64 with 0
-1 core/src/pm4.rs: replace Ring::submitted -> u64 with 1
 1 core/src/pm4.rs: replace rollback_block_map with ()
 3 core/src/pm4.rs: replace | with & in Pm4Builder<'a>::graphics_barrier
 1 core/src/pm4.rs: replace | with & in Pm4Builder<'a>::type3_compute_header
