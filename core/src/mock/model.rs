@@ -705,11 +705,12 @@ impl OracleState {
                     let db = self.read_u32_vram(slot_off + 4);
                     for i in 0..self.user_queues.len() {
                         let q = self.user_queues[i];
-                        if q.doorbell_dword == db && q.active {
-                            self.user_queues[i].active = false;
-                            if let Some(root) = q.root_pd_vram.checked_sub(MOCK_FB_OFFSET) {
-                                self.tlb_queue_removed(root);
-                            }
+                        if q.doorbell_dword != db || !q.active {
+                            continue;
+                        }
+                        self.user_queues[i].active = false;
+                        if let Some(root) = q.root_pd_vram.checked_sub(MOCK_FB_OFFSET) {
+                            self.tlb_queue_removed(root);
                         }
                     }
                 }
@@ -934,11 +935,12 @@ impl OracleState {
                     for i in (0..bytes).step_by(4) {
                         let w = if fill {
                             src as u32
+                        } else if let Some(off) =
+                            self.translate_va(root, src + i, AMDGPU_PTE_READABLE)
+                        {
+                            self.read_u32_vram(off)
                         } else {
-                            match self.translate_va(root, src + i, AMDGPU_PTE_READABLE) {
-                                Some(off) => self.read_u32_vram(off),
-                                None => continue,
-                            }
+                            continue;
                         };
                         if let Some(off) = self.translate_va(root, dst + i, AMDGPU_PTE_WRITEABLE) {
                             self.write_u32_vram(off, w);

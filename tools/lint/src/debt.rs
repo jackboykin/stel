@@ -134,8 +134,6 @@ pub(crate) const DEEPS: &[(&str, usize)] = &[
     ("compiler/src/regalloc.rs: linear_scan", 1),
     ("compiler/src/regcheck.rs: build_cfg", 1),
     ("compiler/src/regcheck.rs: verify_edges", 1),
-    ("core/src/mock/model.rs: exec_packets", 1),
-    ("core/src/mock/model.rs: process_mes_ring", 1),
     ("vk/src/shader.rs: create_graphics_pipelines", 2),
 ];
 
