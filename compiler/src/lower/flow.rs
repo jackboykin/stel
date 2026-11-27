@@ -26,7 +26,7 @@
 //! a scalar value that lanes leave a loop with at different iterations is
 //! copied into a vector register on each exit edge.
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 
 use super::{LowerCtx, LoweredVal, need_op, need_result};
 use crate::ir::{Bank, BinOp, BlockId, CmpOp, Op, Phi, Term, UnOp, Val, ValInfo};
@@ -363,10 +363,10 @@ impl LowerCtx<'_> {
     }
 
     fn block(&mut self, cur: BlockId, l: u32) -> Result<BlockId, CompileError> {
-        let insts = &self.spv_fn.blocks[self.analysis.blk_by_label[&l]].insts;
+        let insts = &self.spv_fn.blocks[self.analysis.blk(l)].insts;
         let mut cur = cur;
         let body_len = insts.len().saturating_sub(1);
-        let resolved = self.phis_resolved.contains(&l);
+        let resolved = self.phis_resolved[l as usize];
         for inst in &insts[..body_len] {
             match inst.opcode {
                 spv::OPNOP | spv::OPVARIABLE | spv::OPSELECTIONMERGE | spv::OPLOOPMERGE => {}
@@ -379,7 +379,7 @@ impl LowerCtx<'_> {
                         )));
                     }
                     let v = self.get_val(cur, need_op(&inst.operands, 0, "OpPhi")?)?;
-                    self.vals.insert(res, v);
+                    self.set_val(res, v);
                 }
                 _ => cur = self.lower_inst(cur, inst)?,
             }
@@ -394,11 +394,11 @@ impl LowerCtx<'_> {
         edges: &[(u32, BlockId)],
         lin: &[(u32, BlockId)],
     ) -> Result<(), CompileError> {
-        self.phis_resolved.insert(l);
-        let insts = &self.spv_fn.blocks[self.analysis.blk_by_label[&l]].insts;
+        self.phis_resolved[l as usize] = true;
+        let insts = &self.spv_fn.blocks[self.analysis.blk(l)].insts;
         for inst in insts.iter().filter(|i| i.opcode == spv::OPPHI) {
             let res = need_result(inst, "OpPhi")?;
-            let dst = match self.vals.get(&res) {
+            let dst = match self.val(res) {
                 Some(LoweredVal::Scalar(d)) => *d,
                 _ => self.phi_dst(res),
             };
@@ -409,13 +409,13 @@ impl LowerCtx<'_> {
     }
 
     fn phi_dst(&mut self, res: u32) -> Val {
-        let bank = if self.analysis.div.ids.contains(&res) {
+        let bank = if self.analysis.div.is_divergent(res) {
             Bank::Vgpr
         } else {
             Bank::Sgpr
         };
         let dst = self.func.new_val(ValInfo { bank, width: 1 });
-        self.vals.insert(res, LoweredVal::Scalar(dst));
+        self.set_val(res, LoweredVal::Scalar(dst));
         dst
     }
 
@@ -452,7 +452,7 @@ impl LowerCtx<'_> {
     /// lowering placed in vector registers is read from the first active lane.
     fn divergent_cond(&mut self, cur: BlockId, cond: u32) -> Result<(Val, bool), CompileError> {
         let v = self.get_val(cur, cond)?.as_scalar()?;
-        if self.analysis.div.ids.contains(&cond) {
+        if self.analysis.div.is_divergent(cond) {
             return Ok((v, true));
         }
         let v = match self.func.info(v).bank {
@@ -726,8 +726,8 @@ impl LowerCtx<'_> {
     }
 
     fn header_phis(&mut self, header: u32) -> Vec<(Val, Vec<[u32; 2]>)> {
-        self.phis_resolved.insert(header);
-        let insts = &self.spv_fn.blocks[self.analysis.blk_by_label[&header]].insts;
+        self.phis_resolved[header as usize] = true;
+        let insts = &self.spv_fn.blocks[self.analysis.blk(header)].insts;
         let phis: Vec<_> = insts
             .iter()
             .filter(|i| i.opcode == spv::OPPHI)
@@ -786,7 +786,7 @@ impl LowerCtx<'_> {
             .cloned()
             .unwrap_or_default();
         let edges: Vec<BlockId> = {
-            let mut seen = HashSet::new();
+            let mut seen = BTreeSet::new();
             self.joins[exit]
                 .edges
                 .iter()
@@ -796,7 +796,7 @@ impl LowerCtx<'_> {
         };
         let own = matches!(lp.merge, Merge::Own(_));
         for id in ids {
-            let comps = match self.vals.get(&id) {
+            let comps = match self.val(id) {
                 Some(LoweredVal::Scalar(v)) => vec![*v],
                 Some(LoweredVal::Vec(vs)) => vs.clone(),
                 Some(LoweredVal::Ptr(_)) => {
@@ -825,7 +825,7 @@ impl LowerCtx<'_> {
                 self.func.blocks[at.0].phis.push(Phi { dst, incoming });
                 out.push(dst);
             }
-            self.vals.insert(id, LoweredVal::from_components(out));
+            self.set_val(id, LoweredVal::from_components(out));
         }
         Ok(())
     }

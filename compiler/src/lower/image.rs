@@ -34,7 +34,7 @@ impl LowerCtx<'_> {
                     dim: img.dim,
                     coherent: img.coherent,
                 };
-                self.vals.insert(res, LoweredVal::Ptr(ptr));
+                self.set_val(res, LoweredVal::Ptr(ptr));
                 Ok(())
             }
             spv::OPIMAGE => {
@@ -46,7 +46,7 @@ impl LowerCtx<'_> {
                     dim: img.dim,
                     coherent: img.coherent,
                 };
-                self.vals.insert(res, LoweredVal::Ptr(ptr));
+                self.set_val(res, LoweredVal::Ptr(ptr));
                 Ok(())
             }
             spv::OPIMAGEFETCH => self.image_fetch(blk, inst),
@@ -88,7 +88,7 @@ impl LowerCtx<'_> {
         let vs = (0..4)
             .map(|c| self.func.emit(blk, ValInfo::V1, Op::Extract(v, c)))
             .collect();
-        self.vals.insert(res, LoweredVal::Vec(vs));
+        self.set_val(res, LoweredVal::Vec(vs));
     }
 
     fn image_operands(inst: &SpvInst, at: usize) -> (u32, &[u32]) {
@@ -247,7 +247,7 @@ impl LowerCtx<'_> {
                 .collect();
             LoweredVal::Vec(vs)
         };
-        self.vals.insert(res, out);
+        self.set_val(res, out);
         Ok(())
     }
 

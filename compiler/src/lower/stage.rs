@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use super::{
     AddrExpr, LowerCtx, LoweredCompute, LoweredVal, Ptr, analyze_function, collect_referenced_ids,
 };
@@ -21,14 +19,14 @@ pub fn lower_compute(
 
     let mut sgprs = UserSgprs::default();
     let mut uses_grid_size = false;
-    let mut lds_offsets: HashMap<u32, u32> = HashMap::new();
+    let mut lds_offsets: Vec<Option<u32>> = vec![None; spv.id_count];
     let mut lds_bytes = 0u32;
 
-    let referenced_ids = collect_referenced_ids(spv_fn);
+    let referenced_ids = collect_referenced_ids(spv, spv_fn);
 
     for gvar in spv.globals.iter().flatten() {
         let gid = gvar.id;
-        if !referenced_ids.contains(&gid) {
+        if !referenced_ids[gid as usize] {
             continue;
         }
         let dec = spv.decoration(gid);
@@ -41,7 +39,7 @@ pub fn lower_compute(
                 };
                 let sz = spv.type_size_bytes(pointee)?;
                 lds_bytes = lds_bytes.next_multiple_of(4);
-                lds_offsets.insert(gid, lds_bytes);
+                lds_offsets[gid as usize] = Some(lds_bytes);
                 lds_bytes = lds_bytes
                     .checked_add(sz)
                     .ok_or_else(|| CompileError::new("LDS size overflow"))?;
@@ -258,7 +256,7 @@ impl LowerCtx<'_> {
                     {
                         let rsrc = self.get_or_load_buffer_rsrc(set, binding)?;
                         let coherent = dec.is_some_and(|d| d.coherent);
-                        self.vals.insert(
+                        self.set_val(
                             gid,
                             LoweredVal::Ptr(Ptr::Buffer {
                                 rsrc,
@@ -283,12 +281,12 @@ impl LowerCtx<'_> {
                         if let Some(ptr) =
                             self.bind_image_or_sampler(set, binding, pointee, coherent)?
                         {
-                            self.vals.insert(gid, LoweredVal::Ptr(ptr));
+                            self.set_val(gid, LoweredVal::Ptr(ptr));
                         }
                     }
                 }
                 spv::STORAGE_PUSHCONSTANT => {
-                    self.vals.insert(
+                    self.set_val(
                         gid,
                         LoweredVal::Ptr(Ptr::PushConst {
                             offset: AddrExpr::Const(0),
@@ -297,8 +295,8 @@ impl LowerCtx<'_> {
                     );
                 }
                 spv::STORAGE_WORKGROUP => {
-                    if let Some(&off) = self.lds_offsets.get(&gid) {
-                        self.vals.insert(
+                    if let Some(off) = self.lds_offsets.get(gid as usize).copied().flatten() {
+                        self.set_val(
                             gid,
                             LoweredVal::Ptr(Ptr::Workgroup {
                                 offset: AddrExpr::Const(off),
@@ -311,7 +309,7 @@ impl LowerCtx<'_> {
                     if let Some(init_id) = gvar.init
                         && let Some(elems) = self.extract_const_array(init_id)
                     {
-                        self.vals.insert(
+                        self.set_val(
                             gid,
                             LoweredVal::Ptr(Ptr::ConstArray {
                                 elems,
@@ -323,7 +321,7 @@ impl LowerCtx<'_> {
                 }
                 spv::STORAGE_INPUT => {
                     if let Some(bi) = dec.and_then(|d| d.builtin) {
-                        self.vals.insert(
+                        self.set_val(
                             gid,
                             LoweredVal::Ptr(Ptr::Builtin {
                                 builtin: bi,

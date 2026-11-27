@@ -7,13 +7,13 @@
 //! iterations. The analysis runs to a fixed point over the structured tree,
 //! because conditions decide joins and joins decide conditions.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::spirv::{SpvFunc, SpvModule};
 use crate::spirv_defs as spv;
 use crate::structure::{Body, End, Item, Merge, Target};
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Key {
     Label(u32),
     Latch(usize),
@@ -38,53 +38,67 @@ struct LoopJoins {
 }
 
 pub(super) struct Divergence {
-    pub ids: HashSet<u32>,
-    pub split_exit: HashSet<usize>,
-    pub live_out: HashMap<usize, Vec<u32>>,
+    pub ids: Vec<bool>,
+    pub split_exit: BTreeSet<usize>,
+    pub live_out: BTreeMap<usize, Vec<u32>>,
+}
+
+impl Divergence {
+    pub(super) fn is_divergent(&self, id: u32) -> bool {
+        self.ids.get(id as usize).copied().unwrap_or(false)
+    }
 }
 
 struct Walk<'a> {
     spv: &'a SpvModule,
-    blocks: HashMap<u32, usize>,
+    blocks: Vec<Option<usize>>,
     f: &'a SpvFunc,
-    ptr_root: HashMap<u32, u32>,
-    def_loops: HashMap<u32, Vec<usize>>,
-    label_loops: HashMap<u32, Vec<usize>>,
+    ptr_root: Vec<Option<u32>>,
+    def_loops: Vec<Vec<usize>>,
+    label_loops: Vec<Vec<usize>>,
     frames: Vec<Frame>,
-    loops: HashMap<usize, LoopJoins>,
-    construct_exit: HashMap<usize, Join>,
-    joins: HashSet<Key>,
-    ids: HashSet<u32>,
+    loops: BTreeMap<usize, LoopJoins>,
+    construct_exit: BTreeMap<usize, Join>,
+    joins: BTreeSet<Key>,
+    ids: Vec<bool>,
     changed: bool,
 }
 
 pub(super) fn analyze(spv: &SpvModule, f: &SpvFunc, tree: &Body) -> Divergence {
+    let n = spv.id_count;
+    let mut blocks = vec![None; n];
+    for (i, b) in f.blocks.iter().enumerate() {
+        if let Some(slot) = blocks.get_mut(b.label as usize) {
+            *slot = Some(i);
+        }
+    }
     let mut w = Walk {
         spv,
-        blocks: f
-            .blocks
-            .iter()
-            .enumerate()
-            .map(|(i, b)| (b.label, i))
-            .collect(),
+        blocks,
         f,
-        ptr_root: pointer_roots(f),
-        def_loops: HashMap::new(),
-        label_loops: HashMap::new(),
+        ptr_root: pointer_roots(n, f),
+        def_loops: vec![Vec::new(); n],
+        label_loops: vec![Vec::new(); n],
         frames: Vec::new(),
-        loops: HashMap::new(),
-        construct_exit: HashMap::new(),
-        joins: HashSet::new(),
+        loops: BTreeMap::new(),
+        construct_exit: BTreeMap::new(),
+        joins: BTreeSet::new(),
         ids: seed(spv),
         changed: true,
     };
     let mut stack = Vec::new();
     membership(tree, &mut stack, &mut w.label_loops);
     for b in &f.blocks {
-        let ls = w.label_loops.get(&b.label).cloned().unwrap_or_default();
+        let ls = w
+            .label_loops
+            .get(b.label as usize)
+            .cloned()
+            .unwrap_or_default();
         for inst in &b.insts {
-            if let Some(r) = inst.result {
-                w.def_loops.insert(r, ls.clone());
+            if let Some(r) = inst.result
+                && let Some(slot) = w.def_loops.get_mut(r as usize)
+            {
+                *slot = ls.clone();
             }
         }
     }
@@ -106,8 +120,8 @@ pub(super) fn analyze(spv: &SpvModule, f: &SpvFunc, tree: &Body) -> Divergence {
     }
 }
 
-fn seed(spv: &SpvModule) -> HashSet<u32> {
-    let mut ids = HashSet::new();
+fn seed(spv: &SpvModule) -> Vec<bool> {
+    let mut ids = vec![false; spv.id_count];
     for g in spv.globals.iter().flatten() {
         let gid = g.id;
         let bi = spv.decoration(gid).and_then(|d| d.builtin);
@@ -120,32 +134,36 @@ fn seed(spv: &SpvModule) -> HashSet<u32> {
         if (g.storage == spv::STORAGE_INPUT && !uniform_input)
             || g.storage == spv::STORAGE_WORKGROUP
         {
-            ids.insert(gid);
+            ids[gid as usize] = true;
         }
     }
     ids
 }
 
-fn pointer_roots(f: &SpvFunc) -> HashMap<u32, u32> {
-    let mut root = HashMap::new();
+fn pointer_roots(id_count: usize, f: &SpvFunc) -> Vec<Option<u32>> {
+    let mut root = vec![None; id_count];
     for b in &f.blocks {
         for inst in &b.insts {
             if matches!(inst.opcode, spv::OPACCESSCHAIN | spv::OPINBOUNDSACCESSCHAIN)
                 && let (Some(res), Some(&base)) = (inst.result, inst.operands.first())
             {
-                let r = root.get(&base).copied().unwrap_or(base);
-                root.insert(res, r);
+                let r = root.get(base as usize).copied().flatten().unwrap_or(base);
+                if let Some(slot) = root.get_mut(res as usize) {
+                    *slot = Some(r);
+                }
             }
         }
     }
     root
 }
 
-fn membership(b: &Body, stack: &mut Vec<usize>, out: &mut HashMap<u32, Vec<usize>>) {
+fn membership(b: &Body, stack: &mut Vec<usize>, out: &mut [Vec<usize>]) {
     for item in &b.items {
         match item {
             Item::Block(l) => {
-                out.insert(*l, stack.clone());
+                if let Some(slot) = out.get_mut(*l as usize) {
+                    *slot = stack.clone();
+                }
             }
             Item::If(i) => {
                 membership(&i.then, stack, out);
@@ -167,11 +185,14 @@ fn membership(b: &Body, stack: &mut Vec<usize>, out: &mut HashMap<u32, Vec<usize
 
 impl Walk<'_> {
     fn div(&self, id: u32) -> bool {
-        self.ids.contains(&id)
+        self.ids.get(id as usize).copied().unwrap_or(false)
     }
 
     fn mark(&mut self, id: u32) {
-        if self.ids.insert(id) {
+        if let Some(slot) = self.ids.get_mut(id as usize)
+            && !*slot
+        {
+            *slot = true;
             self.changed = true;
         }
     }
@@ -296,7 +317,10 @@ impl Walk<'_> {
 
     /// `o` used in block `at` was last set in an iteration that differs per lane.
     fn temporal(&self, o: u32, at: u32) -> bool {
-        let (Some(def), Some(here)) = (self.def_loops.get(&o), self.label_loops.get(&at)) else {
+        let (Some(def), Some(here)) = (
+            self.def_loops.get(o as usize),
+            self.label_loops.get(at as usize),
+        ) else {
             return false;
         };
         def.iter()
@@ -314,7 +338,7 @@ impl Walk<'_> {
     }
 
     fn block(&mut self, l: u32) {
-        let Some(&bi) = self.blocks.get(&l) else {
+        let Some(bi) = self.blocks.get(l as usize).copied().flatten() else {
             return;
         };
         let split = self.split_context();
@@ -326,7 +350,12 @@ impl Walk<'_> {
                     spv::OPIMAGEREAD => true,
                     spv::OPPHI => join_here || self.any_div(inst.operands.iter().step_by(2), l),
                     spv::OPLOAD => inst.operands.first().is_some_and(|&p| {
-                        let root = self.ptr_root.get(&p).copied().unwrap_or(p);
+                        let root = self
+                            .ptr_root
+                            .get(p as usize)
+                            .copied()
+                            .flatten()
+                            .unwrap_or(p);
                         let mem = self.spv.global(root).is_some_and(|g| {
                             matches!(
                                 g.storage,
@@ -353,7 +382,12 @@ impl Walk<'_> {
             } else if inst.opcode == spv::OPSTORE
                 && let (Some(&p), Some(&v)) = (inst.operands.first(), inst.operands.get(1))
             {
-                let root = self.ptr_root.get(&p).copied().unwrap_or(p);
+                let root = self
+                    .ptr_root
+                    .get(p as usize)
+                    .copied()
+                    .flatten()
+                    .unwrap_or(p);
                 if split || self.div(v) || self.temporal(v, l) || self.div(p) {
                     self.mark(root);
                 }
@@ -361,14 +395,17 @@ impl Walk<'_> {
         }
     }
 
-    fn live_out(&self) -> HashMap<usize, Vec<u32>> {
-        let mut out: HashMap<usize, Vec<u32>> = HashMap::new();
-        let mut seen: HashSet<(usize, u32)> = HashSet::new();
+    fn live_out(&self) -> BTreeMap<usize, Vec<u32>> {
+        let mut out: BTreeMap<usize, Vec<u32>> = BTreeMap::new();
+        let mut seen: BTreeSet<(usize, u32)> = BTreeSet::new();
         for b in &self.f.blocks {
-            let here = self.label_loops.get(&b.label).cloned().unwrap_or_default();
+            let here = self
+                .label_loops
+                .get(b.label as usize)
+                .map_or(&[][..], Vec::as_slice);
             for inst in &b.insts {
                 inst.visit_id_operands(|o| {
-                    let Some(def) = self.def_loops.get(&o) else {
+                    let Some(def) = self.def_loops.get(o as usize) else {
                         return;
                     };
                     for &k in def.iter().filter(|k| !here.contains(k)) {

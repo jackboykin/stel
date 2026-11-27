@@ -5,8 +5,6 @@
 //! out of a loop or switch, continue a loop, or take the loop's back edge.
 //! The tree holds exactly that, so lowering never rediscovers it from labels.
 
-use std::collections::{HashMap, HashSet};
-
 use crate::record::CompileError;
 use crate::spirv::{SpvFunc, SpvInst};
 use crate::spirv_defs as spv;
@@ -139,8 +137,8 @@ enum Dest {
 
 struct Builder<'a> {
     f: &'a SpvFunc,
-    idx: HashMap<u32, usize>,
-    seen: HashSet<u32>,
+    idx: Vec<Option<usize>>,
+    seen: Vec<bool>,
     /// Merge labels of every enclosing construct: a branch to one that is
     /// not a named jump leaves the structure.
     merges: Vec<u32>,
@@ -150,21 +148,26 @@ struct Builder<'a> {
 
 /// Build the tree of `f`. `sel_bits` gives the bit width of an integer id,
 /// needed to read `OpSwitch` literals.
-pub fn build(f: &SpvFunc, sel_bits: &dyn Fn(u32) -> Option<u32>) -> Result<Body, CompileError> {
+pub fn build(
+    f: &SpvFunc,
+    id_count: usize,
+    sel_bits: &dyn Fn(u32) -> Option<u32>,
+) -> Result<Body, CompileError> {
     let first = f
         .blocks
         .first()
         .ok_or_else(|| CompileError::new("function has no blocks"))?
         .label;
+    let mut idx = vec![None; id_count];
+    for (i, b) in f.blocks.iter().enumerate() {
+        if let Some(slot) = idx.get_mut(b.label as usize) {
+            *slot = Some(i);
+        }
+    }
     let mut b = Builder {
         f,
-        idx: f
-            .blocks
-            .iter()
-            .enumerate()
-            .map(|(i, b)| (b.label, i))
-            .collect(),
-        seen: HashSet::new(),
+        idx,
+        seen: vec![false; id_count],
         merges: Vec::new(),
         next_id: 0,
         sel_bits,
@@ -183,10 +186,12 @@ impl<'a> Builder<'a> {
     fn insts(&self, lbl: u32) -> Result<&'a [SpvInst], CompileError> {
         let i = self
             .idx
-            .get(&lbl)
+            .get(lbl as usize)
+            .copied()
+            .flatten()
             .ok_or_else(|| CompileError::new(format!("branch to unknown block %{lbl}")))?;
         let f: &'a SpvFunc = self.f;
-        Ok(&f.blocks[*i].insts)
+        Ok(&f.blocks[i].insts)
     }
 
     fn classify(&self, t: u32, s: &Scope) -> Result<Dest, CompileError> {
@@ -282,11 +287,12 @@ impl<'a> Builder<'a> {
                     }
                 }
             }
-            if !self.seen.insert(lbl) {
+            if self.seen[lbl as usize] {
                 return Err(CompileError::new(format!(
                     "block %{lbl} is reached twice: control flow is not structured"
                 )));
             }
+            self.seen[lbl as usize] = true;
             header = false;
             items.push(Item::Block(lbl));
             let sel = merge.filter(|m| m.opcode == spv::OPSELECTIONMERGE);

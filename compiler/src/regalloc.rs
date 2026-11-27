@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use crate::ir::{Bank, BlockId, Function, Op, Val};
 use crate::record::CompileError;
@@ -19,7 +19,7 @@ pub struct EdgeCopy {
 
 pub struct RegAlloc {
     pub loc: Vec<Option<PhysLoc>>,
-    pub edge_copies: HashMap<(BlockId, BlockId), Vec<EdgeCopy>>,
+    pub edge_copies: BTreeMap<(BlockId, BlockId), Vec<EdgeCopy>>,
     pub num_sgprs: u32,
     pub num_vgprs: u32,
     pub scratch_sgpr: u8,
@@ -209,7 +209,7 @@ pub fn allocate(func: &Function) -> Result<RegAlloc, CompileError> {
     let scratch_sgpr = scratch_sgpr_u32 as u8;
     let scratch_vgpr = scratch_vgpr_u32 as u8;
 
-    let mut edge_copies: HashMap<(BlockId, BlockId), Vec<EdgeCopy>> = HashMap::new();
+    let mut edge_copies: BTreeMap<(BlockId, BlockId), Vec<EdgeCopy>> = BTreeMap::new();
     let mut used_scratch_s = false;
     let mut used_scratch_v = false;
 
@@ -218,7 +218,7 @@ pub fn allocate(func: &Function) -> Result<RegAlloc, CompileError> {
             continue;
         }
         let succ = BlockId(bi);
-        let mut by_pred: HashMap<BlockId, Vec<(PhysLoc, PhysLoc, u8)>> = HashMap::new();
+        let mut by_pred: BTreeMap<BlockId, Vec<(PhysLoc, PhysLoc, u8)>> = BTreeMap::new();
         for phi in &blk.phis {
             let Some(dst_loc) = loc[phi.dst.0 as usize] else {
                 continue;

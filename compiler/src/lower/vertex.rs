@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use super::{
     LowerCtx, LoweredVal, LoweredVertex, Ptr, analyze_function, collect_referenced_ids,
     spv_scalar_count,
@@ -17,7 +15,7 @@ pub fn lower_vertex(
     layout: &PipelineLayoutDesc,
 ) -> Result<LoweredVertex, CompileError> {
     let (_, spv_fn) = entry_point(spv, spv::EXEC_MODEL_VERTEX, "vertex", entry_name)?;
-    let referenced_ids = collect_referenced_ids(spv_fn);
+    let referenced_ids = collect_referenced_ids(spv, spv_fn);
 
     let mut sgprs = UserSgprs::default();
     let mut uses_vertex_index = false;
@@ -28,7 +26,7 @@ pub fn lower_vertex(
 
     for gvar in spv.globals.iter().flatten() {
         let gid = gvar.id;
-        if !referenced_ids.contains(&gid) {
+        if !referenced_ids[gid as usize] {
             continue;
         }
         let dec = spv.decoration(gid);
@@ -122,7 +120,7 @@ pub fn lower_vertex(
         layout,
         &mut func,
         analysis,
-        HashMap::new(),
+        Vec::new(),
         ud.push,
     );
     ctx.lower_vertex_entry(&ud, &input_locs, &output_locs)?;
@@ -321,8 +319,7 @@ impl LowerCtx<'_> {
                     })
                     .collect()
             };
-            self.vals
-                .insert(gid, LoweredVal::Ptr(Ptr::StageInput { vals, comp: None }));
+            self.set_val(gid, LoweredVal::Ptr(Ptr::StageInput { vals, comp: None }));
         }
 
         let pos_slot = self.alloc_local_var(es_setup_blk, Bank::Vgpr, 4, Some(0));
@@ -337,7 +334,7 @@ impl LowerCtx<'_> {
                 Some(SpvType::Pointer { pointee, .. }) => *pointee,
                 _ => 0,
             };
-            self.vals.insert(
+            self.set_val(
                 gid,
                 LoweredVal::Ptr(Ptr::LocalVar {
                     slot,
@@ -350,7 +347,7 @@ impl LowerCtx<'_> {
 
         for gvar in self.spv.globals.iter().flatten() {
             let gid = gvar.id;
-            if gvar.storage != spv::STORAGE_OUTPUT || self.vals.contains_key(&gid) {
+            if gvar.storage != spv::STORAGE_OUTPUT || self.val(gid).is_some() {
                 continue;
             }
             let pointee = match self.spv.ty(gvar.ptr_ty) {
@@ -359,7 +356,7 @@ impl LowerCtx<'_> {
             };
             let dec = self.spv.decoration(gid);
             if dec.and_then(|d| d.builtin) == Some(spv::BUILTIN_POSITION) {
-                self.vals.insert(
+                self.set_val(
                     gid,
                     LoweredVal::Ptr(Ptr::LocalVar {
                         slot: pos_slot,
@@ -368,7 +365,7 @@ impl LowerCtx<'_> {
                     }),
                 );
             } else if matches!(self.spv.ty(pointee), Some(SpvType::Struct { .. })) {
-                self.vals.insert(
+                self.set_val(
                     gid,
                     LoweredVal::Ptr(Ptr::OutputStruct { struct_ty: pointee }),
                 );

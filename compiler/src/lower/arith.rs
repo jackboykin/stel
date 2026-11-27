@@ -452,7 +452,7 @@ impl LowerCtx<'_> {
                 _ => axis(x),
             });
         }
-        self.vals.insert(res, LoweredVal::from_components(out));
+        self.set_val(res, LoweredVal::from_components(out));
         Ok(())
     }
 }

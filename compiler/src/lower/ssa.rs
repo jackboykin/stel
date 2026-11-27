@@ -36,7 +36,7 @@ impl LowerCtx<'_> {
         init_blk: BlockId,
         first_lbl: u32,
     ) -> Result<(), CompileError> {
-        let first_spv = &self.spv_fn.blocks[self.analysis.blk_by_label[&first_lbl]];
+        let first_spv = &self.spv_fn.blocks[self.analysis.blk(first_lbl)];
         for inst in &first_spv.insts {
             if inst.opcode == spv::OPVARIABLE
                 && let (Some(ty), Some(res)) = (inst.ty, inst.result)
@@ -49,7 +49,7 @@ impl LowerCtx<'_> {
                     if let Some(init_id) = inst.operands.get(1).copied()
                         && let Some(elems) = self.extract_const_array(init_id)
                     {
-                        self.vals.insert(
+                        self.set_val(
                             res,
                             LoweredVal::Ptr(Ptr::ConstArray {
                                 elems,
@@ -59,7 +59,7 @@ impl LowerCtx<'_> {
                         );
                         continue;
                     }
-                    self.vals.insert(
+                    self.set_val(
                         res,
                         LoweredVal::Ptr(Ptr::ConstArray {
                             elems: Vec::new(),
@@ -70,14 +70,13 @@ impl LowerCtx<'_> {
                     continue;
                 }
                 let comps = self.flat_components(pointee)?;
-                let bank = if self.analysis.div.ids.contains(&res) {
+                let bank = if self.analysis.div.is_divergent(res) {
                     Bank::Vgpr
                 } else {
                     Bank::Sgpr
                 };
                 let slot = self.alloc_local_var(init_blk, bank, comps, None);
-                self.local_var_id_to_slot.insert(res, slot);
-                self.vals.insert(
+                self.set_val(
                     res,
                     LoweredVal::Ptr(Ptr::LocalVar {
                         slot,

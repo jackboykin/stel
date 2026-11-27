@@ -84,7 +84,7 @@ impl LowerCtx<'_> {
             .emit(blk, ValInfo::S1, Op::Bin(BinOp::Sub, bytes, start));
         let stride = self.emit_const_s(blk, stride);
         let len = self.lower_bin_elem(blk, spv::OPUDIV, past, stride)?;
-        self.vals.insert(res, LoweredVal::Scalar(len));
+        self.set_val(res, LoweredVal::Scalar(len));
         Ok(())
     }
 

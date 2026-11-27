@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ir::{Bank, BinOp, BlockId, CmpOp, Function, Op, Val, ValInfo};
 use crate::record::{
@@ -149,12 +149,14 @@ fn spv_scalar_count(spv: &SpvModule, ty_id: u32) -> Result<usize, CompileError> 
     }
 }
 
-fn collect_referenced_ids(f: &SpvFunc) -> HashSet<u32> {
-    let mut set = HashSet::new();
+fn collect_referenced_ids(spv: &SpvModule, f: &SpvFunc) -> Vec<bool> {
+    let mut set = vec![false; spv.id_count];
     for b in &f.blocks {
         for inst in &b.insts {
             inst.visit_id_operands(|op| {
-                set.insert(op);
+                if let Some(slot) = set.get_mut(op as usize) {
+                    *slot = true;
+                }
             });
         }
     }
@@ -162,9 +164,15 @@ fn collect_referenced_ids(f: &SpvFunc) -> HashSet<u32> {
 }
 
 struct Analysis {
-    blk_by_label: HashMap<u32, usize>,
+    blk_by_label: Vec<Option<usize>>,
     div: divergence::Divergence,
     tree: Option<Body>,
+}
+
+impl Analysis {
+    fn blk(&self, label: u32) -> usize {
+        self.blk_by_label[label as usize].expect("label validated by structure")
+    }
 }
 
 #[inline]
@@ -187,29 +195,34 @@ fn need_ty(inst: &SpvInst, what: &str) -> Result<u32, CompileError> {
 }
 
 fn analyze_function(spv: &SpvModule, f: &SpvFunc) -> Result<Analysis, CompileError> {
-    let blk_by_label = f
-        .blocks
-        .iter()
-        .enumerate()
-        .map(|(i, b)| (b.label, i))
-        .collect();
-    let types: HashMap<u32, u32> = f
-        .blocks
-        .iter()
-        .flat_map(|b| b.insts.iter())
-        .filter_map(|i| Some((i.result?, i.ty?)))
-        .collect();
+    let mut blk_by_label = vec![None; spv.id_count];
+    for (i, b) in f.blocks.iter().enumerate() {
+        if let Some(slot) = blk_by_label.get_mut(b.label as usize) {
+            *slot = Some(i);
+        }
+    }
+    let mut types = vec![None; spv.id_count];
+    for b in &f.blocks {
+        for i in &b.insts {
+            if let (Some(r), Some(ty)) = (i.result, i.ty)
+                && let Some(slot) = types.get_mut(r as usize)
+            {
+                *slot = Some(ty);
+            }
+        }
+    }
     let bits = |id: u32| {
         let ty = types
-            .get(&id)
+            .get(id as usize)
             .copied()
+            .flatten()
             .or_else(|| spv.constant(id).map(|c| c.ty))?;
         match spv.ty(ty) {
             Some(SpvType::Int { bits, .. }) => Some(*bits),
             _ => None,
         }
     };
-    let tree = structure::build(f, &bits)?;
+    let tree = structure::build(f, spv.id_count, &bits)?;
     let div = divergence::analyze(spv, f, &tree);
     Ok(Analysis {
         blk_by_label,
@@ -224,17 +237,17 @@ struct LowerCtx<'a> {
     layout: &'a PipelineLayoutDesc,
     func: &'a mut Function,
     analysis: Analysis,
-    lds_offsets: HashMap<u32, u32>,
+    lds_offsets: Vec<Option<u32>>,
     push_loc: PushLoc,
     entry_blk: BlockId,
     exit_blk: BlockId,
-    vals: HashMap<u32, LoweredVal>,
+    vals: Vec<Option<LoweredVal>>,
     set_va_sgprs: [Option<Val>; MAX_SETS],
     push_inline_sgprs: Vec<Val>,
     push_indirect_va: Option<Val>,
     grid_size_sgpr: Option<Val>,
-    buf_rsrc_cache: HashMap<(u32, u32), Val>,
-    img_rsrc_cache: HashMap<(u32, u32), Val>,
+    buf_rsrc_cache: BTreeMap<(u32, u32), Val>,
+    img_rsrc_cache: BTreeMap<(u32, u32), Val>,
     local_id_packed: Option<Val>,
     workgroup_id_vals: [Option<Val>; 3],
     vs_vertex_index: Option<Val>,
@@ -248,15 +261,14 @@ struct LowerCtx<'a> {
     /// neighbours' values exist for implicit derivatives.
     whole_quads: bool,
     local_vars: Vec<LocalVarInfo>,
-    local_var_id_to_slot: HashMap<u32, usize>,
     /// Per `(block, slot, comp)` current SSA value (Braun et al. SSA construction).
-    var_defs: HashMap<(BlockId, usize, usize), Val>,
-    incomplete_phis: HashMap<BlockId, Vec<(Val, usize, usize)>>,
-    sealed: HashSet<BlockId>,
+    var_defs: BTreeMap<(BlockId, usize, usize), Val>,
+    incomplete_phis: BTreeMap<BlockId, Vec<(Val, usize, usize)>>,
+    sealed: BTreeSet<BlockId>,
     /// Linear predecessors: the branches the program takes.
-    ir_preds: HashMap<BlockId, Vec<BlockId>>,
+    ir_preds: BTreeMap<BlockId, Vec<BlockId>>,
     /// Logical predecessors: the edges lanes take (see `flow`).
-    lpreds: HashMap<BlockId, Vec<BlockId>>,
+    lpreds: BTreeMap<BlockId, Vec<BlockId>>,
     placed: Vec<BlockId>,
     layout_base: usize,
     joins: Vec<flow::Join>,
@@ -264,11 +276,11 @@ struct LowerCtx<'a> {
     /// Where the program goes once every lane of the current region has left.
     /// (block, whether it sets exec outright rather than ORing into it).
     resume: Vec<(BlockId, bool)>,
-    loop_joins: HashMap<usize, flow::LoopJoins>,
-    switch_exits: HashMap<usize, usize>,
+    loop_joins: BTreeMap<usize, flow::LoopJoins>,
+    switch_exits: BTreeMap<usize, usize>,
     bank_log: Vec<usize>,
-    zero_vals: HashSet<Val>,
-    phis_resolved: HashSet<u32>,
+    zero_vals: BTreeSet<Val>,
+    phis_resolved: Vec<bool>,
 }
 
 impl<'a> LowerCtx<'a> {
@@ -278,9 +290,10 @@ impl<'a> LowerCtx<'a> {
         layout: &'a PipelineLayoutDesc,
         func: &'a mut Function,
         analysis: Analysis,
-        lds_offsets: HashMap<u32, u32>,
+        lds_offsets: Vec<Option<u32>>,
         push_loc: PushLoc,
     ) -> Self {
+        let id_count = spv.id_count;
         Self {
             spv,
             spv_fn,
@@ -291,13 +304,13 @@ impl<'a> LowerCtx<'a> {
             push_loc,
             entry_blk: BlockId(0),
             exit_blk: BlockId(0),
-            vals: HashMap::new(),
+            vals: vec![None; id_count],
             set_va_sgprs: [None; MAX_SETS],
             push_inline_sgprs: Vec::new(),
             push_indirect_va: None,
             grid_size_sgpr: None,
-            buf_rsrc_cache: HashMap::new(),
-            img_rsrc_cache: HashMap::new(),
+            buf_rsrc_cache: BTreeMap::new(),
+            img_rsrc_cache: BTreeMap::new(),
             local_id_packed: None,
             workgroup_id_vals: [None; 3],
             vs_vertex_index: None,
@@ -309,22 +322,31 @@ impl<'a> LowerCtx<'a> {
             view_index: None,
             whole_quads: false,
             local_vars: Vec::new(),
-            local_var_id_to_slot: HashMap::new(),
-            var_defs: HashMap::new(),
-            incomplete_phis: HashMap::new(),
-            sealed: HashSet::new(),
-            ir_preds: HashMap::new(),
-            lpreds: HashMap::new(),
+            var_defs: BTreeMap::new(),
+            incomplete_phis: BTreeMap::new(),
+            sealed: BTreeSet::new(),
+            ir_preds: BTreeMap::new(),
+            lpreds: BTreeMap::new(),
             placed: Vec::new(),
             layout_base: 0,
             joins: Vec::new(),
             frames: Vec::new(),
             resume: Vec::new(),
-            loop_joins: HashMap::new(),
-            switch_exits: HashMap::new(),
+            loop_joins: BTreeMap::new(),
+            switch_exits: BTreeMap::new(),
             bank_log: Vec::new(),
-            zero_vals: HashSet::new(),
-            phis_resolved: HashSet::new(),
+            zero_vals: BTreeSet::new(),
+            phis_resolved: vec![false; id_count],
+        }
+    }
+
+    fn val(&self, id: u32) -> Option<&LoweredVal> {
+        self.vals.get(id as usize).and_then(Option::as_ref)
+    }
+
+    fn set_val(&mut self, id: u32, v: LoweredVal) {
+        if let Some(slot) = self.vals.get_mut(id as usize) {
+            *slot = Some(v);
         }
     }
 
@@ -499,7 +521,7 @@ impl<'a> LowerCtx<'a> {
     }
 
     fn get_val(&mut self, blk: BlockId, id: u32) -> Result<LoweredVal, CompileError> {
-        if let Some(v) = self.vals.get(&id) {
+        if let Some(v) = self.val(id) {
             return Ok(v.clone());
         }
         if let Some(c) = self.spv.constant(id).cloned() {
@@ -550,12 +572,12 @@ impl<'a> LowerCtx<'a> {
                 let n = self.scalar_component_count(ty)?;
                 if n == 1 {
                     let v = self.func.emit(blk, ValInfo::S1, Op::Undef);
-                    self.vals.insert(res, LoweredVal::Scalar(v));
+                    self.set_val(res, LoweredVal::Scalar(v));
                 } else {
                     let vs = (0..n)
                         .map(|_| self.func.emit(blk, ValInfo::S1, Op::Undef))
                         .collect();
-                    self.vals.insert(res, LoweredVal::Vec(vs));
+                    self.set_val(res, LoweredVal::Vec(vs));
                 }
             }
             spv::OPACCESSCHAIN | spv::OPINBOUNDSACCESSCHAIN => {
@@ -568,7 +590,7 @@ impl<'a> LowerCtx<'a> {
                 };
                 let indices = &inst.operands[1..];
                 let new_ptr = self.lower_access_chain(blk, ptr, indices)?;
-                self.vals.insert(res, LoweredVal::Ptr(new_ptr));
+                self.set_val(res, LoweredVal::Ptr(new_ptr));
             }
             spv::OPLOAD => {
                 let res = need_result(inst, "OpLoad")?;
@@ -579,7 +601,7 @@ impl<'a> LowerCtx<'a> {
                     _ => return Err(CompileError::new("OpLoad operand is not a pointer")),
                 };
                 let loaded = self.lower_load(blk, ptr, res_ty)?;
-                self.vals.insert(res, loaded);
+                self.set_val(res, loaded);
             }
             spv::OPSTORE => {
                 let ptr_id = need_op(&inst.operands, 0, "OpStore")?;
@@ -594,7 +616,7 @@ impl<'a> LowerCtx<'a> {
                             "array local variable only supports constant array initializers",
                         )
                     })?;
-                    self.vals.insert(
+                    self.set_val(
                         ptr_id,
                         LoweredVal::Ptr(Ptr::ConstArray {
                             elems,
@@ -642,7 +664,7 @@ impl<'a> LowerCtx<'a> {
                             .emit(blk, ValInfo::V1, Op::Bin(BinOp::MulF, v, sc))
                     })
                     .collect();
-                self.vals.insert(res, LoweredVal::Vec(out));
+                self.set_val(res, LoweredVal::Vec(out));
             }
             spv::OPCOMPOSITECONSTRUCT => {
                 let res = need_result(inst, "OpCompositeConstruct")?;
@@ -650,7 +672,7 @@ impl<'a> LowerCtx<'a> {
                 for &oid in &inst.operands {
                     comps.extend(self.get_val(blk, oid)?.as_components()?);
                 }
-                self.vals.insert(res, LoweredVal::Vec(comps));
+                self.set_val(res, LoweredVal::Vec(comps));
             }
             spv::OPCOMPOSITEEXTRACT => {
                 let res = need_result(inst, "OpCompositeExtract")?;
@@ -660,7 +682,7 @@ impl<'a> LowerCtx<'a> {
                 let v = *comps
                     .get(idx)
                     .ok_or_else(|| CompileError::new("OpCompositeExtract index out of bounds"))?;
-                self.vals.insert(res, LoweredVal::Scalar(v));
+                self.set_val(res, LoweredVal::Scalar(v));
             }
             spv::OPCOMPOSITEINSERT => {
                 let res = need_result(inst, "OpCompositeInsert")?;
@@ -673,7 +695,7 @@ impl<'a> LowerCtx<'a> {
                     return Err(CompileError::new("OpCompositeInsert index out of bounds"));
                 }
                 comps[idx] = elem;
-                self.vals.insert(res, LoweredVal::Vec(comps));
+                self.set_val(res, LoweredVal::Vec(comps));
             }
             spv::OPVECTORSHUFFLE => {
                 let res = need_result(inst, "OpVectorShuffle")?;
@@ -693,13 +715,13 @@ impl<'a> LowerCtx<'a> {
                     };
                     out.push(v);
                 }
-                self.vals.insert(res, LoweredVal::Vec(out));
+                self.set_val(res, LoweredVal::Vec(out));
             }
             spv::OPBITCAST => {
                 let res = need_result(inst, "OpBitcast")?;
                 let src_id = need_op(&inst.operands, 0, "OpBitcast")?;
                 let v = self.get_val(blk, src_id)?;
-                self.vals.insert(res, v);
+                self.set_val(res, v);
             }
             spv::OPCONTROLBARRIER => {
                 let exec_scope = inst
@@ -725,14 +747,14 @@ impl<'a> LowerCtx<'a> {
                 let ext_op = need_op(&inst.operands, 1, "OpExtInst")?;
                 let args = &inst.operands[2..];
                 let out = self.lower_glsl450(blk, ext_op, args)?;
-                self.vals.insert(res, out);
+                self.set_val(res, out);
             }
             _ => {
                 let res = inst.result.ok_or_else(|| {
                     CompileError::new(format!("unsupported void spir-v opcode {op}"))
                 })?;
                 let out = self.lower_alu(blk, op, &inst.operands)?;
-                self.vals.insert(res, out);
+                self.set_val(res, out);
             }
         }
         Ok(blk)

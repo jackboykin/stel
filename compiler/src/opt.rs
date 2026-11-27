@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::BTreeMap;
 
 use crate::ir::{Bank, BinOp, Function, Inst, Op, Val, ValInfo};
 
@@ -12,20 +12,21 @@ pub fn optimize(func: &mut Function) {
 }
 
 fn fold_constants_and_offsets(func: &mut Function) {
-    let mut consts: HashMap<Val, u32> = HashMap::new();
-    let mut copies: HashMap<Val, Val> = HashMap::new();
-    let mut add_const: HashMap<Val, (Val, u32)> = HashMap::new();
+    let n = func.values.len();
+    let mut consts: Vec<Option<u32>> = vec![None; n];
+    let mut copies: Vec<Option<Val>> = vec![None; n];
+    let mut add_const: Vec<Option<(Val, u32)>> = vec![None; n];
     // Track `v = x << k` (constant shift) and block-local `(base, k) -> val(base << k)`
     // so `((base + C) << k)` folds into `(base << k)` + byte offset `(C << k)` without
     // ever reusing a shift across non-dominating sibling branches.
-    let mut shifted_add: HashMap<Val, (Val, u32, u32)> = HashMap::new();
-    let mut combines: HashMap<Val, Vec<Val>> = HashMap::new();
+    let mut shifted_add: Vec<Option<(Val, u32, u32)>> = vec![None; n];
+    let mut combines: Vec<Option<Vec<Val>>> = vec![None; n];
 
     for blk in &mut func.blocks {
-        let mut base_shift: HashMap<(Val, u32), Val> = HashMap::new();
+        let mut base_shift: BTreeMap<(Val, u32), Val> = BTreeMap::new();
         for inst in &mut blk.insts {
             inst.op.map_uses(|u| {
-                while let Some(&src) = copies.get(u) {
+                while let Some(src) = copies[u.0 as usize] {
                     if func.values[src.0 as usize].bank == func.values[u.0 as usize].bank {
                         *u = src;
                     } else {
@@ -35,7 +36,7 @@ fn fold_constants_and_offsets(func: &mut Function) {
             });
 
             if let Op::Extract(tup, idx) = inst.op
-                && let Some(elems) = combines.get(&tup)
+                && let Some(elems) = &combines[tup.0 as usize]
                 && let Some(&e) = elems.get(idx as usize)
             {
                 inst.op = Op::Copy(e);
@@ -44,20 +45,20 @@ fn fold_constants_and_offsets(func: &mut Function) {
             match &mut inst.op {
                 Op::BufferLoad { voff, offset, .. } | Op::BufferStore { voff, offset, .. } => {
                     if let Some(vo) = *voff {
-                        if let Some(&c) = consts.get(&vo)
+                        if let Some(c) = consts[vo.0 as usize]
                             && let Some(sum) = offset.checked_add(c)
                             && sum < (1 << 24)
                         {
                             *offset = sum;
                             *voff = None;
-                        } else if let Some(&(base, c)) = add_const.get(&vo)
+                        } else if let Some((base, c)) = add_const[vo.0 as usize]
                             && func.values[base.0 as usize].bank == Bank::Vgpr
                             && let Some(sum) = offset.checked_add(c)
                             && sum < (1 << 24)
                         {
                             *offset = sum;
                             *voff = Some(base);
-                        } else if let Some(&(base, k, byte_add)) = shifted_add.get(&vo)
+                        } else if let Some((base, k, byte_add)) = shifted_add[vo.0 as usize]
                             && let Some(&bs) = base_shift.get(&(base, k))
                             && func.values[bs.0 as usize].bank == Bank::Vgpr
                             && let Some(sum) = offset.checked_add(byte_add)
@@ -72,130 +73,127 @@ fn fold_constants_and_offsets(func: &mut Function) {
             }
 
             let Some(dst) = inst.dst else { continue };
-            let bank = func.values[dst.0 as usize].bank;
+            let di = dst.0 as usize;
+            let bank = func.values[di].bank;
 
             match inst.op.clone() {
                 Op::Const(c) => {
-                    consts.insert(dst, c);
+                    consts[di] = Some(c);
                 }
                 Op::Copy(s) => {
-                    if let Some(&c) = consts.get(&s) {
-                        consts.insert(dst, c);
+                    if let Some(c) = consts[s.0 as usize] {
+                        consts[di] = Some(c);
                         inst.op = Op::Const(c);
                     } else {
-                        copies.insert(dst, s);
-                        if let Some(&ac) = add_const.get(&s) {
-                            add_const.insert(dst, ac);
+                        copies[di] = Some(s);
+                        if let Some(ac) = add_const[s.0 as usize] {
+                            add_const[di] = Some(ac);
                         }
                     }
                 }
                 Op::Combine(vs) => {
-                    combines.insert(dst, vs);
+                    combines[di] = Some(vs);
                 }
                 Op::Bin(BinOp::Add, a, b) => {
-                    match (consts.get(&a).copied(), consts.get(&b).copied()) {
+                    match (consts[a.0 as usize], consts[b.0 as usize]) {
                         (Some(ca), Some(cb)) => {
                             let v = ca.wrapping_add(cb);
                             inst.op = Op::Const(v);
-                            consts.insert(dst, v);
+                            consts[di] = Some(v);
                         }
                         (Some(0), None) => {
                             inst.op = Op::Copy(b);
-                            copies.insert(dst, b);
+                            copies[di] = Some(b);
                         }
                         (None, Some(0)) => {
                             inst.op = Op::Copy(a);
-                            copies.insert(dst, a);
+                            copies[di] = Some(a);
                         }
                         (Some(ca), None) => {
-                            add_const.insert(dst, (b, ca));
+                            add_const[di] = Some((b, ca));
                         }
                         (None, Some(cb)) => {
-                            add_const.insert(dst, (a, cb));
+                            add_const[di] = Some((a, cb));
                         }
                         _ => {}
                     }
                 }
                 Op::Bin(BinOp::Sub, a, b) => {
-                    if let (Some(ca), Some(cb)) = (consts.get(&a).copied(), consts.get(&b).copied())
-                    {
+                    if let (Some(ca), Some(cb)) = (consts[a.0 as usize], consts[b.0 as usize]) {
                         let v = ca.wrapping_sub(cb);
                         inst.op = Op::Const(v);
-                        consts.insert(dst, v);
-                    } else if consts.get(&b) == Some(&0) {
+                        consts[di] = Some(v);
+                    } else if consts[b.0 as usize] == Some(0) {
                         inst.op = Op::Copy(a);
-                        copies.insert(dst, a);
+                        copies[di] = Some(a);
                     }
                 }
                 Op::Bin(BinOp::Mul, a, b) => {
-                    match (consts.get(&a).copied(), consts.get(&b).copied()) {
+                    match (consts[a.0 as usize], consts[b.0 as usize]) {
                         (Some(ca), Some(cb)) => {
                             let v = ca.wrapping_mul(cb);
                             inst.op = Op::Const(v);
-                            consts.insert(dst, v);
+                            consts[di] = Some(v);
                         }
                         (Some(0), _) | (_, Some(0)) => {
                             inst.op = Op::Const(0);
-                            consts.insert(dst, 0);
+                            consts[di] = Some(0);
                         }
                         (Some(1), None) => {
                             inst.op = Op::Copy(b);
-                            copies.insert(dst, b);
+                            copies[di] = Some(b);
                         }
                         (None, Some(1)) => {
                             inst.op = Op::Copy(a);
-                            copies.insert(dst, a);
+                            copies[di] = Some(a);
                         }
                         _ => {}
                     }
                 }
                 Op::Bin(BinOp::Shl, a, b) => {
-                    if let (Some(ca), Some(cb)) = (consts.get(&a).copied(), consts.get(&b).copied())
-                    {
+                    if let (Some(ca), Some(cb)) = (consts[a.0 as usize], consts[b.0 as usize]) {
                         let v = ca.wrapping_shl(cb & 31);
                         inst.op = Op::Const(v);
-                        consts.insert(dst, v);
-                    } else if consts.get(&b) == Some(&0) {
+                        consts[di] = Some(v);
+                    } else if consts[b.0 as usize] == Some(0) {
                         inst.op = Op::Copy(a);
-                        copies.insert(dst, a);
-                    } else if let Some(k) = consts.get(&b).copied()
+                        copies[di] = Some(a);
+                    } else if let Some(k) = consts[b.0 as usize]
                         && k < 31
                     {
-                        if let Some(&(base, c)) = add_const.get(&a) {
+                        if let Some((base, c)) = add_const[a.0 as usize] {
                             if let Some(byte_add) = c.checked_shl(k) {
-                                shifted_add.insert(dst, (base, k, byte_add));
+                                shifted_add[di] = Some((base, k, byte_add));
                             }
                         } else if let Some(&prev) = base_shift.get(&(a, k))
                             && func.values[prev.0 as usize].bank == bank
                         {
                             inst.op = Op::Copy(prev);
-                            copies.insert(dst, prev);
+                            copies[di] = Some(prev);
                         } else {
                             base_shift.insert((a, k), dst);
                         }
                     }
                 }
                 Op::Bin(BinOp::AddF, a, b) if bank == Bank::Vgpr => {
-                    if let (Some(ca), Some(cb)) = (consts.get(&a).copied(), consts.get(&b).copied())
-                    {
+                    if let (Some(ca), Some(cb)) = (consts[a.0 as usize], consts[b.0 as usize]) {
                         let v = (f32::from_bits(ca) + f32::from_bits(cb)).to_bits();
                         inst.op = Op::Const(v);
-                        consts.insert(dst, v);
+                        consts[di] = Some(v);
                     }
                 }
                 Op::Bin(BinOp::MulF, a, b) if bank == Bank::Vgpr => {
-                    if let (Some(ca), Some(cb)) = (consts.get(&a).copied(), consts.get(&b).copied())
-                    {
+                    if let (Some(ca), Some(cb)) = (consts[a.0 as usize], consts[b.0 as usize]) {
                         let v = (f32::from_bits(ca) * f32::from_bits(cb)).to_bits();
                         inst.op = Op::Const(v);
-                        consts.insert(dst, v);
+                        consts[di] = Some(v);
                     }
                 }
                 _ => {}
             }
         }
         blk.term.map_uses(|u| {
-            while let Some(&src) = copies.get(u) {
+            while let Some(src) = copies[u.0 as usize] {
                 if func.values[src.0 as usize].bank == func.values[u.0 as usize].bank {
                     *u = src;
                 } else {
@@ -352,9 +350,9 @@ fn hoist_loads(func: &mut Function) {
                 i += 1;
                 continue;
             }
-            let mut deps = HashSet::new();
+            let mut deps = Vec::new();
             blk.insts[i].op.visit_uses(|u| {
-                deps.insert(u);
+                deps.push(u);
             });
             let mut target = i;
             let mut k = i;
@@ -414,54 +412,50 @@ fn sink_stores(func: &mut Function) {
 }
 
 fn dce(func: &mut Function) {
-    let mut used: HashSet<Val> = HashSet::new();
+    let n = func.values.len();
+    let mut used: Vec<bool> = vec![false; n];
     let mut worklist: Vec<Val> = Vec::new();
-    let mut def_map: HashMap<Val, (usize, usize)> = HashMap::new();
-    let mut phi_map: HashMap<Val, (usize, usize)> = HashMap::new();
+    let mut def_map: Vec<Option<(usize, usize)>> = vec![None; n];
+    let mut phi_map: Vec<Option<(usize, usize)>> = vec![None; n];
+
+    let mark = |u: Val, used: &mut [bool], worklist: &mut Vec<Val>| {
+        if !used[u.0 as usize] {
+            used[u.0 as usize] = true;
+            worklist.push(u);
+        }
+    };
 
     for (bi, blk) in func.blocks.iter().enumerate() {
         for (pi, phi) in blk.phis.iter().enumerate() {
-            phi_map.insert(phi.dst, (bi, pi));
+            phi_map[phi.dst.0 as usize] = Some((bi, pi));
         }
         for (ii, inst) in blk.insts.iter().enumerate() {
             if let Some(d) = inst.dst {
-                def_map.insert(d, (bi, ii));
+                def_map[d.0 as usize] = Some((bi, ii));
             }
             if inst.op.has_side_effects() {
-                inst.op.visit_uses(|u| {
-                    if used.insert(u) {
-                        worklist.push(u);
-                    }
-                });
+                inst.op.visit_uses(|u| mark(u, &mut used, &mut worklist));
             }
         }
-        blk.term.visit_uses(|u| {
-            if used.insert(u) {
-                worklist.push(u);
-            }
-        });
+        blk.term.visit_uses(|u| mark(u, &mut used, &mut worklist));
     }
 
     while let Some(v) = worklist.pop() {
-        if let Some(&(bi, ii)) = def_map.get(&v) {
-            func.blocks[bi].insts[ii].op.visit_uses(|u| {
-                if used.insert(u) {
-                    worklist.push(u);
-                }
-            });
-        } else if let Some(&(bi, pi)) = phi_map.get(&v) {
+        if let Some((bi, ii)) = def_map[v.0 as usize] {
+            func.blocks[bi].insts[ii]
+                .op
+                .visit_uses(|u| mark(u, &mut used, &mut worklist));
+        } else if let Some((bi, pi)) = phi_map[v.0 as usize] {
             for &(_, iv) in &func.blocks[bi].phis[pi].incoming {
-                if used.insert(iv) {
-                    worklist.push(iv);
-                }
+                mark(iv, &mut used, &mut worklist);
             }
         }
     }
 
     for blk in &mut func.blocks {
-        blk.phis.retain(|p| used.contains(&p.dst));
+        blk.phis.retain(|p| used[p.dst.0 as usize]);
         blk.insts.retain(|inst| {
-            inst.op.has_side_effects() || inst.dst.is_some_and(|d| used.contains(&d))
+            inst.op.has_side_effects() || inst.dst.is_some_and(|d| used[d.0 as usize])
         });
     }
 }

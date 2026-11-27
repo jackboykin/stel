@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use super::{
     LowerCtx, LoweredPixel, LoweredVal, Ptr, analyze_function, collect_referenced_ids,
     spv_scalar_count,
@@ -20,7 +18,7 @@ pub fn lower_pixel(
     layout: &PipelineLayoutDesc,
 ) -> Result<LoweredPixel, CompileError> {
     let (ep, spv_fn) = entry_point(spv, spv::EXEC_MODEL_FRAGMENT, "fragment", entry_name)?;
-    let referenced_ids = collect_referenced_ids(spv_fn);
+    let referenced_ids = collect_referenced_ids(spv, spv_fn);
 
     let early_fragment_tests = spv
         .exec_modes(ep.func_id)
@@ -36,7 +34,7 @@ pub fn lower_pixel(
 
     for gvar in spv.globals.iter().flatten() {
         let gid = gvar.id;
-        if !referenced_ids.contains(&gid) {
+        if !referenced_ids[gid as usize] {
             continue;
         }
         let dec = spv.decoration(gid);
@@ -140,7 +138,7 @@ pub fn lower_pixel(
         .globals
         .iter()
         .flatten()
-        .any(|g| referenced_ids.contains(&g.id) && g.storage == spv::STORAGE_STORAGEBUFFER);
+        .any(|g| referenced_ids[g.id as usize] && g.storage == spv::STORAGE_STORAGEBUFFER);
     if whole_quads && (writes_memory || storage) {
         return Err(CompileError::new(
             "a pixel shader that runs in whole quads and writes memory",
@@ -241,7 +239,7 @@ pub fn lower_pixel(
         layout,
         &mut func,
         analysis,
-        HashMap::new(),
+        Vec::new(),
         ud.push,
     );
     ctx.whole_quads = whole_quads;
@@ -393,8 +391,7 @@ impl LowerCtx<'_> {
                     };
                     vals.push(v);
                 }
-                self.vals
-                    .insert(gid, LoweredVal::Ptr(Ptr::StageInput { vals, comp: None }));
+                self.set_val(gid, LoweredVal::Ptr(Ptr::StageInput { vals, comp: None }));
             }
         }
 
@@ -406,7 +403,7 @@ impl LowerCtx<'_> {
                 Some(SpvType::Pointer { pointee, .. }) => *pointee,
                 _ => 0,
             };
-            self.vals.insert(
+            self.set_val(
                 gid,
                 LoweredVal::Ptr(Ptr::LocalVar {
                     slot: local,
@@ -422,7 +419,7 @@ impl LowerCtx<'_> {
                 Some(SpvType::Pointer { pointee, .. }) => *pointee,
                 _ => 0,
             };
-            self.vals.insert(
+            self.set_val(
                 dgid,
                 LoweredVal::Ptr(Ptr::LocalVar {
                     slot: local,
