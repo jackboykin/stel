@@ -34,15 +34,18 @@ fn bring_up_ends_at_each_platform_failure() {
 /// a run of its own. The invariants hold after every step, what no lost
 /// client holds is given back by the end, and the card shuts down as a sound
 /// one does. `STEL_FAULT` with `STEL_SEED` replays one such run.
+///
+/// The ordinary suite fails about a hundred of the calls, evenly spaced;
+/// `STEL_FAULTS_EVERY=1`, as the gate's `faults` step sets it, fails each.
 #[test]
 fn a_schedule_keeps_its_invariants_past_each_platform_failure() {
-    let only = std::env::var("STEL_FAULT")
-        .ok()
-        .and_then(|n| n.parse::<u64>().ok());
+    let number = |name: &str| std::env::var(name).ok().and_then(|n| n.parse::<u64>().ok());
+    let only = number("STEL_FAULT");
     schedule::over_seeds(1, |seed, replaying| {
         let sound = schedule::run_until_closed(seed, None)?;
-        for &n in &sound.faultable {
-            if only.is_some_and(|only| only != n) {
+        let every = number("STEL_FAULTS_EVERY").unwrap_or(sound.faultable.len() as u64 / 100 + 1);
+        for (i, &n) in sound.faultable.iter().enumerate() {
+            if only.map_or(!(i as u64).is_multiple_of(every.max(1)), |only| only != n) {
                 continue;
             }
             let ran = schedule::run_until_closed(seed, Some(n)).and_then(|world| {
