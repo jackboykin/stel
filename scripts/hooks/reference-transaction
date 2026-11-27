@@ -1,0 +1,22 @@
+#!/bin/sh
+# Master is what is kept, so it moves only to a tree the whole gate passed.
+# Work happens anywhere else, as freely as it likes, until it is called
+# done; then the gate runs on its tip, and master is moved there with
+# `git push . HEAD:master`, which checks it is a fast-forward and leaves
+# the working tree alone. (A refused `git merge` on master has already
+# checked the new tree out.)
+#
+# Git runs this for every transaction on a ref, once it is prepared and
+# before it is committed; refusing then leaves every ref as it was. It is
+# in effect where `git config core.hooksPath scripts/hooks` is set.
+[ "$1" = prepared ] || exit 0
+status=0
+while read -r _ new ref; do
+  [ "$ref" = refs/heads/master ] || continue
+  case $new in *[!0]*) ;; *) continue ;; esac
+  if ! "$(git rev-parse --show-toplevel)/scripts/gate.sh" --passed "$new" > /dev/null; then
+    echo "master moves only to a tree the gate passed: run scripts/gate.sh on $new, then git push . $new:master" >&2
+    status=1
+  fi
+done
+exit $status

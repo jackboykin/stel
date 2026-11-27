@@ -8,7 +8,8 @@
 #                               bare command behind it
 #   scripts/gate.sh --passed [revision]
 #                               the steps recorded as passed on that revision's
-#                               tree, or on the working tree as it stands
+#                               tree, or on the working tree as it stands, and
+#                               whether that is the whole gate
 #
 # A step prints one line with how long it took, and keeps its log under
 # target/gate/. A test in the ordinary suite that runs past three seconds
@@ -19,7 +20,6 @@
 # trees the extractors read.
 set -u
 cd "$(dirname "$0")/.." || exit 2
-[ -n "${STEL_SHELL:-}" ] || exec nix develop . -c scripts/gate.sh "$@"
 R=${STEL_REF:-$HOME/.cache/stel/ref}
 O=target/gate
 mkdir -p $O
@@ -61,17 +61,28 @@ tree() {
   GIT_INDEX_FILE=$O/index git add --all . && GIT_INDEX_FILE=$O/index git write-tree
 }
 
+# Asking for a pass needs only git, so it is answered outside the dev shell.
+case ${1:-} in
+--passed)
+  if [ -n "${2:-}" ]; then on=$(git rev-parse --verify --quiet "$2^{tree}") || exit 2; else on=$(tree); fi
+  have=$(git notes --ref=gate show "$on" 2> /dev/null)
+  [ -z "$have" ] || printf '%s\n' "$have"
+  missing=
+  for step in $(steps | grep '|gate|' | cut -d'|' -f1); do
+    printf '%s\n' "$have" | grep -qx "$step" || missing="$missing $step"
+  done
+  [ -z "$missing" ] || echo "not passed:$missing" >&2
+  [ -z "$missing" ]
+  exit
+  ;;
+esac
+[ -n "${STEL_SHELL:-}" ] || exec nix develop . -c scripts/gate.sh "$@"
 case ${1:-} in
 --list)
   steps | while IFS='|' read -r name gate command; do
     took=$(cat "$O/$name.took" 2> /dev/null || echo "not run here yet")
     printf '%-8s %-20s %s\n         %s\n' "$name" "$took" "${gate:-not in the gate}" "$command"
   done
-  exit
-  ;;
---passed)
-  if [ -n "${2:-}" ]; then on=$(git rev-parse --verify --quiet "$2^{tree}") || exit 2; else on=$(tree); fi
-  git notes --ref=gate show "$on" 2> /dev/null
   exit
   ;;
 esac
