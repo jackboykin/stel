@@ -712,12 +712,16 @@ impl OracleState {
                         if let Some(root) = root_pd.checked_sub(MOCK_FB_OFFSET) {
                             self.tlb_queue_added(root, pasid);
                         }
+                        let ring_vram = self
+                            .staging
+                            .unobserved(|| self.translate_va(root_pd, ring_va, 0));
                         self.user_queues.push(MappedUserQueue {
                             ring_va,
                             wptr_va,
                             ring_dwords: q_dwords,
                             doorbell_dword: db,
                             root_pd_vram: root_pd,
+                            ring_vram,
                             rptr_dw: 0,
                             wptr_dw: 0,
                             ib_rptr: 0,
@@ -733,6 +737,9 @@ impl OracleState {
                             continue;
                         }
                         self.user_queues[i].active = false;
+                        if let Some(ring) = q.ring_vram {
+                            self.torn_passed(ring, q.ring_dwords, 0, q.ring_dwords);
+                        }
                         if let Some(root) = q.root_pd_vram.checked_sub(MOCK_FB_OFFSET) {
                             self.tlb_queue_removed(root);
                         }
@@ -820,8 +827,37 @@ impl OracleState {
             true,
             &mut ib_rptr,
         );
+        if let Some(ring) = q.ring_vram {
+            self.torn_passed(ring, q.ring_dwords, q.rptr_dw, rptr);
+        }
         self.user_queues[idx].rptr_dw = rptr;
         self.user_queues[idx].ib_rptr = ib_rptr;
+    }
+
+    /// A header the cp may read for the ring packet whose dword `i` is at
+    /// `va_of(i)` that the core never writes there: one of another type,
+    /// framing, or opcode, or an indirect buffer whose control dword may
+    /// read without the inherit bit.
+    fn bad_ring_header(&self, root: u64, va_of: &dyn Fn(u64) -> u64, count: u64) -> Option<u32> {
+        let reads = |i: u64| {
+            let at = self
+                .staging
+                .unobserved(|| self.translate_va(root, va_of(i), 0));
+            at.map_or_else(std::vec::Vec::new, |at| self.torn_reads(at))
+        };
+        let inherits = || {
+            let inherit = PFP_INDIRECT_BUFFER_INHERIT_VMID.1.mask();
+            reads(3).iter().all(|&control| control & inherit != 0)
+        };
+        reads(0).into_iter().find(|&hdr| {
+            let ok = match (hdr >> 8) & 0xff {
+                PACKET3_NOP => true,
+                PACKET3_INDIRECT_BUFFER => count == 3 && inherits(),
+                PACKET3_RELEASE_MEM => count == 7,
+                _ => false,
+            };
+            hdr >> 30 != PACKET_TYPE3 || ((hdr >> 16) & 0x3fff) as u64 + 1 != count || !ok
+        })
     }
 
     fn fetch_pm4(&self, root: u64, va: u64) -> Option<u32> {
@@ -850,22 +886,8 @@ impl OracleState {
             let opcode = (hdr >> 8) & 0xff;
             let dw = |s: &Self, i: u64| s.fetch_pm4(root, va_of(rptr + i));
             let qw = |s: &Self, i: u64| Some(dw(s, i)? as u64 | (dw(s, i + 1)? as u64) << 32);
-            if allow_ib {
-                let valid_ring_pkt = (hdr >> 30) == PACKET_TYPE3
-                    && match opcode {
-                        PACKET3_NOP => true,
-                        PACKET3_INDIRECT_BUFFER => {
-                            count == 3
-                                && dw(self, 3).is_some_and(|c| {
-                                    c & PFP_INDIRECT_BUFFER_INHERIT_VMID.1.mask() != 0
-                                })
-                        }
-                        PACKET3_RELEASE_MEM => count == 7,
-                        _ => false,
-                    };
-                if !valid_ring_pkt {
-                    self.bad_ring_headers.push((rptr, hdr));
-                }
+            if allow_ib && let Some(bad) = self.bad_ring_header(root, &|i| va_of(rptr + i), count) {
+                self.bad_ring_headers.push((rptr, bad));
             }
             match opcode {
                 PACKET3_WRITE_DATA if count >= 4 => {

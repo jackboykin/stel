@@ -23,6 +23,7 @@ mod firmware;
 mod model;
 mod staging;
 mod tlb;
+mod torn;
 
 pub use tlb::Reach;
 
@@ -62,6 +63,8 @@ struct MappedUserQueue {
     ring_dwords: u64,
     doorbell_dword: u32,
     root_pd_vram: u64,
+    /// Where the ring is in vram, as the queue's tables said when it was added.
+    ring_vram: Option<u64>,
     rptr_dw: u64,
     wptr_dw: u64,
     ib_rptr: u64,
@@ -117,6 +120,7 @@ struct OracleState {
     user_queues: Vec<MappedUserQueue>,
     tlb: tlb::Tlb,
     staging: staging::Staging,
+    torn: torn::Torn,
     bad_ring_headers: Vec<(u64, u32)>,
 
     fail_next_mes_inv_tlbs: bool,
@@ -263,6 +267,7 @@ impl Default for OracleState {
             user_queues: Vec::new(),
             tlb: tlb::Tlb::default(),
             staging: staging::Staging::default(),
+            torn: torn::Torn::default(),
             bad_ring_headers: Vec::new(),
             fail_next_mes_inv_tlbs: false,
             fail_mes_set_hw_rsrc: false,
@@ -1064,6 +1069,7 @@ impl Platform for MockPlatform {
         }
         st.tlb_before_other_write(byte_offset, 4);
         st.staging.wrote(byte_offset, 4);
+        st.torn_before_write(byte_offset, 4);
         st.write_u32_vram(byte_offset, val);
         Ok(())
     }
@@ -1088,6 +1094,7 @@ impl Platform for MockPlatform {
         }
         st.tlb_before_write64(byte_offset, val);
         st.staging.wrote(byte_offset, 8);
+        st.torn_before_write(byte_offset, 8);
         st.write_u64_vram(byte_offset, val);
         Ok(())
     }
@@ -1116,6 +1123,7 @@ impl Platform for MockPlatform {
         }
         st.tlb_before_other_write(byte_offset, src.len() as u64);
         st.staging.wrote(byte_offset, src.len() as u64);
+        st.torn_before_write(byte_offset, src.len() as u64);
         st.vram[o..o + src.len()].copy_from_slice(src);
         Ok(())
     }
@@ -1130,6 +1138,7 @@ impl Platform for MockPlatform {
         }
         st.tlb_before_zero(byte_offset, len as u64);
         st.staging.wrote(byte_offset, len as u64);
+        st.torn_before_write(byte_offset, len as u64);
         st.vram[o..o + len].fill(0);
         Ok(())
     }
