@@ -10,6 +10,7 @@ pub mod lower;
 pub mod opt;
 pub mod record;
 pub mod regalloc;
+pub mod regcheck;
 pub mod spirv;
 #[rustfmt::skip]
 pub mod spirv_defs;
@@ -33,6 +34,8 @@ pub fn compile_compute(
     let mut lc = lower::lower_compute(&module, entry, layout)?;
     opt::optimize(&mut lc.func);
     let ra = regalloc::allocate(&lc.func)?;
+    #[cfg(debug_assertions)]
+    regcheck::check(&lc.func, &ra)?;
     gfx12::emit::emit_compute(&lc, &ra)
 }
 
@@ -45,6 +48,8 @@ pub fn compile_vertex(
     let mut lv = lower::lower_vertex(&module, entry, layout)?;
     opt::optimize(&mut lv.func);
     let ra = regalloc::allocate(&lv.func)?;
+    #[cfg(debug_assertions)]
+    regcheck::check(&lv.func, &ra)?;
     gfx12::emit::emit_vertex(&lv, &ra)
 }
 
@@ -57,6 +62,8 @@ pub fn compile_pixel(
     let mut lp = lower::lower_pixel(&module, entry, layout)?;
     opt::optimize(&mut lp.func);
     let ra = regalloc::allocate(&lp.func)?;
+    #[cfg(debug_assertions)]
+    regcheck::check(&lp.func, &ra)?;
     gfx12::emit::emit_pixel(&lp, &ra)
 }
 
