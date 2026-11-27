@@ -415,13 +415,21 @@ impl<P: Platform> Device<P> {
             }
         }
 
+        if let Err(e) = self.show_mappings(space) {
+            self.release_mapped(space, va, count);
+            return Err(e);
+        }
+        Ok(va)
+    }
+
+    /// Let the gpu see the entries just written for `space`.
+    fn show_mappings(&mut self, space: &AddressSpace) -> Result<(), Error> {
         nbif6::flush_hdp(&self.platform, &self.props.ips)?;
         let mes =
             self.mes
                 .as_mut()
                 .ok_or(ErrorKind::InvalidArgument.at("mes context live", 0u8, 0u8))?;
-        mes.invalidate_tlbs(&self.platform, &self.props.ips, &self.gmc, space.pasid)?;
-        Ok(va)
+        mes.invalidate_tlbs(&self.platform, &self.props.ips, &self.gmc, space.pasid)
     }
 
     fn release_mapped(&mut self, space: &mut AddressSpace, va: u64, count: u32) {
@@ -512,16 +520,7 @@ impl<P: Platform> Device<P> {
             blocks,
             mtype,
         );
-        let confirmed = mapped.and_then(|()| {
-            nbif6::flush_hdp(&self.platform, &self.props.ips)?;
-            let mes = self.mes.as_mut().ok_or(ErrorKind::InvalidArgument.at(
-                "mes context live",
-                0u8,
-                0u8,
-            ))?;
-            mes.invalidate_tlbs(&self.platform, &self.props.ips, &self.gmc, space.pasid)
-        });
-        if let Err(e) = confirmed {
+        if let Err(e) = mapped.and_then(|()| self.show_mappings(space)) {
             // No one holds the va yet, so nothing has used the entries: they go
             // straight away, and the blocks are free to leave with the caller.
             let _ = space.unmap_blocks(&self.platform, va, blocks.len());
