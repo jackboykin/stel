@@ -151,14 +151,7 @@ pub fn init<P: Platform>(
     vram: &mut BlockAllocator,
     carver: &mut PageCarver,
 ) -> Result<IrqHandler, Error> {
-    let ring = carver.alloc_page(vram)?;
-    let wptr = match carver.alloc_page(vram) {
-        Ok(page) => page,
-        Err(e) => {
-            carver.free_page(vram, ring);
-            return Err(e);
-        }
-    };
+    let [ring, wptr] = carver.alloc_pages(vram)?;
     p.vram_zero(ring.at(0), IH_RING_BYTES);
     p.vram_zero(wptr.at(0), PAGE_SIZE as usize);
 

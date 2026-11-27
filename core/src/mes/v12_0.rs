@@ -409,13 +409,7 @@ impl MesContext {
             *slot = (AGGREGATED_DB_BASE_QWORD + i as u32) << 1;
         }
         let sched = alloc_pipe(p, vram, carver, AMDGPU_NAVI10_DOORBELL_MES_RING0 << 1)?;
-        let kiq = match alloc_pipe(p, vram, carver, AMDGPU_NAVI10_DOORBELL_MES_RING1 << 1) {
-            Ok(k) => k,
-            Err(e) => {
-                free_pipe(vram, carver, &sched);
-                return Err(e);
-            }
-        };
+        let kiq = alloc_pipe(p, vram, carver, AMDGPU_NAVI10_DOORBELL_MES_RING1 << 1)?;
         let mut ctx = Self {
             pipes: [sched, kiq],
             hdp: Hdp::find(ips)?,
@@ -427,15 +421,12 @@ impl MesContext {
 
         if let Err(e) = ctx.init_pipes(p, ips, gmc, ucode_start_addr) {
             dump_regs(p, ips);
-            // Halt MES pipes BEFORE freeing their ring/MQD VRAM so no live pipe can UAF.
             if let Err(halt_err) = halt_pipes(p, ips) {
                 p.log(
                     LogLevel::Warn,
                     format_args!("mes halt after init failure returned {halt_err}"),
                 );
             }
-            free_pipe(vram, carver, &ctx.pipes[PIPE_SCHED]);
-            free_pipe(vram, carver, &ctx.pipes[PIPE_KIQ]);
             return Err(e);
         }
         Ok(ctx)
@@ -627,20 +618,6 @@ impl MesContext {
             self.resume_gang(p, gmc, 0, 0)?;
         }
         Ok(())
-    }
-
-    pub fn shutdown<P: Platform>(
-        self,
-        p: &P,
-        ips: &IpTable,
-        vram: &mut BlockAllocator,
-        carver: &mut PageCarver,
-    ) -> Result<(), Error> {
-        let res = halt_pipes(p, ips);
-        for pipe in &self.pipes {
-            free_pipe(vram, carver, pipe);
-        }
-        res
     }
 
     fn map_sched_pipe<P: Platform>(&mut self, p: &P, gmc: &GmcConfig) -> Result<(), Error> {
@@ -847,24 +824,6 @@ fn alloc_pipe<P: Platform>(
         wptr_dw: 0,
         fence_seq: 0,
     })
-}
-
-fn free_pipe(vram: &mut BlockAllocator, carver: &mut PageCarver, ps: &MesPipeState) {
-    let pages = [
-        ps.ring_vram,
-        ps.eop_vram,
-        ps.mqd_vram,
-        ps.rptr_vram,
-        ps.wptr_vram,
-        ps.fence_vram,
-        ps.status_vram,
-        ps.sch_ctx_vram,
-        ps.query_fence_vram,
-        ps.cleaner_fence_vram,
-    ];
-    for page in pages {
-        carver.free_page(vram, page);
-    }
 }
 
 pub(crate) fn halt_pipes<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {

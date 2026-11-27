@@ -100,7 +100,6 @@ impl PspContext {
             Ok(reserves) => Ok((ctx, reserves)),
             Err(e) => {
                 dump_regs(p, ips);
-                ctx.free(vram, carver);
                 Err(e)
             }
         }
@@ -211,32 +210,17 @@ impl PspContext {
         Ok(())
     }
 
-    pub(crate) fn shutdown<P: Platform>(
-        self,
-        p: &P,
-        ips: &IpTable,
-        vram: &mut BlockAllocator,
-        carver: &mut PageCarver,
-    ) -> Result<(), Error> {
+    pub(crate) fn shutdown<P: Platform>(self, p: &P, ips: &IpTable) -> Result<(), Error> {
         let c64 = ips.reg_offset(MP0_HWID, MPASP_SMN_C2PMSG_64)?;
         wreg32(p, c64, GFX_CTRL_CMD_ID_DESTROY_RINGS);
         p.sleep_ms(20);
-        let res = wait_mbox_ok(
+        wait_mbox_ok(
             p,
             "psp destroy ring",
             c64,
             MBOX_TOS_RESP_FLAG,
             MBOX_TOS_RESP_MASK,
-        );
-        self.free(vram, carver);
-        res
-    }
-
-    pub(crate) fn free(self, vram: &mut BlockAllocator, carver: &mut PageCarver) {
-        carver.free_page(vram, self.fence_vram_offset);
-        carver.free_page(vram, self.cmd_vram_offset);
-        carver.free_page(vram, self.ring_vram_offset);
-        vram.free_block(self.fw_pri_block);
+        )
     }
 
     fn boot_sos_chain<P: Platform>(

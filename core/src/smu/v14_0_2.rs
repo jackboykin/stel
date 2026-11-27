@@ -81,12 +81,15 @@ struct SavedPciState {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SmuState {
     first_msg_pending: bool,
+    /// The page the smu copies its tables to for the driver to read.
+    driver_table: Page,
 }
 
 impl SmuState {
-    pub(crate) const fn after_fw_load() -> Self {
+    pub(crate) const fn after_fw_load(driver_table: Page) -> Self {
         Self {
             first_msg_pending: true,
+            driver_table,
         }
     }
 
@@ -172,14 +175,13 @@ pub struct SmuMetrics {
 }
 
 impl SmuState {
-    /// Have the smu copy its metrics table into the driver table at
-    /// `table_vram` (`TransferTableSmu2Dram`) and read it there. HDP 7.0 keeps
+    /// Have the smu copy its metrics table into the driver table
+    /// (`TransferTableSmu2Dram`) and read it there. HDP 7.0 keeps
     /// no read cache to invalidate first (`hdp_v7_0_funcs`).
     pub(crate) fn read_metrics<P: Platform>(
         &mut self,
         p: &P,
         ips: &IpTable,
-        table: Page,
     ) -> Result<SmuMetrics, Error> {
         self.send_msg(
             p,
@@ -188,7 +190,7 @@ impl SmuState {
             Some(TABLE_SMU_METRICS),
         )?;
         let mut buf = [0u8; SMU_METRICS_SIZE];
-        p.vram_read_bytes(table.at(0), &mut buf);
+        p.vram_read_bytes(self.driver_table.at(0), &mut buf);
         let t = Le::new(&buf, ErrorKind::SmuFailed);
         Ok(SmuMetrics {
             gfxclk_mhz: t.uint((SMU_METRICS_CURR_GFXCLK, SMU_METRICS_CURR_GFXCLK_WIDTH))?,
@@ -527,7 +529,7 @@ pub(crate) fn init_and_enable_dpm<P: Platform>(
 ) -> Result<(SmuState, u32, ClockCaps), Error> {
     wait_fw_interrupts_enabled(p, ips)?;
 
-    let mut smu = SmuState::after_fw_load();
+    let mut smu = SmuState::after_fw_load(driver_table);
     let smu_version = smu.send_msg(p, ips, PPSMC_MSG_GETSMUVERSION, None)?;
 
     let table_mc = gmc.vram_to_mc(driver_table.offset());

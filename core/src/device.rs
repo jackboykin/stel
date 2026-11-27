@@ -82,7 +82,6 @@ pub struct Device<P: Platform> {
     irq: Option<IrqHandler>,
     dummy_dma: DmaBuf,
     hdp: Hdp,
-    own: Option<OwnPages>,
     pasids: PasidMap,
     reset_performed: bool,
 }
@@ -249,7 +248,6 @@ impl<P: Platform> Device<P> {
                 device_addr: 0,
                 size: 0,
             });
-            (&raw mut (*ptr).own).write(None);
             (&raw mut (*ptr).pasids).write(PasidMap::new());
             (&raw mut (*ptr).reset_performed).write(false);
         }
@@ -337,10 +335,7 @@ impl<P: Platform> Device<P> {
             self.smu
                 .as_mut()
                 .ok_or(ErrorKind::InvalidArgument.at("smu context live", 0u8, 0u8))?;
-        let own = self
-            .own
-            .ok_or(ErrorKind::InvalidArgument.at("smu table live", 0u8, 0u8))?;
-        smu.read_metrics(&self.platform, &self.props.ips, own.smu_table)
+        smu.read_metrics(&self.platform, &self.props.ips)
     }
 
     pub fn irq_handler(&self) -> Result<IrqHandler, Error> {
@@ -671,26 +666,20 @@ impl<P: Platform> Device<P> {
         };
 
         if self.stage >= BringUpStage::MesStarted {
-            if let Some(mes) = self.mes.take() {
-                record(mes.shutdown(p, ips, &mut self.vram, &mut self.carver));
-            } else {
-                record(mes12::halt_pipes(p, ips));
-            }
+            self.mes = None;
+            record(mes12::halt_pipes(p, ips));
         }
         if self.stage >= BringUpStage::CpEnabled {
             record(gc12::set_cp_halt(p, ips, true));
         }
         if self.stage >= BringUpStage::IrqEnabled {
             record(ih7::disable(p, ips));
-            if let Some(irq) = self.irq.take() {
-                self.carver.free_page(&mut self.vram, irq.ring());
-                self.carver.free_page(&mut self.vram, irq.wptr());
-            }
+            self.irq = None;
         }
         if self.stage >= BringUpStage::PspRing
             && let Some(psp) = self.psp.take()
         {
-            record(psp.shutdown(p, ips, &mut self.vram, &mut self.carver));
+            record(psp.shutdown(p, ips));
         }
         if self.stage >= BringUpStage::SmuReady
             && let Some(mut smu) = self.smu.take()
@@ -698,11 +687,6 @@ impl<P: Platform> Device<P> {
             record(smu14::prepare_for_unload(&mut smu, p, ips));
         }
 
-        if let Some(own) = self.own.take() {
-            for page in [own.scratch, own.vmid0_pt, own.smu_table, own.csb] {
-                self.carver.free_page(&mut self.vram, page);
-            }
-        }
         let dummy = core::mem::replace(
             &mut self.dummy_dma,
             DmaBuf {
@@ -754,7 +738,6 @@ impl<P: Platform> Device<P> {
         init_vram_reservations(&mut self.vram, &self.props)?;
 
         let own = OwnPages::alloc(&self.platform, &mut self.vram, &mut self.carver)?;
-        self.own = Some(own);
 
         gmc12::init_mmhub(
             &self.platform,
@@ -946,7 +929,9 @@ fn init_vram_reservations(vram: &mut BlockAllocator, props: &DeviceProps) -> Res
     Ok(())
 }
 
-/// Pages the device holds from bring-up until it ends.
+/// Pages the device holds from bring-up until it ends. Like everything the
+/// device carves for itself, they are never given back: its books end with
+/// it.
 #[derive(Clone, Copy)]
 struct OwnPages {
     scratch: Page,
