@@ -1,0 +1,5 @@
+# `cargo lint` runs these and counts over what they find; a bare `ast-grep scan` works too.
+ruleDirs:
+  - tools/lint/rules
+testConfigs:
+  - testDir: tools/lint/samples

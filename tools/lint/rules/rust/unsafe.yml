@@ -1,0 +1,14 @@
+# Found for the driver, which holds the list of files that may say `unsafe`.
+id: unsafe
+language: rust
+severity: hint
+rule:
+  any:
+    - kind: unsafe_block
+    - kind: function_modifiers
+      regex: \bunsafe\b
+    - kind: impl_item
+      regex: ^unsafe\b
+    - kind: trait_item
+      regex: ^(pub(\([^)]*\))?\s+)?unsafe\b
+    - kind: foreign_mod_item

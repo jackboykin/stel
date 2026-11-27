@@ -7,3 +7,6 @@ license.workspace = true
 [dependencies]
 stel-compiler = { path = "../compiler" }
 stel-core = { path = "../core" }
+
+[lints]
+workspace = true

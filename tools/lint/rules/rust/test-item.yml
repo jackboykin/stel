@@ -1,0 +1,24 @@
+# Found for the driver: what follows `#[cfg(test)]` or `#[test]` is test code.
+id: test-item
+language: rust
+severity: hint
+rule:
+  any:
+    - kind: mod_item
+    - kind: function_item
+    - kind: impl_item
+    - kind: use_declaration
+    - kind: const_item
+    - kind: static_item
+    - kind: struct_item
+    - kind: enum_item
+    - kind: type_item
+  follows:
+    kind: attribute_item
+    regex: ^#\[(cfg\(test\)|test)\]$
+    stopBy:
+      not:
+        any:
+          - kind: attribute_item
+          - kind: line_comment
+          - kind: block_comment

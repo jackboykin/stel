@@ -10,3 +10,6 @@ crate-type = ["cdylib"]
 [dependencies]
 stel-core = { path = "../../core", features = ["mock"] }
 stel-vk = { path = "../../vk" }
+
+[lints]
+workspace = true

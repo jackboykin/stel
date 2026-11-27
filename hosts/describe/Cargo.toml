@@ -10,3 +10,6 @@ crate-type = ["cdylib"]
 [dependencies]
 stel-core = { path = "../../core" }
 stel-vk = { path = "../../vk" }
+
+[lints]
+workspace = true

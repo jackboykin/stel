@@ -1,0 +1,8 @@
+# Found for the driver, which holds the list of transmutes.
+# Blind spot: a transmute reached through a renamed import.
+id: transmute
+language: rust
+severity: hint
+rule:
+  kind: identifier
+  regex: ^transmute(_copy)?$

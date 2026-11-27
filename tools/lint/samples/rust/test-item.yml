@@ -1,0 +1,10 @@
+id: test-item
+valid:
+  - "mod tests {}"
+  - "#[cfg(feature = \"mock\")] mod mock;"
+  - "#[cfg(any(test, feature = \"mock\"))] mod mock;"
+invalid:
+  - "#[cfg(test)] mod tests {}"
+  - "#[cfg(test)] mod tests;"
+  - "#[test] fn f() {}"
+  - "#[cfg(test)]\n#[path = \"t.rs\"]\n// why\nmod tests;"

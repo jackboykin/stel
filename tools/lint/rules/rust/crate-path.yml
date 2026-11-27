@@ -1,0 +1,15 @@
+id: crate-path
+language: rust
+severity: error
+message: >-
+  kbuild includes the core as a module of the kernel module's crate, where `crate::` names that crate
+  and not the core: write `super::`
+files:
+  - core/src/**
+ignores:
+  - core/src/lib.rs
+rule:
+  kind: crate
+  not:
+    inside:
+      kind: visibility_modifier

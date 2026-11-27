@@ -1,5 +1,5 @@
 {
-  description = "the external tools stel's tests and offline checks call, at pinned versions";
+  description = "the toolchain and external tools stel builds, tests and checks itself with, at pinned versions";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/c40f3fa4eb374e1d5ee89ffe8a72ba531397d257";
 
@@ -30,8 +30,11 @@
           zstd -dc --long=31 $src | tar x \
             LLVM-${version}-Linux-X64/bin/clang \
             LLVM-${version}-Linux-X64/bin/clang-23 \
+            LLVM-${version}-Linux-X64/bin/llvm-nm \
             LLVM-${version}-Linux-X64/bin/llvm-objcopy \
-            LLVM-${version}-Linux-X64/bin/llvm-objdump
+            LLVM-${version}-Linux-X64/bin/llvm-objdump \
+            LLVM-${version}-Linux-X64/bin/llvm-readelf \
+            LLVM-${version}-Linux-X64/bin/llvm-readobj
         '';
         dontConfigure = true;
         dontBuild = true;
@@ -62,14 +65,30 @@
         '';
         installPhase = "install -D wl-fill $out/bin/wl-fill";
       };
+
+      # nixpkgs builds its kernel with Rust but without the firmware loader's abstractions.
+      kernel = pkgs.linux_7_3.override {
+        structuredExtraConfig.RUST_FW_LOADER_ABSTRACTIONS = pkgs.lib.kernel.yes;
+      };
     in
     {
-      devShells.${system}.default = pkgs.mkShellNoCC {
+      devShells.${system}.default = pkgs.mkShell {
         packages = [
           llvm
           pkgs.glslang
           pkgs.shaderc
+          pkgs.cargo
+          pkgs.rustc
+          pkgs.clippy
+          pkgs.rustfmt
+          pkgs.ast-grep
+          pkgs.cargo-mutants
+          pkgs.python3
         ];
+        # scripts/gate.sh enters this shell unless it is already inside it.
+        STEL_SHELL = "1";
+        # The gate type-checks for arm64 against a standard library cargo builds from this.
+        RUST_LIB_SRC = "${pkgs.rustPlatform.rustLibSrc}";
         # vk/check, the differential harness and the zink probe load this loader by path.
         VULKAN_LOADER = "${pkgs.vulkan-loader}/lib/libvulkan.so.1";
         LIBGLVND = "${pkgs.libglvnd}";
@@ -77,12 +96,16 @@
         GFXRECONSTRUCT = "${pkgs.gfxreconstruct}";
       };
 
-      packages.${system}.guest = pkgs.runCommand "stel-guest-tools" { } ''
+      packages.${system} = {
+        module = pkgs.callPackage ./hosts/linux { inherit kernel; };
+
+        guest = pkgs.runCommand "stel-guest-tools" { } ''
         mkdir -p $out/bin $out/lib $out/share
         ln -s ${pkgs.qemu_kvm}/bin/qemu-system-x86_64 ${pkgs.pkgsStatic.busybox}/bin/busybox $out/bin
         ln -s ${wl-fill}/bin/wl-fill $out/bin
         ln -s ${pkgs.vulkan-loader}/lib/libvulkan.so.1 $out/lib/libvulkan.so.1
         ln -s ${pkgs.OVMF.fd}/FV/OVMF_CODE.fd ${pkgs.OVMF.fd}/FV/OVMF_VARS.fd $out/share
       '';
+      };
     };
 }

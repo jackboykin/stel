@@ -1,23 +1,82 @@
 #!/bin/sh
-# The gate, from the repository root inside `nix develop`:  scripts/gate.sh [reference dir]
-# One line per step, each step's output under target/gate/, nonzero exit if any step failed.
-# The reference dir holds the pinned linux, mesa and Vulkan-Headers trees the extractors read.
-R=${1:-$HOME/.cache/stel/ref}
+# One door to every check, from any directory and any prompt:
+#
+#   scripts/gate.sh             the gate: every step master's tip must pass
+#   scripts/gate.sh step...     only these steps
+#   scripts/gate.sh --list      each step, its cost, and the bare command behind it
+#   scripts/gate.sh --passed [revision]
+#                               the steps recorded as passed on that revision's
+#                               tree, or on the working tree as it stands
+#
+# A step prints one line and keeps its log under target/gate/. A step that
+# passes is recorded against the tree it passed on, as a git note on the tree
+# object (refs/notes/gate), so a rebase that changes no file keeps its passes.
+# STEL_REF is the directory holding the pinned linux, mesa and Vulkan-Headers
+# trees the extractors read.
+set -u
+cd "$(dirname "$0")/.." || exit 2
+[ -n "${STEL_SHELL:-}" ] || exec nix develop . -c scripts/gate.sh "$@"
+R=${STEL_REF:-$HOME/.cache/stel/ref}
 O=target/gate
 mkdir -p $O
-bad=0
-step() {
-  name=$1; shift
-  if "$@" > $O/$name.log 2>&1; then echo "ok    $name"; else echo "FAIL  $name ($O/$name.log)"; bad=1; fi
+
+# The toolchain ships no arm64 library, so cargo builds it from the pinned source,
+# which stable cargo does only when told it is building the toolchain itself.
+arm64="RUSTC_BOOTSTRAP=1 __CARGO_TESTS_ONLY_SRC_ROOT=${RUST_LIB_SRC:-} cargo check -Zbuild-std"
+
+# name | cost | in the gate | command
+steps() {
+  cat <<E
+fmt|under a second|gate|cargo fmt --all --check
+lint|under a second|gate|cargo lint
+check|seconds|gate|cargo check --workspace --all-targets && $arm64=core,alloc --target aarch64-unknown-none -p stel-core && $arm64=std --target aarch64-unknown-linux-gnu -p stel-compiler -p stel-vk
+clippy|a minute|gate|cargo clippy --workspace --all-targets -- -D warnings
+test|a minute|gate|cargo test --workspace
+object|a minute|gate|nix build .#module.obj --out-link $O/module && cargo lint object $O/module-obj
+extract|seconds|gate|python3 tools/extract-regs/extract.py --linux $R/linux-v7.3 --check && python3 tools/extract-mesa/extract.py --mesa $R/mesa --check && python3 tools/extract-vk/extract.py --headers $R/Vulkan-Headers --check && cc -std=c11 -Wall -Werror -I $R/linux-v7.3/drivers/gpu/drm/amd/include -o $O/discovery core/testdata/navi48-discovery.c && $O/discovery > $O/discovery.bin && cmp $O/discovery.bin core/testdata/navi48-discovery.bin
+E
 }
-step fmt cargo fmt --all --check
-step clippy nice cargo clippy --workspace --all-targets -- -D warnings
-step test nice cargo test --workspace
-# A workspace build turns the core's `mock` feature on for every crate, and with it std.
-# Built alone the core has no features, so this is the build that proves it is no_std.
-step core-no-std nice cargo build -p stel-core
-step extract-regs python3 tools/extract-regs/extract.py --linux $R/linux-v7.3 --check
-step extract-mesa python3 tools/extract-mesa/extract.py --mesa $R/mesa --check
-step extract-vk python3 tools/extract-vk/extract.py --headers $R/Vulkan-Headers --check
-step discovery sh -c "cc -std=c11 -Wall -Werror -I $R/linux-v7.3/drivers/gpu/drm/amd/include -o $O/discovery core/testdata/navi48-discovery.c && $O/discovery | cmp - core/testdata/navi48-discovery.bin"
+
+# The working tree as a tree object: tracked and untracked files, ignored ones left out.
+tree() {
+  cp "$(git rev-parse --git-path index)" $O/index
+  GIT_INDEX_FILE=$O/index git add --all . && GIT_INDEX_FILE=$O/index git write-tree
+}
+
+case ${1:-} in
+--list)
+  steps | while IFS='|' read -r name cost gate command; do
+    printf '%-8s %-15s %s\n         %s\n' "$name" "$cost" "${gate:-not in the gate}" "$command"
+  done
+  exit
+  ;;
+--passed)
+  if [ -n "${2:-}" ]; then on=$(git rev-parse --verify --quiet "$2^{tree}") || exit 2; else on=$(tree); fi
+  git notes --ref=gate show "$on" 2>/dev/null
+  exit
+  ;;
+esac
+
+[ $# -gt 0 ] || set -- $(steps | grep '|gate|' | cut -d'|' -f1)
+before=$(tree)
+passed=
+bad=0
+for name; do
+  command=$(steps | grep "^$name|" | cut -d'|' -f4-)
+  if [ -z "$command" ]; then
+    echo "FAIL  $name (no such step; --list names them)"
+    bad=1
+  elif nice sh -c "$command" > "$O/$name.log" 2>&1; then
+    echo "ok    $name"
+    passed="$passed $name"
+  else
+    echo "FAIL  $name ($O/$name.log)"
+    bad=1
+  fi
+done
+# A pass is of one tree: if a file changed under the run, nothing is recorded.
+if [ -n "$passed" ] && [ "$(tree)" = "$before" ]; then
+  all=$({ git notes --ref=gate show "$before" 2>/dev/null; printf '%s\n' $passed; } | sort -u)
+  git notes --ref=gate add --force --message "$all" "$before" 2>/dev/null
+fi
 exit $bad

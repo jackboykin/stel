@@ -35,6 +35,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "stel-lint"
+version = "0.1.0"
+
+[[package]]
 name = "stel-mock"
 version = "0.1.0"
 dependencies = [

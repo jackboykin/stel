@@ -1,0 +1,2 @@
+[alias]
+lint = "run --quiet --package stel-lint --"

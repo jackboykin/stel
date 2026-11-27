@@ -11,8 +11,29 @@ members = [
     "vk/check",
     "diff",
     "sim",
+    "tools/lint",
 ]
 
 [workspace.package]
 edition = "2024"
 license = "MIT"
+
+# The typed rules, for every crate. One that still has a population in the
+# tree is allowed here until the commit that cures it turns it to deny.
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unreachable_pub = "allow"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+wildcard_enum_match_arm = "allow"
+wildcard_imports = "allow"
+enum_glob_use = "allow"
+unwrap_used = "allow"
+expect_used = "allow"
+let_underscore_must_use = "allow"
+undocumented_unsafe_blocks = "allow"
+too_many_lines = "allow"
+iter_over_hash_type = "allow"

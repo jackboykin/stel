@@ -1,0 +1,10 @@
+id: crate-path
+valid:
+  - "use super::mem::Bitmap;"
+  - "pub(crate) fn f() {}"
+  - "macro_rules! m { () => { $crate::f() } }"
+invalid:
+  - "use crate::mem::Bitmap;"
+  - "fn f() { crate::mem::g() }"
+  - "fn f(x: crate::mem::Bitmap) {}"
+  - "use crate::{mem, vm};"

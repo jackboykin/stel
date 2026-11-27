@@ -1,0 +1,5 @@
+id: mod-path
+valid:
+  - "#[cfg(test)] mod a;"
+invalid:
+  - "#[path = \"mod.rs\"] mod core_root;"

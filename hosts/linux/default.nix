@@ -8,20 +8,19 @@
   lib,
   stdenv,
   kernel,
-  python3,
 }:
 stdenv.mkDerivation {
   pname = "stel";
   version = "0";
+  outputs = ["out" "obj"];
   src = lib.fileset.toSource {
     root = ../..;
     fileset = lib.fileset.unions [
       ../../core/src
-      ../../scripts/check-stack.py
       (lib.fileset.fileFilter (f: f.hasExt "rs" || f.hasExt "c" || f.hasExt "h" || f.name == "Kbuild") ./.)
     ];
   };
-  nativeBuildInputs = kernel.moduleBuildDependencies ++ [python3];
+  nativeBuildInputs = kernel.moduleBuildDependencies;
   makeFlags =
     kernel.commonMakeFlags
     ++ [
@@ -32,8 +31,9 @@ stdenv.mkDerivation {
     makeFlagsArray+=("M=$PWD/hosts/linux" "INSTALL_MOD_PATH=$out")
   '';
   buildFlags = ["modules"];
-  postBuild = ''
-    python3 scripts/check-stack.py 1024 hosts/linux/host.o hosts/linux/glue.o
-  '';
   installTargets = ["modules_install"];
+  # What the object checks read: the linked module, its Rust half, and the C half's frames.
+  postInstall = ''
+    install -Dm444 -t $obj hosts/linux/stel.o hosts/linux/host.o hosts/linux/glue.su
+  '';
 }

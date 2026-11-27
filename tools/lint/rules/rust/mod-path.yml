@@ -1,0 +1,7 @@
+# Found for the driver: the file a `#[path]` gives the `mod` after it.
+id: mod-path
+language: rust
+severity: hint
+rule:
+  kind: attribute_item
+  regex: ^#\[path\s*=

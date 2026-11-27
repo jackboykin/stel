@@ -7,3 +7,4 @@
 *.rmeta
 modules.order
 Module.symvers
+*.su

@@ -1,0 +1,9 @@
+# Found for the driver: a `mod` declared inside an inline module lives in that module's directory.
+id: mod-inline
+language: rust
+severity: hint
+rule:
+  kind: mod_item
+  has:
+    field: body
+    kind: declaration_list

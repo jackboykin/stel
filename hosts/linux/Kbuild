@@ -3,4 +3,7 @@ stel-y := glue.o host.o
 
 # The core is written in edition 2024; Kbuild passes 2021 to every Rust object.
 RUSTFLAGS_REMOVE_host.o := --edition=2021
-RUSTFLAGS_host.o := --edition=2024
+RUSTFLAGS_host.o := --edition=2024 -Zemit-stack-sizes
+# Each function's frame, as the compiler laid it out, for the object checks:
+# a .stack_sizes section in host.o, and glue.su beside glue.o.
+CFLAGS_glue.o := -fstack-usage

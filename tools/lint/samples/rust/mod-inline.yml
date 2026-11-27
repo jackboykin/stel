@@ -1,0 +1,6 @@
+id: mod-inline
+valid:
+  - "mod a;"
+invalid:
+  - "mod a {}"
+  - "pub mod a { pub mod b; }"

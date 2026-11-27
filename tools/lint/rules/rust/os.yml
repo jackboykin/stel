@@ -1,0 +1,41 @@
+# Found for the driver, which holds the list of files that touch the OS outside tests.
+# Blind spots: the print macros, and a std module reached through a renamed import.
+id: os
+language: rust
+severity: hint
+utils:
+  os-module:
+    regex: ^(env|fs|io|net|os|process|thread|time)$
+rule:
+  any:
+    - kind: identifier
+      matches: os-module
+      inside:
+        any:
+          - kind: scoped_identifier
+          - kind: scoped_type_identifier
+          - kind: scoped_use_list
+        has:
+          field: path
+          regex: ^(::)?std$
+    - kind: identifier
+      matches: os-module
+      inside:
+        kind: use_list
+        inside:
+          kind: scoped_use_list
+          has:
+            field: path
+            regex: ^(::)?std$
+    - kind: scoped_identifier
+      has:
+        field: path
+        matches: os-module
+      inside:
+        kind: use_list
+        inside:
+          kind: scoped_use_list
+          has:
+            field: path
+            regex: ^(::)?std$
+    - kind: foreign_mod_item

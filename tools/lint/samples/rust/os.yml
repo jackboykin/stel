@@ -1,0 +1,16 @@
+id: os
+valid:
+  - "use std::collections::BTreeMap;"
+  - "use std::{fmt, sync::Arc};"
+  - "use core::time::Duration;"
+  - "fn f(fs: u8) -> u8 { fs }"
+  - "use super::fs::File;"
+invalid:
+  - "use std::fs;"
+  - "use std::fs::File;"
+  - "use std::{fmt, env};"
+  - "use std::{fmt, io::Write};"
+  - "fn f() { std::process::exit(1) }"
+  - "fn f(t: std::time::Instant) {}"
+  - "fn f() -> ::std::io::Result<()> { Ok(()) }"
+  - "extern \"C\" { fn getpid() -> i32; }"

@@ -1,0 +1,10 @@
+# Found for the driver, which walks from each crate root to every file a `mod` names.
+id: mod-file
+language: rust
+severity: hint
+rule:
+  kind: mod_item
+  not:
+    has:
+      field: body
+      kind: declaration_list

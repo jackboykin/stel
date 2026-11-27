@@ -1,0 +1,7 @@
+id: mod-file
+valid:
+  - "mod a {}"
+  - "mod a { fn f() {} }"
+invalid:
+  - "mod a;"
+  - "pub(crate) mod a;"
