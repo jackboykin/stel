@@ -264,22 +264,16 @@ fn linear_scan(
         };
 
         let mut busy = [false; 256];
+        let mut take = |r: u8, w: u8| {
+            let to = (r as usize + w as usize).min(busy.len());
+            busy[r as usize..to].fill(true);
+        };
         for &(_, r, w) in &active {
-            for k in 0..w {
-                let idx = (r as usize) + (k as usize);
-                if idx < busy.len() {
-                    busy[idx] = true;
-                }
-            }
+            take(r, w);
         }
         for &(f_start, f_end, r, w) in fixed {
             if f_start <= end && f_end >= start {
-                for k in 0..w {
-                    let idx = (r as usize) + (k as usize);
-                    if idx < busy.len() {
-                        busy[idx] = true;
-                    }
-                }
+                take(r, w);
             }
         }
 

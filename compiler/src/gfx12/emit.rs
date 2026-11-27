@@ -16,6 +16,44 @@ use crate::lower::{LoweredCompute, LoweredPixel, LoweredVertex};
 use crate::record::{CompileError, ComputeShader, PixelShader, VertexShader};
 use crate::regalloc::{self, EdgeCopy, PhysLoc, RegAlloc};
 
+/// The operands `op`'s instruction reads from a register and can never take
+/// inline.
+fn each_register_operand(op: &Op, mut f: impl FnMut(Val)) {
+    match op {
+        Op::BufferStore { data, voff, .. } => {
+            f(*data);
+            voff.iter().for_each(|v| f(*v));
+        }
+        Op::BufferLoad { voff: Some(v), .. }
+        | Op::DsLoad { vaddr: v, .. }
+        | Op::ReadFirstLane(v)
+        | Op::BufferLoadFormat { vindex: v, .. } => f(*v),
+        Op::DsStore { vaddr, data, .. } => {
+            f(*vaddr);
+            f(*data);
+        }
+        Op::BufferStoreFormat {
+            vindex,
+            soffset,
+            data,
+            ..
+        } => {
+            f(*vindex);
+            f(*soffset);
+            f(*data);
+        }
+        Op::ImageLoad { coords, .. } | Op::ImageSample { coords, .. } => {
+            coords.iter().for_each(|v| f(*v));
+        }
+        Op::ImageStore { coords, data, .. } => {
+            coords.iter().for_each(|v| f(*v));
+            f(*data);
+        }
+        Op::Exp { srcs, .. } => srcs.iter().flatten().for_each(|v| f(*v)),
+        _ => {}
+    }
+}
+
 pub fn emit_compute(lc: &LoweredCompute, ra: &RegAlloc) -> Result<ComputeShader, CompileError> {
     let func = &lc.func;
     let (code, exec_size, num_sgprs, num_vgprs) = emit_raw(func, ra)?;
@@ -179,92 +217,17 @@ impl<'a> Emitter<'a> {
                 }
             }
         }
-        // Any constant used as a Phi incoming value or BufferStore/DsStore/SLoad
-        // data/base must be materialized into its allocated physical register.
+        // A constant that feeds a phi, or an operand an instruction reads only
+        // from a register, is put in its allocated register.
+        let mut materialize = |v: Val| {
+            materialized_consts[v.0 as usize] |= inline_consts[v.0 as usize].is_some();
+        };
         for blk in &func.blocks {
             for phi in &blk.phis {
-                for &(_, iv) in &phi.incoming {
-                    if inline_consts[iv.0 as usize].is_some() {
-                        materialized_consts[iv.0 as usize] = true;
-                    }
-                }
+                phi.incoming.iter().for_each(|&(_, v)| materialize(v));
             }
             for inst in &blk.insts {
-                match &inst.op {
-                    Op::BufferStore { data, voff, .. } => {
-                        if inline_consts[data.0 as usize].is_some() {
-                            materialized_consts[data.0 as usize] = true;
-                        }
-                        if let Some(vo) = voff
-                            && inline_consts[vo.0 as usize].is_some()
-                        {
-                            materialized_consts[vo.0 as usize] = true;
-                        }
-                    }
-                    Op::BufferLoad { voff: Some(vo), .. } => {
-                        if inline_consts[vo.0 as usize].is_some() {
-                            materialized_consts[vo.0 as usize] = true;
-                        }
-                    }
-                    Op::DsLoad { vaddr, .. } => {
-                        if inline_consts[vaddr.0 as usize].is_some() {
-                            materialized_consts[vaddr.0 as usize] = true;
-                        }
-                    }
-                    Op::DsStore { vaddr, data, .. } => {
-                        if inline_consts[vaddr.0 as usize].is_some() {
-                            materialized_consts[vaddr.0 as usize] = true;
-                        }
-                        if inline_consts[data.0 as usize].is_some() {
-                            materialized_consts[data.0 as usize] = true;
-                        }
-                    }
-                    Op::ReadFirstLane(v) if inline_consts[v.0 as usize].is_some() => {
-                        materialized_consts[v.0 as usize] = true;
-                    }
-                    Op::BufferLoadFormat { vindex, .. } => {
-                        if inline_consts[vindex.0 as usize].is_some() {
-                            materialized_consts[vindex.0 as usize] = true;
-                        }
-                    }
-                    Op::BufferStoreFormat {
-                        vindex,
-                        soffset,
-                        data,
-                        ..
-                    } => {
-                        for v in [vindex, soffset, data] {
-                            if inline_consts[v.0 as usize].is_some() {
-                                materialized_consts[v.0 as usize] = true;
-                            }
-                        }
-                    }
-                    Op::ImageLoad { coords, .. } | Op::ImageSample { coords, .. } => {
-                        for c in coords {
-                            if inline_consts[c.0 as usize].is_some() {
-                                materialized_consts[c.0 as usize] = true;
-                            }
-                        }
-                    }
-                    Op::ImageStore { coords, data, .. } => {
-                        for c in coords {
-                            if inline_consts[c.0 as usize].is_some() {
-                                materialized_consts[c.0 as usize] = true;
-                            }
-                        }
-                        if inline_consts[data.0 as usize].is_some() {
-                            materialized_consts[data.0 as usize] = true;
-                        }
-                    }
-                    Op::Exp { srcs, .. } => {
-                        for v in srcs.iter().flatten() {
-                            if inline_consts[v.0 as usize].is_some() {
-                                materialized_consts[v.0 as usize] = true;
-                            }
-                        }
-                    }
-                    _ => {}
-                }
+                each_register_operand(&inst.op, &mut materialize);
             }
         }
         let nblks = func.blocks.len();
@@ -464,6 +427,42 @@ impl<'a> Emitter<'a> {
         self.asm.vop3(vop3_op, dst, a, b, c, mods);
     }
 
+    /// Put each output in the vgpr the tail expects, registers as one
+    /// parallel copy and constants after, then jump to `pc`.
+    fn emit_tail_jump(&mut self, pc: Val, outputs: &[(u8, Val)]) -> Result<(), CompileError> {
+        let mut reg_moves: Vec<(PhysLoc, PhysLoc, u8)> = Vec::new();
+        let mut const_moves: Vec<(u8, u32)> = Vec::new();
+        for &(dst_v, val) in outputs {
+            if let Some(c) = self.inline_consts[val.0 as usize] {
+                const_moves.push((dst_v, c));
+                continue;
+            }
+            let src_loc = self.ra.get(val)?;
+            let dst_loc = PhysLoc::Vgpr(dst_v);
+            if src_loc != dst_loc {
+                reg_moves.push((dst_loc, src_loc, 1));
+            }
+        }
+        let ordered = regalloc::order_parallel_copies(
+            reg_moves,
+            self.ra.scratch_sgpr,
+            self.ra.scratch_vgpr,
+            &mut self.used_scratch_sgpr,
+            &mut self.used_scratch_vgpr,
+        )?;
+        self.emit_copy_list(&ordered)?;
+        for (dst_v, c) in const_moves {
+            self.wait.wait_vgpr_write(&mut self.asm, dst_v, 1);
+            self.emit_v_mov(dst_v, Src::imm_u32(c));
+        }
+        self.wait.drain_all_for_barrier(&mut self.asm);
+        self.haz.resolve_at_branch(&mut self.asm);
+        let pc_sgpr = self.sgpr_num(pc)?;
+        self.asm
+            .sop1(d::OP_S_SETPC_B64, Sdst::Sgpr(0), Src::Sgpr(pc_sgpr));
+        Ok(())
+    }
+
     fn emit_function(&mut self) -> Result<(), CompileError> {
         let nblks = self.func.blocks.len();
         for bi in 0..nblks {
@@ -497,38 +496,7 @@ impl<'a> Emitter<'a> {
                     self.wait.drain_all_for_barrier(&mut self.asm);
                     self.asm.sopp(d::OP_S_ENDPGM, 0);
                 }
-                Term::TailJump { pc, outputs } => {
-                    let mut reg_moves: Vec<(PhysLoc, PhysLoc, u8)> = Vec::new();
-                    let mut const_moves: Vec<(u8, u32)> = Vec::new();
-                    for &(dst_v, val) in outputs {
-                        if let Some(c) = self.inline_consts[val.0 as usize] {
-                            const_moves.push((dst_v, c));
-                        } else {
-                            let src_loc = self.ra.get(val)?;
-                            let dst_loc = PhysLoc::Vgpr(dst_v);
-                            if src_loc != dst_loc {
-                                reg_moves.push((dst_loc, src_loc, 1));
-                            }
-                        }
-                    }
-                    let ordered = regalloc::order_parallel_copies(
-                        reg_moves,
-                        self.ra.scratch_sgpr,
-                        self.ra.scratch_vgpr,
-                        &mut self.used_scratch_sgpr,
-                        &mut self.used_scratch_vgpr,
-                    )?;
-                    self.emit_copy_list(&ordered)?;
-                    for (dst_v, c) in const_moves {
-                        self.wait.wait_vgpr_write(&mut self.asm, dst_v, 1);
-                        self.emit_v_mov(dst_v, Src::imm_u32(c));
-                    }
-                    self.wait.drain_all_for_barrier(&mut self.asm);
-                    self.haz.resolve_at_branch(&mut self.asm);
-                    let pc_sgpr = self.sgpr_num(*pc)?;
-                    self.asm
-                        .sop1(d::OP_S_SETPC_B64, Sdst::Sgpr(0), Src::Sgpr(pc_sgpr));
-                }
+                Term::TailJump { pc, outputs } => self.emit_tail_jump(*pc, outputs)?,
                 Term::Branch(target) => {
                     let target = *target;
                     self.emit_edge_copies(cur, target)?;

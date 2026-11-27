@@ -123,15 +123,12 @@ pub(crate) const DEEP: List = List {
     instead: "Leave the outer levels early, or give the inner ones a function that names what they do.",
 };
 pub(crate) const DEEPS: &[(&str, usize)] = &[
-    ("compiler/src/gfx12/emit.rs: emit_function", 1),
-    ("compiler/src/gfx12/emit.rs: new", 1),
     (
         "compiler/src/gfx12/hazardcheck.rs: check_and_step_valu_read_sgpr",
         1,
     ),
     ("compiler/src/opt.rs: fold_constants_and_offsets", 2),
     ("compiler/src/opt.rs: widen_buffer_ops", 1),
-    ("compiler/src/regalloc.rs: linear_scan", 1),
     ("compiler/src/regcheck.rs: build_cfg", 1),
     ("compiler/src/regcheck.rs: verify_edges", 1),
 ];
