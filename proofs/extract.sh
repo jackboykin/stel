@@ -18,9 +18,12 @@ done
 O=$PWD/target/proofs
 rm -rf "$O/Stel"
 mkdir -p "$O"
-charon=$(nix build "$aeneas#charon" --no-link --print-out-paths)
-(cd core && CARGO_TARGET_DIR=$O/cargo "$charon/bin/charon" cargo --preset=aeneas $from --dest-file "$O/stel_core.llbc")
-"$(nix build "$aeneas#aeneas" --no-link --print-out-paths)/bin/aeneas" -backend lean "$O/stel_core.llbc" \
+# Both are built from source, which takes minutes: the links keep them from
+# the store's collector, so that is paid once.
+nix build "$aeneas#charon" --out-link "$O/charon"
+nix build "$aeneas#aeneas" --out-link "$O/aeneas"
+(cd core && CARGO_TARGET_DIR=$O/cargo "$O/charon/bin/charon" cargo --preset=aeneas $from --dest-file "$O/stel_core.llbc")
+"$O/aeneas/bin/aeneas" -backend lean "$O/stel_core.llbc" \
   -split-files -dest "$O" -subdir Stel/Core -no-progress-bar
 # The functions aeneas could not read are defined by hand in Stel/Core/FunsExternal.lean,
 # and the build fails if one is missing there.

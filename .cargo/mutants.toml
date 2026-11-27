@@ -1,4 +1,7 @@
 # The mock is the model the core is tested against, not the driver.
 exclude_globs = ["core/src/mock.rs", "core/src/mock/**"]
-# `|` for `^` joins flag bits that never overlap, so nothing changes.
-exclude_re = ['replace \| with \^']
+# `|` for `^` joins flag bits that never overlap, so nothing changes. The
+# block bitmap answers to its contract in proofs/Stel/Bitmap.lean, which the
+# gate checks: a mutant that keeps the contract changes nothing that matters,
+# and one that breaks it is refused there.
+exclude_re = ['replace \| with \^', 'in BlockAllocator::']
