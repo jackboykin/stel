@@ -37,7 +37,12 @@ stdenv.mkDerivation {
   buildFlags = ["modules"];
   installTargets = ["modules_install"];
   # What the object checks read: the linked module, its Rust half, and the C half's frames.
+  # A kernel built with clang's lto lays C frames out only at the link, so it
+  # writes no glue.su, and the checks then say it is missing.
   postInstall = ''
-    install -Dm444 -t $obj hosts/linux/stel.o hosts/linux/host.o hosts/linux/glue.su
+    mkdir -p $obj
+    for f in stel.o host.o glue.su; do
+      if [ -e hosts/linux/$f ]; then install -m444 -t $obj hosts/linux/$f; fi
+    done
   '';
 }
