@@ -13,7 +13,7 @@ use super::fw_defs::KICKER_DEVICES;
 use super::gc::v12_0::{self as gc12, Rs64StartAddrs};
 use super::gmc::v12_0::{self as gmc12, GmcConfig};
 use super::ih::v7_0::{self as ih7, IrqHandler};
-use super::mem::{BLOCK_SIZE, BlockAllocator, PAGE_SIZE, PageCarver, VramBlock};
+use super::mem::{BLOCK_SIZE, BlockAllocator, PAGE_SIZE, Page, PageCarver, VramBlock};
 use super::mes::v12_0::{self as mes12, MesContext};
 use super::mes::v12_api_defs::AMDGPU_MES_VERSION_MASK;
 use super::nbif::v6_3_1 as nbif6;
@@ -81,10 +81,7 @@ pub struct Device<P: Platform> {
     mes: Option<MesContext>,
     irq: Option<IrqHandler>,
     dummy_dma: DmaBuf,
-    scratch_page_vram: u64,
-    vmid0_pt_vram: u64,
-    smu_table_vram: u64,
-    csb_vram: u64,
+    own: Option<OwnPages>,
     pasids: PasidMap,
     reset_performed: bool,
 }
@@ -251,6 +248,7 @@ impl<P: Platform> Device<P> {
                 device_addr: 0,
                 size: 0,
             });
+            (&raw mut (*ptr).own).write(None);
             (&raw mut (*ptr).pasids).write(PasidMap::new());
             (&raw mut (*ptr).reset_performed).write(false);
         }
@@ -333,7 +331,10 @@ impl<P: Platform> Device<P> {
             self.smu
                 .as_mut()
                 .ok_or(ErrorKind::InvalidArgument.at("smu context live", 0u8, 0u8))?;
-        smu.read_metrics(&self.platform, &self.props.ips, self.smu_table_vram)
+        let own = self
+            .own
+            .ok_or(ErrorKind::InvalidArgument.at("smu table live", 0u8, 0u8))?;
+        smu.read_metrics(&self.platform, &self.props.ips, own.smu_table)
     }
 
     pub fn irq_handler(&self) -> Result<IrqHandler, Error> {
@@ -707,10 +708,8 @@ impl<P: Platform> Device<P> {
         if self.stage >= BringUpStage::IrqEnabled {
             record(ih7::disable(p, ips));
             if let Some(irq) = self.irq.take() {
-                self.carver
-                    .free_page(&mut self.vram, irq.ring_vram_offset());
-                self.carver
-                    .free_page(&mut self.vram, irq.wptr_vram_offset());
+                self.carver.free_page(&mut self.vram, irq.ring());
+                self.carver.free_page(&mut self.vram, irq.wptr());
             }
         }
         if self.stage >= BringUpStage::PspRing
@@ -724,15 +723,9 @@ impl<P: Platform> Device<P> {
             record(smu14::prepare_for_unload(&mut smu, p, ips));
         }
 
-        for off in [
-            &mut self.scratch_page_vram,
-            &mut self.vmid0_pt_vram,
-            &mut self.smu_table_vram,
-            &mut self.csb_vram,
-        ] {
-            if *off != 0 {
-                self.carver.free_page(&mut self.vram, *off);
-                *off = 0;
+        if let Some(own) = self.own.take() {
+            for page in [own.scratch, own.vmid0_pt, own.smu_table, own.csb] {
+                self.carver.free_page(&mut self.vram, page);
             }
         }
         let dummy = core::mem::replace(
@@ -784,18 +777,15 @@ impl<P: Platform> Device<P> {
         );
         init_vram_reservations(&mut self.vram, &self.props)?;
 
-        self.scratch_page_vram =
-            alloc_zeroed_page(&self.platform, &mut self.vram, &mut self.carver)?;
-        self.vmid0_pt_vram = alloc_zeroed_page(&self.platform, &mut self.vram, &mut self.carver)?;
-        self.smu_table_vram = alloc_zeroed_page(&self.platform, &mut self.vram, &mut self.carver)?;
-        self.csb_vram = alloc_zeroed_page(&self.platform, &mut self.vram, &mut self.carver)?;
+        let own = OwnPages::alloc(&self.platform, &mut self.vram, &mut self.carver)?;
+        self.own = Some(own);
 
         gmc12::init_mmhub(
             &self.platform,
             &self.props.ips,
             &self.gmc,
-            self.scratch_page_vram,
-            self.vmid0_pt_vram,
+            own.scratch,
+            own.vmid0_pt,
             self.dummy_dma.device_addr,
         )?;
 
@@ -829,12 +819,8 @@ impl<P: Platform> Device<P> {
             out
         };
 
-        let (smu, smu_ver, clocks) = smu14::init_and_enable_dpm(
-            &self.platform,
-            &self.props.ips,
-            &self.gmc,
-            self.smu_table_vram,
-        )?;
+        let (smu, smu_ver, clocks) =
+            smu14::init_and_enable_dpm(&self.platform, &self.props.ips, &self.gmc, own.smu_table)?;
         self.smu = Some(smu);
         self.stage = BringUpStage::SmuReady;
         self.props.smu_version = smu_ver;
@@ -843,7 +829,7 @@ impl<P: Platform> Device<P> {
         gc12::wait_rlc_autoload(&self.platform, &self.props.ips)?;
         self.stage = BringUpStage::GcPowered;
 
-        self.bring_up_gc_ih_mes(fw_out)?;
+        self.bring_up_gc_ih_mes(fw_out, own)?;
 
         self.platform.log(
             LogLevel::Info,
@@ -863,21 +849,21 @@ impl<P: Platform> Device<P> {
     }
 
     #[inline(never)]
-    fn bring_up_gc_ih_mes(&mut self, fw_out: FwLoadOut) -> Result<(), Error> {
+    fn bring_up_gc_ih_mes(&mut self, fw_out: FwLoadOut, own: OwnPages) -> Result<(), Error> {
         let p = &self.platform;
         self.props.gc.gb_addr_config = gc12::read_gb_addr_config(p, &self.props.ips)?;
         self.props.gc.conformant_trunc_coord =
             gc12::read_conformant_trunc_coord(p, &self.props.ips)?;
         let rev_strap = nbif6::read_rev_id(p, &self.props.ips)?;
         gc12::init_golden_and_constants(p, &self.props.ips, rev_strap)?;
-        gc12::init_csb(p, &self.props.ips, &self.gmc, self.csb_vram)?;
+        gc12::init_csb(p, &self.props.ips, &self.gmc, own.csb)?;
         gc12::config_rs64(p, &self.props.ips, fw_out.rs64)?;
         gmc12::init_gfxhub(
             p,
             &self.props.ips,
             &self.gmc,
-            self.scratch_page_vram,
-            self.vmid0_pt_vram,
+            own.scratch,
+            own.vmid0_pt,
             self.dummy_dma.device_addr,
         )?;
         self.stage = BringUpStage::CpEnabled;
@@ -984,14 +970,33 @@ fn init_vram_reservations(vram: &mut BlockAllocator, props: &DeviceProps) -> Res
     Ok(())
 }
 
-fn alloc_zeroed_page<P: Platform>(
-    p: &P,
-    vram: &mut BlockAllocator,
-    carver: &mut PageCarver,
-) -> Result<u64, Error> {
-    let off = carver.alloc_page(vram)?;
-    p.vram_zero(off, PAGE_SIZE as usize)?;
-    Ok(off)
+/// Pages the device holds from bring-up until it ends.
+#[derive(Clone, Copy)]
+struct OwnPages {
+    scratch: Page,
+    vmid0_pt: Page,
+    smu_table: Page,
+    csb: Page,
+}
+
+impl OwnPages {
+    fn alloc<P: Platform>(
+        p: &P,
+        vram: &mut BlockAllocator,
+        carver: &mut PageCarver,
+    ) -> Result<Self, Error> {
+        let mut zeroed = || {
+            let page = carver.alloc_page(vram)?;
+            p.vram_zero(page.at(0), PAGE_SIZE as usize);
+            Ok(page)
+        };
+        Ok(Self {
+            scratch: zeroed()?,
+            vmid0_pt: zeroed()?,
+            smu_table: zeroed()?,
+            csb: zeroed()?,
+        })
+    }
 }
 
 #[inline(never)]

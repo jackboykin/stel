@@ -1,5 +1,6 @@
 use super::super::discovery_defs::{GC_HWID, MMHUB_HWID};
 use super::super::error::{Error, ErrorKind};
+use super::super::mem::Page;
 use super::super::platform::{LogLevel, Platform, field_get, field_set, rreg32, wreg32};
 use super::super::props::IpTable;
 use super::super::reg::{Reg, RegAt};
@@ -76,16 +77,9 @@ pub(crate) fn probe_aperture<P: Platform>(
     })
 }
 
-fn check_hub_inputs(
-    cfg: &GmcConfig,
-    scratch_vram_offset: u64,
-    vmid0_pt_vram_offset: u64,
-    dummy_page_dma_addr: u64,
-) -> Result<(), Error> {
+fn check_hub_inputs(cfg: &GmcConfig, dummy_page_dma_addr: u64) -> Result<(), Error> {
     let inputs = [
         ("framebuffer base", cfg.fb_base),
-        ("scratch page", scratch_vram_offset),
-        ("vmid 0 page table", vmid0_pt_vram_offset),
         ("dummy page", dummy_page_dma_addr),
     ];
     match inputs.iter().find(|i| i.1 == 0) {
@@ -98,26 +92,21 @@ pub(crate) fn init_mmhub<P: Platform>(
     p: &P,
     ips: &IpTable,
     cfg: &GmcConfig,
-    scratch_vram_offset: u64,
-    vmid0_pt_vram_offset: u64,
+    scratch: Page,
+    vmid0_pt: Page,
     dummy_page_dma_addr: u64,
 ) -> Result<(), Error> {
-    check_hub_inputs(
-        cfg,
-        scratch_vram_offset,
-        vmid0_pt_vram_offset,
-        dummy_page_dma_addr,
-    )?;
-    init_mmhub_apertures(p, ips, cfg, scratch_vram_offset, dummy_page_dma_addr)?;
+    check_hub_inputs(cfg, dummy_page_dma_addr)?;
+    init_mmhub_apertures(p, ips, cfg, scratch, dummy_page_dma_addr)?;
     init_mmhub_cache(p, ips)?;
-    init_mmhub_contexts(p, ips, cfg, vmid0_pt_vram_offset)
+    init_mmhub_contexts(p, ips, cfg, vmid0_pt)
 }
 
 fn init_mmhub_apertures<P: Platform>(
     p: &P,
     ips: &IpTable,
     cfg: &GmcConfig,
-    scratch_vram_offset: u64,
+    scratch: Page,
     dummy_page_dma_addr: u64,
 ) -> Result<(), Error> {
     let fb_end = cfg.fb_base + cfg.vram_size - 1;
@@ -141,7 +130,7 @@ fn init_mmhub_apertures<P: Platform>(
         (fb_end >> 18) as u32,
     );
 
-    let default_addr = cfg.vram_to_phys(scratch_vram_offset);
+    let default_addr = cfg.vram_to_phys(scratch.offset());
     wreg32(
         p,
         ips.reg_offset(MMHUB_HWID, mh::MMMC_VM_SYSTEM_APERTURE_DEFAULT_ADDR_LSB)?,
@@ -249,13 +238,13 @@ fn init_mmhub_contexts<P: Platform>(
     p: &P,
     ips: &IpTable,
     cfg: &GmcConfig,
-    vmid0_pt_vram_offset: u64,
+    vmid0_pt: Page,
 ) -> Result<(), Error> {
     // Point VMID 0 at a real zeroed 4 KiB flat page table (`START=0, END=0`,
     // `PAGE_TABLE_DEPTH=0`, `BASE=vram_to_phys(vmid0_pt) | VALID`), matching
     // `mmhub_v4_1_0.c:135-150` and `amdgpu_gmc_pd_addr` (`gmc_v12_0.c:488-490`).
     // VRAM MC addresses in `[fb_base, fb_end]` stay outside `[0, 4 KiB)` and hit flat VRAM.
-    let pt_base = cfg.vram_to_phys(vmid0_pt_vram_offset) | AMDGPU_PTE_VALID;
+    let pt_base = cfg.vram_to_phys(vmid0_pt.offset()) | AMDGPU_PTE_VALID;
     wreg32(
         p,
         ips.reg_offset(MMHUB_HWID, mh::MMVM_CONTEXT0_PAGE_TABLE_START_ADDR_LO32)?,
@@ -319,19 +308,14 @@ pub(crate) fn init_gfxhub<P: Platform>(
     p: &P,
     ips: &IpTable,
     cfg: &GmcConfig,
-    scratch_vram_offset: u64,
-    vmid0_pt_vram_offset: u64,
+    scratch: Page,
+    vmid0_pt: Page,
     dummy_page_dma_addr: u64,
 ) -> Result<(), Error> {
-    check_hub_inputs(
-        cfg,
-        scratch_vram_offset,
-        vmid0_pt_vram_offset,
-        dummy_page_dma_addr,
-    )?;
-    init_gfxhub_apertures(p, ips, cfg, scratch_vram_offset, dummy_page_dma_addr)?;
+    check_hub_inputs(cfg, dummy_page_dma_addr)?;
+    init_gfxhub_apertures(p, ips, cfg, scratch, dummy_page_dma_addr)?;
     init_gfxhub_cache(p, ips)?;
-    init_gfxhub_contexts(p, ips, cfg, vmid0_pt_vram_offset)?;
+    init_gfxhub_contexts(p, ips, cfg, vmid0_pt)?;
     flush_gfxhub_tlb(p, ips, 0xffff)
 }
 
@@ -339,7 +323,7 @@ fn init_gfxhub_apertures<P: Platform>(
     p: &P,
     ips: &IpTable,
     cfg: &GmcConfig,
-    scratch_vram_offset: u64,
+    scratch: Page,
     dummy_page_dma_addr: u64,
 ) -> Result<(), Error> {
     // Bare-metal GFXHUB leaves GCMC_VM_FB_LOCATION_BASE/TOP/OFFSET as programmed
@@ -364,7 +348,7 @@ fn init_gfxhub_apertures<P: Platform>(
         (fb_end >> 18) as u32,
     );
 
-    let default_addr = cfg.vram_to_phys(scratch_vram_offset);
+    let default_addr = cfg.vram_to_phys(scratch.offset());
     wreg32(
         p,
         ips.reg_offset(GC_HWID, gh::GCMC_VM_SYSTEM_APERTURE_DEFAULT_ADDR_LSB)?,
@@ -484,9 +468,9 @@ fn init_gfxhub_contexts<P: Platform>(
     p: &P,
     ips: &IpTable,
     cfg: &GmcConfig,
-    vmid0_pt_vram_offset: u64,
+    vmid0_pt: Page,
 ) -> Result<(), Error> {
-    let pt_base = cfg.vram_to_phys(vmid0_pt_vram_offset) | AMDGPU_PTE_VALID;
+    let pt_base = cfg.vram_to_phys(vmid0_pt.offset()) | AMDGPU_PTE_VALID;
     wreg32(
         p,
         ips.reg_offset(GC_HWID, gh::GCVM_CONTEXT0_PAGE_TABLE_START_ADDR_LO32)?,

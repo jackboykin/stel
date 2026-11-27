@@ -124,19 +124,19 @@ def core_root.mem.BLOCK_SIZE : Result Std.U64 := do
 @[global_simps, irreducible] def core_root.mem.BLOCK_SHIFT : Std.U32 := 21#u32
 
 /-- [stel_core::core_root::mem::BITMAP_WORDS]
-    Source: 'core/src/mem.rs', lines 9:0-9:32 -/
+    Source: 'core/src/mem.rs', lines 10:0-10:32 -/
 @[global_simps, irreducible]
 def core_root.mem.BITMAP_WORDS : Std.Usize := 256#usize
 
 /-- [stel_core::core_root::mem::MAX_BLOCKS]
-    Source: 'core/src/mem.rs', lines 10:0-10:48
+    Source: 'core/src/mem.rs', lines 11:0-11:48
     Visibility: public -/
 @[global_simps, irreducible]
 def core_root.mem.MAX_BLOCKS : Result Std.Usize :=
   core_root.mem.BITMAP_WORDS * 64#usize
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::new]:
-    Source: 'core/src/mem.rs', lines 39:4-45:5
+    Source: 'core/src/mem.rs', lines 94:4-100:5
     Visibility: public -/
 def core_root.mem.BlockAllocator.new
   : Result core_root.mem.BlockAllocator := do
@@ -144,7 +144,7 @@ def core_root.mem.BlockAllocator.new
   ok { total_blocks := 0#u32, free_blocks := 0#u32, bitmap := a }
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::init]: loop body 0:
-    Source: 'core/src/mem.rs', lines 59:8-62:9
+    Source: 'core/src/mem.rs', lines 114:8-117:9
     Visibility: public -/
 @[rust_loop_body]
 def core_root.mem.BlockAllocator.init_loop.body
@@ -161,7 +161,7 @@ def core_root.mem.BlockAllocator.init_loop.body
   else ok (done a)
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::init]: loop 0:
-    Source: 'core/src/mem.rs', lines 59:8-62:9
+    Source: 'core/src/mem.rs', lines 114:8-117:9
     Visibility: public -/
 @[rust_loop]
 def core_root.mem.BlockAllocator.init_loop
@@ -175,7 +175,7 @@ def core_root.mem.BlockAllocator.init_loop
     (a, word_idx)
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::init]:
-    Source: 'core/src/mem.rs', lines 47:4-70:5
+    Source: 'core/src/mem.rs', lines 102:4-125:5
     Visibility: public -/
 def core_root.mem.BlockAllocator.init
   (self : core_root.mem.BlockAllocator) (vram_bytes : Std.U64) :
@@ -231,7 +231,7 @@ def core_root.mem.BlockAllocator.init
         { total_blocks := i4, free_blocks := i5, bitmap := a2 })
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::mark_used]:
-    Source: 'core/src/mem.rs', lines 176:4-186:5 -/
+    Source: 'core/src/mem.rs', lines 231:4-241:5 -/
 def core_root.mem.BlockAllocator.mark_used
   (self : core_root.mem.BlockAllocator) (block : Std.U32) :
   Result core_root.mem.BlockAllocator
@@ -254,7 +254,7 @@ def core_root.mem.BlockAllocator.mark_used
     else ok self
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::reserve_range]: loop body 0:
-    Source: 'core/src/mem.rs', lines 79:8-81:9
+    Source: 'core/src/mem.rs', lines 134:8-136:9
     Visibility: public -/
 @[rust_loop_body]
 def core_root.mem.BlockAllocator.reserve_range_loop.body
@@ -271,7 +271,7 @@ def core_root.mem.BlockAllocator.reserve_range_loop.body
     ok (cont (iter1, self1))
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::reserve_range]: loop 0:
-    Source: 'core/src/mem.rs', lines 79:8-81:9
+    Source: 'core/src/mem.rs', lines 134:8-136:9
     Visibility: public -/
 @[rust_loop]
 def core_root.mem.BlockAllocator.reserve_range_loop
@@ -284,7 +284,7 @@ def core_root.mem.BlockAllocator.reserve_range_loop
     (iter, self)
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::reserve_range]:
-    Source: 'core/src/mem.rs', lines 72:4-82:5
+    Source: 'core/src/mem.rs', lines 127:4-137:5
     Visibility: public -/
 def core_root.mem.BlockAllocator.reserve_range
   (self : core_root.mem.BlockAllocator) (byte_offset : Std.U64)
@@ -311,7 +311,7 @@ def core_root.mem.BlockAllocator.reserve_range
         { start := first, «end» := last_excl } self
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::exhausted]:
-    Source: 'core/src/mem.rs', lines 137:4-141:5 -/
+    Source: 'core/src/mem.rs', lines 192:4-196:5 -/
 def core_root.mem.BlockAllocator.exhausted
   (self : core_root.mem.BlockAllocator) (count : Std.U32) :
   Result core_root.error.Error
@@ -323,7 +323,7 @@ def core_root.mem.BlockAllocator.exhausted
   core_root.error.Error.impl.want U32.Insts.Stel_coreCore_rootErrorWord e count
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::alloc_block]: loop body 0:
-    Source: 'core/src/mem.rs', lines 89:8-104:5
+    Source: 'core/src/mem.rs', lines 144:8-159:5
     Visibility: public -/
 @[rust_loop_body]
 def core_root.mem.BlockAllocator.alloc_block_loop.body
@@ -363,7 +363,7 @@ def core_root.mem.BlockAllocator.alloc_block_loop.body
     ok (done (core.result.Result.Err e, i1, a))
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::alloc_block]: loop 0:
-    Source: 'core/src/mem.rs', lines 89:8-104:5
+    Source: 'core/src/mem.rs', lines 144:8-159:5
     Visibility: public -/
 @[rust_loop]
 def core_root.mem.BlockAllocator.alloc_block_loop
@@ -378,7 +378,7 @@ def core_root.mem.BlockAllocator.alloc_block_loop
     word_idx
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::alloc_block]:
-    Source: 'core/src/mem.rs', lines 84:4-104:5
+    Source: 'core/src/mem.rs', lines 139:4-159:5
     Visibility: public -/
 def core_root.mem.BlockAllocator.alloc_block
   (self : core_root.mem.BlockAllocator) :
@@ -396,7 +396,7 @@ def core_root.mem.BlockAllocator.alloc_block
     ok (r, { self with free_blocks := i, bitmap := a })
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::is_used]:
-    Source: 'core/src/mem.rs', lines 167:4-174:5
+    Source: 'core/src/mem.rs', lines 222:4-229:5
     Visibility: public -/
 def core_root.mem.BlockAllocator.is_used
   (self : core_root.mem.BlockAllocator) (block : Std.U32) : Result Bool := do
@@ -412,7 +412,7 @@ def core_root.mem.BlockAllocator.is_used
     ok (i3 != 0#u64)
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::alloc_contiguous]: loop body 1:
-    Source: 'core/src/mem.rs', lines 125:20-127:21
+    Source: 'core/src/mem.rs', lines 180:20-182:21
     Visibility: public -/
 @[rust_loop_body]
 def core_root.mem.BlockAllocator.alloc_contiguous_loop0_loop0.body
@@ -429,7 +429,7 @@ def core_root.mem.BlockAllocator.alloc_contiguous_loop0_loop0.body
     ok (cont (iter1, self1))
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::alloc_contiguous]: loop 1:
-    Source: 'core/src/mem.rs', lines 125:20-127:21
+    Source: 'core/src/mem.rs', lines 180:20-182:21
     Visibility: public -/
 @[rust_loop]
 def core_root.mem.BlockAllocator.alloc_contiguous_loop0_loop0
@@ -443,7 +443,7 @@ def core_root.mem.BlockAllocator.alloc_contiguous_loop0_loop0
     (iter, self)
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::alloc_contiguous]: loop body 0:
-    Source: 'core/src/mem.rs', lines 118:8-135:5
+    Source: 'core/src/mem.rs', lines 173:8-190:5
     Visibility: public -/
 @[rust_loop_body]
 def core_root.mem.BlockAllocator.alloc_contiguous_loop0.body
@@ -485,7 +485,7 @@ def core_root.mem.BlockAllocator.alloc_contiguous_loop0.body
       else ok (cont (iter1, run_start1, run_len1))
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::alloc_contiguous]: loop 0:
-    Source: 'core/src/mem.rs', lines 118:8-135:5
+    Source: 'core/src/mem.rs', lines 173:8-190:5
     Visibility: public -/
 @[rust_loop]
 def core_root.mem.BlockAllocator.alloc_contiguous_loop0
@@ -502,7 +502,7 @@ def core_root.mem.BlockAllocator.alloc_contiguous_loop0
     (iter, run_start, run_len)
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::alloc_contiguous]:
-    Source: 'core/src/mem.rs', lines 106:4-135:5
+    Source: 'core/src/mem.rs', lines 161:4-190:5
     Visibility: public -/
 def core_root.mem.BlockAllocator.alloc_contiguous
   (self : core_root.mem.BlockAllocator) (count : Std.U32) :
@@ -531,7 +531,7 @@ def core_root.mem.BlockAllocator.alloc_contiguous
           self.free_blocks self.bitmap count 0#u32 0#u32
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::free_block]:
-    Source: 'core/src/mem.rs', lines 143:4-153:5
+    Source: 'core/src/mem.rs', lines 198:4-208:5
     Visibility: public -/
 def core_root.mem.BlockAllocator.free_block
   (self : core_root.mem.BlockAllocator) (block : core_root.mem.VramBlock) :
@@ -556,14 +556,14 @@ def core_root.mem.BlockAllocator.free_block
     else ok self
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::free_blocks]:
-    Source: 'core/src/mem.rs', lines 159:4-161:5
+    Source: 'core/src/mem.rs', lines 214:4-216:5
     Visibility: public -/
 def core_root.mem.BlockAllocator.impl.free_blocks
   (self : core_root.mem.BlockAllocator) : Result Std.U32 := do
   ok self.free_blocks
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::free_bytes]:
-    Source: 'core/src/mem.rs', lines 163:4-165:5
+    Source: 'core/src/mem.rs', lines 218:4-220:5
     Visibility: public -/
 def core_root.mem.BlockAllocator.free_bytes
   (self : core_root.mem.BlockAllocator) : Result Std.U64 := do

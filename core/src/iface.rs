@@ -218,7 +218,8 @@ impl<P: Platform> Local<P> {
             .ok_or(ErrorKind::InvalidArgument.at("queue id", 0u8, queue.id))?;
         self.dev
             .platform()
-            .vram_read_bytes(ring.queue().ring_vram(), dst)
+            .vram_read_bytes(ring.queue().ring_dword(0), dst);
+        Ok(())
     }
 }
 
@@ -358,12 +359,12 @@ impl<P: Platform> Interface for Local<P> {
         // No interrupts under this host: poll every 20 us.
         let steps = (timeout_ns / 20_000).max(1);
         for _ in 0..steps {
-            if self.dev.platform().vram_read64(fence_vram)? >= value {
+            if self.dev.platform().vram_read64(fence_vram) >= value {
                 return Ok(true);
             }
             self.dev.platform().delay_us(20);
         }
-        Ok(self.dev.platform().vram_read64(fence_vram)? >= value)
+        Ok(self.dev.platform().vram_read64(fence_vram) >= value)
     }
 
     fn flush_hdp(&mut self) -> Result<(), Error> {

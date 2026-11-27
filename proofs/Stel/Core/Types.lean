@@ -69,13 +69,13 @@ structure core_root.error.Word (Self : Type _) where
   word : Self → Result Std.U64
 
 /-- [stel_core::core_root::mem::VramBlock]
-    Source: 'core/src/mem.rs', lines 16:0-16:30
+    Source: 'core/src/mem.rs', lines 17:0-17:30
     Visibility: public -/
 @[reducible]
 def core_root.mem.VramBlock := Std.U32
 
 /-- [stel_core::core_root::mem::BlockAllocator]
-    Source: 'core/src/mem.rs', lines 26:0-30:1
+    Source: 'core/src/mem.rs', lines 81:0-85:1
     Visibility: public -/
 structure core_root.mem.BlockAllocator where
   total_blocks : Std.U32

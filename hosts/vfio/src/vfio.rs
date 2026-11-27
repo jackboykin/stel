@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use std::{fmt, ptr, thread};
 
 use stel_core::error::{Error, ErrorKind};
-use stel_core::mem::BLOCK_SIZE;
+use stel_core::mem::{BLOCK_SIZE, VramAt};
 use stel_core::platform::{Barrier, DmaBuf, LogLevel, Platform};
 use stel_core::reg::RegAt;
 
@@ -107,6 +107,15 @@ struct MappedBar {
 }
 
 impl MappedBar {
+    /// Where `len` bytes at `offset` are mapped, or nothing past the bar's
+    /// end: such an access reads all ones and writes nothing.
+    fn at(&self, offset: u64, len: usize) -> Option<*mut u8> {
+        let fits = offset
+            .checked_add(len as u64)
+            .is_some_and(|end| end <= self.size as u64);
+        fits.then(|| unsafe { self.ptr.add(offset as usize) })
+    }
+
     fn map(dev_fd: RawFd, info: &VfioRegionInfo) -> io::Result<Self> {
         if info.size == 0 || (info.flags & VFIO_REGION_INFO_FLAG_MMAP) == 0 {
             return Err(io::Error::new(
@@ -354,59 +363,69 @@ impl Platform for VfioPlatform {
         self.vram_bar.size as u64
     }
 
-    fn vram_read32(&self, byte_offset: u64) -> Result<u32, Error> {
-        let off = check_range(byte_offset, 4, self.vram_bar.size)?;
-        Ok(unsafe { ptr::read_volatile(self.vram_bar.ptr.add(off).cast::<u32>()) })
+    fn vram_read32(&self, at: VramAt) -> u32 {
+        self.vram_bar
+            .at(at.offset(), 4)
+            .map_or(u32::MAX, |at| unsafe {
+                ptr::read_volatile(at.cast::<u32>())
+            })
     }
 
-    fn vram_write_dwords(&self, byte_offset: u64, src: &[u32]) -> Result<(), Error> {
-        let off = check_range(byte_offset, src.len() * 4, self.vram_bar.size)?;
-        let at = unsafe { self.vram_bar.ptr.add(off).cast::<u32>() };
+    fn vram_write_dwords(&self, at: VramAt, src: &[u32]) {
+        let Some(at) = self.vram_bar.at(at.offset(), src.len() * 4) else {
+            return;
+        };
         for (i, &dw) in src.iter().enumerate() {
-            unsafe { ptr::write_volatile(at.add(i), dw) };
+            unsafe { ptr::write_volatile(at.cast::<u32>().add(i), dw) };
         }
-        Ok(())
     }
 
-    fn vram_read64(&self, byte_offset: u64) -> Result<u64, Error> {
-        let off = check_range(byte_offset, 8, self.vram_bar.size)?;
-        Ok(unsafe { ptr::read_volatile(self.vram_bar.ptr.add(off).cast::<u64>()) })
+    fn vram_read64(&self, at: VramAt) -> u64 {
+        self.vram_bar
+            .at(at.offset(), 8)
+            .map_or(u64::MAX, |at| unsafe {
+                ptr::read_volatile(at.cast::<u64>())
+            })
     }
 
-    fn vram_write64(&self, byte_offset: u64, val: u64) -> Result<(), Error> {
-        let off = check_range(byte_offset, 8, self.vram_bar.size)?;
-        unsafe { ptr::write_volatile(self.vram_bar.ptr.add(off).cast::<u64>(), val) };
-        Ok(())
+    fn vram_write64(&self, at: VramAt, val: u64) {
+        if let Some(at) = self.vram_bar.at(at.offset(), 8) {
+            unsafe { ptr::write_volatile(at.cast::<u64>(), val) };
+        }
     }
 
-    fn vram_read_bytes(&self, byte_offset: u64, dst: &mut [u8]) -> Result<(), Error> {
-        let off = check_range(byte_offset, dst.len(), self.vram_bar.size)?;
+    fn vram_read_bytes(&self, at: VramAt, dst: &mut [u8]) {
+        let Some(at) = self.vram_bar.at(at.offset(), dst.len()) else {
+            dst.fill(u8::MAX);
+            return;
+        };
         for (i, slot) in dst.iter_mut().enumerate() {
-            *slot = unsafe { ptr::read_volatile(self.vram_bar.ptr.add(off + i)) };
+            *slot = unsafe { ptr::read_volatile(at.add(i)) };
         }
-        Ok(())
     }
 
-    fn vram_write_bytes(&self, byte_offset: u64, src: &[u8]) -> Result<(), Error> {
-        let off = check_range(byte_offset, src.len(), self.vram_bar.size)?;
+    fn vram_write_bytes(&self, at: VramAt, src: &[u8]) {
+        let Some(at) = self.vram_bar.at(at.offset(), src.len()) else {
+            return;
+        };
         for (i, &b) in src.iter().enumerate() {
-            unsafe { ptr::write_volatile(self.vram_bar.ptr.add(off + i), b) };
+            unsafe { ptr::write_volatile(at.add(i), b) };
         }
-        Ok(())
     }
 
-    fn vram_zero(&self, byte_offset: u64, len: usize) -> Result<(), Error> {
-        let off = check_range(byte_offset, len, self.vram_bar.size)?;
+    fn vram_zero(&self, at: VramAt, len: usize) {
+        let Some(at) = self.vram_bar.at(at.offset(), len) else {
+            return;
+        };
         let mut i = 0usize;
-        while i + 8 <= len && (off + i).is_multiple_of(8) {
-            unsafe { ptr::write_volatile(self.vram_bar.ptr.add(off + i).cast::<u64>(), 0) };
+        while i + 8 <= len && (at as usize + i).is_multiple_of(8) {
+            unsafe { ptr::write_volatile(at.add(i).cast::<u64>(), 0) };
             i += 8;
         }
         while i < len {
-            unsafe { ptr::write_volatile(self.vram_bar.ptr.add(off + i), 0) };
+            unsafe { ptr::write_volatile(at.add(i), 0) };
             i += 1;
         }
-        Ok(())
     }
 
     fn vram_view(&self, blocks: usize) -> Result<*mut u8, Error> {
@@ -453,10 +472,10 @@ impl Platform for VfioPlatform {
         self.doorbell_bar.size as u64
     }
 
-    fn doorbell_write64(&self, dword_index: u32, val: u64, _after: Barrier) -> Result<(), Error> {
-        let off = check_range((dword_index as u64) * 4, 8, self.doorbell_bar.size)?;
-        unsafe { ptr::write_volatile(self.doorbell_bar.ptr.add(off).cast::<u64>(), val) };
-        Ok(())
+    fn doorbell_write64(&self, dword_index: u32, val: u64, _after: Barrier) {
+        if let Some(at) = self.doorbell_bar.at((dword_index as u64) * 4, 8) {
+            unsafe { ptr::write_volatile(at.cast::<u64>(), val) };
+        }
     }
 
     fn write_barrier(&self) {

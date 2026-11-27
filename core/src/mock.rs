@@ -11,7 +11,7 @@ use super::error::{Error, ErrorKind};
 use super::gc::v12_0_regs as gc;
 use super::gmc::{gfxhub_v12_0_regs as gh, mmhub_v4_1_0_regs as mh};
 use super::ih::v7_0_regs as ih_r;
-use super::mem::BLOCK_SIZE;
+use super::mem::{BLOCK_SIZE, VramAt, VramBlock};
 use super::nbif::v6_3_1_regs as nbif;
 use super::platform::{Barrier, DmaBuf, LogLevel, Platform};
 use super::psp::gfx_if_defs::MBOX_READY_FLAG;
@@ -96,6 +96,8 @@ struct OracleState {
     fallible_calls: u64,
     fail_at: Option<u64>,
     failed: Option<&'static str>,
+    /// The first access past the end of vram: the call and where.
+    past_vram: Option<(&'static str, u64)>,
     /// Calls that write to the card, counted; the one numbered `drop_at` is
     /// dropped.
     writes: u64,
@@ -266,6 +268,7 @@ impl Default for OracleState {
             client_writing: false,
             dropped: None,
             fail_at: None,
+            past_vram: None,
             failed: None,
             smu_fw_loaded: false,
             smu_interrupts_ready: false,
@@ -328,6 +331,12 @@ pub struct MockPlatform {
     state: Rc<RefCell<OracleState>>,
 }
 
+/// The byte at vram offset `offset`, for a test that reaches where the
+/// model, not the driver, says something is.
+pub fn vram_at(offset: u64) -> VramAt {
+    VramBlock::holding(offset).at(offset)
+}
+
 impl MockPlatform {
     fn note(&self, space: char, at: u64, val: u64) {
         self.state.borrow_mut().trace.push((space, at, val));
@@ -343,6 +352,19 @@ impl MockPlatform {
             return Err(ErrorKind::InvalidArgument.at("injected platform failure", n, 0u8));
         }
         Ok(())
+    }
+
+    /// Whether `len` bytes at `at` lie in vram. An access that does not is
+    /// the core's mistake, and is kept for `assert_never_violated`.
+    fn in_vram(&self, call: &'static str, at: u64, len: u64) -> bool {
+        let mut st = self.state.borrow_mut();
+        let fits = at
+            .checked_add(len)
+            .is_some_and(|end| end <= st.vram.len() as u64);
+        if !fits {
+            st.past_vram.get_or_insert((call, at));
+        }
+        fits
     }
 
     /// Whether vram at `off` already holds `bytes`, so writing them again
@@ -824,6 +846,10 @@ impl MockPlatform {
             "bare-metal driver overwrote GCMC_VM_FB_LOCATION_*"
         );
         assert_eq!(
+            st.past_vram, None,
+            "the driver reached past the end of vram"
+        );
+        assert_eq!(
             st.tlb.unfollowed, None,
             "a page table a queue walks was written other than entry by entry"
         );
@@ -1198,30 +1224,28 @@ impl Platform for MockPlatform {
         MOCK_VRAM_BYTES as u64
     }
 
-    fn vram_read32(&self, byte_offset: u64) -> Result<u32, Error> {
-        self.fault("vram_read32")?;
-        let st = self.state.borrow();
-        let o = byte_offset as usize;
-        if o + 4 > st.vram.len() {
-            return Err(ErrorKind::InvalidArgument.at("mock access", o, 0u8));
+    fn vram_read32(&self, at: VramAt) -> u32 {
+        let byte_offset = at.offset();
+        if !self.in_vram("vram_read32", byte_offset, 4) {
+            return !0;
         }
-        Ok(st.cpu_u32_vram(byte_offset))
+        self.state.borrow().cpu_u32_vram(byte_offset)
     }
 
-    fn vram_write_dwords(&self, byte_offset: u64, src: &[u32]) -> Result<(), Error> {
-        self.fault("vram_write_dwords")?;
+    fn vram_write_dwords(&self, at: VramAt, src: &[u32]) {
+        let byte_offset = at.offset();
+        let len = src.len() as u64 * 4;
+        if !self.in_vram("vram_write_dwords", byte_offset, len) {
+            return;
+        }
         let first = src.first().copied().unwrap_or(0);
         let bytes: Vec<u8> = src.iter().flat_map(|dw| dw.to_le_bytes()).collect();
         if !self.holds(byte_offset, &bytes)
             && self.dropped("vram_write_dwords", byte_offset, first.into())
         {
-            return Ok(());
+            return;
         }
-        let len = src.len() as u64 * 4;
         let mut st = self.state.borrow_mut();
-        if byte_offset + len > st.vram.len() as u64 {
-            return Err(ErrorKind::InvalidArgument.at("mock access", byte_offset, len));
-        }
         st.tlb_before_other_write(byte_offset, len);
         st.staging.wrote(byte_offset, len);
         st.torn_before_write(byte_offset, len);
@@ -1229,56 +1253,54 @@ impl Platform for MockPlatform {
             st.trace.push(('v', at, dw as u64));
             st.write_u32_vram(at, dw);
         }
-        Ok(())
     }
 
-    fn vram_read64(&self, byte_offset: u64) -> Result<u64, Error> {
-        self.fault("vram_read64")?;
-        let st = self.state.borrow();
-        let o = byte_offset as usize;
-        if o + 8 > st.vram.len() {
-            return Err(ErrorKind::InvalidArgument.at("mock access", o, 0u8));
+    fn vram_read64(&self, at: VramAt) -> u64 {
+        let byte_offset = at.offset();
+        if !self.in_vram("vram_read64", byte_offset, 8) {
+            return !0;
         }
-        Ok(st.cpu_u64_vram(byte_offset))
+        self.state.borrow().cpu_u64_vram(byte_offset)
     }
 
-    fn vram_write64(&self, byte_offset: u64, val: u64) -> Result<(), Error> {
-        self.fault("vram_write64")?;
+    fn vram_write64(&self, at: VramAt, val: u64) {
+        let byte_offset = at.offset();
+        if !self.in_vram("vram_write64", byte_offset, 8) {
+            return;
+        }
         if !self.holds(byte_offset, &val.to_le_bytes())
             && self.dropped("vram_write64", byte_offset, val)
         {
-            return Ok(());
+            return;
         }
         self.note('V', byte_offset, val);
         let mut st = self.state.borrow_mut();
-        let o = byte_offset as usize;
-        if o + 8 > st.vram.len() {
-            return Err(ErrorKind::InvalidArgument.at("mock access", o, 0u8));
-        }
         st.tlb_before_write64(byte_offset, val);
         st.staging.wrote(byte_offset, 8);
         st.torn_before_write(byte_offset, 8);
         st.write_u64_vram(byte_offset, val);
-        Ok(())
     }
 
-    fn vram_read_bytes(&self, byte_offset: u64, dst: &mut [u8]) -> Result<(), Error> {
-        self.fault("vram_read_bytes")?;
+    fn vram_read_bytes(&self, at: VramAt, dst: &mut [u8]) {
+        let byte_offset = at.offset();
+        if !self.in_vram("vram_read_bytes", byte_offset, dst.len() as u64) {
+            dst.fill(!0);
+            return;
+        }
         let st = self.state.borrow();
         let o = byte_offset as usize;
-        if o + dst.len() > st.vram.len() {
-            return Err(ErrorKind::InvalidArgument.at("mock access", o, 0u8));
-        }
         dst.copy_from_slice(&st.vram[o..o + dst.len()]);
-        Ok(())
     }
 
-    fn vram_write_bytes(&self, byte_offset: u64, src: &[u8]) -> Result<(), Error> {
-        self.fault("vram_write_bytes")?;
+    fn vram_write_bytes(&self, at: VramAt, src: &[u8]) {
+        let byte_offset = at.offset();
+        if !self.in_vram("vram_write_bytes", byte_offset, src.len() as u64) {
+            return;
+        }
         if !self.holds(byte_offset, src)
             && self.dropped("vram_write_bytes", byte_offset, src.len() as u64)
         {
-            return Ok(());
+            return;
         }
         let sum = src.iter().fold(src.len() as u64, |h, &b| {
             h.wrapping_mul(0x100_0000_01b3) ^ b as u64
@@ -1286,34 +1308,29 @@ impl Platform for MockPlatform {
         self.note('b', byte_offset, sum);
         let mut st = self.state.borrow_mut();
         let o = byte_offset as usize;
-        if o + src.len() > st.vram.len() {
-            return Err(ErrorKind::InvalidArgument.at("mock access", o, 0u8));
-        }
         st.tlb_before_other_write(byte_offset, src.len() as u64);
         st.staging.wrote(byte_offset, src.len() as u64);
         st.torn_before_write(byte_offset, src.len() as u64);
         st.vram[o..o + src.len()].copy_from_slice(src);
-        Ok(())
     }
 
-    fn vram_zero(&self, byte_offset: u64, len: usize) -> Result<(), Error> {
-        self.fault("vram_zero")?;
+    fn vram_zero(&self, at: VramAt, len: usize) {
+        let byte_offset = at.offset();
+        if !self.in_vram("vram_zero", byte_offset, len as u64) {
+            return;
+        }
         if !self.holds(byte_offset, &std::vec![0; len])
             && self.dropped("vram_zero", byte_offset, len as u64)
         {
-            return Ok(());
+            return;
         }
         self.note('z', byte_offset, len as u64);
         let mut st = self.state.borrow_mut();
         let o = byte_offset as usize;
-        if o + len > st.vram.len() {
-            return Err(ErrorKind::InvalidArgument.at("mock access", o, 0u8));
-        }
         st.tlb_before_zero(byte_offset, len as u64);
         st.staging.wrote(byte_offset, len as u64);
         st.torn_before_write(byte_offset, len as u64);
         st.vram[o..o + len].fill(0);
-        Ok(())
     }
 
     fn vram_view(&self, blocks: usize) -> Result<*mut u8, Error> {
@@ -1373,14 +1390,12 @@ impl Platform for MockPlatform {
         8 * 1024 * 1024
     }
 
-    fn doorbell_write64(&self, dword_index: u32, val: u64, _after: Barrier) -> Result<(), Error> {
-        self.fault("doorbell_write64")?;
+    fn doorbell_write64(&self, dword_index: u32, val: u64, _after: Barrier) {
         if self.dropped("doorbell_write64", dword_index.into(), val) {
-            return Ok(());
+            return;
         }
         self.note('d', dword_index as u64, val);
         self.state.borrow_mut().handle_doorbell(dword_index, val);
-        Ok(())
     }
 
     fn write_barrier(&self) {

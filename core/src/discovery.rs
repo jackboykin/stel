@@ -18,6 +18,7 @@ use super::discovery_defs::{
 };
 use super::error::{Error, ErrorKind};
 use super::le::Le;
+use super::mem::VramBlock;
 use super::platform::{LogLevel, Platform, rreg32};
 use super::props::{
     DeviceProps, GcTopology, IpEntry, IpTable, IpVersion, IsaCaps, MAX_BASE_SEGMENTS,
@@ -85,7 +86,7 @@ pub fn discover_device<P: Platform>(
             .at("discovery buffer length", 0u8, len)
             .want(DISCOVERY_TMR_SIZE),
     )?;
-    p.vram_read_bytes(table_at, bin)?;
+    p.vram_read_bytes(VramBlock::holding(table_at).at(table_at), bin);
     parse_discovery_binary(bin, props)
 }
 

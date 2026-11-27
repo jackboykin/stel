@@ -1,7 +1,7 @@
 use super::super::discovery_defs::OSSSYS_HWID;
 use super::super::error::Error;
 use super::super::gmc::v12_0::GmcConfig;
-use super::super::mem::{BlockAllocator, PAGE_SIZE, PageCarver};
+use super::super::mem::{BlockAllocator, PAGE_SIZE, Page, PageCarver, VramAt};
 use super::super::nbif::v6_3_1_regs::AMDGPU_NAVI10_DOORBELL_IH;
 use super::super::platform::{Platform, field_get, field_set, ring_doorbell, rreg32, wreg32};
 use super::super::props::IpTable;
@@ -32,9 +32,9 @@ const ENTRY_MASK: u32 = (IH_RING_BYTES as u32 - 1) & !(IV_ENTRY_BYTES - 1);
 pub trait IrqIo {
     fn mmio_read32(&self, at: RegAt) -> u32;
     fn mmio_write32(&self, at: RegAt, val: u32);
-    fn vram_read32(&self, byte_offset: u64) -> Result<u32, Error>;
+    fn vram_read32(&self, at: VramAt) -> u32;
     /// Rings after a write barrier, as `ring_doorbell` does.
-    fn doorbell_write64(&self, dword_index: u32, val: u64) -> Result<(), Error>;
+    fn doorbell_write64(&self, dword_index: u32, val: u64);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,8 +69,8 @@ pub struct Drained {
 
 #[derive(Debug, Clone, Copy)]
 pub struct IrqHandler {
-    ring_vram_offset: u64,
-    wptr_vram_offset: u64,
+    ring: Page,
+    wptr: Page,
     rptr: u32,
     doorbell_dword: u32,
     reg_ih_rb_cntl: RegAt,
@@ -78,10 +78,8 @@ pub struct IrqHandler {
 }
 
 impl IrqHandler {
-    pub fn poll<I: IrqIo>(&mut self, io: &I, out: &mut [IrqEvent]) -> Result<Drained, Error> {
-        let mut wptr = io
-            .vram_read32(self.wptr_vram_offset)
-            .unwrap_or_else(|_| io.mmio_read32(self.reg_ih_rb_wptr));
+    pub fn poll<I: IrqIo>(&mut self, io: &I, out: &mut [IrqEvent]) -> Drained {
+        let mut wptr = io.vram_read32(self.wptr.at(0));
         let mut lost = false;
         if field_get(wptr, IH_RB_WPTR_RB_OVERFLOW) != 0 {
             // The written-back copy keeps a cleared overflow until the next
@@ -106,13 +104,13 @@ impl IrqHandler {
         let mut count = 0usize;
 
         while self.rptr != wptr && count < out.len() {
-            let entry_off = self.ring_vram_offset + (self.rptr as u64);
-            let dw0 = io.vram_read32(entry_off)?;
-            let dw3 = io.vram_read32(entry_off + 12)?;
-            let d0 = io.vram_read32(entry_off + 16)?;
-            let d1 = io.vram_read32(entry_off + 20)?;
-            let d2 = io.vram_read32(entry_off + 24)?;
-            let d3 = io.vram_read32(entry_off + 28)?;
+            let entry = self.rptr as u64;
+            let dw0 = io.vram_read32(self.ring.at(entry));
+            let dw3 = io.vram_read32(self.ring.at(entry + 12));
+            let d0 = io.vram_read32(self.ring.at(entry + 16));
+            let d1 = io.vram_read32(self.ring.at(entry + 20));
+            let d2 = io.vram_read32(self.ring.at(entry + 24));
+            let d3 = io.vram_read32(self.ring.at(entry + 28));
 
             out[count] = IrqEvent {
                 client_id: (dw0 & 0xff) as u8,
@@ -129,20 +127,20 @@ impl IrqHandler {
         // The read pointer goes through the ring's doorbell only, as amdgpu
         // sends it (`ih_v7_0_set_rptr`).
         if count > 0 || lost {
-            io.doorbell_write64(self.doorbell_dword, self.rptr as u64)?;
+            io.doorbell_write64(self.doorbell_dword, self.rptr as u64);
         }
-        Ok(Drained {
+        Drained {
             events: count,
             lost,
-        })
+        }
     }
 
-    pub const fn ring_vram_offset(&self) -> u64 {
-        self.ring_vram_offset
+    pub const fn ring(&self) -> Page {
+        self.ring
     }
 
-    pub const fn wptr_vram_offset(&self) -> u64 {
-        self.wptr_vram_offset
+    pub const fn wptr(&self) -> Page {
+        self.wptr
     }
 }
 
@@ -153,16 +151,16 @@ pub fn init<P: Platform>(
     vram: &mut BlockAllocator,
     carver: &mut PageCarver,
 ) -> Result<IrqHandler, Error> {
-    let ring_off = carver.alloc_page(vram)?;
-    let wptr_off = match carver.alloc_page(vram) {
-        Ok(o) => o,
+    let ring = carver.alloc_page(vram)?;
+    let wptr = match carver.alloc_page(vram) {
+        Ok(page) => page,
         Err(e) => {
-            carver.free_page(vram, ring_off);
+            carver.free_page(vram, ring);
             return Err(e);
         }
     };
-    p.vram_zero(ring_off, IH_RING_BYTES)?;
-    p.vram_zero(wptr_off, PAGE_SIZE as usize)?;
+    p.vram_zero(ring.at(0), IH_RING_BYTES);
+    p.vram_zero(wptr.at(0), PAGE_SIZE as usize);
 
     let reg_cntl = ips.reg_offset(OSSSYS_HWID, IH_RB_CNTL)?;
     let reg_wptr = ips.reg_offset(OSSSYS_HWID, IH_RB_WPTR)?;
@@ -173,8 +171,8 @@ pub fn init<P: Platform>(
     cntl = field_set(cntl, IH_RB_CNTL_WPTR_OVERFLOW_CLEAR, 0);
     wreg32(p, reg_cntl, cntl);
 
-    let ring_mc = gmc.vram_to_mc(ring_off);
-    let wptr_mc = gmc.vram_to_mc(wptr_off);
+    let ring_mc = gmc.vram_to_mc(ring.offset());
+    let wptr_mc = gmc.vram_to_mc(wptr.offset());
     let doorbell_dword = AMDGPU_NAVI10_DOORBELL_IH << 1;
     program_ih_ring_regs(p, ips, ring_mc, wptr_mc, doorbell_dword)?;
 
@@ -204,8 +202,8 @@ pub fn init<P: Platform>(
     );
 
     Ok(IrqHandler {
-        ring_vram_offset: ring_off,
-        wptr_vram_offset: wptr_off,
+        ring,
+        wptr,
         rptr: 0,
         doorbell_dword,
         reg_ih_rb_cntl: reg_cntl,
@@ -289,11 +287,11 @@ impl<P: Platform> IrqIo for PlatformIrqIo<'_, P> {
         wreg32(self.0, at, val);
     }
 
-    fn vram_read32(&self, byte_offset: u64) -> Result<u32, Error> {
-        self.0.vram_read32(byte_offset)
+    fn vram_read32(&self, at: VramAt) -> u32 {
+        self.0.vram_read32(at)
     }
 
-    fn doorbell_write64(&self, dword_index: u32, val: u64) -> Result<(), Error> {
-        ring_doorbell(self.0, dword_index, val)
+    fn doorbell_write64(&self, dword_index: u32, val: u64) {
+        ring_doorbell(self.0, dword_index, val);
     }
 }

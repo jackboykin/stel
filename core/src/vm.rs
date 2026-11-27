@@ -1,6 +1,8 @@
 use super::error::{Error, ErrorKind};
 use super::gmc::v12_0::GmcConfig;
-use super::mem::{BLOCK_SIZE, BlockAllocator, MAX_BLOCKS, PAGE_SIZE, PageCarver, VramBlock};
+use super::mem::{
+    BLOCK_SIZE, BlockAllocator, MAX_BLOCKS, PAGE_SIZE, Page, PageCarver, VramAt, VramBlock,
+};
 use super::platform::Platform;
 use super::vm_defs::{
     AMDGPU_PDE_PTE_GFX12, AMDGPU_PTE_EXECUTABLE, AMDGPU_PTE_IS_PTE, AMDGPU_PTE_READABLE,
@@ -118,11 +120,11 @@ impl Default for PasidMap {
 #[derive(Debug, Clone, Copy)]
 pub struct AddressSpace {
     pub pasid: u16,
-    pub root_vram_offset: u64,
-    pub proc_ctx_vram_offset: u64,
+    pub root: Page,
+    pub proc_ctx: Page,
     gmc: GmcConfig,
     va: BlockAllocator,
-    pt_pages: [u64; MAX_TRACKED_PT_PAGES],
+    pt_pages: [Page; MAX_TRACKED_PT_PAGES],
     pt_count: usize,
     active_queues: u32,
     /// Something of this space could not be taken away from the gpu, which
@@ -156,24 +158,16 @@ impl AddressSpace {
         carver: &mut PageCarver,
         pasid: u16,
     ) -> Result<(), Error> {
-        let root_off = carver.alloc_page(vram)?;
-        if let Err(e) = p.vram_zero(root_off, PAGE_SIZE as usize) {
-            carver.free_page(vram, root_off);
-            return Err(e);
-        }
-
-        let ctx_off = match carver.alloc_page(vram) {
-            Ok(off) => off,
+        let root = carver.alloc_page(vram)?;
+        let proc_ctx = match carver.alloc_page(vram) {
+            Ok(page) => page,
             Err(e) => {
-                carver.free_page(vram, root_off);
+                carver.free_page(vram, root);
                 return Err(e);
             }
         };
-        if let Err(e) = p.vram_zero(ctx_off, PAGE_SIZE as usize) {
-            carver.free_page(vram, ctx_off);
-            carver.free_page(vram, root_off);
-            return Err(e);
-        }
+        p.vram_zero(root.at(0), PAGE_SIZE as usize);
+        p.vram_zero(proc_ctx.at(0), PAGE_SIZE as usize);
 
         let ptr = slot.as_mut_ptr();
         // SAFETY: `AddressSpace` consists of plain integer/array fields whose
@@ -181,15 +175,15 @@ impl AddressSpace {
         unsafe {
             core::ptr::write_bytes(ptr, 0, 1);
             (&raw mut (*ptr).pasid).write(pasid);
-            (&raw mut (*ptr).root_vram_offset).write(root_off);
-            (&raw mut (*ptr).proc_ctx_vram_offset).write(ctx_off);
+            (&raw mut (*ptr).root).write(root);
+            (&raw mut (*ptr).proc_ctx).write(proc_ctx);
             (&raw mut (*ptr).gmc).write(*gmc);
-            (*ptr).pt_pages[0] = root_off;
+            (*ptr).pt_pages[0] = root;
             (&raw mut (*ptr).pt_count).write(1);
             (&raw mut (*ptr).active_queues).write(0);
             if let Err(e) = (*ptr).va.init(VA_WINDOW_BLOCKS as u64 * BLOCK_SIZE) {
-                carver.free_page(vram, ctx_off);
-                carver.free_page(vram, root_off);
+                carver.free_page(vram, proc_ctx);
+                carver.free_page(vram, root);
                 return Err(e);
             }
         }
@@ -230,7 +224,7 @@ impl AddressSpace {
     /// and MES `ADD_QUEUE.page_table_base_addr` (`vram_to_phys(root) | AMDGPU_PTE_VALID`).
     #[inline]
     pub const fn root_pd_addr(&self) -> u64 {
-        (self.gmc.vram_to_phys(self.root_vram_offset) & !0xfff) | AMDGPU_PTE_VALID
+        (self.gmc.vram_to_phys(self.root.offset()) & !0xfff) | AMDGPU_PTE_VALID
     }
 
     pub fn reserve_va(&mut self, num_blocks: usize) -> Result<u64, Error> {
@@ -273,41 +267,20 @@ impl AddressSpace {
         Ok(())
     }
 
-    /// Attach a caller-populated 4 KiB PTB page at 2 MiB-aligned `va`'s PDB0
-    /// slot (non-leaf PDE, `AMDGPU_PDE_PTE_GFX12` clear). The caller owns
-    /// `ptb_vram_offset` and frees it only after `unmap_blocks` and a TLB flush.
+    /// Hang a table the caller filled at `va`'s 2 MiB entry, as a directory
+    /// entry and not a leaf (`AMDGPU_PDE_PTE_GFX12` clear). The caller owns
+    /// `ptb` and frees it only once the entry is revoked.
     pub fn map_ptb<P: Platform>(
         &mut self,
         p: &P,
         vram: &mut BlockAllocator,
         carver: &mut PageCarver,
         va: u64,
-        ptb_vram_offset: u64,
+        ptb: Page,
     ) -> Result<(), Error> {
         check_block_span(va, 1)?;
-        if !ptb_vram_offset.is_multiple_of(PAGE_SIZE) {
-            return Err(ErrorKind::InvalidArgument.at(
-                "page-aligned ptb vram offset",
-                ptb_vram_offset,
-                ptb_vram_offset & (PAGE_SIZE - 1),
-            ));
-        }
-        let idx2 = (va >> 39) & 0x1ff;
-        let idx1 = (va >> 30) & 0x1ff;
-        let idx0 = (va >> 21) & 0x1ff;
-
-        let pdb1_off = self.ensure_child_table(p, vram, carver, self.root_vram_offset, idx2)?;
-        let pdb0_off = self.ensure_child_table(p, vram, carver, pdb1_off, idx1)?;
-
-        let entry_off = pdb0_off + idx0 * 8;
-        let existing = p.vram_read64(entry_off)?;
-        if existing & AMDGPU_PTE_VALID != 0 {
-            return Err(ErrorKind::MappingConflict.at("pde0 entry for va", va, existing));
-        }
-
-        let pde =
-            (self.gmc.vram_to_phys(ptb_vram_offset) & 0x0000_ffff_ffff_f000) | AMDGPU_PTE_VALID;
-        p.vram_write64(entry_off, pde)
+        let pde = (self.gmc.vram_to_phys(ptb.offset()) & 0x0000_ffff_ffff_f000) | AMDGPU_PTE_VALID;
+        self.set_entry(p, vram, carver, va, pde)
     }
 
     /// Unmap `num_blocks` 2 MiB pages starting at `va` by clearing their PDB0
@@ -323,8 +296,8 @@ impl AddressSpace {
         check_block_span(va, num_blocks)?;
         for i in 0..num_blocks {
             let cur_va = va + (i as u64) * BLOCK_SIZE;
-            if let Some(pdb0_entry_off) = self.lookup_pdb0_entry_offset(p, cur_va)? {
-                p.vram_write64(pdb0_entry_off, 0)?;
+            if let Some(entry) = self.entry_of(p, cur_va)? {
+                p.vram_write64(entry, 0);
             }
             self.release_va(cur_va, 1);
         }
@@ -332,10 +305,7 @@ impl AddressSpace {
     }
 
     pub fn read_pdb0_entry<P: Platform>(&self, p: &P, va: u64) -> Result<Option<u64>, Error> {
-        match self.lookup_pdb0_entry_offset(p, va)? {
-            Some(off) => Ok(Some(p.vram_read64(off)?)),
-            None => Ok(None),
-        }
+        Ok(self.entry_of(p, va)?.map(|entry| p.vram_read64(entry)))
     }
 
     pub fn mapped_block<P: Platform>(&self, p: &P, va: u64) -> Result<Option<VramBlock>, Error> {
@@ -349,19 +319,22 @@ impl AddressSpace {
             .gmc
             .phys_to_vram(pde & 0x0000_ffff_ffe0_0000)
             .ok_or(ErrorKind::InvalidArgument.at("mapped block outside vram", va, pde))?;
-        Ok(Some(VramBlock((vram / BLOCK_SIZE) as u32)))
+        Ok(Some(VramBlock::holding(vram)))
     }
 
+    /// Give the tables and the process context back. A space has its root
+    /// from its first moment, so one with no table page was destroyed
+    /// already.
     #[inline(never)]
     pub fn destroy_in_place(&mut self, vram: &mut BlockAllocator, carver: &mut PageCarver) {
-        for &off in &self.pt_pages[..self.pt_count] {
-            carver.free_page(vram, off);
+        if self.pt_count == 0 {
+            return;
         }
+        for &page in &self.pt_pages[..self.pt_count] {
+            carver.free_page(vram, page);
+        }
+        carver.free_page(vram, self.proc_ctx);
         self.pt_count = 0;
-        if self.proc_ctx_vram_offset != 0 {
-            carver.free_page(vram, self.proc_ctx_vram_offset);
-            self.proc_ctx_vram_offset = 0;
-        }
     }
 
     fn map_one_block<P: Platform>(
@@ -373,86 +346,100 @@ impl AddressSpace {
         blk: VramBlock,
         mtype: MemType,
     ) -> Result<(), Error> {
-        let idx2 = (va >> 39) & 0x1ff;
-        let idx1 = (va >> 30) & 0x1ff;
-        let idx0 = (va >> 21) & 0x1ff;
+        let pde = make_huge_pde(self.gmc.vram_to_phys(blk.offset()), mtype);
+        self.set_entry(p, vram, carver, va, pde)
+    }
 
-        let pdb1_off = self.ensure_child_table(p, vram, carver, self.root_vram_offset, idx2)?;
-        let pdb0_off = self.ensure_child_table(p, vram, carver, pdb1_off, idx1)?;
-
-        let entry_off = pdb0_off + idx0 * 8;
-        let existing = p.vram_read64(entry_off)?;
+    /// Write `pde` as `va`'s 2 MiB entry, which must be clear, making the
+    /// tables that lead to it where they are missing.
+    fn set_entry<P: Platform>(
+        &mut self,
+        p: &P,
+        vram: &mut BlockAllocator,
+        carver: &mut PageCarver,
+        va: u64,
+        pde: u64,
+    ) -> Result<(), Error> {
+        let [idx2, idx1, idx0] = table_indexes(va);
+        let pdb1 = self.ensure_child_table(p, vram, carver, self.root.at(idx2 * 8))?;
+        let pdb0 = self.ensure_child_table(p, vram, carver, pdb1.at(idx1 * 8))?;
+        let entry = pdb0.at(idx0 * 8);
+        let existing = p.vram_read64(entry);
         if existing & AMDGPU_PTE_VALID != 0 {
             return Err(ErrorKind::MappingConflict.at("pde0 entry for va", va, existing));
         }
-
-        let pde_val = make_huge_pde(self.gmc.vram_to_phys(blk.offset()), mtype);
-        p.vram_write64(entry_off, pde_val)
+        p.vram_write64(entry, pde);
+        Ok(())
     }
 
+    /// The table the directory entry at `entry` leads to, made and hung
+    /// there if the entry is clear.
     fn ensure_child_table<P: Platform>(
         &mut self,
         p: &P,
         vram: &mut BlockAllocator,
         carver: &mut PageCarver,
-        parent_off: u64,
-        idx: u64,
-    ) -> Result<u64, Error> {
-        let entry_off = parent_off + idx * 8;
-        let cur = p.vram_read64(entry_off)?;
+        entry: VramAt,
+    ) -> Result<Page, Error> {
+        let cur = p.vram_read64(entry);
         if cur & AMDGPU_PTE_VALID != 0 {
             if cur & AMDGPU_PDE_PTE_GFX12 != 0 {
                 return Err(ErrorKind::MappingConflict.at(
                     "directory entry is a leaf",
-                    entry_off,
+                    entry.offset(),
                     cur,
                 ));
             }
-            return self.child_table(entry_off, cur);
+            return self.child_table(entry, cur);
         }
 
         if self.pt_count >= MAX_TRACKED_PT_PAGES {
             return Err(ErrorKind::AddressSpaceFull
-                .at("page table pages", entry_off, self.pt_count)
+                .at("page table pages", entry.offset(), self.pt_count)
                 .want(MAX_TRACKED_PT_PAGES));
         }
-        let child_off = carver.alloc_page(vram)?;
-        if let Err(e) = p.vram_zero(child_off, PAGE_SIZE as usize) {
-            carver.free_page(vram, child_off);
-            return Err(e);
-        }
-        self.pt_pages[self.pt_count] = child_off;
+        let child = carver.alloc_page(vram)?;
+        p.vram_zero(child.at(0), PAGE_SIZE as usize);
+        self.pt_pages[self.pt_count] = child;
         self.pt_count += 1;
 
-        let pde = (self.gmc.vram_to_phys(child_off) & 0x0000_ffff_ffff_f000) | AMDGPU_PTE_VALID;
-        p.vram_write64(entry_off, pde)?;
-        Ok(child_off)
+        let pde =
+            (self.gmc.vram_to_phys(child.offset()) & 0x0000_ffff_ffff_f000) | AMDGPU_PTE_VALID;
+        p.vram_write64(entry, pde);
+        Ok(child)
     }
 
-    fn child_table(&self, entry_off: u64, pde: u64) -> Result<u64, Error> {
+    fn child_table(&self, entry: VramAt, pde: u64) -> Result<Page, Error> {
         self.gmc
             .phys_to_vram(pde & 0x0000_ffff_ffff_f000)
-            .ok_or(ErrorKind::InvalidArgument.at("directory entry outside vram", entry_off, pde))
+            .map(Page::holding)
+            .ok_or(ErrorKind::InvalidArgument.at(
+                "directory entry outside vram",
+                entry.offset(),
+                pde,
+            ))
     }
 
-    fn lookup_pdb0_entry_offset<P: Platform>(&self, p: &P, va: u64) -> Result<Option<u64>, Error> {
-        let idx2 = (va >> 39) & 0x1ff;
-        let idx1 = (va >> 30) & 0x1ff;
-        let idx0 = (va >> 21) & 0x1ff;
-
-        let pde2 = p.vram_read64(self.root_vram_offset + idx2 * 8)?;
-        if pde2 & AMDGPU_PTE_VALID == 0 {
-            return Ok(None);
+    /// `va`'s 2 MiB entry, if the tables that lead to it exist.
+    fn entry_of<P: Platform>(&self, p: &P, va: u64) -> Result<Option<VramAt>, Error> {
+        let [idx2, idx1, idx0] = table_indexes(va);
+        let mut table = self.root;
+        for idx in [idx2, idx1] {
+            let entry = table.at(idx * 8);
+            let pde = p.vram_read64(entry);
+            if pde & AMDGPU_PTE_VALID == 0 {
+                return Ok(None);
+            }
+            table = self.child_table(entry, pde)?;
         }
-        let pdb1_off = self.child_table(self.root_vram_offset + idx2 * 8, pde2)?;
-
-        let pde1 = p.vram_read64(pdb1_off + idx1 * 8)?;
-        if pde1 & AMDGPU_PTE_VALID == 0 {
-            return Ok(None);
-        }
-        let pdb0_off = self.child_table(pdb1_off + idx1 * 8, pde1)?;
-        Ok(Some(pdb0_off + idx0 * 8))
+        Ok(Some(table.at(idx0 * 8)))
     }
+}
+
+/// Which entry of the root, of its 512 GiB table and of that one's 1 GiB
+/// table lead to `va`.
+const fn table_indexes(va: u64) -> [u64; 3] {
+    [(va >> 39) & 0x1ff, (va >> 30) & 0x1ff, (va >> 21) & 0x1ff]
 }
 
 fn check_block_span(va: u64, num_blocks: usize) -> Result<(), Error> {

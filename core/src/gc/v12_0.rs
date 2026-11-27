@@ -1,6 +1,7 @@
 use super::super::discovery_defs::GC_HWID;
 use super::super::error::{Error, ErrorKind};
 use super::super::gmc::v12_0::GmcConfig;
+use super::super::mem::Page;
 use super::super::nbif::v6_3_1::flush_hdp;
 use super::super::nbif::v6_3_1_regs::{
     AMDGPU_NAVI10_DOORBELL_GFX_RING0, AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_END,
@@ -265,24 +266,24 @@ pub(crate) fn init_csb<P: Platform>(
     p: &P,
     ips: &IpTable,
     gmc: &GmcConfig,
-    csb_vram_offset: u64,
+    csb: Page,
 ) -> Result<(), Error> {
     let mut dw = 1u32;
     for &(reg_index, reg_count) in GFX12_CS_EXTENTS {
-        p.vram_write32(csb_vram_offset + (dw as u64) * 4, reg_count)?;
+        p.vram_write32(csb.at((dw as u64) * 4), reg_count);
         dw += 1;
-        p.vram_write32(csb_vram_offset + (dw as u64) * 4, reg_index)?;
+        p.vram_write32(csb.at((dw as u64) * 4), reg_index);
         dw += 1;
         for _ in 0..reg_count {
-            p.vram_write32(csb_vram_offset + (dw as u64) * 4, 0)?;
+            p.vram_write32(csb.at((dw as u64) * 4), 0);
             dw += 1;
         }
     }
     // Dword 0 holds the cluster count (`gfx_v12_0_get_csb_buffer`).
-    p.vram_write32(csb_vram_offset, GFX12_CS_EXTENTS.len() as u32)?;
+    p.vram_write32(csb.at(0), GFX12_CS_EXTENTS.len() as u32);
     flush_hdp(p, ips)?;
 
-    let mc = gmc.vram_to_mc(csb_vram_offset);
+    let mc = gmc.vram_to_mc(csb.offset());
     wreg32(
         p,
         ips.reg_offset(GC_HWID, RLC_CSIB_ADDR_HI)?,

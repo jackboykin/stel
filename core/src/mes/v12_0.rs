@@ -37,7 +37,7 @@ use super::super::gc::v12_0_regs::{
     CP_UNMAPPED_DOORBELL_PROC_LSB, RLC_CP_SCHEDULERS,
 };
 use super::super::gmc::v12_0::GmcConfig;
-use super::super::mem::{BlockAllocator, PAGE_SIZE, PageCarver};
+use super::super::mem::{BlockAllocator, PAGE_SIZE, Page, PageCarver};
 use super::super::nbif::v6_3_1::flush_hdp;
 use super::super::nbif::v6_3_1_regs::{
     AMDGPU_NAVI10_DOORBELL_MES_RING0, AMDGPU_NAVI10_DOORBELL_MES_RING1,
@@ -310,18 +310,18 @@ const fn mes_header(opcode: u32) -> u32 {
     field_set(h, MES_API_HEADER_DWSIZE, API_FRAME_SIZE_IN_DWORDS)
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 struct MesPipeState {
-    ring_vram: u64,
-    eop_vram: u64,
-    mqd_vram: u64,
-    rptr_vram: u64,
-    wptr_vram: u64,
-    fence_vram: u64,
-    status_vram: u64,
-    sch_ctx_vram: u64,
-    query_fence_vram: u64,
-    cleaner_fence_vram: u64,
+    ring_vram: Page,
+    eop_vram: Page,
+    mqd_vram: Page,
+    rptr_vram: Page,
+    wptr_vram: Page,
+    fence_vram: Page,
+    status_vram: Page,
+    sch_ctx_vram: Page,
+    query_fence_vram: Page,
+    cleaner_fence_vram: Page,
     doorbell_dword: u32,
     wptr_dw: u64,
     fence_seq: u64,
@@ -445,7 +445,7 @@ impl MesContext {
 
         enable_mes_pipes(p, ips, true, ucode_start_addr)?;
 
-        init_pipe_mqd(p, gmc, &self.pipes[PIPE_KIQ])?;
+        init_pipe_mqd(p, gmc, &self.pipes[PIPE_KIQ]);
         init_kiq_hqd_regs(p, ips, &self.pipes[PIPE_KIQ])?;
         self.kiq_version = read_mes_version(p, ips, PIPE_KIQ as u32)?;
 
@@ -453,7 +453,7 @@ impl MesContext {
         self.set_hw_resources_1(p, ips, gmc, PIPE_KIQ)?;
         enable_unmapped_doorbell(p, ips, true)?;
 
-        init_pipe_mqd(p, gmc, &self.pipes[PIPE_SCHED])?;
+        init_pipe_mqd(p, gmc, &self.pipes[PIPE_SCHED]);
         self.map_sched_pipe(p, ips, gmc)?;
         self.sched_version = read_mes_version(p, ips, PIPE_SCHED as u32)?;
 
@@ -655,8 +655,8 @@ impl MesContext {
         pkt.pipe_id = 0;
         pkt.queue_id = 0;
         pkt.doorbell_offset = sched.doorbell_dword;
-        pkt.mqd_addr = gmc.vram_to_mc(sched.mqd_vram);
-        pkt.wptr_addr = gmc.vram_to_mc(sched.wptr_vram);
+        pkt.mqd_addr = gmc.vram_to_mc(sched.mqd_vram.offset());
+        pkt.wptr_addr = gmc.vram_to_mc(sched.wptr_vram.offset());
         pkt.queue_type = MES_QUEUE_TYPE_SCHQ;
         pkt.flags = field_set(0, MES_ADD_QUEUE_MAP_LEGACY_KQ, 1);
 
@@ -686,8 +686,9 @@ impl MesContext {
             pkt.aggregated_doorbells = self.aggregated_doorbells;
         }
 
-        pkt.g_sch_ctx_gpu_mc_ptr = gmc.vram_to_mc(self.pipes[pipe].sch_ctx_vram);
-        pkt.query_status_fence_gpu_mc_ptr = gmc.vram_to_mc(self.pipes[pipe].query_fence_vram);
+        pkt.g_sch_ctx_gpu_mc_ptr = gmc.vram_to_mc(self.pipes[pipe].sch_ctx_vram.offset());
+        pkt.query_status_fence_gpu_mc_ptr =
+            gmc.vram_to_mc(self.pipes[pipe].query_fence_vram.offset());
 
         copy_ip_bases(ips, GC_HWID, &mut pkt.gc_base);
         copy_ip_bases(ips, MMHUB_HWID, &mut pkt.mmhub_base);
@@ -717,7 +718,8 @@ impl MesContext {
         let mut pkt = zeroed::<MesSetHwResources1>();
         pkt.header = mes_header(MES_SCH_API_SET_HW_RSRC_1);
         pkt.mes_kiq_unmap_timeout = 0x0a;
-        pkt.cleaner_shader_fence_mc_addr = gmc.vram_to_mc(self.pipes[pipe].cleaner_fence_vram);
+        pkt.cleaner_shader_fence_mc_addr =
+            gmc.vram_to_mc(self.pipes[pipe].cleaner_fence_vram.offset());
 
         let status_off = core::mem::offset_of!(MesSetHwResources1, api_status);
         self.submit_and_poll(p, ips, gmc, pipe, as_bytes(&pkt), status_off)
@@ -755,10 +757,10 @@ impl MesContext {
             return Err(ErrorKind::MesTimeout.at("mes answer to an earlier command", pipe, 0u8));
         }
         let ps = &mut self.pipes[pipe];
-        let status_mc = gmc.vram_to_mc(ps.status_vram);
-        let fence_mc = gmc.vram_to_mc(ps.fence_vram);
+        let status_mc = gmc.vram_to_mc(ps.status_vram.offset());
+        let fence_mc = gmc.vram_to_mc(ps.fence_vram.offset());
 
-        p.vram_write64(ps.status_vram, 0)?;
+        p.vram_write64(ps.status_vram.at(0), 0);
         let seq = ps.fence_seq.wrapping_add(1);
 
         let mut frame = [0u8; MES_FRAME_BYTES];
@@ -778,12 +780,12 @@ impl MesContext {
         // has handed both frames to the firmware. A failure before it leaves
         // nothing in the ring that a later command would carry along.
         let frame_dw = API_FRAME_SIZE_IN_DWORDS as u64;
-        write_ring_frame(p, ps, ps.wptr_dw, &frame)?;
-        write_ring_frame(p, ps, ps.wptr_dw.wrapping_add(frame_dw), &qframe)?;
+        write_ring_frame(p, ps, ps.wptr_dw, &frame);
+        write_ring_frame(p, ps, ps.wptr_dw.wrapping_add(frame_dw), &qframe);
         let wptr = ps.wptr_dw.wrapping_add(2 * frame_dw);
-        p.vram_write64(ps.wptr_vram, wptr)?;
+        p.vram_write64(ps.wptr_vram.at(0), wptr);
         flush_hdp(p, ips)?;
-        ring_doorbell(p, ps.doorbell_dword, wptr)?;
+        ring_doorbell(p, ps.doorbell_dword, wptr);
         ps.wptr_dw = wptr;
         ps.fence_seq = seq;
 
@@ -791,13 +793,9 @@ impl MesContext {
         // From here the firmware has the command: an answer that cannot be
         // read is one never given.
         self.unanswered = true;
-        let unanswered = |e: Error| Error {
-            kind: ErrorKind::MesTimeout,
-            ..e
-        };
         let mut fence = 0;
         for _ in 0..20_000 {
-            fence = p.vram_read64(fence_vram).map_err(unanswered)?;
+            fence = p.vram_read64(fence_vram.at(0));
             if fence >= seq {
                 break;
             }
@@ -805,13 +803,17 @@ impl MesContext {
         }
         if fence < seq {
             return Err(ErrorKind::MesTimeout
-                .at("mes fence in vram", fence_vram, fence)
+                .at("mes fence in vram", fence_vram.offset(), fence)
                 .want(seq));
         }
-        let status = p.vram_read64(status_vram).map_err(unanswered)?;
+        let status = p.vram_read64(status_vram.at(0));
         self.unanswered = false;
         if (status as u32) == 0 {
-            return Err(ErrorKind::MesFailed.at("mes api status in vram", status_vram, status));
+            return Err(ErrorKind::MesFailed.at(
+                "mes api status in vram",
+                status_vram.offset(),
+                status,
+            ));
         }
         Ok(())
     }
@@ -822,9 +824,9 @@ fn write_ring_frame<P: Platform>(
     ps: &MesPipeState,
     at_dw: u64,
     frame: &[u8; MES_FRAME_BYTES],
-) -> Result<(), Error> {
+) {
     let ring_dw_mask = ((MES_RING_BYTES / 4) - 1) as u64;
-    p.vram_write_bytes(ps.ring_vram + (at_dw & ring_dw_mask) * 4, frame)
+    p.vram_write_bytes(ps.ring_vram.at((at_dw & ring_dw_mask) * 4), frame);
 }
 
 fn alloc_pipe<P: Platform>(
@@ -833,32 +835,22 @@ fn alloc_pipe<P: Platform>(
     carver: &mut PageCarver,
     doorbell_dword: u32,
 ) -> Result<MesPipeState, Error> {
-    let mut pages = [0u64; 10];
-    for i in 0..pages.len() {
-        match carver.alloc_page(vram) {
-            Ok(off) => pages[i] = off,
-            Err(e) => {
-                for &prev in &pages[..i] {
-                    carver.free_page(vram, prev);
-                }
-                return Err(e);
-            }
-        }
-    }
-    for &off in &pages {
-        p.vram_zero(off, PAGE_SIZE as usize)?;
-    }
+    let mut page = || {
+        let page = carver.alloc_page(vram)?;
+        p.vram_zero(page.at(0), PAGE_SIZE as usize);
+        Ok::<Page, Error>(page)
+    };
     Ok(MesPipeState {
-        ring_vram: pages[0],
-        eop_vram: pages[1],
-        mqd_vram: pages[2],
-        rptr_vram: pages[3],
-        wptr_vram: pages[4],
-        fence_vram: pages[5],
-        status_vram: pages[6],
-        sch_ctx_vram: pages[7],
-        query_fence_vram: pages[8],
-        cleaner_fence_vram: pages[9],
+        ring_vram: page()?,
+        eop_vram: page()?,
+        mqd_vram: page()?,
+        rptr_vram: page()?,
+        wptr_vram: page()?,
+        fence_vram: page()?,
+        status_vram: page()?,
+        sch_ctx_vram: page()?,
+        query_fence_vram: page()?,
+        cleaner_fence_vram: page()?,
         doorbell_dword,
         wptr_dw: 0,
         fence_seq: 0,
@@ -878,10 +870,8 @@ fn free_pipe(vram: &mut BlockAllocator, carver: &mut PageCarver, ps: &MesPipeSta
         ps.query_fence_vram,
         ps.cleaner_fence_vram,
     ];
-    for off in pages {
-        if off != 0 {
-            carver.free_page(vram, off);
-        }
+    for page in pages {
+        carver.free_page(vram, page);
     }
 }
 
@@ -936,15 +926,15 @@ fn enable_mes_pipes<P: Platform>(
     Ok(())
 }
 
-fn init_pipe_mqd<P: Platform>(p: &P, gmc: &GmcConfig, ps: &MesPipeState) -> Result<(), Error> {
+fn init_pipe_mqd<P: Platform>(p: &P, gmc: &GmcConfig, ps: &MesPipeState) {
     let m = ps.mqd_vram;
-    p.vram_zero(m, PAGE_SIZE as usize)?;
+    p.vram_zero(m.at(0), PAGE_SIZE as usize);
 
-    let eop_mc = gmc.vram_to_mc(ps.eop_vram) >> 8;
-    let mqd_mc = gmc.vram_to_mc(ps.mqd_vram);
-    let ring_mc = gmc.vram_to_mc(ps.ring_vram) >> 8;
-    let rptr_mc = gmc.vram_to_mc(ps.rptr_vram);
-    let wptr_mc = gmc.vram_to_mc(ps.wptr_vram);
+    let eop_mc = gmc.vram_to_mc(ps.eop_vram.offset()) >> 8;
+    let mqd_mc = gmc.vram_to_mc(ps.mqd_vram.offset());
+    let ring_mc = gmc.vram_to_mc(ps.ring_vram.offset()) >> 8;
+    let rptr_mc = gmc.vram_to_mc(ps.rptr_vram.offset());
+    let wptr_mc = gmc.vram_to_mc(ps.wptr_vram.offset());
 
     let eop_size = (MES_EOP_BYTES / 4).trailing_zeros() - 1;
     let eop_cntl = field_set(
@@ -981,49 +971,52 @@ fn init_pipe_mqd<P: Platform>(p: &P, gmc: &GmcConfig, ps: &MesPipeState) -> Resu
         0x55,
     );
 
-    p.vram_write32(m + CMQD_HEADER, 0xc031_0800)?;
-    p.vram_write32(m + CMQD_COMPUTE_PIPELINESTAT_ENABLE, 1)?;
-    p.vram_write32(m + CMQD_COMPUTE_STATIC_THREAD_MGMT_SE0, 0xffff_ffff)?;
-    p.vram_write32(m + CMQD_COMPUTE_STATIC_THREAD_MGMT_SE1, 0xffff_ffff)?;
-    p.vram_write32(m + CMQD_COMPUTE_STATIC_THREAD_MGMT_SE2, 0xffff_ffff)?;
-    p.vram_write32(m + CMQD_COMPUTE_STATIC_THREAD_MGMT_SE3, 0xffff_ffff)?;
-    p.vram_write32(m + CMQD_COMPUTE_MISC_RESERVED, 7)?;
-    p.vram_write32(m + CMQD_CP_HQD_EOP_BASE_ADDR_LO, eop_mc as u32)?;
-    p.vram_write32(m + CMQD_CP_HQD_EOP_BASE_ADDR_HI, (eop_mc >> 32) as u32)?;
-    p.vram_write32(m + CMQD_CP_HQD_EOP_CONTROL, eop_cntl)?;
-    p.vram_write32(m + CMQD_CP_MQD_BASE_ADDR_LO, (mqd_mc as u32) & 0xffff_fffc)?;
-    p.vram_write32(m + CMQD_CP_MQD_BASE_ADDR_HI, (mqd_mc >> 32) as u32)?;
-    p.vram_write32(m + CMQD_CP_MQD_CONTROL, mqd_cntl)?;
-    p.vram_write32(m + CMQD_CP_HQD_PQ_BASE_LO, ring_mc as u32)?;
-    p.vram_write32(m + CMQD_CP_HQD_PQ_BASE_HI, (ring_mc >> 32) as u32)?;
-    p.vram_write32(m + CMQD_CP_HQD_PQ_RPTR, 0)?;
-    p.vram_write32(m + CMQD_CP_HQD_PQ_WPTR_LO, 0)?;
-    p.vram_write32(m + CMQD_CP_HQD_PQ_WPTR_HI, 0)?;
+    p.vram_write32(m.at(CMQD_HEADER), 0xc031_0800);
+    p.vram_write32(m.at(CMQD_COMPUTE_PIPELINESTAT_ENABLE), 1);
+    p.vram_write32(m.at(CMQD_COMPUTE_STATIC_THREAD_MGMT_SE0), 0xffff_ffff);
+    p.vram_write32(m.at(CMQD_COMPUTE_STATIC_THREAD_MGMT_SE1), 0xffff_ffff);
+    p.vram_write32(m.at(CMQD_COMPUTE_STATIC_THREAD_MGMT_SE2), 0xffff_ffff);
+    p.vram_write32(m.at(CMQD_COMPUTE_STATIC_THREAD_MGMT_SE3), 0xffff_ffff);
+    p.vram_write32(m.at(CMQD_COMPUTE_MISC_RESERVED), 7);
+    p.vram_write32(m.at(CMQD_CP_HQD_EOP_BASE_ADDR_LO), eop_mc as u32);
+    p.vram_write32(m.at(CMQD_CP_HQD_EOP_BASE_ADDR_HI), (eop_mc >> 32) as u32);
+    p.vram_write32(m.at(CMQD_CP_HQD_EOP_CONTROL), eop_cntl);
     p.vram_write32(
-        m + CMQD_CP_HQD_PQ_RPTR_REPORT_ADDR_LO,
+        m.at(CMQD_CP_MQD_BASE_ADDR_LO),
+        (mqd_mc as u32) & 0xffff_fffc,
+    );
+    p.vram_write32(m.at(CMQD_CP_MQD_BASE_ADDR_HI), (mqd_mc >> 32) as u32);
+    p.vram_write32(m.at(CMQD_CP_MQD_CONTROL), mqd_cntl);
+    p.vram_write32(m.at(CMQD_CP_HQD_PQ_BASE_LO), ring_mc as u32);
+    p.vram_write32(m.at(CMQD_CP_HQD_PQ_BASE_HI), (ring_mc >> 32) as u32);
+    p.vram_write32(m.at(CMQD_CP_HQD_PQ_RPTR), 0);
+    p.vram_write32(m.at(CMQD_CP_HQD_PQ_WPTR_LO), 0);
+    p.vram_write32(m.at(CMQD_CP_HQD_PQ_WPTR_HI), 0);
+    p.vram_write32(
+        m.at(CMQD_CP_HQD_PQ_RPTR_REPORT_ADDR_LO),
         (rptr_mc as u32) & 0xffff_fffc,
-    )?;
+    );
     p.vram_write32(
-        m + CMQD_CP_HQD_PQ_RPTR_REPORT_ADDR_HI,
+        m.at(CMQD_CP_HQD_PQ_RPTR_REPORT_ADDR_HI),
         ((rptr_mc >> 32) as u32) & 0xffff,
-    )?;
+    );
     p.vram_write32(
-        m + CMQD_CP_HQD_PQ_WPTR_POLL_ADDR_LO,
+        m.at(CMQD_CP_HQD_PQ_WPTR_POLL_ADDR_LO),
         (wptr_mc as u32) & 0xffff_fff8,
-    )?;
+    );
     p.vram_write32(
-        m + CMQD_CP_HQD_PQ_WPTR_POLL_ADDR_HI,
+        m.at(CMQD_CP_HQD_PQ_WPTR_POLL_ADDR_HI),
         ((wptr_mc >> 32) as u32) & 0xffff,
-    )?;
-    p.vram_write32(m + CMQD_CP_HQD_PQ_CONTROL, pq_cntl)?;
-    p.vram_write32(m + CMQD_CP_HQD_PQ_DOORBELL_CONTROL, db_cntl)?;
-    p.vram_write32(m + CMQD_CP_HQD_VMID, 0)?;
-    p.vram_write32(m + CMQD_CP_HQD_ACTIVE, 1)?;
-    p.vram_write32(m + CMQD_CP_HQD_PERSISTENT_STATE, persistent)?;
-    p.vram_write32(m + CMQD_CP_HQD_IB_CONTROL, CP_HQD_IB_CONTROL_DEFAULT)?;
-    p.vram_write32(m + CMQD_CP_HQD_IQ_TIMER, CP_HQD_IQ_TIMER_DEFAULT)?;
-    p.vram_write32(m + CMQD_CP_HQD_QUANTUM, CP_HQD_QUANTUM_DEFAULT)?;
-    p.vram_write32(m + CMQD_RESERVED_184, 1 << 15)
+    );
+    p.vram_write32(m.at(CMQD_CP_HQD_PQ_CONTROL), pq_cntl);
+    p.vram_write32(m.at(CMQD_CP_HQD_PQ_DOORBELL_CONTROL), db_cntl);
+    p.vram_write32(m.at(CMQD_CP_HQD_VMID), 0);
+    p.vram_write32(m.at(CMQD_CP_HQD_ACTIVE), 1);
+    p.vram_write32(m.at(CMQD_CP_HQD_PERSISTENT_STATE), persistent);
+    p.vram_write32(m.at(CMQD_CP_HQD_IB_CONTROL), CP_HQD_IB_CONTROL_DEFAULT);
+    p.vram_write32(m.at(CMQD_CP_HQD_IQ_TIMER), CP_HQD_IQ_TIMER_DEFAULT);
+    p.vram_write32(m.at(CMQD_CP_HQD_QUANTUM), CP_HQD_QUANTUM_DEFAULT);
+    p.vram_write32(m.at(CMQD_RESERVED_184), 1 << 15);
 }
 
 fn init_kiq_hqd_regs<P: Platform>(p: &P, ips: &IpTable, ps: &MesPipeState) -> Result<(), Error> {
@@ -1047,58 +1040,58 @@ fn init_kiq_hqd_regs<P: Platform>(p: &P, ips: &IpTable, ps: &MesPipeState) -> Re
     wreg32(
         p,
         ips.reg_offset(GC_HWID, CP_MQD_BASE_ADDR)?,
-        p.vram_read32(m + CMQD_CP_MQD_BASE_ADDR_LO)?,
+        p.vram_read32(m.at(CMQD_CP_MQD_BASE_ADDR_LO)),
     );
     wreg32(
         p,
         ips.reg_offset(GC_HWID, CP_MQD_BASE_ADDR_HI)?,
-        p.vram_read32(m + CMQD_CP_MQD_BASE_ADDR_HI)?,
+        p.vram_read32(m.at(CMQD_CP_MQD_BASE_ADDR_HI)),
     );
     wreg32(p, ips.reg_offset(GC_HWID, CP_MQD_CONTROL)?, 0);
     wreg32(
         p,
         ips.reg_offset(GC_HWID, CP_HQD_PQ_BASE)?,
-        p.vram_read32(m + CMQD_CP_HQD_PQ_BASE_LO)?,
+        p.vram_read32(m.at(CMQD_CP_HQD_PQ_BASE_LO)),
     );
     wreg32(
         p,
         ips.reg_offset(GC_HWID, CP_HQD_PQ_BASE_HI)?,
-        p.vram_read32(m + CMQD_CP_HQD_PQ_BASE_HI)?,
+        p.vram_read32(m.at(CMQD_CP_HQD_PQ_BASE_HI)),
     );
     wreg32(
         p,
         ips.reg_offset(GC_HWID, CP_HQD_PQ_RPTR_REPORT_ADDR)?,
-        p.vram_read32(m + CMQD_CP_HQD_PQ_RPTR_REPORT_ADDR_LO)?,
+        p.vram_read32(m.at(CMQD_CP_HQD_PQ_RPTR_REPORT_ADDR_LO)),
     );
     wreg32(
         p,
         ips.reg_offset(GC_HWID, CP_HQD_PQ_RPTR_REPORT_ADDR_HI)?,
-        p.vram_read32(m + CMQD_CP_HQD_PQ_RPTR_REPORT_ADDR_HI)?,
+        p.vram_read32(m.at(CMQD_CP_HQD_PQ_RPTR_REPORT_ADDR_HI)),
     );
     wreg32(
         p,
         ips.reg_offset(GC_HWID, CP_HQD_PQ_CONTROL)?,
-        p.vram_read32(m + CMQD_CP_HQD_PQ_CONTROL)?,
+        p.vram_read32(m.at(CMQD_CP_HQD_PQ_CONTROL)),
     );
     wreg32(
         p,
         ips.reg_offset(GC_HWID, CP_HQD_PQ_WPTR_POLL_ADDR)?,
-        p.vram_read32(m + CMQD_CP_HQD_PQ_WPTR_POLL_ADDR_LO)?,
+        p.vram_read32(m.at(CMQD_CP_HQD_PQ_WPTR_POLL_ADDR_LO)),
     );
     wreg32(
         p,
         ips.reg_offset(GC_HWID, CP_HQD_PQ_WPTR_POLL_ADDR_HI)?,
-        p.vram_read32(m + CMQD_CP_HQD_PQ_WPTR_POLL_ADDR_HI)?,
+        p.vram_read32(m.at(CMQD_CP_HQD_PQ_WPTR_POLL_ADDR_HI)),
     );
     wreg32(
         p,
         db_reg,
-        p.vram_read32(m + CMQD_CP_HQD_PQ_DOORBELL_CONTROL)?,
+        p.vram_read32(m.at(CMQD_CP_HQD_PQ_DOORBELL_CONTROL)),
     );
     wreg32(
         p,
         ips.reg_offset(GC_HWID, CP_HQD_PERSISTENT_STATE)?,
-        p.vram_read32(m + CMQD_CP_HQD_PERSISTENT_STATE)?,
+        p.vram_read32(m.at(CMQD_CP_HQD_PERSISTENT_STATE)),
     );
     wreg32(p, ips.reg_offset(GC_HWID, CP_HQD_ACTIVE)?, 1);
 

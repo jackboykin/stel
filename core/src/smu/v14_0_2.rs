@@ -2,6 +2,7 @@ use super::super::discovery_defs::{MMRCC_CONFIG_MEMSIZE, MP0_HWID, MP1_HWID};
 use super::super::error::{Error, ErrorKind};
 use super::super::gmc::v12_0::GmcConfig;
 use super::super::le::Le;
+use super::super::mem::Page;
 use super::super::nbif::v6_3_1::{rreg32_smn, set_bus_master};
 use super::super::platform::{LogLevel, Platform, field_get, rreg32, wreg32};
 use super::super::props::{ClockCaps, ClockRange, IpTable};
@@ -178,7 +179,7 @@ impl SmuState {
         &mut self,
         p: &P,
         ips: &IpTable,
-        table_vram: u64,
+        table: Page,
     ) -> Result<SmuMetrics, Error> {
         self.send_msg(
             p,
@@ -187,7 +188,7 @@ impl SmuState {
             Some(TABLE_SMU_METRICS),
         )?;
         let mut buf = [0u8; SMU_METRICS_SIZE];
-        p.vram_read_bytes(table_vram, &mut buf)?;
+        p.vram_read_bytes(table.at(0), &mut buf);
         let t = Le::new(&buf, ErrorKind::SmuFailed);
         Ok(SmuMetrics {
             gfxclk_mhz: t.uint((SMU_METRICS_CURR_GFXCLK, SMU_METRICS_CURR_GFXCLK_WIDTH))?,
@@ -522,14 +523,14 @@ pub(crate) fn init_and_enable_dpm<P: Platform>(
     p: &P,
     ips: &IpTable,
     gmc: &GmcConfig,
-    driver_table_vram_offset: u64,
+    driver_table: Page,
 ) -> Result<(SmuState, u32, ClockCaps), Error> {
     wait_fw_interrupts_enabled(p, ips)?;
 
     let mut smu = SmuState::after_fw_load();
     let smu_version = smu.send_msg(p, ips, PPSMC_MSG_GETSMUVERSION, None)?;
 
-    let table_mc = gmc.vram_to_mc(driver_table_vram_offset);
+    let table_mc = gmc.vram_to_mc(driver_table.offset());
     smu.send_msg(
         p,
         ips,

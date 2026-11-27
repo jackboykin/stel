@@ -22,7 +22,7 @@ use super::iface::IndirectBuffer;
 use super::ih::v7_0::{IH_RING_ENTRIES, IrqEvent, IrqHandler, PlatformIrqIo};
 use super::ih::v7_0_regs::{IH_RB_CNTL, IH_RB_CNTL_WPTR_OVERFLOW_CLEAR};
 use super::mem::{BLOCK_SIZE, VramBlock};
-use super::mock::MockPlatform;
+use super::mock::{MockPlatform, vram_at};
 use super::nbif::v6_3_1_regs::AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START;
 use super::platform::{Platform, field_set, ring_doorbell, rreg32, wreg32};
 use super::pm4::{MAX_GFX_QUEUE_SLOTS, Pm4Builder, Ring};
@@ -528,8 +528,7 @@ impl World {
         let mut ib = Pm4Builder::new(&mut buffer);
         ib.write_data(to, words, false).map_err(|e| e.kind)?;
         let p = self.dev.platform();
-        p.as_client(|| p.vram_write_dwords(ib_at, ib.dwords()))
-            .map_err(|e| e.kind)?;
+        p.as_client(|| p.vram_write_dwords(vram_at(ib_at), ib.dwords()));
         let ibs = vec![
             IndirectBuffer {
                 va: ib_va,
@@ -603,15 +602,7 @@ impl World {
         }; BATCH];
         for batch in 0..IH_RING_ENTRIES.div_ceil(BATCH) as u64 {
             let p = self.dev.platform();
-            let drained = match self.irq.poll(&PlatformIrqIo(p), &mut events) {
-                Ok(drained) => drained,
-                Err(e) => {
-                    // The interrupt half can no longer read the card.
-                    self.dead = true;
-                    self.log += &format!("{step}: interrupt refused: {:?}\n", e.kind);
-                    return;
-                }
-            };
+            let drained = self.irq.poll(&PlatformIrqIo(p), &mut events);
             if drained.events == 0 && !drained.lost {
                 break;
             }
@@ -747,7 +738,7 @@ impl World {
                 }
                 // A well-behaved client's fence never goes back and never passes what was submitted.
                 if let Some(seen) = queue.seen {
-                    let now = queue.ring.completed(p).map_err(|e| format!("fence: {e}"))?;
+                    let now = queue.ring.completed(p);
                     if now < seen || now > queue.ring.submitted() {
                         return Err(format!(
                             "client {c}'s fence went from {seen} to {now} with {} submitted",
@@ -803,7 +794,7 @@ impl World {
                     .any(|(i, &block)| within(mem.va + i as u64 * BLOCK_SIZE, block))
             }) || client.queues.iter().any(|queue| {
                 let queue = queue.ring.queue();
-                within(block_of(queue.ring_va()), block_of(queue.ring_vram()))
+                within(block_of(queue.ring_va()), queue.mem_block.offset())
             });
             if !held && !client.lost() {
                 return Err(format!(
@@ -858,7 +849,7 @@ impl World {
             .flat_map(|client| client.queues.iter())
             .filter(|queue| queue.seen.is_some());
         let fences: BTreeMap<u32, u64> = honest
-            .filter_map(|queue| Some((queue.slot, queue.ring.completed(p).ok()?)))
+            .map(|queue| (queue.slot, queue.ring.completed(p)))
             .collect();
         for pending in core::mem::take(&mut self.pending) {
             match fences.get(&pending.slot) {
@@ -884,7 +875,7 @@ impl World {
                     continue;
                 };
                 for queue in client.queues.iter().filter(|queue| queue.seen.is_some()) {
-                    let done = queue.ring.completed(p).map_err(|e| format!("fence: {e}"))?;
+                    let done = queue.ring.completed(p);
                     if done != queue.ring.submitted() {
                         return Err(format!(
                             "client {c}'s queue on slot {} finished {done} of {} once the gpu ran",
@@ -1091,8 +1082,8 @@ fn each_invariant_refuses_what_it_forbids() {
     let (next, doorbell) = (16, (AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START + 5) << 1);
     let p = world.dev.platform();
     let nop = (PACKET_TYPE3 << 30) | (14 << 16) | (PACKET3_NOP << 8);
-    p.vram_write32(queue.ring_vram() + next * 4, nop).unwrap();
-    ring_doorbell(p, doorbell, next + 16).unwrap();
+    p.vram_write32(queue.ring_dword(next), nop);
+    ring_doorbell(p, doorbell, next + 16);
     p.run_gpu();
     broken(&mut world, "not yet flushed");
 
@@ -1101,10 +1092,9 @@ fn each_invariant_refuses_what_it_forbids() {
     let queue = world.clients[0].as_ref().unwrap().queues[0].ring.queue();
     let (next, doorbell) = (16, (AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START + 5) << 1);
     let p = world.dev.platform();
-    p.vram_write32(queue.ring_vram() + next * 4, 0x1234_5678)
-        .unwrap();
+    p.vram_write32(queue.ring_dword(next), 0x1234_5678);
     world.dev.flush_hdp().unwrap();
-    ring_doorbell(p, doorbell, next + 16).unwrap();
+    ring_doorbell(p, doorbell, next + 16);
     p.run_gpu();
     broken(&mut world, "from a ring");
 
@@ -1139,7 +1129,7 @@ fn each_invariant_refuses_what_it_forbids() {
     // A word some other step changed.
     let mut world = small_world();
     let at = *world.written.keys().next().unwrap();
-    world.dev.platform().vram_write32(at, 0).unwrap();
+    world.dev.platform().vram_write32(vram_at(at), 0);
     broken(&mut world, "was written");
 
     // A submission the fence says is done that never ran, as a core that
@@ -1148,7 +1138,7 @@ fn each_invariant_refuses_what_it_forbids() {
     world.write(0, 4, 0, 0, 0x0000_0009_0bad_f00d, 1);
     let ring = &world.clients[0].as_ref().unwrap().queues[0].ring;
     let (fence, submitted) = (ring.queue().fence_vram(), ring.submitted());
-    world.dev.platform().vram_write64(fence, submitted).unwrap();
+    world.dev.platform().vram_write64(fence, submitted);
     broken(&mut world, "was written");
 
     // An interrupt taken and its entries left in the ring.
@@ -1158,8 +1148,8 @@ fn each_invariant_refuses_what_it_forbids() {
 
     // An entry the card never wrote.
     let mut world = small_world();
-    let entry = world.irq.ring_vram_offset();
-    world.dev.platform().vram_write32(entry + 28, 7).unwrap();
+    let ring = world.irq.ring();
+    world.dev.platform().vram_write32(ring.at(28), 7);
     world.interrupt(0, 4);
     broken(&mut world, "which the card never wrote");
 
@@ -1213,8 +1203,8 @@ fn each_invariant_refuses_what_it_forbids() {
         .ring
         .queue()
         .fence_vram();
-    world.dev.platform().vram_write64(fence, 9).unwrap();
+    world.dev.platform().vram_write64(fence, 9);
     broken(&mut world, "fence went from");
-    world.dev.platform().vram_write64(fence, 0).unwrap();
+    world.dev.platform().vram_write64(fence, 0);
     broken(&mut world, "fence went from");
 }

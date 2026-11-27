@@ -7,7 +7,7 @@ use super::super::fw_defs::{
     PSP_FW_TYPE_PSP_SOS, PSP_FW_TYPE_PSP_SPL, PSP_FW_TYPE_PSP_SYS_DRV, PSP_FW_TYPE_PSP_TOC,
 };
 use super::super::gmc::v12_0::GmcConfig;
-use super::super::mem::{BLOCK_SIZE, BlockAllocator, PAGE_SIZE, PageCarver, VramBlock};
+use super::super::mem::{BLOCK_SIZE, BlockAllocator, PAGE_SIZE, Page, PageCarver, VramBlock};
 use super::super::nbif::v6_3_1::flush_hdp;
 use super::super::platform::{LogLevel, Platform, rreg32, wreg32};
 use super::super::props::{IpTable, IpVersion};
@@ -43,9 +43,9 @@ const MIN_SOS_VER_FW_RESERV_14_0_3: u32 = 0x003a_0e14;
 pub(crate) struct PspContext {
     /// 2 MiB VRAM staging block (naturally 1 MiB aligned for `C2PMSG_36 >> 20`).
     fw_pri_block: VramBlock,
-    ring_vram_offset: u64,
-    cmd_vram_offset: u64,
-    fence_vram_offset: u64,
+    ring_vram_offset: Page,
+    cmd_vram_offset: Page,
+    fence_vram_offset: Page,
     fence_seq: u32,
 }
 
@@ -116,9 +116,9 @@ impl PspContext {
         let cmd_vram_offset = carver.alloc_page(vram)?;
         let fence_vram_offset = carver.alloc_page(vram)?;
 
-        p.vram_zero(ring_vram_offset, PAGE_SIZE as usize)?;
-        p.vram_zero(cmd_vram_offset, PAGE_SIZE as usize)?;
-        p.vram_zero(fence_vram_offset, PAGE_SIZE as usize)?;
+        p.vram_zero(ring_vram_offset.at(0), PAGE_SIZE as usize);
+        p.vram_zero(cmd_vram_offset.at(0), PAGE_SIZE as usize);
+        p.vram_zero(fence_vram_offset.at(0), PAGE_SIZE as usize);
 
         Ok(Self {
             fw_pri_block,
@@ -161,25 +161,27 @@ impl PspContext {
                 .at("ip firmware size", fw_type, bytes.len())
                 .want(BLOCK_SIZE));
         }
-        let pri_off = self.fw_pri_block.offset();
-        p.vram_write_bytes(pri_off, bytes)?;
+        p.vram_write_bytes(self.fw_pri_block.at(0), bytes);
         flush_hdp(p, ips)?;
 
-        let mc = gmc.vram_to_mc(pri_off);
-        self.prepare_cmd(p, GFX_CMD_ID_LOAD_IP_FW)?;
+        let mc = gmc.vram_to_mc(self.fw_pri_block.offset());
+        self.prepare_cmd(p, GFX_CMD_ID_LOAD_IP_FW);
         p.vram_write32(
-            self.cmd_vram_offset + PSP_CMD_RESP_LOAD_IP_FW_ADDR_LO,
+            self.cmd_vram_offset.at(PSP_CMD_RESP_LOAD_IP_FW_ADDR_LO),
             mc as u32,
-        )?;
+        );
         p.vram_write32(
-            self.cmd_vram_offset + PSP_CMD_RESP_LOAD_IP_FW_ADDR_HI,
+            self.cmd_vram_offset.at(PSP_CMD_RESP_LOAD_IP_FW_ADDR_HI),
             (mc >> 32) as u32,
-        )?;
+        );
         p.vram_write32(
-            self.cmd_vram_offset + PSP_CMD_RESP_LOAD_IP_FW_SIZE,
+            self.cmd_vram_offset.at(PSP_CMD_RESP_LOAD_IP_FW_SIZE),
             bytes.len() as u32,
-        )?;
-        p.vram_write32(self.cmd_vram_offset + PSP_CMD_RESP_LOAD_IP_FW_TYPE, fw_type)?;
+        );
+        p.vram_write32(
+            self.cmd_vram_offset.at(PSP_CMD_RESP_LOAD_IP_FW_TYPE),
+            fw_type,
+        );
 
         self.submit_cmd(p, ips, gmc)
     }
@@ -190,7 +192,7 @@ impl PspContext {
         ips: &IpTable,
         gmc: &GmcConfig,
     ) -> Result<(), Error> {
-        self.prepare_cmd(p, GFX_CMD_ID_AUTOLOAD_RLC)?;
+        self.prepare_cmd(p, GFX_CMD_ID_AUTOLOAD_RLC);
         self.submit_cmd(p, ips, gmc)
     }
 
@@ -287,11 +289,10 @@ impl PspContext {
             MBOX_READY_FLAG,
             MBOX_READY_FLAG,
         )?;
-        let pri_off = self.fw_pri_block.offset();
-        p.vram_write_bytes(pri_off, bytes)?;
+        p.vram_write_bytes(self.fw_pri_block.at(0), bytes);
         flush_hdp(p, ips)?;
 
-        let mc_mb = (gmc.vram_to_mc(pri_off) >> 20) as u32;
+        let mc_mb = (gmc.vram_to_mc(self.fw_pri_block.offset()) >> 20) as u32;
         wreg32(p, c36, mc_mb);
         wreg32(p, c35, bl_cmd);
         // Check both READY bit and zero status in low 16 bits (`MBOX_STATUS_MASK`).
@@ -322,12 +323,11 @@ impl PspContext {
             MBOX_READY_FLAG,
             MBOX_READY_FLAG,
         )?;
-        let pri_off = self.fw_pri_block.offset();
-        p.vram_write_bytes(pri_off, sos)?;
+        p.vram_write_bytes(self.fw_pri_block.at(0), sos);
         flush_hdp(p, ips)?;
 
         let before = rreg32(p, c81);
-        let mc_mb = (gmc.vram_to_mc(pri_off) >> 20) as u32;
+        let mc_mb = (gmc.vram_to_mc(self.fw_pri_block.offset()) >> 20) as u32;
         wreg32(p, c36, mc_mb);
         wreg32(p, c35, PSP_BL__LOAD_SOSDRV);
         p.sleep_ms(20);
@@ -377,7 +377,7 @@ impl PspContext {
             MBOX_TOS_READY_FLAG,
             MBOX_TOS_READY_MASK,
         )?;
-        let ring_mc = gmc.vram_to_mc(self.ring_vram_offset);
+        let ring_mc = gmc.vram_to_mc(self.ring_vram_offset.offset());
         wreg32(p, c69, ring_mc as u32);
         wreg32(p, c70, (ring_mc >> 32) as u32);
         wreg32(p, c71, PSP_RING_SIZE);
@@ -440,12 +440,12 @@ impl PspContext {
         gmc: &GmcConfig,
         cmd_id: u32,
     ) -> Result<FwReserveRegion, Error> {
-        self.prepare_cmd(p, cmd_id)?;
+        self.prepare_cmd(p, cmd_id);
         self.submit_cmd(p, ips, gmc)?;
 
-        let hi = p.vram_read32(self.cmd_vram_offset + PSP_CMD_RESP_RESP_FW_RESERV_HI)? as u64;
-        let lo = p.vram_read32(self.cmd_vram_offset + PSP_CMD_RESP_RESP_FW_RESERV_LO)? as u64;
-        let size = p.vram_read32(self.cmd_vram_offset + PSP_CMD_RESP_RESP_FW_RESERV_SIZE)? as u64;
+        let hi = p.vram_read32(self.cmd_vram_offset.at(PSP_CMD_RESP_RESP_FW_RESERV_HI)) as u64;
+        let lo = p.vram_read32(self.cmd_vram_offset.at(PSP_CMD_RESP_RESP_FW_RESERV_LO)) as u64;
+        let size = p.vram_read32(self.cmd_vram_offset.at(PSP_CMD_RESP_RESP_FW_RESERV_SIZE)) as u64;
         // PSP returns a VRAM byte offset directly (NOT an MC address).
         let vram_offset = lo | (hi << 32);
         if size == 0 || vram_offset.saturating_add(size) > gmc.vram_size {
@@ -467,33 +467,32 @@ impl PspContext {
         gmc: &GmcConfig,
         toc: &[u8],
     ) -> Result<u32, Error> {
-        let pri_off = self.fw_pri_block.offset();
-        p.vram_write_bytes(pri_off, toc)?;
+        p.vram_write_bytes(self.fw_pri_block.at(0), toc);
         flush_hdp(p, ips)?;
 
-        let mc = gmc.vram_to_mc(pri_off);
-        self.prepare_cmd(p, GFX_CMD_ID_LOAD_TOC)?;
+        let mc = gmc.vram_to_mc(self.fw_pri_block.offset());
+        self.prepare_cmd(p, GFX_CMD_ID_LOAD_TOC);
         p.vram_write32(
-            self.cmd_vram_offset + PSP_CMD_RESP_LOAD_TOC_ADDR_LO,
+            self.cmd_vram_offset.at(PSP_CMD_RESP_LOAD_TOC_ADDR_LO),
             mc as u32,
-        )?;
+        );
         p.vram_write32(
-            self.cmd_vram_offset + PSP_CMD_RESP_LOAD_TOC_ADDR_HI,
+            self.cmd_vram_offset.at(PSP_CMD_RESP_LOAD_TOC_ADDR_HI),
             (mc >> 32) as u32,
-        )?;
+        );
         p.vram_write32(
-            self.cmd_vram_offset + PSP_CMD_RESP_LOAD_TOC_SIZE,
+            self.cmd_vram_offset.at(PSP_CMD_RESP_LOAD_TOC_SIZE),
             toc.len() as u32,
-        )?;
+        );
         self.submit_cmd(p, ips, gmc)?;
 
-        p.vram_read32(self.cmd_vram_offset + PSP_CMD_RESP_RESP_TMR_SIZE)
+        Ok(p.vram_read32(self.cmd_vram_offset.at(PSP_CMD_RESP_RESP_TMR_SIZE)))
     }
 
-    fn prepare_cmd<P: Platform>(&self, p: &P, cmd_id: u32) -> Result<(), Error> {
+    fn prepare_cmd<P: Platform>(&self, p: &P, cmd_id: u32) {
         // Leave `buf_size` and `buf_version` at 0, matching `amdgpu_psp.c:851-860`.
-        p.vram_zero(self.cmd_vram_offset, PSP_CMD_RESP_SIZE as usize)?;
-        p.vram_write32(self.cmd_vram_offset + PSP_CMD_RESP_CMD_ID, cmd_id)
+        p.vram_zero(self.cmd_vram_offset.at(0), PSP_CMD_RESP_SIZE as usize);
+        p.vram_write32(self.cmd_vram_offset.at(PSP_CMD_RESP_CMD_ID), cmd_id);
     }
 
     fn submit_cmd<P: Platform>(
@@ -507,36 +506,47 @@ impl PspContext {
         let frame_dw = (PSP_RB_FRAME_SIZE as u32) / 4;
         let cur_wptr = rreg32(p, c67);
         let slot_idx = (cur_wptr % ring_size_dw) / frame_dw;
-        let frame_off = self.ring_vram_offset + (slot_idx as u64) * PSP_RB_FRAME_SIZE;
+        let frame = (slot_idx as u64) * PSP_RB_FRAME_SIZE;
 
         self.fence_seq = self.fence_seq.wrapping_add(1);
         let seq = self.fence_seq;
 
-        let cmd_mc = gmc.vram_to_mc(self.cmd_vram_offset);
-        let fence_mc = gmc.vram_to_mc(self.fence_vram_offset);
+        let cmd_mc = gmc.vram_to_mc(self.cmd_vram_offset.offset());
+        let fence_mc = gmc.vram_to_mc(self.fence_vram_offset.offset());
 
         // Leave `cmd_buf_size` at 0, matching `amdgpu_psp.c:3955-3965`.
-        p.vram_zero(frame_off, PSP_RB_FRAME_SIZE as usize)?;
-        p.vram_write32(frame_off + PSP_RB_FRAME_CMD_BUF_ADDR_LO, cmd_mc as u32)?;
+        p.vram_zero(self.ring_vram_offset.at(frame), PSP_RB_FRAME_SIZE as usize);
         p.vram_write32(
-            frame_off + PSP_RB_FRAME_CMD_BUF_ADDR_HI,
+            self.ring_vram_offset
+                .at(frame + PSP_RB_FRAME_CMD_BUF_ADDR_LO),
+            cmd_mc as u32,
+        );
+        p.vram_write32(
+            self.ring_vram_offset
+                .at(frame + PSP_RB_FRAME_CMD_BUF_ADDR_HI),
             (cmd_mc >> 32) as u32,
-        )?;
-        p.vram_write32(frame_off + PSP_RB_FRAME_FENCE_ADDR_LO, fence_mc as u32)?;
+        );
         p.vram_write32(
-            frame_off + PSP_RB_FRAME_FENCE_ADDR_HI,
+            self.ring_vram_offset.at(frame + PSP_RB_FRAME_FENCE_ADDR_LO),
+            fence_mc as u32,
+        );
+        p.vram_write32(
+            self.ring_vram_offset.at(frame + PSP_RB_FRAME_FENCE_ADDR_HI),
             (fence_mc >> 32) as u32,
-        )?;
-        p.vram_write32(frame_off + PSP_RB_FRAME_FENCE_VALUE, seq)?;
+        );
+        p.vram_write32(
+            self.ring_vram_offset.at(frame + PSP_RB_FRAME_FENCE_VALUE),
+            seq,
+        );
         flush_hdp(p, ips)?;
 
         let next_wptr = (cur_wptr + frame_dw) % ring_size_dw;
         wreg32(p, c67, next_wptr);
 
-        let cmd_id = p.vram_read32(self.cmd_vram_offset + PSP_CMD_RESP_CMD_ID)?;
+        let cmd_id = p.vram_read32(self.cmd_vram_offset.at(PSP_CMD_RESP_CMD_ID));
         let mut fence = 0;
         for _ in 0..20_000 {
-            fence = p.vram_read32(self.fence_vram_offset)?;
+            fence = p.vram_read32(self.fence_vram_offset.at(0));
             if fence == seq {
                 break;
             }
@@ -548,7 +558,7 @@ impl PspContext {
                 .want(seq));
         }
 
-        let status = p.vram_read32(self.cmd_vram_offset + PSP_CMD_RESP_RESP_STATUS)?;
+        let status = p.vram_read32(self.cmd_vram_offset.at(PSP_CMD_RESP_RESP_STATUS));
         if status != 0 {
             return Err(ErrorKind::PspFailed
                 .at("psp status for command", cmd_id, status)

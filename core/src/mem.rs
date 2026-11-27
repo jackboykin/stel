@@ -3,6 +3,7 @@ use super::error::{Error, ErrorKind};
 pub const PAGE_SIZE: u64 = 4096;
 pub const BLOCK_SIZE: u64 = 2 * 1024 * 1024;
 pub const BLOCK_SHIFT: u32 = 21;
+pub const PAGE_SHIFT: u32 = 12;
 pub const PAGES_PER_BLOCK: usize = (BLOCK_SIZE / PAGE_SIZE) as usize;
 
 /// 256 * 64 = 16,384 blocks = 32 GiB maximum VRAM tracked without allocation.
@@ -16,9 +17,63 @@ const MAX_CARVED_BLOCKS: usize = 16;
 pub struct VramBlock(pub u32);
 
 impl VramBlock {
+    /// The block that holds vram offset `offset`.
+    #[inline]
+    pub const fn holding(offset: u64) -> Self {
+        Self((offset >> BLOCK_SHIFT) as u32)
+    }
+
     #[inline]
     pub const fn offset(self) -> u64 {
         (self.0 as u64) << BLOCK_SHIFT
+    }
+
+    /// Byte `byte` of the block. One past its end wraps into it.
+    #[inline]
+    pub const fn at(self, byte: u64) -> VramAt {
+        VramAt(self.offset() | (byte & (BLOCK_SIZE - 1)))
+    }
+
+    /// Page `index` of the block. One past its end wraps into it.
+    #[inline]
+    pub const fn page(self, index: usize) -> Page {
+        let shift = BLOCK_SHIFT - PAGE_SHIFT;
+        Page((self.0 << shift) | (index % PAGES_PER_BLOCK) as u32)
+    }
+}
+
+/// A 4 KiB page of vram, by its number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Page(u32);
+
+impl Page {
+    /// The page that holds vram offset `offset`.
+    #[inline]
+    pub(super) const fn holding(offset: u64) -> Self {
+        Self((offset >> PAGE_SHIFT) as u32)
+    }
+
+    #[inline]
+    pub const fn offset(self) -> u64 {
+        (self.0 as u64) << PAGE_SHIFT
+    }
+
+    /// Byte `byte` of the page. One past its end wraps into it.
+    #[inline]
+    pub const fn at(self, byte: u64) -> VramAt {
+        VramAt(self.offset() | (byte & (PAGE_SIZE - 1)))
+    }
+}
+
+/// A byte of vram, by its offset. It is made only as a byte of a block or of
+/// a page, so reaching for a word of one never lands in another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VramAt(u64);
+
+impl VramAt {
+    #[inline]
+    pub const fn offset(self) -> u64 {
+        self.0
     }
 }
 
@@ -225,13 +280,13 @@ impl PageCarver {
 
     /// One free 4 KiB page: of a block already carved while one has room,
     /// then of a block taken from `vram`.
-    pub fn alloc_page(&mut self, vram: &mut BlockAllocator) -> Result<u64, Error> {
+    pub fn alloc_page(&mut self, vram: &mut BlockAllocator) -> Result<Page, Error> {
         for slab in &mut self.slabs {
             if slab.in_use
                 && let Some(page) = claim_page(&mut slab.page_bitmap)
             {
                 slab.free_pages -= 1;
-                return Ok(slab.block.offset() + page as u64 * PAGE_SIZE);
+                return Ok(slab.block.page(page));
             }
         }
         let unused = self
@@ -246,17 +301,14 @@ impl PageCarver {
             page_bitmap: [1, 0, 0, 0, 0, 0, 0, 0],
             free_pages: PAGES_PER_BLOCK as u16 - 1,
         };
-        Ok(block.offset())
+        Ok(block.page(0))
     }
 
-    /// Give back the page at `vram_offset`. A block whose pages are all free
-    /// again returns to `vram`.
-    pub fn free_page(&mut self, vram: &mut BlockAllocator, vram_offset: u64) {
-        if !vram_offset.is_multiple_of(PAGE_SIZE) {
-            return;
-        }
-        let blk_id = (vram_offset >> BLOCK_SHIFT) as u32;
-        let page = ((vram_offset & (BLOCK_SIZE - 1)) / PAGE_SIZE) as usize;
+    /// Give back `page`. A block whose pages are all free again returns to
+    /// `vram`.
+    pub fn free_page(&mut self, vram: &mut BlockAllocator, page: Page) {
+        let blk_id = page.0 >> (BLOCK_SHIFT - PAGE_SHIFT);
+        let page = page.0 as usize % PAGES_PER_BLOCK;
         for slab in &mut self.slabs {
             if slab.in_use && slab.block.0 == blk_id {
                 let mask = 1u64 << (page % 64);

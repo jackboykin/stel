@@ -2,6 +2,7 @@ use core::{fmt, ptr};
 
 use super::discovery_defs::{MM_DATA, MM_INDEX, MM_INDEX_HI};
 use super::error::{Error, ErrorKind};
+use super::mem::VramAt;
 use super::reg::{Field, RegAt};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,18 +77,21 @@ pub trait Platform {
     fn mmio_write32(&self, at: RegAt, val: u32);
 
     fn vram_size(&self) -> u64;
-    fn vram_read32(&self, byte_offset: u64) -> Result<u32, Error>;
-    /// Write `src` from `byte_offset` on, each dword as one write: the card
-    /// sees each whole or not at all, never a part of one.
-    fn vram_write_dwords(&self, byte_offset: u64, src: &[u32]) -> Result<(), Error>;
-    fn vram_write32(&self, byte_offset: u64, val: u32) -> Result<(), Error> {
-        self.vram_write_dwords(byte_offset, &[val])
+    /// Vram is memory the card decodes, as its registers are, so an access
+    /// cannot fail. One past the end of vram reads all ones and writes
+    /// nothing.
+    fn vram_read32(&self, at: VramAt) -> u32;
+    /// Write `src` from `at` on, each dword as one write: the card sees
+    /// each whole or not at all, never a part of one.
+    fn vram_write_dwords(&self, at: VramAt, src: &[u32]);
+    fn vram_write32(&self, at: VramAt, val: u32) {
+        self.vram_write_dwords(at, &[val]);
     }
-    fn vram_read64(&self, byte_offset: u64) -> Result<u64, Error>;
-    fn vram_write64(&self, byte_offset: u64, val: u64) -> Result<(), Error>;
-    fn vram_read_bytes(&self, byte_offset: u64, dst: &mut [u8]) -> Result<(), Error>;
-    fn vram_write_bytes(&self, byte_offset: u64, src: &[u8]) -> Result<(), Error>;
-    fn vram_zero(&self, byte_offset: u64, len: usize) -> Result<(), Error>;
+    fn vram_read64(&self, at: VramAt) -> u64;
+    fn vram_write64(&self, at: VramAt, val: u64);
+    fn vram_read_bytes(&self, at: VramAt, dst: &mut [u8]);
+    fn vram_write_bytes(&self, at: VramAt, src: &[u8]);
+    fn vram_zero(&self, at: VramAt, len: usize);
 
     /// Reserve one contiguous cpu view of `blocks` 2 MiB vram blocks, to be
     /// filled by `vram_view_block`. Memory the core hands above itself
@@ -100,10 +104,11 @@ pub trait Platform {
     /// Doorbell BAR2 physical/PCI bus address (needed for self-ring aperture).
     fn doorbell_bar_addr(&self) -> u64;
     fn doorbell_bar_size(&self) -> u64;
-    /// Write a 64-bit doorbell at `dword_index * 4` in BAR2. Only
-    /// `ring_doorbell` can make the `Barrier` this takes, so the core rings
-    /// through it and the barrier always comes first.
-    fn doorbell_write64(&self, dword_index: u32, val: u64, after: Barrier) -> Result<(), Error>;
+    /// Write a 64-bit doorbell at `dword_index * 4` in BAR2, which cannot
+    /// fail, as a vram write cannot. Only `ring_doorbell` can make the
+    /// `Barrier` this takes, so the core rings through it and the barrier
+    /// always comes first.
+    fn doorbell_write64(&self, dword_index: u32, val: u64, after: Barrier);
 
     /// Ensure prior volatile writes to VRAM/DMA are visible to the GPU before
     /// a doorbell or MMIO trigger write.
@@ -125,9 +130,9 @@ pub struct Barrier(());
 
 /// Ring a doorbell. The gpu acts on the ring as soon as it sees the write, so
 /// everything written for it is made visible first.
-pub fn ring_doorbell<P: Platform>(p: &P, dword_index: u32, val: u64) -> Result<(), Error> {
+pub fn ring_doorbell<P: Platform>(p: &P, dword_index: u32, val: u64) {
     p.write_barrier();
-    p.doorbell_write64(dword_index, val, Barrier(()))
+    p.doorbell_write64(dword_index, val, Barrier(()));
 }
 
 /// Read a 32-bit GPU register, through the index and data pair if it lies

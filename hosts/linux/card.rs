@@ -485,33 +485,28 @@ extern "C" fn stel_card_irq(p: *mut Card) -> u32 {
     // A full ring is the most there can be; what arrives meanwhile raises the
     // rearmed msi again rather than holding this cpu in the handler.
     for _ in 0..IH_RING_ENTRIES.div_ceil(IRQ_BATCH) {
-        match irq.poll(&card.bars, &mut events) {
-            Ok(d) if d.events == 0 && !d.lost => break,
-            Ok(d) => {
-                if d.lost {
-                    pr_warn!("irq: ring overflowed, events lost\n");
-                }
-                for ev in events[..d.events].iter().filter(|ev| ev.is_gfx_vm_fault()) {
-                    if !card.fault_pending.swap(true, Ordering::AcqRel) {
-                        pr_err!(
-                            "irq: gfx vm fault pasid={} vmid={} va={:#x} flags={:#x}; scheduling mode1 reset\n",
-                            ev.pasid,
-                            ev.vmid,
-                            ev.fault_va(),
-                            ev.src_data[1],
-                        );
-                    }
-                    seen |= STEL_IRQ_FAULT | STEL_IRQ_FENCE;
-                }
-                // Any event, or any lost, wakes the fence waiters, who each read
-                // their own word.
-                seen |= STEL_IRQ_FENCE;
-            }
-            Err(e) => {
-                pr_err!("irq: {}\n", Show(e));
-                break;
-            }
+        let d = irq.poll(&card.bars, &mut events);
+        if d.events == 0 && !d.lost {
+            break;
         }
+        if d.lost {
+            pr_warn!("irq: ring overflowed, events lost\n");
+        }
+        for ev in events[..d.events].iter().filter(|ev| ev.is_gfx_vm_fault()) {
+            if !card.fault_pending.swap(true, Ordering::AcqRel) {
+                pr_err!(
+                    "irq: gfx vm fault pasid={} vmid={} va={:#x} flags={:#x}; scheduling mode1 reset\n",
+                    ev.pasid,
+                    ev.vmid,
+                    ev.fault_va(),
+                    ev.src_data[1],
+                );
+            }
+            seen |= STEL_IRQ_FAULT | STEL_IRQ_FENCE;
+        }
+        // Any event, or any lost, wakes the fence waiters, who each read
+        // their own word.
+        seen |= STEL_IRQ_FENCE;
     }
     seen
 }
@@ -872,7 +867,7 @@ pub(crate) fn queue_try_submit(
         match lq.ring.submit(dev.platform(), &dev.props().ips, ibs) {
             Ok(seq) => Ok(SubmitTry::Submitted(seq)),
             Err(err) if err.kind == ErrorKind::QueueFull => {
-                let done = lq.ring.completed(dev.platform())?;
+                let done = lq.ring.completed(dev.platform());
                 Ok(SubmitTry::Full {
                     fence: Fence::of(lq),
                     want_seq: done.saturating_add(1),
@@ -898,7 +893,7 @@ impl Fence {
         unsafe { stel_glue_fence_bo_get(lq.fence_bo) };
         Self {
             bo: lq.fence_bo,
-            vram: lq.ring.queue().fence_vram(),
+            vram: lq.ring.queue().fence_vram().offset(),
             submitted: lq.ring.submitted(),
         }
     }

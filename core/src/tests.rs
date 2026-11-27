@@ -15,7 +15,7 @@ use super::mes::v12_api_defs::{
     MES_SCH_API_SET_HW_RSRC_1, MES_SCH_API_SUSPEND,
 };
 use super::mock::{
-    MOCK_FB_OFFSET, MOCK_METRICS_COUNTER, MOCK_VRAM_BYTES, MockPlatform, NAVI48_DISCOVERY,
+    MOCK_FB_OFFSET, MOCK_METRICS_COUNTER, MOCK_VRAM_BYTES, MockPlatform, NAVI48_DISCOVERY, vram_at,
 };
 use super::platform::Platform;
 use super::pm4::{Pm4Builder, Ring};
@@ -194,7 +194,7 @@ fn cold_bring_up_satisfies_oracle_invariants_and_lands_pm4_write() {
     let props = *dev.props();
     assert!(props.scanout.active);
     assert_eq!((props.scanout.width, props.scanout.height), (3840, 2160));
-    assert_eq!(dev.platform().vram_read32(0).unwrap(), 0x5ca0_1234);
+    assert_eq!(dev.platform().vram_read32(vram_at(0)), 0x5ca0_1234);
 
     assert_eq!(
         (props.clocks.gfxclk.min_mhz, props.clocks.gfxclk.max_mhz),
@@ -272,8 +272,7 @@ fn cold_bring_up_satisfies_oracle_invariants_and_lands_pm4_write() {
     pm4.write_data(target_va + 64, &magic, false).unwrap();
     for (i, &dw) in pm4.dwords().iter().enumerate() {
         dev.platform()
-            .vram_write32(target.offset() + 4096 + (i as u64) * 4, dw)
-            .unwrap();
+            .vram_write32(target.at(4096 + (i as u64) * 4), dw);
     }
 
     let ib = IndirectBuffer {
@@ -284,13 +283,10 @@ fn cold_bring_up_satisfies_oracle_invariants_and_lands_pm4_write() {
         .submit(dev.platform(), &dev.props().ips, &[ib])
         .unwrap();
     dev.platform().run_gpu();
-    assert!(ring.completed(dev.platform()).unwrap() >= seq);
+    assert!(ring.completed(dev.platform()) >= seq);
 
     for (i, &expected) in magic.iter().enumerate() {
-        let got = dev
-            .platform()
-            .vram_read32(target.offset() + 64 + (i as u64) * 4)
-            .unwrap();
+        let got = dev.platform().vram_read32(target.at(64 + (i as u64) * 4));
         assert_eq!(got, expected);
     }
 
@@ -305,7 +301,7 @@ fn cold_bring_up_satisfies_oracle_invariants_and_lands_pm4_write() {
         src_data: [0; 4],
     }; 4];
     let io = PlatformIrqIo(dev.platform());
-    assert_eq!(irq.poll(&io, &mut events).unwrap().events, 1);
+    assert_eq!(irq.poll(&io, &mut events).events, 1);
     assert_eq!((events[0].client_id, events[0].src_id), (0x14, 0xb5));
 
     dev.unmap_and_free(&mut space, target_va, 1).unwrap();
@@ -324,7 +320,7 @@ fn cold_bring_up_satisfies_oracle_invariants_and_lands_pm4_write() {
 
     let mock = dev.shutdown().expect("clean shutdown");
     mock.assert_engines_quiesced();
-    assert_eq!(mock.vram_read32(0).unwrap(), 0x5ca0_1234);
+    assert_eq!(mock.vram_read32(vram_at(0)), 0x5ca0_1234);
 }
 
 #[test]
@@ -782,7 +778,7 @@ fn allocations_take_scattered_blocks_behind_one_cpu_view() {
     }
     let p = card.device().platform();
     assert_eq!(
-        p.vram_read32(second.offset()).unwrap(),
+        p.vram_read32(second.at(0)),
         0xa2,
         "the view's second block is that block"
     );
@@ -1135,11 +1131,7 @@ fn gpu_write_to_ring_or_wptr_is_refused() {
         .unwrap();
     assert_eq!(pde0 & AMDGPU_PTE_VALID, AMDGPU_PTE_VALID);
     assert_eq!(pde0 & AMDGPU_PDE_PTE_GFX12, 0);
-    let read_pte = |page: u64| {
-        dev.platform()
-            .vram_read64(queue.ptb_vram + page * 8)
-            .unwrap()
-    };
+    let read_pte = |page: u64| dev.platform().vram_read64(queue.ptb.at(page * 8));
     let ring_pte = read_pte(0);
     assert_eq!(ring_pte & AMDGPU_PTE_WRITEABLE, 0);
     assert_eq!(
@@ -1173,8 +1165,7 @@ fn gpu_write_to_ring_or_wptr_is_refused() {
         .unwrap();
     for (i, &dw) in ib.dwords().iter().enumerate() {
         dev.platform()
-            .vram_write32(client_blk.offset() + 0x1000 + (i as u64) * 4, dw)
-            .unwrap();
+            .vram_write32(client_blk.at(0x1000 + (i as u64) * 4), dw);
     }
 
     let seq = ring
@@ -1188,33 +1179,25 @@ fn gpu_write_to_ring_or_wptr_is_refused() {
         )
         .unwrap();
     dev.platform().run_gpu();
-    assert!(ring.completed(dev.platform()).unwrap() >= seq);
+    assert!(ring.completed(dev.platform()) >= seq);
 
     assert_eq!(
-        dev.platform()
-            .vram_read32(client_blk.offset() + 64)
-            .unwrap(),
+        dev.platform().vram_read32(client_blk.at(64)),
         0x1234_5678,
         "control write to writable client memory must land"
     );
     assert_eq!(
-        dev.platform()
-            .vram_read32(ring.queue().ring_vram() + 0x1000)
-            .unwrap(),
+        dev.platform().vram_read32(ring.queue().ring_dword(0x400)),
         0,
         "WRITE_DATA to read-only ring page must be refused"
     );
     assert_eq!(
-        dev.platform()
-            .vram_read32(ring.queue().ring_vram() + 0x2000)
-            .unwrap(),
+        dev.platform().vram_read32(ring.queue().ring_dword(0x800)),
         0,
         "DMA_DATA to read-only ring page must be refused"
     );
     assert_ne!(
-        dev.platform()
-            .vram_read32(ring.queue().wptr_vram())
-            .unwrap(),
+        dev.platform().vram_read32(ring.queue().wptr_vram()),
         0xbad0_c0de,
         "WRITE_DATA to read-only wptr page must be refused"
     );
@@ -1243,7 +1226,7 @@ fn empty_submit_bad_ib_and_forged_fence_stay_harmless() {
     let s1 = ring.submit(dev.platform(), &dev.props().ips, &[]).unwrap();
     assert_eq!(s1, 1);
     dev.platform().run_gpu();
-    assert_eq!(ring.completed(dev.platform()).unwrap(), 1);
+    assert_eq!(ring.completed(dev.platform()), 1);
 
     for bad in [
         IndirectBuffer {
@@ -1284,8 +1267,7 @@ fn empty_submit_bad_ib_and_forged_fence_stay_harmless() {
         .unwrap();
     for (i, &dw) in ib.dwords().iter().enumerate() {
         dev.platform()
-            .vram_write32(client_blk.offset() + (i as u64) * 4, dw)
-            .unwrap();
+            .vram_write32(client_blk.at((i as u64) * 4), dw);
     }
     let s2 = ring
         .submit(
@@ -1299,12 +1281,11 @@ fn empty_submit_bad_ib_and_forged_fence_stay_harmless() {
         .unwrap();
     assert_eq!(s2, 2);
     dev.platform()
-        .vram_write64(ring.queue().fence_vram(), u64::MAX)
-        .unwrap();
+        .vram_write64(ring.queue().fence_vram(), u64::MAX);
     let s3 = ring.submit(dev.platform(), &dev.props().ips, &[]).unwrap();
     assert_eq!(s3, 3);
     dev.platform().run_gpu();
-    assert_eq!(ring.completed(dev.platform()).unwrap(), 3);
+    assert_eq!(ring.completed(dev.platform()), 3);
 
     dev.destroy_gfx_queue(ring.into_queue(), &mut space)
         .unwrap();
@@ -1341,8 +1322,7 @@ fn forged_fence_ring_wrap_only_resumes_at_core_headers() {
     wait_pm4.wait_mem_geq(flag_va, 1, u32::MAX).unwrap();
     for (i, &dw) in wait_pm4.dwords().iter().enumerate() {
         dev.platform()
-            .vram_write32(client_blk.offset() + 0x1000 + (i as u64) * 4, dw)
-            .unwrap();
+            .vram_write32(client_blk.at(0x1000 + (i as u64) * 4), dw);
     }
     let ib_wait = IndirectBuffer {
         va: client_va + 0x1000,
@@ -1356,8 +1336,7 @@ fn forged_fence_ring_wrap_only_resumes_at_core_headers() {
         .unwrap();
     for (i, &dw) in noop_pm4.dwords().iter().enumerate() {
         dev.platform()
-            .vram_write32(client_blk.offset() + 0x2000 + (i as u64) * 4, dw)
-            .unwrap();
+            .vram_write32(client_blk.at(0x2000 + (i as u64) * 4), dw);
     }
     let ib_noop = IndirectBuffer {
         va: client_va + 0x2000,
@@ -1387,7 +1366,7 @@ fn forged_fence_ring_wrap_only_resumes_at_core_headers() {
         }
         .unwrap();
     }
-    dev.platform().vram_write32(flag_vram, 1).unwrap();
+    dev.platform().vram_write32(vram_at(flag_vram), 1);
     dev.flush_hdp().unwrap();
     dev.platform().run_gpu();
     assert_eq!(
@@ -1399,7 +1378,7 @@ fn forged_fence_ring_wrap_only_resumes_at_core_headers() {
     // Round 2: park CP again and wrap a full lap (1024 units = 16384 dwords)
     // plus 6 units with hostile IBs whose VA encodes `PACKET3_INDIRECT_BUFFER`
     // headers; CP must never fetch them as headers.
-    dev.platform().vram_write32(flag_vram, 0).unwrap();
+    dev.platform().vram_write32(vram_at(flag_vram), 0);
     ring.submit(dev.platform(), &dev.props().ips, &[ib_wait])
         .unwrap();
     dev.platform().run_gpu();
@@ -1407,7 +1386,7 @@ fn forged_fence_ring_wrap_only_resumes_at_core_headers() {
         ring.submit(dev.platform(), &dev.props().ips, &[ib_hostile, ib_noop])
             .unwrap();
     }
-    dev.platform().vram_write32(flag_vram, 1).unwrap();
+    dev.platform().vram_write32(vram_at(flag_vram), 1);
     dev.flush_hdp().unwrap();
     dev.platform().run_gpu();
     assert_eq!(

@@ -17,7 +17,7 @@ use super::gc::v12_0_regs::{
     GMQD_FW_WORK_AREA_BASE_HI, GMQD_FW_WORK_AREA_BASE_LO, GMQD_SHADOW_BASE_HI, GMQD_SHADOW_BASE_LO,
 };
 use super::gmc::v12_0::GmcConfig;
-use super::mem::{BlockAllocator, PAGE_SIZE, PageCarver, VramBlock};
+use super::mem::{BlockAllocator, PAGE_SIZE, Page, PageCarver, VramAt, VramBlock};
 use super::mes::v12_0::{AddGfxQueueParams, MesContext};
 use super::nbif::v6_3_1::flush_hdp;
 use super::nbif::v6_3_1_regs::{
@@ -398,9 +398,9 @@ impl<'a> Pm4Builder<'a> {
 pub struct GfxQueue {
     pub mem_block: VramBlock,
     pub base_va: u64,
-    pub ptb_vram: u64,
-    pub mqd_vram: u64,
-    pub gang_ctx_vram: u64,
+    pub ptb: Page,
+    pub mqd: Page,
+    pub gang_ctx: Page,
     /// Doorbell dword index (`qword_index * 2`).
     pub doorbell_dword: u32,
 }
@@ -480,7 +480,7 @@ impl Ring {
     ///
     /// A process's own indirect buffers can write this word, so it speaks only
     /// for its own process's work.
-    pub fn completed<P: Platform>(&self, p: &P) -> Result<u64, Error> {
+    pub fn completed<P: Platform>(&self, p: &P) -> u64 {
         p.vram_read64(self.queue.fence_vram())
     }
 
@@ -524,7 +524,7 @@ impl Ring {
         // underflows or indexes a stale `ends` slot. Even if `fence` is forged
         // and the ring wraps over packets the CP has not reached, fixed
         // 16-dword `[4, 4, 8]` units keep every resume point a core header.
-        let done = self.completed(p)?.min(self.seq);
+        let done = self.completed(p).min(self.seq);
         let inflight = self.seq - done;
         if inflight >= RING_INFLIGHT as u64 {
             return Err(ErrorKind::QueueFull
@@ -545,7 +545,6 @@ impl Ring {
                 .want(need));
         }
 
-        let ring_base = self.queue.ring_vram();
         let mut wptr = self.wptr;
         for u in 0..units {
             let mut buf = [0u32; UNIT_DWORDS as usize];
@@ -559,7 +558,7 @@ impl Ring {
             let end = if u + 1 == units { tail.dwords() } else { &NOP8 };
             end.iter().try_for_each(|&dw| unit.push(dw))?;
             // A unit never straddles the ring's end, since it divides the ring.
-            p.vram_write_dwords(ring_base + (wptr % RING_DWORDS) * 4, unit.dwords())?;
+            p.vram_write_dwords(self.queue.ring_dword(wptr), unit.dwords());
             wptr += UNIT_DWORDS;
         }
 
@@ -567,12 +566,12 @@ impl Ring {
         // queue from, so once it is written the submission stands, whatever
         // fails after: `submitted` says so, and the queue's next doorbell
         // carries it.
-        p.vram_write64(self.queue.wptr_vram(), wptr)?;
+        p.vram_write64(self.queue.wptr_vram(), wptr);
         self.wptr = wptr;
         self.seq = seq;
         self.ends[seq as usize % RING_INFLIGHT] = wptr;
         flush_hdp(p, ips)?;
-        ring_doorbell(p, self.queue.doorbell_dword, wptr)?;
+        ring_doorbell(p, self.queue.doorbell_dword, wptr);
         Ok(seq)
     }
 }
@@ -617,26 +616,26 @@ impl GfxQueue {
         }
         let base_va = space.reserve_va(1)?;
 
-        let mqd_vram = match ctx.carver.alloc_page(ctx.vram) {
+        let mqd = match ctx.carver.alloc_page(ctx.vram) {
             Ok(o) => o,
             Err(e) => {
                 space.release_va(base_va, 1);
                 return Err(e);
             }
         };
-        let gang_ctx_vram = match ctx.carver.alloc_page(ctx.vram) {
+        let gang_ctx = match ctx.carver.alloc_page(ctx.vram) {
             Ok(o) => o,
             Err(e) => {
-                ctx.carver.free_page(ctx.vram, mqd_vram);
+                ctx.carver.free_page(ctx.vram, mqd);
                 space.release_va(base_va, 1);
                 return Err(e);
             }
         };
-        let ptb_vram = match ctx.carver.alloc_page(ctx.vram) {
+        let ptb = match ctx.carver.alloc_page(ctx.vram) {
             Ok(o) => o,
             Err(e) => {
-                ctx.carver.free_page(ctx.vram, gang_ctx_vram);
-                ctx.carver.free_page(ctx.vram, mqd_vram);
+                ctx.carver.free_page(ctx.vram, gang_ctx);
+                ctx.carver.free_page(ctx.vram, mqd);
                 space.release_va(base_va, 1);
                 return Err(e);
             }
@@ -644,14 +643,13 @@ impl GfxQueue {
 
         // Uncached (MTYPE_UC) 4 KiB PTEs so CPU-polled rptr/fence and GPU-polled
         // wptr stay coherent while ring and wptr stay read-only to the GPU.
-        if let Err(e) = write_queue_ptb(ctx, ptb_vram, mem_block)
-            .and_then(|()| space.map_ptb(ctx.p, ctx.vram, ctx.carver, base_va, ptb_vram))
-        {
+        write_queue_ptb(ctx, ptb, mem_block);
+        if let Err(e) = space.map_ptb(ctx.p, ctx.vram, ctx.carver, base_va, ptb) {
             // The table never hung from the space: its last write is the
             // entry that hangs it.
-            ctx.carver.free_page(ctx.vram, ptb_vram);
-            ctx.carver.free_page(ctx.vram, gang_ctx_vram);
-            ctx.carver.free_page(ctx.vram, mqd_vram);
+            ctx.carver.free_page(ctx.vram, ptb);
+            ctx.carver.free_page(ctx.vram, gang_ctx);
+            ctx.carver.free_page(ctx.vram, mqd);
             space.release_va(base_va, 1);
             return Err(e);
         }
@@ -659,9 +657,9 @@ impl GfxQueue {
         let q = Self {
             mem_block,
             base_va,
-            ptb_vram,
-            mqd_vram,
-            gang_ctx_vram,
+            ptb,
+            mqd,
+            gang_ctx,
             doorbell_dword: (AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START + queue_slot) << 1,
         };
 
@@ -673,9 +671,9 @@ impl GfxQueue {
                 .revoke(ctx.p, ctx.ips, ctx.gmc, space, base_va, 1)
                 .is_ok()
             {
-                ctx.carver.free_page(ctx.vram, ptb_vram);
-                ctx.carver.free_page(ctx.vram, gang_ctx_vram);
-                ctx.carver.free_page(ctx.vram, mqd_vram);
+                ctx.carver.free_page(ctx.vram, ptb);
+                ctx.carver.free_page(ctx.vram, gang_ctx);
+                ctx.carver.free_page(ctx.vram, mqd);
             }
             return Err(e);
         }
@@ -689,9 +687,11 @@ impl GfxQueue {
         self.base_va + OFF_RING
     }
 
+    /// Dword `index` of the ring, which wraps at its end.
     #[inline]
-    pub const fn ring_vram(&self) -> u64 {
-        self.mem_block.offset() + OFF_RING
+    pub const fn ring_dword(&self, index: u64) -> VramAt {
+        self.mem_block
+            .at(OFF_RING + (index % (GFX_RING_BYTES / 4)) * 4)
     }
 
     #[inline]
@@ -700,8 +700,8 @@ impl GfxQueue {
     }
 
     #[inline]
-    pub const fn wptr_vram(&self) -> u64 {
-        self.mem_block.offset() + OFF_WPTR
+    pub const fn wptr_vram(&self) -> VramAt {
+        self.mem_block.at(OFF_WPTR)
     }
 
     #[inline]
@@ -710,8 +710,8 @@ impl GfxQueue {
     }
 
     #[inline]
-    pub const fn fence_vram(&self) -> u64 {
-        self.mem_block.offset() + OFF_FENCE
+    pub const fn fence_vram(&self) -> VramAt {
+        self.mem_block.at(OFF_FENCE)
     }
 
     /// `destroy_unmapped`, and the block freed with it.
@@ -739,7 +739,7 @@ impl GfxQueue {
             ctx.ips,
             ctx.gmc,
             self.doorbell_dword,
-            ctx.gmc.vram_to_mc(self.gang_ctx_vram),
+            ctx.gmc.vram_to_mc(self.gang_ctx.offset()),
         );
         if let Err(e) = removed {
             space.mark_lost();
@@ -748,19 +748,15 @@ impl GfxQueue {
         space.note_queue_removed();
         (ctx.mes).revoke(ctx.p, ctx.ips, ctx.gmc, space, self.base_va, 1)?;
 
-        ctx.carver.free_page(ctx.vram, self.gang_ctx_vram);
-        ctx.carver.free_page(ctx.vram, self.mqd_vram);
-        ctx.carver.free_page(ctx.vram, self.ptb_vram);
+        ctx.carver.free_page(ctx.vram, self.gang_ctx);
+        ctx.carver.free_page(ctx.vram, self.mqd);
+        ctx.carver.free_page(ctx.vram, self.ptb);
         Ok(self.mem_block)
     }
 }
 
-fn write_queue_ptb<P: Platform>(
-    ctx: &QueueCtx<'_, P>,
-    ptb_vram: u64,
-    mem_block: VramBlock,
-) -> Result<(), Error> {
-    ctx.p.vram_zero(ptb_vram, PAGE_SIZE as usize)?;
+fn write_queue_ptb<P: Platform>(ctx: &QueueCtx<'_, P>, ptb: Page, mem_block: VramBlock) {
+    ctx.p.vram_zero(ptb.at(0), PAGE_SIZE as usize);
     for &(off, len, perms) in QUEUE_REGIONS {
         let first = off / PAGE_SIZE;
         let pages = len / PAGE_SIZE;
@@ -768,10 +764,9 @@ fn write_queue_ptb<P: Platform>(
             let page = first + i;
             let phys = ctx.gmc.vram_to_phys(mem_block.offset() + page * PAGE_SIZE);
             ctx.p
-                .vram_write64(ptb_vram + page * 8, make_pte(phys, perms, MemType::Uc))?;
+                .vram_write64(ptb.at(page * 8), make_pte(phys, perms, MemType::Uc));
         }
     }
-    Ok(())
 }
 
 fn register_queue<P: Platform>(
@@ -779,22 +774,21 @@ fn register_queue<P: Platform>(
     space: &AddressSpace,
     q: &GfxQueue,
 ) -> Result<(), Error> {
-    let blk_off = q.mem_block.offset();
     // Covers 0..256 KiB (ring + ptrs + CSA + 72 KiB shadow).
-    ctx.p.vram_zero(blk_off, 0x40000)?;
-    ctx.p.vram_zero(q.mqd_vram, PAGE_SIZE as usize)?;
-    ctx.p.vram_zero(q.gang_ctx_vram, PAGE_SIZE as usize)?;
+    ctx.p.vram_zero(q.mem_block.at(0), 0x40000);
+    ctx.p.vram_zero(q.mqd.at(0), PAGE_SIZE as usize);
+    ctx.p.vram_zero(q.gang_ctx.at(0), PAGE_SIZE as usize);
 
-    init_gfx_mqd(ctx.p, ctx.gmc, q)?;
+    init_gfx_mqd(ctx.p, ctx.gmc, q);
     flush_hdp(ctx.p, ctx.ips)?;
 
     let params = AddGfxQueueParams {
         process_id: space.pasid.into(),
         page_table_base_addr: space.root_pd_addr(),
-        process_context_mc: ctx.gmc.vram_to_mc(space.proc_ctx_vram_offset),
-        gang_context_mc: ctx.gmc.vram_to_mc(q.gang_ctx_vram),
-        mqd_mc: ctx.gmc.vram_to_mc(q.mqd_vram),
-        wptr_mc: ctx.gmc.vram_to_mc(blk_off + OFF_WPTR),
+        process_context_mc: ctx.gmc.vram_to_mc(space.proc_ctx.offset()),
+        gang_context_mc: ctx.gmc.vram_to_mc(q.gang_ctx.offset()),
+        mqd_mc: ctx.gmc.vram_to_mc(q.mqd.offset()),
+        wptr_mc: ctx.gmc.vram_to_mc(q.wptr_vram().offset()),
         doorbell_dword: q.doorbell_dword,
         queue_size_dwords: (GFX_RING_BYTES / 4) as u32,
         vm_context_cntl: ctx.gmc.vm_cntx_cntl,
@@ -802,9 +796,9 @@ fn register_queue<P: Platform>(
     ctx.mes.add_gfx_queue(ctx.p, ctx.ips, ctx.gmc, &params)
 }
 
-fn init_gfx_mqd<P: Platform>(p: &P, gmc: &GmcConfig, q: &GfxQueue) -> Result<(), Error> {
-    let m = q.mqd_vram;
-    let mqd_mc = gmc.vram_to_mc(q.mqd_vram);
+fn init_gfx_mqd<P: Platform>(p: &P, gmc: &GmcConfig, q: &GfxQueue) {
+    let m = q.mqd;
+    let mqd_mc = gmc.vram_to_mc(q.mqd.offset());
     let ring_va = (q.base_va + OFF_RING) >> 8;
     let rptr_va = q.base_va + OFF_RPTR;
     let wptr_va = q.base_va + OFF_WPTR;
@@ -844,40 +838,40 @@ fn init_gfx_mqd<P: Platform>(p: &P, gmc: &GmcConfig, q: &GfxQueue) -> Result<(),
     );
     db_cntl = field_set(db_cntl, CP_RB_DOORBELL_CONTROL_DOORBELL_EN, 1);
 
-    p.vram_write32(m + GMQD_SHADOW_BASE_LO, shadow_va as u32)?;
-    p.vram_write32(m + GMQD_SHADOW_BASE_HI, (shadow_va >> 32) as u32)?;
-    p.vram_write32(m + GMQD_FW_WORK_AREA_BASE_LO, csa_va as u32)?;
-    p.vram_write32(m + GMQD_FW_WORK_AREA_BASE_HI, (csa_va >> 32) as u32)?;
-    p.vram_write32(m + GMQD_CP_MQD_BASE_ADDR, (mqd_mc as u32) & 0xffff_fffc)?;
-    p.vram_write32(m + GMQD_CP_MQD_BASE_ADDR_HI, (mqd_mc >> 32) as u32)?;
-    p.vram_write32(m + GMQD_CP_GFX_MQD_CONTROL, mqd_cntl)?;
-    p.vram_write32(m + GMQD_CP_GFX_HQD_VMID, vmid)?;
-    p.vram_write32(m + GMQD_CP_GFX_HQD_QUEUE_PRIORITY, prio)?;
-    p.vram_write32(m + GMQD_CP_GFX_HQD_QUANTUM, quantum)?;
-    p.vram_write32(m + GMQD_CP_GFX_HQD_BASE, ring_va as u32)?;
-    p.vram_write32(m + GMQD_CP_GFX_HQD_BASE_HI, (ring_va >> 32) as u32)?;
+    p.vram_write32(m.at(GMQD_SHADOW_BASE_LO), shadow_va as u32);
+    p.vram_write32(m.at(GMQD_SHADOW_BASE_HI), (shadow_va >> 32) as u32);
+    p.vram_write32(m.at(GMQD_FW_WORK_AREA_BASE_LO), csa_va as u32);
+    p.vram_write32(m.at(GMQD_FW_WORK_AREA_BASE_HI), (csa_va >> 32) as u32);
+    p.vram_write32(m.at(GMQD_CP_MQD_BASE_ADDR), (mqd_mc as u32) & 0xffff_fffc);
+    p.vram_write32(m.at(GMQD_CP_MQD_BASE_ADDR_HI), (mqd_mc >> 32) as u32);
+    p.vram_write32(m.at(GMQD_CP_GFX_MQD_CONTROL), mqd_cntl);
+    p.vram_write32(m.at(GMQD_CP_GFX_HQD_VMID), vmid);
+    p.vram_write32(m.at(GMQD_CP_GFX_HQD_QUEUE_PRIORITY), prio);
+    p.vram_write32(m.at(GMQD_CP_GFX_HQD_QUANTUM), quantum);
+    p.vram_write32(m.at(GMQD_CP_GFX_HQD_BASE), ring_va as u32);
+    p.vram_write32(m.at(GMQD_CP_GFX_HQD_BASE_HI), (ring_va >> 32) as u32);
     p.vram_write32(
-        m + GMQD_CP_GFX_HQD_RPTR_ADDR,
+        m.at(GMQD_CP_GFX_HQD_RPTR_ADDR),
         (rptr_va as u32) & 0xffff_fffc,
-    )?;
+    );
     p.vram_write32(
-        m + GMQD_CP_GFX_HQD_RPTR_ADDR_HI,
+        m.at(GMQD_CP_GFX_HQD_RPTR_ADDR_HI),
         ((rptr_va >> 32) as u32) & 0xffff,
-    )?;
+    );
     p.vram_write32(
-        m + GMQD_CP_RB_WPTR_POLL_ADDR_LO,
+        m.at(GMQD_CP_RB_WPTR_POLL_ADDR_LO),
         (wptr_va as u32) & 0xffff_fffc,
-    )?;
+    );
     p.vram_write32(
-        m + GMQD_CP_RB_WPTR_POLL_ADDR_HI,
+        m.at(GMQD_CP_RB_WPTR_POLL_ADDR_HI),
         ((wptr_va >> 32) as u32) & 0xffff,
-    )?;
-    p.vram_write32(m + GMQD_CP_GFX_HQD_CNTL, hqd_cntl)?;
-    p.vram_write32(m + GMQD_CP_RB_DOORBELL_CONTROL, db_cntl)?;
-    p.vram_write32(m + GMQD_CP_GFX_HQD_RPTR, CP_GFX_HQD_RPTR_DEFAULT)?;
-    p.vram_write32(m + GMQD_CP_GFX_HQD_WPTR, 0)?;
-    p.vram_write32(m + GMQD_CP_GFX_HQD_WPTR_HI, 0)?;
-    p.vram_write32(m + GMQD_CP_GFX_HQD_ACTIVE, 1)?;
-    p.vram_write32(m + GMQD_FENCE_ADDRESS_LO, fence_va as u32)?;
-    p.vram_write32(m + GMQD_FENCE_ADDRESS_HI, (fence_va >> 32) as u32)
+    );
+    p.vram_write32(m.at(GMQD_CP_GFX_HQD_CNTL), hqd_cntl);
+    p.vram_write32(m.at(GMQD_CP_RB_DOORBELL_CONTROL), db_cntl);
+    p.vram_write32(m.at(GMQD_CP_GFX_HQD_RPTR), CP_GFX_HQD_RPTR_DEFAULT);
+    p.vram_write32(m.at(GMQD_CP_GFX_HQD_WPTR), 0);
+    p.vram_write32(m.at(GMQD_CP_GFX_HQD_WPTR_HI), 0);
+    p.vram_write32(m.at(GMQD_CP_GFX_HQD_ACTIVE), 1);
+    p.vram_write32(m.at(GMQD_FENCE_ADDRESS_LO), fence_va as u32);
+    p.vram_write32(m.at(GMQD_FENCE_ADDRESS_HI), (fence_va >> 32) as u32);
 }
