@@ -42,7 +42,7 @@ discovery="cc -std=c11 -Wall -Werror -I $R/linux-v7.3/drivers/gpu/drm/amd/includ
 # name | in the gate | command
 steps() {
   cat << E
-fmt|gate|cargo fmt --all --check && ruff format --check . && shfmt -i 2 -sr -d $shell && alejandra --quiet --check . && clang-format --dry-run --Werror $c
+fmt|gate|cargo fmt --all --check && ruff format --check . && shfmt -i 2 -sr -d $shell && alejandra --quiet --check $(git ls-files '*.nix') && clang-format --dry-run --Werror $c
 lint|gate|cargo lint
 check|gate|cargo check --workspace --all-targets && $arm64=core,alloc --target aarch64-unknown-none -p stel-core -p stel-compiler -p stel-sim && $arm64=std --target aarch64-unknown-linux-gnu -p stel-compiler -p stel-vk
 clippy|gate|cargo clippy --workspace --all-targets -- -D warnings
