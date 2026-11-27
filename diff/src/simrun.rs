@@ -121,18 +121,20 @@ pub(crate) fn corpus(args: &[String]) -> Result<u32, String> {
             Outcome::Ran(bytes, out) => {
                 std::fs::write(o.out.join(format!("{n}.bin")), bytes).map_err(|e| e.to_string())?;
                 if !out.approximate.is_empty() {
-                    let _ = writeln!(notes, "approx {n} {}", out.approximate.join(" "));
+                    writeln!(notes, "approx {n} {}", out.approximate.join(" "))
+                        .map_err(|e| e.to_string())?;
                 }
                 if !out.undefined.is_empty() {
                     let at: Vec<String> = out.undefined.iter().map(|a| format!("{a:#x}")).collect();
-                    let _ = writeln!(notes, "undefined {n} read at {}", at.join(" "));
+                    writeln!(notes, "undefined {n} read at {}", at.join(" "))
+                        .map_err(|e| e.to_string())?;
                 }
                 format!("ran {n}")
             }
             Outcome::Refused(why) => format!("refuse {n} {why}"),
             Outcome::Failed(why) => format!("fault {n} {why}"),
         };
-        let _ = writeln!(status, "{line}");
+        writeln!(status, "{line}").map_err(|e| e.to_string())?;
     }
     for r in &o.refs {
         println!("== {r} against the simulator");

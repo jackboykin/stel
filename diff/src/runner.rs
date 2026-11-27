@@ -251,11 +251,12 @@ pub(crate) fn run(args: &[String]) -> Result<u32, String> {
         .map_err(|e| e.to_string())?;
     let mut log = |line: String| {
         println!("{line}");
-        let _ = writeln!(status, "{line}");
-        let _ = status.sync_data();
+        writeln!(status, "{line}")
+            .and_then(|()| status.sync_data())
+            .map_err(|e| format!("status: {e}"))
     };
     if let Some(n) = &open {
-        log(format!("hang {n} (batch died before it finished)"));
+        log(format!("hang {n} (batch died before it finished)"))?;
     }
     if let Some(icd) = &o.icd {
         // SAFETY: single-threaded; the loader reads this when it starts.
@@ -275,31 +276,31 @@ pub(crate) fn run(args: &[String]) -> Result<u32, String> {
         let case = match Case::load(&p) {
             Ok(c) => c,
             Err(e) => {
-                log(format!("harness {name} {e}"));
+                log(format!("harness {name} {e}"))?;
                 continue;
             }
         };
-        log(format!("begin {name}"));
+        log(format!("begin {name}"))?;
         // SAFETY: as above.
         match unsafe { run_case(&vk, &case, o.timeout_ms) } {
             Ok(Outcome::Ran(bytes)) => {
                 std::fs::write(o.out.join(format!("{name}.bin")), bytes)
                     .map_err(|e| e.to_string())?;
-                log(format!("ran {name}"));
+                log(format!("ran {name}"))?;
             }
-            Ok(Outcome::Refused(why)) => log(format!("refuse {name} {why}")),
-            Ok(Outcome::Skipped(why)) => log(format!("harness {name} {why}")),
+            Ok(Outcome::Refused(why)) => log(format!("refuse {name} {why}"))?,
+            Ok(Outcome::Skipped(why)) => log(format!("harness {name} {why}"))?,
             Ok(Outcome::Hung) => {
-                log(format!("hang {name} no fence within {} ms", o.timeout_ms));
+                log(format!("hang {name} no fence within {} ms", o.timeout_ms))?;
                 return Ok(3);
             }
             Err(e) => {
-                log(format!("fault {name} {e}"));
+                log(format!("fault {name} {e}"))?;
                 return Ok(4);
             }
         }
     }
-    log("end batch".to_string());
+    log("end batch".to_string())?;
     Ok(0)
 }
 
