@@ -1,5 +1,40 @@
-use alloc::vec;
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
+use alloc::{format, vec};
+
+use crate::record::CompileError;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PhysLoc {
+    Sgpr(u8),
+    Vgpr(u8),
+    Scc,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EdgeCopy {
+    pub dst: PhysLoc,
+    pub src: PhysLoc,
+    pub width: u8,
+}
+
+pub struct RegAlloc {
+    pub loc: Vec<Option<PhysLoc>>,
+    pub edge_copies: BTreeMap<(BlockId, BlockId), Vec<EdgeCopy>>,
+    pub num_sgprs: u32,
+    pub num_vgprs: u32,
+    pub scratch_sgpr: u8,
+    pub scratch_vgpr: u8,
+}
+
+impl RegAlloc {
+    pub fn get(&self, v: Val) -> Result<PhysLoc, CompileError> {
+        self.loc
+            .get(v.0 as usize)
+            .and_then(|&x| x)
+            .ok_or_else(|| CompileError::new(format!("regalloc: unallocated SSA value {v:?}")))
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Val(pub u32);
@@ -581,6 +616,55 @@ impl Function {
 
     pub fn info(&self, v: Val) -> ValInfo {
         self.values[v.0 as usize]
+    }
+
+    pub fn fixed_loc(&self, op: &Op) -> Option<PhysLoc> {
+        match *op {
+            Op::UserSgpr { idx, .. } => Some(PhysLoc::Sgpr(self.user_sgpr_base + idx)),
+            Op::SysSgpr(s) => Some(PhysLoc::Sgpr(s)),
+            Op::SysVgpr(v) => Some(PhysLoc::Vgpr(v)),
+            Op::LocalIdPacked => Some(PhysLoc::Vgpr(0)),
+            Op::Const(_)
+            | Op::Undef
+            | Op::WorkgroupId(_)
+            | Op::LaneId
+            | Op::Copy(_)
+            | Op::ReadFirstLane(_)
+            | Op::Combine(_)
+            | Op::Extract(_, _)
+            | Op::Un(_, _)
+            | Op::Bin(_, _, _)
+            | Op::Cmp(_, _, _)
+            | Op::Select { .. }
+            | Op::BfeU32 { .. }
+            | Op::BfeI32 { .. }
+            | Op::VLshlAddU32 { .. }
+            | Op::VFmaF32(_, _, _)
+            | Op::SLoad { .. }
+            | Op::BufferLoad { .. }
+            | Op::BufferStore { .. }
+            | Op::BufferLoadFormat { .. }
+            | Op::BufferStoreFormat { .. }
+            | Op::ImageLoad { .. }
+            | Op::ImageStore { .. }
+            | Op::ImageSample { .. }
+            | Op::Derivative { .. }
+            | Op::DsLoad { .. }
+            | Op::DsStore { .. }
+            | Op::SetM0(_)
+            | Op::LdsParamLoad { .. }
+            | Op::LdsParamRaw { .. }
+            | Op::VInterpP10 { .. }
+            | Op::VInterpP2 { .. }
+            | Op::Exp { .. }
+            | Op::WorkgroupBarrier
+            | Op::ExecSaveAnd(_)
+            | Op::ExecSet(_)
+            | Op::ExecOr(_)
+            | Op::ExecMaskOff(_)
+            | Op::ExecRead
+            | Op::ExecWqm => None,
+        }
     }
 
     pub fn new_block(&mut self) -> BlockId {

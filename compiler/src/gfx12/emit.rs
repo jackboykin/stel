@@ -7,7 +7,8 @@ use super::rsrc::{
 };
 use super::wait::WaitState;
 use crate::gfx12::encode::{
-    Asm, BARRIER_WORKGROUP_IMM, BARRIER_WORKGROUP_SRC, Cpol, Label, Sdst, Src, Vop3Mods,
+    Asm, BARRIER_WORKGROUP_IMM, BARRIER_WORKGROUP_SRC, Cpol, Label, MAX_SGPRS, MAX_VGPRS, Sdst,
+    Src, Vop3Mods,
 };
 use crate::gfx12::isa_defs as d;
 use crate::ir::{Bank, BinOp, BlockId, CmpOp, Function, Op, Term, UnOp, Val};
@@ -101,14 +102,14 @@ fn emit_raw(func: &Function, ra: &RegAlloc) -> Result<(Vec<u32>, usize, u32, u32
         ra.num_sgprs
     }
     .max(1);
-    if num_vgprs > 256 {
+    if num_vgprs > u32::from(MAX_VGPRS) {
         return Err(CompileError::new(format!(
-            "gfx12 emit: VGPR count {num_vgprs} exceeds hardware limit 256"
+            "gfx12 emit: VGPR count {num_vgprs} exceeds hardware limit {MAX_VGPRS}"
         )));
     }
-    if num_sgprs > 106 {
+    if num_sgprs > u32::from(MAX_SGPRS) {
         return Err(CompileError::new(format!(
-            "gfx12 emit: SGPR count {num_sgprs} exceeds hardware limit 106"
+            "gfx12 emit: SGPR count {num_sgprs} exceeds hardware limit {MAX_SGPRS}"
         )));
     }
     Ok((code, exec_size, num_sgprs, num_vgprs))

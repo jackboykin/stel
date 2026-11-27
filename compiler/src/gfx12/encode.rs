@@ -4,6 +4,10 @@ use alloc::vec::Vec;
 
 use super::isa_defs as d;
 
+/// Architectural register file sizes on GFX12 (`s0..s105`, `v0..v255`).
+pub const MAX_SGPRS: u8 = 106;
+pub const MAX_VGPRS: u16 = 256;
+
 /// GFX12 hardware register / operand encoding (9-bit field in VOP3, 8-bit in
 /// SOP/VOP1/VOP2/VOPC).
 ///
@@ -157,7 +161,7 @@ impl Src {
 
     const fn exists(self) -> bool {
         match self {
-            Self::Sgpr(r) => r <= 105,
+            Self::Sgpr(r) => r < MAX_SGPRS,
             Self::Ttmp(t) => t <= 15,
             _ => true,
         }

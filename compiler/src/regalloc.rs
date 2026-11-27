@@ -2,40 +2,10 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use alloc::{format, vec};
 
-use crate::ir::{Bank, BlockId, Function, Op, Val};
+use crate::gfx12::encode::{MAX_SGPRS, MAX_VGPRS};
+use crate::ir::{Bank, BlockId, Function};
+pub use crate::ir::{EdgeCopy, PhysLoc, RegAlloc};
 use crate::record::CompileError;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum PhysLoc {
-    Sgpr(u8),
-    Vgpr(u8),
-    Scc,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EdgeCopy {
-    pub dst: PhysLoc,
-    pub src: PhysLoc,
-    pub width: u8,
-}
-
-pub struct RegAlloc {
-    pub loc: Vec<Option<PhysLoc>>,
-    pub edge_copies: BTreeMap<(BlockId, BlockId), Vec<EdgeCopy>>,
-    pub num_sgprs: u32,
-    pub num_vgprs: u32,
-    pub scratch_sgpr: u8,
-    pub scratch_vgpr: u8,
-}
-
-impl RegAlloc {
-    pub fn get(&self, v: Val) -> Result<PhysLoc, CompileError> {
-        self.loc
-            .get(v.0 as usize)
-            .and_then(|&x| x)
-            .ok_or_else(|| CompileError::new(format!("regalloc: unallocated SSA value {v:?}")))
-    }
-}
 
 pub fn allocate(func: &Function) -> Result<RegAlloc, CompileError> {
     let nvals = func.values.len();
@@ -77,14 +47,8 @@ pub fn allocate(func: &Function) -> Result<RegAlloc, CompileError> {
                 let idx = d.0 as usize;
                 def_pos[idx] = def_pos[idx].min(p);
                 last_use[idx] = last_use[idx].max(p);
-                match inst.op {
-                    Op::UserSgpr { idx: s, .. } => {
-                        precolored[idx] = Some(PhysLoc::Sgpr(func.user_sgpr_base + s))
-                    }
-                    Op::SysSgpr(s) => precolored[idx] = Some(PhysLoc::Sgpr(s)),
-                    Op::SysVgpr(v) => precolored[idx] = Some(PhysLoc::Vgpr(v)),
-                    Op::LocalIdPacked => precolored[idx] = Some(PhysLoc::Vgpr(0)),
-                    _ => {}
+                if let Some(fixed) = func.fixed_loc(&inst.op) {
+                    precolored[idx] = Some(fixed);
                 }
             }
             inst.op.visit_uses(|u| {
@@ -172,7 +136,7 @@ pub fn allocate(func: &Function) -> Result<RegAlloc, CompileError> {
     let max_sgpr = linear_scan(
         &mut sgpr_intervals,
         &fixed_sgprs,
-        104, // reserve s104 for phi-cycle scratch (GFX12 max 106 SGPRs)
+        MAX_SGPRS - 2,
         "SGPR",
         &mut loc,
         PhysLoc::Sgpr,
@@ -180,7 +144,7 @@ pub fn allocate(func: &Function) -> Result<RegAlloc, CompileError> {
     let max_vgpr = linear_scan(
         &mut vgpr_intervals,
         &fixed_vgprs,
-        254, // reserve v254 for scratch (GFX12 max 256 VGPRs)
+        (MAX_VGPRS - 2) as u8,
         "VGPR",
         &mut loc,
         PhysLoc::Vgpr,
@@ -198,14 +162,16 @@ pub fn allocate(func: &Function) -> Result<RegAlloc, CompileError> {
     }
     let scratch_sgpr_u32 = max_sgpr.max(func.min_sgprs);
     let scratch_vgpr_u32 = max_vgpr.max(min_vgpr);
-    if scratch_sgpr_u32 >= 105 {
+    let max_scratch_sgpr = u32::from(MAX_SGPRS - 1);
+    let max_scratch_vgpr = u32::from(MAX_VGPRS - 1);
+    if scratch_sgpr_u32 >= max_scratch_sgpr {
         return Err(CompileError::new(format!(
-            "SGPR register allocation exhausted: needed {scratch_sgpr_u32} + scratch (limit 105, no spilling)"
+            "SGPR register allocation exhausted: needed {scratch_sgpr_u32} + scratch (limit {max_scratch_sgpr}, no spilling)"
         )));
     }
-    if scratch_vgpr_u32 >= 255 {
+    if scratch_vgpr_u32 >= max_scratch_vgpr {
         return Err(CompileError::new(format!(
-            "VGPR register allocation exhausted: needed {scratch_vgpr_u32} + scratch (limit 255, no spilling)"
+            "VGPR register allocation exhausted: needed {scratch_vgpr_u32} + scratch (limit {max_scratch_vgpr}, no spilling)"
         )));
     }
     let scratch_sgpr = scratch_sgpr_u32 as u8;
