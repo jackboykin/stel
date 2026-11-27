@@ -788,10 +788,16 @@ impl MesContext {
         ps.fence_seq = seq;
 
         let (fence_vram, status_vram) = (ps.fence_vram, ps.status_vram);
+        // From here the firmware has the command: an answer that cannot be
+        // read is one never given.
         self.unanswered = true;
+        let unanswered = |e: Error| Error {
+            kind: ErrorKind::MesTimeout,
+            ..e
+        };
         let mut fence = 0;
         for _ in 0..20_000 {
-            fence = p.vram_read64(fence_vram)?;
+            fence = p.vram_read64(fence_vram).map_err(unanswered)?;
             if fence >= seq {
                 break;
             }
@@ -802,7 +808,7 @@ impl MesContext {
                 .at("mes fence in vram", fence_vram, fence)
                 .want(seq));
         }
-        let status = p.vram_read64(status_vram)?;
+        let status = p.vram_read64(status_vram).map_err(unanswered)?;
         self.unanswered = false;
         if (status as u32) == 0 {
             return Err(ErrorKind::MesFailed.at("mes api status in vram", status_vram, status));
