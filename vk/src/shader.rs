@@ -11,6 +11,7 @@ use stel_core::gc::v12_0_regs as gc;
 use stel_core::pm4::Pm4Builder;
 use stel_core::pm4_defs::{PACKET3_DISPATCH_DIRECT, PACKET3_SET_SH_REG, PACKET3_SET_SH_REG_START};
 use stel_core::props::IpTable;
+use stel_core::reg::Reg;
 
 use super::blend::{Attachment, Blend};
 use super::cmd::State;
@@ -532,10 +533,10 @@ pub(crate) fn set_regs(
     p: &mut Pm4Builder,
     ips: &IpTable,
     space: Space,
-    reg: (u8, u32),
+    reg: Reg,
     values: &[u32],
 ) -> Result<(), Error> {
-    let at = ips.reg_offset(GC_HWID, reg)? - space.start;
+    let at = ips.reg_offset(GC_HWID, reg)?.dword() - space.start;
     p.push(Pm4Builder::type3_header(space.packet, 1 + values.len()))?;
     p.push(at)?;
     for &v in values {
@@ -547,7 +548,7 @@ pub(crate) fn set_regs(
 pub(crate) fn set_sh(
     p: &mut Pm4Builder,
     ips: &IpTable,
-    reg: (u8, u32),
+    reg: Reg,
     values: &[u32],
 ) -> Result<(), Error> {
     set_regs(p, ips, SH, reg, values)
@@ -569,7 +570,7 @@ impl From<[u32; 3]> for Grid {
 }
 
 pub(crate) struct UserData {
-    pub reg0: (u8, u32),
+    pub reg0: Reg,
     pub count: u8,
 }
 
@@ -589,7 +590,7 @@ impl UserData {
                 values.len(),
             ));
         }
-        set_sh(p, ips, (self.reg0.0, self.reg0.1 + sgpr as u32), values)
+        set_sh(p, ips, self.reg0.after(sgpr as u32), values)
     }
 
     pub(crate) fn set_va(
@@ -688,10 +689,10 @@ pub(crate) fn emit_dispatch(
 
     // A base moves the first workgroup's id; the packet then takes end
     // values, not counts (radv_get_dispatch_params).
-    let mut initiator = gc::COMPUTE_DISPATCH_INITIATOR_COMPUTE_SHADER_EN.1
-        | gc::COMPUTE_DISPATCH_INITIATOR_CS_W32_EN.1;
+    let mut initiator = gc::COMPUTE_DISPATCH_INITIATOR_COMPUTE_SHADER_EN.mask()
+        | gc::COMPUTE_DISPATCH_INITIATOR_CS_W32_EN.mask();
     if groups.base == [0; 3] {
-        initiator |= gc::COMPUTE_DISPATCH_INITIATOR_FORCE_START_AT_000.1;
+        initiator |= gc::COMPUTE_DISPATCH_INITIATOR_FORCE_START_AT_000.mask();
     } else {
         set_sh(p, ips, gc::COMPUTE_START_X, &groups.base)?;
     }
@@ -754,7 +755,8 @@ mod tests {
         )
         .unwrap();
 
-        let sh_off = |reg| props.ips.reg_offset(GC_HWID, reg).unwrap() - PACKET3_SET_SH_REG_START;
+        let sh_off =
+            |reg| props.ips.reg_offset(GC_HWID, reg).unwrap().dword() - PACKET3_SET_SH_REG_START;
         let user0 = sh_off(gc::COMPUTE_USER_DATA_0);
         let rlimits = sh_off(gc::COMPUTE_RESOURCE_LIMITS);
         let pk = packets(pm4.dwords());
@@ -794,7 +796,7 @@ mod tests {
         assert_ne!(last.0 & (1 << 1), 0, "PACKET3_COMPUTE shader type bit set");
         assert_eq!(last.2[..3], [3, 2, 1]);
         assert_ne!(
-            last.2[3] & gc::COMPUTE_DISPATCH_INITIATOR_CS_W32_EN.1,
+            last.2[3] & gc::COMPUTE_DISPATCH_INITIATOR_CS_W32_EN.mask(),
             0,
             "wave32"
         );
@@ -826,6 +828,7 @@ mod tests {
             .ips
             .reg_offset(GC_HWID, gc::COMPUTE_USER_DATA_0)
             .unwrap()
+            .dword()
             - PACKET3_SET_SH_REG_START;
         let pk = packets(pm4.dwords());
         assert!(

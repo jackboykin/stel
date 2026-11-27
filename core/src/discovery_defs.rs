@@ -6,8 +6,11 @@
 //! - `drivers/gpu/drm/amd/amdgpu/amdgpu_discovery.h`
 //! - `drivers/gpu/drm/amd/include/soc15_hw_ip.h`
 //! - `drivers/gpu/drm/amd/amdgpu/amdgpu_discovery.c`
+//! - `drivers/gpu/drm/amd/include/asic_reg/bif/bif_4_1_d.h`
 //!
 //! Upstream's copyright and license notice is in `NOTICE`.
+
+use super::reg::{Field, RegAt};
 
 pub const BINARY_SIGNATURE: u32 = 0x28211407;
 pub const DISCOVERY_TABLE_SIGNATURE: u32 = 0x53445049;
@@ -37,11 +40,15 @@ pub const NBIF_HWID: u16 = 0x006c;
 pub const UMC_HWID: u16 = 0x0096;
 pub const MP0_HWID: u16 = 0x00ff;
 
-pub const MMRCC_CONFIG_MEMSIZE: u32 = 0x00000de3;
-pub const MMMP0_SMN_C2PMSG_33: u32 = 0x00016061;
-pub const MMDRIVER_SCRATCH_0: u32 = 0x00000094;
-pub const MMDRIVER_SCRATCH_1: u32 = 0x00000095;
-pub const MMDRIVER_SCRATCH_2: u32 = 0x00000096;
+pub const MMRCC_CONFIG_MEMSIZE: RegAt = RegAt::extracted(0x00000de3);
+pub const MMMP0_SMN_C2PMSG_33: RegAt = RegAt::extracted(0x00016061);
+pub const MMDRIVER_SCRATCH_0: RegAt = RegAt::extracted(0x00000094);
+pub const MMDRIVER_SCRATCH_1: RegAt = RegAt::extracted(0x00000095);
+pub const MMDRIVER_SCRATCH_2: RegAt = RegAt::extracted(0x00000096);
+
+pub const MM_INDEX: RegAt = RegAt::extracted(0x00000000);
+pub const MM_INDEX_HI: RegAt = RegAt::extracted(0x00000006);
+pub const MM_DATA: RegAt = RegAt::extracted(0x00000001);
 
 pub const BINARY_HDR_SIZE: usize = 60;
 pub const BINARY_HDR_BINARY_SIGNATURE: usize = 0;
@@ -63,7 +70,7 @@ pub const IP_DISCOVERY_HDR_TABLE_SIZE: usize = 6;
 pub const IP_DISCOVERY_HDR_NUM_DIES: usize = 12;
 pub const IP_DISCOVERY_HDR_DIE_INFO: usize = 14;
 pub const IP_DISCOVERY_HDR_FLAGS: usize = 78;
-pub const IP_DISCOVERY_HDR_BASE_ADDR_64_BIT: (u32, u32) = (16, 0x00010000);
+pub const IP_DISCOVERY_HDR_BASE_ADDR_64_BIT: Field = Field::extracted(16, 0x00010000);
 pub const IP_DISCOVERY_HDR_BASE_ADDR_64_BIT_WORD: usize = 76;
 pub const DIE_INFO_SIZE: usize = 4;
 pub const DIE_INFO_DIE_ID: usize = 0;

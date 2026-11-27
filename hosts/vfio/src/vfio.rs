@@ -11,6 +11,7 @@ use std::{fmt, ptr, thread};
 use stel_core::error::{Error, ErrorKind};
 use stel_core::mem::BLOCK_SIZE;
 use stel_core::platform::{Barrier, DmaBuf, LogLevel, Platform};
+use stel_core::reg::RegAt;
 
 // Linux `_IO(';', 100 + n)` ioctl numbers (all VFIO ioctls use `_IO`, verified in vfio.h).
 const VFIO_TYPE: c_ulong = b';' as c_ulong;
@@ -333,16 +334,16 @@ impl Platform for VfioPlatform {
         self.mmio_bar.size
     }
 
-    fn mmio_read32(&self, dword_offset: u32) -> u32 {
-        let off = (dword_offset as usize).saturating_mul(4);
+    fn mmio_read32(&self, at: RegAt) -> u32 {
+        let off = (at.dword() as usize).saturating_mul(4);
         if off + 4 > self.mmio_bar.size {
             return u32::MAX;
         }
         unsafe { ptr::read_volatile(self.mmio_bar.ptr.add(off).cast::<u32>()) }
     }
 
-    fn mmio_write32(&self, dword_offset: u32, val: u32) {
-        let off = (dword_offset as usize).saturating_mul(4);
+    fn mmio_write32(&self, at: RegAt, val: u32) {
+        let off = (at.dword() as usize).saturating_mul(4);
         if off + 4 <= self.mmio_bar.size {
             unsafe { ptr::write_volatile(self.mmio_bar.ptr.add(off).cast::<u32>(), val) };
         }

@@ -7,6 +7,8 @@
 //!
 //! Upstream's copyright and license notice is in `NOTICE`.
 
+use super::super::reg::Field;
+
 pub const AMDGPU_MES_VERSION_MASK: u32 = 0x00000fff;
 
 pub const API_FRAME_SIZE_IN_DWORDS: u32 = 0x00000040;
@@ -23,11 +25,11 @@ pub const MES_QUEUE_TYPE_GFX: u32 = 0x00000000;
 pub const MES_QUEUE_TYPE_SCHQ: u32 = 0x00000003;
 pub const AMD_PRIORITY_LEVEL_NORMAL: u32 = 0x00000001;
 
-pub const MES_API_HEADER_TYPE: (u32, u32) = (0, 0x0000000f);
+pub const MES_API_HEADER_TYPE: Field = Field::extracted(0, 0x0000000f);
 pub const MES_API_HEADER_TYPE_WORD: usize = 0;
-pub const MES_API_HEADER_OPCODE: (u32, u32) = (4, 0x00000ff0);
+pub const MES_API_HEADER_OPCODE: Field = Field::extracted(4, 0x00000ff0);
 pub const MES_API_HEADER_OPCODE_WORD: usize = 0;
-pub const MES_API_HEADER_DWSIZE: (u32, u32) = (12, 0x000ff000);
+pub const MES_API_HEADER_DWSIZE: Field = Field::extracted(12, 0x000ff000);
 pub const MES_API_HEADER_DWSIZE_WORD: usize = 0;
 pub const MES_SET_HW_RSRC_SIZE: usize = 256;
 pub const MES_SET_HW_RSRC_G_SCH_CTX_GPU_MC_PTR: usize = 88;
@@ -37,17 +39,17 @@ pub const MES_SET_HW_RSRC_FLAGS: usize = 216;
 pub const MES_SET_HW_RSRC_OVERSUBSCRIPTION_TIMER: usize = 220;
 pub const MES_SET_HW_RSRC_DOORBELL_INFO: usize = 224;
 pub const MES_SET_HW_RSRC_OS_TDR_TIMEOUT_IN_SEC: usize = 248;
-pub const MES_SET_HW_RSRC_DISABLE_RESET: (u32, u32) = (0, 0x00000001);
+pub const MES_SET_HW_RSRC_DISABLE_RESET: Field = Field::extracted(0, 0x00000001);
 pub const MES_SET_HW_RSRC_DISABLE_RESET_WORD: usize = 216;
-pub const MES_SET_HW_RSRC_USE_DIFFERENT_VMID_COMPUTE: (u32, u32) = (1, 0x00000002);
+pub const MES_SET_HW_RSRC_USE_DIFFERENT_VMID_COMPUTE: Field = Field::extracted(1, 0x00000002);
 pub const MES_SET_HW_RSRC_USE_DIFFERENT_VMID_COMPUTE_WORD: usize = 216;
-pub const MES_SET_HW_RSRC_DISABLE_MES_LOG: (u32, u32) = (2, 0x00000004);
+pub const MES_SET_HW_RSRC_DISABLE_MES_LOG: Field = Field::extracted(2, 0x00000004);
 pub const MES_SET_HW_RSRC_DISABLE_MES_LOG_WORD: usize = 216;
-pub const MES_SET_HW_RSRC_ENABLE_LEVEL_PROCESS_QUANTUM_CHECK: (u32, u32) = (6, 0x00000040);
+pub const MES_SET_HW_RSRC_ENABLE_LEVEL_PROCESS_QUANTUM_CHECK: Field = Field::extracted(6, 0x00000040);
 pub const MES_SET_HW_RSRC_ENABLE_LEVEL_PROCESS_QUANTUM_CHECK_WORD: usize = 216;
-pub const MES_SET_HW_RSRC_ENABLE_REG_ACTIVE_POLL: (u32, u32) = (10, 0x00000400);
+pub const MES_SET_HW_RSRC_ENABLE_REG_ACTIVE_POLL: Field = Field::extracted(10, 0x00000400);
 pub const MES_SET_HW_RSRC_ENABLE_REG_ACTIVE_POLL_WORD: usize = 216;
-pub const MES_SET_HW_RSRC_UNMAPPED_DOORBELL_HANDLING: (u32, u32) = (19, 0x00180000);
+pub const MES_SET_HW_RSRC_UNMAPPED_DOORBELL_HANDLING: Field = Field::extracted(19, 0x00180000);
 pub const MES_SET_HW_RSRC_UNMAPPED_DOORBELL_HANDLING_WORD: usize = 216;
 pub const MES_SET_HW_RSRC_1_SIZE: usize = 256;
 pub const MES_SET_HW_RSRC_1_API_STATUS: usize = 8;
@@ -64,7 +66,7 @@ pub const MES_ADD_QUEUE_VM_CONTEXT_CNTL: usize = 144;
 pub const MES_ADD_QUEUE_API_STATUS: usize = 152;
 pub const MES_ADD_QUEUE_PIPE_ID: usize = 200;
 pub const MES_ADD_QUEUE_QUEUE_ID: usize = 204;
-pub const MES_ADD_QUEUE_MAP_LEGACY_KQ: (u32, u32) = (13, 0x00002000);
+pub const MES_ADD_QUEUE_MAP_LEGACY_KQ: Field = Field::extracted(13, 0x00002000);
 pub const MES_ADD_QUEUE_MAP_LEGACY_KQ_WORD: usize = 148;
 pub const MES_REMOVE_QUEUE_SIZE: usize = 256;
 pub const MES_REMOVE_QUEUE_DOORBELL_OFFSET: usize = 4;
@@ -76,13 +78,13 @@ pub const MES_SUSPEND_GANG_CONTEXT_ADDR: usize = 8;
 pub const MES_SUSPEND_SUSPEND_FENCE_ADDR: usize = 16;
 pub const MES_SUSPEND_API_STATUS: usize = 32;
 pub const MES_SUSPEND_DOORBELL_OFFSET: usize = 52;
-pub const MES_SUSPEND_SUSPEND_ALL_GANGS: (u32, u32) = (0, 0x00000001);
+pub const MES_SUSPEND_SUSPEND_ALL_GANGS: Field = Field::extracted(0, 0x00000001);
 pub const MES_SUSPEND_SUSPEND_ALL_GANGS_WORD: usize = 4;
 pub const MES_RESUME_SIZE: usize = 256;
 pub const MES_RESUME_GANG_CONTEXT_ADDR: usize = 8;
 pub const MES_RESUME_API_STATUS: usize = 16;
 pub const MES_RESUME_DOORBELL_OFFSET: usize = 32;
-pub const MES_RESUME_RESUME_ALL_GANGS: (u32, u32) = (0, 0x00000001);
+pub const MES_RESUME_RESUME_ALL_GANGS: Field = Field::extracted(0, 0x00000001);
 pub const MES_RESUME_RESUME_ALL_GANGS_WORD: usize = 4;
 pub const MES_QUERY_STATUS_SIZE: usize = 256;
 pub const MES_QUERY_STATUS_SUBOPCODE: usize = 4;

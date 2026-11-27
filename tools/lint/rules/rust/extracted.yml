@@ -1,0 +1,17 @@
+# Blind spot: a type reached through a renamed import.
+id: extracted
+language: rust
+severity: error
+message: >-
+  only an extracted table makes a register or a field, so each one comes from a reference: add the
+  name to the extractor's manifest and use the constant it writes
+ignores:
+  - "**/*_regs.rs"
+  - "**/*_defs.rs"
+  - "**/*_fields.rs"
+rule:
+  kind: call_expression
+  has:
+    field: function
+    kind: scoped_identifier
+    regex: (^|::)(Reg|RegAt|Field)::extracted$

@@ -5,9 +5,11 @@
 //!
 //! Upstream's copyright and license notice is in `NOTICE`.
 
-pub(crate) const GCR_CNTL_GLI_INV: (u32, u32) = (0, 0x00000003);
-pub(crate) const GCR_CNTL_GLK_INV: (u32, u32) = (7, 0x00000080);
-pub(crate) const GCR_CNTL_GLV_INV: (u32, u32) = (8, 0x00000100);
-pub(crate) const GCR_CNTL_GL2_INV: (u32, u32) = (14, 0x00004000);
-pub(crate) const GCR_CNTL_GL2_WB: (u32, u32) = (15, 0x00008000);
+use super::reg::Field;
+
+pub(crate) const GCR_CNTL_GLI_INV: Field = Field::extracted(0, 0x00000003);
+pub(crate) const GCR_CNTL_GLK_INV: Field = Field::extracted(7, 0x00000080);
+pub(crate) const GCR_CNTL_GLV_INV: Field = Field::extracted(8, 0x00000100);
+pub(crate) const GCR_CNTL_GL2_INV: Field = Field::extracted(14, 0x00004000);
+pub(crate) const GCR_CNTL_GL2_WB: Field = Field::extracted(15, 0x00008000);
 pub(crate) const GLI_ALL: u32 = 1;

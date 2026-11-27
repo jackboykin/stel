@@ -6,6 +6,7 @@
 use stel_core::gc::v12_0_cb::{BLEND_CONTROL, ColorTarget, TARGETS};
 use stel_core::gc::{v12_0_cb_defs as e, v12_0_regs as r};
 use stel_core::platform::field_set;
+use stel_core::reg::Reg;
 
 use super::state_defs::{blend_factor, blend_op, logic_op};
 use super::vk_defs::*;
@@ -152,9 +153,9 @@ const RBPLUS: bool = true;
 pub(crate) fn blend_regs(
     b: &Blend,
     targets: &[Option<ColorTarget>; TARGETS],
-) -> Option<[((u8, u32), u32); TARGETS + 6]> {
+) -> Option<[(Reg, u32); TARGETS + 6]> {
     let dual = b.dual_source();
-    let mut out = [((0, 0), 0); TARGETS + 6];
+    let mut out = [(BLEND_CONTROL[0], 0); TARGETS + 6];
     let mut mask = 0;
     for (i, (a, t)) in b.attachments.iter().zip(targets).enumerate() {
         let Some(t) = t else {

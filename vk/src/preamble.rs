@@ -19,6 +19,7 @@ use stel_core::pm4_defs::{
 };
 use stel_core::pm4_fields as f;
 use stel_core::props::GcTopology;
+use stel_core::reg::Field;
 
 use super::preamble_defs as mesa;
 
@@ -82,7 +83,7 @@ pub(crate) fn rings(gc: &GcTopology) -> Rings {
 /// through the queue's shadow memory, as radeonsi's gfx12 user queues ask
 /// (`gfx12_init_gfx_preamble_state`; radv has no user queues).
 fn shadowing(words: &mut Vec<u32>, _: &Env) -> Result<(), Error> {
-    let on = |fields: &[(usize, u32, u32)]| fields.iter().fold(0, |v, &(_, s, m)| v | (1 << s & m));
+    let on = |fields: &[(usize, Field)]| fields.iter().fold(0, |v, &(_, f)| f.set(v, 1));
     words.push(Pm4Builder::type3_header(PACKET3_CONTEXT_CONTROL, 2));
     words.push(on(&[
         f::PFP_CONTEXT_CONTROL_UPDATE_LOAD_ENABLES,
@@ -115,12 +116,12 @@ fn graphics(words: &mut Vec<u32>, env: &Env) -> Result<(), Error> {
 /// Occlusion counters: counter 0 of each render backend, `STRIDE(2)` apart,
 /// all backends enabled (`gfx12_init_graphics_preamble_state`).
 fn pixel_pipe_stat(words: &mut Vec<u32>, rbs: u32) -> Result<(), Error> {
-    let (_, shift, mask) = f::PFP_EVENT_WRITE_INSTANCE_ENABLE;
+    let (_, instances) = f::PFP_EVENT_WRITE_INSTANCE_ENABLE;
     let enable = 1u64.checked_shl(rbs).map_or(u64::MAX, |b| b - 1);
-    if enable > (mask >> shift) as u64 {
+    if enable > (instances.mask() >> instances.shift()) as u64 {
         return Err(ErrorKind::Unsupported.at("render backends", 0u8, rbs));
     }
-    let set = |v: u32, (_, s, m): (usize, u32, u32), x: u32| field_set(v, (s, m), x);
+    let set = |v: u32, (_, f): (usize, Field), x: u32| field_set(v, f, x);
     words.push(Pm4Builder::type3_header(PACKET3_EVENT_WRITE, 3));
     words.push(set(
         set(0, f::PFP_EVENT_WRITE_EVENT_TYPE, e::PIXEL_PIPE_STAT_CONTROL),
@@ -144,12 +145,11 @@ fn pixel_pipe_stat(words: &mut Vec<u32>, rbs: u32) -> Result<(), Error> {
 /// interleave via `SET_SH_REG_INDEX`.
 fn compute(words: &mut Vec<u32>, _: &Env) -> Result<(), Error> {
     set_regs(words, mesa::COMPUTE.regs)?;
-    let (_, shift, mask) = f::PFP_SET_SH_REG_INDEX_INDEX;
     for &(_, at, v, index) in mesa::COMPUTE.indexed {
         words.push(Pm4Builder::type3_header(PACKET3_SET_SH_REG_INDEX, 2));
         words.push(field_set(
             (at - f::SI_SH_REG_OFFSET) / 4,
-            (shift, mask),
+            f::PFP_SET_SH_REG_INDEX_INDEX.1,
             index,
         ));
         words.push(v);
@@ -172,7 +172,7 @@ fn ge_rings(words: &mut Vec<u32>, env: &Env) -> Result<(), Error> {
     let va = env.rings_va;
     let mut regs = mesa::GE_RINGS.regs.to_vec();
     for (name, _, v) in &mut regs {
-        let size = |(s, m): (u32, u32), x: u32| field_set(*v, (s, m), x);
+        let size = |f: Field, x: u32| field_set(*v, f, x);
         *v = match *name {
             "SPI_ATTRIBUTE_RING_BASE" => (va >> 16) as u32,
             "SPI_ATTRIBUTE_RING_SIZE" => size(
@@ -279,12 +279,15 @@ mod tests {
         assert_eq!(other.len(), 2 + mesa::COMPUTE.indexed.len());
         assert_eq!(other[1], mesa::GRAPHICS.dwords[3..]);
         let (_, at, v, index) = mesa::COMPUTE.indexed[0];
-        let (_, shift, mask) = f::PFP_SET_SH_REG_INDEX_INDEX;
         assert_eq!(
             other[2],
             vec![
                 Pm4Builder::type3_header(PACKET3_SET_SH_REG_INDEX, 2),
-                field_set((at - f::SI_SH_REG_OFFSET) / 4, (shift, mask), index),
+                field_set(
+                    (at - f::SI_SH_REG_OFFSET) / 4,
+                    f::PFP_SET_SH_REG_INDEX_INDEX.1,
+                    index
+                ),
                 v,
             ]
         );

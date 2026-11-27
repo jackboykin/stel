@@ -43,6 +43,12 @@ pub trait Word: Copy {
     fn word(self) -> u64;
 }
 
+impl Word for super::reg::RegAt {
+    fn word(self) -> u64 {
+        u64::from(self.dword())
+    }
+}
+
 macro_rules! word {
     ($($t:ty),*) => {$(
         impl Word for $t {

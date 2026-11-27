@@ -5,6 +5,7 @@
 use stel_core::gc::v12_0_db::DepthTarget;
 use stel_core::gc::{v12_0_cb_defs as e, v12_0_regs as r};
 use stel_core::platform::field_set;
+use stel_core::reg::Reg;
 
 use super::state_defs::stencil_op;
 use super::vk_defs::*;
@@ -78,10 +79,7 @@ pub(crate) struct DepthBias {
 /// `CompareFrag` counts the same, which a test checks). Mesa goes on to
 /// rewrite state whose result cannot differ (an equal test writes nothing,
 /// and the like); that saves bandwidth, not correctness, and is not done.
-pub(crate) fn depth_regs(
-    ds: &DepthStencil,
-    t: Option<&DepthTarget>,
-) -> Option<[((u8, u32), u32); 8]> {
+pub(crate) fn depth_regs(ds: &DepthStencil, t: Option<&DepthTarget>) -> Option<[(Reg, u32); 8]> {
     let has_depth = t.is_some_and(|t| t.format != e::Z_INVALID);
     let has_stencil = t.is_some_and(|t| t.stencil);
     let depth = has_depth && ds.depth_test;

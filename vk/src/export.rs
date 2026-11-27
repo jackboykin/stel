@@ -148,10 +148,12 @@ pub(crate) fn build_pixel_export_state(
             has_alpha = false;
         }
         if !has_rgb {
-            sx_blend_opt_control |= r::SX_BLEND_OPT_CONTROL_MRT0_COLOR_OPT_DISABLE.1 << (i * 4);
+            sx_blend_opt_control |=
+                r::SX_BLEND_OPT_CONTROL_MRT0_COLOR_OPT_DISABLE.mask() << (i * 4);
         }
         if !has_alpha {
-            sx_blend_opt_control |= r::SX_BLEND_OPT_CONTROL_MRT0_ALPHA_OPT_DISABLE.1 << (i * 4);
+            sx_blend_opt_control |=
+                r::SX_BLEND_OPT_CONTROL_MRT0_ALPHA_OPT_DISABLE.mask() << (i * 4);
         }
         let is_fp16 = ef == ExportFormat::Fp16Abgr;
         let is_int16 = matches!(ef, ExportFormat::Uint16Abgr | ExportFormat::Sint16Abgr);

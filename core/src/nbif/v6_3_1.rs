@@ -80,7 +80,10 @@ pub(crate) fn init<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
     wreg32(p, fb_en_reg, fb_en);
 
     // Remap HDP memory/register coherency flush registers (`nbif_v6_3_1.c:105-108`).
-    let mem_flush_byte = ips.reg_offset(NBIF_HWID, BIF_BX_PF0_HDP_MEM_COHERENCY_FLUSH_CNTL)? << 2;
+    let mem_flush_byte = ips
+        .reg_offset(NBIF_HWID, BIF_BX_PF0_HDP_MEM_COHERENCY_FLUSH_CNTL)?
+        .dword()
+        << 2;
     wreg32(
         p,
         ips.reg_offset(NBIF_HWID, BIF_BX0_REMAP_HDP_MEM_FLUSH_CNTL)?,

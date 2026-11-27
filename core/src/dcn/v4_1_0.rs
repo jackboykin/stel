@@ -8,6 +8,7 @@
 use super::super::discovery_defs::DMU_HWID;
 use super::super::platform::{Platform, field_get, rreg32};
 use super::super::props::{IpTable, ScanoutReservation};
+use super::super::reg::Reg;
 use super::v4_1_0_regs::{
     HUBP0_DCHUBP_CNTL, HUBP0_DCHUBP_CNTL_HUBP_BLANK_EN, HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION,
     HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION_PRI_VIEWPORT_HEIGHT,
@@ -24,11 +25,11 @@ use super::v4_1_0_regs::{
 };
 
 struct HubpPipeRegs {
-    cntl: (u8, u32),
-    viewport: (u8, u32),
-    pitch: (u8, u32),
-    addr_lo: (u8, u32),
-    addr_hi: (u8, u32),
+    cntl: Reg,
+    viewport: Reg,
+    pitch: Reg,
+    addr_lo: Reg,
+    addr_hi: Reg,
 }
 
 const PIPES: [HubpPipeRegs; 4] = [

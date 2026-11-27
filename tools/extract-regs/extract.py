@@ -351,7 +351,7 @@ def extract_c_structs(
             out_lines.append(f"pub const {name}: {ty} = {val};")
         elif kind == "BF":
             name, word, shift, mask = parts[1], int(parts[2]), int(parts[3]), int(parts[4])
-            out_lines.append(f"pub const {name}: (u32, u32) = ({shift}, 0x{mask:08x});")
+            out_lines.append(f"pub const {name}: Field = Field::extracted({shift}, 0x{mask:08x});")
             out_lines.append(f"pub const {name}_WORD: {ty} = {word};")
     return out_lines
 
@@ -469,7 +469,9 @@ def generate_file(
                 if base_key not in env:
                     raise SystemExit(f"Register base idx {base_key} not found in {group['header']}")
                 base_idx = env[base_key]
-                lines.append(f"pub const {rname}: (u8, u32) = ({base_idx}, 0x{offset:04x});")
+                lines.append(
+                    f"pub const {rname}: Reg = Reg::extracted({base_idx}, 0x{offset:04x});"
+                )
             else:
                 lines.append(f"pub const {rname}: u32 = 0x{offset:04x};")
         lines.append("")
@@ -487,7 +489,7 @@ def generate_file(
             shift = env[shift_key]
             mask = env[mask_key]
             rname = spec.replace("__", "_").upper()
-            lines.append(f"pub const {rname}: (u32, u32) = ({shift}, 0x{mask:08x});")
+            lines.append(f"pub const {rname}: Field = Field::extracted({shift}, 0x{mask:08x});")
         lines.append("")
 
     # Field shifts of one-argument field macros such as `#define F(x) ((x) << 20)`,
@@ -520,10 +522,13 @@ def generate_file(
             if c_name not in env:
                 raise SystemExit(f"Constant {c_name} not found in {group['header']}")
             val = env[c_name]
-            lines.append(f"pub const {r_name}: {ty} = {fmt_hex(val, ty)};")
+            if ty == "RegAt":
+                lines.append(f"pub const {r_name}: RegAt = RegAt::extracted(0x{val:08x});")
+            else:
+                lines.append(f"pub const {r_name}: {ty} = {fmt_hex(val, ty)};")
         lines.append("")
 
-    # Golden register tables: &[((base_idx, dword_offset), mask, value)]
+    # Golden register tables: &[(register, mask, value)]
     for group in entry.get("golden", []):
         reg_env = load(group["reg_header"])
         src_path = linux_dir / group["header"]
@@ -533,9 +538,11 @@ def generate_file(
             c_arr = item["c"]
             r_name = item["rust"]
             entries = parse_golden_table(src_path, c_arr, reg_env)
-            lines.append(f"pub const {r_name}: &[((u8, u32), u32, u32)] = &[")
+            lines.append(f"pub const {r_name}: &[(Reg, u32, u32)] = &[")
             for _reg_c, base_idx, off, mask, val in entries:
-                lines.append(f"    (({base_idx}, 0x{off:04x}), 0x{mask:08x}, 0x{val:08x}),")
+                lines.append(
+                    f"    (Reg::extracted({base_idx}, 0x{off:04x}), 0x{mask:08x}, 0x{val:08x}),"
+                )
             lines.append("];")
         lines.append("")
 
@@ -582,6 +589,13 @@ def generate_file(
 
     while len(lines) >= 2 and lines[-1] == "" and lines[-2] == "":
         lines.pop()
+    # The register and field types live at the core's root, which the table reaches from its depth.
+    body = "\n".join(lines)
+    types = [t for t in ("Field", "Reg", "RegAt") if f"{t}::extracted(" in body]
+    if types:
+        up = "super::" * len(pathlib.PurePath(entry["output"]).relative_to("core/src").parts)
+        names = types[0] if len(types) == 1 else "{" + ", ".join(types) + "}"
+        lines.insert(lines.index("") + 1, f"use {up}reg::{names};\n")
     return "\n".join(lines).rstrip() + "\n"
 
 

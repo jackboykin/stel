@@ -11,6 +11,7 @@ use super::super::mem::{BLOCK_SIZE, BlockAllocator, PAGE_SIZE, PageCarver, VramB
 use super::super::nbif::v6_3_1::flush_hdp;
 use super::super::platform::{LogLevel, Platform, rreg32, wreg32};
 use super::super::props::{IpTable, IpVersion};
+use super::super::reg::RegAt;
 use super::gfx_if_defs::{
     GFX_CMD_ID_AUTOLOAD_RLC, GFX_CMD_ID_FB_FW_RESERV_ADDR, GFX_CMD_ID_FB_FW_RESERV_EXT_ADDR,
     GFX_CMD_ID_LOAD_IP_FW, GFX_CMD_ID_LOAD_TOC, GFX_CTRL_CMD_ID_DESTROY_RINGS,
@@ -562,7 +563,7 @@ impl PspContext {
 fn wait_mbox_ok<P: Platform>(
     p: &P,
     what: &'static str,
-    reg: u32,
+    reg: RegAt,
     ready_flag: u32,
     mask: u32,
 ) -> Result<(), Error> {

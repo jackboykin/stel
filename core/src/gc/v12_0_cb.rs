@@ -9,6 +9,7 @@
 //! driver uses no dcc, so its fields keep their zero.
 
 use super::super::platform::field_set;
+use super::super::reg::Reg;
 use super::v12_0_cb_defs::{
     ADDR_RSRC_TEX_2D, ADDR3_64KB_2D, ADDR3_LINEAR, COLOR_8_24, COLOR_24_8, COLOR_INVALID,
     COLOR_X24_8_32_FLOAT, NUMBER_SINT, NUMBER_SNORM, NUMBER_SRGB, NUMBER_UINT, NUMBER_UNORM,
@@ -48,7 +49,7 @@ pub struct ColorTarget {
 pub const TARGETS: usize = 8;
 
 /// Each target's registers, in the order `color_target` gives values.
-const TARGET_REGS: [[(u8, u32); 9]; TARGETS] = [
+const TARGET_REGS: [[Reg; 9]; TARGETS] = [
     [
         r::CB_COLOR0_BASE,
         r::CB_COLOR0_VIEW,
@@ -139,7 +140,7 @@ const TARGET_REGS: [[(u8, u32); 9]; TARGETS] = [
     ],
 ];
 
-pub const BLEND_CONTROL: [(u8, u32); TARGETS] = [
+pub const BLEND_CONTROL: [Reg; TARGETS] = [
     r::CB_BLEND0_CONTROL,
     r::CB_BLEND1_CONTROL,
     r::CB_BLEND2_CONTROL,
@@ -150,12 +151,12 @@ pub const BLEND_CONTROL: [(u8, u32); TARGETS] = [
     r::CB_BLEND7_CONTROL,
 ];
 
-pub fn no_color_target(i: usize) -> ((u8, u32), u32) {
+pub fn no_color_target(i: usize) -> (Reg, u32) {
     let info = field_set(0, r::CB_COLOR0_INFO_FORMAT, COLOR_INVALID);
     (TARGET_REGS[i][8], info)
 }
 
-pub fn color_target(t: &ColorTarget, i: usize) -> [((u8, u32), u32); 9] {
+pub fn color_target(t: &ColorTarget, i: usize) -> [(Reg, u32); 9] {
     let e = t.format;
     // mesa's rules: normalized types clamp blends; integer types and the
     // depth-stencil-like formats bypass blending instead; all but the

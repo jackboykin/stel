@@ -15,8 +15,9 @@ use alloc::format;
 use alloc::string::String;
 
 use stel_core::gc::{v12_0_regs as r, v12_0_rsrc_defs as d};
+use stel_core::platform::field_get as field;
 
-use crate::{SimError, field, math};
+use crate::{SimError, math};
 
 const FORMAT_8_UINT: u32 = 5;
 const FORMAT_16_UINT: u32 = 11;

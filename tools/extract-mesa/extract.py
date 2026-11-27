@@ -1170,7 +1170,9 @@ def generate(mesa, pin, entry, tool):
     for engine, packet, name in entry.get("pm4_fields", []):
         dw, shift, mask = field(data["pm4_packets"], engine, packet, name)
         rust = f"{engine}_{packet}_{name}".upper()
-        out.append(f"pub const {rust}: (usize, u32, u32) = ({dw}, {shift}, 0x{mask:08x});")
+        out.append(
+            f"pub const {rust}: (usize, Field) = ({dw}, Field::extracted({shift}, 0x{mask:08x}));"
+        )
     for engine, packet, name, value in entry.get("pm4_enums", []):
         e = find(data["pm4_packets"][engine], packet)["enum"][name].get(value)
         if e is None:
@@ -1212,6 +1214,17 @@ def main():
     for entry in manifest["files"]:
         out = tool.parent.parent / entry["output"]
         content = generate(args.mesa, pin, entry, tool)
+        # In the core a field is a type of its own, which lives at the core's root.
+        if entry["output"].startswith("core/src/"):
+            content = re.sub(
+                r": \(u32, u32\) = \((\d+), (0x[0-9a-f]+)\);",
+                r": Field = Field::extracted(\1, \2);",
+                content,
+            )
+        if "Field::extracted(" in content:
+            up = "super::" * len(pathlib.PurePath(entry["output"]).relative_to("core/src").parts)
+            head, body = content.split("\n\n", 1)
+            content = f"{head}\n\nuse {up}reg::Field;\n\n{body}"
         # A table in a module its crate keeps to itself is not exported.
         if entry.get("crate_private"):
             content = re.sub(r"^pub ", "pub(crate) ", content, flags=re.M)

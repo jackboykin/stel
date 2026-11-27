@@ -344,23 +344,23 @@ fn cold_bring_up_satisfies_oracle_invariants_and_lands_pm4_write() {
 /// The written-back copy in vram is not rewritten by the clear.
 struct OverflowedIh<'a> {
     vram: PlatformIrqIo<'a, MockPlatform>,
-    reg_cntl: u32,
-    reg_wptr: u32,
+    reg_cntl: super::reg::RegAt,
+    reg_wptr: super::reg::RegAt,
     wptr: core::cell::Cell<u32>,
     cntl_writes: core::cell::RefCell<std::vec::Vec<u32>>,
 }
 
 impl IrqIo for OverflowedIh<'_> {
-    fn mmio_read32(&self, dword_offset: u32) -> u32 {
-        if dword_offset == self.reg_wptr {
+    fn mmio_read32(&self, at: super::reg::RegAt) -> u32 {
+        if at == self.reg_wptr {
             self.wptr.get()
         } else {
             0
         }
     }
 
-    fn mmio_write32(&self, dword_offset: u32, val: u32) {
-        if dword_offset == self.reg_cntl {
+    fn mmio_write32(&self, at: super::reg::RegAt, val: u32) {
+        if at == self.reg_cntl {
             if field_get(val, IH_RB_CNTL_WPTR_OVERFLOW_CLEAR) != 0 {
                 self.wptr.set(self.wptr.get() & !1);
             }

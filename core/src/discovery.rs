@@ -164,7 +164,7 @@ fn parse_ip_table(d: &Le<'_>, at: usize, sum: u16, ips: &mut IpTable) -> Result<
             .want(MAX_DIES));
     }
     let wide = d.u32(at + IP_DISCOVERY_HDR_BASE_ADDR_64_BIT_WORD)?
-        & IP_DISCOVERY_HDR_BASE_ADDR_64_BIT.1
+        & IP_DISCOVERY_HDR_BASE_ADDR_64_BIT.mask()
         != 0;
 
     ips.clear();

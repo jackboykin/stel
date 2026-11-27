@@ -5,9 +5,11 @@
 //!
 //! Upstream's copyright and license notice is in `NOTICE`.
 
-pub const SPI_ATTRIBUTE_RING_SIZE_MEM_SIZE: (u32, u32) = (0, 0x000000ff);
-pub const GE_POS_RING_SIZE_MEM_SIZE: (u32, u32) = (0, 0x00003fff);
-pub const GE_PRIM_RING_SIZE_MEM_SIZE: (u32, u32) = (0, 0x000007ff);
+use super::super::reg::Field;
+
+pub const SPI_ATTRIBUTE_RING_SIZE_MEM_SIZE: Field = Field::extracted(0, 0x000000ff);
+pub const GE_POS_RING_SIZE_MEM_SIZE: Field = Field::extracted(0, 0x00003fff);
+pub const GE_PRIM_RING_SIZE_MEM_SIZE: Field = Field::extracted(0, 0x000007ff);
 pub const COLOR_8_8_8_8: u32 = 10;
 pub const COLOR_32: u32 = 4;
 pub const COLOR_32_32_32_32: u32 = 14;

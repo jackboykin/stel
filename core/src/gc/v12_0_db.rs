@@ -7,6 +7,7 @@
 //! registers keep their zero.
 
 use super::super::platform::field_set;
+use super::super::reg::Reg;
 use super::v12_0_cb_defs::{ADDR3_64KB_2D, STENCIL_8, STENCIL_INVALID, Z_INVALID};
 use super::v12_0_regs as r;
 
@@ -29,7 +30,7 @@ pub struct DepthTarget {
     pub stencil_read_only: bool,
 }
 
-pub fn depth_target(t: &DepthTarget) -> [((u8, u32), u32); 15] {
+pub fn depth_target(t: &DepthTarget) -> [(Reg, u32); 15] {
     let mut view = field_set(0, r::DB_DEPTH_VIEW_SLICE_START, t.first_layer);
     view = field_set(view, r::DB_DEPTH_VIEW_SLICE_MAX, t.last_layer);
     let mut view1 = field_set(0, r::DB_DEPTH_VIEW1_MIPID, t.level);
@@ -94,7 +95,7 @@ pub fn depth_target(t: &DepthTarget) -> [((u8, u32), u32); 15] {
 
 /// No depth target, as radv's gfx12 null depth state: both formats
 /// invalid, stencil tiling and hiz off.
-pub fn no_depth_target() -> [((u8, u32), u32); 4] {
+pub fn no_depth_target() -> [(Reg, u32); 4] {
     let mut s = field_set(0, r::DB_STENCIL_INFO_FORMAT, STENCIL_INVALID);
     s = field_set(s, r::DB_STENCIL_INFO_TILE_STENCIL_DISABLE, 1);
     [

@@ -10,6 +10,7 @@ use kernel::str::CStr;
 use super::stel::error::{Error, ErrorKind};
 use super::stel::ih::v7_0::IrqIo;
 use super::stel::platform::{Barrier, DmaBuf, LogLevel, Platform};
+use super::stel::reg::RegAt;
 
 /// Raw views of the card's bars, valid while the card is bound. Plain
 /// pointers, so the interrupt half holds its own copy and takes no lock.
@@ -85,12 +86,12 @@ impl Bars {
 }
 
 impl IrqIo for Bars {
-    fn mmio_read32(&self, dword_offset: u32) -> u32 {
-        Bars::mmio_read32(self, dword_offset)
+    fn mmio_read32(&self, at: RegAt) -> u32 {
+        Bars::mmio_read32(self, at.dword())
     }
 
-    fn mmio_write32(&self, dword_offset: u32, val: u32) {
-        Bars::mmio_write32(self, dword_offset, val)
+    fn mmio_write32(&self, at: RegAt, val: u32) {
+        Bars::mmio_write32(self, at.dword(), val)
     }
 
     fn vram_read32(&self, byte_offset: u64) -> Result<u32, Error> {
@@ -190,12 +191,12 @@ impl Platform for Kp {
         self.bars.regs_len
     }
 
-    fn mmio_read32(&self, dword_offset: u32) -> u32 {
-        self.bars.mmio_read32(dword_offset)
+    fn mmio_read32(&self, at: RegAt) -> u32 {
+        self.bars.mmio_read32(at.dword())
     }
 
-    fn mmio_write32(&self, dword_offset: u32, val: u32) {
-        self.bars.mmio_write32(dword_offset, val)
+    fn mmio_write32(&self, at: RegAt, val: u32) {
+        self.bars.mmio_write32(at.dword(), val)
     }
 
     fn vram_size(&self) -> u64 {

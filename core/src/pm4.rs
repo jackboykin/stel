@@ -52,6 +52,7 @@ use super::pm4_gcr_defs::{
     GLI_ALL,
 };
 use super::props::IpTable;
+use super::reg::Field;
 use super::vm::{AddressSpace, MemType, PagePerms, make_pte};
 
 /// Layout inside the queue's single 2 MiB VRAM block (driver-chosen, 4 KiB page aligned).
@@ -164,13 +165,13 @@ impl<'a> Pm4Builder<'a> {
     /// the card fetched the buffer in vmid 0 and faulted.
     pub fn indirect_buffer(&mut self, va: u64, dwords: u32) -> Result<(), Error> {
         let size = PFP_INDIRECT_BUFFER_IB_SIZE;
-        if va & 3 != 0 || dwords == 0 || dwords > size.2 >> size.1 {
+        if va & 3 != 0 || dwords == 0 || dwords > size.1.mask() >> size.1.shift() {
             return Err(ErrorKind::InvalidArgument.at("indirect buffer dwords at va", va, dwords));
         }
         self.push(Self::type3_header(PACKET3_INDIRECT_BUFFER, 3))?;
         self.push(va as u32)?;
         self.push((va >> 32) as u32)?;
-        self.push(field_set(0, (size.1, size.2), dwords) | PFP_INDIRECT_BUFFER_INHERIT_VMID.2)
+        self.push(field_set(0, size.1, dwords) | PFP_INDIRECT_BUFFER_INHERIT_VMID.1.mask())
     }
 
     /// Emit `PACKET3_DMA_DATA`: the CP copies `bytes` from `src` to `dst`
@@ -223,7 +224,7 @@ impl<'a> Pm4Builder<'a> {
             | PACKET3_RELEASE_MEM_GCR_GL2_WB
             | PACKET3_RELEASE_MEM_GCR_GLM_WB
             | PACKET3_RELEASE_MEM_GCR_SEQ;
-        let field = |f: (usize, u32, u32), v| field_set(0, (f.1, f.2), v);
+        let field = |f: (usize, Field), v| field_set(0, f.1, v);
         let int_sel = match signal {
             FenceSignal::Silent => 0,
             FenceSignal::Interrupt => PFP_RELEASE_MEM_INT_SEL_SEND_INTERRUPT_AFTER_WRITE_CONFIRM,
@@ -248,8 +249,7 @@ impl<'a> Pm4Builder<'a> {
     }
 
     pub fn event_write(&mut self, event_type: u32, event_index: u32) -> Result<(), Error> {
-        let (_, shift, mask) = PFP_EVENT_WRITE_EVENT_INDEX;
-        let ev = (event_type & 0x3f) | field_set(0, (shift, mask), event_index);
+        let ev = (event_type & 0x3f) | field_set(0, PFP_EVENT_WRITE_EVENT_INDEX.1, event_index);
         self.push(Self::type3_header(PACKET3_EVENT_WRITE, 1))?;
         self.push(ev)
     }
@@ -294,40 +294,40 @@ impl<'a> Pm4Builder<'a> {
             CS_PARTIAL_FLUSH,
             PACKET3_EVENT_WRITE__EVENT_INDEX__CS_PARTIAL_FLUSH,
         )?;
-        let (_, ev_s, ev_m) = PFP_RELEASE_MEM_EVENT_TYPE;
-        let (_, idx_s, idx_m) = PFP_RELEASE_MEM_EVENT_INDEX;
-        let (_, glk_s, glk_m) = PFP_RELEASE_MEM_GLK_INV;
-        let (_, pws_s, pws_m) = PFP_RELEASE_MEM_PWS_ENABLE;
-        let mut rel_dw1 = field_set(0, (ev_s, ev_m), CACHE_FLUSH_AND_INV_TS_EVENT);
+        let mut rel_dw1 = field_set(
+            0,
+            PFP_RELEASE_MEM_EVENT_TYPE.1,
+            CACHE_FLUSH_AND_INV_TS_EVENT,
+        );
         rel_dw1 = field_set(
             rel_dw1,
-            (idx_s, idx_m),
+            PFP_RELEASE_MEM_EVENT_INDEX.1,
             PFP_RELEASE_MEM_EVENT_INDEX_END_OF_PIPE,
         );
         rel_dw1 |= PACKET3_RELEASE_MEM_GCR_GLV_INV
             | PACKET3_RELEASE_MEM_GCR_GL2_INV
             | PACKET3_RELEASE_MEM_GCR_GL2_WB
             | PACKET3_RELEASE_MEM_GCR_SEQ;
-        rel_dw1 = field_set(rel_dw1, (glk_s, glk_m), 1);
-        rel_dw1 = field_set(rel_dw1, (pws_s, pws_m), 1);
+        rel_dw1 = field_set(rel_dw1, PFP_RELEASE_MEM_GLK_INV.1, 1);
+        rel_dw1 = field_set(rel_dw1, PFP_RELEASE_MEM_PWS_ENABLE.1, 1);
         self.push(Self::type3_header(PACKET3_RELEASE_MEM, 7))?;
         self.push(rel_dw1)?;
         for _ in 0..6 {
             self.push(0)?;
         }
 
-        let (_, stg_s, stg_m) = PFP_ACQUIRE_MEM_PWS_STAGE_SEL;
-        let (_, cnt_s, cnt_m) = PFP_ACQUIRE_MEM_PWS_COUNTER_SEL;
-        let (_, ena2_s, ena2_m) = PFP_ACQUIRE_MEM_PWS_ENA2;
-        let (_, ena_s, ena_m) = PFP_ACQUIRE_MEM_PWS_ENA;
-        let mut acq_dw1 = field_set(0, (stg_s, stg_m), PFP_ACQUIRE_MEM_PWS_STAGE_SEL_CP_PFP);
+        let mut acq_dw1 = field_set(
+            0,
+            PFP_ACQUIRE_MEM_PWS_STAGE_SEL.1,
+            PFP_ACQUIRE_MEM_PWS_STAGE_SEL_CP_PFP,
+        );
         acq_dw1 = field_set(
             acq_dw1,
-            (cnt_s, cnt_m),
+            PFP_ACQUIRE_MEM_PWS_COUNTER_SEL.1,
             PFP_ACQUIRE_MEM_PWS_COUNTER_SEL_TS_SELECT,
         );
-        acq_dw1 = field_set(acq_dw1, (ena2_s, ena2_m), 1);
-        let acq_dw6 = field_set(0, (ena_s, ena_m), 1);
+        acq_dw1 = field_set(acq_dw1, PFP_ACQUIRE_MEM_PWS_ENA2.1, 1);
+        let acq_dw6 = field_set(0, PFP_ACQUIRE_MEM_PWS_ENA.1, 1);
         let gcr = field_set(0, GCR_CNTL_GLI_INV, GLI_ALL);
 
         self.push(Self::type3_header(PACKET3_ACQUIRE_MEM, 7))?;
@@ -423,7 +423,7 @@ const NOP4: [u32; 4] = [
     Pm4Builder::type3_header(PACKET3_NOP, 3),
     0,
     0,
-    PFP_INDIRECT_BUFFER_INHERIT_VMID.2,
+    PFP_INDIRECT_BUFFER_INHERIT_VMID.1.mask(),
 ];
 const NOP8: [u32; 8] = [
     Pm4Builder::type3_header(PACKET3_NOP, 7),
@@ -492,7 +492,8 @@ impl Ring {
                 .at("indirect buffers per submission", 0u8, ibs.len())
                 .want(MAX_IBS));
         }
-        let max_ib_dwords = PFP_INDIRECT_BUFFER_IB_SIZE.2 >> PFP_INDIRECT_BUFFER_IB_SIZE.1;
+        let max_ib_dwords =
+            PFP_INDIRECT_BUFFER_IB_SIZE.1.mask() >> PFP_INDIRECT_BUFFER_IB_SIZE.1.shift();
         for ib in ibs {
             if ib.va & 3 != 0 || ib.dwords == 0 || ib.dwords > max_ib_dwords {
                 return Err(ErrorKind::InvalidArgument.at(

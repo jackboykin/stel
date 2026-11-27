@@ -183,7 +183,7 @@ pub(crate) const PANIC_SITES: &[(&str, usize)] = &[
     ("core::panicking::panic_bounds_check", 12),
     (
         "core::panicking::panic_const::panic_const_add_overflow",
-        112,
+        100,
     ),
     ("core::panicking::panic_const::panic_const_mul_overflow", 11),
     ("core::panicking::panic_const::panic_const_shl_overflow", 1),

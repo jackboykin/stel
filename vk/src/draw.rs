@@ -17,6 +17,7 @@ use stel_core::pm4_fields::{
     PFP_SET_UCONFIG_REG_INDEX_INDEX, PFP_SET_UCONFIG_REG_INDEX_INDEX_INDEX_TYPE,
 };
 use stel_core::props::IpTable;
+use stel_core::reg::{Field, Reg};
 
 use super::blend::{Blend, blend_regs};
 use super::cmd::State;
@@ -140,11 +141,11 @@ pub(crate) struct DrawResources {
     pub view: u32,
 }
 
-fn set(p: &mut Pm4Builder, ips: &IpTable, reg: (u8, u32), values: &[u32]) -> Result<(), Error> {
+fn set(p: &mut Pm4Builder, ips: &IpTable, reg: Reg, values: &[u32]) -> Result<(), Error> {
     set_regs(p, ips, CONTEXT, reg, values)
 }
 
-fn set_all(p: &mut Pm4Builder, ips: &IpTable, regs: &[((u8, u32), u32)]) -> Result<(), Error> {
+fn set_all(p: &mut Pm4Builder, ips: &IpTable, regs: &[(Reg, u32)]) -> Result<(), Error> {
     regs.iter().try_for_each(|&(reg, v)| set(p, ips, reg, &[v]))
 }
 
@@ -339,15 +340,7 @@ fn emit_shaders_and_draw(
                     | field_set(0, r::SPI_PS_INPUT_CNTL_0_DEFAULT_VAL, 3)
             }
         };
-        set(
-            p,
-            ips,
-            (
-                r::SPI_PS_INPUT_CNTL_0.0,
-                r::SPI_PS_INPUT_CNTL_0.1 + i as u32,
-            ),
-            &[cntl],
-        )?;
+        set(p, ips, r::SPI_PS_INPUT_CNTL_0.after(i as u32), &[cntl])?;
     }
 
     let z_fmt = if ps.writes_depth {
@@ -487,11 +480,10 @@ fn emit_inputs(
     if let Draw::Indirect { va, .. } = draw {
         // The base the indirect draw packet's offsets count from (radv
         // writes the command's own address and offset 0).
-        let (_, shift, mask) = PFP_SET_BASE_BASE_INDEX;
         p.push(Pm4Builder::type3_header(PACKET3_SET_BASE, 3))?;
         p.push(field_set(
             0,
-            (shift, mask),
+            PFP_SET_BASE_BASE_INDEX.1,
             PFP_SET_BASE_BASE_INDEX_PATCH_TABLE_BASE,
         ))?;
         p.push(va as u32)?;
@@ -546,7 +538,7 @@ pub(crate) fn emit_state(
 /// queue's context starts zeroed, and zero in most of these masks every
 /// pixel.
 fn emit_coverage(p: &mut Pm4Builder, ips: &IpTable, tile_pipes: u32) -> Result<(), Error> {
-    let all = |fs: &[((u32, u32), u32)]| fs.iter().fold(0, |m, &(f, v)| field_set(m, f, v));
+    let all = |fs: &[(Field, u32)]| fs.iter().fold(0, |m, &(f, v)| field_set(m, f, v));
     // Every sample of every pixel of the 2x2 quad.
     set(p, ips, r::PA_SC_AA_MASK_X0Y0_X1Y0, &[u32::MAX, u32::MAX])?;
     set(p, ips, r::PA_SC_AA_CONFIG, &[0])?;
@@ -872,14 +864,13 @@ fn emit_raster(p: &mut Pm4Builder, ips: &IpTable, ra: &Raster) -> Result<(), Err
 fn set_uconfig_index(
     p: &mut Pm4Builder,
     ips: &IpTable,
-    reg: (u8, u32),
+    reg: Reg,
     index: u32,
     value: u32,
 ) -> Result<(), Error> {
-    let at = ips.reg_offset(GC_HWID, reg)? - PACKET3_SET_UCONFIG_REG_START;
-    let (_, shift, mask) = PFP_SET_UCONFIG_REG_INDEX_INDEX;
+    let at = ips.reg_offset(GC_HWID, reg)?.dword() - PACKET3_SET_UCONFIG_REG_START;
     p.push(Pm4Builder::type3_header(PACKET3_SET_UCONFIG_REG_INDEX, 2))?;
-    p.push(field_set(at, (shift, mask), index))?;
+    p.push(field_set(at, PFP_SET_UCONFIG_REG_INDEX_INDEX.1, index))?;
     p.push(value)
 }
 
@@ -932,8 +923,8 @@ mod tests {
     }
 
     impl Written {
-        fn reg(&self, reg: (u8, u32)) -> u32 {
-            self.regs[&self.ips.reg_offset(GC_HWID, reg).unwrap()]
+        fn reg(&self, reg: Reg) -> u32 {
+            self.regs[&self.ips.reg_offset(GC_HWID, reg).unwrap().dword()]
         }
     }
 

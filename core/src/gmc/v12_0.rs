@@ -2,6 +2,7 @@ use super::super::discovery_defs::{GC_HWID, MMHUB_HWID};
 use super::super::error::{Error, ErrorKind};
 use super::super::platform::{LogLevel, Platform, field_get, field_set, rreg32, wreg32};
 use super::super::props::IpTable;
+use super::super::reg::{Reg, RegAt};
 use super::super::vm::MAX_VM_PFN;
 use super::super::vm_defs::{AMDGPU_PTE_VALID, MTYPE_UC};
 use super::{gfxhub_v12_0_regs as gh, mmhub_v4_1_0_regs as mh};
@@ -305,11 +306,11 @@ fn init_mmhub_contexts<P: Platform>(
     let max_pfn = MAX_VM_PFN - 1;
 
     for i in 0..15u32 {
-        wreg32(p, ctx1_base + i, cfg.vm_cntx_cntl);
-        wreg32(p, start_lo + i * 2, 0);
-        wreg32(p, start_hi + i * 2, 0);
-        wreg32(p, end_lo + i * 2, max_pfn as u32);
-        wreg32(p, end_hi + i * 2, (max_pfn >> 32) as u32);
+        wreg32(p, ctx1_base.after(i), cfg.vm_cntx_cntl);
+        wreg32(p, start_lo.after(i * 2), 0);
+        wreg32(p, start_hi.after(i * 2), 0);
+        wreg32(p, end_lo.after(i * 2), max_pfn as u32);
+        wreg32(p, end_hi.after(i * 2), (max_pfn >> 32) as u32);
     }
     Ok(())
 }
@@ -470,7 +471,7 @@ fn disable_identity_aperture<P: Platform>(
     p: &P,
     ips: &IpTable,
     hw_id: u16,
-    regs: [(u8, u32); 6],
+    regs: [Reg; 6],
 ) -> Result<(), Error> {
     const VALS: [u32; 6] = [0xffff_ffff, 0x0000_000f, 0, 0, 0, 0];
     for (reg, val) in regs.into_iter().zip(VALS) {
@@ -536,11 +537,11 @@ fn init_gfxhub_contexts<P: Platform>(
     let max_pfn = MAX_VM_PFN - 1;
 
     for i in 0..15u32 {
-        wreg32(p, ctx1_base + i, cfg.vm_cntx_cntl);
-        wreg32(p, start_lo + i * 2, 0);
-        wreg32(p, start_hi + i * 2, 0);
-        wreg32(p, end_lo + i * 2, max_pfn as u32);
-        wreg32(p, end_hi + i * 2, (max_pfn >> 32) as u32);
+        wreg32(p, ctx1_base.after(i), cfg.vm_cntx_cntl);
+        wreg32(p, start_lo.after(i * 2), 0);
+        wreg32(p, start_hi.after(i * 2), 0);
+        wreg32(p, end_lo.after(i * 2), max_pfn as u32);
+        wreg32(p, end_hi.after(i * 2), (max_pfn >> 32) as u32);
     }
     Ok(())
 }
@@ -552,26 +553,25 @@ pub(crate) fn flush_gfxhub_tlb<P: Platform>(
     ips: &IpTable,
     vmid_mask: u16,
 ) -> Result<(), Error> {
-    let eng_dist = gh::GCVM_INVALIDATE_ENG1_REQ.1 - gh::GCVM_INVALIDATE_ENG0_REQ.1;
-    let addr_dist =
-        gh::GCVM_INVALIDATE_ENG1_ADDR_RANGE_LO32.1 - gh::GCVM_INVALIDATE_ENG0_ADDR_RANGE_LO32.1;
-    let req = ips.reg_offset(GC_HWID, gh::GCVM_INVALIDATE_ENG0_REQ)? + eng_dist * TLB_INV_ENG;
-    let ack = ips.reg_offset(GC_HWID, gh::GCVM_INVALIDATE_ENG0_ACK)? + eng_dist * TLB_INV_ENG;
-    let lo = ips.reg_offset(GC_HWID, gh::GCVM_INVALIDATE_ENG0_ADDR_RANGE_LO32)?
-        + addr_dist * TLB_INV_ENG;
-    let hi = ips.reg_offset(GC_HWID, gh::GCVM_INVALIDATE_ENG0_ADDR_RANGE_HI32)?
-        + addr_dist * TLB_INV_ENG;
+    let eng_dist = gh::GCVM_INVALIDATE_ENG1_REQ.offset() - gh::GCVM_INVALIDATE_ENG0_REQ.offset();
+    let addr_dist = gh::GCVM_INVALIDATE_ENG1_ADDR_RANGE_LO32.offset()
+        - gh::GCVM_INVALIDATE_ENG0_ADDR_RANGE_LO32.offset();
+    let eng = |reg, dist: u32| Ok(ips.reg_offset(GC_HWID, reg)?.after(dist * TLB_INV_ENG));
+    let req = eng(gh::GCVM_INVALIDATE_ENG0_REQ, eng_dist)?;
+    let ack = eng(gh::GCVM_INVALIDATE_ENG0_ACK, eng_dist)?;
+    let lo = eng(gh::GCVM_INVALIDATE_ENG0_ADDR_RANGE_LO32, addr_dist)?;
+    let hi = eng(gh::GCVM_INVALIDATE_ENG0_ADDR_RANGE_HI32, addr_dist)?;
 
     flush_hub_tlb(p, None, req, ack, lo, hi, vmid_mask)
 }
 
 fn flush_hub_tlb<P: Platform>(
     p: &P,
-    sem: Option<u32>,
-    req: u32,
-    ack: u32,
-    lo: u32,
-    hi: u32,
+    sem: Option<RegAt>,
+    req: RegAt,
+    ack: RegAt,
+    lo: RegAt,
+    hi: RegAt,
     vmid_mask: u16,
 ) -> Result<(), Error> {
     if let Some(sem_reg) = sem {
@@ -633,7 +633,7 @@ fn flush_hub_tlb<P: Platform>(
 
 /// Log a hub's protection fault status and the faulting va, which the hub
 /// keeps as a page number in `FAULT_ADDR_HI32:LO32` (tinygrad `ip.py`).
-fn dump_hub_fault<P: Platform>(p: &P, ips: &IpTable, hub: u16, regs: [(u8, u32); 3]) {
+fn dump_hub_fault<P: Platform>(p: &P, ips: &IpTable, hub: u16, regs: [Reg; 3]) {
     let rd = |reg| {
         ips.reg_offset(hub, reg)
             .map(|r| rreg32(p, r))

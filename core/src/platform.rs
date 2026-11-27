@@ -1,6 +1,8 @@
 use core::{fmt, ptr};
 
+use super::discovery_defs::{MM_DATA, MM_INDEX, MM_INDEX_HI};
 use super::error::{Error, ErrorKind};
+use super::reg::{Field, RegAt};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogLevel {
@@ -70,8 +72,8 @@ pub trait Platform {
     fn pci_write_u32(&self, offset: u16, val: u32) -> Result<(), Error>;
 
     fn mmio_size(&self) -> usize;
-    fn mmio_read32(&self, dword_offset: u32) -> u32;
-    fn mmio_write32(&self, dword_offset: u32, val: u32);
+    fn mmio_read32(&self, at: RegAt) -> u32;
+    fn mmio_write32(&self, at: RegAt, val: u32);
 
     fn vram_size(&self) -> u64;
     fn vram_read32(&self, byte_offset: u64) -> Result<u32, Error>;
@@ -123,49 +125,48 @@ pub fn ring_doorbell<P: Platform>(p: &P, dword_index: u32, val: u64) -> Result<(
     p.doorbell_write64(dword_index, val, Barrier(()))
 }
 
-// Indirect MMIO register indices (always at fixed BAR5 offsets 0, 1, 6).
-const MM_INDEX: u32 = 0x0000;
-const MM_DATA: u32 = 0x0001;
-const MM_INDEX_HI: u32 = 0x0006;
-
-/// Read a 32-bit GPU register by dword address, falling back to `MM_INDEX`/`MM_DATA`
-/// if it lies past the mapped BAR5 window.
-pub fn rreg32<P: Platform>(p: &P, dword_offset: u32) -> u32 {
-    let byte_off = (dword_offset as usize).saturating_mul(4);
-    if byte_off + 4 <= p.mmio_size() {
-        p.mmio_read32(dword_offset)
+/// Read a 32-bit GPU register, through the index and data pair if it lies
+/// past the mapped BAR5 window.
+pub fn rreg32<P: Platform>(p: &P, at: RegAt) -> u32 {
+    if in_window(p, at) {
+        p.mmio_read32(at)
     } else {
-        let byte_addr = (dword_offset as u64) << 2;
-        p.mmio_write32(MM_INDEX, byte_addr as u32);
-        p.mmio_write32(MM_INDEX_HI, (byte_addr >> 32) as u32);
+        point_index(p, at);
         p.mmio_read32(MM_DATA)
     }
 }
 
-pub fn wreg32<P: Platform>(p: &P, dword_offset: u32, val: u32) {
-    let byte_off = (dword_offset as usize).saturating_mul(4);
-    if byte_off + 4 <= p.mmio_size() {
-        p.mmio_write32(dword_offset, val);
+pub fn wreg32<P: Platform>(p: &P, at: RegAt, val: u32) {
+    if in_window(p, at) {
+        p.mmio_write32(at, val);
     } else {
-        let byte_addr = (dword_offset as u64) << 2;
-        p.mmio_write32(MM_INDEX, byte_addr as u32);
-        p.mmio_write32(MM_INDEX_HI, (byte_addr >> 32) as u32);
+        point_index(p, at);
         p.mmio_write32(MM_DATA, val);
     }
 }
 
+fn in_window<P: Platform>(p: &P, at: RegAt) -> bool {
+    (at.dword() as usize).saturating_mul(4) + 4 <= p.mmio_size()
+}
+
+fn point_index<P: Platform>(p: &P, at: RegAt) {
+    let byte_addr = (at.dword() as u64) << 2;
+    p.mmio_write32(MM_INDEX, byte_addr as u32);
+    p.mmio_write32(MM_INDEX_HI, (byte_addr >> 32) as u32);
+}
+
 /// Read a 32-bit GPU register solely to flush prior posted PCIe MMIO writes.
 #[inline]
-pub fn flush_mmio_read<P: Platform>(p: &P, dword_offset: u32) {
-    core::hint::black_box(rreg32(p, dword_offset));
+pub fn flush_mmio_read<P: Platform>(p: &P, at: RegAt) {
+    core::hint::black_box(rreg32(p, at));
 }
 
 #[inline]
-pub const fn field_get(val: u32, field: (u32, u32)) -> u32 {
-    (val & field.1) >> field.0
+pub const fn field_get(val: u32, field: Field) -> u32 {
+    field.get(val)
 }
 
 #[inline]
-pub const fn field_set(val: u32, field: (u32, u32), v: u32) -> u32 {
-    (val & !field.1) | ((v << field.0) & field.1)
+pub const fn field_set(val: u32, field: Field, v: u32) -> u32 {
+    field.set(val, v)
 }

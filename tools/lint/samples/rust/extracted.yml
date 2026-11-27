@@ -1,0 +1,12 @@
+id: extracted
+valid:
+  - "const R: Reg = OTHER;"
+  - "let at = ips.reg_offset(GC_HWID, r::CP_STAT)?;"
+  - "fn extracted(base: u8) {}"
+  - "let w = field.set(0, 1);"
+invalid:
+  - "let at = super::reg::RegAt::extracted(7);"
+  - "const R: Reg = Reg::extracted(0, 0x80);"
+  - "let at = RegAt::extracted(0x1234);"
+  - "let f = Field::extracted(0, 1);"
+  - "wreg32(p, RegAt::extracted(n), 0);"

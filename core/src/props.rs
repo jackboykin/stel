@@ -4,6 +4,7 @@ use super::discovery_defs::{
     UVD_HWID,
 };
 use super::error::{Error, ErrorKind};
+use super::reg::{Reg, RegAt};
 
 pub const MAX_BASE_SEGMENTS: usize = 6;
 pub const MAX_IP_ENTRIES: usize = 32;
@@ -92,24 +93,20 @@ impl IpTable {
         self.find(hw_id, instance).map(|e| e.version)
     }
 
-    pub fn reg_offset(&self, hw_id: u16, reg: (u8, u32)) -> Result<u32, Error> {
+    /// Where a block's register is on this card.
+    pub fn reg_offset(&self, hw_id: u16, reg: Reg) -> Result<RegAt, Error> {
         let entry = self
             .find(hw_id, 0)
             .ok_or(ErrorKind::UnsupportedHardware.at("ip block in discovery", hw_id, 0u8))?;
-        let idx = reg.0 as usize;
-        let base = match entry.bases.get(idx) {
-            Some(&b) if idx < entry.num_bases as usize => b,
-            _ => {
-                return Err(ErrorKind::UnsupportedHardware
-                    .at("register base index", hw_id, idx)
-                    .want(entry.num_bases));
-            }
-        };
-        base.checked_add(reg.1).ok_or(ErrorKind::InvalidArgument.at(
-            "register base plus offset",
-            base,
-            reg.1,
-        ))
+        let bases = entry
+            .bases
+            .get(..entry.num_bases as usize)
+            .unwrap_or(&entry.bases);
+        reg.at(bases).ok_or(
+            ErrorKind::UnsupportedHardware
+                .at("register base in block", hw_id, reg.offset())
+                .want(entry.num_bases),
+        )
     }
 
     pub const fn is_known_hwid(hw_id: u16) -> bool {

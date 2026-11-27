@@ -44,6 +44,7 @@ use super::super::nbif::v6_3_1_regs::{
 };
 use super::super::platform::{LogLevel, Platform, field_set, ring_doorbell, rreg32, wreg32};
 use super::super::props::IpTable;
+use super::super::reg::Reg;
 use super::super::vm::MAX_VM_PFN;
 use super::v12_api_defs::{
     AMD_PRIORITY_LEVEL_NORMAL, API_FRAME_SIZE_IN_DWORDS, MES_ADD_QUEUE_API_STATUS,
@@ -1039,7 +1040,7 @@ fn init_aggregated_doorbells<P: Platform>(
     ips: &IpTable,
     dbs: &[u32; 5],
 ) -> Result<(), Error> {
-    const REGS: [(u8, u32); 5] = [
+    const REGS: [Reg; 5] = [
         CP_MES_DOORBELL_CONTROL1,
         CP_MES_DOORBELL_CONTROL2,
         CP_MES_DOORBELL_CONTROL3,

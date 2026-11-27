@@ -5,6 +5,7 @@ use super::super::mem::{BlockAllocator, PAGE_SIZE, PageCarver};
 use super::super::nbif::v6_3_1_regs::AMDGPU_NAVI10_DOORBELL_IH;
 use super::super::platform::{Platform, field_get, field_set, ring_doorbell, rreg32, wreg32};
 use super::super::props::IpTable;
+use super::super::reg::RegAt;
 use super::v7_0_regs::{
     IH_DOORBELL_RPTR, IH_DOORBELL_RPTR_ENABLE, IH_DOORBELL_RPTR_OFFSET, IH_INT_FLOOD_CNTL,
     IH_INT_FLOOD_CNTL_FLOOD_CNTL_ENABLE, IH_RB_BASE, IH_RB_BASE_HI, IH_RB_CNTL,
@@ -29,8 +30,8 @@ const ENTRY_MASK: u32 = (IH_RING_BYTES as u32 - 1) & !(IV_ENTRY_BYTES - 1);
 ///
 /// Intentionally exposes neither sleep nor DMA allocation.
 pub trait IrqIo {
-    fn mmio_read32(&self, dword_offset: u32) -> u32;
-    fn mmio_write32(&self, dword_offset: u32, val: u32);
+    fn mmio_read32(&self, at: RegAt) -> u32;
+    fn mmio_write32(&self, at: RegAt, val: u32);
     fn vram_read32(&self, byte_offset: u64) -> Result<u32, Error>;
     /// Rings after a write barrier, as `ring_doorbell` does.
     fn doorbell_write64(&self, dword_index: u32, val: u64) -> Result<(), Error>;
@@ -74,9 +75,9 @@ pub struct IrqHandler {
     wptr_vram_offset: u64,
     rptr: u32,
     doorbell_dword: u32,
-    reg_ih_rb_cntl: u32,
-    reg_ih_rb_rptr: u32,
-    reg_ih_rb_wptr: u32,
+    reg_ih_rb_cntl: RegAt,
+    reg_ih_rb_rptr: RegAt,
+    reg_ih_rb_wptr: RegAt,
 }
 
 impl IrqHandler {
@@ -273,12 +274,12 @@ pub fn disable<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
 pub struct PlatformIrqIo<'a, P: Platform>(pub &'a P);
 
 impl<P: Platform> IrqIo for PlatformIrqIo<'_, P> {
-    fn mmio_read32(&self, dword_offset: u32) -> u32 {
-        rreg32(self.0, dword_offset)
+    fn mmio_read32(&self, at: RegAt) -> u32 {
+        rreg32(self.0, at)
     }
 
-    fn mmio_write32(&self, dword_offset: u32, val: u32) {
-        wreg32(self.0, dword_offset, val);
+    fn mmio_write32(&self, at: RegAt, val: u32) {
+        wreg32(self.0, at, val);
     }
 
     fn vram_read32(&self, byte_offset: u64) -> Result<u32, Error> {

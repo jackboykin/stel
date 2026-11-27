@@ -10,6 +10,7 @@ use super::super::platform::{
     LogLevel, Platform, field_get, field_set, flush_mmio_read, rreg32, wreg32,
 };
 use super::super::props::IpTable;
+use super::super::reg::{Reg, RegAt};
 use super::v12_0_regs as r;
 use super::v12_0_regs::{
     CP_GFX_ERROR, CP_ME_CNTL, CP_ME_CNTL_ME_HALT, CP_ME_CNTL_ME_PIPE0_RESET, CP_ME_CNTL_PFP_HALT,
@@ -47,7 +48,7 @@ pub(crate) fn enable_clock_gating<P: Platform>(
     wreg32(
         p,
         safe_mode,
-        field_set(r::RLC_SAFE_MODE_CMD.1, r::RLC_SAFE_MODE_MESSAGE, 1),
+        field_set(r::RLC_SAFE_MODE_CMD.mask(), r::RLC_SAFE_MODE_MESSAGE, 1),
     );
     let mut got = 0;
     for _ in 0..10_000 {
@@ -86,9 +87,9 @@ pub(crate) fn enable_clock_gating<P: Platform>(
     clear_bits(
         p,
         ov,
-        r::RLC_CGTT_MGCG_OVERRIDE_GFXIP_CGCG_OVERRIDE.1
-            | r::RLC_CGTT_MGCG_OVERRIDE_GFXIP_CGLS_OVERRIDE.1
-            | r::RLC_CGTT_MGCG_OVERRIDE_GFXIP_GFX3D_CG_OVERRIDE.1,
+        r::RLC_CGTT_MGCG_OVERRIDE_GFXIP_CGCG_OVERRIDE.mask()
+            | r::RLC_CGTT_MGCG_OVERRIDE_GFXIP_CGLS_OVERRIDE.mask()
+            | r::RLC_CGTT_MGCG_OVERRIDE_GFXIP_GFX3D_CG_OVERRIDE.mask(),
     );
     for (ctrl, threshold, cg_en, delay, ls_en) in cg {
         let ctrl = reg(ctrl)?;
@@ -107,59 +108,59 @@ pub(crate) fn enable_clock_gating<P: Platform>(
     set_bits(
         p,
         reg(r::CP_INT_CNTL)?,
-        r::CP_INT_CNTL_CNTX_BUSY_INT_ENABLE.1
-            | r::CP_INT_CNTL_CNTX_EMPTY_INT_ENABLE.1
-            | r::CP_INT_CNTL_CMP_BUSY_INT_ENABLE.1
-            | r::CP_INT_CNTL_GFX_IDLE_INT_ENABLE.1,
+        r::CP_INT_CNTL_CNTX_BUSY_INT_ENABLE.mask()
+            | r::CP_INT_CNTL_CNTX_EMPTY_INT_ENABLE.mask()
+            | r::CP_INT_CNTL_CMP_BUSY_INT_ENABLE.mask()
+            | r::CP_INT_CNTL_GFX_IDLE_INT_ENABLE.mask(),
     );
     set_bits(
         p,
         reg(r::SDMA0_RLC_CGCG_CTRL)?,
-        r::SDMA0_RLC_CGCG_CTRL_CGCG_INT_ENABLE.1,
+        r::SDMA0_RLC_CGCG_CTRL_CGCG_INT_ENABLE.mask(),
     );
     if two_sdma {
         set_bits(
             p,
             reg(r::SDMA1_RLC_CGCG_CTRL)?,
-            r::SDMA1_RLC_CGCG_CTRL_CGCG_INT_ENABLE.1,
+            r::SDMA1_RLC_CGCG_CTRL_CGCG_INT_ENABLE.mask(),
         );
     }
 
     clear_bits(
         p,
         ov,
-        r::RLC_CGTT_MGCG_OVERRIDE_GRBM_CGTT_SCLK_OVERRIDE.1
-            | r::RLC_CGTT_MGCG_OVERRIDE_RLC_CGTT_SCLK_OVERRIDE.1
-            | r::RLC_CGTT_MGCG_OVERRIDE_GFXIP_MGCG_OVERRIDE.1,
+        r::RLC_CGTT_MGCG_OVERRIDE_GRBM_CGTT_SCLK_OVERRIDE.mask()
+            | r::RLC_CGTT_MGCG_OVERRIDE_RLC_CGTT_SCLK_OVERRIDE.mask()
+            | r::RLC_CGTT_MGCG_OVERRIDE_GFXIP_MGCG_OVERRIDE.mask(),
     );
     clear_bits(
         p,
         ov,
-        r::RLC_CGTT_MGCG_OVERRIDE_GFXIP_REPEATER_FGCG_OVERRIDE.1
-            | r::RLC_CGTT_MGCG_OVERRIDE_RLC_REPEATER_FGCG_OVERRIDE.1,
+        r::RLC_CGTT_MGCG_OVERRIDE_GFXIP_REPEATER_FGCG_OVERRIDE.mask()
+            | r::RLC_CGTT_MGCG_OVERRIDE_RLC_REPEATER_FGCG_OVERRIDE.mask(),
     );
-    clear_bits(p, ov, r::RLC_CGTT_MGCG_OVERRIDE_GFXIP_FGCG_OVERRIDE.1);
-    clear_bits(p, ov, r::RLC_CGTT_MGCG_OVERRIDE_PERFMON_CLOCK_STATE.1);
+    clear_bits(p, ov, r::RLC_CGTT_MGCG_OVERRIDE_GFXIP_FGCG_OVERRIDE.mask());
+    clear_bits(p, ov, r::RLC_CGTT_MGCG_OVERRIDE_PERFMON_CLOCK_STATE.mask());
 
     // The gui idle interrupts the gating state machine listens for.
     set_bits(
         p,
         reg(r::CP_INT_CNTL_RING0)?,
-        r::CP_INT_CNTL_RING0_CNTX_BUSY_INT_ENABLE.1
-            | r::CP_INT_CNTL_RING0_CNTX_EMPTY_INT_ENABLE.1
-            | r::CP_INT_CNTL_RING0_CMP_BUSY_INT_ENABLE.1
-            | r::CP_INT_CNTL_RING0_GFX_IDLE_INT_ENABLE.1,
+        r::CP_INT_CNTL_RING0_CNTX_BUSY_INT_ENABLE.mask()
+            | r::CP_INT_CNTL_RING0_CNTX_EMPTY_INT_ENABLE.mask()
+            | r::CP_INT_CNTL_RING0_CMP_BUSY_INT_ENABLE.mask()
+            | r::CP_INT_CNTL_RING0_GFX_IDLE_INT_ENABLE.mask(),
     );
 
-    wreg32(p, safe_mode, r::RLC_SAFE_MODE_CMD.1);
+    wreg32(p, safe_mode, r::RLC_SAFE_MODE_CMD.mask());
     Ok(())
 }
 
-fn set_bits<P: Platform>(p: &P, reg: u32, bits: u32) {
+fn set_bits<P: Platform>(p: &P, reg: RegAt, bits: u32) {
     wreg32(p, reg, rreg32(p, reg) | bits);
 }
 
-fn clear_bits<P: Platform>(p: &P, reg: u32, bits: u32) {
+fn clear_bits<P: Platform>(p: &P, reg: RegAt, bits: u32) {
     wreg32(p, reg, rreg32(p, reg) & !bits);
 }
 
@@ -248,7 +249,7 @@ pub(crate) fn init_golden_and_constants<P: Platform>(
 fn apply_golden_table<P: Platform>(
     p: &P,
     ips: &IpTable,
-    table: &[((u8, u32), u32, u32)],
+    table: &[(Reg, u32, u32)],
 ) -> Result<(), Error> {
     for &(reg, mask, value) in table {
         let off = ips.reg_offset(GC_HWID, reg)?;
@@ -410,7 +411,8 @@ pub(crate) fn finish_init<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error
     set_bits(
         p,
         ips.reg_offset(GC_HWID, r::CP_INT_CNTL_RING0)?,
-        r::CP_INT_CNTL_RING0_TIME_STAMP_INT_ENABLE.1 | r::CP_INT_CNTL_RING0_GENERIC0_INT_ENABLE.1,
+        r::CP_INT_CNTL_RING0_TIME_STAMP_INT_ENABLE.mask()
+            | r::CP_INT_CNTL_RING0_GENERIC0_INT_ENABLE.mask(),
     );
 
     set_cp_halt(p, ips, false)
@@ -460,7 +462,7 @@ pub(crate) fn dump_regs<P: Platform>(p: &P, ips: &IpTable) {
     );
 }
 
-fn write_pc_start<P: Platform>(p: &P, reg_lo: u32, reg_hi: u32, addr: u64) {
+fn write_pc_start<P: Platform>(p: &P, reg_lo: RegAt, reg_hi: RegAt, addr: u64) {
     let shifted = addr >> 2;
     wreg32(p, reg_lo, shifted as u32);
     wreg32(p, reg_hi, (shifted >> 32) as u32);

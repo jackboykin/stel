@@ -16,6 +16,7 @@ use super::nbif::v6_3_1_regs as nbif;
 use super::platform::{Barrier, DmaBuf, LogLevel, Platform};
 use super::psp::gfx_if_defs::MBOX_READY_FLAG;
 use super::psp::v14_0_regs as psp_r;
+use super::reg::{Reg, RegAt};
 use super::vm_defs::AMDGPU_PTE_VALID;
 
 mod firmware;
@@ -44,8 +45,10 @@ const BASE_NBIF: &[u32] = &[0x0000_0000, 0x0000_0014, 0x0000_0d20, 0x0001_0400];
 const BASE_OSSSYS: &[u32] = &[0x0000_10a0, 0x0240_a000];
 const BASE_DMU: &[u32] = &[0x0000_0012, 0x0000_00c0, 0x0000_34c0, 0x0000_9000];
 
-fn reg_addr(bases: &[u32], reg: (u8, u32)) -> u32 {
-    bases[reg.0 as usize] + reg.1
+fn reg_addr(bases: &[u32], reg: Reg) -> u32 {
+    reg.at(bases)
+        .expect("the mock has the register's base")
+        .dword()
 }
 
 #[derive(Clone, Copy, Default)]
@@ -306,9 +309,9 @@ impl MockPlatform {
             reg_addr(BASE_NBIF, nbif::RCC_STRAP0_RCC_DEV0_EPF0_STRAP0),
             1 << 24,
         );
-        st.regs.insert(MMMP0_SMN_C2PMSG_33, 0x8000_0000);
+        st.regs.insert(MMMP0_SMN_C2PMSG_33.dword(), 0x8000_0000);
         st.regs
-            .insert(MMRCC_CONFIG_MEMSIZE, (MOCK_VRAM_BYTES >> 20) as u32);
+            .insert(MMRCC_CONFIG_MEMSIZE.dword(), (MOCK_VRAM_BYTES >> 20) as u32);
         st.regs.insert(
             reg_addr(BASE_MMHUB, mh::MMMC_VM_FB_LOCATION_BASE),
             (MOCK_MC_BASE >> 24) as u32,
@@ -354,14 +357,15 @@ impl MockPlatform {
         // `update_medium_grain_clock_gating`): the overrides start set.
         st.regs.insert(
             reg_addr(BASE_GC, gc::RLC_CGTT_MGCG_OVERRIDE),
-            gc::RLC_CGTT_MGCG_OVERRIDE_GFXIP_MGCG_OVERRIDE.1
-                | gc::RLC_CGTT_MGCG_OVERRIDE_GFXIP_FGCG_OVERRIDE.1
-                | gc::RLC_CGTT_MGCG_OVERRIDE_GFXIP_CGCG_OVERRIDE.1,
+            gc::RLC_CGTT_MGCG_OVERRIDE_GFXIP_MGCG_OVERRIDE.mask()
+                | gc::RLC_CGTT_MGCG_OVERRIDE_GFXIP_FGCG_OVERRIDE.mask()
+                | gc::RLC_CGTT_MGCG_OVERRIDE_GFXIP_CGCG_OVERRIDE.mask(),
         );
         st.regs
             .insert(reg_addr(BASE_GC, gc::CP_MES_GP3_LO), 0x0000_0097);
 
-        let mm_eng_dist = mh::MMVM_INVALIDATE_ENG1_REQ.1 - mh::MMVM_INVALIDATE_ENG0_REQ.1;
+        let mm_eng_dist =
+            mh::MMVM_INVALIDATE_ENG1_REQ.offset() - mh::MMVM_INVALIDATE_ENG0_REQ.offset();
         st.regs.insert(
             reg_addr(BASE_MMHUB, mh::MMVM_INVALIDATE_ENG0_SEM) + mm_eng_dist * 17,
             1,
@@ -433,12 +437,14 @@ impl MockPlatform {
             .get(&reg_addr(BASE_GC, gc::CP_MES_CNTL))
             .unwrap_or(&0);
         assert_ne!(
-            mes_cntl & gc::CP_MES_CNTL_MES_HALT.1,
+            mes_cntl & gc::CP_MES_CNTL_MES_HALT.mask(),
             0,
             "MES must be halted on teardown (CP_MES_CNTL=0x{mes_cntl:08x})"
         );
         assert_eq!(
-            mes_cntl & (gc::CP_MES_CNTL_MES_PIPE0_ACTIVE.1 | gc::CP_MES_CNTL_MES_PIPE1_ACTIVE.1),
+            mes_cntl
+                & (gc::CP_MES_CNTL_MES_PIPE0_ACTIVE.mask()
+                    | gc::CP_MES_CNTL_MES_PIPE1_ACTIVE.mask()),
             0,
             "MES pipes must be inactive on teardown (CP_MES_CNTL=0x{mes_cntl:08x})"
         );
@@ -448,8 +454,8 @@ impl MockPlatform {
             .get(&reg_addr(BASE_GC, gc::CP_ME_CNTL))
             .unwrap_or(&0);
         assert_eq!(
-            me_cntl & (gc::CP_ME_CNTL_PFP_HALT.1 | gc::CP_ME_CNTL_ME_HALT.1),
-            gc::CP_ME_CNTL_PFP_HALT.1 | gc::CP_ME_CNTL_ME_HALT.1,
+            me_cntl & (gc::CP_ME_CNTL_PFP_HALT.mask() | gc::CP_ME_CNTL_ME_HALT.mask()),
+            gc::CP_ME_CNTL_PFP_HALT.mask() | gc::CP_ME_CNTL_ME_HALT.mask(),
             "CP PFP/ME must be halted on teardown (CP_ME_CNTL=0x{me_cntl:08x})"
         );
 
@@ -458,7 +464,7 @@ impl MockPlatform {
             .get(&reg_addr(BASE_GC, gc::CP_MEC_RS64_CNTL))
             .unwrap_or(&0);
         assert_ne!(
-            mec_cntl & gc::CP_MEC_RS64_CNTL_MEC_HALT.1,
+            mec_cntl & gc::CP_MEC_RS64_CNTL_MEC_HALT.mask(),
             0,
             "CP MEC must be halted on teardown (CP_MEC_RS64_CNTL=0x{mec_cntl:08x})"
         );
@@ -468,7 +474,7 @@ impl MockPlatform {
             .get(&reg_addr(BASE_OSSSYS, ih_r::IH_RB_CNTL))
             .unwrap_or(&0);
         assert_eq!(
-            ih_cntl & ih_r::IH_RB_CNTL_RB_ENABLE.1,
+            ih_cntl & ih_r::IH_RB_CNTL_RB_ENABLE.mask(),
             0,
             "IH ring must be disabled on teardown (IH_RB_CNTL=0x{ih_cntl:08x})"
         );
@@ -579,13 +585,13 @@ impl MockPlatform {
         let rd = |reg| *st.regs.get(&reg_addr(BASE_GC, reg)).unwrap_or(&0);
         let cgcg = rd(gc::RLC_CGCG_CGLS_CTRL);
         assert!(
-            cgcg & gc::RLC_CGCG_CGLS_CTRL_CGCG_EN.1 != 0
-                && cgcg & gc::RLC_CGCG_CGLS_CTRL_CGLS_EN.1 != 0,
+            cgcg & gc::RLC_CGCG_CGLS_CTRL_CGCG_EN.mask() != 0
+                && cgcg & gc::RLC_CGCG_CGLS_CTRL_CGLS_EN.mask() != 0,
             "gfx coarse grain clock gating off (RLC_CGCG_CGLS_CTRL=0x{cgcg:08x})"
         );
-        let overrides = gc::RLC_CGTT_MGCG_OVERRIDE_GFXIP_CGCG_OVERRIDE.1
-            | gc::RLC_CGTT_MGCG_OVERRIDE_GFXIP_MGCG_OVERRIDE.1
-            | gc::RLC_CGTT_MGCG_OVERRIDE_GFXIP_FGCG_OVERRIDE.1;
+        let overrides = gc::RLC_CGTT_MGCG_OVERRIDE_GFXIP_CGCG_OVERRIDE.mask()
+            | gc::RLC_CGTT_MGCG_OVERRIDE_GFXIP_MGCG_OVERRIDE.mask()
+            | gc::RLC_CGTT_MGCG_OVERRIDE_GFXIP_FGCG_OVERRIDE.mask();
         let ov = rd(gc::RLC_CGTT_MGCG_OVERRIDE);
         assert_eq!(
             ov & overrides,
@@ -656,7 +662,7 @@ impl MockPlatform {
             .get(&reg_addr(BASE_NBIF, nbif::BIF_BX0_INTERRUPT_CNTL))
             .unwrap_or(&0);
         assert_eq!(
-            ih_cntl & nbif::BIF_BX0_INTERRUPT_CNTL_IH_REQ_NONSNOOP_EN.1,
+            ih_cntl & nbif::BIF_BX0_INTERRUPT_CNTL_IH_REQ_NONSNOOP_EN.mask(),
             0,
             "IH_REQ_NONSNOOP_EN must be 0 per nbif_v6_3_1.c:406-407"
         );
@@ -890,7 +896,8 @@ impl Platform for MockPlatform {
         512 * 1024
     }
 
-    fn mmio_read32(&self, dword_offset: u32) -> u32 {
+    fn mmio_read32(&self, at: RegAt) -> u32 {
+        let dword_offset = at.dword();
         let mut st = self.state.borrow_mut();
         if st.reset_sleep_remaining_ms > 0 {
             st.reset_mmio_violated = true;
@@ -909,7 +916,8 @@ impl Platform for MockPlatform {
         *st.regs.get(&dword_offset).unwrap_or(&0)
     }
 
-    fn mmio_write32(&self, dword_offset: u32, val: u32) {
+    fn mmio_write32(&self, at: RegAt, val: u32) {
+        let dword_offset = at.dword();
         self.note('r', dword_offset as u64, val as u64);
         self.state.borrow_mut().handle_mmio_write(dword_offset, val);
     }

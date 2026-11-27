@@ -18,6 +18,7 @@ pub mod pm4_fields;
 #[rustfmt::skip]
 pub(crate) mod pm4_gcr_defs;
 pub mod props;
+pub mod reg;
 pub mod vm;
 #[rustfmt::skip]
 pub(crate) mod vm_defs;

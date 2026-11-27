@@ -49,13 +49,31 @@
         },
         {
           "header": "drivers/gpu/drm/amd/amdgpu/amdgpu_discovery.c",
-          "type": "u32",
+          "type": "RegAt",
           "names": [
             "mmRCC_CONFIG_MEMSIZE",
             "mmMP0_SMN_C2PMSG_33",
             "mmDRIVER_SCRATCH_0",
             "mmDRIVER_SCRATCH_1",
             "mmDRIVER_SCRATCH_2"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/bif/bif_4_1_d.h",
+          "type": "RegAt",
+          "names": [
+            {
+              "c": "mmMM_INDEX",
+              "rust": "MM_INDEX"
+            },
+            {
+              "c": "mmMM_INDEX_HI",
+              "rust": "MM_INDEX_HI"
+            },
+            {
+              "c": "mmMM_DATA",
+              "rust": "MM_DATA"
+            }
           ]
         }
       ],

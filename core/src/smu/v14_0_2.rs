@@ -11,6 +11,7 @@ use super::super::psp::v14_0_regs::{
     MP1_SMN_C2PMSG_54, MP1_SMN_C2PMSG_66, MP1_SMN_C2PMSG_75, MP1_SMN_C2PMSG_82, MP1_SMN_C2PMSG_90,
     MPASP_SMN_C2PMSG_35, MPASP_SMN_C2PMSG_81, SMNMP1_FIRMWARE_FLAGS,
 };
+use super::super::reg::RegAt;
 use super::v14_0_2_defs::{
     DEBUGSMC_MSG_MODE1RESET, FEATURE_DPM_FCLK_BIT, FEATURE_DPM_GFXCLK_BIT, FEATURE_DPM_SOCCLK_BIT,
     FEATURE_DPM_UCLK_BIT, FEATURE_PWR_ALL, PPCLK_FCLK, PPCLK_GFXCLK, PPCLK_SOCCLK, PPCLK_UCLK,
@@ -664,7 +665,7 @@ fn query_and_unclamp_clock<P: Platform>(
     Ok(ClockRange { min_mhz, max_mhz })
 }
 
-fn wait_nonzero<P: Platform>(p: &P, reg: u32, timeout_ms: u32) -> u32 {
+fn wait_nonzero<P: Platform>(p: &P, reg: RegAt, timeout_ms: u32) -> u32 {
     for _ in 0..timeout_ms {
         let v = rreg32(p, reg);
         if v != 0 {

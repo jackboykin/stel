@@ -135,7 +135,7 @@ impl OracleState {
         // The RLC acknowledges a safe-mode request by clearing CMD, which
         // amdgpu polls for (`gfx_v12_0_set_safe_mode`, gfx_v12_0.c:4043).
         if addr == reg_addr(BASE_GC, gc::RLC_SAFE_MODE) {
-            self.regs.insert(addr, val & !gc::RLC_SAFE_MODE_CMD.1);
+            self.regs.insert(addr, val & !gc::RLC_SAFE_MODE_CMD.mask());
         }
 
         if addr == reg_addr(BASE_GC, gc::SH_MEM_BASES) {
@@ -143,14 +143,15 @@ impl OracleState {
                 .regs
                 .get(&reg_addr(BASE_GC, gc::GRBM_GFX_CNTL))
                 .unwrap_or(&0);
-            let vmid = ((grbm & gc::GRBM_GFX_CNTL_VMID.1) >> gc::GRBM_GFX_CNTL_VMID.0) as usize;
+            let vmid =
+                ((grbm & gc::GRBM_GFX_CNTL_VMID.mask()) >> gc::GRBM_GFX_CNTL_VMID.shift()) as usize;
             if vmid < 16 {
                 self.sh_mem_bases_by_vmid[vmid] = Some(val);
             }
         }
         // Check `RLC_CP_SCHEDULERS` bit 7 is already set when MES pipes are activated.
         if addr == reg_addr(BASE_GC, gc::CP_MES_CNTL)
-            && (val & gc::CP_MES_CNTL_MES_PIPE0_ACTIVE.1) != 0
+            && (val & gc::CP_MES_CNTL_MES_PIPE0_ACTIVE.mask()) != 0
         {
             let sched = *self
                 .regs
@@ -226,8 +227,10 @@ impl OracleState {
             self.handle_smu_msg(val);
             return;
         }
-        let mm_eng_dist = mh::MMVM_INVALIDATE_ENG1_REQ.1 - mh::MMVM_INVALIDATE_ENG0_REQ.1;
-        let gc_eng_dist = gh::GCVM_INVALIDATE_ENG1_REQ.1 - gh::GCVM_INVALIDATE_ENG0_REQ.1;
+        let mm_eng_dist =
+            mh::MMVM_INVALIDATE_ENG1_REQ.offset() - mh::MMVM_INVALIDATE_ENG0_REQ.offset();
+        let gc_eng_dist =
+            gh::GCVM_INVALIDATE_ENG1_REQ.offset() - gh::GCVM_INVALIDATE_ENG0_REQ.offset();
         if addr == reg_addr(BASE_MMHUB, mh::MMVM_INVALIDATE_ENG0_REQ) + mm_eng_dist * 17 {
             self.regs.insert(
                 reg_addr(BASE_MMHUB, mh::MMVM_INVALIDATE_ENG0_ACK) + mm_eng_dist * 17,
@@ -799,8 +802,9 @@ impl OracleState {
                         PACKET3_NOP => true,
                         PACKET3_INDIRECT_BUFFER => {
                             count == 3
-                                && dw(self, 3)
-                                    .is_some_and(|c| c & PFP_INDIRECT_BUFFER_INHERIT_VMID.2 != 0)
+                                && dw(self, 3).is_some_and(|c| {
+                                    c & PFP_INDIRECT_BUFFER_INHERIT_VMID.1.mask() != 0
+                                })
                         }
                         PACKET3_RELEASE_MEM => count == 7,
                         _ => false,
@@ -868,9 +872,10 @@ impl OracleState {
                     let (Some(va), Some(control)) = (qw(self, 1), dw(self, 3)) else {
                         return rptr;
                     };
-                    let size = ((control & PFP_INDIRECT_BUFFER_IB_SIZE.2)
-                        >> PFP_INDIRECT_BUFFER_IB_SIZE.1) as u64;
-                    let inherits = control & PFP_INDIRECT_BUFFER_INHERIT_VMID.2 != 0;
+                    let size = ((control & PFP_INDIRECT_BUFFER_IB_SIZE.1.mask())
+                        >> PFP_INDIRECT_BUFFER_IB_SIZE.1.shift())
+                        as u64;
+                    let inherits = control & PFP_INDIRECT_BUFFER_INHERIT_VMID.1.mask() != 0;
                     if inherits {
                         let mut nested = 0;
                         let end = self.exec_packets(

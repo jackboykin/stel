@@ -78,6 +78,8 @@
 1 core/src/discovery.rs: replace > with == in parse_ip_table
 1 core/src/discovery.rs: replace > with >= in parse_ip_table
 1 core/src/discovery.rs: replace || with && in discover_device
+1 core/src/error.rs: replace <impl Word for super::reg::RegAt>::word -> u64 with 0
+1 core/src/error.rs: replace <impl Word for super::reg::RegAt>::word -> u64 with 1
 1 core/src/error.rs: replace <impl fmt::Display for Error>::fmt -> fmt::Result with Ok(Default::default())
 1 core/src/error.rs: replace <impl fmt::Display for ErrorKind>::fmt -> fmt::Result with Ok(Default::default())
 3 core/src/fw.rs: replace & with ^ in MesImage<'a>::parse
@@ -119,23 +121,7 @@
 1 core/src/gc/v12_0.rs: replace wait_rlc_autoload -> Result<(), Error> with Ok(())
 3 core/src/gc/v12_0.rs: replace | with & in enable_clock_gating
 1 core/src/gc/v12_0_cb.rs: replace && with || in color_target
-1 core/src/gc/v12_0_cb.rs: replace no_color_target -> ((u8, u32), u32) with ((0, 0), 0)
-1 core/src/gc/v12_0_cb.rs: replace no_color_target -> ((u8, u32), u32) with ((0, 0), 1)
-1 core/src/gc/v12_0_cb.rs: replace no_color_target -> ((u8, u32), u32) with ((0, 1), 0)
-1 core/src/gc/v12_0_cb.rs: replace no_color_target -> ((u8, u32), u32) with ((0, 1), 1)
-1 core/src/gc/v12_0_cb.rs: replace no_color_target -> ((u8, u32), u32) with ((1, 0), 0)
-1 core/src/gc/v12_0_cb.rs: replace no_color_target -> ((u8, u32), u32) with ((1, 0), 1)
-1 core/src/gc/v12_0_cb.rs: replace no_color_target -> ((u8, u32), u32) with ((1, 1), 0)
-1 core/src/gc/v12_0_cb.rs: replace no_color_target -> ((u8, u32), u32) with ((1, 1), 1)
 1 core/src/gc/v12_0_cb.rs: replace || with && in color_target
-1 core/src/gc/v12_0_db.rs: replace no_depth_target -> [((u8, u32), u32); 4] with [((0, 0), 0); 4]
-1 core/src/gc/v12_0_db.rs: replace no_depth_target -> [((u8, u32), u32); 4] with [((0, 0), 1); 4]
-1 core/src/gc/v12_0_db.rs: replace no_depth_target -> [((u8, u32), u32); 4] with [((0, 1), 0); 4]
-1 core/src/gc/v12_0_db.rs: replace no_depth_target -> [((u8, u32), u32); 4] with [((0, 1), 1); 4]
-1 core/src/gc/v12_0_db.rs: replace no_depth_target -> [((u8, u32), u32); 4] with [((1, 0), 0); 4]
-1 core/src/gc/v12_0_db.rs: replace no_depth_target -> [((u8, u32), u32); 4] with [((1, 0), 1); 4]
-1 core/src/gc/v12_0_db.rs: replace no_depth_target -> [((u8, u32), u32); 4] with [((1, 1), 0); 4]
-1 core/src/gc/v12_0_db.rs: replace no_depth_target -> [((u8, u32), u32); 4] with [((1, 1), 1); 4]
 1 core/src/gc/v12_0_rsrc.rs: delete match arm SWIZZLE_0 in sel
 1 core/src/gc/v12_0_rsrc.rs: delete match arm SWIZZLE_1 in sel
 1 core/src/gc/v12_0_rsrc.rs: replace != with == in vertex_buffer
@@ -267,18 +253,17 @@
 1 core/src/nbif/v6_3_1.rs: replace | with & in enable_pci_memory_and_master
 2 core/src/nbif/v6_3_1.rs: replace | with & in set_bus_master
 1 core/src/platform.rs: replace + with * in DmaBuf::zero
-1 core/src/platform.rs: replace + with - in rreg32
-1 core/src/platform.rs: replace + with - in wreg32
-1 core/src/platform.rs: replace << with >> in rreg32
-1 core/src/platform.rs: replace << with >> in wreg32
+1 core/src/platform.rs: replace + with - in in_window
+1 core/src/platform.rs: replace << with >> in point_index
 1 core/src/platform.rs: replace == with != in DmaBuf::is_empty
-1 core/src/platform.rs: replace >> with << in rreg32
-1 core/src/platform.rs: replace >> with << in wreg32
+1 core/src/platform.rs: replace >> with << in point_index
 1 core/src/platform.rs: replace DmaBuf::check_span -> Result<(), Error> with Ok(())
 1 core/src/platform.rs: replace DmaBuf::is_empty -> bool with false
 1 core/src/platform.rs: replace DmaBuf::is_empty -> bool with true
 1 core/src/platform.rs: replace DmaBuf::zero -> Result<(), Error> with Ok(())
 1 core/src/platform.rs: replace flush_mmio_read with ()
+1 core/src/platform.rs: replace in_window -> bool with true
+1 core/src/platform.rs: replace point_index with ()
 1 core/src/platform.rs: replace || with && in DmaBuf::check_span
 1 core/src/platform.rs: replace || with && in DmaBuf::is_empty
 1 core/src/pm4.rs: replace % with / in Ring::submit
@@ -335,9 +320,7 @@
 2 core/src/pm4.rs: replace || with && in Pm4Builder<'a>::indirect_buffer
 1 core/src/pm4.rs: replace || with && in Pm4Builder<'a>::write_data
 2 core/src/pm4.rs: replace || with && in Ring::submit
-1 core/src/props.rs: replace < with <= in IpTable::reg_offset
 1 core/src/props.rs: replace == with != in IsaCaps::from_gc_version
-1 core/src/props.rs: replace match guard idx < entry.num_bases as usize with true in IpTable::reg_offset
 1 core/src/psp/v14_0.rs: delete match arm Some(IpVersion{major:14, minor:0, revision:2,}) in PspContext::query_fw_reserves
 1 core/src/psp/v14_0.rs: replace != with == in PspContext::bootloader_load_sos
 1 core/src/psp/v14_0.rs: replace & with ^ in PspContext::bootloader_load_sos
