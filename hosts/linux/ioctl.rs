@@ -9,7 +9,7 @@ use kernel::drm::ioctl::{IOWR, RENDER_ALLOW};
 use kernel::prelude::*;
 use kernel::uaccess::{UserPtr, UserSlice};
 
-use super::card::{self, Card, Open, SubmitTry, errno};
+use super::card::{self, Card, DrmDevice, DrmFile, Open, SubmitTry, errno};
 use super::stel::error::{Error, ErrorKind};
 use super::stel::mem::BLOCK_SIZE;
 use super::stel::pm4::IndirectBuffer;
@@ -23,32 +23,31 @@ const RING_FULL_WAIT_NS: u64 = 5_000_000_000;
 /// Maximum indirect buffers accepted per `SUBMIT` (matches `Ring::submit`).
 const MAX_SUBMIT_IBS: usize = 2046;
 
-#[allow(improper_ctypes)]
 unsafe extern "C" {
-    fn stel_glue_card(dev: *mut bindings::drm_device) -> *mut Card;
-    fn stel_glue_open(file: *mut bindings::drm_file) -> *mut Open;
+    fn stel_glue_card(dev: *mut DrmDevice) -> *mut c_void;
+    fn stel_glue_open(file: *mut DrmFile) -> *mut c_void;
     fn stel_glue_bo_create(
-        file: *mut bindings::drm_file,
+        file: *mut DrmFile,
         count: u32,
         contiguous: bool,
         handle: *mut u32,
     ) -> c_int;
     fn stel_glue_bo_lookup(
-        file: *mut bindings::drm_file,
+        file: *mut DrmFile,
         handle: u32,
         key: *mut u64,
         map_offset: *mut u64,
         count: *mut u32,
     ) -> c_int;
     fn stel_glue_wait(
-        dev: *mut bindings::drm_device,
+        dev: *mut DrmDevice,
         fence_bo: *mut c_void,
         fence_vram: u64,
         value: u64,
         timeout_ns: u64,
     ) -> i64;
     fn stel_glue_sync_file(
-        dev: *mut bindings::drm_device,
+        dev: *mut DrmDevice,
         fence_bo: *mut c_void,
         fence_vram: u64,
         value: u64,
@@ -88,14 +87,14 @@ fn finish(r: Result<(), Error>, err: &mut WireError) -> c_int {
 /// # Safety
 /// `dev` and `file` are the drm core's, for the call's duration.
 unsafe fn parts<'a>(
-    dev: *mut bindings::drm_device,
-    file: *mut bindings::drm_file,
+    dev: *mut DrmDevice,
+    file: *mut DrmFile,
 ) -> (&'a Card, &'a Open) {
     // SAFETY: glue.c sets both before the device registers and the file opens.
     unsafe {
         (
-            card::from_c(stel_glue_card(dev)),
-            card::open_from_c(stel_glue_open(file)),
+            card::from_c(stel_glue_card(dev).cast()),
+            card::open_from_c(stel_glue_open(file).cast()),
         )
     }
 }
@@ -130,7 +129,7 @@ fn info(c: &Card, r: &mut Info) -> Result<(), Error> {
 fn placement(
     c: &Card,
     o: &Open,
-    file: *mut bindings::drm_file,
+    file: *mut DrmFile,
     handle: u32,
 ) -> Result<Placement, Error> {
     let (mut key, mut map_offset, mut count) = (0u64, 0u64, 0u32);
@@ -148,7 +147,7 @@ fn placement(
     })
 }
 
-fn alloc(c: &Card, o: &Open, file: *mut bindings::drm_file, r: &mut Alloc) -> Result<(), Error> {
+fn alloc(c: &Card, o: &Open, file: *mut DrmFile, r: &mut Alloc) -> Result<(), Error> {
     if r.bytes == 0 || (r.flags & !wire::ALLOC_CONTIGUOUS) != 0 {
         return Err(ErrorKind::InvalidArgument.at("alloc args", r.bytes, r.flags));
     }
@@ -168,7 +167,7 @@ fn alloc(c: &Card, o: &Open, file: *mut bindings::drm_file, r: &mut Alloc) -> Re
 fn queue_create(
     c: &Card,
     o: &Open,
-    file: *mut bindings::drm_file,
+    file: *mut DrmFile,
     r: &mut QueueCreate,
 ) -> Result<(), Error> {
     let (id, fence_offset) = card::queue_create(c, o, file)?;
@@ -181,7 +180,7 @@ fn queue_create(
 fn submit(
     c: &Card,
     o: &Open,
-    dev: *mut bindings::drm_device,
+    dev: *mut DrmDevice,
     r: &mut Submit,
 ) -> Result<(), (Option<Error>, c_int)> {
     r.check_unfilled().map_err(|e| {
@@ -280,7 +279,7 @@ fn submit(
 fn wait(
     c: &Card,
     o: &Open,
-    dev: *mut bindings::drm_device,
+    dev: *mut DrmDevice,
     r: &mut Wait,
 ) -> Result<(), (Option<Error>, c_int)> {
     r.check_unfilled().map_err(|e| {
@@ -309,7 +308,7 @@ fn wait(
 fn sync_file(
     c: &Card,
     o: &Open,
-    dev: *mut bindings::drm_device,
+    dev: *mut DrmDevice,
     r: &mut SyncFile,
 ) -> Result<(), Error> {
     let fence = card::queue_fence(c, o, r.id)?;
@@ -337,6 +336,7 @@ macro_rules! handler {
         ) -> c_int {
             // SAFETY: the drm core copied in a record of this call's size.
             let $r = unsafe { &mut *data.cast::<$rec>() };
+            let ($dev, $file) = ($dev.cast::<DrmDevice>(), $file.cast::<DrmFile>());
             // SAFETY: the drm core passes its device and file.
             let ($c, $o) = unsafe { parts($dev, $file) };
             let _ = (&$c, &$o, &$dev, &$file);
@@ -379,6 +379,7 @@ unsafe extern "C" fn do_submit(
 ) -> c_int {
     // SAFETY: the drm core copied in a `Submit` record.
     let r = unsafe { &mut *data.cast::<Submit>() };
+    let (dev, file) = (dev.cast::<DrmDevice>(), file.cast::<DrmFile>());
     // SAFETY: the drm core passes its device and file.
     let (c, o) = unsafe { parts(dev, file) };
     match submit(c, o, dev, r) {
@@ -404,6 +405,7 @@ unsafe extern "C" fn do_wait(
 ) -> c_int {
     // SAFETY: the drm core copied in a `Wait` record.
     let r = unsafe { &mut *data.cast::<Wait>() };
+    let (dev, file) = (dev.cast::<DrmDevice>(), file.cast::<DrmFile>());
     // SAFETY: the drm core passes its device and file.
     let (c, o) = unsafe { parts(dev, file) };
     match wait(c, o, dev, r) {

@@ -30,16 +30,28 @@ use super::stel::vm::{AddressSpace, MemType};
 const STEL_IRQ_FENCE: u32 = 1 << 0;
 const STEL_IRQ_FAULT: u32 = 1 << 2;
 
-#[allow(improper_ctypes)]
+/// The drm core's `struct drm_device`: a handle glue.c is handed back, never
+/// looked into from here.
+#[repr(C)]
+pub(crate) struct DrmDevice {
+    _opaque: [u8; 0],
+}
+
+/// The drm core's `struct drm_file`, likewise.
+#[repr(C)]
+pub(crate) struct DrmFile {
+    _opaque: [u8; 0],
+}
+
 unsafe extern "C" {
-    fn stel_glue_schedule_reset(dev: *mut bindings::drm_device);
+    fn stel_glue_schedule_reset(dev: *mut DrmDevice);
     fn stel_glue_fence_bo_create(
-        file: *mut bindings::drm_file,
+        file: *mut DrmFile,
         block_out: *mut u32,
         map_offset: *mut u64,
         bo_out: *mut *mut c_void,
     ) -> c_int;
-    fn stel_glue_fence_bo_release(file: *mut bindings::drm_file, bo_ptr: *mut c_void, leak: bool);
+    fn stel_glue_fence_bo_release(file: *mut DrmFile, bo_ptr: *mut c_void, leak: bool);
     fn stel_glue_fence_bo_get(bo_ptr: *mut c_void);
     fn stel_glue_fence_bo_put(bo_ptr: *mut c_void);
 }
@@ -117,7 +129,7 @@ pub(crate) struct Card {
     props: UnsafeCell<MaybeUninit<DeviceProps>>,
     irq: UnsafeCell<Option<IrqHandler>>,
     pdev: *mut bindings::pci_dev,
-    drm: *mut bindings::drm_device,
+    drm: *mut DrmDevice,
     bars: Bars,
 }
 
@@ -299,7 +311,7 @@ fn bring_up_into(
 #[unsafe(no_mangle)]
 extern "C" fn stel_card_bring_up(
     pdev: *mut bindings::pci_dev,
-    drm: *mut bindings::drm_device,
+    drm: *mut DrmDevice,
     b: *const CBars,
 ) -> *mut Card {
     // SAFETY: glue.c passes its bars, mapped for the card's lifetime.
@@ -567,7 +579,7 @@ extern "C" fn stel_open_new(p: *mut Card) -> *mut Open {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn stel_open_quiesce(p: *mut Card, o: *mut Open, file: *mut bindings::drm_file) {
+extern "C" fn stel_open_quiesce(p: *mut Card, o: *mut Open, file: *mut DrmFile) {
     let mut release: [(Option<*mut c_void>, bool); MAX_QUEUES] = [(None, false); MAX_QUEUES];
     {
         let c = card(p);
@@ -627,7 +639,7 @@ extern "C" fn stel_open_quiesce(p: *mut Card, o: *mut Open, file: *mut bindings:
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn stel_open_free(p: *mut Card, o: *mut Open, file: *mut bindings::drm_file) {
+extern "C" fn stel_open_free(p: *mut Card, o: *mut Open, file: *mut DrmFile) {
     stel_open_quiesce(p, o, file);
     // SAFETY: `o` came from `KBox::into_raw` in `stel_open_new`, and glue.c
     // calls this once, after every handle of the file is closed.
@@ -773,7 +785,7 @@ extern "C" fn stel_open_unmap(p: *mut Card, o: *mut Open, key: u64) -> c_int {
 pub(crate) fn queue_create(
     card: &Card,
     o: &Open,
-    file: *mut bindings::drm_file,
+    file: *mut DrmFile,
 ) -> Result<(u32, u64), Error> {
     let (mut block, mut map_offset, mut bo_ptr) = (0u32, 0u64, core::ptr::null_mut());
     // SAFETY: `file` is the ioctl's open file; outputs are writable.
@@ -814,7 +826,7 @@ pub(crate) fn queue_create(
 pub(crate) fn queue_destroy(
     card: &Card,
     o: &Open,
-    file: *mut bindings::drm_file,
+    file: *mut DrmFile,
     id: u32,
 ) -> Result<(), Error> {
     let outcome = card.with_open(
