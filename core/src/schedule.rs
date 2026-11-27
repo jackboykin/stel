@@ -24,6 +24,7 @@ use super::mock::MockPlatform;
 use super::nbif::v6_3_1_regs::AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START;
 use super::platform::{Platform, ring_doorbell};
 use super::pm4::{MAX_GFX_QUEUE_SLOTS, Pm4Builder, Ring};
+use super::pm4_defs::{PACKET_TYPE3, PACKET3_NOP};
 use super::vm::{AddressSpace, MemType};
 
 const MAX_CLIENTS: usize = 4;
@@ -551,6 +552,13 @@ impl World {
                 }
             }
         }
+        // Every packet the gpu took from a ring is one the core writes
+        // there: a nop, a buffer that inherits its queue's vmid, the fence.
+        if let Some(&(at, header)) = p.bad_ring_headers().first() {
+            return Err(format!(
+                "the gpu took header {header:x} from a ring, at dword {at}"
+            ));
+        }
         // What the card reads of vram has been flushed to it.
         if let Some(at) = p.read_early() {
             return Err(format!(
@@ -797,9 +805,21 @@ fn each_invariant_refuses_what_it_forbids() {
     let queue = world.clients[0].as_ref().unwrap().queues[0].ring.queue();
     let (next, doorbell) = (16, (AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START + 5) << 1);
     let p = world.dev.platform();
-    p.vram_write32(queue.ring_vram() + next * 4, 0).unwrap();
+    let nop = (PACKET_TYPE3 << 30) | (14 << 16) | (PACKET3_NOP << 8);
+    p.vram_write32(queue.ring_vram() + next * 4, nop).unwrap();
     ring_doorbell(p, doorbell, next + 16).unwrap();
     broken(&mut world, "not yet flushed");
+
+    // A packet in a ring that the core would not have written.
+    let mut world = small_world();
+    let queue = world.clients[0].as_ref().unwrap().queues[0].ring.queue();
+    let (next, doorbell) = (16, (AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START + 5) << 1);
+    let p = world.dev.platform();
+    p.vram_write32(queue.ring_vram() + next * 4, 0x1234_5678)
+        .unwrap();
+    world.dev.flush_hdp().unwrap();
+    ring_doorbell(p, doorbell, next + 16).unwrap();
+    broken(&mut world, "from a ring");
 
     // A space that maps another block than it was given.
     let mut world = small_world();
