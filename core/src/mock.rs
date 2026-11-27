@@ -336,6 +336,11 @@ pub struct MockPlatform {
     state: Rc<RefCell<OracleState>>,
 }
 
+/// More calls than any test makes of the card. A driver that loops without
+/// end is stopped here, before the model's record of it fills the machine.
+const CALLS_BOUND: usize = 1 << 22;
+const ENDLESS: &str = "the driver made more calls than any test asks of the card";
+
 /// The byte at vram offset `offset`, for a test that reaches where the
 /// model, not the driver, says something is.
 pub fn vram_at(offset: u64) -> VramAt {
@@ -344,7 +349,9 @@ pub fn vram_at(offset: u64) -> VramAt {
 
 impl MockPlatform {
     fn note(&self, space: char, at: u64, val: u64) {
-        self.state.borrow_mut().trace.push((space, at, val));
+        let mut st = self.state.borrow_mut();
+        assert!(st.trace.len() < CALLS_BOUND, "{ENDLESS}");
+        st.trace.push((space, at, val));
     }
 
     /// Counts a call the host can fail, and fails the one `fail_at` chose.
@@ -388,6 +395,7 @@ impl MockPlatform {
         }
         let n = st.writes;
         st.writes += 1;
+        assert!(st.write_log.len() < CALLS_BOUND, "{ENDLESS}");
         st.write_log.push((call, at, val));
         let drop = st.drop_at == Some(n);
         if drop {
