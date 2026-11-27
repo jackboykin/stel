@@ -546,31 +546,21 @@ impl Ring {
         }
 
         let ring_base = self.queue.ring_vram();
-        let mask = RING_DWORDS - 1;
         let mut wptr = self.wptr;
-        let mut emit = |words: &[u32]| -> Result<(), Error> {
-            for &dw in words {
-                p.vram_write32(ring_base + (wptr & mask) * 4, dw)?;
-                wptr += 1;
-            }
-            Ok(())
-        };
         for u in 0..units {
+            let mut buf = [0u32; UNIT_DWORDS as usize];
+            let mut unit = Pm4Builder::new(&mut buf);
             for slot in 0..2 {
-                if let Some(ib) = ibs.get(u * 2 + slot) {
-                    let mut pkt_buf = [0u32; 4];
-                    let mut pkt = Pm4Builder::new(&mut pkt_buf);
-                    pkt.indirect_buffer(ib.va, ib.dwords)?;
-                    emit(pkt.dwords())?;
-                } else {
-                    emit(&NOP4)?;
+                match ibs.get(u * 2 + slot) {
+                    Some(ib) => unit.indirect_buffer(ib.va, ib.dwords)?,
+                    None => NOP4.iter().try_for_each(|&dw| unit.push(dw))?,
                 }
             }
-            if u + 1 == units {
-                emit(tail.dwords())?;
-            } else {
-                emit(&NOP8)?;
-            }
+            let end = if u + 1 == units { tail.dwords() } else { &NOP8 };
+            end.iter().try_for_each(|&dw| unit.push(dw))?;
+            // A unit never straddles the ring's end, since it divides the ring.
+            p.vram_write_dwords(ring_base + (wptr % RING_DWORDS) * 4, unit.dwords())?;
+            wptr += UNIT_DWORDS;
         }
 
         p.vram_write64(self.queue.wptr_vram(), wptr)?;

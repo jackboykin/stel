@@ -77,7 +77,12 @@ pub trait Platform {
 
     fn vram_size(&self) -> u64;
     fn vram_read32(&self, byte_offset: u64) -> Result<u32, Error>;
-    fn vram_write32(&self, byte_offset: u64, val: u32) -> Result<(), Error>;
+    /// Write `src` from `byte_offset` on, each dword as one write: the card
+    /// sees each whole or not at all, never a part of one.
+    fn vram_write_dwords(&self, byte_offset: u64, src: &[u32]) -> Result<(), Error>;
+    fn vram_write32(&self, byte_offset: u64, val: u32) -> Result<(), Error> {
+        self.vram_write_dwords(byte_offset, &[val])
+    }
     fn vram_read64(&self, byte_offset: u64) -> Result<u64, Error>;
     fn vram_write64(&self, byte_offset: u64, val: u64) -> Result<(), Error>;
     fn vram_read_bytes(&self, byte_offset: u64, dst: &mut [u8]) -> Result<(), Error>;

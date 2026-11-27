@@ -1059,18 +1059,20 @@ impl Platform for MockPlatform {
         Ok(st.cpu_u32_vram(byte_offset))
     }
 
-    fn vram_write32(&self, byte_offset: u64, val: u32) -> Result<(), Error> {
-        self.fault("vram_write32")?;
-        self.note('v', byte_offset, val as u64);
+    fn vram_write_dwords(&self, byte_offset: u64, src: &[u32]) -> Result<(), Error> {
+        self.fault("vram_write_dwords")?;
+        let len = src.len() as u64 * 4;
         let mut st = self.state.borrow_mut();
-        let o = byte_offset as usize;
-        if o + 4 > st.vram.len() {
-            return Err(ErrorKind::InvalidArgument.at("mock access", o, 0u8));
+        if byte_offset + len > st.vram.len() as u64 {
+            return Err(ErrorKind::InvalidArgument.at("mock access", byte_offset, len));
         }
-        st.tlb_before_other_write(byte_offset, 4);
-        st.staging.wrote(byte_offset, 4);
-        st.torn_before_write(byte_offset, 4);
-        st.write_u32_vram(byte_offset, val);
+        st.tlb_before_other_write(byte_offset, len);
+        st.staging.wrote(byte_offset, len);
+        st.torn_before_write(byte_offset, len);
+        for (at, &dw) in (byte_offset..).step_by(4).zip(src) {
+            st.trace.push(('v', at, dw as u64));
+            st.write_u32_vram(at, dw);
+        }
         Ok(())
     }
 

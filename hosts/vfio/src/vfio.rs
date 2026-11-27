@@ -359,9 +359,12 @@ impl Platform for VfioPlatform {
         Ok(unsafe { ptr::read_volatile(self.vram_bar.ptr.add(off).cast::<u32>()) })
     }
 
-    fn vram_write32(&self, byte_offset: u64, val: u32) -> Result<(), Error> {
-        let off = check_range(byte_offset, 4, self.vram_bar.size)?;
-        unsafe { ptr::write_volatile(self.vram_bar.ptr.add(off).cast::<u32>(), val) };
+    fn vram_write_dwords(&self, byte_offset: u64, src: &[u32]) -> Result<(), Error> {
+        let off = check_range(byte_offset, src.len() * 4, self.vram_bar.size)?;
+        let at = unsafe { self.vram_bar.ptr.add(off).cast::<u32>() };
+        for (i, &dw) in src.iter().enumerate() {
+            unsafe { ptr::write_volatile(at.add(i), dw) };
+        }
         Ok(())
     }
 

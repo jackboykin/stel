@@ -207,10 +207,12 @@ impl Platform for Kp {
         self.bars.vram_read32(byte_offset)
     }
 
-    fn vram_write32(&self, byte_offset: u64, val: u32) -> Result<(), Error> {
-        let at = self.bars.vram_at(byte_offset, 4)?;
-        // SAFETY: `vram_at` checked the span.
-        unsafe { ptr::write_volatile(at.cast::<u32>(), val) };
+    fn vram_write_dwords(&self, byte_offset: u64, src: &[u32]) -> Result<(), Error> {
+        let at = self.bars.vram_at(byte_offset, src.len() * 4)?.cast::<u32>();
+        for (i, &dw) in src.iter().enumerate() {
+            // SAFETY: `vram_at` checked the span.
+            unsafe { ptr::write_volatile(at.add(i), dw) };
+        }
         Ok(())
     }
 
