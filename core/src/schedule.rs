@@ -219,7 +219,13 @@ impl World {
                 let (q, m) = (pick("queue", queues), pick("mem", mems));
                 for i in 0..burst as u64 {
                     let word = draw(seed, "word", step << 8 | i);
-                    self.write(c, step, q, m, word);
+                    // Now and then a submission of many buffers, enough
+                    // that two in flight fill a ring, or more than one takes.
+                    let buffers = match draw(seed, "buffers", step << 8 | i) % (16 * 2048) {
+                        n if n < 2048 => 1 + n as usize,
+                        _ => 1,
+                    };
+                    self.write(c, step, q, m, word, buffers);
                 }
             }
             28 if queues > 0 => self.empty(c, step, pick("queue", queues)),
@@ -462,7 +468,8 @@ impl World {
     }
 
     /// Have the gpu write `words` at `to` in the client's space, from an
-    /// indirect buffer the cpu writes into the first block of `mem`.
+    /// indirect buffer the cpu writes into the first block of `mem` and
+    /// submits `buffers` times over.
     fn submit(
         &mut self,
         c: usize,
@@ -470,6 +477,7 @@ impl World {
         m: usize,
         to: u64,
         words: &[u32],
+        buffers: usize,
     ) -> Result<u64, ErrorKind> {
         let client = self.clients[c].as_mut().expect("live");
         let queue = &client.queues[q];
@@ -484,10 +492,13 @@ impl World {
             p.vram_write32(ib_at + i as u64 * 4, word)
                 .map_err(|e| e.kind)?;
         }
-        let ibs = [IndirectBuffer {
-            va: ib_va,
-            dwords: ib.dwords().len() as u32,
-        }];
+        let ibs = vec![
+            IndirectBuffer {
+                va: ib_va,
+                dwords: ib.dwords().len() as u32,
+            };
+            buffers
+        ];
         client.queues[q]
             .ring
             .submit(p, &self.dev.props().ips, &ibs)
@@ -496,14 +507,14 @@ impl World {
 
     /// A well-behaved submission: one word into the client's own memory,
     /// which the cpu then reads back.
-    fn write(&mut self, c: usize, step: u64, q: usize, m: usize, word: u64) {
+    fn write(&mut self, c: usize, step: u64, q: usize, m: usize, word: u64, buffers: usize) {
         let client = self.clients[c].as_ref().expect("live");
         let (slot, honest) = (client.queues[q].slot, client.queues[q].seen.is_some());
         let mem = &client.mems[m];
         let offset = DATA_AT + (u64::from(slot) * DATA_WORDS + (word >> 32) % DATA_WORDS) * 4;
         let (va, at) = (mem.va + offset, mem.blocks[0] + offset);
         let value = word as u32;
-        let result = self.submit(c, q, m, va, &[value]);
+        let result = self.submit(c, q, m, va, &[value], buffers);
         match result {
             Ok(seq) if honest => self.pending.push(Pending {
                 slot,
@@ -518,7 +529,7 @@ impl World {
         }
         let _ = writeln!(
             self.log,
-            "{step}: submit {c} {value:x} to {va:x}: {result:?}"
+            "{step}: submit {c} {value:x} to {va:x} in {buffers}: {result:?}"
         );
     }
 
@@ -529,7 +540,7 @@ impl World {
             .ring
             .queue()
             .fence_va();
-        let result = self.submit(c, q, m, fence, &[u32::MAX, u32::MAX]);
+        let result = self.submit(c, q, m, fence, &[u32::MAX, u32::MAX], 1);
         self.clients[c].as_mut().expect("live").queues[q].seen = None;
         let _ = writeln!(self.log, "{step}: forge {c} fence: {result:?}");
     }
@@ -836,7 +847,7 @@ fn small_world() -> World {
     world.open(0);
     world.alloc(0, 1, 2, false);
     world.queue(0, 2, 5);
-    world.write(0, 3, 0, 0, 0x0000_0003_1234_5678);
+    world.write(0, 3, 0, 0, 0x0000_0003_1234_5678, 1);
     world.dev.platform().run_gpu();
     world.check().expect("a sound world");
     world
@@ -949,7 +960,7 @@ fn each_invariant_refuses_what_it_forbids() {
     // A submission the fence says is done that never ran, as a core that
     // lost one would leave it.
     let mut world = small_world();
-    world.write(0, 4, 0, 0, 0x0000_0009_0bad_f00d);
+    world.write(0, 4, 0, 0, 0x0000_0009_0bad_f00d, 1);
     let ring = &world.clients[0].as_ref().unwrap().queues[0].ring;
     let (fence, submitted) = (ring.queue().fence_vram(), ring.submitted());
     world.dev.platform().vram_write64(fence, submitted).unwrap();
