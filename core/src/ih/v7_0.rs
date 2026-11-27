@@ -157,7 +157,7 @@ pub fn init<P: Platform>(
     let wptr_off = match carver.alloc_page(vram) {
         Ok(o) => o,
         Err(e) => {
-            carver.free_pages(vram, ring_off, 1);
+            carver.free_page(vram, ring_off);
             return Err(e);
         }
     };

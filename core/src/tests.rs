@@ -93,7 +93,7 @@ fn vram_bitmap_reservations_exhaustion_and_carver_reclaim() {
     }
     assert_eq!(vram.free_blocks(), 10);
     for p in pages {
-        carver.free_pages(&mut vram, p, 1);
+        carver.free_page(&mut vram, p);
     }
     assert_eq!(vram.free_blocks(), 12);
 

@@ -839,7 +839,7 @@ fn alloc_pipe<P: Platform>(
             Ok(off) => pages[i] = off,
             Err(e) => {
                 for &prev in &pages[..i] {
-                    carver.free_pages(vram, prev, 1);
+                    carver.free_page(vram, prev);
                 }
                 return Err(e);
             }
@@ -880,7 +880,7 @@ fn free_pipe(vram: &mut BlockAllocator, carver: &mut PageCarver, ps: &MesPipeSta
     ];
     for off in pages {
         if off != 0 {
-            carver.free_pages(vram, off, 1);
+            carver.free_page(vram, off);
         }
     }
 }

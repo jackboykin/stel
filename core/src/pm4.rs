@@ -627,7 +627,7 @@ impl GfxQueue {
         let gang_ctx_vram = match ctx.carver.alloc_page(ctx.vram) {
             Ok(o) => o,
             Err(e) => {
-                ctx.carver.free_pages(ctx.vram, mqd_vram, 1);
+                ctx.carver.free_page(ctx.vram, mqd_vram);
                 space.release_va(base_va, 1);
                 return Err(e);
             }
@@ -635,8 +635,8 @@ impl GfxQueue {
         let ptb_vram = match ctx.carver.alloc_page(ctx.vram) {
             Ok(o) => o,
             Err(e) => {
-                ctx.carver.free_pages(ctx.vram, gang_ctx_vram, 1);
-                ctx.carver.free_pages(ctx.vram, mqd_vram, 1);
+                ctx.carver.free_page(ctx.vram, gang_ctx_vram);
+                ctx.carver.free_page(ctx.vram, mqd_vram);
                 space.release_va(base_va, 1);
                 return Err(e);
             }
@@ -649,9 +649,9 @@ impl GfxQueue {
         {
             // The table never hung from the space: its last write is the
             // entry that hangs it.
-            ctx.carver.free_pages(ctx.vram, ptb_vram, 1);
-            ctx.carver.free_pages(ctx.vram, gang_ctx_vram, 1);
-            ctx.carver.free_pages(ctx.vram, mqd_vram, 1);
+            ctx.carver.free_page(ctx.vram, ptb_vram);
+            ctx.carver.free_page(ctx.vram, gang_ctx_vram);
+            ctx.carver.free_page(ctx.vram, mqd_vram);
             space.release_va(base_va, 1);
             return Err(e);
         }
@@ -673,9 +673,9 @@ impl GfxQueue {
                 .revoke(ctx.p, ctx.ips, ctx.gmc, space, base_va, 1)
                 .is_ok()
             {
-                ctx.carver.free_pages(ctx.vram, ptb_vram, 1);
-                ctx.carver.free_pages(ctx.vram, gang_ctx_vram, 1);
-                ctx.carver.free_pages(ctx.vram, mqd_vram, 1);
+                ctx.carver.free_page(ctx.vram, ptb_vram);
+                ctx.carver.free_page(ctx.vram, gang_ctx_vram);
+                ctx.carver.free_page(ctx.vram, mqd_vram);
             }
             return Err(e);
         }
@@ -748,9 +748,9 @@ impl GfxQueue {
         space.note_queue_removed();
         (ctx.mes).revoke(ctx.p, ctx.ips, ctx.gmc, space, self.base_va, 1)?;
 
-        ctx.carver.free_pages(ctx.vram, self.gang_ctx_vram, 1);
-        ctx.carver.free_pages(ctx.vram, self.mqd_vram, 1);
-        ctx.carver.free_pages(ctx.vram, self.ptb_vram, 1);
+        ctx.carver.free_page(ctx.vram, self.gang_ctx_vram);
+        ctx.carver.free_page(ctx.vram, self.mqd_vram);
+        ctx.carver.free_page(ctx.vram, self.ptb_vram);
         Ok(self.mem_block)
     }
 }

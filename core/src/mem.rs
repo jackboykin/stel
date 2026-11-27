@@ -223,64 +223,46 @@ impl PageCarver {
         }
     }
 
+    /// One free 4 KiB page: of a block already carved while one has room,
+    /// then of a block taken from `vram`.
     pub fn alloc_page(&mut self, vram: &mut BlockAllocator) -> Result<u64, Error> {
-        self.alloc_pages(vram, 1)
-    }
-
-    pub fn alloc_pages(&mut self, vram: &mut BlockAllocator, count: usize) -> Result<u64, Error> {
-        if count == 0 || count > PAGES_PER_BLOCK {
-            return Err(ErrorKind::InvalidArgument
-                .at("carved page count", 0u8, count)
-                .want(PAGES_PER_BLOCK));
-        }
-
         for slab in &mut self.slabs {
             if slab.in_use
-                && (slab.free_pages as usize) >= count
-                && let Some(first_page) = find_and_claim_pages(&mut slab.page_bitmap, count)
+                && let Some(page) = claim_page(&mut slab.page_bitmap)
             {
-                slab.free_pages -= count as u16;
-                return Ok(slab.block.offset() + (first_page as u64) * PAGE_SIZE);
+                slab.free_pages -= 1;
+                return Ok(slab.block.offset() + page as u64 * PAGE_SIZE);
             }
         }
-
-        let slot = self.slabs.iter_mut().find(|s| !s.in_use).ok_or(
-            ErrorKind::OutOfVram
-                .at("carved block slots", 0u8, MAX_CARVED_BLOCKS)
-                .want(count),
-        )?;
-        let blk = vram.alloc_block()?;
-        slot.in_use = true;
-        slot.block = blk;
-        slot.page_bitmap = [0; 8];
-        slot.free_pages = PAGES_PER_BLOCK as u16;
-
-        let first_page = find_and_claim_pages(&mut slot.page_bitmap, count)
-            .ok_or(ErrorKind::OutOfVram.at("pages in a fresh block", blk.offset(), count))?;
-        slot.free_pages -= count as u16;
-        Ok(slot.block.offset() + (first_page as u64) * PAGE_SIZE)
+        let unused = self
+            .slabs
+            .iter_mut()
+            .find(|slab| !slab.in_use)
+            .ok_or(ErrorKind::OutOfVram.at("carved block slots", 0u8, MAX_CARVED_BLOCKS))?;
+        let block = vram.alloc_block()?;
+        *unused = CarvedBlock {
+            in_use: true,
+            block,
+            page_bitmap: [1, 0, 0, 0, 0, 0, 0, 0],
+            free_pages: PAGES_PER_BLOCK as u16 - 1,
+        };
+        Ok(block.offset())
     }
 
-    /// Free `count` contiguous 4 KiB pages starting at `vram_offset`.
-    /// When a carved 2 MiB block empties completely it is returned to `vram`.
-    pub fn free_pages(&mut self, vram: &mut BlockAllocator, vram_offset: u64, count: usize) {
-        if count == 0 || !vram_offset.is_multiple_of(PAGE_SIZE) {
+    /// Give back the page at `vram_offset`. A block whose pages are all free
+    /// again returns to `vram`.
+    pub fn free_page(&mut self, vram: &mut BlockAllocator, vram_offset: u64) {
+        if !vram_offset.is_multiple_of(PAGE_SIZE) {
             return;
         }
         let blk_id = (vram_offset >> BLOCK_SHIFT) as u32;
-        let first_page = ((vram_offset & (BLOCK_SIZE - 1)) / PAGE_SIZE) as usize;
-        if first_page + count > PAGES_PER_BLOCK {
-            return;
-        }
+        let page = ((vram_offset & (BLOCK_SIZE - 1)) / PAGE_SIZE) as usize;
         for slab in &mut self.slabs {
             if slab.in_use && slab.block.0 == blk_id {
-                for p in first_page..(first_page + count) {
-                    let w = p / 64;
-                    let m = 1u64 << (p % 64);
-                    if slab.page_bitmap[w] & m != 0 {
-                        slab.page_bitmap[w] &= !m;
-                        slab.free_pages += 1;
-                    }
+                let mask = 1u64 << (page % 64);
+                if slab.page_bitmap[page / 64] & mask != 0 {
+                    slab.page_bitmap[page / 64] &= !mask;
+                    slab.free_pages += 1;
                 }
                 if slab.free_pages as usize == PAGES_PER_BLOCK {
                     let blk = slab.block;
@@ -293,24 +275,13 @@ impl PageCarver {
     }
 }
 
-fn find_and_claim_pages(bitmap: &mut [u64; 8], count: usize) -> Option<usize> {
-    let mut run_start = 0usize;
-    let mut run_len = 0usize;
-    for p in 0..PAGES_PER_BLOCK {
-        let used = (bitmap[p / 64] & (1u64 << (p % 64))) != 0;
-        if !used {
-            if run_len == 0 {
-                run_start = p;
-            }
-            run_len += 1;
-            if run_len == count {
-                for q in run_start..(run_start + count) {
-                    bitmap[q / 64] |= 1u64 << (q % 64);
-                }
-                return Some(run_start);
-            }
-        } else {
-            run_len = 0;
+/// Claim the lowest free page of a carved block's bitmap.
+fn claim_page(bitmap: &mut [u64; 8]) -> Option<usize> {
+    for (w, word) in bitmap.iter_mut().enumerate() {
+        if *word != u64::MAX {
+            let bit = (!*word).trailing_zeros() as usize;
+            *word |= 1 << bit;
+            return Some(w * 64 + bit);
         }
     }
     None

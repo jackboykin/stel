@@ -231,9 +231,9 @@ impl PspContext {
     }
 
     pub(crate) fn free(self, vram: &mut BlockAllocator, carver: &mut PageCarver) {
-        carver.free_pages(vram, self.fence_vram_offset, 1);
-        carver.free_pages(vram, self.cmd_vram_offset, 1);
-        carver.free_pages(vram, self.ring_vram_offset, 1);
+        carver.free_page(vram, self.fence_vram_offset);
+        carver.free_page(vram, self.cmd_vram_offset);
+        carver.free_page(vram, self.ring_vram_offset);
         vram.free_block(self.fw_pri_block);
     }
 

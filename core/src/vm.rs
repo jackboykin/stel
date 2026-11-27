@@ -158,20 +158,20 @@ impl AddressSpace {
     ) -> Result<(), Error> {
         let root_off = carver.alloc_page(vram)?;
         if let Err(e) = p.vram_zero(root_off, PAGE_SIZE as usize) {
-            carver.free_pages(vram, root_off, 1);
+            carver.free_page(vram, root_off);
             return Err(e);
         }
 
         let ctx_off = match carver.alloc_page(vram) {
             Ok(off) => off,
             Err(e) => {
-                carver.free_pages(vram, root_off, 1);
+                carver.free_page(vram, root_off);
                 return Err(e);
             }
         };
         if let Err(e) = p.vram_zero(ctx_off, PAGE_SIZE as usize) {
-            carver.free_pages(vram, ctx_off, 1);
-            carver.free_pages(vram, root_off, 1);
+            carver.free_page(vram, ctx_off);
+            carver.free_page(vram, root_off);
             return Err(e);
         }
 
@@ -188,8 +188,8 @@ impl AddressSpace {
             (&raw mut (*ptr).pt_count).write(1);
             (&raw mut (*ptr).active_queues).write(0);
             if let Err(e) = (*ptr).va.init(VA_WINDOW_BLOCKS as u64 * BLOCK_SIZE) {
-                carver.free_pages(vram, ctx_off, 1);
-                carver.free_pages(vram, root_off, 1);
+                carver.free_page(vram, ctx_off);
+                carver.free_page(vram, root_off);
                 return Err(e);
             }
         }
@@ -355,11 +355,11 @@ impl AddressSpace {
     #[inline(never)]
     pub fn destroy_in_place(&mut self, vram: &mut BlockAllocator, carver: &mut PageCarver) {
         for &off in &self.pt_pages[..self.pt_count] {
-            carver.free_pages(vram, off, 1);
+            carver.free_page(vram, off);
         }
         self.pt_count = 0;
         if self.proc_ctx_vram_offset != 0 {
-            carver.free_pages(vram, self.proc_ctx_vram_offset, 1);
+            carver.free_page(vram, self.proc_ctx_vram_offset);
             self.proc_ctx_vram_offset = 0;
         }
     }
@@ -418,7 +418,7 @@ impl AddressSpace {
         }
         let child_off = carver.alloc_page(vram)?;
         if let Err(e) = p.vram_zero(child_off, PAGE_SIZE as usize) {
-            carver.free_pages(vram, child_off, 1);
+            carver.free_page(vram, child_off);
             return Err(e);
         }
         self.pt_pages[self.pt_count] = child_off;

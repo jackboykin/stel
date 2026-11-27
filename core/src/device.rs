@@ -708,9 +708,9 @@ impl<P: Platform> Device<P> {
             record(ih7::disable(p, ips));
             if let Some(irq) = self.irq.take() {
                 self.carver
-                    .free_pages(&mut self.vram, irq.ring_vram_offset(), 1);
+                    .free_page(&mut self.vram, irq.ring_vram_offset());
                 self.carver
-                    .free_pages(&mut self.vram, irq.wptr_vram_offset(), 1);
+                    .free_page(&mut self.vram, irq.wptr_vram_offset());
             }
         }
         if self.stage >= BringUpStage::PspRing
@@ -731,7 +731,7 @@ impl<P: Platform> Device<P> {
             &mut self.csb_vram,
         ] {
             if *off != 0 {
-                self.carver.free_pages(&mut self.vram, *off, 1);
+                self.carver.free_page(&mut self.vram, *off);
                 *off = 0;
             }
         }
