@@ -12,10 +12,13 @@ use stel_core::gc::v12_0_rsrc::{
 };
 use stel_core::gc::v12_0_surface::{Dim, Tiling};
 
+use stel_core::gc::v12_0_cb::ColorEncoding;
+
 use super::device::Device;
 use super::format_defs::{Format, format};
 use super::handle::{dispatchable, drop_handle, handle, new_handle};
 use super::instance::find_in_chain;
+use super::physical::color_encoding;
 use super::resource::{Buffer, Image};
 use super::vk_defs::*;
 
@@ -24,6 +27,11 @@ pub struct ImageView {
     pub base_level: u32,
     pub base_layer: u32,
     pub last_layer: u32,
+    /// How a colour target holds the view's format, when it can be one. An
+    /// attachment is drawn in its view's format, not its image's: a mutable
+    /// image's views may differ from it (radv's `radv_initialise_color_surface`
+    /// takes `iview->vk.format`).
+    pub color: Option<ColorEncoding>,
     pub sampled: [u32; SQ_IMG_RSRC_DWORDS],
     pub storage: [u32; SQ_IMG_RSRC_DWORDS],
 }
@@ -138,6 +146,7 @@ pub fn image_view(img: &Image, info: &VkImageViewCreateInfo) -> Result<ImageView
         base_level: range.baseMipLevel,
         base_layer: range.baseArrayLayer,
         last_layer: range.baseArrayLayer + layer_count - 1,
+        color: color_encoding(info.format),
         sampled: desc(false),
         storage: desc(true),
     })
@@ -416,7 +425,6 @@ mod tests {
         let image = |dim, tiling, height, layers| Image {
             vk_format: VK_FORMAT_R8G8B8A8_UNORM,
             format: f,
-            color: None,
             depth: None,
             stencil: None,
             width: 64,
@@ -469,7 +477,6 @@ mod tests {
         let img = Image {
             vk_format: VK_FORMAT_R8G8B8A8_SRGB,
             format: f,
-            color: None,
             depth: None,
             stencil: None,
             width: 1000,

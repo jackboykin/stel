@@ -478,7 +478,8 @@ pub unsafe fn rendering(info: &VkRenderingInfo) -> Result<(Rendering, ClearSpec)
         // SAFETY: a view's image is this driver's.
         let img = unsafe { handle::<Image>(v.image) };
         *slot = Some(
-            img.target(v.base_level, (v.base_layer, v.last_layer))
+            v.color
+                .and_then(|f| img.target(f, v.base_level, (v.base_layer, v.last_layer)))
                 .ok_or("a colour attachment that cannot be a target")?,
         );
         if do_clear {
@@ -550,4 +551,70 @@ pub unsafe extern "system" fn cmd_end_rendering(h: VkCommandBuffer) {
     let c = unsafe { cb(h) };
     c.state.rendering = None;
     c.emit(|p| p.graphics_barrier());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::physical::color_encoding;
+    use super::super::resource::{create_image, destroy_image};
+    use super::super::view::{create_image_view, destroy_image_view};
+    use super::*;
+
+    /// A mutable sRGB image drawn through a unorm view is drawn as unorm:
+    /// an attachment's format is its view's (`VkRenderingAttachmentInfo`'s
+    /// `imageView`; radv's colour surface takes `iview->vk.format`).
+    #[test]
+    fn a_colour_target_is_in_its_views_format() {
+        // SAFETY: plain data; the fields below make each a valid create info.
+        let (mut ici, mut vci, mut att, mut ri): (
+            VkImageCreateInfo,
+            VkImageViewCreateInfo,
+            VkRenderingAttachmentInfo,
+            VkRenderingInfo,
+        ) = unsafe { core::mem::zeroed() };
+        ici.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+        ici.imageType = VK_IMAGE_TYPE_2D;
+        ici.format = VK_FORMAT_R8G8B8A8_SRGB;
+        ici.extent = VkExtent3D {
+            width: 64,
+            height: 64,
+            depth: 1,
+        };
+        (ici.mipLevels, ici.arrayLayers, ici.samples) = (1, 1, VK_SAMPLE_COUNT_1_BIT);
+        ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ici.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        let (mut image, mut view) = (0, 0);
+        // SAFETY: valid create infos; the device is not read.
+        unsafe {
+            assert_eq!(create_image(0 as _, &ici, null(), &mut image), VK_SUCCESS);
+            vci.image = image;
+            vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            vci.format = VK_FORMAT_R8G8B8A8_UNORM;
+            vci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            vci.subresourceRange.levelCount = 1;
+            vci.subresourceRange.layerCount = 1;
+            assert_eq!(
+                create_image_view(0 as _, &vci, null(), &mut view),
+                VK_SUCCESS
+            );
+        }
+        att.imageView = view;
+        ri.colorAttachmentCount = 1;
+        ri.pColorAttachments = &att;
+        // SAFETY: the info names this driver's view of its image.
+        let (r, _) = unsafe { rendering(&ri) }.unwrap();
+        assert_eq!(
+            r.colors[0].map(|t| t.format),
+            color_encoding(VK_FORMAT_R8G8B8A8_UNORM)
+        );
+        assert_ne!(
+            color_encoding(VK_FORMAT_R8G8B8A8_UNORM),
+            color_encoding(VK_FORMAT_R8G8B8A8_SRGB)
+        );
+        // SAFETY: made above, used no more.
+        unsafe {
+            destroy_image_view(0 as _, view, null());
+            destroy_image(0 as _, image, null());
+        }
+    }
 }

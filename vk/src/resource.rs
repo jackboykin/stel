@@ -9,7 +9,7 @@ use super::format_defs::{Format, format};
 use super::handle::{drop_handle, handle, new_handle};
 use super::instance::find_in_chain;
 use super::memory::Chunk;
-use super::physical::{MOD_LINEAR, color_encoding, image_format, tiling_of};
+use super::physical::{MOD_LINEAR, image_format, tiling_of};
 use super::vk_defs::*;
 
 pub struct Buffer {
@@ -21,8 +21,6 @@ pub struct Buffer {
 pub struct Image {
     pub vk_format: VkFormat,
     pub format: Format,
-    /// The colour target format, when the image can be one.
-    pub color: Option<ColorEncoding>,
     pub depth: Option<u32>,
     /// Bytes from the image's start to its stencil plane, when it has
     /// stencil (0 for a stencil-only image, whose one plane it is).
@@ -36,14 +34,18 @@ pub struct Image {
 }
 
 impl Image {
-    /// One level and a run of layers of the image bound as a colour target.
-    pub fn target(&self, level: u32, layers: (u32, u32)) -> Option<ColorTarget> {
+    pub fn target(
+        &self,
+        format: ColorEncoding,
+        level: u32,
+        layers: (u32, u32),
+    ) -> Option<ColorTarget> {
         let s = self.layout.surface;
         if !self.plain() {
             return None;
         }
         Some(ColorTarget {
-            format: self.color?,
+            format,
             tiling: s.tiling,
             pitch: self.layout.custom_pitch(),
             width: self.width,
@@ -293,7 +295,6 @@ fn image(info: &VkImageCreateInfo) -> Result<Image, VkResult> {
     Ok(Image {
         vk_format: info.format,
         format: f,
-        color: color_encoding(info.format),
         depth,
         stencil,
         width,
@@ -539,7 +540,6 @@ mod tests {
         let img = Image {
             vk_format: VK_FORMAT_R8_UNORM,
             format: f,
-            color: None,
             depth: None,
             stencil: None,
             width: 256,

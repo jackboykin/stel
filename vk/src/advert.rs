@@ -87,7 +87,7 @@ pub const DEVICE_EXTENSIONS: &[Extension] = &[
     ext(
         VK_KHR_MAINTENANCE_2_EXTENSION_NAME,
         VK_KHR_MAINTENANCE_2_SPEC_VERSION,
-        Unproven,
+        Proven,
     ),
     ext(
         VK_KHR_MAINTENANCE_3_EXTENSION_NAME,
@@ -137,7 +137,7 @@ pub const DEVICE_EXTENSIONS: &[Extension] = &[
     ext(
         VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME,
         VK_KHR_IMAGE_FORMAT_LIST_SPEC_VERSION,
-        Unproven,
+        Proven,
     ),
     ext(
         VK_KHR_ROBUSTNESS_2_EXTENSION_NAME,

@@ -879,6 +879,7 @@ mod tests {
             base_level: 0,
             base_layer: 0,
             last_layer: 0,
+            color: None,
             sampled: [1, 2, 3, 4, 5, 6, 7, 8],
             storage: [9, 10, 11, 12, 13, 14, 15, 16],
         });
