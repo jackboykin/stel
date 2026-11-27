@@ -71,41 +71,49 @@ fn ordered(bits: i64, sign: i64) -> i64 {
     }
 }
 
-fn leaf_eq(kind: Leaf, a: &[u8], b: &[u8]) -> (bool, bool) {
+/// A leaf as one output holds it.
+#[derive(Clone, Copy, PartialEq)]
+enum Value<'a> {
+    F32(u32),
+    F16(u16),
+    Int(&'a [u8]),
+}
+
+fn value(kind: Leaf, out: &[u8], at: usize) -> Option<Value<'_>> {
+    let v = out.get(at..)?;
+    Some(match kind {
+        Leaf::F32 => Value::F32(u32::from_le_bytes(*v.first_chunk()?)),
+        Leaf::F16 => Value::F16(u16::from_le_bytes(*v.first_chunk()?)),
+        Leaf::Int(n) => Value::Int(v.get(..usize::from(n))?),
+    })
+}
+
+fn leaf_eq(a: Value, b: Value) -> (bool, bool) {
     if a == b {
         return (true, true);
     }
-    match kind {
-        Leaf::F32 => {
-            let (x, y) = (
-                f32::from_le_bytes(a.try_into().unwrap()),
-                f32::from_le_bytes(b.try_into().unwrap()),
-            );
+    match (a, b) {
+        (Value::F32(x), Value::F32(y)) => {
             let sign = 1i64 << 31;
-            let d = (ordered(x.to_bits() as i64, sign) - ordered(y.to_bits() as i64, sign)).abs();
-            (false, (x.is_nan() && y.is_nan()) || d <= F32_ULPS)
+            let d = (ordered(x as i64, sign) - ordered(y as i64, sign)).abs();
+            let nan = |v: u32| f32::from_bits(v).is_nan();
+            (false, (nan(x) && nan(y)) || d <= F32_ULPS)
         }
-        Leaf::F16 => {
-            let (x, y) = (
-                u16::from_le_bytes([a[0], a[1]]) as i64,
-                u16::from_le_bytes([b[0], b[1]]) as i64,
-            );
+        (Value::F16(x), Value::F16(y)) => {
+            let (x, y) = (x as i64, y as i64);
             let nan = |v: i64| v & 0x7c00 == 0x7c00 && v & 0x3ff != 0;
             let d = (ordered(x, 1 << 15) - ordered(y, 1 << 15)).abs();
             (false, (nan(x) && nan(y)) || d <= F16_ULPS)
         }
-        Leaf::Int(_) => (false, false),
+        _ => (false, false),
     }
 }
 
-fn show(kind: Leaf, v: &[u8]) -> String {
-    match kind {
-        Leaf::F32 => {
-            let x = f32::from_le_bytes(v.try_into().unwrap());
-            format!("{x:e} ({:#010x})", x.to_bits())
-        }
-        Leaf::F16 => format!("f16 {:#06x}", u16::from_le_bytes([v[0], v[1]])),
-        Leaf::Int(_) => v
+fn show(v: Value) -> String {
+    match v {
+        Value::F32(bits) => format!("{:e} ({bits:#010x})", f32::from_bits(bits)),
+        Value::F16(bits) => format!("f16 {bits:#06x}"),
+        Value::Int(bytes) => bytes
             .iter()
             .rev()
             .map(|b| format!("{b:02x}"))
@@ -133,25 +141,20 @@ fn diff_case(case: &Case, a: &[u8], b: &[u8]) -> Diff {
             let mut ls = Vec::new();
             leaves(&buf.binding.block, 0, buf.bytes, &mut ls);
             for (off, kind) in ls {
-                let w = match kind {
-                    Leaf::F32 => 4,
-                    Leaf::F16 => 2,
-                    Leaf::Int(n) => n as usize,
-                };
                 let at = (base + off) as usize;
-                let (Some(x), Some(y)) = (a.get(at..at + w), b.get(at..at + w)) else {
+                let (Some(x), Some(y)) = (value(kind, a, at), value(kind, b, at)) else {
                     continue;
                 };
                 d.leaves += 1;
-                let (exact, close) = leaf_eq(kind, x, y);
+                let (exact, close) = leaf_eq(x, y);
                 d.inexact += usize::from(!exact);
                 d.beyond += usize::from(!close);
                 if !close && d.first.is_none() {
                     let (s, bi) = (buf.binding.set, buf.binding.binding);
                     d.first = Some(format!(
                         "first at {s}.{bi}[{elem}] +{off:#x}: ref {} stel {}",
-                        show(kind, x),
-                        show(kind, y)
+                        show(x),
+                        show(y)
                     ));
                 }
             }
