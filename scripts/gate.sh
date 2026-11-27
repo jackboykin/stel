@@ -9,7 +9,9 @@
 #                               the steps recorded as passed on that revision's
 #                               tree, or on the working tree as it stands
 #
-# A step prints one line and keeps its log under target/gate/. A step that
+# A step prints one line and keeps its log under target/gate/. A test in
+# the ordinary suite that runs past three seconds fails it: work that wide
+# belongs to a step that is not the gate. A step that
 # passes is recorded against the tree it passed on, as a git note on the tree
 # object (refs/notes/gate), so a rebase that changes no file keeps its passes.
 # STEL_REF is the directory holding the pinned linux, mesa and Vulkan-Headers
@@ -29,6 +31,8 @@ shell='$(git ls-files | xargs shfmt -f) $(git ls-files scripts/guest)'
 # Every C file, listed when the step runs: a list written out here would break the table's lines.
 c='$(git ls-files "*.c" "*.h" "*.cpp")'
 
+# A test past `warn,fail` milliseconds is named, past `fail` fails.
+timed="RUSTC_BOOTSTRAP=1 RUST_TEST_TIME_UNIT=1000,3000 RUST_TEST_TIME_INTEGRATION=1000,3000 RUST_TEST_TIME_DOCTEST=1000,3000"
 # The extractors read apart and take seconds each, so they run side by side.
 regs="python3 tools/extract-regs/extract.py --linux $R/linux-v7.3 --check"
 mesa="python3 tools/extract-mesa/extract.py --mesa $R/mesa --check"
@@ -42,7 +46,7 @@ fmt|under a second|gate|cargo fmt --all --check && ruff format --check . && shfm
 lint|under a second|gate|cargo lint
 check|seconds|gate|cargo check --workspace --all-targets && $arm64=core,alloc --target aarch64-unknown-none -p stel-core -p stel-compiler -p stel-sim && $arm64=std --target aarch64-unknown-linux-gnu -p stel-compiler -p stel-vk
 clippy|a minute|gate|cargo clippy --workspace --all-targets -- -D warnings
-test|a minute|gate|cargo test --workspace
+test|seconds|gate|$timed cargo test --workspace -- -Zunstable-options --ensure-time
 object|a minute|gate|nix build .#module.obj --out-link $O/module && cargo lint object $O/module-obj
 extract|seconds|gate|$regs & r=\$!; $mesa & m=\$!; $vk & v=\$!; $discovery; d=\$?; wait \$r && wait \$m && wait \$v && [ \$d = 0 ]
 seeds|a minute for 40000||STEL_SEEDS=\${1:-40000} cargo test --package stel-core every_seed
