@@ -86,6 +86,13 @@ struct OracleState {
     fallible_calls: u64,
     fail_at: Option<u64>,
     failed: Option<&'static str>,
+    /// Calls that write to the card, counted; the one numbered `drop_at` is
+    /// dropped.
+    writes: u64,
+    drop_at: Option<u64>,
+    dropped: Option<(&'static str, u64, u64)>,
+    client_writing: bool,
+    write_log: Vec<(&'static str, u64, u64)>,
     dma_live: u32,
 
     smu_fw_loaded: bool,
@@ -243,6 +250,11 @@ impl Default for OracleState {
             next_iova: 0,
             trace: Vec::new(),
             fallible_calls: 0,
+            writes: 0,
+            drop_at: None,
+            write_log: Vec::new(),
+            client_writing: false,
+            dropped: None,
             fail_at: None,
             failed: None,
             dma_live: 0,
@@ -324,10 +336,64 @@ impl MockPlatform {
         Ok(())
     }
 
+    /// Whether vram at `off` already holds `bytes`, so writing them again
+    /// changes nothing.
+    fn holds(&self, off: u64, bytes: &[u8]) -> bool {
+        let st = self.state.borrow();
+        let o = off as usize;
+        st.vram.get(o..o + bytes.len()) == Some(bytes)
+    }
+
+    /// Counts a call that writes to the card, and drops the one `drop_at`
+    /// chose: the call returns as if it had written. A vram write of what is
+    /// already there is not counted: dropping it could change nothing.
+    fn dropped(&self, call: &'static str, at: u64, val: u64) -> bool {
+        let mut st = self.state.borrow_mut();
+        if st.client_writing {
+            return false;
+        }
+        let n = st.writes;
+        st.writes += 1;
+        st.write_log.push((call, at, val));
+        let drop = st.drop_at == Some(n);
+        if drop {
+            st.dropped = Some((call, at, val));
+        }
+        drop
+    }
+
     /// A word of vram as a client's cpu view of it reads, which is not a
     /// call of the driver's and cannot fail.
     pub fn client_read32(&self, at: u64) -> u32 {
         self.state.borrow().cpu_u32_vram(at)
+    }
+
+    /// Writes a client makes through the card's memory, not the driver's:
+    /// they are not counted or dropped.
+    pub fn as_client<T>(&self, writes: impl FnOnce() -> T) -> T {
+        self.state.borrow_mut().client_writing = true;
+        let done = writes();
+        self.state.borrow_mut().client_writing = false;
+        done
+    }
+
+    /// Drop the `n`th call that writes to the card, counting from the first.
+    pub fn drop_at(&self, n: u64) {
+        self.state.borrow_mut().drop_at = Some(n);
+    }
+
+    pub fn writes(&self) -> u64 {
+        self.state.borrow().writes
+    }
+
+    /// Every write counted, in order: the call, where and what.
+    pub fn write_log(&self) -> Vec<(&'static str, u64, u64)> {
+        self.state.borrow().write_log.clone()
+    }
+
+    /// The write `drop_at` dropped, once it has: the call, where and what.
+    pub fn dropped_write(&self) -> Option<(&'static str, u64, u64)> {
+        self.state.borrow().dropped
     }
 
     /// Fail the `n`th call that may fail, counting from the card's first.
@@ -1025,6 +1091,9 @@ impl Platform for MockPlatform {
 
     fn pci_write_u16(&self, offset: u16, val: u16) -> Result<(), Error> {
         self.fault("pci_write_u16")?;
+        if self.dropped("pci_write_u16", offset.into(), val.into()) {
+            return Ok(());
+        }
         self.note('c', offset as u64, val as u64);
         let mut st = self.state.borrow_mut();
         let o = offset as usize;
@@ -1037,6 +1106,9 @@ impl Platform for MockPlatform {
 
     fn pci_write_u32(&self, offset: u16, val: u32) -> Result<(), Error> {
         self.fault("pci_write_u32")?;
+        if self.dropped("pci_write_u32", offset.into(), val.into()) {
+            return Ok(());
+        }
         self.note('C', offset as u64, val as u64);
         let mut st = self.state.borrow_mut();
         let o = offset as usize;
@@ -1090,6 +1162,9 @@ impl Platform for MockPlatform {
 
     fn mmio_write32(&self, at: RegAt, val: u32) {
         let dword_offset = at.dword();
+        if self.dropped("mmio_write32", dword_offset.into(), val.into()) {
+            return;
+        }
         self.note('r', dword_offset as u64, val as u64);
         self.state.borrow_mut().handle_mmio_write(dword_offset, val);
     }
@@ -1110,6 +1185,13 @@ impl Platform for MockPlatform {
 
     fn vram_write_dwords(&self, byte_offset: u64, src: &[u32]) -> Result<(), Error> {
         self.fault("vram_write_dwords")?;
+        let first = src.first().copied().unwrap_or(0);
+        let bytes: Vec<u8> = src.iter().flat_map(|dw| dw.to_le_bytes()).collect();
+        if !self.holds(byte_offset, &bytes)
+            && self.dropped("vram_write_dwords", byte_offset, first.into())
+        {
+            return Ok(());
+        }
         let len = src.len() as u64 * 4;
         let mut st = self.state.borrow_mut();
         if byte_offset + len > st.vram.len() as u64 {
@@ -1137,6 +1219,11 @@ impl Platform for MockPlatform {
 
     fn vram_write64(&self, byte_offset: u64, val: u64) -> Result<(), Error> {
         self.fault("vram_write64")?;
+        if !self.holds(byte_offset, &val.to_le_bytes())
+            && self.dropped("vram_write64", byte_offset, val)
+        {
+            return Ok(());
+        }
         self.note('V', byte_offset, val);
         let mut st = self.state.borrow_mut();
         let o = byte_offset as usize;
@@ -1163,6 +1250,11 @@ impl Platform for MockPlatform {
 
     fn vram_write_bytes(&self, byte_offset: u64, src: &[u8]) -> Result<(), Error> {
         self.fault("vram_write_bytes")?;
+        if !self.holds(byte_offset, src)
+            && self.dropped("vram_write_bytes", byte_offset, src.len() as u64)
+        {
+            return Ok(());
+        }
         let sum = src.iter().fold(src.len() as u64, |h, &b| {
             h.wrapping_mul(0x100_0000_01b3) ^ b as u64
         });
@@ -1181,6 +1273,11 @@ impl Platform for MockPlatform {
 
     fn vram_zero(&self, byte_offset: u64, len: usize) -> Result<(), Error> {
         self.fault("vram_zero")?;
+        if !self.holds(byte_offset, &std::vec![0; len])
+            && self.dropped("vram_zero", byte_offset, len as u64)
+        {
+            return Ok(());
+        }
         self.note('z', byte_offset, len as u64);
         let mut st = self.state.borrow_mut();
         let o = byte_offset as usize;
@@ -1253,12 +1350,18 @@ impl Platform for MockPlatform {
 
     fn doorbell_write64(&self, dword_index: u32, val: u64, _after: Barrier) -> Result<(), Error> {
         self.fault("doorbell_write64")?;
+        if self.dropped("doorbell_write64", dword_index.into(), val) {
+            return Ok(());
+        }
         self.note('d', dword_index as u64, val);
         self.state.borrow_mut().handle_doorbell(dword_index, val);
         Ok(())
     }
 
     fn write_barrier(&self) {
+        if self.dropped("write_barrier", 0, 0) {
+            return;
+        }
         self.state.borrow_mut().staging.barrier();
     }
 

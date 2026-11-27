@@ -94,4 +94,6 @@ pub mod mock;
 #[cfg(test)]
 mod schedule;
 #[cfg(test)]
+mod seams;
+#[cfg(test)]
 mod tests;

@@ -134,17 +134,25 @@ pub(super) struct World {
     /// The fallible platform calls the program's own steps made, as the
     /// card counts them: the ones a fault can be put at.
     pub(super) faultable: Vec<u64>,
-    log: String,
+    /// The writes the program's own steps made, by number, and the step.
+    pub(super) writes: Vec<(u64, u64)>,
+    /// The step in which the dropped write was dropped, if one was.
+    pub(super) dropped_in: Option<u64>,
+    pub(super) log: String,
 }
 
 impl World {
-    /// A card brought up, which will fail its `fault`th fallible call if one is named.
-    pub(super) fn new(fault: Option<u64>) -> World {
+    /// A card brought up, which will fail its `fault`th fallible call if one
+    /// is named, or drop its `drop`th write.
+    pub(super) fn new(fault: Option<u64>, drop: Option<u64>) -> World {
         let dev = Device::bring_up(MockPlatform::new(false, false)).expect("cold bring-up");
         let baseline = dev.free_vram_bytes();
         let irq = dev.irq_handler().expect("brought up");
         if let Some(n) = fault {
             dev.platform().fail_at(n);
+        }
+        if let Some(n) = drop {
+            dev.platform().drop_at(n);
         }
         World {
             dev,
@@ -161,6 +169,8 @@ impl World {
             heard: 0,
             touches: Vec::new(),
             faultable: Vec::new(),
+            writes: Vec::new(),
+            dropped_in: None,
             log: String::new(),
         }
     }
@@ -176,13 +186,20 @@ impl World {
             .collect()
     }
 
-    /// Run part of the program, noting the fallible calls it made.
-    fn noting(&mut self, part: impl FnOnce(&mut World)) {
+    /// Run part of the program, noting the fallible calls and the writes it
+    /// made.
+    fn noting(&mut self, step: u64, part: impl FnOnce(&mut World)) {
         let made = |world: &World| world.dev.platform().fallible_calls();
         let failed = |world: &World| world.dev.platform().failed();
-        let (from, before) = (made(self), failed(self));
+        let wrote = |world: &World| world.dev.platform().writes();
+        let (from, before, writes) = (made(self), failed(self), wrote(self));
+        let dropped = self.dev.platform().dropped_write().is_some();
         part(self);
         self.faultable.extend(from..made(self));
+        self.writes.extend((writes..wrote(self)).map(|n| (n, step)));
+        if !dropped && self.dev.platform().dropped_write().is_some() {
+            self.dropped_in = Some(step);
+        }
         if let (None, Some(call)) = (before, failed(self)) {
             let _ = writeln!(self.log, "    the platform failed {call} in that");
         }
@@ -517,10 +534,8 @@ impl World {
         let mut ib = Pm4Builder::new(&mut buffer);
         ib.write_data(to, words, false).map_err(|e| e.kind)?;
         let p = self.dev.platform();
-        for (i, &word) in ib.dwords().iter().enumerate() {
-            p.vram_write32(ib_at + i as u64 * 4, word)
-                .map_err(|e| e.kind)?;
-        }
+        p.as_client(|| p.vram_write_dwords(ib_at, ib.dwords()))
+            .map_err(|e| e.kind)?;
         let ibs = vec![
             IndirectBuffer {
                 va: ib_va,
@@ -650,7 +665,7 @@ impl World {
         (self.dead, self.faulted) = (true, true);
         let _ = writeln!(
             self.log,
-            "{step}: the gpu faulted at {va:x} for pasid {pasid}"
+            "{step}: interrupt says the gpu faulted at {va:x} for pasid {pasid}"
         );
     }
 
@@ -887,7 +902,7 @@ impl World {
             }
         }
         for c in self.live() {
-            self.noting(|world| world.close(c, steps));
+            self.noting(steps, |world| world.close(c, steps));
             self.check()?;
         }
         let free = self.dev.free_vram_bytes();
@@ -903,8 +918,12 @@ impl World {
 
 /// Run one seed's program to its end over a card that fails its `fault`th
 /// fallible call after bring-up, if one is named. `Err` is a broken invariant.
-pub(super) fn run_until_closed(seed: u64, fault: Option<u64>) -> Result<World, String> {
-    let mut world = World::new(fault);
+pub(super) fn run_until_closed(
+    seed: u64,
+    fault: Option<u64>,
+    drop: Option<u64>,
+) -> Result<World, String> {
+    let mut world = World::new(fault, drop);
     if draw(seed, "slow queues", 0) % 2 == 1 {
         world.dev.platform().hold_queues();
         let _ = writeln!(world.log, "the queues run only when the gpu does");
@@ -918,7 +937,7 @@ pub(super) fn run_until_closed(seed: u64, fault: Option<u64>) -> Result<World, S
             let _ = writeln!(world.log, "{step}: the card is dead");
             break;
         }
-        world.noting(|world| world.step(seed, step));
+        world.noting(step, |world| world.step(seed, step));
         world
             .check()
             .map_err(|broken| format!("step {step}: {broken}\n{}", world.log))?;
@@ -930,6 +949,11 @@ pub(super) fn run_until_closed(seed: u64, fault: Option<u64>) -> Result<World, S
 }
 
 impl World {
+    /// Every write the driver made to the card, in order.
+    pub(super) fn dev_writes(&self) -> Vec<(&'static str, u64, u64)> {
+        self.dev.platform().write_log()
+    }
+
     /// Shut the card down, and hand back the model and the log.
     pub(super) fn shut_down(self) -> Result<(MockPlatform, String), String> {
         let p = self.dev.shutdown().map_err(|e| format!("shutdown: {e}"))?;
@@ -974,7 +998,7 @@ pub(super) fn over_seeds(default: u64, each: impl Fn(u64, bool) -> Result<(), St
 
 /// Run one seed's program on a sound card, shut the card down, and return the log.
 fn run(seed: u64) -> Result<String, String> {
-    let world = run_until_closed(seed, None)?;
+    let world = run_until_closed(seed, None, None)?;
     if world.dead && !world.faulted {
         return Err(format!(
             "a sound card's scheduler stopped answering\n{}",
@@ -1008,7 +1032,7 @@ fn every_seed_keeps_the_invariants_and_writes_one_log() {
 /// A world with one client that has two blocks, a queue, and one word
 /// written through the gpu, which every invariant holds for.
 fn small_world() -> World {
-    let mut world = World::new(None);
+    let mut world = World::new(None, None);
     world.open(0);
     world.alloc(0, 1, 2, false);
     world.queue(0, 2, 5);

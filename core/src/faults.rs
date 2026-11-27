@@ -42,13 +42,13 @@ fn a_schedule_keeps_its_invariants_past_each_platform_failure() {
     let number = |name: &str| std::env::var(name).ok().and_then(|n| n.parse::<u64>().ok());
     let only = number("STEL_FAULT");
     schedule::over_seeds(1, |seed, replaying| {
-        let sound = schedule::run_until_closed(seed, None)?;
+        let sound = schedule::run_until_closed(seed, None, None)?;
         let every = number("STEL_FAULTS_EVERY").unwrap_or(sound.faultable.len() as u64 / 100 + 1);
         for (i, &n) in sound.faultable.iter().enumerate() {
             if only.map_or(!(i as u64).is_multiple_of(every.max(1)), |only| only != n) {
                 continue;
             }
-            let ran = schedule::run_until_closed(seed, Some(n)).and_then(|world| {
+            let ran = schedule::run_until_closed(seed, Some(n), None).and_then(|world| {
                 let (mock, log) = world.shut_down()?;
                 if mock.failed().is_none() {
                     return Err(format!("the failure was never reached\n{log}"));
