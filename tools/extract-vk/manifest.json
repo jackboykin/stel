@@ -1,5 +1,5 @@
 {
-  "output": "vk/src/vk_defs.rs",
+  "output": "vk/defs/src/defs.rs",
   "constants": [
     "VK_MAX_PHYSICAL_DEVICE_NAME_SIZE", "VK_UUID_SIZE", "VK_LUID_SIZE", "VK_MAX_DEVICE_GROUP_SIZE",
     "VK_MAX_EXTENSION_NAME_SIZE", "VK_MAX_MEMORY_TYPES", "VK_MAX_MEMORY_HEAPS", "VK_WHOLE_SIZE",

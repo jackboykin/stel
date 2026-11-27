@@ -1,15 +1,10 @@
-#[allow(clippy::all, dead_code, non_camel_case_types, non_snake_case, non_upper_case_globals)]
-#[rustfmt::skip]
-#[path = "../../vk/src/vk_defs.rs"]
-mod vk_defs;
-
 use core::ffi::{CStr, c_char, c_void};
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 
-use vk_defs::*;
+use stel_vk_defs::*;
 
 use crate::case::{self, Case};
 
@@ -202,7 +197,7 @@ fn done(status: &Path) -> (HashSet<String>, Option<String>) {
     (finished, open)
 }
 
-pub fn run(args: &[String]) -> Result<u32, String> {
+pub(crate) fn run(args: &[String]) -> Result<u32, String> {
     let o = opts(args)?;
     std::fs::create_dir_all(&o.out).map_err(|e| e.to_string())?;
     let status_path = o.out.join("status");

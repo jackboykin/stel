@@ -1,5 +1,4 @@
-#[rustfmt::skip]
-pub mod vk_defs;
+use stel_vk_defs as vk_defs;
 
 mod advert;
 mod blend;

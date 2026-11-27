@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 stel-compiler = { path = "../compiler" }
 stel-sim = { path = "../sim" }
+stel-vk-defs = { path = "../vk/defs" }
 
 [lints]
 workspace = true

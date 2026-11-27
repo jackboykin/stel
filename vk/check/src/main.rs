@@ -1,13 +1,8 @@
-#[allow(clippy::all)]
-#[rustfmt::skip]
-#[path = "../../src/vk_defs.rs"]
-mod vk_defs;
-
 use core::ffi::{CStr, c_char, c_void};
 use std::process::ExitCode;
 use std::ptr::{null, null_mut};
 
-use vk_defs::*;
+use stel_vk_defs::*;
 
 unsafe extern "C" {
     fn dlopen(name: *const c_char, flags: i32) -> *mut c_void;

@@ -378,7 +378,7 @@ def generate(headers: pathlib.Path, pin: dict, manifest: dict) -> str:
         "//!",
         "//! Upstream's copyright and license notice is in `NOTICE`.",
         "",
-        "#![allow(non_camel_case_types, non_snake_case, dead_code)]",
+        "#![allow(non_camel_case_types, non_snake_case)]",
         "",
         "use core::ffi::{c_char, c_void};",
         "use core::mem::{offset_of, size_of};",

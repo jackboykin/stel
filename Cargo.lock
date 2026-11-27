@@ -24,6 +24,7 @@ version = "0.1.0"
 dependencies = [
  "stel-compiler",
  "stel-sim",
+ "stel-vk-defs",
 ]
 
 [[package]]
@@ -68,8 +69,16 @@ version = "0.1.0"
 dependencies = [
  "stel-compiler",
  "stel-core",
+ "stel-vk-defs",
 ]
 
 [[package]]
 name = "stel-vk-check"
+version = "0.1.0"
+dependencies = [
+ "stel-vk-defs",
+]
+
+[[package]]
+name = "stel-vk-defs"
 version = "0.1.0"

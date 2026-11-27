@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+stel-vk-defs = { path = "../defs" }
 
 [lints]
 workspace = true
