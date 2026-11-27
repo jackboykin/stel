@@ -321,6 +321,12 @@ impl MockPlatform {
         Ok(())
     }
 
+    /// A word of vram as a client's cpu view of it reads, which is not a
+    /// call of the driver's and cannot fail.
+    pub fn client_read32(&self, at: u64) -> u32 {
+        self.state.borrow().cpu_u32_vram(at)
+    }
+
     /// Fail the `n`th call that may fail, counting from the card's first.
     pub fn fail_at(&self, n: u64) {
         self.state.borrow_mut().fail_at = Some(n);

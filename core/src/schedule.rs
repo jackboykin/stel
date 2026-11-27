@@ -360,6 +360,12 @@ impl World {
         // could follow.
         self.dev.platform().run_gpu();
         self.settle();
+        // The client reads back what its work wrote before it lets go.
+        let blocks = &self.clients[c].as_ref().expect("live").mems[m].blocks;
+        let held = |at: u64| blocks.contains(&(at & !(BLOCK_SIZE - 1)));
+        if let Err(broken) = self.written_holds(held) {
+            self.broken.get_or_insert(broken);
+        }
         let client = self.clients[c].as_mut().expect("live");
         let mem = client.mems.swap_remove(m);
         let count = mem.blocks.len() as u32;
@@ -630,9 +636,13 @@ impl World {
     }
 
     /// The card reported a fault, and the host resets it, as the kernel host
-    /// does. Only a client's touch of what it does not hold faults.
+    /// does. Only a client's touch of what it does not hold faults, or the
+    /// work of a lost space, whose tables the core could not finish taking
+    /// apart.
     fn faulted(&mut self, step: u64, pasid: u16, va: u64) {
-        if !self.touches.contains(&(pasid, va)) {
+        let lost = (self.clients.iter().flatten())
+            .any(|client| client.space.pasid == pasid && client.lost());
+        if !lost && !self.touches.contains(&(pasid, va)) {
             self.broken.get_or_insert(format!(
                 "the gpu faulted at {va:x} for pasid {pasid}, which no client touched there"
             ));
@@ -800,15 +810,7 @@ impl World {
                 self.held
             ));
         }
-        // What one submission wrote, no other step changed.
-        for (&at, &value) in &self.written {
-            let now = p.vram_read32(at).map_err(|e| format!("read back: {e}"))?;
-            if now != value {
-                return Err(format!(
-                    "the word at {at:x} was written {value:x} and reads {now:x}"
-                ));
-            }
-        }
+        self.written_holds(|_| true)?;
         // The core's own tables aside, vram is free unless a client holds it.
         let free = self.dev.free_vram_bytes();
         let held = self.held.len() as u64 * BLOCK_SIZE;
@@ -817,6 +819,21 @@ impl World {
                 "{free:x} bytes are free with {held:x} held, of {:x}",
                 self.baseline
             ));
+        }
+        Ok(())
+    }
+
+    /// What one submission wrote, no other step changed: the words written
+    /// at the offsets `within` takes.
+    fn written_holds(&self, within: impl Fn(u64) -> bool) -> Result<(), String> {
+        let p = self.dev.platform();
+        for (&at, &value) in self.written.iter().filter(|&(&at, _)| within(at)) {
+            let now = p.client_read32(at);
+            if now != value {
+                return Err(format!(
+                    "the word at {at:x} was written {value:x} and reads {now:x}"
+                ));
+            }
         }
         Ok(())
     }
@@ -848,6 +865,27 @@ impl World {
     /// Close everything; free vram is then what bring-up left, unless a lost
     /// client keeps some of it or the card died first.
     fn finish(mut self, steps: u64) -> Result<World, String> {
+        // Work submitted is done once the gpu has run, unless no fence speaks
+        // for it.
+        if !self.dead {
+            self.dev.platform().run_gpu();
+            let p = self.dev.platform();
+            for (c, client) in self.clients.iter().enumerate() {
+                let Some(client) = client.as_ref().filter(|client| !client.lost()) else {
+                    continue;
+                };
+                for queue in client.queues.iter().filter(|queue| queue.seen.is_some()) {
+                    let done = queue.ring.completed(p).map_err(|e| format!("fence: {e}"))?;
+                    if done != queue.ring.submitted() {
+                        return Err(format!(
+                            "client {c}'s queue on slot {} finished {done} of {} once the gpu ran",
+                            queue.slot,
+                            queue.ring.submitted()
+                        ));
+                    }
+                }
+            }
+        }
         for c in self.live() {
             self.noting(|world| world.close(c, steps));
             self.check()?;
