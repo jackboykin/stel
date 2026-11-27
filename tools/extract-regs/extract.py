@@ -25,9 +25,7 @@ GOLDEN_ENTRY_RE = re.compile(
 CS_EXTENT_RE = re.compile(
     r"\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*,\s*(0[xX][0-9a-fA-F]+|\d+)\s*,\s*(0[xX][0-9a-fA-F]+|\d+)\s*\}"
 )
-PAIR_ENTRY_RE = re.compile(
-    r"\{\s*(0[xX][0-9a-fA-F]+|\d+)\s*,\s*(0[xX][0-9a-fA-F]+|\d+)\s*\}"
-)
+PAIR_ENTRY_RE = re.compile(r"\{\s*(0[xX][0-9a-fA-F]+|\d+)\s*,\s*(0[xX][0-9a-fA-F]+|\d+)\s*\}")
 
 
 def strip_comments(text: str) -> str:
@@ -177,9 +175,7 @@ def parse_golden_table(
         mask_expr = em.group(4)
         val_expr = em.group(5)
         if reg_c not in reg_env or f"{reg_c}_BASE_IDX" not in reg_env:
-            raise SystemExit(
-                f"Golden register {reg_c} (or _BASE_IDX) not found for {array_name}"
-            )
+            raise SystemExit(f"Golden register {reg_c} (or _BASE_IDX) not found for {array_name}")
         mask = eval_c_expr(mask_expr, reg_env)
         val = eval_c_expr(val_expr, reg_env)
         if mask is None or val is None:
@@ -218,9 +214,7 @@ def parse_cs_extents(
             raise SystemExit(f"Clear-state data array {def_name} not found in {source_path}")
         vals = [int(tok.strip(), 0) for tok in dm.group(1).split(",") if tok.strip()]
         if len(vals) != reg_count:
-            raise SystemExit(
-                f"Clear-state {def_name} has {len(vals)} values, expected {reg_count}"
-            )
+            raise SystemExit(f"Clear-state {def_name} has {len(vals)} values, expected {reg_count}")
         if any(v != 0 for v in vals):
             raise SystemExit(
                 f"Clear-state {def_name} has non-zero entries; extend extractor to emit values"
@@ -244,10 +238,7 @@ def parse_pair_table(
     m = pat.search(clean)
     if not m:
         raise SystemExit(f"Pair array {array_name} not found in {source_path}")
-    out = [
-        (int(em.group(1), 0), int(em.group(2), 0))
-        for em in PAIR_ENTRY_RE.finditer(m.group(1))
-    ]
+    out = [(int(em.group(1), 0), int(em.group(2), 0)) for em in PAIR_ENTRY_RE.finditer(m.group(1))]
     if not out:
         raise SystemExit(f"Pair array {array_name} in {source_path} had no entries")
     return out
@@ -293,13 +284,13 @@ def extract_c_structs(
         "    for (size_t i = 0; i + 4 <= sz; i += 4) {",
         "        uint32_t w = 0; memcpy(&w, b + i, 4);",
         "        if (w != 0) {",
-        "            if (found) { fprintf(stderr, \"bitfield %s spans words\\n\", name); exit(2); }",
+        '            if (found) { fprintf(stderr, "bitfield %s spans words\\n", name); exit(2); }',
         "            found = 1; mask = w; off = i;",
         "        }",
         "    }",
-        "    if (!found) { fprintf(stderr, \"bitfield %s empty\\n\", name); exit(2); }",
+        '    if (!found) { fprintf(stderr, "bitfield %s empty\\n", name); exit(2); }',
         "    unsigned shift = (unsigned)__builtin_ctz(mask);",
-        "    printf(\"BF %s %zu %u %u\\n\", name, off, shift, mask);",
+        '    printf("BF %s %zu %u %u\\n", name, off, shift, mask);',
         "}",
         "int main(void) {",
     ]
@@ -308,9 +299,7 @@ def extract_c_structs(
         c_ty = st["c"]
         prefix = st["prefix"]
         if st.get("size", False):
-            probe_lines.append(
-                f'    printf("SIZE {prefix}_SIZE %zu\\n", sizeof({c_ty}));'
-            )
+            probe_lines.append(f'    printf("SIZE {prefix}_SIZE %zu\\n", sizeof({c_ty}));')
         for item in st.get("fields", []):
             if isinstance(item, dict):
                 c_field = item["c"]
@@ -333,7 +322,7 @@ def extract_c_structs(
                 c_bf = item
                 r_bf = item.replace(".", "_").upper()
             probe_lines.append(
-                f"    {{ {c_ty} s; memset(&s, 0, sizeof(s)); s.{c_bf} = ~0ULL; emit_bf(\"{prefix}_{r_bf}\", &s, sizeof(s)); }}"
+                f'    {{ {c_ty} s; memset(&s, 0, sizeof(s)); s.{c_bf} = ~0ULL; emit_bf("{prefix}_{r_bf}", &s, sizeof(s)); }}'
             )
     probe_lines.append("    return 0;")
     probe_lines.append("}")
@@ -437,7 +426,16 @@ def generate_file(
         if h not in headers_used:
             headers_used.append(h)
 
-    for section in ("regs", "fields", "shifts", "consts", "golden", "cs_extents", "c_pairs", "c_structs"):
+    for section in (
+        "regs",
+        "fields",
+        "shifts",
+        "consts",
+        "golden",
+        "cs_extents",
+        "c_pairs",
+        "c_structs",
+    ):
         for group in entry.get(section, []):
             note_header(group["header"])
             for dep in group.get("env_headers", []):
@@ -471,13 +469,9 @@ def generate_file(
             if has_base:
                 base_key = f"{name}_BASE_IDX"
                 if base_key not in env:
-                    raise SystemExit(
-                        f"Register base idx {base_key} not found in {group['header']}"
-                    )
+                    raise SystemExit(f"Register base idx {base_key} not found in {group['header']}")
                 base_idx = env[base_key]
-                lines.append(
-                    f"pub const {rname}: (u8, u32) = ({base_idx}, 0x{offset:04x});"
-                )
+                lines.append(f"pub const {rname}: (u8, u32) = ({base_idx}, 0x{offset:04x});")
             else:
                 lines.append(f"pub const {rname}: u32 = 0x{offset:04x};")
         lines.append("")
@@ -495,9 +489,7 @@ def generate_file(
             shift = env[shift_key]
             mask = env[mask_key]
             rname = spec.replace("__", "_").upper()
-            lines.append(
-                f"pub const {rname}: (u32, u32) = ({shift}, 0x{mask:08x});"
-            )
+            lines.append(f"pub const {rname}: (u32, u32) = ({shift}, 0x{mask:08x});")
         lines.append("")
 
     # Field shifts of one-argument field macros such as `#define F(x) ((x) << 20)`,
@@ -545,9 +537,7 @@ def generate_file(
             entries = parse_golden_table(src_path, c_arr, reg_env)
             lines.append(f"pub const {r_name}: &[((u8, u32), u32, u32)] = &[")
             for _reg_c, base_idx, off, mask, val in entries:
-                lines.append(
-                    f"    (({base_idx}, 0x{off:04x}), 0x{mask:08x}, 0x{val:08x}),"
-                )
+                lines.append(f"    (({base_idx}, 0x{off:04x}), 0x{mask:08x}, 0x{val:08x}),")
             lines.append("];")
         lines.append("")
 

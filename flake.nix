@@ -85,6 +85,10 @@
           pkgs.ast-grep
           pkgs.cargo-mutants
           pkgs.python3
+          pkgs.ruff
+          pkgs.shfmt
+          pkgs.alejandra
+          pkgs.clang-tools
         ];
         # scripts/gate.sh enters this shell unless it is already inside it.
         STEL_SHELL = "1";

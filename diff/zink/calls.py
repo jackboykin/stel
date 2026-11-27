@@ -64,8 +64,17 @@ for line in sys.stdin:
     elif name == "vkCreateImage":
         ext = [c.get("handleTypes") for c in chain(ci) if "handleTypes" in c]
         mod = [c["sType"][20:] for c in chain(ci) if "MODIFIER" in c.get("sType", "")]
-        images[(ci["format"], ci["tiling"], ci["usage"], ci["samples"],
-                ci["imageType"], str(ext), str(mod))] += 1
+        images[
+            (
+                ci["format"],
+                ci["tiling"],
+                ci["usage"],
+                ci["samples"],
+                ci["imageType"],
+                str(ext),
+                str(mod),
+            )
+        ] += 1
     elif name == "vkCreateDescriptorSetLayout":
         for b in each(ci.get("pBindings") or []):
             descs[b["descriptorType"]] += b["descriptorCount"]

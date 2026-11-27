@@ -104,16 +104,31 @@ def addrlib_cases(mesa, tool, spec, out):
     for case in spec["cases"]:
         # A case is a 2d single-sample colour surface unless it says more.
         mode, bpe, w, h, layers, levels, rsrc, samples, what = (
-            case + ["ADDR_RSRC_TEX_2D", 1, "colour"][len(case) - 6:])
-        lines.append(f"{c_enum(mesa, header, mode)} {bpe} {w} {h} {layers} {levels} "
-                     f"{c_enum(mesa, header, rsrc)} {samples} {holds[what]}")
+            case + ["ADDR_RSRC_TEX_2D", 1, "colour"][len(case) - 6 :]
+        )
+        lines.append(
+            f"{c_enum(mesa, header, mode)} {bpe} {w} {h} {layers} {levels} "
+            f"{c_enum(mesa, header, rsrc)} {samples} {holds[what]}"
+        )
     with tempfile.TemporaryDirectory(prefix="stel-addrlib-") as tmp:
         exe = pathlib.Path(tmp) / "probe"
-        cmd = ["c++", "-std=c++17", "-O1", "-w", "-DADDR_FASTCALL=", "-DLITTLEENDIAN_CPU",
-               *[f"-I{i}" for i in incs], *sources, str(tool / spec["probe"]), "-o", str(exe)]
+        cmd = [
+            "c++",
+            "-std=c++17",
+            "-O1",
+            "-w",
+            "-DADDR_FASTCALL=",
+            "-DLITTLEENDIAN_CPU",
+            *[f"-I{i}" for i in incs],
+            *sources,
+            str(tool / spec["probe"]),
+            "-o",
+            str(exe),
+        ]
         subprocess.run(cmd, check=True)
-        res = subprocess.run([str(exe)], input="\n".join(lines) + "\n",
-                             capture_output=True, text=True, check=True)
+        res = subprocess.run(
+            [str(exe)], input="\n".join(lines) + "\n", capture_output=True, text=True, check=True
+        )
     out += [
         "/// One surface as addrlib lays it out: the inputs, then the surface's",
         "/// bytes, one layer's bytes, alignment and first level in the mip tail,",
@@ -158,7 +173,7 @@ def c_function(text, name):
     m = re.search(rf"^\w[\w ]*\s\**{name}\([^;{{]*\)\s*\{{", text, re.M)
     if not m:
         raise SystemExit(f"{name} not found")
-    return text[m.start():text.index("\n}\n", m.start()) + 3]
+    return text[m.start() : text.index("\n}\n", m.start()) + 3]
 
 
 def ring_constants(mesa):
@@ -166,7 +181,7 @@ def ring_constants(mesa):
     engine, and the position and primitive exports the other two rings hold."""
     text = (mesa / "src/amd/common/ac_gpu_info.c").read_text()
     at = text.index("if (info->gfx_level >= GFX12) {", text.index("num_prim_exports = 0"))
-    branch = text[at:text.index("} else", at)]
+    branch = text[at : text.index("} else", at)]
     attr = re.search(r"attribute_ring_size_per_se = (\d+) \* 1024;", branch)
     prim = re.search(r"num_prim_exports = (\d+);", branch)
     pos = re.search(r"num_pos_exports = (\d+);", branch)
@@ -180,22 +195,50 @@ def gen_amd_headers(mesa, tmp):
     (src/amd/common/meson.build), generated the same way into `tmp`."""
     regs = mesa / "src/amd/registers"
     packets = mesa / "src/amd/packets"
-    reg_files = [regs / f"{n}.json" for n in (
-        "gfx6", "gfx7", "gfx8", "gfx81", "gfx9", "gfx940", "gfx10", "gfx103", "gfx11",
-        "gfx115", "gfx12", "pkt3", "gfx10-rsrc", "gfx11-rsrc", "gfx12-rsrc",
-        "registers-manually-defined")]
-    packet_files = [packets / "cp_pm4_table_data_gfx11.json", packets / "pm4_it_opcodes_gfx11.h",
-                    packets / "cp_pm4_table_data_gfx12.json", packets / "pm4_it_opcodes_gfx12.h"]
+    reg_files = [
+        regs / f"{n}.json"
+        for n in (
+            "gfx6",
+            "gfx7",
+            "gfx8",
+            "gfx81",
+            "gfx9",
+            "gfx940",
+            "gfx10",
+            "gfx103",
+            "gfx11",
+            "gfx115",
+            "gfx12",
+            "pkt3",
+            "gfx10-rsrc",
+            "gfx11-rsrc",
+            "gfx12-rsrc",
+            "registers-manually-defined",
+        )
+    ]
+    packet_files = [
+        packets / "cp_pm4_table_data_gfx11.json",
+        packets / "pm4_it_opcodes_gfx11.h",
+        packets / "cp_pm4_table_data_gfx12.json",
+        packets / "pm4_it_opcodes_gfx12.h",
+    ]
 
     def gen(name, cmd):
-        (tmp / name).write_text(subprocess.run(
-            [sys.executable, "-B", *map(str, cmd)], capture_output=True, text=True,
-            check=True).stdout)
-    gen("amdgfxregs.h", [regs / "makeregheader.py", *reg_files, "--sort", "address",
-                         "--guard", "AMDGFXREGS_H"])
+        (tmp / name).write_text(
+            subprocess.run(
+                [sys.executable, "-B", *map(str, cmd)], capture_output=True, text=True, check=True
+            ).stdout
+        )
+
+    gen(
+        "amdgfxregs.h",
+        [regs / "makeregheader.py", *reg_files, "--sort", "address", "--guard", "AMDGFXREGS_H"],
+    )
     for g in ("gfx11", "gfx12"):
-        gen(f"amd_cp_packets_{g}.h", [packets / "parse_cp_pm4_table_data_json.py",
-                                      *packet_files, g, "packets_h"])
+        gen(
+            f"amd_cp_packets_{g}.h",
+            [packets / "parse_cp_pm4_table_data_json.py", *packet_files, g, "packets_h"],
+        )
 
 
 def preamble(mesa, tool, spec, out):
@@ -212,15 +255,17 @@ def preamble(mesa, tool, spec, out):
     ]
     cmdbuf = (common / "ac_cmdbuf.c").read_text()
     queue = git_show(mesa, "src/amd/vulkan/radv_queue.c")
-    bodies = "\n".join([
-        c_function((common / "ac_shader_util.c").read_text(), "ac_apply_cu_en"),
-        c_function(cmdbuf, "gfx12_init_compute_preamble_state"),
-        c_function(cmdbuf, "gfx12_init_graphics_preamble_state"),
-        c_function((common / "ac_cmdbuf_cp.c").read_text(), "ac_emit_cp_gfx11_ge_rings"),
-        c_function(queue, "radv_pack_float_12p4"),
-        c_function(queue, "radv_emit_compute"),
-        c_function(queue, "radv_emit_graphics"),
-    ])
+    bodies = "\n".join(
+        [
+            c_function((common / "ac_shader_util.c").read_text(), "ac_apply_cu_en"),
+            c_function(cmdbuf, "gfx12_init_compute_preamble_state"),
+            c_function(cmdbuf, "gfx12_init_graphics_preamble_state"),
+            c_function((common / "ac_cmdbuf_cp.c").read_text(), "ac_emit_cp_gfx11_ge_rings"),
+            c_function(queue, "radv_pack_float_12p4"),
+            c_function(queue, "radv_emit_compute"),
+            c_function(queue, "radv_emit_graphics"),
+        ]
+    )
     regs = mesa / "src/amd/registers"
     se, rbs, ring_va = spec["shader_engines"], spec["render_backends"], spec["ring_va"]
     with tempfile.TemporaryDirectory(prefix="stel-preamble-") as tmp:
@@ -228,15 +273,35 @@ def preamble(mesa, tool, spec, out):
         gen_amd_headers(mesa, tmp)
         (tmp / "bodies.c").write_text(bodies)
         exe = tmp / "probe"
-        subprocess.run(["cc", "-std=gnu11", "-O1", "-w", f"-I{tmp}", f"-I{common}",
-                        str(tool / spec["probe"]), "-o", str(exe)], check=True)
-        res = subprocess.run([str(exe), str(se), str(rbs), str(ring_va), str(attr), str(pos),
-                              str(prim)], capture_output=True, text=True, check=True)
+        subprocess.run(
+            [
+                "cc",
+                "-std=gnu11",
+                "-O1",
+                "-w",
+                f"-I{tmp}",
+                f"-I{common}",
+                str(tool / spec["probe"]),
+                "-o",
+                str(exe),
+            ],
+            check=True,
+        )
+        res = subprocess.run(
+            [str(exe), str(se), str(rbs), str(ring_va), str(attr), str(pos), str(prim)],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
     db = json.loads((regs / "gfx12.json").read_text())
-    name = {m["map"]["at"]: m["name"] for m in db["register_mappings"]
-            if m["map"].get("to") == "mm" and "gfx12" in m.get("chips", ["gfx12"])}
-    omit = {m["map"]["at"]: n for n in spec["omit"] for m in db["register_mappings"]
-            if m["name"] == n}
+    name = {
+        m["map"]["at"]: m["name"]
+        for m in db["register_mappings"]
+        if m["map"].get("to") == "mm" and "gfx12" in m.get("chips", ["gfx12"])
+    }
+    omit = {
+        m["map"]["at"]: n for n in spec["omit"] for m in db["register_mappings"] if m["name"] == n
+    }
     if len(omit) != len(spec["omit"]):
         raise SystemExit("an omitted register is not in the database")
     misplaced = spec["misplaced"]["bytes"]
@@ -272,7 +337,8 @@ def preamble(mesa, tool, spec, out):
         "/// written with `SET_SH_REG_INDEX` as (name, byte offset, value, index);",
         "/// and the dwords written outside register writes. Left out, because the",
         "/// dispatch and draw paths write them with each shader's address: "
-        + ", ".join(f"`{n}`" for n in spec["omit"]) + ".",
+        + ", ".join(f"`{n}`" for n in spec["omit"])
+        + ".",
         "/// Also left out: " + spec["misplaced"]["why"],
         "pub struct Part {",
         "    pub regs: &'static [(&'static str, u32, u32)],",
@@ -283,13 +349,17 @@ def preamble(mesa, tool, spec, out):
     for part, w in parts.items():
         out.append(f"pub const {part.upper()}: Part = Part {{")
         out.append("    regs: &[")
-        out += [f"        (\"{name[r]}\", 0x{r:05x}, 0x{v[0]:08x})," for r, v in w["reg"].items()]
+        out += [f'        ("{name[r]}", 0x{r:05x}, 0x{v[0]:08x}),' for r, v in w["reg"].items()]
         out.append("    ],")
         out.append("    indexed: &[")
-        out += [f"        (\"{name[r]}\", 0x{r:05x}, 0x{v[0]:08x}, {v[1]})," for r, v in w["regindex"].items()]
+        out += [
+            f'        ("{name[r]}", 0x{r:05x}, 0x{v[0]:08x}, {v[1]}),'
+            for r, v in w["regindex"].items()
+        ]
         out.append("    ],")
         out.append("    dwords: &[" + ", ".join(f"0x{d:08x}" for d in w["dw"]) + "],")
         out.append("};")
+
 
 def span(text, start, last):
     """C text from `start` to the end of the function whose head is `last`."""
@@ -318,19 +388,41 @@ def format_caps(mesa, tool, spec, out):
         tmp = pathlib.Path(tmp)
         tree = tmp / "mesa"
         tree.mkdir()
-        archive = subprocess.run(["git", "-C", str(mesa), "archive", "HEAD", "src/util", "include",
-                                  "src/vulkan/util", "src/c11", "src/compiler/shader_enums.h"],
-                                 capture_output=True, check=True).stdout
+        archive = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(mesa),
+                "archive",
+                "HEAD",
+                "src/util",
+                "include",
+                "src/vulkan/util",
+                "src/c11",
+                "src/compiler/shader_enums.h",
+            ],
+            capture_output=True,
+            check=True,
+        ).stdout
         subprocess.run(["tar", "-x", "-C", str(tree)], input=archive, check=True)
         fmt = tree / "src/util/format"
         # The format headers and table mesa's build generates
         # (src/util/format/meson.build), generated the same way.
-        for flag, name in (("--enums", "u_format_gen.h"), ("--header", "u_format_pack.h"),
-                           (None, "u_format_table.c")):
+        for flag, name in (
+            ("--enums", "u_format_gen.h"),
+            ("--header", "u_format_pack.h"),
+            (None, "u_format_table.c"),
+        ):
             cmd = [*python_with_yaml(), "u_format_table.py", "u_format.yaml"]
-            (fmt / name).write_text(subprocess.run(
-                cmd + ([flag] if flag else []), cwd=fmt, capture_output=True, text=True,
-                check=True).stdout)
+            (fmt / name).write_text(
+                subprocess.run(
+                    cmd + ([flag] if flag else []),
+                    cwd=fmt,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                ).stdout
+            )
         gen_amd_headers(mesa, tmp)
         (tmp / "radv_formats.h").write_text(git_show(mesa, "src/amd/vulkan/radv_formats.h"))
         table = (fmt / "u_format_table.c").read_text()
@@ -339,29 +431,66 @@ def format_caps(mesa, tool, spec, out):
         vku = (tree / "src/vulkan/util/vk_util.h").read_text()
         radv = git_show(mesa, "src/amd/vulkan/radv_formats.c")
         at = vku.index("#define VK_EXT_OFFSET")
-        bodies = "\n".join([
-            span(table, "static const struct util_format_description\nutil_format_descriptions",
-                 "util_format_description(enum pipe_format format)\n{"),
-            *[c_function(uformat, n) for n in (
-                "util_format_is_luminance", "util_format_is_luminance_alpha",
-                "util_format_is_intensity", "util_format_is_pure_integer")],
-            vku[at:vku.index("\nstatic inline", at)],
-            span(vkf, "const enum pipe_format vk_format_map[]",
-                 "vk_format_to_pipe_format(VkFormat vkformat)\n{"),
-            c_function(vkf, "vk_format_aspects"),
-            span(vkf, "#define fmt_unsupported", "vk_format_get_ycbcr_info(VkFormat format)\n{"),
-            '#include "ac_formats.c"\n',
-            span(radv, "uint32_t\nradv_translate_buffer_numformat",
-                 "radv_physical_device_get_format_properties(struct"),
-        ])
+        bodies = "\n".join(
+            [
+                span(
+                    table,
+                    "static const struct util_format_description\nutil_format_descriptions",
+                    "util_format_description(enum pipe_format format)\n{",
+                ),
+                *[
+                    c_function(uformat, n)
+                    for n in (
+                        "util_format_is_luminance",
+                        "util_format_is_luminance_alpha",
+                        "util_format_is_intensity",
+                        "util_format_is_pure_integer",
+                    )
+                ],
+                vku[at : vku.index("\nstatic inline", at)],
+                span(
+                    vkf,
+                    "const enum pipe_format vk_format_map[]",
+                    "vk_format_to_pipe_format(VkFormat vkformat)\n{",
+                ),
+                c_function(vkf, "vk_format_aspects"),
+                span(
+                    vkf, "#define fmt_unsupported", "vk_format_get_ycbcr_info(VkFormat format)\n{"
+                ),
+                '#include "ac_formats.c"\n',
+                span(
+                    radv,
+                    "uint32_t\nradv_translate_buffer_numformat",
+                    "radv_physical_device_get_format_properties(struct",
+                ),
+            ]
+        )
         (tmp / "bodies.c").write_text(bodies)
         (tmp / "asked.h").write_text("#define ASKED " + " ".join(f"X({n})" for n in names) + "\n")
         exe = tmp / "probe"
-        subprocess.run(["cc", "-std=gnu11", "-O1", "-w", "-DUTIL_ARCH_LITTLE_ENDIAN=1",
-                        "-DUTIL_ARCH_BIG_ENDIAN=0", "-DHAVE_PTHREAD", "-DHAVE_STRUCT_TIMESPEC",
-                        "-DHAVE_TIMESPEC_GET", f"-I{tmp}", f"-I{tree / 'src'}",
-                        f"-I{tree / 'include'}", f"-I{fmt}", f"-I{tree / 'src/vulkan/util'}",
-                        f"-I{common}", str(tool / spec["probe"]), "-o", str(exe)], check=True)
+        subprocess.run(
+            [
+                "cc",
+                "-std=gnu11",
+                "-O1",
+                "-w",
+                "-DUTIL_ARCH_LITTLE_ENDIAN=1",
+                "-DUTIL_ARCH_BIG_ENDIAN=0",
+                "-DHAVE_PTHREAD",
+                "-DHAVE_STRUCT_TIMESPEC",
+                "-DHAVE_TIMESPEC_GET",
+                f"-I{tmp}",
+                f"-I{tree / 'src'}",
+                f"-I{tree / 'include'}",
+                f"-I{fmt}",
+                f"-I{tree / 'src/vulkan/util'}",
+                f"-I{common}",
+                str(tool / spec["probe"]),
+                "-o",
+                str(exe),
+            ],
+            check=True,
+        )
         res = subprocess.run([str(exe)], capture_output=True, text=True, check=True)
     out += [
         "use super::vk_defs::*;",
@@ -410,14 +539,18 @@ def format_caps(mesa, tool, spec, out):
         raise SystemExit("the format probe did not answer every format")
     for ln in lines:
         vk, lin, opt, buf, cb, num, swap, blend, db, stencil = ln.split()
-        color = ("None" if cb == "-1" else
-                 f"Some(Color {{ format: {cb}, number: {num}, swap: {swap}, "
-                 f"blend: {'true' if blend == '1' else 'false'} }})")
+        color = (
+            "None"
+            if cb == "-1"
+            else f"Some(Color {{ format: {cb}, number: {num}, swap: {swap}, "
+            f"blend: {'true' if blend == '1' else 'false'} }})"
+        )
         depth = "None" if db == "-1" else f"Some({db})"
         out.append(
             f"        {vk} => Caps {{ linear: 0x{int(lin):016x}, optimal: 0x{int(opt):016x}, "
             f"buffer: 0x{int(buf):016x}, color: {color}, depth: {depth}, "
-            f"stencil: {'true' if stencil == '1' else 'false'} }},")
+            f"stencil: {'true' if stencil == '1' else 'false'} }},"
+        )
     out += ["        _ => return None,", "    })", "}"]
 
 
@@ -429,8 +562,11 @@ def vk_enum(header, ty):
         raise SystemExit(f"{ty} not found in vulkan_core.h")
     names = []
     for name, value in re.findall(r"^\s*(VK_\w+) = (-?\w+),?$", m.group(1), re.M):
-        if not name.endswith("_MAX_ENUM") and re.fullmatch(r"-?(0x[0-9A-Fa-f]+|\d+)", value) \
-                and int(value, 0) < 1000000000:
+        if (
+            not name.endswith("_MAX_ENUM")
+            and re.fullmatch(r"-?(0x[0-9A-Fa-f]+|\d+)", value)
+            and int(value, 0) < 1000000000
+        ):
             names.append(name)
     return names
 
@@ -441,8 +577,9 @@ def state(mesa, tool, spec, out):
     gfx12 image limits, all as radv's own code gives them."""
     with tempfile.TemporaryDirectory(prefix="stel-state-") as tmp:
         tmp = pathlib.Path(tmp)
-        archive = subprocess.run(["git", "-C", str(mesa), "archive", "HEAD", "include"],
-                                 capture_output=True, check=True).stdout
+        archive = subprocess.run(
+            ["git", "-C", str(mesa), "archive", "HEAD", "include"], capture_output=True, check=True
+        ).stdout
         subprocess.run(["tar", "-x", "-C", str(tmp)], input=archive, check=True)
         header = (tmp / "include/vulkan/vulkan_core.h").read_text()
         gen_amd_headers(mesa, tmp)
@@ -451,19 +588,32 @@ def state(mesa, tool, spec, out):
         cmd = git_show(mesa, "src/amd/vulkan/radv_cmd_buffer.c")
         pipeline = git_show(mesa, "src/amd/vulkan/radv_pipeline_graphics.c")
         physical = git_show(mesa, "src/amd/vulkan/radv_physical_device.c")
-        (tmp / "bodies.c").write_text("\n".join([
-            *[c_function(graphics, n) for n in (
-                "radv_translate_prim", "radv_translate_fill", "radv_translate_stencil_op",
-                "radv_translate_blend_logic_op", "radv_translate_blend_function",
-                "radv_translate_blend_factor", "radv_translate_blend_opt_factor",
-                "radv_translate_blend_opt_function", "radv_blend_factor_uses_dst",
-                "radv_normalize_blend_factor")],
-            c_function(cmd, "vk_to_index_type"),
-            c_function(cmd, "radv_get_primitive_restart_index"),
-            c_function(pipeline, "radv_blend_remove_dst"),
-            c_function(pipeline, "radv_translate_blend_equation"),
-            c_function(physical, "radv_init_image_properties"),
-        ]))
+        (tmp / "bodies.c").write_text(
+            "\n".join(
+                [
+                    *[
+                        c_function(graphics, n)
+                        for n in (
+                            "radv_translate_prim",
+                            "radv_translate_fill",
+                            "radv_translate_stencil_op",
+                            "radv_translate_blend_logic_op",
+                            "radv_translate_blend_function",
+                            "radv_translate_blend_factor",
+                            "radv_translate_blend_opt_factor",
+                            "radv_translate_blend_opt_function",
+                            "radv_blend_factor_uses_dst",
+                            "radv_normalize_blend_factor",
+                        )
+                    ],
+                    c_function(cmd, "vk_to_index_type"),
+                    c_function(cmd, "radv_get_primitive_restart_index"),
+                    c_function(pipeline, "radv_blend_remove_dst"),
+                    c_function(pipeline, "radv_translate_blend_equation"),
+                    c_function(physical, "radv_init_image_properties"),
+                ]
+            )
+        )
         enums = {t: vk_enum(header, t) for _, t, _ in spec["translations"]}
         lines = ['#include "radv_constants.h"', "static void translations(void)", "{"]
         for name, ty, call in spec["translations"]:
@@ -475,14 +625,19 @@ def state(mesa, tool, spec, out):
         # radv's limits, each its initializer's expression as radv writes
         # it, evaluated by the probe; `max_viewport_size` is radv's local.
         size = re.search(r"^\s*(const int32_t max_viewport_size = [^;]*;)", physical, re.M)
-        lines += ["static void limits(struct radv_physical_device *pdev)", "{",
-                  "   " + size.group(1)]
+        lines += [
+            "static void limits(struct radv_physical_device *pdev)",
+            "{",
+            "   " + size.group(1),
+        ]
         for field, ty in spec["limits"]:
             m = re.search(rf"^\s*\.{field} = (.*),$", physical, re.M)
             if not m:
                 raise SystemExit(f"radv sets no {field}")
             expr = m.group(1)
-            parts = [x.strip() for x in expr.strip("{}").split(",")] if expr.startswith("{") else [expr]
+            parts = (
+                [x.strip() for x in expr.strip("{}").split(",")] if expr.startswith("{") else [expr]
+            )
             fmt = " ".join(["%.17g"] * len(parts))
             vals = ", ".join(f"(double)({x})" for x in parts)
             lines.append(f'   printf("limit {field} {fmt}\\n", {vals});')
@@ -491,9 +646,21 @@ def state(mesa, tool, spec, out):
         lines.append("#define OPS " + ", ".join(enums["VkBlendOp"]))
         (tmp / "asked.h").write_text("\n".join(lines) + "\n")
         exe = tmp / "probe"
-        subprocess.run(["cc", "-std=gnu11", "-O1", "-w", f"-I{tmp}", f"-I{tmp / 'include'}",
-                        f"-I{mesa / 'src/amd/common'}", str(tool / spec["probe"]), "-o", str(exe)],
-                       check=True)
+        subprocess.run(
+            [
+                "cc",
+                "-std=gnu11",
+                "-O1",
+                "-w",
+                f"-I{tmp}",
+                f"-I{tmp / 'include'}",
+                f"-I{mesa / 'src/amd/common'}",
+                str(tool / spec["probe"]),
+                "-o",
+                str(exe),
+            ],
+            check=True,
+        )
         res = subprocess.run([str(exe)], capture_output=True, text=True, check=True)
     maps, consts, blend, limits = {}, [], {"same": [], "alpha": []}, {}
     image = None
@@ -512,8 +679,11 @@ def state(mesa, tool, spec, out):
     out += ["use super::vk_defs::*;", ""]
     for name, ty, call in spec["translations"]:
         fn = call.split("(")[0]
-        out += [f"/// `{fn}` on gfx12, for every core `{ty}`.",
-                f"pub fn {name}(v: {ty}) -> Option<u32> {{", "    Some(match v {"]
+        out += [
+            f"/// `{fn}` on gfx12, for every core `{ty}`.",
+            f"pub fn {name}(v: {ty}) -> Option<u32> {{",
+            "    Some(match v {",
+        ]
         out += [f"        {vk} => 0x{val:x}," for vk, val in maps[name]]
         out += ["        _ => return None,", "    })", "}", ""]
     out.append("/// radv's limits (`radv_constants.h`).")
@@ -535,16 +705,20 @@ def state(mesa, tool, spec, out):
         lit = [f"{v!r}" if ty == "f32" else str(int(v)) for v in vals]
         if not all(ty == "f32" or v == int(v) for v in vals):
             raise SystemExit(f"{field} is not whole")
-        out.append(f"    l.{field} = " + (lit[0] if len(lit) == 1 else "[" + ", ".join(lit) + "]") + ";")
+        out.append(
+            f"    l.{field} = " + (lit[0] if len(lit) == 1 else "[" + ", ".join(lit) + "]") + ";"
+        )
     out += [
         "}",
         "",
         "/// The core blend factors and operations, in the order of the blend",
         "/// cases below.",
         f"pub const BLEND_FACTORS: [VkBlendFactor; {len(enums['VkBlendFactor'])}] = ["
-        + ", ".join(enums["VkBlendFactor"]) + "];",
+        + ", ".join(enums["VkBlendFactor"])
+        + "];",
         f"pub const BLEND_OPS: [VkBlendOp; {len(enums['VkBlendOp'])}] = ["
-        + ", ".join(enums["VkBlendOp"]) + "];",
+        + ", ".join(enums["VkBlendOp"])
+        + "];",
         "",
         "/// `CB_BLEND0_CONTROL` as `radv_translate_blend_equation` gives it, for",
         "/// each (operation, source, destination) in the orders above: with alpha",
@@ -554,14 +728,17 @@ def state(mesa, tool, spec, out):
     for key in ("same", "alpha"):
         vals = blend[key]
         out.append(f"pub const BLEND_{key.upper()}: [u32; {len(vals)}] = [")
-        out += ["    " + ", ".join(f"0x{v:08x}" for v in vals[i:i + 8]) + ","
-                for i in range(0, len(vals), 8)]
+        out += [
+            "    " + ", ".join(f"0x{v:08x}" for v in vals[i : i + 8]) + ","
+            for i in range(0, len(vals), 8)
+        ]
         out.append("];")
 
 
 def git_show(mesa, path):
-    return subprocess.run(["git", "-C", str(mesa), "show", f"HEAD:{path}"],
-                          capture_output=True, text=True, check=True).stdout
+    return subprocess.run(
+        ["git", "-C", str(mesa), "show", f"HEAD:{path}"], capture_output=True, text=True, check=True
+    ).stdout
 
 
 def load_yaml(text):
@@ -569,18 +746,24 @@ def load_yaml(text):
     code = "import json, sys, yaml; json.dump(yaml.safe_load(sys.stdin), sys.stdout)"
     try:
         import yaml  # noqa: F401
+
         cmd = [sys.executable, "-c", code]
     except ImportError:
         cmd = ["uv", "run", "--quiet", "--no-project", "--with", "pyyaml", "python3", "-c", code]
-    return json.loads(subprocess.run(cmd, input=text, capture_output=True, text=True,
-                                     check=True).stdout)
+    return json.loads(
+        subprocess.run(cmd, input=text, capture_output=True, text=True, check=True).stdout
+    )
 
 
 def formats(mesa, spec, out):
     """Each Vulkan format's description, by mesa's own scripts: they live
     outside the sparse checkout, so they are taken from its history."""
-    vk_map = dict(re.findall(r"\[(VK_FORMAT_\w+)\] = (PIPE_FORMAT_\w+),",
-                             git_show(mesa, "src/vulkan/util/vk_format.c")))
+    vk_map = dict(
+        re.findall(
+            r"\[(VK_FORMAT_\w+)\] = (PIPE_FORMAT_\w+),",
+            git_show(mesa, "src/vulkan/util/vk_format.c"),
+        )
+    )
     with tempfile.TemporaryDirectory(prefix="stel-formats-") as tmp:
         tmp = pathlib.Path(tmp)
         (tmp / "u_format_parse.py").write_text(git_show(mesa, "src/util/format/u_format_parse.py"))
@@ -601,12 +784,11 @@ def formats(mesa, spec, out):
         table = importlib.import_module("gfx10_format_table")
         regdb = importlib.import_module("regdb")
         pipe = parse.parse(str(tmp / "u_format.yaml"))
-    db = regdb.RegisterDatabase.from_json(
-        json.loads((mesa / spec["registers"]).read_text()))
+    db = regdb.RegisterDatabase.from_json(json.loads((mesa / spec["registers"]).read_text()))
     enum = db.enum("GFX11_FORMAT")
     hw = [table.Gfx10Format(e) for e in enum.entries]
     mapped = dict(table.pipe_formats_to_formats(pipe, table.Gfx10FormatMapping(pipe, hw)))
-    value = {e.name[len("GFX11_FORMAT_"):]: e.value for e in enum.entries}
+    value = {e.name[len("GFX11_FORMAT_") :]: e.value for e in enum.entries}
     # A little-endian alias names the same format (`u_format.h` on our hosts).
     by_name = {n: f for f in pipe for n in (f.name, f.le_alias) if n}
     out += [
@@ -753,8 +935,12 @@ def main():
     args = ap.parse_args()
     tool = pathlib.Path(__file__).resolve().parent
     pin = tomllib.loads((tool / "pin.toml").read_text())
-    head = subprocess.run(["git", "-C", str(args.mesa), "rev-parse", "HEAD"],
-                          capture_output=True, text=True, check=True).stdout.strip()
+    head = subprocess.run(
+        ["git", "-C", str(args.mesa), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
     if head != pin["commit"]:
         raise SystemExit(f"{args.mesa} is at {head}, pinned {pin['commit']} ({pin['tag']})")
     manifest = json.loads((tool / "manifest.json").read_text())

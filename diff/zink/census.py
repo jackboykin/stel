@@ -23,17 +23,24 @@ named = {m.group(1) for m in re.finditer(r"pub const (\w+):", defs.read_text())}
 norm = lambda s: re.sub(r"[^A-Z0-9]", "", s.upper())
 
 PREFIX = {
-    "op": "OP", "capability": "CAP_", "decoration": "DEC_", "builtin": "BUILTIN_",
-    "storage": "STORAGE_", "mode": "EXEC_MODE_", "model": "EXEC_MODEL_",
-    "glsl": "GLSL_STD_450_", "dim": "DIM_",
+    "op": "OP",
+    "capability": "CAP_",
+    "decoration": "DEC_",
+    "builtin": "BUILTIN_",
+    "storage": "STORAGE_",
+    "mode": "EXEC_MODE_",
+    "model": "EXEC_MODEL_",
+    "glsl": "GLSL_STD_450_",
+    "dim": "DIM_",
 }
-known = {k: {norm(n[len(p):]) for n in named if n.startswith(p)} for k, p in PREFIX.items()}
+known = {k: {norm(n[len(p) :]) for n in named if n.startswith(p)} for k, p in PREFIX.items()}
 
 uses = Counter()
 modules = sorted(corpus.glob("*.spv"))
 for spv in modules:
-    text = subprocess.run([dis, "--no-header", "--raw-id", str(spv)], capture_output=True,
-                          text=True, check=True).stdout
+    text = subprocess.run(
+        [dis, "--no-header", "--raw-id", str(spv)], capture_output=True, text=True, check=True
+    ).stdout
     seen = set()
     for line in text.splitlines():
         t = line.split("=", 1)[-1].split()
@@ -69,9 +76,23 @@ for spv in modules:
     uses.update(seen)
 
 print(f"{len(modules)} modules")
-for kind in ["model", "capability", "extension", "mode", "op", "glsl", "decoration",
-             "builtin", "storage", "dim", "image", "type"]:
-    items = sorted(((n, k[1]) for k, n in uses.items() if k[0] == kind), key=lambda x: (-x[0], x[1]))
+for kind in [
+    "model",
+    "capability",
+    "extension",
+    "mode",
+    "op",
+    "glsl",
+    "decoration",
+    "builtin",
+    "storage",
+    "dim",
+    "image",
+    "type",
+]:
+    items = sorted(
+        ((n, k[1]) for k, n in uses.items() if k[0] == kind), key=lambda x: (-x[0], x[1])
+    )
     print(f"\n## {kind}")
     for n, name in items:
         mark = " " if not known.get(kind) else "+" if norm(name) in known[kind] else "-"

@@ -27,7 +27,7 @@ arm64="RUSTC_BOOTSTRAP=1 __CARGO_TESTS_ONLY_SRC_ROOT=${RUST_LIB_SRC:-} cargo che
 # name | cost | in the gate | command
 steps() {
   cat <<E
-fmt|under a second|gate|cargo fmt --all --check
+fmt|under a second|gate|cargo fmt --all --check && ruff format --check .
 lint|under a second|gate|cargo lint
 check|seconds|gate|cargo check --workspace --all-targets && $arm64=core,alloc --target aarch64-unknown-none -p stel-core -p stel-compiler -p stel-sim && $arm64=std --target aarch64-unknown-linux-gnu -p stel-compiler -p stel-vk
 clippy|a minute|gate|cargo clippy --workspace --all-targets -- -D warnings

@@ -68,7 +68,9 @@ class Registry:
         for enums in root.iter("enums"):
             kind = enums.get("type")
             if kind == "bitmask":
-                self.enum_rust[enums.get("name")] = "u64" if enums.get("bitwidth") == "64" else "u32"
+                self.enum_rust[enums.get("name")] = (
+                    "u64" if enums.get("bitwidth") == "64" else "u32"
+                )
             elif kind == "enum":
                 self.enum_rust[enums.get("name")] = "i32"
             for e in enums.iter("enum"):
@@ -259,7 +261,10 @@ def emit_requires(reg: Registry, root: ET.Element, manifest: dict, out: list[str
     extensions = []
     for e in root.iter("extension"):
         consts = [en.get("name") for en in e.iter("enum")]
-        if any(c and c.endswith("_EXTENSION_NAME") and c[: -len("_EXTENSION_NAME")] in names for c in consts):
+        if any(
+            c and c.endswith("_EXTENSION_NAME") and c[: -len("_EXTENSION_NAME")] in names
+            for c in consts
+        ):
             providers.append((e.get("name"), e))
             extensions.append(e)
     out.append("/// The commands a version or extension (`by`) brings, needed once")
@@ -288,7 +293,7 @@ def emit_requires(reg: Registry, root: ET.Element, manifest: dict, out: list[str
             lists = {k: ", ".join(f'"{c}"' for c in v) for k, v in level.items()}
             out.append(
                 f'    Require {{ by: "{by}", depends: "{r.get("depends") or ""}", '
-                f'instance: &[{lists["instance"]}], device: &[{lists["device"]}] }},'
+                f"instance: &[{lists['instance']}], device: &[{lists['device']}] }},"
             )
     out.append("];")
     out.append("")
@@ -297,7 +302,9 @@ def emit_requires(reg: Registry, root: ET.Element, manifest: dict, out: list[str
     out.append("/// header, every one a `VkBool32`.")
     out.append("pub const FEATURE_STRUCTS: &[(VkStructureType, usize)] = &[")
     for name, t in reg.types.items():
-        if t.get("alias") or "VkPhysicalDeviceFeatures2" not in (t.get("structextends") or "").split(","):
+        if t.get("alias") or "VkPhysicalDeviceFeatures2" not in (
+            t.get("structextends") or ""
+        ).split(","):
             continue
         members = [m for m in t.findall("member") if for_vulkan(m)]
         stype = members[0].get("values")
@@ -306,7 +313,9 @@ def emit_requires(reg: Registry, root: ET.Element, manifest: dict, out: list[str
             continue
         if stype is None or [m.find("name").text for m in members[:2]] != ["sType", "pNext"]:
             raise SystemExit(f"feature structure {name} has no header")
-        if any(m.find("type").text != "VkBool32" or "[" in "".join(m.itertext()) for m in members[2:]):
+        if any(
+            m.find("type").text != "VkBool32" or "[" in "".join(m.itertext()) for m in members[2:]
+        ):
             raise SystemExit(f"feature structure {name} holds more than VkBool32s")
         out.append(f"    ({reg.enumerants[reg.resolve(stype)]}, {len(members) - 2}),")
     out.append("];")
@@ -411,14 +420,21 @@ def generate(headers: pathlib.Path, pin: dict, manifest: dict) -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--headers", type=pathlib.Path, required=True, help="pinned Vulkan-Headers checkout")
-    ap.add_argument("--check", action="store_true", help="verify the output matches the file on disk")
+    ap.add_argument(
+        "--headers", type=pathlib.Path, required=True, help="pinned Vulkan-Headers checkout"
+    )
+    ap.add_argument(
+        "--check", action="store_true", help="verify the output matches the file on disk"
+    )
     args = ap.parse_args()
 
     tool = pathlib.Path(__file__).resolve().parent
     pin = tomllib.loads((tool / "pin.toml").read_text(encoding="utf-8"))
     head = subprocess.run(
-        ["git", "-C", str(args.headers), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+        ["git", "-C", str(args.headers), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
     ).stdout.strip()
     if head != pin["commit"]:
         raise SystemExit(f"{args.headers} is at {head}, pinned {pin['commit']} ({pin['tag']})")
