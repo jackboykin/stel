@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Packs a guest for scripts/guest.sh into one directory: the kernel image and
 # an initramfs holding busybox, the guest's init and stages, the modules that
-# mount the host's nix store over 9p, stel.ko, wl-fill, and (when built) stel-drm,
+# mount the host's nix store over 9p, stel.ko, wl-fill, glmark2, and (when built) stel-drm,
 # libstel_drm.so, stel-vk-check and gles-check. Everything else the guest
 # runs, firmware and shared libraries and mesa, it reads from the host's store;
 # the host's system and graphics driver profiles stand where nixos puts them,
@@ -26,7 +26,9 @@ mkdir -p "$root"/{bin,etc,lib/firmware,lib/store,nix/store,proc,run,sys,dev,tmp}
 cp "$dir/tools/bin/busybox" "$root/bin/"
 cp "$repo/scripts/guest/init" "$root/init"
 cp "$repo/scripts/guest/with-stel" "$root/bin/"
-ln -s "$(readlink -f "$dir/tools/bin/wl-fill")" "$root/bin/wl-fill"
+for t in wl-fill glmark2-es2-wayland; do
+  ln -s "$(readlink -f "$dir/tools/bin/$t")" "$root/bin/$t"
+done
 cp -r "$repo/scripts/guest/stage" "$root/"
 cp "$module" "$root/stel.ko"
 ln -s "$fw" "$root/lib/firmware/amdgpu"

@@ -1,0 +1,5 @@
+# A guest stage: the kwin stage with glmark2's OpenGL ES 2.0 scenes as its
+# session, a client of zink on stel shown through the Vulkan driver's
+# swapchain on wayland.
+session=glmark-session
+. /stage/kwin
