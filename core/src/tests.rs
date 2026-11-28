@@ -18,7 +18,7 @@ use super::mock::{
     MOCK_FB_OFFSET, MOCK_METRICS_COUNTER, MOCK_VRAM_BYTES, MockPlatform, NAVI48_DISCOVERY, vram_at,
 };
 use super::platform::Platform;
-use super::pm4::{HANG_MS, Pm4Builder, Ring};
+use super::pm4::{GFX_RING_BYTES, HANG_MS, Pm4Builder, Ring};
 use super::props::{DeviceProps, IpVersion};
 use super::psp::gfx_if_defs::{
     GFX_FW_TYPE_CP_MES, GFX_FW_TYPE_CP_MES_KIQ, GFX_FW_TYPE_IMU_D, GFX_FW_TYPE_IMU_I,
@@ -1260,6 +1260,26 @@ fn compute_barrier_matches_mesas_gfx12_sequence() {
             0x0000_c181,
         ]
     );
+}
+
+/// A submission takes as many buffers as the ring holds with its preamble
+/// and one unit kept free, two to a unit, and one more is refused.
+#[test]
+fn a_submission_takes_the_ring_less_its_preamble_and_no_more() {
+    let mut dev = Device::bring_up(MockPlatform::new(false, false)).unwrap();
+    dev.platform().hold_queues();
+    let mut space = dev.create_address_space().unwrap();
+    let mut ring = Ring::new(dev.create_gfx_queue(&mut space, 0).unwrap());
+    let most = (GFX_RING_BYTES as usize / 4 / 16 - 2) * 2;
+    let ib = IndirectBuffer {
+        va: USER_VA_BASE,
+        dwords: 1,
+    };
+    let refused = dev.submit(&mut ring, &vec![ib; most + 1]);
+    assert_eq!(refused.map_err(|e| e.kind), Err(ErrorKind::InvalidArgument));
+    assert_eq!(dev.submit(&mut ring, &vec![ib; most]), Ok(1));
+    dev.destroy_address_space(space);
+    dev.shutdown().unwrap();
 }
 
 /// A RELEASE_MEM whose data select is none writes nothing, as the barrier
