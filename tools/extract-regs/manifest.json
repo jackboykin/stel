@@ -2173,6 +2173,8 @@
             "PACKET3_DMA_DATA_CP_SYNC",
             "PACKET3_DMA_DATA_CMD_RAW_WAIT",
             "PACKET3_DISPATCH_DIRECT",
+            "PACKET3_DISPATCH_INDIRECT",
+            "PACKET3_LOAD_SH_REG_INDEX",
             "PACKET3_SET_SH_REG",
             "PACKET3_SET_SH_REG_INDEX",
             "PACKET3_SET_SH_REG_START",
