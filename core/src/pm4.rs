@@ -28,12 +28,13 @@ use super::pm4_defs::{
     CACHE_FLUSH_AND_INV_TS_EVENT, CS_PARTIAL_FLUSH, PACKET_TYPE3, PACKET3_ACQUIRE_MEM,
     PACKET3_DMA_DATA, PACKET3_DMA_DATA_CMD_RAW_WAIT, PACKET3_DMA_DATA_CP_SYNC,
     PACKET3_DMA_DATA_DST_SEL_SHIFT, PACKET3_DMA_DATA_SRC_SEL_SHIFT, PACKET3_DRAW_INDEX_2,
-    PACKET3_DRAW_INDEX_AUTO, PACKET3_EVENT_WRITE,
-    PACKET3_EVENT_WRITE__EVENT_INDEX__CS_PARTIAL_FLUSH, PACKET3_INDIRECT_BUFFER, PACKET3_NOP,
-    PACKET3_NUM_INSTANCES, PACKET3_RELEASE_MEM, PACKET3_RELEASE_MEM_GCR_GL2_INV,
-    PACKET3_RELEASE_MEM_GCR_GL2_WB, PACKET3_RELEASE_MEM_GCR_GLV_INV, PACKET3_RELEASE_MEM_GCR_SEQ,
-    PACKET3_WAIT_REG_MEM, PACKET3_WRITE_DATA, PACKET3_WRITE_DATA__DST_SEL__MEMORY,
-    PACKET3_WRITE_DATA__DST_SEL__TC_L2, WR_CONFIRM,
+    PACKET3_DRAW_INDEX_AUTO, PACKET3_DRAW_INDEX_INDIRECT_MULTI, PACKET3_DRAW_INDIRECT_MULTI,
+    PACKET3_EVENT_WRITE, PACKET3_EVENT_WRITE__EVENT_INDEX__CS_PARTIAL_FLUSH,
+    PACKET3_INDIRECT_BUFFER, PACKET3_NOP, PACKET3_NUM_INSTANCES, PACKET3_RELEASE_MEM,
+    PACKET3_RELEASE_MEM_GCR_GL2_INV, PACKET3_RELEASE_MEM_GCR_GL2_WB,
+    PACKET3_RELEASE_MEM_GCR_GLV_INV, PACKET3_RELEASE_MEM_GCR_SEQ, PACKET3_WAIT_REG_MEM,
+    PACKET3_WRITE_DATA, PACKET3_WRITE_DATA__DST_SEL__MEMORY, PACKET3_WRITE_DATA__DST_SEL__TC_L2,
+    WR_CONFIRM,
 };
 use super::pm4_fields::{
     PFP_ACQUIRE_MEM_PWS_COUNTER_SEL, PFP_ACQUIRE_MEM_PWS_COUNTER_SEL_TS_SELECT,
@@ -366,6 +367,40 @@ impl<'a> Pm4Builder<'a> {
         self.push(Self::type3_header(PACKET3_DRAW_INDEX_AUTO, 2))?;
         self.push(vertex_count)?;
         self.push(DI_SRC_SEL_AUTO_INDEX)
+    }
+
+    /// `count` draws whose arguments the card reads from memory, `stride`
+    /// bytes apart from the base `SET_BASE` named. It writes each draw's
+    /// first vertex and first instance to the shader registers named, as
+    /// dwords past the first shader register; 0 for the instance names
+    /// none (`radv_cs_emit_indirect_draw_packet`'s multi form, with no
+    /// count in memory and no draw index).
+    pub fn draw_indirect_multi(
+        &mut self,
+        indexed: bool,
+        first_vertex_reg: u32,
+        first_instance_reg: u32,
+        count: u32,
+        stride: u32,
+    ) -> Result<(), Error> {
+        let (op, from) = if indexed {
+            (PACKET3_DRAW_INDEX_INDIRECT_MULTI, DI_SRC_SEL_DMA)
+        } else {
+            (PACKET3_DRAW_INDIRECT_MULTI, DI_SRC_SEL_AUTO_INDEX)
+        };
+        self.push(Self::type3_header(op, 9))?;
+        let body = [
+            0,
+            first_vertex_reg,
+            first_instance_reg,
+            0,
+            count,
+            0,
+            0,
+            stride,
+            from,
+        ];
+        body.into_iter().try_for_each(|word| self.push(word))
     }
 
     pub fn draw_index_2(

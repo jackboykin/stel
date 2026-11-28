@@ -1259,6 +1259,26 @@ fn depth_target_registers_match_mesas_gfx12_rules() {
     );
 }
 
+/// Three draws whose arguments lie 20 bytes apart, as radv's
+/// `radv_cs_emit_indirect_draw_packet` writes its multi form
+/// (`PKT3(.., 8)`): no data offset, the registers the first vertex and
+/// first instance go to, no draw index and no count in memory, the count,
+/// no count address, the stride, and where indices come from: generated
+/// (2), or the index buffer (0).
+#[test]
+fn an_indirect_draw_is_radvs_multi_packet() {
+    let mut buf = [0u32; 10];
+    let mut pm4 = Pm4Builder::new(&mut buf);
+    pm4.draw_indirect_multi(false, 0x93, 0x94, 3, 20).unwrap();
+    assert_eq!(
+        pm4.dwords(),
+        [0xc008_2c00, 0, 0x93, 0x94, 0, 3, 0, 0, 20, 2]
+    );
+    let mut pm4 = Pm4Builder::new(&mut buf);
+    pm4.draw_indirect_multi(true, 0x93, 0, 1, 20).unwrap();
+    assert_eq!(pm4.dwords(), [0xc008_3800, 0, 0x93, 0, 0, 1, 0, 0, 20, 0]);
+}
+
 #[test]
 fn compute_barrier_matches_mesas_gfx12_sequence() {
     let mut words = [0u32; 16];

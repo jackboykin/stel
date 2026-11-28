@@ -2187,7 +2187,9 @@
             "PACKET3_INDEX_BUFFER_SIZE",
             "PACKET3_NUM_INSTANCES",
             "PACKET3_DRAW_INDEX_AUTO",
-            "PACKET3_DRAW_INDEX_2"
+            "PACKET3_DRAW_INDEX_2",
+            "PACKET3_DRAW_INDIRECT_MULTI",
+            "PACKET3_DRAW_INDEX_INDIRECT_MULTI"
           ]
         },
         {
