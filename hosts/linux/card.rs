@@ -219,7 +219,7 @@ impl Card {
         let r = f(dev, queue_slots, *epoch);
         if self.ended(dead, dev.ended()) {
             match &r {
-                Err(e) => pr_err!("card: mes error ({}); scheduling mode1 reset\n", Show(*e)),
+                Err(e) => pr_err!("card: ended by {}; scheduling mode1 reset\n", Show(*e)),
                 Ok(_) => pr_err!("card: ended; scheduling mode1 reset\n"),
             }
         }
