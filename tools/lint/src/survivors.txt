@@ -7,7 +7,6 @@
 3 core/src/dcn/v4_1_0.rs: replace > with >= in detect_live_scanout
 1 core/src/dcn/v4_1_0.rs: replace | with & in detect_live_scanout
 5 core/src/dcn/v4_1_0.rs: replace || with && in detect_live_scanout
-1 core/src/device.rs: replace != with == in Device<P>::teardown_in_place
 1 core/src/device.rs: replace & with ^ in dispatch_fw_step
 1 core/src/device.rs: replace & with | in dispatch_fw_step
 1 core/src/device.rs: replace && with || in check_supported_device
@@ -16,24 +15,20 @@
 2 core/src/device.rs: replace * with /
 1 core/src/device.rs: replace * with / in Device<P>::unmap_and_free
 1 core/src/device.rs: replace * with / in init_vram_reservations
-1 core/src/device.rs: replace + with * in Device<P>::alloc_and_map
 1 core/src/device.rs: replace + with * in Device<P>::alloc_blocks
 1 core/src/device.rs: replace + with - in Device<P>::alloc_blocks
 1 core/src/device.rs: replace + with - in Device<P>::unmap_and_free
-1 core/src/device.rs: replace - with + in Device<P>::alloc_and_map
 1 core/src/device.rs: replace - with + in Device<P>::unmap_and_free
 1 core/src/device.rs: replace / with % in init_vram_reservations
 1 core/src/device.rs: replace / with * in init_vram_reservations
 1 core/src/device.rs: replace < with <= in dump_bringup_error
 1 core/src/device.rs: replace < with <= in require_fw_version
 1 core/src/device.rs: replace > with == in <impl Write for FwName>::write_str
-1 core/src/device.rs: replace > with == in Device<P>::alloc_and_map
 1 core/src/device.rs: replace > with >= in <impl Write for FwName>::write_str
-1 core/src/device.rs: replace > with >= in Device<P>::alloc_and_map
 1 core/src/device.rs: replace Device<P>::dump_engines with ()
 1 core/src/device.rs: replace Device<P>::fault_held -> bool with false
 1 core/src/device.rs: replace Device<P>::fault_held -> bool with true
-1 core/src/device.rs: replace Device<P>::flush_hdp -> Result<(), Error> with Ok(())
+1 core/src/device.rs: replace Device<P>::flush_hdp with ()
 1 core/src/device.rs: replace dump_bringup_error with ()
 3 core/src/device.rs: replace || with && in Device<P>::bring_up_body
 1 core/src/discovery.rs: replace != with == in discover_device
@@ -150,9 +145,8 @@
 1 core/src/iface.rs: replace <impl Interface for Local<P>>::flush_hdp -> Result<(), Error> with Ok(())
 1 core/src/iface.rs: replace <impl Interface for Local<P>>::free_vram -> u64 with 0
 1 core/src/iface.rs: replace <impl Interface for Local<P>>::free_vram -> u64 with 1
-1 core/src/iface.rs: replace <impl Interface for Local<P>>::wait -> Result<bool, Error> with Ok(true)
 1 core/src/iface.rs: replace == with != in <impl Interface for Local<P>>::submit
-2 core/src/iface.rs: replace >= with < in <impl Interface for Local<P>>::wait
+1 core/src/iface.rs: replace >= with < in <impl Interface for Local<P>>::wait
 1 core/src/iface.rs: replace Interface::drm -> Option<DrmNodes> with Some(Default::default())
 1 core/src/iface.rs: replace Interface::flip -> Result<(), Error> with Ok(())
 1 core/src/iface.rs: replace Interface::share -> Result<u64, Error> with Ok(0)
@@ -167,31 +161,15 @@
 2 core/src/ih/v7_0.rs: replace & with ^ in IrqHandler::poll
 2 core/src/ih/v7_0.rs: replace & with | in IrqHandler::poll
 1 core/src/ih/v7_0.rs: replace && with || in IrqEvent::is_gfx_vm_fault
-4 core/src/ih/v7_0.rs: replace + with - in IrqHandler::poll
-1 core/src/ih/v7_0.rs: replace / with %
+2 core/src/ih/v7_0.rs: replace + with * in IrqHandler::poll
+1 core/src/ih/v7_0.rs: replace + with - in IrqHandler::poll
 1 core/src/ih/v7_0.rs: replace / with *
-1 core/src/ih/v7_0.rs: replace << with >> in IrqEvent::fault_va
-1 core/src/ih/v7_0.rs: replace <impl IrqIo for PlatformIrqIo<'_, P>>::doorbell_write64 -> Result<(), Error> with Ok(())
-1 core/src/ih/v7_0.rs: replace <impl IrqIo for PlatformIrqIo<'_, P>>::mmio_read32 -> u32 with 0
-1 core/src/ih/v7_0.rs: replace <impl IrqIo for PlatformIrqIo<'_, P>>::mmio_read32 -> u32 with 1
-1 core/src/ih/v7_0.rs: replace <impl IrqIo for PlatformIrqIo<'_, P>>::mmio_write32 with ()
-2 core/src/ih/v7_0.rs: replace == with != in IrqEvent::is_gfx_vm_fault
-1 core/src/ih/v7_0.rs: replace > with < in IrqHandler::poll
 1 core/src/ih/v7_0.rs: replace > with == in IrqHandler::poll
 1 core/src/ih/v7_0.rs: replace > with >= in IrqHandler::poll
 2 core/src/ih/v7_0.rs: replace >> with << in IrqHandler::poll
 1 core/src/ih/v7_0.rs: replace >> with << in program_ih_ring_regs
-1 core/src/ih/v7_0.rs: replace IrqEvent::fault_va -> u64 with 0
-1 core/src/ih/v7_0.rs: replace IrqEvent::fault_va -> u64 with 1
-1 core/src/ih/v7_0.rs: replace IrqEvent::is_gfx_vm_fault -> bool with false
-1 core/src/ih/v7_0.rs: replace IrqEvent::is_gfx_vm_fault -> bool with true
-1 core/src/ih/v7_0.rs: replace || with && in IrqHandler::poll
 1 core/src/le.rs: replace Le<'a>::u64 -> Result<u64, Error> with Ok(0)
 1 core/src/le.rs: replace Le<'a>::u64 -> Result<u64, Error> with Ok(1)
-1 core/src/mem.rs: replace * with +
-1 core/src/mes/v12_0.rs: replace != with == in free_pipe
-1 core/src/mes/v12_0.rs: replace + with - in init_kiq_hqd_regs
-1 core/src/mes/v12_0.rs: replace + with - in init_pipe_mqd
 1 core/src/mes/v12_0.rs: replace - with + in init_pipe_mqd
 1 core/src/mes/v12_0.rs: replace - with / in init_pipe_mqd
 1 core/src/mes/v12_0.rs: replace / with % in init_pipe_mqd
@@ -201,8 +179,8 @@
 1 core/src/mes/v12_0.rs: replace > with == in MesContext::submit_and_poll
 1 core/src/mes/v12_0.rs: replace > with >= in MesContext::submit_and_poll
 2 core/src/mes/v12_0.rs: replace >> with << in init_pipe_mqd
+1 core/src/mes/v12_0.rs: replace MesContext::end with ()
 1 core/src/mes/v12_0.rs: replace dump_regs with ()
-1 core/src/mes/v12_0.rs: replace free_pipe with ()
 1 core/src/mes/v12_0.rs: replace || with && in MesContext::submit_and_poll
 1 core/src/nbif/v6_3_1.rs: replace & with ^ in disable_aspm_l1
 2 core/src/nbif/v6_3_1.rs: replace & with | in disable_aspm_l1
@@ -231,21 +209,20 @@
 1 core/src/pm4.rs: replace & with | in Pm4Builder<'a>::release_mem_fence64
 2 core/src/pm4.rs: replace & with | in Pm4Builder<'a>::wait_mem_geq
 1 core/src/pm4.rs: replace & with | in Pm4Builder<'a>::write_data
-2 core/src/pm4.rs: replace * with + in Ring::submit
-3 core/src/pm4.rs: replace * with / in Ring::submit
+1 core/src/pm4.rs: replace * with + in Ring::submit
+2 core/src/pm4.rs: replace * with / in Ring::submit
 1 core/src/pm4.rs: replace + with *
 1 core/src/pm4.rs: replace + with -
 1 core/src/pm4.rs: replace + with - in GfxQueue::ring_va
-1 core/src/pm4.rs: replace + with - in GfxQueue::ring_vram
-2 core/src/pm4.rs: replace + with - in init_gfx_mqd
+1 core/src/pm4.rs: replace + with - in init_gfx_mqd
 1 core/src/pm4.rs: replace - with +
-3 core/src/pm4.rs: replace - with + in Ring::submit
+2 core/src/pm4.rs: replace - with + in Ring::submit
 3 core/src/pm4.rs: replace - with / in Ring::submit
 1 core/src/pm4.rs: replace << with >> in Pm4Builder<'a>::dma_data
 1 core/src/pm4.rs: replace << with >> in Pm4Builder<'a>::type3_compute_header
 1 core/src/pm4.rs: replace << with >> in Pm4Builder<'a>::write_data
 1 core/src/pm4.rs: replace > with == in Pm4Builder<'a>::indirect_buffer
-2 core/src/pm4.rs: replace > with == in Ring::submit
+1 core/src/pm4.rs: replace > with == in Ring::submit
 1 core/src/pm4.rs: replace > with >= in Pm4Builder<'a>::indirect_buffer
 3 core/src/pm4.rs: replace > with >= in Ring::submit
 1 core/src/pm4.rs: replace >> with << in Pm4Builder<'a>::draw_index_2
@@ -274,15 +251,13 @@
 1 core/src/psp/v14_0.rs: replace & with ^ in PspContext::bootloader_load_sos
 1 core/src/psp/v14_0.rs: replace & with | in PspContext::bootloader_load_sos
 1 core/src/psp/v14_0.rs: replace && with || in PspContext::bootloader_load_sos
-1 core/src/psp/v14_0.rs: replace + with - in PspContext::load_toc
-1 core/src/psp/v14_0.rs: replace + with - in PspContext::query_one_fw_reserve
-3 core/src/psp/v14_0.rs: replace + with - in PspContext::submit_cmd
+1 core/src/psp/v14_0.rs: replace + with - in PspContext::submit_cmd
 1 core/src/psp/v14_0.rs: replace / with * in PspContext::submit_cmd
 1 core/src/psp/v14_0.rs: replace << with >> in PspContext::query_one_fw_reserve
+1 core/src/psp/v14_0.rs: replace == with != in PspContext::submit_cmd
 1 core/src/psp/v14_0.rs: replace > with == in PspContext::load_ip_fw
 1 core/src/psp/v14_0.rs: replace > with >= in PspContext::load_ip_fw
 1 core/src/psp/v14_0.rs: replace >= with < in PspContext::query_fw_reserves
-1 core/src/psp/v14_0.rs: replace PspContext::free with ()
 1 core/src/psp/v14_0.rs: replace dump_regs with ()
 1 core/src/psp/v14_0.rs: replace || with && in PspContext::load_ip_fw
 1 core/src/psp/v14_0.rs: replace || with && in PspContext::query_one_fw_reserve
@@ -324,40 +299,28 @@
 3 core/src/smu/v14_0_2.rs: replace | with & in init_and_enable_dpm
 2 core/src/smu/v14_0_2.rs: replace || with && in find_rebar_bar0
 1 core/src/vm.rs: replace % with / in PasidMap::first_free
-1 core/src/vm.rs: replace & with ^ in AddressSpace::lookup_pdb0_entry_offset
-1 core/src/vm.rs: replace & with ^ in AddressSpace::map_ptb
 2 core/src/vm.rs: replace & with ^ in AddressSpace::mapped_block
-1 core/src/vm.rs: replace & with | in AddressSpace::lookup_pdb0_entry_offset
-1 core/src/vm.rs: replace & with | in AddressSpace::map_ptb
 2 core/src/vm.rs: replace & with | in AddressSpace::mapped_block
 1 core/src/vm.rs: replace & with | in MemType::pte_bits
 1 core/src/vm.rs: replace * with +
-2 core/src/vm.rs: replace * with + in AddressSpace::lookup_pdb0_entry_offset
 1 core/src/vm.rs: replace * with + in PasidMap::first_free
 1 core/src/vm.rs: replace * with /
-3 core/src/vm.rs: replace * with / in AddressSpace::lookup_pdb0_entry_offset
+1 core/src/vm.rs: replace * with / in AddressSpace::ensure_tables
 1 core/src/vm.rs: replace * with / in PasidMap::first_free
 3 core/src/vm.rs: replace + with *
-2 core/src/vm.rs: replace + with * in AddressSpace::lookup_pdb0_entry_offset
 1 core/src/vm.rs: replace + with * in PasidMap::alloc
 1 core/src/vm.rs: replace + with * in PasidMap::first_free
 1 core/src/vm.rs: replace + with -
-3 core/src/vm.rs: replace + with - in AddressSpace::lookup_pdb0_entry_offset
 1 core/src/vm.rs: replace + with - in PasidMap::first_free
 1 core/src/vm.rs: replace += with *= in AddressSpace::ensure_child_table
-1 core/src/vm.rs: replace - with + in AddressSpace::map_ptb
-1 core/src/vm.rs: replace - with / in AddressSpace::map_ptb
-2 core/src/vm.rs: replace / with % in PasidMap::first_free
+1 core/src/vm.rs: replace / with % in PasidMap::first_free
 1 core/src/vm.rs: replace / with * in PasidMap::first_free
+1 core/src/vm.rs: replace < with <= in AddressSpace::ensure_tables
 2 core/src/vm.rs: replace < with <= in PasidMap::first_free
 1 core/src/vm.rs: replace << with >> in PasidMap::first_free
 1 core/src/vm.rs: replace << with >> in PasidMap::free
-1 core/src/vm.rs: replace >> with << in AddressSpace::lookup_pdb0_entry_offset
-1 core/src/vm.rs: replace >> with << in AddressSpace::map_one_block
-1 core/src/vm.rs: replace >> with << in AddressSpace::map_ptb
-1 core/src/vm.rs: replace check_block_span -> Result<(), Error> with Ok(())
+1 core/src/vm.rs: replace >> with << in table_indexes
 1 core/src/vm.rs: replace || with && in AddressSpace::mapped_block
-1 core/src/vm.rs: replace || with && in check_block_span
 1 core/src/wire.rs: delete match arm ALLOC in record_bytes
 1 core/src/wire.rs: delete match arm FLUSH_HDP in record_bytes
 1 core/src/wire.rs: delete match arm INFO in record_bytes
