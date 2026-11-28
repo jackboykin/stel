@@ -1,0 +1,14 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) readonly buffer IA { uint ia[]; };
+layout(set = 0, binding = 1) buffer OU { uint ou[]; };
+layout(push_constant) uniform P { uint pu0; uint pu1; } p;
+void main() {
+  uint i = gl_GlobalInvocationID.x; uint x = ia[i];
+  uvec2 a[6];
+  for (uint k = 0u; k < 6u; k++) a[k] = uvec2(x >> (k * 5u), k * x);
+  a[x % 6u].y = 77u;
+  uint s = 0u;
+  for (uint k = 0u; k < (x & 7u); k++) s = s * 31u + a[(x + k) % 6u].x + a[k % 6u].y;
+  ou[i] = s;
+}

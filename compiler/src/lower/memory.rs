@@ -207,6 +207,42 @@ impl LowerCtx<'_> {
         Ok(rsrc)
     }
 
+    /// One constant step into a local variable's components: a vector's
+    /// component, an array's element or a structure's member.
+    fn local_step(
+        &self,
+        base: usize,
+        pointee_ty: u32,
+        idx: usize,
+    ) -> Result<(usize, u32), CompileError> {
+        match self.spv.ty(pointee_ty) {
+            Some(&SpvType::Vector { elem, .. }) => Ok((base + idx, elem)),
+            Some(&SpvType::Array { elem, .. }) => {
+                Ok((base + idx * self.flat_components(elem)?, elem))
+            }
+            Some(SpvType::Struct { fields }) => {
+                let field = *fields
+                    .get(idx)
+                    .ok_or_else(|| CompileError::new("struct member index out of range"))?;
+                let before = fields[..idx]
+                    .iter()
+                    .map(|&f| self.flat_components(f))
+                    .sum::<Result<usize, _>>()?;
+                Ok((base + before, field))
+            }
+            _ => Err(CompileError::new(
+                "unsupported access chain on local variable",
+            )),
+        }
+    }
+
+    /// Whether a running index names element `k`, lane by lane.
+    fn is_element(&mut self, blk: BlockId, idx: Val, k: usize) -> Val {
+        let at = self.emit_const_s(blk, k as u32);
+        self.func
+            .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::EqU32, idx, at))
+    }
+
     pub(super) fn lower_access_chain(
         &mut self,
         blk: BlockId,
@@ -233,35 +269,58 @@ impl LowerCtx<'_> {
                 mut base,
                 mut pointee_ty,
             } => {
-                for &idx_id in indices {
-                    let idx = self.spv.const_u32(idx_id).ok_or_else(|| {
-                        CompileError::new("dynamic index into local variable unsupported")
-                    })? as usize;
-                    (base, pointee_ty) = match self.spv.ty(pointee_ty) {
-                        Some(&SpvType::Vector { elem, .. }) => (base + idx, elem),
-                        Some(&SpvType::Array { elem, .. }) => {
-                            (base + idx * self.flat_components(elem)?, elem)
-                        }
-                        Some(SpvType::Struct { fields }) => {
-                            let field = *fields.get(idx).ok_or_else(|| {
-                                CompileError::new("struct member index out of range")
-                            })?;
-                            let before = fields[..idx]
-                                .iter()
-                                .map(|&f| self.flat_components(f))
-                                .sum::<Result<usize, _>>()?;
-                            (base + before, field)
-                        }
-                        _ => {
-                            return Err(CompileError::new(
-                                "unsupported access chain on local variable",
-                            ));
-                        }
+                for (n, &idx_id) in indices.iter().enumerate() {
+                    if let Some(idx) = self.spv.const_u32(idx_id) {
+                        (base, pointee_ty) = self.local_step(base, pointee_ty, idx as usize)?;
+                        continue;
+                    }
+                    // An index known only as the shader runs picks among
+                    // an array's elements; what follows it steps within one.
+                    let Some(&SpvType::Array { elem, len_const }) = self.spv.ty(pointee_ty) else {
+                        return Err(CompileError::new(
+                            "an index into a local variable that is no array is not a constant",
+                        ));
                     };
+                    let count = self
+                        .spv
+                        .const_u32(len_const)
+                        .ok_or_else(|| CompileError::new("array length is not a constant"))?;
+                    let element = Ptr::LocalElem {
+                        slot,
+                        base,
+                        stride: self.flat_components(elem)?,
+                        count: count as usize,
+                        idx: self.get_val(blk, idx_id)?.as_scalar()?,
+                        pointee_ty: elem,
+                    };
+                    return self.lower_access_chain(blk, element, &indices[n + 1..]);
                 }
                 Ok(Ptr::LocalVar {
                     slot,
                     base,
+                    pointee_ty,
+                })
+            }
+            Ptr::LocalElem {
+                slot,
+                mut base,
+                stride,
+                count,
+                idx,
+                mut pointee_ty,
+            } => {
+                for &idx_id in indices {
+                    let step = self.spv.const_u32(idx_id).ok_or_else(|| {
+                        CompileError::new("a second index into a local variable is not a constant")
+                    })?;
+                    (base, pointee_ty) = self.local_step(base, pointee_ty, step as usize)?;
+                }
+                Ok(Ptr::LocalElem {
+                    slot,
+                    base,
+                    stride,
+                    count,
+                    idx,
                     pointee_ty,
                 })
             }
@@ -548,6 +607,38 @@ impl LowerCtx<'_> {
                     .collect();
                 Ok(LoweredVal::from_components(vs))
             }
+            // Every element's value, and the one the index names chosen
+            // among them; an index past the end reads the first.
+            Ptr::LocalElem {
+                slot,
+                base,
+                stride,
+                count,
+                idx,
+                ..
+            } => {
+                let mut vs = Vec::with_capacity(width);
+                for c in base..base + width {
+                    let first = self.read_var(blk, slot, c);
+                    let mut chosen = self.ensure_vgpr(blk, first);
+                    for k in 1..count {
+                        let here = self.is_element(blk, idx, k);
+                        let other = self.read_var(blk, slot, c + k * stride);
+                        let other = self.ensure_vgpr(blk, other);
+                        chosen = self.func.emit(
+                            blk,
+                            ValInfo::V1,
+                            Op::Select {
+                                cond: here,
+                                if_true: other,
+                                if_false: chosen,
+                            },
+                        );
+                    }
+                    vs.push(chosen);
+                }
+                Ok(LoweredVal::from_components(vs))
+            }
             Ptr::PushConst { offset, .. } => {
                 let const_off = match offset {
                     AddrExpr::Const(c) => c,
@@ -678,6 +769,37 @@ impl LowerCtx<'_> {
             Ptr::LocalVar { slot, base, .. } => {
                 for (c, v) in comps.into_iter().enumerate() {
                     self.write_var(blk, slot, base + c, v);
+                }
+                Ok(())
+            }
+            // Every element takes the value where the index names it and
+            // keeps its own where not.
+            Ptr::LocalElem {
+                slot,
+                base,
+                stride,
+                count,
+                idx,
+                ..
+            } => {
+                for (c, v) in comps.into_iter().enumerate() {
+                    let v = self.ensure_vgpr(blk, v);
+                    for k in 0..count {
+                        let at = base + c + k * stride;
+                        let here = self.is_element(blk, idx, k);
+                        let kept = self.read_var(blk, slot, at);
+                        let kept = self.ensure_vgpr(blk, kept);
+                        let now = self.func.emit(
+                            blk,
+                            ValInfo::V1,
+                            Op::Select {
+                                cond: here,
+                                if_true: v,
+                                if_false: kept,
+                            },
+                        );
+                        self.write_var(blk, slot, at, now);
+                    }
                 }
                 Ok(())
             }

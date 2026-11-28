@@ -211,3 +211,19 @@ fn return_and_continue_in_one_loop() {
         s + 1000
     });
 }
+
+#[test]
+fn local_array_written_and_read_by_running_indices() {
+    check("localarr", [0, 0], |x| {
+        let mut a = [[0u32; 2]; 6];
+        for (k, e) in (0u32..).zip(&mut a) {
+            *e = [x >> (k * 5), k.wrapping_mul(x)];
+        }
+        a[(x % 6) as usize][1] = 77;
+        (0..x & 7).fold(0u32, |s, k| {
+            s.wrapping_mul(31)
+                .wrapping_add(a[(x.wrapping_add(k) % 6) as usize][0])
+                .wrapping_add(a[(k % 6) as usize][1])
+        })
+    });
+}

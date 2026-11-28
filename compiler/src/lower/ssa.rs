@@ -33,6 +33,29 @@ impl LowerCtx<'_> {
         slot
     }
 
+    /// Whether some store writes through an access chain that starts at
+    /// variable `var`: a part of it, where a store to `var` itself writes
+    /// the whole.
+    fn written_in_part(&self, var: u32) -> bool {
+        let insts = || self.spv_fn.blocks.iter().flat_map(|b| &b.insts);
+        let mut within = Vec::from([var]);
+        for inst in insts() {
+            let chain = matches!(inst.opcode, spv::OPACCESSCHAIN | spv::OPINBOUNDSACCESSCHAIN);
+            if let (true, Some(res), Some(base)) = (chain, inst.result, inst.operands.first())
+                && within.contains(base)
+            {
+                within.push(res);
+            }
+        }
+        insts().any(|inst| {
+            inst.opcode == spv::OPSTORE
+                && inst
+                    .operands
+                    .first()
+                    .is_some_and(|p| *p != var && within.contains(p))
+        })
+    }
+
     pub(super) fn register_function_vars(
         &mut self,
         init_blk: BlockId,
@@ -47,7 +70,12 @@ impl LowerCtx<'_> {
                     Some(SpvType::Pointer { pointee, .. }) => *pointee,
                     _ => return Err(CompileError::new("OpVariable missing pointer type")),
                 };
-                if matches!(self.spv.ty(pointee), Some(SpvType::Array { .. })) {
+                // An array is a table of constants unless some store writes
+                // one element of it; then it is a variable like any other,
+                // every component its own value.
+                let table = matches!(self.spv.ty(pointee), Some(SpvType::Array { .. }))
+                    && !self.written_in_part(res);
+                if table {
                     if let Some(init_id) = inst.operands.get(1).copied()
                         && let Some(elems) = self.extract_const_array(init_id)
                     {
@@ -72,7 +100,8 @@ impl LowerCtx<'_> {
                     continue;
                 }
                 let comps = self.flat_components(pointee)?;
-                let bank = if self.analysis.div.is_divergent(res) {
+                let array = matches!(self.spv.ty(pointee), Some(SpvType::Array { .. }));
+                let bank = if array || self.analysis.div.is_divergent(res) {
                     Bank::Vgpr
                 } else {
                     Bank::Sgpr

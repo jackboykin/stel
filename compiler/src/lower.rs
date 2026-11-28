@@ -61,6 +61,16 @@ enum Ptr {
         base: usize,
         pointee_ty: u32,
     },
+    /// Into an element of a local array that is chosen as the shader runs:
+    /// `count` elements `stride` components apart, the first at `base`.
+    LocalElem {
+        slot: usize,
+        base: usize,
+        stride: usize,
+        count: usize,
+        idx: Val,
+        pointee_ty: u32,
+    },
     Builtin {
         builtin: u32,
         comp: Option<usize>,
