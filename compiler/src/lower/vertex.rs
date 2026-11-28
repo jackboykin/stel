@@ -21,7 +21,6 @@ pub fn lower_vertex(
     let referenced_ids = collect_referenced_ids(spv, spv_fn);
 
     let mut sgprs = UserSgprs::default();
-    let mut uses_vertex_index = false;
     let mut uses_instance_index = false;
     let mut uses_view_index = false;
     // (loc, gid, comps)
@@ -44,7 +43,6 @@ pub fn lower_vertex(
             spv::STORAGE_INPUT => {
                 if let Some(bi) = dec.and_then(|d| d.builtin) {
                     match bi {
-                        spv::BUILTIN_VERTEXINDEX => uses_vertex_index = true,
                         spv::BUILTIN_INSTANCEINDEX => uses_instance_index = true,
                         spv::BUILTIN_VIEWINDEX => uses_view_index = true,
                         _ => {}
@@ -92,7 +90,7 @@ pub fn lower_vertex(
     let sets = sgprs.sets();
     let vertex_table = has_inputs.then(|| sgprs.take_va());
     let per_instance = has_inputs.then(|| sgprs.take(1));
-    let base_vertex = (uses_vertex_index || has_inputs).then(|| sgprs.take(1));
+    let base_vertex = sgprs.take(1);
     let base_instance = uses_instance_id.then(|| sgprs.take(1));
     let view_index = uses_view_index.then(|| sgprs.take(1));
     let push = sgprs.push(
@@ -188,10 +186,14 @@ impl LowerCtx<'_> {
             self.func
                 .emit(entry, ValInfo::S1, Op::UserSgpr { idx: s, width: 1 })
         });
-        let base_vertex_sgpr = ud.base_vertex.map(|s| {
-            self.func
-                .emit(entry, ValInfo::S1, Op::UserSgpr { idx: s, width: 1 })
-        });
+        let base_vertex_sgpr = self.func.emit(
+            entry,
+            ValInfo::S1,
+            Op::UserSgpr {
+                idx: ud.base_vertex,
+                width: 1,
+            },
+        );
         let base_instance_sgpr = ud.base_instance.map(|s| {
             self.func
                 .emit(entry, ValInfo::S1, Op::UserSgpr { idx: s, width: 1 })
@@ -252,12 +254,11 @@ impl LowerCtx<'_> {
         self.add_ir_pred(es_setup_blk, entry);
         self.sealed.insert(entry);
 
-        let vtx_idx = if let Some(bv) = base_vertex_sgpr {
-            self.func
-                .emit(es_setup_blk, ValInfo::V1, Op::Bin(BinOp::Add, raw_vid, bv))
-        } else {
-            raw_vid
-        };
+        let vtx_idx = self.func.emit(
+            es_setup_blk,
+            ValInfo::V1,
+            Op::Bin(BinOp::Add, raw_vid, base_vertex_sgpr),
+        );
         self.vs_vertex_index = Some(vtx_idx);
 
         let inst_idx = if let (Some(ri), Some(bi)) = (raw_iid, base_instance_sgpr) {

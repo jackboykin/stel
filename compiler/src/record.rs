@@ -124,7 +124,9 @@ pub struct VertexUserData {
     /// User SGPR holding the 32-bit per-instance attribute bitmask (`bit loc = 1` => instanced).
     pub per_instance: Option<u8>,
     /// User SGPR holding `first_vertex` (direct) or `vertex_offset` (indexed).
-    pub base_vertex: Option<u8>,
+    /// Every vertex shader has one, read or not: an indirect draw has the
+    /// card write it from the draw's arguments in memory.
+    pub base_vertex: u8,
     pub base_instance: Option<u8>,
     pub view_index: Option<u8>,
     pub count: u8,
