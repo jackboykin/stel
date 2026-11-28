@@ -50,10 +50,13 @@ const PCI_EXP_DEVCTL2_OFF: u16 = 0x28;
 const PCI_EXT_CAP_START: u16 = 0x100;
 const PCI_EXT_CAP_ID_REBAR: u16 = 0x0015;
 const PCI_STD_HEADER_DWORDS: usize = 16;
+const PCI_STD_HEADER_BYTES: u16 = 64;
+const _: () = assert!(PCI_STD_HEADER_DWORDS * 4 == PCI_STD_HEADER_BYTES as usize);
 
 #[derive(Clone, Copy, Default)]
 struct SavedPcieCap {
-    offset: u16,
+    /// A standard capability's offset, which config space gives as a byte.
+    offset: u8,
     devctl: u16,
     lnkctl: u16,
     devctl2: Option<u16>,
@@ -323,8 +326,8 @@ pub(crate) fn mode1_reset<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error
 
 fn save_pci_state<P: Platform>(p: &P) -> Result<SavedPciState, Error> {
     let mut std_hdr = [0u32; PCI_STD_HEADER_DWORDS];
-    for (i, slot) in std_hdr.iter_mut().enumerate() {
-        *slot = p.pci_read_u32((i * 4) as u16)?;
+    for (slot, at) in std_hdr.iter_mut().zip((0..PCI_STD_HEADER_BYTES).step_by(4)) {
+        *slot = p.pci_read_u32(at)?;
     }
     let cmd = p.pci_read_u16(PCI_COMMAND_OFF)?;
     let pcie = find_pcie_cap(p)?;
@@ -367,10 +370,11 @@ fn restore_pci_state<P: Platform>(p: &P, saved: &SavedPciState) -> Result<(), Er
 
     // 1. PCIe capability (`pci_restore_pcie_state`, `drivers/pci/pci.c:1868`).
     if let Some(pcie) = saved.pcie {
-        p.pci_write_u16(pcie.offset + PCI_EXP_DEVCTL_OFF, pcie.devctl)?;
-        p.pci_write_u16(pcie.offset + PCI_EXP_LNKCTL_OFF, pcie.lnkctl)?;
+        let at = u16::from(pcie.offset);
+        p.pci_write_u16(at + PCI_EXP_DEVCTL_OFF, pcie.devctl)?;
+        p.pci_write_u16(at + PCI_EXP_LNKCTL_OFF, pcie.lnkctl)?;
         if let Some(devctl2) = pcie.devctl2 {
-            p.pci_write_u16(pcie.offset + PCI_EXP_DEVCTL2_OFF, devctl2)?;
+            p.pci_write_u16(at + PCI_EXP_DEVCTL2_OFF, devctl2)?;
         }
     }
 
@@ -382,8 +386,13 @@ fn restore_pci_state<P: Platform>(p: &P, saved: &SavedPciState) -> Result<(), Er
     }
 
     // 3. Standard Type-0 header BARs / latency / interrupt line (`drivers/pci/pci.c:1881`).
-    for (i, &dw) in saved.std_hdr.iter().enumerate().skip(3) {
-        p.pci_write_u32((i * 4) as u16, dw)?;
+    for (&dw, at) in saved
+        .std_hdr
+        .iter()
+        .zip((0..PCI_STD_HEADER_BYTES).step_by(4))
+        .skip(3)
+    {
+        p.pci_write_u32(at, dw)?;
     }
 
     // 4. Restore `PCI_COMMAND` last (re-enables decode and triggers `vfio_bar_restore`).
@@ -391,18 +400,19 @@ fn restore_pci_state<P: Platform>(p: &P, saved: &SavedPciState) -> Result<(), Er
 }
 
 fn find_pcie_cap<P: Platform>(p: &P) -> Result<Option<SavedPcieCap>, Error> {
-    let mut cap = p.pci_read_u16(PCI_CAP_LIST_OFF)? & 0xfc;
+    let mut cap = p.pci_read_u16(PCI_CAP_LIST_OFF)?.to_le_bytes()[0] & 0xfc;
     for _ in 0..48 {
         if cap == 0 {
             return Ok(None);
         }
-        let hdr = p.pci_read_u16(cap)?;
-        if (hdr & 0xff) as u8 == PCI_CAP_ID_EXP {
-            let flags = p.pci_read_u16(cap + PCI_EXP_FLAGS_OFF)?;
-            let devctl = p.pci_read_u16(cap + PCI_EXP_DEVCTL_OFF)?;
-            let lnkctl = p.pci_read_u16(cap + PCI_EXP_LNKCTL_OFF)?;
+        let at = u16::from(cap);
+        let hdr = p.pci_read_u16(at)?.to_le_bytes();
+        if hdr[0] == PCI_CAP_ID_EXP {
+            let flags = p.pci_read_u16(at + PCI_EXP_FLAGS_OFF)?;
+            let devctl = p.pci_read_u16(at + PCI_EXP_DEVCTL_OFF)?;
+            let lnkctl = p.pci_read_u16(at + PCI_EXP_LNKCTL_OFF)?;
             let devctl2 = if (flags & 0x0f) >= 2 {
-                Some(p.pci_read_u16(cap + PCI_EXP_DEVCTL2_OFF)?)
+                Some(p.pci_read_u16(at + PCI_EXP_DEVCTL2_OFF)?)
             } else {
                 None
             };
@@ -413,7 +423,7 @@ fn find_pcie_cap<P: Platform>(p: &P) -> Result<Option<SavedPcieCap>, Error> {
                 devctl2,
             }));
         }
-        cap = (hdr >> 8) & 0xfc;
+        cap = hdr[1] & 0xfc;
     }
     Ok(None)
 }
