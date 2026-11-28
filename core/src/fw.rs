@@ -125,48 +125,63 @@ impl PspPackage {
         } else {
             PSP_HDR_V2_0_PSP_FW_BIN
         };
-        let payload_base = common.ucode_array_offset_bytes as usize;
-        for i in 0..count {
-            let base = table_start + i * PSP_BIN_DESC_SIZE;
-            let _ = u32_le(blob, base + PSP_BIN_DESC_FW_TYPE)?;
-            let _ = u32_le(blob, base + PSP_BIN_DESC_FW_VERSION)?;
-            let offset_bytes = u32_le(blob, base + PSP_BIN_DESC_OFFSET_BYTES)?;
-            let size_bytes = u32_le(blob, base + PSP_BIN_DESC_SIZE_BYTES)?;
-            slice_range(
-                blob,
-                payload_base.saturating_add(offset_bytes as usize),
-                size_bytes as usize,
-            )?;
-        }
-        Ok(Self {
+        let package = Self {
             common,
             table_start,
             count,
-        })
+        };
+        package.each(blob, |e| {
+            package.payload(blob, &e)?;
+            Ok(false)
+        })?;
+        Ok(package)
     }
 
     pub fn find(&self, blob: &[u8], fw_type: u32) -> Result<Option<PspBinEntry>, Error> {
-        for i in 0..self.count {
-            let base = self.table_start + i * PSP_BIN_DESC_SIZE;
-            if u32_le(blob, base + PSP_BIN_DESC_FW_TYPE)? == fw_type {
-                return Ok(Some(PspBinEntry {
-                    fw_type,
-                    fw_version: u32_le(blob, base + PSP_BIN_DESC_FW_VERSION)?,
-                    offset_bytes: u32_le(blob, base + PSP_BIN_DESC_OFFSET_BYTES)?,
-                    size_bytes: u32_le(blob, base + PSP_BIN_DESC_SIZE_BYTES)?,
-                }));
+        let mut found = None;
+        self.each(blob, |e| {
+            let hit = e.fw_type == fw_type;
+            if hit {
+                found = Some(e);
             }
+            Ok(hit)
+        })?;
+        Ok(found)
+    }
+
+    /// Each sub-binary's descriptor in order, until `f` says to stop.
+    fn each(
+        &self,
+        blob: &[u8],
+        mut f: impl FnMut(PspBinEntry) -> Result<bool, Error>,
+    ) -> Result<(), Error> {
+        let mut d = fw(blob).view(self.table_start)?;
+        for _ in 0..self.count {
+            let entry = PspBinEntry {
+                fw_type: d.u32(PSP_BIN_DESC_FW_TYPE)?,
+                fw_version: d.u32(PSP_BIN_DESC_FW_VERSION)?,
+                offset_bytes: d.u32(PSP_BIN_DESC_OFFSET_BYTES)?,
+                size_bytes: d.u32(PSP_BIN_DESC_SIZE_BYTES)?,
+            };
+            if f(entry)? {
+                break;
+            }
+            d = d.view(PSP_BIN_DESC_SIZE)?;
         }
-        Ok(None)
+        Ok(())
+    }
+
+    fn payload<'a>(&self, blob: &'a [u8], e: &PspBinEntry) -> Result<&'a [u8], Error> {
+        let at =
+            (self.common.ucode_array_offset_bytes as usize).saturating_add(e.offset_bytes as usize);
+        slice_range(blob, at, e.size_bytes as usize)
     }
 
     pub fn entry_bytes<'a>(&self, blob: &'a [u8], fw_type: u32) -> Result<Option<&'a [u8]>, Error> {
         let Some(e) = self.find(blob, fw_type)? else {
             return Ok(None);
         };
-        let abs_off =
-            (self.common.ucode_array_offset_bytes as usize).saturating_add(e.offset_bytes as usize);
-        Ok(Some(slice_range(blob, abs_off, e.size_bytes as usize)?))
+        Ok(Some(self.payload(blob, &e)?))
     }
 }
 
