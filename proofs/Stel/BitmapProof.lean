@@ -37,11 +37,11 @@ theorem and_not_bit (w m : U64) (k j : Nat) (hj : j < 64) (hm : m.val = 2 ^ k) :
 theorem free_finite (a : BlockAllocator) : {b | free a b}.Finite :=
   (Set.finite_Iio capacity).subset fun _ h => h.1
 
-theorem free_set (a : BlockAllocator) (fb : U32) (wi : Usize) (w' : U64) (k : Nat) (v : Bool)
+theorem free_set (a : BlockAllocator) (wi : Usize) (w' : U64) (k : Nat) (v : Bool)
     (hk : k < capacity) (hwi : wi.val = k / 64)
     (hw : ∀ j < 64, w'.val.testBit j =
       if j = k % 64 then v else (a.bitmap.val[k / 64]!).val.testBit j) (c : Nat) :
-    free { a with free_blocks := fb, bitmap := a.bitmap.set wi w' } c ↔
+    free { a with bitmap := a.bitmap.set wi w' } c ↔
       if c = k then v = false else free a c := by
   unfold free capacity at *
   have hlen : a.bitmap.val.length = 256 := by scalar_tac
@@ -61,29 +61,18 @@ theorem free_set (a : BlockAllocator) (fb : U32) (wi : Usize) (w' : U64) (k : Na
     have : c ≠ k := fun h => hc (by rw [h])
     simp only [hset, this, ite_false]
 
-theorem sound_take (a a' : BlockAllocator) (k : Nat) (h : sound a) (hk : free a k)
-    (ht : a'.total_blocks = a.total_blocks) (hf : a'.free_blocks.val + 1 = a.free_blocks.val)
-    (hc : ∀ c, free a' c ↔ free a c ∧ c ≠ k) :
-    becomes a a' fun c => free a c ∧ c ≠ k := by
-  refine ⟨⟨ht ▸ h.total, fun b hb => ht ▸ h.below b ((hc b).1 hb).1, ?_⟩, ht, hc⟩
-  rw [show {c | free a' c} = {c | free a c} \ {k} by ext c; simp [hc c]]
-  have := Set.ncard_sdiff_singleton_add_one (s := {c | free a c}) hk (free_finite a)
-  have := h.count
-  omega
+theorem sound_take (a a' : BlockAllocator) (k : Nat) (h : sound a)
+    (ht : a'.total_blocks = a.total_blocks) (hc : ∀ c, free a' c ↔ free a c ∧ c ≠ k) :
+    becomes a a' fun c => free a c ∧ c ≠ k :=
+  ⟨⟨ht ▸ h.total, fun b hb => ht ▸ h.below b ((hc b).1 hb).1⟩, ht, hc⟩
 
-theorem sound_give (a a' : BlockAllocator) (k : Nat) (h : sound a) (hk : ¬free a k)
-    (hkt : k < a.total_blocks.val)
-    (ht : a'.total_blocks = a.total_blocks) (hf : a'.free_blocks.val = a.free_blocks.val + 1)
-    (hc : ∀ c, free a' c ↔ free a c ∨ c = k) :
+theorem sound_give (a a' : BlockAllocator) (k : Nat) (h : sound a) (hkt : k < a.total_blocks.val)
+    (ht : a'.total_blocks = a.total_blocks) (hc : ∀ c, free a' c ↔ free a c ∨ c = k) :
     becomes a a' fun c => free a c ∨ c = k := by
-  refine ⟨⟨ht ▸ h.total, fun b hb => ?_, ?_⟩, ht, hc⟩
-  · rcases (hc b).1 hb with hb | hb
-    · exact ht ▸ h.below b hb
-    · exact ht ▸ hb ▸ hkt
-  · rw [show {c | free a' c} = insert k {c | free a c} by ext c; simp [hc c, or_comm]]
-    have := Set.ncard_insert_of_notMem (s := {c | free a c}) hk (free_finite a)
-    have := h.count
-    omega
+  refine ⟨⟨ht ▸ h.total, fun b hb => ?_⟩, ht, hc⟩
+  rcases (hc b).1 hb with hb | hb
+  · exact ht ▸ h.below b hb
+  · exact ht ▸ hb ▸ hkt
 
 theorem trailing_zeros_bit (x : U64) (hx : x ≠ 0#u64) :
     ∃ t, core.num.U64.trailing_zeros x = ok t ∧ t.val < 64 ∧ x.val.testBit t.val = true := by
@@ -125,42 +114,22 @@ theorem word_at (a : BlockAllocator) (wi : Usize) (k : Nat)
 theorem mark_used_spec (a : BlockAllocator) (b : U32) (h : sound a) (hb : b.val < capacity) :
     mark_used a b ⦃ a' => becomes a a' fun c => free a c ∧ c ≠ b.val ⦄ := by
   unfold mark_used
-  have hcap := h.total
-  unfold capacity at hcap
-  step as ⟨i, hi⟩
-  step as ⟨wi, hwi⟩
-  have hwv : wi.val = b.val / 64 := by rw [hwi, U32.cast_Usize_val_eq, hi]
   have hbt : b.val < 16384 := hb
   step as ⟨i1, hi1⟩
   step as ⟨mask, hmask⟩
   rw [hi1, bit_val _ (Nat.mod_lt _ (by decide))] at hmask
+  step as ⟨i, hi⟩
+  step as ⟨wi, hwi⟩
+  have hwv : wi.val = b.val / 64 := by rw [hwi, U32.cast_Usize_val_eq, hi]
   step as ⟨w, hw⟩
-  step as ⟨x, hx⟩
   rw [word_at a wi b.val hwv (by scalar_tac)] at hw
-  have hfr : free a b.val ↔ x = 0#u64 := by
-    rw [(UScalar.eq_equiv _ _).2 hx, and_bit_eq_zero w mask _ hmask, hw]
-    exact ⟨fun h => h.2, fun h => ⟨hbt, h⟩⟩
-  split
-  · rename_i hx0
-    have hpos : 0 < a.free_blocks.val := by
-      rw [h.count]; exact (Set.ncard_pos (free_finite a)).2 ⟨_, hfr.2 hx0⟩
-    step as ⟨w', hw'⟩
-    step as ⟨bm, hbm⟩
-    step as ⟨fb, hfb⟩
-    refine sound_take a _ b.val h (hfr.2 hx0) rfl (by show fb.val + 1 = _; omega) fun c => ?_
-    rw [hbm, free_set a fb wi w' b.val true hbt hwv (fun j _ => ?_) c]
-    · by_cases hc : c = b.val <;> simp [hc, hfr.2 hx0]
-    · rw [hw', or_bit w mask _ j hmask, hw]
-      by_cases hj : j = b.val % 64 <;> simp [hj]
-  · rename_i hx0
-    simp only [WP.spec_ok]
-    exact ⟨h, rfl, fun c => ⟨fun hc => ⟨hc, fun e => hx0 (hfr.1 (e ▸ hc))⟩, And.left⟩⟩
-
-theorem count_le (a : BlockAllocator) (h : sound a) : a.free_blocks.val ≤ 16384 := by
-  have : (Set.Iio capacity).ncard = 16384 := by
-    rw [← Finset.coe_range, Set.ncard_coe_finset, Finset.card_range]; rfl
-  rw [h.count, ← this]
-  exact Set.ncard_le_ncard (fun _ hb => hb.1) (Set.finite_Iio _)
+  step as ⟨w', hw'⟩
+  step as ⟨bm, hbm⟩
+  refine sound_take a _ b.val h rfl fun c => ?_
+  rw [hbm, free_set a wi w' b.val true hbt hwv (fun j _ => ?_) c]
+  · by_cases hc : c = b.val <;> simp [hc]
+  · rw [hw', or_bit w mask _ j hmask, hw]
+    by_cases hj : j = b.val % 64 <;> simp [hj]
 
 theorem is_used_spec (a : BlockAllocator) (b : U32) (h : sound a) :
     is_used a b ⦃ r => r = true ↔ ¬free a b.val ⦄ := by
@@ -205,32 +174,84 @@ theorem free_block_spec (a : BlockAllocator) (b : U32) (h : sound a) :
     step as ⟨i1, hi1⟩
     step as ⟨mask, hmask⟩
     rw [hi1, bit_val _ (Nat.mod_lt _ (by decide))] at hmask
+    step as ⟨nm, hnm⟩
     step as ⟨w, hw⟩
-    step as ⟨x, hx⟩
     rw [word_at a wi b.val hwv (by scalar_tac)] at hw
-    have hfr : free a b.val ↔ x = 0#u64 := by
-      rw [(UScalar.eq_equiv _ _).2 hx, and_bit_eq_zero w mask _ hmask, hw]
-      exact ⟨fun h => h.2, fun h => ⟨hbt, h⟩⟩
-    have hle := count_le a h
+    step as ⟨w', hw'⟩
+    step as ⟨bm, hbm⟩
+    obtain ⟨hs, ht, hc⟩ := sound_give a ⟨a.total_blocks, bm⟩ b.val h (by scalar_tac) rfl
+      fun c => by
+        rw [hbm, free_set a wi w' b.val false hbt hwv (fun j hj => ?_) c]
+        · by_cases hc : c = b.val <;> simp [hc]
+        · rw [hw', hnm, and_not_bit w mask _ j hj hmask, hw]
+          by_cases hj : j = b.val % 64 <;> simp [hj]
+    refine ⟨hs, ht, fun c => (hc c).trans (or_congr_right ⟨fun e => ⟨e, ?_⟩, And.left⟩)⟩
+    scalar_tac
+
+/-! The free count. -/
+
+/-- How many of the first `n` blocks have their bit clear. -/
+def clear (a : BlockAllocator) (n : Nat) : Nat :=
+  ((Finset.range n).filter fun b => (a.bitmap.val[b / 64]!).val.testBit (b % 64) = false).card
+
+theorem clear_le (a : BlockAllocator) (n : Nat) : clear a n ≤ n :=
+  (Finset.card_filter_le _ _).trans (by simp)
+
+theorem clear_next (a : BlockAllocator) (w : Nat) :
+    clear a (w * 64 + 64) = clear a (w * 64) +
+      ((Finset.range 64).filter fun j => (a.bitmap.val[w]!).val.testBit j = false).card := by
+  unfold clear
+  rw [Finset.card_filter, Finset.card_filter, Finset.card_filter, Finset.sum_range_add]
+  refine congrArg (_ + ·) (Finset.sum_congr rfl fun j hj => ?_)
+  have hj : j < 64 := Finset.mem_range.1 hj
+  simp only [show (w * 64 + j) / 64 = w by omega, show (w * 64 + j) % 64 = j by omega]
+
+theorem clear_free (a : BlockAllocator) : clear a 16384 = {b | free a b}.ncard := by
+  rw [show {b | free a b} = ↑((Finset.range 16384).filter fun b =>
+      (a.bitmap.val[b / 64]!).val.testBit (b % 64) = false) by ext b; simp [free, capacity],
+    Set.ncard_coe_finset]
+  rfl
+
+theorem count_zeros_spec (x : U64) :
+    core.num.U64.count_zeros x ⦃ r =>
+      r.val = ((Finset.range 64).filter fun j => x.val.testBit j = false).card ⦄ := by
+  have : ((Finset.range 64).filter fun j => x.val.testBit j = false).card ≤ 64 :=
+    (Finset.card_filter_le _ _).trans (by simp)
+  simp only [core.num.U64.count_zeros, WP.spec_ok]
+  show (BitVec.ofNat 32 _).toNat = _
+  simp; omega
+
+theorem free_blocks_spec (a : BlockAllocator) :
+    free_blocks a ⦃ r => r.val = {b | free a b}.ncard ⦄ := by
+  unfold free_blocks free_blocks_loop
+  rw [← clear_free]
+  have hbw : BITMAP_WORDS.val = 256 := by unfold BITMAP_WORDS; rfl
+  apply loop.spec_decr_nat (measure := fun (p : U32 × Usize) => 256 - p.2.val)
+    (inv := fun p => p.2.val ≤ 256 ∧ p.1.val = clear a (p.2.val * 64))
+  · rintro ⟨fr, w⟩ ⟨hw, hfr⟩
+    simp only at hw hfr ⊢
+    unfold free_blocks_loop.body
     split
-    · rename_i hx0
-      step as ⟨nm, hnm⟩
-      step as ⟨w', hw'⟩
-      step as ⟨bm, hbm⟩
-      step as ⟨fb, hfb⟩
-      have hnf : ¬free a b.val := fun hf => by simp [hfr.1 hf] at hx0
-      obtain ⟨hs, ht, hc⟩ := sound_give a ⟨a.total_blocks, fb, bm⟩ b.val h hnf (by scalar_tac)
-        rfl hfb fun c => by
-          rw [hbm, free_set a fb wi w' b.val false hbt hwv (fun j hj => ?_) c]
-          · by_cases hc : c = b.val <;> simp [hc]
-          · rw [hw', hnm, and_not_bit w mask _ j hj hmask, hw]
-            by_cases hj : j = b.val % 64 <;> simp [hj]
-      refine ⟨hs, ht, fun c => (hc c).trans (or_congr_right ⟨fun e => ⟨e, ?_⟩, And.left⟩)⟩
-      scalar_tac
-    · rename_i hx0
+    · rename_i hlt
+      have hwl : w.val < 256 := by scalar_tac
+      step as ⟨x, hx⟩
+      have hx' : x = a.bitmap.val[w.val]! := by
+        rw [hx, word_at a w (w.val * 64) (by omega) (by scalar_tac)]
+        rw [show w.val * 64 / 64 = w.val by omega]
+      step with count_zeros_spec x as ⟨z, hz⟩
+      have hle := clear_le a (w.val * 64)
+      have hz64 : z.val ≤ 64 := by rw [hz]; exact (Finset.card_filter_le _ _).trans (by simp)
+      step as ⟨fr1, hfr1⟩
+      step as ⟨w1, hw1⟩
+      refine ⟨by scalar_tac, ?_, by scalar_tac⟩
+      rw [hfr1, hw1, Nat.add_mul, one_mul, clear_next, hfr, hz, hx']
+    · rename_i hge
       simp only [WP.spec_ok]
-      have hf : free a b.val := hfr.2 (by scalar_tac)
-      exact ⟨h, rfl, fun c => ⟨Or.inl, fun hc => hc.elim id fun ⟨e, _⟩ => e ▸ hf⟩⟩
+      rw [hfr, show w.val = 256 by scalar_tac]
+  · exact ⟨by simp, by simp [clear]⟩
+
+theorem free_le (a : BlockAllocator) : {b | free a b}.ncard ≤ 16384 :=
+  clear_free a ▸ clear_le a 16384
 
 /-! A run of blocks. -/
 
@@ -361,17 +382,18 @@ theorem trailing_zeros_spec (x : U64) (hx : x ≠ 0#u64) :
 @[step]
 theorem exhausted_spec (a : BlockAllocator) (n : U32) :
     exhausted a n ⦃ e => e.kind = .OutOfVram ⦄ := by
-  unfold exhausted stel_core.core_root.error.ErrorKind.at stel_core.core_root.error.Error.impl.want
+  unfold exhausted
+  step with free_blocks_spec a as ⟨i, hi⟩
+  unfold stel_core.core_root.error.ErrorKind.at stel_core.core_root.error.Error.impl.want
   simp [stel_core.U8.Insts.Stel_coreCore_rootErrorWord.word,
     stel_core.U32.Insts.Stel_coreCore_rootErrorWord.word]
 
 theorem alloc_block_loop_spec (a : BlockAllocator) (h : sound a) (w : Usize)
     (hw : ∀ c, c < w.val * 64 → ¬free a c) :
-    alloc_block_loop a.total_blocks a.free_blocks a.bitmap w ⦃ r fb bm =>
+    alloc_block_loop a w ⦃ r a' =>
       match r with
-      | Ok b => free a b.val ∧
-        becomes a ⟨a.total_blocks, fb, bm⟩ fun c => free a c ∧ c ≠ b.val
-      | Err e => e.kind = .OutOfVram ∧ fb = a.free_blocks ∧ bm = a.bitmap ∧ ∀ c, ¬free a c ⦄ := by
+      | Ok b => free a b.val ∧ becomes a a' fun c => free a c ∧ c ≠ b.val
+      | Err e => e.kind = .OutOfVram ∧ a' = a ∧ ∀ c, ¬free a c ⦄ := by
   unfold alloc_block_loop
   apply loop.spec_decr_nat (measure := fun (w : Usize) => 256 - w.val)
     (inv := fun (w : Usize) => ∀ c, c < w.val * 64 → ¬free a c)
@@ -408,14 +430,10 @@ theorem alloc_block_loop_spec (a : BlockAllocator) (h : sound a) (w : Usize)
           rw [bit_val _ hbit] at hmask
           step as ⟨w', hw'⟩
           step as ⟨bm, hbm⟩
-          have hpos : 0 < a.free_blocks.val := by
-            rw [h.count]; exact (Set.ncard_pos (free_finite a)).2 ⟨_, hfree⟩
-          step as ⟨fb, hfb⟩
-          refine ⟨hfree, sound_take a _ block.val h hfree rfl (by show fb.val + 1 = _; omega)
-            fun c => ?_⟩
-          rw [hbm, free_set a fb w w' block.val true
+          refine ⟨hfree, sound_take a _ block.val h rfl fun c => ?_⟩
+          rw [hbm, free_set a w w' block.val true
             (show block.val < 16384 by omega) (by omega) (fun j _ => ?_) c]
-          · by_cases hc : c = block.val <;> simp [hc, hfree]
+          · by_cases hc : c = block.val <;> simp [hc]
           · rw [hw', or_bit i2 mask _ j hmask, ← hi2', hbm64]
             by_cases hj : j = bit.val <;> simp [hj]
       · rename_i hz
@@ -444,17 +462,7 @@ theorem alloc_block_spec (a : BlockAllocator) (h : sound a) :
       | Ok b => free a b.val ∧ becomes a a' fun c => free a c ∧ c ≠ b.val
       | Err e => e.kind = .OutOfVram ∧ a' = a ∧ ∀ c, ¬free a c ⦄ := by
   unfold alloc_block
-  split
-  · rename_i h0
-    step as ⟨e, he⟩
-    refine ⟨he, fun c hc => ?_⟩
-    have : {b | free a b}.ncard = 0 := by rw [← h.count]; scalar_tac
-    rw [Set.ncard_eq_zero (free_finite a)] at this
-    exact this.subset hc
-  · step with alloc_block_loop_spec a h 0#usize (fun c hc => by simp at hc) as ⟨r, fb, bm, hr⟩
-    cases r with
-    | Ok b => exact hr
-    | Err e => obtain ⟨hk, rfl, rfl, hn⟩ := hr; exact ⟨hk, rfl, hn⟩
+  exact alloc_block_loop_spec a h 0#usize (fun c hc => by simp at hc)
 
 /-! Free blocks in a row. -/
 
@@ -464,7 +472,7 @@ theorem mark_loops_eq : alloc_contiguous_loop0_loop0 = reserve_range_loop := by
   rfl
 
 theorem alloc_contiguous_loop_spec (a : BlockAllocator) (h : sound a) (n : U32) (hn : 0 < n.val) :
-    alloc_contiguous_loop0 ⟨0#u32, a.total_blocks⟩ a.total_blocks a.free_blocks a.bitmap n
+    alloc_contiguous_loop0 ⟨0#u32, a.total_blocks⟩ a.total_blocks a.bitmap n
       0#u32 0#u32 ⦃ r a' =>
       match r with
       | Ok b => (∀ c, b.val ≤ c → c < b.val + n.val → free a c) ∧
@@ -552,13 +560,6 @@ theorem alloc_contiguous_loop_spec (a : BlockAllocator) (h : sound a) (n : U32) 
       fun h0 => absurd h0 (by simp), fun h0 => absurd h0 (by simp), fun s hs => by
         simp at hs; omega⟩
 
-theorem window_count (a : BlockAllocator) (h : sound a) (s n : Nat)
-    (hw : ∀ c, s ≤ c → c < s + n → free a c) : n ≤ a.free_blocks.val := by
-  have : (Set.Ico s (s + n)).ncard = n := by
-    rw [← Finset.coe_Ico, Set.ncard_coe_finset, Nat.card_Ico]; omega
-  rw [h.count, ← this]
-  exact Set.ncard_le_ncard (fun c hc => hw c hc.1 hc.2) (free_finite a)
-
 theorem alloc_contiguous_spec (a : BlockAllocator) (n : U32) (h : sound a) :
     alloc_contiguous a n ⦃ r a' =>
       match r with
@@ -587,17 +588,7 @@ theorem alloc_contiguous_spec (a : BlockAllocator) (n : U32) (h : sound a) :
       refine ⟨rfl, ?_⟩
       simp only [show n.val ≠ 0 by scalar_tac, ↓reduceIte]
       exact ⟨hk, fun s => ⟨s, le_rfl, by scalar_tac, hn s⟩⟩
-  split
-  · rename_i h0 h1 h2
-    step as ⟨e, he⟩
-    show if n.val = 0 then _ else _
-    simp only [show n.val ≠ 0 by scalar_tac, ↓reduceIte]
-    refine ⟨he, fun s => ?_⟩
-    by_contra hc
-    have := window_count a h s n.val fun c h1 h2 => by
-      by_contra hf; exact hc ⟨c, h1, h2, hf⟩
-    scalar_tac
-  · rename_i h0 h1 h2
+  · rename_i h0 h1
     step with alloc_contiguous_loop_spec a h n (by scalar_tac) as ⟨r, a', hr⟩
     cases r with
     | Ok b => exact ⟨by scalar_tac, hr.1, hr.2⟩
@@ -660,7 +651,7 @@ theorem init_loop_spec (full : Usize) (hf : full.val ≤ 256) :
     · rfl
 
 theorem fresh_sound (a' : BlockAllocator) (n : Nat) (hn : n ≤ 16384)
-    (ht : a'.total_blocks.val = n) (hf : a'.free_blocks.val = n)
+    (ht : a'.total_blocks.val = n)
     (hbits : ∀ j, j < 256 → ∀ k, k < 64 →
       (a'.bitmap.val[j]!).val.testBit k = decide (n ≤ j * 64 + k)) :
     sound a' ∧ ∀ b, free a' b ↔ b < n := by
@@ -675,9 +666,7 @@ theorem fresh_sound (a' : BlockAllocator) (n : Nat) (hn : n ≤ 16384)
       refine ⟨by omega, ?_⟩
       rw [hbits _ (by omega) _ (Nat.mod_lt _ (by decide))]
       simp; omega
-  refine ⟨⟨by rw [ht]; exact hn, fun b hb => by rw [ht]; exact (hfree b).1 hb, ?_⟩, hfree⟩
-  rw [hf, show {b | free a' b} = (Finset.range n : Set Nat) by ext b; simp [hfree b],
-    Set.ncard_coe_finset, Finset.card_range]
+  exact ⟨⟨by rw [ht]; exact hn, fun b hb => by rw [ht]; exact (hfree b).1 hb⟩, hfree⟩
 
 theorem init_spec (a : BlockAllocator) (bytes : U64) :
     init a bytes ⦃ r a' =>
@@ -728,9 +717,8 @@ theorem init_spec (a : BlockAllocator) (bytes : U64) :
           (a2.val[j]!).val.testBit k = decide (blocks.val ≤ j * 64 + k)) →
           (do
             let i4 ← lift (UScalar.cast UScalarTy.U32 blocks)
-            let i5 ← lift (UScalar.cast UScalarTy.U32 blocks)
             ok ((Ok () : core.result.Result Unit stel_core.core_root.error.Error),
-              ({ total_blocks := i4, free_blocks := i5, bitmap := a2 } : BlockAllocator))) ⦃ r a' =>
+              ({ total_blocks := i4, bitmap := a2 } : BlockAllocator))) ⦃ r a' =>
             match r with
             | Ok _ => 0 < bytes.val / blockBytes ∧ bytes.val / blockBytes ≤ capacity ∧
               sound a' ∧ a'.total_blocks.val = bytes.val / blockBytes ∧
@@ -742,10 +730,8 @@ theorem init_spec (a : BlockAllocator) (bytes : U64) :
           rw [UScalar.cast_val_eq]
           exact Nat.mod_eq_of_lt (by show _ < 2 ^ 32; omega)
         step as ⟨t, ht⟩
-        step as ⟨t', ht'⟩
         rw [← ht] at htv
-        obtain ⟨hs, hfr⟩ := fresh_sound ⟨t, t', a2⟩ blocks.val hb1 htv (by rw [ht', ← ht]; exact htv)
-          hbits
+        obtain ⟨hs, hfr⟩ := fresh_sound ⟨t, a2⟩ blocks.val hb1 htv hbits
         rw [hn]
         exact ⟨hb0, hb1, hs, htv, hfr⟩
       have hr64 : rem.val < 64 := by omega
@@ -777,17 +763,18 @@ theorem init_spec (a : BlockAllocator) (bytes : U64) :
         · rw [max_bit k hk]; simp; omega
 
 theorem new_spec : ∃ a, new = ok a ∧ sound a ∧ a.total_blocks.val = 0 := by
-  refine ⟨_, rfl, (fresh_sound _ 0 (by decide) rfl rfl fun j hj k hk => ?_).1, rfl⟩
+  refine ⟨_, rfl, (fresh_sound _ 0 (by decide) rfl fun j hj k hk => ?_).1, rfl⟩
   rw [full_get j hj, max_bit k hk]; simp
 
-theorem free_bytes_spec (a : BlockAllocator) (h : sound a) :
+theorem free_bytes_spec (a : BlockAllocator) :
     free_bytes a ⦃ r => r.val = {b | free a b}.ncard * blockBytes ⦄ := by
   unfold free_bytes
-  have hle := count_le a h
+  have hle := free_le a
   have hs : BLOCK_SHIFT.val = 21 := by unfold BLOCK_SHIFT; rfl
+  step with free_blocks_spec a as ⟨n, hn⟩
   step as ⟨i, hi⟩
   step as ⟨r, hr⟩
-  rw [hr, hi, U32.cast_U64_val_eq, hs, ← h.count, Nat.shiftLeft_eq]
+  rw [hr, hi, U32.cast_U64_val_eq, hs, ← hn, Nat.shiftLeft_eq]
   unfold blockBytes
   exact Nat.mod_eq_of_lt (by scalar_tac)
 
@@ -810,8 +797,8 @@ theorem contract : Contract where
     exact ⟨r, a', e, h⟩
   free_block a b h := returns (free_block_spec a b h)
   is_used a b h := returns (is_used_spec a b h)
-  free_blocks a h := ⟨_, rfl, h.count⟩
-  free_bytes a h := returns (free_bytes_spec a h)
+  free_blocks a _ := returns (free_blocks_spec a)
+  free_bytes a _ := returns (free_bytes_spec a)
 
 /-- info: 'Stel.Bitmap.contract' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in

@@ -18,3 +18,10 @@ the binary representation of `self`", which is 64 for zero. -/
 @[rust_fun "core::num::{u64}::trailing_zeros"]
 def core.num.U64.trailing_zeros (x : Std.U64) : Result Std.U32 :=
   ok ⟨BitVec.ofNat 32 (Nat.findGreatest (fun n => 2 ^ n ∣ x.val) 64)⟩
+
+/-- `u64::count_zeros` is how many of the word's 64 bits are clear. Believed
+from the standard library's contract: "the number of zeros in the binary
+representation of `self`". -/
+@[rust_fun "core::num::{u64}::count_zeros"]
+def core.num.U64.count_zeros (x : Std.U64) : Result Std.U32 :=
+  ok ⟨BitVec.ofNat 32 ((Finset.range 64).filter fun j => x.val.testBit j = false).card⟩

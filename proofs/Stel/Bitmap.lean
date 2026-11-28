@@ -29,12 +29,10 @@ def blockBytes : Nat := 2097152
 def free (a : BlockAllocator) (b : Nat) : Prop :=
   b < capacity ∧ (a.bitmap.val[b / 64]!).val.testBit (b % 64) = false
 
-/-- `a` is sound: its free blocks all lie below its total, and its free count is
-how many they are. -/
+/-- `a` is sound: its free blocks all lie below its total. -/
 structure sound (a : BlockAllocator) : Prop where
   total : a.total_blocks.val ≤ capacity
   below : ∀ b, free a b → b < a.total_blocks.val
-  count : a.free_blocks.val = {b | free a b}.ncard
 
 /-- `a'` is `a` with exactly the blocks in `p` free, and is sound. -/
 def becomes (a a' : BlockAllocator) (p : Nat → Prop) : Prop :=
@@ -80,7 +78,7 @@ structure Contract : Prop where
   /-- `is_used` says whether a block is not free. -/
   is_used : ∀ a (b : U32), sound a → ∃ r, is_used a b = ok r ∧ (r = true ↔ ¬free a b.val)
   /-- `free_blocks` is how many blocks are free. -/
-  free_blocks : ∀ a, sound a → ∃ r, impl.free_blocks a = ok r ∧ r.val = {b | free a b}.ncard
+  free_blocks : ∀ a, sound a → ∃ r, free_blocks a = ok r ∧ r.val = {b | free a b}.ncard
   /-- `free_bytes` is the bytes in the free blocks. -/
   free_bytes : ∀ a, sound a → ∃ r, free_bytes a = ok r ∧
     r.val = {b | free a b}.ncard * blockBytes

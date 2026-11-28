@@ -75,11 +75,10 @@ structure core_root.error.Word (Self : Type _) where
 def core_root.mem.VramBlock := Std.U32
 
 /-- [stel_core::core_root::mem::BlockAllocator]
-    Source: 'core/src/mem.rs', lines 81:0-85:1
+    Source: 'core/src/mem.rs', lines 81:0-84:1
     Visibility: public -/
 structure core_root.mem.BlockAllocator where
   total_blocks : Std.U32
-  free_blocks : Std.U32
   bitmap : Array Std.U64 256#usize
 
 end stel_core
