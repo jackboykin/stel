@@ -62,7 +62,7 @@ pub(crate) fn op_clobbers(op: &Op, dst_bank: Option<Bank>) -> Clobbers {
         | Op::VInterpP10 { .. }
         | Op::VInterpP2 { .. }
         | Op::Exp { .. }
-        | Op::WorkgroupBarrier
+        | Op::Barrier { .. }
         | Op::ExecSaveAnd(_)
         | Op::ExecSet(_)
         | Op::ExecOr(_)
@@ -144,7 +144,7 @@ pub(crate) fn clobbers_scc(op: &Op, dst_bank: Option<Bank>) -> bool {
         | Op::VInterpP10 { .. }
         | Op::VInterpP2 { .. }
         | Op::Exp { .. }
-        | Op::WorkgroupBarrier
+        | Op::Barrier { .. }
         | Op::ExecSet(_)
         | Op::ExecRead => false,
     }

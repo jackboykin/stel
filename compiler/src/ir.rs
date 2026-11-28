@@ -343,7 +343,11 @@ pub enum Op {
         done: bool,
     },
 
-    WorkgroupBarrier,
+    /// Every memory access this wave has issued completes; with `meet`, it
+    /// then waits for the rest of its workgroup to arrive.
+    Barrier {
+        meet: bool,
+    },
     ExecSaveAnd(Val),
     ExecSet(Val),
     ExecOr(Val),
@@ -370,7 +374,7 @@ macro_rules! each_use {
             | Op::LaneId
             | Op::LdsParamLoad { .. }
             | Op::LdsParamRaw { .. }
-            | Op::WorkgroupBarrier
+            | Op::Barrier { .. }
             | Op::ExecRead
             | Op::ExecWqm => {}
             Op::Copy(a)
@@ -468,7 +472,7 @@ impl Op {
                 | Self::DsStore { .. }
                 | Self::SetM0(_)
                 | Self::Exp { .. }
-                | Self::WorkgroupBarrier
+                | Self::Barrier { .. }
                 | Self::ExecSaveAnd(_)
                 | Self::ExecOr(_)
                 | Self::ExecSet(_)
@@ -657,7 +661,7 @@ impl Function {
             | Op::VInterpP10 { .. }
             | Op::VInterpP2 { .. }
             | Op::Exp { .. }
-            | Op::WorkgroupBarrier
+            | Op::Barrier { .. }
             | Op::ExecSaveAnd(_)
             | Op::ExecSet(_)
             | Op::ExecOr(_)

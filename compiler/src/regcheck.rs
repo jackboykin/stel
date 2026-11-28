@@ -812,7 +812,7 @@ fn check_inst_constraints(
         | Op::VFmaF32(_, _, _)
         | Op::LdsParamLoad { .. }
         | Op::LdsParamRaw { .. }
-        | Op::WorkgroupBarrier
+        | Op::Barrier { .. }
         | Op::ExecRead
         | Op::ExecWqm => {}
     }

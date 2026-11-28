@@ -271,6 +271,31 @@ mod tests {
     }
 
     #[test]
+    fn a_memory_barrier_waits_for_the_stores_before_it() {
+        let spv = compile_glsl(
+            r#"
+            #version 450
+            layout(local_size_x = 64) in;
+            layout(set = 0, binding = 0) buffer Data { uint d[]; };
+            void main() {
+                uint i = gl_GlobalInvocationID.x;
+                d[i] = i;
+                memoryBarrierBuffer();
+                d[i + 64u] = d[63u - i] + i;
+            }
+            "#,
+        );
+        let sh = compile_compute(&spv, "main", &ssbo_layout(1, 0)).unwrap();
+        let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
+        let store = dis.find("buffer_store_b32").unwrap();
+        let load = store + dis[store..].find("buffer_load_b32").unwrap();
+        assert!(
+            dis[store..load].contains("s_wait_storecnt 0x0"),
+            "the load is issued with the store before the barrier pending:\n{dis}"
+        );
+    }
+
+    #[test]
     fn large_push_constants_fall_back_to_indirect_under_16_sgpr_limit() {
         let spv = compile_glsl(
             r#"

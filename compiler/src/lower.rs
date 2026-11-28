@@ -529,6 +529,21 @@ impl<'a> LowerCtx<'a> {
         }
     }
 
+    /// A barrier's scope operand `k`, which SPIR-V requires to be a constant.
+    fn scope(&self, inst: &SpvInst, k: usize) -> Result<u32, CompileError> {
+        let id = need_op(&inst.operands, k, "a barrier")?;
+        self.spv
+            .const_u32(id)
+            .ok_or_else(|| CompileError::new("a barrier's scope is not a constant"))
+    }
+
+    /// Whether a barrier's memory scope `k` reaches past the wave, which is
+    /// the subgroup; a wave's own accesses are in order already.
+    fn wider_than_a_wave(&self, inst: &SpvInst, k: usize) -> Result<bool, CompileError> {
+        let scope = self.scope(inst, k)?;
+        Ok(scope != spv::SCOPE_SUBGROUP && scope != spv::SCOPE_INVOCATION)
+    }
+
     fn get_val(&mut self, blk: BlockId, id: u32) -> Result<LoweredVal, CompileError> {
         if let Some(v) = self.val(id) {
             return Ok(v.clone());
@@ -733,17 +748,15 @@ impl<'a> LowerCtx<'a> {
                 self.set_val(res, v);
             }
             spv::OPCONTROLBARRIER => {
-                let exec_scope = inst
-                    .operands
-                    .first()
-                    .and_then(|&id| self.spv.const_u32(id))
-                    .unwrap_or(spv::SCOPE_WORKGROUP);
-                if exec_scope == spv::SCOPE_WORKGROUP {
-                    self.func.emit_void(blk, Op::WorkgroupBarrier);
+                let meet = self.scope(inst, 0)? == spv::SCOPE_WORKGROUP;
+                if meet || self.wider_than_a_wave(inst, 1)? {
+                    self.func.emit_void(blk, Op::Barrier { meet });
                 }
             }
             spv::OPMEMORYBARRIER => {
-                // Memory ordering handled via waitcnt + coherent cache policy bits.
+                if self.wider_than_a_wave(inst, 0)? {
+                    self.func.emit_void(blk, Op::Barrier { meet: false });
+                }
             }
             spv::OPEXTINST => {
                 let res = need_result(inst, "OpExtInst")?;

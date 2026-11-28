@@ -1352,11 +1352,16 @@ impl<'a> Emitter<'a> {
                 self.wait.ds.issue((vdata..vdata + width).chain([va]));
             }
 
-            Op::WorkgroupBarrier => {
+            // aco waits the same counters out at a memory barrier
+            // (`aco_insert_waitcnt.cpp`, `setup_barrier`), per storage class;
+            // this waits for all of them.
+            Op::Barrier { meet } => {
                 self.wait.drain_all_for_barrier(&mut self.asm);
-                self.asm
-                    .sop1(d::OP_S_BARRIER_SIGNAL, Sdst::Sgpr(0), BARRIER_WORKGROUP_SRC);
-                self.asm.sopp(d::OP_S_BARRIER_WAIT, BARRIER_WORKGROUP_IMM);
+                if meet {
+                    self.asm
+                        .sop1(d::OP_S_BARRIER_SIGNAL, Sdst::Sgpr(0), BARRIER_WORKGROUP_SRC);
+                    self.asm.sopp(d::OP_S_BARRIER_WAIT, BARRIER_WORKGROUP_IMM);
+                }
             }
             Op::ExecSaveAnd(mask) => {
                 let sm = self.src_of(mask)?;
