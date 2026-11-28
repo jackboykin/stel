@@ -240,12 +240,20 @@ impl World {
         };
         match kind {
             3 => self.close(c, step),
-            4..=9 => self.alloc(
-                c,
-                step,
-                1 + pick("blocks", 3) as u32,
-                pick("adjacent", 2) == 1,
-            ),
+            4..=9 => {
+                // Now and then up to all that is free and more, so that vram
+                // runs out and what follows is refused.
+                let most = match pick("much", 8) {
+                    0 => (self.dev.free_vram_bytes() / BLOCK_SIZE) as usize + 2,
+                    _ => 3,
+                };
+                self.alloc(
+                    c,
+                    step,
+                    1 + pick("blocks", most) as u32,
+                    pick("adjacent", 2) == 1,
+                );
+            }
             10..=13 if mems > 0 => self.free(c, step, pick("mem", mems), pick("path", 2) == 1),
             14..=16 if mems > 0 && live.len() > 1 => {
                 let to = live[pick("to", live.len())];
