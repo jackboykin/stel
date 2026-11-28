@@ -24,6 +24,7 @@
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_atomic_uapi.h>
 #include <drm/drm_drv.h>
+#include <drm/drm_dumb_buffers.h>
 #include <drm/drm_file.h>
 #include <drm/drm_fourcc.h>
 #include <drm/drm_framebuffer.h>
@@ -567,12 +568,27 @@ extern const int stel_num_ioctls;
 extern const int stel_abi_major;
 extern const int stel_abi_minor;
 
+/*
+ * A dumb buffer is one a display client draws with the cpu and shows: one
+ * run of blocks, its rows starting on 256 bytes as the pipe reads them.
+ */
+static int stel_dumb_create(struct drm_file *file, struct drm_device *dev,
+			    struct drm_mode_create_dumb *args)
+{
+	int r = drm_mode_size_dumb(dev, args, 256, stel_block_bytes);
+
+	if (r)
+		return r;
+	return stel_glue_bo_create(file, args->size / stel_block_bytes, true, false, &args->handle);
+}
+
 /* Not const: the ioctl count and version are Rust's, known at load. */
 static struct drm_driver stel_driver = {
 	.driver_features = DRIVER_GEM | DRIVER_MODESET | DRIVER_ATOMIC | DRIVER_RENDER,
 	.open = stel_drm_open,
 	.postclose = stel_drm_postclose,
 	.ioctls = stel_ioctls,
+	.dumb_create = stel_dumb_create,
 	.fops = &stel_fops,
 	.name = "stel",
 	.desc = "stel: an amd gpu driver",
@@ -600,7 +616,8 @@ static struct drm_framebuffer *stel_fb_create(struct drm_device *dev, struct drm
 {
 	struct drm_framebuffer *fb;
 
-	if (!(cmd->flags & DRM_MODE_FB_MODIFIERS) || cmd->modifier[0] != DRM_FORMAT_MOD_LINEAR)
+	/* A framebuffer that names no modifier is linear, the one layout scanned. */
+	if ((cmd->flags & DRM_MODE_FB_MODIFIERS) && cmd->modifier[0] != DRM_FORMAT_MOD_LINEAR)
 		return ERR_PTR(-EINVAL);
 	fb = drm_gem_fb_create(dev, file, info, cmd);
 	if (IS_ERR(fb))
