@@ -187,24 +187,13 @@ impl BlockAllocator {
 
 #[derive(Debug, Clone, Copy)]
 struct CarvedBlock {
-    in_use: bool,
     block: VramBlock,
     pages: Bits<{ PAGES_PER_BLOCK / 64 }>,
 }
 
-impl CarvedBlock {
-    const fn empty() -> Self {
-        Self {
-            in_use: false,
-            block: VramBlock(0),
-            pages: Bits::clear_below(0),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy)]
 pub struct PageCarver {
-    slabs: [CarvedBlock; MAX_CARVED_BLOCKS],
+    slabs: [Option<CarvedBlock>; MAX_CARVED_BLOCKS],
 }
 
 impl Default for PageCarver {
@@ -216,17 +205,15 @@ impl Default for PageCarver {
 impl PageCarver {
     pub const fn new() -> Self {
         Self {
-            slabs: [CarvedBlock::empty(); MAX_CARVED_BLOCKS],
+            slabs: [None; MAX_CARVED_BLOCKS],
         }
     }
 
     /// One free 4 KiB page: of a block already carved while one has room,
     /// then of a block taken from `vram`.
     pub fn alloc_page(&mut self, vram: &mut BlockAllocator) -> Result<Page, Error> {
-        for slab in &mut self.slabs {
-            if slab.in_use
-                && let Some(page) = slab.pages.first_clear(0, PAGES_PER_BLOCK as u32)
-            {
+        for slab in self.slabs.iter_mut().flatten() {
+            if let Some(page) = slab.pages.first_clear(0, PAGES_PER_BLOCK as u32) {
                 slab.pages.set(page);
                 return Ok(slab.block.page(page as usize));
             }
@@ -234,16 +221,12 @@ impl PageCarver {
         let unused = self
             .slabs
             .iter_mut()
-            .find(|slab| !slab.in_use)
+            .find(|slot| slot.is_none())
             .ok_or(ErrorKind::OutOfVram.at("carved block slots", 0u8, MAX_CARVED_BLOCKS))?;
         let block = vram.alloc_block()?;
         let mut pages = Bits::clear_below(PAGES_PER_BLOCK as u32);
         pages.set(0);
-        *unused = CarvedBlock {
-            in_use: true,
-            block,
-            pages,
-        };
+        *unused = Some(CarvedBlock { block, pages });
         Ok(block.page(0))
     }
 
@@ -272,12 +255,14 @@ impl PageCarver {
     pub fn free_page(&mut self, vram: &mut BlockAllocator, page: Page) {
         let blk_id = page.0 >> (BLOCK_SHIFT - PAGE_SHIFT);
         let page = page.0 % PAGES_PER_BLOCK as u32;
-        for slab in &mut self.slabs {
-            if slab.in_use && slab.block.0 == blk_id {
+        for slot in &mut self.slabs {
+            if let Some(slab) = slot
+                && slab.block.0 == blk_id
+            {
                 slab.pages.clear(page);
                 if slab.pages.count_clear() as usize == PAGES_PER_BLOCK {
                     let blk = slab.block;
-                    *slab = CarvedBlock::empty();
+                    *slot = None;
                     vram.free_block(blk);
                 }
                 return;
