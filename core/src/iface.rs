@@ -186,7 +186,9 @@ impl<P: Platform> Local<P> {
                 }
             }
         }
-        self.dev.destroy_address_space(self.space);
+        if let Err(e) = self.dev.destroy_address_space(self.space) {
+            first.get_or_insert(e);
+        }
         let p = self.dev.shutdown()?;
         match first {
             Some(e) => Err(e),

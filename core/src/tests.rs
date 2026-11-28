@@ -376,7 +376,7 @@ fn cold_bring_up_satisfies_oracle_invariants_and_lands_pm4_write() {
             .mes_opcodes()
             .contains(&(0, MES_SCH_API_REMOVE_QUEUE))
     );
-    dev.destroy_address_space(space);
+    dev.destroy_address_space(space).unwrap();
 
     let mock = dev.shutdown().expect("clean shutdown");
     mock.assert_engines_quiesced();
@@ -391,9 +391,9 @@ fn seventy_thousand_opens_never_share_or_zero_a_pasid() {
         let space = dev.create_address_space().unwrap();
         assert_ne!(space.pasid, 0);
         assert_ne!(space.pasid, held.pasid);
-        dev.destroy_address_space(space);
+        dev.destroy_address_space(space).unwrap();
     }
-    dev.destroy_address_space(held);
+    dev.destroy_address_space(held).unwrap();
 }
 
 #[test]
@@ -662,9 +662,9 @@ fn a_refused_call_leaves_nothing_behind() {
     dev.destroy_gfx_queue(queue, &mut space).unwrap();
 
     for space in spaces {
-        dev.destroy_address_space(space);
+        dev.destroy_address_space(space).unwrap();
     }
-    dev.destroy_address_space(space);
+    dev.destroy_address_space(space).unwrap();
     dev.shutdown().unwrap();
 }
 
@@ -701,7 +701,7 @@ fn an_ended_device_hands_nothing_out_and_asks_nothing_of_the_card() {
     refused(dev.alloc_blocks(&mut [VramBlock(0)], false));
     refused(dev.create_address_space().map(drop));
     dev.free_blocks(&blk);
-    dev.destroy_address_space(space);
+    dev.destroy_address_space(space).unwrap();
     assert_eq!(dev.platform().choices_made(), asked);
     assert!(dev.platform().trace() == written, "the card was written");
 
@@ -739,7 +739,7 @@ fn a_queue_hangs_only_when_its_fence_stands_still_with_work_behind_it() {
     assert!(dev.ended());
     assert_eq!(kind(dev.watch(&mut ring, 1)), Err(ErrorKind::Lost));
 
-    dev.destroy_address_space(space);
+    dev.destroy_address_space(space).unwrap();
     dev.shutdown().unwrap();
 }
 
@@ -1299,7 +1299,15 @@ fn a_submission_takes_the_ring_less_its_preamble_and_no_more() {
     let refused = dev.submit(&mut ring, &vec![ib; most + 1]);
     assert_eq!(refused.map_err(|e| e.kind), Err(ErrorKind::InvalidArgument));
     assert_eq!(dev.submit(&mut ring, &vec![ib; most]), Ok(1));
-    dev.destroy_address_space(space);
+
+    // A space is not taken apart under its queue.
+    let pasid = space.pasid;
+    let refused = dev.destroy_address_space_in_place(&mut space);
+    assert_eq!(refused.map_err(|e| e.kind), Err(ErrorKind::InvalidArgument));
+    assert_eq!(space.pasid, pasid);
+    dev.destroy_gfx_queue(ring.into_queue(), &mut space)
+        .unwrap();
+    dev.destroy_address_space(space).unwrap();
     dev.shutdown().unwrap();
 }
 
@@ -1423,7 +1431,7 @@ fn gpu_write_to_ring_or_wptr_is_refused() {
     dev.destroy_gfx_queue(ring.into_queue(), &mut space)
         .unwrap();
     dev.unmap_and_free(&mut space, client_va, 1).unwrap();
-    dev.destroy_address_space(space);
+    dev.destroy_address_space(space).unwrap();
     dev.shutdown().unwrap();
 }
 
@@ -1505,7 +1513,7 @@ fn empty_submit_bad_ib_and_forged_fence_stay_harmless() {
     dev.destroy_gfx_queue(ring.into_queue(), &mut space)
         .unwrap();
     dev.unmap_and_free(&mut space, client_va, 1).unwrap();
-    dev.destroy_address_space(space);
+    dev.destroy_address_space(space).unwrap();
     dev.shutdown().unwrap();
 }
 
@@ -1606,7 +1614,7 @@ fn forged_fence_ring_wrap_only_resumes_at_core_headers() {
     dev.destroy_gfx_queue(ring.into_queue(), &mut space)
         .unwrap();
     dev.unmap_and_free(&mut space, client_va, 1).unwrap();
-    dev.destroy_address_space(space);
+    dev.destroy_address_space(space).unwrap();
     dev.shutdown().unwrap();
 }
 
@@ -1621,7 +1629,7 @@ fn unmapping_a_shared_block_leaves_it_allocated() {
     assert_eq!(other.mapped_block(dev.platform(), va).unwrap(), Some(block));
     dev.unmap(&mut other, va, 1).unwrap();
     assert_eq!(other.mapped_block(dev.platform(), va).unwrap(), None);
-    dev.destroy_address_space(other);
+    dev.destroy_address_space(other).unwrap();
 
     let fresh = card.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc).unwrap();
     assert_ne!(card.block_at(fresh.va).unwrap(), Some(block), "still held");

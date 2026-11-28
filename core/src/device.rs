@@ -642,15 +642,30 @@ impl<P: Platform> Device<P> {
         queue.destroy_unmapped(&mut self.queue_ctx()?, space)
     }
 
-    /// Give back a space's tables and its pasid.
-    pub fn destroy_address_space(&mut self, mut space: AddressSpace) {
-        self.destroy_address_space_in_place(&mut space);
+    /// Give back a space's tables and its pasid. Refused, the space keeps
+    /// them.
+    pub fn destroy_address_space(&mut self, mut space: AddressSpace) -> Result<(), Error> {
+        self.destroy_address_space_in_place(&mut space)
     }
 
+    /// A queue walks its space's tables, so a space with queues is not
+    /// taken apart: that is refused, unless the device has ended, which
+    /// hands nothing out again.
     #[inline(never)]
-    pub fn destroy_address_space_in_place(&mut self, space: &mut AddressSpace) {
+    pub fn destroy_address_space_in_place(
+        &mut self,
+        space: &mut AddressSpace,
+    ) -> Result<(), Error> {
+        if space.has_active_queues() && !self.ended() {
+            return Err(ErrorKind::InvalidArgument.at(
+                "queues of the address space",
+                space.pasid,
+                0u8,
+            ));
+        }
         self.pasids.free(space.pasid);
         space.destroy_in_place(&mut self.vram, &mut self.carver);
+        Ok(())
     }
 
     pub fn shutdown(mut self) -> Result<P, Error> {

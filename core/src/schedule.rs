@@ -347,7 +347,10 @@ impl World {
             return;
         }
         let client = self.clients[c].take().expect("live");
-        self.dev.destroy_address_space(client.space);
+        if let Err(e) = self.dev.destroy_address_space(client.space) {
+            self.broken
+                .get_or_insert(format!("client {c} was not closed: {e}"));
+        }
         self.log += &format!("{step}: close {c}\n");
     }
 

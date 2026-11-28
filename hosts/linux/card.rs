@@ -667,7 +667,9 @@ extern "C" fn stel_open_free(p: *mut Card, o: *mut Open, file: *mut DrmFile) {
         if g.live && !g.dead && !g.resetting && !c.fault_pending.load(Ordering::Acquire) && st.usable(g.epoch) {
             // SAFETY: `g.dev` is live and `st.space` is live in the same generation.
             let dev = unsafe { g.dev.assume_init_mut() };
-            dev.destroy_address_space_in_place(unsafe { st.space.assume_init_mut() });
+            if let Err(e) = dev.destroy_address_space_in_place(unsafe { st.space.assume_init_mut() }) {
+                pr_err!("close: {}\n", Show(e));
+            }
         }
         st.state = SpaceState::Absent;
     }
