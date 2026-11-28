@@ -1367,6 +1367,23 @@ fn a_release_that_sends_no_data_writes_nothing() {
     card.close().unwrap();
 }
 
+/// A space destroyed twice gives back nothing the second time: a space
+/// made between keeps its pages.
+#[test]
+fn a_space_destroyed_twice_gives_back_nothing_more() {
+    let mut dev = Device::bring_up(MockPlatform::new(false, false)).unwrap();
+    let mut a = dev.create_address_space().unwrap();
+    dev.destroy_address_space_in_place(&mut a).unwrap();
+    let b = dev.create_address_space().unwrap();
+    dev.destroy_address_space_in_place(&mut a).unwrap();
+    let c = dev.create_address_space().unwrap();
+    let held = [b.root, b.proc_ctx];
+    assert!(!held.contains(&c.root) && !held.contains(&c.proc_ctx));
+    dev.destroy_address_space(c).unwrap();
+    dev.destroy_address_space(b).unwrap();
+    dev.shutdown().unwrap();
+}
+
 /// Every buffer of a submission runs, in the order given: three, so two
 /// share a unit and one starts the next. Each marks its own word, and all
 /// write one word in turn, which the last leaves.

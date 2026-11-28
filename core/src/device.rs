@@ -658,7 +658,7 @@ impl<P: Platform> Device<P> {
                 0u8,
             ));
         }
-        self.pasids.free(space.pasid);
+        self.pasids.free(core::mem::take(&mut space.pasid));
         space.destroy_in_place(&mut self.vram, &mut self.carver);
         Ok(())
     }
