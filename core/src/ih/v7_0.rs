@@ -122,7 +122,7 @@ impl IrqHandler {
                 src_data: [d0, d1, d2, d3],
             };
             count += 1;
-            self.rptr = (self.rptr + IV_ENTRY_BYTES) & ENTRY_MASK;
+            self.rptr = self.rptr.wrapping_add(IV_ENTRY_BYTES) & ENTRY_MASK;
         }
 
         // The read pointer goes through the ring's doorbell only, as amdgpu
