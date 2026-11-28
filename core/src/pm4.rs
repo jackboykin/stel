@@ -51,7 +51,6 @@ use super::pm4_gcr_defs::{
     GCR_CNTL_GL2_INV, GCR_CNTL_GL2_WB, GCR_CNTL_GLI_INV, GCR_CNTL_GLK_INV, GCR_CNTL_GLV_INV,
     GLI_ALL,
 };
-use super::reg::Field;
 use super::vm::{AddressSpace, MemType, PagePerms, make_pte};
 
 /// Layout inside the queue's single 2 MiB VRAM block (driver-chosen, 4 KiB page aligned).
@@ -123,6 +122,19 @@ impl<'a> Pm4Builder<'a> {
         Self::type3_header(opcode, body_dwords) | (1 << 1)
     }
 
+    /// Append a whole packet, or nothing if it does not fit.
+    fn put(&mut self, words: &[u32]) -> Result<(), Error> {
+        let end = self.len + words.len();
+        let Some(room) = self.buf.get_mut(self.len..end) else {
+            return Err(ErrorKind::InvalidArgument
+                .at("pm4 builder length", self.len, words.len())
+                .want(self.buf.len()));
+        };
+        room.copy_from_slice(words);
+        self.len = end;
+        Ok(())
+    }
+
     pub fn push(&mut self, dw: u32) -> Result<(), Error> {
         if self.len >= self.buf.len() {
             return Err(ErrorKind::InvalidArgument
@@ -157,22 +169,6 @@ impl<'a> Pm4Builder<'a> {
             self.push(w)?;
         }
         Ok(())
-    }
-
-    /// Emit `PACKET3_INDIRECT_BUFFER` on a gfx queue, running `dwords` of
-    /// packets at `va` in the queue's own vmid. The gfx front end's layout
-    /// differs from compute's: bit 22 inherits the vmid and bit 23, compute's
-    /// valid bit, is reserved (AMD's gfx12 pm4 table). Without inheriting,
-    /// the card fetched the buffer in vmid 0 and faulted.
-    pub fn indirect_buffer(&mut self, va: u64, dwords: u32) -> Result<(), Error> {
-        let size = PFP_INDIRECT_BUFFER_IB_SIZE;
-        if va & 3 != 0 || dwords == 0 || dwords > size.1.mask() >> size.1.shift() {
-            return Err(ErrorKind::InvalidArgument.at("indirect buffer dwords at va", va, dwords));
-        }
-        self.push(Self::type3_header(PACKET3_INDIRECT_BUFFER, 3))?;
-        self.push(va as u32)?;
-        self.push((va >> 32) as u32)?;
-        self.push(field_set(0, size.1, dwords) | PFP_INDIRECT_BUFFER_INHERIT_VMID.1.mask())
     }
 
     /// Emit `PACKET3_DMA_DATA`: the CP copies `bytes` from `src` to `dst`
@@ -220,36 +216,7 @@ impl<'a> Pm4Builder<'a> {
                 fence_va & 7,
             ));
         }
-        // Once the color and depth caches are flushed into it, what the
-        // work stored is written back from the l2 before the word lands,
-        // as amdgpu's fence does (`gfx_v12_0_ring_emit_fence`), so the cpu
-        // and the display read it from vram.
-        let event_dw = CACHE_FLUSH_AND_INV_TS_EVENT
-            | (EVENT_INDEX_EOP << 8)
-            | PACKET3_RELEASE_MEM_GCR_GL2_WB
-            | PACKET3_RELEASE_MEM_GCR_SEQ;
-        let field = |f: (usize, Field), v| field_set(0, f.1, v);
-        let int_sel = match signal {
-            FenceSignal::Silent => 0,
-            FenceSignal::Interrupt => PFP_RELEASE_MEM_INT_SEL_SEND_INTERRUPT_AFTER_WRITE_CONFIRM,
-        };
-        let data_dw = field(
-            PFP_RELEASE_MEM_DST_SEL,
-            PFP_RELEASE_MEM_DST_SEL_MEMORY_CONTROLLER,
-        ) | field(PFP_RELEASE_MEM_INT_SEL, int_sel)
-            | field(
-                PFP_RELEASE_MEM_DATA_SEL,
-                PFP_RELEASE_MEM_DATA_SEL_SEND_64_BIT_DATA,
-            );
-        self.push(Self::type3_header(PACKET3_RELEASE_MEM, 7))?;
-        self.push(event_dw)?;
-        self.push(data_dw)?;
-        self.push((fence_va as u32) & 0xffff_fff8)?;
-        self.push((fence_va >> 32) as u32)?;
-        self.push(value as u32)?;
-        self.push((value >> 32) as u32)?;
-        self.push(0)?;
-        Ok(())
+        self.put(&release_mem_fence64(fence_va, value, signal))
     }
 
     pub fn event_write(&mut self, event_type: u32, event_index: u32) -> Result<(), Error> {
@@ -274,21 +241,7 @@ impl<'a> Pm4Builder<'a> {
     /// `gcr_cntl` over the full address space (`ac_emit_cp_acquire_mem`), in
     /// the prefetch parser, which fetches nothing past it until they are done.
     pub fn acquire_mem_gcr(&mut self, gcr_cntl: u32) -> Result<(), Error> {
-        self.push(Self::type3_header(PACKET3_ACQUIRE_MEM, 7))?;
-        // ENGINE_SEL, bit 31: 0 is the prefetch parser, 1 the micro engine
-        // (AMD's gfx12 pm4 table).
-        self.push(0)?;
-        // CP_COHER_SIZE
-        self.push(0xffff_ffff)?;
-        // CP_COHER_SIZE_HI (GFX11+ GFX ring)
-        self.push(0x00ff_ffff)?;
-        // CP_COHER_BASE
-        self.push(0)?;
-        // CP_COHER_BASE_HI
-        self.push(0)?;
-        // POLL_INTERVAL
-        self.push(0x0000_000a)?;
-        self.push(gcr_cntl)
+        self.put(&acquire_mem_gcr(gcr_cntl))
     }
 
     /// Emit a full GFX12 compute barrier: wait for all in-flight compute waves
@@ -455,6 +408,96 @@ pub struct IndirectBuffer {
     pub dwords: u32,
 }
 
+/// `PACKET3_INDIRECT_BUFFER` on a gfx queue, running `dwords` of packets at
+/// `va` in the queue's own vmid. The gfx front end's layout differs from
+/// compute's: bit 22 inherits the vmid and bit 23, compute's valid bit, is
+/// reserved (AMD's gfx12 pm4 table). Without inheriting, the card fetched the
+/// buffer in vmid 0 and faulted.
+const fn indirect_buffer(va: u64, dwords: u32) -> [u32; 4] {
+    [
+        Pm4Builder::type3_header(PACKET3_INDIRECT_BUFFER, 3),
+        va as u32,
+        (va >> 32) as u32,
+        field_set(0, PFP_INDIRECT_BUFFER_IB_SIZE.1, dwords)
+            | PFP_INDIRECT_BUFFER_INHERIT_VMID.1.mask(),
+    ]
+}
+
+/// `PACKET3_RELEASE_MEM` writing the 64-bit `value` to `fence_va`. Once the
+/// color and depth caches are flushed into it, what the work stored is
+/// written back from the l2 before the word lands, as amdgpu's fence does
+/// (`gfx_v12_0_ring_emit_fence`), so the cpu and the display read it from
+/// vram.
+const fn release_mem_fence64(fence_va: u64, value: u64, signal: FenceSignal) -> [u32; 8] {
+    let int_sel = match signal {
+        FenceSignal::Silent => 0,
+        FenceSignal::Interrupt => PFP_RELEASE_MEM_INT_SEL_SEND_INTERRUPT_AFTER_WRITE_CONFIRM,
+    };
+    let data = field_set(
+        0,
+        PFP_RELEASE_MEM_DST_SEL.1,
+        PFP_RELEASE_MEM_DST_SEL_MEMORY_CONTROLLER,
+    ) | field_set(0, PFP_RELEASE_MEM_INT_SEL.1, int_sel)
+        | field_set(
+            0,
+            PFP_RELEASE_MEM_DATA_SEL.1,
+            PFP_RELEASE_MEM_DATA_SEL_SEND_64_BIT_DATA,
+        );
+    [
+        Pm4Builder::type3_header(PACKET3_RELEASE_MEM, 7),
+        CACHE_FLUSH_AND_INV_TS_EVENT
+            | (EVENT_INDEX_EOP << 8)
+            | PACKET3_RELEASE_MEM_GCR_GL2_WB
+            | PACKET3_RELEASE_MEM_GCR_SEQ,
+        data,
+        (fence_va as u32) & 0xffff_fff8,
+        (fence_va >> 32) as u32,
+        value as u32,
+        (value >> 32) as u32,
+        0,
+    ]
+}
+
+/// GFX12 `PACKET3_ACQUIRE_MEM` executing cache flush/invalidate bits
+/// `gcr_cntl` over the full address space (`ac_emit_cp_acquire_mem`), in the
+/// prefetch parser, which fetches nothing past it until they are done.
+const fn acquire_mem_gcr(gcr_cntl: u32) -> [u32; 8] {
+    [
+        Pm4Builder::type3_header(PACKET3_ACQUIRE_MEM, 7),
+        // ENGINE_SEL, bit 31: 0 is the prefetch parser, 1 the micro engine
+        // (AMD's gfx12 pm4 table).
+        0,
+        // CP_COHER_SIZE
+        0xffff_ffff,
+        // CP_COHER_SIZE_HI (GFX11+ GFX ring)
+        0x00ff_ffff,
+        // CP_COHER_BASE
+        0,
+        // CP_COHER_BASE_HI
+        0,
+        // POLL_INTERVAL
+        0x0000_000a,
+        gcr_cntl,
+    ]
+}
+
+/// One unit of the ring, packets of 4, 4 and 8 dwords: see `UNIT_DWORDS`.
+const fn unit(a: [u32; 4], b: [u32; 4], c: [u32; 8]) -> [u32; UNIT_DWORDS as usize] {
+    let mut u = [0; UNIT_DWORDS as usize];
+    let mut i = 0;
+    while i < 4 {
+        u[i] = a[i];
+        u[4 + i] = b[i];
+        i += 1;
+    }
+    let mut i = 0;
+    while i < 8 {
+        u[8 + i] = c[i];
+        i += 1;
+    }
+    u
+}
+
 const RING_INFLIGHT: usize = 64;
 
 /// How long a queue's fence may stand still with work behind it before the
@@ -570,7 +613,6 @@ impl Ring {
         ibs: &[IndirectBuffer],
     ) -> Result<u64, Error> {
         const RING_DWORDS: u64 = GFX_RING_BYTES / 4;
-        const FENCE_DWORDS: usize = 8;
         const MAX_UNITS: usize = (RING_DWORDS / UNIT_DWORDS) as usize - 1;
         const MAX_IBS: usize = (MAX_UNITS - 1) * 2;
 
@@ -592,11 +634,9 @@ impl Ring {
         }
 
         let seq = self.seq + 1;
-        let mut tail_buf = [0u32; FENCE_DWORDS];
-        let mut tail = Pm4Builder::new(&mut tail_buf);
         // Waiters sleep on this word, so its landing raises the cp's
         // end-of-pipe interrupt.
-        tail.release_mem_fence64(self.queue.fence_va(), seq, FenceSignal::Interrupt)?;
+        let fence = release_mem_fence64(self.queue.fence_va(), seq, FenceSignal::Interrupt);
 
         // A process's indirect buffer can forge its own fence word ahead of
         // `self.seq` or back to 0; clamp `done` so ring accounting never
@@ -625,31 +665,24 @@ impl Ring {
                 .want(need));
         }
 
+        let slot = |i: usize| {
+            ibs.get(i)
+                .map_or(NOP4, |ib| indirect_buffer(ib.va, ib.dwords))
+        };
         let mut wptr = self.wptr;
         for u in 0..units {
-            let mut buf = [0u32; UNIT_DWORDS as usize];
-            let mut unit = Pm4Builder::new(&mut buf);
-            match u.checked_sub(1) {
+            let words = match u.checked_sub(1) {
                 // A submission begins with the caches the gpu reads memory
                 // through dropped, so it reads what the cpu wrote since the
                 // last: the hdp flush below takes that to vram, and no further.
-                None => {
-                    NOP4.iter().chain(&NOP4).try_for_each(|&dw| unit.push(dw))?;
-                    unit.acquire_mem_gcr(Pm4Builder::EVERY_CACHE)?;
-                }
+                None => unit(NOP4, NOP4, acquire_mem_gcr(Pm4Builder::EVERY_CACHE)),
                 Some(k) => {
-                    for slot in 0..2 {
-                        match ibs.get(k * 2 + slot) {
-                            Some(ib) => unit.indirect_buffer(ib.va, ib.dwords)?,
-                            None => NOP4.iter().try_for_each(|&dw| unit.push(dw))?,
-                        }
-                    }
-                    let end = if u + 1 == units { tail.dwords() } else { &NOP8 };
-                    end.iter().try_for_each(|&dw| unit.push(dw))?;
+                    let end = if u + 1 == units { fence } else { NOP8 };
+                    unit(slot(k * 2), slot(k * 2 + 1), end)
                 }
-            }
+            };
             // A unit never straddles the ring's end, since it divides the ring.
-            p.vram_write_dwords(self.queue.ring_dword(wptr), unit.dwords());
+            p.vram_write_dwords(self.queue.ring_dword(wptr), &words);
             wptr += UNIT_DWORDS;
         }
 

@@ -186,7 +186,7 @@ pub(crate) const PANIC_SITES: &[(&str, usize)] = &[
     ("core::panicking::panic_const::panic_const_mul_overflow", 5),
     ("core::panicking::panic_const::panic_const_shl_overflow", 1),
     ("core::panicking::panic_const::panic_const_sub_overflow", 2),
-    ("core::slice::index::slice_index_fail", 6),
+    ("core::slice::index::slice_index_fail", 5),
 ];
 
 pub(crate) const SURVIVOR: List = List {
