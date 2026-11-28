@@ -36,8 +36,9 @@ use super::super::mes::v12_api_defs::{
 use super::super::nbif::v6_3_1_regs as nbif;
 use super::super::platform::field_get;
 use super::super::pm4_defs::{
-    PACKET_TYPE3, PACKET3_DMA_DATA, PACKET3_DMA_DATA_SRC_SEL_SHIFT, PACKET3_INDIRECT_BUFFER,
-    PACKET3_NOP, PACKET3_RELEASE_MEM, PACKET3_WAIT_REG_MEM, PACKET3_WRITE_DATA,
+    PACKET_TYPE3, PACKET3_ACQUIRE_MEM, PACKET3_DMA_DATA, PACKET3_DMA_DATA_SRC_SEL_SHIFT,
+    PACKET3_INDIRECT_BUFFER, PACKET3_NOP, PACKET3_RELEASE_MEM, PACKET3_WAIT_REG_MEM,
+    PACKET3_WRITE_DATA,
 };
 use super::super::pm4_fields::{
     PFP_INDIRECT_BUFFER_IB_SIZE, PFP_INDIRECT_BUFFER_INHERIT_VMID, PFP_RELEASE_MEM_INT_SEL,
@@ -953,7 +954,7 @@ impl OracleState {
             let ok = match (hdr >> 8) & 0xff {
                 PACKET3_NOP => true,
                 PACKET3_INDIRECT_BUFFER => count == 3 && inherits(),
-                PACKET3_RELEASE_MEM => count == 7,
+                PACKET3_RELEASE_MEM | PACKET3_ACQUIRE_MEM => count == 7,
                 _ => false,
             };
             hdr >> 30 != PACKET_TYPE3 || ((hdr >> 16) & 0x3fff) as u64 + 1 != count || !ok

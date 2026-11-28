@@ -1128,7 +1128,7 @@ fn each_invariant_refuses_what_it_forbids() {
     // past the last submission, and the doorbell told it is there.
     let mut world = small_world();
     let queue = world.clients[0].as_ref().unwrap().queues[0].ring.queue();
-    let (next, doorbell) = (16, (AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START + 5) << 1);
+    let (next, doorbell) = (32, (AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START + 5) << 1);
     let p = world.dev.platform();
     let nop = (PACKET_TYPE3 << 30) | (14 << 16) | (PACKET3_NOP << 8);
     p.vram_write32(queue.ring_dword(next), nop);
@@ -1139,7 +1139,7 @@ fn each_invariant_refuses_what_it_forbids() {
     // A packet in a ring that the core would not have written.
     let mut world = small_world();
     let queue = world.clients[0].as_ref().unwrap().queues[0].ring.queue();
-    let (next, doorbell) = (16, (AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START + 5) << 1);
+    let (next, doorbell) = (32, (AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START + 5) << 1);
     let p = world.dev.platform();
     p.vram_write32(queue.ring_dword(next), 0x1234_5678);
     world.dev.flush_hdp();
