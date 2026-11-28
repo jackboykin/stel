@@ -20,7 +20,7 @@ use super::mes::v12_api_defs::AMDGPU_MES_VERSION_MASK;
 use super::nbif::v6_3_1::{self as nbif6, Hdp};
 use super::platform::{DmaBuf, LogLevel, Platform};
 use super::pm4::{GfxQueue, IndirectBuffer, QueueCtx, Ring};
-use super::props::{DeviceProps, IpTable, IpVersion};
+use super::props::{DeviceProps, IpTable, IpVersion, ScanoutReservation};
 use super::psp::gfx_if_defs::{
     GFX_FW_TYPE_CP_MES, GFX_FW_TYPE_CP_MES_KIQ, GFX_FW_TYPE_IMU_D, GFX_FW_TYPE_IMU_I,
     GFX_FW_TYPE_MES_KIQ_STACK, GFX_FW_TYPE_MES_STACK, GFX_FW_TYPE_RLC_DRAM_BOOT, GFX_FW_TYPE_RLC_G,
@@ -309,6 +309,58 @@ impl<P: Platform> Device<P> {
     /// Flush the HDP write buffer so CPU writes to VRAM are visible to the GPU.
     pub fn flush_hdp(&self) {
         self.hdp.flush(&self.platform);
+    }
+
+    /// Have the lit pipe show the surface at `vram_offset` from its next
+    /// vertical blank on. The pipe keeps the mode and format the firmware
+    /// gave it, so the surface's rows lie `pitch_bytes` apart as the
+    /// firmware's do, it starts on 256 bytes as a linear one must
+    /// (`amdgpu_display_verify_plane`), and it ends in vram. What the cpu
+    /// wrote to it reaches vram first.
+    pub fn flip(&mut self, vram_offset: u64, pitch_bytes: u32) -> Result<(), Error> {
+        self.live()?;
+        let s = self.lit()?;
+        let pitch = u64::from(s.pitch_pixels) * 4;
+        if u64::from(pitch_bytes) != pitch {
+            return Err(ErrorKind::InvalidArgument
+                .at("pitch of the lit pipe", 0u8, pitch_bytes)
+                .want(pitch));
+        }
+        let end = vram_offset.checked_add(pitch * u64::from(s.height));
+        if !vram_offset.is_multiple_of(256)
+            || end.is_none_or(|end| end > self.props.vram_size_bytes)
+        {
+            return Err(ErrorKind::InvalidArgument.at("a surface in vram", 0u8, vram_offset));
+        }
+        self.hdp.flush(&self.platform);
+        dcn4::flip(
+            &self.platform,
+            &self.props.ips,
+            s.pipe_index,
+            self.gmc.vram_to_mc(vram_offset),
+        )
+    }
+
+    /// Whether the lit pipe shows the surface at `vram_offset`, with no flip
+    /// on its way (`flip`).
+    pub fn shows(&self, vram_offset: u64) -> Result<bool, Error> {
+        self.live()?;
+        let s = self.lit()?;
+        dcn4::shows(
+            &self.platform,
+            &self.props.ips,
+            s.pipe_index,
+            self.gmc.vram_to_mc(vram_offset),
+        )
+    }
+
+    /// The pipe the firmware lit, which bring-up adopted.
+    fn lit(&self) -> Result<ScanoutReservation, Error> {
+        let s = self.props.scanout;
+        if !s.active {
+            return Err(ErrorKind::Unsupported.at("a lit pipe", 0u8, 0u8));
+        }
+        Ok(s)
     }
 
     /// Hand `ibs` to `ring`'s queue (`Ring::submit`).

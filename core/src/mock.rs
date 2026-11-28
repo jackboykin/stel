@@ -111,6 +111,8 @@ struct OracleState {
     /// The driver has written a register or rung a doorbell since the
     /// card's last reset that went well, or since power-on.
     written: bool,
+    /// How long the cpu has waited since pipe 0's last vertical blank.
+    waited_us: u64,
     smu_dbg_seq: Vec<u8>,
     reset_sleep_remaining_ms: u32,
     reset_mmio_violated: bool,
@@ -270,6 +272,7 @@ impl Default for OracleState {
             smu_dram_mc: 0,
             smu_mode1_resets: 0,
             written: false,
+            waited_us: 0,
             smu_dbg_seq: Vec::new(),
             reset_sleep_remaining_ms: 0,
             reset_mmio_violated: false,
@@ -576,6 +579,19 @@ impl MockPlatform {
             );
             st.regs.insert(
                 reg_addr!(BASE_DMU, dcn::HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH),
+                (MOCK_MC_BASE >> 32) as u32,
+            );
+            st.regs.insert(
+                reg_addr!(BASE_DMU, dcn::HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE),
+                MOCK_MC_BASE as u32,
+            );
+            // Firmware that sets its surface once may leave flips immediate.
+            st.regs.insert(
+                reg_addr!(BASE_DMU, dcn::HUBPREQ0_DCSURF_FLIP_CONTROL),
+                dcn::HUBPREQ0_DCSURF_FLIP_CONTROL_SURFACE_FLIP_TYPE.mask(),
+            );
+            st.regs.insert(
+                reg_addr!(BASE_DMU, dcn::HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE_HIGH),
                 (MOCK_MC_BASE >> 32) as u32,
             );
             st.vram[0..4].copy_from_slice(&0x5ca0_1234u32.to_le_bytes());
@@ -1370,13 +1386,13 @@ impl Platform for MockPlatform {
         }
     }
 
-    fn delay_us(&self, _us: u32) {
-        self.state.borrow_mut().wait();
+    fn delay_us(&self, us: u32) {
+        self.state.borrow_mut().wait(u64::from(us));
     }
 
     fn sleep_ms(&self, ms: u32) {
         let mut st = self.state.borrow_mut();
-        st.wait();
+        st.wait(u64::from(ms) * 1000);
         st.reset_sleep_remaining_ms = st.reset_sleep_remaining_ms.saturating_sub(ms);
     }
 

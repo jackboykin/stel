@@ -382,6 +382,59 @@ fn cold_bring_up_satisfies_oracle_invariants_and_lands_pm4_write() {
     assert_eq!(mock.vram_read32(vram_at(0)), 0x5ca0_1234);
 }
 
+/// The lit pipe shows a surface it is flipped to from its next vertical
+/// blank on, and not before; flipped back, the firmware's again. A surface
+/// it could not show as it shows the firmware's is refused, and with no lit
+/// pipe so is any flip.
+#[test]
+fn the_lit_pipe_shows_what_it_is_flipped_to_from_the_next_blank() {
+    let mut dev = Device::bring_up(MockPlatform::new(false, true)).expect("bring-up");
+    let s = dev.props().scanout;
+    let pitch = s.pitch_pixels * 4;
+    let firmware = s.fb_offset;
+    let other = (s.fb_offset + s.fb_size).next_multiple_of(BLOCK_SIZE);
+    assert_eq!(dev.shows(firmware), Ok(true));
+
+    dev.flip(other, pitch).unwrap();
+    assert_eq!(dev.shows(other), Ok(false), "shown before a vertical blank");
+    dev.platform().sleep_ms(17);
+    assert_eq!(dev.shows(other), Ok(true));
+    assert_eq!(dev.shows(firmware), Ok(false));
+    dev.flip(firmware, pitch).unwrap();
+    dev.platform().sleep_ms(17);
+    assert_eq!(dev.shows(firmware), Ok(true));
+
+    let vram = dev.props().vram_size_bytes;
+    let rows = u64::from(pitch) * u64::from(s.height);
+    for (at, pitch) in [
+        (other, pitch + 256),
+        (other + 64, pitch),
+        (vram - rows + 256, pitch),
+        (u64::MAX - 255, pitch),
+    ] {
+        let kind = dev.flip(at, pitch).map_err(|e| e.kind);
+        assert_eq!(
+            kind,
+            Err(ErrorKind::InvalidArgument),
+            "a flip to {at:#x}, {pitch}"
+        );
+    }
+    assert_eq!(dev.shows(firmware), Ok(true));
+    dev.flip(vram - rows, pitch).unwrap();
+    dev.platform().sleep_ms(17);
+    assert_eq!(
+        dev.shows(vram - rows),
+        Ok(true),
+        "a surface ending where vram does"
+    );
+
+    let mut dark = Device::bring_up(MockPlatform::new(false, false)).expect("bring-up");
+    assert_eq!(
+        dark.flip(0, pitch).map_err(|e| e.kind),
+        Err(ErrorKind::Unsupported)
+    );
+}
+
 #[test]
 fn seventy_thousand_opens_never_share_or_zero_a_pasid() {
     let mut dev = Device::bring_up(MockPlatform::new(false, true)).expect("cold bring-up");

@@ -1,4 +1,4 @@
-//! DCN 4.1.0 live firmware scanout framebuffer detection.
+//! DCN 4.1.0: the pipe the firmware lit, found and flipped.
 //!
 //! Linux v7.3's `gmc_v12_0_get_vbios_fb_size()` returns 0 on Navi 48, so
 //! amdgpu does not reserve the firmware scanout region there. We inspect the
@@ -6,7 +6,8 @@
 //! preserves any firmware-lit console framebuffer.
 
 use super::super::discovery_defs::DMU_HWID;
-use super::super::platform::{Platform, field_get, rreg32};
+use super::super::error::{Error, ErrorKind};
+use super::super::platform::{Platform, field_get, field_set, rreg32, wreg32};
 use super::super::props::{IpTable, ScanoutReservation};
 use super::super::reg::Reg;
 use super::v4_1_0_regs::{
@@ -14,14 +15,26 @@ use super::v4_1_0_regs::{
     HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION_PRI_VIEWPORT_HEIGHT,
     HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION_PRI_VIEWPORT_WIDTH, HUBP1_DCHUBP_CNTL,
     HUBP1_DCSURF_PRI_VIEWPORT_DIMENSION, HUBP2_DCHUBP_CNTL, HUBP2_DCSURF_PRI_VIEWPORT_DIMENSION,
-    HUBP3_DCHUBP_CNTL, HUBP3_DCSURF_PRI_VIEWPORT_DIMENSION,
-    HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS, HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH,
+    HUBP3_DCHUBP_CNTL, HUBP3_DCSURF_PRI_VIEWPORT_DIMENSION, HUBPREQ0_DCSURF_FLIP_CONTROL,
+    HUBPREQ0_DCSURF_FLIP_CONTROL_SURFACE_FLIP_IN_STEREOSYNC,
+    HUBPREQ0_DCSURF_FLIP_CONTROL_SURFACE_FLIP_MODE_FOR_STEREOSYNC,
+    HUBPREQ0_DCSURF_FLIP_CONTROL_SURFACE_FLIP_PENDING,
+    HUBPREQ0_DCSURF_FLIP_CONTROL_SURFACE_FLIP_TYPE, HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS,
+    HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH,
+    HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH_PRIMARY_SURFACE_ADDRESS_HIGH,
+    HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE, HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE_HIGH,
+    HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE_HIGH_SURFACE_EARLIEST_INUSE_ADDRESS_HIGH,
     HUBPREQ0_DCSURF_SURFACE_PITCH, HUBPREQ0_DCSURF_SURFACE_PITCH_PITCH,
-    HUBPREQ1_DCSURF_PRIMARY_SURFACE_ADDRESS, HUBPREQ1_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH,
-    HUBPREQ1_DCSURF_SURFACE_PITCH, HUBPREQ2_DCSURF_PRIMARY_SURFACE_ADDRESS,
-    HUBPREQ2_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH, HUBPREQ2_DCSURF_SURFACE_PITCH,
-    HUBPREQ3_DCSURF_PRIMARY_SURFACE_ADDRESS, HUBPREQ3_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH,
-    HUBPREQ3_DCSURF_SURFACE_PITCH, OTG0_OTG_CONTROL, OTG0_OTG_CONTROL_OTG_MASTER_EN,
+    HUBPREQ1_DCSURF_FLIP_CONTROL, HUBPREQ1_DCSURF_PRIMARY_SURFACE_ADDRESS,
+    HUBPREQ1_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH, HUBPREQ1_DCSURF_SURFACE_EARLIEST_INUSE,
+    HUBPREQ1_DCSURF_SURFACE_EARLIEST_INUSE_HIGH, HUBPREQ1_DCSURF_SURFACE_PITCH,
+    HUBPREQ2_DCSURF_FLIP_CONTROL, HUBPREQ2_DCSURF_PRIMARY_SURFACE_ADDRESS,
+    HUBPREQ2_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH, HUBPREQ2_DCSURF_SURFACE_EARLIEST_INUSE,
+    HUBPREQ2_DCSURF_SURFACE_EARLIEST_INUSE_HIGH, HUBPREQ2_DCSURF_SURFACE_PITCH,
+    HUBPREQ3_DCSURF_FLIP_CONTROL, HUBPREQ3_DCSURF_PRIMARY_SURFACE_ADDRESS,
+    HUBPREQ3_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH, HUBPREQ3_DCSURF_SURFACE_EARLIEST_INUSE,
+    HUBPREQ3_DCSURF_SURFACE_EARLIEST_INUSE_HIGH, HUBPREQ3_DCSURF_SURFACE_PITCH, OTG0_OTG_CONTROL,
+    OTG0_OTG_CONTROL_OTG_MASTER_EN,
 };
 
 struct HubpPipeRegs {
@@ -30,6 +43,9 @@ struct HubpPipeRegs {
     pitch: Reg,
     addr_lo: Reg,
     addr_hi: Reg,
+    flip: Reg,
+    in_use_lo: Reg,
+    in_use_hi: Reg,
 }
 
 const PIPES: [HubpPipeRegs; 4] = [
@@ -39,6 +55,9 @@ const PIPES: [HubpPipeRegs; 4] = [
         pitch: HUBPREQ0_DCSURF_SURFACE_PITCH,
         addr_lo: HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS,
         addr_hi: HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH,
+        flip: HUBPREQ0_DCSURF_FLIP_CONTROL,
+        in_use_lo: HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE,
+        in_use_hi: HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE_HIGH,
     },
     HubpPipeRegs {
         cntl: HUBP1_DCHUBP_CNTL,
@@ -46,6 +65,9 @@ const PIPES: [HubpPipeRegs; 4] = [
         pitch: HUBPREQ1_DCSURF_SURFACE_PITCH,
         addr_lo: HUBPREQ1_DCSURF_PRIMARY_SURFACE_ADDRESS,
         addr_hi: HUBPREQ1_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH,
+        flip: HUBPREQ1_DCSURF_FLIP_CONTROL,
+        in_use_lo: HUBPREQ1_DCSURF_SURFACE_EARLIEST_INUSE,
+        in_use_hi: HUBPREQ1_DCSURF_SURFACE_EARLIEST_INUSE_HIGH,
     },
     HubpPipeRegs {
         cntl: HUBP2_DCHUBP_CNTL,
@@ -53,6 +75,9 @@ const PIPES: [HubpPipeRegs; 4] = [
         pitch: HUBPREQ2_DCSURF_SURFACE_PITCH,
         addr_lo: HUBPREQ2_DCSURF_PRIMARY_SURFACE_ADDRESS,
         addr_hi: HUBPREQ2_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH,
+        flip: HUBPREQ2_DCSURF_FLIP_CONTROL,
+        in_use_lo: HUBPREQ2_DCSURF_SURFACE_EARLIEST_INUSE,
+        in_use_hi: HUBPREQ2_DCSURF_SURFACE_EARLIEST_INUSE_HIGH,
     },
     HubpPipeRegs {
         cntl: HUBP3_DCHUBP_CNTL,
@@ -60,6 +85,9 @@ const PIPES: [HubpPipeRegs; 4] = [
         pitch: HUBPREQ3_DCSURF_SURFACE_PITCH,
         addr_lo: HUBPREQ3_DCSURF_PRIMARY_SURFACE_ADDRESS,
         addr_hi: HUBPREQ3_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH,
+        flip: HUBPREQ3_DCSURF_FLIP_CONTROL,
+        in_use_lo: HUBPREQ3_DCSURF_SURFACE_EARLIEST_INUSE,
+        in_use_hi: HUBPREQ3_DCSURF_SURFACE_EARLIEST_INUSE_HIGH,
     },
 ];
 
@@ -130,4 +158,79 @@ pub(crate) fn detect_live_scanout<P: Platform>(
     }
 
     ScanoutReservation::default()
+}
+
+fn pipe_regs(pipe: u8) -> Result<&'static HubpPipeRegs, Error> {
+    PIPES
+        .get(usize::from(pipe))
+        .ok_or(ErrorKind::InvalidArgument.at("a dcn pipe", pipe, 0u8))
+}
+
+/// Have `pipe` scan the surface at `mc_addr` from its next vertical blank
+/// on, as `hubp401_program_surface_flip_and_addr` flips a graphics plane:
+/// a flip the blank latches, out of stereo, and the address high before
+/// low, since the low write latches both unless the surface update lock is
+/// held, which nothing here takes.
+pub(crate) fn flip<P: Platform>(p: &P, ips: &IpTable, pipe: u8, mc_addr: u64) -> Result<(), Error> {
+    let regs = pipe_regs(pipe)?;
+    let r_flip = ips.reg_offset(DMU_HWID, regs.flip)?;
+    let r_hi = ips.reg_offset(DMU_HWID, regs.addr_hi)?;
+    let r_lo = ips.reg_offset(DMU_HWID, regs.addr_lo)?;
+    let mut ctl = rreg32(p, r_flip);
+    ctl = field_set(ctl, HUBPREQ0_DCSURF_FLIP_CONTROL_SURFACE_FLIP_TYPE, 0);
+    ctl = field_set(
+        ctl,
+        HUBPREQ0_DCSURF_FLIP_CONTROL_SURFACE_FLIP_MODE_FOR_STEREOSYNC,
+        0,
+    );
+    ctl = field_set(
+        ctl,
+        HUBPREQ0_DCSURF_FLIP_CONTROL_SURFACE_FLIP_IN_STEREOSYNC,
+        0,
+    );
+    wreg32(p, r_flip, ctl);
+    let [lo, hi] = split(mc_addr);
+    wreg32(
+        p,
+        r_hi,
+        field_set(
+            0,
+            HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH_PRIMARY_SURFACE_ADDRESS_HIGH,
+            hi,
+        ),
+    );
+    wreg32(p, r_lo, lo);
+    Ok(())
+}
+
+/// Whether `pipe` shows the surface at `mc_addr` and nothing else is on its
+/// way: no flip is pending, and the earliest surface its fetch still uses
+/// is that one (`hubp2_is_flip_pending`). A card that has gone reads a flip
+/// pending.
+pub(crate) fn shows<P: Platform>(
+    p: &P,
+    ips: &IpTable,
+    pipe: u8,
+    mc_addr: u64,
+) -> Result<bool, Error> {
+    let regs = pipe_regs(pipe)?;
+    let ctl = rreg32(p, ips.reg_offset(DMU_HWID, regs.flip)?);
+    if field_get(ctl, HUBPREQ0_DCSURF_FLIP_CONTROL_SURFACE_FLIP_PENDING) != 0 {
+        return Ok(false);
+    }
+    let lo = rreg32(p, ips.reg_offset(DMU_HWID, regs.in_use_lo)?);
+    let hi = field_get(
+        rreg32(p, ips.reg_offset(DMU_HWID, regs.in_use_hi)?),
+        HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE_HIGH_SURFACE_EARLIEST_INUSE_ADDRESS_HIGH,
+    );
+    Ok(split(mc_addr) == [lo, hi])
+}
+
+/// An address as its low and high words.
+fn split(addr: u64) -> [u32; 2] {
+    let [a, b, c, d, e, f, g, h] = addr.to_le_bytes();
+    [
+        u32::from_le_bytes([a, b, c, d]),
+        u32::from_le_bytes([e, f, g, h]),
+    ]
 }
