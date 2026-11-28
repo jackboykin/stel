@@ -8,8 +8,13 @@ use stel_core::discovery_defs::GC_HWID;
 use stel_core::error::{Error, ErrorKind};
 use stel_core::gc::v12_0_cb::TARGETS;
 use stel_core::gc::v12_0_regs as gc;
+use stel_core::platform::field_set;
 use stel_core::pm4::Pm4Builder;
-use stel_core::pm4_defs::{PACKET3_DISPATCH_DIRECT, PACKET3_SET_SH_REG, PACKET3_SET_SH_REG_START};
+use stel_core::pm4_defs::{
+    PACKET3_DISPATCH_DIRECT, PACKET3_DISPATCH_INDIRECT, PACKET3_LOAD_SH_REG_INDEX,
+    PACKET3_SET_BASE, PACKET3_SET_SH_REG, PACKET3_SET_SH_REG_START,
+};
+use stel_core::pm4_fields::{PFP_SET_BASE_BASE_INDEX, PFP_SET_BASE_BASE_INDEX_PATCH_TABLE_BASE};
 use stel_core::props::IpTable;
 use stel_core::reg::Reg;
 
@@ -559,12 +564,19 @@ pub(crate) struct Grid {
     pub count: [u32; 3],
 }
 
-impl From<[u32; 3]> for Grid {
+/// The workgroups a dispatch runs: given, or three counts in memory.
+#[derive(Clone, Copy)]
+pub(crate) enum Groups {
+    Given(Grid),
+    At(u64),
+}
+
+impl From<[u32; 3]> for Groups {
     fn from(count: [u32; 3]) -> Self {
-        Self {
+        Self::Given(Grid {
             base: [0; 3],
             count,
-        }
+        })
     }
 }
 
@@ -654,7 +666,7 @@ pub(crate) fn emit_dispatch(
     s: &ComputeShader,
     st: &State,
     push_va: Option<u64>,
-    groups: Grid,
+    groups: Groups,
 ) -> Result<(), Error> {
     if s.user_data.count > MAX_COMPUTE_USER_SGPRS {
         return Err(ErrorKind::InvalidArgument.at(
@@ -683,23 +695,57 @@ pub(crate) fn emit_dispatch(
     };
     let ud = &s.user_data;
     user.set_sets(p, ips, &ud.sets, st)?;
-    user.set(p, ips, ud.grid_size, &groups.count)?;
     user.set_push(p, ips, ud.push, st, push_va)?;
 
-    // A base moves the first workgroup's id; the packet then takes end
-    // values, not counts (radv_get_dispatch_params).
-    let mut initiator = gc::COMPUTE_DISPATCH_INITIATOR_COMPUTE_SHADER_EN.mask()
+    let initiator = gc::COMPUTE_DISPATCH_INITIATOR_COMPUTE_SHADER_EN.mask()
         | gc::COMPUTE_DISPATCH_INITIATOR_CS_W32_EN.mask();
-    if groups.base == [0; 3] {
-        initiator |= gc::COMPUTE_DISPATCH_INITIATOR_FORCE_START_AT_000.mask();
-    } else {
-        set_sh(p, ips, gc::COMPUTE_START_X, &groups.base)?;
+    let from_zero = gc::COMPUTE_DISPATCH_INITIATOR_FORCE_START_AT_000.mask();
+    match groups {
+        Groups::Given(Grid { base, count }) => {
+            user.set(p, ips, ud.grid_size, &count)?;
+            // A base moves the first workgroup's id; the packet then takes
+            // end values, not counts (radv_get_dispatch_params).
+            if base != [0; 3] {
+                set_sh(p, ips, gc::COMPUTE_START_X, &base)?;
+            }
+            p.push(Pm4Builder::type3_compute_header(PACKET3_DISPATCH_DIRECT, 4))?;
+            for (b, n) in base.iter().zip(count) {
+                p.push(b + n)?;
+            }
+            p.push(if base == [0; 3] {
+                initiator | from_zero
+            } else {
+                initiator
+            })
+        }
+        // As `radv_emit_dispatch_packets`: the card loads the counts into
+        // the registers of a shader that reads them, then dispatches from
+        // the same three words, found at offset 0 of the base.
+        Groups::At(va) => {
+            if let Some(sgpr) = ud.grid_size {
+                let reg = ips.reg_offset(GC_HWID, user.reg0.after(sgpr.into()))?;
+                p.push(Pm4Builder::type3_header(PACKET3_LOAD_SH_REG_INDEX, 4))?;
+                p.push(va as u32)?;
+                p.push((va >> 32) as u32)?;
+                p.push(reg.dword() - PACKET3_SET_SH_REG_START)?;
+                p.push(3)?;
+            }
+            p.push(Pm4Builder::type3_compute_header(PACKET3_SET_BASE, 3))?;
+            p.push(field_set(
+                0,
+                PFP_SET_BASE_BASE_INDEX.1,
+                PFP_SET_BASE_BASE_INDEX_PATCH_TABLE_BASE,
+            ))?;
+            p.push(va as u32)?;
+            p.push((va >> 32) as u32)?;
+            p.push(Pm4Builder::type3_compute_header(
+                PACKET3_DISPATCH_INDIRECT,
+                2,
+            ))?;
+            p.push(0)?;
+            p.push(initiator | from_zero)
+        }
     }
-    p.push(Pm4Builder::type3_compute_header(PACKET3_DISPATCH_DIRECT, 4))?;
-    for (b, n) in groups.base.iter().zip(groups.count) {
-        p.push(b + n)?;
-    }
-    p.push(initiator)
 }
 
 #[cfg(test)]
@@ -799,6 +845,50 @@ mod tests {
             0,
             "wave32"
         );
+    }
+
+    /// A dispatch whose counts are in memory at 0x2_0000_0040, as
+    /// `radv_emit_dispatch_packets` writes it on a gfx queue: a shader that
+    /// reads the grid has it loaded into its three registers (sgprs 4..6)
+    /// from that address, the address is the base, and the dispatch reads
+    /// offset 0 of it, starting at workgroup 0.
+    #[test]
+    fn a_dispatch_from_memory_is_radvs_packets() {
+        let props = navi48();
+        let dispatched = |grid_size| {
+            let shader = base_shader(ComputeUserData {
+                sets: [None; 4],
+                push: PushLoc::None,
+                grid_size,
+                count: 8,
+            });
+            let mut buf = [0u32; 160];
+            let mut pm4 = Pm4Builder::new(&mut buf);
+            let groups = Groups::At(0x2_0000_0040);
+            let st = State::default();
+            emit_dispatch(&mut pm4, &props.ips, 1 << 32, &shader, &st, None, groups).unwrap();
+            let all: Vec<(u32, Vec<u32>)> = (packets(pm4.dwords()).iter())
+                .filter(|p| p.1 != PACKET3_SET_SH_REG)
+                .map(|p| (p.0, p.2.to_vec()))
+                .collect();
+            all
+        };
+        let user0 = props
+            .ips
+            .reg_offset(GC_HWID, gc::COMPUTE_USER_DATA_0)
+            .unwrap()
+            .dword()
+            - PACKET3_SET_SH_REG_START;
+        let initiator = gc::COMPUTE_DISPATCH_INITIATOR_COMPUTE_SHADER_EN.mask()
+            | gc::COMPUTE_DISPATCH_INITIATOR_CS_W32_EN.mask()
+            | gc::COMPUTE_DISPATCH_INITIATOR_FORCE_START_AT_000.mask();
+        let tail = [
+            (0xc002_1102, vec![1, 0x40, 2]),
+            (0xc001_1602, vec![0, initiator]),
+        ];
+        assert_eq!(dispatched(None), tail);
+        let load = (0xc003_6300, vec![0x40, 2, user0 + 4, 3]);
+        assert_eq!(dispatched(Some(4)), [vec![load], tail.to_vec()].concat());
     }
 
     #[test]

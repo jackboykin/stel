@@ -331,6 +331,12 @@ mod tests {
                 0,
             ),
             (
+                "grid_store",
+                include_bytes!("../../vk/check/shaders/grid_store.spv"),
+                2,
+                0,
+            ),
+            (
                 "arith_loop",
                 include_bytes!("../../vk/check/shaders/arith_loop.spv"),
                 2,

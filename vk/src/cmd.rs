@@ -14,7 +14,7 @@ use super::memory::{Chunk, PAGE, write_words};
 use super::pass::InPass;
 use super::physical::{MAX_BOUND_SETS, MAX_PUSH_CONSTANT_BYTES};
 use super::resource::Buffer;
-use super::shader::{ComputePipeline, GraphicsPipeline, Grid, Pipeline, emit_dispatch};
+use super::shader::{ComputePipeline, GraphicsPipeline, Grid, Groups, Pipeline, emit_dispatch};
 use super::state_defs::MAX_VBS;
 use super::vertex::{Bound, IndexBuffer};
 use super::vk_defs::{
@@ -537,18 +537,16 @@ pub(crate) unsafe extern "system" fn cmd_dispatch_base(
         count: [x, y, z],
     };
     // SAFETY: this driver's command buffer.
-    unsafe { dispatch(h, grid) }
+    unsafe { dispatch(h, Groups::Given(grid)) }
 }
 
-/// Not built: the grid would have to reach the shader's grid-size
-/// registers from memory.
 pub(crate) unsafe extern "system" fn cmd_dispatch_indirect(
     h: VkCommandBuffer,
-    _buffer: VkBuffer,
-    _offset: VkDeviceSize,
+    buffer: VkBuffer,
+    offset: VkDeviceSize,
 ) {
-    // SAFETY: this driver's command buffer.
-    unsafe { cb(h) }.fail(VK_ERROR_FEATURE_NOT_PRESENT, "indirect dispatch");
+    // SAFETY: this driver's command buffer and buffer.
+    unsafe { dispatch(h, Groups::At(handle::<Buffer>(buffer).va + offset)) }
 }
 
 pub(crate) unsafe extern "system" fn cmd_execute_commands(
@@ -562,7 +560,7 @@ pub(crate) unsafe extern "system" fn cmd_execute_commands(
 
 /// # Safety
 /// `h` is this driver's command buffer.
-unsafe fn dispatch(h: VkCommandBuffer, grid: Grid) {
+unsafe fn dispatch(h: VkCommandBuffer, groups: Groups) {
     // SAFETY: per the contract above.
     let c = unsafe { cb(h) };
     let Some(pipe) = c.state.compute else {
@@ -575,7 +573,7 @@ unsafe fn dispatch(h: VkCommandBuffer, grid: Grid) {
     };
     let ips = c.device().shared.props.ips;
     let state = c.state;
-    c.emit(|p| emit_dispatch(p, &ips, pipe.code.va, &pipe.shader, &state, push_va, grid));
+    c.emit(|p| emit_dispatch(p, &ips, pipe.code.va, &pipe.shader, &state, push_va, groups));
 }
 
 pub(crate) unsafe extern "system" fn cmd_bind_descriptor_sets(

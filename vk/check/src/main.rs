@@ -9,8 +9,8 @@ use stel_vk_defs::{
     PFN_vkCmdBeginRenderPass, PFN_vkCmdBeginRenderPass2KHR, PFN_vkCmdBeginRendering,
     PFN_vkCmdBeginRenderingKHR, PFN_vkCmdBindDescriptorSets, PFN_vkCmdBindIndexBuffer,
     PFN_vkCmdBindIndexBuffer2KHR, PFN_vkCmdBindPipeline, PFN_vkCmdBindVertexBuffers,
-    PFN_vkCmdCopyBuffer, PFN_vkCmdCopyImageToBuffer, PFN_vkCmdDispatch, PFN_vkCmdDraw,
-    PFN_vkCmdDrawIndexed, PFN_vkCmdDrawIndexedIndirect, PFN_vkCmdDrawIndirect,
+    PFN_vkCmdCopyBuffer, PFN_vkCmdCopyImageToBuffer, PFN_vkCmdDispatch, PFN_vkCmdDispatchIndirect,
+    PFN_vkCmdDraw, PFN_vkCmdDrawIndexed, PFN_vkCmdDrawIndexedIndirect, PFN_vkCmdDrawIndirect,
     PFN_vkCmdEndRenderPass, PFN_vkCmdEndRenderPass2KHR, PFN_vkCmdEndRendering,
     PFN_vkCmdEndRenderingKHR, PFN_vkCmdFillBuffer, PFN_vkCmdPipelineBarrier,
     PFN_vkCmdPushConstants, PFN_vkCmdSetBlendConstants, PFN_vkCmdSetDepthBias,
@@ -1910,6 +1910,44 @@ unsafe fn compute_shaders(vk: &Vk) -> Result<u32, String> {
             );
         }
 
+        // A store dispatched with its three counts read from memory, and a
+        // shader that stores the counts it is told of, dispatched both ways.
+        let grid = compute_pipeline(vk, spv!("grid_store"), dsl, 0)?;
+        let (counts, counts_mem, counts_cpu) =
+            host_buffer(vk, 64, VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT)?;
+        core::ptr::copy_nonoverlapping([4u32, 1, 1].as_ptr(), counts_cpu.add(16).cast(), 3);
+        let from_memory = |p: &Pipe| {
+            let (cb, point) = (vk.cbuf, VK_PIPELINE_BIND_POINT_COMPUTE);
+            cmd!(vk, PFN_vkCmdBindPipeline)(cb, point, p.pipe);
+            cmd!(vk, PFN_vkCmdBindDescriptorSets)(cb, point, p.layout, 0, 1, &dsets[0], 0, null());
+            cmd!(vk, PFN_vkCmdDispatchIndirect)(cb, counts, 16);
+        };
+        for (name, pipe, want, direct) in [
+            ("const_store from memory", &konst, 0xdead_beef_u32, false),
+            ("grid_store", &grid, 0x0004_0101, true),
+            ("grid_store from memory", &grid, 0x0004_0101, false),
+        ] {
+            for i in 0..256usize {
+                buf0.cpu.add(i).write_volatile(0);
+            }
+            let done = execute(vk, &|| match direct {
+                true => dispatch(vk, pipe, dsets[0], &[], 4),
+                false => from_memory(pipe),
+            })?;
+            check(done, &format!("compute {name} finishes"), &mut failures);
+            if done {
+                let stored =
+                    (0..256u32).all(|i| buf0.cpu.add(i as usize).read_volatile() == want ^ i);
+                check(
+                    stored,
+                    &format!("compute {name}: 256 lanes hold {want:#x} ^ idx"),
+                    &mut failures,
+                );
+            }
+        }
+        cmd!(vk, PFN_vkDestroyBuffer)(vk.device, counts, null());
+        cmd!(vk, PFN_vkFreeMemory)(vk.device, counts_mem, null());
+
         let n_elems: u32 = 1000;
         let iters: u32 = 16;
         // 1 + 1/64 exact in IEEE-754
@@ -1993,7 +2031,7 @@ unsafe fn compute_shaders(vk: &Vk) -> Result<u32, String> {
             );
         }
 
-        for p in [konst, lds, arith, wide, ind] {
+        for p in [konst, lds, arith, wide, ind, grid] {
             destroy_pipe(vk, p);
         }
         cmd!(vk, PFN_vkDestroyDescriptorPool)(d, dpool, null());
