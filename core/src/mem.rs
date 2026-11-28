@@ -1,3 +1,4 @@
+use super::bits::Bits;
 use super::error::{Error, ErrorKind};
 
 pub const PAGE_SIZE: u64 = 4096;
@@ -77,10 +78,12 @@ impl VramAt {
     }
 }
 
+/// The 2 MiB blocks of vram. Every slot at or past the total is taken, so
+/// the clear ones are the free blocks.
 #[derive(Debug, Clone, Copy)]
 pub struct BlockAllocator {
     total_blocks: u32,
-    bitmap: [u64; BITMAP_WORDS],
+    bits: Bits<BITMAP_WORDS>,
 }
 
 impl Default for BlockAllocator {
@@ -93,7 +96,7 @@ impl BlockAllocator {
     pub const fn new() -> Self {
         Self {
             total_blocks: 0,
-            bitmap: [u64::MAX; BITMAP_WORDS],
+            bits: Bits::clear_below(0),
         }
     }
 
@@ -104,20 +107,8 @@ impl BlockAllocator {
                 .at("vram blocks", 0u8, blocks)
                 .want(MAX_BLOCKS));
         }
-        self.bitmap = [u64::MAX; BITMAP_WORDS];
-        let full_words = (blocks / 64) as usize;
-        let rem_bits = blocks % 64;
-
-        let mut word_idx = 0;
-        while word_idx < full_words {
-            self.bitmap[word_idx] = 0;
-            word_idx += 1;
-        }
-        if rem_bits > 0 {
-            self.bitmap[full_words] = !((1u64 << rem_bits) - 1);
-        }
-
         self.total_blocks = blocks as u32;
+        self.bits = Bits::clear_below(self.total_blocks);
         Ok(())
     }
 
@@ -129,22 +120,16 @@ impl BlockAllocator {
         let first = (byte_offset / BLOCK_SIZE).min(self.total_blocks as u64) as u32;
         let last_excl = end.div_ceil(BLOCK_SIZE).min(self.total_blocks as u64) as u32;
         for blk in first..last_excl {
-            self.mark_used(blk);
+            self.bits.set(blk);
         }
     }
 
     pub fn alloc_block(&mut self) -> Result<VramBlock, Error> {
-        let mut word_idx = 0;
-        while word_idx < BITMAP_WORDS {
-            let inv = !self.bitmap[word_idx];
-            if inv != 0 {
-                let bit = inv.trailing_zeros();
-                self.bitmap[word_idx] |= 1u64 << bit;
-                return Ok(VramBlock((word_idx as u32) * 64 + bit));
-            }
-            word_idx += 1;
-        }
-        Err(self.exhausted(1))
+        let Some(block) = self.bits.first_clear(0, self.total_blocks) else {
+            return Err(self.exhausted(1));
+        };
+        self.bits.set(block);
+        Ok(VramBlock(block))
     }
 
     pub fn alloc_contiguous(&mut self, count: u32) -> Result<VramBlock, Error> {
@@ -157,14 +142,14 @@ impl BlockAllocator {
         let mut run_start = 0u32;
         let mut run_len = 0u32;
         for blk in 0..self.total_blocks {
-            if !self.is_used(blk) {
+            if !self.bits.is_set(blk) {
                 if run_len == 0 {
                     run_start = blk;
                 }
                 run_len += 1;
                 if run_len == count {
                     for b in run_start..(run_start + count) {
-                        self.mark_used(b);
+                        self.bits.set(b);
                     }
                     return Ok(VramBlock(run_start));
                 }
@@ -182,42 +167,21 @@ impl BlockAllocator {
     }
 
     pub fn free_block(&mut self, block: VramBlock) {
-        if block.0 >= self.total_blocks {
-            return;
+        if block.0 < self.total_blocks {
+            self.bits.clear(block.0);
         }
-        let word_idx = (block.0 / 64) as usize;
-        self.bitmap[word_idx] &= !(1u64 << (block.0 % 64));
     }
 
-    /// Every bit at or past the total is set, so the clear ones are the
-    /// free blocks.
     pub const fn free_blocks(&self) -> u32 {
-        let mut free = 0;
-        let mut word_idx = 0;
-        while word_idx < BITMAP_WORDS {
-            free += self.bitmap[word_idx].count_zeros();
-            word_idx += 1;
-        }
-        free
+        self.bits.count_clear()
     }
 
     pub const fn free_bytes(&self) -> u64 {
         (self.free_blocks() as u64) << BLOCK_SHIFT
     }
 
-    pub fn is_used(&self, block: u32) -> bool {
-        if block >= self.total_blocks {
-            return true;
-        }
-        let word_idx = (block / 64) as usize;
-        let mask = 1u64 << (block % 64);
-        (self.bitmap[word_idx] & mask) != 0
-    }
-
-    /// A block at or past the total is never free, so marking it changes
-    /// nothing; one past the bitmap is never asked for.
-    fn mark_used(&mut self, block: u32) {
-        self.bitmap[(block / 64) as usize] |= 1u64 << (block % 64);
+    pub const fn is_used(&self, block: u32) -> bool {
+        self.bits.is_set(block)
     }
 }
 

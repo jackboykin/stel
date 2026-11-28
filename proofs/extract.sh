@@ -10,8 +10,12 @@ set -eu
 cd "$(dirname "$0")/.."
 rev=$(python3 -c 'import tomllib; [r] = [r["rev"] for r in tomllib.load(open("proofs/lakefile.toml", "rb"))["require"] if r["name"] == "aeneas"]; print(r)')
 aeneas=github:AeneasVerif/aeneas/$rev
+bits=crate::core_root::bits::Bits
 bitmap=crate::core_root::mem::BlockAllocator
 from=
+for f in clear_below is_set set clear first_clear count_clear; do
+  from="$from --start-from $bits::$f"
+done
 for f in new init reserve_range alloc_block alloc_contiguous free_block is_used free_blocks free_bytes; do
   from="$from --start-from $bitmap::$f"
 done

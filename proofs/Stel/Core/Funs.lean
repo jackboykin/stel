@@ -25,6 +25,212 @@ noncomputable section
 
 namespace stel_core
 
+/-- [stel_core::core_root::bits::{stel_core::core_root::bits::Bits<W>}::clear_below]: loop body 0:
+    Source: 'core/src/bits.rs', lines 11:8-20:9
+    Visibility: public -/
+@[rust_loop_body]
+def core_root.bits.Bits.clear_below_loop.body
+  {W : Std.Usize} (n : Std.U32) (words : Array Std.U64 W) (w : Std.Usize) :
+  Result (ControlFlow ((Array Std.U64 W) × Std.Usize) (Array Std.U64 W))
+  := do
+  if w < W
+  then
+    let i ← lift (UScalar.cast .U64 w)
+    let base ← i * 64#u64
+    let n1 ← lift (UScalar.cast .U64 n)
+    let i1 ← base + 64#u64
+    let words1 ←
+      if n1 >= i1
+      then Array.update words w 0#u64
+      else
+        if n1 > base
+        then
+          do
+          let i2 ← n1 - base
+          let i3 ← 1#u64 <<< i2
+          let i4 ← i3 - 1#u64
+          let i5 ← lift (~~~ i4)
+          Array.update words w i5
+        else ok words
+    let w1 ← w + 1#usize
+    ok (cont (words1, w1))
+  else ok (done words)
+
+/-- [stel_core::core_root::bits::{stel_core::core_root::bits::Bits<W>}::clear_below]: loop 0:
+    Source: 'core/src/bits.rs', lines 11:8-20:9
+    Visibility: public -/
+@[rust_loop]
+def core_root.bits.Bits.clear_below_loop
+  {W : Std.Usize} (n : Std.U32) (words : Array Std.U64 W) (w : Std.Usize) :
+  Result (Array Std.U64 W)
+  := do
+  loop
+    (fun (words1, w1) => core_root.bits.Bits.clear_below_loop.body n words1 w1)
+    (words, w)
+
+/-- [stel_core::core_root::bits::{stel_core::core_root::bits::Bits<W>}::clear_below]:
+    Source: 'core/src/bits.rs', lines 8:4-22:5
+    Visibility: public -/
+def core_root.bits.Bits.clear_below
+  (W : Std.Usize) (n : Std.U32) : Result (core_root.bits.Bits W) := do
+  let words := Array.repeat W core.num.U64.MAX
+  let words1 ← core_root.bits.Bits.clear_below_loop n words 0#usize
+  ok words1
+
+/-- [stel_core::core_root::bits::{stel_core::core_root::bits::Bits<W>}::is_set]:
+    Source: 'core/src/bits.rs', lines 24:4-27:5
+    Visibility: public -/
+def core_root.bits.Bits.is_set
+  {W : Std.Usize} (self : core_root.bits.Bits W) (i : Std.U32) :
+  Result Bool
+  := do
+  let i1 ← i / 64#u32
+  let w ← lift (UScalar.cast .Usize i1)
+  if w >= W
+  then ok true
+  else
+    let i2 ← Array.index_usize self w
+    let i3 ← i % 64#u32
+    let i4 ← 1#u64 <<< i3
+    let i5 ← lift (i2 &&& i4)
+    ok (i5 != 0#u64)
+
+/-- [stel_core::core_root::bits::{stel_core::core_root::bits::Bits<W>}::set]:
+    Source: 'core/src/bits.rs', lines 29:4-34:5
+    Visibility: public -/
+def core_root.bits.Bits.set
+  {W : Std.Usize} (self : core_root.bits.Bits W) (i : Std.U32) :
+  Result (core_root.bits.Bits W)
+  := do
+  let i1 ← i / 64#u32
+  let w ← lift (UScalar.cast .Usize i1)
+  if w < W
+  then
+    let i2 ← i % 64#u32
+    let i3 ← 1#u64 <<< i2
+    let i4 ← Array.index_usize self w
+    let i5 ← lift (i4 ||| i3)
+    let a ← Array.update self w i5
+    ok a
+  else ok self
+
+/-- [stel_core::core_root::bits::{stel_core::core_root::bits::Bits<W>}::clear]:
+    Source: 'core/src/bits.rs', lines 36:4-41:5
+    Visibility: public -/
+def core_root.bits.Bits.clear
+  {W : Std.Usize} (self : core_root.bits.Bits W) (i : Std.U32) :
+  Result (core_root.bits.Bits W)
+  := do
+  let i1 ← i / 64#u32
+  let w ← lift (UScalar.cast .Usize i1)
+  if w < W
+  then
+    let i2 ← i % 64#u32
+    let i3 ← 1#u64 <<< i2
+    let i4 ← lift (~~~ i3)
+    let i5 ← Array.index_usize self w
+    let i6 ← lift (i5 &&& i4)
+    let a ← Array.update self w i6
+    ok a
+  else ok self
+
+/-- [stel_core::core_root::bits::{stel_core::core_root::bits::Bits<W>}::first_clear]: loop body 0:
+    Source: 'core/src/bits.rs', lines 46:8-59:5
+    Visibility: public -/
+@[rust_loop_body]
+def core_root.bits.Bits.first_clear_loop.body
+  {W : Std.Usize} (hi : Std.U32) (self : core_root.bits.Bits W) (i : Std.U32) :
+  Result (ControlFlow ((core_root.bits.Bits W) × Std.U32) (Option Std.U32))
+  := do
+  if i < hi
+  then
+    let i1 ← i / 64#u32
+    let w ← lift (UScalar.cast .Usize i1)
+    if w >= W
+    then ok (done none)
+    else
+      let i2 ← Array.index_usize self w
+      let i3 ← lift (~~~ i2)
+      let i4 ← i % 64#u32
+      let i5 ← core.num.U64.MAX <<< i4
+      let clear ← lift (i3 &&& i5)
+      if clear != 0#u64
+      then
+        let i6 ← i - i4
+        let i7 ← core.num.U64.trailing_zeros clear
+        let «at» ← i6 + i7
+        if «at» < hi
+        then ok (done (some «at»))
+        else ok (done none)
+      else let i6 ← i - i4
+           let i7 ← i6 + 64#u32
+           ok (cont (self, i7))
+  else ok (done none)
+
+/-- [stel_core::core_root::bits::{stel_core::core_root::bits::Bits<W>}::first_clear]: loop 0:
+    Source: 'core/src/bits.rs', lines 46:8-59:5
+    Visibility: public -/
+@[rust_loop]
+def core_root.bits.Bits.first_clear_loop
+  {W : Std.Usize} (self : core_root.bits.Bits W) (hi : Std.U32) (i : Std.U32) :
+  Result (Option Std.U32)
+  := do
+  loop
+    (fun (self1, i1) => core_root.bits.Bits.first_clear_loop.body hi self1 i1)
+    (self, i)
+
+/-- [stel_core::core_root::bits::{stel_core::core_root::bits::Bits<W>}::first_clear]:
+    Source: 'core/src/bits.rs', lines 44:4-59:5
+    Visibility: public -/
+@[reducible]
+def core_root.bits.Bits.first_clear
+  {W : Std.Usize} (self : core_root.bits.Bits W) (lo : Std.U32) (hi : Std.U32)
+  :
+  Result (Option Std.U32)
+  := do
+  core_root.bits.Bits.first_clear_loop self hi lo
+
+/-- [stel_core::core_root::bits::{stel_core::core_root::bits::Bits<W>}::count_clear]: loop body 0:
+    Source: 'core/src/bits.rs', lines 64:8-67:9
+    Visibility: public -/
+@[rust_loop_body]
+def core_root.bits.Bits.count_clear_loop.body
+  {W : Std.Usize} (self : core_root.bits.Bits W) (n : Std.U32) (w : Std.Usize)
+  :
+  Result (ControlFlow ((core_root.bits.Bits W) × Std.U32 × Std.Usize)
+    Std.U32)
+  := do
+  if w < W
+  then
+    let i ← Array.index_usize self w
+    let i1 ← core.num.U64.count_zeros i
+    let n1 ← n + i1
+    let w1 ← w + 1#usize
+    ok (cont (self, n1, w1))
+  else ok (done n)
+
+/-- [stel_core::core_root::bits::{stel_core::core_root::bits::Bits<W>}::count_clear]: loop 0:
+    Source: 'core/src/bits.rs', lines 64:8-67:9
+    Visibility: public -/
+@[rust_loop]
+def core_root.bits.Bits.count_clear_loop
+  {W : Std.Usize} (self : core_root.bits.Bits W) (n : Std.U32) (w : Std.Usize)
+  :
+  Result Std.U32
+  := do
+  loop
+    (fun (self1, n1, w1) => core_root.bits.Bits.count_clear_loop.body self1 n1
+      w1)
+    (self, n, w)
+
+/-- [stel_core::core_root::bits::{stel_core::core_root::bits::Bits<W>}::count_clear]:
+    Source: 'core/src/bits.rs', lines 61:4-69:5
+    Visibility: public -/
+@[reducible]
+def core_root.bits.Bits.count_clear
+  {W : Std.Usize} (self : core_root.bits.Bits W) : Result Std.U32 := do
+  core_root.bits.Bits.count_clear_loop self 0#u32 0#usize
+
 /-- [stel_core::core_root::error::{impl stel_core::core_root::error::Word for u8}::word]:
     Source: 'core/src/error.rs', lines 55:12-57:13; this code is generated from a macro invocation at: 'core/src/error.rs', lines 61:0-61:31
     Visibility: public -/
@@ -111,7 +317,7 @@ def core_root.error.Error.impl.want
   ok { self with want := (some i) }
 
 /-- [stel_core::core_root::mem::BLOCK_SIZE]
-    Source: 'core/src/mem.rs', lines 4:0-4:44
+    Source: 'core/src/mem.rs', lines 5:0-5:44
     Visibility: public -/
 @[global_simps, irreducible]
 def core_root.mem.BLOCK_SIZE : Result Std.U64 := do
@@ -119,63 +325,32 @@ def core_root.mem.BLOCK_SIZE : Result Std.U64 := do
   i * 1024#u64
 
 /-- [stel_core::core_root::mem::BLOCK_SHIFT]
-    Source: 'core/src/mem.rs', lines 5:0-5:32
+    Source: 'core/src/mem.rs', lines 6:0-6:32
     Visibility: public -/
 @[global_simps, irreducible] def core_root.mem.BLOCK_SHIFT : Std.U32 := 21#u32
 
 /-- [stel_core::core_root::mem::BITMAP_WORDS]
-    Source: 'core/src/mem.rs', lines 10:0-10:32 -/
+    Source: 'core/src/mem.rs', lines 11:0-11:32 -/
 @[global_simps, irreducible]
 def core_root.mem.BITMAP_WORDS : Std.Usize := 256#usize
 
 /-- [stel_core::core_root::mem::MAX_BLOCKS]
-    Source: 'core/src/mem.rs', lines 11:0-11:48
+    Source: 'core/src/mem.rs', lines 12:0-12:48
     Visibility: public -/
 @[global_simps, irreducible]
 def core_root.mem.MAX_BLOCKS : Result Std.Usize :=
   core_root.mem.BITMAP_WORDS * 64#usize
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::new]:
-    Source: 'core/src/mem.rs', lines 93:4-98:5
+    Source: 'core/src/mem.rs', lines 96:4-101:5
     Visibility: public -/
 def core_root.mem.BlockAllocator.new
   : Result core_root.mem.BlockAllocator := do
-  let a := Array.repeat 256#usize core.num.U64.MAX
-  ok { total_blocks := 0#u32, bitmap := a }
-
-/-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::init]: loop body 0:
-    Source: 'core/src/mem.rs', lines 112:8-115:9
-    Visibility: public -/
-@[rust_loop_body]
-def core_root.mem.BlockAllocator.init_loop.body
-  (full_words : Std.Usize) (a : Array Std.U64 256#usize) (word_idx : Std.Usize)
-  :
-  Result (ControlFlow ((Array Std.U64 256#usize) × Std.Usize) (Array Std.U64
-    256#usize))
-  := do
-  if word_idx < full_words
-  then
-    let a1 ← Array.update a word_idx 0#u64
-    let word_idx1 ← word_idx + 1#usize
-    ok (cont (a1, word_idx1))
-  else ok (done a)
-
-/-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::init]: loop 0:
-    Source: 'core/src/mem.rs', lines 112:8-115:9
-    Visibility: public -/
-@[rust_loop]
-def core_root.mem.BlockAllocator.init_loop
-  (a : Array Std.U64 256#usize) (full_words : Std.Usize) (word_idx : Std.Usize)
-  :
-  Result (Array Std.U64 256#usize)
-  := do
-  loop
-    (fun (a1, word_idx1) => core_root.mem.BlockAllocator.init_loop.body
-      full_words a1 word_idx1)
-    (a, word_idx)
+  let b ← core_root.bits.Bits.clear_below 256#usize 0#u32
+  ok { total_blocks := 0#u32, bits := b }
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::init]:
-    Source: 'core/src/mem.rs', lines 100:4-122:5
+    Source: 'core/src/mem.rs', lines 103:4-113:5
     Visibility: public -/
 def core_root.mem.BlockAllocator.init
   (self : core_root.mem.BlockAllocator) (vram_bytes : Std.U64) :
@@ -211,70 +386,41 @@ def core_root.mem.BlockAllocator.init
           e i1
       ok (core.result.Result.Err e1, self)
     else
-      let a := Array.repeat 256#usize core.num.U64.MAX
-      let i3 ← blocks / 64#u64
-      let full_words ← lift (UScalar.cast .Usize i3)
-      let rem_bits ← blocks % 64#u64
-      let a1 ← core_root.mem.BlockAllocator.init_loop a full_words 0#usize
-      let a2 ←
-        if rem_bits > 0#u64
-        then
-          do
-          let i4 ← 1#u64 <<< rem_bits
-          let i5 ← i4 - 1#u64
-          let i6 ← lift (~~~ i5)
-          Array.update a1 full_words i6
-        else ok a1
-      let i4 ← lift (UScalar.cast .U32 blocks)
-      ok (core.result.Result.Ok (), { total_blocks := i4, bitmap := a2 })
-
-/-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::mark_used]:
-    Source: 'core/src/mem.rs', lines 219:4-221:5 -/
-def core_root.mem.BlockAllocator.mark_used
-  (self : core_root.mem.BlockAllocator) (block : Std.U32) :
-  Result core_root.mem.BlockAllocator
-  := do
-  let i ← block % 64#u32
-  let i1 ← 1#u64 <<< i
-  let i2 ← block / 64#u32
-  let i3 ← lift (UScalar.cast .Usize i2)
-  let i4 ← Array.index_usize self.bitmap i3
-  let i5 ← lift (i4 ||| i1)
-  let a ← Array.update self.bitmap i3 i5
-  ok { self with bitmap := a }
+      let i3 ← lift (UScalar.cast .U32 blocks)
+      let b ← core_root.bits.Bits.clear_below 256#usize i3
+      ok (core.result.Result.Ok (), { total_blocks := i3, bits := b })
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::reserve_range]: loop body 0:
-    Source: 'core/src/mem.rs', lines 131:8-133:9
+    Source: 'core/src/mem.rs', lines 122:8-124:9
     Visibility: public -/
 @[rust_loop_body]
 def core_root.mem.BlockAllocator.reserve_range_loop.body
-  (iter : core.ops.range.Range Std.U32) (self : core_root.mem.BlockAllocator) :
-  Result (ControlFlow ((core.ops.range.Range Std.U32) ×
-    core_root.mem.BlockAllocator) core_root.mem.BlockAllocator)
+  (iter : core.ops.range.Range Std.U32) (b : core_root.bits.Bits 256#usize) :
+  Result (ControlFlow ((core.ops.range.Range Std.U32) × (core_root.bits.Bits
+    256#usize)) (core_root.bits.Bits 256#usize))
   := do
   let (o, iter1) ←
     core.iter.range.IteratorRange.next core.iter.range.StepU32 iter
   match o with
-  | none => ok (done self)
-  | some blk =>
-    let self1 ← core_root.mem.BlockAllocator.mark_used self blk
-    ok (cont (iter1, self1))
+  | none => ok (done b)
+  | some blk => let b1 ← core_root.bits.Bits.set b blk
+                ok (cont (iter1, b1))
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::reserve_range]: loop 0:
-    Source: 'core/src/mem.rs', lines 131:8-133:9
+    Source: 'core/src/mem.rs', lines 122:8-124:9
     Visibility: public -/
 @[rust_loop]
 def core_root.mem.BlockAllocator.reserve_range_loop
-  (iter : core.ops.range.Range Std.U32) (self : core_root.mem.BlockAllocator) :
-  Result core_root.mem.BlockAllocator
+  (iter : core.ops.range.Range Std.U32) (b : core_root.bits.Bits 256#usize) :
+  Result (core_root.bits.Bits 256#usize)
   := do
   loop
-    (fun (iter1, self1) => core_root.mem.BlockAllocator.reserve_range_loop.body
-      iter1 self1)
-    (iter, self)
+    (fun (iter1, b1) => core_root.mem.BlockAllocator.reserve_range_loop.body
+      iter1 b1)
+    (iter, b)
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::reserve_range]:
-    Source: 'core/src/mem.rs', lines 124:4-134:5
+    Source: 'core/src/mem.rs', lines 115:4-125:5
     Visibility: public -/
 def core_root.mem.BlockAllocator.reserve_range
   (self : core_root.mem.BlockAllocator) (byte_offset : Std.U64)
@@ -297,51 +443,20 @@ def core_root.mem.BlockAllocator.reserve_range
       let i5 ← lift (UScalar.cast .U64 self.total_blocks)
       let i6 ← lift (core.cmp.impls.OrdU64.min i4 i5)
       let last_excl ← lift (UScalar.cast .U32 i6)
-      core_root.mem.BlockAllocator.reserve_range_loop
-        { start := first, «end» := last_excl } self
-
-/-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::free_blocks]: loop body 0:
-    Source: 'core/src/mem.rs', lines 197:8-200:9
-    Visibility: public -/
-@[rust_loop_body]
-def core_root.mem.BlockAllocator.free_blocks_loop.body
-  (self : core_root.mem.BlockAllocator) (free : Std.U32) (word_idx : Std.Usize)
-  :
-  Result (ControlFlow (Std.U32 × Std.Usize) Std.U32)
-  := do
-  if word_idx < core_root.mem.BITMAP_WORDS
-  then
-    let i ← Array.index_usize self.bitmap word_idx
-    let i1 ← core.num.U64.count_zeros i
-    let free1 ← free + i1
-    let word_idx1 ← word_idx + 1#usize
-    ok (cont (free1, word_idx1))
-  else ok (done free)
-
-/-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::free_blocks]: loop 0:
-    Source: 'core/src/mem.rs', lines 197:8-200:9
-    Visibility: public -/
-@[rust_loop]
-def core_root.mem.BlockAllocator.free_blocks_loop
-  (self : core_root.mem.BlockAllocator) (free : Std.U32) (word_idx : Std.Usize)
-  :
-  Result Std.U32
-  := do
-  loop
-    (fun (free1, word_idx1) =>
-      core_root.mem.BlockAllocator.free_blocks_loop.body self free1 word_idx1)
-    (free, word_idx)
+      let b ←
+        core_root.mem.BlockAllocator.reserve_range_loop
+          { start := first, «end» := last_excl } self.bits
+      ok { self with bits := b }
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::free_blocks]:
-    Source: 'core/src/mem.rs', lines 194:4-202:5
+    Source: 'core/src/mem.rs', lines 175:4-177:5
     Visibility: public -/
-@[reducible]
 def core_root.mem.BlockAllocator.free_blocks
   (self : core_root.mem.BlockAllocator) : Result Std.U32 := do
-  core_root.mem.BlockAllocator.free_blocks_loop self 0#u32 0#usize
+  core_root.bits.Bits.count_clear self.bits
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::exhausted]:
-    Source: 'core/src/mem.rs', lines 178:4-182:5 -/
+    Source: 'core/src/mem.rs', lines 163:4-167:5 -/
 def core_root.mem.BlockAllocator.exhausted
   (self : core_root.mem.BlockAllocator) (count : Std.U32) :
   Result core_root.error.Error
@@ -353,132 +468,75 @@ def core_root.mem.BlockAllocator.exhausted
       (toStr "free vram blocks") 0#u8 i
   core_root.error.Error.impl.want U32.Insts.Stel_coreCore_rootErrorWord e count
 
-/-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::alloc_block]: loop body 0:
-    Source: 'core/src/mem.rs', lines 138:8-148:5
-    Visibility: public -/
-@[rust_loop_body]
-def core_root.mem.BlockAllocator.alloc_block_loop.body
-  (self : core_root.mem.BlockAllocator) (word_idx : Std.Usize) :
-  Result (ControlFlow Std.Usize ((core.result.Result core_root.mem.VramBlock
-    core_root.error.Error) × core_root.mem.BlockAllocator))
-  := do
-  if word_idx < core_root.mem.BITMAP_WORDS
-  then
-    let i ← Array.index_usize self.bitmap word_idx
-    let inv ← lift (~~~ i)
-    if inv != 0#u64
-    then
-      let bit ← core.num.U64.trailing_zeros inv
-      let i1 ← 1#u64 <<< bit
-      let i2 ← lift (i ||| i1)
-      let a ← Array.update self.bitmap word_idx i2
-      let i3 ← lift (UScalar.cast .U32 word_idx)
-      let i4 ← i3 * 64#u32
-      let i5 ← i4 + bit
-      ok (done (core.result.Result.Ok i5, { self with bitmap := a }))
-    else let word_idx1 ← word_idx + 1#usize
-         ok (cont word_idx1)
-  else
-    let e ← core_root.mem.BlockAllocator.exhausted self 1#u32
-    ok (done (core.result.Result.Err e, self))
-
-/-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::alloc_block]: loop 0:
-    Source: 'core/src/mem.rs', lines 138:8-148:5
-    Visibility: public -/
-@[rust_loop]
-def core_root.mem.BlockAllocator.alloc_block_loop
-  (self : core_root.mem.BlockAllocator) (word_idx : Std.Usize) :
-  Result ((core.result.Result core_root.mem.VramBlock core_root.error.Error) ×
-    core_root.mem.BlockAllocator)
-  := do
-  loop
-    (fun word_idx1 => core_root.mem.BlockAllocator.alloc_block_loop.body self
-      word_idx1)
-    word_idx
-
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::alloc_block]:
-    Source: 'core/src/mem.rs', lines 136:4-148:5
+    Source: 'core/src/mem.rs', lines 127:4-133:5
     Visibility: public -/
-@[reducible]
 def core_root.mem.BlockAllocator.alloc_block
   (self : core_root.mem.BlockAllocator) :
   Result ((core.result.Result core_root.mem.VramBlock core_root.error.Error) ×
     core_root.mem.BlockAllocator)
   := do
-  core_root.mem.BlockAllocator.alloc_block_loop self 0#usize
-
-/-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::is_used]:
-    Source: 'core/src/mem.rs', lines 208:4-215:5
-    Visibility: public -/
-def core_root.mem.BlockAllocator.is_used
-  (self : core_root.mem.BlockAllocator) (block : Std.U32) : Result Bool := do
-  if block >= self.total_blocks
-  then ok true
-  else
-    let i ← block / 64#u32
-    let word_idx ← lift (UScalar.cast .Usize i)
-    let i1 ← block % 64#u32
-    let mask ← 1#u64 <<< i1
-    let i2 ← Array.index_usize self.bitmap word_idx
-    let i3 ← lift (i2 &&& mask)
-    ok (i3 != 0#u64)
+  let o ← core_root.bits.Bits.first_clear self.bits 0#u32 self.total_blocks
+  match o with
+  | none =>
+    let e ← core_root.mem.BlockAllocator.exhausted self 1#u32
+    ok (core.result.Result.Err e, self)
+  | some block =>
+    let b ← core_root.bits.Bits.set self.bits block
+    ok (core.result.Result.Ok block, { self with bits := b })
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::alloc_contiguous]: loop body 1:
-    Source: 'core/src/mem.rs', lines 166:20-168:21
+    Source: 'core/src/mem.rs', lines 151:20-153:21
     Visibility: public -/
 @[rust_loop_body]
 def core_root.mem.BlockAllocator.alloc_contiguous_loop0_loop0.body
-  (iter : core.ops.range.Range Std.U32) (self : core_root.mem.BlockAllocator) :
-  Result (ControlFlow ((core.ops.range.Range Std.U32) ×
-    core_root.mem.BlockAllocator) core_root.mem.BlockAllocator)
+  (iter : core.ops.range.Range Std.U32) (b : core_root.bits.Bits 256#usize) :
+  Result (ControlFlow ((core.ops.range.Range Std.U32) × (core_root.bits.Bits
+    256#usize)) (core_root.bits.Bits 256#usize))
   := do
   let (o, iter1) ←
     core.iter.range.IteratorRange.next core.iter.range.StepU32 iter
   match o with
-  | none => ok (done self)
-  | some b =>
-    let self1 ← core_root.mem.BlockAllocator.mark_used self b
-    ok (cont (iter1, self1))
+  | none => ok (done b)
+  | some b1 => let b2 ← core_root.bits.Bits.set b b1
+               ok (cont (iter1, b2))
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::alloc_contiguous]: loop 1:
-    Source: 'core/src/mem.rs', lines 166:20-168:21
+    Source: 'core/src/mem.rs', lines 151:20-153:21
     Visibility: public -/
 @[rust_loop]
 def core_root.mem.BlockAllocator.alloc_contiguous_loop0_loop0
-  (iter : core.ops.range.Range Std.U32) (self : core_root.mem.BlockAllocator) :
-  Result core_root.mem.BlockAllocator
+  (iter : core.ops.range.Range Std.U32) (b : core_root.bits.Bits 256#usize) :
+  Result (core_root.bits.Bits 256#usize)
   := do
   loop
-    (fun (iter1, self1) =>
-      core_root.mem.BlockAllocator.alloc_contiguous_loop0_loop0.body iter1
-      self1)
-    (iter, self)
+    (fun (iter1, b1) =>
+      core_root.mem.BlockAllocator.alloc_contiguous_loop0_loop0.body iter1 b1)
+    (iter, b)
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::alloc_contiguous]: loop body 0:
-    Source: 'core/src/mem.rs', lines 159:8-176:5
+    Source: 'core/src/mem.rs', lines 144:8-161:5
     Visibility: public -/
 @[rust_loop_body]
 def core_root.mem.BlockAllocator.alloc_contiguous_loop0.body
-  (i : Std.U32) (a : Array Std.U64 256#usize) (count : Std.U32)
+  (i : Std.U32) (b : core_root.bits.Bits 256#usize) (count : Std.U32)
   (iter : core.ops.range.Range Std.U32) (run_start : Std.U32)
   (run_len : Std.U32) :
   Result (ControlFlow ((core.ops.range.Range Std.U32) × Std.U32 × Std.U32)
     ((core.result.Result core_root.mem.VramBlock core_root.error.Error) ×
-    core_root.mem.BlockAllocator))
+    (core_root.bits.Bits 256#usize)))
   := do
   let (o, iter1) ←
     core.iter.range.IteratorRange.next core.iter.range.StepU32 iter
   match o with
   | none =>
     let e ←
-      core_root.mem.BlockAllocator.exhausted { total_blocks := i, bitmap := a }
+      core_root.mem.BlockAllocator.exhausted { total_blocks := i, bits := b }
         count
-    ok (done (core.result.Result.Err e, { total_blocks := i, bitmap := a }))
+    ok (done (core.result.Result.Err e, b))
   | some blk =>
-    let b ←
-      core_root.mem.BlockAllocator.is_used { total_blocks := i, bitmap := a }
-        blk
-    if b
+    let b1 ← core_root.bits.Bits.is_set b blk
+    if b1
     then ok (cont (iter1, run_start, 0#u32))
     else
       let run_start1 ← if run_len = 0#u32
@@ -488,32 +546,31 @@ def core_root.mem.BlockAllocator.alloc_contiguous_loop0.body
       if run_len1 = count
       then
         let i1 ← run_start1 + count
-        let self ←
+        let b2 ←
           core_root.mem.BlockAllocator.alloc_contiguous_loop0_loop0
-            { start := run_start1, «end» := i1 }
-            { total_blocks := i, bitmap := a }
-        ok (done (core.result.Result.Ok run_start1, self))
+            { start := run_start1, «end» := i1 } b
+        ok (done (core.result.Result.Ok run_start1, b2))
       else ok (cont (iter1, run_start1, run_len1))
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::alloc_contiguous]: loop 0:
-    Source: 'core/src/mem.rs', lines 159:8-176:5
+    Source: 'core/src/mem.rs', lines 144:8-161:5
     Visibility: public -/
 @[rust_loop]
 def core_root.mem.BlockAllocator.alloc_contiguous_loop0
   (iter : core.ops.range.Range Std.U32) (i : Std.U32)
-  (a : Array Std.U64 256#usize) (count : Std.U32) (run_start : Std.U32)
+  (b : core_root.bits.Bits 256#usize) (count : Std.U32) (run_start : Std.U32)
   (run_len : Std.U32) :
   Result ((core.result.Result core_root.mem.VramBlock core_root.error.Error) ×
-    core_root.mem.BlockAllocator)
+    (core_root.bits.Bits 256#usize))
   := do
   loop
     (fun (iter1, run_start1, run_len1) =>
-      core_root.mem.BlockAllocator.alloc_contiguous_loop0.body i a count iter1
+      core_root.mem.BlockAllocator.alloc_contiguous_loop0.body i b count iter1
       run_start1 run_len1)
     (iter, run_start, run_len)
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::alloc_contiguous]:
-    Source: 'core/src/mem.rs', lines 150:4-176:5
+    Source: 'core/src/mem.rs', lines 135:4-161:5
     Visibility: public -/
 def core_root.mem.BlockAllocator.alloc_contiguous
   (self : core_root.mem.BlockAllocator) (count : Std.U32) :
@@ -532,37 +589,39 @@ def core_root.mem.BlockAllocator.alloc_contiguous
     if count = 1#u32
     then core_root.mem.BlockAllocator.alloc_block self
     else
-      core_root.mem.BlockAllocator.alloc_contiguous_loop0
-        { start := 0#u32, «end» := self.total_blocks } self.total_blocks
-        self.bitmap count 0#u32 0#u32
+      let (r, b) ←
+        core_root.mem.BlockAllocator.alloc_contiguous_loop0
+          { start := 0#u32, «end» := self.total_blocks } self.total_blocks
+          self.bits count 0#u32 0#u32
+      ok (r, { self with bits := b })
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::free_block]:
-    Source: 'core/src/mem.rs', lines 184:4-190:5
+    Source: 'core/src/mem.rs', lines 169:4-173:5
     Visibility: public -/
 def core_root.mem.BlockAllocator.free_block
   (self : core_root.mem.BlockAllocator) (block : core_root.mem.VramBlock) :
   Result core_root.mem.BlockAllocator
   := do
-  if block >= self.total_blocks
-  then ok self
-  else
-    let i ← block / 64#u32
-    let word_idx ← lift (UScalar.cast .Usize i)
-    let i1 ← block % 64#u32
-    let i2 ← 1#u64 <<< i1
-    let i3 ← lift (~~~ i2)
-    let i4 ← Array.index_usize self.bitmap word_idx
-    let i5 ← lift (i4 &&& i3)
-    let a ← Array.update self.bitmap word_idx i5
-    ok { self with bitmap := a }
+  if block < self.total_blocks
+  then
+    let b ← core_root.bits.Bits.clear self.bits block
+    ok { self with bits := b }
+  else ok self
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::free_bytes]:
-    Source: 'core/src/mem.rs', lines 204:4-206:5
+    Source: 'core/src/mem.rs', lines 179:4-181:5
     Visibility: public -/
 def core_root.mem.BlockAllocator.free_bytes
   (self : core_root.mem.BlockAllocator) : Result Std.U64 := do
   let i ← core_root.mem.BlockAllocator.free_blocks self
   let i1 ← lift (UScalar.cast .U64 i)
   i1 <<< core_root.mem.BLOCK_SHIFT
+
+/-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::is_used]:
+    Source: 'core/src/mem.rs', lines 183:4-185:5
+    Visibility: public -/
+def core_root.mem.BlockAllocator.is_used
+  (self : core_root.mem.BlockAllocator) (block : Std.U32) : Result Bool := do
+  core_root.bits.Bits.is_set self.bits block
 
 end stel_core

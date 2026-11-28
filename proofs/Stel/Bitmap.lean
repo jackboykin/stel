@@ -11,7 +11,7 @@ calls, which keep it sound; and a block freed only by the one it was handed
 to. The bitmap does not know who holds a block: `free_block` frees any block
 below the total, one reserved or one handed to another, and does nothing to a
 block already free. -/
-import Stel.Core.Funs
+import Stel.Bits
 open Aeneas Aeneas.Std Result
 open stel_core.core_root.mem (BlockAllocator)
 open stel_core.core_root.mem.BlockAllocator
@@ -25,9 +25,9 @@ def capacity : Nat := 16384
 /-- A block is 2 MiB. -/
 def blockBytes : Nat := 2097152
 
-/-- Block `b` is free in `a`: it has a bit, and the bit is clear. -/
+/-- Block `b` is free in `a`: its slot is free (`Stel/Bits.lean`). -/
 def free (a : BlockAllocator) (b : Nat) : Prop :=
-  b < capacity ∧ (a.bitmap.val[b / 64]!).val.testBit (b % 64) = false
+  Stel.Bits.free a.bits b
 
 /-- `a` is sound: its free blocks all lie below its total. -/
 structure sound (a : BlockAllocator) : Prop where

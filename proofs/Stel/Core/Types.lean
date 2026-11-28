@@ -20,6 +20,12 @@ set_option maxRecDepth 2048
 
 namespace stel_core
 
+/-- [stel_core::core_root::bits::Bits]
+    Source: 'core/src/bits.rs', lines 4:0-4:42
+    Visibility: public -/
+@[reducible]
+def core_root.bits.Bits (W : Std.Usize) := Array Std.U64 W
+
 /-- [stel_core::core_root::error::ErrorKind]
     Source: 'core/src/error.rs', lines 4:0-31:1
     Visibility: public -/
@@ -69,16 +75,16 @@ structure core_root.error.Word (Self : Type _) where
   word : Self → Result Std.U64
 
 /-- [stel_core::core_root::mem::VramBlock]
-    Source: 'core/src/mem.rs', lines 17:0-17:30
+    Source: 'core/src/mem.rs', lines 18:0-18:30
     Visibility: public -/
 @[reducible]
 def core_root.mem.VramBlock := Std.U32
 
 /-- [stel_core::core_root::mem::BlockAllocator]
-    Source: 'core/src/mem.rs', lines 81:0-84:1
+    Source: 'core/src/mem.rs', lines 84:0-87:1
     Visibility: public -/
 structure core_root.mem.BlockAllocator where
   total_blocks : Std.U32
-  bitmap : Array Std.U64 256#usize
+  bits : core_root.bits.Bits 256#usize
 
 end stel_core
