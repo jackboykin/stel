@@ -3261,6 +3261,103 @@ unsafe fn line_scenes(
     Ok(failures)
 }
 
+/// One set of one combined image sampler, which the pixel stage reads, and
+/// a pipeline layout of that set alone.
+struct SamplerSet {
+    set_layout: VkDescriptorSetLayout,
+    pool: VkDescriptorPool,
+    set: VkDescriptorSet,
+    layout: VkPipelineLayout,
+}
+
+unsafe fn sampler_set(vk: &Vk) -> Result<SamplerSet, String> {
+    unsafe {
+        let d = vk.device;
+        let binding = VkDescriptorSetLayoutBinding {
+            binding: 0,
+            descriptorType: VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            descriptorCount: 1,
+            stageFlags: VK_SHADER_STAGE_FRAGMENT_BIT,
+            pImmutableSamplers: null(),
+        };
+        let lci = VkDescriptorSetLayoutCreateInfo {
+            sType: VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+            pNext: null(),
+            flags: 0,
+            bindingCount: 1,
+            pBindings: &binding,
+        };
+        let mut set_layout = 0;
+        vk_ok(
+            cmd!(vk, PFN_vkCreateDescriptorSetLayout)(d, &lci, null(), &mut set_layout),
+            "border set layout",
+        )?;
+        let size = VkDescriptorPoolSize {
+            type_: VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            descriptorCount: 1,
+        };
+        let pci = VkDescriptorPoolCreateInfo {
+            sType: VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+            pNext: null(),
+            flags: 0,
+            maxSets: 1,
+            poolSizeCount: 1,
+            pPoolSizes: &size,
+        };
+        let mut pool = 0;
+        vk_ok(
+            cmd!(vk, PFN_vkCreateDescriptorPool)(d, &pci, null(), &mut pool),
+            "border pool",
+        )?;
+        let ai = VkDescriptorSetAllocateInfo {
+            sType: VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+            pNext: null(),
+            descriptorPool: pool,
+            descriptorSetCount: 1,
+            pSetLayouts: &set_layout,
+        };
+        let mut set = 0;
+        vk_ok(
+            cmd!(vk, PFN_vkAllocateDescriptorSets)(d, &ai, &mut set),
+            "border set",
+        )?;
+        let layout = pipeline_layout(vk, &[set_layout], VK_SHADER_STAGE_FRAGMENT_BIT, 0)?;
+        Ok(SamplerSet {
+            set_layout,
+            pool,
+            set,
+            layout,
+        })
+    }
+}
+
+unsafe fn destroy_sampler_set(vk: &Vk, one: SamplerSet) {
+    unsafe {
+        let d = vk.device;
+        cmd!(vk, PFN_vkDestroyPipelineLayout)(d, one.layout, null());
+        cmd!(vk, PFN_vkDestroyDescriptorPool)(d, one.pool, null());
+        cmd!(vk, PFN_vkDestroyDescriptorSetLayout)(d, one.set_layout, null());
+    }
+}
+
+/// The set's sampler and view, read in shader-read-only layout.
+unsafe fn write_sampler(vk: &Vk, set: VkDescriptorSet, sampler: VkSampler, view: VkImageView) {
+    unsafe {
+        let ii = VkDescriptorImageInfo {
+            sampler,
+            imageView: view,
+            imageLayout: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        };
+        let mut w: VkWriteDescriptorSet = core::mem::zeroed();
+        w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        w.dstSet = set;
+        w.descriptorCount = 1;
+        w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        w.pImageInfo = &ii;
+        cmd!(vk, PFN_vkUpdateDescriptorSets)(vk.device, 1, &w, 0, null());
+    }
+}
+
 /// A texture of sixteen texels drawn over the middle half of the target by
 /// a quad that reaches past it, so the quad's rim samples outside: nearest
 /// texels inside, the sampler's border colour around them (`textures.adoc`,
@@ -3319,55 +3416,8 @@ unsafe fn border_scenes(
         })?;
         check(ok, "border texture upload finishes", &mut failures);
 
-        let binding = VkDescriptorSetLayoutBinding {
-            binding: 0,
-            descriptorType: VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-            descriptorCount: 1,
-            stageFlags: VK_SHADER_STAGE_FRAGMENT_BIT,
-            pImmutableSamplers: null(),
-        };
-        let lci = VkDescriptorSetLayoutCreateInfo {
-            sType: VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-            pNext: null(),
-            flags: 0,
-            bindingCount: 1,
-            pBindings: &binding,
-        };
-        let mut set_layout = 0;
-        vk_ok(
-            cmd!(vk, PFN_vkCreateDescriptorSetLayout)(d, &lci, null(), &mut set_layout),
-            "border set layout",
-        )?;
-        let size = VkDescriptorPoolSize {
-            type_: VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-            descriptorCount: 1,
-        };
-        let pci = VkDescriptorPoolCreateInfo {
-            sType: VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-            pNext: null(),
-            flags: 0,
-            maxSets: 1,
-            poolSizeCount: 1,
-            pPoolSizes: &size,
-        };
-        let mut pool = 0;
-        vk_ok(
-            cmd!(vk, PFN_vkCreateDescriptorPool)(d, &pci, null(), &mut pool),
-            "border pool",
-        )?;
-        let ai = VkDescriptorSetAllocateInfo {
-            sType: VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-            pNext: null(),
-            descriptorPool: pool,
-            descriptorSetCount: 1,
-            pSetLayouts: &set_layout,
-        };
-        let mut set = 0;
-        vk_ok(
-            cmd!(vk, PFN_vkAllocateDescriptorSets)(d, &ai, &mut set),
-            "border set",
-        )?;
-        let layout = pipeline_layout(vk, &[set_layout], VK_SHADER_STAGE_FRAGMENT_BIT, 0)?;
+        let one = sampler_set(vk)?;
+        let (set, layout) = (one.set, one.layout);
         let mut ia: VkPipelineInputAssemblyStateCreateInfo = core::mem::zeroed();
         ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
         ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
@@ -3423,18 +3473,7 @@ unsafe fn border_scenes(
             }
         }
         for &(name, s, border) in &scenes {
-            let ii = VkDescriptorImageInfo {
-                sampler: s,
-                imageView: img_view,
-                imageLayout: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            };
-            let mut w: VkWriteDescriptorSet = core::mem::zeroed();
-            w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            w.dstSet = set;
-            w.descriptorCount = 1;
-            w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-            w.pImageInfo = &ii;
-            cmd!(vk, PFN_vkUpdateDescriptorSets)(d, 1, &w, 0, null());
+            write_sampler(vk, set, s, img_view);
             lin.poison();
             let graphics = VK_PIPELINE_BIND_POINT_GRAPHICS;
             let ok = execute(vk, &|| {
@@ -3467,9 +3506,7 @@ unsafe fn border_scenes(
             cmd!(vk, PFN_vkDestroySampler)(d, s, null());
         }
         destroy_pipe(vk, pipe);
-        cmd!(vk, PFN_vkDestroyPipelineLayout)(d, layout, null());
-        cmd!(vk, PFN_vkDestroyDescriptorPool)(d, pool, null());
-        cmd!(vk, PFN_vkDestroyDescriptorSetLayout)(d, set_layout, null());
+        destroy_sampler_set(vk, one);
         cmd!(vk, PFN_vkDestroyBuffer)(d, up_buf, null());
         cmd!(vk, PFN_vkFreeMemory)(d, up_mem, null());
         cmd!(vk, PFN_vkDestroyImageView)(d, img_view, null());
