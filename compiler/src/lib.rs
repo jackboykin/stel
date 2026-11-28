@@ -716,6 +716,31 @@ mod tests {
         assert!(dis.contains("image_sample"), "{dis}");
     }
 
+    /// The card hangs on a pixel shader given no barycentric weights, and a
+    /// fragment's w comes with the perspective ones: every shader takes a
+    /// set, the perspective one unless the linear one alone serves it.
+    #[test]
+    fn a_pixel_shader_takes_a_set_of_barycentric_weights() {
+        const PERSP: u32 = 0x2;
+        const LINEAR: u32 = 0x20;
+        let weights = |inputs: &str, color: &str| {
+            let glsl = format!(
+                "#version 450\n{inputs}\n\
+                 layout(location = 0) out vec4 color;\n\
+                 void main() {{ color = {color}; }}\n"
+            );
+            let spv = compile_glsl_stage("frag", &glsl);
+            let ps = compile_pixel(&spv, "main", &PipelineLayoutDesc::default()).unwrap();
+            ps.spi_ps_input_ena & 0x7f
+        };
+        let flat = "layout(location = 0) noperspective in vec4 v;";
+        assert_eq!(weights("", "vec4(0.5)"), PERSP);
+        assert_eq!(weights("", "gl_FragCoord"), PERSP);
+        assert_eq!(weights("", "vec4(gl_FrontFacing ? 1.0 : 0.0)"), PERSP);
+        assert_eq!(weights(flat, "v"), LINEAR);
+        assert_eq!(weights(flat, "v + gl_FragCoord"), PERSP | LINEAR);
+    }
+
     #[test]
     fn nothing_overwrites_what_an_export_reads() {
         let spv = words(include_bytes!("../../vk/check/shaders/tri_rgb.vert.spv"));

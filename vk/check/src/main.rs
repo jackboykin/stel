@@ -2472,6 +2472,56 @@ unsafe fn graphics_scenes(vk: &Vk, opts: &RunOpts) -> Result<u32, String> {
             destroy_pipe(vk, pipe);
         }
 
+        // A pixel shader that takes nothing from its vertices: only where the
+        // fragment is, or which way its triangle faces. Scene 1's triangle
+        // winds clockwise in the framebuffer, a negative area, which a
+        // counter-clockwise front face makes its back (`primsrast.adoc`).
+        type Colour = fn(usize, usize) -> [f32; 4];
+        let from_the_card: [(&str, &[u8], Colour); 2] = [
+            ("frag_coord", spv!("frag_coord.frag"), |x, y| {
+                [(x as f32 + 0.5) / 64.0, (y as f32 + 0.5) / 64.0, 0.25, 1.0]
+            }),
+            ("front_face", spv!("front_face.frag"), |_, _| {
+                [0.0, 0.5, 1.0, 1.0]
+            }),
+        ];
+        for (name, frag, colour) in from_the_card {
+            let shaders = [spv!("tri_solid.vert"), frag];
+            let pipe = graphics_pipeline(vk, rp_lin, shaders, 0, &[], &[], &|_| {})?;
+            lin.poison();
+            let ok = execute(vk, &|| {
+                open(rp_lin, fb_lin, &[clear_color(SCENE1_CLEAR)], &pipe);
+                cmd!(vk, PFN_vkCmdDraw)(cb, 3, 1, 0, 0);
+                close();
+            })
+            .map_err(|e| format!("{name}: {e}"))?;
+            check(ok, &format!("{name} finishes"), &mut failures);
+            if ok {
+                let px = read_linear();
+                let (mut off, mut first) = (0, None);
+                for y in 0..H as usize {
+                    for x in 0..W as usize {
+                        let want = if covered(x, y, false) {
+                            colour(x, y)
+                        } else {
+                            SCENE1_CLEAR
+                        };
+                        let got = px_at(&px, x, y);
+                        if (0..4).any(|c| (f32::from(got[c]) - want[c] * 255.0).abs() >= 1.0) {
+                            off += 1;
+                            first.get_or_insert((x, y, got.to_vec()));
+                        }
+                    }
+                }
+                check(
+                    off == 0,
+                    &format!("{name}: {off} pixels off the spec's image, first off {first:?}"),
+                    &mut failures,
+                );
+            }
+            destroy_pipe(vk, pipe);
+        }
+
         {
             let depth = VK_FORMAT_D32_SFLOAT;
             let usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;

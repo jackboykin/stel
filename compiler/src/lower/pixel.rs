@@ -168,12 +168,19 @@ pub fn lower_pixel(
         count: sgprs.next,
     };
 
-    let needs_persp = ps_inputs
-        .iter()
-        .any(|&(_, _, _, m)| m == InterpMode::Smooth);
     let needs_linear = ps_inputs
         .iter()
         .any(|&(_, _, _, m)| m == InterpMode::NoPerspective);
+    // The card hangs on a pixel shader given no set of barycentric weights,
+    // and a fragment's w comes only with the perspective set
+    // (`radv_shader.c`, `radv_compute_spi_ps_input`). So that set is taken
+    // by a smooth input, by a read of the fragment's coordinate, and by any
+    // shader the linear set does not already serve.
+    let needs_persp = uses_frag_coord
+        || !needs_linear
+        || ps_inputs
+            .iter()
+            .any(|&(_, _, _, m)| m == InterpMode::Smooth);
     let mut spi_ps_input_ena = 0u32;
     let mut next_vgpr = 0u8;
     let persp_ij = if needs_persp {
@@ -211,11 +218,6 @@ pub fn lower_pixel(
     } else {
         None
     };
-    if spi_ps_input_ena == 0 {
-        // GFX12 requires at least one PS input enabled (`radv_shader.c`).
-        spi_ps_input_ena |= d::SPI_PS_INPUT_ENA_PERSP_CENTER_ENA.1;
-        next_vgpr = 2;
-    }
 
     let mut outputs_written = 0u8;
     let mut dual_src_written = false;
