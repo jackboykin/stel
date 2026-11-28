@@ -1,7 +1,7 @@
 use core::ffi::c_void;
 
 use stel_compiler::PushLoc;
-use stel_core::pm4::{FenceSignal, Pm4Builder};
+use stel_core::pm4::{FenceSignal, Pm4Builder, release_mem_fence64};
 
 use super::descriptor::{self, Set};
 use super::device::Device;
@@ -632,7 +632,7 @@ pub(crate) unsafe extern "system" fn cmd_bind_descriptor_sets(
 fn cmd_write_event(h: VkCommandBuffer, e: VkEvent, value: u64) {
     // SAFETY: this driver's command buffer and event.
     let (c, va) = unsafe { (cb(h), handle::<Event>(e).va()) };
-    c.emit(|p| p.release_mem_fence64(va, value, FenceSignal::Silent));
+    c.emit(|p| p.put(&release_mem_fence64(va, value, FenceSignal::Silent)));
 }
 
 pub(crate) unsafe extern "system" fn cmd_set_event(

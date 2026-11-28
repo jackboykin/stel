@@ -123,7 +123,7 @@ impl<'a> Pm4Builder<'a> {
     }
 
     /// Append a whole packet, or nothing if it does not fit.
-    fn put(&mut self, words: &[u32]) -> Result<(), Error> {
+    pub fn put(&mut self, words: &[u32]) -> Result<(), Error> {
         let end = self.len + words.len();
         let Some(room) = self.buf.get_mut(self.len..end) else {
             return Err(ErrorKind::InvalidArgument
@@ -203,22 +203,6 @@ impl<'a> Pm4Builder<'a> {
         self.push(bytes | PACKET3_DMA_DATA_CMD_RAW_WAIT)
     }
 
-    pub fn release_mem_fence64(
-        &mut self,
-        fence_va: u64,
-        value: u64,
-        signal: FenceSignal,
-    ) -> Result<(), Error> {
-        if (fence_va & 7) != 0 {
-            return Err(ErrorKind::InvalidArgument.at(
-                "8-byte aligned fence va",
-                fence_va,
-                fence_va & 7,
-            ));
-        }
-        self.put(&release_mem_fence64(fence_va, value, signal))
-    }
-
     pub fn event_write(&mut self, event_type: u32, event_index: u32) -> Result<(), Error> {
         let ev = (event_type & 0x3f) | field_set(0, PFP_EVENT_WRITE_EVENT_INDEX.1, event_index);
         self.push(Self::type3_header(PACKET3_EVENT_WRITE, 1))?;
@@ -237,13 +221,6 @@ impl<'a> Pm4Builder<'a> {
         field_set(gcr, GCR_CNTL_GL2_WB, 1)
     };
 
-    /// Emit GFX12 `PACKET3_ACQUIRE_MEM` executing cache flush/invalidate bits
-    /// `gcr_cntl` over the full address space (`ac_emit_cp_acquire_mem`), in
-    /// the prefetch parser, which fetches nothing past it until they are done.
-    pub fn acquire_mem_gcr(&mut self, gcr_cntl: u32) -> Result<(), Error> {
-        self.put(&acquire_mem_gcr(gcr_cntl))
-    }
-
     /// Emit a full GFX12 compute barrier: wait for all in-flight compute waves
     /// (`CS_PARTIAL_FLUSH`), then write back and invalidate L2 and invalidate
     /// L0 vector/scalar and instruction caches (`ac_gfx10_emit_barrier` for GFX12).
@@ -252,7 +229,7 @@ impl<'a> Pm4Builder<'a> {
             CS_PARTIAL_FLUSH,
             PACKET3_EVENT_WRITE__EVENT_INDEX__CS_PARTIAL_FLUSH,
         )?;
-        self.acquire_mem_gcr(Self::EVERY_CACHE)
+        self.put(&acquire_mem_gcr(Self::EVERY_CACHE))
     }
 
     /// Emit a full GFX12 graphics + compute barrier using PWS
@@ -423,12 +400,13 @@ const fn indirect_buffer(va: u64, dwords: u32) -> [u32; 4] {
     ]
 }
 
-/// `PACKET3_RELEASE_MEM` writing the 64-bit `value` to `fence_va`. Once the
+/// `PACKET3_RELEASE_MEM` writing the 64-bit `value` to `fence_va`, which is
+/// 8-byte aligned (its low three bits are dropped). Once the
 /// color and depth caches are flushed into it, what the work stored is
 /// written back from the l2 before the word lands, as amdgpu's fence does
 /// (`gfx_v12_0_ring_emit_fence`), so the cpu and the display read it from
 /// vram.
-const fn release_mem_fence64(fence_va: u64, value: u64, signal: FenceSignal) -> [u32; 8] {
+pub const fn release_mem_fence64(fence_va: u64, value: u64, signal: FenceSignal) -> [u32; 8] {
     let int_sel = match signal {
         FenceSignal::Silent => 0,
         FenceSignal::Interrupt => PFP_RELEASE_MEM_INT_SEL_SEND_INTERRUPT_AFTER_WRITE_CONFIRM,
