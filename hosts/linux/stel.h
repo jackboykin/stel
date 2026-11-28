@@ -68,7 +68,10 @@ int stel_card_finish_reset(struct stel_card *card);
 
 /* 0 and *mode filled if a pipe is lit, else -ENODEV. */
 int stel_card_mode(struct stel_card *card, struct stel_mode *mode);
+/* The lit pipe shows the surface at vram_offset from its next vertical blank. */
 int stel_card_flip(struct stel_card *card, u64 vram_offset, u32 pitch_bytes);
+/* 1 once the lit pipe shows the surface at vram_offset with no flip on its way, else 0. */
+int stel_card_shows(struct stel_card *card, u64 vram_offset);
 
 struct stel_open *stel_open_new(struct stel_card *card);
 /* Destroys the open's queues, so closing its handles suspends nothing. */

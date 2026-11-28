@@ -8,6 +8,7 @@
  * is Rust's (stel.h).
  */
 #include <linux/aperture.h>
+#include <linux/delay.h>
 #include <linux/dma-fence.h>
 #include <linux/file.h>
 #include <linux/interrupt.h>
@@ -55,6 +56,9 @@ struct stel_device {
 	int irq;
 	bool lit;
 	struct stel_mode mode;
+	/* Where this commit's plane update flipped the pipe to, if it did. */
+	u64 flipped_to;
+	bool flipping;
 	u32 format;
 	struct drm_plane plane;
 	struct drm_crtc crtc;
@@ -630,6 +634,9 @@ static int stel_plane_atomic_check(struct drm_plane *plane, struct drm_atomic_co
 	/* The pipe scans the whole surface, from wherever it starts in its blocks. */
 	if (ps->src_x || ps->src_y)
 		return -EINVAL;
+	/* It keeps the firmware's pitch, and a linear surface starts on 256 bytes. */
+	if (ps->fb->pitches[0] != to_sd(plane->dev)->mode.pitch_bytes || ps->fb->offsets[0] % 256)
+		return -EINVAL;
 	return 0;
 }
 
@@ -637,13 +644,21 @@ static void stel_plane_atomic_update(struct drm_plane *plane, struct drm_atomic_
 {
 	struct drm_plane_state *ps = drm_atomic_get_new_plane_state(state, plane);
 	struct stel_device *sd = to_sd(plane->dev);
+	u32 pitch = sd->mode.pitch_bytes;
 	struct stel_bo *bo;
 
-	if (!ps->fb || !ps->visible)
-		return;
-	bo = to_bo(ps->fb->obj[0]);
-	stel_card_flip(sd->card, (u64)bo->blocks[0] * stel_block_bytes + ps->fb->offsets[0],
-		       ps->fb->pitches[0]);
+	/*
+	 * The pipe scans on with nothing to show, so a plane disabled shows
+	 * the firmware's surface again, which stays reserved, before the
+	 * blocks it showed can go to anyone else.
+	 */
+	sd->flipped_to = sd->mode.fb_offset;
+	if (ps->fb && ps->visible) {
+		bo = to_bo(ps->fb->obj[0]);
+		sd->flipped_to = (u64)bo->blocks[0] * stel_block_bytes + ps->fb->offsets[0];
+		pitch = ps->fb->pitches[0];
+	}
+	sd->flipping = !stel_card_flip(sd->card, sd->flipped_to, pitch);
 }
 
 static const struct drm_plane_helper_funcs stel_plane_helper_funcs = {
@@ -698,10 +713,40 @@ static int stel_crtc_atomic_check(struct drm_crtc *crtc, struct drm_atomic_commi
 	return 0;
 }
 
+/*
+ * The pipe latches a flip at its own vertical blank, which the vblank timer
+ * does not keep time with, so a flip's event goes once the pipe shows the
+ * new surface, and the old one may be reused.
+ */
+static void stel_crtc_atomic_flush(struct drm_crtc *crtc, struct drm_atomic_commit *state)
+{
+	struct drm_crtc_state *cs = drm_atomic_get_new_crtc_state(state, crtc);
+	struct stel_device *sd = to_sd(crtc->dev);
+	int i, r = 0;
+
+	if (!sd->flipping) {
+		drm_crtc_vblank_atomic_flush(crtc, state);
+		return;
+	}
+	sd->flipping = false;
+	/* A tenth of a second: six frames at 60 Hz, two at 24. */
+	for (i = 0; i < 100 && !(r = stel_card_shows(sd->card, sd->flipped_to)); i++)
+		usleep_range(1000, 1100);
+	if (!r)
+		drm_err(&sd->drm, "stel: the pipe did not show %#llx in 100 ms\n", sd->flipped_to);
+	spin_lock_irq(&crtc->dev->event_lock);
+	if (cs->event)
+		drm_crtc_send_vblank_event(crtc, cs->event);
+	cs->event = NULL;
+	spin_unlock_irq(&crtc->dev->event_lock);
+}
+
 static const struct drm_crtc_helper_funcs stel_crtc_helper_funcs = {
 	.mode_valid = stel_crtc_mode_valid,
 	.atomic_check = stel_crtc_atomic_check,
-	DRM_CRTC_HELPER_VBLANK_FUNCS,
+	.atomic_flush = stel_crtc_atomic_flush,
+	.atomic_enable = drm_crtc_vblank_atomic_enable,
+	.atomic_disable = drm_crtc_vblank_atomic_disable,
 };
 
 static const struct drm_crtc_funcs stel_crtc_funcs = {

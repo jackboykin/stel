@@ -536,8 +536,18 @@ extern "C" fn stel_card_mode(p: *mut Card, out: *mut CMode) -> c_int {
 
 #[unsafe(no_mangle)]
 extern "C" fn stel_card_flip(p: *mut Card, vram_offset: u64, pitch_bytes: u32) -> c_int {
-    let _ = (p, vram_offset, pitch_bytes);
-    EOPNOTSUPP.to_errno()
+    match card(p).with(|dev, _, _| dev.flip(vram_offset, pitch_bytes)) {
+        Ok(()) => 0,
+        Err(e) => errno(&e),
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn stel_card_shows(p: *mut Card, vram_offset: u64) -> c_int {
+    match card(p).with(|dev, _, _| dev.shows(vram_offset)) {
+        Ok(shows) => c_int::from(shows),
+        Err(e) => errno(&e),
+    }
 }
 
 #[unsafe(no_mangle)]
