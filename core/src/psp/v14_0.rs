@@ -488,8 +488,9 @@ impl PspContext {
         let c67 = ips.reg_offset(MP0_HWID, MPASP_SMN_C2PMSG_67)?;
         let ring_size_dw = PSP_RING_SIZE / 4;
         let frame_dw = (PSP_RB_FRAME_SIZE as u32) / 4;
-        let cur_wptr = rreg32(p, c67);
-        // The ring is one page, so a frame past its end wraps as the page does.
+        // Where the card says its ring's writes end, taken into the ring:
+        // a card that has gone says all ones.
+        let cur_wptr = rreg32(p, c67) % ring_size_dw;
         let frame = u64::from(cur_wptr / frame_dw) * PSP_RB_FRAME_SIZE;
 
         self.fence_seq = self.fence_seq.wrapping_add(1);
