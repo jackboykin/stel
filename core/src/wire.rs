@@ -73,7 +73,9 @@ impl WireError {
         while !e.what.is_char_boundary(len) {
             len -= 1;
         }
-        what[..len].copy_from_slice(&e.what.as_bytes()[..len]);
+        for (to, &from) in what.iter_mut().zip(e.what.as_bytes()).take(len) {
+            *to = from;
+        }
         Self {
             kind: e.kind as u32,
             has_want: e.want.is_some() as u32,
