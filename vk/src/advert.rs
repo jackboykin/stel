@@ -298,7 +298,7 @@ pub(crate) fn features() -> VkPhysicalDeviceFeatures {
     let mut f: VkPhysicalDeviceFeatures = unsafe { core::mem::zeroed() };
     f.fullDrawIndexUint32 = on(Proven);
     f.multiDrawIndirect = on(Proven);
-    f.drawIndirectFirstInstance = on(Unproven);
+    f.drawIndirectFirstInstance = on(Proven);
     // The draw path writes their state; nothing draws on the card yet.
     f.independentBlend = on(Unproven);
     f.dualSrcBlend = on(Unproven);

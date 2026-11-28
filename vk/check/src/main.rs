@@ -2650,6 +2650,53 @@ unsafe fn graphics_scenes(vk: &Vk, opts: &RunOpts) -> Result<u32, String> {
                     dump_and_compare(&scene, &indirect, opts, &mut failures)?;
                 }
             }
+
+            // The quad twice over, as instances 1 and 2 of a shader that
+            // places each by its index: where instance 0 would be stays
+            // black, drawn directly and from arguments in memory.
+            let shaders = [spv!("tri_inst.vert"), spv!("tri_depth.frag")];
+            let inst = graphics_pipeline(vk, rp_lin, shaders, 0, &bindings, &attrs, &|_| {})?;
+            let instanced_args: [u32; 5] = [6, 2, 0, 0, 1];
+            core::ptr::copy_nonoverlapping(instanced_args.as_ptr(), args_cpu.cast::<u32>(), 5);
+            let instanced = |indirect: bool| -> Result<Option<Vec<u8>>, String> {
+                let ok = execute(vk, &|| {
+                    open(rp_lin, fb_lin, &[clear_color(BLACK)], &inst);
+                    cmd!(vk, PFN_vkCmdBindVertexBuffers)(cb, 0, 1, &vb, &0);
+                    cmd!(vk, PFN_vkCmdBindIndexBuffer)(cb, ib, 0, VK_INDEX_TYPE_UINT32);
+                    match indirect {
+                        false => cmd!(vk, PFN_vkCmdDrawIndexed)(cb, 6, 2, 0, 0, 1),
+                        true => cmd!(vk, PFN_vkCmdDrawIndexedIndirect)(cb, args, 0, 1, 20),
+                    }
+                    close();
+                })?;
+                Ok(ok.then(read_linear))
+            };
+            for (indirect, name) in [(false, "directly"), (true, "from memory")] {
+                let px = instanced(indirect)?;
+                check(
+                    px.is_some(),
+                    &format!("scene4_instanced {name} finishes"),
+                    &mut failures,
+                );
+                if let Some(px) = px {
+                    let lit = |x| px_at(&px, x, 32)[..3] != [0, 0, 0];
+                    check(
+                        !lit(8) && lit(24) && lit(40) && !lit(56),
+                        &format!(
+                            "scene4_instanced {name}: instances 1 and 2 where their index puts \
+                             them (lit at x 8, 24, 40, 56: {:?})",
+                            [lit(8), lit(24), lit(40), lit(56)]
+                        ),
+                        &mut failures,
+                    );
+                    let scene = format!(
+                        "scene4_instanced_{}",
+                        ["direct", "indirect"][indirect as usize]
+                    );
+                    dump_and_compare(&scene, &px, opts, &mut failures)?;
+                }
+            }
+            destroy_pipe(vk, inst);
             cmd!(vk, PFN_vkDestroyBuffer)(d, args, null());
             cmd!(vk, PFN_vkFreeMemory)(d, args_mem, null());
             destroy_pipe(vk, pipe);
