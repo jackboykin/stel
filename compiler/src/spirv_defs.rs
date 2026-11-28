@@ -31,6 +31,7 @@ pub const OPCONSTANTCOMPOSITE: u16 = 44;
 pub const OPCONSTANTNULL: u16 = 46;
 pub const OPFUNCTION: u16 = 54;
 pub const OPFUNCTIONPARAMETER: u16 = 55;
+pub const OPFUNCTIONCALL: u16 = 57;
 pub const OPFUNCTIONEND: u16 = 56;
 pub const OPVARIABLE: u16 = 59;
 pub const OPLOAD: u16 = 61;

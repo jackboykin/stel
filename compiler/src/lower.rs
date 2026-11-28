@@ -671,7 +671,22 @@ impl<'a> LowerCtx<'a> {
             | spv::OPDPDYCOARSE
             | spv::OPFWIDTHCOARSE => self.lower_derivative(blk, inst)?,
             spv::OPARRAYLENGTH => self.lower_array_length(blk, inst)?,
-            spv::OPDEMOTETOHELPERINVOCATION => {
+            spv::OPFUNCTIONCALL
+                if inst
+                    .operands
+                    .first()
+                    .is_none_or(|&f| !self.spv.only_kills(f)) =>
+            {
+                return Err(CompileError::new(
+                    "a call of a function that does more than end the invocation",
+                ));
+            }
+            // A lane that demotes, or calls a function that only kills as
+            // zink writes a discard, leaves exec here and joins nothing
+            // after; the block goes on without it. Demote is a kill so far:
+            // its lanes compute no derivatives for their quad, and it is
+            // not offered.
+            spv::OPDEMOTETOHELPERINVOCATION | spv::OPFUNCTIONCALL => {
                 let cur = self.func.emit(blk, ValInfo::S1, Op::ExecRead);
                 self.func.emit_void(blk, Op::ExecMaskOff(cur));
             }

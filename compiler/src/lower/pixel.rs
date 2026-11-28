@@ -116,9 +116,14 @@ pub fn lower_pixel(
             ) {
                 whole_quads = true;
             }
+            // A call is of a function that only kills, or the shader is
+            // refused when it is lowered.
             if matches!(
                 inst.opcode,
-                spv::OPKILL | spv::OPTERMINATEINVOCATION | spv::OPDEMOTETOHELPERINVOCATION
+                spv::OPKILL
+                    | spv::OPTERMINATEINVOCATION
+                    | spv::OPDEMOTETOHELPERINVOCATION
+                    | spv::OPFUNCTIONCALL
             ) {
                 can_discard = true;
             }

@@ -703,6 +703,19 @@ impl SpvModule {
         self.functions.get(id as usize).and_then(Option::as_ref)
     }
 
+    /// Whether a function does nothing but end the invocation: one block
+    /// that is one kill.
+    pub fn only_kills(&self, id: u32) -> bool {
+        self.function(id)
+            .is_some_and(|f| match f.blocks.as_slice() {
+                [blk] => match blk.insts.as_slice() {
+                    [end] => matches!(end.opcode, spv::OPKILL | spv::OPTERMINATEINVOCATION),
+                    _ => false,
+                },
+                _ => false,
+            })
+    }
+
     pub fn const_u32(&self, id: u32) -> Option<u32> {
         match &self.constant(id)?.val {
             SpvConst::Scalar(v) => Some(*v),

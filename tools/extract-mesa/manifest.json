@@ -798,7 +798,7 @@
           "OpTypeFloat", "OpTypeVector", "OpTypeArray", "OpTypeRuntimeArray", "OpTypeStruct",
           "OpTypePointer", "OpTypeFunction", "OpConstantTrue", "OpConstantFalse", "OpConstant",
           "OpConstantComposite", "OpConstantNull", "OpFunction", "OpFunctionParameter",
-          "OpFunctionEnd", "OpVariable", "OpLoad", "OpStore", "OpAccessChain",
+          "OpFunctionCall", "OpFunctionEnd", "OpVariable", "OpLoad", "OpStore", "OpAccessChain",
           "OpInBoundsAccessChain", "OpDecorate", "OpMemberDecorate", "OpVectorShuffle",
           "OpCompositeConstruct", "OpCompositeExtract", "OpCompositeInsert", "OpConvertFToU",
           "OpConvertFToS", "OpConvertSToF", "OpConvertUToF", "OpUConvert", "OpSConvert",
