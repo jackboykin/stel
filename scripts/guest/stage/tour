@@ -1,0 +1,8 @@
+# A guest stage: the plasma stage, and then a tour of kwin's effects over
+# three windows, each shot. Inverting is not among the effects kwin loads
+# unasked.
+mkdir -p /tmp/home/.config
+printf '[Plugins]\ninvertEnabled=true\n' > /tmp/home/.config/kwinrc
+session=plasma-session
+act=tour-act
+. /stage/kwin

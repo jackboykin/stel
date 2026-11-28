@@ -1,43 +1,48 @@
 # kwin's session in the plasma stage: the Plasma shell from the host's
-# system. There is no picture to compare with, so it screenshots the
-# screen at each of $shots (seconds into the session, increasing) for a
-# person to look at, and judges only that the shell is still running at the
-# last and that the last shot holds more than a few colours. Its report is
-# that, and every line the Vulkan driver printed, counted.
+# system, and then what $act, a file of this directory, has it do. There is
+# no picture to compare with, so `shot` screenshots the screen under a name
+# for a person to look at, and the session judges only that the shell is
+# still running at the end and that the last shot holds more than a few
+# colours. Its report is that, each shot that came back all zero, and every
+# line the Vulkan driver printed, counted.
 out=${out:-/tmp}
+shot() {
+  last=$out/shot-$1.raw
+  # kwin writes the pixels to the descriptor it is handed, after replying.
+  busctl --address="$DBUS_SESSION_BUS_ADDRESS" call org.kde.KWin.ScreenShot2 \
+    /org/kde/KWin/ScreenShot2 org.kde.KWin.ScreenShot2 CaptureActiveScreen 'a{sv}h' 0 3 \
+    3> "$last" > "$out/shot-$1.txt" 2>&1
+  sleep 2
+  [ -n "$(tr -d '\000' < "$last" | head -c 1)" ] || echo "shot $1 is all zero" >> "$out/zero.txt"
+}
 export QT_QPA_PLATFORM=wayland
 # The bus began before kwin did: what it starts (the activity manager, which
 # the shell will not load without) must be told of kwin's socket.
 dbus-update-activation-environment --all
 mkdir -p "$out/plasma" && cd "$out/plasma"
+: > "$out/zero.txt"
 plasmashell > "$out/plasma.log" 2>&1 &
 shell=$!
-t=0
-for at in $(echo "${shots:-45,90}" | tr , ' '); do
-  sleep $((at - t))
-  t=$at
-  # kwin writes the pixels to the descriptor it is handed, after replying.
-  busctl --address="$DBUS_SESSION_BUS_ADDRESS" call org.kde.KWin.ScreenShot2 \
-    /org/kde/KWin/ScreenShot2 org.kde.KWin.ScreenShot2 CaptureActiveScreen 'a{sv}h' 0 3 \
-    3> "$out/shot-$at.raw" > "$out/shot-$at.txt" 2>&1
-  sleep 2
-  t=$((t + 2))
-done
+sleep "${settle:-45}"
+shot desktop
+[ -n "$act" ] && . "/stage/$act"
 dbus-send --session --print-reply --dest=org.kde.KWin /KWin org.kde.KWin.supportInformation \
   > "$out/support.txt"
 kill -0 $shell 2> /dev/null
 alive=$?
-colours=$(hexdump -v -e '1/4 "%08x\n"' "$out/shot-$at.raw" | sort -u | wc -l)
+colours=$(hexdump -v -e '1/4 "%08x\n"' "$last" | sort -u | wc -l)
 {
-  echo "plasmashell at ${at} s: $([ $alive = 0 ] && echo running || echo gone)"
-  echo "colours in the shot at ${at} s: $colours"
-  cat "$out/shot-$at.txt"
-  echo "the driver's lines, plasmashell:"
-  grep -ah 'stel-vk' "$out/plasma.log" | sort | uniq -c | sort -rn | head -40
+  echo "plasmashell at the end: $([ $alive = 0 ] && echo running || echo gone)"
+  echo "colours in the last shot, $(basename "$last"): $colours"
+  cat "$out/zero.txt"
+  echo "the driver's lines, the session's programs:"
+  for log in "$out"/*.log; do
+    [ "$log" = "$out/kwin.log" ] || cat "$log"
+  done | grep -a 'stel-vk' | sort | uniq -c | sort -rn | head -40
   echo "the driver's lines, kwin:"
   grep -ah 'stel-vk' "$out/kwin.log" | sort | uniq -c | sort -rn | head -40
 } > "$out/report.txt"
 [ $alive = 0 ] && [ "$colours" -gt 16 ]
 echo $? > "$out/judge.rc"
-kill $shell
+kill $shell $clients 2> /dev/null
 wait

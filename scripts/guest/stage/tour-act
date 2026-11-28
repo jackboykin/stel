@@ -1,0 +1,27 @@
+# What the tour stage has the plasma session do: three programs' windows,
+# then kwin's effects by their shortcuts, a shot of each while it shows.
+clients=
+for program in konsole kwrite dolphin; do
+  $program > "$out/$program.log" 2>&1 &
+  clients="$clients $!"
+done
+sleep 20
+shot windows
+effect() {
+  qdbus org.kde.kglobalaccel /component/kwin invokeShortcut "$1" > /dev/null 2>&1
+  sleep 4
+}
+# Each of these shows until its shortcut is pressed again.
+for name in Overview "Grid View" Expose ExposeAll Invert InvertWindow; do
+  effect "$name"
+  shot "$(echo "$name" | tr -d ' ')"
+  effect "$name"
+done
+effect view_zoom_in
+effect view_zoom_in
+shot zoom
+effect view_actual_size
+effect "Switch to Desktop 2"
+shot desktop2
+effect "Switch to Desktop 1"
+shot after
