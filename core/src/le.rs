@@ -1,22 +1,38 @@
 use super::error::{Error, ErrorKind};
 
 #[derive(Clone, Copy)]
+/// Little-endian fields of a table, at offsets from where the reader
+/// starts. A failure names its place in the whole table.
 pub(crate) struct Le<'a> {
-    pub buf: &'a [u8],
+    buf: &'a [u8],
+    at: usize,
     kind: ErrorKind,
 }
 
 impl<'a> Le<'a> {
     pub(crate) const fn new(buf: &'a [u8], kind: ErrorKind) -> Self {
-        Self { buf, kind }
+        Self { buf, at: 0, kind }
+    }
+
+    /// A reader of the bytes from `off` on, as a table found at an offset
+    /// another names is read: its fields are at offsets from its start.
+    pub(crate) fn view(&self, off: usize) -> Result<Self, Error> {
+        let buf = self.buf.get(off..).ok_or(
+            self.fail("table offset past length", off, off)
+                .want(self.buf.len()),
+        )?;
+        Ok(Self {
+            buf,
+            at: self.at.saturating_add(off),
+            kind: self.kind,
+        })
     }
 
     pub(crate) fn bytes(&self, off: usize, len: usize) -> Result<&'a [u8], Error> {
         off.checked_add(len)
             .and_then(|end| self.buf.get(off..end))
             .ok_or(
-                self.kind
-                    .at("field end past table length", off, off.saturating_add(len))
+                self.fail("field end past table length", off, off.saturating_add(len))
                     .want(self.buf.len()),
             )
     }
@@ -57,6 +73,6 @@ impl<'a> Le<'a> {
         at: usize,
         read: impl super::error::Word,
     ) -> Error {
-        self.kind.at(what, at, read)
+        self.kind.at(what, self.at.saturating_add(at), read)
     }
 }

@@ -145,102 +145,96 @@ fn check_sum(bytes: &[u8], at: usize, want: u16) -> Result<(), Error> {
 
 #[inline(never)]
 fn parse_ip_table(d: &Le<'_>, at: usize, sum: u16, ips: &mut IpTable) -> Result<(), Error> {
-    let sig = d.u32(at + IP_DISCOVERY_HDR_SIGNATURE)?;
+    let t = d.view(at)?;
+    let sig = t.u32(IP_DISCOVERY_HDR_SIGNATURE)?;
     if sig != DISCOVERY_TABLE_SIGNATURE {
-        return Err(d
-            .fail("ip discovery signature", at, sig)
+        return Err(t
+            .fail("ip discovery signature", 0, sig)
             .want(DISCOVERY_TABLE_SIGNATURE));
     }
-    let size = d.u16(at + IP_DISCOVERY_HDR_TABLE_SIZE)? as usize;
-    check_sum(d.bytes(at, size)?, at, sum)?;
+    let size = t.u16(IP_DISCOVERY_HDR_TABLE_SIZE)? as usize;
+    check_sum(t.bytes(0, size)?, at, sum)?;
 
-    let num_dies = d.u16(at + IP_DISCOVERY_HDR_NUM_DIES)? as usize;
+    let num_dies = t.u16(IP_DISCOVERY_HDR_NUM_DIES)? as usize;
     if num_dies > MAX_DIES {
-        return Err(d
-            .fail(
-                "ip discovery die count",
-                at + IP_DISCOVERY_HDR_NUM_DIES,
-                num_dies,
-            )
+        return Err(t
+            .fail("ip discovery die count", IP_DISCOVERY_HDR_NUM_DIES, num_dies)
             .want(MAX_DIES));
     }
-    let wide = d.u32(at + IP_DISCOVERY_HDR_BASE_ADDR_64_BIT_WORD)?
+    let wide = t.u32(IP_DISCOVERY_HDR_BASE_ADDR_64_BIT_WORD)?
         & IP_DISCOVERY_HDR_BASE_ADDR_64_BIT.mask()
         != 0;
 
     ips.clear();
+    let mut info = t.view(IP_DISCOVERY_HDR_DIE_INFO)?;
     for die in 0..num_dies {
-        let info = at + IP_DISCOVERY_HDR_DIE_INFO + die * DIE_INFO_SIZE;
-        let die_at = d.u16(info + DIE_INFO_DIE_OFFSET)? as usize;
-        parse_die(d, die_at, die, wide, ips)?;
+        let die_at = info.u16(DIE_INFO_DIE_OFFSET)? as usize;
+        parse_die(&d.view(die_at)?, die, wide, ips)?;
+        info = info.view(DIE_INFO_SIZE)?;
     }
     Ok(())
 }
 
-fn parse_die(
-    d: &Le<'_>,
-    at: usize,
-    index: usize,
-    wide: bool,
-    ips: &mut IpTable,
-) -> Result<(), Error> {
-    let id = d.u16(at + DIE_HDR_DIE_ID)?;
+fn parse_die(h: &Le<'_>, index: usize, wide: bool, ips: &mut IpTable) -> Result<(), Error> {
+    let id = h.u16(DIE_HDR_DIE_ID)?;
     if id as usize != index {
-        return Err(d.fail("die id", at + DIE_HDR_DIE_ID, id).want(index));
+        return Err(h.fail("die id", DIE_HDR_DIE_ID, id).want(index));
     }
     let base_width = if wide { 8 } else { 4 };
-    let mut ip = at + DIE_HDR_SIZE;
-    for _ in 0..d.u16(at + DIE_HDR_NUM_IPS)? {
-        let num_bases = d.u8(ip + IP_V4_NUM_BASE_ADDRESS)? as usize;
+    let mut ip = h.view(DIE_HDR_SIZE)?;
+    for _ in 0..h.u16(DIE_HDR_NUM_IPS)? {
+        let num_bases = ip.u8(IP_V4_NUM_BASE_ADDRESS)?;
         let mut entry = IpEntry {
-            hw_id: d.u16(ip + IP_V4_HW_ID)?,
-            instance: d.u8(ip + IP_V4_INSTANCE_NUMBER)?,
+            hw_id: ip.u16(IP_V4_HW_ID)?,
+            instance: ip.u8(IP_V4_INSTANCE_NUMBER)?,
             version: IpVersion::new(
-                d.u8(ip + IP_V4_MAJOR)?,
-                d.u8(ip + IP_V4_MINOR)?,
-                d.u8(ip + IP_V4_REVISION)?,
+                ip.u8(IP_V4_MAJOR)?,
+                ip.u8(IP_V4_MINOR)?,
+                ip.u8(IP_V4_REVISION)?,
             ),
-            num_bases: num_bases.min(MAX_BASE_SEGMENTS) as u8,
+            num_bases: num_bases.min(MAX_BASE_SEGMENTS as u8),
             pad: 0,
             bases: [0; MAX_BASE_SEGMENTS],
         };
-        for (k, slot) in entry.bases.iter_mut().take(num_bases).enumerate() {
-            let base = ip + IP_V4_BASE_ADDRESS + k * base_width;
+        let mut base = ip.view(IP_V4_BASE_ADDRESS)?;
+        for slot in entry.bases.iter_mut().take(num_bases.into()) {
             // A 64-bit base keeps its low 32 bits as a dword address; bits above
             // follow an asic format amdgpu discards (`amdgpu_discovery_reg_base_init`).
             *slot = if wide {
-                d.u64(base)? as u32 & 0x3fff_ffff
+                base.u64(0)? as u32 & 0x3fff_ffff
             } else {
-                d.u32(base)?
+                base.u32(0)?
             };
+            base = base.view(base_width)?;
         }
         if IpTable::is_known_hwid(entry.hw_id) && !ips.push(entry) {
-            return Err(d.fail("ip blocks kept from discovery", ip, ips.entries().len()));
+            return Err(ip.fail("ip blocks kept from discovery", 0, ips.entries().len()));
         }
-        ip += IP_V4_BASE_ADDRESS + num_bases * base_width;
+        ip = ip.view(IP_V4_BASE_ADDRESS + usize::from(num_bases) * base_width)?;
     }
     Ok(())
 }
 
 #[inline(never)]
 fn parse_gc_info(d: &Le<'_>, at: usize, sum: u16, out: &mut GcTopology) -> Result<(), Error> {
-    let id = d.u32(at + GPU_INFO_HDR_TABLE_ID)?;
+    let t = d.view(at)?;
+    let id = t.u32(GPU_INFO_HDR_TABLE_ID)?;
     if id != GC_TABLE_ID {
-        return Err(d.fail("gc table id", at, id).want(GC_TABLE_ID));
+        return Err(t.fail("gc table id", 0, id).want(GC_TABLE_ID));
     }
-    let size = d.u32(at + GPU_INFO_HDR_TABLE_SIZE)? as usize;
-    check_sum(d.bytes(at, size)?, at, sum)?;
+    let size = t.u32(GPU_INFO_HDR_TABLE_SIZE)? as usize;
+    check_sum(t.bytes(0, size)?, at, sum)?;
 
-    let major = d.u16(at + GPU_INFO_HDR_VERSION_MAJOR)?;
+    let major = t.u16(GPU_INFO_HDR_VERSION_MAJOR)?;
     let need = match major {
         1 => GC_INFO_V1_SIZE,
         2 => GC_INFO_V2_SIZE,
-        v => return Err(d.fail("gc table major version", at, v)),
+        v => return Err(t.fail("gc table major version", 0, v)),
     };
     if size < need {
-        return Err(d.fail("gc table size", at, size).want(need));
+        return Err(t.fail("gc table size", 0, size).want(need));
     }
-    let gc = Le::new(d.bytes(at, size)?, ErrorKind::DiscoveryInvalid);
+    let gc = t;
     let f = |v1: usize, v2: usize| gc.u32(if major == 1 { v1 } else { v2 });
 
     let num_se = f(GC_INFO_V1_NUM_SE, GC_INFO_V2_NUM_SE)?;
