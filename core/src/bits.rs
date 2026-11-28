@@ -6,16 +6,11 @@ pub struct Bits<const W: usize>([u64; W]);
 impl<const W: usize> Bits<W> {
     /// The slots below `n` clear, and the rest taken.
     pub const fn clear_below(n: u32) -> Self {
-        let mut words = [u64::MAX; W];
+        let mut words = [0; W];
         let mut w = 0;
         while w < W {
-            let base = w as u64 * 64;
-            let n = n as u64;
-            if n >= base + 64 {
-                words[w] = 0;
-            } else if n > base {
-                words[w] = !((1 << (n - base)) - 1);
-            }
+            let clear = (n as u64).saturating_sub(w as u64 * 64);
+            words[w] = if clear < 64 { u64::MAX << clear } else { 0 };
             w += 1;
         }
         Self(words)

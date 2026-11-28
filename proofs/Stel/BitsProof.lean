@@ -40,6 +40,16 @@ theorem max_bit (k : Nat) (hk : k < 64) : core.num.U64.MAX.val.testBit k = true 
   rw [this, Nat.testBit_two_pow_sub_one]
   simpa using hk
 
+theorem max_shift_bit (s : Nat) (y : U64)
+    (hy : y.val = (core.num.U64.MAX.val <<< s) % U64.size) (k : Nat) (hk : k < 64) :
+    y.val.testBit k = decide (s ≤ k) := by
+  have hsz : U64.size = 2 ^ 64 := by scalar_tac
+  rw [hy, hsz, Nat.testBit_mod_two_pow, Nat.testBit_shiftLeft]
+  by_cases hsk : s ≤ k
+  · simp only [hk, hsk, decide_true, Bool.true_and]
+    exact max_bit (k - s) (by omega)
+  · simp [hsk]
+
 /-! The words of a slot set. -/
 
 theorem set_get {W : Usize} (bm : Array U64 W) (w : Usize) (x : U64) (j : Nat)
@@ -231,91 +241,73 @@ theorem count_clear_spec {W : Usize} (b : Bits W) (hW : W.val * 64 < 2 ^ 32) :
 
 /-! Slots freed below a number. -/
 
-theorem full_get {W : Usize} (j : Nat) (hj : j < W.val) :
-    (Array.repeat W core.num.U64.MAX).val[j]! = core.num.U64.MAX := by
-  rw [Array.repeat_val, List.getElem!_eq_getElem?_getD, List.getElem?_replicate]
-  simp only [hj, ↓reduceIte]
-  rfl
+theorem lift_spec {α : Type} (x : α) : lift x ⦃ y => y = x ⦄ := by
+  simp only [lift, WP.spec_ok]
+
+theorem saturating_sub_val (x y : U64) :
+    (core.num.U64.saturating_sub x y).val = x.val - y.val := by
+  show (BitVec.ofNat 64 (max 0 (x.val - y.val))).toNat = _
+  have : x.val < 2 ^ 64 := by scalar_tac
+  rw [BitVec.toNat_ofNat]
+  simp only [Nat.zero_max]
+  exact Nat.mod_eq_of_lt (by omega)
 
 theorem clear_below_loop_spec (W : Usize) (n : U32) (hW : W.val * 64 < 2 ^ 32) :
-    Bits.clear_below_loop n (Array.repeat W core.num.U64.MAX) 0#usize ⦃ bm =>
+    Bits.clear_below_loop n (Array.repeat W 0#u64) 0#usize ⦃ bm =>
       ∀ j, j < W.val → ∀ k, k < 64 →
         (bm.val[j]!).val.testBit k = decide (n.val ≤ j * 64 + k) ⦄ := by
   unfold Bits.clear_below_loop
-  refine WP.spec_mono (P₀ := fun bm => ∀ j, j < W.val → ∀ k, k < 64 →
-    (bm.val[j]!).val.testBit k = if j < W.val then decide (n.val ≤ j * 64 + k) else true) ?_
-    fun bm h j hj k hk => by rw [h j hj k hk]; simp [hj]
   apply loop.spec_decr_nat
     (measure := fun (p : Array U64 W × Usize) => W.val - p.2.val)
-    (inv := fun p => p.2.val ≤ W.val ∧ ∀ j, j < W.val → ∀ k, k < 64 →
-      (p.1.val[j]!).val.testBit k = if j < p.2.val then decide (n.val ≤ j * 64 + k) else true)
+    (inv := fun p => p.2.val ≤ W.val ∧ ∀ j, j < p.2.val → ∀ k, k < 64 →
+      (p.1.val[j]!).val.testBit k = decide (n.val ≤ j * 64 + k))
   · rintro ⟨bm, w⟩ ⟨hw, hbm⟩
     simp only at hw hbm ⊢
     unfold Bits.clear_below_loop.body
     split
     · rename_i hlt
       have hwl : w.val < W.val := by scalar_tac
+      step as ⟨nn, hnn⟩
       step as ⟨i, hi⟩
       step as ⟨base, hbase⟩
-      step as ⟨n1, hn1⟩
-      step as ⟨top, htop⟩
       have hbv : base.val = w.val * 64 := by rw [hbase, hi, UScalar.cast_val_eq]; scalar_tac
-      have hnv : n1.val = n.val := by rw [hn1, U32.cast_U64_val_eq]
-      have hnext : ∀ x : U64,
+      have hnv : nn.val = n.val := by rw [hnn, U32.cast_U64_val_eq]
+      step with lift_spec as ⟨c, hc⟩
+      have hcv : c.val = n.val - w.val * 64 := by rw [hc, saturating_sub_val, hnv, hbv]
+      have hword : ∀ x : U64,
           (∀ k, k < 64 → x.val.testBit k = decide (n.val ≤ w.val * 64 + k)) →
-          ∀ j, j < W.val → ∀ k, k < 64 → ((bm.set w x).val[j]!).val.testBit k =
-            if j < w.val + 1 then decide (n.val ≤ j * 64 + k) else true := by
-        intro x hk j hj k hk64
-        rw [set_get bm w x j hwl]
+          ∀ bm1 : Array U64 W, bm1 = bm.set w x →
+          (W.val - (w.val + 1) < W.val - w.val ∧ w.val + 1 ≤ W.val ∧
+            ∀ j, j < w.val + 1 → ∀ k, k < 64 →
+              (bm1.val[j]!).val.testBit k = decide (n.val ≤ j * 64 + k)) := by
+        intro x hx bm1 he
+        refine ⟨by omega, by omega, fun j hj k hk => ?_⟩
+        rw [he, set_get bm w x j hwl]
         by_cases hjw : j = w.val
-        · subst hjw; simp [hk k hk64]
-        · simp only [hjw, ↓reduceIte]; rw [hbm j hj k hk64]
-          by_cases hjl : j < w.val
-          · simp [hjl, show j < w.val + 1 by omega]
-          · simp [hjl, show ¬j < w.val + 1 by omega]
+        · subst hjw; simp [hx k hk]
+        · simp only [hjw, ↓reduceIte]; exact hbm j (by omega) k hk
       split
-      · rename_i hge
+      · rename_i hc64
+        step as ⟨x, hx, _⟩
+        have hxb := max_shift_bit c.val x hx
         step as ⟨bm1, hbm1⟩
         step as ⟨w1, hw1⟩
-        refine ⟨by scalar_tac, ?_, by scalar_tac⟩
-        rw [hw1, hbm1]
-        refine hnext 0#u64 fun k hk => ?_
+        obtain ⟨h1, h2, h3⟩ := hword x (fun k hk => by rw [hxb k hk, hcv]; simp; omega) bm1 hbm1
+        rw [hw1]
+        exact ⟨h2, h3, h1⟩
+      · rename_i hc64
+        rw [bind_ok]
+        step as ⟨bm1, hbm1⟩
+        step as ⟨w1, hw1⟩
         have : (0#u64).val = 0 := rfl
-        rw [this, Nat.zero_testBit]
-        simp; scalar_tac
-      · rename_i hlt2
-        split
-        · rename_i hgt
-          step as ⟨d, hd⟩
-          step as ⟨q, hq⟩
-          have hd64 : d.val < 64 := by scalar_tac
-          rw [bit_val _ hd64] at hq
-          have : 1 ≤ q.val := by rw [hq]; exact Nat.one_le_two_pow
-          step as ⟨pm, hpm⟩
-          step as ⟨x, hx⟩
-          step as ⟨bm1, hbm1⟩
-          step as ⟨w1, hw1⟩
-          refine ⟨by scalar_tac, ?_, by scalar_tac⟩
-          rw [hw1, hbm1]
-          refine hnext x fun k hk => ?_
-          rw [hx, not_bit pm k hk, hpm, hq, Nat.testBit_two_pow_sub_one]
-          by_cases hkd : k < d.val <;> simp [hkd] <;> scalar_tac
-        · rename_i hle
-          rw [bind_ok]
-          step as ⟨w1, hw1⟩
-          refine ⟨by scalar_tac, fun j hj k hk => ?_, by scalar_tac⟩
-          rw [hbm j hj k hk, hw1]
-          by_cases hjw : j = w.val
-          · subst hjw; simp; scalar_tac
-          · by_cases hjl : j < w.val
-            · simp [hjl, show j < w.val + 1 by omega]
-            · simp [hjl, show ¬j < w.val + 1 by omega]
+        obtain ⟨h1, h2, h3⟩ := hword 0#u64 (fun k hk => by
+          rw [this, Nat.zero_testBit]; simp; scalar_tac) bm1 hbm1
+        rw [hw1]
+        exact ⟨h2, h3, h1⟩
     · rename_i hge
       simp only [WP.spec_ok]
-      intro j hj k hk
-      rw [hbm j hj k hk]; simp [show j < w.val by scalar_tac, hj]
-  · refine ⟨by simp, fun j hj k hk => ?_⟩
-    rw [full_get j hj, max_bit k hk]; simp
+      exact fun j hj k hk => hbm j (by scalar_tac) k hk
+  · exact ⟨by simp, fun j hj => absurd hj (by simp)⟩
 
 theorem clear_below_spec (W : Usize) (n : U32) (hW : W.val * 64 < 2 ^ 32) :
     Bits.clear_below W n ⦃ b => ∀ i, free b i ↔ i < n.val ∧ i < W.val * 64 ⦄ := by
@@ -365,16 +357,6 @@ theorem trailing_zeros_low (x : U64) (hx : x ≠ 0#u64) :
     simp; omega
   · rw [hq, Nat.testBit_two_pow_mul]
     simp; omega
-
-theorem max_shift_bit (s : Nat) (y : U64)
-    (hy : y.val = (core.num.U64.MAX.val <<< s) % U64.size) (k : Nat) (hk : k < 64) :
-    y.val.testBit k = decide (s ≤ k) := by
-  have hsz : U64.size = 2 ^ 64 := by scalar_tac
-  rw [hy, hsz, Nat.testBit_mod_two_pow, Nat.testBit_shiftLeft]
-  by_cases hsk : s ≤ k
-  · simp only [hk, hsk, decide_true, Bool.true_and]
-    exact max_bit (k - s) (by omega)
-  · simp [hsk]
 
 theorem first_clear_spec {W : Usize} (b : Bits W) (lo hi : U32) (hW : W.val * 64 < 2 ^ 32) :
     Bits.first_clear b lo hi ⦃ r =>

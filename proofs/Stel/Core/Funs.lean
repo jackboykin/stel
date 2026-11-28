@@ -26,7 +26,7 @@ noncomputable section
 namespace stel_core
 
 /-- [stel_core::core_root::bits::{stel_core::core_root::bits::Bits<W>}::clear_below]: loop body 0:
-    Source: 'core/src/bits.rs', lines 11:8-20:9
+    Source: 'core/src/bits.rs', lines 11:8-15:9
     Visibility: public -/
 @[rust_loop_body]
 def core_root.bits.Bits.clear_below_loop.body
@@ -35,29 +35,20 @@ def core_root.bits.Bits.clear_below_loop.body
   := do
   if w < W
   then
-    let i ← lift (UScalar.cast .U64 w)
-    let base ← i * 64#u64
-    let n1 ← lift (UScalar.cast .U64 n)
-    let i1 ← base + 64#u64
-    let words1 ←
-      if n1 >= i1
-      then Array.update words w 0#u64
-      else
-        if n1 > base
-        then
-          do
-          let i2 ← n1 - base
-          let i3 ← 1#u64 <<< i2
-          let i4 ← i3 - 1#u64
-          let i5 ← lift (~~~ i4)
-          Array.update words w i5
-        else ok words
+    let i ← lift (UScalar.cast .U64 n)
+    let i1 ← lift (UScalar.cast .U64 w)
+    let i2 ← i1 * 64#u64
+    let clear ← lift (core.num.U64.saturating_sub i i2)
+    let i3 ← if clear < 64#u64
+               then core.num.U64.MAX <<< clear
+               else ok 0#u64
+    let a ← Array.update words w i3
     let w1 ← w + 1#usize
-    ok (cont (words1, w1))
+    ok (cont (a, w1))
   else ok (done words)
 
 /-- [stel_core::core_root::bits::{stel_core::core_root::bits::Bits<W>}::clear_below]: loop 0:
-    Source: 'core/src/bits.rs', lines 11:8-20:9
+    Source: 'core/src/bits.rs', lines 11:8-15:9
     Visibility: public -/
 @[rust_loop]
 def core_root.bits.Bits.clear_below_loop
@@ -69,16 +60,16 @@ def core_root.bits.Bits.clear_below_loop
     (words, w)
 
 /-- [stel_core::core_root::bits::{stel_core::core_root::bits::Bits<W>}::clear_below]:
-    Source: 'core/src/bits.rs', lines 8:4-22:5
+    Source: 'core/src/bits.rs', lines 8:4-17:5
     Visibility: public -/
 def core_root.bits.Bits.clear_below
   (W : Std.Usize) (n : Std.U32) : Result (core_root.bits.Bits W) := do
-  let words := Array.repeat W core.num.U64.MAX
+  let words := Array.repeat W 0#u64
   let words1 ← core_root.bits.Bits.clear_below_loop n words 0#usize
   ok words1
 
 /-- [stel_core::core_root::bits::{stel_core::core_root::bits::Bits<W>}::is_set]:
-    Source: 'core/src/bits.rs', lines 24:4-27:5
+    Source: 'core/src/bits.rs', lines 19:4-22:5
     Visibility: public -/
 def core_root.bits.Bits.is_set
   {W : Std.Usize} (self : core_root.bits.Bits W) (i : Std.U32) :
@@ -96,7 +87,7 @@ def core_root.bits.Bits.is_set
     ok (i5 != 0#u64)
 
 /-- [stel_core::core_root::bits::{stel_core::core_root::bits::Bits<W>}::set]:
-    Source: 'core/src/bits.rs', lines 29:4-34:5
+    Source: 'core/src/bits.rs', lines 24:4-29:5
     Visibility: public -/
 def core_root.bits.Bits.set
   {W : Std.Usize} (self : core_root.bits.Bits W) (i : Std.U32) :
@@ -115,7 +106,7 @@ def core_root.bits.Bits.set
   else ok self
 
 /-- [stel_core::core_root::bits::{stel_core::core_root::bits::Bits<W>}::clear]:
-    Source: 'core/src/bits.rs', lines 36:4-41:5
+    Source: 'core/src/bits.rs', lines 31:4-36:5
     Visibility: public -/
 def core_root.bits.Bits.clear
   {W : Std.Usize} (self : core_root.bits.Bits W) (i : Std.U32) :
@@ -135,7 +126,7 @@ def core_root.bits.Bits.clear
   else ok self
 
 /-- [stel_core::core_root::bits::{stel_core::core_root::bits::Bits<W>}::first_clear]: loop body 0:
-    Source: 'core/src/bits.rs', lines 46:8-59:5
+    Source: 'core/src/bits.rs', lines 41:8-54:5
     Visibility: public -/
 @[rust_loop_body]
 def core_root.bits.Bits.first_clear_loop.body
@@ -168,7 +159,7 @@ def core_root.bits.Bits.first_clear_loop.body
   else ok (done none)
 
 /-- [stel_core::core_root::bits::{stel_core::core_root::bits::Bits<W>}::first_clear]: loop 0:
-    Source: 'core/src/bits.rs', lines 46:8-59:5
+    Source: 'core/src/bits.rs', lines 41:8-54:5
     Visibility: public -/
 @[rust_loop]
 def core_root.bits.Bits.first_clear_loop
@@ -180,7 +171,7 @@ def core_root.bits.Bits.first_clear_loop
     (self, i)
 
 /-- [stel_core::core_root::bits::{stel_core::core_root::bits::Bits<W>}::first_clear]:
-    Source: 'core/src/bits.rs', lines 44:4-59:5
+    Source: 'core/src/bits.rs', lines 39:4-54:5
     Visibility: public -/
 @[reducible]
 def core_root.bits.Bits.first_clear
@@ -191,7 +182,7 @@ def core_root.bits.Bits.first_clear
   core_root.bits.Bits.first_clear_loop self hi lo
 
 /-- [stel_core::core_root::bits::{stel_core::core_root::bits::Bits<W>}::count_clear]: loop body 0:
-    Source: 'core/src/bits.rs', lines 64:8-67:9
+    Source: 'core/src/bits.rs', lines 59:8-62:9
     Visibility: public -/
 @[rust_loop_body]
 def core_root.bits.Bits.count_clear_loop.body
@@ -210,7 +201,7 @@ def core_root.bits.Bits.count_clear_loop.body
   else ok (done n)
 
 /-- [stel_core::core_root::bits::{stel_core::core_root::bits::Bits<W>}::count_clear]: loop 0:
-    Source: 'core/src/bits.rs', lines 64:8-67:9
+    Source: 'core/src/bits.rs', lines 59:8-62:9
     Visibility: public -/
 @[rust_loop]
 def core_root.bits.Bits.count_clear_loop
@@ -224,7 +215,7 @@ def core_root.bits.Bits.count_clear_loop
     (self, n, w)
 
 /-- [stel_core::core_root::bits::{stel_core::core_root::bits::Bits<W>}::count_clear]:
-    Source: 'core/src/bits.rs', lines 61:4-69:5
+    Source: 'core/src/bits.rs', lines 56:4-64:5
     Visibility: public -/
 @[reducible]
 def core_root.bits.Bits.count_clear

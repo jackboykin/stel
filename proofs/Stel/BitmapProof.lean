@@ -71,9 +71,6 @@ theorem range_blocks (off len e z c total : Nat) (hlen : 0 < len)
   · rintro ⟨x, _, _, _⟩
     omega
 
-theorem lift_spec {α : Type} (x : α) : lift x ⦃ y => y = x ⦄ := by
-  simp only [lift, WP.spec_ok]
-
 @[step]
 theorem block_size : BLOCK_SIZE ⦃ x => x.val = 2097152 ⦄ := by
   unfold BLOCK_SIZE
@@ -104,7 +101,7 @@ theorem reserve_range_spec(a : BlockAllocator) (offset len : U64) (h : sound a) 
     have := h.below c hc
     scalar_tac
   rename_i h0 h1
-  step with lift_spec as ⟨e, he⟩
+  step with Stel.Bits.lift_spec as ⟨e, he⟩
   step as ⟨bs, hbs⟩
   step as ⟨i1, hi1⟩
   step as ⟨i2, hi2⟩
