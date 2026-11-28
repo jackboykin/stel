@@ -328,7 +328,7 @@ fn save_pci_state<P: Platform>(p: &P) -> Result<SavedPciState, Error> {
     }
     let cmd = p.pci_read_u16(PCI_COMMAND_OFF)?;
     let pcie = find_pcie_cap(p)?;
-    let rebar_bar0 = find_rebar_bar0(p);
+    let rebar_bar0 = find_rebar_bar0(p)?;
     Ok(SavedPciState {
         std_hdr,
         cmd,
@@ -376,8 +376,7 @@ fn restore_pci_state<P: Platform>(p: &P, saved: &SavedPciState) -> Result<(), Er
 
     // 2. Resizable BAR BEFORE BARs, with memory decode off (`drivers/pci/pci.c:1873`).
     if let Some(rebar) = saved.rebar_bar0
-        && let Ok(cur) = p.pci_read_u32(rebar.ctrl_offset)
-        && cur != rebar.ctrl
+        && p.pci_read_u32(rebar.ctrl_offset)? != rebar.ctrl
     {
         p.pci_write_u32(rebar.ctrl_offset, rebar.ctrl)?;
     }
@@ -419,36 +418,42 @@ fn find_pcie_cap<P: Platform>(p: &P) -> Result<Option<SavedPcieCap>, Error> {
     Ok(None)
 }
 
-fn find_rebar_bar0<P: Platform>(p: &P) -> Option<SavedRebarBar0> {
+/// The control register of bar0's resizable-bar entry, where the card has
+/// the capability and the host reaches it: a host with no extended config
+/// space fails its first read, and the card then has none to know of.
+fn find_rebar_bar0<P: Platform>(p: &P) -> Result<Option<SavedRebarBar0>, Error> {
     let mut off = PCI_EXT_CAP_START;
+    let Ok(mut hdr) = p.pci_read_u32(off) else {
+        return Ok(None);
+    };
     for _ in 0..64 {
-        let hdr = p.pci_read_u32(off).ok()?;
         if hdr == 0 || hdr == u32::MAX {
-            return None;
+            return Ok(None);
         }
         let cap_id = (hdr & 0xffff) as u16;
         if cap_id == PCI_EXT_CAP_ID_REBAR {
-            let ctrl0 = p.pci_read_u32(off + 8).ok()?;
+            let ctrl0 = p.pci_read_u32(off + 8)?;
             let num_bars = ((ctrl0 >> 5) & 0x7).clamp(1, 6);
             for i in 0..num_bars {
                 let ctrl_off = off + 8 + (i as u16) * 8;
-                let ctrl = p.pci_read_u32(ctrl_off).ok()?;
+                let ctrl = p.pci_read_u32(ctrl_off)?;
                 if (ctrl & 0x7) == 0 {
-                    return Some(SavedRebarBar0 {
+                    return Ok(Some(SavedRebarBar0 {
                         ctrl_offset: ctrl_off,
                         ctrl,
-                    });
+                    }));
                 }
             }
-            return None;
+            return Ok(None);
         }
         let next = ((hdr >> 20) & 0xffc) as u16;
         if next < PCI_EXT_CAP_START || next == off {
-            return None;
+            return Ok(None);
         }
         off = next;
+        hdr = p.pci_read_u32(off)?;
     }
-    None
+    Ok(None)
 }
 
 fn rebar_bar_size_bytes(ctrl: u32) -> u64 {
