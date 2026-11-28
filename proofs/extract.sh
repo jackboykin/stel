@@ -1,6 +1,6 @@
 #!/bin/sh
-# Writes the core's proved functions as Lean, through charon and aeneas at one
-# pinned revision:
+# Writes the core's proved functions as Lean, through charon and aeneas at the
+# revision whose Lean library proofs/lakefile.toml requires:
 #
 #   proofs/extract.sh           writes proofs/Stel/Core/{Types,Funs}.lean
 #   proofs/extract.sh --check   fails unless those files are what it would write
@@ -8,7 +8,8 @@
 # What is proved is what is named here: each function below, and whatever it calls.
 set -eu
 cd "$(dirname "$0")/.."
-aeneas=github:AeneasVerif/aeneas/b434e6e83413c88a359dd15a2068885ccc4744c2
+rev=$(python3 -c 'import tomllib; [r] = [r["rev"] for r in tomllib.load(open("proofs/lakefile.toml", "rb"))["require"] if r["name"] == "aeneas"]; print(r)')
+aeneas=github:AeneasVerif/aeneas/$rev
 bitmap=crate::core_root::mem::BlockAllocator
 from=
 for f in new init reserve_range alloc_block alloc_contiguous free_block is_used free_blocks free_bytes; do
