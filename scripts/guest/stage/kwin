@@ -1,5 +1,6 @@
-# A guest stage: kwin_wayland from the host's system on its virtual backend,
-# compositing through zink on the drm icd over the render node, with no kms.
+# A guest stage: kwin_wayland from the host's system on its virtual backend
+# (or $backend), compositing through zink on the drm icd over the render
+# node, with no kms (or $mesa_driver, judged by $compositing and $renderer).
 # Its session shows wl-fill's picture, from shared memory unless $through
 # says otherwise (kwin-egl), and screenshots it, unless $session names
 # another (plasma), which $act may give more to do (tour). The stage passes if kwin composites with OpenGL ES on
@@ -24,16 +25,18 @@ with-stel env PATH="/bin:$s/bin" HOME=/tmp/home XDG_RUNTIME_DIR=/tmp/xdg \
   XDG_DATA_DIRS="$s/share" XDG_CONFIG_DIRS="$s/etc/xdg" \
   QT_PLUGIN_PATH="$s/lib/qt-6/plugins" QML2_IMPORT_PATH="$s/lib/qt-6/qml" \
   LD_LIBRARY_PATH=/lib STEL_UNPROVEN=1 VK_DRIVER_FILES=/etc/stel_icd.json \
-  MESA_LOADER_DRIVER_OVERRIDE=zink MESA_SHADER_CACHE_DISABLE=1 \
+  MESA_LOADER_DRIVER_OVERRIDE="${mesa_driver:-zink}" MESA_SHADER_CACHE_DISABLE=1 \
   __EGL_VENDOR_LIBRARY_FILENAMES=/etc/egl_mesa.json \
   QT_FORCE_STDERR_LOGGING=1 \
-  through="${through:-shm}" session="${session:-kwin-session}" act="${act:-}" out=/out sh -c '
+  through="${through:-shm}" session="${session:-kwin-session}" act="${act:-}" out=/out \
+  backend="${backend:---virtual --width 1280 --height 800}" \
+  compositing="${compositing:-OpenGL ES}" renderer="${renderer:-zink.*stel}" sh -c '
     # zink dumps what it is asked to (ZINK_DEBUG=spirv) where a process stands.
     mkdir -p /out/kwin && cd /out/kwin
-    dbus-run-session -- kwin_wayland --virtual --socket stel --width 1280 --height 800 \
+    dbus-run-session -- kwin_wayland $backend --socket stel \
       --exit-with-session "sh /stage/$session" > /out/kwin.log 2>&1 || exit 1
     grep -E "^(Compositing|OpenGL (renderer|version) string)" /out/support.txt
     cat /out/report.txt
-    grep -q "Compositing Type: OpenGL ES" /out/support.txt &&
-      grep -q "OpenGL renderer string: zink.*stel" /out/support.txt &&
+    grep -q "Compositing Type: $compositing\$" /out/support.txt &&
+      grep -q "OpenGL renderer string: $renderer" /out/support.txt &&
       [ "$(cat /out/judge.rc)" = 0 ]'
