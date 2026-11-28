@@ -803,7 +803,7 @@
           "OpCompositeConstruct", "OpCompositeExtract", "OpCompositeInsert", "OpConvertFToU",
           "OpConvertFToS", "OpConvertSToF", "OpConvertUToF", "OpUConvert", "OpSConvert",
           "OpFConvert", "OpBitcast", "OpSNegate", "OpFNegate", "OpIAdd", "OpFAdd", "OpISub",
-          "OpFSub", "OpIMul", "OpFMul", "OpUDiv", "OpSDiv", "OpFDiv", "OpUMod", "OpSRem", "OpSMod",
+          "OpFSub", "OpIMul", "OpFMul", "OpUDiv", "OpSDiv", "OpFDiv", "OpUMod", "OpSRem", "OpSMod", "OpFMod",
           "OpSelect", "OpLogicalEqual", "OpLogicalNotEqual", "OpLogicalOr", "OpLogicalAnd",
           "OpLogicalNot", "OpIEqual", "OpINotEqual", "OpUGreaterThan", "OpSGreaterThan",
           "OpUGreaterThanEqual", "OpSGreaterThanEqual", "OpULessThan", "OpSLessThan",

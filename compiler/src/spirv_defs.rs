@@ -66,6 +66,7 @@ pub const OPFDIV: u16 = 136;
 pub const OPUMOD: u16 = 137;
 pub const OPSREM: u16 = 138;
 pub const OPSMOD: u16 = 139;
+pub const OPFMOD: u16 = 141;
 pub const OPSELECT: u16 = 169;
 pub const OPLOGICALEQUAL: u16 = 164;
 pub const OPLOGICALNOTEQUAL: u16 = 165;

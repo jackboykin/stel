@@ -93,6 +93,16 @@ impl LowerCtx<'_> {
                 let rcp = self.un(blk, V, UnOp::Rcp, b);
                 self.bin(blk, V, BinOp::MulF, a, rcp)
             }
+            // a - b * floor(a / b), as SPIR-V defines it: the remainder
+            // takes the sign of b. The quotient is a times b's reciprocal,
+            // as a division is.
+            spv::OPFMOD => {
+                let rcp = self.un(blk, V, UnOp::Rcp, b);
+                let q = self.bin(blk, V, BinOp::MulF, a, rcp);
+                let whole = self.un(blk, V, UnOp::Floor, q);
+                let taken = self.bin(blk, V, BinOp::MulF, b, whole);
+                self.bin(blk, V, BinOp::SubF, a, taken)
+            }
             spv::OPLOGICALAND | spv::OPLOGICALOR => {
                 let bop = if op == spv::OPLOGICALAND {
                     BinOp::And
