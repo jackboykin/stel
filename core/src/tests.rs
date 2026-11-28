@@ -1262,6 +1262,34 @@ fn compute_barrier_matches_mesas_gfx12_sequence() {
     );
 }
 
+/// A RELEASE_MEM whose data select is none writes nothing, as the barrier
+/// packets' end-of-pipe event is: its address 0 is no write that faults.
+#[test]
+fn a_release_that_sends_no_data_writes_nothing() {
+    let mut card = Local::open(MockPlatform::new(false, false)).unwrap();
+    let mem = card.alloc(1, Blocks::Any, MemType::Nc).unwrap();
+    let queue = card.create_queue().unwrap();
+    let mut words = [0u32; 32];
+    let mut ib = Pm4Builder::new(&mut words);
+    ib.graphics_barrier().unwrap();
+    for (i, &dw) in ib.dwords().iter().enumerate() {
+        // SAFETY: `mem` is live and its cpu view spans its blocks.
+        unsafe { core::ptr::write_volatile(mem.cpu.cast::<u32>().add(i), dw) };
+    }
+    let before = card.device().platform().interrupts_raised();
+    let ibs = [IndirectBuffer {
+        va: mem.va,
+        dwords: ib.dwords().len() as u32,
+    }];
+    let seq = card.submit(&queue, &ibs).unwrap();
+    assert!(card.wait(&queue, seq, 1_000_000).unwrap());
+    let raised = card.device().platform().interrupts_raised() - before;
+    assert_eq!(raised, 1, "the fence's end of pipe, and no fault");
+    card.destroy_queue(queue).unwrap();
+    card.free(mem).unwrap();
+    card.close().unwrap();
+}
+
 #[test]
 fn gpu_write_to_ring_or_wptr_is_refused() {
     let mut dev = Device::bring_up(MockPlatform::new(false, false)).unwrap();

@@ -41,7 +41,8 @@ use super::super::pm4_defs::{
     PACKET3_WRITE_DATA,
 };
 use super::super::pm4_fields::{
-    PFP_INDIRECT_BUFFER_IB_SIZE, PFP_INDIRECT_BUFFER_INHERIT_VMID, PFP_RELEASE_MEM_INT_SEL,
+    PFP_INDIRECT_BUFFER_IB_SIZE, PFP_INDIRECT_BUFFER_INHERIT_VMID, PFP_RELEASE_MEM_DATA_SEL,
+    PFP_RELEASE_MEM_INT_SEL,
 };
 use super::super::psp::gfx_if_defs::{
     GFX_CMD_ID_AUTOLOAD_RLC, GFX_CMD_ID_FB_FW_RESERV_ADDR, GFX_CMD_ID_FB_FW_RESERV_EXT_ADDR,
@@ -1029,8 +1030,18 @@ impl OracleState {
                     else {
                         return rptr;
                     };
-                    if let Some(off) = self.gpu_at(root, fence_va, AMDGPU_PTE_WRITEABLE) {
-                        self.write_u64_vram(off, val);
+                    // DATA_SEL (AMD's gfx12 pm4 table): 0 writes nothing, 1
+                    // the low half, the rest the whole of what they send.
+                    let bytes = match field_get(data, PFP_RELEASE_MEM_DATA_SEL.1) {
+                        0 => 0,
+                        1 => 4,
+                        _ => 8,
+                    };
+                    if bytes > 0
+                        && let Some(off) = self.gpu_at(root, fence_va, AMDGPU_PTE_WRITEABLE)
+                    {
+                        let i = off as usize;
+                        self.vram[i..i + bytes].copy_from_slice(&val.to_le_bytes()[..bytes]);
                     }
                     if field_get(data, PFP_RELEASE_MEM_INT_SEL.1) != 0 {
                         self.ih_raise(
