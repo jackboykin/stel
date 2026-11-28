@@ -7,6 +7,7 @@ use stel_compiler::{PixelTailKey, compile_pixel_tail};
 use stel_core::error::{Error, ErrorKind};
 use stel_core::gc::v12_0_surface::{Dim, Surface, Tiling, layout};
 use stel_core::iface::{Blocks, IndirectBuffer, MemType, Queue as CoreQueue};
+use stel_core::pm4::Pm4Builder;
 
 use super::cmd::CommandBuffer;
 use super::handle::{
@@ -91,13 +92,32 @@ fn start_queue(dev: &Device) -> Result<(), VkResult> {
         return Err(VK_ERROR_DEVICE_LOST);
     }
     dev.free(ib);
-    Ok(())
+
+    let mut words = [0u32; 32];
+    let mut p = Pm4Builder::new(&mut words);
+    p.graphics_barrier().map_err(|e| {
+        report("building the drain", &e);
+        VK_ERROR_INITIALIZATION_FAILED
+    })?;
+    let drain = dev.alloc((p.dwords().len() * 4) as u64, PAGE)?;
+    // SAFETY: `drain` holds the barrier's words; it lives as the device does.
+    unsafe { write_words(drain.cpu, p.dwords()) };
+    dev.queue()
+        .drain
+        .set(IndirectBuffer {
+            va: drain.va,
+            dwords: p.dwords().len() as u32,
+        })
+        .map_err(|_| VK_ERROR_INITIALIZATION_FAILED)
 }
 
 pub(crate) struct Queue {
     pub shared: Arc<Shared>,
     pub handle: CoreQueue,
     last_seq: AtomicU64,
+    /// A buffer holding one barrier as `vkCmdPipelineBarrier` makes it of
+    /// every stage, which a submission that waits on a semaphore runs first.
+    drain: OnceLock<IndirectBuffer>,
 }
 
 impl Device {
@@ -222,6 +242,7 @@ pub(crate) unsafe extern "system" fn create_device(
         shared: Arc::clone(&shared),
         handle,
         last_seq: AtomicU64::new(0),
+        drain: OnceLock::new(),
     });
     let device = Device {
         shared,
@@ -525,7 +546,14 @@ unsafe fn submit_one(queue: &Queue, s: &VkSubmitInfo) -> Result<u64, VkResult> {
             sem.gpu_wait(value)?;
         }
 
-        let mut ibs = Vec::with_capacity(s.commandBufferCount as usize);
+        // Work after a semaphore's signal runs after the work before it, which
+        // consecutive submissions on one ring do not: the cp starts the next
+        // before the last has finished (`radv_queue.c`, the full flush
+        // preamble for a submission that waits).
+        let mut ibs = Vec::with_capacity(1 + s.commandBufferCount as usize);
+        if s.waitSemaphoreCount > 0 {
+            ibs.extend(queue.drain.get().copied());
+        }
         for i in 0..s.commandBufferCount as usize {
             let cb = dispatchable::<CommandBuffer>(*s.pCommandBuffers.add(i));
             let Some((va, dwords)) = cb.ib() else {
