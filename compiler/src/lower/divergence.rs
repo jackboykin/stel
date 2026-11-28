@@ -97,10 +97,22 @@ pub(super) fn analyze(spv: &SpvModule, f: &SpvFunc, tree: &Body) -> Divergence {
             .cloned()
             .unwrap_or_default();
         for inst in &b.insts {
-            if let Some(r) = inst.result
-                && let Some(slot) = w.def_loops.get_mut(r as usize)
+            let Some(r) = inst.result else { continue };
+            // An access chain is made in the loops its operands were made
+            // in: one of what every iteration shares is the same pointer
+            // whichever iteration a lane left at.
+            let made_in = if matches!(inst.opcode, spv::OPACCESSCHAIN | spv::OPINBOUNDSACCESSCHAIN)
             {
-                *slot = ls.clone();
+                (inst.operands.iter())
+                    .filter_map(|&o| w.def_loops.get(o as usize))
+                    .max_by_key(|l| l.len())
+                    .cloned()
+                    .unwrap_or_default()
+            } else {
+                ls.clone()
+            };
+            if let Some(slot) = w.def_loops.get_mut(r as usize) {
+                *slot = made_in;
             }
         }
     }

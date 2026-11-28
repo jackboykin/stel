@@ -5,6 +5,7 @@
 //! uniform and divergent and nested; `*_o.spv` are glslang's `-Os` builds
 //! of the same source, which reach the compiler as phis instead of variables.
 //! Rebuild them with `glslangValidator -V --target-env vulkan1.0 [-Os]`.
+//! `chainloop.spv` is assembled from `chainloop.spvasm` by `spirv-as`.
 
 use stel_compiler::{BindingDesc, BindingKind, PipelineLayoutDesc, SetLayoutDesc, compile_compute};
 use stel_sim::{Buffer, Dispatch, run_compute};
@@ -36,11 +37,19 @@ fn inputs() -> Vec<u32> {
         .collect()
 }
 
-/// Run `name` (and its `-Os` build) with push words `push`; `want` gives
-/// each lane's expected output from its input, `None` for an untouched lane.
+/// Run `name` and its `-Os` build with push words `push`; `want` gives
+/// each lane's expected output from its input.
 fn check(name: &str, push: [u32; 2], want: impl Fn(u32) -> u32) {
+    run(
+        &[format!("{name}.spv"), format!("{name}_o.spv")],
+        push,
+        want,
+    );
+}
+
+fn run(builds: &[String], push: [u32; 2], want: impl Fn(u32) -> u32) {
     let ia = inputs();
-    for spv in [format!("{name}.spv"), format!("{name}_o.spv")] {
+    for spv in builds {
         let path = format!("{}/tests/flow/{spv}", env!("CARGO_MANIFEST_DIR"));
         let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
         let words: Vec<u32> = bytes
@@ -225,5 +234,17 @@ fn local_array_written_and_read_by_running_indices() {
                 .wrapping_add(a[(x.wrapping_add(k) % 6) as usize][0])
                 .wrapping_add(a[(k % 6) as usize][1])
         })
+    });
+}
+
+#[test]
+fn pointers_made_in_a_loop_lanes_leave_apart_are_used_after_it() {
+    // zink's shape: the chains to a push word, a buffer's first word and
+    // the lane's own output are made in the loop's header, and only used
+    // once every lane has left.
+    let first = inputs()[0];
+    run(&["chainloop.spv".into()], [0, 40], |x| {
+        let s = (0..x & 7).fold(0u32, |s, k| s.wrapping_mul(3).wrapping_add(k));
+        s.wrapping_add(40).wrapping_add(first)
     });
 }
