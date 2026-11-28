@@ -48,6 +48,8 @@ pub const VK_KHR_ROBUSTNESS_2_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_robust
 pub const VK_KHR_ROBUSTNESS_2_SPEC_VERSION: u32 = 1;
 pub const VK_EXT_ROBUSTNESS_2_EXTENSION_NAME: &core::ffi::CStr = c"VK_EXT_robustness2";
 pub const VK_EXT_ROBUSTNESS_2_SPEC_VERSION: u32 = 1;
+pub const VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME: &core::ffi::CStr = c"VK_EXT_depth_clip_enable";
+pub const VK_EXT_DEPTH_CLIP_ENABLE_SPEC_VERSION: u32 = 1;
 pub const VK_KHR_BIND_MEMORY_2_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_bind_memory2";
 pub const VK_KHR_BIND_MEMORY_2_SPEC_VERSION: u32 = 1;
 pub const VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_get_memory_requirements2";
@@ -959,6 +961,22 @@ pub struct VkPhysicalDeviceRobustness2PropertiesKHR {
     pub pNext: *mut c_void,
     pub robustStorageBufferAccessSizeAlignment: u64,
     pub robustUniformBufferAccessSizeAlignment: u64,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPhysicalDeviceDepthClipEnableFeaturesEXT {
+    pub sType: VkStructureType,
+    pub pNext: *mut c_void,
+    pub depthClipEnable: u32,
+}
+pub type VkPipelineRasterizationDepthClipStateCreateFlagsEXT = u32;
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPipelineRasterizationDepthClipStateCreateInfoEXT {
+    pub sType: VkStructureType,
+    pub pNext: *const c_void,
+    pub flags: VkPipelineRasterizationDepthClipStateCreateFlagsEXT,
+    pub depthClipEnable: u32,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -2490,6 +2508,8 @@ pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES: VkS
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES: VkStructureType = 1000199000;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_KHR: VkStructureType = 1000286000;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_PROPERTIES_KHR: VkStructureType = 1000286001;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT: VkStructureType = 1000102000;
+pub const VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_DEPTH_CLIP_STATE_CREATE_INFO_EXT: VkStructureType = 1000102001;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES: VkStructureType = 1000044003;
 pub const VK_DESCRIPTOR_UPDATE_TEMPLATE_TYPE_DESCRIPTOR_SET: VkDescriptorUpdateTemplateType = 0;
 pub const VK_RESOLVE_MODE_SAMPLE_ZERO_BIT: VkResolveModeFlagBits = 1;
@@ -3582,6 +3602,7 @@ pub const EXTENSION_DEPENDS: &[(&str, &str)] = &[
     ("VK_KHR_external_semaphore", "VK_KHR_external_semaphore_capabilities"),
     ("VK_KHR_external_semaphore_fd", "VK_KHR_external_semaphore,VK_VERSION_1_1"),
     ("VK_KHR_descriptor_update_template", ""),
+    ("VK_EXT_depth_clip_enable", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_EXT_swapchain_colorspace", "VK_KHR_surface"),
     ("VK_KHR_create_renderpass2", "(VK_KHR_multiview+VK_KHR_maintenance2),VK_VERSION_1_1"),
     ("VK_KHR_maintenance2", ""),
@@ -4161,6 +4182,15 @@ const _: () = assert!(offset_of!(VkPhysicalDeviceRobustness2PropertiesKHR, sType
 const _: () = assert!(offset_of!(VkPhysicalDeviceRobustness2PropertiesKHR, pNext) == 8);
 const _: () = assert!(offset_of!(VkPhysicalDeviceRobustness2PropertiesKHR, robustStorageBufferAccessSizeAlignment) == 16);
 const _: () = assert!(offset_of!(VkPhysicalDeviceRobustness2PropertiesKHR, robustUniformBufferAccessSizeAlignment) == 24);
+const _: () = assert!(size_of::<VkPhysicalDeviceDepthClipEnableFeaturesEXT>() == 24);
+const _: () = assert!(offset_of!(VkPhysicalDeviceDepthClipEnableFeaturesEXT, sType) == 0);
+const _: () = assert!(offset_of!(VkPhysicalDeviceDepthClipEnableFeaturesEXT, pNext) == 8);
+const _: () = assert!(offset_of!(VkPhysicalDeviceDepthClipEnableFeaturesEXT, depthClipEnable) == 16);
+const _: () = assert!(size_of::<VkPipelineRasterizationDepthClipStateCreateInfoEXT>() == 24);
+const _: () = assert!(offset_of!(VkPipelineRasterizationDepthClipStateCreateInfoEXT, sType) == 0);
+const _: () = assert!(offset_of!(VkPipelineRasterizationDepthClipStateCreateInfoEXT, pNext) == 8);
+const _: () = assert!(offset_of!(VkPipelineRasterizationDepthClipStateCreateInfoEXT, flags) == 16);
+const _: () = assert!(offset_of!(VkPipelineRasterizationDepthClipStateCreateInfoEXT, depthClipEnable) == 20);
 const _: () = assert!(size_of::<VkExternalMemoryImageCreateInfo>() == 24);
 const _: () = assert!(offset_of!(VkExternalMemoryImageCreateInfo, sType) == 0);
 const _: () = assert!(offset_of!(VkExternalMemoryImageCreateInfo, pNext) == 8);

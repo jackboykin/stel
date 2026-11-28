@@ -11,6 +11,7 @@ use std::sync::OnceLock;
 
 use super::vk_defs::{
     FEATURE_STRUCTS, VK_ERROR_EXTENSION_NOT_PRESENT, VK_ERROR_FEATURE_NOT_PRESENT,
+    VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME, VK_EXT_DEPTH_CLIP_ENABLE_SPEC_VERSION,
     VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME, VK_EXT_EXTENDED_DYNAMIC_STATE_SPEC_VERSION,
     VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_SPEC_VERSION,
     VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME, VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_SPEC_VERSION,
@@ -44,6 +45,7 @@ use super::vk_defs::{
     VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_SWAPCHAIN_SPEC_VERSION,
     VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME, VK_KHR_TIMELINE_SEMAPHORE_SPEC_VERSION,
     VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME, VK_KHR_WAYLAND_SURFACE_SPEC_VERSION,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
@@ -51,9 +53,9 @@ use super::vk_defs::{
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_KHR,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES, VkBaseOutStructure, VkBool32,
-    VkDeviceCreateInfo, VkExtensionProperties, VkPhysicalDeviceDynamicRenderingFeatures,
-    VkPhysicalDeviceExtendedDynamicStateFeaturesEXT, VkPhysicalDeviceFeatures,
-    VkPhysicalDeviceFeatures2, VkPhysicalDeviceMaintenance5Features,
+    VkDeviceCreateInfo, VkExtensionProperties, VkPhysicalDeviceDepthClipEnableFeaturesEXT,
+    VkPhysicalDeviceDynamicRenderingFeatures, VkPhysicalDeviceExtendedDynamicStateFeaturesEXT,
+    VkPhysicalDeviceFeatures, VkPhysicalDeviceFeatures2, VkPhysicalDeviceMaintenance5Features,
     VkPhysicalDeviceMultiviewFeatures, VkPhysicalDeviceRobustness2FeaturesKHR,
     VkPhysicalDeviceTimelineSemaphoreFeatures, VkResult, VkStructureType,
 };
@@ -270,6 +272,11 @@ pub(crate) const DEVICE_EXTENSIONS: &[Extension] = &[
         Unproven,
     ),
     ext(
+        VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME,
+        VK_EXT_DEPTH_CLIP_ENABLE_SPEC_VERSION,
+        Proven,
+    ),
+    ext(
         VK_KHR_SWAPCHAIN_EXTENSION_NAME,
         VK_KHR_SWAPCHAIN_SPEC_VERSION,
         WSI,
@@ -303,7 +310,7 @@ pub(crate) fn features() -> VkPhysicalDeviceFeatures {
     f.independentBlend = on(Unproven);
     f.dualSrcBlend = on(Unproven);
     f.logicOp = on(Unproven);
-    f.depthClamp = on(Unproven);
+    f.depthClamp = on(Proven);
     f.depthBiasClamp = on(Unproven);
     f.depthBounds = on(Unproven);
     f.fillModeNonSolid = on(Unproven);
@@ -344,6 +351,12 @@ fn offered(ty: VkStructureType) -> Option<Vec<VkBool32>> {
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES => {
                 let mut v: VkPhysicalDeviceMaintenance5Features = core::mem::zeroed();
                 v.maintenance5 = on(Unproven);
+                bools(v)
+            }
+            // Whether depth is clipped, said apart from whether it is clamped.
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT => {
+                let mut v: VkPhysicalDeviceDepthClipEnableFeaturesEXT = core::mem::zeroed();
+                v.depthClipEnable = on(Proven);
                 bools(v)
             }
             // Null descriptors and null index buffers are zeros, which read

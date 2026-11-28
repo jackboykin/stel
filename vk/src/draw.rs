@@ -80,6 +80,7 @@ pub(crate) struct Raster {
     pub line_width: f32,
     pub depth_bias: bool,
     pub depth_clamp: bool,
+    pub depth_clip: bool,
     pub discard: bool,
     pub primitive_restart: bool,
 }
@@ -94,6 +95,7 @@ impl Default for Raster {
             line_width: 1.0,
             depth_bias: false,
             depth_clamp: false,
+            depth_clip: true,
             discard: false,
             primitive_restart: false,
         }
@@ -848,12 +850,12 @@ fn emit_raster(p: &mut Pm4Builder, ips: &IpTable, ra: &Raster) -> Result<(), Err
     );
     set(p, ips, r::PA_SC_LINE_STIPPLE_RESET, &[reset])?;
 
-    let clamp = ra.depth_clamp as u32;
+    let unclipped = !ra.depth_clip as u32;
     let fields = [
         (r::PA_CL_CLIP_CNTL_DX_CLIP_SPACE_DEF, 1),
         (r::PA_CL_CLIP_CNTL_DX_LINEAR_ATTR_CLIP_ENA, 1),
-        (r::PA_CL_CLIP_CNTL_ZCLIP_NEAR_DISABLE, clamp),
-        (r::PA_CL_CLIP_CNTL_ZCLIP_FAR_DISABLE, clamp),
+        (r::PA_CL_CLIP_CNTL_ZCLIP_NEAR_DISABLE, unclipped),
+        (r::PA_CL_CLIP_CNTL_ZCLIP_FAR_DISABLE, unclipped),
         (r::PA_CL_CLIP_CNTL_DX_RASTERIZATION_KILL, ra.discard as u32),
     ];
     let clip = fields.iter().fold(0, |m, &(f, v)| field_set(m, f, v));

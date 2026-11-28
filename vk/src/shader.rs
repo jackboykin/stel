@@ -26,17 +26,20 @@ use super::device::Device;
 use super::draw::{DrawState, Raster};
 use super::dynamic;
 use super::handle::{dispatchable, drop_handle, handle, new_handle, slice};
+use super::instance::find_in_chain;
 use super::memory::{Chunk, PAGE, write_words};
 use super::physical::{MAX_BOUND_SETS, MAX_PUSH_CONSTANT_BYTES};
 use super::vertex::VertexInput;
 use super::vk_defs::{
     VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_SCISSOR_WITH_COUNT, VK_DYNAMIC_STATE_VIEWPORT,
     VK_DYNAMIC_STATE_VIEWPORT_WITH_COUNT, VK_ERROR_UNKNOWN, VK_SHADER_STAGE_FRAGMENT_BIT,
-    VK_SHADER_STAGE_VERTEX_BIT, VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, VK_SUCCESS,
-    VkAllocationCallbacks, VkComputePipelineCreateInfo, VkDevice, VkGraphicsPipelineCreateInfo,
-    VkPipeline, VkPipelineCache, VkPipelineLayout, VkPipelineLayoutCreateInfo,
-    VkPipelineShaderStageCreateInfo, VkResult, VkShaderModule, VkShaderModuleCreateInfo,
-    VkStencilOpState,
+    VK_SHADER_STAGE_VERTEX_BIT,
+    VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_DEPTH_CLIP_STATE_CREATE_INFO_EXT,
+    VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, VK_SUCCESS, VkAllocationCallbacks,
+    VkComputePipelineCreateInfo, VkDevice, VkGraphicsPipelineCreateInfo, VkPipeline,
+    VkPipelineCache, VkPipelineLayout, VkPipelineLayoutCreateInfo,
+    VkPipelineRasterizationDepthClipStateCreateInfoEXT, VkPipelineShaderStageCreateInfo, VkResult,
+    VkShaderModule, VkShaderModuleCreateInfo, VkStencilOpState,
 };
 
 pub(crate) struct ShaderModule {
@@ -385,6 +388,14 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
             let mut bias = DepthBias::default();
             if let Some(rs) = info.pRasterizationState.as_ref() {
                 raster.depth_clamp = rs.depthClampEnable != 0;
+                // Depth is clipped unless it is clamped, where the pipeline
+                // does not say which (`VK_EXT_depth_clip_enable`).
+                let said = find_in_chain(
+                    rs.pNext.cast_mut(),
+                    VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_DEPTH_CLIP_STATE_CREATE_INFO_EXT,
+                )
+                .map(|s| &*s.cast::<VkPipelineRasterizationDepthClipStateCreateInfoEXT>());
+                raster.depth_clip = said.map_or(!raster.depth_clamp, |s| s.depthClipEnable != 0);
                 raster.discard = rs.rasterizerDiscardEnable != 0;
                 raster.polygon_mode = rs.polygonMode;
                 raster.cull = rs.cullMode;

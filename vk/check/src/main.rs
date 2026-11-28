@@ -52,16 +52,17 @@ use stel_vk_defs::{
     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER,
     VK_ERROR_OUT_OF_POOL_MEMORY, VK_ERROR_UNKNOWN, VK_EVENT_RESET, VK_EVENT_SET,
-    VK_EXT_ROBUSTNESS_2_EXTENSION_NAME, VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT,
-    VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT, VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT,
-    VK_FILTER_LINEAR, VK_FORMAT_D32_SFLOAT, VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_R8G8B8A8_SRGB,
-    VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R32_UINT, VK_FORMAT_R32G32_SFLOAT,
-    VK_FORMAT_R32G32B32A32_SFLOAT, VK_FORMAT_UNDEFINED, VK_FRONT_FACE_COUNTER_CLOCKWISE,
-    VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT,
-    VK_IMAGE_CREATE_EXTENDED_USAGE_BIT, VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT,
-    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-    VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED,
-    VK_IMAGE_TILING_LINEAR, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_TYPE_2D, VK_IMAGE_TYPE_3D,
+    VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME, VK_EXT_ROBUSTNESS_2_EXTENSION_NAME,
+    VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT, VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT,
+    VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT, VK_FILTER_LINEAR, VK_FORMAT_D32_SFLOAT,
+    VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_R8G8B8A8_UNORM,
+    VK_FORMAT_R32_UINT, VK_FORMAT_R32G32_SFLOAT, VK_FORMAT_R32G32B32A32_SFLOAT,
+    VK_FORMAT_UNDEFINED, VK_FRONT_FACE_COUNTER_CLOCKWISE, VK_IMAGE_ASPECT_COLOR_BIT,
+    VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_CREATE_EXTENDED_USAGE_BIT,
+    VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+    VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
+    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TILING_LINEAR,
+    VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_TYPE_2D, VK_IMAGE_TYPE_3D,
     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
     VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_VIEW_TYPE_2D,
     VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_INDEX_TYPE_UINT32, VK_KHR_BIND_MEMORY_2_EXTENSION_NAME,
@@ -102,6 +103,7 @@ use stel_vk_defs::{
     VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
     VK_STRUCTURE_TYPE_MEMORY_BARRIER, VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
     VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO,
@@ -118,6 +120,7 @@ use stel_vk_defs::{
     VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
     VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
     VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+    VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_DEPTH_CLIP_STATE_CREATE_INFO_EXT,
     VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
     VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
     VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
@@ -155,26 +158,27 @@ use stel_vk_defs::{
     VkInstance, VkInstanceCreateInfo, VkMemoryAllocateInfo, VkMemoryBarrier,
     VkMemoryDedicatedAllocateInfo, VkMemoryGetFdInfoKHR, VkMemoryPropertyFlags,
     VkMemoryRequirements, VkOffset2D, VkOffset3D, VkPhysicalDevice,
-    VkPhysicalDeviceDepthStencilResolveProperties, VkPhysicalDeviceDynamicRenderingFeatures,
-    VkPhysicalDeviceExternalBufferInfo, VkPhysicalDeviceExternalImageFormatInfo,
-    VkPhysicalDeviceFeatures2, VkPhysicalDeviceImageFormatInfo2,
-    VkPhysicalDeviceMaintenance5Features, VkPhysicalDeviceMemoryProperties,
-    VkPhysicalDeviceMultiviewFeatures, VkPhysicalDeviceProperties, VkPhysicalDeviceProperties2,
+    VkPhysicalDeviceDepthClipEnableFeaturesEXT, VkPhysicalDeviceDepthStencilResolveProperties,
+    VkPhysicalDeviceDynamicRenderingFeatures, VkPhysicalDeviceExternalBufferInfo,
+    VkPhysicalDeviceExternalImageFormatInfo, VkPhysicalDeviceFeatures, VkPhysicalDeviceFeatures2,
+    VkPhysicalDeviceImageFormatInfo2, VkPhysicalDeviceMaintenance5Features,
+    VkPhysicalDeviceMemoryProperties, VkPhysicalDeviceMultiviewFeatures,
+    VkPhysicalDeviceProperties, VkPhysicalDeviceProperties2,
     VkPhysicalDeviceRobustness2FeaturesKHR, VkPipeline, VkPipelineCacheCreateInfo,
     VkPipelineCacheHeaderVersionOne, VkPipelineColorBlendAttachmentState,
     VkPipelineColorBlendStateCreateInfo, VkPipelineDepthStencilStateCreateInfo,
     VkPipelineInputAssemblyStateCreateInfo, VkPipelineLayout, VkPipelineLayoutCreateInfo,
-    VkPipelineMultisampleStateCreateInfo, VkPipelineRasterizationStateCreateInfo,
-    VkPipelineRenderingCreateInfo, VkPipelineShaderStageCreateInfo, VkPipelineStageFlags,
-    VkPipelineVertexInputStateCreateInfo, VkPipelineViewportStateCreateInfo, VkPushConstantRange,
-    VkQueue, VkQueueFamilyProperties, VkRect2D, VkRenderPass, VkRenderPassBeginInfo,
-    VkRenderPassCreateInfo, VkRenderPassCreateInfo2, VkRenderPassMultiviewCreateInfo,
-    VkRenderingAttachmentInfo, VkRenderingInfo, VkResult, VkSamplerCreateInfo,
-    VkSemaphoreCreateInfo, VkSemaphoreSignalInfo, VkSemaphoreTypeCreateInfo, VkSemaphoreWaitInfo,
-    VkShaderModule, VkShaderModuleCreateInfo, VkShaderStageFlagBits, VkShaderStageFlags,
-    VkSubmitInfo, VkSubpassBeginInfo, VkSubpassDescription, VkSubpassDescription2,
-    VkSubpassDescriptionDepthStencilResolve, VkSubpassEndInfo, VkSubresourceLayout,
-    VkTimelineSemaphoreSubmitInfo, VkVertexInputAttributeDescription,
+    VkPipelineMultisampleStateCreateInfo, VkPipelineRasterizationDepthClipStateCreateInfoEXT,
+    VkPipelineRasterizationStateCreateInfo, VkPipelineRenderingCreateInfo,
+    VkPipelineShaderStageCreateInfo, VkPipelineStageFlags, VkPipelineVertexInputStateCreateInfo,
+    VkPipelineViewportStateCreateInfo, VkPushConstantRange, VkQueue, VkQueueFamilyProperties,
+    VkRect2D, VkRenderPass, VkRenderPassBeginInfo, VkRenderPassCreateInfo, VkRenderPassCreateInfo2,
+    VkRenderPassMultiviewCreateInfo, VkRenderingAttachmentInfo, VkRenderingInfo, VkResult,
+    VkSamplerCreateInfo, VkSemaphoreCreateInfo, VkSemaphoreSignalInfo, VkSemaphoreTypeCreateInfo,
+    VkSemaphoreWaitInfo, VkShaderModule, VkShaderModuleCreateInfo, VkShaderStageFlagBits,
+    VkShaderStageFlags, VkSubmitInfo, VkSubpassBeginInfo, VkSubpassDescription,
+    VkSubpassDescription2, VkSubpassDescriptionDepthStencilResolve, VkSubpassEndInfo,
+    VkSubresourceLayout, VkTimelineSemaphoreSubmitInfo, VkVertexInputAttributeDescription,
     VkVertexInputBindingDescription, VkViewport, VkWriteDescriptorSet,
 };
 
@@ -202,6 +206,8 @@ struct Vk {
     dynamic_rendering: bool,
     maintenance5: bool,
     null_descriptor: bool,
+    depth_clamp: bool,
+    depth_clip: bool,
 }
 
 impl Vk {
@@ -250,7 +256,8 @@ const INSTANCE_EXTENSIONS: [&CStr; 2] = [
     VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME,
     VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME,
 ];
-const DEVICE_EXTENSIONS: [&CStr; 16] = [
+const DEVICE_EXTENSIONS: [&CStr; 17] = [
+    VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME,
     VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME,
     VK_KHR_MULTIVIEW_EXTENSION_NAME,
     VK_KHR_MAINTENANCE_1_EXTENSION_NAME,
@@ -415,6 +422,8 @@ fn run() -> Result<u32, String> {
         dynamic_rendering: false,
         maintenance5: false,
         null_descriptor: false,
+        depth_clamp: false,
+        depth_clip: false,
     };
     // SAFETY: every call below follows the Vulkan API with valid arguments.
     unsafe { exercise(&mut vk, &opts) }
@@ -529,9 +538,12 @@ unsafe fn exercise(vk: &mut Vk, opts: &RunOpts) -> Result<u32, String> {
         m5.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES;
         let mut rb: VkPhysicalDeviceRobustness2FeaturesKHR = core::mem::zeroed();
         rb.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_KHR;
+        let mut dc: VkPhysicalDeviceDepthClipEnableFeaturesEXT = core::mem::zeroed();
+        dc.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT;
         mv.pNext = (&raw mut dr).cast();
         dr.pNext = (&raw mut m5).cast();
         m5.pNext = (&raw mut rb).cast();
+        rb.pNext = (&raw mut dc).cast();
         let mut f2: VkPhysicalDeviceFeatures2 = core::mem::zeroed();
         f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
         f2.pNext = (&raw mut mv).cast();
@@ -543,12 +555,17 @@ unsafe fn exercise(vk: &mut Vk, opts: &RunOpts) -> Result<u32, String> {
         vk.null_descriptor = rb.nullDescriptor != 0
             && (vk.has(VK_KHR_ROBUSTNESS_2_EXTENSION_NAME)
                 || vk.has(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME));
+        vk.depth_clip = dc.depthClipEnable != 0 && vk.has(VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME);
+        vk.depth_clamp = f2.features.depthClamp != 0;
+        let mut core_features: VkPhysicalDeviceFeatures = core::mem::zeroed();
+        core_features.depthClamp = f2.features.depthClamp;
         let mut features: *mut VkBaseOutStructure = null_mut();
         for (s, on) in [
             ((&raw mut mv).cast::<VkBaseOutStructure>(), vk.multiview),
             ((&raw mut dr).cast(), vk.dynamic_rendering),
             ((&raw mut m5).cast(), vk.maintenance5),
             ((&raw mut rb).cast(), vk.null_descriptor),
+            ((&raw mut dc).cast(), vk.depth_clip),
         ] {
             if on {
                 (*s).pNext = features;
@@ -575,7 +592,7 @@ unsafe fn exercise(vk: &mut Vk, opts: &RunOpts) -> Result<u32, String> {
             ppEnabledLayerNames: null(),
             enabledExtensionCount: names.len() as u32,
             ppEnabledExtensionNames: names.as_ptr(),
-            pEnabledFeatures: null(),
+            pEnabledFeatures: &core_features,
         };
         vk_ok(
             cmd!(vk, PFN_vkCreateDevice)(phys, &dci, null(), &mut vk.device),
@@ -2510,6 +2527,66 @@ unsafe fn graphics_scenes(vk: &Vk, opts: &RunOpts) -> Result<u32, String> {
             destroy_pipe(vk, pipe);
         }
 
+        // A triangle wholly beyond the far plane is clipped away, unless
+        // depth is clamped or the pipeline says it is not clipped; one that
+        // says both clips what it clamps (`VK_EXT_depth_clip_enable`).
+        let beyond = [
+            ("beyond_far", false, None, false),
+            ("beyond_far_clamped", true, None, true),
+            ("beyond_far_clamped_and_clipped", true, Some(true), false),
+            ("beyond_far_not_clipped", false, Some(false), true),
+        ];
+        for (name, clamp, clip, shown) in beyond {
+            if (clamp && !vk.depth_clamp) || (clip.is_some() && !vk.depth_clip) {
+                continue;
+            }
+            let said = VkPipelineRasterizationDepthClipStateCreateInfoEXT {
+                sType: VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_DEPTH_CLIP_STATE_CREATE_INFO_EXT,
+                pNext: null(),
+                flags: 0,
+                depthClipEnable: clip.unwrap_or(false) as u32,
+            };
+            let mut rs: VkPipelineRasterizationStateCreateInfo = core::mem::zeroed();
+            rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+            rs.pNext = clip.map_or(null(), |_| (&raw const said).cast());
+            rs.depthClampEnable = clamp as u32;
+            rs.polygonMode = VK_POLYGON_MODE_FILL;
+            rs.cullMode = VK_CULL_MODE_NONE;
+            rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+            rs.lineWidth = 1.0;
+            let shaders = [spv!("tri_depth.vert"), spv!("tri_depth.frag")];
+            let pipe = graphics_pipeline(vk, rp_lin, shaders, 32, &[], &[], &|ci| {
+                ci.pRasterizationState = &rs;
+            })?;
+            let both = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+            let tri: [f32; 8] = [
+                ORANGE[0], ORANGE[1], ORANGE[2], ORANGE[3], 1.5, 1.5, 1.5, 0.0,
+            ];
+            lin.poison();
+            let ok = execute(vk, &|| {
+                open(rp_lin, fb_lin, &[clear_color(SCENE1_CLEAR)], &pipe);
+                push(vk, pipe.layout, both, &tri);
+                cmd!(vk, PFN_vkCmdDraw)(cb, 3, 1, 0, 0);
+                close();
+            })
+            .map_err(|e| format!("{name}: {e}"))?;
+            check(ok, &format!("{name} finishes"), &mut failures);
+            if ok {
+                // `tri_depth.vert`'s corners in the framebuffer.
+                let corners = [[6.4, 9.6], [57.6, 25.6], [25.6, 57.6]];
+                let want = |x, y| {
+                    let inside = within(corners, x, y)?;
+                    Some(if shown && inside {
+                        ORANGE
+                    } else {
+                        SCENE1_CLEAR
+                    })
+                };
+                judged(name, [W, H], &read_linear(), &want, &mut failures);
+            }
+            destroy_pipe(vk, pipe);
+        }
+
         {
             let depth = VK_FORMAT_D32_SFLOAT;
             let usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
@@ -2949,6 +3026,21 @@ unsafe fn graphics_scenes(vk: &Vk, opts: &RunOpts) -> Result<u32, String> {
         free_target(vk, lin);
     }
     Ok(failures)
+}
+
+/// Whether pixel (x, y)'s centre is inside a triangle given by its corners in
+/// the framebuffer, or nothing where the centre is too near an edge to say
+/// without the tie rule (`primsrast.adoc`, polygon rasterization).
+fn within(corners: [[f32; 2]; 3], x: usize, y: usize) -> Option<bool> {
+    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+    let sides: [f32; 3] = core::array::from_fn(|i| {
+        let ([ax, ay], [bx, by]) = (corners[i], corners[(i + 1) % 3]);
+        (bx - ax) * (py - ay) - (by - ay) * (px - ax)
+    });
+    if sides.iter().any(|s| s.abs() < 1e-2) {
+        return None;
+    }
+    Some(sides.iter().all(|&s| s > 0.0) || sides.iter().all(|&s| s < 0.0))
 }
 
 /// Judge a picture of 8-bit rgba rows against the spec's image, `want` at
