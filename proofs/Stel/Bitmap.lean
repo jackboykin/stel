@@ -4,7 +4,13 @@ as aeneas reads it into `Stel/Core/Funs.lean`, keeps every line.
 
 `f a = ok r` says the call returns `r`: it does not panic and it ends. A
 refusal's kind is promised too, since the hosts tell kinds apart as errnos and
-Vulkan results. -/
+Vulkan results.
+
+What it asks of callers: a bitmap made by `new` and changed only through these
+calls, which keep it sound; and a block freed only by the one it was handed
+to. The bitmap does not know who holds a block: `free_block` frees any block
+below the total, one reserved or one handed to another, and does nothing to a
+block already free. -/
 import Stel.Core.Funs
 open Aeneas Aeneas.Std Result
 open stel_core.core_root.mem (BlockAllocator)
