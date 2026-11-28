@@ -364,7 +364,8 @@ theorem trailing_zeros_spec (x : U64) (hx : x ≠ 0#u64) :
   exact ht
 
 @[step]
-theorem exhausted_spec (a : BlockAllocator) (n : U32) : exhausted a n ⦃ _ => True ⦄ := by
+theorem exhausted_spec (a : BlockAllocator) (n : U32) :
+    exhausted a n ⦃ e => e.kind = .OutOfVram ⦄ := by
   unfold exhausted stel_core.core_root.error.ErrorKind.at stel_core.core_root.error.Error.impl.want
   simp [stel_core.U8.Insts.Stel_coreCore_rootErrorWord.word,
     stel_core.U32.Insts.Stel_coreCore_rootErrorWord.word]
@@ -375,7 +376,7 @@ theorem alloc_block_loop_spec (a : BlockAllocator) (h : sound a) (w : Usize)
       match r with
       | Ok b => free a b.val ∧
         becomes a ⟨a.total_blocks, fb, bm⟩ fun c => free a c ∧ c ≠ b.val
-      | Err _ => fb = a.free_blocks ∧ bm = a.bitmap ∧ ∀ c, ¬free a c ⦄ := by
+      | Err e => e.kind = .OutOfVram ∧ fb = a.free_blocks ∧ bm = a.bitmap ∧ ∀ c, ¬free a c ⦄ := by
   unfold alloc_block_loop
   apply loop.spec_decr_nat (measure := fun (w : Usize) => 256 - w.val)
     (inv := fun (w : Usize) => ∀ c, c < w.val * 64 → ¬free a c)
@@ -435,8 +436,8 @@ theorem alloc_block_loop_spec (a : BlockAllocator) (h : sound a) (w : Usize)
           rw [← hinv, hz', hb] at this
           simp at this
     · rename_i hge
-      step as ⟨e⟩
-      intro c hc
+      step as ⟨e, he⟩
+      refine ⟨he, fun c hc => ?_⟩
       have := hc.1
       unfold capacity at this
       exact hw c (by scalar_tac) hc
@@ -446,19 +447,19 @@ theorem alloc_block_spec (a : BlockAllocator) (h : sound a) :
     alloc_block a ⦃ r a' =>
       match r with
       | Ok b => free a b.val ∧ becomes a a' fun c => free a c ∧ c ≠ b.val
-      | Err _ => a' = a ∧ ∀ c, ¬free a c ⦄ := by
+      | Err e => e.kind = .OutOfVram ∧ a' = a ∧ ∀ c, ¬free a c ⦄ := by
   unfold alloc_block
   split
   · rename_i h0
-    step as ⟨e⟩
-    intro c hc
+    step as ⟨e, he⟩
+    refine ⟨he, fun c hc => ?_⟩
     have : {b | free a b}.ncard = 0 := by rw [← h.count]; scalar_tac
     rw [Set.ncard_eq_zero (free_finite a)] at this
     exact this.subset hc
   · step with alloc_block_loop_spec a h 0#usize (fun c hc => by simp at hc) as ⟨r, fb, bm, hr⟩
     cases r with
     | Ok b => exact hr
-    | Err e => obtain ⟨rfl, rfl, hn⟩ := hr; exact ⟨rfl, hn⟩
+    | Err e => obtain ⟨hk, rfl, rfl, hn⟩ := hr; exact ⟨hk, rfl, hn⟩
 
 /-! Free blocks in a row. -/
 
@@ -473,7 +474,7 @@ theorem alloc_contiguous_loop_spec (a : BlockAllocator) (h : sound a) (n : U32) 
       match r with
       | Ok b => (∀ c, b.val ≤ c → c < b.val + n.val → free a c) ∧
         becomes a a' fun c => free a c ∧ ¬(b.val ≤ c ∧ c < b.val + n.val)
-      | Err _ => a' = a ∧ ∀ s, ∃ c, s ≤ c ∧ c < s + n.val ∧ ¬free a c ⦄ := by
+      | Err e => e.kind = .OutOfVram ∧ a' = a ∧ ∀ s, ∃ c, s ≤ c ∧ c < s + n.val ∧ ¬free a c ⦄ := by
   unfold alloc_contiguous_loop0
   have hcap := h.total
   unfold capacity at hcap
@@ -545,8 +546,8 @@ theorem alloc_contiguous_loop_spec (a : BlockAllocator) (h : sound a) (n : U32) 
             · exact ⟨it.start.val - rl.val - 1, by omega, by omega, hmax (by omega)⟩
     · obtain ⟨rfl, hst'⟩ := hnx
       simp only
-      step as ⟨e⟩
-      intro s
+      step as ⟨e, he⟩
+      refine ⟨he, fun s => ?_⟩
       by_cases hs : s + n.val ≤ it.start.val
       · exact hwin s hs
       · exact ⟨max s a.total_blocks.val, by omega, by omega,
@@ -567,7 +568,8 @@ theorem alloc_contiguous_spec (a : BlockAllocator) (n : U32) (h : sound a) :
       match r with
       | Ok b => 0 < n.val ∧ (∀ c, b.val ≤ c → c < b.val + n.val → free a c) ∧
         becomes a a' fun c => free a c ∧ ¬(b.val ≤ c ∧ c < b.val + n.val)
-      | Err _ => a' = a ∧ (n.val = 0 ∨ ∀ s, ∃ c, s ≤ c ∧ c < s + n.val ∧ ¬free a c) ⦄ := by
+      | Err e => a' = a ∧ if n.val = 0 then e.kind = .InvalidArgument
+        else e.kind = .OutOfVram ∧ ∀ s, ∃ c, s ≤ c ∧ c < s + n.val ∧ ¬free a c ⦄ := by
   unfold alloc_contiguous
   split
   · rename_i h0
@@ -584,11 +586,17 @@ theorem alloc_contiguous_spec (a : BlockAllocator) (n : U32) (h : sound a) :
       refine ⟨by scalar_tac, fun c h1 h2 => ?_, hs, ht, fun c => (hc c).trans ?_⟩
       · rw [show c = b.val by scalar_tac]; exact hf
       · exact and_congr_right fun _ => by scalar_tac
-    | Err e => exact ⟨hr.1, Or.inr fun s => ⟨s, le_rfl, by scalar_tac, hr.2 s⟩⟩
+    | Err e =>
+      obtain ⟨hk, rfl, hn⟩ := hr
+      refine ⟨rfl, ?_⟩
+      simp only [show n.val ≠ 0 by scalar_tac, ↓reduceIte]
+      exact ⟨hk, fun s => ⟨s, le_rfl, by scalar_tac, hn s⟩⟩
   split
   · rename_i h0 h1 h2
-    step as ⟨e⟩
-    refine Or.inr fun s => ?_
+    step as ⟨e, he⟩
+    show if n.val = 0 then _ else _
+    simp only [show n.val ≠ 0 by scalar_tac, ↓reduceIte]
+    refine ⟨he, fun s => ?_⟩
     by_contra hc
     have := window_count a h s n.val fun c h1 h2 => by
       by_contra hf; exact hc ⟨c, h1, h2, hf⟩
@@ -597,7 +605,11 @@ theorem alloc_contiguous_spec (a : BlockAllocator) (n : U32) (h : sound a) :
     step with alloc_contiguous_loop_spec a h n (by scalar_tac) as ⟨r, a', hr⟩
     cases r with
     | Ok b => exact ⟨by scalar_tac, hr.1, hr.2⟩
-    | Err e => exact ⟨hr.1, Or.inr hr.2⟩
+    | Err e =>
+      obtain ⟨hk, rfl, hn⟩ := hr
+      refine ⟨rfl, ?_⟩
+      simp only [show n.val ≠ 0 by scalar_tac, ↓reduceIte]
+      exact ⟨hk, hn⟩
 
 /-! A fresh bitmap. -/
 
@@ -677,7 +689,7 @@ theorem init_spec (a : BlockAllocator) (bytes : U64) :
       match r with
       | Ok _ => 0 < n ∧ n ≤ capacity ∧ sound a' ∧ a'.total_blocks.val = n ∧
         ∀ b, free a' b ↔ b < n
-      | Err _ => a' = a ∧ (n = 0 ∨ capacity < n) ⦄ := by
+      | Err e => a' = a ∧ e.kind = .UnsupportedHardware ∧ (n = 0 ∨ capacity < n) ⦄ := by
   unfold init
   simp only [stel_core.core_root.error.ErrorKind.at,
     stel_core.core_root.error.Error.impl.want,
@@ -702,7 +714,7 @@ theorem init_spec (a : BlockAllocator) (bytes : U64) :
     split
     · rename_i h1
       simp only [WP.spec_ok]
-      refine ⟨rfl, Or.inr ?_⟩
+      refine ⟨rfl, rfl, Or.inr ?_⟩
       rw [hn]; unfold capacity; scalar_tac
     · rename_i h1
       have hb1 : blocks.val ≤ 16384 := by scalar_tac
@@ -727,7 +739,8 @@ theorem init_spec (a : BlockAllocator) (bytes : U64) :
             | Ok _ => 0 < bytes.val / blockBytes ∧ bytes.val / blockBytes ≤ capacity ∧
               sound a' ∧ a'.total_blocks.val = bytes.val / blockBytes ∧
               ∀ b, free a' b ↔ b < bytes.val / blockBytes
-            | Err _ => a' = a ∧ (bytes.val / blockBytes = 0 ∨ capacity < bytes.val / blockBytes) ⦄ := by
+            | Err e => a' = a ∧ e.kind = .UnsupportedHardware ∧
+              (bytes.val / blockBytes = 0 ∨ capacity < bytes.val / blockBytes) ⦄ := by
         intro a2 hbits
         have htv : (UScalar.cast UScalarTy.U32 blocks).val = blocks.val := by
           rw [UScalar.cast_val_eq]
