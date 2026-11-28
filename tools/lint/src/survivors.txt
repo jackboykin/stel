@@ -28,7 +28,7 @@
 1 core/src/device.rs: replace Device<P>::fault_held -> bool with true
 1 core/src/device.rs: replace Device<P>::flush_hdp with ()
 1 core/src/device.rs: replace dump_bringup_error with ()
-3 core/src/device.rs: replace || with && in Device<P>::bring_up_body
+2 core/src/device.rs: replace || with && in Device<P>::bring_up_body
 1 core/src/discovery.rs: replace != with == in discover_device
 2 core/src/discovery.rs: replace & with ^ in discover_device
 1 core/src/discovery.rs: replace & with ^ in parse_die
@@ -66,7 +66,6 @@
 1 core/src/fw.rs: replace || with && in CommonHeader::parse
 1 core/src/fw.rs: replace || with && in PspPackage::parse
 1 core/src/gc/v12_0.rs: delete ! in apply_golden_table
-1 core/src/gc/v12_0.rs: delete ! in set_cp_halt
 1 core/src/gc/v12_0.rs: replace != with == in read_conformant_trunc_coord
 1 core/src/gc/v12_0.rs: replace != with == in wait_rlc_autoload
 1 core/src/gc/v12_0.rs: replace & with | in apply_golden_table
