@@ -119,12 +119,12 @@
 12 core/src/gc/v12_0_surface.rs: replace || with && in layout
 1 core/src/gmc/v12_0.rs: replace != with == in fault_held
 1 core/src/gmc/v12_0.rs: replace != with == in flush_hub_tlb
-3 core/src/gmc/v12_0.rs: replace & with ^ in flush_hub_tlb
+2 core/src/gmc/v12_0.rs: replace & with ^ in flush_hub_tlb
 4 core/src/gmc/v12_0.rs: replace & with | in flush_hub_tlb
 1 core/src/gmc/v12_0.rs: replace - with / in flush_gfxhub_tlb
 2 core/src/gmc/v12_0.rs: replace << with >> in dump_hub_fault
 1 core/src/gmc/v12_0.rs: replace == with != in dump_hub_fault
-2 core/src/gmc/v12_0.rs: replace == with != in flush_hub_tlb
+1 core/src/gmc/v12_0.rs: replace == with != in flush_hub_tlb
 2 core/src/gmc/v12_0.rs: replace >> with << in init_gfxhub_apertures
 1 core/src/gmc/v12_0.rs: replace >> with << in init_gfxhub_contexts
 2 core/src/gmc/v12_0.rs: replace >> with << in init_mmhub_apertures
@@ -158,9 +158,7 @@
 2 core/src/ih/v7_0.rs: replace & with ^ in IrqHandler::poll
 2 core/src/ih/v7_0.rs: replace & with | in IrqHandler::poll
 1 core/src/ih/v7_0.rs: replace && with || in IrqEvent::is_gfx_vm_fault
-2 core/src/ih/v7_0.rs: replace + with * in IrqHandler::poll
-1 core/src/ih/v7_0.rs: replace + with - in IrqHandler::poll
-1 core/src/ih/v7_0.rs: replace > with == in IrqHandler::poll
+1 core/src/ih/v7_0.rs: replace + with * in IrqHandler::poll
 1 core/src/ih/v7_0.rs: replace > with >= in IrqHandler::poll
 2 core/src/ih/v7_0.rs: replace >> with << in IrqHandler::poll
 1 core/src/ih/v7_0.rs: replace >> with << in program_ih_ring_regs
@@ -170,7 +168,6 @@
 1 core/src/mes/v12_0.rs: replace - with / in init_pipe_mqd
 1 core/src/mes/v12_0.rs: replace / with % in init_pipe_mqd
 1 core/src/mes/v12_0.rs: replace / with * in init_pipe_mqd
-1 core/src/mes/v12_0.rs: replace < with > in MesContext::submit_and_poll
 1 core/src/mes/v12_0.rs: replace << with >> in init_pipe_mqd
 1 core/src/mes/v12_0.rs: replace > with == in MesContext::submit_and_poll
 1 core/src/mes/v12_0.rs: replace > with >= in MesContext::submit_and_poll
@@ -247,7 +244,6 @@
 1 core/src/psp/v14_0.rs: replace + with - in PspContext::submit_cmd
 1 core/src/psp/v14_0.rs: replace / with * in PspContext::submit_cmd
 1 core/src/psp/v14_0.rs: replace << with >> in PspContext::query_one_fw_reserve
-1 core/src/psp/v14_0.rs: replace == with != in PspContext::submit_cmd
 1 core/src/psp/v14_0.rs: replace > with == in PspContext::load_ip_fw
 1 core/src/psp/v14_0.rs: replace > with >= in PspContext::load_ip_fw
 1 core/src/psp/v14_0.rs: replace >= with < in PspContext::query_fw_reserves
@@ -262,7 +258,6 @@
 2 core/src/smu/v14_0_2.rs: replace & with | in find_rebar_bar0
 1 core/src/smu/v14_0_2.rs: replace & with | in init_and_enable_dpm
 1 core/src/smu/v14_0_2.rs: replace & with | in mode1_reset
-1 core/src/smu/v14_0_2.rs: replace && with || in SmuState::send_msg_allow_prereq
 1 core/src/smu/v14_0_2.rs: replace && with || in query_and_unclamp_clock
 1 core/src/smu/v14_0_2.rs: replace && with || in wait_valid_memsize
 1 core/src/smu/v14_0_2.rs: replace * with / in find_rebar_bar0
@@ -274,18 +269,15 @@
 1 core/src/smu/v14_0_2.rs: replace < with > in verify_vram_bar_spans
 5 core/src/smu/v14_0_2.rs: replace << with >> in init_and_enable_dpm
 1 core/src/smu/v14_0_2.rs: replace << with >> in wait_valid_memsize
-2 core/src/smu/v14_0_2.rs: replace == with != in SmuState::send_msg_allow_prereq
+1 core/src/smu/v14_0_2.rs: replace == with != in SmuState::send_msg_allow_prereq
 1 core/src/smu/v14_0_2.rs: replace == with != in find_rebar_bar0
 1 core/src/smu/v14_0_2.rs: replace == with != in mode1_reset
-1 core/src/smu/v14_0_2.rs: replace > with == in rebar_bar_size_bytes
 1 core/src/smu/v14_0_2.rs: replace > with >= in query_and_unclamp_clock
 1 core/src/smu/v14_0_2.rs: replace > with >= in rebar_bar_size_bytes
 1 core/src/smu/v14_0_2.rs: replace >> with << in find_pcie_cap
 2 core/src/smu/v14_0_2.rs: replace >> with << in find_rebar_bar0
 1 core/src/smu/v14_0_2.rs: replace dump_regs with ()
 1 core/src/smu/v14_0_2.rs: replace match guard e.kind == ErrorKind::SmuFailed && e.read == PPSMC_RESULT_CMDREJECTEDPREREQ as u64 with false in SmuState::send_msg_allow_prereq
-1 core/src/smu/v14_0_2.rs: replace match guard e.kind == ErrorKind::SmuFailed && e.read == PPSMC_RESULT_CMDREJECTEDPREREQ as u64 with true in SmuState::send_msg_allow_prereq
-1 core/src/smu/v14_0_2.rs: replace wait_nonzero -> u32 with 1
 1 core/src/smu/v14_0_2.rs: replace wait_valid_memsize -> Result<u64, Error> with Ok(0)
 1 core/src/smu/v14_0_2.rs: replace wait_valid_memsize -> Result<u64, Error> with Ok(1)
 1 core/src/smu/v14_0_2.rs: replace | with & in dump_regs
