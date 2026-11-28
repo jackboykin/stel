@@ -1,0 +1,42 @@
+# A guest stage: what the kernel adds to stel's stack. For each step, the
+# deepest stack any task reached while it ran, by ftrace's stack tracer, and
+# the trace of it in /out/<step>.trace: every frame with its size and its
+# depth, so one trace shows the kernel above stel, stel, and the kernel below.
+# It wants a kernel with the stack tracer and without kasan, which pads every
+# frame and doubles the stack: the host's own, not the debug guest's. The
+# programs run once unmeasured first, so reading them over 9p is not the peak.
+t=/sys/kernel/tracing
+[ -e $t/stack_max_size ] || mount -t tracefs trace $t || exit 1
+bad=0
+step() {
+  name=$1
+  shift
+  echo 0 > $t/stack_max_size
+  echo 1 > /proc/sys/kernel/stack_tracer_enabled
+  "$@" || {
+    echo "stack: $name failed"
+    bad=1
+  }
+  echo 0 > /proc/sys/kernel/stack_tracer_enabled
+  echo "stack: $name $(cat $t/stack_max_size) B"
+  cat $t/stack_trace > "/out/$name.trace"
+}
+vk() {
+  STEL_UNPROVEN=1 /bin/stel-vk-check --loader /lib/libvulkan.so.1 --icd /etc/stel_icd.json
+}
+dmesg -c > /dev/null
+step idle sleep 2
+step load insmod /stel.ko
+/bin/stel-drm open > /dev/null || bad=1
+step open /bin/stel-drm open
+vk > /dev/null || bad=1
+step vk vk
+# The same again, looking only where stel's C half is entered: an ordinary
+# system call is deeper than stel's steady paths and would hide them.
+echo 'stel_*' > $t/stack_trace_filter || bad=1
+step open-entered /bin/stel-drm open
+step vk-entered vk
+echo > $t/stack_trace_filter
+step unload rmmod stel
+dmesg | grep -E 'BUG:|WARNING:|Oops|probe of .* failed' && bad=1
+exit "$bad"
