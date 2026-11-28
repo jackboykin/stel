@@ -1,6 +1,7 @@
 use super::bits::Bits;
 use super::error::{Error, ErrorKind};
 use super::gmc::v12_0::GmcConfig;
+use super::list::List;
 use super::mem::{
     BLOCK_SIZE, BlockAllocator, MAX_BLOCKS, PAGE_SIZE, Page, PageCarver, VramAt, VramBlock,
 };
@@ -113,8 +114,7 @@ pub struct AddressSpace {
     pub proc_ctx: Page,
     gmc: GmcConfig,
     va: BlockAllocator,
-    pt_pages: [Page; MAX_TRACKED_PT_PAGES],
-    pt_count: usize,
+    pt_pages: List<Page, MAX_TRACKED_PT_PAGES>,
     active_queues: u32,
 }
 
@@ -156,8 +156,7 @@ impl AddressSpace {
             (&raw mut (*ptr).root).write(root);
             (&raw mut (*ptr).proc_ctx).write(proc_ctx);
             (&raw mut (*ptr).gmc).write(*gmc);
-            (*ptr).pt_pages[0] = root;
-            (&raw mut (*ptr).pt_count).write(1);
+            (*ptr).pt_pages.push(root);
             (&raw mut (*ptr).active_queues).write(0);
             p.vram_zero(root.at(0), PAGE_SIZE as usize);
             p.vram_zero(proc_ctx.at(0), PAGE_SIZE as usize);
@@ -300,14 +299,14 @@ impl AddressSpace {
     /// already.
     #[inline(never)]
     pub fn destroy_in_place(&mut self, vram: &mut BlockAllocator, carver: &mut PageCarver) {
-        if self.pt_count == 0 {
+        if self.pt_pages.as_slice().is_empty() {
             return;
         }
-        for &page in &self.pt_pages[..self.pt_count] {
+        for &page in self.pt_pages.as_slice() {
             carver.free_page(vram, page);
         }
         carver.free_page(vram, self.proc_ctx);
-        self.pt_count = 0;
+        self.pt_pages.clear();
     }
 
     /// Write `pde` as `va`'s 2 MiB entry, which must be clear.
@@ -346,15 +345,18 @@ impl AddressSpace {
             return self.child_table(entry, cur);
         }
 
-        if self.pt_count >= MAX_TRACKED_PT_PAGES {
+        let child = carver.alloc_page(vram)?;
+        if !self.pt_pages.push(child) {
+            carver.free_page(vram, child);
             return Err(ErrorKind::AddressSpaceFull
-                .at("page table pages", entry.offset(), self.pt_count)
+                .at(
+                    "page table pages",
+                    entry.offset(),
+                    self.pt_pages.as_slice().len(),
+                )
                 .want(MAX_TRACKED_PT_PAGES));
         }
-        let child = carver.alloc_page(vram)?;
         p.vram_zero(child.at(0), PAGE_SIZE as usize);
-        self.pt_pages[self.pt_count] = child;
-        self.pt_count += 1;
 
         let pde =
             (self.gmc.vram_to_phys(child.offset()) & 0x0000_ffff_ffff_f000) | AMDGPU_PTE_VALID;

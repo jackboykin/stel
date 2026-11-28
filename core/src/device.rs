@@ -13,6 +13,7 @@ use super::fw_defs::KICKER_DEVICES;
 use super::gc::v12_0::{self as gc12, Rs64StartAddrs};
 use super::gmc::v12_0::{self as gmc12, GmcConfig};
 use super::ih::v7_0::{self as ih7, IrqHandler};
+use super::list::List;
 use super::mem::{BLOCK_SIZE, BlockAllocator, PAGE_SIZE, Page, PageCarver, VramBlock};
 use super::mes::v12_0::{self as mes12, MesContext};
 use super::mes::v12_api_defs::AMDGPU_MES_VERSION_MASK;
@@ -86,17 +87,11 @@ pub struct Device<P: Platform> {
     reset_performed: bool,
 }
 
-struct FwName {
-    buf: [u8; 48],
-    len: usize,
-}
+struct FwName(List<u8, 48>);
 
 impl FwName {
     fn format(prefix: &str, v: IpVersion, suffix: Option<&str>) -> Result<Self, Error> {
-        let mut out = Self {
-            buf: [0; 48],
-            len: 0,
-        };
+        let mut out = Self(List::new(0));
         let res = match suffix {
             Some(s) => write!(
                 out,
@@ -105,24 +100,24 @@ impl FwName {
             ),
             None => write!(out, "{prefix}_{}_{}_{}.bin", v.major, v.minor, v.revision),
         };
-        res.map_err(|_| ErrorKind::InvalidArgument.at("firmware name length", 0u8, out.len))?;
+        res.map_err(|_| {
+            ErrorKind::InvalidArgument.at("firmware name length", 0u8, out.0.as_slice().len())
+        })?;
         Ok(out)
     }
 
     fn as_str(&self) -> &str {
-        core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
+        core::str::from_utf8(self.0.as_slice()).unwrap_or("")
     }
 }
 
 impl Write for FwName {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        let bytes = s.as_bytes();
-        if self.len + bytes.len() > self.buf.len() {
-            return Err(fmt::Error);
+        if self.0.extend(s.as_bytes()) {
+            Ok(())
+        } else {
+            Err(fmt::Error)
         }
-        self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
-        self.len += bytes.len();
-        Ok(())
     }
 }
 

@@ -9,6 +9,7 @@ pub mod fw;
 pub mod fw_defs;
 pub mod iface;
 pub(crate) mod le;
+pub mod list;
 pub mod mem;
 pub mod platform;
 pub mod pm4;

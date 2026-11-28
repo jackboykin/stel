@@ -4,6 +4,7 @@ use super::discovery_defs::{
     UVD_HWID,
 };
 use super::error::{Error, ErrorKind};
+use super::list::List;
 use super::reg::{Reg, RegAt};
 
 pub const MAX_BASE_SEGMENTS: usize = 6;
@@ -41,8 +42,7 @@ pub struct IpEntry {
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
 pub struct IpTable {
-    entries: [IpEntry; MAX_IP_ENTRIES],
-    count: u32,
+    entries: List<IpEntry, MAX_IP_ENTRIES>,
 }
 
 impl Default for IpTable {
@@ -54,39 +54,31 @@ impl Default for IpTable {
 impl IpTable {
     pub const fn new() -> Self {
         Self {
-            entries: [IpEntry {
+            entries: List::new(IpEntry {
                 hw_id: 0,
                 instance: 0,
                 version: IpVersion::new(0, 0, 0),
                 num_bases: 0,
                 pad: 0,
                 bases: [0; MAX_BASE_SEGMENTS],
-            }; MAX_IP_ENTRIES],
-            count: 0,
+            }),
         }
     }
 
-    pub fn clear(&mut self) {
-        self.count = 0;
+    pub const fn clear(&mut self) {
+        self.entries.clear();
     }
 
     pub fn push(&mut self, entry: IpEntry) -> bool {
-        if self.count as usize >= MAX_IP_ENTRIES {
-            return false;
-        }
-        self.entries[self.count as usize] = entry;
-        self.count += 1;
-        true
+        self.entries.push(entry)
     }
 
     pub fn entries(&self) -> &[IpEntry] {
-        &self.entries[..self.count as usize]
+        self.entries.as_slice()
     }
 
     pub fn find(&self, hw_id: u16, instance: u8) -> Option<&IpEntry> {
-        self.entries[..self.count as usize]
-            .iter()
-            .find(|e| e.hw_id == hw_id && e.instance == instance)
+        (self.entries.as_slice().iter()).find(|e| e.hw_id == hw_id && e.instance == instance)
     }
 
     pub fn version(&self, hw_id: u16, instance: u8) -> Option<IpVersion> {
