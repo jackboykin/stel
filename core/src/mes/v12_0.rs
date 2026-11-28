@@ -751,28 +751,27 @@ impl MesContext {
 
         let (fence_vram, status_vram) = (ps.fence_vram, ps.status_vram);
         // From here the firmware has the command, and the device has ended
-        // unless it answers, and answers well.
+        // unless it answers, and answers well. An answer is the very word
+        // asked for: a card that has gone reads all ones, which is neither.
         self.ended = true;
         let mut fence = 0;
         for _ in 0..20_000 {
             fence = p.vram_read64(fence_vram.at(0));
-            if fence >= seq {
+            if fence == seq {
                 break;
             }
             p.delay_us(100);
         }
-        if fence < seq {
+        if fence != seq {
             return Err(ErrorKind::MesTimeout
                 .at("mes fence in vram", fence_vram.offset(), fence)
                 .want(seq));
         }
         let status = p.vram_read64(status_vram.at(0));
-        if (status as u32) == 0 {
-            return Err(ErrorKind::MesFailed.at(
-                "mes api status in vram",
-                status_vram.offset(),
-                status,
-            ));
+        if (status as u32) != 1 {
+            return Err(ErrorKind::MesFailed
+                .at("mes api status in vram", status_vram.offset(), status)
+                .want(1u8));
         }
         self.ended = false;
         Ok(())
