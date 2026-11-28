@@ -2,7 +2,8 @@
 # picture fullscreen (through $through: shm, or egl), records what kwin
 # composites with, screenshots the screen through kwin's ScreenShot2 and
 # judges the shot, each into a file under $out (default /tmp) for the stage
-# to read once kwin has ended.
+# to read once kwin has ended: report.txt is what it prints, judge.rc the
+# verdict.
 out=${out:-/tmp}
 wl-fill show "${through:-shm}" 60 > "$out/fill.txt" 2>&1 &
 fill=$!
@@ -23,4 +24,5 @@ field() { sed -n "s/.*\"$1\" [us] \"\{0,1\}\([0-9a-z]*\).*/\1/p" "$out/shot.txt"
 wl-fill judge "$out/shot.raw" "$(field width)" "$(field height)" "$(field stride)" \
   "$(field format)" > "$out/judge.txt" 2>&1
 echo $? > "$out/judge.rc"
+cat "$out/fill.txt" "$out/shot.txt" "$out/judge.txt" > "$out/report.txt"
 wait

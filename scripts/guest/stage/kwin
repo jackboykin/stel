@@ -1,9 +1,10 @@
 # A guest stage: kwin_wayland from the host's system on its virtual backend,
 # compositing through zink on the drm icd over the render node, with no kms.
-# Its session (kwin-session) shows wl-fill's picture, from shared memory
-# unless $through says otherwise (kwin-egl), and screenshots it; the
-# stage passes if kwin composites with OpenGL ES on zink over stel, ends
-# cleanly, and the shot is the picture to the texel. What the session
+# Its session shows wl-fill's picture, from shared memory unless $through
+# says otherwise (kwin-egl), and screenshots it, unless $session names
+# another (plasma). The stage passes if kwin composites with OpenGL ES on
+# zink over stel, ends cleanly, and the session judged itself passed (for
+# kwin-session, the shot is the picture to the texel). What the session
 # records and kwin's log stay in /out.
 mkdir -p /tmp/home /tmp/xdg /dev/shm
 chmod 700 /tmp/xdg
@@ -11,6 +12,9 @@ mount -t tmpfs shm /dev/shm
 # Windows appear without animation, so the shot holds the picture alone.
 mkdir -p /tmp/home/.config
 printf '[KDE]\nAnimationDurationFactor=0\n' > /tmp/home/.config/kdeglobals
+# $noblur switches off the two effects that draw behind a translucent window.
+[ -n "$noblur" ] && printf '[Plugins]\nblurEnabled=false\ncontrastEnabled=false\n' \
+  > /tmp/home/.config/kwinrc
 s=/run/current-system/sw
 with-stel env PATH="/bin:$s/bin" HOME=/tmp/home XDG_RUNTIME_DIR=/tmp/xdg \
   XDG_DATA_DIRS="$s/share" XDG_CONFIG_DIRS="$s/etc/xdg" \
@@ -19,11 +23,13 @@ with-stel env PATH="/bin:$s/bin" HOME=/tmp/home XDG_RUNTIME_DIR=/tmp/xdg \
   MESA_LOADER_DRIVER_OVERRIDE=zink MESA_SHADER_CACHE_DISABLE=1 \
   __EGL_VENDOR_LIBRARY_FILENAMES=/etc/egl_mesa.json \
   QT_FORCE_STDERR_LOGGING=1 \
-  through="${through:-shm}" out=/out sh -c '
+  through="${through:-shm}" session="${session:-kwin-session}" out=/out sh -c '
+    # zink dumps what it is asked to (ZINK_DEBUG=spirv) where a process stands.
+    mkdir -p /out/kwin && cd /out/kwin
     dbus-run-session -- kwin_wayland --virtual --socket stel --width 1280 --height 800 \
-      --exit-with-session "sh /stage/kwin-session" > /out/kwin.log 2>&1 || exit 1
+      --exit-with-session "sh /stage/$session" > /out/kwin.log 2>&1 || exit 1
     grep -E "^(Compositing|OpenGL (renderer|version) string)" /out/support.txt
-    cat /out/fill.txt /out/shot.txt /out/judge.txt
+    cat /out/report.txt
     grep -q "Compositing Type: OpenGL ES" /out/support.txt &&
       grep -q "OpenGL renderer string: zink.*stel" /out/support.txt &&
       [ "$(cat /out/judge.rc)" = 0 ]'

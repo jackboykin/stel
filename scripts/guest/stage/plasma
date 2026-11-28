@@ -1,0 +1,5 @@
+# A guest stage: the kwin stage with the Plasma shell as its session, so
+# Qt Quick draws a desktop through OpenGL ES on zink and shows it through
+# the Vulkan driver's swapchain on wayland, and kwin composites it.
+session=plasma-session
+. /stage/kwin
