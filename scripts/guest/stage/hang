@@ -1,0 +1,3 @@
+# A guest stage: slow work stands, work held in a wait ends the card, and
+# the card recovers.
+with-stel /bin/stel-drm hang

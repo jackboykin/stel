@@ -9,6 +9,8 @@
 //!   `stel-drm unplug <pci>` - hold open + active wait + pending sync file while
 //!                        unbinding the PCI device
 //!   `stel-drm fault`   - submit a faulting IB (unmapped VA) and observe behavior
+//!   `stel-drm hang`    - work that moves slowly stands, work held in a wait
+//!                        ends the card, which recovers
 
 use std::mem::zeroed;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -1168,6 +1170,78 @@ fn stage_fault() -> Result<(), String> {
     Ok(())
 }
 
+/// Work that moves, however slowly, is never judged hung: two gated
+/// submissions, each opened after 1.5 s, keep a queue busy for 3 s. Work
+/// held in a wait no one opens is, two to three seconds on: its waiter and
+/// its sync file end with an error, and the card comes back from a reset.
+fn stage_hang() -> Result<(), String> {
+    let node = find_stel_node().ok_or("no stel drm node under /dev/dri")?;
+    let mut a = DrmCard::open_path(&node).map_err(|e| format!("open A: {e}"))?;
+    let gate = a
+        .alloc(BLOCK_SIZE, Blocks::Any)
+        .map_err(|e| format!("alloc gate: {e}"))?;
+    let q = a.create_queue().map_err(|e| format!("q: {e}"))?;
+
+    let t0 = Instant::now();
+    let mut last = 0;
+    for _ in 0..2 {
+        last = submit_gated(&mut a, &q, &gate)?;
+        thread::sleep(Duration::from_millis(1500));
+        open_gate(&mut a, &gate)?;
+        check(
+            a.wait_ioctl(&q, last, 2_000_000_000)
+                .map_err(|e| format!("slow work wait: {e}"))?,
+            "slow work did not finish once its gate opened",
+        )?;
+    }
+    println!("hang: work that moved for {:?} stood", t0.elapsed());
+
+    let held = submit_gated(&mut a, &q, &gate)?;
+    check(held > last, "held work numbered after the slow work")?;
+    let f = sync_file(&mut a, &q, held)?;
+    let (fd, qid) = (a.raw_fd(), q.id);
+    let t1 = Instant::now();
+    let waiter = thread::spawn(move || {
+        // SAFETY: an all-zero `Wait` is a valid record to fill.
+        let mut w: Wait = unsafe { zeroed() };
+        w.id = qid;
+        w.value = held;
+        w.timeout_ns = 10_000_000_000;
+        // SAFETY: `w` matches `STEL_IOCTL_WAIT`, and `fd` stays open until joined.
+        let r = unsafe { ioctl_raw(fd, STEL_IOCTL_WAIT, &mut w) };
+        (r, t1.elapsed())
+    });
+    let (st, dt) = file_settle(&f, Duration::from_secs(5))?;
+    let (res, dw) = waiter.join().map_err(|_| "waiter panicked")?;
+    println!("hang: held work's sync file ended {st} in {dt:?}, its waiter {res:?} in {dw:?}");
+    check(
+        st == -EIO,
+        &format!("held work's sync file ended {st}, want EIO"),
+    )?;
+    check(
+        res == Err(EIO),
+        &format!("held work's waiter got {res:?}, want EIO"),
+    )?;
+    check(
+        dt >= Duration::from_secs(2) && dt < Duration::from_millis(3500),
+        &format!("held work judged hung after {dt:?}, want 2 to 3.5 s"),
+    )?;
+    drop(a);
+
+    let mut c = recovered(&node)?;
+    let qc = c.create_queue().map_err(|e| format!("C q: {e}"))?;
+    let sc = c.submit(&qc, &[]).map_err(|e| format!("C submit: {e}"))?;
+    check(
+        c.wait_ioctl(&qc, sc, 2_000_000_000)
+            .map_err(|e| format!("C wait: {e}"))?,
+        "C wait timed out",
+    )?;
+    c.destroy_queue(qc)
+        .map_err(|e| format!("C destroy q: {e}"))?;
+    println!("hang: RECOVERED FROM A HUNG QUEUE");
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let res = match args.get(1).map(String::as_str) {
@@ -1178,8 +1252,9 @@ fn main() -> ExitCode {
             stage_unplug(pci)
         }
         Some("fault") => stage_fault(),
+        Some("hang") => stage_hang(),
         _ => {
-            eprintln!("usage: stel-drm <open|hostile|unplug [pci]|fault>");
+            eprintln!("usage: stel-drm <open|hostile|unplug [pci]|fault|hang>");
             return ExitCode::FAILURE;
         }
     };
