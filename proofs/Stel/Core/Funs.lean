@@ -231,7 +231,7 @@ def core_root.mem.BlockAllocator.init
         { total_blocks := i4, free_blocks := i5, bitmap := a2 })
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::mark_used]:
-    Source: 'core/src/mem.rs', lines 231:4-241:5 -/
+    Source: 'core/src/mem.rs', lines 227:4-237:5 -/
 def core_root.mem.BlockAllocator.mark_used
   (self : core_root.mem.BlockAllocator) (block : Std.U32) :
   Result core_root.mem.BlockAllocator
@@ -396,7 +396,7 @@ def core_root.mem.BlockAllocator.alloc_block
     ok (r, { self with free_blocks := i, bitmap := a })
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::is_used]:
-    Source: 'core/src/mem.rs', lines 222:4-229:5
+    Source: 'core/src/mem.rs', lines 218:4-225:5
     Visibility: public -/
 def core_root.mem.BlockAllocator.is_used
   (self : core_root.mem.BlockAllocator) (block : Std.U32) : Result Bool := do
@@ -556,14 +556,14 @@ def core_root.mem.BlockAllocator.free_block
     else ok self
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::free_blocks]:
-    Source: 'core/src/mem.rs', lines 214:4-216:5
+    Source: 'core/src/mem.rs', lines 210:4-212:5
     Visibility: public -/
 def core_root.mem.BlockAllocator.impl.free_blocks
   (self : core_root.mem.BlockAllocator) : Result Std.U32 := do
   ok self.free_blocks
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::free_bytes]:
-    Source: 'core/src/mem.rs', lines 218:4-220:5
+    Source: 'core/src/mem.rs', lines 214:4-216:5
     Visibility: public -/
 def core_root.mem.BlockAllocator.free_bytes
   (self : core_root.mem.BlockAllocator) : Result Std.U64 := do

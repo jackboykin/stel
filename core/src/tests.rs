@@ -79,7 +79,7 @@ fn discovery_refuses_a_corrupt_table() {
 fn vram_bitmap_reservations_exhaustion_and_carver_reclaim() {
     let mut vram = BlockAllocator::new();
     vram.init(16 * BLOCK_SIZE).unwrap();
-    assert_eq!(vram.total_blocks(), 16);
+    assert_eq!(vram.free_blocks(), 16);
 
     vram.reserve_range(0, 3 * 1024 * 1024);
     vram.reserve_range(14 * BLOCK_SIZE, 2 * BLOCK_SIZE);

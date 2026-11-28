@@ -207,10 +207,6 @@ impl BlockAllocator {
         }
     }
 
-    pub const fn total_blocks(&self) -> u32 {
-        self.total_blocks
-    }
-
     pub const fn free_blocks(&self) -> u32 {
         self.free_blocks
     }
