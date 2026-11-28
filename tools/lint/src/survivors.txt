@@ -139,8 +139,6 @@
 1 core/src/gmc/v12_0.rs: replace | with & in dump_hub_fault
 1 core/src/iface.rs: delete ! in <impl Interface for Local<P>>::submit
 1 core/src/iface.rs: replace != with == in Local<P>::read_ring
-1 core/src/iface.rs: replace / with % in <impl Interface for Local<P>>::wait
-1 core/src/iface.rs: replace / with * in <impl Interface for Local<P>>::wait
 1 core/src/iface.rs: replace <impl Interface for Local<P>>::destroy_queue -> Result<(), Error> with Ok(())
 1 core/src/iface.rs: replace <impl Interface for Local<P>>::flush_hdp -> Result<(), Error> with Ok(())
 1 core/src/iface.rs: replace <impl Interface for Local<P>>::free_vram -> u64 with 0
@@ -179,7 +177,6 @@
 1 core/src/mes/v12_0.rs: replace > with == in MesContext::submit_and_poll
 1 core/src/mes/v12_0.rs: replace > with >= in MesContext::submit_and_poll
 2 core/src/mes/v12_0.rs: replace >> with << in init_pipe_mqd
-1 core/src/mes/v12_0.rs: replace MesContext::end with ()
 1 core/src/mes/v12_0.rs: replace dump_regs with ()
 1 core/src/mes/v12_0.rs: replace || with && in MesContext::submit_and_poll
 1 core/src/nbif/v6_3_1.rs: replace & with ^ in disable_aspm_l1
