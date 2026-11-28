@@ -24,9 +24,10 @@ fn noticed(seed: u64, n: u64, sound: &str) -> bool {
         if world.log != sound {
             return true;
         }
-        let Ok((mock, _)) = world.shut_down() else {
+        let (mock, _, down) = world.shut_down();
+        if down.is_err() {
             return true;
-        };
+        }
         mock.assert_all_hardware_invariants();
         false
     };

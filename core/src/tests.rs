@@ -486,7 +486,10 @@ fn bring_up_and_shutdown_write_the_recorded_sequence() {
 #[test]
 fn psp_bootloader_failure_stops_immediately_and_never_touches_gc() {
     let mock = MockPlatform::new(false, false);
-    mock.set_reject_psp_bl_stage(Some(PSP_BL__LOAD_SYSDRV));
+    mock.otherwise(
+        Which::Next(What::Firmware("psp bootloader", PSP_BL__LOAD_SYSDRV)),
+        1,
+    );
     let spy = mock.clone();
     let err = Device::bring_up(mock)
         .err()
@@ -502,16 +505,13 @@ fn psp_bootloader_failure_stops_immediately_and_never_touches_gc() {
 #[test]
 fn mode1_reset_fails_fast_on_wedged_pci_config_without_touching_mmio() {
     let mock = MockPlatform::new(true, false);
-    mock.set_wedge_pci_on_mode1(true);
+    mock.otherwise(Which::Next(What::Reset), 2);
     let spy = mock.clone();
     let err = Device::bring_up(mock)
         .err()
         .expect("wedged PCI config space must fail mode1 reset");
     assert_eq!(err.kind, ErrorKind::ResetFailed);
-    assert!(
-        !spy.mmio_while_wedged(),
-        "driver must not issue MMIO reads after mode1 when PCI config 0x08 stays 0xffffffff"
-    );
+    spy.assert_never_violated();
 }
 
 #[test]
@@ -593,7 +593,7 @@ fn old_gc_firmware_fails_userq_version_gate() {
 #[test]
 fn mode1_reset_fails_if_sos_c2pmsg_81_never_clears() {
     let mock = MockPlatform::new(true, false);
-    mock.set_stall_mode1_c81(true);
+    mock.otherwise(Which::Next(What::Reset), 1);
     let err = Device::bring_up(mock)
         .err()
         .expect("stuck C2PMSG_81 must fail reset");

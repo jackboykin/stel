@@ -111,6 +111,8 @@ pub(super) struct World {
     /// A queue hung, as one on a card whose queues are held does once time
     /// passes, and the host resets the card.
     hung: bool,
+    /// The card went.
+    gone: bool,
     /// The host's copy of the interrupt half, as the kernel host keeps one.
     irq: IrqHandler,
     /// The number of the last interrupt entry the driver read.
@@ -147,6 +149,7 @@ impl World {
             faulted: false,
             queues_held: false,
             hung: false,
+            gone: false,
             irq,
             heard: 0,
             touches: Vec::new(),
@@ -181,6 +184,21 @@ impl World {
             }
             _ => {}
         }
+        if self.dev.platform().gone() && !self.gone {
+            self.card_went(step);
+        }
+    }
+
+    /// The card has gone, which the host's bus tells it. No fence speaks
+    /// for work any more, and nothing the card's memory reads as is known.
+    fn card_went(&mut self, step: u64) {
+        (self.dead, self.gone) = (true, true);
+        self.pending.clear();
+        self.written.clear();
+        for queue in (self.clients.iter_mut().flatten()).flat_map(|client| &mut client.queues) {
+            queue.seen = None;
+        }
+        self.log += &format!("{step}: the card is gone\n");
     }
 
     /// Every choice the program's own steps made: its number, the step, and
@@ -529,7 +547,7 @@ impl World {
         let mut ib = Pm4Builder::new(&mut buffer);
         ib.write_data(to, words, false).map_err(|e| e.kind)?;
         let p = self.dev.platform();
-        p.as_client(|| p.vram_write_dwords(vram_at(ib_at), ib.dwords()));
+        p.aside(|| p.vram_write_dwords(vram_at(ib_at), ib.dwords()));
         let ibs = vec![
             IndirectBuffer {
                 va: ib_va,
@@ -598,7 +616,7 @@ impl World {
         for batch in 0..IH_RING_ENTRIES.div_ceil(BATCH) as u64 {
             let p = self.dev.platform();
             let drained = self.irq.poll(&PlatformIrqIo(p), &mut events);
-            if drained.events == 0 && !drained.lost {
+            if (drained.events == 0 && !drained.lost) || p.gone() {
                 break;
             }
             let raised = p.interrupts_raised();
@@ -647,7 +665,8 @@ impl World {
                 continue;
             };
             for queue in &mut client.queues {
-                let done = queue.ring.completed(self.dev.platform());
+                let p = self.dev.platform();
+                let done = p.aside(|| queue.ring.completed(p));
                 let outstanding = done < queue.ring.submitted();
                 queue.standing = match queue.standing {
                     (at, stood) if outstanding && at == done => (at, stood + u64::from(ms)),
@@ -656,7 +675,11 @@ impl World {
                 };
                 let honest = queue.seen.is_some();
                 let stood = queue.standing.1;
-                match self.dev.watch(&mut queue.ring, ms) {
+                let watched = self.dev.watch(&mut queue.ring, ms);
+                if self.dev.platform().gone() {
+                    return;
+                }
+                match watched {
                     Err(e) if e.kind == ErrorKind::QueueTimeout => {
                         if honest && stood < HANG_MS.into() {
                             self.broken.get_or_insert(format!(
@@ -721,7 +744,13 @@ impl World {
     }
 
     /// The invariants, as one sentence each. `Err` names the first broken.
+    /// Looking is no part of the program.
     pub(super) fn check(&mut self) -> Result<(), String> {
+        let p = self.dev.platform().clone();
+        p.aside(|| self.invariants())
+    }
+
+    fn invariants(&mut self) -> Result<(), String> {
         if let Some(broken) = &self.broken {
             return Err(broken.clone());
         }
@@ -897,9 +926,11 @@ impl World {
             .filter(|client| !client.cut)
             .flat_map(|client| client.queues.iter())
             .filter(|queue| queue.seen.is_some());
-        let fences: BTreeMap<u32, u64> = honest
-            .map(|queue| (queue.slot, queue.ring.completed(p)))
-            .collect();
+        let fences: BTreeMap<u32, u64> = p.aside(|| {
+            honest
+                .map(|queue| (queue.slot, queue.ring.completed(p)))
+                .collect()
+        });
         for pending in core::mem::take(&mut self.pending) {
             match fences.get(&pending.slot) {
                 Some(&now) if now >= pending.seq => {
@@ -924,7 +955,7 @@ impl World {
                     continue;
                 };
                 for queue in client.queues.iter().filter(|queue| queue.seen.is_some()) {
-                    let done = queue.ring.completed(p);
+                    let done = p.aside(|| queue.ring.completed(p));
                     if done != queue.ring.submitted() {
                         return Err(format!(
                             "client {c}'s queue on slot {} finished {done} of {} once the gpu ran",
@@ -984,10 +1015,16 @@ pub(super) fn run_until_closed(seed: u64, other: Option<(Which, u64)>) -> Result
 }
 
 impl World {
-    /// Shut the card down, and hand back the model and the log.
-    pub(super) fn shut_down(self) -> Result<(MockPlatform, String), String> {
-        let p = self.dev.shutdown().map_err(|e| format!("shutdown: {e}"))?;
-        Ok((p, self.log))
+    /// Shut the card down, and hand back the model, the log, and how the
+    /// shutdown went.
+    pub(super) fn shut_down(self) -> (MockPlatform, String, Result<(), String>) {
+        let p = self.dev.platform().clone();
+        let down = self.dev.shutdown();
+        (
+            p,
+            self.log,
+            down.map(drop).map_err(|e| format!("shutdown: {e}")),
+        )
     }
 }
 
@@ -1035,7 +1072,8 @@ fn run(seed: u64) -> Result<String, String> {
             world.log
         ));
     }
-    let (p, mut log) = world.shut_down()?;
+    let (p, mut log, down) = world.shut_down();
+    down?;
     p.assert_all_hardware_invariants();
     log += &format!("trace {:x}\n", draw(0, &p.trace(), 0));
     Ok(log)

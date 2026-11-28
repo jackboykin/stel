@@ -73,6 +73,13 @@ use super::{
 };
 
 impl OracleState {
+    /// Whether the card is still there for `call` to read. It may go at
+    /// any read, and stays gone.
+    pub(super) fn there(&mut self, call: &'static str) -> bool {
+        self.gone = self.gone || self.choices.choose(What::There(call), 2) == 1;
+        !self.gone
+    }
+
     /// A register as the card holds it; one never written reads as zero.
     pub(super) fn reg(&self, at: u32) -> u32 {
         self.regs.get(&at).copied().unwrap_or(0)
@@ -147,7 +154,8 @@ impl OracleState {
             self.reset_mmio_violated = true;
             return;
         }
-        if !self.pci_mmio_decoded() {
+        self.mmio_after_lost_reset |= self.gone_at_reset;
+        if self.gone || !self.pci_mmio_decoded() {
             return;
         }
         if !self.rlc_autoloaded && self.is_gc_reg(addr) {
@@ -303,7 +311,11 @@ impl OracleState {
         let mc_addr = (*self.regs.get(&c36).unwrap_or(&0) as u64) << 20;
         let vram_off = mc_addr.saturating_sub(MOCK_MC_BASE);
 
-        if self.reject_psp_bl_stage == Some(bl_cmd) || !self.check_ps1_sig(vram_off) {
+        let way = (self.choices).choose(What::Firmware("psp bootloader", bl_cmd), 3);
+        if way == 2 {
+            return;
+        }
+        if way == 1 || !self.check_ps1_sig(vram_off) {
             self.regs.insert(c35, MBOX_READY_FLAG | 0x0001);
             return;
         }
@@ -321,6 +333,14 @@ impl OracleState {
 
     fn handle_psp_ctrl(&mut self, val: u32) {
         let c64 = reg_addr!(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_64);
+        match self.choices.choose(What::Firmware("psp ring", val), 3) {
+            0 => {}
+            1 => {
+                self.regs.insert(c64, MBOX_TOS_RESP_FLAG | 0x0001);
+                return;
+            }
+            _ => return,
+        }
         if val == GFX_CTRL_CMD_ID_DESTROY_RINGS {
             self.regs
                 .insert(reg_addr!(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_71), 0);
@@ -364,8 +384,12 @@ impl OracleState {
         let hdr_ver = self.read_u32_vram(cmd_off + 4);
         let cmd_id = self.read_u32_vram(cmd_off + 8);
 
+        let way = self.choices.choose(What::Firmware("psp", cmd_id), 3);
+        if way == 2 {
+            return;
+        }
         // Enforce amdgpu's zeroed cmd_buf_size / buf_size / buf_version convention.
-        let mut status = if cmd_buf_size != 0 || hdr_size != 0 || hdr_ver != 0 {
+        let mut status = if way == 1 || cmd_buf_size != 0 || hdr_size != 0 || hdr_ver != 0 {
             0x0000_0bad
         } else {
             0
@@ -460,12 +484,8 @@ impl OracleState {
         self.pci_cfg[0x50..0x52].fill(0);
         self.pci_cfg[0x68..0x6a].fill(0);
         self.bar0_restored_after_mode1 = false;
-        if self.wedge_pci_on_mode1 {
-            self.wedged_post_reset = true;
-            // Hardware class/rev dword 0x08 reads all-ones on a wedged card,
-            // while virtualized vendor/device ID (0x00..0x04) stays cached in VFIO.
-            self.pci_cfg[0x08..0x0c].fill(0xff);
-        }
+        let way = self.choices.choose(What::Reset, 3);
+        (self.gone, self.gone_at_reset) = (way == 2, way == 2);
         if self.shrink_rebar_on_mode1 || self.rebar_drift_writable_on_mode1 {
             // Shrink BAR0 from 128 MiB (code 7) to 16 MiB (code 4).
             let shrunk = (1u32 << 5) | (4u32 << 8);
@@ -476,7 +496,7 @@ impl OracleState {
             // explicitly clears memory decode before writing ReBAR control.
             self.pci_cfg[0x04..0x06].copy_from_slice(&0x0002u16.to_le_bytes());
         }
-        if !self.stall_mode1_c81 {
+        if way != 1 {
             self.regs
                 .insert(reg_addr!(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_81), 0);
         }
@@ -500,6 +520,14 @@ impl OracleState {
         if !self.smu_fw_loaded || !self.smu_interrupts_ready {
             self.regs.insert(r_resp, PPSMC_RESULT_FAILED);
             return;
+        }
+        match self.choices.choose(What::Firmware("smu", msg), 3) {
+            0 => {}
+            1 => {
+                self.regs.insert(r_resp, PPSMC_RESULT_FAILED);
+                return;
+            }
+            _ => return,
         }
         let arg = *self.regs.get(&r_arg).unwrap_or(&0);
         match msg {
@@ -586,7 +614,7 @@ impl OracleState {
     /// A doorbell only tells the card where a ring's writes end; the work
     /// waits for the card to run.
     pub(super) fn handle_doorbell(&mut self, dword_index: u32, val: u64) {
-        if self.ih_doorbell(dword_index, val) {
+        if self.gone || self.ih_doorbell(dword_index, val) {
             return;
         }
         for pipe in 0..2usize {
@@ -617,6 +645,9 @@ impl OracleState {
     /// The scheduler firmware answers what it has been handed, in order on
     /// each pipe.
     pub(super) fn run_firmware(&mut self) {
+        if self.gone {
+            return;
+        }
         for pipe in 0..2usize {
             if self.mes_pipe_ring[pipe] != 0 {
                 self.process_mes_ring(pipe, self.mes_pipe_wptr[pipe]);
@@ -642,7 +673,7 @@ impl OracleState {
     /// Each queue runs its packets, unless the scheduler has the queues
     /// suspended.
     pub(super) fn run_queues(&mut self) {
-        if self.mes_suspended {
+        if self.gone || self.mes_suspended {
             return;
         }
         for idx in 0..self.user_queues.len() {

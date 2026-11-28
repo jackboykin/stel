@@ -11,41 +11,66 @@ use super::device::Device;
 use super::mock::{MockPlatform, What, Which};
 use super::schedule;
 
-/// Bring-up ends in an error at each thing that can fail in it, each way it
-/// can, with its dma memory given back and the card never touched where it
-/// must not be.
-#[test]
-fn bring_up_ends_at_each_failure() {
-    let clean = MockPlatform::new(false, false);
-    let dev = Device::bring_up(clean.clone()).expect("cold bring-up");
-    let choices = clean.choices();
-    dev.shutdown().expect("shutdown");
-    assert_eq!(clean.dma_live(), 0);
+/// Failures bring-up goes on past, and why that is right.
+const TOLERATED: &[(What, &str)] = &[(
+    What::Host("pci_read_u32", 0x100),
+    "a host that cannot reach extended config space fails its first read; the \
+     core then knows of no resizable bar, and proves bar0 spans vram by reading it",
+)];
 
-    for (n, choice) in (0..).zip(&choices) {
-        if matches!(choice.what, What::Write(..)) {
-            continue;
+/// Bring-up and shutdown, cold and warm, with each thing that can fail in
+/// them failing each way it can. Bring-up ends in an error, unless the
+/// failure is the card going as it finishes or one of `TOLERATED`; shutdown
+/// ends; and either way
+/// the dma memory is given back and the card never touched where it must
+/// not be.
+#[test]
+fn bring_up_and_shutdown_end_at_each_failure() {
+    let mut went_on = [false; TOLERATED.len()];
+    for warm in [false, true] {
+        let clean = MockPlatform::new(warm, false);
+        let dev = Device::bring_up(clean.clone()).expect("bring-up");
+        let up = clean.choices_made();
+        dev.shutdown().expect("shutdown");
+        assert_eq!(clean.dma_live(), 0);
+
+        for (n, choice) in (0..).zip(&clean.choices()) {
+            if matches!(choice.what, What::Write(..)) {
+                continue;
+            }
+            for way in 1..choice.ways {
+                let mock = MockPlatform::new(warm, false);
+                mock.otherwise(Which::Number(n), way);
+                let came_up = Device::bring_up(mock.clone()).map(|dev| _ = dev.shutdown());
+                let what = format!("with {:?} gone way {way} (choice {n})", choice.what);
+                assert_eq!(mock.went_otherwise(), Some(*choice), "never reached {what}");
+                let tolerated = TOLERATED.iter().position(|&(what, _)| what == choice.what);
+                if let (Ok(()), Some(listed)) = (came_up, tolerated) {
+                    went_on[listed] = true;
+                }
+                assert!(
+                    came_up.is_err()
+                        || n >= up
+                        || matches!(choice.what, What::There(_))
+                        || tolerated.is_some(),
+                    "bring-up went on {what}"
+                );
+                assert_eq!(mock.dma_live(), 0, "dma memory was left behind {what}");
+                mock.assert_never_violated();
+            }
         }
-        for way in 1..choice.ways {
-            let mock = MockPlatform::new(false, false);
-            mock.otherwise(Which::Number(n), way);
-            let result = Device::bring_up(mock.clone());
-            let what = format!("with {:?} gone way {way} (choice {n})", choice.what);
-            assert_eq!(
-                mock.went_otherwise(),
-                Some(*choice),
-                "never reached, {what}"
-            );
-            assert!(result.is_err(), "bring-up went on {what}");
-            assert_eq!(mock.dma_live(), 0, "dma memory was left behind {what}");
-            mock.assert_never_violated();
-        }
+    }
+    for (&(what, _), went_on) in TOLERATED.iter().zip(went_on) {
+        assert!(
+            went_on,
+            "{what:?} is not gone on past; take it off the list"
+        );
     }
 }
 
 /// Through a schedule: each thing that can fail in a seed's program fails
 /// in a run of its own, each way it can. The invariants hold after every
-/// step, and the card shuts down as a sound one does. `STEL_CHOICE=n,way`
+/// step, and the card shuts down as a sound one does, unless it has gone. `STEL_CHOICE=n,way`
 /// with `STEL_SEED` replays one such run.
 ///
 /// The ordinary suite fails about a hundred of them, evenly spaced;
@@ -70,14 +95,20 @@ fn a_schedule_keeps_its_invariants_past_each_failure() {
             }
             let other = Some((Which::Number(n), way));
             let ran = schedule::run_until_closed(seed, other).and_then(|world| {
-                let (mock, log) = world.shut_down()?;
+                let (mock, log, down) = world.shut_down();
                 if mock.went_otherwise().is_none() {
                     return Err(format!("the choice was never reached\n{log}"));
                 }
                 if mock.dma_live() != 0 {
                     return Err(format!("dma memory was left behind\n{log}"));
                 }
-                mock.assert_all_hardware_invariants();
+                // A card that has gone cannot be shut down as a sound one is.
+                if mock.gone() {
+                    mock.assert_never_violated();
+                } else {
+                    down.map_err(|e| format!("{e}\n{log}"))?;
+                    mock.assert_all_hardware_invariants();
+                }
                 Ok(log)
             });
             let log = ran.map_err(|broken| {

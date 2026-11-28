@@ -146,17 +146,19 @@ struct OracleState {
     fault_va: core::cell::Cell<Option<u64>>,
     fault_stops: core::cell::Cell<bool>,
 
-    reject_psp_bl_stage: Option<u32>,
-    stall_mode1_c81: bool,
     shrink_rebar_on_mode1: bool,
     rebar_drift_writable_on_mode1: bool,
     bar0_restored_after_mode1: bool,
     rebar_written_with_mem_on: bool,
     rebar_written_after_bar0: bool,
     rebar_restore_writes: u32,
-    wedge_pci_on_mode1: bool,
-    wedged_post_reset: bool,
-    mmio_while_wedged: bool,
+    /// The card has gone: it reads all ones, takes no write and runs
+    /// nothing.
+    gone: bool,
+    /// It went at a mode1 reset, where the driver must find that out from
+    /// config space before it touches a register.
+    gone_at_reset: bool,
+    mmio_after_lost_reset: bool,
     override_pfp_ver: Option<u32>,
 }
 
@@ -294,17 +296,15 @@ impl Default for OracleState {
             fault_va: core::cell::Cell::new(None),
             fault_stops: core::cell::Cell::new(false),
             bad_ring_headers: Vec::new(),
-            reject_psp_bl_stage: None,
-            stall_mode1_c81: false,
             shrink_rebar_on_mode1: false,
             rebar_drift_writable_on_mode1: false,
             bar0_restored_after_mode1: false,
             rebar_written_with_mem_on: false,
             rebar_written_after_bar0: false,
             rebar_restore_writes: 0,
-            wedge_pci_on_mode1: false,
-            wedged_post_reset: false,
-            mmio_while_wedged: false,
+            gone: false,
+            gone_at_reset: false,
+            mmio_after_lost_reset: false,
             override_pfp_ver: None,
         }
     }
@@ -314,6 +314,11 @@ impl Default for OracleState {
 pub struct MockPlatform {
     state: Rc<RefCell<OracleState>>,
 }
+
+/// Where a card's config space begins: its vendor and device ids before it
+/// are the host's copy, which vfio goes on answering for a card that has
+/// gone (`vfio_pci_config.c`).
+const CONFIG_CACHED: usize = 4;
 
 /// More calls than any test makes of the card. A driver that loops without
 /// end is stopped here, before the model's record of it fills the machine.
@@ -339,8 +344,8 @@ impl MockPlatform {
     }
 
     /// A call the host can fail, which fails if the run chose that.
-    fn fault(&self, call: &'static str) -> Result<(), Error> {
-        match self.choose(What::Host(call), 2) {
+    fn fault(&self, call: &'static str, about: u64) -> Result<(), Error> {
+        match self.choose(What::Host(call, about), 2) {
             0 => Ok(()),
             _ => Err(ErrorKind::InvalidArgument.at("a platform failure the run chose", 0u8, 0u8)),
         }
@@ -367,6 +372,11 @@ impl MockPlatform {
         st.vram.get(o..o + bytes.len()) == Some(bytes)
     }
 
+    /// Whether the card is still there for `call` to read.
+    fn there(&self, call: &'static str) -> bool {
+        self.state.borrow_mut().there(call)
+    }
+
     /// A call that writes to the card, which returns as if it had written
     /// and writes nothing if the run chose that. A vram write of what is
     /// already there is no choice: dropping it could change nothing.
@@ -380,12 +390,12 @@ impl MockPlatform {
         self.state.borrow().cpu_u32_vram(at)
     }
 
-    /// Writes a client makes through the card's memory, not the driver's:
-    /// they are no choice of the run's.
-    pub fn as_client<T>(&self, writes: impl FnOnce() -> T) -> T {
-        self.state.borrow_mut().choices.aside = true;
-        let done = writes();
-        self.state.borrow_mut().choices.aside = false;
+    /// What a client does through the card's memory, or a test does to
+    /// look at it: not the driver's doing, so no choice of the run's.
+    pub fn aside<T>(&self, doing: impl FnOnce() -> T) -> T {
+        let was = core::mem::replace(&mut self.state.borrow_mut().choices.aside, true);
+        let done = doing();
+        self.state.borrow_mut().choices.aside = was;
         done
     }
 
@@ -684,14 +694,6 @@ impl MockPlatform {
         );
     }
 
-    pub fn set_reject_psp_bl_stage(&self, bl_cmd: Option<u32>) {
-        self.state.borrow_mut().reject_psp_bl_stage = bl_cmd;
-    }
-
-    pub fn set_stall_mode1_c81(&self, v: bool) {
-        self.state.borrow_mut().stall_mode1_c81 = v;
-    }
-
     pub fn set_shrink_rebar_on_mode1(&self, v: bool) {
         self.state.borrow_mut().shrink_rebar_on_mode1 = v;
     }
@@ -709,12 +711,9 @@ impl MockPlatform {
         )
     }
 
-    pub fn set_wedge_pci_on_mode1(&self, v: bool) {
-        self.state.borrow_mut().wedge_pci_on_mode1 = v;
-    }
-
-    pub fn mmio_while_wedged(&self) -> bool {
-        self.state.borrow().mmio_while_wedged
+    /// Whether the card has gone, which a host's bus tells it.
+    pub fn gone(&self) -> bool {
+        self.state.borrow().gone
     }
 
     pub fn set_pci_id_rev(&self, device_id: u16, rev_id: u8) {
@@ -804,6 +803,11 @@ impl MockPlatform {
         assert!(
             !st.gc_touched_before_autoload,
             "GC register accessed before RLC autoload completed"
+        );
+        assert!(
+            !st.mmio_after_lost_reset,
+            "a register read after a reset the card did not come back from, \
+             before config space had said so"
         );
         assert!(
             !st.gfxhub_fb_overwritten,
@@ -1085,19 +1089,25 @@ impl MockPlatform {
 
 impl Platform for MockPlatform {
     fn pci_read_u16(&self, offset: u16) -> Result<u16, Error> {
-        self.fault("pci_read_u16")?;
-        let st = self.state.borrow();
+        self.fault("pci_read_u16", offset.into())?;
+        let mut st = self.state.borrow_mut();
         let o = offset as usize;
         if o + 2 > st.pci_cfg.len() {
             return Err(ErrorKind::InvalidArgument.at("mock access", o, 0u8));
+        }
+        if !st.there("pci_read_u16") && o >= CONFIG_CACHED {
+            return Ok(!0);
         }
         Ok(u16::from_le_bytes([st.pci_cfg[o], st.pci_cfg[o + 1]]))
     }
 
     fn pci_read_u32(&self, offset: u16) -> Result<u32, Error> {
-        self.fault("pci_read_u32")?;
-        let st = self.state.borrow();
+        self.fault("pci_read_u32", offset.into())?;
+        let mut st = self.state.borrow_mut();
         let o = offset as usize;
+        if !st.there("pci_read_u32") && o >= CONFIG_CACHED {
+            return Ok(!0);
+        }
         let Some(bytes) = st.pci_cfg.get(o..).and_then(<[u8]>::first_chunk) else {
             return Err(ErrorKind::InvalidArgument.at("mock access", o, 0u8));
         };
@@ -1105,8 +1115,8 @@ impl Platform for MockPlatform {
     }
 
     fn pci_write_u16(&self, offset: u16, val: u16) -> Result<(), Error> {
-        self.fault("pci_write_u16")?;
-        if self.dropped("pci_write_u16", offset.into(), val.into()) {
+        self.fault("pci_write_u16", offset.into())?;
+        if self.dropped("pci_write_u16", offset.into(), val.into()) || self.gone() {
             return Ok(());
         }
         self.note('c', offset as u64, val as u64);
@@ -1120,8 +1130,8 @@ impl Platform for MockPlatform {
     }
 
     fn pci_write_u32(&self, offset: u16, val: u32) -> Result<(), Error> {
-        self.fault("pci_write_u32")?;
-        if self.dropped("pci_write_u32", offset.into(), val.into()) {
+        self.fault("pci_write_u32", offset.into())?;
+        if self.dropped("pci_write_u32", offset.into(), val.into()) || self.gone() {
             return Ok(());
         }
         self.note('C', offset as u64, val as u64);
@@ -1162,11 +1172,8 @@ impl Platform for MockPlatform {
             st.reset_mmio_violated = true;
             return u32::MAX;
         }
-        if st.wedged_post_reset {
-            st.mmio_while_wedged = true;
-            return u32::MAX;
-        }
-        if !st.pci_mmio_decoded() {
+        st.mmio_after_lost_reset |= st.gone_at_reset;
+        if !st.there("mmio_read32") || !st.pci_mmio_decoded() {
             return u32::MAX;
         }
         if !st.rlc_autoloaded && st.is_gc_reg(dword_offset) {
@@ -1190,7 +1197,7 @@ impl Platform for MockPlatform {
 
     fn vram_read32(&self, at: VramAt) -> u32 {
         let byte_offset = at.offset();
-        if !self.in_vram("vram_read32", byte_offset, 4) {
+        if !self.in_vram("vram_read32", byte_offset, 4) || !self.there("vram_read32") {
             return !0;
         }
         self.state.borrow().cpu_u32_vram(byte_offset)
@@ -1206,6 +1213,7 @@ impl Platform for MockPlatform {
         let bytes: Vec<u8> = src.iter().flat_map(|dw| dw.to_le_bytes()).collect();
         if !self.holds(byte_offset, &bytes)
             && self.dropped("vram_write_dwords", byte_offset, first.into())
+            || self.gone()
         {
             return;
         }
@@ -1221,7 +1229,7 @@ impl Platform for MockPlatform {
 
     fn vram_read64(&self, at: VramAt) -> u64 {
         let byte_offset = at.offset();
-        if !self.in_vram("vram_read64", byte_offset, 8) {
+        if !self.in_vram("vram_read64", byte_offset, 8) || !self.there("vram_read64") {
             return !0;
         }
         self.state.borrow().cpu_u64_vram(byte_offset)
@@ -1234,6 +1242,7 @@ impl Platform for MockPlatform {
         }
         if !self.holds(byte_offset, &val.to_le_bytes())
             && self.dropped("vram_write64", byte_offset, val)
+            || self.gone()
         {
             return;
         }
@@ -1247,7 +1256,9 @@ impl Platform for MockPlatform {
 
     fn vram_read_bytes(&self, at: VramAt, dst: &mut [u8]) {
         let byte_offset = at.offset();
-        if !self.in_vram("vram_read_bytes", byte_offset, dst.len() as u64) {
+        if !self.in_vram("vram_read_bytes", byte_offset, dst.len() as u64)
+            || !self.there("vram_read_bytes")
+        {
             dst.fill(!0);
             return;
         }
@@ -1263,6 +1274,7 @@ impl Platform for MockPlatform {
         }
         if !self.holds(byte_offset, src)
             && self.dropped("vram_write_bytes", byte_offset, src.len() as u64)
+            || self.gone()
         {
             return;
         }
@@ -1285,6 +1297,7 @@ impl Platform for MockPlatform {
         }
         if !self.holds(byte_offset, &std::vec![0; len])
             && self.dropped("vram_zero", byte_offset, len as u64)
+            || self.gone()
         {
             return;
         }
@@ -1298,7 +1311,7 @@ impl Platform for MockPlatform {
     }
 
     fn vram_view(&self, blocks: usize) -> Result<*mut u8, Error> {
-        self.fault("vram_view")?;
+        self.fault("vram_view", blocks as u64)?;
         let len = blocks * BLOCK_SIZE as usize;
         // SAFETY: an anonymous inaccessible reservation.
         let base = unsafe {
@@ -1318,7 +1331,7 @@ impl Platform for MockPlatform {
     }
 
     fn vram_view_block(&self, view: *mut u8, index: usize, vram_offset: u64) -> Result<(), Error> {
-        self.fault("vram_view_block")?;
+        self.fault("vram_view_block", index as u64)?;
         let st = self.state.borrow();
         if vram_offset as usize + BLOCK_SIZE as usize > st.vram.len() {
             return Err(ErrorKind::InvalidArgument.at("mock view block", vram_offset, 0u8));
@@ -1370,7 +1383,7 @@ impl Platform for MockPlatform {
     }
 
     fn dma_alloc(&mut self, size: usize, align: usize) -> Result<DmaBuf, Error> {
-        self.fault("dma_alloc")?;
+        self.fault("dma_alloc", size as u64)?;
         let layout = Layout::from_size_align(size.max(4096), align.max(4096))
             .map_err(|_| ErrorKind::InvalidArgument.at("mock dma layout", size, align))?;
         let cpu_ptr = unsafe { alloc_zeroed(layout) };
@@ -1410,7 +1423,7 @@ impl Platform for MockPlatform {
     }
 
     fn load_firmware(&self, name: &str, dst: &mut [u8]) -> Result<usize, Error> {
-        self.fault("load_firmware")?;
+        self.fault("load_firmware", name.len() as u64)?;
         let pfp_ver = self.state.borrow().override_pfp_ver.unwrap_or(3220);
         let blob = match name {
             "psp_14_0_3_sos.bin" => firmware::psp_package(),

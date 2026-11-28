@@ -14,13 +14,22 @@ use super::{CALLS_BOUND, ENDLESS};
 pub enum What {
     /// What the program does next, at a site and about a step of it.
     Program(&'static str, u64),
-    /// Whether a call the host can fail does: the first way is that it
-    /// works.
-    Host(&'static str),
+    /// Whether a call the host can fail does, and what it was asked: the
+    /// first way is that it works.
+    Host(&'static str, u64),
     /// How the scheduler firmware takes a command, by its opcode: well;
     /// or refused, not carried out or carried out; or never answered, not
     /// carried out or carried out.
     Scheduler(u32),
+    /// How a firmware answers what its mailbox is handed, by whose it is
+    /// and the command: well, with a refusal, or never.
+    Firmware(&'static str, u32),
+    /// How a mode1 reset goes: well; with the secure os still there; or
+    /// with the card not come back.
+    Reset,
+    /// Whether the card is still there when a call reads it. One that has
+    /// gone reads all ones from then on and takes no write.
+    There(&'static str),
     /// Whether a write of the driver's reaches the card: the call, where
     /// and what. The other way is a driver that never made it.
     Write(&'static str, u64, u64),
@@ -87,7 +96,12 @@ impl Choices {
             }
             _ => match what {
                 What::Program(site, about) => draw(self.seed, site, about) % ways,
-                What::Host(_) | What::Scheduler(_) | What::Write(..) => 0,
+                What::Host(..)
+                | What::Scheduler(_)
+                | What::Firmware(..)
+                | What::Reset
+                | What::There(_)
+                | What::Write(..) => 0,
             },
         }
     }
