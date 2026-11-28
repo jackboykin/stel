@@ -409,6 +409,10 @@ theorem alloc_block_loop_spec (a : BlockAllocator) (h : sound a) (w : Usize)
       split
       · rename_i hne
         step with trailing_zeros_spec inv (by scalar_tac) as ⟨bit, hbit, htb⟩
+        step as ⟨mask, hmask⟩
+        rw [bit_val _ hbit] at hmask
+        step as ⟨w', hw'⟩
+        step as ⟨bm, hbm⟩
         step as ⟨i3, hi3⟩
         step as ⟨i4, hi4⟩
         step as ⟨block, hblock⟩
@@ -423,19 +427,12 @@ theorem alloc_block_loop_spec (a : BlockAllocator) (h : sound a) (w : Usize)
           rw [hinv, not_bit i2 _ hbit] at htb; simpa using htb
         have hfree : free a block.val :=
           ⟨by unfold capacity; omega, by rw [← hi2', hbm64]; exact hclear⟩
-        have hbt := h.below _ hfree
-        split
-        · scalar_tac
-        · step as ⟨mask, hmask⟩
-          rw [bit_val _ hbit] at hmask
-          step as ⟨w', hw'⟩
-          step as ⟨bm, hbm⟩
-          refine ⟨hfree, sound_take a _ block.val h rfl fun c => ?_⟩
-          rw [hbm, free_set a w w' block.val true
-            (show block.val < 16384 by omega) (by omega) (fun j _ => ?_) c]
-          · by_cases hc : c = block.val <;> simp [hc]
-          · rw [hw', or_bit i2 mask _ j hmask, ← hi2', hbm64]
-            by_cases hj : j = bit.val <;> simp [hj]
+        refine ⟨hfree, sound_take a _ block.val h rfl fun c => ?_⟩
+        rw [hbm, free_set a w w' block.val true
+          (show block.val < 16384 by omega) (by omega) (fun j _ => ?_) c]
+        · by_cases hc : c = block.val <;> simp [hc]
+        · rw [hw', or_bit i2 mask _ j hmask, ← hi2', hbm64]
+          by_cases hj : j = bit.val <;> simp [hj]
       · rename_i hz
         step as ⟨w1, hw1⟩
         refine ⟨fun c hc hf => ?_, by scalar_tac⟩

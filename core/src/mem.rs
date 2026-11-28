@@ -139,12 +139,8 @@ impl BlockAllocator {
             let inv = !self.bitmap[word_idx];
             if inv != 0 {
                 let bit = inv.trailing_zeros();
-                let block = (word_idx as u32) * 64 + bit;
-                if block >= self.total_blocks {
-                    break;
-                }
                 self.bitmap[word_idx] |= 1u64 << bit;
-                return Ok(VramBlock(block));
+                return Ok(VramBlock((word_idx as u32) * 64 + bit));
             }
             word_idx += 1;
         }
