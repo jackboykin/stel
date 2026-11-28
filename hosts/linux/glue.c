@@ -23,6 +23,7 @@
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_atomic_uapi.h>
+#include <drm/drm_client.h>
 #include <drm/drm_drv.h>
 #include <drm/drm_dumb_buffers.h>
 #include <drm/drm_file.h>
@@ -65,6 +66,7 @@ struct stel_device {
 	struct drm_crtc crtc;
 	struct drm_encoder encoder;
 	struct drm_connector connector;
+	struct drm_client_dev client;
 };
 
 static struct stel_device *to_sd(struct drm_device *dev)
@@ -944,6 +946,38 @@ static int stel_kms_init(struct stel_device *sd)
 	return stel_adopt(sd);
 }
 
+/*
+ * When the last file closes, the pipe shows the firmware's surface again, as
+ * fbdev restores its console: a client that closed its framebuffers and left
+ * one on the pipe would otherwise hold it, and its blocks, until unload.
+ */
+/* drm exports these to its clients, and declares them only in its own headers. */
+bool drm_master_internal_acquire(struct drm_device *dev);
+void drm_master_internal_release(struct drm_device *dev);
+
+static int stel_client_restore(struct drm_client_dev *client, bool force)
+{
+	int r;
+
+	if (!drm_master_internal_acquire(client->dev))
+		return -EBUSY;
+	r = stel_adopt(to_sd(client->dev));
+	drm_master_internal_release(client->dev);
+	return r;
+}
+
+/* The client lives in the device, which drm frees with its last reference. */
+static void stel_client_unregister(struct drm_client_dev *client)
+{
+	drm_client_release(client);
+}
+
+static const struct drm_client_funcs stel_client_funcs = {
+	.owner = THIS_MODULE,
+	.restore = stel_client_restore,
+	.unregister = stel_client_unregister,
+};
+
 /* Also runs at once if registering it fails, while the card is still up. */
 static void stel_card_release(struct drm_device *dev, void *card)
 {
@@ -1081,6 +1115,14 @@ static int stel_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	r = drm_dev_register(&sd->drm, 0);
 	if (r)
 		goto err_irq;
+	if (sd->lit) {
+		r = drm_client_init(&sd->drm, &sd->client, "stel", &stel_client_funcs);
+		if (r) {
+			drm_dev_unregister(&sd->drm);
+			goto err_irq;
+		}
+		drm_client_register(&sd->client);
+	}
 	drm_info(&sd->drm, "stel: card up%s\n", sd->lit ? ", pipe adopted" : "");
 	return 0;
 
