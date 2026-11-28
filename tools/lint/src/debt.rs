@@ -181,7 +181,7 @@ pub(crate) const PANIC: List = List {
     instead: "Make the new site total: `checked_`, `wrapping_` or widened arithmetic, `get`, a length the type carries.",
 };
 pub(crate) const PANIC_SITES: &[(&str, usize)] = &[
-    ("core::panicking::panic_bounds_check", 3),
+    ("core::panicking::panic_bounds_check", 2),
     ("core::panicking::panic_const::panic_const_add_overflow", 40),
     ("core::panicking::panic_const::panic_const_mul_overflow", 5),
     ("core::panicking::panic_const::panic_const_shl_overflow", 1),

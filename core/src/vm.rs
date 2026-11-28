@@ -1,3 +1,4 @@
+use super::bits::Bits;
 use super::error::{Error, ErrorKind};
 use super::gmc::v12_0::GmcConfig;
 use super::mem::{
@@ -69,45 +70,33 @@ impl PagePerms {
 /// name its next owner.
 #[derive(Debug, Clone, Copy)]
 pub struct PasidMap {
-    used: [u64; 1024],
+    used: Bits<1024>,
     last: u16,
 }
 
 impl PasidMap {
     pub const fn new() -> Self {
-        let mut used = [0; 1024];
-        used[0] = 1;
+        let mut used = Bits::clear_below(1 << 16);
+        used.set(0);
         Self { used, last: 0 }
     }
 
     pub fn alloc(&mut self) -> Result<u16, Error> {
-        let start = (self.last as usize + 1) & 0xffff;
+        let start = (self.last as u32 + 1) & 0xffff;
         let id = self
-            .first_free(start, 1 << 16)
-            .or_else(|| self.first_free(0, start))
+            .used
+            .first_clear(start, 1 << 16)
+            .or_else(|| self.used.first_clear(0, start))
             .ok_or(ErrorKind::PasidsExhausted.at("free pasids", 0u8, 0u8))?;
-        self.used[id / 64] |= 1 << (id % 64);
+        self.used.set(id);
         self.last = id as u16;
         Ok(id as u16)
     }
 
     pub fn free(&mut self, id: u16) {
         if id != 0 {
-            self.used[id as usize / 64] &= !(1 << (id % 64));
+            self.used.clear(id as u32);
         }
-    }
-
-    fn first_free(&self, lo: usize, hi: usize) -> Option<usize> {
-        let mut i = lo;
-        while i < hi {
-            let free = !self.used[i / 64] & (!0u64 << (i % 64));
-            if free != 0 {
-                let id = i / 64 * 64 + free.trailing_zeros() as usize;
-                return (id < hi).then_some(id);
-            }
-            i = (i / 64 + 1) * 64;
-        }
-        None
     }
 }
 
