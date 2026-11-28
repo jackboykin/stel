@@ -471,6 +471,11 @@ const IMAGE_BUILT: VkFormatFeatureFlags = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT
 /// by its texel size.
 const DEPTH_BUILT: VkFormatFeatureFlags = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT;
 
+/// Of a depth image's with no stencil, besides: views for sampling,
+/// filtered too.
+const DEPTH_SAMPLED: VkFormatFeatureFlags =
+    VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+
 /// A blit samples its source and stores to its destination through a
 /// storage view (`internal.rs`), so a destination needs storage too.
 fn blit(features: VkFormatFeatureFlags) -> VkFormatFeatureFlags {
@@ -514,7 +519,8 @@ pub(crate) fn format_features(f: VkFormat) -> VkFormatProperties {
                 Some(Z_16) => 2,
                 _ => 0,
             };
-            DEPTH_BUILT | transfer(depth_bpe)
+            let sampled = if c.stencil { 0 } else { DEPTH_SAMPLED };
+            DEPTH_BUILT | sampled | transfer(depth_bpe)
         }
     };
     VkFormatProperties {
@@ -952,7 +958,7 @@ mod tests {
         let d32 = format_features(VK_FORMAT_D32_SFLOAT);
         assert_eq!(
             (d32.linearTilingFeatures, d32.optimalTilingFeatures),
-            (0, 0xc200)
+            (0, 0xd201)
         );
         let r8 = format_features(VK_FORMAT_R8_UNORM).optimalTilingFeatures;
         assert_eq!(r8 & 0xc000, 0x8000);
