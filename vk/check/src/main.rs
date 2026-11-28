@@ -2574,13 +2574,18 @@ unsafe fn graphics_scenes(vk: &Vk, opts: &RunOpts) -> Result<u32, String> {
         // fragment is, or which way its triangle faces. Scene 1's triangle
         // winds clockwise in the framebuffer, a negative area, which a
         // counter-clockwise front face makes its back (`primsrast.adoc`).
-        type Colour = fn(usize, usize) -> [f32; 4];
-        let from_the_card: [(&str, &[u8], Colour); 2] = [
+        // A fragment given no colour is discarded.
+        type Colour = fn(usize, usize) -> Option<[f32; 4]>;
+        let from_the_card: [(&str, &[u8], Colour); 3] = [
             ("frag_coord", spv!("frag_coord.frag"), |x, y| {
-                [(x as f32 + 0.5) / 64.0, (y as f32 + 0.5) / 64.0, 0.25, 1.0]
+                Some([(x as f32 + 0.5) / 64.0, (y as f32 + 0.5) / 64.0, 0.25, 1.0])
             }),
             ("front_face", spv!("front_face.frag"), |_, _| {
-                [0.0, 0.5, 1.0, 1.0]
+                Some([0.0, 0.5, 1.0, 1.0])
+            }),
+            ("kill_call", spv!("kill_call.frag"), |x, y| {
+                let kept = (x ^ y) & 4 == 0;
+                kept.then_some([(x as f32 + 0.5) / 64.0, (y as f32 + 0.5) / 64.0, 0.75, 1.0])
             }),
         ];
         for (name, frag, colour) in from_the_card {
@@ -2597,11 +2602,12 @@ unsafe fn graphics_scenes(vk: &Vk, opts: &RunOpts) -> Result<u32, String> {
             if ok {
                 let px = read_linear();
                 let want = |x, y| {
-                    Some(if covered(x, y, false) {
-                        colour(x, y)
-                    } else {
-                        SCENE1_CLEAR
-                    })
+                    Some(
+                        covered(x, y, false)
+                            .then(|| colour(x, y))
+                            .flatten()
+                            .unwrap_or(SCENE1_CLEAR),
+                    )
                 };
                 judged(name, [W, H], &px, &want, &mut failures);
             }
