@@ -50,6 +50,8 @@ pub const VK_EXT_ROBUSTNESS_2_EXTENSION_NAME: &core::ffi::CStr = c"VK_EXT_robust
 pub const VK_EXT_ROBUSTNESS_2_SPEC_VERSION: u32 = 1;
 pub const VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME: &core::ffi::CStr = c"VK_EXT_depth_clip_enable";
 pub const VK_EXT_DEPTH_CLIP_ENABLE_SPEC_VERSION: u32 = 1;
+pub const VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME: &core::ffi::CStr = c"VK_EXT_scalar_block_layout";
+pub const VK_EXT_SCALAR_BLOCK_LAYOUT_SPEC_VERSION: u32 = 1;
 pub const VK_KHR_BIND_MEMORY_2_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_bind_memory2";
 pub const VK_KHR_BIND_MEMORY_2_SPEC_VERSION: u32 = 1;
 pub const VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_get_memory_requirements2";
@@ -968,6 +970,13 @@ pub struct VkPhysicalDeviceDepthClipEnableFeaturesEXT {
     pub sType: VkStructureType,
     pub pNext: *mut c_void,
     pub depthClipEnable: u32,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPhysicalDeviceScalarBlockLayoutFeatures {
+    pub sType: VkStructureType,
+    pub pNext: *mut c_void,
+    pub scalarBlockLayout: u32,
 }
 pub type VkPipelineRasterizationDepthClipStateCreateFlagsEXT = u32;
 #[repr(C)]
@@ -2509,6 +2518,7 @@ pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES: Vk
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_KHR: VkStructureType = 1000286000;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_PROPERTIES_KHR: VkStructureType = 1000286001;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT: VkStructureType = 1000102000;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES: VkStructureType = 1000221000;
 pub const VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_DEPTH_CLIP_STATE_CREATE_INFO_EXT: VkStructureType = 1000102001;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES: VkStructureType = 1000044003;
 pub const VK_DESCRIPTOR_UPDATE_TEMPLATE_TYPE_DESCRIPTOR_SET: VkDescriptorUpdateTemplateType = 0;
@@ -3616,6 +3626,7 @@ pub const EXTENSION_DEPENDS: &[(&str, &str)] = &[
     ("VK_KHR_maintenance3", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_KHR_depth_stencil_resolve", "VK_KHR_create_renderpass2,VK_VERSION_1_2"),
     ("VK_KHR_timeline_semaphore", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
+    ("VK_EXT_scalar_block_layout", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_EXT_extended_dynamic_state", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_EXT_robustness2", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_EXT_physical_device_drm", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
@@ -4186,6 +4197,10 @@ const _: () = assert!(size_of::<VkPhysicalDeviceDepthClipEnableFeaturesEXT>() ==
 const _: () = assert!(offset_of!(VkPhysicalDeviceDepthClipEnableFeaturesEXT, sType) == 0);
 const _: () = assert!(offset_of!(VkPhysicalDeviceDepthClipEnableFeaturesEXT, pNext) == 8);
 const _: () = assert!(offset_of!(VkPhysicalDeviceDepthClipEnableFeaturesEXT, depthClipEnable) == 16);
+const _: () = assert!(size_of::<VkPhysicalDeviceScalarBlockLayoutFeatures>() == 24);
+const _: () = assert!(offset_of!(VkPhysicalDeviceScalarBlockLayoutFeatures, sType) == 0);
+const _: () = assert!(offset_of!(VkPhysicalDeviceScalarBlockLayoutFeatures, pNext) == 8);
+const _: () = assert!(offset_of!(VkPhysicalDeviceScalarBlockLayoutFeatures, scalarBlockLayout) == 16);
 const _: () = assert!(size_of::<VkPipelineRasterizationDepthClipStateCreateInfoEXT>() == 24);
 const _: () = assert!(offset_of!(VkPipelineRasterizationDepthClipStateCreateInfoEXT, sType) == 0);
 const _: () = assert!(offset_of!(VkPipelineRasterizationDepthClipStateCreateInfoEXT, pNext) == 8);

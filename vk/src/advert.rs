@@ -18,6 +18,7 @@ use super::vk_defs::{
     VK_EXT_PHYSICAL_DEVICE_DRM_EXTENSION_NAME, VK_EXT_PHYSICAL_DEVICE_DRM_SPEC_VERSION,
     VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME, VK_EXT_QUEUE_FAMILY_FOREIGN_SPEC_VERSION,
     VK_EXT_ROBUSTNESS_2_EXTENSION_NAME, VK_EXT_ROBUSTNESS_2_SPEC_VERSION,
+    VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME, VK_EXT_SCALAR_BLOCK_LAYOUT_SPEC_VERSION,
     VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME, VK_EXT_SWAPCHAIN_COLOR_SPACE_SPEC_VERSION,
     VK_KHR_BIND_MEMORY_2_EXTENSION_NAME, VK_KHR_BIND_MEMORY_2_SPEC_VERSION,
     VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME, VK_KHR_CREATE_RENDERPASS_2_SPEC_VERSION,
@@ -52,12 +53,14 @@ use super::vk_defs::{
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_KHR,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES, VkBaseOutStructure, VkBool32,
     VkDeviceCreateInfo, VkExtensionProperties, VkPhysicalDeviceDepthClipEnableFeaturesEXT,
     VkPhysicalDeviceDynamicRenderingFeatures, VkPhysicalDeviceExtendedDynamicStateFeaturesEXT,
     VkPhysicalDeviceFeatures, VkPhysicalDeviceFeatures2, VkPhysicalDeviceMaintenance5Features,
     VkPhysicalDeviceMultiviewFeatures, VkPhysicalDeviceRobustness2FeaturesKHR,
-    VkPhysicalDeviceTimelineSemaphoreFeatures, VkResult, VkStructureType,
+    VkPhysicalDeviceScalarBlockLayoutFeatures, VkPhysicalDeviceTimelineSemaphoreFeatures, VkResult,
+    VkStructureType,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -272,6 +275,11 @@ pub(crate) const DEVICE_EXTENSIONS: &[Extension] = &[
         Unproven,
     ),
     ext(
+        VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME,
+        VK_EXT_SCALAR_BLOCK_LAYOUT_SPEC_VERSION,
+        Proven,
+    ),
+    ext(
         VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME,
         VK_EXT_DEPTH_CLIP_ENABLE_SPEC_VERSION,
         Proven,
@@ -351,6 +359,13 @@ fn offered(ty: VkStructureType) -> Option<Vec<VkBool32>> {
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES => {
                 let mut v: VkPhysicalDeviceMaintenance5Features = core::mem::zeroed();
                 v.maintenance5 = on(Unproven);
+                bools(v)
+            }
+            // A shader's loads and stores go by the offsets and strides its
+            // module gives, whatever rule laid them out.
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES => {
+                let mut v: VkPhysicalDeviceScalarBlockLayoutFeatures = core::mem::zeroed();
+                v.scalarBlockLayout = on(Proven);
                 bools(v)
             }
             // Whether depth is clipped, said apart from whether it is clamped.

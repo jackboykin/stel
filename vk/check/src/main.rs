@@ -53,16 +53,16 @@ use stel_vk_defs::{
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER,
     VK_ERROR_OUT_OF_POOL_MEMORY, VK_ERROR_UNKNOWN, VK_EVENT_RESET, VK_EVENT_SET,
     VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME, VK_EXT_ROBUSTNESS_2_EXTENSION_NAME,
-    VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT, VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT,
-    VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT, VK_FILTER_LINEAR, VK_FORMAT_D32_SFLOAT,
-    VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_R8G8B8A8_UNORM,
-    VK_FORMAT_R32_UINT, VK_FORMAT_R32G32_SFLOAT, VK_FORMAT_R32G32B32A32_SFLOAT,
-    VK_FORMAT_UNDEFINED, VK_FRONT_FACE_COUNTER_CLOCKWISE, VK_IMAGE_ASPECT_COLOR_BIT,
-    VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_CREATE_EXTENDED_USAGE_BIT,
-    VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-    VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
-    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TILING_LINEAR,
-    VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_TYPE_2D, VK_IMAGE_TYPE_3D,
+    VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME, VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT,
+    VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT, VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT,
+    VK_FILTER_LINEAR, VK_FORMAT_D32_SFLOAT, VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_R8G8B8A8_SRGB,
+    VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R32_UINT, VK_FORMAT_R32G32_SFLOAT,
+    VK_FORMAT_R32G32B32A32_SFLOAT, VK_FORMAT_UNDEFINED, VK_FRONT_FACE_COUNTER_CLOCKWISE,
+    VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT,
+    VK_IMAGE_CREATE_EXTENDED_USAGE_BIT, VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT,
+    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+    VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED,
+    VK_IMAGE_TILING_LINEAR, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_TYPE_2D, VK_IMAGE_TYPE_3D,
     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
     VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_VIEW_TYPE_2D,
     VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_INDEX_TYPE_UINT32, VK_KHR_BIND_MEMORY_2_EXTENSION_NAME,
@@ -114,6 +114,7 @@ use stel_vk_defs::{
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_KHR,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES,
     VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
     VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
     VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
@@ -164,21 +165,22 @@ use stel_vk_defs::{
     VkPhysicalDeviceImageFormatInfo2, VkPhysicalDeviceMaintenance5Features,
     VkPhysicalDeviceMemoryProperties, VkPhysicalDeviceMultiviewFeatures,
     VkPhysicalDeviceProperties, VkPhysicalDeviceProperties2,
-    VkPhysicalDeviceRobustness2FeaturesKHR, VkPipeline, VkPipelineCacheCreateInfo,
-    VkPipelineCacheHeaderVersionOne, VkPipelineColorBlendAttachmentState,
-    VkPipelineColorBlendStateCreateInfo, VkPipelineDepthStencilStateCreateInfo,
-    VkPipelineInputAssemblyStateCreateInfo, VkPipelineLayout, VkPipelineLayoutCreateInfo,
-    VkPipelineMultisampleStateCreateInfo, VkPipelineRasterizationDepthClipStateCreateInfoEXT,
-    VkPipelineRasterizationStateCreateInfo, VkPipelineRenderingCreateInfo,
-    VkPipelineShaderStageCreateInfo, VkPipelineStageFlags, VkPipelineVertexInputStateCreateInfo,
-    VkPipelineViewportStateCreateInfo, VkPushConstantRange, VkQueue, VkQueueFamilyProperties,
-    VkRect2D, VkRenderPass, VkRenderPassBeginInfo, VkRenderPassCreateInfo, VkRenderPassCreateInfo2,
-    VkRenderPassMultiviewCreateInfo, VkRenderingAttachmentInfo, VkRenderingInfo, VkResult,
-    VkSamplerCreateInfo, VkSemaphoreCreateInfo, VkSemaphoreSignalInfo, VkSemaphoreTypeCreateInfo,
-    VkSemaphoreWaitInfo, VkShaderModule, VkShaderModuleCreateInfo, VkShaderStageFlagBits,
-    VkShaderStageFlags, VkSubmitInfo, VkSubpassBeginInfo, VkSubpassDescription,
-    VkSubpassDescription2, VkSubpassDescriptionDepthStencilResolve, VkSubpassEndInfo,
-    VkSubresourceLayout, VkTimelineSemaphoreSubmitInfo, VkVertexInputAttributeDescription,
+    VkPhysicalDeviceRobustness2FeaturesKHR, VkPhysicalDeviceScalarBlockLayoutFeatures, VkPipeline,
+    VkPipelineCacheCreateInfo, VkPipelineCacheHeaderVersionOne,
+    VkPipelineColorBlendAttachmentState, VkPipelineColorBlendStateCreateInfo,
+    VkPipelineDepthStencilStateCreateInfo, VkPipelineInputAssemblyStateCreateInfo,
+    VkPipelineLayout, VkPipelineLayoutCreateInfo, VkPipelineMultisampleStateCreateInfo,
+    VkPipelineRasterizationDepthClipStateCreateInfoEXT, VkPipelineRasterizationStateCreateInfo,
+    VkPipelineRenderingCreateInfo, VkPipelineShaderStageCreateInfo, VkPipelineStageFlags,
+    VkPipelineVertexInputStateCreateInfo, VkPipelineViewportStateCreateInfo, VkPushConstantRange,
+    VkQueue, VkQueueFamilyProperties, VkRect2D, VkRenderPass, VkRenderPassBeginInfo,
+    VkRenderPassCreateInfo, VkRenderPassCreateInfo2, VkRenderPassMultiviewCreateInfo,
+    VkRenderingAttachmentInfo, VkRenderingInfo, VkResult, VkSamplerCreateInfo,
+    VkSemaphoreCreateInfo, VkSemaphoreSignalInfo, VkSemaphoreTypeCreateInfo, VkSemaphoreWaitInfo,
+    VkShaderModule, VkShaderModuleCreateInfo, VkShaderStageFlagBits, VkShaderStageFlags,
+    VkSubmitInfo, VkSubpassBeginInfo, VkSubpassDescription, VkSubpassDescription2,
+    VkSubpassDescriptionDepthStencilResolve, VkSubpassEndInfo, VkSubresourceLayout,
+    VkTimelineSemaphoreSubmitInfo, VkVertexInputAttributeDescription,
     VkVertexInputBindingDescription, VkViewport, VkWriteDescriptorSet,
 };
 
@@ -208,6 +210,7 @@ struct Vk {
     null_descriptor: bool,
     depth_clamp: bool,
     depth_clip: bool,
+    scalar_layout: bool,
 }
 
 impl Vk {
@@ -256,7 +259,8 @@ const INSTANCE_EXTENSIONS: [&CStr; 2] = [
     VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME,
     VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME,
 ];
-const DEVICE_EXTENSIONS: [&CStr; 17] = [
+const DEVICE_EXTENSIONS: [&CStr; 18] = [
+    VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME,
     VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME,
     VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME,
     VK_KHR_MULTIVIEW_EXTENSION_NAME,
@@ -424,6 +428,7 @@ fn run() -> Result<u32, String> {
         null_descriptor: false,
         depth_clamp: false,
         depth_clip: false,
+        scalar_layout: false,
     };
     // SAFETY: every call below follows the Vulkan API with valid arguments.
     unsafe { exercise(&mut vk, &opts) }
@@ -543,7 +548,10 @@ unsafe fn exercise(vk: &mut Vk, opts: &RunOpts) -> Result<u32, String> {
         mv.pNext = (&raw mut dr).cast();
         dr.pNext = (&raw mut m5).cast();
         m5.pNext = (&raw mut rb).cast();
+        let mut sl: VkPhysicalDeviceScalarBlockLayoutFeatures = core::mem::zeroed();
+        sl.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES;
         rb.pNext = (&raw mut dc).cast();
+        dc.pNext = (&raw mut sl).cast();
         let mut f2: VkPhysicalDeviceFeatures2 = core::mem::zeroed();
         f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
         f2.pNext = (&raw mut mv).cast();
@@ -557,6 +565,8 @@ unsafe fn exercise(vk: &mut Vk, opts: &RunOpts) -> Result<u32, String> {
                 || vk.has(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME));
         vk.depth_clip = dc.depthClipEnable != 0 && vk.has(VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME);
         vk.depth_clamp = f2.features.depthClamp != 0;
+        vk.scalar_layout =
+            sl.scalarBlockLayout != 0 && vk.has(VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME);
         let mut core_features: VkPhysicalDeviceFeatures = core::mem::zeroed();
         core_features.depthClamp = f2.features.depthClamp;
         let mut features: *mut VkBaseOutStructure = null_mut();
@@ -566,6 +576,7 @@ unsafe fn exercise(vk: &mut Vk, opts: &RunOpts) -> Result<u32, String> {
             ((&raw mut m5).cast(), vk.maintenance5),
             ((&raw mut rb).cast(), vk.null_descriptor),
             ((&raw mut dc).cast(), vk.depth_clip),
+            ((&raw mut sl).cast(), vk.scalar_layout),
         ] {
             if on {
                 (*s).pNext = features;
@@ -1879,6 +1890,7 @@ unsafe fn compute_shaders(vk: &Vk) -> Result<u32, String> {
         let lds = compute_pipeline(vk, spv!("lds_reverse"), dsl, 0)?;
         let arith = compute_pipeline(vk, spv!("arith_loop"), dsl, 16)?;
         let wide = compute_pipeline(vk, spv!("wide_copy"), dsl, 0)?;
+        let scalar = compute_pipeline(vk, spv!("scalar_layout"), dsl, 0)?;
         let ind = compute_pipeline(vk, spv!("indirect_push"), dsl, 128)?;
 
         for i in 0..256usize {
@@ -2027,6 +2039,38 @@ unsafe fn compute_shaders(vk: &Vk) -> Result<u32, String> {
             );
         }
 
+        // Vectors at any multiple of four bytes: a block of 18 floats, word
+        // k holding k + 1, read as `scalar_layout.comp` lays it out. Small
+        // whole numbers, so the sums are exact.
+        if vk.scalar_layout {
+            let block: Vec<f32> = (1..=18u8).map(f32::from).collect();
+            for (i, x) in block.iter().enumerate() {
+                buf0.cpu.add(i).write_volatile(x.to_bits());
+            }
+            for i in 0..192 {
+                buf2.cpu.add(i).write_volatile(0);
+            }
+            let done = execute(vk, &|| dispatch(vk, &scalar, dsets[2], &[], 1))?;
+            check(done, "compute scalar_layout finishes", &mut failures);
+            if done {
+                let (v, arr) = (&block[1..4], [&block[4..7], &block[7..10]]);
+                let (sb, w) = (&block[11..14], &block[14..18]);
+                let last = [block[0], block[10], w[0]];
+                let off = (0..192usize)
+                    .filter(|&k| {
+                        let (i, c) = (k / 3, k % 3);
+                        let want = v[c] * i as f32 + arr[i & 1][c] + sb[c] + w[c + 1] + last[c];
+                        f32::from_bits(buf2.cpu.add(k).read_volatile()) != want
+                    })
+                    .count();
+                check(
+                    off == 0,
+                    &format!("compute scalar_layout: {off} of 192 floats off"),
+                    &mut failures,
+                );
+            }
+        }
+
         let mut push128 = [0u32; 32];
         for (i, w) in push128.iter_mut().enumerate() {
             *w = 0x1000_0000 + i as u32 * 0x0101;
@@ -2048,7 +2092,7 @@ unsafe fn compute_shaders(vk: &Vk) -> Result<u32, String> {
             );
         }
 
-        for p in [konst, lds, arith, wide, ind, grid] {
+        for p in [konst, lds, arith, wide, scalar, ind, grid] {
             destroy_pipe(vk, p);
         }
         cmd!(vk, PFN_vkDestroyDescriptorPool)(d, dpool, null());
