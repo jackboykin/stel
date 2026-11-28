@@ -452,13 +452,17 @@ pub(crate) unsafe extern "system" fn cmd_pipeline_barrier(
     _ni: u32,
     _i: *const VkImageMemoryBarrier,
 ) {
+    // SAFETY: this driver's command buffer.
+    barrier(unsafe { cb(h) }, src | dst);
+}
+
+/// Everything recorded before is done and its writes seen by what follows,
+/// with every cache dropped, through the stages `stages` names.
+fn barrier(c: &mut CommandBuffer, stages: VkPipelineStageFlags) {
     const PURE_COMPUTE_OR_TRANSFER: VkPipelineStageFlags = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
         | VK_PIPELINE_STAGE_TRANSFER_BIT
         | VK_PIPELINE_STAGE_HOST_BIT;
-    let stages = src | dst;
     let pure_compute = stages != 0 && (stages & !PURE_COMPUTE_OR_TRANSFER) == 0;
-    // SAFETY: this driver's command buffer.
-    let c = unsafe { cb(h) };
     if pure_compute {
         c.emit(|p| p.compute_barrier());
     } else {
@@ -649,14 +653,15 @@ pub(crate) unsafe extern "system" fn cmd_reset_event(
     cmd_write_event(h, e, 0);
 }
 
-/// The command processor waits for every event to be set; the memory
-/// barriers are what `cmd_pipeline_barrier` makes of them (nothing yet).
+/// The command processor waits for every event to be set, then a barrier
+/// as `cmd_pipeline_barrier`'s: what the host or earlier work wrote before
+/// setting one may sit stale in a cache this work reads through.
 pub(crate) unsafe extern "system" fn cmd_wait_events(
     h: VkCommandBuffer,
     n: u32,
     events: *const VkEvent,
-    _src: VkPipelineStageFlags,
-    _dst: VkPipelineStageFlags,
+    src: VkPipelineStageFlags,
+    dst: VkPipelineStageFlags,
     _nm: u32,
     _m: *const VkMemoryBarrier,
     _nb: u32,
@@ -671,4 +676,5 @@ pub(crate) unsafe extern "system" fn cmd_wait_events(
         let va = unsafe { handle::<Event>(*events.add(i)) }.va();
         c.emit(|p| p.wait_mem_geq(va, 1, u32::MAX));
     }
+    barrier(c, src | dst);
 }

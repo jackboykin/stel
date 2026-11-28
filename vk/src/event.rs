@@ -43,7 +43,7 @@ pub(crate) unsafe extern "system" fn create_event(
 ) -> VkResult {
     // SAFETY: this driver's device.
     let dev = unsafe { dispatchable::<Device>(h) };
-    match dev.alloc(8, PAGE) {
+    match dev.alloc_uncached(8, PAGE) {
         Ok(word) => {
             let e = Event { word };
             e.write(dev, 0);

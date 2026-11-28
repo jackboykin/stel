@@ -110,10 +110,22 @@ impl Device {
         unsafe { dispatchable::<Queue>(self.queue) }
     }
 
+    /// Memory the gpu reaches through its l2, as all its work's should.
     pub(crate) fn alloc(&self, bytes: u64, align: u64) -> Result<Chunk, VkResult> {
+        self.alloc_as(bytes, align, MemType::Nc)
+    }
+
+    /// Memory the gpu reaches around its l2: a word the cpu and the gpu
+    /// pass to each other while work runs, which an l2 line would hide
+    /// from the one that did not write it (`Interface::alloc`).
+    pub(crate) fn alloc_uncached(&self, bytes: u64, align: u64) -> Result<Chunk, VkResult> {
+        self.alloc_as(bytes, align, MemType::Uc)
+    }
+
+    fn alloc_as(&self, bytes: u64, align: u64, mtype: MemType) -> Result<Chunk, VkResult> {
         let mut card = self.shared.card();
         self.heap()
-            .alloc(&mut **card, bytes, align, MemType::Nc)
+            .alloc(&mut **card, bytes, align, mtype)
             .map_err(|e| {
                 report("allocating device memory", &e);
                 VK_ERROR_OUT_OF_DEVICE_MEMORY
