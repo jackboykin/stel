@@ -283,26 +283,16 @@
 1 core/src/smu/v14_0_2.rs: replace | with & in dump_regs
 3 core/src/smu/v14_0_2.rs: replace | with & in init_and_enable_dpm
 2 core/src/smu/v14_0_2.rs: replace || with && in find_rebar_bar0
-1 core/src/vm.rs: replace % with / in PasidMap::first_free
 2 core/src/vm.rs: replace & with ^ in AddressSpace::mapped_block
 2 core/src/vm.rs: replace & with | in AddressSpace::mapped_block
 1 core/src/vm.rs: replace * with +
-1 core/src/vm.rs: replace * with + in PasidMap::first_free
 1 core/src/vm.rs: replace * with /
 1 core/src/vm.rs: replace * with / in AddressSpace::ensure_tables
-1 core/src/vm.rs: replace * with / in PasidMap::first_free
 3 core/src/vm.rs: replace + with *
 1 core/src/vm.rs: replace + with * in PasidMap::alloc
-1 core/src/vm.rs: replace + with * in PasidMap::first_free
 1 core/src/vm.rs: replace + with -
-1 core/src/vm.rs: replace + with - in PasidMap::first_free
 1 core/src/vm.rs: replace += with *= in AddressSpace::ensure_child_table
-1 core/src/vm.rs: replace / with % in PasidMap::first_free
-1 core/src/vm.rs: replace / with * in PasidMap::first_free
 1 core/src/vm.rs: replace < with <= in AddressSpace::ensure_tables
-2 core/src/vm.rs: replace < with <= in PasidMap::first_free
-1 core/src/vm.rs: replace << with >> in PasidMap::first_free
-1 core/src/vm.rs: replace << with >> in PasidMap::free
 1 core/src/vm.rs: replace >> with << in table_indexes
 1 core/src/vm.rs: replace || with && in AddressSpace::mapped_block
 1 core/src/wire.rs: delete match arm ALLOC in record_bytes
