@@ -25,7 +25,7 @@ use super::mem::{BLOCK_SIZE, VramBlock};
 use super::mock::{MockPlatform, vram_at};
 use super::nbif::v6_3_1_regs::AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START;
 use super::platform::{Platform, field_set, ring_doorbell, rreg32, wreg32};
-use super::pm4::{MAX_GFX_QUEUE_SLOTS, Pm4Builder, Ring};
+use super::pm4::{HANG_MS, MAX_GFX_QUEUE_SLOTS, Pm4Builder, Ring};
 use super::pm4_defs::{PACKET_TYPE3, PACKET3_NOP};
 use super::vm::{AddressSpace, MemType};
 
@@ -66,6 +66,9 @@ struct Queue {
     slot: u32,
     /// The highest fence value seen, while the client has not forged it.
     seen: Option<u64>,
+    /// Where the fence stood at the last time step, and how much of the
+    /// program's time its work has been outstanding with it standing there.
+    standing: (u64, u64),
 }
 
 /// A word a submission writes, known only once its queue's fence says the
@@ -116,6 +119,11 @@ pub(super) struct World {
     /// The card reported a fault, which a sound card does when a client
     /// touches what it does not hold.
     faulted: bool,
+    /// The queues run only when the gpu does, however much time passes.
+    queues_held: bool,
+    /// A queue hung, as one on a card whose queues are held does once time
+    /// passes, and the host resets the card.
+    hung: bool,
     /// The host's copy of the interrupt half, as the kernel host keeps one.
     irq: IrqHandler,
     /// The number of the last interrupt entry the driver read.
@@ -156,6 +164,8 @@ impl World {
             broken: None,
             dead: false,
             faulted: false,
+            queues_held: false,
+            hung: false,
             irq,
             heard: 0,
             touches: Vec::new(),
@@ -259,7 +269,8 @@ impl World {
                 self.forge(c, step, pick("queue", queues), pick("mem", mems));
             }
             31 => self.interrupt(seed, step),
-            32.. => {
+            32 => self.time(step, 1 + draw(seed, "ms", step) as u32 % (2 * HANG_MS)),
+            33.. => {
                 self.dev.platform().run_gpu();
                 self.log += &format!("{step}: the gpu runs\n");
             }
@@ -438,6 +449,7 @@ impl World {
                     ring: Ring::new(queue),
                     slot,
                     seen: Some(0),
+                    standing: (0, 0),
                 });
                 self.log += &format!("{step}: queue {c} on slot {slot}\n");
             }
@@ -615,6 +627,60 @@ impl World {
             self.log += &format!("{step}: interrupt read to {}{lost}\n", self.heard);
             if draw(seed, "meanwhile", step << 8 | batch).is_multiple_of(4) {
                 p.run_gpu();
+            }
+        }
+    }
+
+    /// `ms` of the program's time pass, in which a card whose queues are
+    /// not held runs them, and the host then watches every queue, as the
+    /// kernel host does. A queue is judged hung only once its work has been
+    /// outstanding that long with its fence standing still, and always
+    /// before it has stood a watch longer than that.
+    fn time(&mut self, step: u64, ms: u32) {
+        if !self.queues_held {
+            self.dev.platform().run_gpu();
+        }
+        self.log += &format!("{step}: {ms} ms pass\n");
+        for (c, client) in self.clients.iter_mut().enumerate() {
+            let Some(client) = client.as_mut().filter(|client| !client.cut) else {
+                continue;
+            };
+            for queue in &mut client.queues {
+                let done = queue.ring.completed(self.dev.platform());
+                let outstanding = done < queue.ring.submitted();
+                queue.standing = match queue.standing {
+                    (at, stood) if outstanding && at == done => (at, stood + u64::from(ms)),
+                    _ if outstanding => (done, ms.into()),
+                    _ => (done, 0),
+                };
+                let honest = queue.seen.is_some();
+                let stood = queue.standing.1;
+                match self.dev.watch(&mut queue.ring, ms) {
+                    Err(e) if e.kind == ErrorKind::QueueTimeout => {
+                        if honest && stood < HANG_MS.into() {
+                            self.broken.get_or_insert(format!(
+                                "client {c}'s queue on slot {} was judged hung after {stood} ms",
+                                queue.slot
+                            ));
+                        }
+                        (self.dead, self.hung) = (true, true);
+                        self.log +=
+                            &format!("{step}: client {c}'s queue on slot {} hung\n", queue.slot);
+                        return;
+                    }
+                    Err(e) => {
+                        self.broken
+                            .get_or_insert(format!("watching client {c}'s queue: {e}"));
+                        return;
+                    }
+                    Ok(_) if honest && stood >= u64::from(3 * HANG_MS) => {
+                        self.broken.get_or_insert(format!(
+                            "client {c}'s queue on slot {} stood {stood} ms with work outstanding",
+                            queue.slot
+                        ));
+                    }
+                    Ok(_) => {}
+                }
             }
         }
     }
@@ -893,6 +959,7 @@ pub(super) fn run_until_closed(
     let mut world = World::new(fault, drop);
     if draw(seed, "slow queues", 0) % 2 == 1 {
         world.dev.platform().hold_queues();
+        world.queues_held = true;
         world.log += "the queues run only when the gpu does
 ";
     } else if draw(seed, "eager queues", 0) % 2 == 1 {
@@ -968,7 +1035,7 @@ pub(super) fn over_seeds(default: u64, each: impl Fn(u64, bool) -> Result<(), St
 /// Run one seed's program on a sound card, shut the card down, and return the log.
 fn run(seed: u64) -> Result<String, String> {
     let world = run_until_closed(seed, None, None)?;
-    if world.dead && !world.faulted {
+    if world.dead && !world.faulted && !world.hung {
         return Err(format!(
             "a sound card's scheduler stopped answering\n{}",
             world.log
@@ -1189,4 +1256,36 @@ fn each_invariant_refuses_what_it_forbids() {
     broken(&mut world, "fence went from");
     world.dev.platform().vram_write64(fence, 0);
     broken(&mut world, "fence went from");
+
+    // A queue judged hung sooner than its work had stood, as a core that
+    // counted time it was not told of would judge it.
+    let mut world = held_world();
+    let ring = &mut world.clients[0].as_mut().unwrap().queues[0].ring;
+    world.dev.watch(ring, 1).unwrap();
+    world.dev.watch(ring, HANG_MS - 1).unwrap();
+    world.time(5, 1);
+    broken(&mut world, "judged hung after");
+
+    // A queue never judged hung, as a core that took a fence's flicker for
+    // its work moving would leave it.
+    let mut world = held_world();
+    for step in 5..8 {
+        world.time(step, 2 * HANG_MS);
+        let ring = &mut world.clients[0].as_mut().unwrap().queues[0].ring;
+        let (fence, p) = (ring.queue().fence_vram(), world.dev.platform());
+        let done = p.vram_read64(fence);
+        p.vram_write64(fence, done + 1);
+        world.dev.watch(ring, 1).unwrap();
+        world.dev.platform().vram_write64(fence, done);
+    }
+    broken(&mut world, "with work outstanding");
+}
+
+/// The small world on a card whose queues are held, with work outstanding.
+fn held_world() -> World {
+    let mut world = small_world();
+    world.dev.platform().hold_queues();
+    world.queues_held = true;
+    world.write(0, 4, 0, 0, 0x0000_0005_0bad_f00d, 1);
+    world
 }
