@@ -12,12 +12,13 @@ use std::string::String;
 use std::sync::Mutex;
 use std::{format, println};
 
+use super::mock::{What, Which};
 use super::schedule;
 
 /// Whether anything noticed the program's `n`th write dropped.
 fn noticed(seed: u64, n: u64, sound: &str) -> bool {
     let run = || {
-        let Ok(world) = schedule::run_until_closed(seed, None, Some(n)) else {
+        let Ok(world) = schedule::run_until_closed(seed, Some((Which::Number(n), 1))) else {
             return true;
         };
         if world.log != sound {
@@ -75,10 +76,11 @@ fn each_kind_of_write_dropped_is_noticed() {
     // Per kind: how many drops were noticed, how many not, and one that was not.
     let kinds = Mutex::new(BTreeMap::<String, (u64, u64, String)>::new());
     schedule::over_seeds(0, |seed, _| {
-        let sound = schedule::run_until_closed(seed, None, None)?;
-        let log = sound.dev_writes();
-        for &(n, step) in &sound.writes {
-            let (call, at, val) = log[n as usize];
+        let sound = schedule::run_until_closed(seed, None)?;
+        for (n, step, choice) in sound.program() {
+            let What::Write(call, at, val) = choice.what else {
+                continue;
+            };
             let line = (sound.log.lines())
                 .find(|line| line.starts_with(&format!("{step}:")))
                 .unwrap_or("closing");

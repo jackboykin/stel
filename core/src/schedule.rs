@@ -22,7 +22,7 @@ use super::iface::IndirectBuffer;
 use super::ih::v7_0::{IH_RING_ENTRIES, IrqEvent, IrqHandler, PlatformIrqIo};
 use super::ih::v7_0_regs::{IH_RB_CNTL, IH_RB_CNTL_WPTR_OVERFLOW_CLEAR};
 use super::mem::{BLOCK_SIZE, VramBlock};
-use super::mock::{MockPlatform, vram_at};
+use super::mock::{Choice, MockPlatform, What, Which, draw, vram_at};
 use super::nbif::v6_3_1_regs::AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START;
 use super::platform::{Platform, field_set, ring_doorbell, rreg32, wreg32};
 use super::pm4::{HANG_MS, MAX_GFX_QUEUE_SLOTS, Pm4Builder, Ring};
@@ -41,19 +41,6 @@ const IBS: u64 = 65;
 /// gpu runs first never decides what a word holds.
 const DATA_AT: u64 = IB_AT + MAX_GFX_QUEUE_SLOTS as u64 * IBS * IB_BYTES;
 const DATA_WORDS: u64 = 64;
-
-/// One draw of the seed, named by what it decides and what it is about, so a
-/// change that adds a draw elsewhere moves no other (splitmix64 over a hash
-/// of the site).
-fn draw(seed: u64, site: &str, about: u64) -> u64 {
-    let mut x = seed ^ about.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    for b in site.bytes() {
-        x = (x ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    x ^ (x >> 31)
-}
 
 struct Mem {
     va: u64,
@@ -130,28 +117,22 @@ pub(super) struct World {
     heard: u64,
     /// Where each client touched what it does not hold, by its pasid.
     touches: Vec<(u16, u64)>,
-    /// The fallible platform calls the program's own steps made, as the
-    /// card counts them: the ones a fault can be put at.
-    pub(super) faultable: Vec<u64>,
-    /// The writes the program's own steps made, by number, and the step.
-    pub(super) writes: Vec<(u64, u64)>,
-    /// The step in which the dropped write was dropped, if one was.
-    pub(super) dropped_in: Option<u64>,
+    /// Where each part of the program began: how many choices the run had
+    /// made, and the step.
+    began: Vec<(u64, u64)>,
     pub(super) log: String,
 }
 
 impl World {
-    /// A card brought up, which will fail its `fault`th fallible call if one
-    /// is named, or drop its `drop`th write.
-    pub(super) fn new(fault: Option<u64>, drop: Option<u64>) -> World {
+    /// A card brought up, whose program is drawn from `seed`, with one
+    /// choice going another way if one is named.
+    pub(super) fn new(seed: u64, other: Option<(Which, u64)>) -> World {
         let dev = Device::bring_up(MockPlatform::new(false, false)).expect("cold bring-up");
         let baseline = dev.free_vram_bytes();
         let irq = dev.irq_handler().expect("brought up");
-        if let Some(n) = fault {
-            dev.platform().fail_at(n);
-        }
-        if let Some(n) = drop {
-            dev.platform().drop_at(n);
+        dev.platform().seeded(seed);
+        if let Some((which, way)) = other {
+            dev.platform().otherwise(which, way);
         }
         World {
             dev,
@@ -169,9 +150,7 @@ impl World {
             irq,
             heard: 0,
             touches: Vec::new(),
-            faultable: Vec::new(),
-            writes: Vec::new(),
-            dropped_in: None,
+            began: Vec::new(),
             log: String::new(),
         }
     }
@@ -183,34 +162,56 @@ impl World {
             .collect()
     }
 
-    /// Run part of the program, noting the fallible calls and the writes it
-    /// made.
+    /// One of `n`, drawn for the program at `site` about `about`.
+    fn pick(&self, site: &'static str, about: u64, n: u64) -> u64 {
+        self.dev.platform().choose(What::Program(site, about), n)
+    }
+
+    /// Run part of the program, noting where its choices begin. A choice
+    /// that goes another way in it is logged, unless it is a write lost:
+    /// what notices that is the log changing.
     fn noting(&mut self, step: u64, part: impl FnOnce(&mut World)) {
-        let made = |world: &World| world.dev.platform().fallible_calls();
-        let failed = |world: &World| world.dev.platform().failed();
-        let wrote = |world: &World| world.dev.platform().writes();
-        let (from, before, writes) = (made(self), failed(self), wrote(self));
-        let dropped = self.dev.platform().dropped_write().is_some();
+        let p = self.dev.platform();
+        let went = p.went_otherwise();
+        self.began.push((p.choices_made(), step));
         part(self);
-        self.faultable.extend(from..made(self));
-        self.writes.extend((writes..wrote(self)).map(|n| (n, step)));
-        if !dropped && self.dev.platform().dropped_write().is_some() {
-            self.dropped_in = Some(step);
+        match (went, self.dev.platform().went_otherwise()) {
+            (None, Some(Choice { what, .. })) if !matches!(what, What::Write(..)) => {
+                self.log += &format!("    {what:?} went another way in that\n");
+            }
+            _ => {}
         }
-        if let (None, Some(call)) = (before, failed(self)) {
-            self.log += &format!("    the platform failed {call} in that\n");
+    }
+
+    /// Every choice the program's own steps made: its number, the step, and
+    /// what it decided.
+    pub(super) fn program(&self) -> Vec<(u64, u64, Choice)> {
+        let choices = self.dev.platform().choices();
+        let mut parts = self.began.iter().peekable();
+        let mut step = None;
+        let mut program = Vec::new();
+        for (n, &choice) in (0..).zip(&choices) {
+            while let Some(&&(_, next)) = parts.peek().filter(|part| part.0 <= n) {
+                step = Some(next);
+                parts.next();
+            }
+            if let Some(step) = step {
+                program.push((n, step, choice));
+            }
         }
+        program
     }
 
     /// One step of the program. What the core refuses is logged and is part
     /// of what the seed must reproduce.
-    fn step(&mut self, seed: u64, step: u64) {
+    fn step(&mut self, step: u64) {
         let live = self.live();
-        let pick = |site: &str, n: usize| (draw(seed, site, step) % n.max(1) as u64) as usize;
+        let p = self.dev.platform().clone();
+        let pick = |site, n: usize| p.choose(What::Program(site, step), n.max(1) as u64) as usize;
         // Out of 36: opens outnumber closes so several clients are alive at
         // once, and most steps are memory moving and work submitted, which
         // the gpu runs when the cpu waits or here, a step of its own.
-        let kind = draw(seed, "step", step) % 36;
+        let kind = pick("step", 36);
         if live.is_empty() || kind < 3 {
             return self.open(step);
         }
@@ -250,10 +251,10 @@ impl World {
                 };
                 let (q, m) = (pick("queue", queues), pick("mem", mems));
                 for i in 0..burst as u64 {
-                    let word = draw(seed, "word", step << 8 | i);
+                    let word = self.pick("word", step << 8 | i, u64::MAX);
                     // Now and then a submission of many buffers, enough
                     // that two in flight fill a ring, or more than one takes.
-                    let buffers = match draw(seed, "buffers", step << 8 | i) % (16 * 2048) {
+                    let buffers = match self.pick("buffers", step << 8 | i, 16 * 2048) {
                         n if n < 2048 => 1 + n as usize,
                         _ => 1,
                     };
@@ -268,8 +269,8 @@ impl World {
             29 | 30 if queues > 0 && mems > 0 => {
                 self.forge(c, step, pick("queue", queues), pick("mem", mems));
             }
-            31 => self.interrupt(seed, step),
-            32 => self.time(step, 1 + draw(seed, "ms", step) as u32 % (2 * HANG_MS)),
+            31 => self.interrupt(step),
+            32 => self.time(step, 1 + pick("ms", 2 * HANG_MS as usize) as u32),
             33.. => {
                 self.dev.platform().run_gpu();
                 self.log += &format!("{step}: the gpu runs\n");
@@ -581,7 +582,7 @@ impl World {
     /// The host's interrupt half, as the kernel host's: when the card has
     /// raised an interrupt it reads the ring in batches, a bounded number of
     /// them, and the card may write more meanwhile.
-    fn interrupt(&mut self, seed: u64, step: u64) {
+    fn interrupt(&mut self, step: u64) {
         const BATCH: usize = 16;
         if !self.dev.platform().take_interrupt() {
             return;
@@ -625,7 +626,7 @@ impl World {
             }
             let lost = if drained.lost { ", some lost" } else { "" };
             self.log += &format!("{step}: interrupt read to {}{lost}\n", self.heard);
-            if draw(seed, "meanwhile", step << 8 | batch).is_multiple_of(4) {
+            if self.pick("meanwhile", step << 8 | batch, 4) == 0 {
                 p.run_gpu();
             }
         }
@@ -949,31 +950,29 @@ impl World {
     }
 }
 
-/// Run one seed's program to its end over a card that fails its `fault`th
-/// fallible call after bring-up, if one is named. `Err` is a broken invariant.
-pub(super) fn run_until_closed(
-    seed: u64,
-    fault: Option<u64>,
-    drop: Option<u64>,
-) -> Result<World, String> {
-    let mut world = World::new(fault, drop);
-    if draw(seed, "slow queues", 0) % 2 == 1 {
-        world.dev.platform().hold_queues();
-        world.queues_held = true;
-        world.log += "the queues run only when the gpu does
-";
-    } else if draw(seed, "eager queues", 0) % 2 == 1 {
-        world.dev.platform().eager_queues();
-        world.log += "the queues run as soon as they are rung
-";
+/// Run one seed's program to its end, with one choice going another way if
+/// one is named. `Err` is a broken invariant.
+pub(super) fn run_until_closed(seed: u64, other: Option<(Which, u64)>) -> Result<World, String> {
+    let mut world = World::new(seed, other);
+    match world.pick("queues", 0, 4) {
+        0 | 1 => {
+            world.dev.platform().hold_queues();
+            world.queues_held = true;
+            world.log += "the queues run only when the gpu does\n";
+        }
+        2 => {
+            world.dev.platform().eager_queues();
+            world.log += "the queues run as soon as they are rung\n";
+        }
+        _ => {}
     }
-    let steps = 48 + draw(seed, "steps", 0) % 144;
+    let steps = 48 + world.pick("steps", 0, 144);
     for step in 0..steps {
         if world.dead {
             world.log += &format!("{step}: the card is dead\n");
             break;
         }
-        world.noting(step, |world| world.step(seed, step));
+        world.noting(step, |world| world.step(step));
         world
             .check()
             .map_err(|broken| format!("step {step}: {broken}\n{}", world.log))?;
@@ -985,11 +984,6 @@ pub(super) fn run_until_closed(
 }
 
 impl World {
-    /// Every write the driver made to the card, in order.
-    pub(super) fn dev_writes(&self) -> Vec<(&'static str, u64, u64)> {
-        self.dev.platform().write_log()
-    }
-
     /// Shut the card down, and hand back the model and the log.
     pub(super) fn shut_down(self) -> Result<(MockPlatform, String), String> {
         let p = self.dev.shutdown().map_err(|e| format!("shutdown: {e}"))?;
@@ -1034,7 +1028,7 @@ pub(super) fn over_seeds(default: u64, each: impl Fn(u64, bool) -> Result<(), St
 
 /// Run one seed's program on a sound card, shut the card down, and return the log.
 fn run(seed: u64) -> Result<String, String> {
-    let world = run_until_closed(seed, None, None)?;
+    let world = run_until_closed(seed, None)?;
     if world.dead && !world.faulted && !world.hung {
         return Err(format!(
             "a sound card's scheduler stopped answering\n{}",
@@ -1068,7 +1062,7 @@ fn every_seed_keeps_the_invariants_and_writes_one_log() {
 /// A world with one client that has two blocks, a queue, and one word
 /// written through the gpu, which every invariant holds for.
 fn small_world() -> World {
-    let mut world = World::new(None, None);
+    let mut world = World::new(0, None);
     world.open(0);
     world.alloc(0, 1, 2, false);
     world.queue(0, 2, 5);
@@ -1199,17 +1193,17 @@ fn each_invariant_refuses_what_it_forbids() {
     let mut world = small_world();
     let ring = world.irq.ring();
     world.dev.platform().vram_write32(ring.at(28), 7);
-    world.interrupt(0, 4);
+    world.interrupt(4);
     broken(&mut world, "which the card never wrote");
 
     // A reader that forgot how far it read.
     let mut world = small_world();
     let before = world.irq;
-    world.interrupt(0, 4);
+    world.interrupt(4);
     world.irq = before;
     world.write(0, 5, 0, 0, 0x0000_0004_0bad_f00d, 1);
     world.dev.platform().run_gpu();
-    world.interrupt(0, 6);
+    world.interrupt(6);
     broken(&mut world, "which it had read");
 
     // Honest work on memory the core took away behind the client's back.
@@ -1222,7 +1216,7 @@ fn each_invariant_refuses_what_it_forbids() {
         .unwrap();
     world.write(0, 4, 0, 0, 0x0000_0001_0bad_f00d, 1);
     world.dev.platform().run_gpu();
-    world.interrupt(0, 5);
+    world.interrupt(5);
     broken(&mut world, "which no client touched there");
 
     // A ring that overflowed with the flag held clear.
@@ -1243,7 +1237,7 @@ fn each_invariant_refuses_what_it_forbids() {
         world.write(0, 5, 0, 0, i << 32, 1);
         world.dev.platform().run_gpu();
     }
-    world.interrupt(0, 6);
+    world.interrupt(6);
     broken(&mut world, "said nothing of those between");
 
     // A fence past what was submitted, and one that went back.

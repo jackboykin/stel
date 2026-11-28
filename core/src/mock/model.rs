@@ -69,7 +69,7 @@ use super::super::vm_defs::{
 use super::{
     BASE_GC, BASE_MMHUB, BASE_MP0, BASE_MP1, BASE_NBIF, MOCK_FB_OFFSET, MOCK_FW_RESERVE_BYTES,
     MOCK_FW_RESERVE_EXT_BYTES, MOCK_MC_BASE, MOCK_METRICS_COUNTER, MOCK_VRAM_BYTES,
-    MappedUserQueue, OracleState,
+    MappedUserQueue, OracleState, What,
 };
 
 impl OracleState {
@@ -653,16 +653,6 @@ impl OracleState {
         }
     }
 
-    /// The next `ways` numbers of what can fail, and which of them
-    /// `fail_at` chose, if it chose one of these.
-    pub(super) fn failure(&mut self, what: &'static str, ways: u64) -> Option<u64> {
-        let first = self.fallible_calls;
-        self.fallible_calls += ways;
-        let way = self.fail_at?.checked_sub(first).filter(|&way| way < ways)?;
-        self.failed = Some(what);
-        Some(way)
-    }
-
     fn process_mes_ring(&mut self, pipe: usize, target_wptr: u64) {
         let ring_off = self.mes_pipe_ring[pipe];
         let ring_dw = 1024u64;
@@ -676,7 +666,7 @@ impl OracleState {
             // that follows each command is how it answers, not a command.
             let wrong = match opcode {
                 MES_SCH_API_QUERY_SCHEDULER_STATUS => None,
-                _ => self.failure("a scheduler command", 4),
+                _ => (self.choices.choose(What::Scheduler(opcode), 5)).checked_sub(1),
             };
             let (refused, carried_out) = (wrong.is_some(), wrong.is_none_or(|way| way % 2 == 1));
             self.mes_hung = wrong.is_some_and(|way| way >= 2);
@@ -693,9 +683,6 @@ impl OracleState {
 
             match opcode {
                 MES_SCH_API_SET_HW_RSRC => {
-                    if self.fail_mes_set_hw_rsrc {
-                        ok = false;
-                    }
                     let rlc_sched = *self
                         .regs
                         .get(&reg_addr!(BASE_GC, gc::RLC_CP_SCHEDULERS))
@@ -722,8 +709,7 @@ impl OracleState {
                 }
                 MES_SCH_API_INV_TLBS => {
                     // INV_TLBS MUST arrive on pipe 1 (KIQ), never pipe 0 (`mes_v12_0.c:1204`).
-                    if pipe != 1 || self.fail_next_mes_inv_tlbs {
-                        self.fail_next_mes_inv_tlbs = false;
+                    if pipe != 1 {
                         ok = false;
                     } else {
                         // `MESAPI__INV_TLBS`: by pasid, which follows the status.

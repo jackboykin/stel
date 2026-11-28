@@ -15,7 +15,8 @@ use super::mes::v12_api_defs::{
     MES_SCH_API_SET_HW_RSRC_1, MES_SCH_API_SUSPEND,
 };
 use super::mock::{
-    MOCK_FB_OFFSET, MOCK_METRICS_COUNTER, MOCK_VRAM_BYTES, MockPlatform, NAVI48_DISCOVERY, vram_at,
+    MOCK_FB_OFFSET, MOCK_METRICS_COUNTER, MOCK_VRAM_BYTES, MockPlatform, NAVI48_DISCOVERY, What,
+    Which, vram_at,
 };
 use super::platform::Platform;
 use super::pm4::{GFX_RING_BYTES, HANG_MS, Pm4Builder, Ring};
@@ -524,7 +525,7 @@ fn mode1_reset_fails_loudly_if_rebar_bar0_shrinks() {
 #[test]
 fn mes_init_failure_quiesces_mes_cp_ih_psp_and_smu() {
     let mock = MockPlatform::new(false, false);
-    mock.set_fail_mes_set_hw_rsrc(true);
+    mock.otherwise(Which::Next(What::Scheduler(MES_SCH_API_SET_HW_RSRC)), 2);
     let spy = mock.clone();
     assert!(matches!(
         Device::bring_up(mock).err(),
@@ -661,12 +662,12 @@ fn an_ended_device_hands_nothing_out_and_asks_nothing_of_the_card() {
     dev.alloc_blocks(&mut blk, false).unwrap();
 
     assert!(!dev.ended());
-    dev.platform().set_fail_next_mes_inv_tlbs(true);
+    (dev.platform()).otherwise(Which::Next(What::Scheduler(MES_SCH_API_INV_TLBS)), 1);
     let failed = dev.map(&mut space, &blk, MemType::Uc);
     assert_eq!(failed.map_err(|e| e.kind), Err(ErrorKind::MesFailed));
     assert!(dev.ended());
 
-    let (asked, written) = (dev.platform().fallible_calls(), dev.platform().trace());
+    let (asked, written) = (dev.platform().choices_made(), dev.platform().trace());
     let refused = |r: Result<(), Error>| assert_eq!(r.map_err(|e| e.kind), Err(ErrorKind::Lost));
     refused(dev.map(&mut space, &blk, MemType::Uc).map(drop));
     refused(
@@ -681,7 +682,7 @@ fn an_ended_device_hands_nothing_out_and_asks_nothing_of_the_card() {
     refused(dev.create_address_space().map(drop));
     dev.free_blocks(&blk);
     dev.destroy_address_space(space);
-    assert_eq!(dev.platform().fallible_calls(), asked);
+    assert_eq!(dev.platform().choices_made(), asked);
     assert!(dev.platform().trace() == written, "the card was written");
 
     dev.shutdown().unwrap();

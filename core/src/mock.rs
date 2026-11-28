@@ -32,6 +32,7 @@ macro_rules! reg_addr {
     };
 }
 
+mod choice;
 mod firmware;
 mod ih;
 mod model;
@@ -39,6 +40,7 @@ mod staging;
 mod tlb;
 mod torn;
 
+pub use choice::{Choice, What, Which, draw};
 pub use tlb::Reach;
 
 pub const MOCK_VRAM_BYTES: usize = 128 * 1024 * 1024;
@@ -92,21 +94,9 @@ struct OracleState {
     dma_freed_dead: Option<u64>,
     next_iova: u64,
     trace: Vec<(char, u64, u64)>,
-    /// What can fail, counted: a call the host can fail is one, a command
-    /// the firmware answers is one for each way it can go wrong. The one
-    /// numbered `fail_at` does.
-    fallible_calls: u64,
-    fail_at: Option<u64>,
-    failed: Option<&'static str>,
+    choices: choice::Choices,
     /// The first access past the end of vram: the call and where.
     past_vram: Option<(&'static str, u64)>,
-    /// Calls that write to the card, counted; the one numbered `drop_at` is
-    /// dropped.
-    writes: u64,
-    drop_at: Option<u64>,
-    dropped: Option<(&'static str, u64, u64)>,
-    client_writing: bool,
-    write_log: Vec<(&'static str, u64, u64)>,
 
     smu_fw_loaded: bool,
     smu_interrupts_ready: bool,
@@ -156,8 +146,6 @@ struct OracleState {
     fault_va: core::cell::Cell<Option<u64>>,
     fault_stops: core::cell::Cell<bool>,
 
-    fail_next_mes_inv_tlbs: bool,
-    fail_mes_set_hw_rsrc: bool,
     reject_psp_bl_stage: Option<u32>,
     stall_mode1_c81: bool,
     shrink_rebar_on_mode1: bool,
@@ -265,15 +253,8 @@ impl Default for OracleState {
             dma_freed_dead: None,
             next_iova: 0,
             trace: Vec::new(),
-            fallible_calls: 0,
-            writes: 0,
-            drop_at: None,
-            write_log: Vec::new(),
-            client_writing: false,
-            dropped: None,
-            fail_at: None,
+            choices: choice::Choices::default(),
             past_vram: None,
-            failed: None,
             smu_fw_loaded: false,
             smu_interrupts_ready: false,
             smu_fw_ready_polls: 0,
@@ -313,8 +294,6 @@ impl Default for OracleState {
             fault_va: core::cell::Cell::new(None),
             fault_stops: core::cell::Cell::new(false),
             bad_ring_headers: Vec::new(),
-            fail_next_mes_inv_tlbs: false,
-            fail_mes_set_hw_rsrc: false,
             reject_psp_bl_stage: None,
             stall_mode1_c81: false,
             shrink_rebar_on_mode1: false,
@@ -354,13 +333,16 @@ impl MockPlatform {
         st.trace.push((space, at, val));
     }
 
-    /// Counts a call the host can fail, and fails the one `fail_at` chose.
+    /// Which of `ways` the run takes at `what` (`mock/choice.rs`).
+    pub fn choose(&self, what: What, ways: u64) -> u64 {
+        self.state.borrow_mut().choices.choose(what, ways)
+    }
+
+    /// A call the host can fail, which fails if the run chose that.
     fn fault(&self, call: &'static str) -> Result<(), Error> {
-        let mut st = self.state.borrow_mut();
-        let n = st.fallible_calls;
-        match st.failure(call, 1) {
-            Some(_) => Err(ErrorKind::InvalidArgument.at("injected platform failure", n, 0u8)),
-            None => Ok(()),
+        match self.choose(What::Host(call), 2) {
+            0 => Ok(()),
+            _ => Err(ErrorKind::InvalidArgument.at("a platform failure the run chose", 0u8, 0u8)),
         }
     }
 
@@ -385,23 +367,11 @@ impl MockPlatform {
         st.vram.get(o..o + bytes.len()) == Some(bytes)
     }
 
-    /// Counts a call that writes to the card, and drops the one `drop_at`
-    /// chose: the call returns as if it had written. A vram write of what is
-    /// already there is not counted: dropping it could change nothing.
+    /// A call that writes to the card, which returns as if it had written
+    /// and writes nothing if the run chose that. A vram write of what is
+    /// already there is no choice: dropping it could change nothing.
     fn dropped(&self, call: &'static str, at: u64, val: u64) -> bool {
-        let mut st = self.state.borrow_mut();
-        if st.client_writing {
-            return false;
-        }
-        let n = st.writes;
-        st.writes += 1;
-        assert!(st.write_log.len() < CALLS_BOUND, "{ENDLESS}");
-        st.write_log.push((call, at, val));
-        let drop = st.drop_at == Some(n);
-        if drop {
-            st.dropped = Some((call, at, val));
-        }
-        drop
+        self.choose(What::Write(call, at, val), 2) == 1
     }
 
     /// A word of vram as a client's cpu view of it reads, which is not a
@@ -411,45 +381,36 @@ impl MockPlatform {
     }
 
     /// Writes a client makes through the card's memory, not the driver's:
-    /// they are not counted or dropped.
+    /// they are no choice of the run's.
     pub fn as_client<T>(&self, writes: impl FnOnce() -> T) -> T {
-        self.state.borrow_mut().client_writing = true;
+        self.state.borrow_mut().choices.aside = true;
         let done = writes();
-        self.state.borrow_mut().client_writing = false;
+        self.state.borrow_mut().choices.aside = false;
         done
     }
 
-    /// Drop the `n`th call that writes to the card, counting from the first.
-    pub fn drop_at(&self, n: u64) {
-        self.state.borrow_mut().drop_at = Some(n);
+    /// Draw the program's choices from `seed`.
+    pub fn seeded(&self, seed: u64) {
+        self.state.borrow_mut().choices.seed = seed;
     }
 
-    pub fn writes(&self) -> u64 {
-        self.state.borrow().writes
+    /// Have one choice go `way` instead of as it would.
+    pub fn otherwise(&self, which: Which, way: u64) {
+        self.state.borrow_mut().choices.other = Some((which, way));
     }
 
-    /// Every write counted, in order: the call, where and what.
-    pub fn write_log(&self) -> Vec<(&'static str, u64, u64)> {
-        self.state.borrow().write_log.clone()
+    /// The choice `otherwise` named, once the run has reached it.
+    pub fn went_otherwise(&self) -> Option<Choice> {
+        self.state.borrow().choices.went
     }
 
-    /// The write `drop_at` dropped, once it has: the call, where and what.
-    pub fn dropped_write(&self) -> Option<(&'static str, u64, u64)> {
-        self.state.borrow().dropped
+    /// Every choice the run has made, in order.
+    pub fn choices(&self) -> Vec<Choice> {
+        self.state.borrow().choices.made.clone()
     }
 
-    /// Fail the `n`th of what can fail, counting from the card's first.
-    pub fn fail_at(&self, n: u64) {
-        self.state.borrow_mut().fail_at = Some(n);
-    }
-
-    pub fn fallible_calls(&self) -> u64 {
-        self.state.borrow().fallible_calls
-    }
-
-    /// The call `fail_at` failed, once it has.
-    pub fn failed(&self) -> Option<&'static str> {
-        self.state.borrow().failed
+    pub fn choices_made(&self) -> u64 {
+        self.state.borrow().choices.made.len() as u64
     }
 
     /// Dma allocations not yet freed.
@@ -661,14 +622,6 @@ impl MockPlatform {
     /// cpu waits: a card whose queues are as slow as they may be.
     pub fn hold_queues(&self) {
         self.state.borrow_mut().queues_held = true;
-    }
-
-    pub fn set_fail_next_mes_inv_tlbs(&self, v: bool) {
-        self.state.borrow_mut().fail_next_mes_inv_tlbs = v;
-    }
-
-    pub fn set_fail_mes_set_hw_rsrc(&self, v: bool) {
-        self.state.borrow_mut().fail_mes_set_hw_rsrc = v;
     }
 
     pub fn assert_engines_quiesced(&self) {
