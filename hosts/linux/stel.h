@@ -73,6 +73,12 @@ struct stel_open *stel_open_new(struct stel_card *card);
 /* Destroys the open's queues, so closing its handles suspends nothing. */
 void stel_open_quiesce(struct stel_card *card, struct stel_open *open, struct drm_file *file);
 void stel_open_free(struct stel_card *card, struct stel_open *open, struct drm_file *file);
+/*
+ * Tell the open's queues elapsed_ms passed since they were last watched:
+ * whether any still has work outstanding. A queue whose fence stands still
+ * with work behind it too long ends the card, which schedules its reset.
+ */
+bool stel_open_watch(struct stel_card *card, struct stel_open *open, u32 elapsed_ms);
 
 extern const u64 stel_block_bytes;
 extern const u64 stel_off_fence;
@@ -88,6 +94,8 @@ int stel_open_unmap(struct stel_card *card, struct stel_open *open, u64 key);
 struct stel_card *stel_glue_card(struct drm_device *dev);
 struct stel_open *stel_glue_open(struct drm_file *file);
 void stel_glue_schedule_reset(struct drm_device *dev);
+/* Watch every open's queues soon, and on until none has work outstanding. */
+void stel_glue_watch(struct drm_device *dev);
 int stel_glue_bo_create(struct drm_file *file, u32 count, bool contiguous, u32 *handle);
 int stel_glue_bo_lookup(struct drm_file *file, u32 handle, u64 *key, u64 *map_offset, u32 *count);
 /*

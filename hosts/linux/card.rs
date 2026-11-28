@@ -577,6 +577,21 @@ extern "C" fn stel_open_new(p: *mut Card) -> *mut Open {
     }
 }
 
+/// Tell the open's queues `elapsed_ms` passed since they were last watched
+/// (`Device::watch`): whether any still has work outstanding. A queue that
+/// hung ends the device, and the reset is scheduled as for any end.
+#[unsafe(no_mangle)]
+extern "C" fn stel_open_watch(p: *mut Card, o: *mut Open, elapsed_ms: u32) -> bool {
+    let watched = card(p).with_open(open(o), |dev, _, _, OpenParts { queues, .. }| {
+        let mut busy = false;
+        for lq in queues.iter_mut().flatten() {
+            busy |= dev.watch(&mut lq.ring, elapsed_ms)?;
+        }
+        Ok(busy)
+    });
+    watched.unwrap_or(false)
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn stel_open_quiesce(p: *mut Card, o: *mut Open, file: *mut DrmFile) {
     let mut release: [(Option<*mut c_void>, bool); MAX_QUEUES] = [(None, false); MAX_QUEUES];

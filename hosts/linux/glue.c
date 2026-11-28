@@ -49,6 +49,9 @@ struct stel_device {
 	spinlock_t points_lock;
 	struct list_head points;
 	struct work_struct reset_work;
+	/* Runs while a queue has work outstanding, so a hung one ends the card. */
+	struct delayed_work watch_work;
+	unsigned long watched_at;
 	int irq;
 	bool lit;
 	struct stel_mode mode;
@@ -324,6 +327,39 @@ void stel_glue_schedule_reset(struct drm_device *dev)
 
 	stel_wake(sd);
 	schedule_work(&sd->reset_work);
+}
+
+/* A hang is judged within this of the time the core allows. */
+#define STEL_WATCH_MS 500
+
+void stel_glue_watch(struct drm_device *dev)
+{
+	schedule_delayed_work(&to_sd(dev)->watch_work, msecs_to_jiffies(STEL_WATCH_MS));
+}
+
+/*
+ * Each open's queues, under the file list's lock so none is freed meanwhile:
+ * a file leaves the list before the driver's postclose frees its open.
+ */
+static void stel_watch_work_fn(struct work_struct *work)
+{
+	struct stel_device *sd = container_of(to_delayed_work(work), struct stel_device, watch_work);
+	unsigned long now = jiffies;
+	u32 elapsed = jiffies_to_msecs(now - sd->watched_at);
+	struct drm_file *file;
+	bool busy = false;
+	int idx;
+
+	sd->watched_at = now;
+	if (!drm_dev_enter(&sd->drm, &idx))
+		return;
+	mutex_lock(&sd->drm.filelist_mutex);
+	list_for_each_entry(file, &sd->drm.filelist, lhead)
+		busy |= stel_open_watch(sd->card, file->driver_priv, elapsed);
+	mutex_unlock(&sd->drm.filelist_mutex);
+	drm_dev_exit(idx);
+	if (busy)
+		stel_glue_watch(&sd->drm);
 }
 
 /*
@@ -941,6 +977,7 @@ static int stel_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	spin_lock_init(&sd->points_lock);
 	INIT_LIST_HEAD(&sd->points);
 	INIT_WORK(&sd->reset_work, stel_reset_work_fn);
+	INIT_DELAYED_WORK(&sd->watch_work, stel_watch_work_fn);
 	r = stel_map_bars(pdev, &sd->bars);
 	if (r)
 		return r;
@@ -1000,6 +1037,7 @@ static void stel_remove(struct pci_dev *pdev)
 	stel_wake(sd);
 	free_irq(sd->irq, sd);
 	cancel_work_sync(&sd->reset_work);
+	cancel_delayed_work_sync(&sd->watch_work);
 	if (sd->lit)
 		drm_atomic_helper_shutdown(&sd->drm);
 	pci_free_irq_vectors(pdev);

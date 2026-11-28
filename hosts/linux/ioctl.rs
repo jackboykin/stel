@@ -52,6 +52,7 @@ unsafe extern "C" {
         fence_vram: u64,
         value: u64,
     ) -> c_int;
+    fn stel_glue_watch(dev: *mut DrmDevice);
 }
 
 fn from_errno(what: &'static str, ret: c_int) -> Error {
@@ -243,6 +244,8 @@ fn submit(
         match card::queue_try_submit(c, o, r.id, &ibs) {
             Ok(SubmitTry::Submitted(seq)) => {
                 r.seq = seq;
+                // SAFETY: `dev` is the call's.
+                unsafe { stel_glue_watch(dev) };
                 return Ok(());
             }
             Ok(SubmitTry::Full {

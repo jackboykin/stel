@@ -172,6 +172,7 @@ pub(crate) const ASKS: &[&str] = &[
     "stel_glue_schedule_reset",
     "stel_glue_sync_file",
     "stel_glue_wait",
+    "stel_glue_watch",
 ];
 
 pub(crate) const PANIC: List = List {
