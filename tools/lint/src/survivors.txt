@@ -160,7 +160,6 @@
 1 core/src/ih/v7_0.rs: replace && with || in IrqEvent::is_gfx_vm_fault
 2 core/src/ih/v7_0.rs: replace + with * in IrqHandler::poll
 1 core/src/ih/v7_0.rs: replace + with - in IrqHandler::poll
-1 core/src/ih/v7_0.rs: replace / with *
 1 core/src/ih/v7_0.rs: replace > with == in IrqHandler::poll
 1 core/src/ih/v7_0.rs: replace > with >= in IrqHandler::poll
 2 core/src/ih/v7_0.rs: replace >> with << in IrqHandler::poll
@@ -205,22 +204,21 @@
 1 core/src/pm4.rs: replace & with | in Pm4Builder<'a>::release_mem_fence64
 2 core/src/pm4.rs: replace & with | in Pm4Builder<'a>::wait_mem_geq
 1 core/src/pm4.rs: replace & with | in Pm4Builder<'a>::write_data
-1 core/src/pm4.rs: replace * with + in Ring::submit
-2 core/src/pm4.rs: replace * with / in Ring::submit
+1 core/src/pm4.rs: replace * with / in Ring::submit
 1 core/src/pm4.rs: replace + with *
 1 core/src/pm4.rs: replace + with -
 1 core/src/pm4.rs: replace + with - in GfxQueue::ring_va
 1 core/src/pm4.rs: replace + with - in init_gfx_mqd
 1 core/src/pm4.rs: replace - with +
 2 core/src/pm4.rs: replace - with + in Ring::submit
-3 core/src/pm4.rs: replace - with / in Ring::submit
+1 core/src/pm4.rs: replace - with / in Ring::submit
 1 core/src/pm4.rs: replace << with >> in Pm4Builder<'a>::dma_data
 1 core/src/pm4.rs: replace << with >> in Pm4Builder<'a>::type3_compute_header
 1 core/src/pm4.rs: replace << with >> in Pm4Builder<'a>::write_data
 1 core/src/pm4.rs: replace > with == in Pm4Builder<'a>::indirect_buffer
 1 core/src/pm4.rs: replace > with == in Ring::submit
 1 core/src/pm4.rs: replace > with >= in Pm4Builder<'a>::indirect_buffer
-3 core/src/pm4.rs: replace > with >= in Ring::submit
+1 core/src/pm4.rs: replace > with >= in Ring::submit
 1 core/src/pm4.rs: replace >> with << in Pm4Builder<'a>::draw_index_2
 1 core/src/pm4.rs: replace >> with << in Pm4Builder<'a>::indirect_buffer
 1 core/src/pm4.rs: replace >> with << in Pm4Builder<'a>::release_mem_fence64
@@ -229,7 +227,6 @@
 1 core/src/pm4.rs: replace >> with << in init_gfx_mqd
 1 core/src/pm4.rs: replace Pm4Builder<'a>::draw_index_2 -> Result<(), Error> with Ok(())
 1 core/src/pm4.rs: replace Pm4Builder<'a>::draw_index_auto -> Result<(), Error> with Ok(())
-1 core/src/pm4.rs: replace Pm4Builder<'a>::graphics_barrier -> Result<(), Error> with Ok(())
 1 core/src/pm4.rs: replace Pm4Builder<'a>::num_instances -> Result<(), Error> with Ok(())
 1 core/src/pm4.rs: replace Pm4Builder<'a>::type3_compute_header -> u32 with 0
 1 core/src/pm4.rs: replace Pm4Builder<'a>::type3_compute_header -> u32 with 1
@@ -297,7 +294,6 @@
 1 core/src/vm.rs: replace % with / in PasidMap::first_free
 2 core/src/vm.rs: replace & with ^ in AddressSpace::mapped_block
 2 core/src/vm.rs: replace & with | in AddressSpace::mapped_block
-1 core/src/vm.rs: replace & with | in MemType::pte_bits
 1 core/src/vm.rs: replace * with +
 1 core/src/vm.rs: replace * with + in PasidMap::first_free
 1 core/src/vm.rs: replace * with /
