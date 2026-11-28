@@ -18,6 +18,7 @@ use kernel::prelude::*;
 use kernel::sync::Mutex;
 
 use super::platform::{Bars, Kp, Show};
+use super::stel::bits::Bits;
 use super::stel::device::Device;
 use super::stel::error::{Error, ErrorKind};
 use super::stel::iface::MAX_QUEUES;
@@ -90,8 +91,10 @@ static STEL_BLOCK_BYTES: u64 = BLOCK_SIZE;
 #[unsafe(export_name = "stel_off_fence")]
 static STEL_OFF_FENCE: u64 = OFF_FENCE;
 
-const SLOT_WORDS: usize = 2;
-const _: () = assert!((MAX_GFX_QUEUE_SLOTS as usize) <= SLOT_WORDS * 64);
+/// The card's queue slots, free and taken. Those past the last there is
+/// are taken from the start.
+type Slots = Bits<2>;
+const _: () = assert!(MAX_GFX_QUEUE_SLOTS <= 2 * 64);
 
 struct Inner {
     /// Initialized in place by `Device::bring_up_in_place` and torn down in
@@ -105,7 +108,7 @@ struct Inner {
     /// Monotonic generation bumped on every mode1 reset; pre-reset opens and
     /// BOs see a mismatch and never touch the new generation's hardware state.
     epoch: u64,
-    queue_slots: [u64; SLOT_WORDS],
+    queue_slots: Slots,
 }
 
 impl Drop for Inner {
@@ -197,7 +200,7 @@ pub(crate) enum SubmitTry {
 impl Card {
     fn with<R>(
         &self,
-        f: impl FnOnce(&mut Device<Kp>, &mut [u64; SLOT_WORDS], u64) -> Result<R, Error>,
+        f: impl FnOnce(&mut Device<Kp>, &mut Slots, u64) -> Result<R, Error>,
     ) -> Result<R, Error> {
         let mut g = self.inner.lock();
         let Inner {
@@ -243,7 +246,7 @@ impl Card {
     fn with_open<R>(
         &self,
         open: &Open,
-        f: impl FnOnce(&mut Device<Kp>, &mut [u64; SLOT_WORDS], u64, OpenParts<'_>) -> Result<R, Error>,
+        f: impl FnOnce(&mut Device<Kp>, &mut Slots, u64, OpenParts<'_>) -> Result<R, Error>,
     ) -> Result<R, Error> {
         self.with(|dev, slots, epoch| {
             // SAFETY: an open's state is reached only here, under the card's mutex.
@@ -338,7 +341,7 @@ extern "C" fn stel_card_bring_up(
             dead: false,
             resetting: false,
             epoch: 1,
-            queue_slots: [0; SLOT_WORDS],
+            queue_slots: Slots::clear_below(MAX_GFX_QUEUE_SLOTS),
         }),
         live_gen: AtomicU64::new(1),
         fault_pending: AtomicBool::new(false),
@@ -414,7 +417,7 @@ extern "C" fn stel_card_rebring_up(p: *mut Card) -> c_int {
     if !g.resetting {
         return EINVAL.to_errno();
     }
-    g.queue_slots = [0; SLOT_WORDS];
+    g.queue_slots = Slots::clear_below(MAX_GFX_QUEUE_SLOTS);
     g.dead = false;
     let kp = Kp {
         pdev: c.pdev,
@@ -619,7 +622,7 @@ extern "C" fn stel_open_quiesce(p: *mut Card, o: *mut Open, file: *mut DrmFile) 
                 if let Some(lq) = slot.take() {
                     match dev.destroy_gfx_queue_unmapped(lq.ring.into_queue(), space) {
                         Ok(_) => {
-                            queue_slots[lq.card_slot as usize / 64] &= !(1 << (lq.card_slot % 64));
+                            queue_slots.clear(lq.card_slot);
                         }
                         Err(e) => {
                             pr_err!("close queue: {}\n", Show(e));
@@ -797,11 +800,11 @@ pub(crate) fn queue_create(
             .iter()
             .position(Option::is_none)
             .ok_or(ErrorKind::QueueFull.at("queues per open", 0u8, MAX_QUEUES))?;
-        let card_slot = (0..MAX_GFX_QUEUE_SLOTS)
-            .find(|&n| slots[n as usize / 64] & (1 << (n % 64)) == 0)
+        let card_slot = slots
+            .first_clear(0, MAX_GFX_QUEUE_SLOTS)
             .ok_or(ErrorKind::QueueFull.at("card queue slots", 0u8, MAX_GFX_QUEUE_SLOTS))?;
         let q = dev.create_gfx_queue_with_block(space, card_slot, VramBlock(block))?;
-        slots[card_slot as usize / 64] |= 1 << (card_slot % 64);
+        slots.set(card_slot);
         queues[slot] = Some(LiveQueue {
             ring: Ring::new(q),
             card_slot,
@@ -834,7 +837,7 @@ pub(crate) fn queue_destroy(
                 .ok_or(ErrorKind::InvalidArgument.at("queue id", 0u8, id))?;
             match dev.destroy_gfx_queue_unmapped(lq.ring.into_queue(), space) {
                 Ok(_) => {
-                    slots[lq.card_slot as usize / 64] &= !(1 << (lq.card_slot % 64));
+                    slots.clear(lq.card_slot);
                     Ok((lq.fence_bo, None))
                 }
                 Err(e) => Ok((lq.fence_bo, Some(e))),
