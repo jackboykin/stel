@@ -87,8 +87,9 @@ impl IrqHandler {
             wptr = io.mmio_read32(self.reg_ih_rb_wptr);
             if field_get(wptr, IH_RB_WPTR_RB_OVERFLOW) != 0 {
                 lost = true;
-                // The oldest entry not overwritten follows the write pointer.
-                self.rptr = (wptr + IV_ENTRY_BYTES) & ENTRY_MASK;
+                // The oldest entry not overwritten follows the write pointer,
+                // around the ring: a card that has gone says all ones.
+                self.rptr = wptr.wrapping_add(IV_ENTRY_BYTES) & ENTRY_MASK;
                 let cntl = io.mmio_read32(self.reg_ih_rb_cntl);
                 io.mmio_write32(
                     self.reg_ih_rb_cntl,
