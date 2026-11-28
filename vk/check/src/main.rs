@@ -2498,26 +2498,14 @@ unsafe fn graphics_scenes(vk: &Vk, opts: &RunOpts) -> Result<u32, String> {
             check(ok, &format!("{name} finishes"), &mut failures);
             if ok {
                 let px = read_linear();
-                let (mut off, mut first) = (0, None);
-                for y in 0..H as usize {
-                    for x in 0..W as usize {
-                        let want = if covered(x, y, false) {
-                            colour(x, y)
-                        } else {
-                            SCENE1_CLEAR
-                        };
-                        let got = px_at(&px, x, y);
-                        if (0..4).any(|c| (f32::from(got[c]) - want[c] * 255.0).abs() >= 1.0) {
-                            off += 1;
-                            first.get_or_insert((x, y, got.to_vec()));
-                        }
-                    }
-                }
-                check(
-                    off == 0,
-                    &format!("{name}: {off} pixels off the spec's image, first off {first:?}"),
-                    &mut failures,
-                );
+                let want = |x, y| {
+                    Some(if covered(x, y, false) {
+                        colour(x, y)
+                    } else {
+                        SCENE1_CLEAR
+                    })
+                };
+                judged(name, [W, H], &px, &want, &mut failures);
             }
             destroy_pipe(vk, pipe);
         }
@@ -2963,6 +2951,38 @@ unsafe fn graphics_scenes(vk: &Vk, opts: &RunOpts) -> Result<u32, String> {
     Ok(failures)
 }
 
+/// Judge a picture of 8-bit rgba rows against the spec's image, `want` at
+/// each pixel or nothing where the spec leaves it open: each channel one of
+/// the two 8-bit values nearest f x 255 (`fundamentals.adoc`).
+fn judged(
+    name: &str,
+    [w, h]: [u32; 2],
+    px: &[u8],
+    want: &dyn Fn(usize, usize) -> Option<[f32; 4]>,
+    failures: &mut u32,
+) {
+    let w = w as usize;
+    let places = (0..h as usize).flat_map(|y| (0..w).map(move |x| (x, y)));
+    let off: Vec<_> = places
+        .filter(|&(x, y)| {
+            let got = &px[(y * w + x) * 4..][..4];
+            want(x, y)
+                .is_some_and(|f| (0..4).any(|c| (f32::from(got[c]) - f[c] * 255.0).abs() >= 1.0))
+        })
+        .collect();
+    let first = off
+        .first()
+        .map(|&(x, y)| (x, y, &px[(y * w + x) * 4..][..4]));
+    check(
+        off.is_empty(),
+        &format!(
+            "{name}: {} pixels off the spec's image, first off {first:?}",
+            off.len()
+        ),
+        failures,
+    );
+}
+
 /// A quad with corners at 0.75 of the way out, drawn over a clear into a
 /// tiled target of the size given and copied out: as a strip of its four
 /// vertices, or as a list of the first three, the triangle on the side of
@@ -3065,34 +3085,22 @@ unsafe fn sized_scene(vk: &Vk, name: &str, [w, h]: [u32; 2], strip: bool) -> Res
         .map_err(|e| format!("{name}: {e}"))?;
         check(ok, &format!("{name} finishes"), &mut failures);
         if ok {
-            let (mut off, mut first) = (0, None);
-            for y in 0..h {
-                for x in 0..w {
-                    let nx = (2 * x + 1) as f32 / w as f32 - 1.0;
-                    let ny = (2 * y + 1) as f32 / h as f32 - 1.0;
-                    let edges = [nx.abs() - 0.75, ny.abs() - 0.75, nx + ny];
-                    let edges = &edges[..if strip { 2 } else { 3 }];
-                    if edges.iter().any(|e| e.abs() < 1e-4) {
-                        continue;
-                    }
-                    let want = if edges.iter().all(|&e| e < 0.0) {
-                        ORANGE
-                    } else {
-                        CLEAR
-                    };
-                    let at = ((y * w + x) * 4) as usize;
-                    let got: Vec<u8> = (0..4).map(|c| rb_cpu.add(at + c).read_volatile()).collect();
-                    if (0..4).any(|c| (f32::from(got[c]) - want[c] * 255.0).abs() >= 1.0) {
-                        off += 1;
-                        first.get_or_insert((x, y, got));
-                    }
+            let px: Vec<u8> = (0..bytes).map(|i| rb_cpu.add(i).read_volatile()).collect();
+            let want = |x: usize, y: usize| {
+                let nx = (2 * x + 1) as f32 / w as f32 - 1.0;
+                let ny = (2 * y + 1) as f32 / h as f32 - 1.0;
+                let edges = [nx.abs() - 0.75, ny.abs() - 0.75, nx + ny];
+                let edges = &edges[..if strip { 2 } else { 3 }];
+                if edges.iter().any(|e| e.abs() < 1e-4) {
+                    return None;
                 }
-            }
-            check(
-                off == 0,
-                &format!("{name}: {off} pixels off the spec's image, first off {first:?}"),
-                &mut failures,
-            );
+                Some(if edges.iter().all(|&e| e < 0.0) {
+                    ORANGE
+                } else {
+                    CLEAR
+                })
+            };
+            judged(name, [w, h], &px, &want, &mut failures);
         }
         destroy_pipe(vk, pipe);
         cmd!(vk, PFN_vkDestroyFramebuffer)(d, fb, null());
