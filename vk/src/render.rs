@@ -317,6 +317,15 @@ pub(crate) unsafe extern "system" fn cmd_set_scissor(
         }
     }
 }
+/// A stipple's factor and pattern, which `VK_EXT_line_rasterization`
+/// brings a command for. No stippled line is offered, so no draw reads
+/// them and none is kept.
+pub(crate) unsafe extern "system" fn cmd_set_line_stipple(
+    _h: VkCommandBuffer,
+    _factor: u32,
+    _pattern: u16,
+) {
+}
 
 pub(crate) unsafe extern "system" fn cmd_set_line_width(h: VkCommandBuffer, width: f32) {
     // SAFETY: this driver's command buffer.

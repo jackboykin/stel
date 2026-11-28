@@ -16,6 +16,7 @@ use super::vk_defs::{
     VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME, VK_EXT_EXTENDED_DYNAMIC_STATE_SPEC_VERSION,
     VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_SPEC_VERSION,
     VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME, VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_SPEC_VERSION,
+    VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME, VK_EXT_LINE_RASTERIZATION_SPEC_VERSION,
     VK_EXT_PHYSICAL_DEVICE_DRM_EXTENSION_NAME, VK_EXT_PHYSICAL_DEVICE_DRM_SPEC_VERSION,
     VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME, VK_EXT_QUEUE_FAMILY_FOREIGN_SPEC_VERSION,
     VK_EXT_ROBUSTNESS_2_EXTENSION_NAME, VK_EXT_ROBUSTNESS_2_SPEC_VERSION,
@@ -52,6 +53,7 @@ use super::vk_defs::{
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_KHR,
@@ -60,10 +62,10 @@ use super::vk_defs::{
     VkDeviceCreateInfo, VkExtensionProperties, VkPhysicalDeviceCustomBorderColorFeaturesEXT,
     VkPhysicalDeviceDepthClipEnableFeaturesEXT, VkPhysicalDeviceDynamicRenderingFeatures,
     VkPhysicalDeviceExtendedDynamicStateFeaturesEXT, VkPhysicalDeviceFeatures,
-    VkPhysicalDeviceFeatures2, VkPhysicalDeviceMaintenance5Features,
-    VkPhysicalDeviceMultiviewFeatures, VkPhysicalDeviceRobustness2FeaturesKHR,
-    VkPhysicalDeviceScalarBlockLayoutFeatures, VkPhysicalDeviceTimelineSemaphoreFeatures, VkResult,
-    VkStructureType,
+    VkPhysicalDeviceFeatures2, VkPhysicalDeviceLineRasterizationFeatures,
+    VkPhysicalDeviceMaintenance5Features, VkPhysicalDeviceMultiviewFeatures,
+    VkPhysicalDeviceRobustness2FeaturesKHR, VkPhysicalDeviceScalarBlockLayoutFeatures,
+    VkPhysicalDeviceTimelineSemaphoreFeatures, VkResult, VkStructureType,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -86,6 +88,8 @@ fn on(status: Status) -> VkBool32 {
 const VULKAN_1_1: Status = Unproven;
 
 pub(crate) const MULTIVIEW: Status = Proven;
+/// Lines in a mode the pipeline names.
+pub(crate) const LINES: Status = Proven;
 /// Samplers with border colours of their own.
 pub(crate) const BORDERS: Status = Proven;
 
@@ -285,6 +289,11 @@ pub(crate) const DEVICE_EXTENSIONS: &[Extension] = &[
         BORDERS,
     ),
     ext(
+        VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME,
+        VK_EXT_LINE_RASTERIZATION_SPEC_VERSION,
+        LINES,
+    ),
+    ext(
         VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME,
         VK_EXT_SCALAR_BLOCK_LAYOUT_SPEC_VERSION,
         Proven,
@@ -369,6 +378,14 @@ fn offered(ty: VkStructureType) -> Option<Vec<VkBool32>> {
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES => {
                 let mut v: VkPhysicalDeviceMaintenance5Features = core::mem::zeroed();
                 v.maintenance5 = on(Unproven);
+                bools(v)
+            }
+            // Lines that end square, and lines by the diamond rule; none
+            // smoothed and none stippled.
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES => {
+                let mut v: VkPhysicalDeviceLineRasterizationFeatures = core::mem::zeroed();
+                v.rectangularLines = on(LINES);
+                v.bresenhamLines = on(LINES);
                 bools(v)
             }
             // A sampler's own border colour, four words as they are given:

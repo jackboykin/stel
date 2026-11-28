@@ -204,6 +204,7 @@ table!(device_command {
     PFN_vkCmdSetFrontFaceEXT => render::cmd_set_front_face,
     PFN_vkCmdSetPrimitiveTopology => render::cmd_set_primitive_topology,
     PFN_vkCmdSetPrimitiveTopologyEXT => render::cmd_set_primitive_topology,
+    PFN_vkCmdSetLineStippleEXT => render::cmd_set_line_stipple,
     PFN_vkCmdSetViewportWithCount => render::cmd_set_viewport_with_count,
     PFN_vkCmdSetViewportWithCountEXT => render::cmd_set_viewport_with_count,
     PFN_vkCmdSetScissorWithCount => render::cmd_set_scissor_with_count,

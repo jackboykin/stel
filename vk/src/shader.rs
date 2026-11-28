@@ -32,14 +32,16 @@ use super::physical::{MAX_BOUND_SETS, MAX_PUSH_CONSTANT_BYTES};
 use super::vertex::VertexInput;
 use super::vk_defs::{
     VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_SCISSOR_WITH_COUNT, VK_DYNAMIC_STATE_VIEWPORT,
-    VK_DYNAMIC_STATE_VIEWPORT_WITH_COUNT, VK_ERROR_UNKNOWN, VK_SHADER_STAGE_FRAGMENT_BIT,
-    VK_SHADER_STAGE_VERTEX_BIT,
+    VK_DYNAMIC_STATE_VIEWPORT_WITH_COUNT, VK_ERROR_UNKNOWN, VK_LINE_RASTERIZATION_MODE_DEFAULT,
+    VK_SHADER_STAGE_FRAGMENT_BIT, VK_SHADER_STAGE_VERTEX_BIT,
     VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_DEPTH_CLIP_STATE_CREATE_INFO_EXT,
+    VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_LINE_STATE_CREATE_INFO,
     VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, VK_SUCCESS, VkAllocationCallbacks,
     VkComputePipelineCreateInfo, VkDevice, VkGraphicsPipelineCreateInfo, VkPipeline,
     VkPipelineCache, VkPipelineLayout, VkPipelineLayoutCreateInfo,
-    VkPipelineRasterizationDepthClipStateCreateInfoEXT, VkPipelineShaderStageCreateInfo, VkResult,
-    VkShaderModule, VkShaderModuleCreateInfo, VkStencilOpState,
+    VkPipelineRasterizationDepthClipStateCreateInfoEXT, VkPipelineRasterizationLineStateCreateInfo,
+    VkPipelineShaderStageCreateInfo, VkResult, VkShaderModule, VkShaderModuleCreateInfo,
+    VkStencilOpState,
 };
 
 pub(crate) struct ShaderModule {
@@ -396,6 +398,13 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
                 )
                 .map(|s| &*s.cast::<VkPipelineRasterizationDepthClipStateCreateInfoEXT>());
                 raster.depth_clip = said.map_or(!raster.depth_clamp, |s| s.depthClipEnable != 0);
+                raster.line_mode = find_in_chain(
+                    rs.pNext.cast_mut(),
+                    VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_LINE_STATE_CREATE_INFO,
+                )
+                .map_or(VK_LINE_RASTERIZATION_MODE_DEFAULT, |s| {
+                    (*s.cast::<VkPipelineRasterizationLineStateCreateInfo>()).lineRasterizationMode
+                });
                 raster.discard = rs.rasterizerDiscardEnable != 0;
                 raster.polygon_mode = rs.polygonMode;
                 raster.cull = rs.cullMode;

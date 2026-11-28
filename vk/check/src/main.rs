@@ -55,11 +55,11 @@ use stel_vk_defs::{
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER,
     VK_ERROR_OUT_OF_POOL_MEMORY, VK_ERROR_UNKNOWN, VK_EVENT_RESET, VK_EVENT_SET,
     VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME, VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME,
-    VK_EXT_ROBUSTNESS_2_EXTENSION_NAME, VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME,
-    VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT, VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT,
-    VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT, VK_FILTER_LINEAR, VK_FILTER_NEAREST,
-    VK_FORMAT_D32_SFLOAT, VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_R8G8B8A8_SRGB,
-    VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R32_UINT, VK_FORMAT_R32G32_SFLOAT,
+    VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME, VK_EXT_ROBUSTNESS_2_EXTENSION_NAME,
+    VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME, VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT,
+    VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT, VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT,
+    VK_FILTER_LINEAR, VK_FILTER_NEAREST, VK_FORMAT_D32_SFLOAT, VK_FORMAT_D32_SFLOAT_S8_UINT,
+    VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R32_UINT, VK_FORMAT_R32G32_SFLOAT,
     VK_FORMAT_R32G32B32A32_SFLOAT, VK_FORMAT_UNDEFINED, VK_FRONT_FACE_COUNTER_CLOCKWISE,
     VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT,
     VK_IMAGE_CREATE_EXTENDED_USAGE_BIT, VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT,
@@ -80,15 +80,16 @@ use stel_vk_defs::{
     VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME, VK_KHR_MAINTENANCE_1_EXTENSION_NAME,
     VK_KHR_MAINTENANCE_2_EXTENSION_NAME, VK_KHR_MAINTENANCE_5_EXTENSION_NAME,
     VK_KHR_MULTIVIEW_EXTENSION_NAME, VK_KHR_ROBUSTNESS_2_EXTENSION_NAME,
-    VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME, VK_LOD_CLAMP_NONE, VK_LOGIC_OP_COPY,
+    VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME, VK_LINE_RASTERIZATION_MODE_BRESENHAM,
+    VK_LINE_RASTERIZATION_MODE_RECTANGULAR, VK_LOD_CLAMP_NONE, VK_LOGIC_OP_COPY,
     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_PIPELINE_BIND_POINT_COMPUTE,
     VK_PIPELINE_BIND_POINT_GRAPHICS, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
     VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_POLYGON_MODE_FILL,
-    VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,
-    VK_REMAINING_ARRAY_LAYERS, VK_REMAINING_MIP_LEVELS, VK_RESOLVE_MODE_NONE,
-    VK_RESOLVE_MODE_SAMPLE_ZERO_BIT, VK_SAMPLE_COUNT_1_BIT,
+    VK_PRIMITIVE_TOPOLOGY_LINE_LIST, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+    VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, VK_REMAINING_ARRAY_LAYERS, VK_REMAINING_MIP_LEVELS,
+    VK_RESOLVE_MODE_NONE, VK_RESOLVE_MODE_SAMPLE_ZERO_BIT, VK_SAMPLE_COUNT_1_BIT,
     VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER, VK_SEMAPHORE_TYPE_TIMELINE,
     VK_SHADER_STAGE_COMPUTE_BIT, VK_SHADER_STAGE_FRAGMENT_BIT, VK_SHADER_STAGE_VERTEX_BIT,
     VK_SHARING_MODE_EXCLUSIVE, VK_STENCIL_FACE_BACK_BIT, VK_STENCIL_FACE_FRONT_BIT,
@@ -119,6 +120,7 @@ use stel_vk_defs::{
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
@@ -131,6 +133,7 @@ use stel_vk_defs::{
     VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
     VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
     VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_DEPTH_CLIP_STATE_CREATE_INFO_EXT,
+    VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_LINE_STATE_CREATE_INFO,
     VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
     VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
     VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
@@ -166,33 +169,34 @@ use stel_vk_defs::{
     VkImageAspectFlags, VkImageCreateInfo, VkImageFormatListCreateInfo, VkImageFormatProperties2,
     VkImageLayout, VkImageSubresource, VkImageSubresourceLayers, VkImageTiling, VkImageUsageFlags,
     VkImageView, VkImageViewCreateInfo, VkImageViewUsageCreateInfo, VkImportMemoryFdInfoKHR,
-    VkInstance, VkInstanceCreateInfo, VkMemoryAllocateInfo, VkMemoryBarrier,
-    VkMemoryDedicatedAllocateInfo, VkMemoryGetFdInfoKHR, VkMemoryPropertyFlags,
+    VkInstance, VkInstanceCreateInfo, VkLineRasterizationMode, VkMemoryAllocateInfo,
+    VkMemoryBarrier, VkMemoryDedicatedAllocateInfo, VkMemoryGetFdInfoKHR, VkMemoryPropertyFlags,
     VkMemoryRequirements, VkOffset2D, VkOffset3D, VkPhysicalDevice,
     VkPhysicalDeviceCustomBorderColorFeaturesEXT, VkPhysicalDeviceDepthClipEnableFeaturesEXT,
     VkPhysicalDeviceDepthStencilResolveProperties, VkPhysicalDeviceDynamicRenderingFeatures,
     VkPhysicalDeviceExternalBufferInfo, VkPhysicalDeviceExternalImageFormatInfo,
     VkPhysicalDeviceFeatures, VkPhysicalDeviceFeatures2, VkPhysicalDeviceImageFormatInfo2,
-    VkPhysicalDeviceMaintenance5Features, VkPhysicalDeviceMemoryProperties,
-    VkPhysicalDeviceMultiviewFeatures, VkPhysicalDeviceProperties, VkPhysicalDeviceProperties2,
+    VkPhysicalDeviceLineRasterizationFeatures, VkPhysicalDeviceMaintenance5Features,
+    VkPhysicalDeviceMemoryProperties, VkPhysicalDeviceMultiviewFeatures,
+    VkPhysicalDeviceProperties, VkPhysicalDeviceProperties2,
     VkPhysicalDeviceRobustness2FeaturesKHR, VkPhysicalDeviceScalarBlockLayoutFeatures, VkPipeline,
     VkPipelineCacheCreateInfo, VkPipelineCacheHeaderVersionOne,
     VkPipelineColorBlendAttachmentState, VkPipelineColorBlendStateCreateInfo,
     VkPipelineDepthStencilStateCreateInfo, VkPipelineInputAssemblyStateCreateInfo,
     VkPipelineLayout, VkPipelineLayoutCreateInfo, VkPipelineMultisampleStateCreateInfo,
-    VkPipelineRasterizationDepthClipStateCreateInfoEXT, VkPipelineRasterizationStateCreateInfo,
-    VkPipelineRenderingCreateInfo, VkPipelineShaderStageCreateInfo, VkPipelineStageFlags,
-    VkPipelineVertexInputStateCreateInfo, VkPipelineViewportStateCreateInfo, VkPushConstantRange,
-    VkQueue, VkQueueFamilyProperties, VkRect2D, VkRenderPass, VkRenderPassBeginInfo,
-    VkRenderPassCreateInfo, VkRenderPassCreateInfo2, VkRenderPassMultiviewCreateInfo,
-    VkRenderingAttachmentInfo, VkRenderingInfo, VkResult, VkSampler, VkSamplerCreateInfo,
-    VkSamplerCustomBorderColorCreateInfoEXT, VkSemaphoreCreateInfo, VkSemaphoreSignalInfo,
-    VkSemaphoreTypeCreateInfo, VkSemaphoreWaitInfo, VkShaderModule, VkShaderModuleCreateInfo,
-    VkShaderStageFlagBits, VkShaderStageFlags, VkSubmitInfo, VkSubpassBeginInfo,
-    VkSubpassDescription, VkSubpassDescription2, VkSubpassDescriptionDepthStencilResolve,
-    VkSubpassEndInfo, VkSubresourceLayout, VkTimelineSemaphoreSubmitInfo,
-    VkVertexInputAttributeDescription, VkVertexInputBindingDescription, VkViewport,
-    VkWriteDescriptorSet,
+    VkPipelineRasterizationDepthClipStateCreateInfoEXT, VkPipelineRasterizationLineStateCreateInfo,
+    VkPipelineRasterizationStateCreateInfo, VkPipelineRenderingCreateInfo,
+    VkPipelineShaderStageCreateInfo, VkPipelineStageFlags, VkPipelineVertexInputStateCreateInfo,
+    VkPipelineViewportStateCreateInfo, VkPushConstantRange, VkQueue, VkQueueFamilyProperties,
+    VkRect2D, VkRenderPass, VkRenderPassBeginInfo, VkRenderPassCreateInfo, VkRenderPassCreateInfo2,
+    VkRenderPassMultiviewCreateInfo, VkRenderingAttachmentInfo, VkRenderingInfo, VkResult,
+    VkSampler, VkSamplerCreateInfo, VkSamplerCustomBorderColorCreateInfoEXT, VkSemaphoreCreateInfo,
+    VkSemaphoreSignalInfo, VkSemaphoreTypeCreateInfo, VkSemaphoreWaitInfo, VkShaderModule,
+    VkShaderModuleCreateInfo, VkShaderStageFlagBits, VkShaderStageFlags, VkSubmitInfo,
+    VkSubpassBeginInfo, VkSubpassDescription, VkSubpassDescription2,
+    VkSubpassDescriptionDepthStencilResolve, VkSubpassEndInfo, VkSubresourceLayout,
+    VkTimelineSemaphoreSubmitInfo, VkVertexInputAttributeDescription,
+    VkVertexInputBindingDescription, VkViewport, VkWriteDescriptorSet,
 };
 
 unsafe extern "C" {
@@ -223,6 +227,7 @@ struct Vk {
     depth_clip: bool,
     scalar_layout: bool,
     custom_borders: bool,
+    line_modes: bool,
 }
 
 impl Vk {
@@ -271,7 +276,8 @@ const INSTANCE_EXTENSIONS: [&CStr; 2] = [
     VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME,
     VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME,
 ];
-const DEVICE_EXTENSIONS: [&CStr; 19] = [
+const DEVICE_EXTENSIONS: [&CStr; 20] = [
+    VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME,
     VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME,
     VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME,
     VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME,
@@ -443,6 +449,7 @@ fn run() -> Result<u32, String> {
         depth_clip: false,
         scalar_layout: false,
         custom_borders: false,
+        line_modes: false,
     };
     // SAFETY: every call below follows the Vulkan API with valid arguments.
     unsafe { exercise(&mut vk, &opts) }
@@ -568,7 +575,10 @@ unsafe fn exercise(vk: &mut Vk, opts: &RunOpts) -> Result<u32, String> {
         let mut bc: VkPhysicalDeviceCustomBorderColorFeaturesEXT = core::mem::zeroed();
         bc.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT;
         dc.pNext = (&raw mut sl).cast();
+        let mut lr: VkPhysicalDeviceLineRasterizationFeatures = core::mem::zeroed();
+        lr.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES;
         sl.pNext = (&raw mut bc).cast();
+        bc.pNext = (&raw mut lr).cast();
         let mut f2: VkPhysicalDeviceFeatures2 = core::mem::zeroed();
         f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
         f2.pNext = (&raw mut mv).cast();
@@ -582,6 +592,12 @@ unsafe fn exercise(vk: &mut Vk, opts: &RunOpts) -> Result<u32, String> {
                 || vk.has(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME));
         vk.depth_clip = dc.depthClipEnable != 0 && vk.has(VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME);
         vk.depth_clamp = f2.features.depthClamp != 0;
+        vk.line_modes = lr.rectangularLines != 0
+            && lr.bresenhamLines != 0
+            && vk.has(VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME);
+        // Only the two modes the scenes draw are asked for.
+        (lr.smoothLines, lr.stippledRectangularLines) = (0, 0);
+        (lr.stippledBresenhamLines, lr.stippledSmoothLines) = (0, 0);
         vk.custom_borders =
             bc.customBorderColors != 0 && vk.has(VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
         vk.scalar_layout =
@@ -597,6 +613,7 @@ unsafe fn exercise(vk: &mut Vk, opts: &RunOpts) -> Result<u32, String> {
             ((&raw mut dc).cast(), vk.depth_clip),
             ((&raw mut sl).cast(), vk.scalar_layout),
             ((&raw mut bc).cast(), vk.custom_borders),
+            ((&raw mut lr).cast(), vk.line_modes),
         ] {
             if on {
                 (*s).pNext = features;
@@ -3078,6 +3095,7 @@ unsafe fn graphics_scenes(vk: &Vk, opts: &RunOpts) -> Result<u32, String> {
 
         failures += floor_scenes(vk, &lin, rp_lin, fb_lin)?;
         failures += border_scenes(vk, &lin, rp_lin, fb_lin)?;
+        failures += line_scenes(vk, &lin, rp_lin, fb_lin)?;
 
         failures += sized_scene(vk, "strip_64x64", [64, 64], true)?;
         for size in [[1264, 40], [632, 20], [316, 10], [158, 5], [79, 3]] {
@@ -3089,6 +3107,150 @@ unsafe fn graphics_scenes(vk: &Vk, opts: &RunOpts) -> Result<u32, String> {
         cmd!(vk, PFN_vkDestroyFramebuffer)(d, fb_lin, null());
         cmd!(vk, PFN_vkDestroyRenderPass)(d, rp_lin, null());
         free_target(vk, lin);
+    }
+    Ok(failures)
+}
+
+/// A line from `a` to `b`, in pixels.
+type Line = [[f32; 2]; 2];
+
+/// How near an edge of its rule a pixel's centre may lie and still be
+/// judged: a sixteenth of a pixel is the least a rasterizer resolves
+/// (`lineSubPixelPrecisionBits`), and half that is left as room.
+const NEAR: f32 = 1.0 / 32.0;
+
+/// Whether a line makes pixel (x, y)'s fragment by the diamond rule
+/// (`primsrast.adoc`, Bresenham line segment rasterization): the segment
+/// meets the diamond about the pixel's centre, of half a pixel's reach
+/// along the axes, and does not end in it. Nothing where the rule turns
+/// on less than `NEAR`.
+fn diamond_rule([a, b]: Line, x: usize, y: usize) -> Option<bool> {
+    let c = [x as f32 + 0.5, y as f32 + 0.5];
+    let reach = |t: f32| {
+        (0..2)
+            .map(|k| (a[k] + t * (b[k] - a[k]) - c[k]).abs())
+            .sum::<f32>()
+    };
+    // The reach along a segment is least at an end or where it crosses
+    // the centre's row or column.
+    let crossings = (0..2)
+        .map(|k| (c[k] - a[k]) / (b[k] - a[k]))
+        .filter(|t| (0.0..=1.0).contains(t));
+    let least = crossings
+        .chain([0.0, 1.0])
+        .map(reach)
+        .fold(f32::MAX, f32::min);
+    let end = reach(1.0);
+    if (least - 0.5).abs() < NEAR || (end - 0.5).abs() < NEAR {
+        return None;
+    }
+    Some(least < 0.5 && end > 0.5)
+}
+
+/// Whether a line one pixel wide makes pixel (x, y)'s fragment as a
+/// rectangle about it (`primsrast.adoc`, basic line segment rasterization):
+/// the centre lies between the line's ends and within half a pixel of it.
+/// Nothing where the centre is within `NEAR` of the rectangle's edge.
+fn rectangle_rule([a, b]: Line, x: usize, y: usize) -> Option<bool> {
+    let (d, r) = (
+        [b[0] - a[0], b[1] - a[1]],
+        [x as f32 + 0.5 - a[0], y as f32 + 0.5 - a[1]],
+    );
+    let length = d[0].hypot(d[1]);
+    let along = (r[0] * d[0] + r[1] * d[1]) / length;
+    let aside = (r[0] * d[1] - r[1] * d[0]) / length;
+    let inside = [along, length - along, 0.5 - aside.abs()];
+    if inside.iter().any(|m| m.abs() < NEAR) {
+        return None;
+    }
+    Some(inside.iter().all(|&m| m > 0.0))
+}
+
+/// Four lines one pixel wide, level, upright, at 45 degrees and at a
+/// slope of a third, their ends on sixteenths of a pixel and inside a
+/// diamond: drawn as the card draws lines unasked, by the diamond rule and
+/// as rectangles, and judged by the rule of each. Unasked is the diamond
+/// rule's lines here, where `strictLines` is false. No centre is too near
+/// to call, and the two rules part at both ends of every line: the diamond
+/// rule makes the pixel a line starts in and not the one it ends in, a
+/// rectangle the one whose centre it reaches past.
+unsafe fn line_scenes(
+    vk: &Vk,
+    lin: &Target,
+    rp_lin: VkRenderPass,
+    fb_lin: VkFramebuffer,
+) -> Result<u32, String> {
+    const LINES: [Line; 4] = [
+        [[8.6875, 20.5], [40.6875, 20.5]],
+        [[50.5, 40.3125], [50.5, 8.3125]],
+        [[8.6875, 30.6875], [24.6875, 46.6875]],
+        [[30.6875, 44.5], [60.6875, 54.5]],
+    ];
+    type Rule = fn(Line, usize, usize) -> Option<bool>;
+    let mut scenes: Vec<(&str, Option<VkLineRasterizationMode>, Rule)> =
+        vec![("lines", None, diamond_rule)];
+    if vk.line_modes {
+        scenes.push((
+            "lines_bresenham",
+            Some(VK_LINE_RASTERIZATION_MODE_BRESENHAM),
+            diamond_rule,
+        ));
+        scenes.push((
+            "lines_rectangular",
+            Some(VK_LINE_RASTERIZATION_MODE_RECTANGULAR),
+            rectangle_rule,
+        ));
+    }
+    let mut failures = 0;
+    unsafe {
+        let cb = vk.cbuf;
+        for (name, mode, rule) in scenes {
+            let mut said: VkPipelineRasterizationLineStateCreateInfo = core::mem::zeroed();
+            said.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_LINE_STATE_CREATE_INFO;
+            said.lineRasterizationMode = mode.unwrap_or_default();
+            let mut rs: VkPipelineRasterizationStateCreateInfo = core::mem::zeroed();
+            rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+            rs.pNext = mode.map_or(null(), |_| (&raw const said).cast());
+            rs.polygonMode = VK_POLYGON_MODE_FILL;
+            rs.cullMode = VK_CULL_MODE_NONE;
+            rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+            rs.lineWidth = 1.0;
+            let mut ia: VkPipelineInputAssemblyStateCreateInfo = core::mem::zeroed();
+            ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+            ia.topology = VK_PRIMITIVE_TOPOLOGY_LINE_LIST;
+            let shaders = [spv!("line.vert"), spv!("tri_solid.frag")];
+            let pipe = graphics_pipeline(vk, rp_lin, shaders, 16, &[], &[], &|gp| {
+                gp.pRasterizationState = &rs;
+                gp.pInputAssemblyState = &ia;
+            })?;
+            let both = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+            lin.poison();
+            let ok = execute(vk, &|| {
+                begin_pass(vk, rp_lin, fb_lin, AREA, &[clear_color(SCENE1_CLEAR)]);
+                cmd!(vk, PFN_vkCmdBindPipeline)(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe.pipe);
+                for [a, b] in LINES {
+                    push(vk, pipe.layout, both, &[a[0], a[1], b[0], b[1]]);
+                    cmd!(vk, PFN_vkCmdDraw)(cb, 2, 1, 0, 0);
+                }
+                cmd!(vk, PFN_vkCmdEndRenderPass)(cb);
+                drawn_to_host(vk);
+            })
+            .map_err(|e| format!("{name}: {e}"))?;
+            check(ok, &format!("{name} finishes"), &mut failures);
+            if ok {
+                // The lines do not meet: a pixel is one line's or nobody's.
+                let want = |x, y| {
+                    let made: Option<Vec<bool>> = LINES.iter().map(|&l| rule(l, x, y)).collect();
+                    Some(if made?.contains(&true) {
+                        ORANGE
+                    } else {
+                        SCENE1_CLEAR
+                    })
+                };
+                judged(name, [W, H], &lin.read(), &want, &mut failures);
+            }
+            destroy_pipe(vk, pipe);
+        }
     }
     Ok(failures)
 }

@@ -54,6 +54,8 @@ pub const VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME: &core::ffi::CStr = c"VK_EXT
 pub const VK_EXT_SCALAR_BLOCK_LAYOUT_SPEC_VERSION: u32 = 1;
 pub const VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME: &core::ffi::CStr = c"VK_EXT_custom_border_color";
 pub const VK_EXT_CUSTOM_BORDER_COLOR_SPEC_VERSION: u32 = 12;
+pub const VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME: &core::ffi::CStr = c"VK_EXT_line_rasterization";
+pub const VK_EXT_LINE_RASTERIZATION_SPEC_VERSION: u32 = 1;
 pub const VK_KHR_BIND_MEMORY_2_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_bind_memory2";
 pub const VK_KHR_BIND_MEMORY_2_SPEC_VERSION: u32 = 1;
 pub const VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_get_memory_requirements2";
@@ -987,6 +989,36 @@ pub struct VkPhysicalDeviceCustomBorderColorFeaturesEXT {
     pub pNext: *mut c_void,
     pub customBorderColors: u32,
     pub customBorderColorWithoutFormat: u32,
+}
+pub type VkLineRasterizationMode = i32;
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPhysicalDeviceLineRasterizationFeatures {
+    pub sType: VkStructureType,
+    pub pNext: *mut c_void,
+    pub rectangularLines: u32,
+    pub bresenhamLines: u32,
+    pub smoothLines: u32,
+    pub stippledRectangularLines: u32,
+    pub stippledBresenhamLines: u32,
+    pub stippledSmoothLines: u32,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPhysicalDeviceLineRasterizationProperties {
+    pub sType: VkStructureType,
+    pub pNext: *mut c_void,
+    pub lineSubPixelPrecisionBits: u32,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPipelineRasterizationLineStateCreateInfo {
+    pub sType: VkStructureType,
+    pub pNext: *const c_void,
+    pub lineRasterizationMode: VkLineRasterizationMode,
+    pub stippledLineEnable: u32,
+    pub lineStippleFactor: u32,
+    pub lineStipplePattern: u16,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -2545,6 +2577,13 @@ pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_PROPERTIES_KHR: VkStruc
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT: VkStructureType = 1000102000;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES: VkStructureType = 1000221000;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT: VkStructureType = 1000287002;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES: VkStructureType = 1000259000;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_PROPERTIES: VkStructureType = 1000259002;
+pub const VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_LINE_STATE_CREATE_INFO: VkStructureType = 1000259001;
+pub const VK_LINE_RASTERIZATION_MODE_DEFAULT: VkLineRasterizationMode = 0;
+pub const VK_LINE_RASTERIZATION_MODE_RECTANGULAR: VkLineRasterizationMode = 1;
+pub const VK_LINE_RASTERIZATION_MODE_BRESENHAM: VkLineRasterizationMode = 2;
+pub const VK_LINE_RASTERIZATION_MODE_RECTANGULAR_SMOOTH: VkLineRasterizationMode = 3;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_PROPERTIES_EXT: VkStructureType = 1000287001;
 pub const VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT: VkStructureType = 1000287000;
 pub const VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_DEPTH_CLIP_STATE_CREATE_INFO_EXT: VkStructureType = 1000102001;
@@ -3201,6 +3240,7 @@ pub type PFN_vkCmdSetCullModeEXT = unsafe extern "system" fn(commandBuffer: VkCo
 pub type PFN_vkCmdSetFrontFaceEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, frontFace: VkFrontFace);
 pub type PFN_vkCmdSetPrimitiveTopologyEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, primitiveTopology: VkPrimitiveTopology);
 pub type PFN_vkCmdSetViewportWithCountEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, viewportCount: u32, pViewports: *const VkViewport);
+pub type PFN_vkCmdSetLineStippleEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, lineStippleFactor: u32, lineStipplePattern: u16);
 pub type PFN_vkCmdSetScissorWithCountEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, scissorCount: u32, pScissors: *const VkRect2D);
 pub type PFN_vkCmdBindVertexBuffers2EXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, firstBinding: u32, bindingCount: u32, pBuffers: *const VkBuffer, pOffsets: *const u64, pSizes: *const u64, pStrides: *const u64);
 pub type PFN_vkCmdSetDepthTestEnableEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, depthTestEnable: u32);
@@ -3340,6 +3380,7 @@ pub const REQUIRES: &[Require] = &[
     Require { by: "VK_EXT_image_drm_format_modifier", depends: "", instance: &[], device: &["vkGetImageDrmFormatModifierPropertiesEXT"] },
     Require { by: "VK_KHR_maintenance3", depends: "", instance: &[], device: &["vkGetDescriptorSetLayoutSupportKHR"] },
     Require { by: "VK_KHR_timeline_semaphore", depends: "", instance: &[], device: &["vkGetSemaphoreCounterValueKHR", "vkWaitSemaphoresKHR", "vkSignalSemaphoreKHR"] },
+    Require { by: "VK_EXT_line_rasterization", depends: "", instance: &[], device: &["vkCmdSetLineStippleEXT"] },
     Require { by: "VK_EXT_extended_dynamic_state", depends: "", instance: &[], device: &["vkCmdSetCullModeEXT", "vkCmdSetFrontFaceEXT", "vkCmdSetPrimitiveTopologyEXT", "vkCmdSetViewportWithCountEXT", "vkCmdSetScissorWithCountEXT", "vkCmdBindVertexBuffers2EXT", "vkCmdSetDepthTestEnableEXT", "vkCmdSetDepthWriteEnableEXT", "vkCmdSetDepthCompareOpEXT", "vkCmdSetDepthBoundsTestEnableEXT", "vkCmdSetStencilTestEnableEXT", "vkCmdSetStencilOpEXT"] },
     Require { by: "VK_KHR_maintenance5", depends: "", instance: &[], device: &["vkCmdBindIndexBuffer2KHR", "vkGetRenderingAreaGranularityKHR", "vkGetDeviceImageSubresourceLayoutKHR", "vkGetImageSubresourceLayout2KHR"] },
 ];
@@ -3661,6 +3702,7 @@ pub const EXTENSION_DEPENDS: &[(&str, &str)] = &[
     ("VK_KHR_depth_stencil_resolve", "VK_KHR_create_renderpass2,VK_VERSION_1_2"),
     ("VK_KHR_timeline_semaphore", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_EXT_scalar_block_layout", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
+    ("VK_EXT_line_rasterization", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_EXT_extended_dynamic_state", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_EXT_robustness2", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_EXT_custom_border_color", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
@@ -4241,6 +4283,26 @@ const _: () = assert!(offset_of!(VkPhysicalDeviceCustomBorderColorFeaturesEXT, s
 const _: () = assert!(offset_of!(VkPhysicalDeviceCustomBorderColorFeaturesEXT, pNext) == 8);
 const _: () = assert!(offset_of!(VkPhysicalDeviceCustomBorderColorFeaturesEXT, customBorderColors) == 16);
 const _: () = assert!(offset_of!(VkPhysicalDeviceCustomBorderColorFeaturesEXT, customBorderColorWithoutFormat) == 20);
+const _: () = assert!(size_of::<VkPhysicalDeviceLineRasterizationFeatures>() == 40);
+const _: () = assert!(offset_of!(VkPhysicalDeviceLineRasterizationFeatures, sType) == 0);
+const _: () = assert!(offset_of!(VkPhysicalDeviceLineRasterizationFeatures, pNext) == 8);
+const _: () = assert!(offset_of!(VkPhysicalDeviceLineRasterizationFeatures, rectangularLines) == 16);
+const _: () = assert!(offset_of!(VkPhysicalDeviceLineRasterizationFeatures, bresenhamLines) == 20);
+const _: () = assert!(offset_of!(VkPhysicalDeviceLineRasterizationFeatures, smoothLines) == 24);
+const _: () = assert!(offset_of!(VkPhysicalDeviceLineRasterizationFeatures, stippledRectangularLines) == 28);
+const _: () = assert!(offset_of!(VkPhysicalDeviceLineRasterizationFeatures, stippledBresenhamLines) == 32);
+const _: () = assert!(offset_of!(VkPhysicalDeviceLineRasterizationFeatures, stippledSmoothLines) == 36);
+const _: () = assert!(size_of::<VkPhysicalDeviceLineRasterizationProperties>() == 24);
+const _: () = assert!(offset_of!(VkPhysicalDeviceLineRasterizationProperties, sType) == 0);
+const _: () = assert!(offset_of!(VkPhysicalDeviceLineRasterizationProperties, pNext) == 8);
+const _: () = assert!(offset_of!(VkPhysicalDeviceLineRasterizationProperties, lineSubPixelPrecisionBits) == 16);
+const _: () = assert!(size_of::<VkPipelineRasterizationLineStateCreateInfo>() == 32);
+const _: () = assert!(offset_of!(VkPipelineRasterizationLineStateCreateInfo, sType) == 0);
+const _: () = assert!(offset_of!(VkPipelineRasterizationLineStateCreateInfo, pNext) == 8);
+const _: () = assert!(offset_of!(VkPipelineRasterizationLineStateCreateInfo, lineRasterizationMode) == 16);
+const _: () = assert!(offset_of!(VkPipelineRasterizationLineStateCreateInfo, stippledLineEnable) == 20);
+const _: () = assert!(offset_of!(VkPipelineRasterizationLineStateCreateInfo, lineStippleFactor) == 24);
+const _: () = assert!(offset_of!(VkPipelineRasterizationLineStateCreateInfo, lineStipplePattern) == 28);
 const _: () = assert!(size_of::<VkPhysicalDeviceCustomBorderColorPropertiesEXT>() == 24);
 const _: () = assert!(offset_of!(VkPhysicalDeviceCustomBorderColorPropertiesEXT, sType) == 0);
 const _: () = assert!(offset_of!(VkPhysicalDeviceCustomBorderColorPropertiesEXT, pNext) == 8);

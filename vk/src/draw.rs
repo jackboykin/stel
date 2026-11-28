@@ -28,12 +28,13 @@ use super::state_defs::{index_type, polygon_mode, restart_index, topology};
 use super::vertex::{IndexBuffer, VertexInput};
 use super::vk_defs::{
     VK_CULL_MODE_BACK_BIT, VK_CULL_MODE_FRONT_BIT, VK_CULL_MODE_NONE, VK_FRONT_FACE_CLOCKWISE,
-    VK_FRONT_FACE_COUNTER_CLOCKWISE, VK_INDEX_TYPE_UINT16, VK_POLYGON_MODE_FILL,
-    VK_POLYGON_MODE_LINE, VK_POLYGON_MODE_POINT, VK_PRIMITIVE_TOPOLOGY_LINE_LIST,
+    VK_FRONT_FACE_COUNTER_CLOCKWISE, VK_INDEX_TYPE_UINT16, VK_LINE_RASTERIZATION_MODE_DEFAULT,
+    VK_LINE_RASTERIZATION_MODE_RECTANGULAR, VK_POLYGON_MODE_FILL, VK_POLYGON_MODE_LINE,
+    VK_POLYGON_MODE_POINT, VK_PRIMITIVE_TOPOLOGY_LINE_LIST,
     VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY, VK_PRIMITIVE_TOPOLOGY_LINE_STRIP,
     VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY, VK_PRIMITIVE_TOPOLOGY_PATCH_LIST,
     VK_PRIMITIVE_TOPOLOGY_POINT_LIST, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VkCullModeFlags,
-    VkFrontFace, VkPolygonMode, VkPrimitiveTopology, VkRect2D, VkViewport,
+    VkFrontFace, VkLineRasterizationMode, VkPolygonMode, VkPrimitiveTopology, VkRect2D, VkViewport,
 };
 
 const CONTEXT: Space = Space {
@@ -78,6 +79,7 @@ pub(crate) struct Raster {
     pub topology: VkPrimitiveTopology,
     pub polygon_mode: VkPolygonMode,
     pub line_width: f32,
+    pub line_mode: VkLineRasterizationMode,
     pub depth_bias: bool,
     pub depth_clamp: bool,
     pub depth_clip: bool,
@@ -93,6 +95,7 @@ impl Default for Raster {
             topology: VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
             polygon_mode: VK_POLYGON_MODE_FILL,
             line_width: 1.0,
+            line_mode: VK_LINE_RASTERIZATION_MODE_DEFAULT,
             depth_bias: false,
             depth_clamp: false,
             depth_clip: true,
@@ -840,6 +843,15 @@ fn emit_raster(p: &mut Pm4Builder, ips: &IpTable, ra: &Raster) -> Result<(), Err
     let width = (ra.line_width * 8.0).clamp(0.0, 65535.0) as u32;
     let line = field_set(0, r::PA_SU_LINE_CNTL_WIDTH, width);
     set(p, ips, r::PA_SU_LINE_CNTL, &[line])?;
+    // A rectangular line ends square to its direction; every other kind
+    // ends along an axis, as the card's own lines do.
+    let square = ra.line_mode == VK_LINE_RASTERIZATION_MODE_RECTANGULAR;
+    let ends = field_set(
+        0,
+        r::PA_SC_LINE_CNTL_PERPENDICULAR_ENDCAP_ENA,
+        square as u32,
+    );
+    set(p, ips, r::PA_SC_LINE_CNTL, &[ends])?;
     // Stippling restarts with each line of a list, and with each strip.
     let list = ra.topology == VK_PRIMITIVE_TOPOLOGY_LINE_LIST
         || ra.topology == VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY;
@@ -1100,6 +1112,7 @@ mod tests {
             (r::DB_STENCIL_INFO, 0x2000_0000),
             (r::DB_DEPTH_CONTROL, 0x0070_0770),
             (r::PA_SU_LINE_CNTL, 8),
+            (r::PA_SC_LINE_CNTL, 0),
             (r::PA_SC_LINE_STIPPLE_RESET, 2),
             (r::GE_MULTI_PRIM_IB_RESET_EN, 4),
         ];
@@ -1183,6 +1196,7 @@ mod tests {
         st.draw.raster.depth_bias = true;
         st.draw.raster.polygon_mode = VK_POLYGON_MODE_LINE;
         st.draw.raster.line_width = 2.5;
+        st.draw.raster.line_mode = VK_LINE_RASTERIZATION_MODE_RECTANGULAR;
         st.draw.raster.topology = VK_PRIMITIVE_TOPOLOGY_LINE_LIST;
         st.draw.blend.attachments[0] = Attachment {
             enable: true,
@@ -1215,6 +1229,7 @@ mod tests {
             (r::PA_SU_POLY_OFFSET_DB_FMT_CNTL, 0x1e9),
             (r::PA_SU_SC_MODE_CNTL, 0x3928),
             (r::PA_SU_LINE_CNTL, 20),
+            (r::PA_SC_LINE_CNTL, 0x800),
             (r::PA_SC_LINE_STIPPLE_RESET, 1),
             (r::VGT_PRIMITIVE_TYPE, e::DI_PT_LINELIST),
             (r::CB_BLEND0_CONTROL, 0x4000_0504),

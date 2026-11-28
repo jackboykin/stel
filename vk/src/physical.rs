@@ -50,6 +50,7 @@ use super::vk_defs::{
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_PROPERTIES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_PROPERTIES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_PROPERTIES,
@@ -73,15 +74,16 @@ use super::vk_defs::{
     VkPhysicalDeviceExternalSemaphoreInfo, VkPhysicalDeviceFeatures, VkPhysicalDeviceFeatures2,
     VkPhysicalDeviceGroupProperties, VkPhysicalDeviceIDProperties,
     VkPhysicalDeviceImageDrmFormatModifierInfoEXT, VkPhysicalDeviceImageFormatInfo2,
-    VkPhysicalDeviceLimits, VkPhysicalDeviceMaintenance3Properties,
-    VkPhysicalDeviceMaintenance5Properties, VkPhysicalDeviceMemoryProperties,
-    VkPhysicalDeviceMemoryProperties2, VkPhysicalDeviceMultiviewProperties,
-    VkPhysicalDevicePointClippingProperties, VkPhysicalDeviceProperties,
-    VkPhysicalDeviceProperties2, VkPhysicalDeviceProtectedMemoryProperties,
-    VkPhysicalDeviceRobustness2PropertiesKHR, VkPhysicalDeviceSparseImageFormatInfo2,
-    VkPhysicalDeviceSubgroupProperties, VkQueueFamilyProperties, VkQueueFamilyProperties2,
-    VkResult, VkSampleCountFlagBits, VkSemaphoreTypeCreateInfo, VkSparseImageFormatProperties,
-    VkSparseImageFormatProperties2, VkStructureType,
+    VkPhysicalDeviceLimits, VkPhysicalDeviceLineRasterizationProperties,
+    VkPhysicalDeviceMaintenance3Properties, VkPhysicalDeviceMaintenance5Properties,
+    VkPhysicalDeviceMemoryProperties, VkPhysicalDeviceMemoryProperties2,
+    VkPhysicalDeviceMultiviewProperties, VkPhysicalDevicePointClippingProperties,
+    VkPhysicalDeviceProperties, VkPhysicalDeviceProperties2,
+    VkPhysicalDeviceProtectedMemoryProperties, VkPhysicalDeviceRobustness2PropertiesKHR,
+    VkPhysicalDeviceSparseImageFormatInfo2, VkPhysicalDeviceSubgroupProperties,
+    VkQueueFamilyProperties, VkQueueFamilyProperties2, VkResult, VkSampleCountFlagBits,
+    VkSemaphoreTypeCreateInfo, VkSparseImageFormatProperties, VkSparseImageFormatProperties2,
+    VkStructureType,
 };
 use super::{Shared, advert};
 
@@ -285,6 +287,13 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
                 let mut v: VkPhysicalDeviceDepthStencilResolveProperties = core::mem::zeroed();
                 v.supportedDepthResolveModes = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
                 v.supportedStencilResolveModes = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+                put(s, v);
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_PROPERTIES => {
+                // What radv reports of the same rasterizer, and the least
+                // Vulkan allows.
+                let mut v: VkPhysicalDeviceLineRasterizationProperties = core::mem::zeroed();
+                v.lineSubPixelPrecisionBits = 4;
                 put(s, v);
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_PROPERTIES_EXT => {
