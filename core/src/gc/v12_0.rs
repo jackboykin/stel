@@ -473,6 +473,25 @@ pub(crate) fn dump_regs<P: Platform>(p: &P, ips: &IpTable) {
             rd(r::CP_IB1_CMD_BUFSZ),
         ),
     );
+    // What stalls it, and the headers of the last eight packets each of its
+    // two processors took: each read of a header register gives the next.
+    p.log(
+        LogLevel::Error,
+        format_args!(
+            "gc dump: CP_STALLED_STAT1=0x{:08x} CP_BUSY_STAT=0x{:08x}",
+            rd(r::CP_STALLED_STAT1),
+            rd(r::CP_BUSY_STAT),
+        ),
+    );
+    for (who, reg) in [("pfp", r::CP_PFP_HEADER_DUMP), ("me", r::CP_ME_HEADER_DUMP)] {
+        let [a, b, c, d, e, f, g, h]: [u32; 8] = core::array::from_fn(|_| rd(reg));
+        p.log(
+            LogLevel::Error,
+            format_args!(
+                "gc dump: {who} headers {a:08x} {b:08x} {c:08x} {d:08x} {e:08x} {f:08x} {g:08x} {h:08x}"
+            ),
+        );
+    }
 }
 
 fn write_pc_start<P: Platform>(p: &P, reg_lo: RegAt, reg_hi: RegAt, addr: u64) {
