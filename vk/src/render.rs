@@ -143,32 +143,50 @@ pub(crate) unsafe extern "system" fn cmd_draw_indexed(
 
 /// # Safety
 /// This driver's buffer.
-unsafe fn indirect(b: VkBuffer, offset: u64, indexed: bool) -> Draw {
+unsafe fn record_indirect(
+    h: VkCommandBuffer,
+    b: VkBuffer,
+    offset: u64,
+    indexed: bool,
+    count: u32,
+    stride: u32,
+) {
+    if count == 0 {
+        return;
+    }
     // SAFETY: per the contract above.
     let va = unsafe { handle::<Buffer>(b).va } + offset;
-    Draw::Indirect { va, indexed }
+    record_draw(
+        h,
+        Draw::Indirect {
+            va,
+            indexed,
+            count,
+            stride,
+        },
+    );
 }
 
 pub(crate) unsafe extern "system" fn cmd_draw_indirect(
     h: VkCommandBuffer,
     b: VkBuffer,
     offset: VkDeviceSize,
-    _count: u32,
-    _stride: u32,
+    count: u32,
+    stride: u32,
 ) {
     // SAFETY: this driver's buffer.
-    record_draw(h, unsafe { indirect(b, offset, false) });
+    unsafe { record_indirect(h, b, offset, false, count, stride) };
 }
 
 pub(crate) unsafe extern "system" fn cmd_draw_indexed_indirect(
     h: VkCommandBuffer,
     b: VkBuffer,
     offset: VkDeviceSize,
-    _count: u32,
-    _stride: u32,
+    count: u32,
+    stride: u32,
 ) {
     // SAFETY: this driver's buffer.
-    record_draw(h, unsafe { indirect(b, offset, true) });
+    unsafe { record_indirect(h, b, offset, true, count, stride) };
 }
 
 pub(crate) unsafe extern "system" fn cmd_bind_vertex_buffers(

@@ -9,8 +9,8 @@ use stel_core::platform::field_set;
 use stel_core::pm4::Pm4Builder;
 use stel_core::pm4_defs::{
     PACKET3_INDEX_BASE, PACKET3_INDEX_BUFFER_SIZE, PACKET3_SET_BASE, PACKET3_SET_CONTEXT_REG,
-    PACKET3_SET_CONTEXT_REG_START, PACKET3_SET_UCONFIG_REG, PACKET3_SET_UCONFIG_REG_INDEX,
-    PACKET3_SET_UCONFIG_REG_START,
+    PACKET3_SET_CONTEXT_REG_START, PACKET3_SET_SH_REG_START, PACKET3_SET_UCONFIG_REG,
+    PACKET3_SET_UCONFIG_REG_INDEX, PACKET3_SET_UCONFIG_REG_START,
 };
 use stel_core::pm4_fields::{
     PFP_SET_BASE_BASE_INDEX, PFP_SET_BASE_BASE_INDEX_PATCH_TABLE_BASE,
@@ -129,9 +129,13 @@ pub(crate) enum Draw {
         vertex_offset: i32,
         first_instance: u32,
     },
+    /// `count` draws whose arguments are in memory from `va`, `stride`
+    /// bytes apart.
     Indirect {
         va: u64,
         indexed: bool,
+        count: u32,
+        stride: u32,
     },
 }
 
@@ -303,8 +307,16 @@ fn emit_shaders_and_draw(
         } => (vertex_offset as u32, first_instance),
         Draw::Indirect { .. } => (0, 0),
     };
-    user.set(p, ips, ud.base_vertex, &[base_vertex])?;
+    user.set(p, ips, Some(ud.base_vertex), &[base_vertex])?;
     user.set(p, ips, ud.base_instance, &[base_instance])?;
+    // Where an indirect draw has the card write them, counted in dwords
+    // from the first shader register; none for the instance is 0.
+    let sh_dword = |sgpr: u8| -> Result<u32, Error> {
+        let at = ips.reg_offset(GC_HWID, user.reg0.after(sgpr.into()))?;
+        Ok(at.dword() - PACKET3_SET_SH_REG_START)
+    };
+    let first_vertex_reg = sh_dword(ud.base_vertex)?;
+    let first_instance_reg = ud.base_instance.map(sh_dword).transpose()?.unwrap_or(0);
     user.set(p, ips, ud.view_index, &[res.view])?;
     user.set_push(p, ips, ud.push, st, res.vs_push_va)?;
 
@@ -456,11 +468,12 @@ fn emit_shaders_and_draw(
             p.num_instances(instances)?;
             p.draw_index_2(max_count.min(u32::MAX as u64) as u32, start, indices)
         }
-        Draw::Indirect { .. } => Err(ErrorKind::Unsupported.at(
-            "indirect draws require indirect user-sgpr base wiring",
-            0u8,
-            0u8,
-        )),
+        Draw::Indirect {
+            indexed,
+            count,
+            stride,
+            ..
+        } => p.draw_indirect_multi(indexed, first_vertex_reg, first_instance_reg, count, stride),
     }
 }
 
@@ -1250,6 +1263,8 @@ mod tests {
             Draw::Indirect {
                 va: 0x2_0000_0040,
                 indexed: false,
+                count: 1,
+                stride: 16,
             },
         );
         assert_eq!(w.packets, [(PACKET3_SET_BASE, vec![1, 0x40, 2])]);

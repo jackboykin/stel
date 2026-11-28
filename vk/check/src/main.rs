@@ -10,8 +10,9 @@ use stel_vk_defs::{
     PFN_vkCmdBeginRenderingKHR, PFN_vkCmdBindDescriptorSets, PFN_vkCmdBindIndexBuffer,
     PFN_vkCmdBindIndexBuffer2KHR, PFN_vkCmdBindPipeline, PFN_vkCmdBindVertexBuffers,
     PFN_vkCmdCopyBuffer, PFN_vkCmdCopyImageToBuffer, PFN_vkCmdDispatch, PFN_vkCmdDraw,
-    PFN_vkCmdDrawIndexed, PFN_vkCmdEndRenderPass, PFN_vkCmdEndRenderPass2KHR,
-    PFN_vkCmdEndRendering, PFN_vkCmdEndRenderingKHR, PFN_vkCmdFillBuffer, PFN_vkCmdPipelineBarrier,
+    PFN_vkCmdDrawIndexed, PFN_vkCmdDrawIndexedIndirect, PFN_vkCmdDrawIndirect,
+    PFN_vkCmdEndRenderPass, PFN_vkCmdEndRenderPass2KHR, PFN_vkCmdEndRendering,
+    PFN_vkCmdEndRenderingKHR, PFN_vkCmdFillBuffer, PFN_vkCmdPipelineBarrier,
     PFN_vkCmdPushConstants, PFN_vkCmdSetBlendConstants, PFN_vkCmdSetDepthBias,
     PFN_vkCmdSetDepthBounds, PFN_vkCmdSetEvent, PFN_vkCmdSetLineWidth, PFN_vkCmdSetScissor,
     PFN_vkCmdSetStencilCompareMask, PFN_vkCmdSetStencilReference, PFN_vkCmdSetStencilWriteMask,
@@ -44,23 +45,23 @@ use stel_vk_defs::{
     VK_ACCESS_TRANSFER_WRITE_BIT, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_DONT_CARE,
     VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_STORE,
     VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-    VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-    VK_COMMAND_BUFFER_LEVEL_PRIMARY, VK_COMPARE_OP_LESS, VK_CULL_MODE_NONE,
-    VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC,
-    VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, VK_ERROR_OUT_OF_POOL_MEMORY, VK_ERROR_UNKNOWN,
-    VK_EVENT_RESET, VK_EVENT_SET, VK_EXT_ROBUSTNESS_2_EXTENSION_NAME,
-    VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT, VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT,
-    VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT, VK_FILTER_LINEAR, VK_FORMAT_D32_SFLOAT,
-    VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_R8G8B8A8_UNORM,
-    VK_FORMAT_R32_UINT, VK_FORMAT_R32G32_SFLOAT, VK_FORMAT_R32G32B32A32_SFLOAT,
-    VK_FORMAT_UNDEFINED, VK_FRONT_FACE_COUNTER_CLOCKWISE, VK_IMAGE_ASPECT_COLOR_BIT,
-    VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_CREATE_EXTENDED_USAGE_BIT,
-    VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-    VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
-    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TILING_LINEAR,
-    VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_TYPE_2D, VK_IMAGE_TYPE_3D,
+    VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+    VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+    VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, VK_COMMAND_BUFFER_LEVEL_PRIMARY, VK_COMPARE_OP_LESS,
+    VK_CULL_MODE_NONE, VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
+    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER,
+    VK_ERROR_OUT_OF_POOL_MEMORY, VK_ERROR_UNKNOWN, VK_EVENT_RESET, VK_EVENT_SET,
+    VK_EXT_ROBUSTNESS_2_EXTENSION_NAME, VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT,
+    VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT, VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT,
+    VK_FILTER_LINEAR, VK_FORMAT_D32_SFLOAT, VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_R8G8B8A8_SRGB,
+    VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R32_UINT, VK_FORMAT_R32G32_SFLOAT,
+    VK_FORMAT_R32G32B32A32_SFLOAT, VK_FORMAT_UNDEFINED, VK_FRONT_FACE_COUNTER_CLOCKWISE,
+    VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT,
+    VK_IMAGE_CREATE_EXTENDED_USAGE_BIT, VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT,
+    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+    VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED,
+    VK_IMAGE_TILING_LINEAR, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_TYPE_2D, VK_IMAGE_TYPE_3D,
     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
     VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_VIEW_TYPE_2D,
     VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_INDEX_TYPE_UINT32, VK_KHR_BIND_MEMORY_2_EXTENSION_NAME,
@@ -2558,6 +2559,61 @@ unsafe fn graphics_scenes(vk: &Vk, opts: &RunOpts) -> Result<u32, String> {
                 );
                 dump_and_compare("scene4_indexed", &px, opts, &mut failures)?;
             }
+
+            // Two triangles, the second a vertex further on, drawn by direct
+            // commands and then by one command reading the same arguments
+            // from memory: indexed with a gap between them, then not indexed.
+            let indexed_args: [u32; 12] = [3, 1, 0, 0, 0, !0, 3, 1, 0, 1, 0, !0];
+            let plain_args: [u32; 8] = [3, 1, 0, 0, 3, 1, 1, 0];
+            let (args, args_mem, args_cpu) =
+                host_buffer(vk, 128, VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT)?;
+            core::ptr::copy_nonoverlapping(indexed_args.as_ptr(), args_cpu.cast::<u32>(), 12);
+            core::ptr::copy_nonoverlapping(plain_args.as_ptr(), args_cpu.add(64).cast::<u32>(), 8);
+            let pictures = |indexed: bool, indirect: bool| -> Result<Option<Vec<u8>>, String> {
+                let ok = execute(vk, &|| {
+                    open(rp_lin, fb_lin, &[clear_color(BLACK)], &pipe);
+                    cmd!(vk, PFN_vkCmdBindVertexBuffers)(cb, 0, 1, &vb, &0);
+                    cmd!(vk, PFN_vkCmdBindIndexBuffer)(cb, ib, 0, VK_INDEX_TYPE_UINT32);
+                    match (indexed, indirect) {
+                        (true, false) => {
+                            cmd!(vk, PFN_vkCmdDrawIndexed)(cb, 3, 1, 0, 0, 0);
+                            cmd!(vk, PFN_vkCmdDrawIndexed)(cb, 3, 1, 0, 1, 0);
+                        }
+                        (true, true) => cmd!(vk, PFN_vkCmdDrawIndexedIndirect)(cb, args, 0, 2, 24),
+                        (false, false) => {
+                            cmd!(vk, PFN_vkCmdDraw)(cb, 3, 1, 0, 0);
+                            cmd!(vk, PFN_vkCmdDraw)(cb, 3, 1, 1, 0);
+                        }
+                        (false, true) => cmd!(vk, PFN_vkCmdDrawIndirect)(cb, args, 64, 2, 16),
+                    }
+                    close();
+                })?;
+                Ok(ok.then(read_linear))
+            };
+            for (indexed, name) in [(true, "indexed"), (false, "plain")] {
+                let (direct, indirect) = (pictures(indexed, false)?, pictures(indexed, true)?);
+                check(
+                    direct.is_some() && indirect.is_some(),
+                    &format!("scene4_indirect {name} finishes"),
+                    &mut failures,
+                );
+                if let (Some(direct), Some(indirect)) = (direct, indirect) {
+                    let off = direct.iter().zip(&indirect).filter(|(a, b)| a != b).count();
+                    let lit = direct.chunks(4).filter(|px| px[..3] != [0, 0, 0]).count();
+                    check(
+                        off == 0 && lit > 1000,
+                        &format!(
+                            "scene4_indirect {name}: two draws from memory match the \
+                             direct ones ({off} bytes differ, {lit} px lit)"
+                        ),
+                        &mut failures,
+                    );
+                    let scene = format!("scene4_indirect_{name}");
+                    dump_and_compare(&scene, &indirect, opts, &mut failures)?;
+                }
+            }
+            cmd!(vk, PFN_vkDestroyBuffer)(d, args, null());
+            cmd!(vk, PFN_vkFreeMemory)(d, args_mem, null());
             destroy_pipe(vk, pipe);
             cmd!(vk, PFN_vkDestroyBuffer)(d, vb, null());
             cmd!(vk, PFN_vkDestroyBuffer)(d, ib, null());
