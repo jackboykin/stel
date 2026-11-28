@@ -88,9 +88,11 @@ pub const WAIT_ALU_VA_VDST_0: u16 = 0x0f9f;
 pub const BARRIER_WORKGROUP_SRC: Src = Src::Inline(0xc1);
 pub const BARRIER_WORKGROUP_IMM: u16 = 0xffff;
 
-/// GFX12 cache policy bits (`scope | (temporal_hint << 2)`).
-/// Default 0 = CU scope, regular temporal hint (NT=0).
-/// `scope = 2` (DEV) + `th = 0` or `th = 3` (bypass L0/L1) for coherent access.
+/// GFX12 cache policy bits (`scope | (temporal_hint << 2)`). The scope says
+/// how far an access is coherent: device scope (2) goes to the l2, past the
+/// l0s. The temporal hint says only how long a line should stay, and 3 is no
+/// bypass: a load's last use, which discards the line, and a store's stay
+/// dirty (`ac_shader_util.h`, `gfx12_load_temporal_hint`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Cpol {
     pub scope: u8,
@@ -99,7 +101,7 @@ pub struct Cpol {
 
 impl Cpol {
     pub const DEFAULT: Self = Self { scope: 0, th: 0 };
-    pub const DEVICE_COHERENT: Self = Self { scope: 2, th: 3 };
+    pub const DEVICE_COHERENT: Self = Self { scope: 2, th: 0 };
 
     #[inline]
     pub const fn enc(self) -> u32 {
