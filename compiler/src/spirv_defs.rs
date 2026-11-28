@@ -216,6 +216,7 @@ pub const GLSL_STD_450_FABS: u32 = 4;
 pub const GLSL_STD_450_SABS: u32 = 5;
 pub const GLSL_STD_450_FLOOR: u32 = 8;
 pub const GLSL_STD_450_CEIL: u32 = 9;
+pub const GLSL_STD_450_FRACT: u32 = 10;
 pub const GLSL_STD_450_TRUNC: u32 = 3;
 pub const GLSL_STD_450_ROUNDEVEN: u32 = 2;
 pub const GLSL_STD_450_SQRT: u32 = 31;

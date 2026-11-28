@@ -889,7 +889,7 @@
           ]
         ],
         "glsl_std_450": [
-          "FAbs", "SAbs", "Floor", "Ceil", "Trunc", "RoundEven", "Sqrt", "InverseSqrt", "Exp2",
+          "FAbs", "SAbs", "Floor", "Ceil", "Fract", "Trunc", "RoundEven", "Sqrt", "InverseSqrt", "Exp2",
           "Log2", "FMin", "UMin", "SMin", "FMax", "UMax", "SMax", "FClamp", "UClamp", "SClamp",
           "Fma", "Sin", "Cos", "NMin", "NMax", "FMix", "Pow", "FSign"
         ]

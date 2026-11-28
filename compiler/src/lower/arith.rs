@@ -377,6 +377,14 @@ impl LowerCtx<'_> {
                 let p = self.bin(blk, V, BinOp::MulF, y[i.min(y.len() - 1)], l);
                 out.push(self.un(blk, V, UnOp::Exp2, p));
             }
+        } else if ext_op == spv::GLSL_STD_450_FRACT {
+            // x - floor(x), as GLSL.std.450 defines it: the card's own
+            // fraction stops below one, which that does not for a small
+            // negative x.
+            for &x in &a {
+                let whole = self.un(blk, V, UnOp::Floor, x);
+                out.push(self.bin(blk, V, BinOp::SubF, x, whole));
+            }
         } else if ext_op == spv::GLSL_STD_450_FSIGN {
             // 1.0 above zero, -1.0 below, and x itself otherwise: zeros keep
             // their sign and NaN stays NaN.
