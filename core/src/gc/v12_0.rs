@@ -1,7 +1,7 @@
 use super::super::discovery_defs::GC_HWID;
 use super::super::error::{Error, ErrorKind};
 use super::super::gmc::v12_0::GmcConfig;
-use super::super::mem::Page;
+use super::super::mem::{PAGE_SIZE, Page};
 use super::super::nbif::v6_3_1::flush_hdp;
 use super::super::nbif::v6_3_1_regs::{
     AMDGPU_NAVI10_DOORBELL_GFX_RING0, AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_END,
@@ -260,27 +260,45 @@ fn apply_golden_table<P: Platform>(
     Ok(())
 }
 
-/// Build the GFX12 clear-state buffer (CSB) in VRAM from extracted
-/// `GFX12_CS_EXTENTS` and program `RLC_CSIB_*` (`gfx_v12_0.c:1938-1946`).
+/// The clear-state buffer's length in dwords: the cluster count, then for
+/// each extent its count, its first register and that many zeros.
+const CSB_DWORDS: usize = {
+    let mut n = 1;
+    let mut i = 0;
+    while i < GFX12_CS_EXTENTS.len() {
+        n += 2 + GFX12_CS_EXTENTS[i].1 as usize;
+        i += 1;
+    }
+    n
+};
+
+/// The clear-state buffer (`gfx_v12_0_get_csb_buffer`), from extracted
+/// `GFX12_CS_EXTENTS`. Dword 0 holds the cluster count.
+const CSB: [u32; CSB_DWORDS] = {
+    let mut csb = [0; CSB_DWORDS];
+    csb[0] = GFX12_CS_EXTENTS.len() as u32;
+    let mut dw = 1;
+    let mut i = 0;
+    while i < GFX12_CS_EXTENTS.len() {
+        let (reg_index, reg_count) = GFX12_CS_EXTENTS[i];
+        csb[dw] = reg_count;
+        csb[dw + 1] = reg_index;
+        dw += 2 + reg_count as usize;
+        i += 1;
+    }
+    csb
+};
+const _: () = assert!(CSB_DWORDS * 4 <= PAGE_SIZE as usize);
+
+/// Write the clear-state buffer to `csb` and program `RLC_CSIB_*`
+/// (`gfx_v12_0.c:1938-1946`).
 pub(crate) fn init_csb<P: Platform>(
     p: &P,
     ips: &IpTable,
     gmc: &GmcConfig,
     csb: Page,
 ) -> Result<(), Error> {
-    let mut dw = 1u32;
-    for &(reg_index, reg_count) in GFX12_CS_EXTENTS {
-        p.vram_write32(csb.at((dw as u64) * 4), reg_count);
-        dw += 1;
-        p.vram_write32(csb.at((dw as u64) * 4), reg_index);
-        dw += 1;
-        for _ in 0..reg_count {
-            p.vram_write32(csb.at((dw as u64) * 4), 0);
-            dw += 1;
-        }
-    }
-    // Dword 0 holds the cluster count (`gfx_v12_0_get_csb_buffer`).
-    p.vram_write32(csb.at(0), GFX12_CS_EXTENTS.len() as u32);
+    p.vram_write_dwords(csb.at(0), &CSB);
     flush_hdp(p, ips)?;
 
     let mc = gmc.vram_to_mc(csb.offset());
@@ -294,7 +312,11 @@ pub(crate) fn init_csb<P: Platform>(
         ips.reg_offset(GC_HWID, RLC_CSIB_ADDR_LO)?,
         (mc as u32) & 0xffff_fffc,
     );
-    wreg32(p, ips.reg_offset(GC_HWID, RLC_CSIB_LENGTH)?, dw);
+    wreg32(
+        p,
+        ips.reg_offset(GC_HWID, RLC_CSIB_LENGTH)?,
+        CSB_DWORDS as u32,
+    );
     Ok(())
 }
 

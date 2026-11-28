@@ -158,7 +158,11 @@ fn parse_ip_table(d: &Le<'_>, at: usize, sum: u16, ips: &mut IpTable) -> Result<
     let num_dies = t.u16(IP_DISCOVERY_HDR_NUM_DIES)? as usize;
     if num_dies > MAX_DIES {
         return Err(t
-            .fail("ip discovery die count", IP_DISCOVERY_HDR_NUM_DIES, num_dies)
+            .fail(
+                "ip discovery die count",
+                IP_DISCOVERY_HDR_NUM_DIES,
+                num_dies,
+            )
             .want(MAX_DIES));
     }
     let wide = t.u32(IP_DISCOVERY_HDR_BASE_ADDR_64_BIT_WORD)?
