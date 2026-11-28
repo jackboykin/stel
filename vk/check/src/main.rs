@@ -79,17 +79,17 @@ use stel_vk_defs::{
     VK_PIPELINE_BIND_POINT_GRAPHICS, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
     VK_PIPELINE_STAGE_TRANSFER_BIT, VK_POLYGON_MODE_FILL, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
-    VK_REMAINING_ARRAY_LAYERS, VK_REMAINING_MIP_LEVELS, VK_RESOLVE_MODE_NONE,
-    VK_RESOLVE_MODE_SAMPLE_ZERO_BIT, VK_SAMPLE_COUNT_1_BIT, VK_SEMAPHORE_TYPE_TIMELINE,
-    VK_SHADER_STAGE_COMPUTE_BIT, VK_SHADER_STAGE_FRAGMENT_BIT, VK_SHADER_STAGE_VERTEX_BIT,
-    VK_SHARING_MODE_EXCLUSIVE, VK_STENCIL_FACE_BACK_BIT, VK_STENCIL_FACE_FRONT_BIT,
-    VK_STRUCTURE_TYPE_APPLICATION_INFO, VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_2,
-    VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2, VK_STRUCTURE_TYPE_BIND_BUFFER_MEMORY_INFO,
-    VK_STRUCTURE_TYPE_BIND_IMAGE_MEMORY_INFO, VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-    VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO, VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-    VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-    VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-    VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+    VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, VK_REMAINING_ARRAY_LAYERS, VK_REMAINING_MIP_LEVELS,
+    VK_RESOLVE_MODE_NONE, VK_RESOLVE_MODE_SAMPLE_ZERO_BIT, VK_SAMPLE_COUNT_1_BIT,
+    VK_SEMAPHORE_TYPE_TIMELINE, VK_SHADER_STAGE_COMPUTE_BIT, VK_SHADER_STAGE_FRAGMENT_BIT,
+    VK_SHADER_STAGE_VERTEX_BIT, VK_SHARING_MODE_EXCLUSIVE, VK_STENCIL_FACE_BACK_BIT,
+    VK_STENCIL_FACE_FRONT_BIT, VK_STRUCTURE_TYPE_APPLICATION_INFO,
+    VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_2, VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2,
+    VK_STRUCTURE_TYPE_BIND_BUFFER_MEMORY_INFO, VK_STRUCTURE_TYPE_BIND_IMAGE_MEMORY_INFO,
+    VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO,
+    VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+    VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+    VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
     VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
     VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, VK_STRUCTURE_TYPE_DEVICE_QUEUE_INFO_2,
     VK_STRUCTURE_TYPE_EVENT_CREATE_INFO, VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
@@ -2899,9 +2899,159 @@ unsafe fn graphics_scenes(vk: &Vk, opts: &RunOpts) -> Result<u32, String> {
 
         failures += floor_scenes(vk, &lin, rp_lin, fb_lin)?;
 
+        failures += sized_scene(vk, "strip_64x64", [64, 64], true)?;
+        for size in [[1264, 40], [632, 20], [316, 10], [158, 5], [79, 3]] {
+            let [w, h] = size;
+            failures += sized_scene(vk, &format!("list_{w}x{h}"), size, false)?;
+            failures += sized_scene(vk, &format!("strip_{w}x{h}"), size, true)?;
+        }
+
         cmd!(vk, PFN_vkDestroyFramebuffer)(d, fb_lin, null());
         cmd!(vk, PFN_vkDestroyRenderPass)(d, rp_lin, null());
         free_target(vk, lin);
+    }
+    Ok(failures)
+}
+
+/// A quad with corners at 0.75 of the way out, drawn over a clear into a
+/// tiled target of the size given and copied out: as a strip of its four
+/// vertices, or as a list of the first three, the triangle on the side of
+/// its first corner. Judged against the spec's image (`primsrast.adoc`: a
+/// pixel is covered when its centre is inside), every pixel but one whose
+/// centre lies on an edge.
+unsafe fn sized_scene(vk: &Vk, name: &str, [w, h]: [u32; 2], strip: bool) -> Result<u32, String> {
+    const RGBA8: VkFormat = VK_FORMAT_R8G8B8A8_UNORM;
+    const COLOR: VkImageAspectFlags = VK_IMAGE_ASPECT_COLOR_BIT;
+    const CLEAR: [f32; 4] = [0.125, 0.25, 0.5, 1.0];
+    let mut failures = 0;
+    unsafe {
+        let (d, cb) = (vk.device, vk.cbuf);
+        let usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        let ci = image_info(RGBA8, w, h, VK_IMAGE_TILING_OPTIMAL, usage);
+        let (img, req) = image(vk, &ci)?;
+        let (mem, _) = alloc_for(vk, &req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false, null())?;
+        vk_ok(
+            cmd!(vk, PFN_vkBindImageMemory)(d, img, mem, 0),
+            "bind sized target",
+        )?;
+        let img_view = view(vk, img, RGBA8, COLOR)?;
+        let bytes = (w * h * 4) as usize;
+        let (rb_buf, rb_mem, rb_cpu) =
+            host_buffer(vk, bytes as u64, VK_BUFFER_USAGE_TRANSFER_DST_BIT)?;
+        for i in 0..bytes {
+            rb_cpu.add(i).write_volatile(0xaa);
+        }
+        let src_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        let rp = make_render_pass(vk, RGBA8, src_layout, None, 0)?;
+        let fb = framebuffer(vk, rp, &[img_view], w, h)?;
+        let area = VkRect2D {
+            offset: VkOffset2D { x: 0, y: 0 },
+            extent: VkExtent2D {
+                width: w,
+                height: h,
+            },
+        };
+        let vp = VkViewport {
+            x: 0.0,
+            y: 0.0,
+            width: w as f32,
+            height: h as f32,
+            minDepth: 0.0,
+            maxDepth: 1.0,
+        };
+        let mut vps = viewport_state(&vp);
+        vps.pScissors = &area;
+        let ia = VkPipelineInputAssemblyStateCreateInfo {
+            sType: VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+            pNext: null(),
+            flags: 0,
+            topology: if strip {
+                VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP
+            } else {
+                VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST
+            },
+            primitiveRestartEnable: 0,
+        };
+        let shaders = [spv!("quad_solid.vert"), spv!("tri_solid.frag")];
+        let pipe = graphics_pipeline(vk, rp, shaders, 0, &[], &[], &|gp| {
+            gp.pViewportState = &vps;
+            gp.pInputAssemblyState = &ia;
+        })?;
+        let region = VkBufferImageCopy {
+            bufferOffset: 0,
+            bufferRowLength: 0,
+            bufferImageHeight: 0,
+            imageSubresource: VkImageSubresourceLayers {
+                aspectMask: COLOR,
+                mipLevel: 0,
+                baseArrayLayer: 0,
+                layerCount: 1,
+            },
+            imageOffset: VkOffset3D { x: 0, y: 0, z: 0 },
+            imageExtent: ci.extent,
+        };
+        let drawn = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        let copying = VK_PIPELINE_STAGE_TRANSFER_BIT;
+        let ok = execute(vk, &|| {
+            begin_pass(vk, rp, fb, area, &[clear_color(CLEAR)]);
+            cmd!(vk, PFN_vkCmdBindPipeline)(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe.pipe);
+            cmd!(vk, PFN_vkCmdDraw)(cb, if strip { 4 } else { 3 }, 1, 0, 0);
+            cmd!(vk, PFN_vkCmdEndRenderPass)(cb);
+            barrier(
+                vk,
+                [drawn, copying],
+                [
+                    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                    VK_ACCESS_TRANSFER_READ_BIT,
+                ],
+            );
+            cmd!(vk, PFN_vkCmdCopyImageToBuffer)(cb, img, src_layout, rb_buf, 1, &region);
+            barrier(
+                vk,
+                [copying, VK_PIPELINE_STAGE_HOST_BIT],
+                [VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT],
+            );
+        })
+        .map_err(|e| format!("{name}: {e}"))?;
+        check(ok, &format!("{name} finishes"), &mut failures);
+        if ok {
+            let (mut off, mut first) = (0, None);
+            for y in 0..h {
+                for x in 0..w {
+                    let nx = (2 * x + 1) as f32 / w as f32 - 1.0;
+                    let ny = (2 * y + 1) as f32 / h as f32 - 1.0;
+                    let edges = [nx.abs() - 0.75, ny.abs() - 0.75, nx + ny];
+                    let edges = &edges[..if strip { 2 } else { 3 }];
+                    if edges.iter().any(|e| e.abs() < 1e-4) {
+                        continue;
+                    }
+                    let want = if edges.iter().all(|&e| e < 0.0) {
+                        ORANGE
+                    } else {
+                        CLEAR
+                    };
+                    let at = ((y * w + x) * 4) as usize;
+                    let got: Vec<u8> = (0..4).map(|c| rb_cpu.add(at + c).read_volatile()).collect();
+                    if (0..4).any(|c| (f32::from(got[c]) - want[c] * 255.0).abs() >= 1.0) {
+                        off += 1;
+                        first.get_or_insert((x, y, got));
+                    }
+                }
+            }
+            check(
+                off == 0,
+                &format!("{name}: {off} pixels off the spec's image, first off {first:?}"),
+                &mut failures,
+            );
+        }
+        destroy_pipe(vk, pipe);
+        cmd!(vk, PFN_vkDestroyFramebuffer)(d, fb, null());
+        cmd!(vk, PFN_vkDestroyRenderPass)(d, rp, null());
+        cmd!(vk, PFN_vkDestroyBuffer)(d, rb_buf, null());
+        cmd!(vk, PFN_vkFreeMemory)(d, rb_mem, null());
+        cmd!(vk, PFN_vkDestroyImageView)(d, img_view, null());
+        cmd!(vk, PFN_vkDestroyImage)(d, img, null());
+        cmd!(vk, PFN_vkFreeMemory)(d, mem, null());
     }
     Ok(failures)
 }
