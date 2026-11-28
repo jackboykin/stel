@@ -461,6 +461,18 @@ pub(crate) fn dump_regs<P: Platform>(p: &P, ips: &IpTable) {
             rd(RLC_RLCS_BOOTLOAD_STATUS),
         ),
     );
+    // Where the command processor stands in the indirect buffer it is
+    // fetching: the buffer, and the words of it still to come.
+    p.log(
+        LogLevel::Error,
+        format_args!(
+            "gc dump: CP_IB1_BASE=0x{:04x}{:08x} BUFSZ=0x{:x} CMD_BUFSZ=0x{:x}",
+            rd(r::CP_IB1_BASE_HI),
+            rd(r::CP_IB1_BASE_LO),
+            rd(r::CP_IB1_BUFSZ),
+            rd(r::CP_IB1_CMD_BUFSZ),
+        ),
+    );
 }
 
 fn write_pc_start<P: Platform>(p: &P, reg_lo: RegAt, reg_hi: RegAt, addr: u64) {
