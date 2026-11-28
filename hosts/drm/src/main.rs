@@ -11,10 +11,12 @@
 //!   `stel-drm fault`   - submit a faulting IB (unmapped VA) and observe behavior
 //!   `stel-drm hang`    - work that moves slowly stands, work held in a wait
 //!                        ends the card, which recovers
+//!   `stel-drm flip`    - a painted surface and the firmware's flipped on the
+//!                        lit pipe, each flip's event once the pipe shows it
 
 use std::mem::zeroed;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::ptr::{null_mut, read_volatile, write_volatile};
 use std::thread;
@@ -28,11 +30,15 @@ use stel_core::wire::{
     WireIb,
 };
 use stel_drm::uapi::{
-    DRM_IOCTL_GEM_CLOSE, DrmGemClose, EBUSY, ECANCELED, EINVAL, EIO, ENODEV, ENOMEM, MAP_FAILED,
-    MAP_SHARED, POLLIN, PROT_READ, PROT_WRITE, PollFd, STEL_IOCTL_ALLOC, STEL_IOCTL_FLUSH_HDP,
-    STEL_IOCTL_INFO, STEL_IOCTL_MEMORY, STEL_IOCTL_QUEUE_CREATE, STEL_IOCTL_QUEUE_DESTROY,
-    STEL_IOCTL_SUBMIT, STEL_IOCTL_SYNC_FILE, STEL_IOCTL_WAIT, SYNC_IOC_FILE_INFO, SyncFileInfo,
-    close, ioctl_raw, mmap, mprotect, munmap, poll,
+    DRM_EVENT_FLIP_COMPLETE, DRM_EVENT_VBLANK_BYTES, DRM_IOCTL_GEM_CLOSE, DRM_IOCTL_MODE_ADDFB2,
+    DRM_IOCTL_MODE_GETCRTC, DRM_IOCTL_MODE_GETFB, DRM_IOCTL_MODE_GETRESOURCES,
+    DRM_IOCTL_MODE_PAGE_FLIP, DRM_IOCTL_MODE_RMFB, DRM_MODE_FB_MODIFIERS, DRM_MODE_PAGE_FLIP_EVENT,
+    DrmGemClose, DrmModeCardRes, DrmModeCrtc, DrmModeCrtcPageFlip, DrmModeFbCmd, DrmModeFbCmd2,
+    EBUSY, ECANCELED, EINVAL, EIO, ENODEV, ENOMEM, MAP_FAILED, MAP_SHARED, POLLIN, PROT_READ,
+    PROT_WRITE, PollFd, STEL_IOCTL_ALLOC, STEL_IOCTL_FLUSH_HDP, STEL_IOCTL_INFO, STEL_IOCTL_MEMORY,
+    STEL_IOCTL_QUEUE_CREATE, STEL_IOCTL_QUEUE_DESTROY, STEL_IOCTL_SUBMIT, STEL_IOCTL_SYNC_FILE,
+    STEL_IOCTL_WAIT, SYNC_IOC_FILE_INFO, SyncFileInfo, close, ioctl_raw, ioctl_retry, mmap,
+    mprotect, munmap, poll, read,
 };
 use stel_drm::{DrmCard, find_stel_node, probe_version};
 
@@ -1212,6 +1218,203 @@ fn stage_hang() -> Result<(), String> {
     Ok(())
 }
 
+/// Flips, half to each of two painted surfaces.
+const FLIPS: usize = 120;
+const XR24: u32 = u32::from_le_bytes(*b"XR24");
+/// Eight bars across, as a test card has them, each `0x00rrggbb`.
+const BARS: [u32; 8] = [
+    0x00ff_ffff,
+    0x00ff_ff00,
+    0x0000_ffff,
+    0x0000_ff00,
+    0x00ff_00ff,
+    0x00ff_0000,
+    0x0000_00ff,
+    0x0000_0000,
+];
+
+/// On the pipe the firmware lit, two painted surfaces flipped in turn,
+/// each flip's event once the pipe shows its surface, a frame after the
+/// last; then both removed, which shows the firmware's surface again.
+fn stage_flip() -> Result<(), String> {
+    let (node, mut card) = primary_node()?;
+    let fd = card.raw_fd();
+    let crtc = first_crtc(fd)?;
+    let mut c = DrmModeCrtc {
+        crtc_id: crtc,
+        ..Default::default()
+    };
+    // SAFETY: `c` matches `DRM_IOCTL_MODE_GETCRTC`.
+    unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_GETCRTC, &mut c) }
+        .map_err(|e| format!("getcrtc: {e}"))?;
+    if c.mode_valid == 0 || c.fb_id == 0 {
+        return Err(format!(
+            "crtc {crtc} shows nothing (mode {}, fb {})",
+            c.mode_valid, c.fb_id
+        ));
+    }
+    let mut f = DrmModeFbCmd {
+        fb_id: c.fb_id,
+        ..Default::default()
+    };
+    // SAFETY: `f` matches `DRM_IOCTL_MODE_GETFB`.
+    unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_GETFB, &mut f) }.map_err(|e| format!("getfb: {e}"))?;
+    println!(
+        "flip: {} crtc {crtc}: {}x{} pitch {} from the firmware's fb {}",
+        node.display(),
+        f.width,
+        f.height,
+        f.pitch,
+        c.fb_id
+    );
+
+    let mut surfaces = Vec::new();
+    for turn in [false, true] {
+        let bytes = u64::from(f.pitch) * u64::from(f.height);
+        let mem = card
+            .alloc(bytes, Blocks::Adjacent, MemType::Nc)
+            .map_err(|e| format!("alloc: {e}"))?;
+        paint(mem.cpu, &f, turn);
+        let mut add = DrmModeFbCmd2 {
+            width: f.width,
+            height: f.height,
+            pixel_format: XR24,
+            flags: DRM_MODE_FB_MODIFIERS,
+            handles: [
+                u32::try_from(mem.handle).map_err(|_| "a gem handle past 32 bits")?,
+                0,
+                0,
+                0,
+            ],
+            pitches: [f.pitch, 0, 0, 0],
+            ..Default::default()
+        };
+        // SAFETY: `add` matches `DRM_IOCTL_MODE_ADDFB2`.
+        unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_ADDFB2, &mut add) }
+            .map_err(|e| format!("addfb2: {e}"))?;
+        surfaces.push((add.fb_id, mem));
+    }
+
+    let mut gaps = Vec::with_capacity(FLIPS);
+    let mut last = Instant::now();
+    for i in 0..FLIPS {
+        page_flip(fd, crtc, surfaces[i % 2].0, i)?;
+        let now = Instant::now();
+        gaps.push(now - last);
+        last = now;
+    }
+    for (fb, mem) in surfaces {
+        let mut rm = fb;
+        // SAFETY: `rm` matches `DRM_IOCTL_MODE_RMFB`.
+        unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_RMFB, &mut rm) }
+            .map_err(|e| format!("rmfb: {e}"))?;
+        card.free(mem).map_err(|e| format!("free: {e}"))?;
+    }
+
+    gaps.sort();
+    let (fast, median, slow) = (gaps[0], gaps[FLIPS / 2], gaps[FLIPS - 1]);
+    println!(
+        "flip: {FLIPS} flips, apart by {fast:?} at least, {median:?} for half, {slow:?} at most"
+    );
+    // A flip the blank latches comes a frame after the last, at any rate
+    // from 24 Hz to 240.
+    if median < Duration::from_millis(4) || median > Duration::from_millis(42) {
+        return Err(format!("flips {median:?} apart, not a frame"));
+    }
+    println!("flip: ALL CHECKS PASSED");
+    Ok(())
+}
+
+/// The primary node of the stel device, the one with a pipe.
+fn primary_node() -> Result<(PathBuf, DrmCard), String> {
+    let mut nodes: Vec<PathBuf> = std::fs::read_dir("/dev/dri")
+        .map_err(|e| format!("/dev/dri: {e}"))?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("card"))
+        })
+        .collect();
+    nodes.sort();
+    nodes
+        .into_iter()
+        .find_map(|p| DrmCard::open_path(&p).ok().map(|c| (p, c)))
+        .ok_or_else(|| "no stel primary node".into())
+}
+
+fn first_crtc(fd: i32) -> Result<u32, String> {
+    let mut res = DrmModeCardRes::default();
+    // SAFETY: `res` matches `DRM_IOCTL_MODE_GETRESOURCES`; with no arrays it
+    // only counts.
+    unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_GETRESOURCES, &mut res) }
+        .map_err(|e| format!("getresources: {e}"))?;
+    if res.count_crtcs == 0 {
+        return Err("no crtc".into());
+    }
+    let mut crtcs = vec![0u32; res.count_crtcs as usize];
+    let mut ids = DrmModeCardRes {
+        crtc_id_ptr: crtcs.as_mut_ptr() as u64,
+        count_crtcs: res.count_crtcs,
+        ..Default::default()
+    };
+    // SAFETY: `ids` matches the ioctl, and `crtcs` holds the count it names.
+    unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_GETRESOURCES, &mut ids) }
+        .map_err(|e| format!("getresources: {e}"))?;
+    Ok(crtcs[0])
+}
+
+/// Flip `crtc` to `fb` and wait for its event, which says the pipe shows it.
+fn page_flip(fd: i32, crtc: u32, fb: u32, n: usize) -> Result<(), String> {
+    let mut req = DrmModeCrtcPageFlip {
+        crtc_id: crtc,
+        fb_id: fb,
+        flags: DRM_MODE_PAGE_FLIP_EVENT,
+        user_data: n as u64,
+        ..Default::default()
+    };
+    // SAFETY: `req` matches `DRM_IOCTL_MODE_PAGE_FLIP`.
+    unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_PAGE_FLIP, &mut req) }
+        .map_err(|e| format!("flip {n} to fb {fb}: {e}"))?;
+    let mut pfd = PollFd {
+        fd,
+        events: POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one valid pollfd.
+    if unsafe { poll(&mut pfd, 1, 500) } != 1 {
+        return Err(format!("flip {n} to fb {fb}: no event in 500 ms"));
+    }
+    let mut ev = [0u8; DRM_EVENT_VBLANK_BYTES];
+    // SAFETY: `ev` is writable for its length.
+    let got = unsafe { read(fd, ev.as_mut_ptr().cast(), ev.len()) };
+    let kind = u32::from_ne_bytes([ev[0], ev[1], ev[2], ev[3]]);
+    let data = u64::from_ne_bytes([ev[8], ev[9], ev[10], ev[11], ev[12], ev[13], ev[14], ev[15]]);
+    if got != DRM_EVENT_VBLANK_BYTES as isize || kind != DRM_EVENT_FLIP_COMPLETE || data != n as u64
+    {
+        return Err(format!(
+            "flip {n}: read {got} bytes, event {kind} for {data}"
+        ));
+    }
+    Ok(())
+}
+
+/// Eight bars across, the other way round on `turn`, and the top row and
+/// the left column white so the edges show.
+fn paint(cpu: *mut u8, f: &DrmModeFbCmd, turn: bool) {
+    for y in 0..f.height {
+        for x in 0..f.width {
+            let bar = (x * 8 / f.width) as usize;
+            let bar = BARS[if turn { 7 - bar } else { bar }];
+            let px = if x == 0 || y == 0 { BARS[0] } else { bar };
+            let at = (y as usize) * (f.pitch as usize) + (x as usize) * 4;
+            // SAFETY: the surface spans `pitch * height` bytes.
+            unsafe { cpu.add(at).cast::<u32>().write_volatile(px) };
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let res = match args.get(1).map(String::as_str) {
@@ -1223,8 +1426,9 @@ fn main() -> ExitCode {
         }
         Some("fault") => stage_fault(),
         Some("hang") => stage_hang(),
+        Some("flip") => stage_flip(),
         _ => {
-            eprintln!("usage: stel-drm <open|hostile|unplug [pci]|fault|hang>");
+            eprintln!("usage: stel-drm <open|hostile|unplug [pci]|fault|hang|flip>");
             return ExitCode::FAILURE;
         }
     };

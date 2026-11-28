@@ -4,7 +4,7 @@
 //! Layout and ioctl encodings match `include/uapi/drm/drm.h` and
 //! `include/uapi/linux/sync_file.h` (Linux v7.3), and `core/src/wire.rs`.
 
-use std::ffi::{c_char, c_int, c_ulong, c_void};
+use std::ffi::{c_char, c_int, c_uint, c_ulong, c_void};
 use std::io;
 use std::os::fd::RawFd;
 
@@ -106,6 +106,112 @@ pub const SYNC_IOC_FILE_INFO: c_ulong = ioc(
     size_of::<SyncFileInfo>(),
 );
 
+/// `struct drm_mode_card_res`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DrmModeCardRes {
+    pub fb_id_ptr: u64,
+    pub crtc_id_ptr: u64,
+    pub connector_id_ptr: u64,
+    pub encoder_id_ptr: u64,
+    pub count_fbs: u32,
+    pub count_crtcs: u32,
+    pub count_connectors: u32,
+    pub count_encoders: u32,
+    pub min_width: u32,
+    pub max_width: u32,
+    pub min_height: u32,
+    pub max_height: u32,
+}
+
+/// `struct drm_mode_modeinfo`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DrmModeInfo {
+    pub clock: u32,
+    pub hdisplay: u16,
+    pub hsync_start: u16,
+    pub hsync_end: u16,
+    pub htotal: u16,
+    pub hskew: u16,
+    pub vdisplay: u16,
+    pub vsync_start: u16,
+    pub vsync_end: u16,
+    pub vtotal: u16,
+    pub vscan: u16,
+    pub vrefresh: u32,
+    pub flags: u32,
+    pub kind: u32,
+    pub name: [u8; 32],
+}
+
+/// `struct drm_mode_crtc`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DrmModeCrtc {
+    pub set_connectors_ptr: u64,
+    pub count_connectors: u32,
+    pub crtc_id: u32,
+    pub fb_id: u32,
+    pub x: u32,
+    pub y: u32,
+    pub gamma_size: u32,
+    pub mode_valid: u32,
+    pub mode: DrmModeInfo,
+}
+
+/// `struct drm_mode_fb_cmd`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DrmModeFbCmd {
+    pub fb_id: u32,
+    pub width: u32,
+    pub height: u32,
+    pub pitch: u32,
+    pub bpp: u32,
+    pub depth: u32,
+    pub handle: u32,
+}
+
+/// `struct drm_mode_fb_cmd2`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DrmModeFbCmd2 {
+    pub fb_id: u32,
+    pub width: u32,
+    pub height: u32,
+    pub pixel_format: u32,
+    pub flags: u32,
+    pub handles: [u32; 4],
+    pub pitches: [u32; 4],
+    pub offsets: [u32; 4],
+    pub modifier: [u64; 4],
+}
+
+/// `struct drm_mode_crtc_page_flip`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DrmModeCrtcPageFlip {
+    pub crtc_id: u32,
+    pub fb_id: u32,
+    pub flags: u32,
+    pub reserved: u32,
+    pub user_data: u64,
+}
+
+pub const DRM_MODE_FB_MODIFIERS: u32 = 1 << 1;
+pub const DRM_MODE_PAGE_FLIP_EVENT: u32 = 0x01;
+pub const DRM_EVENT_FLIP_COMPLETE: u32 = 0x02;
+/// The size of `struct drm_event_vblank`.
+pub const DRM_EVENT_VBLANK_BYTES: usize = 32;
+
+pub const DRM_IOCTL_MODE_GETRESOURCES: c_ulong = drm_iowr::<DrmModeCardRes>(0xa0);
+pub const DRM_IOCTL_MODE_GETCRTC: c_ulong = drm_iowr::<DrmModeCrtc>(0xa1);
+pub const DRM_IOCTL_MODE_GETFB: c_ulong = drm_iowr::<DrmModeFbCmd>(0xad);
+pub const DRM_IOCTL_MODE_RMFB: c_ulong = drm_iowr::<c_uint>(0xaf);
+pub const DRM_IOCTL_MODE_PAGE_FLIP: c_ulong = drm_iowr::<DrmModeCrtcPageFlip>(0xb0);
+pub const DRM_IOCTL_MODE_ADDFB2: c_ulong = drm_iowr::<DrmModeFbCmd2>(0xb8);
+
 pub const DRM_IOCTL_VERSION: c_ulong = drm_iowr::<DrmVersion>(0x00);
 pub const DRM_IOCTL_GEM_CLOSE: c_ulong = drm_iow::<DrmGemClose>(0x09);
 pub const DRM_IOCTL_PRIME_HANDLE_TO_FD: c_ulong = drm_iowr::<DrmPrimeHandle>(0x2d);
@@ -135,6 +241,7 @@ unsafe extern "C" {
     pub fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
     pub fn close(fd: c_int) -> c_int;
     pub fn poll(fds: *mut PollFd, nfds: c_ulong, timeout: c_int) -> c_int;
+    pub fn read(fd: c_int, buf: *mut c_void, count: usize) -> isize;
 }
 
 /// Issue one raw ioctl, returning `Ok(())` or the raw errno.
