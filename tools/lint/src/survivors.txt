@@ -23,8 +23,6 @@
 1 core/src/device.rs: replace / with * in init_vram_reservations
 1 core/src/device.rs: replace < with <= in dump_bringup_error
 1 core/src/device.rs: replace < with <= in require_fw_version
-1 core/src/device.rs: replace > with == in <impl Write for FwName>::write_str
-1 core/src/device.rs: replace > with >= in <impl Write for FwName>::write_str
 1 core/src/device.rs: replace Device<P>::dump_engines with ()
 1 core/src/device.rs: replace Device<P>::fault_held -> bool with false
 1 core/src/device.rs: replace Device<P>::fault_held -> bool with true
@@ -36,12 +34,6 @@
 1 core/src/discovery.rs: replace & with ^ in parse_die
 2 core/src/discovery.rs: replace & with | in discover_device
 1 core/src/discovery.rs: replace & with | in parse_die
-1 core/src/discovery.rs: replace * with / in parse_ip_table
-1 core/src/discovery.rs: replace + with * in parse_die
-1 core/src/discovery.rs: replace + with * in parse_ip_table
-4 core/src/discovery.rs: replace + with - in parse_die
-1 core/src/discovery.rs: replace + with - in parse_gc_info
-3 core/src/discovery.rs: replace + with - in parse_ip_table
 1 core/src/discovery.rs: replace + with - in table
 1 core/src/discovery.rs: replace - with +
 1 core/src/discovery.rs: replace - with /
@@ -59,12 +51,7 @@
 1 core/src/error.rs: replace <impl fmt::Display for ErrorKind>::fmt -> fmt::Result with Ok(Default::default())
 3 core/src/fw.rs: replace & with ^ in MesImage<'a>::parse
 3 core/src/fw.rs: replace & with | in MesImage<'a>::parse
-1 core/src/fw.rs: replace * with / in PspPackage::parse
-1 core/src/fw.rs: replace + with * in PspPackage::find
-4 core/src/fw.rs: replace + with * in PspPackage::parse
 1 core/src/fw.rs: replace + with - in ImuImage<'a>::parse
-1 core/src/fw.rs: replace + with - in PspPackage::find
-3 core/src/fw.rs: replace + with - in PspPackage::parse
 1 core/src/fw.rs: replace < with <= in CommonHeader::parse
 1 core/src/fw.rs: replace < with == in CommonHeader::parse
 1 core/src/fw.rs: replace << with >> in GfxRs64Image<'a>::parse
@@ -86,7 +73,6 @@
 1 core/src/gc/v12_0.rs: replace && with || in wait_rlc_autoload
 1 core/src/gc/v12_0.rs: replace * with / in finish_init
 1 core/src/gc/v12_0.rs: replace << with >> in finish_init
-1 core/src/gc/v12_0.rs: replace == with != in enable_clock_gating
 1 core/src/gc/v12_0.rs: replace >> with << in write_pc_start
 1 core/src/gc/v12_0.rs: replace dump_regs with ()
 1 core/src/gc/v12_0.rs: replace read_conformant_trunc_coord -> Result<bool, Error> with Ok(false)
@@ -265,7 +251,6 @@
 1 core/src/smu/v14_0_2.rs: replace == with != in mode1_reset
 1 core/src/smu/v14_0_2.rs: replace > with >= in query_and_unclamp_clock
 1 core/src/smu/v14_0_2.rs: replace > with >= in rebar_bar_size_bytes
-1 core/src/smu/v14_0_2.rs: replace >> with << in find_pcie_cap
 2 core/src/smu/v14_0_2.rs: replace >> with << in find_rebar_bar0
 1 core/src/smu/v14_0_2.rs: replace dump_regs with ()
 1 core/src/smu/v14_0_2.rs: replace match guard e.kind == ErrorKind::SmuFailed && e.read == PPSMC_RESULT_CMDREJECTEDPREREQ as u64 with false in SmuState::send_msg_allow_prereq
@@ -282,7 +267,6 @@
 3 core/src/vm.rs: replace + with *
 1 core/src/vm.rs: replace + with * in PasidMap::alloc
 1 core/src/vm.rs: replace + with -
-1 core/src/vm.rs: replace += with *= in AddressSpace::ensure_child_table
 1 core/src/vm.rs: replace < with <= in AddressSpace::ensure_tables
 1 core/src/vm.rs: replace >> with << in table_indexes
 1 core/src/vm.rs: replace || with && in AddressSpace::mapped_block
