@@ -12,9 +12,6 @@ mount -t tmpfs shm /dev/shm
 # Windows appear without animation, so the shot holds the picture alone.
 mkdir -p /tmp/home/.config
 printf '[KDE]\nAnimationDurationFactor=0\n' > /tmp/home/.config/kdeglobals
-# $noblur switches off the two effects that draw behind a translucent window.
-[ -n "$noblur" ] && printf '[Plugins]\nblurEnabled=false\ncontrastEnabled=false\n' \
-  > /tmp/home/.config/kwinrc
 s=/run/current-system/sw
 with-stel env PATH="/bin:$s/bin" HOME=/tmp/home XDG_RUNTIME_DIR=/tmp/xdg \
   XDG_DATA_DIRS="$s/share" XDG_CONFIG_DIRS="$s/etc/xdg" \
