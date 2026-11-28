@@ -117,7 +117,7 @@ impl Default for PasidMap {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub struct AddressSpace {
     pub pasid: u16,
     pub root: Page,
