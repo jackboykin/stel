@@ -7,6 +7,7 @@
 //! run.
 
 mod debt;
+mod elf;
 mod find;
 mod json;
 mod mutants;
@@ -60,6 +61,10 @@ fn run(tool: &str, args: &[&str]) -> Result<std::process::Output, String> {
 
 fn read(path: &str) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))
+}
+
+fn read_bytes(path: &str) -> Result<Vec<u8>, String> {
+    std::fs::read(path).map_err(|e| format!("{path}: {e}"))
 }
 
 fn is_file(path: &str) -> bool {

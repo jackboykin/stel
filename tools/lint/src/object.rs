@@ -7,9 +7,9 @@
 //! out, the deepest path a thread can take plus the deepest the interrupt can
 //! take on top of it stays under the budget.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-use super::debt;
+use super::{debt, elf};
 
 /// Stack the module may use below its entry points, in bytes: half of the
 /// 16 KiB the kernel gives a thread. The kernel has used some of the rest
@@ -117,57 +117,51 @@ fn path<'a>(from: &'a str, deepest: &BTreeMap<&'a str, (u64, Option<&'a str>)>) 
 }
 
 fn asks(host: &str, problems: &mut Vec<String>) -> Result<(), String> {
-    let mut asks = BTreeMap::new();
-    for line in tool("llvm-nm", &["--undefined-only", "--demangle", host])?.lines() {
-        let name = line
-            .trim_start()
-            .strip_prefix("U ")
-            .ok_or_else(|| format!("llvm-nm printed what the lint cannot read: {line}"))?;
-        asks.insert(name.to_owned(), 1);
-    }
-    // A site is a place in the source. A panic is handed where it was called
-    // from, a constant its call loads last, so the copies inlining makes of
-    // one site name one constant and count once.
-    let mut sites: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let (mut code, mut constant) = (false, "");
-    for line in tool("llvm-objdump", &["--reloc", "--demangle", host])?.lines() {
-        if let Some(section) = line.strip_prefix("RELOCATION RECORDS FOR [") {
-            code = section.starts_with(".text")
-                || section.starts_with(".init.text")
-                || section.starts_with(".exit.text");
-            constant = "";
-        } else if let (true, Some((at, target))) = (code, line.split_once(" R_X86_64_PLT32 ")) {
-            let name = target
-                .trim_start()
-                .rsplit_once(['-', '+'])
-                .map_or(target, |(name, _addend)| name);
-            if debt::PANIC_SITES.iter().any(|(panic, _)| *panic == name) {
-                // A call that loads no constant is a site of its own.
-                let from = if constant.is_empty() { at } else { constant };
-                sites
-                    .entry(name.to_owned())
-                    .or_default()
-                    .insert(from.to_owned());
-            }
-            constant = "";
-        } else if let (true, Some((_, target))) = (code, line.split_once(" R_X86_64_32S ")) {
-            constant = target.trim_start();
-        }
-    }
+    let undefined = |demangle: bool| {
+        let args = ["--undefined-only", "--demangle", host];
+        let args = if demangle {
+            &args[..]
+        } else {
+            &[args[0], args[2]][..]
+        };
+        tool("llvm-nm", args).map(|listing| {
+            listing
+                .lines()
+                .map(|line| line.trim_start().strip_prefix("U ").map(str::to_owned))
+                .collect::<Option<Vec<_>>>()
+        })
+    };
+    let (Some(raw), Some(names)) = (undefined(false)?, undefined(true)?) else {
+        return Err("llvm-nm printed what the lint cannot read".to_owned());
+    };
     let panics: BTreeMap<&str, usize> = debt::PANIC_SITES.iter().copied().collect();
-    let asks: BTreeMap<&str, usize> = asks
-        .keys()
+    // What each panic is called in the object, and by the ledger.
+    let mangled: BTreeMap<String, &str> = raw
+        .into_iter()
+        .zip(&names)
+        .filter_map(|(raw, name)| Some((raw, *panics.get_key_value(name.as_str())?.0)))
+        .collect();
+    let places = elf::panic_places(&super::read_bytes(host)?, &mangled)
+        .ok_or_else(|| format!("{host}: not an object the lint can read"))?;
+    let asks: BTreeMap<&str, usize> = names
+        .iter()
         .filter(|a| !panics.contains_key(a.as_str()))
         .map(|a| (a.as_str(), 1))
         .collect();
     debt::ASK.judge(&debt::once(debt::ASKS), &asks, problems);
-    debt::PANIC.judge(
-        &panics,
-        &(sites.iter())
-            .map(|(name, from)| (name.as_str(), from.len()))
-            .collect(),
-        problems,
-    );
+    let found = places
+        .iter()
+        .map(|(name, at)| (name.as_str(), at.len()))
+        .collect();
+    debt::PANIC.judge(&panics, &found, problems);
+    for (name, at) in &places {
+        if at.len() > panics.get(name.as_str()).copied().unwrap_or(0) {
+            problems.push(format!(
+                "{name} is called from:\n    {}",
+                at.iter().cloned().collect::<Vec<_>>().join("\n    ")
+            ));
+        }
+    }
     Ok(())
 }
 
