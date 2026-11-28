@@ -56,11 +56,11 @@ use super::super::smu::v14_0_2_defs::{
     FEATURE_DPM_UCLK_BIT, FEATURE_PWR_ALL, PPCLK_FCLK, PPCLK_GFXCLK, PPCLK_SOCCLK, PPCLK_UCLK,
     PPSMC_MSG_ENABLEALLSMUFEATURES, PPSMC_MSG_GETDPMFREQBYINDEX,
     PPSMC_MSG_GETRUNNINGSMUFEATURESHIGH, PPSMC_MSG_GETRUNNINGSMUFEATURESLOW,
-    PPSMC_MSG_GETSMUVERSION, PPSMC_MSG_PREPAREMP1FORUNLOAD, PPSMC_MSG_RUNDCBTC,
-    PPSMC_MSG_SETALLOWEDFEATURESMASKHIGH, PPSMC_MSG_SETALLOWEDFEATURESMASKLOW,
-    PPSMC_MSG_SETDRIVERDRAMADDRHIGH, PPSMC_MSG_SETDRIVERDRAMADDRLOW, PPSMC_MSG_SETSOFTMAXBYFREQ,
-    PPSMC_MSG_SETSOFTMINBYFREQ, PPSMC_MSG_TRANSFERTABLESMU2DRAM, PPSMC_RESULT_FAILED,
-    PPSMC_RESULT_OK, SMU_METRICS_METRICS_COUNTER, SMU_METRICS_SIZE, TABLE_SMU_METRICS,
+    PPSMC_MSG_GETSMUVERSION, PPSMC_MSG_RUNDCBTC, PPSMC_MSG_SETALLOWEDFEATURESMASKHIGH,
+    PPSMC_MSG_SETALLOWEDFEATURESMASKLOW, PPSMC_MSG_SETDRIVERDRAMADDRHIGH,
+    PPSMC_MSG_SETDRIVERDRAMADDRLOW, PPSMC_MSG_SETSOFTMAXBYFREQ, PPSMC_MSG_SETSOFTMINBYFREQ,
+    PPSMC_MSG_TRANSFERTABLESMU2DRAM, PPSMC_RESULT_FAILED, PPSMC_RESULT_OK,
+    SMU_METRICS_METRICS_COUNTER, SMU_METRICS_SIZE, TABLE_SMU_METRICS,
 };
 use super::super::vm_defs::{
     AMDGPU_PDE_PTE_GFX12, AMDGPU_PTE_EXECUTABLE, AMDGPU_PTE_IS_PTE, AMDGPU_PTE_READABLE,
@@ -158,6 +158,7 @@ impl OracleState {
         if self.gone || !self.pci_mmio_decoded() {
             return;
         }
+        self.written = true;
         if !self.rlc_autoloaded && self.is_gc_reg(addr) {
             self.gc_touched_before_autoload = true;
         }
@@ -500,6 +501,9 @@ impl OracleState {
             self.regs
                 .insert(reg_addr!(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_81), 0);
         }
+        if way == 0 {
+            self.written = false;
+        }
         self.regs.insert(
             reg_addr!(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_35),
             MBOX_READY_FLAG,
@@ -561,10 +565,6 @@ impl OracleState {
             | PPSMC_MSG_SETSOFTMAXBYFREQ => {
                 self.regs.insert(r_resp, PPSMC_RESULT_OK);
             }
-            PPSMC_MSG_PREPAREMP1FORUNLOAD => {
-                self.smu_unloaded = true;
-                self.regs.insert(r_resp, PPSMC_RESULT_OK);
-            }
             PPSMC_MSG_ENABLEALLSMUFEATURES => {
                 // Reject a power-domain arg > FEATURE_PWR_ALL
                 // (`smu14_driver_if_v14_0.h`, `smu_v14_0_2_ppt.c:2136`; catches stale C2PMSG_82).
@@ -614,7 +614,11 @@ impl OracleState {
     /// A doorbell only tells the card where a ring's writes end; the work
     /// waits for the card to run.
     pub(super) fn handle_doorbell(&mut self, dword_index: u32, val: u64) {
-        if self.gone || self.ih_doorbell(dword_index, val) {
+        if self.gone {
+            return;
+        }
+        self.written = true;
+        if self.ih_doorbell(dword_index, val) {
             return;
         }
         for pipe in 0..2usize {

@@ -52,7 +52,7 @@ struct stel_mode {
 
 struct stel_card *stel_card_bring_up(struct pci_dev *pdev, struct drm_device *drm,
 				     const struct stel_bars *bars);
-/* Quiesce the hardware; later calls fail, until stel_card_free. */
+/* Leave the card as power-on does; later calls fail, until stel_card_free. */
 void stel_card_shut_down(struct stel_card *card);
 void stel_card_free(struct stel_card *card);
 u32 stel_card_irq(struct stel_card *card);

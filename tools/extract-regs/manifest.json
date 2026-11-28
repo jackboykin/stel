@@ -1079,8 +1079,7 @@
             "PPSMC_MSG_SetSoftMinByFreq",
             "PPSMC_MSG_SetSoftMaxByFreq",
             "PPSMC_MSG_GetDpmFreqByIndex",
-            "PPSMC_MSG_RunDcBtc",
-            "PPSMC_MSG_PrepareMp1ForUnload"
+            "PPSMC_MSG_RunDcBtc"
           ]
         },
         {

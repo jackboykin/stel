@@ -1068,7 +1068,7 @@ static struct pci_driver stel_pci_driver = {
 	.id_table = stel_ids,
 	.probe = stel_probe,
 	.remove = stel_remove,
-	/* A reboot leaves the card quiet, as an unload does. */
+	/* A reboot resets the card, as an unload does. */
 	.shutdown = stel_remove,
 	.driver.pm = pm_sleep_ptr(&stel_pm),
 };

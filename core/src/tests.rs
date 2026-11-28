@@ -379,7 +379,6 @@ fn cold_bring_up_satisfies_oracle_invariants_and_lands_pm4_write() {
     dev.destroy_address_space(space).unwrap();
 
     let mock = dev.shutdown().expect("clean shutdown");
-    mock.assert_engines_quiesced();
     assert_eq!(mock.vram_read32(vram_at(0)), 0x5ca0_1234);
 }
 
@@ -479,8 +478,8 @@ fn bring_up_and_shutdown_write_the_recorded_sequence() {
         });
         (text.lines().count(), sum)
     };
-    assert_eq!(run(false), (1257, 0x1fe0_91ee_c7d6_7783), "cold");
-    assert_eq!(run(true), (1278, 0xfad9_cbbe_9f73_b86e), "warm");
+    assert_eq!(run(false), (1270, 0x4ff0_9f9f_8454_b524), "cold");
+    assert_eq!(run(true), (1291, 0xc4d2_1fbc_22bd_b365), "warm");
 }
 
 #[test]
@@ -540,18 +539,6 @@ fn mode1_reset_fails_loudly_if_rebar_bar0_shrinks() {
         .err()
         .expect("shrunk ReBAR BAR0 across Mode1Reset must fail");
     assert_eq!(err.kind, ErrorKind::ResetFailed);
-}
-
-#[test]
-fn mes_init_failure_quiesces_mes_cp_ih_psp_and_smu() {
-    let mock = MockPlatform::new(false, false);
-    mock.otherwise(Which::Next(What::Scheduler(MES_SCH_API_SET_HW_RSRC)), 2);
-    let spy = mock.clone();
-    assert!(matches!(
-        Device::bring_up(mock).err(),
-        Some(e) if e.kind == ErrorKind::MesFailed
-    ));
-    spy.assert_engines_quiesced();
 }
 
 #[test]

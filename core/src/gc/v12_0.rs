@@ -438,30 +438,26 @@ pub(crate) fn finish_init<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error
             | r::CP_INT_CNTL_RING0_GENERIC0_INT_ENABLE.mask(),
     );
 
-    set_cp_halt(p, ips, false)
+    unhalt_cp(p, ips)
 }
 
-pub(crate) fn set_cp_halt<P: Platform>(p: &P, ips: &IpTable, halt: bool) -> Result<(), Error> {
-    let halt_bit = u32::from(halt);
-    let active_bit = u32::from(!halt);
+fn unhalt_cp<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
     let me_reg = ips.reg_offset(GC_HWID, CP_ME_CNTL)?;
     let mut me = rreg32(p, me_reg);
-    me = field_set(me, CP_ME_CNTL_PFP_HALT, halt_bit);
-    me = field_set(me, CP_ME_CNTL_ME_HALT, halt_bit);
+    me = field_set(me, CP_ME_CNTL_PFP_HALT, 0);
+    me = field_set(me, CP_ME_CNTL_ME_HALT, 0);
     wreg32(p, me_reg, me);
 
     let mec_reg = ips.reg_offset(GC_HWID, CP_MEC_RS64_CNTL)?;
     let mut mec = rreg32(p, mec_reg);
-    mec = field_set(mec, CP_MEC_RS64_CNTL_MEC_INVALIDATE_ICACHE, halt_bit);
-    mec = field_set(mec, CP_MEC_RS64_CNTL_MEC_PIPE0_ACTIVE, active_bit);
-    mec = field_set(mec, CP_MEC_RS64_CNTL_MEC_PIPE1_ACTIVE, active_bit);
-    mec = field_set(mec, CP_MEC_RS64_CNTL_MEC_PIPE2_ACTIVE, active_bit);
-    mec = field_set(mec, CP_MEC_RS64_CNTL_MEC_PIPE3_ACTIVE, active_bit);
-    mec = field_set(mec, CP_MEC_RS64_CNTL_MEC_HALT, halt_bit);
+    mec = field_set(mec, CP_MEC_RS64_CNTL_MEC_INVALIDATE_ICACHE, 0);
+    mec = field_set(mec, CP_MEC_RS64_CNTL_MEC_PIPE0_ACTIVE, 1);
+    mec = field_set(mec, CP_MEC_RS64_CNTL_MEC_PIPE1_ACTIVE, 1);
+    mec = field_set(mec, CP_MEC_RS64_CNTL_MEC_PIPE2_ACTIVE, 1);
+    mec = field_set(mec, CP_MEC_RS64_CNTL_MEC_PIPE3_ACTIVE, 1);
+    mec = field_set(mec, CP_MEC_RS64_CNTL_MEC_HALT, 0);
     wreg32(p, mec_reg, mec);
-    if !halt {
-        p.delay_us(50);
-    }
+    p.delay_us(50);
     Ok(())
 }
 

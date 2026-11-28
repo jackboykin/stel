@@ -21,9 +21,9 @@ const TOLERATED: &[(What, &str)] = &[(
 /// Bring-up and shutdown, cold and warm, with each thing that can fail in
 /// them failing each way it can. Bring-up ends in an error, unless the
 /// failure is the card going as it finishes or one of `TOLERATED`; shutdown
-/// ends; and either way
-/// the dma memory is given back and the card never touched where it must
-/// not be.
+/// ends; and either way the dma memory is given back, the card is never
+/// touched where it must not be, and it is left as at power-on unless what
+/// failed is the shutdown or a reset, or the card has gone.
 #[test]
 fn bring_up_and_shutdown_end_at_each_failure() {
     let mut went_on = [false; TOLERATED.len()];
@@ -33,6 +33,7 @@ fn bring_up_and_shutdown_end_at_each_failure() {
         let up = clean.choices_made();
         dev.shutdown().expect("shutdown");
         assert_eq!(clean.dma_live(), 0);
+        clean.assert_as_at_power_on();
 
         for (n, choice) in (0..).zip(&clean.choices()) {
             if matches!(choice.what, What::Write(..)) {
@@ -57,6 +58,9 @@ fn bring_up_and_shutdown_end_at_each_failure() {
                 );
                 assert_eq!(mock.dma_live(), 0, "dma memory was left behind {what}");
                 mock.assert_never_violated();
+                if n < up && choice.what != What::Reset && !mock.gone() {
+                    mock.assert_as_at_power_on();
+                }
             }
         }
     }
@@ -108,6 +112,7 @@ fn a_schedule_keeps_its_invariants_past_each_failure() {
                 } else {
                     down.map_err(|e| format!("{e}\n{log}"))?;
                     mock.assert_all_hardware_invariants();
+                    mock.assert_as_at_power_on();
                 }
                 Ok(log)
             });

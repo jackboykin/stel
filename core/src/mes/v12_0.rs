@@ -419,16 +419,8 @@ impl MesContext {
             kiq_version: 0,
         };
 
-        if let Err(e) = ctx.init_pipes(p, ips, gmc, ucode_start_addr) {
-            dump_regs(p, ips);
-            if let Err(halt_err) = halt_pipes(p, ips) {
-                p.log(
-                    LogLevel::Warn,
-                    format_args!("mes halt after init failure returned {halt_err}"),
-                );
-            }
-            return Err(e);
-        }
+        ctx.init_pipes(p, ips, gmc, ucode_start_addr)
+            .inspect_err(|_| dump_regs(p, ips))?;
         Ok(ctx)
     }
 
@@ -815,10 +807,6 @@ fn alloc_pipe<P: Platform>(
         wptr_dw: 0,
         fence_seq: 0,
     })
-}
-
-pub(crate) fn halt_pipes<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
-    enable_mes_pipes(p, ips, false, 0)
 }
 
 fn enable_mes_pipes<P: Platform>(

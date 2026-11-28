@@ -18,11 +18,11 @@ use super::v14_0_2_defs::{
     FEATURE_DPM_UCLK_BIT, FEATURE_PWR_ALL, PPCLK_FCLK, PPCLK_GFXCLK, PPCLK_SOCCLK, PPCLK_UCLK,
     PPSMC_MSG_ENABLEALLSMUFEATURES, PPSMC_MSG_GETDPMFREQBYINDEX,
     PPSMC_MSG_GETRUNNINGSMUFEATURESHIGH, PPSMC_MSG_GETRUNNINGSMUFEATURESLOW,
-    PPSMC_MSG_GETSMUVERSION, PPSMC_MSG_PREPAREMP1FORUNLOAD, PPSMC_MSG_RUNDCBTC,
-    PPSMC_MSG_SETALLOWEDFEATURESMASKHIGH, PPSMC_MSG_SETALLOWEDFEATURESMASKLOW,
-    PPSMC_MSG_SETDRIVERDRAMADDRHIGH, PPSMC_MSG_SETDRIVERDRAMADDRLOW, PPSMC_MSG_SETSOFTMAXBYFREQ,
-    PPSMC_MSG_SETSOFTMINBYFREQ, PPSMC_MSG_TRANSFERTABLESMU2DRAM, PPSMC_RESULT_CMDREJECTEDPREREQ,
-    PPSMC_RESULT_OK, SMU_METRICS_AVERAGE_GFX_ACTIVITY, SMU_METRICS_AVERAGE_GFX_ACTIVITY_WIDTH,
+    PPSMC_MSG_GETSMUVERSION, PPSMC_MSG_RUNDCBTC, PPSMC_MSG_SETALLOWEDFEATURESMASKHIGH,
+    PPSMC_MSG_SETALLOWEDFEATURESMASKLOW, PPSMC_MSG_SETDRIVERDRAMADDRHIGH,
+    PPSMC_MSG_SETDRIVERDRAMADDRLOW, PPSMC_MSG_SETSOFTMAXBYFREQ, PPSMC_MSG_SETSOFTMINBYFREQ,
+    PPSMC_MSG_TRANSFERTABLESMU2DRAM, PPSMC_RESULT_CMDREJECTEDPREREQ, PPSMC_RESULT_OK,
+    SMU_METRICS_AVERAGE_GFX_ACTIVITY, SMU_METRICS_AVERAGE_GFX_ACTIVITY_WIDTH,
     SMU_METRICS_AVERAGE_GFXCLK_POST_DS, SMU_METRICS_AVERAGE_GFXCLK_POST_DS_WIDTH,
     SMU_METRICS_AVERAGE_GFXCLK_PRE_DS, SMU_METRICS_AVERAGE_GFXCLK_PRE_DS_WIDTH,
     SMU_METRICS_AVERAGE_SOCKET_POWER, SMU_METRICS_AVERAGE_SOCKET_POWER_WIDTH,
@@ -256,8 +256,11 @@ pub(crate) fn dump_regs<P: Platform>(p: &P, ips: &IpTable) {
 /// The core owns PCI config recovery directly (so VFIO, DriverKit, and bare-metal
 /// hosts share one path) and never relies on virtualized VFIO vendor ID as proof
 /// of hardware liveness:
-/// 1. Save Type-0 header, PCIe cap (`DEVCTL`/`LNKCTL`/`DEVCTL2`), and Resizable
-///    BAR (`PCI_EXT_CAP_ID_REBAR`) BAR0 control, then clear PCI Bus Master.
+/// 1. Clear PCI Bus Master, then save Type-0 header, PCIe cap
+///    (`DEVCTL`/`LNKCTL`/`DEVCTL2`), and Resizable BAR (`PCI_EXT_CAP_ID_REBAR`)
+///    BAR0 control. Bus mastering stays off, however the reset goes: a card
+///    that comes back runs nothing, and what one that does not still runs is
+///    unknown. Bring-up turns it on again (`nbif::v6_3_1::init`).
 /// 2. Write debug mailbox in order: param (`53`), msg (`75`), clear resp (`54`).
 /// 3. Sleep 1000 ms with zero MMIO access.
 /// 4. Poll hardware PCI class/revision (`0x08`, passed through unvirtualized
@@ -274,8 +277,8 @@ pub(crate) fn mode1_reset<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error
     let c35 = ips.reg_offset(MP0_HWID, MPASP_SMN_C2PMSG_35)?;
     let c81 = ips.reg_offset(MP0_HWID, MPASP_SMN_C2PMSG_81)?;
 
-    let saved = save_pci_state(p)?;
     set_bus_master(p, false)?;
+    let saved = save_pci_state(p)?;
 
     // Exact Linux debug mailbox write order (`smu_cmn.c:94-96`): param, msg, clear resp.
     wreg32(p, r_arg, 0);
@@ -616,15 +619,6 @@ pub(crate) fn init_and_enable_dpm<P: Platform>(
     };
 
     Ok((smu, smu_version, clocks))
-}
-
-pub(crate) fn prepare_for_unload<P: Platform>(
-    smu: &mut SmuState,
-    p: &P,
-    ips: &IpTable,
-) -> Result<(), Error> {
-    smu.send_msg(p, ips, PPSMC_MSG_PREPAREMP1FORUNLOAD, None)?;
-    Ok(())
 }
 
 fn wait_fw_interrupts_enabled<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {

@@ -210,19 +210,6 @@ impl PspContext {
         Ok(())
     }
 
-    pub(crate) fn shutdown<P: Platform>(self, p: &P, ips: &IpTable) -> Result<(), Error> {
-        let c64 = ips.reg_offset(MP0_HWID, MPASP_SMN_C2PMSG_64)?;
-        wreg32(p, c64, GFX_CTRL_CMD_ID_DESTROY_RINGS);
-        p.sleep_ms(20);
-        wait_mbox_ok(
-            p,
-            "psp destroy ring",
-            c64,
-            MBOX_TOS_RESP_FLAG,
-            MBOX_TOS_RESP_MASK,
-        )
-    }
-
     fn boot_sos_chain<P: Platform>(
         &self,
         p: &P,

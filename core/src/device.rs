@@ -47,21 +47,14 @@ const MIN_PFP_USERQ_VERSION: u32 = 3190;
 const MIN_MEC_USERQ_VERSION: u32 = 3450;
 const MIN_UNI_MES_USERQ_VERSION: u32 = 147;
 
-/// Highest hardware stage reached during `Device::bring_up`.
-///
-/// Drives both stage-safe error register dumps (never touching unpowered GC or
-/// MES) and unified top-down hardware quiesce on failure and `Device::shutdown`
-/// so a failed bring-up never leaves live engines behind for the next reset
-/// (tinygrad `amdev.py:199-204`).
+/// How far bring-up has come: whether it has written to the card, which
+/// shutting down then undoes, and which blocks an error's register dump may
+/// read without touching one unpowered.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum BringUpStage {
     Discovery,
     AlwaysOn,
-    PspRing,
-    SmuReady,
     GcPowered,
-    CpEnabled,
-    IrqEnabled,
     MesStarted,
 }
 
@@ -77,7 +70,6 @@ pub struct Device<P: Platform> {
     gmc: GmcConfig,
     vram: BlockAllocator,
     carver: PageCarver,
-    psp: Option<PspContext>,
     smu: Option<SmuState>,
     mes: Option<MesContext>,
     irq: Option<IrqHandler>,
@@ -217,7 +209,7 @@ impl<P: Platform> Device<P> {
     /// Execute the single core bring-up path directly into caller storage `slot`
     /// without placing a `Device<P>` on the stack.
     ///
-    /// On `Err`, hardware reached so far is quiesced, temporary DMA is freed,
+    /// On `Err`, the card is left as power-on does (`shutdown_in_place`), dma is freed,
     /// `platform` is dropped, and `slot` must be treated as uninitialized.
     #[inline(never)]
     pub fn bring_up_in_place(slot: &mut MaybeUninit<Self>, platform: P) -> Result<(), Error> {
@@ -234,7 +226,6 @@ impl<P: Platform> Device<P> {
             (&raw mut (*ptr).props.gc.lds_size_per_cu_bytes).write(65536);
             (&raw mut (*ptr).props.gc.max_waves_per_simd).write(16);
             (&raw mut (*ptr).props.gc.num_simds_per_cu).write(2);
-            (&raw mut (*ptr).psp).write(None);
             (&raw mut (*ptr).smu).write(None);
             (&raw mut (*ptr).mes).write(None);
             (&raw mut (*ptr).irq).write(None);
@@ -250,10 +241,10 @@ impl<P: Platform> Device<P> {
         let dev = unsafe { &mut *ptr };
         if let Err(e) = dev.bring_up_body() {
             dump_bringup_error(&dev.platform, &dev.props.ips, dev.stage, e);
-            if let Err(t) = dev.teardown_in_place() {
+            if let Err(t) = dev.shutdown_in_place() {
                 dev.platform.log(
                     LogLevel::Error,
-                    format_args!("teardown after the failed bring-up: {t}"),
+                    format_args!("shutdown after the failed bring-up: {t}"),
                 );
             }
             // SAFETY: caller treats `slot` as uninitialized on `Err`.
@@ -289,7 +280,7 @@ impl<P: Platform> Device<P> {
         self.platform.dma_free(staging);
         res?;
 
-        if self.psp.is_none() || self.smu.is_none() || self.irq.is_none() || self.mes.is_none() {
+        if self.smu.is_none() || self.irq.is_none() || self.mes.is_none() {
             return Err(ErrorKind::InvalidArgument.at(
                 "bring-up finished every stage",
                 0u8,
@@ -668,45 +659,19 @@ impl<P: Platform> Device<P> {
         Ok(self.platform)
     }
 
+    /// Leave the card as power-on does. Once bring-up has written to it, a
+    /// mode1 reset stops every engine and the secure os, whatever the device
+    /// was doing and however it ended, and the card reaches no host memory
+    /// after: the dma memory it was handed goes back to the host.
     #[inline(never)]
     pub fn shutdown_in_place(&mut self) -> Result<(), Error> {
-        self.teardown_in_place()
-    }
-
-    #[inline(never)]
-    fn teardown_in_place(&mut self) -> Result<(), Error> {
-        let ips = &self.props.ips;
-        let mut first_err: Option<Error> = None;
-        let p = &self.platform;
-        let mut record = |r: Result<(), Error>| {
-            if let Err(e) = r {
-                p.log(LogLevel::Error, format_args!("teardown: {e}"));
-                first_err.get_or_insert(e);
-            }
+        (self.mes, self.irq, self.smu) = (None, None, None);
+        let reset = if self.stage >= BringUpStage::AlwaysOn {
+            smu14::mode1_reset(&self.platform, &self.props.ips)
+        } else {
+            Ok(())
         };
-
-        if self.stage >= BringUpStage::MesStarted {
-            self.mes = None;
-            record(mes12::halt_pipes(p, ips));
-        }
-        if self.stage >= BringUpStage::CpEnabled {
-            record(gc12::set_cp_halt(p, ips, true));
-        }
-        if self.stage >= BringUpStage::IrqEnabled {
-            record(ih7::disable(p, ips));
-            self.irq = None;
-        }
-        if self.stage >= BringUpStage::PspRing
-            && let Some(psp) = self.psp.take()
-        {
-            record(psp.shutdown(p, ips));
-        }
-        if self.stage >= BringUpStage::SmuReady
-            && let Some(mut smu) = self.smu.take()
-        {
-            record(smu14::prepare_for_unload(&mut smu, p, ips));
-        }
-
+        self.stage = BringUpStage::Discovery;
         let dummy = core::mem::replace(
             &mut self.dummy_dma,
             DmaBuf {
@@ -716,12 +681,7 @@ impl<P: Platform> Device<P> {
             },
         );
         self.platform.dma_free(dummy);
-        self.stage = BringUpStage::Discovery;
-
-        match first_err {
-            Some(e) => Err(e),
-            None => Ok(()),
-        }
+        reset
     }
 
     #[inline(never)]
@@ -768,40 +728,29 @@ impl<P: Platform> Device<P> {
             self.dummy_dma.device_addr,
         )?;
 
-        let sos_name = boot_psp_package(
+        let (mut psp, sos_name) = boot_psp_package(
             &self.platform,
             staging,
             &mut self.props,
             &self.gmc,
             &mut self.vram,
             &mut self.carver,
-            &mut self.psp,
         )?;
-        self.stage = BringUpStage::PspRing;
-
-        let fw_out = {
-            let psp = self.psp.as_mut().ok_or(ErrorKind::InvalidArgument.at(
-                "psp context after start",
-                0u8,
-                0u8,
-            ))?;
-            let out = load_ip_firmware_table(&self.platform, staging, &self.props, &self.gmc, psp)?;
-            psp.autoload_rlc(&self.platform, &self.props.ips, &self.gmc)?;
-            load_psp_reg_list(
-                &self.platform,
-                staging,
-                &self.props.ips,
-                &self.gmc,
-                psp,
-                sos_name.as_str(),
-            )?;
-            out
-        };
+        let fw_out =
+            load_ip_firmware_table(&self.platform, staging, &self.props, &self.gmc, &mut psp)?;
+        psp.autoload_rlc(&self.platform, &self.props.ips, &self.gmc)?;
+        load_psp_reg_list(
+            &self.platform,
+            staging,
+            &self.props.ips,
+            &self.gmc,
+            &mut psp,
+            sos_name.as_str(),
+        )?;
 
         let (smu, smu_ver, clocks) =
             smu14::init_and_enable_dpm(&self.platform, &self.props.ips, &self.gmc, own.smu_table)?;
         self.smu = Some(smu);
-        self.stage = BringUpStage::SmuReady;
         self.props.smu_version = smu_ver;
         self.props.clocks = clocks;
 
@@ -845,11 +794,9 @@ impl<P: Platform> Device<P> {
             own.vmid0_pt,
             self.dummy_dma.device_addr,
         )?;
-        self.stage = BringUpStage::CpEnabled;
         gc12::finish_init(p, &self.props.ips)?;
 
         nbif6::init_ih_control(p, &self.props.ips, self.dummy_dma.device_addr)?;
-        self.stage = BringUpStage::IrqEnabled;
         self.irq = Some(ih7::init(
             p,
             &self.props.ips,
@@ -988,8 +935,7 @@ fn boot_psp_package<P: Platform>(
     gmc: &GmcConfig,
     vram: &mut BlockAllocator,
     carver: &mut PageCarver,
-    psp_slot: &mut Option<PspContext>,
-) -> Result<FwName, Error> {
+) -> Result<(PspContext, FwName), Error> {
     let mp0_ver = props
         .ips
         .version(MP0_HWID, 0)
@@ -1001,11 +947,10 @@ fn boot_psp_package<P: Platform>(
     let pkg = PspPackage::parse(blob)?;
     props.psp_sos_version = pkg.common.ucode_version;
     let (psp, reserves) = PspContext::start(p, &props.ips, gmc, vram, carver, blob, &pkg)?;
-    *psp_slot = Some(psp);
     for resv in reserves.into_iter().flatten() {
         vram.reserve_range(resv.vram_offset, resv.size);
     }
-    Ok(sos_name)
+    Ok((psp, sos_name))
 }
 
 #[inline(never)]

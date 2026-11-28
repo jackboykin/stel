@@ -260,16 +260,6 @@ fn program_ih_ring_regs<P: Platform>(
     Ok(())
 }
 
-pub fn disable<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
-    let reg_cntl = ips.reg_offset(OSSSYS_HWID, IH_RB_CNTL)?;
-    let mut cntl = rreg32(p, reg_cntl);
-    cntl = field_set(cntl, IH_RB_CNTL_RB_ENABLE, 0);
-    cntl = field_set(cntl, IH_RB_CNTL_ENABLE_INTR, 0);
-    cntl = field_set(cntl, IH_RB_CNTL_WPTR_OVERFLOW_CLEAR, 0);
-    wreg32(p, reg_cntl, cntl);
-    Ok(())
-}
-
 pub struct PlatformIrqIo<'a, P: Platform>(pub &'a P);
 
 impl<P: Platform> IrqIo for PlatformIrqIo<'_, P> {

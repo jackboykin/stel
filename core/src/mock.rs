@@ -10,7 +10,6 @@ use super::discovery_defs::{DISCOVERY_TMR_OFFSET, MMMP0_SMN_C2PMSG_33, MMRCC_CON
 use super::error::{Error, ErrorKind};
 use super::gc::v12_0_regs as gc;
 use super::gmc::{gfxhub_v12_0_regs as gh, mmhub_v4_1_0_regs as mh};
-use super::ih::v7_0_regs as ih_r;
 use super::mem::{BLOCK_SIZE, VramAt, VramBlock};
 use super::nbif::v6_3_1_regs as nbif;
 use super::platform::{Barrier, DmaBuf, LogLevel, Platform};
@@ -108,8 +107,10 @@ struct OracleState {
     rlc_sched_before_mes_enable: bool,
     smu_dpm_mask: u64,
     smu_dram_mc: u64,
-    smu_unloaded: bool,
     smu_mode1_resets: u32,
+    /// The driver has written a register or rung a doorbell since the
+    /// card's last reset that went well, or since power-on.
+    written: bool,
     smu_dbg_seq: Vec<u8>,
     reset_sleep_remaining_ms: u32,
     reset_mmio_violated: bool,
@@ -267,8 +268,8 @@ impl Default for OracleState {
             rlc_sched_before_mes_enable: false,
             smu_dpm_mask: 0,
             smu_dram_mc: 0,
-            smu_unloaded: false,
             smu_mode1_resets: 0,
+            written: false,
             smu_dbg_seq: Vec::new(),
             reset_sleep_remaining_ms: 0,
             reset_mmio_violated: false,
@@ -634,63 +635,20 @@ impl MockPlatform {
         self.state.borrow_mut().queues_held = true;
     }
 
-    pub fn assert_engines_quiesced(&self) {
+    /// The card holds nothing the driver did to it, as at power-on: a
+    /// reset that went well came after the last register it wrote and
+    /// doorbell it rang, and bus mastering is off.
+    pub fn assert_as_at_power_on(&self) {
         let st = self.state.borrow();
-        let mes_cntl = *st
-            .regs
-            .get(&reg_addr!(BASE_GC, gc::CP_MES_CNTL))
-            .unwrap_or(&0);
-        assert_ne!(
-            mes_cntl & gc::CP_MES_CNTL_MES_HALT.mask(),
-            0,
-            "MES must be halted on teardown (CP_MES_CNTL=0x{mes_cntl:08x})"
-        );
-        assert_eq!(
-            mes_cntl
-                & (gc::CP_MES_CNTL_MES_PIPE0_ACTIVE.mask()
-                    | gc::CP_MES_CNTL_MES_PIPE1_ACTIVE.mask()),
-            0,
-            "MES pipes must be inactive on teardown (CP_MES_CNTL=0x{mes_cntl:08x})"
-        );
-
-        let me_cntl = *st
-            .regs
-            .get(&reg_addr!(BASE_GC, gc::CP_ME_CNTL))
-            .unwrap_or(&0);
-        assert_eq!(
-            me_cntl & (gc::CP_ME_CNTL_PFP_HALT.mask() | gc::CP_ME_CNTL_ME_HALT.mask()),
-            gc::CP_ME_CNTL_PFP_HALT.mask() | gc::CP_ME_CNTL_ME_HALT.mask(),
-            "CP PFP/ME must be halted on teardown (CP_ME_CNTL=0x{me_cntl:08x})"
-        );
-
-        let mec_cntl = *st
-            .regs
-            .get(&reg_addr!(BASE_GC, gc::CP_MEC_RS64_CNTL))
-            .unwrap_or(&0);
-        assert_ne!(
-            mec_cntl & gc::CP_MEC_RS64_CNTL_MEC_HALT.mask(),
-            0,
-            "CP MEC must be halted on teardown (CP_MEC_RS64_CNTL=0x{mec_cntl:08x})"
-        );
-
-        let ih_cntl = *st
-            .regs
-            .get(&reg_addr!(BASE_OSSSYS, ih_r::IH_RB_CNTL))
-            .unwrap_or(&0);
-        assert_eq!(
-            ih_cntl & ih_r::IH_RB_CNTL_RB_ENABLE.mask(),
-            0,
-            "IH ring must be disabled on teardown (IH_RB_CNTL=0x{ih_cntl:08x})"
-        );
-
-        let psp_ring_sz = *st
-            .regs
-            .get(&reg_addr!(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_71))
-            .unwrap_or(&0);
-        assert_eq!(psp_ring_sz, 0, "PSP KM ring must be destroyed on teardown");
         assert!(
-            st.smu_unloaded,
-            "SMU PrepareMp1ForUnload must be sent on teardown"
+            !st.written,
+            "the card holds what the driver wrote after its last reset"
+        );
+        let cmd = u16::from_le_bytes([st.pci_cfg[0x04], st.pci_cfg[0x05]]);
+        assert_eq!(
+            cmd & 0x0004,
+            0,
+            "bus mastering on (PCI_COMMAND=0x{cmd:04x})"
         );
     }
 
