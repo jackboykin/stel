@@ -1367,6 +1367,45 @@ fn a_release_that_sends_no_data_writes_nothing() {
     card.close().unwrap();
 }
 
+/// Every buffer of a submission runs, in the order given: three, so two
+/// share a unit and one starts the next. Each marks its own word, and all
+/// write one word in turn, which the last leaves.
+#[test]
+fn every_buffer_of_a_submission_runs_in_order() {
+    let mut card = Local::open(MockPlatform::new(false, false)).unwrap();
+    let mem = card.alloc(1, Blocks::Any, MemType::Nc).unwrap();
+    let queue = card.create_queue().unwrap();
+    let word = |i: usize| mem.va + 0x1000 + 4 * i as u64;
+    let shared = mem.va + 0x1100;
+    let mut ibs = [IndirectBuffer { va: 0, dwords: 0 }; 3];
+    for (i, ib) in ibs.iter_mut().enumerate() {
+        let mut words = [0u32; 16];
+        let mut b = Pm4Builder::new(&mut words);
+        b.write_data(word(i), &[i as u32 + 1], false).unwrap();
+        b.write_data(shared, &[i as u32 + 1], false).unwrap();
+        let at = 0x100 * i;
+        for (k, &dw) in b.dwords().iter().enumerate() {
+            // SAFETY: `mem` is live and its cpu view spans its blocks.
+            unsafe { core::ptr::write_volatile(mem.cpu.cast::<u32>().add(at / 4 + k), dw) };
+        }
+        *ib = IndirectBuffer {
+            va: mem.va + at as u64,
+            dwords: b.dwords().len() as u32,
+        };
+    }
+    let seq = card.submit(&queue, &ibs).unwrap();
+    assert!(card.wait(&queue, seq, 1_000_000).unwrap());
+    // SAFETY: as above.
+    let read = |va: u64| unsafe {
+        core::ptr::read_volatile(mem.cpu.cast::<u32>().add(((va - mem.va) / 4) as usize))
+    };
+    assert_eq!([read(word(0)), read(word(1)), read(word(2))], [1, 2, 3]);
+    assert_eq!(read(shared), 3);
+    card.destroy_queue(queue).unwrap();
+    card.free(mem).unwrap();
+    card.close().unwrap();
+}
+
 #[test]
 fn gpu_write_to_ring_or_wptr_is_refused() {
     let mut dev = Device::bring_up(MockPlatform::new(false, false)).unwrap();
