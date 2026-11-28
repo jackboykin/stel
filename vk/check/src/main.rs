@@ -9,10 +9,10 @@ use stel_vk_defs::{
     PFN_vkCmdBeginRenderPass, PFN_vkCmdBeginRenderPass2KHR, PFN_vkCmdBeginRendering,
     PFN_vkCmdBeginRenderingKHR, PFN_vkCmdBindDescriptorSets, PFN_vkCmdBindIndexBuffer,
     PFN_vkCmdBindIndexBuffer2KHR, PFN_vkCmdBindPipeline, PFN_vkCmdBindVertexBuffers,
-    PFN_vkCmdCopyBuffer, PFN_vkCmdCopyImageToBuffer, PFN_vkCmdDispatch, PFN_vkCmdDispatchIndirect,
-    PFN_vkCmdDraw, PFN_vkCmdDrawIndexed, PFN_vkCmdDrawIndexedIndirect, PFN_vkCmdDrawIndirect,
-    PFN_vkCmdEndRenderPass, PFN_vkCmdEndRenderPass2KHR, PFN_vkCmdEndRendering,
-    PFN_vkCmdEndRenderingKHR, PFN_vkCmdFillBuffer, PFN_vkCmdPipelineBarrier,
+    PFN_vkCmdCopyBuffer, PFN_vkCmdCopyBufferToImage, PFN_vkCmdCopyImageToBuffer, PFN_vkCmdDispatch,
+    PFN_vkCmdDispatchIndirect, PFN_vkCmdDraw, PFN_vkCmdDrawIndexed, PFN_vkCmdDrawIndexedIndirect,
+    PFN_vkCmdDrawIndirect, PFN_vkCmdEndRenderPass, PFN_vkCmdEndRenderPass2KHR,
+    PFN_vkCmdEndRendering, PFN_vkCmdEndRenderingKHR, PFN_vkCmdFillBuffer, PFN_vkCmdPipelineBarrier,
     PFN_vkCmdPushConstants, PFN_vkCmdSetBlendConstants, PFN_vkCmdSetDepthBias,
     PFN_vkCmdSetDepthBounds, PFN_vkCmdSetEvent, PFN_vkCmdSetLineWidth, PFN_vkCmdSetScissor,
     PFN_vkCmdSetStencilCompareMask, PFN_vkCmdSetStencilReference, PFN_vkCmdSetStencilWriteMask,
@@ -41,10 +41,12 @@ use stel_vk_defs::{
     PFN_vkQueueSubmit, PFN_vkQueueWaitIdle, PFN_vkResetCommandBuffer, PFN_vkResetEvent,
     PFN_vkResetFences, PFN_vkSetEvent, PFN_vkSignalSemaphoreKHR, PFN_vkUpdateDescriptorSets,
     PFN_vkWaitForFences, PFN_vkWaitSemaphoresKHR, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-    VK_ACCESS_HOST_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
-    VK_ACCESS_TRANSFER_WRITE_BIT, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-    VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_STORE,
-    VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+    VK_ACCESS_HOST_READ_BIT, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+    VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ATTACHMENT_LOAD_OP_CLEAR,
+    VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_DONT_CARE,
+    VK_ATTACHMENT_STORE_OP_STORE, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD,
+    VK_BORDER_COLOR_FLOAT_CUSTOM_EXT, VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE,
+    VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
     VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
     VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
     VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, VK_COMMAND_BUFFER_LEVEL_PRIMARY, VK_COMPARE_OP_LESS,
@@ -52,24 +54,28 @@ use stel_vk_defs::{
     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER,
     VK_ERROR_OUT_OF_POOL_MEMORY, VK_ERROR_UNKNOWN, VK_EVENT_RESET, VK_EVENT_SET,
-    VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME, VK_EXT_ROBUSTNESS_2_EXTENSION_NAME,
-    VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME, VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT,
-    VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT, VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT,
-    VK_FILTER_LINEAR, VK_FORMAT_D32_SFLOAT, VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_R8G8B8A8_SRGB,
+    VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME, VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME,
+    VK_EXT_ROBUSTNESS_2_EXTENSION_NAME, VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME,
+    VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT, VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT,
+    VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT, VK_FILTER_LINEAR, VK_FILTER_NEAREST,
+    VK_FORMAT_D32_SFLOAT, VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_R8G8B8A8_SRGB,
     VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R32_UINT, VK_FORMAT_R32G32_SFLOAT,
     VK_FORMAT_R32G32B32A32_SFLOAT, VK_FORMAT_UNDEFINED, VK_FRONT_FACE_COUNTER_CLOCKWISE,
     VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT,
     VK_IMAGE_CREATE_EXTENDED_USAGE_BIT, VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT,
     VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-    VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED,
-    VK_IMAGE_TILING_LINEAR, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_TYPE_2D, VK_IMAGE_TYPE_3D,
-    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
-    VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_VIEW_TYPE_2D,
-    VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_INDEX_TYPE_UINT32, VK_KHR_BIND_MEMORY_2_EXTENSION_NAME,
-    VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME, VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME,
-    VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME, VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME,
-    VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME,
-    VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME,
+    VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+    VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TILING_LINEAR, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_TYPE_2D,
+    VK_IMAGE_TYPE_3D, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+    VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_USAGE_SAMPLED_BIT,
+    VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+    VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_INDEX_TYPE_UINT32,
+    VK_KHR_BIND_MEMORY_2_EXTENSION_NAME, VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME,
+    VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME, VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME,
+    VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME,
+    VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
+    VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME,
     VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME,
     VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME, VK_KHR_MAINTENANCE_1_EXTENSION_NAME,
     VK_KHR_MAINTENANCE_2_EXTENSION_NAME, VK_KHR_MAINTENANCE_5_EXTENSION_NAME,
@@ -78,19 +84,21 @@ use stel_vk_defs::{
     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_PIPELINE_BIND_POINT_COMPUTE,
     VK_PIPELINE_BIND_POINT_GRAPHICS, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
-    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_POLYGON_MODE_FILL, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
-    VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, VK_REMAINING_ARRAY_LAYERS, VK_REMAINING_MIP_LEVELS,
-    VK_RESOLVE_MODE_NONE, VK_RESOLVE_MODE_SAMPLE_ZERO_BIT, VK_SAMPLE_COUNT_1_BIT,
-    VK_SEMAPHORE_TYPE_TIMELINE, VK_SHADER_STAGE_COMPUTE_BIT, VK_SHADER_STAGE_FRAGMENT_BIT,
-    VK_SHADER_STAGE_VERTEX_BIT, VK_SHARING_MODE_EXCLUSIVE, VK_STENCIL_FACE_BACK_BIT,
-    VK_STENCIL_FACE_FRONT_BIT, VK_STRUCTURE_TYPE_APPLICATION_INFO,
-    VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_2, VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2,
-    VK_STRUCTURE_TYPE_BIND_BUFFER_MEMORY_INFO, VK_STRUCTURE_TYPE_BIND_IMAGE_MEMORY_INFO,
-    VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO,
-    VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-    VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+    VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_POLYGON_MODE_FILL,
+    VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,
+    VK_REMAINING_ARRAY_LAYERS, VK_REMAINING_MIP_LEVELS, VK_RESOLVE_MODE_NONE,
+    VK_RESOLVE_MODE_SAMPLE_ZERO_BIT, VK_SAMPLE_COUNT_1_BIT,
+    VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER, VK_SEMAPHORE_TYPE_TIMELINE,
+    VK_SHADER_STAGE_COMPUTE_BIT, VK_SHADER_STAGE_FRAGMENT_BIT, VK_SHADER_STAGE_VERTEX_BIT,
+    VK_SHARING_MODE_EXCLUSIVE, VK_STENCIL_FACE_BACK_BIT, VK_STENCIL_FACE_FRONT_BIT,
+    VK_STRUCTURE_TYPE_APPLICATION_INFO, VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_2,
+    VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2, VK_STRUCTURE_TYPE_BIND_BUFFER_MEMORY_INFO,
+    VK_STRUCTURE_TYPE_BIND_IMAGE_MEMORY_INFO, VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+    VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO, VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+    VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+    VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+    VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
     VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
     VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, VK_STRUCTURE_TYPE_DEVICE_QUEUE_INFO_2,
     VK_STRUCTURE_TYPE_EVENT_CREATE_INFO, VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
@@ -103,6 +111,7 @@ use stel_vk_defs::{
     VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
     VK_STRUCTURE_TYPE_MEMORY_BARRIER, VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
     VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES,
@@ -131,20 +140,21 @@ use stel_vk_defs::{
     VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO_2,
     VK_STRUCTURE_TYPE_RENDER_PASS_MULTIVIEW_CREATE_INFO,
     VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, VK_STRUCTURE_TYPE_RENDERING_INFO,
-    VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO, VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_SUBMIT_INFO, VK_STRUCTURE_TYPE_SUBPASS_BEGIN_INFO,
-    VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_2,
+    VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+    VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT,
+    VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO,
+    VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
+    VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, VK_STRUCTURE_TYPE_SUBMIT_INFO,
+    VK_STRUCTURE_TYPE_SUBPASS_BEGIN_INFO, VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_2,
     VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_DEPTH_STENCIL_RESOLVE,
     VK_STRUCTURE_TYPE_SUBPASS_END_INFO, VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
     VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, VK_SUBPASS_CONTENTS_INLINE, VK_SUCCESS, VK_TIMEOUT,
     VK_VERTEX_INPUT_RATE_VERTEX, VK_WHOLE_SIZE, VkAccessFlags, VkApplicationInfo,
     VkAttachmentDescription, VkAttachmentDescription2, VkAttachmentReference,
     VkAttachmentReference2, VkBaseOutStructure, VkBindBufferMemoryInfo, VkBindImageMemoryInfo,
-    VkBuffer, VkBufferCopy, VkBufferCreateInfo, VkBufferImageCopy, VkBufferUsageFlags,
-    VkBufferViewCreateInfo, VkClearColorValue, VkClearDepthStencilValue, VkClearValue,
-    VkCommandBuffer, VkCommandBufferAllocateInfo, VkCommandBufferBeginInfo,
+    VkBorderColor, VkBuffer, VkBufferCopy, VkBufferCreateInfo, VkBufferImageCopy,
+    VkBufferUsageFlags, VkBufferViewCreateInfo, VkClearColorValue, VkClearDepthStencilValue,
+    VkClearValue, VkCommandBuffer, VkCommandBufferAllocateInfo, VkCommandBufferBeginInfo,
     VkCommandPoolCreateInfo, VkComputePipelineCreateInfo, VkDescriptorBufferInfo,
     VkDescriptorImageInfo, VkDescriptorPool, VkDescriptorPoolCreateInfo, VkDescriptorPoolSize,
     VkDescriptorSet, VkDescriptorSetAllocateInfo, VkDescriptorSetLayout,
@@ -159,12 +169,12 @@ use stel_vk_defs::{
     VkInstance, VkInstanceCreateInfo, VkMemoryAllocateInfo, VkMemoryBarrier,
     VkMemoryDedicatedAllocateInfo, VkMemoryGetFdInfoKHR, VkMemoryPropertyFlags,
     VkMemoryRequirements, VkOffset2D, VkOffset3D, VkPhysicalDevice,
-    VkPhysicalDeviceDepthClipEnableFeaturesEXT, VkPhysicalDeviceDepthStencilResolveProperties,
-    VkPhysicalDeviceDynamicRenderingFeatures, VkPhysicalDeviceExternalBufferInfo,
-    VkPhysicalDeviceExternalImageFormatInfo, VkPhysicalDeviceFeatures, VkPhysicalDeviceFeatures2,
-    VkPhysicalDeviceImageFormatInfo2, VkPhysicalDeviceMaintenance5Features,
-    VkPhysicalDeviceMemoryProperties, VkPhysicalDeviceMultiviewFeatures,
-    VkPhysicalDeviceProperties, VkPhysicalDeviceProperties2,
+    VkPhysicalDeviceCustomBorderColorFeaturesEXT, VkPhysicalDeviceDepthClipEnableFeaturesEXT,
+    VkPhysicalDeviceDepthStencilResolveProperties, VkPhysicalDeviceDynamicRenderingFeatures,
+    VkPhysicalDeviceExternalBufferInfo, VkPhysicalDeviceExternalImageFormatInfo,
+    VkPhysicalDeviceFeatures, VkPhysicalDeviceFeatures2, VkPhysicalDeviceImageFormatInfo2,
+    VkPhysicalDeviceMaintenance5Features, VkPhysicalDeviceMemoryProperties,
+    VkPhysicalDeviceMultiviewFeatures, VkPhysicalDeviceProperties, VkPhysicalDeviceProperties2,
     VkPhysicalDeviceRobustness2FeaturesKHR, VkPhysicalDeviceScalarBlockLayoutFeatures, VkPipeline,
     VkPipelineCacheCreateInfo, VkPipelineCacheHeaderVersionOne,
     VkPipelineColorBlendAttachmentState, VkPipelineColorBlendStateCreateInfo,
@@ -175,13 +185,14 @@ use stel_vk_defs::{
     VkPipelineVertexInputStateCreateInfo, VkPipelineViewportStateCreateInfo, VkPushConstantRange,
     VkQueue, VkQueueFamilyProperties, VkRect2D, VkRenderPass, VkRenderPassBeginInfo,
     VkRenderPassCreateInfo, VkRenderPassCreateInfo2, VkRenderPassMultiviewCreateInfo,
-    VkRenderingAttachmentInfo, VkRenderingInfo, VkResult, VkSamplerCreateInfo,
-    VkSemaphoreCreateInfo, VkSemaphoreSignalInfo, VkSemaphoreTypeCreateInfo, VkSemaphoreWaitInfo,
-    VkShaderModule, VkShaderModuleCreateInfo, VkShaderStageFlagBits, VkShaderStageFlags,
-    VkSubmitInfo, VkSubpassBeginInfo, VkSubpassDescription, VkSubpassDescription2,
-    VkSubpassDescriptionDepthStencilResolve, VkSubpassEndInfo, VkSubresourceLayout,
-    VkTimelineSemaphoreSubmitInfo, VkVertexInputAttributeDescription,
-    VkVertexInputBindingDescription, VkViewport, VkWriteDescriptorSet,
+    VkRenderingAttachmentInfo, VkRenderingInfo, VkResult, VkSampler, VkSamplerCreateInfo,
+    VkSamplerCustomBorderColorCreateInfoEXT, VkSemaphoreCreateInfo, VkSemaphoreSignalInfo,
+    VkSemaphoreTypeCreateInfo, VkSemaphoreWaitInfo, VkShaderModule, VkShaderModuleCreateInfo,
+    VkShaderStageFlagBits, VkShaderStageFlags, VkSubmitInfo, VkSubpassBeginInfo,
+    VkSubpassDescription, VkSubpassDescription2, VkSubpassDescriptionDepthStencilResolve,
+    VkSubpassEndInfo, VkSubresourceLayout, VkTimelineSemaphoreSubmitInfo,
+    VkVertexInputAttributeDescription, VkVertexInputBindingDescription, VkViewport,
+    VkWriteDescriptorSet,
 };
 
 unsafe extern "C" {
@@ -211,6 +222,7 @@ struct Vk {
     depth_clamp: bool,
     depth_clip: bool,
     scalar_layout: bool,
+    custom_borders: bool,
 }
 
 impl Vk {
@@ -259,7 +271,8 @@ const INSTANCE_EXTENSIONS: [&CStr; 2] = [
     VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME,
     VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME,
 ];
-const DEVICE_EXTENSIONS: [&CStr; 18] = [
+const DEVICE_EXTENSIONS: [&CStr; 19] = [
+    VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME,
     VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME,
     VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME,
     VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME,
@@ -429,6 +442,7 @@ fn run() -> Result<u32, String> {
         depth_clamp: false,
         depth_clip: false,
         scalar_layout: false,
+        custom_borders: false,
     };
     // SAFETY: every call below follows the Vulkan API with valid arguments.
     unsafe { exercise(&mut vk, &opts) }
@@ -551,7 +565,10 @@ unsafe fn exercise(vk: &mut Vk, opts: &RunOpts) -> Result<u32, String> {
         let mut sl: VkPhysicalDeviceScalarBlockLayoutFeatures = core::mem::zeroed();
         sl.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES;
         rb.pNext = (&raw mut dc).cast();
+        let mut bc: VkPhysicalDeviceCustomBorderColorFeaturesEXT = core::mem::zeroed();
+        bc.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT;
         dc.pNext = (&raw mut sl).cast();
+        sl.pNext = (&raw mut bc).cast();
         let mut f2: VkPhysicalDeviceFeatures2 = core::mem::zeroed();
         f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
         f2.pNext = (&raw mut mv).cast();
@@ -565,6 +582,8 @@ unsafe fn exercise(vk: &mut Vk, opts: &RunOpts) -> Result<u32, String> {
                 || vk.has(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME));
         vk.depth_clip = dc.depthClipEnable != 0 && vk.has(VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME);
         vk.depth_clamp = f2.features.depthClamp != 0;
+        vk.custom_borders =
+            bc.customBorderColors != 0 && vk.has(VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
         vk.scalar_layout =
             sl.scalarBlockLayout != 0 && vk.has(VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME);
         let mut core_features: VkPhysicalDeviceFeatures = core::mem::zeroed();
@@ -577,6 +596,7 @@ unsafe fn exercise(vk: &mut Vk, opts: &RunOpts) -> Result<u32, String> {
             ((&raw mut rb).cast(), vk.null_descriptor),
             ((&raw mut dc).cast(), vk.depth_clip),
             ((&raw mut sl).cast(), vk.scalar_layout),
+            ((&raw mut bc).cast(), vk.custom_borders),
         ] {
             if on {
                 (*s).pNext = features;
@@ -3057,6 +3077,7 @@ unsafe fn graphics_scenes(vk: &Vk, opts: &RunOpts) -> Result<u32, String> {
         }
 
         failures += floor_scenes(vk, &lin, rp_lin, fb_lin)?;
+        failures += border_scenes(vk, &lin, rp_lin, fb_lin)?;
 
         failures += sized_scene(vk, "strip_64x64", [64, 64], true)?;
         for size in [[1264, 40], [632, 20], [316, 10], [158, 5], [79, 3]] {
@@ -3068,6 +3089,224 @@ unsafe fn graphics_scenes(vk: &Vk, opts: &RunOpts) -> Result<u32, String> {
         cmd!(vk, PFN_vkDestroyFramebuffer)(d, fb_lin, null());
         cmd!(vk, PFN_vkDestroyRenderPass)(d, rp_lin, null());
         free_target(vk, lin);
+    }
+    Ok(failures)
+}
+
+/// A texture of sixteen texels drawn over the middle half of the target by
+/// a quad that reaches past it, so the quad's rim samples outside: nearest
+/// texels inside, the sampler's border colour around them (`textures.adoc`,
+/// wrapping: clamp to border replaces a texel outside the image). Once for
+/// each predefined colour a float texture can tell apart, and for two
+/// colours of the samplers' own, held at once.
+unsafe fn border_scenes(
+    vk: &Vk,
+    lin: &Target,
+    rp_lin: VkRenderPass,
+    fb_lin: VkFramebuffer,
+) -> Result<u32, String> {
+    const RGBA8: VkFormat = VK_FORMAT_R8G8B8A8_UNORM;
+    const TEXELS: u32 = 4;
+    let texel = |i: usize, j: usize| [i as u8 * 60 + 20, j as u8 * 60 + 20, 100, 255];
+    let mut failures = 0;
+    unsafe {
+        let (d, cb) = (vk.device, vk.cbuf);
+        let usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        let ci = image_info(RGBA8, TEXELS, TEXELS, VK_IMAGE_TILING_OPTIMAL, usage);
+        let (img, req) = image(vk, &ci)?;
+        let (mem, _) = alloc_for(vk, &req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false, null())?;
+        vk_ok(
+            cmd!(vk, PFN_vkBindImageMemory)(d, img, mem, 0),
+            "bind texture",
+        )?;
+        let img_view = view(vk, img, RGBA8, VK_IMAGE_ASPECT_COLOR_BIT)?;
+        let (up_buf, up_mem, up_cpu) = host_buffer(vk, 64, VK_BUFFER_USAGE_TRANSFER_SRC_BIT)?;
+        for k in 0..16 {
+            for (c, v) in texel(k % 4, k / 4).into_iter().enumerate() {
+                up_cpu.add(k * 4 + c).write_volatile(v);
+            }
+        }
+        let region = VkBufferImageCopy {
+            bufferOffset: 0,
+            bufferRowLength: 0,
+            bufferImageHeight: 0,
+            imageSubresource: VkImageSubresourceLayers {
+                aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
+                mipLevel: 0,
+                baseArrayLayer: 0,
+                layerCount: 1,
+            },
+            imageOffset: VkOffset3D { x: 0, y: 0, z: 0 },
+            imageExtent: ci.extent,
+        };
+        let copying = VK_PIPELINE_STAGE_TRANSFER_BIT;
+        let dst = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        let ok = execute(vk, &|| {
+            cmd!(vk, PFN_vkCmdCopyBufferToImage)(cb, up_buf, img, dst, 1, &region);
+            barrier(
+                vk,
+                [copying, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT],
+                [VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT],
+            );
+        })?;
+        check(ok, "border texture upload finishes", &mut failures);
+
+        let binding = VkDescriptorSetLayoutBinding {
+            binding: 0,
+            descriptorType: VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            descriptorCount: 1,
+            stageFlags: VK_SHADER_STAGE_FRAGMENT_BIT,
+            pImmutableSamplers: null(),
+        };
+        let lci = VkDescriptorSetLayoutCreateInfo {
+            sType: VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+            pNext: null(),
+            flags: 0,
+            bindingCount: 1,
+            pBindings: &binding,
+        };
+        let mut set_layout = 0;
+        vk_ok(
+            cmd!(vk, PFN_vkCreateDescriptorSetLayout)(d, &lci, null(), &mut set_layout),
+            "border set layout",
+        )?;
+        let size = VkDescriptorPoolSize {
+            type_: VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            descriptorCount: 1,
+        };
+        let pci = VkDescriptorPoolCreateInfo {
+            sType: VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+            pNext: null(),
+            flags: 0,
+            maxSets: 1,
+            poolSizeCount: 1,
+            pPoolSizes: &size,
+        };
+        let mut pool = 0;
+        vk_ok(
+            cmd!(vk, PFN_vkCreateDescriptorPool)(d, &pci, null(), &mut pool),
+            "border pool",
+        )?;
+        let ai = VkDescriptorSetAllocateInfo {
+            sType: VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+            pNext: null(),
+            descriptorPool: pool,
+            descriptorSetCount: 1,
+            pSetLayouts: &set_layout,
+        };
+        let mut set = 0;
+        vk_ok(
+            cmd!(vk, PFN_vkAllocateDescriptorSets)(d, &ai, &mut set),
+            "border set",
+        )?;
+        let layout = pipeline_layout(vk, &[set_layout], VK_SHADER_STAGE_FRAGMENT_BIT, 0)?;
+        let mut ia: VkPipelineInputAssemblyStateCreateInfo = core::mem::zeroed();
+        ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+        ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
+        let shaders = [spv!("quad_solid.vert"), spv!("border.frag")];
+        let pipe = graphics_pipeline(vk, rp_lin, shaders, 0, &[], &[], &|gp| {
+            gp.layout = layout;
+            gp.pInputAssemblyState = &ia;
+        })?;
+
+        // A sampler that reads nearest texels and clamps to its border, the
+        // colour one Vulkan names or, given four floats, its own.
+        let sampler = |border: VkBorderColor, own: Option<[f32; 4]>| -> Result<VkSampler, String> {
+            let mut custom: VkSamplerCustomBorderColorCreateInfoEXT = core::mem::zeroed();
+            custom.sType = VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT;
+            custom.customBorderColor = VkClearColorValue {
+                float32: own.unwrap_or_default(),
+            };
+            let mut sci: VkSamplerCreateInfo = core::mem::zeroed();
+            sci.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+            sci.pNext = own.map_or(null(), |_| (&raw const custom).cast());
+            sci.magFilter = VK_FILTER_NEAREST;
+            sci.minFilter = VK_FILTER_NEAREST;
+            sci.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+            sci.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+            sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+            sci.borderColor = border;
+            let mut s = 0;
+            vk_ok(
+                cmd!(vk, PFN_vkCreateSampler)(d, &sci, null(), &mut s),
+                "border sampler",
+            )?;
+            Ok(s)
+        };
+        let mut scenes = vec![
+            (
+                "border_transparent_black",
+                sampler(VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK, None)?,
+                [0.0; 4],
+            ),
+            (
+                "border_opaque_white",
+                sampler(VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE, None)?,
+                [1.0; 4],
+            ),
+        ];
+        if vk.custom_borders {
+            let own = VK_BORDER_COLOR_FLOAT_CUSTOM_EXT;
+            for (name, colour) in [
+                ("border_own", [0.25, 0.5, 0.75, 1.0]),
+                ("border_own_second", [1.0, 0.0, 0.5, 1.0]),
+            ] {
+                scenes.push((name, sampler(own, Some(colour))?, colour));
+            }
+        }
+        for &(name, s, border) in &scenes {
+            let ii = VkDescriptorImageInfo {
+                sampler: s,
+                imageView: img_view,
+                imageLayout: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            };
+            let mut w: VkWriteDescriptorSet = core::mem::zeroed();
+            w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            w.dstSet = set;
+            w.descriptorCount = 1;
+            w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            w.pImageInfo = &ii;
+            cmd!(vk, PFN_vkUpdateDescriptorSets)(d, 1, &w, 0, null());
+            lin.poison();
+            let graphics = VK_PIPELINE_BIND_POINT_GRAPHICS;
+            let ok = execute(vk, &|| {
+                begin_pass(vk, rp_lin, fb_lin, AREA, &[clear_color(SCENE1_CLEAR)]);
+                cmd!(vk, PFN_vkCmdBindPipeline)(cb, graphics, pipe.pipe);
+                cmd!(vk, PFN_vkCmdBindDescriptorSets)(cb, graphics, layout, 0, 1, &set, 0, null());
+                cmd!(vk, PFN_vkCmdDraw)(cb, 4, 1, 0, 0);
+                cmd!(vk, PFN_vkCmdEndRenderPass)(cb);
+                drawn_to_host(vk);
+            })
+            .map_err(|e| format!("{name}: {e}"))?;
+            check(ok, &format!("{name} finishes"), &mut failures);
+            if ok {
+                // The quad covers pixels 8 to 55 each way; the texture, 16
+                // to 47, eight pixels a texel. No centre lies on an edge.
+                let want = |x: usize, y: usize| {
+                    let (quad, tex) = (8..56, 16..48);
+                    Some(if !quad.contains(&x) || !quad.contains(&y) {
+                        SCENE1_CLEAR
+                    } else if tex.contains(&x) && tex.contains(&y) {
+                        texel((x - 16) / 8, (y - 16) / 8).map(|c| f32::from(c) / 255.0)
+                    } else {
+                        border
+                    })
+                };
+                judged(name, [W, H], &lin.read(), &want, &mut failures);
+            }
+        }
+        for (_, s, _) in scenes {
+            cmd!(vk, PFN_vkDestroySampler)(d, s, null());
+        }
+        destroy_pipe(vk, pipe);
+        cmd!(vk, PFN_vkDestroyPipelineLayout)(d, layout, null());
+        cmd!(vk, PFN_vkDestroyDescriptorPool)(d, pool, null());
+        cmd!(vk, PFN_vkDestroyDescriptorSetLayout)(d, set_layout, null());
+        cmd!(vk, PFN_vkDestroyBuffer)(d, up_buf, null());
+        cmd!(vk, PFN_vkFreeMemory)(d, up_mem, null());
+        cmd!(vk, PFN_vkDestroyImageView)(d, img_view, null());
+        cmd!(vk, PFN_vkDestroyImage)(d, img, null());
+        cmd!(vk, PFN_vkFreeMemory)(d, mem, null());
     }
     Ok(failures)
 }

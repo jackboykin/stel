@@ -648,6 +648,7 @@ pub(crate) unsafe extern "system" fn cmd_blit_image(
         &info,
         VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE,
         conformant,
+        None,
     ));
     record_regions(c, regions, |c, reg| {
         if filter != VK_FILTER_NEAREST && filter != VK_FILTER_LINEAR {

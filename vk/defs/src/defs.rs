@@ -52,6 +52,8 @@ pub const VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME: &core::ffi::CStr = c"VK_EXT_d
 pub const VK_EXT_DEPTH_CLIP_ENABLE_SPEC_VERSION: u32 = 1;
 pub const VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME: &core::ffi::CStr = c"VK_EXT_scalar_block_layout";
 pub const VK_EXT_SCALAR_BLOCK_LAYOUT_SPEC_VERSION: u32 = 1;
+pub const VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME: &core::ffi::CStr = c"VK_EXT_custom_border_color";
+pub const VK_EXT_CUSTOM_BORDER_COLOR_SPEC_VERSION: u32 = 12;
 pub const VK_KHR_BIND_MEMORY_2_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_bind_memory2";
 pub const VK_KHR_BIND_MEMORY_2_SPEC_VERSION: u32 = 1;
 pub const VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_get_memory_requirements2";
@@ -977,6 +979,29 @@ pub struct VkPhysicalDeviceScalarBlockLayoutFeatures {
     pub sType: VkStructureType,
     pub pNext: *mut c_void,
     pub scalarBlockLayout: u32,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPhysicalDeviceCustomBorderColorFeaturesEXT {
+    pub sType: VkStructureType,
+    pub pNext: *mut c_void,
+    pub customBorderColors: u32,
+    pub customBorderColorWithoutFormat: u32,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPhysicalDeviceCustomBorderColorPropertiesEXT {
+    pub sType: VkStructureType,
+    pub pNext: *mut c_void,
+    pub maxCustomBorderColorSamplers: u32,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkSamplerCustomBorderColorCreateInfoEXT {
+    pub sType: VkStructureType,
+    pub pNext: *const c_void,
+    pub customBorderColor: VkClearColorValue,
+    pub format: VkFormat,
 }
 pub type VkPipelineRasterizationDepthClipStateCreateFlagsEXT = u32;
 #[repr(C)]
@@ -2519,6 +2544,9 @@ pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_KHR: VkStructu
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_PROPERTIES_KHR: VkStructureType = 1000286001;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT: VkStructureType = 1000102000;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES: VkStructureType = 1000221000;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT: VkStructureType = 1000287002;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_PROPERTIES_EXT: VkStructureType = 1000287001;
+pub const VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT: VkStructureType = 1000287000;
 pub const VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_DEPTH_CLIP_STATE_CREATE_INFO_EXT: VkStructureType = 1000102001;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES: VkStructureType = 1000044003;
 pub const VK_DESCRIPTOR_UPDATE_TEMPLATE_TYPE_DESCRIPTOR_SET: VkDescriptorUpdateTemplateType = 0;
@@ -2702,6 +2730,12 @@ pub const VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK: VkBorderColor = 2;
 pub const VK_BORDER_COLOR_INT_OPAQUE_BLACK: VkBorderColor = 3;
 pub const VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE: VkBorderColor = 4;
 pub const VK_BORDER_COLOR_INT_OPAQUE_WHITE: VkBorderColor = 5;
+pub const VK_BORDER_COLOR_FLOAT_CUSTOM_EXT: VkBorderColor = 1000287003;
+pub const VK_BORDER_COLOR_INT_CUSTOM_EXT: VkBorderColor = 1000287004;
+pub const VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL: VkImageLayout = 7;
+pub const VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL: VkImageLayout = 5;
+pub const VK_ACCESS_SHADER_READ_BIT: VkAccessFlagBits = 32;
+pub const VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT: VkPipelineStageFlagBits = 128;
 pub const VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE: VkSamplerReductionMode = 0;
 pub const VK_SAMPLER_REDUCTION_MODE_MIN: VkSamplerReductionMode = 1;
 pub const VK_SAMPLER_REDUCTION_MODE_MAX: VkSamplerReductionMode = 2;
@@ -3629,6 +3663,7 @@ pub const EXTENSION_DEPENDS: &[(&str, &str)] = &[
     ("VK_EXT_scalar_block_layout", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_EXT_extended_dynamic_state", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_EXT_robustness2", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
+    ("VK_EXT_custom_border_color", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_EXT_physical_device_drm", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_KHR_maintenance5", "(VK_VERSION_1_1+VK_KHR_dynamic_rendering),VK_VERSION_1_3"),
     ("VK_KHR_robustness2", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
@@ -4201,6 +4236,20 @@ const _: () = assert!(size_of::<VkPhysicalDeviceScalarBlockLayoutFeatures>() == 
 const _: () = assert!(offset_of!(VkPhysicalDeviceScalarBlockLayoutFeatures, sType) == 0);
 const _: () = assert!(offset_of!(VkPhysicalDeviceScalarBlockLayoutFeatures, pNext) == 8);
 const _: () = assert!(offset_of!(VkPhysicalDeviceScalarBlockLayoutFeatures, scalarBlockLayout) == 16);
+const _: () = assert!(size_of::<VkPhysicalDeviceCustomBorderColorFeaturesEXT>() == 24);
+const _: () = assert!(offset_of!(VkPhysicalDeviceCustomBorderColorFeaturesEXT, sType) == 0);
+const _: () = assert!(offset_of!(VkPhysicalDeviceCustomBorderColorFeaturesEXT, pNext) == 8);
+const _: () = assert!(offset_of!(VkPhysicalDeviceCustomBorderColorFeaturesEXT, customBorderColors) == 16);
+const _: () = assert!(offset_of!(VkPhysicalDeviceCustomBorderColorFeaturesEXT, customBorderColorWithoutFormat) == 20);
+const _: () = assert!(size_of::<VkPhysicalDeviceCustomBorderColorPropertiesEXT>() == 24);
+const _: () = assert!(offset_of!(VkPhysicalDeviceCustomBorderColorPropertiesEXT, sType) == 0);
+const _: () = assert!(offset_of!(VkPhysicalDeviceCustomBorderColorPropertiesEXT, pNext) == 8);
+const _: () = assert!(offset_of!(VkPhysicalDeviceCustomBorderColorPropertiesEXT, maxCustomBorderColorSamplers) == 16);
+const _: () = assert!(size_of::<VkSamplerCustomBorderColorCreateInfoEXT>() == 40);
+const _: () = assert!(offset_of!(VkSamplerCustomBorderColorCreateInfoEXT, sType) == 0);
+const _: () = assert!(offset_of!(VkSamplerCustomBorderColorCreateInfoEXT, pNext) == 8);
+const _: () = assert!(offset_of!(VkSamplerCustomBorderColorCreateInfoEXT, customBorderColor) == 16);
+const _: () = assert!(offset_of!(VkSamplerCustomBorderColorCreateInfoEXT, format) == 32);
 const _: () = assert!(size_of::<VkPipelineRasterizationDepthClipStateCreateInfoEXT>() == 24);
 const _: () = assert!(offset_of!(VkPipelineRasterizationDepthClipStateCreateInfoEXT, sType) == 0);
 const _: () = assert!(offset_of!(VkPipelineRasterizationDepthClipStateCreateInfoEXT, pNext) == 8);

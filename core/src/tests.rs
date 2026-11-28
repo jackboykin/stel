@@ -1084,7 +1084,8 @@ fn image_descriptors_match_mesas_gfx12_rule() {
 /// linear mips (2 at bit 26), the single-level anisotropy override (bit
 /// 29), perf mip 4 + 6 split over bits 30-31 and the next word's 0-1; and
 /// opaque white (2 at bit 30). A bias past either end stops there: 31
-/// levels are 0x1f00, and -32 are -0x2000, whose low 14 bits are 0x2000.
+/// levels are 0x1f00, and -32 are -0x2000, whose low 14 bits are 0x2000. A
+/// colour of the sampler's own is type 3 with its table slot from bit 18.
 #[test]
 fn sampler_descriptors_match_mesas_gfx12_rule() {
     use super::gc::v12_0_regs as r;
@@ -1104,6 +1105,7 @@ fn sampler_descriptors_match_mesas_gfx12_rule() {
         max_lod: 20 << 8,
         lod_bias: -384,
         border_color_type: r::SQ_TEX_BORDER_COLOR_OPAQUE_WHITE,
+        border_color_ptr: 0,
     };
     assert_eq!(
         sampler(&s),
@@ -1111,6 +1113,12 @@ fn sampler_descriptors_match_mesas_gfx12_rule() {
     );
     let bias = |lod_bias| sampler(&Sampler { lod_bias, ..s })[2] & 0x3fff;
     assert_eq!((bias(40 << 8), bias(-40 << 8)), (0x1f00, 0x2000));
+    let own = Sampler {
+        border_color_type: r::SQ_TEX_BORDER_COLOR_REGISTER,
+        border_color_ptr: 0xabc,
+        ..s
+    };
+    assert_eq!(sampler(&own)[3], 0xeaf0_0002);
 }
 
 /// Colour target registers hold what mesa's gfx12 rules give, worked from

@@ -916,7 +916,10 @@ mod tests {
             sampled: [1, 2, 3, 4, 5, 6, 7, 8],
             storage: [9, 10, 11, 12, 13, 14, 15, 16],
         });
-        let other = new_handle(Sampler { desc: [0xee; 4] });
+        let other = new_handle(Sampler {
+            desc: [0xee; 4],
+            border: None,
+        });
         let info = VkDescriptorImageInfo {
             sampler: other,
             imageView: view,

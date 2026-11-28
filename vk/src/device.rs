@@ -19,6 +19,7 @@ use super::memory::{Chunk, Heap, PAGE, write_words};
 use super::physical::{PhysicalDevice, SHARE_HANDLES};
 use super::shader::{ComputePipeline, GraphicsPipeline, upload_code};
 use super::sync::{Fence, Semaphore};
+use super::view::Borders;
 use super::vk_defs::{
     VK_ERROR_DEVICE_LOST, VK_ERROR_INITIALIZATION_FAILED, VK_ERROR_INVALID_EXTERNAL_HANDLE,
     VK_ERROR_OUT_OF_DEVICE_MEMORY, VK_ERROR_TOO_MANY_OBJECTS,
@@ -54,6 +55,7 @@ pub(crate) struct Device {
     pub rings: OnceLock<(u64, u32)>,
     pub pixel_tails: Mutex<HashMap<PixelTailKey, CachedTail>>,
     pub internal: Mutex<InternalPipelines>,
+    pub borders: Mutex<Borders>,
 }
 
 /// Give the queue its rings and run its preamble, before anything else is
@@ -66,9 +68,13 @@ fn start_queue(dev: &Device) -> Result<(), VkResult> {
     dev.rings
         .set((rings.va, ring_info.bytes as u32))
         .map_err(|_| VK_ERROR_INITIALIZATION_FAILED)?;
+    let borders = dev.alloc(Borders::BYTES, PAGE)?;
+    let borders_va = borders.va;
+    dev.borders.lock().unwrap_or_else(|e| e.into_inner()).table = Some(borders);
     let words = preamble::build(&preamble::Env {
         gc,
         rings_va: rings.va,
+        borders_va,
     })
     .map_err(|e| {
         report("building the queue preamble", &e);
@@ -251,6 +257,7 @@ pub(crate) unsafe extern "system" fn create_device(
         rings: OnceLock::new(),
         pixel_tails: Mutex::new(HashMap::new()),
         internal: Mutex::new(InternalPipelines::default()),
+        borders: Mutex::new(Borders::default()),
     };
     let h = new_dispatchable(device);
     // SAFETY: just made.

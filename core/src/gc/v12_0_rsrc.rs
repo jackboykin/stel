@@ -242,6 +242,9 @@ pub struct Sampler {
     pub max_lod: i32,
     pub lod_bias: i32,
     pub border_color_type: u32,
+    /// The colour's place in the border colour table, read when the type
+    /// is `SQ_TEX_BORDER_COLOR_REGISTER`.
+    pub border_color_ptr: u32,
 }
 
 /// The lod fields hold 0 to 17 levels, and the bias -32 to 31
@@ -251,7 +254,7 @@ const LOD_BIAS_MIN: i32 = -32 << 8;
 const LOD_BIAS_MAX: i32 = 31 << 8;
 
 /// A sampler descriptor, as `ac_build_sampler_descriptor` builds it for
-/// gfx12, with single-level anisotropy and no custom border colour.
+/// gfx12, with single-level anisotropy.
 pub fn sampler(s: &Sampler) -> [u32; SQ_IMG_SAMP_DWORDS] {
     let perf_mip = if s.max_aniso_ratio != 0 {
         s.max_aniso_ratio + 6
@@ -303,6 +306,11 @@ pub fn sampler(s: &Sampler) -> [u32; SQ_IMG_SAMP_DWORDS] {
         w3,
         d::SQ_IMG_SAMP_WORD3_BORDER_COLOR_TYPE,
         s.border_color_type,
+    );
+    w3 = field_set(
+        w3,
+        d::SQ_IMG_SAMP_WORD3_BORDER_COLOR_PTR,
+        s.border_color_ptr,
     );
     [w0, w1, w2, w3]
 }

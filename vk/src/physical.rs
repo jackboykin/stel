@@ -16,6 +16,7 @@ use super::state_defs::{
     IMAGE_MAX_ARRAY_LAYERS, IMAGE_MAX_DEPTH, IMAGE_MAX_HEIGHT, IMAGE_MAX_WIDTH, radv_limits,
 };
 use super::sync::SYNC_FD;
+use super::view::Borders;
 use super::vk_defs::{
     VK_ERROR_FORMAT_NOT_SUPPORTED, VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT,
     VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
@@ -43,6 +44,7 @@ use super::vk_defs::{
     VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES,
     VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
     VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_PROPERTIES_EXT,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
@@ -65,21 +67,21 @@ use super::vk_defs::{
     VkImageDrmFormatModifierExplicitCreateInfoEXT, VkImageDrmFormatModifierListCreateInfoEXT,
     VkImageFormatProperties, VkImageFormatProperties2, VkImageTiling, VkImageType,
     VkImageUsageFlags, VkInstance, VkMemoryHeap, VkMemoryType, VkPhysicalDevice,
-    VkPhysicalDeviceDepthStencilResolveProperties, VkPhysicalDeviceDrmPropertiesEXT,
-    VkPhysicalDeviceExternalBufferInfo, VkPhysicalDeviceExternalFenceInfo,
-    VkPhysicalDeviceExternalImageFormatInfo, VkPhysicalDeviceExternalSemaphoreInfo,
-    VkPhysicalDeviceFeatures, VkPhysicalDeviceFeatures2, VkPhysicalDeviceGroupProperties,
-    VkPhysicalDeviceIDProperties, VkPhysicalDeviceImageDrmFormatModifierInfoEXT,
-    VkPhysicalDeviceImageFormatInfo2, VkPhysicalDeviceLimits,
-    VkPhysicalDeviceMaintenance3Properties, VkPhysicalDeviceMaintenance5Properties,
-    VkPhysicalDeviceMemoryProperties, VkPhysicalDeviceMemoryProperties2,
-    VkPhysicalDeviceMultiviewProperties, VkPhysicalDevicePointClippingProperties,
-    VkPhysicalDeviceProperties, VkPhysicalDeviceProperties2,
-    VkPhysicalDeviceProtectedMemoryProperties, VkPhysicalDeviceRobustness2PropertiesKHR,
-    VkPhysicalDeviceSparseImageFormatInfo2, VkPhysicalDeviceSubgroupProperties,
-    VkQueueFamilyProperties, VkQueueFamilyProperties2, VkResult, VkSampleCountFlagBits,
-    VkSemaphoreTypeCreateInfo, VkSparseImageFormatProperties, VkSparseImageFormatProperties2,
-    VkStructureType,
+    VkPhysicalDeviceCustomBorderColorPropertiesEXT, VkPhysicalDeviceDepthStencilResolveProperties,
+    VkPhysicalDeviceDrmPropertiesEXT, VkPhysicalDeviceExternalBufferInfo,
+    VkPhysicalDeviceExternalFenceInfo, VkPhysicalDeviceExternalImageFormatInfo,
+    VkPhysicalDeviceExternalSemaphoreInfo, VkPhysicalDeviceFeatures, VkPhysicalDeviceFeatures2,
+    VkPhysicalDeviceGroupProperties, VkPhysicalDeviceIDProperties,
+    VkPhysicalDeviceImageDrmFormatModifierInfoEXT, VkPhysicalDeviceImageFormatInfo2,
+    VkPhysicalDeviceLimits, VkPhysicalDeviceMaintenance3Properties,
+    VkPhysicalDeviceMaintenance5Properties, VkPhysicalDeviceMemoryProperties,
+    VkPhysicalDeviceMemoryProperties2, VkPhysicalDeviceMultiviewProperties,
+    VkPhysicalDevicePointClippingProperties, VkPhysicalDeviceProperties,
+    VkPhysicalDeviceProperties2, VkPhysicalDeviceProtectedMemoryProperties,
+    VkPhysicalDeviceRobustness2PropertiesKHR, VkPhysicalDeviceSparseImageFormatInfo2,
+    VkPhysicalDeviceSubgroupProperties, VkQueueFamilyProperties, VkQueueFamilyProperties2,
+    VkResult, VkSampleCountFlagBits, VkSemaphoreTypeCreateInfo, VkSparseImageFormatProperties,
+    VkSparseImageFormatProperties2, VkStructureType,
 };
 use super::{Shared, advert};
 
@@ -283,6 +285,14 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
                 let mut v: VkPhysicalDeviceDepthStencilResolveProperties = core::mem::zeroed();
                 v.supportedDepthResolveModes = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
                 v.supportedStencilResolveModes = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+                put(s, v);
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_PROPERTIES_EXT => {
+                // Every slot of the border colour table.
+                let mut v: VkPhysicalDeviceCustomBorderColorPropertiesEXT = core::mem::zeroed();
+                if advert::shown(advert::BORDERS) {
+                    v.maxCustomBorderColorSamplers = Borders::SLOTS.into();
+                }
                 put(s, v);
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_PROPERTIES_KHR => {

@@ -343,6 +343,7 @@ fn blit_sampler(linear: bool) -> Sampler {
         max_lod: 0,
         lod_bias: 0,
         border_color_type: r::SQ_TEX_BORDER_COLOR_TRANS_BLACK,
+        border_color_ptr: 0,
     }
 }
 

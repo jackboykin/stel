@@ -5,6 +5,8 @@
 //! `radv_buffer_view.c`, `radv_sampler.c`), cited at each; the encodings are
 //! the core's.
 
+use std::sync::MutexGuard;
+
 use stel_core::gc::v12_0_cb::ColorEncoding;
 use stel_core::gc::v12_0_regs as r;
 use stel_core::gc::v12_0_rsrc::{
@@ -17,27 +19,31 @@ use super::device::Device;
 use super::format_defs::{Format, format};
 use super::handle::{dispatchable, drop_handle, handle, new_handle};
 use super::instance::find_in_chain;
+use super::memory::{Chunk, write_words};
 use super::physical::color_encoding;
 use super::resource::{Buffer, Image};
 use super::vk_defs::{
-    VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK, VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE,
-    VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK, VK_BORDER_COLOR_INT_OPAQUE_BLACK,
+    VK_BORDER_COLOR_FLOAT_CUSTOM_EXT, VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK,
+    VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE, VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK,
+    VK_BORDER_COLOR_INT_CUSTOM_EXT, VK_BORDER_COLOR_INT_OPAQUE_BLACK,
     VK_BORDER_COLOR_INT_OPAQUE_WHITE, VK_COMPARE_OP_ALWAYS, VK_COMPARE_OP_EQUAL,
     VK_COMPARE_OP_GREATER, VK_COMPARE_OP_GREATER_OR_EQUAL, VK_COMPARE_OP_LESS,
     VK_COMPARE_OP_LESS_OR_EQUAL, VK_COMPARE_OP_NOT_EQUAL, VK_COMPONENT_SWIZZLE_A,
     VK_COMPONENT_SWIZZLE_B, VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_ONE,
     VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_ZERO, VK_ERROR_FEATURE_NOT_PRESENT,
-    VK_ERROR_FORMAT_NOT_SUPPORTED, VK_FILTER_LINEAR, VK_FILTER_NEAREST, VK_IMAGE_VIEW_TYPE_CUBE,
-    VK_IMAGE_VIEW_TYPE_CUBE_ARRAY, VK_REMAINING_MIP_LEVELS,
+    VK_ERROR_FORMAT_NOT_SUPPORTED, VK_ERROR_TOO_MANY_OBJECTS, VK_FILTER_LINEAR, VK_FILTER_NEAREST,
+    VK_IMAGE_VIEW_TYPE_CUBE, VK_IMAGE_VIEW_TYPE_CUBE_ARRAY, VK_REMAINING_MIP_LEVELS,
     VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
     VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT,
     VK_SAMPLER_MIPMAP_MODE_LINEAR, VK_SAMPLER_REDUCTION_MODE_MAX, VK_SAMPLER_REDUCTION_MODE_MIN,
     VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE,
+    VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT,
     VK_STRUCTURE_TYPE_SAMPLER_REDUCTION_MODE_CREATE_INFO, VK_SUCCESS, VK_WHOLE_SIZE,
-    VkAllocationCallbacks, VkBufferView, VkBufferViewCreateInfo, VkComponentMapping,
+    VkAllocationCallbacks, VkBorderColor, VkBufferView, VkBufferViewCreateInfo, VkComponentMapping,
     VkComponentSwizzle, VkDevice, VkImage, VkImageView, VkImageViewCreateInfo, VkImageViewType,
-    VkResult, VkSampler, VkSamplerCreateInfo, VkSamplerReductionMode,
-    VkSamplerReductionModeCreateInfo, VkSamplerYcbcrConversion, VkSamplerYcbcrConversionCreateInfo,
+    VkResult, VkSampler, VkSamplerCreateInfo, VkSamplerCustomBorderColorCreateInfoEXT,
+    VkSamplerReductionMode, VkSamplerReductionModeCreateInfo, VkSamplerYcbcrConversion,
+    VkSamplerYcbcrConversionCreateInfo,
 };
 
 pub(crate) struct ImageView {
@@ -60,6 +66,49 @@ pub(crate) struct BufferView {
 
 pub(crate) struct Sampler {
     pub desc: [u32; SQ_IMG_SAMP_DWORDS],
+    /// Its colour's slot in the border colour table, if it gave one.
+    pub border: Option<u16>,
+}
+
+/// The border colours samplers gave themselves: a table in the device's
+/// memory that the queue's preamble points the card at, 16 bytes a colour,
+/// and which of its slots are held. A sampler names its slot in 12 bits.
+#[derive(Default)]
+pub(crate) struct Borders {
+    pub table: Option<Chunk>,
+    /// Slots never held start here; ones given back wait in `free`.
+    fresh: u16,
+    free: Vec<u16>,
+}
+
+impl Borders {
+    pub(crate) const SLOTS: u16 = 1 << 12;
+    pub(crate) const BYTES: u64 = Self::SLOTS as u64 * 16;
+
+    /// Hold a slot: one given back before one never held, and nothing
+    /// when every slot is held.
+    fn slot(&mut self) -> Option<u16> {
+        self.free.pop().or_else(|| {
+            let fresh = self.fresh;
+            (fresh < Self::SLOTS).then(|| {
+                self.fresh += 1;
+                fresh
+            })
+        })
+    }
+
+    /// Hold a slot and put `colour` in it.
+    fn take(&mut self, colour: [u32; 4]) -> Option<u16> {
+        let cpu = self.table.as_ref()?.cpu;
+        let slot = self.slot()?;
+        // SAFETY: the slot's 16 bytes lie in the table's `BYTES`.
+        unsafe { write_words(cpu.add(usize::from(slot) * 16), &colour) };
+        Some(slot)
+    }
+
+    fn give(&mut self, slot: u16) {
+        self.free.push(slot);
+    }
 }
 
 /// A view's component mapping applied to its format's own swizzle
@@ -251,6 +300,7 @@ pub(crate) fn sampler(
     s: &VkSamplerCreateInfo,
     reduction: VkSamplerReductionMode,
     conformant: bool,
+    slot: Option<u16>,
 ) -> rsrc::Sampler {
     let wrap = |m| match m {
         VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT => r::SQ_TEX_MIRROR,
@@ -281,19 +331,16 @@ pub(crate) fn sampler(
         VK_COMPARE_OP_ALWAYS => r::SQ_TEX_DEPTH_COMPARE_ALWAYS,
         _ => r::SQ_TEX_DEPTH_COMPARE_NEVER,
     };
-    // The border colour only matters when some coordinate clamps to it.
     let modes = [s.addressModeU, s.addressModeV, s.addressModeW];
-    let border = if modes.contains(&VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER) {
-        s.borderColor
-    } else {
-        VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK
-    };
-    let border_color_type = match border {
+    let border_color_type = match border_of(s) {
         VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK | VK_BORDER_COLOR_INT_OPAQUE_BLACK => {
             r::SQ_TEX_BORDER_COLOR_OPAQUE_BLACK
         }
         VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE | VK_BORDER_COLOR_INT_OPAQUE_WHITE => {
             r::SQ_TEX_BORDER_COLOR_OPAQUE_WHITE
+        }
+        VK_BORDER_COLOR_FLOAT_CUSTOM_EXT | VK_BORDER_COLOR_INT_CUSTOM_EXT => {
+            r::SQ_TEX_BORDER_COLOR_REGISTER
         }
         _ => r::SQ_TEX_BORDER_COLOR_TRANS_BLACK,
     };
@@ -321,6 +368,18 @@ pub(crate) fn sampler(
         max_lod: lod_fixed(s.maxLod),
         lod_bias: lod_fixed(s.mipLodBias),
         border_color_type,
+        border_color_ptr: slot.map_or(0, u32::from),
+    }
+}
+
+/// The border colour a sampler reads: only one that clamps some coordinate
+/// to its border reads any.
+fn border_of(s: &VkSamplerCreateInfo) -> VkBorderColor {
+    let modes = [s.addressModeU, s.addressModeV, s.addressModeW];
+    if modes.contains(&VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER) {
+        s.borderColor
+    } else {
+        VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK
     }
 }
 
@@ -340,24 +399,52 @@ pub(crate) unsafe extern "system" fn create_sampler(
         .map_or(VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE, |c| {
             (*c.cast::<VkSamplerReductionModeCreateInfo>()).reductionMode
         });
-        let conformant = dispatchable::<Device>(h)
-            .shared
-            .props
-            .gc
-            .conformant_trunc_coord;
-        let desc = rsrc::sampler(&sampler(info, reduction, conformant));
-        *out = new_handle(Sampler { desc });
+        let dev = dispatchable::<Device>(h);
+        let conformant = dev.shared.props.gc.conformant_trunc_coord;
+        // A colour of the sampler's own takes a slot of the table, the
+        // four words as they are given, floats and integers alike.
+        let custom = matches!(
+            border_of(info),
+            VK_BORDER_COLOR_FLOAT_CUSTOM_EXT | VK_BORDER_COLOR_INT_CUSTOM_EXT
+        );
+        let colour = find_in_chain(
+            info.pNext as *mut _,
+            VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT,
+        )
+        .filter(|_| custom)
+        .map(|c| {
+            (*c.cast::<VkSamplerCustomBorderColorCreateInfoEXT>())
+                .customBorderColor
+                .uint32
+        });
+        let border = match colour {
+            Some(colour) => match borders(dev).take(colour) {
+                Some(slot) => Some(slot),
+                None => return VK_ERROR_TOO_MANY_OBJECTS,
+            },
+            None => None,
+        };
+        let desc = rsrc::sampler(&sampler(info, reduction, conformant, border));
+        *out = new_handle(Sampler { desc, border });
     }
     VK_SUCCESS
 }
 
+fn borders(dev: &Device) -> MutexGuard<'_, Borders> {
+    dev.borders.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub(crate) unsafe extern "system" fn destroy_sampler(
-    _h: VkDevice,
+    h: VkDevice,
     s: VkSampler,
     _alloc: *const VkAllocationCallbacks,
 ) {
-    // SAFETY: this driver's sampler.
-    unsafe { drop_handle::<Sampler>(s) };
+    // SAFETY: this driver's device and sampler.
+    unsafe {
+        if let Some(slot) = drop_handle::<Sampler>(s).and_then(|s| s.border) {
+            borders(dispatchable::<Device>(h)).give(slot);
+        }
+    }
 }
 
 /// `samplerYcbcrConversion` is not offered, so no conversion is ever asked
@@ -426,18 +513,18 @@ mod tests {
         s.borderColor = VK_BORDER_COLOR_INT_OPAQUE_WHITE;
         s.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         let avg = VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE;
-        let a = sampler(&s, avg, false);
+        let a = sampler(&s, avg, false, None);
         assert_eq!(a.max_aniso_ratio, 4);
         assert_eq!(a.mag_filter, r::SQ_TEX_XY_FILTER_ANISO_BILINEAR);
         assert_eq!(a.min_filter, r::SQ_TEX_XY_FILTER_ANISO_POINT);
         assert_eq!(a.border_color_type, r::SQ_TEX_BORDER_COLOR_TRANS_BLACK);
         assert_eq!(a.depth_compare, r::SQ_TEX_DEPTH_COMPARE_NEVER);
         assert_eq!(a.clamp[2], r::SQ_TEX_CLAMP_LAST_TEXEL);
-        assert!(!a.trunc_coord && sampler(&s, avg, true).trunc_coord);
+        assert!(!a.trunc_coord && sampler(&s, avg, true, None).trunc_coord);
         s.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
         s.magFilter = VK_FILTER_NEAREST;
         s.anisotropyEnable = 0;
-        let b = sampler(&s, VK_SAMPLER_REDUCTION_MODE_MAX, false);
+        let b = sampler(&s, VK_SAMPLER_REDUCTION_MODE_MAX, false, None);
         assert_eq!(b.border_color_type, r::SQ_TEX_BORDER_COLOR_OPAQUE_WHITE);
         assert_eq!(b.mag_filter, r::SQ_TEX_XY_FILTER_POINT);
         assert_eq!(b.filter_mode, r::SQ_IMG_FILTER_MODE_MAX);
@@ -556,5 +643,18 @@ mod tests {
         };
         assert_eq!(v.sampled, rsrc::image(&expect));
         assert_ne!(unorm.img, f.img, "the view's format, not the image's");
+    }
+    /// Slots go out in order, one given back goes out again before a new
+    /// one, and the table's 4096 are all there are.
+    #[test]
+    fn border_slots_are_held_once_each() {
+        let mut b = Borders::default();
+        assert_eq!((b.slot(), b.slot(), b.slot()), (Some(0), Some(1), Some(2)));
+        b.give(1);
+        assert_eq!((b.slot(), b.slot()), (Some(1), Some(3)));
+        let rest = (4..Borders::SLOTS).all(|n| b.slot() == Some(n));
+        assert!(rest && b.slot().is_none());
+        b.give(4095);
+        assert_eq!((b.slot(), b.slot()), (Some(4095), None));
     }
 }

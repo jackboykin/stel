@@ -26,6 +26,8 @@ use super::preamble_defs as mesa;
 pub(crate) struct Env {
     pub gc: GcTopology,
     pub rings_va: u64,
+    /// The border colour table, 256 bytes aligned; zero is no table.
+    pub borders_va: u64,
 }
 
 type Build = fn(&mut Vec<u32>, &Env) -> Result<(), Error>;
@@ -109,7 +111,15 @@ fn shadowing(words: &mut Vec<u32>, _: &Env) -> Result<(), Error> {
 /// `CONTEXT_CONTROL` without shadowing (here `shadowing`), and that layout
 /// for the backends mesa was run with.
 fn graphics(words: &mut Vec<u32>, env: &Env) -> Result<(), Error> {
-    set_regs(words, mesa::GRAPHICS.regs)?;
+    let mut regs = mesa::GRAPHICS.regs.to_vec();
+    for (name, _, v) in &mut regs {
+        *v = match *name {
+            "TA_BC_BASE_ADDR" => (env.borders_va >> 8) as u32,
+            "TA_BC_BASE_ADDR_HI" => (env.borders_va >> 40) as u32,
+            _ => *v,
+        };
+    }
+    set_regs(words, &regs)?;
     pixel_pipe_stat(words, env.gc.num_rb_pipes)
 }
 
@@ -263,6 +273,7 @@ mod tests {
         let words = build(&Env {
             gc,
             rings_va: mesa::RING_VA,
+            borders_va: 0,
         })
         .unwrap();
         let (regs, other) = decode(&words);
@@ -302,9 +313,25 @@ mod tests {
         let words = build(&Env {
             gc: navi48().gc,
             rings_va: mesa::RING_VA,
+            borders_va: 0,
         })
         .unwrap();
         assert_eq!(words[..3], [0xc001_2800, 0x8101_8002, 0x8101_8003]);
+    }
+
+    /// The border colour table's address in 256-byte units, its low 32
+    /// bits and what is above them (`ac_cmdbuf.c`).
+    #[test]
+    fn the_preamble_points_the_card_at_the_border_colours() {
+        let words = build(&Env {
+            gc: navi48().gc,
+            rings_va: mesa::RING_VA,
+            borders_va: 0x8012_3456_7800,
+        })
+        .unwrap();
+        let (regs, _) = decode(&words);
+        assert_eq!(regs.get(&0x28080), Some(&0x1234_5678));
+        assert_eq!(regs.get(&0x28084), Some(&0x80));
     }
 
     /// For 4 shader engines, by mesa's rule worked by hand: 1400 KiB per

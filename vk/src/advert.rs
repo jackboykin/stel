@@ -11,6 +11,7 @@ use std::sync::OnceLock;
 
 use super::vk_defs::{
     FEATURE_STRUCTS, VK_ERROR_EXTENSION_NOT_PRESENT, VK_ERROR_FEATURE_NOT_PRESENT,
+    VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME, VK_EXT_CUSTOM_BORDER_COLOR_SPEC_VERSION,
     VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME, VK_EXT_DEPTH_CLIP_ENABLE_SPEC_VERSION,
     VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME, VK_EXT_EXTENDED_DYNAMIC_STATE_SPEC_VERSION,
     VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_SPEC_VERSION,
@@ -46,6 +47,7 @@ use super::vk_defs::{
     VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_SWAPCHAIN_SPEC_VERSION,
     VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME, VK_KHR_TIMELINE_SEMAPHORE_SPEC_VERSION,
     VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME, VK_KHR_WAYLAND_SURFACE_SPEC_VERSION,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT,
@@ -55,9 +57,10 @@ use super::vk_defs::{
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_KHR,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES, VkBaseOutStructure, VkBool32,
-    VkDeviceCreateInfo, VkExtensionProperties, VkPhysicalDeviceDepthClipEnableFeaturesEXT,
-    VkPhysicalDeviceDynamicRenderingFeatures, VkPhysicalDeviceExtendedDynamicStateFeaturesEXT,
-    VkPhysicalDeviceFeatures, VkPhysicalDeviceFeatures2, VkPhysicalDeviceMaintenance5Features,
+    VkDeviceCreateInfo, VkExtensionProperties, VkPhysicalDeviceCustomBorderColorFeaturesEXT,
+    VkPhysicalDeviceDepthClipEnableFeaturesEXT, VkPhysicalDeviceDynamicRenderingFeatures,
+    VkPhysicalDeviceExtendedDynamicStateFeaturesEXT, VkPhysicalDeviceFeatures,
+    VkPhysicalDeviceFeatures2, VkPhysicalDeviceMaintenance5Features,
     VkPhysicalDeviceMultiviewFeatures, VkPhysicalDeviceRobustness2FeaturesKHR,
     VkPhysicalDeviceScalarBlockLayoutFeatures, VkPhysicalDeviceTimelineSemaphoreFeatures, VkResult,
     VkStructureType,
@@ -83,6 +86,8 @@ fn on(status: Status) -> VkBool32 {
 const VULKAN_1_1: Status = Unproven;
 
 pub(crate) const MULTIVIEW: Status = Proven;
+/// Samplers with border colours of their own.
+pub(crate) const BORDERS: Status = Proven;
 
 pub(crate) fn api_version() -> u32 {
     if shown(VULKAN_1_1) {
@@ -275,6 +280,11 @@ pub(crate) const DEVICE_EXTENSIONS: &[Extension] = &[
         Unproven,
     ),
     ext(
+        VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME,
+        VK_EXT_CUSTOM_BORDER_COLOR_SPEC_VERSION,
+        BORDERS,
+    ),
+    ext(
         VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME,
         VK_EXT_SCALAR_BLOCK_LAYOUT_SPEC_VERSION,
         Proven,
@@ -359,6 +369,14 @@ fn offered(ty: VkStructureType) -> Option<Vec<VkBool32>> {
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES => {
                 let mut v: VkPhysicalDeviceMaintenance5Features = core::mem::zeroed();
                 v.maintenance5 = on(Unproven);
+                bools(v)
+            }
+            // A sampler's own border colour, four words as they are given:
+            // no format is needed to place them.
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT => {
+                let mut v: VkPhysicalDeviceCustomBorderColorFeaturesEXT = core::mem::zeroed();
+                v.customBorderColors = on(BORDERS);
+                v.customBorderColorWithoutFormat = on(BORDERS);
                 bools(v)
             }
             // A shader's loads and stores go by the offsets and strides its
