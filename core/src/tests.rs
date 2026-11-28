@@ -182,6 +182,18 @@ fn gfx12_page_tables_map_2mib_huge_pdes_and_reject_conflicts() {
 
     space.unmap_blocks(&p, va, 2).unwrap();
     assert_eq!(space.read_pdb0_entry(&p, va).unwrap(), Some(0));
+
+    // A mapping across a gigabyte has a table on each side of it.
+    let far = space.reserve_va(1024).unwrap();
+    assert!(far.is_multiple_of(1 << 30));
+    let edge = far + 511 * BLOCK_SIZE;
+    space
+        .ensure_tables(&p, &mut vram, &mut carver, edge, 2)
+        .unwrap();
+    space.map_block(&p, edge, b0, MemType::Uc).unwrap();
+    space
+        .map_block(&p, edge + BLOCK_SIZE, b1, MemType::Uc)
+        .unwrap();
     space.destroy_in_place(&mut vram, &mut carver);
 }
 
@@ -616,6 +628,12 @@ fn a_refused_call_leaves_nothing_behind() {
         Ok(first)
     );
     dev.unmap_and_free(&mut space, first, 1).unwrap();
+    // Every free block can be had at once.
+    let all = (dev.free_vram_bytes() / BLOCK_SIZE) as u32;
+    let whole = dev.alloc_and_map(&mut space, all, false, MemType::Uc);
+    assert_eq!(whole, Ok(first));
+    assert_eq!(dev.free_vram_bytes(), 0);
+    dev.unmap_and_free(&mut space, first, all).unwrap();
     let queue = dev.create_gfx_queue(&mut space, 0).unwrap();
     assert_eq!(queue.base_va, first);
     dev.destroy_gfx_queue(queue, &mut space).unwrap();

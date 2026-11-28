@@ -556,16 +556,7 @@ impl MesContext {
         pkt.doorbell_offset = doorbell_dword;
 
         let status_off = core::mem::offset_of!(MesResume, api_status);
-        // Queues a resume never reached stay suspended, every process's,
-        // until the card is reset: a scheduler failure, whatever stopped it.
         self.submit_and_poll(p, gmc, PIPE_SCHED, as_bytes(&pkt), status_off)
-            .map_err(|e| match e.kind {
-                ErrorKind::MesTimeout | ErrorKind::MesFailed => e,
-                _ => Error {
-                    kind: ErrorKind::MesFailed,
-                    ..e
-                },
-            })
     }
 
     /// Ask MES to invalidate TLBs for `pasid` on GFXHUB (`hub_id = 0`).
@@ -788,14 +779,15 @@ impl MesContext {
     }
 }
 
+/// Write a frame at dword `at_dw` of a pipe's ring. The ring is one page,
+/// so it wraps as the page does.
 fn write_ring_frame<P: Platform>(
     p: &P,
     ps: &MesPipeState,
     at_dw: u64,
     frame: &[u8; MES_FRAME_BYTES],
 ) {
-    let ring_dw_mask = ((MES_RING_BYTES / 4) - 1) as u64;
-    p.vram_write_bytes(ps.ring_vram.at((at_dw & ring_dw_mask) * 4), frame);
+    p.vram_write_bytes(ps.ring_vram.at(at_dw.wrapping_mul(4)), frame);
 }
 
 fn alloc_pipe<P: Platform>(

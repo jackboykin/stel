@@ -489,8 +489,8 @@ impl PspContext {
         let ring_size_dw = PSP_RING_SIZE / 4;
         let frame_dw = (PSP_RB_FRAME_SIZE as u32) / 4;
         let cur_wptr = rreg32(p, c67);
-        let slot_idx = (cur_wptr % ring_size_dw) / frame_dw;
-        let frame = (slot_idx as u64) * PSP_RB_FRAME_SIZE;
+        // The ring is one page, so a frame past its end wraps as the page does.
+        let frame = u64::from(cur_wptr / frame_dw) * PSP_RB_FRAME_SIZE;
 
         self.fence_seq = self.fence_seq.wrapping_add(1);
         let seq = self.fence_seq;
