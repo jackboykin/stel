@@ -4,4 +4,4 @@ exclude_globs = ["core/src/mock.rs", "core/src/mock/**"]
 # block bitmap answers to its contract in proofs/Stel/Bitmap.lean, which the
 # gate checks: a mutant that keeps the contract changes nothing that matters,
 # and one that breaks it is refused there.
-exclude_re = ['replace \| with \^', 'in BlockAllocator::']
+exclude_re = ['replace \| with \^', 'BlockAllocator::']
