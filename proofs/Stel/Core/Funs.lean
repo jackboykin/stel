@@ -231,27 +231,24 @@ def core_root.mem.BlockAllocator.init
         { total_blocks := i4, free_blocks := i5, bitmap := a2 })
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::mark_used]:
-    Source: 'core/src/mem.rs', lines 227:4-237:5 -/
+    Source: 'core/src/mem.rs', lines 229:4-236:5 -/
 def core_root.mem.BlockAllocator.mark_used
   (self : core_root.mem.BlockAllocator) (block : Std.U32) :
   Result core_root.mem.BlockAllocator
   := do
-  if block >= self.total_blocks
-  then ok self
-  else
-    let i ← block / 64#u32
-    let word_idx ← lift (UScalar.cast .Usize i)
-    let i1 ← block % 64#u32
-    let mask ← 1#u64 <<< i1
-    let i2 ← Array.index_usize self.bitmap word_idx
-    let i3 ← lift (i2 &&& mask)
-    if i3 = 0#u64
-    then
-      let i4 ← lift (i2 ||| mask)
-      let a ← Array.update self.bitmap word_idx i4
-      let i5 ← self.free_blocks - 1#u32
-      ok { self with free_blocks := i5, bitmap := a }
-    else ok self
+  let i ← block / 64#u32
+  let word_idx ← lift (UScalar.cast .Usize i)
+  let i1 ← block % 64#u32
+  let mask ← 1#u64 <<< i1
+  let i2 ← Array.index_usize self.bitmap word_idx
+  let i3 ← lift (i2 &&& mask)
+  if i3 = 0#u64
+  then
+    let i4 ← lift (i2 ||| mask)
+    let a ← Array.update self.bitmap word_idx i4
+    let i5 ← self.free_blocks - 1#u32
+    ok { self with free_blocks := i5, bitmap := a }
+  else ok self
 
 /-- [stel_core::core_root::mem::{stel_core::core_root::mem::BlockAllocator}::reserve_range]: loop body 0:
     Source: 'core/src/mem.rs', lines 134:8-136:9

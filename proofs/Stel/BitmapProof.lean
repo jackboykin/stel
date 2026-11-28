@@ -122,45 +122,39 @@ theorem word_at (a : BlockAllocator) (wi : Usize) (k : Nat)
   simp only [hwv, List.getElem!_eq_getElem?_getD]
   rw [List.getElem?_eq_getElem (by omega)]; rfl
 
-theorem mark_used_spec (a : BlockAllocator) (b : U32) (h : sound a) :
+theorem mark_used_spec (a : BlockAllocator) (b : U32) (h : sound a) (hb : b.val < capacity) :
     mark_used a b ⦃ a' => becomes a a' fun c => free a c ∧ c ≠ b.val ⦄ := by
   unfold mark_used
+  have hcap := h.total
+  unfold capacity at hcap
+  step as ⟨i, hi⟩
+  step as ⟨wi, hwi⟩
+  have hwv : wi.val = b.val / 64 := by rw [hwi, U32.cast_Usize_val_eq, hi]
+  have hbt : b.val < 16384 := hb
+  step as ⟨i1, hi1⟩
+  step as ⟨mask, hmask⟩
+  rw [hi1, bit_val _ (Nat.mod_lt _ (by decide))] at hmask
+  step as ⟨w, hw⟩
+  step as ⟨x, hx⟩
+  rw [word_at a wi b.val hwv (by scalar_tac)] at hw
+  have hfr : free a b.val ↔ x = 0#u64 := by
+    rw [(UScalar.eq_equiv _ _).2 hx, and_bit_eq_zero w mask _ hmask, hw]
+    exact ⟨fun h => h.2, fun h => ⟨hbt, h⟩⟩
   split
-  · rename_i hb
+  · rename_i hx0
+    have hpos : 0 < a.free_blocks.val := by
+      rw [h.count]; exact (Set.ncard_pos (free_finite a)).2 ⟨_, hfr.2 hx0⟩
+    step as ⟨w', hw'⟩
+    step as ⟨bm, hbm⟩
+    step as ⟨fb, hfb⟩
+    refine sound_take a _ b.val h (hfr.2 hx0) rfl (by show fb.val + 1 = _; omega) fun c => ?_
+    rw [hbm, free_set a fb wi w' b.val true hbt hwv (fun j _ => ?_) c]
+    · by_cases hc : c = b.val <;> simp [hc, hfr.2 hx0]
+    · rw [hw', or_bit w mask _ j hmask, hw]
+      by_cases hj : j = b.val % 64 <;> simp [hj]
+  · rename_i hx0
     simp only [WP.spec_ok]
-    exact ⟨h, rfl, fun c => ⟨fun hc => ⟨hc, fun e => by have := h.below c hc; scalar_tac⟩,
-      fun hc => hc.1⟩⟩
-  · rename_i hb
-    have hcap := h.total
-    unfold capacity at hcap
-    step as ⟨i, hi⟩
-    step as ⟨wi, hwi⟩
-    have hwv : wi.val = b.val / 64 := by rw [hwi, U32.cast_Usize_val_eq, hi]
-    have hbt : b.val < 16384 := by scalar_tac
-    step as ⟨i1, hi1⟩
-    step as ⟨mask, hmask⟩
-    rw [hi1, bit_val _ (Nat.mod_lt _ (by decide))] at hmask
-    step as ⟨w, hw⟩
-    step as ⟨x, hx⟩
-    rw [word_at a wi b.val hwv (by scalar_tac)] at hw
-    have hfr : free a b.val ↔ x = 0#u64 := by
-      rw [(UScalar.eq_equiv _ _).2 hx, and_bit_eq_zero w mask _ hmask, hw]
-      exact ⟨fun h => h.2, fun h => ⟨hbt, h⟩⟩
-    split
-    · rename_i hx0
-      have hpos : 0 < a.free_blocks.val := by
-        rw [h.count]; exact (Set.ncard_pos (free_finite a)).2 ⟨_, hfr.2 hx0⟩
-      step as ⟨w', hw'⟩
-      step as ⟨bm, hbm⟩
-      step as ⟨fb, hfb⟩
-      refine sound_take a _ b.val h (hfr.2 hx0) rfl (by show fb.val + 1 = _; omega) fun c => ?_
-      rw [hbm, free_set a fb wi w' b.val true hbt hwv (fun j _ => ?_) c]
-      · by_cases hc : c = b.val <;> simp [hc, hfr.2 hx0]
-      · rw [hw', or_bit w mask _ j hmask, hw]
-        by_cases hj : j = b.val % 64 <;> simp [hj]
-    · rename_i hx0
-      simp only [WP.spec_ok]
-      exact ⟨h, rfl, fun c => ⟨fun hc => ⟨hc, fun e => hx0 (hfr.1 (e ▸ hc))⟩, And.left⟩⟩
+    exact ⟨h, rfl, fun c => ⟨fun hc => ⟨hc, fun e => hx0 (hfr.1 (e ▸ hc))⟩, And.left⟩⟩
 
 theorem count_le (a : BlockAllocator) (h : sound a) : a.free_blocks.val ≤ 16384 := by
   have : (Set.Iio capacity).ncard = 16384 := by
@@ -246,7 +240,7 @@ theorem becomes_take (a s s' : BlockAllocator) (p : Nat → Prop) (k : Nat)
   ⟨hs'.1, hs'.2.1.trans hs.2.1, fun c => (hs'.2.2 c).trans (and_congr_left fun _ => hs.2.2 c)⟩
 
 theorem reserve_range_loop_spec (a : BlockAllocator) (r : core.ops.range.Range U32)
-    (h : sound a) (hr : r.start.val ≤ r.end.val) :
+    (h : sound a) (hr : r.start.val ≤ r.end.val) (hc : r.end.val ≤ capacity) :
     reserve_range_loop r a ⦃ a' =>
       becomes a a' fun c => free a c ∧ ¬(r.start.val ≤ c ∧ c < r.end.val) ⦄ := by
   unfold reserve_range_loop
@@ -261,7 +255,7 @@ theorem reserve_range_loop_spec (a : BlockAllocator) (r : core.ops.range.Range U
     split at hn
     · obtain ⟨rfl, hst⟩ := hn
       simp only
-      step with mark_used_spec s it.start hb.1 as ⟨s', hs'⟩
+      step with mark_used_spec s it.start hb.1 (by unfold capacity at hc ⊢; scalar_tac) as ⟨s', hs'⟩
       have hst : it'.start.val = it.start.val + 1 := hst
       have he2 : it'.end.val = r.end.val := by rw [he', he]
       have he3 : it.end.val = r.end.val := by rw [he]
@@ -347,7 +341,8 @@ theorem reserve_range_spec(a : BlockAllocator) (offset len : U64) (h : sound a) 
     rw [hlast, UScalar.cast_val_eq]
     exact Nat.mod_eq_of_lt (by show _ < 2 ^ 32; omega)
   have hlen : 0 < len.val := by scalar_tac
-  step with reserve_range_loop_spec a ⟨first, last⟩ h (by show first.val ≤ last.val; omega) as ⟨a', hb⟩
+  step with reserve_range_loop_spec a ⟨first, last⟩ h (by show first.val ≤ last.val; omega)
+    (by show last.val ≤ capacity; unfold capacity; omega) as ⟨a', hb⟩
   obtain ⟨hs, ht, hc⟩ := hb
   refine ⟨hs, ht, fun c => (hc c).trans (and_congr_right fun hfc => not_congr ?_)⟩
   have hct := h.below c hfc
@@ -530,6 +525,7 @@ theorem alloc_contiguous_loop_spec (a : BlockAllocator) (h : sound a) (n : U32) 
           step as ⟨i2, hi2⟩
           rw [mark_loops_eq]
           step with reserve_range_loop_spec a ⟨rs1, i2⟩ h (by show rs1.val ≤ i2.val; omega)
+            (by show i2.val ≤ capacity; unfold capacity; omega)
             as ⟨a', hb'⟩
           refine ⟨fun c h1 h2 => hrun' c (by omega) (by omega), ?_⟩
           simpa [hi2] using hb'

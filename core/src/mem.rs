@@ -224,10 +224,9 @@ impl BlockAllocator {
         (self.bitmap[word_idx] & mask) != 0
     }
 
+    /// A block at or past the total is never free, so marking it changes
+    /// nothing; one past the bitmap is never asked for.
     fn mark_used(&mut self, block: u32) {
-        if block >= self.total_blocks {
-            return;
-        }
         let word_idx = (block / 64) as usize;
         let mask = 1u64 << (block % 64);
         if self.bitmap[word_idx] & mask == 0 {
