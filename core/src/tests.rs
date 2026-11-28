@@ -148,6 +148,7 @@ fn gfx12_page_tables_map_2mib_huge_pdes_and_reject_conflicts() {
 
     let gmc = GmcConfig {
         fb_offset: MOCK_FB_OFFSET,
+        vram_size: MOCK_VRAM_BYTES as u64,
         ..Default::default()
     };
     let mut space = AddressSpace::init(&p, &gmc, &mut vram, &mut carver, 7).unwrap();
@@ -198,6 +199,24 @@ fn gfx12_page_tables_map_2mib_huge_pdes_and_reject_conflicts() {
     space.destroy_in_place(&mut vram, &mut carver);
 }
 
+/// A physical address has a place in vram from the first byte of vram to
+/// its last, and nowhere else: a table entry read back as garbage leads
+/// nowhere.
+#[test]
+fn only_an_address_in_vram_has_a_place_in_vram() {
+    let gmc = GmcConfig {
+        fb_offset: MOCK_FB_OFFSET,
+        vram_size: MOCK_VRAM_BYTES as u64,
+        ..Default::default()
+    };
+    let end = MOCK_FB_OFFSET + MOCK_VRAM_BYTES as u64;
+    assert_eq!(gmc.phys_to_vram(MOCK_FB_OFFSET - 1), None);
+    assert_eq!(gmc.phys_to_vram(MOCK_FB_OFFSET), Some(0));
+    assert_eq!(gmc.phys_to_vram(end - 1), Some(MOCK_VRAM_BYTES as u64 - 1));
+    assert_eq!(gmc.phys_to_vram(end), None);
+    assert_eq!(gmc.phys_to_vram(0x0000_ffff_ffff_f000), None);
+}
+
 #[test]
 fn an_address_space_reuses_the_va_it_unmapped() {
     let p = MockPlatform::new(false, false);
@@ -207,6 +226,7 @@ fn an_address_space_reuses_the_va_it_unmapped() {
     let mut carver = PageCarver::new();
     let gmc = GmcConfig {
         fb_offset: MOCK_FB_OFFSET,
+        vram_size: MOCK_VRAM_BYTES as u64,
         ..Default::default()
     };
     let mut space = AddressSpace::init(&p, &gmc, &mut vram, &mut carver, 7).unwrap();

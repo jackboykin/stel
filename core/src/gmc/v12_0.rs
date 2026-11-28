@@ -42,9 +42,12 @@ impl GmcConfig {
         self.fb_offset + vram_offset
     }
 
+    /// Where in vram a physical address is, if it is in vram.
     #[inline]
-    pub const fn phys_to_vram(&self, phys_addr: u64) -> Option<u64> {
-        phys_addr.checked_sub(self.fb_offset)
+    pub fn phys_to_vram(&self, phys_addr: u64) -> Option<u64> {
+        phys_addr
+            .checked_sub(self.fb_offset)
+            .filter(|&at| at < self.vram_size)
     }
 }
 
