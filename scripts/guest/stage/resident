@@ -1,0 +1,18 @@
+# A guest stage: stel stays bound, as on a host that keeps it. A suspend is
+# refused while it holds the card, and the guest then powers off with stel
+# still bound, so its shutdown runs; what that reports follows the stage's
+# status in the serial log.
+dmesg -c > /dev/null
+insmod /stel.ko || exit 1
+sleep 2
+bad=0
+if echo freeze > /sys/power/state; then
+  echo "resident: a suspend went ahead"
+  bad=1
+fi
+dmesg | grep -q "the card cannot suspend yet" || {
+  echo "resident: no refusal from stel"
+  bad=1
+}
+dmesg | grep -E 'BUG:|WARNING:|INFO:|Oops|KASAN|possible circular|possible recursive|inconsistent lock|probe of .* failed' && bad=1
+exit "$bad"

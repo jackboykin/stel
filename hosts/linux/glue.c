@@ -1044,17 +1044,33 @@ static void stel_remove(struct pci_dev *pdev)
 		drm_atomic_helper_shutdown(&sd->drm);
 	pci_free_irq_vectors(pdev);
 	stel_card_shut_down(sd->card);
+	drm_info(&sd->drm, "stel: card down\n");
 }
 
 /* Only the card that has been run: navi 48. */
 static const struct pci_device_id stel_ids[] = {{PCI_DEVICE(PCI_VENDOR_ID_ATI, 0x7550)}, {}};
 MODULE_DEVICE_TABLE(pci, stel_ids);
 
+/*
+ * The card's state does not survive a suspend, and stel cannot yet bring it
+ * back after one, so a system suspend is refused while stel holds the card.
+ */
+static int stel_suspend(struct device *dev)
+{
+	dev_err(dev, "stel: the card cannot suspend yet; unload stel to suspend\n");
+	return -EBUSY;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(stel_pm, stel_suspend, NULL);
+
 static struct pci_driver stel_pci_driver = {
 	.name = "stel",
 	.id_table = stel_ids,
 	.probe = stel_probe,
 	.remove = stel_remove,
+	/* A reboot leaves the card quiet, as an unload does. */
+	.shutdown = stel_remove,
+	.driver.pm = pm_sleep_ptr(&stel_pm),
 };
 module_pci_driver(stel_pci_driver);
 
