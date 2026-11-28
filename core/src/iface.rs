@@ -350,21 +350,24 @@ impl<P: Platform> Interface for Local<P> {
         // process's own indirect buffers can forge it. It speaks only for that
         // process's work; the core never trusts it for memory reclamation or
         // cross-process isolation.
-        let fence_vram = self
+        let (ring, _) = self
             .queues
-            .get(queue.id as usize)
-            .and_then(Option::as_ref)
-            .map(|(r, _)| r.queue().fence_vram())
+            .get_mut(queue.id as usize)
+            .and_then(Option::as_mut)
             .ok_or(ErrorKind::InvalidArgument.at("queue id", 0u8, queue.id))?;
-        // No interrupts under this host: poll every 20 us.
-        let steps = (timeout_ns / 20_000).max(1);
-        for _ in 0..steps {
-            if self.dev.platform().vram_read64(fence_vram) >= value {
-                return Ok(true);
+        // No interrupts under this host: poll every 20 us, and watch the
+        // queue after each millisecond of polling. A poll takes at least its
+        // 20 us, so a hang is never judged sooner than it is.
+        for _ in 0..timeout_ns.div_ceil(1_000_000) {
+            for _ in 0..50 {
+                if ring.completed(self.dev.platform()) >= value {
+                    return Ok(true);
+                }
+                self.dev.platform().delay_us(20);
             }
-            self.dev.platform().delay_us(20);
+            self.dev.watch(ring, 1)?;
         }
-        Ok(self.dev.platform().vram_read64(fence_vram) >= value)
+        Ok(ring.completed(self.dev.platform()) >= value)
     }
 
     fn flush_hdp(&mut self) -> Result<(), Error> {

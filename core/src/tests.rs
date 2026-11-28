@@ -18,7 +18,7 @@ use super::mock::{
     MOCK_FB_OFFSET, MOCK_METRICS_COUNTER, MOCK_VRAM_BYTES, MockPlatform, NAVI48_DISCOVERY, vram_at,
 };
 use super::platform::Platform;
-use super::pm4::{Pm4Builder, Ring};
+use super::pm4::{HANG_MS, Pm4Builder, Ring};
 use super::props::{DeviceProps, IpVersion};
 use super::psp::gfx_if_defs::{
     GFX_FW_TYPE_CP_MES, GFX_FW_TYPE_CP_MES_KIQ, GFX_FW_TYPE_IMU_D, GFX_FW_TYPE_IMU_I,
@@ -683,6 +683,59 @@ fn an_ended_device_hands_nothing_out_and_asks_nothing_of_the_card() {
     assert!(dev.platform().trace() == written, "the card was written");
 
     dev.shutdown().unwrap();
+}
+
+/// A queue has hung once its fence has stood still with work behind it for
+/// `HANG_MS`, counted from the first watch that found it there, and the
+/// device then ends. One at rest, or moving however slowly, never has.
+#[test]
+fn a_queue_hangs_only_when_its_fence_stands_still_with_work_behind_it() {
+    let mut dev = Device::bring_up(MockPlatform::new(false, false)).unwrap();
+    dev.platform().hold_queues();
+    let mut space = dev.create_address_space().unwrap();
+    let mut ring = Ring::new(dev.create_gfx_queue(&mut space, 0).unwrap());
+    let kind = |r: Result<bool, Error>| r.map_err(|e| e.kind);
+
+    assert_eq!(kind(dev.watch(&mut ring, u32::MAX)), Ok(false));
+    for _ in 0..3 {
+        dev.submit(&mut ring, &[]).unwrap();
+        assert_eq!(kind(dev.watch(&mut ring, u32::MAX)), Ok(true));
+        assert_eq!(kind(dev.watch(&mut ring, HANG_MS - 1)), Ok(true));
+        dev.platform().run_gpu();
+    }
+    assert_eq!(kind(dev.watch(&mut ring, u32::MAX)), Ok(false));
+
+    dev.submit(&mut ring, &[]).unwrap();
+    assert_eq!(kind(dev.watch(&mut ring, u32::MAX)), Ok(true));
+    for _ in 0..3 {
+        assert_eq!(kind(dev.watch(&mut ring, 500)), Ok(true));
+    }
+    assert_eq!(kind(dev.watch(&mut ring, HANG_MS - 1501)), Ok(true));
+    assert!(!dev.ended());
+    assert_eq!(kind(dev.watch(&mut ring, 1)), Err(ErrorKind::QueueTimeout));
+    assert!(dev.ended());
+    assert_eq!(kind(dev.watch(&mut ring, 1)), Err(ErrorKind::Lost));
+
+    dev.destroy_address_space(space);
+    dev.shutdown().unwrap();
+}
+
+/// A wait in the process itself watches the queue it waits on, so a queue
+/// hung with no fault ends the wait and the device rather than holding it.
+#[test]
+fn a_wait_on_a_hung_queue_ends_the_device() {
+    let dev = Device::bring_up(MockPlatform::new(false, false)).unwrap();
+    dev.platform().hold_queues();
+    let mut card = Local::from_device(dev).unwrap();
+    let queue = card.create_queue().unwrap();
+    let seq = card.submit(&queue, &[]).unwrap();
+    let waited = card.wait(&queue, seq, 3_000_000_000);
+    assert_eq!(waited.map_err(|e| e.kind), Err(ErrorKind::QueueTimeout));
+    assert!(card.device().ended());
+    assert_eq!(
+        card.close().map(drop).map_err(|e| e.kind),
+        Err(ErrorKind::Lost)
+    );
 }
 
 #[test]

@@ -330,6 +330,16 @@ impl<P: Platform> Device<P> {
         ring.submit(&self.platform, self.hdp, ibs)
     }
 
+    /// Tell the core `elapsed_ms` passed since `ring` was last watched:
+    /// whether work is still outstanding on it. A queue whose fence stands
+    /// still with work behind it for `HANG_MS` has hung, which ends the
+    /// device, since only a reset takes a queue back from the card.
+    pub fn watch(&mut self, ring: &mut Ring, elapsed_ms: u32) -> Result<bool, Error> {
+        self.live()?;
+        ring.watch(&self.platform, elapsed_ms)
+            .map_err(|e| self.end(e))
+    }
+
     pub fn read_metrics(&mut self) -> Result<SmuMetrics, Error> {
         let smu =
             self.smu
@@ -369,12 +379,12 @@ impl<P: Platform> Device<P> {
     }
 
     /// Whether the device has ended: the scheduler refused a command or
-    /// never answered one, or the core found the card's memory or its own
-    /// books not as it left them. What the gpu can still reach is then
-    /// unknown, so nothing is ever handed out again: every call that would
-    /// hand something out, or ask the card for anything, is refused until
-    /// the host resets the card. What is given back to an ended device is
-    /// simply never reused.
+    /// never answered one, a queue hung (`watch`), or the core found the
+    /// card's memory or its own books not as it left them. What the gpu can
+    /// still reach is then unknown, so nothing is ever handed out again:
+    /// every call that would hand something out, or ask the card for
+    /// anything, is refused until the host resets the card. What is given
+    /// back to an ended device is simply never reused.
     pub fn ended(&self) -> bool {
         self.mes.as_ref().is_none_or(MesContext::ended)
     }

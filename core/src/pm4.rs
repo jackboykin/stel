@@ -412,6 +412,11 @@ pub struct IndirectBuffer {
 
 const RING_INFLIGHT: usize = 64;
 
+/// How long a queue's fence may stand still with work behind it before the
+/// queue is judged hung: amdgpu's default for every queue
+/// (`amdgpu_device_get_job_timeout_settings`, amdgpu_device.c:3581-3583).
+pub const HANG_MS: u32 = 2000;
+
 /// Fixed ring unit size in dwords: `[IB|NOP4, IB|NOP4, RELEASE_MEM|NOP8]`.
 ///
 /// `UNIT_DWORDS` divides `GFX_RING_BYTES / 4`, so every packet boundary of any
@@ -451,6 +456,9 @@ pub struct Ring {
     wptr: u64,
     seq: u64,
     ends: [u64; RING_INFLIGHT],
+    /// The fence value the last watch found with work behind it, and how
+    /// long it has stood there since the first watch that found it.
+    still: Option<(u64, u32)>,
 }
 
 impl Ring {
@@ -460,6 +468,7 @@ impl Ring {
             wptr: 0,
             seq: 0,
             ends: [0; RING_INFLIGHT],
+            still: None,
         }
     }
 
@@ -481,6 +490,30 @@ impl Ring {
     /// for its own process's work.
     pub fn completed<P: Platform>(&self, p: &P) -> u64 {
         p.vram_read64(self.queue.fence_vram())
+    }
+
+    /// Note that `elapsed_ms` passed since the last watch: whether work is
+    /// outstanding, or the error of a queue whose fence has stood still with
+    /// work behind it for `HANG_MS`. The time is counted from the first
+    /// watch that finds the fence where it stands, so work is never judged
+    /// to have stood longer than it has.
+    pub(crate) fn watch<P: Platform>(&mut self, p: &P, elapsed_ms: u32) -> Result<bool, Error> {
+        let done = self.completed(p).min(self.seq);
+        if done == self.seq {
+            self.still = None;
+            return Ok(false);
+        }
+        let stood = match self.still {
+            Some((at, ms)) if at == done => ms.saturating_add(elapsed_ms),
+            _ => 0,
+        };
+        self.still = Some((done, stood));
+        if stood >= HANG_MS {
+            return Err(ErrorKind::QueueTimeout
+                .at("queue fence standing ms", done, stood)
+                .want(HANG_MS));
+        }
+        Ok(true)
     }
 
     pub(crate) fn submit<P: Platform>(
