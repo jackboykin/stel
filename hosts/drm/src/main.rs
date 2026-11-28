@@ -4,8 +4,8 @@
 //!   `stel-drm open`    - alloc/zero/map/submit/wait/interrupts/ring-wrap/PRIME share,
 //!                        sync files pending then signalled
 //!   `stel-drm hostile` - unfilled fields, invalid args, RO fence mmap, queue limits,
-//!                        wait across queue destroy, sync file refusals and their
-//!                        ends at destroy and close, open/close churn
+//!                        waits and sync files for unsubmitted numbers refused,
+//!                        a held sync file's end at close, open/close churn
 //!   `stel-drm unplug <pci>` - hold open + active wait + pending sync file while
 //!                        unbinding the PCI device
 //!   `stel-drm fault`   - submit a faulting IB (unmapped VA) and observe behavior
@@ -17,8 +17,6 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::Path;
 use std::process::ExitCode;
 use std::ptr::{null_mut, read_volatile, write_volatile};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -820,12 +818,19 @@ fn stage_hostile() -> Result<(), String> {
                 .map_err(|e| format!("wait0 hit: {e}"))?,
             "wait0 hit",
         )?;
-        check(
-            !card
-                .wait_ioctl(&q, seq + 10, 0)
-                .map_err(|e| format!("wait0 miss: {e}"))?,
-            "wait0 miss",
-        )?;
+        // A number not yet submitted is refused, as for a sync file: no
+        // submission would ever reach it.
+        for ahead in [seq + 1, u64::MAX] {
+            let mut w: Wait = unsafe { zeroed() };
+            w.id = q.id;
+            w.value = ahead;
+            expect_err(
+                unsafe { ioctl_raw(fd, STEL_IOCTL_WAIT, &mut w) },
+                EINVAL,
+                "wait for a number not submitted",
+                &w,
+            )?;
+        }
         check(
             card.wait_ioctl(&q, seq, u64::MAX)
                 .map_err(|e| format!("waitMAX hit: {e}"))?,
@@ -834,43 +839,7 @@ fn stage_hostile() -> Result<(), String> {
         card.destroy_queue(q)
             .map_err(|e| format!("destroy q2: {e}"))?;
     }
-    println!("hostile: queue slot limit/reuse & wait edge timeouts ok");
-
-    {
-        let q = card
-            .create_queue()
-            .map_err(|e| format!("q for race: {e}"))?;
-        let qid = q.id;
-        let waiter_fd = fd;
-        let started = Arc::new(AtomicBool::new(false));
-        let started2 = started.clone();
-        let t0 = Instant::now();
-        let handle = thread::spawn(move || {
-            started2.store(true, Ordering::Release);
-            let mut w: Wait = unsafe { zeroed() };
-            w.id = qid;
-            w.value = 9999;
-            w.timeout_ns = 3_000_000_000;
-            let r = unsafe { ioctl_raw(waiter_fd, STEL_IOCTL_WAIT, &mut w) };
-            (r, w.reached, t0.elapsed())
-        });
-        while !started.load(Ordering::Acquire) {
-            thread::yield_now();
-        }
-        thread::sleep(Duration::from_millis(50));
-        card.destroy_queue(q)
-            .map_err(|e| format!("race destroy_queue: {e}"))?;
-        let (res, reached, dt) = handle.join().map_err(|_| "waiter panicked")?;
-        println!("hostile: wait-across-destroy returned {res:?} reached={reached} in {dt:?}");
-        check(
-            res == Err(EINVAL),
-            &format!("wait-across-destroy got {res:?}, want Err(EINVAL={EINVAL})"),
-        )?;
-        check(
-            dt < Duration::from_millis(500),
-            &format!("wait-across-destroy did not wake promptly: {dt:?}"),
-        )?;
-    }
+    println!("hostile: queue slot limit/reuse, wait edges and unsubmitted waits refused ok");
 
     // 5. Sync files. A number not yet submitted is refused, since nothing
     // would reach it and a sync file must signal; so are a bogus queue and a
@@ -989,7 +958,7 @@ fn stage_unplug(pci: &str) -> Result<(), String> {
     let waiter = thread::spawn(move || {
         let mut w: Wait = unsafe { zeroed() };
         w.id = qid;
-        w.value = 9999;
+        w.value = held;
         w.timeout_ns = 10_000_000_000;
         let r = unsafe { ioctl_raw(fd, STEL_IOCTL_WAIT, &mut w) };
         (r, t0.elapsed())
