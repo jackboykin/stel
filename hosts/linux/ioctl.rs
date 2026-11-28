@@ -293,6 +293,12 @@ fn wait(
         let code = errno(&e);
         (Some(e), code)
     })?;
+    if r.value > fence.submitted {
+        let e = ErrorKind::InvalidArgument
+            .at("wait seq submitted", 0u8, r.value)
+            .want(fence.submitted);
+        return Err((Some(e), errno(&e)));
+    }
     // SAFETY: `dev` is the call's; `fence` holds its block.
     let ret = unsafe { stel_glue_wait(dev, fence.bo, fence.vram, r.value, r.timeout_ns) };
     if ret < 0 {

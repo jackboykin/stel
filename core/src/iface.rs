@@ -116,8 +116,8 @@ pub trait Interface {
     /// the submission's sequence number. An empty slice is a submission too.
     /// Waits for ring space if the ring is full.
     fn submit(&mut self, queue: &Queue, ibs: &[IndirectBuffer]) -> Result<u64, Error>;
-    /// Sleep until `queue`'s fence word reaches `value` or `timeout_ns`
-    /// passes; true if it was reached.
+    /// Sleep until `queue`'s fence word reaches `value`, a number `submit`
+    /// returned, or `timeout_ns` passes; true if it was reached.
     ///
     /// A process's indirect buffers can write its own fence word, so this word
     /// speaks only for its own process's work.
@@ -355,6 +355,11 @@ impl<P: Platform> Interface for Local<P> {
             .get_mut(queue.id as usize)
             .and_then(Option::as_mut)
             .ok_or(ErrorKind::InvalidArgument.at("queue id", 0u8, queue.id))?;
+        if value > ring.submitted() {
+            return Err(ErrorKind::InvalidArgument
+                .at("wait seq submitted", 0u8, value)
+                .want(ring.submitted()));
+        }
         // No interrupts under this host: poll every 20 us, and watch the
         // queue after each millisecond of polling. A poll takes at least its
         // 20 us, so a hang is never judged sooner than it is.

@@ -720,6 +720,28 @@ fn a_queue_hangs_only_when_its_fence_stands_still_with_work_behind_it() {
     dev.shutdown().unwrap();
 }
 
+/// A wait is for a number a submission was given, as a sync file is: no
+/// submission would ever reach a later one.
+#[test]
+fn a_wait_for_a_number_not_submitted_is_refused() {
+    let mut card = Local::open(MockPlatform::new(false, false)).unwrap();
+    let queue = card.create_queue().unwrap();
+    let refused = |r: Result<bool, Error>| r.map_err(|e| e.kind);
+    assert_eq!(refused(card.wait(&queue, 0, 0)), Ok(true));
+    assert_eq!(
+        refused(card.wait(&queue, 1, 0)),
+        Err(ErrorKind::InvalidArgument)
+    );
+    let seq = card.submit(&queue, &[]).unwrap();
+    assert_eq!(refused(card.wait(&queue, seq, 1_000_000)), Ok(true));
+    assert_eq!(
+        refused(card.wait(&queue, seq + 1, 0)),
+        Err(ErrorKind::InvalidArgument)
+    );
+    card.destroy_queue(queue).unwrap();
+    card.close().unwrap();
+}
+
 /// A wait in the process itself watches the queue it waits on, so a queue
 /// hung with no fault ends the wait and the device rather than holding it.
 #[test]

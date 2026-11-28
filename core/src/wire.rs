@@ -279,8 +279,8 @@ impl Record for Submit {
     }
 }
 
-/// In: `id`, `value`, `timeout_ns`. Out: `reached`, nonzero if the fence
-/// word reached `value` in time.
+/// In: `id`, `value`, a number a submit returned, `timeout_ns`. Out:
+/// `reached`, nonzero if the fence word reached `value` in time.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct Wait {
