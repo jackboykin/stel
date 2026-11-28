@@ -4,7 +4,7 @@ use super::cmd::cb;
 use super::format_caps_defs::caps;
 use super::handle::{drop_handle, handle, new_handle, slice};
 use super::instance::find_in_chain;
-use super::render::begin_rendering_on;
+use super::render::{begin_rendering_on, end_rendering_on};
 use super::vk_defs::{
     VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE, VK_ATTACHMENT_UNUSED,
     VK_ERROR_UNKNOWN, VK_RESOLVE_MODE_AVERAGE_BIT,
@@ -332,13 +332,16 @@ pub(crate) unsafe extern "system" fn cmd_next_subpass(
     // SAFETY: this driver's command buffer.
     let c = unsafe { cb(h) };
     match c.state.pass {
-        Some(at) => begin_subpass(
-            h,
-            InPass {
-                subpass: at.subpass + 1,
-                ..at
-            },
-        ),
+        Some(at) => {
+            end_rendering_on(c);
+            begin_subpass(
+                h,
+                InPass {
+                    subpass: at.subpass + 1,
+                    ..at
+                },
+            );
+        }
         None => c.fail(VK_ERROR_UNKNOWN, "next subpass outside a render pass"),
     }
 }
@@ -346,9 +349,8 @@ pub(crate) unsafe extern "system" fn cmd_next_subpass(
 pub(crate) unsafe extern "system" fn cmd_end_render_pass(h: VkCommandBuffer) {
     // SAFETY: this driver's command buffer.
     let c = unsafe { cb(h) };
-    c.state.rendering = None;
     c.state.pass = None;
-    c.emit(|p| p.graphics_barrier());
+    end_rendering_on(c);
 }
 
 pub(crate) unsafe extern "system" fn cmd_begin_render_pass2(

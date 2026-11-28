@@ -561,11 +561,16 @@ pub(crate) unsafe extern "system" fn cmd_begin_rendering(
     unsafe { begin_rendering_on(cb(h), &*info) };
 }
 
-pub(crate) unsafe extern "system" fn cmd_end_rendering(h: VkCommandBuffer) {
-    // SAFETY: this driver's command buffer.
-    let c = unsafe { cb(h) };
+/// What was drawn leaves the colour and depth caches, so that whatever comes
+/// next can read it: a later subpass as much as a copy.
+pub(crate) fn end_rendering_on(c: &mut CommandBuffer) {
     c.state.rendering = None;
     c.emit(|p| p.graphics_barrier());
+}
+
+pub(crate) unsafe extern "system" fn cmd_end_rendering(h: VkCommandBuffer) {
+    // SAFETY: this driver's command buffer.
+    end_rendering_on(unsafe { cb(h) });
 }
 
 #[cfg(test)]
