@@ -910,16 +910,16 @@ static void stel_reset_work_fn(struct work_struct *work)
 	if (!drm_dev_enter(&sd->drm, &idx))
 		return;
 	disable_irq(sd->irq);
-	if (!stel_card_quiesce_for_reset(sd->card)) {
+	if (!stel_card_begin_reset(sd->card)) {
 		enable_irq(sd->irq);
 		drm_dev_exit(idx);
 		return;
 	}
 	stel_wake(sd);
-	/* Zap every pre-reset CPU mapping before fresh blocks can be handed out. */
+	/* No cpu may reach the card's memory as it shuts down, nor fresh blocks after. */
 	unmap_mapping_range(sd->drm.anon_inode->i_mapping, 0, 0, 1);
 
-	r = stel_card_rebring_up(sd->card);
+	r = stel_card_finish_reset(sd->card);
 	if (r) {
 		drm_err(&sd->drm, "stel: mode1 recovery failed (%d)\n", r);
 	} else {

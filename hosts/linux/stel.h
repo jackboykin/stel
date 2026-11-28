@@ -60,10 +60,11 @@ u64 stel_card_gen(struct stel_card *card);
 bool stel_card_faulting(struct stel_card *card);
 /*
  * Mode1 recovery in two halves so glue.c can zap CPU mappings between them
- * without holding the card mutex.
+ * without holding the card mutex: the first refuses every call and retires
+ * the generation, the second shuts the card down and brings it up again.
  */
-bool stel_card_quiesce_for_reset(struct stel_card *card);
-int stel_card_rebring_up(struct stel_card *card);
+bool stel_card_begin_reset(struct stel_card *card);
+int stel_card_finish_reset(struct stel_card *card);
 
 /* 0 and *mode filled if a pipe is lit, else -ENODEV. */
 int stel_card_mode(struct stel_card *card, struct stel_mode *mode);

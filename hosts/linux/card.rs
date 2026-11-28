@@ -111,6 +111,22 @@ struct Inner {
     queue_slots: Slots,
 }
 
+impl Inner {
+    /// Shut a live device down, which resets the card.
+    fn shut_down(&mut self) {
+        if !self.live {
+            return;
+        }
+        // SAFETY: `dev` is initialized while `live` is true.
+        if let Err(e) = unsafe { self.dev.assume_init_mut() }.shutdown_in_place() {
+            pr_err!("shutdown: {}\n", Show(e));
+        }
+        self.live = false;
+        // SAFETY: `dev` is torn down and no longer live.
+        unsafe { core::ptr::drop_in_place(self.dev.as_mut_ptr()) };
+    }
+}
+
 impl Drop for Inner {
     fn drop(&mut self) {
         if self.live {
@@ -386,7 +402,7 @@ extern "C" fn stel_card_faulting(p: *mut Card) -> bool {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn stel_card_quiesce_for_reset(p: *mut Card) -> bool {
+extern "C" fn stel_card_begin_reset(p: *mut Card) -> bool {
     let c = card(p);
     let mut g = c.inner.lock();
     if !g.live || (!g.dead && !c.fault_pending.load(Ordering::Acquire)) {
@@ -398,25 +414,17 @@ extern "C" fn stel_card_quiesce_for_reset(p: *mut Card) -> bool {
     g.epoch = g.epoch.wrapping_add(1);
     c.live_gen.store(g.epoch, Ordering::Release);
     g.resetting = true;
-
-    // SAFETY: `g.dev` is initialized while `g.live` is true.
-    let res = unsafe { g.dev.assume_init_mut() }.shutdown_in_place();
-    if let Err(e) = res {
-        pr_err!("reset quiesce: {}\n", Show(e));
-    }
-    g.live = false;
-    // SAFETY: `g.dev` is torn down and no longer live.
-    unsafe { core::ptr::drop_in_place(g.dev.as_mut_ptr()) };
     true
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn stel_card_rebring_up(p: *mut Card) -> c_int {
+extern "C" fn stel_card_finish_reset(p: *mut Card) -> c_int {
     let c = card(p);
     let mut g = c.inner.lock();
     if !g.resetting {
         return EINVAL.to_errno();
     }
+    g.shut_down();
     g.queue_slots = Slots::clear_below(MAX_GFX_QUEUE_SLOTS);
     g.dead = false;
     let kp = Kp {
@@ -443,17 +451,7 @@ extern "C" fn stel_card_rebring_up(p: *mut Card) -> c_int {
 
 #[unsafe(no_mangle)]
 extern "C" fn stel_card_shut_down(p: *mut Card) {
-    let mut g = card(p).inner.lock();
-    if g.live {
-        // SAFETY: `dev` is initialized while `live` is true.
-        let res = unsafe { g.dev.assume_init_mut() }.shutdown_in_place();
-        if let Err(e) = res {
-            pr_err!("shutdown: {}\n", Show(e));
-        }
-        g.live = false;
-        // SAFETY: `dev` is torn down and no longer live.
-        unsafe { core::ptr::drop_in_place(g.dev.as_mut_ptr()) };
-    }
+    card(p).inner.lock().shut_down();
 }
 
 #[unsafe(no_mangle)]
