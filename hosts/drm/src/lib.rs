@@ -15,7 +15,9 @@ use std::ptr::null_mut;
 use std::time::{Duration, Instant};
 
 use stel_core::error::{Error, ErrorKind};
-use stel_core::iface::{Blocks, DrmNodes, IndirectBuffer, Interface, MAX_QUEUES, Memory, Queue};
+use stel_core::iface::{
+    Blocks, DrmNodes, IndirectBuffer, Interface, MAX_QUEUES, MemType, Memory, Queue,
+};
 use stel_core::mem::PAGE_SIZE;
 use stel_core::props::DeviceProps;
 use stel_core::wire::{
@@ -294,13 +296,16 @@ impl Interface for DrmCard {
         }
     }
 
-    fn alloc(&mut self, bytes: u64, blocks: Blocks) -> Result<Memory, Error> {
+    fn alloc(&mut self, bytes: u64, blocks: Blocks, mtype: MemType) -> Result<Memory, Error> {
         // SAFETY: zeroed record satisfies unfilled-field checks.
         let mut req: Alloc = unsafe { zeroed() };
         req.bytes = bytes;
         req.flags = match blocks {
             Blocks::Any => 0,
             Blocks::Adjacent => wire::ALLOC_CONTIGUOUS,
+        } | match mtype {
+            MemType::Nc => 0,
+            MemType::Uc => wire::ALLOC_UNCACHED,
         };
         // SAFETY: `req` matches `STEL_IOCTL_ALLOC`.
         if let Err(e) = unsafe { ioctl_retry(self.raw_fd(), STEL_IOCTL_ALLOC, &mut req) } {

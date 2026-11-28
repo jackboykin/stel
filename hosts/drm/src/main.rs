@@ -20,7 +20,7 @@ use std::ptr::{null_mut, read_volatile, write_volatile};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use stel_core::iface::{Blocks, IndirectBuffer, Interface, MAX_QUEUES, Memory, Queue};
+use stel_core::iface::{Blocks, IndirectBuffer, Interface, MAX_QUEUES, MemType, Memory, Queue};
 use stel_core::mem::{BLOCK_SIZE, PAGE_SIZE};
 use stel_core::pm4::Pm4Builder;
 use stel_core::wire::{
@@ -164,7 +164,7 @@ fn stage_open() -> Result<(), String> {
     check(free0 > 1024 * 1024 * 1024, "free_vram suspiciously low")?;
 
     let mem1 = card
-        .alloc(BLOCK_SIZE, Blocks::Any)
+        .alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)
         .map_err(|e| format!("alloc1: {e}"))?;
     check(mem1.bytes == BLOCK_SIZE, "alloc1 size")?;
     let free1 = card.free_vram();
@@ -185,7 +185,7 @@ fn stage_open() -> Result<(), String> {
     )?;
 
     let mem2 = card
-        .alloc(BLOCK_SIZE, Blocks::Any)
+        .alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)
         .map_err(|e| format!("alloc2: {e}"))?;
     let head = read_dwords(mem2.cpu, 0, 16);
     let tail = read_dwords(mem2.cpu, BLOCK_SIZE as usize - 64, 16);
@@ -204,7 +204,7 @@ fn stage_open() -> Result<(), String> {
     );
 
     let contig = card
-        .alloc(2 * BLOCK_SIZE, Blocks::Adjacent)
+        .alloc(2 * BLOCK_SIZE, Blocks::Adjacent, MemType::Nc)
         .map_err(|e| format!("alloc contig: {e}"))?;
     check(contig.bytes == 2 * BLOCK_SIZE, "contig bytes")?;
     card.free(contig).map_err(|e| format!("free contig: {e}"))?;
@@ -229,7 +229,7 @@ fn stage_open() -> Result<(), String> {
     println!("open: empty submit+wait_ioctl seq={seq1} ok in {:?}", dt1);
 
     let buf = card
-        .alloc(2 * BLOCK_SIZE, Blocks::Any)
+        .alloc(2 * BLOCK_SIZE, Blocks::Any, MemType::Nc)
         .map_err(|e| format!("alloc 2blk: {e}"))?;
     let ib_off = 0usize;
     // straddles the 2 MiB block seam!
@@ -330,7 +330,7 @@ fn stage_open() -> Result<(), String> {
 
     let mut card_b = DrmCard::open_path(&node).map_err(|e| format!("open B: {e}"))?;
     let shared_a = card
-        .alloc(BLOCK_SIZE, Blocks::Any)
+        .alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)
         .map_err(|e| format!("alloc shared: {e}"))?;
     write_dwords(shared_a.cpu, 0, &[0x1111_2222, 0x3333_4444]);
     let dmabuf_fd = card.share(&shared_a).map_err(|e| format!("share: {e}"))?;
@@ -348,7 +348,7 @@ fn stage_open() -> Result<(), String> {
         .create_queue()
         .map_err(|e| format!("create_queue B: {e}"))?;
     let ib_b = card_b
-        .alloc(BLOCK_SIZE, Blocks::Any)
+        .alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)
         .map_err(|e| format!("alloc ib_b: {e}"))?;
     let mut pm4_buf = [0u32; 32];
     let mut b = Pm4Builder::new(&mut pm4_buf);
@@ -412,7 +412,7 @@ fn stage_open() -> Result<(), String> {
     // cpu lets it go, then signals clean from the interrupt; one for a
     // number already reached is signalled when made.
     let gate = card
-        .alloc(BLOCK_SIZE, Blocks::Any)
+        .alloc(BLOCK_SIZE, Blocks::Any, MemType::Uc)
         .map_err(|e| format!("alloc gate: {e}"))?;
     let held = submit_gated(&mut card, &q, &gate)?;
     let done = sync_file(&mut card, &q, held - 1)?;
@@ -512,7 +512,8 @@ fn stage_hostile() -> Result<(), String> {
         )?;
         let mut r: Alloc = unsafe { zeroed() };
         r.bytes = BLOCK_SIZE;
-        r.flags = 2;
+        // The lowest bit no flag names.
+        r.flags = 4;
         expect_err(
             unsafe { ioctl_raw(fd, STEL_IOCTL_ALLOC, &mut r) },
             EINVAL,
@@ -885,7 +886,7 @@ fn stage_hostile() -> Result<(), String> {
     for i in 0..100 {
         let mut c = DrmCard::open_path(&node).map_err(|e| format!("churn open {i}: {e}"))?;
         let _m = c
-            .alloc(BLOCK_SIZE, Blocks::Any)
+            .alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)
             .map_err(|e| format!("churn alloc {i}: {e}"))?;
         let q = c.create_queue().map_err(|e| format!("churn q {i}: {e}"))?;
         let s = c
@@ -908,7 +909,7 @@ fn stage_hostile() -> Result<(), String> {
     {
         let mut c = DrmCard::open_path(&node).map_err(|e| format!("open C: {e}"))?;
         let gate = c
-            .alloc(BLOCK_SIZE, Blocks::Any)
+            .alloc(BLOCK_SIZE, Blocks::Any, MemType::Uc)
             .map_err(|e| format!("alloc gate C: {e}"))?;
         let q = c.create_queue().map_err(|e| format!("q C: {e}"))?;
         let held = submit_gated(&mut c, &q, &gate)?;
@@ -935,7 +936,7 @@ fn stage_unplug(pci: &str) -> Result<(), String> {
     let node = find_stel_node().ok_or("no stel drm node under /dev/dri")?;
     let mut card = DrmCard::open_path(&node).map_err(|e| format!("open: {e}"))?;
     let bo = card
-        .alloc(BLOCK_SIZE, Blocks::Any)
+        .alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)
         .map_err(|e| format!("alloc: {e}"))?;
     let q = card.create_queue().map_err(|e| format!("q: {e}"))?;
     let seq = card.submit(&q, &[]).map_err(|e| format!("sub: {e}"))?;
@@ -946,7 +947,7 @@ fn stage_unplug(pci: &str) -> Result<(), String> {
     )?;
 
     let gate = card
-        .alloc(BLOCK_SIZE, Blocks::Any)
+        .alloc(BLOCK_SIZE, Blocks::Any, MemType::Uc)
         .map_err(|e| format!("alloc gate: {e}"))?;
     let held = submit_gated(&mut card, &q, &gate)?;
     let f = sync_file(&mut card, &q, held)?;
@@ -1017,7 +1018,7 @@ fn stage_fault() -> Result<(), String> {
     let mut a = DrmCard::open_path(&node).map_err(|e| format!("open A: {e}"))?;
     let mut b = DrmCard::open_path(&node).map_err(|e| format!("open B: {e}"))?;
     let bo_a = a
-        .alloc(BLOCK_SIZE, Blocks::Any)
+        .alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)
         .map_err(|e| format!("alloc A: {e}"))?;
     write_dwords(bo_a.cpu, 0, &[0x1234_5678]);
     let qa = a.create_queue().map_err(|e| format!("qA: {e}"))?;
@@ -1037,10 +1038,10 @@ fn stage_fault() -> Result<(), String> {
     // sync files for it and for B's own held work are pending before it
     // faults: the fault must end both with EIO.
     let gate_a = a
-        .alloc(BLOCK_SIZE, Blocks::Any)
+        .alloc(BLOCK_SIZE, Blocks::Any, MemType::Uc)
         .map_err(|e| format!("alloc gate A: {e}"))?;
     let gate_b = b
-        .alloc(BLOCK_SIZE, Blocks::Any)
+        .alloc(BLOCK_SIZE, Blocks::Any, MemType::Uc)
         .map_err(|e| format!("alloc gate B: {e}"))?;
     submit_gated(&mut a, &qa, &gate_a)?;
     let sa = a
@@ -1097,7 +1098,7 @@ fn stage_fault() -> Result<(), String> {
 
     let mut c = recovered(&node)?;
     let bo_c = c
-        .alloc(BLOCK_SIZE, Blocks::Any)
+        .alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)
         .map_err(|e| format!("C alloc: {e}"))?;
     check(
         read_dwords(bo_c.cpu, 0, 4) == [0; 4],
@@ -1147,7 +1148,7 @@ fn stage_hang() -> Result<(), String> {
     let node = find_stel_node().ok_or("no stel drm node under /dev/dri")?;
     let mut a = DrmCard::open_path(&node).map_err(|e| format!("open A: {e}"))?;
     let gate = a
-        .alloc(BLOCK_SIZE, Blocks::Any)
+        .alloc(BLOCK_SIZE, Blocks::Any, MemType::Uc)
         .map_err(|e| format!("alloc gate: {e}"))?;
     let q = a.create_queue().map_err(|e| format!("q: {e}"))?;
 

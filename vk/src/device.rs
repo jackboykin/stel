@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use stel_compiler::{PixelTailKey, compile_pixel_tail};
 use stel_core::error::{Error, ErrorKind};
 use stel_core::gc::v12_0_surface::{Dim, Surface, Tiling, layout};
-use stel_core::iface::{Blocks, IndirectBuffer, Queue as CoreQueue};
+use stel_core::iface::{Blocks, IndirectBuffer, MemType, Queue as CoreQueue};
 
 use super::cmd::CommandBuffer;
 use super::handle::{
@@ -112,10 +112,12 @@ impl Device {
 
     pub(crate) fn alloc(&self, bytes: u64, align: u64) -> Result<Chunk, VkResult> {
         let mut card = self.shared.card();
-        self.heap().alloc(&mut **card, bytes, align).map_err(|e| {
-            report("allocating device memory", &e);
-            VK_ERROR_OUT_OF_DEVICE_MEMORY
-        })
+        self.heap()
+            .alloc(&mut **card, bytes, align, MemType::Nc)
+            .map_err(|e| {
+                report("allocating device memory", &e);
+                VK_ERROR_OUT_OF_DEVICE_MEMORY
+            })
     }
 
     pub(crate) fn free(&self, chunk: Chunk) {
@@ -327,7 +329,10 @@ impl Device {
     /// Memory another process may map, in adjacent blocks of its own: any
     /// of it may become a surface the display scans out.
     fn alloc_shared(&self, bytes: u64) -> Result<Chunk, VkResult> {
-        let mem = self.shared.card().alloc(bytes, Blocks::Adjacent);
+        let mem = self
+            .shared
+            .card()
+            .alloc(bytes, Blocks::Adjacent, MemType::Nc);
         mem.map(Chunk::shared).map_err(|e| {
             report("allocating shareable memory", &e);
             VK_ERROR_OUT_OF_DEVICE_MEMORY

@@ -1,5 +1,5 @@
 use stel_core::error::Error;
-use stel_core::iface::{Blocks, Interface, Memory};
+use stel_core::iface::{Blocks, Interface, MemType, Memory};
 use stel_core::mem::BLOCK_SIZE;
 
 /// Carving granularity: one cpu page, which also meets every alignment the
@@ -84,6 +84,7 @@ impl Chunk {
 
 struct Slab {
     mem: Memory,
+    mtype: MemType,
     used: [u64; WORDS],
 }
 
@@ -98,9 +99,10 @@ impl Heap {
         card: &mut dyn Interface,
         bytes: u64,
         align: u64,
+        mtype: MemType,
     ) -> Result<Chunk, Error> {
         if bytes > BLOCK_SIZE / 2 || align > BLOCK_SIZE / 2 {
-            let mem = card.alloc(bytes, Blocks::Any)?;
+            let mem = card.alloc(bytes, Blocks::Any, mtype)?;
             return Ok(Chunk {
                 va: mem.va,
                 cpu: mem.cpu,
@@ -113,12 +115,14 @@ impl Heap {
             .slabs
             .iter()
             .enumerate()
+            .filter(|(_, s)| s.mtype == mtype)
             .find_map(|(i, s)| free_run(&s.used, PAGES, count, step).map(|first| (i, first)));
         let (i, first) = match found {
             Some(f) => f,
             None => {
                 self.slabs.push(Slab {
-                    mem: card.alloc(BLOCK_SIZE, Blocks::Any)?,
+                    mem: card.alloc(BLOCK_SIZE, Blocks::Any, mtype)?,
+                    mtype,
                     used: [0; WORDS],
                 });
                 (self.slabs.len() - 1, 0)

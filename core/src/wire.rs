@@ -158,6 +158,8 @@ impl Record for Info {
 }
 
 pub const ALLOC_CONTIGUOUS: u32 = 1;
+/// The gpu reaches the memory around its l2 (`Interface::alloc`).
+pub const ALLOC_UNCACHED: u32 = 2;
 
 /// Where an allocation is: its handle, gpu address, size and the offset at
 /// which mapping the device file shows it to the cpu.

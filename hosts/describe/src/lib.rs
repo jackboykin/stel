@@ -2,7 +2,7 @@ extern crate stel_vk;
 
 use stel_core::discovery::parse_discovery_binary;
 use stel_core::error::{Error, ErrorKind};
-use stel_core::iface::{Blocks, IndirectBuffer, Interface, Memory, Queue};
+use stel_core::iface::{Blocks, IndirectBuffer, Interface, MemType, Memory, Queue};
 use stel_core::props::DeviceProps;
 
 const DISCOVERY: &[u8] = include_bytes!("../../../core/testdata/navi48-discovery.bin");
@@ -26,7 +26,7 @@ impl Interface for Described {
     fn free_vram(&self) -> u64 {
         0
     }
-    fn alloc(&mut self, bytes: u64, _blocks: Blocks) -> Result<Memory, Error> {
+    fn alloc(&mut self, bytes: u64, _blocks: Blocks, _mtype: MemType) -> Result<Memory, Error> {
         Err(ErrorKind::Unsupported.at("alloc on a described card", 0u8, bytes))
     }
     fn free(&mut self, mem: Memory) -> Result<(), Error> {

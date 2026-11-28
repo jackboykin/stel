@@ -384,7 +384,7 @@ fn warm_bring_up_triggers_mode1_reset_and_proves_c81_cleared() {
     assert_eq!(dev.platform().psp_bl_cmds().len(), 9);
 
     let mut card = Local::from_device(dev).unwrap();
-    let mem = card.alloc(1, Blocks::Any).unwrap();
+    let mem = card.alloc(1, Blocks::Any, MemType::Nc).unwrap();
     // PSP reported top-of-VRAM reservations (34+4 MiB) as VRAM offsets; if the
     // driver wrongly subtracted mc_base it would saturate to 0 and eat bottom VRAM.
     let vram_off = card.block_at(mem.va).unwrap().unwrap().offset();
@@ -429,7 +429,9 @@ fn bring_up_and_shutdown_write_the_recorded_sequence() {
     let run = |warm: bool| {
         let dev = Device::bring_up(MockPlatform::new(warm, !warm)).expect("bring-up");
         let mut card = Local::from_device(dev).unwrap();
-        let mem = card.alloc(3 * BLOCK_SIZE, Blocks::Any).unwrap();
+        let mem = card
+            .alloc(3 * BLOCK_SIZE, Blocks::Any, MemType::Nc)
+            .unwrap();
         let queue = card.create_queue().unwrap();
         let mut buf = [0u32; 8];
         let mut pm4 = Pm4Builder::new(&mut buf);
@@ -456,8 +458,8 @@ fn bring_up_and_shutdown_write_the_recorded_sequence() {
         });
         (text.lines().count(), sum)
     };
-    assert_eq!(run(false), (1257, 0xa6ae_7804_b63c_0e50), "cold");
-    assert_eq!(run(true), (1278, 0x39b7_4a16_eb63_0e91), "warm");
+    assert_eq!(run(false), (1257, 0xba6e_6377_712f_87d1), "cold");
+    assert_eq!(run(true), (1278, 0xbc2f_5578_8779_bedc), "warm");
 }
 
 #[test]
@@ -763,7 +765,7 @@ fn a_wait_on_a_hung_queue_ends_the_device() {
 #[test]
 fn indirect_buffer_runs_dma_fill_then_copy() {
     let mut card = Local::open(MockPlatform::new(false, false)).unwrap();
-    let mem = card.alloc(1, Blocks::Any).unwrap();
+    let mem = card.alloc(1, Blocks::Any, MemType::Nc).unwrap();
     let queue = card.create_queue().unwrap();
 
     let mut ib = [0u32; 32];
@@ -855,13 +857,15 @@ fn gfx12_surface_layouts_match_addrlib() {
 #[test]
 fn adjacent_allocations_pass_over_holes_too_small() {
     let mut card = Local::open(MockPlatform::new(false, false)).unwrap();
-    let a = card.alloc(BLOCK_SIZE, Blocks::Any).unwrap();
-    let hole = card.alloc(BLOCK_SIZE, Blocks::Any).unwrap();
-    let c = card.alloc(BLOCK_SIZE, Blocks::Any).unwrap();
+    let a = card.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc).unwrap();
+    let hole = card.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc).unwrap();
+    let c = card.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc).unwrap();
     let hole_block = card.block_at(hole.va).unwrap().unwrap();
     card.free(hole).unwrap();
 
-    let d = card.alloc(2 * BLOCK_SIZE, Blocks::Adjacent).unwrap();
+    let d = card
+        .alloc(2 * BLOCK_SIZE, Blocks::Adjacent, MemType::Nc)
+        .unwrap();
     let first = card.block_at(d.va).unwrap().unwrap();
     let second = card.block_at(d.va + BLOCK_SIZE).unwrap().unwrap();
     assert_ne!(first, hole_block, "the hole is too small");
@@ -875,13 +879,15 @@ fn adjacent_allocations_pass_over_holes_too_small() {
 #[test]
 fn allocations_take_scattered_blocks_behind_one_cpu_view() {
     let mut card = Local::open(MockPlatform::new(false, false)).unwrap();
-    let a = card.alloc(BLOCK_SIZE, Blocks::Any).unwrap();
-    let hole = card.alloc(BLOCK_SIZE, Blocks::Any).unwrap();
-    let c = card.alloc(BLOCK_SIZE, Blocks::Any).unwrap();
+    let a = card.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc).unwrap();
+    let hole = card.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc).unwrap();
+    let c = card.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc).unwrap();
     let hole_block = card.block_at(hole.va).unwrap().unwrap();
     card.free(hole).unwrap();
 
-    let d = card.alloc(2 * BLOCK_SIZE, Blocks::Any).unwrap();
+    let d = card
+        .alloc(2 * BLOCK_SIZE, Blocks::Any, MemType::Nc)
+        .unwrap();
     let first = card.block_at(d.va).unwrap().unwrap();
     let second = card.block_at(d.va + BLOCK_SIZE).unwrap().unwrap();
     assert_eq!(first, hole_block, "the hole is reused");
@@ -1538,7 +1544,7 @@ fn forged_fence_ring_wrap_only_resumes_at_core_headers() {
 #[test]
 fn unmapping_a_shared_block_leaves_it_allocated() {
     let mut card = Local::open(MockPlatform::new(false, false)).unwrap();
-    let mem = card.alloc(BLOCK_SIZE, Blocks::Any).unwrap();
+    let mem = card.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc).unwrap();
     let block = card.block_at(mem.va).unwrap().unwrap();
     let dev = card.device();
     let mut other = dev.create_address_space().unwrap();
@@ -1548,7 +1554,7 @@ fn unmapping_a_shared_block_leaves_it_allocated() {
     assert_eq!(other.mapped_block(dev.platform(), va).unwrap(), None);
     dev.destroy_address_space(other);
 
-    let fresh = card.alloc(BLOCK_SIZE, Blocks::Any).unwrap();
+    let fresh = card.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc).unwrap();
     assert_ne!(card.block_at(fresh.va).unwrap(), Some(block), "still held");
     assert_eq!(card.block_at(mem.va).unwrap(), Some(block));
     card.free(fresh).unwrap();

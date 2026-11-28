@@ -75,6 +75,8 @@ struct stel_bo {
 	/* The firmware's scanout, or a leaked block: not ours to free. */
 	bool borrowed;
 	bool contiguous;
+	/* Every open maps it around the gpu's l2 (STEL_ALLOC_UNCACHED). */
+	bool uncached;
 	/* Backing block for a queue: exposes only the 4 KiB fence page RO. */
 	bool fence_only;
 	/* Set on queue destroy, so its waiters and fences end at once. */
@@ -106,7 +108,7 @@ static int stel_bo_open(struct drm_gem_object *obj, struct drm_file *file)
 	struct stel_bo *bo = to_bo(obj);
 
 	return stel_open_map(to_sd(obj->dev)->card, file->driver_priv, (u64)(uintptr_t)obj,
-			     bo->blocks, bo->count, bo->gen);
+			     bo->blocks, bo->count, bo->gen, bo->uncached);
 }
 
 static void stel_bo_close(struct drm_gem_object *obj, struct drm_file *file)
@@ -216,7 +218,8 @@ static void stel_blocks_zero(struct stel_device *sd, const u32 *blocks, u32 coun
 	wmb();
 }
 
-int stel_glue_bo_create(struct drm_file *file, u32 count, bool contiguous, u32 *handle)
+int stel_glue_bo_create(struct drm_file *file, u32 count, bool contiguous, bool uncached,
+			u32 *handle)
 {
 	struct stel_device *sd = to_sd(file->minor->dev);
 	struct stel_bo *bo;
@@ -235,6 +238,7 @@ int stel_glue_bo_create(struct drm_file *file, u32 count, bool contiguous, u32 *
 	}
 	stel_blocks_zero(sd, bo->blocks, count);
 	bo->contiguous = contiguous;
+	bo->uncached = uncached;
 	r = drm_gem_create_mmap_offset(&bo->base);
 	if (!r)
 		r = drm_gem_handle_create(file, &bo->base, handle);

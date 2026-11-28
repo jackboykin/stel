@@ -87,7 +87,7 @@ int stel_blocks_alloc(struct stel_card *card, u32 *blocks, u32 count, bool conti
 		      u64 *gen_out);
 void stel_blocks_free(struct stel_card *card, const u32 *blocks, u32 count, u64 gen);
 int stel_open_map(struct stel_card *card, struct stel_open *open, u64 key, const u32 *blocks,
-		  u32 count, u64 bo_gen);
+		  u32 count, u64 bo_gen, bool uncached);
 /* Nonzero if the card may still reach the blocks: they must then never be freed. */
 int stel_open_unmap(struct stel_card *card, struct stel_open *open, u64 key);
 
@@ -96,7 +96,8 @@ struct stel_open *stel_glue_open(struct drm_file *file);
 void stel_glue_schedule_reset(struct drm_device *dev);
 /* Watch every open's queues soon, and on until none has work outstanding. */
 void stel_glue_watch(struct drm_device *dev);
-int stel_glue_bo_create(struct drm_file *file, u32 count, bool contiguous, u32 *handle);
+int stel_glue_bo_create(struct drm_file *file, u32 count, bool contiguous, bool uncached,
+			u32 *handle);
 int stel_glue_bo_lookup(struct drm_file *file, u32 handle, u64 *key, u64 *map_offset, u32 *count);
 /*
  * Hidden 1-block gem object backing a queue: exposes only the 4 KiB fence page

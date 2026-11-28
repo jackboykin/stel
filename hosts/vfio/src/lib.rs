@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use stel_core::error::{Error, ErrorKind};
-use stel_core::iface::{Blocks, IndirectBuffer, Interface, Local, Memory, Queue};
+use stel_core::iface::{Blocks, IndirectBuffer, Interface, Local, MemType, Memory, Queue};
 use stel_core::props::DeviceProps;
 
 use crate::vfio::VfioPlatform;
@@ -112,8 +112,8 @@ impl Interface for Opened {
     fn free_vram(&self) -> u64 {
         self.card.as_ref().map_or(0, Local::free_vram)
     }
-    fn alloc(&mut self, bytes: u64, blocks: Blocks) -> Result<Memory, Error> {
-        self.card()?.alloc(bytes, blocks)
+    fn alloc(&mut self, bytes: u64, blocks: Blocks, mtype: MemType) -> Result<Memory, Error> {
+        self.card()?.alloc(bytes, blocks, mtype)
     }
     fn free(&mut self, mem: Memory) -> Result<(), Error> {
         self.card()?.free(mem)

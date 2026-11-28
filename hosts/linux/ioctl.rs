@@ -30,6 +30,7 @@ unsafe extern "C" {
         file: *mut DrmFile,
         count: u32,
         contiguous: bool,
+        uncached: bool,
         handle: *mut u32,
     ) -> c_int;
     fn stel_glue_bo_lookup(
@@ -149,15 +150,16 @@ fn placement(
 }
 
 fn alloc(c: &Card, o: &Open, file: *mut DrmFile, r: &mut Alloc) -> Result<(), Error> {
-    if r.bytes == 0 || (r.flags & !wire::ALLOC_CONTIGUOUS) != 0 {
+    if r.bytes == 0 || (r.flags & !(wire::ALLOC_CONTIGUOUS | wire::ALLOC_UNCACHED)) != 0 {
         return Err(ErrorKind::InvalidArgument.at("alloc args", r.bytes, r.flags));
     }
     let count = u32::try_from(r.bytes.div_ceil(BLOCK_SIZE))
         .map_err(|_| ErrorKind::OutOfVram.at("allocation bytes", 0u8, r.bytes))?;
     let mut handle = 0u32;
     let contiguous = r.flags & wire::ALLOC_CONTIGUOUS != 0;
+    let uncached = r.flags & wire::ALLOC_UNCACHED != 0;
     // SAFETY: `file` is the call's; `handle` is writable.
-    let ret = unsafe { stel_glue_bo_create(file, count, contiguous, &mut handle) };
+    let ret = unsafe { stel_glue_bo_create(file, count, contiguous, uncached, &mut handle) };
     if ret != 0 {
         return Err(from_errno("gem object create", ret));
     }

@@ -722,7 +722,9 @@ extern "C" fn stel_open_map(
     blocks: *const u32,
     count: u32,
     bo_gen: u64,
+    uncached: bool,
 ) -> c_int {
+    let mtype = if uncached { MemType::Uc } else { MemType::Nc };
     let r = card(p).with_open(
         open(o),
         |dev, _, epoch, OpenParts { space, maps, .. }| -> Result<(), Error> {
@@ -731,7 +733,7 @@ extern "C" fn stel_open_map(
             }
             maps.reserve(1, GFP_KERNEL)
                 .map_err(|_| ErrorKind::OutOfMemory.at("mapping record", 0u8, 0u8))?;
-            let va = dev.map(space, blocks_of(blocks, count), MemType::Uc)?;
+            let va = dev.map(space, blocks_of(blocks, count), mtype)?;
             maps.push(Mapping { key, va, count }, GFP_KERNEL)
                 .map_err(|_| ErrorKind::OutOfMemory.at("mapping record", 0u8, 0u8))
         },

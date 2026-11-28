@@ -5,7 +5,8 @@ use super::platform::{LogLevel, Platform};
 pub use super::pm4::IndirectBuffer;
 use super::pm4::{GFX_RING_BYTES, OFF_FENCE, Ring};
 use super::props::DeviceProps;
-use super::vm::{AddressSpace, MemType};
+use super::vm::AddressSpace;
+pub use super::vm::MemType;
 
 const RING_FULL_WAIT_NS: u64 = 5_000_000_000;
 
@@ -81,7 +82,12 @@ pub trait Interface {
     fn props(&self) -> &DeviceProps;
     fn free_vram(&self) -> u64;
 
-    fn alloc(&mut self, bytes: u64, blocks: Blocks) -> Result<Memory, Error>;
+    /// Whole blocks, placed as `blocks` says, which the gpu reaches through
+    /// its l2 or around it as `mtype` says. Through it (`MemType::Nc`) is
+    /// what work should use: the l2 is dropped as work begins and written
+    /// back as it ends. Around it (`MemType::Uc`) is for a word the cpu and
+    /// the gpu pass to each other while work runs, as an event is.
+    fn alloc(&mut self, bytes: u64, blocks: Blocks, mtype: MemType) -> Result<Memory, Error>;
     /// Unmap and release `mem`; the caller has no work still using it.
     fn free(&mut self, mem: Memory) -> Result<(), Error>;
     /// A new name another process can `accept` to map the same blocks
@@ -252,13 +258,13 @@ impl<P: Platform> Interface for Local<P> {
         self.dev.free_vram_bytes()
     }
 
-    fn alloc(&mut self, bytes: u64, placed: Blocks) -> Result<Memory, Error> {
+    fn alloc(&mut self, bytes: u64, placed: Blocks, mtype: MemType) -> Result<Memory, Error> {
         let blocks = bytes.div_ceil(BLOCK_SIZE).max(1);
         let va = self.dev.alloc_and_map(
             &mut self.space,
             blocks as u32,
             placed == Blocks::Adjacent,
-            MemType::Uc,
+            mtype,
         )?;
         match self.view(va, blocks as usize) {
             Ok(cpu) => Ok(Memory {
