@@ -1,0 +1,58 @@
+# What the animated stage has the plasma session do: three programs'
+# windows, then what sets kwin's animations going, with a shot a moment
+# into each. Where in an animation a shot lands is not exact, so the shots
+# are for a person; the stage judges that nothing stalls or is refused.
+# This speaks to the session bus it finds: it is for the guest's alone.
+clients=
+for program in konsole kwrite dolphin; do
+  $program > "$out/$program.log" 2>&1 &
+  clients="$clients $!"
+done
+sleep 20
+shot windows
+# Run a line of kwin's own scripting, where `top` is the topmost window
+# and `all` every ordinary one.
+acts=0
+script() {
+  acts=$((acts + 1))
+  {
+    echo 'const all = workspace.stackingOrder.filter(w => w.normalWindow);'
+    echo 'const top = all[all.length - 1];'
+    echo "$1"
+  } > "/tmp/act$acts.js"
+  id=$(qdbus org.kde.KWin /Scripting org.kde.kwin.Scripting.loadScript "/tmp/act$acts.js" "act$acts")
+  qdbus org.kde.KWin "/Scripting/Script$id" org.kde.kwin.Script.run > /dev/null 2>&1
+}
+shortcut() {
+  qdbus org.kde.kglobalaccel /component/kwin invokeShortcut "$1" > /dev/null 2>&1
+}
+# A moment into what was just set going, then time for it to end.
+caught() {
+  sleep 0.4
+  shot "$1"
+  sleep 3
+}
+script 'top.minimized = true;'
+caught lamp-in
+script 'all.forEach(w => { w.minimized = false; });'
+caught lamp-out
+script 'top.frameGeometry = { x: 320, y: 180, width: 700, height: 450 };'
+caught moved
+script 'all.forEach(w => { w.opacity = 0.7; });'
+caught translucent
+shortcut Overview
+caught overview-in
+shortcut Overview
+caught overview-out
+shortcut "Switch to Desktop 2"
+caught slide
+shortcut "Switch to Desktop 1"
+sleep 3
+script 'top.closeWindow();'
+caught closing
+kwrite > "$out/kwrite2.log" 2>&1 &
+clients="$clients $!"
+sleep 2
+shot opening
+sleep 5
+shot after

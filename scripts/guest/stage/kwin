@@ -10,9 +10,10 @@ mkdir -p /tmp/home /tmp/xdg /dev/shm /dev/pts
 chmod 700 /tmp/xdg
 mount -t tmpfs shm /dev/shm
 mount -t devpts pts /dev/pts
-# Windows appear without animation, so the shot holds the picture alone.
+# Windows appear without animation, so the shot holds the picture alone,
+# unless $animations says how many times slower than usual they run.
 mkdir -p /tmp/home/.config
-printf '[KDE]\nAnimationDurationFactor=0\n' > /tmp/home/.config/kdeglobals
+printf '[KDE]\nAnimationDurationFactor=%s\n' "${animations:-0}" > /tmp/home/.config/kdeglobals
 # kwin reads a client's shared memory through udmabuf where it can, and the
 # guest kernel's dma debugging warns of udmabuf's own mapping (a segment
 # longer than the device claims to support), which here is a panic. Without

@@ -1,0 +1,18 @@
+# A guest stage: the plasma stage with kwin's animations on, four times
+# slower than usual so that a shot lands inside one, two desktops to slide
+# between, and the effects that are only animations: windows that wobble,
+# shrink into the panel like a lamp's genie and glide in and out, with the
+# frame rate drawn over them.
+mkdir -p /tmp/home/.config
+{
+  printf '[Desktops]\nNumber=2\nRows=1\n\n[Plugins]\n'
+  for effect in wobblywindows magiclamp glide translucency diminactive sheet showfps; do
+    echo "${effect}Enabled=true"
+  done
+  # The two that the lamp and the glide stand in for.
+  printf 'squashEnabled=false\nscaleEnabled=false\n'
+} > /tmp/home/.config/kwinrc
+animations=4
+session=plasma-session
+act=animated-act
+. /stage/kwin
