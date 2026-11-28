@@ -11,10 +11,11 @@
 #   - Loads vfio-pci with `disable_idle_d3=1` (and verifies the module param)
 #     so the GPU is never runtime-suspended to D3hot while idle.
 #   - Saves and clears `reset_method`, detaches bound VT consoles, unbinds
-#     amdgpu, binds vfio-pci, and runs the payload under a watchdog.
+#     the card's driver (amdgpu, or stel), binds vfio-pci, and runs the
+#     payload under a watchdog.
 #   - EXIT trap disables `set -e`/`set -u`, logs solely to the persistent log
 #     file, unbinds vfio-pci, restores `reset_method`, checks LIVE PCI config
-#     space vendor ID (0x1002), rebinds amdgpu by default (opt-out with
+#     space vendor ID (0x1002), rebinds that driver by default (opt-out with
 #     NO_REBIND_ON_TIMEOUT=1 for watchdog/SIGKILL), and reattaches VT consoles.
 #
 # Usage:
@@ -43,7 +44,7 @@ fi
 # Re-execute detached under systemd-run so an SSH/VT hangup cannot kill the
 # runner or cause EIO inside the restore trap. The outer wrapper tails the log
 # and returns the unit's exit status, but if the caller disconnects, the unit
-# runs to completion and restores amdgpu + VT consoles cleanly.
+# runs to completion and restores the card's driver and VT consoles cleanly.
 if [[ "${STEL_VFIO_DETACHED:-0}" != "1" && "$STEL_VFIO_NO_DETACH" != "1" ]] && command -v systemd-run > /dev/null 2>&1; then
   LOG_FILE="${STEL_VFIO_LOG:-/tmp/stel-vfio-run-$(date +%Y%m%d-%H%M%S)-$$.log}"
   UNIT="stel-vfio-$$"
@@ -144,7 +145,7 @@ check_drm_holders() {
   done
 
   if [[ ${#holders[@]} -gt 0 ]]; then
-    log "ERROR: refusing to unbind amdgpu while processes hold this GPU's DRM nodes:"
+    log "ERROR: refusing to unbind the card's driver while processes hold this GPU's DRM nodes:"
     local h
     while IFS= read -r h; do
       log "  ${h}"
@@ -208,12 +209,12 @@ ensure_vfio_disable_idle_d3() {
   log "vfio-pci disable_idle_d3=${cur} confirmed"
 }
 
-WAS_AMDGPU=0
+# The driver the card is given back to: amdgpu, or stel where it holds the
+# card from boot. vfio-pci and nothing leave it unbound.
+ORIG_DRV=""
 if [[ -L "${DEV_SYS}/driver" ]]; then
-  CUR_DRV="$(basename "$(readlink -f "${DEV_SYS}/driver")")"
-  if [[ "$CUR_DRV" == "amdgpu" ]]; then
-    WAS_AMDGPU=1
-  fi
+  ORIG_DRV="$(basename "$(readlink -f "${DEV_SYS}/driver")")"
+  [[ "$ORIG_DRV" == "amdgpu" || "$ORIG_DRV" == "stel" ]] || ORIG_DRV=""
 fi
 
 ORIG_RESET_METHOD=""
@@ -287,28 +288,28 @@ restore_card() {
   local live_vendor
   live_vendor="$(read_live_vendor_id)"
   if [[ "$live_vendor" != "1002" ]]; then
-    log "WARNING: live PCI config vendor ID is '0x${live_vendor}' (expected 0x1002); refusing to rebind amdgpu to avoid kernel hang. Cold power-off required."
+    log "WARNING: live PCI config vendor ID is '0x${live_vendor}' (expected 0x1002); refusing to rebind ${ORIG_DRV:-a driver} to avoid kernel hang. Cold power-off required."
     reattach_vtconsoles
     return 0
   fi
 
   if [[ "$PAYLOAD_STARTED" -eq 1 && ("$PAYLOAD_RC" -eq 124 || "$PAYLOAD_RC" -eq 137) && "$NO_REBIND_ON_TIMEOUT" -eq 1 ]]; then
-    log "WARNING: payload timed out or was killed (rc=${PAYLOAD_RC}) and NO_REBIND_ON_TIMEOUT=1; leaving amdgpu unbound."
+    log "WARNING: payload timed out or was killed (rc=${PAYLOAD_RC}) and NO_REBIND_ON_TIMEOUT=1; leaving the card unbound."
     reattach_vtconsoles
     return 0
   fi
 
-  if [[ "$WAS_AMDGPU" -eq 1 ]]; then
+  if [[ -n "$ORIG_DRV" ]]; then
     if [[ "$PAYLOAD_STARTED" -eq 1 && "$PAYLOAD_RC" -ne 0 ]]; then
-      log "payload exited rc=${PAYLOAD_RC}; live vendor is 0x1002, rebinding amdgpu (amdgpu will mode1-reset if sOS is alive)"
+      log "payload exited rc=${PAYLOAD_RC}; live vendor is 0x1002, rebinding ${ORIG_DRV} (it mode1-resets if sOS is alive)"
     else
-      log "live vendor ID is 0x1002; rebinding amdgpu to ${PCI_ADDR}"
+      log "live vendor ID is 0x1002; rebinding ${ORIG_DRV} to ${PCI_ADDR}"
     fi
-    if ! echo "$PCI_ADDR" > /sys/bus/pci/drivers/amdgpu/bind 2>> "$LOG_FILE"; then
-      log "WARNING: amdgpu bind failed; still reattaching VT consoles"
+    if ! echo "$PCI_ADDR" > "/sys/bus/pci/drivers/${ORIG_DRV}/bind" 2>> "$LOG_FILE"; then
+      log "WARNING: ${ORIG_DRV} bind failed; still reattaching VT consoles"
     fi
   else
-    log "live vendor ID is 0x1002; amdgpu was not originally bound, leaving unbound"
+    log "live vendor ID is 0x1002; no driver to give the card back to, leaving it unbound"
   fi
 
   reattach_vtconsoles
@@ -335,7 +336,7 @@ if [[ "$HAS_RESET_METHOD" -eq 1 && -w "${DEV_SYS}/reset_method" ]]; then
 fi
 
 # Step 2: detach VT consoles, unbind existing driver, bind vfio-pci.
-if [[ "$WAS_AMDGPU" -eq 1 ]]; then
+if [[ -n "$ORIG_DRV" ]]; then
   detach_vtconsoles
 fi
 
