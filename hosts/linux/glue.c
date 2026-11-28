@@ -72,7 +72,7 @@ static void stel_wake(struct stel_device *sd);
 /* Memory: whole blocks, which never move. */
 struct stel_bo {
 	struct drm_gem_object base;
-	/* The firmware's scanout, or a leaked block: not ours to free. */
+	/* The firmware's scanout, or blocks never had: not ours to free. */
 	bool borrowed;
 	bool contiguous;
 	/* Every open maps it around the gpu's l2 (STEL_ALLOC_UNCACHED). */
@@ -113,8 +113,7 @@ static int stel_bo_open(struct drm_gem_object *obj, struct drm_file *file)
 
 static void stel_bo_close(struct drm_gem_object *obj, struct drm_file *file)
 {
-	if (stel_open_unmap(to_sd(obj->dev)->card, file->driver_priv, (u64)(uintptr_t)obj))
-		to_bo(obj)->borrowed = true;
+	stel_open_unmap(to_sd(obj->dev)->card, file->driver_priv, (u64)(uintptr_t)obj);
 }
 
 static const struct file_operations stel_fops;
@@ -286,7 +285,7 @@ void stel_glue_fence_bo_put(void *bo_ptr)
 	drm_gem_object_put(&((struct stel_bo *)bo_ptr)->base);
 }
 
-void stel_glue_fence_bo_release(struct drm_file *file, void *bo_ptr, bool leak)
+void stel_glue_fence_bo_release(struct drm_file *file, void *bo_ptr)
 {
 	struct stel_bo *bo = bo_ptr;
 	struct stel_device *sd = to_sd(bo->base.dev);
@@ -295,8 +294,6 @@ void stel_glue_fence_bo_release(struct drm_file *file, void *bo_ptr, bool leak)
 	/* Its fences leave the list here, before the block can go. */
 	stel_wake(sd);
 	drm_vma_node_revoke(&bo->base.vma_node, file);
-	if (leak)
-		bo->borrowed = true;
 	drm_gem_object_put(&bo->base);
 }
 
@@ -347,7 +344,8 @@ void stel_glue_watch(struct drm_device *dev)
  */
 static void stel_watch_work_fn(struct work_struct *work)
 {
-	struct stel_device *sd = container_of(to_delayed_work(work), struct stel_device, watch_work);
+	struct stel_device *sd =
+		container_of(to_delayed_work(work), struct stel_device, watch_work);
 	unsigned long now = jiffies;
 	u32 elapsed = jiffies_to_msecs(now - sd->watched_at);
 	struct drm_file *file;
@@ -358,8 +356,8 @@ static void stel_watch_work_fn(struct work_struct *work)
 	if (!drm_dev_enter(&sd->drm, &idx))
 		return;
 	mutex_lock(&sd->drm.filelist_mutex);
-	list_for_each_entry(file, &sd->drm.filelist, lhead)
-		busy |= stel_open_watch(sd->card, file->driver_priv, elapsed);
+	list_for_each_entry(file, &sd->drm.filelist, lhead) busy |=
+		stel_open_watch(sd->card, file->driver_priv, elapsed);
 	mutex_unlock(&sd->drm.filelist_mutex);
 	drm_dev_exit(idx);
 	if (busy)

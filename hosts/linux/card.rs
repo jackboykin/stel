@@ -51,7 +51,7 @@ unsafe extern "C" {
         map_offset: *mut u64,
         bo_out: *mut *mut c_void,
     ) -> c_int;
-    fn stel_glue_fence_bo_release(file: *mut DrmFile, bo_ptr: *mut c_void, leak: bool);
+    fn stel_glue_fence_bo_release(file: *mut DrmFile, bo_ptr: *mut c_void);
     fn stel_glue_fence_bo_get(bo_ptr: *mut c_void);
     fn stel_glue_fence_bo_put(bo_ptr: *mut c_void);
 }
@@ -594,7 +594,7 @@ extern "C" fn stel_open_watch(p: *mut Card, o: *mut Open, elapsed_ms: u32) -> bo
 
 #[unsafe(no_mangle)]
 extern "C" fn stel_open_quiesce(p: *mut Card, o: *mut Open, file: *mut DrmFile) {
-    let mut release: [(Option<*mut c_void>, bool); MAX_QUEUES] = [(None, false); MAX_QUEUES];
+    let mut release: [Option<*mut c_void>; MAX_QUEUES] = [None; MAX_QUEUES];
     {
         let c = card(p);
         let mut g = c.inner.lock();
@@ -617,33 +617,29 @@ extern "C" fn stel_open_quiesce(p: *mut Card, o: *mut Open, file: *mut DrmFile) 
             let space = unsafe { st.space.assume_init_mut() };
             for (i, slot) in st.queues.iter_mut().enumerate() {
                 if let Some(lq) = slot.take() {
-                    let leak = match dev.destroy_gfx_queue_unmapped(lq.ring.into_queue(), space) {
+                    match dev.destroy_gfx_queue_unmapped(lq.ring.into_queue(), space) {
                         Ok(_) => {
                             queue_slots[lq.card_slot as usize / 64] &= !(1 << (lq.card_slot % 64));
-                            false
                         }
                         Err(e) => {
                             pr_err!("close queue: {}\n", Show(e));
                             c.ended(dead, dev.ended());
-                            true
                         }
-                    };
-                    release[i] = (Some(lq.fence_bo), leak);
+                    }
+                    release[i] = Some(lq.fence_bo);
                 }
             }
         } else {
             for (i, slot) in st.queues.iter_mut().enumerate() {
                 if let Some(lq) = slot.take() {
-                    release[i] = (Some(lq.fence_bo), true);
+                    release[i] = Some(lq.fence_bo);
                 }
             }
         }
     }
-    for (bo, leak) in release {
-        if let Some(bo) = bo {
-            // SAFETY: `bo` came from `stel_glue_fence_bo_create` on `file`.
-            unsafe { stel_glue_fence_bo_release(file, bo, leak) };
-        }
+    for bo in release.into_iter().flatten() {
+        // SAFETY: `bo` came from `stel_glue_fence_bo_create` on `file`.
+        unsafe { stel_glue_fence_bo_release(file, bo) };
     }
 }
 
@@ -658,7 +654,7 @@ extern "C" fn stel_open_free(p: *mut Card, o: *mut Open, file: *mut DrmFile) {
     for slot in &mut st.queues {
         if let Some(lq) = slot.take() {
             // SAFETY: `fence_bo` came from `stel_glue_fence_bo_create` on `file`.
-            unsafe { stel_glue_fence_bo_release(file, lq.fence_bo, true) };
+            unsafe { stel_glue_fence_bo_release(file, lq.fence_bo) };
         }
     }
     if st.state == SpaceState::Live {
@@ -749,39 +745,35 @@ extern "C" fn stel_open_map(
     }
 }
 
+/// Take a buffer's mapping out of an open's space. Where that cannot be
+/// done the card is dead, or ends here: either way this generation hands
+/// nothing out again, so the buffer's blocks may be freed all the same.
 #[unsafe(no_mangle)]
-extern "C" fn stel_open_unmap(p: *mut Card, o: *mut Open, key: u64) -> c_int {
+extern "C" fn stel_open_unmap(p: *mut Card, o: *mut Open, key: u64) {
     let c = card(p);
     let mut g = c.inner.lock();
     // SAFETY: an open's state is reached only under the card's mutex.
     let st = unsafe { &mut *open(o).st.get() };
     let Some(i) = st.maps.iter().position(|m| m.key == key) else {
-        return 0;
+        return;
     };
     let last = st.maps.len() - 1;
     st.maps.swap(i, last);
     let Some(m) = st.maps.pop() else {
-        return 0;
+        return;
     };
-    if !g.live || g.resetting || st.epoch != g.epoch {
-        return 0;
-    }
-    if g.dead || c.fault_pending.load(Ordering::Acquire) || !st.usable(g.epoch) {
-        return EIO.to_errno();
+    let healthy = g.live && !g.resetting && !g.dead && !c.fault_pending.load(Ordering::Acquire);
+    if !healthy || !st.usable(g.epoch) {
+        return;
     }
     // SAFETY: `g.dev` and `st.space` are live in the same generation.
     let dev = unsafe { g.dev.assume_init_mut() };
     let space = unsafe { st.space.assume_init_mut() };
-    let unmapped = dev.unmap(space, m.va, m.count);
+    if let Err(e) = dev.unmap(space, m.va, m.count) {
+        pr_err!("unmap: {}\n", Show(e));
+    }
     let ended = dev.ended();
     c.ended(&mut g.dead, ended);
-    match unmapped {
-        Ok(()) => 0,
-        Err(e) => {
-            pr_err!("unmap: {}\n", Show(e));
-            errno(&e)
-        }
-    }
 }
 
 pub(crate) fn queue_create(
@@ -818,9 +810,8 @@ pub(crate) fn queue_create(
         Ok((slot as u32, map_offset))
     });
     if res.is_err() {
-        // Queue was never registered (or rolled back unmapped): safe to free block.
         // SAFETY: `bo_ptr` came from `stel_glue_fence_bo_create` on `file`.
-        unsafe { stel_glue_fence_bo_release(file, bo_ptr, false) };
+        unsafe { stel_glue_fence_bo_release(file, bo_ptr) };
     }
     res
 }
@@ -852,7 +843,7 @@ pub(crate) fn queue_destroy(
     )?;
     let (bo, err) = outcome;
     // SAFETY: `bo` came from `stel_glue_fence_bo_create` on `file`.
-    unsafe { stel_glue_fence_bo_release(file, bo, err.is_some()) };
+    unsafe { stel_glue_fence_bo_release(file, bo) };
     match err {
         Some(e) => Err(e),
         None => Ok(()),

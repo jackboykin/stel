@@ -89,7 +89,7 @@ void stel_blocks_free(struct stel_card *card, const u32 *blocks, u32 count, u64 
 int stel_open_map(struct stel_card *card, struct stel_open *open, u64 key, const u32 *blocks,
 		  u32 count, u64 bo_gen, bool uncached);
 /* Nonzero if the card may still reach the blocks: they must then never be freed. */
-int stel_open_unmap(struct stel_card *card, struct stel_open *open, u64 key);
+void stel_open_unmap(struct stel_card *card, struct stel_open *open, u64 key);
 
 struct stel_card *stel_glue_card(struct drm_device *dev);
 struct stel_open *stel_glue_open(struct drm_file *file);
@@ -105,7 +105,7 @@ int stel_glue_bo_lookup(struct drm_file *file, u32 handle, u64 *key, u64 *map_of
  */
 int stel_glue_fence_bo_create(struct drm_file *file, u32 *block_out, u64 *map_offset,
 			      void **bo_out);
-void stel_glue_fence_bo_release(struct drm_file *file, void *bo_ptr, bool leak);
+void stel_glue_fence_bo_release(struct drm_file *file, void *bo_ptr);
 void stel_glue_fence_bo_get(void *bo_ptr);
 void stel_glue_fence_bo_put(void *bo_ptr);
 /*
