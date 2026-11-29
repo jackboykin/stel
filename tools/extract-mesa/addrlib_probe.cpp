@@ -1,7 +1,8 @@
 // Runs mesa's own addrlib for gfx12 over surface cases read from stdin, one
 // per line: swizzle mode, bytes per element, width, height, layers (depth
 // for 3d), levels, resource type, samples, and what the surface holds (0
-// colour, 1 depth, 2 stencil).
+// colour, 1 depth, 2 stencil); then a count of texels, and for each its
+// level, slice, x, y and sample.
 // For each it prints the surface's size, slice size (one layer's mip chain),
 // alignment and first mip level in the tail, then each level's offset in the
 // slice, pitch and height in elements. The offset is where the hardware finds
@@ -48,9 +49,9 @@ int main()
 		fprintf(stderr, "AddrCreate failed\n");
 		return 1;
 	}
-	unsigned mode, bpe, w, h, layers, levels, rsrc, samples, holds;
-	while (scanf("%u %u %u %u %u %u %u %u %u", &mode, &bpe, &w, &h, &layers, &levels, &rsrc,
-		     &samples, &holds) == 9) {
+	unsigned mode, bpe, w, h, layers, levels, rsrc, samples, holds, texels;
+	while (scanf("%u %u %u %u %u %u %u %u %u %u", &mode, &bpe, &w, &h, &layers, &levels, &rsrc,
+		     &samples, &holds, &texels) == 10) {
 		ADDR3_COMPUTE_SURFACE_INFO_INPUT in = {};
 		ADDR3_COMPUTE_SURFACE_INFO_OUTPUT out = {};
 		ADDR3_MIP_INFO mips[16] = {};
@@ -84,6 +85,29 @@ int main()
 			       (unsigned long long)(mips[i].macroBlockOffset +
 						    mips[i].mipTailOffset),
 			       mips[i].pitch, mips[i].height);
+		for (unsigned i = 0; i < texels; i++) {
+			ADDR3_COMPUTE_SURFACE_ADDRFROMCOORD_INPUT at = {};
+			ADDR3_COMPUTE_SURFACE_ADDRFROMCOORD_OUTPUT is = {};
+			at.size = sizeof(at);
+			is.size = sizeof(is);
+			if (scanf("%u %u %u %u %u", &at.mipId, &at.slice, &at.x, &at.y,
+				  &at.sample) != 5)
+				return 1;
+			at.swizzleMode = in.swizzleMode;
+			at.flags = in.flags;
+			at.resourceType = in.resourceType;
+			at.bpp = in.bpp;
+			at.unAlignedDims.width = w;
+			at.unAlignedDims.height = h;
+			at.unAlignedDims.depth = layers;
+			at.numMipLevels = levels;
+			at.numSamples = samples;
+			at.pitchInElement = in.pitchInElement;
+			if (Addr3ComputeSurfaceAddrFromCoord(co.hLib, &at, &is) != ADDR_OK)
+				printf(" -1");
+			else
+				printf(" %llu", (unsigned long long)is.addr);
+		}
 		printf("\n");
 	}
 	AddrDestroy(co.hLib);

@@ -96,21 +96,46 @@ def c_enum(mesa, header, name):
     return int(m.group(1), 0)
 
 
+def texels_of(seed, w, h, layers, levels, volume, samples):
+    """Texels to ask addrlib the place of: of each level the first and the
+    last, and a few between that the case's number picks."""
+    state = seed * 0x9E3779B97F4A7C15 + 1
+
+    def below(n):
+        nonlocal state
+        state = (state * 6364136223846793005 + 1442695040888963407) % (1 << 64)
+        return (state >> 33) % n
+
+    texels = []
+    for level in range(levels):
+        lw, lh = max(1, w >> level), max(1, h >> level)
+        slices = max(1, layers >> level) if volume else layers
+        texels.append((level, 0, 0, 0, 0))
+        texels.append((level, slices - 1, lw - 1, lh - 1, samples - 1))
+        for _ in range(4):
+            texels.append((level, below(slices), below(lw), below(lh), below(samples)))
+    return texels
+
+
 def addrlib_cases(mesa, tool, spec, out):
     lib = mesa / "src/amd/addrlib"
     sources = sorted(str(f) for f in (lib / "src").rglob("*.cpp"))
     incs = [lib / "inc", lib / "src", lib / "src/core"] + sorted((lib / "src/chip").iterdir())
     header = "src/amd/addrlib/inc/addrtypes.h"
     lines = []
+    asked = []
     holds = {"colour": 0, "depth": 1, "stencil": 2}
-    for case in spec["cases"]:
+    for n, case in enumerate(spec["cases"]):
         # A case is a 2d single-sample colour surface unless it says more.
         mode, bpe, w, h, layers, levels, rsrc, samples, what = (
             case + ["ADDR_RSRC_TEX_2D", 1, "colour"][len(case) - 6 :]
         )
+        texels = texels_of(n, w, h, layers, levels, rsrc == "ADDR_RSRC_TEX_3D", samples)
+        asked.append(texels)
         lines.append(
             f"{c_enum(mesa, header, mode)} {bpe} {w} {h} {layers} {levels} "
-            f"{c_enum(mesa, header, rsrc)} {samples} {holds[what]}"
+            f"{c_enum(mesa, header, rsrc)} {samples} {holds[what]} {len(texels)} "
+            + " ".join(" ".join(map(str, t)) for t in texels)
         )
     with tempfile.TemporaryDirectory(prefix="stel-addrlib-") as tmp:
         exe = pathlib.Path(tmp) / "probe"
@@ -153,18 +178,26 @@ def addrlib_cases(mesa, tool, spec, out):
         "    pub align: u64,",
         "    pub first_in_tail: u32,",
         "    pub mips: &'static [(u64, u32, u32)],",
+        "    /// Texels of it: level, slice, x, y and sample, and the byte of",
+        "    /// the surface each begins at.",
+        "    pub texels: &'static [(u32, u32, u32, u32, u32, u64)],",
         "}",
         "",
         "pub const CASES: &[Case] = &[",
     ]
-    for ln in res.stdout.splitlines():
+    for ln, texels in zip(res.stdout.splitlines(), asked, strict=True):
         v = [int(x) for x in ln.split()]
+        at = v[len(v) - len(texels) :]
+        v = v[: len(v) - len(texels)]
         mips = ", ".join(f"({v[i]}, {v[i + 1]}, {v[i + 2]})" for i in range(13, len(v), 3))
+        if -1 in at:
+            raise SystemExit(f"addrlib places no texel {texels[at.index(-1)]} of case {v[:9]}")
+        places = ", ".join(str((*t, a)) for t, a in zip(texels, at))
         out.append(
             f"    Case {{ swizzle: {v[0]}, bpe: {v[1]}, width: {v[2]}, height: {v[3]}, "
             f"layers: {v[4]}, levels: {v[5]}, resource: {v[6]}, samples: {v[7]}, holds: {v[8]}, "
             f"bytes: {v[9]}, slice: {v[10]}, align: {v[11]}, first_in_tail: {v[12]}, "
-            f"mips: &[{mips}] }},"
+            f"mips: &[{mips}], texels: &[{places}] }},"
         )
     out.append("];")
 

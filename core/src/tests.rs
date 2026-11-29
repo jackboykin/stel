@@ -1054,6 +1054,32 @@ fn gfx12_surface_layouts_match_addrlib() {
                 "{what:?} level {i}"
             );
         }
+        for &(level, slice, x, y, sample, at) in c.texels {
+            assert_eq!(
+                l.texel(level, slice, x, y, sample),
+                Some(at),
+                "{what:?} level {level} slice {slice} ({x}, {y}) sample {sample}"
+            );
+        }
+        for level in 0..c.levels {
+            let (w, h) = ((c.width >> level).max(1), (c.height >> level).max(1));
+            let slices = match dim {
+                Dim::D3 => (c.layers >> level).max(1),
+                Dim::D1 | Dim::D2 => c.layers,
+            };
+            let past = [
+                l.texel(level, 0, w, 0, 0),
+                l.texel(level, 0, 0, h, 0),
+                l.texel(level, slices, 0, 0, 0),
+                l.texel(level, 0, 0, 0, c.samples),
+            ];
+            assert_eq!(past, [None; 4], "{what:?} level {level}");
+            assert!(
+                l.texel(level, slices - 1, w - 1, h - 1, c.samples - 1)
+                    .is_some()
+            );
+        }
+        assert_eq!(l.texel(c.levels, 0, 0, 0, 0), None, "{what:?}");
     }
     let widest = CASES.iter().map(|c| c.width.max(c.height)).max();
     assert_eq!(widest, Some(super::gc::v12_0_surface::MAX_SIDE));

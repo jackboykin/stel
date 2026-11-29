@@ -71,6 +71,75 @@ const fn align(v: u32, a: u32) -> u32 {
     v.div_ceil(a) * a
 }
 
+/// Which bits of a pixel's place in a 64 KiB block its x takes, for
+/// pixels of 2^n bytes; the rest, from bit n up, its y takes, each
+/// coordinate's bits in order. The two take turns: in the low byte from
+/// bit n, x first, and in the high byte, y first. A single sample of one
+/// byte or of eight has the card's own order in the low byte instead. All
+/// of it is by measurement of addrlib, whose cases hold it.
+const fn x_bits(n: u32, samples: u32) -> u16 {
+    let low = match (n, samples) {
+        (0, 1) => 0x4b,
+        (3, 1) => 0x68,
+        _ => (0x55 << n) & 0xff,
+    };
+    0xaa00 | low
+}
+
+const fn spread(mut v: u32, mut mask: u16) -> u64 {
+    let mut out = 0;
+    while mask != 0 {
+        let bit = mask.isolate_lowest_one();
+        if v & 1 != 0 {
+            out |= bit as u64;
+        }
+        v >>= 1;
+        mask ^= bit;
+    }
+    out
+}
+
+impl Layout {
+    /// The byte of the surface at which the texel (x, y) of a level of a
+    /// layer begins, or that sample of it; None for one the level has not.
+    /// A 3d surface's layers are a level's slices.
+    ///
+    /// A linear level is rows. A swizzled one is rows of 64 KiB blocks, and
+    /// in a block a pixel's place is its coordinates' bits interleaved
+    /// (`x_bits`), its samples together below them. A level in the
+    /// mip tail lies in the tail's block from its own place there, which
+    /// is clear of every bit its texels take.
+    pub fn texel(&self, level: u32, layer: u32, x: u32, y: u32, sample: u32) -> Option<u64> {
+        let s = &self.surface;
+        if level >= s.levels {
+            return None;
+        }
+        let (w, h) = ((s.width >> level).max(1), (s.height >> level).max(1));
+        let layers = match s.dim {
+            Dim::D3 => (s.layers >> level).max(1),
+            Dim::D1 | Dim::D2 => s.layers,
+        };
+        if x >= w || y >= h || layer >= layers || sample >= s.samples {
+            return None;
+        }
+        let at = self.levels.get(level as usize)?;
+        let base = layer as u64 * self.layer_bytes + at.offset;
+        if s.tiling == Tiling::Linear {
+            return Some(base + (y as u64 * at.pitch as u64 + x as u64) * s.bpe as u64);
+        }
+        let n = (s.bpe * s.samples).ilog2();
+        let xs = x_bits(n, s.samples);
+        let ys = !xs & (u16::MAX << n);
+        let (bw, bh) = (1 << xs.count_ones(), 1 << ys.count_ones());
+        let within = spread(x % bw, xs) | spread(y % bh, ys) | (sample * s.bpe) as u64;
+        if level >= self.first_in_tail {
+            return Some(base + within);
+        }
+        let block = (y / bh) as u64 * (at.pitch / bw) as u64 + (x / bw) as u64;
+        Some(base + (block << 16) + within)
+    }
+}
+
 /// The layout of `s` by addrlib's gfx12 rules (`Gfx12Lib::GetMipOffset` and
 /// its helpers, with mesa's custom pitch), or None for a surface the rules
 /// do not cover.
