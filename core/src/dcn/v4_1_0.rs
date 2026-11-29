@@ -89,6 +89,7 @@ const DP_DTO_INT: [Field; OTG.instances as usize] = [
 const DIG_BE_MODE_DP: u32 = 0;
 const MPCC_BOT_NONE: u32 = 0xf;
 const SURFACE_FORMAT_8888: u32 = 8;
+const CROSSBAR_BLUE_FIRST: [u32; 2] = [2, 3];
 
 /// Pipe `pipe`'s copy of pipe 0's `reg`.
 fn on_pipe(reg: Reg, pipe: u8) -> Reg {
@@ -280,6 +281,12 @@ fn surface_on(
     let turned = field_get(config, r::HUBP0_DCSURF_SURFACE_CONFIG_ROTATION_ANGLE);
     let mirrored = field_get(config, r::HUBP0_DCSURF_SURFACE_CONFIG_H_MIRROR_EN);
     need(format == SURFACE_FORMAT_8888 && turned == 0 && mirrored == 0)?;
+    let crossbar = read(on_pipe(r::HUBPRET0_HUBPRET_CONTROL, pipe))?;
+    let blue_red = [
+        field_get(crossbar, r::HUBPRET0_HUBPRET_CONTROL_CROSSBAR_SRC_CB_B),
+        field_get(crossbar, r::HUBPRET0_HUBPRET_CONTROL_CROSSBAR_SRC_CR_R),
+    ];
+    need(blue_red == CROSSBAR_BLUE_FIRST)?;
 
     need(read(on_pipe(r::HUBP0_DCSURF_PRI_VIEWPORT_START, pipe))? == 0)?;
     let viewport = read(on_pipe(r::HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION, pipe))?;
@@ -613,6 +620,18 @@ mod tests {
                 config,
                 r::HUBP0_DCSURF_SURFACE_CONFIG_SURFACE_PIXEL_FORMAT,
                 10,
+            ),
+            (
+                "blue from red's channel",
+                r::HUBPRET0_HUBPRET_CONTROL,
+                r::HUBPRET0_HUBPRET_CONTROL_CROSSBAR_SRC_CB_B,
+                3,
+            ),
+            (
+                "red from blue's channel",
+                r::HUBPRET0_HUBPRET_CONTROL,
+                r::HUBPRET0_HUBPRET_CONTROL_CROSSBAR_SRC_CR_R,
+                2,
             ),
             (
                 "a surface turned",
