@@ -391,7 +391,7 @@ impl<'a> LowerCtx<'a> {
                     let n = spv_scalar_count(self.spv, ec.ty).ok()?;
                     out.push(vec![0u32; n]);
                 }
-                SpvConst::Scalar64(_) => return None,
+                SpvConst::Scalar64(_) | SpvConst::Undef => return None,
             }
         }
         Some(out)
@@ -590,7 +590,14 @@ impl<'a> LowerCtx<'a> {
                     Ok(LoweredVal::Vec(vs))
                 }
             }
+            SpvConst::Undef => self.undef(blk, c.ty),
         }
+    }
+
+    fn undef(&mut self, blk: BlockId, ty: u32) -> Result<LoweredVal, CompileError> {
+        let n = self.scalar_component_count(ty)?;
+        let vs = (0..n).map(|_| self.func.emit(blk, ValInfo::S1, Op::Undef));
+        Ok(LoweredVal::from_components(vs.collect()))
     }
 
     fn is_divergent_bin(&self, a: Val, b: Val) -> bool {
@@ -603,16 +610,8 @@ impl<'a> LowerCtx<'a> {
             spv::OPUNDEF => {
                 let ty = need_ty(inst, "OpUndef")?;
                 let res = need_result(inst, "OpUndef")?;
-                let n = self.scalar_component_count(ty)?;
-                if n == 1 {
-                    let v = self.func.emit(blk, ValInfo::S1, Op::Undef);
-                    self.set_val(res, LoweredVal::Scalar(v));
-                } else {
-                    let vs = (0..n)
-                        .map(|_| self.func.emit(blk, ValInfo::S1, Op::Undef))
-                        .collect();
-                    self.set_val(res, LoweredVal::Vec(vs));
-                }
+                let v = self.undef(blk, ty)?;
+                self.set_val(res, v);
             }
             spv::OPACCESSCHAIN | spv::OPINBOUNDSACCESSCHAIN => {
                 let res = need_result(inst, "OpAccessChain")?;

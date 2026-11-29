@@ -84,6 +84,7 @@ pub enum SpvConst {
     Scalar64(u64),
     Composite(Vec<u32>),
     Null,
+    Undef,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -621,6 +622,17 @@ impl SpvModule {
                         Constant {
                             ty,
                             val: SpvConst::Null,
+                        },
+                    );
+                }
+                spv::OPUNDEF => {
+                    let ty = need(ops, 0)?;
+                    let id = need(ops, 1)?;
+                    m.constants.insert(
+                        id,
+                        Constant {
+                            ty,
+                            val: SpvConst::Undef,
                         },
                     );
                 }
