@@ -3,7 +3,7 @@
 //! `CB_TARGET_MASK`, the blend constants), by radv's gfx12 rules
 //! (`radv_translate_blend_equation`, `radv_emit_cb_render_state`).
 
-use stel_core::gc::v12_0_cb::{BLEND_CONTROL, ColorTarget, TARGETS};
+use stel_core::gc::v12_0_cb::{ColorTarget, TARGETS, blend_reg};
 use stel_core::gc::{v12_0_cb_defs as e, v12_0_regs as r};
 use stel_core::platform::field_set;
 use stel_core::reg::Reg;
@@ -162,11 +162,11 @@ pub(crate) fn blend_regs(
     targets: &[Option<ColorTarget>; TARGETS],
 ) -> Option<[(Reg, u32); TARGETS + 6]> {
     let dual = b.dual_source();
-    let mut out = [(BLEND_CONTROL[0], 0); TARGETS + 6];
+    let mut out = [(blend_reg(0), 0); TARGETS + 6];
     let mut mask = 0;
     for (i, (a, t)) in b.attachments.iter().zip(targets).enumerate() {
         let Some(t) = t else {
-            out[i] = (BLEND_CONTROL[i], 0);
+            out[i] = (blend_reg(i), 0);
             continue;
         };
         mask |= (a.write_mask & 0xf) << (4 * i);
@@ -182,7 +182,7 @@ pub(crate) fn blend_regs(
         } else {
             0
         };
-        out[i] = (BLEND_CONTROL[i], v);
+        out[i] = (blend_reg(i), v);
     }
     let rop3 = match b.logic_op {
         Some(op) => logic_op(op)?,

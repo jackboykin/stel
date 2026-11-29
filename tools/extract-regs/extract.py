@@ -392,6 +392,40 @@ def verify_git_pin(linux_dir: pathlib.Path, pin: dict) -> None:
         )
 
 
+def instances(group: dict, env: Dict[str, int]) -> List[str]:
+    """A block the header lists once per instance, `regHUBP0_...` then
+    `regHUBP1_...`, whose group names instance 0's registers: how many
+    instances the header has, and how far apart they lie, refused unless
+    every register of every instance lies that far on from the last. A
+    block whose registers lie at two distances is two groups, the second
+    named by its `as`."""
+    block = group["instances"]
+    row = group.get("as", block)
+
+    def nth(name: str, i: int) -> str:
+        other, n = re.subn(rf"^(reg{block}\w*?)0_", rf"\g<1>{i}_", name)
+        if n != 1:
+            raise SystemExit(f"{name} is not instance 0 of {block}")
+        return other
+
+    count = 1
+    while all(nth(name, count) in env for name in group["names"]):
+        count += 1
+    if count < 2 or any(nth(name, count) in env for name in group["names"]):
+        raise SystemExit(f"{block}: its registers do not run to the same instance")
+    distance = env[nth(group["names"][0], 1)] - env[group["names"][0]]
+    for name in group["names"]:
+        for i in range(count):
+            if env[nth(name, i)] != env[name] + i * distance:
+                raise SystemExit(f"{nth(name, i)} is not {i} instances of {distance:#x} on")
+            if env.get(f"{nth(name, i)}_BASE_IDX") != env.get(f"{name}_BASE_IDX"):
+                raise SystemExit(f"{nth(name, i)} has another base")
+    return [
+        f"pub const {row}_INSTANCES: u8 = {count};",
+        f"pub const {row}_INSTANCE_DWORDS: u32 = 0x{distance:04x};",
+    ]
+
+
 def generate_file(
     entry: dict,
     linux_dir: pathlib.Path,
@@ -471,6 +505,8 @@ def generate_file(
                 )
             else:
                 lines.append(f"pub const {rname}: u32 = 0x{offset:04x};")
+        if "instances" in group:
+            lines.extend(instances(group, env))
         lines.append("")
 
     # Bitfields: (shift, mask)

@@ -1244,15 +1244,11 @@ fn color_target_registers_match_mesas_gfx12_rules() {
     );
     let five = color_target(&deep, 5);
     assert_eq!(five.map(|(_, v)| v), color_target(&deep, 0).map(|(_, v)| v));
-    let regs = five.map(|(r, _)| r);
+    // Target 5's registers, as gc_12_0_0_offset.h places them.
+    let regs = five.map(|(r, _)| r.offset());
     assert_eq!(
         [regs[0], regs[1], regs[7], regs[8]],
-        [
-            super::gc::v12_0_regs::CB_COLOR5_BASE,
-            super::gc::v12_0_regs::CB_COLOR5_VIEW,
-            super::gc::v12_0_regs::CB_COLOR5_BASE_EXT,
-            super::gc::v12_0_regs::CB_COLOR5_INFO
-        ]
+        [0x0345, 0x0346, 0x0395, 0x03b5]
     );
 }
 

@@ -46,114 +46,46 @@ pub struct ColorTarget {
     pub va: u64,
 }
 
-pub const TARGETS: usize = 8;
+pub const TARGETS: usize = r::CB_COLOR_INSTANCES as usize;
+const _: () = assert!(
+    r::CB_COLOR_EXT_INSTANCES as usize == TARGETS && r::CB_BLEND_INSTANCES as usize == TARGETS
+);
 
-/// Each target's registers, in the order `color_target` gives values.
-const TARGET_REGS: [[Reg; 9]; TARGETS] = [
-    [
-        r::CB_COLOR0_BASE,
-        r::CB_COLOR0_VIEW,
-        r::CB_COLOR0_VIEW2,
-        r::CB_COLOR0_ATTRIB,
-        r::CB_COLOR0_FDCC_CONTROL,
-        r::CB_COLOR0_ATTRIB2,
-        r::CB_COLOR0_ATTRIB3,
-        r::CB_COLOR0_BASE_EXT,
-        r::CB_COLOR0_INFO,
-    ],
-    [
-        r::CB_COLOR1_BASE,
-        r::CB_COLOR1_VIEW,
-        r::CB_COLOR1_VIEW2,
-        r::CB_COLOR1_ATTRIB,
-        r::CB_COLOR1_FDCC_CONTROL,
-        r::CB_COLOR1_ATTRIB2,
-        r::CB_COLOR1_ATTRIB3,
-        r::CB_COLOR1_BASE_EXT,
-        r::CB_COLOR1_INFO,
-    ],
-    [
-        r::CB_COLOR2_BASE,
-        r::CB_COLOR2_VIEW,
-        r::CB_COLOR2_VIEW2,
-        r::CB_COLOR2_ATTRIB,
-        r::CB_COLOR2_FDCC_CONTROL,
-        r::CB_COLOR2_ATTRIB2,
-        r::CB_COLOR2_ATTRIB3,
-        r::CB_COLOR2_BASE_EXT,
-        r::CB_COLOR2_INFO,
-    ],
-    [
-        r::CB_COLOR3_BASE,
-        r::CB_COLOR3_VIEW,
-        r::CB_COLOR3_VIEW2,
-        r::CB_COLOR3_ATTRIB,
-        r::CB_COLOR3_FDCC_CONTROL,
-        r::CB_COLOR3_ATTRIB2,
-        r::CB_COLOR3_ATTRIB3,
-        r::CB_COLOR3_BASE_EXT,
-        r::CB_COLOR3_INFO,
-    ],
-    [
-        r::CB_COLOR4_BASE,
-        r::CB_COLOR4_VIEW,
-        r::CB_COLOR4_VIEW2,
-        r::CB_COLOR4_ATTRIB,
-        r::CB_COLOR4_FDCC_CONTROL,
-        r::CB_COLOR4_ATTRIB2,
-        r::CB_COLOR4_ATTRIB3,
-        r::CB_COLOR4_BASE_EXT,
-        r::CB_COLOR4_INFO,
-    ],
-    [
-        r::CB_COLOR5_BASE,
-        r::CB_COLOR5_VIEW,
-        r::CB_COLOR5_VIEW2,
-        r::CB_COLOR5_ATTRIB,
-        r::CB_COLOR5_FDCC_CONTROL,
-        r::CB_COLOR5_ATTRIB2,
-        r::CB_COLOR5_ATTRIB3,
-        r::CB_COLOR5_BASE_EXT,
-        r::CB_COLOR5_INFO,
-    ],
-    [
-        r::CB_COLOR6_BASE,
-        r::CB_COLOR6_VIEW,
-        r::CB_COLOR6_VIEW2,
-        r::CB_COLOR6_ATTRIB,
-        r::CB_COLOR6_FDCC_CONTROL,
-        r::CB_COLOR6_ATTRIB2,
-        r::CB_COLOR6_ATTRIB3,
-        r::CB_COLOR6_BASE_EXT,
-        r::CB_COLOR6_INFO,
-    ],
-    [
-        r::CB_COLOR7_BASE,
-        r::CB_COLOR7_VIEW,
-        r::CB_COLOR7_VIEW2,
-        r::CB_COLOR7_ATTRIB,
-        r::CB_COLOR7_FDCC_CONTROL,
-        r::CB_COLOR7_ATTRIB2,
-        r::CB_COLOR7_ATTRIB3,
-        r::CB_COLOR7_BASE_EXT,
-        r::CB_COLOR7_INFO,
-    ],
-];
+/// Target `i`'s copy of target 0's `reg`, in a row of registers `dwords`
+/// apart.
+const fn on_target(reg: Reg, i: usize, dwords: u32) -> Reg {
+    assert!(i < TARGETS, "a colour target past the last");
+    reg.after(i as u32 * dwords)
+}
 
-pub const BLEND_CONTROL: [Reg; TARGETS] = [
-    r::CB_BLEND0_CONTROL,
-    r::CB_BLEND1_CONTROL,
-    r::CB_BLEND2_CONTROL,
-    r::CB_BLEND3_CONTROL,
-    r::CB_BLEND4_CONTROL,
-    r::CB_BLEND5_CONTROL,
-    r::CB_BLEND6_CONTROL,
-    r::CB_BLEND7_CONTROL,
-];
+/// Target `i`'s registers, in the order `color_target` gives values.
+const fn target_regs(i: usize) -> [Reg; 9] {
+    let row = r::CB_COLOR_INSTANCE_DWORDS;
+    let ext = r::CB_COLOR_EXT_INSTANCE_DWORDS;
+    [
+        on_target(r::CB_COLOR0_BASE, i, row),
+        on_target(r::CB_COLOR0_VIEW, i, row),
+        on_target(r::CB_COLOR0_VIEW2, i, row),
+        on_target(r::CB_COLOR0_ATTRIB, i, row),
+        on_target(r::CB_COLOR0_FDCC_CONTROL, i, row),
+        on_target(r::CB_COLOR0_ATTRIB2, i, row),
+        on_target(r::CB_COLOR0_ATTRIB3, i, row),
+        on_target(r::CB_COLOR0_BASE_EXT, i, ext),
+        on_target(r::CB_COLOR0_INFO, i, ext),
+    ]
+}
+
+/// Target `i`'s blend control register.
+pub const fn blend_reg(i: usize) -> Reg {
+    on_target(r::CB_BLEND0_CONTROL, i, r::CB_BLEND_INSTANCE_DWORDS)
+}
 
 pub fn no_color_target(i: usize) -> (Reg, u32) {
     let info = field_set(0, r::CB_COLOR0_INFO_FORMAT, COLOR_INVALID);
-    (TARGET_REGS[i][8], info)
+    (
+        on_target(r::CB_COLOR0_INFO, i, r::CB_COLOR_EXT_INSTANCE_DWORDS),
+        info,
+    )
 }
 
 pub fn color_target(t: &ColorTarget, i: usize) -> [(Reg, u32); 9] {
@@ -221,6 +153,6 @@ pub fn color_target(t: &ColorTarget, i: usize) -> [(Reg, u32); 9] {
         field_set(0, r::CB_COLOR0_BASE_EXT_BASE_256B, (t.va >> 40) as u32),
         info,
     ];
-    let regs = TARGET_REGS[i];
+    let regs = target_regs(i);
     core::array::from_fn(|k| (regs[k], values[k]))
 }

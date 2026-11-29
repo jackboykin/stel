@@ -1101,7 +1101,7 @@ mod tests {
             (r::PA_SC_SCREEN_SCISSOR_BR, 0x003c_0064),
             (r::CB_COLOR0_INFO, 0x0002_880a),
             (r::CB_COLOR0_BASE, 0x2345_6789),
-            (r::CB_COLOR1_INFO, 0),
+            (r::CB_COLOR0_INFO.after(r::CB_COLOR_EXT_INSTANCE_DWORDS), 0),
             (r::CB_TARGET_MASK, 0xf),
             (r::CB_COLOR_CONTROL, 0x00cc_0010),
             (r::CB_BLEND0_CONTROL, 0),
