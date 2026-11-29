@@ -34,7 +34,8 @@ fn vectors_sit_at_any_multiple_of_four_bytes() {
         .iter()
         .map(|c| u32::from_le_bytes(*c))
         .collect();
-    let sh = compile_compute(&words, "main", &layout).unwrap_or_else(|e| panic!("{e}"));
+    let sh = compile_compute(&words, "main", &Default::default(), &layout)
+        .unwrap_or_else(|e| panic!("{e}"));
 
     // The block's 18 floats: word k holds k + 1.
     let block: Vec<f32> = (1..=18u8).map(f32::from).collect();

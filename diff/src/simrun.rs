@@ -18,7 +18,7 @@ fn compile_checked(
     words: &[u32],
     desc: &stel_compiler::PipelineLayoutDesc,
 ) -> Result<stel_compiler::ComputeShader, Outcome> {
-    let module = stel_compiler::spirv::SpvModule::parse(words)
+    let module = stel_compiler::spirv::SpvModule::parse(words, &Default::default())
         .map_err(|e| Outcome::Refused(e.msg.replace('\n', " ")))?;
     let mut lc = stel_compiler::lower::lower_compute(&module, "main", desc)
         .map_err(|e| Outcome::Refused(e.msg.replace('\n', " ")))?;

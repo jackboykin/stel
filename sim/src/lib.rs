@@ -491,7 +491,8 @@ mod tests {
             }],
             push_bytes: 0,
         };
-        let sh = stel_compiler::compile_compute(&words, "main", &layout).unwrap();
+        let sh =
+            stel_compiler::compile_compute(&words, "main", &Default::default(), &layout).unwrap();
         let src: Vec<u8> = (0..256u32)
             .flat_map(|i| (i * 7 + 1).to_le_bytes())
             .collect();

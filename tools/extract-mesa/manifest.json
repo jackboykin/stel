@@ -831,7 +831,9 @@
           "OpDPdxFine", "OpDPdyFine", "OpFwidthFine", "OpDPdxCoarse", "OpDPdyCoarse",
           "OpFwidthCoarse", "OpArrayLength", "OpCopyObject", "OpTypeMatrix",
           "OpTranspose", "OpMatrixTimesScalar", "OpVectorTimesMatrix", "OpMatrixTimesMatrix",
-          "OpOuterProduct", "OpVectorExtractDynamic", "OpVectorInsertDynamic"
+          "OpOuterProduct", "OpVectorExtractDynamic", "OpVectorInsertDynamic",
+          "OpSpecConstantTrue", "OpSpecConstantFalse", "OpSpecConstant", "OpSpecConstantComposite",
+          "OpSpecConstantOp"
         ],
         "enums": [
           [
@@ -858,7 +860,7 @@
             [
               "Block", "BufferBlock", "ArrayStride", "BuiltIn", "Location", "Component", "Index",
               "Flat", "NoPerspective", "DescriptorSet", "Binding", "Offset", "NonWritable",
-              "NonReadable", "Coherent", "MatrixStride", "RowMajor"
+              "NonReadable", "Coherent", "MatrixStride", "RowMajor", "SpecId"
             ]
           ],
           [

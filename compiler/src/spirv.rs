@@ -5,6 +5,7 @@ use alloc::{format, vec};
 use core::cell::Cell;
 
 use crate::record::CompileError;
+use crate::spec::Spec;
 use crate::spirv_defs as spv;
 use crate::spirv_operands::{self as spv_ops, OpShape, Tail};
 
@@ -33,6 +34,7 @@ pub struct Decorations {
     pub coherent: bool,
     pub matrix_stride: Option<u32>,
     pub row_major: bool,
+    pub spec_id: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,6 +93,7 @@ pub enum SpvConst {
     Composite(Vec<u32>),
     Null,
     Undef,
+    Words(Vec<u32>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -352,10 +355,12 @@ struct RawModule {
     constants: BTreeMap<u32, Constant>,
     globals: BTreeMap<u32, GlobalVar>,
     functions: BTreeMap<u32, SpvFunc>,
+    spec_ops: Vec<SpvInst>,
+    local_size_ids: Vec<(u32, [u32; 3])>,
 }
 
 impl SpvModule {
-    pub fn parse(words: &[u32]) -> Result<Self, CompileError> {
+    pub fn parse(words: &[u32], spec: &Spec) -> Result<Self, CompileError> {
         if words.len() < 5 {
             return Err(CompileError::new(
                 "spir-v binary shorter than 5-word header",
@@ -386,11 +391,12 @@ impl SpvModule {
             constants: BTreeMap::new(),
             globals: BTreeMap::new(),
             functions: BTreeMap::new(),
+            spec_ops: Vec::new(),
+            local_size_ids: Vec::new(),
         };
 
         let mut cur_fn: Option<SpvFunc> = None;
         let mut cur_blk: Option<SpvBlock> = None;
-        let mut local_size_ids: Vec<(u32, [u32; 3])> = Vec::new();
 
         let mut pc = 5usize;
         while pc < words.len() {
@@ -486,7 +492,7 @@ impl SpvModule {
                     if ops.len() >= 5 && ops[1] == spv::EXEC_MODE_LOCALSIZE {
                         m.local_sizes.insert(ops[0], [ops[2], ops[3], ops[4]]);
                     } else if ops.len() >= 5 && ops[1] == spv::EXEC_MODE_LOCALSIZEID {
-                        local_size_ids.push((ops[0], [ops[2], ops[3], ops[4]]));
+                        m.local_size_ids.push((ops[0], [ops[2], ops[3], ops[4]]));
                     }
                 }
                 spv::OPDECORATE => {
@@ -616,39 +622,31 @@ impl SpvModule {
                         },
                     );
                 }
-                spv::OPCONSTANTTRUE => {
+                spv::OPCONSTANTTRUE
+                | spv::OPCONSTANTFALSE
+                | spv::OPSPECCONSTANTTRUE
+                | spv::OPSPECCONSTANTFALSE => {
                     let ty = need(ops, 0)?;
                     let id = need(ops, 1)?;
-                    m.constants.insert(
-                        id,
-                        Constant {
-                            ty,
-                            val: SpvConst::Bool(true),
-                        },
-                    );
+                    let given = m.given(id, spec).map(|v| v as u32 != 0);
+                    let own = matches!(op, spv::OPCONSTANTTRUE | spv::OPSPECCONSTANTTRUE);
+                    let val = SpvConst::Bool(given.unwrap_or(own));
+                    m.constants.insert(id, Constant { ty, val });
                 }
-                spv::OPCONSTANTFALSE => {
+                spv::OPCONSTANT | spv::OPSPECCONSTANT => {
                     let ty = need(ops, 0)?;
                     let id = need(ops, 1)?;
-                    m.constants.insert(
-                        id,
-                        Constant {
-                            ty,
-                            val: SpvConst::Bool(false),
-                        },
-                    );
-                }
-                spv::OPCONSTANT => {
-                    let ty = need(ops, 0)?;
-                    let id = need(ops, 1)?;
+                    let given = m.given(id, spec);
                     let val = if ops.len() >= 4 {
-                        SpvConst::Scalar64((ops[2] as u64) | ((ops[3] as u64) << 32))
+                        let own = (ops[2] as u64) | ((ops[3] as u64) << 32);
+                        SpvConst::Scalar64(given.unwrap_or(own))
                     } else {
-                        SpvConst::Scalar(need(ops, 2)?)
+                        SpvConst::Scalar(given.map_or(need(ops, 2)?, |v| v as u32))
                     };
                     m.constants.insert(id, Constant { ty, val });
                 }
-                spv::OPCONSTANTCOMPOSITE => {
+                spv::OPSPECCONSTANTOP => m.spec_ops.push(decode_fn_inst(op, shape, ops)?),
+                spv::OPCONSTANTCOMPOSITE | spv::OPSPECCONSTANTCOMPOSITE => {
                     let ty = need(ops, 0)?;
                     let id = need(ops, 1)?;
                     m.constants.insert(
@@ -714,23 +712,40 @@ impl SpvModule {
             }
         }
 
-        for (ep, [x, y, z]) in local_size_ids {
-            let get_u32 = |id: u32| -> Result<u32, CompileError> {
-                match m.constants.get(&id).map(|c| &c.val) {
-                    Some(SpvConst::Scalar(v)) => Ok(*v),
-                    _ => Err(CompileError::new(
-                        "LocalSizeId operand is not a scalar constant",
-                    )),
-                }
-            };
-            m.local_sizes
-                .insert(ep, [get_u32(x)?, get_u32(y)?, get_u32(z)?]);
-        }
-
         if cur_fn.is_some() {
             return Err(CompileError::new("unterminated OpFunction in spir-v"));
         }
-        compact(m)
+        let (mut module, spec_ops, local_size_ids) = compact(m)?;
+        for inst in spec_ops {
+            let (Some(ty), Some(id)) = (inst.ty, inst.result) else {
+                continue;
+            };
+            let val = module.fold(&inst)?;
+            module.constants[id as usize] = Some(Constant { ty, val });
+        }
+        for (ep, sizes) in local_size_ids {
+            let size = |id: u32| {
+                module.const_u32(id).ok_or_else(|| {
+                    CompileError::new("LocalSizeId operand is not a scalar constant")
+                })
+            };
+            let [x, y, z] = sizes;
+            module.local_sizes[ep as usize] = Some([size(x)?, size(y)?, size(z)?]);
+        }
+        // A constant that is the workgroup's size by decoration is every
+        // entry point's, whatever its execution modes say.
+        let by_decoration = (1..module.id_count as u32).find_map(|id| {
+            if module.decoration(id)?.builtin != Some(spv::BUILTIN_WORKGROUPSIZE) {
+                return None;
+            }
+            <[u32; 3]>::try_from(module.const_words(id)?).ok()
+        });
+        if let Some(size) = by_decoration {
+            for ep in &module.entry_points {
+                module.local_sizes[ep.func_id as usize] = Some(size);
+            }
+        }
+        Ok(module)
     }
 
     pub fn local_size(&self, id: u32) -> Option<[u32; 3]> {
@@ -759,6 +774,36 @@ impl SpvModule {
 
     pub fn function(&self, id: u32) -> Option<&SpvFunc> {
         self.functions.get(id as usize).and_then(Option::as_ref)
+    }
+
+    pub fn step(&self, ty: u32, idx: usize) -> Result<(usize, u32), CompileError> {
+        let many = |of: u32| {
+            idx.checked_mul(self.components(of)?)
+                .ok_or_else(|| CompileError::new(format!("type {ty} holds too much")))
+        };
+        match self.ty(ty) {
+            Some(&SpvType::Vector { elem, .. }) => Ok((idx, elem)),
+            Some(&(SpvType::Array { elem, .. } | SpvType::Matrix { column: elem, .. })) => {
+                Ok((many(elem)?, elem))
+            }
+            Some(SpvType::Struct { fields }) => {
+                let field = *fields
+                    .get(idx)
+                    .ok_or_else(|| CompileError::new("struct member index out of range"))?;
+                let before = fields[..idx].iter().map(|&f| self.components(f));
+                Ok((before.sum::<Result<usize, _>>()?, field))
+            }
+            other => Err(CompileError::new(format!(
+                "no step into a value of type {ty}: {other:?}"
+            ))),
+        }
+    }
+
+    pub fn part(&self, ty: u32, path: &[u32]) -> Result<(usize, u32), CompileError> {
+        path.iter().try_fold((0, ty), |(base, ty), &idx| {
+            let (before, ty) = self.step(ty, idx as usize)?;
+            Ok((base + before, ty))
+        })
     }
 
     pub fn const_u32(&self, id: u32) -> Option<u32> {
@@ -979,7 +1024,15 @@ impl SpvModule {
     }
 }
 
-fn compact(raw: RawModule) -> Result<SpvModule, CompileError> {
+impl RawModule {
+    fn given(&self, id: u32, spec: &Spec) -> Option<u64> {
+        spec.value(self.decorations.get(&id)?.spec_id?)
+    }
+}
+
+type Compacted = (SpvModule, Vec<SpvInst>, Vec<(u32, [u32; 3])>);
+
+fn compact(raw: RawModule) -> Result<Compacted, CompileError> {
     let mut id_map: BTreeMap<u32, u32> = BTreeMap::new();
     let mut record = |id: u32| -> Result<(), CompileError> {
         if id == 0 || id >= raw.bound {
@@ -998,6 +1051,9 @@ fn compact(raw: RawModule) -> Result<SpvModule, CompileError> {
         record(id)?;
     }
     for &id in raw.constants.keys() {
+        record(id)?;
+    }
+    for id in raw.spec_ops.iter().filter_map(|i| i.result) {
         record(id)?;
     }
     for &id in raw.globals.keys() {
@@ -1126,7 +1182,17 @@ fn compact(raw: RawModule) -> Result<SpvModule, CompileError> {
         });
     }
 
-    Ok(SpvModule {
+    let remapped = |mut inst: SpvInst| {
+        inst.ty = inst.ty.map(remap);
+        inst.result = inst.result.map(remap);
+        inst.map_id_operands(|w| *w = remap(*w));
+        inst
+    };
+    let spec_ops = raw.spec_ops.into_iter().map(remapped).collect();
+    let local_size_ids = (raw.local_size_ids.into_iter())
+        .map(|(ep, sizes)| (remap(ep), sizes.map(remap)))
+        .collect();
+    let module = SpvModule {
         version: raw.version,
         bound: raw.bound,
         id_count,
@@ -1140,7 +1206,8 @@ fn compact(raw: RawModule) -> Result<SpvModule, CompileError> {
         constants,
         globals,
         functions,
-    })
+    };
+    Ok((module, spec_ops, local_size_ids))
 }
 
 fn remap_type(t: SpvType, remap: impl Fn(u32) -> u32) -> SpvType {
@@ -1231,6 +1298,7 @@ fn apply_decoration(dec: &mut Decorations, kind: u32, args: &[u32]) {
         spv::DEC_COHERENT => dec.coherent = true,
         spv::DEC_MATRIXSTRIDE => dec.matrix_stride = args.first().copied(),
         spv::DEC_ROWMAJOR => dec.row_major = true,
+        spv::DEC_SPECID => dec.spec_id = args.first().copied(),
         _ => {}
     }
 }
@@ -1388,7 +1456,7 @@ mod tests {
             ],
         );
 
-        let m = SpvModule::parse(&words).unwrap();
+        let m = SpvModule::parse(&words, &Spec::default()).unwrap();
         // Compact ids preserve ascending raw-id order starting at 1.
         let raw_ids = [
             VOID_TY,
@@ -1507,7 +1575,7 @@ mod tests {
     fn unknown_opcode_and_unsupported_extinst_set_are_refused() {
         const UNKNOWN_OP: u16 = 0xfffe;
         let mod_unknown = module_with_fn(10, &[inst(UNKNOWN_OP, &[1, 2])], &[]);
-        let err = SpvModule::parse(&mod_unknown).unwrap_err();
+        let err = SpvModule::parse(&mod_unknown, &Spec::default()).unwrap_err();
         assert!(
             err.msg.contains("65534"),
             "expected opcode in error, got: {}",
@@ -1528,7 +1596,7 @@ mod tests {
                 inst(spv::OPFUNCTIONEND, &[]),
             ],
         );
-        let err = SpvModule::parse(&fn_unknown).unwrap_err();
+        let err = SpvModule::parse(&fn_unknown, &Spec::default()).unwrap_err();
         assert!(
             err.msg.contains("65534"),
             "expected opcode in error, got: {}",
@@ -1559,7 +1627,7 @@ mod tests {
                 inst(spv::OPFUNCTIONEND, &[]),
             ],
         );
-        let err = SpvModule::parse(&bad_ext).unwrap_err();
+        let err = SpvModule::parse(&bad_ext, &Spec::default()).unwrap_err();
         assert!(
             err.msg.contains("OpExtInst"),
             "expected OpExtInst rejection, got: {}",

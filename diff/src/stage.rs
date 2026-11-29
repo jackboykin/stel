@@ -60,17 +60,17 @@ fn compile(
     let (dir, name) = dump;
     Ok(match model {
         MODEL_VERTEX => {
-            let s = stel_compiler::compile_vertex(words, "main", l)?;
+            let s = stel_compiler::compile_vertex(words, "main", &Default::default(), l)?;
             crate::dump_record(dir, name, &s, &s.code[..s.exec_size / 4]);
             format!("vertex sgprs {} vgprs {}", s.num_sgprs, s.num_vgprs)
         }
         MODEL_FRAGMENT => {
-            let s = stel_compiler::compile_pixel(words, "main", l)?;
+            let s = stel_compiler::compile_pixel(words, "main", &Default::default(), l)?;
             crate::dump_record(dir, name, &s, &s.code[..s.exec_size / 4]);
             format!("pixel sgprs {} vgprs {}", s.num_sgprs, s.num_vgprs)
         }
         MODEL_COMPUTE => {
-            let s = stel_compiler::compile_compute(words, "main", l)?;
+            let s = stel_compiler::compile_compute(words, "main", &Default::default(), l)?;
             crate::dump_record(dir, name, &s, &s.code[..s.exec_size / 4]);
             format!("compute sgprs {} vgprs {}", s.num_sgprs, s.num_vgprs)
         }
@@ -120,7 +120,7 @@ enum CheckOutcome {
 }
 
 fn check_one(model: u32, words: &[u32], l: &PipelineLayoutDesc) -> CheckOutcome {
-    let Ok(module) = spirv::SpvModule::parse(words) else {
+    let Ok(module) = spirv::SpvModule::parse(words, &Default::default()) else {
         return CheckOutcome::Refused;
     };
     let emitted = match model {

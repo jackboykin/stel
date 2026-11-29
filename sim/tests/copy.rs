@@ -143,7 +143,8 @@ fn shader(name: &str) -> ComputeShader {
         }],
         push_bytes: if blit { 40 } else { 32 },
     };
-    compile_compute(&words, "main", &layout).unwrap_or_else(|e| panic!("{name}: {e}"))
+    compile_compute(&words, "main", &Default::default(), &layout)
+        .unwrap_or_else(|e| panic!("{name}: {e}"))
 }
 
 fn dispatch(

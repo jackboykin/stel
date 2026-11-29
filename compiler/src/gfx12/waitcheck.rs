@@ -767,7 +767,7 @@ mod tests {
     #[test]
     fn plant_dropped_kmcnt_and_loadcnt_on_compiled_shader() {
         let spv = crate::tests::words(include_bytes!("../../../vk/check/shaders/wide_copy.spv"));
-        let sh = compile_compute(&spv, "main", &ssbo_layout(2, 0)).unwrap();
+        let sh = compile_compute(&spv, "main", &Default::default(), &ssbo_layout(2, 0)).unwrap();
         let exec = &sh.code[..sh.exec_size / 4];
         check(exec).unwrap();
 
@@ -789,7 +789,7 @@ mod tests {
     #[test]
     fn plant_dropped_dscnt_for_lds_load_and_barrier() {
         let spv = crate::tests::words(include_bytes!("../../../vk/check/shaders/lds_reverse.spv"));
-        let sh = compile_compute(&spv, "main", &ssbo_layout(2, 0)).unwrap();
+        let sh = compile_compute(&spv, "main", &Default::default(), &ssbo_layout(2, 0)).unwrap();
         let exec = &sh.code[..sh.exec_size / 4];
         check(exec).unwrap();
 
@@ -817,7 +817,13 @@ mod tests {
     fn plant_dropped_expcnt_on_vertex_export_and_pixel_interp() {
         let vs_spv =
             crate::tests::words(include_bytes!("../../../vk/check/shaders/tri_rgb.vert.spv"));
-        let vs = compile_vertex(&vs_spv, "main", &PipelineLayoutDesc::default()).unwrap();
+        let vs = compile_vertex(
+            &vs_spv,
+            "main",
+            &Default::default(),
+            &PipelineLayoutDesc::default(),
+        )
+        .unwrap();
         let vs_exec = &vs.code[..vs.exec_size / 4];
         check(vs_exec).unwrap();
         let no_exp = replace_first_op(vs_exec, Op::SWaitExpcnt, S_NOP_0);
@@ -829,7 +835,13 @@ mod tests {
 
         let ps_spv =
             crate::tests::words(include_bytes!("../../../vk/check/shaders/tri_rgb.frag.spv"));
-        let ps = compile_pixel(&ps_spv, "main", &PipelineLayoutDesc::default()).unwrap();
+        let ps = compile_pixel(
+            &ps_spv,
+            "main",
+            &Default::default(),
+            &PipelineLayoutDesc::default(),
+        )
+        .unwrap();
         let ps_exec = &ps.code[..ps.exec_size / 4];
         check(ps_exec).unwrap();
         // Mutate the first v_interp_p10_f32's wait_exp field from 0 to 7 (no wait).

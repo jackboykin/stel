@@ -11,6 +11,7 @@ pub mod opt;
 pub mod record;
 pub mod regalloc;
 pub mod regcheck;
+pub mod spec;
 pub mod spirv;
 #[rustfmt::skip]
 pub mod spirv_defs;
@@ -24,13 +25,15 @@ pub use record::{
     MAX_SET_BYTES, MAX_SETS, PipelineLayoutDesc, PixelShader, PixelTail, PixelTailKey,
     PixelUserData, PsInput, PushLoc, SetLayoutDesc, VertexShader, VertexUserData,
 };
+pub use spec::{Spec, SpecEntry};
 
 pub fn compile_compute(
     spirv_words: &[u32],
     entry: &str,
+    spec: &Spec,
     layout: &PipelineLayoutDesc,
 ) -> Result<ComputeShader, CompileError> {
-    let module = spirv::SpvModule::parse(spirv_words)?;
+    let module = spirv::SpvModule::parse(spirv_words, spec)?;
     let mut lc = lower::lower_compute(&module, entry, layout)?;
     opt::optimize(&mut lc.func);
     let ra = regalloc::allocate(&lc.func)?;
@@ -48,9 +51,10 @@ pub fn compile_compute(
 pub fn compile_vertex(
     spirv_words: &[u32],
     entry: &str,
+    spec: &Spec,
     layout: &PipelineLayoutDesc,
 ) -> Result<VertexShader, CompileError> {
-    let module = spirv::SpvModule::parse(spirv_words)?;
+    let module = spirv::SpvModule::parse(spirv_words, spec)?;
     let mut lv = lower::lower_vertex(&module, entry, layout)?;
     opt::optimize(&mut lv.func);
     let ra = regalloc::allocate(&lv.func)?;
@@ -68,9 +72,10 @@ pub fn compile_vertex(
 pub fn compile_pixel(
     spirv_words: &[u32],
     entry: &str,
+    spec: &Spec,
     layout: &PipelineLayoutDesc,
 ) -> Result<PixelShader, CompileError> {
-    let module = spirv::SpvModule::parse(spirv_words)?;
+    let module = spirv::SpvModule::parse(spirv_words, spec)?;
     let mut lp = lower::lower_pixel(&module, entry, layout)?;
     opt::optimize(&mut lp.func);
     let ra = regalloc::allocate(&lp.func)?;
@@ -233,7 +238,7 @@ mod tests {
             }
             "#,
         );
-        let sh = compile_compute(&spv, "main", &ssbo_layout(2, 0)).unwrap();
+        let sh = compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(2, 0)).unwrap();
         let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
         assert!(
             dis.contains("buffer_load_b128"),
@@ -261,7 +266,7 @@ mod tests {
             }
             "#,
         );
-        let sh = compile_compute(&spv, "main", &ssbo_layout(1, 0)).unwrap();
+        let sh = compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(1, 0)).unwrap();
         assert_eq!(sh.lds_bytes, 256);
         let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
         assert!(dis.contains("ds_store_b32"));
@@ -285,7 +290,7 @@ mod tests {
             }
             "#,
         );
-        let sh = compile_compute(&spv, "main", &ssbo_layout(1, 0)).unwrap();
+        let sh = compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(1, 0)).unwrap();
         let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
         let store = dis.find("buffer_store_b32").unwrap();
         let load = store + dis[store..].find("buffer_load_b32").unwrap();
@@ -308,7 +313,7 @@ mod tests {
             }
             "#,
         );
-        let sh = compile_compute(&spv, "main", &ssbo_layout(1, 128)).unwrap();
+        let sh = compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(1, 128)).unwrap();
         assert_eq!(sh.user_data.push, PushLoc::Indirect { sgpr: 2 });
         assert!(sh.user_data.count <= MAX_COMPUTE_USER_SGPRS);
         let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
@@ -362,8 +367,13 @@ mod tests {
             ),
         ];
         for &(name, bytes, bindings, push_bytes) in cases {
-            let sh = compile_compute(&words(bytes), "main", &ssbo_layout(bindings, push_bytes))
-                .unwrap_or_else(|e| panic!("{name} failed to compile: {e}"));
+            let sh = compile_compute(
+                &words(bytes),
+                "main",
+                &Spec::default(),
+                &ssbo_layout(bindings, push_bytes),
+            )
+            .unwrap_or_else(|e| panic!("{name} failed to compile: {e}"));
             assert!(sh.user_data.count <= MAX_COMPUTE_USER_SGPRS);
             let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
             assert!(dis.contains("s_endpgm"), "{name} missing s_endpgm");
@@ -400,12 +410,13 @@ mod tests {
     #[test]
     fn malformed_spirv_returns_compile_error_without_panicking() {
         let layout = ssbo_layout(1, 0);
-        assert!(compile_compute(&[], "main", &layout).is_err());
-        assert!(compile_compute(&[0, 0, 0, 1, 0], "main", &layout).is_err());
+        assert!(compile_compute(&[], "main", &Spec::default(), &layout).is_err());
+        assert!(compile_compute(&[0, 0, 0, 1, 0], "main", &Spec::default(), &layout).is_err());
         assert!(
             compile_compute(
                 &[spirv_defs::SPIRV_MAGIC, 0x10000, 0, 10, 0, 0x0009_000f],
                 "main",
+                &Spec::default(),
                 &layout
             )
             .is_err()
@@ -414,6 +425,7 @@ mod tests {
             compile_compute(
                 &[spirv_defs::SPIRV_MAGIC, 0x10000, 0, 10, 0],
                 "main",
+                &Spec::default(),
                 &layout
             )
             .is_err()
@@ -424,11 +436,11 @@ mod tests {
     fn hostile_spirv_bound_does_not_size_allocations() {
         let orig = words(include_bytes!("../../vk/check/shaders/const_store.spv"));
         let layout = ssbo_layout(2, 0);
-        let expected = compile_compute(&orig, "main", &layout).unwrap();
+        let expected = compile_compute(&orig, "main", &Spec::default(), &layout).unwrap();
 
         let mut huge_bound = orig.clone();
         huge_bound[3] = 0x7fff_ffff;
-        let parsed = spirv::SpvModule::parse(&huge_bound).unwrap();
+        let parsed = spirv::SpvModule::parse(&huge_bound, &Spec::default()).unwrap();
         assert!(
             parsed.id_count <= huge_bound.len(),
             "id_count {} grew with header bound {}",
@@ -436,7 +448,7 @@ mod tests {
             parsed.bound
         );
         assert_eq!(parsed.types.len(), parsed.id_count);
-        let got = compile_compute(&huge_bound, "main", &layout).unwrap();
+        let got = compile_compute(&huge_bound, "main", &Spec::default(), &layout).unwrap();
         assert_eq!(got.code, expected.code);
 
         // A tiny module whose defined id sits near 0x7fff_ffff compacts to a small table.
@@ -450,7 +462,7 @@ mod tests {
             (2u32 << 16) | u32::from(spirv_defs::OPTYPEVOID),
             sparse_id,
         ];
-        let parsed_sparse = spirv::SpvModule::parse(&sparse).unwrap();
+        let parsed_sparse = spirv::SpvModule::parse(&sparse, &Spec::default()).unwrap();
         assert_eq!(parsed_sparse.id_count, 2);
         assert_eq!(parsed_sparse.ty(1), Some(&spirv::SpvType::Void));
 
@@ -464,7 +476,7 @@ mod tests {
             (2u32 << 16) | u32::from(spirv_defs::OPTYPEVOID),
             5,
         ];
-        assert!(spirv::SpvModule::parse(&oob).is_err());
+        assert!(spirv::SpvModule::parse(&oob, &Spec::default()).is_err());
     }
 
     #[test]
@@ -482,7 +494,8 @@ mod tests {
             }
             "#,
         );
-        let sh_sib = compile_compute(&spv_sib, "main", &ssbo_layout(1, 4)).unwrap();
+        let sh_sib =
+            compile_compute(&spv_sib, "main", &Spec::default(), &ssbo_layout(1, 4)).unwrap();
         let dis = disassemble_gfx12(&sh_sib.code[..sh_sib.exec_size / 4]);
         assert!(
             dis.matches("v_lshlrev_b32").count() >= 2,
@@ -502,7 +515,8 @@ mod tests {
             }
             "#,
         );
-        let sh_div = compile_compute(&spv_div, "main", &ssbo_layout(2, 0)).unwrap();
+        let sh_div =
+            compile_compute(&spv_div, "main", &Spec::default(), &ssbo_layout(2, 0)).unwrap();
         let dis = disassemble_gfx12(&sh_div.code[..sh_div.exec_size / 4]);
         assert!(
             dis.matches("v_mul_hi_u32").count() >= 2,
@@ -535,7 +549,7 @@ mod tests {
             }
             "#,
         );
-        let vs_rgb = compile_vertex(&vs_rgb_spv, "main", &empty).unwrap();
+        let vs_rgb = compile_vertex(&vs_rgb_spv, "main", &Spec::default(), &empty).unwrap();
         assert_eq!(vs_rgb.inputs, 0);
         assert_eq!(vs_rgb.outputs, vec![0]);
         assert_eq!(vs_rgb.user_data.attr_ring, Some(0));
@@ -557,7 +571,7 @@ mod tests {
             }
             "#,
         );
-        let vs_vbuf = compile_vertex(&vs_vbuf_spv, "main", &empty).unwrap();
+        let vs_vbuf = compile_vertex(&vs_vbuf_spv, "main", &Spec::default(), &empty).unwrap();
         assert_eq!(vs_vbuf.inputs, 0b11);
         assert_eq!(vs_vbuf.outputs, vec![0]);
         assert!(vs_vbuf.user_data.vertex_table.is_some());
@@ -576,7 +590,7 @@ mod tests {
             }
             "#,
         );
-        let ps_rgb = compile_pixel(&ps_rgb_spv, "main", &empty).unwrap();
+        let ps_rgb = compile_pixel(&ps_rgb_spv, "main", &Spec::default(), &empty).unwrap();
         assert_eq!(ps_rgb.inputs.len(), 1);
         assert_eq!(ps_rgb.outputs_written, 1);
         let dis = disassemble_gfx12(&ps_rgb.code[..ps_rgb.exec_size / 4]);
@@ -625,7 +639,8 @@ mod tests {
             }
             "#,
         );
-        let img_copy = compile_compute(&img_copy_spv, "main", &ssbo_layout(2, 24)).unwrap();
+        let img_copy =
+            compile_compute(&img_copy_spv, "main", &Spec::default(), &ssbo_layout(2, 24)).unwrap();
         let dis = disassemble_gfx12(&img_copy.code[..img_copy.exec_size / 4]);
         assert!(dis.contains("s_load_b256"));
         assert!(dis.contains("image_load"));
@@ -641,7 +656,13 @@ mod tests {
     #[test]
     fn returned_lanes_rejoin_before_the_position_export() {
         let spv = words(include_bytes!("../tests/early_return.vert.spv"));
-        let vs = compile_vertex(&spv, "main", &PipelineLayoutDesc::default()).unwrap();
+        let vs = compile_vertex(
+            &spv,
+            "main",
+            &Spec::default(),
+            &PipelineLayoutDesc::default(),
+        )
+        .unwrap();
         let dis = disassemble_gfx12(&vs.code[..vs.exec_size / 4]);
         let mut last_exec_write = None;
         for line in dis.lines().map(str::trim) {
@@ -665,7 +686,13 @@ mod tests {
     #[test]
     fn a_vertex_wave_sets_exec_before_reading_it() {
         let spv = words(include_bytes!("../../vk/check/shaders/tri_solid.vert.spv"));
-        let vs = compile_vertex(&spv, "main", &PipelineLayoutDesc::default()).unwrap();
+        let vs = compile_vertex(
+            &spv,
+            "main",
+            &Spec::default(),
+            &PipelineLayoutDesc::default(),
+        )
+        .unwrap();
         let dis = disassemble_gfx12(&vs.code[..vs.exec_size / 4]);
         let first = dis
             .lines()
@@ -702,7 +729,7 @@ mod tests {
             }],
             push_bytes: 0,
         };
-        let ps = compile_pixel(&spv, "main", &layout).unwrap();
+        let ps = compile_pixel(&spv, "main", &Spec::default(), &layout).unwrap();
         let dis = disassemble_gfx12(&ps.code[..ps.exec_size / 4]);
         let first = dis
             .lines()
@@ -730,7 +757,13 @@ mod tests {
                  void main() {{ color = {color}; }}\n"
             );
             let spv = compile_glsl_stage("frag", &glsl);
-            let ps = compile_pixel(&spv, "main", &PipelineLayoutDesc::default()).unwrap();
+            let ps = compile_pixel(
+                &spv,
+                "main",
+                &Spec::default(),
+                &PipelineLayoutDesc::default(),
+            )
+            .unwrap();
             ps.spi_ps_input_ena & 0x7f
         };
         let flat = "layout(location = 0) noperspective in vec4 v;";
@@ -744,7 +777,13 @@ mod tests {
     #[test]
     fn nothing_overwrites_what_an_export_reads() {
         let spv = words(include_bytes!("../../vk/check/shaders/tri_rgb.vert.spv"));
-        let vs = compile_vertex(&spv, "main", &PipelineLayoutDesc::default()).unwrap();
+        let vs = compile_vertex(
+            &spv,
+            "main",
+            &Spec::default(),
+            &PipelineLayoutDesc::default(),
+        )
+        .unwrap();
         let dis = disassemble_gfx12(&vs.code[..vs.exec_size / 4]);
         let mut pending: Vec<String> = Vec::new();
         for line in dis.lines() {
@@ -794,7 +833,7 @@ mod tests {
             "#,
         );
         let layout = ssbo_layout(2, 8);
-        let module = spirv::SpvModule::parse(&spv).unwrap();
+        let module = spirv::SpvModule::parse(&spv, &Spec::default()).unwrap();
         let mut lc = lower::lower_compute(&module, "main", &layout).unwrap();
         opt::optimize(&mut lc.func);
         let ra = regalloc::allocate(&lc.func).unwrap();
@@ -827,7 +866,7 @@ mod tests {
             }
             "#,
         );
-        let sh = compile_compute(&spv, "main", &ssbo_layout(1, 4)).unwrap();
+        let sh = compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(1, 4)).unwrap();
         let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
         let lines: Vec<&str> = dis
             .lines()
@@ -858,7 +897,7 @@ mod tests {
             }
             "#,
         );
-        let sh = compile_compute(&spv, "main", &ssbo_layout(1, 128)).unwrap();
+        let sh = compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(1, 128)).unwrap();
         let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
         for line in dis.lines() {
             let trimmed = line.split("//").next().unwrap_or("").trim();
@@ -895,7 +934,7 @@ mod tests {
             }],
             push_bytes: 48,
         };
-        let sh = compile_compute(&spv, "main", &layout).unwrap();
+        let sh = compile_compute(&spv, "main", &Spec::default(), &layout).unwrap();
         let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
         let lines: Vec<&str> = dis
             .lines()
@@ -930,7 +969,7 @@ mod tests {
     #[test]
     fn loop_back_edge_resolves_valu_read_sgpr_hazard() {
         let spv = words(include_bytes!("../../sim/tests/flow/scalarout_o.spv"));
-        let sh = compile_compute(&spv, "main", &ssbo_layout(2, 8)).unwrap();
+        let sh = compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(2, 8)).unwrap();
         let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
         let lines: Vec<&str> = dis
             .lines()

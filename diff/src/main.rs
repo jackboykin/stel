@@ -134,8 +134,9 @@ fn compile(args: &[String]) -> Result<u32, String> {
             }
         };
         let desc = layout_desc(&case);
-        let r =
-            std::panic::catch_unwind(|| stel_compiler::compile_compute(&case.words, "main", &desc));
+        let r = std::panic::catch_unwind(|| {
+            stel_compiler::compile_compute(&case.words, "main", &Default::default(), &desc)
+        });
         match r {
             Ok(Ok(sh)) => {
                 ok += 1;

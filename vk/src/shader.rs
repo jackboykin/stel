@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use stel_compiler::{
-    ComputeShader, MAX_COMPUTE_USER_SGPRS, PipelineLayoutDesc, PixelShader, PushLoc, VertexShader,
-    compile_compute, compile_pixel, compile_vertex,
+    ComputeShader, MAX_COMPUTE_USER_SGPRS, PipelineLayoutDesc, PixelShader, PushLoc, Spec,
+    SpecEntry, VertexShader, compile_compute, compile_pixel, compile_vertex,
 };
 use stel_core::discovery_defs::GC_HWID;
 use stel_core::error::{Error, ErrorKind};
@@ -65,6 +65,7 @@ impl PipelineLayout {
 pub(crate) fn compile(
     spirv: &[u32],
     entry: &str,
+    spec: &Spec,
     layout: &PipelineLayout,
 ) -> Result<ComputeShader, Error> {
     if layout.push_bytes > MAX_PUSH_CONSTANT_BYTES || layout.sets.len() > MAX_BOUND_SETS as usize {
@@ -75,7 +76,7 @@ pub(crate) fn compile(
         ));
     }
     let desc = layout.to_compiler_desc();
-    compile_compute(spirv, entry, &desc).map_err(|e| {
+    compile_compute(spirv, entry, spec, &desc).map_err(|e| {
         eprintln!("[stel-vk] compiler: {e}");
         ErrorKind::Unsupported.at("compiling compute shader", 0u8, 0u8)
     })
@@ -122,6 +123,35 @@ pub(crate) unsafe extern "system" fn create_shader_module(
         *out = new_handle(ShaderModule { spirv });
     }
     VK_SUCCESS
+}
+
+/// The values a stage's specialization info gives its constants: where
+/// each one's bytes lie, and the bytes.
+///
+/// # Safety
+/// `s` is a valid stage; its specialization info, if it has one, is valid.
+unsafe fn stage_spec(s: &VkPipelineShaderStageCreateInfo) -> (Vec<SpecEntry>, &[u8]) {
+    // SAFETY: per the contract above, the info names `mapEntryCount`
+    // entries and `dataSize` bytes.
+    unsafe {
+        let Some(info) = s.pSpecializationInfo.as_ref() else {
+            return (Vec::new(), &[]);
+        };
+        let slice = |p: *const u8, n: usize| match n {
+            0 => &[][..],
+            _ => core::slice::from_raw_parts(p, n),
+        };
+        let entries = match info.mapEntryCount {
+            0 => &[][..],
+            n => core::slice::from_raw_parts(info.pMapEntries, n as usize),
+        };
+        let entries = entries.iter().map(|e| SpecEntry {
+            id: e.constantID,
+            offset: e.offset,
+            size: u32::try_from(e.size).unwrap_or(u32::MAX),
+        });
+        (entries.collect(), slice(info.pData.cast(), info.dataSize))
+    }
 }
 
 /// A stage's SPIR-V: its module's, or (maintenance5) that of the module
@@ -217,7 +247,12 @@ pub(crate) unsafe extern "system" fn create_compute_pipelines(
             let entry = core::ffi::CStr::from_ptr(info.stage.pName)
                 .to_str()
                 .unwrap_or("main");
-            let shader = match compile(stage_spirv(&info.stage), entry, layout) {
+            let (entries, data) = stage_spec(&info.stage);
+            let spec = Spec {
+                entries: &entries,
+                data,
+            };
+            let shader = match compile(stage_spirv(&info.stage), entry, &spec, layout) {
                 Ok(s) => s,
                 Err(e) => {
                     super::report("creating a compute pipeline", &e);
@@ -326,7 +361,12 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
             let vs_entry = core::ffi::CStr::from_ptr(vs_stage.pName)
                 .to_str()
                 .unwrap_or("main");
-            let vs = match compile_vertex(stage_spirv(vs_stage), vs_entry, &layout_desc) {
+            let (entries, data) = stage_spec(vs_stage);
+            let spec = Spec {
+                entries: &entries,
+                data,
+            };
+            let vs = match compile_vertex(stage_spirv(vs_stage), vs_entry, &spec, &layout_desc) {
                 Ok(s) => s,
                 Err(e) => {
                     eprintln!("[stel-vk] compiler (vertex): {e}");
@@ -338,7 +378,12 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
                     let ps_entry = core::ffi::CStr::from_ptr(s.pName)
                         .to_str()
                         .unwrap_or("main");
-                    match compile_pixel(stage_spirv(s), ps_entry, &layout_desc) {
+                    let (entries, data) = stage_spec(s);
+                    let spec = Spec {
+                        entries: &entries,
+                        data,
+                    };
+                    match compile_pixel(stage_spirv(s), ps_entry, &spec, &layout_desc) {
                         Ok(s) => s,
                         Err(e) => {
                             eprintln!("[stel-vk] compiler (pixel): {e}");
@@ -346,8 +391,12 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
                         }
                     }
                 }
-                None => match compile_pixel(DUMMY_PS_SPIRV, "main", &PipelineLayoutDesc::default())
-                {
+                None => match compile_pixel(
+                    DUMMY_PS_SPIRV,
+                    "main",
+                    &Spec::default(),
+                    &PipelineLayoutDesc::default(),
+                ) {
                     Ok(s) => s,
                     Err(e) => {
                         eprintln!("[stel-vk] compiler (dummy pixel): {e}");

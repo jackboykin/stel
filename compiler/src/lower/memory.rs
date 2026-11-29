@@ -173,32 +173,16 @@ impl LowerCtx<'_> {
     }
 
     /// One constant step into a local variable's components: a vector's
-    /// component, an array's element or a structure's member.
-    pub(super) fn local_step(
+    /// scalar, a matrix's column, an array's element or a structure's
+    /// member.
+    fn local_step(
         &self,
         base: usize,
         pointee_ty: u32,
         idx: usize,
     ) -> Result<(usize, u32), CompileError> {
-        match self.spv.ty(pointee_ty) {
-            Some(&SpvType::Vector { elem, .. }) => Ok((base + idx, elem)),
-            Some(&(SpvType::Array { elem, .. } | SpvType::Matrix { column: elem, .. })) => {
-                Ok((base + idx * self.spv.components(elem)?, elem))
-            }
-            Some(SpvType::Struct { fields }) => {
-                let field = *fields
-                    .get(idx)
-                    .ok_or_else(|| CompileError::new("struct member index out of range"))?;
-                let before = fields[..idx]
-                    .iter()
-                    .map(|&f| self.spv.components(f))
-                    .sum::<Result<usize, _>>()?;
-                Ok((base + before, field))
-            }
-            _ => Err(CompileError::new(
-                "unsupported access chain on local variable",
-            )),
-        }
+        let (before, ty) = self.spv.step(pointee_ty, idx)?;
+        Ok((base + before, ty))
     }
 
     /// Whether a running index names element `k`, lane by lane.

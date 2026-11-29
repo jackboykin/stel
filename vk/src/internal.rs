@@ -1,6 +1,6 @@
 use stel_compiler::{
-    BindingDesc, BindingKind, PipelineLayoutDesc, SetLayoutDesc, compile_compute, compile_pixel,
-    compile_vertex,
+    BindingDesc, BindingKind, PipelineLayoutDesc, SetLayoutDesc, Spec, compile_compute,
+    compile_pixel, compile_vertex,
 };
 use stel_core::gc::v12_0_cb::TARGETS;
 use stel_core::gc::v12_0_rsrc::{self as rsrc, raw_buffer};
@@ -66,11 +66,11 @@ fn clear_pipeline(dev: &Device) -> Result<*const GraphicsPipeline, VkResult> {
         sets: Vec::new(),
         push_bytes: 20,
     };
-    let vs = compile_vertex(&words(CLEAR_VS), "main", &layout).map_err(|e| {
+    let vs = compile_vertex(&words(CLEAR_VS), "main", &Spec::default(), &layout).map_err(|e| {
         eprintln!("[stel-vk] internal clear VS compile: {e}");
         VK_ERROR_UNKNOWN
     })?;
-    let ps = compile_pixel(&words(CLEAR_PS), "main", &layout).map_err(|e| {
+    let ps = compile_pixel(&words(CLEAR_PS), "main", &Spec::default(), &layout).map_err(|e| {
         eprintln!("[stel-vk] internal clear PS compile: {e}");
         VK_ERROR_UNKNOWN
     })?;
@@ -133,11 +133,16 @@ fn copy_pipeline(dev: &Device, k: Copy) -> Result<*const ComputePipeline, VkResu
     if let Some(p) = slot.as_deref() {
         return Ok(p as *const ComputePipeline);
     }
-    let shader =
-        compile_compute(&words(COPY_SHADERS[k as usize]), "main", &k.layout()).map_err(|e| {
-            eprintln!("[stel-vk] internal copy shader compile: {e}");
-            VK_ERROR_UNKNOWN
-        })?;
+    let shader = compile_compute(
+        &words(COPY_SHADERS[k as usize]),
+        "main",
+        &Spec::default(),
+        &k.layout(),
+    )
+    .map_err(|e| {
+        eprintln!("[stel-vk] internal copy shader compile: {e}");
+        VK_ERROR_UNKNOWN
+    })?;
     let code = upload_code(dev, &shader.code)?;
     let pipe = Box::new(ComputePipeline { shader, code });
     let ptr = &*pipe as *const ComputePipeline;
@@ -735,9 +740,9 @@ mod tests {
             sets: Vec::new(),
             push_bytes: 20,
         };
-        let vs = compile_vertex(&words(CLEAR_VS), "main", &clear_layout).unwrap();
+        let vs = compile_vertex(&words(CLEAR_VS), "main", &Spec::default(), &clear_layout).unwrap();
         assert!(vs.outputs.is_empty());
-        let ps = compile_pixel(&words(CLEAR_PS), "main", &clear_layout).unwrap();
+        let ps = compile_pixel(&words(CLEAR_PS), "main", &Spec::default(), &clear_layout).unwrap();
         assert_eq!(ps.outputs_written, 1);
         for k in [
             Copy::BufferToImage,
@@ -745,8 +750,13 @@ mod tests {
             Copy::ImageToImage,
             Copy::Blit,
         ] {
-            let cs =
-                compile_compute(&words(COPY_SHADERS[k as usize]), "main", &k.layout()).unwrap();
+            let cs = compile_compute(
+                &words(COPY_SHADERS[k as usize]),
+                "main",
+                &Spec::default(),
+                &k.layout(),
+            )
+            .unwrap();
             assert_eq!(cs.workgroup, [8, 8, 1]);
         }
     }

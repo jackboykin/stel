@@ -748,7 +748,7 @@ mod tests {
             }],
             push_bytes: 128,
         };
-        let sh = compile_compute(&spv, "main", &layout).unwrap();
+        let sh = compile_compute(&spv, "main", &Default::default(), &layout).unwrap();
         let exec = &sh.code[..sh.exec_size / 4];
         check(exec).unwrap();
 

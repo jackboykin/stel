@@ -58,8 +58,8 @@ fn run(builds: &[String], push: [u32; 2], want: impl Fn(u32) -> u32) {
             .iter()
             .map(|c| u32::from_le_bytes(*c))
             .collect();
-        let sh =
-            compile_compute(&words, "main", &layout()).unwrap_or_else(|e| panic!("{spv}: {e}"));
+        let sh = compile_compute(&words, "main", &Default::default(), &layout())
+            .unwrap_or_else(|e| panic!("{spv}: {e}"));
         let d = Dispatch {
             groups: [1, 1, 1],
             buffers: vec![

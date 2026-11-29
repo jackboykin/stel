@@ -454,27 +454,7 @@ impl<'a> LowerCtx<'a> {
         if !matches!(self.spv.ty(c.ty), Some(SpvType::Array { .. })) {
             return None;
         }
-        let mut out = Vec::with_capacity(elem_ids.len());
-        for &eid in elem_ids {
-            let ec = self.spv.constant(eid)?;
-            match &ec.val {
-                SpvConst::Scalar(v) => out.push(vec![*v]),
-                SpvConst::Bool(b) => out.push(vec![*b as u32]),
-                SpvConst::Composite(cs) => {
-                    let mut v = Vec::with_capacity(cs.len());
-                    for &cid in cs {
-                        v.push(self.spv.const_u32(cid)?);
-                    }
-                    out.push(v);
-                }
-                SpvConst::Null => {
-                    let n = self.spv.components(ec.ty).ok()?;
-                    out.push(vec![0u32; n]);
-                }
-                SpvConst::Scalar64(_) | SpvConst::Undef => return None,
-            }
-        }
-        Some(out)
+        elem_ids.iter().map(|&e| self.spv.const_words(e)).collect()
     }
 
     fn add_ir_pred(&mut self, blk: BlockId, pred: BlockId) {
@@ -497,12 +477,6 @@ impl<'a> LowerCtx<'a> {
             .or_else(|| self.spv.constant(id).map(|c| c.ty))
             .or_else(|| self.spv.global(id).map(|g| g.ptr_ty))
             .ok_or_else(|| CompileError::new(format!("%{id} has no type")))
-    }
-
-    fn part(&self, ty: u32, path: &[u32]) -> Result<(usize, u32), CompileError> {
-        path.iter().try_fold((0, ty), |(base, ty), &idx| {
-            self.local_step(base, ty, idx as usize)
-        })
     }
 
     fn emit_const_s(&mut self, blk: BlockId, v: u32) -> Val {
@@ -631,33 +605,24 @@ impl<'a> LowerCtx<'a> {
         if let Some(v) = self.val(id) {
             return Ok(v.clone());
         }
-        if let Some(c) = self.spv.constant(id).cloned() {
-            return self.lower_const(blk, &c);
+        if self.spv.constant(id).is_some() {
+            return self.lower_const(blk, id);
         }
         Err(CompileError::new(format!("undefined spir-v id %{id}")))
     }
 
-    fn lower_const(&mut self, blk: BlockId, c: &Constant) -> Result<LoweredVal, CompileError> {
-        match &c.val {
-            SpvConst::Bool(b) => Ok(LoweredVal::Scalar(self.emit_const_s(blk, *b as u32))),
-            SpvConst::Scalar(v) => Ok(LoweredVal::Scalar(self.emit_const_s(blk, *v))),
-            SpvConst::Scalar64(_) => Err(CompileError::new(
-                "64-bit scalar constants not yet supported",
-            )),
-            SpvConst::Composite(elems) => {
-                let mut vs = Vec::with_capacity(elems.len());
-                for &eid in elems {
-                    vs.extend(self.get_val(blk, eid)?.as_components()?);
-                }
-                Ok(LoweredVal::from_components(vs))
-            }
-            SpvConst::Null => {
-                let n = self.spv.components(c.ty)?;
-                let vs = (0..n).map(|_| self.emit_const_s(blk, 0)).collect();
-                Ok(LoweredVal::from_components(vs))
-            }
-            SpvConst::Undef => self.undef(blk, c.ty),
+    fn lower_const(&mut self, blk: BlockId, id: u32) -> Result<LoweredVal, CompileError> {
+        if let Some(Constant {
+            ty,
+            val: SpvConst::Undef,
+        }) = self.spv.constant(id)
+        {
+            return self.undef(blk, *ty);
         }
+        let words = (self.spv.const_words(id))
+            .ok_or_else(|| CompileError::new(format!("constant %{id} is not of 32-bit scalars")))?;
+        let vs = words.into_iter().map(|w| self.emit_const_s(blk, w));
+        Ok(LoweredVal::from_components(vs.collect()))
     }
 
     fn undef(&mut self, blk: BlockId, ty: u32) -> Result<LoweredVal, CompileError> {
@@ -775,7 +740,7 @@ impl<'a> LowerCtx<'a> {
             spv::OPCOMPOSITEEXTRACT => {
                 let res = need_result(inst, "OpCompositeExtract")?;
                 let src_id = need_op(&inst.operands, 0, "OpCompositeExtract")?;
-                let (base, ty) = self.part(self.ty_of(src_id)?, &inst.operands[1..])?;
+                let (base, ty) = self.spv.part(self.ty_of(src_id)?, &inst.operands[1..])?;
                 let comps = self.get_val(blk, src_id)?.as_components()?;
                 let part = comps
                     .get(base..base + self.spv.components(ty)?)
@@ -787,7 +752,7 @@ impl<'a> LowerCtx<'a> {
                 let part_id = need_op(&inst.operands, 0, "OpCompositeInsert")?;
                 let whole_id = need_op(&inst.operands, 1, "OpCompositeInsert")?;
                 let whole_ty = need_ty(inst, "OpCompositeInsert")?;
-                let (base, _) = self.part(whole_ty, &inst.operands[2..])?;
+                let (base, _) = self.spv.part(whole_ty, &inst.operands[2..])?;
                 let part = self.get_val(blk, part_id)?.as_components()?;
                 let mut comps = self.get_val(blk, whole_id)?.as_components()?;
                 comps
