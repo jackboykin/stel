@@ -3,10 +3,11 @@
 # model of the card, which needs no card:
 #   tools/cts/run [regex...]
 # Inside `nix develop`, which gives the suite and deqp-runner. The model
-# draws nothing, so it can judge only a case that asks and never looks at
-# a result: by default the device-information cases, which hold every
-# limit and format a version requires. A regex names other cases to run
-# instead, for what the driver says of them.
+# draws nothing, and its host computes (`hosts/mock`), so it can judge a
+# case that asks, or computes, and never looks at what was drawn: by
+# default the device-information cases, which hold every limit and format
+# a version requires, and the compute cases. A regex names other cases to
+# run instead, for what the driver says of them.
 #
 # A case that fails must be in model.csv, and a case in model.csv must
 # fail: the list only shrinks, and tools/cts/strike takes out of it what
@@ -18,7 +19,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 out=$root/target/cts
 cts=${STEL_VULKAN_CTS:?run inside nix develop}
-[ $# -gt 0 ] || set -- 'dEQP-VK\.(api\.)?info\.'
+[ $# -gt 0 ] || set -- 'dEQP-VK\.((api\.)?info|compute\.pipeline|spirv_assembly\.instruction\.compute)\.'
 cargo build --quiet --manifest-path "$root/Cargo.toml" --package stel-mock
 rm -rf "$out/model"
 mkdir -p "$out"

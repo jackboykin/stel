@@ -9,6 +9,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 stel-core = { path = "../../core", features = ["mock"] }
+stel-sim = { path = "../../sim" }
 stel-vk = { path = "../../vk" }
 
 [lints]
