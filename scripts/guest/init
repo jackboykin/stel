@@ -9,7 +9,7 @@ mount -t sysfs sys /sys
 mount -t devtmpfs dev /dev
 mount -t tmpfs tmp /tmp
 mount -t debugfs debug /sys/kernel/debug
-for m in /lib/store/*.ko; do insmod "$m"; done
+for m in /lib/store/*.ko; do [ -e "$m" ] && insmod "$m"; done
 mount -t 9p -o trans=virtio,version=9p2000.L,ro,cache=loose,msize=1048576 store /nix/store
 mkdir -p /out
 mount -t 9p -o trans=virtio,version=9p2000.L out /out

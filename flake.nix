@@ -79,6 +79,43 @@
     kernel = pkgs.linux_7_3.override {
       structuredExtraConfig.RUST_FW_LOADER_ABSTRACTIONS = pkgs.lib.kernel.yes;
     };
+
+    # The kernel scripts/guest.sh boots: x86's defconfig as a kvm guest with
+    # scripts/guest-kernel.config over it, small enough to build in minutes.
+    # clang builds it, since Kconfig allows Rust beside kasan under no other.
+    guestKernel = let
+      inherit (pkgs.llvmPackages) stdenv;
+      inherit (pkgs.linux_7_3) src version;
+      asked = ./scripts/guest-kernel.config;
+      configfile = stdenv.mkDerivation {
+        name = "stel-guest-kernel-config";
+        inherit src;
+        nativeBuildInputs = [pkgs.bison pkgs.flex pkgs.perl pkgs.rustc-unwrapped pkgs.rust-bindgen-unwrapped];
+        RUST_LIB_SRC = pkgs.rustPlatform.rustLibSrc;
+        makeFlags = guestKernel.commonMakeFlags;
+        buildPhase = ''
+          patchShebangs scripts
+          make $makeFlags defconfig kvm_guest.config
+          cat ${asked} >> .config
+          make $makeFlags olddefconfig
+          if grep '^CONFIG_' ${asked} | grep -Fvxf .config; then
+            echo "scripts/guest-kernel.config: Kconfig dropped the lines above" >&2
+            exit 1
+          fi
+        '';
+        installPhase = "cp .config $out";
+        dontFixup = true;
+      };
+    in
+      pkgs.linuxManualConfig {
+        inherit src version stdenv configfile;
+        # What nixpkgs asks of a config it cannot read while evaluating.
+        config = {
+          CONFIG_MODULES = "y";
+          CONFIG_FW_LOADER = "y";
+          CONFIG_RUST = "y";
+        };
+      };
   in {
     devShells.${system}.default = pkgs.mkShell {
       packages = [
@@ -124,6 +161,9 @@
         inherit kernel;
         strict = true;
       };
+
+      guest-kernel = guestKernel;
+      guest-module = pkgs.callPackage ./hosts/linux {kernel = guestKernel;};
 
       guest = pkgs.runCommand "stel-guest-tools" {} ''
         mkdir -p $out/bin $out/lib $out/share

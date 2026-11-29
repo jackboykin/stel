@@ -6,18 +6,21 @@
 # runs, firmware and shared libraries and mesa, it reads from the host's store;
 # the host's system and graphics driver profiles stand where nixos puts them,
 # so a program from the host's system (kwin) finds what it would there.
-#
-#   scripts/guest-pack.sh <dir> <kernel image> <kernel modules dir> <stel.ko>
-#
-# The module must be built against that same kernel, whose modules dir is
-# its lib/modules/<version>. FW_DIR overrides where the firmware is read
-# from, MESA_DIR where mesa is (the system's by default).
 set -euo pipefail
-dir=$1 kernel=$2 kmods=$3 module=$4
+mkdir -p "$1"
+dir=$(readlink -f "$1")
 fw=$(readlink -f "${FW_DIR:-/run/current-system/firmware/amdgpu}")
 mesa=${MESA_DIR:-/run/opengl-driver}
 repo=$(readlink -f "$(dirname "$0")/..")
-mkdir -p "$dir"
+if [[ $# -gt 1 ]]; then
+  kernel=$2 kmods=$3 module=$4
+else
+  built() { nice nix build "$repo#$1" --no-link --print-out-paths; }
+  kernel=$(built guest-kernel)/bzImage
+  kmods=$(built guest-kernel.modules)/lib/modules
+  built=$(built guest-module)
+  module=$(find "$built/lib/modules" -name stel.ko -o -name stel.ko.zst)
+fi
 nix build "$repo#guest" -o "$dir/tools"
 root=$(mktemp -d)
 chmod 755 "$root"
@@ -30,7 +33,8 @@ for t in wl-fill glmark2-es2-wayland; do
   ln -s "$(readlink -f "$dir/tools/bin/$t")" "$root/bin/$t"
 done
 cp -r "$repo/scripts/guest/stage" "$root/"
-cp "$module" "$root/stel.ko"
+# busybox's insmod reads no zstd; a module not compressed passes through.
+zstd -dcf "$module" > "$root/stel.ko"
 ln -s "$fw" "$root/lib/firmware/amdgpu"
 for p in /run/current-system /run/opengl-driver /etc/fonts /etc/dbus-1; do
   [ -e "$p" ] && ln -s "$(readlink -f "$p")" "$root$p"
@@ -39,12 +43,14 @@ echo "root:x:0:0:root:/tmp/home:/bin/sh" > "$root/etc/passwd"
 echo "root:x:0:" > "$root/etc/group"
 # d-bus clients abort without one.
 echo 7374656c2d67756573742d6d61636869 > "$root/etc/machine-id"
-# What mounts the store, numbered in the order init loads them; busybox's
-# insmod reads no zstd.
+# What mounts the store, numbered in the order init loads them. One with no
+# file of its name is built into the kernel.
 n=0
 for m in virtio_ring virtio virtio_pci_legacy_dev virtio_pci_modern_dev virtio_pci netfs 9pnet \
   9pnet_virtio 9p; do
-  zstd -dcf "$(find "$kmods" -name "$m.ko*" | head -1)" > "$root/lib/store/$n-$m.ko"
+  f=$(find "$kmods" -name "$m.ko*" | head -1)
+  [[ -n $f ]] || continue
+  zstd -dcf "$f" > "$root/lib/store/$n-$m.ko"
   n=$((n + 1))
 done
 
