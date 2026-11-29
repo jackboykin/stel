@@ -30,7 +30,9 @@ fn unsupported(m: String) -> SimError {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Number {
     Uint,
+    Sint,
     Unorm,
+    Snorm,
     Float,
 }
 
@@ -44,12 +46,41 @@ struct Format {
 impl Format {
     fn of(code: u32) -> Result<Format, SimError> {
         let (channels, bits, number) = match code {
+            d::GFX11_FORMAT_8_UNORM => (1, 8, Number::Unorm),
+            d::GFX11_FORMAT_8_SNORM => (1, 8, Number::Snorm),
             d::GFX11_FORMAT_8_UINT => (1, 8, Number::Uint),
-            d::GFX11_FORMAT_16_UINT => (1, 16, Number::Uint),
-            d::GFX11_FORMAT_32_UINT => (1, 32, Number::Uint),
-            d::GFX11_FORMAT_32_32_UINT => (2, 32, Number::Uint),
-            d::GFX11_FORMAT_32_32_32_32_UINT => (4, 32, Number::Uint),
+            d::GFX11_FORMAT_8_SINT => (1, 8, Number::Sint),
+            d::GFX11_FORMAT_8_8_UNORM => (2, 8, Number::Unorm),
+            d::GFX11_FORMAT_8_8_SNORM => (2, 8, Number::Snorm),
+            d::GFX11_FORMAT_8_8_UINT => (2, 8, Number::Uint),
+            d::GFX11_FORMAT_8_8_SINT => (2, 8, Number::Sint),
             d::GFX11_FORMAT_8_8_8_8_UNORM => (4, 8, Number::Unorm),
+            d::GFX11_FORMAT_8_8_8_8_SNORM => (4, 8, Number::Snorm),
+            d::GFX11_FORMAT_8_8_8_8_UINT => (4, 8, Number::Uint),
+            d::GFX11_FORMAT_8_8_8_8_SINT => (4, 8, Number::Sint),
+            d::GFX11_FORMAT_16_UNORM => (1, 16, Number::Unorm),
+            d::GFX11_FORMAT_16_SNORM => (1, 16, Number::Snorm),
+            d::GFX11_FORMAT_16_UINT => (1, 16, Number::Uint),
+            d::GFX11_FORMAT_16_SINT => (1, 16, Number::Sint),
+            d::GFX11_FORMAT_16_FLOAT => (1, 16, Number::Float),
+            d::GFX11_FORMAT_16_16_UNORM => (2, 16, Number::Unorm),
+            d::GFX11_FORMAT_16_16_SNORM => (2, 16, Number::Snorm),
+            d::GFX11_FORMAT_16_16_UINT => (2, 16, Number::Uint),
+            d::GFX11_FORMAT_16_16_SINT => (2, 16, Number::Sint),
+            d::GFX11_FORMAT_16_16_FLOAT => (2, 16, Number::Float),
+            d::GFX11_FORMAT_16_16_16_16_UNORM => (4, 16, Number::Unorm),
+            d::GFX11_FORMAT_16_16_16_16_SNORM => (4, 16, Number::Snorm),
+            d::GFX11_FORMAT_16_16_16_16_UINT => (4, 16, Number::Uint),
+            d::GFX11_FORMAT_16_16_16_16_SINT => (4, 16, Number::Sint),
+            d::GFX11_FORMAT_16_16_16_16_FLOAT => (4, 16, Number::Float),
+            d::GFX11_FORMAT_32_UINT => (1, 32, Number::Uint),
+            d::GFX11_FORMAT_32_SINT => (1, 32, Number::Sint),
+            d::GFX11_FORMAT_32_FLOAT => (1, 32, Number::Float),
+            d::GFX11_FORMAT_32_32_UINT => (2, 32, Number::Uint),
+            d::GFX11_FORMAT_32_32_SINT => (2, 32, Number::Sint),
+            d::GFX11_FORMAT_32_32_FLOAT => (2, 32, Number::Float),
+            d::GFX11_FORMAT_32_32_32_32_UINT => (4, 32, Number::Uint),
+            d::GFX11_FORMAT_32_32_32_32_SINT => (4, 32, Number::Sint),
             d::GFX11_FORMAT_32_32_32_32_FLOAT => (4, 32, Number::Float),
             _ => return Err(unsupported(format!("image format {code}"))),
         };
@@ -70,18 +101,19 @@ impl Format {
 
     fn one(self) -> u32 {
         match self.number {
-            Number::Uint => 1,
-            _ => 1f32.to_bits(),
+            Number::Uint | Number::Sint => 1,
+            Number::Unorm | Number::Snorm | Number::Float => 1f32.to_bits(),
         }
     }
 
-    fn unorm_max(self) -> f32 {
-        ((1u64 << self.bits) - 1) as f32
+    fn norm_max(self) -> f32 {
+        let bits = match self.number {
+            Number::Snorm => self.bits - 1,
+            _ => self.bits,
+        };
+        ((1u64 << bits) - 1) as f32
     }
 
-    /// A texel's channels as a shader reads them: integers zero-extended,
-    /// unorm as `c / (2^b - 1)`, floats as stored; the channels the
-    /// format lacks are 0, alpha 1.
     fn decode(self, b: &[u8]) -> [u32; 4] {
         let n = self.channel_bytes();
         let mut c = [0, 0, 0, self.one()];
@@ -89,26 +121,33 @@ impl Format {
             let mut w = [0u8; 4];
             w[..n].copy_from_slice(bytes);
             let v = u32::from_le_bytes(w);
-            *ch = match self.number {
-                Number::Unorm => (v as f32 / self.unorm_max()).to_bits(),
-                _ => v,
+            let signed = ((v << (32 - self.bits)) as i32) >> (32 - self.bits);
+            *ch = match (self.number, self.bits) {
+                (Number::Uint, _) | (Number::Float, 32) => v,
+                (Number::Sint, _) => signed as u32,
+                (Number::Unorm, _) => (v as f32 / self.norm_max()).to_bits(),
+                (Number::Snorm, _) => (signed as f32 / self.norm_max()).max(-1.0).to_bits(),
+                (Number::Float, _) => math::f32_of_f16(v as u16).to_bits(),
             };
         }
         c
     }
 
     /// The bytes of a texel whose channels are `c`: integers keep their low
-    /// bits, unorm rounds `clamp(c, 0, 1) * (2^b - 1)` to nearest (the spec
-    /// leaves ties open; they go to even).
+    /// bits, a normalized channel rounds `c` kept within its range times
+    /// its largest value to nearest (the spec leaves ties open; they go to
+    /// even), and a half is the nearest to the float.
     fn encode(self, c: [u32; 4], out: &mut [u8]) {
         let n = self.channel_bytes();
         for (&ch, bytes) in c.iter().zip(out.chunks_exact_mut(n)).take(self.channels) {
-            let v = match self.number {
-                Number::Unorm => {
-                    math::round_ties_even_f32(f32::from_bits(ch).clamp(0.0, 1.0) * self.unorm_max())
-                        as u32
-                }
-                _ => ch,
+            let scaled = |lowest: f32| {
+                math::round_ties_even_f32(f32::from_bits(ch).clamp(lowest, 1.0) * self.norm_max())
+            };
+            let v = match (self.number, self.bits) {
+                (Number::Uint | Number::Sint, _) | (Number::Float, 32) => ch,
+                (Number::Unorm, _) => scaled(0.0) as u32,
+                (Number::Snorm, _) => scaled(-1.0) as i32 as u32,
+                (Number::Float, _) => u32::from(math::f16_of_f32(f32::from_bits(ch))),
             };
             bytes.copy_from_slice(&v.to_le_bytes()[..n]);
         }
@@ -300,12 +339,42 @@ pub(crate) enum Filter {
     Linear,
 }
 
-/// A sampler as the simulator models it: normalized coordinates clamped to
-/// the edge, no lod bias or minimum, a weighted average, and the filter it
-/// applies at lod 0.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Address {
+    Repeat,
+    Mirror,
+    Clamp,
+}
+
+impl Address {
+    fn of(code: u32) -> Result<Address, SimError> {
+        match code {
+            r::SQ_TEX_WRAP => Ok(Address::Repeat),
+            r::SQ_TEX_MIRROR => Ok(Address::Mirror),
+            r::SQ_TEX_CLAMP_LAST_TEXEL => Ok(Address::Clamp),
+            c => Err(unsupported(format!("sampler address mode {c}"))),
+        }
+    }
+
+    fn texel(self, i: f32, size: u32) -> u32 {
+        let (i, n) = (i as i64, i64::from(size));
+        let within = match self {
+            Address::Clamp => i.clamp(0, n - 1),
+            Address::Repeat => i.rem_euclid(n),
+            Address::Mirror => {
+                let m = i.rem_euclid(2 * n) - n;
+                n - 1 - if m >= 0 { m } else { -(1 + m) }
+            }
+        };
+        within as u32
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Ssharp {
     pub filter: Filter,
+    address: [Address; 2],
+    unnormalized: bool,
     /// TRUNC_COORD, under which a card without conformant truncation
     /// truncates the array layer too (radv rounds the layer in the shader
     /// there: `lower_array_layer_round_even`).
@@ -314,25 +383,21 @@ pub(crate) struct Ssharp {
 
 impl Ssharp {
     pub(crate) fn parse(w: [u32; 4]) -> Result<Ssharp, SimError> {
+        let along = |f| Address::of(field(w[0], f));
         Ok(Ssharp {
             filter: filter(w)?,
+            address: [
+                along(d::SQ_IMG_SAMP_WORD0_CLAMP_X)?,
+                along(d::SQ_IMG_SAMP_WORD0_CLAMP_Y)?,
+            ],
+            unnormalized: field(w[0], d::SQ_IMG_SAMP_WORD0_FORCE_UNNORMALIZED) != 0,
             trunc: field(w[0], d::SQ_IMG_SAMP_WORD0_TRUNC_COORD) != 0,
         })
     }
 }
 
 fn filter(w: [u32; 4]) -> Result<Filter, SimError> {
-    for f in [d::SQ_IMG_SAMP_WORD0_CLAMP_X, d::SQ_IMG_SAMP_WORD0_CLAMP_Y] {
-        let c = field(w[0], f);
-        if c != r::SQ_TEX_CLAMP_LAST_TEXEL {
-            return Err(unsupported(format!("sampler address mode {c}")));
-        }
-    }
     let refused = [
-        (
-            "unnormalized coordinates",
-            field(w[0], d::SQ_IMG_SAMP_WORD0_FORCE_UNNORMALIZED),
-        ),
         ("a lod bias", field(w[2], d::SQ_IMG_SAMP_WORD2_LOD_BIAS)),
         ("a minimum lod", field(w[1], d::SQ_IMG_SAMP_WORD1_MIN_LOD)),
     ];
@@ -365,12 +430,6 @@ fn filter(w: [u32; 4]) -> Result<Filter, SimError> {
     }
 }
 
-fn edge(i: f32, size: u32) -> u32 {
-    i.clamp(0.0, (size - 1) as f32) as u32
-}
-
-/// Sample the view at lod 0: normalized `(s, t)` scaled by the level's
-/// size, the layer `clamp(RNE(a), 0, layers - 1)`. `fetch` reads the bytes
 /// at a texel's address.
 pub(crate) fn sample(
     t: &Tsharp,
@@ -384,11 +443,15 @@ pub(crate) fn sample(
         )));
     }
     let l = math::round_ties_even_f32(a).clamp(0.0, (t.layers - 1) as f32) as u32;
-    let (u, v) = (s * t.width as f32, tc * t.height as f32);
+    let (u, v) = match samp.unnormalized {
+        true => (s, tc),
+        false => (s * t.width as f32, tc * t.height as f32),
+    };
     let mut texel = |x: f32, y: f32| -> Result<[u32; 4], SimError> {
         let mut b = [0u8; 16];
         let b = &mut b[..t.format.bytes()];
-        fetch(t.texel(edge(x, t.width), edge(y, t.height), l)?, b)?;
+        let [ax, ay] = samp.address;
+        fetch(t.texel(ax.texel(x, t.width), ay.texel(y, t.height), l)?, b)?;
         Ok(t.format.decode(b))
     };
     if samp.filter == Filter::Nearest {

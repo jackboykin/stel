@@ -10,6 +10,43 @@ const F32_QUIET: u32 = 0x0040_0000;
 const F64_SIGN: u64 = 0x8000_0000_0000_0000;
 const F64_QUIET: u64 = 0x0008_0000_0000_0000;
 
+pub(crate) fn f32_of_f16(h: u16) -> f32 {
+    let sign = u32::from(h & 0x8000) << 16;
+    let (exp, frac) = (u32::from(h >> 10) & 31, u32::from(h & 0x3ff));
+    let magnitude = match exp {
+        // A subnormal half is its fraction in units of 2^-24.
+        0 => (frac as f32 * f32::from_bits(0x3380_0000)).to_bits(),
+        31 => 0x7f80_0000 | (frac << 13),
+        _ => ((exp + 112) << 23) | (frac << 13),
+    };
+    f32::from_bits(sign | magnitude)
+}
+
+pub(crate) fn f16_of_f32(x: f32) -> u16 {
+    let bits = x.to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let (exp, frac) = (((bits >> 23) & 0xff) as i32, bits & 0x7f_ffff);
+    if exp == 255 {
+        return sign | 0x7c00 | if frac != 0 { 0x200 } else { 0 };
+    }
+    let e = exp - 112;
+    if e >= 31 {
+        return sign | 0x7c00;
+    }
+    // The significand with its leading one, and how far down it moves: 13
+    // bits into a normal half's fraction, more into a subnormal's.
+    let (m, shift) = (frac | 0x80_0000, if e >= 1 { 13 } else { 14 - e });
+    if exp == 0 || shift > 25 {
+        return sign;
+    }
+    let (kept, lost, half) = (m >> shift, m & ((1 << shift) - 1), 1 << (shift - 1));
+    let up = lost > half || (lost == half && kept & 1 == 1);
+    // A normal half's leading one adds to an exponent field one less; a
+    // carry out of the fraction rounds into the exponent, up to infinity.
+    let base = if e >= 1 { (e as u32 - 1) << 10 } else { 0 };
+    sign | (base + kept + u32::from(up)) as u16
+}
+
 pub(crate) fn trunc_f32(x: f32) -> f32 {
     let bits = x.to_bits();
     let exp = ((bits >> 23) & 0xff) as i32 - 127;
@@ -326,6 +363,28 @@ mod tests {
     use alloc::vec::Vec;
 
     use super::*;
+
+    #[test]
+    fn halves_widen_exactly_and_floats_narrow_to_the_nearest() {
+        assert_eq!(f32_of_f16(0x3c00), 1.0);
+        assert_eq!(f32_of_f16(0x7bff), 65504.0);
+        assert_eq!(f32_of_f16(0x0001), f32::from_bits(0x3380_0000));
+        assert_eq!(f32_of_f16(0xfc00), f32::NEG_INFINITY);
+        assert!(f32_of_f16(0x7e01).is_nan() && f16_of_f32(f32::NAN) & 0x7c00 == 0x7c00);
+        assert_eq!(f16_of_f32(65520.0), 0x7c00);
+        assert_eq!(f16_of_f32(f32::from_bits(1)), 0);
+        for h in 0..0x7c00u16 {
+            let (lo, hi) = (f32_of_f16(h), f32_of_f16(h + 1));
+            assert_eq!(f16_of_f32(lo), h);
+            assert_eq!(f16_of_f32(-lo), h | 0x8000);
+            let mid = lo + (hi - lo) / 2.0;
+            if hi.is_finite() {
+                assert_eq!(f16_of_f32(mid), h + (h & 1), "midway above {h:#x}");
+                assert_eq!(f16_of_f32(f32::from_bits(mid.to_bits() - 1)), h);
+                assert_eq!(f16_of_f32(f32::from_bits(mid.to_bits() + 1)), h + 1);
+            }
+        }
+    }
 
     fn sample_f32s() -> Vec<f32> {
         let mut xs = Vec::new();
