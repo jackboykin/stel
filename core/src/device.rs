@@ -766,6 +766,7 @@ impl<P: Platform> Device<P> {
         self.hdp = Hdp::find(&self.props.ips)?;
         self.gmc =
             gmc12::probe_aperture(&self.platform, &self.props.ips, self.props.vram_size_bytes)?;
+        dcn4::guard_bus(&self.platform, &self.props.ips);
         let (lit, scan) = dcn4::lit_display(
             &self.platform,
             &self.props.ips,

@@ -1,5 +1,5 @@
-//! DCN 4.1.0: the display the firmware lit, read back, its pipe flipped, and
-//! its scan watched.
+//! DCN 4.1.0: the block's register bus guarded, the display the firmware
+//! lit read back, its pipe flipped, and its scan watched.
 //!
 //! Linux v7.3's `gmc_v12_0_get_vbios_fb_size()` returns 0 on Navi 48, so
 //! amdgpu does not reserve the firmware's surface there. We read the display
@@ -156,6 +156,44 @@ const DIG_BE_MODE_DP: u32 = 0;
 const MPCC_BOT_NONE: u32 = 0xf;
 const SURFACE_FORMAT_8888: u32 = 8;
 const CROSSBAR_BLUE_FIRST: [u32; 2] = [2, 3];
+
+/// How long the block's register bus waits on a register before it gives
+/// up, and how long it then holds the request, in the bus's own units, as a
+/// reset leaves both on a navi 48. The firmware leaves 0x4973 for the first
+/// and turns the giving up off.
+const BUS_TIMEOUT_DELAY: u32 = 0x1_0000;
+const BUS_TIMEOUT_HOLD: u32 = 0x200;
+
+/// Have the block's register bus give up on a register that does not
+/// answer, for every client of it, as a reset leaves it doing. The
+/// firmware turns that off, and then one read the card never answers (a
+/// lookup table's data port while its memory is powered down) holds the
+/// bus: every read after it waits out the pci completion timeout and comes
+/// back all ones, and minutes later the host resets itself on an
+/// uncorrected error. A card with no such block is left be.
+pub(crate) fn guard_bus<P: Platform>(p: &P, ips: &IpTable) {
+    let at = |reg| ips.reg_offset(DMU_HWID, reg).ok();
+    let (Some(timeout), Some(off), Some(off_2)) = (
+        at(r::RBBMIF_TIMEOUT),
+        at(r::RBBMIF_TIMEOUT_DIS),
+        at(r::RBBMIF_TIMEOUT_DIS_2),
+    ) else {
+        return;
+    };
+    let delay = field_set(0, r::RBBMIF_TIMEOUT_RBBMIF_TIMEOUT_DELAY, BUS_TIMEOUT_DELAY);
+    wreg32(
+        p,
+        timeout,
+        field_set(
+            delay,
+            r::RBBMIF_TIMEOUT_RBBMIF_TIMEOUT_TO_REQ_HOLD,
+            BUS_TIMEOUT_HOLD,
+        ),
+    );
+    // A bit for each client that is not to be timed out: none.
+    wreg32(p, off, 0);
+    wreg32(p, off_2, 0);
+}
 
 /// Pipe `pipe`'s copy of pipe 0's `reg`.
 fn on_pipe(reg: Reg, pipe: u8) -> Reg {
@@ -1037,6 +1075,38 @@ mod tests {
         let at = VRAM - LIT.surface.bytes();
         card.display_reg(r::HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS, |_| at as u32);
         assert_eq!(lit_on(&card).surface.vram_offset, at);
+    }
+
+    #[test]
+    fn a_guarded_bus_gives_up_as_a_reset_one_does() {
+        let (lit, wiped) = (card_as(DMU_LIT), card_as(DMU_WIPED));
+        let mut props = DeviceProps::new();
+        parse_discovery_binary(NAVI48_DISCOVERY, &mut props).expect("navi 48's table parses");
+        let read = |card: &MockPlatform, reg| {
+            rreg32(
+                card,
+                props
+                    .ips
+                    .reg_offset(DMU_HWID, reg)
+                    .expect("a display register"),
+            )
+        };
+        let guards = [
+            r::RBBMIF_TIMEOUT,
+            r::RBBMIF_TIMEOUT_DIS,
+            r::RBBMIF_TIMEOUT_DIS_2,
+        ];
+        for reg in guards {
+            assert_ne!(
+                read(&lit, reg),
+                read(&wiped, reg),
+                "as the firmware left it"
+            );
+        }
+        guard_bus(&lit, &props.ips);
+        for reg in guards {
+            assert_eq!(read(&lit, reg), read(&wiped, reg));
+        }
     }
 
     struct Told(RefCell<VecDeque<u32>>);

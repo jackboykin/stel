@@ -1,4 +1,4 @@
-//! DCN 4.1.0 display registers that read back the display the firmware lit, flip its pipe and watch its scan, and the interrupt sources of its blanks and flips.
+//! DCN 4.1.0 display registers that guard the block's register bus, read back the display the firmware lit, flip its pipe and watch its scan, and the interrupt sources of its blanks and flips.
 //!
 //! Generated mechanically from Linux v7.3 (c03c1a14507dfaf8b856c2608f9ac216021fc222).
 //! Source headers:
@@ -9,6 +9,10 @@
 //! Upstream's copyright and license notice is in `NOTICE`.
 
 use super::super::reg::{Field, Reg};
+
+pub(crate) const RBBMIF_TIMEOUT: Reg = Reg::extracted(2, 0x017f);
+pub(crate) const RBBMIF_TIMEOUT_DIS: Reg = Reg::extracted(2, 0x0183);
+pub(crate) const RBBMIF_TIMEOUT_DIS_2: Reg = Reg::extracted(2, 0x0184);
 
 pub(crate) const DIG0_DIG_BE_CLK_CNTL: Reg = Reg::extracted(2, 0x20bb);
 pub(crate) const DIG0_DIG_BE_EN_CNTL: Reg = Reg::extracted(2, 0x20bd);
@@ -93,6 +97,8 @@ pub(crate) const HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE_HIGH: Reg = Reg::extract
 pub(crate) const HUBP_INSTANCES: u8 = 4;
 pub(crate) const HUBP_INSTANCE_DWORDS: u32 = 0x00dc;
 
+pub(crate) const RBBMIF_TIMEOUT_RBBMIF_TIMEOUT_DELAY: Field = Field::extracted(0, 0x000fffff);
+pub(crate) const RBBMIF_TIMEOUT_RBBMIF_TIMEOUT_TO_REQ_HOLD: Field = Field::extracted(20, 0xfff00000);
 pub(crate) const DIG0_DIG_BE_CLK_CNTL_DIG_BE_MODE: Field = Field::extracted(0, 0x00000007);
 pub(crate) const DIG0_DIG_BE_CLK_CNTL_DIG_BE_CLK_EN: Field = Field::extracted(4, 0x00000010);
 pub(crate) const DIG0_DIG_BE_EN_CNTL_DIG_BE_ENABLE: Field = Field::extracted(0, 0x00000001);

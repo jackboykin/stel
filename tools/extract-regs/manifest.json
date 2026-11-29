@@ -467,8 +467,16 @@
         "HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT_SURFACE_FLIP_OCCURRED",
         "HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT_SURFACE_FLIP_INT_STATUS"
       ],
-      "doc": "DCN 4.1.0 display registers that read back the display the firmware lit, flip its pipe and watch its scan, and the interrupt sources of its blanks and flips.",
+      "doc": "DCN 4.1.0 display registers that guard the block's register bus, read back the display the firmware lit, flip its pipe and watch its scan, and the interrupt sources of its blanks and flips.",
       "regs": [
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h",
+          "names": [
+            "regRBBMIF_TIMEOUT",
+            "regRBBMIF_TIMEOUT_DIS",
+            "regRBBMIF_TIMEOUT_DIS_2"
+          ]
+        },
         {
           "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h",
           "instances": "DIG",
@@ -591,6 +599,8 @@
         {
           "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_sh_mask.h",
           "names": [
+            "RBBMIF_TIMEOUT__RBBMIF_TIMEOUT_DELAY",
+            "RBBMIF_TIMEOUT__RBBMIF_TIMEOUT_TO_REQ_HOLD",
             "DIG0_DIG_BE_CLK_CNTL__DIG_BE_MODE",
             "DIG0_DIG_BE_CLK_CNTL__DIG_BE_CLK_EN",
             "DIG0_DIG_BE_EN_CNTL__DIG_BE_ENABLE",
