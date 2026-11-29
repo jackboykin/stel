@@ -186,6 +186,20 @@ impl LowerCtx<'_> {
                 }
                 out
             }
+            spv::GLSL_STD_450_MODF | spv::GLSL_STD_450_MODFSTRUCT => {
+                let whole: Vec<Val> = a.iter().map(|&x| self.un(blk, V, UnOp::Trunc, x)).collect();
+                let mut out = self.each2(blk, BinOp::SubF, &a, &whole);
+                if op == spv::GLSL_STD_450_MODFSTRUCT {
+                    out.extend(whole);
+                } else {
+                    let to = super::need_op(args, 1, "Modf")?;
+                    let LoweredVal::Ptr(to) = self.get_val(blk, to)? else {
+                        return Err(CompileError::new("Modf stores through what is no pointer"));
+                    };
+                    self.lower_store(blk, to, LoweredVal::from_components(whole))?;
+                }
+                out
+            }
             spv::GLSL_STD_450_LENGTH => Vec::from([self.length(blk, &a)?]),
             spv::GLSL_STD_450_DISTANCE => {
                 let b = arg(self, 1)?;

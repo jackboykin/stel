@@ -56,13 +56,9 @@ dEQP-VK.info.device_properties,Fail
 dEQP-VK.spirv_assembly.instruction.compute.conditional_branch.same_labels_false,Fail
 dEQP-VK.spirv_assembly.instruction.compute.conditional_branch.same_labels_true,Fail
 dEQP-VK.spirv_assembly.instruction.compute.float32.comparison_1.frexpstruct,Fail
-dEQP-VK.spirv_assembly.instruction.compute.float32.comparison_1.modfstruct,Fail
 dEQP-VK.spirv_assembly.instruction.compute.float32.comparison_2.frexpstruct,Fail
-dEQP-VK.spirv_assembly.instruction.compute.float32.comparison_2.modfstruct,Fail
 dEQP-VK.spirv_assembly.instruction.compute.float32.comparison_3.frexpstruct,Fail
-dEQP-VK.spirv_assembly.instruction.compute.float32.comparison_3.modfstruct,Fail
 dEQP-VK.spirv_assembly.instruction.compute.float32.comparison_4.frexpstruct,Fail
-dEQP-VK.spirv_assembly.instruction.compute.float32.comparison_4.modfstruct,Fail
 dEQP-VK.spirv_assembly.instruction.compute.ldexp.ldexp_f32vec2_i32vec2,Fail
 dEQP-VK.spirv_assembly.instruction.compute.ldexp.ldexp_f32vec4_i32vec4,Fail
 dEQP-VK.spirv_assembly.instruction.compute.ldexp.ldexp_float32_int32,Fail
@@ -85,8 +81,6 @@ dEQP-VK.spirv_assembly.instruction.compute.opatomic_storage_buffer.isub,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opatomic_storage_buffer.load,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opatomic_storage_buffer.store,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opatomic.store,Fail
-dEQP-VK.spirv_assembly.instruction.compute.opline.all,Fail
-dEQP-VK.spirv_assembly.instruction.compute.opnoline.all,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opphi.wide,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opquantize.exact,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opquantize.flush_to_zero,Fail

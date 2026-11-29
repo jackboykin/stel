@@ -862,7 +862,7 @@
           "OpOuterProduct", "OpVectorExtractDynamic", "OpVectorInsertDynamic",
           "OpSpecConstantTrue", "OpSpecConstantFalse", "OpSpecConstant", "OpSpecConstantComposite",
           "OpSpecConstantOp", "OpIAddCarry", "OpISubBorrow", "OpUMulExtended", "OpSMulExtended",
-          "OpFRem"
+          "OpFRem", "OpLine", "OpNoLine"
         ],
         "enums": [
           [
@@ -934,7 +934,7 @@
           "Fma", "Sin", "Cos", "NMin", "NMax", "FMix", "Pow", "FSign", "Determinant", "MatrixInverse",
           "Round", "SSign", "Radians", "Degrees", "Tan", "Sinh", "Cosh", "Tanh", "Asinh", "Acosh",
           "Atanh", "Exp", "Log", "Step", "SmoothStep", "Length", "Distance", "Cross", "Normalize",
-          "FaceForward", "Reflect", "Refract", "NClamp"
+          "FaceForward", "Reflect", "Refract", "NClamp", "Modf", "ModfStruct"
         ]
       }
     },

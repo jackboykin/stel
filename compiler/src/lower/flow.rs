@@ -380,7 +380,12 @@ impl LowerCtx<'_> {
         let resolved = self.phis_resolved[l as usize];
         for inst in &insts[..body_len] {
             match inst.opcode {
-                spv::OPNOP | spv::OPVARIABLE | spv::OPSELECTIONMERGE | spv::OPLOOPMERGE => {}
+                spv::OPNOP
+                | spv::OPLINE
+                | spv::OPNOLINE
+                | spv::OPVARIABLE
+                | spv::OPSELECTIONMERGE
+                | spv::OPLOOPMERGE => {}
                 spv::OPPHI if resolved => {}
                 spv::OPPHI => {
                     let res = need_result(inst, "OpPhi")?;
