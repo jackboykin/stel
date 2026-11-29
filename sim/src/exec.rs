@@ -312,8 +312,10 @@ impl Wave {
     }
 
     fn put_v(&mut self, r: usize, lane: usize, x: u32) -> Result<(), SimError> {
-        let e = self.vgpr_range(r);
-        if let Some(l) = self.vgpr.get_mut(r).ok_or(e)?.get_mut(lane) {
+        if r >= self.vgpr.len() {
+            return Err(self.vgpr_range(r));
+        }
+        if let Some(l) = self.vgpr[r].get_mut(lane) {
             *l = x;
             self.vdef[r] |= 1 << lane;
         }
