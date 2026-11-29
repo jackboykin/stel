@@ -64,6 +64,20 @@
       installPhase = "install -D wl-fill $out/bin/wl-fill";
     };
 
+    # The guest's firmware, which has the card's own driver light a monitor
+    # at its highest mode, as a board's firmware does. edk2's console asks
+    # for 1280x800 otherwise, and takes 800x600 for the pipe to scale when
+    # the driver has no such mode.
+    ovmf = pkgs.OVMF.overrideAttrs (o: {
+      postPatch =
+        (o.postPatch or "")
+        + ''
+          substituteInPlace OvmfPkg/Include/Dsc/OvmfDisplayPcds.dsc.inc \
+            --replace-fail "PcdVideoHorizontalResolution|1280" "PcdVideoHorizontalResolution|0" \
+            --replace-fail "PcdVideoVerticalResolution|800" "PcdVideoVerticalResolution|0"
+        '';
+    });
+
     regs-read = pkgs.runCommandCC "regs-read" {} ''
       mkdir -p $out/bin
       $CC -O1 -Wall -Werror -o $out/bin/regs-read ${./tools/regs/read.c}
@@ -176,7 +190,7 @@
         ln -s ${wl-fill}/bin/wl-fill ${regs-read}/bin/regs-read $out/bin
         ln -s ${pkgs.glmark2}/bin/glmark2-es2-wayland $out/bin
         ln -s ${pkgs.vulkan-loader}/lib/libvulkan.so.1 $out/lib/libvulkan.so.1
-        ln -s ${pkgs.OVMF.fd}/FV/OVMF_CODE.fd ${pkgs.OVMF.fd}/FV/OVMF_VARS.fd $out/share
+        ln -s ${ovmf.fd}/FV/OVMF_CODE.fd ${ovmf.fd}/FV/OVMF_VARS.fd $out/share
         ln -s ${pinned ./tools/extract-regs/pin.toml}/drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h $out/share
       '';
     };
