@@ -197,7 +197,6 @@ pub(crate) enum Flow {
 
 pub(crate) struct Env<'a> {
     pub mem: &'a mut dyn Space,
-    pub texels_placed: bool,
     pub lds: &'a mut [u8],
     pub approx: &'a mut Vec<&'static str>,
 }
@@ -712,10 +711,6 @@ impl Wave {
     /// consecutive data VGPRs; a store writes 0 for those it leaves out
     /// (the ISA's description of DMASK).
     fn image(&mut self, i: &Inst, env: &mut Env) -> Result<(), SimError> {
-        if !env.texels_placed {
-            let what = format!("{} of an image in the card's memory", i.op.name());
-            return Err(SimError::Unsupported(what));
-        }
         let g = i.img;
         let t = Tsharp::parse(self.descriptor(g.rsrc)?)?;
         let samp = match i.op {

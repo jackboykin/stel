@@ -190,7 +190,6 @@ impl Cp {
             },
             end,
             max_steps: MAX_STEPS,
-            texels_placed: false,
         };
         launch(&launched, mem).map(|_| ())
     }

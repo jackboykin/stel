@@ -3,17 +3,21 @@
 //!
 //! Descriptor fields are AMD's gfx12 resource database as stel-core extracts
 //! it (`v12_0_rsrc_defs`); format numbers are its `GFX11_FORMAT` enumeration
-//! (mesa's `gfx12-rsrc.json`). The simulator places each image itself and
-//! addresses its texels by coordinate, row-major and layer after layer from
-//! the descriptor's base address, not by the hardware's tiling: what a
-//! shader can observe is which texel a coordinate reaches, not where it
-//! sits in memory. Conversions and filtering are the Vulkan specification's
+//! (mesa's `gfx12-rsrc.json`). A texel is where the descriptor's surface
+//! has it: the layout the card derives from the base level's size, the
+//! level count, the texel's size and the swizzle mode, as stel-core states
+//! it (`v12_0_surface`), so an image the driver made and one the simulator
+//! places are reached the same way. Conversions and filtering are the
+//! Vulkan specification's
 //! (fundamentals, "Fixed-Point Data Conversions"; textures, "Unnormalized
 //! Texel Coordinate Operations" and "Texel Filtering").
 
-use alloc::format;
 use alloc::string::String;
+use alloc::vec::Vec;
+use alloc::{format, vec};
 
+use stel_core::gc::v12_0_cb_defs::{ADDR3_64KB_2D, ADDR3_LINEAR};
+use stel_core::gc::v12_0_surface::{Dim, Layout, Surface, Tiling, layout};
 use stel_core::gc::{v12_0_regs as r, v12_0_rsrc_defs as d};
 use stel_core::platform::field_get as field;
 
@@ -114,6 +118,8 @@ impl Format {
 pub(crate) struct Tsharp {
     va: u64,
     format: Format,
+    layout: Layout,
+    level: u32,
     width: u32,
     height: u32,
     /// A 2d array; a plain 2d image has one layer and reads no layer
@@ -127,21 +133,58 @@ pub(crate) struct Tsharp {
 impl Tsharp {
     pub(crate) fn parse(w: [u32; 8]) -> Result<Tsharp, SimError> {
         let level = field(w[1], d::SQ_IMG_RSRC_WORD1_BASE_LEVEL);
-        if level != 0 {
-            return Err(unsupported(format!("an image view of level {level}")));
+        let levels = field(w[1], d::SQ_IMG_RSRC_WORD1_MAX_MIP) + 1;
+        if level >= levels {
+            return Err(unsupported(format!("a view of level {level} of {levels}")));
         }
+        let tiling = match field(w[3], d::SQ_IMG_RSRC_WORD3_SW_MODE) {
+            ADDR3_LINEAR => Tiling::Linear,
+            ADDR3_64KB_2D => Tiling::Swizzle64K2d,
+            m => return Err(unsupported(format!("swizzle mode {m}"))),
+        };
+        let format = Format::of(field(w[1], d::SQ_IMG_RSRC_WORD1_FORMAT))?;
+        let width_hi = field(w[2], d::SQ_IMG_RSRC_WORD2_WIDTH_HI);
+        let width = (field(w[1], d::SQ_IMG_RSRC_WORD1_WIDTH_LO) | (width_hi << 2)) + 1;
+        let height = field(w[2], d::SQ_IMG_RSRC_WORD2_HEIGHT) + 1;
         let base_layer = field(w[4], d::SQ_IMG_RSRC_WORD4_BASE_ARRAY);
-        let (array, layers) = match field(w[3], d::SQ_IMG_RSRC_WORD3_TYPE) {
-            r::SQ_RSRC_IMG_2D => (false, 1),
-            r::SQ_RSRC_IMG_2D_ARRAY => {
-                let last = field(w[4], d::SQ_IMG_RSRC_WORD4_DEPTH);
-                let n = last.checked_sub(base_layer).ok_or_else(|| {
-                    unsupported(format!("layers {base_layer} to {last} of an image"))
-                })?;
-                (true, n + 1)
-            }
+        let depth = field(w[4], d::SQ_IMG_RSRC_WORD4_DEPTH);
+        let array = match field(w[3], d::SQ_IMG_RSRC_WORD3_TYPE) {
+            r::SQ_RSRC_IMG_2D => false,
+            r::SQ_RSRC_IMG_2D_ARRAY => true,
             t => return Err(unsupported(format!("image type {t}"))),
         };
+        // A plain 2d view of one linear level states its rows' pitch where
+        // any other view states its last layer.
+        let pitched = !array && tiling == Tiling::Linear && levels == 1 && base_layer == 0;
+        let layers = match array {
+            true => depth
+                .checked_sub(base_layer)
+                .map(|n| n + 1)
+                .ok_or_else(|| {
+                    unsupported(format!("layers {base_layer} to {depth} of an image"))
+                })?,
+            false => 1,
+        };
+        let surface = Surface {
+            tiling,
+            dim: Dim::D2,
+            bpe: format.bytes() as u32,
+            samples: 1,
+            width,
+            height,
+            layers: base_layer + layers,
+            levels,
+        };
+        let layout = layout(surface)
+            .ok_or_else(|| unsupported(format!("a surface with no layout: {surface:?}")))?;
+        if pitched {
+            let stated = (depth | (field(w[4], d::SQ_IMG_RSRC_WORD4_PITCH_MSB) << 14)) + 1;
+            if layout.custom_pitch() != Some(stated) {
+                return Err(unsupported(format!(
+                    "a linear view {width} wide that states a pitch of {stated}"
+                )));
+            }
+        }
         let sels = [
             d::SQ_IMG_RSRC_WORD3_DST_SEL_X,
             d::SQ_IMG_RSRC_WORD3_DST_SEL_Y,
@@ -155,13 +198,14 @@ impl Tsharp {
         {
             return Err(unsupported(format!("image swizzle selector {s}")));
         }
-        let width_hi = field(w[2], d::SQ_IMG_RSRC_WORD2_WIDTH_HI);
         Ok(Tsharp {
             va: (u64::from(w[0]) << 8)
                 | (u64::from(field(w[1], d::SQ_IMG_RSRC_WORD1_BASE_ADDRESS_HI)) << 40),
-            format: Format::of(field(w[1], d::SQ_IMG_RSRC_WORD1_FORMAT))?,
-            width: (field(w[1], d::SQ_IMG_RSRC_WORD1_WIDTH_LO) | (width_hi << 2)) + 1,
-            height: field(w[2], d::SQ_IMG_RSRC_WORD2_HEIGHT) + 1,
+            format,
+            layout,
+            level,
+            width: (width >> level).max(1),
+            height: (height >> level).max(1),
             array,
             base_layer,
             layers,
@@ -178,15 +222,46 @@ impl Tsharp {
     /// modelled.
     pub(crate) fn texel(&self, x: u32, y: u32, l: u32) -> Result<u64, SimError> {
         let l = if self.array { l } else { 0 };
-        if x >= self.width || y >= self.height || l >= self.layers {
-            return Err(SimError::Fault(format!(
+        let at = (l < self.layers)
+            .then(|| self.layout.texel(self.level, self.base_layer + l, x, y, 0))
+            .flatten();
+        at.map(|at| self.va + at).ok_or_else(|| {
+            SimError::Fault(format!(
                 "texel ({x}, {y}) of layer {l} outside a {}x{} view of {} layers",
                 self.width, self.height, self.layers
-            )));
+            ))
+        })
+    }
+
+    fn places(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let (w, h) = (self.width, self.height);
+        let each = (0..self.base_layer + self.layers)
+            .flat_map(move |l| (0..h).flat_map(move |y| (0..w).map(move |x| (x, y, l))));
+        each.enumerate().filter_map(|(k, (x, y, l))| {
+            let at = self.layout.texel(self.level, l, x, y, 0)?;
+            Some((k * self.format.bytes(), at as usize))
+        })
+    }
+
+    pub(crate) fn place(&self, texels: &[u8]) -> Result<Vec<u8>, SimError> {
+        let n = self.format.bytes();
+        let mut mem = vec![0u8; self.layout.bytes as usize];
+        for (from, to) in self.places() {
+            let texel = texels
+                .get(from..from + n)
+                .ok_or_else(|| SimError::Fault("an image given fewer texels than it has".into()))?;
+            mem[to..to + n].copy_from_slice(texel);
         }
-        let (w, h) = (u64::from(self.width), u64::from(self.height));
-        let at = (u64::from(self.base_layer + l) * h + u64::from(y)) * w + u64::from(x);
-        Ok(self.va + at * self.format.bytes() as u64)
+        Ok(mem)
+    }
+
+    pub(crate) fn gather(&self, mem: &[u8]) -> Vec<u8> {
+        let n = self.format.bytes();
+        let mut texels = vec![0u8; self.places().count() * n];
+        for (to, from) in self.places() {
+            texels[to..to + n].copy_from_slice(&mem[from..from + n]);
+        }
+        texels
     }
 
     pub(crate) fn load(&self, b: &[u8]) -> [u32; 4] {

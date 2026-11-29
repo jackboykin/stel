@@ -33,9 +33,11 @@ pub struct Buffer {
 /// One image bound for the dispatch, at array element `element` of
 /// `set.binding`: its descriptor is `view`'s with `va` where the simulator
 /// places `texels`, and with a sampler the next slot holds the sampler's,
-/// as a combined image sampler. `texels` is level 0 of every layer of the
-/// image, row-major, layer after layer, each texel the view format's size;
-/// the simulator reaches texels by coordinate, not by `view.tiling`.
+/// as a combined image sampler. `texels` is the view's level of every
+/// layer of the image up to the view's last, row after row and layer after
+/// layer, each texel the view format's size; the simulator lays them in
+/// the surface as `view.tiling` has them, and hands them back in this
+/// order.
 #[derive(Clone, Debug)]
 pub struct Image {
     pub set: u32,
@@ -383,7 +385,6 @@ pub struct Launch<'a> {
     pub first: [u32; 3],
     pub end: [u32; 3],
     pub max_steps: u64,
-    pub texels_placed: bool,
 }
 
 #[derive(Debug, Default)]
@@ -407,7 +408,6 @@ pub fn launch(l: &Launch, mem: &mut dyn Space) -> Result<Notes, SimError> {
         let mut lds = vec![0u8; c.lds_bytes];
         let mut env = Env {
             mem: &mut *mem,
-            texels_placed: l.texels_placed,
             lds: &mut lds,
             approx: &mut notes.approximate,
         };
@@ -428,14 +428,13 @@ pub fn run_compute(sh: &ComputeShader, d: &Dispatch) -> Result<Output, SimError>
         next: BASE_VA,
     };
     let vas: Vec<u64> = d.buffers.iter().map(|b| l.map(b.data.clone())).collect();
-    let views: Vec<ImageView> = d
-        .images
-        .iter()
-        .map(|im| ImageView {
-            va: l.map(im.texels.clone()),
-            ..im.view
-        })
-        .collect();
+    let (mut surfaces, mut views) = (Vec::new(), Vec::new());
+    for im in &d.images {
+        let surface = image::Tsharp::parse(rsrc::image(&ImageView { va: 0, ..im.view }))?;
+        let va = l.map(surface.place(&im.texels)?);
+        views.push(ImageView { va, ..im.view });
+        surfaces.push(surface);
+    }
     let sets = map_sets(&mut l, &descriptors(d, &vas, &views));
     let launched = Launch {
         code: Code::Words(&sh.code[..(sh.exec_size / 4).min(sh.code.len())]),
@@ -445,7 +444,6 @@ pub fn run_compute(sh: &ComputeShader, d: &Dispatch) -> Result<Output, SimError>
         first: [0; 3],
         end: d.groups,
         max_steps: d.max_steps,
-        texels_placed: true,
     };
     let notes = launch(&launched, &mut l.mem)?;
     let mut kept = l
@@ -456,7 +454,9 @@ pub fn run_compute(sh: &ComputeShader, d: &Dispatch) -> Result<Output, SimError>
     let buffers = kept.by_ref().take(d.buffers.len()).collect();
     Ok(Output {
         buffers,
-        images: kept.collect(),
+        images: (kept.zip(&surfaces))
+            .map(|(mem, surface)| surface.gather(&mem))
+            .collect(),
         approximate: notes.approximate,
         undefined: notes.undefined,
     })
