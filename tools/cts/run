@@ -1,0 +1,35 @@
+#!/bin/sh
+# Run cases of the Vulkan conformance suite against the driver over the
+# model of the card, which needs no card:
+#   tools/cts/run [regex...]
+# Inside `nix develop`, which gives the suite and deqp-runner. The model
+# draws nothing, so it can judge only a case that asks and never looks at
+# a result: by default the device-information cases, which hold every
+# limit and format a version requires. A regex names other cases to run
+# instead, for what the driver says of them.
+#
+# A case that fails must be in model.csv, and a case in model.csv must
+# fail: the list only shrinks. What failed, and each failure's log, is
+# under target/cts/model. The unproven entries are on: the suite judges
+# what is built.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../.." && pwd)
+out=$root/target/cts
+cts=${STEL_VULKAN_CTS:?run inside nix develop}
+[ $# -gt 0 ] || set -- 'dEQP-VK\.(api\.)?info\.'
+cargo build --quiet --manifest-path "$root/Cargo.toml" --package stel-mock
+rm -rf "$out/model"
+mkdir -p "$out"
+cat > "$out/icd.json" << E
+{
+    "file_format_version": "1.0.0",
+    "ICD": {
+        "library_path": "$root/target/debug/libstel_mock.so",
+        "api_version": "1.4.0"
+    }
+}
+E
+exec deqp-runner run --deqp "$cts/bin/deqp-vk" --caselist "$cts"/vk-default/*.txt \
+  --include-tests "$@" --baseline "$here/model.csv" --output "$out/model" --timeout 30 \
+  --env VK_DRIVER_FILES="$out/icd.json" STEL_UNPROVEN=1

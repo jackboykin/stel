@@ -49,6 +49,7 @@ test|gate|$timed cargo test --workspace -- -Zunstable-options --ensure-time
 object|gate|nix build .#module.obj --out-link $O/module && cargo lint object $O/module-obj
 extract|gate|$regs & r=\$!; $mesa & m=\$!; $vk & v=\$!; $discovery; d=\$?; wait \$r && wait \$m && wait \$v && [ \$d = 0 ]
 proofs|gate|proofs/extract.sh --check && proofs/build.sh
+cts|gate|tools/cts/run
 seeds||STEL_SEEDS=\${1:-40000} cargo test --package stel-core every_seed
 faults||STEL_SEEDS=\${1:-8} STEL_FAULTS_EVERY=1 cargo test --package stel-core each_failure
 seams||STEL_SEEDS=\${1:-32} cargo test --release --package stel-core each_kind_of_write -- --nocapture

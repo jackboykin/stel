@@ -155,6 +155,7 @@
         pkgs.clang-tools
         # lake, at the Lean toolchain proofs/lean-toolchain names.
         pkgs.elan
+        pkgs.deqp-runner
       ];
       # scripts/gate.sh enters this shell unless it is already inside it.
       STEL_SHELL = "1";
@@ -170,6 +171,7 @@
       STEL_MESA = "${pinned ./tools/extract-mesa/pin.toml}";
       STEL_VULKAN_HEADERS = "${pinned ./tools/extract-vk/pin.toml}";
       STEL_LLAMA = "${pinned ./diff/llama/pin.toml}";
+      STEL_VULKAN_CTS = "${pkgs.vulkan-cts}";
     };
 
     # The unit scripts/vfio-run.sh starts.
