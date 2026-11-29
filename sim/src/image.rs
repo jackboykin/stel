@@ -19,13 +19,6 @@ use stel_core::platform::field_get as field;
 
 use crate::{SimError, math};
 
-const FORMAT_8_UINT: u32 = 5;
-const FORMAT_16_UINT: u32 = 11;
-const FORMAT_32_UINT: u32 = 20;
-const FORMAT_8_8_8_8_UNORM: u32 = 42;
-const FORMAT_32_32_UINT: u32 = 48;
-const FORMAT_32_32_32_32_UINT: u32 = 61;
-
 fn unsupported(m: String) -> SimError {
     SimError::Unsupported(m)
 }
@@ -47,12 +40,12 @@ struct Format {
 impl Format {
     fn of(code: u32) -> Result<Format, SimError> {
         let (channels, bits, number) = match code {
-            FORMAT_8_UINT => (1, 8, Number::Uint),
-            FORMAT_16_UINT => (1, 16, Number::Uint),
-            FORMAT_32_UINT => (1, 32, Number::Uint),
-            FORMAT_32_32_UINT => (2, 32, Number::Uint),
-            FORMAT_32_32_32_32_UINT => (4, 32, Number::Uint),
-            FORMAT_8_8_8_8_UNORM => (4, 8, Number::Unorm),
+            d::GFX11_FORMAT_8_UINT => (1, 8, Number::Uint),
+            d::GFX11_FORMAT_16_UINT => (1, 16, Number::Uint),
+            d::GFX11_FORMAT_32_UINT => (1, 32, Number::Uint),
+            d::GFX11_FORMAT_32_32_UINT => (2, 32, Number::Uint),
+            d::GFX11_FORMAT_32_32_32_32_UINT => (4, 32, Number::Uint),
+            d::GFX11_FORMAT_8_8_8_8_UNORM => (4, 8, Number::Unorm),
             d::GFX11_FORMAT_32_32_32_32_FLOAT => (4, 32, Number::Float),
             _ => return Err(unsupported(format!("image format {code}"))),
         };

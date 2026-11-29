@@ -7,9 +7,9 @@
 use stel_compiler::{
     BindingDesc, BindingKind, ComputeShader, PipelineLayoutDesc, SetLayoutDesc, compile_compute,
 };
-use stel_core::gc::v12_0_regs as r;
 use stel_core::gc::v12_0_rsrc::{ImageView, Sampler, Swizzle, border_swizzle};
 use stel_core::gc::v12_0_surface::Tiling;
+use stel_core::gc::{v12_0_regs as r, v12_0_rsrc_defs as d};
 use stel_sim::{Buffer, Dispatch, Image, Output, run_compute};
 
 #[derive(Clone, Copy)]
@@ -20,23 +20,23 @@ struct Format {
 }
 
 const RGBA8_UNORM: Format = Format {
-    img: 42,
+    img: d::GFX11_FORMAT_8_8_8_8_UNORM,
     bpe: 4,
     swizzle: [0, 1, 2, 3],
 };
 const RGBA32_FLOAT: Format = Format {
-    img: 63,
+    img: d::GFX11_FORMAT_32_32_32_32_FLOAT,
     bpe: 16,
     swizzle: [0, 1, 2, 3],
 };
 
 fn raw(bpe: usize) -> Format {
     let (img, swizzle) = match bpe {
-        1 => (5, [0, 4, 4, 5]),
-        2 => (11, [0, 4, 4, 5]),
-        4 => (20, [0, 4, 4, 5]),
-        8 => (48, [0, 1, 4, 5]),
-        _ => (61, [0, 1, 2, 3]),
+        1 => (d::GFX11_FORMAT_8_UINT, [0, 4, 4, 5]),
+        2 => (d::GFX11_FORMAT_16_UINT, [0, 4, 4, 5]),
+        4 => (d::GFX11_FORMAT_32_UINT, [0, 4, 4, 5]),
+        8 => (d::GFX11_FORMAT_32_32_UINT, [0, 1, 4, 5]),
+        _ => (d::GFX11_FORMAT_32_32_32_32_UINT, [0, 1, 2, 3]),
     };
     Format { img, bpe, swizzle }
 }
