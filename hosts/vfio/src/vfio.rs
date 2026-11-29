@@ -1,7 +1,7 @@
 use std::ffi::{CString, c_int, c_ulong, c_void};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{Ordering, fence};
@@ -97,7 +97,6 @@ unsafe extern "C" {
     fn munmap(addr: *mut c_void, length: usize) -> c_int;
     fn pread(fd: c_int, buf: *mut c_void, count: usize, offset: i64) -> isize;
     fn pwrite(fd: c_int, buf: *const c_void, count: usize, offset: i64) -> isize;
-    fn close(fd: c_int) -> c_int;
 }
 
 struct MappedBar {
@@ -145,10 +144,12 @@ impl Drop for MappedBar {
     }
 }
 
+/// The device closes first, then its container and group, then the bars'
+/// mappings.
 pub struct VfioPlatform {
-    _container: File,
+    dev_fd: OwnedFd,
+    container: File,
     _group: File,
-    dev_fd: RawFd,
     config_offset: i64,
     vram_bar: MappedBar,
     doorbell_bar: MappedBar,
@@ -222,53 +223,36 @@ impl VfioPlatform {
         if dev_fd < 0 {
             return Err(io::Error::last_os_error());
         }
+        // SAFETY: the ioctl returned a new descriptor, now owned here.
+        let dev = unsafe { OwnedFd::from_raw_fd(dev_fd) };
 
-        let res = (|| -> io::Result<Self> {
-            let cfg_info = region_info(dev_fd, VFIO_PCI_CONFIG_REGION_INDEX)?;
-            let bar0_info = region_info(dev_fd, VFIO_PCI_BAR0_REGION_INDEX)?;
-            let bar2_info = region_info(dev_fd, VFIO_PCI_BAR2_REGION_INDEX)?;
-            let bar5_info = region_info(dev_fd, VFIO_PCI_BAR5_REGION_INDEX)?;
+        let cfg_info = region_info(dev_fd, VFIO_PCI_CONFIG_REGION_INDEX)?;
+        let bar0_info = region_info(dev_fd, VFIO_PCI_BAR0_REGION_INDEX)?;
+        let bar2_info = region_info(dev_fd, VFIO_PCI_BAR2_REGION_INDEX)?;
+        let bar5_info = region_info(dev_fd, VFIO_PCI_BAR5_REGION_INDEX)?;
 
-            let vram_bar = MappedBar::map(dev_fd, &bar0_info)?;
-            let doorbell_bar = MappedBar::map(dev_fd, &bar2_info)?;
-            let mmio_bar = MappedBar::map(dev_fd, &bar5_info)?;
+        let vram_bar = MappedBar::map(dev_fd, &bar0_info)?;
+        let doorbell_bar = MappedBar::map(dev_fd, &bar2_info)?;
+        let mmio_bar = MappedBar::map(dev_fd, &bar5_info)?;
 
-            let bar2_lo = pread_u32(dev_fd, cfg_info.offset as i64 + 0x18)?;
-            let bar2_hi = pread_u32(dev_fd, cfg_info.offset as i64 + 0x1c)?;
-            let doorbell_bus_addr = ((bar2_lo & !0xf) as u64) | ((bar2_hi as u64) << 32);
+        let bar2_lo = pread_u32(dev_fd, cfg_info.offset as i64 + 0x18)?;
+        let bar2_hi = pread_u32(dev_fd, cfg_info.offset as i64 + 0x1c)?;
+        let doorbell_bus_addr = ((bar2_lo & !0xf) as u64) | ((bar2_hi as u64) << 32);
 
-            Ok(Self {
-                _container: container,
-                _group: group_file,
-                dev_fd,
-                config_offset: cfg_info.offset as i64,
-                vram_bar,
-                doorbell_bar,
-                mmio_bar,
-                doorbell_bus_addr,
-                // 256 MiB
-                next_iova: 0x1000_0000,
-                fw_dir,
-                verbose,
-            })
-        })();
-
-        if res.is_err() {
-            unsafe {
-                close(dev_fd);
-            }
-        }
-        res
-    }
-}
-
-impl Drop for VfioPlatform {
-    fn drop(&mut self) {
-        if self.dev_fd >= 0 {
-            unsafe {
-                close(self.dev_fd);
-            }
-        }
+        Ok(Self {
+            dev_fd: dev,
+            container,
+            _group: group_file,
+            config_offset: cfg_info.offset as i64,
+            vram_bar,
+            doorbell_bar,
+            mmio_bar,
+            doorbell_bus_addr,
+            // 256 MiB
+            next_iova: 0x1000_0000,
+            fw_dir,
+            verbose,
+        })
     }
 }
 
@@ -277,7 +261,7 @@ impl Platform for VfioPlatform {
         let mut buf = [0u8; 2];
         let n = unsafe {
             pread(
-                self.dev_fd,
+                self.dev_fd.as_raw_fd(),
                 buf.as_mut_ptr().cast::<c_void>(),
                 2,
                 self.config_offset + offset as i64,
@@ -290,7 +274,7 @@ impl Platform for VfioPlatform {
     }
 
     fn pci_read_u32(&self, offset: u16) -> Result<u32, Error> {
-        pread_u32(self.dev_fd, self.config_offset + offset as i64)
+        pread_u32(self.dev_fd.as_raw_fd(), self.config_offset + offset as i64)
             .map_err(|_| os_error("pci config read (errno)", offset))
     }
 
@@ -298,7 +282,7 @@ impl Platform for VfioPlatform {
         let buf = val.to_le_bytes();
         let n = unsafe {
             pwrite(
-                self.dev_fd,
+                self.dev_fd.as_raw_fd(),
                 buf.as_ptr().cast::<c_void>(),
                 2,
                 self.config_offset + offset as i64,
@@ -314,7 +298,7 @@ impl Platform for VfioPlatform {
         let buf = val.to_le_bytes();
         let n = unsafe {
             pwrite(
-                self.dev_fd,
+                self.dev_fd.as_raw_fd(),
                 buf.as_ptr().cast::<c_void>(),
                 4,
                 self.config_offset + offset as i64,
@@ -397,7 +381,7 @@ impl Platform for VfioPlatform {
                 BLOCK_SIZE as usize,
                 PROT_READ | PROT_WRITE,
                 MAP_SHARED | MAP_FIXED,
-                self.dev_fd,
+                self.dev_fd.as_raw_fd(),
                 self.vram_bar.fd_offset + vram_offset as i64,
             )
         };
@@ -459,7 +443,7 @@ impl Platform for VfioPlatform {
             iova,
             size: alloc_size as u64,
         };
-        let rc = unsafe { ioctl(self._container.as_raw_fd(), VFIO_IOMMU_MAP_DMA, &map) };
+        let rc = unsafe { ioctl(self.container.as_raw_fd(), VFIO_IOMMU_MAP_DMA, &map) };
         if rc < 0 {
             let e = ErrorKind::OutOfMemory.at("vfio dma map at iova (errno)", iova, errno());
             unsafe {
@@ -487,11 +471,7 @@ impl Platform for VfioPlatform {
             size: buf.size as u64,
         };
         unsafe {
-            let _ = ioctl(
-                self._container.as_raw_fd(),
-                VFIO_IOMMU_UNMAP_DMA,
-                &mut unmap,
-            );
+            let _ = ioctl(self.container.as_raw_fd(), VFIO_IOMMU_UNMAP_DMA, &mut unmap);
             munmap(buf.cpu_ptr.cast::<c_void>(), buf.size);
         }
     }
