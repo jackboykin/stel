@@ -522,11 +522,14 @@ impl LowerCtx<'_> {
                 }
             }
             Ptr::ConstArray { elems, idx, comp } => {
+                let Some(idx_val) = idx else {
+                    let all = elems.iter().flatten();
+                    let all = all.map(|&k| self.emit_const_s(blk, k)).collect();
+                    return Ok(LoweredVal::from_components(all));
+                };
                 if elems.is_empty() {
                     return Err(CompileError::new("load from uninitialized constant array"));
                 }
-                let idx_val =
-                    idx.ok_or_else(|| CompileError::new("constant array load missing index"))?;
                 let elem_comps = elems[0].len();
                 let mut result_comps = Vec::with_capacity(elem_comps);
                 let comp_range = match comp {

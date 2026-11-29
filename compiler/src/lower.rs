@@ -709,21 +709,7 @@ impl<'a> LowerCtx<'a> {
                     LoweredVal::Ptr(p) => p,
                     _ => return Err(CompileError::new("OpStore target is not a pointer")),
                 };
-                if let Ptr::ConstArray { .. } = ptr {
-                    let elems = self.extract_const_array(val_id).ok_or_else(|| {
-                        CompileError::new(
-                            "array local variable only supports constant array initializers",
-                        )
-                    })?;
-                    self.set_val(
-                        ptr_id,
-                        LoweredVal::Ptr(Ptr::ConstArray {
-                            elems,
-                            idx: None,
-                            comp: None,
-                        }),
-                    );
-                } else {
+                if !matches!(ptr, Ptr::ConstArray { .. }) {
                     let val = self.get_val(blk, val_id)?;
                     self.lower_store(blk, ptr, val)?;
                 }

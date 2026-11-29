@@ -447,7 +447,7 @@ impl LowerCtx<'_> {
             None
         };
 
-        self.register_function_vars(entry, self.spv_fn)?;
+        self.declare_vars(entry)?;
 
         self.sealed.insert(entry);
         self.lower_body_after(entry)?;

@@ -375,7 +375,7 @@ impl LowerCtx<'_> {
             }
         }
 
-        self.register_function_vars(es_setup_blk, self.spv_fn)?;
+        self.declare_vars(es_setup_blk)?;
 
         self.sealed.insert(es_setup_blk);
 

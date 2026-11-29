@@ -519,12 +519,10 @@ dEQP-VK.spirv_assembly.instruction.compute.opatomic_storage_buffer.isub,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opatomic_storage_buffer.load,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opatomic_storage_buffer.store,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opatomic.store,Fail
-dEQP-VK.spirv_assembly.instruction.compute.opcopymemory.array,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opfrem.all,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opline.all,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opnclamp.all,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opnoline.all,Fail
-dEQP-VK.spirv_assembly.instruction.compute.opphi.swap,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opphi.wide,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opquantize.exact,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opquantize.flush_to_zero,Fail
@@ -575,10 +573,6 @@ dEQP-VK.spirv_assembly.instruction.compute.opundef.sampledimage,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opundef.sampler,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opundef.undefined_spec_constant_composite,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opunreachable.unreachable-switch-merge-in-loop,Fail
-dEQP-VK.spirv_assembly.instruction.compute.pointer_parameter.param_to_global,Fail
-dEQP-VK.spirv_assembly.instruction.compute.shader_default_output.float.initialized,Fail
-dEQP-VK.spirv_assembly.instruction.compute.shader_default_output.int.initialized,Fail
-dEQP-VK.spirv_assembly.instruction.compute.shader_default_output.uint.initialized,Fail
 dEQP-VK.spirv_assembly.instruction.compute.signed_op.glsl_int_findumsb,Fail
 dEQP-VK.spirv_assembly.instruction.compute.signed_op.glsl_uint_findsmsb,Fail
 dEQP-VK.spirv_assembly.instruction.compute.signed_op.glsl_uint_ssign,Fail
@@ -587,8 +581,3 @@ dEQP-VK.spirv_assembly.instruction.compute.signed_op.int_atomicumin,Fail
 dEQP-VK.spirv_assembly.instruction.compute.signed_op.uint_atomicsmax,Fail
 dEQP-VK.spirv_assembly.instruction.compute.signed_op.uint_atomicsmin,Fail
 dEQP-VK.spirv_assembly.instruction.compute.signed_op.uint_smulextended,Fail
-dEQP-VK.spirv_assembly.instruction.compute.variable_init.private.floatarray,Fail
-dEQP-VK.spirv_assembly.instruction.compute.variable_init.private.float,Fail
-dEQP-VK.spirv_assembly.instruction.compute.variable_init.private.matrix,Fail
-dEQP-VK.spirv_assembly.instruction.compute.variable_init.private.struct,Fail
-dEQP-VK.spirv_assembly.instruction.compute.variable_init.private.vec4,Fail

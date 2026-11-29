@@ -33,13 +33,9 @@ impl LowerCtx<'_> {
         slot
     }
 
-    /// Whether some store writes through an access chain that starts at
-    /// variable `var`: a part of it, where a store to `var` itself writes
-    /// the whole. A function handed the variable, or a part of it, may.
-    fn written_in_part(&self, var: u32) -> bool {
-        let insts = || insts(&self.analysis.funcs);
+    fn within(&self, var: u32) -> Vec<u32> {
         let mut within = Vec::from([var]);
-        for inst in insts() {
+        for inst in insts(&self.analysis.funcs) {
             let chain = matches!(inst.opcode, spv::OPACCESSCHAIN | spv::OPINBOUNDSACCESSCHAIN);
             if let (true, Some(res), Some(base)) = (chain, inst.result, inst.operands.first())
                 && within.contains(base)
@@ -47,13 +43,72 @@ impl LowerCtx<'_> {
                 within.push(res);
             }
         }
-        insts().any(|inst| match inst.opcode {
-            spv::OPSTORE => {
-                (inst.operands.first()).is_some_and(|p| *p != var && within.contains(p))
+        within
+    }
+
+    fn table(&self, var: u32, pointee: u32, init: Option<u32>) -> Option<Vec<Vec<u32>>> {
+        if !matches!(self.spv.ty(pointee), Some(SpvType::Array { .. })) {
+            return None;
+        }
+        let within = self.within(var);
+        let mut written = init;
+        for inst in insts(&self.analysis.funcs) {
+            let to = inst.operands.first().filter(|p| within.contains(p));
+            match (inst.opcode, to) {
+                (spv::OPSTORE, Some(&to)) if to == var && written.is_none() => {
+                    written = inst.operands.get(1).copied();
+                }
+                (spv::OPSTORE | spv::OPCOPYMEMORY, Some(_)) => return None,
+                (spv::OPFUNCTIONCALL, _) if inst.operands.iter().any(|p| within.contains(p)) => {
+                    return None;
+                }
+                _ => {}
             }
-            spv::OPFUNCTIONCALL => inst.operands.iter().any(|p| within.contains(p)),
-            _ => false,
-        })
+        }
+        self.extract_const_array(written?)
+    }
+
+    fn declare_var(
+        &mut self,
+        init_blk: BlockId,
+        var: u32,
+        ptr_ty: u32,
+        init: Option<u32>,
+    ) -> Result<(), CompileError> {
+        let Some(&SpvType::Pointer { pointee, .. }) = self.spv.ty(ptr_ty) else {
+            return Err(CompileError::new("OpVariable missing pointer type"));
+        };
+        if let Some(elems) = self.table(var, pointee, init) {
+            let table = Ptr::ConstArray {
+                elems,
+                idx: None,
+                comp: None,
+            };
+            self.set_val(var, LoweredVal::Ptr(table));
+            return Ok(());
+        }
+        let comps = self.spv.components(pointee)?;
+        let array = matches!(self.spv.ty(pointee), Some(SpvType::Array { .. }));
+        let bank = if array { Bank::Vgpr } else { self.bank_of(var) };
+        let slot = match init {
+            Some(init) => {
+                let made = self.get_val(init_blk, init)?.as_components()?;
+                let slot = self.local_vars.len();
+                self.local_vars.push(LocalVarInfo { bank });
+                for (c, v) in made.into_iter().enumerate() {
+                    self.write_var(init_blk, slot, c, v);
+                }
+                slot
+            }
+            None => self.alloc_local_var(init_blk, bank, comps, None),
+        };
+        let whole = Ptr::LocalVar {
+            slot,
+            base: 0,
+            pointee_ty: pointee,
+        };
+        self.set_val(var, LoweredVal::Ptr(whole));
+        Ok(())
     }
 
     pub(super) fn register_function_vars(
@@ -65,54 +120,19 @@ impl LowerCtx<'_> {
             if inst.opcode == spv::OPVARIABLE
                 && let (Some(ty), Some(res)) = (inst.ty, inst.result)
             {
-                let pointee = match self.spv.ty(ty) {
-                    Some(SpvType::Pointer { pointee, .. }) => *pointee,
-                    _ => return Err(CompileError::new("OpVariable missing pointer type")),
-                };
-                // An array is a table of constants unless some store writes
-                // one element of it; then it is a variable like any other,
-                // every component its own value.
-                let table = matches!(self.spv.ty(pointee), Some(SpvType::Array { .. }))
-                    && !self.written_in_part(res);
-                if table {
-                    if let Some(init_id) = inst.operands.get(1).copied()
-                        && let Some(elems) = self.extract_const_array(init_id)
-                    {
-                        self.set_val(
-                            res,
-                            LoweredVal::Ptr(Ptr::ConstArray {
-                                elems,
-                                idx: None,
-                                comp: None,
-                            }),
-                        );
-                        continue;
-                    }
-                    self.set_val(
-                        res,
-                        LoweredVal::Ptr(Ptr::ConstArray {
-                            elems: Vec::new(),
-                            idx: None,
-                            comp: None,
-                        }),
-                    );
-                    continue;
-                }
-                let comps = self.spv.components(pointee)?;
-                let array = matches!(self.spv.ty(pointee), Some(SpvType::Array { .. }));
-                let bank = if array { Bank::Vgpr } else { self.bank_of(res) };
-                let slot = self.alloc_local_var(init_blk, bank, comps, None);
-                self.set_val(
-                    res,
-                    LoweredVal::Ptr(Ptr::LocalVar {
-                        slot,
-                        base: 0,
-                        pointee_ty: pointee,
-                    }),
-                );
+                self.declare_var(init_blk, res, ty, inst.operands.get(1).copied())?;
             }
         }
         Ok(())
+    }
+
+    pub(super) fn declare_vars(&mut self, init_blk: BlockId) -> Result<(), CompileError> {
+        for g in self.spv.globals.iter().flatten() {
+            if g.storage == spv::STORAGE_PRIVATE && self.analysis.referenced[g.id as usize] {
+                self.declare_var(init_blk, g.id, g.ptr_ty, g.init)?;
+            }
+        }
+        self.register_function_vars(init_blk, self.spv_fn)
     }
 
     pub(super) fn write_var(&mut self, blk: BlockId, slot: usize, comp: usize, val: Val) {

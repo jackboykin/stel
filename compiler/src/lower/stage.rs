@@ -301,20 +301,6 @@ impl LowerCtx<'_> {
                         );
                     }
                 }
-                spv::STORAGE_PRIVATE => {
-                    if let Some(init_id) = gvar.init
-                        && let Some(elems) = self.extract_const_array(init_id)
-                    {
-                        self.set_val(
-                            gid,
-                            LoweredVal::Ptr(Ptr::ConstArray {
-                                elems,
-                                idx: None,
-                                comp: None,
-                            }),
-                        );
-                    }
-                }
                 spv::STORAGE_INPUT => {
                     if let Some(bi) = dec.and_then(|d| d.builtin) {
                         self.set_val(
@@ -349,7 +335,7 @@ impl LowerCtx<'_> {
             self.grid_size_sgpr = Some(v);
         }
         self.register_common_globals()?;
-        self.register_function_vars(entry, self.spv_fn)?;
+        self.declare_vars(entry)?;
 
         self.sealed.insert(entry);
         self.lower_body_after(entry)?;
