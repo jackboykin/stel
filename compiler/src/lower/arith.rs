@@ -219,16 +219,7 @@ impl LowerCtx<'_> {
                 let a = self.get_val(blk, need_op(operands, 0, "OpDot")?)?;
                 let b = self.get_val(blk, need_op(operands, 1, "OpDot")?)?;
                 let pairs = a.as_components()?.into_iter().zip(b.as_components()?);
-                let mut sum = None;
-                for (x, y) in pairs {
-                    let product = self.bin(blk, V, BinOp::MulF, x, y);
-                    sum = Some(match sum {
-                        Some(sum) => self.bin(blk, V, BinOp::AddF, sum, product),
-                        None => product,
-                    });
-                }
-                let sum = sum.ok_or_else(|| CompileError::new("OpDot of no components"))?;
-                Ok(LoweredVal::Scalar(sum))
+                Ok(LoweredVal::Scalar(self.sum_of_products(blk, pairs)?))
             }
             spv::OPANY | spv::OPALL => {
                 let join = if op == spv::OPANY {
@@ -379,6 +370,15 @@ impl LowerCtx<'_> {
     ) -> Result<LoweredVal, CompileError> {
         const V: ValInfo = ValInfo::V1;
         let a = self.get_val(blk, args[0])?.as_components()?;
+        match ext_op {
+            spv::GLSL_STD_450_DETERMINANT => {
+                return Ok(LoweredVal::Scalar(self.determinant(blk, &a)?));
+            }
+            spv::GLSL_STD_450_MATRIXINVERSE => {
+                return Ok(LoweredVal::from_components(self.inverse(blk, &a)?));
+            }
+            _ => {}
+        }
         let n = a.len();
         let mut out = Vec::with_capacity(n);
         let unary = match ext_op {

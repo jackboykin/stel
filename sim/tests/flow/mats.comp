@@ -1,0 +1,31 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) readonly buffer IA { uint ia[]; };
+layout(set = 0, binding = 1) buffer OU { uint ou[]; };
+layout(push_constant) uniform P { uint pu0; uint pu1; } p;
+float b(uint x, uint at) { return float((x >> at) & 3u); }
+uint mix3(uint h, vec3 v) { for (int k = 0; k < 3; k++) h = h * 31u + uint(int(v[k])); return h; }
+uint mix4(uint h, vec4 v) { for (int k = 0; k < 4; k++) h = h * 31u + uint(int(v[k])); return h; }
+void main() {
+  uint i = gl_GlobalInvocationID.x; uint x = ia[i];
+  mat3 m = mat3(b(x,0), b(x,2), b(x,4), b(x,6), b(x,8), b(x,10), b(x,12), b(x,14), b(x,16));
+  vec3 v = vec3(b(x,18), b(x,20), b(x,22));
+  mat2x3 n = mat2x3(v, m[1]);
+  mat3x2 t = transpose(n);
+  mat2 tn = t * n;
+  mat3 nt = n * t;
+  mat3 o = outerProduct(v, m * v);
+  mat3 l = mat3(1, b(x,0), b(x,2), 0, 1, b(x,4), 0, 0, 1);
+  mat3 u = mat3(1, 0, 0, b(x,6), 1, 0, b(x,8), b(x,10), 1);
+  mat3 inv = inverse(l * u);
+  mat4 big = mat4(vec4(1, 0, 0, 0), vec4(b(x,12), 1, 0, 0), vec4(b(x,14), b(x,16), 1, 0), vec4(b(x,18), b(x,20), b(x,22), 1));
+  mat4 inv4 = inverse(big);
+  mat2 two = mat2(1, b(x,24), b(x,26), 1.0 + b(x,24) * b(x,26));
+  mat2 inv2 = inverse(two);
+  uint h = mix3(mix3(7u, m * v), v * m);
+  h = mix3(h, vec3(tn[0], tn[1].y));
+  for (int c = 0; c < 3; c++) h = mix3(mix3(mix3(h, nt[c]), o[c]), (m * 2.0)[c] + inv[c]);
+  h = mix3(h, vec3(determinant(m), determinant(big * transpose(big)), determinant(two)));
+  for (int c = 0; c < 4; c++) h = mix4(h, inv4[c]);
+  ou[i] = mix4(h, vec4(inv2[0], inv2[1]));
+}

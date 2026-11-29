@@ -298,6 +298,91 @@ fn calls_lowered_where_they_stand() {
 }
 
 #[test]
+fn matrices() {
+    type M = Vec<Vec<i64>>;
+    let bits = |x: u32, at: u32| ((x >> at) & 3) as i64;
+    let mul = |a: &M, b: &M| -> M {
+        let col = |bc: &Vec<i64>| {
+            (0..a[0].len())
+                .map(|r| (0..a.len()).map(|k| a[k][r] * bc[k]).sum())
+                .collect()
+        };
+        b.iter().map(col).collect()
+    };
+    let transpose = |a: &M| -> M {
+        (0..a[0].len())
+            .map(|r| a.iter().map(|c| c[r]).collect())
+            .collect()
+    };
+    fn det(a: &M) -> i64 {
+        let Some((first, rest)) = a.split_first() else {
+            return 1;
+        };
+        (0..first.len())
+            .map(|r| {
+                let left = |c: &Vec<i64>| {
+                    let mut c = c.clone();
+                    c.remove(r);
+                    c
+                };
+                let sign = if r.is_multiple_of(2) { 1 } else { -1 };
+                sign * first[r] * det(&rest.iter().map(left).collect())
+            })
+            .sum()
+    }
+    let inverse = |a: &M| -> M {
+        let n = a.len();
+        let cofactor = |c: usize, r: usize| {
+            let cols = (0..n).filter(|&k| k != c);
+            let rows = |k: usize| (0..n).filter(|&j| j != r).map(move |j| a[k][j]);
+            let sign = if (c + r).is_multiple_of(2) { 1 } else { -1 };
+            sign * det(&cols.map(|k| rows(k).collect()).collect())
+        };
+        (0..n)
+            .map(|c| (0..n).map(|r| cofactor(r, c)).collect())
+            .collect()
+    };
+    let fold = |h: u32, v: &[i64]| {
+        v.iter()
+            .fold(h, |h, &s| h.wrapping_mul(31).wrapping_add(s as u32))
+    };
+    check("mats", [0, 0], |x| {
+        let b = |at| bits(x, at);
+        let m: M = (0..3)
+            .map(|c| (0..3).map(|r| b(c * 6 + r * 2)).collect())
+            .collect();
+        let v: M = vec![vec![b(18), b(20), b(22)]];
+        let n: M = vec![v[0].clone(), m[1].clone()];
+        let t = transpose(&n);
+        let (tn, nt) = (mul(&t, &n), mul(&n, &t));
+        let mv = mul(&m, &v);
+        let vm = mul(&transpose(&m), &v);
+        let o = mul(&mv, &transpose(&v));
+        let o = transpose(&o);
+        let l: M = vec![vec![1, b(0), b(2)], vec![0, 1, b(4)], vec![0, 0, 1]];
+        let u: M = vec![vec![1, 0, 0], vec![b(6), 1, 0], vec![b(8), b(10), 1]];
+        let inv = inverse(&mul(&l, &u));
+        let big: M = vec![
+            vec![1, 0, 0, 0],
+            vec![b(12), 1, 0, 0],
+            vec![b(14), b(16), 1, 0],
+            vec![b(18), b(20), b(22), 1],
+        ];
+        let two: M = vec![vec![1, b(24)], vec![b(26), 1 + b(24) * b(26)]];
+        let mut h = fold(fold(7, &mv[0]), &vm[0]);
+        h = fold(h, &[tn[0][0], tn[0][1], tn[1][1]]);
+        for c in 0..3 {
+            let sum: Vec<i64> = (0..3).map(|r| m[c][r] * 2 + inv[c][r]).collect();
+            h = fold(fold(fold(h, &nt[c]), &o[c]), &sum);
+        }
+        let dets = [det(&m), det(&mul(&big, &transpose(&big))), det(&two)];
+        h = fold(h, &dets);
+        h = inverse(&big).iter().fold(h, |h, c| fold(h, c));
+        fold(h, &inverse(&two).concat())
+    });
+}
+
+#[test]
 fn operations_built_of_others() {
     check("ops", [0, 0], |x| {
         let (s, d) = (x as i32, ((x >> 16) as i32 - 0x7fff) | 1);

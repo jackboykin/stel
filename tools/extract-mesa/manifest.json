@@ -830,7 +830,8 @@
           "OpGroupNonUniformIAdd", "OpExtInstWithForwardRefsKHR", "OpDPdx", "OpDPdy", "OpFwidth",
           "OpDPdxFine", "OpDPdyFine", "OpFwidthFine", "OpDPdxCoarse", "OpDPdyCoarse",
           "OpFwidthCoarse", "OpArrayLength", "OpCopyObject", "OpTypeMatrix",
-          "OpVectorExtractDynamic", "OpVectorInsertDynamic"
+          "OpTranspose", "OpMatrixTimesScalar", "OpVectorTimesMatrix", "OpMatrixTimesMatrix",
+          "OpOuterProduct", "OpVectorExtractDynamic", "OpVectorInsertDynamic"
         ],
         "enums": [
           [
@@ -899,7 +900,7 @@
         "glsl_std_450": [
           "FAbs", "SAbs", "Floor", "Ceil", "Fract", "Trunc", "RoundEven", "Sqrt", "InverseSqrt", "Exp2",
           "Log2", "FMin", "UMin", "SMin", "FMax", "UMax", "SMax", "FClamp", "UClamp", "SClamp",
-          "Fma", "Sin", "Cos", "NMin", "NMax", "FMix", "Pow", "FSign"
+          "Fma", "Sin", "Cos", "NMin", "NMax", "FMix", "Pow", "FSign", "Determinant", "MatrixInverse"
         ]
       }
     },

@@ -16,6 +16,7 @@ mod arith;
 mod divergence;
 mod flow;
 mod image;
+mod matrix;
 mod memory;
 mod pixel;
 mod ssa;
@@ -750,7 +751,16 @@ impl<'a> LowerCtx<'a> {
                 let cur = self.func.emit(blk, ValInfo::S1, Op::ExecRead);
                 self.func.emit_void(blk, Op::ExecMaskOff(cur));
             }
-            spv::OPVECTORTIMESSCALAR => {
+            spv::OPTRANSPOSE
+            | spv::OPMATRIXTIMESVECTOR
+            | spv::OPVECTORTIMESMATRIX
+            | spv::OPMATRIXTIMESMATRIX
+            | spv::OPOUTERPRODUCT => {
+                let res = need_result(inst, "a matrix operation")?;
+                let out = self.lower_matrix(blk, inst)?;
+                self.set_val(res, out);
+            }
+            spv::OPVECTORTIMESSCALAR | spv::OPMATRIXTIMESSCALAR => {
                 let res = need_result(inst, "OpVectorTimesScalar")?;
                 let vec_id = need_op(&inst.operands, 0, "OpVectorTimesScalar")?;
                 let sc_id = need_op(&inst.operands, 1, "OpVectorTimesScalar")?;
@@ -763,7 +773,7 @@ impl<'a> LowerCtx<'a> {
                             .emit(blk, ValInfo::V1, Op::Bin(BinOp::MulF, v, sc))
                     })
                     .collect();
-                self.set_val(res, LoweredVal::Vec(out));
+                self.set_val(res, LoweredVal::from_components(out));
             }
             spv::OPCOMPOSITECONSTRUCT => {
                 let res = need_result(inst, "OpCompositeConstruct")?;
