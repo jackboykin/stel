@@ -11,12 +11,15 @@
 //!   `stel-drm fault`   - submit a faulting IB (unmapped VA) and observe behavior
 //!   `stel-drm hang`    - work that moves slowly stands, work held in a wait
 //!                        ends the card, which recovers
-//!   `stel-drm flip [seconds]` - a painted surface and the firmware's flipped on the
-//!                        lit pipe, each flip's event once the pipe shows it; then
-//!                        each painting held for the seconds, for a person to see
+//!   `stel-drm flip [seconds]` - the lit pipe's blanks counted and timed, two painted
+//!                        surfaces flipped on it, each flip's event in the blank that
+//!                        takes it and each frame's sums its surface's; then each
+//!                        painting held for the seconds, for a person to see
 
+use std::io::Read;
 use std::mem::zeroed;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::ptr::{null_mut, read_volatile, write_volatile};
@@ -31,15 +34,17 @@ use stel_core::wire::{
     WireIb,
 };
 use stel_drm::uapi::{
-    DRM_EVENT_FLIP_COMPLETE, DRM_EVENT_VBLANK_BYTES, DRM_IOCTL_GEM_CLOSE, DRM_IOCTL_MODE_ADDFB2,
-    DRM_IOCTL_MODE_GETCRTC, DRM_IOCTL_MODE_GETFB, DRM_IOCTL_MODE_GETRESOURCES,
-    DRM_IOCTL_MODE_PAGE_FLIP, DRM_IOCTL_MODE_RMFB, DRM_MODE_FB_MODIFIERS, DRM_MODE_PAGE_FLIP_EVENT,
+    CLOCK_MONOTONIC, DRM_CRTC_SEQUENCE_RELATIVE, DRM_EVENT_CRTC_SEQUENCE, DRM_EVENT_FLIP_COMPLETE,
+    DRM_EVENT_VBLANK_BYTES, DRM_IOCTL_CRTC_GET_SEQUENCE, DRM_IOCTL_CRTC_QUEUE_SEQUENCE,
+    DRM_IOCTL_GEM_CLOSE, DRM_IOCTL_MODE_ADDFB2, DRM_IOCTL_MODE_GETCRTC, DRM_IOCTL_MODE_GETFB,
+    DRM_IOCTL_MODE_GETRESOURCES, DRM_IOCTL_MODE_PAGE_FLIP, DRM_IOCTL_MODE_RMFB,
+    DRM_MODE_FB_MODIFIERS, DRM_MODE_PAGE_FLIP_EVENT, DrmCrtcGetSequence, DrmCrtcQueueSequence,
     DrmGemClose, DrmModeCardRes, DrmModeCrtc, DrmModeCrtcPageFlip, DrmModeFbCmd, DrmModeFbCmd2,
-    EBUSY, ECANCELED, EINVAL, EIO, ENODEV, ENOMEM, MAP_FAILED, MAP_SHARED, POLLIN, PROT_READ,
-    PROT_WRITE, PollFd, STEL_IOCTL_ALLOC, STEL_IOCTL_FLUSH_HDP, STEL_IOCTL_INFO, STEL_IOCTL_MEMORY,
-    STEL_IOCTL_QUEUE_CREATE, STEL_IOCTL_QUEUE_DESTROY, STEL_IOCTL_SUBMIT, STEL_IOCTL_SYNC_FILE,
-    STEL_IOCTL_WAIT, SYNC_IOC_FILE_INFO, SyncFileInfo, close, ioctl_raw, ioctl_retry, mmap,
-    mprotect, munmap, poll, read,
+    DrmModeInfo, EBUSY, ECANCELED, EINVAL, EIO, ENODEV, ENOMEM, MAP_FAILED, MAP_SHARED, O_NONBLOCK,
+    POLLIN, PROT_READ, PROT_WRITE, PollFd, STEL_IOCTL_ALLOC, STEL_IOCTL_FLUSH_HDP, STEL_IOCTL_INFO,
+    STEL_IOCTL_MEMORY, STEL_IOCTL_QUEUE_CREATE, STEL_IOCTL_QUEUE_DESTROY, STEL_IOCTL_SUBMIT,
+    STEL_IOCTL_SYNC_FILE, STEL_IOCTL_WAIT, SYNC_IOC_FILE_INFO, SyncFileInfo, Timespec,
+    clock_gettime, close, ioctl_raw, ioctl_retry, mmap, mprotect, munmap, poll, read,
 };
 use stel_drm::{DrmCard, find_stel_node, probe_version};
 
@@ -1233,10 +1238,190 @@ const BARS: [u32; 8] = [
     0x0000_00ff,
     0x0000_0000,
 ];
+/// How far from a whole number of frames two blanks' times may lie apart,
+/// each told of by its interrupt. A blank's time is reckoned from where
+/// the scan was when it was asked for, to a step of the timing generator's
+/// counter, and the interrupt asks from much the same place each time.
+const TIMED_TO_NS: f64 = 1_000.0;
+const FLIP_TIMED_TO_NS: f64 = TIMED_TO_NS + 1_000.0;
+/// The same of two blanks asked for from anywhere in a frame. Each time is
+/// then also as far off as reading where the scan was took, which drm
+/// bounds at 20 microseconds and the card answers in about one.
+const ASKED_TO_NS: f64 = 3_000.0;
+/// How far the card's clock and this machine's may differ, in parts of a
+/// million: each is a crystal's, good to some tens.
+const CLOCKS_PPM: f64 = 300.0;
 
-/// On the pipe the firmware lit, two painted surfaces flipped in turn,
-/// each flip's event once the pipe shows its surface, a frame after the
-/// last; then both removed, which shows the firmware's surface again.
+struct Lit {
+    fd: i32,
+    crtc: u32,
+    frame_ns: f64,
+    line_ns: f64,
+}
+
+struct CrtcEvent {
+    kind: u32,
+    user_data: u64,
+    blank: u64,
+    ns: i64,
+}
+
+impl Lit {
+    fn event(&self, kind: u32, user_data: u64) -> Result<CrtcEvent, String> {
+        let mut pfd = PollFd {
+            fd: self.fd,
+            events: POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one valid pollfd.
+        if unsafe { poll(&mut pfd, 1, 500) } != 1 {
+            return Err(format!("no event {kind} for {user_data} in 500 ms"));
+        }
+        let mut ev = [0u8; DRM_EVENT_VBLANK_BYTES];
+        // SAFETY: `ev` is writable for its length.
+        let got = unsafe { read(self.fd, ev.as_mut_ptr().cast(), ev.len()) };
+        let word = |at: usize| u32::from_ne_bytes([ev[at], ev[at + 1], ev[at + 2], ev[at + 3]]);
+        let long = |at: usize| u64::from(word(at)) | u64::from(word(at + 4)) << 32;
+        // A flip's event has its time in seconds and microseconds, then a
+        // count of 32 bits; a blank's has nanoseconds, then one of 64.
+        let (blank, ns) = match word(0) {
+            DRM_EVENT_FLIP_COMPLETE => (
+                word(24).into(),
+                i64::from(word(16)) * 1_000_000_000 + i64::from(word(20)) * 1000,
+            ),
+            _ => (long(24), long(16) as i64),
+        };
+        let event = CrtcEvent {
+            kind: word(0),
+            user_data: long(8),
+            blank,
+            ns,
+        };
+        if got != DRM_EVENT_VBLANK_BYTES as isize
+            || event.kind != kind
+            || event.user_data != user_data
+        {
+            return Err(format!(
+                "wanted event {kind} for {user_data}: read {got} bytes, event {} for {}",
+                event.kind, event.user_data
+            ));
+        }
+        Ok(event)
+    }
+
+    fn flip(&self, fb: u32, n: u64) -> Result<CrtcEvent, String> {
+        let mut req = DrmModeCrtcPageFlip {
+            crtc_id: self.crtc,
+            fb_id: fb,
+            flags: DRM_MODE_PAGE_FLIP_EVENT,
+            user_data: n,
+            ..Default::default()
+        };
+        // SAFETY: `req` matches `DRM_IOCTL_MODE_PAGE_FLIP`.
+        unsafe { ioctl_retry(self.fd, DRM_IOCTL_MODE_PAGE_FLIP, &mut req) }
+            .map_err(|e| format!("flip {n} to fb {fb}: {e}"))?;
+        self.event(DRM_EVENT_FLIP_COMPLETE, n)
+    }
+
+    fn blank(&self, after: u64) -> Result<CrtcEvent, String> {
+        let mut req = DrmCrtcQueueSequence {
+            crtc_id: self.crtc,
+            flags: DRM_CRTC_SEQUENCE_RELATIVE,
+            sequence: after,
+            user_data: after,
+        };
+        // SAFETY: `req` matches `DRM_IOCTL_CRTC_QUEUE_SEQUENCE`.
+        unsafe { ioctl_retry(self.fd, DRM_IOCTL_CRTC_QUEUE_SEQUENCE, &mut req) }
+            .map_err(|e| format!("queue sequence: {e}"))?;
+        self.event(DRM_EVENT_CRTC_SEQUENCE, after)
+    }
+
+    fn last_blank(&self) -> Result<(u64, i64), String> {
+        let mut req = DrmCrtcGetSequence {
+            crtc_id: self.crtc,
+            ..Default::default()
+        };
+        // SAFETY: `req` matches `DRM_IOCTL_CRTC_GET_SEQUENCE`.
+        unsafe { ioctl_retry(self.fd, DRM_IOCTL_CRTC_GET_SEQUENCE, &mut req) }
+            .map_err(|e| format!("get sequence: {e}"))?;
+        Ok((req.sequence, req.sequence_ns))
+    }
+
+    fn apart(&self, what: &str, a: (u64, i64), b: (u64, i64), within: f64) -> Result<f64, String> {
+        let frames = b.0.wrapping_sub(a.0);
+        let off = ((b.1 - a.1) as f64 - frames as f64 * self.frame_ns).abs();
+        if frames == 0 || frames > 8 || off > within {
+            return Err(format!(
+                "{what}: blank {} at {} ns, then blank {} at {} ns, {off:.0} ns from {frames} frames on",
+                a.0, a.1, b.0, b.1
+            ));
+        }
+        Ok(off)
+    }
+}
+
+fn now_ns() -> i64 {
+    let mut t = Timespec::default();
+    // SAFETY: `t` is a writable timespec.
+    unsafe { clock_gettime(CLOCK_MONOTONIC, &mut t) };
+    t.tv_sec * 1_000_000_000 + t.tv_nsec
+}
+
+struct Sums {
+    data: std::fs::File,
+    last: Option<u32>,
+}
+
+type Sum = [u32; 3];
+
+impl Sums {
+    fn watch(node: &Path) -> Result<Self, String> {
+        // drm's debugfs names a device's directory by its minor.
+        let minor = node
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_prefix("card"))
+            .ok_or("a node not named card")?;
+        let dir = format!("/sys/kernel/debug/dri/{minor}/crtc-0/crc");
+        std::fs::write(format!("{dir}/control"), "auto").map_err(|e| format!("{dir}: {e}"))?;
+        let data = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(O_NONBLOCK)
+            .open(format!("{dir}/data"))
+            .map_err(|e| format!("{dir}/data: {e}"))?;
+        Ok(Self { data, last: None })
+    }
+
+    fn told(&mut self) -> Result<Vec<(u32, Sum)>, String> {
+        let mut frames = Vec::new();
+        loop {
+            // A line is a frame: four words in hex, the blank's count first.
+            let mut line = [0u8; 64];
+            let read = match self.data.read(&mut line) {
+                Ok(read) => read,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(frames),
+                Err(e) => return Err(format!("crc: {e}")),
+            };
+            let text = String::from_utf8_lossy(&line[..read]);
+            let words: Vec<u32> = text
+                .split_whitespace()
+                .filter_map(|w| u32::from_str_radix(w.trim_start_matches("0x"), 16).ok())
+                .collect();
+            let [blank, red, green, blue] = words[..] else {
+                return Err(format!("crc: a line not of four words: {text:?}"));
+            };
+            if self.last.is_some_and(|last| blank != last.wrapping_add(1)) {
+                return Err(format!(
+                    "crc: blank {blank} told of after blank {:?}",
+                    self.last
+                ));
+            }
+            self.last = Some(blank);
+            frames.push((blank, [red, green, blue]));
+        }
+    }
+}
+
 fn stage_flip(hold: Duration) -> Result<(), String> {
     let (node, mut card) = primary_node()?;
     let fd = card.raw_fd();
@@ -1260,14 +1445,26 @@ fn stage_flip(hold: Duration) -> Result<(), String> {
     };
     // SAFETY: `f` matches `DRM_IOCTL_MODE_GETFB`.
     unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_GETFB, &mut f) }.map_err(|e| format!("getfb: {e}"))?;
+    let m = c.mode;
+    let line_ns = f64::from(m.htotal) * 1e6 / f64::from(m.clock);
+    let mut lit = Lit {
+        fd,
+        crtc,
+        frame_ns: line_ns * f64::from(m.vtotal),
+        line_ns,
+    };
     println!(
-        "flip: {} crtc {crtc}: {}x{} pitch {} from the firmware's fb {}",
+        "flip: {} crtc {crtc}: {}x{} pitch {} from the firmware's fb {}, a frame {:.0} ns",
         node.display(),
         f.width,
         f.height,
         f.pitch,
-        c.fb_id
+        c.fb_id,
+        lit.frame_ns
     );
+
+    blanks_in_turn(&mut lit)?;
+    blanks_from_anywhere(&lit, &m)?;
 
     let mut surfaces = Vec::new();
     for turn in [false, true] {
@@ -1295,18 +1492,14 @@ fn stage_flip(hold: Duration) -> Result<(), String> {
             .map_err(|e| format!("addfb2: {e}"))?;
         surfaces.push((add.fb_id, mem));
     }
+    let fbs = [surfaces[0].0, surfaces[1].0];
 
-    let mut gaps = Vec::with_capacity(FLIPS);
-    let mut last = Instant::now();
-    for i in 0..FLIPS {
-        page_flip(fd, crtc, surfaces[i % 2].0, i)?;
-        let now = Instant::now();
-        gaps.push(now - last);
-        last = now;
-    }
+    let (firmware, painted) = flips_summed(&lit, &node, &f, fbs, surfaces[0].1.cpu)?;
+    sums_from_anywhere(&lit, &node, &m, painted)?;
+    flips_in_turn(&lit, fbs)?;
     if !hold.is_zero() {
-        for (i, (fb, _)) in surfaces.iter().enumerate() {
-            page_flip(fd, crtc, *fb, FLIPS + i)?;
+        for (i, fb) in fbs.into_iter().enumerate() {
+            lit.flip(fb, i as u64)?;
             println!(
                 "flip: holding the bars that begin {} for {hold:?}",
                 if i == 0 { "white" } else { "black" }
@@ -1321,18 +1514,246 @@ fn stage_flip(hold: Duration) -> Result<(), String> {
             .map_err(|e| format!("rmfb: {e}"))?;
         card.free(mem).map_err(|e| format!("free: {e}"))?;
     }
-
-    gaps.sort();
-    let (fast, median, slow) = (gaps[0], gaps[FLIPS / 2], gaps[FLIPS - 1]);
-    println!(
-        "flip: {FLIPS} flips, apart by {fast:?} at least, {median:?} for half, {slow:?} at most"
-    );
-    // A flip the blank latches comes a frame after the last, at any rate
-    // from 24 Hz to 240.
-    if median < Duration::from_millis(4) || median > Duration::from_millis(42) {
-        return Err(format!("flips {median:?} apart, not a frame"));
-    }
+    let mut sums = Sums::watch(&node)?;
+    lit.blank(3)?;
+    let shown = sums.told()?;
+    check(
+        !shown.is_empty() && shown.iter().all(|&(_, sum)| sum == firmware),
+        &format!("with both removed the frames sum to {shown:x?}, the firmware's to {firmware:x?}"),
+    )?;
     println!("flip: ALL CHECKS PASSED");
+    Ok(())
+}
+
+fn blanks_in_turn(lit: &mut Lit) -> Result<(), String> {
+    let mut blanks = vec![lit.blank(1)?];
+    for _ in 0..60 {
+        let next = lit.blank(1)?;
+        let last = &blanks[blanks.len() - 1];
+        check(
+            next.blank == last.blank + 1,
+            &format!("blank {} waited for after blank {}", next.blank, last.blank),
+        )?;
+        blanks.push(next);
+    }
+    let measured = (blanks[60].ns - blanks[0].ns) as f64 / 60.0;
+    let ppm = (measured / lit.frame_ns - 1.0) * 1e6;
+    check(
+        ppm.abs() < CLOCKS_PPM,
+        &format!(
+            "a frame of {:.0} ns took {measured:.0} ns, {ppm:.0} parts in a million off",
+            lit.frame_ns
+        ),
+    )?;
+    (lit.frame_ns, lit.line_ns) = (measured, lit.line_ns * measured / lit.frame_ns);
+    let mut worst = 0f64;
+    for pair in blanks.windows(2) {
+        let (a, b) = ((pair[0].blank, pair[0].ns), (pair[1].blank, pair[1].ns));
+        worst = worst.max(lit.apart("blanks in turn", a, b, TIMED_TO_NS)?);
+    }
+    println!(
+        "flip: 60 blanks in turn, a frame {measured:.0} ns ({ppm:+.0} ppm) and each one after the last to {worst:.0} ns"
+    );
+    Ok(())
+}
+
+fn blanks_from_anywhere(lit: &Lit, m: &DrmModeInfo) -> Result<(), String> {
+    let blank_lines = f64::from(m.vtotal - m.vdisplay);
+    let porch_lines = f64::from(m.vsync_start - m.vdisplay);
+    let around =
+        (0..=2 * (m.vtotal - m.vdisplay + 6)).map(|i| blank_lines + 4.0 - f64::from(i) / 2.0);
+    let along = (1..16).map(|i| f64::from(m.vtotal) * f64::from(i) / 16.0);
+    let mut last = lit.last_blank()?;
+    let (mut worst, mut porch, mut asked) = (0f64, 0, 0);
+    for lines in around.chain(along) {
+        let before = (lines * lit.line_ns) as i64;
+        let frames = ((now_ns() - last.1 + before) as f64 / lit.frame_ns).ceil() + 1.0;
+        let at = last.1 + (frames * lit.frame_ns) as i64 - before;
+        while now_ns() < at {
+            std::hint::spin_loop();
+        }
+        let next = lit.last_blank()?;
+        worst = worst.max(lit.apart("blanks from anywhere", last, next, ASKED_TO_NS)?);
+        // Asked in the porch if the blank it then tells of had yet to end
+        // by more than the rest of the blank.
+        let to_end = (next.1 - at) as f64 / lit.line_ns;
+        porch += u32::from(to_end > blank_lines - porch_lines && to_end <= blank_lines);
+        asked += 1;
+        last = next;
+    }
+    check(porch > 0, "no blank was asked for from a front porch")?;
+    println!(
+        "flip: {asked} blanks from anywhere in a frame, {porch} from the front porch, each whole frames after the last to {worst:.0} ns"
+    );
+    Ok(())
+}
+
+/// The card sums all of a surface but its last row and its last column
+/// (the core's `CRC_WINDOW_ORIGIN` says what was measured). That is held
+/// to here as well, so that sums which come to take those in are noticed.
+fn flips_summed(
+    lit: &Lit,
+    node: &Path,
+    f: &DrmModeFbCmd,
+    fbs: [u32; 2],
+    first: *mut u8,
+) -> Result<(Sum, Sum), String> {
+    let mut sums = Sums::watch(node)?;
+    lit.blank(3)?;
+    let told = sums.told()?;
+    let firmware = told.last().ok_or("no frame summed in three blanks")?.1;
+    check(
+        told.iter().all(|&(_, sum)| sum == firmware),
+        &format!("the firmware's surface summed to more than one thing: {told:x?}"),
+    )?;
+
+    let mut show = |fb: u32, was: Sum| -> Result<Sum, String> {
+        let flipped = lit.flip(fb, 0)?;
+        lit.blank(3)?;
+        let told = sums.told()?;
+        let after = (told.iter())
+            .position(|&(blank, _)| u64::from(blank) == (flipped.blank + 1) & 0xffff_ffff)
+            .ok_or(format!(
+                "a flip taken in blank {}, and the frames summed are {told:x?}",
+                flipped.blank
+            ))?;
+        let now = told[after].1;
+        check(
+            told[..after].iter().all(|&(_, sum)| sum == was)
+                && told[after..].iter().all(|&(_, sum)| sum == now),
+            &format!(
+                "a flip taken in blank {} over {was:x?}, and the frames sum to {told:x?}",
+                flipped.blank
+            ),
+        )?;
+        Ok(now)
+    };
+    let bars = show(fbs[0], firmware)?;
+    let painted = [bars, show(fbs[1], bars)?];
+    let mut all = vec![firmware, painted[0], painted[1]];
+    let (right, bottom) = (f.width - 2, f.height - 2);
+    for (x, y) in [
+        (0, 0),
+        (right, 0),
+        (0, bottom),
+        (right, bottom),
+        (right + 1, bottom + 1),
+    ] {
+        let at = (y as usize) * (f.pitch as usize) + (x as usize) * 4;
+        // SAFETY: the surface spans `pitch * height` bytes.
+        let pixel = unsafe { &mut *first.add(at).cast::<u32>() };
+        *pixel ^= 0x00ff_ffff;
+        let turned = show(fbs[0], painted[1])?;
+        let back = show(fbs[1], turned)?;
+        *pixel ^= 0x00ff_ffff;
+        check(back == painted[1], "a surface summed to two things")?;
+        if (x, y) == (right + 1, bottom + 1) {
+            check(
+                turned == painted[0],
+                "the surface's last pixel is summed now: see CRC_WINDOW_ORIGIN",
+            )?;
+        } else {
+            all.push(turned);
+        }
+    }
+    println!(
+        "flip: the firmware's surface sums to {:x?}, the bars to {:x?} and {:x?}, and with a pixel turned to {:x?}",
+        all[0],
+        all[1],
+        all[2],
+        &all[3..]
+    );
+    for (i, sum) in all.iter().enumerate() {
+        check(
+            !all[..i].contains(sum),
+            "two different pictures sum to one thing",
+        )?;
+    }
+
+    let mut flips = Vec::new();
+    let mut last = lit.flip(fbs[0], 0)?;
+    for i in 1..=16u64 {
+        let which = (i % 2) as usize;
+        let flipped = lit.flip(fbs[which], i)?;
+        check(
+            flipped.blank == last.blank + 1,
+            &format!(
+                "flip {i} taken in blank {}, the last in blank {}",
+                flipped.blank, last.blank
+            ),
+        )?;
+        flips.push((flipped.blank, which));
+        last = flipped;
+    }
+    lit.blank(2)?;
+    let told = sums.told()?;
+    for (blank, which) in flips {
+        let frame = told
+            .iter()
+            .find(|&&(told, _)| u64::from(told) == (blank + 1) & 0xffff_ffff);
+        check(
+            frame.is_some_and(|&(_, sum)| sum == painted[which]),
+            &format!(
+                "a flip to surface {which} taken in blank {blank}, and the frame after sums to {frame:x?} of {told:x?}"
+            ),
+        )?;
+    }
+    println!("flip: 16 flips in turn, each frame summing to its surface's");
+    Ok((firmware, painted[0]))
+}
+
+fn sums_from_anywhere(lit: &Lit, node: &Path, m: &DrmModeInfo, shown: Sum) -> Result<(), String> {
+    let blank_lines = f64::from(m.vtotal - m.vdisplay);
+    let within = (0..16).map(|i| blank_lines * f64::from(i) / 16.0);
+    let along = (0..32).map(|i| f64::from(m.vtotal) * f64::from(i) / 32.0);
+    let mut watched = 0;
+    for lines in within.chain(along) {
+        let (_, end) = lit.last_blank()?;
+        let before = (lines * lit.line_ns) as i64;
+        let frames = ((now_ns() - end + before) as f64 / lit.frame_ns).ceil();
+        let at = end + (frames * lit.frame_ns) as i64 - before;
+        while now_ns() < at {
+            std::hint::spin_loop();
+        }
+        let mut sums = Sums::watch(node)?;
+        lit.blank(3)?;
+        let told = sums.told()?;
+        check(
+            !told.is_empty() && told.iter().all(|&(_, sum)| sum == shown),
+            &format!(
+                "sums watched from {lines:.1} lines before a blank's end: {told:x?}, and the surface's are {shown:x?}"
+            ),
+        )?;
+        watched += 1;
+    }
+    println!(
+        "flip: sums watched from {watched} places in a frame, the first told of each a whole frame's"
+    );
+    Ok(())
+}
+
+fn flips_in_turn(lit: &Lit, fbs: [u32; 2]) -> Result<(), String> {
+    let mut last = lit.flip(fbs[0], 0)?;
+    let mut worst = 0f64;
+    for i in 1..=FLIPS as u64 {
+        let next = lit.flip(fbs[(i % 2) as usize], i)?;
+        check(
+            next.blank == last.blank + 1,
+            &format!(
+                "flip {i} taken in blank {}, the last in blank {}",
+                next.blank, last.blank
+            ),
+        )?;
+        let off = lit.apart(
+            "flips in turn",
+            (last.blank, last.ns),
+            (next.blank, next.ns),
+            FLIP_TIMED_TO_NS,
+        )?;
+        worst = worst.max(off);
+        last = next;
+    }
+    println!("flip: {FLIPS} flips in turn, each a frame after the last to {worst:.0} ns");
     Ok(())
 }
 
@@ -1374,41 +1795,6 @@ fn first_crtc(fd: i32) -> Result<u32, String> {
     unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_GETRESOURCES, &mut ids) }
         .map_err(|e| format!("getresources: {e}"))?;
     Ok(crtcs[0])
-}
-
-/// Flip `crtc` to `fb` and wait for its event, which says the pipe shows it.
-fn page_flip(fd: i32, crtc: u32, fb: u32, n: usize) -> Result<(), String> {
-    let mut req = DrmModeCrtcPageFlip {
-        crtc_id: crtc,
-        fb_id: fb,
-        flags: DRM_MODE_PAGE_FLIP_EVENT,
-        user_data: n as u64,
-        ..Default::default()
-    };
-    // SAFETY: `req` matches `DRM_IOCTL_MODE_PAGE_FLIP`.
-    unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_PAGE_FLIP, &mut req) }
-        .map_err(|e| format!("flip {n} to fb {fb}: {e}"))?;
-    let mut pfd = PollFd {
-        fd,
-        events: POLLIN,
-        revents: 0,
-    };
-    // SAFETY: one valid pollfd.
-    if unsafe { poll(&mut pfd, 1, 500) } != 1 {
-        return Err(format!("flip {n} to fb {fb}: no event in 500 ms"));
-    }
-    let mut ev = [0u8; DRM_EVENT_VBLANK_BYTES];
-    // SAFETY: `ev` is writable for its length.
-    let got = unsafe { read(fd, ev.as_mut_ptr().cast(), ev.len()) };
-    let kind = u32::from_ne_bytes([ev[0], ev[1], ev[2], ev[3]]);
-    let data = u64::from_ne_bytes([ev[8], ev[9], ev[10], ev[11], ev[12], ev[13], ev[14], ev[15]]);
-    if got != DRM_EVENT_VBLANK_BYTES as isize || kind != DRM_EVENT_FLIP_COMPLETE || data != n as u64
-    {
-        return Err(format!(
-            "flip {n}: read {got} bytes, event {kind} for {data}"
-        ));
-    }
-    Ok(())
 }
 
 /// Eight bars across, the other way round on `turn`, and the top row and

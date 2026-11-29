@@ -199,12 +199,48 @@ pub struct DrmModeCrtcPageFlip {
     pub user_data: u64,
 }
 
+/// `struct drm_crtc_get_sequence`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DrmCrtcGetSequence {
+    pub crtc_id: u32,
+    pub active: u32,
+    pub sequence: u64,
+    pub sequence_ns: i64,
+}
+
+/// `struct drm_crtc_queue_sequence`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DrmCrtcQueueSequence {
+    pub crtc_id: u32,
+    pub flags: u32,
+    pub sequence: u64,
+    pub user_data: u64,
+}
+
+/// `struct timespec`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Timespec {
+    pub tv_sec: i64,
+    pub tv_nsec: i64,
+}
+
+pub const CLOCK_MONOTONIC: c_int = 1;
+pub const O_NONBLOCK: c_int = 0o4000;
+
 pub const DRM_MODE_FB_MODIFIERS: u32 = 1 << 1;
 pub const DRM_MODE_PAGE_FLIP_EVENT: u32 = 0x01;
+pub const DRM_CRTC_SEQUENCE_RELATIVE: u32 = 0x01;
 pub const DRM_EVENT_FLIP_COMPLETE: u32 = 0x02;
-/// The size of `struct drm_event_vblank`.
+pub const DRM_EVENT_CRTC_SEQUENCE: u32 = 0x03;
+/// The size of `struct drm_event_vblank`, and of `struct
+/// drm_event_crtc_sequence`.
 pub const DRM_EVENT_VBLANK_BYTES: usize = 32;
 
+pub const DRM_IOCTL_CRTC_GET_SEQUENCE: c_ulong = drm_iowr::<DrmCrtcGetSequence>(0x3b);
+pub const DRM_IOCTL_CRTC_QUEUE_SEQUENCE: c_ulong = drm_iowr::<DrmCrtcQueueSequence>(0x3c);
 pub const DRM_IOCTL_MODE_GETRESOURCES: c_ulong = drm_iowr::<DrmModeCardRes>(0xa0);
 pub const DRM_IOCTL_MODE_GETCRTC: c_ulong = drm_iowr::<DrmModeCrtc>(0xa1);
 pub const DRM_IOCTL_MODE_GETFB: c_ulong = drm_iowr::<DrmModeFbCmd>(0xad);
@@ -242,6 +278,7 @@ unsafe extern "C" {
     pub fn close(fd: c_int) -> c_int;
     pub fn poll(fds: *mut PollFd, nfds: c_ulong, timeout: c_int) -> c_int;
     pub fn read(fd: c_int, buf: *mut c_void, count: usize) -> isize;
+    pub fn clock_gettime(clock: c_int, time: *mut Timespec) -> c_int;
 }
 
 /// Issue one raw ioctl, returning `Ok(())` or the raw errno.
