@@ -9,12 +9,10 @@ use stel_core::pm4_fields::{PFP_SET_BASE_BASE_INDEX, PFP_SET_BASE_BASE_INDEX_PAT
 use stel_core::props::IpTable;
 use stel_core::reg::Reg;
 
-use crate::{Launch, SimError, Space, launch};
+use crate::{Code, Launch, SimError, Space, launch};
 
 const SH_REGS: usize = (p::PACKET3_SET_CONTEXT_REG_START - p::PACKET3_SET_SH_REG_START) as usize;
 const MAX_STEPS: u64 = 1 << 24;
-const CODE_STEP: usize = 256;
-const CODE_MOST: usize = 1 << 22;
 const DMA_SRC_DATA: u32 = 2;
 const DMA_BYTES: u32 = (1 << 26) - 1;
 
@@ -180,9 +178,8 @@ impl Cp {
         let [lo, hi] = self.regs(self.at.pgm);
         let [rsrc1, rsrc2] = self.regs(self.at.rsrc1);
         let [rsrc3] = self.regs(self.at.rsrc3);
-        let code = code(mem, u64::from(hi) << 40 | u64::from(lo) << 8);
         let launched = Launch {
-            code: &code,
+            code: Code::At(u64::from(hi) << 40 | u64::from(lo) << 8),
             rsrc: [rsrc1, rsrc2, rsrc3],
             workgroup: self.regs(self.at.threads),
             user: self.regs(self.at.user),
@@ -202,15 +199,6 @@ impl Cp {
 fn words(bytes: &[u8]) -> Vec<u32> {
     let whole = bytes.as_chunks::<4>().0;
     whole.iter().map(|w| u32::from_le_bytes(*w)).collect()
-}
-
-fn code(mem: &dyn Space, va: u64) -> Vec<u32> {
-    let mut bytes = Vec::new();
-    let mut step = [0u8; CODE_STEP];
-    while bytes.len() < CODE_MOST && mem.read(va + bytes.len() as u64, &mut step).is_ok() {
-        bytes.extend_from_slice(&step);
-    }
-    words(&bytes)
 }
 
 #[cfg(test)]

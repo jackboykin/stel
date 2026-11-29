@@ -86,35 +86,63 @@ impl Space for Memory {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum Code<'a> {
+    Words(&'a [u32]),
+    At(u64),
+}
+
+const CODE_STEP: usize = 256;
+const LONGEST: usize = 8;
+
 pub(crate) struct Program<'a> {
-    code: &'a [u32],
+    code: Code<'a>,
+    read: Vec<u32>,
     cache: Vec<Option<Inst>>,
     pub fp: Fp,
 }
 
 impl<'a> Program<'a> {
-    pub(crate) fn new(code: &'a [u32], fp: Fp) -> Program<'a> {
+    pub(crate) fn new(code: Code<'a>, fp: Fp) -> Program<'a> {
         Program {
             code,
-            cache: vec![None; code.len()],
+            read: Vec::new(),
+            cache: Vec::new(),
             fp,
         }
     }
 
-    fn fetch(&mut self, pc: usize) -> Result<Inst, SimError> {
-        match self.cache.get(pc) {
-            Some(Some(i)) => Ok(*i),
-            Some(None) => {
-                let i = decode::decode(self.code, pc).map_err(|e| SimError::Decode(e.0))?;
-                check_supported(&i, pc)?;
-                self.cache[pc] = Some(i);
-                Ok(i)
+    fn fetch(&mut self, pc: usize, mem: &dyn Space) -> Result<Inst, SimError> {
+        if let Some(Some(i)) = self.cache.get(pc) {
+            return Ok(*i);
+        }
+        let code = match self.code {
+            Code::Words(words) => words,
+            Code::At(va) => {
+                let mut step = [0u8; CODE_STEP];
+                while self.read.len() < pc + LONGEST
+                    && mem.read(va + 4 * self.read.len() as u64, &mut step).is_ok()
+                {
+                    let words = step.as_chunks::<4>().0;
+                    self.read
+                        .extend(words.iter().map(|w| u32::from_le_bytes(*w)));
+                }
+                &self.read
             }
-            None => Err(SimError::Decode(format!(
+        };
+        if pc >= code.len() {
+            return Err(SimError::Decode(format!(
                 "pc ran off the code to byte {:#x}",
                 pc * 4
-            ))),
+            )));
         }
+        let i = decode::decode(code, pc).map_err(|e| SimError::Decode(e.0))?;
+        check_supported(&i, pc)?;
+        if self.cache.len() <= pc {
+            self.cache.resize(pc + 1, None);
+        }
+        self.cache[pc] = Some(i);
+        Ok(i)
     }
 }
 
@@ -357,7 +385,7 @@ impl Wave {
     }
 
     pub(crate) fn step(&mut self, prog: &mut Program, env: &mut Env) -> Result<Flow, SimError> {
-        let i = prog.fetch(self.pc)?;
+        let i = prog.fetch(self.pc, &*env.mem)?;
         self.steps += 1;
         let next = self.pc + usize::from(i.words);
         let flow = match i.unit {
@@ -857,9 +885,10 @@ mod tests {
         .map(String::from)
         .to_vec();
         let words = assemble(&lines);
-        let mut prog = Program::new(&words, Fp::from_float_mode(0).unwrap());
+        let mut prog = Program::new(Code::Words(&words), Fp::from_float_mode(0).unwrap());
+        let none = Memory::default();
         for (k, line) in lines.iter().enumerate() {
-            let e = prog.fetch(3 * k);
+            let e = prog.fetch(3 * k, &none);
             assert!(matches!(e, Err(SimError::Unsupported(_))), "{line}: {e:?}");
         }
     }

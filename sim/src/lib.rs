@@ -16,7 +16,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use alloc::{format, vec};
 
-pub use exec::Space;
+pub use exec::{Code, Space};
 use exec::{Env, Flow, LANES, Memory, Program, Wave};
 use stel_compiler::gfx12::{decode, isa_defs as d};
 use stel_compiler::{ComputeShader, PushLoc};
@@ -376,7 +376,7 @@ fn run_group(
 }
 
 pub struct Launch<'a> {
-    pub code: &'a [u32],
+    pub code: Code<'a>,
     pub rsrc: [u32; 3],
     pub workgroup: [u32; 3],
     pub user: [u32; 16],
@@ -438,7 +438,7 @@ pub fn run_compute(sh: &ComputeShader, d: &Dispatch) -> Result<Output, SimError>
         .collect();
     let sets = map_sets(&mut l, &descriptors(d, &vas, &views));
     let launched = Launch {
-        code: &sh.code[..(sh.exec_size / 4).min(sh.code.len())],
+        code: Code::Words(&sh.code[..(sh.exec_size / 4).min(sh.code.len())]),
         rsrc: sh.rsrc,
         workgroup: sh.workgroup,
         user: user_data(sh, d, &mut l, &sets),
