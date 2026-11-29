@@ -404,6 +404,14 @@ impl<'a> LowerCtx<'a> {
         }
     }
 
+    fn bank_of(&self, id: u32) -> Bank {
+        if self.analysis.div.is_divergent(id) {
+            Bank::Vgpr
+        } else {
+            Bank::Sgpr
+        }
+    }
+
     fn flat_components(&self, ty_id: u32) -> Result<usize, CompileError> {
         match self.spv.ty(ty_id) {
             Some(SpvType::Struct { fields }) => {

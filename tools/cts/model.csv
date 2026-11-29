@@ -715,10 +715,8 @@ dEQP-VK.spirv_assembly.instruction.compute.opname.entry_rdc.main_is_not_main,Fai
 dEQP-VK.spirv_assembly.instruction.compute.opnclamp.all,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opnoline.all,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opphi.swap,Fail
-dEQP-VK.spirv_assembly.instruction.compute.opphi.vartype_array,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opphi.vartype_mat4,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opphi.vartype_struct,Fail
-dEQP-VK.spirv_assembly.instruction.compute.opphi.vartype_vec3,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opphi.wide,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opquantize.exact,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opquantize.flush_to_zero,Fail

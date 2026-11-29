@@ -30,9 +30,10 @@ use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 use alloc::{format, vec};
 
-use super::{LowerCtx, LoweredVal, need_op, need_result};
+use super::{LowerCtx, LoweredVal, need_op, need_result, need_ty};
 use crate::ir::{Bank, BinOp, BlockId, CmpOp, Op, Phi, Term, UnOp, Val, ValInfo};
 use crate::record::CompileError;
+use crate::spirv::SpvInst;
 use crate::spirv_defs as spv;
 use crate::structure::{Body, End, If, Item, Loop, Merge, Switch, Target};
 
@@ -62,9 +63,7 @@ pub(super) struct LoopJoins {
     latch: usize,
 }
 
-/// A phi of a loop header: where it lands, and its (value, predecessor)
-/// pairs as the module lists them.
-type HeaderPhi = (Val, Vec<[u32; 2]>);
+type HeaderPhi = (Vec<Val>, Vec<[u32; 2]>);
 
 #[derive(Clone, Copy)]
 struct Flow {
@@ -403,54 +402,64 @@ impl LowerCtx<'_> {
         self.phis_resolved[l as usize] = true;
         let insts = &self.spv_fn.blocks[self.analysis.blk(l)?].insts;
         for inst in insts.iter().filter(|i| i.opcode == spv::OPPHI) {
-            let res = need_result(inst, "OpPhi")?;
-            let dst = match self.val(res) {
-                Some(LoweredVal::Scalar(d)) => *d,
-                _ => self.phi_dst(res),
-            };
-            let incoming = self.phi_incoming(inst.operands.as_chunks::<2>().0, dst, edges, lin)?;
-            self.func.blocks[at.0].phis.push(Phi { dst, incoming });
+            let dsts = self.phi_dst(inst)?;
+            self.phis(at, inst.operands.as_chunks::<2>().0, &dsts, edges, lin)?;
         }
         Ok(())
     }
 
-    fn phi_dst(&mut self, res: u32) -> Val {
-        let bank = if self.analysis.div.is_divergent(res) {
-            Bank::Vgpr
-        } else {
-            Bank::Sgpr
-        };
-        let dst = self.func.new_val(ValInfo { bank, width: 1 });
-        self.set_val(res, LoweredVal::Scalar(dst));
-        dst
+    fn phi_dst(&mut self, inst: &SpvInst) -> Result<Vec<Val>, CompileError> {
+        let res = need_result(inst, "OpPhi")?;
+        let bank = self.bank_of(res);
+        let n = self.flat_components(need_ty(inst, "OpPhi")?)?;
+        let dsts: Vec<Val> = (0..n)
+            .map(|_| self.func.new_val(ValInfo { bank, width: 1 }))
+            .collect();
+        self.set_val(res, LoweredVal::from_components(dsts.clone()));
+        Ok(dsts)
     }
 
-    fn phi_incoming(
+    fn phis(
         &mut self,
+        at: BlockId,
         pairs: &[[u32; 2]],
-        dst: Val,
+        dsts: &[Val],
         edges: &[(u32, BlockId)],
         lin: &[(u32, BlockId)],
-    ) -> Result<Vec<(BlockId, Val)>, CompileError> {
-        let bank = self.func.info(dst).bank;
-        let mut out = Vec::new();
+    ) -> Result<(), CompileError> {
+        let Some(&first) = dsts.first() else {
+            return Ok(());
+        };
+        let bank = self.func.info(first).bank;
+        let via = if bank == Bank::Vgpr { edges } else { lin };
+        let mut incoming = vec![Vec::new(); dsts.len()];
         for &[val, pred] in pairs {
-            let via = if bank == Bank::Vgpr { edges } else { lin };
             if bank != Bank::Vgpr
                 && edges.iter().filter(|e| e.0 == pred).count()
                     != via.iter().filter(|e| e.0 == pred).count()
             {
                 return Err(CompileError::new(format!(
-                    "uniform phi %{dst:?} reached from %{pred} by lanes that diverged"
+                    "uniform phi %{first:?} reached from %{pred} by lanes that diverged"
                 )));
             }
             for &(_, b) in via.iter().filter(|e| e.0 == pred) {
-                let v = self.get_val(b, val)?.as_scalar()?;
-                let v = self.ensure_bank(b, v, bank);
-                out.push((b, v));
+                let vs = self.get_val(b, val)?.as_components()?;
+                if vs.len() != dsts.len() {
+                    return Err(CompileError::new(format!(
+                        "a phi of {} components is handed {}",
+                        dsts.len(),
+                        vs.len()
+                    )));
+                }
+                for (incoming, v) in incoming.iter_mut().zip(vs) {
+                    incoming.push((b, self.ensure_bank(b, v, bank)));
+                }
             }
         }
-        Ok(out)
+        for (&dst, incoming) in dsts.iter().zip(incoming) {
+            self.func.blocks[at.0].phis.push(Phi { dst, incoming });
+        }
+        Ok(())
     }
 
     /// The condition and whether it is divergent. The analysis decides, since
@@ -750,15 +759,14 @@ impl LowerCtx<'_> {
     fn header_phis(&mut self, header: u32) -> Result<Vec<HeaderPhi>, CompileError> {
         self.phis_resolved[header as usize] = true;
         let insts = &self.spv_fn.blocks[self.analysis.blk(header)?].insts;
-        let phis: Vec<_> = insts
-            .iter()
-            .filter(|i| i.opcode == spv::OPPHI)
-            .filter_map(|i| Some((i.result?, i.operands.as_chunks::<2>().0.to_vec())))
-            .collect();
-        Ok(phis
-            .into_iter()
-            .map(|(res, pairs)| (self.phi_dst(res), pairs))
-            .collect())
+        let mut phis = Vec::new();
+        for inst in insts.iter().filter(|i| i.opcode == spv::OPPHI) {
+            phis.push((
+                self.phi_dst(inst)?,
+                inst.operands.as_chunks::<2>().0.to_vec(),
+            ));
+        }
+        Ok(phis)
     }
 
     fn fill_header_phis(
@@ -785,12 +793,8 @@ impl LowerCtx<'_> {
                 lp.header
             )));
         }
-        for (dst, pairs) in phis {
-            let incoming = self.phi_incoming(pairs, *dst, &edges, &lin)?;
-            self.func.blocks[h.0].phis.push(Phi {
-                dst: *dst,
-                incoming,
-            });
+        for (dsts, pairs) in phis {
+            self.phis(h, pairs, dsts, &edges, &lin)?;
         }
         Ok(())
     }
