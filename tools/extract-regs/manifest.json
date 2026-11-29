@@ -459,7 +459,15 @@
     {
       "output": "core/src/dcn/v4_1_0_regs.rs",
       "crate_private": true,
-      "doc": "DCN 4.1.0 display registers that read back the display the firmware lit and flip its pipe.",
+      "model_only": [
+        "OTG0_OTG_VSTARTUP_PARAM",
+        "OTG0_OTG_VSTARTUP_PARAM_VSTARTUP_START",
+        "OTG0_OTG_GLOBAL_SYNC_STATUS_VSTARTUP_EVENT_OCCURRED",
+        "OTG0_OTG_GLOBAL_SYNC_STATUS_VSTARTUP_INT_STATUS",
+        "HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT_SURFACE_FLIP_OCCURRED",
+        "HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT_SURFACE_FLIP_INT_STATUS"
+      ],
+      "doc": "DCN 4.1.0 display registers that read back the display the firmware lit, flip its pipe and watch its scan, and the interrupt sources of its blanks and flips.",
       "regs": [
         {
           "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h",
@@ -500,7 +508,12 @@
             "regOTG0_OTG_V_TOTAL",
             "regOTG0_OTG_V_BLANK_START_END",
             "regOTG0_OTG_V_SYNC_A",
-            "regOTG0_OTG_V_SYNC_A_CNTL"
+            "regOTG0_OTG_V_SYNC_A_CNTL",
+            "regOTG0_OTG_H_TIMING_CNTL",
+            "regOTG0_OTG_STATUS_POSITION",
+            "regOTG0_OTG_STATUS_FRAME_COUNT",
+            "regOTG0_OTG_VSTARTUP_PARAM",
+            "regOTG0_OTG_GLOBAL_SYNC_STATUS"
           ]
         },
         {
@@ -561,6 +574,7 @@
             "regHUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS",
             "regHUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH",
             "regHUBPREQ0_DCSURF_FLIP_CONTROL",
+            "regHUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT",
             "regHUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE",
             "regHUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE_HIGH"
           ]
@@ -594,6 +608,15 @@
             "OTG0_OTG_V_SYNC_A__OTG_V_SYNC_A_START",
             "OTG0_OTG_V_SYNC_A__OTG_V_SYNC_A_END",
             "OTG0_OTG_V_SYNC_A_CNTL__OTG_V_SYNC_A_POL",
+            "OTG0_OTG_H_TIMING_CNTL__OTG_H_TIMING_DIV_MODE_CURR",
+            "OTG0_OTG_STATUS_POSITION__OTG_VERT_COUNT",
+            "OTG0_OTG_STATUS_POSITION__OTG_HORZ_COUNT",
+            "OTG0_OTG_STATUS_FRAME_COUNT__OTG_FRAME_COUNT",
+            "OTG0_OTG_VSTARTUP_PARAM__VSTARTUP_START",
+            "OTG0_OTG_GLOBAL_SYNC_STATUS__VSTARTUP_INT_EN",
+            "OTG0_OTG_GLOBAL_SYNC_STATUS__VSTARTUP_EVENT_OCCURRED",
+            "OTG0_OTG_GLOBAL_SYNC_STATUS__VSTARTUP_INT_STATUS",
+            "OTG0_OTG_GLOBAL_SYNC_STATUS__VSTARTUP_EVENT_CLEAR",
             "OTG0_PIXEL_RATE_CNTL__DP_DTO0_ENABLE",
             "OTG_PIXEL_RATE_DIV__DPDTO0_INT",
             "OTG_PIXEL_RATE_DIV__DPDTO1_INT",
@@ -619,7 +642,27 @@
             "HUBPREQ0_DCSURF_FLIP_CONTROL__SURFACE_FLIP_PENDING",
             "HUBPREQ0_DCSURF_FLIP_CONTROL__SURFACE_FLIP_MODE_FOR_STEREOSYNC",
             "HUBPREQ0_DCSURF_FLIP_CONTROL__SURFACE_FLIP_IN_STEREOSYNC",
+            "HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT__SURFACE_FLIP_INT_MASK",
+            "HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT__SURFACE_FLIP_CLEAR",
+            "HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT__SURFACE_FLIP_OCCURRED",
+            "HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT__SURFACE_FLIP_INT_STATUS",
             "HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE_HIGH__SURFACE_EARLIEST_INUSE_ADDRESS_HIGH"
+          ]
+        }
+      ],
+      "consts": [
+        {
+          "header": "drivers/gpu/drm/amd/include/ivsrcid/dcn/irqsrcs_dcn_1_0.h",
+          "type": "u8",
+          "names": [
+            "DCN_1_0__SRCID__DC_D1_OTG_VSTARTUP",
+            "DCN_1_0__SRCID__DC_D2_OTG_VSTARTUP",
+            "DCN_1_0__SRCID__DC_D3_OTG_VSTARTUP",
+            "DCN_1_0__SRCID__DC_D4_OTG_VSTARTUP",
+            "DCN_1_0__SRCID__HUBP0_FLIP_INTERRUPT",
+            "DCN_1_0__SRCID__HUBP1_FLIP_INTERRUPT",
+            "DCN_1_0__SRCID__HUBP2_FLIP_INTERRUPT",
+            "DCN_1_0__SRCID__HUBP3_FLIP_INTERRUPT"
           ]
         }
       ]
@@ -937,6 +980,7 @@
           "header": "drivers/gpu/drm/amd/include/soc15_ih_clientid.h",
           "type": "u8",
           "names": [
+            "SOC15_IH_CLIENTID_DCE",
             "SOC21_IH_CLIENTID_GFX",
             "SOC21_IH_CLIENTID_GRBM_CP"
           ]

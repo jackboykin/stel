@@ -39,6 +39,7 @@ pub(crate) const IH_DOORBELL_RPTR_ENABLE: Field = Field::extracted(28, 0x1000000
 pub(crate) const IH_STORM_CLIENT_LIST_CNTL_CLIENT18_IS_STORM_CLIENT: Field = Field::extracted(18, 0x00040000);
 pub(crate) const IH_INT_FLOOD_CNTL_FLOOD_CNTL_ENABLE: Field = Field::extracted(3, 0x00000008);
 
+pub(crate) const SOC15_IH_CLIENTID_DCE: u8 = 0x04;
 pub(crate) const SOC21_IH_CLIENTID_GFX: u8 = 0x0a;
 #[cfg(any(test, feature = "mock"))]
 pub(crate) const SOC21_IH_CLIENTID_GRBM_CP: u8 = 0x14;

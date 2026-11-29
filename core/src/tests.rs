@@ -1,5 +1,7 @@
 use std::vec;
+use std::vec::Vec;
 
+use super::dcn::v4_1_0::{Scan, Seen};
 use super::device::Device;
 use super::discovery::parse_discovery_binary;
 use super::discovery_defs::{GC_HWID, MMHUB_HWID, MP0_HWID, MP1_HWID, NBIF_HWID};
@@ -7,7 +9,7 @@ use super::error::{Error, ErrorKind};
 use super::fw_defs::KICKER_DEVICES;
 use super::gmc::v12_0::GmcConfig;
 use super::iface::{Blocks, IndirectBuffer, Interface, Local};
-use super::ih::v7_0::{IrqEvent, PlatformIrqIo};
+use super::ih::v7_0::{IrqEvent, IrqHandler, PlatformIrqIo};
 use super::mem::{BLOCK_SIZE, BlockAllocator, PAGES_PER_BLOCK, PageCarver, VramBlock};
 use super::mes::v12_api_defs::{
     MES_SCH_API_ADD_QUEUE, MES_SCH_API_INV_TLBS, MES_SCH_API_QUERY_SCHEDULER_STATUS,
@@ -436,6 +438,104 @@ fn the_lit_pipe_shows_what_it_is_flipped_to_from_the_next_blank() {
     );
 }
 
+fn unread(dev: &Device<MockPlatform>, irq: &mut IrqHandler) -> Vec<IrqEvent> {
+    let mut events = [IrqEvent {
+        client_id: 0,
+        src_id: 0,
+        ring_id: 0,
+        vmid: 0,
+        pasid: 0,
+        src_data: [0; 4],
+    }; 16];
+    let read = irq.poll(&PlatformIrqIo(dev.platform()), &mut events).events;
+    events[..read].to_vec()
+}
+
+/// taken.
+fn seen(dev: &Device<MockPlatform>, irq: &mut IrqHandler, scan: &Scan) -> Vec<Seen> {
+    let io = PlatformIrqIo(dev.platform());
+    unread(dev, irq)
+        .iter()
+        .filter_map(|event| scan.take(&io, event))
+        .collect()
+}
+
+#[test]
+fn the_lit_display_tells_of_each_blank_while_watched_and_of_each_flip() {
+    let mut dev = Device::bring_up(MockPlatform::new(false, true)).expect("bring-up");
+    let scan = dev.scan().expect("a lit display has a scan");
+    let mut irq = dev.irq_handler().unwrap();
+    let frame = |dev: &Device<MockPlatform>| dev.platform().delay_us(16_667);
+    let watch = |dev: &Device<MockPlatform>, on| {
+        scan.watch_blanks(&PlatformIrqIo(dev.platform()), on);
+    };
+
+    frame(&dev);
+    assert_eq!(seen(&dev, &mut irq, &scan), [], "unwatched");
+    watch(&dev, true);
+    assert_eq!(seen(&dev, &mut irq, &scan), [], "a blank before the watch");
+    for _ in 0..3 {
+        frame(&dev);
+        assert_eq!(seen(&dev, &mut irq, &scan), [Seen::Blank]);
+    }
+
+    let s = dev.props().display.surface;
+    let other = (s.vram_offset + s.bytes()).next_multiple_of(BLOCK_SIZE);
+    dev.flip(other, s.pitch_bytes).unwrap();
+    assert_eq!(seen(&dev, &mut irq, &scan), [], "a flip not yet taken");
+    frame(&dev);
+    assert_eq!(seen(&dev, &mut irq, &scan), [Seen::Blank, Seen::Flip]);
+    frame(&dev);
+    assert_eq!(seen(&dev, &mut irq, &scan), [Seen::Blank], "one flip");
+
+    watch(&dev, false);
+    dev.flip(s.vram_offset, s.pitch_bytes).unwrap();
+    frame(&dev);
+    assert_eq!(seen(&dev, &mut irq, &scan), [Seen::Flip]);
+    frame(&dev);
+    assert_eq!(seen(&dev, &mut irq, &scan), []);
+
+    let recover = |dev: &Device<MockPlatform>| scan.recover(&PlatformIrqIo(dev.platform()));
+    watch(&dev, true);
+    dev.flip(other, s.pitch_bytes).unwrap();
+    assert!(!recover(&dev), "a flip not yet taken");
+    frame(&dev);
+    assert_eq!(unread(&dev, &mut irq).len(), 2);
+    assert!(recover(&dev));
+    frame(&dev);
+    assert_eq!(seen(&dev, &mut irq, &scan), [Seen::Blank]);
+
+    let dark = Device::bring_up(MockPlatform::new(false, false)).expect("bring-up");
+    assert_eq!(dark.scan(), None);
+}
+
+#[test]
+fn the_blanks_begun_step_where_the_scan_leaves_the_active_lines() {
+    let dev = Device::bring_up(MockPlatform::new(false, true)).expect("bring-up");
+    let scan = dev.scan().expect("a lit display has a scan");
+    let io = PlatformIrqIo(dev.platform());
+    let (h, v) = (dev.props().display.timing.h, dev.props().display.timing.v);
+    let lead = u32::from(h.total - h.active - h.front_porch);
+    let blanked = || {
+        let at = scan.position(&io);
+        let since = u32::from(at.line) * u32::from(h.total) + u32::from(at.pixel);
+        since + lead >= u32::from(v.active) * u32::from(h.total)
+    };
+    let mut blank = blanked();
+    let mut count = scan.blanks(&io);
+    let mut begun = 0;
+    for _ in 0..2500 {
+        dev.platform().delay_us(20);
+        let was = core::mem::replace(&mut blank, blanked());
+        if blank && !was {
+            count = (count + 1) % Scan::BLANKS;
+            begun += 1;
+        }
+        assert_eq!(scan.blanks(&io), count);
+    }
+    assert_eq!(begun, 3);
+}
+
 #[test]
 fn seventy_thousand_opens_never_share_or_zero_a_pasid() {
     let mut dev = Device::bring_up(MockPlatform::new(false, true)).expect("cold bring-up");
@@ -532,7 +632,7 @@ fn bring_up_and_shutdown_write_the_recorded_sequence() {
         });
         (text.lines().count(), sum)
     };
-    assert_eq!(run(false), (1270, 0xdf73_c711_0083_96f8), "cold");
+    assert_eq!(run(false), (1271, 0x1921_57d0_a1c0_2be0), "cold");
     assert_eq!(run(true), (1291, 0xc4d2_1fbc_22bd_b365), "warm");
 }
 

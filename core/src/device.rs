@@ -1,7 +1,7 @@
 use core::fmt::{self, Write};
 use core::mem::MaybeUninit;
 
-use super::dcn::v4_1_0 as dcn4;
+use super::dcn::v4_1_0::{self as dcn4, Scan};
 use super::discovery::discover_device;
 use super::discovery_defs::{
     DISCOVERY_TMR_OFFSET, GC_HWID, MMHUB_HWID, MP0_HWID, MP1_HWID, NBIF_HWID, OSSSYS_HWID,
@@ -12,7 +12,7 @@ use super::fw::{GfxRs64Image, ImuImage, MesImage, PspPackage, RlcImage, SdmaImag
 use super::fw_defs::KICKER_DEVICES;
 use super::gc::v12_0::{self as gc12, Rs64StartAddrs};
 use super::gmc::v12_0::{self as gmc12, GmcConfig};
-use super::ih::v7_0::{self as ih7, IrqHandler};
+use super::ih::v7_0::{self as ih7, IrqHandler, PlatformIrqIo};
 use super::list::List;
 use super::mem::{BLOCK_SIZE, BlockAllocator, PAGE_SIZE, Page, PageCarver, VramBlock};
 use super::mes::v12_0::{self as mes12, MesContext};
@@ -73,6 +73,7 @@ pub struct Device<P: Platform> {
     smu: Option<SmuState>,
     mes: Option<MesContext>,
     irq: Option<IrqHandler>,
+    scan: Option<Scan>,
     dummy_dma: DmaBuf,
     hdp: Hdp,
     pasids: PasidMap,
@@ -229,6 +230,7 @@ impl<P: Platform> Device<P> {
             (&raw mut (*ptr).smu).write(None);
             (&raw mut (*ptr).mes).write(None);
             (&raw mut (*ptr).irq).write(None);
+            (&raw mut (*ptr).scan).write(None);
             (&raw mut (*ptr).dummy_dma).write(DmaBuf {
                 cpu_ptr: core::ptr::null_mut(),
                 device_addr: 0,
@@ -388,6 +390,10 @@ impl<P: Platform> Device<P> {
     pub fn irq_handler(&self) -> Result<IrqHandler, Error> {
         self.irq
             .ok_or(ErrorKind::InvalidArgument.at("irq handler live", 0u8, 0u8))
+    }
+
+    pub fn scan(&self) -> Option<Scan> {
+        self.scan
     }
 
     pub fn create_address_space(&mut self) -> Result<AddressSpace, Error> {
@@ -716,7 +722,7 @@ impl<P: Platform> Device<P> {
     /// after: the dma memory it was handed goes back to the host.
     #[inline(never)]
     pub fn shutdown_in_place(&mut self) -> Result<(), Error> {
-        (self.mes, self.irq, self.smu) = (None, None, None);
+        (self.mes, self.irq, self.scan, self.smu) = (None, None, None, None);
         let reset = if self.stage >= BringUpStage::AlwaysOn {
             smu14::mode1_reset(&self.platform, &self.props.ips)
         } else {
@@ -760,12 +766,14 @@ impl<P: Platform> Device<P> {
         self.hdp = Hdp::find(&self.props.ips)?;
         self.gmc =
             gmc12::probe_aperture(&self.platform, &self.props.ips, self.props.vram_size_bytes)?;
-        self.props.display = dcn4::lit_display(
+        let (lit, scan) = dcn4::lit_display(
             &self.platform,
             &self.props.ips,
             self.gmc.fb_base,
             self.props.vram_size_bytes,
-        );
+        )
+        .unzip();
+        (self.props.display, self.scan) = (lit.unwrap_or_default(), scan);
         init_vram_reservations(&mut self.vram, &self.props)?;
 
         let own = OwnPages::alloc(&self.platform, &mut self.vram, &mut self.carver)?;
@@ -855,6 +863,9 @@ impl<P: Platform> Device<P> {
             &mut self.vram,
             &mut self.carver,
         )?);
+        if let Some(scan) = self.scan {
+            scan.watch_flips(&PlatformIrqIo(p));
+        }
 
         self.stage = BringUpStage::MesStarted;
         let mes = MesContext::init(

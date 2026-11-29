@@ -35,6 +35,7 @@ mod choice;
 mod firmware;
 mod ih;
 mod model;
+mod scan;
 mod staging;
 mod tlb;
 mod torn;
@@ -115,8 +116,8 @@ struct OracleState {
     /// The driver has written a register or rung a doorbell since the
     /// card's last reset that went well, or since power-on.
     written: bool,
-    /// How long the cpu has waited since pipe 0's last vertical blank.
-    waited_us: u64,
+    scanned_us: u64,
+    scan_due: u64,
     smu_dbg_seq: Vec<u8>,
     reset_sleep_remaining_ms: u32,
     reset_mmio_violated: bool,
@@ -276,7 +277,8 @@ impl Default for OracleState {
             smu_dram_mc: 0,
             smu_mode1_resets: 0,
             written: false,
-            waited_us: 0,
+            scanned_us: 0,
+            scan_due: 0,
             smu_dbg_seq: Vec::new(),
             reset_sleep_remaining_ms: 0,
             reset_mmio_violated: false,
@@ -1155,6 +1157,9 @@ impl Platform for MockPlatform {
         }
         if !st.rlc_autoloaded && st.is_gc_reg(dword_offset) {
             st.gc_touched_before_autoload = true;
+        }
+        if let Some(word) = st.scan_read(dword_offset) {
+            return word;
         }
         *st.regs.get(&dword_offset).unwrap_or(&0)
     }

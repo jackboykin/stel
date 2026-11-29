@@ -22,7 +22,6 @@
 //!   `INV_TLBS` on pipe 0, rejects `compute_hqd_mask` bits above 3, verifies
 //!   `gfx_hqd_mask[0] == 0xff`, and rejects aggregated doorbells below `0x400`.
 
-use super::super::dcn::v4_1_0_regs as dcn;
 use super::super::gc::v12_0_regs as gc;
 use super::super::gmc::{gfxhub_v12_0_regs as gh, mmhub_v4_1_0_regs as mh};
 use super::super::ih::v7_0_regs::{
@@ -72,9 +71,6 @@ use super::{
     MOCK_FW_RESERVE_BYTES, MOCK_FW_RESERVE_EXT_BYTES, MOCK_MC_BASE, MOCK_METRICS_COUNTER,
     MOCK_VRAM_BYTES, MappedUserQueue, OracleState, What,
 };
-
-/// A frame at 60 Hz.
-const FRAME_US: u64 = 16_667;
 
 impl OracleState {
     /// Whether the card is still there for `call` to read. It may go at
@@ -185,19 +181,7 @@ impl OracleState {
         if !self.rlc_autoloaded && self.is_gc_reg(addr) {
             self.gc_touched_before_autoload = true;
         }
-        let flip_at = reg_addr!(BASE_DMU, dcn::HUBPREQ0_DCSURF_FLIP_CONTROL);
-        if addr == flip_at {
-            let pending =
-                self.reg(flip_at) & dcn::HUBPREQ0_DCSURF_FLIP_CONTROL_SURFACE_FLIP_PENDING.mask();
-            self.regs.insert(
-                addr,
-                val & !dcn::HUBPREQ0_DCSURF_FLIP_CONTROL_SURFACE_FLIP_PENDING.mask() | pending,
-            );
-            return;
-        }
-        if addr == reg_addr!(BASE_DMU, dcn::HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS) {
-            self.regs.insert(addr, val);
-            self.latch_surface();
+        if self.scan_write(addr, val) {
             return;
         }
         // Detect illegal bare-metal overwrite of GFXHUB FB location registers.
@@ -676,64 +660,14 @@ impl OracleState {
     }
 
     /// The cpu waits `us` microseconds, and the card runs meanwhile: the
-    /// firmware always, the queues unless they are held, and pipe 0 blanks
-    /// at each sixtieth of a second.
+    /// firmware always, the queues unless they are held, and timing
+    /// generator 0 if it is lit.
     pub(super) fn wait(&mut self, us: u64) {
-        self.waited_us += us;
-        if self.waited_us >= FRAME_US {
-            self.waited_us %= FRAME_US;
-            self.vblank();
-        }
+        self.scan(us);
         self.run_firmware();
         if !self.queues_held {
             self.run_queues();
         }
-    }
-
-    /// Pipe 0's low surface address written latches its surface, high word
-    /// too (`hubp401_program_surface_flip_and_addr`; nothing takes the
-    /// surface update lock that would hold it): at once for an immediate
-    /// flip, else at the next vertical blank.
-    fn latch_surface(&mut self) {
-        let flip_at = reg_addr!(BASE_DMU, dcn::HUBPREQ0_DCSURF_FLIP_CONTROL);
-        let ctl = self.reg(flip_at);
-        let pending = dcn::HUBPREQ0_DCSURF_FLIP_CONTROL_SURFACE_FLIP_PENDING.mask();
-        self.regs.insert(flip_at, ctl | pending);
-        if ctl & dcn::HUBPREQ0_DCSURF_FLIP_CONTROL_SURFACE_FLIP_TYPE.mask() != 0 {
-            self.vblank();
-        }
-    }
-
-    /// A vertical blank of pipe 0's timing generator, the one the model
-    /// lights: a flip pending there takes, and the pipe's fetch then uses
-    /// the surface latched.
-    fn vblank(&mut self) {
-        let flip_at = reg_addr!(BASE_DMU, dcn::HUBPREQ0_DCSURF_FLIP_CONTROL);
-        let pending = dcn::HUBPREQ0_DCSURF_FLIP_CONTROL_SURFACE_FLIP_PENDING.mask();
-        let ctl = self.reg(flip_at);
-        let on = self.reg(reg_addr!(BASE_DMU, dcn::OTG0_OTG_CONTROL))
-            & dcn::OTG0_OTG_CONTROL_OTG_MASTER_EN.mask();
-        if self.gone || ctl & pending == 0 || on == 0 {
-            return;
-        }
-        self.regs.insert(flip_at, ctl & !pending);
-        let lo = self.reg(reg_addr!(
-            BASE_DMU,
-            dcn::HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS
-        ));
-        let hi = self.reg(reg_addr!(
-            BASE_DMU,
-            dcn::HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH
-        ))
-            & dcn::HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH_PRIMARY_SURFACE_ADDRESS_HIGH.mask();
-        self.regs.insert(
-            reg_addr!(BASE_DMU, dcn::HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE),
-            lo,
-        );
-        self.regs.insert(
-            reg_addr!(BASE_DMU, dcn::HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE_HIGH),
-            hi,
-        );
     }
 
     /// The scheduler firmware answers what it has been handed, in order on

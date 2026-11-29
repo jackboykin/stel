@@ -1,4 +1,5 @@
-//! DCN 4.1.0: the display the firmware lit, read back, and its pipe flipped.
+//! DCN 4.1.0: the display the firmware lit, read back, its pipe flipped, and
+//! its scan watched.
 //!
 //! Linux v7.3's `gmc_v12_0_get_vbios_fb_size()` returns 0 on Navi 48, so
 //! amdgpu does not reserve the firmware's surface there. We read the display
@@ -7,12 +8,24 @@
 //! keeps a console the firmware lit. A state the walk does not understand is
 //! not lit: with no monitor the firmware still leaves a pipe scanning, and a
 //! reset leaves the block as power-on does.
+//!
+//! What a lit display's timing generator was seen to do on a navi 48, at
+//! 1920x1080 and 60 Hz with a sampler reading it as fast as the bar answers:
+//! it counts lines from the one the vertical sync pulse starts on, and steps
+//! its frame count there, once the front porch that opens the blank has
+//! passed; and it counts each line from where the horizontal pulse starts,
+//! in steps of four pixels, which `OTG_H_TIMING_DIV_MODE_CURR` reads as 3
+//! for (`H_TIMING_DIV_BY4`) though nothing asked for a division.
+
+use core::num::{NonZeroU32, NonZeroU64};
 
 use super::super::discovery_defs::DMU_HWID;
 use super::super::error::Error;
+use super::super::ih::v7_0::{IrqEvent, IrqIo};
+use super::super::ih::v7_0_regs::SOC15_IH_CLIENTID_DCE;
 use super::super::platform::{Platform, field_get, field_set, rreg32, wreg32};
 use super::super::props::{Axis, Display, IpTable, Surface, Timing};
-use super::super::reg::{Field, Reg};
+use super::super::reg::{Field, Reg, RegAt};
 use super::v4_1_0_regs as r;
 
 #[derive(Clone, Copy)]
@@ -86,6 +99,19 @@ const DP_DTO_INT: [Field; OTG.instances as usize] = [
     r::OTG_PIXEL_RATE_DIV_DPDTO3_INT,
 ];
 
+const VSTARTUP_SRC: [u8; OTG.instances as usize] = [
+    r::DCN_1_0__SRCID__DC_D1_OTG_VSTARTUP,
+    r::DCN_1_0__SRCID__DC_D2_OTG_VSTARTUP,
+    r::DCN_1_0__SRCID__DC_D3_OTG_VSTARTUP,
+    r::DCN_1_0__SRCID__DC_D4_OTG_VSTARTUP,
+];
+const FLIP_SRC: [u8; HUBP.instances as usize] = [
+    r::DCN_1_0__SRCID__HUBP0_FLIP_INTERRUPT,
+    r::DCN_1_0__SRCID__HUBP1_FLIP_INTERRUPT,
+    r::DCN_1_0__SRCID__HUBP2_FLIP_INTERRUPT,
+    r::DCN_1_0__SRCID__HUBP3_FLIP_INTERRUPT,
+];
+
 const DIG_BE_MODE_DP: u32 = 0;
 const MPCC_BOT_NONE: u32 = 0xf;
 const SURFACE_FORMAT_8888: u32 = 8;
@@ -100,9 +126,9 @@ fn need(holds: bool) -> Option<()> {
     holds.then_some(())
 }
 
-/// The display the firmware lit, read from the sink back to the surface.
-/// More than one may be lit: this is the first link encoder's, and any
-/// other scans on unseen.
+/// The display the firmware lit, read from the sink back to the surface,
+/// and its scan. More than one may be lit: this is the first link
+/// encoder's, and any other scans on unseen.
 ///
 /// `mc_fb_base` is the GPU framebuffer aperture base (`MMMC_VM_FB_LOCATION_BASE << 24`),
 /// used to translate the surface's address into a VRAM byte offset.
@@ -111,19 +137,19 @@ pub(crate) fn lit_display<P: Platform>(
     ips: &IpTable,
     mc_fb_base: u64,
     vram_size: u64,
-) -> Display {
-    let read = |reg| Some(rreg32(p, ips.reg_offset(DMU_HWID, reg).ok()?));
-    (0..DIG.instances)
-        .find_map(|be| display_behind(&read, be, mc_fb_base, vram_size))
-        .unwrap_or_default()
+) -> Option<(Display, Scan)> {
+    let at = |reg| ips.reg_offset(DMU_HWID, reg).ok();
+    let read = |reg| Some(rreg32(p, at(reg)?));
+    (0..DIG.instances).find_map(|be| display_behind(&at, &read, be, mc_fb_base, vram_size))
 }
 
 fn display_behind(
+    at: &impl Fn(Reg) -> Option<RegAt>,
     read: &impl Fn(Reg) -> Option<u32>,
     be: u8,
     mc_fb_base: u64,
     vram_size: u64,
-) -> Option<Display> {
+) -> Option<(Display, Scan)> {
     let clk = read(DIG.nth(r::DIG0_DIG_BE_CLK_CNTL, be))?;
     need(field_get(clk, r::DIG0_DIG_BE_CLK_CNTL_DIG_BE_CLK_EN) != 0)?;
     need(field_get(clk, r::DIG0_DIG_BE_CLK_CNTL_DIG_BE_MODE) == DIG_BE_MODE_DP)?;
@@ -157,6 +183,11 @@ fn display_behind(
         ) == 0,
     )?;
     let (timing, [hsync_low, vsync_low]) = timing(read, otg)?;
+    let h_timing = read(OTG.nth(r::OTG0_OTG_H_TIMING_CNTL, otg))?;
+    let step_pixels = step_pixels(field_get(
+        h_timing,
+        r::OTG0_OTG_H_TIMING_CNTL_OTG_H_TIMING_DIV_MODE_CURR,
+    ))?;
 
     let odm = read(ODM.nth(r::ODM0_OPTC_DATA_SOURCE_SELECT, otg))?;
     need(
@@ -179,14 +210,194 @@ fn display_behind(
     let top = read(MPCC.nth(r::MPCC0_MPCC_TOP_SEL, mpcc))?;
     let pipe = HUBP.index(field_get(top, r::MPCC0_MPCC_TOP_SEL_MPCC_TOP_SEL))?;
 
-    Some(Display {
+    let display = Display {
         surface: surface_on(read, pipe, mc_fb_base, vram_size)?,
         timing,
         pipe,
         lit: true,
         hsync_low,
         vsync_low,
-    })
+    };
+    let row = u64::from(timing.h.total);
+    let frame = row * u64::from(timing.v.total);
+    let first = u64::from(active_start(timing.v)?) * row + u64::from(active_start(timing.h)?);
+    let scan = Scan {
+        row: NonZeroU32::new(timing.h.total.into())?,
+        frame: NonZeroU32::new(u32::try_from(frame).ok()?)?,
+        from_first: u32::try_from(frame.checked_sub(first)?).ok()?,
+        blank_line: u32::from(timing.v.total).checked_sub(timing.v.front_porch.into())?,
+        step_pixels,
+        vstartup_src: *VSTARTUP_SRC.get(usize::from(otg))?,
+        flip_src: *FLIP_SRC.get(usize::from(pipe))?,
+        position: at(OTG.nth(r::OTG0_OTG_STATUS_POSITION, otg))?,
+        frames: at(OTG.nth(r::OTG0_OTG_STATUS_FRAME_COUNT, otg))?,
+        sync: at(OTG.nth(r::OTG0_OTG_GLOBAL_SYNC_STATUS, otg))?,
+        flipped: at(on_pipe(r::HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT, pipe))?,
+        flip_control: at(on_pipe(r::HUBPREQ0_DCSURF_FLIP_CONTROL, pipe))?,
+    };
+    Some((display, scan))
+}
+
+fn step_pixels(div_mode: u32) -> Option<u8> {
+    match div_mode {
+        0 => Some(1),
+        1 => Some(2),
+        3 => Some(4),
+        _ => None,
+    }
+}
+
+fn active_start(a: Axis) -> Option<u32> {
+    u32::from(a.total)
+        .checked_sub(a.active.into())?
+        .checked_sub(a.front_porch.into())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Position {
+    pub line: u16,
+    pub pixel: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Seen {
+    Blank,
+    Flip,
+}
+
+/// `watch_blanks` and `take` rewrite one register, each from what it reads
+/// there: a host lets neither run while the other does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Scan {
+    row: NonZeroU32,
+    frame: NonZeroU32,
+    from_first: u32,
+    blank_line: u32,
+    step_pixels: u8,
+    vstartup_src: u8,
+    flip_src: u8,
+    position: RegAt,
+    frames: RegAt,
+    sync: RegAt,
+    flipped: RegAt,
+    flip_control: RegAt,
+}
+
+impl Scan {
+    pub const BLANKS: u32 = r::OTG0_OTG_STATUS_FRAME_COUNT_OTG_FRAME_COUNT.get(u32::MAX) + 1;
+
+    pub fn position<I: IrqIo>(&self, io: &I) -> Position {
+        let word = io.mmio_read32(self.position);
+        let line = field_get(word, r::OTG0_OTG_STATUS_POSITION_OTG_VERT_COUNT);
+        let steps = field_get(word, r::OTG0_OTG_STATUS_POSITION_OTG_HORZ_COUNT);
+        let (row, frame) = (NonZeroU64::from(self.row), NonZeroU64::from(self.frame));
+        let at = u64::from(line) * row.get() + u64::from(steps) * u64::from(self.step_pixels);
+        let since = (at % frame + u64::from(self.from_first)) % frame;
+        Position {
+            line: (since / row) as u16,
+            pixel: (since % row) as u16,
+        }
+    }
+
+    /// How many vertical blanks have begun, modulo `BLANKS`. The generator
+    /// counts a frame where the vertical sync pulse starts, so a blank
+    /// still in its front porch has begun uncounted. A count that moved
+    /// between its two reads moved at that line, with nothing left to add.
+    pub fn blanks<I: IrqIo>(&self, io: &I) -> u32 {
+        let frames = || {
+            field_get(
+                io.mmio_read32(self.frames),
+                r::OTG0_OTG_STATUS_FRAME_COUNT_OTG_FRAME_COUNT,
+            )
+        };
+        let before = frames();
+        let line = field_get(
+            io.mmio_read32(self.position),
+            r::OTG0_OTG_STATUS_POSITION_OTG_VERT_COUNT,
+        );
+        let counted = frames();
+        let porch = line >= self.blank_line && before == counted;
+        (counted + u32::from(porch)) % Self::BLANKS
+    }
+
+    pub fn watch_blanks<I: IrqIo>(&self, io: &I, on: bool) {
+        let word = io.mmio_read32(self.sync);
+        let word = field_set(
+            word,
+            r::OTG0_OTG_GLOBAL_SYNC_STATUS_VSTARTUP_INT_EN,
+            on.into(),
+        );
+        io.mmio_write32(
+            self.sync,
+            field_set(word, r::OTG0_OTG_GLOBAL_SYNC_STATUS_VSTARTUP_EVENT_CLEAR, 1),
+        );
+    }
+
+    pub(crate) fn watch_flips<I: IrqIo>(&self, io: &I) {
+        let word = io.mmio_read32(self.flipped);
+        let word = field_set(
+            word,
+            r::HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT_SURFACE_FLIP_INT_MASK,
+            1,
+        );
+        io.mmio_write32(
+            self.flipped,
+            field_set(
+                word,
+                r::HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT_SURFACE_FLIP_CLEAR,
+                1,
+            ),
+        );
+    }
+
+    pub fn recover<I: IrqIo>(&self, io: &I) -> bool {
+        for (reg, clear) in [
+            (
+                self.sync,
+                r::OTG0_OTG_GLOBAL_SYNC_STATUS_VSTARTUP_EVENT_CLEAR,
+            ),
+            (
+                self.flipped,
+                r::HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT_SURFACE_FLIP_CLEAR,
+            ),
+        ] {
+            io.mmio_write32(reg, field_set(io.mmio_read32(reg), clear, 1));
+        }
+        // Read after the clearing: a flip taken since is one this tells of,
+        // and its interrupt then tells of it again, to a host that by then
+        // waits on none.
+        let control = io.mmio_read32(self.flip_control);
+        field_get(
+            control,
+            r::HUBPREQ0_DCSURF_FLIP_CONTROL_SURFACE_FLIP_PENDING,
+        ) == 0
+    }
+
+    /// What `event` says the display did, if it is one of its interrupts.
+    /// It is acknowledged at the card, which raises no next one of its kind
+    /// before that (`dal_irq_service_ack`).
+    pub fn take<I: IrqIo>(&self, io: &I, event: &IrqEvent) -> Option<Seen> {
+        if event.client_id != SOC15_IH_CLIENTID_DCE {
+            return None;
+        }
+        let (seen, reg, clear) = if event.src_id == self.vstartup_src {
+            (
+                Seen::Blank,
+                self.sync,
+                r::OTG0_OTG_GLOBAL_SYNC_STATUS_VSTARTUP_EVENT_CLEAR,
+            )
+        } else if event.src_id == self.flip_src {
+            (
+                Seen::Flip,
+                self.flipped,
+                r::HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT_SURFACE_FLIP_CLEAR,
+            )
+        } else {
+            return None;
+        };
+        io.mmio_write32(reg, field_set(io.mmio_read32(reg), clear, 1));
+        Some(seen)
+    }
 }
 
 fn timing(read: &impl Fn(Reg) -> Option<u32>, otg: u8) -> Option<(Timing, [bool; 2])> {
@@ -399,7 +610,11 @@ fn split(addr: u64) -> [u32; 2] {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+
     use super::super::super::discovery::parse_discovery_binary;
+    use super::super::super::mem::VramAt;
     use super::super::super::mock::{
         DMU_LIT, DMU_PHANTOM, DMU_WIPED, MOCK_MC_BASE, MOCK_VRAM_BYTES, MockPlatform,
         NAVI48_DISCOVERY,
@@ -416,6 +631,10 @@ mod tests {
     }
 
     fn lit_on(card: &MockPlatform) -> Display {
+        scan_on(card).map(|(lit, _)| lit).unwrap_or_default()
+    }
+
+    fn scan_on(card: &MockPlatform) -> Option<(Display, Scan)> {
         let mut props = DeviceProps::new();
         parse_discovery_binary(NAVI48_DISCOVERY, &mut props).expect("navi 48's table parses");
         lit_display(card, &props.ips, MOCK_MC_BASE, VRAM)
@@ -580,6 +799,12 @@ mod tests {
                 15,
             ),
             (
+                "a horizontal counter that steps by no known count",
+                r::OTG0_OTG_H_TIMING_CNTL,
+                r::OTG0_OTG_H_TIMING_CNTL_OTG_H_TIMING_DIV_MODE_CURR,
+                2,
+            ),
+            (
                 "two segments into the timing generator",
                 r::ODM0_OPTC_DATA_SOURCE_SELECT,
                 r::ODM0_OPTC_DATA_SOURCE_SELECT_OPTC_NUM_OF_INPUT_SEGMENT,
@@ -721,6 +946,72 @@ mod tests {
         let at = VRAM - LIT.surface.bytes();
         card.display_reg(r::HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS, |_| at as u32);
         assert_eq!(lit_on(&card).surface.vram_offset, at);
+    }
+
+    struct Told(RefCell<VecDeque<u32>>);
+
+    impl IrqIo for Told {
+        fn mmio_read32(&self, _at: RegAt) -> u32 {
+            self.0.borrow_mut().pop_front().expect("a read it was told")
+        }
+
+        fn mmio_write32(&self, _at: RegAt, _val: u32) {}
+
+        fn vram_read32(&self, _at: VramAt) -> u32 {
+            0
+        }
+
+        fn doorbell_write64(&self, _dword_index: u32, _val: u64) {}
+    }
+
+    fn told(words: &[u32]) -> Told {
+        Told(RefCell::new(words.iter().copied().collect()))
+    }
+
+    fn counts(line: u32, steps: u32) -> u32 {
+        let word = field_set(0, r::OTG0_OTG_STATUS_POSITION_OTG_VERT_COUNT, line);
+        field_set(word, r::OTG0_OTG_STATUS_POSITION_OTG_HORZ_COUNT, steps)
+    }
+
+    #[test]
+    fn a_scan_is_placed_from_its_frames_first_active_pixel() {
+        let (_, scan) = scan_on(&card_as(DMU_LIT)).expect("lit");
+        let at = |line, steps| {
+            let Position { line, pixel } = scan.position(&told(&[counts(line, steps)]));
+            (line, pixel)
+        };
+        assert_eq!(at(41, 48), (0, 0));
+        assert_eq!(at(41, 49), (0, 4));
+        assert_eq!(at(41, 47), (1124, 2196), "the line before, its blank");
+        assert_eq!(at(1120, 549), (1079, 2004), "the last active line");
+        assert_eq!(at(1121, 48), (1080, 0), "the blank's first");
+        assert_eq!(at(0, 0), (1083, 2008), "where the generator counts from");
+        let (line, pixel) = at(0x7fff, 0x7fff);
+        assert!(line < LIT.timing.v.total && pixel < LIT.timing.h.total);
+
+        let card = card_as(DMU_LIT);
+        let div = r::OTG0_OTG_H_TIMING_CNTL_OTG_H_TIMING_DIV_MODE_CURR;
+        card.display_reg(r::OTG0_OTG_H_TIMING_CNTL, |word| field_set(word, div, 0));
+        let (_, scan) = scan_on(&card).expect("lit");
+        let place = scan.position(&told(&[counts(41, 192 + 7)]));
+        assert_eq!((place.line, place.pixel), (0, 7));
+        card.display_reg(r::OTG0_OTG_H_TIMING_CNTL, |word| field_set(word, div, 1));
+        let (_, scan) = scan_on(&card).expect("lit");
+        let place = scan.position(&told(&[counts(41, 96 + 7)]));
+        assert_eq!((place.line, place.pixel), (0, 14));
+    }
+
+    #[test]
+    fn a_blank_in_its_front_porch_is_counted_begun() {
+        let (_, scan) = scan_on(&card_as(DMU_LIT)).expect("lit");
+        let blanks = |before, line, after| scan.blanks(&told(&[before, counts(line, 0), after]));
+        assert_eq!(blanks(7, 1120, 7), 7, "the last active line");
+        assert_eq!(blanks(7, 1121, 7), 8, "the porch's first line");
+        assert_eq!(blanks(7, 1124, 7), 8, "its last");
+        assert_eq!(blanks(7, 1124, 8), 8, "the count stepping meanwhile");
+        assert_eq!(blanks(8, 0, 8), 8, "the sync pulse's first line");
+        assert_eq!(blanks(Scan::BLANKS - 1, 1121, Scan::BLANKS - 1), 0);
+        assert_eq!(Scan::BLANKS, 1 << 24);
     }
 
     #[test]

@@ -1,9 +1,10 @@
-//! DCN 4.1.0 display registers that read back the display the firmware lit and flip its pipe.
+//! DCN 4.1.0 display registers that read back the display the firmware lit, flip its pipe and watch its scan, and the interrupt sources of its blanks and flips.
 //!
 //! Generated mechanically from Linux v7.3 (c03c1a14507dfaf8b856c2608f9ac216021fc222).
 //! Source headers:
 //! - `drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h`
 //! - `drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_sh_mask.h`
+//! - `drivers/gpu/drm/amd/include/ivsrcid/dcn/irqsrcs_dcn_1_0.h`
 //!
 //! Upstream's copyright and license notice is in `NOTICE`.
 
@@ -36,6 +37,12 @@ pub(crate) const OTG0_OTG_V_TOTAL: Reg = Reg::extracted(2, 0x1b2f);
 pub(crate) const OTG0_OTG_V_BLANK_START_END: Reg = Reg::extracted(2, 0x1b38);
 pub(crate) const OTG0_OTG_V_SYNC_A: Reg = Reg::extracted(2, 0x1b39);
 pub(crate) const OTG0_OTG_V_SYNC_A_CNTL: Reg = Reg::extracted(2, 0x1b3a);
+pub(crate) const OTG0_OTG_H_TIMING_CNTL: Reg = Reg::extracted(2, 0x1b2e);
+pub(crate) const OTG0_OTG_STATUS_POSITION: Reg = Reg::extracted(2, 0x1b4a);
+pub(crate) const OTG0_OTG_STATUS_FRAME_COUNT: Reg = Reg::extracted(2, 0x1b4d);
+#[cfg(any(test, feature = "mock"))]
+pub(crate) const OTG0_OTG_VSTARTUP_PARAM: Reg = Reg::extracted(2, 0x1b85);
+pub(crate) const OTG0_OTG_GLOBAL_SYNC_STATUS: Reg = Reg::extracted(2, 0x1b88);
 pub(crate) const OTG_INSTANCES: u8 = 4;
 pub(crate) const OTG_INSTANCE_DWORDS: u32 = 0x0080;
 
@@ -73,6 +80,7 @@ pub(crate) const HUBPRET0_HUBPRET_CONTROL: Reg = Reg::extracted(2, 0x066d);
 pub(crate) const HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS: Reg = Reg::extracted(2, 0x060a);
 pub(crate) const HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH: Reg = Reg::extracted(2, 0x060b);
 pub(crate) const HUBPREQ0_DCSURF_FLIP_CONTROL: Reg = Reg::extracted(2, 0x0613);
+pub(crate) const HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT: Reg = Reg::extracted(2, 0x0617);
 pub(crate) const HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE: Reg = Reg::extracted(2, 0x061c);
 pub(crate) const HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE_HIGH: Reg = Reg::extracted(2, 0x061d);
 pub(crate) const HUBP_INSTANCES: u8 = 4;
@@ -102,6 +110,18 @@ pub(crate) const OTG0_OTG_V_BLANK_START_END_OTG_V_BLANK_END: Field = Field::extr
 pub(crate) const OTG0_OTG_V_SYNC_A_OTG_V_SYNC_A_START: Field = Field::extracted(0, 0x00007fff);
 pub(crate) const OTG0_OTG_V_SYNC_A_OTG_V_SYNC_A_END: Field = Field::extracted(16, 0x7fff0000);
 pub(crate) const OTG0_OTG_V_SYNC_A_CNTL_OTG_V_SYNC_A_POL: Field = Field::extracted(0, 0x00000001);
+pub(crate) const OTG0_OTG_H_TIMING_CNTL_OTG_H_TIMING_DIV_MODE_CURR: Field = Field::extracted(16, 0x00030000);
+pub(crate) const OTG0_OTG_STATUS_POSITION_OTG_VERT_COUNT: Field = Field::extracted(0, 0x00007fff);
+pub(crate) const OTG0_OTG_STATUS_POSITION_OTG_HORZ_COUNT: Field = Field::extracted(16, 0x7fff0000);
+pub(crate) const OTG0_OTG_STATUS_FRAME_COUNT_OTG_FRAME_COUNT: Field = Field::extracted(0, 0x00ffffff);
+#[cfg(any(test, feature = "mock"))]
+pub(crate) const OTG0_OTG_VSTARTUP_PARAM_VSTARTUP_START: Field = Field::extracted(0, 0x000003ff);
+pub(crate) const OTG0_OTG_GLOBAL_SYNC_STATUS_VSTARTUP_INT_EN: Field = Field::extracted(0, 0x00000001);
+#[cfg(any(test, feature = "mock"))]
+pub(crate) const OTG0_OTG_GLOBAL_SYNC_STATUS_VSTARTUP_EVENT_OCCURRED: Field = Field::extracted(2, 0x00000004);
+#[cfg(any(test, feature = "mock"))]
+pub(crate) const OTG0_OTG_GLOBAL_SYNC_STATUS_VSTARTUP_INT_STATUS: Field = Field::extracted(3, 0x00000008);
+pub(crate) const OTG0_OTG_GLOBAL_SYNC_STATUS_VSTARTUP_EVENT_CLEAR: Field = Field::extracted(4, 0x00000010);
 pub(crate) const OTG0_PIXEL_RATE_CNTL_DP_DTO0_ENABLE: Field = Field::extracted(4, 0x00000010);
 pub(crate) const OTG_PIXEL_RATE_DIV_DPDTO0_INT: Field = Field::extracted(1, 0x0000001e);
 pub(crate) const OTG_PIXEL_RATE_DIV_DPDTO1_INT: Field = Field::extracted(6, 0x000003c0);
@@ -127,4 +147,19 @@ pub(crate) const HUBPREQ0_DCSURF_FLIP_CONTROL_SURFACE_FLIP_TYPE: Field = Field::
 pub(crate) const HUBPREQ0_DCSURF_FLIP_CONTROL_SURFACE_FLIP_PENDING: Field = Field::extracted(8, 0x00000100);
 pub(crate) const HUBPREQ0_DCSURF_FLIP_CONTROL_SURFACE_FLIP_MODE_FOR_STEREOSYNC: Field = Field::extracted(12, 0x00003000);
 pub(crate) const HUBPREQ0_DCSURF_FLIP_CONTROL_SURFACE_FLIP_IN_STEREOSYNC: Field = Field::extracted(16, 0x00010000);
+pub(crate) const HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT_SURFACE_FLIP_INT_MASK: Field = Field::extracted(0, 0x00000001);
+pub(crate) const HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT_SURFACE_FLIP_CLEAR: Field = Field::extracted(8, 0x00000100);
+#[cfg(any(test, feature = "mock"))]
+pub(crate) const HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT_SURFACE_FLIP_OCCURRED: Field = Field::extracted(16, 0x00010000);
+#[cfg(any(test, feature = "mock"))]
+pub(crate) const HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT_SURFACE_FLIP_INT_STATUS: Field = Field::extracted(17, 0x00020000);
 pub(crate) const HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE_HIGH_SURFACE_EARLIEST_INUSE_ADDRESS_HIGH: Field = Field::extracted(0, 0x0000ffff);
+
+pub(crate) const DCN_1_0__SRCID__DC_D1_OTG_VSTARTUP: u8 = 0x3c;
+pub(crate) const DCN_1_0__SRCID__DC_D2_OTG_VSTARTUP: u8 = 0x3d;
+pub(crate) const DCN_1_0__SRCID__DC_D3_OTG_VSTARTUP: u8 = 0x3e;
+pub(crate) const DCN_1_0__SRCID__DC_D4_OTG_VSTARTUP: u8 = 0x3f;
+pub(crate) const DCN_1_0__SRCID__HUBP0_FLIP_INTERRUPT: u8 = 0x4f;
+pub(crate) const DCN_1_0__SRCID__HUBP1_FLIP_INTERRUPT: u8 = 0x50;
+pub(crate) const DCN_1_0__SRCID__HUBP2_FLIP_INTERRUPT: u8 = 0x51;
+pub(crate) const DCN_1_0__SRCID__HUBP3_FLIP_INTERRUPT: u8 = 0x52;
