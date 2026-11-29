@@ -2,8 +2,8 @@ use alloc::vec::Vec;
 use alloc::{format, vec};
 
 use super::{
-    AddrExpr, LowerCtx, LoweredCompute, LoweredVal, Mem, Ptr, analyze, collect_referenced_ids,
-    reach,
+    AddrExpr, LowerCtx, LoweredCompute, LoweredVal, Mem, Ptr, Slot, analyze,
+    collect_referenced_ids, reach,
 };
 use crate::ir::{BinOp, BlockId, CmpOp, Function, Op, Val, ValInfo};
 use crate::record::{
@@ -249,30 +249,9 @@ impl LowerCtx<'_> {
             };
             let dec = self.spv.decoration(gid);
             match gvar.storage {
-                spv::STORAGE_STORAGEBUFFER | spv::STORAGE_UNIFORM => {
-                    let set = dec.and_then(|d| d.descriptor_set).unwrap_or(0);
-                    let binding = dec.and_then(|d| d.binding).unwrap_or(0);
-                    if self
-                        .set_va_sgprs
-                        .get(set as usize)
-                        .copied()
-                        .flatten()
-                        .is_some()
-                    {
-                        let rsrc = self.get_or_load_buffer_rsrc(set, binding)?;
-                        let coherent = dec.is_some_and(|d| d.coherent);
-                        self.set_val(
-                            gid,
-                            LoweredVal::Ptr(Ptr::Mem {
-                                mem: Mem::Buffer { rsrc, coherent },
-                                offset: AddrExpr::Const(0),
-                                pointee_ty: pointee,
-                                lay: Lay::default(),
-                            }),
-                        );
-                    }
-                }
-                spv::STORAGE_UNIFORMCONSTANT => {
+                spv::STORAGE_STORAGEBUFFER
+                | spv::STORAGE_UNIFORM
+                | spv::STORAGE_UNIFORMCONSTANT => {
                     let set = dec.and_then(|d| d.descriptor_set).unwrap_or(0);
                     let binding = dec.and_then(|d| d.binding).unwrap_or(0);
                     let allocated = self
@@ -281,13 +260,32 @@ impl LowerCtx<'_> {
                         .copied()
                         .flatten()
                         .is_some();
-                    if allocated {
-                        let coherent = dec.is_some_and(|d| d.coherent);
-                        if let Some(ptr) =
-                            self.bind_image_or_sampler(set, binding, pointee, coherent)?
-                        {
-                            self.set_val(gid, LoweredVal::Ptr(ptr));
+                    if !allocated {
+                        continue;
+                    }
+                    let coherent = dec.is_some_and(|d| d.coherent);
+                    let storage = gvar.storage;
+                    let ptr = match self.spv.ty(pointee) {
+                        Some(&(SpvType::Array { elem, .. } | SpvType::RuntimeArray { elem })) => {
+                            Some(Ptr::Bindings {
+                                storage,
+                                set,
+                                binding,
+                                elem_ty: elem,
+                                coherent,
+                            })
                         }
+                        _ => {
+                            let at = Slot {
+                                set,
+                                binding,
+                                elem: 0,
+                            };
+                            self.bind(storage, at, pointee, coherent)?
+                        }
+                    };
+                    if let Some(ptr) = ptr {
+                        self.set_val(gid, LoweredVal::Ptr(ptr));
                     }
                 }
                 spv::STORAGE_PUSHCONSTANT => {

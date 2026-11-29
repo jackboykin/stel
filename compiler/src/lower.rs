@@ -41,6 +41,13 @@ enum Ptr {
         pointee_ty: u32,
         lay: Lay,
     },
+    Bindings {
+        storage: u32,
+        set: u32,
+        binding: u32,
+        elem_ty: u32,
+        coherent: bool,
+    },
     Image {
         rsrc: Val,
         sampler: Option<Val>,
@@ -79,6 +86,13 @@ enum Ptr {
         idx: Option<Val>,
         comp: Option<usize>,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Slot {
+    set: u32,
+    binding: u32,
+    elem: u32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -324,8 +338,7 @@ struct LowerCtx<'a> {
     push_inline_sgprs: Vec<Val>,
     push_indirect_va: Option<Val>,
     grid_size_sgpr: Option<Val>,
-    buf_rsrc_cache: BTreeMap<(u32, u32), Val>,
-    img_rsrc_cache: BTreeMap<(u32, u32), Val>,
+    descriptors: BTreeMap<(Slot, u32), Val>,
     local_id_packed: Option<Val>,
     workgroup_id_vals: [Option<Val>; 3],
     vs_vertex_index: Option<Val>,
@@ -388,8 +401,7 @@ impl<'a> LowerCtx<'a> {
             push_inline_sgprs: Vec::new(),
             push_indirect_va: None,
             grid_size_sgpr: None,
-            buf_rsrc_cache: BTreeMap::new(),
-            img_rsrc_cache: BTreeMap::new(),
+            descriptors: BTreeMap::new(),
             local_id_packed: None,
             workgroup_id_vals: [None; 3],
             vs_vertex_index: None,

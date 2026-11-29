@@ -1,44 +1,66 @@
 use alloc::format;
 use alloc::vec::Vec;
 
-use super::{AddrExpr, LowerCtx, LoweredVal, Mem, Ptr, need_op, need_result};
+use super::{AddrExpr, LowerCtx, LoweredVal, Mem, Ptr, Slot, need_op, need_result};
 use crate::ir::{Bank, BinOp, BlockId, CmpOp, Op, Val, ValInfo};
 use crate::record::{BindingKind, CompileError, DESCRIPTOR_SLOT_BYTES, PushLoc};
 use crate::spirv::{Lay, SpvInst, SpvType};
 use crate::spirv_defs as spv;
 
 impl LowerCtx<'_> {
-    pub(super) fn get_or_load_buffer_rsrc(
-        &mut self,
-        set: u32,
-        binding: u32,
-    ) -> Result<Val, CompileError> {
-        if let Some(&v) = self.buf_rsrc_cache.get(&(set, binding)) {
+    fn descriptor(&mut self, at: Slot, skip: u32, dwords: u8) -> Result<Val, CompileError> {
+        if let Some(&v) = self.descriptors.get(&(at, skip)) {
             return Ok(v);
         }
-        let base_va = self
+        let Slot { set, binding, elem } = at;
+        let base = self
             .set_va_sgprs
             .get(set as usize)
             .copied()
             .flatten()
             .ok_or_else(|| CompileError::new(format!("descriptor set {set} not allocated")))?;
-        let byte_off = self.layout.binding_offset(set, binding).ok_or_else(|| {
-            CompileError::new(format!(
+        let held = (self.layout.sets.get(set as usize))
+            .and_then(|s| s.bindings.iter().find(|b| b.binding == binding));
+        let (Some(held), Some(first)) = (held, self.layout.binding_offset(set, binding)) else {
+            return Err(CompileError::new(format!(
                 "descriptor set {set} binding {binding} missing from pipeline layout"
-            ))
-        })?;
-        let rsrc = self.func.emit(
-            self.entry_blk,
-            ValInfo::S4,
-            Op::SLoad {
-                base: base_va,
-                offset: byte_off as i32,
-                width: 4,
-                coherent: false,
-            },
-        );
-        self.buf_rsrc_cache.insert((set, binding), rsrc);
-        Ok(rsrc)
+            )));
+        };
+        if elem >= held.count {
+            return Err(CompileError::new(format!(
+                "descriptor {elem} of set {set} binding {binding}, which holds {}",
+                held.count
+            )));
+        }
+        let offset = first + elem * held.kind.stride_bytes() + skip;
+        let load = Op::SLoad {
+            base,
+            offset: offset as i32,
+            width: dwords,
+            coherent: false,
+        };
+        let v = self.func.emit(self.entry_blk, ValInfo::sgpr(dwords), load);
+        self.descriptors.insert((at, skip), v);
+        Ok(v)
+    }
+
+    pub(super) fn bind(
+        &mut self,
+        storage: u32,
+        at: Slot,
+        ty: u32,
+        coherent: bool,
+    ) -> Result<Option<Ptr>, CompileError> {
+        if storage == spv::STORAGE_UNIFORMCONSTANT {
+            return self.bind_image_or_sampler(at, ty, coherent);
+        }
+        let rsrc = self.descriptor(at, 0, 4)?;
+        Ok(Some(Ptr::Mem {
+            mem: Mem::Buffer { rsrc, coherent },
+            offset: AddrExpr::Const(0),
+            pointee_ty: ty,
+            lay: Lay::default(),
+        }))
     }
 
     /// `OpArrayLength`: a buffer's runtime array holds what its descriptor
@@ -91,18 +113,18 @@ impl LowerCtx<'_> {
         Ok(())
     }
 
-    pub(super) fn bind_image_or_sampler(
+    fn bind_image_or_sampler(
         &mut self,
-        set: u32,
-        binding: u32,
+        at: Slot,
         ty: u32,
         coherent: bool,
     ) -> Result<Option<Ptr>, CompileError> {
+        let Slot { set, binding, .. } = at;
         let (image_ty, sampled) = match self.spv.ty(ty) {
             Some(SpvType::Image { .. }) => (ty, false),
             Some(SpvType::SampledImage { image }) => (*image, true),
             Some(SpvType::Sampler) => {
-                let samp = self.load_sampler(set, binding, 0)?;
+                let samp = self.descriptor(at, 0, 4)?;
                 return Ok(Some(Ptr::Sampler(samp)));
             }
             _ => return Ok(None),
@@ -122,7 +144,7 @@ impl LowerCtx<'_> {
                 )));
             }
         };
-        let rsrc = self.get_or_load_image_rsrc(set, binding)?;
+        let rsrc = self.descriptor(at, 0, 8)?;
         // A combined image and sampler holds the image's descriptor, then
         // the sampler's in the next slot (`BindingKind::CombinedImageSampler`).
         let sampler = match sampled {
@@ -138,7 +160,7 @@ impl LowerCtx<'_> {
                         "set {set} binding {binding} is a sampled image but not a combined image and sampler"
                     )));
                 }
-                Some(self.load_sampler(set, binding, DESCRIPTOR_SLOT_BYTES)?)
+                Some(self.descriptor(at, DESCRIPTOR_SLOT_BYTES, 4)?)
             }
             false => None,
         };
@@ -148,63 +170,6 @@ impl LowerCtx<'_> {
             dim: hw_dim,
             coherent,
         }))
-    }
-
-    fn load_sampler(&mut self, set: u32, binding: u32, skip: u32) -> Result<Val, CompileError> {
-        let base_va = self
-            .set_va_sgprs
-            .get(set as usize)
-            .copied()
-            .flatten()
-            .ok_or_else(|| CompileError::new(format!("descriptor set {set} not allocated")))?;
-        let byte_off = self.layout.binding_offset(set, binding).ok_or_else(|| {
-            CompileError::new(format!(
-                "descriptor set {set} binding {binding} missing from pipeline layout"
-            ))
-        })?;
-        Ok(self.func.emit(
-            self.entry_blk,
-            ValInfo::S4,
-            Op::SLoad {
-                base: base_va,
-                offset: (byte_off + skip) as i32,
-                width: 4,
-                coherent: false,
-            },
-        ))
-    }
-
-    pub(super) fn get_or_load_image_rsrc(
-        &mut self,
-        set: u32,
-        binding: u32,
-    ) -> Result<Val, CompileError> {
-        if let Some(&v) = self.img_rsrc_cache.get(&(set, binding)) {
-            return Ok(v);
-        }
-        let base_va = self
-            .set_va_sgprs
-            .get(set as usize)
-            .copied()
-            .flatten()
-            .ok_or_else(|| CompileError::new(format!("descriptor set {set} not allocated")))?;
-        let byte_off = self.layout.binding_offset(set, binding).ok_or_else(|| {
-            CompileError::new(format!(
-                "descriptor set {set} binding {binding} missing from pipeline layout"
-            ))
-        })?;
-        let rsrc = self.func.emit(
-            self.entry_blk,
-            ValInfo::sgpr(8),
-            Op::SLoad {
-                base: base_va,
-                offset: byte_off as i32,
-                width: 8,
-                coherent: false,
-            },
-        );
-        self.img_rsrc_cache.insert((set, binding), rsrc);
-        Ok(rsrc)
     }
 
     /// One constant step into a local variable's components: a vector's
@@ -420,6 +385,28 @@ impl LowerCtx<'_> {
                 }
                 Ok(Ptr::ConstArray { elems, idx, comp })
             }
+            Ptr::Bindings {
+                storage,
+                set,
+                binding,
+                elem_ty,
+                coherent,
+            } => {
+                let (&first, rest) = indices
+                    .split_first()
+                    .ok_or_else(|| CompileError::new("an access chain of no steps"))?;
+                let elem = self.spv.const_u32(first).ok_or_else(|| {
+                    CompileError::new("a binding's descriptors indexed as the shader runs")
+                })?;
+                let at = Slot { set, binding, elem };
+                let one = self.bind(storage, at, elem_ty, coherent)?.ok_or_else(|| {
+                    CompileError::new("descriptors of what is no buffer, image or sampler")
+                })?;
+                match rest {
+                    [] => Ok(one),
+                    _ => self.lower_access_chain(blk, one, rest),
+                }
+            }
             Ptr::Image { .. } | Ptr::Sampler(_) => Err(CompileError::new(
                 "cannot OpAccessChain an image or sampler handle",
             )),
@@ -562,6 +549,9 @@ impl LowerCtx<'_> {
             }
             Ptr::OutputStruct { .. } => Err(CompileError::new(
                 "cannot load whole gl_PerVertex output struct directly",
+            )),
+            Ptr::Bindings { .. } => Err(CompileError::new(
+                "a load of all of a binding's descriptors",
             )),
             Ptr::LocalVar { slot, base, .. } => {
                 let vs = (base..base + width)
@@ -776,6 +766,7 @@ impl LowerCtx<'_> {
                 Ok(())
             }
             Ptr::Builtin { .. }
+            | Ptr::Bindings { .. }
             | Ptr::Image { .. }
             | Ptr::Sampler(_)
             | Ptr::StageInput { .. }

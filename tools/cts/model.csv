@@ -41,7 +41,6 @@ dEQP-VK.compute.pipeline.basic.shared_atomic_op_single_invocation,Fail
 dEQP-VK.compute.pipeline.basic.ssbo_cmd_barrier_multiple,Fail
 dEQP-VK.compute.pipeline.basic.ssbo_cmd_barrier_single,Fail
 dEQP-VK.compute.pipeline.basic.vec2_nclamp_nan_component,Fail
-dEQP-VK.compute.pipeline.basic.write_ssbo_array,Fail
 dEQP-VK.compute.pipeline.builtin_var.work_group_size_component,Fail
 dEQP-VK.compute.pipeline.builtin_var.work_group_size,Fail
 dEQP-VK.compute.pipeline.device_group.device_index,Fail
