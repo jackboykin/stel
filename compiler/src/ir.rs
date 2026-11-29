@@ -165,6 +165,7 @@ pub enum BinOp {
     Sub,
     Mul,
     MulHiU,
+    MulHiI,
     And,
     Or,
     Xor,

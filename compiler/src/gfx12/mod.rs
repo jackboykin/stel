@@ -27,6 +27,7 @@ pub(crate) fn clobbers_scc(op: &Op, dst_bank: Option<Bank>) -> bool {
                     BinOp::Add
                     | BinOp::Sub
                     | BinOp::MulHiU
+                    | BinOp::MulHiI
                     | BinOp::And
                     | BinOp::Or
                     | BinOp::Xor

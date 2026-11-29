@@ -37,7 +37,6 @@ dEQP-VK.compute.pipeline.basic.shared_atomic_op_single_group,Fail
 dEQP-VK.compute.pipeline.basic.shared_atomic_op_single_invocation,Fail
 dEQP-VK.compute.pipeline.basic.ssbo_cmd_barrier_multiple,Fail
 dEQP-VK.compute.pipeline.basic.ssbo_cmd_barrier_single,Fail
-dEQP-VK.compute.pipeline.basic.vec2_nclamp_nan_component,Fail
 dEQP-VK.compute.pipeline.device_group.device_index,Fail
 dEQP-VK.compute.pipeline.indirect_dispatch.gen_in_compute.empty_command,Fail
 dEQP-VK.compute.pipeline.indirect_dispatch.gen_in_compute.large_offset,Fail
@@ -479,8 +478,6 @@ dEQP-VK.spirv_assembly.instruction.compute.image_sampler.imagesample.sampled_ima
 dEQP-VK.spirv_assembly.instruction.compute.ldexp.ldexp_f32vec2_i32vec2,Fail
 dEQP-VK.spirv_assembly.instruction.compute.ldexp.ldexp_f32vec4_i32vec4,Fail
 dEQP-VK.spirv_assembly.instruction.compute.ldexp.ldexp_float32_int32,Fail
-dEQP-VK.spirv_assembly.instruction.compute.mul_extended.signed_32bit,Fail
-dEQP-VK.spirv_assembly.instruction.compute.mul_extended.unsigned_32bit,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opatomic.compex,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opatomic.iadd,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opatomic.idec,Fail
@@ -500,9 +497,7 @@ dEQP-VK.spirv_assembly.instruction.compute.opatomic_storage_buffer.isub,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opatomic_storage_buffer.load,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opatomic_storage_buffer.store,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opatomic.store,Fail
-dEQP-VK.spirv_assembly.instruction.compute.opfrem.all,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opline.all,Fail
-dEQP-VK.spirv_assembly.instruction.compute.opnclamp.all,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opnoline.all,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opphi.wide,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opquantize.exact,Fail
@@ -522,9 +517,7 @@ dEQP-VK.spirv_assembly.instruction.compute.opundef.sampler,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opunreachable.unreachable-switch-merge-in-loop,Fail
 dEQP-VK.spirv_assembly.instruction.compute.signed_op.glsl_int_findumsb,Fail
 dEQP-VK.spirv_assembly.instruction.compute.signed_op.glsl_uint_findsmsb,Fail
-dEQP-VK.spirv_assembly.instruction.compute.signed_op.glsl_uint_ssign,Fail
 dEQP-VK.spirv_assembly.instruction.compute.signed_op.int_atomicumax,Fail
 dEQP-VK.spirv_assembly.instruction.compute.signed_op.int_atomicumin,Fail
 dEQP-VK.spirv_assembly.instruction.compute.signed_op.uint_atomicsmax,Fail
 dEQP-VK.spirv_assembly.instruction.compute.signed_op.uint_atomicsmin,Fail
-dEQP-VK.spirv_assembly.instruction.compute.signed_op.uint_smulextended,Fail

@@ -8,7 +8,7 @@ use crate::spirv::SpvInst;
 use crate::spirv_defs as spv;
 
 impl LowerCtx<'_> {
-    fn un(&mut self, blk: BlockId, info: ValInfo, op: UnOp, a: Val) -> Val {
+    pub(super) fn un(&mut self, blk: BlockId, info: ValInfo, op: UnOp, a: Val) -> Val {
         self.func.emit(blk, info, Op::Un(op, a))
     }
 
@@ -16,7 +16,7 @@ impl LowerCtx<'_> {
         self.func.emit(blk, info, Op::Bin(op, a, b))
     }
 
-    fn select(
+    pub(super) fn select(
         &mut self,
         blk: BlockId,
         info: ValInfo,
@@ -96,6 +96,13 @@ impl LowerCtx<'_> {
             // a - b * floor(a / b), as SPIR-V defines it: the remainder
             // takes the sign of b. The quotient is a times b's reciprocal,
             // as a division is.
+            spv::OPFREM => {
+                let rcp = self.un(blk, V, UnOp::Rcp, b);
+                let q = self.bin(blk, V, BinOp::MulF, a, rcp);
+                let whole = self.un(blk, V, UnOp::Trunc, q);
+                let taken = self.bin(blk, V, BinOp::MulF, b, whole);
+                self.bin(blk, V, BinOp::SubF, a, taken)
+            }
             spv::OPFMOD => {
                 let rcp = self.un(blk, V, UnOp::Rcp, b);
                 let q = self.bin(blk, V, BinOp::MulF, a, rcp);
@@ -369,6 +376,9 @@ impl LowerCtx<'_> {
         args: &[u32],
     ) -> Result<LoweredVal, CompileError> {
         const V: ValInfo = ValInfo::V1;
+        if let Some(out) = self.glsl_composed(blk, ext_op, args)? {
+            return Ok(out);
+        }
         let a = self.get_val(blk, args[0])?.as_components()?;
         match ext_op {
             spv::GLSL_STD_450_DETERMINANT => {
@@ -387,7 +397,7 @@ impl LowerCtx<'_> {
             spv::GLSL_STD_450_FLOOR => Some(UnOp::Floor),
             spv::GLSL_STD_450_CEIL => Some(UnOp::Ceil),
             spv::GLSL_STD_450_TRUNC => Some(UnOp::Trunc),
-            spv::GLSL_STD_450_ROUNDEVEN => Some(UnOp::Rndne),
+            spv::GLSL_STD_450_ROUND | spv::GLSL_STD_450_ROUNDEVEN => Some(UnOp::Rndne),
             spv::GLSL_STD_450_SQRT => Some(UnOp::Sqrt),
             spv::GLSL_STD_450_INVERSESQRT => Some(UnOp::Rsq),
             spv::GLSL_STD_450_EXP2 => Some(UnOp::Exp2),
@@ -410,7 +420,7 @@ impl LowerCtx<'_> {
             _ => None,
         };
         let clamp = match ext_op {
-            spv::GLSL_STD_450_FCLAMP => Some((BinOp::MaxF, BinOp::MinF)),
+            spv::GLSL_STD_450_FCLAMP | spv::GLSL_STD_450_NCLAMP => Some((BinOp::MaxF, BinOp::MinF)),
             spv::GLSL_STD_450_UCLAMP => Some((BinOp::MaxU, BinOp::MinU)),
             spv::GLSL_STD_450_SCLAMP => Some((BinOp::MaxI, BinOp::MinI)),
             _ => None,

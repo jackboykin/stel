@@ -15,6 +15,7 @@ use crate::structure::{self, Body};
 mod arith;
 mod divergence;
 mod flow;
+mod glsl;
 mod image;
 mod matrix;
 mod memory;
@@ -704,6 +705,11 @@ impl<'a> LowerCtx<'a> {
             spv::OPDEMOTETOHELPERINVOCATION => {
                 let cur = self.func.emit(blk, ValInfo::S1, Op::ExecRead);
                 self.func.emit_void(blk, Op::ExecMaskOff(cur));
+            }
+            spv::OPIADDCARRY | spv::OPISUBBORROW | spv::OPUMULEXTENDED | spv::OPSMULEXTENDED => {
+                let res = need_result(inst, "a wide integer operation")?;
+                let out = self.lower_wide(blk, op, &inst.operands)?;
+                self.set_val(res, out);
             }
             spv::OPTRANSPOSE
             | spv::OPMATRIXTIMESVECTOR

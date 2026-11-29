@@ -839,6 +839,7 @@ impl<'a> Emitter<'a> {
                         }
                         BinOp::Mul => self.emit_vop3(d::OP_V_MUL_LO_U32, vd, sa, sb, zero, mods),
                         BinOp::MulHiU => self.emit_vop3(d::OP_V_MUL_HI_U32, vd, sa, sb, zero, mods),
+                        BinOp::MulHiI => self.emit_vop3(d::OP_V_MUL_HI_I32, vd, sa, sb, zero, mods),
                         BinOp::And => self.emit_valu_bin(d::OP_V_AND_B32, vd, sa, sb, true),
                         BinOp::Or => self.emit_valu_bin(d::OP_V_OR_B32, vd, sa, sb, true),
                         BinOp::Xor => self.emit_valu_bin(d::OP_V_XOR_B32, vd, sa, sb, true),

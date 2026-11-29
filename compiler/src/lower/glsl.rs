@@ -1,0 +1,321 @@
+use alloc::vec::Vec;
+
+use super::{LowerCtx, LoweredVal};
+use crate::ir::{BinOp, BlockId, CmpOp, Op, UnOp, Val, ValInfo};
+use crate::record::CompileError;
+use crate::spirv_defs as spv;
+
+const V: ValInfo = ValInfo::V1;
+
+impl LowerCtx<'_> {
+    fn float(&mut self, blk: BlockId, k: f32) -> Val {
+        self.emit_const_s(blk, k.to_bits())
+    }
+
+    fn mulf(&mut self, blk: BlockId, a: Val, b: Val) -> Val {
+        self.bin(blk, V, BinOp::MulF, a, b)
+    }
+
+    fn exp(&mut self, blk: BlockId, x: Val) -> Val {
+        let scale = self.float(blk, core::f32::consts::LOG2_E);
+        let scaled = self.mulf(blk, x, scale);
+        self.un(blk, V, UnOp::Exp2, scaled)
+    }
+
+    fn ln(&mut self, blk: BlockId, x: Val) -> Val {
+        let log2 = self.un(blk, V, UnOp::Log2, x);
+        let scale = self.float(blk, core::f32::consts::LN_2);
+        self.mulf(blk, log2, scale)
+    }
+
+    fn sin_or_cos(&mut self, blk: BlockId, op: UnOp, x: Val) -> Val {
+        let turns = self.float(blk, 1.0 / core::f32::consts::TAU);
+        let x = self.mulf(blk, x, turns);
+        self.un(blk, V, op, x)
+    }
+
+    fn of_one(&mut self, blk: BlockId, op: u32, x: Val) -> Option<Val> {
+        let k = |this: &mut Self, k: f32| this.float(blk, k);
+        Some(match op {
+            // The factors are rounded once, from doubles: a quotient of
+            // floats can be a bit off the nearest.
+            spv::GLSL_STD_450_RADIANS => {
+                let by = k(self, (core::f64::consts::PI / 180.0) as f32);
+                self.mulf(blk, x, by)
+            }
+            spv::GLSL_STD_450_DEGREES => {
+                let by = k(self, (180.0 / core::f64::consts::PI) as f32);
+                self.mulf(blk, x, by)
+            }
+            spv::GLSL_STD_450_TAN => {
+                let sin = self.sin_or_cos(blk, UnOp::Sin, x);
+                let cos = self.sin_or_cos(blk, UnOp::Cos, x);
+                let over = self.un(blk, V, UnOp::Rcp, cos);
+                self.mulf(blk, sin, over)
+            }
+            spv::GLSL_STD_450_EXP => self.exp(blk, x),
+            spv::GLSL_STD_450_LOG => self.ln(blk, x),
+            spv::GLSL_STD_450_SINH | spv::GLSL_STD_450_COSH => {
+                let minus = self.un(blk, V, UnOp::NegF, x);
+                let (up, down) = (self.exp(blk, x), self.exp(blk, minus));
+                let both = match op {
+                    spv::GLSL_STD_450_SINH => BinOp::SubF,
+                    _ => BinOp::AddF,
+                };
+                let both = self.bin(blk, V, both, up, down);
+                let half = k(self, 0.5);
+                self.mulf(blk, both, half)
+            }
+            // Their difference over their sum. Past ten either way the
+            // quotient is one to the last bit, and the powers would
+            // overflow, so x stops there.
+            spv::GLSL_STD_450_TANH => {
+                let (lo, hi) = (k(self, -10.0), k(self, 10.0));
+                let x = self.bin(blk, V, BinOp::MaxF, x, lo);
+                let x = self.bin(blk, V, BinOp::MinF, x, hi);
+                let minus = self.un(blk, V, UnOp::NegF, x);
+                let (up, down) = (self.exp(blk, x), self.exp(blk, minus));
+                let diff = self.bin(blk, V, BinOp::SubF, up, down);
+                let sum = self.bin(blk, V, BinOp::AddF, up, down);
+                let over = self.un(blk, V, UnOp::Rcp, sum);
+                self.mulf(blk, diff, over)
+            }
+            spv::GLSL_STD_450_ASINH => {
+                let size = self.un(blk, V, UnOp::AbsF, x);
+                let square = self.mulf(blk, x, x);
+                let one = k(self, 1.0);
+                let under = self.bin(blk, V, BinOp::AddF, square, one);
+                let root = self.un(blk, V, UnOp::Sqrt, under);
+                let sum = self.bin(blk, V, BinOp::AddF, size, root);
+                let ln = self.ln(blk, sum);
+                let minus = self.un(blk, V, UnOp::NegF, ln);
+                let zero = k(self, 0.0);
+                let below = (self.func).emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::LtF32, x, zero));
+                self.select(blk, V, below, minus, ln)
+            }
+            spv::GLSL_STD_450_ACOSH => {
+                let square = self.mulf(blk, x, x);
+                let one = k(self, 1.0);
+                let under = self.bin(blk, V, BinOp::SubF, square, one);
+                let root = self.un(blk, V, UnOp::Sqrt, under);
+                let sum = self.bin(blk, V, BinOp::AddF, x, root);
+                self.ln(blk, sum)
+            }
+            spv::GLSL_STD_450_ATANH => {
+                let one = k(self, 1.0);
+                let above = self.bin(blk, V, BinOp::AddF, one, x);
+                let below = self.bin(blk, V, BinOp::SubF, one, x);
+                let over = self.un(blk, V, UnOp::Rcp, below);
+                let ratio = self.mulf(blk, above, over);
+                let ln = self.ln(blk, ratio);
+                let half = k(self, 0.5);
+                self.mulf(blk, ln, half)
+            }
+            _ => return None,
+        })
+    }
+
+    pub(super) fn glsl_composed(
+        &mut self,
+        blk: BlockId,
+        op: u32,
+        args: &[u32],
+    ) -> Result<Option<LoweredVal>, CompileError> {
+        let arg = |this: &mut Self, k: usize| {
+            let id = super::need_op(args, k, "GLSL.std.450")?;
+            this.get_val(blk, id)?.as_components()
+        };
+        let a = arg(self, 0)?;
+        let at = |v: &[Val], k: usize| v[k.min(v.len().saturating_sub(1))];
+        let out: Vec<Val> = match op {
+            spv::GLSL_STD_450_RADIANS
+            | spv::GLSL_STD_450_DEGREES
+            | spv::GLSL_STD_450_TAN
+            | spv::GLSL_STD_450_EXP
+            | spv::GLSL_STD_450_LOG
+            | spv::GLSL_STD_450_SINH
+            | spv::GLSL_STD_450_COSH
+            | spv::GLSL_STD_450_TANH
+            | spv::GLSL_STD_450_ASINH
+            | spv::GLSL_STD_450_ACOSH
+            | spv::GLSL_STD_450_ATANH => {
+                let each = a.iter().map(|&x| self.of_one(blk, op, x));
+                match each.collect::<Option<Vec<Val>>>() {
+                    Some(out) => out,
+                    None => return Ok(None),
+                }
+            }
+            spv::GLSL_STD_450_SSIGN => {
+                let (lo, hi) = (self.emit_const_s(blk, u32::MAX), self.emit_const_s(blk, 1));
+                let mut out = Vec::with_capacity(a.len());
+                for &x in &a {
+                    let least = self.bin(blk, V, BinOp::MaxI, x, lo);
+                    out.push(self.bin(blk, V, BinOp::MinI, least, hi));
+                }
+                out
+            }
+            spv::GLSL_STD_450_STEP => {
+                let x = arg(self, 1)?;
+                let (zero, one) = (self.float(blk, 0.0), self.float(blk, 1.0));
+                let one = self.ensure_vgpr(blk, one);
+                let mut out = Vec::with_capacity(x.len());
+                for (k, &x) in x.iter().enumerate() {
+                    let below = Op::Cmp(CmpOp::LtF32, x, at(&a, k));
+                    let below = self.func.emit(blk, ValInfo::VCC, below);
+                    out.push(self.select(blk, V, below, zero, one));
+                }
+                out
+            }
+            spv::GLSL_STD_450_SMOOTHSTEP => {
+                let (to, x) = (arg(self, 1)?, arg(self, 2)?);
+                let consts = [0.0, 1.0, 2.0, 3.0].map(|k| self.float(blk, k));
+                let [zero, one, two, three] = consts;
+                let mut out = Vec::with_capacity(x.len());
+                for (k, &x) in x.iter().enumerate() {
+                    let (from, to) = (at(&a, k), at(&to, k));
+                    let span = self.bin(blk, V, BinOp::SubF, to, from);
+                    let over = self.un(blk, V, UnOp::Rcp, span);
+                    let along = self.bin(blk, V, BinOp::SubF, x, from);
+                    let t = self.mulf(blk, along, over);
+                    let t = self.bin(blk, V, BinOp::MaxF, t, zero);
+                    let t = self.bin(blk, V, BinOp::MinF, t, one);
+                    let twice = self.mulf(blk, two, t);
+                    let rest = self.bin(blk, V, BinOp::SubF, three, twice);
+                    let square = self.mulf(blk, t, t);
+                    out.push(self.mulf(blk, square, rest));
+                }
+                out
+            }
+            spv::GLSL_STD_450_LENGTH => Vec::from([self.length(blk, &a)?]),
+            spv::GLSL_STD_450_DISTANCE => {
+                let b = arg(self, 1)?;
+                let apart = self.each2(blk, BinOp::SubF, &a, &b);
+                Vec::from([self.length(blk, &apart)?])
+            }
+            spv::GLSL_STD_450_NORMALIZE => {
+                let square = self.sum_of_products(blk, a.iter().copied().zip(a.iter().copied()))?;
+                let over = self.un(blk, V, UnOp::Rsq, square);
+                a.iter().map(|&x| self.mulf(blk, x, over)).collect()
+            }
+            spv::GLSL_STD_450_CROSS => {
+                let b = arg(self, 1)?;
+                if a.len() != 3 || b.len() != 3 {
+                    return Err(CompileError::new("a cross product of what is no 3-vector"));
+                }
+                let mut out = Vec::with_capacity(3);
+                for k in 0..3 {
+                    let (i, j) = ((k + 1) % 3, (k + 2) % 3);
+                    let left = self.mulf(blk, a[i], b[j]);
+                    let right = self.mulf(blk, a[j], b[i]);
+                    out.push(self.bin(blk, V, BinOp::SubF, left, right));
+                }
+                out
+            }
+            spv::GLSL_STD_450_FACEFORWARD => {
+                let (i, nref) = (arg(self, 1)?, arg(self, 2)?);
+                let facing = self.sum_of_products(blk, nref.into_iter().zip(i))?;
+                let zero = self.float(blk, 0.0);
+                let opposed = Op::Cmp(CmpOp::LtF32, facing, zero);
+                let opposed = self.func.emit(blk, ValInfo::VCC, opposed);
+                let mut out = Vec::with_capacity(a.len());
+                for &n in &a {
+                    let turned = self.un(blk, V, UnOp::NegF, n);
+                    let n = self.ensure_vgpr(blk, n);
+                    out.push(self.select(blk, V, opposed, n, turned));
+                }
+                out
+            }
+            spv::GLSL_STD_450_REFLECT => {
+                let n = arg(self, 1)?;
+                let along = self.sum_of_products(blk, n.iter().copied().zip(a.iter().copied()))?;
+                let twice = self.bin(blk, V, BinOp::AddF, along, along);
+                let mut out = Vec::with_capacity(a.len());
+                for (&i, &n) in a.iter().zip(&n) {
+                    let back = self.mulf(blk, twice, n);
+                    out.push(self.bin(blk, V, BinOp::SubF, i, back));
+                }
+                out
+            }
+            spv::GLSL_STD_450_REFRACT => {
+                let (n, eta) = (arg(self, 1)?, arg(self, 2)?);
+                let eta = at(&eta, 0);
+                let d = self.sum_of_products(blk, n.iter().copied().zip(a.iter().copied()))?;
+                let (zero, one) = (self.float(blk, 0.0), self.float(blk, 1.0));
+                let dd = self.mulf(blk, d, d);
+                let rest = self.bin(blk, V, BinOp::SubF, one, dd);
+                let ee = self.mulf(blk, eta, eta);
+                let lost = self.mulf(blk, ee, rest);
+                let k = self.bin(blk, V, BinOp::SubF, one, lost);
+                let none = self
+                    .func
+                    .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::LtF32, k, zero));
+                let root = self.un(blk, V, UnOp::Sqrt, k);
+                let ed = self.mulf(blk, eta, d);
+                let along = self.bin(blk, V, BinOp::AddF, ed, root);
+                let mut out = Vec::with_capacity(a.len());
+                for (&i, &n) in a.iter().zip(&n) {
+                    let through = self.mulf(blk, eta, i);
+                    let back = self.mulf(blk, along, n);
+                    let bent = self.bin(blk, V, BinOp::SubF, through, back);
+                    out.push(self.select(blk, V, none, zero, bent));
+                }
+                out
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(LoweredVal::from_components(out)))
+    }
+
+    fn each2(&mut self, blk: BlockId, op: BinOp, a: &[Val], b: &[Val]) -> Vec<Val> {
+        let pairs = a.iter().zip(b);
+        pairs.map(|(&x, &y)| self.bin(blk, V, op, x, y)).collect()
+    }
+
+    fn length(&mut self, blk: BlockId, v: &[Val]) -> Result<Val, CompileError> {
+        if let [x] = *v {
+            return Ok(self.un(blk, V, UnOp::AbsF, x));
+        }
+        let square = self.sum_of_products(blk, v.iter().copied().zip(v.iter().copied()))?;
+        Ok(self.un(blk, V, UnOp::Sqrt, square))
+    }
+
+    pub(super) fn lower_wide(
+        &mut self,
+        blk: BlockId,
+        op: u16,
+        operands: &[u32],
+    ) -> Result<LoweredVal, CompileError> {
+        let operand = |this: &mut Self, k: usize| {
+            let id = super::need_op(operands, k, "a wide integer operation")?;
+            this.get_val(blk, id)?.as_components()
+        };
+        let (a, b) = (operand(self, 0)?, operand(self, 1)?);
+        let (mut low, mut high) = (Vec::new(), Vec::new());
+        for (&a, &b) in a.iter().zip(&b) {
+            let (l, h) = match op {
+                spv::OPIADDCARRY => {
+                    let sum = self.bin(blk, V, BinOp::Add, a, b);
+                    let wrapped = Op::Cmp(CmpOp::LtU32, sum, a);
+                    (sum, self.func.emit(blk, ValInfo::VCC, wrapped))
+                }
+                spv::OPISUBBORROW => {
+                    let diff = self.bin(blk, V, BinOp::Sub, a, b);
+                    let borrows = Op::Cmp(CmpOp::LtU32, a, b);
+                    (diff, self.func.emit(blk, ValInfo::VCC, borrows))
+                }
+                spv::OPUMULEXTENDED => (
+                    self.bin(blk, V, BinOp::Mul, a, b),
+                    self.bin(blk, V, BinOp::MulHiU, a, b),
+                ),
+                _ => (
+                    self.bin(blk, V, BinOp::Mul, a, b),
+                    self.bin(blk, V, BinOp::MulHiI, a, b),
+                ),
+            };
+            low.push(l);
+            high.push(self.ensure_vgpr(blk, h));
+        }
+        low.extend(high);
+        Ok(LoweredVal::from_components(low))
+    }
+}
