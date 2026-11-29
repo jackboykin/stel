@@ -88,8 +88,6 @@
         pkgs.clang-tools
         # lake, at the Lean toolchain proofs/lean-toolchain names.
         pkgs.elan
-        # flock, for the lock on lake's packages that proofs/build.sh takes.
-        pkgs.util-linux
       ];
       # scripts/gate.sh enters this shell unless it is already inside it.
       STEL_SHELL = "1";

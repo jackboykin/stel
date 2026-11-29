@@ -39,6 +39,9 @@ mutants = [
     if any(re.search(o, m["name"]) for o in owners) and re.search(narrow, m["name"])
 ]
 run(["git", "worktree", "add", "--detach", "--force", str(scratch), "HEAD"], root)
+# The scratch checkout borrows this one's lake packages, mathlib's 7 GB among them.
+(scratch / "proofs/.lake").mkdir()
+(scratch / "proofs/.lake/packages").symlink_to(root / "proofs/.lake/packages")
 bad = 0
 for m in mutants:
     run(["git", "checkout", "-q", "--", "core", "proofs"], scratch)
