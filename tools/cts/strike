@@ -1,0 +1,10 @@
+#!/bin/sh
+# Strike from model.csv the cases the last tools/cts/run found passing:
+#   tools/cts/strike
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+last=$here/../../target/cts/model/failures.csv
+sed -n 's/,UnexpectedImprovement.*/,Fail/p' "$last" > "$last.struck"
+grep -vxFf "$last.struck" "$here/model.csv" > "$last.kept" || [ $? = 1 ]
+cp "$last.kept" "$here/model.csv"
+echo "struck $(wc -l < "$last.struck"), $(wc -l < "$here/model.csv") left"

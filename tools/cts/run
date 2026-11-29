@@ -9,7 +9,8 @@
 # instead, for what the driver says of them.
 #
 # A case that fails must be in model.csv, and a case in model.csv must
-# fail: the list only shrinks. What failed, and each failure's log, is
+# fail: the list only shrinks, and tools/cts/strike takes out of it what
+# the last run found passing. What failed, and each failure's log, is
 # under target/cts/model. The unproven entries are on: the suite judges
 # what is built.
 set -eu
