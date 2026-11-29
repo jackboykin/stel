@@ -1,5 +1,6 @@
 //! What the driver advertises: the api version, every extension and every
 //! feature, each marked by whether it has been exercised on the card.
+//! The version is not stated but counted: the highest that lacks nothing.
 //!
 //! An entry is advertised when it works. `Proven` ones are always shown;
 //! `Unproven` ones are built but have not run on the card, and are shown
@@ -9,24 +10,26 @@
 use core::ffi::{CStr, c_void};
 use std::sync::OnceLock;
 
+use super::icd::has_command;
 use super::vk_defs::{
-    CORE_FEATURES, FEATURE_STRUCTS, Feature, VK_ERROR_EXTENSION_NOT_PRESENT,
-    VK_ERROR_FEATURE_NOT_PRESENT, VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME,
-    VK_EXT_CUSTOM_BORDER_COLOR_SPEC_VERSION, VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME,
-    VK_EXT_DEPTH_CLIP_ENABLE_SPEC_VERSION, VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME,
-    VK_EXT_EXTENDED_DYNAMIC_STATE_SPEC_VERSION, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME,
-    VK_EXT_EXTERNAL_MEMORY_DMA_BUF_SPEC_VERSION, VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME,
-    VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_SPEC_VERSION, VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME,
-    VK_EXT_LINE_RASTERIZATION_SPEC_VERSION, VK_EXT_PHYSICAL_DEVICE_DRM_EXTENSION_NAME,
-    VK_EXT_PHYSICAL_DEVICE_DRM_SPEC_VERSION, VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME,
-    VK_EXT_QUEUE_FAMILY_FOREIGN_SPEC_VERSION, VK_EXT_ROBUSTNESS_2_EXTENSION_NAME,
-    VK_EXT_ROBUSTNESS_2_SPEC_VERSION, VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME,
-    VK_EXT_SCALAR_BLOCK_LAYOUT_SPEC_VERSION, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME,
-    VK_EXT_SWAPCHAIN_COLOR_SPACE_SPEC_VERSION, VK_KHR_BIND_MEMORY_2_EXTENSION_NAME,
-    VK_KHR_BIND_MEMORY_2_SPEC_VERSION, VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME,
-    VK_KHR_CREATE_RENDERPASS_2_SPEC_VERSION, VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME,
-    VK_KHR_DEDICATED_ALLOCATION_SPEC_VERSION, VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME,
-    VK_KHR_DEPTH_STENCIL_RESOLVE_SPEC_VERSION, VK_KHR_DESCRIPTOR_UPDATE_TEMPLATE_EXTENSION_NAME,
+    CORE_FEATURES, FEATURE_STRUCTS, Feature, MANDATES, Mandate, REQUIRES, Term,
+    VK_ERROR_EXTENSION_NOT_PRESENT, VK_ERROR_FEATURE_NOT_PRESENT,
+    VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME, VK_EXT_CUSTOM_BORDER_COLOR_SPEC_VERSION,
+    VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME, VK_EXT_DEPTH_CLIP_ENABLE_SPEC_VERSION,
+    VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME, VK_EXT_EXTENDED_DYNAMIC_STATE_SPEC_VERSION,
+    VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_SPEC_VERSION,
+    VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME, VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_SPEC_VERSION,
+    VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME, VK_EXT_LINE_RASTERIZATION_SPEC_VERSION,
+    VK_EXT_PHYSICAL_DEVICE_DRM_EXTENSION_NAME, VK_EXT_PHYSICAL_DEVICE_DRM_SPEC_VERSION,
+    VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME, VK_EXT_QUEUE_FAMILY_FOREIGN_SPEC_VERSION,
+    VK_EXT_ROBUSTNESS_2_EXTENSION_NAME, VK_EXT_ROBUSTNESS_2_SPEC_VERSION,
+    VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME, VK_EXT_SCALAR_BLOCK_LAYOUT_SPEC_VERSION,
+    VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME, VK_EXT_SWAPCHAIN_COLOR_SPACE_SPEC_VERSION,
+    VK_KHR_BIND_MEMORY_2_EXTENSION_NAME, VK_KHR_BIND_MEMORY_2_SPEC_VERSION,
+    VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME, VK_KHR_CREATE_RENDERPASS_2_SPEC_VERSION,
+    VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME, VK_KHR_DEDICATED_ALLOCATION_SPEC_VERSION,
+    VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME, VK_KHR_DEPTH_STENCIL_RESOLVE_SPEC_VERSION,
+    VK_KHR_DESCRIPTOR_UPDATE_TEMPLATE_EXTENSION_NAME,
     VK_KHR_DESCRIPTOR_UPDATE_TEMPLATE_SPEC_VERSION, VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME,
     VK_KHR_DYNAMIC_RENDERING_SPEC_VERSION, VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME,
     VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_SPEC_VERSION, VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME,
@@ -64,21 +67,61 @@ pub(crate) fn shown(status: Status) -> bool {
     status == Proven || *UNPROVEN.get_or_init(|| std::env::var_os("STEL_UNPROVEN").is_some())
 }
 
-/// Vulkan 1.1 once its commands exist; it requires `MULTIVIEW`.
-const VULKAN_1_1: Status = Unproven;
-
 const MULTIVIEW: Status = Proven;
 /// Lines in a mode the pipeline names.
 const LINES: Status = Proven;
 /// Samplers with border colours of their own.
 const BORDERS: Status = Proven;
 
+const REST: [Option<Status>; 5] = [Some(Proven), Some(Unproven), None, None, None];
+
+fn minor(shown: &dyn Fn(Status) -> bool) -> u32 {
+    let whole = |&m: &usize| REST[m].is_some_and(shown) && lacking(m, shown).is_empty();
+    ((0..REST.len()).take_while(whole).count() as u32).saturating_sub(1)
+}
+
 pub(crate) fn api_version() -> u32 {
-    if shown(VULKAN_1_1) {
-        (1 << 22) | (1 << 12)
-    } else {
-        1 << 22
-    }
+    static MINOR: OnceLock<u32> = OnceLock::new();
+    (1 << 22) | (*MINOR.get_or_init(|| minor(&shown)) << 12)
+}
+
+/// What version 1.`minor` asks for that is not there, among what `shown`
+/// shows: each of its commands with no entry point, then each feature it
+/// makes mandatory and the driver does not offer. Layer enumeration is the
+/// loader's own (`LoaderDriverInterface.md`).
+fn lacking(minor: usize, shown: &dyn Fn(Status) -> bool) -> Vec<String> {
+    let by = format!("VK_VERSION_1_{minor}");
+    let own = REQUIRES.iter().filter(|r| r.by == by);
+    let commands = own.flat_map(|r| {
+        let loaders = |n: &str| n.ends_with("LayerProperties");
+        let instance = r.instance.iter();
+        let instance = instance.filter(move |n| !loaders(n) && !has_command(n, false));
+        instance.chain(r.device.iter().filter(|n| !has_command(n, true)))
+    });
+    let commands = commands.map(|n| (*n).to_owned());
+    commands.chain(unmet(&by, shown)).collect()
+}
+
+fn unmet(by: &str, shown: &dyn Fn(Status) -> bool) -> Vec<String> {
+    let offered = |f: &Feature| STATUS[*f as usize].is_some_and(shown);
+    let extension = |name: &str| {
+        let mut all = INSTANCE_EXTENSIONS.iter().chain(DEVICE_EXTENSIONS);
+        all.any(|e| shown(e.status) && e.name.to_bytes() == name.as_bytes())
+    };
+    let holds = |t: &Term| match *t {
+        Term::Extension(name) => extension(name),
+        Term::Feature(f) => offered(&f),
+    };
+    let asked = |m: &&Mandate| m.by == by && (m.when.is_empty() || m.when.iter().any(holds));
+    let unmet = MANDATES
+        .iter()
+        .filter(asked)
+        .filter(|m| !m.any.iter().any(offered));
+    let named = |m: &Mandate| {
+        let names: Vec<String> = m.any.iter().map(|f| format!("{f:?}")).collect();
+        names.join(" or ")
+    };
+    unmet.map(named).collect()
 }
 
 pub(crate) struct Extension {
@@ -349,7 +392,7 @@ const FEATURES: &[(Feature, Status)] = &[
     (Feature::multiview, MULTIVIEW),
 ];
 
-const OFFERED: [Option<Status>; Feature::COUNT] = {
+const STATUS: [Option<Status>; Feature::COUNT] = {
     let mut by_feature = [None; Feature::COUNT];
     let mut k = 0;
     while k < FEATURES.len() {
@@ -362,7 +405,7 @@ const OFFERED: [Option<Status>; Feature::COUNT] = {
 };
 
 pub(crate) fn offers(feature: Feature) -> bool {
-    OFFERED[feature as usize].is_some_and(shown)
+    STATUS[feature as usize].is_some_and(shown)
 }
 
 /// Write whether each of `members` is offered, in order.
@@ -449,18 +492,15 @@ pub(crate) unsafe fn refusal(info: &VkDeviceCreateInfo) -> Option<(VkResult, Str
 
 #[cfg(test)]
 mod tests {
-    use core::ffi::c_char;
-
     use super::*;
     use crate::vk_defs::{
-        EXTENSION_DEPENDS, REQUIRES, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
+        EXTENSION_DEPENDS, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
         VkPhysicalDeviceTimelineSemaphoreFeatures, VkPhysicalDeviceVulkan12Features,
     };
 
     fn advertised(shown: impl Fn(Status) -> bool) -> Vec<String> {
-        let minor = if shown(VULKAN_1_1) { 1 } else { 0 };
-        let versions = (0..=minor).map(|m| format!("VK_VERSION_1_{m}"));
+        let versions = (0..=minor(&shown)).map(|m| format!("VK_VERSION_1_{m}"));
         let exts = INSTANCE_EXTENSIONS
             .iter()
             .chain(DEVICE_EXTENSIONS)
@@ -497,52 +537,146 @@ mod tests {
         e.is_empty() || expr(&mut s, have)
     }
 
-    fn resolves(device: bool, name: &str) -> bool {
-        let c = std::ffi::CString::new(name).unwrap();
-        let p: *const c_char = c.as_ptr();
-        // SAFETY: lookups by a nul-terminated name read no handle.
-        let f = unsafe {
-            if device {
-                super::super::icd::get_device_proc_addr(core::ptr::null_mut(), p)
-            } else {
-                super::super::icd::get_instance_proc_addr(core::ptr::null_mut(), p)
-            }
-        };
-        !f.is_null()
+    #[test]
+    fn a_version_is_advertised_once_nothing_of_it_is_lacking() {
+        assert_eq!((minor(&|s| s == Proven), minor(&|_| true)), (0, 1));
+        let built: [Vec<String>; REST.len()] = core::array::from_fn(|m| lacking(m, &|_| true));
+        assert_eq!(built, LACKING.map(|names| names.to_vec()));
     }
 
-    /// Every command of a version or extension the driver may advertise
-    /// resolves, so no application calls through a null pointer. Layer
-    /// enumeration is the loader's own (`LoaderDriverInterface.md`).
+    const LACKING: [&[&str]; REST.len()] = [
+        &[],
+        &[],
+        &[
+            "vkResetQueryPool",
+            "vkGetBufferOpaqueCaptureAddress",
+            "vkGetDeviceMemoryOpaqueCaptureAddress",
+            "vkCmdDrawIndirectCount",
+            "vkCmdDrawIndexedIndirectCount",
+            "subgroupBroadcastDynamicId",
+            "imagelessFramebuffer",
+            "uniformBufferStandardLayout",
+            "shaderSubgroupExtendedTypes",
+            "separateDepthStencilLayouts",
+            "hostQueryReset",
+        ],
+        &[
+            "vkGetPhysicalDeviceToolProperties",
+            "vkCreatePrivateDataSlot",
+            "vkDestroyPrivateDataSlot",
+            "vkSetPrivateData",
+            "vkGetPrivateData",
+            "vkCmdPipelineBarrier2",
+            "vkCmdWriteTimestamp2",
+            "vkQueueSubmit2",
+            "vkCmdCopyBuffer2",
+            "vkCmdCopyImage2",
+            "vkCmdCopyBufferToImage2",
+            "vkCmdCopyImageToBuffer2",
+            "vkGetDeviceBufferMemoryRequirements",
+            "vkGetDeviceImageMemoryRequirements",
+            "vkGetDeviceImageSparseMemoryRequirements",
+            "vkCmdSetEvent2",
+            "vkCmdResetEvent2",
+            "vkCmdWaitEvents2",
+            "vkCmdBlitImage2",
+            "vkCmdResolveImage2",
+            "vkCmdSetRasterizerDiscardEnable",
+            "vkCmdSetDepthBiasEnable",
+            "vkCmdSetPrimitiveRestartEnable",
+            "shaderTerminateInvocation",
+            "shaderDemoteToHelperInvocation",
+            "privateData",
+            "pipelineCreationCacheControl",
+            "synchronization2",
+            "shaderZeroInitializeWorkgroupMemory",
+            "robustImageAccess",
+            "subgroupSizeControl",
+            "computeFullSubgroups",
+            "shaderIntegerDotProduct",
+            "maintenance4",
+            "vulkanMemoryModel",
+            "vulkanMemoryModelDeviceScope",
+            "inlineUniformBlock",
+            "bufferDeviceAddress",
+        ],
+        &[
+            "vkMapMemory2",
+            "vkUnmapMemory2",
+            "vkCopyMemoryToImage",
+            "vkCopyImageToMemory",
+            "vkCopyImageToImage",
+            "vkTransitionImageLayout",
+            "vkCmdPushDescriptorSet",
+            "vkCmdPushDescriptorSetWithTemplate",
+            "vkCmdBindDescriptorSets2",
+            "vkCmdPushConstants2",
+            "vkCmdPushDescriptorSet2",
+            "vkCmdPushDescriptorSetWithTemplate2",
+            "vkCmdSetLineStipple",
+            "vkCmdSetRenderingAttachmentLocations",
+            "vkCmdSetRenderingInputAttachmentIndices",
+            "imageCubeArray",
+            "sampleRateShading",
+            "samplerAnisotropy",
+            "fragmentStoresAndAtomics",
+            "shaderStorageImageExtendedFormats",
+            "shaderUniformBufferArrayDynamicIndexing",
+            "shaderSampledImageArrayDynamicIndexing",
+            "shaderStorageBufferArrayDynamicIndexing",
+            "shaderStorageImageArrayDynamicIndexing",
+            "shaderImageGatherExtended",
+            "shaderInt16",
+            "largePoints",
+            "samplerYcbcrConversion",
+            "storageBuffer16BitAccess",
+            "variablePointers",
+            "variablePointersStorageBuffer",
+            "samplerMirrorClampToEdge",
+            "shaderUniformTexelBufferArrayDynamicIndexing",
+            "shaderStorageTexelBufferArrayDynamicIndexing",
+            "shaderInt8",
+            "storageBuffer8BitAccess",
+            "globalPriorityQuery",
+            "shaderSubgroupRotate",
+            "shaderSubgroupRotateClustered",
+            "shaderFloatControls2",
+            "shaderExpectAssume",
+            "vertexAttributeInstanceRateDivisor",
+            "indexTypeUint8",
+            "pushDescriptor",
+            "dynamicRenderingLocalRead",
+            "maintenance6",
+            "pipelineRobustness",
+        ],
+    ];
+
     #[test]
-    fn every_advertised_command_resolves() {
+    fn every_advertised_extensions_command_resolves() {
         let have = advertised(|_| true);
-        let mut missing = Vec::new();
+        let mut missing: Vec<&str> = Vec::new();
         for r in REQUIRES {
-            if !have.iter().any(|h| h == r.by) || !holds(r.depends, &have) {
+            if r.by.starts_with("VK_VERSION") || !have.iter().any(|h| h == r.by) {
                 continue;
             }
-            let loader = |n: &&&str| !n.ends_with("LayerProperties");
-            for &n in r.instance.iter().filter(loader) {
-                if !resolves(false, n) {
-                    missing.push(n);
-                }
+            if !holds(r.depends, &have) {
+                continue;
             }
-            for &n in r.device {
-                if !resolves(true, n) {
-                    missing.push(n);
-                }
-            }
+            missing.extend(r.instance.iter().filter(|n| !has_command(n, false)));
+            missing.extend(r.device.iter().filter(|n| !has_command(n, true)));
         }
         assert!(missing.is_empty(), "no entry point: {missing:?}");
     }
 
     #[test]
-    fn every_advertised_extension_has_its_dependencies() {
-        for have in [advertised(|s| s == Proven), advertised(|_| true)] {
+    fn every_advertised_extension_has_what_it_needs() {
+        let views: [&dyn Fn(Status) -> bool; 2] = [&|s| s == Proven, &|_| true];
+        for shown in views {
+            let have = advertised(shown);
             for (name, depends) in EXTENSION_DEPENDS {
                 if have.iter().any(|h| h == name) {
                     assert!(holds(depends, &have), "{name} needs {depends}");
+                    assert_eq!(unmet(name, shown), [""; 0], "{name} makes them mandatory");
                 }
             }
         }

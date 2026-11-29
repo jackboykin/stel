@@ -15,8 +15,7 @@ type Void = *const c_void;
 /// vk.xml's does not compile.
 macro_rules! table {
     ($fn_name:ident { $($pfn:ident => $f:path),* $(,)? }) => {
-        fn $fn_name(name: &CStr) -> Option<Void> {
-            let name = name.to_bytes();
+        fn $fn_name(name: &[u8]) -> Option<Void> {
             $(
                 if name == &stringify!($pfn).as_bytes()[4..] {
                     let f: vk_defs::$pfn = $f;
@@ -294,12 +293,17 @@ table!(device_command {
     PFN_vkGetDeviceGroupSurfacePresentModesKHR => surface::get_device_group_surface_present_modes,
 });
 
-fn lookup(table: fn(&CStr) -> Option<Void>, name: *const c_char) -> Option<Void> {
+fn lookup(table: fn(&[u8]) -> Option<Void>, name: *const c_char) -> Option<Void> {
     if name.is_null() {
         return None;
     }
     // SAFETY: the loader passes a nul-terminated name.
-    table(unsafe { CStr::from_ptr(name) })
+    table(unsafe { CStr::from_ptr(name) }.to_bytes())
+}
+
+pub(crate) fn has_command(name: &str, device: bool) -> bool {
+    let name = name.as_bytes();
+    device_command(name).is_some() || (!device && instance_command(name).is_some())
 }
 
 pub(crate) unsafe extern "system" fn get_instance_proc_addr(
