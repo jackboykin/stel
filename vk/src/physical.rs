@@ -6,6 +6,7 @@ use stel_core::gc::v12_0_cb::ColorEncoding;
 use stel_core::gc::v12_0_cb_defs::{Z_16, Z_32_FLOAT};
 use stel_core::gc::v12_0_surface::MAX_SIDE;
 use stel_core::mem::BLOCK_SIZE;
+use stel_core::vm::VA_WINDOW_BYTES;
 
 use super::format_caps_defs::caps;
 use super::format_defs::{Format, format};
@@ -278,7 +279,9 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
                 let mut v: VkPhysicalDeviceMaintenance3Properties = core::mem::zeroed();
                 // A set's slots are 32 bytes, addressed by 32-bit offsets.
                 v.maxPerSetDescriptors = u32::MAX / 32;
-                v.maxMemoryAllocationSize = p.vram_size_bytes;
+                // An allocation is one mapping; how much the card holds is
+                // the heap's to say.
+                v.maxMemoryAllocationSize = VA_WINDOW_BYTES;
                 put(s, v);
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES => {
@@ -559,7 +562,7 @@ pub(crate) unsafe extern "system" fn enumerate_device_extension_properties(
 }
 
 pub(crate) unsafe extern "system" fn get_image_format_properties(
-    h: VkPhysicalDevice,
+    _h: VkPhysicalDevice,
     format: VkFormat,
     ty: VkImageType,
     tiling: VkImageTiling,
@@ -567,12 +570,7 @@ pub(crate) unsafe extern "system" fn get_image_format_properties(
     flags: VkImageCreateFlags,
     out: *mut VkImageFormatProperties,
 ) -> VkResult {
-    // SAFETY: this driver's physical device.
-    let vram = unsafe { dispatchable::<PhysicalDevice>(h) }
-        .shared
-        .props
-        .vram_size_bytes;
-    let props = image_format_properties(format, ty, tiling, usage, flags, vram);
+    let props = image_format_properties(format, ty, tiling, usage, flags);
     // SAFETY: valid out pointer. A combination not supported reads as all
     // zeros, as Vulkan requires.
     unsafe { *out = props.unwrap_or(core::mem::zeroed()) };
@@ -588,7 +586,6 @@ pub(crate) fn image_format_properties(
     tiling: VkImageTiling,
     usage: VkImageUsageFlags,
     flags: VkImageCreateFlags,
-    vram: u64,
 ) -> Option<VkImageFormatProperties> {
     let props = format_features(format);
     let features = if tiling == VK_IMAGE_TILING_LINEAR {
@@ -655,7 +652,8 @@ pub(crate) fn image_format_properties(
         maxArrayLayers: layers,
         // Multisampled images lay out, but neither render nor sample yet.
         sampleCounts: VK_SAMPLE_COUNT_1_BIT,
-        maxResourceSize: vram,
+        // An image is bound whole to one allocation, which is one mapping.
+        maxResourceSize: VA_WINDOW_BYTES,
     })
 }
 

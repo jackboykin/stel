@@ -25,6 +25,8 @@ const GFX12_MTYPE_SHIFT: u64 = 54;
 /// reused, so the tables stay within the window's.
 const VA_WINDOW_BLOCKS: usize = MAX_BLOCKS;
 
+pub const VA_WINDOW_BYTES: u64 = VA_WINDOW_BLOCKS as u64 * BLOCK_SIZE;
+
 /// Page-table pages an address space can need: the root, the PDB1 pages
 /// and the PDB0 pages (each 1 GiB of 2 MiB entries) the window spans, one
 /// more of each where the window is not aligned to them.
@@ -150,7 +152,7 @@ impl AddressSpace {
         // is ever taken back.
         unsafe {
             core::ptr::write_bytes(ptr, 0, 1);
-            (*ptr).va.init(VA_WINDOW_BLOCKS as u64 * BLOCK_SIZE)?;
+            (*ptr).va.init(VA_WINDOW_BYTES)?;
             let [root, proc_ctx] = carver.alloc_pages(vram)?;
             (&raw mut (*ptr).pasid).write(pasid);
             (&raw mut (*ptr).root).write(root);

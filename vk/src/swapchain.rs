@@ -72,7 +72,6 @@ impl Drop for Swapchain {
 fn refusal(
     info: &VkSwapchainCreateInfoKHR,
     offered: &[VkSurfaceFormatKHR],
-    vram: u64,
 ) -> Option<&'static str> {
     let VkExtent2D { width, height } = info.imageExtent;
     let side = super::physical::max_extent();
@@ -88,7 +87,7 @@ fn refusal(
         || height > side
     {
         Some("the extent or layers are beyond the surface's")
-    } else if info.imageUsage & !surface::usage(vram) != 0 {
+    } else if info.imageUsage & !surface::usage() != 0 {
         Some("a usage is not offered")
     } else if info.preTransform != VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR {
         Some("only the identity transform is offered")
@@ -214,8 +213,7 @@ pub(crate) unsafe extern "system" fn create_swapchain(
             Ok(conn) => surface::formats(&conn),
             Err(r) => return r,
         };
-        let vram = dispatchable::<Device>(h).shared.props.vram_size_bytes;
-        if let Some(why) = refusal(info, &offered, vram) {
+        if let Some(why) = refusal(info, &offered) {
             let asked = (info.imageFormat, info.imageColorSpace);
             let offered: Vec<_> = offered.iter().map(|f| (f.format, f.colorSpace)).collect();
             eprintln!(

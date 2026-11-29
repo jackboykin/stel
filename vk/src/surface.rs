@@ -2,8 +2,8 @@ use core::ffi::c_void;
 use std::sync::{Mutex, MutexGuard};
 
 use super::advert;
-use super::handle::{dispatchable, drop_handle, enumerate, handle, new_handle};
-use super::physical::{PhysicalDevice, image_format_properties, max_extent};
+use super::handle::{drop_handle, enumerate, handle, new_handle};
+use super::physical::{image_format_properties, max_extent};
 use super::vk_defs::{
     VK_COLOR_SPACE_PASS_THROUGH_EXT, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,
     VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
@@ -131,7 +131,7 @@ pub(crate) const COMPOSITE_ALPHA: VkCompositeAlphaFlagsKHR =
 
 /// The usages a swapchain image may have: a swapchain image is a linear
 /// image, so those every format's linear image takes.
-pub(crate) fn usage(vram: u64) -> VkImageUsageFlags {
+pub(crate) fn usage() -> VkImageUsageFlags {
     [
         VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
         VK_IMAGE_USAGE_TRANSFER_DST_BIT,
@@ -143,15 +143,8 @@ pub(crate) fn usage(vram: u64) -> VkImageUsageFlags {
     .into_iter()
     .filter(|&u| {
         FORMATS.iter().all(|s| {
-            image_format_properties(
-                s.format,
-                VK_IMAGE_TYPE_2D,
-                VK_IMAGE_TILING_LINEAR,
-                u,
-                0,
-                vram,
-            )
-            .is_some()
+            image_format_properties(s.format, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_LINEAR, u, 0)
+                .is_some()
         })
     })
     .fold(0, |all, u| all | u)
@@ -159,7 +152,7 @@ pub(crate) fn usage(vram: u64) -> VkImageUsageFlags {
 
 /// What a swapchain may be: the size is the swapchain's own, as on
 /// wayland the surface takes the size of what is shown on it.
-fn capabilities(vram: u64) -> VkSurfaceCapabilitiesKHR {
+fn capabilities() -> VkSurfaceCapabilitiesKHR {
     let side = max_extent();
     VkSurfaceCapabilitiesKHR {
         minImageCount: MIN_IMAGES,
@@ -180,18 +173,8 @@ fn capabilities(vram: u64) -> VkSurfaceCapabilitiesKHR {
         supportedTransforms: VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR,
         currentTransform: VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR,
         supportedCompositeAlpha: COMPOSITE_ALPHA,
-        supportedUsageFlags: usage(vram),
+        supportedUsageFlags: usage(),
     }
-}
-
-/// # Safety
-/// `h` is this driver's physical device.
-pub(crate) unsafe fn vram(h: VkPhysicalDevice) -> u64 {
-    // SAFETY: per the contract above.
-    unsafe { dispatchable::<PhysicalDevice>(h) }
-        .shared
-        .props
-        .vram_size_bytes
 }
 
 pub(crate) unsafe extern "system" fn create_wayland_surface(
@@ -246,16 +229,16 @@ pub(crate) unsafe extern "system" fn get_surface_support(
 }
 
 pub(crate) unsafe extern "system" fn get_surface_capabilities(
-    p: VkPhysicalDevice,
+    _p: VkPhysicalDevice,
     s: VkSurfaceKHR,
     out: *mut VkSurfaceCapabilitiesKHR,
 ) -> VkResult {
-    // SAFETY: this driver's objects; a valid out pointer.
+    // SAFETY: this driver's surface; a valid out pointer.
     unsafe {
         if let Err(r) = handle::<Surface>(s).conn() {
             return r;
         }
-        *out = capabilities(vram(p));
+        *out = capabilities();
     }
     VK_SUCCESS
 }
