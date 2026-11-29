@@ -11,8 +11,9 @@
 //!   `stel-drm fault`   - submit a faulting IB (unmapped VA) and observe behavior
 //!   `stel-drm hang`    - work that moves slowly stands, work held in a wait
 //!                        ends the card, which recovers
-//!   `stel-drm flip`    - a painted surface and the firmware's flipped on the
-//!                        lit pipe, each flip's event once the pipe shows it
+//!   `stel-drm flip [seconds]` - a painted surface and the firmware's flipped on the
+//!                        lit pipe, each flip's event once the pipe shows it; then
+//!                        each painting held for the seconds, for a person to see
 
 use std::mem::zeroed;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -1236,7 +1237,7 @@ const BARS: [u32; 8] = [
 /// On the pipe the firmware lit, two painted surfaces flipped in turn,
 /// each flip's event once the pipe shows its surface, a frame after the
 /// last; then both removed, which shows the firmware's surface again.
-fn stage_flip() -> Result<(), String> {
+fn stage_flip(hold: Duration) -> Result<(), String> {
     let (node, mut card) = primary_node()?;
     let fd = card.raw_fd();
     let crtc = first_crtc(fd)?;
@@ -1302,6 +1303,16 @@ fn stage_flip() -> Result<(), String> {
         let now = Instant::now();
         gaps.push(now - last);
         last = now;
+    }
+    if !hold.is_zero() {
+        for (i, (fb, _)) in surfaces.iter().enumerate() {
+            page_flip(fd, crtc, *fb, FLIPS + i)?;
+            println!(
+                "flip: holding the bars that begin {} for {hold:?}",
+                if i == 0 { "white" } else { "black" }
+            );
+            thread::sleep(hold);
+        }
     }
     for (fb, mem) in surfaces {
         let mut rm = fb;
@@ -1426,9 +1437,12 @@ fn main() -> ExitCode {
         }
         Some("fault") => stage_fault(),
         Some("hang") => stage_hang(),
-        Some("flip") => stage_flip(),
+        Some("flip") => {
+            let seconds = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(0);
+            stage_flip(Duration::from_secs(seconds))
+        }
         _ => {
-            eprintln!("usage: stel-drm <open|hostile|unplug [pci]|fault|hang|flip>");
+            eprintln!("usage: stel-drm <open|hostile|unplug [pci]|fault|hang|flip [seconds]>");
             return ExitCode::FAILURE;
         }
     };

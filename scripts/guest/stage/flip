@@ -2,5 +2,5 @@
 # flipped in turn, each flip's event arriving once the pipe shows its
 # surface, a frame after the last; removing them shows the firmware's again.
 with-stel sh -c '
-  /bin/stel-drm flip || exit 1
+  /bin/stel-drm flip $hold || exit 1
   ! dmesg | grep "did not show"'
