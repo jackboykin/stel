@@ -99,6 +99,9 @@ u32 stel_card_blanks(struct stel_card *card);
  * is of the vertical blank.
  */
 int stel_card_position(struct stel_card *card, u32 *line, u32 *pixel);
+/* Have the timing generator sum each frame it sends, or stop: one caller at a time. */
+int stel_card_watch_crc(struct stel_card *card, bool on);
+int stel_card_crc(struct stel_card *card, u32 sums[3]);
 /* The lit pipe shows the surface at vram_offset from its next vertical blank. */
 int stel_card_flip(struct stel_card *card, u64 vram_offset, u32 pitch_bytes);
 /* 1 once the lit pipe shows the surface at vram_offset with no flip on its way, else 0. */

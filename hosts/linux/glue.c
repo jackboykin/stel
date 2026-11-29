@@ -23,6 +23,7 @@
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_atomic_uapi.h>
 #include <drm/drm_client.h>
+#include <drm/drm_debugfs_crc.h>
 #include <drm/drm_drv.h>
 #include <drm/drm_dumb_buffers.h>
 #include <drm/drm_file.h>
@@ -68,6 +69,13 @@ struct stel_device {
 	 * does.
 	 */
 	spinlock_t blank_lock;
+	/* Whether frames are summed. drm lets one file at a time say. */
+	bool summing;
+	/*
+	 * How many more blanks pass before one tells of a frame's sums, or
+	 * less than none while none does. Under the blank lock.
+	 */
+	int crc_wait;
 	u32 format;
 	struct drm_plane plane;
 	struct drm_crtc crtc;
@@ -606,7 +614,19 @@ static struct drm_driver stel_driver = {
 /*
  * kms over the adopted pipe: one primary plane, one crtc, one encoder and
  * one connector, the mode fixed to the live one, linear framebuffers only.
+ * The plane shows a surface of the firmware's size, which the pipe scales
+ * to the mode.
  */
+/*
+ * The blanks after frames start being summed that tell of no frame's sums.
+ * On the card the engine sums its first frame once a vertical blank has
+ * begun under it: started early in a blank or before it, the second blank
+ * tells of a frame, and started late in one, only the third does, the two
+ * before it reading zero or what the sums last were. stel-drm's flip stage
+ * starts it from all over a frame.
+ */
+#define STEL_CRC_WAIT 2
+
 static const u64 stel_modifiers[] = {DRM_FORMAT_MOD_LINEAR, DRM_FORMAT_MOD_INVALID};
 
 static bool stel_bo_scanout(struct stel_bo *bo)
@@ -857,6 +877,56 @@ static bool stel_crtc_get_scanout_position(struct drm_crtc *crtc, bool in_vblank
 	return true;
 }
 
+static const char *const stel_crc_sources[] = {"auto"};
+
+static const char *const *stel_crtc_get_crc_sources(struct drm_crtc *crtc, size_t *count)
+{
+	*count = ARRAY_SIZE(stel_crc_sources);
+	return stel_crc_sources;
+}
+
+static int stel_crtc_verify_crc_source(struct drm_crtc *crtc, const char *source, size_t *count)
+{
+	if (source && strcmp(source, stel_crc_sources[0]))
+		return -EINVAL;
+	*count = 3;
+	return 0;
+}
+
+/*
+ * A blank is watched for as long as frames are summed: each tells of the
+ * frame before it. drm may ask for no source without having asked for one.
+ */
+static int stel_crtc_set_crc_source(struct drm_crtc *crtc, const char *source)
+{
+	struct stel_device *sd = to_sd(crtc->dev);
+	size_t count;
+	int r;
+
+	r = stel_crtc_verify_crc_source(crtc, source, &count);
+	if (r || !source == !sd->summing)
+		return r;
+	if (source) {
+		r = drm_crtc_vblank_get(crtc);
+		if (r)
+			return r;
+		r = stel_card_watch_crc(sd->card, true);
+		if (r) {
+			drm_crtc_vblank_put(crtc);
+			return r;
+		}
+	}
+	spin_lock_irq(&sd->blank_lock);
+	sd->crc_wait = source ? STEL_CRC_WAIT : -1;
+	spin_unlock_irq(&sd->blank_lock);
+	if (!source) {
+		stel_card_watch_crc(sd->card, false);
+		drm_crtc_vblank_put(crtc);
+	}
+	sd->summing = source;
+	return 0;
+}
+
 static const struct drm_crtc_helper_funcs stel_crtc_helper_funcs = {
 	.mode_valid = stel_crtc_mode_valid,
 	.atomic_check = stel_crtc_atomic_check,
@@ -877,6 +947,9 @@ static const struct drm_crtc_funcs stel_crtc_funcs = {
 	.disable_vblank = stel_crtc_disable_vblank,
 	.get_vblank_counter = stel_crtc_get_vblank_counter,
 	.get_vblank_timestamp = drm_crtc_vblank_helper_get_vblank_timestamp,
+	.set_crc_source = stel_crtc_set_crc_source,
+	.verify_crc_source = stel_crtc_verify_crc_source,
+	.get_crc_sources = stel_crtc_get_crc_sources,
 };
 
 static int stel_connector_get_modes(struct drm_connector *connector)
@@ -1104,10 +1177,19 @@ static irqreturn_t stel_irq(int irq, void *arg)
 {
 	struct stel_device *sd = arg;
 	unsigned long flags;
+	bool summed = false;
+	u32 sums[3];
 	u32 seen;
 
 	spin_lock_irqsave(&sd->blank_lock, flags);
 	seen = stel_card_irq(sd->card);
+	/* The frame before this blank is summed by now, and the next not yet begun. */
+	if (seen & STEL_IRQ_BLANK && sd->crc_wait >= 0) {
+		if (sd->crc_wait)
+			sd->crc_wait--;
+		else
+			summed = !stel_card_crc(sd->card, sums);
+	}
 	spin_unlock_irqrestore(&sd->blank_lock, flags);
 	if (seen & STEL_IRQ_FENCE)
 		stel_wake(sd);
@@ -1115,6 +1197,9 @@ static irqreturn_t stel_irq(int irq, void *arg)
 	if (READ_ONCE(sd->scans)) {
 		if (seen & STEL_IRQ_BLANK)
 			drm_crtc_handle_vblank(&sd->crtc);
+		if (summed)
+			drm_crtc_add_crc_entry(&sd->crtc, true,
+					       drm_crtc_accurate_vblank_count(&sd->crtc), sums);
 		if (seen & STEL_IRQ_FLIP)
 			stel_flipped(sd);
 	}
@@ -1209,6 +1294,7 @@ static int stel_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	init_waitqueue_head(&sd->fence_wq);
 	spin_lock_init(&sd->points_lock);
 	spin_lock_init(&sd->blank_lock);
+	sd->crc_wait = -1;
 	INIT_LIST_HEAD(&sd->points);
 	INIT_WORK(&sd->reset_work, stel_reset_work_fn);
 	INIT_DELAYED_WORK(&sd->watch_work, stel_watch_work_fn);

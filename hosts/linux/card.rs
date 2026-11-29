@@ -590,6 +590,29 @@ extern "C" fn stel_card_position(p: *mut Card, line: *mut u32, pixel: *mut u32) 
     0
 }
 
+/// Have the lit display's timing generator sum each frame it sends, or
+/// stop. One caller at a time.
+#[unsafe(no_mangle)]
+extern "C" fn stel_card_watch_crc(p: *mut Card, on: bool) -> c_int {
+    let card = card(p);
+    let Some(scan) = card.scan() else {
+        return ENODEV.to_errno();
+    };
+    scan.watch_crc(&card.bars, on);
+    0
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn stel_card_crc(p: *mut Card, sums: *mut [u32; 3]) -> c_int {
+    let card = card(p);
+    let Some(scan) = card.scan() else {
+        return ENODEV.to_errno();
+    };
+    // SAFETY: glue.c passes three writable words.
+    unsafe { sums.write(scan.crc(&card.bars).map(u32::from)) };
+    0
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn stel_card_mode(p: *mut Card, out: *mut CMode) -> c_int {
     let lit = match card(p).with(|dev, _, _| Ok(dev.props().display)) {
