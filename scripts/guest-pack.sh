@@ -1,11 +1,19 @@
 #!/usr/bin/env bash
 # Packs a guest for scripts/guest.sh into one directory: the kernel image and
 # an initramfs holding busybox, the guest's init and stages, the modules that
-# mount the host's nix store over 9p, stel.ko, wl-fill, glmark2, and (when built) stel-drm,
+# mount the host's nix store over 9p, stel.ko, wl-fill, glmark2, regs-read, and (when built) stel-drm,
 # libstel_drm.so, stel-vk-check and gles-check. Everything else the guest
 # runs, firmware and shared libraries and mesa, it reads from the host's store;
 # the host's system and graphics driver profiles stand where nixos puts them,
 # so a program from the host's system (kwin) finds what it would there.
+#
+#   scripts/guest-pack.sh <dir> [<kernel image> <kernel modules dir> <stel.ko>]
+#
+# By default the kernel is the flake's guest kernel, which has the checks
+# with-stel reads, and the module this tree's, built against it. A module
+# given must be built against the kernel given, whose modules dir is its
+# lib/modules/<version>. FW_DIR overrides where the firmware is read from,
+# MESA_DIR where mesa is (the system's by default).
 set -euo pipefail
 mkdir -p "$1"
 dir=$(readlink -f "$1")
@@ -25,12 +33,12 @@ nix build "$repo#guest" -o "$dir/tools"
 root=$(mktemp -d)
 chmod 755 "$root"
 trap 'rm -rf "$root"' EXIT
-mkdir -p "$root"/{bin,etc,lib/firmware,lib/store,nix/store,proc,run,sys,dev,tmp}
+mkdir -p "$root"/{bin,etc,lib/firmware,lib/store,nix/store,proc,run,share,sys,dev,tmp}
 cp "$dir/tools/bin/busybox" "$root/bin/"
 cp "$repo/scripts/guest/init" "$root/init"
 cp "$repo/scripts/guest/with-stel" "$root/bin/"
-for t in wl-fill glmark2-es2-wayland; do
-  ln -s "$(readlink -f "$dir/tools/bin/$t")" "$root/bin/$t"
+for t in bin/wl-fill bin/glmark2-es2-wayland bin/regs-read share/dcn_4_1_0_offset.h; do
+  ln -s "$(readlink -f "$dir/tools/$t")" "$root/$t"
 done
 cp -r "$repo/scripts/guest/stage" "$root/"
 # busybox's insmod reads no zstd; a module not compressed passes through.

@@ -64,6 +64,11 @@
       installPhase = "install -D wl-fill $out/bin/wl-fill";
     };
 
+    regs-read = pkgs.runCommandCC "regs-read" {} ''
+      mkdir -p $out/bin
+      $CC -O1 -Wall -Werror -o $out/bin/regs-read ${./tools/regs/read.c}
+    '';
+
     # A tree another project publishes, at the commit and hash its pin.toml names.
     pinned = file: let
       pin = builtins.fromTOML (builtins.readFile file);
@@ -168,10 +173,11 @@
       guest = pkgs.runCommand "stel-guest-tools" {} ''
         mkdir -p $out/bin $out/lib $out/share
         ln -s ${pkgs.qemu_kvm}/bin/qemu-system-x86_64 ${pkgs.pkgsStatic.busybox}/bin/busybox $out/bin
-        ln -s ${wl-fill}/bin/wl-fill $out/bin
+        ln -s ${wl-fill}/bin/wl-fill ${regs-read}/bin/regs-read $out/bin
         ln -s ${pkgs.glmark2}/bin/glmark2-es2-wayland $out/bin
         ln -s ${pkgs.vulkan-loader}/lib/libvulkan.so.1 $out/lib/libvulkan.so.1
         ln -s ${pkgs.OVMF.fd}/FV/OVMF_CODE.fd ${pkgs.OVMF.fd}/FV/OVMF_VARS.fd $out/share
+        ln -s ${pinned ./tools/extract-regs/pin.toml}/drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h $out/share
       '';
     };
   };
