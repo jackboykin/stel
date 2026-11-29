@@ -112,6 +112,46 @@ const FLIP_SRC: [u8; HUBP.instances as usize] = [
     r::DCN_1_0__SRCID__HUBP3_FLIP_INTERRUPT,
 ];
 
+pub(crate) const CRC_WINDOWS: [[(Reg, Field, Field); 2]; 2] = [
+    [
+        (
+            r::OTG0_OTG_CRC0_WINDOWA_X_CONTROL,
+            r::OTG0_OTG_CRC0_WINDOWA_X_CONTROL_OTG_CRC0_WINDOWA_X_START,
+            r::OTG0_OTG_CRC0_WINDOWA_X_CONTROL_OTG_CRC0_WINDOWA_X_END,
+        ),
+        (
+            r::OTG0_OTG_CRC0_WINDOWA_Y_CONTROL,
+            r::OTG0_OTG_CRC0_WINDOWA_Y_CONTROL_OTG_CRC0_WINDOWA_Y_START,
+            r::OTG0_OTG_CRC0_WINDOWA_Y_CONTROL_OTG_CRC0_WINDOWA_Y_END,
+        ),
+    ],
+    [
+        (
+            r::OTG0_OTG_CRC0_WINDOWB_X_CONTROL,
+            r::OTG0_OTG_CRC0_WINDOWB_X_CONTROL_OTG_CRC0_WINDOWB_X_START,
+            r::OTG0_OTG_CRC0_WINDOWB_X_CONTROL_OTG_CRC0_WINDOWB_X_END,
+        ),
+        (
+            r::OTG0_OTG_CRC0_WINDOWB_Y_CONTROL,
+            r::OTG0_OTG_CRC0_WINDOWB_Y_CONTROL_OTG_CRC0_WINDOWB_Y_START,
+            r::OTG0_OTG_CRC0_WINDOWB_Y_CONTROL_OTG_CRC0_WINDOWB_Y_END,
+        ),
+    ],
+];
+const CRC_EITHER_WINDOW: u32 = 0;
+/// Where a crc window finds the first pixel and the first row of the
+/// surface a pipe shows. Measured on a navi 48, on the display its firmware
+/// lit at the surface's own size, by turning single pixels of a surface and
+/// flipping to it: the engine sums a raster of the mode's size in which the
+/// surface lies one pixel right and one line down. The raster's line 0 is
+/// not the surface's, and tells of the frame before: a window from 0, as
+/// `dc_stream_configure_crc` sets one, sums the frame after a flip to what
+/// neither surface sums to. Its column 0 is not the surface's either. From
+/// 1 a window sums pixels of the surface alone: all but its last row and
+/// its last column, which no window reaches. Whether a monitor is sent
+/// that raster, or the surface where it belongs, the sums cannot say.
+pub(crate) const CRC_WINDOW_ORIGIN: u32 = 1;
+
 const DIG_BE_MODE_DP: u32 = 0;
 const MPCC_BOT_NONE: u32 = 0xf;
 const SURFACE_FORMAT_8888: u32 = 8;
@@ -226,6 +266,7 @@ fn display_behind(
         frame: NonZeroU32::new(u32::try_from(frame).ok()?)?,
         from_first: u32::try_from(frame.checked_sub(first)?).ok()?,
         blank_line: u32::from(timing.v.total).checked_sub(timing.v.front_porch.into())?,
+        active: [timing.h.active, timing.v.active],
         step_pixels,
         vstartup_src: *VSTARTUP_SRC.get(usize::from(otg))?,
         flip_src: *FLIP_SRC.get(usize::from(pipe))?,
@@ -234,6 +275,15 @@ fn display_behind(
         sync: at(OTG.nth(r::OTG0_OTG_GLOBAL_SYNC_STATUS, otg))?,
         flipped: at(on_pipe(r::HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT, pipe))?,
         flip_control: at(on_pipe(r::HUBPREQ0_DCSURF_FLIP_CONTROL, pipe))?,
+        crc_control: at(OTG.nth(r::OTG0_OTG_CRC_CNTL, otg))?,
+        crc_windows: [
+            at(OTG.nth(CRC_WINDOWS[0][0].0, otg))?,
+            at(OTG.nth(CRC_WINDOWS[0][1].0, otg))?,
+            at(OTG.nth(CRC_WINDOWS[1][0].0, otg))?,
+            at(OTG.nth(CRC_WINDOWS[1][1].0, otg))?,
+        ],
+        crc_red_green: at(OTG.nth(r::OTG0_OTG_CRC0_DATA_RG, otg))?,
+        crc_blue: at(OTG.nth(r::OTG0_OTG_CRC0_DATA_B, otg))?,
     };
     Some((display, scan))
 }
@@ -273,6 +323,7 @@ pub struct Scan {
     frame: NonZeroU32,
     from_first: u32,
     blank_line: u32,
+    active: [u16; 2],
     step_pixels: u8,
     vstartup_src: u8,
     flip_src: u8,
@@ -281,6 +332,10 @@ pub struct Scan {
     sync: RegAt,
     flipped: RegAt,
     flip_control: RegAt,
+    crc_control: RegAt,
+    crc_windows: [RegAt; 4],
+    crc_red_green: RegAt,
+    crc_blue: RegAt,
 }
 
 impl Scan {
@@ -348,6 +403,42 @@ impl Scan {
                 1,
             ),
         );
+    }
+
+    pub fn watch_crc<I: IrqIo>(&self, io: &I, on: bool) {
+        let control = io.mmio_read32(self.crc_control);
+        if !on {
+            let off = field_set(control, r::OTG0_OTG_CRC_CNTL_OTG_CRC_EN, 0);
+            io.mmio_write32(self.crc_control, off);
+            return;
+        }
+        let extents = self.active.iter().cycle();
+        let windows = CRC_WINDOWS.as_flattened().iter().zip(self.crc_windows);
+        for ((&(_, start, end), reg), &extent) in windows.zip(extents) {
+            let word = field_set(io.mmio_read32(reg), start, CRC_WINDOW_ORIGIN);
+            io.mmio_write32(reg, field_set(word, end, extent.into()));
+        }
+        let control = field_set(control, r::OTG0_OTG_CRC_CNTL_OTG_CRC_CONT_EN, 1);
+        let control = field_set(
+            control,
+            r::OTG0_OTG_CRC_CNTL_OTG_CRC0_SELECT,
+            CRC_EITHER_WINDOW,
+        );
+        io.mmio_write32(
+            self.crc_control,
+            field_set(control, r::OTG0_OTG_CRC_CNTL_OTG_CRC_EN, 1),
+        );
+    }
+
+    pub fn crc<I: IrqIo>(&self, io: &I) -> [u16; 3] {
+        let red_green = io.mmio_read32(self.crc_red_green);
+        let blue = io.mmio_read32(self.crc_blue);
+        [
+            field_get(red_green, r::OTG0_OTG_CRC0_DATA_RG_CRC0_R_CR),
+            field_get(red_green, r::OTG0_OTG_CRC0_DATA_RG_CRC0_G_Y),
+            field_get(blue, r::OTG0_OTG_CRC0_DATA_B_CRC0_B_CB),
+        ]
+        .map(|sum| sum as u16)
     }
 
     pub fn recover<I: IrqIo>(&self, io: &I) -> bool {

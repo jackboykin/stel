@@ -537,6 +537,49 @@ fn the_blanks_begun_step_where_the_scan_leaves_the_active_lines() {
 }
 
 #[test]
+fn a_frames_sums_are_of_the_surface_it_showed() {
+    let mut dev = Device::bring_up(MockPlatform::new(false, true)).expect("bring-up");
+    let scan = dev.scan().expect("a lit display has a scan");
+    let s = dev.props().display.surface;
+    let mut blocks = vec![VramBlock(0); s.bytes().div_ceil(BLOCK_SIZE) as usize];
+    dev.alloc_blocks(&mut blocks, true).unwrap();
+    let other = blocks[0].offset();
+    dev.platform().vram_write32(vram_at(other), 0x0011_2233);
+    let sums = |dev: &Device<MockPlatform>, surface: u64| {
+        let mut sums = [0u16; 3];
+        for row in 0..u64::from(s.height) {
+            for pixel in 0..u64::from(s.width) {
+                let at = surface + row * u64::from(s.pitch_bytes) + pixel * 4;
+                let [blue, green, red, _] = dev.platform().vram_read32(vram_at(at)).to_le_bytes();
+                for (sum, byte) in sums.iter_mut().zip([red, green, blue]) {
+                    *sum = sum.wrapping_add(byte.into());
+                }
+            }
+        }
+        sums
+    };
+    let frames = |dev: &Device<MockPlatform>| dev.platform().delay_us(2 * 16_667);
+    let crc = |dev: &Device<MockPlatform>| scan.crc(&PlatformIrqIo(dev.platform()));
+    let (firmware, flipped) = (sums(&dev, s.vram_offset), sums(&dev, other));
+    assert_eq!(firmware, [0xa0, 0x12, 0x34], "its one pixel, 0x5ca0_1234");
+    assert_eq!(flipped, [0x11, 0x22, 0x33]);
+
+    frames(&dev);
+    assert_eq!(crc(&dev), [0; 3], "unwatched");
+    scan.watch_crc(&PlatformIrqIo(dev.platform()), true);
+    frames(&dev);
+    assert_eq!(crc(&dev), firmware);
+    dev.flip(other, s.pitch_bytes).unwrap();
+    frames(&dev);
+    assert_eq!(crc(&dev), flipped);
+
+    scan.watch_crc(&PlatformIrqIo(dev.platform()), false);
+    dev.flip(s.vram_offset, s.pitch_bytes).unwrap();
+    frames(&dev);
+    assert_eq!(crc(&dev), flipped, "no longer watched");
+}
+
+#[test]
 fn seventy_thousand_opens_never_share_or_zero_a_pasid() {
     let mut dev = Device::bring_up(MockPlatform::new(false, true)).expect("cold bring-up");
     let held = dev.create_address_space().unwrap();

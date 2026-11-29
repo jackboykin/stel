@@ -16,12 +16,20 @@
 //! until the flag has been cleared (`dal_irq_service_ack`). Of
 //! `OTG_GLOBAL_SYNC_STATUS` the model keeps vstartup's flags only: its
 //! other events' read as last written.
+//!
+//! The generator's first crc engine, once enabled, has each frame's sums
+//! from the line the next starts on. The card's are a crc of the pixels it
+//! sent, which is not known: the model's are of the surface the pipe
+//! fetched, each channel's bytes added up, and nothing unless one of the
+//! engine's windows alone is the frame's active part and no more, counted
+//! from `CRC_WINDOW_ORIGIN` as the card was measured to count it.
 
+use super::super::dcn::v4_1_0::{CRC_WINDOW_ORIGIN, CRC_WINDOWS};
 use super::super::dcn::v4_1_0_regs as dcn;
 use super::super::ih::v7_0_regs::SOC15_IH_CLIENTID_DCE;
 use super::super::platform::{field_get, field_set};
-use super::super::reg::Field;
-use super::{BASE_DMU, OracleState};
+use super::super::reg::{Field, Reg};
+use super::{BASE_DMU, MOCK_MC_BASE, OracleState};
 
 const FRAME_US: u64 = 16_667;
 
@@ -122,8 +130,76 @@ impl OracleState {
                     FRAMES,
                     field_set(frames, count, field_get(frames, count) + 1),
                 );
+                self.sum_frame();
             }
         }
+    }
+
+    fn sum_frame(&mut self) {
+        let dmu = |reg: Reg| {
+            let Some(at) = reg.at(BASE_DMU) else {
+                panic!("the mock lists no base for the register");
+            };
+            self.reg(at.dword())
+        };
+        let control = dmu(dcn::OTG0_OTG_CRC_CNTL);
+        if field_get(control, dcn::OTG0_OTG_CRC_CNTL_OTG_CRC_EN) == 0 {
+            return;
+        }
+        let h_blank = dmu(dcn::OTG0_OTG_H_BLANK_START_END);
+        let v_blank = dmu(dcn::OTG0_OTG_V_BLANK_START_END);
+        let active = [
+            field_get(h_blank, dcn::OTG0_OTG_H_BLANK_START_END_OTG_H_BLANK_START)
+                - field_get(h_blank, dcn::OTG0_OTG_H_BLANK_START_END_OTG_H_BLANK_END),
+            field_get(v_blank, dcn::OTG0_OTG_V_BLANK_START_END_OTG_V_BLANK_START)
+                - field_get(v_blank, dcn::OTG0_OTG_V_BLANK_START_END_OTG_V_BLANK_END),
+        ];
+        let covered = CRC_WINDOWS.iter().any(|window| {
+            window
+                .iter()
+                .zip(active)
+                .all(|(&(reg, start, end), active)| {
+                    let extent = dmu(reg);
+                    field_get(extent, start) == CRC_WINDOW_ORIGIN
+                        && field_get(extent, end) == active
+                })
+        });
+        let either = field_get(control, dcn::OTG0_OTG_CRC_CNTL_OTG_CRC0_SELECT) == 0;
+        let mut sums = [0u32; 3];
+        if covered && either {
+            let viewport = dmu(dcn::HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION);
+            let width = dcn::HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION_PRI_VIEWPORT_WIDTH;
+            let height = dcn::HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION_PRI_VIEWPORT_HEIGHT;
+            let pitch = dcn::HUBPREQ0_DCSURF_SURFACE_PITCH_PITCH;
+            let pitch = (field_get(dmu(dcn::HUBPREQ0_DCSURF_SURFACE_PITCH), pitch) + 1) * 4;
+            let high = dcn::HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE_HIGH_SURFACE_EARLIEST_INUSE_ADDRESS_HIGH;
+            let surface = u64::from(dmu(dcn::HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE))
+                | u64::from(field_get(
+                    dmu(dcn::HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE_HIGH),
+                    high,
+                )) << 32;
+            let first = (surface - MOCK_MC_BASE) as usize;
+            for row in 0..field_get(viewport, height) as usize {
+                let row = first + row * pitch as usize;
+                let pixels = &self.vram[row..row + field_get(viewport, width) as usize * 4];
+                // Blue comes first in a pixel, then green, then red.
+                for pixel in pixels.as_chunks::<4>().0 {
+                    for (sum, &byte) in sums.iter_mut().rev().zip(pixel) {
+                        *sum += u32::from(byte);
+                    }
+                }
+            }
+        }
+        let [red, green, blue] = sums;
+        let red_green = field_set(0, dcn::OTG0_OTG_CRC0_DATA_RG_CRC0_R_CR, red);
+        self.regs.insert(
+            reg_addr!(BASE_DMU, dcn::OTG0_OTG_CRC0_DATA_RG),
+            field_set(red_green, dcn::OTG0_OTG_CRC0_DATA_RG_CRC0_G_Y, green),
+        );
+        self.regs.insert(
+            reg_addr!(BASE_DMU, dcn::OTG0_OTG_CRC0_DATA_B),
+            field_set(0, dcn::OTG0_OTG_CRC0_DATA_B_CRC0_B_CB, blue),
+        );
     }
 
     pub(super) fn scan_read(&self, at: u32) -> Option<u32> {
