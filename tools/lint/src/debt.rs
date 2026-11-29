@@ -112,7 +112,7 @@ pub(crate) const TRANSMUTE: List = List {
 };
 pub(crate) const TRANSMUTES: &[(&str, usize)] = &[
     ("diff/src/runner.rs", 3),
-    ("vk/check/src/main.rs", 4),
+    ("vk/check/src/main.rs", 2),
     ("vk/src/wayland.rs", 1),
 ];
 

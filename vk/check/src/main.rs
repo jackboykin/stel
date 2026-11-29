@@ -238,27 +238,6 @@ impl Vk {
     }
 }
 
-impl Drop for Vk {
-    fn drop(&mut self) {
-        // The device and instance go on every way out, an early error or a
-        // timeout included, so the host closes the card and leaves no engine running.
-        unsafe {
-            if !self.device.is_null() {
-                let f: PFN_vkDestroyDevice =
-                    core::mem::transmute((self.gipa)(self.instance, c"vkDestroyDevice".as_ptr()));
-                f(self.device, null());
-                self.device = null_mut();
-            }
-            if !self.instance.is_null() {
-                let f: PFN_vkDestroyInstance =
-                    core::mem::transmute((self.gipa)(self.instance, c"vkDestroyInstance".as_ptr()));
-                f(self.instance, null());
-                self.instance = null_mut();
-            }
-        }
-    }
-}
-
 macro_rules! cmd {
     ($vk:expr, $pfn:ident) => {{
         let name = concat!(stringify!($pfn), "\0");
@@ -266,6 +245,21 @@ macro_rules! cmd {
         assert!(!f.is_null(), "{} not found", name);
         core::mem::transmute::<*const c_void, $pfn>(f)
     }};
+}
+
+impl Drop for Vk {
+    fn drop(&mut self) {
+        // The device and instance go on every way out, an early error or a
+        // timeout included, so the host closes the card and leaves no engine running.
+        unsafe {
+            if !self.device.is_null() {
+                cmd!(self, PFN_vkDestroyDevice)(self.device, null());
+            }
+            if !self.instance.is_null() {
+                cmd!(self, PFN_vkDestroyInstance)(self.instance, null());
+            }
+        }
+    }
 }
 
 macro_rules! spv {
