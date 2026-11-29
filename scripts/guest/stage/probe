@@ -1,0 +1,19 @@
+# A guest stage: the program the caller put beside the log (/out/probe), run
+# on the card as the firmware left it with no driver loaded, and given the
+# card's device directory in sysfs. It is for a measurement no stage makes
+# yet; what the program may touch on the card is the caller's to know, as
+# with the regs stage's list.
+[ -x /out/probe ] || {
+  echo "probe: no /out/probe"
+  exit 1
+}
+for d in /sys/bus/pci/devices/*; do
+  case "$(cat "$d/vendor") $(cat "$d/class")" in
+  "0x1002 0x03"*)
+    /out/probe "$d"
+    exit
+    ;;
+  esac
+done
+echo "probe: no amd display device"
+exit 1
