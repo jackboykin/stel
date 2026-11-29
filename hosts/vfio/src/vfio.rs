@@ -10,7 +10,7 @@ use std::{fmt, ptr, thread};
 
 use stel_core::error::{Error, ErrorKind};
 use stel_core::mem::{BLOCK_SIZE, VramAt};
-use stel_core::platform::{Barrier, DmaBuf, LogLevel, Platform};
+use stel_core::platform::{Bar, Barrier, DmaBuf, LogLevel, Platform};
 use stel_core::reg::RegAt;
 
 // Linux `_IO(';', 100 + n)` ioctl numbers (all VFIO ioctls use `_IO`, verified in vfio.h).
@@ -101,21 +101,11 @@ unsafe extern "C" {
 }
 
 struct MappedBar {
-    ptr: *mut u8,
-    size: usize,
+    bar: Bar,
     fd_offset: i64,
 }
 
 impl MappedBar {
-    /// Where `len` bytes at `offset` are mapped, or nothing past the bar's
-    /// end: such an access reads all ones and writes nothing.
-    fn at(&self, offset: u64, len: usize) -> Option<*mut u8> {
-        let fits = offset
-            .checked_add(len as u64)
-            .is_some_and(|end| end <= self.size as u64);
-        fits.then(|| unsafe { self.ptr.add(offset as usize) })
-    }
-
     fn map(dev_fd: RawFd, info: &VfioRegionInfo) -> io::Result<Self> {
         if info.size == 0 || (info.flags & VFIO_REGION_INFO_FLAG_MMAP) == 0 {
             return Err(io::Error::new(
@@ -142,8 +132,8 @@ impl MappedBar {
             return Err(io::Error::last_os_error());
         }
         Ok(Self {
-            ptr: ptr.cast::<u8>(),
-            size: len,
+            // SAFETY: mmap mapped `len` bytes of the region, until drop.
+            bar: unsafe { Bar::new(ptr.cast::<u8>(), len) },
             fd_offset: info.offset as i64,
         })
     }
@@ -151,11 +141,7 @@ impl MappedBar {
 
 impl Drop for MappedBar {
     fn drop(&mut self) {
-        if !self.ptr.is_null() && self.size > 0 {
-            unsafe {
-                munmap(self.ptr.cast::<c_void>(), self.size);
-            }
-        }
+        unsafe { munmap(self.bar.base().cast::<c_void>(), self.bar.len()) };
     }
 }
 
@@ -341,91 +327,47 @@ impl Platform for VfioPlatform {
     }
 
     fn mmio_size(&self) -> usize {
-        self.mmio_bar.size
+        self.mmio_bar.bar.len()
     }
 
     fn mmio_read32(&self, at: RegAt) -> u32 {
-        let off = (at.dword() as usize).saturating_mul(4);
-        if off + 4 > self.mmio_bar.size {
-            return u32::MAX;
-        }
-        unsafe { ptr::read_volatile(self.mmio_bar.ptr.add(off).cast::<u32>()) }
+        self.mmio_bar.bar.read32(u64::from(at.dword()) << 2)
     }
 
     fn mmio_write32(&self, at: RegAt, val: u32) {
-        let off = (at.dword() as usize).saturating_mul(4);
-        if off + 4 <= self.mmio_bar.size {
-            unsafe { ptr::write_volatile(self.mmio_bar.ptr.add(off).cast::<u32>(), val) };
-        }
+        self.mmio_bar.bar.write32(u64::from(at.dword()) << 2, val)
     }
 
     fn vram_size(&self) -> u64 {
-        self.vram_bar.size as u64
+        self.vram_bar.bar.len() as u64
     }
 
     fn vram_read32(&self, at: VramAt) -> u32 {
-        self.vram_bar
-            .at(at.offset(), 4)
-            .map_or(u32::MAX, |at| unsafe {
-                ptr::read_volatile(at.cast::<u32>())
-            })
+        self.vram_bar.bar.read32(at.offset())
     }
 
     fn vram_write_dwords(&self, at: VramAt, src: &[u32]) {
-        let Some(at) = self.vram_bar.at(at.offset(), src.len() * 4) else {
-            return;
-        };
-        for (i, &dw) in src.iter().enumerate() {
-            unsafe { ptr::write_volatile(at.cast::<u32>().add(i), dw) };
-        }
+        self.vram_bar.bar.write_dwords(at.offset(), src)
     }
 
     fn vram_read64(&self, at: VramAt) -> u64 {
-        self.vram_bar
-            .at(at.offset(), 8)
-            .map_or(u64::MAX, |at| unsafe {
-                ptr::read_volatile(at.cast::<u64>())
-            })
+        self.vram_bar.bar.read64(at.offset())
     }
 
     fn vram_write64(&self, at: VramAt, val: u64) {
-        if let Some(at) = self.vram_bar.at(at.offset(), 8) {
-            unsafe { ptr::write_volatile(at.cast::<u64>(), val) };
-        }
+        self.vram_bar.bar.write64(at.offset(), val)
     }
 
     fn vram_read_bytes(&self, at: VramAt, dst: &mut [u8]) {
-        let Some(at) = self.vram_bar.at(at.offset(), dst.len()) else {
-            dst.fill(u8::MAX);
-            return;
-        };
-        for (i, slot) in dst.iter_mut().enumerate() {
-            *slot = unsafe { ptr::read_volatile(at.add(i)) };
-        }
+        self.vram_bar.bar.read_bytes(at.offset(), dst)
     }
 
     fn vram_write_bytes(&self, at: VramAt, src: &[u8]) {
-        let Some(at) = self.vram_bar.at(at.offset(), src.len()) else {
-            return;
-        };
-        for (i, &b) in src.iter().enumerate() {
-            unsafe { ptr::write_volatile(at.add(i), b) };
-        }
+        self.vram_bar.bar.write_bytes(at.offset(), src)
     }
 
     fn vram_zero(&self, at: VramAt, len: usize) {
-        let Some(at) = self.vram_bar.at(at.offset(), len) else {
-            return;
-        };
-        let mut i = 0usize;
-        while i + 8 <= len && (at as usize + i).is_multiple_of(8) {
-            unsafe { ptr::write_volatile(at.add(i).cast::<u64>(), 0) };
-            i += 8;
-        }
-        while i < len {
-            unsafe { ptr::write_volatile(at.add(i), 0) };
-            i += 1;
-        }
+        self.vram_bar.bar.zero(at.offset(), len)
     }
 
     fn vram_view(&self, blocks: usize) -> Result<*mut u8, Error> {
@@ -439,7 +381,15 @@ impl Platform for VfioPlatform {
     }
 
     fn vram_view_block(&self, view: *mut u8, index: usize, vram_offset: u64) -> Result<(), Error> {
-        check_range(vram_offset, BLOCK_SIZE as usize, self.vram_bar.size)?;
+        if !self.vram_bar.bar.spans(vram_offset, BLOCK_SIZE as usize) {
+            return Err(ErrorKind::InvalidArgument
+                .at(
+                    "bar access end",
+                    vram_offset,
+                    vram_offset.saturating_add(BLOCK_SIZE),
+                )
+                .want(self.vram_bar.bar.len()));
+        }
         let at = view.wrapping_add(index * BLOCK_SIZE as usize);
         let got = unsafe {
             mmap(
@@ -469,13 +419,13 @@ impl Platform for VfioPlatform {
     }
 
     fn doorbell_bar_size(&self) -> u64 {
-        self.doorbell_bar.size as u64
+        self.doorbell_bar.bar.len() as u64
     }
 
     fn doorbell_write64(&self, dword_index: u32, val: u64, _after: Barrier) {
-        if let Some(at) = self.doorbell_bar.at((dword_index as u64) * 4, 8) {
-            unsafe { ptr::write_volatile(at.cast::<u64>(), val) };
-        }
+        self.doorbell_bar
+            .bar
+            .write64(u64::from(dword_index) << 2, val);
     }
 
     fn write_barrier(&self) {
@@ -632,8 +582,8 @@ fn read_all_into<R: Read>(reader: &mut R, dst: &mut [u8]) -> Result<usize, Error
             return if n == 0 {
                 Ok(total)
             } else {
-                Err(ErrorKind::OutOfMemory
-                    .at("firmware larger than staging", 0u8, total + n)
+                Err(ErrorKind::FirmwareMalformed
+                    .at("firmware fits staging", 0u8, total + n)
                     .want(dst.len()))
             };
         }
@@ -674,16 +624,6 @@ fn checked_ioctl(rc: c_int) -> io::Result<c_int> {
         Err(io::Error::last_os_error())
     } else {
         Ok(rc)
-    }
-}
-
-fn check_range(offset: u64, len: usize, bar_size: usize) -> Result<usize, Error> {
-    let end = offset.checked_add(len as u64);
-    match end {
-        Some(end) if end <= bar_size as u64 => Ok(offset as usize),
-        _ => Err(ErrorKind::InvalidArgument
-            .at("bar access end", offset, offset.saturating_add(len as u64))
-            .want(bar_size)),
     }
 }
 

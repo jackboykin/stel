@@ -18,7 +18,7 @@ use super::mock::{
     MOCK_FB_OFFSET, MOCK_METRICS_COUNTER, MOCK_VRAM_BYTES, MockPlatform, NAVI48_DISCOVERY, What,
     Which, vram_at,
 };
-use super::platform::Platform;
+use super::platform::{Bar, Platform};
 use super::pm4::{GFX_RING_BYTES, HANG_MS, Pm4Builder, Ring};
 use super::props::{DeviceProps, IpVersion};
 use super::psp::gfx_if_defs::{
@@ -1761,4 +1761,39 @@ fn unmapping_a_shared_block_leaves_it_allocated() {
     card.free(fresh).unwrap();
     card.free(mem).unwrap();
     card.close().unwrap();
+}
+
+/// A bar reads back what is written inside it, and past its end reads all
+/// ones and writes nothing. Zeroing an unaligned span clears it from its
+/// first byte to its last and no further.
+#[test]
+fn a_bar_touches_only_what_it_maps() {
+    let mut mem = [0xa5u8; 40];
+    // SAFETY: `mem` outlives the bar and nothing else touches it meanwhile.
+    let bar = unsafe { Bar::new(mem.as_mut_ptr(), 32) };
+    bar.write32(4, 0x1122_3344);
+    bar.write64(8, 0x5566_7788_99aa_bbcc);
+    bar.write_dwords(16, &[1, 2]);
+    bar.write_bytes(24, &[7, 8, 9]);
+    assert_eq!(bar.read32(4), 0x1122_3344);
+    assert_eq!(bar.read64(8), 0x5566_7788_99aa_bbcc);
+    let mut back = [0u8; 3];
+    bar.read_bytes(24, &mut back);
+    assert_eq!(back, [7, 8, 9]);
+    // Past the end, and across it.
+    bar.write32(32, 1);
+    bar.write64(28, 1);
+    bar.write_dwords(28, &[1, 2]);
+    bar.write_bytes(31, &[1, 2]);
+    bar.zero(31, 2);
+    assert_eq!(bar.read32(29), u32::MAX);
+    assert_eq!(bar.read64(25), u64::MAX);
+    bar.read_bytes(30, &mut back);
+    assert_eq!(back, [u8::MAX; 3]);
+    assert_eq!(bar.read32(u64::MAX), u32::MAX);
+    bar.zero(3, 26);
+    assert_eq!(bar.len(), 32);
+    assert_eq!(&mem[..3], [0xa5; 3]);
+    assert_eq!(mem[3..29], [0; 26]);
+    assert_eq!(mem[29..], [0xa5; 11]);
 }

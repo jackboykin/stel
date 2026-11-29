@@ -1412,7 +1412,9 @@ impl Platform for MockPlatform {
             _ => return Err(ErrorKind::FirmwareMissing.at("mock firmware", 0u8, 0u8)),
         };
         if blob.len() > dst.len() {
-            return Err(ErrorKind::OutOfMemory.at("mock firmware size", 0u8, blob.len()));
+            return Err(ErrorKind::FirmwareMalformed
+                .at("firmware fits staging", 0u8, blob.len())
+                .want(dst.len()));
         }
         dst[..blob.len()].copy_from_slice(&blob);
         Ok(blob.len())

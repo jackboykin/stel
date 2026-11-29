@@ -24,6 +24,7 @@ use super::stel::error::{Error, ErrorKind};
 use super::stel::iface::MAX_QUEUES;
 use super::stel::ih::v7_0::{IH_RING_ENTRIES, IrqEvent, IrqHandler};
 use super::stel::mem::{BLOCK_SIZE, VramBlock};
+use super::stel::platform::Bar;
 use super::stel::pm4::{IndirectBuffer, MAX_GFX_QUEUE_SLOTS, OFF_FENCE, Ring};
 use super::stel::props::DeviceProps;
 use super::stel::vm::{AddressSpace, MemType};
@@ -341,14 +342,14 @@ extern "C" fn stel_card_bring_up(
 ) -> *mut Card {
     // SAFETY: glue.c passes its bars, mapped for the card's lifetime.
     let b = unsafe { &*b };
-    let bars = Bars {
-        regs: b.regs,
-        regs_len: b.regs_len as usize,
-        doorbells: b.doorbells,
-        doorbells_len: b.doorbells_len,
-        doorbells_bus: b.doorbells_bus,
-        vram: b.vram,
-        vram_len: b.vram_len,
+    // SAFETY: as above.
+    let bars = unsafe {
+        Bars {
+            regs: Bar::new(b.regs, b.regs_len as usize),
+            doorbells: Bar::new(b.doorbells, b.doorbells_len as usize),
+            doorbells_bus: b.doorbells_bus,
+            vram: Bar::new(b.vram, b.vram_len as usize),
+        }
     };
     let init = pin_init!(Card {
         inner <- kernel::new_mutex!(Inner {

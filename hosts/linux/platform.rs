@@ -1,5 +1,4 @@
 use core::fmt;
-use core::ptr;
 use core::sync::atomic::{Ordering, fence};
 
 use kernel::bindings;
@@ -10,20 +9,17 @@ use kernel::str::CStr;
 use super::stel::error::{Error, ErrorKind};
 use super::stel::ih::v7_0::IrqIo;
 use super::stel::mem::VramAt;
-use super::stel::platform::{Barrier, DmaBuf, LogLevel, Platform};
+use super::stel::platform::{Bar, Barrier, DmaBuf, LogLevel, Platform};
 use super::stel::reg::RegAt;
 
-/// Raw views of the card's bars, valid while the card is bound. Plain
-/// pointers, so the interrupt half holds its own copy and takes no lock.
+/// The card's bars, mapped while the card is bound. Plain views, so the
+/// interrupt half holds its own copy and takes no lock.
 #[derive(Clone, Copy)]
 pub(crate) struct Bars {
-    pub(crate) regs: *mut u8,
-    pub(crate) regs_len: usize,
-    pub(crate) doorbells: *mut u8,
-    pub(crate) doorbells_len: u64,
+    pub(crate) regs: Bar,
+    pub(crate) doorbells: Bar,
     pub(crate) doorbells_bus: u64,
-    pub(crate) vram: *mut u8,
-    pub(crate) vram_len: u64,
+    pub(crate) vram: Bar,
 }
 
 // SAFETY: the bars are device memory mapped for the card's lifetime; any
@@ -32,74 +28,29 @@ unsafe impl Send for Bars {}
 // SAFETY: as above.
 unsafe impl Sync for Bars {}
 
-impl Bars {
-    /// Where `len` bytes of vram at `off` are mapped, or nothing past the
-    /// bar's end: such an access reads all ones and writes nothing, as one
-    /// past the register bar does.
-    fn vram_at(&self, off: u64, len: usize) -> Option<*mut u8> {
-        let fits = off
-            .checked_add(len as u64)
-            .is_some_and(|end| end <= self.vram_len);
-        // SAFETY: inside the mapped bar, checked above.
-        fits.then(|| unsafe { self.vram.add(off as usize) })
-    }
-
-    pub(crate) fn mmio_read32(&self, dword: u32) -> u32 {
-        let off = dword as usize * 4;
-        if off + 4 > self.regs_len {
-            return u32::MAX;
-        }
-        // SAFETY: inside the register bar.
-        unsafe { ptr::read_volatile(self.regs.add(off).cast::<u32>()) }
-    }
-
-    pub(crate) fn mmio_write32(&self, dword: u32, val: u32) {
-        let off = dword as usize * 4;
-        if off + 4 <= self.regs_len {
-            // SAFETY: inside the register bar.
-            unsafe { ptr::write_volatile(self.regs.add(off).cast::<u32>(), val) }
-        }
-    }
-
-    pub(crate) fn vram_read32(&self, off: u64) -> u32 {
-        // SAFETY: `vram_at` checked the span.
-        self.vram_at(off, 4)
-            .map_or(u32::MAX, |at| unsafe { ptr::read_volatile(at.cast::<u32>()) })
-    }
-
-    pub(crate) fn vram_read64(&self, off: u64) -> u64 {
-        // SAFETY: `vram_at` checked the span.
-        self.vram_at(off, 8)
-            .map_or(u64::MAX, |at| unsafe { ptr::read_volatile(at.cast::<u64>()) })
-    }
-
-    fn doorbell_write64(&self, dword: u32, val: u64) {
-        let off = dword as u64 * 4;
-        if off + 8 <= self.doorbells_len {
-            // SAFETY: inside the doorbell bar.
-            unsafe { ptr::write_volatile(self.doorbells.add(off as usize).cast::<u64>(), val) };
-        }
-    }
-}
-
 impl IrqIo for Bars {
     fn mmio_read32(&self, at: RegAt) -> u32 {
-        Bars::mmio_read32(self, at.dword())
+        self.regs.read32(dword(at.dword()))
     }
 
     fn mmio_write32(&self, at: RegAt, val: u32) {
-        Bars::mmio_write32(self, at.dword(), val)
+        self.regs.write32(dword(at.dword()), val)
     }
 
     fn vram_read32(&self, at: VramAt) -> u32 {
-        Bars::vram_read32(self, at.offset())
+        self.vram.read32(at.offset())
     }
 
     fn doorbell_write64(&self, dword_index: u32, val: u64) {
         // Orders the ring's reads before the rptr doorbell.
         fence(Ordering::SeqCst);
-        Bars::doorbell_write64(self, dword_index, val);
+        self.doorbells.write64(dword(dword_index), val);
     }
+}
+
+/// Where dword `index` of a bar is.
+fn dword(index: u32) -> u64 {
+    u64::from(index) << 2
 }
 
 pub(crate) struct Show<T>(pub(crate) T);
@@ -185,79 +136,47 @@ impl Platform for Kp {
     }
 
     fn mmio_size(&self) -> usize {
-        self.bars.regs_len
+        self.bars.regs.len()
     }
 
     fn mmio_read32(&self, at: RegAt) -> u32 {
-        self.bars.mmio_read32(at.dword())
+        IrqIo::mmio_read32(&self.bars, at)
     }
 
     fn mmio_write32(&self, at: RegAt, val: u32) {
-        self.bars.mmio_write32(at.dword(), val)
+        IrqIo::mmio_write32(&self.bars, at, val)
     }
 
     fn vram_size(&self) -> u64 {
-        self.bars.vram_len
+        self.bars.vram.len() as u64
     }
 
     fn vram_read32(&self, at: VramAt) -> u32 {
-        self.bars.vram_read32(at.offset())
+        self.bars.vram.read32(at.offset())
     }
 
     fn vram_write_dwords(&self, at: VramAt, src: &[u32]) {
-        let Some(at) = self.bars.vram_at(at.offset(), src.len() * 4) else {
-            return;
-        };
-        for (i, &dw) in src.iter().enumerate() {
-            // SAFETY: `vram_at` checked the span.
-            unsafe { ptr::write_volatile(at.cast::<u32>().add(i), dw) };
-        }
+        self.bars.vram.write_dwords(at.offset(), src)
     }
 
     fn vram_read64(&self, at: VramAt) -> u64 {
-        self.bars.vram_read64(at.offset())
+        self.bars.vram.read64(at.offset())
     }
 
     fn vram_write64(&self, at: VramAt, val: u64) {
-        if let Some(at) = self.bars.vram_at(at.offset(), 8) {
-            // SAFETY: `vram_at` checked the span.
-            unsafe { ptr::write_volatile(at.cast::<u64>(), val) };
-        }
+        self.bars.vram.write64(at.offset(), val)
     }
 
     fn vram_read_bytes(&self, at: VramAt, dst: &mut [u8]) {
-        let Some(at) = self.bars.vram_at(at.offset(), dst.len()) else {
-            dst.fill(u8::MAX);
-            return;
-        };
-        for (i, b) in dst.iter_mut().enumerate() {
-            // SAFETY: `vram_at` checked the span.
-            *b = unsafe { ptr::read_volatile(at.add(i)) };
-        }
+        self.bars.vram.read_bytes(at.offset(), dst)
     }
 
     fn vram_write_bytes(&self, at: VramAt, src: &[u8]) {
-        let Some(at) = self.bars.vram_at(at.offset(), src.len()) else {
-            return;
-        };
-        for (i, &b) in src.iter().enumerate() {
-            // SAFETY: `vram_at` checked the span.
-            unsafe { ptr::write_volatile(at.add(i), b) };
-        }
+        self.bars.vram.write_bytes(at.offset(), src)
     }
 
     fn vram_zero(&self, at: VramAt, len: usize) {
-        let Some(at) = self.bars.vram_at(at.offset(), len) else {
-            return;
-        };
-        for i in 0..len / 8 {
-            // SAFETY: `vram_at` checked the span.
-            unsafe { ptr::write_volatile(at.add(i * 8).cast::<u64>(), 0) };
-        }
-        for i in len / 8 * 8..len {
-            // SAFETY: as above.
-            unsafe { ptr::write_volatile(at.add(i), 0) };
-        }
+        self.bars.vram.zero(at.offset(), len)
     }
 
     // A process's view of its memory is what the device file's mmap
@@ -277,11 +196,11 @@ impl Platform for Kp {
     }
 
     fn doorbell_bar_size(&self) -> u64 {
-        self.bars.doorbells_len
+        self.bars.doorbells.len() as u64
     }
 
     fn doorbell_write64(&self, dword_index: u32, val: u64, _after: Barrier) {
-        self.bars.doorbell_write64(dword_index, val);
+        self.bars.doorbells.write64(dword(dword_index), val);
     }
 
     fn write_barrier(&self) {

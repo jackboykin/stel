@@ -13,6 +13,128 @@ pub enum LogLevel {
     Debug,
 }
 
+/// A bar as a host maps it: `len` bytes of device memory at `base`, touched
+/// only by volatile accesses inside it. An access past the end reads all
+/// ones and writes nothing, as a card that has gone answers.
+#[derive(Debug, Clone, Copy)]
+pub struct Bar {
+    base: *mut u8,
+    len: usize,
+}
+
+impl Bar {
+    /// # Safety
+    /// `base` maps `len` bytes of device memory for as long as the bar is
+    /// used.
+    pub const unsafe fn new(base: *mut u8, len: usize) -> Self {
+        Self { base, len }
+    }
+
+    pub const fn base(&self) -> *mut u8 {
+        self.base
+    }
+
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Whether `len` bytes at `off` lie inside the bar.
+    pub fn spans(&self, off: u64, len: usize) -> bool {
+        off.checked_add(len as u64)
+            .is_some_and(|end| end <= self.len as u64)
+    }
+
+    /// Where `len` bytes at `off` are mapped, or nothing past the end.
+    fn at(&self, off: u64, len: usize) -> Option<*mut u8> {
+        // SAFETY: inside the mapped bar, checked first.
+        self.spans(off, len)
+            .then(|| unsafe { self.base.add(off as usize) })
+    }
+
+    pub fn read32(&self, off: u64) -> u32 {
+        // SAFETY: `at` checked the span.
+        self.at(off, 4).map_or(u32::MAX, |at| unsafe {
+            ptr::read_volatile(at.cast::<u32>())
+        })
+    }
+
+    pub fn write32(&self, off: u64, val: u32) {
+        if let Some(at) = self.at(off, 4) {
+            // SAFETY: `at` checked the span.
+            unsafe { ptr::write_volatile(at.cast::<u32>(), val) };
+        }
+    }
+
+    pub fn read64(&self, off: u64) -> u64 {
+        // SAFETY: `at` checked the span.
+        self.at(off, 8).map_or(u64::MAX, |at| unsafe {
+            ptr::read_volatile(at.cast::<u64>())
+        })
+    }
+
+    pub fn write64(&self, off: u64, val: u64) {
+        if let Some(at) = self.at(off, 8) {
+            // SAFETY: `at` checked the span.
+            unsafe { ptr::write_volatile(at.cast::<u64>(), val) };
+        }
+    }
+
+    pub fn write_dwords(&self, off: u64, src: &[u32]) {
+        let Some(at) = self.at(off, src.len() * 4) else {
+            return;
+        };
+        for (i, &dw) in src.iter().enumerate() {
+            // SAFETY: `at` checked the span.
+            unsafe { ptr::write_volatile(at.cast::<u32>().add(i), dw) };
+        }
+    }
+
+    pub fn read_bytes(&self, off: u64, dst: &mut [u8]) {
+        let Some(at) = self.at(off, dst.len()) else {
+            dst.fill(u8::MAX);
+            return;
+        };
+        for (i, b) in dst.iter_mut().enumerate() {
+            // SAFETY: `at` checked the span.
+            *b = unsafe { ptr::read_volatile(at.add(i)) };
+        }
+    }
+
+    pub fn write_bytes(&self, off: u64, src: &[u8]) {
+        let Some(at) = self.at(off, src.len()) else {
+            return;
+        };
+        for (i, &b) in src.iter().enumerate() {
+            // SAFETY: `at` checked the span.
+            unsafe { ptr::write_volatile(at.add(i), b) };
+        }
+    }
+
+    /// Zero `len` bytes at `off`, in aligned words between the bytes before
+    /// the first and after the last.
+    pub fn zero(&self, off: u64, len: usize) {
+        let Some(at) = self.at(off, len) else {
+            return;
+        };
+        let head = at.align_offset(8).min(len);
+        let tail = head + (len - head) / 8 * 8;
+        let byte = |i: usize| {
+            // SAFETY: `at` checked the span.
+            unsafe { ptr::write_volatile(at.add(i), 0) }
+        };
+        (0..head).for_each(byte);
+        for i in (head..tail).step_by(8) {
+            // SAFETY: `at` checked the span; `head` aligns the words.
+            unsafe { ptr::write_volatile(at.add(i).cast::<u64>(), 0) };
+        }
+        (tail..len).for_each(byte);
+    }
+}
+
 /// Host DMA allocation visible to both CPU and GPU (via IOMMU / bus address).
 ///
 /// The pointer is owned by the platform and must be released via `Platform::dma_free`.
@@ -120,6 +242,9 @@ pub trait Platform {
     fn delay_us(&self, us: u32);
     fn sleep_ms(&self, ms: u32);
 
+    /// Read firmware `name` into `dst`, giving its length. A file longer
+    /// than `dst` is malformed ("firmware fits staging"): the staging holds
+    /// every firmware the core loads.
     fn load_firmware(&self, name: &str, dst: &mut [u8]) -> Result<usize, Error>;
 
     fn log(&self, level: LogLevel, args: fmt::Arguments<'_>);
