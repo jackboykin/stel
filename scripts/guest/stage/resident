@@ -14,5 +14,5 @@ dmesg | grep -q "the card cannot suspend yet" || {
   echo "resident: no refusal from stel"
   bad=1
 }
-dmesg | grep -E 'BUG:|WARNING:|INFO:|Oops|KASAN|possible circular|possible recursive|inconsistent lock|probe of .* failed' && bad=1
+dmesg | grep -E 'BUG:|WARNING:|INFO:|Oops|KASAN|possible circular|possible recursive|inconsistent lock|probe .* failed' && bad=1
 exit "$bad"

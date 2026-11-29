@@ -38,5 +38,5 @@ step open-entered /bin/stel-drm open
 step vk-entered vk
 echo > $t/stack_trace_filter
 step unload rmmod stel
-dmesg | grep -E 'BUG:|WARNING:|Oops|probe of .* failed' && bad=1
+dmesg | grep -E 'BUG:|WARNING:|Oops|probe .* failed' && bad=1
 exit "$bad"

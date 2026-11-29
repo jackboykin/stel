@@ -20,5 +20,5 @@ left=$(cat "$leak")
   echo "$left"
   bad=1
 }
-dmesg | grep -E 'BUG:|WARNING:|INFO:|Oops|KASAN|possible circular|possible recursive|inconsistent lock|probe of .* failed' && bad=1
+dmesg | grep -E 'BUG:|WARNING:|INFO:|Oops|KASAN|possible circular|possible recursive|inconsistent lock|probe .* failed' && bad=1
 exit "$bad"
