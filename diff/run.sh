@@ -22,7 +22,7 @@ for r in radv radv2; do
   rm -rf $O/$r
   ./target/release/stel-diff run --loader $L --icd $RADV --out $O/$r $sets > /dev/null 2>&1
 done
-sudo env WATCHDOG_SECS=600 STEL_VFIO_LOG=$O/payload.log \
+WATCHDOG_SECS=600 STEL_VFIO_LOG=$O/payload.log \
   scripts/vfio-run.sh ./target/release/stel-diff run --loader $L \
   --icd "$repo/hosts/vfio/stel_icd.json" --out $O/stel --skip-done --timeout-ms 2000 $sets
 ./target/release/stel-diff compare $O/radv $O/radv2 $sets | tail -1

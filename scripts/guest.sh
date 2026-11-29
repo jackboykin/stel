@@ -10,12 +10,12 @@
 #
 # Given a pci address the card is passed through, so this runs as the payload
 # of vfio-run.sh, which binds it and bounds the run:
-#   sudo scripts/vfio-run.sh scripts/guest.sh <dir> load <log> 0000:03:00.0
-# Without one it needs no root, and the caller bounds it:
+#   scripts/vfio-run.sh scripts/guest.sh <dir> load <log> 0000:03:00.0
+# Without one the caller bounds it:
 #   timeout 300 scripts/guest.sh <dir> load <log>
 # GUEST_ENV adds name=value words to the kernel command line, which reach
 # the stage as its environment (MESA_DEBUG=1, say); through vfio-run.sh, set
-# it in the payload (sudo scripts/vfio-run.sh env GUEST_ENV=... scripts/guest.sh ...).
+# it in the payload (scripts/vfio-run.sh env GUEST_ENV=... scripts/guest.sh ...).
 set -euo pipefail
 dir=$1 stage=$2 log=$3 pci=${4:-}
 out=${log%.*}.d

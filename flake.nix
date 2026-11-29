@@ -116,6 +116,9 @@
       STEL_LLAMA = "${pinned ./diff/llama/pin.toml}";
     };
 
+    # The unit scripts/vfio-run.sh starts.
+    nixosModules.vfio-lend = ./scripts/vfio-lend.nix;
+
     packages.${system} = {
       module = pkgs.callPackage ./hosts/linux {
         inherit kernel;
