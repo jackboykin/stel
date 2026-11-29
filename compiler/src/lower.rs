@@ -837,6 +837,48 @@ impl<'a> LowerCtx<'a> {
                 }
                 self.set_val(res, LoweredVal::Vec(out));
             }
+            spv::OPVECTOREXTRACTDYNAMIC => {
+                let res = need_result(inst, "OpVectorExtractDynamic")?;
+                let v_id = need_op(&inst.operands, 0, "OpVectorExtractDynamic")?;
+                let idx_id = need_op(&inst.operands, 1, "OpVectorExtractDynamic")?;
+                let comps = self.get_val(blk, v_id)?.as_components()?;
+                let idx = self.get_val(blk, idx_id)?.as_scalar()?;
+                let (&first, rest) = comps
+                    .split_first()
+                    .ok_or_else(|| CompileError::new("OpVectorExtractDynamic of no vector"))?;
+                let mut chosen = self.ensure_vgpr(blk, first);
+                for (k, &c) in (1..).zip(rest) {
+                    let cond = self.is_element(blk, idx, k);
+                    let (if_true, if_false) = (self.ensure_vgpr(blk, c), chosen);
+                    let pick = Op::Select {
+                        cond,
+                        if_true,
+                        if_false,
+                    };
+                    chosen = self.func.emit(blk, ValInfo::V1, pick);
+                }
+                self.set_val(res, LoweredVal::Scalar(chosen));
+            }
+            spv::OPVECTORINSERTDYNAMIC => {
+                let res = need_result(inst, "OpVectorInsertDynamic")?;
+                let v_id = need_op(&inst.operands, 0, "OpVectorInsertDynamic")?;
+                let new_id = need_op(&inst.operands, 1, "OpVectorInsertDynamic")?;
+                let idx_id = need_op(&inst.operands, 2, "OpVectorInsertDynamic")?;
+                let comps = self.get_val(blk, v_id)?.as_components()?;
+                let new = self.get_val(blk, new_id)?.as_scalar()?;
+                let idx = self.get_val(blk, idx_id)?.as_scalar()?;
+                let mut out = Vec::with_capacity(comps.len());
+                for (k, c) in comps.into_iter().enumerate() {
+                    let cond = self.is_element(blk, idx, k);
+                    let pick = Op::Select {
+                        cond,
+                        if_true: new,
+                        if_false: self.ensure_vgpr(blk, c),
+                    };
+                    out.push(self.func.emit(blk, ValInfo::V1, pick));
+                }
+                self.set_val(res, LoweredVal::from_components(out));
+            }
             spv::OPBITCAST => {
                 let res = need_result(inst, "OpBitcast")?;
                 let src_id = need_op(&inst.operands, 0, "OpBitcast")?;

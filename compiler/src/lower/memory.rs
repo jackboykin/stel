@@ -202,7 +202,7 @@ impl LowerCtx<'_> {
     }
 
     /// Whether a running index names element `k`, lane by lane.
-    fn is_element(&mut self, blk: BlockId, idx: Val, k: usize) -> Val {
+    pub(super) fn is_element(&mut self, blk: BlockId, idx: Val, k: usize) -> Val {
         let at = self.emit_const_s(blk, k as u32);
         self.func
             .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::EqU32, idx, at))
@@ -240,16 +240,26 @@ impl LowerCtx<'_> {
                         continue;
                     }
                     // An index known only as the shader runs picks among
-                    // an array's elements; what follows it steps within one.
-                    let Some(&SpvType::Array { elem, len_const }) = self.spv.ty(pointee_ty) else {
-                        return Err(CompileError::new(
-                            "an index into a local variable that is no array is not a constant",
-                        ));
+                    // an array's elements, a matrix's columns or a vector's
+                    // scalars; what follows it steps within one.
+                    let (elem, count) = match self.spv.ty(pointee_ty) {
+                        Some(&SpvType::Array { elem, len_const }) => {
+                            let len = self.spv.const_u32(len_const);
+                            (
+                                elem,
+                                len.ok_or_else(|| {
+                                    CompileError::new("array length is not a constant")
+                                })?,
+                            )
+                        }
+                        Some(&SpvType::Vector { elem, count }) => (elem, count),
+                        Some(&SpvType::Matrix { column, count }) => (column, count),
+                        _ => {
+                            return Err(CompileError::new(
+                                "an index into a structure is not a constant",
+                            ));
+                        }
                     };
-                    let count = self
-                        .spv
-                        .const_u32(len_const)
-                        .ok_or_else(|| CompileError::new("array length is not a constant"))?;
                     let element = Ptr::LocalElem {
                         slot,
                         base,
