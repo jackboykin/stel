@@ -1,4 +1,4 @@
-//! DCN 4.1.0 display registers that find the firmware's lit pipe and flip it.
+//! DCN 4.1.0 display registers that read back the display the firmware lit and flip its pipe.
 //!
 //! Generated mechanically from Linux v7.3 (c03c1a14507dfaf8b856c2608f9ac216021fc222).
 //! Source headers:
@@ -9,9 +9,64 @@
 
 use super::super::reg::{Field, Reg};
 
+pub(crate) const DIG0_DIG_BE_CLK_CNTL: Reg = Reg::extracted(2, 0x20bb);
+pub(crate) const DIG0_DIG_BE_EN_CNTL: Reg = Reg::extracted(2, 0x20bd);
+pub(crate) const DIG0_DIG_BE_CNTL: Reg = Reg::extracted(2, 0x20bc);
+pub(crate) const DIG0_DIG_FE_EN_CNTL: Reg = Reg::extracted(2, 0x2095);
+pub(crate) const DIG0_DIG_FE_CNTL: Reg = Reg::extracted(2, 0x2093);
+pub(crate) const DIG_INSTANCES: u8 = 4;
+pub(crate) const DIG_INSTANCE_DWORDS: u32 = 0x0124;
+
+pub(crate) const HPD0_DC_HPD_INT_STATUS: Reg = Reg::extracted(2, 0x175a);
+pub(crate) const HPD_INSTANCES: u8 = 4;
+pub(crate) const HPD_INSTANCE_DWORDS: u32 = 0x0008;
+
+pub(crate) const DP0_DP_LINK_CNTL: Reg = Reg::extracted(2, 0x211e);
+pub(crate) const DP0_DP_VID_STREAM_CNTL: Reg = Reg::extracted(2, 0x2122);
+pub(crate) const DP_INSTANCES: u8 = 4;
+pub(crate) const DP_INSTANCE_DWORDS: u32 = 0x0124;
+
 pub(crate) const OTG0_OTG_CONTROL: Reg = Reg::extracted(2, 0x1b43);
+pub(crate) const OTG0_OTG_INTERLACE_CONTROL: Reg = Reg::extracted(2, 0x1b45);
+pub(crate) const OTG0_OTG_H_TOTAL: Reg = Reg::extracted(2, 0x1b2a);
+pub(crate) const OTG0_OTG_H_BLANK_START_END: Reg = Reg::extracted(2, 0x1b2b);
+pub(crate) const OTG0_OTG_H_SYNC_A: Reg = Reg::extracted(2, 0x1b2c);
+pub(crate) const OTG0_OTG_H_SYNC_A_CNTL: Reg = Reg::extracted(2, 0x1b2d);
+pub(crate) const OTG0_OTG_V_TOTAL: Reg = Reg::extracted(2, 0x1b2f);
+pub(crate) const OTG0_OTG_V_BLANK_START_END: Reg = Reg::extracted(2, 0x1b38);
+pub(crate) const OTG0_OTG_V_SYNC_A: Reg = Reg::extracted(2, 0x1b39);
+pub(crate) const OTG0_OTG_V_SYNC_A_CNTL: Reg = Reg::extracted(2, 0x1b3a);
+pub(crate) const OTG_INSTANCES: u8 = 4;
+pub(crate) const OTG_INSTANCE_DWORDS: u32 = 0x0080;
+
+pub(crate) const OTG0_PIXEL_RATE_CNTL: Reg = Reg::extracted(1, 0x0080);
+pub(crate) const OTG_PIXEL_RATE_INSTANCES: u8 = 6;
+pub(crate) const OTG_PIXEL_RATE_INSTANCE_DWORDS: u32 = 0x0004;
+
+pub(crate) const DP_DTO0_PHASE: Reg = Reg::extracted(1, 0x0081);
+pub(crate) const DP_DTO0_MODULO: Reg = Reg::extracted(1, 0x0082);
+pub(crate) const DP_DTO_INSTANCES: u8 = 6;
+pub(crate) const DP_DTO_INSTANCE_DWORDS: u32 = 0x0004;
+
+pub(crate) const OTG_PIXEL_RATE_DIV: Reg = Reg::extracted(1, 0x006f);
+
+pub(crate) const ODM0_OPTC_DATA_SOURCE_SELECT: Reg = Reg::extracted(2, 0x1acb);
+pub(crate) const ODM_INSTANCES: u8 = 4;
+pub(crate) const ODM_INSTANCE_DWORDS: u32 = 0x0010;
+
+pub(crate) const MPC_OUT0_MUX: Reg = Reg::extracted(3, 0x02f2);
+pub(crate) const MPC_OUT_INSTANCES: u8 = 4;
+pub(crate) const MPC_OUT_INSTANCE_DWORDS: u32 = 0x0004;
+
+pub(crate) const MPCC0_MPCC_OPP_ID: Reg = Reg::extracted(3, 0x0002);
+pub(crate) const MPCC0_MPCC_BOT_SEL: Reg = Reg::extracted(3, 0x0001);
+pub(crate) const MPCC0_MPCC_TOP_SEL: Reg = Reg::extracted(3, 0x0000);
+pub(crate) const MPCC_INSTANCES: u8 = 4;
+pub(crate) const MPCC_INSTANCE_DWORDS: u32 = 0x0015;
 
 pub(crate) const HUBP0_DCHUBP_CNTL: Reg = Reg::extracted(2, 0x05f4);
+pub(crate) const HUBP0_DCSURF_SURFACE_CONFIG: Reg = Reg::extracted(2, 0x05e5);
+pub(crate) const HUBP0_DCSURF_PRI_VIEWPORT_START: Reg = Reg::extracted(2, 0x05e9);
 pub(crate) const HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION: Reg = Reg::extracted(2, 0x05eb);
 pub(crate) const HUBPREQ0_DCSURF_SURFACE_PITCH: Reg = Reg::extracted(2, 0x0607);
 pub(crate) const HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS: Reg = Reg::extracted(2, 0x060a);
@@ -22,8 +77,45 @@ pub(crate) const HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE_HIGH: Reg = Reg::extract
 pub(crate) const HUBP_INSTANCES: u8 = 4;
 pub(crate) const HUBP_INSTANCE_DWORDS: u32 = 0x00dc;
 
+pub(crate) const DIG0_DIG_BE_CLK_CNTL_DIG_BE_MODE: Field = Field::extracted(0, 0x00000007);
+pub(crate) const DIG0_DIG_BE_CLK_CNTL_DIG_BE_CLK_EN: Field = Field::extracted(4, 0x00000010);
+pub(crate) const DIG0_DIG_BE_EN_CNTL_DIG_BE_ENABLE: Field = Field::extracted(0, 0x00000001);
+pub(crate) const DIG0_DIG_BE_CNTL_DIG_FE_SOURCE_SELECT: Field = Field::extracted(8, 0x00007f00);
+pub(crate) const DIG0_DIG_BE_CNTL_DIG_HPD_SELECT: Field = Field::extracted(28, 0x70000000);
+pub(crate) const DIG0_DIG_FE_EN_CNTL_DIG_FE_ENABLE: Field = Field::extracted(0, 0x00000001);
+pub(crate) const DIG0_DIG_FE_CNTL_DIG_SOURCE_SELECT: Field = Field::extracted(0, 0x00000007);
+pub(crate) const HPD0_DC_HPD_INT_STATUS_DC_HPD_SENSE: Field = Field::extracted(1, 0x00000002);
+pub(crate) const DP0_DP_LINK_CNTL_DP_LINK_TRAINING_COMPLETE: Field = Field::extracted(4, 0x00000010);
+pub(crate) const DP0_DP_VID_STREAM_CNTL_DP_VID_STREAM_ENABLE: Field = Field::extracted(0, 0x00000001);
 pub(crate) const OTG0_OTG_CONTROL_OTG_MASTER_EN: Field = Field::extracted(0, 0x00000001);
+pub(crate) const OTG0_OTG_INTERLACE_CONTROL_OTG_INTERLACE_ENABLE: Field = Field::extracted(0, 0x00000001);
+pub(crate) const OTG0_OTG_H_TOTAL_OTG_H_TOTAL: Field = Field::extracted(0, 0x00007fff);
+pub(crate) const OTG0_OTG_H_BLANK_START_END_OTG_H_BLANK_START: Field = Field::extracted(0, 0x00007fff);
+pub(crate) const OTG0_OTG_H_BLANK_START_END_OTG_H_BLANK_END: Field = Field::extracted(16, 0x7fff0000);
+pub(crate) const OTG0_OTG_H_SYNC_A_OTG_H_SYNC_A_START: Field = Field::extracted(0, 0x00007fff);
+pub(crate) const OTG0_OTG_H_SYNC_A_OTG_H_SYNC_A_END: Field = Field::extracted(16, 0x7fff0000);
+pub(crate) const OTG0_OTG_H_SYNC_A_CNTL_OTG_H_SYNC_A_POL: Field = Field::extracted(0, 0x00000001);
+pub(crate) const OTG0_OTG_V_TOTAL_OTG_V_TOTAL: Field = Field::extracted(0, 0x00007fff);
+pub(crate) const OTG0_OTG_V_BLANK_START_END_OTG_V_BLANK_START: Field = Field::extracted(0, 0x00007fff);
+pub(crate) const OTG0_OTG_V_BLANK_START_END_OTG_V_BLANK_END: Field = Field::extracted(16, 0x7fff0000);
+pub(crate) const OTG0_OTG_V_SYNC_A_OTG_V_SYNC_A_START: Field = Field::extracted(0, 0x00007fff);
+pub(crate) const OTG0_OTG_V_SYNC_A_OTG_V_SYNC_A_END: Field = Field::extracted(16, 0x7fff0000);
+pub(crate) const OTG0_OTG_V_SYNC_A_CNTL_OTG_V_SYNC_A_POL: Field = Field::extracted(0, 0x00000001);
+pub(crate) const OTG0_PIXEL_RATE_CNTL_DP_DTO0_ENABLE: Field = Field::extracted(4, 0x00000010);
+pub(crate) const OTG_PIXEL_RATE_DIV_DPDTO0_INT: Field = Field::extracted(1, 0x0000001e);
+pub(crate) const OTG_PIXEL_RATE_DIV_DPDTO1_INT: Field = Field::extracted(6, 0x000003c0);
+pub(crate) const OTG_PIXEL_RATE_DIV_DPDTO2_INT: Field = Field::extracted(11, 0x00007800);
+pub(crate) const OTG_PIXEL_RATE_DIV_DPDTO3_INT: Field = Field::extracted(16, 0x000f0000);
+pub(crate) const ODM0_OPTC_DATA_SOURCE_SELECT_OPTC_NUM_OF_INPUT_SEGMENT: Field = Field::extracted(0, 0x00000003);
+pub(crate) const ODM0_OPTC_DATA_SOURCE_SELECT_OPTC_SEG0_SRC_SEL: Field = Field::extracted(16, 0x000f0000);
+pub(crate) const MPC_OUT0_MUX_MPC_OUT_MUX: Field = Field::extracted(0, 0x0000000f);
+pub(crate) const MPCC0_MPCC_OPP_ID_MPCC_OPP_ID: Field = Field::extracted(0, 0x0000000f);
+pub(crate) const MPCC0_MPCC_BOT_SEL_MPCC_BOT_SEL: Field = Field::extracted(0, 0x0000000f);
+pub(crate) const MPCC0_MPCC_TOP_SEL_MPCC_TOP_SEL: Field = Field::extracted(0, 0x0000000f);
 pub(crate) const HUBP0_DCHUBP_CNTL_HUBP_BLANK_EN: Field = Field::extracted(0, 0x00000001);
+pub(crate) const HUBP0_DCSURF_SURFACE_CONFIG_SURFACE_PIXEL_FORMAT: Field = Field::extracted(0, 0x0000007f);
+pub(crate) const HUBP0_DCSURF_SURFACE_CONFIG_ROTATION_ANGLE: Field = Field::extracted(8, 0x00000300);
+pub(crate) const HUBP0_DCSURF_SURFACE_CONFIG_H_MIRROR_EN: Field = Field::extracted(10, 0x00000400);
 pub(crate) const HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION_PRI_VIEWPORT_WIDTH: Field = Field::extracted(0, 0x00003fff);
 pub(crate) const HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION_PRI_VIEWPORT_HEIGHT: Field = Field::extracted(16, 0x3fff0000);
 pub(crate) const HUBPREQ0_DCSURF_SURFACE_PITCH_PITCH: Field = Field::extracted(0, 0x0000ffff);

@@ -89,6 +89,25 @@ impl OracleState {
         self.regs.get(&at).copied().unwrap_or(0)
     }
 
+    /// Have the display block hold what a read of the card found there:
+    /// each line the index of a register's base, its dword offset from
+    /// that, its name, and the word it held, the numbers in hex.
+    pub(super) fn display_as(&mut self, read: &str) {
+        let hex = |word: &str| u32::from_str_radix(word.trim_start_matches("0x"), 16);
+        for line in read.lines() {
+            let mut words = line.split(' ');
+            let (Some(base), Some(offset), Some(_name), Some(value)) =
+                (words.next(), words.next(), words.next(), words.next())
+            else {
+                panic!("a display read's line is not four words: {line}");
+            };
+            let (Ok(base), Ok(offset), Ok(value)) = (hex(base), hex(offset), hex(value)) else {
+                panic!("a display read's line has a number not in hex: {line}");
+            };
+            self.regs.insert(BASE_DMU[base as usize] + offset, value);
+        }
+    }
+
     /// The card reads vram: the gpu, or a firmware.
     pub(super) fn read_u32_vram(&self, off: u64) -> u32 {
         self.staging.read(off, 4);

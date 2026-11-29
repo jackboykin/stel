@@ -15,7 +15,7 @@ use super::nbif::v6_3_1_regs as nbif;
 use super::platform::{Barrier, DmaBuf, LogLevel, Platform};
 use super::psp::gfx_if_defs::MBOX_READY_FLAG;
 use super::psp::v14_0_regs as psp_r;
-use super::reg::RegAt;
+use super::reg::{Reg, RegAt};
 use super::vm_defs::{AMDGPU_PTE_READABLE, AMDGPU_PTE_VALID, AMDGPU_PTE_WRITEABLE};
 
 /// A register's address on the mock's card, settled as the mock is built:
@@ -53,6 +53,10 @@ const MOCK_FW_RESERVE_BYTES: u64 = 34 * 1024 * 1024;
 const MOCK_FW_RESERVE_EXT_BYTES: u64 = 4 * 1024 * 1024;
 
 pub const NAVI48_DISCOVERY: &[u8] = include_bytes!("../testdata/navi48-discovery.bin");
+
+pub const DMU_LIT: &str = include_str!("../testdata/navi48-dmu-lit.txt");
+pub const DMU_PHANTOM: &str = include_str!("../testdata/navi48-dmu-phantom.txt");
+pub const DMU_WIPED: &str = include_str!("../testdata/navi48-dmu-wiped.txt");
 
 // Register bases as the card's table lists them (and amdgpu's sysfs
 // `ip_discovery` reports), kept here apart from the parser so a parser
@@ -560,19 +564,10 @@ impl MockPlatform {
         st.regs
             .insert(reg_addr!(BASE_MP1, psp_r::MP1_SMN_C2PMSG_82), 0);
 
+        st.display_as(if lit_scanout { DMU_LIT } else { DMU_WIPED });
         if lit_scanout {
-            st.regs
-                .insert(reg_addr!(BASE_DMU, dcn::OTG0_OTG_CONTROL), 1);
-            st.regs
-                .insert(reg_addr!(BASE_DMU, dcn::HUBP0_DCHUBP_CNTL), 0);
-            st.regs.insert(
-                reg_addr!(BASE_DMU, dcn::HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION),
-                3840 | (2160 << 16),
-            );
-            st.regs.insert(
-                reg_addr!(BASE_DMU, dcn::HUBPREQ0_DCSURF_SURFACE_PITCH),
-                3839,
-            );
+            // The card's surface was at its own address: the mock's is at
+            // the start of its vram, and the pipe's fetch already uses it.
             st.regs.insert(
                 reg_addr!(BASE_DMU, dcn::HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS),
                 MOCK_MC_BASE as u32,
@@ -595,11 +590,6 @@ impl MockPlatform {
                 (MOCK_MC_BASE >> 32) as u32,
             );
             st.vram[0..4].copy_from_slice(&0x5ca0_1234u32.to_le_bytes());
-        } else {
-            st.regs
-                .insert(reg_addr!(BASE_DMU, dcn::OTG0_OTG_CONTROL), 0);
-            st.regs
-                .insert(reg_addr!(BASE_DMU, dcn::HUBP0_DCHUBP_CNTL), 1 << 1);
         }
 
         let tmr_off = MOCK_VRAM_BYTES - (DISCOVERY_TMR_OFFSET as usize);
@@ -608,6 +598,19 @@ impl MockPlatform {
         Self {
             state: Rc::new(RefCell::new(st)),
         }
+    }
+
+    pub fn display_as(&self, read: &str) {
+        self.state.borrow_mut().display_as(read);
+    }
+
+    pub fn display_reg(&self, reg: Reg, word: impl FnOnce(u32) -> u32) {
+        let Some(at) = reg.at(BASE_DMU) else {
+            panic!("the mock lists no base for the register");
+        };
+        let mut st = self.state.borrow_mut();
+        let was = st.reg(at.dword());
+        st.regs.insert(at.dword(), word(was));
     }
 
     /// Let the card run all it has been handed.

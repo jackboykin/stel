@@ -33,16 +33,27 @@ struct stel_bars {
 	u64 vram_bus;
 };
 
+/*
+ * The lit display: the firmware's surface, and the timing its pipe scales
+ * that surface to fill, as drm_display_mode has one.
+ */
 struct stel_mode {
 	u32 width;
 	u32 height;
 	u32 pitch_bytes;
 	u32 fourcc;
 	u64 fb_offset;
-	u64 fb_bytes;
-	u32 htotal;
-	u32 vtotal;
 	u32 clock_khz;
+	u32 hdisplay;
+	u32 hsync_start;
+	u32 hsync_end;
+	u32 htotal;
+	u32 vdisplay;
+	u32 vsync_start;
+	u32 vsync_end;
+	u32 vtotal;
+	bool hsync_low;
+	bool vsync_low;
 	u32 pipe;
 };
 

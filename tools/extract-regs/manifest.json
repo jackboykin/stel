@@ -459,12 +459,93 @@
     {
       "output": "core/src/dcn/v4_1_0_regs.rs",
       "crate_private": true,
-      "doc": "DCN 4.1.0 display registers that find the firmware's lit pipe and flip it.",
+      "doc": "DCN 4.1.0 display registers that read back the display the firmware lit and flip its pipe.",
       "regs": [
         {
           "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h",
+          "instances": "DIG",
           "names": [
-            "regOTG0_OTG_CONTROL"
+            "regDIG0_DIG_BE_CLK_CNTL",
+            "regDIG0_DIG_BE_EN_CNTL",
+            "regDIG0_DIG_BE_CNTL",
+            "regDIG0_DIG_FE_EN_CNTL",
+            "regDIG0_DIG_FE_CNTL"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h",
+          "instances": "HPD",
+          "names": [
+            "regHPD0_DC_HPD_INT_STATUS"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h",
+          "instances": "DP",
+          "names": [
+            "regDP0_DP_LINK_CNTL",
+            "regDP0_DP_VID_STREAM_CNTL"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h",
+          "instances": "OTG",
+          "names": [
+            "regOTG0_OTG_CONTROL",
+            "regOTG0_OTG_INTERLACE_CONTROL",
+            "regOTG0_OTG_H_TOTAL",
+            "regOTG0_OTG_H_BLANK_START_END",
+            "regOTG0_OTG_H_SYNC_A",
+            "regOTG0_OTG_H_SYNC_A_CNTL",
+            "regOTG0_OTG_V_TOTAL",
+            "regOTG0_OTG_V_BLANK_START_END",
+            "regOTG0_OTG_V_SYNC_A",
+            "regOTG0_OTG_V_SYNC_A_CNTL"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h",
+          "instances": "OTG",
+          "as": "OTG_PIXEL_RATE",
+          "names": [
+            "regOTG0_PIXEL_RATE_CNTL"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h",
+          "instances": "DP_DTO",
+          "names": [
+            "regDP_DTO0_PHASE",
+            "regDP_DTO0_MODULO"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h",
+          "names": [
+            "regOTG_PIXEL_RATE_DIV"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h",
+          "instances": "ODM",
+          "names": [
+            "regODM0_OPTC_DATA_SOURCE_SELECT"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h",
+          "instances": "MPC_OUT",
+          "names": [
+            "regMPC_OUT0_MUX"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h",
+          "instances": "MPCC",
+          "names": [
+            "regMPCC0_MPCC_OPP_ID",
+            "regMPCC0_MPCC_BOT_SEL",
+            "regMPCC0_MPCC_TOP_SEL"
           ]
         },
         {
@@ -472,6 +553,8 @@
           "instances": "HUBP",
           "names": [
             "regHUBP0_DCHUBP_CNTL",
+            "regHUBP0_DCSURF_SURFACE_CONFIG",
+            "regHUBP0_DCSURF_PRI_VIEWPORT_START",
             "regHUBP0_DCSURF_PRI_VIEWPORT_DIMENSION",
             "regHUBPREQ0_DCSURF_SURFACE_PITCH",
             "regHUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS",
@@ -486,8 +569,45 @@
         {
           "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_sh_mask.h",
           "names": [
+            "DIG0_DIG_BE_CLK_CNTL__DIG_BE_MODE",
+            "DIG0_DIG_BE_CLK_CNTL__DIG_BE_CLK_EN",
+            "DIG0_DIG_BE_EN_CNTL__DIG_BE_ENABLE",
+            "DIG0_DIG_BE_CNTL__DIG_FE_SOURCE_SELECT",
+            "DIG0_DIG_BE_CNTL__DIG_HPD_SELECT",
+            "DIG0_DIG_FE_EN_CNTL__DIG_FE_ENABLE",
+            "DIG0_DIG_FE_CNTL__DIG_SOURCE_SELECT",
+            "HPD0_DC_HPD_INT_STATUS__DC_HPD_SENSE",
+            "DP0_DP_LINK_CNTL__DP_LINK_TRAINING_COMPLETE",
+            "DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_ENABLE",
             "OTG0_OTG_CONTROL__OTG_MASTER_EN",
+            "OTG0_OTG_INTERLACE_CONTROL__OTG_INTERLACE_ENABLE",
+            "OTG0_OTG_H_TOTAL__OTG_H_TOTAL",
+            "OTG0_OTG_H_BLANK_START_END__OTG_H_BLANK_START",
+            "OTG0_OTG_H_BLANK_START_END__OTG_H_BLANK_END",
+            "OTG0_OTG_H_SYNC_A__OTG_H_SYNC_A_START",
+            "OTG0_OTG_H_SYNC_A__OTG_H_SYNC_A_END",
+            "OTG0_OTG_H_SYNC_A_CNTL__OTG_H_SYNC_A_POL",
+            "OTG0_OTG_V_TOTAL__OTG_V_TOTAL",
+            "OTG0_OTG_V_BLANK_START_END__OTG_V_BLANK_START",
+            "OTG0_OTG_V_BLANK_START_END__OTG_V_BLANK_END",
+            "OTG0_OTG_V_SYNC_A__OTG_V_SYNC_A_START",
+            "OTG0_OTG_V_SYNC_A__OTG_V_SYNC_A_END",
+            "OTG0_OTG_V_SYNC_A_CNTL__OTG_V_SYNC_A_POL",
+            "OTG0_PIXEL_RATE_CNTL__DP_DTO0_ENABLE",
+            "OTG_PIXEL_RATE_DIV__DPDTO0_INT",
+            "OTG_PIXEL_RATE_DIV__DPDTO1_INT",
+            "OTG_PIXEL_RATE_DIV__DPDTO2_INT",
+            "OTG_PIXEL_RATE_DIV__DPDTO3_INT",
+            "ODM0_OPTC_DATA_SOURCE_SELECT__OPTC_NUM_OF_INPUT_SEGMENT",
+            "ODM0_OPTC_DATA_SOURCE_SELECT__OPTC_SEG0_SRC_SEL",
+            "MPC_OUT0_MUX__MPC_OUT_MUX",
+            "MPCC0_MPCC_OPP_ID__MPCC_OPP_ID",
+            "MPCC0_MPCC_BOT_SEL__MPCC_BOT_SEL",
+            "MPCC0_MPCC_TOP_SEL__MPCC_TOP_SEL",
             "HUBP0_DCHUBP_CNTL__HUBP_BLANK_EN",
+            "HUBP0_DCSURF_SURFACE_CONFIG__SURFACE_PIXEL_FORMAT",
+            "HUBP0_DCSURF_SURFACE_CONFIG__ROTATION_ANGLE",
+            "HUBP0_DCSURF_SURFACE_CONFIG__H_MIRROR_EN",
             "HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION__PRI_VIEWPORT_WIDTH",
             "HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION__PRI_VIEWPORT_HEIGHT",
             "HUBPREQ0_DCSURF_SURFACE_PITCH__PITCH",

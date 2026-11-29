@@ -20,7 +20,7 @@ use super::mes::v12_api_defs::AMDGPU_MES_VERSION_MASK;
 use super::nbif::v6_3_1::{self as nbif6, Hdp};
 use super::platform::{DmaBuf, LogLevel, Platform};
 use super::pm4::{GfxQueue, IndirectBuffer, QueueCtx, Ring};
-use super::props::{DeviceProps, IpTable, IpVersion, ScanoutReservation};
+use super::props::{DeviceProps, Display, IpTable, IpVersion};
 use super::psp::gfx_if_defs::{
     GFX_FW_TYPE_CP_MES, GFX_FW_TYPE_CP_MES_KIQ, GFX_FW_TYPE_IMU_D, GFX_FW_TYPE_IMU_I,
     GFX_FW_TYPE_MES_KIQ_STACK, GFX_FW_TYPE_MES_STACK, GFX_FW_TYPE_RLC_DRAM_BOOT, GFX_FW_TYPE_RLC_G,
@@ -319,14 +319,14 @@ impl<P: Platform> Device<P> {
     /// wrote to it reaches vram first.
     pub fn flip(&mut self, vram_offset: u64, pitch_bytes: u32) -> Result<(), Error> {
         self.live()?;
-        let s = self.lit()?;
-        let pitch = u64::from(s.pitch_pixels) * 4;
-        if u64::from(pitch_bytes) != pitch {
+        let lit = self.lit()?;
+        let s = lit.surface;
+        if pitch_bytes != s.pitch_bytes {
             return Err(ErrorKind::InvalidArgument
                 .at("pitch of the lit pipe", 0u8, pitch_bytes)
-                .want(pitch));
+                .want(s.pitch_bytes));
         }
-        let end = vram_offset.checked_add(pitch * u64::from(s.height));
+        let end = vram_offset.checked_add(s.bytes());
         if !vram_offset.is_multiple_of(256)
             || end.is_none_or(|end| end > self.props.vram_size_bytes)
         {
@@ -336,7 +336,7 @@ impl<P: Platform> Device<P> {
         dcn4::flip(
             &self.platform,
             &self.props.ips,
-            s.pipe_index,
+            lit.pipe,
             self.gmc.vram_to_mc(vram_offset),
         )
     }
@@ -345,22 +345,21 @@ impl<P: Platform> Device<P> {
     /// on its way (`flip`).
     pub fn shows(&self, vram_offset: u64) -> Result<bool, Error> {
         self.live()?;
-        let s = self.lit()?;
+        let lit = self.lit()?;
         dcn4::shows(
             &self.platform,
             &self.props.ips,
-            s.pipe_index,
+            lit.pipe,
             self.gmc.vram_to_mc(vram_offset),
         )
     }
 
-    /// The pipe the firmware lit, which bring-up adopted.
-    fn lit(&self) -> Result<ScanoutReservation, Error> {
-        let s = self.props.scanout;
-        if !s.active {
+    fn lit(&self) -> Result<Display, Error> {
+        let lit = self.props.display;
+        if !lit.lit {
             return Err(ErrorKind::Unsupported.at("a lit pipe", 0u8, 0u8));
         }
-        Ok(s)
+        Ok(lit)
     }
 
     /// Hand `ibs` to `ring`'s queue (`Ring::submit`).
@@ -761,7 +760,7 @@ impl<P: Platform> Device<P> {
         self.hdp = Hdp::find(&self.props.ips)?;
         self.gmc =
             gmc12::probe_aperture(&self.platform, &self.props.ips, self.props.vram_size_bytes)?;
-        self.props.scanout = dcn4::detect_live_scanout(
+        self.props.display = dcn4::lit_display(
             &self.platform,
             &self.props.ips,
             self.gmc.fb_base,
@@ -935,8 +934,9 @@ fn init_vram_reservations(vram: &mut BlockAllocator, props: &DeviceProps) -> Res
     let total = props.vram_size_bytes;
     vram.init(total)?;
 
-    if props.scanout.active {
-        vram.reserve_range(props.scanout.fb_offset, props.scanout.fb_size);
+    let surface = props.display.surface;
+    if props.display.lit {
+        vram.reserve_range(surface.vram_offset, surface.bytes());
     } else {
         vram.reserve_range(0, 2 * 1024 * 1024);
     }

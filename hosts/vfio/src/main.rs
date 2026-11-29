@@ -111,15 +111,23 @@ fn run(args: Args) -> Result<(), String> {
         props.clocks.socclk.max_mhz,
         props.clocks.dpm_features_enabled,
     );
-    if props.scanout.active {
+    let lit = props.display;
+    if lit.lit {
+        let (t, s) = (lit.timing, lit.surface);
+        let frame = u64::from(t.h.total) * u64::from(t.v.total);
+        let millihertz = u64::from(t.pixel_clock_hz) * 1000 / frame;
         println!(
-            "live firmware scanout preserved on pipe {}: {}x{} (pitch {}) at vram 0x{:x} ({} KiB)",
-            props.scanout.pipe_index,
-            props.scanout.width,
-            props.scanout.height,
-            props.scanout.pitch_pixels,
-            props.scanout.fb_offset,
-            props.scanout.fb_size >> 10,
+            "live firmware display preserved on pipe {}: {}x{} at {}.{:03} Hz, from a {}x{} surface (pitch {} bytes) at vram 0x{:x} ({} KiB)",
+            lit.pipe,
+            t.h.active,
+            t.v.active,
+            millihertz / 1000,
+            millihertz % 1000,
+            s.width,
+            s.height,
+            s.pitch_bytes,
+            s.vram_offset,
+            s.bytes() >> 10,
         );
     }
 

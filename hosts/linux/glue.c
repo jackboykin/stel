@@ -640,21 +640,27 @@ static const struct drm_mode_config_funcs stel_mode_config_funcs = {
 static int stel_plane_atomic_check(struct drm_plane *plane, struct drm_atomic_commit *state)
 {
 	struct drm_plane_state *ps = drm_atomic_get_new_plane_state(state, plane);
+	const struct stel_mode *m = &to_sd(plane->dev)->mode;
 	struct drm_crtc_state *cs;
 	int r;
 
 	if (!ps->crtc)
 		return 0;
 	cs = drm_atomic_get_new_crtc_state(state, ps->crtc);
-	r = drm_atomic_helper_check_plane_state(ps, cs, DRM_PLANE_NO_SCALING, DRM_PLANE_NO_SCALING,
-						false, false);
+	r = drm_atomic_helper_check_plane_state(ps, cs, 1, INT_MAX, false, false);
 	if (r || !ps->visible)
 		return r;
-	/* The pipe scans the whole surface, from wherever it starts in its blocks. */
-	if (ps->src_x || ps->src_y)
+	/*
+	 * The pipe scans a whole surface of the firmware's size, from wherever
+	 * it starts in its blocks, and scales it to fill the mode as the
+	 * firmware set it to.
+	 */
+	if (ps->src_x || ps->src_y || ps->src_w != m->width << 16 || ps->src_h != m->height << 16)
+		return -EINVAL;
+	if (ps->crtc_x || ps->crtc_y || ps->crtc_w != m->hdisplay || ps->crtc_h != m->vdisplay)
 		return -EINVAL;
 	/* It keeps the firmware's pitch, and a linear surface starts on 256 bytes. */
-	if (ps->fb->pitches[0] != to_sd(plane->dev)->mode.pitch_bytes || ps->fb->offsets[0] % 256)
+	if (ps->fb->pitches[0] != m->pitch_bytes || ps->fb->offsets[0] % 256)
 		return -EINVAL;
 	return 0;
 }
@@ -696,15 +702,17 @@ static const struct drm_plane_funcs stel_plane_funcs = {
 
 static void stel_fill_mode(const struct stel_mode *m, struct drm_display_mode *d)
 {
-	d->hdisplay = m->width;
-	d->hsync_start = m->width;
-	d->hsync_end = m->htotal;
+	d->hdisplay = m->hdisplay;
+	d->hsync_start = m->hsync_start;
+	d->hsync_end = m->hsync_end;
 	d->htotal = m->htotal;
-	d->vdisplay = m->height;
-	d->vsync_start = m->height;
-	d->vsync_end = m->vtotal;
+	d->vdisplay = m->vdisplay;
+	d->vsync_start = m->vsync_start;
+	d->vsync_end = m->vsync_end;
 	d->vtotal = m->vtotal;
 	d->clock = m->clock_khz;
+	d->flags = m->hsync_low ? DRM_MODE_FLAG_NHSYNC : DRM_MODE_FLAG_PHSYNC;
+	d->flags |= m->vsync_low ? DRM_MODE_FLAG_NVSYNC : DRM_MODE_FLAG_PVSYNC;
 	d->type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED;
 	drm_mode_set_name(d);
 	/* The vblank timer and its timestamps read the crtc_ timings. */
@@ -804,8 +812,9 @@ static const struct drm_connector_funcs stel_connector_funcs = {
 static struct drm_framebuffer *stel_firmware_fb(struct stel_device *sd)
 {
 	const struct stel_mode *m = &sd->mode;
+	u64 bytes = (u64)m->pitch_bytes * m->height;
 	u32 first = m->fb_offset / stel_block_bytes;
-	u32 count = DIV_ROUND_UP(m->fb_offset + m->fb_bytes, stel_block_bytes) - first;
+	u32 count = DIV_ROUND_UP(m->fb_offset + bytes, stel_block_bytes) - first;
 	struct drm_mode_fb_cmd2 cmd = {
 		.width = m->width,
 		.height = m->height,
@@ -888,8 +897,8 @@ static int stel_adopt(struct stel_device *sd)
 	if (r)
 		goto out;
 	drm_atomic_set_fb_for_plane(ps, fb);
-	ps->crtc_w = ps->fb->width;
-	ps->crtc_h = ps->fb->height;
+	ps->crtc_w = mode.hdisplay;
+	ps->crtc_h = mode.vdisplay;
 	ps->src_w = ps->fb->width << 16;
 	ps->src_h = ps->fb->height << 16;
 	r = drm_atomic_set_crtc_for_connector(ns, &sd->crtc);
@@ -911,10 +920,14 @@ static int stel_kms_init(struct stel_device *sd)
 	if (r)
 		return r;
 	dev->mode_config.funcs = &stel_mode_config_funcs;
+	/*
+	 * A framebuffer holds the firmware's surface at least. The largest also
+	 * bounds the modes a connector lists, so it reaches the mode's size.
+	 */
 	dev->mode_config.min_width = sd->mode.width;
-	dev->mode_config.max_width = sd->mode.width;
+	dev->mode_config.max_width = max(sd->mode.width, sd->mode.hdisplay);
 	dev->mode_config.min_height = sd->mode.height;
-	dev->mode_config.max_height = sd->mode.height;
+	dev->mode_config.max_height = max(sd->mode.height, sd->mode.vdisplay);
 	dev->mode_config.preferred_depth = 24;
 
 	sd->format = sd->mode.fourcc;

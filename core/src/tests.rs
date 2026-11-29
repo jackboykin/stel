@@ -254,8 +254,9 @@ fn cold_bring_up_satisfies_oracle_invariants_and_lands_pm4_write() {
     assert!(!dev.platform().aspm_l1_enabled());
 
     let props = *dev.props();
-    assert!(props.scanout.active);
-    assert_eq!((props.scanout.width, props.scanout.height), (3840, 2160));
+    let surface = props.display.surface;
+    assert!(props.display.lit);
+    assert_eq!((surface.width, surface.height), (800, 600));
     assert_eq!(dev.platform().vram_read32(vram_at(0)), 0x5ca0_1234);
 
     assert_eq!(
@@ -314,7 +315,7 @@ fn cold_bring_up_satisfies_oracle_invariants_and_lands_pm4_write() {
         .mapped_block(dev.platform(), target_va)
         .unwrap()
         .unwrap();
-    assert!(target.offset() >= props.scanout.fb_size);
+    assert!(target.offset() >= surface.bytes());
     assert!(
         dev.platform()
             .mes_opcodes()
@@ -389,10 +390,10 @@ fn cold_bring_up_satisfies_oracle_invariants_and_lands_pm4_write() {
 #[test]
 fn the_lit_pipe_shows_what_it_is_flipped_to_from_the_next_blank() {
     let mut dev = Device::bring_up(MockPlatform::new(false, true)).expect("bring-up");
-    let s = dev.props().scanout;
-    let pitch = s.pitch_pixels * 4;
-    let firmware = s.fb_offset;
-    let other = (s.fb_offset + s.fb_size).next_multiple_of(BLOCK_SIZE);
+    let s = dev.props().display.surface;
+    let pitch = s.pitch_bytes;
+    let firmware = s.vram_offset;
+    let other = (s.vram_offset + s.bytes()).next_multiple_of(BLOCK_SIZE);
     assert_eq!(dev.shows(firmware), Ok(true));
 
     dev.flip(other, pitch).unwrap();
@@ -405,7 +406,7 @@ fn the_lit_pipe_shows_what_it_is_flipped_to_from_the_next_blank() {
     assert_eq!(dev.shows(firmware), Ok(true));
 
     let vram = dev.props().vram_size_bytes;
-    let rows = u64::from(pitch) * u64::from(s.height);
+    let rows = s.bytes();
     for (at, pitch) in [
         (other, pitch + 256),
         (other + 64, pitch),
@@ -531,7 +532,7 @@ fn bring_up_and_shutdown_write_the_recorded_sequence() {
         });
         (text.lines().count(), sum)
     };
-    assert_eq!(run(false), (1270, 0x4ff0_9f9f_8454_b524), "cold");
+    assert_eq!(run(false), (1270, 0xdf73_c711_0083_96f8), "cold");
     assert_eq!(run(true), (1291, 0xc4d2_1fbc_22bd_b365), "warm");
 }
 

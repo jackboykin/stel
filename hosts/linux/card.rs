@@ -26,7 +26,7 @@ use super::stel::ih::v7_0::{IH_RING_ENTRIES, IrqEvent, IrqHandler};
 use super::stel::mem::{BLOCK_SIZE, VramBlock};
 use super::stel::platform::Bar;
 use super::stel::pm4::{IndirectBuffer, MAX_GFX_QUEUE_SLOTS, OFF_FENCE, Ring};
-use super::stel::props::DeviceProps;
+use super::stel::props::{Axis, DeviceProps};
 use super::stel::vm::{AddressSpace, MemType};
 
 const STEL_IRQ_FENCE: u32 = 1 << 0;
@@ -80,10 +80,17 @@ pub(crate) struct CMode {
     pitch_bytes: u32,
     fourcc: u32,
     fb_offset: u64,
-    fb_bytes: u64,
-    htotal: u32,
-    vtotal: u32,
     clock_khz: u32,
+    hdisplay: u32,
+    hsync_start: u32,
+    hsync_end: u32,
+    htotal: u32,
+    vdisplay: u32,
+    vsync_start: u32,
+    vsync_end: u32,
+    vtotal: u32,
+    hsync_low: bool,
+    vsync_low: bool,
     pipe: u32,
 }
 
@@ -511,24 +518,43 @@ extern "C" fn stel_card_irq(p: *mut Card) -> u32 {
 
 #[unsafe(no_mangle)]
 extern "C" fn stel_card_mode(p: *mut Card, out: *mut CMode) -> c_int {
-    let s = match card(p).with(|dev, _, _| Ok(dev.props().scanout)) {
-        Ok(s) => s,
+    let lit = match card(p).with(|dev, _, _| Ok(dev.props().display)) {
+        Ok(lit) => lit,
         Err(e) => return errno(&e),
     };
-    if !s.active {
+    if !lit.lit {
         return ENODEV.to_errno();
     }
+    let ends = |a: Axis| {
+        let sync_start = u32::from(a.active) + u32::from(a.front_porch);
+        [
+            a.active.into(),
+            sync_start,
+            sync_start + u32::from(a.sync),
+            a.total.into(),
+        ]
+    };
+    let (s, t) = (lit.surface, lit.timing);
+    let [hdisplay, hsync_start, hsync_end, htotal] = ends(t.h);
+    let [vdisplay, vsync_start, vsync_end, vtotal] = ends(t.v);
     let mode = CMode {
-        width: s.width,
-        height: s.height,
-        pitch_bytes: s.pitch_pixels * 4,
+        width: s.width.into(),
+        height: s.height.into(),
+        pitch_bytes: s.pitch_bytes,
         fourcc: u32::from_le_bytes(*b"XR24"),
-        fb_offset: s.fb_offset,
-        fb_bytes: s.fb_size,
-        htotal: s.width,
-        vtotal: s.height,
-        clock_khz: s.width * s.height * 60 / 1000,
-        pipe: s.pipe_index.into(),
+        fb_offset: s.vram_offset,
+        clock_khz: t.pixel_clock_hz / 1000,
+        hdisplay,
+        hsync_start,
+        hsync_end,
+        htotal,
+        vdisplay,
+        vsync_start,
+        vsync_end,
+        vtotal,
+        hsync_low: lit.hsync_low,
+        vsync_low: lit.vsync_low,
+        pipe: lit.pipe.into(),
     };
     // SAFETY: glue.c passes a writable mode.
     unsafe { out.write(mode) };

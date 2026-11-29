@@ -172,17 +172,56 @@ impl IsaCaps {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+/// A surface a pipe scans: where its first row starts in vram, how far
+/// apart its rows lie, and how much of them shows. Its pixels are four
+/// bytes each, blue first, as `DRM_FORMAT_XRGB8888` has them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[repr(C)]
-pub struct ScanoutReservation {
-    pub fb_offset: u64,
-    pub fb_size: u64,
-    pub width: u32,
-    pub height: u32,
-    pub pitch_pixels: u32,
-    pub active: bool,
-    pub pipe_index: u8,
-    pub pad: [u8; 2],
+pub struct Surface {
+    pub vram_offset: u64,
+    pub pitch_bytes: u32,
+    pub width: u16,
+    pub height: u16,
+}
+
+impl Surface {
+    pub const fn bytes(&self) -> u64 {
+        self.pitch_bytes as u64 * self.height as u64
+    }
+}
+
+/// One axis of a timing, in pixels across or lines down: a period of
+/// `total`, of which `active` show, then the front porch, then the sync
+/// pulse; the rest is the back porch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[repr(C)]
+pub struct Axis {
+    pub total: u16,
+    pub active: u16,
+    pub front_porch: u16,
+    pub sync: u16,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[repr(C)]
+pub struct Timing {
+    pub pixel_clock_hz: u32,
+    pub h: Axis,
+    pub v: Axis,
+}
+
+/// The display the firmware lit, if `lit`: a sink, the timing sent to it,
+/// and the pipe that fills that timing's active area from `surface`,
+/// scaling it when the two differ in size. All else is zero when not.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[repr(C)]
+pub struct Display {
+    pub surface: Surface,
+    pub timing: Timing,
+    pub pipe: u8,
+    pub lit: bool,
+    pub hsync_low: bool,
+    pub vsync_low: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -211,7 +250,7 @@ pub struct DeviceProps {
     pub vram_size_bytes: u64,
     pub visible_vram_bytes: u64,
     pub clocks: ClockCaps,
-    pub scanout: ScanoutReservation,
+    pub display: Display,
     pub ips: IpTable,
     pub gc: GcTopology,
     pub psp_sos_version: u32,
@@ -233,14 +272,17 @@ const _: () = {
     assert!(size_of::<IpTable>() == size_of::<IpEntry>() * MAX_IP_ENTRIES + 4);
     assert!(size_of::<GcTopology>() == 12 * 4 + 1 + 3);
     assert!(size_of::<IsaCaps>() == 6);
-    assert!(size_of::<ScanoutReservation>() == 8 + 8 + 3 * 4 + 1 + 1 + 2);
+    assert!(size_of::<Surface>() == 8 + 4 + 2 + 2);
+    assert!(size_of::<Axis>() == 4 * 2);
+    assert!(size_of::<Timing>() == 4 + 2 * size_of::<Axis>());
+    assert!(size_of::<Display>() == size_of::<Surface>() + size_of::<Timing>() + 4);
     assert!(size_of::<ClockRange>() == 2 + 2);
     assert!(size_of::<ClockCaps>() == 4 * size_of::<ClockRange>() + 8);
     assert!(
         size_of::<DeviceProps>()
             == 8 + 8
                 + size_of::<ClockCaps>()
-                + size_of::<ScanoutReservation>()
+                + size_of::<Display>()
                 + size_of::<IpTable>()
                 + size_of::<GcTopology>()
                 + 4 * 4
@@ -291,15 +333,32 @@ impl DeviceProps {
                 int_dot_product: false,
                 wmma: false,
             },
-            scanout: ScanoutReservation {
-                fb_offset: 0,
-                fb_size: 0,
-                width: 0,
-                height: 0,
-                pitch_pixels: 0,
-                active: false,
-                pipe_index: 0,
-                pad: [0; 2],
+            display: Display {
+                surface: Surface {
+                    vram_offset: 0,
+                    pitch_bytes: 0,
+                    width: 0,
+                    height: 0,
+                },
+                timing: Timing {
+                    pixel_clock_hz: 0,
+                    h: Axis {
+                        total: 0,
+                        active: 0,
+                        front_porch: 0,
+                        sync: 0,
+                    },
+                    v: Axis {
+                        total: 0,
+                        active: 0,
+                        front_porch: 0,
+                        sync: 0,
+                    },
+                },
+                pipe: 0,
+                lit: false,
+                hsync_low: false,
+                vsync_low: false,
             },
             clocks: ClockCaps {
                 gfxclk: ClockRange {
