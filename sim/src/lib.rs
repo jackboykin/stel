@@ -1,10 +1,4 @@
 //! `stel-sim`: run a compiled gfx12 compute shader's machine code on the cpu.
-//!
-//! A dispatch is laid out the way stel's driver lays it out (raw buffer and
-//! image descriptors in 32-byte slots, set addresses and push constants in
-//! user SGPRs), then each workgroup runs its wave32 waves to completion, all
-//! of them meeting at each barrier. The result is every buffer's and
-//! image's bytes after the dispatch.
 
 #![no_std]
 
@@ -12,6 +6,7 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+pub mod cp;
 mod exec;
 mod image;
 mod math;
@@ -21,6 +16,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use alloc::{format, vec};
 
+pub use exec::Space;
 use exec::{Env, Flow, LANES, Memory, Program, Wave};
 use stel_compiler::gfx12::{decode, isa_defs as d};
 use stel_compiler::{ComputeShader, PushLoc};
@@ -239,13 +235,13 @@ struct Config {
     lds_bytes: usize,
 }
 
-fn config(sh: &ComputeShader) -> Result<Config, SimError> {
-    let [r1, r2, _] = sh.rsrc;
-    let threads = sh.workgroup.iter().try_fold(1u32, |n, &w| n.checked_mul(w));
-    if !threads.is_some_and(|n| n <= MAX_WORKGROUP) {
+fn config(l: &Launch) -> Result<Config, SimError> {
+    let [r1, r2, _] = l.rsrc;
+    let threads = l.workgroup.iter().try_fold(1u32, |n, &w| n.checked_mul(w));
+    if !threads.is_some_and(|n| (1..=MAX_WORKGROUP).contains(&n)) {
         return Err(SimError::Unsupported(format!(
             "workgroup {:?}",
-            sh.workgroup
+            l.workgroup
         )));
     }
     if field(r2, d::COMPUTE_PGM_RSRC2_SCRATCH_EN) != 0 {
@@ -273,14 +269,14 @@ fn config(sh: &ComputeShader) -> Result<Config, SimError> {
 /// The waves of workgroup `group` at their first instruction: user SGPRs,
 /// workgroup ids in ttmp9 and ttmp7 (gfx12, `ac_shader_args.h`), the
 /// local id packed x | y << 10 | z << 20 in v0, exec over live lanes.
-fn waves(sh: &ComputeShader, c: &Config, user: &[u32; 16], group: [u32; 3]) -> Vec<Wave> {
-    let [wx, wy, wz] = sh.workgroup;
+fn waves(l: &Launch, c: &Config, group: [u32; 3]) -> Vec<Wave> {
+    let [wx, wy, wz] = l.workgroup;
     let threads = (wx * wy * wz) as usize;
     let keep = [true, c.tidig >= 1, c.tidig >= 2];
     (0..threads.div_ceil(LANES))
         .map(|w| {
             let mut wave = Wave::new(c.vgprs);
-            for (i, &u) in user.iter().enumerate().take(c.user_sgprs) {
+            for (i, &u) in l.user.iter().enumerate().take(c.user_sgprs) {
                 wave.set_sgpr(i as u8, u);
             }
             let id = |k: usize| if c.tgid[k] { group[k] } else { 0 };
@@ -379,11 +375,54 @@ fn run_group(
     Ok(())
 }
 
+pub struct Launch<'a> {
+    pub code: &'a [u32],
+    pub rsrc: [u32; 3],
+    pub workgroup: [u32; 3],
+    pub user: [u32; 16],
+    pub first: [u32; 3],
+    pub end: [u32; 3],
+    pub max_steps: u64,
+    pub texels_placed: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct Notes {
+    /// The approximate operations executed (hardware is only specified to
+    /// an ulp there), by name.
+    pub approximate: Vec<&'static str>,
+    /// Byte offsets of instructions that read a register no instruction
+    /// had written, where hardware sees leftover contents and this
+    /// simulator sees zero.
+    pub undefined: Vec<usize>,
+}
+
+pub fn launch(l: &Launch, mem: &mut dyn Space) -> Result<Notes, SimError> {
+    let c = config(l)?;
+    let fp = valu::Fp::from_float_mode(field(l.rsrc[0], d::COMPUTE_PGM_RSRC1_FLOAT_MODE))?;
+    let mut prog = Program::new(l.code, fp);
+    let mut notes = Notes::default();
+    let ids = |k: usize| l.first[k]..l.end[k];
+    for id in ids(2).flat_map(|z| ids(1).flat_map(move |y| ids(0).map(move |x| [x, y, z]))) {
+        let mut lds = vec![0u8; c.lds_bytes];
+        let mut env = Env {
+            mem: &mut *mem,
+            texels_placed: l.texels_placed,
+            lds: &mut lds,
+            approx: &mut notes.approximate,
+        };
+        let mut ws = waves(l, &c, id);
+        run_group(&mut ws, &mut prog, &mut env, l.max_steps)?;
+        notes
+            .undefined
+            .extend(ws.iter().filter_map(|w| w.undefined.get()));
+    }
+    notes.undefined.sort_unstable();
+    notes.undefined.dedup();
+    Ok(notes)
+}
+
 pub fn run_compute(sh: &ComputeShader, d: &Dispatch) -> Result<Output, SimError> {
-    let c = config(sh)?;
-    let fp = valu::Fp::from_float_mode(field(sh.rsrc[0], d::COMPUTE_PGM_RSRC1_FLOAT_MODE))?;
-    let code = &sh.code[..(sh.exec_size / 4).min(sh.code.len())];
-    let mut prog = Program::new(code, fp);
     let mut l = Layout {
         mem: Memory::default(),
         next: BASE_VA,
@@ -398,24 +437,17 @@ pub fn run_compute(sh: &ComputeShader, d: &Dispatch) -> Result<Output, SimError>
         })
         .collect();
     let sets = map_sets(&mut l, &descriptors(d, &vas, &views));
-    let user = user_data(sh, d, &mut l, &sets);
-    let mut approx = Vec::new();
-    let mut undefined = Vec::new();
-    let [gx, gy, gz] = d.groups.map(u64::from);
-    for g in 0..gx * gy * gz {
-        let id = [g % gx, (g / gx) % gy, g / (gx * gy)].map(|v| v as u32);
-        let mut lds = vec![0u8; c.lds_bytes];
-        let mut env = Env {
-            mem: &mut l.mem,
-            lds: &mut lds,
-            approx: &mut approx,
-        };
-        let mut ws = waves(sh, &c, &user, id);
-        run_group(&mut ws, &mut prog, &mut env, d.max_steps)?;
-        undefined.extend(ws.iter().filter_map(|w| w.undefined.get()));
-    }
-    undefined.sort_unstable();
-    undefined.dedup();
+    let launched = Launch {
+        code: &sh.code[..(sh.exec_size / 4).min(sh.code.len())],
+        rsrc: sh.rsrc,
+        workgroup: sh.workgroup,
+        user: user_data(sh, d, &mut l, &sets),
+        first: [0; 3],
+        end: d.groups,
+        max_steps: d.max_steps,
+        texels_placed: true,
+    };
+    let notes = launch(&launched, &mut l.mem)?;
     let mut kept = l
         .mem
         .regions
@@ -425,8 +457,8 @@ pub fn run_compute(sh: &ComputeShader, d: &Dispatch) -> Result<Output, SimError>
     Ok(Output {
         buffers,
         images: kept.collect(),
-        approximate: approx,
-        undefined,
+        approximate: notes.approximate,
+        undefined: notes.undefined,
     })
 }
 

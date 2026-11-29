@@ -47,6 +47,13 @@ const F64_INLINE: [u64; 9] = [
     0x3fc4_5f30_6dc9_c882,
 ];
 
+/// Memory as a shader reaches it, by gpu address. An access that is not
+/// wholly in mapped memory is a fault and moves nothing.
+pub trait Space {
+    fn read(&self, va: u64, out: &mut [u8]) -> Result<(), SimError>;
+    fn write(&mut self, va: u64, data: &[u8]) -> Result<(), SimError>;
+}
+
 #[derive(Default)]
 pub(crate) struct Memory {
     pub regions: Vec<(u64, Vec<u8>)>,
@@ -63,8 +70,10 @@ impl Memory {
             })
             .ok_or_else(|| SimError::Fault(format!("{n} bytes at unmapped va {va:#x}")))
     }
+}
 
-    pub(crate) fn read(&self, va: u64, out: &mut [u8]) -> Result<(), SimError> {
+impl Space for Memory {
+    fn read(&self, va: u64, out: &mut [u8]) -> Result<(), SimError> {
         let (r, off) = self.locate(va, out.len())?;
         out.copy_from_slice(&self.regions[r].1[off..off + out.len()]);
         Ok(())
@@ -159,7 +168,8 @@ pub(crate) enum Flow {
 }
 
 pub(crate) struct Env<'a> {
-    pub mem: &'a mut Memory,
+    pub mem: &'a mut dyn Space,
+    pub texels_placed: bool,
     pub lds: &'a mut [u8],
     pub approx: &'a mut Vec<&'static str>,
 }
@@ -528,7 +538,7 @@ impl Wave {
         })
     }
 
-    fn smem(&mut self, i: &Inst, mem: &Memory) -> Result<(), SimError> {
+    fn smem(&mut self, i: &Inst, mem: &dyn Space) -> Result<(), SimError> {
         let m = i.mem;
         let base = self.read64(Src::Sgpr(m.base))? & 0xffff_ffff_ffff;
         let soff = self.read(Src::Sgpr(m.soffset), 0)?;
@@ -629,7 +639,7 @@ impl Wave {
         Ok(core::array::from_fn(|k| self.s(b + k)))
     }
 
-    fn buffer(&mut self, i: &Inst, mem: &mut Memory) -> Result<(), SimError> {
+    fn buffer(&mut self, i: &Inst, mem: &mut dyn Space) -> Result<(), SimError> {
         let m = i.mem;
         let rsrc = Vsharp::parse(self.descriptor(m.base)?)?;
         let soff = u64::from(self.read(Src::Sgpr(m.soffset), 0)?);
@@ -672,6 +682,10 @@ impl Wave {
     /// consecutive data VGPRs; a store writes 0 for those it leaves out
     /// (the ISA's description of DMASK).
     fn image(&mut self, i: &Inst, env: &mut Env) -> Result<(), SimError> {
+        if !env.texels_placed {
+            let what = format!("{} of an image in the card's memory", i.op.name());
+            return Err(SimError::Unsupported(what));
+        }
         let g = i.img;
         let t = Tsharp::parse(self.descriptor(g.rsrc)?)?;
         let samp = match i.op {
