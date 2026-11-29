@@ -1,6 +1,7 @@
 #!/bin/sh
 # Run cases of the Vulkan conformance suite against the driver over the
 # model of the card, which needs no card:
+#   tools/cts/run [--census] [regex...]
 # Inside `nix develop`, which gives the suite and deqp-runner. The model
 # draws nothing, and its host computes (`hosts/mock`), so it can judge a
 # case that asks, or computes, and never looks at what was drawn: by
@@ -14,14 +15,23 @@
 # the last run found passing. What failed, and each failure's log, is
 # under target/cts/model. The unproven entries are on: the suite judges
 # what is built.
+#
+# With --census nothing is expected of the cases: they run into
+# target/cts/census, and every line the driver or the model's host said is
+# counted, heaviest first (census.py). A module stops at its first
+# refusal, so the counts are of first refusals.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 out=$root/target/cts
 cts=${STEL_VULKAN_CTS:?run inside nix develop}
+census=
+[ "${1:-}" != --census ] || {
+  census=1
+  shift
+}
 [ $# -gt 0 ] || set -- 'dEQP-VK\.((api\.)?info|compute\.pipeline|spirv_assembly\.instruction\.compute|ssbo\.layout\.single_basic_type)\.'
 cargo build --quiet --manifest-path "$root/Cargo.toml" --package stel-mock
-rm -rf "$out/model"
 mkdir -p "$out"
 cat > "$out/icd.json" << E
 {
@@ -32,6 +42,16 @@ cat > "$out/icd.json" << E
     }
 }
 E
-exec deqp-runner run --deqp "$cts/bin/deqp-vk" --caselist "$cts"/vk-default/*.txt \
-  --include-tests "$@" --baseline "$here/model.csv" --output "$out/model" --timeout 30 \
-  --env VK_DRIVER_FILES="$out/icd.json" STEL_UNPROVEN=1
+suite() {
+  into=$1
+  shift
+  rm -rf "$into"
+  deqp-runner run --deqp "$cts/bin/deqp-vk" --caselist "$cts"/vk-default/*.txt \
+    --output "$into" --timeout 30 --env VK_DRIVER_FILES="$out/icd.json" STEL_UNPROVEN=1 "$@"
+}
+if [ -z "$census" ]; then
+  suite "$out/model" --baseline "$here/model.csv" --include-tests "$@"
+  exit
+fi
+suite "$out/census" --include-tests "$@" 2> /dev/null | grep '^Pass:' | tail -n 1 || true
+cat "$out"/census/*.r1.log | python3 -I "$here/census.py" "${STEL_MESA:?run inside nix develop}/src/compiler/spirv"
