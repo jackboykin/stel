@@ -170,7 +170,10 @@ const BUS_TIMEOUT_HOLD: u32 = 0x200;
 /// lookup table's data port while its memory is powered down) holds the
 /// bus: every read after it waits out the pci completion timeout and comes
 /// back all ones, and minutes later the host resets itself on an
-/// uncorrected error. A card with no such block is left be.
+/// uncorrected error. Guarded, that read comes back zero in under half a
+/// millisecond on a navi 48, `RBBMIF_STATUS` names the client given up on,
+/// and the bus answers on (the guest's `timeout` stage). A card with no
+/// such block is left be.
 pub(crate) fn guard_bus<P: Platform>(p: &P, ips: &IpTable) {
     let at = |reg| ips.reg_offset(DMU_HWID, reg).ok();
     let (Some(timeout), Some(off), Some(off_2)) = (

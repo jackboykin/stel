@@ -1,0 +1,42 @@
+# A guest stage: with stel up, the display's register bus gives up on a
+# register that does not answer. Pipe 1's gamma table's data port is one
+# while the table's memory is powered down: with the bus as the firmware
+# leaves it, that read held the bus until the host reset itself. So it is
+# read only once the bus's own registers say every client is timed out.
+# Then it must come back, the bus must say a client timed out, and the first
+# timing generator must still be read counting its frames.
+if [ -z "$1" ]; then
+  with-stel sh /stage/timeout guarded
+  exit
+fi
+for d in /sys/bus/pci/devices/*; do
+  case "$(cat "$d/vendor") $(cat "$d/class")" in
+  "0x1002 0x03"*) bar=$d/resource5 ;;
+  esac
+done
+words() {
+  for name; do
+    awk -v want="$name" '
+      $1 == "#define" && $2 == want "_BASE_IDX" { print $3, offset, want }
+      $1 == "#define" && $2 == want { offset = $3 }' /share/dcn_4_1_0_offset.h
+  done > /tmp/names
+  /bin/regs-read "$bar" 0x12 0xc0 0x34c0 0x9000 0x2403c00 < /tmp/names > /tmp/words || return 1
+  awk '{ print $4 }' /tmp/words | tr '\n' ' '
+}
+guard=$(words regRBBMIF_TIMEOUT_DIS regRBBMIF_TIMEOUT_DIS_2)
+[ "$guard" = "00000000 00000000 " ] || {
+  echo "timeout: the bus is not guarded ($guard), so nothing is tried"
+  exit 1
+}
+before=$(words regOTG0_OTG_STATUS_FRAME_COUNT)
+data=$(words regCM1_CM_GAMCOR_LUT_DATA) || {
+  echo "timeout: THE BUS IS HELD"
+  exit 1
+}
+sleep 1
+after=$(words regOTG0_OTG_STATUS_FRAME_COUNT) && late=$(words regRBBMIF_STATUS regRBBMIF_STATUS_2) || {
+  echo "timeout: the bus stopped answering after the read came back"
+  exit 1
+}
+echo "timeout: the read came back ${data}with clients ${late}timed out, and the frames went from ${before}to $after"
+[ "$late" != "00000000 00000000 " ] && [ "$before" != "$after" ] && [ "$after" != "ffffffff " ]
