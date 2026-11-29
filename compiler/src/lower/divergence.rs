@@ -42,6 +42,8 @@ struct LoopJoins {
 
 pub(super) struct Divergence {
     pub ids: Vec<bool>,
+    roots: Vec<Option<u32>>,
+    shared: Vec<bool>,
     pub split_exit: BTreeSet<usize>,
     pub live_out: BTreeMap<usize, Vec<u32>>,
 }
@@ -49,6 +51,11 @@ pub(super) struct Divergence {
 impl Divergence {
     pub(super) fn is_divergent(&self, id: u32) -> bool {
         self.ids.get(id as usize).copied().unwrap_or(false)
+    }
+
+    pub(super) fn reaches_shared(&self, p: u32) -> bool {
+        let root = (self.roots.get(p as usize).copied().flatten()).unwrap_or(p);
+        self.shared.get(root as usize).copied().unwrap_or(false)
     }
 }
 
@@ -144,6 +151,8 @@ pub(super) fn analyze<'a>(
     let live_out = w.live_out();
     Divergence {
         ids: w.ids,
+        roots: w.ptr_root,
+        shared: w.shared,
         split_exit,
         live_out,
     }

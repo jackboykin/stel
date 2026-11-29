@@ -122,11 +122,9 @@ pub fn lower_pixel(
         if inst.opcode == spv::OPIMAGEWRITE {
             writes_memory = true;
         }
-        if inst.opcode == spv::OPSTORE
+        if matches!(inst.opcode, spv::OPSTORE | spv::OPCOPYMEMORY)
             && let Some(&ptr) = inst.operands.first()
-            && spv
-                .global(ptr)
-                .is_some_and(|g| g.storage == spv::STORAGE_STORAGEBUFFER)
+            && analysis.div.reaches_shared(ptr)
         {
             writes_memory = true;
         }

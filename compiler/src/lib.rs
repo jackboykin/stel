@@ -743,6 +743,38 @@ mod tests {
         assert!(dis.contains("image_sample"), "{dis}");
     }
 
+    #[test]
+    fn a_pixel_shader_that_stores_to_a_buffer_writes_memory() {
+        let binding = BindingDesc {
+            binding: 0,
+            kind: BindingKind::SingleSlot,
+            count: 1,
+        };
+        let layout = PipelineLayoutDesc {
+            sets: vec![SetLayoutDesc {
+                bindings: vec![binding],
+            }],
+            push_bytes: 0,
+        };
+        let head = "#version 450\n\
+             layout(set = 0, binding = 0) buffer B { uint n[4]; vec4 seen; } b;\n\
+             layout(location = 0) out vec4 color;\n";
+        let bodies = [
+            ("void main() { color = b.seen; }", false),
+            ("void main() { b.n[2] = 7u; color = vec4(1); }", true),
+            (
+                "void put(inout uint at) { at += 1u; }\n\
+                 void main() { uint k = 0u; put(k); color = vec4(k); }",
+                false,
+            ),
+        ];
+        for (body, writes) in bodies {
+            let spv = compile_glsl_stage("frag", &format!("{head}{body}\n"));
+            let ps = compile_pixel(&spv, "main", &Spec::default(), &layout).unwrap();
+            assert_eq!(ps.writes_memory, writes, "{body}");
+        }
+    }
+
     /// The card hangs on a pixel shader given no barycentric weights, and a
     /// fragment's w comes with the perspective ones: every shader takes a
     /// set, the perspective one unless the linear one alone serves it.
