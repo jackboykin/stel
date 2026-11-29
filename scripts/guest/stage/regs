@@ -1,18 +1,20 @@
 # A guest stage: the display block's registers that /out/regs.want names, one
 # to a line as the pinned linux tree names them, read off the card as the
-# firmware left it (/out/dmu-firmware.txt) and again with stel up beside it
-# (/out/dmu-stel.txt), for tools/regs/show.py to show by field. The caller
+# firmware left it (/out/dmu-firmware.txt), with stel up beside it
+# (/out/dmu-stel.txt), once stel has shut the card down and gone
+# (/out/dmu-after.txt), and with stel up again on the card it shut down
+# (/out/dmu-again.txt), for tools/regs/show.py to show by field. The caller
 # puts the list beside the log before the guest boots, and answers for it:
 # regs-read says what a wrong one costs. The bases are a navi 48's
-# (core/testdata/navi48-discovery.c). It judges nothing but that both were
+# (core/testdata/navi48-discovery.c). It judges nothing but that all were
 # read. Given a word, it is one reading, named by the word.
 if [ -z "$1" ]; then
   [ -s /out/regs.want ] || {
     echo "regs: no /out/regs.want"
     exit 1
   }
-  sh /stage/regs firmware && with-stel sh /stage/regs stel &&
-    wc -l /out/dmu-firmware.txt /out/dmu-stel.txt
+  sh /stage/regs firmware && with-stel sh /stage/regs stel && sh /stage/regs after &&
+    with-stel sh /stage/regs again && wc -l /out/dmu-*.txt
   exit
 fi
 for d in /sys/bus/pci/devices/*; do
