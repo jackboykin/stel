@@ -1,10 +1,7 @@
 use alloc::vec::Vec;
 use alloc::{format, vec};
 
-use super::{
-    AddrExpr, LowerCtx, LoweredCompute, LoweredVal, Mem, Ptr, Slot, analyze,
-    collect_referenced_ids, reach,
-};
+use super::{AddrExpr, LowerCtx, LoweredCompute, LoweredVal, Mem, Ptr, Slot, analyze, reach};
 use crate::ir::{BinOp, BlockId, CmpOp, Function, Op, Val, ValInfo};
 use crate::record::{
     CompileError, ComputeUserData, MAX_COMPUTE_USER_SGPRS, MAX_SETS, PipelineLayoutDesc, PushLoc,
@@ -26,8 +23,8 @@ pub fn lower_compute(
     let mut lds_offsets: Vec<Option<u32>> = vec![None; spv.id_count];
     let mut lds_bytes = 0u32;
 
-    let funcs = reach(spv, spv_fn)?;
-    let referenced_ids = collect_referenced_ids(spv, &funcs);
+    let analysis = analyze(spv, reach(spv, spv_fn)?)?;
+    let referenced_ids = &analysis.referenced;
 
     for gvar in spv.globals.iter().flatten() {
         let gid = gvar.id;
@@ -72,8 +69,6 @@ pub fn lower_compute(
         grid_size,
         count: sgprs.next,
     };
-
-    let analysis = analyze(spv, funcs)?;
 
     let mut func = Function::new(0, user_data.count as u32, 1);
     func.workgroup = workgroup;
@@ -254,13 +249,7 @@ impl LowerCtx<'_> {
                 | spv::STORAGE_UNIFORMCONSTANT => {
                     let set = dec.and_then(|d| d.descriptor_set).unwrap_or(0);
                     let binding = dec.and_then(|d| d.binding).unwrap_or(0);
-                    let allocated = self
-                        .set_va_sgprs
-                        .get(set as usize)
-                        .copied()
-                        .flatten()
-                        .is_some();
-                    if !allocated {
+                    if !self.analysis.referenced[gid as usize] {
                         continue;
                     }
                     let coherent = dec.is_some_and(|d| d.coherent);

@@ -587,8 +587,6 @@ dEQP-VK.spirv_assembly.instruction.compute.signed_op.int_atomicumin,Fail
 dEQP-VK.spirv_assembly.instruction.compute.signed_op.uint_atomicsmax,Fail
 dEQP-VK.spirv_assembly.instruction.compute.signed_op.uint_atomicsmin,Fail
 dEQP-VK.spirv_assembly.instruction.compute.signed_op.uint_smulextended,Fail
-dEQP-VK.spirv_assembly.instruction.compute.unused_variables.function_set_0_binding_5,Fail
-dEQP-VK.spirv_assembly.instruction.compute.unused_variables.variable_set_0_binding_5,Fail
 dEQP-VK.spirv_assembly.instruction.compute.variable_init.private.floatarray,Fail
 dEQP-VK.spirv_assembly.instruction.compute.variable_init.private.float,Fail
 dEQP-VK.spirv_assembly.instruction.compute.variable_init.private.matrix,Fail

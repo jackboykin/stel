@@ -2,10 +2,7 @@ use alloc::vec::Vec;
 use alloc::{format, vec};
 
 use super::stage::{UserSgprs, entry_point};
-use super::{
-    LowerCtx, LoweredVal, LoweredVertex, Ptr, analyze, collect_referenced_ids, reach,
-    spv_scalar_count,
-};
+use super::{LowerCtx, LoweredVal, LoweredVertex, Ptr, analyze, reach, spv_scalar_count};
 use crate::gfx12::encode::{EXP_POS0, EXP_PRIM};
 use crate::ir::{Bank, BinOp, CmpOp, Function, Op, Term, Val, ValInfo};
 use crate::record::{CompileError, MAX_GRAPHICS_USER_SGPRS, PipelineLayoutDesc, VertexUserData};
@@ -18,8 +15,8 @@ pub fn lower_vertex(
     layout: &PipelineLayoutDesc,
 ) -> Result<LoweredVertex, CompileError> {
     let (_, spv_fn) = entry_point(spv, spv::EXEC_MODEL_VERTEX, "vertex", entry_name)?;
-    let funcs = reach(spv, spv_fn)?;
-    let referenced_ids = collect_referenced_ids(spv, &funcs);
+    let analysis = analyze(spv, reach(spv, spv_fn)?)?;
+    let referenced_ids = &analysis.referenced;
 
     let mut sgprs = UserSgprs::default();
     let mut uses_instance_index = false;
@@ -112,7 +109,6 @@ pub fn lower_vertex(
         count: sgprs.next,
     };
 
-    let analysis = analyze(spv, funcs)?;
     // Hardware preloads s0..s7 + user_sgprs; v0..v3 (or v0..v4 with instance_id).
     let min_sgprs = 8 + ud.count as u32;
     let min_vgprs = if uses_instance_id { 5 } else { 4 };

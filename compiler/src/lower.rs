@@ -242,6 +242,7 @@ struct Analysis<'a> {
     blocks: Vec<Option<&'a SpvBlock>>,
     trees: Vec<Option<Rc<Body>>>,
     types: Vec<Option<u32>>,
+    referenced: Vec<bool>,
     div: divergence::Divergence,
 }
 
@@ -315,11 +316,13 @@ fn analyze<'a>(spv: &'a SpvModule, funcs: Vec<&'a SpvFunc>) -> Result<Analysis<'
         trees[f.id as usize] = Some(Rc::new(tree));
     }
     let div = divergence::analyze(spv, &funcs, &blocks, &trees);
+    let referenced = collect_referenced_ids(spv, &funcs);
     Ok(Analysis {
         funcs,
         blocks,
         trees,
         types,
+        referenced,
         div,
     })
 }
