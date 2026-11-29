@@ -10,8 +10,10 @@ vulkan_core.h, so a wrong mapping cannot build.
 from __future__ import annotations
 
 import argparse
+import collections
 import json
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -246,9 +248,12 @@ def emit_command(reg: Registry, name: str, out: list[str]) -> None:
 DEVICE_HANDLES = {"VkDevice", "VkQueue", "VkCommandBuffer"}
 
 
-def emit_requires(reg: Registry, root: ET.Element, manifest: dict, out: list[str]) -> None:
+def emit_requires(
+    reg: Registry, root: ET.Element, manifest: dict, out: list[str]
+) -> list[tuple[str, ET.Element]]:
     """Every version's and named extension's commands, by require block, and
-    what each named extension depends on."""
+    what each named extension depends on. Returns those versions and
+    extensions, each with its element."""
     names = {
         n[: -len("_EXTENSION_NAME")]
         for n in manifest.get("extension_constants", [])
@@ -297,33 +302,163 @@ def emit_requires(reg: Registry, root: ET.Element, manifest: dict, out: list[str
             )
     out.append("];")
     out.append("")
-    out.append("/// Every feature structure a device can be asked for (`structextends`")
-    out.append("/// `VkPhysicalDeviceFeatures2`) by its type, and its members after the")
-    out.append("/// header, every one a `VkBool32`.")
-    out.append("pub const FEATURE_STRUCTS: &[(VkStructureType, usize)] = &[")
-    for name, t in reg.types.items():
-        if t.get("alias") or "VkPhysicalDeviceFeatures2" not in (
-            t.get("structextends") or ""
-        ).split(","):
-            continue
-        members = [m for m in t.findall("member") if for_vulkan(m)]
-        stype = members[0].get("values")
-        if stype is not None and reg.resolve(stype) not in reg.enumerants:
-            # Vulkan SC's own structures.
-            continue
-        if stype is None or [m.find("name").text for m in members[:2]] != ["sType", "pNext"]:
-            raise SystemExit(f"feature structure {name} has no header")
-        if any(
-            m.find("type").text != "VkBool32" or "[" in "".join(m.itertext()) for m in members[2:]
-        ):
-            raise SystemExit(f"feature structure {name} holds more than VkBool32s")
-        out.append(f"    ({reg.enumerants[reg.resolve(stype)]}, {len(members) - 2}),")
-    out.append("];")
-    out.append("")
     out.append("/// What an extension needs beside it, as a vk.xml expression.")
     out.append("pub const EXTENSION_DEPENDS: &[(&str, &str)] = &[")
     for e in extensions:
         out.append(f'    ("{e.get("name")}", "{e.get("depends") or ""}"),')
+    out.append("];")
+    out.append("")
+    return providers
+
+
+AGGREGATE = re.compile(r"VkPhysicalDeviceVulkan\d+Features")
+
+
+def feature_structs(reg: Registry, root: ET.Element) -> dict[str, list[str]]:
+    """Every structure of features by name, with its members named as
+    features: `VkPhysicalDeviceFeatures`, then each structure a device can be
+    asked for (`structextends` `VkPhysicalDeviceFeatures2`).
+
+    A feature is a member of a structure, and structures do not share one,
+    but for a version's gathered structure (`VkPhysicalDeviceVulkan12Features`),
+    whose member is the same-named member of the core structure it was
+    gathered from. So a feature is named as its member, and a vendor's
+    structure whose member's name is in use elsewhere has the vendor after it.
+    """
+    tags = sorted((t.get("name") for t in root.find("tags")), key=len, reverse=True)
+    # A structure is Vulkan's when a version or an extension of Vulkan's asks
+    # for it; the rest are Vulkan SC's own, or of extensions switched off.
+    asked = {
+        t.get("name")
+        for p in list(root.findall("feature")) + list(root.iter("extension"))
+        if "vulkan" in (p.get("api") or p.get("supported")).split(",")
+        for t in p.iter("type")
+    }
+    members: dict[str, list[str]] = {}
+    core = ["VkPhysicalDeviceFeatures"]
+    for name in core + list(reg.types):
+        t = reg.types[name]
+        extends = (t.get("structextends") or "").split(",")
+        if name in members or t.get("alias") or name not in asked:
+            continue
+        if name not in core and "VkPhysicalDeviceFeatures2" not in extends:
+            continue
+        fields = [m for m in t.findall("member") if for_vulkan(m)]
+        if name not in core:
+            if [m.find("name").text for m in fields[:2]] != ["sType", "pNext"]:
+                raise SystemExit(f"feature structure {name} has no header")
+            fields = fields[2:]
+        if any(m.find("type").text != "VkBool32" or "[" in "".join(m.itertext()) for m in fields):
+            raise SystemExit(f"feature structure {name} holds more than VkBool32s")
+        members[name] = [m.find("name").text for m in fields]
+
+    def vendor(struct: str) -> str | None:
+        return next((t for t in tags if struct.endswith(t)), None)
+
+    plain = collections.Counter(
+        m for s, ms in members.items() if not vendor(s) and not AGGREGATE.fullmatch(s) for m in ms
+    )
+    shared = sorted(m for m, n in plain.items() if n > 1)
+    if shared:
+        raise SystemExit(f"core feature structures share the members {shared}")
+    plain.update(m for s, ms in members.items() if AGGREGATE.fullmatch(s) for m in ms)
+    vendored = collections.Counter(m for s, ms in members.items() if vendor(s) for m in ms)
+    named: dict[str, list[str]] = {}
+    owner: dict[str, str] = {}
+    for s, ms in members.items():
+        v = vendor(s)
+        named[s] = [f"{m}_{v}" if v and (m in plain or vendored[m] > 1) else m for m in ms]
+        for f in named[s] if v else []:
+            if owner.setdefault(f, s) != s:
+                raise SystemExit(f"{owner[f]} and {s} both have a feature {f}")
+    return named
+
+
+def emit_features(
+    reg: Registry, root: ET.Element, providers: list[tuple[str, ET.Element]], out: list[str]
+) -> None:
+    structs = feature_structs(reg, root)
+    features = list(dict.fromkeys(f for fs in structs.values() for f in fs))
+
+    def listed(fs: list[str]) -> str:
+        return ", ".join(f"F::{f}" for f in fs)
+
+    def feature(struct: str, member: str) -> str:
+        t = reg.types.get(struct)
+        struct = t.get("alias") if t is not None and t.get("alias") else struct
+        members = [m.find("name").text for m in reg.types[struct].findall("member")]
+        members = [m for m in members if m not in ("sType", "pNext")]
+        return structs[struct][members.index(member)]
+
+    out.append("/// A feature a device may offer, named as the structure member that")
+    out.append("/// says it. A member of a version's gathered structure")
+    out.append("/// (`VkPhysicalDeviceVulkan12Features`) is the same-named member of the")
+    out.append("/// core structure it was gathered from; a vendor's structure whose")
+    out.append("/// member's name is in use elsewhere has the vendor after it.")
+    out.append("#[derive(Clone, Copy, PartialEq, Eq, Debug)]")
+    out.append("pub enum Feature {")
+    out += [f"    {f}," for f in features]
+    out.append("}")
+    out.append("")
+    out.append("impl Feature {")
+    out.append(f"    pub const COUNT: usize = {len(features)};")
+    out.append("}")
+    out.append("")
+    out.append("use Feature as F;")
+    out.append("")
+    out.append("/// `VkPhysicalDeviceFeatures`, member by member: every one a `VkBool32`.")
+    core = structs["VkPhysicalDeviceFeatures"]
+    out.append(f"pub const CORE_FEATURES: &[Feature] = &[{listed(core)}];")
+    out.append("")
+    out.append("/// Every feature structure a device can be asked for (`structextends`")
+    out.append("/// `VkPhysicalDeviceFeatures2`, and that one) by its type, and its")
+    out.append("/// members after the header, every one a `VkBool32`.")
+    out.append("pub const FEATURE_STRUCTS: &[(VkStructureType, &[Feature])] = &[")
+    features2 = reg.enumerants["VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2"]
+    out.append(f"    ({features2}, CORE_FEATURES),")
+    for name, fs in structs.items():
+        if fs is core:
+            continue
+        stype = reg.types[name].find("member").get("values")
+        out.append(f"    ({reg.enumerants[reg.resolve(stype)]}, &[{listed(fs)}]),")
+    out.append("];")
+    out.append("")
+    out.append("/// What a mandate waits on: an extension offered, or a feature.")
+    out.append("pub enum Term {")
+    out.append("    Extension(&'static str),")
+    out.append("    Feature(Feature),")
+    out.append("}")
+    out.append("")
+    out.append("/// A feature `by` (a version or an extension) makes mandatory: one of")
+    out.append("/// `any`, once one of `when` holds, or always when `when` is empty.")
+    out.append("pub struct Mandate {")
+    out.append("    pub by: &'static str,")
+    out.append("    pub when: &'static [Term],")
+    out.append("    pub any: &'static [Feature],")
+    out.append("}")
+    out.append("")
+    out.append("pub const MANDATES: &[Mandate] = &[")
+    for by, el in providers:
+        rows = []
+        for r in el.findall("require"):
+            if not for_vulkan(r):
+                continue
+            depends = r.get("depends") or ""
+            if r.find("feature") is not None and re.search(r"[+()]", depends):
+                raise SystemExit(f"{by}: features wait on {depends}, more than a list of or")
+            when = []
+            for term in filter(None, depends.split(",")):
+                struct, _, member = term.partition("::")
+                when.append(
+                    f"Term::Feature(F::{feature(struct, member)})"
+                    if member
+                    else f'Term::Extension("{term}")'
+                )
+            for f in r.findall("feature"):
+                any_of = [feature(f.get("struct"), m) for m in f.get("name").split(",")]
+                rows.append((", ".join(when), listed(any_of)))
+        for when, any_of in dict.fromkeys(rows):
+            out.append(f'    Mandate {{ by: "{by}", when: &[{when}], any: &[{any_of}] }},')
     out.append("];")
     out.append("")
 
@@ -413,7 +548,7 @@ def generate(headers: pathlib.Path, pin: dict, manifest: dict) -> str:
     for name in manifest["commands"]:
         emit_command(reg, name, out)
     out.append("")
-    emit_requires(reg, root, manifest, out)
+    emit_features(reg, root, emit_requires(reg, root, manifest, out), out)
     out += probe_layouts(headers / "include", probes)
     return "\n".join(out) + "\n"
 

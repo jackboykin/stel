@@ -18,7 +18,7 @@ use super::state_defs::{
 use super::sync::SYNC_FD;
 use super::view::Borders;
 use super::vk_defs::{
-    VK_ERROR_FORMAT_NOT_SUPPORTED, VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT,
+    Feature, VK_ERROR_FORMAT_NOT_SUPPORTED, VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT,
     VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
     VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT, VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT,
     VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT, VK_FORMAT_FEATURE_BLIT_DST_BIT,
@@ -299,7 +299,7 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_PROPERTIES_EXT => {
                 // Every slot of the border colour table.
                 let mut v: VkPhysicalDeviceCustomBorderColorPropertiesEXT = core::mem::zeroed();
-                if advert::shown(advert::BORDERS) {
+                if advert::offers(Feature::customBorderColors) {
                     v.maxCustomBorderColorSamplers = Borders::SLOTS.into();
                 }
                 put(s, v);
@@ -315,7 +315,7 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
             // bits, and the instance index untouched (read signed in shaders).
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_PROPERTIES => {
                 let mut v: VkPhysicalDeviceMultiviewProperties = core::mem::zeroed();
-                if advert::shown(advert::MULTIVIEW) {
+                if advert::offers(Feature::multiview) {
                     v.maxMultiviewViewCount = 32;
                     v.maxMultiviewInstanceIndex = i32::MAX as u32;
                 }

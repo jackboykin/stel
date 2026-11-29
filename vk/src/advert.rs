@@ -10,23 +10,23 @@ use core::ffi::{CStr, c_void};
 use std::sync::OnceLock;
 
 use super::vk_defs::{
-    FEATURE_STRUCTS, VK_ERROR_EXTENSION_NOT_PRESENT, VK_ERROR_FEATURE_NOT_PRESENT,
-    VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME, VK_EXT_CUSTOM_BORDER_COLOR_SPEC_VERSION,
-    VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME, VK_EXT_DEPTH_CLIP_ENABLE_SPEC_VERSION,
-    VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME, VK_EXT_EXTENDED_DYNAMIC_STATE_SPEC_VERSION,
-    VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_SPEC_VERSION,
-    VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME, VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_SPEC_VERSION,
-    VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME, VK_EXT_LINE_RASTERIZATION_SPEC_VERSION,
-    VK_EXT_PHYSICAL_DEVICE_DRM_EXTENSION_NAME, VK_EXT_PHYSICAL_DEVICE_DRM_SPEC_VERSION,
-    VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME, VK_EXT_QUEUE_FAMILY_FOREIGN_SPEC_VERSION,
-    VK_EXT_ROBUSTNESS_2_EXTENSION_NAME, VK_EXT_ROBUSTNESS_2_SPEC_VERSION,
-    VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME, VK_EXT_SCALAR_BLOCK_LAYOUT_SPEC_VERSION,
-    VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME, VK_EXT_SWAPCHAIN_COLOR_SPACE_SPEC_VERSION,
-    VK_KHR_BIND_MEMORY_2_EXTENSION_NAME, VK_KHR_BIND_MEMORY_2_SPEC_VERSION,
-    VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME, VK_KHR_CREATE_RENDERPASS_2_SPEC_VERSION,
-    VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME, VK_KHR_DEDICATED_ALLOCATION_SPEC_VERSION,
-    VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME, VK_KHR_DEPTH_STENCIL_RESOLVE_SPEC_VERSION,
-    VK_KHR_DESCRIPTOR_UPDATE_TEMPLATE_EXTENSION_NAME,
+    CORE_FEATURES, FEATURE_STRUCTS, Feature, VK_ERROR_EXTENSION_NOT_PRESENT,
+    VK_ERROR_FEATURE_NOT_PRESENT, VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME,
+    VK_EXT_CUSTOM_BORDER_COLOR_SPEC_VERSION, VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME,
+    VK_EXT_DEPTH_CLIP_ENABLE_SPEC_VERSION, VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME,
+    VK_EXT_EXTENDED_DYNAMIC_STATE_SPEC_VERSION, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME,
+    VK_EXT_EXTERNAL_MEMORY_DMA_BUF_SPEC_VERSION, VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME,
+    VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_SPEC_VERSION, VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME,
+    VK_EXT_LINE_RASTERIZATION_SPEC_VERSION, VK_EXT_PHYSICAL_DEVICE_DRM_EXTENSION_NAME,
+    VK_EXT_PHYSICAL_DEVICE_DRM_SPEC_VERSION, VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME,
+    VK_EXT_QUEUE_FAMILY_FOREIGN_SPEC_VERSION, VK_EXT_ROBUSTNESS_2_EXTENSION_NAME,
+    VK_EXT_ROBUSTNESS_2_SPEC_VERSION, VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME,
+    VK_EXT_SCALAR_BLOCK_LAYOUT_SPEC_VERSION, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME,
+    VK_EXT_SWAPCHAIN_COLOR_SPACE_SPEC_VERSION, VK_KHR_BIND_MEMORY_2_EXTENSION_NAME,
+    VK_KHR_BIND_MEMORY_2_SPEC_VERSION, VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME,
+    VK_KHR_CREATE_RENDERPASS_2_SPEC_VERSION, VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME,
+    VK_KHR_DEDICATED_ALLOCATION_SPEC_VERSION, VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME,
+    VK_KHR_DEPTH_STENCIL_RESOLVE_SPEC_VERSION, VK_KHR_DESCRIPTOR_UPDATE_TEMPLATE_EXTENSION_NAME,
     VK_KHR_DESCRIPTOR_UPDATE_TEMPLATE_SPEC_VERSION, VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME,
     VK_KHR_DYNAMIC_RENDERING_SPEC_VERSION, VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME,
     VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_SPEC_VERSION, VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME,
@@ -47,25 +47,9 @@ use super::vk_defs::{
     VK_KHR_ROBUSTNESS_2_SPEC_VERSION, VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_SURFACE_SPEC_VERSION,
     VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_SWAPCHAIN_SPEC_VERSION,
     VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME, VK_KHR_TIMELINE_SEMAPHORE_SPEC_VERSION,
-    VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME, VK_KHR_WAYLAND_SURFACE_SPEC_VERSION,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_KHR,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES, VkBaseOutStructure, VkBool32,
-    VkDeviceCreateInfo, VkExtensionProperties, VkPhysicalDeviceCustomBorderColorFeaturesEXT,
-    VkPhysicalDeviceDepthClipEnableFeaturesEXT, VkPhysicalDeviceDynamicRenderingFeatures,
-    VkPhysicalDeviceExtendedDynamicStateFeaturesEXT, VkPhysicalDeviceFeatures,
-    VkPhysicalDeviceFeatures2, VkPhysicalDeviceLineRasterizationFeatures,
-    VkPhysicalDeviceMaintenance5Features, VkPhysicalDeviceMultiviewFeatures,
-    VkPhysicalDeviceRobustness2FeaturesKHR, VkPhysicalDeviceScalarBlockLayoutFeatures,
-    VkPhysicalDeviceTimelineSemaphoreFeatures, VkResult, VkStructureType,
+    VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME, VK_KHR_WAYLAND_SURFACE_SPEC_VERSION, VkBaseOutStructure,
+    VkBool32, VkDeviceCreateInfo, VkExtensionProperties, VkPhysicalDeviceFeatures, VkResult,
+    VkStructureType,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -80,18 +64,14 @@ pub(crate) fn shown(status: Status) -> bool {
     status == Proven || *UNPROVEN.get_or_init(|| std::env::var_os("STEL_UNPROVEN").is_some())
 }
 
-fn on(status: Status) -> VkBool32 {
-    shown(status) as VkBool32
-}
-
 /// Vulkan 1.1 once its commands exist; it requires `MULTIVIEW`.
 const VULKAN_1_1: Status = Unproven;
 
-pub(crate) const MULTIVIEW: Status = Proven;
+const MULTIVIEW: Status = Proven;
 /// Lines in a mode the pipeline names.
-pub(crate) const LINES: Status = Proven;
+const LINES: Status = Proven;
 /// Samplers with border colours of their own.
-pub(crate) const BORDERS: Status = Proven;
+const BORDERS: Status = Proven;
 
 pub(crate) fn api_version() -> u32 {
     if shown(VULKAN_1_1) {
@@ -327,108 +307,84 @@ fn extension(name: &CStr, spec: u32) -> VkExtensionProperties {
     e
 }
 
-pub(crate) fn features() -> VkPhysicalDeviceFeatures {
-    // SAFETY: plain data; every feature starts off.
-    let mut f: VkPhysicalDeviceFeatures = unsafe { core::mem::zeroed() };
-    f.fullDrawIndexUint32 = on(Proven);
-    f.multiDrawIndirect = on(Proven);
-    f.drawIndirectFirstInstance = on(Proven);
+const FEATURES: &[(Feature, Status)] = &[
+    (Feature::fullDrawIndexUint32, Proven),
+    (Feature::multiDrawIndirect, Proven),
+    (Feature::drawIndirectFirstInstance, Proven),
     // The draw path writes their state; nothing draws on the card yet.
-    f.independentBlend = on(Unproven);
-    f.dualSrcBlend = on(Unproven);
-    f.logicOp = on(Unproven);
-    f.depthClamp = on(Proven);
-    f.depthBiasClamp = on(Unproven);
-    f.depthBounds = on(Unproven);
-    f.fillModeNonSolid = on(Unproven);
-    f.wideLines = on(Unproven);
+    (Feature::independentBlend, Unproven),
+    (Feature::dualSrcBlend, Unproven),
+    (Feature::logicOp, Unproven),
+    (Feature::depthClamp, Proven),
+    (Feature::depthBiasClamp, Unproven),
+    (Feature::depthBounds, Unproven),
+    (Feature::fillModeNonSolid, Unproven),
+    (Feature::wideLines, Unproven),
+    (Feature::timelineSemaphore, Proven),
+    (Feature::dynamicRendering, Unproven),
+    (Feature::extendedDynamicState, Proven),
+    (Feature::maintenance5, Unproven),
+    // Lines that end square, and lines by the diamond rule; none smoothed
+    // and none stippled.
+    (Feature::rectangularLines, LINES),
+    (Feature::bresenhamLines, LINES),
+    // A sampler's own border colour, four words as they are given: no
+    // format is needed to place them.
+    (Feature::customBorderColors, BORDERS),
+    (Feature::customBorderColorWithoutFormat, BORDERS),
+    // A shader's loads and stores go by the offsets and strides its module
+    // gives, whatever rule laid them out.
+    (Feature::scalarBlockLayout, Proven),
+    // Whether depth is clipped, said apart from whether it is clamped.
+    (Feature::depthClipEnable, Proven),
+    // Null descriptors and null index buffers are zeros, which read as no
+    // memory.
+    (Feature::nullDescriptor, Unproven),
+    // Multiview for draws; not for geometry or tessellation, which the
+    // driver lacks.
+    (Feature::multiview, MULTIVIEW),
+];
+
+const OFFERED: [Option<Status>; Feature::COUNT] = {
+    let mut by_feature = [None; Feature::COUNT];
+    let mut k = 0;
+    while k < FEATURES.len() {
+        let (feature, status) = FEATURES[k];
+        assert!(by_feature[feature as usize].is_none(), "listed twice");
+        by_feature[feature as usize] = Some(status);
+        k += 1;
+    }
+    by_feature
+};
+
+pub(crate) fn offers(feature: Feature) -> bool {
+    OFFERED[feature as usize].is_some_and(shown)
+}
+
+/// Write whether each of `members` is offered, in order.
+///
+/// # Safety
+/// `out` has room for a `VkBool32` a member.
+unsafe fn fill(out: *mut VkBool32, members: &[Feature]) {
+    for (k, &feature) in members.iter().enumerate() {
+        // SAFETY: per the contract above.
+        unsafe { out.add(k).write(offers(feature) as VkBool32) };
+    }
+}
+
+const _: () = assert!(size_of::<VkPhysicalDeviceFeatures>() == 4 * CORE_FEATURES.len());
+
+pub(crate) fn features() -> VkPhysicalDeviceFeatures {
+    // SAFETY: plain data.
+    let mut f: VkPhysicalDeviceFeatures = unsafe { core::mem::zeroed() };
+    // SAFETY: the structure is a `VkBool32` a core feature and no more.
+    unsafe { fill((&raw mut f).cast(), CORE_FEATURES) };
     f
 }
 
-fn bools<T>(v: T) -> Vec<VkBool32> {
-    let n = (size_of::<T>() - 16) / 4;
-    // SAFETY: a feature structure is a header and `n` VkBool32s.
-    unsafe { core::slice::from_raw_parts((&raw const v).byte_add(16).cast(), n).to_vec() }
-}
-
-fn offered(ty: VkStructureType) -> Option<Vec<VkBool32>> {
-    // SAFETY: feature structures are plain data; zeroed is every feature off.
-    unsafe {
-        Some(match ty {
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 => {
-                let mut v: VkPhysicalDeviceFeatures2 = core::mem::zeroed();
-                v.features = features();
-                bools(v)
-            }
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES => {
-                let mut v: VkPhysicalDeviceTimelineSemaphoreFeatures = core::mem::zeroed();
-                v.timelineSemaphore = on(Proven);
-                bools(v)
-            }
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES => {
-                let mut v: VkPhysicalDeviceDynamicRenderingFeatures = core::mem::zeroed();
-                v.dynamicRendering = on(Unproven);
-                bools(v)
-            }
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT => {
-                let mut v: VkPhysicalDeviceExtendedDynamicStateFeaturesEXT = core::mem::zeroed();
-                v.extendedDynamicState = on(Proven);
-                bools(v)
-            }
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES => {
-                let mut v: VkPhysicalDeviceMaintenance5Features = core::mem::zeroed();
-                v.maintenance5 = on(Unproven);
-                bools(v)
-            }
-            // Lines that end square, and lines by the diamond rule; none
-            // smoothed and none stippled.
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES => {
-                let mut v: VkPhysicalDeviceLineRasterizationFeatures = core::mem::zeroed();
-                v.rectangularLines = on(LINES);
-                v.bresenhamLines = on(LINES);
-                bools(v)
-            }
-            // A sampler's own border colour, four words as they are given:
-            // no format is needed to place them.
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT => {
-                let mut v: VkPhysicalDeviceCustomBorderColorFeaturesEXT = core::mem::zeroed();
-                v.customBorderColors = on(BORDERS);
-                v.customBorderColorWithoutFormat = on(BORDERS);
-                bools(v)
-            }
-            // A shader's loads and stores go by the offsets and strides its
-            // module gives, whatever rule laid them out.
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES => {
-                let mut v: VkPhysicalDeviceScalarBlockLayoutFeatures = core::mem::zeroed();
-                v.scalarBlockLayout = on(Proven);
-                bools(v)
-            }
-            // Whether depth is clipped, said apart from whether it is clamped.
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT => {
-                let mut v: VkPhysicalDeviceDepthClipEnableFeaturesEXT = core::mem::zeroed();
-                v.depthClipEnable = on(Proven);
-                bools(v)
-            }
-            // Null descriptors and null index buffers are zeros, which read
-            // as no memory.
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_KHR => {
-                let mut v: VkPhysicalDeviceRobustness2FeaturesKHR = core::mem::zeroed();
-                v.nullDescriptor = on(Unproven);
-                bools(v)
-            }
-            // Multiview for draws; not for geometry or tessellation, which
-            // the driver lacks.
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES => {
-                let mut v: VkPhysicalDeviceMultiviewFeatures = core::mem::zeroed();
-                v.multiview = on(MULTIVIEW);
-                bools(v)
-            }
-            _ => {
-                let &(_, n) = FEATURE_STRUCTS.iter().find(|f| f.0 == ty)?;
-                vec![0; n]
-            }
-        })
-    }
+fn members(ty: VkStructureType) -> Option<&'static [Feature]> {
+    let &(_, members) = FEATURE_STRUCTS.iter().find(|s| s.0 == ty)?;
+    Some(members)
 }
 
 /// Fill the feature structure `s` of type `ty` in a `VkPhysicalDeviceFeatures2`
@@ -437,11 +393,13 @@ fn offered(ty: VkStructureType) -> Option<Vec<VkBool32>> {
 /// # Safety
 /// `s` points at a structure of type `ty`.
 pub(crate) unsafe fn chained_features(ty: VkStructureType, s: *mut c_void) {
-    if let Some(v) = offered(ty) {
-        // SAFETY: per the contract above, `s` has `v.len()` members past its header.
-        unsafe { core::ptr::copy_nonoverlapping(v.as_ptr(), s.byte_add(16).cast(), v.len()) };
+    if let Some(members) = members(ty) {
+        // SAFETY: per the contract above, `s` has these members past its header.
+        unsafe { fill(s.byte_add(HEADER).cast(), members) };
     }
 }
+
+const HEADER: usize = size_of::<VkBaseOutStructure>();
 
 /// Why a device cannot be made as `info` asks: an extension or a feature
 /// the driver does not offer (`vkCreateDevice`'s two refusals).
@@ -461,35 +419,23 @@ pub(crate) unsafe fn refusal(info: &VkDeviceCreateInfo) -> Option<(VkResult, Str
                 return Some((VK_ERROR_EXTENSION_NOT_PRESENT, why));
             }
         }
-        let unoffered = |asked: &[VkBool32], offered: &[VkBool32]| {
-            asked
-                .iter()
-                .zip(offered)
-                .position(|(&a, &o)| a != 0 && o == 0)
-        };
-        let refuse = |ty, at| {
-            let why = format!("feature {at} of structure type {ty} is not offered");
+        let refused = |asked: *const VkBool32, members: &[Feature]| {
+            let unoffered = |&(k, &f): &(usize, &Feature)| *asked.add(k) != 0 && !offers(f);
+            let (_, &feature) = members.iter().enumerate().find(unoffered)?;
+            let why = format!("feature {feature:?} is not offered");
             Some((VK_ERROR_FEATURE_NOT_PRESENT, why))
         };
-        if !info.pEnabledFeatures.is_null() {
-            let core = bools(VkPhysicalDeviceFeatures2 {
-                sType: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
-                pNext: core::ptr::null_mut(),
-                features: features(),
-            });
-            let asked = core::slice::from_raw_parts(info.pEnabledFeatures.cast(), core.len());
-            if let Some(at) = unoffered(asked, &core) {
-                return refuse(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, at);
-            }
+        if !info.pEnabledFeatures.is_null()
+            && let Some(refusal) = refused(info.pEnabledFeatures.cast(), CORE_FEATURES)
+        {
+            return Some(refusal);
         }
         let mut next = info.pNext.cast::<VkBaseOutStructure>();
         while !next.is_null() {
-            let ty = (*next).sType;
-            if let Some(v) = offered(ty) {
-                let asked = core::slice::from_raw_parts(next.byte_add(16).cast(), v.len());
-                if let Some(at) = unoffered(asked, &v) {
-                    return refuse(ty, at);
-                }
+            if let Some(members) = members((*next).sType)
+                && let Some(refusal) = refused(next.byte_add(HEADER).cast(), members)
+            {
+                return Some(refusal);
             }
             next = (*next).pNext;
         }
@@ -502,7 +448,11 @@ mod tests {
     use core::ffi::c_char;
 
     use super::*;
-    use crate::vk_defs::{EXTENSION_DEPENDS, REQUIRES};
+    use crate::vk_defs::{
+        EXTENSION_DEPENDS, REQUIRES, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+        VkPhysicalDeviceTimelineSemaphoreFeatures, VkPhysicalDeviceVulkan12Features,
+    };
 
     fn advertised(shown: impl Fn(Status) -> bool) -> Vec<String> {
         let minor = if shown(VULKAN_1_1) { 1 } else { 0 };
@@ -602,6 +552,25 @@ mod tests {
     }
 
     #[test]
+    fn a_feature_reads_the_same_from_every_structure() {
+        // SAFETY: plain data, each filled as the structure its type names.
+        unsafe {
+            let mut own: VkPhysicalDeviceTimelineSemaphoreFeatures = core::mem::zeroed();
+            let ty = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES;
+            chained_features(ty, (&raw mut own).cast());
+            let mut gathered: VkPhysicalDeviceVulkan12Features = core::mem::zeroed();
+            let ty = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+            chained_features(ty, (&raw mut gathered).cast());
+            assert_eq!((own.timelineSemaphore, gathered.timelineSemaphore), (1, 1));
+            assert_eq!(gathered.scalarBlockLayout, 1);
+            assert_eq!(gathered.descriptorIndexing, 0);
+            assert!(gathered.pNext.is_null());
+        }
+        let core = features();
+        assert_eq!((core.depthClamp, core.geometryShader), (1, 0));
+    }
+
+    #[test]
     fn create_device_refuses_what_is_not_offered() {
         // SAFETY: each info and chain below is valid.
         let refused = |info: &VkDeviceCreateInfo| unsafe { refusal(info) }.map(|r| r.0);
@@ -615,8 +584,8 @@ mod tests {
 
         // A feature structure the driver names nowhere:
         // `VkPhysicalDeviceShaderAtomicInt64Features`, its first member.
-        let (ty, n) = *FEATURE_STRUCTS.iter().find(|f| f.0 == 1000180000).unwrap();
-        let mut unnamed = vec![0u32; 4 + n];
+        let ty = 1000180000;
+        let mut unnamed = vec![0u32; 4 + members(ty).unwrap().len()];
         unnamed[0] = ty as u32;
         unnamed[4] = 1;
         let info = device_info(unnamed.as_ptr().cast());
