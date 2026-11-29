@@ -1,14 +1,19 @@
 #!/bin/sh
 # Generate every llama.cpp Vulkan shader variant into spir-v, as its build
 # does (vulkan-shaders-gen driving glslc), with every glslc feature but
-# coopmat2 (NV only; radv does not expose it).
+# coopmat2 (NV only; radv does not expose it). The shaders the differential
+# pass runs are the ones with a case file beside this script.
 # llama.cpp is the one pin.toml names.
 set -eu
 V=${STEL_LLAMA:?run inside nix develop}/ggml/src/ggml-vulkan/vulkan-shaders
 G=$(command -v glslc)
-O=$HOME/.cache/stel/diff/llama
-mkdir -p $O/spv $O/hpp
+here=$(dirname "$(realpath "$0")")
+O=$here/../../target/diff/corpus/llama
+mkdir -p $O/spv $O/run
 cd $O
+# The generator also writes a C++ table of each shader, which nothing here reads.
+hpp=$(mktemp -d)
+trap 'rm -rf "$hpp"' EXIT
 [ -x gen ] || nice c++ -O1 -std=c++17 -pthread \
   -DGGML_VULKAN_COOPMAT_GLSLC_SUPPORT -DGGML_VULKAN_COOPMAT_MAINTENANCE1_GLSLC_SUPPORT \
   -DGGML_VULKAN_INTEGER_DOT_GLSLC_SUPPORT -DGGML_VULKAN_BFLOAT16_GLSLC_SUPPORT \
@@ -16,6 +21,9 @@ cd $O
   $V/vulkan-shaders-gen.cpp -o gen
 for f in $V/*.comp; do
   b=$(basename $f .comp)
-  nice ./gen --glslc $G --source $f --output-dir spv --target-hpp hpp/$b.hpp \
-    --target-cpp hpp/$b.cpp > hpp/$b.log 2>&1 || echo "FAIL $b"
+  nice ./gen --glslc $G --source $f --output-dir spv --target-hpp $hpp/$b.hpp \
+    --target-cpp $hpp/$b.cpp > /dev/null 2>&1 || echo "FAIL $b"
+done
+for c in "$here"/*.case; do
+  cp "$c" spv/"$(basename "$c" .case)".spv run/
 done

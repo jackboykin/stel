@@ -6,23 +6,25 @@
 set -eu
 name=$1
 repo=$(pwd)
-D=$HOME/.cache/stel/diff
+C=$repo/target/diff/corpus
+O=$repo/target/diff/run/$name
 L=${VULKAN_LOADER:?run inside nix develop}
 RADV=/run/opengl-driver/share/vulkan/icd.d/radeon_icd.x86_64.json
 nice cargo build --release -p stel-diff -p stel-vfio
-python3 -I diff/synth/gen.py --check ./target/release/stel-diff "$D/synth" > /dev/null
-python3 -I diff/synth/reduce.py "$D/reduce" > /dev/null
-./target/release/stel-diff check "$D/reduce/spv" > /dev/null
-[ -d $D/llama/spv ] || sh diff/llama/gen.sh
-sets="$D/synth/spv $D/reduce/spv $D/llama/run"
-for s in $sets; do ./target/release/stel-diff compile "$s"; done > $D/$name-compile.txt
+python3 -I diff/synth/gen.py --check ./target/release/stel-diff "$C/synth" > /dev/null
+python3 -I diff/synth/reduce.py "$C/reduce" > /dev/null
+./target/release/stel-diff check "$C/reduce/spv" > /dev/null
+[ -d $C/llama/run ] || sh diff/llama/gen.sh
+sets="$C/synth/spv $C/reduce/spv $C/llama/run"
+mkdir -p $O
+for s in $sets; do ./target/release/stel-diff compile "$s"; done > $O/compile.txt
 for r in radv radv2; do
-  rm -rf $D/$name-$r
-  ./target/release/stel-diff run --loader $L --icd $RADV --out $D/$name-$r $sets > /dev/null 2>&1
+  rm -rf $O/$r
+  ./target/release/stel-diff run --loader $L --icd $RADV --out $O/$r $sets > /dev/null 2>&1
 done
-sudo env WATCHDOG_SECS=600 STEL_VFIO_LOG=$D/$name-payload.log \
+sudo env WATCHDOG_SECS=600 STEL_VFIO_LOG=$O/payload.log \
   scripts/vfio-run.sh ./target/release/stel-diff run --loader $L \
-  --icd "$repo/hosts/vfio/stel_icd.json" --out $D/$name-stel --skip-done --timeout-ms 2000 $sets
-./target/release/stel-diff compare $D/$name-radv $D/$name-radv2 $sets | tail -1
-./target/release/stel-diff compare $D/$name-radv $D/$name-stel $sets > $D/$name-compare.txt
-tail -1 $D/$name-compare.txt
+  --icd "$repo/hosts/vfio/stel_icd.json" --out $O/stel --skip-done --timeout-ms 2000 $sets
+./target/release/stel-diff compare $O/radv $O/radv2 $sets | tail -1
+./target/release/stel-diff compare $O/radv $O/stel $sets > $O/compare.txt
+tail -1 $O/compare.txt
