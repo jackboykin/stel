@@ -33,5 +33,4 @@ dEQP-VK.api.info.unsupported_image_usage.optimal.input_attachment_bc6h_sfloat_bl
 dEQP-VK.api.info.unsupported_image_usage.optimal.input_attachment_bc6h_ufloat_block,Fail
 dEQP-VK.api.info.unsupported_image_usage.optimal.input_attachment_bc7_srgb_block,Fail
 dEQP-VK.api.info.unsupported_image_usage.optimal.input_attachment_bc7_unorm_block,Fail
-dEQP-VK.api.info.vulkan1p2_limits_validation.timeline_semaphore,Fail
 dEQP-VK.info.device_properties,Fail

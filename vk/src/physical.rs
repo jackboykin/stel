@@ -59,6 +59,7 @@ use super::vk_defs::{
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROTECTED_MEMORY_PROPERTIES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_PROPERTIES_KHR,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_PROPERTIES,
     VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, VK_SUBGROUP_FEATURE_BASIC_BIT, VK_SUCCESS,
     VkBaseOutStructure, VkDrmFormatModifierProperties2EXT, VkDrmFormatModifierPropertiesEXT,
     VkDrmFormatModifierPropertiesList2EXT, VkDrmFormatModifierPropertiesListEXT,
@@ -82,9 +83,9 @@ use super::vk_defs::{
     VkPhysicalDeviceProperties, VkPhysicalDeviceProperties2,
     VkPhysicalDeviceProtectedMemoryProperties, VkPhysicalDeviceRobustness2PropertiesKHR,
     VkPhysicalDeviceSparseImageFormatInfo2, VkPhysicalDeviceSubgroupProperties,
-    VkQueueFamilyProperties, VkQueueFamilyProperties2, VkResult, VkSampleCountFlagBits,
-    VkSemaphoreTypeCreateInfo, VkSparseImageFormatProperties, VkSparseImageFormatProperties2,
-    VkStructureType,
+    VkPhysicalDeviceTimelineSemaphoreProperties, VkQueueFamilyProperties, VkQueueFamilyProperties2,
+    VkResult, VkSampleCountFlagBits, VkSemaphoreTypeCreateInfo, VkSparseImageFormatProperties,
+    VkSparseImageFormatProperties2, VkStructureType,
 };
 use super::{Shared, advert};
 
@@ -322,6 +323,13 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
                     v.maxMultiviewViewCount = 32;
                     v.maxMultiviewInstanceIndex = i32::MAX as u32;
                 }
+                put(s, v);
+            }
+            // A semaphore's value and a wait's are compared as they are
+            // given, however far apart.
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_PROPERTIES => {
+                let mut v: VkPhysicalDeviceTimelineSemaphoreProperties = core::mem::zeroed();
+                v.maxTimelineSemaphoreValueDifference = u64::MAX;
                 put(s, v);
             }
             // Protected memory and maintenance5's guarantees: none offered,

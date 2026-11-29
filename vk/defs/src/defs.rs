@@ -1281,6 +1281,13 @@ pub struct VkPhysicalDeviceTimelineSemaphoreFeatures {
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub struct VkPhysicalDeviceTimelineSemaphoreProperties {
+    pub sType: VkStructureType,
+    pub pNext: *mut c_void,
+    pub maxTimelineSemaphoreValueDifference: u64,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub struct VkMemoryType {
     pub propertyFlags: VkMemoryPropertyFlags,
     pub heapIndex: u32,
@@ -2550,6 +2557,7 @@ pub const VK_ERROR_FORMAT_NOT_SUPPORTED: VkResult = -11;
 pub const VK_ERROR_UNKNOWN: VkResult = -13;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2: VkStructureType = 1000059000;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES: VkStructureType = 1000207000;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_PROPERTIES: VkStructureType = 1000207001;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VARIABLE_POINTERS_FEATURES: VkStructureType = 1000120000;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES: VkStructureType = 1000071004;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES: VkStructureType = 1000053001;
@@ -5184,6 +5192,10 @@ const _: () = assert!(size_of::<VkPhysicalDeviceTimelineSemaphoreFeatures>() == 
 const _: () = assert!(offset_of!(VkPhysicalDeviceTimelineSemaphoreFeatures, sType) == 0);
 const _: () = assert!(offset_of!(VkPhysicalDeviceTimelineSemaphoreFeatures, pNext) == 8);
 const _: () = assert!(offset_of!(VkPhysicalDeviceTimelineSemaphoreFeatures, timelineSemaphore) == 16);
+const _: () = assert!(size_of::<VkPhysicalDeviceTimelineSemaphoreProperties>() == 24);
+const _: () = assert!(offset_of!(VkPhysicalDeviceTimelineSemaphoreProperties, sType) == 0);
+const _: () = assert!(offset_of!(VkPhysicalDeviceTimelineSemaphoreProperties, pNext) == 8);
+const _: () = assert!(offset_of!(VkPhysicalDeviceTimelineSemaphoreProperties, maxTimelineSemaphoreValueDifference) == 16);
 const _: () = assert!(size_of::<VkMemoryType>() == 8);
 const _: () = assert!(offset_of!(VkMemoryType, propertyFlags) == 0);
 const _: () = assert!(offset_of!(VkMemoryType, heapIndex) == 4);
