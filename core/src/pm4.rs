@@ -90,8 +90,16 @@ pub enum FenceSignal {
     Interrupt,
 }
 
-/// EOP event index for `RELEASE_MEM` (`nvd.h`: `EVENT_INDEX(5)`).
-const EVENT_INDEX_EOP: u32 = 5;
+/// `RELEASE_MEM`'s event: the colour and depth caches flushed at end of pipe.
+const EOP_FLUSH_EVENT: u32 = field_set(
+    field_set(
+        0,
+        PFP_RELEASE_MEM_EVENT_TYPE.1,
+        CACHE_FLUSH_AND_INV_TS_EVENT,
+    ),
+    PFP_RELEASE_MEM_EVENT_INDEX.1,
+    PFP_RELEASE_MEM_EVENT_INDEX_END_OF_PIPE,
+);
 
 pub struct Pm4Builder<'a> {
     buf: &'a mut [u32],
@@ -242,16 +250,7 @@ impl<'a> Pm4Builder<'a> {
             CS_PARTIAL_FLUSH,
             PACKET3_EVENT_WRITE__EVENT_INDEX__CS_PARTIAL_FLUSH,
         )?;
-        let mut rel_dw1 = field_set(
-            0,
-            PFP_RELEASE_MEM_EVENT_TYPE.1,
-            CACHE_FLUSH_AND_INV_TS_EVENT,
-        );
-        rel_dw1 = field_set(
-            rel_dw1,
-            PFP_RELEASE_MEM_EVENT_INDEX.1,
-            PFP_RELEASE_MEM_EVENT_INDEX_END_OF_PIPE,
-        );
+        let mut rel_dw1 = EOP_FLUSH_EVENT;
         rel_dw1 |= PACKET3_RELEASE_MEM_GCR_GLV_INV
             | PACKET3_RELEASE_MEM_GCR_GL2_INV
             | PACKET3_RELEASE_MEM_GCR_GL2_WB
@@ -423,10 +422,7 @@ pub const fn release_mem_fence64(fence_va: u64, value: u64, signal: FenceSignal)
         );
     [
         Pm4Builder::type3_header(PACKET3_RELEASE_MEM, 7),
-        CACHE_FLUSH_AND_INV_TS_EVENT
-            | (EVENT_INDEX_EOP << 8)
-            | PACKET3_RELEASE_MEM_GCR_GL2_WB
-            | PACKET3_RELEASE_MEM_GCR_SEQ,
+        EOP_FLUSH_EVENT | PACKET3_RELEASE_MEM_GCR_GL2_WB | PACKET3_RELEASE_MEM_GCR_SEQ,
         data,
         (fence_va as u32) & 0xffff_fff8,
         (fence_va >> 32) as u32,
@@ -497,6 +493,13 @@ pub const HANG_MS: u32 = 2000;
 /// wrapping the ring can therefore only skip or replay its own indirect
 /// buffers in its own VMID.
 const UNIT_DWORDS: u64 = 16;
+const RING_DWORDS: u64 = GFX_RING_BYTES / 4;
+/// The units a submission may take: all the ring's but one, which keeps a
+/// full ring apart from an empty one.
+const MAX_UNITS: usize = (RING_DWORDS / UNIT_DWORDS) as usize - 1;
+/// The indirect buffers one submission may carry: two to a unit, after the
+/// preamble's.
+pub const MAX_IBS: usize = (MAX_UNITS - 1) * 2;
 const _: () = assert!((GFX_RING_BYTES / 4).is_multiple_of(UNIT_DWORDS));
 
 const NOP4: [u32; 4] = [
@@ -590,10 +593,6 @@ impl Ring {
         hdp: Hdp,
         ibs: &[IndirectBuffer],
     ) -> Result<u64, Error> {
-        const RING_DWORDS: u64 = GFX_RING_BYTES / 4;
-        const MAX_UNITS: usize = (RING_DWORDS / UNIT_DWORDS) as usize - 1;
-        const MAX_IBS: usize = (MAX_UNITS - 1) * 2;
-
         if ibs.len() > MAX_IBS {
             return Err(ErrorKind::InvalidArgument
                 .at("indirect buffers per submission", 0u8, ibs.len())
@@ -636,7 +635,8 @@ impl Ring {
         let free = (RING_DWORDS - UNIT_DWORDS).saturating_sub(self.wptr.saturating_sub(consumed));
         // The preamble, then the buffers two to a unit, one unit at least.
         let units = 1 + ibs.len().div_ceil(2).max(1);
-        let need = units as u64 * UNIT_DWORDS;
+        // At most `MAX_UNITS` by the bound above; saturated, more is refused.
+        let need = (units as u64).saturating_mul(UNIT_DWORDS);
         if need > free {
             return Err(ErrorKind::QueueFull
                 .at("ring dwords free", self.wptr, free)

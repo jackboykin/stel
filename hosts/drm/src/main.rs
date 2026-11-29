@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use stel_core::iface::{Blocks, IndirectBuffer, Interface, MAX_QUEUES, MemType, Memory, Queue};
 use stel_core::mem::{BLOCK_SIZE, PAGE_SIZE};
-use stel_core::pm4::Pm4Builder;
+use stel_core::pm4::{MAX_IBS, Pm4Builder};
 use stel_core::wire::{
     Alloc, FlushHdp, Info, Memory as WireMemory, QueueCreate, QueueDestroy, Submit, SyncFile, Wait,
     WireIb,
@@ -604,11 +604,11 @@ fn stage_hostile() -> Result<(), String> {
             &r,
         )?;
         let mut r: Submit = unsafe { zeroed() };
-        r.count = 2047;
+        r.count = MAX_IBS as u32 + 1;
         expect_err(
             unsafe { ioctl_raw(fd, STEL_IOCTL_SUBMIT, &mut r) },
             EINVAL,
-            "submit count>2046",
+            "submit count>MAX_IBS",
             &r,
         )?;
         let mut r: Submit = unsafe { zeroed() };

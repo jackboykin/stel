@@ -12,7 +12,7 @@ use kernel::uaccess::{UserPtr, UserSlice};
 use super::card::{self, Card, DrmDevice, DrmFile, Open, SubmitTry, errno};
 use super::stel::error::{Error, ErrorKind};
 use super::stel::mem::BLOCK_SIZE;
-use super::stel::pm4::IndirectBuffer;
+use super::stel::pm4::{IndirectBuffer, MAX_IBS};
 use super::stel::props::DeviceProps;
 use super::stel::wire::{
     self, Alloc, FlushHdp, Info, Memory, Placement, QueueCreate, QueueDestroy, Record, Submit,
@@ -20,8 +20,6 @@ use super::stel::wire::{
 };
 
 const RING_FULL_WAIT_NS: u64 = 5_000_000_000;
-/// Maximum indirect buffers accepted per `SUBMIT` (matches `Ring::submit`).
-const MAX_SUBMIT_IBS: usize = 2046;
 
 unsafe extern "C" {
     fn stel_glue_card(dev: *mut DrmDevice) -> *mut c_void;
@@ -191,10 +189,11 @@ fn submit(
         (Some(e), code)
     })?;
     let count = r.count as usize;
-    if count > MAX_SUBMIT_IBS {
+    // Bounded before the buffer list is read in, which it sizes.
+    if count > MAX_IBS {
         let e = ErrorKind::InvalidArgument
             .at("indirect buffers per submission", 0u8, count)
-            .want(MAX_SUBMIT_IBS);
+            .want(MAX_IBS);
         let code = errno(&e);
         return Err((Some(e), code));
     }
