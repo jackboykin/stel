@@ -120,11 +120,18 @@ impl LowerCtx<'_> {
         coherent: bool,
     ) -> Result<Option<Ptr>, CompileError> {
         let Slot { set, binding, .. } = at;
+        // A combined image and sampler holds the image's descriptor, then
+        // the sampler's in the next slot (`BindingKind::CombinedImageSampler`);
+        // a sampler bound alone begins its slot.
+        let combined = (self.layout.sets.get(set as usize))
+            .and_then(|s| s.bindings.iter().find(|b| b.binding == binding))
+            .is_some_and(|b| b.kind == BindingKind::CombinedImageSampler);
+        let sampler_at = if combined { DESCRIPTOR_SLOT_BYTES } else { 0 };
         let (image_ty, sampled) = match self.spv.ty(ty) {
             Some(SpvType::Image { .. }) => (ty, false),
             Some(SpvType::SampledImage { image }) => (*image, true),
             Some(SpvType::Sampler) => {
-                let samp = self.descriptor(at, 0, 4)?;
+                let samp = self.descriptor(at, sampler_at, 4)?;
                 return Ok(Some(Ptr::Sampler(samp)));
             }
             _ => return Ok(None),
@@ -145,23 +152,13 @@ impl LowerCtx<'_> {
             }
         };
         let rsrc = self.descriptor(at, 0, 8)?;
-        // A combined image and sampler holds the image's descriptor, then
-        // the sampler's in the next slot (`BindingKind::CombinedImageSampler`).
         let sampler = match sampled {
-            true => {
-                let kind = self
-                    .layout
-                    .sets
-                    .get(set as usize)
-                    .and_then(|s| s.bindings.iter().find(|b| b.binding == binding))
-                    .map(|b| b.kind);
-                if kind != Some(BindingKind::CombinedImageSampler) {
-                    return Err(CompileError::new(format!(
-                        "set {set} binding {binding} is a sampled image but not a combined image and sampler"
-                    )));
-                }
-                Some(self.descriptor(at, DESCRIPTOR_SLOT_BYTES, 4)?)
+            true if !combined => {
+                return Err(CompileError::new(format!(
+                    "set {set} binding {binding} is a sampled image but not a combined image and sampler"
+                )));
             }
+            true => Some(self.descriptor(at, sampler_at, 4)?),
             false => None,
         };
         Ok(Some(Ptr::Image {
