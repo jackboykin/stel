@@ -4,8 +4,9 @@ use alloc::{format, vec};
 use core::fmt;
 
 use crate::gfx12::encode::{MAX_SGPRS, MAX_VGPRS};
-use crate::gfx12::op_clobbers;
-use crate::ir::{Bank, BlockId, EdgeCopy, Function, Inst, Op, Phi, PhysLoc, RegAlloc, Term, Val};
+use crate::ir::{
+    Bank, BinOp, BlockId, EdgeCopy, Function, Inst, Op, Phi, PhysLoc, RegAlloc, Term, UnOp, Val,
+};
 use crate::record::CompileError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -1027,6 +1028,123 @@ fn phi_pairs_for_edge(phis: &[Phi], indices: &[usize], from: BlockId) -> Vec<(Va
         }
     }
     pairs
+}
+
+/// Physical state an IR operation overwrites on GFX12 besides its explicit destination.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Clobbers {
+    scc: bool,
+    scratch_sgpr: bool,
+    scratch_vgpr: bool,
+}
+
+/// Implicit register writes of each IR op under GFX12 lowering.
+fn op_clobbers(op: &Op, dst_bank: Option<Bank>) -> Clobbers {
+    let is_vgpr = dst_bank == Some(Bank::Vgpr);
+    let scratch_sgpr = matches!(*op, Op::Combine(_)) && !is_vgpr;
+    let scratch_vgpr = match *op {
+        Op::Un(UnOp::Abs, _) => is_vgpr,
+        Op::Bin(_, _, _)
+        | Op::BfeU32 { .. }
+        | Op::BfeI32 { .. }
+        | Op::Select { .. }
+        | Op::Combine(_) => is_vgpr,
+        Op::Cmp(_, _, _) => dst_bank != Some(Bank::Scc),
+        Op::VFmaF32(_, _, _) | Op::VLshlAddU32 { .. } => true,
+        Op::Un(_, _)
+        | Op::Const(_)
+        | Op::Undef
+        | Op::UserSgpr { .. }
+        | Op::SysSgpr(_)
+        | Op::SysVgpr(_)
+        | Op::WorkgroupId(_)
+        | Op::LocalIdPacked
+        | Op::LaneId
+        | Op::Copy(_)
+        | Op::ReadFirstLane(_)
+        | Op::Extract(_, _)
+        | Op::SLoad { .. }
+        | Op::BufferLoad { .. }
+        | Op::BufferStore { .. }
+        | Op::BufferLoadFormat { .. }
+        | Op::BufferStoreFormat { .. }
+        | Op::ImageLoad { .. }
+        | Op::ImageStore { .. }
+        | Op::ImageSample { .. }
+        | Op::Derivative { .. }
+        | Op::DsLoad { .. }
+        | Op::DsStore { .. }
+        | Op::SetM0(_)
+        | Op::LdsParamLoad { .. }
+        | Op::LdsParamRaw { .. }
+        | Op::VInterpP10 { .. }
+        | Op::VInterpP2 { .. }
+        | Op::Exp { .. }
+        | Op::Barrier { .. }
+        | Op::ExecSaveAnd(_)
+        | Op::ExecSet(_)
+        | Op::ExecOr(_)
+        | Op::ExecMaskOff(_)
+        | Op::ExecRead
+        | Op::ExecWqm => false,
+    };
+    Clobbers {
+        scc: writes_scc(op, dst_bank),
+        scratch_sgpr,
+        scratch_vgpr,
+    }
+}
+
+/// Whether the code emit writes for `op` overwrites scc, a `Bank::Scc`
+/// destination aside. Each scalar alu instruction it picks does, but
+/// `s_mov_b32`, `s_mul_i32` and `s_cselect_b32`; a workgroup id's y and z are
+/// an `s_bfe_u32`, its x an `s_mov_b32`.
+// Kept apart from gfx12::clobbers_scc: lowering keeps a condition in scc by
+// that table, and this one checks it.
+fn writes_scc(op: &Op, dst_bank: Option<Bank>) -> bool {
+    let salu = dst_bank != Some(Bank::Vgpr);
+    match *op {
+        Op::WorkgroupId(axis) => axis != 0,
+        Op::Un(un, _) => salu && matches!(un, UnOp::Not | UnOp::Neg),
+        Op::Bin(bin, _, _) => salu && bin != BinOp::Mul,
+        Op::BfeU32 { .. } | Op::BfeI32 { .. } => salu,
+        Op::ExecSaveAnd(_) | Op::ExecOr(_) | Op::ExecMaskOff(_) | Op::ExecWqm => true,
+        Op::Const(_)
+        | Op::Undef
+        | Op::UserSgpr { .. }
+        | Op::SysSgpr(_)
+        | Op::SysVgpr(_)
+        | Op::LocalIdPacked
+        | Op::LaneId
+        | Op::Copy(_)
+        | Op::ReadFirstLane(_)
+        | Op::Combine(_)
+        | Op::Extract(_, _)
+        | Op::Cmp(_, _, _)
+        | Op::Select { .. }
+        | Op::VLshlAddU32 { .. }
+        | Op::VFmaF32(_, _, _)
+        | Op::SLoad { .. }
+        | Op::BufferLoad { .. }
+        | Op::BufferStore { .. }
+        | Op::BufferLoadFormat { .. }
+        | Op::BufferStoreFormat { .. }
+        | Op::ImageLoad { .. }
+        | Op::ImageStore { .. }
+        | Op::ImageSample { .. }
+        | Op::Derivative { .. }
+        | Op::DsLoad { .. }
+        | Op::DsStore { .. }
+        | Op::SetM0(_)
+        | Op::LdsParamLoad { .. }
+        | Op::LdsParamRaw { .. }
+        | Op::VInterpP10 { .. }
+        | Op::VInterpP2 { .. }
+        | Op::Exp { .. }
+        | Op::Barrier { .. }
+        | Op::ExecSet(_)
+        | Op::ExecRead => false,
+    }
 }
 
 impl Ctx<'_> {
