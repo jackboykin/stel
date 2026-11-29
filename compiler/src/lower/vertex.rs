@@ -3,7 +3,7 @@ use alloc::{format, vec};
 
 use super::stage::{UserSgprs, entry_point};
 use super::{
-    LowerCtx, LoweredVal, LoweredVertex, Ptr, analyze_function, collect_referenced_ids,
+    LowerCtx, LoweredVal, LoweredVertex, Ptr, analyze, collect_referenced_ids, reach,
     spv_scalar_count,
 };
 use crate::gfx12::encode::{EXP_POS0, EXP_PRIM};
@@ -18,7 +18,8 @@ pub fn lower_vertex(
     layout: &PipelineLayoutDesc,
 ) -> Result<LoweredVertex, CompileError> {
     let (_, spv_fn) = entry_point(spv, spv::EXEC_MODEL_VERTEX, "vertex", entry_name)?;
-    let referenced_ids = collect_referenced_ids(spv, spv_fn);
+    let funcs = reach(spv, spv_fn)?;
+    let referenced_ids = collect_referenced_ids(spv, &funcs);
 
     let mut sgprs = UserSgprs::default();
     let mut uses_instance_index = false;
@@ -111,7 +112,7 @@ pub fn lower_vertex(
         count: sgprs.next,
     };
 
-    let analysis = analyze_function(spv, spv_fn)?;
+    let analysis = analyze(spv, funcs)?;
     // Hardware preloads s0..s7 + user_sgprs; v0..v3 (or v0..v4 with instance_id).
     let min_sgprs = 8 + ud.count as u32;
     let min_vgprs = if uses_instance_id { 5 } else { 4 };
@@ -378,7 +379,7 @@ impl LowerCtx<'_> {
             }
         }
 
-        self.register_function_vars(es_setup_blk, self.spv_fn.blocks[0].label)?;
+        self.register_function_vars(es_setup_blk, self.spv_fn)?;
 
         self.sealed.insert(es_setup_blk);
 

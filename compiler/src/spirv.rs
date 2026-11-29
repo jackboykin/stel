@@ -285,7 +285,14 @@ pub struct SpvFunc {
     pub id: u32,
     pub ret_ty: u32,
     pub fn_ty: u32,
+    pub params: Vec<Param>,
     pub blocks: Vec<SpvBlock>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Param {
+    pub id: u32,
+    pub ty: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -397,7 +404,10 @@ impl SpvModule {
                             insts: Vec::new(),
                         });
                     }
-                    spv::OPFUNCTIONPARAMETER => {}
+                    spv::OPFUNCTIONPARAMETER => func.params.push(Param {
+                        ty: need(ops, 0)?,
+                        id: need(ops, 1)?,
+                    }),
                     _ => {
                         let blk = cur_blk.as_mut().ok_or_else(|| {
                             CompileError::new(format!("instruction {op} outside basic block"))
@@ -659,6 +669,7 @@ impl SpvModule {
                         id,
                         ret_ty,
                         fn_ty,
+                        params: Vec::new(),
                         blocks: Vec::new(),
                     });
                 }
@@ -713,19 +724,6 @@ impl SpvModule {
 
     pub fn function(&self, id: u32) -> Option<&SpvFunc> {
         self.functions.get(id as usize).and_then(Option::as_ref)
-    }
-
-    /// Whether a function does nothing but end the invocation: one block
-    /// that is one kill.
-    pub fn only_kills(&self, id: u32) -> bool {
-        self.function(id)
-            .is_some_and(|f| match f.blocks.as_slice() {
-                [blk] => match blk.insts.as_slice() {
-                    [end] => matches!(end.opcode, spv::OPKILL | spv::OPTERMINATEINVOCATION),
-                    _ => false,
-                },
-                _ => false,
-            })
     }
 
     pub fn const_u32(&self, id: u32) -> Option<u32> {
@@ -827,6 +825,9 @@ fn compact(raw: RawModule) -> Result<SpvModule, CompileError> {
     }
     for (&id, f) in &raw.functions {
         record(id)?;
+        for p in &f.params {
+            record(p.id)?;
+        }
         for b in &f.blocks {
             record(b.label)?;
             for inst in &b.insts {
@@ -935,6 +936,12 @@ fn compact(raw: RawModule) -> Result<SpvModule, CompileError> {
             id: c,
             ret_ty: remap(f.ret_ty),
             fn_ty: remap(f.fn_ty),
+            params: (f.params.iter())
+                .map(|p| Param {
+                    id: remap(p.id),
+                    ty: remap(p.ty),
+                })
+                .collect(),
             blocks,
         });
     }

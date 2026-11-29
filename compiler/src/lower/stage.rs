@@ -2,7 +2,7 @@ use alloc::vec::Vec;
 use alloc::{format, vec};
 
 use super::{
-    AddrExpr, LowerCtx, LoweredCompute, LoweredVal, Ptr, analyze_function, collect_referenced_ids,
+    AddrExpr, LowerCtx, LoweredCompute, LoweredVal, Ptr, analyze, collect_referenced_ids, reach,
 };
 use crate::ir::{BinOp, BlockId, CmpOp, Function, Op, Val, ValInfo};
 use crate::record::{
@@ -25,7 +25,8 @@ pub fn lower_compute(
     let mut lds_offsets: Vec<Option<u32>> = vec![None; spv.id_count];
     let mut lds_bytes = 0u32;
 
-    let referenced_ids = collect_referenced_ids(spv, spv_fn);
+    let funcs = reach(spv, spv_fn)?;
+    let referenced_ids = collect_referenced_ids(spv, &funcs);
 
     for gvar in spv.globals.iter().flatten() {
         let gid = gvar.id;
@@ -71,7 +72,7 @@ pub fn lower_compute(
         count: sgprs.next,
     };
 
-    let analysis = analyze_function(spv, spv_fn)?;
+    let analysis = analyze(spv, funcs)?;
 
     let mut func = Function::new(0, user_data.count as u32, 1);
     func.workgroup = workgroup;
@@ -356,7 +357,7 @@ impl LowerCtx<'_> {
             self.grid_size_sgpr = Some(v);
         }
         self.register_common_globals()?;
-        self.register_function_vars(entry, self.spv_fn.blocks[0].label)?;
+        self.register_function_vars(entry, self.spv_fn)?;
 
         self.sealed.insert(entry);
         self.lower_body_after(entry)?;

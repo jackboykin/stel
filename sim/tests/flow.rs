@@ -250,6 +250,54 @@ fn pointers_made_in_a_loop_lanes_leave_apart_are_used_after_it() {
 }
 
 #[test]
+fn calls_lowered_where_they_stand() {
+    fn first_over(mut x: u32, limit: u32) -> u32 {
+        for k in 0..16u32 {
+            if k * k > limit {
+                return k.wrapping_add(x);
+            }
+            if (x >> k) & 1 != 0 {
+                continue;
+            }
+            x = x.wrapping_add(3);
+        }
+        x ^ 0x55
+    }
+    fn pick(x: u32) -> u32 {
+        let x = match x & 3 {
+            0 => return first_over(x, x & 63),
+            1 => first_over(x >> 3, 20),
+            2 => return 7,
+            _ => x,
+        };
+        x.wrapping_mul(5)
+    }
+    fn bump(acc: &mut u32, by: u32) -> [u32; 2] {
+        if by & 1 != 0 {
+            *acc = acc.wrapping_add(by);
+            return [by, *acc];
+        }
+        *acc ^= by;
+        [*acc, by]
+    }
+    for push in [[2, 9], [0, 0]] {
+        let scaled = |k: u32| if k > 4 { k * push[0] } else { k + push[1] };
+        check("calls", push, |x| {
+            let mut acc = pick(x);
+            for k in 0..(x & 3) + 1 {
+                let pair = bump(&mut acc, x >> (k * 4));
+                acc = acc.wrapping_add(pair[0] ^ (pair[1] << 1));
+            }
+            if x & 16 != 0 {
+                acc.wrapping_add(scaled(3) + scaled(6))
+            } else {
+                acc.wrapping_mul(3)
+            }
+        });
+    }
+}
+
+#[test]
 fn operations_built_of_others() {
     check("ops", [0, 0], |x| {
         let (s, d) = (x as i32, ((x >> 16) as i32 - 0x7fff) | 1);

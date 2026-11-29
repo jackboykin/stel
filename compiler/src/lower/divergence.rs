@@ -8,10 +8,11 @@
 //! because conditions decide joins and joins decide conditions.
 
 use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::spirv::{SpvFunc, SpvModule};
+use crate::spirv::{SpvBlock, SpvFunc, SpvInst, SpvModule, SpvType};
 use crate::spirv_defs as spv;
 use crate::structure::{Body, End, Item, Merge, Target};
 
@@ -19,7 +20,7 @@ use crate::structure::{Body, End, Item, Merge, Target};
 enum Key {
     Label(u32),
     Latch(usize),
-    Exit,
+    Exit(u32),
 }
 
 /// A join and the depth of the frame that owns it: arrivals through any
@@ -53,9 +54,11 @@ impl Divergence {
 
 struct Walk<'a> {
     spv: &'a SpvModule,
-    blocks: Vec<Option<usize>>,
-    f: &'a SpvFunc,
+    funcs: &'a [&'a SpvFunc],
+    blocks: &'a [Option<&'a SpvBlock>],
+    trees: &'a [Option<Rc<Body>>],
     ptr_root: Vec<Option<u32>>,
+    shared: Vec<bool>,
     def_loops: Vec<Vec<usize>>,
     label_loops: Vec<Vec<usize>>,
     frames: Vec<Frame>,
@@ -64,21 +67,24 @@ struct Walk<'a> {
     joins: BTreeSet<Key>,
     ids: Vec<bool>,
     changed: bool,
+    exit: Join,
+    ret: Option<u32>,
 }
 
-pub(super) fn analyze(spv: &SpvModule, f: &SpvFunc, tree: &Body) -> Divergence {
+pub(super) fn analyze<'a>(
+    spv: &'a SpvModule,
+    funcs: &'a [&'a SpvFunc],
+    blocks: &'a [Option<&'a SpvBlock>],
+    trees: &'a [Option<Rc<Body>>],
+) -> Divergence {
     let n = spv.id_count;
-    let mut blocks = vec![None; n];
-    for (i, b) in f.blocks.iter().enumerate() {
-        if let Some(slot) = blocks.get_mut(b.label as usize) {
-            *slot = Some(i);
-        }
-    }
     let mut w = Walk {
         spv,
+        funcs,
         blocks,
-        f,
-        ptr_root: pointer_roots(n, f),
+        trees,
+        ptr_root: pointer_roots(n, funcs),
+        shared: shared(spv),
         def_loops: vec![Vec::new(); n],
         label_loops: vec![Vec::new(); n],
         frames: Vec::new(),
@@ -87,10 +93,14 @@ pub(super) fn analyze(spv: &SpvModule, f: &SpvFunc, tree: &Body) -> Divergence {
         joins: BTreeSet::new(),
         ids: seed(spv),
         changed: true,
+        exit: (Key::Exit(0), 0),
+        ret: None,
     };
     let mut stack = Vec::new();
-    membership(tree, &mut stack, &mut w.label_loops);
-    for b in &f.blocks {
+    for tree in trees.iter().flatten() {
+        membership(tree, &mut stack, &mut w.label_loops);
+    }
+    for b in funcs.iter().flat_map(|f| &f.blocks) {
         let ls = w
             .label_loops
             .get(b.label as usize)
@@ -116,9 +126,14 @@ pub(super) fn analyze(spv: &SpvModule, f: &SpvFunc, tree: &Body) -> Divergence {
             }
         }
     }
-    while w.changed {
-        w.changed = false;
-        w.body(tree, (Key::Exit, 0), None);
+    let entry = funcs.first().map(|f| f.id);
+    let tree = entry.and_then(|f| trees.get(f as usize)?.as_deref());
+    if let (Some(entry), Some(tree)) = (entry, tree) {
+        w.exit = (Key::Exit(entry), 0);
+        while w.changed {
+            w.changed = false;
+            w.body(tree, w.exit, None);
+        }
     }
     let split_exit = w
         .loops
@@ -132,6 +147,17 @@ pub(super) fn analyze(spv: &SpvModule, f: &SpvFunc, tree: &Body) -> Divergence {
         split_exit,
         live_out,
     }
+}
+
+fn shared(spv: &SpvModule) -> Vec<bool> {
+    let mut shared = vec![false; spv.id_count];
+    for g in spv.globals.iter().flatten() {
+        shared[g.id as usize] = matches!(
+            g.storage,
+            spv::STORAGE_STORAGEBUFFER | spv::STORAGE_UNIFORM | spv::STORAGE_WORKGROUP
+        );
+    }
+    shared
 }
 
 fn seed(spv: &SpvModule) -> Vec<bool> {
@@ -154,17 +180,15 @@ fn seed(spv: &SpvModule) -> Vec<bool> {
     ids
 }
 
-fn pointer_roots(id_count: usize, f: &SpvFunc) -> Vec<Option<u32>> {
+fn pointer_roots(id_count: usize, funcs: &[&SpvFunc]) -> Vec<Option<u32>> {
     let mut root = vec![None; id_count];
-    for b in &f.blocks {
-        for inst in &b.insts {
-            if matches!(inst.opcode, spv::OPACCESSCHAIN | spv::OPINBOUNDSACCESSCHAIN)
-                && let (Some(res), Some(&base)) = (inst.result, inst.operands.first())
-            {
-                let r = root.get(base as usize).copied().flatten().unwrap_or(base);
-                if let Some(slot) = root.get_mut(res as usize) {
-                    *slot = Some(r);
-                }
+    for inst in super::insts(funcs) {
+        if matches!(inst.opcode, spv::OPACCESSCHAIN | spv::OPINBOUNDSACCESSCHAIN)
+            && let (Some(res), Some(&base)) = (inst.result, inst.operands.first())
+        {
+            let r = root.get(base as usize).copied().flatten().unwrap_or(base);
+            if let Some(slot) = root.get_mut(res as usize) {
+                *slot = Some(r);
             }
         }
     }
@@ -219,18 +243,28 @@ impl Walk<'_> {
         })
     }
 
+    fn root(&self, p: u32) -> u32 {
+        (self.ptr_root.get(p as usize).copied().flatten()).unwrap_or(p)
+    }
+
+    fn split_from(&self, depth: usize) -> bool {
+        self.frames[depth.min(self.frames.len())..]
+            .iter()
+            .any(|f| match *f {
+                Frame::Sel(d) => d,
+                Frame::Loop(id) => self.loop_split(id),
+            })
+    }
+
     fn split_context(&self) -> bool {
-        self.frames.iter().any(|f| match *f {
-            Frame::Sel(d) => d,
-            Frame::Loop(id) => self.loop_split(id),
-        })
+        self.split_from(0)
     }
 
     fn arrive(&mut self, (key, depth): Join, divergent: bool) {
         let through = self.frames[depth.min(self.frames.len())..]
             .iter()
             .any(|f| matches!(f, Frame::Sel(true)));
-        let exit_split = key == Key::Exit && self.split_context();
+        let exit_split = matches!(key, Key::Exit(_)) && self.split_from(depth);
         if (divergent || through || exit_split) && self.joins.insert(key) {
             self.changed = true;
         }
@@ -300,7 +334,10 @@ impl Walk<'_> {
                 let j = self.target(to, flow, fall);
                 self.arrive(j, false);
             }
-            End::Return { .. } => self.arrive((Key::Exit, 0), false),
+            End::Return { from } => {
+                self.returned(from);
+                self.arrive(self.exit, false);
+            }
             End::Kill { .. } | End::Unreachable | End::Joined => {}
         }
         self.frames.truncate(base);
@@ -351,34 +388,67 @@ impl Walk<'_> {
             .is_some_and(|j| self.joins.contains(&j.exit.0))
     }
 
+    fn call(&mut self, inst: &SpvInst, at: u32) {
+        let (trees, spv) = (self.trees, self.spv);
+        let Some((f, args)) =
+            (inst.operands.split_first()).and_then(|(&f, args)| Some((spv.function(f)?, args)))
+        else {
+            return;
+        };
+        let Some(tree) = trees.get(f.id as usize).and_then(|t| t.as_deref()) else {
+            return;
+        };
+        for (p, &a) in f.params.iter().zip(args) {
+            let root = self.root(a);
+            if self.div(a) || self.temporal(a, at) || self.div(root) {
+                self.mark(p.id);
+            }
+            if self.shared[root as usize] && !self.shared[p.id as usize] {
+                self.shared[p.id as usize] = true;
+                self.changed = true;
+            }
+        }
+        let outer = (self.exit, self.ret);
+        (self.exit, self.ret) = ((Key::Exit(f.id), self.frames.len()), inst.result);
+        self.body(tree, self.exit, None);
+        (self.exit, self.ret) = outer;
+        for (p, &a) in f.params.iter().zip(args) {
+            if self.div(p.id) && matches!(spv.ty(p.ty), Some(SpvType::Pointer { .. })) {
+                self.mark(self.root(a));
+            }
+        }
+    }
+
+    fn returned(&mut self, from: u32) {
+        let blocks = self.blocks;
+        let end = (blocks.get(from as usize).copied().flatten())
+            .and_then(|b| b.insts.last())
+            .filter(|end| end.opcode == spv::OPRETURNVALUE);
+        if let (Some(res), Some(&v)) = (self.ret, end.and_then(|end| end.operands.first()))
+            && (self.split_from(self.exit.1) || self.div(v) || self.temporal(v, from))
+        {
+            self.mark(res);
+        }
+    }
+
     fn block(&mut self, l: u32) {
-        let Some(bi) = self.blocks.get(l as usize).copied().flatten() else {
+        let blocks = self.blocks;
+        let Some(b) = blocks.get(l as usize).copied().flatten() else {
             return;
         };
         let split = self.split_context();
         let join_here = self.joins.contains(&Key::Label(l));
-        for inst in &self.f.blocks[bi].insts {
-            if let Some(res) = inst.result {
+        for inst in &b.insts {
+            if inst.opcode == spv::OPFUNCTIONCALL {
+                self.call(inst, l);
+            } else if let Some(res) = inst.result {
                 let d = match inst.opcode {
                     spv::OPVARIABLE => false,
                     spv::OPIMAGEREAD => true,
                     spv::OPPHI => join_here || self.any_div(inst.operands.iter().step_by(2), l),
                     spv::OPLOAD => inst.operands.first().is_some_and(|&p| {
-                        let root = self
-                            .ptr_root
-                            .get(p as usize)
-                            .copied()
-                            .flatten()
-                            .unwrap_or(p);
-                        let mem = self.spv.global(root).is_some_and(|g| {
-                            matches!(
-                                g.storage,
-                                spv::STORAGE_STORAGEBUFFER
-                                    | spv::STORAGE_UNIFORM
-                                    | spv::STORAGE_WORKGROUP
-                            )
-                        });
-                        mem || self.div(p) || self.div(root)
+                        let root = self.root(p);
+                        self.shared[root as usize] || self.div(p) || self.div(root)
                     }),
                     _ => {
                         let mut any = false;
@@ -396,12 +466,7 @@ impl Walk<'_> {
             } else if inst.opcode == spv::OPSTORE
                 && let (Some(&p), Some(&v)) = (inst.operands.first(), inst.operands.get(1))
             {
-                let root = self
-                    .ptr_root
-                    .get(p as usize)
-                    .copied()
-                    .flatten()
-                    .unwrap_or(p);
+                let root = self.root(p);
                 if split || self.div(v) || self.temporal(v, l) || self.div(p) {
                     self.mark(root);
                 }
@@ -412,7 +477,7 @@ impl Walk<'_> {
     fn live_out(&self) -> BTreeMap<usize, Vec<u32>> {
         let mut out: BTreeMap<usize, Vec<u32>> = BTreeMap::new();
         let mut seen: BTreeSet<(usize, u32)> = BTreeSet::new();
-        for b in &self.f.blocks {
+        for b in self.funcs.iter().flat_map(|f| &f.blocks) {
             let here = self
                 .label_loops
                 .get(b.label as usize)

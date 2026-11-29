@@ -56,6 +56,12 @@ pub(super) enum Frame {
     Loop(usize),
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct Ret {
+    join: usize,
+    slot: Option<usize>,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct LoopJoins {
     exit: usize,
@@ -273,11 +279,7 @@ impl LowerCtx<'_> {
     }
 
     fn lower_body_top(&mut self, first: BlockId) -> Result<BlockId, CompileError> {
-        let tree = self
-            .analysis
-            .tree
-            .take()
-            .ok_or_else(|| CompileError::new("function body lowered twice"))?;
+        let tree = self.analysis.tree(self.spv_fn.id)?;
         let exit = self.new_join(None, first);
         self.exit_blk = self.joins[exit].blk;
         self.func.blocks[self.exit_blk.0].term = Term::EndPgm;
@@ -295,7 +297,7 @@ impl LowerCtx<'_> {
         let base = self.frames.len();
         for item in &b.items {
             let next = match item {
-                Item::Block(l) => Some(self.block(cur, *l)?),
+                Item::Block(l) => Some(self.block(cur, *l, flow)?),
                 Item::If(i) => self.lower_if(cur, i, flow)?,
                 Item::Loop(lp) => self.lower_loop(cur, lp, flow)?,
                 Item::Switch(s) => self.lower_switch(cur, s, flow)?,
@@ -325,8 +327,12 @@ impl LowerCtx<'_> {
                 self.arrive(cur, j, Some(from), adj)?;
             }
             End::Return { from } => {
-                let adj = flow.adjacent && flow.join == 0;
-                self.arrive(cur, 0, Some(from), adj)?;
+                let Ret { join, slot } = self.ret;
+                if let Some(slot) = slot {
+                    self.returned(cur, from, slot)?;
+                }
+                let adj = flow.adjacent && flow.join == join;
+                self.arrive(cur, join, Some(from), adj)?;
             }
             End::Kill { .. } => {
                 let zero = self.emit_const_s(cur, 0);
@@ -367,8 +373,8 @@ impl LowerCtx<'_> {
         })
     }
 
-    fn block(&mut self, cur: BlockId, l: u32) -> Result<BlockId, CompileError> {
-        let insts = &self.spv_fn.blocks[self.analysis.blk(l)?].insts;
+    fn block(&mut self, cur: BlockId, l: u32, flow: Flow) -> Result<BlockId, CompileError> {
+        let insts = self.analysis.insts(l)?;
         let mut cur = cur;
         let body_len = insts.len().saturating_sub(1);
         let resolved = self.phis_resolved[l as usize];
@@ -386,10 +392,67 @@ impl LowerCtx<'_> {
                     let v = self.get_val(cur, need_op(&inst.operands, 0, "OpPhi")?)?;
                     self.set_val(res, v);
                 }
+                spv::OPFUNCTIONCALL => cur = self.call(cur, inst, flow)?,
                 _ => cur = self.lower_inst(cur, inst)?,
             }
         }
         Ok(cur)
+    }
+
+    fn call(&mut self, cur: BlockId, inst: &SpvInst, flow: Flow) -> Result<BlockId, CompileError> {
+        let f = need_op(&inst.operands, 0, "OpFunctionCall")?;
+        let f = (self.spv.function(f))
+            .ok_or_else(|| CompileError::new("a call of what is no function"))?;
+        let tree = self.analysis.tree(f.id)?;
+        for (p, &a) in f.params.iter().zip(&inst.operands[1..]) {
+            let v = self.get_val(cur, a)?;
+            self.set_val(p.id, v);
+        }
+        for b in &f.blocks {
+            self.phis_resolved[b.label as usize] = false;
+            for r in b.insts.iter().filter_map(|i| i.result) {
+                self.vals[r as usize] = None;
+            }
+        }
+        self.register_function_vars(cur, f)?;
+        let mark = self.bank_log.len();
+        let outside = self.joins.len();
+        let join = self.new_join(None, cur);
+        let res = need_result(inst, "OpFunctionCall")?;
+        let comps = self.flat_components(need_ty(inst, "OpFunctionCall")?)?;
+        let slot = self.alloc_local_var(cur, self.bank_of(res), comps, None);
+        let ret = Ret {
+            join,
+            slot: Some(slot),
+        };
+        let outer = core::mem::replace(&mut self.ret, ret);
+        self.resume.push((self.joins[join].blk, false));
+        let within = Flow {
+            join,
+            adjacent: true,
+            fall: None,
+        };
+        self.body(&tree, cur, within)?;
+        self.resume.pop();
+        self.ret = outer;
+        let b = self.enter_join(join)?;
+        let vs = (0..comps).map(|c| self.read_var(b, slot, c)).collect();
+        self.set_val(res, LoweredVal::from_components(vs));
+        Ok(self.skip_if_empty(b, mark, outside, flow))
+    }
+
+    fn returned(&mut self, cur: BlockId, from: u32, slot: usize) -> Result<(), CompileError> {
+        let Some(end) = self.analysis.insts(from)?.last() else {
+            return Ok(());
+        };
+        if end.opcode != spv::OPRETURNVALUE {
+            return Ok(());
+        }
+        let v = self.get_val(cur, need_op(&end.operands, 0, "OpReturnValue")?)?;
+        for (c, v) in v.as_components()?.into_iter().enumerate() {
+            self.write_var(cur, slot, c, v);
+        }
+        Ok(())
     }
 
     fn resolve_phis(
@@ -400,7 +463,7 @@ impl LowerCtx<'_> {
         lin: &[(u32, BlockId)],
     ) -> Result<(), CompileError> {
         self.phis_resolved[l as usize] = true;
-        let insts = &self.spv_fn.blocks[self.analysis.blk(l)?].insts;
+        let insts = self.analysis.insts(l)?;
         for inst in insts.iter().filter(|i| i.opcode == spv::OPPHI) {
             let dsts = self.phi_dst(inst)?;
             self.phis(at, inst.operands.as_chunks::<2>().0, &dsts, edges, lin)?;
@@ -758,7 +821,7 @@ impl LowerCtx<'_> {
 
     fn header_phis(&mut self, header: u32) -> Result<Vec<HeaderPhi>, CompileError> {
         self.phis_resolved[header as usize] = true;
-        let insts = &self.spv_fn.blocks[self.analysis.blk(header)?].insts;
+        let insts = self.analysis.insts(header)?;
         let mut phis = Vec::new();
         for inst in insts.iter().filter(|i| i.opcode == spv::OPPHI) {
             phis.push((

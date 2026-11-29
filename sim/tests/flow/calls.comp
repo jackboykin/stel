@@ -1,0 +1,26 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) readonly buffer IA { uint ia[]; };
+layout(set = 0, binding = 1) buffer OU { uint ou[]; };
+layout(push_constant) uniform P { uint pu0; uint pu1; } p;
+uint first_over(uint x, uint limit) {
+  for (uint k = 0u; k < 16u; k++) { if (k * k > limit) return k + x; if (((x >> k) & 1u) != 0u) continue; x += 3u; }
+  return x ^ 0x55u;
+}
+uint pick(uint x) {
+  switch (x & 3u) { case 0u: return first_over(x, x & 63u); case 1u: x = first_over(x >> 3, 20u); break; case 2u: return 7u; default: break; }
+  return x * 5u;
+}
+void bump(inout uint acc, uint by, out uvec2 pair) {
+  if ((by & 1u) != 0u) { acc += by; pair = uvec2(by, acc); return; }
+  acc ^= by; pair = uvec2(acc, by);
+}
+void put(uint i, uint v) { ou[i] = v; }
+uint scaled(uint k) { if (k > 4u) return k * p.pu0; return k + p.pu1; }
+void main() {
+  uint i = gl_GlobalInvocationID.x; uint x = ia[i];
+  uint acc = pick(x); uvec2 pair;
+  for (uint k = 0u; k < (x & 3u) + 1u; k++) { bump(acc, x >> (k * 4u), pair); acc += pair.x ^ (pair.y << 1); }
+  if ((x & 16u) != 0u) { acc += scaled(3u) + scaled(6u); put(i, acc); return; }
+  put(i, acc * 3u);
+}

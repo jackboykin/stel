@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 
 use super::stage::{UserSgprs, entry_point};
 use super::{
-    LowerCtx, LoweredPixel, LoweredVal, Ptr, analyze_function, collect_referenced_ids,
+    LowerCtx, LoweredPixel, LoweredVal, Ptr, analyze, collect_referenced_ids, insts, reach,
     spv_scalar_count,
 };
 use crate::gfx12::isa_defs as d;
@@ -21,7 +21,8 @@ pub fn lower_pixel(
     layout: &PipelineLayoutDesc,
 ) -> Result<LoweredPixel, CompileError> {
     let (ep, spv_fn) = entry_point(spv, spv::EXEC_MODEL_FRAGMENT, "fragment", entry_name)?;
-    let referenced_ids = collect_referenced_ids(spv, spv_fn);
+    let funcs = reach(spv, spv_fn)?;
+    let referenced_ids = collect_referenced_ids(spv, &funcs);
 
     let early_fragment_tests = spv
         .exec_modes(ep.func_id)
@@ -98,46 +99,39 @@ pub fn lower_pixel(
     // Implicit derivatives read the other lanes of the quad, so the shader
     // runs in whole quads, its helper lanes computing what their quad needs.
     let mut whole_quads = false;
-    for blk in &spv_fn.blocks {
-        for inst in &blk.insts {
-            if matches!(
-                inst.opcode,
-                spv::OPIMAGESAMPLEIMPLICITLOD
-                    | spv::OPIMAGESAMPLEPROJIMPLICITLOD
-                    | spv::OPDPDX
-                    | spv::OPDPDY
-                    | spv::OPFWIDTH
-                    | spv::OPDPDXFINE
-                    | spv::OPDPDYFINE
-                    | spv::OPFWIDTHFINE
-                    | spv::OPDPDXCOARSE
-                    | spv::OPDPDYCOARSE
-                    | spv::OPFWIDTHCOARSE
-            ) {
-                whole_quads = true;
-            }
-            // A call is of a function that only kills, or the shader is
-            // refused when it is lowered.
-            if matches!(
-                inst.opcode,
-                spv::OPKILL
-                    | spv::OPTERMINATEINVOCATION
-                    | spv::OPDEMOTETOHELPERINVOCATION
-                    | spv::OPFUNCTIONCALL
-            ) {
-                can_discard = true;
-            }
-            if inst.opcode == spv::OPIMAGEWRITE {
-                writes_memory = true;
-            }
-            if inst.opcode == spv::OPSTORE
-                && let Some(&ptr) = inst.operands.first()
-                && spv
-                    .global(ptr)
-                    .is_some_and(|g| g.storage == spv::STORAGE_STORAGEBUFFER)
-            {
-                writes_memory = true;
-            }
+    for inst in insts(&funcs) {
+        if matches!(
+            inst.opcode,
+            spv::OPIMAGESAMPLEIMPLICITLOD
+                | spv::OPIMAGESAMPLEPROJIMPLICITLOD
+                | spv::OPDPDX
+                | spv::OPDPDY
+                | spv::OPFWIDTH
+                | spv::OPDPDXFINE
+                | spv::OPDPDYFINE
+                | spv::OPFWIDTHFINE
+                | spv::OPDPDXCOARSE
+                | spv::OPDPDYCOARSE
+                | spv::OPFWIDTHCOARSE
+        ) {
+            whole_quads = true;
+        }
+        if matches!(
+            inst.opcode,
+            spv::OPKILL | spv::OPTERMINATEINVOCATION | spv::OPDEMOTETOHELPERINVOCATION
+        ) {
+            can_discard = true;
+        }
+        if inst.opcode == spv::OPIMAGEWRITE {
+            writes_memory = true;
+        }
+        if inst.opcode == spv::OPSTORE
+            && let Some(&ptr) = inst.operands.first()
+            && spv
+                .global(ptr)
+                .is_some_and(|g| g.storage == spv::STORAGE_STORAGEBUFFER)
+        {
+            writes_memory = true;
         }
     }
 
@@ -239,7 +233,7 @@ pub fn lower_pixel(
     let writes_depth = depth_gid.is_some();
     let depth_vgpr = (max_color_slot * 4) as u8;
 
-    let analysis = analyze_function(spv, spv_fn)?;
+    let analysis = analyze(spv, funcs)?;
     // +1 for hardware prim_mask SGPR
     let min_sgprs = ud.count as u32 + 1;
     let min_vgprs = (next_vgpr as u32).max(1);
@@ -457,7 +451,7 @@ impl LowerCtx<'_> {
             None
         };
 
-        self.register_function_vars(entry, self.spv_fn.blocks[0].label)?;
+        self.register_function_vars(entry, self.spv_fn)?;
 
         self.sealed.insert(entry);
         self.lower_body_after(entry)?;

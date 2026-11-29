@@ -1,4 +1,5 @@
 use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::rc::Rc;
 use alloc::vec::Vec;
 use alloc::{format, vec};
 
@@ -7,7 +8,7 @@ use crate::record::{
     CompileError, ComputeUserData, MAX_SETS, PipelineLayoutDesc, PixelUserData, PsInput, PushLoc,
     VertexUserData,
 };
-use crate::spirv::{Constant, SpvConst, SpvFunc, SpvInst, SpvModule, SpvType};
+use crate::spirv::{Constant, SpvBlock, SpvConst, SpvFunc, SpvInst, SpvModule, SpvType};
 use crate::spirv_defs as spv;
 use crate::structure::{self, Body};
 
@@ -161,33 +162,84 @@ fn spv_scalar_count(spv: &SpvModule, ty_id: u32) -> Result<usize, CompileError> 
     }
 }
 
-fn collect_referenced_ids(spv: &SpvModule, f: &SpvFunc) -> Vec<bool> {
-    let mut set = vec![false; spv.id_count];
-    for b in &f.blocks {
-        for inst in &b.insts {
-            inst.visit_id_operands(|op| {
-                if let Some(slot) = set.get_mut(op as usize) {
-                    *slot = true;
-                }
-            });
+fn reach<'a>(spv: &'a SpvModule, entry: &'a SpvFunc) -> Result<Vec<&'a SpvFunc>, CompileError> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Seen {
+        No,
+        Within,
+        Done,
+    }
+    fn walk<'a>(
+        spv: &'a SpvModule,
+        f: &'a SpvFunc,
+        seen: &mut [Seen],
+        out: &mut Vec<&'a SpvFunc>,
+    ) -> Result<(), CompileError> {
+        seen[f.id as usize] = Seen::Within;
+        out.push(f);
+        let calls = (f.blocks.iter())
+            .flat_map(|b| &b.insts)
+            .filter(|i| i.opcode == spv::OPFUNCTIONCALL);
+        for call in calls {
+            let callee = (call.operands.first())
+                .and_then(|&c| spv.function(c))
+                .ok_or_else(|| CompileError::new("a call of what is no function"))?;
+            if callee.params.len() + 1 != call.operands.len() {
+                return Err(CompileError::new(format!(
+                    "a call hands {} values to a function that takes {}",
+                    call.operands.len() - 1,
+                    callee.params.len()
+                )));
+            }
+            match seen[callee.id as usize] {
+                Seen::No => walk(spv, callee, seen, out)?,
+                Seen::Within => return Err(CompileError::new("a function reaches itself")),
+                Seen::Done => {}
+            }
         }
+        seen[f.id as usize] = Seen::Done;
+        Ok(())
+    }
+    let mut out = Vec::new();
+    walk(spv, entry, &mut vec![Seen::No; spv.id_count], &mut out)?;
+    Ok(out)
+}
+
+fn insts<'a>(funcs: &[&'a SpvFunc]) -> impl Iterator<Item = &'a SpvInst> {
+    (funcs.iter())
+        .flat_map(|f| &f.blocks)
+        .flat_map(|b| &b.insts)
+}
+
+fn collect_referenced_ids(spv: &SpvModule, funcs: &[&SpvFunc]) -> Vec<bool> {
+    let mut set = vec![false; spv.id_count];
+    for inst in insts(funcs) {
+        inst.visit_id_operands(|op| {
+            if let Some(slot) = set.get_mut(op as usize) {
+                *slot = true;
+            }
+        });
     }
     set
 }
 
-struct Analysis {
-    blk_by_label: Vec<Option<usize>>,
+struct Analysis<'a> {
+    funcs: Vec<&'a SpvFunc>,
+    blocks: Vec<Option<&'a SpvBlock>>,
+    trees: Vec<Option<Rc<Body>>>,
     div: divergence::Divergence,
-    tree: Option<Body>,
 }
 
-impl Analysis {
-    fn blk(&self, label: u32) -> Result<usize, CompileError> {
-        self.blk_by_label
-            .get(label as usize)
-            .copied()
-            .flatten()
+impl<'a> Analysis<'a> {
+    fn insts(&self, label: u32) -> Result<&'a [SpvInst], CompileError> {
+        (self.blocks.get(label as usize).copied().flatten())
+            .map(|b| b.insts.as_slice())
             .ok_or_else(|| CompileError::new(format!("label {label} names no block")))
+    }
+
+    fn tree(&self, f: u32) -> Result<Rc<Body>, CompileError> {
+        (self.trees.get(f as usize).cloned().flatten())
+            .ok_or_else(|| CompileError::new(format!("function {f} has no body")))
     }
 }
 
@@ -210,15 +262,13 @@ fn need_ty(inst: &SpvInst, what: &str) -> Result<u32, CompileError> {
         .ok_or_else(|| CompileError::new(format!("{what}: missing result type")))
 }
 
-fn analyze_function(spv: &SpvModule, f: &SpvFunc) -> Result<Analysis, CompileError> {
-    let mut blk_by_label = vec![None; spv.id_count];
-    for (i, b) in f.blocks.iter().enumerate() {
-        if let Some(slot) = blk_by_label.get_mut(b.label as usize) {
-            *slot = Some(i);
-        }
-    }
+fn analyze<'a>(spv: &'a SpvModule, funcs: Vec<&'a SpvFunc>) -> Result<Analysis<'a>, CompileError> {
+    let mut blocks = vec![None; spv.id_count];
     let mut types = vec![None; spv.id_count];
-    for b in &f.blocks {
+    for b in funcs.iter().flat_map(|f| &f.blocks) {
+        if let Some(slot) = blocks.get_mut(b.label as usize) {
+            *slot = Some(b);
+        }
         for i in &b.insts {
             if let (Some(r), Some(ty)) = (i.result, i.ty)
                 && let Some(slot) = types.get_mut(r as usize)
@@ -238,12 +288,18 @@ fn analyze_function(spv: &SpvModule, f: &SpvFunc) -> Result<Analysis, CompileErr
             _ => None,
         }
     };
-    let tree = structure::build(f, spv.id_count, &bits)?;
-    let div = divergence::analyze(spv, f, &tree);
+    let mut trees = vec![None; spv.id_count];
+    let mut constructs = 0;
+    for f in &funcs {
+        let tree = structure::build(f, spv.id_count, &bits, &mut constructs)?;
+        trees[f.id as usize] = Some(Rc::new(tree));
+    }
+    let div = divergence::analyze(spv, &funcs, &blocks, &trees);
     Ok(Analysis {
-        blk_by_label,
+        funcs,
+        blocks,
+        trees,
         div,
-        tree: Some(tree),
     })
 }
 
@@ -252,7 +308,7 @@ struct LowerCtx<'a> {
     spv_fn: &'a SpvFunc,
     layout: &'a PipelineLayoutDesc,
     func: &'a mut Function,
-    analysis: Analysis,
+    analysis: Analysis<'a>,
     lds_offsets: Vec<Option<u32>>,
     push_loc: PushLoc,
     entry_blk: BlockId,
@@ -288,6 +344,7 @@ struct LowerCtx<'a> {
     placed: Vec<BlockId>,
     layout_base: usize,
     joins: Vec<flow::Join>,
+    ret: flow::Ret,
     frames: Vec<flow::Frame>,
     /// Where the program goes once every lane of the current region has left.
     /// (block, whether it sets exec outright rather than ORing into it).
@@ -305,7 +362,7 @@ impl<'a> LowerCtx<'a> {
         spv_fn: &'a SpvFunc,
         layout: &'a PipelineLayoutDesc,
         func: &'a mut Function,
-        analysis: Analysis,
+        analysis: Analysis<'a>,
         lds_offsets: Vec<Option<u32>>,
         push_loc: PushLoc,
     ) -> Self {
@@ -346,6 +403,7 @@ impl<'a> LowerCtx<'a> {
             placed: Vec::new(),
             layout_base: 0,
             joins: Vec::new(),
+            ret: flow::Ret::default(),
             frames: Vec::new(),
             resume: Vec::new(),
             loop_joins: BTreeMap::new(),
@@ -414,6 +472,7 @@ impl<'a> LowerCtx<'a> {
 
     fn flat_components(&self, ty_id: u32) -> Result<usize, CompileError> {
         match self.spv.ty(ty_id) {
+            Some(SpvType::Void) => Ok(0),
             Some(SpvType::Struct { fields }) => {
                 fields.iter().map(|&f| self.flat_components(f)).sum()
             }
@@ -688,22 +747,11 @@ impl<'a> LowerCtx<'a> {
             | spv::OPDPDYCOARSE
             | spv::OPFWIDTHCOARSE => self.lower_derivative(blk, inst)?,
             spv::OPARRAYLENGTH => self.lower_array_length(blk, inst)?,
-            spv::OPFUNCTIONCALL
-                if inst
-                    .operands
-                    .first()
-                    .is_none_or(|&f| !self.spv.only_kills(f)) =>
-            {
-                return Err(CompileError::new(
-                    "a call of a function that does more than end the invocation",
-                ));
-            }
-            // A lane that demotes, or calls a function that only kills as
-            // zink writes a discard, leaves exec here and joins nothing
-            // after; the block goes on without it. Demote is a kill so far:
-            // its lanes compute no derivatives for their quad, and it is
-            // not offered.
-            spv::OPDEMOTETOHELPERINVOCATION | spv::OPFUNCTIONCALL => {
+            // A lane that demotes leaves exec here and joins nothing after;
+            // the block goes on without it. Demote is a kill so far: its
+            // lanes compute no derivatives for their quad, and it is not
+            // offered.
+            spv::OPDEMOTETOHELPERINVOCATION => {
                 let cur = self.func.emit(blk, ValInfo::S1, Op::ExecRead);
                 self.func.emit_void(blk, Op::ExecMaskOff(cur));
             }

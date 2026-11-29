@@ -1,9 +1,9 @@
 use alloc::vec::Vec;
 
-use super::{LocalVarInfo, LowerCtx, LoweredVal, Ptr};
+use super::{LocalVarInfo, LowerCtx, LoweredVal, Ptr, insts};
 use crate::ir::{Bank, BlockId, Op, Phi, Val, ValInfo};
 use crate::record::CompileError;
-use crate::spirv::SpvType;
+use crate::spirv::{SpvFunc, SpvType};
 use crate::spirv_defs as spv;
 
 impl LowerCtx<'_> {
@@ -35,9 +35,9 @@ impl LowerCtx<'_> {
 
     /// Whether some store writes through an access chain that starts at
     /// variable `var`: a part of it, where a store to `var` itself writes
-    /// the whole.
+    /// the whole. A function handed the variable, or a part of it, may.
     fn written_in_part(&self, var: u32) -> bool {
-        let insts = || self.spv_fn.blocks.iter().flat_map(|b| &b.insts);
+        let insts = || insts(&self.analysis.funcs);
         let mut within = Vec::from([var]);
         for inst in insts() {
             let chain = matches!(inst.opcode, spv::OPACCESSCHAIN | spv::OPINBOUNDSACCESSCHAIN);
@@ -47,22 +47,21 @@ impl LowerCtx<'_> {
                 within.push(res);
             }
         }
-        insts().any(|inst| {
-            inst.opcode == spv::OPSTORE
-                && inst
-                    .operands
-                    .first()
-                    .is_some_and(|p| *p != var && within.contains(p))
+        insts().any(|inst| match inst.opcode {
+            spv::OPSTORE => {
+                (inst.operands.first()).is_some_and(|p| *p != var && within.contains(p))
+            }
+            spv::OPFUNCTIONCALL => inst.operands.iter().any(|p| within.contains(p)),
+            _ => false,
         })
     }
 
     pub(super) fn register_function_vars(
         &mut self,
         init_blk: BlockId,
-        first_lbl: u32,
+        f: &SpvFunc,
     ) -> Result<(), CompileError> {
-        let first_spv = &self.spv_fn.blocks[self.analysis.blk(first_lbl)?];
-        for inst in &first_spv.insts {
+        for inst in f.blocks.first().map_or(&[][..], |b| &b.insts) {
             if inst.opcode == spv::OPVARIABLE
                 && let (Some(ty), Some(res)) = (inst.ty, inst.result)
             {

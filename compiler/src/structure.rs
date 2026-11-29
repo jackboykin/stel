@@ -152,11 +152,14 @@ struct Builder<'a> {
 }
 
 /// Build the tree of `f`. `sel_bits` gives the bit width of an integer id,
-/// needed to read `OpSwitch` literals.
+/// needed to read `OpSwitch` literals. Loops and switches are numbered from
+/// `next_id`, which is left past the last, so the trees of a module's
+/// functions share no number.
 pub fn build(
     f: &SpvFunc,
     id_count: usize,
     sel_bits: &dyn Fn(u32) -> Option<u32>,
+    next_id: &mut usize,
 ) -> Result<Body, CompileError> {
     let first = f
         .blocks
@@ -174,10 +177,12 @@ pub fn build(
         idx,
         seen: vec![false; id_count],
         merges: Vec::new(),
-        next_id: 0,
+        next_id: *next_id,
         sel_bits,
     };
-    b.region(first, None, Scope::default(), false)
+    let body = b.region(first, None, Scope::default(), false)?;
+    *next_id = b.next_id;
+    Ok(body)
 }
 
 fn op(inst: &SpvInst, i: usize) -> Result<u32, CompileError> {
@@ -313,7 +318,7 @@ impl<'a> Builder<'a> {
                     })?;
                     self.switch(lbl, term, op(m, 0)?, &s, &mut items)?
                 }
-                spv::OPRETURN => Step::End(End::Return { from: lbl }),
+                spv::OPRETURN | spv::OPRETURNVALUE => Step::End(End::Return { from: lbl }),
                 spv::OPKILL | spv::OPTERMINATEINVOCATION => Step::End(End::Kill { from: lbl }),
                 spv::OPUNREACHABLE => Step::End(End::Unreachable),
                 other => {
