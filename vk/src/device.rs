@@ -22,7 +22,7 @@ use super::sync::{Fence, Semaphore};
 use super::view::Borders;
 use super::vk_defs::{
     VK_ERROR_DEVICE_LOST, VK_ERROR_INITIALIZATION_FAILED, VK_ERROR_INVALID_EXTERNAL_HANDLE,
-    VK_ERROR_OUT_OF_DEVICE_MEMORY, VK_ERROR_TOO_MANY_OBJECTS,
+    VK_ERROR_OUT_OF_DEVICE_MEMORY, VK_ERROR_TOO_MANY_OBJECTS, VK_ERROR_UNKNOWN,
     VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, VK_PEER_MEMORY_FEATURE_COPY_DST_BIT,
     VK_PEER_MEMORY_FEATURE_COPY_SRC_BIT, VK_PEER_MEMORY_FEATURE_GENERIC_DST_BIT,
     VK_PEER_MEMORY_FEATURE_GENERIC_SRC_BIT, VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
@@ -217,7 +217,12 @@ impl Queue {
     fn submit(&self, ibs: &[IndirectBuffer]) -> Result<u64, VkResult> {
         let seq = self.shared.card().submit(&self.handle, ibs).map_err(|e| {
             report("submitting", &e);
-            VK_ERROR_DEVICE_LOST
+            // A host that does not take the work has lost nothing.
+            if e.kind == ErrorKind::Unsupported {
+                VK_ERROR_UNKNOWN
+            } else {
+                VK_ERROR_DEVICE_LOST
+            }
         })?;
         self.last_seq.fetch_max(seq, Ordering::Relaxed);
         Ok(seq)

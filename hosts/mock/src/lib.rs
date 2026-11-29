@@ -2,14 +2,16 @@
 //! no card. The model runs no shader, so this host runs the compute ones:
 //! what a submission dispatches, copies and writes is done on the cpu as
 //! the simulator does it, before the model signals the submission done.
-//! Nothing is drawn.
+//! Nothing is drawn. A submission whose compute work the simulator cannot
+//! run is refused: memory nothing computed would otherwise be read as the
+//! card's answer.
 
 extern crate stel_vk;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use stel_core::error::Error;
+use stel_core::error::{Error, ErrorKind};
 use stel_core::iface::{Blocks, IndirectBuffer, Interface, Local, MemType, Memory, Queue};
 use stel_core::mock::MockPlatform;
 use stel_core::pm4::GFX_RING_BYTES;
@@ -56,9 +58,9 @@ impl Space for Live<'_> {
 }
 
 impl Mocked {
-    fn compute(&mut self, queue: &Queue, ibs: &[IndirectBuffer]) {
+    fn compute(&mut self, queue: &Queue, ibs: &[IndirectBuffer]) -> Result<(), Error> {
         let Some(cp) = self.processors.get_mut(&queue.id) else {
-            return;
+            return Ok(());
         };
         let mut mem = Live(&self.live);
         for ib in ibs {
@@ -70,8 +72,10 @@ impl Mocked {
             });
             if let Err(e) = ran {
                 eprintln!("[stel-mock] not computed: {e}");
+                return Err(ErrorKind::Unsupported.at("compute the model can run", ib.va, 0u8));
             }
         }
+        Ok(())
     }
 }
 
@@ -126,7 +130,7 @@ impl Interface for Mocked {
         self.card.destroy_queue(queue)
     }
     fn submit(&mut self, queue: &Queue, ibs: &[IndirectBuffer]) -> Result<u64, Error> {
-        self.compute(queue, ibs);
+        self.compute(queue, ibs)?;
         self.card.submit(queue, ibs)
     }
     fn wait(&mut self, queue: &Queue, value: u64, timeout_ns: u64) -> Result<bool, Error> {
