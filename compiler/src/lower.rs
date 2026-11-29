@@ -8,7 +8,7 @@ use crate::record::{
     CompileError, ComputeUserData, MAX_SETS, PipelineLayoutDesc, PixelUserData, PsInput, PushLoc,
     VertexUserData,
 };
-use crate::spirv::{Constant, SpvBlock, SpvConst, SpvFunc, SpvInst, SpvModule, SpvType};
+use crate::spirv::{Constant, Lay, SpvBlock, SpvConst, SpvFunc, SpvInst, SpvModule, SpvType};
 use crate::spirv_defs as spv;
 use crate::structure::{self, Body};
 
@@ -39,6 +39,7 @@ enum Ptr {
         mem: Mem,
         offset: AddrExpr,
         pointee_ty: u32,
+        lay: Lay,
     },
     Image {
         rsrc: Val,
@@ -151,11 +152,12 @@ struct LocalVarInfo {
 
 fn spv_scalar_count(spv: &SpvModule, ty_id: u32) -> Result<usize, CompileError> {
     match spv.ty(ty_id) {
-        Some(SpvType::Bool | SpvType::Int { bits: 32, .. } | SpvType::Float { bits: 32 }) => Ok(1),
-        Some(SpvType::Vector { count, .. }) => Ok(*count as usize),
-        other => Err(CompileError::new(format!(
-            "unsupported stage IO scalar/vector type {ty_id}: {other:?}"
-        ))),
+        Some(SpvType::Struct { .. } | SpvType::Array { .. } | SpvType::Matrix { .. }) => {
+            Err(CompileError::new(format!(
+                "stage input or output of type {ty_id}, which is no scalar or vector"
+            )))
+        }
+        _ => spv.components(ty_id),
     }
 }
 
@@ -224,6 +226,7 @@ struct Analysis<'a> {
     funcs: Vec<&'a SpvFunc>,
     blocks: Vec<Option<&'a SpvBlock>>,
     trees: Vec<Option<Rc<Body>>>,
+    types: Vec<Option<u32>>,
     div: divergence::Divergence,
 }
 
@@ -262,6 +265,11 @@ fn need_ty(inst: &SpvInst, what: &str) -> Result<u32, CompileError> {
 fn analyze<'a>(spv: &'a SpvModule, funcs: Vec<&'a SpvFunc>) -> Result<Analysis<'a>, CompileError> {
     let mut blocks = vec![None; spv.id_count];
     let mut types = vec![None; spv.id_count];
+    for p in funcs.iter().flat_map(|f| &f.params) {
+        if let Some(slot) = types.get_mut(p.id as usize) {
+            *slot = Some(p.ty);
+        }
+    }
     for b in funcs.iter().flat_map(|f| &f.blocks) {
         if let Some(slot) = blocks.get_mut(b.label as usize) {
             *slot = Some(b);
@@ -296,6 +304,7 @@ fn analyze<'a>(spv: &'a SpvModule, funcs: Vec<&'a SpvFunc>) -> Result<Analysis<'
         funcs,
         blocks,
         trees,
+        types,
         div,
     })
 }
@@ -443,7 +452,7 @@ impl<'a> LowerCtx<'a> {
                     out.push(v);
                 }
                 SpvConst::Null => {
-                    let n = spv_scalar_count(self.spv, ec.ty).ok()?;
+                    let n = self.spv.components(ec.ty).ok()?;
                     out.push(vec![0u32; n]);
                 }
                 SpvConst::Scalar64(_) | SpvConst::Undef => return None,
@@ -467,33 +476,17 @@ impl<'a> LowerCtx<'a> {
         }
     }
 
-    fn flat_components(&self, ty_id: u32) -> Result<usize, CompileError> {
-        match self.spv.ty(ty_id) {
-            Some(SpvType::Void) => Ok(0),
-            Some(SpvType::Struct { fields }) => {
-                fields.iter().map(|&f| self.flat_components(f)).sum()
-            }
-            Some(&SpvType::Array { elem, len_const }) => {
-                let len = self
-                    .spv
-                    .const_u32(len_const)
-                    .ok_or_else(|| CompileError::new("array length is not a constant"))?;
-                Ok(len as usize * self.flat_components(elem)?)
-            }
-            _ => self.scalar_component_count(ty_id),
-        }
+    fn ty_of(&self, id: u32) -> Result<u32, CompileError> {
+        (self.analysis.types.get(id as usize).copied().flatten())
+            .or_else(|| self.spv.constant(id).map(|c| c.ty))
+            .or_else(|| self.spv.global(id).map(|g| g.ptr_ty))
+            .ok_or_else(|| CompileError::new(format!("%{id} has no type")))
     }
 
-    fn scalar_component_count(&self, ty_id: u32) -> Result<usize, CompileError> {
-        match self.spv.ty(ty_id) {
-            Some(SpvType::Bool | SpvType::Int { bits: 32, .. } | SpvType::Float { bits: 32 }) => {
-                Ok(1)
-            }
-            Some(SpvType::Vector { count, .. }) => Ok(*count as usize),
-            other => Err(CompileError::new(format!(
-                "unsupported scalar/vector type {ty_id}: {other:?}"
-            ))),
-        }
+    fn part(&self, ty: u32, path: &[u32]) -> Result<(usize, u32), CompileError> {
+        path.iter().try_fold((0, ty), |(base, ty), &idx| {
+            self.local_step(base, ty, idx as usize)
+        })
     }
 
     fn emit_const_s(&mut self, blk: BlockId, v: u32) -> Val {
@@ -638,28 +631,21 @@ impl<'a> LowerCtx<'a> {
             SpvConst::Composite(elems) => {
                 let mut vs = Vec::with_capacity(elems.len());
                 for &eid in elems {
-                    vs.push(self.get_val(blk, eid)?.as_scalar()?);
+                    vs.extend(self.get_val(blk, eid)?.as_components()?);
                 }
-                Ok(LoweredVal::Vec(vs))
+                Ok(LoweredVal::from_components(vs))
             }
             SpvConst::Null => {
-                let n = self.scalar_component_count(c.ty)?;
-                if n == 1 {
-                    Ok(LoweredVal::Scalar(self.emit_const_s(blk, 0)))
-                } else {
-                    let mut vs = Vec::with_capacity(n);
-                    for _ in 0..n {
-                        vs.push(self.emit_const_s(blk, 0));
-                    }
-                    Ok(LoweredVal::Vec(vs))
-                }
+                let n = self.spv.components(c.ty)?;
+                let vs = (0..n).map(|_| self.emit_const_s(blk, 0)).collect();
+                Ok(LoweredVal::from_components(vs))
             }
             SpvConst::Undef => self.undef(blk, c.ty),
         }
     }
 
     fn undef(&mut self, blk: BlockId, ty: u32) -> Result<LoweredVal, CompileError> {
-        let n = self.scalar_component_count(ty)?;
+        let n = self.spv.components(ty)?;
         let vs = (0..n).map(|_| self.func.emit(blk, ValInfo::S1, Op::Undef));
         Ok(LoweredVal::from_components(vs.collect()))
     }
@@ -773,30 +759,51 @@ impl<'a> LowerCtx<'a> {
                 for &oid in &inst.operands {
                     comps.extend(self.get_val(blk, oid)?.as_components()?);
                 }
-                self.set_val(res, LoweredVal::Vec(comps));
+                self.set_val(res, LoweredVal::from_components(comps));
             }
             spv::OPCOMPOSITEEXTRACT => {
                 let res = need_result(inst, "OpCompositeExtract")?;
                 let src_id = need_op(&inst.operands, 0, "OpCompositeExtract")?;
-                let idx = need_op(&inst.operands, 1, "OpCompositeExtract")? as usize;
+                let (base, ty) = self.part(self.ty_of(src_id)?, &inst.operands[1..])?;
                 let comps = self.get_val(blk, src_id)?.as_components()?;
-                let v = *comps
-                    .get(idx)
+                let part = comps
+                    .get(base..base + self.spv.components(ty)?)
                     .ok_or_else(|| CompileError::new("OpCompositeExtract index out of bounds"))?;
-                self.set_val(res, LoweredVal::Scalar(v));
+                self.set_val(res, LoweredVal::from_components(part.to_vec()));
             }
             spv::OPCOMPOSITEINSERT => {
                 let res = need_result(inst, "OpCompositeInsert")?;
-                let elem_id = need_op(&inst.operands, 0, "OpCompositeInsert")?;
-                let comp_id = need_op(&inst.operands, 1, "OpCompositeInsert")?;
-                let idx = need_op(&inst.operands, 2, "OpCompositeInsert")? as usize;
-                let elem = self.get_val(blk, elem_id)?.as_scalar()?;
-                let mut comps = self.get_val(blk, comp_id)?.as_components()?;
-                if idx >= comps.len() {
-                    return Err(CompileError::new("OpCompositeInsert index out of bounds"));
-                }
-                comps[idx] = elem;
-                self.set_val(res, LoweredVal::Vec(comps));
+                let part_id = need_op(&inst.operands, 0, "OpCompositeInsert")?;
+                let whole_id = need_op(&inst.operands, 1, "OpCompositeInsert")?;
+                let whole_ty = need_ty(inst, "OpCompositeInsert")?;
+                let (base, _) = self.part(whole_ty, &inst.operands[2..])?;
+                let part = self.get_val(blk, part_id)?.as_components()?;
+                let mut comps = self.get_val(blk, whole_id)?.as_components()?;
+                comps
+                    .get_mut(base..base + part.len())
+                    .ok_or_else(|| CompileError::new("OpCompositeInsert index out of bounds"))?
+                    .copy_from_slice(&part);
+                self.set_val(res, LoweredVal::from_components(comps));
+            }
+            spv::OPCOPYOBJECT => {
+                let res = need_result(inst, "OpCopyObject")?;
+                let v = self.get_val(blk, need_op(&inst.operands, 0, "OpCopyObject")?)?;
+                self.set_val(res, v);
+            }
+            spv::OPCOPYMEMORY => {
+                let to_id = need_op(&inst.operands, 0, "OpCopyMemory")?;
+                let from_id = need_op(&inst.operands, 1, "OpCopyMemory")?;
+                let Some(&SpvType::Pointer { pointee, .. }) = self.spv.ty(self.ty_of(to_id)?)
+                else {
+                    return Err(CompileError::new("OpCopyMemory to what is no pointer"));
+                };
+                let (LoweredVal::Ptr(to), LoweredVal::Ptr(from)) =
+                    (self.get_val(blk, to_id)?, self.get_val(blk, from_id)?)
+                else {
+                    return Err(CompileError::new("OpCopyMemory of what is no pointer"));
+                };
+                let v = self.lower_load(blk, from, pointee)?;
+                self.lower_store(blk, to, v)?;
             }
             spv::OPVECTORSHUFFLE => {
                 let res = need_result(inst, "OpVectorShuffle")?;

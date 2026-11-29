@@ -9,7 +9,7 @@ use crate::ir::{BinOp, BlockId, CmpOp, Function, Op, Val, ValInfo};
 use crate::record::{
     CompileError, ComputeUserData, MAX_COMPUTE_USER_SGPRS, MAX_SETS, PipelineLayoutDesc, PushLoc,
 };
-use crate::spirv::{Decorations, EntryPoint, SpvFunc, SpvModule, SpvType};
+use crate::spirv::{Decorations, EntryPoint, Lay, SpvFunc, SpvModule, SpvType};
 use crate::spirv_defs as spv;
 
 pub fn lower_compute(
@@ -267,6 +267,7 @@ impl LowerCtx<'_> {
                                 mem: Mem::Buffer { rsrc, coherent },
                                 offset: AddrExpr::Const(0),
                                 pointee_ty: pointee,
+                                lay: Lay::default(),
                             }),
                         );
                     }
@@ -296,6 +297,7 @@ impl LowerCtx<'_> {
                             mem: Mem::PushConst,
                             offset: AddrExpr::Const(0),
                             pointee_ty: pointee,
+                            lay: Lay::default(),
                         }),
                     );
                 }
@@ -307,6 +309,7 @@ impl LowerCtx<'_> {
                                 mem: Mem::Workgroup,
                                 offset: AddrExpr::Const(off),
                                 pointee_ty: pointee,
+                                lay: Lay::default(),
                             }),
                         );
                     }

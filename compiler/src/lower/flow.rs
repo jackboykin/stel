@@ -419,7 +419,7 @@ impl LowerCtx<'_> {
         let outside = self.joins.len();
         let join = self.new_join(None, cur);
         let res = need_result(inst, "OpFunctionCall")?;
-        let comps = self.flat_components(need_ty(inst, "OpFunctionCall")?)?;
+        let comps = self.spv.components(need_ty(inst, "OpFunctionCall")?)?;
         let slot = self.alloc_local_var(cur, self.bank_of(res), comps, None);
         let ret = Ret {
             join,
@@ -474,7 +474,7 @@ impl LowerCtx<'_> {
     fn phi_dst(&mut self, inst: &SpvInst) -> Result<Vec<Val>, CompileError> {
         let res = need_result(inst, "OpPhi")?;
         let bank = self.bank_of(res);
-        let n = self.flat_components(need_ty(inst, "OpPhi")?)?;
+        let n = self.spv.components(need_ty(inst, "OpPhi")?)?;
         let dsts: Vec<Val> = (0..n)
             .map(|_| self.func.new_val(ValInfo { bank, width: 1 }))
             .collect();

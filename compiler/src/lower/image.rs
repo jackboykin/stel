@@ -225,7 +225,7 @@ impl LowerCtx<'_> {
             .into_iter()
             .map(|c| self.ensure_vgpr(blk, c))
             .collect();
-        let width = self.scalar_component_count(res_ty)?;
+        let width = self.spv.components(res_ty)?;
         let dmask = ((1u8 << width.min(4)) - 1).max(1);
         let loaded = self.func.emit(
             blk,

@@ -98,7 +98,7 @@ impl LowerCtx<'_> {
                     );
                     continue;
                 }
-                let comps = self.flat_components(pointee)?;
+                let comps = self.spv.components(pointee)?;
                 let array = matches!(self.spv.ty(pointee), Some(SpvType::Array { .. }));
                 let bank = if array { Bank::Vgpr } else { self.bank_of(res) };
                 let slot = self.alloc_local_var(init_blk, bank, comps, None);

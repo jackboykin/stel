@@ -31,6 +31,8 @@ pub struct Decorations {
     pub block: bool,
     pub buffer_block: bool,
     pub coherent: bool,
+    pub matrix_stride: Option<u32>,
+    pub row_major: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +48,10 @@ pub enum SpvType {
     },
     Vector {
         elem: u32,
+        count: u32,
+    },
+    Matrix {
+        column: u32,
         count: u32,
     },
     Array {
@@ -91,6 +97,26 @@ pub enum SpvConst {
 pub struct Constant {
     pub ty: u32,
     pub val: SpvConst,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Leaf {
+    pub offset: u32,
+    pub count: u32,
+    pub size: u32,
+    pub stride: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MatrixLay {
+    pub stride: u32,
+    pub row_major: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Lay {
+    pub matrix: Option<MatrixLay>,
+    pub step: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -513,6 +539,15 @@ impl SpvModule {
                         },
                     );
                 }
+                spv::OPTYPEMATRIX => {
+                    m.types.insert(
+                        need(ops, 0)?,
+                        SpvType::Matrix {
+                            column: need(ops, 1)?,
+                            count: need(ops, 2)?,
+                        },
+                    );
+                }
                 spv::OPTYPEARRAY => {
                     m.types.insert(
                         need(ops, 0)?,
@@ -734,33 +769,178 @@ impl SpvModule {
         }
     }
 
+    pub fn components(&self, ty: u32) -> Result<usize, CompileError> {
+        let many = |n: u32, of: usize| {
+            (n as usize)
+                .checked_mul(of)
+                .ok_or_else(|| CompileError::new(format!("type {ty} holds too much")))
+        };
+        match self.ty(ty) {
+            Some(SpvType::Void) => Ok(0),
+            Some(SpvType::Bool | SpvType::Int { bits: 32, .. } | SpvType::Float { bits: 32 }) => {
+                Ok(1)
+            }
+            Some(&SpvType::Vector { elem, count }) => many(count, self.components(elem)?),
+            Some(&SpvType::Matrix { column, count }) => many(count, self.components(column)?),
+            Some(&SpvType::Array { elem, len_const }) => {
+                let len = self
+                    .const_u32(len_const)
+                    .ok_or_else(|| CompileError::new("array length is not a constant"))?;
+                many(len, self.components(elem)?)
+            }
+            Some(SpvType::Struct { fields }) => fields.iter().map(|&f| self.components(f)).sum(),
+            other => Err(CompileError::new(format!(
+                "no value of type {ty} is taken: {other:?}"
+            ))),
+        }
+    }
+
+    pub fn member_lay(&self, struct_ty: u32, idx: u32) -> Lay {
+        let dec = self.member_decorations.get(&(struct_ty, idx));
+        let matrix = dec.and_then(|d| {
+            Some(MatrixLay {
+                stride: d.matrix_stride?,
+                row_major: d.row_major,
+            })
+        });
+        Lay { matrix, step: None }
+    }
+
+    pub fn stride_into(&self, ty: u32, lay: Lay) -> Result<(u32, u32, Lay), CompileError> {
+        match self.ty(ty) {
+            Some(&(SpvType::Array { elem, .. } | SpvType::RuntimeArray { elem })) => {
+                Ok((self.array_stride(ty, elem)?, elem, lay))
+            }
+            Some(&SpvType::Matrix { column, .. }) => match lay.matrix {
+                Some(MatrixLay {
+                    stride,
+                    row_major: true,
+                }) => {
+                    let (scalar, ..) = self.stride_into(column, Lay::default())?;
+                    let rows = Lay {
+                        matrix: None,
+                        step: Some(stride),
+                    };
+                    Ok((scalar, column, rows))
+                }
+                Some(MatrixLay { stride, .. }) => Ok((stride, column, Lay::default())),
+                None => Ok((self.type_size_bytes(column)?, column, Lay::default())),
+            },
+            Some(&SpvType::Vector { elem, .. }) => {
+                let scalar = self.type_size_bytes(elem)?;
+                Ok((lay.step.unwrap_or(scalar), elem, Lay::default()))
+            }
+            other => Err(CompileError::new(format!(
+                "cannot index into type {ty}: {other:?}"
+            ))),
+        }
+    }
+
+    pub fn leaves(
+        &self,
+        ty: u32,
+        lay: Lay,
+        at: u32,
+        out: &mut Vec<Leaf>,
+    ) -> Result<(), CompileError> {
+        let past = |at: u32, by: u32| {
+            at.checked_add(by).ok_or_else(|| {
+                CompileError::new(format!("type {ty} lies past what an offset holds"))
+            })
+        };
+        let each = |n: u32, out: &mut Vec<Leaf>| {
+            let (stride, of, within) = self.stride_into(ty, lay)?;
+            let mut at = at;
+            for _ in 0..n {
+                self.leaves(of, within, at, out)?;
+                at = past(at, stride)?;
+            }
+            Ok(())
+        };
+        match self.ty(ty) {
+            Some(SpvType::Struct { fields }) => {
+                for (i, &field) in (0..).zip(fields) {
+                    let at = past(at, self.member_offset(ty, i)?)?;
+                    self.leaves(field, self.member_lay(ty, i), at, out)?;
+                }
+                Ok(())
+            }
+            Some(&SpvType::Array { len_const, .. }) => {
+                let len = self
+                    .const_u32(len_const)
+                    .ok_or_else(|| CompileError::new("array length is not a constant"))?;
+                each(len, out)
+            }
+            Some(&SpvType::Matrix { count, .. }) => each(count, out),
+            Some(&SpvType::Vector { count, .. }) => {
+                let (stride, elem, _) = self.stride_into(ty, lay)?;
+                self.components(ty)?;
+                out.push(Leaf {
+                    offset: at,
+                    count,
+                    size: self.type_size_bytes(elem)?,
+                    stride,
+                });
+                Ok(())
+            }
+            _ => {
+                self.components(ty)?;
+                let size = self.type_size_bytes(ty)?;
+                out.push(Leaf {
+                    offset: at,
+                    count: 1,
+                    size,
+                    stride: size,
+                });
+                Ok(())
+            }
+        }
+    }
+
     pub fn type_size_bytes(&self, ty_id: u32) -> Result<u32, CompileError> {
+        self.size_laid(ty_id, Lay::default())
+    }
+
+    fn size_laid(&self, ty_id: u32, lay: Lay) -> Result<u32, CompileError> {
+        let times = |a: u32, b: u32| {
+            a.checked_mul(b)
+                .ok_or_else(|| CompileError::new(format!("type {ty_id} is too large")))
+        };
         match self.ty(ty_id) {
             Some(SpvType::Bool) => Ok(4),
             Some(SpvType::Int { bits, .. } | SpvType::Float { bits }) => Ok(bits / 8),
-            Some(SpvType::Vector { elem, count }) => Ok(self.type_size_bytes(*elem)? * count),
-            Some(SpvType::Array { elem, len_const }) => {
+            Some(&SpvType::Vector { elem, count }) => times(self.type_size_bytes(elem)?, count),
+            Some(&SpvType::Matrix { column, count }) => match lay.matrix {
+                Some(MatrixLay {
+                    stride,
+                    row_major: true,
+                }) => times(stride, self.components(column)? as u32),
+                Some(MatrixLay { stride, .. }) => times(stride, count),
+                None => times(self.type_size_bytes(column)?, count),
+            },
+            Some(&SpvType::Array { elem, len_const }) => {
                 let len = self
-                    .const_u32(*len_const)
+                    .const_u32(len_const)
                     .ok_or_else(|| CompileError::new("array length is not a constant u32"))?;
-                let stride = self
-                    .decoration(ty_id)
-                    .and_then(|d| d.array_stride)
-                    .unwrap_or(self.type_size_bytes(*elem)?);
-                stride
-                    .checked_mul(len)
-                    .ok_or_else(|| CompileError::new("array size overflow"))
+                let stride = match self.decoration(ty_id).and_then(|d| d.array_stride) {
+                    Some(stride) => stride,
+                    None => self.size_laid(elem, lay)?,
+                };
+                times(stride, len)
             }
             Some(SpvType::Struct { fields }) => {
                 let mut end = 0u32;
-                for (i, &fty) in fields.iter().enumerate() {
+                for (i, &fty) in (0..).zip(fields) {
                     let off = self
                         .member_decorations
-                        .get(&(ty_id, i as u32))
+                        .get(&(ty_id, i))
                         .and_then(|d| d.offset)
                         .unwrap_or(end);
-                    let sz = self.type_size_bytes(fty)?;
-                    end = end.max(off + sz);
+                    let sz = self.size_laid(fty, self.member_lay(ty_id, i))?;
+                    end =
+                        end.max(off.checked_add(sz).ok_or_else(|| {
+                            CompileError::new(format!("type {ty_id} is too large"))
+                        })?);
                 }
                 Ok(end)
             }
@@ -974,6 +1154,10 @@ fn remap_type(t: SpvType, remap: impl Fn(u32) -> u32) -> SpvType {
             elem: remap(elem),
             count,
         },
+        SpvType::Matrix { column, count } => SpvType::Matrix {
+            column: remap(column),
+            count,
+        },
         SpvType::Array { elem, len_const } => SpvType::Array {
             elem: remap(elem),
             len_const: remap(len_const),
@@ -1045,6 +1229,8 @@ fn apply_decoration(dec: &mut Decorations, kind: u32, args: &[u32]) {
         spv::DEC_BLOCK => dec.block = true,
         spv::DEC_BUFFERBLOCK => dec.buffer_block = true,
         spv::DEC_COHERENT => dec.coherent = true,
+        spv::DEC_MATRIXSTRIDE => dec.matrix_stride = args.first().copied(),
+        spv::DEC_ROWMAJOR => dec.row_major = true,
         _ => {}
     }
 }

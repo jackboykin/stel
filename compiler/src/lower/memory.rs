@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 use super::{AddrExpr, LowerCtx, LoweredVal, Mem, Ptr, need_op, need_result};
 use crate::ir::{Bank, BinOp, BlockId, CmpOp, Op, Val, ValInfo};
 use crate::record::{BindingKind, CompileError, DESCRIPTOR_SLOT_BYTES, PushLoc};
-use crate::spirv::{SpvInst, SpvType};
+use crate::spirv::{Lay, SpvInst, SpvType};
 use crate::spirv_defs as spv;
 
 impl LowerCtx<'_> {
@@ -56,6 +56,7 @@ impl LowerCtx<'_> {
                     mem: Mem::Buffer { rsrc, .. },
                     offset: AddrExpr::Const(0),
                     pointee_ty,
+                    ..
                 }) => (rsrc, pointee_ty),
                 _ => {
                     return Err(CompileError::new(
@@ -208,7 +209,7 @@ impl LowerCtx<'_> {
 
     /// One constant step into a local variable's components: a vector's
     /// component, an array's element or a structure's member.
-    fn local_step(
+    pub(super) fn local_step(
         &self,
         base: usize,
         pointee_ty: u32,
@@ -216,8 +217,8 @@ impl LowerCtx<'_> {
     ) -> Result<(usize, u32), CompileError> {
         match self.spv.ty(pointee_ty) {
             Some(&SpvType::Vector { elem, .. }) => Ok((base + idx, elem)),
-            Some(&SpvType::Array { elem, .. }) => {
-                Ok((base + idx * self.flat_components(elem)?, elem))
+            Some(&(SpvType::Array { elem, .. } | SpvType::Matrix { column: elem, .. })) => {
+                Ok((base + idx * self.spv.components(elem)?, elem))
             }
             Some(SpvType::Struct { fields }) => {
                 let field = *fields
@@ -225,7 +226,7 @@ impl LowerCtx<'_> {
                     .ok_or_else(|| CompileError::new("struct member index out of range"))?;
                 let before = fields[..idx]
                     .iter()
-                    .map(|&f| self.flat_components(f))
+                    .map(|&f| self.spv.components(f))
                     .sum::<Result<usize, _>>()?;
                 Ok((base + before, field))
             }
@@ -287,7 +288,7 @@ impl LowerCtx<'_> {
                     let element = Ptr::LocalElem {
                         slot,
                         base,
-                        stride: self.flat_components(elem)?,
+                        stride: self.spv.components(elem)?,
                         count: count as usize,
                         idx: self.get_val(blk, idx_id)?.as_scalar()?,
                         pointee_ty: elem,
@@ -326,15 +327,18 @@ impl LowerCtx<'_> {
             Ptr::Mem {
                 mem,
                 mut offset,
-                mut pointee_ty,
+                pointee_ty,
+                lay,
             } => {
+                let mut at = (pointee_ty, lay);
                 for &idx_id in indices {
-                    (offset, pointee_ty) = self.step_offset(blk, offset, pointee_ty, idx_id)?;
+                    (offset, at) = self.step_offset(blk, offset, at, idx_id)?;
                 }
                 Ok(Ptr::Mem {
                     mem,
                     offset,
-                    pointee_ty,
+                    pointee_ty: at.0,
+                    lay: at.1,
                 })
             }
             Ptr::StageInput { vals, mut comp } => {
@@ -426,47 +430,30 @@ impl LowerCtx<'_> {
         &mut self,
         blk: BlockId,
         cur: AddrExpr,
-        ty_id: u32,
+        (ty_id, lay): (u32, Lay),
         idx_id: u32,
-    ) -> Result<(AddrExpr, u32), CompileError> {
-        match self.spv.ty(ty_id).cloned() {
-            Some(SpvType::Struct { fields }) => {
-                let idx = self
-                    .spv
-                    .const_u32(idx_id)
-                    .ok_or_else(|| CompileError::new("struct member index must be constant"))?;
-                let off = self.spv.member_offset(ty_id, idx)?;
-                let next_ty = *fields
-                    .get(idx as usize)
-                    .ok_or_else(|| CompileError::new("struct field index out of range"))?;
-                Ok((self.add_const_addr(cur, off), next_ty))
-            }
-            Some(SpvType::Array { elem, .. } | SpvType::RuntimeArray { elem }) => {
-                let stride = self.spv.array_stride(ty_id, elem)?;
-                let next = if let Some(c) = self.spv.const_u32(idx_id) {
-                    self.add_const_addr(cur, c.wrapping_mul(stride))
-                } else {
-                    let idx_v = self.get_val(blk, idx_id)?.as_scalar()?;
-                    let scaled = self.scale_by_const(blk, idx_v, stride);
-                    self.add_dyn_addr(blk, cur, scaled)
-                };
-                Ok((next, elem))
-            }
-            Some(SpvType::Vector { elem, .. }) => {
-                let stride = self.spv.type_size_bytes(elem)?;
-                let next = if let Some(c) = self.spv.const_u32(idx_id) {
-                    self.add_const_addr(cur, c.wrapping_mul(stride))
-                } else {
-                    let idx_v = self.get_val(blk, idx_id)?.as_scalar()?;
-                    let scaled = self.scale_by_const(blk, idx_v, stride);
-                    self.add_dyn_addr(blk, cur, scaled)
-                };
-                Ok((next, elem))
-            }
-            other => Err(CompileError::new(format!(
-                "cannot index into type {ty_id}: {other:?}"
-            ))),
+    ) -> Result<(AddrExpr, (u32, Lay)), CompileError> {
+        if let Some(SpvType::Struct { fields }) = self.spv.ty(ty_id) {
+            let idx = self
+                .spv
+                .const_u32(idx_id)
+                .ok_or_else(|| CompileError::new("struct member index must be constant"))?;
+            let off = self.spv.member_offset(ty_id, idx)?;
+            let next_ty = *fields
+                .get(idx as usize)
+                .ok_or_else(|| CompileError::new("struct field index out of range"))?;
+            let next = (next_ty, self.spv.member_lay(ty_id, idx));
+            return Ok((self.add_const_addr(cur, off), next));
         }
+        let (stride, next_ty, next_lay) = self.spv.stride_into(ty_id, lay)?;
+        let next = if let Some(c) = self.spv.const_u32(idx_id) {
+            self.add_const_addr(cur, c.wrapping_mul(stride))
+        } else {
+            let idx_v = self.get_val(blk, idx_id)?.as_scalar()?;
+            let scaled = self.scale_by_const(blk, idx_v, stride);
+            self.add_dyn_addr(blk, cur, scaled)
+        };
+        Ok((next, (next_ty, next_lay)))
     }
 
     fn add_const_addr(&self, cur: AddrExpr, add: u32) -> AddrExpr {
@@ -518,7 +505,7 @@ impl LowerCtx<'_> {
         if let Ptr::Image { .. } | Ptr::Sampler(_) = ptr {
             return Ok(LoweredVal::Ptr(ptr));
         }
-        let width = self.scalar_component_count(res_ty)?;
+        let width = self.spv.components(res_ty)?;
         match ptr {
             Ptr::Image { .. } | Ptr::Sampler(_) => Ok(LoweredVal::Ptr(ptr)),
             Ptr::Builtin { builtin, comp } => self.load_builtin(blk, builtin, comp),
@@ -571,11 +558,7 @@ impl LowerCtx<'_> {
                     }
                     result_comps.push(cur_v);
                 }
-                Ok(if result_comps.len() == 1 {
-                    LoweredVal::Scalar(result_comps[0])
-                } else {
-                    LoweredVal::Vec(result_comps)
-                })
+                Ok(LoweredVal::from_components(result_comps))
             }
             Ptr::OutputStruct { .. } => Err(CompileError::new(
                 "cannot load whole gl_PerVertex output struct directly",
@@ -619,128 +602,109 @@ impl LowerCtx<'_> {
                 Ok(LoweredVal::from_components(vs))
             }
             Ptr::Mem {
-                mem: Mem::PushConst,
-                offset,
-                ..
+                mem, offset, lay, ..
             } => {
-                let const_off = match offset {
-                    AddrExpr::Const(c) => c,
-                    AddrExpr::Dyn(_, _) => {
-                        return Err(CompileError::new(
-                            "dynamic push-constant indexing unsupported",
-                        ));
-                    }
+                let mut vs = Vec::with_capacity(width);
+                for (at, count) in self.runs(res_ty, lay, &offset)? {
+                    vs.extend(self.load_run(blk, mem, at, count)?);
+                }
+                Ok(LoweredVal::from_components(vs))
+            }
+        }
+    }
+
+    fn runs(
+        &self,
+        ty: u32,
+        lay: Lay,
+        at: &AddrExpr,
+    ) -> Result<Vec<(AddrExpr, usize)>, CompileError> {
+        let mut leaves = Vec::new();
+        self.spv.leaves(ty, lay, 0, &mut leaves)?;
+        let mut runs = Vec::with_capacity(leaves.len());
+        for leaf in leaves {
+            let at = |k: u32| self.add_const_addr(at.clone(), leaf.offset + k * leaf.stride);
+            if leaf.stride == leaf.size {
+                runs.push((at(0), leaf.count as usize));
+            } else {
+                runs.extend((0..leaf.count).map(|k| (at(k), 1)));
+            }
+        }
+        Ok(runs)
+    }
+
+    fn load_run(
+        &mut self,
+        blk: BlockId,
+        mem: Mem,
+        at: AddrExpr,
+        width: usize,
+    ) -> Result<Vec<Val>, CompileError> {
+        let loaded = match mem {
+            Mem::PushConst => {
+                let AddrExpr::Const(at) = at else {
+                    return Err(CompileError::new(
+                        "dynamic push-constant indexing unsupported",
+                    ));
                 };
-                let base_dw = (const_off / 4) as usize;
-                let mut out = Vec::with_capacity(width);
                 match self.push_loc {
                     PushLoc::Inline { .. } => {
-                        for i in 0..width {
-                            let v = *self.push_inline_sgprs.get(base_dw + i).ok_or_else(|| {
-                                CompileError::new(
-                                    "push constant offset out of pipeline layout range",
-                                )
-                            })?;
-                            out.push(v);
-                        }
+                        let first = (at / 4) as usize;
+                        let words = self.push_inline_sgprs.get(first..first + width);
+                        return words.map(<[Val]>::to_vec).ok_or_else(|| {
+                            CompileError::new("push constant offset out of pipeline layout range")
+                        });
                     }
                     PushLoc::Indirect { .. } => {
-                        let base_va = self.push_indirect_va.ok_or_else(|| {
+                        let base = self.push_indirect_va.ok_or_else(|| {
                             CompileError::new(
                                 "internal: indirect push constant load without base VA user SGPR",
                             )
                         })?;
-                        let loaded = self.func.emit(
-                            blk,
-                            ValInfo::sgpr(width as u8),
-                            Op::SLoad {
-                                base: base_va,
-                                offset: const_off as i32,
-                                width: width as u8,
-                                coherent: false,
-                            },
-                        );
-                        if width == 1 {
-                            out.push(loaded);
-                        } else {
-                            for i in 0..width {
-                                out.push(self.func.emit(
-                                    blk,
-                                    ValInfo::S1,
-                                    Op::Extract(loaded, i as u8),
-                                ));
-                            }
-                        }
+                        let load = Op::SLoad {
+                            base,
+                            offset: at as i32,
+                            width: width as u8,
+                            coherent: false,
+                        };
+                        self.func.emit(blk, ValInfo::sgpr(width as u8), load)
                     }
                     PushLoc::None => {
                         return Err(CompileError::new("push constant read without PushLoc"));
                     }
                 }
-                Ok(if width == 1 {
-                    LoweredVal::Scalar(out[0])
-                } else {
-                    LoweredVal::Vec(out)
-                })
             }
-            Ptr::Mem {
-                mem: Mem::Buffer { rsrc, coherent },
-                offset,
-                ..
-            } => {
-                let (voff, imm_off) = self.split_buffer_addr(blk, offset);
-                let loaded = self.func.emit(
-                    blk,
-                    ValInfo::vgpr(width as u8),
-                    Op::BufferLoad {
-                        rsrc,
-                        voff,
-                        offset: imm_off,
-                        width: width as u8,
-                        coherent,
-                    },
-                );
-                if width == 1 {
-                    Ok(LoweredVal::Scalar(loaded))
-                } else {
-                    let mut vs = Vec::with_capacity(width);
-                    for i in 0..width {
-                        vs.push(
-                            self.func
-                                .emit(blk, ValInfo::V1, Op::Extract(loaded, i as u8)),
-                        );
-                    }
-                    Ok(LoweredVal::Vec(vs))
-                }
+            Mem::Buffer { rsrc, coherent } => {
+                let (voff, offset) = self.split_buffer_addr(blk, at);
+                let load = Op::BufferLoad {
+                    rsrc,
+                    voff,
+                    offset,
+                    width: width as u8,
+                    coherent,
+                };
+                self.func.emit(blk, ValInfo::vgpr(width as u8), load)
             }
-            Ptr::Mem {
-                mem: Mem::Workgroup,
-                offset,
-                ..
-            } => {
-                let (vaddr, imm_off) = self.split_ds_addr(blk, offset);
-                let loaded = self.func.emit(
-                    blk,
-                    ValInfo::vgpr(width as u8),
-                    Op::DsLoad {
-                        vaddr,
-                        offset: imm_off,
-                        width: width as u8,
-                    },
-                );
-                if width == 1 {
-                    Ok(LoweredVal::Scalar(loaded))
-                } else {
-                    let mut vs = Vec::with_capacity(width);
-                    for i in 0..width {
-                        vs.push(
-                            self.func
-                                .emit(blk, ValInfo::V1, Op::Extract(loaded, i as u8)),
-                        );
-                    }
-                    Ok(LoweredVal::Vec(vs))
-                }
+            Mem::Workgroup => {
+                let (vaddr, offset) = self.split_ds_addr(blk, at);
+                let load = Op::DsLoad {
+                    vaddr,
+                    offset,
+                    width: width as u8,
+                };
+                self.func.emit(blk, ValInfo::vgpr(width as u8), load)
             }
+        };
+        if width == 1 {
+            return Ok(Vec::from([loaded]));
         }
+        let one = ValInfo {
+            bank: self.func.info(loaded).bank,
+            width: 1,
+        };
+        Ok((0..width)
+            .map(|i| self.func.emit(blk, one, Op::Extract(loaded, i as u8)))
+            .collect())
     }
 
     pub(super) fn lower_store(
@@ -750,7 +714,6 @@ impl LowerCtx<'_> {
         val: LoweredVal,
     ) -> Result<(), CompileError> {
         let comps = val.as_components()?;
-        let width = comps.len();
         match ptr {
             Ptr::LocalVar { slot, base, .. } => {
                 for (c, v) in comps.into_iter().enumerate() {
@@ -790,66 +753,29 @@ impl LowerCtx<'_> {
                 Ok(())
             }
             Ptr::Mem {
-                mem: Mem::Buffer { rsrc, coherent },
+                mem,
                 offset,
-                ..
+                pointee_ty,
+                lay,
             } => {
-                let (voff, imm_off) = self.split_buffer_addr(blk, offset);
-                let vcomps: Vec<Val> = comps
-                    .into_iter()
-                    .map(|v| self.ensure_vgpr(blk, v))
-                    .collect();
-                let data = if width == 1 {
-                    vcomps[0]
-                } else {
-                    self.func
-                        .emit(blk, ValInfo::vgpr(width as u8), Op::Combine(vcomps))
-                };
-                self.func.emit_void(
-                    blk,
-                    Op::BufferStore {
-                        rsrc,
-                        voff,
-                        data,
-                        offset: imm_off,
-                        width: width as u8,
-                        coherent,
-                    },
-                );
+                let mut rest = comps.as_slice();
+                for (at, count) in self.runs(pointee_ty, lay, &offset)? {
+                    let Some((run, after)) = rest.split_at_checked(count) else {
+                        return Err(CompileError::new(
+                            "a store of fewer components than its target holds",
+                        ));
+                    };
+                    self.store_run(blk, mem, at, run)?;
+                    rest = after;
+                }
+                if !rest.is_empty() {
+                    return Err(CompileError::new(
+                        "a store of more components than its target holds",
+                    ));
+                }
                 Ok(())
             }
-            Ptr::Mem {
-                mem: Mem::Workgroup,
-                offset,
-                ..
-            } => {
-                let (vaddr, imm_off) = self.split_ds_addr(blk, offset);
-                let vcomps: Vec<Val> = comps
-                    .into_iter()
-                    .map(|v| self.ensure_vgpr(blk, v))
-                    .collect();
-                let data = if width == 1 {
-                    vcomps[0]
-                } else {
-                    self.func
-                        .emit(blk, ValInfo::vgpr(width as u8), Op::Combine(vcomps))
-                };
-                self.func.emit_void(
-                    blk,
-                    Op::DsStore {
-                        vaddr,
-                        data,
-                        offset: imm_off,
-                        width: width as u8,
-                    },
-                );
-                Ok(())
-            }
-            Ptr::Mem {
-                mem: Mem::PushConst,
-                ..
-            }
-            | Ptr::Builtin { .. }
+            Ptr::Builtin { .. }
             | Ptr::Image { .. }
             | Ptr::Sampler(_)
             | Ptr::StageInput { .. }
@@ -858,6 +784,56 @@ impl LowerCtx<'_> {
                 "cannot store to read-only or non-writable pointer",
             )),
         }
+    }
+
+    fn gathered(&mut self, blk: BlockId, comps: &[Val]) -> Val {
+        let vcomps: Vec<Val> = comps.iter().map(|&v| self.ensure_vgpr(blk, v)).collect();
+        match vcomps[..] {
+            [one] => one,
+            _ => (self.func).emit(blk, ValInfo::vgpr(vcomps.len() as u8), Op::Combine(vcomps)),
+        }
+    }
+
+    fn store_run(
+        &mut self,
+        blk: BlockId,
+        mem: Mem,
+        at: AddrExpr,
+        comps: &[Val],
+    ) -> Result<(), CompileError> {
+        let width = comps.len() as u8;
+        match mem {
+            Mem::Buffer { rsrc, coherent } => {
+                let (voff, offset) = self.split_buffer_addr(blk, at);
+                let data = self.gathered(blk, comps);
+                let store = Op::BufferStore {
+                    rsrc,
+                    voff,
+                    data,
+                    offset,
+                    width,
+                    coherent,
+                };
+                self.func.emit_void(blk, store);
+            }
+            Mem::Workgroup => {
+                let (vaddr, offset) = self.split_ds_addr(blk, at);
+                let data = self.gathered(blk, comps);
+                let store = Op::DsStore {
+                    vaddr,
+                    data,
+                    offset,
+                    width,
+                };
+                self.func.emit_void(blk, store);
+            }
+            Mem::PushConst => {
+                return Err(CompileError::new(
+                    "cannot store to read-only or non-writable pointer",
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn split_buffer_addr(&mut self, blk: BlockId, addr: AddrExpr) -> (Option<Val>, u32) {
