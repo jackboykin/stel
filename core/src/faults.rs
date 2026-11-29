@@ -107,11 +107,8 @@ fn a_schedule_keeps_its_invariants_past_each_failure() {
                     return Err(format!("dma memory was left behind\n{log}"));
                 }
                 // A card that has gone cannot be shut down as a sound one is.
-                if mock.gone() {
-                    mock.assert_never_violated();
-                } else {
+                if !mock.gone() {
                     down.map_err(|e| format!("{e}\n{log}"))?;
-                    mock.assert_all_hardware_invariants();
                     mock.assert_as_at_power_on();
                 }
                 Ok(log)

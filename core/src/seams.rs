@@ -24,12 +24,7 @@ fn noticed(seed: u64, n: u64, sound: &str) -> bool {
         if world.log != sound {
             return true;
         }
-        let (mock, _, down) = world.shut_down();
-        if down.is_err() {
-            return true;
-        }
-        mock.assert_all_hardware_invariants();
-        false
+        world.shut_down().2.is_err()
     };
     panic::catch_unwind(AssertUnwindSafe(run)).unwrap_or(true)
 }
@@ -45,16 +40,6 @@ fn kind(call: &str, at: u64, step: &str) -> String {
 
 /// Kinds of write no seed notices dropped, and why that is right.
 const UNNOTICED: &[(&str, &str)] = &[
-    (
-        "doorbell_write64 in forge",
-        "the cp polls its write pointer in memory, so a doorbell only has it look \
-         sooner, which the model, having no clock, cannot see; a forged queue's \
-         work says nothing else",
-    ),
-    (
-        "doorbell_write64 in touch",
-        "as in forge; and the card is reset at the touch's fault",
-    ),
     (
         "write_barrier in interrupt",
         "the interrupt ring's doorbell hands the card no memory; the barrier \

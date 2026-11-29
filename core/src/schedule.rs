@@ -1027,10 +1027,14 @@ pub(super) fn run_until_closed(seed: u64, other: Option<(Which, u64)>) -> Result
 
 impl World {
     /// Shut the card down, and hand back the model, the log, and how the
-    /// shutdown went.
+    /// shutdown went. A card still there holds what bring-up set until then.
     pub(super) fn shut_down(self) -> (MockPlatform, String, Result<(), String>) {
         let p = self.dev.platform().clone();
+        if !p.gone() {
+            p.assert_all_hardware_invariants();
+        }
         let down = self.dev.shutdown();
+        p.assert_never_violated();
         (
             p,
             self.log,
@@ -1085,7 +1089,6 @@ fn run(seed: u64) -> Result<String, String> {
     }
     let (p, mut log, down) = world.shut_down();
     down?;
-    p.assert_all_hardware_invariants();
     log += &format!("trace {:x}\n", draw(0, &p.trace(), 0));
     Ok(log)
 }
