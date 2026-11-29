@@ -51,7 +51,6 @@ pub(crate) const UNSAFE_FILES: &[&str] = &[
     "vk/src/cmd.rs",
     "vk/src/descriptor.rs",
     "vk/src/device.rs",
-    "vk/src/draw.rs",
     "vk/src/event.rs",
     "vk/src/handle.rs",
     "vk/src/icd.rs",

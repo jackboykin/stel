@@ -23,7 +23,7 @@ use super::blend::{Blend, blend_regs};
 use super::cmd::State;
 use super::depth::{DepthBias, DepthStencil, bias_regs, depth_regs};
 use super::export::PixelExportState;
-use super::shader::{Space, UserData, set_regs, set_sh};
+use super::shader::{GraphicsPipeline, Space, UserData, set_regs, set_sh};
 use super::state_defs::{index_type, polygon_mode, restart_index, topology};
 use super::vertex::{IndexBuffer, VertexInput};
 use super::vk_defs::{
@@ -145,7 +145,11 @@ pub(crate) enum Draw {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct DrawResources {
+pub(crate) struct DrawResources<'a> {
+    pub pipe: &'a GraphicsPipeline,
+    /// The targets the draw writes: under multiview, one view's layer of
+    /// each, where the state's rendering holds every view.
+    pub rendering: Rendering,
     pub rings_va: u64,
     pub rings_bytes: u32,
     pub vertex_table_va: u64,
@@ -183,11 +187,7 @@ fn emit_shaders_and_draw(
     res: &DrawResources,
     draw: Draw,
 ) -> Result<(), Error> {
-    let pipe_ptr = st
-        .graphics
-        .ok_or_else(|| invalid("a draw without a graphics pipeline"))?;
-    // SAFETY: a bound graphics pipeline outlives the command buffer recording.
-    let pipe = unsafe { &*pipe_ptr };
+    let pipe = res.pipe;
     let vs = &pipe.vs;
     let ps = &pipe.ps;
 
@@ -490,7 +490,7 @@ pub(crate) fn emit_draw(
     res: &DrawResources,
     draw: Draw,
 ) -> Result<(), Error> {
-    emit_inputs(p, ips, tile_pipes, st, draw)?;
+    emit_inputs(p, ips, tile_pipes, st, &res.rendering, draw)?;
     emit_shaders_and_draw(p, ips, st, res, draw)
 }
 
@@ -499,9 +499,10 @@ fn emit_inputs(
     ips: &IpTable,
     tile_pipes: u32,
     st: &State,
+    rendering: &Rendering,
     draw: Draw,
 ) -> Result<(), Error> {
-    emit_state(p, ips, tile_pipes, st)?;
+    emit_state(p, ips, tile_pipes, st, rendering)?;
     emit_index(p, ips, st, draw)?;
     if let Draw::Indirect { va, .. } = draw {
         // The base the indirect draw packet's offsets count from (radv
@@ -523,8 +524,8 @@ pub(crate) fn emit_state(
     ips: &IpTable,
     tile_pipes: u32,
     st: &State,
+    rendering: &Rendering,
 ) -> Result<(), Error> {
-    let rendering = st.rendering.ok_or(invalid("a draw outside rendering"))?;
     let vp = st
         .draw
         .viewport
@@ -548,7 +549,7 @@ pub(crate) fn emit_state(
     let (bias, fmt) = bias_regs(&st.draw.bias, depth);
     set(p, ips, r::PA_SU_POLY_OFFSET_CLAMP, &bias)?;
     set(p, ips, r::PA_SU_POLY_OFFSET_DB_FMT_CNTL, &[fmt])?;
-    emit_area(p, ips, &rendering)?;
+    emit_area(p, ips, rendering)?;
     emit_viewport(p, ips, &vp, &st.draw.raster, depth)?;
     emit_guardband(p, ips, &vp, &st.draw.raster)?;
     emit_scissor(p, ips, &sc, &vp)?;
@@ -973,7 +974,7 @@ mod tests {
         let ips = navi48().ips;
         let mut buf = [0u32; 1024];
         let mut pm4 = Pm4Builder::new(&mut buf);
-        emit_inputs(&mut pm4, &ips, 16, st, draw).unwrap();
+        emit_inputs(&mut pm4, &ips, 16, st, &st.rendering.unwrap(), draw).unwrap();
         let (mut regs, mut others) = (HashMap::new(), Vec::new());
         for (_, op, body) in packets(pm4.dwords()) {
             let start = match op {

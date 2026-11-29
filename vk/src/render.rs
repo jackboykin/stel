@@ -71,6 +71,8 @@ pub(crate) fn record_draw_on(c: &mut CommandBuffer, draw: Draw) {
     };
     let (rings_va, rings_bytes) = c.device().rings.get().copied().unwrap_or((0, 0));
     let res = DrawResources {
+        pipe,
+        rendering,
         rings_va,
         rings_bytes,
         vertex_table_va,
@@ -91,11 +93,13 @@ pub(crate) fn record_draw_on(c: &mut CommandBuffer, draw: Draw) {
         return c.emit_from_state(|p, st| emit_draw(p, &ips, tile_pipes, st, &res, draw));
     }
     for view in (0..32).filter(|v| rendering.view_mask & 1 << v != 0) {
-        let res = DrawResources { view, ..res };
-        c.state.rendering = Some(rendering.view(view));
+        let res = DrawResources {
+            rendering: rendering.view(view),
+            view,
+            ..res
+        };
         c.emit_from_state(|p, st| emit_draw(p, &ips, tile_pipes, st, &res, draw));
     }
-    c.state.rendering = Some(rendering);
 }
 
 fn record_draw(h: VkCommandBuffer, draw: Draw) {

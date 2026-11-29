@@ -8,7 +8,7 @@
 //! process as a sync file: one exported is the host's file for the
 //! submission that signals it, and one imported is waited out on the cpu.
 
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use stel_core::error::ErrorKind;
@@ -29,9 +29,9 @@ use super::vk_defs::{
 
 pub(crate) struct Fence {
     queue: *const Queue,
-    /// 0: not submitted since creation or reset.
-    seq: Mutex<u64>,
-    created_signaled: Mutex<bool>,
+    /// None when not submitted since creation or reset, and 0, which every
+    /// queue has passed, for a fence created signalled.
+    seq: Mutex<Option<u64>>,
 }
 
 // SAFETY: the queue outlives every fence made on its device.
@@ -40,7 +40,11 @@ unsafe impl Sync for Fence {}
 
 impl Fence {
     pub(crate) fn submitted(&self, seq: u64) {
-        *self.seq.lock().unwrap_or_else(|e| e.into_inner()) = seq;
+        *self.seq() = Some(seq);
+    }
+
+    fn seq(&self) -> MutexGuard<'_, Option<u64>> {
+        self.seq.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn queue(&self) -> &Queue {
@@ -49,12 +53,8 @@ impl Fence {
     }
 
     fn signaled(&self) -> bool {
-        let seq = *self.seq.lock().unwrap_or_else(|e| e.into_inner());
-        *self
-            .created_signaled
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            || (seq != 0 && self.queue().completed() >= seq)
+        let seq = *self.seq();
+        seq.is_some_and(|s| self.queue().completed() >= s)
     }
 }
 
@@ -187,8 +187,7 @@ pub(crate) unsafe extern "system" fn create_fence(
         let signaled = (*info).flags & VK_FENCE_CREATE_SIGNALED_BIT != 0;
         *out = new_handle(Fence {
             queue: queue_of(h),
-            seq: Mutex::new(0),
-            created_signaled: Mutex::new(signaled),
+            seq: Mutex::new(signaled.then_some(0)),
         });
     }
     VK_SUCCESS
@@ -211,8 +210,7 @@ pub(crate) unsafe extern "system" fn reset_fences(
     for i in 0..n as usize {
         // SAFETY: `fences` holds `n` of this driver's fences.
         let f = unsafe { handle::<Fence>(*fences.add(i)) };
-        f.submitted(0);
-        *f.created_signaled.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        *f.seq() = None;
     }
     VK_SUCCESS
 }
@@ -249,10 +247,7 @@ pub(crate) unsafe extern "system" fn wait_for_fences(
         }
         // Sleep on the first unsignalled submitted fence; one never submitted
         // can only be waited out.
-        let next = fences
-            .iter()
-            .map(|f| *f.seq.lock().unwrap_or_else(|e| e.into_inner()))
-            .find(|&s| s != 0);
+        let next = fences.iter().find_map(|f| f.seq().filter(|&s| s != 0));
         let ns = left.map_or(u64::MAX, |d| d.as_nanos() as u64);
         match next {
             Some(seq) => match fences[0].queue().wait(seq, ns) {
