@@ -54,12 +54,17 @@ struct stel_mode {
 	u32 vtotal;
 	bool hsync_low;
 	bool vsync_low;
-	u32 pipe;
 };
 
+/*
+ * What stel_card_irq heard: an interrupt a fence waiter may be waiting on,
+ * the lit pipe taking the surface it was last flipped to, a fault, and the
+ * lit display's scan reaching the vertical blank's vstartup line.
+ */
 #define STEL_IRQ_FENCE (1u << 0)
 #define STEL_IRQ_FLIP (1u << 1)
 #define STEL_IRQ_FAULT (1u << 2)
+#define STEL_IRQ_BLANK (1u << 3)
 
 struct stel_card *stel_card_bring_up(struct pci_dev *pdev, struct drm_device *drm,
 				     const struct stel_bars *bars);
@@ -79,6 +84,21 @@ int stel_card_finish_reset(struct stel_card *card);
 
 /* 0 and *mode filled if a pipe is lit, else -ENODEV. */
 int stel_card_mode(struct stel_card *card, struct stel_mode *mode);
+/*
+ * The lit display's scan, from any context; each fails with -ENODEV, or
+ * counts nothing, once the card has reset, which leaves nothing lit.
+ *
+ * Have each vertical blank raise an interrupt, or none: not while
+ * stel_card_irq runs.
+ */
+int stel_card_watch_blanks(struct stel_card *card, bool on);
+u32 stel_card_blanks(struct stel_card *card);
+/*
+ * Where the scan is, counted from the frame's first active pixel: a line
+ * below the mode's vdisplay is being shown, one from there to its vtotal
+ * is of the vertical blank.
+ */
+int stel_card_position(struct stel_card *card, u32 *line, u32 *pixel);
 /* The lit pipe shows the surface at vram_offset from its next vertical blank. */
 int stel_card_flip(struct stel_card *card, u64 vram_offset, u32 pitch_bytes);
 /* 1 once the lit pipe shows the surface at vram_offset with no flip on its way, else 0. */
@@ -97,6 +117,7 @@ bool stel_open_watch(struct stel_card *card, struct stel_open *open, u32 elapsed
 
 extern const u64 stel_block_bytes;
 extern const u64 stel_off_fence;
+extern const u32 stel_blanks;
 
 int stel_blocks_alloc(struct stel_card *card, u32 *blocks, u32 count, bool contiguous,
 		      u64 *gen_out);

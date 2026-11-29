@@ -3,4 +3,4 @@
 # the shot is of what the pipe was flipped to; no flip may go unshown.
 backend="--drm"
 export KWIN_DRM_DEVICES=/dev/dri/card0
-. /stage/kwin && ! dmesg | grep "did not show"
+. /stage/kwin && ! dmesg | grep "flip_done timed out"

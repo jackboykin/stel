@@ -2,4 +2,4 @@
 # what the pipe the firmware lit is flipped to; no flip may go unshown.
 session=plasma-session backend="--drm"
 export KWIN_DRM_DEVICES=/dev/dri/card0
-. /stage/kwin && ! dmesg | grep "did not show"
+. /stage/kwin && ! dmesg | grep "flip_done timed out"

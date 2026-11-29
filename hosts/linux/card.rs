@@ -6,7 +6,11 @@
 //! generation/fault probes. An open's state is touched only under that mutex
 //! too. The interrupt half is a copy of the core's `IrqHandler` and the bars,
 //! owned by the interrupt handler alone (replaced only while the irq is
-//! disabled during mode1 recovery).
+//! disabled during mode1 recovery), and the lit display's `Scan`, which any
+//! context reads: glue.c lets none change what blanks it watches while the
+//! interrupt handler runs. A reset wipes the display, so the scan the
+//! firmware's display had is the only one there is, and it ends where the
+//! first reset shuts the card down.
 
 use core::cell::UnsafeCell;
 use core::ffi::{c_int, c_void};
@@ -19,6 +23,7 @@ use kernel::sync::Mutex;
 
 use super::platform::{Bars, Kp, Show};
 use super::stel::bits::Bits;
+use super::stel::dcn::v4_1_0::{Scan, Seen};
 use super::stel::device::Device;
 use super::stel::error::{Error, ErrorKind};
 use super::stel::iface::MAX_QUEUES;
@@ -30,7 +35,9 @@ use super::stel::props::{Axis, DeviceProps};
 use super::stel::vm::{AddressSpace, MemType};
 
 const STEL_IRQ_FENCE: u32 = 1 << 0;
+const STEL_IRQ_FLIP: u32 = 1 << 1;
 const STEL_IRQ_FAULT: u32 = 1 << 2;
+const STEL_IRQ_BLANK: u32 = 1 << 3;
 
 /// The drm core's `struct drm_device`: a handle glue.c is handed back, never
 /// looked into from here.
@@ -91,13 +98,14 @@ pub(crate) struct CMode {
     vtotal: u32,
     hsync_low: bool,
     vsync_low: bool,
-    pipe: u32,
 }
 
 #[unsafe(export_name = "stel_block_bytes")]
 static STEL_BLOCK_BYTES: u64 = BLOCK_SIZE;
 #[unsafe(export_name = "stel_off_fence")]
 static STEL_OFF_FENCE: u64 = OFF_FENCE;
+#[unsafe(export_name = "stel_blanks")]
+static STEL_BLANKS: u32 = Scan::BLANKS;
 
 /// The card's queue slots, free and taken. Those past the last there is
 /// are taken from the start.
@@ -155,15 +163,19 @@ pub(crate) struct Card {
     /// thereafter so `INFO` reads it without copying onto the stack or locking.
     props: UnsafeCell<MaybeUninit<DeviceProps>>,
     irq: UnsafeCell<Option<IrqHandler>>,
+    /// The lit display's scan: written once before publication, and read
+    /// only while `scanning`.
+    scan: UnsafeCell<Option<Scan>>,
+    scanning: AtomicBool,
     pdev: *mut bindings::pci_dev,
     drm: *mut DrmDevice,
     bars: Bars,
 }
 
 // SAFETY: `inner` is behind its mutex; `irq` is touched only by the interrupt
-// handler (or while the irq is disabled during reset); `props` is written once
-// before publication and read-only afterward; `live_gen` and `fault_pending`
-// are atomics.
+// handler (or while the irq is disabled during reset); `props` and `scan` are
+// written once before publication and read-only afterward; `live_gen`,
+// `fault_pending` and `scanning` are atomics.
 unsafe impl Sync for Card {}
 // SAFETY: as above; nothing here is tied to a thread.
 unsafe impl Send for Card {}
@@ -222,6 +234,14 @@ pub(crate) enum SubmitTry {
 }
 
 impl Card {
+    fn scan(&self) -> Option<&Scan> {
+        if !self.scanning.load(Ordering::Acquire) {
+            return None;
+        }
+        // SAFETY: written before the card was published, and never since.
+        unsafe { &*self.scan.get() }.as_ref()
+    }
+
     fn with<R>(
         &self,
         f: impl FnOnce(&mut Device<Kp>, &mut Slots, u64) -> Result<R, Error>,
@@ -329,7 +349,7 @@ fn bring_up_into(
     inner: &mut Inner,
     props_out: Option<*mut DeviceProps>,
     kp: Kp,
-) -> Result<IrqHandler, Error> {
+) -> Result<(IrqHandler, Option<Scan>), Error> {
     Device::bring_up_in_place(&mut inner.dev, kp)?;
     inner.live = true;
     // SAFETY: `inner.dev` was just initialized by `bring_up_in_place`.
@@ -338,7 +358,7 @@ fn bring_up_into(
         // SAFETY: `out` points to `Card.props`, exclusive before initial publication.
         unsafe { core::ptr::copy_nonoverlapping(dev.props(), out, 1) };
     }
-    dev.irq_handler()
+    Ok((dev.irq_handler()?, dev.scan()))
 }
 
 #[unsafe(no_mangle)]
@@ -371,6 +391,8 @@ extern "C" fn stel_card_bring_up(
         fault_pending: AtomicBool::new(false),
         props: UnsafeCell::new(MaybeUninit::uninit()),
         irq: UnsafeCell::new(None),
+        scan: UnsafeCell::new(None),
+        scanning: AtomicBool::new(false),
         pdev,
         drm,
         bars,
@@ -386,9 +408,11 @@ extern "C" fn stel_card_bring_up(
     let props_ptr = unsafe { (*c.props.get()).as_mut_ptr() };
     let up = bring_up_into(&mut c.inner.lock(), Some(props_ptr), Kp { pdev, bars });
     match up {
-        Ok(irq) => {
-            // SAFETY: the interrupt is not requested until this returns.
-            unsafe { *c.irq.get() = Some(irq) };
+        Ok((irq, scan)) => {
+            // SAFETY: the interrupt is not requested until this returns, and
+            // the card is not yet published.
+            unsafe { (*c.irq.get(), *c.scan.get()) = (Some(irq), scan) };
+            c.scanning.store(scan.is_some(), Ordering::Release);
             p
         }
         Err(e) => {
@@ -432,6 +456,9 @@ extern "C" fn stel_card_finish_reset(p: *mut Card) -> c_int {
     if !g.resetting {
         return EINVAL.to_errno();
     }
+    // Shutting the card down resets it, which wipes the display: its scan
+    // ends here, for good.
+    c.scanning.store(false, Ordering::Release);
     g.shut_down();
     g.queue_slots = Slots::clear_below(MAX_GFX_QUEUE_SLOTS);
     g.dead = false;
@@ -440,7 +467,7 @@ extern "C" fn stel_card_finish_reset(p: *mut Card) -> c_int {
         bars: c.bars,
     };
     match bring_up_into(&mut g, None, kp) {
-        Ok(irq) => {
+        Ok((irq, _)) => {
             // SAFETY: caller disabled the card's IRQ line across reset.
             unsafe { *c.irq.get() = Some(irq) };
             g.resetting = false;
@@ -459,7 +486,9 @@ extern "C" fn stel_card_finish_reset(p: *mut Card) -> c_int {
 
 #[unsafe(no_mangle)]
 extern "C" fn stel_card_shut_down(p: *mut Card) {
-    card(p).inner.lock().shut_down();
+    let c = card(p);
+    c.scanning.store(false, Ordering::Release);
+    c.inner.lock().shut_down();
 }
 
 #[unsafe(no_mangle)]
@@ -486,6 +515,7 @@ extern "C" fn stel_card_irq(p: *mut Card) -> u32 {
         pasid: 0,
         src_data: [0; 4],
     }; IRQ_BATCH];
+    let scan = card.scan();
     let mut seen = 0u32;
     // A full ring is the most there can be; what arrives meanwhile raises the
     // rearmed msi again rather than holding this cpu in the handler.
@@ -496,24 +526,68 @@ extern "C" fn stel_card_irq(p: *mut Card) -> u32 {
         }
         if d.lost {
             pr_warn!("irq: ring overflowed, events lost\n");
-        }
-        for ev in events[..d.events].iter().filter(|ev| ev.is_gfx_vm_fault()) {
-            if !card.fault_pending.swap(true, Ordering::AcqRel) {
-                pr_err!(
-                    "irq: gfx vm fault pasid={} vmid={} va={:#x} flags={:#x}; scheduling mode1 reset\n",
-                    ev.pasid,
-                    ev.vmid,
-                    ev.fault_va(),
-                    ev.src_data[1],
-                );
+            // Any lost wakes the fence waiters, who each read their own
+            // word, and may have been the display's: a blank heard of
+            // twice is one all the same, and the pipe says of its flip.
+            seen |= STEL_IRQ_FENCE;
+            if let Some(scan) = scan {
+                seen |= STEL_IRQ_BLANK;
+                if scan.recover(&card.bars) {
+                    seen |= STEL_IRQ_FLIP;
+                }
             }
-            seen |= STEL_IRQ_FAULT | STEL_IRQ_FENCE;
         }
-        // Any event, or any lost, wakes the fence waiters, who each read
-        // their own word.
-        seen |= STEL_IRQ_FENCE;
+        for ev in &events[..d.events] {
+            seen |= match scan.and_then(|scan| scan.take(&card.bars, ev)) {
+                Some(Seen::Blank) => STEL_IRQ_BLANK,
+                Some(Seen::Flip) => STEL_IRQ_FLIP,
+                None => STEL_IRQ_FENCE,
+            };
+            if ev.is_gfx_vm_fault() {
+                if !card.fault_pending.swap(true, Ordering::AcqRel) {
+                    pr_err!(
+                        "irq: gfx vm fault pasid={} vmid={} va={:#x} flags={:#x}; scheduling mode1 reset\n",
+                        ev.pasid,
+                        ev.vmid,
+                        ev.fault_va(),
+                        ev.src_data[1],
+                    );
+                }
+                seen |= STEL_IRQ_FAULT;
+            }
+        }
     }
     seen
+}
+
+/// Have the lit display's blanks raise interrupts, or none. Not while
+/// `stel_card_irq` runs.
+#[unsafe(no_mangle)]
+extern "C" fn stel_card_watch_blanks(p: *mut Card, on: bool) -> c_int {
+    let card = card(p);
+    let Some(scan) = card.scan() else {
+        return ENODEV.to_errno();
+    };
+    scan.watch_blanks(&card.bars, on);
+    0
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn stel_card_blanks(p: *mut Card) -> u32 {
+    let card = card(p);
+    card.scan().map_or(0, |scan| scan.blanks(&card.bars))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn stel_card_position(p: *mut Card, line: *mut u32, pixel: *mut u32) -> c_int {
+    let card = card(p);
+    let Some(scan) = card.scan() else {
+        return ENODEV.to_errno();
+    };
+    let at = scan.position(&card.bars);
+    // SAFETY: glue.c passes two writable words.
+    unsafe { (line.write(at.line.into()), pixel.write(at.pixel.into())) };
+    0
 }
 
 #[unsafe(no_mangle)]
@@ -554,7 +628,6 @@ extern "C" fn stel_card_mode(p: *mut Card, out: *mut CMode) -> c_int {
         vtotal,
         hsync_low: lit.hsync_low,
         vsync_low: lit.vsync_low,
-        pipe: lit.pipe.into(),
     };
     // SAFETY: glue.c passes a writable mode.
     unsafe { out.write(mode) };

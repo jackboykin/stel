@@ -8,7 +8,6 @@
  * is Rust's (stel.h).
  */
 #include <linux/aperture.h>
-#include <linux/delay.h>
 #include <linux/dma-fence.h>
 #include <linux/file.h>
 #include <linux/interrupt.h>
@@ -40,7 +39,6 @@
 #include <drm/drm_probe_helper.h>
 #include <drm/drm_simple_kms_helper.h>
 #include <drm/drm_vblank.h>
-#include <drm/drm_vblank_helper.h>
 
 #include "stel.h"
 
@@ -57,10 +55,19 @@ struct stel_device {
 	unsigned long watched_at;
 	int irq;
 	bool lit;
+	bool scans;
 	struct stel_mode mode;
-	/* Where this commit's plane update flipped the pipe to, if it did. */
-	u64 flipped_to;
-	bool flipping;
+	u64 flip_to;
+	u32 flip_pitch;
+	bool flip;
+	/* The commit whose flip the pipe has yet to take, under the event lock. */
+	struct drm_pending_vblank_event *flip_event;
+	/*
+	 * Held to change whether blanks raise interrupts and to hear the
+	 * card's interrupts, each of which rewrites the register the other
+	 * does.
+	 */
+	spinlock_t blank_lock;
 	u32 format;
 	struct drm_plane plane;
 	struct drm_crtc crtc;
@@ -675,15 +682,17 @@ static void stel_plane_atomic_update(struct drm_plane *plane, struct drm_atomic_
 	/*
 	 * The pipe scans on with nothing to show, so a plane disabled shows
 	 * the firmware's surface again, which stays reserved, before the
-	 * blocks it showed can go to anyone else.
+	 * blocks it showed can go to anyone else. The crtc's flush flips, once
+	 * the commit's event waits for the pipe to say it has.
 	 */
-	sd->flipped_to = sd->mode.fb_offset;
+	sd->flip_to = sd->mode.fb_offset;
 	if (ps->fb && ps->visible) {
 		bo = to_bo(ps->fb->obj[0]);
-		sd->flipped_to = (u64)bo->blocks[0] * stel_block_bytes + ps->fb->offsets[0];
+		sd->flip_to = (u64)bo->blocks[0] * stel_block_bytes + ps->fb->offsets[0];
 		pitch = ps->fb->pitches[0];
 	}
-	sd->flipping = !stel_card_flip(sd->card, sd->flipped_to, pitch);
+	sd->flip_pitch = pitch;
+	sd->flip = true;
 }
 
 static const struct drm_plane_helper_funcs stel_plane_helper_funcs = {
@@ -715,7 +724,6 @@ static void stel_fill_mode(const struct stel_mode *m, struct drm_display_mode *d
 	d->flags |= m->vsync_low ? DRM_MODE_FLAG_NVSYNC : DRM_MODE_FLAG_PVSYNC;
 	d->type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED;
 	drm_mode_set_name(d);
-	/* The vblank timer and its timestamps read the crtc_ timings. */
 	drm_mode_set_crtcinfo(d, 0);
 }
 
@@ -740,40 +748,122 @@ static int stel_crtc_atomic_check(struct drm_crtc *crtc, struct drm_atomic_commi
 	return 0;
 }
 
+static void stel_flipped(struct stel_device *sd)
+{
+	struct drm_pending_vblank_event *event;
+	unsigned long flags;
+
+	spin_lock_irqsave(&sd->drm.event_lock, flags);
+	event = sd->flip_event;
+	sd->flip_event = NULL;
+	if (event) {
+		/*
+		 * The blank it was taken in is counted now, and its end timed:
+		 * blanks need not have been watched since the last.
+		 */
+		drm_crtc_accurate_vblank_count(&sd->crtc);
+		drm_crtc_send_vblank_event(&sd->crtc, event);
+		drm_crtc_vblank_put(&sd->crtc);
+	}
+	spin_unlock_irqrestore(&sd->drm.event_lock, flags);
+}
+
 /*
- * The pipe latches a flip at its own vertical blank, which the vblank timer
- * does not keep time with, so a flip's event goes once the pipe shows the
- * new surface, and the old one may be reused.
+ * The pipe takes a flip in a vertical blank and then says so, which is when
+ * the flip's commit is done and the surface before may be reused. So the
+ * commit's event waits before the pipe is asked, and a commit that flips
+ * nothing has its event at the next blank. With no blanks to count, a crtc
+ * off or a card reset, neither is waited on.
  */
 static void stel_crtc_atomic_flush(struct drm_crtc *crtc, struct drm_atomic_commit *state)
 {
 	struct drm_crtc_state *cs = drm_atomic_get_new_crtc_state(state, crtc);
+	struct drm_pending_vblank_event *event = cs->event;
 	struct stel_device *sd = to_sd(crtc->dev);
-	int i, r = 0;
+	bool flip = sd->flip;
+	bool counted = event && !drm_crtc_vblank_get(crtc);
 
-	if (!sd->flipping) {
-		drm_crtc_vblank_atomic_flush(crtc, state);
-		return;
-	}
-	sd->flipping = false;
-	/* A tenth of a second: six frames at 60 Hz, two at 24. */
-	for (i = 0; i < 100 && !(r = stel_card_shows(sd->card, sd->flipped_to)); i++)
-		usleep_range(1000, 1100);
-	if (!r)
-		drm_err(&sd->drm, "stel: the pipe did not show %#llx in 100 ms\n", sd->flipped_to);
-	spin_lock_irq(&crtc->dev->event_lock);
-	if (cs->event)
-		drm_crtc_send_vblank_event(crtc, cs->event);
 	cs->event = NULL;
+	sd->flip = false;
+	spin_lock_irq(&crtc->dev->event_lock);
+	if (counted && flip)
+		sd->flip_event = event;
+	else if (counted)
+		drm_crtc_arm_vblank_event(crtc, event);
 	spin_unlock_irq(&crtc->dev->event_lock);
+	if (flip && stel_card_flip(sd->card, sd->flip_to, sd->flip_pitch) && counted)
+		stel_flipped(sd);
+	if (event && !counted) {
+		spin_lock_irq(&crtc->dev->event_lock);
+		drm_crtc_send_vblank_event(crtc, event);
+		spin_unlock_irq(&crtc->dev->event_lock);
+	}
+}
+
+static void stel_crtc_atomic_enable(struct drm_crtc *crtc, struct drm_atomic_commit *state)
+{
+	drm_crtc_vblank_on(crtc);
+}
+
+static void stel_crtc_atomic_disable(struct drm_crtc *crtc, struct drm_atomic_commit *state)
+{
+	drm_crtc_vblank_off(crtc);
+}
+
+static int stel_crtc_watch_blanks(struct drm_crtc *crtc, bool on)
+{
+	struct stel_device *sd = to_sd(crtc->dev);
+	unsigned long flags;
+	int r;
+
+	spin_lock_irqsave(&sd->blank_lock, flags);
+	r = stel_card_watch_blanks(sd->card, on);
+	spin_unlock_irqrestore(&sd->blank_lock, flags);
+	return r;
+}
+
+static int stel_crtc_enable_vblank(struct drm_crtc *crtc)
+{
+	return stel_crtc_watch_blanks(crtc, true);
+}
+
+static void stel_crtc_disable_vblank(struct drm_crtc *crtc)
+{
+	stel_crtc_watch_blanks(crtc, false);
+}
+
+static u32 stel_crtc_get_vblank_counter(struct drm_crtc *crtc)
+{
+	return stel_card_blanks(to_sd(crtc->dev)->card);
+}
+
+static bool stel_crtc_get_scanout_position(struct drm_crtc *crtc, bool in_vblank_irq, int *vpos,
+					   int *hpos, ktime_t *stime, ktime_t *etime,
+					   const struct drm_display_mode *mode)
+{
+	u32 line, pixel;
+	int r;
+
+	if (stime)
+		*stime = ktime_get();
+	r = stel_card_position(to_sd(crtc->dev)->card, &line, &pixel);
+	if (etime)
+		*etime = ktime_get();
+	if (r)
+		return false;
+	/* drm counts a line of the blank down to the first one shown. */
+	*vpos = line < mode->crtc_vdisplay ? (int)line : (int)line - mode->crtc_vtotal;
+	*hpos = pixel;
+	return true;
 }
 
 static const struct drm_crtc_helper_funcs stel_crtc_helper_funcs = {
 	.mode_valid = stel_crtc_mode_valid,
 	.atomic_check = stel_crtc_atomic_check,
 	.atomic_flush = stel_crtc_atomic_flush,
-	.atomic_enable = drm_crtc_vblank_atomic_enable,
-	.atomic_disable = drm_crtc_vblank_atomic_disable,
+	.atomic_enable = stel_crtc_atomic_enable,
+	.atomic_disable = stel_crtc_atomic_disable,
+	.get_scanout_position = stel_crtc_get_scanout_position,
 };
 
 static const struct drm_crtc_funcs stel_crtc_funcs = {
@@ -783,7 +873,10 @@ static const struct drm_crtc_funcs stel_crtc_funcs = {
 	.page_flip = drm_atomic_helper_page_flip,
 	.atomic_duplicate_state = drm_atomic_helper_crtc_duplicate_state,
 	.atomic_destroy_state = drm_atomic_helper_crtc_destroy_state,
-	DRM_CRTC_VBLANK_TIMER_FUNCS,
+	.enable_vblank = stel_crtc_enable_vblank,
+	.disable_vblank = stel_crtc_disable_vblank,
+	.get_vblank_counter = stel_crtc_get_vblank_counter,
+	.get_vblank_timestamp = drm_crtc_vblank_helper_get_vblank_timestamp,
 };
 
 static int stel_connector_get_modes(struct drm_connector *connector)
@@ -952,9 +1045,17 @@ static int stel_kms_init(struct stel_device *sd)
 	r = drm_connector_attach_encoder(&sd->connector, &sd->encoder);
 	if (r)
 		return r;
+	/*
+	 * The card counts its blanks and says where its scan is, so a blank
+	 * unwatched is counted and timed all the same, and none is watched
+	 * for longer than something waits on one.
+	 */
+	dev->vblank_disable_immediate = true;
+	dev->max_vblank_count = stel_blanks - 1;
 	r = drm_vblank_init(dev, 1);
 	if (r)
 		return r;
+	WRITE_ONCE(sd->scans, true);
 	drm_mode_config_reset(dev);
 	return stel_adopt(sd);
 }
@@ -998,13 +1099,25 @@ static void stel_card_release(struct drm_device *dev, void *card)
 	stel_card_free(card);
 }
 
+/* Also called with the interrupt disabled, from where interrupts are on. */
 static irqreturn_t stel_irq(int irq, void *arg)
 {
 	struct stel_device *sd = arg;
-	u32 seen = stel_card_irq(sd->card);
+	unsigned long flags;
+	u32 seen;
 
+	spin_lock_irqsave(&sd->blank_lock, flags);
+	seen = stel_card_irq(sd->card);
+	spin_unlock_irqrestore(&sd->blank_lock, flags);
 	if (seen & STEL_IRQ_FENCE)
 		stel_wake(sd);
+	/* A ring that lost entries tells of blanks and flips whatever it held. */
+	if (READ_ONCE(sd->scans)) {
+		if (seen & STEL_IRQ_BLANK)
+			drm_crtc_handle_vblank(&sd->crtc);
+		if (seen & STEL_IRQ_FLIP)
+			stel_flipped(sd);
+	}
 	if (seen & STEL_IRQ_FAULT)
 		schedule_work(&sd->reset_work);
 	return seen ? IRQ_HANDLED : IRQ_NONE;
@@ -1025,6 +1138,15 @@ static void stel_reset_work_fn(struct work_struct *work)
 		return;
 	}
 	stel_wake(sd);
+	/*
+	 * The reset will leave nothing lit: the pipe takes no flip a commit
+	 * may be waiting on, and no blank is counted after the last the card
+	 * can still tell of.
+	 */
+	if (sd->lit) {
+		stel_flipped(sd);
+		drm_crtc_vblank_off(&sd->crtc);
+	}
 	/* No cpu may reach the card's memory as it shuts down, nor fresh blocks after. */
 	unmap_mapping_range(sd->drm.anon_inode->i_mapping, 0, 0, 1);
 
@@ -1086,6 +1208,7 @@ static int stel_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 		return PTR_ERR(sd);
 	init_waitqueue_head(&sd->fence_wq);
 	spin_lock_init(&sd->points_lock);
+	spin_lock_init(&sd->blank_lock);
 	INIT_LIST_HEAD(&sd->points);
 	INIT_WORK(&sd->reset_work, stel_reset_work_fn);
 	INIT_DELAYED_WORK(&sd->watch_work, stel_watch_work_fn);
