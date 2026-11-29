@@ -10,13 +10,13 @@
 #     (which would let vfio-pci trigger a secondary bus reset on close).
 #   - Loads vfio-pci with `disable_idle_d3=1` (and verifies the module param)
 #     so the GPU is never runtime-suspended to D3hot while idle.
-#   - Saves and clears `reset_method`, detaches bound VT consoles, unbinds
-#     the card's driver (amdgpu, or stel), binds vfio-pci, and runs the
-#     payload under a watchdog.
+#   - Clears `reset_method`, detaches bound VT consoles, unbinds the card's
+#     driver (amdgpu, or stel), binds vfio-pci, and runs the payload under a
+#     watchdog.
 #   - EXIT trap disables `set -e`/`set -u`, logs solely to the persistent log
-#     file, unbinds vfio-pci, restores `reset_method`, checks LIVE PCI config
-#     space vendor ID (0x1002), rebinds that driver by default (opt-out with
-#     NO_REBIND_ON_TIMEOUT=1 for watchdog/SIGKILL), and reattaches VT consoles.
+#     file, unbinds vfio-pci, checks LIVE PCI config space vendor ID (0x1002),
+#     rebinds that driver by default (opt-out with NO_REBIND_ON_TIMEOUT=1 for
+#     watchdog/SIGKILL), and reattaches VT consoles.
 #
 # Usage:
 #   sudo ./scripts/vfio-run.sh --noop
@@ -217,13 +217,6 @@ if [[ -L "${DEV_SYS}/driver" ]]; then
   [[ "$ORIG_DRV" == "amdgpu" || "$ORIG_DRV" == "stel" ]] || ORIG_DRV=""
 fi
 
-ORIG_RESET_METHOD=""
-HAS_RESET_METHOD=0
-if [[ -r "${DEV_SYS}/reset_method" ]]; then
-  ORIG_RESET_METHOD="$(cat "${DEV_SYS}/reset_method" 2> /dev/null || true)"
-  HAS_RESET_METHOD=1
-fi
-
 declare -a DETACHED_VTCONS=()
 PAYLOAD_RC=0
 PAYLOAD_STARTED=0
@@ -279,12 +272,6 @@ restore_card() {
     echo "" > "${DEV_SYS}/driver_override" 2>> "$LOG_FILE" || log "WARNING: clearing driver_override failed"
   fi
 
-  # Restore original reset_method AFTER vfio-pci is unbound.
-  if [[ "$HAS_RESET_METHOD" -eq 1 && -w "${DEV_SYS}/reset_method" ]]; then
-    log "restoring reset_method='${ORIG_RESET_METHOD}' on ${PCI_ADDR}"
-    echo "${ORIG_RESET_METHOD}" > "${DEV_SYS}/reset_method" 2>> "$LOG_FILE" || log "WARNING: restoring reset_method failed"
-  fi
-
   local live_vendor
   live_vendor="$(read_live_vendor_id)"
   if [[ "$live_vendor" != "1002" ]]; then
@@ -327,11 +314,13 @@ fi
 
 trap restore_card EXIT
 
-# Step 1: ensure vfio-pci never runtime-suspends idle GPU to D3hot, and clear
-# reset_method so vfio-pci does not bus-reset on open.
+# Step 1: ensure vfio-pci never runtime-suspends idle GPU to D3hot.
 ensure_vfio_disable_idle_d3
-if [[ "$HAS_RESET_METHOD" -eq 1 && -w "${DEV_SYS}/reset_method" ]]; then
-  log "clearing reset_method (was '${ORIG_RESET_METHOD}') on ${PCI_ADDR}"
+# Cleared so vfio-pci does not reset the card on open, and not put back: navi
+# 48 offers only a bus reset, which its sibling function rules out, so the
+# `bus` it reads at boot cannot be written again.
+if [[ -w "${DEV_SYS}/reset_method" ]]; then
+  log "clearing reset_method on ${PCI_ADDR}"
   echo "" > "${DEV_SYS}/reset_method"
 fi
 
