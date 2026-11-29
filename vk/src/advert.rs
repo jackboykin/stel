@@ -308,6 +308,10 @@ fn extension(name: &CStr, spec: u32) -> VkExtensionProperties {
 }
 
 const FEATURES: &[(Feature, Status)] = &[
+    // A shader reaches a buffer, and a draw its vertices, only through a
+    // descriptor that bounds it: past the bound the card reads zeros and
+    // drops the store.
+    (Feature::robustBufferAccess, Unproven),
     (Feature::fullDrawIndexUint32, Proven),
     (Feature::multiDrawIndirect, Proven),
     (Feature::drawIndirectFirstInstance, Proven),
