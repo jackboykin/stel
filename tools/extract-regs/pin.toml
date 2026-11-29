@@ -1,6 +1,8 @@
 # Pinned upstream Linux kernel source used to generate register and firmware tables.
-# Keep the checkout outside this repository and pass its root to tools/extract-regs/extract.py.
+# The dev shell fetches the directories under `sparse` and names the tree `STEL_LINUX`.
 
 repo = "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git"
 tag = "v7.3"
 commit = "c03c1a14507dfaf8b856c2608f9ac216021fc222"
+sparse = ["drivers/gpu/drm/amd", "include/uapi/linux"]
+hash = "sha256-6WiomAHoDNwCv3TS1wBjgXWt96i1dvYo6NNc89q+7gg="

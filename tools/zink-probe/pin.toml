@@ -1,17 +1,12 @@
-# The zink the probe runs: zink's own code from the pinned mesa (read with
-# `git show`, so the sparse checkout used by extract-mesa is enough). The
-# Vulkan loader is the dev shell's, named by `VULKAN_LOADER`.
+# The zink the probe runs: zink's own code from the mesa
+# tools/extract-mesa/pin.toml pins. The Vulkan loader is the dev shell's,
+# named by `VULKAN_LOADER`.
 #
 # Each paste is a verbatim range of a pinned file; its sha256 is of the
 # range's text, so a moved pin that shifts a range is refused rather than
 # pasted wrong. A `stage` paste is one step of `zink_internal_create_screen`
 # (or `zink_drm_create_screen`), run in order, wrapped as
 # `bool stage(struct zink_screen *screen) { <text> return true; fail: return false; }`.
-
-[mesa]
-repo = "https://gitlab.freedesktop.org/mesa/mesa.git"
-tag = "mesa-26.3.1"
-commit = "fec8830e9c94b1d67f3d8469467d5529fb2978cd"
 
 # The fields of `struct zink_screen` the pasted and generated code touch,
 # each declaration taken from zink_types.h's own struct.

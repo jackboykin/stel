@@ -16,11 +16,10 @@
 # fails it: work that wide belongs to a step that is not the gate. A step that
 # passes is recorded against the tree it passed on, as a git note on the tree
 # object (refs/notes/gate), so a rebase that changes no file keeps its passes.
-# STEL_REF is the directory holding the pinned linux, mesa and Vulkan-Headers
-# trees the extractors read.
+# The pinned linux, mesa and Vulkan-Headers trees the extractors read are the
+# dev shell's.
 set -u
 cd "$(dirname "$0")/.." || exit 2
-R=${STEL_REF:-$HOME/.cache/stel/ref}
 O=target/gate
 mkdir -p $O
 
@@ -34,10 +33,10 @@ c='$(git ls-files "*.c" "*.h" "*.cpp")'
 # A test past `warn,fail` milliseconds is named, past `fail` fails.
 timed="RUSTC_BOOTSTRAP=1 RUST_TEST_TIME_UNIT=1000,3000 RUST_TEST_TIME_INTEGRATION=1000,3000 RUST_TEST_TIME_DOCTEST=1000,3000"
 # The extractors read apart and take seconds each, so they run side by side.
-regs="python3 tools/extract-regs/extract.py --linux $R/linux-v7.3 --check"
-mesa="python3 tools/extract-mesa/extract.py --mesa $R/mesa --check"
-vk="python3 tools/extract-vk/extract.py --headers $R/Vulkan-Headers --check"
-discovery="cc -std=c11 -Wall -Werror -I $R/linux-v7.3/drivers/gpu/drm/amd/include -o $O/discovery core/testdata/navi48-discovery.c && $O/discovery > $O/discovery.bin && cmp $O/discovery.bin core/testdata/navi48-discovery.bin"
+regs="python3 tools/extract-regs/extract.py --linux \$STEL_LINUX --check"
+mesa="python3 tools/extract-mesa/extract.py --mesa \$STEL_MESA --check"
+vk="python3 tools/extract-vk/extract.py --headers \$STEL_VULKAN_HEADERS --check"
+discovery="cc -std=c11 -Wall -Werror -I \$STEL_LINUX/drivers/gpu/drm/amd/include -o $O/discovery core/testdata/navi48-discovery.c && $O/discovery > $O/discovery.bin && cmp $O/discovery.bin core/testdata/navi48-discovery.bin"
 
 # name | in the gate | command
 steps() {

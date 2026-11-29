@@ -2,10 +2,9 @@
 # Generate every llama.cpp Vulkan shader variant into spir-v, as its build
 # does (vulkan-shaders-gen driving glslc), with every glslc feature but
 # coopmat2 (NV only; radv does not expose it).
-# llama.cpp is pinned at 9c003a97ab34a69cc49243f9b02014038205ffae in
-# ~/.cache/stel/ref/llama.cpp (sparse: ggml/src/ggml-vulkan).
+# llama.cpp is the one pin.toml names.
 set -eu
-V=$HOME/.cache/stel/ref/llama.cpp/ggml/src/ggml-vulkan/vulkan-shaders
+V=${STEL_LLAMA:?run inside nix develop}/ggml/src/ggml-vulkan/vulkan-shaders
 G=$(command -v glslc)
 O=$HOME/.cache/stel/diff/llama
 mkdir -p $O/spv $O/hpp

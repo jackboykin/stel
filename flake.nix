@@ -64,6 +64,17 @@
       installPhase = "install -D wl-fill $out/bin/wl-fill";
     };
 
+    # A tree another project publishes, at the commit and hash its pin.toml names.
+    pinned = file: let
+      pin = builtins.fromTOML (builtins.readFile file);
+    in
+      pkgs.fetchgit {
+        url = pin.repo;
+        rev = pin.commit;
+        sparseCheckout = pin.sparse or [];
+        inherit (pin) hash;
+      };
+
     # nixpkgs builds its kernel with Rust but without the firmware loader's abstractions.
     kernel = pkgs.linux_7_3.override {
       structuredExtraConfig.RUST_FW_LOADER_ABSTRACTIONS = pkgs.lib.kernel.yes;
@@ -98,6 +109,11 @@
       LIBGLVND = "${pkgs.libglvnd}";
       LIBGLVND_DEV = "${pkgs.libglvnd.dev}";
       GFXRECONSTRUCT = "${pkgs.gfxreconstruct}";
+      # What the extractors, the zink probe and the differential corpus read.
+      STEL_LINUX = "${pinned ./tools/extract-regs/pin.toml}";
+      STEL_MESA = "${pinned ./tools/extract-mesa/pin.toml}";
+      STEL_VULKAN_HEADERS = "${pinned ./tools/extract-vk/pin.toml}";
+      STEL_LLAMA = "${pinned ./diff/llama/pin.toml}";
     };
 
     packages.${system} = {

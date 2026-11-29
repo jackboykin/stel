@@ -36,13 +36,8 @@ ZINK = "src/gallium/drivers/zink"
 VK_UTIL = "src/vulkan/util"
 
 
-def show(mesa, commit, path):
-    return subprocess.run(
-        ["git", "-C", str(mesa), "show", f"{commit}:{path}"],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
+def show(mesa, path):
+    return (mesa / path).read_text()
 
 
 def lines(text, span, path, sha):
@@ -66,7 +61,7 @@ def python_with_mako():
     return ["uv", "run", "--quiet", "--no-project", "--with", "mako", "python3", "-B"]
 
 
-def generate(mesa, commit, tmp):
+def generate(mesa, tmp):
     """zink's and mesa's generated sources, made as mesa's meson does, in `tmp/gen`."""
     src = tmp / "src"
     src.mkdir()
@@ -81,7 +76,7 @@ def generate(mesa, commit, tmp):
         f"{VK_UTIL}/gen_enum_to_str.py",
         "src/vulkan/registry/vk.xml",
     ]:
-        (src / pathlib.Path(path).name).write_text(show(mesa, commit, path))
+        (src / pathlib.Path(path).name).write_text(show(mesa, path))
     gen = tmp / "gen"
     gen.mkdir()
     py, xml = python_with_mako(), src / "vk.xml"
@@ -158,28 +153,28 @@ def screen_fields(types_h, names):
     return [ln for ln in body if ln in picked]
 
 
-def paste_text(paste, mesa, commit, cache):
+def paste_text(paste, mesa, cache):
     path = paste["file"]
     if path not in cache:
-        cache[path] = show(mesa, commit, path)
+        cache[path] = show(mesa, path)
     a = paste["lines"][0]
     text = lines(cache[path], paste["lines"], path, paste["sha256"])
     return f'#line {a} "{pathlib.Path(path).name}"\n{text}'
 
 
-def assemble(pin, mesa, commit, tmp):
+def assemble(pin, mesa, tmp):
     """zink_screen.h (the cut-down screen) and zink_pasted.c (zink's
     functions and the steps), from the pinned ranges."""
     cache = {}
     part = {"header": [], "after_screen": [], "screen": []}
     stages = []
     for p in pin["paste"]:
-        text = paste_text(p, mesa, commit, cache)
+        text = paste_text(p, mesa, cache)
         if "stage" in p:
             stages.append((p, text))
         else:
             part[p["into"]].append(text)
-    fields = screen_fields(show(mesa, commit, f"{ZINK}/zink_types.h"), pin["screen"]["fields"])
+    fields = screen_fields(show(mesa, f"{ZINK}/zink_types.h"), pin["screen"]["fields"])
     (tmp / "zink_screen.h").write_text(
         "\n".join(
             [
@@ -231,13 +226,12 @@ def assemble(pin, mesa, commit, tmp):
 
 
 def build(pin, mesa, headers, tmp):
-    commit = pin["mesa"]["commit"]
-    gen = generate(mesa, commit, tmp)
-    assemble(pin, mesa, commit, tmp)
+    gen = generate(mesa, tmp)
+    assemble(pin, mesa, tmp)
     inc = tmp / "include"
     (inc / "vulkan").mkdir(parents=True)
     (inc / "vulkan/vk_android_native_buffer.h").write_text(
-        show(mesa, commit, "include/vulkan/vk_android_native_buffer.h")
+        show(mesa, "include/vulkan/vk_android_native_buffer.h")
     )
     (inc / "util").mkdir()
     for h in ("u_memory.h", "u_process.h", "macros.h"):
@@ -282,18 +276,19 @@ def main():
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    home = pathlib.Path.home() / ".cache/stel/ref"
     ap.add_argument(
         "--mesa",
         type=pathlib.Path,
-        default=home / "mesa",
-        help="a mesa clone holding the pinned commit",
+        default=os.environ.get("STEL_MESA"),
+        required="STEL_MESA" not in os.environ,
+        help="the pinned mesa tree (the dev shell's by default)",
     )
     ap.add_argument(
         "--headers",
         type=pathlib.Path,
-        default=home / "Vulkan-Headers",
-        help="Vulkan-Headers matching the pinned mesa's vk.xml",
+        default=os.environ.get("STEL_VULKAN_HEADERS"),
+        required="STEL_VULKAN_HEADERS" not in os.environ,
+        help="Vulkan-Headers matching the pinned mesa's vk.xml (the dev shell's by default)",
     )
     ap.add_argument(
         "--gbm", action="store_true", help="zink as gbm opens it (a drm fd), as kwin does"

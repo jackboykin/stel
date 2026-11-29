@@ -1,0 +1,8 @@
+# Pinned llama.cpp whose Vulkan shaders are one of the differential pass's
+# corpora. The dev shell fetches the directory under `sparse` and names the
+# tree `STEL_LLAMA`.
+
+repo = "https://github.com/ggml-org/llama.cpp.git"
+commit = "9c003a97ab34a69cc49243f9b02014038205ffae"
+sparse = ["ggml/src/ggml-vulkan"]
+hash = "sha256-Ey0TomhfdD10dM2oMd7/hastz6BCbAwtX396gjBhlQU="

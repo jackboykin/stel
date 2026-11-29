@@ -377,21 +377,6 @@ def rust_const_name(c_name: str) -> str:
     return c_name.upper()
 
 
-def verify_git_pin(linux_dir: pathlib.Path, pin: dict) -> None:
-    expected = pin["commit"]
-    res = subprocess.run(
-        ["git", "-C", str(linux_dir), "rev-parse", "HEAD"],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    actual = res.stdout.strip()
-    if actual != expected:
-        raise SystemExit(
-            f"Linux tree at {linux_dir} is at {actual}, expected pinned commit {expected} ({pin['tag']})"
-        )
-
-
 def instances(group: dict, env: Dict[str, int]) -> List[str]:
     """A block the header lists once per instance, `regHUBP0_...` then
     `regHUBP1_...`, whose group names instance 0's registers: how many
@@ -638,17 +623,12 @@ def main() -> int:
         "--linux",
         type=pathlib.Path,
         required=True,
-        help="Path to pinned Linux v7.3 checkout",
+        help="Path to the pinned Linux tree",
     )
     ap.add_argument(
         "--check",
         action="store_true",
         help="Verify generated files match disk without writing",
-    )
-    ap.add_argument(
-        "--skip-git-check",
-        action="store_true",
-        help="Skip verifying git HEAD against pin.toml",
     )
     args = ap.parse_args()
 
@@ -656,9 +636,6 @@ def main() -> int:
     repo_root = tool_dir.parent.parent
     pin = tomllib.loads((tool_dir / "pin.toml").read_text(encoding="utf-8"))
     manifest = json.loads((tool_dir / "manifest.json").read_text(encoding="utf-8"))
-
-    if not args.skip_git_check:
-        verify_git_pin(args.linux, pin)
 
     cache: Dict[str, Dict[str, int]] = {}
     mismatches: List[str] = []

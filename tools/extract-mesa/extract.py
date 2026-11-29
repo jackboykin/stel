@@ -264,7 +264,7 @@ def preamble(mesa, tool, spec, out):
         "",
     ]
     cmdbuf = (common / "ac_cmdbuf.c").read_text()
-    queue = git_show(mesa, "src/amd/vulkan/radv_queue.c")
+    queue = source(mesa, "src/amd/vulkan/radv_queue.c")
     bodies = "\n".join(
         [
             c_function((common / "ac_shader_util.c").read_text(), "ac_apply_cu_en"),
@@ -388,8 +388,7 @@ def python_with_yaml():
 
 def format_caps(mesa, tool, spec, out):
     """radv's gfx12 format support for the formats `format_defs.rs` lists,
-    run as mesa runs it. radv, the util and Vulkan helpers and mesa's
-    headers are outside the sparse checkout, so they come from its history."""
+    run as mesa runs it."""
     manifest = json.loads((tool / "manifest.json").read_text())
     asked = next(e for e in manifest["files"] if e["output"] == spec["formats_of"])
     names = asked["formats"]["vk_formats"]
@@ -398,23 +397,15 @@ def format_caps(mesa, tool, spec, out):
         tmp = pathlib.Path(tmp)
         tree = tmp / "mesa"
         tree.mkdir()
-        archive = subprocess.run(
-            [
-                "git",
-                "-C",
-                str(mesa),
-                "archive",
-                "HEAD",
-                "src/util",
-                "include",
-                "src/vulkan/util",
-                "src/c11",
-                "src/compiler/shader_enums.h",
-            ],
-            capture_output=True,
-            check=True,
-        ).stdout
-        subprocess.run(["tar", "-x", "-C", str(tree)], input=archive, check=True)
+        take(
+            mesa,
+            tree,
+            "src/util",
+            "include",
+            "src/vulkan/util",
+            "src/c11",
+            "src/compiler/shader_enums.h",
+        )
         fmt = tree / "src/util/format"
         # The format headers and table mesa's build generates
         # (src/util/format/meson.build), generated the same way.
@@ -434,12 +425,12 @@ def format_caps(mesa, tool, spec, out):
                 ).stdout
             )
         gen_amd_headers(mesa, tmp)
-        (tmp / "radv_formats.h").write_text(git_show(mesa, "src/amd/vulkan/radv_formats.h"))
+        (tmp / "radv_formats.h").write_text(source(mesa, "src/amd/vulkan/radv_formats.h"))
         table = (fmt / "u_format_table.c").read_text()
         uformat = (fmt / "u_format.c").read_text()
         vkf = (tree / "src/vulkan/util/vk_format.c").read_text()
         vku = (tree / "src/vulkan/util/vk_util.h").read_text()
-        radv = git_show(mesa, "src/amd/vulkan/radv_formats.c")
+        radv = source(mesa, "src/amd/vulkan/radv_formats.c")
         at = vku.index("#define VK_EXT_OFFSET")
         bodies = "\n".join(
             [
@@ -587,17 +578,14 @@ def state(mesa, tool, spec, out):
     gfx12 image limits, all as radv's own code gives them."""
     with tempfile.TemporaryDirectory(prefix="stel-state-") as tmp:
         tmp = pathlib.Path(tmp)
-        archive = subprocess.run(
-            ["git", "-C", str(mesa), "archive", "HEAD", "include"], capture_output=True, check=True
-        ).stdout
-        subprocess.run(["tar", "-x", "-C", str(tmp)], input=archive, check=True)
+        take(mesa, tmp, "include")
         header = (tmp / "include/vulkan/vulkan_core.h").read_text()
         gen_amd_headers(mesa, tmp)
-        (tmp / "radv_constants.h").write_text(git_show(mesa, "src/amd/vulkan/radv_constants.h"))
-        graphics = git_show(mesa, "src/amd/vulkan/radv_pipeline_graphics.h")
-        cmd = git_show(mesa, "src/amd/vulkan/radv_cmd_buffer.c")
-        pipeline = git_show(mesa, "src/amd/vulkan/radv_pipeline_graphics.c")
-        physical = git_show(mesa, "src/amd/vulkan/radv_physical_device.c")
+        (tmp / "radv_constants.h").write_text(source(mesa, "src/amd/vulkan/radv_constants.h"))
+        graphics = source(mesa, "src/amd/vulkan/radv_pipeline_graphics.h")
+        cmd = source(mesa, "src/amd/vulkan/radv_cmd_buffer.c")
+        pipeline = source(mesa, "src/amd/vulkan/radv_pipeline_graphics.c")
+        physical = source(mesa, "src/amd/vulkan/radv_physical_device.c")
         (tmp / "bodies.c").write_text(
             "\n".join(
                 [
@@ -745,10 +733,15 @@ def state(mesa, tool, spec, out):
         out.append("];")
 
 
-def git_show(mesa, path):
-    return subprocess.run(
-        ["git", "-C", str(mesa), "show", f"HEAD:{path}"], capture_output=True, text=True, check=True
-    ).stdout
+def source(mesa, path):
+    return (mesa / path).read_text()
+
+
+def take(mesa, to, *paths):
+    """Copies of `paths` under `to`, writable where the pinned tree is not."""
+    subprocess.run(
+        ["cp", "-r", "--parents", "--no-preserve=mode", *paths, str(to)], cwd=mesa, check=True
+    )
 
 
 def load_yaml(text):
@@ -764,19 +757,18 @@ def load_yaml(text):
 
 
 def formats(mesa, spec, out):
-    """Each Vulkan format's description, by mesa's own scripts: they live
-    outside the sparse checkout, so they are taken from its history."""
+    """Each Vulkan format's description, by mesa's own scripts."""
     vk_map = dict(
         re.findall(
             r"\[(VK_FORMAT_\w+)\] = (PIPE_FORMAT_\w+),",
-            git_show(mesa, "src/vulkan/util/vk_format.c"),
+            source(mesa, "src/vulkan/util/vk_format.c"),
         )
     )
     with tempfile.TemporaryDirectory(prefix="stel-formats-") as tmp:
         tmp = pathlib.Path(tmp)
-        (tmp / "u_format_parse.py").write_text(git_show(mesa, "src/util/format/u_format_parse.py"))
+        (tmp / "u_format_parse.py").write_text(source(mesa, "src/util/format/u_format_parse.py"))
         (tmp / "u_format.yaml").write_text("")
-        doc = load_yaml(git_show(mesa, "src/util/format/u_format.yaml"))
+        doc = load_yaml(source(mesa, "src/util/format/u_format.yaml"))
         yaml = types.ModuleType("yaml")
         yaml.load = lambda stream, Loader=None: doc
         yaml.SafeLoader = yaml.CSafeLoader = None
@@ -1204,19 +1196,11 @@ def generate(mesa, pin, entry, tool):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--mesa", type=pathlib.Path, required=True, help="pinned mesa checkout")
+    ap.add_argument("--mesa", type=pathlib.Path, required=True, help="the pinned mesa tree")
     ap.add_argument("--check", action="store_true")
     args = ap.parse_args()
     tool = pathlib.Path(__file__).resolve().parent
     pin = tomllib.loads((tool / "pin.toml").read_text())
-    head = subprocess.run(
-        ["git", "-C", str(args.mesa), "rev-parse", "HEAD"],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
-    if head != pin["commit"]:
-        raise SystemExit(f"{args.mesa} is at {head}, pinned {pin['commit']} ({pin['tag']})")
     manifest = json.loads((tool / "manifest.json").read_text())
     stale = []
     # Each file is generated apart, most of the time spent waiting on a

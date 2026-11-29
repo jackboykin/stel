@@ -421,7 +421,7 @@ def generate(headers: pathlib.Path, pin: dict, manifest: dict) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument(
-        "--headers", type=pathlib.Path, required=True, help="pinned Vulkan-Headers checkout"
+        "--headers", type=pathlib.Path, required=True, help="the pinned Vulkan-Headers tree"
     )
     ap.add_argument(
         "--check", action="store_true", help="verify the output matches the file on disk"
@@ -430,14 +430,6 @@ def main() -> int:
 
     tool = pathlib.Path(__file__).resolve().parent
     pin = tomllib.loads((tool / "pin.toml").read_text(encoding="utf-8"))
-    head = subprocess.run(
-        ["git", "-C", str(args.headers), "rev-parse", "HEAD"],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
-    if head != pin["commit"]:
-        raise SystemExit(f"{args.headers} is at {head}, pinned {pin['commit']} ({pin['tag']})")
     manifest = json.loads((tool / "manifest.json").read_text(encoding="utf-8"))
     out_path = tool.parent.parent / manifest["output"]
     content = generate(args.headers, pin, manifest)
