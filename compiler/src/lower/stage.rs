@@ -2,7 +2,8 @@ use alloc::vec::Vec;
 use alloc::{format, vec};
 
 use super::{
-    AddrExpr, LowerCtx, LoweredCompute, LoweredVal, Ptr, analyze, collect_referenced_ids, reach,
+    AddrExpr, LowerCtx, LoweredCompute, LoweredVal, Mem, Ptr, analyze, collect_referenced_ids,
+    reach,
 };
 use crate::ir::{BinOp, BlockId, CmpOp, Function, Op, Val, ValInfo};
 use crate::record::{
@@ -262,10 +263,9 @@ impl LowerCtx<'_> {
                         let coherent = dec.is_some_and(|d| d.coherent);
                         self.set_val(
                             gid,
-                            LoweredVal::Ptr(Ptr::Buffer {
-                                rsrc,
+                            LoweredVal::Ptr(Ptr::Mem {
+                                mem: Mem::Buffer { rsrc, coherent },
                                 offset: AddrExpr::Const(0),
-                                coherent,
                                 pointee_ty: pointee,
                             }),
                         );
@@ -292,7 +292,8 @@ impl LowerCtx<'_> {
                 spv::STORAGE_PUSHCONSTANT => {
                     self.set_val(
                         gid,
-                        LoweredVal::Ptr(Ptr::PushConst {
+                        LoweredVal::Ptr(Ptr::Mem {
+                            mem: Mem::PushConst,
                             offset: AddrExpr::Const(0),
                             pointee_ty: pointee,
                         }),
@@ -302,7 +303,8 @@ impl LowerCtx<'_> {
                     if let Some(off) = self.lds_offsets.get(gid as usize).copied().flatten() {
                         self.set_val(
                             gid,
-                            LoweredVal::Ptr(Ptr::Workgroup {
+                            LoweredVal::Ptr(Ptr::Mem {
+                                mem: Mem::Workgroup,
                                 offset: AddrExpr::Const(off),
                                 pointee_ty: pointee,
                             }),

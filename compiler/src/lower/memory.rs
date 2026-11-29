@@ -1,7 +1,7 @@
 use alloc::format;
 use alloc::vec::Vec;
 
-use super::{AddrExpr, LowerCtx, LoweredVal, Ptr, need_op, need_result};
+use super::{AddrExpr, LowerCtx, LoweredVal, Mem, Ptr, need_op, need_result};
 use crate::ir::{Bank, BinOp, BlockId, CmpOp, Op, Val, ValInfo};
 use crate::record::{BindingKind, CompileError, DESCRIPTOR_SLOT_BYTES, PushLoc};
 use crate::spirv::{SpvInst, SpvType};
@@ -52,11 +52,10 @@ impl LowerCtx<'_> {
         let member = need_op(&inst.operands, 1, "OpArrayLength")?;
         let (rsrc, block_ty) =
             match self.get_val(blk, need_op(&inst.operands, 0, "OpArrayLength")?)? {
-                LoweredVal::Ptr(Ptr::Buffer {
-                    rsrc,
+                LoweredVal::Ptr(Ptr::Mem {
+                    mem: Mem::Buffer { rsrc, .. },
                     offset: AddrExpr::Const(0),
                     pointee_ty,
-                    ..
                 }) => (rsrc, pointee_ty),
                 _ => {
                     return Err(CompileError::new(
@@ -324,39 +323,19 @@ impl LowerCtx<'_> {
                     pointee_ty,
                 })
             }
-            Ptr::Buffer {
-                rsrc,
+            Ptr::Mem {
+                mem,
                 mut offset,
-                coherent,
                 mut pointee_ty,
             } => {
                 for &idx_id in indices {
                     (offset, pointee_ty) = self.step_offset(blk, offset, pointee_ty, idx_id)?;
                 }
-                Ok(Ptr::Buffer {
-                    rsrc,
+                Ok(Ptr::Mem {
+                    mem,
                     offset,
-                    coherent,
                     pointee_ty,
                 })
-            }
-            Ptr::PushConst {
-                mut offset,
-                mut pointee_ty,
-            } => {
-                for &idx_id in indices {
-                    (offset, pointee_ty) = self.step_offset(blk, offset, pointee_ty, idx_id)?;
-                }
-                Ok(Ptr::PushConst { offset, pointee_ty })
-            }
-            Ptr::Workgroup {
-                mut offset,
-                mut pointee_ty,
-            } => {
-                for &idx_id in indices {
-                    (offset, pointee_ty) = self.step_offset(blk, offset, pointee_ty, idx_id)?;
-                }
-                Ok(Ptr::Workgroup { offset, pointee_ty })
             }
             Ptr::StageInput { vals, mut comp } => {
                 for &idx_id in indices {
@@ -639,7 +618,11 @@ impl LowerCtx<'_> {
                 }
                 Ok(LoweredVal::from_components(vs))
             }
-            Ptr::PushConst { offset, .. } => {
+            Ptr::Mem {
+                mem: Mem::PushConst,
+                offset,
+                ..
+            } => {
                 let const_off = match offset {
                     AddrExpr::Const(c) => c,
                     AddrExpr::Dyn(_, _) => {
@@ -699,10 +682,9 @@ impl LowerCtx<'_> {
                     LoweredVal::Vec(out)
                 })
             }
-            Ptr::Buffer {
-                rsrc,
+            Ptr::Mem {
+                mem: Mem::Buffer { rsrc, coherent },
                 offset,
-                coherent,
                 ..
             } => {
                 let (voff, imm_off) = self.split_buffer_addr(blk, offset);
@@ -730,7 +712,11 @@ impl LowerCtx<'_> {
                     Ok(LoweredVal::Vec(vs))
                 }
             }
-            Ptr::Workgroup { offset, .. } => {
+            Ptr::Mem {
+                mem: Mem::Workgroup,
+                offset,
+                ..
+            } => {
                 let (vaddr, imm_off) = self.split_ds_addr(blk, offset);
                 let loaded = self.func.emit(
                     blk,
@@ -803,10 +789,9 @@ impl LowerCtx<'_> {
                 }
                 Ok(())
             }
-            Ptr::Buffer {
-                rsrc,
+            Ptr::Mem {
+                mem: Mem::Buffer { rsrc, coherent },
                 offset,
-                coherent,
                 ..
             } => {
                 let (voff, imm_off) = self.split_buffer_addr(blk, offset);
@@ -833,7 +818,11 @@ impl LowerCtx<'_> {
                 );
                 Ok(())
             }
-            Ptr::Workgroup { offset, .. } => {
+            Ptr::Mem {
+                mem: Mem::Workgroup,
+                offset,
+                ..
+            } => {
                 let (vaddr, imm_off) = self.split_ds_addr(blk, offset);
                 let vcomps: Vec<Val> = comps
                     .into_iter()
@@ -856,7 +845,10 @@ impl LowerCtx<'_> {
                 );
                 Ok(())
             }
-            Ptr::PushConst { .. }
+            Ptr::Mem {
+                mem: Mem::PushConst,
+                ..
+            }
             | Ptr::Builtin { .. }
             | Ptr::Image { .. }
             | Ptr::Sampler(_)

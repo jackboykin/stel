@@ -35,11 +35,9 @@ enum LoweredVal {
 
 #[derive(Debug, Clone)]
 enum Ptr {
-    /// Storage or uniform buffer: `(rsrc_s4, byte_offset_val, coherent)`.
-    Buffer {
-        rsrc: Val,
+    Mem {
+        mem: Mem,
         offset: AddrExpr,
-        coherent: bool,
         pointee_ty: u32,
     },
     Image {
@@ -49,14 +47,6 @@ enum Ptr {
         coherent: bool,
     },
     Sampler(Val),
-    PushConst {
-        offset: AddrExpr,
-        pointee_ty: u32,
-    },
-    Workgroup {
-        offset: AddrExpr,
-        pointee_ty: u32,
-    },
     LocalVar {
         slot: usize,
         base: usize,
@@ -88,6 +78,13 @@ enum Ptr {
         idx: Option<Val>,
         comp: Option<usize>,
     },
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Mem {
+    Buffer { rsrc: Val, coherent: bool },
+    PushConst,
+    Workgroup,
 }
 
 pub struct LoweredCompute {
