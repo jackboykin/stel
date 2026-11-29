@@ -730,8 +730,6 @@ dEQP-VK.spirv_assembly.instruction.compute.opquantize_vec4.flush_to_zero,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opquantize_vec4.infinities,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opquantize_vec4.propagated_nans,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opquantize_vec4.rounded,Fail
-dEQP-VK.spirv_assembly.instruction.compute.opsmod.all,Fail
-dEQP-VK.spirv_assembly.instruction.compute.opsmod.positive,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opspecconstantop.bitwiseand,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opspecconstantop.bitwiseor,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opspecconstantop.bitwisexor,Fail
@@ -765,8 +763,6 @@ dEQP-VK.spirv_assembly.instruction.compute.opspecconstantop.ulessthanequal,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opspecconstantop.ulessthan,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opspecconstantop.umod,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opspecconstantop.vector_related,Fail
-dEQP-VK.spirv_assembly.instruction.compute.opsrem.all,Fail
-dEQP-VK.spirv_assembly.instruction.compute.opsrem.positive,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opundef.array,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opundef.image,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opundef.matrix,Fail
@@ -790,7 +786,6 @@ dEQP-VK.spirv_assembly.instruction.compute.signed_op.int_atomicumax,Fail
 dEQP-VK.spirv_assembly.instruction.compute.signed_op.int_atomicumin,Fail
 dEQP-VK.spirv_assembly.instruction.compute.signed_op.uint_atomicsmax,Fail
 dEQP-VK.spirv_assembly.instruction.compute.signed_op.uint_atomicsmin,Fail
-dEQP-VK.spirv_assembly.instruction.compute.signed_op.uint_sdiv,Fail
 dEQP-VK.spirv_assembly.instruction.compute.signed_op.uint_smulextended,Fail
 dEQP-VK.spirv_assembly.instruction.compute.spirv_ids_abuse.lots_ids,Fail
 dEQP-VK.spirv_assembly.instruction.compute.spirv_ids_abuse.sparse_ids,Fail

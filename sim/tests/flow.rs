@@ -248,3 +248,30 @@ fn pointers_made_in_a_loop_lanes_leave_apart_are_used_after_it() {
         s.wrapping_add(40).wrapping_add(first)
     });
 }
+
+#[test]
+fn operations_built_of_others() {
+    check("ops", [0, 0], |x| {
+        let (s, d) = (x as i32, ((x >> 16) as i32 - 0x7fff) | 1);
+        let f = |at: u32| ((x >> at) & 7) as f32;
+        let dot = f(0) * f(9) + f(3) * 2.0 + f(6) * f(12);
+        let b = [x & 1 != 0, x & 2 != 0, x & 4 != 0];
+        let q = (((x >> 20) & 3) as f32 - 1.0) / ((x >> 22) & 1) as f32;
+        let flags = [
+            b.contains(&true),
+            !b.contains(&false),
+            q.is_nan(),
+            q.is_infinite(),
+        ];
+        let flags = (8..)
+            .zip(flags)
+            .fold(0, |r, (at, on)| r | (on as u32) << at);
+        let rem = s % d;
+        let modulo = if rem != 0 && (rem ^ d) < 0 {
+            rem + d
+        } else {
+            rem
+        };
+        (dot as u32 | flags) ^ ((s / d) as u32).wrapping_mul(0x9e37_79b9) ^ ((modulo as u32) << 12)
+    });
+}

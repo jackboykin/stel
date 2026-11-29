@@ -161,6 +161,32 @@ impl LowerCtx<'_> {
                 let qb = self.bin(blk, V, BinOp::Mul, q, b);
                 self.bin(blk, V, BinOp::Sub, a, qb)
             }
+            spv::OPSDIV | spv::OPSREM | spv::OPSMOD => {
+                let top = self.emit_const_s(blk, 31);
+                let sa = self.bin(blk, V, BinOp::Ashr, a, top);
+                let sb = self.bin(blk, V, BinOp::Ashr, b, top);
+                let ua = self.negated_where(blk, a, sa);
+                let ub = self.negated_where(blk, b, sb);
+                let q = self.lower_bin_elem(blk, spv::OPUDIV, ua, ub)?;
+                if op == spv::OPSDIV {
+                    let differ = self.bin(blk, V, BinOp::Xor, sa, sb);
+                    return Ok(self.negated_where(blk, q, differ));
+                }
+                let qb = self.bin(blk, V, BinOp::Mul, q, ub);
+                let left = self.bin(blk, V, BinOp::Sub, ua, qb);
+                let rem = self.negated_where(blk, left, sa);
+                if op == spv::OPSREM {
+                    return Ok(rem);
+                }
+                let zero = self.emit_const_s(blk, 0);
+                let signs = self.bin(blk, V, BinOp::Xor, rem, b);
+                let cmp = |c, x| Op::Cmp(c, x, zero);
+                let some = self.func.emit(blk, ValInfo::VCC, cmp(CmpOp::NeU32, rem));
+                let differ = self.func.emit(blk, ValInfo::VCC, cmp(CmpOp::LtI32, signs));
+                let moves = self.bin(blk, ValInfo::VCC, BinOp::And, some, differ);
+                let moved = self.bin(blk, V, BinOp::Add, rem, b);
+                self.select(blk, V, moves, moved, rem)
+            }
             _ => match (int_cmp, float_cmp) {
                 (Some(c), _) if !div => self.func.emit(blk, ValInfo::SCC, Op::Cmp(c, a, b)),
                 (Some(c), _) | (None, Some(c)) => {
@@ -176,6 +202,11 @@ impl LowerCtx<'_> {
         Ok(res)
     }
 
+    fn negated_where(&mut self, blk: BlockId, x: Val, sign: Val) -> Val {
+        let flipped = self.bin(blk, ValInfo::V1, BinOp::Xor, x, sign);
+        self.bin(blk, ValInfo::V1, BinOp::Sub, flipped, sign)
+    }
+
     pub(super) fn lower_alu(
         &mut self,
         blk: BlockId,
@@ -184,6 +215,51 @@ impl LowerCtx<'_> {
     ) -> Result<LoweredVal, CompileError> {
         const V: ValInfo = ValInfo::V1;
         match op {
+            spv::OPDOT => {
+                let a = self.get_val(blk, need_op(operands, 0, "OpDot")?)?;
+                let b = self.get_val(blk, need_op(operands, 1, "OpDot")?)?;
+                let pairs = a.as_components()?.into_iter().zip(b.as_components()?);
+                let mut sum = None;
+                for (x, y) in pairs {
+                    let product = self.bin(blk, V, BinOp::MulF, x, y);
+                    sum = Some(match sum {
+                        Some(sum) => self.bin(blk, V, BinOp::AddF, sum, product),
+                        None => product,
+                    });
+                }
+                let sum = sum.ok_or_else(|| CompileError::new("OpDot of no components"))?;
+                Ok(LoweredVal::Scalar(sum))
+            }
+            spv::OPANY | spv::OPALL => {
+                let join = if op == spv::OPANY {
+                    spv::OPLOGICALOR
+                } else {
+                    spv::OPLOGICALAND
+                };
+                let x = self.get_val(blk, need_op(operands, 0, "OpAny or OpAll")?)?;
+                let mut rest = x.as_components()?.into_iter();
+                let first = rest
+                    .next()
+                    .ok_or_else(|| CompileError::new("OpAny or OpAll of no components"))?;
+                let all =
+                    rest.try_fold(first, |so_far, c| self.lower_bin_elem(blk, join, so_far, c))?;
+                Ok(LoweredVal::Scalar(all))
+            }
+            spv::OPISNAN | spv::OPISINF => {
+                let x = self.get_val(blk, need_op(operands, 0, "OpIsNan or OpIsInf")?)?;
+                let mut out = Vec::new();
+                for x in x.as_components()? {
+                    let cmp = if op == spv::OPISNAN {
+                        Op::Cmp(CmpOp::UnordNeF32, x, x)
+                    } else {
+                        let size = self.un(blk, V, UnOp::AbsF, x);
+                        let infinity = self.emit_const_s(blk, f32::INFINITY.to_bits());
+                        Op::Cmp(CmpOp::EqF32, size, infinity)
+                    };
+                    out.push(self.func.emit(blk, ValInfo::VCC, cmp));
+                }
+                Ok(LoweredVal::from_components(out))
+            }
             spv::OPSNEGATE
             | spv::OPFNEGATE
             | spv::OPNOT
