@@ -691,6 +691,9 @@ impl OracleState {
     /// generator 0 if it is lit.
     pub(super) fn wait(&mut self, us: u64) {
         self.scan(us);
+        if self.aux_replying {
+            self.aux_tick();
+        }
         if self.hpd_filtering {
             self.hpd_tick();
         }

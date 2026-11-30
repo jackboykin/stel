@@ -22,6 +22,7 @@ pub struct Sink {
     pub most: usize,
     pub nacks: u32,
     pub lost: u32,
+    pub garbled: u32,
     pub seen: Vec<Vec<u8>>,
     pub waited_us: u64,
     deferred: u32,
@@ -205,6 +206,10 @@ impl Channel for Sink {
         let mut wire = header[..len].to_vec();
         wire.extend_from_slice(request.write);
         let reply = self.answer(&wire).ok_or(Fault::NoReply)?;
+        if self.garbled > 0 {
+            self.garbled -= 1;
+            return Err(Fault::Garbled);
+        }
         let (&code, bytes) = reply.split_first().ok_or(Fault::Garbled)?;
         let got = bytes.len().min(MAX_DATA);
         data[..got].copy_from_slice(&bytes[..got]);

@@ -145,6 +145,7 @@ struct OracleState {
     aux: [aux::Line; aux::LINES],
     hpd: [hpd::Detector; hpd::DETECTORS],
     hpd_filtering: bool,
+    aux_replying: bool,
     rom_at: u32,
     rlc_autoload_triggered: bool,
     rlc_autoloaded: bool,
@@ -314,6 +315,7 @@ impl Default for OracleState {
             aux: Default::default(),
             hpd: Default::default(),
             hpd_filtering: false,
+            aux_replying: false,
             rom_at: 0,
             rlc_autoload_triggered: false,
             rlc_autoloaded: false,
@@ -661,6 +663,10 @@ impl MockPlatform {
             dcn::HPD0_DC_HPD_INT_STATUS.after(u32::from(detector) * dcn::HPD_INSTANCE_DWORDS);
         self.display_reg(status, |word| sense.set(word, sink.is_some().into()));
         self.state.borrow_mut().aux[line].sink = sink;
+    }
+
+    pub fn aux_resets(&self, line: usize) -> u32 {
+        self.state.borrow().aux[line].resets
     }
 
     pub fn sink(&self, line: usize) -> Option<sink::Sink> {

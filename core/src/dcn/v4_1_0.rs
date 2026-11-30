@@ -1248,6 +1248,51 @@ mod tests {
     }
 
     #[test]
+    fn an_engine_is_reset_only_as_it_is_turned_on() {
+        for (read, resets) in [(DMU_WIPED, 1), (DMU_LIT, 0)] {
+            let (card, ips, connector) = plugged_into(read, Sink::monitor(vec![]));
+            Aux::open(&card, &ips, &connector).unwrap();
+            assert_eq!(card.aux_resets(connector.aux.into()), resets, "{read:.20}");
+        }
+    }
+
+    #[test]
+    fn a_sink_behind_the_engine_sees_what_it_would_asked_directly() {
+        let mut sink = Sink::monitor(Sink::edid_of(3));
+        (sink.most, sink.nacks, sink.lost, sink.garbled) = (7, 2, 1, 2);
+        fn read(aux: &mut impl Channel) -> ([u8; 12], [u8; 4 * BLOCK], Result<usize, Error>) {
+            let (mut caps, mut edid) = ([0; 12], [0; 4 * BLOCK]);
+            let len = dp::aux::read(aux, 0, &mut caps).and_then(|_| dp::edid::read(aux, &mut edid));
+            (caps, edid, len)
+        }
+        let mut direct = sink.clone();
+        let asked = read(&mut direct);
+        let (card, ips, connector) = plugged_into(DMU_WIPED, sink);
+        let through = read(&mut Aux::open(&card, &ips, &connector).unwrap());
+        assert_eq!(through, asked);
+        assert_eq!(asked.2, Ok(3 * BLOCK));
+        let behind = card.sink(connector.aux.into()).unwrap();
+        assert_eq!(behind.seen, direct.seen);
+        assert_eq!(behind.waited_us, direct.waited_us);
+        assert!(direct.waited_us > 0);
+    }
+
+    #[test]
+    fn an_engine_that_never_finishes_has_no_reply() {
+        let (card, ips, connector) = plugged_into(DMU_WIPED, Sink::monitor(vec![]));
+        let mut aux = Aux::open(&card, &ips, &connector).unwrap();
+        let control = AUX.nth(r::DP_AUX0_AUX_CONTROL, connector.aux);
+        card.display_reg(control, |word| {
+            field_set(word, r::DP_AUX0_AUX_CONTROL_AUX_EN, 0)
+        });
+        let silent = dp::aux::read(&mut aux, 0, &mut [0; 1]).unwrap_err();
+        assert_eq!(
+            (silent.kind, silent.what),
+            (ErrorKind::AuxFailed, "sink did not reply to an aux request")
+        );
+    }
+
+    #[test]
     fn a_sink_whose_hot_plug_line_drops_is_not_asked_again() {
         let (card, ips, connector) = plugged_into(DMU_WIPED, Sink::monitor(vec![]));
         let detector = HPD.nth(r::HPD0_DC_HPD_INT_STATUS, connector.hpd);

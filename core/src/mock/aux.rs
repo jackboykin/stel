@@ -6,6 +6,7 @@ use super::{BASE_DMU, OracleState};
 
 pub(super) const LINES: usize = dcn::DP_AUX_INSTANCES as usize;
 const BUFFER: usize = 32;
+const REPLY_US: u64 = 100;
 
 #[derive(Clone, Default)]
 pub(super) struct Line {
@@ -13,6 +14,10 @@ pub(super) struct Line {
     sent: [u8; BUFFER],
     got: [u8; BUFFER],
     index: usize,
+    replying: Option<(u32, u64)>,
+    replied_us: Option<u64>,
+    in_reset: bool,
+    pub(super) resets: u32,
 }
 
 const PADS: [(Reg, Field); LINES] = [
@@ -90,6 +95,9 @@ impl OracleState {
         let mut keep = val;
         if reg == dcn::DP_AUX0_AUX_CONTROL {
             let reset = field_get(val, dcn::DP_AUX0_AUX_CONTROL_AUX_RESET);
+            let engine = &mut self.aux[line];
+            engine.resets += u32::from(reset != 0 && !engine.in_reset);
+            engine.in_reset = reset != 0;
             keep = field_set(val, dcn::DP_AUX0_AUX_CONTROL_AUX_RESET_DONE, reset);
         } else if reg == dcn::DP_AUX0_AUX_ARB_CONTROL {
             let asked = field_get(val, dcn::DP_AUX0_AUX_ARB_CONTROL_AUX_SW_USE_AUX_REG_REQ);
@@ -117,7 +125,8 @@ impl OracleState {
             if field_get(val, go) != 0 {
                 let count = field_get(val, dcn::DP_AUX0_AUX_SW_CONTROL_AUX_SW_WR_BYTES);
                 if let Some(word) = self.aux_send(line, count as usize) {
-                    self.regs.insert(status, word);
+                    self.aux[line].replying = Some((word, self.scanned_us + REPLY_US));
+                    self.aux_replying = true;
                 }
             }
             keep = field_set(val, go, 0);
@@ -163,18 +172,51 @@ impl OracleState {
                 1,
             ));
         }
+        let now = self.scanned_us;
         let engine = &mut self.aux[line];
         let request = &engine.sent[..count.min(BUFFER)];
-        let Some(reply) = engine.sink.as_mut().and_then(|sink| sink.answer(request)) else {
+        let Some(sink) = engine.sink.as_mut() else {
             return Some(field_set(
                 done,
                 dcn::DP_AUX0_AUX_SW_STATUS_AUX_SW_RX_TIMEOUT,
                 1,
             ));
         };
+        sink.waited_us += engine.replied_us.map_or(0, |at| now - at);
+        let Some(reply) = sink.answer(request) else {
+            return Some(field_set(
+                done,
+                dcn::DP_AUX0_AUX_SW_STATUS_AUX_SW_RX_TIMEOUT,
+                1,
+            ));
+        };
+        let noise = sink.garbled > 0;
+        sink.garbled -= u32::from(noise);
         let len = reply.len().min(BUFFER);
         engine.got[..len].copy_from_slice(&reply[..len]);
         let count = dcn::DP_AUX0_AUX_SW_STATUS_AUX_SW_REPLY_BYTE_COUNT;
-        Some(field_set(done, count, len as u32))
+        let word = field_set(done, count, len as u32);
+        Some(field_set(
+            word,
+            dcn::DP_AUX0_AUX_SW_STATUS_AUX_SW_RX_RECV_INVALID_H,
+            noise.into(),
+        ))
+    }
+
+    pub(super) fn aux_tick(&mut self) {
+        let now = self.scanned_us;
+        self.aux_replying = false;
+        for line in 0..LINES {
+            let engine = &mut self.aux[line];
+            let Some((word, due)) = engine.replying else {
+                continue;
+            };
+            if due > now {
+                self.aux_replying = true;
+                continue;
+            }
+            (engine.replying, engine.replied_us) = (None, Some(due));
+            self.regs.insert(at(dcn::DP_AUX0_AUX_SW_STATUS, line), word);
+        }
     }
 }
