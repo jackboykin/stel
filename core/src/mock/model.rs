@@ -105,6 +105,11 @@ impl OracleState {
     }
 
     /// The card reads vram: the gpu, or a firmware.
+    pub(super) fn read_u8_vram(&self, off: u64) -> u8 {
+        self.staging.read(off, 1);
+        self.vram[off as usize]
+    }
+
     pub(super) fn read_u32_vram(&self, off: u64) -> u32 {
         self.staging.read(off, 4);
         self.cpu_u32_vram(off)
@@ -1163,16 +1168,16 @@ impl OracleState {
                     };
                     let fill = (control >> PACKET3_DMA_DATA_SRC_SEL_SHIFT) & 3 == 2;
                     let bytes = (dw6 & 0x3ff_ffff) as u64;
-                    for i in (0..bytes).step_by(4) {
-                        let w = if fill {
-                            src as u32
+                    for i in 0..bytes {
+                        let b = if fill {
+                            (src as u32).to_le_bytes()[(i % 4) as usize]
                         } else if let Some(off) = self.gpu_at(root, src + i, AMDGPU_PTE_READABLE) {
-                            self.read_u32_vram(off)
+                            self.read_u8_vram(off)
                         } else {
                             continue;
                         };
                         if let Some(off) = self.gpu_at(root, dst + i, AMDGPU_PTE_WRITEABLE) {
-                            self.write_u32_vram(off, w);
+                            self.vram[off as usize] = b;
                         }
                     }
                 }
