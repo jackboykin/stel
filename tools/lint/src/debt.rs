@@ -28,6 +28,7 @@ pub(crate) const UNSAFE: List = List {
     instead: "Decode the raw thing once in a file already on the list and pass safe values from there.",
 };
 pub(crate) const UNSAFE_FILES: &[&str] = &[
+    "conform/src/vk.rs",
     "core/src/device.rs",
     "core/src/iface.rs",
     "core/src/mes/v12_0.rs",
@@ -79,6 +80,8 @@ pub(crate) const OS: List = List {
     instead: "Take what is needed as an argument, or go through a file already on the list.",
 };
 pub(crate) const OS_FILES: &[&str] = &[
+    "conform/src/main.rs",
+    "conform/src/vk.rs",
     "core/src/mock.rs",
     "diff/src/case.rs",
     "diff/src/compare.rs",
