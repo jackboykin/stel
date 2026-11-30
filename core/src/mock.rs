@@ -1,4 +1,4 @@
-use std::alloc::{Layout, alloc_zeroed, dealloc};
+use std::alloc::Layout;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -1446,9 +1446,22 @@ impl Platform for MockPlatform {
     fn dma_alloc(&mut self, size: usize, align: usize) -> Result<DmaBuf, Error> {
         self.fault("dma_alloc", size as u64)?;
         let layout = Layout::from_size_align(size.max(4096), align.max(4096))
-            .map_err(|_| ErrorKind::InvalidArgument.at("mock dma layout", size, align))?;
-        let cpu_ptr = unsafe { alloc_zeroed(layout) };
-        if cpu_ptr.is_null() {
+            .ok()
+            .filter(|layout| layout.align() == 4096)
+            .ok_or(ErrorKind::InvalidArgument.at("mock dma layout", size, align))?;
+        // SAFETY: fresh anonymous pages, page aligned and zero, unmapped in
+        // `dma_free` by the size kept beside the address.
+        let cpu_ptr = unsafe {
+            mmap(
+                core::ptr::null_mut(),
+                layout.size(),
+                PROT_READ | PROT_WRITE,
+                MAP_PRIVATE | MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        if cpu_ptr as isize == -1 {
             return Err(ErrorKind::OutOfMemory.at("mock dma alloc", 0u8, size));
         }
         let mut st = self.state.borrow_mut();
@@ -1468,7 +1481,8 @@ impl Platform for MockPlatform {
         }
         let mut st = self.state.borrow_mut();
         match st.dma.remove(&buf.device_addr) {
-            Some(layout) => unsafe { dealloc(buf.cpu_ptr, layout) },
+            // SAFETY: mapped by `dma_alloc` at this size.
+            Some(layout) => unsafe { _ = munmap(buf.cpu_ptr.cast(), layout.size()) },
             None => st.dma_freed_dead = Some(buf.device_addr),
         }
     }
