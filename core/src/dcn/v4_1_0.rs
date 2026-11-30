@@ -252,6 +252,25 @@ pub(crate) fn connectors(
     })
 }
 
+pub(crate) fn plugged<P: Platform>(
+    p: &P,
+    ips: &IpTable,
+    connector: &Connector,
+) -> Result<bool, Error> {
+    let hpd = HPD
+        .index(connector.hpd.into())
+        .ok_or(ErrorKind::InvalidArgument.at(
+            "connector's hot plug detector",
+            connector.phy,
+            connector.hpd,
+        ))?;
+    let status = rreg32(
+        p,
+        ips.reg_offset(DMU_HWID, HPD.nth(r::HPD0_DC_HPD_INT_STATUS, hpd))?,
+    );
+    Ok(status != u32::MAX && field_get(status, r::HPD0_DC_HPD_INT_STATUS_DC_HPD_SENSE) != 0)
+}
+
 /// Pipe `pipe`'s copy of pipe 0's `reg`.
 fn on_pipe(reg: Reg, pipe: u8) -> Reg {
     HUBP.nth(reg, pipe)
@@ -817,6 +836,21 @@ mod tests {
         let vbios = Vbios::new(image).expect("the image is whole");
         connectors(&props.ips, &vbios, &mut props.connectors)?;
         Ok(props.connectors.as_slice().to_vec())
+    }
+
+    #[test]
+    fn a_connector_is_plugged_where_its_detector_senses_the_line_up() {
+        let plugged_on = |read: &str| {
+            let card = card_as(read);
+            let mut props = DeviceProps::new();
+            parse_discovery_binary(NAVI48_DISCOVERY, &mut props).expect("navi 48's table parses");
+            (connectors_of(NAVI48_VBIOS).unwrap().iter())
+                .map(|c| plugged(&card, &props.ips, c).unwrap())
+                .collect::<std::vec::Vec<_>>()
+        };
+        assert_eq!(plugged_on(DMU_LIT), [false, false, true, false]);
+        assert_eq!(plugged_on(DMU_WIPED), [false, false, true, false]);
+        assert_eq!(plugged_on(DMU_PHANTOM), [false; 4]);
     }
 
     #[test]

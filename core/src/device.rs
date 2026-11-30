@@ -393,6 +393,16 @@ impl<P: Platform> Device<P> {
             .ok_or(ErrorKind::InvalidArgument.at("irq handler live", 0u8, 0u8))
     }
 
+    pub fn plugged(&self, index: usize) -> Result<bool, Error> {
+        let connectors = self.props.connectors.as_slice();
+        let connector = connectors.get(index).ok_or(
+            ErrorKind::InvalidArgument
+                .at("connector index", 0u8, index)
+                .want(connectors.len()),
+        )?;
+        dcn4::plugged(&self.platform, &self.props.ips, connector)
+    }
+
     pub fn scan(&self) -> Option<Scan> {
         self.scan
     }

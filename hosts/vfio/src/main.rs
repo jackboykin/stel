@@ -111,6 +111,21 @@ fn run(args: Args) -> Result<(), String> {
         props.clocks.socclk.max_mhz,
         props.clocks.dpm_features_enabled,
     );
+    for (i, c) in props.connectors.as_slice().iter().enumerate() {
+        let plugged = card
+            .device()
+            .plugged(i)
+            .map_err(|e| format!("hot plug: {e}"))?;
+        println!(
+            "connector {i}: {:?} on phy {}, hot plug detector {}, aux line {}, up to {} MHz, {}",
+            c.kind,
+            (b'A' + c.phy) as char,
+            c.hpd,
+            c.aux,
+            c.max_mhz,
+            if plugged { "plugged" } else { "empty" },
+        );
+    }
     let lit = props.display;
     if lit.lit {
         let (t, s) = (lit.timing, lit.surface);
