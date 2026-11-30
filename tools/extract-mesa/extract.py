@@ -789,6 +789,19 @@ def load_yaml(text):
     )
 
 
+NUMBERS = ("Unorm", "Snorm", "Uscaled", "Sscaled", "Uint", "Sint", "Float", "Padding")
+
+
+def number(parse, c):
+    """How a stored channel holds its number; Vulkan has no fixed-point one."""
+    if c.type == parse.FIXED:
+        raise SystemExit("a fixed-point channel, which no Vulkan format has")
+    if c.type in (parse.UNSIGNED, parse.SIGNED):
+        n = 0 if c.norm else 4 if c.pure else 2
+        return NUMBERS[n + (c.type == parse.SIGNED)]
+    return "Float" if c.type == parse.FLOAT else "Padding"
+
+
 def formats(mesa, spec, out):
     """Each Vulkan format's description, by mesa's own scripts."""
     vk_map = dict(
@@ -824,13 +837,16 @@ def formats(mesa, spec, out):
     value = {e.name[len("GFX11_FORMAT_") :]: e.value for e in enum.entries}
     # A little-endian alias names the same format (`u_format.h` on our hosts).
     by_name = {n: f for f in pipe for n in (f.name, f.le_alias) if n}
+    used = {number(parse, c) for vk in spec["vk_formats"] for c in by_name[vk_map[vk]].le_channels}
     out += [
         "use super::vk_defs;",
         "",
         "/// A format as mesa describes it: the image format the texture unit",
         "/// reads it as, whether that holds only for buffers, the bytes and",
         "/// texels of one block, and where each of x, y, z and w comes from",
-        "/// (0 to 3: a stored channel; 4: zero; 5: one; 6: none).",
+        "/// (0 to 3: a stored channel; 4: zero; 5: one; 6: none), and the",
+        "/// stored channels from the texel's lowest bit up, each a number and",
+        "/// its bits (a channel of 0 bits is not stored).",
         "#[derive(Debug, Clone, Copy, PartialEq, Eq)]",
         "pub struct Format {",
         "    pub img: u32,",
@@ -840,6 +856,14 @@ def formats(mesa, spec, out):
         "    pub swizzle: [u8; 4],",
         "    pub srgb: bool,",
         "    pub depth_stencil: bool,",
+        "    pub channels: [(Number, u8); 4],",
+        "}",
+        "",
+        "/// How a stored channel holds its number: mesa's type, and whether it",
+        "/// is normalized or pure (an integer read as one); padding holds none.",
+        "#[derive(Debug, Clone, Copy, PartialEq, Eq)]",
+        "pub enum Number {",
+        *[f"    {n}," for n in NUMBERS if n in used],
         "}",
         "",
         "pub fn format(f: vk_defs::VkFormat) -> Option<Format> {",
@@ -858,7 +882,8 @@ def formats(mesa, spec, out):
             f"bytes: {pf.block_size() // 8}, block: ({pf.block_width}, {pf.block_height}), "
             f"swizzle: [{', '.join(str(x) for x in swz)}], "
             f"srgb: {'true' if pf.colorspace == parse.SRGB else 'false'}, "
-            f"depth_stencil: {'true' if pf.colorspace == parse.ZS else 'false'} }},"
+            f"depth_stencil: {'true' if pf.colorspace == parse.ZS else 'false'}, "
+            f"channels: [{', '.join(f'(Number::{number(parse, c)}, {c.size})' for c in pf.le_channels)}] }},"
         )
     out += ["        _ => return None,", "    })", "}"]
 

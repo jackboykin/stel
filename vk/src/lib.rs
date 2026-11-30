@@ -36,6 +36,7 @@ mod swapchain;
 mod sync;
 #[cfg(test)]
 mod testing;
+mod texel;
 mod vertex;
 mod view;
 mod wayland;

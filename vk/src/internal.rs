@@ -15,13 +15,14 @@ use super::handle::{handle, slice};
 use super::render::record_draw_on;
 use super::resource::{Buffer, Image};
 use super::shader::{ComputePipeline, GraphicsPipeline, emit_dispatch, upload_code};
+use super::texel::texel;
 use super::view::{ImageView, image_view, sampler};
 use super::vk_defs::{
     VK_COMPARE_OP_ALWAYS, VK_ERROR_FEATURE_NOT_PRESENT, VK_ERROR_FORMAT_NOT_SUPPORTED,
     VK_ERROR_UNKNOWN, VK_FILTER_LINEAR, VK_FILTER_NEAREST, VK_FORMAT_R8_UINT, VK_FORMAT_R16_UINT,
     VK_FORMAT_R32_UINT, VK_FORMAT_R32G32_UINT, VK_FORMAT_R32G32B32A32_UINT,
     VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_VIEW_TYPE_2D_ARRAY,
-    VK_REMAINING_ARRAY_LAYERS, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    VK_REMAINING_ARRAY_LAYERS, VK_REMAINING_MIP_LEVELS, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
     VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE, VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
     VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, VkBuffer, VkBufferImageCopy, VkClearAttachment,
     VkClearColorValue, VkClearDepthStencilValue, VkClearRect, VkCommandBuffer, VkFilter, VkFormat,
@@ -48,13 +49,14 @@ impl ClearSpec {
 /// `out_color = pc.color`.
 const CLEAR_VS: &[u8] = include_bytes!("../shaders/clear.vert.spv");
 const CLEAR_PS: &[u8] = include_bytes!("../shaders/clear.frag.spv");
-/// The copy family's shaders (`vk/shaders/*.comp`, compiled by glslang),
-/// in `Copy` order.
-const COPY_SHADERS: [&[u8]; 4] = [
+/// The copy family's shaders (`vk/shaders/*.comp`, compiled by
+/// `glslangValidator -V --target-env vulkan1.0`), in `Copy` order.
+const COPY_SHADERS: [&[u8]; 5] = [
     include_bytes!("../shaders/copy_btoi.spv"),
     include_bytes!("../shaders/copy_itob.spv"),
     include_bytes!("../shaders/copy_itoi.spv"),
     include_bytes!("../shaders/blit.spv"),
+    include_bytes!("../shaders/fill.spv"),
 ];
 
 fn clear_pipeline(dev: &Device) -> Result<*const GraphicsPipeline, VkResult> {
@@ -101,13 +103,14 @@ pub(crate) enum Copy {
     ImageToBuffer,
     ImageToImage,
     Blit,
+    Fill,
 }
 
-pub(crate) const COPIES: usize = 4;
+pub(crate) const COPIES: usize = 5;
 
 impl Copy {
     /// The set: the source then the destination, a blit's source a
-    /// combined image and sampler.
+    /// combined image and sampler, a fill's only the destination.
     fn layout(self) -> PipelineLayoutDesc {
         let binding = |binding, kind| BindingDesc {
             binding,
@@ -118,11 +121,17 @@ impl Copy {
             Copy::Blit => BindingKind::CombinedImageSampler,
             _ => BindingKind::SingleSlot,
         };
+        let bindings = match self {
+            Copy::Fill => vec![binding(0, BindingKind::SingleSlot)],
+            _ => vec![binding(0, src), binding(1, BindingKind::SingleSlot)],
+        };
         PipelineLayoutDesc {
-            sets: vec![SetLayoutDesc {
-                bindings: vec![binding(0, src), binding(1, BindingKind::SingleSlot)],
-            }],
-            push_bytes: if self == Copy::Blit { 40 } else { 32 },
+            sets: vec![SetLayoutDesc { bindings }],
+            push_bytes: match self {
+                Copy::Blit => 40,
+                Copy::Fill => 24,
+                _ => 32,
+            },
         }
     }
 }
@@ -358,7 +367,7 @@ fn subresource_view(
     if s.dim != Dim::D2 || s.samples != 1 || img.format.block != (1, 1) {
         return Err((
             VK_ERROR_FORMAT_NOT_SUPPORTED,
-            "copies take 2d single-sample uncompressed images",
+            "copies and clears take 2d single-sample uncompressed images",
         ));
     }
     if sub.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT != 0 {
@@ -708,14 +717,46 @@ pub(crate) unsafe extern "system" fn cmd_resolve_image(
 
 pub(crate) unsafe extern "system" fn cmd_clear_color_image(
     h: VkCommandBuffer,
-    _image: VkImage,
+    image: VkImage,
     _layout: VkImageLayout,
-    _color: *const VkClearColorValue,
-    _n: u32,
-    _ranges: *const VkImageSubresourceRange,
+    color: *const VkClearColorValue,
+    n: u32,
+    ranges: *const VkImageSubresourceRange,
 ) {
-    // SAFETY: this driver's command buffer.
-    unsafe { cb(h) }.fail(VK_ERROR_FEATURE_NOT_PRESENT, "clearing a colour image");
+    // SAFETY: this driver's objects; `ranges` holds `n`; each member of the
+    // value is its four words.
+    let (c, img, words, ranges) = unsafe {
+        (
+            cb(h),
+            handle::<Image>(image),
+            (*color).uint32,
+            slice(ranges, n),
+        )
+    };
+    let texel = texel(img.vk_format, words);
+    record_regions(c, ranges, |c, range| {
+        let s = img.layout.surface;
+        let format =
+            raw(s.bpe).ok_or((VK_ERROR_FORMAT_NOT_SUPPORTED, "no clear for the texel size"))?;
+        let texel = texel.ok_or((VK_ERROR_FORMAT_NOT_SUPPORTED, "clearing an unknown format"))?;
+        let levels = match range.levelCount {
+            VK_REMAINING_MIP_LEVELS => s.levels - range.baseMipLevel,
+            l => l,
+        };
+        for level in range.baseMipLevel..range.baseMipLevel + levels {
+            let sub = VkImageSubresourceLayers {
+                aspectMask: range.aspectMask,
+                mipLevel: level,
+                baseArrayLayer: range.baseArrayLayer,
+                layerCount: range.layerCount,
+            };
+            let (view, layers) = subresource_view(img, image, &sub, format)?;
+            let (w, h) = ((img.width >> level).max(1), (img.height >> level).max(1));
+            let push = [texel[0], texel[1], texel[2], texel[3], w, h];
+            dispatch_copy(c, Copy::Fill, &view.storage, &push, [w, h, layers])?;
+        }
+        Ok(())
+    });
 }
 
 pub(crate) unsafe extern "system" fn cmd_clear_depth_stencil_image(
@@ -749,6 +790,7 @@ mod tests {
             Copy::ImageToBuffer,
             Copy::ImageToImage,
             Copy::Blit,
+            Copy::Fill,
         ] {
             let cs = compile_compute(
                 &words(COPY_SHADERS[k as usize]),
