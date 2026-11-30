@@ -346,14 +346,22 @@ pub(crate) unsafe extern "system" fn end_command_buffer(h: VkCommandBuffer) -> V
 pub(crate) fn dump_ib(words: &[u32]) {
     use std::sync::atomic::{AtomicU32, Ordering};
     static SEQ: AtomicU32 = AtomicU32::new(0);
-    let Some(dir) = std::env::var_os("STEL_DUMP_IB") else {
+    dump("STEL_DUMP_IB", || {
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let bytes = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        vec![(format!("ib-{n}.bin"), bytes)]
+    });
+}
+
+pub(crate) fn dump(var: &str, made: impl FnOnce() -> Vec<(String, Vec<u8>)>) {
+    let Some(dir) = std::env::var_os(var) else {
         return;
     };
-    let n = SEQ.fetch_add(1, Ordering::Relaxed);
-    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-    let path = std::path::Path::new(&dir).join(format!("ib-{n}.bin"));
-    if let Err(e) = std::fs::write(&path, bytes) {
-        eprintln!("[stel-vk] dump {}: {e}", path.display());
+    for (name, bytes) in made() {
+        let path = std::path::Path::new(&dir).join(name);
+        if let Err(e) = std::fs::write(&path, bytes) {
+            eprintln!("[stel-vk] dump {}: {e}", path.display());
+        }
     }
 }
 

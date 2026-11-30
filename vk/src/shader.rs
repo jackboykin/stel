@@ -76,10 +76,42 @@ pub(crate) fn compile(
         ));
     }
     let desc = layout.to_compiler_desc();
+    dump_shader("compute", spirv, entry, spec, &desc);
     compile_compute(spirv, entry, spec, &desc).map_err(|e| {
         eprintln!("[stel-vk] compiler: {e}");
         ErrorKind::Unsupported.at("compiling compute shader", 0u8, 0u8)
     })
+}
+
+fn dump_shader(stage: &str, spirv: &[u32], entry: &str, spec: &Spec, layout: &PipelineLayoutDesc) {
+    super::cmd::dump("STEL_DUMP_SHADERS", || {
+        let mut case = format!("stage {stage}\nentry {entry}\npush {}\n", layout.push_bytes);
+        for set in &layout.sets {
+            case += "set\n";
+            for b in &set.bindings {
+                case += &format!("binding {} {:?} {}\n", b.binding, b.kind, b.count);
+            }
+        }
+        for e in spec.entries {
+            case += &format!("spec {} {} {}\n", e.id, e.offset, e.size);
+        }
+        if !spec.data.is_empty() {
+            case += "data ";
+            for b in spec.data {
+                case += &format!("{b:02x}");
+            }
+            case += "\n";
+        }
+        let spv: Vec<u8> = spirv.iter().flat_map(|w| w.to_le_bytes()).collect();
+        // FNV-1a.
+        let hash = (spv.iter().chain(case.as_bytes())).fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| {
+            (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+        });
+        vec![
+            (format!("{hash:016x}.spv"), spv),
+            (format!("{hash:016x}.case"), case.into_bytes()),
+        ]
+    });
 }
 
 pub(crate) fn upload_code(dev: &Device, code: &[u32]) -> Result<Chunk, VkResult> {
@@ -366,6 +398,13 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
                 entries: &entries,
                 data,
             };
+            dump_shader(
+                "vertex",
+                stage_spirv(vs_stage),
+                vs_entry,
+                &spec,
+                &layout_desc,
+            );
             let vs = match compile_vertex(stage_spirv(vs_stage), vs_entry, &spec, &layout_desc) {
                 Ok(s) => s,
                 Err(e) => {
@@ -383,6 +422,7 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
                         entries: &entries,
                         data,
                     };
+                    dump_shader("pixel", stage_spirv(s), ps_entry, &spec, &layout_desc);
                     match compile_pixel(stage_spirv(s), ps_entry, &spec, &layout_desc) {
                         Ok(s) => s,
                         Err(e) => {
