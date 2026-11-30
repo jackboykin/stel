@@ -52,6 +52,7 @@ object|gate|nix build .#module.obj --out-link $O/module && cargo lint object $O/
 extract|gate|$regs & r=\$!; $mesa & m=\$!; $vk & v=\$!; $spirv & s=\$!; $isa & i=\$!; $discovery; d=\$?; wait \$r && wait \$m && wait \$v && wait \$s && wait \$i && [ \$d = 0 ]
 proofs|gate|proofs/extract.sh --check && proofs/build.sh
 cts|gate|tools/cts/run
+conform|gate|cargo build --quiet --profile suite --package stel-mock && STEL_UNPROVEN=1 cargo run --quiet --package stel-conform -- --icd target/suite/libstel_mock.so --seeds 2000 --out $O/conform
 seeds||STEL_SEEDS=\${1:-40000} cargo test --package stel-core every_seed
 faults||STEL_SEEDS=\${1:-8} STEL_FAULTS_EVERY=1 cargo test --package stel-core each_failure
 seams||STEL_SEEDS=\${1:-32} cargo test --release --package stel-core each_kind_of_write -- --nocapture
