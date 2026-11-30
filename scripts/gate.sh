@@ -28,8 +28,9 @@ mkdir -p $O
 arm64="RUSTC_BOOTSTRAP=1 RUSTFLAGS=-Dwarnings __CARGO_TESTS_ONLY_SRC_ROOT=${RUST_LIB_SRC:-} cargo check -Zbuild-std"
 # Every shell file: the ones shfmt knows by name or first line, and the guest's, which busybox runs.
 shell='$(git ls-files | xargs shfmt -f) $(git ls-files scripts/guest)'
-# Every C file, listed when the step runs: a list written out here would break the table's lines.
+# Every C and nix file, listed when the step runs: a list written out here would break the table's lines.
 c='$(git ls-files "*.c" "*.h" "*.cpp")'
+nix='$(git ls-files "*.nix")'
 # A test past `warn,fail` milliseconds is named, past `fail` fails.
 timed="RUSTC_BOOTSTRAP=1 RUST_TEST_TIME_UNIT=1000,3000 RUST_TEST_TIME_INTEGRATION=1000,3000 RUST_TEST_TIME_DOCTEST=1000,3000"
 # The extractors read apart and take seconds each, so they run side by side.
@@ -43,7 +44,7 @@ discovery="cc -std=c11 -Wall -Werror -I \$STEL_LINUX/drivers/gpu/drm/amd/include
 # name | in the gate | command
 steps() {
   cat << E
-fmt|gate|cargo fmt --all --check && ruff format --check . && shfmt -i 2 -sr -d $shell && alejandra --quiet --check $(git ls-files '*.nix') && clang-format --dry-run --Werror $c
+fmt|gate|cargo fmt --all --check && ruff format --check . && shfmt -i 2 -sr -d $shell && alejandra --quiet --check $nix && clang-format --dry-run --Werror $c
 lint|gate|cargo lint
 check|gate|cargo check --workspace --all-targets && $arm64=core,alloc --target aarch64-unknown-none -p stel-core -p stel-compiler -p stel-sim && $arm64=std --target aarch64-unknown-linux-gnu -p stel-compiler -p stel-vk
 clippy|gate|cargo clippy --workspace --all-targets -- -D warnings
