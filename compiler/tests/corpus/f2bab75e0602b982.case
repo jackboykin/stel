@@ -1,0 +1,12 @@
+stage pixel
+entry main
+push 52
+set
+binding 0 SingleSlot 1
+binding 1 SingleSlot 1
+binding 2 SingleSlot 1
+binding 3 SingleSlot 1
+binding 4 SingleSlot 1
+set
+set
+binding 128 CombinedImageSampler 1

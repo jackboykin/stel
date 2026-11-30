@@ -4,6 +4,8 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+#[cfg(test)]
+mod corpus;
 pub mod gfx12;
 pub mod ir;
 pub mod lower;

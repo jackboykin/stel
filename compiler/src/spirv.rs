@@ -1303,7 +1303,11 @@ fn apply_decoration(dec: &mut Decorations, kind: u32, args: &[u32]) {
     }
 }
 
-fn decode_fn_inst(op: u16, shape: OpShape, ops: &[u32]) -> Result<SpvInst, CompileError> {
+pub(crate) fn decode_fn_inst(
+    op: u16,
+    shape: OpShape,
+    ops: &[u32],
+) -> Result<SpvInst, CompileError> {
     let mut idx = 0usize;
     let ty = if shape.has_type {
         let t = *ops
