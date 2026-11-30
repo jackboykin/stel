@@ -26,6 +26,7 @@
 #include <drm/drm_debugfs_crc.h>
 #include <drm/drm_drv.h>
 #include <drm/drm_dumb_buffers.h>
+#include <drm/drm_edid.h>
 #include <drm/drm_file.h>
 #include <drm/drm_fourcc.h>
 #include <drm/drm_framebuffer.h>
@@ -747,16 +748,44 @@ static void stel_fill_mode(const struct stel_mode *m, struct drm_display_mode *d
 	drm_mode_set_crtcinfo(d, 0);
 }
 
+static void stel_timing_of(const struct drm_display_mode *d, struct stel_mode *m)
+{
+	*m = (struct stel_mode){
+		.clock_khz = d->clock,
+		.hdisplay = d->hdisplay,
+		.hsync_start = d->hsync_start,
+		.hsync_end = d->hsync_end,
+		.htotal = d->htotal,
+		.vdisplay = d->vdisplay,
+		.vsync_start = d->vsync_start,
+		.vsync_end = d->vsync_end,
+		.vtotal = d->vtotal,
+		.hsync_low = d->flags & DRM_MODE_FLAG_NHSYNC,
+		.vsync_low = d->flags & DRM_MODE_FLAG_NVSYNC,
+	};
+}
+
+static enum drm_mode_status stel_mode_valid(struct stel_device *sd,
+					    const struct drm_display_mode *mode)
+{
+	struct drm_display_mode live = {};
+	struct stel_mode m;
+
+	stel_fill_mode(&sd->mode, &live);
+	if (drm_mode_match(&live, mode, DRM_MODE_MATCH_TIMINGS | DRM_MODE_MATCH_FLAGS))
+		return MODE_OK;
+	if (mode->flags & (DRM_MODE_FLAG_INTERLACE | DRM_MODE_FLAG_DBLSCAN | DRM_MODE_FLAG_DBLCLK))
+		return MODE_NO_INTERLACE;
+	stel_timing_of(mode, &m);
+	return stel_card_takes(sd->card, &m) ? MODE_BAD : MODE_OK;
+}
+
 static enum drm_mode_status stel_crtc_mode_valid(struct drm_crtc *crtc,
 						 const struct drm_display_mode *mode)
 {
-	struct drm_display_mode live = {};
-
-	stel_fill_mode(&to_sd(crtc->dev)->mode, &live);
-	return drm_mode_match(&live, mode, DRM_MODE_MATCH_TIMINGS) ? MODE_OK : MODE_BAD;
+	return stel_mode_valid(to_sd(crtc->dev), mode);
 }
 
-/* The pipe is never reprogrammed: a modeset must ask for what it already is. */
 static int stel_crtc_atomic_check(struct drm_crtc *crtc, struct drm_atomic_commit *state)
 {
 	struct drm_crtc_state *cs = drm_atomic_get_new_crtc_state(state, crtc);
@@ -820,8 +849,38 @@ static void stel_crtc_atomic_flush(struct drm_crtc *crtc, struct drm_atomic_comm
 	}
 }
 
+static irqreturn_t stel_irq(int irq, void *arg);
+
+/*
+ * The interrupt is held off while the card rewrites the scan it hears the
+ * display by, and what came meanwhile is heard after, of the new one.
+ */
+static void stel_retime(struct stel_device *sd, const struct drm_display_mode *mode)
+{
+	struct stel_mode m;
+	int r;
+
+	stel_timing_of(mode, &m);
+	disable_irq(sd->irq);
+	r = stel_card_retime(sd->card, &m);
+	stel_irq(sd->irq, sd);
+	enable_irq(sd->irq);
+	if (r)
+		drm_err(&sd->drm, "stel: retime to " DRM_MODE_FMT " failed: %d\n",
+			DRM_MODE_ARG(mode), r);
+	if (stel_card_mode(sd->card, &sd->mode))
+		drm_err(&sd->drm, "stel: nothing lit after a retime\n");
+}
+
 static void stel_crtc_atomic_enable(struct drm_crtc *crtc, struct drm_atomic_commit *state)
 {
+	struct drm_crtc_state *cs = drm_atomic_get_new_crtc_state(state, crtc);
+	struct stel_device *sd = to_sd(crtc->dev);
+	struct drm_display_mode live = {};
+
+	stel_fill_mode(&sd->mode, &live);
+	if (!drm_mode_match(&live, &cs->mode, DRM_MODE_MATCH_TIMINGS | DRM_MODE_MATCH_FLAGS))
+		stel_retime(sd, &cs->mode);
 	drm_crtc_vblank_on(crtc);
 }
 
@@ -952,19 +1011,46 @@ static const struct drm_crtc_funcs stel_crtc_funcs = {
 	.get_crc_sources = stel_crtc_get_crc_sources,
 };
 
+#define STEL_EDID_BYTES (256 * EDID_LENGTH)
+
 static int stel_connector_get_modes(struct drm_connector *connector)
 {
-	struct drm_display_mode *d = drm_mode_create(connector->dev);
+	struct stel_device *sd = to_sd(connector->dev);
+	const struct drm_edid *edid = NULL;
+	struct drm_display_mode *d;
+	int count, n;
+	u8 *buf;
 
+	buf = kvmalloc(STEL_EDID_BYTES, GFP_KERNEL);
+	n = buf ? stel_card_edid(sd->card, buf, STEL_EDID_BYTES) : -ENOMEM;
+	if (n > 0)
+		edid = drm_edid_alloc(buf, n);
+	else
+		drm_warn(&sd->drm, "stel: the monitor's edid unread: %d\n", n);
+	kvfree(buf);
+	drm_edid_connector_update(connector, edid);
+	count = drm_edid_connector_add_modes(connector);
+	drm_edid_free(edid);
+
+	d = drm_mode_create(connector->dev);
 	if (!d)
-		return 0;
-	stel_fill_mode(&to_sd(connector->dev)->mode, d);
+		return count;
+	stel_fill_mode(&sd->mode, d);
+	if (count)
+		d->type &= ~DRM_MODE_TYPE_PREFERRED;
 	drm_mode_probed_add(connector, d);
-	return 1;
+	return count + 1;
+}
+
+static enum drm_mode_status stel_connector_mode_valid(struct drm_connector *connector,
+						      const struct drm_display_mode *mode)
+{
+	return stel_mode_valid(to_sd(connector->dev), mode);
 }
 
 static const struct drm_connector_helper_funcs stel_connector_helper_funcs = {
 	.get_modes = stel_connector_get_modes,
+	.mode_valid = stel_connector_mode_valid,
 };
 
 static const struct drm_connector_funcs stel_connector_funcs = {

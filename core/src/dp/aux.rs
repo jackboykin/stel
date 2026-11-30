@@ -109,7 +109,7 @@ fn stalled<C: Channel>(
     what: &'static str,
     request: &Request<'_>,
 ) -> Result<(), Error> {
-    *stalls += 1;
+    *stalls = stalls.saturating_add(1);
     if *stalls >= TRIES {
         return Err(failed(what, request));
     }

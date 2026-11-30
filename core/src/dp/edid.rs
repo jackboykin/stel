@@ -31,9 +31,9 @@ pub fn read<C: Channel>(ch: &mut C, into: &mut [u8]) -> Result<usize, Error> {
             }
         }
         if index == 0 {
-            blocks += usize::from(block[EXTENSIONS]);
+            blocks = blocks.saturating_add(usize::from(block[EXTENSIONS]));
         }
-        index += 1;
+        index = index.saturating_add(1);
     }
     Ok(index * BLOCK)
 }

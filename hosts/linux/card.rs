@@ -31,7 +31,8 @@ use super::stel::ih::v7_0::{IH_RING_ENTRIES, IrqEvent, IrqHandler};
 use super::stel::mem::{BLOCK_SIZE, VramBlock};
 use super::stel::platform::Bar;
 use super::stel::pm4::{IndirectBuffer, MAX_GFX_QUEUE_SLOTS, OFF_FENCE, Ring};
-use super::stel::props::{Axis, DeviceProps};
+use super::stel::edid::Mode;
+use super::stel::props::{Axis, DeviceProps, Timing};
 use super::stel::vm::{AddressSpace, MemType};
 
 const STEL_IRQ_FENCE: u32 = 1 << 0;
@@ -239,7 +240,8 @@ impl Card {
         if !self.scanning.load(Ordering::Acquire) {
             return None;
         }
-        // SAFETY: written before the card was published, and never since.
+        // SAFETY: written before the card was published, and since only by
+        // a retime, while `scanning` is clear and the interrupt held off.
         unsafe { &*self.scan.get() }.as_ref()
     }
 
@@ -327,7 +329,8 @@ pub(crate) fn errno(e: &Error) -> c_int {
         | ErrorKind::GmcTimeout
         | ErrorKind::GcTimeout
         | ErrorKind::MesTimeout
-        | ErrorKind::QueueTimeout => ETIMEDOUT,
+        | ErrorKind::QueueTimeout
+        | ErrorKind::DisplayTimeout => ETIMEDOUT,
         _ => EIO,
     };
     code.to_errno()
@@ -671,6 +674,75 @@ extern "C" fn stel_card_mode(p: *mut Card, out: *mut CMode) -> c_int {
     // SAFETY: glue.c passes a writable mode.
     unsafe { out.write(mode) };
     0
+}
+
+fn mode_of(m: &CMode) -> Option<Mode> {
+    let axis = |[active, sync_start, sync_end, total]: [u32; 4]| {
+        let fit = |n: u32| u16::try_from(n).ok();
+        Some(Axis {
+            total: fit(total)?,
+            active: fit(active)?,
+            front_porch: fit(sync_start.checked_sub(active)?)?,
+            sync: fit(sync_end.checked_sub(sync_start)?)?,
+        })
+    };
+    Some(Mode {
+        timing: Timing {
+            pixel_clock_hz: m.clock_khz.checked_mul(1000)?,
+            h: axis([m.hdisplay, m.hsync_start, m.hsync_end, m.htotal])?,
+            v: axis([m.vdisplay, m.vsync_start, m.vsync_end, m.vtotal])?,
+        },
+        hsync_low: m.hsync_low,
+        vsync_low: m.vsync_low,
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn stel_card_edid(p: *mut Card, buf: *mut u8, len: usize) -> c_int {
+    // SAFETY: glue.c passes `len` writable bytes.
+    let into = unsafe { core::slice::from_raw_parts_mut(buf, len) };
+    match card(p).with(|dev, _, _| dev.edid(into)) {
+        Ok(n) => n as c_int,
+        Err(e) => errno(&e),
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn stel_card_takes(p: *mut Card, m: *const CMode) -> c_int {
+    // SAFETY: glue.c passes a readable mode.
+    let Some(mode) = mode_of(unsafe { &*m }) else {
+        return EINVAL.to_errno();
+    };
+    match card(p).with(|dev, _, _| dev.takes(&mode)) {
+        Ok(()) => 0,
+        Err(e) => errno(&e),
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn stel_card_retime(p: *mut Card, m: *const CMode) -> c_int {
+    // SAFETY: glue.c passes a readable mode.
+    let Some(mode) = mode_of(unsafe { &*m }) else {
+        return EINVAL.to_errno();
+    };
+    let c = card(p);
+    c.scanning.store(false, Ordering::Release);
+    let r = c.with(|dev, _, _| Ok((dev.retime(&mode), dev.scan())));
+    let (done, scan) = match r {
+        Ok(pair) => pair,
+        Err(e) => return errno(&e),
+    };
+    // SAFETY: the interrupt handler is held off by glue.c, and nothing else
+    // reads the scan while `scanning` is clear.
+    unsafe { *c.scan.get() = scan };
+    c.scanning.store(scan.is_some(), Ordering::Release);
+    match done {
+        Ok(()) => 0,
+        Err(e) => {
+            pr_err!("retime: {}\n", Show(e));
+            errno(&e)
+        }
+    }
 }
 
 #[unsafe(no_mangle)]

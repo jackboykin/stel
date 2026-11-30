@@ -84,6 +84,15 @@ int stel_card_finish_reset(struct stel_card *card);
 
 /* 0 and *mode filled if a pipe is lit, else -ENODEV. */
 int stel_card_mode(struct stel_card *card, struct stel_mode *mode);
+/* The edid of the lit display's monitor, as many whole blocks as fit: its length, or -errno. */
+int stel_card_edid(struct stel_card *card, u8 *buf, size_t len);
+/* 0 if the lit display can be retimed to mode's timing, else -errno; mode's surface is unread. */
+int stel_card_takes(struct stel_card *card, const struct stel_mode *mode);
+/*
+ * Retime the lit display to mode's timing, from its next frames on: not
+ * while stel_card_irq runs. A display that fails is no longer lit.
+ */
+int stel_card_retime(struct stel_card *card, const struct stel_mode *mode);
 /*
  * The lit display's scan, from any context; each fails with -ENODEV, or
  * counts nothing, once the card has reset, which leaves nothing lit.
