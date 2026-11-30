@@ -19,7 +19,7 @@ impl LowerCtx<'_> {
         for c in 0..comps {
             let v = match init_val {
                 Some(bits) => {
-                    let s = self.func.emit(blk, ValInfo::S1, Op::Const(bits));
+                    let s = self.emit_const_s(blk, bits);
                     if bank == Bank::Vgpr {
                         self.func.emit(blk, ValInfo::V1, Op::Copy(s))
                     } else {

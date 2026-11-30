@@ -376,7 +376,7 @@ struct LowerCtx<'a> {
     loop_joins: BTreeMap<usize, flow::LoopJoins>,
     switch_exits: BTreeMap<usize, usize>,
     bank_log: Vec<usize>,
-    zero_vals: BTreeSet<Val>,
+    consts: BTreeMap<Val, u32>,
     phis_resolved: Vec<bool>,
 }
 
@@ -432,7 +432,7 @@ impl<'a> LowerCtx<'a> {
             loop_joins: BTreeMap::new(),
             switch_exits: BTreeMap::new(),
             bank_log: Vec::new(),
-            zero_vals: BTreeSet::new(),
+            consts: BTreeMap::new(),
             phis_resolved: vec![false; id_count],
         }
     }
@@ -481,7 +481,9 @@ impl<'a> LowerCtx<'a> {
     }
 
     fn emit_const_s(&mut self, blk: BlockId, v: u32) -> Val {
-        self.func.emit(blk, ValInfo::S1, Op::Const(v))
+        let s = self.func.emit(blk, ValInfo::S1, Op::Const(v));
+        self.consts.insert(s, v);
+        s
     }
 
     fn ensure_vgpr(&mut self, blk: BlockId, v: Val) -> Val {

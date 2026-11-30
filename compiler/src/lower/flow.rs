@@ -118,8 +118,6 @@ impl LowerCtx<'_> {
     fn new_join(&mut self, label: Option<u32>, init_at: BlockId) -> usize {
         let blk = self.func.new_block();
         let wait = self.alloc_local_var(init_at, Bank::Sgpr, 1, Some(0));
-        let zero = self.var_defs[&(init_at, wait, 0)];
-        self.zero_vals.insert(zero);
         self.joins.push(Join {
             blk,
             lblk: blk,
@@ -210,7 +208,7 @@ impl LowerCtx<'_> {
         let slot = self.joins[j].wait;
         let w = self.read_var(blk, slot, 0);
         let e = self.func.emit(blk, ValInfo::S1, Op::ExecRead);
-        let w2 = if self.zero_vals.contains(&w) {
+        let w2 = if self.consts.get(&w) == Some(&0) {
             e
         } else {
             self.func.emit(blk, ValInfo::S1, Op::Bin(BinOp::Or, w, e))
