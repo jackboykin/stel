@@ -4,6 +4,8 @@ layout(push_constant) uniform PC {
     ivec2 src_offset;
     ivec2 dst_offset;
     uvec2 extent;
+    int src_first;
+    int dst_first;
 } pc;
 layout(set = 0, binding = 0, rgba32ui) uniform readonly uimage2DArray src;
 layout(set = 0, binding = 1, rgba32ui) uniform writeonly uimage2DArray dst;
@@ -13,6 +15,6 @@ void main() {
     if (at.x >= pc.extent.x || at.y >= pc.extent.y) {
         return;
     }
-    uvec4 v = imageLoad(src, ivec3(pc.src_offset + ivec2(at.xy), at.z));
-    imageStore(dst, ivec3(pc.dst_offset + ivec2(at.xy), at.z), v);
+    uvec4 v = imageLoad(src, ivec3(pc.src_offset + ivec2(at.xy), pc.src_first + int(at.z)));
+    imageStore(dst, ivec3(pc.dst_offset + ivec2(at.xy), pc.dst_first + int(at.z)), v);
 }

@@ -128,9 +128,10 @@ impl Copy {
         PipelineLayoutDesc {
             sets: vec![SetLayoutDesc { bindings }],
             push_bytes: match self {
-                Copy::Blit => 40,
-                Copy::Fill => 24,
-                _ => 32,
+                Copy::Blit => 48,
+                Copy::BufferToImage | Copy::ImageToBuffer => 36,
+                Copy::ImageToImage => 32,
+                Copy::Fill => 28,
             },
         }
     }
@@ -354,28 +355,34 @@ fn raw(bpe: u32) -> Option<VkFormat> {
 
 type Refusal = (VkResult, &'static str);
 
-/// A 2d array view of one level and the layers `sub` names, in `format`,
-/// as an application's view would be built. Only 2d single-sample colour
-/// or depth planes are built; the stencil plane is not.
-fn subresource_view(
+/// A view of the level `sub` names in `format`, of every layer (a 3d
+/// image's every slice): a 2d array, as an application's would be built,
+/// which a region reaches from its first layer or slice. With it, where
+/// the region begins along z and how far it goes: from `sub`'s layers, or
+/// a 3d image's slices from `z`, `depth` of them. A 1d image is viewed so
+/// too, being laid out as a 2d one a row high. Only single-sample colour or
+/// depth planes are built; the stencil plane is not.
+fn region_view(
     img: &Image,
     image: VkImage,
     sub: &VkImageSubresourceLayers,
+    (z, depth): (i32, u32),
     format: VkFormat,
-) -> Result<(ImageView, u32), Refusal> {
+) -> Result<(ImageView, u32, u32), Refusal> {
     let s = img.layout.surface;
-    if s.dim != Dim::D2 || s.samples != 1 || img.format.block != (1, 1) {
+    if s.samples != 1 || img.format.block != (1, 1) {
         return Err((
             VK_ERROR_FORMAT_NOT_SUPPORTED,
-            "copies and clears take 2d single-sample uncompressed images",
+            "copies and clears take single-sample uncompressed images",
         ));
     }
     if sub.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT != 0 {
         return Err((VK_ERROR_FORMAT_NOT_SUPPORTED, "stencil copies"));
     }
-    let layers = match sub.layerCount {
-        VK_REMAINING_ARRAY_LAYERS => s.layers - sub.baseArrayLayer,
-        l => l,
+    let (first, count) = match (s.dim, sub.layerCount) {
+        (Dim::D3, _) => (z as u32, depth),
+        (_, VK_REMAINING_ARRAY_LAYERS) => (sub.baseArrayLayer, s.layers - sub.baseArrayLayer),
+        (_, l) => (sub.baseArrayLayer, l),
     };
     // SAFETY: plain data; zero components are the identity mapping.
     let mut info: VkImageViewCreateInfo = unsafe { core::mem::zeroed() };
@@ -387,11 +394,11 @@ fn subresource_view(
         aspectMask: sub.aspectMask,
         baseMipLevel: sub.mipLevel,
         levelCount: 1,
-        baseArrayLayer: sub.baseArrayLayer,
-        layerCount: layers,
+        baseArrayLayer: 0,
+        layerCount: VK_REMAINING_ARRAY_LAYERS,
     };
     let view = image_view(img, &info).map_err(|why| (VK_ERROR_FORMAT_NOT_SUPPORTED, why))?;
-    Ok((view, layers))
+    Ok((view, first, count))
 }
 
 fn dispatch_copy(
@@ -524,7 +531,9 @@ unsafe fn buffer_image(
         let format = raw(bpe)
             .filter(|_| built)
             .ok_or((VK_ERROR_FORMAT_NOT_SUPPORTED, "no copy for the texel size"))?;
-        let (view, layers) = subresource_view(img, image, &reg.imageSubresource, format)?;
+        let sub = &reg.imageSubresource;
+        let along = (reg.imageOffset.z, reg.imageExtent.depth);
+        let (view, first, layers) = region_view(img, image, sub, along, format)?;
         let row = match reg.bufferRowLength {
             0 => reg.imageExtent.width,
             r => r,
@@ -553,6 +562,7 @@ unsafe fn buffer_image(
             rows,
             (at & 3) as u32,
             bpe,
+            first,
         ];
         let extent = [reg.imageExtent.width, reg.imageExtent.height, layers];
         dispatch_copy(c, k, &set, &push, extent)
@@ -584,11 +594,10 @@ pub(crate) unsafe extern "system" fn cmd_copy_image(
         let format = raw(bpe)
             .filter(|_| d.layout.surface.bpe == bpe)
             .ok_or((VK_ERROR_FORMAT_NOT_SUPPORTED, "copy between texel sizes"))?;
-        if reg.extent.depth != 1 {
-            return Err((VK_ERROR_FORMAT_NOT_SUPPORTED, "3d copies"));
-        }
-        let (from, layers) = subresource_view(s, src, &reg.srcSubresource, format)?;
-        let (to, _) = subresource_view(d, dst, &reg.dstSubresource, format)?;
+        let depth = reg.extent.depth;
+        let (sz, dz) = ((reg.srcOffset.z, depth), (reg.dstOffset.z, depth));
+        let (from, src_first, layers) = region_view(s, src, &reg.srcSubresource, sz, format)?;
+        let (to, dst_first, _) = region_view(d, dst, &reg.dstSubresource, dz, format)?;
         let mut set = [0u32; 16];
         set[..8].copy_from_slice(&from.storage);
         set[8..].copy_from_slice(&to.storage);
@@ -599,8 +608,8 @@ pub(crate) unsafe extern "system" fn cmd_copy_image(
             reg.dstOffset.y as u32,
             reg.extent.width,
             reg.extent.height,
-            0,
-            0,
+            src_first,
+            dst_first,
         ];
         dispatch_copy(
             c,
@@ -670,11 +679,12 @@ pub(crate) unsafe extern "system" fn cmd_blit_image(
         }
         let [s0, s1] = reg.srcOffsets;
         let [d0, d1] = reg.dstOffsets;
-        if s1.z - s0.z != 1 || d1.z - d0.z != 1 {
+        if s.layout.surface.dim == Dim::D3 || d.layout.surface.dim == Dim::D3 {
             return Err((VK_ERROR_FORMAT_NOT_SUPPORTED, "3d blits"));
         }
-        let (from, layers) = subresource_view(s, src, &reg.srcSubresource, s.vk_format)?;
-        let (to, _) = subresource_view(d, dst, &reg.dstSubresource, d.vk_format)?;
+        let (from, src_first, layers) =
+            region_view(s, src, &reg.srcSubresource, (0, 1), s.vk_format)?;
+        let (to, dst_first, _) = region_view(d, dst, &reg.dstSubresource, (0, 1), d.vk_format)?;
         let (x, width, ox, sx) = blit_axis((d0.x, d1.x), (s0.x, s1.x));
         let (y, height, oy, sy) = blit_axis((d0.y, d1.y), (s0.y, s1.y));
         let level = reg.srcSubresource.mipLevel;
@@ -697,6 +707,8 @@ pub(crate) unsafe extern "system" fn cmd_blit_image(
             y as u32,
             width,
             height,
+            src_first,
+            dst_first,
         ];
         dispatch_copy(c, Copy::Blit, &set, &push, [width, height, layers])
     });
@@ -750,9 +762,10 @@ pub(crate) unsafe extern "system" fn cmd_clear_color_image(
                 baseArrayLayer: range.baseArrayLayer,
                 layerCount: range.layerCount,
             };
-            let (view, layers) = subresource_view(img, image, &sub, format)?;
+            let slices = (s.layers >> level).max(1);
+            let (view, first, layers) = region_view(img, image, &sub, (0, slices), format)?;
             let (w, h) = ((img.width >> level).max(1), (img.height >> level).max(1));
-            let push = [texel[0], texel[1], texel[2], texel[3], w, h];
+            let push = [texel[0], texel[1], texel[2], texel[3], w, h, first];
             dispatch_copy(c, Copy::Fill, &view.storage, &push, [w, h, layers])?;
         }
         Ok(())

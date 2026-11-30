@@ -3,6 +3,7 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(push_constant) uniform PC {
     uvec4 texel;
     uvec2 extent;
+    int first;
 } pc;
 layout(set = 0, binding = 0, rgba32ui) uniform writeonly uimage2DArray dst;
 
@@ -11,5 +12,5 @@ void main() {
     if (at.x >= pc.extent.x || at.y >= pc.extent.y) {
         return;
     }
-    imageStore(dst, ivec3(at), pc.texel);
+    imageStore(dst, ivec3(at.xy, pc.first + int(at.z)), pc.texel);
 }

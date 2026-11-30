@@ -9,6 +9,8 @@ layout(push_constant) uniform PC {
     vec2 inv_size;
     ivec2 dst_offset;
     uvec2 extent;
+    int src_first;
+    int dst_first;
 } pc;
 layout(set = 0, binding = 0) uniform sampler2DArray src;
 layout(set = 0, binding = 1, rgba32f) uniform writeonly image2DArray dst;
@@ -19,6 +21,6 @@ void main() {
         return;
     }
     vec2 p = (pc.origin + (vec2(at.xy) + 0.5) * pc.scale) * pc.inv_size;
-    vec4 v = textureLod(src, vec3(p, float(at.z)), 0.0);
-    imageStore(dst, ivec3(pc.dst_offset + ivec2(at.xy), at.z), v);
+    vec4 v = textureLod(src, vec3(p, float(pc.src_first + int(at.z))), 0.0);
+    imageStore(dst, ivec3(pc.dst_offset + ivec2(at.xy), pc.dst_first + int(at.z)), v);
 }

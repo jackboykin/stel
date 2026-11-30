@@ -9,6 +9,7 @@ layout(push_constant) uniform PC {
     uint rows;
     uint offset;
     uint bpe;
+    int first;
 } pc;
 layout(set = 0, binding = 0, rgba32ui) uniform writeonly uimage2DArray dst;
 layout(set = 0, binding = 1) readonly buffer Src { uint src[]; };
@@ -33,5 +34,5 @@ void main() {
     } else {
         v.x = (src[w] >> ((b & 3) * 8)) & ((1u << (pc.bpe * 8)) - 1);
     }
-    imageStore(dst, ivec3(pc.image_offset + ivec2(at.xy), at.z), v);
+    imageStore(dst, ivec3(pc.image_offset + ivec2(at.xy), pc.first + int(at.z)), v);
 }

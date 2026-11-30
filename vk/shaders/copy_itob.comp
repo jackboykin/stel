@@ -7,6 +7,7 @@ layout(push_constant) uniform PC {
     uint rows;
     uint offset;
     uint bpe;
+    int first;
 } pc;
 layout(set = 0, binding = 0, rgba32ui) uniform readonly uimage2DArray src;
 layout(set = 0, binding = 1) writeonly buffer Dst { uint dst[]; };
@@ -16,7 +17,7 @@ void main() {
     if (at.x >= pc.extent.x || at.y >= pc.extent.y) {
         return;
     }
-    uvec4 v = imageLoad(src, ivec3(pc.image_offset + ivec2(at.xy), at.z));
+    uvec4 v = imageLoad(src, ivec3(pc.image_offset + ivec2(at.xy), pc.first + int(at.z)));
     uint w = (pc.offset + ((at.z * pc.rows + at.y) * pc.row + at.x) * pc.bpe) >> 2;
     dst[w] = v.x;
     if (pc.bpe >= 8) {

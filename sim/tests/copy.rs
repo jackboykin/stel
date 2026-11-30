@@ -1,4 +1,3 @@
-//! The driver's copy and blit shaders (`vk/shaders/*.comp`) run end to end:
 //! each set and push block is built as `vk/src/internal.rs` builds it, and
 //! every texel and byte afterwards is checked against what the Vulkan spec
 //! says the command leaves (copies chapter: buffer and image addressing,
@@ -81,14 +80,16 @@ impl Img {
         (0..self.layers).flat_map(move |l| (0..h).flat_map(move |y| (0..w).map(move |x| (x, y, l))))
     }
 
-    /// `subresource_view`: a 2d array view of level 0 and layers
-    /// `base..base + count`, read as plain 2d when the image has one layer.
-    fn bind(&self, binding: u32, base: u32, count: u32, sampler: Option<Sampler>) -> Image {
+    fn bind(&self, binding: u32, sampler: Option<Sampler>) -> Image {
         let dim = if self.layers > 1 {
             r::SQ_RSRC_IMG_2D_ARRAY
         } else {
             r::SQ_RSRC_IMG_2D
         };
+        self.bind_as(binding, dim, sampler)
+    }
+
+    fn bind_as(&self, binding: u32, dim: u32, sampler: Option<Sampler>) -> Image {
         let view = ImageView {
             va: 0,
             tiling: Tiling::Swizzle64K2d,
@@ -101,9 +102,9 @@ impl Img {
             levels: 1,
             base_level: 0,
             last_level: 0,
-            base_layer: base,
-            last_layer: base + count - 1,
-            uav3d: false,
+            base_layer: 0,
+            last_layer: self.layers - 1,
+            uav3d: dim == r::SQ_RSRC_IMG_3D,
             pitch: None,
         };
         Image {
@@ -126,22 +127,31 @@ fn shader(name: &str) -> ComputeShader {
         .iter()
         .map(|c| u32::from_le_bytes(*c))
         .collect();
-    let blit = name == "blit";
     let binding = |binding, kind| BindingDesc {
         binding,
         kind,
         count: 1,
     };
-    let src = if blit {
-        BindingKind::CombinedImageSampler
-    } else {
-        BindingKind::SingleSlot
+    let (bindings, push_bytes) = match name {
+        "blit" => (
+            vec![
+                binding(0, BindingKind::CombinedImageSampler),
+                binding(1, BindingKind::SingleSlot),
+            ],
+            48,
+        ),
+        "fill" => (vec![binding(0, BindingKind::SingleSlot)], 28),
+        _ => (
+            vec![
+                binding(0, BindingKind::SingleSlot),
+                binding(1, BindingKind::SingleSlot),
+            ],
+            if name == "copy_itoi" { 32 } else { 36 },
+        ),
     };
     let layout = PipelineLayoutDesc {
-        sets: vec![SetLayoutDesc {
-            bindings: vec![binding(0, src), binding(1, BindingKind::SingleSlot)],
-        }],
-        push_bytes: if blit { 40 } else { 32 },
+        sets: vec![SetLayoutDesc { bindings }],
+        push_bytes,
     };
     compile_compute(&words, "main", &Default::default(), &layout)
         .unwrap_or_else(|e| panic!("{name}: {e}"))
@@ -201,7 +211,7 @@ impl Region {
     /// `buffer_image`: the image in binding 0, the buffer from the word
     /// holding the offset in binding 1, the rest of the offset pushed.
     fn run(&self, name: &str, img: &Img, buf: &[u8]) -> Output {
-        let image = img.bind(0, self.base, self.layers, None);
+        let image = img.bind(0, None);
         let buffer = Buffer {
             set: 0,
             binding: 1,
@@ -217,6 +227,7 @@ impl Region {
             self.rows,
             (self.offset & 3) as u32,
             img.f.bpe as u32,
+            self.base,
         ];
         let extent = [self.extent.0, self.extent.1, self.layers];
         dispatch(name, push, extent, vec![buffer], vec![image])
@@ -285,8 +296,8 @@ fn image_to_image_moves_the_region_between_offsets_and_layers() {
         let src = Img::new(raw(bpe), 6, 5, 3, 4);
         let dst = Img::new(raw(bpe), 7, 6, 2, 5);
         let (from, to, (w, h), layers) = ((2, 1), (1, 3), (3, 2), 2);
-        let push = vec![from.0, from.1, to.0, to.1, w, h, 0, 0];
-        let images = vec![src.bind(0, 1, layers, None), dst.bind(1, 0, layers, None)];
+        let push = vec![from.0, from.1, to.0, to.1, w, h, 1, 0];
+        let images = vec![src.bind(0, None), dst.bind(1, None)];
         let out = dispatch("copy_itoi", push, [w, h, layers], vec![], images);
         let got = &out.images[1];
         for (x, y, l) in dst.each() {
@@ -302,6 +313,39 @@ fn image_to_image_moves_the_region_between_offsets_and_layers() {
                 want,
                 "bpe {bpe} texel ({x}, {y}) layer {l}"
             );
+        }
+    }
+}
+
+#[test]
+fn a_fill_stores_its_texel_to_the_layers_asked() {
+    for bpe in [1, 2, 4, 8, 16] {
+        for dim in [r::SQ_RSRC_IMG_2D_ARRAY, r::SQ_RSRC_IMG_3D] {
+            let img = Img::new(raw(bpe), 9, 5, 4, 11);
+            let texel = [0x8765_4321, 0x0fed_cba9, 0x1357_9bdf, 0x2468_ace0];
+            let (first, layers) = (1, 2);
+            let mut push = texel.to_vec();
+            push.extend([img.w, img.h, first]);
+            let out = dispatch(
+                "fill",
+                push,
+                [img.w, img.h, layers],
+                vec![],
+                vec![img.bind_as(0, dim, None)],
+            );
+            let bytes: Vec<u8> = texel.iter().flat_map(|w| w.to_le_bytes()).collect();
+            for (x, y, l) in img.each() {
+                let want = match l.checked_sub(first) {
+                    Some(k) if k < layers => &bytes[..bpe],
+                    _ => img.texel(x, y, l),
+                };
+                let at = img.at(x, y, l);
+                assert_eq!(
+                    &out.images[0][at..at + bpe],
+                    want,
+                    "bpe {bpe} dim {dim} ({x}, {y}) layer {l}"
+                );
+            }
         }
     }
 }
@@ -376,11 +420,10 @@ impl Blit {
             y as u32,
             width,
             height,
+            self.src_base,
+            self.dst_base,
         ];
-        let images = vec![
-            src.bind(0, self.src_base, self.layers, Some(blit_sampler(linear))),
-            dst.bind(1, self.dst_base, self.layers, None),
-        ];
+        let images = vec![src.bind(0, Some(blit_sampler(linear))), dst.bind(1, None)];
         dispatch("blit", push, [width, height, self.layers], vec![], images)
     }
 
