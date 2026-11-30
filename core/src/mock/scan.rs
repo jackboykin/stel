@@ -31,14 +31,15 @@ use super::super::platform::{field_get, field_set};
 use super::super::reg::{Field, Reg};
 use super::{BASE_DMU, MOCK_MC_BASE, OracleState};
 
-const FRAME_US: u64 = 16_667;
-
 const POSITION: u32 = reg_addr!(BASE_DMU, dcn::OTG0_OTG_STATUS_POSITION);
 const FRAMES: u32 = reg_addr!(BASE_DMU, dcn::OTG0_OTG_STATUS_FRAME_COUNT);
 const SYNC: u32 = reg_addr!(BASE_DMU, dcn::OTG0_OTG_GLOBAL_SYNC_STATUS);
 const FLIPPED: u32 = reg_addr!(BASE_DMU, dcn::HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT);
 const FLIP_CONTROL: u32 = reg_addr!(BASE_DMU, dcn::HUBPREQ0_DCSURF_FLIP_CONTROL);
 const SURFACE: u32 = reg_addr!(BASE_DMU, dcn::HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS);
+const CONTROL: u32 = reg_addr!(BASE_DMU, dcn::OTG0_OTG_CONTROL);
+const FIFO: u32 = reg_addr!(BASE_DMU, dcn::DIG0_DIG_FIFO_CTRL0);
+const STREAM: u32 = reg_addr!(BASE_DMU, dcn::DP0_DP_VID_STREAM_CNTL);
 
 struct Event {
     at: u32,
@@ -69,8 +70,39 @@ const FLIP: Event = Event {
 
 impl OracleState {
     fn scanning(&self) -> bool {
-        let control = self.reg(reg_addr!(BASE_DMU, dcn::OTG0_OTG_CONTROL));
-        !self.gone && field_get(control, dcn::OTG0_OTG_CONTROL_OTG_MASTER_EN) != 0
+        let running = dcn::OTG0_OTG_CONTROL_OTG_CURRENT_MASTER_EN_STATE;
+        !self.gone && field_get(self.reg(CONTROL), running) != 0
+    }
+
+    fn frame_us(&self) -> u64 {
+        let dmu = |reg: Reg| self.reg(reg.at(BASE_DMU).map_or(0, |at| at.dword()));
+        let total = |reg, field| u64::from(field_get(dmu(reg), field)) + 1;
+        let pixels = total(dcn::OTG0_OTG_H_TOTAL, dcn::OTG0_OTG_H_TOTAL_OTG_H_TOTAL)
+            * total(dcn::OTG0_OTG_V_TOTAL, dcn::OTG0_OTG_V_TOTAL_OTG_V_TOTAL);
+        let whole = field_get(
+            dmu(dcn::OTG_PIXEL_RATE_DIV),
+            dcn::OTG_PIXEL_RATE_DIV_DPDTO0_INT,
+        );
+        let hz = u64::from(whole) * u64::from(dmu(dcn::DP_DTO0_MODULO))
+            + u64::from(dmu(dcn::DP_DTO0_PHASE));
+        (pixels * 1_000_000 + hz / 2)
+            .checked_div(hz)
+            .unwrap_or(u64::MAX)
+            .max(1)
+    }
+
+    fn frame_begins(&mut self) {
+        let control = self.reg(CONTROL);
+        let told = field_get(control, dcn::OTG0_OTG_CONTROL_OTG_MASTER_EN);
+        let running = dcn::OTG0_OTG_CONTROL_OTG_CURRENT_MASTER_EN_STATE;
+        self.regs.insert(CONTROL, field_set(control, running, told));
+        for i in 0..u32::from(dcn::DP_INSTANCES) {
+            let at = STREAM + i * dcn::DP_INSTANCE_DWORDS;
+            let word = self.reg(at);
+            let on = field_get(word, dcn::DP0_DP_VID_STREAM_CNTL_DP_VID_STREAM_ENABLE);
+            let status = dcn::DP0_DP_VID_STREAM_CNTL_DP_VID_STREAM_STATUS;
+            self.regs.insert(at, field_set(word, status, on));
+        }
     }
 
     fn frame(&self) -> (u64, u64, u64) {
@@ -109,9 +141,10 @@ impl OracleState {
             return;
         }
         let (lines, _, vstartup) = self.frame();
-        let reach = vstartup * FRAME_US / lines;
-        let times = (from / FRAME_US..=to / FRAME_US + 1)
-            .flat_map(|frame| [(frame * FRAME_US, false), (frame * FRAME_US + reach, true)]);
+        let frame_us = self.frame_us();
+        let reach = vstartup * frame_us / lines;
+        let times = (from / frame_us..=to / frame_us + 1)
+            .flat_map(|frame| [(frame * frame_us, false), (frame * frame_us + reach, true)]);
         for (at, reached) in times {
             if at > to {
                 self.scan_due = at;
@@ -124,6 +157,7 @@ impl OracleState {
                 self.occurs(&VSTARTUP);
                 self.take_flip();
             } else {
+                self.frame_begins();
                 let count = dcn::OTG0_OTG_STATUS_FRAME_COUNT_OTG_FRAME_COUNT;
                 let frames = self.reg(FRAMES);
                 self.regs.insert(
@@ -207,9 +241,10 @@ impl OracleState {
             return None;
         }
         let (lines, steps, _) = self.frame();
-        let into = self.scanned_us % FRAME_US;
-        let line = into * lines / FRAME_US;
-        let step = (into * lines % FRAME_US) * steps / FRAME_US;
+        let frame_us = self.frame_us();
+        let into = self.scanned_us % frame_us;
+        let line = into * lines / frame_us;
+        let step = (into * lines % frame_us) * steps / frame_us;
         let word = field_set(0, dcn::OTG0_OTG_STATUS_POSITION_OTG_VERT_COUNT, line as u32);
         Some(field_set(
             word,
@@ -219,7 +254,27 @@ impl OracleState {
     }
 
     pub(super) fn scan_write(&mut self, at: u32, val: u32) -> bool {
-        if at == FLIP_CONTROL {
+        if at == CONTROL {
+            let running = dcn::OTG0_OTG_CONTROL_OTG_CURRENT_MASTER_EN_STATE;
+            let now = field_get(self.reg(at), running)
+                | field_get(val, dcn::OTG0_OTG_CONTROL_OTG_MASTER_EN);
+            self.regs.insert(at, field_set(val, running, now));
+        } else if let Some(i) =
+            (0..u32::from(dcn::DIG_INSTANCES)).find(|i| at == FIFO + i * dcn::DIG_INSTANCE_DWORDS)
+        {
+            let reset = field_get(val, dcn::DIG0_DIG_FIFO_CTRL0_DIG_FIFO_RESET);
+            let done = dcn::DIG0_DIG_FIFO_CTRL0_DIG_FIFO_RESET_DONE;
+            self.regs.insert(
+                FIFO + i * dcn::DIG_INSTANCE_DWORDS,
+                field_set(val, done, reset),
+            );
+        } else if let Some(i) =
+            (0..u32::from(dcn::DP_INSTANCES)).find(|i| at == STREAM + i * dcn::DP_INSTANCE_DWORDS)
+        {
+            let status = dcn::DP0_DP_VID_STREAM_CNTL_DP_VID_STREAM_STATUS;
+            let word = field_set(val, status, field_get(self.reg(at), status));
+            self.regs.insert(STREAM + i * dcn::DP_INSTANCE_DWORDS, word);
+        } else if at == FLIP_CONTROL {
             let pending = dcn::HUBPREQ0_DCSURF_FLIP_CONTROL_SURFACE_FLIP_PENDING.mask();
             self.regs
                 .insert(at, val & !pending | self.reg(at) & pending);

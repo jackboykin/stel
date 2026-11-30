@@ -2,11 +2,13 @@ use std::vec;
 use std::vec::Vec;
 
 use super::dcn::v4_1_0::{Plug, Scan, Seen};
+use super::dcn::v4_1_0_regs as dcn;
 use super::dcn::v4_1_0_regs::{DCN_1_0__SRCID__DC_HPD1_INT, DCN_1_0__SRCID__HUBP0_FLIP_INTERRUPT};
 use super::device::Device;
 use super::discovery::parse_discovery_binary;
 use super::discovery_defs::{GC_HWID, MMHUB_HWID, MP0_HWID, MP1_HWID, NBIF_HWID};
 use super::dp::edid::{self, BLOCK};
+use super::edid::Mode;
 use super::error::{Error, ErrorKind};
 use super::fw_defs::KICKER_DEVICES;
 use super::gmc::v12_0::GmcConfig;
@@ -26,7 +28,7 @@ use super::mock::{
 };
 use super::platform::{Bar, Platform};
 use super::pm4::{GFX_RING_BYTES, HANG_MS, Pm4Builder, Ring};
-use super::props::{ConnectorKind, DeviceProps, IpVersion};
+use super::props::{Axis, ConnectorKind, DeviceProps, IpVersion, Timing};
 use super::psp::gfx_if_defs::{
     GFX_FW_TYPE_CP_MES, GFX_FW_TYPE_CP_MES_KIQ, GFX_FW_TYPE_IMU_D, GFX_FW_TYPE_IMU_I,
     GFX_FW_TYPE_MES_KIQ_STACK, GFX_FW_TYPE_MES_STACK, GFX_FW_TYPE_REG_LIST,
@@ -37,6 +39,8 @@ use super::psp::gfx_if_defs::{
     GFX_FW_TYPE_RS64_PFP_P0_STACK, GFX_FW_TYPE_SDMA_UCODE_TH0, GFX_FW_TYPE_SMU, MBOX_STATUS_MASK,
     PSP_BL__LOAD_SYSDRV,
 };
+use super::smu::v14_0_2::DALSMC_MSG_SET_HARD_MIN_BY_FREQ;
+use super::smu::v14_0_2_defs::{PPCLK_DISPCLK, PPCLK_DPPCLK};
 use super::vm::{AddressSpace, MemType, USER_VA_BASE};
 use super::vm_defs::{
     AMDGPU_PDE_PTE_GFX12, AMDGPU_PTE_EXECUTABLE, AMDGPU_PTE_READABLE, AMDGPU_PTE_VALID,
@@ -2134,4 +2138,55 @@ fn a_bar_touches_only_what_it_maps() {
     assert_eq!(&mem[..3], [0xa5; 3]);
     assert_eq!(mem[3..29], [0; 26]);
     assert_eq!(mem[29..], [0xa5; 11]);
+}
+
+const SVGA_72: Mode = Mode {
+    timing: Timing {
+        pixel_clock_hz: 50_000_000,
+        h: Axis {
+            total: 1040,
+            active: 800,
+            front_porch: 56,
+            sync: 120,
+        },
+        v: Axis {
+            total: 666,
+            active: 600,
+            front_porch: 37,
+            sync: 6,
+        },
+    },
+    hsync_low: false,
+    vsync_low: false,
+};
+
+#[test]
+fn the_lit_display_is_retimed_to_a_mode_its_link_carries() {
+    let card = MockPlatform::new(false, true);
+    card.plug(0, 2, Some(Sink::monitor(Sink::edid_of(2))));
+    card.display_reg(dcn::HUBPREQ0_REF_FREQ_TO_PIX_FREQ, |_| 176_527);
+    card.display_reg(dcn::HUBPREQ0_BLANK_OFFSET_1, |_| 4488);
+    let mut dev = Device::bring_up(card).expect("bring-up");
+    let lit = dev.props().display;
+
+    let mut wide = SVGA_72;
+    wide.timing.h.active += 8;
+    wide.timing.h.total += 8;
+    let mut fast = SVGA_72;
+    fast.timing.pixel_clock_hz = 360_000_001;
+    for refused in [wide, fast] {
+        let err = dev.retime(&refused).map_err(|e| e.kind);
+        assert_eq!(err, Err(ErrorKind::InvalidArgument));
+        assert_eq!(dev.props().display, lit);
+    }
+    assert!(dev.platform().dal_messages().is_empty());
+
+    dev.retime(&SVGA_72).expect("retimed");
+    let now = dev.props().display;
+    assert_eq!((now.timing, now.surface), (SVGA_72.timing, lit.surface));
+    let floor = |clk: u32, mhz: u32| [DALSMC_MSG_SET_HARD_MIN_BY_FREQ, clk << 16 | mhz];
+    let sent = dev.platform().dal_messages();
+    assert_eq!(sent[..2], floor(PPCLK_DISPCLK, 51));
+    assert_eq!(sent[4..6], floor(PPCLK_DPPCLK, 51));
+    assert!(dev.scan().is_some());
 }

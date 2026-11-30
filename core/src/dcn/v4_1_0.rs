@@ -22,6 +22,7 @@ use core::num::{NonZeroU32, NonZeroU64};
 
 use super::super::discovery_defs::DMU_HWID;
 use super::super::dp::aux::{Channel, Fault, MAX_DATA, Reply, Request};
+use super::super::edid::Mode;
 use super::super::error::{Error, ErrorKind};
 use super::super::ih::v7_0::{IrqEvent, IrqIo};
 use super::super::ih::v7_0_regs::SOC15_IH_CLIENTID_DCE;
@@ -87,6 +88,10 @@ const MPCC: Row = Row {
     instances: r::MPCC_INSTANCES,
     dwords: r::MPCC_INSTANCE_DWORDS,
 };
+const VTG: Row = Row {
+    instances: r::VTG_INSTANCES,
+    dwords: r::VTG_INSTANCE_DWORDS,
+};
 const HUBP: Row = Row {
     instances: r::HUBP_INSTANCES,
     dwords: r::HUBP_INSTANCE_DWORDS,
@@ -95,6 +100,7 @@ const HUBP: Row = Row {
 const _: () = assert!(
     DP.instances == DIG.instances
         && ODM.instances == OTG.instances
+        && VTG.instances == OTG.instances
         && PIXEL_RATE.instances >= OTG.instances
         && DP_DTO.instances >= OTG.instances
 );
@@ -555,15 +561,17 @@ impl<'a, P: Platform> Aux<'a, P> {
             r::DP_AUX0_AUX_SW_CONTROL_AUX_SW_START_DELAY,
             0,
         );
-        let count = (len + request.write.len()) as u32;
+        let count = len.saturating_add(request.write.len()) as u32;
         let word = field_set(word, r::DP_AUX0_AUX_SW_CONTROL_AUX_SW_WR_BYTES, count);
         wreg32(p, self.request, word);
         let byte = r::DP_AUX0_AUX_SW_DATA_AUX_SW_DATA;
         let pinned = r::DP_AUX0_AUX_SW_DATA_AUX_SW_AUTOINCREMENT_DISABLE;
         let mut word = field_set(rreg32(p, self.data), r::DP_AUX0_AUX_SW_DATA_AUX_SW_INDEX, 0);
         word = field_set(word, r::DP_AUX0_AUX_SW_DATA_AUX_SW_DATA_RW, 0);
-        for (i, &b) in bytes.enumerate() {
-            word = field_set(field_set(word, pinned, (i == 0).into()), byte, b.into());
+        let mut first = true;
+        for &b in bytes {
+            word = field_set(field_set(word, pinned, first.into()), byte, b.into());
+            first = false;
             wreg32(p, self.data, word);
         }
         let go = field_set(
@@ -674,13 +682,18 @@ pub(crate) fn lit_display<P: Platform>(
     (0..DIG.instances).find_map(|be| display_behind(&at, &read, be, mc_fb_base, vram_size))
 }
 
-fn display_behind(
-    at: &impl Fn(Reg) -> Option<RegAt>,
-    read: &impl Fn(Reg) -> Option<u32>,
-    be: u8,
-    mc_fb_base: u64,
-    vram_size: u64,
-) -> Option<(Display, Scan)> {
+/// The blocks a lit display runs through, by instance: its stream encoder,
+/// the timing generator that clocks it, the output pipe that generator
+/// reads, and the pipe that fetches the surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Chain {
+    fe: u8,
+    otg: u8,
+    opp: u8,
+    pipe: u8,
+}
+
+fn chain_behind(read: &impl Fn(Reg) -> Option<u32>, be: u8) -> Option<Chain> {
     let clk = read(DIG.nth(r::DIG0_DIG_BE_CLK_CNTL, be))?;
     need(field_get(clk, r::DIG0_DIG_BE_CLK_CNTL_DIG_BE_CLK_EN) != 0)?;
     need(field_get(clk, r::DIG0_DIG_BE_CLK_CNTL_DIG_BE_MODE) == DIG_BE_MODE_DP)?;
@@ -713,13 +726,6 @@ fn display_behind(
             r::OTG0_OTG_INTERLACE_CONTROL_OTG_INTERLACE_ENABLE,
         ) == 0,
     )?;
-    let (timing, [hsync_low, vsync_low]) = timing(read, otg)?;
-    let h_timing = read(OTG.nth(r::OTG0_OTG_H_TIMING_CNTL, otg))?;
-    let step_pixels = step_pixels(field_get(
-        h_timing,
-        r::OTG0_OTG_H_TIMING_CNTL_OTG_H_TIMING_DIV_MODE_CURR,
-    ))?;
-
     let odm = read(ODM.nth(r::ODM0_OPTC_DATA_SOURCE_SELECT, otg))?;
     need(
         field_get(
@@ -740,6 +746,44 @@ fn display_behind(
     need(field_get(bot, r::MPCC0_MPCC_BOT_SEL_MPCC_BOT_SEL) == MPCC_BOT_NONE)?;
     let top = read(MPCC.nth(r::MPCC0_MPCC_TOP_SEL, mpcc))?;
     let pipe = HUBP.index(field_get(top, r::MPCC0_MPCC_TOP_SEL_MPCC_TOP_SEL))?;
+    Some(Chain { fe, otg, opp, pipe })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Stream {
+    pub(crate) phy: u8,
+    pub(crate) bits: u32,
+}
+
+const PIXEL_BITS: [u32; 5] = [18, 24, 30, 36, 48];
+
+pub(crate) fn lit_stream<P: Platform>(p: &P, ips: &IpTable) -> Option<Stream> {
+    let read = |reg| Some(rreg32(p, ips.reg_offset(DMU_HWID, reg).ok()?));
+    (0..DIG.instances).find_map(|be| {
+        let Chain { fe, .. } = chain_behind(&read, be)?;
+        let format = read(DP.nth(r::DP0_DP_PIXEL_FORMAT, fe))?;
+        need(field_get(format, r::DP0_DP_PIXEL_FORMAT_PIXEL_ENCODING_TYPE) == 0)?;
+        need(field_get(format, r::DP0_DP_PIXEL_FORMAT_UNCOMPRESSED_PIXEL_FORMAT) == 0)?;
+        let depth = field_get(format, r::DP0_DP_PIXEL_FORMAT_UNCOMPRESSED_COMPONENT_DEPTH);
+        let bits = *PIXEL_BITS.get(depth as usize)?;
+        Some(Stream { phy: be, bits })
+    })
+}
+
+fn display_behind(
+    at: &impl Fn(Reg) -> Option<RegAt>,
+    read: &impl Fn(Reg) -> Option<u32>,
+    be: u8,
+    mc_fb_base: u64,
+    vram_size: u64,
+) -> Option<(Display, Scan)> {
+    let Chain { otg, pipe, .. } = chain_behind(read, be)?;
+    let (timing, [hsync_low, vsync_low]) = timing(read, otg)?;
+    let h_timing = read(OTG.nth(r::OTG0_OTG_H_TIMING_CNTL, otg))?;
+    let step_pixels = step_pixels(field_get(
+        h_timing,
+        r::OTG0_OTG_H_TIMING_CNTL_OTG_H_TIMING_DIV_MODE_CURR,
+    ))?;
 
     let display = Display {
         surface: surface_on(read, pipe, mc_fb_base, vram_size)?,
@@ -1176,6 +1220,808 @@ pub(crate) fn shows<P: Platform>(
     Ok(split(mc_addr) == [lo, hi])
 }
 
+/// The slowest the display and pipe clocks may run for `pixel_hz`, in MHz:
+/// a pixel a cycle, with 0.38 % for the spread of the clock they are
+/// divided from and 1 % for its ramping.
+pub(crate) fn display_clock_mhz(pixel_hz: u32) -> u16 {
+    let hz = u64::from(pixel_hz) * 10_038 * 101;
+    u16::try_from(hz.div_ceil(10_000 * 100 * 1_000_000)).unwrap_or(u16::MAX)
+}
+
+const MIN_H_BLANK: u16 = 32;
+const MIN_V_BLANK: u16 = 3;
+const MIN_H_SYNC: u16 = 4;
+const MIN_V_SYNC: u16 = 1;
+
+const STREAM_OFF_AT_BLANK: u32 = 2;
+const OTG_OFF_AT_BLANK: u32 = 2;
+const DIG_FIFO_HALF: u32 = 7;
+const STREAM_N: u32 = 0x8000;
+
+/// Have the lit display send `mode` over the link it has. All that is
+/// written is worked out first, so a mode refused leaves the display as it
+/// was. That the link carries the mode, and that the display clocks run
+/// fast enough for it, are the caller's to have made sure of.
+pub(crate) fn retime<P: Platform>(p: &P, ips: &IpTable, mode: &Mode) -> Result<(), Error> {
+    let block = Block { p, ips };
+    let plan = Plan::of(&block, mode)?;
+    let Chain { fe, otg, pipe, .. } = plan.chain;
+    let stream = DP.nth(r::DP0_DP_VID_STREAM_CNTL, fe);
+    let hubp = on_pipe(r::HUBP0_DCHUBP_CNTL, pipe);
+    let control = OTG.nth(r::OTG0_OTG_CONTROL, otg);
+    let vtg = VTG.nth(r::VTG0_CONTROL, otg);
+
+    // The stream ends at the next blank, and the encoder is told to take
+    // no more of the generator's timing (`enc1_stream_encoder_dp_blank`).
+    block.update(
+        stream,
+        &[(
+            r::DP0_DP_VID_STREAM_CNTL_DP_VID_STREAM_DIS_DEFER,
+            STREAM_OFF_AT_BLANK,
+        )],
+    )?;
+    block.stream_off(fe, BLANK_POLLS)?;
+
+    // The pipe fetches nothing once its last requests are back
+    // (`hubp2_set_blank_regs`).
+    block.wait(
+        hubp,
+        r::HUBP0_DCHUBP_CNTL_HUBP_NO_OUTSTANDING_REQ,
+        1,
+        1,
+        100_000,
+    )?;
+    block.update(
+        hubp,
+        &[
+            (r::HUBP0_DCHUBP_CNTL_HUBP_BLANK_EN, 1),
+            (r::HUBP0_DCHUBP_CNTL_HUBP_TTU_DISABLE, 0),
+        ],
+    )?;
+
+    // The generator stops at its next blank (`optc401_disable_crtc`). Its
+    // output pipe stays selected, as nothing else takes it.
+    block.update(control, &[(r::OTG0_OTG_CONTROL_OTG_MASTER_EN, 0)])?;
+    block.update(vtg, &[(r::VTG0_CONTROL_VTG0_ENABLE, 0)])?;
+    block.wait(
+        control,
+        r::OTG0_OTG_CONTROL_OTG_CURRENT_MASTER_EN_STATE,
+        0,
+        10,
+        15_000,
+    )?;
+    block.wait(
+        OTG.nth(r::OTG0_OTG_CLOCK_CONTROL, otg),
+        r::OTG0_OTG_CLOCK_CONTROL_OTG_BUSY,
+        0,
+        1,
+        150_000,
+    )?;
+
+    for &(reg, word) in plan.timing.as_slice() {
+        block.write(reg, word)?;
+    }
+
+    block.update(vtg, &[(r::VTG0_CONTROL_VTG0_ENABLE, 1)])?;
+    block.update(
+        control,
+        &[
+            (r::OTG0_OTG_CONTROL_OTG_DISABLE_POINT_CNTL, OTG_OFF_AT_BLANK),
+            (r::OTG0_OTG_CONTROL_OTG_MASTER_EN, 1),
+        ],
+    )?;
+    block.update(hubp, &[(r::HUBP0_DCHUBP_CNTL_HUBP_BLANK_EN, 0)])?;
+
+    for (reg, word) in plan.attributes {
+        block.write(reg, word)?;
+    }
+    block.stream_on(fe, plan.m)
+}
+
+const BLANK_POLLS: u32 = 10_200;
+
+struct Plan {
+    chain: Chain,
+    timing: List<(Reg, u32), 48>,
+    attributes: [(Reg, u32); 4],
+    m: u32,
+}
+
+impl Plan {
+    fn of<P: Platform>(block: &Block<'_, P>, mode: &Mode) -> Result<Self, Error> {
+        let read = |reg| block.read(reg).ok();
+        let chain = (0..DIG.instances)
+            .find_map(|be| chain_behind(&read, be))
+            .ok_or(ErrorKind::Unsupported.at("a lit pipe", 0u8, 0u8))?;
+        let Chain { fe, otg, pipe, .. } = chain;
+        let g = Geometry::of(mode)?;
+        let to = mode.timing;
+        let refused = |what| ErrorKind::InvalidArgument.at(what, to.pixel_clock_hz, 0u8);
+        let (from, _) = timing(&read, otg).ok_or(refused("the lit pipe's timing"))?;
+
+        let modulo = block.read(DP_DTO.nth(r::DP_DTO0_MODULO, otg))?;
+        let int = *DP_DTO_INT
+            .get(usize::from(otg))
+            .ok_or(refused("a timing generator"))?;
+        let dto = refused("a pixel rate the dto divides");
+        let whole = to.pixel_clock_hz.checked_div(modulo).ok_or(dto)?;
+        let phase = to.pixel_clock_hz.checked_rem(modulo).ok_or(dto)?;
+
+        let on = |reg| OTG.nth(reg, otg);
+        let vstartup = field_get(
+            block.read(on(r::OTG0_OTG_VSTARTUP_PARAM))?,
+            r::OTG0_OTG_VSTARTUP_PARAM_VSTARTUP_START,
+        );
+        // The pipe starts fetching as many lines before active as it did;
+        // those before the vertical sync run into the front porch.
+        if vstartup >= g.v.blank {
+            return Err(refused("a blank the pipe's fetch starts in"));
+        }
+        let early = vstartup.saturating_sub(g.v.blank_end).saturating_sub(1);
+
+        let word = |reg: Reg, fields: &[(Field, u32)]| {
+            let now = read(reg).ok_or(refused("a display register"))?;
+            put(now, fields).ok_or(refused("a value its display register field holds"))
+        };
+        let new = |reg: Reg, fields: &[(Field, u32)]| {
+            let word = put(0, fields).ok_or(refused("a value its display register field holds"))?;
+            Ok::<_, Error>((reg, word))
+        };
+        let kept = |reg: Reg, fields: &[(Field, u32)]| Ok::<_, Error>((reg, word(reg, fields)?));
+        let mut timing = List::new((r::OTG0_OTG_CONTROL, 0));
+        for entry in [
+            (DP_DTO.nth(r::DP_DTO0_PHASE, otg), phase),
+            kept(r::OTG_PIXEL_RATE_DIV, &[(int, whole)])?,
+            new(
+                on(r::OTG0_OTG_H_TOTAL),
+                &[(r::OTG0_OTG_H_TOTAL_OTG_H_TOTAL, g.h.last)],
+            )?,
+            new(
+                on(r::OTG0_OTG_H_SYNC_A),
+                &[(r::OTG0_OTG_H_SYNC_A_OTG_H_SYNC_A_END, g.h.sync_end)],
+            )?,
+            new(
+                on(r::OTG0_OTG_H_BLANK_START_END),
+                &[
+                    (
+                        r::OTG0_OTG_H_BLANK_START_END_OTG_H_BLANK_START,
+                        g.h.blank_start,
+                    ),
+                    (r::OTG0_OTG_H_BLANK_START_END_OTG_H_BLANK_END, g.h.blank_end),
+                ],
+            )?,
+            kept(
+                on(r::OTG0_OTG_H_SYNC_A_CNTL),
+                &[(
+                    r::OTG0_OTG_H_SYNC_A_CNTL_OTG_H_SYNC_A_POL,
+                    mode.hsync_low.into(),
+                )],
+            )?,
+            new(
+                on(r::OTG0_OTG_V_TOTAL),
+                &[(r::OTG0_OTG_V_TOTAL_OTG_V_TOTAL, g.v.last)],
+            )?,
+            new(
+                on(r::OTG0_OTG_V_SYNC_A),
+                &[(r::OTG0_OTG_V_SYNC_A_OTG_V_SYNC_A_END, g.v.sync_end)],
+            )?,
+            new(
+                on(r::OTG0_OTG_V_BLANK_START_END),
+                &[
+                    (
+                        r::OTG0_OTG_V_BLANK_START_END_OTG_V_BLANK_START,
+                        g.v.blank_start,
+                    ),
+                    (r::OTG0_OTG_V_BLANK_START_END_OTG_V_BLANK_END, g.v.blank_end),
+                ],
+            )?,
+            kept(
+                on(r::OTG0_OTG_V_SYNC_A_CNTL),
+                &[(
+                    r::OTG0_OTG_V_SYNC_A_CNTL_OTG_V_SYNC_A_POL,
+                    mode.vsync_low.into(),
+                )],
+            )?,
+            kept(
+                VTG.nth(r::VTG0_CONTROL, otg),
+                &[
+                    (r::VTG0_CONTROL_VTG0_FP2, early),
+                    (r::VTG0_CONTROL_VTG0_VCOUNT_INIT, g.v.blank_start),
+                    (r::VTG0_CONTROL_VTG0_ENABLE, 0),
+                ],
+            )?,
+        ] {
+            timing.push(entry);
+        }
+
+        let rf = field_get(
+            block.read(on_pipe(r::HUBPREQ0_REF_FREQ_TO_PIX_FREQ, pipe))?,
+            r::HUBPREQ0_REF_FREQ_TO_PIX_FREQ_REF_FREQ_TO_PIX_FREQ,
+        );
+        let at = |reg: Reg, which: Which| match which {
+            Which::Otg => OTG.nth(reg, otg),
+            Which::Pipe => on_pipe(reg, pipe),
+        };
+        for &(reg, which, fields) in &SCHEDULE {
+            let reg = at(reg, which);
+            let mut word = read(reg).ok_or(refused("a display register"))?;
+            for &(field, follows) in fields {
+                let now = field_get(word, field);
+                let then = follows
+                    .apply(now, &from, &to, rf)
+                    .ok_or(refused("a fetch schedule that follows the mode"))?;
+                word = put(word, &[(field, then)])
+                    .ok_or(refused("a value its display register field holds"))?;
+            }
+            timing.push((reg, word));
+        }
+
+        let (h, v) = (to.h, to.v);
+        let at = |reg| DP.nth(reg, fe);
+        let attributes = [
+            new(
+                at(r::DP0_DP_MSA_TIMING_PARAM1),
+                &[
+                    (r::DP0_DP_MSA_TIMING_PARAM1_DP_MSA_HTOTAL, h.total.into()),
+                    (r::DP0_DP_MSA_TIMING_PARAM1_DP_MSA_VTOTAL, v.total.into()),
+                ],
+            )?,
+            new(
+                at(r::DP0_DP_MSA_TIMING_PARAM2),
+                &[
+                    (r::DP0_DP_MSA_TIMING_PARAM2_DP_MSA_HSTART, g.h.blank_end),
+                    (r::DP0_DP_MSA_TIMING_PARAM2_DP_MSA_VSTART, g.v.blank_end),
+                ],
+            )?,
+            new(
+                at(r::DP0_DP_MSA_TIMING_PARAM3),
+                &[
+                    (r::DP0_DP_MSA_TIMING_PARAM3_DP_MSA_HSYNCWIDTH, h.sync.into()),
+                    (
+                        r::DP0_DP_MSA_TIMING_PARAM3_DP_MSA_HSYNCPOLARITY,
+                        mode.hsync_low.into(),
+                    ),
+                    (r::DP0_DP_MSA_TIMING_PARAM3_DP_MSA_VSYNCWIDTH, v.sync.into()),
+                    (
+                        r::DP0_DP_MSA_TIMING_PARAM3_DP_MSA_VSYNCPOLARITY,
+                        mode.vsync_low.into(),
+                    ),
+                ],
+            )?,
+            new(
+                at(r::DP0_DP_MSA_TIMING_PARAM4),
+                &[
+                    (r::DP0_DP_MSA_TIMING_PARAM4_DP_MSA_HWIDTH, h.active.into()),
+                    (r::DP0_DP_MSA_TIMING_PARAM4_DP_MSA_VHEIGHT, v.active.into()),
+                ],
+            )?,
+        ];
+
+        // Until the encoder has measured the stream's M, it is the last one
+        // scaled by the pixel rate: the link's own rate is unchanged.
+        let m = field_get(
+            read(at(r::DP0_DP_VID_M)).unwrap_or(0),
+            r::DP0_DP_VID_M_DP_VID_M,
+        );
+        let m = Follows::Time
+            .apply(m, &from, &to, rf)
+            .and_then(|m| put(0, &[(r::DP0_DP_VID_M_DP_VID_M, m)]))
+            .ok_or(refused("a stream the link carries"))?;
+        Ok(Self {
+            chain,
+            timing,
+            attributes,
+            m,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Which {
+    Otg,
+    Pipe,
+}
+
+/// How a field of the fetch schedule follows a change of timing, by what
+/// it measures. Times are in cycles of the hub's reference clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Follows {
+    /// The time some pixels take: it shrinks as the pixel rate rises.
+    Pixels,
+    /// The time some lines take.
+    Lines,
+    /// A fixed time, counted in pixels: the count grows with the rate.
+    Time,
+    LinesOfTime,
+    HBlankEnd,
+    VBlankEnd,
+    /// The earliest a frame's fetch starts, in quarter lines.
+    NextStart,
+    QuarterLine,
+}
+
+impl Follows {
+    /// What `now`, read under `from`, is to read under `to`. `rf` is the
+    /// reference clock's ratio to the pixel rate under `from`, in 2^-19. A
+    /// fixed time is rounded up, so it is never shorter.
+    fn apply(self, now: u32, from: &Timing, to: &Timing, rf: u32) -> Option<u32> {
+        // In kHz, each product here stays within 64 bits.
+        let [p0, p1] = [from, to].map(|t| u64::from(t.pixel_clock_hz / 1000));
+        let [h0, h1] = [from, to].map(|t| u64::from(t.h.total));
+        let now = u64::from(now);
+        let scale = |by: u64, of: u64| now.checked_mul(by)?.checked_div(of);
+        let scale_up = |by: u64, of: u64| {
+            now.checked_mul(by)?
+                .checked_add(of.checked_sub(1)?)?
+                .checked_div(of)
+        };
+        let blank_start = |t: &Timing| i64::from(t.v.total) - i64::from(t.v.front_porch);
+        let blank = |t: &Timing| i64::from(t.v.total) - i64::from(t.v.active);
+        let then = match self {
+            Self::Pixels => scale(p0, p1)?,
+            Self::Lines => scale(h1 * p0, h0 * p1)?,
+            Self::Time => scale_up(p1, p0)?,
+            Self::LinesOfTime => scale_up(h0 * p1, h1 * p0)?,
+            Self::HBlankEnd => {
+                let end = u64::from(blank_end(to.h)?);
+                end.checked_mul(u64::from(rf))?
+                    .checked_mul(p0)?
+                    .checked_div(p1)?
+                    >> 19
+            }
+            Self::VBlankEnd => u64::from(blank_end(to.v)?),
+            Self::NextStart => {
+                let moved = blank_start(to) + blank(to) - blank_start(from) - blank(from);
+                u64::try_from(now as i64 + 4 * moved).ok()?
+            }
+            Self::QuarterLine => h1.div_ceil(4),
+        };
+        u32::try_from(then).ok()
+    }
+}
+
+fn blank_end(a: Axis) -> Option<u16> {
+    a.total.checked_sub(a.front_porch)?.checked_sub(a.active)
+}
+
+type Fields = &'static [(Field, Follows)];
+
+const SCHEDULE: [(Reg, Which, Fields); 29] = [
+    (
+        r::OTG0_OTG_VUPDATE_PARAM,
+        Which::Otg,
+        &[
+            (
+                r::OTG0_OTG_VUPDATE_PARAM_VUPDATE_OFFSET,
+                Follows::QuarterLine,
+            ),
+            (r::OTG0_OTG_VUPDATE_PARAM_VUPDATE_WIDTH, Follows::Time),
+        ],
+    ),
+    (
+        r::OTG0_OTG_VREADY_PARAM,
+        Which::Otg,
+        &[(r::OTG0_OTG_VREADY_PARAM_VREADY_OFFSET, Follows::Time)],
+    ),
+    (
+        r::OTG0_OTG_PSTATE_REGISTER,
+        Which::Otg,
+        &[(
+            r::OTG0_OTG_PSTATE_REGISTER_OTG_PSTATE_KEEPOUT_START,
+            Follows::LinesOfTime,
+        )],
+    ),
+    (
+        r::HUBPREQ0_REF_FREQ_TO_PIX_FREQ,
+        Which::Pipe,
+        &[(
+            r::HUBPREQ0_REF_FREQ_TO_PIX_FREQ_REF_FREQ_TO_PIX_FREQ,
+            Follows::Pixels,
+        )],
+    ),
+    (
+        r::HUBPREQ0_BLANK_OFFSET_0,
+        Which::Pipe,
+        &[
+            (
+                r::HUBPREQ0_BLANK_OFFSET_0_REFCYC_H_BLANK_END,
+                Follows::HBlankEnd,
+            ),
+            (
+                r::HUBPREQ0_BLANK_OFFSET_0_DLG_V_BLANK_END,
+                Follows::VBlankEnd,
+            ),
+        ],
+    ),
+    (
+        r::HUBPREQ0_BLANK_OFFSET_1,
+        Which::Pipe,
+        &[(
+            r::HUBPREQ0_BLANK_OFFSET_1_MIN_DST_Y_NEXT_START,
+            Follows::NextStart,
+        )],
+    ),
+    (
+        r::HUBPREQ0_DST_DIMENSIONS,
+        Which::Pipe,
+        &[(r::HUBPREQ0_DST_DIMENSIONS_REFCYC_PER_HTOTAL, Follows::Lines)],
+    ),
+    (
+        r::HUBPREQ0_DST_AFTER_SCALER,
+        Which::Pipe,
+        &[(
+            r::HUBPREQ0_DST_AFTER_SCALER_REFCYC_X_AFTER_SCALER,
+            Follows::Pixels,
+        )],
+    ),
+    (
+        r::HUBPREQ0_PER_LINE_DELIVERY_PRE,
+        Which::Pipe,
+        &[
+            (
+                r::HUBPREQ0_PER_LINE_DELIVERY_PRE_REFCYC_PER_LINE_DELIVERY_PRE_L,
+                Follows::Pixels,
+            ),
+            (
+                r::HUBPREQ0_PER_LINE_DELIVERY_PRE_REFCYC_PER_LINE_DELIVERY_PRE_C,
+                Follows::Pixels,
+            ),
+        ],
+    ),
+    (
+        r::HUBPREQ0_PER_LINE_DELIVERY,
+        Which::Pipe,
+        &[
+            (
+                r::HUBPREQ0_PER_LINE_DELIVERY_REFCYC_PER_LINE_DELIVERY_L,
+                Follows::Pixels,
+            ),
+            (
+                r::HUBPREQ0_PER_LINE_DELIVERY_REFCYC_PER_LINE_DELIVERY_C,
+                Follows::Pixels,
+            ),
+        ],
+    ),
+    (
+        r::HUBPREQ0_DCN_SURF0_TTU_CNTL0,
+        Which::Pipe,
+        &[(
+            r::HUBPREQ0_DCN_SURF0_TTU_CNTL0_REFCYC_PER_REQ_DELIVERY,
+            Follows::Pixels,
+        )],
+    ),
+    (
+        r::HUBPREQ0_DCN_SURF0_TTU_CNTL1,
+        Which::Pipe,
+        &[(
+            r::HUBPREQ0_DCN_SURF0_TTU_CNTL1_REFCYC_PER_REQ_DELIVERY_PRE,
+            Follows::Pixels,
+        )],
+    ),
+    (
+        r::HUBPREQ0_DCN_TTU_QOS_WM,
+        Which::Pipe,
+        &[(r::HUBPREQ0_DCN_TTU_QOS_WM_QOS_LEVEL_HIGH_WM, Follows::Lines)],
+    ),
+    (
+        r::HUBPREQ0_VBLANK_PARAMETERS_1,
+        Which::Pipe,
+        &[(
+            r::HUBPREQ0_VBLANK_PARAMETERS_1_REFCYC_PER_PTE_GROUP_VBLANK_L,
+            Follows::Lines,
+        )],
+    ),
+    (
+        r::HUBPREQ0_VBLANK_PARAMETERS_2,
+        Which::Pipe,
+        &[(
+            r::HUBPREQ0_VBLANK_PARAMETERS_2_REFCYC_PER_PTE_GROUP_VBLANK_C,
+            Follows::Lines,
+        )],
+    ),
+    (
+        r::HUBPREQ0_VBLANK_PARAMETERS_3,
+        Which::Pipe,
+        &[(
+            r::HUBPREQ0_VBLANK_PARAMETERS_3_REFCYC_PER_META_CHUNK_VBLANK_L,
+            Follows::Lines,
+        )],
+    ),
+    (
+        r::HUBPREQ0_VBLANK_PARAMETERS_4,
+        Which::Pipe,
+        &[(
+            r::HUBPREQ0_VBLANK_PARAMETERS_4_REFCYC_PER_META_CHUNK_VBLANK_C,
+            Follows::Lines,
+        )],
+    ),
+    (
+        r::HUBPREQ0_VBLANK_PARAMETERS_5,
+        Which::Pipe,
+        &[(
+            r::HUBPREQ0_VBLANK_PARAMETERS_5_REFCYC_PER_VM_GROUP_VBLANK,
+            Follows::Lines,
+        )],
+    ),
+    (
+        r::HUBPREQ0_VBLANK_PARAMETERS_6,
+        Which::Pipe,
+        &[(
+            r::HUBPREQ0_VBLANK_PARAMETERS_6_REFCYC_PER_VM_REQ_VBLANK,
+            Follows::Lines,
+        )],
+    ),
+    (
+        r::HUBPREQ0_NOM_PARAMETERS_1,
+        Which::Pipe,
+        &[(
+            r::HUBPREQ0_NOM_PARAMETERS_1_REFCYC_PER_PTE_GROUP_NOM_L,
+            Follows::Lines,
+        )],
+    ),
+    (
+        r::HUBPREQ0_NOM_PARAMETERS_3,
+        Which::Pipe,
+        &[(
+            r::HUBPREQ0_NOM_PARAMETERS_3_REFCYC_PER_PTE_GROUP_NOM_C,
+            Follows::Lines,
+        )],
+    ),
+    (
+        r::HUBPREQ0_NOM_PARAMETERS_5,
+        Which::Pipe,
+        &[(
+            r::HUBPREQ0_NOM_PARAMETERS_5_REFCYC_PER_META_CHUNK_NOM_L,
+            Follows::Lines,
+        )],
+    ),
+    (
+        r::HUBPREQ0_NOM_PARAMETERS_7,
+        Which::Pipe,
+        &[(
+            r::HUBPREQ0_NOM_PARAMETERS_7_REFCYC_PER_META_CHUNK_NOM_C,
+            Follows::Lines,
+        )],
+    ),
+    (
+        r::HUBPREQ0_FLIP_PARAMETERS_1,
+        Which::Pipe,
+        &[(
+            r::HUBPREQ0_FLIP_PARAMETERS_1_REFCYC_PER_PTE_GROUP_FLIP_L,
+            Follows::Lines,
+        )],
+    ),
+    (
+        r::HUBPREQ0_FLIP_PARAMETERS_2,
+        Which::Pipe,
+        &[(
+            r::HUBPREQ0_FLIP_PARAMETERS_2_REFCYC_PER_META_CHUNK_FLIP_L,
+            Follows::Lines,
+        )],
+    ),
+    (
+        r::HUBPREQ0_FLIP_PARAMETERS_3,
+        Which::Pipe,
+        &[(
+            r::HUBPREQ0_FLIP_PARAMETERS_3_REFCYC_PER_VM_GROUP_FLIP,
+            Follows::Lines,
+        )],
+    ),
+    (
+        r::HUBPREQ0_FLIP_PARAMETERS_4,
+        Which::Pipe,
+        &[(
+            r::HUBPREQ0_FLIP_PARAMETERS_4_REFCYC_PER_VM_REQ_FLIP,
+            Follows::Lines,
+        )],
+    ),
+    (
+        r::HUBPREQ0_FLIP_PARAMETERS_5,
+        Which::Pipe,
+        &[(
+            r::HUBPREQ0_FLIP_PARAMETERS_5_REFCYC_PER_PTE_GROUP_FLIP_C,
+            Follows::Lines,
+        )],
+    ),
+    (
+        r::HUBPREQ0_FLIP_PARAMETERS_6,
+        Which::Pipe,
+        &[(
+            r::HUBPREQ0_FLIP_PARAMETERS_6_REFCYC_PER_META_CHUNK_FLIP_C,
+            Follows::Lines,
+        )],
+    ),
+];
+
+fn put(word: u32, fields: &[(Field, u32)]) -> Option<u32> {
+    fields.iter().try_fold(word, |w, &(f, v)| {
+        need(v <= f.get(u32::MAX))?;
+        Some(field_set(w, f, v))
+    })
+}
+
+struct Geometry {
+    h: Counts,
+    v: Counts,
+}
+
+struct Counts {
+    last: u32,
+    blank: u32,
+    blank_start: u32,
+    blank_end: u32,
+    sync_end: u32,
+}
+
+pub(crate) fn counts(mode: &Mode) -> Result<(), Error> {
+    Geometry::of(mode).map(|_| ())
+}
+
+impl Geometry {
+    fn of(mode: &Mode) -> Result<Self, Error> {
+        let t = mode.timing;
+        let h = Counts::of(
+            t.h,
+            [MIN_H_BLANK, MIN_H_SYNC],
+            r::OTG0_OTG_H_TOTAL_OTG_H_TOTAL,
+        );
+        let v = Counts::of(
+            t.v,
+            [MIN_V_BLANK, MIN_V_SYNC],
+            r::OTG0_OTG_V_TOTAL_OTG_V_TOTAL,
+        );
+        let refused = |axis: u8| {
+            ErrorKind::InvalidArgument.at("a mode the timing generator counts", axis, 0u8)
+        };
+        Ok(Self {
+            h: h.ok_or(refused(0))?,
+            v: v.ok_or(refused(1))?,
+        })
+    }
+}
+
+impl Counts {
+    fn of(a: Axis, [min_blank, min_sync]: [u16; 2], total: Field) -> Option<Self> {
+        let blank = a.total.checked_sub(a.active)?;
+        let blank_end = blank_end(a)?;
+        need(a.active != 0 && blank >= min_blank && a.sync >= min_sync && a.front_porch != 0)?;
+        need(a.sync <= blank_end && u32::from(a.total) <= total.get(u32::MAX).checked_add(1)?)?;
+        Some(Self {
+            last: u32::from(a.total).checked_sub(1)?,
+            blank: blank.into(),
+            blank_start: a.total.checked_sub(a.front_porch)?.into(),
+            blank_end: blank_end.into(),
+            sync_end: a.sync.into(),
+        })
+    }
+}
+
+struct Block<'a, P> {
+    p: &'a P,
+    ips: &'a IpTable,
+}
+
+impl<P: Platform> Block<'_, P> {
+    fn at(&self, reg: Reg) -> Result<RegAt, Error> {
+        self.ips.reg_offset(DMU_HWID, reg)
+    }
+
+    fn read(&self, reg: Reg) -> Result<u32, Error> {
+        Ok(rreg32(self.p, self.at(reg)?))
+    }
+
+    fn write(&self, reg: Reg, word: u32) -> Result<(), Error> {
+        wreg32(self.p, self.at(reg)?, word);
+        Ok(())
+    }
+
+    fn update(&self, reg: Reg, fields: &[(Field, u32)]) -> Result<(), Error> {
+        let at = self.at(reg)?;
+        let word = fields
+            .iter()
+            .fold(rreg32(self.p, at), |w, &(f, v)| field_set(w, f, v));
+        wreg32(self.p, at, word);
+        Ok(())
+    }
+
+    fn wait(&self, reg: Reg, field: Field, want: u32, us: u32, polls: u32) -> Result<(), Error> {
+        let at = self.at(reg)?;
+        for _ in 0..polls {
+            if field_get(rreg32(self.p, at), field) == want {
+                return Ok(());
+            }
+            self.p.delay_us(us);
+        }
+        let read = field_get(rreg32(self.p, at), field);
+        if read == want {
+            return Ok(());
+        }
+        Err(ErrorKind::DisplayTimeout
+            .at("a display register field", at.dword(), read)
+            .want(want))
+    }
+
+    fn stream_off(&self, fe: u8, polls: u32) -> Result<(), Error> {
+        let stream = DP.nth(r::DP0_DP_VID_STREAM_CNTL, fe);
+        self.update(
+            stream,
+            &[(r::DP0_DP_VID_STREAM_CNTL_DP_VID_STREAM_ENABLE, 0)],
+        )?;
+        self.wait(
+            stream,
+            r::DP0_DP_VID_STREAM_CNTL_DP_VID_STREAM_STATUS,
+            0,
+            10,
+            polls,
+        )?;
+        self.update(
+            DP.nth(r::DP0_DP_STEER_FIFO, fe),
+            &[(r::DP0_DP_STEER_FIFO_DP_STEER_FIFO_RESET, 1)],
+        )
+    }
+
+    fn stream_on(&self, fe: u8, m: u32) -> Result<(), Error> {
+        let timing = DP.nth(r::DP0_DP_VID_TIMING, fe);
+        self.update(timing, &[(r::DP0_DP_VID_TIMING_DP_VID_M_N_GEN_EN, 0)])?;
+        self.write(
+            DP.nth(r::DP0_DP_VID_N, fe),
+            field_set(0, r::DP0_DP_VID_N_DP_VID_N, STREAM_N),
+        )?;
+        self.write(DP.nth(r::DP0_DP_VID_M, fe), m)?;
+        self.update(timing, &[(r::DP0_DP_VID_TIMING_DP_VID_M_N_GEN_EN, 1)])?;
+
+        self.stream_off(fe, 5_000)?;
+        let steer = DP.nth(r::DP0_DP_STEER_FIFO, fe);
+        self.p.delay_us(10);
+        self.update(steer, &[(r::DP0_DP_STEER_FIFO_DP_STEER_FIFO_RESET, 0)])?;
+        self.update(steer, &[(r::DP0_DP_STEER_FIFO_DP_STEER_FIFO_ENABLE, 1)])?;
+        let stream = DP.nth(r::DP0_DP_VID_STREAM_CNTL, fe);
+        self.update(
+            stream,
+            &[
+                (r::DP0_DP_VID_STREAM_CNTL_DP_VID_STREAM_ENABLE, 1),
+                (
+                    r::DP0_DP_VID_STREAM_CNTL_DP_VID_STREAM_DIS_DEFER,
+                    STREAM_OFF_AT_BLANK,
+                ),
+            ],
+        )?;
+        self.p.delay_us(200);
+
+        let fifo = DIG.nth(r::DIG0_DIG_FIFO_CTRL0, fe);
+        self.update(
+            fifo,
+            &[(
+                r::DIG0_DIG_FIFO_CTRL0_DIG_FIFO_READ_START_LEVEL,
+                DIG_FIFO_HALF,
+            )],
+        )?;
+        self.update(fifo, &[(r::DIG0_DIG_FIFO_CTRL0_DIG_FIFO_RESET, 1)])?;
+        self.wait(
+            fifo,
+            r::DIG0_DIG_FIFO_CTRL0_DIG_FIFO_RESET_DONE,
+            1,
+            10,
+            5_000,
+        )?;
+        self.update(fifo, &[(r::DIG0_DIG_FIFO_CTRL0_DIG_FIFO_RESET, 0)])?;
+        self.wait(
+            fifo,
+            r::DIG0_DIG_FIFO_CTRL0_DIG_FIFO_RESET_DONE,
+            0,
+            10,
+            5_000,
+        )?;
+        self.update(fifo, &[(r::DIG0_DIG_FIFO_CTRL0_DIG_FIFO_ENABLE, 1)])?;
+        // A few lines for the dig and the encoder to fill.
+        self.p.delay_us(100);
+        self.update(
+            stream,
+            &[(r::DP0_DP_VID_STREAM_CNTL_DP_VID_STREAM_ENABLE, 1)],
+        )
+    }
+}
+
 fn join([lo, hi]: [u32; 2]) -> u64 {
     let ([a, b, c, d], [e, f, g, h]) = (lo.to_le_bytes(), hi.to_le_bytes());
     u64::from_le_bytes([a, b, c, d, e, f, g, h])
@@ -1199,6 +2045,7 @@ mod tests {
     use super::super::super::discovery::parse_discovery_binary;
     use super::super::super::dp;
     use super::super::super::dp::edid::BLOCK;
+    use super::super::super::ih::v7_0::PlatformIrqIo;
     use super::super::super::mem::VramAt;
     use super::super::super::mock::sink::Sink;
     use super::super::super::mock::{
@@ -1854,5 +2701,163 @@ mod tests {
         assert_eq!(OTG.index(3), Some(3));
         assert_eq!(OTG.index(4), None);
         assert_eq!(HPD.index(7), None);
+    }
+    const XFA240_144: Mode = Mode {
+        timing: Timing {
+            pixel_clock_hz: 325_080_000,
+            h: Axis {
+                total: 2056,
+                active: 1920,
+                front_porch: 24,
+                sync: 32,
+            },
+            v: Axis {
+                total: 1098,
+                active: 1080,
+                front_porch: 3,
+                sync: 5,
+            },
+        },
+        hsync_low: false,
+        vsync_low: false,
+    };
+
+    fn ips() -> IpTable {
+        let mut props = DeviceProps::new();
+        parse_discovery_binary(NAVI48_DISCOVERY, &mut props).expect("navi 48's table parses");
+        props.ips
+    }
+
+    fn scheduled() -> MockPlatform {
+        let card = card_as(DMU_LIT);
+        for (reg, word) in [
+            (r::HUBPREQ0_REF_FREQ_TO_PIX_FREQ, 176_527),
+            (r::HUBPREQ0_BLANK_OFFSET_0, 41 << 16 | 64),
+            (r::HUBPREQ0_BLANK_OFFSET_1, 4488),
+            (r::HUBPREQ0_DST_DIMENSIONS, 189_629),
+            (r::HUBPREQ0_DST_AFTER_SCALER, 73),
+            (r::HUBPREQ0_PER_LINE_DELIVERY, 646),
+            (r::HUBPREQ0_PER_LINE_DELIVERY_PRE, 646),
+            (r::HUBPREQ0_DCN_SURF0_TTU_CNTL0, 8 << 24 | 22_065),
+            (r::HUBPREQ0_DCN_SURF0_TTU_CNTL1, 22_065),
+            (r::HUBPREQ0_DCN_TTU_QOS_WM, 2962 << 16),
+        ] {
+            card.display_reg(reg, |_| word);
+        }
+        card
+    }
+
+    fn reg_on(card: &MockPlatform, reg: Reg) -> u32 {
+        rreg32(
+            card,
+            ips().reg_offset(DMU_HWID, reg).expect("a display register"),
+        )
+    }
+
+    #[test]
+    fn a_retimed_display_reads_back_as_the_mode_it_was_given() {
+        let card = scheduled();
+        retime(&card, &ips(), &XFA240_144).expect("retimed");
+        let lit = lit_on(&card);
+        assert_eq!(lit.timing, XFA240_144.timing);
+        assert_eq!((lit.hsync_low, lit.vsync_low), (false, false));
+        assert_eq!((lit.surface, lit.pipe), (LIT.surface, LIT.pipe));
+
+        card.delay_us(7_000);
+        let dp = |reg| reg_on(&card, DP.nth(reg, 2));
+        let stream = dp(r::DP0_DP_VID_STREAM_CNTL);
+        assert_eq!(
+            field_get(stream, r::DP0_DP_VID_STREAM_CNTL_DP_VID_STREAM_STATUS),
+            1
+        );
+        assert_eq!(dp(r::DP0_DP_MSA_TIMING_PARAM1), 2056 << 16 | 1098);
+        assert_eq!(dp(r::DP0_DP_MSA_TIMING_PARAM2), (32 + 80) << 16 | (5 + 10));
+        assert_eq!(dp(r::DP0_DP_MSA_TIMING_PARAM3), 32 << 16 | 5);
+        assert_eq!(dp(r::DP0_DP_MSA_TIMING_PARAM4), 1920 << 16 | 1080);
+        let fifo = reg_on(&card, DIG.nth(r::DIG0_DIG_FIFO_CTRL0, 2));
+        assert_eq!(field_get(fifo, r::DIG0_DIG_FIFO_CTRL0_DIG_FIFO_ENABLE), 1);
+        assert_eq!(field_get(fifo, r::DIG0_DIG_FIFO_CTRL0_DIG_FIFO_RESET), 0);
+
+        let pipe = |reg| reg_on(&card, on_pipe(reg, 0));
+        assert_eq!(pipe(r::HUBPREQ0_REF_FREQ_TO_PIX_FREQ), 80_639);
+        assert_eq!(pipe(r::HUBPREQ0_BLANK_OFFSET_0), 15 << 16 | 17);
+        assert_eq!(pipe(r::HUBPREQ0_DCN_SURF0_TTU_CNTL0), 8 << 24 | 10_079);
+        let otg = |reg| reg_on(&card, OTG.nth(reg, 0));
+        assert_eq!(otg(r::OTG0_OTG_VSTARTUP_PARAM), 13);
+        assert_eq!(otg(r::OTG0_OTG_VUPDATE_PARAM), 701 << 16 | 514);
+        assert_eq!(otg(r::OTG0_OTG_VREADY_PARAM), 657);
+    }
+
+    #[test]
+    fn a_retimed_display_scans_at_its_new_rate() {
+        let card = scheduled();
+        retime(&card, &ips(), &XFA240_144).expect("retimed");
+        let (_, scan) = scan_on(&card).expect("lit");
+        let io = PlatformIrqIo(&card);
+        let before = scan.blanks(&io);
+        card.delay_us(1_000_000);
+        let frames = (scan.blanks(&io) + Scan::BLANKS - before) % Scan::BLANKS;
+        assert!((143..=145).contains(&frames), "{frames} frames in a second");
+    }
+
+    #[test]
+    fn a_mode_refused_leaves_the_display_as_it_was() {
+        let no_porch = |mut mode: Mode| {
+            mode.timing.v.front_porch = 0;
+            mode
+        };
+        let short_blank = |mut mode: Mode| {
+            mode.timing.h.total = mode.timing.h.active + MIN_H_BLANK - 1;
+            mode
+        };
+        let sync_past_blank = |mut mode: Mode| {
+            mode.timing.v.sync = mode.timing.v.total - mode.timing.v.active;
+            mode
+        };
+        for mode in [
+            no_porch(XFA240_144),
+            short_blank(XFA240_144),
+            sync_past_blank(XFA240_144),
+        ] {
+            let card = card_as(DMU_LIT);
+            assert!(retime(&card, &ips(), &mode).is_err());
+            assert_eq!(lit_on(&card), LIT);
+        }
+        let card = card_as(DMU_LIT);
+        let mut short = XFA240_144;
+        short.timing.v.total = short.timing.v.active + 13;
+        assert!(retime(&card, &ips(), &short).is_err());
+        assert_eq!(lit_on(&card), LIT);
+    }
+
+    #[test]
+    fn a_schedule_follows_the_mode_as_the_mode_library_has_it() {
+        let to = XFA240_144.timing;
+        let follow = |f: Follows, now| f.apply(now, &LIT.timing, &to, 176_527).unwrap();
+        assert_eq!(
+            follow(Follows::Pixels, 176_527),
+            80_639,
+            "REF_FREQ_TO_PIX_FREQ"
+        );
+        assert_eq!(follow(Follows::Lines, 189_629), 80_954, "REFCYC_PER_HTOTAL");
+        assert_eq!(follow(Follows::HBlankEnd, 64), 17, "REFCYC_H_BLANK_END");
+        assert_eq!(follow(Follows::VBlankEnd, 41), 15, "DLG_V_BLANK_END");
+        assert_eq!(follow(Follows::Pixels, 73), 33, "REFCYC_X_AFTER_SCALER");
+        assert_eq!(
+            follow(Follows::Pixels, 646),
+            295,
+            "REFCYC_PER_LINE_DELIVERY_L"
+        );
+        assert_eq!(
+            follow(Follows::Pixels, 22_065),
+            10_079,
+            "REFCYC_PER_REQ_DELIVERY"
+        );
+        assert_eq!(follow(Follows::Lines, 2962), 1264, "QoS_LEVEL_HIGH_WM");
+        assert_eq!(follow(Follows::QuarterLine, 550), 514, "VUPDATE_OFFSET");
+        assert_eq!(follow(Follows::NextStart, 4488), 4488 - 4 * 53);
+        assert_eq!(follow(Follows::Time, 320), 701);
+        assert_eq!(follow(Follows::LinesOfTime, 29), 68);
+        assert_eq!(follow(Follows::LinesOfTime, 0), 0);
     }
 }

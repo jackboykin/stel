@@ -51,6 +51,7 @@ use super::super::psp::gfx_if_defs::{
     PSP_BL__LOAD_SOSDRV,
 };
 use super::super::psp::v14_0_regs as psp_r;
+use super::super::smu::v14_0_2::DALSMC_MSG_RETURN_HARD_MIN_STATUS;
 use super::super::smu::v14_0_2_defs::{
     DEBUGSMC_MSG_MODE1RESET, FEATURE_DPM_FCLK_BIT, FEATURE_DPM_GFXCLK_BIT, FEATURE_DPM_SOCCLK_BIT,
     FEATURE_DPM_UCLK_BIT, FEATURE_PWR_ALL, PPCLK_FCLK, PPCLK_GFXCLK, PPCLK_SOCCLK, PPCLK_UCLK,
@@ -309,6 +310,16 @@ impl OracleState {
             if msg == DEBUGSMC_MSG_MODE1RESET && self.smu_dbg_seq == [53, 75] {
                 self.handle_mode1_reset();
             }
+            return;
+        }
+        if addr == reg_addr!(BASE_MP1, psp_r::MP1_SMN_C2PMSG_74) {
+            let arg = reg_addr!(BASE_MP1, psp_r::MP1_SMN_C2PMSG_51);
+            self.dal_messages.extend([val, self.reg(arg)]);
+            if val == DALSMC_MSG_RETURN_HARD_MIN_STATUS {
+                self.regs.insert(arg, u32::MAX);
+            }
+            self.regs
+                .insert(reg_addr!(BASE_MP1, psp_r::MP1_SMN_C2PMSG_52), 1);
             return;
         }
         // SMU normal mailbox (`C2PMSG_66`).

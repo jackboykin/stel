@@ -23,11 +23,13 @@ impl Reg {
     }
 
     /// The register `dwords` further on: one of a row of like registers,
-    /// which the table names by its first.
+    /// which the table names by its first. A row lies within the block's
+    /// span of the bar, far short of the offset's width, so this wraps
+    /// nothing.
     pub const fn after(self, dwords: u32) -> Self {
         Self {
             base: self.base,
-            offset: self.offset + dwords,
+            offset: self.offset.wrapping_add(dwords),
         }
     }
 
@@ -88,12 +90,12 @@ impl Field {
     }
 
     pub const fn get(self, word: u32) -> u32 {
-        (word & self.mask) >> self.shift
+        (word & self.mask).wrapping_shr(self.shift)
     }
 
     /// `word` with the field holding `value`, cut to the field's width.
     pub const fn set(self, word: u32, value: u32) -> u32 {
-        (word & !self.mask) | ((value << self.shift) & self.mask)
+        (word & !self.mask) | (value.wrapping_shl(self.shift) & self.mask)
     }
 }
 

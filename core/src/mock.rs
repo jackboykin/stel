@@ -161,6 +161,7 @@ struct OracleState {
     scanned_us: u64,
     scan_due: u64,
     smu_dbg_seq: Vec<u8>,
+    dal_messages: Vec<u32>,
     reset_sleep_remaining_ms: u32,
     reset_mmio_violated: bool,
     gfxhub_fb_overwritten: bool,
@@ -329,6 +330,7 @@ impl Default for OracleState {
             scanned_us: 0,
             scan_due: 0,
             smu_dbg_seq: Vec::new(),
+            dal_messages: Vec::new(),
             reset_sleep_remaining_ms: 0,
             reset_mmio_violated: false,
             gfxhub_fb_overwritten: false,
@@ -651,6 +653,10 @@ impl MockPlatform {
         Self {
             state: Rc::new(RefCell::new(st)),
         }
+    }
+
+    pub fn dal_messages(&self) -> Vec<u32> {
+        self.state.borrow().dal_messages.clone()
     }
 
     pub fn display_as(&self, read: &str) {

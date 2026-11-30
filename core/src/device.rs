@@ -9,6 +9,9 @@ use super::discovery_defs::{
     SDMA0_HWID, SDMA1_HWID, SMUIO_HWID,
 };
 use super::dp::aux::Channel;
+use super::dp::caps::Link;
+use super::dp::edid;
+use super::edid::Mode;
 use super::error::{Error, ErrorKind};
 use super::fw::{GfxRs64Image, ImuImage, MesImage, PspPackage, RlcImage, SdmaImage, SmcImage};
 use super::fw_defs::KICKER_DEVICES;
@@ -33,7 +36,7 @@ use super::psp::gfx_if_defs::{
     GFX_FW_TYPE_SMU,
 };
 use super::psp::v14_0::{self as psp14, PspContext};
-use super::smu::v14_0_2::{self as smu14, SmuMetrics, SmuState};
+use super::smu::v14_0_2::{self as smu14, DisplayClock, SmuMetrics, SmuState};
 use super::vbios::{self, Vbios};
 use super::vm::{AddressSpace, MemType, PasidMap};
 
@@ -359,6 +362,88 @@ impl<P: Platform> Device<P> {
             lit.pipe,
             self.gmc.vram_to_mc(vram_offset),
         )
+    }
+
+    pub fn edid(&mut self, into: &mut [u8]) -> Result<usize, Error> {
+        self.live()?;
+        let connector = self.lit_connector()?;
+        edid::read(&mut self.aux(connector)?, into)
+    }
+
+    pub fn takes(&mut self, mode: &Mode) -> Result<(), Error> {
+        self.live()?;
+        let s = self.lit()?.surface;
+        let t = mode.timing;
+        if (t.h.active, t.v.active) != (s.width, s.height) {
+            return Err(ErrorKind::InvalidArgument
+                .at("a mode the lit surface's size", t.h.active, t.v.active)
+                .want(s.width));
+        }
+        dcn4::counts(mode)?;
+        let stream = dcn4::lit_stream(&self.platform, &self.props.ips)
+            .ok_or(ErrorKind::Unsupported.at("the lit stream's pixel format", 0u8, 0u8))?;
+        let connector = self.lit_connector()?;
+        let link = Link::read(&mut self.aux(connector)?)?;
+        if !link.carries(t.pixel_clock_hz, stream.bits) {
+            return Err(ErrorKind::InvalidArgument
+                .at(
+                    "a pixel rate the link carries",
+                    t.pixel_clock_hz,
+                    stream.bits,
+                )
+                .want(link.lane_mbps.saturating_mul(link.lanes.into())));
+        }
+        Ok(())
+    }
+
+    pub fn retime(&mut self, mode: &Mode) -> Result<(), Error> {
+        self.takes(mode)?;
+        let was = dcn4::display_clock_mhz(self.lit()?.timing.pixel_clock_hz);
+        let will = dcn4::display_clock_mhz(mode.timing.pixel_clock_hz);
+        if will > was {
+            self.display_clocks(will)?;
+        }
+        let done = dcn4::retime(&self.platform, &self.props.ips, mode);
+        let (lit, scan) = dcn4::lit_display(
+            &self.platform,
+            &self.props.ips,
+            self.gmc.fb_base,
+            self.props.vram_size_bytes,
+        )
+        .unzip();
+        (self.props.display, self.scan) = (lit.unwrap_or_default(), scan);
+        done?;
+        self.lit()?;
+        if will < was {
+            self.display_clocks(will)?;
+        }
+        Ok(())
+    }
+
+    fn display_clocks(&self, mhz: u16) -> Result<(), Error> {
+        for clock in [DisplayClock::Disp, DisplayClock::Dpp] {
+            let runs = smu14::display_clock_at_least(&self.platform, &self.props.ips, clock, mhz)?;
+            let name = match clock {
+                DisplayClock::Disp => "display",
+                DisplayClock::Dpp => "pipe",
+            };
+            self.platform.log(
+                LogLevel::Info,
+                format_args!("{name} clock at least {mhz} MHz, now {}", u64::from(runs)),
+            );
+        }
+        Ok(())
+    }
+
+    fn lit_connector(&self) -> Result<usize, Error> {
+        let stream = dcn4::lit_stream(&self.platform, &self.props.ips);
+        let phy = stream.map(|s| s.phy);
+        self.props
+            .connectors
+            .as_slice()
+            .iter()
+            .position(|c| Some(c.phy) == phy)
+            .ok_or(ErrorKind::Unsupported.at("a connector the lit display is on", 0u8, 0u8))
     }
 
     fn lit(&self) -> Result<Display, Error> {

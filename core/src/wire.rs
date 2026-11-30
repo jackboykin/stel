@@ -29,7 +29,7 @@ pub struct WireError {
 
 pub const NO_ERROR: u32 = u32::MAX;
 
-const KINDS: [ErrorKind; 28] = [
+const KINDS: [ErrorKind; 29] = [
     ErrorKind::InvalidArgument,
     ErrorKind::UnsupportedHardware,
     ErrorKind::DiscoveryInvalid,
@@ -57,6 +57,7 @@ const KINDS: [ErrorKind; 28] = [
     ErrorKind::PlatformIo,
     ErrorKind::Unsupported,
     ErrorKind::PasidsExhausted,
+    ErrorKind::DisplayTimeout,
     ErrorKind::Lost,
 ];
 

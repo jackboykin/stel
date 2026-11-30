@@ -8,15 +8,16 @@ use super::super::platform::{LogLevel, Platform, field_get, rreg32, wreg32};
 use super::super::props::{ClockCaps, ClockRange, IpTable};
 use super::super::psp::gfx_if_defs::MBOX_READY_FLAG;
 use super::super::psp::v14_0_regs::{
-    MP1_CRU1_MP1_FIRMWARE_FLAGS_INTERRUPTS_ENABLED, MP1_PUBLIC, MP1_SMN_C2PMSG_53,
-    MP1_SMN_C2PMSG_54, MP1_SMN_C2PMSG_66, MP1_SMN_C2PMSG_75, MP1_SMN_C2PMSG_82, MP1_SMN_C2PMSG_90,
-    MPASP_SMN_C2PMSG_35, MPASP_SMN_C2PMSG_81, SMNMP1_FIRMWARE_FLAGS,
+    MP1_CRU1_MP1_FIRMWARE_FLAGS_INTERRUPTS_ENABLED, MP1_PUBLIC, MP1_SMN_C2PMSG_51,
+    MP1_SMN_C2PMSG_52, MP1_SMN_C2PMSG_53, MP1_SMN_C2PMSG_54, MP1_SMN_C2PMSG_66, MP1_SMN_C2PMSG_74,
+    MP1_SMN_C2PMSG_75, MP1_SMN_C2PMSG_82, MP1_SMN_C2PMSG_90, MPASP_SMN_C2PMSG_35,
+    MPASP_SMN_C2PMSG_81, SMNMP1_FIRMWARE_FLAGS,
 };
 use super::super::reg::RegAt;
 use super::v14_0_2_defs::{
     DEBUGSMC_MSG_MODE1RESET, FEATURE_DPM_FCLK_BIT, FEATURE_DPM_GFXCLK_BIT, FEATURE_DPM_SOCCLK_BIT,
-    FEATURE_DPM_UCLK_BIT, FEATURE_PWR_ALL, PPCLK_FCLK, PPCLK_GFXCLK, PPCLK_SOCCLK, PPCLK_UCLK,
-    PPSMC_MSG_ENABLEALLSMUFEATURES, PPSMC_MSG_GETDPMFREQBYINDEX,
+    FEATURE_DPM_UCLK_BIT, FEATURE_PWR_ALL, PPCLK_DISPCLK, PPCLK_DPPCLK, PPCLK_FCLK, PPCLK_GFXCLK,
+    PPCLK_SOCCLK, PPCLK_UCLK, PPSMC_MSG_ENABLEALLSMUFEATURES, PPSMC_MSG_GETDPMFREQBYINDEX,
     PPSMC_MSG_GETRUNNINGSMUFEATURESHIGH, PPSMC_MSG_GETRUNNINGSMUFEATURESLOW,
     PPSMC_MSG_GETSMUVERSION, PPSMC_MSG_RUNDCBTC, PPSMC_MSG_SETALLOWEDFEATURESMASKHIGH,
     PPSMC_MSG_SETALLOWEDFEATURESMASKLOW, PPSMC_MSG_SETDRIVERDRAMADDRHIGH,
@@ -675,6 +676,61 @@ fn query_and_unclamp_clock<P: Platform>(
     }
 
     Ok(ClockRange { min_mhz, max_mhz })
+}
+
+pub(crate) const DALSMC_MSG_SET_HARD_MIN_BY_FREQ: u32 = 0x9;
+pub(crate) const DALSMC_MSG_RETURN_HARD_MIN_STATUS: u32 = 0x15;
+const DALSMC_RESULT_OK: u32 = 0x1;
+const DAL_ANSWER_MS: u32 = 2000;
+const HARD_MIN_MS: u32 = 1000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DisplayClock {
+    Disp = PPCLK_DISPCLK as isize,
+    Dpp = PPCLK_DPPCLK as isize,
+}
+
+/// One message on the display's mailbox, answered. A response register that
+/// has never answered reads zero, so the wait for the message before is not
+/// held against this one.
+fn dal_send<P: Platform>(p: &P, ips: &IpTable, msg: u32, arg: u32) -> Result<u32, Error> {
+    let r_msg = ips.reg_offset(MP1_HWID, MP1_SMN_C2PMSG_74)?;
+    let r_arg = ips.reg_offset(MP1_HWID, MP1_SMN_C2PMSG_51)?;
+    let r_resp = ips.reg_offset(MP1_HWID, MP1_SMN_C2PMSG_52)?;
+    if rreg32(p, r_resp) == 0 {
+        wait_nonzero(p, r_resp, DAL_ANSWER_MS);
+    }
+    wreg32(p, r_resp, 0);
+    wreg32(p, r_arg, arg);
+    wreg32(p, r_msg, msg);
+    match wait_nonzero(p, r_resp, DAL_ANSWER_MS) {
+        0 => Err(ErrorKind::SmuTimeout.at("smu answer to a display message", msg, arg)),
+        DALSMC_RESULT_OK => Ok(rreg32(p, r_arg)),
+        resp => Err(ErrorKind::SmuFailed
+            .at("smu answer to a display message", msg, resp)
+            .want(DALSMC_RESULT_OK)),
+    }
+}
+
+pub(crate) fn display_clock_at_least<P: Platform>(
+    p: &P,
+    ips: &IpTable,
+    clock: DisplayClock,
+    mhz: u16,
+) -> Result<u32, Error> {
+    let (clk, done) = match clock {
+        DisplayClock::Disp => (PPCLK_DISPCLK, 1 << PPCLK_DISPCLK),
+        DisplayClock::Dpp => (PPCLK_DPPCLK, 1 << PPCLK_DPPCLK),
+    };
+    let arg = clk << 16 | u32::from(mhz);
+    let runs = dal_send(p, ips, DALSMC_MSG_SET_HARD_MIN_BY_FREQ, arg)?;
+    for _ in 0..HARD_MIN_MS {
+        if dal_send(p, ips, DALSMC_MSG_RETURN_HARD_MIN_STATUS, 0)? & done != 0 {
+            return Ok(runs);
+        }
+        p.sleep_ms(1);
+    }
+    Err(ErrorKind::SmuTimeout.at("a display clock's hard floor", clk, mhz))
 }
 
 fn wait_nonzero<P: Platform>(p: &P, reg: RegAt, timeout_ms: u32) -> u32 {

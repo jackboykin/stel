@@ -29,6 +29,7 @@ pub enum ErrorKind {
     PlatformIo,
     Unsupported,
     PasidsExhausted,
+    DisplayTimeout,
     /// The card may still reach what failed, so it is abandoned, never reused.
     Lost,
 }
@@ -114,6 +115,7 @@ impl fmt::Display for ErrorKind {
             Self::PlatformIo => "platform i/o failed",
             Self::Unsupported => "not supported by this host",
             Self::PasidsExhausted => "every pasid in use",
+            Self::DisplayTimeout => "display block timed out",
             Self::Lost => "abandoned: the card may still reach it",
         })
     }
