@@ -1,4 +1,4 @@
-//! DCN 4.1.0 display registers that guard the block's register bus, read back the display the firmware lit, flip its pipe and watch its scan, the interrupt sources of its blanks and flips, and the pin registers a vbios names a connector's hot plug and ddc lines by.
+//! DCN 4.1.0 display registers that guard the block's register bus, read back the display the firmware lit, flip its pipe and watch its scan, the interrupt sources of its blanks and flips, the pin registers a vbios names a connector's hot plug and ddc lines by, and its aux engines with the pads they drive.
 //!
 //! Generated mechanically from Linux v7.3 (c03c1a14507dfaf8b856c2608f9ac216021fc222).
 //! Source headers:
@@ -9,6 +9,23 @@
 //! Upstream's copyright and license notice is in `NOTICE`.
 
 use super::super::reg::{Field, Reg};
+
+pub(crate) const DP_AUX0_AUX_CONTROL: Reg = Reg::extracted(2, 0x16b2);
+pub(crate) const DP_AUX0_AUX_SW_CONTROL: Reg = Reg::extracted(2, 0x16b3);
+pub(crate) const DP_AUX0_AUX_ARB_CONTROL: Reg = Reg::extracted(2, 0x16b4);
+pub(crate) const DP_AUX0_AUX_INTERRUPT_CONTROL: Reg = Reg::extracted(2, 0x16b5);
+pub(crate) const DP_AUX0_AUX_SW_STATUS: Reg = Reg::extracted(2, 0x16b6);
+pub(crate) const DP_AUX0_AUX_SW_DATA: Reg = Reg::extracted(2, 0x16b8);
+pub(crate) const DP_AUX0_AUX_DPHY_TX_CONTROL: Reg = Reg::extracted(2, 0x16bb);
+pub(crate) const DP_AUX0_AUX_DPHY_RX_CONTROL0: Reg = Reg::extracted(2, 0x16bc);
+pub(crate) const DP_AUX_INSTANCES: u8 = 4;
+pub(crate) const DP_AUX_INSTANCE_DWORDS: u32 = 0x001c;
+
+pub(crate) const DC_GPIO_DDC1_MASK: Reg = Reg::extracted(2, 0x28d0);
+pub(crate) const DC_GPIO_DDC2_MASK: Reg = Reg::extracted(2, 0x28d4);
+pub(crate) const DC_GPIO_DDC3_MASK: Reg = Reg::extracted(2, 0x28d8);
+pub(crate) const DC_GPIO_DDC4_MASK: Reg = Reg::extracted(2, 0x28dc);
+pub(crate) const DC_GPIO_AUX_CTRL_5: Reg = Reg::extracted(2, 0x291d);
 
 pub(crate) const DC_GPIO_HPD_A: Reg = Reg::extracted(2, 0x28f5);
 pub(crate) const DC_GPIO_DDC1_A: Reg = Reg::extracted(2, 0x28d1);
@@ -103,6 +120,38 @@ pub(crate) const HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE_HIGH: Reg = Reg::extract
 pub(crate) const HUBP_INSTANCES: u8 = 4;
 pub(crate) const HUBP_INSTANCE_DWORDS: u32 = 0x00dc;
 
+pub(crate) const DP_AUX0_AUX_CONTROL_AUX_EN: Field = Field::extracted(0, 0x00000001);
+pub(crate) const DP_AUX0_AUX_CONTROL_AUX_RESET: Field = Field::extracted(4, 0x00000010);
+pub(crate) const DP_AUX0_AUX_CONTROL_AUX_RESET_DONE: Field = Field::extracted(5, 0x00000020);
+pub(crate) const DP_AUX0_AUX_CONTROL_AUX_LS_READ_EN: Field = Field::extracted(8, 0x00000100);
+pub(crate) const DP_AUX0_AUX_CONTROL_AUX_HPD_SEL: Field = Field::extracted(20, 0x00700000);
+pub(crate) const DP_AUX0_AUX_ARB_CONTROL_AUX_REG_RW_CNTL_STATUS: Field = Field::extracted(2, 0x0000000c);
+pub(crate) const DP_AUX0_AUX_ARB_CONTROL_AUX_SW_USE_AUX_REG_REQ: Field = Field::extracted(16, 0x00010000);
+pub(crate) const DP_AUX0_AUX_ARB_CONTROL_AUX_SW_DONE_USING_AUX_REG: Field = Field::extracted(17, 0x00020000);
+pub(crate) const DP_AUX0_AUX_SW_CONTROL_AUX_SW_GO: Field = Field::extracted(0, 0x00000001);
+pub(crate) const DP_AUX0_AUX_SW_CONTROL_AUX_SW_START_DELAY: Field = Field::extracted(4, 0x000000f0);
+pub(crate) const DP_AUX0_AUX_SW_CONTROL_AUX_SW_WR_BYTES: Field = Field::extracted(16, 0x001f0000);
+pub(crate) const DP_AUX0_AUX_INTERRUPT_CONTROL_AUX_SW_DONE_ACK: Field = Field::extracted(1, 0x00000002);
+pub(crate) const DP_AUX0_AUX_SW_DATA_AUX_SW_DATA_RW: Field = Field::extracted(0, 0x00000001);
+pub(crate) const DP_AUX0_AUX_SW_DATA_AUX_SW_DATA: Field = Field::extracted(8, 0x0000ff00);
+pub(crate) const DP_AUX0_AUX_SW_DATA_AUX_SW_INDEX: Field = Field::extracted(16, 0x001f0000);
+pub(crate) const DP_AUX0_AUX_SW_DATA_AUX_SW_AUTOINCREMENT_DISABLE: Field = Field::extracted(31, 0x80000000);
+pub(crate) const DP_AUX0_AUX_SW_STATUS_AUX_SW_DONE: Field = Field::extracted(0, 0x00000001);
+pub(crate) const DP_AUX0_AUX_SW_STATUS_AUX_SW_RX_TIMEOUT_STATE: Field = Field::extracted(4, 0x00000070);
+pub(crate) const DP_AUX0_AUX_SW_STATUS_AUX_SW_RX_TIMEOUT: Field = Field::extracted(7, 0x00000080);
+pub(crate) const DP_AUX0_AUX_SW_STATUS_AUX_SW_HPD_DISCON: Field = Field::extracted(9, 0x00000200);
+pub(crate) const DP_AUX0_AUX_SW_STATUS_AUX_SW_RX_INVALID_STOP: Field = Field::extracted(14, 0x00004000);
+pub(crate) const DP_AUX0_AUX_SW_STATUS_AUX_SW_RX_RECV_NO_DET: Field = Field::extracted(20, 0x00100000);
+pub(crate) const DP_AUX0_AUX_SW_STATUS_AUX_SW_RX_RECV_INVALID_H: Field = Field::extracted(22, 0x00400000);
+pub(crate) const DP_AUX0_AUX_SW_STATUS_AUX_SW_RX_RECV_INVALID_L: Field = Field::extracted(23, 0x00800000);
+pub(crate) const DP_AUX0_AUX_SW_STATUS_AUX_SW_REPLY_BYTE_COUNT: Field = Field::extracted(24, 0x1f000000);
+pub(crate) const DC_GPIO_DDC1_MASK_DC_GPIO_DDC1CLK_MASK: Field = Field::extracted(0, 0x00000001);
+pub(crate) const DC_GPIO_DDC1_MASK_DC_GPIO_DDC1DATA_MASK: Field = Field::extracted(8, 0x00000100);
+pub(crate) const DC_GPIO_DDC1_MASK_AUX_PAD1_MODE: Field = Field::extracted(16, 0x00010000);
+pub(crate) const DC_GPIO_AUX_CTRL_5_DDC_PAD1_I2CMODE: Field = Field::extracted(12, 0x00001000);
+pub(crate) const DC_GPIO_AUX_CTRL_5_DDC_PAD2_I2CMODE: Field = Field::extracted(13, 0x00002000);
+pub(crate) const DC_GPIO_AUX_CTRL_5_DDC_PAD3_I2CMODE: Field = Field::extracted(14, 0x00004000);
+pub(crate) const DC_GPIO_AUX_CTRL_5_DDC_PAD4_I2CMODE: Field = Field::extracted(15, 0x00008000);
 pub(crate) const DC_GPIO_HPD_A_DC_GPIO_HPD1_A: Field = Field::extracted(0, 0x00000001);
 pub(crate) const DC_GPIO_HPD_A_DC_GPIO_HPD2_A: Field = Field::extracted(8, 0x00000100);
 pub(crate) const DC_GPIO_HPD_A_DC_GPIO_HPD3_A: Field = Field::extracted(16, 0x00010000);

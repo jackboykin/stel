@@ -3,9 +3,13 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 use std::{env, ptr, thread};
 
+use stel_core::device::Device;
+use stel_core::dp::{aux, edid};
+use stel_core::error::Error;
 use stel_core::iface::{Blocks, IndirectBuffer, Interface, Local, MemType, Memory, Queue};
 use stel_core::mem::BLOCK_SIZE;
 use stel_core::pm4::Pm4Builder;
+use stel_core::props::ConnectorKind;
 use stel_vfio::HOT_LIMIT_C;
 use stel_vfio::vfio::VfioPlatform;
 
@@ -81,6 +85,35 @@ fn secs(v: Option<String>, flag: &str) -> Result<Duration, String> {
     Ok(Duration::from_secs(n))
 }
 
+fn report_sink(dev: &mut Device<VfioPlatform>, connector: usize) -> Result<(), Error> {
+    let hex = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let started = Instant::now();
+    let mut aux = dev.aux(connector)?;
+    let (mut caps, mut link, mut status) = ([0; 16], [0; 9], [0; 6]);
+    aux::read(&mut aux, 0x000, &mut caps)?;
+    aux::read(&mut aux, 0x100, &mut link)?;
+    aux::read(&mut aux, 0x200, &mut status)?;
+    println!("  receiver capabilities: {}", hex(&caps));
+    println!(
+        "  link configuration: {}, status: {}",
+        hex(&link),
+        hex(&status)
+    );
+    let mut edid = vec![0; 256 * edid::BLOCK];
+    let len = edid::read(&mut aux, &mut edid)?;
+    println!("  edid: {len} bytes, all read in {:?}", started.elapsed());
+    for block in edid[..len].chunks(edid::BLOCK) {
+        println!("    {}", hex(block));
+    }
+    Ok(())
+}
+
 fn run(args: Args) -> Result<(), String> {
     let platform = VfioPlatform::open(args.group, &args.pci, args.fw_dir, args.verbose)
         .map_err(|e| format!("failed to open VFIO device {}: {e}", args.pci))?;
@@ -125,6 +158,9 @@ fn run(args: Args) -> Result<(), String> {
             c.max_mhz,
             if plugged { "plugged" } else { "empty" },
         );
+        if plugged && c.kind == ConnectorKind::DisplayPort {
+            report_sink(card.device(), i).map_err(|e| format!("sink on connector {i}: {e}"))?;
+        }
     }
     let lit = props.display;
     if lit.lit {

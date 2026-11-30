@@ -5,6 +5,7 @@ use super::dcn::v4_1_0::{Scan, Seen};
 use super::device::Device;
 use super::discovery::parse_discovery_binary;
 use super::discovery_defs::{GC_HWID, MMHUB_HWID, MP0_HWID, MP1_HWID, NBIF_HWID};
+use super::dp::edid::{self, BLOCK};
 use super::error::{Error, ErrorKind};
 use super::fw_defs::KICKER_DEVICES;
 use super::gmc::v12_0::GmcConfig;
@@ -16,6 +17,7 @@ use super::mes::v12_api_defs::{
     MES_SCH_API_REMOVE_QUEUE, MES_SCH_API_RESUME, MES_SCH_API_SET_HW_RSRC,
     MES_SCH_API_SET_HW_RSRC_1, MES_SCH_API_SUSPEND,
 };
+use super::mock::sink::Sink;
 use super::mock::{
     MOCK_FB_OFFSET, MOCK_METRICS_COUNTER, MOCK_VRAM_BYTES, MockPlatform, NAVI48_DISCOVERY, What,
     Which, vram_at,
@@ -677,6 +679,29 @@ fn bring_up_and_shutdown_write_the_recorded_sequence() {
     };
     assert_eq!(run(false), (1276, 0xf87b_4907_e206_abb8), "cold");
     assert_eq!(run(true), (1296, 0x44fe_235a_49fd_a7a1), "warm");
+}
+
+#[test]
+fn a_device_reaches_the_sink_on_a_connector_over_aux() {
+    let card = MockPlatform::new(false, true);
+    let monitor = Sink::monitor(Sink::edid_of(2));
+    card.plug(0, 2, Some(monitor.clone()));
+    let mut dev = Device::bring_up(card).expect("bring-up");
+    assert_eq!(dev.plugged(2), Ok(true));
+    let mut edid = [0; 2 * BLOCK];
+    {
+        let mut aux = dev.aux(2).expect("the third connector is a displayport");
+        assert_eq!(edid::read(&mut aux, &mut edid), Ok(2 * BLOCK));
+        assert_eq!(edid[..], monitor.edid[..]);
+    }
+    assert_eq!(
+        dev.aux(3).err().map(|e| e.kind),
+        Some(ErrorKind::Unsupported)
+    );
+    assert_eq!(
+        dev.aux(4).err().map(|e| e.kind),
+        Some(ErrorKind::InvalidArgument)
+    );
 }
 
 #[test]

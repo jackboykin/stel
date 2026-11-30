@@ -449,8 +449,32 @@
         "HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT_SURFACE_FLIP_OCCURRED",
         "HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT_SURFACE_FLIP_INT_STATUS"
       ],
-      "doc": "DCN 4.1.0 display registers that guard the block's register bus, read back the display the firmware lit, flip its pipe and watch its scan, the interrupt sources of its blanks and flips, and the pin registers a vbios names a connector's hot plug and ddc lines by.",
+      "doc": "DCN 4.1.0 display registers that guard the block's register bus, read back the display the firmware lit, flip its pipe and watch its scan, the interrupt sources of its blanks and flips, the pin registers a vbios names a connector's hot plug and ddc lines by, and its aux engines with the pads they drive.",
       "regs": [
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h",
+          "instances": "DP_AUX",
+          "names": [
+            "regDP_AUX0_AUX_CONTROL",
+            "regDP_AUX0_AUX_SW_CONTROL",
+            "regDP_AUX0_AUX_ARB_CONTROL",
+            "regDP_AUX0_AUX_INTERRUPT_CONTROL",
+            "regDP_AUX0_AUX_SW_STATUS",
+            "regDP_AUX0_AUX_SW_DATA",
+            "regDP_AUX0_AUX_DPHY_TX_CONTROL",
+            "regDP_AUX0_AUX_DPHY_RX_CONTROL0"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h",
+          "names": [
+            "regDC_GPIO_DDC1_MASK",
+            "regDC_GPIO_DDC2_MASK",
+            "regDC_GPIO_DDC3_MASK",
+            "regDC_GPIO_DDC4_MASK",
+            "regDC_GPIO_AUX_CTRL_5"
+          ]
+        },
         {
           "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h",
           "names": [
@@ -591,6 +615,38 @@
         {
           "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_sh_mask.h",
           "names": [
+            "DP_AUX0_AUX_CONTROL__AUX_EN",
+            "DP_AUX0_AUX_CONTROL__AUX_RESET",
+            "DP_AUX0_AUX_CONTROL__AUX_RESET_DONE",
+            "DP_AUX0_AUX_CONTROL__AUX_LS_READ_EN",
+            "DP_AUX0_AUX_CONTROL__AUX_HPD_SEL",
+            "DP_AUX0_AUX_ARB_CONTROL__AUX_REG_RW_CNTL_STATUS",
+            "DP_AUX0_AUX_ARB_CONTROL__AUX_SW_USE_AUX_REG_REQ",
+            "DP_AUX0_AUX_ARB_CONTROL__AUX_SW_DONE_USING_AUX_REG",
+            "DP_AUX0_AUX_SW_CONTROL__AUX_SW_GO",
+            "DP_AUX0_AUX_SW_CONTROL__AUX_SW_START_DELAY",
+            "DP_AUX0_AUX_SW_CONTROL__AUX_SW_WR_BYTES",
+            "DP_AUX0_AUX_INTERRUPT_CONTROL__AUX_SW_DONE_ACK",
+            "DP_AUX0_AUX_SW_DATA__AUX_SW_DATA_RW",
+            "DP_AUX0_AUX_SW_DATA__AUX_SW_DATA",
+            "DP_AUX0_AUX_SW_DATA__AUX_SW_INDEX",
+            "DP_AUX0_AUX_SW_DATA__AUX_SW_AUTOINCREMENT_DISABLE",
+            "DP_AUX0_AUX_SW_STATUS__AUX_SW_DONE",
+            "DP_AUX0_AUX_SW_STATUS__AUX_SW_RX_TIMEOUT_STATE",
+            "DP_AUX0_AUX_SW_STATUS__AUX_SW_RX_TIMEOUT",
+            "DP_AUX0_AUX_SW_STATUS__AUX_SW_HPD_DISCON",
+            "DP_AUX0_AUX_SW_STATUS__AUX_SW_RX_INVALID_STOP",
+            "DP_AUX0_AUX_SW_STATUS__AUX_SW_RX_RECV_NO_DET",
+            "DP_AUX0_AUX_SW_STATUS__AUX_SW_RX_RECV_INVALID_H",
+            "DP_AUX0_AUX_SW_STATUS__AUX_SW_RX_RECV_INVALID_L",
+            "DP_AUX0_AUX_SW_STATUS__AUX_SW_REPLY_BYTE_COUNT",
+            "DC_GPIO_DDC1_MASK__DC_GPIO_DDC1CLK_MASK",
+            "DC_GPIO_DDC1_MASK__DC_GPIO_DDC1DATA_MASK",
+            "DC_GPIO_DDC1_MASK__AUX_PAD1_MODE",
+            "DC_GPIO_AUX_CTRL_5__DDC_PAD1_I2CMODE",
+            "DC_GPIO_AUX_CTRL_5__DDC_PAD2_I2CMODE",
+            "DC_GPIO_AUX_CTRL_5__DDC_PAD3_I2CMODE",
+            "DC_GPIO_AUX_CTRL_5__DDC_PAD4_I2CMODE",
             "DC_GPIO_HPD_A__DC_GPIO_HPD1_A",
             "DC_GPIO_HPD_A__DC_GPIO_HPD2_A",
             "DC_GPIO_HPD_A__DC_GPIO_HPD3_A",

@@ -241,6 +241,10 @@ impl OracleState {
             }
         }
 
+        if self.aux_write(addr, val) {
+            return;
+        }
+
         if addr == reg_addr!(BASE_SMUIO, smuio::ROM_INDEX) {
             self.rom_at = val;
         }

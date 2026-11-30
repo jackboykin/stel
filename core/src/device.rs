@@ -1,12 +1,13 @@
 use core::fmt::{self, Write};
 use core::mem::MaybeUninit;
 
-use super::dcn::v4_1_0::{self as dcn4, Scan};
+use super::dcn::v4_1_0::{self as dcn4, Aux, Scan};
 use super::discovery::discover_device;
 use super::discovery_defs::{
     DISCOVERY_TMR_OFFSET, GC_HWID, MMHUB_HWID, MP0_HWID, MP1_HWID, NBIF_HWID, OSSSYS_HWID,
     SDMA0_HWID, SDMA1_HWID, SMUIO_HWID,
 };
+use super::dp::aux::Channel;
 use super::error::{Error, ErrorKind};
 use super::fw::{GfxRs64Image, ImuImage, MesImage, PspPackage, RlcImage, SdmaImage, SmcImage};
 use super::fw_defs::KICKER_DEVICES;
@@ -401,6 +402,16 @@ impl<P: Platform> Device<P> {
                 .want(connectors.len()),
         )?;
         dcn4::plugged(&self.platform, &self.props.ips, connector)
+    }
+
+    pub fn aux(&mut self, index: usize) -> Result<impl Channel + '_, Error> {
+        let connectors = self.props.connectors.as_slice();
+        let connector = connectors.get(index).ok_or(
+            ErrorKind::InvalidArgument
+                .at("connector index", 0u8, index)
+                .want(connectors.len()),
+        )?;
+        Aux::open(&self.platform, &self.props.ips, connector)
     }
 
     pub fn scan(&self) -> Option<Scan> {

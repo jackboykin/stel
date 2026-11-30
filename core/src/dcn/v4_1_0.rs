@@ -21,11 +21,13 @@
 use core::num::{NonZeroU32, NonZeroU64};
 
 use super::super::discovery_defs::DMU_HWID;
+use super::super::dp::aux::{Channel, Fault, MAX_DATA, Reply, Request};
 use super::super::error::{Error, ErrorKind};
 use super::super::ih::v7_0::{IrqEvent, IrqIo};
 use super::super::ih::v7_0_regs::SOC15_IH_CLIENTID_DCE;
 use super::super::list::List;
 use super::super::platform::{Platform, field_get, field_set, rreg32, wreg32};
+use super::super::props::ConnectorKind::DisplayPort;
 use super::super::props::{Axis, Connector, Display, IpTable, MAX_CONNECTORS, Surface, Timing};
 use super::super::reg::{Field, Reg, RegAt};
 use super::super::vbios::{Path, Pin, Vbios};
@@ -269,6 +271,228 @@ pub(crate) fn plugged<P: Platform>(
         ips.reg_offset(DMU_HWID, HPD.nth(r::HPD0_DC_HPD_INT_STATUS, hpd))?,
     );
     Ok(status != u32::MAX && field_get(status, r::HPD0_DC_HPD_INT_STATUS_DC_HPD_SENSE) != 0)
+}
+
+const AUX: Row = Row {
+    instances: r::DP_AUX_INSTANCES,
+    dwords: r::DP_AUX_INSTANCE_DWORDS,
+};
+const _: () = assert!(AUX.instances as usize == DDC_PINS.len());
+
+const DDC_PADS: [(Reg, Field); AUX.instances as usize] = [
+    (r::DC_GPIO_DDC1_MASK, r::DC_GPIO_AUX_CTRL_5_DDC_PAD1_I2CMODE),
+    (r::DC_GPIO_DDC2_MASK, r::DC_GPIO_AUX_CTRL_5_DDC_PAD2_I2CMODE),
+    (r::DC_GPIO_DDC3_MASK, r::DC_GPIO_AUX_CTRL_5_DDC_PAD3_I2CMODE),
+    (r::DC_GPIO_DDC4_MASK, r::DC_GPIO_AUX_CTRL_5_DDC_PAD4_I2CMODE),
+];
+
+/// What linux sets an aux engine's transmitter and receiver to
+/// (`enc401_hw_init`, `dcn10_aux_initialize`).
+const AUX_TX: u32 = 0x0002_1c7a;
+const AUX_RX: u32 = 0x103d_1010;
+const AUX_SOFTWARE: u32 = 1;
+const AUX_OTHER: u32 = 2;
+const AUX_POLL_US: u32 = 10;
+const AUX_POLLS: u32 = 240;
+const AUX_RESET_POLLS: u32 = 11;
+
+pub(crate) struct Aux<'a, P> {
+    p: &'a P,
+    control: RegAt,
+    request: RegAt,
+    arb: RegAt,
+    interrupt: RegAt,
+    status: RegAt,
+    data: RegAt,
+}
+
+impl<'a, P: Platform> Aux<'a, P> {
+    pub(crate) fn open(p: &'a P, ips: &IpTable, connector: &Connector) -> Result<Self, Error> {
+        let line = AUX
+            .index(connector.aux.into())
+            .filter(|_| connector.kind == DisplayPort);
+        let line = line.ok_or(ErrorKind::Unsupported.at(
+            "aux on the connector's line",
+            connector.phy,
+            connector.aux,
+        ))?;
+        let at = |reg| ips.reg_offset(DMU_HWID, reg);
+        let engine = |reg| at(AUX.nth(reg, line));
+        let aux = Self {
+            p,
+            control: engine(r::DP_AUX0_AUX_CONTROL)?,
+            request: engine(r::DP_AUX0_AUX_SW_CONTROL)?,
+            arb: engine(r::DP_AUX0_AUX_ARB_CONTROL)?,
+            interrupt: engine(r::DP_AUX0_AUX_INTERRUPT_CONTROL)?,
+            status: engine(r::DP_AUX0_AUX_SW_STATUS)?,
+            data: engine(r::DP_AUX0_AUX_SW_DATA)?,
+        };
+
+        let (pad, i2c_mode) = DDC_PADS[usize::from(line)];
+        let (pad, mode) = (at(pad)?, at(r::DC_GPIO_AUX_CTRL_5)?);
+        let word = field_set(rreg32(p, pad), r::DC_GPIO_DDC1_MASK_DC_GPIO_DDC1CLK_MASK, 0);
+        let word = field_set(word, r::DC_GPIO_DDC1_MASK_DC_GPIO_DDC1DATA_MASK, 0);
+        wreg32(
+            p,
+            pad,
+            field_set(word, r::DC_GPIO_DDC1_MASK_AUX_PAD1_MODE, 1),
+        );
+        wreg32(p, mode, field_set(rreg32(p, mode), i2c_mode, 0));
+        wreg32(p, engine(r::DP_AUX0_AUX_DPHY_TX_CONTROL)?, AUX_TX);
+        wreg32(p, engine(r::DP_AUX0_AUX_DPHY_RX_CONTROL0)?, AUX_RX);
+
+        let was = rreg32(p, aux.control);
+        let word = field_set(
+            was,
+            r::DP_AUX0_AUX_CONTROL_AUX_HPD_SEL,
+            connector.hpd.into(),
+        );
+        let word = field_set(word, r::DP_AUX0_AUX_CONTROL_AUX_LS_READ_EN, 0);
+        let on = field_set(word, r::DP_AUX0_AUX_CONTROL_AUX_EN, 1);
+        if field_get(was, r::DP_AUX0_AUX_CONTROL_AUX_EN) != 0 {
+            wreg32(p, aux.control, on);
+            return Ok(aux);
+        }
+        let reset = r::DP_AUX0_AUX_CONTROL_AUX_RESET;
+        let done = r::DP_AUX0_AUX_CONTROL_AUX_RESET_DONE;
+        for level in [1, 0] {
+            wreg32(p, aux.control, field_set(on, reset, level));
+            if !aux.wait(aux.control, done, level, 1, AUX_RESET_POLLS) {
+                return Err(ErrorKind::AuxFailed.at(
+                    "aux engine through its reset",
+                    aux.control,
+                    level,
+                ));
+            }
+        }
+        Ok(aux)
+    }
+
+    fn wait(&self, reg: RegAt, field: Field, want: u32, us: u32, polls: u32) -> bool {
+        for _ in 0..polls {
+            if field_get(rreg32(self.p, reg), field) == want {
+                return true;
+            }
+            self.p.delay_us(us);
+        }
+        field_get(rreg32(self.p, reg), field) == want
+    }
+
+    fn exchange(
+        &self,
+        request: &Request<'_>,
+        reply: &mut [u8; MAX_DATA],
+    ) -> Result<(Reply, usize), Fault> {
+        let p = self.p;
+        let done = r::DP_AUX0_AUX_SW_STATUS_AUX_SW_DONE;
+        let ack = field_set(
+            rreg32(p, self.interrupt),
+            r::DP_AUX0_AUX_INTERRUPT_CONTROL_AUX_SW_DONE_ACK,
+            1,
+        );
+        wreg32(p, self.interrupt, ack);
+        if !self.wait(self.status, done, 0, AUX_POLL_US, AUX_POLLS) {
+            return Err(Fault::Busy);
+        }
+
+        let (header, len) = request.header();
+        let bytes = header[..len].iter().chain(request.write);
+        let word = field_set(
+            rreg32(p, self.request),
+            r::DP_AUX0_AUX_SW_CONTROL_AUX_SW_START_DELAY,
+            0,
+        );
+        let count = (len + request.write.len()) as u32;
+        let word = field_set(word, r::DP_AUX0_AUX_SW_CONTROL_AUX_SW_WR_BYTES, count);
+        wreg32(p, self.request, word);
+        let byte = r::DP_AUX0_AUX_SW_DATA_AUX_SW_DATA;
+        let pinned = r::DP_AUX0_AUX_SW_DATA_AUX_SW_AUTOINCREMENT_DISABLE;
+        let mut word = field_set(rreg32(p, self.data), r::DP_AUX0_AUX_SW_DATA_AUX_SW_INDEX, 0);
+        word = field_set(word, r::DP_AUX0_AUX_SW_DATA_AUX_SW_DATA_RW, 0);
+        for (i, &b) in bytes.enumerate() {
+            word = field_set(field_set(word, pinned, (i == 0).into()), byte, b.into());
+            wreg32(p, self.data, word);
+        }
+        let go = field_set(
+            rreg32(p, self.request),
+            r::DP_AUX0_AUX_SW_CONTROL_AUX_SW_GO,
+            1,
+        );
+        wreg32(p, self.request, go);
+
+        if !self.wait(self.status, done, 1, AUX_POLL_US, AUX_POLLS) {
+            return Err(Fault::NoReply);
+        }
+        let status = rreg32(p, self.status);
+        let any = |fields: &[Field]| fields.iter().any(|&f| field_get(status, f) != 0);
+        if any(&[r::DP_AUX0_AUX_SW_STATUS_AUX_SW_HPD_DISCON]) {
+            return Err(Fault::Unplugged);
+        }
+        if any(&[
+            r::DP_AUX0_AUX_SW_STATUS_AUX_SW_RX_TIMEOUT_STATE,
+            r::DP_AUX0_AUX_SW_STATUS_AUX_SW_RX_TIMEOUT,
+        ]) {
+            return Err(Fault::NoReply);
+        }
+        let count = field_get(status, r::DP_AUX0_AUX_SW_STATUS_AUX_SW_REPLY_BYTE_COUNT);
+        let noise = any(&[
+            r::DP_AUX0_AUX_SW_STATUS_AUX_SW_RX_INVALID_STOP,
+            r::DP_AUX0_AUX_SW_STATUS_AUX_SW_RX_RECV_NO_DET,
+            r::DP_AUX0_AUX_SW_STATUS_AUX_SW_RX_RECV_INVALID_H,
+            r::DP_AUX0_AUX_SW_STATUS_AUX_SW_RX_RECV_INVALID_L,
+        ]);
+        if count == 0 || noise {
+            return Err(Fault::Garbled);
+        }
+
+        // The register reads back the index the engine has got to. Written
+        // as zero in each of the three writes, the reply is read from its
+        // start; written back as read, a navi 48 gave the request's bytes.
+        let mut word = field_set(rreg32(p, self.data), r::DP_AUX0_AUX_SW_DATA_AUX_SW_INDEX, 0);
+        wreg32(p, self.data, word);
+        word = field_set(word, pinned, 1);
+        wreg32(p, self.data, word);
+        word = field_set(word, r::DP_AUX0_AUX_SW_DATA_AUX_SW_DATA_RW, 1);
+        wreg32(p, self.data, word);
+        let next = || field_get(rreg32(p, self.data), byte) as u8;
+        let answer = Reply::from_bits(next() >> 4).ok_or(Fault::Garbled)?;
+        let got = (count as usize - 1).min(MAX_DATA);
+        reply[..got].fill_with(next);
+        Ok((answer, got))
+    }
+}
+
+impl<P: Platform> Channel for Aux<'_, P> {
+    fn transact(
+        &mut self,
+        request: &Request<'_>,
+        data: &mut [u8; MAX_DATA],
+    ) -> Result<(Reply, usize), Fault> {
+        let p = self.p;
+        let owner = || {
+            field_get(
+                rreg32(p, self.arb),
+                r::DP_AUX0_AUX_ARB_CONTROL_AUX_REG_RW_CNTL_STATUS,
+            )
+        };
+        if owner() == AUX_OTHER {
+            return Err(Fault::Busy);
+        }
+        let ask = r::DP_AUX0_AUX_ARB_CONTROL_AUX_SW_USE_AUX_REG_REQ;
+        wreg32(p, self.arb, field_set(rreg32(p, self.arb), ask, 1));
+        let result = match owner() {
+            AUX_SOFTWARE => self.exchange(request, data),
+            _ => Err(Fault::Busy),
+        };
+        let word = field_set(rreg32(p, self.arb), ask, 0);
+        let given = r::DP_AUX0_AUX_ARB_CONTROL_AUX_SW_DONE_USING_AUX_REG;
+        wreg32(p, self.arb, field_set(word, given, 1));
+        result
+    }
+
+    fn pause_us(&mut self, us: u32) {
+        self.p.delay_us(us);
+    }
 }
 
 /// Pipe `pipe`'s copy of pipe 0's `reg`.
@@ -817,9 +1041,13 @@ fn split(addr: u64) -> [u32; 2] {
 mod tests {
     use std::cell::RefCell;
     use std::collections::VecDeque;
+    use std::vec;
 
     use super::super::super::discovery::parse_discovery_binary;
+    use super::super::super::dp;
+    use super::super::super::dp::edid::BLOCK;
     use super::super::super::mem::VramAt;
+    use super::super::super::mock::sink::Sink;
     use super::super::super::mock::{
         DMU_LIT, DMU_PHANTOM, DMU_WIPED, MOCK_MC_BASE, MOCK_VRAM_BYTES, MockPlatform,
         NAVI48_DISCOVERY, NAVI48_VBIOS,
@@ -836,6 +1064,71 @@ mod tests {
         let vbios = Vbios::new(image).expect("the image is whole");
         connectors(&props.ips, &vbios, &mut props.connectors)?;
         Ok(props.connectors.as_slice().to_vec())
+    }
+
+    fn plugged_into(read: &str, sink: Sink) -> (MockPlatform, IpTable, Connector) {
+        let card = card_as(read);
+        let mut props = DeviceProps::new();
+        parse_discovery_binary(NAVI48_DISCOVERY, &mut props).expect("navi 48's table parses");
+        let connector = connectors_of(NAVI48_VBIOS).unwrap()[2];
+        card.plug(connector.aux.into(), connector.hpd, Some(sink));
+        (card, props.ips, connector)
+    }
+
+    #[test]
+    fn a_sink_is_read_over_aux_from_a_reset_and_after_the_firmware() {
+        for read in [DMU_WIPED, DMU_LIT] {
+            let monitor = Sink::monitor(Sink::edid_of(3));
+            let (card, ips, connector) = plugged_into(read, monitor.clone());
+            let mut aux = Aux::open(&card, &ips, &connector).expect("the line is set up");
+            let mut caps = [0; 12];
+            dp::aux::read(&mut aux, 0, &mut caps).unwrap();
+            assert_eq!(caps, [0x12, 0x0a, 0x84, 1, 1, 0, 1, 0x40, 2, 0, 2, 0]);
+            let mut edid = [0; 4 * BLOCK];
+            assert_eq!(dp::edid::read(&mut aux, &mut edid), Ok(3 * BLOCK));
+            assert_eq!(edid[..3 * BLOCK], monitor.edid[..]);
+            dp::aux::write(&mut aux, 0x600, &[2]).unwrap();
+            let seen = card.sink(connector.aux.into()).unwrap();
+            assert_eq!(seen.dpcd[&0x600], 2);
+            assert_eq!(seen.seen[0], [0x90, 0, 0, 11]);
+        }
+    }
+
+    #[test]
+    fn a_sink_whose_hot_plug_line_drops_is_not_asked_again() {
+        let (card, ips, connector) = plugged_into(DMU_WIPED, Sink::monitor(vec![]));
+        let detector = HPD.nth(r::HPD0_DC_HPD_INT_STATUS, connector.hpd);
+        card.display_reg(detector, |_| 0);
+        let mut aux = Aux::open(&card, &ips, &connector).unwrap();
+        let gone = dp::aux::read(&mut aux, 0, &mut [0; 1]).unwrap_err();
+        assert_eq!(
+            (gone.kind, gone.what),
+            (ErrorKind::AuxFailed, "sink unplugged")
+        );
+        assert!(card.sink(connector.aux.into()).unwrap().seen.is_empty());
+    }
+
+    #[test]
+    fn an_engine_whose_registers_another_holds_is_busy() {
+        let (card, ips, connector) = plugged_into(DMU_WIPED, Sink::monitor(vec![]));
+        let arb = AUX.nth(r::DP_AUX0_AUX_ARB_CONTROL, connector.aux);
+        let held = r::DP_AUX0_AUX_ARB_CONTROL_AUX_REG_RW_CNTL_STATUS;
+        card.display_reg(arb, |word| field_set(word, held, AUX_OTHER));
+        let mut aux = Aux::open(&card, &ips, &connector).unwrap();
+        let busy = dp::aux::read(&mut aux, 0, &mut [0; 1]).unwrap_err();
+        assert_eq!(
+            (busy.kind, busy.what),
+            (ErrorKind::AuxFailed, "aux channel was not free")
+        );
+        assert!(card.sink(connector.aux.into()).unwrap().seen.is_empty());
+    }
+
+    #[test]
+    fn a_line_that_is_not_a_displayports_carries_no_aux() {
+        let (card, ips, _) = plugged_into(DMU_WIPED, Sink::monitor(vec![]));
+        let hdmi = connectors_of(NAVI48_VBIOS).unwrap()[3];
+        let refused = Aux::open(&card, &ips, &hdmi).err().map(|e| e.kind);
+        assert_eq!(refused, Some(ErrorKind::Unsupported));
     }
 
     #[test]

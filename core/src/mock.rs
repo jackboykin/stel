@@ -32,6 +32,7 @@ macro_rules! reg_addr {
     };
 }
 
+mod aux;
 mod choice;
 mod firmware;
 mod ih;
@@ -139,6 +140,7 @@ struct OracleState {
     smu_fw_loaded: bool,
     smu_interrupts_ready: bool,
     smu_fw_ready_polls: u32,
+    aux: [aux::Line; aux::LINES],
     rom_at: u32,
     rlc_autoload_triggered: bool,
     rlc_autoloaded: bool,
@@ -305,6 +307,7 @@ impl Default for OracleState {
             smu_fw_loaded: false,
             smu_interrupts_ready: false,
             smu_fw_ready_polls: 0,
+            aux: Default::default(),
             rom_at: 0,
             rlc_autoload_triggered: false,
             rlc_autoloaded: false,
@@ -644,6 +647,18 @@ impl MockPlatform {
 
     pub fn display_as(&self, read: &str) {
         self.state.borrow_mut().display_as(read);
+    }
+
+    pub fn plug(&self, line: usize, detector: u8, sink: Option<sink::Sink>) {
+        let sense = dcn::HPD0_DC_HPD_INT_STATUS_DC_HPD_SENSE;
+        let status =
+            dcn::HPD0_DC_HPD_INT_STATUS.after(u32::from(detector) * dcn::HPD_INSTANCE_DWORDS);
+        self.display_reg(status, |word| sense.set(word, sink.is_some().into()));
+        self.state.borrow_mut().aux[line].sink = sink;
+    }
+
+    pub fn sink(&self, line: usize) -> Option<sink::Sink> {
+        self.state.borrow().aux[line].sink.clone()
     }
 
     pub fn display_reg(&self, reg: Reg, word: impl FnOnce(u32) -> u32) {
@@ -1206,6 +1221,9 @@ impl Platform for MockPlatform {
             return word;
         }
         if let Some(word) = st.rom_read(dword_offset) {
+            return word;
+        }
+        if let Some(word) = st.aux_read(dword_offset) {
             return word;
         }
         *st.regs.get(&dword_offset).unwrap_or(&0)
