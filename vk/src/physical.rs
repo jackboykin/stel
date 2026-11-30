@@ -4,6 +4,7 @@ use std::sync::Arc;
 use stel_compiler::{DESCRIPTOR_SLOT_BYTES, MAX_SET_BYTES};
 use stel_core::gc::v12_0_cb::ColorEncoding;
 use stel_core::gc::v12_0_cb_defs::{Z_16, Z_32_FLOAT};
+use stel_core::gc::v12_0_rsrc::SWIZZLE_1;
 use stel_core::gc::v12_0_surface::MAX_SIDE;
 use stel_core::mem::BLOCK_SIZE;
 use stel_core::vm::VA_WINDOW_BYTES;
@@ -450,7 +451,7 @@ pub(crate) fn color_encoding(f: VkFormat) -> Option<ColorEncoding> {
         format: c.format,
         number: c.number,
         swap: c.swap,
-        no_alpha: format(f)?.swizzle[3] == SWIZZLE_ONE,
+        no_alpha: format(f)?.swizzle[3] == SWIZZLE_1,
     })
 }
 
@@ -464,8 +465,6 @@ pub(crate) fn max_extent() -> u32 {
 fn max_extent_3d() -> u32 {
     max_extent().min(IMAGE_MAX_DEPTH)
 }
-
-const SWIZZLE_ONE: u8 = 5;
 
 /// Of what radv says a colour image of a format supports, what this driver
 /// has built: views for sampling (filtered too) and storage, colour targets
