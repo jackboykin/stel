@@ -1,6 +1,6 @@
 stel is under the MIT license in LICENSE. The generated tables, whose
 opening comments name the upstream each comes from, hold values taken from
-the projects below, at the commits in tools/*/pin.toml. Those values stay
+the projects below, as tools/*/pin.toml pins them. Those values stay
 under their upstream notices, given here.
 
 
@@ -128,3 +128,11 @@ MODIFICATIONS TO THIS FILE MAY MEAN IT NO LONGER ACCURATELY REFLECTS
 KHRONOS STANDARDS. THE UNMODIFIED, NORMATIVE VERSIONS OF KHRONOS
 SPECIFICATIONS AND HEADER INFORMATION ARE LOCATED AT
 https://www.khronos.org/registry/
+
+
+AMD's machine-readable GPU ISA, release 2026-08-06
+
+Copyright (c) 2026 Advanced Micro Devices, Inc., or its affiliates.
+
+amdgpu_isa_rdna4.xml is marked MIT and AMD Public Use, the text given
+under mesa.

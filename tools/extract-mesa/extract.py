@@ -851,19 +851,6 @@ def formats(mesa, spec, out):
     out += ["        _ => return None,", "    })", "}"]
 
 
-def isa_gfx12(mesa, names, out):
-    """GFX12 instruction opcodes from mesa's ACO opcode table (`aco_opcodes.py`)."""
-    comp_dir = str(mesa / "src/amd/compiler")
-    if comp_dir not in sys.path:
-        sys.path.insert(0, comp_dir)
-    ao = importlib.import_module("aco_opcodes")
-    for name in names:
-        inst = ao.instructions.get(name)
-        if inst is None or inst.op.gfx12 == -1:
-            raise SystemExit(f"{name} has no gfx12 opcode in aco_opcodes.py")
-        out.append(f"pub const OP_{name.upper()}: u32 = 0x{inst.op.gfx12:03x};")
-
-
 def generate(mesa, pin, entry, tool):
     data = json.loads((mesa / entry["table"]).read_text()) if "table" in entry else {}
     out = [
@@ -885,8 +872,6 @@ def generate(mesa, pin, entry, tool):
         state(mesa, tool, entry["state"], out)
     if "addrlib_cases" in entry:
         addrlib_cases(mesa, tool, entry["addrlib_cases"], out)
-    if "isa_gfx12" in entry:
-        isa_gfx12(mesa, entry["isa_gfx12"], out)
     for engine, packet, name in entry.get("pm4_fields", []):
         dw, shift, mask = field(data["pm4_packets"], engine, packet, name)
         rust = f"{engine}_{packet}_{name}".upper()

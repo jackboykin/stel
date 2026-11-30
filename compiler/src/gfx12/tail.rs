@@ -51,15 +51,15 @@ pub fn emit_pixel_tail(key: &PixelTailKey) -> Result<PixelTail, CompileError> {
             }
             ExportFormat::Fp16Abgr => {
                 *max_vgpr = (*max_vgpr).max(v[3] as u32 + 1);
-                asm.vop2(d::OP_V_CVT_PKRTZ_F16_F32, v[0], Src::Vgpr(v[0]), v[1]);
-                asm.vop2(d::OP_V_CVT_PKRTZ_F16_F32, v[1], Src::Vgpr(v[2]), v[3]);
+                asm.vop2(d::OP_V_CVT_PK_RTZ_F16_F32, v[0], Src::Vgpr(v[0]), v[1]);
+                asm.vop2(d::OP_V_CVT_PK_RTZ_F16_F32, v[1], Src::Vgpr(v[2]), v[3]);
                 // GFX11+ compressed 16-bit exports use enabled_mask = 0x3 (no COMPR bit).
                 Some(([v[0], v[1], 0, 0], 0x3))
             }
             ExportFormat::Unorm16Abgr => {
                 *max_vgpr = (*max_vgpr).max(v[3] as u32 + 1);
                 asm.vop3(
-                    d::OP_V_CVT_PKNORM_U16_F32,
+                    d::OP_V_CVT_PK_NORM_U16_F32,
                     v[0],
                     Src::Vgpr(v[0]),
                     Src::Vgpr(v[1]),
@@ -67,7 +67,7 @@ pub fn emit_pixel_tail(key: &PixelTailKey) -> Result<PixelTail, CompileError> {
                     Vop3Mods::default(),
                 );
                 asm.vop3(
-                    d::OP_V_CVT_PKNORM_U16_F32,
+                    d::OP_V_CVT_PK_NORM_U16_F32,
                     v[1],
                     Src::Vgpr(v[2]),
                     Src::Vgpr(v[3]),
@@ -79,7 +79,7 @@ pub fn emit_pixel_tail(key: &PixelTailKey) -> Result<PixelTail, CompileError> {
             ExportFormat::Snorm16Abgr => {
                 *max_vgpr = (*max_vgpr).max(v[3] as u32 + 1);
                 asm.vop3(
-                    d::OP_V_CVT_PKNORM_I16_F32,
+                    d::OP_V_CVT_PK_NORM_I16_F32,
                     v[0],
                     Src::Vgpr(v[0]),
                     Src::Vgpr(v[1]),
@@ -87,7 +87,7 @@ pub fn emit_pixel_tail(key: &PixelTailKey) -> Result<PixelTail, CompileError> {
                     Vop3Mods::default(),
                 );
                 asm.vop3(
-                    d::OP_V_CVT_PKNORM_I16_F32,
+                    d::OP_V_CVT_PK_NORM_I16_F32,
                     v[1],
                     Src::Vgpr(v[2]),
                     Src::Vgpr(v[3]),

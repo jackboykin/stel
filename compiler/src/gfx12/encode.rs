@@ -448,9 +448,9 @@ impl Asm {
 
     /// VOP3 (`e64`): `vop3_op` is the full 10-bit VOP3 opcode:
     /// - native VOP3: `d::OP_*` as extracted
-    /// - promoted VOP2: `d::OP_* + 0x100`
-    /// - promoted VOP1: `d::OP_* + 0x180`
-    /// - promoted VOPC: `d::OP_*` (`dst` is an SGPR/vcc encoding!)
+    /// - promoted VOP2: `d::OP_* + d::VOP3_FROM_VOP2`
+    /// - promoted VOP1: `d::OP_* + d::VOP3_FROM_VOP1`
+    /// - promoted VOPC: `d::OP_* + d::VOP3_FROM_VOPC` (`dst` is an SGPR/vcc encoding!)
     pub fn vop3(&mut self, vop3_op: u32, dst: u8, src0: Src, src1: Src, src2: Src, mods: Vop3Mods) {
         let abs = (mods.abs[0] as u32) | ((mods.abs[1] as u32) << 1) | ((mods.abs[2] as u32) << 2);
         let dw0 = (0b110101u32 << 26)
@@ -533,7 +533,7 @@ impl Asm {
         self.need(chan < 4, "attribute channel out of range");
         let w = (0b11001110u32 << 24)
             | ((wait_vsrc as u32) << 23)
-            | ((d::OP_LDS_PARAM_LOAD & 0x3) << 20)
+            | ((d::OP_DS_PARAM_LOAD & 0x3) << 20)
             | (((wait_vdst as u32) & 0xf) << 16)
             | (((attr as u32) & 0x3f) << 10)
             | (((chan as u32) & 0x3) << 8)
@@ -663,9 +663,14 @@ mod tests {
             Src::Ttmp(7),
             Src::Lit(0x0010_0010),
         );
-        a.sop2(d::OP_S_ADD_U32, Sdst::Sgpr(3), Src::Sgpr(0), Src::Sgpr(1));
         a.sop2(
-            d::OP_S_ADD_U32,
+            d::OP_S_ADD_CO_U32,
+            Sdst::Sgpr(3),
+            Src::Sgpr(0),
+            Src::Sgpr(1),
+        );
+        a.sop2(
+            d::OP_S_ADD_CO_U32,
             Sdst::Sgpr(3),
             Src::Sgpr(0),
             Src::imm_u32(0x12345),
@@ -673,11 +678,16 @@ mod tests {
         a.sopc(d::OP_S_CMP_LT_U32, Src::Sgpr(0), Src::Sgpr(1));
         a.sopp_branch(d::OP_S_CBRANCH_SCC0, l_skip);
         a.sop1(d::OP_S_AND_SAVEEXEC_B32, Sdst::Sgpr(5), Src::VccLo);
-        a.sop2(d::OP_S_ANDN2_B32, Sdst::ExecLo, Src::Sgpr(5), Src::ExecLo);
+        a.sop2(
+            d::OP_S_AND_NOT1_B32,
+            Sdst::ExecLo,
+            Src::Sgpr(5),
+            Src::ExecLo,
+        );
         a.sop2(d::OP_S_OR_B32, Sdst::ExecLo, Src::ExecLo, Src::Sgpr(5));
         a.bind(l_skip);
 
-        a.smem_load(d::OP_S_LOAD_DWORDX4, 8, 0, 0x20, Sdst::Null, Cpol::DEFAULT);
+        a.smem_load(d::OP_S_LOAD_B128, 8, 0, 0x20, Sdst::Null, Cpol::DEFAULT);
         a.sopp(d::OP_S_WAIT_KMCNT, 0);
 
         a.vop1(d::OP_V_MOV_B32, 1, Src::imm_f32_bits(1.0f32.to_bits()));
@@ -690,8 +700,8 @@ mod tests {
             Src::imm_u32(10),
             Vop3Mods::default(),
         );
-        a.vop2(d::OP_V_ADD_U32, 3, Src::Vgpr(1), 2);
-        a.vop2(d::OP_V_ADD_U32, 3, Src::imm_u32(1000), 2);
+        a.vop2(d::OP_V_ADD_NC_U32, 3, Src::Vgpr(1), 2);
+        a.vop2(d::OP_V_ADD_NC_U32, 3, Src::imm_u32(1000), 2);
         a.vop3(
             d::OP_V_MUL_LO_U32,
             4,
@@ -726,7 +736,7 @@ mod tests {
         );
         a.vop2(d::OP_V_CNDMASK_B32, 7, Src::Vgpr(1), 2);
         a.vop3(
-            d::OP_V_CNDMASK_B32 + 0x100,
+            d::OP_V_CNDMASK_B32 + d::VOP3_FROM_VOP2,
             7,
             Src::Vgpr(1),
             Src::Vgpr(2),
@@ -737,7 +747,7 @@ mod tests {
 
         a.bind(l_loop);
         a.vbuffer(VBuffer {
-            op: d::OP_BUFFER_LOAD_DWORD,
+            op: d::OP_BUFFER_LOAD_B32,
             vdata: 4,
             vaddr: 1,
             srsrc: 8,
@@ -749,7 +759,7 @@ mod tests {
         });
         a.sopp(d::OP_S_WAIT_LOADCNT, 0);
         a.vbuffer(VBuffer {
-            op: d::OP_BUFFER_STORE_DWORD,
+            op: d::OP_BUFFER_STORE_B32,
             vdata: 4,
             vaddr: 1,
             srsrc: 8,
@@ -760,13 +770,13 @@ mod tests {
             cpol: Cpol::DEFAULT,
         });
         a.sopp(d::OP_S_WAIT_STORECNT, 0);
-        a.ds_load(d::OP_DS_READ_B32, 4, 2, 16);
-        a.ds_store(d::OP_DS_WRITE_B32, 2, 4, 16);
+        a.ds_load(d::OP_DS_LOAD_B32, 4, 2, 16);
+        a.ds_store(d::OP_DS_STORE_B32, 2, 4, 16);
         a.sopp(d::OP_S_WAIT_DSCNT, 0);
         a.sopp(d::OP_S_WAIT_LOADCNT_DSCNT, 0);
         a.sop1(d::OP_S_BARRIER_SIGNAL, Sdst::Sgpr(0), BARRIER_WORKGROUP_SRC);
         a.sopp(d::OP_S_BARRIER_WAIT, BARRIER_WORKGROUP_IMM);
-        a.sopp(d::OP_S_WAITCNT_DEPCTR, WAIT_ALU_SA_SDST_0);
+        a.sopp(d::OP_S_WAIT_ALU, WAIT_ALU_SA_SDST_0);
         a.sopp_branch(d::OP_S_BRANCH, l_loop);
         a.sopp(d::OP_S_ENDPGM, 0);
 
@@ -844,8 +854,8 @@ mod tests {
         a.sop1(d::OP_S_MOV_B32, Sdst::M0, Src::Sgpr(4));
         a.lds_param_load(4, 0, 0, 0, false);
         a.lds_param_load(5, 1, 3, 2, true);
-        a.v_interp_inreg(d::OP_V_INTERP_P10_F32_INREG, 6, 4, 0, 4);
-        a.v_interp_inreg(d::OP_V_INTERP_P2_F32_INREG, 6, 4, 1, 6);
+        a.v_interp_inreg(d::OP_V_INTERP_P10_F32, 6, 4, 0, 4);
+        a.v_interp_inreg(d::OP_V_INTERP_P2_F32, 6, 4, 1, 6);
 
         a.vop3(
             d::OP_V_MBCNT_LO_U32_B32,
@@ -855,9 +865,9 @@ mod tests {
             Src::Inline(0x80),
             Vop3Mods::default(),
         );
-        a.vop2(d::OP_V_CVT_PKRTZ_F16_F32, 0, Src::Vgpr(0), 1);
+        a.vop2(d::OP_V_CVT_PK_RTZ_F16_F32, 0, Src::Vgpr(0), 1);
         a.vop3(
-            d::OP_V_CVT_PKNORM_U16_F32,
+            d::OP_V_CVT_PK_NORM_U16_F32,
             0,
             Src::Vgpr(0),
             Src::Vgpr(1),

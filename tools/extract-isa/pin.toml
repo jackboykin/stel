@@ -1,0 +1,8 @@
+# Pinned release of AMD's machine-readable GPU ISA, whose amdgpu_isa_rdna4.xml
+# generates compiler/src/gfx12/isa_defs.rs. AMD publishes it only as this
+# archive on GPUOpen (https://gpuopen.com/machine-readable-isa/); the hash is
+# the archive's sha256. The dev shell fetches it and names it `STEL_AMD_ISA`.
+
+url = "https://gpuopen.com/download/AMD_GPU_MR_ISA_XML_2026_08_06.zip"
+release = "2026-08-06"
+hash = "sha256-gkBPESZ2G3h3WVtiKvp+HzEfL0Homjq+mq+K0EXAguI="

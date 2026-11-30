@@ -83,16 +83,18 @@
       $CC -O1 -Wall -Werror -o $out/bin/regs-read ${./tools/regs/read.c}
     '';
 
-    # A tree another project publishes, at the commit and hash its pin.toml names.
     pinned = file: let
       pin = builtins.fromTOML (builtins.readFile file);
     in
-      pkgs.fetchgit {
-        url = pin.repo;
-        rev = pin.commit;
-        sparseCheckout = pin.sparse or [];
-        inherit (pin) hash;
-      };
+      if pin ? url
+      then pkgs.fetchurl {inherit (pin) url hash;}
+      else
+        pkgs.fetchgit {
+          url = pin.repo;
+          rev = pin.commit;
+          sparseCheckout = pin.sparse or [];
+          inherit (pin) hash;
+        };
 
     # nixpkgs builds its kernel with Rust but without the firmware loader's abstractions.
     kernel = pkgs.linux_7_3.override {
@@ -177,6 +179,7 @@
       STEL_MESA = "${pinned ./tools/extract-mesa/pin.toml}";
       STEL_VULKAN_HEADERS = "${pinned ./tools/extract-vk/pin.toml}";
       STEL_SPIRV_HEADERS = "${pinned ./tools/extract-spirv/pin.toml}";
+      STEL_AMD_ISA = "${pinned ./tools/extract-isa/pin.toml}";
       STEL_LLAMA = "${pinned ./diff/llama/pin.toml}";
       STEL_VULKAN_CTS = "${pkgs.vulkan-cts}";
     };

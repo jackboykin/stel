@@ -16,6 +16,8 @@
 # fails it: work that wide belongs to a step that is not the gate. A step that
 # passes is recorded against the tree it passed on, as a git note on the tree
 # object (refs/notes/gate), so a rebase that changes no file keeps its passes.
+# The pinned linux, mesa, Vulkan-Headers and SPIRV-Headers trees and AMD ISA
+# archive the extractors read are the dev shell's.
 set -u
 cd "$(dirname "$0")/.." || exit 2
 O=target/gate
@@ -35,6 +37,7 @@ regs="python3 tools/extract-regs/extract.py --linux \$STEL_LINUX --check"
 mesa="python3 tools/extract-mesa/extract.py --mesa \$STEL_MESA --check"
 vk="python3 tools/extract-vk/extract.py --headers \$STEL_VULKAN_HEADERS --check"
 spirv="python3 tools/extract-spirv/extract.py --headers \$STEL_SPIRV_HEADERS --check"
+isa="python3 tools/extract-isa/extract.py --isa \$STEL_AMD_ISA --check"
 discovery="cc -std=c11 -Wall -Werror -I \$STEL_LINUX/drivers/gpu/drm/amd/include -o $O/discovery core/testdata/navi48-discovery.c && $O/discovery > $O/discovery.bin && cmp $O/discovery.bin core/testdata/navi48-discovery.bin"
 
 # name | in the gate | command
@@ -46,7 +49,7 @@ check|gate|cargo check --workspace --all-targets && $arm64=core,alloc --target a
 clippy|gate|cargo clippy --workspace --all-targets -- -D warnings
 test|gate|$timed cargo test --workspace -- -Zunstable-options --ensure-time
 object|gate|nix build .#module.obj --out-link $O/module && cargo lint object $O/module-obj
-extract|gate|$regs & r=\$!; $mesa & m=\$!; $vk & v=\$!; $spirv & s=\$!; $discovery; d=\$?; wait \$r && wait \$m && wait \$v && wait \$s && [ \$d = 0 ]
+extract|gate|$regs & r=\$!; $mesa & m=\$!; $vk & v=\$!; $spirv & s=\$!; $isa & i=\$!; $discovery; d=\$?; wait \$r && wait \$m && wait \$v && wait \$s && wait \$i && [ \$d = 0 ]
 proofs|gate|proofs/extract.sh --check && proofs/build.sh
 cts|gate|tools/cts/run
 seeds||STEL_SEEDS=\${1:-40000} cargo test --package stel-core every_seed

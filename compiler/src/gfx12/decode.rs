@@ -2,9 +2,8 @@
 //!
 //! Encodings and field positions are AMD's RDNA4 ISA (the machine-readable
 //! XML as tinygrad ships it, `autogen/amd/rdna4/ins.py`, and mesa's
-//! `aco_assembler.cpp`). Opcode numbers come from `isa_defs` (extracted
-//! from mesa's `aco_opcodes.py`) where it has them, and from the same AMD
-//! XML (`enum.py`) where it does not. Operands are normalised here so
+//! `aco_assembler.cpp`). Opcode numbers come from `isa_defs`, extracted
+//! from AMD's XML as the encoder's are. Operands are normalised here so
 //! consumers see one shape per instruction whatever its encoding: e32
 //! forms name VCC explicitly, `v_fmac` names its accumulator, VOPC names
 //! its mask destination.
@@ -127,19 +126,19 @@ const SOP1: &[(u32, Op)] = &[
     (d::OP_S_AND_SAVEEXEC_B32, Op::SAndSaveexecB32),
     (d::OP_S_OR_SAVEEXEC_B32, Op::SOrSaveexecB32),
     (d::OP_S_XOR_SAVEEXEC_B32, Op::SXorSaveexecB32),
-    (d::OP_S_ANDN2_SAVEEXEC_B32, Op::SAndNot1SaveexecB32),
-    (d::OP_S_ANDN2_WREXEC_B32, Op::SAndNot1WrexecB32),
+    (d::OP_S_AND_NOT1_SAVEEXEC_B32, Op::SAndNot1SaveexecB32),
+    (d::OP_S_AND_NOT1_WREXEC_B32, Op::SAndNot1WrexecB32),
     (d::OP_S_SETPC_B64, Op::SSetpcB64),
     (d::OP_S_BARRIER_SIGNAL, Op::SBarrierSignal),
 ];
 
 const SOP2: &[(u32, Op)] = &[
-    (d::OP_S_ADD_U32, Op::SAddCoU32),
-    (d::OP_S_SUB_U32, Op::SSubCoU32),
-    (d::OP_S_ADD_I32, Op::SAddCoI32),
-    (d::OP_S_SUB_I32, Op::SSubCoI32),
-    (d::OP_S_ADDC_U32, Op::SAddCoCiU32),
-    (d::OP_S_SUBB_U32, Op::SSubCoCiU32),
+    (d::OP_S_ADD_CO_U32, Op::SAddCoU32),
+    (d::OP_S_SUB_CO_U32, Op::SSubCoU32),
+    (d::OP_S_ADD_CO_I32, Op::SAddCoI32),
+    (d::OP_S_SUB_CO_I32, Op::SSubCoI32),
+    (d::OP_S_ADD_CO_CI_U32, Op::SAddCoCiU32),
+    (d::OP_S_SUB_CO_CI_U32, Op::SSubCoCiU32),
     (d::OP_S_MIN_I32, Op::SMinI32),
     (d::OP_S_MIN_U32, Op::SMinU32),
     (d::OP_S_MAX_I32, Op::SMaxI32),
@@ -148,8 +147,8 @@ const SOP2: &[(u32, Op)] = &[
     (d::OP_S_AND_B32, Op::SAndB32),
     (d::OP_S_OR_B32, Op::SOrB32),
     (d::OP_S_XOR_B32, Op::SXorB32),
-    (d::OP_S_ANDN2_B32, Op::SAndNot1B32),
-    (d::OP_S_ORN2_B32, Op::SOrNot1B32),
+    (d::OP_S_AND_NOT1_B32, Op::SAndNot1B32),
+    (d::OP_S_OR_NOT1_B32, Op::SOrNot1B32),
     (d::OP_S_LSHL_B32, Op::SLshlB32),
     (d::OP_S_LSHR_B32, Op::SLshrB32),
     (d::OP_S_ASHR_I32, Op::SAshrI32),
@@ -162,7 +161,7 @@ const SOP2: &[(u32, Op)] = &[
 
 const SOPK: &[(u32, Op)] = &[
     (d::OP_S_MOVK_I32, Op::SMovkI32),
-    (d::OP_S_ADDK_I32, Op::SAddkCoI32),
+    (d::OP_S_ADDK_CO_I32, Op::SAddkCoI32),
     (d::OP_S_MULK_I32, Op::SMulkI32),
 ];
 
@@ -181,12 +180,11 @@ const SOPC: &[(u32, Op)] = &[
     (d::OP_S_CMP_LE_U32, Op::SCmpLeU32),
 ];
 
-// s_clause and s_delay_alu are not in isa_defs; AMD's XML numbers them.
 const SOPP: &[(u32, Op)] = &[
     (d::OP_S_NOP, Op::SNop),
-    (0x05, Op::SClause),
-    (0x07, Op::SDelayAlu),
-    (d::OP_S_WAITCNT_DEPCTR, Op::SWaitAlu),
+    (d::OP_S_CLAUSE, Op::SClause),
+    (d::OP_S_DELAY_ALU, Op::SDelayAlu),
+    (d::OP_S_WAIT_ALU, Op::SWaitAlu),
     (d::OP_S_WAIT_IDLE, Op::SWaitIdle),
     (d::OP_S_WAIT_LOADCNT, Op::SWaitLoadcnt),
     (d::OP_S_WAIT_STORECNT, Op::SWaitStorecnt),
@@ -210,14 +208,13 @@ const SOPP: &[(u32, Op)] = &[
     (d::OP_S_SENDMSG, Op::SSendmsg),
 ];
 
-// s_load_b96 and s_load_b512 from AMD's XML.
 const SMEM: &[(u32, Op)] = &[
-    (d::OP_S_LOAD_DWORD, Op::SLoadB32),
-    (d::OP_S_LOAD_DWORDX2, Op::SLoadB64),
-    (d::OP_S_LOAD_DWORDX4, Op::SLoadB128),
-    (d::OP_S_LOAD_DWORDX8, Op::SLoadB256),
-    (0x04, Op::SLoadB512),
-    (0x05, Op::SLoadB96),
+    (d::OP_S_LOAD_B32, Op::SLoadB32),
+    (d::OP_S_LOAD_B64, Op::SLoadB64),
+    (d::OP_S_LOAD_B128, Op::SLoadB128),
+    (d::OP_S_LOAD_B256, Op::SLoadB256),
+    (d::OP_S_LOAD_B512, Op::SLoadB512),
+    (d::OP_S_LOAD_B96, Op::SLoadB96),
 ];
 
 const VOP1: &[(u32, Op)] = &[
@@ -251,8 +248,8 @@ const VOP2: &[(u32, Op)] = &[
     (d::OP_V_SUBREV_F32, Op::VSubrevF32),
     (d::OP_V_MUL_F32, Op::VMulF32),
     (d::OP_V_FMAC_F32, Op::VFmacF32),
-    (d::OP_V_MIN_F32, Op::VMinNumF32),
-    (d::OP_V_MAX_F32, Op::VMaxNumF32),
+    (d::OP_V_MIN_NUM_F32, Op::VMinNumF32),
+    (d::OP_V_MAX_NUM_F32, Op::VMaxNumF32),
     (d::OP_V_MIN_I32, Op::VMinI32),
     (d::OP_V_MAX_I32, Op::VMaxI32),
     (d::OP_V_MIN_U32, Op::VMinU32),
@@ -263,10 +260,10 @@ const VOP2: &[(u32, Op)] = &[
     (d::OP_V_AND_B32, Op::VAndB32),
     (d::OP_V_OR_B32, Op::VOrB32),
     (d::OP_V_XOR_B32, Op::VXorB32),
-    (d::OP_V_ADD_U32, Op::VAddNcU32),
-    (d::OP_V_SUB_U32, Op::VSubNcU32),
-    (d::OP_V_SUBREV_U32, Op::VSubrevNcU32),
-    (d::OP_V_CVT_PKRTZ_F16_F32, Op::VCvtPkrtzF16F32),
+    (d::OP_V_ADD_NC_U32, Op::VAddNcU32),
+    (d::OP_V_SUB_NC_U32, Op::VSubNcU32),
+    (d::OP_V_SUBREV_NC_U32, Op::VSubrevNcU32),
+    (d::OP_V_CVT_PK_RTZ_F16_F32, Op::VCvtPkrtzF16F32),
 ];
 
 const VOP3: &[(u32, Op)] = &[
@@ -280,27 +277,26 @@ const VOP3: &[(u32, Op)] = &[
     (d::OP_V_LSHL_ADD_U32, Op::VLshlAddU32),
     (d::OP_V_ADD3_U32, Op::VAdd3U32),
     (d::OP_V_MBCNT_LO_U32_B32, Op::VMbcntLoU32B32),
-    (d::OP_V_CVT_PKNORM_U16_F32, Op::VCvtPknormU16F32),
-    (d::OP_V_CVT_PKNORM_I16_F32, Op::VCvtPknormI16F32),
+    (d::OP_V_CVT_PK_NORM_U16_F32, Op::VCvtPknormU16F32),
+    (d::OP_V_CVT_PK_NORM_I16_F32, Op::VCvtPknormI16F32),
     (d::OP_V_CVT_PK_U16_U32, Op::VCvtPkU16U32),
     (d::OP_V_CVT_PK_I16_I32, Op::VCvtPkI16I32),
 ];
 
 const VOP3SD: &[(u32, Op)] = &[
-    (d::OP_V_ADD_CO_U32_E64, Op::VAddCoU32),
-    (d::OP_V_SUB_CO_U32_E64, Op::VSubCoU32),
+    (d::OP_V_ADD_CO_U32, Op::VAddCoU32),
+    (d::OP_V_SUB_CO_U32, Op::VSubCoU32),
 ];
 
-// The negated float compares (nge, nlg, ngt, nle, nlt) from AMD's XML.
 const VOPC: &[(u32, Op)] = &[
     (d::OP_V_CMP_EQ_I32, Op::VCmpEqI32),
-    (d::OP_V_CMP_LG_I32, Op::VCmpNeI32),
+    (d::OP_V_CMP_NE_I32, Op::VCmpNeI32),
     (d::OP_V_CMP_LT_I32, Op::VCmpLtI32),
     (d::OP_V_CMP_LE_I32, Op::VCmpLeI32),
     (d::OP_V_CMP_GT_I32, Op::VCmpGtI32),
     (d::OP_V_CMP_GE_I32, Op::VCmpGeI32),
     (d::OP_V_CMP_EQ_U32, Op::VCmpEqU32),
-    (d::OP_V_CMP_LG_U32, Op::VCmpNeU32),
+    (d::OP_V_CMP_NE_U32, Op::VCmpNeU32),
     (d::OP_V_CMP_LT_U32, Op::VCmpLtU32),
     (d::OP_V_CMP_LE_U32, Op::VCmpLeU32),
     (d::OP_V_CMP_GT_U32, Op::VCmpGtU32),
@@ -313,28 +309,28 @@ const VOPC: &[(u32, Op)] = &[
     (d::OP_V_CMP_GE_F32, Op::VCmpGeF32),
     (d::OP_V_CMP_O_F32, Op::VCmpOF32),
     (d::OP_V_CMP_U_F32, Op::VCmpUF32),
-    (0x19, Op::VCmpNgeF32),
-    (0x1a, Op::VCmpNlgF32),
-    (0x1b, Op::VCmpNgtF32),
-    (0x1c, Op::VCmpNleF32),
+    (d::OP_V_CMP_NGE_F32, Op::VCmpNgeF32),
+    (d::OP_V_CMP_NLG_F32, Op::VCmpNlgF32),
+    (d::OP_V_CMP_NGT_F32, Op::VCmpNgtF32),
+    (d::OP_V_CMP_NLE_F32, Op::VCmpNleF32),
     (d::OP_V_CMP_NEQ_F32, Op::VCmpNeqF32),
-    (0x1e, Op::VCmpNltF32),
+    (d::OP_V_CMP_NLT_F32, Op::VCmpNltF32),
 ];
 
 const VINTERP: &[(u32, Op)] = &[
-    (d::OP_V_INTERP_P10_F32_INREG, Op::VInterpP10F32),
-    (d::OP_V_INTERP_P2_F32_INREG, Op::VInterpP2F32),
+    (d::OP_V_INTERP_P10_F32, Op::VInterpP10F32),
+    (d::OP_V_INTERP_P2_F32, Op::VInterpP2F32),
 ];
 
 const VBUFFER: &[(u32, Op)] = &[
-    (d::OP_BUFFER_LOAD_DWORD, Op::BufferLoadB32),
-    (d::OP_BUFFER_LOAD_DWORDX2, Op::BufferLoadB64),
-    (d::OP_BUFFER_LOAD_DWORDX3, Op::BufferLoadB96),
-    (d::OP_BUFFER_LOAD_DWORDX4, Op::BufferLoadB128),
-    (d::OP_BUFFER_STORE_DWORD, Op::BufferStoreB32),
-    (d::OP_BUFFER_STORE_DWORDX2, Op::BufferStoreB64),
-    (d::OP_BUFFER_STORE_DWORDX3, Op::BufferStoreB96),
-    (d::OP_BUFFER_STORE_DWORDX4, Op::BufferStoreB128),
+    (d::OP_BUFFER_LOAD_B32, Op::BufferLoadB32),
+    (d::OP_BUFFER_LOAD_B64, Op::BufferLoadB64),
+    (d::OP_BUFFER_LOAD_B96, Op::BufferLoadB96),
+    (d::OP_BUFFER_LOAD_B128, Op::BufferLoadB128),
+    (d::OP_BUFFER_STORE_B32, Op::BufferStoreB32),
+    (d::OP_BUFFER_STORE_B64, Op::BufferStoreB64),
+    (d::OP_BUFFER_STORE_B96, Op::BufferStoreB96),
+    (d::OP_BUFFER_STORE_B128, Op::BufferStoreB128),
     (d::OP_BUFFER_LOAD_FORMAT_X, Op::BufferLoadFormatX),
     (d::OP_BUFFER_LOAD_FORMAT_XY, Op::BufferLoadFormatXy),
     (d::OP_BUFFER_LOAD_FORMAT_XYZ, Op::BufferLoadFormatXyz),
@@ -342,16 +338,15 @@ const VBUFFER: &[(u32, Op)] = &[
     (d::OP_BUFFER_STORE_FORMAT_XYZW, Op::BufferStoreFormatXyzw),
 ];
 
-// ds_load_b96 and ds_store_b96 from AMD's XML.
 const DS: &[(u32, Op)] = &[
-    (d::OP_DS_READ_B32, Op::DsLoadB32),
-    (d::OP_DS_READ_B64, Op::DsLoadB64),
-    (0xfe, Op::DsLoadB96),
-    (d::OP_DS_READ_B128, Op::DsLoadB128),
-    (d::OP_DS_WRITE_B32, Op::DsStoreB32),
-    (d::OP_DS_WRITE_B64, Op::DsStoreB64),
-    (0xde, Op::DsStoreB96),
-    (d::OP_DS_WRITE_B128, Op::DsStoreB128),
+    (d::OP_DS_LOAD_B32, Op::DsLoadB32),
+    (d::OP_DS_LOAD_B64, Op::DsLoadB64),
+    (d::OP_DS_LOAD_B96, Op::DsLoadB96),
+    (d::OP_DS_LOAD_B128, Op::DsLoadB128),
+    (d::OP_DS_STORE_B32, Op::DsStoreB32),
+    (d::OP_DS_STORE_B64, Op::DsStoreB64),
+    (d::OP_DS_STORE_B96, Op::DsStoreB96),
+    (d::OP_DS_STORE_B128, Op::DsStoreB128),
 ];
 
 const VIMAGE: &[(u32, Op)] = &[
@@ -367,19 +362,14 @@ const VSAMPLE: &[(u32, Op)] = &[
     (d::OP_IMAGE_SAMPLE_D, Op::ImageSampleD),
 ];
 
-// ds_direct_load (opcode 1) from AMD's XML.
 const LDSDIR: &[(u32, Op)] = &[
-    (d::OP_LDS_PARAM_LOAD, Op::LdsParamLoad),
-    (0x01, Op::LdsDirectLoad),
+    (d::OP_DS_PARAM_LOAD, Op::LdsParamLoad),
+    (d::OP_DS_DIRECT_LOAD, Op::LdsDirectLoad),
 ];
 
 /// An image instruction's DIM field (llvm's `dim:SQ_RSRC_IMG_*`).
 pub const DIM_2D: u8 = 1;
 pub const DIM_2D_ARRAY: u8 = 5;
-
-/// Where VOP3 places the VOPC, VOP2 and VOP1 opcodes (AMD's XML).
-const VOP3_FROM_VOP2: u32 = 0x100;
-const VOP3_FROM_VOP1: u32 = 0x180;
 
 /// DPP16 source marker in VOP1/VOP2 src0 (AMD's XML).
 const SRC_DPP16: u32 = 250;
@@ -754,10 +744,14 @@ fn vop3_op(code: u32, pc: usize) -> Result<(Op, usize), DecodeError> {
         _ => 2,
     };
     let op = match code {
-        0..VOP3_FROM_VOP2 => find(VOPC, code, "VOP3 (VOPC)", pc)?,
-        VOP3_FROM_VOP2..VOP3_FROM_VOP1 => find(VOP2, code - VOP3_FROM_VOP2, "VOP3 (VOP2)", pc)?,
-        VOP3_FROM_VOP1..0x200 => {
-            let op = find(VOP1, code - VOP3_FROM_VOP1, "VOP3 (VOP1)", pc)?;
+        d::VOP3_FROM_VOPC..d::VOP3_FROM_VOP2 => {
+            find(VOPC, code - d::VOP3_FROM_VOPC, "VOP3 (VOPC)", pc)?
+        }
+        d::VOP3_FROM_VOP2..d::VOP3_FROM_VOP1 => {
+            find(VOP2, code - d::VOP3_FROM_VOP2, "VOP3 (VOP2)", pc)?
+        }
+        d::VOP3_FROM_VOP1..0x200 => {
+            let op = find(VOP1, code - d::VOP3_FROM_VOP1, "VOP3 (VOP1)", pc)?;
             return Ok((op, usize::from(op != Op::VNop)));
         }
         _ => match VOP3SD.iter().find(|(c, _)| *c == code) {

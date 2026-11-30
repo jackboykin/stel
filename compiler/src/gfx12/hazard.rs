@@ -84,16 +84,16 @@ impl HazardState {
         }
 
         if need_sa_sdst {
-            asm.sopp(d::OP_S_WAITCNT_DEPCTR, WAIT_ALU_SA_SDST_0);
+            asm.sopp(d::OP_S_WAIT_ALU, WAIT_ALU_SA_SDST_0);
             self.salu_wr_age.fill(None);
         }
         if need_va_vcc {
-            asm.sopp(d::OP_S_WAITCNT_DEPCTR, WAIT_ALU_VA_VCC_0);
+            asm.sopp(d::OP_S_WAIT_ALU, WAIT_ALU_VA_VCC_0);
             self.valu_wr_pending[0x6a] = false;
             self.valu_wr_pending[0x6b] = false;
         }
         if need_va_sdst {
-            asm.sopp(d::OP_S_WAITCNT_DEPCTR, WAIT_ALU_VA_SDST_0);
+            asm.sopp(d::OP_S_WAIT_ALU, WAIT_ALU_VA_SDST_0);
             for (i, slot) in self.valu_wr_pending.iter_mut().enumerate() {
                 if i != 0x6a && i != 0x6b {
                     *slot = false;
@@ -128,16 +128,16 @@ impl HazardState {
 
     pub(super) fn resolve_at_branch(&mut self, asm: &mut Asm) {
         if self.salu_wr_age.iter().any(|a| a.is_some()) {
-            asm.sopp(d::OP_S_WAITCNT_DEPCTR, WAIT_ALU_SA_SDST_0);
+            asm.sopp(d::OP_S_WAIT_ALU, WAIT_ALU_SA_SDST_0);
             self.salu_wr_age.fill(None);
         }
         if self.valu_wr_pending[0x6a] || self.valu_wr_pending[0x6b] {
-            asm.sopp(d::OP_S_WAITCNT_DEPCTR, WAIT_ALU_VA_VCC_0);
+            asm.sopp(d::OP_S_WAIT_ALU, WAIT_ALU_VA_VCC_0);
             self.valu_wr_pending[0x6a] = false;
             self.valu_wr_pending[0x6b] = false;
         }
         if self.valu_wr_pending.iter().any(|&b| b) {
-            asm.sopp(d::OP_S_WAITCNT_DEPCTR, WAIT_ALU_VA_SDST_0);
+            asm.sopp(d::OP_S_WAIT_ALU, WAIT_ALU_VA_SDST_0);
             self.valu_wr_pending.fill(false);
         }
     }

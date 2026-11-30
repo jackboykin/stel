@@ -365,7 +365,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// Emit a binary VALU op whose VOP2 opcode is `vop2_op` (and VOP3 opcode is
-    /// `vop2_op + 0x100`). Uses VOP2 when `b` is a VGPR, else promotes to VOP3.
+    /// `vop2_op + d::VOP3_FROM_VOP2`). Uses VOP2 when `b` is a VGPR, else promotes to VOP3.
     fn emit_valu_bin(&mut self, vop2_op: u32, vdst: u8, a: Src, b: Src, commutative: bool) {
         if let Some(vb) = b.vgpr_index() {
             self.haz.before_alu(&mut self.asm, true, &[a]);
@@ -375,7 +375,7 @@ impl<'a> Emitter<'a> {
             self.asm.vop2(vop2_op, vdst, b, va);
         } else {
             self.emit_vop3(
-                vop2_op + 0x100,
+                vop2_op + d::VOP3_FROM_VOP2,
                 vdst,
                 a,
                 b,
@@ -764,12 +764,12 @@ impl<'a> Emitter<'a> {
                     let zero = Src::imm_u32(0);
                     let vop1 = match op {
                         UnOp::Neg => {
-                            self.emit_valu_bin(d::OP_V_SUB_U32, vd, zero, sa, false);
+                            self.emit_valu_bin(d::OP_V_SUB_NC_U32, vd, zero, sa, false);
                             return Ok(());
                         }
                         UnOp::Abs => {
                             let sv = self.scratch_vgpr();
-                            self.emit_valu_bin(d::OP_V_SUB_U32, sv, zero, sa, false);
+                            self.emit_valu_bin(d::OP_V_SUB_NC_U32, sv, zero, sa, false);
                             self.emit_valu_bin(d::OP_V_MAX_I32, vd, sa, Src::Vgpr(sv), true);
                             return Ok(());
                         }
@@ -820,7 +820,7 @@ impl<'a> Emitter<'a> {
                             self.asm.sop1(d::OP_S_NOT_B32, sd, sa);
                             self.haz.after_salu(Some(sd), 1);
                         }
-                        UnOp::Neg => self.emit_sop2(d::OP_S_SUB_I32, sd, Src::imm_u32(0), sa),
+                        UnOp::Neg => self.emit_sop2(d::OP_S_SUB_CO_I32, sd, Src::imm_u32(0), sa),
                         _ => return Err(no_form("scalar", op)),
                     }
                 }
@@ -833,9 +833,9 @@ impl<'a> Emitter<'a> {
                     let zero = Src::imm_u32(0);
                     let mods = Vop3Mods::default();
                     match op {
-                        BinOp::Add => self.emit_valu_bin(d::OP_V_ADD_U32, vd, sa, sb, true),
+                        BinOp::Add => self.emit_valu_bin(d::OP_V_ADD_NC_U32, vd, sa, sb, true),
                         BinOp::Sub => {
-                            self.emit_v_sub(d::OP_V_SUB_U32, d::OP_V_SUBREV_U32, vd, sa, sb)
+                            self.emit_v_sub(d::OP_V_SUB_NC_U32, d::OP_V_SUBREV_NC_U32, vd, sa, sb)
                         }
                         BinOp::Mul => self.emit_vop3(d::OP_V_MUL_LO_U32, vd, sa, sb, zero, mods),
                         BinOp::MulHiU => self.emit_vop3(d::OP_V_MUL_HI_U32, vd, sa, sb, zero, mods),
@@ -856,20 +856,20 @@ impl<'a> Emitter<'a> {
                             self.emit_v_sub(d::OP_V_SUB_F32, d::OP_V_SUBREV_F32, vd, sa, sb)
                         }
                         BinOp::MulF => self.emit_valu_bin(d::OP_V_MUL_F32, vd, sa, sb, true),
-                        BinOp::MinF => self.emit_valu_bin(d::OP_V_MIN_F32, vd, sa, sb, true),
-                        BinOp::MaxF => self.emit_valu_bin(d::OP_V_MAX_F32, vd, sa, sb, true),
+                        BinOp::MinF => self.emit_valu_bin(d::OP_V_MIN_NUM_F32, vd, sa, sb, true),
+                        BinOp::MaxF => self.emit_valu_bin(d::OP_V_MAX_NUM_F32, vd, sa, sb, true),
                         BinOp::AndN2 => return Err(no_form("vector", op)),
                     }
                 } else {
                     let sd = self.sdst_of(d)?;
                     let sop2 = match op {
-                        BinOp::Add => d::OP_S_ADD_U32,
-                        BinOp::Sub => d::OP_S_SUB_U32,
+                        BinOp::Add => d::OP_S_ADD_CO_U32,
+                        BinOp::Sub => d::OP_S_SUB_CO_U32,
                         BinOp::Mul => d::OP_S_MUL_I32,
                         BinOp::And => d::OP_S_AND_B32,
                         BinOp::Or => d::OP_S_OR_B32,
                         BinOp::Xor => d::OP_S_XOR_B32,
-                        BinOp::AndN2 => d::OP_S_ANDN2_B32,
+                        BinOp::AndN2 => d::OP_S_AND_NOT1_B32,
                         BinOp::Shl => d::OP_S_LSHL_B32,
                         BinOp::Lshr => d::OP_S_LSHR_B32,
                         BinOp::Ashr => d::OP_S_ASHR_I32,
@@ -948,13 +948,13 @@ impl<'a> Emitter<'a> {
                 let sd = self.sdst_of(d)?;
                 let vopc_op = match cmp {
                     CmpOp::EqI32 => d::OP_V_CMP_EQ_I32,
-                    CmpOp::NeI32 => d::OP_V_CMP_LG_I32,
+                    CmpOp::NeI32 => d::OP_V_CMP_NE_I32,
                     CmpOp::LtI32 => d::OP_V_CMP_LT_I32,
                     CmpOp::LeI32 => d::OP_V_CMP_LE_I32,
                     CmpOp::GtI32 => d::OP_V_CMP_GT_I32,
                     CmpOp::GeI32 => d::OP_V_CMP_GE_I32,
                     CmpOp::EqU32 => d::OP_V_CMP_EQ_U32,
-                    CmpOp::NeU32 => d::OP_V_CMP_LG_U32,
+                    CmpOp::NeU32 => d::OP_V_CMP_NE_U32,
                     CmpOp::LtU32 => d::OP_V_CMP_LT_U32,
                     CmpOp::LeU32 => d::OP_V_CMP_LE_U32,
                     CmpOp::GtU32 => d::OP_V_CMP_GT_U32,
@@ -995,7 +995,7 @@ impl<'a> Emitter<'a> {
                     let st = self.src_of(if_true)?;
                     let vd = self.vdst_of(d)?;
                     self.emit_vop3(
-                        d::OP_V_CNDMASK_B32 + 0x100,
+                        d::OP_V_CNDMASK_B32 + d::VOP3_FROM_VOP2,
                         vd,
                         sf,
                         st,
@@ -1018,10 +1018,10 @@ impl<'a> Emitter<'a> {
                 let sbase = self.sgpr_num(base)?;
                 let sdst = self.sgpr_num(Self::need_dst(dst, "SLoad")?)?;
                 let smem_op = match width {
-                    1 => d::OP_S_LOAD_DWORD,
-                    2 => d::OP_S_LOAD_DWORDX2,
-                    4 => d::OP_S_LOAD_DWORDX4,
-                    8 => d::OP_S_LOAD_DWORDX8,
+                    1 => d::OP_S_LOAD_B32,
+                    2 => d::OP_S_LOAD_B64,
+                    4 => d::OP_S_LOAD_B128,
+                    8 => d::OP_S_LOAD_B256,
                     other => {
                         return Err(CompileError::new(format!(
                             "unsupported SMEM load width {other}"
@@ -1047,10 +1047,10 @@ impl<'a> Emitter<'a> {
                 };
                 let vdst = self.vdst_of(Self::need_dst(dst, "BufferLoad")?)?;
                 let buf_op = match width {
-                    1 => d::OP_BUFFER_LOAD_DWORD,
-                    2 => d::OP_BUFFER_LOAD_DWORDX2,
-                    3 => d::OP_BUFFER_LOAD_DWORDX3,
-                    4 => d::OP_BUFFER_LOAD_DWORDX4,
+                    1 => d::OP_BUFFER_LOAD_B32,
+                    2 => d::OP_BUFFER_LOAD_B64,
+                    3 => d::OP_BUFFER_LOAD_B96,
+                    4 => d::OP_BUFFER_LOAD_B128,
                     other => {
                         return Err(CompileError::new(format!(
                             "unsupported buffer load width {other}"
@@ -1086,10 +1086,10 @@ impl<'a> Emitter<'a> {
                 };
                 let vdata = self.vgpr_num(data)?;
                 let buf_op = match width {
-                    1 => d::OP_BUFFER_STORE_DWORD,
-                    2 => d::OP_BUFFER_STORE_DWORDX2,
-                    3 => d::OP_BUFFER_STORE_DWORDX3,
-                    4 => d::OP_BUFFER_STORE_DWORDX4,
+                    1 => d::OP_BUFFER_STORE_B32,
+                    2 => d::OP_BUFFER_STORE_B64,
+                    3 => d::OP_BUFFER_STORE_B96,
+                    4 => d::OP_BUFFER_STORE_B128,
                     other => {
                         return Err(CompileError::new(format!(
                             "unsupported buffer store width {other}"
@@ -1285,7 +1285,7 @@ impl<'a> Emitter<'a> {
                 let vi = self.vgpr_num(i)?;
                 let vd = self.vdst_of(Self::need_dst(dst, "VInterpP10")?)?;
                 self.asm
-                    .v_interp_inreg(d::OP_V_INTERP_P10_F32_INREG, vd, vp, vi, vp);
+                    .v_interp_inreg(d::OP_V_INTERP_P10_F32, vd, vp, vi, vp);
             }
             Op::VInterpP2 { p, j, acc } => {
                 let vp = self.vgpr_num(p)?;
@@ -1293,7 +1293,7 @@ impl<'a> Emitter<'a> {
                 let vacc = self.vgpr_num(acc)?;
                 let vd = self.vdst_of(Self::need_dst(dst, "VInterpP2")?)?;
                 self.asm
-                    .v_interp_inreg(d::OP_V_INTERP_P2_F32_INREG, vd, vp, vj, vacc);
+                    .v_interp_inreg(d::OP_V_INTERP_P2_F32, vd, vp, vj, vacc);
             }
             Op::Exp {
                 dest,
@@ -1319,9 +1319,9 @@ impl<'a> Emitter<'a> {
                 let va = self.vgpr_num(vaddr)?;
                 let vd = self.vdst_of(Self::need_dst(dst, "DsLoad")?)?;
                 let ds_op = match width {
-                    1 => d::OP_DS_READ_B32,
-                    2 => d::OP_DS_READ_B64,
-                    4 => d::OP_DS_READ_B128,
+                    1 => d::OP_DS_LOAD_B32,
+                    2 => d::OP_DS_LOAD_B64,
+                    4 => d::OP_DS_LOAD_B128,
                     other => {
                         return Err(CompileError::new(format!(
                             "unsupported LDS load width {other}"
@@ -1340,9 +1340,9 @@ impl<'a> Emitter<'a> {
                 let va = self.vgpr_num(vaddr)?;
                 let vdata = self.vgpr_num(data)?;
                 let ds_op = match width {
-                    1 => d::OP_DS_WRITE_B32,
-                    2 => d::OP_DS_WRITE_B64,
-                    4 => d::OP_DS_WRITE_B128,
+                    1 => d::OP_DS_STORE_B32,
+                    2 => d::OP_DS_STORE_B64,
+                    4 => d::OP_DS_STORE_B128,
                     other => {
                         return Err(CompileError::new(format!(
                             "unsupported LDS store width {other}"
@@ -1385,7 +1385,7 @@ impl<'a> Emitter<'a> {
             Op::ExecMaskOff(mask) => {
                 let sm = self.src_of(mask)?;
                 self.wait.drain_exp(&mut self.asm);
-                self.emit_sop2(d::OP_S_ANDN2_B32, Sdst::ExecLo, Src::ExecLo, sm);
+                self.emit_sop2(d::OP_S_AND_NOT1_B32, Sdst::ExecLo, Src::ExecLo, sm);
             }
             Op::ExecRead => {
                 let sd = self.sdst_of(Self::need_dst(dst, "ExecRead")?)?;
@@ -1406,7 +1406,7 @@ impl<'a> Emitter<'a> {
             self.asm.vop2(subrev, vd, b, va);
         } else {
             let zero = Src::imm_u32(0);
-            self.emit_vop3(sub + 0x100, vd, a, b, zero, Vop3Mods::default());
+            self.emit_vop3(sub + d::VOP3_FROM_VOP2, vd, a, b, zero, Vop3Mods::default());
         }
     }
 }
