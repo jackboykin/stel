@@ -91,6 +91,39 @@ impl Caps {
     }
 }
 
+const LINK_BW_SET: u32 = 0x100;
+const LINK_FIELD: usize = 9;
+const LANE_COUNT_SET: usize = 0x1;
+const MAIN_LINK_CHANNEL_CODING_SET: usize = 0x8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Link {
+    pub lane_mbps: u32,
+    pub lanes: u8,
+}
+
+impl Link {
+    pub fn read<C: Channel>(ch: &mut C) -> Result<Self, Error> {
+        let mut field = [0; LINK_FIELD];
+        aux::read(ch, LINK_BW_SET, &mut field)?;
+        let invalid = |what, at: usize| ErrorKind::SinkInvalid.at(what, at, field[at]);
+        if field[MAIN_LINK_CHANNEL_CODING_SET] & 3 != 1 {
+            return Err(invalid("an 8b/10b link", MAIN_LINK_CHANNEL_CODING_SET));
+        }
+        let lanes = field[LANE_COUNT_SET] & 0x1f;
+        if !matches!(lanes, 1 | 2 | 4) {
+            return Err(invalid("link's lane count", LANE_COUNT_SET));
+        }
+        let lane_mbps = rate_8b10b(field[0]).ok_or(invalid("link's rate", 0))?;
+        Ok(Self { lane_mbps, lanes })
+    }
+
+    pub fn carries(&self, pixel_hz: u32, bits: u32) -> bool {
+        let payload = u64::from(self.lane_mbps) * 1_000_000 * u64::from(self.lanes) * 8 / 10;
+        u64::from(pixel_hz) * u64::from(bits) <= payload
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::vec;
@@ -143,6 +176,25 @@ mod tests {
         assert_eq!(Caps::read(&mut sink).unwrap().lane_mbps, 20_000);
         sink.dpcd.insert(0x2215, 0);
         assert_eq!(Caps::read(&mut sink).unwrap().lane_mbps, 8100);
+    }
+
+    #[test]
+    fn a_link_is_read_as_the_sink_holds_it() {
+        let mut sink = Sink::monitor(vec![]);
+        let link = Link::read(&mut sink).unwrap();
+        assert_eq!(
+            link,
+            Link {
+                lane_mbps: 2700,
+                lanes: 4
+            }
+        );
+        assert!(link.carries(325_080_000, 24));
+        assert!(link.carries(360_000_000, 24) && !link.carries(360_000_001, 24));
+        sink.dpcd.insert(0x108, 2);
+        assert_eq!(Link::read(&mut sink).unwrap_err().at, 8);
+        sink.dpcd.extend([(0x108, 1), (0x101, 0x83)]);
+        assert_eq!(Link::read(&mut sink).unwrap_err().at, 1);
     }
 
     #[test]
