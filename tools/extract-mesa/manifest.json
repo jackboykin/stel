@@ -582,7 +582,19 @@
           ["ADDR3_64KB_2D", 1, 16384, 5, 16384, 15, "ADDR_RSRC_TEX_3D", 1, "colour"],
           ["ADDR3_LINEAR", 16, 32768, 1, 1, 16, "ADDR_RSRC_TEX_1D", 1, "colour"],
           ["ADDR3_64KB_2D", 16, 16384, 16384, 16384, 15, "ADDR_RSRC_TEX_3D", 1, "colour"],
-          ["ADDR3_64KB_2D", 16, 16384, 5, 16384, 15, "ADDR_RSRC_TEX_3D", 1, "colour"]
+          ["ADDR3_64KB_2D", 16, 16384, 5, 16384, 15, "ADDR_RSRC_TEX_3D", 1, "colour"],
+          ["ADDR3_64KB_2D", 1, 8, 3, 63, 6, "ADDR_RSRC_TEX_3D", 1, "colour"],
+          ["ADDR3_64KB_2D", 1, 1, 1, 64, 7, "ADDR_RSRC_TEX_3D", 1, "colour"],
+          ["ADDR3_64KB_2D", 1, 4, 4, 32, 6, "ADDR_RSRC_TEX_3D", 1, "colour"],
+          ["ADDR3_64KB_2D", 1, 17, 5, 129, 8, "ADDR_RSRC_TEX_3D", 1, "colour"],
+          ["ADDR3_64KB_2D", 4, 8, 3, 63, 6, "ADDR_RSRC_TEX_3D", 1, "colour"],
+          ["ADDR3_64KB_2D", 4, 1, 1, 64, 7, "ADDR_RSRC_TEX_3D", 1, "colour"],
+          ["ADDR3_64KB_2D", 4, 4, 4, 32, 6, "ADDR_RSRC_TEX_3D", 1, "colour"],
+          ["ADDR3_64KB_2D", 4, 17, 5, 129, 8, "ADDR_RSRC_TEX_3D", 1, "colour"],
+          ["ADDR3_64KB_2D", 16, 8, 3, 63, 6, "ADDR_RSRC_TEX_3D", 1, "colour"],
+          ["ADDR3_64KB_2D", 16, 1, 1, 64, 7, "ADDR_RSRC_TEX_3D", 1, "colour"],
+          ["ADDR3_64KB_2D", 16, 4, 4, 32, 6, "ADDR_RSRC_TEX_3D", 1, "colour"],
+          ["ADDR3_64KB_2D", 16, 17, 5, 129, 8, "ADDR_RSRC_TEX_3D", 1, "colour"]
         ]
       }
     },

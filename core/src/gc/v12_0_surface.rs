@@ -154,7 +154,9 @@ impl Layout {
 /// linear chain is placed smallest first too, and its rows are 128-byte
 /// multiples sized for the layer as 256-byte ones.
 pub fn layout(s: Surface) -> Option<Layout> {
-    let max_levels = 32 - s.width.max(s.height).leading_zeros();
+    // A 3d surface's chain runs until its depth too is one slice.
+    let deep = if s.dim == Dim::D3 { s.layers } else { 1 };
+    let max_levels = 32 - s.width.max(s.height).max(deep).leading_zeros();
     let tiled_samples = s.samples == 1 || (s.tiling != Tiling::Linear && s.levels == 1);
     if !s.bpe.is_power_of_two()
         || s.bpe > 16
