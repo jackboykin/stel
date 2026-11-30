@@ -169,9 +169,11 @@ impl DmaBuf {
 
     pub fn zero(&self, offset: usize, len: usize) -> Result<(), Error> {
         self.check_span(offset, len)?;
+        // SAFETY: bounds checked above against allocation size.
+        let at = unsafe { self.cpu_ptr.add(offset) };
         for i in 0..len {
-            // SAFETY: bounds checked above against allocation size.
-            unsafe { ptr::write_volatile(self.cpu_ptr.add(offset + i), 0) };
+            // SAFETY: within the span checked above.
+            unsafe { ptr::write_volatile(at.add(i), 0) };
         }
         Ok(())
     }
