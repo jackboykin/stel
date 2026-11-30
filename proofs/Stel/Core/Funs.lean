@@ -223,14 +223,14 @@ def core_root.bits.Bits.count_clear
   core_root.bits.Bits.count_clear_loop self 0#u32 0#usize
 
 /-- [stel_core::core_root::error::{impl stel_core::core_root::error::Word for u8}::word]:
-    Source: 'core/src/error.rs', lines 56:12-58:13; this code is generated from a macro invocation at: 'core/src/error.rs', lines 62:0-62:31
+    Source: 'core/src/error.rs', lines 58:12-60:13; this code is generated from a macro invocation at: 'core/src/error.rs', lines 64:0-64:31
     Visibility: public -/
 def U8.Insts.Stel_coreCore_rootErrorWord.word
   (self : Std.U8) : Result Std.U64 := do
   ok (UScalar.cast .U64 self)
 
 /-- Trait implementation: [stel_core::core_root::error::{impl stel_core::core_root::error::Word for u8}]
-    Source: 'core/src/error.rs', lines 55:8-59:9; this code is generated from a macro invocation at: 'core/src/error.rs', lines 62:0-62:31 -/
+    Source: 'core/src/error.rs', lines 57:8-61:9; this code is generated from a macro invocation at: 'core/src/error.rs', lines 64:0-64:31 -/
 @[reducible]
 def U8.Insts.Stel_coreCore_rootErrorWord : core_root.error.Word Std.U8 := {
   coremarkerCopyInst := core.marker.CopyU8
@@ -238,14 +238,14 @@ def U8.Insts.Stel_coreCore_rootErrorWord : core_root.error.Word Std.U8 := {
 }
 
 /-- [stel_core::core_root::error::{impl stel_core::core_root::error::Word for u64}::word]:
-    Source: 'core/src/error.rs', lines 56:12-58:13; this code is generated from a macro invocation at: 'core/src/error.rs', lines 62:0-62:31
+    Source: 'core/src/error.rs', lines 58:12-60:13; this code is generated from a macro invocation at: 'core/src/error.rs', lines 64:0-64:31
     Visibility: public -/
 def U64.Insts.Stel_coreCore_rootErrorWord.word
   (self : Std.U64) : Result Std.U64 := do
   ok self
 
 /-- Trait implementation: [stel_core::core_root::error::{impl stel_core::core_root::error::Word for u64}]
-    Source: 'core/src/error.rs', lines 55:8-59:9; this code is generated from a macro invocation at: 'core/src/error.rs', lines 62:0-62:31 -/
+    Source: 'core/src/error.rs', lines 57:8-61:9; this code is generated from a macro invocation at: 'core/src/error.rs', lines 64:0-64:31 -/
 @[reducible]
 def U64.Insts.Stel_coreCore_rootErrorWord : core_root.error.Word Std.U64 := {
   coremarkerCopyInst := core.marker.CopyU64
@@ -253,14 +253,14 @@ def U64.Insts.Stel_coreCore_rootErrorWord : core_root.error.Word Std.U64 := {
 }
 
 /-- [stel_core::core_root::error::{impl stel_core::core_root::error::Word for usize}::word]:
-    Source: 'core/src/error.rs', lines 56:12-58:13; this code is generated from a macro invocation at: 'core/src/error.rs', lines 62:0-62:31
+    Source: 'core/src/error.rs', lines 58:12-60:13; this code is generated from a macro invocation at: 'core/src/error.rs', lines 64:0-64:31
     Visibility: public -/
 def Usize.Insts.Stel_coreCore_rootErrorWord.word
   (self : Std.Usize) : Result Std.U64 := do
   ok (UScalar.cast .U64 self)
 
 /-- Trait implementation: [stel_core::core_root::error::{impl stel_core::core_root::error::Word for usize}]
-    Source: 'core/src/error.rs', lines 55:8-59:9; this code is generated from a macro invocation at: 'core/src/error.rs', lines 62:0-62:31 -/
+    Source: 'core/src/error.rs', lines 57:8-61:9; this code is generated from a macro invocation at: 'core/src/error.rs', lines 64:0-64:31 -/
 @[reducible]
 def Usize.Insts.Stel_coreCore_rootErrorWord : core_root.error.Word Std.Usize
   := {
@@ -269,14 +269,14 @@ def Usize.Insts.Stel_coreCore_rootErrorWord : core_root.error.Word Std.Usize
 }
 
 /-- [stel_core::core_root::error::{impl stel_core::core_root::error::Word for u32}::word]:
-    Source: 'core/src/error.rs', lines 56:12-58:13; this code is generated from a macro invocation at: 'core/src/error.rs', lines 62:0-62:31
+    Source: 'core/src/error.rs', lines 58:12-60:13; this code is generated from a macro invocation at: 'core/src/error.rs', lines 64:0-64:31
     Visibility: public -/
 def U32.Insts.Stel_coreCore_rootErrorWord.word
   (self : Std.U32) : Result Std.U64 := do
   ok (UScalar.cast .U64 self)
 
 /-- Trait implementation: [stel_core::core_root::error::{impl stel_core::core_root::error::Word for u32}]
-    Source: 'core/src/error.rs', lines 55:8-59:9; this code is generated from a macro invocation at: 'core/src/error.rs', lines 62:0-62:31 -/
+    Source: 'core/src/error.rs', lines 57:8-61:9; this code is generated from a macro invocation at: 'core/src/error.rs', lines 64:0-64:31 -/
 @[reducible]
 def U32.Insts.Stel_coreCore_rootErrorWord : core_root.error.Word Std.U32 := {
   coremarkerCopyInst := core.marker.CopyU32
@@ -284,7 +284,7 @@ def U32.Insts.Stel_coreCore_rootErrorWord : core_root.error.Word Std.U32 := {
 }
 
 /-- [stel_core::core_root::error::{stel_core::core_root::error::ErrorKind}::at]:
-    Source: 'core/src/error.rs', lines 65:4-73:5
+    Source: 'core/src/error.rs', lines 67:4-75:5
     Visibility: public -/
 def core_root.error.ErrorKind.at
   {T0 : Type _} {T1 : Type _} (WordInst : core_root.error.Word T0) (WordInst1 :
@@ -297,7 +297,7 @@ def core_root.error.ErrorKind.at
   ok { kind := self, what, «at» := i, read := i1, want := none }
 
 /-- [stel_core::core_root::error::{stel_core::core_root::error::Error}::want]:
-    Source: 'core/src/error.rs', lines 77:4-82:5
+    Source: 'core/src/error.rs', lines 79:4-84:5
     Visibility: public -/
 def core_root.error.Error.impl.want
   {T0 : Type _} (WordInst : core_root.error.Word T0)

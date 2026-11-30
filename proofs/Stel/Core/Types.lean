@@ -27,7 +27,7 @@ namespace stel_core
 def core_root.bits.Bits (W : Std.Usize) := Array Std.U64 W
 
 /-- [stel_core::core_root::error::ErrorKind]
-    Source: 'core/src/error.rs', lines 4:0-32:1
+    Source: 'core/src/error.rs', lines 4:0-34:1
     Visibility: public -/
 @[discriminant isize]
 inductive core_root.error.ErrorKind where
@@ -36,6 +36,8 @@ inductive core_root.error.ErrorKind where
 | DiscoveryInvalid : core_root.error.ErrorKind
 | DiscoveryChecksum : core_root.error.ErrorKind
 | VbiosInvalid : core_root.error.ErrorKind
+| AuxFailed : core_root.error.ErrorKind
+| SinkInvalid : core_root.error.ErrorKind
 | FirmwareMissing : core_root.error.ErrorKind
 | FirmwareMalformed : core_root.error.ErrorKind
 | OutOfVram : core_root.error.ErrorKind
@@ -59,7 +61,7 @@ inductive core_root.error.ErrorKind where
 | Lost : core_root.error.ErrorKind
 
 /-- [stel_core::core_root::error::Error]
-    Source: 'core/src/error.rs', lines 35:0-41:1
+    Source: 'core/src/error.rs', lines 37:0-43:1
     Visibility: public -/
 structure core_root.error.Error where
   kind : core_root.error.ErrorKind
@@ -69,7 +71,7 @@ structure core_root.error.Error where
   want : Option Std.U64
 
 /-- Trait declaration: [stel_core::core_root::error::Word]
-    Source: 'core/src/error.rs', lines 43:0-45:1
+    Source: 'core/src/error.rs', lines 45:0-47:1
     Visibility: public -/
 structure core_root.error.Word (Self : Type _) where
   coremarkerCopyInst : core.marker.Copy Self

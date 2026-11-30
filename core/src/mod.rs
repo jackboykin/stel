@@ -29,6 +29,11 @@ pub mod vm;
 pub(crate) mod vm_defs;
 pub mod wire;
 
+pub mod dp {
+    pub mod aux;
+    pub mod edid;
+}
+
 pub(crate) mod dcn {
     pub(crate) mod v4_1_0;
     #[rustfmt::skip]

@@ -37,6 +37,7 @@ mod firmware;
 mod ih;
 mod model;
 mod scan;
+pub mod sink;
 mod staging;
 mod tlb;
 mod torn;
