@@ -7,6 +7,7 @@
 //! ```
 
 mod buffer;
+mod clear;
 mod image;
 mod seed;
 mod vk;
@@ -27,7 +28,11 @@ pub(crate) enum Verdict {
 
 type Family = fn(&mut Gpu, u64) -> Result<Verdict, String>;
 
-const FAMILIES: [(&str, Family); 2] = [("buffer", buffer::case), ("image", image::case)];
+const FAMILIES: [(&str, Family); 3] = [
+    ("buffer", buffer::case),
+    ("image", image::case),
+    ("clear", clear::case),
+];
 
 struct Options {
     icd: String,

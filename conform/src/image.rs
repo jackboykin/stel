@@ -13,7 +13,7 @@ const EDGES: [u32; 19] = [
 ];
 const MOST_TEXELS: u64 = 1 << 16;
 
-fn colour(d: &FormatDesc) -> bool {
+pub(crate) fn colour(d: &FormatDesc) -> bool {
     let depth_or_stencil =
         |c: &&stel_vk_defs::Component| matches!(c.name, ComponentName::D | ComponentName::S);
     d.compressed.is_none()
@@ -24,12 +24,12 @@ fn colour(d: &FormatDesc) -> bool {
         && !d.components.iter().any(|c| depth_or_stencil(&c))
 }
 
-fn level_extent(d: &ImageDesc, level: u32) -> [u32; 3] {
+pub(crate) fn level_extent(d: &ImageDesc, level: u32) -> [u32; 3] {
     d.extent.map(|e| (e >> level).max(1))
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Region {
+pub(crate) struct Region {
     offset: u64,
     row: u32,
     height: u32,
@@ -41,7 +41,7 @@ struct Region {
 }
 
 impl Region {
-    fn whole(d: &ImageDesc, level: u32) -> Region {
+    pub(crate) fn whole(d: &ImageDesc, level: u32) -> Region {
         Region {
             offset: 0,
             row: 0,
@@ -54,7 +54,7 @@ impl Region {
         }
     }
 
-    fn byte(&self, block: usize, l: u32, [x, y, z]: [u32; 3]) -> usize {
+    pub(crate) fn byte(&self, block: usize, l: u32, [x, y, z]: [u32; 3]) -> usize {
         let row = if self.row == 0 {
             self.extent[0]
         } else {
@@ -69,12 +69,12 @@ impl Region {
         self.offset as usize + ((slice * height + y as usize) * row + x as usize) * block
     }
 
-    fn footprint(&self, block: usize) -> usize {
+    pub(crate) fn footprint(&self, block: usize) -> usize {
         let last = self.extent.map(|e| e - 1);
         self.byte(block, self.layers - 1, last) + block
     }
 
-    fn vk(&self) -> VkBufferImageCopy {
+    pub(crate) fn vk(&self) -> VkBufferImageCopy {
         VkBufferImageCopy {
             bufferOffset: self.offset,
             bufferRowLength: self.row,
@@ -126,14 +126,14 @@ enum Op {
     Copy { from: usize, to: usize, p: Pair },
 }
 
-struct Held {
-    desc: ImageDesc,
-    block: usize,
-    levels: Vec<Vec<u8>>,
+pub(crate) struct Held {
+    pub(crate) desc: ImageDesc,
+    pub(crate) block: usize,
+    pub(crate) levels: Vec<Vec<u8>>,
 }
 
 impl Held {
-    fn new(desc: ImageDesc, block: usize) -> Held {
+    pub(crate) fn new(desc: ImageDesc, block: usize) -> Held {
         let levels = (0..desc.levels)
             .map(|l| {
                 let [w, h, d] = level_extent(&desc, l);
@@ -147,13 +147,13 @@ impl Held {
         }
     }
 
-    fn at(&self, level: u32, layer: u32, [x, y, z]: [u32; 3]) -> usize {
+    pub(crate) fn at(&self, level: u32, layer: u32, [x, y, z]: [u32; 3]) -> usize {
         let [w, h, d] = level_extent(&self.desc, level);
         ((((layer * d + z) * h + y) * w + x) as usize) * self.block
     }
 }
 
-fn texels([w, h, d]: [u32; 3]) -> impl Iterator<Item = [u32; 3]> {
+pub(crate) fn texels([w, h, d]: [u32; 3]) -> impl Iterator<Item = [u32; 3]> {
     (0..d).flat_map(move |z| (0..h).flat_map(move |y| (0..w).map(move |x| [x, y, z])))
 }
 
@@ -217,7 +217,7 @@ fn add(a: [u32; 3], b: [u32; 3]) -> [u32; 3] {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
 
-fn draw_image(
+pub(crate) fn draw_image(
     s: &mut Seed,
     gpu: &Gpu,
     f: &FormatDesc,

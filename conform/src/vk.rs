@@ -4,15 +4,15 @@ use std::ffi::CString;
 
 use stel_vk_defs::{
     PFN_vkAllocateCommandBuffers, PFN_vkAllocateMemory, PFN_vkBeginCommandBuffer,
-    PFN_vkBindBufferMemory, PFN_vkBindImageMemory, PFN_vkCmdCopyBuffer, PFN_vkCmdCopyBufferToImage,
-    PFN_vkCmdCopyImage, PFN_vkCmdCopyImageToBuffer, PFN_vkCmdFillBuffer, PFN_vkCmdPipelineBarrier,
-    PFN_vkCmdUpdateBuffer, PFN_vkCreateBuffer, PFN_vkCreateCommandPool, PFN_vkCreateDevice,
-    PFN_vkCreateFence, PFN_vkCreateImage, PFN_vkCreateInstance, PFN_vkDestroyBuffer,
-    PFN_vkDestroyCommandPool, PFN_vkDestroyDevice, PFN_vkDestroyFence, PFN_vkDestroyImage,
-    PFN_vkDestroyInstance, PFN_vkDeviceWaitIdle, PFN_vkEndCommandBuffer,
-    PFN_vkEnumeratePhysicalDevices, PFN_vkFreeMemory, PFN_vkGetBufferMemoryRequirements,
-    PFN_vkGetDeviceProcAddr, PFN_vkGetDeviceQueue, PFN_vkGetImageMemoryRequirements,
-    PFN_vkGetImageSubresourceLayout, PFN_vkGetInstanceProcAddr,
+    PFN_vkBindBufferMemory, PFN_vkBindImageMemory, PFN_vkCmdClearColorImage, PFN_vkCmdCopyBuffer,
+    PFN_vkCmdCopyBufferToImage, PFN_vkCmdCopyImage, PFN_vkCmdCopyImageToBuffer,
+    PFN_vkCmdFillBuffer, PFN_vkCmdPipelineBarrier, PFN_vkCmdUpdateBuffer, PFN_vkCreateBuffer,
+    PFN_vkCreateCommandPool, PFN_vkCreateDevice, PFN_vkCreateFence, PFN_vkCreateImage,
+    PFN_vkCreateInstance, PFN_vkDestroyBuffer, PFN_vkDestroyCommandPool, PFN_vkDestroyDevice,
+    PFN_vkDestroyFence, PFN_vkDestroyImage, PFN_vkDestroyInstance, PFN_vkDeviceWaitIdle,
+    PFN_vkEndCommandBuffer, PFN_vkEnumeratePhysicalDevices, PFN_vkFreeMemory,
+    PFN_vkGetBufferMemoryRequirements, PFN_vkGetDeviceProcAddr, PFN_vkGetDeviceQueue,
+    PFN_vkGetImageMemoryRequirements, PFN_vkGetImageSubresourceLayout, PFN_vkGetInstanceProcAddr,
     PFN_vkGetPhysicalDeviceFormatProperties, PFN_vkGetPhysicalDeviceImageFormatProperties,
     PFN_vkGetPhysicalDeviceMemoryProperties, PFN_vkGetPhysicalDeviceQueueFamilyProperties,
     PFN_vkMapMemory, PFN_vkQueueSubmit, PFN_vkResetCommandBuffer, PFN_vkResetFences,
@@ -35,14 +35,14 @@ use stel_vk_defs::{
     VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
     VK_STRUCTURE_TYPE_MEMORY_BARRIER, VK_STRUCTURE_TYPE_SUBMIT_INFO, VK_SUCCESS, VK_TIMEOUT,
     VkApplicationInfo, VkBuffer, VkBufferCopy, VkBufferCreateInfo, VkBufferImageCopy,
-    VkCommandBuffer, VkCommandBufferAllocateInfo, VkCommandBufferBeginInfo, VkCommandPool,
-    VkCommandPoolCreateInfo, VkDevice, VkDeviceCreateInfo, VkDeviceMemory, VkDeviceQueueCreateInfo,
-    VkExtent3D, VkFence, VkFenceCreateInfo, VkFormat, VkFormatProperties, VkImage, VkImageCopy,
-    VkImageCreateInfo, VkImageFormatProperties, VkImageMemoryBarrier, VkImageSubresource,
-    VkImageSubresourceRange, VkImageTiling, VkImageType, VkInstance, VkInstanceCreateInfo,
-    VkMemoryAllocateInfo, VkMemoryBarrier, VkMemoryRequirements, VkPhysicalDevice,
-    VkPhysicalDeviceMemoryProperties, VkQueue, VkQueueFamilyProperties, VkResult, VkSubmitInfo,
-    VkSubresourceLayout,
+    VkClearColorValue, VkCommandBuffer, VkCommandBufferAllocateInfo, VkCommandBufferBeginInfo,
+    VkCommandPool, VkCommandPoolCreateInfo, VkDevice, VkDeviceCreateInfo, VkDeviceMemory,
+    VkDeviceQueueCreateInfo, VkExtent3D, VkFence, VkFenceCreateInfo, VkFormat, VkFormatProperties,
+    VkImage, VkImageCopy, VkImageCreateInfo, VkImageFormatProperties, VkImageMemoryBarrier,
+    VkImageSubresource, VkImageSubresourceRange, VkImageTiling, VkImageType, VkInstance,
+    VkInstanceCreateInfo, VkMemoryAllocateInfo, VkMemoryBarrier, VkMemoryRequirements,
+    VkPhysicalDevice, VkPhysicalDeviceMemoryProperties, VkQueue, VkQueueFamilyProperties, VkResult,
+    VkSubmitInfo, VkSubresourceLayout,
 };
 
 unsafe extern "C" {
@@ -107,6 +107,7 @@ struct Commands {
     to_image: PFN_vkCmdCopyBufferToImage,
     to_buffer: PFN_vkCmdCopyImageToBuffer,
     copy_image: PFN_vkCmdCopyImage,
+    clear_colour: PFN_vkCmdClearColorImage,
 }
 
 #[derive(Clone, Copy)]
@@ -785,6 +786,18 @@ impl Gpu {
                     regions.len() as u32,
                     regions.as_ptr(),
                 ),
+                Command::Clear {
+                    image,
+                    value,
+                    ranges,
+                } => (d.clear_colour)(
+                    self.cmd,
+                    image.handle,
+                    VK_IMAGE_LAYOUT_GENERAL,
+                    &VkClearColorValue { uint32: *value },
+                    ranges.len() as u32,
+                    ranges.as_ptr(),
+                ),
                 Command::CopyImage { from, to, regions } => (d.copy_image)(
                     self.cmd,
                     from.handle,
@@ -872,6 +885,7 @@ impl Commands {
             to_image: look!(c"vkCmdCopyBufferToImage"),
             to_buffer: look!(c"vkCmdCopyImageToBuffer"),
             copy_image: look!(c"vkCmdCopyImage"),
+            clear_colour: look!(c"vkCmdClearColorImage"),
         })
     }
 }
@@ -907,5 +921,10 @@ pub(crate) enum Command {
         from: Image,
         to: Image,
         regions: Vec<VkImageCopy>,
+    },
+    Clear {
+        image: Image,
+        value: [u32; 4],
+        ranges: Vec<VkImageSubresourceRange>,
     },
 }
