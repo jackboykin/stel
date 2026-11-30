@@ -1,4 +1,4 @@
-use super::isa_defs as d;
+use super::rsrc_defs as d;
 
 #[inline]
 const fn field_set(val: u32, field: (u32, u32), v: u32) -> u32 {

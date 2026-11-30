@@ -18,7 +18,7 @@ use alloc::{format, vec};
 
 pub use exec::{Code, Space};
 use exec::{Env, Flow, LANES, Memory, Program, Wave};
-use stel_compiler::gfx12::{decode, isa_defs as d};
+use stel_compiler::gfx12::{decode, rsrc_defs as d};
 use stel_compiler::{ComputeShader, PushLoc};
 use stel_core::gc::v12_0_rsrc::{self as rsrc, ImageView, Sampler, raw_buffer};
 

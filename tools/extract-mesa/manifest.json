@@ -715,9 +715,8 @@
     },
     {
       "output": "compiler/src/gfx12/isa_defs.rs",
-      "doc": "GFX12 ISA opcodes and compute shader config register bitfields.",
-      "table": "src/amd/registers/gfx12.json",
-      "source": "mesa's ACO opcode table (`src/amd/compiler/aco_opcodes.py`) and AMD's gfx12 register database",
+      "doc": "GFX12 ISA opcodes.",
+      "source": "mesa's ACO opcode table (`src/amd/compiler/aco_opcodes.py`)",
       "isa_gfx12": [
         "s_mov_b32", "s_mov_b64", "s_not_b32", "s_not_b64", "s_abs_i32", "s_and_saveexec_b32", "s_wqm_b32",
         "s_or_saveexec_b32", "s_xor_saveexec_b32", "s_andn2_saveexec_b32", "s_andn2_wrexec_b32",
@@ -758,7 +757,13 @@
         "exp", "buffer_load_format_x", "buffer_load_format_xy", "buffer_load_format_xyz",
         "buffer_load_format_xyzw", "buffer_store_format_xyzw", "image_load", "image_store",
         "image_load_mip", "image_sample", "image_sample_l", "image_sample_lz", "image_sample_d"
-      ],
+      ]
+    },
+    {
+      "output": "compiler/src/gfx12/rsrc_defs.rs",
+      "doc": "GFX12 shader program register bitfields.",
+      "table": "src/amd/registers/gfx12.json",
+      "source": "AMD's gfx12 register database",
       "rsrc_fields": [
         ["COMPUTE_PGM_RSRC1", "VGPRS"],
         ["COMPUTE_PGM_RSRC1", "SGPRS"],

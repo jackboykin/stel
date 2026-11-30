@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 
 use super::stage::{UserSgprs, entry_point};
 use super::{LowerCtx, LoweredPixel, LoweredVal, Ptr, analyze, insts, reach, spv_scalar_count};
-use crate::gfx12::isa_defs as d;
+use crate::gfx12::rsrc_defs as d;
 use crate::ir::{Bank, Function, Op, Term, Val, ValInfo};
 use crate::record::{
     CompileError, InterpMode, MAX_COLOR_TARGETS, MAX_GRAPHICS_USER_SGPRS, PipelineLayoutDesc,

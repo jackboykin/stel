@@ -9,6 +9,8 @@ mod wait;
 pub mod waitcheck;
 #[rustfmt::skip]
 pub mod isa_defs;
+#[rustfmt::skip]
+pub mod rsrc_defs;
 
 use crate::ir::{Bank, BinOp, Op, UnOp};
 
