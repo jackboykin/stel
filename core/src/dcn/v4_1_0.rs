@@ -28,7 +28,9 @@ use super::super::ih::v7_0_regs::SOC15_IH_CLIENTID_DCE;
 use super::super::list::List;
 use super::super::platform::{Platform, field_get, field_set, rreg32, wreg32};
 use super::super::props::ConnectorKind::DisplayPort;
-use super::super::props::{Axis, Connector, Display, IpTable, MAX_CONNECTORS, Surface, Timing};
+use super::super::props::{
+    Axis, Connector, ConnectorKind, Display, IpTable, MAX_CONNECTORS, Surface, Timing,
+};
 use super::super::reg::{Field, Reg, RegAt};
 use super::super::vbios::{Path, Pin, Vbios};
 use super::v4_1_0_regs as r;
@@ -259,18 +261,169 @@ pub(crate) fn plugged<P: Platform>(
     ips: &IpTable,
     connector: &Connector,
 ) -> Result<bool, Error> {
-    let hpd = HPD
-        .index(connector.hpd.into())
-        .ok_or(ErrorKind::InvalidArgument.at(
-            "connector's hot plug detector",
-            connector.phy,
-            connector.hpd,
-        ))?;
+    let hpd = detector(connector)?;
     let status = rreg32(
         p,
         ips.reg_offset(DMU_HWID, HPD.nth(r::HPD0_DC_HPD_INT_STATUS, hpd))?,
     );
-    Ok(status != u32::MAX && field_get(status, r::HPD0_DC_HPD_INT_STATUS_DC_HPD_SENSE) != 0)
+    let delayed = r::HPD0_DC_HPD_INT_STATUS_DC_HPD_SENSE_DELAYED;
+    Ok(status != u32::MAX && field_get(status, delayed) != 0)
+}
+
+fn detector(connector: &Connector) -> Result<u8, Error> {
+    HPD.index(connector.hpd.into())
+        .ok_or(ErrorKind::InvalidArgument.at(
+            "connector's hot plug detector",
+            connector.phy,
+            connector.hpd,
+        ))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Plug {
+    Line { connector: u8, up: bool },
+    Pulse { connector: u8 },
+}
+
+/// `watch` and `take` rewrite a detector's control from what they read
+/// there: a host lets neither run while the other does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Plugs {
+    detectors: [Option<Detector>; HPD.instances as usize],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Detector {
+    connector: u8,
+    status: RegAt,
+    control: RegAt,
+    filter: RegAt,
+    delays: u32,
+}
+
+const LINE_CONTEXTS: [u8; HPD.instances as usize] = [
+    r::DCN_1_0__CTXID__DC_HPD1_INT,
+    r::DCN_1_0__CTXID__DC_HPD2_INT,
+    r::DCN_1_0__CTXID__DC_HPD3_INT,
+    r::DCN_1_0__CTXID__DC_HPD4_INT,
+];
+const PULSE_CONTEXTS: [u8; HPD.instances as usize] = [
+    r::DCN_1_0__CTXID__DC_HPD1_RX_INT,
+    r::DCN_1_0__CTXID__DC_HPD2_RX_INT,
+    r::DCN_1_0__CTXID__DC_HPD3_RX_INT,
+    r::DCN_1_0__CTXID__DC_HPD4_RX_INT,
+];
+
+/// How long a detector waits before it believes its line has come up, and
+/// has gone down, in steps of 10 ms.
+const fn delays(kind: ConnectorKind) -> u32 {
+    let (connect, disconnect) = match kind {
+        ConnectorKind::DisplayPort => (8, 0),
+        ConnectorKind::HdmiA => (50, 10),
+    };
+    r::HPD0_DC_HPD_TOGGLE_FILT_CNTL_DC_HPD_CONNECT_INT_DELAY.set(0, connect)
+        | r::HPD0_DC_HPD_TOGGLE_FILT_CNTL_DC_HPD_DISCONNECT_INT_DELAY.set(0, disconnect)
+}
+
+const SETTLE_TRIES: u32 = 4;
+
+pub(crate) fn plugs(ips: &IpTable, connectors: &[Connector]) -> Result<Plugs, Error> {
+    let mut detectors = [None; HPD.instances as usize];
+    for (index, connector) in (0..).zip(connectors) {
+        let hpd = detector(connector)?;
+        let at = |reg| ips.reg_offset(DMU_HWID, HPD.nth(reg, hpd));
+        let slot = &mut detectors[usize::from(hpd)];
+        if slot.is_some() {
+            return Err(ErrorKind::VbiosInvalid.at(
+                "hot plug detector of one connector",
+                connector.phy,
+                connector.hpd,
+            ));
+        }
+        *slot = Some(Detector {
+            connector: index,
+            status: at(r::HPD0_DC_HPD_INT_STATUS)?,
+            control: at(r::HPD0_DC_HPD_INT_CONTROL)?,
+            filter: at(r::HPD0_DC_HPD_TOGGLE_FILT_CNTL)?,
+            delays: delays(connector.kind),
+        });
+    }
+    Ok(Plugs { detectors })
+}
+
+impl Plugs {
+    pub fn watch<I: IrqIo>(&self, io: &I, on: bool) {
+        let rx_ack = r::HPD0_DC_HPD_INT_CONTROL_DC_HPD_RX_INT_ACK.set(0, 1);
+        let acks = r::HPD0_DC_HPD_INT_CONTROL_DC_HPD_INT_ACK.set(rx_ack, 1);
+        for d in self.detectors.iter().flatten() {
+            if on {
+                io.mmio_write32(d.filter, d.delays);
+                let enables = r::HPD0_DC_HPD_INT_CONTROL_DC_HPD_INT_EN.set(rx_ack, 1);
+                d.settle(
+                    io,
+                    r::HPD0_DC_HPD_INT_CONTROL_DC_HPD_RX_INT_EN.set(enables, 1),
+                );
+            } else {
+                io.mmio_write32(d.control, acks);
+            }
+        }
+    }
+
+    pub fn take<I: IrqIo>(&self, io: &I, event: &IrqEvent) -> Option<Plug> {
+        if event.client_id != SOC15_IH_CLIENTID_DCE
+            || event.src_id != r::DCN_1_0__SRCID__DC_HPD1_INT
+        {
+            return None;
+        }
+        let context = u8::try_from(event.src_data[0]).ok()?;
+        let of = |contexts: &[u8]| {
+            let hpd = contexts.iter().position(|&c| c == context)?;
+            *self.detectors.get(hpd)?
+        };
+        let enables = r::HPD0_DC_HPD_INT_CONTROL_DC_HPD_INT_EN.mask()
+            | r::HPD0_DC_HPD_INT_CONTROL_DC_HPD_RX_INT_EN.mask();
+        if let Some(d) = of(&LINE_CONTEXTS) {
+            let up = d.settle(io, io.mmio_read32(d.control) & enables)?;
+            Some(Plug::Line {
+                connector: d.connector,
+                up,
+            })
+        } else {
+            let d = of(&PULSE_CONTEXTS)?;
+            let control = io.mmio_read32(d.control);
+            let ack = r::HPD0_DC_HPD_INT_CONTROL_DC_HPD_RX_INT_ACK;
+            io.mmio_write32(d.control, field_set(control, ack, 1));
+            Some(Plug::Pulse {
+                connector: d.connector,
+            })
+        }
+    }
+}
+
+impl Detector {
+    /// Acknowledge the line's interrupt and arm it for the level the line is
+    /// not at. The interrupt comes only as the line reaches the level armed
+    /// for, so a line that moved between the reading and the arming is read
+    /// and armed again.
+    fn settle<I: IrqIo>(&self, io: &I, with: u32) -> Option<bool> {
+        let sensed = || {
+            let word = io.mmio_read32(self.status);
+            let delayed = r::HPD0_DC_HPD_INT_STATUS_DC_HPD_SENSE_DELAYED;
+            (word != u32::MAX).then_some(field_get(word, delayed) != 0)
+        };
+        let mut up = sensed()?;
+        for _ in 0..SETTLE_TRIES {
+            let control = r::HPD0_DC_HPD_INT_CONTROL_DC_HPD_INT_ACK.set(with, 1);
+            let polarity = r::HPD0_DC_HPD_INT_CONTROL_DC_HPD_INT_POLARITY;
+            io.mmio_write32(self.control, polarity.set(control, (!up).into()));
+            let now = sensed()?;
+            if now == up {
+                break;
+            }
+            up = now;
+        }
+        Some(up)
+    }
 }
 
 const AUX: Row = Row {
@@ -1129,6 +1282,21 @@ mod tests {
         let hdmi = connectors_of(NAVI48_VBIOS).unwrap()[3];
         let refused = Aux::open(&card, &ips, &hdmi).err().map(|e| e.kind);
         assert_eq!(refused, Some(ErrorKind::Unsupported));
+    }
+
+    #[test]
+    fn a_detector_is_watched_for_one_connector_alone() {
+        let mut props = DeviceProps::new();
+        parse_discovery_binary(NAVI48_DISCOVERY, &mut props).expect("navi 48's table parses");
+        let board = connectors_of(NAVI48_VBIOS).unwrap();
+        assert!(plugs(&props.ips, &board).is_ok());
+        let mut shared = board.clone();
+        shared[1].hpd = shared[0].hpd;
+        let refused = plugs(&props.ips, &shared).err().map(|e| e.kind);
+        assert_eq!(refused, Some(ErrorKind::VbiosInvalid));
+        shared[1].hpd = HPD.instances;
+        let refused = plugs(&props.ips, &shared).err().map(|e| e.kind);
+        assert_eq!(refused, Some(ErrorKind::InvalidArgument));
     }
 
     #[test]

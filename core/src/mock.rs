@@ -35,6 +35,7 @@ macro_rules! reg_addr {
 mod aux;
 mod choice;
 mod firmware;
+mod hpd;
 mod ih;
 mod model;
 mod scan;
@@ -142,6 +143,8 @@ struct OracleState {
     smu_interrupts_ready: bool,
     smu_fw_ready_polls: u32,
     aux: [aux::Line; aux::LINES],
+    hpd: [hpd::Detector; hpd::DETECTORS],
+    hpd_filtering: bool,
     rom_at: u32,
     rlc_autoload_triggered: bool,
     rlc_autoloaded: bool,
@@ -309,6 +312,8 @@ impl Default for OracleState {
             smu_interrupts_ready: false,
             smu_fw_ready_polls: 0,
             aux: Default::default(),
+            hpd: Default::default(),
+            hpd_filtering: false,
             rom_at: 0,
             rlc_autoload_triggered: false,
             rlc_autoloaded: false,
@@ -669,6 +674,11 @@ impl MockPlatform {
         let mut st = self.state.borrow_mut();
         let was = st.reg(at.dword());
         st.regs.insert(at.dword(), word(was));
+        st.hpd_tick();
+    }
+
+    pub fn pulse(&self, detector: u8) {
+        self.state.borrow_mut().hpd_pulse(detector.into());
     }
 
     /// Let the card run all it has been handed.
@@ -1225,6 +1235,9 @@ impl Platform for MockPlatform {
             return word;
         }
         if let Some(word) = st.aux_read(dword_offset) {
+            return word;
+        }
+        if let Some(word) = st.hpd_read(dword_offset) {
             return word;
         }
         *st.regs.get(&dword_offset).unwrap_or(&0)

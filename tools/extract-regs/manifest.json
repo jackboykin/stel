@@ -447,9 +447,11 @@
         "OTG0_OTG_GLOBAL_SYNC_STATUS_VSTARTUP_EVENT_OCCURRED",
         "OTG0_OTG_GLOBAL_SYNC_STATUS_VSTARTUP_INT_STATUS",
         "HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT_SURFACE_FLIP_OCCURRED",
-        "HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT_SURFACE_FLIP_INT_STATUS"
+        "HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT_SURFACE_FLIP_INT_STATUS",
+        "HPD0_DC_HPD_INT_STATUS_DC_HPD_INT_STATUS",
+        "HPD0_DC_HPD_INT_STATUS_DC_HPD_RX_INT_STATUS"
       ],
-      "doc": "DCN 4.1.0 display registers that guard the block's register bus, read back the display the firmware lit, flip its pipe and watch its scan, the interrupt sources of its blanks and flips, the pin registers a vbios names a connector's hot plug and ddc lines by, and its aux engines with the pads they drive.",
+      "doc": "DCN 4.1.0 display registers that guard the block's register bus, read back the display the firmware lit, flip its pipe and watch its scan, the interrupt sources of its blanks and flips, the pin registers a vbios names a connector's hot plug and ddc lines by, its hot plug detectors and their interrupts, and its aux engines with the pads they drive.",
       "regs": [
         {
           "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h",
@@ -508,7 +510,9 @@
           "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h",
           "instances": "HPD",
           "names": [
-            "regHPD0_DC_HPD_INT_STATUS"
+            "regHPD0_DC_HPD_INT_STATUS",
+            "regHPD0_DC_HPD_INT_CONTROL",
+            "regHPD0_DC_HPD_TOGGLE_FILT_CNTL"
           ]
         },
         {
@@ -661,6 +665,16 @@
             "DIG0_DIG_FE_EN_CNTL__DIG_FE_ENABLE",
             "DIG0_DIG_FE_CNTL__DIG_SOURCE_SELECT",
             "HPD0_DC_HPD_INT_STATUS__DC_HPD_SENSE",
+            "HPD0_DC_HPD_INT_STATUS__DC_HPD_INT_STATUS",
+            "HPD0_DC_HPD_INT_STATUS__DC_HPD_SENSE_DELAYED",
+            "HPD0_DC_HPD_INT_STATUS__DC_HPD_RX_INT_STATUS",
+            "HPD0_DC_HPD_INT_CONTROL__DC_HPD_INT_ACK",
+            "HPD0_DC_HPD_INT_CONTROL__DC_HPD_INT_POLARITY",
+            "HPD0_DC_HPD_INT_CONTROL__DC_HPD_INT_EN",
+            "HPD0_DC_HPD_INT_CONTROL__DC_HPD_RX_INT_ACK",
+            "HPD0_DC_HPD_INT_CONTROL__DC_HPD_RX_INT_EN",
+            "HPD0_DC_HPD_TOGGLE_FILT_CNTL__DC_HPD_CONNECT_INT_DELAY",
+            "HPD0_DC_HPD_TOGGLE_FILT_CNTL__DC_HPD_DISCONNECT_INT_DELAY",
             "DP0_DP_LINK_CNTL__DP_LINK_TRAINING_COMPLETE",
             "DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_ENABLE",
             "OTG0_OTG_CONTROL__OTG_MASTER_EN",
@@ -745,7 +759,16 @@
             "DCN_1_0__SRCID__HUBP0_FLIP_INTERRUPT",
             "DCN_1_0__SRCID__HUBP1_FLIP_INTERRUPT",
             "DCN_1_0__SRCID__HUBP2_FLIP_INTERRUPT",
-            "DCN_1_0__SRCID__HUBP3_FLIP_INTERRUPT"
+            "DCN_1_0__SRCID__HUBP3_FLIP_INTERRUPT",
+            "DCN_1_0__SRCID__DC_HPD1_INT",
+            "DCN_1_0__CTXID__DC_HPD1_INT",
+            "DCN_1_0__CTXID__DC_HPD2_INT",
+            "DCN_1_0__CTXID__DC_HPD3_INT",
+            "DCN_1_0__CTXID__DC_HPD4_INT",
+            "DCN_1_0__CTXID__DC_HPD1_RX_INT",
+            "DCN_1_0__CTXID__DC_HPD2_RX_INT",
+            "DCN_1_0__CTXID__DC_HPD3_RX_INT",
+            "DCN_1_0__CTXID__DC_HPD4_RX_INT"
           ]
         }
       ]

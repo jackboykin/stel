@@ -1,4 +1,4 @@
-//! DCN 4.1.0 display registers that guard the block's register bus, read back the display the firmware lit, flip its pipe and watch its scan, the interrupt sources of its blanks and flips, the pin registers a vbios names a connector's hot plug and ddc lines by, and its aux engines with the pads they drive.
+//! DCN 4.1.0 display registers that guard the block's register bus, read back the display the firmware lit, flip its pipe and watch its scan, the interrupt sources of its blanks and flips, the pin registers a vbios names a connector's hot plug and ddc lines by, its hot plug detectors and their interrupts, and its aux engines with the pads they drive.
 //!
 //! Generated mechanically from Linux v7.3 (c03c1a14507dfaf8b856c2608f9ac216021fc222).
 //! Source headers:
@@ -46,6 +46,8 @@ pub(crate) const DIG_INSTANCES: u8 = 4;
 pub(crate) const DIG_INSTANCE_DWORDS: u32 = 0x0124;
 
 pub(crate) const HPD0_DC_HPD_INT_STATUS: Reg = Reg::extracted(2, 0x175a);
+pub(crate) const HPD0_DC_HPD_INT_CONTROL: Reg = Reg::extracted(2, 0x175b);
+pub(crate) const HPD0_DC_HPD_TOGGLE_FILT_CNTL: Reg = Reg::extracted(2, 0x175e);
 pub(crate) const HPD_INSTANCES: u8 = 4;
 pub(crate) const HPD_INSTANCE_DWORDS: u32 = 0x0008;
 
@@ -166,6 +168,18 @@ pub(crate) const DIG0_DIG_BE_CNTL_DIG_HPD_SELECT: Field = Field::extracted(28, 0
 pub(crate) const DIG0_DIG_FE_EN_CNTL_DIG_FE_ENABLE: Field = Field::extracted(0, 0x00000001);
 pub(crate) const DIG0_DIG_FE_CNTL_DIG_SOURCE_SELECT: Field = Field::extracted(0, 0x00000007);
 pub(crate) const HPD0_DC_HPD_INT_STATUS_DC_HPD_SENSE: Field = Field::extracted(1, 0x00000002);
+#[cfg(any(test, feature = "mock"))]
+pub(crate) const HPD0_DC_HPD_INT_STATUS_DC_HPD_INT_STATUS: Field = Field::extracted(0, 0x00000001);
+pub(crate) const HPD0_DC_HPD_INT_STATUS_DC_HPD_SENSE_DELAYED: Field = Field::extracted(4, 0x00000010);
+#[cfg(any(test, feature = "mock"))]
+pub(crate) const HPD0_DC_HPD_INT_STATUS_DC_HPD_RX_INT_STATUS: Field = Field::extracted(8, 0x00000100);
+pub(crate) const HPD0_DC_HPD_INT_CONTROL_DC_HPD_INT_ACK: Field = Field::extracted(0, 0x00000001);
+pub(crate) const HPD0_DC_HPD_INT_CONTROL_DC_HPD_INT_POLARITY: Field = Field::extracted(8, 0x00000100);
+pub(crate) const HPD0_DC_HPD_INT_CONTROL_DC_HPD_INT_EN: Field = Field::extracted(16, 0x00010000);
+pub(crate) const HPD0_DC_HPD_INT_CONTROL_DC_HPD_RX_INT_ACK: Field = Field::extracted(20, 0x00100000);
+pub(crate) const HPD0_DC_HPD_INT_CONTROL_DC_HPD_RX_INT_EN: Field = Field::extracted(24, 0x01000000);
+pub(crate) const HPD0_DC_HPD_TOGGLE_FILT_CNTL_DC_HPD_CONNECT_INT_DELAY: Field = Field::extracted(0, 0x000000ff);
+pub(crate) const HPD0_DC_HPD_TOGGLE_FILT_CNTL_DC_HPD_DISCONNECT_INT_DELAY: Field = Field::extracted(20, 0x0ff00000);
 pub(crate) const DP0_DP_LINK_CNTL_DP_LINK_TRAINING_COMPLETE: Field = Field::extracted(4, 0x00000010);
 pub(crate) const DP0_DP_VID_STREAM_CNTL_DP_VID_STREAM_ENABLE: Field = Field::extracted(0, 0x00000001);
 pub(crate) const OTG0_OTG_CONTROL_OTG_MASTER_EN: Field = Field::extracted(0, 0x00000001);
@@ -249,3 +263,12 @@ pub(crate) const DCN_1_0__SRCID__HUBP0_FLIP_INTERRUPT: u8 = 0x4f;
 pub(crate) const DCN_1_0__SRCID__HUBP1_FLIP_INTERRUPT: u8 = 0x50;
 pub(crate) const DCN_1_0__SRCID__HUBP2_FLIP_INTERRUPT: u8 = 0x51;
 pub(crate) const DCN_1_0__SRCID__HUBP3_FLIP_INTERRUPT: u8 = 0x52;
+pub(crate) const DCN_1_0__SRCID__DC_HPD1_INT: u8 = 0x09;
+pub(crate) const DCN_1_0__CTXID__DC_HPD1_INT: u8 = 0x00;
+pub(crate) const DCN_1_0__CTXID__DC_HPD2_INT: u8 = 0x01;
+pub(crate) const DCN_1_0__CTXID__DC_HPD3_INT: u8 = 0x02;
+pub(crate) const DCN_1_0__CTXID__DC_HPD4_INT: u8 = 0x03;
+pub(crate) const DCN_1_0__CTXID__DC_HPD1_RX_INT: u8 = 0x06;
+pub(crate) const DCN_1_0__CTXID__DC_HPD2_RX_INT: u8 = 0x07;
+pub(crate) const DCN_1_0__CTXID__DC_HPD3_RX_INT: u8 = 0x08;
+pub(crate) const DCN_1_0__CTXID__DC_HPD4_RX_INT: u8 = 0x09;

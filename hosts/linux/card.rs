@@ -4,9 +4,9 @@
 //! The control half of the core takes `&mut`; here that is the card's one
 //! mutex, which every entry takes except the interrupt's and the lock-free
 //! generation/fault probes. An open's state is touched only under that mutex
-//! too. The interrupt half is a copy of the core's `IrqHandler` and the bars,
-//! owned by the interrupt handler alone (replaced only while the irq is
-//! disabled during mode1 recovery), and the lit display's `Scan`, which any
+//! too. The interrupt half is a copy of the core's `IrqHandler`, `Plugs` and
+//! the bars, owned by the interrupt handler alone (replaced only while the
+//! irq is disabled during mode1 recovery), and the lit display's `Scan`, which any
 //! context reads: glue.c lets none change what blanks it watches while the
 //! interrupt handler runs. A reset wipes the display, so the scan the
 //! firmware's display had is the only one there is, and it ends where the
@@ -24,7 +24,7 @@ use kernel::sync::Mutex;
 use super::platform::{Bars, Kp, Show};
 use super::stel::bits::Bits;
 use super::stel::dcn::v4_1_0::{Scan, Seen};
-use super::stel::device::Device;
+use super::stel::device::{Device, Plug, Plugs};
 use super::stel::error::{Error, ErrorKind};
 use super::stel::iface::MAX_QUEUES;
 use super::stel::ih::v7_0::{IH_RING_ENTRIES, IrqEvent, IrqHandler};
@@ -163,6 +163,7 @@ pub(crate) struct Card {
     /// thereafter so `INFO` reads it without copying onto the stack or locking.
     props: UnsafeCell<MaybeUninit<DeviceProps>>,
     irq: UnsafeCell<Option<IrqHandler>>,
+    plugs: UnsafeCell<Option<Plugs>>,
     /// The lit display's scan: written once before publication, and read
     /// only while `scanning`.
     scan: UnsafeCell<Option<Scan>>,
@@ -172,7 +173,7 @@ pub(crate) struct Card {
     bars: Bars,
 }
 
-// SAFETY: `inner` is behind its mutex; `irq` is touched only by the interrupt
+// SAFETY: `inner` is behind its mutex; `irq` and `plugs` are touched only by the interrupt
 // handler (or while the irq is disabled during reset); `props` and `scan` are
 // written once before publication and read-only afterward; `live_gen`,
 // `fault_pending` and `scanning` are atomics.
@@ -349,7 +350,7 @@ fn bring_up_into(
     inner: &mut Inner,
     props_out: Option<*mut DeviceProps>,
     kp: Kp,
-) -> Result<(IrqHandler, Option<Scan>), Error> {
+) -> Result<(IrqHandler, Option<Scan>, Option<Plugs>), Error> {
     Device::bring_up_in_place(&mut inner.dev, kp)?;
     inner.live = true;
     // SAFETY: `inner.dev` was just initialized by `bring_up_in_place`.
@@ -358,7 +359,7 @@ fn bring_up_into(
         // SAFETY: `out` points to `Card.props`, exclusive before initial publication.
         unsafe { core::ptr::copy_nonoverlapping(dev.props(), out, 1) };
     }
-    Ok((dev.irq_handler()?, dev.scan()))
+    Ok((dev.irq_handler()?, dev.scan(), dev.plugs()))
 }
 
 #[unsafe(no_mangle)]
@@ -391,6 +392,7 @@ extern "C" fn stel_card_bring_up(
         fault_pending: AtomicBool::new(false),
         props: UnsafeCell::new(MaybeUninit::uninit()),
         irq: UnsafeCell::new(None),
+        plugs: UnsafeCell::new(None),
         scan: UnsafeCell::new(None),
         scanning: AtomicBool::new(false),
         pdev,
@@ -408,10 +410,10 @@ extern "C" fn stel_card_bring_up(
     let props_ptr = unsafe { (*c.props.get()).as_mut_ptr() };
     let up = bring_up_into(&mut c.inner.lock(), Some(props_ptr), Kp { pdev, bars });
     match up {
-        Ok((irq, scan)) => {
+        Ok((irq, scan, plugs)) => {
             // SAFETY: the interrupt is not requested until this returns, and
             // the card is not yet published.
-            unsafe { (*c.irq.get(), *c.scan.get()) = (Some(irq), scan) };
+            unsafe { (*c.irq.get(), *c.scan.get(), *c.plugs.get()) = (Some(irq), scan, plugs) };
             c.scanning.store(scan.is_some(), Ordering::Release);
             p
         }
@@ -467,9 +469,9 @@ extern "C" fn stel_card_finish_reset(p: *mut Card) -> c_int {
         bars: c.bars,
     };
     match bring_up_into(&mut g, None, kp) {
-        Ok((irq, _)) => {
+        Ok((irq, _, plugs)) => {
             // SAFETY: caller disabled the card's IRQ line across reset.
-            unsafe { *c.irq.get() = Some(irq) };
+            unsafe { (*c.irq.get(), *c.plugs.get()) = (Some(irq), plugs) };
             g.resetting = false;
             c.fault_pending.store(false, Ordering::Release);
             0
@@ -507,6 +509,8 @@ extern "C" fn stel_card_irq(p: *mut Card) -> u32 {
     let Some(irq) = (unsafe { &mut *card.irq.get() }) else {
         return 0;
     };
+    // SAFETY: as `irq`.
+    let plugs = unsafe { *card.plugs.get() };
     let mut events = [IrqEvent {
         client_id: 0,
         src_id: 0,
@@ -538,6 +542,18 @@ extern "C" fn stel_card_irq(p: *mut Card) -> u32 {
             }
         }
         for ev in &events[..d.events] {
+            if let Some(plug) = plugs.and_then(|plugs| plugs.take(&card.bars, ev)) {
+                match plug {
+                    Plug::Line { connector, up: true } => {
+                        pr_info!("connector {}: sink came\n", connector)
+                    }
+                    Plug::Line { connector, up: false } => {
+                        pr_info!("connector {}: sink gone\n", connector)
+                    }
+                    Plug::Pulse { connector } => pr_info!("connector {}: sink pulsed\n", connector),
+                }
+                continue;
+            }
             seen |= match scan.and_then(|scan| scan.take(&card.bars, ev)) {
                 Some(Seen::Blank) => STEL_IRQ_BLANK,
                 Some(Seen::Flip) => STEL_IRQ_FLIP,

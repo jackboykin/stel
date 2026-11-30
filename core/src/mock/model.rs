@@ -241,7 +241,7 @@ impl OracleState {
             }
         }
 
-        if self.aux_write(addr, val) {
+        if self.aux_write(addr, val) || self.hpd_write(addr, val) {
             return;
         }
 
@@ -691,6 +691,9 @@ impl OracleState {
     /// generator 0 if it is lit.
     pub(super) fn wait(&mut self, us: u64) {
         self.scan(us);
+        if self.hpd_filtering {
+            self.hpd_tick();
+        }
         self.run_firmware();
         if !self.queues_held {
             self.run_queues();

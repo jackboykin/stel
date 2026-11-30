@@ -2,6 +2,7 @@ use core::fmt::{self, Write};
 use core::mem::MaybeUninit;
 
 use super::dcn::v4_1_0::{self as dcn4, Aux, Scan};
+pub use super::dcn::v4_1_0::{Plug, Plugs};
 use super::discovery::discover_device;
 use super::discovery_defs::{
     DISCOVERY_TMR_OFFSET, GC_HWID, MMHUB_HWID, MP0_HWID, MP1_HWID, NBIF_HWID, OSSSYS_HWID,
@@ -76,6 +77,7 @@ pub struct Device<P: Platform> {
     mes: Option<MesContext>,
     irq: Option<IrqHandler>,
     scan: Option<Scan>,
+    plugs: Option<Plugs>,
     dummy_dma: DmaBuf,
     hdp: Hdp,
     pasids: PasidMap,
@@ -233,6 +235,7 @@ impl<P: Platform> Device<P> {
             (&raw mut (*ptr).mes).write(None);
             (&raw mut (*ptr).irq).write(None);
             (&raw mut (*ptr).scan).write(None);
+            (&raw mut (*ptr).plugs).write(None);
             (&raw mut (*ptr).dummy_dma).write(DmaBuf {
                 cpu_ptr: core::ptr::null_mut(),
                 device_addr: 0,
@@ -416,6 +419,10 @@ impl<P: Platform> Device<P> {
 
     pub fn scan(&self) -> Option<Scan> {
         self.scan
+    }
+
+    pub fn plugs(&self) -> Option<Plugs> {
+        self.plugs
     }
 
     pub fn create_address_space(&mut self) -> Result<AddressSpace, Error> {
@@ -745,6 +752,7 @@ impl<P: Platform> Device<P> {
     #[inline(never)]
     pub fn shutdown_in_place(&mut self) -> Result<(), Error> {
         (self.mes, self.irq, self.scan, self.smu) = (None, None, None, None);
+        self.plugs = None;
         let reset = if self.stage >= BringUpStage::AlwaysOn {
             smu14::mode1_reset(&self.platform, &self.props.ips)
         } else {
@@ -786,6 +794,10 @@ impl<P: Platform> Device<P> {
 
         nbif6::init(&self.platform, &self.props.ips)?;
         read_connectors(&self.platform, staging, &mut self.props)?;
+        self.plugs = Some(dcn4::plugs(
+            &self.props.ips,
+            self.props.connectors.as_slice(),
+        )?);
         self.hdp = Hdp::find(&self.props.ips)?;
         self.gmc =
             gmc12::probe_aperture(&self.platform, &self.props.ips, self.props.vram_size_bytes)?;
@@ -889,6 +901,9 @@ impl<P: Platform> Device<P> {
         )?);
         if let Some(scan) = self.scan {
             scan.watch_flips(&PlatformIrqIo(p));
+        }
+        if let Some(plugs) = self.plugs {
+            plugs.watch(&PlatformIrqIo(p), true);
         }
 
         self.stage = BringUpStage::MesStarted;

@@ -3,11 +3,12 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 use std::{env, ptr, thread};
 
-use stel_core::device::Device;
+use stel_core::device::{Device, Plug};
 use stel_core::dp::caps::Caps;
 use stel_core::dp::{aux, edid};
 use stel_core::error::Error;
 use stel_core::iface::{Blocks, IndirectBuffer, Interface, Local, MemType, Memory, Queue};
+use stel_core::ih::v7_0::{IrqEvent, PlatformIrqIo};
 use stel_core::mem::BLOCK_SIZE;
 use stel_core::pm4::Pm4Builder;
 use stel_core::props::ConnectorKind;
@@ -32,6 +33,7 @@ struct Args {
 struct Phases {
     hold: Duration,
     busy: Duration,
+    plugs: Duration,
 }
 
 fn parse_args() -> Result<Option<Args>, String> {
@@ -43,6 +45,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         phases: Phases {
             hold: Duration::from_secs(3),
             busy: Duration::ZERO,
+            plugs: Duration::ZERO,
         },
     };
 
@@ -51,9 +54,10 @@ fn parse_args() -> Result<Option<Args>, String> {
         match arg.as_str() {
             "--help" | "-h" => {
                 eprintln!(
-                    "Usage: stel-vfio [--pci BDF] [--group N] [--fw-dir PATH] [--hold S] [--busy S] [--verbose]\n\
-                     Defaults: --pci {DEFAULT_PCI} --group {DEFAULT_GROUP} --fw-dir {DEFAULT_FW_DIR} --hold 3 --busy 0\n\
-                     After bring-up the card is watched idle for --hold seconds, then under pm4 load for --busy;\n\
+                    "Usage: stel-vfio [--pci BDF] [--group N] [--fw-dir PATH] [--plugs S] [--hold S] [--busy S] [--verbose]\n\
+                     Defaults: --pci {DEFAULT_PCI} --group {DEFAULT_GROUP} --fw-dir {DEFAULT_FW_DIR} --plugs 0 --hold 3 --busy 0\n\
+                     After bring-up the connectors' hot plug lines are listened to for --plugs seconds, then the\n\
+                     card is watched idle for --hold seconds, then under pm4 load for --busy;\n\
                      each is capped at 10 s and the run stops if hotspot or memory reaches {HOT_LIMIT_C} C."
                 );
                 return Ok(None);
@@ -68,6 +72,7 @@ fn parse_args() -> Result<Option<Args>, String> {
                 args.fw_dir = PathBuf::from(s);
             }
             "--verbose" | "-v" => args.verbose = true,
+            "--plugs" => args.phases.plugs = secs(it.next(), "--plugs")?,
             "--hold" => args.phases.hold = secs(it.next(), "--hold")?,
             "--busy" => args.phases.busy = secs(it.next(), "--busy")?,
             other => return Err(format!("unknown argument: {other}")),
@@ -135,6 +140,42 @@ fn report_sink(dev: &mut Device<VfioPlatform>, connector: usize) -> Result<(), E
     Ok(())
 }
 
+fn listen(dev: &mut Device<VfioPlatform>, phase: Duration) -> Result<(), String> {
+    if phase.is_zero() {
+        return Ok(());
+    }
+    let plugs = dev.plugs().ok_or("no hot plug detectors watched")?;
+    let mut irq = dev.irq_handler().map_err(|e| format!("hot plug: {e}"))?;
+    let mut events = [IrqEvent {
+        client_id: 0,
+        src_id: 0,
+        ring_id: 0,
+        vmid: 0,
+        pasid: 0,
+        src_data: [0; 4],
+    }; 16];
+    println!("listening to the hot plug lines for {} s", phase.as_secs());
+    let start = Instant::now();
+    while start.elapsed() < phase {
+        let io = PlatformIrqIo(dev.platform());
+        let drained = irq.poll(&io, &mut events);
+        let heard: Vec<_> = (events[..drained.events].iter())
+            .filter_map(|event| plugs.take(&io, event))
+            .collect();
+        for plug in heard {
+            println!("  at {} ms: {plug:?}", start.elapsed().as_millis());
+            if let Plug::Pulse { connector } = plug {
+                let mut status = [0; 7];
+                let mut aux = dev.aux(connector.into()).map_err(|e| format!("aux: {e}"))?;
+                aux::read(&mut aux, 0x200, &mut status).map_err(|e| format!("aux: {e}"))?;
+                println!("    sink status: {status:02x?}");
+            }
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    Ok(())
+}
+
 fn run(args: Args) -> Result<(), String> {
     let platform = VfioPlatform::open(args.group, &args.pci, args.fw_dir, args.verbose)
         .map_err(|e| format!("failed to open VFIO device {}: {e}", args.pci))?;
@@ -183,6 +224,7 @@ fn run(args: Args) -> Result<(), String> {
             report_sink(card.device(), i).map_err(|e| format!("sink on connector {i}: {e}"))?;
         }
     }
+    listen(card.device(), args.phases.plugs)?;
     let lit = props.display;
     if lit.lit {
         let (t, s) = (lit.timing, lit.surface);

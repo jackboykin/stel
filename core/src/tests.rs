@@ -1,7 +1,8 @@
 use std::vec;
 use std::vec::Vec;
 
-use super::dcn::v4_1_0::{Scan, Seen};
+use super::dcn::v4_1_0::{Plug, Scan, Seen};
+use super::dcn::v4_1_0_regs::{DCN_1_0__SRCID__DC_HPD1_INT, DCN_1_0__SRCID__HUBP0_FLIP_INTERRUPT};
 use super::device::Device;
 use super::discovery::parse_discovery_binary;
 use super::discovery_defs::{GC_HWID, MMHUB_HWID, MP0_HWID, MP1_HWID, NBIF_HWID};
@@ -11,6 +12,7 @@ use super::fw_defs::KICKER_DEVICES;
 use super::gmc::v12_0::GmcConfig;
 use super::iface::{Blocks, IndirectBuffer, Interface, Local};
 use super::ih::v7_0::{IrqEvent, IrqHandler, PlatformIrqIo};
+use super::ih::v7_0_regs::SOC15_IH_CLIENTID_DCE;
 use super::mem::{BLOCK_SIZE, BlockAllocator, PAGES_PER_BLOCK, PageCarver, VramBlock};
 use super::mes::v12_api_defs::{
     MES_SCH_API_ADD_QUEUE, MES_SCH_API_INV_TLBS, MES_SCH_API_QUERY_SCHEDULER_STATUS,
@@ -677,8 +679,8 @@ fn bring_up_and_shutdown_write_the_recorded_sequence() {
         });
         (text.lines().count(), sum)
     };
-    assert_eq!(run(false), (1276, 0xf87b_4907_e206_abb8), "cold");
-    assert_eq!(run(true), (1296, 0x44fe_235a_49fd_a7a1), "warm");
+    assert_eq!(run(false), (1284, 0xbb5b_cc3b_3d50_66ad), "cold");
+    assert_eq!(run(true), (1304, 0xe58a_5982_fb05_f21e), "warm");
 }
 
 #[test]
@@ -702,6 +704,134 @@ fn a_device_reaches_the_sink_on_a_connector_over_aux() {
         dev.aux(4).err().map(|e| e.kind),
         Some(ErrorKind::InvalidArgument)
     );
+}
+
+fn heard(dev: &Device<MockPlatform>, irq: &mut IrqHandler) -> Vec<Plug> {
+    let plugs = dev.plugs().expect("bring-up watches the detectors");
+    let io = PlatformIrqIo(dev.platform());
+    unread(dev, irq)
+        .iter()
+        .filter_map(|event| plugs.take(&io, event))
+        .collect()
+}
+
+fn watching() -> (Device<MockPlatform>, IrqHandler, Sink) {
+    let card = MockPlatform::new(false, true);
+    let monitor = Sink::monitor(Sink::edid_of(2));
+    card.plug(0, 2, Some(monitor.clone()));
+    let dev = Device::bring_up(card).expect("bring-up");
+    let irq = dev.irq_handler().unwrap();
+    (dev, irq, monitor)
+}
+
+#[test]
+fn a_connectors_line_is_heard_as_it_settles_through_its_filter() {
+    let (dev, mut irq, monitor) = watching();
+    let p = dev.platform();
+    let line = |connector, up| Plug::Line { connector, up };
+    assert_eq!(heard(&dev, &mut irq), []);
+    p.plug(0, 2, None);
+    assert_eq!(heard(&dev, &mut irq), [line(2, false)]);
+    assert_eq!(dev.plugged(2), Ok(false));
+    p.plug(0, 2, Some(monitor.clone()));
+    p.delay_us(79_999);
+    assert_eq!((heard(&dev, &mut irq), dev.plugged(2)), (vec![], Ok(false)));
+    p.delay_us(1);
+    assert_eq!(
+        (heard(&dev, &mut irq), dev.plugged(2)),
+        (vec![line(2, true)], Ok(true))
+    );
+    p.plug(0, 2, None);
+    p.plug(0, 2, Some(monitor.clone()));
+    p.delay_us(50_000);
+    p.plug(0, 2, None);
+    p.delay_us(100_000);
+    assert_eq!(heard(&dev, &mut irq), [line(2, false)]);
+
+    p.plug(3, 3, Some(monitor));
+    p.delay_us(499_999);
+    assert_eq!(heard(&dev, &mut irq), []);
+    p.delay_us(1);
+    assert_eq!(heard(&dev, &mut irq), [line(3, true)]);
+    p.plug(3, 3, None);
+    p.delay_us(99_999);
+    assert_eq!(heard(&dev, &mut irq), []);
+    p.delay_us(1);
+    assert_eq!(heard(&dev, &mut irq), [line(3, false)]);
+}
+
+#[test]
+fn a_sinks_short_pulses_are_heard_each_on_its_connector() {
+    let card = MockPlatform::new(false, true);
+    card.plug(0, 2, Some(Sink::monitor(Sink::edid_of(2))));
+    card.pulse(2);
+    let dev = Device::bring_up(card).expect("bring-up");
+    let mut irq = dev.irq_handler().unwrap();
+    assert_eq!(heard(&dev, &mut irq), []);
+    let pulse = Plug::Pulse { connector: 2 };
+    dev.platform().pulse(2);
+    assert_eq!(heard(&dev, &mut irq), [pulse]);
+    dev.platform().pulse(2);
+    assert_eq!(heard(&dev, &mut irq), [pulse]);
+    assert_eq!(dev.plugged(2), Ok(true));
+}
+
+#[test]
+fn detectors_no_longer_watched_raise_nothing() {
+    let (dev, mut irq, _) = watching();
+    let plugs = dev.plugs().unwrap();
+    let io = PlatformIrqIo(dev.platform());
+    plugs.watch(&io, false);
+    let late = IrqEvent {
+        client_id: SOC15_IH_CLIENTID_DCE,
+        src_id: DCN_1_0__SRCID__DC_HPD1_INT,
+        ring_id: 0,
+        vmid: 0,
+        pasid: 0,
+        src_data: [2, 0, 0, 0],
+    };
+    let line = Plug::Line {
+        connector: 2,
+        up: true,
+    };
+    assert_eq!(plugs.take(&io, &late), Some(line));
+    dev.platform().pulse(2);
+    dev.platform().plug(0, 2, None);
+    assert_eq!(unread(&dev, &mut irq), []);
+}
+
+#[test]
+fn an_event_is_taken_only_for_a_connectors_detector() {
+    let (dev, _, _) = watching();
+    let plugs = dev.plugs().unwrap();
+    let io = PlatformIrqIo(dev.platform());
+    let event = |client_id, src_id, context| IrqEvent {
+        client_id,
+        src_id,
+        ring_id: 0,
+        vmid: 0,
+        pasid: 0,
+        src_data: [context, 0, 0, 0],
+    };
+    let line = Some(Plug::Line {
+        connector: 2,
+        up: true,
+    });
+    let hpd = DCN_1_0__SRCID__DC_HPD1_INT;
+    assert_eq!(plugs.take(&io, &event(SOC15_IH_CLIENTID_DCE, hpd, 2)), line);
+    for (client, src, context) in [
+        (SOC15_IH_CLIENTID_DCE, hpd, 4),
+        (SOC15_IH_CLIENTID_DCE, hpd, 10),
+        (SOC15_IH_CLIENTID_DCE, hpd, 0x102),
+        (
+            SOC15_IH_CLIENTID_DCE,
+            DCN_1_0__SRCID__HUBP0_FLIP_INTERRUPT,
+            2,
+        ),
+        (SOC15_IH_CLIENTID_DCE + 1, hpd, 2),
+    ] {
+        assert_eq!(plugs.take(&io, &event(client, src, context)), None);
+    }
 }
 
 #[test]
