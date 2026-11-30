@@ -1,3 +1,9 @@
+//! The shader half of the card's command processor. The model of the card
+//! walks a queue's packets and carries out its own (writes, copies, fences,
+//! waits, indirect buffers); each of the rest comes here in order, which
+//! keeps the shader registers and launches each dispatch. Draws and their
+//! state are stepped over: nothing here draws.
+
 use alloc::format;
 use alloc::vec::Vec;
 
@@ -13,8 +19,6 @@ use crate::{Code, Launch, SimError, Space, launch};
 
 const SH_REGS: usize = (p::PACKET3_SET_CONTEXT_REG_START - p::PACKET3_SET_SH_REG_START) as usize;
 const MAX_STEPS: u64 = 1 << 24;
-const DMA_SRC_DATA: u32 = 2;
-const DMA_BYTES: u32 = (1 << 26) - 1;
 
 fn fault(what: &str) -> SimError {
     SimError::Fault(what.into())
@@ -24,6 +28,7 @@ fn va(lo: u32, hi: u32) -> u64 {
     u64::from(hi) << 32 | u64::from(lo)
 }
 
+#[derive(Clone)]
 struct At {
     pgm: usize,
     rsrc1: usize,
@@ -33,6 +38,7 @@ struct At {
     user: usize,
 }
 
+#[derive(Clone)]
 pub struct Cp {
     sh: [u32; SH_REGS],
     base: u64,
@@ -59,26 +65,12 @@ impl Cp {
         })
     }
 
-    pub fn run(&mut self, ib: &[u32], mem: &mut dyn Space) -> Result<(), SimError> {
-        let mut rest = ib;
-        while let [header, tail @ ..] = rest {
-            let body = match header >> 30 {
-                3 => ((header >> 16) & 0x3fff) as usize + 1,
-                2 => 0,
-                ty => return Err(SimError::Unsupported(format!("a type {ty} packet"))),
-            };
-            let (body, next) = tail
-                .split_at_checked(body)
-                .ok_or_else(|| fault("a packet runs past its buffer"))?;
-            if header >> 30 == 3 {
-                self.packet((header >> 8) & 0xff, body, mem)?;
-            }
-            rest = next;
-        }
-        Ok(())
-    }
-
-    fn packet(&mut self, opcode: u32, body: &[u32], mem: &mut dyn Space) -> Result<(), SimError> {
+    pub fn packet(
+        &mut self,
+        opcode: u32,
+        body: &[u32],
+        mem: &mut dyn Space,
+    ) -> Result<(), SimError> {
         match (opcode, body) {
             (p::PACKET3_SET_SH_REG | p::PACKET3_SET_SH_REG_INDEX, [at, values @ ..]) => {
                 self.set((at & 0xffff) as usize, values)
@@ -104,33 +96,6 @@ impl Cp {
                 let counts = words(&bytes);
                 self.dispatch([counts[0], counts[1], counts[2]], initiator, mem)
             }
-            (p::PACKET3_WRITE_DATA, [control, lo, hi, data @ ..]) => {
-                let to = (control >> 8) & 0xf;
-                let memory = [
-                    p::PACKET3_WRITE_DATA__DST_SEL__MEMORY,
-                    p::PACKET3_WRITE_DATA__DST_SEL__TC_L2,
-                ];
-                if !memory.contains(&to) {
-                    return Err(SimError::Unsupported(format!("a write to {to}")));
-                }
-                let bytes: Vec<u8> = data.iter().flat_map(|w| w.to_le_bytes()).collect();
-                mem.write(va(*lo, *hi), &bytes)
-            }
-            (p::PACKET3_DMA_DATA, &[control, src_lo, src_hi, dst_lo, dst_hi, count]) => {
-                let count = (count & DMA_BYTES) as usize;
-                let from = (control >> p::PACKET3_DMA_DATA_SRC_SEL_SHIFT) & 3;
-                let mut bytes = alloc::vec![0u8; count];
-                if from == DMA_SRC_DATA {
-                    let word = src_lo.to_le_bytes();
-                    bytes
-                        .iter_mut()
-                        .zip(word.iter().cycle())
-                        .for_each(|(b, w)| *b = *w);
-                } else {
-                    mem.read(va(src_lo, src_hi), &mut bytes)?;
-                }
-                mem.write(va(dst_lo, dst_hi), &bytes)
-            }
             (
                 p::PACKET3_NOP
                 | p::PACKET3_SET_CONTEXT_REG
@@ -139,8 +104,6 @@ impl Cp {
                 | p::PACKET3_CONTEXT_CONTROL
                 | p::PACKET3_EVENT_WRITE
                 | p::PACKET3_ACQUIRE_MEM
-                | p::PACKET3_RELEASE_MEM
-                | p::PACKET3_WAIT_REG_MEM
                 | p::PACKET3_INDEX_BASE
                 | p::PACKET3_INDEX_BUFFER_SIZE
                 | p::PACKET3_NUM_INSTANCES
@@ -226,6 +189,15 @@ mod tests {
         [&[Pm4Builder::type3_header(opcode, body.len())], body].concat()
     }
 
+    fn run(cp: &mut Cp, mut ib: &[u32], mem: &mut dyn Space) -> Result<(), SimError> {
+        while let [header, tail @ ..] = ib {
+            let (body, next) = tail.split_at(((header >> 16) & 0x3fff) as usize + 1);
+            cp.packet((header >> 8) & 0xff, body, mem)?;
+            ib = next;
+        }
+        Ok(())
+    }
+
     #[test]
     fn a_dispatch_runs_as_its_packets_say() {
         let spv = include_bytes!("../../vk/check/shaders/lds_reverse.spv");
@@ -281,49 +253,24 @@ mod tests {
             packet(p::PACKET3_DISPATCH_DIRECT, &[4, 1, 1, initiator]),
         ]
         .concat();
-        cp.run(&ib, &mut l.mem).unwrap();
+        run(&mut cp, &ib, &mut l.mem).unwrap();
 
         let want: Vec<u32> = (0..256u32).map(|i| (i ^ 63) * 7 + 1).collect();
         assert_eq!(l.mem.regions[1].1, bytes(&want));
     }
 
     #[test]
-    fn the_processor_writes_fills_and_copies() {
+    fn what_it_cannot_run_it_refuses() {
         let mut mem = Memory {
-            regions: vec![(BASE_VA, vec![0; 32])],
+            regions: vec![(BASE_VA, vec![7; 32])],
         };
         let mut cp = Cp::new(&navi48().ips).unwrap();
-        let at = |off: u64| [(BASE_VA + off) as u32, ((BASE_VA + off) >> 32) as u32];
-        let to_memory = p::PACKET3_WRITE_DATA__DST_SEL__MEMORY << 8;
-        let fill = DMA_SRC_DATA << p::PACKET3_DMA_DATA_SRC_SEL_SHIFT;
-        let ib = [
-            packet(
-                p::PACKET3_WRITE_DATA,
-                &[to_memory, at(0)[0], at(0)[1], 0x1122_3344, 5],
-            ),
-            packet(
-                p::PACKET3_DMA_DATA,
-                &[fill, 0xa5a5_00ff, 0, at(8)[0], at(8)[1], 8],
-            ),
-            packet(
-                p::PACKET3_DMA_DATA,
-                &[0, at(0)[0], at(0)[1], at(18)[0], at(18)[1], 6],
-            ),
-        ]
-        .concat();
-        cp.run(&ib, &mut mem).unwrap();
-        let mut want = bytes(&[0x1122_3344, 5, 0xa5a5_00ff, 0xa5a5_00ff, 0, 0, 0, 0]);
-        want.copy_within(0..6, 18);
-        assert_eq!(mem.regions[0].1, want);
-
-        let unknown = cp.run(&packet(0xfe, &[0]), &mut mem);
+        let unknown = cp.packet(p::PACKET3_DMA_DATA, &[0; 6], &mut mem);
         assert!(matches!(unknown, Err(SimError::Unsupported(_))));
-        let cut = &packet(p::PACKET3_WRITE_DATA, &[to_memory, at(0)[0], at(0)[1], 9])[..4];
-        assert!(matches!(cp.run(cut, &mut mem), Err(SimError::Fault(_))));
         assert!(matches!(
             cp.set(SH_REGS - 1, &[0, 0]),
             Err(SimError::Fault(_))
         ));
-        assert_eq!(mem.regions[0].1, want);
+        assert_eq!(mem.regions[0].1, vec![7; 32]);
     }
 }

@@ -1,10 +1,9 @@
 //! The Vulkan driver over the model of the card (`stel_core::mock`), with
-//! no card. The model runs no shader, so this host runs the compute ones:
-//! what a submission dispatches, copies and writes is done on the cpu as
-//! the simulator does it, before the model signals the submission done.
-//! Nothing is drawn. A submission whose compute work the simulator cannot
-//! run is refused: memory nothing computed would otherwise be read as the
-//! card's answer.
+//! no card. The model's command processor runs a queue's packets in order;
+//! the shaders it launches run here, in the simulator, as the processor
+//! reaches each dispatch. Nothing is drawn. A submission with work the
+//! simulator cannot run is refused: memory nothing computed would otherwise
+//! be read as the card's answer.
 
 extern crate stel_vk;
 
@@ -13,7 +12,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use stel_core::error::{Error, ErrorKind};
 use stel_core::iface::{Blocks, IndirectBuffer, Interface, Local, MemType, Memory, Queue};
-use stel_core::mock::MockPlatform;
+use stel_core::mock::{GpuMemory, MockPlatform, Shaders};
 use stel_core::pm4::GFX_RING_BYTES;
 use stel_core::props::DeviceProps;
 use stel_sim::cp::Cp;
@@ -21,66 +20,51 @@ use stel_sim::{SimError, Space};
 
 struct Mocked {
     card: Local<MockPlatform>,
-    live: Vec<Memory>,
-    processors: BTreeMap<u32, Cp>,
 }
 
-struct Live<'a>(&'a [Memory]);
+struct Reach<'a>(&'a mut dyn GpuMemory);
 
-impl Live<'_> {
-    fn view(&self, va: u64, len: usize) -> Result<*mut u8, SimError> {
-        let within = |m: &&Memory| {
-            let end = va.checked_add(len as u64);
-            m.va <= va && end.is_some_and(|end| end <= m.va + m.bytes)
-        };
-        let m = self.0.iter().find(within).ok_or_else(|| {
-            SimError::Fault(format!("{len} bytes at {va:#x}, in no live allocation"))
-        })?;
-        // SAFETY: the offset is within the allocation's view, by `within`.
-        Ok(unsafe { m.cpu.add((va - m.va) as usize) })
-    }
-}
-
-impl Space for Live<'_> {
+impl Space for Reach<'_> {
     fn read(&self, va: u64, out: &mut [u8]) -> Result<(), SimError> {
-        let from = self.view(va, out.len())?;
-        // SAFETY: `from` views `out.len()` bytes of a live allocation.
-        unsafe { core::ptr::copy_nonoverlapping(from, out.as_mut_ptr(), out.len()) };
-        Ok(())
+        let len = out.len();
+        self.0
+            .read(va, out)
+            .map_err(|at| SimError::Fault(format!("{len} bytes at {va:#x}: {at:#x} is not mapped")))
     }
 
     fn write(&mut self, va: u64, data: &[u8]) -> Result<(), SimError> {
-        let to = self.view(va, data.len())?;
-        // SAFETY: `to` views `data.len()` bytes of a live allocation.
-        unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), to, data.len()) };
-        Ok(())
+        let len = data.len();
+        self.0
+            .write(va, data)
+            .map_err(|at| SimError::Fault(format!("{len} bytes at {va:#x}: {at:#x} is not mapped")))
     }
 }
 
-impl Mocked {
-    fn compute(&mut self, queue: &Queue, ibs: &[IndirectBuffer]) -> Result<(), Error> {
-        let Some(cp) = self.processors.get_mut(&queue.id) else {
-            return Ok(());
-        };
-        let mut mem = Live(&self.live);
-        for ib in ibs {
-            let mut bytes = vec![0u8; ib.dwords as usize * 4];
-            let words = |b: &[u8; 4]| u32::from_le_bytes(*b);
-            let ran = mem.read(ib.va, &mut bytes).and_then(|()| {
-                let packets: Vec<u32> = bytes.as_chunks::<4>().0.iter().map(words).collect();
-                cp.run(&packets, &mut mem)
-            });
-            if let Err(e) = ran {
-                eprintln!("[stel-mock] not computed: {e}");
-                return Err(ErrorKind::Unsupported.at("compute the model can run", ib.va, 0u8));
-            }
-        }
-        Ok(())
+struct Simulated {
+    fresh: Cp,
+    queues: BTreeMap<usize, Cp>,
+}
+
+impl Shaders for Simulated {
+    fn packet(
+        &mut self,
+        queue: usize,
+        opcode: u32,
+        body: &[u32],
+        mem: &mut dyn GpuMemory,
+    ) -> Result<(), String> {
+        let cp = self
+            .queues
+            .entry(queue)
+            .or_insert_with(|| self.fresh.clone());
+        cp.packet(opcode, body, &mut Reach(mem))
+            .map_err(|e| e.to_string())
     }
 }
 
-// SAFETY: the model shares its state only within this value, and the driver
-// calls an interface from one thread at a time.
+// SAFETY: the model shares its state only within this value, the shader
+// engine it holds included, and the driver calls an interface from one
+// thread at a time.
 unsafe impl Send for Mocked {}
 
 fn dump_ring(local: &Local<MockPlatform>, queue: &Queue) {
@@ -108,30 +92,29 @@ impl Interface for Mocked {
         self.card.free_vram()
     }
     fn alloc(&mut self, bytes: u64, blocks: Blocks, mtype: MemType) -> Result<Memory, Error> {
-        let mem = self.card.alloc(bytes, blocks, mtype)?;
-        self.live.push(mem);
-        Ok(mem)
+        self.card.alloc(bytes, blocks, mtype)
     }
     fn free(&mut self, mem: Memory) -> Result<(), Error> {
-        self.live.retain(|m| m.va != mem.va);
         self.card.free(mem)
     }
     fn create_queue(&mut self) -> Result<Queue, Error> {
-        let queue = self.card.create_queue()?;
-        match Cp::new(&self.card.props().ips) {
-            Ok(cp) => drop(self.processors.insert(queue.id, cp)),
-            Err(e) => eprintln!("[stel-mock] no command processor: {e}"),
-        }
-        Ok(queue)
+        self.card.create_queue()
     }
     fn destroy_queue(&mut self, queue: Queue) -> Result<(), Error> {
         dump_ring(&self.card, &queue);
-        self.processors.remove(&queue.id);
         self.card.destroy_queue(queue)
     }
+    /// The queues run as they are rung, so the submission's work is done,
+    /// or refused, when the card has been handed it.
     fn submit(&mut self, queue: &Queue, ibs: &[IndirectBuffer]) -> Result<u64, Error> {
-        self.compute(queue, ibs)?;
-        self.card.submit(queue, ibs)
+        let seq = self.card.submit(queue, ibs)?;
+        match self.card.device().platform().take_refused() {
+            None => Ok(seq),
+            Some(why) => {
+                eprintln!("[stel-mock] not computed: {why}");
+                Err(ErrorKind::Unsupported.at("compute the model can run", seq, 0u8))
+            }
+        }
     }
     fn wait(&mut self, queue: &Queue, value: u64, timeout_ns: u64) -> Result<bool, Error> {
         self.card.wait(queue, value, timeout_ns)
@@ -143,9 +126,14 @@ impl Interface for Mocked {
 
 #[unsafe(no_mangle)]
 pub fn stel_open_card() -> Result<Box<dyn Interface + Send>, Error> {
-    Ok(Box::new(Mocked {
-        card: Local::open(MockPlatform::new(false, false))?,
-        live: Vec::new(),
-        processors: BTreeMap::new(),
-    }))
+    let platform = MockPlatform::new(false, false);
+    platform.eager_queues();
+    let mut card = Local::open(platform)?;
+    let fresh = Cp::new(&card.props().ips)?;
+    let shaders = Simulated {
+        fresh,
+        queues: BTreeMap::new(),
+    };
+    card.device().platform().run_shaders(Box::new(shaders));
+    Ok(Box::new(Mocked { card }))
 }

@@ -954,7 +954,7 @@ impl OracleState {
         // A write pointer read from memory the driver never wrote may say
         // anything; a run stops after more laps than the driver can hand over.
         let rptr = self.exec_packets(
-            q.root_pd_vram,
+            idx,
             &va_of,
             q.rptr_dw,
             q.wptr_dw.min(q.rptr_dw + 64 * q.ring_dwords),
@@ -1033,18 +1033,42 @@ impl OracleState {
         at
     }
 
-    /// Run the packets in dwords `from..to` of a stream whose dword `i` sits at
-    /// GPU VA `va_of(i)`; returns where it stopped. Indirect buffers run only
+    fn shade(&mut self, queue: usize, root: u64, opcode: u32, body: &[u32]) {
+        if self.refused.is_some() {
+            return;
+        }
+        let Some(mut shaders) = self.shaders.take() else {
+            return;
+        };
+        let last = core::cell::Cell::new(None);
+        let ran = shaders.packet(
+            queue,
+            opcode,
+            body,
+            &mut Through {
+                st: self,
+                root,
+                last,
+            },
+        );
+        self.shaders = Some(shaders);
+        self.refused = ran.err();
+    }
+
+    /// Run the packets in dwords `from..to` of a stream of user queue
+    /// `queue`, whose dword `i` sits at GPU VA `va_of(i)` in the queue's
+    /// address space; returns where it stopped. Indirect buffers run only
     /// from the ring (`allow_ib`), one level deep.
     fn exec_packets(
         &mut self,
-        root: u64,
+        queue: usize,
         va_of: &dyn Fn(u64) -> u64,
         from: u64,
         to: u64,
         allow_ib: bool,
         ib_rptr: &mut u64,
     ) -> u64 {
+        let root = self.user_queues[queue].root_pd_vram;
         let mut rptr = from;
         while rptr < to {
             let Some(hdr) = self.fetch_pm4(root, va_of(rptr)) else {
@@ -1145,7 +1169,7 @@ impl OracleState {
                     if inherits {
                         let mut nested = 0;
                         let end = self.exec_packets(
-                            root,
+                            queue,
                             &|i| va + i * 4,
                             *ib_rptr,
                             size,
@@ -1181,10 +1205,81 @@ impl OracleState {
                         }
                     }
                 }
+                _ if hdr >> 30 == 3 => {
+                    let body: Option<std::vec::Vec<u32>> =
+                        (1..=count).map(|i| dw(self, i)).collect();
+                    let Some(body) = body else {
+                        return rptr;
+                    };
+                    self.shade(queue, root, opcode, &body);
+                }
                 _ => {}
             }
             rptr += 1 + count;
         }
         rptr
+    }
+}
+
+/// A queue's memory as its shaders reach it: through the queue's page
+/// tables, a page at a time, into vram. It lives for one packet, over which
+/// the tables do not change, so the last page it walked to is kept.
+struct Through<'a> {
+    st: &'a mut OracleState,
+    root: u64,
+    last: core::cell::Cell<Option<(u64, u64, u64)>>,
+}
+
+impl Through<'_> {
+    fn page(&self, va: u64, need: u64) -> Option<u64> {
+        if let Some((at, asked, off)) = self.last.get()
+            && at == va
+            && asked == need
+        {
+            return Some(off);
+        }
+        let off = self.st.translate_va(self.root, va, need)?;
+        self.last.set(Some((va, need, off)));
+        Some(off)
+    }
+
+    fn pages(
+        &self,
+        va: u64,
+        len: usize,
+        need: u64,
+        mut each: impl FnMut(&Self, usize, usize, usize),
+    ) -> Result<(), u64> {
+        let mut done = 0;
+        while done < len {
+            let at = va + done as u64;
+            let n = ((0x1000 - (at & 0xfff)) as usize).min(len - done);
+            let off = self.page(at & !0xfff, need).ok_or(at)? + (at & 0xfff);
+            each(self, off as usize, done, n);
+            done += n;
+        }
+        Ok(())
+    }
+}
+
+impl super::GpuMemory for Through<'_> {
+    fn read(&self, va: u64, out: &mut [u8]) -> Result<(), u64> {
+        self.pages(va, out.len(), AMDGPU_PTE_READABLE, |t, i, from, n| {
+            t.st.staging.read(i as u64, n as u64);
+            out[from..from + n].copy_from_slice(&t.st.vram[i..i + n]);
+        })
+    }
+
+    /// Every page is translated before any is written, so a write that
+    /// faults writes nothing.
+    fn write(&mut self, va: u64, data: &[u8]) -> Result<(), u64> {
+        let mut at = std::vec::Vec::with_capacity(data.len().div_ceil(0x1000) + 1);
+        self.pages(va, data.len(), AMDGPU_PTE_WRITEABLE, |_, i, from, n| {
+            at.push((i, from, n))
+        })?;
+        for (i, from, n) in at {
+            self.st.vram[i..i + n].copy_from_slice(&data[from..from + n]);
+        }
+        Ok(())
     }
 }
