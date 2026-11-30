@@ -1,0 +1,10 @@
+# Pinned SPIRV-Headers whose SPIR-V grammar (spirv.core.grammar.json) and
+# GLSL.std.450.h generate compiler/src/spirv_defs.rs and spirv_operands.rs,
+# at the release that matches Vulkan-Headers'. The dev shell fetches the
+# directory under `sparse` and names the tree `STEL_SPIRV_HEADERS`.
+
+repo = "https://github.com/KhronosGroup/SPIRV-Headers.git"
+tag = "vulkan-sdk-1.4.363.0"
+commit = "496543121ce6419f23d6fa5d7194ba66c36212d2"
+sparse = ["include/spirv/unified1"]
+hash = "sha256-sUhWDMqn7n1cib5+N6IQ0c1FQxRzQxMHI3ejsteUTfM="

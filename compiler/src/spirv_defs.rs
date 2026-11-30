@@ -1,7 +1,7 @@
 //! SPIR-V binary magic, instruction opcodes, operand enums, and GLSL.std.450 extended instructions.
 //!
-//! Generated mechanically from mesa mesa-26.3.1 (fec8830e9c94b1d67f3d8469467d5529fb2978cd)
-//! mesa's pinned SPIR-V grammar (`src/compiler/spirv/spirv.core.grammar.json` and `GLSL.std.450.h`).
+//! Generated mechanically from SPIRV-Headers vulkan-sdk-1.4.363.0 (496543121ce6419f23d6fa5d7194ba66c36212d2)
+//! `spirv.core.grammar.json` and `extinst.glsl.std.450.grammar.json` by `tools/extract-spirv/extract.py`.
 //!
 //! Upstream's copyright and license notice is in `NOTICE`.
 

@@ -64,13 +64,6 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-The Khronos Group's SPIR-V grammar, under that license, adds:
-
-MODIFICATIONS TO THIS FILE MAY MEAN IT NO LONGER ACCURATELY REFLECTS
-KHRONOS STANDARDS. THE UNMODIFIED, NORMATIVE VERSIONS OF KHRONOS
-SPECIFICATIONS AND HEADER INFORMATION ARE LOCATED AT
-https://www.khronos.org/registry/
-
 AMD's register databases (src/amd/registers/*.json) carry no notice of
 their own and are taken under mesa's MIT license.
 
@@ -123,3 +116,15 @@ Vulkan-Headers v1.4.363
 Copyright 2014-2026 The Khronos Group Inc.
 
 Under Apache-2.0 OR MIT, taken here under MIT, the text given under mesa.
+
+
+SPIRV-Headers vulkan-sdk-1.4.363.0
+
+Copyright 2014-2024 The Khronos Group Inc.
+
+Its grammars are marked MIT, the text given under mesa, and add:
+
+MODIFICATIONS TO THIS FILE MAY MEAN IT NO LONGER ACCURATELY REFLECTS
+KHRONOS STANDARDS. THE UNMODIFIED, NORMATIVE VERSIONS OF KHRONOS
+SPECIFICATIONS AND HEADER INFORMATION ARE LOCATED AT
+https://www.khronos.org/registry/

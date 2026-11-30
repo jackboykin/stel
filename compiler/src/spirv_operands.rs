@@ -1,7 +1,7 @@
 //! SPIR-V instruction operand shapes (result/type presence, id positions, and mask/enum parameter layouts).
 //!
-//! Generated mechanically from mesa mesa-26.3.1 (fec8830e9c94b1d67f3d8469467d5529fb2978cd)
-//! mesa's pinned SPIR-V grammar (`src/compiler/spirv/spirv.core.grammar.json`).
+//! Generated mechanically from SPIRV-Headers vulkan-sdk-1.4.363.0 (496543121ce6419f23d6fa5d7194ba66c36212d2)
+//! `spirv.core.grammar.json` by `tools/extract-spirv/extract.py`.
 //!
 //! Upstream's copyright and license notice is in `NOTICE`.
 
@@ -513,6 +513,7 @@ pub(crate) const OP_SHAPES: &[(u16, OpShape)] = &[
     (4501, OpShape { has_type: true, has_result: true, prefix_len: 5, prefix_ids: 0x001f, tail: Tail::None }),
     (4502, OpShape { has_type: true, has_result: true, prefix_len: 5, prefix_ids: 0x001f, tail: Tail::None }),
     (4503, OpShape { has_type: true, has_result: true, prefix_len: 5, prefix_ids: 0x001f, tail: Tail::None }),
+    (4505, OpShape { has_type: true, has_result: true, prefix_len: 3, prefix_ids: 0x0007, tail: Tail::None }),
     (4540, OpShape { has_type: true, has_result: true, prefix_len: 1, prefix_ids: 0x0001, tail: Tail::None }),
     (4541, OpShape { has_type: true, has_result: true, prefix_len: 1, prefix_ids: 0x0001, tail: Tail::None }),
     (4542, OpShape { has_type: true, has_result: true, prefix_len: 2, prefix_ids: 0x0003, tail: Tail::None }),

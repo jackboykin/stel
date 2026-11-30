@@ -176,6 +176,7 @@
       STEL_LINUX = "${pinned ./tools/extract-regs/pin.toml}";
       STEL_MESA = "${pinned ./tools/extract-mesa/pin.toml}";
       STEL_VULKAN_HEADERS = "${pinned ./tools/extract-vk/pin.toml}";
+      STEL_SPIRV_HEADERS = "${pinned ./tools/extract-spirv/pin.toml}";
       STEL_LLAMA = "${pinned ./diff/llama/pin.toml}";
       STEL_VULKAN_CTS = "${pkgs.vulkan-cts}";
     };
