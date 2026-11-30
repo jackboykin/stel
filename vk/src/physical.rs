@@ -499,12 +499,9 @@ fn blit(features: VkFormatFeatureFlags) -> VkFormatFeatureFlags {
 }
 
 /// The copies built for an image whose first plane has `bpe`-byte texels:
-/// readback makes it a source (`vkCmdCopyImage` takes any size), upload
-/// and image copies a destination.
 fn transfer(bpe: u32) -> VkFormatFeatureFlags {
-    let (readback, upload) = buffer_copies(bpe);
-    (readback as u32 * VK_FORMAT_FEATURE_TRANSFER_SRC_BIT)
-        | (upload as u32 * VK_FORMAT_FEATURE_TRANSFER_DST_BIT)
+    buffer_copies(bpe) as u32
+        * (VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT)
 }
 
 const BUFFER_BUILT: VkFormatFeatureFlags = VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT
@@ -974,9 +971,9 @@ mod tests {
             (0, 0xd201)
         );
         let r8 = format_features(VK_FORMAT_R8_UNORM).optimalTilingFeatures;
-        assert_eq!(r8 & 0xc000, 0x8000);
+        assert_eq!(r8 & 0xc000, 0xc000);
         let d16 = format_features(VK_FORMAT_D16_UNORM).optimalTilingFeatures;
-        assert_eq!(d16 & 0xc000, 0x8000);
+        assert_eq!(d16 & 0xc000, 0xc000);
         let d24s8 = format_features(VK_FORMAT_D24_UNORM_S8_UINT);
         assert_eq!(d24s8.optimalTilingFeatures, 0);
         let rgb32 = format_features(VK_FORMAT_R32G32B32_SFLOAT);

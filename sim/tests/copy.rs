@@ -141,6 +141,13 @@ fn shader(name: &str) -> ComputeShader {
             48,
         ),
         "fill" => (vec![binding(0, BindingKind::SingleSlot)], 28),
+        "copy_itob_words" => (
+            vec![
+                binding(0, BindingKind::SingleSlot),
+                binding(1, BindingKind::SingleSlot),
+            ],
+            44,
+        ),
         _ => (
             vec![
                 binding(0, BindingKind::SingleSlot),
@@ -229,7 +236,14 @@ impl Region {
             img.f.bpe as u32,
             self.base,
         ];
-        let extent = [self.extent.0, self.extent.1, self.layers];
+        if name != "copy_itob_words" {
+            let extent = [self.extent.0, self.extent.1, self.layers];
+            return dispatch(name, push, extent, vec![buffer], vec![image]);
+        }
+        let words = ((self.offset & 3) + self.end(img.f.bpe) - self.offset).div_ceil(4) as u32;
+        let mut push = push;
+        push.extend([self.layers, words]);
+        let extent = [words.min(512), words.div_ceil(512), 1];
         dispatch(name, push, extent, vec![buffer], vec![image])
     }
 }
@@ -287,6 +301,35 @@ fn image_to_buffer_writes_each_texel_and_leaves_the_gaps() {
             }
         }
         assert_eq!(out.buffers[0], want[reg.offset & !3..], "bpe {bpe}");
+    }
+}
+
+#[test]
+fn narrow_texels_read_back_word_by_word() {
+    for (bpe, row, rows) in [(1, 5, 3), (1, 7, 4), (2, 5, 3), (2, 6, 5)] {
+        let img = Img::new(raw(bpe), 6, 5, 3, 12);
+        let reg = Region {
+            offset: 3 * bpe,
+            row,
+            rows,
+            at: (1, 1),
+            extent: (5, 3),
+            base: 1,
+            layers: 2,
+        };
+        let mut want = pattern(reg.end(bpe) + 9, 13);
+        let out = reg.run("copy_itob_words", &img, &want);
+        for (x, y, l) in img.each() {
+            if let Some((rx, ry, rl)) = reg.inside(x, y, l) {
+                let at = reg.texel_offset(bpe, rx, ry, rl);
+                want[at..at + bpe].copy_from_slice(img.texel(x, y, l));
+            }
+        }
+        assert_eq!(
+            out.buffers[0],
+            want[reg.offset & !3..],
+            "bpe {bpe} row {row}"
+        );
     }
 }
 

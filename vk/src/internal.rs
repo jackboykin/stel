@@ -51,12 +51,13 @@ const CLEAR_VS: &[u8] = include_bytes!("../shaders/clear.vert.spv");
 const CLEAR_PS: &[u8] = include_bytes!("../shaders/clear.frag.spv");
 /// The copy family's shaders (`vk/shaders/*.comp`, compiled by
 /// `glslangValidator -V --target-env vulkan1.0`), in `Copy` order.
-const COPY_SHADERS: [&[u8]; 5] = [
+const COPY_SHADERS: [&[u8]; COPIES] = [
     include_bytes!("../shaders/copy_btoi.spv"),
     include_bytes!("../shaders/copy_itob.spv"),
     include_bytes!("../shaders/copy_itoi.spv"),
     include_bytes!("../shaders/blit.spv"),
     include_bytes!("../shaders/fill.spv"),
+    include_bytes!("../shaders/copy_itob_words.spv"),
 ];
 
 fn clear_pipeline(dev: &Device) -> Result<*const GraphicsPipeline, VkResult> {
@@ -104,9 +105,12 @@ pub(crate) enum Copy {
     ImageToImage,
     Blit,
     Fill,
+    ImageToBufferWords,
 }
 
-pub(crate) const COPIES: usize = 5;
+pub(crate) const COPIES: usize = 6;
+
+const WORDS_A_ROW: u32 = 512;
 
 impl Copy {
     /// The set: the source then the destination, a blit's source a
@@ -132,6 +136,7 @@ impl Copy {
                 Copy::BufferToImage | Copy::ImageToBuffer => 36,
                 Copy::ImageToImage => 32,
                 Copy::Fill => 28,
+                Copy::ImageToBufferWords => 44,
             },
         }
     }
@@ -455,7 +460,6 @@ fn record_regions<R>(
     c.emit(|p| p.compute_barrier());
 }
 
-/// `vkCmdCopyImageToBuffer`: readback, for texels of 4, 8 or 16 bytes.
 pub(crate) unsafe extern "system" fn cmd_copy_image_to_buffer(
     h: VkCommandBuffer,
     src_image: VkImage,
@@ -501,12 +505,8 @@ pub(crate) unsafe extern "system" fn cmd_copy_buffer_to_image(
     }
 }
 
-/// The texel sizes each way between a buffer and an image moves. Readback
-/// writes whole words, so a texel under 4 bytes would share its word with a
-/// neighbour another lane writes.
-pub(crate) fn buffer_copies(bpe: u32) -> (bool, bool) {
-    let upload = raw(bpe).is_some();
-    (upload && bpe >= 4, upload)
+pub(crate) fn buffer_copies(bpe: u32) -> bool {
+    raw(bpe).is_some()
 }
 
 /// # Safety
@@ -522,15 +522,8 @@ unsafe fn buffer_image(
     let (c, img, buf) = unsafe { (cb(h), handle::<Image>(image), handle::<Buffer>(buffer)) };
     record_regions(c, regions, |c, reg| {
         let bpe = img.layout.surface.bpe;
-        let (readback, upload) = buffer_copies(bpe);
-        let built = if k == Copy::ImageToBuffer {
-            readback
-        } else {
-            upload
-        };
-        let format = raw(bpe)
-            .filter(|_| built)
-            .ok_or((VK_ERROR_FORMAT_NOT_SUPPORTED, "no copy for the texel size"))?;
+        let format =
+            raw(bpe).ok_or((VK_ERROR_FORMAT_NOT_SUPPORTED, "no copy for the texel size"))?;
         let sub = &reg.imageSubresource;
         let along = (reg.imageOffset.z, reg.imageExtent.depth);
         let (view, first, layers) = region_view(img, image, sub, along, format)?;
@@ -543,10 +536,13 @@ unsafe fn buffer_image(
             r => r,
         };
         // A buffer descriptor starts on a word; the shader takes the rest
-        // of the offset.
+        // of the offset. It ends on one too: a buffer's memory is a whole
+        // number of words (`buffer_requirements`), so its last word, which
+        // the shaders read whole, is the buffer's.
         let at = buf.va + reg.bufferOffset;
         let base = at & !3;
         let len = (buf.va + buf.size)
+            .next_multiple_of(4)
             .saturating_sub(base)
             .min(u32::MAX as u64) as u32;
         let mut set = [0u32; 16];
@@ -564,8 +560,20 @@ unsafe fn buffer_image(
             bpe,
             first,
         ];
-        let extent = [reg.imageExtent.width, reg.imageExtent.height, layers];
-        dispatch_copy(c, k, &set, &push, extent)
+        let (w, h) = (reg.imageExtent.width, reg.imageExtent.height);
+        if k == Copy::BufferToImage || bpe >= 4 {
+            return dispatch_copy(c, k, &set, &push, [w, h, layers]);
+        }
+        // A texel under 4 bytes shares its word with others, so a lane
+        // takes each word the region touches, to its last texel's end.
+        let last = (u64::from(layers - 1) * u64::from(rows) + u64::from(h - 1)) * u64::from(row);
+        let end = (at & 3) + (last + u64::from(w)) * u64::from(bpe);
+        let words = u32::try_from(end.div_ceil(4))
+            .map_err(|_| (VK_ERROR_FORMAT_NOT_SUPPORTED, "a readback past 16 GiB"))?;
+        let mut push = push.to_vec();
+        push.extend([layers, words]);
+        let extent = [words.min(WORDS_A_ROW), words.div_ceil(WORDS_A_ROW), 1];
+        dispatch_copy(c, Copy::ImageToBufferWords, &set, &push, extent)
     });
 }
 
@@ -804,6 +812,7 @@ mod tests {
             Copy::ImageToImage,
             Copy::Blit,
             Copy::Fill,
+            Copy::ImageToBufferWords,
         ] {
             let cs = compile_compute(
                 &words(COPY_SHADERS[k as usize]),

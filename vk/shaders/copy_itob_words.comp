@@ -1,0 +1,45 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+// Readback of texels under 4 bytes, a lane a word of the buffer: a word
+// may hold texels of two rows, or bytes outside the region, so no word is
+// shared between lanes, and what the region does not cover is kept.
+layout(push_constant) uniform PC {
+    ivec2 image_offset;
+    uvec2 extent;
+    uint row;
+    uint rows;
+    uint offset;
+    uint bpe;
+    int first;
+    uint layers;
+    // The words from the buffer binding's first that the region touches,
+    // 512 a row of the dispatch.
+    uint words;
+} pc;
+layout(set = 0, binding = 0, rgba32ui) uniform readonly uimage2DArray src;
+layout(set = 0, binding = 1) buffer Dst { uint dst[]; };
+
+void main() {
+    uint w = gl_GlobalInvocationID.y * 512 + gl_GlobalInvocationID.x;
+    if (w >= pc.words) {
+        return;
+    }
+    uint word = dst[w];
+    for (uint k = 0; k < 4; k += pc.bpe) {
+        uint b = w * 4 + k;
+        if (b < pc.offset) {
+            continue;
+        }
+        uint t = (b - pc.offset) / pc.bpe;
+        uint x = t % pc.row;
+        uint y = t / pc.row % pc.rows;
+        uint l = t / (pc.row * pc.rows);
+        if (x >= pc.extent.x || y >= pc.extent.y || l >= pc.layers) {
+            continue;
+        }
+        uint v = imageLoad(src, ivec3(pc.image_offset + ivec2(x, y), pc.first + int(l))).x;
+        uint m = ((1u << (pc.bpe * 8)) - 1) << (k * 8);
+        word = (word & ~m) | ((v << (k * 8)) & m);
+    }
+    dst[w] = word;
+}
