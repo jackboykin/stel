@@ -38,3 +38,9 @@ let_underscore_must_use = "deny"
 undocumented_unsafe_blocks = "allow"
 too_many_lines = "allow"
 iter_over_hash_type = "deny"
+
+# What tools/cts/run judges: optimized, as the suite's cases are the
+# simulator's heaviest work, and checked as a test build is.
+[profile.suite]
+inherits = "dev"
+opt-level = 3

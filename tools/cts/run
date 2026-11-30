@@ -31,13 +31,13 @@ census=
   shift
 }
 [ $# -gt 0 ] || set -- 'dEQP-VK\.((api\.)?info|compute\.pipeline|spirv_assembly\.instruction\.compute|ssbo\.layout\.single_basic_type)\.'
-cargo build --quiet --manifest-path "$root/Cargo.toml" --package stel-mock
+cargo build --quiet --profile suite --manifest-path "$root/Cargo.toml" --package stel-mock
 mkdir -p "$out"
 cat > "$out/icd.json" << E
 {
     "file_format_version": "1.0.0",
     "ICD": {
-        "library_path": "$root/target/debug/libstel_mock.so",
+        "library_path": "$root/target/suite/libstel_mock.so",
         "api_version": "1.4.0"
     }
 }
