@@ -1,8 +1,9 @@
 //! The shader half of the card's command processor. The model of the card
 //! walks a queue's packets and carries out its own (writes, copies, fences,
 //! waits, indirect buffers); each of the rest comes here in order, which
-//! keeps the shader registers and launches each dispatch. Draws and their
-//! state are stepped over: nothing here draws.
+//! keeps the shader registers and launches each dispatch. Nothing here
+//! draws, so a draw is refused, as memory it should have written would be
+//! read as the card's answer; the state a draw reads is stepped over.
 
 use alloc::format;
 use alloc::vec::Vec;
@@ -97,6 +98,15 @@ impl Cp {
                 self.dispatch([counts[0], counts[1], counts[2]], initiator, mem)
             }
             (
+                p::PACKET3_DRAW_INDEX_AUTO
+                | p::PACKET3_DRAW_INDEX_2
+                | p::PACKET3_DRAW_INDIRECT_MULTI
+                | p::PACKET3_DRAW_INDEX_INDIRECT_MULTI,
+                _,
+            ) => Err(SimError::Unsupported(
+                "a draw, which nothing here runs".into(),
+            )),
+            (
                 p::PACKET3_NOP
                 | p::PACKET3_SET_CONTEXT_REG
                 | p::PACKET3_SET_UCONFIG_REG
@@ -106,11 +116,7 @@ impl Cp {
                 | p::PACKET3_ACQUIRE_MEM
                 | p::PACKET3_INDEX_BASE
                 | p::PACKET3_INDEX_BUFFER_SIZE
-                | p::PACKET3_NUM_INSTANCES
-                | p::PACKET3_DRAW_INDEX_AUTO
-                | p::PACKET3_DRAW_INDEX_2
-                | p::PACKET3_DRAW_INDIRECT_MULTI
-                | p::PACKET3_DRAW_INDEX_INDIRECT_MULTI,
+                | p::PACKET3_NUM_INSTANCES,
                 _,
             ) => Ok(()),
             _ => Err(SimError::Unsupported(format!(
