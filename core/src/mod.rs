@@ -31,6 +31,7 @@ pub mod wire;
 
 pub mod dp {
     pub mod aux;
+    pub mod caps;
     pub mod edid;
 }
 

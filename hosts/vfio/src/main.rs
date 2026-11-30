@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use std::{env, ptr, thread};
 
 use stel_core::device::Device;
+use stel_core::dp::caps::Caps;
 use stel_core::dp::{aux, edid};
 use stel_core::error::Error;
 use stel_core::iface::{Blocks, IndirectBuffer, Interface, Local, MemType, Memory, Queue};
@@ -95,11 +96,10 @@ fn report_sink(dev: &mut Device<VfioPlatform>, connector: usize) -> Result<(), E
     };
     let started = Instant::now();
     let mut aux = dev.aux(connector)?;
-    let (mut caps, mut link, mut status) = ([0; 16], [0; 9], [0; 6]);
-    aux::read(&mut aux, 0x000, &mut caps)?;
+    let (mut link, mut status) = ([0; 9], [0; 6]);
+    println!("  {:?}", Caps::read(&mut aux)?);
     aux::read(&mut aux, 0x100, &mut link)?;
     aux::read(&mut aux, 0x200, &mut status)?;
-    println!("  receiver capabilities: {}", hex(&caps));
     println!(
         "  link configuration: {}, status: {}",
         hex(&link),
