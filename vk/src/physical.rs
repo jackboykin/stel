@@ -9,8 +9,8 @@ use stel_core::gc::v12_0_surface::MAX_SIDE;
 use stel_core::mem::BLOCK_SIZE;
 use stel_core::vm::VA_WINDOW_BYTES;
 
+use super::format::{Format, format};
 use super::format_caps_defs::caps;
-use super::format_defs::{Format, format};
 use super::handle::{dispatchable, enumerate};
 use super::instance::{find_in_chain, put_chained as put};
 use super::internal::buffer_copies;
@@ -627,7 +627,7 @@ pub(crate) fn image_format_properties(
         .any(|&(u, f)| usage & u != 0 && features & f == 0);
     // 1d images are linear whatever is asked (mesa), and 3d ones tiled;
     // depth and stencil are 2d only.
-    let depth_stencil = super::format_defs::format(format).is_some_and(|d| d.depth_stencil);
+    let depth_stencil = super::format::format(format).is_some_and(|d| d.depth_stencil);
     let (extent, layers) = match ty {
         VK_IMAGE_TYPE_1D if !depth_stencil => {
             let w = MAX_SIDE.min(IMAGE_MAX_WIDTH);

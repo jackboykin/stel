@@ -10,6 +10,7 @@ mod draw;
 mod dynamic;
 mod event;
 mod export;
+mod format;
 #[rustfmt::skip]
 mod format_caps_defs;
 #[rustfmt::skip]

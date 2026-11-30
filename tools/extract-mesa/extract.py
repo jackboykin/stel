@@ -14,9 +14,9 @@ the hand-kept names in manifest.json:
 - for the same Vulkan formats, what radv's own format support says on gfx12
   (`formats_probe.c`, with radv's and mesa's functions pasted in): format
   features, colour-buffer encoding and depth format;
-- for hand-kept Vulkan formats, what mesa knows of each: its gallium format
-  (`vk_format.c`), block and swizzle (`u_format.yaml`), and image format as
-  mesa's own `gfx10_format_table.py` maps it.
+- for hand-kept Vulkan formats, the image format mesa's own
+  `gfx10_format_table.py` maps each to, through its gallium format
+  (`vk_format.c`) as `u_format.yaml` describes it.
 
 mesa's format parser reads YAML; PyYAML does the reading (through
 `uv run --with pyyaml` when python lacks it) and mesa's parser gets the
@@ -789,21 +789,8 @@ def load_yaml(text):
     )
 
 
-NUMBERS = ("Unorm", "Snorm", "Uscaled", "Sscaled", "Uint", "Sint", "Float", "Padding")
-
-
-def number(parse, c):
-    """How a stored channel holds its number; Vulkan has no fixed-point one."""
-    if c.type == parse.FIXED:
-        raise SystemExit("a fixed-point channel, which no Vulkan format has")
-    if c.type in (parse.UNSIGNED, parse.SIGNED):
-        n = 0 if c.norm else 4 if c.pure else 2
-        return NUMBERS[n + (c.type == parse.SIGNED)]
-    return "Float" if c.type == parse.FLOAT else "Padding"
-
-
 def formats(mesa, spec, out):
-    """Each Vulkan format's description, by mesa's own scripts."""
+    """Each Vulkan format's gfx11+ image format, by mesa's own scripts."""
     vk_map = dict(
         re.findall(
             r"\[(VK_FORMAT_\w+)\] = (PIPE_FORMAT_\w+),",
@@ -837,36 +824,18 @@ def formats(mesa, spec, out):
     value = {e.name[len("GFX11_FORMAT_") :]: e.value for e in enum.entries}
     # A little-endian alias names the same format (`u_format.h` on our hosts).
     by_name = {n: f for f in pipe for n in (f.name, f.le_alias) if n}
-    used = {number(parse, c) for vk in spec["vk_formats"] for c in by_name[vk_map[vk]].le_channels}
     out += [
         "use super::vk_defs;",
         "",
-        "/// A format as mesa describes it: the image format the texture unit",
-        "/// reads it as, whether that holds only for buffers, the bytes and",
-        "/// texels of one block, and where each of x, y, z and w comes from",
-        "/// (0 to 3: a stored channel; 4: zero; 5: one; 6: none), and the",
-        "/// stored channels from the texel's lowest bit up, each a number and",
-        "/// its bits (a channel of 0 bits is not stored).",
+        "/// The image format the texture unit reads a Vulkan format as, and",
+        "/// whether that holds only for buffers.",
         "#[derive(Debug, Clone, Copy, PartialEq, Eq)]",
-        "pub struct Format {",
+        "pub struct HwFormat {",
         "    pub img: u32,",
         "    pub buffers_only: bool,",
-        "    pub bytes: u32,",
-        "    pub block: (u32, u32),",
-        "    pub swizzle: [u8; 4],",
-        "    pub srgb: bool,",
-        "    pub depth_stencil: bool,",
-        "    pub channels: [(Number, u8); 4],",
         "}",
         "",
-        "/// How a stored channel holds its number: mesa's type, and whether it",
-        "/// is normalized or pure (an integer read as one); padding holds none.",
-        "#[derive(Debug, Clone, Copy, PartialEq, Eq)]",
-        "pub enum Number {",
-        *[f"    {n}," for n in NUMBERS if n in used],
-        "}",
-        "",
-        "pub fn format(f: vk_defs::VkFormat) -> Option<Format> {",
+        "pub fn hw_format(f: vk_defs::VkFormat) -> Option<HwFormat> {",
         "    Some(match f {",
     ]
     for vk in spec["vk_formats"]:
@@ -875,15 +844,9 @@ def formats(mesa, spec, out):
         if args is None:
             raise SystemExit(f"{vk} ({pf.name}) has no image format in mesa")
         img, *flags = [a.strip() for a in args.split(",")]
-        swz = pf.le_swizzles
         out.append(
-            f"        vk_defs::{vk} => Format {{ img: {value[img]}, "
-            f"buffers_only: {'true' if any('buffers_only' in f for f in flags) else 'false'}, "
-            f"bytes: {pf.block_size() // 8}, block: ({pf.block_width}, {pf.block_height}), "
-            f"swizzle: [{', '.join(str(x) for x in swz)}], "
-            f"srgb: {'true' if pf.colorspace == parse.SRGB else 'false'}, "
-            f"depth_stencil: {'true' if pf.colorspace == parse.ZS else 'false'}, "
-            f"channels: [{', '.join(f'(Number::{number(parse, c)}, {c.size})' for c in pf.le_channels)}] }},"
+            f"        vk_defs::{vk} => HwFormat {{ img: {value[img]}, "
+            f"buffers_only: {'true' if any('buffers_only' in f for f in flags) else 'false'} }},"
         )
     out += ["        _ => return None,", "    })", "}"]
 

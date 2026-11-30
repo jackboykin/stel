@@ -3,8 +3,8 @@ use stel_core::gc::v12_0_cb_defs::{Z_16, Z_32_FLOAT, Z_INVALID};
 use stel_core::gc::v12_0_db::DepthTarget;
 use stel_core::gc::v12_0_surface::{Dim, Layout, Surface, Tiling, layout};
 
+use super::format::{Format, format};
 use super::format_caps_defs::caps;
-use super::format_defs::{Format, format};
 use super::handle::{drop_handle, handle, new_handle};
 use super::instance::find_in_chain;
 use super::memory::Chunk;

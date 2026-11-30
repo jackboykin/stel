@@ -16,7 +16,7 @@ use stel_core::gc::v12_0_rsrc::{
 use stel_core::gc::v12_0_surface::{Dim, Tiling};
 
 use super::device::Device;
-use super::format_defs::{Format, format};
+use super::format::{Format, format};
 use super::handle::{dispatchable, drop_handle, handle, new_handle};
 use super::instance::find_in_chain;
 use super::memory::{Chunk, write_words};

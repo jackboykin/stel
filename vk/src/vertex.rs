@@ -1,6 +1,6 @@
 use stel_core::gc::v12_0_rsrc::{SQ_BUF_RSRC_DWORDS, vertex_buffer};
 
-use super::format_defs::format;
+use super::format::format;
 use super::state_defs::{MAX_VBS, MAX_VERTEX_ATTRIBS};
 use super::vk_defs::{
     VK_VERTEX_INPUT_RATE_INSTANCE, VkFormat, VkIndexType, VkVertexInputAttributeDescription,

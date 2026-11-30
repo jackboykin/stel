@@ -3,7 +3,7 @@
 //! Conversions" and "Floating Point Computation"; textures, "sRGB to Linear
 //! Conversion" inverted, and "Shared Exponent to RGB" inverted).
 
-use super::format_defs::{Number, format};
+use super::format::{Number, format};
 use super::vk_defs::{VK_FORMAT_E5B9G9R9_UFLOAT_PACK32, VkFormat};
 
 pub(crate) fn texel(vk: VkFormat, rgba: [u32; 4]) -> Option<[u32; 4]> {

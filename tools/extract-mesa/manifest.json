@@ -589,7 +589,7 @@
     {
       "output": "vk/src/format_defs.rs",
       "crate_private": true,
-      "doc": "Vulkan formats as mesa describes them for gfx11 and later: image format, block and swizzle.",
+      "doc": "The image format gfx11 and later read each Vulkan format as, as mesa maps it.",
       "source": "mesa's `vk_format.c`, `u_format.yaml` and `gfx10_format_table.py`, run as mesa runs it",
       "formats": {
         "registers": "src/amd/registers/gfx11-rsrc.json",

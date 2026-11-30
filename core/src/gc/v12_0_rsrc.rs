@@ -17,6 +17,7 @@ use super::v12_0_surface::Tiling;
 pub type Swizzle = u8;
 pub const SWIZZLE_0: Swizzle = 4;
 pub const SWIZZLE_1: Swizzle = 5;
+pub const SWIZZLE_NONE: Swizzle = 6;
 
 /// The hardware's selector for a swizzle (`ac_map_swizzle`): channels map in
 /// order from `SQ_SEL_X`, and none reads as x.
