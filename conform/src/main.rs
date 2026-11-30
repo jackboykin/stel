@@ -7,6 +7,7 @@
 //! ```
 
 mod buffer;
+mod image;
 mod seed;
 mod vk;
 
@@ -18,10 +19,15 @@ use std::time::{Duration, Instant};
 
 use vk::Gpu;
 
-type Outcome = Result<Result<(), String>, String>;
-type Family = fn(&mut Gpu, u64) -> Outcome;
+pub(crate) enum Verdict {
+    Pass,
+    Fail(String),
+    Skip(String),
+}
 
-const FAMILIES: [(&str, Family); 1] = [("buffer", buffer::case)];
+type Family = fn(&mut Gpu, u64) -> Result<Verdict, String>;
+
+const FAMILIES: [(&str, Family); 2] = [("buffer", buffer::case), ("image", image::case)];
 
 struct Options {
     icd: String,
@@ -128,9 +134,10 @@ fn one(gpu: &mut Gpu, name: &str) -> (&'static str, Option<String>) {
     let outcome = family(gpu, seed);
     let reset = gpu.reset();
     match (outcome, reset) {
-        (Ok(Ok(())), Ok(())) => ("pass", None),
-        (Ok(Err(why)), _) => ("fail", Some(why)),
-        (Err(why), _) | (Ok(Ok(())), Err(why)) => ("refused", Some(why)),
+        (Ok(Verdict::Pass), Ok(())) => ("pass", None),
+        (Ok(Verdict::Fail(why)), _) => ("fail", Some(why)),
+        (Ok(Verdict::Skip(why)), Ok(())) => ("skip", Some(why)),
+        (Err(why), _) | (Ok(Verdict::Pass | Verdict::Skip(_)), Err(why)) => ("refused", Some(why)),
     }
 }
 
@@ -320,5 +327,5 @@ fn write_results(
         wall.as_secs_f64(),
         o.jobs
     );
-    Ok(results.values().all(|(s, _, _)| s == "pass"))
+    Ok(results.values().all(|(s, _, _)| s == "pass" || s == "skip"))
 }

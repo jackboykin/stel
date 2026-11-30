@@ -4,33 +4,45 @@ use std::ffi::CString;
 
 use stel_vk_defs::{
     PFN_vkAllocateCommandBuffers, PFN_vkAllocateMemory, PFN_vkBeginCommandBuffer,
-    PFN_vkBindBufferMemory, PFN_vkCmdCopyBuffer, PFN_vkCmdFillBuffer, PFN_vkCmdPipelineBarrier,
+    PFN_vkBindBufferMemory, PFN_vkBindImageMemory, PFN_vkCmdCopyBuffer, PFN_vkCmdCopyBufferToImage,
+    PFN_vkCmdCopyImage, PFN_vkCmdCopyImageToBuffer, PFN_vkCmdFillBuffer, PFN_vkCmdPipelineBarrier,
     PFN_vkCmdUpdateBuffer, PFN_vkCreateBuffer, PFN_vkCreateCommandPool, PFN_vkCreateDevice,
-    PFN_vkCreateFence, PFN_vkCreateInstance, PFN_vkDestroyBuffer, PFN_vkDestroyCommandPool,
-    PFN_vkDestroyDevice, PFN_vkDestroyFence, PFN_vkDestroyInstance, PFN_vkDeviceWaitIdle,
-    PFN_vkEndCommandBuffer, PFN_vkEnumeratePhysicalDevices, PFN_vkFreeMemory,
-    PFN_vkGetBufferMemoryRequirements, PFN_vkGetDeviceProcAddr, PFN_vkGetDeviceQueue,
-    PFN_vkGetInstanceProcAddr, PFN_vkGetPhysicalDeviceMemoryProperties,
-    PFN_vkGetPhysicalDeviceQueueFamilyProperties, PFN_vkMapMemory, PFN_vkQueueSubmit,
-    PFN_vkResetCommandBuffer, PFN_vkResetFences, PFN_vkWaitForFences, VK_ACCESS_HOST_READ_BIT,
-    VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+    PFN_vkCreateFence, PFN_vkCreateImage, PFN_vkCreateInstance, PFN_vkDestroyBuffer,
+    PFN_vkDestroyCommandPool, PFN_vkDestroyDevice, PFN_vkDestroyFence, PFN_vkDestroyImage,
+    PFN_vkDestroyInstance, PFN_vkDeviceWaitIdle, PFN_vkEndCommandBuffer,
+    PFN_vkEnumeratePhysicalDevices, PFN_vkFreeMemory, PFN_vkGetBufferMemoryRequirements,
+    PFN_vkGetDeviceProcAddr, PFN_vkGetDeviceQueue, PFN_vkGetImageMemoryRequirements,
+    PFN_vkGetImageSubresourceLayout, PFN_vkGetInstanceProcAddr,
+    PFN_vkGetPhysicalDeviceFormatProperties, PFN_vkGetPhysicalDeviceImageFormatProperties,
+    PFN_vkGetPhysicalDeviceMemoryProperties, PFN_vkGetPhysicalDeviceQueueFamilyProperties,
+    PFN_vkMapMemory, PFN_vkQueueSubmit, PFN_vkResetCommandBuffer, PFN_vkResetFences,
+    PFN_vkWaitForFences, VK_ACCESS_HOST_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+    VK_ACCESS_TRANSFER_WRITE_BIT, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
     VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_COMMAND_BUFFER_LEVEL_PRIMARY,
     VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
-    VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
-    VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_QUEUE_COMPUTE_BIT,
-    VK_QUEUE_GRAPHICS_BIT, VK_QUEUE_TRANSFER_BIT, VK_SHARING_MODE_EXCLUSIVE,
+    VK_ERROR_FORMAT_NOT_SUPPORTED, VK_FORMAT_FEATURE_TRANSFER_DST_BIT,
+    VK_FORMAT_FEATURE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL,
+    VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TILING_LINEAR, VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+    VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_QUEUE_COMPUTE_BIT, VK_QUEUE_FAMILY_IGNORED,
+    VK_QUEUE_GRAPHICS_BIT, VK_QUEUE_TRANSFER_BIT, VK_SAMPLE_COUNT_1_BIT, VK_SHARING_MODE_EXCLUSIVE,
     VK_STRUCTURE_TYPE_APPLICATION_INFO, VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
     VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
     VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
     VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
+    VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
     VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
     VK_STRUCTURE_TYPE_MEMORY_BARRIER, VK_STRUCTURE_TYPE_SUBMIT_INFO, VK_SUCCESS, VK_TIMEOUT,
-    VkApplicationInfo, VkBuffer, VkBufferCopy, VkBufferCreateInfo, VkCommandBuffer,
-    VkCommandBufferAllocateInfo, VkCommandBufferBeginInfo, VkCommandPool, VkCommandPoolCreateInfo,
-    VkDevice, VkDeviceCreateInfo, VkDeviceMemory, VkDeviceQueueCreateInfo, VkFence,
-    VkFenceCreateInfo, VkInstance, VkInstanceCreateInfo, VkMemoryAllocateInfo, VkMemoryBarrier,
-    VkMemoryRequirements, VkPhysicalDevice, VkPhysicalDeviceMemoryProperties, VkQueue,
-    VkQueueFamilyProperties, VkResult, VkSubmitInfo,
+    VkApplicationInfo, VkBuffer, VkBufferCopy, VkBufferCreateInfo, VkBufferImageCopy,
+    VkCommandBuffer, VkCommandBufferAllocateInfo, VkCommandBufferBeginInfo, VkCommandPool,
+    VkCommandPoolCreateInfo, VkDevice, VkDeviceCreateInfo, VkDeviceMemory, VkDeviceQueueCreateInfo,
+    VkExtent3D, VkFence, VkFenceCreateInfo, VkFormat, VkFormatProperties, VkImage, VkImageCopy,
+    VkImageCreateInfo, VkImageFormatProperties, VkImageMemoryBarrier, VkImageSubresource,
+    VkImageSubresourceRange, VkImageTiling, VkImageType, VkInstance, VkInstanceCreateInfo,
+    VkMemoryAllocateInfo, VkMemoryBarrier, VkMemoryRequirements, VkPhysicalDevice,
+    VkPhysicalDeviceMemoryProperties, VkQueue, VkQueueFamilyProperties, VkResult, VkSubmitInfo,
+    VkSubresourceLayout,
 };
 
 unsafe extern "C" {
@@ -87,6 +99,14 @@ struct Commands {
     fill_buffer: PFN_vkCmdFillBuffer,
     update_buffer: PFN_vkCmdUpdateBuffer,
     barrier: PFN_vkCmdPipelineBarrier,
+    create_image: PFN_vkCreateImage,
+    destroy_image: PFN_vkDestroyImage,
+    image_requirements: PFN_vkGetImageMemoryRequirements,
+    bind_image: PFN_vkBindImageMemory,
+    subresource_layout: PFN_vkGetImageSubresourceLayout,
+    to_image: PFN_vkCmdCopyBufferToImage,
+    to_buffer: PFN_vkCmdCopyImageToBuffer,
+    copy_image: PFN_vkCmdCopyImage,
 }
 
 #[derive(Clone, Copy)]
@@ -97,8 +117,38 @@ pub(crate) struct Buffer {
     pub(crate) bytes: usize,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Image {
+    handle: VkImage,
+    memory: VkDeviceMemory,
+    at: *mut u8,
+    bytes: usize,
+    pub(crate) desc: ImageDesc,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ImageDesc {
+    pub(crate) format: VkFormat,
+    pub(crate) kind: VkImageType,
+    pub(crate) tiling: VkImageTiling,
+    pub(crate) extent: [u32; 3],
+    pub(crate) levels: u32,
+    pub(crate) layers: u32,
+}
+
+pub(crate) struct Limits {
+    pub(crate) extent: [u32; 3],
+    pub(crate) levels: u32,
+    pub(crate) layers: u32,
+}
+
+const IMAGE_USAGE: u32 = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+
 pub(crate) struct Gpu {
     destroy_instance: PFN_vkDestroyInstance,
+    format_properties: PFN_vkGetPhysicalDeviceFormatProperties,
+    image_format_properties: PFN_vkGetPhysicalDeviceImageFormatProperties,
+    phys: VkPhysicalDevice,
     instance: VkInstance,
     device: VkDevice,
     queue: VkQueue,
@@ -108,6 +158,7 @@ pub(crate) struct Gpu {
     host_memory: u32,
     d: Commands,
     buffers: Vec<Buffer>,
+    images: Vec<(Image, bool)>,
 }
 
 impl Gpu {
@@ -177,6 +228,15 @@ impl Gpu {
                 made.inspect_err(|_| destroy_instance(instance, null()))?;
             let mut gpu = Gpu {
                 destroy_instance,
+                format_properties: entry(
+                    of(c"vkGetPhysicalDeviceFormatProperties"),
+                    c"vkGetPhysicalDeviceFormatProperties",
+                )?,
+                image_format_properties: entry(
+                    of(c"vkGetPhysicalDeviceImageFormatProperties"),
+                    c"vkGetPhysicalDeviceImageFormatProperties",
+                )?,
+                phys,
                 instance,
                 device,
                 queue: null_mut(),
@@ -186,6 +246,7 @@ impl Gpu {
                 host_memory,
                 d: Commands::of(device, get_device)?,
                 buffers: Vec::new(),
+                images: Vec::new(),
             };
             gpu.queue_and_commands(family, get_device)?;
             Ok(gpu)
@@ -393,6 +454,145 @@ impl Gpu {
         }
     }
 
+    pub(crate) fn limits(&self, d: &ImageDesc) -> Result<Limits, String> {
+        let mut f: VkFormatProperties;
+        let mut p: VkImageFormatProperties;
+        // SAFETY: queries of the live physical device into plain structures.
+        let r = unsafe {
+            f = core::mem::zeroed();
+            p = core::mem::zeroed();
+            (self.format_properties)(self.phys, d.format, &mut f);
+            (self.image_format_properties)(
+                self.phys,
+                d.format,
+                d.kind,
+                d.tiling,
+                IMAGE_USAGE,
+                0,
+                &mut p,
+            )
+        };
+        let features = if d.tiling == VK_IMAGE_TILING_LINEAR {
+            f.linearTilingFeatures
+        } else {
+            f.optimalTilingFeatures
+        };
+        let both = VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+        if features & both != both {
+            return Err("the format does not transfer both ways".into());
+        }
+        if r == VK_ERROR_FORMAT_NOT_SUPPORTED {
+            return Err("no such image".into());
+        }
+        ok(r, "vkGetPhysicalDeviceImageFormatProperties")?;
+        let e = p.maxExtent;
+        Ok(Limits {
+            extent: [e.width, e.height, e.depth],
+            levels: p.maxMipLevels,
+            layers: p.maxArrayLayers,
+        })
+    }
+
+    pub(crate) fn image(&mut self, d: &ImageDesc) -> Result<Image, String> {
+        let info = VkImageCreateInfo {
+            sType: VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+            pNext: null(),
+            flags: 0,
+            imageType: d.kind,
+            format: d.format,
+            extent: VkExtent3D {
+                width: d.extent[0],
+                height: d.extent[1],
+                depth: d.extent[2],
+            },
+            mipLevels: d.levels,
+            arrayLayers: d.layers,
+            samples: VK_SAMPLE_COUNT_1_BIT,
+            tiling: d.tiling,
+            usage: IMAGE_USAGE,
+            sharingMode: VK_SHARING_MODE_EXCLUSIVE,
+            queueFamilyIndexCount: 0,
+            pQueueFamilyIndices: null(),
+            initialLayout: VK_IMAGE_LAYOUT_UNDEFINED,
+        };
+        let dev = self.device;
+        let d2 = &self.d;
+        // SAFETY: the calls follow the API on the live device; what is made
+        // is kept for `reset` before anything can fail past it.
+        unsafe {
+            let mut handle = 0;
+            ok(
+                (d2.create_image)(dev, &info, null(), &mut handle),
+                "vkCreateImage",
+            )?;
+            let mut need: VkMemoryRequirements = core::mem::zeroed();
+            (d2.image_requirements)(dev, handle, &mut need);
+            let host = need.memoryTypeBits >> self.host_memory & 1 != 0;
+            let kind = if host {
+                self.host_memory
+            } else {
+                need.memoryTypeBits.trailing_zeros()
+            };
+            let alloc = VkMemoryAllocateInfo {
+                sType: VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+                pNext: null(),
+                allocationSize: need.size,
+                memoryTypeIndex: kind,
+            };
+            let mut memory = 0;
+            let made = (d2.allocate)(dev, &alloc, null(), &mut memory);
+            if made != VK_SUCCESS {
+                (d2.destroy_image)(dev, handle, null());
+                return Err(format!(
+                    "vkAllocateMemory of {}: VkResult {made}",
+                    need.size
+                ));
+            }
+            let mut i = Image {
+                handle,
+                memory,
+                at: null_mut(),
+                bytes: need.size as usize,
+                desc: *d,
+            };
+            self.images.push((i, false));
+            ok((d2.bind_image)(dev, handle, memory, 0), "vkBindImageMemory")?;
+            if host {
+                let mut at = null_mut();
+                ok((d2.map)(dev, memory, 0, !0, 0, &mut at), "vkMapMemory")?;
+                i.at = at.cast();
+                if let Some(last) = self.images.last_mut() {
+                    last.0 = i;
+                }
+            }
+            Ok(i)
+        }
+    }
+
+    pub(crate) fn layout(&self, i: Image, level: u32, layer: u32) -> VkSubresourceLayout {
+        let sub = VkImageSubresource {
+            aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
+            mipLevel: level,
+            arrayLayer: layer,
+        };
+        // SAFETY: a query of an image this case made, into a plain structure.
+        unsafe {
+            let mut l: VkSubresourceLayout = core::mem::zeroed();
+            (self.d.subresource_layout)(self.device, i.handle, &sub, &mut l);
+            l
+        }
+    }
+
+    pub(crate) fn read_image(&self, i: Image) -> Option<Vec<u8>> {
+        if i.at.is_null() {
+            return None;
+        }
+        let mut out = vec![0u8; i.bytes];
+        // SAFETY: `i` is mapped over its `bytes`, and no command runs.
+        unsafe { core::ptr::copy_nonoverlapping(i.at, out.as_mut_ptr(), i.bytes) };
+        Some(out)
+    }
+
     pub(crate) fn write(&self, b: Buffer, data: &[u8]) {
         assert!(data.len() <= b.bytes);
         // SAFETY: `b` is mapped over at least `b.bytes` bytes, and no command runs.
@@ -407,7 +607,6 @@ impl Gpu {
     }
 
     pub(crate) fn run(&mut self, record: &[Command]) -> Result<(), String> {
-        let d = &self.d;
         let begin = VkCommandBufferBeginInfo {
             sType: VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
             pNext: null(),
@@ -417,8 +616,10 @@ impl Gpu {
         // SAFETY: the calls follow the API on the live device; every handle
         // a command names is one this case made.
         unsafe {
-            ok((d.reset)(self.cmd, 0), "vkResetCommandBuffer")?;
-            ok((d.begin)(self.cmd, &begin), "vkBeginCommandBuffer")?;
+            ok((self.d.reset)(self.cmd, 0), "vkResetCommandBuffer")?;
+            ok((self.d.begin)(self.cmd, &begin), "vkBeginCommandBuffer")?;
+            self.leave_first_layouts();
+            let d = &self.d;
             for (n, c) in record.iter().enumerate() {
                 if n > 0 {
                     self.barrier(
@@ -454,6 +655,56 @@ impl Gpu {
                 (d.reset_fences)(self.device, 1, &self.fence),
                 "vkResetFences",
             )
+        }
+    }
+
+    /// # Safety
+    /// The command buffer is recording.
+    unsafe fn leave_first_layouts(&mut self) {
+        let barriers: Vec<VkImageMemoryBarrier> = self
+            .images
+            .iter_mut()
+            .filter(|(_, left)| !*left)
+            .map(|(i, left)| {
+                *left = true;
+                VkImageMemoryBarrier {
+                    sType: VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                    pNext: null(),
+                    srcAccessMask: 0,
+                    dstAccessMask: VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+                    oldLayout: VK_IMAGE_LAYOUT_UNDEFINED,
+                    newLayout: VK_IMAGE_LAYOUT_GENERAL,
+                    srcQueueFamilyIndex: VK_QUEUE_FAMILY_IGNORED,
+                    dstQueueFamilyIndex: VK_QUEUE_FAMILY_IGNORED,
+                    image: i.handle,
+                    subresourceRange: VkImageSubresourceRange {
+                        aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
+                        baseMipLevel: 0,
+                        levelCount: i.desc.levels,
+                        baseArrayLayer: 0,
+                        layerCount: i.desc.layers,
+                    },
+                }
+            })
+            .collect();
+        if barriers.is_empty() {
+            return;
+        }
+        // SAFETY: the barriers name images this case made, recorded into
+        // the recording buffer.
+        unsafe {
+            (self.d.barrier)(
+                self.cmd,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                0,
+                0,
+                null(),
+                0,
+                null(),
+                barriers.len() as u32,
+                barriers.as_ptr(),
+            );
         }
     }
 
@@ -518,6 +769,31 @@ impl Gpu {
                     data.len() as u64,
                     data.as_ptr().cast(),
                 ),
+                Command::ToImage { from, to, regions } => (d.to_image)(
+                    self.cmd,
+                    from.handle,
+                    to.handle,
+                    VK_IMAGE_LAYOUT_GENERAL,
+                    regions.len() as u32,
+                    regions.as_ptr(),
+                ),
+                Command::ToBuffer { from, to, regions } => (d.to_buffer)(
+                    self.cmd,
+                    from.handle,
+                    VK_IMAGE_LAYOUT_GENERAL,
+                    to.handle,
+                    regions.len() as u32,
+                    regions.as_ptr(),
+                ),
+                Command::CopyImage { from, to, regions } => (d.copy_image)(
+                    self.cmd,
+                    from.handle,
+                    VK_IMAGE_LAYOUT_GENERAL,
+                    to.handle,
+                    VK_IMAGE_LAYOUT_GENERAL,
+                    regions.len() as u32,
+                    regions.as_ptr(),
+                ),
             }
         }
     }
@@ -530,6 +806,10 @@ impl Gpu {
             for b in self.buffers.drain(..) {
                 (d.destroy_buffer)(self.device, b.handle, null());
                 (d.free)(self.device, b.memory, null());
+            }
+            for (i, _) in self.images.drain(..) {
+                (d.destroy_image)(self.device, i.handle, null());
+                (d.free)(self.device, i.memory, null());
             }
             ok(idle, "vkDeviceWaitIdle")
         }
@@ -584,6 +864,14 @@ impl Commands {
             fill_buffer: look!(c"vkCmdFillBuffer"),
             update_buffer: look!(c"vkCmdUpdateBuffer"),
             barrier: look!(c"vkCmdPipelineBarrier"),
+            create_image: look!(c"vkCreateImage"),
+            destroy_image: look!(c"vkDestroyImage"),
+            image_requirements: look!(c"vkGetImageMemoryRequirements"),
+            bind_image: look!(c"vkBindImageMemory"),
+            subresource_layout: look!(c"vkGetImageSubresourceLayout"),
+            to_image: look!(c"vkCmdCopyBufferToImage"),
+            to_buffer: look!(c"vkCmdCopyImageToBuffer"),
+            copy_image: look!(c"vkCmdCopyImage"),
         })
     }
 }
@@ -604,5 +892,20 @@ pub(crate) enum Command {
         to: Buffer,
         at: u64,
         data: Vec<u8>,
+    },
+    ToImage {
+        from: Buffer,
+        to: Image,
+        regions: Vec<VkBufferImageCopy>,
+    },
+    ToBuffer {
+        from: Image,
+        to: Buffer,
+        regions: Vec<VkBufferImageCopy>,
+    },
+    CopyImage {
+        from: Image,
+        to: Image,
+        regions: Vec<VkImageCopy>,
     },
 }

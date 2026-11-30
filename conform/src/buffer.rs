@@ -1,5 +1,6 @@
 use stel_vk_defs::{VK_WHOLE_SIZE, VkBufferCopy};
 
+use crate::Verdict;
 use crate::seed::Seed;
 use crate::vk::{Buffer, Command, Gpu};
 
@@ -132,7 +133,7 @@ fn oracle(mut held: Vec<Vec<u8>>, ops: &[Op]) -> Vec<Vec<u8>> {
     held
 }
 
-pub(crate) fn case(gpu: &mut Gpu, seed: u64) -> Result<Result<(), String>, String> {
+pub(crate) fn case(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
     let mut s = Seed::new(seed);
     let (sizes, ops) = draw(&mut s);
     let start: Vec<Vec<u8>> = sizes.iter().map(|&n| s.bytes(n)).collect();
@@ -149,13 +150,13 @@ pub(crate) fn case(gpu: &mut Gpu, seed: u64) -> Result<Result<(), String>, Strin
         let got = gpu.read(*b);
         if let Some(at) = got.iter().zip(want).position(|(g, w)| g != w) {
             let wrong = got.iter().zip(want).filter(|(g, w)| g != w).count();
-            return Ok(Err(format!(
+            return Ok(Verdict::Fail(format!(
                 "buffer {k} of {} bytes: {wrong} bytes wrong, the first at {at} ({:#04x}, not {:#04x}); sizes {sizes:?}, program {ops:?}",
                 b.bytes, got[at], want[at]
             )));
         }
     }
-    Ok(Ok(()))
+    Ok(Verdict::Pass)
 }
 
 fn command(op: &Op, b: &[Buffer]) -> Command {
