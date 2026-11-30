@@ -190,7 +190,8 @@ impl Tsharp {
         // slices, and a storage view (`UAV3D`) names its level's slices as
         // an array's layers, from its base to its depth.
         let uav3d = field(w[5], d::SQ_IMG_RSRC_WORD5_UAV3D) != 0;
-        let array = match field(w[3], d::SQ_IMG_RSRC_WORD3_TYPE) {
+        let kind = field(w[3], d::SQ_IMG_RSRC_WORD3_TYPE);
+        let array = match kind {
             r::SQ_RSRC_IMG_2D => false,
             r::SQ_RSRC_IMG_2D_ARRAY => true,
             r::SQ_RSRC_IMG_3D if uav3d => true,
@@ -208,14 +209,23 @@ impl Tsharp {
                 })?,
             false => 1,
         };
+        // A 3d surface's chain runs until its depth too is one slice. The
+        // view names its level's slices, not the surface's depth; a surface
+        // whose level holds that many is at least that many times two to
+        // the level deep, which is all the chain asks of the depth.
+        let (dim, slices) = if kind == r::SQ_RSRC_IMG_3D {
+            (Dim::D3, (base_layer + layers) << level)
+        } else {
+            (Dim::D2, base_layer + layers)
+        };
         let surface = Surface {
             tiling,
-            dim: Dim::D2,
+            dim,
             bpe: format.bytes() as u32,
             samples: 1,
             width,
             height,
-            layers: base_layer + layers,
+            layers: slices,
             levels,
         };
         let layout = layout(surface)
