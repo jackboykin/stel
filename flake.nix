@@ -155,7 +155,13 @@
         pkgs.clang-tools
         # lake, at the Lean toolchain proofs/lean-toolchain names.
         pkgs.elan
-        pkgs.deqp-runner
+        # The card is a model: a case run twice runs the same, so a group with
+        # a failure is not run again to look for flakes. The runner's own tests
+        # wait for a flake to be found, so they are not run.
+        (pkgs.deqp-runner.overrideAttrs (o: {
+          patches = (o.patches or []) ++ [./tools/cts/deqp-runner-once.patch];
+          doCheck = false;
+        }))
       ];
       # scripts/gate.sh enters this shell unless it is already inside it.
       STEL_SHELL = "1";

@@ -1,0 +1,30 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -577,7 +577,7 @@
+         caselist.sort_by(|x, y| x.name().cmp(y.name()));
+ 
+         caselist_state.run_id += 1;
+-        let mut results = self.run(caselist_state, caselist.as_slice())?;
++        let results = self.run(caselist_state, caselist.as_slice())?;
+         // If we made no more progress on the whole caselist,
+         // then dEQP doesn't know about some of our tests and they'll report Missing.
+         if results.is_empty() {
+@@ -586,18 +586,6 @@
+             );
+         }
+ 
+-        // If any results came back with an unexpected failure, run the caselist again
+-        // to see if we get the same results, and mark any changing results as flaky tests.
+-        if results.iter().any(|x| !x.status.is_success()) {
+-            caselist_state.run_id += 1;
+-            let retest_results = self.run(caselist_state, caselist.as_slice())?;
+-            for pair in results.iter_mut().zip(retest_results.iter()) {
+-                if pair.0.status != pair.1.status {
+-                    pair.0.status = RunnerStatus::Flake;
+-                }
+-            }
+-        }
+-
+         Ok(results)
+     }
+ 
