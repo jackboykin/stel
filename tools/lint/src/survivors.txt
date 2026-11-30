@@ -156,17 +156,12 @@
 1 core/src/nbif/v6_3_1.rs: replace | with & in enable_pci_memory_and_master
 2 core/src/nbif/v6_3_1.rs: replace | with & in set_bus_master
 1 core/src/platform.rs: replace + with * in DmaBuf::zero
-1 core/src/platform.rs: replace + with - in in_window
-1 core/src/platform.rs: replace << with >> in point_index
 1 core/src/platform.rs: replace == with != in DmaBuf::is_empty
-1 core/src/platform.rs: replace >> with << in point_index
 1 core/src/platform.rs: replace DmaBuf::check_span -> Result<(), Error> with Ok(())
 1 core/src/platform.rs: replace DmaBuf::is_empty -> bool with false
 1 core/src/platform.rs: replace DmaBuf::is_empty -> bool with true
 1 core/src/platform.rs: replace DmaBuf::zero -> Result<(), Error> with Ok(())
 1 core/src/platform.rs: replace flush_mmio_read with ()
-1 core/src/platform.rs: replace in_window -> bool with true
-1 core/src/platform.rs: replace point_index with ()
 1 core/src/platform.rs: replace || with && in DmaBuf::check_span
 1 core/src/platform.rs: replace || with && in DmaBuf::is_empty
 1 core/src/pm4.rs: replace % with / in Ring::submit

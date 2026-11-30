@@ -135,10 +135,6 @@ impl Platform for Kp {
         Self::io("pci config write", offset, r)
     }
 
-    fn mmio_size(&self) -> usize {
-        self.bars.regs.len()
-    }
-
     fn mmio_read32(&self, at: RegAt) -> u32 {
         IrqIo::mmio_read32(&self.bars, at)
     }

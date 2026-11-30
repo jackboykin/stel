@@ -1,6 +1,5 @@
 use core::{fmt, ptr};
 
-use super::discovery_defs::{MM_DATA, MM_INDEX, MM_INDEX_HI};
 use super::error::{Error, ErrorKind};
 use super::mem::VramAt;
 use super::reg::{Field, RegAt};
@@ -194,7 +193,6 @@ pub trait Platform {
     fn pci_write_u16(&self, offset: u16, val: u16) -> Result<(), Error>;
     fn pci_write_u32(&self, offset: u16, val: u32) -> Result<(), Error>;
 
-    fn mmio_size(&self) -> usize;
     fn mmio_read32(&self, at: RegAt) -> u32;
     fn mmio_write32(&self, at: RegAt, val: u32);
 
@@ -260,34 +258,14 @@ pub fn ring_doorbell<P: Platform>(p: &P, dword_index: u32, val: u64) {
     p.doorbell_write64(dword_index, val, Barrier(()));
 }
 
-/// Read a 32-bit GPU register, through the index and data pair if it lies
-/// past the mapped BAR5 window.
+/// A register past the bar reads all ones and takes no write, as on a card
+/// that has gone.
 pub fn rreg32<P: Platform>(p: &P, at: RegAt) -> u32 {
-    if in_window(p, at) {
-        p.mmio_read32(at)
-    } else {
-        point_index(p, at);
-        p.mmio_read32(MM_DATA)
-    }
+    p.mmio_read32(at)
 }
 
 pub fn wreg32<P: Platform>(p: &P, at: RegAt, val: u32) {
-    if in_window(p, at) {
-        p.mmio_write32(at, val);
-    } else {
-        point_index(p, at);
-        p.mmio_write32(MM_DATA, val);
-    }
-}
-
-fn in_window<P: Platform>(p: &P, at: RegAt) -> bool {
-    (at.dword() as usize).saturating_mul(4) + 4 <= p.mmio_size()
-}
-
-fn point_index<P: Platform>(p: &P, at: RegAt) {
-    let byte_addr = (at.dword() as u64) << 2;
-    p.mmio_write32(MM_INDEX, byte_addr as u32);
-    p.mmio_write32(MM_INDEX_HI, (byte_addr >> 32) as u32);
+    p.mmio_write32(at, val);
 }
 
 /// Read a 32-bit GPU register solely to flush prior posted PCIe MMIO writes.

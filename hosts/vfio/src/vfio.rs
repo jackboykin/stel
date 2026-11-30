@@ -310,10 +310,6 @@ impl Platform for VfioPlatform {
         Ok(())
     }
 
-    fn mmio_size(&self) -> usize {
-        self.mmio_bar.bar.len()
-    }
-
     fn mmio_read32(&self, at: RegAt) -> u32 {
         self.mmio_bar.bar.read32(u64::from(at.dword()) << 2)
     }

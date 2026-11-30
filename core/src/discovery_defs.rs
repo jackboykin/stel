@@ -6,7 +6,6 @@
 //! - `drivers/gpu/drm/amd/amdgpu/amdgpu_discovery.h`
 //! - `drivers/gpu/drm/amd/include/soc15_hw_ip.h`
 //! - `drivers/gpu/drm/amd/amdgpu/amdgpu_discovery.c`
-//! - `drivers/gpu/drm/amd/include/asic_reg/bif/bif_4_1_d.h`
 //!
 //! Upstream's copyright and license notice is in `NOTICE`.
 
@@ -45,10 +44,6 @@ pub const MMMP0_SMN_C2PMSG_33: RegAt = RegAt::extracted(0x00016061);
 pub const MMDRIVER_SCRATCH_0: RegAt = RegAt::extracted(0x00000094);
 pub const MMDRIVER_SCRATCH_1: RegAt = RegAt::extracted(0x00000095);
 pub const MMDRIVER_SCRATCH_2: RegAt = RegAt::extracted(0x00000096);
-
-pub const MM_INDEX: RegAt = RegAt::extracted(0x00000000);
-pub const MM_INDEX_HI: RegAt = RegAt::extracted(0x00000006);
-pub const MM_DATA: RegAt = RegAt::extracted(0x00000001);
 
 pub const BINARY_HDR_SIZE: usize = 60;
 pub const BINARY_HDR_BINARY_SIGNATURE: usize = 0;

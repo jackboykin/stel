@@ -57,24 +57,6 @@
             "mmDRIVER_SCRATCH_1",
             "mmDRIVER_SCRATCH_2"
           ]
-        },
-        {
-          "header": "drivers/gpu/drm/amd/include/asic_reg/bif/bif_4_1_d.h",
-          "type": "RegAt",
-          "names": [
-            {
-              "c": "mmMM_INDEX",
-              "rust": "MM_INDEX"
-            },
-            {
-              "c": "mmMM_INDEX_HI",
-              "rust": "MM_INDEX_HI"
-            },
-            {
-              "c": "mmMM_DATA",
-              "rust": "MM_DATA"
-            }
-          ]
         }
       ],
       "c_structs": [

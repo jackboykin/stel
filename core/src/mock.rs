@@ -1174,10 +1174,6 @@ impl Platform for MockPlatform {
         Ok(())
     }
 
-    fn mmio_size(&self) -> usize {
-        512 * 1024
-    }
-
     fn mmio_read32(&self, at: RegAt) -> u32 {
         let dword_offset = at.dword();
         let mut st = self.state.borrow_mut();
