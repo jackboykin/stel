@@ -80,6 +80,7 @@ const MOCK_FW_RESERVE_EXT_BYTES: u64 = 4 * 1024 * 1024;
 
 pub const NAVI48_DISCOVERY: &[u8] = include_bytes!("../testdata/navi48-discovery.bin");
 pub const NAVI48_VBIOS: &[u8] = include_bytes!("../testdata/navi48-vbios.bin");
+pub const XFA240_EDID: &[u8] = include_bytes!("../testdata/xfa240-edid.bin");
 const MOCK_ROM_OFFSET: u32 = 2;
 
 pub const DMU_LIT: &str = include_str!("../testdata/navi48-dmu-lit.txt");

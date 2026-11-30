@@ -111,6 +111,27 @@ fn report_sink(dev: &mut Device<VfioPlatform>, connector: usize) -> Result<(), E
     for block in edid[..len].chunks(edid::BLOCK) {
         println!("    {}", hex(block));
     }
+    stel_core::edid::modes(&edid[..len], |m| {
+        let t = m.timing;
+        let millihertz =
+            u64::from(t.pixel_clock_hz) * 1000 / (u64::from(t.h.total) * u64::from(t.v.total));
+        println!(
+            "  mode {}x{} at {}.{:03} Hz, {} kHz pixel clock",
+            t.h.active,
+            t.v.active,
+            millihertz / 1000,
+            millihertz % 1000,
+            t.pixel_clock_hz / 1000,
+        );
+    });
+    if let Some(r) = stel_core::edid::range(&edid[..len]) {
+        println!(
+            "  refresh from {} to {} Hz, pixel clock to {} MHz",
+            r.min_hz,
+            r.max_hz,
+            r.max_clock_hz / 1_000_000
+        );
+    }
     Ok(())
 }
 

@@ -1,6 +1,7 @@
 pub mod bits;
 pub mod device;
 pub mod discovery;
+pub mod edid;
 #[rustfmt::skip]
 pub mod discovery_defs;
 pub mod error;

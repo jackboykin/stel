@@ -1,7 +1,6 @@
+pub use super::super::edid::BLOCK;
 use super::super::error::{Error, ErrorKind};
 use super::aux::{self, Channel, Step};
-
-pub const BLOCK: usize = 128;
 
 const EDID: u8 = 0x50;
 const SEGMENT: u8 = 0x30;
