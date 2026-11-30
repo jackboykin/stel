@@ -5,7 +5,7 @@ use super::dcn::v4_1_0::{self as dcn4, Scan};
 use super::discovery::discover_device;
 use super::discovery_defs::{
     DISCOVERY_TMR_OFFSET, GC_HWID, MMHUB_HWID, MP0_HWID, MP1_HWID, NBIF_HWID, OSSSYS_HWID,
-    SDMA0_HWID, SDMA1_HWID,
+    SDMA0_HWID, SDMA1_HWID, SMUIO_HWID,
 };
 use super::error::{Error, ErrorKind};
 use super::fw::{GfxRs64Image, ImuImage, MesImage, PspPackage, RlcImage, SdmaImage, SmcImage};
@@ -32,6 +32,7 @@ use super::psp::gfx_if_defs::{
 };
 use super::psp::v14_0::{self as psp14, PspContext};
 use super::smu::v14_0_2::{self as smu14, SmuMetrics, SmuState};
+use super::vbios::{self, Vbios};
 use super::vm::{AddressSpace, MemType, PasidMap};
 
 /// Blocks `unmap_and_free` frees per suspend of the queues; a larger free
@@ -763,6 +764,7 @@ impl<P: Platform> Device<P> {
         }
 
         nbif6::init(&self.platform, &self.props.ips)?;
+        read_connectors(&self.platform, staging, &mut self.props)?;
         self.hdp = Hdp::find(&self.props.ips)?;
         self.gmc =
             gmc12::probe_aperture(&self.platform, &self.props.ips, self.props.vram_size_bytes)?;
@@ -907,6 +909,18 @@ fn discover_into<P: Platform>(
     discover_device(p, buf, props)
 }
 
+#[inline(never)]
+fn read_connectors<P: Platform>(
+    p: &P,
+    staging: &mut DmaBuf,
+    props: &mut DeviceProps,
+) -> Result<(), Error> {
+    // SAFETY: host staging buffer is exclusively owned here.
+    let buf = unsafe { staging.as_mut_slice(vbios::MAX_BYTES)? };
+    let vbios = Vbios::read(p, &props.ips, buf)?;
+    dcn4::connectors(&props.ips, &vbios, &mut props.connectors)
+}
+
 fn check_supported_device(props: &DeviceProps) -> Result<(), Error> {
     // Kicker SKUs require `*_k_*.bin` firmware names (`amdgpu_ucode.c:33-36`).
     // Refuse them explicitly rather than silently loading the wrong blob.
@@ -939,6 +953,7 @@ fn check_supported_device(props: &DeviceProps) -> Result<(), Error> {
     check(MMHUB_HWID, 4, 1)?;
     check(NBIF_HWID, 6, 3)?;
     check(OSSSYS_HWID, 7, 0)?;
+    check(SMUIO_HWID, 14, 0)?;
     Ok(())
 }
 

@@ -1,4 +1,4 @@
-//! NBIF 6.3.1 registers for doorbell aperture, HDP remap, SMN indirect access, and PCIe setup.
+//! NBIF 6.3.1 registers for doorbell aperture, HDP remap, SMN indirect access, PCIe setup, and where the rom holds the vbios.
 //!
 //! Generated mechanically from Linux v7.3 (c03c1a14507dfaf8b856c2608f9ac216021fc222).
 //! Source headers:
@@ -28,6 +28,7 @@ pub(crate) const RCC_DEV0_EPF0_RCC_DOORBELL_APER_EN: Reg = Reg::extracted(2, 0x0
 pub(crate) const GDC_S2A0_S2A_DOORBELL_ENTRY_0_CTRL: Reg = Reg::extracted(2, 0x01cb);
 pub(crate) const GDC_S2A0_S2A_DOORBELL_ENTRY_1_CTRL: Reg = Reg::extracted(2, 0x01cc);
 pub(crate) const GDC_S2A0_S2A_DOORBELL_ENTRY_3_CTRL: Reg = Reg::extracted(2, 0x01ce);
+pub(crate) const REGS_ROM_OFFSET_CTRL: Reg = Reg::extracted(5, 0xcc23);
 
 pub(crate) const BIF_BX0_BIF_FB_EN_FB_READ_EN: Field = Field::extracted(0, 0x00000001);
 pub(crate) const BIF_BX0_BIF_FB_EN_FB_WRITE_EN: Field = Field::extracted(1, 0x00000002);
@@ -49,6 +50,7 @@ pub(crate) const GDC_S2A0_S2A_DOORBELL_ENTRY_1_CTRL_S2A_DOORBELL_PORT1_AWADDR_31
 pub(crate) const GDC_S2A0_S2A_DOORBELL_ENTRY_3_CTRL_S2A_DOORBELL_PORT3_ENABLE: Field = Field::extracted(0, 0x00000001);
 pub(crate) const GDC_S2A0_S2A_DOORBELL_ENTRY_3_CTRL_S2A_DOORBELL_PORT3_AWID: Field = Field::extracted(1, 0x0000003e);
 pub(crate) const GDC_S2A0_S2A_DOORBELL_ENTRY_3_CTRL_S2A_DOORBELL_PORT3_AWADDR_31_28_VALUE: Field = Field::extracted(28, 0xf0000000);
+pub(crate) const REGS_ROM_OFFSET_CTRL_ROM_OFFSET: Field = Field::extracted(0, 0x0000007f);
 
 pub(crate) const AMDGPU_NAVI10_DOORBELL_KIQ: u32 = 0x00000000;
 pub(crate) const AMDGPU_NAVI10_DOORBELL_GFX_RING0: u32 = 0x0000008b;

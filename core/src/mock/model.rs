@@ -67,9 +67,9 @@ use super::super::vm_defs::{
     AMDGPU_PTE_VALID, AMDGPU_PTE_WRITEABLE,
 };
 use super::{
-    BASE_DMU, BASE_GC, BASE_MMHUB, BASE_MP0, BASE_MP1, BASE_NBIF, MOCK_FB_OFFSET,
+    BASE_DMU, BASE_GC, BASE_MMHUB, BASE_MP0, BASE_MP1, BASE_NBIF, BASE_SMUIO, MOCK_FB_OFFSET,
     MOCK_FW_RESERVE_BYTES, MOCK_FW_RESERVE_EXT_BYTES, MOCK_MC_BASE, MOCK_METRICS_COUNTER,
-    MOCK_VRAM_BYTES, MappedUserQueue, OracleState, What,
+    MOCK_ROM_OFFSET, MOCK_VRAM_BYTES, MappedUserQueue, NAVI48_VBIOS, OracleState, What, smuio,
 };
 
 impl OracleState {
@@ -173,6 +173,18 @@ impl OracleState {
             || addr == reg_addr!(BASE_GC, gh::GCVM_L2_PROTECTION_FAULT_STATUS_LO32)
     }
 
+    pub(super) fn rom_read(&mut self, at: u32) -> Option<u32> {
+        if at != reg_addr!(BASE_SMUIO, smuio::ROM_DATA) {
+            return None;
+        }
+        let from = (self.rom_at as usize).wrapping_sub((MOCK_ROM_OFFSET as usize) << 17);
+        let word = (from.checked_add(4))
+            .and_then(|end| NAVI48_VBIOS.get(from..end))
+            .map_or(u32::MAX, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+        self.rom_at = self.rom_at.wrapping_add(4);
+        Some(word)
+    }
+
     pub(super) fn handle_mmio_write(&mut self, addr: u32, val: u32) {
         if self.reset_sleep_remaining_ms > 0 {
             self.reset_mmio_violated = true;
@@ -229,6 +241,10 @@ impl OracleState {
             }
         }
 
+        if addr == reg_addr!(BASE_SMUIO, smuio::ROM_INDEX) {
+            self.rom_at = val;
+        }
+
         if addr == reg_addr!(BASE_NBIF, nbif::BIF_BX_PF0_HDP_MEM_COHERENCY_FLUSH_CNTL) {
             self.staging.flush();
             return;
@@ -246,6 +262,8 @@ impl OracleState {
                     }
                 }
                 u32::from(self.smu_interrupts_ready)
+            } else if val == reg_addr!(BASE_NBIF, nbif::REGS_ROM_OFFSET_CTRL) << 2 {
+                MOCK_ROM_OFFSET
             } else {
                 0
             };

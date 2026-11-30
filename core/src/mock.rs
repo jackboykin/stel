@@ -16,6 +16,7 @@ use super::platform::{Barrier, DmaBuf, LogLevel, Platform};
 use super::psp::gfx_if_defs::MBOX_READY_FLAG;
 use super::psp::v14_0_regs as psp_r;
 use super::reg::{Reg, RegAt};
+use super::smuio::v14_0_2_regs as smuio;
 use super::vm_defs::{AMDGPU_PTE_READABLE, AMDGPU_PTE_VALID, AMDGPU_PTE_WRITEABLE};
 
 /// A register's address on the mock's card, settled as the mock is built:
@@ -76,6 +77,8 @@ const MOCK_FW_RESERVE_BYTES: u64 = 34 * 1024 * 1024;
 const MOCK_FW_RESERVE_EXT_BYTES: u64 = 4 * 1024 * 1024;
 
 pub const NAVI48_DISCOVERY: &[u8] = include_bytes!("../testdata/navi48-discovery.bin");
+pub const NAVI48_VBIOS: &[u8] = include_bytes!("../testdata/navi48-vbios.bin");
+const MOCK_ROM_OFFSET: u32 = 2;
 
 pub const DMU_LIT: &str = include_str!("../testdata/navi48-dmu-lit.txt");
 pub const DMU_PHANTOM: &str = include_str!("../testdata/navi48-dmu-phantom.txt");
@@ -88,7 +91,15 @@ const BASE_MP0: &[u32] = &[0x0001_6000, 0x0001_6200, 0x0001_ce00, 0x00dc_0000];
 const BASE_MP1: &[u32] = BASE_MP0;
 const BASE_GC: &[u32] = &[0x0000_1260, 0x0000_a000, 0x0001_c000, 0x0240_2c00];
 const BASE_MMHUB: &[u32] = &[0x0001_a000, 0x0240_8800];
-const BASE_NBIF: &[u32] = &[0x0000_0000, 0x0000_0014, 0x0000_0d20, 0x0001_0400];
+const BASE_NBIF: &[u32] = &[
+    0x0000_0000,
+    0x0000_0014,
+    0x0000_0d20,
+    0x0001_0400,
+    0x0241_b000,
+    0x0404_0000,
+];
+const BASE_SMUIO: &[u32] = &[0x0001_6800, 0x0001_6a00, 0x0240_1000, 0x0344_0000];
 const BASE_OSSSYS: &[u32] = &[0x0000_10a0, 0x0240_a000];
 const BASE_DMU: &[u32] = &[0x0000_0012, 0x0000_00c0, 0x0000_34c0, 0x0000_9000];
 
@@ -127,6 +138,7 @@ struct OracleState {
     smu_fw_loaded: bool,
     smu_interrupts_ready: bool,
     smu_fw_ready_polls: u32,
+    rom_at: u32,
     rlc_autoload_triggered: bool,
     rlc_autoloaded: bool,
     gc_touched_before_autoload: bool,
@@ -292,6 +304,7 @@ impl Default for OracleState {
             smu_fw_loaded: false,
             smu_interrupts_ready: false,
             smu_fw_ready_polls: 0,
+            rom_at: 0,
             rlc_autoload_triggered: false,
             rlc_autoloaded: false,
             gc_touched_before_autoload: false,
@@ -1189,6 +1202,9 @@ impl Platform for MockPlatform {
             st.gc_touched_before_autoload = true;
         }
         if let Some(word) = st.scan_read(dword_offset) {
+            return word;
+        }
+        if let Some(word) = st.rom_read(dword_offset) {
             return word;
         }
         *st.regs.get(&dword_offset).unwrap_or(&0)

@@ -224,6 +224,35 @@ pub struct Display {
     pub vsync_low: bool,
 }
 
+pub const MAX_CONNECTORS: usize = 7;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ConnectorKind {
+    DisplayPort,
+    HdmiA,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
+pub struct Connector {
+    pub max_mhz: u32,
+    pub kind: ConnectorKind,
+    pub phy: u8,
+    pub hpd: u8,
+    pub aux: u8,
+}
+
+impl Connector {
+    const NONE: Self = Self {
+        max_mhz: 0,
+        kind: ConnectorKind::DisplayPort,
+        phy: 0,
+        hpd: 0,
+        aux: 0,
+    };
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 #[repr(C)]
 pub struct ClockRange {
@@ -257,11 +286,12 @@ pub struct DeviceProps {
     pub smu_version: u32,
     pub mes_sched_version: u32,
     pub mes_kiq_version: u32,
+    pub connectors: List<Connector, MAX_CONNECTORS>,
     pub vendor_id: u16,
     pub device_id: u16,
     pub revision_id: u8,
     pub isa: IsaCaps,
-    pub pad: [u8; 5],
+    pub pad: [u8; 1],
 }
 
 /// Each size is the sum of its fields, so none has room for padding.
@@ -276,6 +306,8 @@ const _: () = {
     assert!(size_of::<Axis>() == 4 * 2);
     assert!(size_of::<Timing>() == 4 + 2 * size_of::<Axis>());
     assert!(size_of::<Display>() == size_of::<Surface>() + size_of::<Timing>() + 4);
+    assert!(size_of::<Connector>() == 4 + 4);
+    assert!(size_of::<List<Connector, MAX_CONNECTORS>>() == 8 * MAX_CONNECTORS + 4);
     assert!(size_of::<ClockRange>() == 2 + 2);
     assert!(size_of::<ClockCaps>() == 4 * size_of::<ClockRange>() + 8);
     assert!(
@@ -286,11 +318,12 @@ const _: () = {
                 + size_of::<IpTable>()
                 + size_of::<GcTopology>()
                 + 4 * 4
+                + size_of::<List<Connector, MAX_CONNECTORS>>()
                 + 2
                 + 2
                 + 1
                 + size_of::<IsaCaps>()
-                + 5
+                + 1
     );
 };
 
@@ -383,7 +416,8 @@ impl DeviceProps {
             smu_version: 0,
             mes_sched_version: 0,
             mes_kiq_version: 0,
-            pad: [0; 5],
+            connectors: List::new(Connector::NONE),
+            pad: [0; 1],
         }
     }
 }

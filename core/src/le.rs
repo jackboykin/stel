@@ -28,6 +28,18 @@ impl<'a> Le<'a> {
         })
     }
 
+    pub(crate) const fn len(&self) -> usize {
+        self.buf.len()
+    }
+
+    pub(crate) fn part(&self, off: usize, len: usize) -> Result<Self, Error> {
+        Ok(Self {
+            buf: self.bytes(off, len)?,
+            at: self.at.saturating_add(off),
+            kind: self.kind,
+        })
+    }
+
     pub(crate) fn bytes(&self, off: usize, len: usize) -> Result<&'a [u8], Error> {
         off.checked_add(len)
             .and_then(|end| self.buf.get(off..end))

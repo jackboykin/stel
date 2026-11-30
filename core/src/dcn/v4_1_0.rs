@@ -1,5 +1,6 @@
-//! DCN 4.1.0: the block's register bus guarded, the display the firmware
-//! lit read back, its pipe flipped, and its scan watched.
+//! DCN 4.1.0: the block's register bus guarded, the board's connectors
+//! placed on the block, the display the firmware lit read back, its pipe
+//! flipped, and its scan watched.
 //!
 //! Linux v7.3's `gmc_v12_0_get_vbios_fb_size()` returns 0 on Navi 48, so
 //! amdgpu does not reserve the firmware's surface there. We read the display
@@ -20,12 +21,14 @@
 use core::num::{NonZeroU32, NonZeroU64};
 
 use super::super::discovery_defs::DMU_HWID;
-use super::super::error::Error;
+use super::super::error::{Error, ErrorKind};
 use super::super::ih::v7_0::{IrqEvent, IrqIo};
 use super::super::ih::v7_0_regs::SOC15_IH_CLIENTID_DCE;
+use super::super::list::List;
 use super::super::platform::{Platform, field_get, field_set, rreg32, wreg32};
-use super::super::props::{Axis, Display, IpTable, Surface, Timing};
+use super::super::props::{Axis, Connector, Display, IpTable, MAX_CONNECTORS, Surface, Timing};
 use super::super::reg::{Field, Reg, RegAt};
+use super::super::vbios::{Path, Pin, Vbios};
 use super::v4_1_0_regs as r;
 
 #[derive(Clone, Copy)]
@@ -196,6 +199,57 @@ pub(crate) fn guard_bus<P: Platform>(p: &P, ips: &IpTable) {
     // A bit for each client that is not to be timed out: none.
     wreg32(p, off, 0);
     wreg32(p, off_2, 0);
+}
+
+const HPD_PINS: [Field; HPD.instances as usize] = [
+    r::DC_GPIO_HPD_A_DC_GPIO_HPD1_A,
+    r::DC_GPIO_HPD_A_DC_GPIO_HPD2_A,
+    r::DC_GPIO_HPD_A_DC_GPIO_HPD3_A,
+    r::DC_GPIO_HPD_A_DC_GPIO_HPD4_A,
+];
+const DDC_PINS: [Reg; 4] = [
+    r::DC_GPIO_DDC1_A,
+    r::DC_GPIO_DDC2_A,
+    r::DC_GPIO_DDC3_A,
+    r::DC_GPIO_DDC4_A,
+];
+
+pub(crate) fn connectors(
+    ips: &IpTable,
+    vbios: &Vbios<'_>,
+    out: &mut List<Connector, MAX_CONNECTORS>,
+) -> Result<(), Error> {
+    let at = |reg| Ok(ips.reg_offset(DMU_HWID, reg)?.dword());
+    let hpd_at = at(r::DC_GPIO_HPD_A)?;
+    let mut ddc_at = [0; DDC_PINS.len()];
+    for (at_, reg) in ddc_at.iter_mut().zip(DDC_PINS) {
+        *at_ = at(reg)?;
+    }
+    out.clear();
+    vbios.paths(|path: Path| {
+        let nowhere = |what| ErrorKind::VbiosInvalid.at(what, path.phy, 0u8);
+        let hpd = path.hpd.and_then(|Pin { dword, bit }| {
+            let pin = |field: &Field| u32::from(bit) == field.shift();
+            HPD_PINS.iter().position(pin).filter(|_| dword == hpd_at)
+        });
+        let ddc = path
+            .ddc
+            .and_then(|pin| ddc_at.iter().position(|&at| at == pin.dword));
+        let connector = Connector {
+            max_mhz: path.max_mhz,
+            kind: path.kind,
+            phy: DIG
+                .index(path.phy.into())
+                .ok_or(nowhere("connector's phy on the display block"))?,
+            hpd: hpd.ok_or(nowhere("connector's hot plug pin on the display block"))? as u8,
+            aux: ddc.ok_or(nowhere("connector's ddc pins on the display block"))? as u8,
+        };
+        if out.push(connector) {
+            Ok(())
+        } else {
+            Err(nowhere("connectors kept from the vbios"))
+        }
+    })
 }
 
 /// Pipe `pipe`'s copy of pipe 0's `reg`.
@@ -749,12 +803,89 @@ mod tests {
     use super::super::super::mem::VramAt;
     use super::super::super::mock::{
         DMU_LIT, DMU_PHANTOM, DMU_WIPED, MOCK_MC_BASE, MOCK_VRAM_BYTES, MockPlatform,
-        NAVI48_DISCOVERY,
+        NAVI48_DISCOVERY, NAVI48_VBIOS,
     };
+    use super::super::super::props::ConnectorKind::{DisplayPort, HdmiA};
     use super::super::super::props::DeviceProps;
     use super::*;
 
     const VRAM: u64 = MOCK_VRAM_BYTES as u64;
+
+    fn connectors_of(image: &[u8]) -> Result<std::vec::Vec<Connector>, Error> {
+        let mut props = DeviceProps::new();
+        parse_discovery_binary(NAVI48_DISCOVERY, &mut props).expect("navi 48's table parses");
+        let vbios = Vbios::new(image).expect("the image is whole");
+        connectors(&props.ips, &vbios, &mut props.connectors)?;
+        Ok(props.connectors.as_slice().to_vec())
+    }
+
+    #[test]
+    fn a_navi_48s_connectors_are_placed_on_its_display_block() {
+        let connector = |kind, phy, hpd, aux, max_mhz| Connector {
+            max_mhz,
+            kind,
+            phy,
+            hpd,
+            aux,
+        };
+        assert_eq!(
+            connectors_of(NAVI48_VBIOS).expect("the block has a place for each"),
+            [
+                connector(DisplayPort, 0, 0, 2, 13500),
+                connector(DisplayPort, 1, 1, 1, 13500),
+                connector(DisplayPort, 2, 2, 0, 13500),
+                connector(HdmiA, 3, 3, 3, 12000),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_display_a_navi_48s_firmware_lit_is_on_a_connector_its_vbios_names() {
+        let dumped = |name: &str| {
+            let word = DMU_LIT.lines().find_map(|line| {
+                let mut words = line.split_whitespace().skip(2);
+                (words.next()? == name).then(|| words.next())?
+            });
+            u32::from_str_radix(word.expect("the dump has the register"), 16).unwrap()
+        };
+        let lit: std::vec::Vec<(u8, u8)> = (0..DIG.instances)
+            .filter(|be| {
+                let en = dumped(&std::format!("regDIG{be}_DIG_BE_EN_CNTL"));
+                field_get(en, r::DIG0_DIG_BE_EN_CNTL_DIG_BE_ENABLE) != 0
+            })
+            .map(|be| {
+                let cntl = dumped(&std::format!("regDIG{be}_DIG_BE_CNTL"));
+                (
+                    be,
+                    field_get(cntl, r::DIG0_DIG_BE_CNTL_DIG_HPD_SELECT) as u8,
+                )
+            })
+            .collect();
+        assert_eq!(lit, [(2, 2)]);
+        let named: std::vec::Vec<(u8, u8)> = connectors_of(NAVI48_VBIOS)
+            .unwrap()
+            .iter()
+            .filter(|c| c.kind == DisplayPort)
+            .map(|c| (c.phy, c.hpd))
+            .collect();
+        assert!(named.contains(&lit[0]), "{named:?}");
+    }
+
+    #[test]
+    fn a_connector_whose_pin_the_block_does_not_have_is_refused() {
+        let word =
+            |image: &[u8], at: usize| usize::from(u16::from_le_bytes([image[at], image[at + 1]]));
+        let tables = word(NAVI48_VBIOS, word(NAVI48_VBIOS, 0x48) + 32);
+        let first_pin = word(NAVI48_VBIOS, tables + 28) + 4;
+        for (at, turned) in [(first_pin, 0xb6), (first_pin + 4, 1)] {
+            let mut image = NAVI48_VBIOS.to_vec();
+            image[at] = turned;
+            let sum = image.iter().fold(0u8, |sum, &b| sum.wrapping_add(b));
+            image[0x21] = image[0x21].wrapping_sub(sum);
+            let refused = connectors_of(&image).err().map(|e| e.kind);
+            assert_eq!(refused, Some(ErrorKind::VbiosInvalid), "byte {at:#x}");
+        }
+    }
 
     fn card_as(read: &str) -> MockPlatform {
         let card = MockPlatform::new(false, false);

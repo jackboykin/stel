@@ -22,7 +22,7 @@ use super::mock::{
 };
 use super::platform::{Bar, Platform};
 use super::pm4::{GFX_RING_BYTES, HANG_MS, Pm4Builder, Ring};
-use super::props::{DeviceProps, IpVersion};
+use super::props::{ConnectorKind, DeviceProps, IpVersion};
 use super::psp::gfx_if_defs::{
     GFX_FW_TYPE_CP_MES, GFX_FW_TYPE_CP_MES_KIQ, GFX_FW_TYPE_IMU_D, GFX_FW_TYPE_IMU_I,
     GFX_FW_TYPE_MES_KIQ_STACK, GFX_FW_TYPE_MES_STACK, GFX_FW_TYPE_REG_LIST,
@@ -675,8 +675,25 @@ fn bring_up_and_shutdown_write_the_recorded_sequence() {
         });
         (text.lines().count(), sum)
     };
-    assert_eq!(run(false), (1274, 0x1fc2_8679_a9bf_8648), "cold");
-    assert_eq!(run(true), (1294, 0xa92b_7a95_c3d5_5b41), "warm");
+    assert_eq!(run(false), (1276, 0xf87b_4907_e206_abb8), "cold");
+    assert_eq!(run(true), (1296, 0x44fe_235a_49fd_a7a1), "warm");
+}
+
+#[test]
+fn bring_up_reads_how_the_board_is_wired_from_its_rom() {
+    let dev = Device::bring_up(MockPlatform::new(false, true)).expect("bring-up");
+    let found: Vec<_> = (dev.props().connectors.as_slice().iter())
+        .map(|c| (c.kind, c.phy, c.hpd, c.aux, c.max_mhz))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (ConnectorKind::DisplayPort, 0, 0, 2, 13500),
+            (ConnectorKind::DisplayPort, 1, 1, 1, 13500),
+            (ConnectorKind::DisplayPort, 2, 2, 0, 13500),
+            (ConnectorKind::HdmiA, 3, 3, 3, 12000),
+        ]
+    );
 }
 
 #[test]

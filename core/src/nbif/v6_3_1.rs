@@ -31,6 +31,7 @@ use super::v6_3_1_regs::{
     GDC_S2A0_S2A_DOORBELL_ENTRY_3_CTRL_S2A_DOORBELL_PORT3_ENABLE,
     KFD_MMIO_REMAP_HDP_REG_FLUSH_CNTL, RCC_DEV0_EPF0_RCC_DOORBELL_APER_EN,
     RCC_STRAP0_RCC_DEV0_EPF0_STRAP0, RCC_STRAP0_RCC_DEV0_EPF0_STRAP0_STRAP_ATI_REV_ID_DEV0_F0,
+    REGS_ROM_OFFSET_CTRL, REGS_ROM_OFFSET_CTRL_ROM_OFFSET,
 };
 
 const PCI_COMMAND: u16 = 0x04;
@@ -224,6 +225,18 @@ pub(crate) fn read_rev_id<P: Platform>(p: &P, ips: &IpTable) -> Result<u8, Error
         val,
         RCC_STRAP0_RCC_DEV0_EPF0_STRAP0_STRAP_ATI_REV_ID_DEV0_F0,
     ) as u8)
+}
+
+/// Where the card's rom holds the vbios, in bytes: the register counts it in
+/// 128 KiB.
+pub(crate) fn vbios_rom_offset<P: Platform>(p: &P, ips: &IpTable) -> Result<u32, Error> {
+    let reg = ips.reg_offset(NBIF_HWID, REGS_ROM_OFFSET_CTRL)?;
+    let byte = reg
+        .dword()
+        .checked_mul(4)
+        .ok_or(ErrorKind::UnsupportedHardware.at("register's byte address", NBIF_HWID, reg))?;
+    let ctrl = rreg32_smn(p, ips, byte)?;
+    Ok(field_get(ctrl, REGS_ROM_OFFSET_CTRL_ROM_OFFSET) << 17)
 }
 
 /// Read a 32-bit SMN register via NBIF `RSMU_INDEX`/`RSMU_DATA`

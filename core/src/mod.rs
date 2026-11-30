@@ -21,6 +21,9 @@ pub mod pm4_fields;
 pub(crate) mod pm4_gcr_defs;
 pub mod props;
 pub mod reg;
+pub(crate) mod vbios;
+#[rustfmt::skip]
+pub(crate) mod vbios_defs;
 pub mod vm;
 #[rustfmt::skip]
 pub(crate) mod vm_defs;
@@ -87,6 +90,11 @@ pub(crate) mod smu {
     pub(crate) mod v14_0_2;
     #[rustfmt::skip]
     pub(crate) mod v14_0_2_defs;
+}
+
+pub(crate) mod smuio {
+    #[rustfmt::skip]
+    pub(crate) mod v14_0_2_regs;
 }
 
 #[cfg(test)]

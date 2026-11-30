@@ -168,6 +168,20 @@ fn stage_open() -> Result<(), String> {
         p.clocks.gfxclk.min_mhz,
         p.clocks.gfxclk.max_mhz,
     );
+    for c in p.connectors.as_slice() {
+        println!(
+            "open: connector {:?} on phy {} with hot plug detector {} and aux line {}, up to {} MHz",
+            c.kind,
+            (b'A' + c.phy) as char,
+            c.hpd,
+            c.aux,
+            c.max_mhz,
+        );
+    }
+    check(
+        !p.connectors.as_slice().is_empty(),
+        "no connector read from the vbios",
+    )?;
     check(p.vendor_id == 0x1002, "vendor_id != 0x1002")?;
     check(p.device_id == 0x7550, "device_id != 0x7550")?;
     check(p.gc.num_cu_total > 0, "num_cu_total == 0")?;

@@ -1,4 +1,4 @@
-//! DCN 4.1.0 display registers that guard the block's register bus, read back the display the firmware lit, flip its pipe and watch its scan, and the interrupt sources of its blanks and flips.
+//! DCN 4.1.0 display registers that guard the block's register bus, read back the display the firmware lit, flip its pipe and watch its scan, the interrupt sources of its blanks and flips, and the pin registers a vbios names a connector's hot plug and ddc lines by.
 //!
 //! Generated mechanically from Linux v7.3 (c03c1a14507dfaf8b856c2608f9ac216021fc222).
 //! Source headers:
@@ -9,6 +9,12 @@
 //! Upstream's copyright and license notice is in `NOTICE`.
 
 use super::super::reg::{Field, Reg};
+
+pub(crate) const DC_GPIO_HPD_A: Reg = Reg::extracted(2, 0x28f5);
+pub(crate) const DC_GPIO_DDC1_A: Reg = Reg::extracted(2, 0x28d1);
+pub(crate) const DC_GPIO_DDC2_A: Reg = Reg::extracted(2, 0x28d5);
+pub(crate) const DC_GPIO_DDC3_A: Reg = Reg::extracted(2, 0x28d9);
+pub(crate) const DC_GPIO_DDC4_A: Reg = Reg::extracted(2, 0x28dd);
 
 pub(crate) const RBBMIF_TIMEOUT: Reg = Reg::extracted(2, 0x017f);
 pub(crate) const RBBMIF_TIMEOUT_DIS: Reg = Reg::extracted(2, 0x0183);
@@ -97,6 +103,10 @@ pub(crate) const HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE_HIGH: Reg = Reg::extract
 pub(crate) const HUBP_INSTANCES: u8 = 4;
 pub(crate) const HUBP_INSTANCE_DWORDS: u32 = 0x00dc;
 
+pub(crate) const DC_GPIO_HPD_A_DC_GPIO_HPD1_A: Field = Field::extracted(0, 0x00000001);
+pub(crate) const DC_GPIO_HPD_A_DC_GPIO_HPD2_A: Field = Field::extracted(8, 0x00000100);
+pub(crate) const DC_GPIO_HPD_A_DC_GPIO_HPD3_A: Field = Field::extracted(16, 0x00010000);
+pub(crate) const DC_GPIO_HPD_A_DC_GPIO_HPD4_A: Field = Field::extracted(24, 0x01000000);
 pub(crate) const RBBMIF_TIMEOUT_RBBMIF_TIMEOUT_DELAY: Field = Field::extracted(0, 0x000fffff);
 pub(crate) const RBBMIF_TIMEOUT_RBBMIF_TIMEOUT_TO_REQ_HOLD: Field = Field::extracted(20, 0xfff00000);
 pub(crate) const DIG0_DIG_BE_CLK_CNTL_DIG_BE_MODE: Field = Field::extracted(0, 0x00000007);

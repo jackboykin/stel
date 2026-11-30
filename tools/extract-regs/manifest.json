@@ -449,8 +449,18 @@
         "HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT_SURFACE_FLIP_OCCURRED",
         "HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT_SURFACE_FLIP_INT_STATUS"
       ],
-      "doc": "DCN 4.1.0 display registers that guard the block's register bus, read back the display the firmware lit, flip its pipe and watch its scan, and the interrupt sources of its blanks and flips.",
+      "doc": "DCN 4.1.0 display registers that guard the block's register bus, read back the display the firmware lit, flip its pipe and watch its scan, the interrupt sources of its blanks and flips, and the pin registers a vbios names a connector's hot plug and ddc lines by.",
       "regs": [
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h",
+          "names": [
+            "regDC_GPIO_HPD_A",
+            "regDC_GPIO_DDC1_A",
+            "regDC_GPIO_DDC2_A",
+            "regDC_GPIO_DDC3_A",
+            "regDC_GPIO_DDC4_A"
+          ]
+        },
         {
           "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h",
           "names": [
@@ -581,6 +591,10 @@
         {
           "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_sh_mask.h",
           "names": [
+            "DC_GPIO_HPD_A__DC_GPIO_HPD1_A",
+            "DC_GPIO_HPD_A__DC_GPIO_HPD2_A",
+            "DC_GPIO_HPD_A__DC_GPIO_HPD3_A",
+            "DC_GPIO_HPD_A__DC_GPIO_HPD4_A",
             "RBBMIF_TIMEOUT__RBBMIF_TIMEOUT_DELAY",
             "RBBMIF_TIMEOUT__RBBMIF_TIMEOUT_TO_REQ_HOLD",
             "DIG0_DIG_BE_CLK_CNTL__DIG_BE_MODE",
@@ -681,9 +695,179 @@
       ]
     },
     {
+      "output": "core/src/smuio/v14_0_2_regs.rs",
+      "crate_private": true,
+      "doc": "SMUIO 14.0.2 registers that read the card's rom.",
+      "regs": [
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/smuio/smuio_14_0_2_offset.h",
+          "names": [
+            "regROM_INDEX",
+            "regROM_DATA"
+          ]
+        }
+      ]
+    },
+    {
+      "output": "core/src/vbios_defs.rs",
+      "crate_private": true,
+      "doc": "Where a vbios image keeps its length and its header, and the layouts and ids of the atom tables that say how a board is wired.",
+      "consts": [
+        {
+          "header": "drivers/gpu/drm/amd/include/atomfirmware.h",
+          "type": "usize",
+          "names": [
+            "OFFSET_TO_ATOM_ROM_HEADER_POINTER",
+            "OFFSET_TO_ATOM_ROM_IMAGE_SIZE"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/include/atomfirmware.h",
+          "type": "u8",
+          "names": [
+            "ATOM_I2C_RECORD_TYPE",
+            "ATOM_HPD_INT_RECORD_TYPE",
+            "ATOM_CONNECTOR_SPEED_UPTO",
+            "ATOM_RECORD_END_TYPE",
+            "I2C_HW_CAP"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/amdgpu/ObjectID.h",
+          "type": "u16",
+          "names": [
+            "GRAPH_OBJECT_TYPE_ENCODER",
+            "GRAPH_OBJECT_TYPE_CONNECTOR",
+            "OBJECT_ID_MASK",
+            "ENUM_ID_MASK",
+            "OBJECT_TYPE_MASK",
+            "ENUM_ID_SHIFT",
+            "OBJECT_TYPE_SHIFT",
+            "CONNECTOR_OBJECT_ID_DISPLAYPORT",
+            "CONNECTOR_OBJECT_ID_HDMI_TYPE_A",
+            "ENCODER_OBJECT_ID_INTERNAL_UNIPHY",
+            "ENCODER_OBJECT_ID_INTERNAL_UNIPHY1",
+            "ENCODER_OBJECT_ID_INTERNAL_UNIPHY2",
+            "ENCODER_OBJECT_ID_INTERNAL_UNIPHY3"
+          ]
+        }
+      ],
+      "c_structs": [
+        {
+          "header": "drivers/gpu/drm/amd/include/atomfirmware.h",
+          "type": "usize",
+          "defines": [
+            "__counted_by(n)"
+          ],
+          "structs": [
+            {
+              "c": "struct atom_common_table_header",
+              "prefix": "ATOM_TABLE",
+              "size": true,
+              "fields": [
+                "structuresize",
+                "format_revision",
+                "content_revision"
+              ]
+            },
+            {
+              "c": "struct atom_rom_header_v2_2",
+              "prefix": "ATOM_ROM_HEADER",
+              "fields": [
+                "atom_bios_string",
+                "masterdatatable_offset"
+              ]
+            },
+            {
+              "c": "struct atom_master_data_table_v2_1",
+              "prefix": "ATOM_DATA_TABLES",
+              "fields": [
+                {
+                  "c": "listOfdatatables.gpio_pin_lut",
+                  "rust": "GPIO_PIN_LUT"
+                },
+                {
+                  "c": "listOfdatatables.displayobjectinfo",
+                  "rust": "DISPLAYOBJECTINFO"
+                }
+              ]
+            },
+            {
+              "c": "struct display_object_info_table_v1_5",
+              "prefix": "DISPLAY_OBJECT_INFO",
+              "fields": [
+                "number_of_path",
+                "display_path"
+              ]
+            },
+            {
+              "c": "struct atom_display_object_path_v3",
+              "prefix": "DISPLAY_PATH",
+              "size": true,
+              "fields": [
+                "display_objid",
+                "disp_recordoffset",
+                "encoderobjid"
+              ]
+            },
+            {
+              "c": "struct atom_common_record_header",
+              "prefix": "ATOM_RECORD",
+              "size": true,
+              "fields": [
+                "record_type",
+                "record_size"
+              ]
+            },
+            {
+              "c": "struct atom_i2c_record",
+              "prefix": "I2C_RECORD",
+              "size": true,
+              "fields": [
+                "i2c_id"
+              ]
+            },
+            {
+              "c": "struct atom_hpd_int_record",
+              "prefix": "HPD_RECORD",
+              "size": true,
+              "fields": [
+                "pin_id"
+              ]
+            },
+            {
+              "c": "struct atom_connector_speed_record",
+              "prefix": "SPEED_RECORD",
+              "size": true,
+              "fields": [
+                "connector_max_speed"
+              ]
+            },
+            {
+              "c": "struct atom_gpio_pin_lut_v2_1",
+              "prefix": "GPIO_PIN_LUT",
+              "fields": [
+                "gpio_pin"
+              ]
+            },
+            {
+              "c": "struct atom_gpio_pin_assignment",
+              "prefix": "GPIO_PIN",
+              "size": true,
+              "fields": [
+                "data_a_reg_index",
+                "gpio_bitshift",
+                "gpio_id"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
       "output": "core/src/nbif/v6_3_1_regs.rs",
       "crate_private": true,
-      "doc": "NBIF 6.3.1 registers for doorbell aperture, HDP remap, SMN indirect access, and PCIe setup.",
+      "doc": "NBIF 6.3.1 registers for doorbell aperture, HDP remap, SMN indirect access, PCIe setup, and where the rom holds the vbios.",
       "regs": [
         {
           "header": "drivers/gpu/drm/amd/include/asic_reg/nbif/nbif_6_3_1_offset.h",
@@ -704,7 +888,8 @@
             "regRCC_DEV0_EPF0_RCC_DOORBELL_APER_EN",
             "regGDC_S2A0_S2A_DOORBELL_ENTRY_0_CTRL",
             "regGDC_S2A0_S2A_DOORBELL_ENTRY_1_CTRL",
-            "regGDC_S2A0_S2A_DOORBELL_ENTRY_3_CTRL"
+            "regGDC_S2A0_S2A_DOORBELL_ENTRY_3_CTRL",
+            "regREGS_ROM_OFFSET_CTRL"
           ]
         }
       ],
@@ -731,7 +916,8 @@
             "GDC_S2A0_S2A_DOORBELL_ENTRY_1_CTRL__S2A_DOORBELL_PORT1_AWADDR_31_28_VALUE",
             "GDC_S2A0_S2A_DOORBELL_ENTRY_3_CTRL__S2A_DOORBELL_PORT3_ENABLE",
             "GDC_S2A0_S2A_DOORBELL_ENTRY_3_CTRL__S2A_DOORBELL_PORT3_AWID",
-            "GDC_S2A0_S2A_DOORBELL_ENTRY_3_CTRL__S2A_DOORBELL_PORT3_AWADDR_31_28_VALUE"
+            "GDC_S2A0_S2A_DOORBELL_ENTRY_3_CTRL__S2A_DOORBELL_PORT3_AWADDR_31_28_VALUE",
+            "REGS_ROM_OFFSET_CTRL__ROM_OFFSET"
           ]
         }
       ],
