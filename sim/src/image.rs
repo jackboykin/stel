@@ -161,7 +161,6 @@ pub(crate) struct Tsharp {
     level: u32,
     width: u32,
     height: u32,
-    /// A 2d array; a plain 2d image has one layer and reads no layer
     /// coordinate, whatever the instruction's dimension.
     array: bool,
     base_layer: u32,
@@ -187,9 +186,14 @@ impl Tsharp {
         let height = field(w[2], d::SQ_IMG_RSRC_WORD2_HEIGHT) + 1;
         let base_layer = field(w[4], d::SQ_IMG_RSRC_WORD4_BASE_ARRAY);
         let depth = field(w[4], d::SQ_IMG_RSRC_WORD4_DEPTH);
+        // A 3d surface on the 2d swizzle is laid out as a 2d array of its
+        // slices, and a storage view (`UAV3D`) names its level's slices as
+        // an array's layers, from its base to its depth.
+        let uav3d = field(w[5], d::SQ_IMG_RSRC_WORD5_UAV3D) != 0;
         let array = match field(w[3], d::SQ_IMG_RSRC_WORD3_TYPE) {
             r::SQ_RSRC_IMG_2D => false,
             r::SQ_RSRC_IMG_2D_ARRAY => true,
+            r::SQ_RSRC_IMG_3D if uav3d => true,
             t => return Err(unsupported(format!("image type {t}"))),
         };
         // A plain 2d view of one linear level states its rows' pitch where
