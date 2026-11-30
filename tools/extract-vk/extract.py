@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Extract Vulkan types, enumerants and commands from a pinned vk.xml into
-plain Rust, for the hand-kept list of names in manifest.json.
+plain Rust, for the hand-kept list of names in manifest.json, and every
+format as vk.xml's `<formats>` describes it.
 
 Every struct and union also gets compile-time checks of its size and of each
 field's offset, taken from a C probe compiled against the same pin's
@@ -463,6 +464,160 @@ def emit_features(
     out.append("")
 
 
+NUMERIC_FORMATS = {
+    "UNORM": "Unorm",
+    "SNORM": "Snorm",
+    "USCALED": "Uscaled",
+    "SSCALED": "Sscaled",
+    "UINT": "Uint",
+    "SINT": "Sint",
+    "UFLOAT": "Ufloat",
+    "SFLOAT": "Sfloat",
+    "SRGB": "Srgb",
+    "SFIXED5": "Sfixed5",
+    "BOOL": "Bool",
+}
+COMPONENTS = ("R", "G", "B", "A", "D", "S")
+COMPRESSIONS = {
+    "BC": "Bc",
+    "ETC2": "Etc2",
+    "EAC": "Eac",
+    "ASTC LDR": "AstcLdr",
+    "ASTC HDR": "AstcHdr",
+    "PVRTC": "Pvrtc",
+}
+CHROMAS = ("420", "422", "444")
+
+
+def emit_formats(reg: Registry, root: ET.Element, out: list[str]) -> None:
+    """Every Vulkan format as `<formats>` describes it, in VkFormat order."""
+
+    def closed(table, value: str, what: str, name: str) -> str:
+        if value not in table:
+            raise SystemExit(f"{name}: {what} {value!r} is new to this extractor")
+        return table[value] if isinstance(table, dict) else value
+
+    def option(v: str | None) -> str:
+        return "None" if v is None else f"Some({v})"
+
+    rows = []
+    for f in root.find("formats"):
+        name = f.get("name")
+        if name not in reg.enumerants:
+            continue
+        extent = (f.get("blockExtent") or "1,1,1").split(",")
+        if len(extent) != 3:
+            raise SystemExit(f"{name}: block extent {extent}")
+        components = []
+        for c in f.findall("component"):
+            bits = c.get("bits")
+            components.append(
+                f"Component {{ name: ComponentName::{closed(COMPONENTS, c.get('name'), 'component', name)}, "
+                f"bits: {'None' if bits == 'compressed' else f'Some({int(bits)})'}, "
+                f"numeric_format: NumericFormat::{closed(NUMERIC_FORMATS, c.get('numericFormat'), 'numeric format', name)}, "
+                f"plane: {option(c.get('planeIndex'))} }}"
+            )
+        planes = [
+            f"Plane {{ index: {p.get('index')}, width_divisor: {p.get('widthDivisor')}, "
+            f"height_divisor: {p.get('heightDivisor')}, "
+            f"compatible: {reg.enumerants[p.get('compatible')]} }}"
+            for p in f.findall("plane")
+        ]
+        compressed = f.get("compressed")
+        chroma = f.get("chroma")
+        rows.append(
+            (
+                reg.enumerants[name],
+                f'FormatDesc {{ format: {reg.enumerants[name]}, name: "{name}", '
+                f'class: "{f.get("class")}", block_size: {f.get("blockSize")}, '
+                f"texels_per_block: {f.get('texelsPerBlock')}, "
+                f"block_extent: [{', '.join(str(int(e)) for e in extent)}], "
+                f"packed: {option(f.get('packed'))}, "
+                f"compressed: {option(compressed and 'Compression::' + closed(COMPRESSIONS, compressed, 'compression', name))}, "
+                f"chroma: {option(chroma and 'Chroma::C' + closed(CHROMAS, chroma, 'chroma', name))}, "
+                f"components: &[{', '.join(components)}], planes: &[{', '.join(planes)}] }},",
+            )
+        )
+    rows.sort()
+    if len({v for v, _ in rows}) != len(rows):
+        raise SystemExit("two formats share a VkFormat value")
+    out += [
+        "/// A format as vk.xml's `<formats>` describes it. `block_size` is the",
+        "/// bytes of one texel block, which holds `texels_per_block` texels over",
+        "/// `block_extent` (width, height, depth; 1, 1, 1 when not compressed).",
+        "/// `packed` is the bits of the word a packed format's components share.",
+        "#[derive(Debug, Clone, Copy, PartialEq, Eq)]",
+        "pub struct FormatDesc {",
+        "    pub format: VkFormat,",
+        "    pub name: &'static str,",
+        "    pub class: &'static str,",
+        "    pub block_size: u8,",
+        "    pub texels_per_block: u8,",
+        "    pub block_extent: [u8; 3],",
+        "    pub packed: Option<u8>,",
+        "    pub compressed: Option<Compression>,",
+        "    pub chroma: Option<Chroma>,",
+        "    pub components: &'static [Component],",
+        "    pub planes: &'static [Plane],",
+        "}",
+        "",
+        "/// One component, in the order vk.xml lists them: a packed format's from",
+        "/// the most significant bits down, any other's in memory order. `bits` is",
+        "/// `None` for a compressed format; `plane` is the plane that holds it in",
+        "/// a multi-planar format.",
+        "#[derive(Debug, Clone, Copy, PartialEq, Eq)]",
+        "pub struct Component {",
+        "    pub name: ComponentName,",
+        "    pub bits: Option<u8>,",
+        "    pub numeric_format: NumericFormat,",
+        "    pub plane: Option<u8>,",
+        "}",
+        "",
+        "#[derive(Debug, Clone, Copy, PartialEq, Eq)]",
+        "pub enum ComponentName {",
+        *[f"    {c}," for c in COMPONENTS],
+        "}",
+        "",
+        "#[derive(Debug, Clone, Copy, PartialEq, Eq)]",
+        "pub enum NumericFormat {",
+        *[f"    {v}," for v in NUMERIC_FORMATS.values()],
+        "}",
+        "",
+        "#[derive(Debug, Clone, Copy, PartialEq, Eq)]",
+        "pub enum Compression {",
+        *[f"    {v}," for v in COMPRESSIONS.values()],
+        "}",
+        "",
+        "/// Chroma subsampling: 4:2:0, 4:2:2 or 4:4:4.",
+        "#[derive(Debug, Clone, Copy, PartialEq, Eq)]",
+        "pub enum Chroma {",
+        *[f"    C{c}," for c in CHROMAS],
+        "}",
+        "",
+        "/// A plane of a multi-planar format: its extent is the image's divided",
+        "/// by the divisors, and its texels are laid out as `compatible`'s.",
+        "#[derive(Debug, Clone, Copy, PartialEq, Eq)]",
+        "pub struct Plane {",
+        "    pub index: u8,",
+        "    pub width_divisor: u8,",
+        "    pub height_divisor: u8,",
+        "    pub compatible: VkFormat,",
+        "}",
+        "",
+        "pub const FORMATS: &[FormatDesc] = &[",
+        *[f"    {r}" for _, r in rows],
+        "];",
+        "",
+        "pub fn format_desc(f: VkFormat) -> Option<&'static FormatDesc> {",
+        "    FORMATS",
+        "        .binary_search_by_key(&f, |d| d.format)",
+        "        .ok()",
+        "        .map(|i| &FORMATS[i])",
+        "}",
+        "",
+    ]
+
+
 def probe_layouts(include: pathlib.Path, probes: list[str]) -> list[str]:
     src = "\n".join(
         [
@@ -505,7 +660,7 @@ def generate(headers: pathlib.Path, pin: dict, manifest: dict) -> str:
     root = ET.parse(headers / "registry" / "vk.xml").getroot()
     reg = Registry(root)
     out = [
-        "//! Vulkan types, enumerants and commands the driver uses.",
+        "//! Vulkan types, enumerants and commands the driver uses, and every format.",
         "//!",
         f"//! Generated mechanically from Vulkan-Headers {pin['tag']} ({pin['commit']})",
         "//! `registry/vk.xml` by `tools/extract-vk/extract.py`; layouts are checked",
@@ -549,6 +704,7 @@ def generate(headers: pathlib.Path, pin: dict, manifest: dict) -> str:
         emit_command(reg, name, out)
     out.append("")
     emit_features(reg, root, emit_requires(reg, root, manifest, out), out)
+    emit_formats(reg, root, out)
     out += probe_layouts(headers / "include", probes)
     return "\n".join(out) + "\n"
 
