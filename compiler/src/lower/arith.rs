@@ -326,13 +326,11 @@ impl LowerCtx<'_> {
                 let cnt_id = need_op(operands, 2, "OpBitFieldExtract")?;
                 let src = self.get_val(blk, base_id)?.as_scalar()?;
                 let offset = self
-                    .spv
-                    .const_u32(off_id)
+                    .known(off_id)
                     .ok_or_else(|| CompileError::new("dynamic bitfield offset unsupported"))?
                     as u8;
                 let width = self
-                    .spv
-                    .const_u32(cnt_id)
+                    .known(cnt_id)
                     .ok_or_else(|| CompileError::new("dynamic bitfield count unsupported"))?
                     as u8;
                 let unsigned = op == spv::OPBITFIELDUEXTRACT;

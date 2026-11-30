@@ -135,7 +135,7 @@ impl LowerCtx<'_> {
             }
             (false, spv::IMAGE_OPERANDS_LOD) => {
                 let lod = values[0];
-                match self.spv.const_u32(lod) {
+                match self.known(lod) {
                     // A level of 0.0 is the sample with no lod.
                     Some(0) => d::OP_IMAGE_SAMPLE_LZ,
                     _ => {
@@ -178,7 +178,7 @@ impl LowerCtx<'_> {
         let (mask, values) = Self::image_operands(inst, 2);
         let op = match mask {
             0 => d::OP_IMAGE_LOAD,
-            spv::IMAGE_OPERANDS_LOD if self.spv.const_u32(values[0]) == Some(0) => d::OP_IMAGE_LOAD,
+            spv::IMAGE_OPERANDS_LOD if self.known(values[0]) == Some(0) => d::OP_IMAGE_LOAD,
             spv::IMAGE_OPERANDS_LOD => {
                 let l = self.get_val(blk, values[0])?.as_components()?[0];
                 coords.push(self.ensure_vgpr(blk, l));

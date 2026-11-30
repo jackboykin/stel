@@ -437,6 +437,14 @@ impl<'a> LowerCtx<'a> {
         }
     }
 
+    fn known(&self, id: u32) -> Option<u32> {
+        let v = match self.val(id) {
+            Some(v) => v.as_scalar().ok()?,
+            None => return self.spv.const_u32(id),
+        };
+        self.consts.get(&v).copied()
+    }
+
     fn val(&self, id: u32) -> Option<&LoweredVal> {
         self.vals.get(id as usize).and_then(Option::as_ref)
     }
@@ -592,8 +600,7 @@ impl<'a> LowerCtx<'a> {
     /// A barrier's scope operand `k`, which SPIR-V requires to be a constant.
     fn scope(&self, inst: &SpvInst, k: usize) -> Result<u32, CompileError> {
         let id = need_op(&inst.operands, k, "a barrier")?;
-        self.spv
-            .const_u32(id)
+        self.known(id)
             .ok_or_else(|| CompileError::new("a barrier's scope is not a constant"))
     }
 

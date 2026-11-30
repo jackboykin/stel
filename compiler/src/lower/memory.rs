@@ -199,8 +199,7 @@ impl LowerCtx<'_> {
             Ptr::Builtin { builtin, comp } => {
                 if indices.len() == 1 && comp.is_none() {
                     let c = self
-                        .spv
-                        .const_u32(indices[0])
+                        .known(indices[0])
                         .ok_or_else(|| CompileError::new("dynamic builtin index unsupported"))?;
                     Ok(Ptr::Builtin {
                         builtin,
@@ -216,7 +215,7 @@ impl LowerCtx<'_> {
                 mut pointee_ty,
             } => {
                 for (n, &idx_id) in indices.iter().enumerate() {
-                    if let Some(idx) = self.spv.const_u32(idx_id) {
+                    if let Some(idx) = self.known(idx_id) {
                         (base, pointee_ty) = self.local_step(base, pointee_ty, idx as usize)?;
                         continue;
                     }
@@ -266,7 +265,7 @@ impl LowerCtx<'_> {
                 mut pointee_ty,
             } => {
                 for &idx_id in indices {
-                    let step = self.spv.const_u32(idx_id).ok_or_else(|| {
+                    let step = self.known(idx_id).ok_or_else(|| {
                         CompileError::new("a second index into a local variable is not a constant")
                     })?;
                     (base, pointee_ty) = self.local_step(base, pointee_ty, step as usize)?;
@@ -299,7 +298,7 @@ impl LowerCtx<'_> {
             }
             Ptr::StageInput { vals, mut comp } => {
                 for &idx_id in indices {
-                    let c = self.spv.const_u32(idx_id).ok_or_else(|| {
+                    let c = self.known(idx_id).ok_or_else(|| {
                         CompileError::new("dynamic index into stage input unsupported")
                     })?;
                     comp = Some(c as usize);
@@ -308,7 +307,7 @@ impl LowerCtx<'_> {
             }
             Ptr::OutputStruct { struct_ty } => {
                 let member_idx_id = need_op(indices, 0, "OutputStruct OpAccessChain")?;
-                let member_idx = self.spv.const_u32(member_idx_id).ok_or_else(|| {
+                let member_idx = self.known(member_idx_id).ok_or_else(|| {
                     CompileError::new("dynamic output struct member index unsupported")
                 })?;
                 let field_ty = match self.spv.ty(struct_ty) {
@@ -338,7 +337,7 @@ impl LowerCtx<'_> {
                     }
                 };
                 if indices.len() > 1 {
-                    let c = self.spv.const_u32(indices[1]).ok_or_else(|| {
+                    let c = self.known(indices[1]).ok_or_else(|| {
                         CompileError::new("dynamic component index on gl_Position unsupported")
                     })?;
                     let elem = match self.spv.ty(field_ty) {
@@ -369,7 +368,7 @@ impl LowerCtx<'_> {
                     pos += 1;
                 }
                 if pos < indices.len() {
-                    let c = self.spv.const_u32(indices[pos]).ok_or_else(|| {
+                    let c = self.known(indices[pos]).ok_or_else(|| {
                         CompileError::new("dynamic component index on constant array unsupported")
                     })?;
                     comp = Some(c as usize);
@@ -386,7 +385,7 @@ impl LowerCtx<'_> {
                 let (&first, rest) = indices
                     .split_first()
                     .ok_or_else(|| CompileError::new("an access chain of no steps"))?;
-                let elem = self.spv.const_u32(first).ok_or_else(|| {
+                let elem = self.known(first).ok_or_else(|| {
                     CompileError::new("a binding's descriptors indexed as the shader runs")
                 })?;
                 let at = Slot { set, binding, elem };
@@ -413,8 +412,7 @@ impl LowerCtx<'_> {
     ) -> Result<(AddrExpr, (u32, Lay)), CompileError> {
         if let Some(SpvType::Struct { fields }) = self.spv.ty(ty_id) {
             let idx = self
-                .spv
-                .const_u32(idx_id)
+                .known(idx_id)
                 .ok_or_else(|| CompileError::new("struct member index must be constant"))?;
             let off = self.spv.member_offset(ty_id, idx)?;
             let next_ty = *fields
@@ -424,7 +422,7 @@ impl LowerCtx<'_> {
             return Ok((self.add_const_addr(cur, off), next));
         }
         let (stride, next_ty, next_lay) = self.spv.stride_into(ty_id, lay)?;
-        let next = if let Some(c) = self.spv.const_u32(idx_id) {
+        let next = if let Some(c) = self.known(idx_id) {
             self.add_const_addr(cur, c.wrapping_mul(stride))
         } else {
             let idx_v = self.get_val(blk, idx_id)?.as_scalar()?;
