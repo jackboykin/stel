@@ -1285,6 +1285,8 @@ impl<'a> Emitter<'a> {
                 let vd = self.vdst_of(Self::need_dst(dst, "LdsParamLoad")?)?;
                 self.asm.lds_param_load(vd, attr, chan, 0, false);
                 self.asm.sopp(d::OP_S_WAIT_EXPCNT, 0);
+                self.haz.before_alu(&mut self.asm, true, &[Src::Vgpr(vd)]);
+                self.asm.vop1_dpp(d::OP_V_MOV_B32, vd, vd, 0x00);
             }
             Op::LdsParamRaw { attr, chan } => {
                 let vd = self.vdst_of(Self::need_dst(dst, "LdsParamRaw")?)?;

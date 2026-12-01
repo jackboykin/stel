@@ -95,7 +95,9 @@ pub fn lower_pixel(
     let mut writes_memory = false;
     // Implicit derivatives read the other lanes of the quad, so the shader
     // runs in whole quads, its helper lanes computing what their quad needs.
-    let mut whole_quads = false;
+    // A flat input is its quad's first lane, spread to the rest: that
+    // lane must run even where the primitive does not cover it.
+    let mut whole_quads = ps_inputs.iter().any(|i| i.3 == InterpMode::Flat);
     for inst in insts(&analysis.funcs) {
         if matches!(
             inst.opcode,

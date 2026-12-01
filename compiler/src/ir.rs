@@ -348,10 +348,14 @@ pub enum Op {
     },
 
     SetM0(Val),
+    /// An attribute of the provoking vertex, in every lane of its quad.
     LdsParamLoad {
         attr: u8,
         chan: u8,
     },
+    /// An attribute as the card hands it to a quad: the provoking
+    /// vertex's in the first lane, and the other two vertices' differences
+    /// from it in the next two, for `VInterpP10` and `VInterpP2`.
     LdsParamRaw {
         attr: u8,
         chan: u8,
