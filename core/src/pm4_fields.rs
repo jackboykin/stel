@@ -42,6 +42,7 @@ pub const PFP_RELEASE_MEM_PWS_ENABLE: (usize, Field) = (1, Field::extracted(31, 
 pub const PFP_RELEASE_MEM_DST_SEL: (usize, Field) = (2, Field::extracted(16, 0x00030000));
 pub const PFP_RELEASE_MEM_INT_SEL: (usize, Field) = (2, Field::extracted(24, 0x07000000));
 pub const PFP_RELEASE_MEM_DATA_SEL: (usize, Field) = (2, Field::extracted(29, 0xe0000000));
+pub const PFP_DRAW_INDIRECT_MULTI_COUNT_INDIRECT_ENABLE: (usize, Field) = (4, Field::extracted(30, 0x40000000));
 pub const PFP_EVENT_WRITE_EVENT_INDEX_PIXEL_PIPE_STAT_CONTROL_OR_DUMP: u32 = 1;
 pub const PFP_EVENT_WRITE_COUNTER_ID_PIXEL_PIPE_OCCLUSION_COUNT_0: u32 = 0;
 pub const PFP_SET_BASE_BASE_INDEX_PATCH_TABLE_BASE: u32 = 1;

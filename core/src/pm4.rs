@@ -15,6 +15,7 @@ use super::gc::v12_0_regs::{
     GMQD_CP_MQD_BASE_ADDR_HI, GMQD_CP_RB_DOORBELL_CONTROL, GMQD_CP_RB_WPTR_POLL_ADDR_HI,
     GMQD_CP_RB_WPTR_POLL_ADDR_LO, GMQD_FENCE_ADDRESS_HI, GMQD_FENCE_ADDRESS_LO,
     GMQD_FW_WORK_AREA_BASE_HI, GMQD_FW_WORK_AREA_BASE_LO, GMQD_SHADOW_BASE_HI, GMQD_SHADOW_BASE_LO,
+    VGT_DRAW_INITIATOR_USE_OPAQUE,
 };
 use super::gmc::v12_0::GmcConfig;
 use super::mem::{BlockAllocator, PAGE_SIZE, Page, PageCarver, VramAt, VramBlock};
@@ -30,8 +31,8 @@ use super::pm4_defs::{
     PACKET3_DMA_DATA_DST_SEL_SHIFT, PACKET3_DMA_DATA_SRC_SEL_SHIFT, PACKET3_DRAW_INDEX_2,
     PACKET3_DRAW_INDEX_AUTO, PACKET3_DRAW_INDEX_INDIRECT_MULTI, PACKET3_DRAW_INDIRECT_MULTI,
     PACKET3_EVENT_WRITE, PACKET3_EVENT_WRITE__EVENT_INDEX__CS_PARTIAL_FLUSH,
-    PACKET3_INDIRECT_BUFFER, PACKET3_NOP, PACKET3_NUM_INSTANCES, PACKET3_RELEASE_MEM,
-    PACKET3_RELEASE_MEM_GCR_GL2_INV, PACKET3_RELEASE_MEM_GCR_GL2_WB,
+    PACKET3_INDIRECT_BUFFER, PACKET3_LOAD_CONTEXT_REG_INDEX, PACKET3_NOP, PACKET3_NUM_INSTANCES,
+    PACKET3_RELEASE_MEM, PACKET3_RELEASE_MEM_GCR_GL2_INV, PACKET3_RELEASE_MEM_GCR_GL2_WB,
     PACKET3_RELEASE_MEM_GCR_GLV_INV, PACKET3_RELEASE_MEM_GCR_SEQ, PACKET3_WAIT_REG_MEM,
     PACKET3_WRITE_DATA, PACKET3_WRITE_DATA__DST_SEL__MEMORY, PACKET3_WRITE_DATA__DST_SEL__TC_L2,
     WR_CONFIRM,
@@ -39,13 +40,13 @@ use super::pm4_defs::{
 use super::pm4_fields::{
     PFP_ACQUIRE_MEM_PWS_COUNTER_SEL, PFP_ACQUIRE_MEM_PWS_COUNTER_SEL_TS_SELECT,
     PFP_ACQUIRE_MEM_PWS_ENA, PFP_ACQUIRE_MEM_PWS_ENA2, PFP_ACQUIRE_MEM_PWS_STAGE_SEL,
-    PFP_ACQUIRE_MEM_PWS_STAGE_SEL_CP_PFP, PFP_EVENT_WRITE_EVENT_INDEX, PFP_INDIRECT_BUFFER_IB_SIZE,
-    PFP_INDIRECT_BUFFER_INHERIT_VMID, PFP_RELEASE_MEM_DATA_SEL,
-    PFP_RELEASE_MEM_DATA_SEL_SEND_64_BIT_DATA, PFP_RELEASE_MEM_DATA_SEL_SEND_GPU_CLOCK_COUNTER,
-    PFP_RELEASE_MEM_DST_SEL, PFP_RELEASE_MEM_DST_SEL_MEMORY_CONTROLLER,
-    PFP_RELEASE_MEM_EVENT_INDEX, PFP_RELEASE_MEM_EVENT_INDEX_END_OF_PIPE,
-    PFP_RELEASE_MEM_EVENT_TYPE, PFP_RELEASE_MEM_GLK_INV, PFP_RELEASE_MEM_INT_SEL,
-    PFP_RELEASE_MEM_INT_SEL_SEND_DATA_AND_WRITE_CONFIRM,
+    PFP_ACQUIRE_MEM_PWS_STAGE_SEL_CP_PFP, PFP_DRAW_INDIRECT_MULTI_COUNT_INDIRECT_ENABLE,
+    PFP_EVENT_WRITE_EVENT_INDEX, PFP_INDIRECT_BUFFER_IB_SIZE, PFP_INDIRECT_BUFFER_INHERIT_VMID,
+    PFP_RELEASE_MEM_DATA_SEL, PFP_RELEASE_MEM_DATA_SEL_SEND_64_BIT_DATA,
+    PFP_RELEASE_MEM_DATA_SEL_SEND_GPU_CLOCK_COUNTER, PFP_RELEASE_MEM_DST_SEL,
+    PFP_RELEASE_MEM_DST_SEL_MEMORY_CONTROLLER, PFP_RELEASE_MEM_EVENT_INDEX,
+    PFP_RELEASE_MEM_EVENT_INDEX_END_OF_PIPE, PFP_RELEASE_MEM_EVENT_TYPE, PFP_RELEASE_MEM_GLK_INV,
+    PFP_RELEASE_MEM_INT_SEL, PFP_RELEASE_MEM_INT_SEL_SEND_DATA_AND_WRITE_CONFIRM,
     PFP_RELEASE_MEM_INT_SEL_SEND_INTERRUPT_AFTER_WRITE_CONFIRM, PFP_RELEASE_MEM_PWS_ENABLE,
 };
 use super::pm4_gcr_defs::{
@@ -347,34 +348,57 @@ impl<'a> Pm4Builder<'a> {
         self.push(DI_SRC_SEL_AUTO_INDEX)
     }
 
-    /// `count` draws whose arguments the card reads from memory, `stride`
-    /// bytes apart from the base `SET_BASE` named. It writes each draw's
-    /// first vertex and first instance to the shader registers named, as
-    /// dwords past the first shader register; 0 for the instance names
-    /// none (`radv_cs_emit_indirect_draw_packet`'s multi form, with no
-    /// count in memory and no draw index).
+    pub fn draw_index_auto_opaque(&mut self) -> Result<(), Error> {
+        self.push(Self::type3_header(PACKET3_DRAW_INDEX_AUTO, 2))?;
+        self.push(0)?;
+        self.push(DI_SRC_SEL_AUTO_INDEX | VGT_DRAW_INITIATOR_USE_OPAQUE.mask())
+    }
+
+    pub fn load_context_reg_index(
+        &mut self,
+        reg_dwords: u32,
+        count: u32,
+        va: u64,
+    ) -> Result<(), Error> {
+        self.push(Self::type3_header(PACKET3_LOAD_CONTEXT_REG_INDEX, 4))?;
+        self.push(va as u32)?;
+        self.push((va >> 32) as u32)?;
+        self.push(reg_dwords)?;
+        self.push(count)
+    }
+
+    /// Up to `count` draws whose arguments the card reads from memory,
+    /// `stride` bytes apart from the base `SET_BASE` named; when `count_va`
+    /// is given, the card reads the draw count from that address and caps it
+    /// at `count`. Writes each draw's first vertex and first instance to the
+    /// shader registers named, as dwords past the first shader register; 0
+    /// for the instance names none.
     pub fn draw_indirect_multi(
         &mut self,
         indexed: bool,
-        first_vertex_reg: u32,
-        first_instance_reg: u32,
+        regs: (u32, u32),
         count: u32,
         stride: u32,
+        count_va: Option<u64>,
     ) -> Result<(), Error> {
         let (op, from) = if indexed {
             (PACKET3_DRAW_INDEX_INDIRECT_MULTI, DI_SRC_SEL_DMA)
         } else {
             (PACKET3_DRAW_INDIRECT_MULTI, DI_SRC_SEL_AUTO_INDEX)
         };
+        let (flags, addr) = match count_va {
+            Some(va) => (PFP_DRAW_INDIRECT_MULTI_COUNT_INDIRECT_ENABLE.1.mask(), va),
+            None => (0, 0),
+        };
         self.push(Self::type3_header(op, 9))?;
         let body = [
             0,
-            first_vertex_reg,
-            first_instance_reg,
-            0,
+            regs.0,
+            regs.1,
+            flags,
             count,
-            0,
-            0,
+            addr as u32,
+            (addr >> 32) as u32,
             stride,
             from,
         ];

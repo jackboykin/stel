@@ -109,6 +109,7 @@ impl Cp {
             (
                 p::PACKET3_NOP
                 | p::PACKET3_SET_CONTEXT_REG
+                | p::PACKET3_LOAD_CONTEXT_REG_INDEX
                 | p::PACKET3_SET_UCONFIG_REG
                 | p::PACKET3_SET_UCONFIG_REG_INDEX
                 | p::PACKET3_CONTEXT_CONTROL

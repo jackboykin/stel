@@ -28,6 +28,7 @@ pub const X_DRAW_TRIANGLES: u32 = 2;
 pub const DI_PT_LINELIST: u32 = 2;
 pub const PIXEL_PIPE_STAT_CONTROL: u32 = 56;
 pub const PIXEL_PIPE_STAT_DUMP: u32 = 57;
+pub const SQ_NON_EVENT: u32 = 38;
 pub const NUMBER_SNORM: u32 = 1;
 pub const NUMBER_SRGB: u32 = 6;
 pub const NUMBER_SINT: u32 = 5;

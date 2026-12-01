@@ -483,7 +483,13 @@ fn emit_shaders_and_draw(
             count,
             stride,
             ..
-        } => p.draw_indirect_multi(indexed, first_vertex_reg, first_instance_reg, count, stride),
+        } => p.draw_indirect_multi(
+            indexed,
+            (first_vertex_reg, first_instance_reg),
+            count,
+            stride,
+            None,
+        ),
     }
 }
 

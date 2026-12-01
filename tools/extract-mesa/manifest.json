@@ -40,7 +40,8 @@
         ["pfp", "RELEASE_MEM", "pws_enable"],
         ["pfp", "RELEASE_MEM", "dst_sel"],
         ["pfp", "RELEASE_MEM", "int_sel"],
-        ["pfp", "RELEASE_MEM", "data_sel"]
+        ["pfp", "RELEASE_MEM", "data_sel"],
+        ["pfp", "DRAW_INDIRECT_MULTI", "count_indirect_enable"]
       ],
       "pm4_enums": [
         ["pfp", "EVENT_WRITE", "event_index", "pixel_pipe_stat_control_or_dump"],
@@ -219,6 +220,7 @@
         ["VGT_DI_PRIM_TYPE", "DI_PT_LINELIST"],
         ["VGT_EVENT_TYPE", "PIXEL_PIPE_STAT_CONTROL"],
         ["VGT_EVENT_TYPE", "PIXEL_PIPE_STAT_DUMP"],
+        ["VGT_EVENT_TYPE", "SQ_NON_EVENT"],
         ["SurfaceNumber", "NUMBER_SNORM"],
         ["SurfaceNumber", "NUMBER_SRGB"],
         ["SurfaceNumber", "NUMBER_SINT"],

@@ -1659,14 +1659,37 @@ fn depth_target_registers_match_mesas_gfx12_rules() {
 fn an_indirect_draw_is_radvs_multi_packet() {
     let mut buf = [0u32; 10];
     let mut pm4 = Pm4Builder::new(&mut buf);
-    pm4.draw_indirect_multi(false, 0x93, 0x94, 3, 20).unwrap();
+    pm4.draw_indirect_multi(false, (0x93, 0x94), 3, 20, None)
+        .unwrap();
     assert_eq!(
         pm4.dwords(),
         [0xc008_2c00, 0, 0x93, 0x94, 0, 3, 0, 0, 20, 2]
     );
     let mut pm4 = Pm4Builder::new(&mut buf);
-    pm4.draw_indirect_multi(true, 0x93, 0, 1, 20).unwrap();
-    assert_eq!(pm4.dwords(), [0xc008_3800, 0, 0x93, 0, 0, 1, 0, 0, 20, 0]);
+    pm4.draw_indirect_multi(true, (0x93, 0), 1, 20, Some(0x1_2345_6780))
+        .unwrap();
+    assert_eq!(
+        pm4.dwords(),
+        [
+            0xc008_3800,
+            0,
+            0x93,
+            0,
+            0x4000_0000,
+            1,
+            0x2345_6780,
+            1,
+            20,
+            0
+        ]
+    );
+    let mut pm4 = Pm4Builder::new(&mut buf);
+    pm4.load_context_reg_index(0x2cb, 1, 0x2_0000_0100).unwrap();
+    pm4.draw_index_auto_opaque().unwrap();
+    assert_eq!(
+        pm4.dwords(),
+        [0xc003_9f00, 0x0000_0100, 2, 0x2cb, 1, 0xc001_2d00, 0, 0x42]
+    );
 }
 
 #[test]
