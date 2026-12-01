@@ -423,6 +423,8 @@ const FEATURES: &[(Feature, Status)] = &[
     (Feature::transformFeedback, XFB),
     (Feature::vertexAttributeInstanceRateDivisor, DIVISOR),
     (Feature::vertexAttributeInstanceRateZeroDivisor, DIVISOR),
+    (Feature::occlusionQueryPrecise, Unproven),
+    (Feature::hostQueryReset, Unproven),
 ];
 
 const STATUS: [Option<Status>; Feature::COUNT] = {
@@ -581,7 +583,6 @@ mod tests {
         &[],
         &[],
         &[
-            "vkResetQueryPool",
             "vkGetBufferOpaqueCaptureAddress",
             "vkGetDeviceMemoryOpaqueCaptureAddress",
             "vkCmdDrawIndirectCount",
@@ -591,7 +592,6 @@ mod tests {
             "uniformBufferStandardLayout",
             "shaderSubgroupExtendedTypes",
             "separateDepthStencilLayouts",
-            "hostQueryReset",
         ],
         &[
             "vkGetPhysicalDeviceToolProperties",

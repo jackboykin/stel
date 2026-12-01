@@ -157,6 +157,7 @@ table!(device_command {
     PFN_vkCmdDispatchIndirect => cmd::cmd_dispatch_indirect,
     PFN_vkCreateQueryPool => query::create_query_pool,
     PFN_vkDestroyQueryPool => query::destroy_query_pool,
+    PFN_vkResetQueryPool => query::reset_query_pool,
     PFN_vkGetQueryPoolResults => query::get_query_pool_results,
     PFN_vkCmdBeginQuery => query::cmd_begin_query,
     PFN_vkCmdEndQuery => query::cmd_end_query,

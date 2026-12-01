@@ -1,0 +1,72 @@
+#version 450
+layout(local_size_x = 8) in;
+layout(push_constant) uniform PC {
+    uint count;
+    uint kind;
+    uint flags;
+    uint src_words;
+    uint dst_words;
+    uint rbs;
+} pc;
+layout(set = 0, binding = 0) readonly buffer Src { uint data[]; } src;
+layout(set = 0, binding = 1) writeonly buffer Dst { uint data[]; } dst;
+
+void main() {
+    uint q = gl_GlobalInvocationID.x;
+    if (q >= pc.count) {
+        return;
+    }
+    uint s = q * pc.src_words;
+    uint d = q * pc.dst_words;
+    bool is64 = (pc.flags & 1u) != 0u;
+    bool with_avail = (pc.flags & 4u) != 0u;
+    bool partial = (pc.flags & 8u) != 0u;
+
+    uint res_lo = 0u;
+    uint res_hi = 0u;
+    bool avail = false;
+
+    if (pc.kind == 0u) {
+        uint lo = src.data[s];
+        uint hi = src.data[s + 1u];
+        avail = (lo != 0xffffffffu) || (hi != 0xffffffffu);
+        if (avail) {
+            res_lo = lo;
+            res_hi = hi;
+        }
+    } else {
+        avail = true;
+        for (uint i = 0u; i < pc.rbs; i++) {
+            uint base = s + i * 4u;
+            uint s_lo = src.data[base];
+            uint s_hi = src.data[base + 1u];
+            uint e_lo = src.data[base + 2u];
+            uint e_hi = src.data[base + 3u];
+            if ((s_hi & 0x80000000u) == 0u || (e_hi & 0x80000000u) == 0u) {
+                avail = false;
+            } else {
+                uint d_lo = e_lo - s_lo;
+                uint borrow = e_lo < s_lo ? 1u : 0u;
+                uint d_hi = e_hi - s_hi - borrow;
+                uint n_lo = res_lo + d_lo;
+                uint carry = n_lo < res_lo ? 1u : 0u;
+                res_lo = n_lo;
+                res_hi = res_hi + d_hi + carry;
+            }
+        }
+    }
+
+    if (avail || partial) {
+        dst.data[d] = res_lo;
+        if (is64) {
+            dst.data[d + 1u] = res_hi;
+        }
+    }
+    if (with_avail) {
+        uint off = is64 ? 2u : 1u;
+        dst.data[d + off] = avail ? 1u : 0u;
+        if (is64) {
+            dst.data[d + off + 1u] = 0u;
+        }
+    }
+}

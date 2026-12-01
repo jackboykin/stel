@@ -47,6 +47,7 @@ pub(crate) struct State {
     pub index: Option<IndexBuffer>,
     pub pass: Option<InPass>,
     pub xfb: Xfb,
+    pub active_occlusion_queries: u32,
 }
 
 impl Default for State {
@@ -62,6 +63,7 @@ impl Default for State {
             index: None,
             pass: None,
             xfb: Xfb::default(),
+            active_occlusion_queries: 0,
         }
     }
 }

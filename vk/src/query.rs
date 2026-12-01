@@ -1,120 +1,427 @@
-//! Query pools, not built: creating one is refused, so no valid program
-//! reaches the other commands, and each one that is reached anyway fails
-//! the recording rather than letting a query read as answered.
+use core::ffi::c_void;
 
-use super::cmd::cb;
+use stel_core::gc::v12_0_cb_defs::PIXEL_PIPE_STAT_DUMP;
+use stel_core::gc::v12_0_regs as r;
+use stel_core::platform::field_set;
+use stel_core::pm4_defs::{CS_PARTIAL_FLUSH, PACKET3_EVENT_WRITE__EVENT_INDEX__CS_PARTIAL_FLUSH};
+use stel_core::pm4_fields::PFP_EVENT_WRITE_EVENT_INDEX_PIXEL_PIPE_STAT_CONTROL_OR_DUMP;
+
+use super::cmd::{CommandBuffer, cb};
+use super::device::Device;
+use super::draw::CONTEXT;
+use super::handle::{dispatchable, drop_handle, handle, new_handle};
+use super::internal::dispatch_query_copy;
+use super::memory::{Chunk, PAGE};
+use super::resource::Buffer;
+use super::shader::set_regs;
 use super::vk_defs::{
-    VK_ERROR_FEATURE_NOT_PRESENT, VkAllocationCallbacks, VkBuffer, VkCommandBuffer, VkDevice,
-    VkDeviceSize, VkPipelineStageFlagBits, VkQueryControlFlags, VkQueryPool, VkQueryPoolCreateInfo,
-    VkQueryResultFlags, VkResult,
+    VK_ERROR_FEATURE_NOT_PRESENT, VK_NOT_READY, VK_QUERY_RESULT_64_BIT,
+    VK_QUERY_RESULT_PARTIAL_BIT, VK_QUERY_RESULT_WAIT_BIT, VK_QUERY_RESULT_WITH_AVAILABILITY_BIT,
+    VK_QUERY_TYPE_OCCLUSION, VK_QUERY_TYPE_TIMESTAMP, VK_SUCCESS, VkAllocationCallbacks, VkBuffer,
+    VkCommandBuffer, VkDevice, VkDeviceSize, VkPipelineStageFlagBits, VkQueryControlFlags,
+    VkQueryPool, VkQueryPoolCreateInfo, VkQueryResultFlags, VkQueryType, VkResult,
 };
 
+const TIMESTAMP_NOT_READY: u64 = u64::MAX;
+const AVAIL_BIT: u64 = 1 << 63;
+const DMA_CHUNK: u64 = 1 << 24;
+
+pub(crate) struct QueryPool {
+    kind: VkQueryType,
+    count: u32,
+    stride: u64,
+    rbs: u32,
+    mem: Chunk,
+}
+
+impl QueryPool {
+    fn slot_va(&self, query: u32) -> u64 {
+        self.mem.va + u64::from(query) * self.stride
+    }
+
+    fn slot_cpu(&self, query: u32) -> *mut u64 {
+        let byte = (u64::from(query) * self.stride) as usize;
+        // SAFETY: `query < self.count`, and `self.mem` holds `count * stride` bytes, 8-byte aligned.
+        unsafe { self.mem.cpu.add(byte).cast::<u64>() }
+    }
+
+    fn fill_word(&self) -> u32 {
+        match self.kind {
+            VK_QUERY_TYPE_TIMESTAMP => u32::MAX,
+            _ => 0,
+        }
+    }
+
+    fn kind_code(&self) -> u32 {
+        match self.kind {
+            VK_QUERY_TYPE_TIMESTAMP => 0,
+            _ => 1,
+        }
+    }
+
+    fn host_reset(&self, dev: &Device, first: u32, count: u32) {
+        if count == 0 {
+            return;
+        }
+        let fill = u64::from(self.fill_word()) | (u64::from(self.fill_word()) << 32);
+        let qwords = (u64::from(count) * self.stride / 8) as usize;
+        let ptr = self.slot_cpu(first);
+        dev.queue().make_host_writes_visible();
+        for i in 0..qwords {
+            // SAFETY: `first + count <= self.count`, so `i` stays inside `self.mem`.
+            unsafe { ptr.add(i).write_volatile(fill) };
+        }
+        dev.queue().make_host_writes_visible();
+    }
+}
+
+fn db_count_control(enable: bool) -> u32 {
+    if !enable {
+        return 0;
+    }
+    let v = field_set(0, r::DB_COUNT_CONTROL_PERFECT_ZPASS_COUNTS, 1);
+    let v = field_set(v, r::DB_COUNT_CONTROL_DISABLE_CONSERVATIVE_ZPASS_COUNTS, 1);
+    let v = field_set(v, r::DB_COUNT_CONTROL_ZPASS_ENABLE, 1);
+    let v = field_set(v, r::DB_COUNT_CONTROL_SLICE_EVEN_ENABLE, 1);
+    field_set(v, r::DB_COUNT_CONTROL_SLICE_ODD_ENABLE, 1)
+}
+
+pub(crate) fn set_occlusion_counting(c: &mut CommandBuffer, enable: bool) {
+    let ips = c.device().shared.props.ips;
+    let val = db_count_control(enable);
+    c.emit(|p| set_regs(p, &ips, CONTEXT, r::DB_COUNT_CONTROL, &[val]));
+}
+
 pub(crate) unsafe extern "system" fn create_query_pool(
-    _h: VkDevice,
-    _info: *const VkQueryPoolCreateInfo,
+    h: VkDevice,
+    info: *const VkQueryPoolCreateInfo,
     _alloc: *const VkAllocationCallbacks,
-    _out: *mut VkQueryPool,
+    out: *mut VkQueryPool,
 ) -> VkResult {
-    VK_ERROR_FEATURE_NOT_PRESENT
+    // SAFETY: this driver's device and valid create info.
+    let (dev, info) = unsafe { (dispatchable::<Device>(h), &*info) };
+    let rbs = dev.shared.props.gc.num_rb_pipes.max(1);
+    let stride = match info.queryType {
+        VK_QUERY_TYPE_TIMESTAMP => 8u64,
+        VK_QUERY_TYPE_OCCLUSION => 16 * u64::from(rbs),
+        _ => return VK_ERROR_FEATURE_NOT_PRESENT,
+    };
+    let bytes = (stride * u64::from(info.queryCount)).max(8);
+    let mem = match dev.alloc_uncached(bytes, PAGE) {
+        Ok(m) => m,
+        Err(r) => return r,
+    };
+    let pool = QueryPool {
+        kind: info.queryType,
+        count: info.queryCount,
+        stride,
+        rbs,
+        mem,
+    };
+    pool.host_reset(dev, 0, pool.count);
+    // SAFETY: valid out pointer.
+    unsafe { *out = new_handle(pool) };
+    VK_SUCCESS
 }
 
 pub(crate) unsafe extern "system" fn destroy_query_pool(
-    _h: VkDevice,
-    _pool: VkQueryPool,
+    h: VkDevice,
+    pool: VkQueryPool,
     _alloc: *const VkAllocationCallbacks,
 ) {
+    // SAFETY: this driver's device and query pool, no longer in use.
+    unsafe {
+        if let Some(p) = drop_handle::<QueryPool>(pool) {
+            dispatchable::<Device>(h).free(p.mem);
+        }
+    }
 }
 
-pub(crate) unsafe extern "system" fn get_query_pool_results(
-    _h: VkDevice,
-    _pool: VkQueryPool,
-    _first: u32,
-    _count: u32,
-    _size: usize,
-    _data: *mut core::ffi::c_void,
-    _stride: VkDeviceSize,
-    _flags: VkQueryResultFlags,
-) -> VkResult {
-    VK_ERROR_FEATURE_NOT_PRESENT
+pub(crate) unsafe extern "system" fn reset_query_pool(
+    h: VkDevice,
+    pool: VkQueryPool,
+    first: u32,
+    count: u32,
+) {
+    // SAFETY: this driver's device and query pool.
+    let (dev, pool) = unsafe { (dispatchable::<Device>(h), handle::<QueryPool>(pool)) };
+    pool.host_reset(dev, first, count);
+}
+
+fn read_once(pool: &QueryPool, query: u32) -> (u64, bool) {
+    let ptr = pool.slot_cpu(query);
+    if pool.kind == VK_QUERY_TYPE_TIMESTAMP {
+        // SAFETY: `query < pool.count`; uncached VRAM read volatile.
+        let v = unsafe { ptr.read_volatile() };
+        return if v == TIMESTAMP_NOT_READY {
+            (0, false)
+        } else {
+            (v, true)
+        };
+    }
+    let mut sum = 0u64;
+    let mut avail = true;
+    for i in 0..pool.rbs as usize {
+        // SAFETY: `pool.stride == 16 * pool.rbs`, so `2 * i + 1` stays in slot.
+        let (start, end) = unsafe {
+            (
+                ptr.add(2 * i).read_volatile(),
+                ptr.add(2 * i + 1).read_volatile(),
+            )
+        };
+        if (start & AVAIL_BIT) == 0 || (end & AVAIL_BIT) == 0 {
+            avail = false;
+        } else {
+            sum = sum.wrapping_add(end.wrapping_sub(start));
+        }
+    }
+    (sum, avail)
+}
+
+fn read_query(
+    dev: &Device,
+    pool: &QueryPool,
+    query: u32,
+    wait: bool,
+) -> Result<(u64, bool), VkResult> {
+    let (val, avail) = read_once(pool, query);
+    if avail || !wait {
+        return Ok((val, avail));
+    }
+    dev.queue().wait_idle()?;
+    Ok(read_once(pool, query))
 }
 
 /// # Safety
-/// `h` is this driver's command buffer.
-unsafe fn refuse(h: VkCommandBuffer) {
+/// `dst` is aligned to 8 bytes when `is64` is set, else 4 bytes, and writable.
+unsafe fn write_word(dst: *mut u8, is64: bool, value: u64) -> *mut u8 {
     // SAFETY: per the contract above.
-    unsafe { cb(h) }.fail(VK_ERROR_FEATURE_NOT_PRESENT, "queries");
+    unsafe {
+        if is64 {
+            dst.cast::<u64>().write(value);
+            dst.add(8)
+        } else {
+            dst.cast::<u32>().write(value as u32);
+            dst.add(4)
+        }
+    }
+}
+
+pub(crate) unsafe extern "system" fn get_query_pool_results(
+    h: VkDevice,
+    pool: VkQueryPool,
+    first: u32,
+    count: u32,
+    _size: usize,
+    data: *mut c_void,
+    stride: VkDeviceSize,
+    flags: VkQueryResultFlags,
+) -> VkResult {
+    // SAFETY: this driver's device and query pool.
+    let (dev, pool) = unsafe { (dispatchable::<Device>(h), handle::<QueryPool>(pool)) };
+    let is64 = flags & VK_QUERY_RESULT_64_BIT != 0;
+    let wait = flags & VK_QUERY_RESULT_WAIT_BIT != 0;
+    let with_avail = flags & VK_QUERY_RESULT_WITH_AVAILABILITY_BIT != 0;
+    let partial = flags & VK_QUERY_RESULT_PARTIAL_BIT != 0;
+    let mut status = VK_SUCCESS;
+    for i in 0..count {
+        let (val, avail) = match read_query(dev, pool, first + i, wait) {
+            Ok(r) => r,
+            Err(r) => return r,
+        };
+        if !avail && !partial {
+            status = VK_NOT_READY;
+        }
+        let base = (i as u64 * stride) as usize;
+        // SAFETY: caller's output buffer holds `count` elements spaced by `stride`.
+        let mut dst = unsafe { data.cast::<u8>().add(base) };
+        if avail || partial {
+            // SAFETY: caller's alignment obeys Vulkan's 4/8-byte rule.
+            dst = unsafe { write_word(dst, is64, val) };
+        } else {
+            // SAFETY: advancing past the unwritten value to the availability slot.
+            dst = unsafe { dst.add(if is64 { 8 } else { 4 }) };
+        }
+        if with_avail {
+            // SAFETY: caller's buffer includes the availability word.
+            unsafe { write_word(dst, is64, u64::from(avail)) };
+        }
+    }
+    status
 }
 
 pub(crate) unsafe extern "system" fn cmd_begin_query(
     h: VkCommandBuffer,
-    _pool: VkQueryPool,
-    _query: u32,
-    _flags: VkQueryControlFlags,
+    pool: VkQueryPool,
+    query: u32,
+    flags: VkQueryControlFlags,
 ) {
-    // SAFETY: this driver's command buffer.
-    unsafe { refuse(h) }
+    // SAFETY: forwarded as received.
+    unsafe { cmd_begin_query_indexed(h, pool, query, flags, 0) }
 }
 
 pub(crate) unsafe extern "system" fn cmd_end_query(
     h: VkCommandBuffer,
-    _pool: VkQueryPool,
-    _query: u32,
+    pool: VkQueryPool,
+    query: u32,
 ) {
-    // SAFETY: this driver's command buffer.
-    unsafe { refuse(h) }
+    // SAFETY: forwarded as received.
+    unsafe { cmd_end_query_indexed(h, pool, query, 0) }
 }
 
 pub(crate) unsafe extern "system" fn cmd_begin_query_indexed(
     h: VkCommandBuffer,
-    _pool: VkQueryPool,
-    _query: u32,
+    pool: VkQueryPool,
+    query: u32,
     _flags: VkQueryControlFlags,
-    _index: u32,
+    index: u32,
 ) {
-    // SAFETY: this driver's command buffer.
-    unsafe { refuse(h) }
+    // SAFETY: this driver's command buffer and query pool.
+    let (c, pool) = unsafe { (cb(h), handle::<QueryPool>(pool)) };
+    if pool.kind != VK_QUERY_TYPE_OCCLUSION || index != 0 {
+        return c.fail(VK_ERROR_FEATURE_NOT_PRESENT, "unsupported query type");
+    }
+    if c.state.active_occlusion_queries == 0 {
+        set_occlusion_counting(c, true);
+    }
+    c.state.active_occlusion_queries += 1;
+    let va = pool.slot_va(query);
+    c.emit(|p| {
+        p.event_write_addr(
+            PIXEL_PIPE_STAT_DUMP,
+            PFP_EVENT_WRITE_EVENT_INDEX_PIXEL_PIPE_STAT_CONTROL_OR_DUMP,
+            va,
+        )
+    });
 }
 
 pub(crate) unsafe extern "system" fn cmd_end_query_indexed(
     h: VkCommandBuffer,
-    _pool: VkQueryPool,
-    _query: u32,
-    _index: u32,
+    pool: VkQueryPool,
+    query: u32,
+    index: u32,
 ) {
-    // SAFETY: this driver's command buffer.
-    unsafe { refuse(h) }
+    // SAFETY: this driver's command buffer and query pool.
+    let (c, pool) = unsafe { (cb(h), handle::<QueryPool>(pool)) };
+    if pool.kind != VK_QUERY_TYPE_OCCLUSION || index != 0 {
+        return c.fail(VK_ERROR_FEATURE_NOT_PRESENT, "unsupported query type");
+    }
+    c.state.active_occlusion_queries = c.state.active_occlusion_queries.saturating_sub(1);
+    let views = c
+        .state
+        .rendering
+        .map_or(1, |r| r.view_mask.count_ones().max(1));
+    let va = pool.slot_va(query);
+    c.emit(|p| {
+        p.event_write_addr(
+            PIXEL_PIPE_STAT_DUMP,
+            PFP_EVENT_WRITE_EVENT_INDEX_PIXEL_PIPE_STAT_CONTROL_OR_DUMP,
+            va + 8,
+        )?;
+        for k in 1..views {
+            let slot = pool.slot_va(query + k);
+            p.event_write_addr(
+                PIXEL_PIPE_STAT_DUMP,
+                PFP_EVENT_WRITE_EVENT_INDEX_PIXEL_PIPE_STAT_CONTROL_OR_DUMP,
+                slot,
+            )?;
+            p.event_write_addr(
+                PIXEL_PIPE_STAT_DUMP,
+                PFP_EVENT_WRITE_EVENT_INDEX_PIXEL_PIPE_STAT_CONTROL_OR_DUMP,
+                slot + 8,
+            )?;
+        }
+        Ok(())
+    });
+    if c.state.active_occlusion_queries == 0 {
+        set_occlusion_counting(c, false);
+    }
 }
 
 pub(crate) unsafe extern "system" fn cmd_reset_query_pool(
     h: VkCommandBuffer,
-    _pool: VkQueryPool,
-    _first: u32,
-    _count: u32,
+    pool: VkQueryPool,
+    first: u32,
+    count: u32,
 ) {
-    // SAFETY: this driver's command buffer.
-    unsafe { refuse(h) }
+    // SAFETY: this driver's command buffer and query pool.
+    let (c, pool) = unsafe { (cb(h), handle::<QueryPool>(pool)) };
+    if count == 0 {
+        return;
+    }
+    let mut dst = pool.slot_va(first);
+    let mut left = u64::from(count) * pool.stride;
+    let fill = u64::from(pool.fill_word());
+    c.emit(|p| {
+        p.graphics_barrier()?;
+        while left > 0 {
+            let chunk = left.min(DMA_CHUNK);
+            p.dma_data(dst, fill, chunk as u32, true, true)?;
+            dst += chunk;
+            left -= chunk;
+        }
+        p.compute_barrier()
+    });
 }
 
 pub(crate) unsafe extern "system" fn cmd_write_timestamp(
     h: VkCommandBuffer,
     _stage: VkPipelineStageFlagBits,
-    _pool: VkQueryPool,
-    _query: u32,
+    pool: VkQueryPool,
+    query: u32,
 ) {
-    // SAFETY: this driver's command buffer.
-    unsafe { refuse(h) }
+    // SAFETY: this driver's command buffer and query pool.
+    let (c, pool) = unsafe { (cb(h), handle::<QueryPool>(pool)) };
+    if pool.kind != VK_QUERY_TYPE_TIMESTAMP {
+        return c.fail(
+            VK_ERROR_FEATURE_NOT_PRESENT,
+            "timestamp on non-timestamp pool",
+        );
+    }
+    let views = c
+        .state
+        .rendering
+        .map_or(1, |r| r.view_mask.count_ones().max(1));
+    c.emit(|p| {
+        p.event_write(
+            CS_PARTIAL_FLUSH,
+            PACKET3_EVENT_WRITE__EVENT_INDEX__CS_PARTIAL_FLUSH,
+        )?;
+        for k in 0..views {
+            p.write_timestamp(pool.slot_va(query + k))?;
+        }
+        Ok(())
+    });
 }
 
 pub(crate) unsafe extern "system" fn cmd_copy_query_pool_results(
     h: VkCommandBuffer,
-    _pool: VkQueryPool,
-    _first: u32,
-    _count: u32,
-    _dst: VkBuffer,
-    _offset: VkDeviceSize,
-    _stride: VkDeviceSize,
-    _flags: VkQueryResultFlags,
+    pool: VkQueryPool,
+    first: u32,
+    count: u32,
+    dst: VkBuffer,
+    offset: VkDeviceSize,
+    stride: VkDeviceSize,
+    flags: VkQueryResultFlags,
 ) {
-    // SAFETY: this driver's command buffer.
-    unsafe { refuse(h) }
+    // SAFETY: this driver's command buffer, query pool, and buffer.
+    let (c, pool, buf) = unsafe { (cb(h), handle::<QueryPool>(pool), handle::<Buffer>(dst)) };
+    if count == 0 {
+        return;
+    }
+    let src_va = pool.slot_va(first);
+    let src_bytes = (u64::from(count) * pool.stride).min(u64::from(u32::MAX)) as u32;
+    let dst_va = buf.va + offset;
+    let dst_bytes = (buf.va + buf.size)
+        .saturating_sub(dst_va)
+        .min(u64::from(u32::MAX)) as u32;
+    let push = [
+        count,
+        pool.kind_code(),
+        flags,
+        (pool.stride / 4) as u32,
+        (stride / 4) as u32,
+        pool.rbs,
+    ];
+    dispatch_query_copy(c, src_va, src_bytes, dst_va, dst_bytes, push);
 }

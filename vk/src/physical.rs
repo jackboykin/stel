@@ -199,6 +199,9 @@ fn limits(shared: &Shared) -> VkPhysicalDeviceLimits {
     l.optimalBufferCopyOffsetAlignment = 4;
     l.optimalBufferCopyRowPitchAlignment = 4;
     l.nonCoherentAtomSize = 4;
+    l.timestampComputeAndGraphics = 1;
+    // Navi 48's reference crystal clock is 100 MHz (10 ns per GPU clock tick).
+    l.timestampPeriod = 10.0;
     l.framebufferColorSampleCounts = VK_SAMPLE_COUNT_1_BIT;
     l.framebufferDepthSampleCounts = VK_SAMPLE_COUNT_1_BIT;
     l.framebufferStencilSampleCounts = VK_SAMPLE_COUNT_1_BIT;
@@ -444,7 +447,7 @@ fn queue_family() -> VkQueueFamilyProperties {
     VkQueueFamilyProperties {
         queueFlags: (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT),
         queueCount: 1,
-        timestampValidBits: 0,
+        timestampValidBits: 64,
         minImageTransferGranularity: VkExtent3D {
             width: 1,
             height: 1,

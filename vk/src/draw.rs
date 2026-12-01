@@ -37,7 +37,7 @@ use super::vk_defs::{
     VkFrontFace, VkLineRasterizationMode, VkPolygonMode, VkPrimitiveTopology, VkRect2D, VkViewport,
 };
 
-const CONTEXT: Space = Space {
+pub(crate) const CONTEXT: Space = Space {
     packet: PACKET3_SET_CONTEXT_REG,
     start: PACKET3_SET_CONTEXT_REG_START,
 };

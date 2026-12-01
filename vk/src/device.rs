@@ -214,6 +214,11 @@ impl Queue {
             })
     }
 
+    pub(crate) fn wait_idle(&self) -> Result<(), VkResult> {
+        self.wait(self.last_seq.load(Ordering::Acquire), u64::MAX)
+            .map(|_| ())
+    }
+
     fn submit(&self, ibs: &[IndirectBuffer]) -> Result<u64, VkResult> {
         let seq = self.shared.card().submit(&self.handle, ibs).map_err(|e| {
             report("submitting", &e);

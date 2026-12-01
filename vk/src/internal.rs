@@ -58,6 +58,7 @@ const COPY_SHADERS: [&[u8]; COPIES] = [
     include_bytes!("../shaders/blit.spv"),
     include_bytes!("../shaders/fill.spv"),
     include_bytes!("../shaders/copy_itob_words.spv"),
+    include_bytes!("../shaders/query_copy.spv"),
 ];
 
 fn clear_pipeline(dev: &Device) -> Result<*const GraphicsPipeline, VkResult> {
@@ -106,9 +107,10 @@ pub(crate) enum Copy {
     Blit,
     Fill,
     ImageToBufferWords,
+    Query,
 }
 
-pub(crate) const COPIES: usize = 6;
+pub(crate) const COPIES: usize = 7;
 
 const WORDS_A_ROW: u32 = 512;
 
@@ -137,6 +139,7 @@ impl Copy {
                 Copy::ImageToImage => 32,
                 Copy::Fill => 28,
                 Copy::ImageToBufferWords => 44,
+                Copy::Query => 24,
             },
         }
     }
@@ -344,7 +347,14 @@ fn emit_one_clear(
         first_vertex: 0,
         first_instance: 0,
     };
+    let pause_occlusion = c.state.active_occlusion_queries > 0;
+    if pause_occlusion {
+        super::query::set_occlusion_counting(c, false);
+    }
     c.with_state(st, |c| record_draw_on(c, draw));
+    if pause_occlusion {
+        super::query::set_occlusion_counting(c, true);
+    }
 }
 
 fn raw(bpe: u32) -> Option<VkFormat> {
@@ -401,6 +411,24 @@ fn region_view(
     };
     let view = image_view(img, &info).map_err(|why| (VK_ERROR_FORMAT_NOT_SUPPORTED, why))?;
     Ok((view, first, count))
+}
+
+pub(crate) fn dispatch_query_copy(
+    c: &mut CommandBuffer,
+    src_va: u64,
+    src_bytes: u32,
+    dst_va: u64,
+    dst_bytes: u32,
+    push: [u32; 6],
+) {
+    let mut set = [0u32; 16];
+    set[..4].copy_from_slice(&raw_buffer(src_va, src_bytes));
+    set[8..12].copy_from_slice(&raw_buffer(dst_va, dst_bytes));
+    c.emit(|p| p.graphics_barrier());
+    if let Err((r, why)) = dispatch_copy(c, Copy::Query, &set, &push, [push[0], 1, 1]) {
+        return c.fail(r, why);
+    }
+    c.emit(|p| p.compute_barrier());
 }
 
 fn dispatch_copy(
@@ -823,13 +851,14 @@ mod tests {
         assert!(vs.outputs.is_empty());
         let ps = compile_pixel(&words(CLEAR_PS), "main", &Spec::default(), &clear_layout).unwrap();
         assert_eq!(ps.outputs_written, 1);
-        for k in [
-            Copy::BufferToImage,
-            Copy::ImageToBuffer,
-            Copy::ImageToImage,
-            Copy::Blit,
-            Copy::Fill,
-            Copy::ImageToBufferWords,
+        for (k, wg) in [
+            (Copy::BufferToImage, [8, 8, 1]),
+            (Copy::ImageToBuffer, [8, 8, 1]),
+            (Copy::ImageToImage, [8, 8, 1]),
+            (Copy::Blit, [8, 8, 1]),
+            (Copy::Fill, [8, 8, 1]),
+            (Copy::ImageToBufferWords, [8, 8, 1]),
+            (Copy::Query, [8, 1, 1]),
         ] {
             let cs = compile_compute(
                 &words(COPY_SHADERS[k as usize]),
@@ -838,7 +867,7 @@ mod tests {
                 &k.layout(),
             )
             .unwrap();
-            assert_eq!(cs.workgroup, [8, 8, 1]);
+            assert_eq!(cs.workgroup, wg);
         }
     }
 }
