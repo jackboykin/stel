@@ -784,6 +784,26 @@ fn check_inst_constraints(
             require_vgpr(func, ra, block, site, *vaddr)?;
             require_vgpr(func, ra, block, site, *data)?;
         }
+        Op::GlobalAtomic {
+            op,
+            base,
+            voff,
+            data,
+            ..
+        } => {
+            require_sgpr(func, ra, block, site, *base, 2)?;
+            require_vgpr(func, ra, block, site, *voff)?;
+            require_vgpr(func, ra, block, site, *data)?;
+            let w = op.dwords();
+            let ret = inst.dst.is_none_or(|d| func.info(d).width == w);
+            if func.info(*data).width != w || !ret {
+                return Err(CheckError::InvalidOperand {
+                    block,
+                    site,
+                    msg: "GlobalAtomic width differs from its operation's",
+                });
+            }
+        }
         Op::VInterpP10 { p, i } => {
             require_vgpr(func, ra, block, site, *p)?;
             require_vgpr(func, ra, block, site, *i)?;
@@ -1072,6 +1092,7 @@ fn op_clobbers(op: &Op, dst_bank: Option<Bank>) -> Clobbers {
         | Op::ImageStore { .. }
         | Op::ImageSample { .. }
         | Op::Derivative { .. }
+        | Op::GlobalAtomic { .. }
         | Op::DsLoad { .. }
         | Op::DsStore { .. }
         | Op::SetM0(_)
@@ -1133,6 +1154,7 @@ fn writes_scc(op: &Op, dst_bank: Option<Bank>) -> bool {
         | Op::ImageStore { .. }
         | Op::ImageSample { .. }
         | Op::Derivative { .. }
+        | Op::GlobalAtomic { .. }
         | Op::DsLoad { .. }
         | Op::DsStore { .. }
         | Op::SetM0(_)

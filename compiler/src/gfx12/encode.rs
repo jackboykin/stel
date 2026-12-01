@@ -102,6 +102,8 @@ pub struct Cpol {
 impl Cpol {
     pub const DEFAULT: Self = Self { scope: 0, th: 0 };
     pub const DEVICE_COHERENT: Self = Self { scope: 2, th: 0 };
+    /// An atomic's `TH_ATOMIC_RETURN`: it returns what memory held.
+    pub const ATOMIC_RETURN: Self = Self { scope: 0, th: 1 };
 
     #[inline]
     pub const fn enc(self) -> u32 {
@@ -131,6 +133,21 @@ pub struct VBuffer {
     pub offset: u32,
     pub offen: bool,
     pub idxen: bool,
+    pub cpol: Cpol,
+}
+
+/// A `global_*` access through a 64-bit base in sgprs (`VGLOBAL`, 3
+/// dwords) at `saddr + vaddr + offset`: `saddr` even, `vaddr` an unsigned
+/// 32-bit offset, `offset` signed 24 bits. `vdst` is written only by a
+/// load or an atomic that returns.
+#[derive(Debug, Clone, Copy)]
+pub struct VGlobal {
+    pub op: u32,
+    pub vdst: u8,
+    pub vaddr: u8,
+    pub vsrc: u8,
+    pub saddr: u8,
+    pub offset: i32,
     pub cpol: Cpol,
 }
 
@@ -496,6 +513,30 @@ impl Asm {
         self.code.push(dw2);
     }
 
+    pub fn vglobal(&mut self, i: VGlobal) {
+        let VGlobal {
+            op,
+            vdst,
+            vaddr,
+            vsrc,
+            saddr,
+            offset,
+            cpol,
+        } = i;
+        self.need(saddr & 1 == 0, "global base sgpr is odd");
+        self.need(
+            (-(1 << 23)..(1 << 23)).contains(&offset),
+            "global offset outside signed 24 bits",
+        );
+        let dw0 =
+            (0b1110_1110u32 << 24) | ((op & 0xff) << 14) | (self.sdst(Sdst::Sgpr(saddr)) & 0x7f);
+        let dw1 = ((vsrc as u32) << 23) | (cpol.enc() << 18) | (vdst as u32);
+        let dw2 = (((offset as u32) & 0x00ff_ffff) << 8) | (vaddr as u32);
+        self.code.push(dw0);
+        self.code.push(dw1);
+        self.code.push(dw2);
+    }
+
     pub fn ds_load(&mut self, op: u32, vdst: u8, vaddr: u8, offset: u16) {
         let dw0 = (0b110110u32 << 26) | ((op & 0xff) << 18) | (offset as u32);
         let dw1 = ((vdst as u32) << 24) | (vaddr as u32);
@@ -772,6 +813,24 @@ mod tests {
         a.sopp(d::OP_S_WAIT_STORECNT, 0);
         a.ds_load(d::OP_DS_LOAD_B32, 4, 2, 16);
         a.ds_store(d::OP_DS_STORE_B32, 2, 4, 16);
+        a.vglobal(VGlobal {
+            op: d::OP_GLOBAL_ATOMIC_ORDERED_ADD_B64,
+            vdst: 2,
+            vaddr: 1,
+            vsrc: 4,
+            saddr: 6,
+            offset: 0,
+            cpol: Cpol::ATOMIC_RETURN,
+        });
+        a.vglobal(VGlobal {
+            op: d::OP_GLOBAL_ATOMIC_ADD_U32,
+            vdst: 0,
+            vaddr: 1,
+            vsrc: 2,
+            saddr: 6,
+            offset: -8,
+            cpol: Cpol::DEFAULT,
+        });
         a.sopp(d::OP_S_WAIT_DSCNT, 0);
         a.sopp(d::OP_S_WAIT_LOADCNT_DSCNT, 0);
         a.sop1(d::OP_S_BARRIER_SIGNAL, Sdst::Sgpr(0), BARRIER_WORKGROUP_SRC);
@@ -826,6 +885,8 @@ mod tests {
             s_wait_storecnt 0
             ds_load_b32 v4, v2 offset:16
             ds_store_b32 v2, v4 offset:16
+            global_atomic_ordered_add_b64 v[2:3], v1, v[4:5], s[6:7] th:TH_ATOMIC_RETURN
+            global_atomic_add_u32 v1, v2, s[6:7] offset:-8
             s_wait_dscnt 0
             s_wait_loadcnt_dscnt 0
             s_barrier_signal -1

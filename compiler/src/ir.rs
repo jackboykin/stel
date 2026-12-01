@@ -184,6 +184,25 @@ pub enum BinOp {
     MaxF,
 }
 
+/// What a global atomic does to the memory it names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Atomic {
+    AddU32,
+    MaxU32,
+    /// Over a pair `(id, value)` in memory: adds the source's high dword
+    /// to `value` if its low dword equals `id`.
+    OrderedAddB64,
+}
+
+impl Atomic {
+    pub const fn dwords(self) -> u8 {
+        match self {
+            Self::AddU32 | Self::MaxU32 => 1,
+            Self::OrderedAddB64 => 2,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Op {
     Const(u32),
@@ -306,6 +325,15 @@ pub enum Op {
         src: Val,
         sub: u8,
         spread: u8,
+    },
+    /// `op` on memory at `base + voff + offset`, `base` a 64-bit address.
+    /// With a destination it returns what memory held before.
+    GlobalAtomic {
+        op: Atomic,
+        base: Val,
+        voff: Val,
+        data: Val,
+        offset: i32,
     },
     DsLoad {
         vaddr: Val,
@@ -458,6 +486,13 @@ macro_rules! each_use {
                 f(samp);
                 coords.$iter().for_each(f);
             }
+            Op::GlobalAtomic {
+                base, voff, data, ..
+            } => {
+                f(base);
+                f(voff);
+                f(data);
+            }
             Op::Exp { srcs, .. } => srcs.$iter().flatten().for_each(f),
         }
     }};
@@ -470,6 +505,7 @@ impl Op {
             Self::BufferStore { .. }
                 | Self::BufferStoreFormat { .. }
                 | Self::ImageStore { .. }
+                | Self::GlobalAtomic { .. }
                 | Self::DsStore { .. }
                 | Self::SetM0(_)
                 | Self::Exp { .. }
@@ -654,6 +690,7 @@ impl Function {
             | Op::ImageStore { .. }
             | Op::ImageSample { .. }
             | Op::Derivative { .. }
+            | Op::GlobalAtomic { .. }
             | Op::DsLoad { .. }
             | Op::DsStore { .. }
             | Op::SetM0(_)

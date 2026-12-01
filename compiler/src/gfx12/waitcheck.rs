@@ -258,12 +258,15 @@ fn data_dwords(op: Op) -> u8 {
         | Op::BufferLoadB32
         | Op::BufferStoreB32
         | Op::BufferLoadFormatX
+        | Op::GlobalAtomicAddU32
+        | Op::GlobalAtomicMaxU32
         | Op::DsLoadB32
         | Op::DsStoreB32 => 1,
         Op::SLoadB64
         | Op::BufferLoadB64
         | Op::BufferStoreB64
         | Op::BufferLoadFormatXy
+        | Op::GlobalAtomicOrderedAddB64
         | Op::DsLoadB64
         | Op::DsStoreB64 => 2,
         Op::SLoadB96
@@ -374,6 +377,14 @@ fn collect_reads_writes(inst: &Inst, reads: &mut Vec<u16>, writes: &mut Vec<u16>
             }
         }
         Unit::Buffer => collect_buffer_rw(inst, reads, writes),
+        Unit::Global => {
+            let n = data_dwords(inst.op);
+            reads.push(sgpr(EXEC_LO));
+            push_src(reads, Src::Sgpr(inst.mem.base), 2);
+            push_src(reads, Src::Vgpr(inst.mem.vaddr), 1);
+            push_src(reads, Src::Vgpr(inst.mem.data), n);
+            push_dst(writes, inst.dst, n);
+        }
         Unit::Lds => {
             reads.push(sgpr(EXEC_LO));
             reads.push(vgpr(inst.mem.base));
@@ -606,6 +617,19 @@ fn gen_inst_events(inst: &Inst, state: &mut WaitState, writes: &[u16]) {
         }
         Unit::Buffer => {
             if is_buffer_store(inst.op) {
+                state.advance_counter(Counter::Store, EVENT_VMEM_STORE);
+                state.vmem_store = Some(0);
+            } else {
+                state.advance_counter(Counter::Load, EVENT_VMEM);
+                for &w in writes {
+                    state.record_reg(w, Counter::Load, EVENT_VMEM, true);
+                }
+            }
+        }
+        // An atomic that returns counts as a load, one that does not as a
+        // store (`aco_insert_waitcnt.cpp`, `get_vmem_event`).
+        Unit::Global => {
+            if inst.dst == Dst::None {
                 state.advance_counter(Counter::Store, EVENT_VMEM_STORE);
                 state.vmem_store = Some(0);
             } else {
@@ -897,6 +921,41 @@ mod tests {
             err.msg.contains("storecnt"),
             "expected storecnt error, got: {err}"
         );
+    }
+
+    /// An atomic that returns is waited for as a load, and one that does
+    /// not as a store.
+    #[test]
+    fn plant_dropped_waits_on_global_atomics() {
+        let ret_ok = assemble(
+            r#"
+            global_atomic_ordered_add_b64 v[2:3], v1, v[4:5], s[6:7] th:TH_ATOMIC_RETURN
+            s_wait_loadcnt 0
+            v_cmp_eq_u32_e32 vcc_lo, s8, v2
+            s_endpgm
+            "#,
+        );
+        check(&ret_ok).unwrap();
+        let ret_bad = replace_first_op(&ret_ok, Op::SWaitLoadcnt, S_NOP_0);
+        let err = check(&ret_bad).unwrap_err();
+        assert!(
+            err.msg.contains("loadcnt") && err.msg.contains("v2"),
+            "got: {err}"
+        );
+
+        let add_ok = assemble(
+            r#"
+            global_atomic_add_u32 v1, v2, s[6:7] offset:4
+            s_wait_storecnt 0
+            s_barrier_signal -1
+            s_barrier_wait 0xffff
+            s_endpgm
+            "#,
+        );
+        check(&add_ok).unwrap();
+        let add_bad = replace_first_op(&add_ok, Op::SWaitStorecnt, S_NOP_0);
+        let err = check(&add_bad).unwrap_err();
+        assert!(err.msg.contains("storecnt"), "got: {err}");
     }
 
     #[test]

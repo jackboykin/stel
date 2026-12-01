@@ -395,7 +395,7 @@ impl Wave {
             Unit::Buffer => self.buffer(&i, env.mem).map(|_| Flow::Next)?,
             Unit::Lds => self.lds(&i, env.lds).map(|_| Flow::Next)?,
             Unit::Image => self.image(&i, env).map(|_| Flow::Next)?,
-            Unit::Export | Unit::LdsDir => {
+            Unit::Export | Unit::LdsDir | Unit::Global => {
                 return Err(SimError::Unsupported(format!(
                     "{} at byte {:#x}",
                     i.op.name(),

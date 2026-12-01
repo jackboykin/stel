@@ -8,10 +8,10 @@ use super::rsrc::{
 use super::wait::WaitState;
 use crate::gfx12::encode::{
     Asm, BARRIER_WORKGROUP_IMM, BARRIER_WORKGROUP_SRC, Cpol, Label, MAX_SGPRS, MAX_VGPRS, Sdst,
-    Src, VBuffer, VImage, VSample, Vop3Mods,
+    Src, VBuffer, VGlobal, VImage, VSample, Vop3Mods,
 };
 use crate::gfx12::isa_defs as d;
-use crate::ir::{Bank, BinOp, BlockId, CmpOp, Function, Op, Term, UnOp, Val};
+use crate::ir::{Atomic, Bank, BinOp, BlockId, CmpOp, Function, Op, Term, UnOp, Val};
 use crate::lower::{LoweredCompute, LoweredPixel, LoweredVertex};
 use crate::record::{CompileError, ComputeShader, PixelShader, VertexShader};
 use crate::regalloc::{self, EdgeCopy, PhysLoc, RegAlloc};
@@ -28,7 +28,10 @@ fn each_register_operand(op: &Op, mut f: impl FnMut(Val)) {
         | Op::DsLoad { vaddr: v, .. }
         | Op::ReadFirstLane(v)
         | Op::BufferLoadFormat { vindex: v, .. } => f(*v),
-        Op::DsStore { vaddr, data, .. } => {
+        Op::DsStore { vaddr, data, .. }
+        | Op::GlobalAtomic {
+            voff: vaddr, data, ..
+        } => {
             f(*vaddr);
             f(*data);
         }
@@ -1310,6 +1313,43 @@ impl<'a> Emitter<'a> {
                 self.asm.exp(dest, vsrcs, enabled_mask, done, false);
                 let read = (0..4).filter(|i| enabled_mask >> i & 1 != 0);
                 self.wait.note_export(read.map(|i| vsrcs[i]));
+            }
+            Op::GlobalAtomic {
+                op,
+                base,
+                voff,
+                data,
+                offset,
+            } => {
+                let saddr = self.sgpr_num(base)?;
+                let vaddr = self.vgpr_num(voff)?;
+                let vsrc = self.vgpr_num(data)?;
+                let w = op.dwords();
+                let (vdst, cpol) = match dst {
+                    Some(d) => (self.vdst_of(d)?, Cpol::ATOMIC_RETURN),
+                    None => (0, Cpol::DEFAULT),
+                };
+                let op = match op {
+                    Atomic::AddU32 => d::OP_GLOBAL_ATOMIC_ADD_U32,
+                    Atomic::MaxU32 => d::OP_GLOBAL_ATOMIC_MAX_U32,
+                    Atomic::OrderedAddB64 => d::OP_GLOBAL_ATOMIC_ORDERED_ADD_B64,
+                };
+                self.asm.vglobal(VGlobal {
+                    op,
+                    vdst,
+                    vaddr,
+                    vsrc,
+                    saddr,
+                    offset,
+                    cpol,
+                });
+                // One that returns is counted as a load, one that does not
+                // as a store.
+                if dst.is_some() {
+                    self.wait.load.issue(vdst..vdst + w);
+                } else {
+                    self.wait.store.issue((vsrc..vsrc + w).chain([vaddr]));
+                }
             }
             Op::DsLoad {
                 vaddr,

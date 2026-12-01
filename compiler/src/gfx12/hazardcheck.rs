@@ -69,7 +69,7 @@ impl DepctrWait {
 fn parse_depctr_wait(inst: &Inst) -> DepctrWait {
     let mut w = DepctrWait::NONE;
     match inst.unit {
-        Unit::Buffer | Unit::Image => {
+        Unit::Buffer | Unit::Global | Unit::Image => {
             w.va_vdst = 0;
             w.sa_sdst = 0;
             w.va_sdst = 0;
@@ -311,11 +311,14 @@ fn data_dwords(op: Op) -> u8 {
         Op::BufferLoadB32
         | Op::BufferStoreB32
         | Op::BufferLoadFormatX
+        | Op::GlobalAtomicAddU32
+        | Op::GlobalAtomicMaxU32
         | Op::DsLoadB32
         | Op::DsStoreB32 => 1,
         Op::BufferLoadB64
         | Op::BufferStoreB64
         | Op::BufferLoadFormatXy
+        | Op::GlobalAtomicOrderedAddB64
         | Op::DsLoadB64
         | Op::DsStoreB64 => 2,
         Op::BufferLoadB96
@@ -515,6 +518,19 @@ fn record_vmem_ds_vgprs(inst: &Inst, state: &mut HazardState) {
             target.set_range(inst.mem.vaddr, addr_n);
             let data_n = data_dwords(inst.op) + u8::from(!is_buffer_store(inst.op) && inst.mem.tfe);
             target.set_range(inst.mem.data, data_n);
+        }
+        Unit::Global => {
+            let target = if inst.dst == Dst::None {
+                &mut state.vgpr_vmem_store
+            } else {
+                &mut state.vgpr_vmem_load
+            };
+            let n = data_dwords(inst.op);
+            target.set(inst.mem.vaddr);
+            target.set_range(inst.mem.data, n);
+            if let Dst::Vgpr(d) = inst.dst {
+                target.set_range(d, n);
+            }
         }
         Unit::Image => {
             let g = inst.img;

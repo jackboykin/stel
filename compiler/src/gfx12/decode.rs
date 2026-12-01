@@ -106,6 +106,8 @@ ops! {
     BufferLoadFormatX "buffer_load_format_x", BufferLoadFormatXy "buffer_load_format_xy",
     BufferLoadFormatXyz "buffer_load_format_xyz", BufferLoadFormatXyzw "buffer_load_format_xyzw",
     BufferStoreFormatXyzw "buffer_store_format_xyzw",
+    GlobalAtomicAddU32 "global_atomic_add_u32", GlobalAtomicMaxU32 "global_atomic_max_u32",
+    GlobalAtomicOrderedAddB64 "global_atomic_ordered_add_b64",
     DsLoadB32 "ds_load_b32", DsLoadB64 "ds_load_b64", DsLoadB96 "ds_load_b96",
     DsLoadB128 "ds_load_b128", DsStoreB32 "ds_store_b32", DsStoreB64 "ds_store_b64",
     DsStoreB96 "ds_store_b96", DsStoreB128 "ds_store_b128",
@@ -338,6 +340,15 @@ const VBUFFER: &[(u32, Op)] = &[
     (d::OP_BUFFER_STORE_FORMAT_XYZW, Op::BufferStoreFormatXyzw),
 ];
 
+const VGLOBAL: &[(u32, Op)] = &[
+    (d::OP_GLOBAL_ATOMIC_ADD_U32, Op::GlobalAtomicAddU32),
+    (d::OP_GLOBAL_ATOMIC_MAX_U32, Op::GlobalAtomicMaxU32),
+    (
+        d::OP_GLOBAL_ATOMIC_ORDERED_ADD_B64,
+        Op::GlobalAtomicOrderedAddB64,
+    ),
+];
+
 const DS: &[(u32, Op)] = &[
     (d::OP_DS_LOAD_B32, Op::DsLoadB32),
     (d::OP_DS_LOAD_B64, Op::DsLoadB64),
@@ -451,6 +462,9 @@ pub enum Unit {
     Smem,
     Valu,
     Buffer,
+    /// A `global_*` instruction: `mem.base` its 64-bit base, `mem.vaddr`
+    /// its offset, `mem.data` its source, `dst` what it returns if anything.
+    Global,
     Lds,
     Image,
     Export,
@@ -582,6 +596,7 @@ pub fn decode(code: &[u32], pc: usize) -> Result<Inst, DecodeError> {
         (_, _, _, 0b11_1101, ..) => smem(&w, w0),
         (_, _, _, 0b11_1110, ..) => exp(&w, w0),
         (_, _, _, 0b11_0001, ..) => vbuffer(&w, w0),
+        (_, 0b1110_1110, ..) => vglobal(&w, w0),
         (_, _, _, 0b11_0110, ..) => ds(&w, w0),
         (_, _, _, 0b11_0100, ..) => vimage(&w, w0),
         (_, _, _, 0b11_1001, ..) => vsample(&w, w0),
@@ -866,6 +881,25 @@ fn vbuffer(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
         idxen: bits(w1, 31, 31) != 0,
         tfe: bits(w0, 22, 22) != 0,
     };
+    Ok(i)
+}
+
+fn vglobal(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
+    let op = find(VGLOBAL, bits(w0, 21, 14), "VGLOBAL", w.pc)?;
+    let (w1, w2) = (w.at(1)?, w.at(2)?);
+    let mut i = Inst::new(op, Unit::Global, 3);
+    i.mem = Mem {
+        base: bits(w0, 6, 0) as u8,
+        soffset: NULL,
+        vaddr: bits(w2, 7, 0) as u8,
+        data: bits(w1, 30, 23) as u8,
+        offset: ((w2 as i32) >> 8) as u32,
+        ..Mem::default()
+    };
+    // An atomic returns when its temporal hint's low bit, TH_ATOMIC_RETURN, is set.
+    if bits(w1, 20, 20) != 0 {
+        i.dst = Dst::Vgpr(bits(w1, 7, 0) as u8);
+    }
     Ok(i)
 }
 
@@ -1250,6 +1284,12 @@ mod tests {
             _ if SMEM.iter().any(|t| t.1 == op) => {
                 one(format!("{n} {}, s[2:3], 0x10", smem_dst(op)))
             }
+            Op::GlobalAtomicAddU32 | Op::GlobalAtomicMaxU32 => {
+                one(format!("{n} v7, v5, s[8:9] offset:-4"))
+            }
+            Op::GlobalAtomicOrderedAddB64 => one(format!(
+                "{n} v[2:3], v7, v[4:5], s[8:9] th:TH_ATOMIC_RETURN"
+            )),
             _ if VBUFFER.iter().any(|t| t.1 == op) => one(format!(
                 "{n} {}, v7, s[8:11], s3 offen offset:12",
                 vdata(op)
@@ -1263,7 +1303,7 @@ mod tests {
     fn samples() -> Vec<(Op, String)> {
         [
             SOP1, SOP2, SOPK, SOPC, SOPP, SMEM, VOP1, VOP2, VOP3, VOP3SD, VOPC, VINTERP, VBUFFER,
-            DS, VIMAGE, VSAMPLE, LDSDIR,
+            VGLOBAL, DS, VIMAGE, VSAMPLE, LDSDIR,
         ]
         .iter()
         .flat_map(|t| t.iter())
@@ -1396,6 +1436,18 @@ mod tests {
                     }
             },
         ),
+        (
+            "global_atomic_ordered_add_b64 v[2:3], v7, v[4:5], s[8:9] offset:-16 th:TH_ATOMIC_RETURN",
+            |i| {
+                i.dst == Dst::Vgpr(2)
+                    && (i.mem.base, i.mem.vaddr, i.mem.data) == (8, 7, 4)
+                    && i.mem.offset == (-16i32) as u32
+            },
+        ),
+        ("global_atomic_add_u32 v7, v5, s[8:9] offset:4", |i| {
+            i.dst == Dst::None
+                && (i.mem.base, i.mem.vaddr, i.mem.data, i.mem.offset) == (8, 7, 5, 4)
+        }),
         ("ds_store_b64 v7, v[8:9] offset:516", |i| {
             (i.mem.base, i.mem.data, i.mem.offset) == (7, 8, 516)
         }),

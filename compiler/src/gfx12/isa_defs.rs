@@ -209,6 +209,9 @@ pub const OP_GLOBAL_LOAD_B128: u32 = 0x017;
 pub const OP_GLOBAL_STORE_B32: u32 = 0x01a;
 pub const OP_GLOBAL_STORE_B64: u32 = 0x01b;
 pub const OP_GLOBAL_STORE_B128: u32 = 0x01d;
+pub const OP_GLOBAL_ATOMIC_ADD_U32: u32 = 0x035;
+pub const OP_GLOBAL_ATOMIC_MAX_U32: u32 = 0x03b;
+pub const OP_GLOBAL_ATOMIC_ORDERED_ADD_B64: u32 = 0x073;
 // ENC_VDS
 pub const OP_DS_LOAD_B32: u32 = 0x036;
 pub const OP_DS_LOAD_B64: u32 = 0x076;
