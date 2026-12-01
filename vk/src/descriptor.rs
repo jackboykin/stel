@@ -7,24 +7,29 @@ use stel_core::gc::v12_0_rsrc::{
 
 use super::device::Device;
 use super::handle::{dispatchable, drop_handle, handle, new_handle};
+use super::instance::find_in_chain;
 use super::memory::{Chunk, PAGE, free_run, mark};
 use super::resource::Buffer;
 use super::view::{BufferView, ImageView, Sampler};
 use super::vk_defs::{
-    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT,
-    VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_DESCRIPTOR_TYPE_SAMPLER,
-    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC,
-    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER,
-    VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,
-    VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, VK_DESCRIPTOR_UPDATE_TEMPLATE_TYPE_DESCRIPTOR_SET,
-    VK_ERROR_FEATURE_NOT_PRESENT, VK_ERROR_FRAGMENTED_POOL, VK_ERROR_OUT_OF_POOL_MEMORY,
-    VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, VK_SUCCESS, VK_WHOLE_SIZE, VkAllocationCallbacks,
-    VkCopyDescriptorSet, VkDescriptorBufferInfo, VkDescriptorImageInfo, VkDescriptorPool,
-    VkDescriptorPoolCreateInfo, VkDescriptorPoolResetFlags, VkDescriptorSet,
-    VkDescriptorSetAllocateInfo, VkDescriptorSetLayout, VkDescriptorSetLayoutCreateInfo,
-    VkDescriptorSetLayoutSupport, VkDescriptorType, VkDescriptorUpdateTemplate,
-    VkDescriptorUpdateTemplateCreateInfo, VkDescriptorUpdateTemplateEntry, VkDevice, VkResult,
-    VkSampler, VkWriteDescriptorSet,
+    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK,
+    VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+    VK_DESCRIPTOR_TYPE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+    VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+    VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER,
+    VK_DESCRIPTOR_UPDATE_TEMPLATE_TYPE_DESCRIPTOR_SET, VK_ERROR_FEATURE_NOT_PRESENT,
+    VK_ERROR_FRAGMENTED_POOL, VK_ERROR_OUT_OF_POOL_MEMORY,
+    VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_INLINE_UNIFORM_BLOCK_CREATE_INFO,
+    VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+    VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_INLINE_UNIFORM_BLOCK, VK_SUCCESS, VK_WHOLE_SIZE,
+    VkAllocationCallbacks, VkCopyDescriptorSet, VkDescriptorBufferInfo, VkDescriptorImageInfo,
+    VkDescriptorPool, VkDescriptorPoolCreateInfo, VkDescriptorPoolInlineUniformBlockCreateInfo,
+    VkDescriptorPoolResetFlags, VkDescriptorSet, VkDescriptorSetAllocateInfo,
+    VkDescriptorSetLayout, VkDescriptorSetLayoutCreateInfo, VkDescriptorSetLayoutSupport,
+    VkDescriptorType, VkDescriptorUpdateTemplate, VkDescriptorUpdateTemplateCreateInfo,
+    VkDescriptorUpdateTemplateEntry, VkDevice, VkResult, VkSampler, VkWriteDescriptorSet,
+    VkWriteDescriptorSetInlineUniformBlock,
 };
 
 pub(crate) const SLOT: u64 = DESCRIPTOR_SLOT_BYTES as u64;
@@ -53,6 +58,7 @@ pub(crate) struct Binding {
     pub ty: VkDescriptorType,
     pub count: u32,
     pub offset: u64,
+    pub inline_offset: Option<u64>,
     pub immutable: bool,
 }
 
@@ -72,6 +78,8 @@ pub(crate) struct SetLayout {
     /// `vkCmdBindDescriptorSets` gives their offsets: binding, then element.
     pub dynamic: Vec<u64>,
     pub samplers: Vec<(u64, [u32; SQ_IMG_SAMP_DWORDS])>,
+    /// Inline uniform blocks: `(descriptor_slot_offset, data_offset, byte_size)`.
+    pub inlines: Vec<(u64, u64, u32)>,
 }
 
 pub(crate) struct LayoutBinding {
@@ -90,6 +98,7 @@ static NO_LAYOUT: SetLayout = SetLayout {
     bytes: 0,
     dynamic: Vec::new(),
     samplers: Vec::new(),
+    inlines: Vec::new(),
 };
 
 impl SetLayout {
@@ -101,21 +110,31 @@ impl SetLayout {
                 .map(|l| BindingDesc {
                     binding: l.binding,
                     kind: kind(l.ty),
-                    count: l.count,
+                    count: if l.ty == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK {
+                        1
+                    } else {
+                        l.count
+                    },
                 })
                 .collect(),
         };
         let mut bytes = 0;
         let mut dynamic = Vec::new();
         let mut samplers = Vec::new();
-        let bindings = list
+        let mut bindings: Vec<Binding> = list
             .into_iter()
             .map(|l| {
+                let slots = if l.ty == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK {
+                    1
+                } else {
+                    l.count
+                };
                 let b = Binding {
                     binding: l.binding,
                     ty: l.ty,
                     count: l.count,
                     offset: desc.binding_offset(l.binding).unwrap_or(0) as u64,
+                    inline_offset: None,
                     immutable: !l.immutable.is_empty(),
                 };
                 if is_dynamic(l.ty) {
@@ -132,16 +151,26 @@ impl SetLayout {
                         .enumerate()
                         .map(|(i, &d)| (b.at(i as u32) + past, d)),
                 );
-                bytes = b.at(l.count);
+                bytes = b.at(slots);
                 b
             })
             .collect();
+        let mut inlines = Vec::new();
+        for b in &mut bindings {
+            if b.ty == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK {
+                let data_offset = bytes;
+                b.inline_offset = Some(data_offset);
+                inlines.push((b.offset, data_offset, b.count));
+                bytes += u64::from(b.count).div_ceil(SLOT) * SLOT;
+            }
+        }
         Self {
             desc,
             bindings,
             bytes,
             dynamic,
             samplers,
+            inlines,
         }
     }
 
@@ -291,6 +320,11 @@ impl Pool {
             // SAFETY: inside the set, which its layout sized.
             unsafe { set.put((at / 4) as usize, &d) };
         }
+        for &(slot_off, data_off, size) in &layout.inlines {
+            let desc = raw_buffer(set.va + data_off, size);
+            // SAFETY: inside the set, which its layout sized.
+            unsafe { set.put((slot_off / 4) as usize, &desc) };
+        }
         Ok(set as *mut Set as u64)
     }
 
@@ -362,12 +396,27 @@ pub(crate) unsafe extern "system" fn create_pool(
     // SAFETY: this driver's device; valid info and out pointer.
     unsafe {
         let info = &*info;
-        let bytes: u64 = (0..info.poolSizeCount as usize)
+        let inline_bindings = find_in_chain(
+            info.pNext as *mut _,
+            VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_INLINE_UNIFORM_BLOCK_CREATE_INFO,
+        )
+        .map_or(0u64, |p| {
+            u64::from(
+                (*p.cast::<VkDescriptorPoolInlineUniformBlockCreateInfo>())
+                    .maxInlineUniformBlockBindings,
+            )
+        });
+        let mut bytes: u64 = (0..info.poolSizeCount as usize)
             .map(|i| {
                 let s = &*info.pPoolSizes.add(i);
-                s.descriptorCount as u64 * stride(s.type_)
+                if s.type_ == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK {
+                    u64::from(s.descriptorCount).div_ceil(SLOT) * SLOT
+                } else {
+                    u64::from(s.descriptorCount) * stride(s.type_)
+                }
             })
             .sum();
+        bytes += inline_bindings * SLOT;
         let dev = dispatchable::<Device>(h);
         let mem = if bytes == 0 {
             None
@@ -547,6 +596,36 @@ unsafe fn write(w: &VkWriteDescriptorSet) -> Result<(), &'static str> {
     // SAFETY: per the contract above.
     unsafe {
         let set = handle::<Set>(w.dstSet);
+        if w.descriptorType == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK {
+            let b = set
+                .layout()
+                .binding(w.dstBinding)
+                .ok_or("descriptor past its binding")?;
+            let data_off = b
+                .inline_offset
+                .filter(|_| b.ty == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK)
+                .ok_or("write's type differs from its binding's")?;
+            let p = find_in_chain(
+                w.pNext as *mut _,
+                VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_INLINE_UNIFORM_BLOCK,
+            )
+            .ok_or("inline uniform block write missing data")?;
+            let inline = &*p.cast::<VkWriteDescriptorSetInlineUniformBlock>();
+            if u64::from(w.dstArrayElement) + u64::from(inline.dataSize) > u64::from(b.count) {
+                return Err("inline uniform block write past its binding");
+            }
+            let src =
+                core::slice::from_raw_parts(inline.pData.cast::<u8>(), inline.dataSize as usize);
+            let words: Vec<u32> = src
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| u32::from_le_bytes(*c))
+                .collect();
+            let at = ((data_off + u64::from(w.dstArrayElement)) / 4) as usize;
+            set.put(at, &words);
+            return Ok(());
+        }
         let immutable = set
             .layout()
             .binding(w.dstBinding)
@@ -569,6 +648,22 @@ unsafe fn write(w: &VkWriteDescriptorSet) -> Result<(), &'static str> {
 unsafe fn copy(c: &VkCopyDescriptorSet) -> Result<(), &'static str> {
     // SAFETY: per the contract above.
     let (src, dst) = unsafe { (handle::<Set>(c.srcSet), handle::<Set>(c.dstSet)) };
+    if let (Some(sb), Some(db)) = (
+        src.layout().binding(c.srcBinding),
+        dst.layout().binding(c.dstBinding),
+    ) && sb.ty == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK
+    {
+        let (Some(so), Some(do_)) = (sb.inline_offset, db.inline_offset) else {
+            return Err("copy past its binding");
+        };
+        let from = ((so + u64::from(c.srcArrayElement)) / 4) as usize;
+        let to = ((do_ + u64::from(c.dstArrayElement)) / 4) as usize;
+        let n = (c.descriptorCount / 4) as usize;
+        let words = src.words()[from..from + n].to_vec();
+        // SAFETY: validated inside inline uniform block bounds.
+        unsafe { dst.put(to, &words) };
+        return Ok(());
+    }
     for k in 0..c.descriptorCount {
         let from = src.slot(c.srcBinding, c.srcArrayElement + k);
         let to = dst.slot(c.dstBinding, c.dstArrayElement + k);
@@ -658,6 +753,30 @@ pub(crate) unsafe extern "system" fn update_set_with_template(
     // template's entries describe.
     unsafe {
         for e in &handle::<Template>(t).entries {
+            if e.descriptorType == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK {
+                let inline = VkWriteDescriptorSetInlineUniformBlock {
+                    sType: VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_INLINE_UNIFORM_BLOCK,
+                    pNext: core::ptr::null(),
+                    dataSize: e.descriptorCount,
+                    pData: data.cast::<u8>().add(e.offset).cast(),
+                };
+                let w = VkWriteDescriptorSet {
+                    sType: VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                    pNext: (&raw const inline).cast(),
+                    dstSet: set,
+                    dstBinding: e.dstBinding,
+                    dstArrayElement: e.dstArrayElement,
+                    descriptorCount: e.descriptorCount,
+                    descriptorType: e.descriptorType,
+                    pImageInfo: core::ptr::null(),
+                    pBufferInfo: core::ptr::null(),
+                    pTexelBufferView: core::ptr::null(),
+                };
+                if let Err(why) = write(&w) {
+                    eprintln!("[stel-vk] vkUpdateDescriptorSetWithTemplate: {why}");
+                }
+                continue;
+            }
             for i in 0..e.descriptorCount as usize {
                 let at = data.cast::<u8>().add(e.offset + i * e.stride);
                 let w = VkWriteDescriptorSet {
@@ -948,5 +1067,49 @@ mod tests {
             drop_handle::<ImageView>(view);
             drop_handle::<Sampler>(other);
         }
+    }
+
+    #[test]
+    fn inline_uniform_block_writes_and_copies_into_the_sets_own_storage() {
+        let mut vram = Vec::new();
+        let mut p = pool(4, 2, &mut vram);
+        let layout = Arc::new(SetLayout::new(vec![lb(
+            0,
+            VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK,
+            16,
+        )]));
+        let a = p.allocate(&layout).unwrap();
+        let b = p.allocate(&layout).unwrap();
+        assert_eq!(vram[..4], raw_buffer(0x10_0020, 16));
+        let payload = [0x1122_3344u32, 0x5566_7788];
+        let inline = VkWriteDescriptorSetInlineUniformBlock {
+            sType: VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_INLINE_UNIFORM_BLOCK,
+            pNext: core::ptr::null(),
+            dataSize: 8,
+            pData: payload.as_ptr().cast(),
+        };
+        // SAFETY: plain data.
+        let mut w: VkWriteDescriptorSet = unsafe { core::mem::zeroed() };
+        w.pNext = (&raw const inline).cast();
+        w.dstSet = a;
+        w.dstBinding = 0;
+        w.dstArrayElement = 4;
+        w.descriptorCount = 8;
+        w.descriptorType = VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK;
+        // SAFETY: valid write into `a`.
+        unsafe { write(&w) }.unwrap();
+        assert_eq!(vram[SLOT_DWORDS + 1..SLOT_DWORDS + 3], payload);
+        // SAFETY: plain data.
+        let mut c: VkCopyDescriptorSet = unsafe { core::mem::zeroed() };
+        c.srcSet = a;
+        c.srcBinding = 0;
+        c.srcArrayElement = 4;
+        c.dstSet = b;
+        c.dstBinding = 0;
+        c.dstArrayElement = 8;
+        c.descriptorCount = 8;
+        // SAFETY: valid copy from `a` to `b`.
+        unsafe { copy(&c) }.unwrap();
+        assert_eq!(vram[3 * SLOT_DWORDS + 2..3 * SLOT_DWORDS + 4], payload);
     }
 }
