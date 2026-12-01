@@ -52,7 +52,7 @@ pub(crate) struct Device {
     pub shared: Arc<Shared>,
     pub heap: Mutex<Heap>,
     pub queue: VkQueue,
-    pub rings: OnceLock<(u64, u32)>,
+    pub rings: OnceLock<(Chunk, u32)>,
     pub pixel_tails: Mutex<HashMap<PixelTailKey, CachedTail>>,
     pub internal: Mutex<InternalPipelines>,
     pub borders: Mutex<Borders>,
@@ -65,15 +65,16 @@ fn start_queue(dev: &Device) -> Result<(), VkResult> {
     let gc = dev.shared.props.gc;
     let ring_info = preamble::rings(&gc);
     let rings = dev.alloc(ring_info.bytes, 64 << 10)?;
+    let rings_va = rings.va;
     dev.rings
-        .set((rings.va, ring_info.bytes as u32))
+        .set((rings, ring_info.bytes as u32))
         .map_err(|_| VK_ERROR_INITIALIZATION_FAILED)?;
     let borders = dev.alloc(Borders::BYTES, PAGE)?;
     let borders_va = borders.va;
     dev.borders.lock().unwrap_or_else(|e| e.into_inner()).table = Some(borders);
     let words = preamble::build(&preamble::Env {
         gc,
-        rings_va: rings.va,
+        rings_va,
         borders_va,
     })
     .map_err(|e| {
@@ -299,6 +300,11 @@ pub(crate) unsafe extern "system" fn destroy_device(
             // block) so `Opened::drop` halts MES and CP immediately.
             report("destroying the queue", &e);
         } else {
+            if let Some((rings, _)) = dev.rings.take()
+                && let Err(e) = dev.heap().free(&mut **card, rings)
+            {
+                report("freeing the geometry rings", &e);
+            }
             dev.heap().release(&mut **card);
         }
         drop(card);

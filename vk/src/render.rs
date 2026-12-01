@@ -80,7 +80,7 @@ pub(crate) fn record_draw_on(c: &mut CommandBuffer, draw: Draw) {
             return c.fail(VK_ERROR_UNKNOWN, "pixel export tail failed");
         }
     };
-    let (rings_va, rings_bytes) = c.device().rings.get().copied().unwrap_or((0, 0));
+    let (rings_va, rings_bytes) = c.device().rings.get().map_or((0, 0), |(r, n)| (r.va, *n));
     let res = DrawResources {
         pipe,
         rendering,
