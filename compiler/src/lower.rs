@@ -784,7 +784,7 @@ impl<'a> LowerCtx<'a> {
                     .copy_from_slice(&part);
                 self.set_val(res, LoweredVal::from_components(comps));
             }
-            spv::OPCOPYOBJECT => {
+            spv::OPCOPYOBJECT | spv::OPCOPYLOGICAL => {
                 let res = need_result(inst, "OpCopyObject")?;
                 let v = self.get_val(blk, need_op(&inst.operands, 0, "OpCopyObject")?)?;
                 self.set_val(res, v);

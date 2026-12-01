@@ -156,6 +156,7 @@ pub const OPDPDYCOARSE: u16 = 214;
 pub const OPFWIDTHCOARSE: u16 = 215;
 pub const OPARRAYLENGTH: u16 = 68;
 pub const OPCOPYOBJECT: u16 = 83;
+pub const OPCOPYLOGICAL: u16 = 400;
 pub const OPTYPEMATRIX: u16 = 24;
 pub const OPTRANSPOSE: u16 = 84;
 pub const OPMATRIXTIMESSCALAR: u16 = 143;
