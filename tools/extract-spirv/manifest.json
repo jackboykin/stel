@@ -111,7 +111,7 @@
     "FAbs", "SAbs", "Floor", "Ceil", "Fract", "Trunc", "RoundEven", "Sqrt", "InverseSqrt", "Exp2",
     "Log2", "FMin", "UMin", "SMin", "FMax", "UMax", "SMax", "FClamp", "UClamp", "SClamp",
     "Fma", "Sin", "Cos", "NMin", "NMax", "FMix", "Pow", "FSign", "Determinant", "MatrixInverse",
-    "Round", "SSign", "Radians", "Degrees", "Tan", "Sinh", "Cosh", "Tanh", "Asinh", "Acosh",
+    "Round", "SSign", "Radians", "Degrees", "Tan", "Atan", "Atan2", "Sinh", "Cosh", "Tanh", "Asinh", "Acosh",
     "Atanh", "Exp", "Log", "Step", "SmoothStep", "Length", "Distance", "Cross", "Normalize",
     "FaceForward", "Reflect", "Refract", "NClamp", "Modf", "ModfStruct"
   ]

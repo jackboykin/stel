@@ -7,6 +7,18 @@ use crate::spirv_defs as spv;
 
 const V: ValInfo = ValInfo::V1;
 
+/// atan(t) over t for t in [0, 1], as a polynomial in t squared, lowest
+/// power first: the fit of least relative error, 4.4e-6. The whole of
+/// `atan2` built on it stays within 76 units in the last place.
+const ATAN: [f32; 6] = [
+    f32::from_bits(0x3f7f_ffb7),
+    f32::from_bits(0xbeaa_7e45),
+    f32::from_bits(0x3e48_54c8),
+    f32::from_bits(0xbdf8_4c2e),
+    f32::from_bits(0x3d6b_6d4e),
+    f32::from_bits(0xbc5c_dd25),
+];
+
 impl LowerCtx<'_> {
     fn float(&mut self, blk: BlockId, k: f32) -> Val {
         self.emit_const_s(blk, k.to_bits())
@@ -34,6 +46,52 @@ impl LowerCtx<'_> {
         self.un(blk, V, op, x)
     }
 
+    fn atan2(&mut self, blk: BlockId, y: Val, x: Val) -> Val {
+        let (tall, wide) = (
+            self.un(blk, V, UnOp::AbsF, y),
+            self.un(blk, V, UnOp::AbsF, x),
+        );
+        let least = self.bin(blk, V, BinOp::MinF, tall, wide);
+        let most = self.bin(blk, V, BinOp::MaxF, tall, wide);
+        // The reciprocal of the largest floats is below the least normal
+        // one, so a size above one is quartered first, and the quotient
+        // after.
+        let (one, quarter) = (self.float(blk, 1.0), self.float(blk, 0.25));
+        let large = self
+            .func
+            .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::GtF32, most, one));
+        let scale = self.select(blk, V, large, quarter, one);
+        let scaled = self.mulf(blk, most, scale);
+        let over = self.un(blk, V, UnOp::Rcp, scaled);
+        let t = self.mulf(blk, least, over);
+        let t = self.mulf(blk, t, scale);
+        let square = self.mulf(blk, t, t);
+        let [rest @ .., last] = ATAN;
+        let mut p = self.float(blk, last);
+        for k in rest.into_iter().rev() {
+            let k = self.float(blk, k);
+            let up = self.mulf(blk, p, square);
+            p = self.bin(blk, V, BinOp::AddF, up, k);
+        }
+        let mut angle = self.mulf(blk, t, p);
+        let zero = self.float(blk, 0.0);
+        let turned = [
+            (CmpOp::GtF32, tall, wide, core::f32::consts::FRAC_PI_2),
+            (CmpOp::LtF32, x, zero, core::f32::consts::PI),
+        ];
+        for (cmp, a, b, from) in turned {
+            let from = self.float(blk, from);
+            let other = self.bin(blk, V, BinOp::SubF, from, angle);
+            let when = self.func.emit(blk, ValInfo::VCC, Op::Cmp(cmp, a, b));
+            angle = self.select(blk, V, when, other, angle);
+        }
+        let minus = self.un(blk, V, UnOp::NegF, angle);
+        let below = self
+            .func
+            .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::LtF32, y, zero));
+        self.select(blk, V, below, minus, angle)
+    }
+
     fn of_one(&mut self, blk: BlockId, op: u32, x: Val) -> Option<Val> {
         let k = |this: &mut Self, k: f32| this.float(blk, k);
         Some(match op {
@@ -52,6 +110,10 @@ impl LowerCtx<'_> {
                 let cos = self.sin_or_cos(blk, UnOp::Cos, x);
                 let over = self.un(blk, V, UnOp::Rcp, cos);
                 self.mulf(blk, sin, over)
+            }
+            spv::GLSL_STD_450_ATAN => {
+                let one = k(self, 1.0);
+                self.atan2(blk, x, one)
             }
             spv::GLSL_STD_450_EXP => self.exp(blk, x),
             spv::GLSL_STD_450_LOG => self.ln(blk, x),
@@ -131,6 +193,7 @@ impl LowerCtx<'_> {
             spv::GLSL_STD_450_RADIANS
             | spv::GLSL_STD_450_DEGREES
             | spv::GLSL_STD_450_TAN
+            | spv::GLSL_STD_450_ATAN
             | spv::GLSL_STD_450_EXP
             | spv::GLSL_STD_450_LOG
             | spv::GLSL_STD_450_SINH
@@ -144,6 +207,11 @@ impl LowerCtx<'_> {
                     Some(out) => out,
                     None => return Ok(None),
                 }
+            }
+            spv::GLSL_STD_450_ATAN2 => {
+                let x = arg(self, 1)?;
+                let each = a.iter().zip(&x).map(|(&y, &x)| self.atan2(blk, y, x));
+                each.collect()
             }
             spv::GLSL_STD_450_SSIGN => {
                 let (lo, hi) = (self.emit_const_s(blk, u32::MAX), self.emit_const_s(blk, 1));
