@@ -1,9 +1,9 @@
 # A NixOS module: a desktop session on the card stel holds. The card gets a
 # name kwin can be given, /dev/dri/stel (kwin splits its list of devices at
-# colons, which a by-path name has), and every program of a session draws
-# through zink on stel's Vulkan driver, the only one the loader is shown.
-# Loading stel.ko for the card, and before any other driver that would take
-# it, is the system's own to arrange.
+# colons, which a by-path name has), and every program draws through zink on
+# stel's Vulkan driver, which the system is told of, not the session's
+# environment. Loading stel.ko for the card, and before any other driver
+# that would take it, is the system's own to arrange.
 {
   config,
   lib,
@@ -11,7 +11,8 @@
   ...
 }: let
   cfg = config.hardware.stel-session;
-  driver = pkgs.callPackage ../drm {};
+  # What a compositor needs of the driver is not all proven yet.
+  driver = pkgs.callPackage ../drm {unproven = true;};
 in {
   options.hardware.stel-session = {
     enable = lib.mkEnableOption "a desktop session on the card stel holds";
@@ -27,13 +28,19 @@ in {
       SUBSYSTEM=="drm", KERNEL=="card*", KERNELS=="${cfg.address}", SYMLINK+="dri/stel"
     '';
 
-    environment.sessionVariables = {
-      KWIN_DRM_DEVICES = "/dev/dri/stel";
-      # Mesa has no driver named for stel's kernel one.
-      MESA_LOADER_DRIVER_OVERRIDE = "zink";
-      VK_DRIVER_FILES = "${driver}/share/vulkan/icd.d/stel_icd.x86_64.json";
-      # What a compositor needs of the driver is not all proven yet.
-      STEL_UNPROVEN = "1";
-    };
+    hardware.graphics.extraPackages = [driver];
+
+    # Mesa has no driver named for stel's kernel one.
+    environment.etc."drirc".text = ''
+      <driconf>
+        <device driver="loader" kernel_driver="stel">
+          <application name="Default">
+            <option name="dri_driver" value="zink"/>
+          </application>
+        </device>
+      </driconf>
+    '';
+
+    environment.sessionVariables.KWIN_DRM_DEVICES = "/dev/dri/stel";
   };
 }
