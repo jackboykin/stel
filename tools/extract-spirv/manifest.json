@@ -97,7 +97,7 @@
     [
       "ImageOperands",
       "IMAGE_OPERANDS",
-      ["Bias", "Lod", "Grad", "ConstOffset", "Sample", "MakeTexelAvailable", "MakeTexelVisible", "NonPrivateTexel", "Nontemporal"]
+      ["Bias", "Lod", "Grad", "ConstOffset", "Offset", "ConstOffsets", "Sample", "MinLod", "MakeTexelAvailable", "MakeTexelVisible", "NonPrivateTexel", "Nontemporal"]
     ],
     [
       "Scope",

@@ -8,6 +8,17 @@ use crate::record::CompileError;
 use crate::spirv::SpvInst;
 use crate::spirv_defs as spv;
 
+/// What follows an image instruction's operand mask, by the bit that
+/// names each.
+#[derive(Default)]
+struct Operands {
+    mask: u32,
+    bias: Option<u32>,
+    lod: Option<u32>,
+    offset: Option<u32>,
+    sample: Option<u32>,
+}
+
 struct Image {
     rsrc: Val,
     sampler: Option<Val>,
@@ -97,15 +108,31 @@ impl LowerCtx<'_> {
         self.set_val(res, LoweredVal::Vec(vs));
     }
 
-    fn image_operands(inst: &SpvInst, at: usize) -> (u32, &[u32]) {
-        match inst.operands.get(at) {
-            // `Nontemporal` is a hint about caches and carries no operand.
-            Some(&mask) => (
-                mask & !spv::IMAGE_OPERANDS_NONTEMPORAL,
-                &inst.operands[at + 1..],
-            ),
-            None => (0, &[]),
+    fn image_operands(inst: &SpvInst, at: usize) -> Result<Operands, CompileError> {
+        let Some(&mask) = inst.operands.get(at) else {
+            return Ok(Operands::default());
+        };
+        let refused = spv::IMAGE_OPERANDS_GRAD
+            | spv::IMAGE_OPERANDS_CONSTOFFSETS
+            | spv::IMAGE_OPERANDS_MINLOD;
+        if mask & refused != 0 {
+            return Err(CompileError::new(format!(
+                "image operands {mask:#x} are not supported"
+            )));
         }
+        let mut rest = inst.operands[at + 1..].iter().copied();
+        let mut take = |bits: u32| match mask & bits {
+            0 => Ok(None),
+            _ => (rest.next().map(Some))
+                .ok_or_else(|| CompileError::new("an image operand named and not given")),
+        };
+        Ok(Operands {
+            mask,
+            bias: take(spv::IMAGE_OPERANDS_BIAS)?,
+            lod: take(spv::IMAGE_OPERANDS_LOD)?,
+            offset: take(spv::IMAGE_OPERANDS_CONSTOFFSET | spv::IMAGE_OPERANDS_OFFSET)?,
+            sample: take(spv::IMAGE_OPERANDS_SAMPLE)?,
+        })
     }
 
     fn image_sample(&mut self, blk: BlockId, inst: &SpvInst) -> Result<(), CompileError> {
@@ -117,7 +144,7 @@ impl LowerCtx<'_> {
             .ok_or_else(|| CompileError::new("a sample of an image with no sampler"))?;
         let coord_id = need_op(&inst.operands, 1, what)?;
         let n = address_count(img.dim);
-        let (mask, values) = Self::image_operands(inst, 2);
+        let ops = Self::image_operands(inst, 2)?;
         let mut coords = if inst.opcode == spv::OPIMAGESAMPLEPROJIMPLICITLOD {
             let all = self.coords(blk, coord_id, n + 1)?;
             let rcp = self.func.emit(blk, ValInfo::V1, Op::Un(UnOp::Rcp, all[n]));
@@ -132,16 +159,21 @@ impl LowerCtx<'_> {
             self.coords(blk, coord_id, n)?
         };
         let implicit = inst.opcode != spv::OPIMAGESAMPLEEXPLICITLOD;
-        let op = match (implicit, mask) {
-            // Implicit derivatives read the quad's other lanes.
-            (true, 0) if self.whole_quads => d::OP_IMAGE_SAMPLE,
-            (true, 0) => {
+        let op = match (implicit, ops.bias, ops.lod) {
+            _ if ops.offset.is_some() || ops.sample.is_some() => {
+                return Err(CompileError::new(format!(
+                    "image operands {:#x} on a sample are not supported",
+                    ops.mask
+                )));
+            }
+            (true, _, None) if !self.whole_quads => {
                 return Err(CompileError::new(
                     "implicit-lod sampling outside a pixel shader running in whole quads",
                 ));
             }
-            (false, spv::IMAGE_OPERANDS_LOD) => {
-                let lod = values[0];
+            // Implicit derivatives read the quad's other lanes.
+            (true, None, None) => d::OP_IMAGE_SAMPLE,
+            (false, None, Some(lod)) => {
                 match self.known(lod) {
                     // A level of 0.0 is the sample with no lod.
                     Some(0) => d::OP_IMAGE_SAMPLE_LZ,
@@ -154,7 +186,8 @@ impl LowerCtx<'_> {
             }
             _ => {
                 return Err(CompileError::new(format!(
-                    "image operands {mask:#x} on a sample are not supported"
+                    "image operands {:#x} on a sample are not supported",
+                    ops.mask
                 )));
             }
         };
@@ -182,23 +215,32 @@ impl LowerCtx<'_> {
             need_op(&inst.operands, 1, "OpImageFetch")?,
             address_count(img.dim),
         )?;
-        let (mask, values) = Self::image_operands(inst, 2);
-        let op = match mask {
-            0 => d::OP_IMAGE_LOAD,
-            spv::IMAGE_OPERANDS_LOD if self.known(values[0]) == Some(0) => d::OP_IMAGE_LOAD,
-            spv::IMAGE_OPERANDS_LOD => {
-                let l = self.get_val(blk, values[0])?.as_components()?[0];
+        let ops = Self::image_operands(inst, 2)?;
+        if let Some(offset) = ops.offset {
+            // A fetch names whole texels, so its offset is a sum.
+            let by = self.get_val(blk, offset)?.as_components()?;
+            for (c, o) in coords.iter_mut().zip(by) {
+                let o = self.ensure_vgpr(blk, o);
+                *c = self.func.emit(blk, ValInfo::V1, Op::Bin(BinOp::Add, *c, o));
+            }
+        }
+        let op = match (ops.bias, ops.lod, ops.sample) {
+            (None, None, None) => d::OP_IMAGE_LOAD,
+            (None, Some(lod), None) if self.known(lod) == Some(0) => d::OP_IMAGE_LOAD,
+            (None, Some(lod), None) => {
+                let l = self.get_val(blk, lod)?.as_components()?[0];
                 coords.push(self.ensure_vgpr(blk, l));
                 d::OP_IMAGE_LOAD_MIP
             }
-            spv::IMAGE_OPERANDS_SAMPLE => {
-                let s = self.get_val(blk, values[0])?.as_components()?[0];
+            (None, None, Some(sample)) => {
+                let s = self.get_val(blk, sample)?.as_components()?[0];
                 coords.push(self.ensure_vgpr(blk, s));
                 d::OP_IMAGE_LOAD
             }
             _ => {
                 return Err(CompileError::new(format!(
-                    "image operands {mask:#x} on a fetch are not supported"
+                    "image operands {:#x} on a fetch are not supported",
+                    ops.mask
                 )));
             }
         };
@@ -281,13 +323,13 @@ impl LowerCtx<'_> {
             .into_iter()
             .map(|c| self.ensure_vgpr(blk, c))
             .collect();
-        let (mask, values) = Self::image_operands(inst, 2);
+        let ops = Self::image_operands(inst, 2)?;
         let coherent = coherent
-            || (mask
+            || (ops.mask
                 & (spv::IMAGE_OPERANDS_MAKETEXELVISIBLE | spv::IMAGE_OPERANDS_NONPRIVATETEXEL)
                 != 0);
-        if mask & spv::IMAGE_OPERANDS_SAMPLE != 0 {
-            let s = self.get_val(blk, values[0])?.as_components()?[0];
+        if let Some(sample) = ops.sample {
+            let s = self.get_val(blk, sample)?.as_components()?[0];
             coords.push(self.ensure_vgpr(blk, s));
         }
         let width = self.spv.components(res_ty)?;
@@ -338,13 +380,13 @@ impl LowerCtx<'_> {
             .into_iter()
             .map(|c| self.ensure_vgpr(blk, c))
             .collect();
-        let (mask, values) = Self::image_operands(inst, 3);
+        let ops = Self::image_operands(inst, 3)?;
         let coherent = coherent
-            || (mask
+            || (ops.mask
                 & (spv::IMAGE_OPERANDS_MAKETEXELAVAILABLE | spv::IMAGE_OPERANDS_NONPRIVATETEXEL)
                 != 0);
-        if mask & spv::IMAGE_OPERANDS_SAMPLE != 0 {
-            let s = self.get_val(blk, values[0])?.as_components()?[0];
+        if let Some(sample) = ops.sample {
+            let s = self.get_val(blk, sample)?.as_components()?[0];
             coords.push(self.ensure_vgpr(blk, s));
         }
         let comps: Vec<Val> = self
