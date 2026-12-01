@@ -807,6 +807,27 @@ fn check_inst_constraints(
             require_vgpr(func, ra, block, site, *vaddr)?;
             require_vgpr(func, ra, block, site, *data)?;
         }
+        Op::GlobalLoad { addr, .. } => {
+            require_vgpr(func, ra, block, site, *addr)?;
+            if func.info(*addr).width != 2 {
+                return Err(CheckError::InvalidOperand {
+                    block,
+                    site,
+                    msg: "GlobalLoad addr must be width 2",
+                });
+            }
+        }
+        Op::GlobalStore { addr, data, .. } => {
+            require_vgpr(func, ra, block, site, *addr)?;
+            require_vgpr(func, ra, block, site, *data)?;
+            if func.info(*addr).width != 2 {
+                return Err(CheckError::InvalidOperand {
+                    block,
+                    site,
+                    msg: "GlobalStore addr must be width 2",
+                });
+            }
+        }
         Op::GlobalAtomic {
             op,
             base,
@@ -1121,6 +1142,8 @@ fn op_clobbers(op: &Op, dst_bank: Option<Bank>) -> Clobbers {
         | Op::ImageSample { .. }
         | Op::Derivative { .. }
         | Op::GlobalAtomic { .. }
+        | Op::GlobalLoad { .. }
+        | Op::GlobalStore { .. }
         | Op::DsLoad { .. }
         | Op::DsStore { .. }
         | Op::SetM0(_)
@@ -1184,6 +1207,8 @@ fn writes_scc(op: &Op, dst_bank: Option<Bank>) -> bool {
         | Op::ImageSample { .. }
         | Op::Derivative { .. }
         | Op::GlobalAtomic { .. }
+        | Op::GlobalLoad { .. }
+        | Op::GlobalStore { .. }
         | Op::DsLoad { .. }
         | Op::DsStore { .. }
         | Op::SetM0(_)

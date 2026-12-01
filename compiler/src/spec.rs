@@ -45,7 +45,7 @@ impl SpvModule {
                 Some(ws)
             }
             SpvConst::Null | SpvConst::Undef => Some(alloc::vec![0; self.components(c.ty).ok()?]),
-            SpvConst::Scalar64(_) => None,
+            SpvConst::Scalar64(v) => Some(Vec::from([*v as u32, (*v >> 32) as u32])),
         }
     }
 

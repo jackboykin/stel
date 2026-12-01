@@ -321,6 +321,8 @@ fn data_dwords(op: Op) -> u8 {
         | Op::BufferAtomicAndB32
         | Op::BufferAtomicOrB32
         | Op::BufferAtomicXorB32
+        | Op::GlobalLoadB32
+        | Op::GlobalStoreB32
         | Op::GlobalAtomicAddU32
         | Op::GlobalAtomicMaxU32
         | Op::DsLoadB32
@@ -329,6 +331,8 @@ fn data_dwords(op: Op) -> u8 {
         | Op::BufferStoreB64
         | Op::BufferLoadFormatXy
         | Op::BufferAtomicCmpswapB32
+        | Op::GlobalLoadB64
+        | Op::GlobalStoreB64
         | Op::GlobalAtomicOrderedAddB64
         | Op::DsLoadB64
         | Op::DsStoreB64 => 2,
@@ -518,8 +522,11 @@ fn record_vmem_ds_vgprs(inst: &Inst, state: &mut HazardState) {
                 &mut state.vgpr_vmem_load
             };
             let n = data_dwords(inst.op);
-            target.set(inst.mem.vaddr);
-            target.set_range(inst.mem.data, n);
+            let addr_n = if inst.mem.base == NULL { 2 } else { 1 };
+            target.set_range(inst.mem.vaddr, addr_n);
+            if !decode::is_global_load(inst.op) {
+                target.set_range(inst.mem.data, n);
+            }
             if let Dst::Vgpr(d) = inst.dst {
                 target.set_range(d, n);
             }

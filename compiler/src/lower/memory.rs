@@ -467,18 +467,216 @@ impl LowerCtx<'_> {
         }
     }
 
+    pub(super) fn is_phys_ptr_id(&self, id: u32) -> bool {
+        let Ok(ty) = self.ty_of(id) else {
+            return false;
+        };
+        matches!(
+            self.spv.ty(ty),
+            Some(SpvType::Pointer {
+                storage: spv::STORAGE_PHYSICALSTORAGEBUFFER,
+                ..
+            })
+        )
+    }
+
+    pub(super) fn resolve_ptr(&mut self, blk: BlockId, id: u32) -> Result<Ptr, CompileError> {
+        match self.get_val(blk, id)? {
+            LoweredVal::Ptr(p) => Ok(p),
+            LoweredVal::Vec(vs) if vs.len() == 2 => {
+                let Some(&SpvType::Pointer {
+                    storage: spv::STORAGE_PHYSICALSTORAGEBUFFER,
+                    pointee,
+                }) = self.spv.ty(self.ty_of(id)?)
+                else {
+                    return Err(CompileError::new("operand is not a pointer"));
+                };
+                Ok(Ptr::Mem {
+                    mem: Mem::Global {
+                        base: [vs[0], vs[1]],
+                        coherent: false,
+                    },
+                    offset: AddrExpr::Const(0),
+                    pointee_ty: pointee,
+                    lay: Lay::default(),
+                })
+            }
+            _ => Err(CompileError::new("operand is not a pointer")),
+        }
+    }
+
+    pub(super) fn add_u64_pair(&mut self, blk: BlockId, a: [Val; 2], b: [Val; 2]) -> [Val; 2] {
+        let div = self.is_divergent_bin(a[0], b[0]) || self.is_divergent_bin(a[1], b[1]);
+        let info = if div { ValInfo::V1 } else { ValInfo::S1 };
+        let lo = self.bin(blk, info, BinOp::Add, a[0], b[0]);
+        let cmp_info = if div { ValInfo::VCC } else { ValInfo::SCC };
+        let carry_b = self
+            .func
+            .emit(blk, cmp_info, Op::Cmp(CmpOp::LtU32, lo, a[0]));
+        let one = self.emit_const_s(blk, 1);
+        let zero = self.emit_const_s(blk, 0);
+        let carry = if div {
+            let vz = self.ensure_vgpr(blk, zero);
+            self.select(blk, ValInfo::V1, carry_b, one, vz)
+        } else {
+            self.select(blk, ValInfo::S1, carry_b, one, zero)
+        };
+        let hi0 = self.bin(blk, info, BinOp::Add, a[1], b[1]);
+        let hi = self.bin(blk, info, BinOp::Add, hi0, carry);
+        [lo, hi]
+    }
+
+    fn scale_ptr_index(
+        &mut self,
+        blk: BlockId,
+        idx_id: u32,
+        stride: u32,
+    ) -> Result<[Val; 2], CompileError> {
+        let signed = matches!(
+            self.spv.ty(self.ty_of(idx_id)?),
+            Some(SpvType::Int { signed: true, .. })
+        );
+        if let Some(c) = self.known(idx_id) {
+            let delta = if signed {
+                (i64::from(c as i32) * i64::from(stride)) as u64
+            } else {
+                u64::from(c) * u64::from(stride)
+            };
+            return Ok([
+                self.emit_const_s(blk, delta as u32),
+                self.emit_const_s(blk, (delta >> 32) as u32),
+            ]);
+        }
+        let comps = self.get_val(blk, idx_id)?.as_components()?;
+        let cs = self.emit_const_s(blk, stride);
+        if comps.len() == 2 {
+            let div = self.func.info(comps[0]).bank == Bank::Vgpr
+                || self.func.info(comps[1]).bank == Bank::Vgpr;
+            let info = if div { ValInfo::V1 } else { ValInfo::S1 };
+            let lo = self.bin(blk, info, BinOp::Mul, comps[0], cs);
+            let hi0 = self.bin(blk, info, BinOp::MulHiU, comps[0], cs);
+            let hi1 = self.bin(blk, info, BinOp::Mul, comps[1], cs);
+            let hi = self.bin(blk, info, BinOp::Add, hi0, hi1);
+            return Ok([lo, hi]);
+        }
+        let idx = comps[0];
+        let info = if self.func.info(idx).bank == Bank::Vgpr {
+            ValInfo::V1
+        } else {
+            ValInfo::S1
+        };
+        let lo = self.bin(blk, info, BinOp::Mul, idx, cs);
+        let hi_op = if signed { BinOp::MulHiI } else { BinOp::MulHiU };
+        let hi = self.bin(blk, info, hi_op, idx, cs);
+        Ok([lo, hi])
+    }
+
+    pub(super) fn lower_phys_access_chain(
+        &mut self,
+        blk: BlockId,
+        base_id: u32,
+        indices: &[u32],
+        ptr_elem: bool,
+    ) -> Result<LoweredVal, CompileError> {
+        let base_ty = self.ty_of(base_id)?;
+        let Some(&SpvType::Pointer {
+            storage: spv::STORAGE_PHYSICALSTORAGEBUFFER,
+            pointee,
+        }) = self.spv.ty(base_ty)
+        else {
+            return Err(CompileError::new("expected PhysicalStorageBuffer pointer"));
+        };
+        let comps = self.get_val(blk, base_id)?.as_components()?;
+        if comps.len() != 2 {
+            return Err(CompileError::new(
+                "PhysicalStorageBuffer pointer not 64-bit",
+            ));
+        }
+        let mut addr = [comps[0], comps[1]];
+        let mut rest = indices;
+        if ptr_elem {
+            let (&first, tail) = indices
+                .split_first()
+                .ok_or_else(|| CompileError::new("OpPtrAccessChain missing element index"))?;
+            rest = tail;
+            let stride = self.spv.array_stride(base_ty, pointee)?;
+            let delta = self.scale_ptr_index(blk, first, stride)?;
+            addr = self.add_u64_pair(blk, addr, delta);
+        }
+        let mut offset = AddrExpr::Const(0);
+        let mut at = (pointee, Lay::default());
+        for &idx_id in rest {
+            (offset, at) = self.step_offset(blk, offset, at, idx_id)?;
+        }
+        let addr = self.apply_addr_expr_u64(blk, addr, offset);
+        Ok(LoweredVal::Vec(Vec::from(addr)))
+    }
+
+    fn apply_addr_expr_u64(&mut self, blk: BlockId, base: [Val; 2], at: AddrExpr) -> [Val; 2] {
+        let zero = self.emit_const_s(blk, 0);
+        match at {
+            AddrExpr::Const(0) => base,
+            AddrExpr::Const(c) => {
+                let cv = self.emit_const_s(blk, c);
+                self.add_u64_pair(blk, base, [cv, zero])
+            }
+            AddrExpr::Dyn(v, 0) => self.add_u64_pair(blk, base, [v, zero]),
+            AddrExpr::Dyn(v, c) => {
+                let a = self.add_u64_pair(blk, base, [v, zero]);
+                let cv = self.emit_const_s(blk, c);
+                self.add_u64_pair(blk, a, [cv, zero])
+            }
+        }
+    }
+
+    pub(super) fn lower_ptr_access_chain(
+        &mut self,
+        blk: BlockId,
+        base_id: u32,
+        ptr: Ptr,
+        indices: &[u32],
+    ) -> Result<Ptr, CompileError> {
+        let (&first, rest) = indices
+            .split_first()
+            .ok_or_else(|| CompileError::new("OpPtrAccessChain missing element index"))?;
+        let base_ty = self.ty_of(base_id)?;
+        let Ptr::Mem {
+            mem,
+            offset,
+            pointee_ty,
+            lay,
+        } = ptr
+        else {
+            return Err(CompileError::new(
+                "OpPtrAccessChain on non-memory pointer unsupported",
+            ));
+        };
+        let stride = self.spv.array_stride(base_ty, pointee_ty)?;
+        let next = if let Some(c) = self.known(first) {
+            self.add_const_addr(offset, c.wrapping_mul(stride))
+        } else {
+            let idx_v = self.get_val(blk, first)?.as_scalar()?;
+            let scaled = self.scale_by_const(blk, idx_v, stride);
+            self.add_dyn_addr(blk, offset, scaled)
+        };
+        let stepped = Ptr::Mem {
+            mem,
+            offset: next,
+            pointee_ty,
+            lay,
+        };
+        self.lower_access_chain(blk, stepped, rest)
+    }
+
     pub(super) fn lower_atomic(
         &mut self,
         blk: BlockId,
         inst: &SpvInst,
     ) -> Result<(), CompileError> {
         let ptr_id = need_op(&inst.operands, 0, "OpAtomic")?;
-        let mut ptr = match self.get_val(blk, ptr_id)? {
-            LoweredVal::Ptr(p) => p,
-            _ => return Err(CompileError::new("OpAtomic operand is not a pointer")),
-        };
+        let mut ptr = self.resolve_ptr(blk, ptr_id)?;
         if let Ptr::Mem {
-            mem: Mem::Buffer { coherent, .. },
+            mem: Mem::Buffer { coherent, .. } | Mem::Global { coherent, .. },
             ..
         } = &mut ptr
         {
@@ -698,12 +896,36 @@ impl LowerCtx<'_> {
         for leaf in leaves {
             let at = |k: u32| self.add_const_addr(at.clone(), leaf.offset + k * leaf.stride);
             if leaf.stride == leaf.size {
-                runs.push((at(0), leaf.count as usize));
+                let mut pos = 0u32;
+                while pos < leaf.count {
+                    let take = (leaf.count - pos).min(4);
+                    runs.push((at(pos), take as usize));
+                    pos += take;
+                }
             } else {
                 runs.extend((0..leaf.count).map(|k| (at(k), 1)));
             }
         }
         Ok(runs)
+    }
+
+    fn split_global_addr(&mut self, blk: BlockId, base: [Val; 2], at: AddrExpr) -> ([Val; 2], i32) {
+        let zero = self.emit_const_s(blk, 0);
+        match at {
+            AddrExpr::Const(c) if c < (1 << 23) => (base, c as i32),
+            AddrExpr::Const(c) => {
+                let cv = self.emit_const_s(blk, c);
+                (self.add_u64_pair(blk, base, [cv, zero]), 0)
+            }
+            AddrExpr::Dyn(v, c) if c < (1 << 23) => {
+                (self.add_u64_pair(blk, base, [v, zero]), c as i32)
+            }
+            AddrExpr::Dyn(v, c) => {
+                let a = self.add_u64_pair(blk, base, [v, zero]);
+                let cv = self.emit_const_s(blk, c);
+                (self.add_u64_pair(blk, a, [cv, zero]), 0)
+            }
+        }
     }
 
     fn load_run(
@@ -752,6 +974,22 @@ impl LowerCtx<'_> {
                 let load = Op::BufferLoad {
                     rsrc,
                     voff,
+                    offset,
+                    width: width as u8,
+                    coherent,
+                };
+                self.func.emit(blk, ValInfo::vgpr(width as u8), load)
+            }
+            Mem::Global { base, coherent } => {
+                if width == 3 {
+                    let mut out = self.load_run(blk, mem, at.clone(), 2)?;
+                    out.extend(self.load_run(blk, mem, self.add_const_addr(at, 8), 1)?);
+                    return Ok(out);
+                }
+                let (addr_pair, offset) = self.split_global_addr(blk, base, at);
+                let addr = self.gathered(blk, &addr_pair);
+                let load = Op::GlobalLoad {
+                    addr,
                     offset,
                     width: width as u8,
                     coherent,
@@ -883,6 +1121,23 @@ impl LowerCtx<'_> {
                 let store = Op::BufferStore {
                     rsrc,
                     voff,
+                    data,
+                    offset,
+                    width,
+                    coherent,
+                };
+                self.func.emit_void(blk, store);
+            }
+            Mem::Global { base, coherent } => {
+                if comps.len() == 3 {
+                    self.store_run(blk, mem, at.clone(), &comps[..2])?;
+                    return self.store_run(blk, mem, self.add_const_addr(at, 8), &comps[2..]);
+                }
+                let (addr_pair, offset) = self.split_global_addr(blk, base, at);
+                let addr = self.gathered(blk, &addr_pair);
+                let data = self.gathered(blk, comps);
+                let store = Op::GlobalStore {
+                    addr,
                     data,
                     offset,
                     width,

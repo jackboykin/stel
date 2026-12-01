@@ -268,12 +268,26 @@ fn sext16(x: u16) -> u32 {
 
 fn data_dwords(op: decode::Op) -> usize {
     match op {
-        Op::SLoadB32 | Op::BufferLoadB32 | Op::BufferStoreB32 | Op::DsLoadB32 | Op::DsStoreB32 => 1,
-        Op::SLoadB64 | Op::BufferLoadB64 | Op::BufferStoreB64 | Op::DsLoadB64 | Op::DsStoreB64 => 2,
+        Op::SLoadB32
+        | Op::BufferLoadB32
+        | Op::BufferStoreB32
+        | Op::GlobalLoadB32
+        | Op::GlobalStoreB32
+        | Op::DsLoadB32
+        | Op::DsStoreB32 => 1,
+        Op::SLoadB64
+        | Op::BufferLoadB64
+        | Op::BufferStoreB64
+        | Op::GlobalLoadB64
+        | Op::GlobalStoreB64
+        | Op::DsLoadB64
+        | Op::DsStoreB64 => 2,
         Op::SLoadB96 | Op::BufferLoadB96 | Op::BufferStoreB96 | Op::DsLoadB96 | Op::DsStoreB96 => 3,
         Op::SLoadB128
         | Op::BufferLoadB128
         | Op::BufferStoreB128
+        | Op::GlobalLoadB128
+        | Op::GlobalStoreB128
         | Op::DsLoadB128
         | Op::DsStoreB128 => 4,
         Op::SLoadB256 => 8,
@@ -399,7 +413,8 @@ impl Wave {
             Unit::Buffer => self.buffer(&i, env.mem).map(|_| Flow::Next)?,
             Unit::Lds => self.lds(&i, env.lds).map(|_| Flow::Next)?,
             Unit::Image => self.image(&i, env).map(|_| Flow::Next)?,
-            Unit::Export | Unit::LdsDir | Unit::Global => {
+            Unit::Global => self.global(&i, env.mem).map(|_| Flow::Next)?,
+            Unit::Export | Unit::LdsDir => {
                 return Err(SimError::Unsupported(format!(
                     "{} at byte {:#x}",
                     i.op.name(),
@@ -766,6 +781,43 @@ impl Wave {
         }
         if i.dst != Dst::None {
             self.put_v(reg, lane, old)?;
+        }
+        Ok(())
+    }
+
+    fn global(&mut self, i: &Inst, mem: &mut dyn Space) -> Result<(), SimError> {
+        let is_load = decode::is_global_load(i.op);
+        let is_store = decode::is_global_store(i.op);
+        if !is_load && !is_store {
+            return Err(SimError::Unsupported(format!(
+                "{} at byte {:#x}",
+                i.op.name(),
+                self.pc * 4
+            )));
+        }
+        let m = i.mem;
+        let exec = self.exec();
+        let n = data_dwords(i.op);
+        for lane in (0..LANES).filter(|l| exec >> l & 1 != 0) {
+            let va = usize::from(m.vaddr);
+            let base = if m.base != NULL {
+                (self.read64(Src::Sgpr(m.base))? & 0xffff_ffff_ffff)
+                    .wrapping_add(u64::from(self.v(va, lane)?))
+            } else {
+                u64::from(self.v(va, lane)?) | (u64::from(self.v(va + 1, lane)?) << 32)
+            };
+            let addr = base.wrapping_add(i64::from(m.offset as i32) as u64);
+            for k in 0..n {
+                let a = addr.wrapping_add(4 * k as u64);
+                if is_store {
+                    let x = self.v(usize::from(m.data) + k, lane)?;
+                    mem.write(a, &x.to_le_bytes())?;
+                } else if let Dst::Vgpr(vdst) = i.dst {
+                    let mut w = [0u8; 4];
+                    mem.read(a, &mut w)?;
+                    self.put_v(usize::from(vdst) + k, lane, u32::from_le_bytes(w))?;
+                }
+            }
         }
         Ok(())
     }

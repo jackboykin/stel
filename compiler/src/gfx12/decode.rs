@@ -117,6 +117,10 @@ ops! {
     BufferAtomicAndB32 "buffer_atomic_and_b32",
     BufferAtomicOrB32 "buffer_atomic_or_b32",
     BufferAtomicXorB32 "buffer_atomic_xor_b32",
+    GlobalLoadB32 "global_load_b32", GlobalLoadB64 "global_load_b64",
+    GlobalLoadB128 "global_load_b128",
+    GlobalStoreB32 "global_store_b32", GlobalStoreB64 "global_store_b64",
+    GlobalStoreB128 "global_store_b128",
     GlobalAtomicAddU32 "global_atomic_add_u32", GlobalAtomicMaxU32 "global_atomic_max_u32",
     GlobalAtomicOrderedAddB64 "global_atomic_ordered_add_b64",
     DsLoadB32 "ds_load_b32", DsLoadB64 "ds_load_b64", DsLoadB96 "ds_load_b96",
@@ -364,6 +368,12 @@ const VBUFFER: &[(u32, Op)] = &[
 ];
 
 const VGLOBAL: &[(u32, Op)] = &[
+    (d::OP_GLOBAL_LOAD_B32, Op::GlobalLoadB32),
+    (d::OP_GLOBAL_LOAD_B64, Op::GlobalLoadB64),
+    (d::OP_GLOBAL_LOAD_B128, Op::GlobalLoadB128),
+    (d::OP_GLOBAL_STORE_B32, Op::GlobalStoreB32),
+    (d::OP_GLOBAL_STORE_B64, Op::GlobalStoreB64),
+    (d::OP_GLOBAL_STORE_B128, Op::GlobalStoreB128),
     (d::OP_GLOBAL_ATOMIC_ADD_U32, Op::GlobalAtomicAddU32),
     (d::OP_GLOBAL_ATOMIC_MAX_U32, Op::GlobalAtomicMaxU32),
     (
@@ -930,6 +940,20 @@ fn vbuffer(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
     Ok(i)
 }
 
+pub fn is_global_load(op: Op) -> bool {
+    matches!(
+        op,
+        Op::GlobalLoadB32 | Op::GlobalLoadB64 | Op::GlobalLoadB128
+    )
+}
+
+pub fn is_global_store(op: Op) -> bool {
+    matches!(
+        op,
+        Op::GlobalStoreB32 | Op::GlobalStoreB64 | Op::GlobalStoreB128
+    )
+}
+
 fn vglobal(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
     let op = find(VGLOBAL, bits(w0, 21, 14), "VGLOBAL", w.pc)?;
     let (w1, w2) = (w.at(1)?, w.at(2)?);
@@ -942,8 +966,8 @@ fn vglobal(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
         offset: ((w2 as i32) >> 8) as u32,
         ..Mem::default()
     };
-    // An atomic returns when its temporal hint's low bit, TH_ATOMIC_RETURN, is set.
-    if bits(w1, 20, 20) != 0 {
+    // Loads always write vdst; atomics return when TH_ATOMIC_RETURN is set.
+    if is_global_load(op) || (!is_global_store(op) && bits(w1, 20, 20) != 0) {
         i.dst = Dst::Vgpr(bits(w1, 7, 0) as u8);
     }
     Ok(i)
@@ -1354,6 +1378,12 @@ mod tests {
             _ if SOPP.iter().any(|t| t.1 == op) => one(sopp_sample(op)),
             _ if SMEM.iter().any(|t| t.1 == op) => {
                 one(format!("{n} {}, s[2:3], 0x10", smem_dst(op)))
+            }
+            Op::GlobalLoadB32 | Op::GlobalLoadB64 | Op::GlobalLoadB128 => {
+                one(format!("{n} {}, v[2:3], off offset:16", vdata(op)))
+            }
+            Op::GlobalStoreB32 | Op::GlobalStoreB64 | Op::GlobalStoreB128 => {
+                one(format!("{n} v[2:3], {}, off offset:16", vdata(op)))
             }
             Op::GlobalAtomicAddU32 | Op::GlobalAtomicMaxU32 => {
                 one(format!("{n} v7, v5, s[8:9] offset:-4"))

@@ -375,6 +375,19 @@ pub enum Op {
         data: Val,
         offset: i32,
     },
+    GlobalLoad {
+        addr: Val,
+        offset: i32,
+        width: u8,
+        coherent: bool,
+    },
+    GlobalStore {
+        addr: Val,
+        data: Val,
+        offset: i32,
+        width: u8,
+        coherent: bool,
+    },
     DsLoad {
         vaddr: Val,
         offset: u16,
@@ -457,6 +470,7 @@ macro_rules! each_use {
             | Op::BfeU32 { src: a, .. }
             | Op::BfeI32 { src: a, .. }
             | Op::SLoad { base: a, .. }
+            | Op::GlobalLoad { addr: a, .. }
             | Op::DsLoad { vaddr: a, .. }
             | Op::Derivative { src: a, .. }
             | Op::SetM0(a)
@@ -470,6 +484,9 @@ macro_rules! each_use {
             | Op::VLshlAddU32 { a, b, .. }
             | Op::DsStore {
                 vaddr: a, data: b, ..
+            }
+            | Op::GlobalStore {
+                addr: a, data: b, ..
             }
             | Op::BufferLoadFormat {
                 rsrc: a, vindex: b, ..
@@ -554,6 +571,7 @@ impl Op {
                 | Self::BufferStoreFormat { .. }
                 | Self::ImageStore { .. }
                 | Self::GlobalAtomic { .. }
+                | Self::GlobalStore { .. }
                 | Self::DsStore { .. }
                 | Self::SetM0(_)
                 | Self::Exp { .. }
@@ -574,6 +592,7 @@ impl Op {
                 | Self::BufferLoad { .. }
                 | Self::BufferLoadFormat { .. }
                 | Self::ImageLoad { .. }
+                | Self::GlobalLoad { .. }
                 | Self::DsLoad { .. }
         )
     }
@@ -744,6 +763,8 @@ impl Function {
             | Op::ImageSample { .. }
             | Op::Derivative { .. }
             | Op::GlobalAtomic { .. }
+            | Op::GlobalLoad { .. }
+            | Op::GlobalStore { .. }
             | Op::DsLoad { .. }
             | Op::DsStore { .. }
             | Op::SetM0(_)

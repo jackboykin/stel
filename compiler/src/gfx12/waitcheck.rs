@@ -268,6 +268,8 @@ fn data_dwords(op: Op) -> u8 {
         | Op::BufferAtomicAndB32
         | Op::BufferAtomicOrB32
         | Op::BufferAtomicXorB32
+        | Op::GlobalLoadB32
+        | Op::GlobalStoreB32
         | Op::GlobalAtomicAddU32
         | Op::GlobalAtomicMaxU32
         | Op::DsLoadB32
@@ -277,6 +279,8 @@ fn data_dwords(op: Op) -> u8 {
         | Op::BufferStoreB64
         | Op::BufferLoadFormatXy
         | Op::BufferAtomicCmpswapB32
+        | Op::GlobalLoadB64
+        | Op::GlobalStoreB64
         | Op::GlobalAtomicOrderedAddB64
         | Op::DsLoadB64
         | Op::DsStoreB64 => 2,
@@ -291,6 +295,8 @@ fn data_dwords(op: Op) -> u8 {
         | Op::BufferStoreB128
         | Op::BufferLoadFormatXyzw
         | Op::BufferStoreFormatXyzw
+        | Op::GlobalLoadB128
+        | Op::GlobalStoreB128
         | Op::DsLoadB128
         | Op::DsStoreB128 => 4,
         Op::SLoadB256 => 8,
@@ -370,9 +376,15 @@ fn collect_reads_writes(inst: &Inst, reads: &mut Vec<u16>, writes: &mut Vec<u16>
         Unit::Global => {
             let n = data_dwords(inst.op);
             reads.push(sgpr(EXEC_LO));
-            push_src(reads, Src::Sgpr(inst.mem.base), 2);
-            push_src(reads, Src::Vgpr(inst.mem.vaddr), 1);
-            push_src(reads, Src::Vgpr(inst.mem.data), n);
+            if inst.mem.base != NULL {
+                push_src(reads, Src::Sgpr(inst.mem.base), 2);
+                push_src(reads, Src::Vgpr(inst.mem.vaddr), 1);
+            } else {
+                push_src(reads, Src::Vgpr(inst.mem.vaddr), 2);
+            }
+            if !decode::is_global_load(inst.op) {
+                push_src(reads, Src::Vgpr(inst.mem.data), n);
+            }
             push_dst(writes, inst.dst, n);
         }
         Unit::Lds => {

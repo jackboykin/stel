@@ -91,7 +91,7 @@ pub(super) fn analyze<'a>(
         blocks,
         trees,
         ptr_root: pointer_roots(n, funcs),
-        shared: shared(spv),
+        shared: shared(spv, funcs),
         def_loops: vec![Vec::new(); n],
         label_loops: vec![Vec::new(); n],
         frames: Vec::new(),
@@ -158,13 +158,38 @@ pub(super) fn analyze<'a>(
     }
 }
 
-fn shared(spv: &SpvModule) -> Vec<bool> {
+fn shared(spv: &SpvModule, funcs: &[&SpvFunc]) -> Vec<bool> {
     let mut shared = vec![false; spv.id_count];
     for g in spv.globals.iter().flatten() {
         shared[g.id as usize] = matches!(
             g.storage,
             spv::STORAGE_STORAGEBUFFER | spv::STORAGE_UNIFORM | spv::STORAGE_WORKGROUP
         );
+    }
+    let is_phys = |ty: u32| {
+        matches!(
+            spv.ty(ty),
+            Some(SpvType::Pointer {
+                storage: spv::STORAGE_PHYSICALSTORAGEBUFFER,
+                ..
+            })
+        )
+    };
+    for f in funcs {
+        for p in &f.params {
+            if is_phys(p.ty) {
+                shared[p.id as usize] = true;
+            }
+        }
+        for b in &f.blocks {
+            for i in &b.insts {
+                if let (Some(r), Some(ty)) = (i.result, i.ty)
+                    && is_phys(ty)
+                {
+                    shared[r as usize] = true;
+                }
+            }
+        }
     }
     shared
 }
@@ -192,8 +217,13 @@ fn seed(spv: &SpvModule) -> Vec<bool> {
 fn pointer_roots(id_count: usize, funcs: &[&SpvFunc]) -> Vec<Option<u32>> {
     let mut root = vec![None; id_count];
     for inst in super::insts(funcs) {
-        if matches!(inst.opcode, spv::OPACCESSCHAIN | spv::OPINBOUNDSACCESSCHAIN)
-            && let (Some(res), Some(&base)) = (inst.result, inst.operands.first())
+        if matches!(
+            inst.opcode,
+            spv::OPACCESSCHAIN
+                | spv::OPINBOUNDSACCESSCHAIN
+                | spv::OPPTRACCESSCHAIN
+                | spv::OPINBOUNDSPTRACCESSCHAIN
+        ) && let (Some(res), Some(&base)) = (inst.result, inst.operands.first())
         {
             let r = root.get(base as usize).copied().flatten().unwrap_or(base);
             if let Some(slot) = root.get_mut(res as usize) {

@@ -101,6 +101,7 @@ struct Slot {
 #[derive(Debug, Clone, Copy)]
 enum Mem {
     Buffer { rsrc: Val, coherent: bool },
+    Global { base: [Val; 2], coherent: bool },
     PushConst,
     Workgroup,
 }
@@ -659,32 +660,39 @@ impl<'a> LowerCtx<'a> {
                 let v = self.undef(blk, ty)?;
                 self.set_val(res, v);
             }
-            spv::OPACCESSCHAIN | spv::OPINBOUNDSACCESSCHAIN => {
+            spv::OPACCESSCHAIN
+            | spv::OPINBOUNDSACCESSCHAIN
+            | spv::OPPTRACCESSCHAIN
+            | spv::OPINBOUNDSPTRACCESSCHAIN => {
                 let res = need_result(inst, "OpAccessChain")?;
                 let base_id = need_op(&inst.operands, 0, "OpAccessChain")?;
-                let base = self.get_val(blk, base_id)?;
-                let ptr = match base {
-                    LoweredVal::Ptr(p) => p,
-                    _ => return Err(CompileError::new("OpAccessChain base is not a pointer")),
-                };
-                let indices = &inst.operands[1..];
-                let new_ptr = self.lower_access_chain(blk, ptr, indices)?;
-                self.set_val(res, LoweredVal::Ptr(new_ptr));
+                let ptr_elem = matches!(op, spv::OPPTRACCESSCHAIN | spv::OPINBOUNDSPTRACCESSCHAIN);
+                if self.is_phys_ptr_id(base_id) {
+                    let v =
+                        self.lower_phys_access_chain(blk, base_id, &inst.operands[1..], ptr_elem)?;
+                    self.set_val(res, v);
+                } else {
+                    let ptr = self.resolve_ptr(blk, base_id)?;
+                    let indices = &inst.operands[1..];
+                    let new_ptr = if ptr_elem {
+                        self.lower_ptr_access_chain(blk, base_id, ptr, indices)?
+                    } else {
+                        self.lower_access_chain(blk, ptr, indices)?
+                    };
+                    self.set_val(res, LoweredVal::Ptr(new_ptr));
+                }
             }
             spv::OPLOAD => {
                 let res = need_result(inst, "OpLoad")?;
                 let res_ty = need_ty(inst, "OpLoad")?;
                 let ptr_id = need_op(&inst.operands, 0, "OpLoad")?;
-                let mut ptr = match self.get_val(blk, ptr_id)? {
-                    LoweredVal::Ptr(p) => p,
-                    _ => return Err(CompileError::new("OpLoad operand is not a pointer")),
-                };
+                let mut ptr = self.resolve_ptr(blk, ptr_id)?;
                 let mem_mask = inst.operands.get(1).copied().unwrap_or(0);
                 if mem_mask
                     & (spv::MEM_ACCESS_MAKEPOINTERVISIBLE | spv::MEM_ACCESS_NONPRIVATEPOINTER)
                     != 0
                     && let Ptr::Mem {
-                        mem: Mem::Buffer { coherent, .. },
+                        mem: Mem::Buffer { coherent, .. } | Mem::Global { coherent, .. },
                         ..
                     } = &mut ptr
                 {
@@ -696,16 +704,13 @@ impl<'a> LowerCtx<'a> {
             spv::OPSTORE => {
                 let ptr_id = need_op(&inst.operands, 0, "OpStore")?;
                 let val_id = need_op(&inst.operands, 1, "OpStore")?;
-                let mut ptr = match self.get_val(blk, ptr_id)? {
-                    LoweredVal::Ptr(p) => p,
-                    _ => return Err(CompileError::new("OpStore target is not a pointer")),
-                };
+                let mut ptr = self.resolve_ptr(blk, ptr_id)?;
                 let mem_mask = inst.operands.get(2).copied().unwrap_or(0);
                 if mem_mask
                     & (spv::MEM_ACCESS_MAKEPOINTERAVAILABLE | spv::MEM_ACCESS_NONPRIVATEPOINTER)
                     != 0
                     && let Ptr::Mem {
-                        mem: Mem::Buffer { coherent, .. },
+                        mem: Mem::Buffer { coherent, .. } | Mem::Global { coherent, .. },
                         ..
                     } = &mut ptr
                 {
@@ -843,11 +848,10 @@ impl<'a> LowerCtx<'a> {
                 else {
                     return Err(CompileError::new("OpCopyMemory to what is no pointer"));
                 };
-                let (LoweredVal::Ptr(to), LoweredVal::Ptr(from)) =
-                    (self.get_val(blk, to_id)?, self.get_val(blk, from_id)?)
-                else {
-                    return Err(CompileError::new("OpCopyMemory of what is no pointer"));
-                };
+                let (to, from) = (
+                    self.resolve_ptr(blk, to_id)?,
+                    self.resolve_ptr(blk, from_id)?,
+                );
                 let v = self.lower_load(blk, from, pointee)?;
                 self.lower_store(blk, to, v)?;
             }
@@ -913,11 +917,31 @@ impl<'a> LowerCtx<'a> {
                 }
                 self.set_val(res, LoweredVal::from_components(out));
             }
-            spv::OPBITCAST => {
+            spv::OPBITCAST | spv::OPCONVERTUTOPTR | spv::OPCONVERTPTRTOU => {
                 let res = need_result(inst, "OpBitcast")?;
                 let src_id = need_op(&inst.operands, 0, "OpBitcast")?;
                 let v = self.get_val(blk, src_id)?;
                 self.set_val(res, v);
+            }
+            spv::OPUCONVERT | spv::OPSCONVERT => {
+                let res = need_result(inst, "OpIntConvert")?;
+                let dst_ty = need_ty(inst, "OpIntConvert")?;
+                let src_id = need_op(&inst.operands, 0, "OpIntConvert")?;
+                let out = self.lower_int_convert(blk, op == spv::OPSCONVERT, src_id, dst_ty)?;
+                self.set_val(res, out);
+            }
+            spv::OPPTREQUAL | spv::OPPTRNOTEQUAL => {
+                let res = need_result(inst, "OpPtrCmp")?;
+                let out = self.lower_alu64_pair(
+                    blk,
+                    if op == spv::OPPTREQUAL {
+                        spv::OPIEQUAL
+                    } else {
+                        spv::OPINOTEQUAL
+                    },
+                    &inst.operands,
+                )?;
+                self.set_val(res, out);
             }
             spv::OPCONTROLBARRIER => {
                 let meet = self.scope(inst, 0)? == spv::SCOPE_WORKGROUP;

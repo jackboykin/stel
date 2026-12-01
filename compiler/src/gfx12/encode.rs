@@ -136,17 +136,17 @@ pub struct VBuffer {
     pub cpol: Cpol,
 }
 
-/// A `global_*` access through a 64-bit base in sgprs (`VGLOBAL`, 3
-/// dwords) at `saddr + vaddr + offset`: `saddr` even, `vaddr` an unsigned
-/// 32-bit offset, `offset` signed 24 bits. `vdst` is written only by a
-/// load or an atomic that returns.
+/// A `global_*` access (`VGLOBAL`, 3 dwords): either a 64-bit SGPR base in
+/// `saddr` (even) plus 32-bit `vaddr`, or `Sdst::Null` with a 64-bit VGPR
+/// pair in `vaddr..vaddr+2`, plus signed 24-bit `offset`. `vdst` is written
+/// only by a load or an atomic that returns.
 #[derive(Debug, Clone, Copy)]
 pub struct VGlobal {
     pub op: u32,
     pub vdst: u8,
     pub vaddr: u8,
     pub vsrc: u8,
-    pub saddr: u8,
+    pub saddr: Sdst,
     pub offset: i32,
     pub cpol: Cpol,
 }
@@ -523,13 +523,15 @@ impl Asm {
             offset,
             cpol,
         } = i;
-        self.need(saddr & 1 == 0, "global base sgpr is odd");
+        self.need(
+            matches!(saddr, Sdst::Null) || matches!(saddr, Sdst::Sgpr(r) if r & 1 == 0),
+            "global base sgpr is odd",
+        );
         self.need(
             (-(1 << 23)..(1 << 23)).contains(&offset),
             "global offset outside signed 24 bits",
         );
-        let dw0 =
-            (0b1110_1110u32 << 24) | ((op & 0xff) << 14) | (self.sdst(Sdst::Sgpr(saddr)) & 0x7f);
+        let dw0 = (0b1110_1110u32 << 24) | ((op & 0xff) << 14) | (self.sdst(saddr) & 0x7f);
         let dw1 = ((vsrc as u32) << 23) | (cpol.enc() << 18) | (vdst as u32);
         let dw2 = (((offset as u32) & 0x00ff_ffff) << 8) | (vaddr as u32);
         self.code.push(dw0);
@@ -818,7 +820,7 @@ mod tests {
             vdst: 2,
             vaddr: 1,
             vsrc: 4,
-            saddr: 6,
+            saddr: Sdst::Sgpr(6),
             offset: 0,
             cpol: Cpol::ATOMIC_RETURN,
         });
@@ -827,7 +829,7 @@ mod tests {
             vdst: 0,
             vaddr: 1,
             vsrc: 2,
-            saddr: 6,
+            saddr: Sdst::Sgpr(6),
             offset: -8,
             cpol: Cpol::DEFAULT,
         });

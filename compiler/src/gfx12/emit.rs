@@ -25,10 +25,14 @@ fn each_register_operand(op: &Op, mut f: impl FnMut(Val)) {
             voff.iter().for_each(|v| f(*v));
         }
         Op::BufferLoad { voff: Some(v), .. }
+        | Op::GlobalLoad { addr: v, .. }
         | Op::DsLoad { vaddr: v, .. }
         | Op::ReadFirstLane(v)
         | Op::BufferLoadFormat { vindex: v, .. } => f(*v),
         Op::DsStore { vaddr, data, .. }
+        | Op::GlobalStore {
+            addr: vaddr, data, ..
+        }
         | Op::GlobalAtomic {
             voff: vaddr, data, ..
         } => {
@@ -1411,7 +1415,7 @@ impl<'a> Emitter<'a> {
                     vdst,
                     vaddr,
                     vsrc,
-                    saddr,
+                    saddr: Sdst::Sgpr(saddr),
                     offset,
                     cpol,
                 });
@@ -1422,6 +1426,67 @@ impl<'a> Emitter<'a> {
                 } else {
                     self.wait.store.issue((vsrc..vsrc + w).chain([vaddr]));
                 }
+            }
+            Op::GlobalLoad {
+                addr,
+                offset,
+                width,
+                coherent,
+            } => {
+                let vaddr = self.vgpr_num(addr)?;
+                let vdst = self.vdst_of(Self::need_dst(dst, "GlobalLoad")?)?;
+                let op = match width {
+                    1 => d::OP_GLOBAL_LOAD_B32,
+                    2 => d::OP_GLOBAL_LOAD_B64,
+                    4 => d::OP_GLOBAL_LOAD_B128,
+                    other => {
+                        return Err(CompileError::new(format!(
+                            "unsupported global load width {other}"
+                        )));
+                    }
+                };
+                self.asm.vglobal(VGlobal {
+                    op,
+                    vdst,
+                    vaddr,
+                    vsrc: 0,
+                    saddr: Sdst::Null,
+                    offset,
+                    cpol: cpol(coherent),
+                });
+                self.wait.load.issue(vdst..vdst + width);
+            }
+            Op::GlobalStore {
+                addr,
+                data,
+                offset,
+                width,
+                coherent,
+            } => {
+                let vaddr = self.vgpr_num(addr)?;
+                let vsrc = self.vgpr_num(data)?;
+                let op = match width {
+                    1 => d::OP_GLOBAL_STORE_B32,
+                    2 => d::OP_GLOBAL_STORE_B64,
+                    4 => d::OP_GLOBAL_STORE_B128,
+                    other => {
+                        return Err(CompileError::new(format!(
+                            "unsupported global store width {other}"
+                        )));
+                    }
+                };
+                self.asm.vglobal(VGlobal {
+                    op,
+                    vdst: 0,
+                    vaddr,
+                    vsrc,
+                    saddr: Sdst::Null,
+                    offset,
+                    cpol: cpol(coherent),
+                });
+                self.wait
+                    .store
+                    .issue((vsrc..vsrc + width).chain(vaddr..vaddr + 2));
             }
             Op::DsLoad {
                 vaddr,

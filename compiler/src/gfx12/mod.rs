@@ -76,6 +76,8 @@ pub(crate) fn clobbers_scc(op: &Op, dst_bank: Option<Bank>) -> bool {
         | Op::ImageSample { .. }
         | Op::Derivative { .. }
         | Op::GlobalAtomic { .. }
+        | Op::GlobalLoad { .. }
+        | Op::GlobalStore { .. }
         | Op::DsLoad { .. }
         | Op::DsStore { .. }
         | Op::SetM0(_)

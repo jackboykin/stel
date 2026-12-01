@@ -795,7 +795,7 @@ impl SpvModule {
                 .ok_or_else(|| CompileError::new(format!("type {ty} holds too much")))
         };
         match self.ty(ty) {
-            Some(&SpvType::Vector { elem, .. }) => Ok((idx, elem)),
+            Some(&SpvType::Vector { elem, .. }) => Ok((many(elem)?, elem)),
             Some(&(SpvType::Array { elem, .. } | SpvType::Matrix { column: elem, .. })) => {
                 Ok((many(elem)?, elem))
             }
@@ -838,6 +838,13 @@ impl SpvModule {
             Some(SpvType::Bool | SpvType::Int { bits: 32, .. } | SpvType::Float { bits: 32 }) => {
                 Ok(1)
             }
+            Some(
+                SpvType::Int { bits: 64, .. }
+                | SpvType::Pointer {
+                    storage: spv::STORAGE_PHYSICALSTORAGEBUFFER,
+                    ..
+                },
+            ) => Ok(2),
             Some(&SpvType::Vector { elem, count }) => many(count, self.components(elem)?),
             Some(&SpvType::Matrix { column, count }) => many(count, self.components(column)?),
             Some(&SpvType::Array { elem, len_const }) => {
@@ -933,22 +940,42 @@ impl SpvModule {
             Some(&SpvType::Vector { count, .. }) => {
                 let (stride, elem, _) = self.stride_into(ty, lay)?;
                 self.components(ty)?;
-                out.push(Leaf {
-                    offset: at,
-                    count,
-                    size: self.type_size_bytes(elem)?,
-                    stride,
-                });
+                let elem_size = self.type_size_bytes(elem)?;
+                let elem_words = elem_size / 4;
+                if elem_words <= 1 {
+                    out.push(Leaf {
+                        offset: at,
+                        count,
+                        size: elem_size,
+                        stride,
+                    });
+                } else if stride == elem_size {
+                    out.push(Leaf {
+                        offset: at,
+                        count: count * elem_words,
+                        size: 4,
+                        stride: 4,
+                    });
+                } else {
+                    for k in 0..count {
+                        out.push(Leaf {
+                            offset: past(at, k * stride)?,
+                            count: elem_words,
+                            size: 4,
+                            stride: 4,
+                        });
+                    }
+                }
                 Ok(())
             }
             _ => {
-                self.components(ty)?;
+                let comps = self.components(ty)? as u32;
                 let size = self.type_size_bytes(ty)?;
                 out.push(Leaf {
                     offset: at,
-                    count: 1,
-                    size,
-                    stride: size,
+                    count: comps,
+                    size: size / comps.max(1),
+                    stride: size / comps.max(1),
                 });
                 Ok(())
             }
@@ -967,6 +994,10 @@ impl SpvModule {
         match self.ty(ty_id) {
             Some(SpvType::Bool) => Ok(4),
             Some(SpvType::Int { bits, .. } | SpvType::Float { bits }) => Ok(bits / 8),
+            Some(SpvType::Pointer {
+                storage: spv::STORAGE_PHYSICALSTORAGEBUFFER,
+                ..
+            }) => Ok(8),
             Some(&SpvType::Vector { elem, count }) => times(self.type_size_bytes(elem)?, count),
             Some(&SpvType::Matrix { column, count }) => match lay.matrix {
                 Some(MatrixLay {
