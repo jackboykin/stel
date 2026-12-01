@@ -261,6 +261,7 @@ pub const OP_IMAGE_SAMPLE: u32 = 0x01b;
 pub const OP_IMAGE_SAMPLE_L: u32 = 0x01d;
 pub const OP_IMAGE_SAMPLE_LZ: u32 = 0x01f;
 pub const OP_IMAGE_SAMPLE_D: u32 = 0x01c;
+pub const OP_IMAGE_SAMPLE_B: u32 = 0x01e;
 
 pub const VOP3_FROM_VOP1: u32 = 0x180;
 pub const VOP3_FROM_VOP2: u32 = 0x100;

@@ -1016,6 +1016,15 @@ mod tests {
             dim: 1,
         });
         a.vsample(VSample {
+            op: d::OP_IMAGE_SAMPLE_B,
+            vdata: 0,
+            vaddrs: [4, 5, 6, 0],
+            srsrc: 8,
+            ssamp: 16,
+            dmask: 0xf,
+            dim: 1,
+        });
+        a.vsample(VSample {
             op: d::OP_IMAGE_SAMPLE_LZ,
             vdata: 0,
             vaddrs: [4, 5, 0, 0],
@@ -1067,6 +1076,7 @@ mod tests {
             image_store v[8:11], [v2, v3], s[4:11] dmask:0xf dim:SQ_RSRC_IMG_2D
             image_sample v[0:3], [v4, v5], s[8:15], s[16:19] dmask:0xf dim:SQ_RSRC_IMG_2D
             image_sample_l v[0:3], [v4, v5, v6], s[8:15], s[16:19] dmask:0xf dim:SQ_RSRC_IMG_2D
+            image_sample_b v[0:3], [v4, v5, v6], s[8:15], s[16:19] dmask:0xf dim:SQ_RSRC_IMG_2D
             image_sample_lz v[0:3], [v4, v5], s[0:7], s[12:15] dmask:0xf dim:SQ_RSRC_IMG_2D
             image_load_mip v[0:3], [v4, v5, v6], s[8:15] dmask:0xf dim:SQ_RSRC_IMG_2D
             s_wqm_b32 exec_lo, exec_lo

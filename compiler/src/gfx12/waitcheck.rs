@@ -334,7 +334,11 @@ fn is_ds_store(op: Op) -> bool {
 fn is_image_sample(op: Op) -> bool {
     matches!(
         op,
-        Op::ImageSample | Op::ImageSampleL | Op::ImageSampleLz | Op::ImageSampleD
+        Op::ImageSample
+            | Op::ImageSampleL
+            | Op::ImageSampleLz
+            | Op::ImageSampleD
+            | Op::ImageSampleB
     )
 }
 

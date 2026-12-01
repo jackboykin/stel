@@ -173,6 +173,11 @@ impl LowerCtx<'_> {
             }
             // Implicit derivatives read the quad's other lanes.
             (true, None, None) => d::OP_IMAGE_SAMPLE,
+            (true, Some(bias), None) => {
+                let b = self.get_val(blk, bias)?.as_components()?[0];
+                coords.insert(0, self.ensure_vgpr(blk, b));
+                d::OP_IMAGE_SAMPLE_B
+            }
             (false, None, Some(lod)) => {
                 match self.known(lod) {
                     // A level of 0.0 is the sample with no lod.

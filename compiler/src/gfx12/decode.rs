@@ -141,6 +141,7 @@ ops! {
     ImageGetResinfo "image_get_resinfo",
     ImageSample "image_sample", ImageSampleL "image_sample_l",
     ImageSampleLz "image_sample_lz", ImageSampleD "image_sample_d",
+    ImageSampleB "image_sample_b",
     LdsParamLoad "ds_param_load", LdsDirectLoad "ds_direct_load",
     Exp "export",
 }
@@ -427,6 +428,7 @@ const VSAMPLE: &[(u32, Op)] = &[
     (d::OP_IMAGE_SAMPLE_L, Op::ImageSampleL),
     (d::OP_IMAGE_SAMPLE_LZ, Op::ImageSampleLz),
     (d::OP_IMAGE_SAMPLE_D, Op::ImageSampleD),
+    (d::OP_IMAGE_SAMPLE_B, Op::ImageSampleB),
 ];
 
 const LDSDIR: &[(u32, Op)] = &[
@@ -1280,7 +1282,7 @@ pub(crate) fn image_coord_count(op: Op, dim: u8) -> usize {
     };
     match op {
         Op::ImageGetResinfo => 1,
-        Op::ImageLoadMip | Op::ImageSampleL => base + 1,
+        Op::ImageLoadMip | Op::ImageSampleL | Op::ImageSampleB => base + 1,
         Op::ImageSampleD => {
             let deriv_dims = match dim {
                 0 | 4 => 1,
@@ -1405,6 +1407,9 @@ mod tests {
             )),
             Op::ImageSampleLz => one(format!(
                 "{n} v[4:7], [v1, v2, v3], s[8:15], s[16:19] dmask:0xf dim:SQ_RSRC_IMG_2D_ARRAY"
+            )),
+            Op::ImageSampleB => one(format!(
+                "{n} v[4:7], [v1, v2, v3], s[8:15], s[16:19] dmask:0xf dim:SQ_RSRC_IMG_2D"
             )),
             Op::ImageSampleD => one(format!(
                 "{n} v[4:7], [v1, v2, v3, v[10:12]], s[8:15], s[16:19] dmask:0xf dim:SQ_RSRC_IMG_2D"
