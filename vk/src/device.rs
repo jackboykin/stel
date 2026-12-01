@@ -28,11 +28,11 @@ use super::vk_defs::{
     VK_PEER_MEMORY_FEATURE_GENERIC_SRC_BIT, VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
     VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR, VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
     VK_SUCCESS, VK_TIMEOUT, VkAllocationCallbacks, VkDevice, VkDeviceCreateInfo, VkDeviceMemory,
-    VkDeviceQueueInfo2, VkDeviceSize, VkExportMemoryAllocateInfo,
-    VkExternalMemoryHandleTypeFlagBits, VkFence, VkImportMemoryFdInfoKHR, VkMappedMemoryRange,
-    VkMemoryAllocateInfo, VkMemoryFdPropertiesKHR, VkMemoryGetFdInfoKHR, VkMemoryMapFlags,
-    VkPeerMemoryFeatureFlags, VkPhysicalDevice, VkQueue, VkResult, VkSubmitInfo,
-    VkTimelineSemaphoreSubmitInfo,
+    VkDeviceMemoryOpaqueCaptureAddressInfo, VkDeviceQueueInfo2, VkDeviceSize,
+    VkExportMemoryAllocateInfo, VkExternalMemoryHandleTypeFlagBits, VkFence,
+    VkImportMemoryFdInfoKHR, VkMappedMemoryRange, VkMemoryAllocateInfo, VkMemoryFdPropertiesKHR,
+    VkMemoryGetFdInfoKHR, VkMemoryMapFlags, VkPeerMemoryFeatureFlags, VkPhysicalDevice, VkQueue,
+    VkResult, VkSubmitInfo, VkTimelineSemaphoreSubmitInfo,
 };
 use super::{Shared, advert, preamble, report};
 
@@ -494,6 +494,14 @@ pub(crate) unsafe extern "system" fn get_device_memory_commitment(
 ) {
     // SAFETY: valid out pointer.
     unsafe { *out = 0 };
+}
+
+pub(crate) unsafe extern "system" fn get_device_memory_opaque_capture_address(
+    _h: VkDevice,
+    info: *const VkDeviceMemoryOpaqueCaptureAddressInfo,
+) -> u64 {
+    // SAFETY: valid info naming this driver's memory.
+    unsafe { handle::<Chunk>((*info).memory).va }
 }
 
 pub(crate) unsafe extern "system" fn map_memory(

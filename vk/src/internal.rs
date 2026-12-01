@@ -10,7 +10,8 @@ use super::blend::{Attachment, Blend};
 use super::cmd::{CommandBuffer, State, cb};
 use super::depth::DepthStencil;
 use super::device::Device;
-use super::draw::{Draw, DrawState, Rendering};
+use super::draw::{Draw, DrawState, Multisample, Rendering};
+use super::format::{Number, format as format_info};
 use super::handle::{handle, slice};
 use super::render::record_draw_on;
 use super::resource::{Buffer, Image};
@@ -19,16 +20,20 @@ use super::texel::texel;
 use super::view::{ImageView, image_view, sampler};
 use super::vk_defs::{
     VK_COMPARE_OP_ALWAYS, VK_ERROR_FEATURE_NOT_PRESENT, VK_ERROR_FORMAT_NOT_SUPPORTED,
-    VK_ERROR_UNKNOWN, VK_FILTER_LINEAR, VK_FILTER_NEAREST, VK_FORMAT_R8_UINT, VK_FORMAT_R16_UINT,
-    VK_FORMAT_R32_UINT, VK_FORMAT_R32G32_UINT, VK_FORMAT_R32G32B32A32_UINT,
-    VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT,
-    VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_REMAINING_ARRAY_LAYERS, VK_REMAINING_MIP_LEVELS,
+    VK_ERROR_UNKNOWN, VK_FILTER_LINEAR, VK_FILTER_NEAREST, VK_FORMAT_A8B8G8R8_SRGB_PACK32,
+    VK_FORMAT_A8B8G8R8_UNORM_PACK32, VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_B8G8R8A8_UNORM,
+    VK_FORMAT_R8_SRGB, VK_FORMAT_R8_UINT, VK_FORMAT_R8_UNORM, VK_FORMAT_R8G8B8A8_SRGB,
+    VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R16_UINT, VK_FORMAT_R32_UINT, VK_FORMAT_R32G32_UINT,
+    VK_FORMAT_R32G32B32A32_UINT, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT,
+    VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_REMAINING_ARRAY_LAYERS,
+    VK_REMAINING_MIP_LEVELS, VK_RESOLVE_MODE_AVERAGE_BIT, VK_RESOLVE_MODE_SAMPLE_ZERO_BIT,
     VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE,
     VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, VkBuffer,
     VkBufferImageCopy, VkClearAttachment, VkClearColorValue, VkClearDepthStencilValue, VkClearRect,
-    VkCommandBuffer, VkFilter, VkFormat, VkImage, VkImageAspectFlags, VkImageBlit, VkImageCopy,
-    VkImageLayout, VkImageResolve, VkImageSubresourceLayers, VkImageSubresourceRange,
-    VkImageViewCreateInfo, VkRect2D, VkResult, VkSamplerCreateInfo, VkViewport,
+    VkCommandBuffer, VkExtent3D, VkFilter, VkFormat, VkImage, VkImageAspectFlags, VkImageBlit,
+    VkImageCopy, VkImageLayout, VkImageResolve, VkImageSubresourceLayers, VkImageSubresourceRange,
+    VkImageViewCreateInfo, VkOffset3D, VkRect2D, VkResolveModeFlagBits, VkResult,
+    VkSamplerCreateInfo, VkViewport,
 };
 
 #[derive(Clone, Copy, Default)]
@@ -59,6 +64,10 @@ const COPY_SHADERS: [&[u8]; COPIES] = [
     include_bytes!("../shaders/fill.spv"),
     include_bytes!("../shaders/copy_itob_words.spv"),
     include_bytes!("../shaders/query_copy.spv"),
+    include_bytes!("../shaders/resolve_float.spv"),
+    include_bytes!("../shaders/resolve_raw.spv"),
+    include_bytes!("../shaders/fill_msaa.spv"),
+    include_bytes!("../shaders/copy_itoi_msaa.spv"),
 ];
 
 fn clear_pipeline(dev: &Device) -> Result<*const GraphicsPipeline, VkResult> {
@@ -108,9 +117,13 @@ pub(crate) enum Copy {
     Fill,
     ImageToBufferWords,
     Query,
+    ResolveFloat,
+    ResolveRaw,
+    FillMsaa,
+    ImageToImageMsaa,
 }
 
-pub(crate) const COPIES: usize = 7;
+pub(crate) const COPIES: usize = 11;
 
 const WORDS_A_ROW: u32 = 512;
 
@@ -128,15 +141,16 @@ impl Copy {
             _ => BindingKind::SingleSlot,
         };
         let bindings = match self {
-            Copy::Fill => vec![binding(0, BindingKind::SingleSlot)],
+            Copy::Fill | Copy::FillMsaa => vec![binding(0, BindingKind::SingleSlot)],
             _ => vec![binding(0, src), binding(1, BindingKind::SingleSlot)],
         };
         PipelineLayoutDesc {
             sets: vec![SetLayoutDesc { bindings }],
             push_bytes: match self {
                 Copy::Blit => 48,
-                Copy::BufferToImage | Copy::ImageToBuffer => 36,
-                Copy::ImageToImage => 32,
+                Copy::ResolveFloat => 40,
+                Copy::BufferToImage | Copy::ImageToBuffer | Copy::ImageToImageMsaa => 36,
+                Copy::ImageToImage | Copy::ResolveRaw | Copy::FillMsaa => 32,
                 Copy::Fill => 28,
                 Copy::ImageToBufferWords => 44,
                 Copy::Query => 24,
@@ -320,17 +334,26 @@ fn emit_one_clear(
         None => (None, 0.0, DepthStencil::default()),
     };
 
+    let samples = color
+        .map(|(t, _)| t.samples)
+        .or_else(|| depth.map(|(d, _)| d.samples))
+        .unwrap_or(1);
     let mut st = State {
         graphics: Some(pipe),
         rendering: Some(Rendering {
             colors,
             depth: depth_target,
+            resolves: [None; TARGETS + 2],
             area,
             view_mask: c.state.rendering.map_or(0, |r| r.view_mask),
         }),
         draw: DrawState {
             viewport: Some(vp),
             scissor: Some(area),
+            multisample: Multisample {
+                samples,
+                ..Multisample::default()
+            },
             blend,
             depth: depth_state,
             ..DrawState::default()
@@ -377,15 +400,16 @@ type Refusal = (VkResult, &'static str);
 /// a 3d image's slices from `z`, `depth` of them. A 1d image is viewed so
 /// too, being laid out as a 2d one a row high. Only single-sample
 /// uncompressed planes are built.
-fn region_view(
+fn subresource_view(
     img: &Image,
     image: VkImage,
     sub: &VkImageSubresourceLayers,
     (z, depth): (i32, u32),
     format: VkFormat,
+    allow_msaa: bool,
 ) -> Result<(ImageView, u32, u32), Refusal> {
     let s = img.layout.surface;
-    if s.samples != 1 || img.format.block != (1, 1) {
+    if (!allow_msaa && s.samples != 1) || img.format.block != (1, 1) {
         return Err((
             VK_ERROR_FORMAT_NOT_SUPPORTED,
             "copies and clears take single-sample uncompressed images",
@@ -411,6 +435,16 @@ fn region_view(
     };
     let view = image_view(img, &info).map_err(|why| (VK_ERROR_FORMAT_NOT_SUPPORTED, why))?;
     Ok((view, first, count))
+}
+
+fn region_view(
+    img: &Image,
+    image: VkImage,
+    sub: &VkImageSubresourceLayers,
+    along: (i32, u32),
+    format: VkFormat,
+) -> Result<(ImageView, u32, u32), Refusal> {
+    subresource_view(img, image, sub, along, format, false)
 }
 
 pub(crate) fn dispatch_query_copy(
@@ -623,17 +657,47 @@ pub(crate) unsafe extern "system" fn cmd_copy_image(
         )
     };
     record_regions(c, regions, |c, reg| {
-        let bpe = s.plane(reg.srcSubresource.aspectMask).1.surface.bpe;
+        let ss = s.plane(reg.srcSubresource.aspectMask).1.surface;
+        let ds = d.plane(reg.dstSubresource.aspectMask).1.surface;
+        if ss.samples != ds.samples {
+            return Err((
+                VK_ERROR_FORMAT_NOT_SUPPORTED,
+                "copy between differing sample counts",
+            ));
+        }
+        let bpe = ss.bpe;
         let format = raw(bpe)
-            .filter(|_| d.plane(reg.dstSubresource.aspectMask).1.surface.bpe == bpe)
+            .filter(|_| ds.bpe == bpe)
             .ok_or((VK_ERROR_FORMAT_NOT_SUPPORTED, "copy between texel sizes"))?;
         let depth = reg.extent.depth;
         let (sz, dz) = ((reg.srcOffset.z, depth), (reg.dstOffset.z, depth));
-        let (from, src_first, layers) = region_view(s, src, &reg.srcSubresource, sz, format)?;
-        let (to, dst_first, _) = region_view(d, dst, &reg.dstSubresource, dz, format)?;
+        let msaa = ss.samples > 1;
+        let (from, src_first, layers) =
+            subresource_view(s, src, &reg.srcSubresource, sz, format, msaa)?;
+        let (to, dst_first, _) = subresource_view(d, dst, &reg.dstSubresource, dz, format, msaa)?;
         let mut set = [0u32; 16];
         set[..8].copy_from_slice(&from.storage);
         set[8..].copy_from_slice(&to.storage);
+        if msaa {
+            let push = [
+                reg.srcOffset.x as u32,
+                reg.srcOffset.y as u32,
+                reg.dstOffset.x as u32,
+                reg.dstOffset.y as u32,
+                reg.extent.width,
+                reg.extent.height,
+                src_first,
+                dst_first,
+                ss.samples,
+            ];
+            return dispatch_copy(
+                c,
+                Copy::ImageToImageMsaa,
+                &set,
+                &push,
+                [reg.extent.width, reg.extent.height, layers],
+            );
+        }
         let push = [
             reg.srcOffset.x as u32,
             reg.srcOffset.y as u32,
@@ -747,17 +811,203 @@ pub(crate) unsafe extern "system" fn cmd_blit_image(
     });
 }
 
+fn unorm_of_srgb(f: VkFormat) -> (VkFormat, bool) {
+    match f {
+        VK_FORMAT_R8_SRGB => (VK_FORMAT_R8_UNORM, true),
+        VK_FORMAT_R8G8B8A8_SRGB => (VK_FORMAT_R8G8B8A8_UNORM, true),
+        VK_FORMAT_B8G8R8A8_SRGB => (VK_FORMAT_B8G8R8A8_UNORM, true),
+        VK_FORMAT_A8B8G8R8_SRGB_PACK32 => (VK_FORMAT_A8B8G8R8_UNORM_PACK32, true),
+        _ => (f, false),
+    }
+}
+
+struct ResolveParams<'a> {
+    src_img: &'a Image,
+    src: VkImage,
+    src_fmt: VkFormat,
+    dst_img: &'a Image,
+    dst: VkImage,
+    dst_fmt: VkFormat,
+    reg: VkImageResolve,
+    mode: VkResolveModeFlagBits,
+}
+
+fn resolve_region(c: &mut CommandBuffer, p: &ResolveParams) -> Result<(), Refusal> {
+    let (w, h) = (p.reg.extent.width, p.reg.extent.height);
+    if w == 0 || h == 0 {
+        return Ok(());
+    }
+    let src_s = p.src_img.plane(p.reg.srcSubresource.aspectMask).1.surface;
+    let dst_s = p.dst_img.plane(p.reg.dstSubresource.aspectMask).1.surface;
+    if src_s.samples <= 1 || dst_s.samples != 1 {
+        return Err((
+            VK_ERROR_FORMAT_NOT_SUPPORTED,
+            "resolve requires multisampled source and single-sample destination",
+        ));
+    }
+    let info = format_info(p.src_fmt);
+    let is_int = info.is_some_and(|f| matches!(f.channels[0].0, Number::Uint | Number::Sint));
+    let is_ds = info.is_some_and(|f| f.depth_stencil);
+    let use_raw = p.mode == VK_RESOLVE_MODE_SAMPLE_ZERO_BIT || is_int || is_ds;
+    if use_raw {
+        let fmt = raw(src_s.bpe)
+            .filter(|_| dst_s.bpe == src_s.bpe)
+            .ok_or((VK_ERROR_FORMAT_NOT_SUPPORTED, "resolve between texel sizes"))?;
+        let (from, src_first, layers) =
+            subresource_view(p.src_img, p.src, &p.reg.srcSubresource, (0, 1), fmt, true)?;
+        let (to, dst_first, _) = region_view(p.dst_img, p.dst, &p.reg.dstSubresource, (0, 1), fmt)?;
+        let mut set = [0u32; 16];
+        set[..8].copy_from_slice(&from.sampled);
+        set[8..].copy_from_slice(&to.storage);
+        let push = [
+            p.reg.srcOffset.x as u32,
+            p.reg.srcOffset.y as u32,
+            p.reg.dstOffset.x as u32,
+            p.reg.dstOffset.y as u32,
+            w,
+            h,
+            src_first,
+            dst_first,
+        ];
+        return dispatch_copy(c, Copy::ResolveRaw, &set, &push, [w, h, layers]);
+    }
+    let (dst_storage_fmt, srgb) = unorm_of_srgb(p.dst_fmt);
+    let (from, src_first, layers) = subresource_view(
+        p.src_img,
+        p.src,
+        &p.reg.srcSubresource,
+        (0, 1),
+        p.src_fmt,
+        true,
+    )?;
+    let (to, dst_first, _) = region_view(
+        p.dst_img,
+        p.dst,
+        &p.reg.dstSubresource,
+        (0, 1),
+        dst_storage_fmt,
+    )?;
+    let mut set = [0u32; 16];
+    set[..8].copy_from_slice(&from.sampled);
+    set[8..].copy_from_slice(&to.storage);
+    let push = [
+        p.reg.srcOffset.x as u32,
+        p.reg.srcOffset.y as u32,
+        p.reg.dstOffset.x as u32,
+        p.reg.dstOffset.y as u32,
+        w,
+        h,
+        src_first,
+        dst_first,
+        src_s.samples,
+        u32::from(srgb),
+    ];
+    dispatch_copy(c, Copy::ResolveFloat, &set, &push, [w, h, layers])
+}
+
+pub(crate) fn record_resolves(c: &mut CommandBuffer, r: &Rendering) {
+    let any = r.resolves.iter().any(Option::is_some);
+    if !any {
+        return;
+    }
+    let off = VkOffset3D {
+        x: r.area.offset.x,
+        y: r.area.offset.y,
+        z: 0,
+    };
+    let ext = VkExtent3D {
+        width: r.area.extent.width,
+        height: r.area.extent.height,
+        depth: 1,
+    };
+    for res in r.resolves.iter().flatten() {
+        // SAFETY: views and their images are this driver's and alive during recording.
+        let (src_v, dst_v, src_img, dst_img) = unsafe {
+            let sv: &ImageView = handle::<ImageView>(res.src);
+            let dv: &ImageView = handle::<ImageView>(res.dst);
+            let si: &Image = handle::<Image>(sv.image);
+            let di: &Image = handle::<Image>(dv.image);
+            (sv, dv, si, di)
+        };
+        let mut emit_layer = |src_layer, dst_layer, layer_count| {
+            let reg = VkImageResolve {
+                srcSubresource: VkImageSubresourceLayers {
+                    aspectMask: res.aspect,
+                    mipLevel: src_v.base_level,
+                    baseArrayLayer: src_layer,
+                    layerCount: layer_count,
+                },
+                srcOffset: off,
+                dstSubresource: VkImageSubresourceLayers {
+                    aspectMask: res.aspect,
+                    mipLevel: dst_v.base_level,
+                    baseArrayLayer: dst_layer,
+                    layerCount: layer_count,
+                },
+                dstOffset: off,
+                extent: ext,
+            };
+            let params = ResolveParams {
+                src_img,
+                src: src_v.image,
+                src_fmt: src_v.vk_format,
+                dst_img,
+                dst: dst_v.image,
+                dst_fmt: dst_v.vk_format,
+                reg,
+                mode: res.mode,
+            };
+            if let Err((err, why)) = resolve_region(c, &params) {
+                c.fail(err, why);
+            }
+        };
+        if r.view_mask != 0 {
+            let mut m = r.view_mask;
+            while m != 0 {
+                let view = m.trailing_zeros();
+                m &= m - 1;
+                emit_layer(src_v.base_layer + view, dst_v.base_layer + view, 1);
+            }
+        } else {
+            let n = (src_v.last_layer - src_v.base_layer + 1)
+                .min(dst_v.last_layer - dst_v.base_layer + 1);
+            emit_layer(src_v.base_layer, dst_v.base_layer, n);
+        }
+    }
+    c.emit(|p| p.compute_barrier());
+}
+
 pub(crate) unsafe extern "system" fn cmd_resolve_image(
     h: VkCommandBuffer,
-    _src: VkImage,
+    src: VkImage,
     _src_layout: VkImageLayout,
-    _dst: VkImage,
+    dst: VkImage,
     _dst_layout: VkImageLayout,
-    _n: u32,
-    _regions: *const VkImageResolve,
+    n: u32,
+    regions: *const VkImageResolve,
 ) {
-    // SAFETY: this driver's command buffer.
-    unsafe { cb(h) }.fail(VK_ERROR_FEATURE_NOT_PRESENT, "resolves");
+    // SAFETY: this driver's objects; `regions` holds `n`.
+    let (c, s, d, regions) = unsafe {
+        (
+            cb(h),
+            handle::<Image>(src),
+            handle::<Image>(dst),
+            slice(regions, n),
+        )
+    };
+    record_regions(c, regions, |c, reg| {
+        let params = ResolveParams {
+            src_img: s,
+            src,
+            src_fmt: s.vk_format,
+            dst_img: d,
+            dst,
+            dst_fmt: d.vk_format,
+            reg: *reg,
+            mode: VK_RESOLVE_MODE_AVERAGE_BIT,
+        };
+        resolve_region(c, &params)
+    });
 }
 
 fn clear_plane(
@@ -785,10 +1035,18 @@ fn clear_plane(
             layerCount: range.layerCount,
         };
         let slices = (s.layers >> level).max(1);
-        let (view, first, layers) = region_view(img, image, &sub, (0, slices), format)?;
+        let msaa = s.samples > 1;
+        let (view, first, layers) = subresource_view(img, image, &sub, (0, slices), format, msaa)?;
         let (w, h) = ((img.width >> level).max(1), (img.height >> level).max(1));
-        let push = [texel[0], texel[1], texel[2], texel[3], w, h, first];
-        dispatch_copy(c, Copy::Fill, &view.storage, &push, [w, h, layers])?;
+        if msaa {
+            let push = [
+                texel[0], texel[1], texel[2], texel[3], w, h, first, s.samples,
+            ];
+            dispatch_copy(c, Copy::FillMsaa, &view.storage, &push, [w, h, layers])?;
+        } else {
+            let push = [texel[0], texel[1], texel[2], texel[3], w, h, first];
+            dispatch_copy(c, Copy::Fill, &view.storage, &push, [w, h, layers])?;
+        }
     }
     Ok(())
 }
@@ -859,6 +1117,10 @@ mod tests {
             (Copy::Fill, [8, 8, 1]),
             (Copy::ImageToBufferWords, [8, 8, 1]),
             (Copy::Query, [8, 1, 1]),
+            (Copy::ResolveFloat, [8, 8, 1]),
+            (Copy::ResolveRaw, [8, 8, 1]),
+            (Copy::FillMsaa, [8, 8, 1]),
+            (Copy::ImageToImageMsaa, [8, 8, 1]),
         ] {
             let cs = compile_compute(
                 &words(COPY_SHADERS[k as usize]),

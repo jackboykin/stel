@@ -7,12 +7,15 @@ use super::instance::find_in_chain;
 use super::render::{begin_rendering_on, end_rendering_on};
 use super::vk_defs::{
     VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE, VK_ATTACHMENT_UNUSED,
-    VK_ERROR_UNKNOWN, VK_RESOLVE_MODE_AVERAGE_BIT,
+    VK_ERROR_UNKNOWN, VK_FRAMEBUFFER_CREATE_IMAGELESS_BIT, VK_RESOLVE_MODE_AVERAGE_BIT,
+    VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_STENCIL_LAYOUT,
+    VK_STRUCTURE_TYPE_RENDER_PASS_ATTACHMENT_BEGIN_INFO,
     VK_STRUCTURE_TYPE_RENDER_PASS_MULTIVIEW_CREATE_INFO,
     VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, VK_STRUCTURE_TYPE_RENDERING_INFO, VK_SUCCESS,
     VkAllocationCallbacks, VkAttachmentDescription, VkAttachmentReference, VkAttachmentReference2,
-    VkClearValue, VkCommandBuffer, VkDevice, VkExtent2D, VkFramebuffer, VkFramebufferCreateInfo,
-    VkImageView, VkRect2D, VkRenderPass, VkRenderPassBeginInfo, VkRenderPassCreateInfo,
+    VkAttachmentReferenceStencilLayout, VkClearValue, VkCommandBuffer, VkDevice, VkExtent2D,
+    VkFramebuffer, VkFramebufferCreateInfo, VkImageLayout, VkImageView, VkRect2D, VkRenderPass,
+    VkRenderPassAttachmentBeginInfo, VkRenderPassBeginInfo, VkRenderPassCreateInfo,
     VkRenderPassCreateInfo2, VkRenderPassMultiviewCreateInfo, VkRenderingAreaInfo,
     VkRenderingAttachmentInfo, VkRenderingInfo, VkResult, VkSubpassBeginInfo, VkSubpassContents,
     VkSubpassEndInfo,
@@ -22,6 +25,8 @@ struct Subpass {
     colors: Vec<u32>,
     resolves: Vec<u32>,
     depth: u32,
+    depth_layout: VkImageLayout,
+    stencil_layout: VkImageLayout,
     view_mask: u32,
 }
 
@@ -36,6 +41,7 @@ pub(crate) struct Framebuffer {
 }
 
 const MAX_PASS_CLEARS: usize = 16;
+const MAX_PASS_VIEWS: usize = 32;
 
 #[derive(Clone, Copy)]
 pub(crate) struct InPass {
@@ -45,6 +51,8 @@ pub(crate) struct InPass {
     area: VkRect2D,
     clear_values: [VkClearValue; MAX_PASS_CLEARS],
     clear_count: u32,
+    views: [VkImageView; MAX_PASS_VIEWS],
+    view_count: u32,
 }
 
 fn render_pass(
@@ -108,6 +116,8 @@ pub(crate) unsafe extern "system" fn create_render_pass(
                         .pDepthStencilAttachment
                         .as_ref()
                         .map_or(VK_ATTACHMENT_UNUSED, |r| r.attachment),
+                    depth_layout: s.pDepthStencilAttachment.as_ref().map_or(0, |r| r.layout),
+                    stencil_layout: s.pDepthStencilAttachment.as_ref().map_or(0, |r| r.layout),
                 };
                 (sub, refs(s.pInputAttachments, s.inputAttachmentCount))
             })
@@ -147,6 +157,16 @@ pub(crate) unsafe extern "system" fn create_render_pass2(
                     .pDepthStencilAttachment
                     .as_ref()
                     .map_or(VK_ATTACHMENT_UNUSED, |r| r.attachment),
+                depth_layout: s.pDepthStencilAttachment.as_ref().map_or(0, |r| r.layout),
+                stencil_layout: s.pDepthStencilAttachment.as_ref().map_or(0, |r| {
+                    find_in_chain(
+                        r.pNext as *mut c_void,
+                        VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_STENCIL_LAYOUT,
+                    )
+                    .map_or(r.layout, |sl| {
+                        (*sl.cast::<VkAttachmentReferenceStencilLayout>()).stencilLayout
+                    })
+                }),
             };
             subpasses.push((sub, refs(s.pInputAttachments, s.inputAttachmentCount)));
         }
@@ -213,12 +233,15 @@ pub(crate) unsafe extern "system" fn create_framebuffer(
     _alloc: *const VkAllocationCallbacks,
     out: *mut VkFramebuffer,
 ) -> VkResult {
-    // SAFETY: valid info and out pointer; `pAttachments` holds the count.
+    // SAFETY: valid info and out pointer; `pAttachments` holds the count unless imageless.
     unsafe {
         let info = &*info;
-        *out = new_handle(Framebuffer {
-            views: slice(info.pAttachments, info.attachmentCount).to_vec(),
-        });
+        let views = if info.flags & VK_FRAMEBUFFER_CREATE_IMAGELESS_BIT != 0 {
+            Vec::new()
+        } else {
+            slice(info.pAttachments, info.attachmentCount).to_vec()
+        };
+        *out = new_handle(Framebuffer { views });
     }
     VK_SUCCESS
 }
@@ -244,7 +267,11 @@ fn attachment(at: &InPass, a: u32, stencil: bool) -> VkRenderingAttachmentInfo {
     // SAFETY: a pass and framebuffer outlive the recording inside them.
     let (pass, fb) = unsafe { (&*at.pass, &*at.framebuffer) };
     let d = &pass.attachments[a as usize];
-    info.imageView = fb.views[a as usize];
+    info.imageView = if at.view_count > 0 {
+        at.views[a as usize]
+    } else {
+        fb.views[a as usize]
+    };
     if pass.first_use[a as usize] == at.subpass {
         info.loadOp = if stencil { d.stencilLoadOp } else { d.loadOp };
         if a < at.clear_count && (a as usize) < MAX_PASS_CLEARS {
@@ -276,8 +303,10 @@ fn begin_subpass(h: VkCommandBuffer, at: InPass) {
         .then(|| caps(pass.attachments[s.depth as usize].format))
         .flatten()
         .map_or((false, false), |c| (c.depth.is_some(), c.stencil));
-    let depth = attachment(&at, s.depth, false);
-    let stencil = attachment(&at, s.depth, true);
+    let mut depth = attachment(&at, s.depth, false);
+    depth.imageLayout = s.depth_layout;
+    let mut stencil = attachment(&at, s.depth, true);
+    stencil.imageLayout = s.stencil_layout;
     // SAFETY: plain data.
     let mut info: VkRenderingInfo = unsafe { core::mem::zeroed() };
     info.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
@@ -313,6 +342,18 @@ pub(crate) unsafe extern "system" fn cmd_begin_render_pass(
             clear_values[..n].copy_from_slice(slice(info.pClearValues, n as u32));
             n as u32
         };
+        let mut views = [0 as VkImageView; MAX_PASS_VIEWS];
+        let view_count = if let Some(p) = find_in_chain(
+            info.pNext as *mut c_void,
+            VK_STRUCTURE_TYPE_RENDER_PASS_ATTACHMENT_BEGIN_INFO,
+        ) {
+            let att = &*p.cast::<VkRenderPassAttachmentBeginInfo>();
+            let n = (att.attachmentCount as usize).min(MAX_PASS_VIEWS);
+            views[..n].copy_from_slice(slice(att.pAttachments, n as u32));
+            n as u32
+        } else {
+            0
+        };
         InPass {
             pass: handle::<RenderPass>(info.renderPass),
             framebuffer: handle::<Framebuffer>(info.framebuffer),
@@ -320,6 +361,8 @@ pub(crate) unsafe extern "system" fn cmd_begin_render_pass(
             area: info.renderArea,
             clear_values,
             clear_count,
+            views,
+            view_count,
         }
     };
     begin_subpass(h, at);
@@ -420,6 +463,8 @@ mod tests {
             // SAFETY: plain data.
             clear_values: unsafe { core::mem::zeroed() },
             clear_count: 0,
+            views: [0; MAX_PASS_VIEWS],
+            view_count: 0,
         };
         let first = attachment(&at(0), 0, false);
         assert_eq!(

@@ -113,6 +113,8 @@ table!(device_command {
     PFN_vkGetImageSparseMemoryRequirements2 => resource::get_image_sparse_memory_requirements2,
     PFN_vkGetImageSparseMemoryRequirements2KHR => resource::get_image_sparse_memory_requirements2,
     PFN_vkGetBufferDeviceAddress => resource::get_buffer_device_address,
+    PFN_vkGetBufferOpaqueCaptureAddress => resource::get_buffer_opaque_capture_address,
+    PFN_vkGetDeviceMemoryOpaqueCaptureAddress => device::get_device_memory_opaque_capture_address,
     PFN_vkCreateImage => resource::create_image,
     PFN_vkDestroyImage => resource::destroy_image,
     PFN_vkGetImageMemoryRequirements => resource::get_image_memory_requirements,

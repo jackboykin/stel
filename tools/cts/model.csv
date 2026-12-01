@@ -38,7 +38,6 @@ dEQP-VK.compute.pipeline.indirect_dispatch.upload_buffer.multiple_groups,Fail
 dEQP-VK.compute.pipeline.indirect_dispatch.upload_buffer.multiple_groups_multiple_invocations,Fail
 dEQP-VK.compute.pipeline.indirect_dispatch.upload_buffer.single_invocation,Fail
 dEQP-VK.compute.pipeline.indirect_dispatch.upload_buffer.small_offset,Fail
-dEQP-VK.info.device_properties,Fail
 dEQP-VK.spirv_assembly.instruction.compute.conditional_branch.same_labels_false,Fail
 dEQP-VK.spirv_assembly.instruction.compute.conditional_branch.same_labels_true,Fail
 dEQP-VK.spirv_assembly.instruction.compute.float32.comparison_1.frexpstruct,Fail

@@ -1,0 +1,20 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(push_constant) uniform PC {
+    uvec4 texel;
+    uvec2 extent;
+    int first;
+    uint samples;
+} pc;
+layout(set = 0, binding = 0, rgba32ui) uniform writeonly uimage2DMSArray dst;
+
+void main() {
+    uvec3 at = gl_GlobalInvocationID;
+    if (at.x >= pc.extent.x || at.y >= pc.extent.y) {
+        return;
+    }
+    ivec3 p = ivec3(ivec2(at.xy), pc.first + int(at.z));
+    for (int s = 0; s < int(pc.samples); s++) {
+        imageStore(dst, p, s, pc.texel);
+    }
+}

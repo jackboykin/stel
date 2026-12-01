@@ -41,14 +41,15 @@ use super::vk_defs::{
     VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT,
     VK_STRUCTURE_TYPE_SAMPLER_REDUCTION_MODE_CREATE_INFO, VK_SUCCESS, VK_WHOLE_SIZE,
     VkAllocationCallbacks, VkBorderColor, VkBufferView, VkBufferViewCreateInfo, VkComponentMapping,
-    VkComponentSwizzle, VkDevice, VkImage, VkImageView, VkImageViewCreateInfo, VkImageViewType,
-    VkResult, VkSampler, VkSamplerCreateInfo, VkSamplerCustomBorderColorCreateInfoEXT,
-    VkSamplerReductionMode, VkSamplerReductionModeCreateInfo, VkSamplerYcbcrConversion,
-    VkSamplerYcbcrConversionCreateInfo,
+    VkComponentSwizzle, VkDevice, VkFormat, VkImage, VkImageView, VkImageViewCreateInfo,
+    VkImageViewType, VkResult, VkSampler, VkSamplerCreateInfo,
+    VkSamplerCustomBorderColorCreateInfoEXT, VkSamplerReductionMode,
+    VkSamplerReductionModeCreateInfo, VkSamplerYcbcrConversion, VkSamplerYcbcrConversionCreateInfo,
 };
 
 pub(crate) struct ImageView {
     pub image: VkImage,
+    pub vk_format: VkFormat,
     pub base_level: u32,
     pub base_layer: u32,
     pub last_layer: u32,
@@ -139,7 +140,14 @@ fn compose(f: &Format, m: &VkComponentMapping) -> [Swizzle; 4] {
 /// to; 1d and 2d arrays whenever the image has more than one layer; a 3d
 /// image as 3d. A 1d image is a 2d array when viewed as one, which only
 /// the driver's own views do: it is laid out as a 2d image a row high.
-fn dim(image: Dim, view: VkImageViewType, layers: u32, storage: bool) -> u32 {
+fn dim(image: Dim, view: VkImageViewType, layers: u32, samples: u32, storage: bool) -> u32 {
+    if samples > 1 {
+        return if layers > 1 {
+            r::SQ_RSRC_IMG_2D_MSAA_ARRAY
+        } else {
+            r::SQ_RSRC_IMG_2D_MSAA
+        };
+    }
     match (image, view) {
         (_, VK_IMAGE_VIEW_TYPE_CUBE | VK_IMAGE_VIEW_TYPE_CUBE_ARRAY) if storage => {
             r::SQ_RSRC_IMG_2D_ARRAY
@@ -181,9 +189,6 @@ pub(crate) fn image_view(
     let level_count = count(range.levelCount, levels, range.baseMipLevel);
     let layer_count = count(range.layerCount, layers, range.baseArrayLayer);
     let linear_pitch = plane.custom_pitch();
-    if s.samples > 1 {
-        return Err("a view of a multisampled image");
-    }
     // A 3d view reads every slice (radv: the image's depth, or for storage
     // the level's, addressed as layers).
     let slices = |storage: bool| {
@@ -202,15 +207,15 @@ pub(crate) fn image_view(
             (range.baseArrayLayer, range.baseArrayLayer + layer_count - 1)
         };
         rsrc::image(&rsrc::ImageView {
-            samples: 1,
             va: img.va + start,
             tiling: s.tiling,
             format: f.img,
             swizzle: compose(&f, &info.components),
             border_swizzle: rsrc::border_swizzle(f.swizzle),
-            dim: dim(s.dim, info.viewType, layers, storage),
+            dim: dim(s.dim, info.viewType, layers, s.samples, storage),
             width: img.width,
             height: img.height,
+            samples: s.samples,
             levels,
             base_level: range.baseMipLevel,
             last_level: range.baseMipLevel + level_count - 1,
@@ -225,6 +230,7 @@ pub(crate) fn image_view(
     }
     Ok(ImageView {
         image: info.image,
+        vk_format: info.format,
         base_level: range.baseMipLevel,
         base_layer: range.baseArrayLayer,
         last_layer: range.baseArrayLayer + layer_count - 1,
@@ -637,7 +643,6 @@ mod tests {
         let v = image_view(&img, &info).unwrap();
         let unorm = format(VK_FORMAT_R8G8B8A8_UNORM).unwrap();
         let expect = rsrc::ImageView {
-            samples: 1,
             va: 0x12_3456_0000,
             tiling: Tiling::Swizzle64K2d,
             format: unorm.img,
@@ -646,6 +651,7 @@ mod tests {
             dim: r::SQ_RSRC_IMG_2D_ARRAY,
             width: 1000,
             height: 700,
+            samples: 1,
             levels: 10,
             base_level: 2,
             last_level: 9,

@@ -20,37 +20,42 @@ use super::state_defs::{
 use super::sync::SYNC_FD;
 use super::view::Borders;
 use super::vk_defs::{
-    Feature, VK_ERROR_FORMAT_NOT_SUPPORTED, VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT,
-    VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
-    VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT, VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT,
-    VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT, VK_FORMAT_FEATURE_BLIT_DST_BIT,
-    VK_FORMAT_FEATURE_BLIT_SRC_BIT, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT,
-    VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT,
-    VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT, VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT,
-    VK_FORMAT_FEATURE_STORAGE_IMAGE_ATOMIC_BIT, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT,
-    VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_ATOMIC_BIT, VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT,
-    VK_FORMAT_FEATURE_TRANSFER_DST_BIT, VK_FORMAT_FEATURE_TRANSFER_SRC_BIT,
-    VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT, VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT,
-    VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT, VK_IMAGE_CREATE_EXTENDED_USAGE_BIT,
-    VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT, VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
-    VK_IMAGE_TILING_LINEAR, VK_IMAGE_TYPE_1D, VK_IMAGE_TYPE_2D, VK_IMAGE_TYPE_3D,
-    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
-    VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT, VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_USAGE_STORAGE_BIT,
+    Feature, VK_DRIVER_ID_AMD_OPEN_SOURCE, VK_ERROR_FORMAT_NOT_SUPPORTED,
+    VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT, VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT,
+    VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT,
+    VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT, VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT,
+    VK_FORMAT_FEATURE_BLIT_DST_BIT, VK_FORMAT_FEATURE_BLIT_SRC_BIT,
+    VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT,
+    VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT,
+    VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT, VK_FORMAT_FEATURE_STORAGE_IMAGE_ATOMIC_BIT,
+    VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT, VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_ATOMIC_BIT,
+    VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT, VK_FORMAT_FEATURE_TRANSFER_DST_BIT,
+    VK_FORMAT_FEATURE_TRANSFER_SRC_BIT, VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT,
+    VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT, VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT,
+    VK_IMAGE_CREATE_EXTENDED_USAGE_BIT, VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT,
+    VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT, VK_IMAGE_TILING_LINEAR, VK_IMAGE_TYPE_1D,
+    VK_IMAGE_TYPE_2D, VK_IMAGE_TYPE_3D, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+    VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT,
+    VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_USAGE_STORAGE_BIT,
     VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT, VK_INCOMPLETE, VK_MEMORY_HEAP_DEVICE_LOCAL_BIT,
     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU,
     VK_POINT_CLIPPING_BEHAVIOR_ALL_CLIP_PLANES, VK_QUEUE_COMPUTE_BIT, VK_QUEUE_GRAPHICS_BIT,
     VK_QUEUE_TRANSFER_BIT, VK_RESOLVE_MODE_SAMPLE_ZERO_BIT, VK_SAMPLE_COUNT_1_BIT,
-    VK_SEMAPHORE_TYPE_TIMELINE, VK_SHADER_STAGE_COMPUTE_BIT,
-    VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_2_EXT,
+    VK_SAMPLE_COUNT_2_BIT, VK_SAMPLE_COUNT_4_BIT, VK_SAMPLE_COUNT_8_BIT,
+    VK_SEMAPHORE_TYPE_TIMELINE, VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE,
+    VK_SHADER_STAGE_COMPUTE_BIT, VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_2_EXT,
     VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT,
     VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES,
     VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
     VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_PROPERTIES_EXT,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_PROPERTIES,
@@ -60,11 +65,14 @@ use super::vk_defs::{
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_POINT_CLIPPING_PROPERTIES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROTECTED_MEMORY_PROPERTIES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_PROPERTIES_KHR,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_FILTER_MINMAX_PROPERTIES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_PROPERTIES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES_EXT,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES,
     VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, VK_SUBGROUP_FEATURE_BASIC_BIT, VK_SUCCESS,
     VkBaseOutStructure, VkDrmFormatModifierProperties2EXT, VkDrmFormatModifierPropertiesEXT,
     VkDrmFormatModifierPropertiesList2EXT, VkDrmFormatModifierPropertiesListEXT,
@@ -76,23 +84,26 @@ use super::vk_defs::{
     VkImageFormatProperties, VkImageFormatProperties2, VkImageTiling, VkImageType,
     VkImageUsageFlags, VkInstance, VkMemoryHeap, VkMemoryType, VkPhysicalDevice,
     VkPhysicalDeviceCustomBorderColorPropertiesEXT, VkPhysicalDeviceDepthStencilResolveProperties,
+    VkPhysicalDeviceDescriptorIndexingProperties, VkPhysicalDeviceDriverProperties,
     VkPhysicalDeviceDrmPropertiesEXT, VkPhysicalDeviceExternalBufferInfo,
     VkPhysicalDeviceExternalFenceInfo, VkPhysicalDeviceExternalImageFormatInfo,
     VkPhysicalDeviceExternalSemaphoreInfo, VkPhysicalDeviceFeatures, VkPhysicalDeviceFeatures2,
-    VkPhysicalDeviceGroupProperties, VkPhysicalDeviceIDProperties,
-    VkPhysicalDeviceImageDrmFormatModifierInfoEXT, VkPhysicalDeviceImageFormatInfo2,
-    VkPhysicalDeviceLimits, VkPhysicalDeviceLineRasterizationProperties,
-    VkPhysicalDeviceMaintenance3Properties, VkPhysicalDeviceMaintenance5Properties,
-    VkPhysicalDeviceMemoryProperties, VkPhysicalDeviceMemoryProperties2,
-    VkPhysicalDeviceMultiviewProperties, VkPhysicalDevicePointClippingProperties,
-    VkPhysicalDeviceProperties, VkPhysicalDeviceProperties2,
-    VkPhysicalDeviceProtectedMemoryProperties, VkPhysicalDeviceRobustness2PropertiesKHR,
+    VkPhysicalDeviceFloatControlsProperties, VkPhysicalDeviceGroupProperties,
+    VkPhysicalDeviceIDProperties, VkPhysicalDeviceImageDrmFormatModifierInfoEXT,
+    VkPhysicalDeviceImageFormatInfo2, VkPhysicalDeviceLimits,
+    VkPhysicalDeviceLineRasterizationProperties, VkPhysicalDeviceMaintenance3Properties,
+    VkPhysicalDeviceMaintenance5Properties, VkPhysicalDeviceMemoryProperties,
+    VkPhysicalDeviceMemoryProperties2, VkPhysicalDeviceMultiviewProperties,
+    VkPhysicalDevicePointClippingProperties, VkPhysicalDeviceProperties,
+    VkPhysicalDeviceProperties2, VkPhysicalDeviceProtectedMemoryProperties,
+    VkPhysicalDeviceRobustness2PropertiesKHR, VkPhysicalDeviceSamplerFilterMinmaxProperties,
     VkPhysicalDeviceSparseImageFormatInfo2, VkPhysicalDeviceSubgroupProperties,
     VkPhysicalDeviceTimelineSemaphoreProperties, VkPhysicalDeviceTransformFeedbackPropertiesEXT,
     VkPhysicalDeviceVertexAttributeDivisorProperties,
-    VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT, VkQueueFamilyProperties,
-    VkQueueFamilyProperties2, VkResult, VkSampleCountFlagBits, VkSemaphoreTypeCreateInfo,
-    VkSparseImageFormatProperties, VkSparseImageFormatProperties2, VkStructureType,
+    VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT, VkPhysicalDeviceVulkan11Properties,
+    VkPhysicalDeviceVulkan12Properties, VkQueueFamilyProperties, VkQueueFamilyProperties2,
+    VkResult, VkSampleCountFlagBits, VkSemaphoreTypeCreateInfo, VkSparseImageFormatProperties,
+    VkSparseImageFormatProperties2, VkStructureType,
 };
 use super::{Shared, advert};
 
@@ -102,6 +113,9 @@ pub(crate) const MAX_PUSH_CONSTANT_BYTES: u32 = 128;
 /// Descriptor sets bound at once, each one address: as many as the compiler
 /// gives a shader, which is also Vulkan's floor.
 pub(crate) const MAX_BOUND_SETS: u32 = stel_compiler::MAX_SETS as u32;
+
+const SAMPLE_COUNTS: u32 =
+    VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_2_BIT | VK_SAMPLE_COUNT_4_BIT | VK_SAMPLE_COUNT_8_BIT;
 
 pub(crate) struct PhysicalDevice {
     pub shared: Arc<Shared>,
@@ -202,14 +216,18 @@ fn limits(shared: &Shared) -> VkPhysicalDeviceLimits {
     l.timestampComputeAndGraphics = 1;
     // Navi 48's reference crystal clock is 100 MHz (10 ns per GPU clock tick).
     l.timestampPeriod = 10.0;
-    l.framebufferColorSampleCounts = VK_SAMPLE_COUNT_1_BIT;
-    l.framebufferDepthSampleCounts = VK_SAMPLE_COUNT_1_BIT;
-    l.framebufferStencilSampleCounts = VK_SAMPLE_COUNT_1_BIT;
-    l.framebufferNoAttachmentsSampleCounts = VK_SAMPLE_COUNT_1_BIT;
-    l.sampledImageColorSampleCounts = VK_SAMPLE_COUNT_1_BIT;
-    l.sampledImageIntegerSampleCounts = VK_SAMPLE_COUNT_1_BIT;
-    l.sampledImageDepthSampleCounts = VK_SAMPLE_COUNT_1_BIT;
-    l.sampledImageStencilSampleCounts = VK_SAMPLE_COUNT_1_BIT;
+    if !advert::offers(Feature::largePoints) {
+        l.pointSizeRange = [1.0, 1.0];
+        l.pointSizeGranularity = 0.0;
+    }
+    l.framebufferColorSampleCounts = SAMPLE_COUNTS;
+    l.framebufferDepthSampleCounts = SAMPLE_COUNTS;
+    l.framebufferStencilSampleCounts = SAMPLE_COUNTS;
+    l.framebufferNoAttachmentsSampleCounts = SAMPLE_COUNTS;
+    l.sampledImageColorSampleCounts = SAMPLE_COUNTS;
+    l.sampledImageIntegerSampleCounts = SAMPLE_COUNTS;
+    l.sampledImageDepthSampleCounts = SAMPLE_COUNTS;
+    l.sampledImageStencilSampleCounts = SAMPLE_COUNTS;
     l.storageImageSampleCounts = VK_SAMPLE_COUNT_1_BIT;
     l.maxSamplerAllocationCount = 4000;
     // `BLOCK_SIZE` is the interface's allocation granularity, not a card fact.
@@ -239,6 +257,51 @@ pub(crate) unsafe extern "system" fn get_properties2(
             next = (*next).pNext;
         }
     }
+}
+
+fn copy_cstr(dst: &mut [c_char], src: &str) {
+    for (d, &b) in dst.iter_mut().zip(src.as_bytes()) {
+        *d = b as c_char;
+    }
+}
+
+fn vulkan_1_1_props(p: &stel_core::props::DeviceProps) -> VkPhysicalDeviceVulkan11Properties {
+    // SAFETY: plain data.
+    let mut v: VkPhysicalDeviceVulkan11Properties = unsafe { core::mem::zeroed() };
+    v.deviceUUID[..4].copy_from_slice(&[0x02, 0x10, 0x50, 0x75]);
+    v.deviceUUID[4..6].copy_from_slice(&p.vendor_id.to_le_bytes());
+    v.deviceUUID[6..8].copy_from_slice(&p.device_id.to_le_bytes());
+    v.driverUUID[..4].copy_from_slice(b"stel");
+    v.driverUUID[4..6].copy_from_slice(&[p.isa.gfx_major, p.isa.gfx_minor]);
+    v.subgroupSize = 32;
+    v.subgroupSupportedStages = VK_SHADER_STAGE_COMPUTE_BIT;
+    v.subgroupSupportedOperations = VK_SUBGROUP_FEATURE_BASIC_BIT;
+    v.pointClippingBehavior = VK_POINT_CLIPPING_BEHAVIOR_ALL_CLIP_PLANES;
+    if advert::offers(Feature::multiview) {
+        v.maxMultiviewViewCount = 32;
+        v.maxMultiviewInstanceIndex = i32::MAX as u32;
+    }
+    v.maxPerSetDescriptors = u32::MAX / 32;
+    v.maxMemoryAllocationSize = VA_WINDOW_BYTES;
+    v
+}
+
+fn vulkan_1_2_props(p: &stel_core::props::DeviceProps) -> VkPhysicalDeviceVulkan12Properties {
+    // SAFETY: plain data.
+    let mut v: VkPhysicalDeviceVulkan12Properties = unsafe { core::mem::zeroed() };
+    v.driverID = VK_DRIVER_ID_AMD_OPEN_SOURCE;
+    copy_cstr(&mut v.driverName, "stel");
+    copy_cstr(
+        &mut v.driverInfo,
+        &format!("stel gfx{}.{}", p.isa.gfx_major, p.isa.gfx_minor),
+    );
+    v.denormBehaviorIndependence = VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE;
+    v.roundingModeIndependence = VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE;
+    v.supportedDepthResolveModes = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+    v.supportedStencilResolveModes = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+    v.maxTimelineSemaphoreValueDifference = u64::MAX;
+    v.framebufferIntegerColorSampleCounts = SAMPLE_COUNTS;
+    v
 }
 
 /// Fill the property structure `s` of type `ty` in a `VkPhysicalDeviceProperties2`
@@ -381,6 +444,36 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_PROPERTIES => put(
                 s,
                 core::mem::zeroed::<VkPhysicalDeviceMaintenance5Properties>(),
+            ),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES => {
+                put(s, vulkan_1_1_props(p));
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES => {
+                put(s, vulkan_1_2_props(p));
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES => {
+                let p12 = vulkan_1_2_props(p);
+                let mut v: VkPhysicalDeviceDriverProperties = core::mem::zeroed();
+                v.driverID = p12.driverID;
+                v.driverName = p12.driverName;
+                v.driverInfo = p12.driverInfo;
+                v.conformanceVersion = p12.conformanceVersion;
+                put(s, v);
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES => {
+                let p12 = vulkan_1_2_props(p);
+                let mut v: VkPhysicalDeviceFloatControlsProperties = core::mem::zeroed();
+                v.denormBehaviorIndependence = p12.denormBehaviorIndependence;
+                v.roundingModeIndependence = p12.roundingModeIndependence;
+                put(s, v);
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES => put(
+                s,
+                core::mem::zeroed::<VkPhysicalDeviceDescriptorIndexingProperties>(),
+            ),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_FILTER_MINMAX_PROPERTIES => put(
+                s,
+                core::mem::zeroed::<VkPhysicalDeviceSamplerFilterMinmaxProperties>(),
             ),
             _ => {}
         }
@@ -665,7 +758,9 @@ pub(crate) fn image_format_properties(
         .any(|&(u, f)| usage & u != 0 && features & f == 0);
     // 1d images are linear whatever is asked (mesa), and 3d ones tiled;
     // depth and stencil are 2d only.
-    let depth_stencil = super::format::format(format).is_some_and(|d| d.depth_stencil);
+    let fmt = super::format::format(format);
+    let depth_stencil = fmt.is_some_and(|d| d.depth_stencil);
+    let block = fmt.map_or((1, 1), |d| d.block);
     let (extent, layers) = match ty {
         VK_IMAGE_TYPE_1D if !depth_stencil => {
             let w = MAX_SIDE.min(IMAGE_MAX_WIDTH);
@@ -691,6 +786,16 @@ pub(crate) fn image_format_properties(
         return None;
     }
     let widest = extent.0.max(extent.1).max(extent.2);
+    let sample_counts = if ty == VK_IMAGE_TYPE_2D
+        && tiling != VK_IMAGE_TILING_LINEAR
+        && usage & VK_IMAGE_USAGE_STORAGE_BIT == 0
+        && flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT == 0
+        && block == (1, 1)
+    {
+        SAMPLE_COUNTS
+    } else {
+        VK_SAMPLE_COUNT_1_BIT
+    };
     Some(VkImageFormatProperties {
         maxExtent: VkExtent3D {
             width: extent.0,
@@ -699,8 +804,7 @@ pub(crate) fn image_format_properties(
         },
         maxMipLevels: widest.ilog2() + 1,
         maxArrayLayers: layers,
-        // Multisampled images lay out, but neither render nor sample yet.
-        sampleCounts: VK_SAMPLE_COUNT_1_BIT,
+        sampleCounts: sample_counts,
         // An image is bound whole to one allocation, which is one mapping.
         maxResourceSize: VA_WINDOW_BYTES,
     })

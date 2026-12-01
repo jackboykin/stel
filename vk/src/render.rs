@@ -5,20 +5,26 @@ use stel_core::gc::v12_0_regs as r;
 use stel_core::platform::field_get;
 
 use super::cmd::{CommandBuffer, cb};
-use super::draw::{Draw, DrawResources, Rendering, emit_draw};
+use super::draw::{Draw, DrawResources, Rendering, Resolve, emit_draw};
 use super::export::build_pixel_export_state;
 use super::handle::handle;
-use super::internal::{ClearSpec, record_clear_on_load};
+use super::internal::{ClearSpec, record_clear_on_load, record_resolves};
 use super::resource::{Buffer, Image};
 use super::state_defs::{MAX_VBS, index_type};
 use super::vertex::{Bound, IndexBuffer, vertex_table};
 use super::view::ImageView;
 use super::vk_defs::{
-    VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ERROR_UNKNOWN, VK_RESOLVE_MODE_NONE, VK_STENCIL_FACE_BACK_BIT,
-    VK_STENCIL_FACE_FRONT_BIT, VK_WHOLE_SIZE, VkBool32, VkBuffer, VkClearValue, VkCommandBuffer,
-    VkCompareOp, VkCullModeFlags, VkDeviceSize, VkFrontFace, VkIndexType, VkPrimitiveTopology,
-    VkRect2D, VkRenderingAttachmentInfo, VkRenderingInfo, VkStencilFaceFlags, VkStencilOp,
-    VkViewport,
+    VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ERROR_UNKNOWN, VK_IMAGE_ASPECT_COLOR_BIT,
+    VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT,
+    VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_STENCIL_READ_ONLY_OPTIMAL,
+    VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL,
+    VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL,
+    VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_STENCIL_READ_ONLY_OPTIMAL,
+    VK_RESOLVE_MODE_NONE, VK_STENCIL_FACE_BACK_BIT, VK_STENCIL_FACE_FRONT_BIT, VK_WHOLE_SIZE,
+    VkBool32, VkBuffer, VkClearValue, VkCommandBuffer, VkCompareOp, VkCullModeFlags, VkDeviceSize,
+    VkFrontFace, VkImageLayout, VkImageView, VkIndexType, VkPrimitiveTopology, VkRect2D,
+    VkRenderingAttachmentInfo, VkRenderingInfo, VkResolveModeFlagBits, VkStencilFaceFlags,
+    VkStencilOp, VkViewport,
 };
 use super::xfb;
 
@@ -521,28 +527,52 @@ pub(crate) unsafe extern "system" fn cmd_set_stencil_op(
     });
 }
 
-/// The view an attachment names, if any, along with whether it clears on load
-/// and its clear value. Resolves remain refused until MSAA lands.
+struct Attached<'a> {
+    view: &'a ImageView,
+    handle: VkImageView,
+    clear: bool,
+    value: VkClearValue,
+    layout: VkImageLayout,
+    resolve: Option<(VkImageView, VkResolveModeFlagBits)>,
+}
+
+/// The view an attachment names, if any, along with its clear value, layout,
+/// and resolve destination.
 ///
 /// # Safety
 /// `att` is null or a valid attachment naming null or this driver's view.
-unsafe fn attached<'a>(
-    att: *const VkRenderingAttachmentInfo,
-) -> Result<Option<(&'a ImageView, bool, VkClearValue)>, &'static str> {
+unsafe fn attached<'a>(att: *const VkRenderingAttachmentInfo) -> Option<Attached<'a>> {
     // SAFETY: per the contract above.
-    let Some(a) = (unsafe { att.as_ref() }).filter(|a| a.imageView != 0) else {
-        return Ok(None);
-    };
-    if a.resolveMode != VK_RESOLVE_MODE_NONE && a.resolveImageView != 0 {
-        return Err("a resolve: resolves are not supported yet");
-    }
-    let clear = a.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR;
-    // SAFETY: as above.
-    Ok(Some((
-        unsafe { handle::<ImageView>(a.imageView) },
-        clear,
-        a.clearValue,
-    )))
+    let a = (unsafe { att.as_ref() }).filter(|a| a.imageView != 0)?;
+    let resolve = (a.resolveMode != VK_RESOLVE_MODE_NONE && a.resolveImageView != 0)
+        .then_some((a.resolveImageView, a.resolveMode));
+    Some(Attached {
+        // SAFETY: as above.
+        view: unsafe { handle::<ImageView>(a.imageView) },
+        handle: a.imageView,
+        clear: a.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR,
+        value: a.clearValue,
+        layout: a.imageLayout,
+        resolve,
+    })
+}
+
+fn depth_is_read_only(layout: VkImageLayout) -> bool {
+    matches!(
+        layout,
+        VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+            | VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL
+            | VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL
+    )
+}
+
+fn stencil_is_read_only(layout: VkImageLayout) -> bool {
+    matches!(
+        layout,
+        VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+            | VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_STENCIL_READ_ONLY_OPTIMAL
+            | VK_IMAGE_LAYOUT_STENCIL_READ_ONLY_OPTIMAL
+    )
 }
 
 /// The rendering `info` names: its colour attachments as targets, its depth
@@ -558,12 +588,14 @@ pub(crate) unsafe fn rendering(
         return Err("more colour attachments than targets");
     }
     let mut colors = [None; TARGETS];
+    let mut resolves = [None; TARGETS + 2];
     let mut clear = ClearSpec::default();
     for (i, slot) in colors.iter_mut().enumerate().take(n) {
         // SAFETY: the info holds `n` colour attachments.
-        let Some((v, do_clear, val)) = (unsafe { attached(info.pColorAttachments.add(i)) })? else {
+        let Some(a) = (unsafe { attached(info.pColorAttachments.add(i)) }) else {
             continue;
         };
+        let v = a.view;
         // SAFETY: a view's image is this driver's.
         let img = unsafe { handle::<Image>(v.image) };
         *slot = Some(
@@ -571,29 +603,61 @@ pub(crate) unsafe fn rendering(
                 .and_then(|f| img.target(f, v.base_level, (v.base_layer, v.last_layer)))
                 .ok_or("a colour attachment that cannot be a target")?,
         );
-        if do_clear {
+        if a.clear {
             // SAFETY: colour attachments supply `clearValue.color.float32`.
-            clear.colors[i] = Some(unsafe { val.color.float32 });
+            clear.colors[i] = Some(unsafe { a.value.color.float32 });
+        }
+        if let Some((dst, mode)) = a.resolve {
+            resolves[i] = Some(Resolve {
+                src: a.handle,
+                dst,
+                aspect: VK_IMAGE_ASPECT_COLOR_BIT,
+                mode,
+            });
         }
     }
     // SAFETY: as the contract says.
     let (d, s) = unsafe {
         (
-            attached(info.pDepthAttachment)?,
-            attached(info.pStencilAttachment)?,
+            attached(info.pDepthAttachment),
+            attached(info.pStencilAttachment),
         )
     };
-    if let Some((_, true, val)) = d {
-        // SAFETY: depth attachments supply `clearValue.depthStencil.depth`.
-        clear.depth = Some(unsafe { val.depthStencil.depth });
+    if let Some(da) = &d {
+        if da.clear {
+            // SAFETY: depth attachments supply `clearValue.depthStencil.depth`.
+            clear.depth = Some(unsafe { da.value.depthStencil.depth });
+        }
+        if let Some((dst, mode)) = da.resolve {
+            resolves[TARGETS] = Some(Resolve {
+                src: da.handle,
+                dst,
+                aspect: VK_IMAGE_ASPECT_DEPTH_BIT,
+                mode,
+            });
+        }
     }
-    let depth = match d.map(|x| x.0).or(s.map(|x| x.0)) {
+    if let Some(sa) = &s
+        && let Some((dst, mode)) = sa.resolve
+    {
+        resolves[TARGETS + 1] = Some(Resolve {
+            src: sa.handle,
+            dst,
+            aspect: VK_IMAGE_ASPECT_STENCIL_BIT,
+            mode,
+        });
+    }
+    let depth = match d.as_ref().or(s.as_ref()) {
         None => None,
-        Some(v) => {
+        Some(a) => {
+            let v = a.view;
             // SAFETY: a view's image is this driver's.
             let img = unsafe { handle::<Image>(v.image) };
             let layers = (v.base_layer, v.last_layer);
-            let read_only = (d.is_none(), s.is_none());
+            let read_only = (
+                d.as_ref().is_none_or(|x| depth_is_read_only(x.layout)),
+                s.as_ref().is_none_or(|x| stencil_is_read_only(x.layout)),
+            );
             Some(
                 img.depth_target(v.base_level, layers, read_only)
                     .ok_or("a depth attachment without depth or stencil")?,
@@ -604,6 +668,7 @@ pub(crate) unsafe fn rendering(
         Rendering {
             colors,
             depth,
+            resolves,
             area: info.renderArea,
             view_mask: info.viewMask,
         },
@@ -638,8 +703,11 @@ pub(crate) unsafe extern "system" fn cmd_begin_rendering(
 /// What was drawn leaves the colour and depth caches, so that whatever comes
 /// next can read it: a later subpass as much as a copy.
 pub(crate) fn end_rendering_on(c: &mut CommandBuffer) {
-    c.state.rendering = None;
+    let ended = c.state.rendering.take();
     c.emit(|p| p.graphics_barrier());
+    if let Some(r) = ended {
+        record_resolves(c, &r);
+    }
 }
 
 pub(crate) unsafe extern "system" fn cmd_end_rendering(h: VkCommandBuffer) {

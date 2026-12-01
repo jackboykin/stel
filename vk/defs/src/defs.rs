@@ -24,6 +24,8 @@ pub const VK_REMAINING_ARRAY_LAYERS: u32 = !0;
 pub const VK_LOD_CLAMP_NONE: f32 = 1000.0;
 pub const VK_QUEUE_FAMILY_IGNORED: u32 = !0;
 pub const VK_ATTACHMENT_UNUSED: u32 = !0;
+pub const VK_MAX_DRIVER_NAME_SIZE: u32 = 256;
+pub const VK_MAX_DRIVER_INFO_SIZE: u32 = 256;
 pub const VK_QUEUE_FAMILY_FOREIGN_EXT: u32 = !2;
 pub const VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_get_physical_device_properties2";
 pub const VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_SPEC_VERSION: u32 = 2;
@@ -2420,6 +2422,187 @@ pub type VkQueryResultFlagBits = u32;
 pub type VkQueryResultFlags = u32;
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub struct VkDeviceMemoryOpaqueCaptureAddressInfo {
+    pub sType: VkStructureType,
+    pub pNext: *const c_void,
+    pub memory: VkDeviceMemory,
+}
+pub type VkFramebufferCreateFlagBits = u32;
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkRenderPassAttachmentBeginInfo {
+    pub sType: VkStructureType,
+    pub pNext: *const c_void,
+    pub attachmentCount: u32,
+    pub pAttachments: *const VkImageView,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkAttachmentReferenceStencilLayout {
+    pub sType: VkStructureType,
+    pub pNext: *mut c_void,
+    pub stencilLayout: VkImageLayout,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkConformanceVersion {
+    pub major: u8,
+    pub minor: u8,
+    pub subminor: u8,
+    pub patch: u8,
+}
+pub type VkShaderFloatControlsIndependence = i32;
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPhysicalDeviceVulkan11Properties {
+    pub sType: VkStructureType,
+    pub pNext: *mut c_void,
+    pub deviceUUID: [u8; VK_UUID_SIZE as usize],
+    pub driverUUID: [u8; VK_UUID_SIZE as usize],
+    pub deviceLUID: [u8; VK_LUID_SIZE as usize],
+    pub deviceNodeMask: u32,
+    pub deviceLUIDValid: u32,
+    pub subgroupSize: u32,
+    pub subgroupSupportedStages: VkShaderStageFlags,
+    pub subgroupSupportedOperations: VkSubgroupFeatureFlags,
+    pub subgroupQuadOperationsInAllStages: u32,
+    pub pointClippingBehavior: VkPointClippingBehavior,
+    pub maxMultiviewViewCount: u32,
+    pub maxMultiviewInstanceIndex: u32,
+    pub protectedNoFault: u32,
+    pub maxPerSetDescriptors: u32,
+    pub maxMemoryAllocationSize: u64,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPhysicalDeviceVulkan12Properties {
+    pub sType: VkStructureType,
+    pub pNext: *mut c_void,
+    pub driverID: VkDriverId,
+    pub driverName: [c_char; VK_MAX_DRIVER_NAME_SIZE as usize],
+    pub driverInfo: [c_char; VK_MAX_DRIVER_INFO_SIZE as usize],
+    pub conformanceVersion: VkConformanceVersion,
+    pub denormBehaviorIndependence: VkShaderFloatControlsIndependence,
+    pub roundingModeIndependence: VkShaderFloatControlsIndependence,
+    pub shaderSignedZeroInfNanPreserveFloat16: u32,
+    pub shaderSignedZeroInfNanPreserveFloat32: u32,
+    pub shaderSignedZeroInfNanPreserveFloat64: u32,
+    pub shaderDenormPreserveFloat16: u32,
+    pub shaderDenormPreserveFloat32: u32,
+    pub shaderDenormPreserveFloat64: u32,
+    pub shaderDenormFlushToZeroFloat16: u32,
+    pub shaderDenormFlushToZeroFloat32: u32,
+    pub shaderDenormFlushToZeroFloat64: u32,
+    pub shaderRoundingModeRTEFloat16: u32,
+    pub shaderRoundingModeRTEFloat32: u32,
+    pub shaderRoundingModeRTEFloat64: u32,
+    pub shaderRoundingModeRTZFloat16: u32,
+    pub shaderRoundingModeRTZFloat32: u32,
+    pub shaderRoundingModeRTZFloat64: u32,
+    pub maxUpdateAfterBindDescriptorsInAllPools: u32,
+    pub shaderUniformBufferArrayNonUniformIndexingNative: u32,
+    pub shaderSampledImageArrayNonUniformIndexingNative: u32,
+    pub shaderStorageBufferArrayNonUniformIndexingNative: u32,
+    pub shaderStorageImageArrayNonUniformIndexingNative: u32,
+    pub shaderInputAttachmentArrayNonUniformIndexingNative: u32,
+    pub robustBufferAccessUpdateAfterBind: u32,
+    pub quadDivergentImplicitLod: u32,
+    pub maxPerStageDescriptorUpdateAfterBindSamplers: u32,
+    pub maxPerStageDescriptorUpdateAfterBindUniformBuffers: u32,
+    pub maxPerStageDescriptorUpdateAfterBindStorageBuffers: u32,
+    pub maxPerStageDescriptorUpdateAfterBindSampledImages: u32,
+    pub maxPerStageDescriptorUpdateAfterBindStorageImages: u32,
+    pub maxPerStageDescriptorUpdateAfterBindInputAttachments: u32,
+    pub maxPerStageUpdateAfterBindResources: u32,
+    pub maxDescriptorSetUpdateAfterBindSamplers: u32,
+    pub maxDescriptorSetUpdateAfterBindUniformBuffers: u32,
+    pub maxDescriptorSetUpdateAfterBindUniformBuffersDynamic: u32,
+    pub maxDescriptorSetUpdateAfterBindStorageBuffers: u32,
+    pub maxDescriptorSetUpdateAfterBindStorageBuffersDynamic: u32,
+    pub maxDescriptorSetUpdateAfterBindSampledImages: u32,
+    pub maxDescriptorSetUpdateAfterBindStorageImages: u32,
+    pub maxDescriptorSetUpdateAfterBindInputAttachments: u32,
+    pub supportedDepthResolveModes: VkResolveModeFlags,
+    pub supportedStencilResolveModes: VkResolveModeFlags,
+    pub independentResolveNone: u32,
+    pub independentResolve: u32,
+    pub filterMinmaxSingleComponentFormats: u32,
+    pub filterMinmaxImageComponentMapping: u32,
+    pub maxTimelineSemaphoreValueDifference: u64,
+    pub framebufferIntegerColorSampleCounts: VkSampleCountFlags,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPhysicalDeviceDriverProperties {
+    pub sType: VkStructureType,
+    pub pNext: *mut c_void,
+    pub driverID: VkDriverId,
+    pub driverName: [c_char; VK_MAX_DRIVER_NAME_SIZE as usize],
+    pub driverInfo: [c_char; VK_MAX_DRIVER_INFO_SIZE as usize],
+    pub conformanceVersion: VkConformanceVersion,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPhysicalDeviceFloatControlsProperties {
+    pub sType: VkStructureType,
+    pub pNext: *mut c_void,
+    pub denormBehaviorIndependence: VkShaderFloatControlsIndependence,
+    pub roundingModeIndependence: VkShaderFloatControlsIndependence,
+    pub shaderSignedZeroInfNanPreserveFloat16: u32,
+    pub shaderSignedZeroInfNanPreserveFloat32: u32,
+    pub shaderSignedZeroInfNanPreserveFloat64: u32,
+    pub shaderDenormPreserveFloat16: u32,
+    pub shaderDenormPreserveFloat32: u32,
+    pub shaderDenormPreserveFloat64: u32,
+    pub shaderDenormFlushToZeroFloat16: u32,
+    pub shaderDenormFlushToZeroFloat32: u32,
+    pub shaderDenormFlushToZeroFloat64: u32,
+    pub shaderRoundingModeRTEFloat16: u32,
+    pub shaderRoundingModeRTEFloat32: u32,
+    pub shaderRoundingModeRTEFloat64: u32,
+    pub shaderRoundingModeRTZFloat16: u32,
+    pub shaderRoundingModeRTZFloat32: u32,
+    pub shaderRoundingModeRTZFloat64: u32,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPhysicalDeviceDescriptorIndexingProperties {
+    pub sType: VkStructureType,
+    pub pNext: *mut c_void,
+    pub maxUpdateAfterBindDescriptorsInAllPools: u32,
+    pub shaderUniformBufferArrayNonUniformIndexingNative: u32,
+    pub shaderSampledImageArrayNonUniformIndexingNative: u32,
+    pub shaderStorageBufferArrayNonUniformIndexingNative: u32,
+    pub shaderStorageImageArrayNonUniformIndexingNative: u32,
+    pub shaderInputAttachmentArrayNonUniformIndexingNative: u32,
+    pub robustBufferAccessUpdateAfterBind: u32,
+    pub quadDivergentImplicitLod: u32,
+    pub maxPerStageDescriptorUpdateAfterBindSamplers: u32,
+    pub maxPerStageDescriptorUpdateAfterBindUniformBuffers: u32,
+    pub maxPerStageDescriptorUpdateAfterBindStorageBuffers: u32,
+    pub maxPerStageDescriptorUpdateAfterBindSampledImages: u32,
+    pub maxPerStageDescriptorUpdateAfterBindStorageImages: u32,
+    pub maxPerStageDescriptorUpdateAfterBindInputAttachments: u32,
+    pub maxPerStageUpdateAfterBindResources: u32,
+    pub maxDescriptorSetUpdateAfterBindSamplers: u32,
+    pub maxDescriptorSetUpdateAfterBindUniformBuffers: u32,
+    pub maxDescriptorSetUpdateAfterBindUniformBuffersDynamic: u32,
+    pub maxDescriptorSetUpdateAfterBindStorageBuffers: u32,
+    pub maxDescriptorSetUpdateAfterBindStorageBuffersDynamic: u32,
+    pub maxDescriptorSetUpdateAfterBindSampledImages: u32,
+    pub maxDescriptorSetUpdateAfterBindStorageImages: u32,
+    pub maxDescriptorSetUpdateAfterBindInputAttachments: u32,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPhysicalDeviceSamplerFilterMinmaxProperties {
+    pub sType: VkStructureType,
+    pub pNext: *mut c_void,
+    pub filterMinmaxSingleComponentFormats: u32,
+    pub filterMinmaxImageComponentMapping: u32,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub struct VkImageCopy {
     pub srcSubresource: VkImageSubresourceLayers,
     pub srcOffset: VkOffset3D,
@@ -2704,6 +2887,9 @@ pub const VK_MEMORY_HEAP_DEVICE_LOCAL_BIT: VkMemoryHeapFlagBits = 1;
 pub const VK_FENCE_CREATE_SIGNALED_BIT: VkFenceCreateFlagBits = 1;
 pub const VK_SEMAPHORE_TYPE_TIMELINE: VkSemaphoreType = 1;
 pub const VK_SAMPLE_COUNT_1_BIT: VkSampleCountFlagBits = 1;
+pub const VK_SAMPLE_COUNT_2_BIT: VkSampleCountFlagBits = 2;
+pub const VK_SAMPLE_COUNT_4_BIT: VkSampleCountFlagBits = 4;
+pub const VK_SAMPLE_COUNT_8_BIT: VkSampleCountFlagBits = 8;
 pub const VK_IMAGE_TILING_OPTIMAL: VkImageTiling = 0;
 pub const VK_IMAGE_TILING_LINEAR: VkImageTiling = 1;
 pub const VK_PIPELINE_BIND_POINT_GRAPHICS: VkPipelineBindPoint = 0;
@@ -2853,6 +3039,22 @@ pub const VK_QUERY_RESULT_64_BIT: VkQueryResultFlagBits = 1;
 pub const VK_QUERY_RESULT_WAIT_BIT: VkQueryResultFlagBits = 2;
 pub const VK_QUERY_RESULT_WITH_AVAILABILITY_BIT: VkQueryResultFlagBits = 4;
 pub const VK_QUERY_RESULT_PARTIAL_BIT: VkQueryResultFlagBits = 8;
+pub const VK_FRAMEBUFFER_CREATE_IMAGELESS_BIT: VkFramebufferCreateFlagBits = 1;
+pub const VK_STRUCTURE_TYPE_RENDER_PASS_ATTACHMENT_BEGIN_INFO: VkStructureType = 1000108003;
+pub const VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_STENCIL_LAYOUT: VkStructureType = 1000241001;
+pub const VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL: VkImageLayout = 4;
+pub const VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL: VkImageLayout = 1000117000;
+pub const VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_STENCIL_READ_ONLY_OPTIMAL: VkImageLayout = 1000117001;
+pub const VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL: VkImageLayout = 1000241001;
+pub const VK_IMAGE_LAYOUT_STENCIL_READ_ONLY_OPTIMAL: VkImageLayout = 1000241003;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES: VkStructureType = 50;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES: VkStructureType = 52;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES: VkStructureType = 1000196000;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES: VkStructureType = 1000197000;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES: VkStructureType = 1000161002;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_FILTER_MINMAX_PROPERTIES: VkStructureType = 1000130000;
+pub const VK_DRIVER_ID_AMD_OPEN_SOURCE: VkDriverId = 2;
+pub const VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE: VkShaderFloatControlsIndependence = 2;
 pub const VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE: VkSamplerAddressMode = 4;
 pub const VK_COMPARE_OP_NEVER: VkCompareOp = 0;
 pub const VK_COMPARE_OP_LESS: VkCompareOp = 1;
@@ -3224,6 +3426,8 @@ pub type PFN_vkGetBufferMemoryRequirements2 = unsafe extern "system" fn(device: 
 pub type PFN_vkBindBufferMemory = unsafe extern "system" fn(device: VkDevice, buffer: VkBuffer, memory: VkDeviceMemory, memoryOffset: u64) -> VkResult;
 pub type PFN_vkBindBufferMemory2 = unsafe extern "system" fn(device: VkDevice, bindInfoCount: u32, pBindInfos: *const VkBindBufferMemoryInfo) -> VkResult;
 pub type PFN_vkGetBufferDeviceAddress = unsafe extern "system" fn(device: VkDevice, pInfo: *const VkBufferDeviceAddressInfo) -> u64;
+pub type PFN_vkGetBufferOpaqueCaptureAddress = unsafe extern "system" fn(device: VkDevice, pInfo: *const VkBufferDeviceAddressInfo) -> u64;
+pub type PFN_vkGetDeviceMemoryOpaqueCaptureAddress = unsafe extern "system" fn(device: VkDevice, pInfo: *const VkDeviceMemoryOpaqueCaptureAddressInfo) -> u64;
 pub type PFN_vkCreateImage = unsafe extern "system" fn(device: VkDevice, pCreateInfo: *const VkImageCreateInfo, pAllocator: *const VkAllocationCallbacks, pImage: *mut VkImage) -> VkResult;
 pub type PFN_vkDestroyImage = unsafe extern "system" fn(device: VkDevice, image: VkImage, pAllocator: *const VkAllocationCallbacks);
 pub type PFN_vkGetImageMemoryRequirements = unsafe extern "system" fn(device: VkDevice, image: VkImage, pMemoryRequirements: *mut VkMemoryRequirements);
@@ -6429,6 +6633,155 @@ const _: () = assert!(offset_of!(VkQueryPoolCreateInfo, flags) == 16);
 const _: () = assert!(offset_of!(VkQueryPoolCreateInfo, queryType) == 20);
 const _: () = assert!(offset_of!(VkQueryPoolCreateInfo, queryCount) == 24);
 const _: () = assert!(offset_of!(VkQueryPoolCreateInfo, pipelineStatistics) == 28);
+const _: () = assert!(size_of::<VkDeviceMemoryOpaqueCaptureAddressInfo>() == 24);
+const _: () = assert!(offset_of!(VkDeviceMemoryOpaqueCaptureAddressInfo, sType) == 0);
+const _: () = assert!(offset_of!(VkDeviceMemoryOpaqueCaptureAddressInfo, pNext) == 8);
+const _: () = assert!(offset_of!(VkDeviceMemoryOpaqueCaptureAddressInfo, memory) == 16);
+const _: () = assert!(size_of::<VkRenderPassAttachmentBeginInfo>() == 32);
+const _: () = assert!(offset_of!(VkRenderPassAttachmentBeginInfo, sType) == 0);
+const _: () = assert!(offset_of!(VkRenderPassAttachmentBeginInfo, pNext) == 8);
+const _: () = assert!(offset_of!(VkRenderPassAttachmentBeginInfo, attachmentCount) == 16);
+const _: () = assert!(offset_of!(VkRenderPassAttachmentBeginInfo, pAttachments) == 24);
+const _: () = assert!(size_of::<VkAttachmentReferenceStencilLayout>() == 24);
+const _: () = assert!(offset_of!(VkAttachmentReferenceStencilLayout, sType) == 0);
+const _: () = assert!(offset_of!(VkAttachmentReferenceStencilLayout, pNext) == 8);
+const _: () = assert!(offset_of!(VkAttachmentReferenceStencilLayout, stencilLayout) == 16);
+const _: () = assert!(size_of::<VkConformanceVersion>() == 4);
+const _: () = assert!(offset_of!(VkConformanceVersion, major) == 0);
+const _: () = assert!(offset_of!(VkConformanceVersion, minor) == 1);
+const _: () = assert!(offset_of!(VkConformanceVersion, subminor) == 2);
+const _: () = assert!(offset_of!(VkConformanceVersion, patch) == 3);
+const _: () = assert!(size_of::<VkPhysicalDeviceVulkan11Properties>() == 112);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan11Properties, sType) == 0);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan11Properties, pNext) == 8);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan11Properties, deviceUUID) == 16);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan11Properties, driverUUID) == 32);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan11Properties, deviceLUID) == 48);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan11Properties, deviceNodeMask) == 56);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan11Properties, deviceLUIDValid) == 60);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan11Properties, subgroupSize) == 64);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan11Properties, subgroupSupportedStages) == 68);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan11Properties, subgroupSupportedOperations) == 72);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan11Properties, subgroupQuadOperationsInAllStages) == 76);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan11Properties, pointClippingBehavior) == 80);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan11Properties, maxMultiviewViewCount) == 84);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan11Properties, maxMultiviewInstanceIndex) == 88);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan11Properties, protectedNoFault) == 92);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan11Properties, maxPerSetDescriptors) == 96);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan11Properties, maxMemoryAllocationSize) == 104);
+const _: () = assert!(size_of::<VkPhysicalDeviceVulkan12Properties>() == 736);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, sType) == 0);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, pNext) == 8);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, driverID) == 16);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, driverName) == 20);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, driverInfo) == 276);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, conformanceVersion) == 532);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, denormBehaviorIndependence) == 536);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, roundingModeIndependence) == 540);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, shaderSignedZeroInfNanPreserveFloat16) == 544);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, shaderSignedZeroInfNanPreserveFloat32) == 548);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, shaderSignedZeroInfNanPreserveFloat64) == 552);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, shaderDenormPreserveFloat16) == 556);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, shaderDenormPreserveFloat32) == 560);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, shaderDenormPreserveFloat64) == 564);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, shaderDenormFlushToZeroFloat16) == 568);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, shaderDenormFlushToZeroFloat32) == 572);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, shaderDenormFlushToZeroFloat64) == 576);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, shaderRoundingModeRTEFloat16) == 580);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, shaderRoundingModeRTEFloat32) == 584);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, shaderRoundingModeRTEFloat64) == 588);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, shaderRoundingModeRTZFloat16) == 592);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, shaderRoundingModeRTZFloat32) == 596);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, shaderRoundingModeRTZFloat64) == 600);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, maxUpdateAfterBindDescriptorsInAllPools) == 604);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, shaderUniformBufferArrayNonUniformIndexingNative) == 608);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, shaderSampledImageArrayNonUniformIndexingNative) == 612);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, shaderStorageBufferArrayNonUniformIndexingNative) == 616);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, shaderStorageImageArrayNonUniformIndexingNative) == 620);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, shaderInputAttachmentArrayNonUniformIndexingNative) == 624);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, robustBufferAccessUpdateAfterBind) == 628);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, quadDivergentImplicitLod) == 632);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, maxPerStageDescriptorUpdateAfterBindSamplers) == 636);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, maxPerStageDescriptorUpdateAfterBindUniformBuffers) == 640);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, maxPerStageDescriptorUpdateAfterBindStorageBuffers) == 644);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, maxPerStageDescriptorUpdateAfterBindSampledImages) == 648);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, maxPerStageDescriptorUpdateAfterBindStorageImages) == 652);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, maxPerStageDescriptorUpdateAfterBindInputAttachments) == 656);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, maxPerStageUpdateAfterBindResources) == 660);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, maxDescriptorSetUpdateAfterBindSamplers) == 664);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, maxDescriptorSetUpdateAfterBindUniformBuffers) == 668);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, maxDescriptorSetUpdateAfterBindUniformBuffersDynamic) == 672);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, maxDescriptorSetUpdateAfterBindStorageBuffers) == 676);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, maxDescriptorSetUpdateAfterBindStorageBuffersDynamic) == 680);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, maxDescriptorSetUpdateAfterBindSampledImages) == 684);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, maxDescriptorSetUpdateAfterBindStorageImages) == 688);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, maxDescriptorSetUpdateAfterBindInputAttachments) == 692);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, supportedDepthResolveModes) == 696);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, supportedStencilResolveModes) == 700);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, independentResolveNone) == 704);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, independentResolve) == 708);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, filterMinmaxSingleComponentFormats) == 712);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, filterMinmaxImageComponentMapping) == 716);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, maxTimelineSemaphoreValueDifference) == 720);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVulkan12Properties, framebufferIntegerColorSampleCounts) == 728);
+const _: () = assert!(size_of::<VkPhysicalDeviceDriverProperties>() == 536);
+const _: () = assert!(offset_of!(VkPhysicalDeviceDriverProperties, sType) == 0);
+const _: () = assert!(offset_of!(VkPhysicalDeviceDriverProperties, pNext) == 8);
+const _: () = assert!(offset_of!(VkPhysicalDeviceDriverProperties, driverID) == 16);
+const _: () = assert!(offset_of!(VkPhysicalDeviceDriverProperties, driverName) == 20);
+const _: () = assert!(offset_of!(VkPhysicalDeviceDriverProperties, driverInfo) == 276);
+const _: () = assert!(offset_of!(VkPhysicalDeviceDriverProperties, conformanceVersion) == 532);
+const _: () = assert!(size_of::<VkPhysicalDeviceFloatControlsProperties>() == 88);
+const _: () = assert!(offset_of!(VkPhysicalDeviceFloatControlsProperties, sType) == 0);
+const _: () = assert!(offset_of!(VkPhysicalDeviceFloatControlsProperties, pNext) == 8);
+const _: () = assert!(offset_of!(VkPhysicalDeviceFloatControlsProperties, denormBehaviorIndependence) == 16);
+const _: () = assert!(offset_of!(VkPhysicalDeviceFloatControlsProperties, roundingModeIndependence) == 20);
+const _: () = assert!(offset_of!(VkPhysicalDeviceFloatControlsProperties, shaderSignedZeroInfNanPreserveFloat16) == 24);
+const _: () = assert!(offset_of!(VkPhysicalDeviceFloatControlsProperties, shaderSignedZeroInfNanPreserveFloat32) == 28);
+const _: () = assert!(offset_of!(VkPhysicalDeviceFloatControlsProperties, shaderSignedZeroInfNanPreserveFloat64) == 32);
+const _: () = assert!(offset_of!(VkPhysicalDeviceFloatControlsProperties, shaderDenormPreserveFloat16) == 36);
+const _: () = assert!(offset_of!(VkPhysicalDeviceFloatControlsProperties, shaderDenormPreserveFloat32) == 40);
+const _: () = assert!(offset_of!(VkPhysicalDeviceFloatControlsProperties, shaderDenormPreserveFloat64) == 44);
+const _: () = assert!(offset_of!(VkPhysicalDeviceFloatControlsProperties, shaderDenormFlushToZeroFloat16) == 48);
+const _: () = assert!(offset_of!(VkPhysicalDeviceFloatControlsProperties, shaderDenormFlushToZeroFloat32) == 52);
+const _: () = assert!(offset_of!(VkPhysicalDeviceFloatControlsProperties, shaderDenormFlushToZeroFloat64) == 56);
+const _: () = assert!(offset_of!(VkPhysicalDeviceFloatControlsProperties, shaderRoundingModeRTEFloat16) == 60);
+const _: () = assert!(offset_of!(VkPhysicalDeviceFloatControlsProperties, shaderRoundingModeRTEFloat32) == 64);
+const _: () = assert!(offset_of!(VkPhysicalDeviceFloatControlsProperties, shaderRoundingModeRTEFloat64) == 68);
+const _: () = assert!(offset_of!(VkPhysicalDeviceFloatControlsProperties, shaderRoundingModeRTZFloat16) == 72);
+const _: () = assert!(offset_of!(VkPhysicalDeviceFloatControlsProperties, shaderRoundingModeRTZFloat32) == 76);
+const _: () = assert!(offset_of!(VkPhysicalDeviceFloatControlsProperties, shaderRoundingModeRTZFloat64) == 80);
+const _: () = assert!(size_of::<VkPhysicalDeviceDescriptorIndexingProperties>() == 112);
+const _: () = assert!(offset_of!(VkPhysicalDeviceDescriptorIndexingProperties, sType) == 0);
+const _: () = assert!(offset_of!(VkPhysicalDeviceDescriptorIndexingProperties, pNext) == 8);
+const _: () = assert!(offset_of!(VkPhysicalDeviceDescriptorIndexingProperties, maxUpdateAfterBindDescriptorsInAllPools) == 16);
+const _: () = assert!(offset_of!(VkPhysicalDeviceDescriptorIndexingProperties, shaderUniformBufferArrayNonUniformIndexingNative) == 20);
+const _: () = assert!(offset_of!(VkPhysicalDeviceDescriptorIndexingProperties, shaderSampledImageArrayNonUniformIndexingNative) == 24);
+const _: () = assert!(offset_of!(VkPhysicalDeviceDescriptorIndexingProperties, shaderStorageBufferArrayNonUniformIndexingNative) == 28);
+const _: () = assert!(offset_of!(VkPhysicalDeviceDescriptorIndexingProperties, shaderStorageImageArrayNonUniformIndexingNative) == 32);
+const _: () = assert!(offset_of!(VkPhysicalDeviceDescriptorIndexingProperties, shaderInputAttachmentArrayNonUniformIndexingNative) == 36);
+const _: () = assert!(offset_of!(VkPhysicalDeviceDescriptorIndexingProperties, robustBufferAccessUpdateAfterBind) == 40);
+const _: () = assert!(offset_of!(VkPhysicalDeviceDescriptorIndexingProperties, quadDivergentImplicitLod) == 44);
+const _: () = assert!(offset_of!(VkPhysicalDeviceDescriptorIndexingProperties, maxPerStageDescriptorUpdateAfterBindSamplers) == 48);
+const _: () = assert!(offset_of!(VkPhysicalDeviceDescriptorIndexingProperties, maxPerStageDescriptorUpdateAfterBindUniformBuffers) == 52);
+const _: () = assert!(offset_of!(VkPhysicalDeviceDescriptorIndexingProperties, maxPerStageDescriptorUpdateAfterBindStorageBuffers) == 56);
+const _: () = assert!(offset_of!(VkPhysicalDeviceDescriptorIndexingProperties, maxPerStageDescriptorUpdateAfterBindSampledImages) == 60);
+const _: () = assert!(offset_of!(VkPhysicalDeviceDescriptorIndexingProperties, maxPerStageDescriptorUpdateAfterBindStorageImages) == 64);
+const _: () = assert!(offset_of!(VkPhysicalDeviceDescriptorIndexingProperties, maxPerStageDescriptorUpdateAfterBindInputAttachments) == 68);
+const _: () = assert!(offset_of!(VkPhysicalDeviceDescriptorIndexingProperties, maxPerStageUpdateAfterBindResources) == 72);
+const _: () = assert!(offset_of!(VkPhysicalDeviceDescriptorIndexingProperties, maxDescriptorSetUpdateAfterBindSamplers) == 76);
+const _: () = assert!(offset_of!(VkPhysicalDeviceDescriptorIndexingProperties, maxDescriptorSetUpdateAfterBindUniformBuffers) == 80);
+const _: () = assert!(offset_of!(VkPhysicalDeviceDescriptorIndexingProperties, maxDescriptorSetUpdateAfterBindUniformBuffersDynamic) == 84);
+const _: () = assert!(offset_of!(VkPhysicalDeviceDescriptorIndexingProperties, maxDescriptorSetUpdateAfterBindStorageBuffers) == 88);
+const _: () = assert!(offset_of!(VkPhysicalDeviceDescriptorIndexingProperties, maxDescriptorSetUpdateAfterBindStorageBuffersDynamic) == 92);
+const _: () = assert!(offset_of!(VkPhysicalDeviceDescriptorIndexingProperties, maxDescriptorSetUpdateAfterBindSampledImages) == 96);
+const _: () = assert!(offset_of!(VkPhysicalDeviceDescriptorIndexingProperties, maxDescriptorSetUpdateAfterBindStorageImages) == 100);
+const _: () = assert!(offset_of!(VkPhysicalDeviceDescriptorIndexingProperties, maxDescriptorSetUpdateAfterBindInputAttachments) == 104);
+const _: () = assert!(size_of::<VkPhysicalDeviceSamplerFilterMinmaxProperties>() == 24);
+const _: () = assert!(offset_of!(VkPhysicalDeviceSamplerFilterMinmaxProperties, sType) == 0);
+const _: () = assert!(offset_of!(VkPhysicalDeviceSamplerFilterMinmaxProperties, pNext) == 8);
+const _: () = assert!(offset_of!(VkPhysicalDeviceSamplerFilterMinmaxProperties, filterMinmaxSingleComponentFormats) == 16);
+const _: () = assert!(offset_of!(VkPhysicalDeviceSamplerFilterMinmaxProperties, filterMinmaxImageComponentMapping) == 20);
 const _: () = assert!(size_of::<VkImageCopy>() == 68);
 const _: () = assert!(offset_of!(VkImageCopy, srcSubresource) == 0);
 const _: () = assert!(offset_of!(VkImageCopy, srcOffset) == 16);

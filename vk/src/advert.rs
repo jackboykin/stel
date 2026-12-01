@@ -88,7 +88,7 @@ const DIVISOR: Status = Proven;
 /// Images with stencil, sampled through either plane.
 pub(crate) const STENCIL_SAMPLED: Status = Proven;
 
-const REST: [Option<Status>; 5] = [Some(Proven), Some(Unproven), None, None, None];
+const REST: [Option<Status>; 5] = [Some(Proven), Some(Unproven), Some(Unproven), None, None];
 
 fn minor(shown: &dyn Fn(Status) -> bool) -> u32 {
     let whole = |&m: &usize| REST[m].is_some_and(shown) && lacking(m, shown).is_empty();
@@ -426,6 +426,12 @@ const FEATURES: &[(Feature, Status)] = &[
     (Feature::occlusionQueryPrecise, Unproven),
     (Feature::hostQueryReset, Unproven),
     (Feature::drawIndirectCount, Unproven),
+    (Feature::imagelessFramebuffer, Unproven),
+    (Feature::separateDepthStencilLayouts, Unproven),
+    // Strictly weaker than `scalarBlockLayout`, already proven.
+    (Feature::uniformBufferStandardLayout, Proven),
+    (Feature::subgroupBroadcastDynamicId, Unproven),
+    (Feature::shaderSubgroupExtendedTypes, Unproven),
 ];
 
 const STATUS: [Option<Status>; Feature::COUNT] = {
@@ -575,7 +581,7 @@ mod tests {
 
     #[test]
     fn a_version_is_advertised_once_nothing_of_it_is_lacking() {
-        assert_eq!((minor(&|s| s == Proven), minor(&|_| true)), (0, 1));
+        assert_eq!((minor(&|s| s == Proven), minor(&|_| true)), (0, 2));
         let built: [Vec<String>; REST.len()] = core::array::from_fn(|m| lacking(m, &|_| true));
         assert_eq!(built, LACKING.map(|names| names.to_vec()));
     }
@@ -583,15 +589,7 @@ mod tests {
     const LACKING: [&[&str]; REST.len()] = [
         &[],
         &[],
-        &[
-            "vkGetBufferOpaqueCaptureAddress",
-            "vkGetDeviceMemoryOpaqueCaptureAddress",
-            "subgroupBroadcastDynamicId",
-            "imagelessFramebuffer",
-            "uniformBufferStandardLayout",
-            "shaderSubgroupExtendedTypes",
-            "separateDepthStencilLayouts",
-        ],
+        &[],
         &[
             "vkGetPhysicalDeviceToolProperties",
             "vkCreatePrivateDataSlot",

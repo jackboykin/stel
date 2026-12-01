@@ -34,7 +34,8 @@ use super::vk_defs::{
     VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY, VK_PRIMITIVE_TOPOLOGY_LINE_STRIP,
     VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY, VK_PRIMITIVE_TOPOLOGY_PATCH_LIST,
     VK_PRIMITIVE_TOPOLOGY_POINT_LIST, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VkCullModeFlags,
-    VkFrontFace, VkLineRasterizationMode, VkPolygonMode, VkPrimitiveTopology, VkRect2D, VkViewport,
+    VkFrontFace, VkImageAspectFlags, VkImageView, VkLineRasterizationMode, VkPolygonMode,
+    VkPrimitiveTopology, VkRect2D, VkResolveModeFlagBits, VkViewport,
 };
 
 pub(crate) const CONTEXT: Space = Space {
@@ -47,9 +48,18 @@ pub(crate) const UCONFIG: Space = Space {
 };
 
 #[derive(Clone, Copy)]
+pub(crate) struct Resolve {
+    pub src: VkImageView,
+    pub dst: VkImageView,
+    pub aspect: VkImageAspectFlags,
+    pub mode: VkResolveModeFlagBits,
+}
+
+#[derive(Clone, Copy)]
 pub(crate) struct Rendering {
     pub colors: [Option<ColorTarget>; TARGETS],
     pub depth: Option<DepthTarget>,
+    pub resolves: [Option<Resolve>; TARGETS + 2],
     pub area: VkRect2D,
     pub view_mask: u32,
 }
@@ -105,6 +115,23 @@ impl Default for Raster {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Multisample {
+    pub samples: u32,
+    pub mask: u32,
+    pub alpha_to_coverage: bool,
+}
+
+impl Default for Multisample {
+    fn default() -> Self {
+        Self {
+            samples: 1,
+            mask: u32::MAX,
+            alpha_to_coverage: false,
+        }
+    }
+}
+
 /// The state a draw reads that a graphics pipeline sets: the pipeline holds
 /// one, binding it replaces the command buffer's, and the states the
 /// pipeline leaves dynamic keep the command buffer's own (`dynamic.rs`).
@@ -113,6 +140,7 @@ pub(crate) struct DrawState {
     pub viewport: Option<VkViewport>,
     pub scissor: Option<VkRect2D>,
     pub raster: Raster,
+    pub multisample: Multisample,
     pub depth: DepthStencil,
     pub bias: DepthBias,
     pub blend: Blend,
@@ -600,28 +628,98 @@ pub(crate) fn emit_state(
     emit_guardband(p, ips, &vp, &st.draw.raster)?;
     emit_scissor(p, ips, &sc, &vp)?;
     emit_raster(p, ips, &st.draw.raster)?;
-    emit_coverage(p, ips, tile_pipes)
+    emit_coverage(p, ips, tile_pipes, &st.draw.multisample)
 }
 
-/// Coverage and the scan converter's walk, as radv writes them for one
-/// sample per pixel, no sample shading, conservative rasterization, line
-/// stipple, alpha to coverage, discard rectangles, hiz or vrs attachment
-/// (`radv_emit_msaa_state`, `radv_emit_rast_samples_state`,
-/// `radv_emit_discard_rectangle`, `radv_get_disabled_binning_state`). The
-/// queue's context starts zeroed, and zero in most of these masks every
-/// pixel.
-fn emit_coverage(p: &mut Pm4Builder, ips: &IpTable, tile_pipes: u32) -> Result<(), Error> {
+const fn pack_locs(locs: [(i8, i8); 4]) -> u32 {
+    let mut v = 0u32;
+    let mut i = 0;
+    while i < 4 {
+        let (x, y) = locs[i];
+        v |= ((x as u32) & 0xf) << (i * 8);
+        v |= ((y as u32) & 0xf) << (i * 8 + 4);
+        i += 1;
+    }
+    v
+}
+
+/// Default Vulkan sample locations and centroid priorities, as
+/// `radv_emit_default_sample_locations` emits them on gfx12.
+fn emit_sample_locations(p: &mut Pm4Builder, ips: &IpTable, samples: u32) -> Result<(), Error> {
+    let centroid: u64 = match samples {
+        2 => 0x1010_1010_1010_1010,
+        4 => 0x3210_3210_3210_3210,
+        8 => 0x7654_3210_7654_3210,
+        _ => 0,
+    };
+    if samples == 8 {
+        let w0 = pack_locs([(1, -3), (-1, 3), (5, 1), (-3, -5)]);
+        let w1 = pack_locs([(-5, 5), (-7, -1), (3, 7), (7, -7)]);
+        let seq = [w0, w1, 0, 0, w0, w1, 0, 0, w0, w1, 0, 0, w0, w1];
+        set(p, ips, r::PA_SC_AA_SAMPLE_LOCS_PIXEL_X0Y0_0, &seq)?;
+    } else {
+        let w = match samples {
+            2 => pack_locs([(4, 4), (-4, -4), (0, 0), (0, 0)]),
+            4 => pack_locs([(-2, -6), (6, -2), (-6, 2), (2, 6)]),
+            _ => 0,
+        };
+        for reg in [
+            r::PA_SC_AA_SAMPLE_LOCS_PIXEL_X0Y0_0,
+            r::PA_SC_AA_SAMPLE_LOCS_PIXEL_X1Y0_0,
+            r::PA_SC_AA_SAMPLE_LOCS_PIXEL_X0Y1_0,
+            r::PA_SC_AA_SAMPLE_LOCS_PIXEL_X1Y1_0,
+        ] {
+            set(p, ips, reg, &[w])?;
+        }
+    }
+    set(
+        p,
+        ips,
+        r::PA_SC_CENTROID_PRIORITY_0,
+        &[centroid as u32, (centroid >> 32) as u32],
+    )
+}
+
+/// Coverage and the scan converter's walk, as radv writes them for 1 to 8
+/// samples per pixel, no sample shading, conservative rasterization, line
+/// stipple, discard rectangles, hiz or vrs attachment
+/// (`radv_emit_msaa_state`, `radv_emit_default_sample_locations`,
+/// `radv_get_disabled_binning_state`).
+fn emit_coverage(
+    p: &mut Pm4Builder,
+    ips: &IpTable,
+    tile_pipes: u32,
+    ms: &Multisample,
+) -> Result<(), Error> {
     let all = |fs: &[(Field, u32)]| fs.iter().fold(0, |m, &(f, v)| field_set(m, f, v));
-    // Every sample of every pixel of the 2x2 quad.
-    set(p, ips, r::PA_SC_AA_MASK_X0Y0_X1Y0, &[u32::MAX, u32::MAX])?;
-    set(p, ips, r::PA_SC_AA_CONFIG, &[0])?;
+    let samples = ms.samples.max(1);
+    let log_samples = samples.ilog2().min(3);
+    let msaa = samples > 1;
+    let half = ms.mask & 0xffff;
+    let mask = half | (half << 16);
+    set(p, ips, r::PA_SC_AA_MASK_X0Y0_X1Y0, &[mask, mask])?;
+    let aa_config = if msaa {
+        all(&[
+            (r::PA_SC_AA_CONFIG_MSAA_NUM_SAMPLES, log_samples),
+            (r::PA_SC_AA_CONFIG_MSAA_EXPOSED_SAMPLES, log_samples),
+            (r::PA_SC_AA_CONFIG_PS_ITER_SAMPLES, 0),
+        ])
+    } else {
+        0
+    };
+    set(p, ips, r::PA_SC_AA_CONFIG, &[aa_config])?;
     let mode0 = all(&[
         (r::PA_SC_MODE_CNTL_0_ALTERNATE_RBS_PER_TILE, 1),
         (r::PA_SC_MODE_CNTL_0_VPORT_SCISSOR_ENABLE, 1),
+        (r::PA_SC_MODE_CNTL_0_MSAA_ENABLE, msaa as u32),
     ]);
     set(p, ips, r::PA_SC_MODE_CNTL_0, &[mode0])?;
     // radv's dithered alpha-to-coverage offsets, written whether or not it is on.
     let a2m = all(&[
+        (
+            r::DB_ALPHA_TO_MASK_ALPHA_TO_MASK_ENABLE,
+            ms.alpha_to_coverage as u32,
+        ),
         (r::DB_ALPHA_TO_MASK_ALPHA_TO_MASK_OFFSET0, 3),
         (r::DB_ALPHA_TO_MASK_ALPHA_TO_MASK_OFFSET1, 1),
         (r::DB_ALPHA_TO_MASK_ALPHA_TO_MASK_OFFSET2, 0),
@@ -629,12 +727,27 @@ fn emit_coverage(p: &mut Pm4Builder, ips: &IpTable, tile_pipes: u32) -> Result<(
         (r::DB_ALPHA_TO_MASK_OFFSET_ROUND, 1),
     ]);
     set(p, ips, r::DB_ALPHA_TO_MASK, &[a2m])?;
-    set(p, ips, r::PA_SC_SAMPLE_PROPERTIES, &[0])?;
-    let eqaa = all(&[
+    let max_dist = [0, 4, 6, 7][log_samples as usize];
+    set(
+        p,
+        ips,
+        r::PA_SC_SAMPLE_PROPERTIES,
+        &[field_set(
+            0,
+            r::PA_SC_SAMPLE_PROPERTIES_MAX_SAMPLE_DIST,
+            max_dist,
+        )],
+    )?;
+    let mut eqaa = all(&[
         (r::DB_EQAA_HIGH_QUALITY_INTERSECTIONS, 1),
         (r::DB_EQAA_STATIC_ANCHOR_ASSOCIATIONS, 1),
     ]);
+    if msaa {
+        eqaa = field_set(eqaa, r::DB_EQAA_MASK_EXPORT_NUM_SAMPLES, log_samples);
+        eqaa = field_set(eqaa, r::DB_EQAA_ALPHA_TO_MASK_NUM_SAMPLES, log_samples);
+    }
     set(p, ips, r::DB_EQAA, &[eqaa])?;
+    emit_sample_locations(p, ips, samples)?;
     let conservative = field_set(
         0,
         r::PA_SC_CONSERVATIVE_RASTERIZATION_CNTL_NULL_SQUAD_AA_MASK_ENABLE,
@@ -1051,7 +1164,6 @@ mod tests {
 
     fn target() -> ColorTarget {
         ColorTarget {
-            samples: 1,
             format: ColorEncoding {
                 format: COLOR_8_8_8_8,
                 number: NUMBER_UNORM,
@@ -1062,6 +1174,7 @@ mod tests {
             pitch: Some(128),
             width: 100,
             height: 60,
+            samples: 1,
             levels: 1,
             layers: 1,
             level: 0,
@@ -1078,6 +1191,7 @@ mod tests {
             rendering: Some(Rendering {
                 colors,
                 depth: None,
+                resolves: [None; TARGETS + 2],
                 area: rect(0, 0, 100, 60),
                 view_mask: 0,
             }),
@@ -1199,11 +1313,11 @@ mod tests {
     fn depth_stencil_bias_and_blend_match_radvs_gfx12_rules() {
         let mut st = state(rect(0, 0, 50, 50));
         st.rendering.as_mut().unwrap().depth = Some(DepthTarget {
-            samples: 1,
             format: e::Z_32_FLOAT,
             stencil: true,
             width: 100,
             height: 60,
+            samples: 1,
             levels: 1,
             level: 0,
             first_layer: 0,

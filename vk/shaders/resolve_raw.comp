@@ -1,0 +1,21 @@
+#version 450
+#extension GL_EXT_samplerless_texture_functions : enable
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(push_constant) uniform PC {
+    ivec2 src_offset;
+    ivec2 dst_offset;
+    uvec2 extent;
+    int src_first;
+    int dst_first;
+} pc;
+layout(set = 0, binding = 0) uniform utexture2DMSArray src;
+layout(set = 0, binding = 1, rgba32ui) uniform writeonly uimage2DArray dst;
+
+void main() {
+    uvec3 at = gl_GlobalInvocationID;
+    if (at.x >= pc.extent.x || at.y >= pc.extent.y) {
+        return;
+    }
+    uvec4 v = texelFetch(src, ivec3(pc.src_offset + ivec2(at.xy), pc.src_first + int(at.z)), 0);
+    imageStore(dst, ivec3(pc.dst_offset + ivec2(at.xy), pc.dst_first + int(at.z)), v);
+}

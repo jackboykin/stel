@@ -909,6 +909,7 @@ mod tests {
         assert_eq!(vram[s..s + 4], fixed);
         let view = new_handle(ImageView {
             image: 0,
+            vk_format: 0,
             base_level: 0,
             base_layer: 0,
             last_layer: 0,

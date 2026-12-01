@@ -61,12 +61,12 @@ impl Image {
             return None;
         }
         Some(ColorTarget {
-            samples: 1,
             format,
             tiling: s.tiling,
             pitch: self.layout.custom_pitch(),
             width: self.width,
             height: self.height,
+            samples: s.samples,
             levels: s.levels,
             layers: s.layers,
             level,
@@ -103,11 +103,9 @@ impl Image {
         }
     }
 
-    /// Targets are built for 2d single-sample images only: 3d slices,
-    /// multisampled targets and resolving them are not.
     fn plain(&self) -> bool {
         let s = self.layout.surface;
-        s.dim == Dim::D2 && s.samples == 1
+        s.dim == Dim::D2 && matches!(s.samples, 1 | 2 | 4 | 8)
     }
 
     pub(crate) fn depth_target(
@@ -120,11 +118,11 @@ impl Image {
             return None;
         }
         Some(DepthTarget {
-            samples: 1,
             format: self.depth.unwrap_or(Z_INVALID),
             stencil: self.stencil.is_some(),
             width: self.width,
             height: self.height,
+            samples: self.layout.surface.samples,
             levels: self.layout.surface.levels,
             level,
             first_layer: layers.0,
@@ -248,6 +246,14 @@ pub(crate) unsafe extern "system" fn get_buffer_device_address(
     _h: VkDevice,
     info: *const VkBufferDeviceAddressInfo,
 ) -> VkDeviceAddress {
+    // SAFETY: valid info naming this driver's buffer.
+    unsafe { handle::<Buffer>((*info).buffer).va }
+}
+
+pub(crate) unsafe extern "system" fn get_buffer_opaque_capture_address(
+    _h: VkDevice,
+    info: *const VkBufferDeviceAddressInfo,
+) -> u64 {
     // SAFETY: valid info naming this driver's buffer.
     unsafe { handle::<Buffer>((*info).buffer).va }
 }

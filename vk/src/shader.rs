@@ -23,7 +23,7 @@ use super::cmd::State;
 use super::depth::{DepthBias, DepthStencil, StencilFace};
 use super::descriptor::SetLayout;
 use super::device::Device;
-use super::draw::{DrawState, Raster};
+use super::draw::{DrawState, Multisample, Raster};
 use super::dynamic;
 use super::handle::{dispatchable, drop_handle, handle, new_handle, slice};
 use super::instance::find_in_chain;
@@ -555,6 +555,15 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
                 }
             }
 
+            let mut multisample = Multisample::default();
+            if let Some(ms) = info.pMultisampleState.as_ref() {
+                multisample.samples = ms.rasterizationSamples.max(1);
+                if !ms.pSampleMask.is_null() {
+                    multisample.mask = *ms.pSampleMask;
+                }
+                multisample.alpha_to_coverage = ms.alphaToCoverageEnable != 0;
+            }
+
             let mut depth = DepthStencil::default();
             if let Some(ds) = info.pDepthStencilState.as_ref() {
                 let face = |s: VkStencilOpState| StencilFace {
@@ -609,6 +618,7 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
                     viewport,
                     scissor,
                     raster,
+                    multisample,
                     depth,
                     bias,
                     blend,
