@@ -389,7 +389,9 @@ impl Device {
     fn accept(&self, fd: i32) -> Result<Chunk, VkResult> {
         let mem = self.shared.card().accept(fd as u32 as u64);
         mem.map(Chunk::shared).map_err(|e| {
-            report("importing memory", &e);
+            if e.kind != ErrorKind::Unsupported {
+                report("importing memory", &e);
+            }
             match e.kind {
                 ErrorKind::OutOfVram => VK_ERROR_OUT_OF_DEVICE_MEMORY,
                 _ => VK_ERROR_INVALID_EXTERNAL_HANDLE,

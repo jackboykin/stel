@@ -343,8 +343,12 @@ impl Interface for DrmCard {
             fd: name as i32,
         };
         // SAFETY: `prime` matches `DRM_IOCTL_PRIME_FD_TO_HANDLE`.
-        unsafe { ioctl_retry(self.raw_fd(), DRM_IOCTL_PRIME_FD_TO_HANDLE, &mut prime) }
-            .map_err(|e| ErrorKind::PlatformIo.at("prime fd to handle", name, e as u32))?;
+        unsafe { ioctl_retry(self.raw_fd(), DRM_IOCTL_PRIME_FD_TO_HANDLE, &mut prime) }.map_err(
+            |e| match e {
+                EINVAL => ErrorKind::Unsupported.at("a dma-buf of this card's", name, e as u32),
+                _ => ErrorKind::PlatformIo.at("prime fd to handle", name, e as u32),
+            },
+        )?;
         self.hold(prime.handle);
 
         // SAFETY: zeroed record with only `at.handle` filled.
