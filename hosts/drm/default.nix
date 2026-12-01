@@ -5,6 +5,7 @@
 {
   lib,
   rustPlatform,
+  unproven ? false,
 }:
 rustPlatform.buildRustPackage {
   pname = "stel-drm";
@@ -15,7 +16,7 @@ rustPlatform.buildRustPackage {
     fileset = lib.fileset.difference ../.. (lib.fileset.maybeMissing ../../target);
   };
   cargoLock.lockFile = ../../Cargo.lock;
-  cargoBuildFlags = ["--package" "stel-drm" "--lib"];
+  cargoBuildFlags = ["--package" "stel-drm" "--lib"] ++ lib.optionals unproven ["--features" "unproven"];
   # The gate tests the workspace; this only builds the driver.
   doCheck = false;
   postInstall = ''

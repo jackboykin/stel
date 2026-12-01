@@ -11,5 +11,8 @@ crate-type = ["rlib", "cdylib"]
 stel-core = { path = "../../core" }
 stel-vk = { path = "../../vk" }
 
+[features]
+unproven = ["stel-vk/unproven"]
+
 [lints]
 workspace = true

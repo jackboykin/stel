@@ -9,5 +9,8 @@ stel-compiler = { path = "../compiler" }
 stel-core = { path = "../core" }
 stel-vk-defs = { path = "defs" }
 
+[features]
+unproven = []
+
 [lints]
 workspace = true

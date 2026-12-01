@@ -4,8 +4,9 @@
 //!
 //! An entry is advertised when it works. `Proven` ones are always shown;
 //! `Unproven` ones are built but have not run on the card, and are shown
-//! only when `STEL_UNPROVEN` is set, for testing. A card session flips them
-//! to `Proven` one at a time.
+//! only when `STEL_UNPROVEN` is set, for testing, or by a driver built with
+//! the `unproven` feature. A card session flips them to `Proven` one at a
+//! time.
 
 use core::ffi::{CStr, c_void};
 use std::sync::OnceLock;
@@ -64,7 +65,9 @@ use Status::{Proven, Unproven};
 
 pub(crate) fn shown(status: Status) -> bool {
     static UNPROVEN: OnceLock<bool> = OnceLock::new();
-    status == Proven || *UNPROVEN.get_or_init(|| std::env::var_os("STEL_UNPROVEN").is_some())
+    status == Proven
+        || cfg!(feature = "unproven")
+        || *UNPROVEN.get_or_init(|| std::env::var_os("STEL_UNPROVEN").is_some())
 }
 
 const MULTIVIEW: Status = Proven;
