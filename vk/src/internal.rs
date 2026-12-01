@@ -28,12 +28,13 @@ use super::vk_defs::{
     VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_REMAINING_ARRAY_LAYERS,
     VK_REMAINING_MIP_LEVELS, VK_RESOLVE_MODE_AVERAGE_BIT, VK_RESOLVE_MODE_SAMPLE_ZERO_BIT,
     VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE,
-    VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, VkBuffer,
-    VkBufferImageCopy, VkClearAttachment, VkClearColorValue, VkClearDepthStencilValue, VkClearRect,
-    VkCommandBuffer, VkExtent3D, VkFilter, VkFormat, VkImage, VkImageAspectFlags, VkImageBlit,
-    VkImageCopy, VkImageLayout, VkImageResolve, VkImageSubresourceLayers, VkImageSubresourceRange,
-    VkImageViewCreateInfo, VkOffset3D, VkRect2D, VkResolveModeFlagBits, VkResult,
-    VkSamplerCreateInfo, VkViewport,
+    VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+    VkBlitImageInfo2, VkBuffer, VkBufferImageCopy, VkClearAttachment, VkClearColorValue,
+    VkClearDepthStencilValue, VkClearRect, VkCommandBuffer, VkCopyBufferToImageInfo2,
+    VkCopyImageInfo2, VkCopyImageToBufferInfo2, VkExtent3D, VkFilter, VkFormat, VkImage,
+    VkImageAspectFlags, VkImageBlit, VkImageCopy, VkImageLayout, VkImageResolve,
+    VkImageSubresourceLayers, VkImageSubresourceRange, VkImageViewCreateInfo, VkOffset3D, VkRect2D,
+    VkResolveImageInfo2, VkResolveModeFlagBits, VkResult, VkSamplerCreateInfo, VkViewport,
 };
 
 #[derive(Clone, Copy, Default)]
@@ -1008,6 +1009,149 @@ pub(crate) unsafe extern "system" fn cmd_resolve_image(
         };
         resolve_region(c, &params)
     });
+}
+
+pub(crate) unsafe extern "system" fn cmd_copy_image_to_buffer2(
+    h: VkCommandBuffer,
+    info: *const VkCopyImageToBufferInfo2,
+) {
+    // SAFETY: valid info naming this driver's objects and `regionCount` regions.
+    unsafe {
+        let info = &*info;
+        let regions: Vec<VkBufferImageCopy> = slice(info.pRegions, info.regionCount)
+            .iter()
+            .map(|r| VkBufferImageCopy {
+                bufferOffset: r.bufferOffset,
+                bufferRowLength: r.bufferRowLength,
+                bufferImageHeight: r.bufferImageHeight,
+                imageSubresource: r.imageSubresource,
+                imageOffset: r.imageOffset,
+                imageExtent: r.imageExtent,
+            })
+            .collect();
+        buffer_image(
+            h,
+            info.srcImage,
+            info.dstBuffer,
+            &regions,
+            Copy::ImageToBuffer,
+        );
+    }
+}
+
+pub(crate) unsafe extern "system" fn cmd_copy_buffer_to_image2(
+    h: VkCommandBuffer,
+    info: *const VkCopyBufferToImageInfo2,
+) {
+    // SAFETY: valid info naming this driver's objects and `regionCount` regions.
+    unsafe {
+        let info = &*info;
+        let regions: Vec<VkBufferImageCopy> = slice(info.pRegions, info.regionCount)
+            .iter()
+            .map(|r| VkBufferImageCopy {
+                bufferOffset: r.bufferOffset,
+                bufferRowLength: r.bufferRowLength,
+                bufferImageHeight: r.bufferImageHeight,
+                imageSubresource: r.imageSubresource,
+                imageOffset: r.imageOffset,
+                imageExtent: r.imageExtent,
+            })
+            .collect();
+        buffer_image(
+            h,
+            info.dstImage,
+            info.srcBuffer,
+            &regions,
+            Copy::BufferToImage,
+        );
+    }
+}
+
+pub(crate) unsafe extern "system" fn cmd_copy_image2(
+    h: VkCommandBuffer,
+    info: *const VkCopyImageInfo2,
+) {
+    // SAFETY: valid info naming this driver's objects and `regionCount` regions.
+    unsafe {
+        let info = &*info;
+        let regions: Vec<VkImageCopy> = slice(info.pRegions, info.regionCount)
+            .iter()
+            .map(|r| VkImageCopy {
+                srcSubresource: r.srcSubresource,
+                srcOffset: r.srcOffset,
+                dstSubresource: r.dstSubresource,
+                dstOffset: r.dstOffset,
+                extent: r.extent,
+            })
+            .collect();
+        cmd_copy_image(
+            h,
+            info.srcImage,
+            info.srcImageLayout,
+            info.dstImage,
+            info.dstImageLayout,
+            regions.len() as u32,
+            regions.as_ptr(),
+        );
+    }
+}
+
+pub(crate) unsafe extern "system" fn cmd_blit_image2(
+    h: VkCommandBuffer,
+    info: *const VkBlitImageInfo2,
+) {
+    // SAFETY: valid info naming this driver's objects and `regionCount` regions.
+    unsafe {
+        let info = &*info;
+        let regions: Vec<VkImageBlit> = slice(info.pRegions, info.regionCount)
+            .iter()
+            .map(|r| VkImageBlit {
+                srcSubresource: r.srcSubresource,
+                srcOffsets: r.srcOffsets,
+                dstSubresource: r.dstSubresource,
+                dstOffsets: r.dstOffsets,
+            })
+            .collect();
+        cmd_blit_image(
+            h,
+            info.srcImage,
+            info.srcImageLayout,
+            info.dstImage,
+            info.dstImageLayout,
+            regions.len() as u32,
+            regions.as_ptr(),
+            info.filter,
+        );
+    }
+}
+
+pub(crate) unsafe extern "system" fn cmd_resolve_image2(
+    h: VkCommandBuffer,
+    info: *const VkResolveImageInfo2,
+) {
+    // SAFETY: valid info naming this driver's objects and `regionCount` regions.
+    unsafe {
+        let info = &*info;
+        let regions: Vec<VkImageResolve> = slice(info.pRegions, info.regionCount)
+            .iter()
+            .map(|r| VkImageResolve {
+                srcSubresource: r.srcSubresource,
+                srcOffset: r.srcOffset,
+                dstSubresource: r.dstSubresource,
+                dstOffset: r.dstOffset,
+                extent: r.extent,
+            })
+            .collect();
+        cmd_resolve_image(
+            h,
+            info.srcImage,
+            info.srcImageLayout,
+            info.dstImage,
+            info.dstImageLayout,
+            regions.len() as u32,
+            regions.as_ptr(),
+        );
+    }
 }
 
 fn clear_plane(

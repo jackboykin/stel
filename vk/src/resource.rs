@@ -18,14 +18,14 @@ use super::vk_defs::{
     VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS, VK_SUCCESS, VkAllocationCallbacks,
     VkBindBufferMemoryInfo, VkBindImageMemoryInfo, VkBindImageMemorySwapchainInfoKHR,
     VkBindSparseInfo, VkBuffer, VkBufferCreateInfo, VkBufferDeviceAddressInfo,
-    VkBufferMemoryRequirementsInfo2, VkDevice, VkDeviceAddress, VkDeviceImageSubresourceInfo,
-    VkDeviceMemory, VkDeviceSize, VkExtent3D, VkFence, VkFormat, VkImage, VkImageAspectFlags,
-    VkImageCreateInfo, VkImageDrmFormatModifierExplicitCreateInfoEXT,
-    VkImageDrmFormatModifierPropertiesEXT, VkImageMemoryRequirementsInfo2,
-    VkImageSparseMemoryRequirementsInfo2, VkImageSubresource, VkImageSubresource2,
-    VkMemoryDedicatedRequirements, VkMemoryRequirements, VkMemoryRequirements2, VkQueue, VkResult,
-    VkSparseImageMemoryRequirements, VkSparseImageMemoryRequirements2, VkSubresourceLayout,
-    VkSubresourceLayout2,
+    VkBufferMemoryRequirementsInfo2, VkDevice, VkDeviceAddress, VkDeviceBufferMemoryRequirements,
+    VkDeviceImageMemoryRequirements, VkDeviceImageSubresourceInfo, VkDeviceMemory, VkDeviceSize,
+    VkExtent3D, VkFence, VkFormat, VkImage, VkImageAspectFlags, VkImageCreateInfo,
+    VkImageDrmFormatModifierExplicitCreateInfoEXT, VkImageDrmFormatModifierPropertiesEXT,
+    VkImageMemoryRequirementsInfo2, VkImageSparseMemoryRequirementsInfo2, VkImageSubresource,
+    VkImageSubresource2, VkMemoryDedicatedRequirements, VkMemoryRequirements,
+    VkMemoryRequirements2, VkQueue, VkResult, VkSparseImageMemoryRequirements,
+    VkSparseImageMemoryRequirements2, VkSubresourceLayout, VkSubresourceLayout2,
 };
 
 pub(crate) struct Buffer {
@@ -502,6 +502,54 @@ pub(crate) unsafe extern "system" fn get_image_sparse_memory_requirements(
 pub(crate) unsafe extern "system" fn get_image_sparse_memory_requirements2(
     _h: VkDevice,
     _info: *const VkImageSparseMemoryRequirementsInfo2,
+    count: *mut u32,
+    _out: *mut VkSparseImageMemoryRequirements2,
+) {
+    // SAFETY: valid count pointer.
+    unsafe { *count = 0 };
+}
+
+pub(crate) unsafe extern "system" fn get_device_buffer_memory_requirements(
+    _h: VkDevice,
+    info: *const VkDeviceBufferMemoryRequirements,
+    out: *mut VkMemoryRequirements2,
+) {
+    // SAFETY: valid info and out chain.
+    unsafe {
+        let size = (*(*info).pCreateInfo).size;
+        let b = Buffer {
+            size,
+            va: 0,
+            cpu: core::ptr::null_mut(),
+        };
+        (*out).memoryRequirements = buffer_requirements(&b);
+        dedicated((*out).pNext);
+    }
+}
+
+pub(crate) unsafe extern "system" fn get_device_image_memory_requirements(
+    _h: VkDevice,
+    info: *const VkDeviceImageMemoryRequirements,
+    out: *mut VkMemoryRequirements2,
+) {
+    // SAFETY: valid info and out chain.
+    unsafe {
+        let req = match image(&*(*info).pCreateInfo) {
+            Ok(img) => VkMemoryRequirements {
+                size: img.bytes,
+                alignment: img.layout.align,
+                memoryTypeBits: 1,
+            },
+            Err(_) => core::mem::zeroed(),
+        };
+        (*out).memoryRequirements = req;
+        dedicated((*out).pNext);
+    }
+}
+
+pub(crate) unsafe extern "system" fn get_device_image_sparse_memory_requirements(
+    _h: VkDevice,
+    _info: *const VkDeviceImageMemoryRequirements,
     count: *mut u32,
     _out: *mut VkSparseImageMemoryRequirements2,
 ) {

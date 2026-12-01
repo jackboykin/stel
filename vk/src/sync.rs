@@ -8,6 +8,7 @@
 //! process as a sync file: one exported is the host's file for the
 //! submission that signals it, and one imported is waited out on the cpu.
 
+use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -23,8 +24,9 @@ use super::vk_defs::{
     VK_SEMAPHORE_IMPORT_TEMPORARY_BIT, VK_SEMAPHORE_TYPE_TIMELINE,
     VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, VK_SUCCESS, VK_TIMEOUT, VkAllocationCallbacks,
     VkBool32, VkDevice, VkExternalSemaphoreHandleTypeFlagBits, VkFence, VkFenceCreateInfo,
-    VkImportSemaphoreFdInfoKHR, VkResult, VkSemaphore, VkSemaphoreCreateInfo,
-    VkSemaphoreGetFdInfoKHR, VkSemaphoreSignalInfo, VkSemaphoreTypeCreateInfo, VkSemaphoreWaitInfo,
+    VkImportSemaphoreFdInfoKHR, VkObjectType, VkPrivateDataSlot, VkPrivateDataSlotCreateInfo,
+    VkResult, VkSemaphore, VkSemaphoreCreateInfo, VkSemaphoreGetFdInfoKHR, VkSemaphoreSignalInfo,
+    VkSemaphoreTypeCreateInfo, VkSemaphoreWaitInfo,
 };
 
 pub(crate) struct Fence {
@@ -440,4 +442,68 @@ pub(crate) unsafe extern "system" fn signal_semaphore(
         st.last = st.last.max((*info).value);
     }
     VK_SUCCESS
+}
+
+struct PrivateDataSlot {
+    entries: Mutex<BTreeMap<(VkObjectType, u64), u64>>,
+}
+
+pub(crate) unsafe extern "system" fn create_private_data_slot(
+    _h: VkDevice,
+    _info: *const VkPrivateDataSlotCreateInfo,
+    _alloc: *const VkAllocationCallbacks,
+    out: *mut VkPrivateDataSlot,
+) -> VkResult {
+    // SAFETY: valid out pointer.
+    unsafe {
+        *out = new_handle(PrivateDataSlot {
+            entries: Mutex::new(BTreeMap::new()),
+        });
+    }
+    VK_SUCCESS
+}
+
+pub(crate) unsafe extern "system" fn destroy_private_data_slot(
+    _h: VkDevice,
+    slot: VkPrivateDataSlot,
+    _alloc: *const VkAllocationCallbacks,
+) {
+    // SAFETY: this driver's slot.
+    unsafe { drop_handle::<PrivateDataSlot>(slot) };
+}
+
+pub(crate) unsafe extern "system" fn set_private_data(
+    _h: VkDevice,
+    object_type: VkObjectType,
+    object_handle: u64,
+    slot: VkPrivateDataSlot,
+    data: u64,
+) -> VkResult {
+    // SAFETY: this driver's slot.
+    let s = unsafe { handle::<PrivateDataSlot>(slot) };
+    s.entries
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert((object_type, object_handle), data);
+    VK_SUCCESS
+}
+
+pub(crate) unsafe extern "system" fn get_private_data(
+    _h: VkDevice,
+    object_type: VkObjectType,
+    object_handle: u64,
+    slot: VkPrivateDataSlot,
+    out: *mut u64,
+) {
+    // SAFETY: this driver's slot; valid out pointer.
+    let s = unsafe { handle::<PrivateDataSlot>(slot) };
+    let val = s
+        .entries
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&(object_type, object_handle))
+        .copied()
+        .unwrap_or(0);
+    // SAFETY: valid out pointer.
+    unsafe { *out = val };
 }

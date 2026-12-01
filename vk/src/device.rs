@@ -32,7 +32,7 @@ use super::vk_defs::{
     VkExportMemoryAllocateInfo, VkExternalMemoryHandleTypeFlagBits, VkFence,
     VkImportMemoryFdInfoKHR, VkMappedMemoryRange, VkMemoryAllocateInfo, VkMemoryFdPropertiesKHR,
     VkMemoryGetFdInfoKHR, VkMemoryMapFlags, VkPeerMemoryFeatureFlags, VkPhysicalDevice, VkQueue,
-    VkResult, VkSubmitInfo, VkTimelineSemaphoreSubmitInfo,
+    VkResult, VkSubmitInfo, VkSubmitInfo2, VkTimelineSemaphoreSubmitInfo,
 };
 use super::{Shared, advert, preamble, report};
 
@@ -614,6 +614,73 @@ unsafe fn submit_one(queue: &Queue, s: &VkSubmitInfo) -> Result<u64, VkResult> {
                 Some(*signal_values.add(i))
             };
             sem.signal_at(value, seq);
+        }
+        Ok(seq)
+    }
+}
+
+pub(crate) unsafe extern "system" fn queue_submit2(
+    q: VkQueue,
+    count: u32,
+    submits: *const VkSubmitInfo2,
+    fence: VkFence,
+) -> VkResult {
+    // SAFETY: this driver's queue; `submits` holds `count` infos.
+    let queue = unsafe { dispatchable::<Queue>(q) };
+    let submits = if count == 0 {
+        &[][..]
+    } else {
+        unsafe { core::slice::from_raw_parts(submits, count as usize) }
+    };
+    let mut last = 0;
+    for s in submits {
+        // SAFETY: valid submit info naming this driver's objects.
+        match unsafe { submit_one2(queue, s) } {
+            Ok(seq) => last = seq,
+            Err(r) => return r,
+        }
+    }
+    if fence != 0 {
+        if last == 0 {
+            match queue.submit(&[]) {
+                Ok(seq) => last = seq,
+                Err(r) => return r,
+            }
+        }
+        // SAFETY: this driver's fence.
+        unsafe { handle::<Fence>(fence) }.submitted(last);
+    }
+    VK_SUCCESS
+}
+
+/// # Safety
+/// `s` is a valid VkSubmitInfo2 naming this driver's objects.
+unsafe fn submit_one2(queue: &Queue, s: &VkSubmitInfo2) -> Result<u64, VkResult> {
+    // SAFETY: per the contract above.
+    unsafe {
+        for i in 0..s.waitSemaphoreInfoCount as usize {
+            let w = &*s.pWaitSemaphoreInfos.add(i);
+            handle::<Semaphore>(w.semaphore).gpu_wait(Some(w.value))?;
+        }
+        let mut ibs = Vec::with_capacity(1 + s.commandBufferInfoCount as usize);
+        if s.waitSemaphoreInfoCount > 0 {
+            ibs.extend(queue.drain.get().copied());
+        }
+        for i in 0..s.commandBufferInfoCount as usize {
+            let cbi = &*s.pCommandBufferInfos.add(i);
+            let cb = dispatchable::<CommandBuffer>(cbi.commandBuffer);
+            if let Some((va, dwords)) = cb.ib() {
+                ibs.push(IndirectBuffer { va, dwords });
+            }
+        }
+        let seq = queue.submit(&ibs)?;
+        for i in 0..s.commandBufferInfoCount as usize {
+            let cbi = &*s.pCommandBufferInfos.add(i);
+            dispatchable::<CommandBuffer>(cbi.commandBuffer).submitted(seq);
+        }
+        for i in 0..s.signalSemaphoreInfoCount as usize {
+            let sig = &*s.pSignalSemaphoreInfos.add(i);
+            handle::<Semaphore>(sig.semaphore).signal_at(Some(sig.value), seq);
         }
         Ok(seq)
     }

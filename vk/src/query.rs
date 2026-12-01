@@ -18,8 +18,9 @@ use super::vk_defs::{
     VK_ERROR_FEATURE_NOT_PRESENT, VK_NOT_READY, VK_QUERY_RESULT_64_BIT,
     VK_QUERY_RESULT_PARTIAL_BIT, VK_QUERY_RESULT_WAIT_BIT, VK_QUERY_RESULT_WITH_AVAILABILITY_BIT,
     VK_QUERY_TYPE_OCCLUSION, VK_QUERY_TYPE_TIMESTAMP, VK_SUCCESS, VkAllocationCallbacks, VkBuffer,
-    VkCommandBuffer, VkDevice, VkDeviceSize, VkPipelineStageFlagBits, VkQueryControlFlags,
-    VkQueryPool, VkQueryPoolCreateInfo, VkQueryResultFlags, VkQueryType, VkResult,
+    VkCommandBuffer, VkDevice, VkDeviceSize, VkPipelineStageFlagBits, VkPipelineStageFlags2,
+    VkQueryControlFlags, VkQueryPool, VkQueryPoolCreateInfo, VkQueryResultFlags, VkQueryType,
+    VkResult,
 };
 
 const TIMESTAMP_NOT_READY: u64 = u64::MAX;
@@ -372,6 +373,21 @@ pub(crate) unsafe extern "system" fn cmd_write_timestamp(
 ) {
     // SAFETY: this driver's command buffer and query pool.
     let (c, pool) = unsafe { (cb(h), handle::<QueryPool>(pool)) };
+    write_timestamp_on(c, pool, query);
+}
+
+pub(crate) unsafe extern "system" fn cmd_write_timestamp2(
+    h: VkCommandBuffer,
+    _stage: VkPipelineStageFlags2,
+    pool: VkQueryPool,
+    query: u32,
+) {
+    // SAFETY: this driver's command buffer and query pool.
+    let (c, pool) = unsafe { (cb(h), handle::<QueryPool>(pool)) };
+    write_timestamp_on(c, pool, query);
+}
+
+fn write_timestamp_on(c: &mut CommandBuffer, pool: &QueryPool, query: u32) {
     if pool.kind != VK_QUERY_TYPE_TIMESTAMP {
         return c.fail(
             VK_ERROR_FEATURE_NOT_PRESENT,

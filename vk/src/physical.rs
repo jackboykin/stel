@@ -58,21 +58,27 @@ use super::vk_defs::{
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INLINE_UNIFORM_BLOCK_PROPERTIES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_PROPERTIES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_PROPERTIES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_PROPERTIES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_PROPERTIES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_POINT_CLIPPING_PROPERTIES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROTECTED_MEMORY_PROPERTIES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_PROPERTIES_KHR,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_FILTER_MINMAX_PROPERTIES,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_PROPERTIES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TEXEL_BUFFER_ALIGNMENT_PROPERTIES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_PROPERTIES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES_EXT,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES,
     VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, VK_SUBGROUP_FEATURE_BASIC_BIT, VK_SUCCESS,
     VkBaseOutStructure, VkDrmFormatModifierProperties2EXT, VkDrmFormatModifierPropertiesEXT,
     VkDrmFormatModifierPropertiesList2EXT, VkDrmFormatModifierPropertiesListEXT,
@@ -90,20 +96,24 @@ use super::vk_defs::{
     VkPhysicalDeviceExternalSemaphoreInfo, VkPhysicalDeviceFeatures, VkPhysicalDeviceFeatures2,
     VkPhysicalDeviceFloatControlsProperties, VkPhysicalDeviceGroupProperties,
     VkPhysicalDeviceIDProperties, VkPhysicalDeviceImageDrmFormatModifierInfoEXT,
-    VkPhysicalDeviceImageFormatInfo2, VkPhysicalDeviceLimits,
-    VkPhysicalDeviceLineRasterizationProperties, VkPhysicalDeviceMaintenance3Properties,
+    VkPhysicalDeviceImageFormatInfo2, VkPhysicalDeviceInlineUniformBlockProperties,
+    VkPhysicalDeviceLimits, VkPhysicalDeviceLineRasterizationProperties,
+    VkPhysicalDeviceMaintenance3Properties, VkPhysicalDeviceMaintenance4Properties,
     VkPhysicalDeviceMaintenance5Properties, VkPhysicalDeviceMemoryProperties,
     VkPhysicalDeviceMemoryProperties2, VkPhysicalDeviceMultiviewProperties,
     VkPhysicalDevicePointClippingProperties, VkPhysicalDeviceProperties,
     VkPhysicalDeviceProperties2, VkPhysicalDeviceProtectedMemoryProperties,
     VkPhysicalDeviceRobustness2PropertiesKHR, VkPhysicalDeviceSamplerFilterMinmaxProperties,
-    VkPhysicalDeviceSparseImageFormatInfo2, VkPhysicalDeviceSubgroupProperties,
-    VkPhysicalDeviceTimelineSemaphoreProperties, VkPhysicalDeviceTransformFeedbackPropertiesEXT,
+    VkPhysicalDeviceShaderIntegerDotProductProperties, VkPhysicalDeviceSparseImageFormatInfo2,
+    VkPhysicalDeviceSubgroupProperties, VkPhysicalDeviceSubgroupSizeControlProperties,
+    VkPhysicalDeviceTexelBufferAlignmentProperties, VkPhysicalDeviceTimelineSemaphoreProperties,
+    VkPhysicalDeviceToolProperties, VkPhysicalDeviceTransformFeedbackPropertiesEXT,
     VkPhysicalDeviceVertexAttributeDivisorProperties,
     VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT, VkPhysicalDeviceVulkan11Properties,
-    VkPhysicalDeviceVulkan12Properties, VkQueueFamilyProperties, VkQueueFamilyProperties2,
-    VkResult, VkSampleCountFlagBits, VkSemaphoreTypeCreateInfo, VkSparseImageFormatProperties,
-    VkSparseImageFormatProperties2, VkStructureType,
+    VkPhysicalDeviceVulkan12Properties, VkPhysicalDeviceVulkan13Properties,
+    VkQueueFamilyProperties, VkQueueFamilyProperties2, VkResult, VkSampleCountFlagBits,
+    VkSemaphoreTypeCreateInfo, VkSparseImageFormatProperties, VkSparseImageFormatProperties2,
+    VkStructureType,
 };
 use super::{Shared, advert};
 
@@ -304,6 +314,27 @@ fn vulkan_1_2_props(p: &stel_core::props::DeviceProps) -> VkPhysicalDeviceVulkan
     v
 }
 
+fn vulkan_1_3_props() -> VkPhysicalDeviceVulkan13Properties {
+    // SAFETY: plain data.
+    let mut v: VkPhysicalDeviceVulkan13Properties = unsafe { core::mem::zeroed() };
+    v.minSubgroupSize = 32;
+    v.maxSubgroupSize = 32;
+    v.maxComputeWorkgroupSubgroups = MAX_WORKGROUP_INVOCATIONS / 32;
+    v.requiredSubgroupSizeStages = VK_SHADER_STAGE_COMPUTE_BIT;
+    v.maxInlineUniformBlockSize = 256;
+    v.maxPerStageDescriptorInlineUniformBlocks = 4;
+    v.maxPerStageDescriptorUpdateAfterBindInlineUniformBlocks = 4;
+    v.maxDescriptorSetInlineUniformBlocks = 4;
+    v.maxDescriptorSetUpdateAfterBindInlineUniformBlocks = 4;
+    v.maxInlineUniformTotalSize = 4096;
+    v.storageTexelBufferOffsetAlignmentBytes = 4;
+    v.storageTexelBufferOffsetSingleTexelAlignment = 1;
+    v.uniformTexelBufferOffsetAlignmentBytes = 4;
+    v.uniformTexelBufferOffsetSingleTexelAlignment = 1;
+    v.maxBufferSize = VA_WINDOW_BYTES;
+    v
+}
+
 /// Fill the property structure `s` of type `ty` in a `VkPhysicalDeviceProperties2`
 /// chain, keeping its `sType` and `pNext`; others are left as they are.
 ///
@@ -475,9 +506,55 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
                 s,
                 core::mem::zeroed::<VkPhysicalDeviceSamplerFilterMinmaxProperties>(),
             ),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES => {
+                put(s, vulkan_1_3_props());
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_PROPERTIES => {
+                let mut v: VkPhysicalDeviceMaintenance4Properties = core::mem::zeroed();
+                v.maxBufferSize = VA_WINDOW_BYTES;
+                put(s, v);
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES => {
+                let mut v: VkPhysicalDeviceSubgroupSizeControlProperties = core::mem::zeroed();
+                v.minSubgroupSize = 32;
+                v.maxSubgroupSize = 32;
+                v.maxComputeWorkgroupSubgroups = MAX_WORKGROUP_INVOCATIONS / 32;
+                v.requiredSubgroupSizeStages = VK_SHADER_STAGE_COMPUTE_BIT;
+                put(s, v);
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INLINE_UNIFORM_BLOCK_PROPERTIES => {
+                let mut v: VkPhysicalDeviceInlineUniformBlockProperties = core::mem::zeroed();
+                v.maxInlineUniformBlockSize = 256;
+                v.maxPerStageDescriptorInlineUniformBlocks = 4;
+                v.maxPerStageDescriptorUpdateAfterBindInlineUniformBlocks = 4;
+                v.maxDescriptorSetInlineUniformBlocks = 4;
+                v.maxDescriptorSetUpdateAfterBindInlineUniformBlocks = 4;
+                put(s, v);
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TEXEL_BUFFER_ALIGNMENT_PROPERTIES => {
+                let mut v: VkPhysicalDeviceTexelBufferAlignmentProperties = core::mem::zeroed();
+                v.storageTexelBufferOffsetAlignmentBytes = 4;
+                v.storageTexelBufferOffsetSingleTexelAlignment = 1;
+                v.uniformTexelBufferOffsetAlignmentBytes = 4;
+                v.uniformTexelBufferOffsetSingleTexelAlignment = 1;
+                put(s, v);
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_PROPERTIES => put(
+                s,
+                core::mem::zeroed::<VkPhysicalDeviceShaderIntegerDotProductProperties>(),
+            ),
             _ => {}
         }
     }
+}
+
+pub(crate) unsafe extern "system" fn get_tool_properties(
+    _h: VkPhysicalDevice,
+    count: *mut u32,
+    out: *mut VkPhysicalDeviceToolProperties,
+) -> VkResult {
+    // SAFETY: valid count and optional out array.
+    unsafe { enumerate::<VkPhysicalDeviceToolProperties>(&[], count, out) }
 }
 
 pub(crate) unsafe extern "system" fn get_features(

@@ -527,6 +527,30 @@ pub(crate) unsafe extern "system" fn cmd_set_stencil_op(
     });
 }
 
+pub(crate) unsafe extern "system" fn cmd_set_rasterizer_discard_enable(
+    h: VkCommandBuffer,
+    enable: VkBool32,
+) {
+    // SAFETY: this driver's command buffer.
+    unsafe { cb(h) }.state.draw.raster.discard = enable != 0;
+}
+
+pub(crate) unsafe extern "system" fn cmd_set_depth_bias_enable(
+    h: VkCommandBuffer,
+    enable: VkBool32,
+) {
+    // SAFETY: this driver's command buffer.
+    unsafe { cb(h) }.state.draw.raster.depth_bias = enable != 0;
+}
+
+pub(crate) unsafe extern "system" fn cmd_set_primitive_restart_enable(
+    h: VkCommandBuffer,
+    enable: VkBool32,
+) {
+    // SAFETY: this driver's command buffer.
+    unsafe { cb(h) }.state.draw.raster.primitive_restart = enable != 0;
+}
+
 struct Attached<'a> {
     view: &'a ImageView,
     handle: VkImageView,

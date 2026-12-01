@@ -19,13 +19,17 @@ use super::state_defs::MAX_VBS;
 use super::vertex::{Bound, IndexBuffer};
 use super::vk_defs::{
     VK_ERROR_FEATURE_NOT_PRESENT, VK_ERROR_UNKNOWN, VK_PIPELINE_BIND_POINT_COMPUTE,
+    VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_PIPELINE_STAGE_2_BLIT_BIT,
+    VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+    VK_PIPELINE_STAGE_2_COPY_BIT, VK_PIPELINE_STAGE_2_HOST_BIT, VK_PIPELINE_STAGE_2_RESOLVE_BIT,
     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
     VK_PIPELINE_STAGE_TRANSFER_BIT, VK_SUCCESS, VK_WHOLE_SIZE, VkAllocationCallbacks, VkBuffer,
     VkBufferCopy, VkBufferMemoryBarrier, VkCommandBuffer, VkCommandBufferAllocateInfo,
     VkCommandBufferBeginInfo, VkCommandBufferResetFlags, VkCommandPool, VkCommandPoolCreateInfo,
-    VkCommandPoolResetFlags, VkCommandPoolTrimFlags, VkDependencyFlags, VkDescriptorSet, VkDevice,
-    VkDeviceSize, VkEvent, VkImageMemoryBarrier, VkMemoryBarrier, VkPipeline, VkPipelineBindPoint,
-    VkPipelineLayout, VkPipelineStageFlags, VkResult, VkShaderStageFlags,
+    VkCommandPoolResetFlags, VkCommandPoolTrimFlags, VkCopyBufferInfo2, VkDependencyFlags,
+    VkDependencyInfo, VkDescriptorSet, VkDevice, VkDeviceSize, VkEvent, VkImageMemoryBarrier,
+    VkMemoryBarrier, VkPipeline, VkPipelineBindPoint, VkPipelineLayout, VkPipelineStageFlags,
+    VkPipelineStageFlags2, VkResult, VkShaderStageFlags,
 };
 use super::xfb::Xfb;
 use super::{dynamic, report};
@@ -428,6 +432,33 @@ pub(crate) unsafe extern "system" fn cmd_copy_buffer(
     }
 }
 
+pub(crate) unsafe extern "system" fn cmd_copy_buffer2(
+    h: VkCommandBuffer,
+    info: *const VkCopyBufferInfo2,
+) {
+    // SAFETY: valid info naming this driver's buffers and `regionCount` regions.
+    unsafe {
+        let info = &*info;
+        let regions: Vec<VkBufferCopy> = (0..info.regionCount as usize)
+            .map(|i| {
+                let r = &*info.pRegions.add(i);
+                VkBufferCopy {
+                    srcOffset: r.srcOffset,
+                    dstOffset: r.dstOffset,
+                    size: r.size,
+                }
+            })
+            .collect();
+        cmd_copy_buffer(
+            h,
+            info.srcBuffer,
+            info.dstBuffer,
+            regions.len() as u32,
+            regions.as_ptr(),
+        );
+    }
+}
+
 pub(crate) unsafe extern "system" fn cmd_update_buffer(
     h: VkCommandBuffer,
     dst: VkBuffer,
@@ -481,6 +512,50 @@ fn barrier(c: &mut CommandBuffer, stages: VkPipelineStageFlags) {
     } else {
         c.emit(|p| p.graphics_barrier());
     }
+}
+
+fn dep_stages(dep: &VkDependencyInfo) -> VkPipelineStageFlags2 {
+    let mut stages = 0u64;
+    // SAFETY: `dep`'s barrier arrays hold their counts.
+    unsafe {
+        for i in 0..dep.memoryBarrierCount as usize {
+            let b = &*dep.pMemoryBarriers.add(i);
+            stages |= b.srcStageMask | b.dstStageMask;
+        }
+        for i in 0..dep.bufferMemoryBarrierCount as usize {
+            let b = &*dep.pBufferMemoryBarriers.add(i);
+            stages |= b.srcStageMask | b.dstStageMask;
+        }
+        for i in 0..dep.imageMemoryBarrierCount as usize {
+            let b = &*dep.pImageMemoryBarriers.add(i);
+            stages |= b.srcStageMask | b.dstStageMask;
+        }
+    }
+    stages
+}
+
+fn barrier2(c: &mut CommandBuffer, stages: VkPipelineStageFlags2) {
+    const PURE_COMPUTE_OR_TRANSFER: VkPipelineStageFlags2 = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
+        | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT
+        | VK_PIPELINE_STAGE_2_COPY_BIT
+        | VK_PIPELINE_STAGE_2_BLIT_BIT
+        | VK_PIPELINE_STAGE_2_RESOLVE_BIT
+        | VK_PIPELINE_STAGE_2_CLEAR_BIT
+        | VK_PIPELINE_STAGE_2_HOST_BIT;
+    let pure_compute = stages != 0 && (stages & !PURE_COMPUTE_OR_TRANSFER) == 0;
+    if pure_compute {
+        c.emit(|p| p.compute_barrier());
+    } else {
+        c.emit(|p| p.graphics_barrier());
+    }
+}
+
+pub(crate) unsafe extern "system" fn cmd_pipeline_barrier2(
+    h: VkCommandBuffer,
+    dep: *const VkDependencyInfo,
+) {
+    // SAFETY: this driver's command buffer; valid dependency info.
+    unsafe { barrier2(cb(h), dep_stages(&*dep)) };
 }
 
 pub(crate) unsafe extern "system" fn cmd_bind_pipeline(
@@ -688,4 +763,40 @@ pub(crate) unsafe extern "system" fn cmd_wait_events(
         c.emit(|p| p.wait_mem_geq(va, 1, u32::MAX));
     }
     barrier(c, src | dst);
+}
+
+pub(crate) unsafe extern "system" fn cmd_set_event2(
+    h: VkCommandBuffer,
+    e: VkEvent,
+    _dep: *const VkDependencyInfo,
+) {
+    cmd_write_event(h, e, 1);
+}
+
+pub(crate) unsafe extern "system" fn cmd_reset_event2(
+    h: VkCommandBuffer,
+    e: VkEvent,
+    _stage: VkPipelineStageFlags2,
+) {
+    cmd_write_event(h, e, 0);
+}
+
+pub(crate) unsafe extern "system" fn cmd_wait_events2(
+    h: VkCommandBuffer,
+    n: u32,
+    events: *const VkEvent,
+    deps: *const VkDependencyInfo,
+) {
+    // SAFETY: this driver's command buffer; `events` and `deps` hold `n` entries.
+    let c = unsafe { cb(h) };
+    let mut stages = 0u64;
+    for i in 0..n as usize {
+        // SAFETY: as above.
+        unsafe {
+            let va = handle::<Event>(*events.add(i)).va();
+            c.emit(|p| p.wait_mem_geq(va, 1, u32::MAX));
+            stages |= dep_stages(&*deps.add(i));
+        }
+    }
+    barrier2(c, stages);
 }

@@ -33,7 +33,9 @@ use super::vertex::VertexInput;
 use super::vk_defs::{
     VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_SCISSOR_WITH_COUNT, VK_DYNAMIC_STATE_VIEWPORT,
     VK_DYNAMIC_STATE_VIEWPORT_WITH_COUNT, VK_ERROR_UNKNOWN, VK_LINE_RASTERIZATION_MODE_DEFAULT,
-    VK_SHADER_STAGE_FRAGMENT_BIT, VK_SHADER_STAGE_VERTEX_BIT,
+    VK_PIPELINE_COMPILE_REQUIRED, VK_PIPELINE_CREATE_EARLY_RETURN_ON_FAILURE_BIT,
+    VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT, VK_SHADER_STAGE_FRAGMENT_BIT,
+    VK_SHADER_STAGE_VERTEX_BIT,
     VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_DEPTH_CLIP_STATE_CREATE_INFO_EXT,
     VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_LINE_STATE_CREATE_INFO,
     VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO,
@@ -274,8 +276,16 @@ pub(crate) unsafe extern "system" fn create_compute_pipelines(
         for i in 0..n as usize {
             *out.add(i) = 0;
         }
+        let mut status = VK_SUCCESS;
         for i in 0..n as usize {
             let info = &*infos.add(i);
+            if info.flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT != 0 {
+                status = VK_PIPELINE_COMPILE_REQUIRED;
+                if info.flags & VK_PIPELINE_CREATE_EARLY_RETURN_ON_FAILURE_BIT != 0 {
+                    return status;
+                }
+                continue;
+            }
             let layout = &*(info.layout as *const PipelineLayout);
             let entry = core::ffi::CStr::from_ptr(info.stage.pName)
                 .to_str()
@@ -298,8 +308,8 @@ pub(crate) unsafe extern "system" fn create_compute_pipelines(
             };
             *out.add(i) = new_handle(Pipeline::Compute(ComputePipeline { shader, code }));
         }
+        status
     }
-    VK_SUCCESS
 }
 
 /// Minimal SPIR-V fragment shader (`void main() {}`) used when a graphics
@@ -364,8 +374,16 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
         for i in 0..n as usize {
             *out.add(i) = 0;
         }
+        let mut status = VK_SUCCESS;
         for i in 0..n as usize {
             let info = &*infos.add(i);
+            if info.flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT != 0 {
+                status = VK_PIPELINE_COMPILE_REQUIRED;
+                if info.flags & VK_PIPELINE_CREATE_EARLY_RETURN_ON_FAILURE_BIT != 0 {
+                    return status;
+                }
+                continue;
+            }
             let layout = &*(info.layout as *const PipelineLayout);
             if layout.push_bytes > MAX_PUSH_CONSTANT_BYTES
                 || layout.sets.len() > MAX_BOUND_SETS as usize
@@ -627,8 +645,8 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
                 dynamic,
             })));
         }
+        status
     }
-    VK_SUCCESS
 }
 
 pub(crate) unsafe extern "system" fn destroy_pipeline(

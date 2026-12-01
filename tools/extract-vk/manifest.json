@@ -5,7 +5,7 @@
     "VK_MAX_EXTENSION_NAME_SIZE", "VK_MAX_MEMORY_TYPES", "VK_MAX_MEMORY_HEAPS", "VK_WHOLE_SIZE",
     "VK_REMAINING_MIP_LEVELS", "VK_REMAINING_ARRAY_LAYERS", "VK_LOD_CLAMP_NONE", "VK_QUEUE_FAMILY_IGNORED",
     "VK_ATTACHMENT_UNUSED", "VK_MAX_DRIVER_NAME_SIZE", "VK_MAX_DRIVER_INFO_SIZE",
-    "VK_QUEUE_FAMILY_FOREIGN_EXT"
+    "VK_MAX_DESCRIPTION_SIZE", "VK_QUEUE_FAMILY_FOREIGN_EXT"
   ],
   "types": [
     "VkBaseOutStructure", "VkDeviceAddress", "VkDeviceSize", "VkFlags", "VkBool32", "VkResult",
@@ -164,7 +164,23 @@
     "VkDeviceGroupPresentModeFlagBitsKHR", "VkDeviceGroupPresentModeFlagsKHR",
     "VkDeviceGroupPresentCapabilitiesKHR", "VkImageSwapchainCreateInfoKHR",
     "VkBindImageMemorySwapchainInfoKHR", "VkImageViewUsageCreateInfo",
-    "VkCommandPoolCreateFlagBits", "VkCommandBufferUsageFlagBits"
+    "VkCommandPoolCreateFlagBits", "VkCommandBufferUsageFlagBits",
+    "VkPhysicalDeviceToolProperties", "VkToolPurposeFlags", "VkToolPurposeFlagBits",
+    "VkPrivateDataSlot", "VkPrivateDataSlotCreateFlags", "VkPrivateDataSlotCreateInfo",
+    "VkObjectType", "VkPipelineCreateFlagBits", "VkPipelineStageFlagBits2", "VkPipelineStageFlags2",
+    "VkAccessFlagBits2", "VkAccessFlags2", "VkMemoryBarrier2",
+    "VkBufferMemoryBarrier2", "VkImageMemoryBarrier2", "VkDependencyInfo",
+    "VkSubmitFlags", "VkSemaphoreSubmitInfo", "VkCommandBufferSubmitInfo", "VkSubmitInfo2",
+    "VkBufferCopy2", "VkCopyBufferInfo2", "VkImageCopy2", "VkCopyImageInfo2",
+    "VkBufferImageCopy2", "VkCopyBufferToImageInfo2", "VkCopyImageToBufferInfo2",
+    "VkImageBlit2", "VkBlitImageInfo2", "VkImageResolve2", "VkResolveImageInfo2",
+    "VkDeviceBufferMemoryRequirements", "VkDeviceImageMemoryRequirements",
+    "VkPhysicalDeviceVulkan13Properties", "VkPhysicalDeviceMaintenance4Properties",
+    "VkPhysicalDeviceSubgroupSizeControlProperties", "VkPhysicalDeviceInlineUniformBlockProperties",
+    "VkPhysicalDeviceTexelBufferAlignmentProperties",
+    "VkPhysicalDeviceShaderIntegerDotProductProperties",
+    "VkPipelineShaderStageRequiredSubgroupSizeCreateInfo",
+    "VkWriteDescriptorSetInlineUniformBlock", "VkDescriptorPoolInlineUniformBlockCreateInfo"
   ],
   "enumerants": [
     "VK_SUCCESS", "VK_NOT_READY", "VK_TIMEOUT", "VK_INCOMPLETE", "VK_ERROR_OUT_OF_DEVICE_MEMORY",
@@ -443,7 +459,24 @@
     "VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_2",
     "VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_DEPTH_STENCIL_RESOLVE",
     "VK_STRUCTURE_TYPE_SUBPASS_END_INFO", "VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT",
-    "VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT"
+    "VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT",
+    "VK_DYNAMIC_STATE_RASTERIZER_DISCARD_ENABLE", "VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE",
+    "VK_DYNAMIC_STATE_PRIMITIVE_RESTART_ENABLE",
+    "VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT",
+    "VK_PIPELINE_CREATE_EARLY_RETURN_ON_FAILURE_BIT", "VK_PIPELINE_COMPILE_REQUIRED",
+    "VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT", "VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT",
+    "VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT", "VK_PIPELINE_STAGE_2_COPY_BIT",
+    "VK_PIPELINE_STAGE_2_BLIT_BIT", "VK_PIPELINE_STAGE_2_RESOLVE_BIT",
+    "VK_PIPELINE_STAGE_2_CLEAR_BIT", "VK_PIPELINE_STAGE_2_HOST_BIT", "VK_PIPELINE_STAGE_2_NONE",
+    "VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK",
+    "VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_INLINE_UNIFORM_BLOCK",
+    "VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO",
+    "VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES",
+    "VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_PROPERTIES",
+    "VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES",
+    "VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INLINE_UNIFORM_BLOCK_PROPERTIES",
+    "VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TEXEL_BUFFER_ALIGNMENT_PROPERTIES",
+    "VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_PROPERTIES"
   ],
   "commands": [
     "vkCreateInstance", "vkDestroyInstance", "vkEnumerateInstanceExtensionProperties",
@@ -539,7 +572,14 @@
     "vkGetPhysicalDeviceSurfacePresentModesKHR", "vkCreateSwapchainKHR", "vkDestroySwapchainKHR",
     "vkGetSwapchainImagesKHR", "vkAcquireNextImageKHR", "vkQueuePresentKHR",
     "vkGetDeviceGroupPresentCapabilitiesKHR", "vkGetDeviceGroupSurfacePresentModesKHR",
-    "vkGetPhysicalDevicePresentRectanglesKHR", "vkAcquireNextImage2KHR"
+    "vkGetPhysicalDevicePresentRectanglesKHR", "vkAcquireNextImage2KHR",
+    "vkGetPhysicalDeviceToolProperties", "vkCreatePrivateDataSlot", "vkDestroyPrivateDataSlot",
+    "vkSetPrivateData", "vkGetPrivateData", "vkCmdPipelineBarrier2", "vkCmdWriteTimestamp2",
+    "vkQueueSubmit2", "vkCmdSetEvent2", "vkCmdResetEvent2", "vkCmdWaitEvents2",
+    "vkCmdCopyBuffer2", "vkCmdCopyImage2", "vkCmdCopyBufferToImage2", "vkCmdCopyImageToBuffer2",
+    "vkCmdBlitImage2", "vkCmdResolveImage2", "vkGetDeviceBufferMemoryRequirements",
+    "vkGetDeviceImageMemoryRequirements", "vkGetDeviceImageSparseMemoryRequirements",
+    "vkCmdSetRasterizerDiscardEnable", "vkCmdSetDepthBiasEnable", "vkCmdSetPrimitiveRestartEnable"
   ],
   "extension_constants": [
     "VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME",
