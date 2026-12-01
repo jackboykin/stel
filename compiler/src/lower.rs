@@ -58,6 +58,11 @@ enum Ptr {
         coherent: bool,
     },
     Sampler(Val),
+    /// A view of a buffer as texels, by its 4-SGPR descriptor.
+    TexelBuffer {
+        rsrc: Val,
+        coherent: bool,
+    },
     LocalVar {
         slot: usize,
         base: usize,

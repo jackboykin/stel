@@ -1,0 +1,7 @@
+stage pixel
+entry main
+push 52
+set
+set
+set
+binding 128 SingleSlot 1

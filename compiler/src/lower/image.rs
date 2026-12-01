@@ -28,6 +28,10 @@ struct Image {
 
 impl LowerCtx<'_> {
     pub(super) fn lower_image(&mut self, blk: BlockId, inst: &SpvInst) -> Result<(), CompileError> {
+        let target = self.get_val(blk, need_op(&inst.operands, 0, "an image instruction")?)?;
+        if let LoweredVal::Ptr(Ptr::TexelBuffer { rsrc, coherent }) = target {
+            return self.texel_buffer(blk, inst, rsrc, coherent);
+        }
         match inst.opcode {
             spv::OPIMAGEREAD => self.image_read(blk, inst),
             spv::OPIMAGEWRITE => self.image_write(blk, inst),
@@ -209,6 +213,78 @@ impl LowerCtx<'_> {
             },
         );
         self.texel(blk, res, texel);
+        Ok(())
+    }
+
+    /// An image instruction on a texel buffer, whose one address is the
+    /// element's index.
+    fn texel_buffer(
+        &mut self,
+        blk: BlockId,
+        inst: &SpvInst,
+        rsrc: Val,
+        coherent: bool,
+    ) -> Result<(), CompileError> {
+        let what = "an instruction on a texel buffer";
+        match inst.opcode {
+            spv::OPIMAGE => {
+                let ptr = Ptr::TexelBuffer { rsrc, coherent };
+                self.set_val(need_result(inst, what)?, LoweredVal::Ptr(ptr));
+            }
+            spv::OPIMAGEQUERYSIZE => {
+                // A buffer descriptor's third dword is the elements it binds.
+                let n = self.func.emit(blk, ValInfo::S1, Op::Extract(rsrc, 2));
+                self.set_val(need_result(inst, what)?, LoweredVal::Scalar(n));
+            }
+            spv::OPIMAGEFETCH | spv::OPIMAGEREAD => {
+                let res = need_result(inst, what)?;
+                let width = self.spv.components(need_ty(inst, what)?)? as u8;
+                let vindex = self.coords(blk, need_op(&inst.operands, 1, what)?, 1)?[0];
+                let ops = Self::image_operands(inst, 2)?;
+                if ops.bias.or(ops.lod).or(ops.offset).or(ops.sample).is_some() {
+                    return Err(CompileError::new(format!(
+                        "image operands {:#x} on a texel buffer",
+                        ops.mask
+                    )));
+                }
+                let op = Op::BufferLoadFormat {
+                    rsrc,
+                    vindex,
+                    offset: 0,
+                    width,
+                };
+                let loaded = self.func.emit(blk, ValInfo::vgpr(width), op);
+                let each = (0..width).map(|c| match width {
+                    1 => loaded,
+                    _ => self.func.emit(blk, ValInfo::V1, Op::Extract(loaded, c)),
+                });
+                let each: Vec<Val> = each.collect();
+                self.set_val(res, LoweredVal::from_components(each));
+            }
+            spv::OPIMAGEWRITE => {
+                let vindex = self.coords(blk, need_op(&inst.operands, 1, what)?, 1)?[0];
+                let texel = self.get_val(blk, need_op(&inst.operands, 2, what)?)?;
+                let zero = self.emit_const_s(blk, 0);
+                let mut data: Vec<Val> = texel.as_components()?;
+                data.resize(4, zero);
+                let data = data.into_iter().map(|c| self.ensure_vgpr(blk, c)).collect();
+                let data = self.func.emit(blk, ValInfo::V4, Op::Combine(data));
+                let op = Op::BufferStoreFormat {
+                    rsrc,
+                    vindex,
+                    soffset: zero,
+                    data,
+                    offset: 0,
+                    coherent,
+                };
+                self.func.emit_void(blk, op);
+            }
+            op => {
+                return Err(CompileError::new(format!(
+                    "spir-v opcode {op} on a texel buffer"
+                )));
+            }
+        }
         Ok(())
     }
 
