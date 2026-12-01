@@ -98,6 +98,9 @@ pub fn lower_pixel(
     // A flat input is its quad's first lane, spread to the rest: that
     // lane must run even where the primitive does not cover it.
     let mut whole_quads = ps_inputs.iter().any(|i| i.3 == InterpMode::Flat);
+    // Two sources leave a quad by pairs of its lanes, each lane's with its
+    // neighbour's.
+    whole_quads |= ps_outputs.iter().any(|o| o.1 == 1);
     for inst in insts(&analysis.funcs) {
         if matches!(
             inst.opcode,

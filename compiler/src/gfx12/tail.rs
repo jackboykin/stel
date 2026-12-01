@@ -2,7 +2,7 @@ use alloc::format;
 use alloc::vec::Vec;
 
 use crate::gfx12::encode::{
-    Asm, EXP_DUAL_SRC_BLEND0, EXP_DUAL_SRC_BLEND1, EXP_MRT0, EXP_MRTZ, Src, Vop3Mods,
+    Asm, EXP_DUAL_SRC_BLEND0, EXP_DUAL_SRC_BLEND1, EXP_MRT0, EXP_MRTZ, Sdst, Src, Vop3Mods,
 };
 use crate::gfx12::isa_defs as d;
 use crate::record::{CompileError, ExportFormat, MAX_COLOR_TARGETS, PixelTail, PixelTailKey};
@@ -173,9 +173,33 @@ pub fn emit_pixel_tail(key: &PixelTailKey) -> Result<PixelTail, CompileError> {
         if let Some((v0, m0)) = pack_slot(&mut asm, &mut max_vgpr, 0, fmt, is_i8, is_i10)
             && let Some((v1, m1)) = pack_slot(&mut asm, &mut max_vgpr, 4, fmt, is_i8, is_i10)
         {
+            // The card takes two sources by pairs of lanes: the first
+            // target holds both sources of a pair's even lane, in its even
+            // and its odd lane, and the second both of the odd lane
+            // (`p_dual_src_export_gfx11`). So each pair swaps the first
+            // source's odd lane with the second's even one.
+            const NEIGHBOUR: u8 = 0b10_11_00_01;
+            let free = if key.writes_depth {
+                key.depth_vgpr + 1
+            } else {
+                0
+            }
+            .max(8);
+            let n = m0.count_ones() as usize;
+            max_vgpr = max_vgpr.max(free as u32 + n as u32);
+            let mut firsts = [0u8; 4];
+            asm.sop1(d::OP_S_MOV_B32, Sdst::VccLo, Src::imm_u32(0x5555_5555));
+            for k in 0..n {
+                firsts[k] = free + k as u8;
+                asm.vop2_dpp(d::OP_V_CNDMASK_B32, firsts[k], v1[k], v0[k], NEIGHBOUR);
+            }
+            asm.sop1(d::OP_S_MOV_B32, Sdst::VccLo, Src::imm_u32(0xaaaa_aaaa));
+            for k in 0..n {
+                asm.vop2_dpp(d::OP_V_CNDMASK_B32, v1[k], v0[k], v1[k], NEIGHBOUR);
+            }
             mrts.push(PackedMrt {
                 target: EXP_DUAL_SRC_BLEND0,
-                vsrcs: v0,
+                vsrcs: firsts,
                 mask: m0,
             });
             mrts.push(PackedMrt {
