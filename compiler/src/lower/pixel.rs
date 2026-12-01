@@ -132,12 +132,7 @@ pub fn lower_pixel(
 
     // Helper lanes must not write memory, and nothing yet takes them out of
     // exec around a write.
-    let storage = spv
-        .globals
-        .iter()
-        .flatten()
-        .any(|g| referenced_ids[g.id as usize] && g.storage == spv::STORAGE_STORAGEBUFFER);
-    if whole_quads && (writes_memory || storage) {
+    if whole_quads && writes_memory {
         return Err(CompileError::new(
             "a pixel shader that runs in whole quads and writes memory",
         ));
