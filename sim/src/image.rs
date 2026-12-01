@@ -163,6 +163,7 @@ pub(crate) struct Tsharp {
     deep: bool,
     width: u32,
     height: u32,
+    samples: u32,
     /// coordinate, whatever the instruction's dimension.
     array: bool,
     base_layer: u32,
@@ -172,11 +173,27 @@ pub(crate) struct Tsharp {
 
 impl Tsharp {
     pub(crate) fn parse(w: [u32; 8]) -> Result<Tsharp, SimError> {
-        let level = field(w[1], d::SQ_IMG_RSRC_WORD1_BASE_LEVEL);
-        let levels = field(w[1], d::SQ_IMG_RSRC_WORD1_MAX_MIP) + 1;
-        if level >= levels {
-            return Err(unsupported(format!("a view of level {level} of {levels}")));
-        }
+        let uav3d = field(w[5], d::SQ_IMG_RSRC_WORD5_UAV3D) != 0;
+        let kind = field(w[3], d::SQ_IMG_RSRC_WORD3_TYPE);
+        let (array, msaa) = match kind {
+            r::SQ_RSRC_IMG_2D => (false, false),
+            r::SQ_RSRC_IMG_2D_ARRAY => (true, false),
+            r::SQ_RSRC_IMG_2D_MSAA => (false, true),
+            r::SQ_RSRC_IMG_2D_MSAA_ARRAY => (true, true),
+            r::SQ_RSRC_IMG_3D if uav3d => (true, false),
+            t => return Err(unsupported(format!("image type {t}"))),
+        };
+        let (level, levels, samples) = if msaa {
+            let log_s = field(w[3], d::SQ_IMG_RSRC_WORD3_LAST_LEVEL);
+            (0, 1, 1u32 << log_s)
+        } else {
+            let level = field(w[1], d::SQ_IMG_RSRC_WORD1_BASE_LEVEL);
+            let levels = field(w[1], d::SQ_IMG_RSRC_WORD1_MAX_MIP) + 1;
+            if level >= levels {
+                return Err(unsupported(format!("a view of level {level} of {levels}")));
+            }
+            (level, levels, 1)
+        };
         let tiling = match field(w[3], d::SQ_IMG_RSRC_WORD3_SW_MODE) {
             ADDR3_LINEAR => Tiling::Linear,
             ADDR3_64KB_2D => Tiling::Swizzle64K2d,
@@ -188,20 +205,9 @@ impl Tsharp {
         let height = field(w[2], d::SQ_IMG_RSRC_WORD2_HEIGHT) + 1;
         let base_layer = field(w[4], d::SQ_IMG_RSRC_WORD4_BASE_ARRAY);
         let depth = field(w[4], d::SQ_IMG_RSRC_WORD4_DEPTH);
-        // A 3d surface on the 2d swizzle is laid out as a 2d array of its
-        // slices, and a storage view (`UAV3D`) names its level's slices as
-        // an array's layers, from its base to its depth.
-        let uav3d = field(w[5], d::SQ_IMG_RSRC_WORD5_UAV3D) != 0;
-        let kind = field(w[3], d::SQ_IMG_RSRC_WORD3_TYPE);
-        let array = match kind {
-            r::SQ_RSRC_IMG_2D => false,
-            r::SQ_RSRC_IMG_2D_ARRAY => true,
-            r::SQ_RSRC_IMG_3D if uav3d => true,
-            t => return Err(unsupported(format!("image type {t}"))),
-        };
         // A plain 2d view of one linear level states its rows' pitch where
         // any other view states its last layer.
-        let pitched = !array && tiling == Tiling::Linear && levels == 1 && base_layer == 0;
+        let pitched = !array && !msaa && tiling == Tiling::Linear && levels == 1 && base_layer == 0;
         let layers = match array {
             true => depth
                 .checked_sub(base_layer)
@@ -224,7 +230,7 @@ impl Tsharp {
             tiling,
             dim,
             bpe: format.bytes() as u32,
-            samples: 1,
+            samples,
             width,
             height,
             layers: slices,
@@ -263,6 +269,7 @@ impl Tsharp {
             deep: kind == r::SQ_RSRC_IMG_3D,
             width: (width >> level).max(1),
             height: (height >> level).max(1),
+            samples,
             array,
             base_layer,
             layers,
@@ -291,28 +298,32 @@ impl Tsharp {
         self.format.bytes()
     }
 
-    /// The address of texel (x, y) of the view's layer `l`; one outside the
-    /// view faults, as what the hardware reads or drops there is not
-    /// modelled.
-    pub(crate) fn texel(&self, x: u32, y: u32, l: u32) -> Result<u64, SimError> {
+    /// The address of texel (x, y) sample `s` of the view's layer `l`; one
+    /// outside the view faults, as what the hardware reads or drops there is
+    /// not modelled.
+    pub(crate) fn texel(&self, x: u32, y: u32, l: u32, s: u32) -> Result<u64, SimError> {
         let l = if self.array { l } else { 0 };
-        let at = (l < self.layers)
-            .then(|| self.layout.texel(self.level, self.base_layer + l, x, y, 0))
+        let s = if self.samples > 1 { s } else { 0 };
+        let at = (l < self.layers && s < self.samples)
+            .then(|| self.layout.texel(self.level, self.base_layer + l, x, y, s))
             .flatten();
         at.map(|at| self.va + at).ok_or_else(|| {
             SimError::Fault(format!(
-                "texel ({x}, {y}) of layer {l} outside a {}x{} view of {} layers",
-                self.width, self.height, self.layers
+                "texel ({x}, {y}) sample {s} of layer {l} outside a {}x{} {}x view of {} layers",
+                self.width, self.height, self.samples, self.layers
             ))
         })
     }
 
     fn places(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
-        let (w, h) = (self.width, self.height);
-        let each = (0..self.base_layer + self.layers)
-            .flat_map(move |l| (0..h).flat_map(move |y| (0..w).map(move |x| (x, y, l))));
-        each.enumerate().filter_map(|(k, (x, y, l))| {
-            let at = self.layout.texel(self.level, l, x, y, 0)?;
+        let (w, h, samples) = (self.width, self.height, self.samples);
+        let each = (0..self.base_layer + self.layers).flat_map(move |l| {
+            (0..h).flat_map(move |y| {
+                (0..w).flat_map(move |x| (0..samples).map(move |s| (x, y, l, s)))
+            })
+        });
+        each.enumerate().filter_map(|(k, (x, y, l, s))| {
+            let at = self.layout.texel(self.level, l, x, y, s)?;
             Some((k * self.format.bytes(), at as usize))
         })
     }
@@ -486,7 +497,10 @@ pub(crate) fn sample(
         let mut b = [0u8; 16];
         let b = &mut b[..t.format.bytes()];
         let [ax, ay] = samp.address;
-        fetch(t.texel(ax.texel(x, t.width), ay.texel(y, t.height), l)?, b)?;
+        fetch(
+            t.texel(ax.texel(x, t.width), ay.texel(y, t.height), l, 0)?,
+            b,
+        )?;
         Ok(t.format.decode(b))
     };
     if samp.filter == Filter::Nearest {

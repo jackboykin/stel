@@ -20,6 +20,7 @@ pub struct DepthTarget {
     pub stencil: bool,
     pub width: u32,
     pub height: u32,
+    pub samples: u32,
     pub levels: u32,
     pub level: u32,
     pub first_layer: u32,
@@ -50,6 +51,7 @@ pub fn depth_target(t: &DepthTarget) -> [(Reg, u32); 15] {
     let mut size = field_set(0, r::DB_DEPTH_SIZE_XY_X_MAX, t.width - 1);
     size = field_set(size, r::DB_DEPTH_SIZE_XY_Y_MAX, t.height - 1);
     let mut z = field_set(0, r::DB_Z_INFO_FORMAT, t.format);
+    z = field_set(z, r::DB_Z_INFO_NUM_SAMPLES, t.samples.max(1).ilog2());
     z = field_set(z, r::DB_Z_INFO_SW_MODE, ADDR3_64KB_2D);
     z = field_set(z, r::DB_Z_INFO_MAXMIP, t.levels - 1);
     let stencil_format = if t.stencil {

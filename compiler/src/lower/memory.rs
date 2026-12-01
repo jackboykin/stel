@@ -136,18 +136,23 @@ impl LowerCtx<'_> {
             }
             _ => return Ok(None),
         };
-        let Some(&SpvType::Image { dim, arrayed, .. }) = self.spv.ty(image_ty) else {
+        let Some(&SpvType::Image {
+            dim, arrayed, ms, ..
+        }) = self.spv.ty(image_ty)
+        else {
             return Err(CompileError::new("a sampled image of no image type"));
         };
-        let hw_dim = match (dim, arrayed) {
-            (spv::DIM_1D, false) => 0,
-            (spv::DIM_2D, false) => 1,
-            (spv::DIM_3D, false) => 2,
-            (spv::DIM_1D, true) => 4,
-            (spv::DIM_2D, true) => 5,
+        let hw_dim = match (dim, arrayed, ms) {
+            (spv::DIM_1D, false, false) => 0,
+            (spv::DIM_2D, false, false) => 1,
+            (spv::DIM_3D, false, false) => 2,
+            (spv::DIM_1D, true, false) => 4,
+            (spv::DIM_2D, true, false) => 5,
+            (spv::DIM_2D, false, true) => 6,
+            (spv::DIM_2D, true, true) => 7,
             _ => {
                 return Err(CompileError::new(format!(
-                    "unsupported image dim {dim} arrayed={arrayed}"
+                    "unsupported image dim {dim} arrayed={arrayed} ms={ms}"
                 )));
             }
         };

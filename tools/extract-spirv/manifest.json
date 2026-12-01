@@ -90,7 +90,7 @@
     [
       "ImageOperands",
       "IMAGE_OPERANDS",
-      ["Bias", "Lod", "Grad", "ConstOffset"]
+      ["Bias", "Lod", "Grad", "ConstOffset", "Sample"]
     ],
     [
       "Scope",

@@ -187,6 +187,11 @@ impl LowerCtx<'_> {
                 coords.push(self.ensure_vgpr(blk, l));
                 d::OP_IMAGE_LOAD_MIP
             }
+            spv::IMAGE_OPERANDS_SAMPLE => {
+                let s = self.get_val(blk, values[0])?.as_components()?[0];
+                coords.push(self.ensure_vgpr(blk, s));
+                d::OP_IMAGE_LOAD
+            }
             _ => {
                 return Err(CompileError::new(format!(
                     "image operands {mask:#x} on a fetch are not supported"
@@ -268,10 +273,15 @@ impl LowerCtx<'_> {
             _ => return Err(CompileError::new("OpImageRead operand 0 is not an image")),
         };
         let raw_coords = self.get_val(blk, coord_id)?.as_components()?;
-        let coords: Vec<Val> = raw_coords
+        let mut coords: Vec<Val> = raw_coords
             .into_iter()
             .map(|c| self.ensure_vgpr(blk, c))
             .collect();
+        let (mask, values) = Self::image_operands(inst, 2);
+        if mask & spv::IMAGE_OPERANDS_SAMPLE != 0 {
+            let s = self.get_val(blk, values[0])?.as_components()?[0];
+            coords.push(self.ensure_vgpr(blk, s));
+        }
         let width = self.spv.components(res_ty)?;
         let dmask = ((1u8 << width.min(4)) - 1).max(1);
         let loaded = self.func.emit(
@@ -314,12 +324,17 @@ impl LowerCtx<'_> {
             }) => (rsrc, dim, coherent),
             _ => return Err(CompileError::new("OpImageWrite operand 0 is not an image")),
         };
-        let coords: Vec<Val> = self
+        let mut coords: Vec<Val> = self
             .get_val(blk, coord_id)?
             .as_components()?
             .into_iter()
             .map(|c| self.ensure_vgpr(blk, c))
             .collect();
+        let (mask, values) = Self::image_operands(inst, 3);
+        if mask & spv::IMAGE_OPERANDS_SAMPLE != 0 {
+            let s = self.get_val(blk, values[0])?.as_components()?[0];
+            coords.push(self.ensure_vgpr(blk, s));
+        }
         let comps: Vec<Val> = self
             .get_val(blk, texel_id)?
             .as_components()?
@@ -355,7 +370,7 @@ impl LowerCtx<'_> {
 fn address_count(dim: u8) -> usize {
     match dim {
         0 => 1,
-        1 | 4 => 2,
+        1 | 4 | 6 => 2,
         _ => 3,
     }
 }

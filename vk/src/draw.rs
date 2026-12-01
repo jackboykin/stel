@@ -1051,6 +1051,7 @@ mod tests {
 
     fn target() -> ColorTarget {
         ColorTarget {
+            samples: 1,
             format: ColorEncoding {
                 format: COLOR_8_8_8_8,
                 number: NUMBER_UNORM,
@@ -1198,6 +1199,7 @@ mod tests {
     fn depth_stencil_bias_and_blend_match_radvs_gfx12_rules() {
         let mut st = state(rect(0, 0, 50, 50));
         st.rendering.as_mut().unwrap().depth = Some(DepthTarget {
+            samples: 1,
             format: e::Z_32_FLOAT,
             stencil: true,
             width: 100,

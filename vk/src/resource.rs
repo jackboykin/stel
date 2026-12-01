@@ -61,6 +61,7 @@ impl Image {
             return None;
         }
         Some(ColorTarget {
+            samples: 1,
             format,
             tiling: s.tiling,
             pitch: self.layout.custom_pitch(),
@@ -119,6 +120,7 @@ impl Image {
             return None;
         }
         Some(DepthTarget {
+            samples: 1,
             format: self.depth.unwrap_or(Z_INVALID),
             stencil: self.stencil.is_some(),
             width: self.width,

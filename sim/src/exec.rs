@@ -11,7 +11,8 @@ use alloc::{format, vec};
 use core::cell::Cell;
 
 use stel_compiler::gfx12::decode::{
-    self, DIM_2D, DIM_2D_ARRAY, Dst, EXEC_LO, Inst, NULL, Op, Src, Unit, VCC_LO,
+    self, DIM_2D, DIM_2D_ARRAY, DIM_2D_MSAA, DIM_2D_MSAA_ARRAY, Dst, EXEC_LO, Inst, NULL, Op, Src,
+    Unit, VCC_LO,
 };
 
 use crate::SimError;
@@ -172,8 +173,11 @@ fn check_supported(i: &Inst, pc: usize) -> Result<(), SimError> {
             ("a16", m.a16),
             ("dmask 0", m.dmask == 0),
             (
-                "a dim other than 2d or 2d array",
-                m.dim != DIM_2D && m.dim != DIM_2D_ARRAY,
+                "a dim other than 2d, 2d array, 2d msaa or 2d msaa array",
+                !matches!(
+                    m.dim,
+                    DIM_2D | DIM_2D_ARRAY | DIM_2D_MSAA | DIM_2D_MSAA_ARRAY
+                ),
             ),
         ];
         if let Some((what, _)) = checks.into_iter().find(|x| x.1) {
@@ -725,7 +729,11 @@ impl Wave {
         if approx && !env.approx.contains(&i.op.name()) {
             env.approx.push(i.op.name());
         }
-        let coords = 2 + usize::from(g.dim == DIM_2D_ARRAY);
+        let coords = match g.dim {
+            DIM_2D => 2,
+            DIM_2D_ARRAY | DIM_2D_MSAA => 3,
+            _ => 4,
+        };
         let enabled = || (0..4).filter(move |c| g.dmask >> c & 1 != 0);
         let mut bytes = [0u8; 16];
         let bytes = &mut bytes[..t.texel_bytes()];
@@ -737,16 +745,23 @@ impl Wave {
                 }
                 continue;
             }
-            let mut a = [0u32; 3];
+            let mut a = [0u32; 4];
             for (k, v) in a.iter_mut().enumerate().take(coords) {
                 *v = self.v(usize::from(g.addr[k]), lane)?;
             }
             let c = match samp {
                 Some(s) => {
-                    image::sample(&t, s, a.map(f32::from_bits), |va, b| env.mem.read(va, b))?
+                    image::sample(&t, s, [a[0], a[1], a[2]].map(f32::from_bits), |va, b| {
+                        env.mem.read(va, b)
+                    })?
                 }
                 None => {
-                    let at = t.texel(a[0], a[1], a[2])?;
+                    let (l, s) = match g.dim {
+                        DIM_2D_MSAA => (0, a[2]),
+                        DIM_2D_MSAA_ARRAY => (a[2], a[3]),
+                        _ => (a[2], 0),
+                    };
+                    let at = t.texel(a[0], a[1], l, s)?;
                     if i.op == Op::ImageStore {
                         let mut c = [0u32; 4];
                         for (k, ch) in enabled().enumerate() {

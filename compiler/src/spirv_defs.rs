@@ -244,6 +244,7 @@ pub const IMAGE_OPERANDS_BIAS: u32 = 1;
 pub const IMAGE_OPERANDS_LOD: u32 = 2;
 pub const IMAGE_OPERANDS_GRAD: u32 = 4;
 pub const IMAGE_OPERANDS_CONSTOFFSET: u32 = 8;
+pub const IMAGE_OPERANDS_SAMPLE: u32 = 64;
 pub const SCOPE_DEVICE: u32 = 1;
 pub const SCOPE_WORKGROUP: u32 = 2;
 pub const SCOPE_SUBGROUP: u32 = 3;

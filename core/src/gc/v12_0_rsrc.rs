@@ -167,6 +167,7 @@ pub struct ImageView {
     pub dim: u32,
     pub width: u32,
     pub height: u32,
+    pub samples: u32,
     pub levels: u32,
     pub base_level: u32,
     pub last_level: u32,
@@ -181,13 +182,18 @@ pub struct ImageView {
 }
 
 /// An image descriptor, as `ac_build_gfx12_texture_descriptor` and
-/// `ac_set_mutable_tex_desc_fields` build it for a single-sample view with
-/// no dcc, no minimum lod and no tile swizzle.
+/// `ac_set_mutable_tex_desc_fields` build it with no dcc, no minimum lod
+/// and no tile swizzle.
 pub fn image(v: &ImageView) -> [u32; SQ_IMG_RSRC_DWORDS] {
+    let msaa = v.samples > 1;
+    let log_samples = v.samples.max(1).ilog2();
+    let max_mip = if msaa { log_samples } else { v.levels - 1 };
+    let base_level = if msaa { 0 } else { v.base_level };
+    let last_level = if msaa { log_samples } else { v.last_level };
     let mut w1 = field_set(0, d::SQ_IMG_RSRC_WORD1_BASE_ADDRESS_HI, (v.va >> 40) as u32);
-    w1 = field_set(w1, d::SQ_IMG_RSRC_WORD1_MAX_MIP, v.levels - 1);
+    w1 = field_set(w1, d::SQ_IMG_RSRC_WORD1_MAX_MIP, max_mip);
     w1 = field_set(w1, d::SQ_IMG_RSRC_WORD1_FORMAT, v.format);
-    w1 = field_set(w1, d::SQ_IMG_RSRC_WORD1_BASE_LEVEL, v.base_level);
+    w1 = field_set(w1, d::SQ_IMG_RSRC_WORD1_BASE_LEVEL, base_level);
     w1 = field_set(w1, d::SQ_IMG_RSRC_WORD1_WIDTH_LO, v.width - 1);
     let mut w2 = field_set(0, d::SQ_IMG_RSRC_WORD2_WIDTH_HI, (v.width - 1) >> 2);
     w2 = field_set(w2, d::SQ_IMG_RSRC_WORD2_HEIGHT, v.height - 1);
@@ -205,7 +211,7 @@ pub fn image(v: &ImageView) -> [u32; SQ_IMG_RSRC_DWORDS] {
         Tiling::Linear => ADDR3_LINEAR,
         Tiling::Swizzle64K2d => ADDR3_64KB_2D,
     };
-    w3 = field_set(w3, d::SQ_IMG_RSRC_WORD3_LAST_LEVEL, v.last_level);
+    w3 = field_set(w3, d::SQ_IMG_RSRC_WORD3_LAST_LEVEL, last_level);
     w3 = field_set(w3, d::SQ_IMG_RSRC_WORD3_SW_MODE, sw_mode);
     w3 = field_set(w3, d::SQ_IMG_RSRC_WORD3_BC_SWIZZLE, v.border_swizzle);
     w3 = field_set(w3, d::SQ_IMG_RSRC_WORD3_TYPE, v.dim);

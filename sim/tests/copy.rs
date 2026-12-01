@@ -99,6 +99,7 @@ impl Img {
             dim,
             width: self.w,
             height: self.h,
+            samples: 1,
             levels: 1,
             base_level: 0,
             last_level: 0,
@@ -147,6 +148,20 @@ fn shader(name: &str) -> ComputeShader {
                 binding(1, BindingKind::SingleSlot),
             ],
             44,
+        ),
+        "resolve_float" => (
+            vec![
+                binding(0, BindingKind::SingleSlot),
+                binding(1, BindingKind::SingleSlot),
+            ],
+            40,
+        ),
+        "resolve_raw" => (
+            vec![
+                binding(0, BindingKind::SingleSlot),
+                binding(1, BindingKind::SingleSlot),
+            ],
+            32,
         ),
         _ => (
             vec![
@@ -576,4 +591,104 @@ fn a_linear_blit_weighs_the_four_nearest_texels() {
         }
     }
     assert_eq!(out.approximate, ["image_sample_lz"]);
+}
+
+#[test]
+fn resolve_averages_samples_and_raw_keeps_sample_zero() {
+    let (w, h, layers, samples) = (4u32, 3u32, 2u32, 4u32);
+    let mut ms_bytes = vec![0u8; (w * h * layers * samples) as usize * 4];
+    for l in 0..layers {
+        for y in 0..h {
+            for x in 0..w {
+                for s in 0..samples {
+                    let k = (((l * h + y) * w + x) * samples + s) as usize * 4;
+                    let base = ((l * 16 + y * 4 + x) * 4) as u8;
+                    ms_bytes[k..k + 4].copy_from_slice(&[
+                        base.wrapping_add((s * 12) as u8),
+                        (s * 60) as u8,
+                        200u8.saturating_sub((s * 40) as u8),
+                        255,
+                    ]);
+                }
+            }
+        }
+    }
+    let ms_view = |f: Format| Image {
+        set: 0,
+        binding: 0,
+        element: 0,
+        view: ImageView {
+            va: 0,
+            tiling: Tiling::Swizzle64K2d,
+            format: f.img,
+            swizzle: f.swizzle,
+            border_swizzle: border_swizzle(f.swizzle),
+            dim: r::SQ_RSRC_IMG_2D_MSAA_ARRAY,
+            width: w,
+            height: h,
+            samples,
+            levels: 1,
+            base_level: 0,
+            last_level: 0,
+            base_layer: 0,
+            last_layer: layers - 1,
+            uav3d: false,
+            pitch: None,
+        },
+        sampler: None,
+        texels: ms_bytes.clone(),
+    };
+    let dst_float = Img::new(RGBA8_UNORM, w, h, layers, 1);
+    let out = run_compute(
+        &shader("resolve_float"),
+        &Dispatch {
+            groups: [w.div_ceil(8), h.div_ceil(8), layers],
+            push: vec![0, 0, 0, 0, w, h, 0, 0, samples, 0],
+            buffers: Vec::new(),
+            images: vec![ms_view(RGBA8_UNORM), dst_float.bind(1, None)],
+            max_steps: 100_000,
+        },
+    )
+    .unwrap();
+    let got = &out.images[1];
+    for (x, y, l) in dst_float.each() {
+        let mut sum = [0u32; 4];
+        for s in 0..samples {
+            let k = (((l * h + y) * w + x) * samples + s) as usize * 4;
+            for c in 0..4 {
+                sum[c] += u32::from(ms_bytes[k + c]);
+            }
+        }
+        let want: [u8; 4] = sum.map(|v| ((v as f32 / samples as f32).round()) as u8);
+        let at = dst_float.at(x, y, l);
+        for c in 0..4 {
+            let diff = got[at + c].abs_diff(want[c]);
+            assert!(
+                diff <= 1,
+                "({x},{y},{l})[{c}]: got {} want {}",
+                got[at + c],
+                want[c]
+            );
+        }
+    }
+
+    let r32 = raw(4);
+    let dst_raw = Img::new(r32, w, h, layers, 2);
+    let out = run_compute(
+        &shader("resolve_raw"),
+        &Dispatch {
+            groups: [w.div_ceil(8), h.div_ceil(8), layers],
+            push: vec![0, 0, 0, 0, w, h, 0, 0],
+            buffers: Vec::new(),
+            images: vec![ms_view(r32), dst_raw.bind(1, None)],
+            max_steps: 100_000,
+        },
+    )
+    .unwrap();
+    let got = &out.images[1];
+    for (x, y, l) in dst_raw.each() {
+        let s0 = (((l * h + y) * w + x) * samples) as usize * 4;
+        let at = dst_raw.at(x, y, l);
+        assert_eq!(&got[at..at + 4], &ms_bytes[s0..s0 + 4]);
+    }
 }

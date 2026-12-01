@@ -38,6 +38,7 @@ pub struct ColorTarget {
     pub pitch: Option<u32>,
     pub width: u32,
     pub height: u32,
+    pub samples: u32,
     pub levels: u32,
     pub layers: u32,
     pub level: u32,
@@ -130,13 +131,28 @@ pub fn color_target(t: &ColorTarget, i: usize) -> [(Reg, u32); 9] {
         ADDR_RSRC_TEX_2D,
     );
     attrib3 = field_set(attrib3, r::CB_COLOR0_ATTRIB3_COLOR_SW_MODE, sw_mode);
+    let max_comp = match t.samples {
+        8.. => 3,
+        4.. => 2,
+        _ => 0,
+    };
     let mut fdcc = field_set(0, r::CB_COLOR0_FDCC_CONTROL_MAX_UNCOMPRESSED_BLOCK_SIZE, 1);
     fdcc = field_set(
         fdcc,
         r::CB_COLOR0_FDCC_CONTROL_ENABLE_MAX_COMP_FRAG_OVERRIDE,
         1,
     );
-    let attrib = field_set(0, r::CB_COLOR0_ATTRIB_FORCE_DST_ALPHA_1, e.no_alpha as u32);
+    fdcc = field_set(fdcc, r::CB_COLOR0_FDCC_CONTROL_MAX_COMP_FRAGS, max_comp);
+    let mut attrib = field_set(
+        0,
+        r::CB_COLOR0_ATTRIB_NUM_FRAGMENTS,
+        t.samples.max(1).ilog2(),
+    );
+    attrib = field_set(
+        attrib,
+        r::CB_COLOR0_ATTRIB_FORCE_DST_ALPHA_1,
+        e.no_alpha as u32,
+    );
 
     let mut view = field_set(0, r::CB_COLOR0_VIEW_SLICE_START, t.first_layer);
     view = field_set(view, r::CB_COLOR0_VIEW_SLICE_MAX, t.last_layer);

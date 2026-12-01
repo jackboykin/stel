@@ -202,6 +202,7 @@ pub(crate) fn image_view(
             (range.baseArrayLayer, range.baseArrayLayer + layer_count - 1)
         };
         rsrc::image(&rsrc::ImageView {
+            samples: 1,
             va: img.va + start,
             tiling: s.tiling,
             format: f.img,
@@ -636,6 +637,7 @@ mod tests {
         let v = image_view(&img, &info).unwrap();
         let unorm = format(VK_FORMAT_R8G8B8A8_UNORM).unwrap();
         let expect = rsrc::ImageView {
+            samples: 1,
             va: 0x12_3456_0000,
             tiling: Tiling::Swizzle64K2d,
             format: unorm.img,

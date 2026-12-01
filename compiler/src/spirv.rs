@@ -73,6 +73,7 @@ pub enum SpvType {
         sampled_ty: u32,
         dim: u32,
         arrayed: bool,
+        ms: bool,
     },
     SampledImage {
         image: u32,
@@ -588,12 +589,14 @@ impl SpvModule {
                     let sampled_ty = need(ops, 1)?;
                     let dim = need(ops, 2)?;
                     let arrayed = ops.get(4).copied().unwrap_or(0) != 0;
+                    let ms = ops.get(5).copied().unwrap_or(0) != 0;
                     m.types.insert(
                         id,
                         SpvType::Image {
                             sampled_ty,
                             dim,
                             arrayed,
+                            ms,
                         },
                     );
                 }
@@ -1240,10 +1243,12 @@ fn remap_type(t: SpvType, remap: impl Fn(u32) -> u32) -> SpvType {
             sampled_ty,
             dim,
             arrayed,
+            ms,
         } => SpvType::Image {
             sampled_ty: remap(sampled_ty),
             dim,
             arrayed,
+            ms,
         },
         SpvType::SampledImage { image } => SpvType::SampledImage {
             image: remap(image),
