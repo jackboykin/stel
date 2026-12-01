@@ -99,7 +99,11 @@ impl LowerCtx<'_> {
 
     fn image_operands(inst: &SpvInst, at: usize) -> (u32, &[u32]) {
         match inst.operands.get(at) {
-            Some(&mask) => (mask, &inst.operands[at + 1..]),
+            // `Nontemporal` is a hint about caches and carries no operand.
+            Some(&mask) => (
+                mask & !spv::IMAGE_OPERANDS_NONTEMPORAL,
+                &inst.operands[at + 1..],
+            ),
             None => (0, &[]),
         }
     }

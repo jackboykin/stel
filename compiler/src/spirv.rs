@@ -361,6 +361,7 @@ struct RawModule {
     functions: BTreeMap<u32, SpvFunc>,
     spec_ops: Vec<SpvInst>,
     local_size_ids: Vec<(u32, [u32; 3])>,
+    non_semantic: Vec<u32>,
 }
 
 impl SpvModule {
@@ -397,6 +398,7 @@ impl SpvModule {
             functions: BTreeMap::new(),
             spec_ops: Vec::new(),
             local_size_ids: Vec::new(),
+            non_semantic: Vec::new(),
         };
 
         let mut cur_fn: Option<SpvFunc> = None;
@@ -449,11 +451,14 @@ impl SpvModule {
                             CompileError::new(format!("instruction {op} outside basic block"))
                         })?;
                         let inst = decode_fn_inst(op, shape, ops)?;
+                        let ext = op == spv::OPEXTINST || op == spv::OPEXTINSTWITHFORWARDREFSKHR;
+                        let set = inst.operands.first().copied();
+                        if ext && set.is_some_and(|s| m.non_semantic.contains(&s)) {
+                            continue;
+                        }
                         // Only GLSL.std.450 is supported; its extended operands are all ids.
                         // Other sets can carry literal operands, so refuse them rather than guess.
-                        if (op == spv::OPEXTINST || op == spv::OPEXTINSTWITHFORWARDREFSKHR)
-                            && inst.operands.first().copied() != m.glsl_std_450
-                        {
+                        if ext && set != m.glsl_std_450 {
                             return Err(CompileError::new(
                                 "unsupported OpExtInst set (only GLSL.std.450)",
                             ));
@@ -471,6 +476,8 @@ impl SpvModule {
                         let name = decode_string(&ops[1..]);
                         if name == "GLSL.std.450" {
                             m.glsl_std_450 = Some(id);
+                        } else if name.starts_with("NonSemantic.") {
+                            m.non_semantic.push(id);
                         }
                     }
                 }
@@ -489,7 +496,7 @@ impl SpvModule {
                         interface,
                     });
                 }
-                spv::OPEXECUTIONMODE => {
+                spv::OPEXECUTIONMODE | spv::OPEXECUTIONMODEID => {
                     if ops.len() >= 2 {
                         m.exec_modes.entry(ops[0]).or_default().push(ops[1]);
                     }
