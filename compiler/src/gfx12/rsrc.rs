@@ -101,12 +101,13 @@ pub(super) fn compute_resource_limits(workgroup: [u32; 3]) -> u32 {
 }
 
 /// `SPI_SHADER_PGM_RSRC1_GS`, `RSRC2_GS` and `RSRC4_GS` of a wave32 ngg vertex
-/// shader. It uses no lds, and ngg never runs in wgp mode on this generation
-/// (`radv_should_use_wgp_mode`).
+/// shader, which takes `lds_bytes` of lds for its subgroup. Ngg never runs
+/// in wgp mode on this generation (`radv_should_use_wgp_mode`).
 pub(super) fn gs_pgm_rsrc(
     num_vgprs: u32,
     user_sgprs: u32,
     uses_instance_id: bool,
+    lds_bytes: u32,
     exec_size_bytes: usize,
 ) -> [u32; 3] {
     let mut rsrc1 = 0u32;
@@ -134,6 +135,9 @@ pub(super) fn gs_pgm_rsrc(
         d::SPI_SHADER_PGM_RSRC2_GS_ES_VGPR_COMP_CNT,
         uses_instance_id as u32,
     );
+    // Allocated in 1 KiB, counted in 512 bytes (`ac_shader_encode_lds_size`).
+    let lds_blocks = lds_bytes.next_multiple_of(1024) / 512;
+    rsrc2 = field_set(rsrc2, d::SPI_SHADER_PGM_RSRC2_GS_LDS_SIZE, lds_blocks);
 
     let mut rsrc4 = 0u32;
     rsrc4 = field_set(

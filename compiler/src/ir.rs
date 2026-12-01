@@ -632,6 +632,9 @@ pub struct Function {
     pub uses_tgid: [bool; 3],
     pub uses_tidig: [bool; 3],
     pub lds_bytes: u32,
+    /// System SGPRs the program never writes, held from its start to its
+    /// end: a mask over s0..s31.
+    pub kept_sgprs: u32,
 }
 
 impl Function {
@@ -646,6 +649,7 @@ impl Function {
             uses_tgid: [false; 3],
             uses_tidig: [false; 3],
             lds_bytes: 0,
+            kept_sgprs: 0,
         }
     }
 

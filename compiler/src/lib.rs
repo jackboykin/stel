@@ -26,7 +26,7 @@ pub use record::{
     ExportFormat, InterpMode, MAX_COLOR_TARGETS, MAX_COMPUTE_USER_SGPRS, MAX_GRAPHICS_USER_SGPRS,
     MAX_SET_BYTES, MAX_SETS, PipelineLayoutDesc, PixelShader, PixelTail, PixelTailKey,
     PixelUserData, PsInput, PushLoc, SetLayoutDesc, VERTEX_ENTRY_DWORDS, VertexShader,
-    VertexUserData,
+    VertexUserData, XFB_BUFFERS, XFB_TABLE_DWORDS,
 };
 pub use spec::{Spec, SpecEntry};
 
@@ -141,7 +141,7 @@ mod tests {
         chunks.iter().map(|c| u32::from_le_bytes(*c)).collect()
     }
 
-    fn compile_glsl_stage(ext: &str, src: &str) -> Vec<u32> {
+    pub(crate) fn compile_glsl_stage(ext: &str, src: &str) -> Vec<u32> {
         let (glsl, spv) = (scratch(ext), scratch("spv"));
         std::fs::write(&glsl, src).unwrap();
         run(Command::new("glslangValidator")
@@ -177,7 +177,7 @@ mod tests {
         words(&bytes)
     }
 
-    fn disassemble_gfx12(dwords: &[u32]) -> String {
+    pub(crate) fn disassemble_gfx12(dwords: &[u32]) -> String {
         let (asm, obj) = (scratch("s"), scratch("o"));
         let longs: String = dwords
             .iter()

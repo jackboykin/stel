@@ -18,6 +18,23 @@ pub const MAX_COLOR_TARGETS: usize = 8;
 /// than per vertex (7).
 pub const VERTEX_ENTRY_DWORDS: usize = 8;
 
+/// Transform feedback buffers a vertex shader may write.
+pub const XFB_BUFFERS: usize = 4;
+
+/// Dwords of the transform feedback table the driver uploads for a draw:
+/// buffer `b`'s raw buffer descriptor at `4b..4b + 4`, its byte count what
+/// binding `b` holds, and 0 when nothing is bound there or transform
+/// feedback is not active; the state block's 64-bit address at 16; the
+/// vertices a primitive of the draw has (1, 2 or 3) at 18; zero at 19.
+///
+/// The state block is 48 bytes, 64-byte aligned: `{ ordered_id: u32,
+/// claimed: u32 }` for each buffer, `claimed` the bytes subgroups have
+/// claimed in it, then each buffer's written end, the offset past the last
+/// vertex written. The driver zeroes it and resets `GE_GS_ORDERED_ID_BASE`
+/// when transform feedback begins, sets both counts of a resumed buffer
+/// from its counter, and hands the written end to the counter at the end.
+pub const XFB_TABLE_DWORDS: usize = 20;
+
 /// One descriptor slot in bytes: the largest descriptor the hardware has, an
 /// image's, so a layout does not change as descriptor kinds are added.
 pub const DESCRIPTOR_SLOT_BYTES: u32 = 32;
@@ -134,6 +151,10 @@ pub struct VertexUserData {
     pub base_vertex: u8,
     pub base_instance: Option<u8>,
     pub view_index: Option<u8>,
+    /// First of the two user SGPRs holding the transform feedback table's
+    /// address ([`XFB_TABLE_DWORDS`]), allocated when the entry point has the
+    /// `Xfb` execution mode and captures any output.
+    pub xfb: Option<u8>,
     pub count: u8,
 }
 
@@ -148,6 +169,10 @@ pub struct VertexShader {
     /// Sorted SPIR-V varying output locations exported to the attribute ring;
     /// `outputs[slot]` is stored at attribute ring offset `slot * 16`.
     pub outputs: Vec<u8>,
+    /// The most vertices, and the most primitives, a subgroup may hold:
+    /// 128, unless the lds transform feedback takes for each vertex allows
+    /// fewer. `GE_CNTL` and `GE_MAX_OUTPUT_PER_SUBGROUP` are set from it.
+    pub subgroup_verts: u32,
     pub num_sgprs: u32,
     pub num_vgprs: u32,
 }

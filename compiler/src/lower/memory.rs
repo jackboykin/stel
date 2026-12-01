@@ -330,6 +330,9 @@ impl LowerCtx<'_> {
                     Some(spv::BUILTIN_POINTSIZE) => self.vs_psize_slot.ok_or_else(|| {
                         CompileError::new("BuiltIn::PointSize output outside vertex shader")
                     })?,
+                    Some(spv::BUILTIN_CLIPDISTANCE) => self.vs_clip_slot.ok_or_else(|| {
+                        CompileError::new("gl_ClipDistance is kept only to be captured")
+                    })?,
                     other => {
                         return Err(CompileError::new(format!(
                             "unsupported gl_PerVertex member builtin {other:?}"
@@ -341,7 +344,7 @@ impl LowerCtx<'_> {
                         CompileError::new("dynamic component index on gl_Position unsupported")
                     })?;
                     let elem = match self.spv.ty(field_ty) {
-                        Some(&SpvType::Vector { elem, .. }) => elem,
+                        Some(&(SpvType::Vector { elem, .. } | SpvType::Array { elem, .. })) => elem,
                         _ => field_ty,
                     };
                     return Ok(Ptr::LocalVar {

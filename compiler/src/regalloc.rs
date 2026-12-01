@@ -135,6 +135,9 @@ pub fn allocate(func: &Function) -> Result<RegAlloc, CompileError> {
         }
     }
 
+    for r in (0..32u8).filter(|r| func.kept_sgprs >> r & 1 != 0) {
+        fixed_sgprs.push((0, usize::MAX, r, 1));
+    }
     let max_sgpr = linear_scan(
         &mut sgpr_intervals,
         &fixed_sgprs,

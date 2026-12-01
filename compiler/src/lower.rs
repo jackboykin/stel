@@ -23,6 +23,7 @@ mod pixel;
 mod ssa;
 mod stage;
 mod vertex;
+mod xfb;
 
 pub use pixel::lower_pixel;
 pub use stage::lower_compute;
@@ -115,6 +116,7 @@ pub struct LoweredVertex {
     pub inputs: u32,
     pub outputs: Vec<u8>,
     pub uses_instance_id: bool,
+    pub subgroup_verts: u32,
 }
 
 pub struct LoweredPixel {
@@ -350,6 +352,8 @@ struct LowerCtx<'a> {
     vs_instance_index: Option<Val>,
     vs_pos_slot: Option<usize>,
     vs_psize_slot: Option<usize>,
+    /// Where `gl_ClipDistance` is kept, when it is captured.
+    vs_clip_slot: Option<usize>,
     ps_frag_coord: Option<[Val; 4]>,
     ps_front_face: Option<Val>,
     view_index: Option<Val>,
@@ -413,6 +417,7 @@ impl<'a> LowerCtx<'a> {
             vs_instance_index: None,
             vs_pos_slot: None,
             vs_psize_slot: None,
+            vs_clip_slot: None,
             ps_frag_coord: None,
             ps_front_face: None,
             view_index: None,

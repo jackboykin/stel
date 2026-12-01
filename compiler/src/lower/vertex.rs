@@ -2,6 +2,7 @@ use alloc::vec::Vec;
 use alloc::{format, vec};
 
 use super::stage::{UserSgprs, entry_point};
+use super::xfb::{Capture, Source, Wave};
 use super::{LowerCtx, LoweredVal, LoweredVertex, Ptr, analyze, reach, spv_scalar_count};
 use crate::gfx12::encode::{EXP_POS0, EXP_PRIM};
 use crate::ir::{Bank, BinOp, BlockId, CmpOp, Function, Op, Term, Val, ValInfo};
@@ -16,9 +17,10 @@ pub fn lower_vertex(
     entry_name: &str,
     layout: &PipelineLayoutDesc,
 ) -> Result<LoweredVertex, CompileError> {
-    let (_, spv_fn) = entry_point(spv, spv::EXEC_MODEL_VERTEX, "vertex", entry_name)?;
+    let (ep, spv_fn) = entry_point(spv, spv::EXEC_MODEL_VERTEX, "vertex", entry_name)?;
     let analysis = analyze(spv, reach(spv, spv_fn)?)?;
     let referenced_ids = &analysis.referenced;
+    let capture = Capture::parse(spv, ep.func_id, referenced_ids)?;
 
     let mut sgprs = UserSgprs::default();
     let mut uses_instance_index = false;
@@ -92,6 +94,7 @@ pub fn lower_vertex(
     let base_vertex = sgprs.take(1);
     let base_instance = uses_instance_id.then(|| sgprs.take(1));
     let view_index = uses_view_index.then(|| sgprs.take(1));
+    let xfb = (!capture.dwords.is_empty()).then(|| sgprs.take_va());
     let push = sgprs.push(
         layout.push_bytes,
         MAX_GRAPHICS_USER_SGPRS,
@@ -106,6 +109,7 @@ pub fn lower_vertex(
         base_vertex,
         base_instance,
         view_index,
+        xfb,
         count: sgprs.next,
     };
 
@@ -113,6 +117,7 @@ pub fn lower_vertex(
     let min_sgprs = 8 + ud.count as u32;
     let min_vgprs = if uses_instance_id { 5 } else { 4 };
     let mut func = Function::new(8, min_sgprs, min_vgprs);
+    func.lds_bytes = capture.lds_bytes();
 
     let mut ctx = LowerCtx::new(
         spv,
@@ -123,7 +128,7 @@ pub fn lower_vertex(
         Vec::new(),
         ud.push,
     );
-    ctx.lower_vertex_entry(&ud, &input_locs, &output_locs)?;
+    ctx.lower_vertex_entry(&ud, &input_locs, &output_locs, &capture)?;
 
     Ok(LoweredVertex {
         func,
@@ -131,6 +136,7 @@ pub fn lower_vertex(
         inputs: inputs_mask,
         outputs,
         uses_instance_id,
+        subgroup_verts: capture.subgroup_verts(),
     })
 }
 
@@ -177,6 +183,7 @@ impl LowerCtx<'_> {
         ud: &VertexUserData,
         input_locs: &[(u8, u32, usize)],
         output_locs: &[(u8, u32, usize)],
+        cap: &Capture,
     ) -> Result<(), CompileError> {
         let entry = self.func.new_block();
         self.entry_blk = entry;
@@ -269,6 +276,9 @@ impl LowerCtx<'_> {
         let all = self.emit_const_s(entry, u32::MAX);
         self.func.emit_void(entry, Op::ExecSet(all));
         let lane = self.func.emit(entry, ValInfo::V1, Op::LaneId);
+        let feed = ud
+            .xfb
+            .map(|table| self.load_feed(entry, cap, table, merged_info, lane));
         let num_es = self.func.emit(
             entry,
             ValInfo::S1,
@@ -282,12 +292,6 @@ impl LowerCtx<'_> {
             .func
             .emit(entry, ValInfo::VCC, Op::Cmp(CmpOp::LtU32, lane, num_es));
         let wave_exec = self.func.emit(entry, ValInfo::S1, Op::ExecSaveAnd(is_es));
-        self.func.blocks[entry.0].term = Term::CondBranchExecZ {
-            if_zero: prim_check_blk,
-            if_nonzero: es_setup_blk,
-        };
-        self.add_ir_pred(prim_check_blk, entry);
-        self.add_ir_pred(es_setup_blk, entry);
         self.sealed.insert(entry);
 
         let vtx_idx = self.func.emit(
@@ -336,6 +340,16 @@ impl LowerCtx<'_> {
         self.vs_pos_slot = Some(pos_slot);
         let psize_slot = self.alloc_local_var(es_setup_blk, Bank::Vgpr, 1, Some(1.0f32.to_bits()));
         self.vs_psize_slot = Some(psize_slot);
+        let clip = cap.dwords.iter().filter_map(|d| match d.from {
+            Source::Builtin {
+                builtin: spv::BUILTIN_CLIPDISTANCE,
+                comp,
+            } => Some(comp as usize + 1),
+            _ => None,
+        });
+        if let Some(n) = clip.max() {
+            self.vs_clip_slot = Some(self.alloc_local_var(es_setup_blk, Bank::Vgpr, n, Some(0)));
+        }
 
         let mut out_slots: Vec<(usize, usize)> = Vec::with_capacity(output_locs.len());
         for &(_loc, gid, comps) in output_locs {
@@ -388,6 +402,24 @@ impl LowerCtx<'_> {
 
         self.lower_body_after(es_setup_blk)?;
 
+        let after_es = match &feed {
+            Some(feed) => {
+                let wave = Wave {
+                    all: wave_exec,
+                    lane,
+                    prim: prim_v0,
+                };
+                self.capture(cap, feed, &wave, prim_check_blk)?
+            }
+            None => prim_check_blk,
+        };
+        self.func.blocks[entry.0].term = Term::CondBranchExecZ {
+            if_zero: after_es,
+            if_nonzero: es_setup_blk,
+        };
+        self.add_ir_pred(after_es, entry);
+        self.add_ir_pred(es_setup_blk, entry);
+
         let exit = self.exit_blk;
         let px = self.read_var(exit, pos_slot, 0);
         let py = self.read_var(exit, pos_slot, 1);
@@ -402,6 +434,11 @@ impl LowerCtx<'_> {
                 done: true,
             },
         );
+
+        if let Some(feed) = &feed {
+            let vals = self.captured(exit, cap, output_locs, &out_slots)?;
+            self.store_vertex(exit, cap, feed, &vals);
+        }
 
         if let (Some(ar_rsrc), Some(raw_attr_off)) = (attr_ring_rsrc, gs_attr_off)
             && !out_slots.is_empty()
@@ -442,7 +479,7 @@ impl LowerCtx<'_> {
             );
             let zero_s = self.emit_const_s(exit, 0);
             let zero_v = self.ensure_vgpr(exit, zero_s);
-            for (param_idx, (slot, comps)) in out_slots.into_iter().enumerate() {
+            for (param_idx, &(slot, comps)) in out_slots.iter().enumerate() {
                 let mut vec4 = Vec::with_capacity(4);
                 for c in 0..4 {
                     if c < comps {
@@ -466,8 +503,8 @@ impl LowerCtx<'_> {
                 );
             }
         }
-        self.func.blocks[exit.0].term = Term::Branch(prim_check_blk);
-        self.add_ir_pred(prim_check_blk, exit);
+        self.func.blocks[exit.0].term = Term::Branch(after_es);
+        self.add_ir_pred(after_es, exit);
         self.sealed.insert(prim_check_blk);
 
         self.func.emit_void(prim_check_blk, Op::ExecSet(wave_exec));
@@ -507,5 +544,42 @@ impl LowerCtx<'_> {
         self.sealed.insert(end_blk);
         self.finish_layout();
         Ok(())
+    }
+
+    /// The values of the dwords `cap` takes, as the shader leaves them at
+    /// `exit`.
+    fn captured(
+        &mut self,
+        exit: BlockId,
+        cap: &Capture,
+        output_locs: &[(u8, u32, usize)],
+        out_slots: &[(usize, usize)],
+    ) -> Result<Vec<Val>, CompileError> {
+        let mut vals = Vec::with_capacity(cap.dwords.len());
+        for d in &cap.dwords {
+            let (slot, comp) = match d.from {
+                Source::Var { var, comp } => {
+                    let at = output_locs.iter().position(|&(_, gid, _)| gid == var);
+                    let at = at.ok_or_else(|| {
+                        CompileError::new(format!("captured output {var} has no location"))
+                    })?;
+                    (out_slots[at].0, comp)
+                }
+                Source::Builtin { builtin, comp } => {
+                    let slot = match builtin {
+                        spv::BUILTIN_POSITION => self.vs_pos_slot,
+                        spv::BUILTIN_POINTSIZE => self.vs_psize_slot,
+                        spv::BUILTIN_CLIPDISTANCE => self.vs_clip_slot,
+                        _ => None,
+                    };
+                    let slot = slot.ok_or_else(|| {
+                        CompileError::new(format!("captured built-in {builtin} is not kept"))
+                    })?;
+                    (slot, comp)
+                }
+            };
+            vals.push(self.read_var(exit, slot, comp as usize));
+        }
+        Ok(vals)
     }
 }

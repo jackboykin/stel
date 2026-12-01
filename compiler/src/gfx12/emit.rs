@@ -86,7 +86,13 @@ pub fn emit_compute(lc: &LoweredCompute, ra: &RegAlloc) -> Result<ComputeShader,
 pub fn emit_vertex(lv: &LoweredVertex, ra: &RegAlloc) -> Result<VertexShader, CompileError> {
     let (code, exec_size, num_sgprs, num_vgprs) = emit_raw(&lv.func, ra)?;
     let user_sgprs = lv.user_data.count as u32;
-    let rsrc = gs_pgm_rsrc(num_vgprs, user_sgprs, lv.uses_instance_id, exec_size);
+    let rsrc = gs_pgm_rsrc(
+        num_vgprs,
+        user_sgprs,
+        lv.uses_instance_id,
+        lv.func.lds_bytes,
+        exec_size,
+    );
     Ok(VertexShader {
         code,
         exec_size,
@@ -94,6 +100,7 @@ pub fn emit_vertex(lv: &LoweredVertex, ra: &RegAlloc) -> Result<VertexShader, Co
         user_data: lv.user_data,
         inputs: lv.inputs,
         outputs: lv.outputs.clone(),
+        subgroup_verts: lv.subgroup_verts,
         num_sgprs,
         num_vgprs,
     })
