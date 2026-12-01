@@ -267,6 +267,7 @@ pub const BUILTIN_CULLDISTANCE: u32 = 4;
 pub const DIM_1D: u32 = 0;
 pub const DIM_2D: u32 = 1;
 pub const DIM_3D: u32 = 2;
+pub const DIM_CUBE: u32 = 3;
 pub const DIM_BUFFER: u32 = 5;
 pub const IMAGE_OPERANDS_BIAS: u32 = 1;
 pub const IMAGE_OPERANDS_LOD: u32 = 2;

@@ -92,7 +92,7 @@
     [
       "Dim",
       "DIM",
-      ["1D", "2D", "3D", "Buffer"]
+      ["1D", "2D", "3D", "Cube", "Buffer"]
     ],
     [
       "ImageOperands",

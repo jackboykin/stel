@@ -150,6 +150,7 @@ impl LowerCtx<'_> {
             (spv::DIM_1D, false, false) => 0,
             (spv::DIM_2D, false, false) => 1,
             (spv::DIM_3D, false, false) => 2,
+            (spv::DIM_CUBE, false, false) => super::image::CUBE,
             (spv::DIM_1D, true, false) => 4,
             (spv::DIM_2D, true, false) => 5,
             (spv::DIM_2D, false, true) => 6,
