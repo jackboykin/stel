@@ -135,8 +135,9 @@ mod tests {
     use super::*;
     use crate::vk_defs::{
         VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_FORMAT_B8G8R8A8_SRGB,
-        VK_FORMAT_B10G11R11_UFLOAT_PACK32, VK_FORMAT_R5G6B5_UNORM_PACK16, VK_FORMAT_R8_SNORM,
-        VK_FORMAT_R16G16_SINT, VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R32G32B32A32_UINT,
+        VK_FORMAT_B10G11R11_UFLOAT_PACK32, VK_FORMAT_D16_UNORM, VK_FORMAT_D32_SFLOAT,
+        VK_FORMAT_R5G6B5_UNORM_PACK16, VK_FORMAT_R8_SNORM, VK_FORMAT_R16G16_SINT,
+        VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R32G32B32A32_UINT, VK_FORMAT_S8_UINT,
     };
 
     fn floats(v: [f32; 4]) -> [u32; 4] {
@@ -163,6 +164,18 @@ mod tests {
         assert_eq!(
             texel(VK_FORMAT_R8_SNORM, floats([-3.0; 4])),
             Some([0x81, 0, 0, 0])
+        );
+        assert_eq!(
+            texel(VK_FORMAT_D16_UNORM, [0.5f32.to_bits(), 0, 0, 0]),
+            Some([0x8000, 0, 0, 0])
+        );
+        assert_eq!(
+            texel(VK_FORMAT_D32_SFLOAT, [0.25f32.to_bits(), 0, 0, 0]),
+            Some([0.25f32.to_bits(), 0, 0, 0])
+        );
+        assert_eq!(
+            texel(VK_FORMAT_S8_UINT, [0, 0x1ab, 0, 0]),
+            Some([0xab, 0, 0, 0])
         );
     }
 

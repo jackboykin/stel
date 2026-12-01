@@ -21,14 +21,14 @@ use super::vk_defs::{
     VK_COMPARE_OP_ALWAYS, VK_ERROR_FEATURE_NOT_PRESENT, VK_ERROR_FORMAT_NOT_SUPPORTED,
     VK_ERROR_UNKNOWN, VK_FILTER_LINEAR, VK_FILTER_NEAREST, VK_FORMAT_R8_UINT, VK_FORMAT_R16_UINT,
     VK_FORMAT_R32_UINT, VK_FORMAT_R32G32_UINT, VK_FORMAT_R32G32B32A32_UINT,
-    VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_VIEW_TYPE_2D_ARRAY,
-    VK_REMAINING_ARRAY_LAYERS, VK_REMAINING_MIP_LEVELS, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-    VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE, VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-    VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, VkBuffer, VkBufferImageCopy, VkClearAttachment,
-    VkClearColorValue, VkClearDepthStencilValue, VkClearRect, VkCommandBuffer, VkFilter, VkFormat,
-    VkImage, VkImageBlit, VkImageCopy, VkImageLayout, VkImageResolve, VkImageSubresourceLayers,
-    VkImageSubresourceRange, VkImageViewCreateInfo, VkRect2D, VkResult, VkSamplerCreateInfo,
-    VkViewport,
+    VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT,
+    VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_REMAINING_ARRAY_LAYERS, VK_REMAINING_MIP_LEVELS,
+    VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE,
+    VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, VkBuffer,
+    VkBufferImageCopy, VkClearAttachment, VkClearColorValue, VkClearDepthStencilValue, VkClearRect,
+    VkCommandBuffer, VkFilter, VkFormat, VkImage, VkImageAspectFlags, VkImageBlit, VkImageCopy,
+    VkImageLayout, VkImageResolve, VkImageSubresourceLayers, VkImageSubresourceRange,
+    VkImageViewCreateInfo, VkRect2D, VkResult, VkSamplerCreateInfo, VkViewport,
 };
 
 #[derive(Clone, Copy, Default)]
@@ -732,6 +732,39 @@ pub(crate) unsafe extern "system" fn cmd_resolve_image(
     unsafe { cb(h) }.fail(VK_ERROR_FEATURE_NOT_PRESENT, "resolves");
 }
 
+fn clear_plane(
+    c: &mut CommandBuffer,
+    img: &Image,
+    image: VkImage,
+    aspect: VkImageAspectFlags,
+    range: &VkImageSubresourceRange,
+    words: [u32; 4],
+) -> Result<(), Refusal> {
+    let s = img.plane(aspect).1.surface;
+    let format =
+        raw(s.bpe).ok_or((VK_ERROR_FORMAT_NOT_SUPPORTED, "no clear for the texel size"))?;
+    let texel = texel(img.aspect_format(aspect), words)
+        .ok_or((VK_ERROR_FORMAT_NOT_SUPPORTED, "clearing an unknown format"))?;
+    let levels = match range.levelCount {
+        VK_REMAINING_MIP_LEVELS => s.levels - range.baseMipLevel,
+        l => l,
+    };
+    for level in range.baseMipLevel..range.baseMipLevel + levels {
+        let sub = VkImageSubresourceLayers {
+            aspectMask: aspect,
+            mipLevel: level,
+            baseArrayLayer: range.baseArrayLayer,
+            layerCount: range.layerCount,
+        };
+        let slices = (s.layers >> level).max(1);
+        let (view, first, layers) = region_view(img, image, &sub, (0, slices), format)?;
+        let (w, h) = ((img.width >> level).max(1), (img.height >> level).max(1));
+        let push = [texel[0], texel[1], texel[2], texel[3], w, h, first];
+        dispatch_copy(c, Copy::Fill, &view.storage, &push, [w, h, layers])?;
+    }
+    Ok(())
+}
+
 pub(crate) unsafe extern "system" fn cmd_clear_color_image(
     h: VkCommandBuffer,
     image: VkImage,
@@ -750,43 +783,30 @@ pub(crate) unsafe extern "system" fn cmd_clear_color_image(
             slice(ranges, n),
         )
     };
-    let texel = texel(img.vk_format, words);
     record_regions(c, ranges, |c, range| {
-        let s = img.layout.surface;
-        let format =
-            raw(s.bpe).ok_or((VK_ERROR_FORMAT_NOT_SUPPORTED, "no clear for the texel size"))?;
-        let texel = texel.ok_or((VK_ERROR_FORMAT_NOT_SUPPORTED, "clearing an unknown format"))?;
-        let levels = match range.levelCount {
-            VK_REMAINING_MIP_LEVELS => s.levels - range.baseMipLevel,
-            l => l,
-        };
-        for level in range.baseMipLevel..range.baseMipLevel + levels {
-            let sub = VkImageSubresourceLayers {
-                aspectMask: range.aspectMask,
-                mipLevel: level,
-                baseArrayLayer: range.baseArrayLayer,
-                layerCount: range.layerCount,
-            };
-            let slices = (s.layers >> level).max(1);
-            let (view, first, layers) = region_view(img, image, &sub, (0, slices), format)?;
-            let (w, h) = ((img.width >> level).max(1), (img.height >> level).max(1));
-            let push = [texel[0], texel[1], texel[2], texel[3], w, h, first];
-            dispatch_copy(c, Copy::Fill, &view.storage, &push, [w, h, layers])?;
-        }
-        Ok(())
+        clear_plane(c, img, image, range.aspectMask, range, words)
     });
 }
 
 pub(crate) unsafe extern "system" fn cmd_clear_depth_stencil_image(
     h: VkCommandBuffer,
-    _image: VkImage,
+    image: VkImage,
     _layout: VkImageLayout,
-    _value: *const VkClearDepthStencilValue,
-    _n: u32,
-    _ranges: *const VkImageSubresourceRange,
+    value: *const VkClearDepthStencilValue,
+    n: u32,
+    ranges: *const VkImageSubresourceRange,
 ) {
-    // SAFETY: this driver's command buffer.
-    unsafe { cb(h) }.fail(VK_ERROR_FEATURE_NOT_PRESENT, "clearing a depth image");
+    // SAFETY: this driver's objects; `ranges` holds `n`; valid depth/stencil value.
+    let (c, img, v, ranges) = unsafe { (cb(h), handle::<Image>(image), *value, slice(ranges, n)) };
+    let words = [v.depth.to_bits(), v.stencil, 0, 0];
+    record_regions(c, ranges, |c, range| {
+        for aspect in [VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT] {
+            if range.aspectMask & aspect != 0 {
+                clear_plane(c, img, image, aspect, range, words)?;
+            }
+        }
+        Ok(())
+    });
 }
 
 #[cfg(test)]
