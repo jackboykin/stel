@@ -79,10 +79,10 @@ const LINES: Status = Proven;
 const BORDERS: Status = Proven;
 
 /// Attributes that step per instance by a divisor of their binding's.
-const DIVISOR: Status = Unproven;
+const DIVISOR: Status = Proven;
 
 /// Images with stencil, sampled through either plane.
-pub(crate) const STENCIL_SAMPLED: Status = Unproven;
+pub(crate) const STENCIL_SAMPLED: Status = Proven;
 
 const REST: [Option<Status>; 5] = [Some(Proven), Some(Unproven), None, None, None];
 
