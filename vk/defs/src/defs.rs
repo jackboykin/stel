@@ -61,6 +61,8 @@ pub const VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME: &core::ffi::CStr = c"V
 pub const VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_SPEC_VERSION: u32 = 3;
 pub const VK_KHR_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_vertex_attribute_divisor";
 pub const VK_KHR_VERTEX_ATTRIBUTE_DIVISOR_SPEC_VERSION: u32 = 1;
+pub const VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME: &core::ffi::CStr = c"VK_EXT_transform_feedback";
+pub const VK_EXT_TRANSFORM_FEEDBACK_SPEC_VERSION: u32 = 1;
 pub const VK_KHR_BIND_MEMORY_2_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_bind_memory2";
 pub const VK_KHR_BIND_MEMORY_2_SPEC_VERSION: u32 = 1;
 pub const VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_get_memory_requirements2";
@@ -1062,6 +1064,39 @@ pub struct VkPhysicalDeviceVertexAttributeDivisorFeatures {
     pub vertexAttributeInstanceRateDivisor: u32,
     pub vertexAttributeInstanceRateZeroDivisor: u32,
 }
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPhysicalDeviceTransformFeedbackFeaturesEXT {
+    pub sType: VkStructureType,
+    pub pNext: *mut c_void,
+    pub transformFeedback: u32,
+    pub geometryStreams: u32,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPhysicalDeviceTransformFeedbackPropertiesEXT {
+    pub sType: VkStructureType,
+    pub pNext: *mut c_void,
+    pub maxTransformFeedbackStreams: u32,
+    pub maxTransformFeedbackBuffers: u32,
+    pub maxTransformFeedbackBufferSize: u64,
+    pub maxTransformFeedbackStreamDataSize: u32,
+    pub maxTransformFeedbackBufferDataSize: u32,
+    pub maxTransformFeedbackBufferDataStride: u32,
+    pub transformFeedbackQueries: u32,
+    pub transformFeedbackStreamsLinesTriangles: u32,
+    pub transformFeedbackRasterizationStreamSelect: u32,
+    pub transformFeedbackDraw: u32,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPipelineRasterizationStateStreamCreateInfoEXT {
+    pub sType: VkStructureType,
+    pub pNext: *const c_void,
+    pub flags: VkPipelineRasterizationStateStreamCreateFlagsEXT,
+    pub rasterizationStream: u32,
+}
+pub type VkPipelineRasterizationStateStreamCreateFlagsEXT = u32;
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceCustomBorderColorPropertiesEXT {
@@ -2627,6 +2662,15 @@ pub const VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO: VkS
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES: VkStructureType = 1000525000;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES_EXT: VkStructureType = 1000190000;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES: VkStructureType = 1000190002;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT: VkStructureType = 1000028000;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT: VkStructureType = 1000028001;
+pub const VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_STREAM_CREATE_INFO_EXT: VkStructureType = 1000028002;
+pub const VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT: VkBufferUsageFlagBits = 2048;
+pub const VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_COUNTER_BUFFER_BIT_EXT: VkBufferUsageFlagBits = 4096;
+pub const VK_PIPELINE_STAGE_TRANSFORM_FEEDBACK_BIT_EXT: VkPipelineStageFlagBits = 16777216;
+pub const VK_ACCESS_TRANSFORM_FEEDBACK_WRITE_BIT_EXT: VkAccessFlagBits = 33554432;
+pub const VK_ACCESS_TRANSFORM_FEEDBACK_COUNTER_READ_BIT_EXT: VkAccessFlagBits = 67108864;
+pub const VK_ACCESS_TRANSFORM_FEEDBACK_COUNTER_WRITE_BIT_EXT: VkAccessFlagBits = 134217728;
 pub const VK_LINE_RASTERIZATION_MODE_DEFAULT: VkLineRasterizationMode = 0;
 pub const VK_LINE_RASTERIZATION_MODE_RECTANGULAR: VkLineRasterizationMode = 1;
 pub const VK_LINE_RASTERIZATION_MODE_BRESENHAM: VkLineRasterizationMode = 2;
@@ -3292,6 +3336,12 @@ pub type PFN_vkCmdSetFrontFaceEXT = unsafe extern "system" fn(commandBuffer: VkC
 pub type PFN_vkCmdSetPrimitiveTopologyEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, primitiveTopology: VkPrimitiveTopology);
 pub type PFN_vkCmdSetViewportWithCountEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, viewportCount: u32, pViewports: *const VkViewport);
 pub type PFN_vkCmdSetLineStippleEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, lineStippleFactor: u32, lineStipplePattern: u16);
+pub type PFN_vkCmdBindTransformFeedbackBuffersEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, firstBinding: u32, bindingCount: u32, pBuffers: *const VkBuffer, pOffsets: *const u64, pSizes: *const u64);
+pub type PFN_vkCmdBeginTransformFeedbackEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, firstCounterBuffer: u32, counterBufferCount: u32, pCounterBuffers: *const VkBuffer, pCounterBufferOffsets: *const u64);
+pub type PFN_vkCmdEndTransformFeedbackEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, firstCounterBuffer: u32, counterBufferCount: u32, pCounterBuffers: *const VkBuffer, pCounterBufferOffsets: *const u64);
+pub type PFN_vkCmdBeginQueryIndexedEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, queryPool: VkQueryPool, query: u32, flags: VkQueryControlFlags, index: u32);
+pub type PFN_vkCmdEndQueryIndexedEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, queryPool: VkQueryPool, query: u32, index: u32);
+pub type PFN_vkCmdDrawIndirectByteCountEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, instanceCount: u32, firstInstance: u32, counterBuffer: VkBuffer, counterBufferOffset: u64, counterOffset: u32, vertexStride: u32);
 pub type PFN_vkCmdSetScissorWithCountEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, scissorCount: u32, pScissors: *const VkRect2D);
 pub type PFN_vkCmdBindVertexBuffers2EXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, firstBinding: u32, bindingCount: u32, pBuffers: *const VkBuffer, pOffsets: *const u64, pSizes: *const u64, pStrides: *const u64);
 pub type PFN_vkCmdSetDepthTestEnableEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, depthTestEnable: u32);
@@ -3416,6 +3466,7 @@ pub const REQUIRES: &[Require] = &[
     Require { by: "VK_KHR_swapchain", depends: "", instance: &[], device: &["vkCreateSwapchainKHR", "vkDestroySwapchainKHR", "vkGetSwapchainImagesKHR", "vkAcquireNextImageKHR", "vkQueuePresentKHR"] },
     Require { by: "VK_KHR_swapchain", depends: "VK_VERSION_1_1", instance: &["vkGetPhysicalDevicePresentRectanglesKHR"], device: &["vkGetDeviceGroupPresentCapabilitiesKHR", "vkGetDeviceGroupSurfacePresentModesKHR", "vkAcquireNextImage2KHR"] },
     Require { by: "VK_KHR_wayland_surface", depends: "", instance: &["vkCreateWaylandSurfaceKHR", "vkGetPhysicalDeviceWaylandPresentationSupportKHR"], device: &[] },
+    Require { by: "VK_EXT_transform_feedback", depends: "", instance: &[], device: &["vkCmdBindTransformFeedbackBuffersEXT", "vkCmdBeginTransformFeedbackEXT", "vkCmdEndTransformFeedbackEXT", "vkCmdBeginQueryIndexedEXT", "vkCmdEndQueryIndexedEXT", "vkCmdDrawIndirectByteCountEXT"] },
     Require { by: "VK_KHR_dynamic_rendering", depends: "", instance: &[], device: &["vkCmdBeginRenderingKHR", "vkCmdEndRenderingKHR"] },
     Require { by: "VK_KHR_get_physical_device_properties2", depends: "", instance: &["vkGetPhysicalDeviceFeatures2KHR", "vkGetPhysicalDeviceProperties2KHR", "vkGetPhysicalDeviceFormatProperties2KHR", "vkGetPhysicalDeviceImageFormatProperties2KHR", "vkGetPhysicalDeviceQueueFamilyProperties2KHR", "vkGetPhysicalDeviceMemoryProperties2KHR", "vkGetPhysicalDeviceSparseImageFormatProperties2KHR"], device: &[] },
     Require { by: "VK_KHR_maintenance1", depends: "", instance: &[], device: &["vkTrimCommandPoolKHR"] },
@@ -3441,6 +3492,7 @@ pub const EXTENSION_DEPENDS: &[(&str, &str)] = &[
     ("VK_KHR_surface", ""),
     ("VK_KHR_swapchain", "VK_KHR_surface"),
     ("VK_KHR_wayland_surface", "VK_KHR_surface"),
+    ("VK_EXT_transform_feedback", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_KHR_dynamic_rendering", "((VK_KHR_get_physical_device_properties2,VK_VERSION_1_1)+VK_KHR_depth_stencil_resolve),VK_VERSION_1_2"),
     ("VK_KHR_multiview", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_KHR_get_physical_device_properties2", ""),
@@ -4463,6 +4515,7 @@ pub const MANDATES: &[Mandate] = &[
     Mandate { by: "VK_VERSION_1_4", when: &[], any: &[F::maintenance6] },
     Mandate { by: "VK_VERSION_1_4", when: &[], any: &[F::pipelineRobustness] },
     Mandate { by: "VK_VERSION_1_4", when: &[Term::Feature(F::protectedMemory)], any: &[F::pipelineProtectedAccess] },
+    Mandate { by: "VK_EXT_transform_feedback", when: &[], any: &[F::transformFeedback] },
     Mandate { by: "VK_KHR_dynamic_rendering", when: &[], any: &[F::dynamicRendering] },
     Mandate { by: "VK_KHR_multiview", when: &[], any: &[F::multiview] },
     Mandate { by: "VK_EXT_depth_clip_enable", when: &[], any: &[F::depthClipEnable] },
@@ -5483,6 +5536,29 @@ const _: () = assert!(offset_of!(VkPhysicalDeviceVertexAttributeDivisorFeatures,
 const _: () = assert!(offset_of!(VkPhysicalDeviceVertexAttributeDivisorFeatures, pNext) == 8);
 const _: () = assert!(offset_of!(VkPhysicalDeviceVertexAttributeDivisorFeatures, vertexAttributeInstanceRateDivisor) == 16);
 const _: () = assert!(offset_of!(VkPhysicalDeviceVertexAttributeDivisorFeatures, vertexAttributeInstanceRateZeroDivisor) == 20);
+const _: () = assert!(size_of::<VkPhysicalDeviceTransformFeedbackFeaturesEXT>() == 24);
+const _: () = assert!(offset_of!(VkPhysicalDeviceTransformFeedbackFeaturesEXT, sType) == 0);
+const _: () = assert!(offset_of!(VkPhysicalDeviceTransformFeedbackFeaturesEXT, pNext) == 8);
+const _: () = assert!(offset_of!(VkPhysicalDeviceTransformFeedbackFeaturesEXT, transformFeedback) == 16);
+const _: () = assert!(offset_of!(VkPhysicalDeviceTransformFeedbackFeaturesEXT, geometryStreams) == 20);
+const _: () = assert!(size_of::<VkPhysicalDeviceTransformFeedbackPropertiesEXT>() == 64);
+const _: () = assert!(offset_of!(VkPhysicalDeviceTransformFeedbackPropertiesEXT, sType) == 0);
+const _: () = assert!(offset_of!(VkPhysicalDeviceTransformFeedbackPropertiesEXT, pNext) == 8);
+const _: () = assert!(offset_of!(VkPhysicalDeviceTransformFeedbackPropertiesEXT, maxTransformFeedbackStreams) == 16);
+const _: () = assert!(offset_of!(VkPhysicalDeviceTransformFeedbackPropertiesEXT, maxTransformFeedbackBuffers) == 20);
+const _: () = assert!(offset_of!(VkPhysicalDeviceTransformFeedbackPropertiesEXT, maxTransformFeedbackBufferSize) == 24);
+const _: () = assert!(offset_of!(VkPhysicalDeviceTransformFeedbackPropertiesEXT, maxTransformFeedbackStreamDataSize) == 32);
+const _: () = assert!(offset_of!(VkPhysicalDeviceTransformFeedbackPropertiesEXT, maxTransformFeedbackBufferDataSize) == 36);
+const _: () = assert!(offset_of!(VkPhysicalDeviceTransformFeedbackPropertiesEXT, maxTransformFeedbackBufferDataStride) == 40);
+const _: () = assert!(offset_of!(VkPhysicalDeviceTransformFeedbackPropertiesEXT, transformFeedbackQueries) == 44);
+const _: () = assert!(offset_of!(VkPhysicalDeviceTransformFeedbackPropertiesEXT, transformFeedbackStreamsLinesTriangles) == 48);
+const _: () = assert!(offset_of!(VkPhysicalDeviceTransformFeedbackPropertiesEXT, transformFeedbackRasterizationStreamSelect) == 52);
+const _: () = assert!(offset_of!(VkPhysicalDeviceTransformFeedbackPropertiesEXT, transformFeedbackDraw) == 56);
+const _: () = assert!(size_of::<VkPipelineRasterizationStateStreamCreateInfoEXT>() == 24);
+const _: () = assert!(offset_of!(VkPipelineRasterizationStateStreamCreateInfoEXT, sType) == 0);
+const _: () = assert!(offset_of!(VkPipelineRasterizationStateStreamCreateInfoEXT, pNext) == 8);
+const _: () = assert!(offset_of!(VkPipelineRasterizationStateStreamCreateInfoEXT, flags) == 16);
+const _: () = assert!(offset_of!(VkPipelineRasterizationStateStreamCreateInfoEXT, rasterizationStream) == 20);
 const _: () = assert!(size_of::<VkPhysicalDeviceCustomBorderColorPropertiesEXT>() == 24);
 const _: () = assert!(offset_of!(VkPhysicalDeviceCustomBorderColorPropertiesEXT, sType) == 0);
 const _: () = assert!(offset_of!(VkPhysicalDeviceCustomBorderColorPropertiesEXT, pNext) == 8);

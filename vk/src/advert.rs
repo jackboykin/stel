@@ -26,6 +26,7 @@ use super::vk_defs::{
     VK_EXT_ROBUSTNESS_2_EXTENSION_NAME, VK_EXT_ROBUSTNESS_2_SPEC_VERSION,
     VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME, VK_EXT_SCALAR_BLOCK_LAYOUT_SPEC_VERSION,
     VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME, VK_EXT_SWAPCHAIN_COLOR_SPACE_SPEC_VERSION,
+    VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME, VK_EXT_TRANSFORM_FEEDBACK_SPEC_VERSION,
     VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME, VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_SPEC_VERSION,
     VK_KHR_BIND_MEMORY_2_EXTENSION_NAME, VK_KHR_BIND_MEMORY_2_SPEC_VERSION,
     VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME, VK_KHR_CREATE_RENDERPASS_2_SPEC_VERSION,
@@ -77,6 +78,9 @@ const MULTIVIEW: Status = Proven;
 const LINES: Status = Proven;
 /// Samplers with border colours of their own.
 const BORDERS: Status = Proven;
+
+/// Vertex shaders that capture their outputs, in stream 0.
+const XFB: Status = Proven;
 
 /// Attributes that step per instance by a divisor of their binding's.
 const DIVISOR: Status = Proven;
@@ -333,6 +337,11 @@ pub(crate) const DEVICE_EXTENSIONS: &[Extension] = &[
         Proven,
     ),
     ext(
+        VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME,
+        VK_EXT_TRANSFORM_FEEDBACK_SPEC_VERSION,
+        XFB,
+    ),
+    ext(
         VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME,
         VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_SPEC_VERSION,
         DIVISOR,
@@ -411,6 +420,7 @@ const FEATURES: &[(Feature, Status)] = &[
     // Multiview for draws; not for geometry or tessellation, which the
     // driver lacks.
     (Feature::multiview, MULTIVIEW),
+    (Feature::transformFeedback, XFB),
     (Feature::vertexAttributeInstanceRateDivisor, DIVISOR),
     (Feature::vertexAttributeInstanceRateZeroDivisor, DIVISOR),
 ];

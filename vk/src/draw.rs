@@ -41,7 +41,7 @@ const CONTEXT: Space = Space {
     packet: PACKET3_SET_CONTEXT_REG,
     start: PACKET3_SET_CONTEXT_REG_START,
 };
-const UCONFIG: Space = Space {
+pub(crate) const UCONFIG: Space = Space {
     packet: PACKET3_SET_UCONFIG_REG,
     start: PACKET3_SET_UCONFIG_REG_START,
 };
@@ -153,6 +153,7 @@ pub(crate) struct DrawResources<'a> {
     pub rings_va: u64,
     pub rings_bytes: u32,
     pub vertex_table_va: u64,
+    pub xfb_table_va: u64,
     pub vs_push_va: Option<u64>,
     pub ps_push_va: Option<u64>,
     pub tail_va: u64,
@@ -220,7 +221,12 @@ fn emit_shaders_and_draw(
 
     let stages_en = field_set(0, r::VGT_SHADER_STAGES_EN_GS_EN, 0)
         | field_set(0, r::VGT_SHADER_STAGES_EN_GS_W32_EN, 1)
-        | field_set(0, r::VGT_SHADER_STAGES_EN_PRIMGEN_PASSTHRU_NO_MSG, 1);
+        | field_set(0, r::VGT_SHADER_STAGES_EN_PRIMGEN_PASSTHRU_NO_MSG, 1)
+        | field_set(
+            0,
+            r::VGT_SHADER_STAGES_EN_NGG_WAVE_ID_EN,
+            vs.user_data.xfb.is_some() as u32,
+        );
     set(p, ips, r::VGT_SHADER_STAGES_EN, &[stages_en])?;
     set(p, ips, r::PA_CL_VS_OUT_CNTL, &[0])?;
     let gs_inst = field_set(0, r::VGT_GS_INSTANCE_CNT_CNT, 1)
@@ -253,7 +259,7 @@ fn emit_shaders_and_draw(
         &[field_set(
             0,
             r::GE_MAX_OUTPUT_PER_SUBGROUP_MAX_VERTS_PER_SUBGROUP,
-            128,
+            vs.subgroup_verts,
         )],
     )?;
     set(
@@ -263,8 +269,8 @@ fn emit_shaders_and_draw(
         &[field_set(0, r::GE_NGG_SUBGRP_CNTL_PRIM_AMP_FACTOR, 1)],
     )?;
 
-    let mut ge_cntl = field_set(0, r::GE_CNTL_PRIMS_PER_SUBGRP, 128);
-    ge_cntl = field_set(ge_cntl, r::GE_CNTL_VERTS_PER_SUBGRP, 128);
+    let mut ge_cntl = field_set(0, r::GE_CNTL_PRIMS_PER_SUBGRP, vs.subgroup_verts);
+    ge_cntl = field_set(ge_cntl, r::GE_CNTL_VERTS_PER_SUBGRP, vs.subgroup_verts);
     ge_cntl = field_set(ge_cntl, r::GE_CNTL_PRIM_GRP_SIZE, 256);
     ge_cntl = field_set(ge_cntl, r::GE_CNTL_DIS_PG_SIZE_ADJUST_FOR_STRIP, 1);
     set_regs(p, ips, UCONFIG, r::GE_CNTL, &[ge_cntl])?;
@@ -297,6 +303,7 @@ fn emit_shaders_and_draw(
     }
     user.set_sets(p, ips, &ud.sets, st)?;
     user.set_va(p, ips, ud.vertex_table, res.vertex_table_va)?;
+    user.set_va(p, ips, ud.xfb, res.xfb_table_va)?;
     let (base_vertex, base_instance) = match draw {
         Draw::Direct {
             first_vertex,

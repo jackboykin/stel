@@ -41,6 +41,7 @@ mod texel;
 mod vertex;
 mod view;
 mod wayland;
+mod xfb;
 
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 

@@ -1,7 +1,7 @@
 use core::ffi::{c_char, c_void};
 use std::sync::Arc;
 
-use stel_compiler::{DESCRIPTOR_SLOT_BYTES, MAX_SET_BYTES};
+use stel_compiler::{DESCRIPTOR_SLOT_BYTES, MAX_SET_BYTES, XFB_BUFFERS};
 use stel_core::gc::v12_0_cb::ColorEncoding;
 use stel_core::gc::v12_0_rsrc::SWIZZLE_1;
 use stel_core::gc::v12_0_surface::MAX_SIDE;
@@ -62,6 +62,7 @@ use super::vk_defs::{
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_PROPERTIES_KHR,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_PROPERTIES,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES_EXT,
     VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, VK_SUBGROUP_FEATURE_BASIC_BIT, VK_SUCCESS,
@@ -87,7 +88,8 @@ use super::vk_defs::{
     VkPhysicalDeviceProperties, VkPhysicalDeviceProperties2,
     VkPhysicalDeviceProtectedMemoryProperties, VkPhysicalDeviceRobustness2PropertiesKHR,
     VkPhysicalDeviceSparseImageFormatInfo2, VkPhysicalDeviceSubgroupProperties,
-    VkPhysicalDeviceTimelineSemaphoreProperties, VkPhysicalDeviceVertexAttributeDivisorProperties,
+    VkPhysicalDeviceTimelineSemaphoreProperties, VkPhysicalDeviceTransformFeedbackPropertiesEXT,
+    VkPhysicalDeviceVertexAttributeDivisorProperties,
     VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT, VkQueueFamilyProperties,
     VkQueueFamilyProperties2, VkResult, VkSampleCountFlagBits, VkSemaphoreTypeCreateInfo,
     VkSparseImageFormatProperties, VkSparseImageFormatProperties2, VkStructureType,
@@ -307,6 +309,20 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
             }
             // Any divisor: the vertex shader divides by a multiply, and
             // counts from the first instance, which may be any.
+            // One stream, four buffers; a vertex's captured data is held in
+            // the subgroup's lds. No queries and no draws by a byte count.
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT => {
+                let mut v: VkPhysicalDeviceTransformFeedbackPropertiesEXT = core::mem::zeroed();
+                v.maxTransformFeedbackStreams = 1;
+                v.maxTransformFeedbackBuffers = XFB_BUFFERS as u32;
+                // Claims run past a full buffer's end before they are given
+                // back; half the 32-bit range leaves them room.
+                v.maxTransformFeedbackBufferSize = 1 << 31;
+                v.maxTransformFeedbackStreamDataSize = 512;
+                v.maxTransformFeedbackBufferDataSize = 512;
+                v.maxTransformFeedbackBufferDataStride = 512;
+                put(s, v);
+            }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES_EXT => {
                 let mut v: VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT =
                     core::mem::zeroed();

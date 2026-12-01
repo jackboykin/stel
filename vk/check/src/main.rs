@@ -7,28 +7,30 @@ use stel_vk_defs::{
     PFN_vkBeginCommandBuffer, PFN_vkBindBufferMemory, PFN_vkBindBufferMemory2,
     PFN_vkBindBufferMemory2KHR, PFN_vkBindImageMemory, PFN_vkBindImageMemory2KHR,
     PFN_vkCmdBeginRenderPass, PFN_vkCmdBeginRenderPass2KHR, PFN_vkCmdBeginRendering,
-    PFN_vkCmdBeginRenderingKHR, PFN_vkCmdBindDescriptorSets, PFN_vkCmdBindIndexBuffer,
-    PFN_vkCmdBindIndexBuffer2KHR, PFN_vkCmdBindPipeline, PFN_vkCmdBindVertexBuffers,
-    PFN_vkCmdCopyBuffer, PFN_vkCmdCopyBufferToImage, PFN_vkCmdCopyImageToBuffer, PFN_vkCmdDispatch,
+    PFN_vkCmdBeginRenderingKHR, PFN_vkCmdBeginTransformFeedbackEXT, PFN_vkCmdBindDescriptorSets,
+    PFN_vkCmdBindIndexBuffer, PFN_vkCmdBindIndexBuffer2KHR, PFN_vkCmdBindPipeline,
+    PFN_vkCmdBindTransformFeedbackBuffersEXT, PFN_vkCmdBindVertexBuffers, PFN_vkCmdCopyBuffer,
+    PFN_vkCmdCopyBufferToImage, PFN_vkCmdCopyImageToBuffer, PFN_vkCmdDispatch,
     PFN_vkCmdDispatchIndirect, PFN_vkCmdDraw, PFN_vkCmdDrawIndexed, PFN_vkCmdDrawIndexedIndirect,
     PFN_vkCmdDrawIndirect, PFN_vkCmdEndRenderPass, PFN_vkCmdEndRenderPass2KHR,
-    PFN_vkCmdEndRendering, PFN_vkCmdEndRenderingKHR, PFN_vkCmdFillBuffer, PFN_vkCmdPipelineBarrier,
-    PFN_vkCmdPushConstants, PFN_vkCmdSetBlendConstants, PFN_vkCmdSetDepthBias,
-    PFN_vkCmdSetDepthBounds, PFN_vkCmdSetEvent, PFN_vkCmdSetLineWidth, PFN_vkCmdSetScissor,
-    PFN_vkCmdSetStencilCompareMask, PFN_vkCmdSetStencilReference, PFN_vkCmdSetStencilWriteMask,
-    PFN_vkCmdSetViewport, PFN_vkCmdWaitEvents, PFN_vkCreateBuffer, PFN_vkCreateBufferView,
-    PFN_vkCreateCommandPool, PFN_vkCreateComputePipelines, PFN_vkCreateDescriptorPool,
-    PFN_vkCreateDescriptorSetLayout, PFN_vkCreateDevice, PFN_vkCreateEvent, PFN_vkCreateFence,
-    PFN_vkCreateFramebuffer, PFN_vkCreateGraphicsPipelines, PFN_vkCreateImage,
-    PFN_vkCreateImageView, PFN_vkCreateInstance, PFN_vkCreatePipelineCache,
-    PFN_vkCreatePipelineLayout, PFN_vkCreateRenderPass, PFN_vkCreateRenderPass2KHR,
-    PFN_vkCreateSampler, PFN_vkCreateSemaphore, PFN_vkCreateShaderModule, PFN_vkDestroyBuffer,
-    PFN_vkDestroyBufferView, PFN_vkDestroyCommandPool, PFN_vkDestroyDescriptorPool,
-    PFN_vkDestroyDescriptorSetLayout, PFN_vkDestroyDevice, PFN_vkDestroyEvent, PFN_vkDestroyFence,
-    PFN_vkDestroyFramebuffer, PFN_vkDestroyImage, PFN_vkDestroyImageView, PFN_vkDestroyInstance,
-    PFN_vkDestroyPipeline, PFN_vkDestroyPipelineCache, PFN_vkDestroyPipelineLayout,
-    PFN_vkDestroyRenderPass, PFN_vkDestroySampler, PFN_vkDestroySemaphore,
-    PFN_vkDestroyShaderModule, PFN_vkEndCommandBuffer, PFN_vkEnumerateDeviceExtensionProperties,
+    PFN_vkCmdEndRendering, PFN_vkCmdEndRenderingKHR, PFN_vkCmdEndTransformFeedbackEXT,
+    PFN_vkCmdFillBuffer, PFN_vkCmdPipelineBarrier, PFN_vkCmdPushConstants,
+    PFN_vkCmdSetBlendConstants, PFN_vkCmdSetDepthBias, PFN_vkCmdSetDepthBounds, PFN_vkCmdSetEvent,
+    PFN_vkCmdSetLineWidth, PFN_vkCmdSetScissor, PFN_vkCmdSetStencilCompareMask,
+    PFN_vkCmdSetStencilReference, PFN_vkCmdSetStencilWriteMask, PFN_vkCmdSetViewport,
+    PFN_vkCmdWaitEvents, PFN_vkCreateBuffer, PFN_vkCreateBufferView, PFN_vkCreateCommandPool,
+    PFN_vkCreateComputePipelines, PFN_vkCreateDescriptorPool, PFN_vkCreateDescriptorSetLayout,
+    PFN_vkCreateDevice, PFN_vkCreateEvent, PFN_vkCreateFence, PFN_vkCreateFramebuffer,
+    PFN_vkCreateGraphicsPipelines, PFN_vkCreateImage, PFN_vkCreateImageView, PFN_vkCreateInstance,
+    PFN_vkCreatePipelineCache, PFN_vkCreatePipelineLayout, PFN_vkCreateRenderPass,
+    PFN_vkCreateRenderPass2KHR, PFN_vkCreateSampler, PFN_vkCreateSemaphore,
+    PFN_vkCreateShaderModule, PFN_vkDestroyBuffer, PFN_vkDestroyBufferView,
+    PFN_vkDestroyCommandPool, PFN_vkDestroyDescriptorPool, PFN_vkDestroyDescriptorSetLayout,
+    PFN_vkDestroyDevice, PFN_vkDestroyEvent, PFN_vkDestroyFence, PFN_vkDestroyFramebuffer,
+    PFN_vkDestroyImage, PFN_vkDestroyImageView, PFN_vkDestroyInstance, PFN_vkDestroyPipeline,
+    PFN_vkDestroyPipelineCache, PFN_vkDestroyPipelineLayout, PFN_vkDestroyRenderPass,
+    PFN_vkDestroySampler, PFN_vkDestroySemaphore, PFN_vkDestroyShaderModule,
+    PFN_vkEndCommandBuffer, PFN_vkEnumerateDeviceExtensionProperties,
     PFN_vkEnumerateInstanceExtensionProperties, PFN_vkEnumeratePhysicalDevices,
     PFN_vkFreeDescriptorSets, PFN_vkFreeMemory, PFN_vkGetBufferMemoryRequirements,
     PFN_vkGetDeviceQueue, PFN_vkGetDeviceQueue2, PFN_vkGetEventStatus, PFN_vkGetFenceStatus,
@@ -43,13 +45,16 @@ use stel_vk_defs::{
     PFN_vkWaitForFences, PFN_vkWaitSemaphoresKHR, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
     VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_ACCESS_HOST_READ_BIT,
     VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
-    VK_ACCESS_TRANSFER_WRITE_BIT, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-    VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_STORE,
-    VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD, VK_BORDER_COLOR_FLOAT_CUSTOM_EXT,
-    VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE, VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK,
-    VK_BUFFER_USAGE_INDEX_BUFFER_BIT, VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
-    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-    VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+    VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFORM_FEEDBACK_COUNTER_WRITE_BIT_EXT,
+    VK_ACCESS_TRANSFORM_FEEDBACK_WRITE_BIT_EXT, VK_ATTACHMENT_LOAD_OP_CLEAR,
+    VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_DONT_CARE,
+    VK_ATTACHMENT_STORE_OP_STORE, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD,
+    VK_BORDER_COLOR_FLOAT_CUSTOM_EXT, VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE,
+    VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+    VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+    VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+    VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT,
+    VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_COUNTER_BUFFER_BIT_EXT, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
     VK_COMMAND_BUFFER_LEVEL_PRIMARY, VK_COMPARE_OP_ALWAYS, VK_COMPARE_OP_LESS, VK_CULL_MODE_NONE,
     VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC,
@@ -57,26 +62,27 @@ use stel_vk_defs::{
     VK_EVENT_RESET, VK_EVENT_SET, VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME,
     VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME, VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME,
     VK_EXT_ROBUSTNESS_2_EXTENSION_NAME, VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME,
-    VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME, VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT,
-    VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT, VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT,
-    VK_FILTER_LINEAR, VK_FILTER_NEAREST, VK_FORMAT_D16_UNORM, VK_FORMAT_D32_SFLOAT,
-    VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_R8G8B8A8_UNORM,
-    VK_FORMAT_R32_UINT, VK_FORMAT_R32G32_SFLOAT, VK_FORMAT_R32G32B32A32_SFLOAT,
-    VK_FORMAT_UNDEFINED, VK_FRONT_FACE_COUNTER_CLOCKWISE, VK_IMAGE_ASPECT_COLOR_BIT,
-    VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_CREATE_EXTENDED_USAGE_BIT,
-    VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-    VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
-    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TILING_LINEAR,
-    VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_TYPE_2D, VK_IMAGE_TYPE_3D,
-    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
-    VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-    VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_VIEW_TYPE_2D_ARRAY,
-    VK_INDEX_TYPE_UINT32, VK_KHR_BIND_MEMORY_2_EXTENSION_NAME,
-    VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME, VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME,
-    VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME, VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME,
-    VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME,
-    VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME,
+    VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME, VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME,
+    VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT, VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT,
+    VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT, VK_FILTER_LINEAR, VK_FILTER_NEAREST,
+    VK_FORMAT_D16_UNORM, VK_FORMAT_D32_SFLOAT, VK_FORMAT_D32_SFLOAT_S8_UINT,
+    VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R32_UINT, VK_FORMAT_R32G32_SFLOAT,
+    VK_FORMAT_R32G32B32A32_SFLOAT, VK_FORMAT_UNDEFINED, VK_FRONT_FACE_COUNTER_CLOCKWISE,
+    VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT,
+    VK_IMAGE_CREATE_EXTENDED_USAGE_BIT, VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT,
+    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+    VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+    VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TILING_LINEAR, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_TYPE_2D,
+    VK_IMAGE_TYPE_3D, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+    VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_USAGE_SAMPLED_BIT,
+    VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+    VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_INDEX_TYPE_UINT32,
+    VK_KHR_BIND_MEMORY_2_EXTENSION_NAME, VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME,
+    VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME, VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME,
+    VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME,
+    VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
+    VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME,
     VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME,
     VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME, VK_KHR_MAINTENANCE_1_EXTENSION_NAME,
     VK_KHR_MAINTENANCE_2_EXTENSION_NAME, VK_KHR_MAINTENANCE_5_EXTENSION_NAME,
@@ -88,14 +94,14 @@ use stel_vk_defs::{
     VK_PIPELINE_BIND_POINT_GRAPHICS, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
     VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_POLYGON_MODE_FILL, VK_PRIMITIVE_TOPOLOGY_LINE_LIST,
-    VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,
-    VK_QUEUE_FAMILY_IGNORED, VK_REMAINING_ARRAY_LAYERS, VK_REMAINING_MIP_LEVELS,
-    VK_RESOLVE_MODE_NONE, VK_RESOLVE_MODE_SAMPLE_ZERO_BIT, VK_SAMPLE_COUNT_1_BIT,
-    VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-    VK_SEMAPHORE_TYPE_TIMELINE, VK_SHADER_STAGE_COMPUTE_BIT, VK_SHADER_STAGE_FRAGMENT_BIT,
-    VK_SHADER_STAGE_VERTEX_BIT, VK_SHARING_MODE_EXCLUSIVE, VK_STENCIL_FACE_BACK_BIT,
-    VK_STENCIL_FACE_FRONT_BIT, VK_STENCIL_OP_KEEP, VK_STENCIL_OP_REPLACE,
+    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFORM_FEEDBACK_BIT_EXT,
+    VK_POLYGON_MODE_FILL, VK_PRIMITIVE_TOPOLOGY_LINE_LIST, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+    VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, VK_QUEUE_FAMILY_IGNORED, VK_REMAINING_ARRAY_LAYERS,
+    VK_REMAINING_MIP_LEVELS, VK_RESOLVE_MODE_NONE, VK_RESOLVE_MODE_SAMPLE_ZERO_BIT,
+    VK_SAMPLE_COUNT_1_BIT, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER,
+    VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SEMAPHORE_TYPE_TIMELINE, VK_SHADER_STAGE_COMPUTE_BIT,
+    VK_SHADER_STAGE_FRAGMENT_BIT, VK_SHADER_STAGE_VERTEX_BIT, VK_SHARING_MODE_EXCLUSIVE,
+    VK_STENCIL_FACE_BACK_BIT, VK_STENCIL_FACE_FRONT_BIT, VK_STENCIL_OP_KEEP, VK_STENCIL_OP_REPLACE,
     VK_STRUCTURE_TYPE_APPLICATION_INFO, VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_2,
     VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2, VK_STRUCTURE_TYPE_BIND_BUFFER_MEMORY_INFO,
     VK_STRUCTURE_TYPE_BIND_IMAGE_MEMORY_INFO, VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
@@ -129,6 +135,7 @@ use stel_vk_defs::{
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_KHR,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES,
     VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
     VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
@@ -185,13 +192,14 @@ use stel_vk_defs::{
     VkPhysicalDeviceMaintenance5Features, VkPhysicalDeviceMemoryProperties,
     VkPhysicalDeviceMultiviewFeatures, VkPhysicalDeviceProperties, VkPhysicalDeviceProperties2,
     VkPhysicalDeviceRobustness2FeaturesKHR, VkPhysicalDeviceScalarBlockLayoutFeatures,
-    VkPhysicalDeviceVertexAttributeDivisorFeatures, VkPipeline, VkPipelineCacheCreateInfo,
-    VkPipelineCacheHeaderVersionOne, VkPipelineColorBlendAttachmentState,
-    VkPipelineColorBlendStateCreateInfo, VkPipelineDepthStencilStateCreateInfo,
-    VkPipelineInputAssemblyStateCreateInfo, VkPipelineLayout, VkPipelineLayoutCreateInfo,
-    VkPipelineMultisampleStateCreateInfo, VkPipelineRasterizationDepthClipStateCreateInfoEXT,
-    VkPipelineRasterizationLineStateCreateInfo, VkPipelineRasterizationStateCreateInfo,
-    VkPipelineRenderingCreateInfo, VkPipelineShaderStageCreateInfo, VkPipelineStageFlags,
+    VkPhysicalDeviceTransformFeedbackFeaturesEXT, VkPhysicalDeviceVertexAttributeDivisorFeatures,
+    VkPipeline, VkPipelineCacheCreateInfo, VkPipelineCacheHeaderVersionOne,
+    VkPipelineColorBlendAttachmentState, VkPipelineColorBlendStateCreateInfo,
+    VkPipelineDepthStencilStateCreateInfo, VkPipelineInputAssemblyStateCreateInfo,
+    VkPipelineLayout, VkPipelineLayoutCreateInfo, VkPipelineMultisampleStateCreateInfo,
+    VkPipelineRasterizationDepthClipStateCreateInfoEXT, VkPipelineRasterizationLineStateCreateInfo,
+    VkPipelineRasterizationStateCreateInfo, VkPipelineRenderingCreateInfo,
+    VkPipelineShaderStageCreateInfo, VkPipelineStageFlags,
     VkPipelineVertexInputDivisorStateCreateInfo, VkPipelineVertexInputStateCreateInfo,
     VkPipelineViewportStateCreateInfo, VkPushConstantRange, VkQueue, VkQueueFamilyProperties,
     VkRect2D, VkRenderPass, VkRenderPassBeginInfo, VkRenderPassCreateInfo, VkRenderPassCreateInfo2,
@@ -236,6 +244,7 @@ struct Vk {
     custom_borders: bool,
     line_modes: bool,
     divisor: bool,
+    xfb: bool,
 }
 
 impl Vk {
@@ -278,8 +287,9 @@ const INSTANCE_EXTENSIONS: [&CStr; 2] = [
     VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME,
     VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME,
 ];
-const DEVICE_EXTENSIONS: [&CStr; 21] = [
+const DEVICE_EXTENSIONS: [&CStr; 22] = [
     VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME,
+    VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME,
     VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME,
     VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME,
     VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME,
@@ -454,6 +464,7 @@ fn run() -> Result<u32, String> {
         custom_borders: false,
         line_modes: false,
         divisor: false,
+        xfb: false,
     };
     // SAFETY: every call below follows the Vulkan API with valid arguments.
     unsafe { exercise(&mut vk, &opts) }
@@ -586,6 +597,9 @@ unsafe fn exercise(vk: &mut Vk, opts: &RunOpts) -> Result<u32, String> {
         let mut vd: VkPhysicalDeviceVertexAttributeDivisorFeatures = core::mem::zeroed();
         vd.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES;
         lr.pNext = (&raw mut vd).cast();
+        let mut tf: VkPhysicalDeviceTransformFeedbackFeaturesEXT = core::mem::zeroed();
+        tf.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT;
+        vd.pNext = (&raw mut tf).cast();
         let mut f2: VkPhysicalDeviceFeatures2 = core::mem::zeroed();
         f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
         f2.pNext = (&raw mut mv).cast();
@@ -612,6 +626,8 @@ unsafe fn exercise(vk: &mut Vk, opts: &RunOpts) -> Result<u32, String> {
         vk.divisor = vd.vertexAttributeInstanceRateDivisor != 0
             && vd.vertexAttributeInstanceRateZeroDivisor != 0
             && vk.has(VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME);
+        vk.xfb = tf.transformFeedback != 0 && vk.has(VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME);
+        tf.geometryStreams = 0;
         let mut core_features: VkPhysicalDeviceFeatures = core::mem::zeroed();
         core_features.depthClamp = f2.features.depthClamp;
         let mut features: *mut VkBaseOutStructure = null_mut();
@@ -625,6 +641,7 @@ unsafe fn exercise(vk: &mut Vk, opts: &RunOpts) -> Result<u32, String> {
             ((&raw mut bc).cast(), vk.custom_borders),
             ((&raw mut lr).cast(), vk.line_modes),
             ((&raw mut vd).cast(), vk.divisor),
+            ((&raw mut tf).cast(), vk.xfb),
         ] {
             if on {
                 (*s).pNext = features;
@@ -3115,6 +3132,7 @@ unsafe fn graphics_scenes(vk: &Vk, opts: &RunOpts) -> Result<u32, String> {
         failures += depth_sampled_scenes(vk, &lin, rp_lin, fb_lin)?;
         failures += line_scenes(vk, &lin, rp_lin, fb_lin)?;
         failures += divisor_scenes(vk, &lin, rp_lin, fb_lin)?;
+        failures += xfb_scenes(vk, rp_lin, fb_lin)?;
 
         failures += sized_scene(vk, "strip_64x64", [64, 64], true)?;
         for size in [[1264, 40], [632, 20], [316, 10], [158, 5], [79, 3]] {
@@ -3326,6 +3344,295 @@ unsafe fn divisor_scenes(
         cmd!(vk, PFN_vkFreeMemory)(d, colours_mem, null());
     }
     Ok(failures)
+}
+
+/// What a capture holds: buffer 0 a vertex's position every 16 bytes,
+/// buffer 1 its colour in the second half of every 32 (`xfb.vert`), each
+/// vertex's outputs being its index as exact floats.
+struct Capture {
+    pos: *mut u8,
+    colour: *mut u8,
+    counters: *mut u8,
+}
+
+const POISON: u8 = 0xab;
+
+impl Capture {
+    /// The index of the vertex in slot `k` of buffer 0, if its position
+    /// is one `xfb.vert` makes.
+    unsafe fn vertex(&self, k: usize) -> Option<u32> {
+        let word = |at: usize| unsafe { self.pos.add(at).cast::<f32>().read_volatile() };
+        let i = word(k * 16);
+        let whole = [word(k * 16 + 4), word(k * 16 + 8), word(k * 16 + 12)] == [-i, 0.5, 1.0];
+        (whole && i >= 0.0 && i.fract() == 0.0).then_some(i as u32)
+    }
+
+    /// Whether slot `k` of buffer 1 holds vertex `v`'s colour after 16
+    /// bytes left as they were.
+    unsafe fn coloured(&self, k: usize, v: u32) -> bool {
+        let at = |b: usize| unsafe { self.colour.add(k * 32 + b).read_volatile() };
+        let word = |b: usize| unsafe { self.colour.add(k * 32 + b).cast::<f32>().read_volatile() };
+        let i = v as f32;
+        (0..16).all(|b| at(b) == POISON)
+            && [word(16), word(20), word(24), word(28)] == [i + 0.5, 2.0 * i, 0.25 * i, 7.0]
+    }
+
+    unsafe fn counter(&self, b: usize) -> u32 {
+        unsafe { self.counters.add(4 * b).cast::<u32>().read_volatile() }
+    }
+
+    /// The first slot, from `from` up to `to`, of buffer `b` (with its
+    /// stride) that was written.
+    unsafe fn first_written(&self, b: usize, from: usize, to: usize) -> Option<usize> {
+        let (base, stride) = [(self.pos, 16), (self.colour, 32)][b];
+        let poisoned = |k: usize| {
+            (0..stride).all(|i| unsafe { base.add(k * stride + i).read_volatile() } == POISON)
+        };
+        (from..to).find(|&k| !poisoned(k))
+    }
+}
+
+/// Whether the triangle written is the one expected: its vertices in the
+/// same winding, from any of them (`vertexpostproc.adoc`).
+fn same_winding(written: [u32; 3], want: [u32; 3]) -> bool {
+    (0..3).any(|r| (0..3).all(|j| written[j] == want[(j + r) % 3]))
+}
+
+/// The triangles a list or strip of `n` vertices from `first` draws, each
+/// in its topology's winding (`drawing.adoc`): a strip's odd triangles
+/// as (i, i + 2, i + 1).
+fn triangles(strip: bool, first: u32, n: u32) -> Vec<[u32; 3]> {
+    match strip {
+        false => (0..n / 3)
+            .map(|t| [0, 1, 2].map(|j| first + 3 * t + j))
+            .collect(),
+        true => (0..n.saturating_sub(2))
+            .map(|i| [i, i + 1 + i % 2, i + 2 - i % 2].map(|v| first + v))
+            .collect(),
+    }
+}
+
+/// Transform feedback (`vertexpostproc.adoc`): a vertex shader's outputs
+/// captured, primitive by primitive in order, with rasterization off.
+/// - A list into both buffers: every triangle in order, in its winding,
+///   the colour after a gap the capture leaves as it was; the counters
+///   say how far each buffer was written.
+/// - Resumed from those counters: appended after them.
+/// - Into a position buffer with room for two triangles and a little:
+///   the third is written to neither buffer, and each counter ends where
+///   its buffer's writes end.
+/// - A strip, each triangle apart, in the strip's winding.
+/// - A list of 200,000 triangles, more subgroups than the card's 12-bit
+///   ordered id counts: still every one in order.
+unsafe fn xfb_scenes(vk: &Vk, rp_lin: VkRenderPass, fb_lin: VkFramebuffer) -> Result<u32, String> {
+    const WIDE: u32 = 600_000;
+    if !vk.xfb {
+        return Ok(0);
+    }
+    let mut failures = 0;
+    unsafe {
+        let d = vk.device;
+        let usage = VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT;
+        let (pos_buf, pos_mem, pos) = host_buffer(vk, u64::from(WIDE) * 16, usage)?;
+        let (colour_buf, colour_mem, colour) = host_buffer(vk, u64::from(WIDE) * 32, usage)?;
+        let counted = VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_COUNTER_BUFFER_BIT_EXT;
+        let (counter_buf, counter_mem, counters) = host_buffer(vk, 16, counted)?;
+        core::ptr::write_bytes(counters, POISON, 16);
+        let cap = Capture {
+            pos,
+            colour,
+            counters,
+        };
+        let poison = |bytes: usize| {
+            core::ptr::write_bytes(pos, POISON, bytes * 16);
+            core::ptr::write_bytes(colour, POISON, bytes * 32);
+        };
+        let pipes: Vec<Pipe> = [false, true]
+            .into_iter()
+            .map(|strip| xfb_pipeline(vk, rp_lin, strip))
+            .collect::<Result<_, _>>()?;
+        // One run: buffers bound with buffer 0 holding `room` bytes, each
+        // draw `(first, n)` captured, counters read at the start or not and
+        // written at the end.
+        let run = |strip: bool, room: u64, resume: bool, draws: &[(u32, u32)]| {
+            execute(vk, &|| {
+                let cb = vk.cbuf;
+                begin_pass(vk, rp_lin, fb_lin, AREA, &[clear_color([0.0; 4])]);
+                let graphics = VK_PIPELINE_BIND_POINT_GRAPHICS;
+                cmd!(vk, PFN_vkCmdBindPipeline)(cb, graphics, pipes[strip as usize].pipe);
+                let (buffers, offsets, sizes) =
+                    ([pos_buf, colour_buf], [0, 0], [room, VK_WHOLE_SIZE]);
+                let bind = cmd!(vk, PFN_vkCmdBindTransformFeedbackBuffersEXT);
+                bind(cb, 0, 2, buffers.as_ptr(), offsets.as_ptr(), sizes.as_ptr());
+                let (counter_bufs, counter_offsets) = ([counter_buf; 2], [0, 4]);
+                let from = if resume {
+                    counter_bufs.as_ptr()
+                } else {
+                    null()
+                };
+                cmd!(vk, PFN_vkCmdBeginTransformFeedbackEXT)(
+                    cb,
+                    0,
+                    2,
+                    from,
+                    counter_offsets.as_ptr(),
+                );
+                for &(first, n) in draws {
+                    cmd!(vk, PFN_vkCmdDraw)(cb, n, 1, first, 0);
+                }
+                let to = counter_bufs.as_ptr();
+                cmd!(vk, PFN_vkCmdEndTransformFeedbackEXT)(cb, 0, 2, to, counter_offsets.as_ptr());
+                cmd!(vk, PFN_vkCmdEndRenderPass)(cb);
+                barrier(
+                    vk,
+                    [
+                        VK_PIPELINE_STAGE_TRANSFORM_FEEDBACK_BIT_EXT,
+                        VK_PIPELINE_STAGE_HOST_BIT,
+                    ],
+                    [
+                        VK_ACCESS_TRANSFORM_FEEDBACK_WRITE_BIT_EXT
+                            | VK_ACCESS_TRANSFORM_FEEDBACK_COUNTER_WRITE_BIT_EXT,
+                        VK_ACCESS_HOST_READ_BIT,
+                    ],
+                );
+            })
+        };
+        let whole = u64::from(WIDE) * 16;
+
+        poison(400);
+        let ok = run(false, whole, false, &[(0, 300)])?;
+        check(ok, "xfb_list finishes", &mut failures);
+        let tris = triangles(false, 0, 300);
+        let (written, gap) = judge_capture(&cap, &tris, 400);
+        check(
+            written == 100 && gap,
+            &format!(
+                "xfb_list: {written} of 100 triangles in order and winding, the rest untouched: {gap}"
+            ),
+            &mut failures,
+        );
+        let counts = (cap.counter(0), cap.counter(1));
+        check(
+            counts == (4800, 9600),
+            &format!("xfb_list counters {counts:?}, want (4800, 9600)"),
+            &mut failures,
+        );
+
+        let ok = run(false, whole, true, &[(300, 30)])?;
+        check(ok, "xfb_resume finishes", &mut failures);
+        let tris = triangles(false, 0, 330);
+        let (written, gap) = judge_capture(&cap, &tris, 400);
+        check(
+            written == 110 && gap,
+            &format!(
+                "xfb_resume: {written} of 110 triangles, appended after the counters, then untouched: {gap}"
+            ),
+            &mut failures,
+        );
+
+        poison(400);
+        let ok = run(false, 100, false, &[(0, 300)])?;
+        check(ok, "xfb_overflow finishes", &mut failures);
+        let tris = triangles(false, 0, 6);
+        let (written, gap) = judge_capture(&cap, &tris, 400);
+        check(
+            written == 2 && gap,
+            &format!(
+                "xfb_overflow: {written} of 2 triangles, none past what buffer 0 holds: {gap}"
+            ),
+            &mut failures,
+        );
+        let counts = (cap.counter(0), cap.counter(1));
+        check(
+            counts == (96, 192),
+            &format!("xfb_overflow counters {counts:?}, where each buffer's writes end: (96, 192)"),
+            &mut failures,
+        );
+
+        poison(400);
+        let ok = run(true, whole, false, &[(0, 32)])?;
+        check(ok, "xfb_strip finishes", &mut failures);
+        let tris = triangles(true, 0, 32);
+        let (written, gap) = judge_capture(&cap, &tris, 400);
+        check(
+            written == 30 && gap,
+            &format!(
+                "xfb_strip: {written} of 30 triangles, each apart in the strip's winding: {gap}"
+            ),
+            &mut failures,
+        );
+
+        let ok = run(false, whole, false, &[(0, WIDE)])?;
+        check(ok, "xfb_wide finishes", &mut failures);
+        let off = (0..WIDE as usize).find(|&k| cap.vertex(k).is_none_or(|v| v / 3 != k as u32 / 3));
+        check(
+            ok && off.is_none(),
+            &format!("xfb_wide: 200000 triangles each in its place, first off {off:?}"),
+            &mut failures,
+        );
+
+        for pipe in pipes {
+            destroy_pipe(vk, pipe);
+        }
+        for (b, m) in [
+            (pos_buf, pos_mem),
+            (colour_buf, colour_mem),
+            (counter_buf, counter_mem),
+        ] {
+            cmd!(vk, PFN_vkDestroyBuffer)(d, b, null());
+            cmd!(vk, PFN_vkFreeMemory)(d, m, null());
+        }
+    }
+    Ok(failures)
+}
+
+/// How many of `tris` lead the capture, each in its slot, order and
+/// winding, with the colour whole; and whether every slot after them, up
+/// to `slots`, was left untouched in both buffers.
+unsafe fn judge_capture(cap: &Capture, tris: &[[u32; 3]], slots: usize) -> (usize, bool) {
+    unsafe {
+        let written = tris
+            .iter()
+            .enumerate()
+            .take_while(|&(t, want)| {
+                let vs = [0, 1, 2].map(|j| cap.vertex(3 * t + j));
+                let Some(vs) = vs.into_iter().collect::<Option<Vec<u32>>>() else {
+                    return false;
+                };
+                let coloured = (0..3).all(|j| cap.coloured(3 * t + j, vs[j]));
+                coloured && same_winding([vs[0], vs[1], vs[2]], *want)
+            })
+            .count();
+        let end = 3 * written;
+        let gap = cap.first_written(0, end, slots).is_none()
+            && cap.first_written(1, end, slots).is_none();
+        (written, gap)
+    }
+}
+
+/// `xfb.vert` with no vertex input, drawing a list or a strip, with
+/// rasterization off.
+unsafe fn xfb_pipeline(vk: &Vk, rp: VkRenderPass, strip: bool) -> Result<Pipe, String> {
+    unsafe {
+        let mut ia: VkPipelineInputAssemblyStateCreateInfo = core::mem::zeroed();
+        ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+        ia.topology = match strip {
+            true => VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,
+            false => VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+        };
+        let mut rs: VkPipelineRasterizationStateCreateInfo = core::mem::zeroed();
+        rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+        rs.rasterizerDiscardEnable = 1;
+        rs.polygonMode = VK_POLYGON_MODE_FILL;
+        rs.cullMode = VK_CULL_MODE_NONE;
+        rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+        rs.lineWidth = 1.0;
+        let shaders = [spv!("xfb.vert"), spv!("tri_depth.frag")];
+        graphics_pipeline(vk, rp, shaders, 0, &[], &[], &|gp| {
+            gp.pInputAssemblyState = &ia;
+            gp.pRasterizationState = &rs;
+        })
+    }
 }
 
 unsafe fn line_scenes(

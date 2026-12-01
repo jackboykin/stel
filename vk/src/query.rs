@@ -64,6 +64,27 @@ pub(crate) unsafe extern "system" fn cmd_end_query(
     unsafe { refuse(h) }
 }
 
+pub(crate) unsafe extern "system" fn cmd_begin_query_indexed(
+    h: VkCommandBuffer,
+    _pool: VkQueryPool,
+    _query: u32,
+    _flags: VkQueryControlFlags,
+    _index: u32,
+) {
+    // SAFETY: this driver's command buffer.
+    unsafe { refuse(h) }
+}
+
+pub(crate) unsafe extern "system" fn cmd_end_query_indexed(
+    h: VkCommandBuffer,
+    _pool: VkQueryPool,
+    _query: u32,
+    _index: u32,
+) {
+    // SAFETY: this driver's command buffer.
+    unsafe { refuse(h) }
+}
+
 pub(crate) unsafe extern "system" fn cmd_reset_query_pool(
     h: VkCommandBuffer,
     _pool: VkQueryPool,

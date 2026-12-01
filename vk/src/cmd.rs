@@ -27,6 +27,7 @@ use super::vk_defs::{
     VkDeviceSize, VkEvent, VkImageMemoryBarrier, VkMemoryBarrier, VkPipeline, VkPipelineBindPoint,
     VkPipelineLayout, VkPipelineStageFlags, VkResult, VkShaderStageFlags,
 };
+use super::xfb::Xfb;
 use super::{dynamic, report};
 
 pub(crate) struct CommandPool {
@@ -45,6 +46,7 @@ pub(crate) struct State {
     pub vertex_buffers: [Bound; MAX_VBS as usize],
     pub index: Option<IndexBuffer>,
     pub pass: Option<InPass>,
+    pub xfb: Xfb,
 }
 
 impl Default for State {
@@ -59,6 +61,7 @@ impl Default for State {
             vertex_buffers: [Bound::default(); MAX_VBS as usize],
             index: None,
             pass: None,
+            xfb: Xfb::default(),
         }
     }
 }

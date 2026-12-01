@@ -14,12 +14,13 @@ use super::state_defs::{MAX_VBS, index_type};
 use super::vertex::{Bound, IndexBuffer, vertex_table};
 use super::view::ImageView;
 use super::vk_defs::{
-    VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ERROR_UNKNOWN, VK_RESOLVE_MODE_NONE, VK_STENCIL_FACE_BACK_BIT,
-    VK_STENCIL_FACE_FRONT_BIT, VK_WHOLE_SIZE, VkBool32, VkBuffer, VkClearValue, VkCommandBuffer,
-    VkCompareOp, VkCullModeFlags, VkDeviceSize, VkFrontFace, VkIndexType, VkPrimitiveTopology,
-    VkRect2D, VkRenderingAttachmentInfo, VkRenderingInfo, VkStencilFaceFlags, VkStencilOp,
-    VkViewport,
+    VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ERROR_FEATURE_NOT_PRESENT, VK_ERROR_UNKNOWN,
+    VK_RESOLVE_MODE_NONE, VK_STENCIL_FACE_BACK_BIT, VK_STENCIL_FACE_FRONT_BIT, VK_WHOLE_SIZE,
+    VkBool32, VkBuffer, VkClearValue, VkCommandBuffer, VkCompareOp, VkCullModeFlags, VkDeviceSize,
+    VkFrontFace, VkIndexType, VkPrimitiveTopology, VkRect2D, VkRenderingAttachmentInfo,
+    VkRenderingInfo, VkStencilFaceFlags, VkStencilOp, VkViewport,
 };
+use super::xfb;
 
 fn upload_vertex_table(c: &mut CommandBuffer) -> Option<u64> {
     let Some(t) = vertex_table(&c.state.draw.vertex_input, &c.state.vertex_buffers) else {
@@ -55,6 +56,16 @@ pub(crate) fn record_draw_on(c: &mut CommandBuffer, draw: Draw) {
     } else {
         0
     };
+    let xfb_table_va = match pipe.vs.user_data.xfb {
+        Some(_) => {
+            let t = xfb::table(&c.state.xfb, c.state.draw.raster.topology);
+            match c.upload_words(&t) {
+                Ok(va) => va,
+                Err(r) => return c.fail(r, "no memory for a transform feedback table"),
+            }
+        }
+        None => 0,
+    };
     let Ok(vs_push_va) = c.upload_push(pipe.vs.user_data.push) else {
         return;
     };
@@ -76,6 +87,7 @@ pub(crate) fn record_draw_on(c: &mut CommandBuffer, draw: Draw) {
         rings_va,
         rings_bytes,
         vertex_table_va,
+        xfb_table_va,
         vs_push_va,
         ps_push_va,
         tail_va,
@@ -601,6 +613,104 @@ pub(crate) fn end_rendering_on(c: &mut CommandBuffer) {
 pub(crate) unsafe extern "system" fn cmd_end_rendering(h: VkCommandBuffer) {
     // SAFETY: this driver's command buffer.
     end_rendering_on(unsafe { cb(h) });
+}
+
+pub(crate) unsafe extern "system" fn cmd_bind_transform_feedback_buffers(
+    h: VkCommandBuffer,
+    first: u32,
+    n: u32,
+    buffers: *const VkBuffer,
+    offsets: *const VkDeviceSize,
+    sizes: *const VkDeviceSize,
+) {
+    // SAFETY: this driver's command buffer; `buffers` and `offsets` hold
+    // `n` each, `sizes` is null or holds `n`; the buffers are this
+    // driver's. A size is the lesser of the one given and what the buffer
+    // holds past the offset.
+    unsafe {
+        let bound: Vec<Bound> = (0..n as usize)
+            .map(|i| {
+                let (b, off) = (handle::<Buffer>(*buffers.add(i)), *offsets.add(i));
+                let left = b.size - off;
+                let size = if sizes.is_null() {
+                    VK_WHOLE_SIZE
+                } else {
+                    *sizes.add(i)
+                };
+                Bound {
+                    va: b.va + off,
+                    bytes: size.min(left),
+                }
+            })
+            .collect();
+        xfb::bind(cb(h), first as usize, &bound);
+    }
+}
+
+/// The counters named, each as the binding it belongs to and its address.
+///
+/// # Safety
+/// `counters` and `offsets` are null or hold `n`; the buffers are this
+/// driver's or null.
+unsafe fn counters(
+    first: u32,
+    n: u32,
+    counters: *const VkBuffer,
+    offsets: *const VkDeviceSize,
+) -> Vec<(u64, u64)> {
+    let n = if counters.is_null() { 0 } else { n as usize };
+    (0..n)
+        .filter_map(|i| {
+            // SAFETY: per the contract above.
+            let (buffer, offset) = unsafe {
+                let offset = if offsets.is_null() {
+                    0
+                } else {
+                    *offsets.add(i)
+                };
+                (*counters.add(i), offset)
+            };
+            // SAFETY: per the contract above.
+            let va = (buffer != 0).then(|| unsafe { handle::<Buffer>(buffer) }.va + offset)?;
+            Some((u64::from(first) + i as u64, va))
+        })
+        .collect()
+}
+
+pub(crate) unsafe extern "system" fn cmd_begin_transform_feedback(
+    h: VkCommandBuffer,
+    first: u32,
+    n: u32,
+    counter_buffers: *const VkBuffer,
+    counter_offsets: *const VkDeviceSize,
+) {
+    // SAFETY: this driver's command buffer; the counters per the command.
+    unsafe { xfb::begin(cb(h), &counters(first, n, counter_buffers, counter_offsets)) }
+}
+
+pub(crate) unsafe extern "system" fn cmd_end_transform_feedback(
+    h: VkCommandBuffer,
+    first: u32,
+    n: u32,
+    counter_buffers: *const VkBuffer,
+    counter_offsets: *const VkDeviceSize,
+) {
+    // SAFETY: this driver's command buffer; the counters per the command.
+    unsafe { xfb::end(cb(h), &counters(first, n, counter_buffers, counter_offsets)) }
+}
+
+/// Not offered (`transformFeedbackDraw` is false).
+pub(crate) unsafe extern "system" fn cmd_draw_indirect_byte_count(
+    h: VkCommandBuffer,
+    _instances: u32,
+    _first_instance: u32,
+    _counter: VkBuffer,
+    _counter_offset: VkDeviceSize,
+    _counter_bias: u32,
+    _stride: u32,
+) {
+    // SAFETY: this driver's command buffer.
+    unsafe { cb(h) }.fail(VK_ERROR_FEATURE_NOT_PRESENT, "draws by a byte count");
 }
 
 #[cfg(test)]
