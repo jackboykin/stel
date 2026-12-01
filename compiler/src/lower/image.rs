@@ -53,6 +53,9 @@ impl LowerCtx<'_> {
                 Ok(())
             }
             spv::OPIMAGEFETCH => self.image_fetch(blk, inst),
+            spv::OPIMAGEQUERYSIZELOD | spv::OPIMAGEQUERYSIZE | spv::OPIMAGEQUERYLEVELS => {
+                self.image_query(blk, inst)
+            }
             _ => self.image_sample(blk, inst),
         }
     }
@@ -203,6 +206,50 @@ impl LowerCtx<'_> {
             },
         );
         self.texel(blk, res, texel);
+        Ok(())
+    }
+
+    fn image_query(&mut self, blk: BlockId, inst: &SpvInst) -> Result<(), CompileError> {
+        let what = "an image query";
+        let res = need_result(inst, what)?;
+        let img = self.image(blk, need_op(&inst.operands, 0, what)?)?;
+        let level = match inst.opcode {
+            spv::OPIMAGEQUERYSIZELOD => self
+                .get_val(blk, need_op(&inst.operands, 1, what)?)?
+                .as_scalar()?,
+            _ => self.emit_const_s(blk, 0),
+        };
+        let dmask: u8 = match (inst.opcode, img.dim) {
+            (spv::OPIMAGEQUERYLEVELS, _) => 0b1000,
+            (_, 0) => 0b0001,
+            (_, 1) => 0b0011,
+            (_, 2 | 5) => 0b0111,
+            (_, dim) => {
+                return Err(CompileError::new(format!(
+                    "the size of an image of dimension {dim}, which no card has been asked"
+                )));
+            }
+        };
+        let width = dmask.count_ones() as u8;
+        if self.spv.components(need_ty(inst, what)?)? != usize::from(width) {
+            return Err(CompileError::new(format!(
+                "an image query of dimension {} that does not give {width} components",
+                img.dim
+            )));
+        }
+        let level = self.ensure_vgpr(blk, level);
+        let op = Op::ImageLoad {
+            op: d::OP_IMAGE_GET_RESINFO,
+            rsrc: img.rsrc,
+            coords: Vec::from([level]),
+            dim: img.dim,
+            dmask,
+            coherent: false,
+        };
+        let got = self.func.emit(blk, ValInfo::vgpr(width), op);
+        let each = (0..width).map(|c| self.func.emit(blk, ValInfo::V1, Op::Extract(got, c)));
+        let each: Vec<Val> = each.collect();
+        self.set_val(res, LoweredVal::from_components(each));
         Ok(())
     }
 
