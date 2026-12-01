@@ -233,6 +233,7 @@ pub const OP_EXPORT: u32 = 0x000;
 pub const OP_IMAGE_LOAD: u32 = 0x000;
 pub const OP_IMAGE_STORE: u32 = 0x006;
 pub const OP_IMAGE_LOAD_MIP: u32 = 0x001;
+pub const OP_IMAGE_GET_RESINFO: u32 = 0x017;
 // ENC_VSAMPLE
 pub const OP_IMAGE_SAMPLE: u32 = 0x01b;
 pub const OP_IMAGE_SAMPLE_L: u32 = 0x01d;

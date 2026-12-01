@@ -112,6 +112,7 @@ ops! {
     DsLoadB128 "ds_load_b128", DsStoreB32 "ds_store_b32", DsStoreB64 "ds_store_b64",
     DsStoreB96 "ds_store_b96", DsStoreB128 "ds_store_b128",
     ImageLoad "image_load", ImageLoadMip "image_load_mip", ImageStore "image_store",
+    ImageGetResinfo "image_get_resinfo",
     ImageSample "image_sample", ImageSampleL "image_sample_l",
     ImageSampleLz "image_sample_lz", ImageSampleD "image_sample_d",
     LdsParamLoad "ds_param_load", LdsDirectLoad "ds_direct_load",
@@ -364,6 +365,7 @@ const VIMAGE: &[(u32, Op)] = &[
     (d::OP_IMAGE_LOAD, Op::ImageLoad),
     (d::OP_IMAGE_LOAD_MIP, Op::ImageLoadMip),
     (d::OP_IMAGE_STORE, Op::ImageStore),
+    (d::OP_IMAGE_GET_RESINFO, Op::ImageGetResinfo),
 ];
 
 const VSAMPLE: &[(u32, Op)] = &[
@@ -1166,6 +1168,7 @@ pub(crate) fn image_coord_count(op: Op, dim: u8) -> usize {
         _ => 4,
     };
     match op {
+        Op::ImageGetResinfo => 1,
         Op::ImageLoadMip | Op::ImageSampleL => base + 1,
         Op::ImageSampleD => {
             let deriv_dims = match dim {
@@ -1276,6 +1279,9 @@ mod tests {
             )),
             Op::ImageLoadMip => one(format!(
                 "{n} v[4:7], [v1, v2, v3], s[8:15] dmask:0xf dim:SQ_RSRC_IMG_2D"
+            )),
+            Op::ImageGetResinfo => one(format!(
+                "{n} v[4:7], v1, s[8:15] dmask:0xf dim:SQ_RSRC_IMG_2D"
             )),
             Op::ImageStore => one(format!(
                 "{n} v[4:5], [v1, v2], s[8:15] dmask:0x3 dim:SQ_RSRC_IMG_2D"
