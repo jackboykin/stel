@@ -424,16 +424,22 @@ pub(crate) unsafe extern "system" fn get_memory_fd(
 
 /// Any dma-buf this driver can import is in the one memory type.
 pub(crate) unsafe extern "system" fn get_memory_fd_properties(
-    _h: VkDevice,
+    h: VkDevice,
     ty: VkExternalMemoryHandleTypeFlagBits,
-    _fd: i32,
+    fd: i32,
     out: *mut VkMemoryFdPropertiesKHR,
 ) -> VkResult {
     if ty != VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT {
         return VK_ERROR_INVALID_EXTERNAL_HANDLE;
     }
-    // SAFETY: valid out pointer.
-    unsafe { (*out).memoryTypeBits = 1 };
+    // SAFETY: this driver's device, and a valid out pointer.
+    unsafe {
+        let dev = dispatchable::<Device>(h);
+        if !dev.shared.card().accepts(fd as u32 as u64) {
+            return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+        }
+        (*out).memoryTypeBits = 1;
+    }
     VK_SUCCESS
 }
 

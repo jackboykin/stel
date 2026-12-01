@@ -365,6 +365,22 @@ impl Interface for DrmCard {
         Ok(mem)
     }
 
+    fn accepts(&mut self, name: u64) -> bool {
+        let mut prime = DrmPrimeHandle {
+            handle: 0,
+            flags: 0,
+            fd: name as i32,
+        };
+        // SAFETY: `prime` matches `DRM_IOCTL_PRIME_FD_TO_HANDLE`.
+        if unsafe { ioctl_retry(self.raw_fd(), DRM_IOCTL_PRIME_FD_TO_HANDLE, &mut prime) }.is_err()
+        {
+            return false;
+        }
+        // A handle already held stays; a new one is closed again.
+        self.hold(prime.handle);
+        self.release(prime.handle).is_ok()
+    }
+
     fn create_queue(&mut self) -> Result<Queue, Error> {
         // SAFETY: zeroed record satisfies unfilled-field checks.
         let mut req: QueueCreate = unsafe { zeroed() };
