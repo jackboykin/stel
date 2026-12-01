@@ -62,6 +62,8 @@ use super::vk_defs::{
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_PROPERTIES_KHR,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_PROPERTIES,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES_EXT,
     VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, VK_SUBGROUP_FEATURE_BASIC_BIT, VK_SUCCESS,
     VkBaseOutStructure, VkDrmFormatModifierProperties2EXT, VkDrmFormatModifierPropertiesEXT,
     VkDrmFormatModifierPropertiesList2EXT, VkDrmFormatModifierPropertiesListEXT,
@@ -85,9 +87,10 @@ use super::vk_defs::{
     VkPhysicalDeviceProperties, VkPhysicalDeviceProperties2,
     VkPhysicalDeviceProtectedMemoryProperties, VkPhysicalDeviceRobustness2PropertiesKHR,
     VkPhysicalDeviceSparseImageFormatInfo2, VkPhysicalDeviceSubgroupProperties,
-    VkPhysicalDeviceTimelineSemaphoreProperties, VkQueueFamilyProperties, VkQueueFamilyProperties2,
-    VkResult, VkSampleCountFlagBits, VkSemaphoreTypeCreateInfo, VkSparseImageFormatProperties,
-    VkSparseImageFormatProperties2, VkStructureType,
+    VkPhysicalDeviceTimelineSemaphoreProperties, VkPhysicalDeviceVertexAttributeDivisorProperties,
+    VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT, VkQueueFamilyProperties,
+    VkQueueFamilyProperties2, VkResult, VkSampleCountFlagBits, VkSemaphoreTypeCreateInfo,
+    VkSparseImageFormatProperties, VkSparseImageFormatProperties2, VkStructureType,
 };
 use super::{Shared, advert};
 
@@ -300,6 +303,20 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
                 // Vulkan allows.
                 let mut v: VkPhysicalDeviceLineRasterizationProperties = core::mem::zeroed();
                 v.lineSubPixelPrecisionBits = 4;
+                put(s, v);
+            }
+            // Any divisor: the vertex shader divides by a multiply, and
+            // counts from the first instance, which may be any.
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES_EXT => {
+                let mut v: VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT =
+                    core::mem::zeroed();
+                v.maxVertexAttribDivisor = u32::MAX;
+                put(s, v);
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES => {
+                let mut v: VkPhysicalDeviceVertexAttributeDivisorProperties = core::mem::zeroed();
+                v.maxVertexAttribDivisor = u32::MAX;
+                v.supportsNonZeroFirstInstance = 1;
                 put(s, v);
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_PROPERTIES_EXT => {

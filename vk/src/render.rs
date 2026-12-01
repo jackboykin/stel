@@ -21,16 +21,16 @@ use super::vk_defs::{
     VkViewport,
 };
 
-fn upload_vertex_table(c: &mut CommandBuffer) -> Option<(u64, u32)> {
+fn upload_vertex_table(c: &mut CommandBuffer) -> Option<u64> {
     let Some(t) = vertex_table(&c.state.draw.vertex_input, &c.state.vertex_buffers) else {
         c.fail(VK_ERROR_UNKNOWN, "a vertex format with no buffer form");
         return None;
     };
-    if t.descriptors.is_empty() {
-        return Some((0, t.per_instance));
+    if t.is_empty() {
+        return Some(0);
     }
-    match c.upload_words(t.descriptors.as_flattened()) {
-        Ok(va) => Some((va, t.per_instance)),
+    match c.upload_words(t.as_flattened()) {
+        Ok(va) => Some(va),
         Err(r) => {
             c.fail(r, "no memory for a vertex table");
             None
@@ -47,13 +47,13 @@ pub(crate) fn record_draw_on(c: &mut CommandBuffer, draw: Draw) {
     };
     // SAFETY: bound pipeline outlives command recording.
     let pipe = unsafe { &*pipe_ptr };
-    let (vertex_table_va, per_instance) = if pipe.vs.user_data.vertex_table.is_some() {
-        let Some(v) = upload_vertex_table(c) else {
+    let vertex_table_va = if pipe.vs.user_data.vertex_table.is_some() {
+        let Some(va) = upload_vertex_table(c) else {
             return;
         };
-        v
+        va
     } else {
-        (0, 0)
+        0
     };
     let Ok(vs_push_va) = c.upload_push(pipe.vs.user_data.push) else {
         return;
@@ -76,7 +76,6 @@ pub(crate) fn record_draw_on(c: &mut CommandBuffer, draw: Draw) {
         rings_va,
         rings_bytes,
         vertex_table_va,
-        per_instance,
         vs_push_va,
         ps_push_va,
         tail_va,

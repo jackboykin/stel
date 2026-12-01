@@ -153,7 +153,6 @@ pub(crate) struct DrawResources<'a> {
     pub rings_va: u64,
     pub rings_bytes: u32,
     pub vertex_table_va: u64,
-    pub per_instance: u32,
     pub vs_push_va: Option<u64>,
     pub ps_push_va: Option<u64>,
     pub tail_va: u64,
@@ -298,7 +297,6 @@ fn emit_shaders_and_draw(
     }
     user.set_sets(p, ips, &ud.sets, st)?;
     user.set_va(p, ips, ud.vertex_table, res.vertex_table_va)?;
-    user.set(p, ips, ud.per_instance, &[res.per_instance])?;
     let (base_vertex, base_instance) = match draw {
         Draw::Direct {
             first_vertex,

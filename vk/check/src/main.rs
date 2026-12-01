@@ -57,26 +57,26 @@ use stel_vk_defs::{
     VK_EVENT_RESET, VK_EVENT_SET, VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME,
     VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME, VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME,
     VK_EXT_ROBUSTNESS_2_EXTENSION_NAME, VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME,
-    VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT, VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT,
-    VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT, VK_FILTER_LINEAR, VK_FILTER_NEAREST,
-    VK_FORMAT_D16_UNORM, VK_FORMAT_D32_SFLOAT, VK_FORMAT_D32_SFLOAT_S8_UINT,
-    VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R32_UINT, VK_FORMAT_R32G32_SFLOAT,
-    VK_FORMAT_R32G32B32A32_SFLOAT, VK_FORMAT_UNDEFINED, VK_FRONT_FACE_COUNTER_CLOCKWISE,
-    VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT,
-    VK_IMAGE_CREATE_EXTENDED_USAGE_BIT, VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT,
-    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-    VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-    VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TILING_LINEAR, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_TYPE_2D,
-    VK_IMAGE_TYPE_3D, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
-    VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_USAGE_SAMPLED_BIT,
-    VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-    VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_INDEX_TYPE_UINT32,
-    VK_KHR_BIND_MEMORY_2_EXTENSION_NAME, VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME,
-    VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME, VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME,
-    VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME,
-    VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
-    VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME,
+    VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME, VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT,
+    VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT, VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT,
+    VK_FILTER_LINEAR, VK_FILTER_NEAREST, VK_FORMAT_D16_UNORM, VK_FORMAT_D32_SFLOAT,
+    VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_R8G8B8A8_UNORM,
+    VK_FORMAT_R32_UINT, VK_FORMAT_R32G32_SFLOAT, VK_FORMAT_R32G32B32A32_SFLOAT,
+    VK_FORMAT_UNDEFINED, VK_FRONT_FACE_COUNTER_CLOCKWISE, VK_IMAGE_ASPECT_COLOR_BIT,
+    VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_CREATE_EXTENDED_USAGE_BIT,
+    VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+    VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
+    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TILING_LINEAR,
+    VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_TYPE_2D, VK_IMAGE_TYPE_3D,
+    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+    VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+    VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_VIEW_TYPE_2D_ARRAY,
+    VK_INDEX_TYPE_UINT32, VK_KHR_BIND_MEMORY_2_EXTENSION_NAME,
+    VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME, VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME,
+    VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME, VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME,
+    VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME,
+    VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME,
     VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME,
     VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME, VK_KHR_MAINTENANCE_1_EXTENSION_NAME,
     VK_KHR_MAINTENANCE_2_EXTENSION_NAME, VK_KHR_MAINTENANCE_5_EXTENSION_NAME,
@@ -129,6 +129,7 @@ use stel_vk_defs::{
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_KHR,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES,
     VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
     VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
     VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
@@ -140,6 +141,7 @@ use stel_vk_defs::{
     VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
     VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
     VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+    VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO,
     VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
     VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
     VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
@@ -155,8 +157,8 @@ use stel_vk_defs::{
     VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_DEPTH_STENCIL_RESOLVE,
     VK_STRUCTURE_TYPE_SUBPASS_END_INFO, VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
     VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, VK_SUBPASS_CONTENTS_INLINE, VK_SUCCESS, VK_TIMEOUT,
-    VK_VERTEX_INPUT_RATE_VERTEX, VK_WHOLE_SIZE, VkAccessFlags, VkApplicationInfo,
-    VkAttachmentDescription, VkAttachmentDescription2, VkAttachmentReference,
+    VK_VERTEX_INPUT_RATE_INSTANCE, VK_VERTEX_INPUT_RATE_VERTEX, VK_WHOLE_SIZE, VkAccessFlags,
+    VkApplicationInfo, VkAttachmentDescription, VkAttachmentDescription2, VkAttachmentReference,
     VkAttachmentReference2, VkBaseOutStructure, VkBindBufferMemoryInfo, VkBindImageMemoryInfo,
     VkBool32, VkBorderColor, VkBuffer, VkBufferCopy, VkBufferCreateInfo, VkBufferImageCopy,
     VkBufferUsageFlags, VkBufferViewCreateInfo, VkClearColorValue, VkClearDepthStencilValue,
@@ -182,14 +184,15 @@ use stel_vk_defs::{
     VkPhysicalDeviceImageFormatInfo2, VkPhysicalDeviceLineRasterizationFeatures,
     VkPhysicalDeviceMaintenance5Features, VkPhysicalDeviceMemoryProperties,
     VkPhysicalDeviceMultiviewFeatures, VkPhysicalDeviceProperties, VkPhysicalDeviceProperties2,
-    VkPhysicalDeviceRobustness2FeaturesKHR, VkPhysicalDeviceScalarBlockLayoutFeatures, VkPipeline,
-    VkPipelineCacheCreateInfo, VkPipelineCacheHeaderVersionOne,
-    VkPipelineColorBlendAttachmentState, VkPipelineColorBlendStateCreateInfo,
-    VkPipelineDepthStencilStateCreateInfo, VkPipelineInputAssemblyStateCreateInfo,
-    VkPipelineLayout, VkPipelineLayoutCreateInfo, VkPipelineMultisampleStateCreateInfo,
-    VkPipelineRasterizationDepthClipStateCreateInfoEXT, VkPipelineRasterizationLineStateCreateInfo,
-    VkPipelineRasterizationStateCreateInfo, VkPipelineRenderingCreateInfo,
-    VkPipelineShaderStageCreateInfo, VkPipelineStageFlags, VkPipelineVertexInputStateCreateInfo,
+    VkPhysicalDeviceRobustness2FeaturesKHR, VkPhysicalDeviceScalarBlockLayoutFeatures,
+    VkPhysicalDeviceVertexAttributeDivisorFeatures, VkPipeline, VkPipelineCacheCreateInfo,
+    VkPipelineCacheHeaderVersionOne, VkPipelineColorBlendAttachmentState,
+    VkPipelineColorBlendStateCreateInfo, VkPipelineDepthStencilStateCreateInfo,
+    VkPipelineInputAssemblyStateCreateInfo, VkPipelineLayout, VkPipelineLayoutCreateInfo,
+    VkPipelineMultisampleStateCreateInfo, VkPipelineRasterizationDepthClipStateCreateInfoEXT,
+    VkPipelineRasterizationLineStateCreateInfo, VkPipelineRasterizationStateCreateInfo,
+    VkPipelineRenderingCreateInfo, VkPipelineShaderStageCreateInfo, VkPipelineStageFlags,
+    VkPipelineVertexInputDivisorStateCreateInfo, VkPipelineVertexInputStateCreateInfo,
     VkPipelineViewportStateCreateInfo, VkPushConstantRange, VkQueue, VkQueueFamilyProperties,
     VkRect2D, VkRenderPass, VkRenderPassBeginInfo, VkRenderPassCreateInfo, VkRenderPassCreateInfo2,
     VkRenderPassMultiviewCreateInfo, VkRenderingAttachmentInfo, VkRenderingInfo, VkResult,
@@ -199,7 +202,8 @@ use stel_vk_defs::{
     VkSubmitInfo, VkSubpassBeginInfo, VkSubpassDescription, VkSubpassDescription2,
     VkSubpassDescriptionDepthStencilResolve, VkSubpassEndInfo, VkSubresourceLayout,
     VkTimelineSemaphoreSubmitInfo, VkVertexInputAttributeDescription,
-    VkVertexInputBindingDescription, VkViewport, VkWriteDescriptorSet,
+    VkVertexInputBindingDescription, VkVertexInputBindingDivisorDescription, VkViewport,
+    VkWriteDescriptorSet,
 };
 
 unsafe extern "C" {
@@ -231,6 +235,7 @@ struct Vk {
     scalar_layout: bool,
     custom_borders: bool,
     line_modes: bool,
+    divisor: bool,
 }
 
 impl Vk {
@@ -273,8 +278,9 @@ const INSTANCE_EXTENSIONS: [&CStr; 2] = [
     VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME,
     VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME,
 ];
-const DEVICE_EXTENSIONS: [&CStr; 20] = [
+const DEVICE_EXTENSIONS: [&CStr; 21] = [
     VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME,
+    VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME,
     VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME,
     VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME,
     VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME,
@@ -447,6 +453,7 @@ fn run() -> Result<u32, String> {
         scalar_layout: false,
         custom_borders: false,
         line_modes: false,
+        divisor: false,
     };
     // SAFETY: every call below follows the Vulkan API with valid arguments.
     unsafe { exercise(&mut vk, &opts) }
@@ -576,6 +583,9 @@ unsafe fn exercise(vk: &mut Vk, opts: &RunOpts) -> Result<u32, String> {
         lr.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES;
         sl.pNext = (&raw mut bc).cast();
         bc.pNext = (&raw mut lr).cast();
+        let mut vd: VkPhysicalDeviceVertexAttributeDivisorFeatures = core::mem::zeroed();
+        vd.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES;
+        lr.pNext = (&raw mut vd).cast();
         let mut f2: VkPhysicalDeviceFeatures2 = core::mem::zeroed();
         f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
         f2.pNext = (&raw mut mv).cast();
@@ -599,6 +609,9 @@ unsafe fn exercise(vk: &mut Vk, opts: &RunOpts) -> Result<u32, String> {
             bc.customBorderColors != 0 && vk.has(VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
         vk.scalar_layout =
             sl.scalarBlockLayout != 0 && vk.has(VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME);
+        vk.divisor = vd.vertexAttributeInstanceRateDivisor != 0
+            && vd.vertexAttributeInstanceRateZeroDivisor != 0
+            && vk.has(VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME);
         let mut core_features: VkPhysicalDeviceFeatures = core::mem::zeroed();
         core_features.depthClamp = f2.features.depthClamp;
         let mut features: *mut VkBaseOutStructure = null_mut();
@@ -611,6 +624,7 @@ unsafe fn exercise(vk: &mut Vk, opts: &RunOpts) -> Result<u32, String> {
             ((&raw mut sl).cast(), vk.scalar_layout),
             ((&raw mut bc).cast(), vk.custom_borders),
             ((&raw mut lr).cast(), vk.line_modes),
+            ((&raw mut vd).cast(), vk.divisor),
         ] {
             if on {
                 (*s).pNext = features;
@@ -3100,6 +3114,7 @@ unsafe fn graphics_scenes(vk: &Vk, opts: &RunOpts) -> Result<u32, String> {
         failures += border_scenes(vk, &lin, rp_lin, fb_lin)?;
         failures += depth_sampled_scenes(vk, &lin, rp_lin, fb_lin)?;
         failures += line_scenes(vk, &lin, rp_lin, fb_lin)?;
+        failures += divisor_scenes(vk, &lin, rp_lin, fb_lin)?;
 
         failures += sized_scene(vk, "strip_64x64", [64, 64], true)?;
         for size in [[1264, 40], [632, 20], [316, 10], [158, 5], [79, 3]] {
@@ -3178,6 +3193,141 @@ fn rectangle_rule([a, b]: Line, x: usize, y: usize) -> Option<bool> {
 /// to call, and the two rules part at both ends of every line: the diamond
 /// rule makes the pixel a line starts in and not the one it ends in, a
 /// rectangle the one whose centre it reaches past.
+/// Four instance slots in a row (`tri_inst.vert` puts instance i a quarter
+/// of the width further right), each a square coloured by an attribute
+/// that steps per instance. By the vertex input address calculation
+/// (`fxvertex.adoc`) instance i reads element `first + (i - first) /
+/// divisor` of its binding, and the first instance's for every i when the
+/// divisor is 0. Drawn with divisors 1, 2, 3 and 0, from the first slot
+/// and from later ones; a slot no instance reaches stays black.
+unsafe fn divisor_scenes(
+    vk: &Vk,
+    lin: &Target,
+    rp_lin: VkRenderPass,
+    fb_lin: VkFramebuffer,
+) -> Result<u32, String> {
+    const COLOURS: [[f32; 4]; 4] = [
+        [1.0, 0.0, 0.0, 1.0],
+        [0.0, 1.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0, 1.0],
+        [1.0, 1.0, 0.0, 1.0],
+    ];
+    const SQUARE: [[f32; 2]; 6] = [
+        [-1.0, -1.0],
+        [1.0, -1.0],
+        [1.0, 1.0],
+        [-1.0, -1.0],
+        [1.0, 1.0],
+        [-1.0, 1.0],
+    ];
+    // Divisor, first instance, instances.
+    const DRAWS: [(u32, u32, u32); 4] = [(1, 0, 4), (2, 0, 4), (3, 1, 3), (0, 2, 2)];
+    const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+    if !vk.divisor {
+        return Ok(0);
+    }
+    let mut failures = 0;
+    unsafe {
+        let (d, cb) = (vk.device, vk.cbuf);
+        let usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+        let (square, square_mem, square_cpu) = host_buffer(vk, size_of_val(&SQUARE) as u64, usage)?;
+        let (colours, colours_mem, colours_cpu) =
+            host_buffer(vk, size_of_val(&COLOURS) as u64, usage)?;
+        core::ptr::copy_nonoverlapping(SQUARE.as_ptr(), square_cpu.cast(), SQUARE.len());
+        core::ptr::copy_nonoverlapping(COLOURS.as_ptr(), colours_cpu.cast(), COLOURS.len());
+        let bindings = [
+            VkVertexInputBindingDescription {
+                binding: 0,
+                stride: 8,
+                inputRate: VK_VERTEX_INPUT_RATE_VERTEX,
+            },
+            VkVertexInputBindingDescription {
+                binding: 1,
+                stride: 16,
+                inputRate: VK_VERTEX_INPUT_RATE_INSTANCE,
+            },
+        ];
+        let attrs = [
+            VkVertexInputAttributeDescription {
+                location: 0,
+                binding: 0,
+                format: VK_FORMAT_R32G32_SFLOAT,
+                offset: 0,
+            },
+            VkVertexInputAttributeDescription {
+                location: 1,
+                binding: 1,
+                format: VK_FORMAT_R32G32B32A32_SFLOAT,
+                offset: 0,
+            },
+        ];
+        for (divisor, first, count) in DRAWS {
+            let name = format!("divisor_{divisor}_from_{first}");
+            let step = VkVertexInputBindingDivisorDescription {
+                binding: 1,
+                divisor,
+            };
+            let said = VkPipelineVertexInputDivisorStateCreateInfo {
+                sType: VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO,
+                pNext: null(),
+                vertexBindingDivisorCount: 1,
+                pVertexBindingDivisors: &step,
+            };
+            let vi = VkPipelineVertexInputStateCreateInfo {
+                sType: VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+                pNext: (&raw const said).cast(),
+                flags: 0,
+                vertexBindingDescriptionCount: 2,
+                pVertexBindingDescriptions: bindings.as_ptr(),
+                vertexAttributeDescriptionCount: 2,
+                pVertexAttributeDescriptions: attrs.as_ptr(),
+            };
+            let shaders = [spv!("tri_inst.vert"), spv!("tri_depth.frag")];
+            let pipe = graphics_pipeline(vk, rp_lin, shaders, 0, &bindings, &attrs, &|gp| {
+                gp.pVertexInputState = &vi;
+            })?;
+            lin.poison();
+            let ok = execute(vk, &|| {
+                begin_pass(vk, rp_lin, fb_lin, AREA, &[clear_color(BLACK)]);
+                cmd!(vk, PFN_vkCmdBindPipeline)(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe.pipe);
+                let (buffers, offsets) = ([square, colours], [0, 0]);
+                cmd!(vk, PFN_vkCmdBindVertexBuffers)(cb, 0, 2, buffers.as_ptr(), offsets.as_ptr());
+                cmd!(vk, PFN_vkCmdDraw)(cb, 6, count, 0, first);
+                cmd!(vk, PFN_vkCmdEndRenderPass)(cb);
+                drawn_to_host(vk);
+            })
+            .map_err(|e| format!("{name}: {e}"))?;
+            check(ok, &format!("{name} finishes"), &mut failures);
+            if ok {
+                let px = lin.read();
+                let element = |i: u32| match divisor {
+                    0 => first,
+                    _ => first + (i - first) / divisor,
+                };
+                let to_byte = |c: f32| (c * 255.0) as u8;
+                let seen: Vec<&[u8]> = (0..4).map(|s| px_at(&px, 8 + 16 * s, 32)).collect();
+                let want: Vec<[u8; 4]> = (0..4u32)
+                    .map(|i| match (first..first + count).contains(&i) {
+                        true => COLOURS[element(i) as usize].map(to_byte),
+                        false => BLACK.map(to_byte),
+                    })
+                    .collect();
+                check(
+                    seen.iter().zip(&want).all(|(s, w)| *s == w),
+                    &format!("{name}: slots read {seen:?}, the rule says {want:?}"),
+                    &mut failures,
+                );
+            }
+            destroy_pipe(vk, pipe);
+        }
+        cmd!(vk, PFN_vkDestroyBuffer)(d, square, null());
+        cmd!(vk, PFN_vkDestroyBuffer)(d, colours, null());
+        cmd!(vk, PFN_vkFreeMemory)(d, square_mem, null());
+        cmd!(vk, PFN_vkFreeMemory)(d, colours_mem, null());
+    }
+    Ok(failures)
+}
+
 unsafe fn line_scenes(
     vk: &Vk,
     lin: &Target,

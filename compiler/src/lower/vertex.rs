@@ -4,8 +4,10 @@ use alloc::{format, vec};
 use super::stage::{UserSgprs, entry_point};
 use super::{LowerCtx, LoweredVal, LoweredVertex, Ptr, analyze, reach, spv_scalar_count};
 use crate::gfx12::encode::{EXP_POS0, EXP_PRIM};
-use crate::ir::{Bank, BinOp, CmpOp, Function, Op, Term, Val, ValInfo};
-use crate::record::{CompileError, MAX_GRAPHICS_USER_SGPRS, PipelineLayoutDesc, VertexUserData};
+use crate::ir::{Bank, BinOp, BlockId, CmpOp, Function, Op, Term, Val, ValInfo};
+use crate::record::{
+    CompileError, MAX_GRAPHICS_USER_SGPRS, PipelineLayoutDesc, VERTEX_ENTRY_DWORDS, VertexUserData,
+};
 use crate::spirv::{SpvModule, SpvType};
 use crate::spirv_defs as spv;
 
@@ -87,7 +89,6 @@ pub fn lower_vertex(
     let attr_ring = has_outputs.then(|| sgprs.take(4));
     let sets = sgprs.sets();
     let vertex_table = has_inputs.then(|| sgprs.take_va());
-    let per_instance = has_inputs.then(|| sgprs.take(1));
     let base_vertex = sgprs.take(1);
     let base_instance = uses_instance_id.then(|| sgprs.take(1));
     let view_index = uses_view_index.then(|| sgprs.take(1));
@@ -102,7 +103,6 @@ pub fn lower_vertex(
         sets,
         push,
         vertex_table,
-        per_instance,
         base_vertex,
         base_instance,
         view_index,
@@ -135,6 +135,43 @@ pub fn lower_vertex(
 }
 
 impl LowerCtx<'_> {
+    /// The index an attribute is fetched at (the spec's vertex input
+    /// address calculation): the vertex's, or for one that steps per
+    /// instance, the first instance's plus the instance's place in the
+    /// draw divided by the binding's divisor, by the entry's `step` words.
+    fn attribute_index(
+        &mut self,
+        blk: BlockId,
+        step: Val,
+        vertex: Val,
+        iid: Val,
+        base: Val,
+    ) -> Val {
+        let mut word = |k| self.func.emit(blk, ValInfo::S1, Op::Extract(step, k));
+        let (multiplier, increment, shift, per_instance) = (word(0), word(1), word(2), word(3));
+        let mut bin = |op, a, b| self.func.emit(blk, ValInfo::V1, Op::Bin(op, a, b));
+        let n = bin(BinOp::Add, iid, increment);
+        let q = bin(BinOp::MulHiU, n, multiplier);
+        let q = bin(BinOp::Lshr, q, shift);
+        let instance = bin(BinOp::Add, q, base);
+        let zero = self.emit_const_s(blk, 0);
+        let stepped = Op::Cmp(CmpOp::NeU32, per_instance, zero);
+        let stepped = self.func.emit(blk, ValInfo::SCC, stepped);
+        let all = self.emit_const_s(blk, u32::MAX);
+        let lanes = Op::Select {
+            cond: stepped,
+            if_true: all,
+            if_false: zero,
+        };
+        let lanes = self.func.emit(blk, ValInfo::VCC, lanes);
+        let pick = Op::Select {
+            cond: lanes,
+            if_false: vertex,
+            if_true: instance,
+        };
+        self.func.emit(blk, ValInfo::V1, pick)
+    }
+
     fn lower_vertex_entry(
         &mut self,
         ud: &VertexUserData,
@@ -179,10 +216,6 @@ impl LowerCtx<'_> {
             self.func
                 .emit(entry, ValInfo::S2, Op::UserSgpr { idx: s, width: 2 })
         });
-        let per_instance_sgpr = ud.per_instance.map(|s| {
-            self.func
-                .emit(entry, ValInfo::S1, Op::UserSgpr { idx: s, width: 1 })
-        });
         let base_vertex_sgpr = self.func.emit(
             entry,
             ValInfo::S1,
@@ -198,20 +231,26 @@ impl LowerCtx<'_> {
 
         self.register_common_globals()?;
 
-        let mut vtx_rsrcs: Vec<(u8, u32, usize, Val)> = Vec::with_capacity(input_locs.len());
+        // Each location's entry: its descriptor, then how it steps.
+        let mut vtx_rsrcs: Vec<(u32, usize, Val, Val)> = Vec::with_capacity(input_locs.len());
         if let Some(vt_va) = vtx_table_va {
             for &(loc, gid, comps) in input_locs {
-                let rsrc = self.func.emit(
-                    entry,
-                    ValInfo::S4,
-                    Op::SLoad {
-                        base: vt_va,
-                        offset: (loc as i32) * 16,
-                        width: 4,
-                        coherent: false,
-                    },
-                );
-                vtx_rsrcs.push((loc, gid, comps, rsrc));
+                let at = i32::from(loc) * VERTEX_ENTRY_DWORDS as i32 * 4;
+                let mut load = |offset| {
+                    self.func.emit(
+                        entry,
+                        ValInfo::S4,
+                        Op::SLoad {
+                            base: vt_va,
+                            offset,
+                            width: 4,
+                            coherent: false,
+                        },
+                    )
+                };
+                let rsrc = load(at);
+                let step = load(at + 16);
+                vtx_rsrcs.push((gid, comps, rsrc, step));
             }
         }
 
@@ -258,49 +297,17 @@ impl LowerCtx<'_> {
         );
         self.vs_vertex_index = Some(vtx_idx);
 
-        let inst_idx = if let (Some(ri), Some(bi)) = (raw_iid, base_instance_sgpr) {
-            let v = self
-                .func
-                .emit(es_setup_blk, ValInfo::V1, Op::Bin(BinOp::Add, ri, bi));
-            self.vs_instance_index = Some(v);
-            Some(v)
-        } else {
-            None
-        };
+        if let (Some(ri), Some(bi)) = (raw_iid, base_instance_sgpr) {
+            let v = Op::Bin(BinOp::Add, ri, bi);
+            self.vs_instance_index = Some(self.func.emit(es_setup_blk, ValInfo::V1, v));
+        }
 
-        for (loc, gid, comps, rsrc) in vtx_rsrcs {
-            let idx = if let (Some(pi_mask), Some(ii)) = (per_instance_sgpr, inst_idx) {
-                let bit = self.emit_const_s(es_setup_blk, 1u32 << loc);
-                let masked =
-                    self.func
-                        .emit(es_setup_blk, ValInfo::S1, Op::Bin(BinOp::And, pi_mask, bit));
-                let zero = self.emit_const_s(es_setup_blk, 0);
-                let is_inst = self.func.emit(
-                    es_setup_blk,
-                    ValInfo::SCC,
-                    Op::Cmp(CmpOp::NeU32, masked, zero),
-                );
-                let all_ones = self.emit_const_s(es_setup_blk, 0xffff_ffff);
-                let mask_vcc = self.func.emit(
-                    es_setup_blk,
-                    ValInfo::VCC,
-                    Op::Select {
-                        cond: is_inst,
-                        if_true: all_ones,
-                        if_false: zero,
-                    },
-                );
-                self.func.emit(
-                    es_setup_blk,
-                    ValInfo::V1,
-                    Op::Select {
-                        cond: mask_vcc,
-                        if_false: vtx_idx,
-                        if_true: ii,
-                    },
-                )
-            } else {
-                vtx_idx
+        for (gid, comps, rsrc, step) in vtx_rsrcs {
+            let idx = match (raw_iid, base_instance_sgpr) {
+                (Some(iid), Some(base)) => {
+                    self.attribute_index(es_setup_blk, step, vtx_idx, iid, base)
+                }
+                _ => vtx_idx,
             };
             let loaded = self.func.emit(
                 es_setup_blk,

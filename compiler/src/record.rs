@@ -11,6 +11,13 @@ pub const MAX_GRAPHICS_USER_SGPRS: u8 = 32;
 
 pub const MAX_COLOR_TARGETS: usize = 8;
 
+/// A vertex input location's entry in the vertex table, in dwords: the
+/// attribute's buffer descriptor (0..4); how its instance index divides,
+/// `(index + increment) * multiplier >> 32 >> shift` as multiplier,
+/// increment and shift (4..7); and whether it steps per instance rather
+/// than per vertex (7).
+pub const VERTEX_ENTRY_DWORDS: usize = 8;
+
 /// One descriptor slot in bytes: the largest descriptor the hardware has, an
 /// image's, so a layout does not change as descriptor kinds are added.
 pub const DESCRIPTOR_SLOT_BYTES: u32 = 32;
@@ -118,11 +125,9 @@ pub struct VertexUserData {
     pub attr_ring: Option<u8>,
     pub sets: [Option<u8>; MAX_SETS],
     pub push: PushLoc,
-    /// First user SGPR of the 2-SGPR 64-bit vertex descriptor table VA (`16 B` per location),
-    /// allocated when the vertex shader reads any vertex input location.
+    /// First user SGPR of the 2-SGPR 64-bit vertex table VA (`VERTEX_ENTRY_DWORDS` a
+    /// location), allocated when the vertex shader reads any vertex input location.
     pub vertex_table: Option<u8>,
-    /// User SGPR holding the 32-bit per-instance attribute bitmask (`bit loc = 1` => instanced).
-    pub per_instance: Option<u8>,
     /// User SGPR holding `first_vertex` (direct) or `vertex_offset` (indexed).
     /// Every vertex shader has one, read or not: an indirect draw has the
     /// card write it from the draw's arguments in memory.

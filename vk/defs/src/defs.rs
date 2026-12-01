@@ -57,6 +57,10 @@ pub const VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME: &core::ffi::CStr = c"VK_EXT
 pub const VK_EXT_CUSTOM_BORDER_COLOR_SPEC_VERSION: u32 = 12;
 pub const VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME: &core::ffi::CStr = c"VK_EXT_line_rasterization";
 pub const VK_EXT_LINE_RASTERIZATION_SPEC_VERSION: u32 = 1;
+pub const VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME: &core::ffi::CStr = c"VK_EXT_vertex_attribute_divisor";
+pub const VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_SPEC_VERSION: u32 = 3;
+pub const VK_KHR_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_vertex_attribute_divisor";
+pub const VK_KHR_VERTEX_ATTRIBUTE_DIVISOR_SPEC_VERSION: u32 = 1;
 pub const VK_KHR_BIND_MEMORY_2_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_bind_memory2";
 pub const VK_KHR_BIND_MEMORY_2_SPEC_VERSION: u32 = 1;
 pub const VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_get_memory_requirements2";
@@ -1020,6 +1024,43 @@ pub struct VkPipelineRasterizationLineStateCreateInfo {
     pub stippledLineEnable: u32,
     pub lineStippleFactor: u32,
     pub lineStipplePattern: u16,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkVertexInputBindingDivisorDescription {
+    pub binding: u32,
+    pub divisor: u32,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPipelineVertexInputDivisorStateCreateInfo {
+    pub sType: VkStructureType,
+    pub pNext: *const c_void,
+    pub vertexBindingDivisorCount: u32,
+    pub pVertexBindingDivisors: *const VkVertexInputBindingDivisorDescription,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPhysicalDeviceVertexAttributeDivisorProperties {
+    pub sType: VkStructureType,
+    pub pNext: *mut c_void,
+    pub maxVertexAttribDivisor: u32,
+    pub supportsNonZeroFirstInstance: u32,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT {
+    pub sType: VkStructureType,
+    pub pNext: *mut c_void,
+    pub maxVertexAttribDivisor: u32,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPhysicalDeviceVertexAttributeDivisorFeatures {
+    pub sType: VkStructureType,
+    pub pNext: *mut c_void,
+    pub vertexAttributeInstanceRateDivisor: u32,
+    pub vertexAttributeInstanceRateZeroDivisor: u32,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -2582,6 +2623,10 @@ pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT: Vk
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES: VkStructureType = 1000259000;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_PROPERTIES: VkStructureType = 1000259002;
 pub const VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_LINE_STATE_CREATE_INFO: VkStructureType = 1000259001;
+pub const VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO: VkStructureType = 1000190001;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES: VkStructureType = 1000525000;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES_EXT: VkStructureType = 1000190000;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES: VkStructureType = 1000190002;
 pub const VK_LINE_RASTERIZATION_MODE_DEFAULT: VkLineRasterizationMode = 0;
 pub const VK_LINE_RASTERIZATION_MODE_RECTANGULAR: VkLineRasterizationMode = 1;
 pub const VK_LINE_RASTERIZATION_MODE_BRESENHAM: VkLineRasterizationMode = 2;
@@ -3419,6 +3464,7 @@ pub const EXTENSION_DEPENDS: &[(&str, &str)] = &[
     ("VK_KHR_bind_memory2", ""),
     ("VK_EXT_image_drm_format_modifier", "(((VK_KHR_bind_memory2+VK_KHR_get_physical_device_properties2+VK_KHR_sampler_ycbcr_conversion),VK_VERSION_1_1)+VK_KHR_image_format_list),VK_VERSION_1_2"),
     ("VK_KHR_maintenance3", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
+    ("VK_EXT_vertex_attribute_divisor", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_KHR_depth_stencil_resolve", "VK_KHR_create_renderpass2,VK_VERSION_1_2"),
     ("VK_KHR_timeline_semaphore", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_EXT_scalar_block_layout", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
@@ -3428,6 +3474,7 @@ pub const EXTENSION_DEPENDS: &[(&str, &str)] = &[
     ("VK_EXT_custom_border_color", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_EXT_physical_device_drm", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_KHR_maintenance5", "(VK_VERSION_1_1+VK_KHR_dynamic_rendering),VK_VERSION_1_3"),
+    ("VK_KHR_vertex_attribute_divisor", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_KHR_robustness2", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
 ];
 
@@ -4419,6 +4466,7 @@ pub const MANDATES: &[Mandate] = &[
     Mandate { by: "VK_KHR_dynamic_rendering", when: &[], any: &[F::dynamicRendering] },
     Mandate { by: "VK_KHR_multiview", when: &[], any: &[F::multiview] },
     Mandate { by: "VK_EXT_depth_clip_enable", when: &[], any: &[F::depthClipEnable] },
+    Mandate { by: "VK_EXT_vertex_attribute_divisor", when: &[], any: &[F::vertexAttributeInstanceRateDivisor] },
     Mandate { by: "VK_KHR_timeline_semaphore", when: &[], any: &[F::timelineSemaphore] },
     Mandate { by: "VK_EXT_scalar_block_layout", when: &[], any: &[F::scalarBlockLayout] },
     Mandate { by: "VK_EXT_line_rasterization", when: &[], any: &[F::rectangularLines, F::bresenhamLines, F::smoothLines, F::stippledRectangularLines, F::stippledBresenhamLines, F::stippledSmoothLines] },
@@ -4426,6 +4474,7 @@ pub const MANDATES: &[Mandate] = &[
     Mandate { by: "VK_EXT_robustness2", when: &[], any: &[F::robustBufferAccess2, F::robustImageAccess2, F::nullDescriptor] },
     Mandate { by: "VK_EXT_custom_border_color", when: &[], any: &[F::customBorderColors] },
     Mandate { by: "VK_KHR_maintenance5", when: &[], any: &[F::maintenance5] },
+    Mandate { by: "VK_KHR_vertex_attribute_divisor", when: &[], any: &[F::vertexAttributeInstanceRateDivisor] },
     Mandate { by: "VK_KHR_robustness2", when: &[], any: &[F::robustBufferAccess2, F::robustImageAccess2, F::nullDescriptor] },
 ];
 
@@ -5412,6 +5461,28 @@ const _: () = assert!(offset_of!(VkPipelineRasterizationLineStateCreateInfo, lin
 const _: () = assert!(offset_of!(VkPipelineRasterizationLineStateCreateInfo, stippledLineEnable) == 20);
 const _: () = assert!(offset_of!(VkPipelineRasterizationLineStateCreateInfo, lineStippleFactor) == 24);
 const _: () = assert!(offset_of!(VkPipelineRasterizationLineStateCreateInfo, lineStipplePattern) == 28);
+const _: () = assert!(size_of::<VkVertexInputBindingDivisorDescription>() == 8);
+const _: () = assert!(offset_of!(VkVertexInputBindingDivisorDescription, binding) == 0);
+const _: () = assert!(offset_of!(VkVertexInputBindingDivisorDescription, divisor) == 4);
+const _: () = assert!(size_of::<VkPipelineVertexInputDivisorStateCreateInfo>() == 32);
+const _: () = assert!(offset_of!(VkPipelineVertexInputDivisorStateCreateInfo, sType) == 0);
+const _: () = assert!(offset_of!(VkPipelineVertexInputDivisorStateCreateInfo, pNext) == 8);
+const _: () = assert!(offset_of!(VkPipelineVertexInputDivisorStateCreateInfo, vertexBindingDivisorCount) == 16);
+const _: () = assert!(offset_of!(VkPipelineVertexInputDivisorStateCreateInfo, pVertexBindingDivisors) == 24);
+const _: () = assert!(size_of::<VkPhysicalDeviceVertexAttributeDivisorProperties>() == 24);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVertexAttributeDivisorProperties, sType) == 0);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVertexAttributeDivisorProperties, pNext) == 8);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVertexAttributeDivisorProperties, maxVertexAttribDivisor) == 16);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVertexAttributeDivisorProperties, supportsNonZeroFirstInstance) == 20);
+const _: () = assert!(size_of::<VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT>() == 24);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT, sType) == 0);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT, pNext) == 8);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT, maxVertexAttribDivisor) == 16);
+const _: () = assert!(size_of::<VkPhysicalDeviceVertexAttributeDivisorFeatures>() == 24);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVertexAttributeDivisorFeatures, sType) == 0);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVertexAttributeDivisorFeatures, pNext) == 8);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVertexAttributeDivisorFeatures, vertexAttributeInstanceRateDivisor) == 16);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVertexAttributeDivisorFeatures, vertexAttributeInstanceRateZeroDivisor) == 20);
 const _: () = assert!(size_of::<VkPhysicalDeviceCustomBorderColorPropertiesEXT>() == 24);
 const _: () = assert!(offset_of!(VkPhysicalDeviceCustomBorderColorPropertiesEXT, sType) == 0);
 const _: () = assert!(offset_of!(VkPhysicalDeviceCustomBorderColorPropertiesEXT, pNext) == 8);

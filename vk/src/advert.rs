@@ -26,6 +26,7 @@ use super::vk_defs::{
     VK_EXT_ROBUSTNESS_2_EXTENSION_NAME, VK_EXT_ROBUSTNESS_2_SPEC_VERSION,
     VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME, VK_EXT_SCALAR_BLOCK_LAYOUT_SPEC_VERSION,
     VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME, VK_EXT_SWAPCHAIN_COLOR_SPACE_SPEC_VERSION,
+    VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME, VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_SPEC_VERSION,
     VK_KHR_BIND_MEMORY_2_EXTENSION_NAME, VK_KHR_BIND_MEMORY_2_SPEC_VERSION,
     VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME, VK_KHR_CREATE_RENDERPASS_2_SPEC_VERSION,
     VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME, VK_KHR_DEDICATED_ALLOCATION_SPEC_VERSION,
@@ -51,6 +52,7 @@ use super::vk_defs::{
     VK_KHR_ROBUSTNESS_2_SPEC_VERSION, VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_SURFACE_SPEC_VERSION,
     VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_SWAPCHAIN_SPEC_VERSION,
     VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME, VK_KHR_TIMELINE_SEMAPHORE_SPEC_VERSION,
+    VK_KHR_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME, VK_KHR_VERTEX_ATTRIBUTE_DIVISOR_SPEC_VERSION,
     VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME, VK_KHR_WAYLAND_SURFACE_SPEC_VERSION, VkBaseOutStructure,
     VkBool32, VkDeviceCreateInfo, VkExtensionProperties, VkPhysicalDeviceFeatures, VkResult,
     VkStructureType,
@@ -75,6 +77,9 @@ const MULTIVIEW: Status = Proven;
 const LINES: Status = Proven;
 /// Samplers with border colours of their own.
 const BORDERS: Status = Proven;
+
+/// Attributes that step per instance by a divisor of their binding's.
+const DIVISOR: Status = Unproven;
 
 /// Images with stencil, sampled through either plane.
 pub(crate) const STENCIL_SAMPLED: Status = Unproven;
@@ -328,6 +333,16 @@ pub(crate) const DEVICE_EXTENSIONS: &[Extension] = &[
         Proven,
     ),
     ext(
+        VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME,
+        VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_SPEC_VERSION,
+        DIVISOR,
+    ),
+    ext(
+        VK_KHR_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME,
+        VK_KHR_VERTEX_ATTRIBUTE_DIVISOR_SPEC_VERSION,
+        DIVISOR,
+    ),
+    ext(
         VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME,
         VK_EXT_DEPTH_CLIP_ENABLE_SPEC_VERSION,
         Proven,
@@ -396,6 +411,8 @@ const FEATURES: &[(Feature, Status)] = &[
     // Multiview for draws; not for geometry or tessellation, which the
     // driver lacks.
     (Feature::multiview, MULTIVIEW),
+    (Feature::vertexAttributeInstanceRateDivisor, DIVISOR),
+    (Feature::vertexAttributeInstanceRateZeroDivisor, DIVISOR),
 ];
 
 const STATUS: [Option<Status>; Feature::COUNT] = {
@@ -648,7 +665,6 @@ mod tests {
             "shaderSubgroupRotateClustered",
             "shaderFloatControls2",
             "shaderExpectAssume",
-            "vertexAttributeInstanceRateDivisor",
             "indexTypeUint8",
             "pushDescriptor",
             "dynamicRenderingLocalRead",

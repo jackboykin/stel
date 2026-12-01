@@ -36,12 +36,13 @@ use super::vk_defs::{
     VK_SHADER_STAGE_FRAGMENT_BIT, VK_SHADER_STAGE_VERTEX_BIT,
     VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_DEPTH_CLIP_STATE_CREATE_INFO_EXT,
     VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_LINE_STATE_CREATE_INFO,
+    VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO,
     VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, VK_SUCCESS, VkAllocationCallbacks,
     VkComputePipelineCreateInfo, VkDevice, VkGraphicsPipelineCreateInfo, VkPipeline,
     VkPipelineCache, VkPipelineLayout, VkPipelineLayoutCreateInfo,
     VkPipelineRasterizationDepthClipStateCreateInfoEXT, VkPipelineRasterizationLineStateCreateInfo,
-    VkPipelineShaderStageCreateInfo, VkResult, VkShaderModule, VkShaderModuleCreateInfo,
-    VkStencilOpState,
+    VkPipelineShaderStageCreateInfo, VkPipelineVertexInputDivisorStateCreateInfo, VkResult,
+    VkShaderModule, VkShaderModuleCreateInfo, VkStencilOpState,
 };
 
 pub(crate) struct ShaderModule {
@@ -458,16 +459,27 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
             };
 
             let vertex_input = match info.pVertexInputState.as_ref() {
-                Some(vi) => VertexInput::new(
-                    slice(
-                        vi.pVertexBindingDescriptions,
-                        vi.vertexBindingDescriptionCount,
-                    ),
-                    slice(
-                        vi.pVertexAttributeDescriptions,
-                        vi.vertexAttributeDescriptionCount,
-                    ),
-                ),
+                Some(vi) => {
+                    let divisors = find_in_chain(
+                        vi.pNext.cast_mut(),
+                        VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO,
+                    )
+                    .map(|s| &*s.cast::<VkPipelineVertexInputDivisorStateCreateInfo>())
+                    .map_or(&[][..], |d| {
+                        slice(d.pVertexBindingDivisors, d.vertexBindingDivisorCount)
+                    });
+                    VertexInput::new(
+                        slice(
+                            vi.pVertexBindingDescriptions,
+                            vi.vertexBindingDescriptionCount,
+                        ),
+                        slice(
+                            vi.pVertexAttributeDescriptions,
+                            vi.vertexAttributeDescriptionCount,
+                        ),
+                        divisors,
+                    )
+                }
                 None => VertexInput::default(),
             };
 
