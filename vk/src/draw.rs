@@ -134,12 +134,18 @@ pub(crate) enum Draw {
         vertex_offset: i32,
         first_instance: u32,
     },
-    /// `count` draws whose arguments are in memory from `va`, `stride`
-    /// bytes apart.
     Indirect {
         va: u64,
         indexed: bool,
         count: u32,
+        stride: u32,
+        count_va: Option<u64>,
+    },
+    ByteCount {
+        instances: u32,
+        first_instance: u32,
+        counter_va: u64,
+        counter_offset: u32,
         stride: u32,
     },
 }
@@ -316,6 +322,7 @@ fn emit_shaders_and_draw(
             ..
         } => (vertex_offset as u32, first_instance),
         Draw::Indirect { .. } => (0, 0),
+        Draw::ByteCount { first_instance, .. } => (0, first_instance),
     };
     user.set(p, ips, Some(ud.base_vertex), &[base_vertex])?;
     user.set(p, ips, ud.base_instance, &[base_instance])?;
@@ -482,14 +489,42 @@ fn emit_shaders_and_draw(
             indexed,
             count,
             stride,
+            count_va,
             ..
         } => p.draw_indirect_multi(
             indexed,
             (first_vertex_reg, first_instance_reg),
             count,
             stride,
-            None,
+            count_va,
         ),
+        Draw::ByteCount {
+            instances,
+            counter_va,
+            counter_offset,
+            stride,
+            ..
+        } => {
+            set_all(
+                p,
+                ips,
+                &[
+                    (r::VGT_STRMOUT_DRAW_OPAQUE_VERTEX_STRIDE, stride),
+                    (r::VGT_STRMOUT_DRAW_OPAQUE_OFFSET, counter_offset),
+                ],
+            )?;
+            let filled = ips
+                .reg_offset(GC_HWID, r::VGT_STRMOUT_DRAW_OPAQUE_BUFFER_FILLED_SIZE)?
+                .dword()
+                - PACKET3_SET_CONTEXT_REG_START;
+            p.load_context_reg_index(filled, 1, counter_va)?;
+            p.num_instances(instances)?;
+            p.draw_index_auto_opaque()?;
+            for _ in 0..3 {
+                p.event_write(e::SQ_NON_EVENT, 0)?;
+            }
+            Ok(())
+        }
     }
 }
 
@@ -928,7 +963,9 @@ fn emit_index(p: &mut Pm4Builder, ips: &IpTable, st: &State, draw: Draw) -> Resu
     let first = match draw {
         Draw::Indexed { first_index, .. } => first_index,
         Draw::Indirect { indexed: true, .. } => 0,
-        _ => return Ok(()),
+        Draw::Direct { .. } | Draw::Indirect { indexed: false, .. } | Draw::ByteCount { .. } => {
+            return Ok(());
+        }
     };
     let IndexBuffer { va, bytes, ty } =
         st.index.ok_or(invalid("an indexed draw without indices"))?;
@@ -1294,6 +1331,7 @@ mod tests {
                 indexed: false,
                 count: 1,
                 stride: 16,
+                count_va: None,
             },
         );
         assert_eq!(w.packets, [(PACKET3_SET_BASE, vec![1, 0x40, 2])]);

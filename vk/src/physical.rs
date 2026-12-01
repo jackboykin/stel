@@ -313,7 +313,8 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
             // Any divisor: the vertex shader divides by a multiply, and
             // counts from the first instance, which may be any.
             // One stream, four buffers; a vertex's captured data is held in
-            // the subgroup's lds. No queries and no draws by a byte count.
+            // the subgroup's lds. Draws by a byte count use the opaque draw
+            // registers; stream queries are not yet built.
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT => {
                 let mut v: VkPhysicalDeviceTransformFeedbackPropertiesEXT = core::mem::zeroed();
                 v.maxTransformFeedbackStreams = 1;
@@ -324,6 +325,7 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
                 v.maxTransformFeedbackStreamDataSize = 512;
                 v.maxTransformFeedbackBufferDataSize = 512;
                 v.maxTransformFeedbackBufferDataStride = 512;
+                v.transformFeedbackDraw = 1;
                 put(s, v);
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES_EXT => {

@@ -193,6 +193,8 @@ table!(device_command {
     PFN_vkCmdDrawIndexed => render::cmd_draw_indexed,
     PFN_vkCmdDrawIndirect => render::cmd_draw_indirect,
     PFN_vkCmdDrawIndexedIndirect => render::cmd_draw_indexed_indirect,
+    PFN_vkCmdDrawIndirectCount => render::cmd_draw_indirect_count,
+    PFN_vkCmdDrawIndexedIndirectCount => render::cmd_draw_indexed_indirect_count,
     PFN_vkCmdBindVertexBuffers => render::cmd_bind_vertex_buffers,
     PFN_vkCmdBindIndexBuffer => render::cmd_bind_index_buffer,
     PFN_vkCmdBindIndexBuffer2 => render::cmd_bind_index_buffer2,

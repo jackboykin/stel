@@ -14,11 +14,11 @@ use super::state_defs::{MAX_VBS, index_type};
 use super::vertex::{Bound, IndexBuffer, vertex_table};
 use super::view::ImageView;
 use super::vk_defs::{
-    VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ERROR_FEATURE_NOT_PRESENT, VK_ERROR_UNKNOWN,
-    VK_RESOLVE_MODE_NONE, VK_STENCIL_FACE_BACK_BIT, VK_STENCIL_FACE_FRONT_BIT, VK_WHOLE_SIZE,
-    VkBool32, VkBuffer, VkClearValue, VkCommandBuffer, VkCompareOp, VkCullModeFlags, VkDeviceSize,
-    VkFrontFace, VkIndexType, VkPrimitiveTopology, VkRect2D, VkRenderingAttachmentInfo,
-    VkRenderingInfo, VkStencilFaceFlags, VkStencilOp, VkViewport,
+    VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ERROR_UNKNOWN, VK_RESOLVE_MODE_NONE, VK_STENCIL_FACE_BACK_BIT,
+    VK_STENCIL_FACE_FRONT_BIT, VK_WHOLE_SIZE, VkBool32, VkBuffer, VkClearValue, VkCommandBuffer,
+    VkCompareOp, VkCullModeFlags, VkDeviceSize, VkFrontFace, VkIndexType, VkPrimitiveTopology,
+    VkRect2D, VkRenderingAttachmentInfo, VkRenderingInfo, VkStencilFaceFlags, VkStencilOp,
+    VkViewport,
 };
 use super::xfb;
 
@@ -157,7 +157,7 @@ pub(crate) unsafe extern "system" fn cmd_draw_indexed(
 }
 
 /// # Safety
-/// This driver's buffer.
+/// This driver's buffer (and count buffer, if given).
 unsafe fn record_indirect(
     h: VkCommandBuffer,
     b: VkBuffer,
@@ -165,6 +165,7 @@ unsafe fn record_indirect(
     indexed: bool,
     count: u32,
     stride: u32,
+    count_va: Option<u64>,
 ) {
     if count == 0 {
         return;
@@ -178,6 +179,7 @@ unsafe fn record_indirect(
             indexed,
             count,
             stride,
+            count_va,
         },
     );
 }
@@ -190,7 +192,7 @@ pub(crate) unsafe extern "system" fn cmd_draw_indirect(
     stride: u32,
 ) {
     // SAFETY: this driver's buffer.
-    unsafe { record_indirect(h, b, offset, false, count, stride) };
+    unsafe { record_indirect(h, b, offset, false, count, stride, None) };
 }
 
 pub(crate) unsafe extern "system" fn cmd_draw_indexed_indirect(
@@ -201,7 +203,37 @@ pub(crate) unsafe extern "system" fn cmd_draw_indexed_indirect(
     stride: u32,
 ) {
     // SAFETY: this driver's buffer.
-    unsafe { record_indirect(h, b, offset, true, count, stride) };
+    unsafe { record_indirect(h, b, offset, true, count, stride, None) };
+}
+
+pub(crate) unsafe extern "system" fn cmd_draw_indirect_count(
+    h: VkCommandBuffer,
+    b: VkBuffer,
+    offset: VkDeviceSize,
+    count_buf: VkBuffer,
+    count_offset: VkDeviceSize,
+    max_count: u32,
+    stride: u32,
+) {
+    // SAFETY: this driver's buffers.
+    let count_va = unsafe { handle::<Buffer>(count_buf).va } + count_offset;
+    // SAFETY: this driver's buffer.
+    unsafe { record_indirect(h, b, offset, false, max_count, stride, Some(count_va)) };
+}
+
+pub(crate) unsafe extern "system" fn cmd_draw_indexed_indirect_count(
+    h: VkCommandBuffer,
+    b: VkBuffer,
+    offset: VkDeviceSize,
+    count_buf: VkBuffer,
+    count_offset: VkDeviceSize,
+    max_count: u32,
+    stride: u32,
+) {
+    // SAFETY: this driver's buffers.
+    let count_va = unsafe { handle::<Buffer>(count_buf).va } + count_offset;
+    // SAFETY: this driver's buffer.
+    unsafe { record_indirect(h, b, offset, true, max_count, stride, Some(count_va)) };
 }
 
 pub(crate) unsafe extern "system" fn cmd_bind_vertex_buffers(
@@ -699,18 +731,30 @@ pub(crate) unsafe extern "system" fn cmd_end_transform_feedback(
     unsafe { xfb::end(cb(h), &counters(first, n, counter_buffers, counter_offsets)) }
 }
 
-/// Not offered (`transformFeedbackDraw` is false).
 pub(crate) unsafe extern "system" fn cmd_draw_indirect_byte_count(
     h: VkCommandBuffer,
-    _instances: u32,
-    _first_instance: u32,
-    _counter: VkBuffer,
-    _counter_offset: VkDeviceSize,
-    _counter_bias: u32,
-    _stride: u32,
+    instances: u32,
+    first_instance: u32,
+    counter: VkBuffer,
+    counter_offset: VkDeviceSize,
+    counter_bias: u32,
+    stride: u32,
 ) {
-    // SAFETY: this driver's command buffer.
-    unsafe { cb(h) }.fail(VK_ERROR_FEATURE_NOT_PRESENT, "draws by a byte count");
+    if instances == 0 || stride == 0 {
+        return;
+    }
+    // SAFETY: this driver's buffer.
+    let counter_va = unsafe { handle::<Buffer>(counter).va } + counter_offset;
+    record_draw(
+        h,
+        Draw::ByteCount {
+            instances,
+            first_instance,
+            counter_va,
+            counter_offset: counter_bias,
+            stride,
+        },
+    );
 }
 
 #[cfg(test)]

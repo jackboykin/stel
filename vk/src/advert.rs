@@ -425,6 +425,7 @@ const FEATURES: &[(Feature, Status)] = &[
     (Feature::vertexAttributeInstanceRateZeroDivisor, DIVISOR),
     (Feature::occlusionQueryPrecise, Unproven),
     (Feature::hostQueryReset, Unproven),
+    (Feature::drawIndirectCount, Unproven),
 ];
 
 const STATUS: [Option<Status>; Feature::COUNT] = {
@@ -585,8 +586,6 @@ mod tests {
         &[
             "vkGetBufferOpaqueCaptureAddress",
             "vkGetDeviceMemoryOpaqueCaptureAddress",
-            "vkCmdDrawIndirectCount",
-            "vkCmdDrawIndexedIndirectCount",
             "subgroupBroadcastDynamicId",
             "imagelessFramebuffer",
             "uniformBufferStandardLayout",
