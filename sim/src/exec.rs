@@ -812,7 +812,8 @@ impl Wave {
         let t = Tsharp::parse(self.descriptor(g.rsrc)?)?;
         let samp = match i.op {
             Op::ImageSampleLz => Some(Ssharp::parse(self.descriptor(g.samp)?)?),
-            _ => None,
+            Op::ImageLoad | Op::ImageLoadMip | Op::ImageStore | Op::ImageGetResinfo => None,
+            op => return Err(SimError::Unsupported(op.name().into())),
         };
         if i.op == Op::ImageStore {
             t.check_store()?;
