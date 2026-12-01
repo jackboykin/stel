@@ -46,7 +46,7 @@ suite() {
   into=$1
   shift
   rm -rf "$into"
-  deqp-runner run --deqp "$cts/bin/deqp-vk" --caselist "$cts"/vk-default/*.txt \
+  deqp-runner run --deqp "$cts/bin/deqp-vk" --caselist "$cts"/vk-default/*.txt "$cts"/vk-default/*/*.txt \
     --output "$into" --timeout 30 --env VK_DRIVER_FILES="$out/icd.json" STEL_UNPROVEN=1 "$@"
 }
 if [ -z "$census" ]; then
