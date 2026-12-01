@@ -378,12 +378,12 @@ impl LowerCtx<'_> {
                 Some(SpvType::Pointer { pointee, .. }) => *pointee,
                 _ => continue,
             };
-            let dec = self.spv.decoration(gid);
-            if dec.and_then(|d| d.builtin) == Some(spv::BUILTIN_POSITION) {
+            let builtin = self.spv.decoration(gid).and_then(|d| d.builtin);
+            if let Some(slot) = builtin.and_then(|b| self.vs_builtin_slot(b)) {
                 self.set_val(
                     gid,
                     LoweredVal::Ptr(Ptr::LocalVar {
-                        slot: pos_slot,
+                        slot,
                         base: 0,
                         pointee_ty: pointee,
                     }),
@@ -546,6 +546,15 @@ impl LowerCtx<'_> {
         Ok(())
     }
 
+    pub(super) fn vs_builtin_slot(&self, builtin: u32) -> Option<usize> {
+        match builtin {
+            spv::BUILTIN_POSITION => self.vs_pos_slot,
+            spv::BUILTIN_POINTSIZE => self.vs_psize_slot,
+            spv::BUILTIN_CLIPDISTANCE => self.vs_clip_slot,
+            _ => None,
+        }
+    }
+
     /// The values of the dwords `cap` takes, as the shader leaves them at
     /// `exit`.
     fn captured(
@@ -566,13 +575,7 @@ impl LowerCtx<'_> {
                     (out_slots[at].0, comp)
                 }
                 Source::Builtin { builtin, comp } => {
-                    let slot = match builtin {
-                        spv::BUILTIN_POSITION => self.vs_pos_slot,
-                        spv::BUILTIN_POINTSIZE => self.vs_psize_slot,
-                        spv::BUILTIN_CLIPDISTANCE => self.vs_clip_slot,
-                        _ => None,
-                    };
-                    let slot = slot.ok_or_else(|| {
+                    let slot = self.vs_builtin_slot(builtin).ok_or_else(|| {
                         CompileError::new(format!("captured built-in {builtin} is not kept"))
                     })?;
                     (slot, comp)

@@ -323,22 +323,9 @@ impl LowerCtx<'_> {
                     .member_decorations
                     .get(&(struct_ty, member_idx))
                     .and_then(|d| d.builtin);
-                let slot = match bi {
-                    Some(spv::BUILTIN_POSITION) => self.vs_pos_slot.ok_or_else(|| {
-                        CompileError::new("BuiltIn::Position output outside vertex shader")
-                    })?,
-                    Some(spv::BUILTIN_POINTSIZE) => self.vs_psize_slot.ok_or_else(|| {
-                        CompileError::new("BuiltIn::PointSize output outside vertex shader")
-                    })?,
-                    Some(spv::BUILTIN_CLIPDISTANCE) => self.vs_clip_slot.ok_or_else(|| {
-                        CompileError::new("gl_ClipDistance is kept only to be captured")
-                    })?,
-                    other => {
-                        return Err(CompileError::new(format!(
-                            "unsupported gl_PerVertex member builtin {other:?}"
-                        )));
-                    }
-                };
+                let slot = bi.and_then(|b| self.vs_builtin_slot(b)).ok_or_else(|| {
+                    CompileError::new(format!("gl_PerVertex member builtin {bi:?} is not kept"))
+                })?;
                 if indices.len() > 1 {
                     let c = self.known(indices[1]).ok_or_else(|| {
                         CompileError::new("dynamic component index on gl_Position unsupported")
