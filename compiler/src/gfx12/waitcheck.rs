@@ -274,6 +274,7 @@ fn data_dwords(op: Op) -> u8 {
         | Op::GlobalAtomicMaxU32
         | Op::DsLoadB32
         | Op::DsStoreB32 => 1,
+        op if decode::is_ds_atomic(op) => 1,
         Op::SLoadB64
         | Op::BufferLoadB64
         | Op::BufferStoreB64
@@ -391,9 +392,14 @@ fn collect_reads_writes(inst: &Inst, reads: &mut Vec<u16>, writes: &mut Vec<u16>
             reads.push(sgpr(EXEC_LO));
             reads.push(vgpr(inst.mem.base));
             let n = data_dwords(inst.op);
-            if is_ds_store(inst.op) {
+            let atomic = decode::is_ds_atomic(inst.op);
+            if is_ds_store(inst.op) || atomic {
                 push_src(reads, Src::Vgpr(inst.mem.data), n);
-            } else {
+            }
+            if inst.op == Op::DsCmpstoreRtnB32 {
+                reads.push(vgpr(inst.mem.data1));
+            }
+            if !is_ds_store(inst.op) {
                 push_dst(writes, inst.dst, n);
             }
         }
@@ -650,12 +656,11 @@ fn gen_inst_events(inst: &Inst, state: &mut WaitState, writes: &[u16]) {
         }
         Unit::Lds => {
             state.advance_counter(Counter::Ds, EVENT_LDS);
-            if is_ds_store(inst.op) {
+            if is_ds_store(inst.op) || decode::is_ds_atomic(inst.op) {
                 state.lds_store = Some(0);
-            } else {
-                for &w in writes {
-                    state.record_reg(w, Counter::Ds, EVENT_LDS, true);
-                }
+            }
+            for &w in writes {
+                state.record_reg(w, Counter::Ds, EVENT_LDS, true);
             }
         }
         Unit::Image => {

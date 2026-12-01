@@ -126,6 +126,17 @@ ops! {
     DsLoadB32 "ds_load_b32", DsLoadB64 "ds_load_b64", DsLoadB96 "ds_load_b96",
     DsLoadB128 "ds_load_b128", DsStoreB32 "ds_store_b32", DsStoreB64 "ds_store_b64",
     DsStoreB96 "ds_store_b96", DsStoreB128 "ds_store_b128",
+    DsAddRtnU32 "ds_add_rtn_u32",
+    DsSubRtnU32 "ds_sub_rtn_u32",
+    DsMinRtnI32 "ds_min_rtn_i32",
+    DsMaxRtnI32 "ds_max_rtn_i32",
+    DsMinRtnU32 "ds_min_rtn_u32",
+    DsMaxRtnU32 "ds_max_rtn_u32",
+    DsAndRtnB32 "ds_and_rtn_b32",
+    DsOrRtnB32 "ds_or_rtn_b32",
+    DsXorRtnB32 "ds_xor_rtn_b32",
+    DsStorexchgRtnB32 "ds_storexchg_rtn_b32",
+    DsCmpstoreRtnB32 "ds_cmpstore_rtn_b32",
     ImageLoad "image_load", ImageLoadMip "image_load_mip", ImageStore "image_store",
     ImageGetResinfo "image_get_resinfo",
     ImageSample "image_sample", ImageSampleL "image_sample_l",
@@ -391,6 +402,17 @@ const DS: &[(u32, Op)] = &[
     (d::OP_DS_STORE_B64, Op::DsStoreB64),
     (d::OP_DS_STORE_B96, Op::DsStoreB96),
     (d::OP_DS_STORE_B128, Op::DsStoreB128),
+    (d::OP_DS_ADD_RTN_U32, Op::DsAddRtnU32),
+    (d::OP_DS_SUB_RTN_U32, Op::DsSubRtnU32),
+    (d::OP_DS_MIN_RTN_I32, Op::DsMinRtnI32),
+    (d::OP_DS_MAX_RTN_I32, Op::DsMaxRtnI32),
+    (d::OP_DS_MIN_RTN_U32, Op::DsMinRtnU32),
+    (d::OP_DS_MAX_RTN_U32, Op::DsMaxRtnU32),
+    (d::OP_DS_AND_RTN_B32, Op::DsAndRtnB32),
+    (d::OP_DS_OR_RTN_B32, Op::DsOrRtnB32),
+    (d::OP_DS_XOR_RTN_B32, Op::DsXorRtnB32),
+    (d::OP_DS_STOREXCHG_RTN_B32, Op::DsStorexchgRtnB32),
+    (d::OP_DS_CMPSTORE_RTN_B32, Op::DsCmpstoreRtnB32),
 ];
 
 const VIMAGE: &[(u32, Op)] = &[
@@ -452,6 +474,8 @@ pub struct Mem {
     pub soffset: u8,
     pub vaddr: u8,
     pub data: u8,
+    /// The second data register of a DS instruction.
+    pub data1: u8,
     pub offset: u32,
     pub offen: bool,
     pub idxen: bool,
@@ -920,6 +944,23 @@ pub fn is_buffer_atomic(op: Op) -> bool {
     )
 }
 
+pub fn is_ds_atomic(op: Op) -> bool {
+    matches!(
+        op,
+        Op::DsAddRtnU32
+            | Op::DsSubRtnU32
+            | Op::DsMinRtnI32
+            | Op::DsMaxRtnI32
+            | Op::DsMinRtnU32
+            | Op::DsMaxRtnU32
+            | Op::DsAndRtnB32
+            | Op::DsOrRtnB32
+            | Op::DsXorRtnB32
+            | Op::DsStorexchgRtnB32
+            | Op::DsCmpstoreRtnB32
+    )
+}
+
 fn vbuffer(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
     let op = find(VBUFFER, bits(w0, 21, 14), "VBUFFER", w.pc)?;
     let (w1, w2) = (w.at(1)?, w.at(2)?);
@@ -929,6 +970,7 @@ fn vbuffer(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
         soffset: bits(w0, 6, 0) as u8,
         vaddr: bits(w2, 7, 0) as u8,
         data: bits(w1, 7, 0) as u8,
+        data1: 0,
         offset: bits(w2, 31, 8),
         offen: bits(w1, 30, 30) != 0,
         idxen: bits(w1, 31, 31) != 0,
@@ -980,6 +1022,7 @@ fn ds(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
     i.mem = Mem {
         base: bits(w1, 7, 0) as u8,
         data: bits(w1, 15, 8) as u8,
+        data1: bits(w1, 23, 16) as u8,
         offset: bits(w0, 15, 0),
         ..Mem::default()
     };
@@ -1396,7 +1439,9 @@ mod tests {
                 vdata(op)
             )),
             _ if n.starts_with("ds_load") => one(format!("{n} {}, v7 offset:16", vdata(op))),
-            _ if n.starts_with("ds_store") => one(format!("{n} v7, {} offset:16", vdata(op))),
+            _ if n.starts_with("ds_store_") => one(format!("{n} v7, {} offset:16", vdata(op))),
+            Op::DsCmpstoreRtnB32 => one(format!("{n} v5, v7, v6, v8 offset:16")),
+            _ if is_ds_atomic(op) => one(format!("{n} v5, v7, v6 offset:16")),
             _ => valu_sample(op),
         }
     }
@@ -1530,6 +1575,7 @@ mod tests {
                         soffset: 3,
                         vaddr: 9,
                         data: 4,
+                        data1: 0,
                         offset: 44,
                         offen: true,
                         idxen: true,
@@ -1551,6 +1597,10 @@ mod tests {
         }),
         ("ds_store_b64 v7, v[8:9] offset:516", |i| {
             (i.mem.base, i.mem.data, i.mem.offset) == (7, 8, 516)
+        }),
+        ("ds_cmpstore_rtn_b32 v5, v7, v6, v8 offset:16", |i| {
+            let m = i.mem;
+            i.dst == Dst::Vgpr(5) && (m.base, m.data, m.data1, m.offset) == (7, 6, 8, 16)
         }),
         ("ds_load_b128 v[12:15], v7 offset:65535", |i| {
             i.dst == Dst::Vgpr(12) && (i.mem.base, i.mem.offset) == (7, 65535)

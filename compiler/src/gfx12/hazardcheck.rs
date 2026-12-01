@@ -327,6 +327,7 @@ fn data_dwords(op: Op) -> u8 {
         | Op::GlobalAtomicMaxU32
         | Op::DsLoadB32
         | Op::DsStoreB32 => 1,
+        op if decode::is_ds_atomic(op) => 1,
         Op::BufferLoadB64
         | Op::BufferStoreB64
         | Op::BufferLoadFormatXy
@@ -555,9 +556,13 @@ fn record_vmem_ds_vgprs(inst: &Inst, state: &mut HazardState) {
         Unit::Lds => {
             state.vgpr_ds.set(inst.mem.base);
             let n = data_dwords(inst.op);
-            if is_ds_store(inst.op) {
+            if is_ds_store(inst.op) || decode::is_ds_atomic(inst.op) {
                 state.vgpr_ds.set_range(inst.mem.data, n);
-            } else if let Dst::Vgpr(d) = inst.dst {
+            }
+            if inst.op == Op::DsCmpstoreRtnB32 {
+                state.vgpr_ds.set(inst.mem.data1);
+            }
+            if let (false, Dst::Vgpr(d)) = (is_ds_store(inst.op), inst.dst) {
                 state.vgpr_ds.set_range(d, n);
             }
         }

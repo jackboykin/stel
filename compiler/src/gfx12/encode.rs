@@ -553,6 +553,14 @@ impl Asm {
         self.code.push(dw1);
     }
 
+    pub fn ds_atomic(&mut self, op: u32, vdst: u8, vaddr: u8, vdata: [u8; 2], offset: u16) {
+        let dw0 = (0b110110u32 << 26) | ((op & 0xff) << 18) | (offset as u32);
+        let [vdata0, vdata1] = vdata.map(u32::from);
+        self.code.push(dw0);
+        self.code
+            .push(((vdst as u32) << 24) | (vdata1 << 16) | (vdata0 << 8) | (vaddr as u32));
+    }
+
     /// Emit a GFX12 `exp` instruction (2 dwords).
     /// `dest`: 0..7 = MRT0..MRT7, 8 = MRTZ, 12 = POS0, 20 = PRIM,
     /// 21 = DUAL_SRC_BLEND0, 22 = DUAL_SRC_BLEND1.

@@ -698,14 +698,15 @@ impl LowerCtx<'_> {
         }
         let res = need_result(inst, "OpAtomic")?;
         let Ptr::Mem {
-            mem: Mem::Buffer { rsrc, .. },
+            mem: mem @ (Mem::Buffer { .. } | Mem::Workgroup),
             offset,
             ..
         } = ptr
         else {
-            return Err(CompileError::new("atomic on non-buffer memory unsupported"));
+            return Err(CompileError::new(
+                "an atomic on memory that is neither a buffer's nor the workgroup's",
+            ));
         };
-        let (voff, off) = self.split_buffer_addr(blk, offset);
         let (op, data) = match inst.opcode {
             spv::OPATOMICCOMPAREEXCHANGE => {
                 let v = self
@@ -744,12 +745,29 @@ impl LowerCtx<'_> {
                 (buf_op, self.ensure_vgpr(blk, v))
             }
         };
-        let atomic = Op::BufferAtomic {
-            op,
-            rsrc,
-            voff,
-            data,
-            offset: off,
+        let atomic = match mem {
+            Mem::Buffer { rsrc, .. } => {
+                let (voff, offset) = self.split_buffer_addr(blk, offset);
+                Op::BufferAtomic {
+                    op,
+                    rsrc,
+                    voff,
+                    data,
+                    offset,
+                }
+            }
+            _ => {
+                let (vaddr, offset) = self.split_ds_addr(blk, offset);
+                let old = Op::DsAtomic {
+                    op,
+                    vaddr,
+                    data,
+                    offset,
+                };
+                let out = self.func.emit(blk, ValInfo::V1, old);
+                self.set_val(res, LoweredVal::Scalar(out));
+                return Ok(());
+            }
         };
         let out = if op == BufAtomic::Cmpswap {
             let pair = self.func.emit(blk, ValInfo::V2, atomic);

@@ -232,6 +232,17 @@ pub const OP_DS_STORE_B64: u32 = 0x04d;
 pub const OP_DS_STORE_B128: u32 = 0x0df;
 pub const OP_DS_LOAD_B96: u32 = 0x0fe;
 pub const OP_DS_STORE_B96: u32 = 0x0de;
+pub const OP_DS_ADD_RTN_U32: u32 = 0x020;
+pub const OP_DS_SUB_RTN_U32: u32 = 0x021;
+pub const OP_DS_MIN_RTN_I32: u32 = 0x025;
+pub const OP_DS_MAX_RTN_I32: u32 = 0x026;
+pub const OP_DS_MIN_RTN_U32: u32 = 0x027;
+pub const OP_DS_MAX_RTN_U32: u32 = 0x028;
+pub const OP_DS_AND_RTN_B32: u32 = 0x029;
+pub const OP_DS_OR_RTN_B32: u32 = 0x02a;
+pub const OP_DS_XOR_RTN_B32: u32 = 0x02b;
+pub const OP_DS_STOREXCHG_RTN_B32: u32 = 0x02d;
+pub const OP_DS_CMPSTORE_RTN_B32: u32 = 0x030;
 // ENC_VDSDIR
 pub const OP_DS_PARAM_LOAD: u32 = 0x000;
 pub const OP_DS_DIRECT_LOAD: u32 = 0x001;

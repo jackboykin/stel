@@ -388,6 +388,14 @@ pub enum Op {
         width: u8,
         coherent: bool,
     },
+    /// Change a dword of lds and return what it held. `Cmpswap` takes the
+    /// value to store and the one to compare with as two dwords.
+    DsAtomic {
+        op: BufAtomic,
+        vaddr: Val,
+        data: Val,
+        offset: u16,
+    },
     DsLoad {
         vaddr: Val,
         offset: u16,
@@ -485,6 +493,9 @@ macro_rules! each_use {
             | Op::DsStore {
                 vaddr: a, data: b, ..
             }
+            | Op::DsAtomic {
+                vaddr: a, data: b, ..
+            }
             | Op::GlobalStore {
                 addr: a, data: b, ..
             }
@@ -573,6 +584,7 @@ impl Op {
                 | Self::GlobalAtomic { .. }
                 | Self::GlobalStore { .. }
                 | Self::DsStore { .. }
+                | Self::DsAtomic { .. }
                 | Self::SetM0(_)
                 | Self::Exp { .. }
                 | Self::Barrier { .. }
@@ -767,6 +779,7 @@ impl Function {
             | Op::GlobalStore { .. }
             | Op::DsLoad { .. }
             | Op::DsStore { .. }
+            | Op::DsAtomic { .. }
             | Op::SetM0(_)
             | Op::LdsParamLoad { .. }
             | Op::LdsParamRaw { .. }

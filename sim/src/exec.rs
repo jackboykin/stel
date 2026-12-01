@@ -275,6 +275,7 @@ fn data_dwords(op: decode::Op) -> usize {
         | Op::GlobalStoreB32
         | Op::DsLoadB32
         | Op::DsStoreB32 => 1,
+        op if decode::is_ds_atomic(op) => 1,
         Op::SLoadB64
         | Op::BufferLoadB64
         | Op::BufferStoreB64
@@ -753,31 +754,12 @@ impl Wave {
         mem.read(addr, &mut w)?;
         let old = u32::from_le_bytes(w);
         let val = self.v(reg, lane)?;
-        let (write, new) = match i.op {
-            Op::BufferAtomicSwapB32 => (true, val),
-            Op::BufferAtomicCmpswapB32 => {
-                let cmp = self.v(reg + 1, lane)?;
-                (old == cmp, val)
-            }
-            Op::BufferAtomicAddU32 => (true, old.wrapping_add(val)),
-            Op::BufferAtomicSubU32 => (true, old.wrapping_sub(val)),
-            Op::BufferAtomicMinI32 => (true, (old as i32).min(val as i32) as u32),
-            Op::BufferAtomicMaxI32 => (true, (old as i32).max(val as i32) as u32),
-            Op::BufferAtomicMinU32 => (true, old.min(val)),
-            Op::BufferAtomicMaxU32 => (true, old.max(val)),
-            Op::BufferAtomicAndB32 => (true, old & val),
-            Op::BufferAtomicOrB32 => (true, old | val),
-            Op::BufferAtomicXorB32 => (true, old ^ val),
-            _ => {
-                return Err(SimError::Unsupported(format!(
-                    "{} at byte {:#x}",
-                    i.op.name(),
-                    self.pc * 4
-                )));
-            }
+        let cmp = match i.op {
+            Op::BufferAtomicCmpswapB32 => self.v(reg + 1, lane)?,
+            _ => old,
         };
-        if write {
-            mem.write(addr, &new.to_le_bytes())?;
+        if old == cmp {
+            mem.write(addr, &atomic(i.op, old, val).to_le_bytes())?;
         }
         if i.dst != Dst::None {
             self.put_v(reg, lane, old)?;
@@ -910,6 +892,23 @@ impl Wave {
             let addr = self.v(usize::from(m.base), lane)?.wrapping_add(m.offset) as usize;
             for k in 0..data_dwords(i.op) {
                 let a = addr + 4 * k;
+                if decode::is_ds_atomic(i.op) {
+                    let val = self.v(usize::from(m.data), lane)?;
+                    let held = lds.get_mut(a..a + 4);
+                    let old = held
+                        .as_ref()
+                        .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+                    // gfx11 on: the value to store first, what to compare with second.
+                    let cmp = match i.op {
+                        Op::DsCmpstoreRtnB32 => self.v(usize::from(m.data1), lane)?,
+                        _ => old,
+                    };
+                    if let (true, Some(b)) = (old == cmp, held) {
+                        b.copy_from_slice(&atomic(i.op, old, val).to_le_bytes());
+                    }
+                    self.put_v(usize::from(vdst), lane, old)?;
+                    continue;
+                }
                 if store {
                     let x = self.v(usize::from(m.data) + k, lane)?.to_le_bytes();
                     lds.iter_mut().skip(a).zip(x).for_each(|(d, b)| *d = b);
@@ -922,6 +921,21 @@ impl Wave {
             }
         }
         Ok(())
+    }
+}
+
+fn atomic(op: Op, old: u32, val: u32) -> u32 {
+    match op {
+        Op::BufferAtomicAddU32 | Op::DsAddRtnU32 => old.wrapping_add(val),
+        Op::BufferAtomicSubU32 | Op::DsSubRtnU32 => old.wrapping_sub(val),
+        Op::BufferAtomicMinI32 | Op::DsMinRtnI32 => (old as i32).min(val as i32) as u32,
+        Op::BufferAtomicMaxI32 | Op::DsMaxRtnI32 => (old as i32).max(val as i32) as u32,
+        Op::BufferAtomicMinU32 | Op::DsMinRtnU32 => old.min(val),
+        Op::BufferAtomicMaxU32 | Op::DsMaxRtnU32 => old.max(val),
+        Op::BufferAtomicAndB32 | Op::DsAndRtnB32 => old & val,
+        Op::BufferAtomicOrB32 | Op::DsOrRtnB32 => old | val,
+        Op::BufferAtomicXorB32 | Op::DsXorRtnB32 => old ^ val,
+        _ => val,
     }
 }
 

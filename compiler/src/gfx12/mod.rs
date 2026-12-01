@@ -80,6 +80,7 @@ pub(crate) fn clobbers_scc(op: &Op, dst_bank: Option<Bank>) -> bool {
         | Op::GlobalStore { .. }
         | Op::DsLoad { .. }
         | Op::DsStore { .. }
+        | Op::DsAtomic { .. }
         | Op::SetM0(_)
         | Op::LdsParamLoad { .. }
         | Op::LdsParamRaw { .. }

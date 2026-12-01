@@ -807,6 +807,20 @@ fn check_inst_constraints(
             require_vgpr(func, ra, block, site, *vaddr)?;
             require_vgpr(func, ra, block, site, *data)?;
         }
+        Op::DsAtomic {
+            op, vaddr, data, ..
+        } => {
+            require_vgpr(func, ra, block, site, *vaddr)?;
+            require_vgpr(func, ra, block, site, *data)?;
+            let ret = inst.dst.is_some_and(|d| func.info(d).width == 1);
+            if func.info(*data).width != op.dwords() || !ret {
+                return Err(CheckError::InvalidOperand {
+                    block,
+                    site,
+                    msg: "DsAtomic width differs from its operation's",
+                });
+            }
+        }
         Op::GlobalLoad { addr, .. } => {
             require_vgpr(func, ra, block, site, *addr)?;
             if func.info(*addr).width != 2 {
@@ -1146,6 +1160,7 @@ fn op_clobbers(op: &Op, dst_bank: Option<Bank>) -> Clobbers {
         | Op::GlobalStore { .. }
         | Op::DsLoad { .. }
         | Op::DsStore { .. }
+        | Op::DsAtomic { .. }
         | Op::SetM0(_)
         | Op::LdsParamLoad { .. }
         | Op::LdsParamRaw { .. }
@@ -1211,6 +1226,7 @@ fn writes_scc(op: &Op, dst_bank: Option<Bank>) -> bool {
         | Op::GlobalStore { .. }
         | Op::DsLoad { .. }
         | Op::DsStore { .. }
+        | Op::DsAtomic { .. }
         | Op::SetM0(_)
         | Op::LdsParamLoad { .. }
         | Op::LdsParamRaw { .. }

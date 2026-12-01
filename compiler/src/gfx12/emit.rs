@@ -30,6 +30,7 @@ fn each_register_operand(op: &Op, mut f: impl FnMut(Val)) {
         | Op::ReadFirstLane(v)
         | Op::BufferLoadFormat { vindex: v, .. } => f(*v),
         Op::DsStore { vaddr, data, .. }
+        | Op::DsAtomic { vaddr, data, .. }
         | Op::GlobalStore {
             addr: vaddr, data, ..
         }
@@ -1528,6 +1529,36 @@ impl<'a> Emitter<'a> {
                 };
                 self.asm.ds_store(ds_op, va, vdata, offset);
                 self.wait.ds.issue((vdata..vdata + width).chain([va]));
+            }
+
+            Op::DsAtomic {
+                op,
+                vaddr,
+                data,
+                offset,
+            } => {
+                let va = self.vgpr_num(vaddr)?;
+                let vdata = self.vgpr_num(data)?;
+                let vd = self.vdst_of(Self::need_dst(dst, "DsAtomic")?)?;
+                let ds_op = match op {
+                    BufAtomic::Swap => d::OP_DS_STOREXCHG_RTN_B32,
+                    BufAtomic::Cmpswap => d::OP_DS_CMPSTORE_RTN_B32,
+                    BufAtomic::AddU32 => d::OP_DS_ADD_RTN_U32,
+                    BufAtomic::SubU32 => d::OP_DS_SUB_RTN_U32,
+                    BufAtomic::MinI32 => d::OP_DS_MIN_RTN_I32,
+                    BufAtomic::MaxI32 => d::OP_DS_MAX_RTN_I32,
+                    BufAtomic::MinU32 => d::OP_DS_MIN_RTN_U32,
+                    BufAtomic::MaxU32 => d::OP_DS_MAX_RTN_U32,
+                    BufAtomic::And => d::OP_DS_AND_RTN_B32,
+                    BufAtomic::Or => d::OP_DS_OR_RTN_B32,
+                    BufAtomic::Xor => d::OP_DS_XOR_RTN_B32,
+                };
+                // Only the compare and store reads a second register.
+                let second = vdata + (op.dwords() - 1);
+                self.asm.ds_atomic(ds_op, vd, va, [vdata, second], offset);
+                self.wait
+                    .ds
+                    .issue([vd, va].into_iter().chain(vdata..=second));
             }
 
             // aco waits the same counters out at a memory barrier
