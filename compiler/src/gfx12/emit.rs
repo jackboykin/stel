@@ -11,7 +11,7 @@ use crate::gfx12::encode::{
     Src, VBuffer, VGlobal, VImage, VSample, Vop3Mods,
 };
 use crate::gfx12::isa_defs as d;
-use crate::ir::{Atomic, Bank, BinOp, BlockId, CmpOp, Function, Op, Term, UnOp, Val};
+use crate::ir::{Atomic, Bank, BinOp, BlockId, BufAtomic, CmpOp, Function, Op, Term, UnOp, Val};
 use crate::lower::{LoweredCompute, LoweredPixel, LoweredVertex};
 use crate::record::{CompileError, ComputeShader, PixelShader, VertexShader};
 use crate::regalloc::{self, EdgeCopy, PhysLoc, RegAlloc};
@@ -20,7 +20,7 @@ use crate::regalloc::{self, EdgeCopy, PhysLoc, RegAlloc};
 /// inline.
 fn each_register_operand(op: &Op, mut f: impl FnMut(Val)) {
     match op {
-        Op::BufferStore { data, voff, .. } => {
+        Op::BufferStore { data, voff, .. } | Op::BufferAtomic { data, voff, .. } => {
             f(*data);
             voff.iter().for_each(|v| f(*v));
         }
@@ -1121,6 +1121,69 @@ impl<'a> Emitter<'a> {
                 let read = (vdata..vdata + width).chain(offen.then_some(vaddr));
                 self.wait.store.issue(read);
             }
+            Op::BufferAtomic {
+                op,
+                rsrc,
+                voff,
+                data,
+                offset,
+            } => {
+                let srsrc = self.sgpr_num(rsrc)?;
+                let (mut vaddr, offen) = match voff {
+                    Some(v) => (self.vgpr_num(v)?, true),
+                    None => (0, false),
+                };
+                let vdata_in = self.vgpr_num(data)?;
+                let w = op.dwords();
+                let buf_op = match op {
+                    BufAtomic::Swap => d::OP_BUFFER_ATOMIC_SWAP_B32,
+                    BufAtomic::Cmpswap => d::OP_BUFFER_ATOMIC_CMPSWAP_B32,
+                    BufAtomic::AddU32 => d::OP_BUFFER_ATOMIC_ADD_U32,
+                    BufAtomic::SubU32 => d::OP_BUFFER_ATOMIC_SUB_U32,
+                    BufAtomic::MinI32 => d::OP_BUFFER_ATOMIC_MIN_I32,
+                    BufAtomic::MaxI32 => d::OP_BUFFER_ATOMIC_MAX_I32,
+                    BufAtomic::MinU32 => d::OP_BUFFER_ATOMIC_MIN_U32,
+                    BufAtomic::MaxU32 => d::OP_BUFFER_ATOMIC_MAX_U32,
+                    BufAtomic::And => d::OP_BUFFER_ATOMIC_AND_B32,
+                    BufAtomic::Or => d::OP_BUFFER_ATOMIC_OR_B32,
+                    BufAtomic::Xor => d::OP_BUFFER_ATOMIC_XOR_B32,
+                };
+                if let Some(d) = dst {
+                    let vdst = self.vdst_of(d)?;
+                    if offen && (vdst..vdst + w).contains(&vaddr) {
+                        let sv = self.scratch_vgpr();
+                        self.emit_v_mov(sv, Src::Vgpr(vaddr));
+                        vaddr = sv;
+                    }
+                    self.copy_vgpr_range(vdst, vdata_in, w);
+                    self.asm.vbuffer(VBuffer {
+                        op: buf_op,
+                        vdata: vdst,
+                        vaddr,
+                        srsrc,
+                        soffset: Sdst::Null,
+                        offset,
+                        offen,
+                        idxen: false,
+                        cpol: Cpol { scope: 2, th: 1 },
+                    });
+                    self.wait.load.issue(vdst..vdst + w);
+                } else {
+                    self.asm.vbuffer(VBuffer {
+                        op: buf_op,
+                        vdata: vdata_in,
+                        vaddr,
+                        srsrc,
+                        soffset: Sdst::Null,
+                        offset,
+                        offen,
+                        idxen: false,
+                        cpol: Cpol::DEVICE_COHERENT,
+                    });
+                    let read = (vdata_in..vdata_in + w).chain(offen.then_some(vaddr));
+                    self.wait.store.issue(read);
+                }
+            }
             Op::BufferLoadFormat {
                 rsrc,
                 vindex,
@@ -1442,6 +1505,21 @@ impl<'a> Emitter<'a> {
             }
         }
         Ok(())
+    }
+
+    fn copy_vgpr_range(&mut self, dst: u8, src: u8, width: u8) {
+        if dst == src {
+            return;
+        }
+        if dst > src && dst < src + width {
+            for k in (0..width).rev() {
+                self.emit_v_mov(dst + k, Src::Vgpr(src + k));
+            }
+        } else {
+            for k in 0..width {
+                self.emit_v_mov(dst + k, Src::Vgpr(src + k));
+            }
+        }
     }
 
     /// `a - b` per lane. The two-operand form wants a vgpr second, so with only

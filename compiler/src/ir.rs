@@ -184,6 +184,39 @@ pub enum BinOp {
     MaxF,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BufAtomic {
+    Swap,
+    Cmpswap,
+    AddU32,
+    SubU32,
+    MinI32,
+    MaxI32,
+    MinU32,
+    MaxU32,
+    And,
+    Or,
+    Xor,
+}
+
+impl BufAtomic {
+    pub const fn dwords(self) -> u8 {
+        match self {
+            Self::Cmpswap => 2,
+            Self::Swap
+            | Self::AddU32
+            | Self::SubU32
+            | Self::MinI32
+            | Self::MaxI32
+            | Self::MinU32
+            | Self::MaxU32
+            | Self::And
+            | Self::Or
+            | Self::Xor => 1,
+        }
+    }
+}
+
 /// What a global atomic does to the memory it names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Atomic {
@@ -275,6 +308,13 @@ pub enum Op {
         offset: u32,
         width: u8,
         coherent: bool,
+    },
+    BufferAtomic {
+        op: BufAtomic,
+        rsrc: Val,
+        voff: Option<Val>,
+        data: Val,
+        offset: u32,
     },
     BufferLoadFormat {
         rsrc: Val,
@@ -455,6 +495,9 @@ macro_rules! each_use {
             }
             Op::BufferStore {
                 rsrc, voff, data, ..
+            }
+            | Op::BufferAtomic {
+                rsrc, voff, data, ..
             } => {
                 f(rsrc);
                 voff.$iter().for_each(&mut f);
@@ -507,6 +550,7 @@ impl Op {
         matches!(
             self,
             Self::BufferStore { .. }
+                | Self::BufferAtomic { .. }
                 | Self::BufferStoreFormat { .. }
                 | Self::ImageStore { .. }
                 | Self::GlobalAtomic { .. }
@@ -692,6 +736,7 @@ impl Function {
             | Op::SLoad { .. }
             | Op::BufferLoad { .. }
             | Op::BufferStore { .. }
+            | Op::BufferAtomic { .. }
             | Op::BufferLoadFormat { .. }
             | Op::BufferStoreFormat { .. }
             | Op::ImageLoad { .. }

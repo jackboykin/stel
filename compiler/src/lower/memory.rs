@@ -2,7 +2,7 @@ use alloc::format;
 use alloc::vec::Vec;
 
 use super::{AddrExpr, LowerCtx, LoweredVal, Mem, Ptr, Slot, need_op, need_result};
-use crate::ir::{Bank, BinOp, BlockId, CmpOp, Op, Val, ValInfo};
+use crate::ir::{Bank, BinOp, BlockId, BufAtomic, CmpOp, Op, Val, ValInfo};
 use crate::record::{BindingKind, CompileError, DESCRIPTOR_SLOT_BYTES, PushLoc};
 use crate::spirv::{Lay, SpvInst, SpvType};
 use crate::spirv_defs as spv;
@@ -465,6 +465,102 @@ impl LowerCtx<'_> {
             let cs = self.emit_const_s(blk, stride);
             self.bin(blk, info, BinOp::Mul, idx, cs)
         }
+    }
+
+    pub(super) fn lower_atomic(
+        &mut self,
+        blk: BlockId,
+        inst: &SpvInst,
+    ) -> Result<(), CompileError> {
+        let ptr_id = need_op(&inst.operands, 0, "OpAtomic")?;
+        let mut ptr = match self.get_val(blk, ptr_id)? {
+            LoweredVal::Ptr(p) => p,
+            _ => return Err(CompileError::new("OpAtomic operand is not a pointer")),
+        };
+        if let Ptr::Mem {
+            mem: Mem::Buffer { coherent, .. },
+            ..
+        } = &mut ptr
+        {
+            *coherent = true;
+        }
+        if inst.opcode == spv::OPATOMICLOAD {
+            let res = need_result(inst, "OpAtomicLoad")?;
+            let res_ty = inst
+                .ty
+                .ok_or_else(|| CompileError::new("OpAtomicLoad missing result type"))?;
+            let loaded = self.lower_load(blk, ptr, res_ty)?;
+            self.set_val(res, loaded);
+            return Ok(());
+        }
+        if inst.opcode == spv::OPATOMICSTORE {
+            let val_id = need_op(&inst.operands, 3, "OpAtomicStore")?;
+            let val = self.get_val(blk, val_id)?;
+            return self.lower_store(blk, ptr, val);
+        }
+        let res = need_result(inst, "OpAtomic")?;
+        let Ptr::Mem {
+            mem: Mem::Buffer { rsrc, .. },
+            offset,
+            ..
+        } = ptr
+        else {
+            return Err(CompileError::new("atomic on non-buffer memory unsupported"));
+        };
+        let (voff, off) = self.split_buffer_addr(blk, offset);
+        let (op, data) = match inst.opcode {
+            spv::OPATOMICCOMPAREEXCHANGE => {
+                let v = self
+                    .get_val(blk, need_op(&inst.operands, 4, "OpAtomicCompareExchange")?)?
+                    .as_scalar()?;
+                let cmp = self
+                    .get_val(blk, need_op(&inst.operands, 5, "OpAtomicCompareExchange")?)?
+                    .as_scalar()?;
+                (BufAtomic::Cmpswap, self.gathered(blk, &[v, cmp]))
+            }
+            spv::OPATOMICIINCREMENT => {
+                let one = self.emit_const_s(blk, 1);
+                (BufAtomic::AddU32, self.ensure_vgpr(blk, one))
+            }
+            spv::OPATOMICIDECREMENT => {
+                let one = self.emit_const_s(blk, 1);
+                (BufAtomic::SubU32, self.ensure_vgpr(blk, one))
+            }
+            other => {
+                let v = self
+                    .get_val(blk, need_op(&inst.operands, 3, "OpAtomic")?)?
+                    .as_scalar()?;
+                let buf_op = match other {
+                    spv::OPATOMICEXCHANGE => BufAtomic::Swap,
+                    spv::OPATOMICIADD => BufAtomic::AddU32,
+                    spv::OPATOMICISUB => BufAtomic::SubU32,
+                    spv::OPATOMICSMIN => BufAtomic::MinI32,
+                    spv::OPATOMICUMIN => BufAtomic::MinU32,
+                    spv::OPATOMICSMAX => BufAtomic::MaxI32,
+                    spv::OPATOMICUMAX => BufAtomic::MaxU32,
+                    spv::OPATOMICAND => BufAtomic::And,
+                    spv::OPATOMICOR => BufAtomic::Or,
+                    spv::OPATOMICXOR => BufAtomic::Xor,
+                    _ => return Err(CompileError::new(format!("unsupported atomic {other}"))),
+                };
+                (buf_op, self.ensure_vgpr(blk, v))
+            }
+        };
+        let atomic = Op::BufferAtomic {
+            op,
+            rsrc,
+            voff,
+            data,
+            offset: off,
+        };
+        let out = if op == BufAtomic::Cmpswap {
+            let pair = self.func.emit(blk, ValInfo::V2, atomic);
+            self.func.emit(blk, ValInfo::V1, Op::Extract(pair, 0))
+        } else {
+            self.func.emit(blk, ValInfo::V1, atomic)
+        };
+        self.set_val(res, LoweredVal::Scalar(out));
+        Ok(())
     }
 
     pub(super) fn lower_load(

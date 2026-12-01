@@ -2,7 +2,7 @@ use alloc::vec::Vec;
 use alloc::{format, vec};
 
 use super::{AddrExpr, LowerCtx, LoweredCompute, LoweredVal, Mem, Ptr, Slot, analyze, reach};
-use crate::ir::{BinOp, BlockId, CmpOp, Function, Op, Val, ValInfo};
+use crate::ir::{BinOp, BlockId, CmpOp, Function, Op, Phi, Term, Val, ValInfo};
 use crate::record::{
     CompileError, ComputeUserData, MAX_COMPUTE_USER_SGPRS, MAX_SETS, PipelineLayoutDesc, PushLoc,
 };
@@ -22,6 +22,7 @@ pub fn lower_compute(
     let mut uses_grid_size = false;
     let mut lds_offsets: Vec<Option<u32>> = vec![None; spv.id_count];
     let mut lds_bytes = 0u32;
+    let mut zero_lds = false;
 
     let analysis = analyze(spv, reach(spv, spv_fn)?)?;
     let referenced_ids = &analysis.referenced;
@@ -35,6 +36,9 @@ pub fn lower_compute(
         sgprs.note_global(gvar.storage, dec)?;
         match gvar.storage {
             spv::STORAGE_WORKGROUP => {
+                if gvar.init.is_some() {
+                    zero_lds = true;
+                }
                 let pointee = match spv.ty(gvar.ptr_ty) {
                     Some(SpvType::Pointer { pointee, .. }) => *pointee,
                     _ => return Err(CompileError::new("workgroup variable lacks pointer type")),
@@ -83,7 +87,7 @@ pub fn lower_compute(
         lds_offsets,
         user_data.push,
     );
-    ctx.lower_entry(&user_data)?;
+    ctx.lower_entry(&user_data, zero_lds)?;
     Ok(LoweredCompute { func, user_data })
 }
 
@@ -318,7 +322,7 @@ impl LowerCtx<'_> {
         Ok(())
     }
 
-    fn lower_entry(&mut self, ud: &ComputeUserData) -> Result<(), CompileError> {
+    fn lower_entry(&mut self, ud: &ComputeUserData, zero_lds: bool) -> Result<(), CompileError> {
         let entry = self.func.new_block();
         self.entry_blk = entry;
 
@@ -338,9 +342,85 @@ impl LowerCtx<'_> {
         self.declare_vars(entry)?;
 
         self.sealed.insert(entry);
-        self.lower_body_after(entry)?;
+        let start = if zero_lds {
+            self.emit_zero_lds(entry, self.func.lds_bytes)?
+        } else {
+            entry
+        };
+        self.lower_body_after(start)?;
         self.finish_layout();
         Ok(())
+    }
+
+    fn emit_zero_lds(&mut self, entry: BlockId, total_bytes: u32) -> Result<BlockId, CompileError> {
+        let dwords = total_bytes.div_ceil(4);
+        if dwords == 0 {
+            return Ok(entry);
+        }
+        let wg = self.func.workgroup;
+        let wg_size = wg[0] * wg[1] * wg[2];
+        let lid = self
+            .load_builtin(entry, spv::BUILTIN_LOCALINVOCATIONINDEX, None)?
+            .as_scalar()?;
+        let lid_v = self.ensure_vgpr(entry, lid);
+        let saved_exec = self.func.emit(entry, ValInfo::S1, Op::ExecRead);
+
+        let hdr = self.func.new_block();
+        let body = self.func.new_block();
+        let done = self.func.new_block();
+
+        self.func.blocks[entry.0].term = Term::Branch(hdr);
+        self.add_ir_pred(hdr, entry);
+        self.lpreds.entry(hdr).or_default().push(entry);
+
+        let cur = self.func.new_val(ValInfo::V1);
+        let lim = self.emit_const_s(hdr, dwords);
+        let cond = self
+            .func
+            .emit(hdr, ValInfo::VCC, Op::Cmp(CmpOp::LtU32, cur, lim));
+        let _ = self.func.emit(hdr, ValInfo::S1, Op::ExecSaveAnd(cond));
+        self.func.blocks[hdr.0].term = Term::CondBranchExecZ {
+            if_zero: done,
+            if_nonzero: body,
+        };
+        self.add_ir_pred(done, hdr);
+        self.add_ir_pred(body, hdr);
+        self.lpreds.entry(body).or_default().push(hdr);
+        self.lpreds.entry(done).or_default().push(hdr);
+
+        let two = self.emit_const_s(body, 2);
+        let addr = self
+            .func
+            .emit(body, ValInfo::V1, Op::Bin(BinOp::Shl, cur, two));
+        let zero = self.emit_const_s(body, 0);
+        let zero_v = self.ensure_vgpr(body, zero);
+        self.func.emit_void(
+            body,
+            Op::DsStore {
+                vaddr: addr,
+                data: zero_v,
+                offset: 0,
+                width: 1,
+            },
+        );
+        let step = self.emit_const_s(body, wg_size);
+        let next = self
+            .func
+            .emit(body, ValInfo::V1, Op::Bin(BinOp::Add, cur, step));
+        self.func.blocks[body.0].term = Term::Branch(hdr);
+        self.add_ir_pred(hdr, body);
+        self.lpreds.entry(hdr).or_default().push(body);
+        self.func.blocks[hdr.0].phis.push(Phi {
+            dst: cur,
+            incoming: alloc::vec![(entry, lid_v), (body, next)],
+        });
+
+        self.func.emit_void(done, Op::ExecSet(saved_exec));
+        self.func.emit_void(done, Op::Barrier { meet: true });
+        self.sealed.insert(hdr);
+        self.sealed.insert(body);
+        self.sealed.insert(done);
+        Ok(done)
     }
 
     fn get_local_id_packed(&mut self) -> Val {

@@ -453,7 +453,21 @@ impl Walk<'_> {
             } else if let Some(res) = inst.result {
                 let d = match inst.opcode {
                     spv::OPVARIABLE => false,
-                    spv::OPIMAGEREAD => true,
+                    spv::OPIMAGEREAD
+                    | spv::OPATOMICLOAD
+                    | spv::OPATOMICEXCHANGE
+                    | spv::OPATOMICCOMPAREEXCHANGE
+                    | spv::OPATOMICIINCREMENT
+                    | spv::OPATOMICIDECREMENT
+                    | spv::OPATOMICIADD
+                    | spv::OPATOMICISUB
+                    | spv::OPATOMICSMIN
+                    | spv::OPATOMICUMIN
+                    | spv::OPATOMICSMAX
+                    | spv::OPATOMICUMAX
+                    | spv::OPATOMICAND
+                    | spv::OPATOMICOR
+                    | spv::OPATOMICXOR => true,
                     spv::OPPHI => join_here || self.any_div(inst.operands.iter().step_by(2), l),
                     spv::OPLOAD => inst.operands.first().is_some_and(|&p| {
                         let root = self.root(p);

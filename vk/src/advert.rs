@@ -442,6 +442,10 @@ const FEATURES: &[(Feature, Status)] = &[
     (Feature::computeFullSubgroups, Unproven),
     (Feature::maintenance4, Unproven),
     (Feature::inlineUniformBlock, Unproven),
+    (Feature::shaderZeroInitializeWorkgroupMemory, Unproven),
+    (Feature::shaderIntegerDotProduct, Unproven),
+    (Feature::vulkanMemoryModel, Unproven),
+    (Feature::vulkanMemoryModelDeviceScope, Unproven),
 ];
 
 const STATUS: [Option<Status>; Feature::COUNT] = {
@@ -600,13 +604,7 @@ mod tests {
         &[],
         &[],
         &[],
-        &[
-            "shaderZeroInitializeWorkgroupMemory",
-            "shaderIntegerDotProduct",
-            "vulkanMemoryModel",
-            "vulkanMemoryModelDeviceScope",
-            "bufferDeviceAddress",
-        ],
+        &["bufferDeviceAddress"],
         &[
             "vkMapMemory2",
             "vkUnmapMemory2",

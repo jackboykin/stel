@@ -106,6 +106,17 @@ ops! {
     BufferLoadFormatX "buffer_load_format_x", BufferLoadFormatXy "buffer_load_format_xy",
     BufferLoadFormatXyz "buffer_load_format_xyz", BufferLoadFormatXyzw "buffer_load_format_xyzw",
     BufferStoreFormatXyzw "buffer_store_format_xyzw",
+    BufferAtomicSwapB32 "buffer_atomic_swap_b32",
+    BufferAtomicCmpswapB32 "buffer_atomic_cmpswap_b32",
+    BufferAtomicAddU32 "buffer_atomic_add_u32",
+    BufferAtomicSubU32 "buffer_atomic_sub_u32",
+    BufferAtomicMinI32 "buffer_atomic_min_i32",
+    BufferAtomicMaxI32 "buffer_atomic_max_i32",
+    BufferAtomicMinU32 "buffer_atomic_min_u32",
+    BufferAtomicMaxU32 "buffer_atomic_max_u32",
+    BufferAtomicAndB32 "buffer_atomic_and_b32",
+    BufferAtomicOrB32 "buffer_atomic_or_b32",
+    BufferAtomicXorB32 "buffer_atomic_xor_b32",
     GlobalAtomicAddU32 "global_atomic_add_u32", GlobalAtomicMaxU32 "global_atomic_max_u32",
     GlobalAtomicOrderedAddB64 "global_atomic_ordered_add_b64",
     DsLoadB32 "ds_load_b32", DsLoadB64 "ds_load_b64", DsLoadB96 "ds_load_b96",
@@ -339,6 +350,17 @@ const VBUFFER: &[(u32, Op)] = &[
     (d::OP_BUFFER_LOAD_FORMAT_XYZ, Op::BufferLoadFormatXyz),
     (d::OP_BUFFER_LOAD_FORMAT_XYZW, Op::BufferLoadFormatXyzw),
     (d::OP_BUFFER_STORE_FORMAT_XYZW, Op::BufferStoreFormatXyzw),
+    (d::OP_BUFFER_ATOMIC_SWAP_B32, Op::BufferAtomicSwapB32),
+    (d::OP_BUFFER_ATOMIC_CMPSWAP_B32, Op::BufferAtomicCmpswapB32),
+    (d::OP_BUFFER_ATOMIC_ADD_U32, Op::BufferAtomicAddU32),
+    (d::OP_BUFFER_ATOMIC_SUB_U32, Op::BufferAtomicSubU32),
+    (d::OP_BUFFER_ATOMIC_MIN_I32, Op::BufferAtomicMinI32),
+    (d::OP_BUFFER_ATOMIC_MAX_I32, Op::BufferAtomicMaxI32),
+    (d::OP_BUFFER_ATOMIC_MIN_U32, Op::BufferAtomicMinU32),
+    (d::OP_BUFFER_ATOMIC_MAX_U32, Op::BufferAtomicMaxU32),
+    (d::OP_BUFFER_ATOMIC_AND_B32, Op::BufferAtomicAndB32),
+    (d::OP_BUFFER_ATOMIC_OR_B32, Op::BufferAtomicOrB32),
+    (d::OP_BUFFER_ATOMIC_XOR_B32, Op::BufferAtomicXorB32),
 ];
 
 const VGLOBAL: &[(u32, Op)] = &[
@@ -871,6 +893,23 @@ fn exp(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
     Ok(i)
 }
 
+pub fn is_buffer_atomic(op: Op) -> bool {
+    matches!(
+        op,
+        Op::BufferAtomicSwapB32
+            | Op::BufferAtomicCmpswapB32
+            | Op::BufferAtomicAddU32
+            | Op::BufferAtomicSubU32
+            | Op::BufferAtomicMinI32
+            | Op::BufferAtomicMaxI32
+            | Op::BufferAtomicMinU32
+            | Op::BufferAtomicMaxU32
+            | Op::BufferAtomicAndB32
+            | Op::BufferAtomicOrB32
+            | Op::BufferAtomicXorB32
+    )
+}
+
 fn vbuffer(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
     let op = find(VBUFFER, bits(w0, 21, 14), "VBUFFER", w.pc)?;
     let (w1, w2) = (w.at(1)?, w.at(2)?);
@@ -885,6 +924,9 @@ fn vbuffer(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
         idxen: bits(w1, 31, 31) != 0,
         tfe: bits(w0, 22, 22) != 0,
     };
+    if is_buffer_atomic(op) && bits(w1, 20, 20) != 0 {
+        i.dst = Dst::Vgpr(bits(w1, 7, 0) as u8);
+    }
     Ok(i)
 }
 
@@ -1207,11 +1249,11 @@ mod tests {
     fn vdata(op: Op) -> &'static str {
         match op {
             Op::BufferLoadFormatX => "v5",
-            Op::BufferLoadFormatXy => "v[4:5]",
+            Op::BufferLoadFormatXy | Op::BufferAtomicCmpswapB32 => "v[4:5]",
             Op::BufferLoadFormatXyz => "v[4:6]",
             Op::BufferLoadFormatXyzw | Op::BufferStoreFormatXyzw => "v[4:7]",
             _ => match op.name().rsplit('_').next() {
-                Some("b32") => "v5",
+                Some("b32" | "u32" | "i32") => "v5",
                 Some("b64") => "v[4:5]",
                 Some("b96") => "v[4:6]",
                 _ => "v[4:7]",

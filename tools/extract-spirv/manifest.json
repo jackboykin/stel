@@ -38,6 +38,11 @@
     "OpOuterProduct", "OpVectorExtractDynamic", "OpVectorInsertDynamic",
     "OpSpecConstantTrue", "OpSpecConstantFalse", "OpSpecConstant", "OpSpecConstantComposite",
     "OpSpecConstantOp", "OpIAddCarry", "OpISubBorrow", "OpUMulExtended", "OpSMulExtended",
+    "OpSDot", "OpUDot", "OpSUDot", "OpSDotAccSat", "OpUDotAccSat", "OpSUDotAccSat",
+    "OpAtomicLoad", "OpAtomicStore", "OpAtomicExchange", "OpAtomicCompareExchange",
+    "OpAtomicIIncrement", "OpAtomicIDecrement", "OpAtomicIAdd", "OpAtomicISub",
+    "OpAtomicSMin", "OpAtomicUMin", "OpAtomicSMax", "OpAtomicUMax",
+    "OpAtomicAnd", "OpAtomicOr", "OpAtomicXor",
     "OpFRem", "OpLine", "OpNoLine"
   ],
   "enums": [
@@ -90,7 +95,7 @@
     [
       "ImageOperands",
       "IMAGE_OPERANDS",
-      ["Bias", "Lod", "Grad", "ConstOffset", "Sample"]
+      ["Bias", "Lod", "Grad", "ConstOffset", "Sample", "MakeTexelAvailable", "MakeTexelVisible", "NonPrivateTexel"]
     ],
     [
       "Scope",
@@ -100,7 +105,7 @@
     [
       "MemoryAccess",
       "MEM_ACCESS",
-      ["Aligned", "MakePointerAvailable", "MakePointerVisible"]
+      ["Aligned", "MakePointerAvailable", "MakePointerVisible", "NonPrivatePointer"]
     ],
     [
       "GroupOperation",

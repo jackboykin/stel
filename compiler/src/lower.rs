@@ -675,25 +675,62 @@ impl<'a> LowerCtx<'a> {
                 let res = need_result(inst, "OpLoad")?;
                 let res_ty = need_ty(inst, "OpLoad")?;
                 let ptr_id = need_op(&inst.operands, 0, "OpLoad")?;
-                let ptr = match self.get_val(blk, ptr_id)? {
+                let mut ptr = match self.get_val(blk, ptr_id)? {
                     LoweredVal::Ptr(p) => p,
                     _ => return Err(CompileError::new("OpLoad operand is not a pointer")),
                 };
+                let mem_mask = inst.operands.get(1).copied().unwrap_or(0);
+                if mem_mask
+                    & (spv::MEM_ACCESS_MAKEPOINTERVISIBLE | spv::MEM_ACCESS_NONPRIVATEPOINTER)
+                    != 0
+                    && let Ptr::Mem {
+                        mem: Mem::Buffer { coherent, .. },
+                        ..
+                    } = &mut ptr
+                {
+                    *coherent = true;
+                }
                 let loaded = self.lower_load(blk, ptr, res_ty)?;
                 self.set_val(res, loaded);
             }
             spv::OPSTORE => {
                 let ptr_id = need_op(&inst.operands, 0, "OpStore")?;
                 let val_id = need_op(&inst.operands, 1, "OpStore")?;
-                let ptr = match self.get_val(blk, ptr_id)? {
+                let mut ptr = match self.get_val(blk, ptr_id)? {
                     LoweredVal::Ptr(p) => p,
                     _ => return Err(CompileError::new("OpStore target is not a pointer")),
                 };
+                let mem_mask = inst.operands.get(2).copied().unwrap_or(0);
+                if mem_mask
+                    & (spv::MEM_ACCESS_MAKEPOINTERAVAILABLE | spv::MEM_ACCESS_NONPRIVATEPOINTER)
+                    != 0
+                    && let Ptr::Mem {
+                        mem: Mem::Buffer { coherent, .. },
+                        ..
+                    } = &mut ptr
+                {
+                    *coherent = true;
+                }
                 if !matches!(ptr, Ptr::ConstArray { .. }) {
                     let val = self.get_val(blk, val_id)?;
                     self.lower_store(blk, ptr, val)?;
                 }
             }
+            spv::OPATOMICLOAD
+            | spv::OPATOMICSTORE
+            | spv::OPATOMICEXCHANGE
+            | spv::OPATOMICCOMPAREEXCHANGE
+            | spv::OPATOMICIINCREMENT
+            | spv::OPATOMICIDECREMENT
+            | spv::OPATOMICIADD
+            | spv::OPATOMICISUB
+            | spv::OPATOMICSMIN
+            | spv::OPATOMICUMIN
+            | spv::OPATOMICSMAX
+            | spv::OPATOMICUMAX
+            | spv::OPATOMICAND
+            | spv::OPATOMICOR
+            | spv::OPATOMICXOR => self.lower_atomic(blk, inst)?,
             spv::OPIMAGEREAD
             | spv::OPIMAGEWRITE
             | spv::OPSAMPLEDIMAGE
@@ -726,6 +763,16 @@ impl<'a> LowerCtx<'a> {
             spv::OPIADDCARRY | spv::OPISUBBORROW | spv::OPUMULEXTENDED | spv::OPSMULEXTENDED => {
                 let res = need_result(inst, "a wide integer operation")?;
                 let out = self.lower_wide(blk, op, &inst.operands)?;
+                self.set_val(res, out);
+            }
+            spv::OPSDOT
+            | spv::OPUDOT
+            | spv::OPSUDOT
+            | spv::OPSDOTACCSAT
+            | spv::OPUDOTACCSAT
+            | spv::OPSUDOTACCSAT => {
+                let res = need_result(inst, "an integer dot product")?;
+                let out = self.lower_idot(blk, op, &inst.operands)?;
                 self.set_val(res, out);
             }
             spv::OPTRANSPOSE

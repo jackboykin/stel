@@ -278,6 +278,10 @@ impl LowerCtx<'_> {
             .map(|c| self.ensure_vgpr(blk, c))
             .collect();
         let (mask, values) = Self::image_operands(inst, 2);
+        let coherent = coherent
+            || (mask
+                & (spv::IMAGE_OPERANDS_MAKETEXELVISIBLE | spv::IMAGE_OPERANDS_NONPRIVATETEXEL)
+                != 0);
         if mask & spv::IMAGE_OPERANDS_SAMPLE != 0 {
             let s = self.get_val(blk, values[0])?.as_components()?[0];
             coords.push(self.ensure_vgpr(blk, s));
@@ -331,6 +335,10 @@ impl LowerCtx<'_> {
             .map(|c| self.ensure_vgpr(blk, c))
             .collect();
         let (mask, values) = Self::image_operands(inst, 3);
+        let coherent = coherent
+            || (mask
+                & (spv::IMAGE_OPERANDS_MAKETEXELAVAILABLE | spv::IMAGE_OPERANDS_NONPRIVATETEXEL)
+                != 0);
         if mask & spv::IMAGE_OPERANDS_SAMPLE != 0 {
             let s = self.get_val(blk, values[0])?.as_components()?[0];
             coords.push(self.ensure_vgpr(blk, s));

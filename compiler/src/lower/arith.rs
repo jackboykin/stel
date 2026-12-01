@@ -561,4 +561,187 @@ impl LowerCtx<'_> {
         self.set_val(res, LoweredVal::from_components(out));
         Ok(())
     }
+
+    pub(super) fn lower_idot(
+        &mut self,
+        blk: BlockId,
+        op: u16,
+        ops: &[u32],
+    ) -> Result<LoweredVal, CompileError> {
+        const V: ValInfo = ValInfo::V1;
+        let (a_signed, b_signed, sat) = match op {
+            spv::OPSDOT => (true, true, false),
+            spv::OPUDOT => (false, false, false),
+            spv::OPSUDOT => (true, false, false),
+            spv::OPSDOTACCSAT => (true, true, true),
+            spv::OPUDOTACCSAT => (false, false, true),
+            _ => (true, false, true),
+        };
+        let v1 = self.get_val(blk, ops[0])?.as_components()?;
+        let v2 = self.get_val(blk, ops[1])?.as_components()?;
+        if v1.len() != v2.len() || v1.is_empty() {
+            return Err(CompileError::new("mismatched integer dot product operands"));
+        }
+        let res_signed = a_signed || b_signed;
+        let zero = self.emit_const_s(blk, 0);
+        let one = self.emit_const_s(blk, 1);
+
+        if v1.len() == 1 {
+            // Packed 4x8-bit in a single 32-bit word: sum of 4 products never overflows i32/u32.
+            let (p1, p2) = (self.ensure_vgpr(blk, v1[0]), self.ensure_vgpr(blk, v2[0]));
+            let mut dot = zero;
+            for k in 0..4u8 {
+                let off = k * 8;
+                let bfe = |s: bool, src| {
+                    if s {
+                        Op::BfeI32 {
+                            src,
+                            offset: off,
+                            width: 8,
+                        }
+                    } else {
+                        Op::BfeU32 {
+                            src,
+                            offset: off,
+                            width: 8,
+                        }
+                    }
+                };
+                let a = self.func.emit(blk, V, bfe(a_signed, p1));
+                let b = self.func.emit(blk, V, bfe(b_signed, p2));
+                let prod = self.bin(blk, V, BinOp::Mul, a, b);
+                dot = if k == 0 {
+                    prod
+                } else {
+                    self.bin(blk, V, BinOp::Add, dot, prod)
+                };
+            }
+            if !sat {
+                return Ok(LoweredVal::Scalar(dot));
+            }
+            let acc = self.get_val(blk, ops[2])?.as_scalar()?;
+            let acc = self.ensure_vgpr(blk, acc);
+            return Ok(LoweredVal::Scalar(
+                self.sat_add_32(blk, acc, dot, res_signed),
+            ));
+        }
+
+        if !sat {
+            let mut sum = zero;
+            for (k, (&a, &b)) in v1.iter().zip(&v2).enumerate() {
+                let prod = self.bin(blk, V, BinOp::Mul, a, b);
+                sum = if k == 0 {
+                    prod
+                } else {
+                    self.bin(blk, V, BinOp::Add, sum, prod)
+                };
+            }
+            return Ok(LoweredVal::Scalar(sum));
+        }
+
+        let acc = self.get_val(blk, ops[2])?.as_scalar()?;
+        let acc = self.ensure_vgpr(blk, acc);
+        let mut lo = acc;
+        let mut hi = if res_signed {
+            let sh = self.emit_const_s(blk, 31);
+            self.bin(blk, V, BinOp::Ashr, acc, sh)
+        } else {
+            self.ensure_vgpr(blk, zero)
+        };
+        for (&a, &b) in v1.iter().zip(&v2) {
+            let plo = self.bin(blk, V, BinOp::Mul, a, b);
+            let phi = match (a_signed, b_signed) {
+                (true, true) => self.bin(blk, V, BinOp::MulHiI, a, b),
+                (false, false) => self.bin(blk, V, BinOp::MulHiU, a, b),
+                (true, false) => {
+                    let uhi = self.bin(blk, V, BinOp::MulHiU, a, b);
+                    let neg = self
+                        .func
+                        .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::LtI32, a, zero));
+                    let corr = self.select(blk, V, neg, b, zero);
+                    self.bin(blk, V, BinOp::Sub, uhi, corr)
+                }
+                (false, true) => {
+                    let uhi = self.bin(blk, V, BinOp::MulHiU, a, b);
+                    let neg = self
+                        .func
+                        .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::LtI32, b, zero));
+                    let corr = self.select(blk, V, neg, a, zero);
+                    self.bin(blk, V, BinOp::Sub, uhi, corr)
+                }
+            };
+            let new_lo = self.bin(blk, V, BinOp::Add, lo, plo);
+            let carry_c = self
+                .func
+                .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::LtU32, new_lo, lo));
+            let carry = self.select(blk, V, carry_c, one, zero);
+            let hi1 = self.bin(blk, V, BinOp::Add, hi, phi);
+            lo = new_lo;
+            hi = self.bin(blk, V, BinOp::Add, hi1, carry);
+        }
+        if !res_signed {
+            let ovf = self
+                .func
+                .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::NeU32, hi, zero));
+            let max_u = self.emit_const_s(blk, u32::MAX);
+            return Ok(LoweredVal::Scalar(self.select(blk, V, ovf, max_u, lo)));
+        }
+        let neg_one = self.emit_const_s(blk, u32::MAX);
+        let imax = self.emit_const_s(blk, i32::MAX as u32);
+        let imin = self.emit_const_s(blk, i32::MIN as u32);
+        let hi_gt0 = self
+            .func
+            .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::GtI32, hi, zero));
+        let hi_eq0 = self
+            .func
+            .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::EqU32, hi, zero));
+        let lo_neg = self
+            .func
+            .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::LtI32, lo, zero));
+        let hi_eq0_lo_neg = self.bin(blk, ValInfo::S1, BinOp::And, hi_eq0, lo_neg);
+        let pos_ovf = self.bin(blk, ValInfo::S1, BinOp::Or, hi_gt0, hi_eq0_lo_neg);
+
+        let hi_ltm1 = self
+            .func
+            .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::LtI32, hi, neg_one));
+        let hi_eqm1 = self
+            .func
+            .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::EqU32, hi, neg_one));
+        let lo_pos = self
+            .func
+            .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::GeI32, lo, zero));
+        let hi_eqm1_lo_pos = self.bin(blk, ValInfo::S1, BinOp::And, hi_eqm1, lo_pos);
+        let neg_ovf = self.bin(blk, ValInfo::S1, BinOp::Or, hi_ltm1, hi_eqm1_lo_pos);
+
+        let clamped = self.select(blk, V, neg_ovf, imin, lo);
+        Ok(LoweredVal::Scalar(
+            self.select(blk, V, pos_ovf, imax, clamped),
+        ))
+    }
+
+    fn sat_add_32(&mut self, blk: BlockId, acc: Val, dot: Val, signed: bool) -> Val {
+        const V: ValInfo = ValInfo::V1;
+        let sum = self.bin(blk, V, BinOp::Add, acc, dot);
+        if !signed {
+            let ovf = self
+                .func
+                .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::LtU32, sum, acc));
+            let max_u = self.emit_const_s(blk, u32::MAX);
+            return self.select(blk, V, ovf, max_u, sum);
+        }
+        let zero = self.emit_const_s(blk, 0);
+        let xa = self.bin(blk, V, BinOp::Xor, acc, sum);
+        let xd = self.bin(blk, V, BinOp::Xor, dot, sum);
+        let both = self.bin(blk, V, BinOp::And, xa, xd);
+        let ovf = self
+            .func
+            .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::LtI32, both, zero));
+        let neg = self
+            .func
+            .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::LtI32, dot, zero));
+        let imax = self.emit_const_s(blk, i32::MAX as u32);
+        let imin = self.emit_const_s(blk, i32::MIN as u32);
+        let clamped = self.select(blk, V, neg, imin, imax);
+        self.select(blk, V, ovf, clamped, sum)
+    }
 }

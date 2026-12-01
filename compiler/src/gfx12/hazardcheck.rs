@@ -311,6 +311,16 @@ fn data_dwords(op: Op) -> u8 {
         Op::BufferLoadB32
         | Op::BufferStoreB32
         | Op::BufferLoadFormatX
+        | Op::BufferAtomicSwapB32
+        | Op::BufferAtomicAddU32
+        | Op::BufferAtomicSubU32
+        | Op::BufferAtomicMinI32
+        | Op::BufferAtomicMaxI32
+        | Op::BufferAtomicMinU32
+        | Op::BufferAtomicMaxU32
+        | Op::BufferAtomicAndB32
+        | Op::BufferAtomicOrB32
+        | Op::BufferAtomicXorB32
         | Op::GlobalAtomicAddU32
         | Op::GlobalAtomicMaxU32
         | Op::DsLoadB32
@@ -318,6 +328,7 @@ fn data_dwords(op: Op) -> u8 {
         Op::BufferLoadB64
         | Op::BufferStoreB64
         | Op::BufferLoadFormatXy
+        | Op::BufferAtomicCmpswapB32
         | Op::GlobalAtomicOrderedAddB64
         | Op::DsLoadB64
         | Op::DsStoreB64 => 2,
@@ -488,14 +499,16 @@ fn check_sgpr_read(
 fn record_vmem_ds_vgprs(inst: &Inst, state: &mut HazardState) {
     match inst.unit {
         Unit::Buffer => {
-            let target = if is_buffer_store(inst.op) {
+            let is_store = is_buffer_store(inst.op)
+                || (decode::is_buffer_atomic(inst.op) && inst.dst == Dst::None);
+            let target = if is_store {
                 &mut state.vgpr_vmem_store
             } else {
                 &mut state.vgpr_vmem_load
             };
             let addr_n = u8::from(inst.mem.idxen) + u8::from(inst.mem.offen);
             target.set_range(inst.mem.vaddr, addr_n);
-            let data_n = data_dwords(inst.op) + u8::from(!is_buffer_store(inst.op) && inst.mem.tfe);
+            let data_n = data_dwords(inst.op) + u8::from(!is_store && inst.mem.tfe);
             target.set_range(inst.mem.data, data_n);
         }
         Unit::Global => {

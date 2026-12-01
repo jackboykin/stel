@@ -738,6 +738,28 @@ fn check_inst_constraints(
             }
             require_vgpr(func, ra, block, site, *data)?;
         }
+        Op::BufferAtomic {
+            op,
+            rsrc,
+            voff,
+            data,
+            ..
+        } => {
+            require_sgpr(func, ra, block, site, *rsrc, 4)?;
+            if let Some(v) = voff {
+                require_vgpr(func, ra, block, site, *v)?;
+            }
+            require_vgpr(func, ra, block, site, *data)?;
+            let w = op.dwords();
+            let ret = inst.dst.is_none_or(|d| func.info(d).width == w);
+            if func.info(*data).width != w || !ret {
+                return Err(CheckError::InvalidOperand {
+                    block,
+                    site,
+                    msg: "BufferAtomic width differs from its operation's",
+                });
+            }
+        }
         Op::BufferLoadFormat { rsrc, vindex, .. } => {
             require_sgpr(func, ra, block, site, *rsrc, 4)?;
             require_vgpr(func, ra, block, site, *vindex)?;
@@ -1076,7 +1098,7 @@ fn op_clobbers(op: &Op, dst_bank: Option<Bank>) -> Clobbers {
         | Op::Select { .. }
         | Op::Combine(_) => is_vgpr,
         Op::Cmp(_, _, _) => dst_bank != Some(Bank::Scc),
-        Op::VFmaF32(_, _, _) | Op::VLshlAddU32 { .. } => true,
+        Op::VFmaF32(_, _, _) | Op::VLshlAddU32 { .. } | Op::BufferAtomic { .. } => true,
         Op::Un(_, _)
         | Op::Const(_)
         | Op::Undef
@@ -1154,6 +1176,7 @@ fn writes_scc(op: &Op, dst_bank: Option<Bank>) -> bool {
         | Op::SLoad { .. }
         | Op::BufferLoad { .. }
         | Op::BufferStore { .. }
+        | Op::BufferAtomic { .. }
         | Op::BufferLoadFormat { .. }
         | Op::BufferStoreFormat { .. }
         | Op::ImageLoad { .. }

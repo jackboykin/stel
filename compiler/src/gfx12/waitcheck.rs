@@ -258,6 +258,16 @@ fn data_dwords(op: Op) -> u8 {
         | Op::BufferLoadB32
         | Op::BufferStoreB32
         | Op::BufferLoadFormatX
+        | Op::BufferAtomicSwapB32
+        | Op::BufferAtomicAddU32
+        | Op::BufferAtomicSubU32
+        | Op::BufferAtomicMinI32
+        | Op::BufferAtomicMaxI32
+        | Op::BufferAtomicMinU32
+        | Op::BufferAtomicMaxU32
+        | Op::BufferAtomicAndB32
+        | Op::BufferAtomicOrB32
+        | Op::BufferAtomicXorB32
         | Op::GlobalAtomicAddU32
         | Op::GlobalAtomicMaxU32
         | Op::DsLoadB32
@@ -266,6 +276,7 @@ fn data_dwords(op: Op) -> u8 {
         | Op::BufferLoadB64
         | Op::BufferStoreB64
         | Op::BufferLoadFormatXy
+        | Op::BufferAtomicCmpswapB32
         | Op::GlobalAtomicOrderedAddB64
         | Op::DsLoadB64
         | Op::DsStoreB64 => 2,
@@ -432,7 +443,12 @@ fn collect_buffer_rw(inst: &Inst, reads: &mut Vec<u16>, writes: &mut Vec<u16>) {
         push_src(reads, Src::Vgpr(inst.mem.vaddr), addr_n);
     }
     let data_n = data_dwords(inst.op);
-    if is_buffer_store(inst.op) {
+    if decode::is_buffer_atomic(inst.op) {
+        push_src(reads, Src::Vgpr(inst.mem.data), data_n);
+        if inst.dst != Dst::None {
+            push_dst(writes, inst.dst, 1);
+        }
+    } else if is_buffer_store(inst.op) {
         push_src(reads, Src::Vgpr(inst.mem.data), data_n);
     } else {
         push_dst(
@@ -595,7 +611,9 @@ fn gen_inst_events(inst: &Inst, state: &mut WaitState, writes: &[u16]) {
             }
         }
         Unit::Buffer => {
-            if is_buffer_store(inst.op) {
+            let is_store = is_buffer_store(inst.op)
+                || (decode::is_buffer_atomic(inst.op) && inst.dst == Dst::None);
+            if is_store {
                 state.advance_counter(Counter::Store, EVENT_VMEM_STORE);
                 state.vmem_store = Some(0);
             } else {

@@ -680,6 +680,7 @@ impl Wave {
             i.op,
             Op::BufferStoreB32 | Op::BufferStoreB64 | Op::BufferStoreB96 | Op::BufferStoreB128
         );
+        let atomic = decode::is_buffer_atomic(i.op);
         let exec = self.exec();
         for lane in (0..LANES).filter(|l| exec >> l & 1 != 0) {
             let va = usize::from(m.vaddr);
@@ -689,6 +690,13 @@ impl Wave {
             } else {
                 0
             };
+            if atomic {
+                let off = u64::from(m.offset.wrapping_add(voff));
+                let oob = rsrc.out_of_bounds(u64::from(idx), off, soff);
+                let addr = rsrc.base + soff + rsrc.stride * u64::from(idx) + off;
+                self.buffer_atomic(i, oob, addr, lane, mem)?;
+                continue;
+            }
             for k in 0..data_dwords(i.op) {
                 let off = u64::from(m.offset.wrapping_add(voff).wrapping_add(4 * k as u32));
                 let oob = rsrc.out_of_bounds(u64::from(idx), off, soff);
@@ -707,6 +715,57 @@ impl Wave {
                 }
                 self.put_v(reg, lane, u32::from_le_bytes(w))?;
             }
+        }
+        Ok(())
+    }
+
+    fn buffer_atomic(
+        &mut self,
+        i: &Inst,
+        oob: bool,
+        addr: u64,
+        lane: usize,
+        mem: &mut dyn Space,
+    ) -> Result<(), SimError> {
+        let reg = usize::from(i.mem.data);
+        if oob {
+            if i.dst != Dst::None {
+                self.put_v(reg, lane, 0)?;
+            }
+            return Ok(());
+        }
+        let mut w = [0u8; 4];
+        mem.read(addr, &mut w)?;
+        let old = u32::from_le_bytes(w);
+        let val = self.v(reg, lane)?;
+        let (write, new) = match i.op {
+            Op::BufferAtomicSwapB32 => (true, val),
+            Op::BufferAtomicCmpswapB32 => {
+                let cmp = self.v(reg + 1, lane)?;
+                (old == cmp, val)
+            }
+            Op::BufferAtomicAddU32 => (true, old.wrapping_add(val)),
+            Op::BufferAtomicSubU32 => (true, old.wrapping_sub(val)),
+            Op::BufferAtomicMinI32 => (true, (old as i32).min(val as i32) as u32),
+            Op::BufferAtomicMaxI32 => (true, (old as i32).max(val as i32) as u32),
+            Op::BufferAtomicMinU32 => (true, old.min(val)),
+            Op::BufferAtomicMaxU32 => (true, old.max(val)),
+            Op::BufferAtomicAndB32 => (true, old & val),
+            Op::BufferAtomicOrB32 => (true, old | val),
+            Op::BufferAtomicXorB32 => (true, old ^ val),
+            _ => {
+                return Err(SimError::Unsupported(format!(
+                    "{} at byte {:#x}",
+                    i.op.name(),
+                    self.pc * 4
+                )));
+            }
+        };
+        if write {
+            mem.write(addr, &new.to_le_bytes())?;
+        }
+        if i.dst != Dst::None {
+            self.put_v(reg, lane, old)?;
         }
         Ok(())
     }
