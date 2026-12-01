@@ -1,0 +1,11 @@
+stage vertex
+entry vs_mono_sprite
+push 0
+set
+binding 0 SingleSlot 1
+binding 1 SingleSlot 1
+set
+binding 0 SingleSlot 1
+set
+binding 0 SingleSlot 1
+binding 1 SingleSlot 1
