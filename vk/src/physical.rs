@@ -46,7 +46,7 @@ use super::vk_defs::{
     VK_SEMAPHORE_TYPE_TIMELINE, VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE,
     VK_SHADER_STAGE_COMPUTE_BIT, VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_2_EXT,
     VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT,
-    VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES,
+    VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES, VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3,
     VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
     VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_PROPERTIES_EXT,
@@ -85,25 +85,26 @@ use super::vk_defs::{
     VkExtensionProperties, VkExtent3D, VkExternalBufferProperties, VkExternalFenceProperties,
     VkExternalImageFormatProperties, VkExternalMemoryHandleTypeFlagBits,
     VkExternalMemoryHandleTypeFlags, VkExternalMemoryProperties, VkExternalSemaphoreProperties,
-    VkFormat, VkFormatFeatureFlags, VkFormatProperties, VkFormatProperties2, VkImageCreateFlags,
-    VkImageDrmFormatModifierExplicitCreateInfoEXT, VkImageDrmFormatModifierListCreateInfoEXT,
-    VkImageFormatProperties, VkImageFormatProperties2, VkImageTiling, VkImageType,
-    VkImageUsageFlags, VkInstance, VkMemoryHeap, VkMemoryType, VkPhysicalDevice,
-    VkPhysicalDeviceCustomBorderColorPropertiesEXT, VkPhysicalDeviceDepthStencilResolveProperties,
-    VkPhysicalDeviceDescriptorIndexingProperties, VkPhysicalDeviceDriverProperties,
-    VkPhysicalDeviceDrmPropertiesEXT, VkPhysicalDeviceExternalBufferInfo,
-    VkPhysicalDeviceExternalFenceInfo, VkPhysicalDeviceExternalImageFormatInfo,
-    VkPhysicalDeviceExternalSemaphoreInfo, VkPhysicalDeviceFeatures, VkPhysicalDeviceFeatures2,
-    VkPhysicalDeviceFloatControlsProperties, VkPhysicalDeviceGroupProperties,
-    VkPhysicalDeviceIDProperties, VkPhysicalDeviceImageDrmFormatModifierInfoEXT,
-    VkPhysicalDeviceImageFormatInfo2, VkPhysicalDeviceInlineUniformBlockProperties,
-    VkPhysicalDeviceLimits, VkPhysicalDeviceLineRasterizationProperties,
-    VkPhysicalDeviceMaintenance3Properties, VkPhysicalDeviceMaintenance4Properties,
-    VkPhysicalDeviceMaintenance5Properties, VkPhysicalDeviceMemoryProperties,
-    VkPhysicalDeviceMemoryProperties2, VkPhysicalDeviceMultiviewProperties,
-    VkPhysicalDevicePointClippingProperties, VkPhysicalDeviceProperties,
-    VkPhysicalDeviceProperties2, VkPhysicalDeviceProtectedMemoryProperties,
-    VkPhysicalDeviceRobustness2PropertiesKHR, VkPhysicalDeviceSamplerFilterMinmaxProperties,
+    VkFormat, VkFormatFeatureFlags, VkFormatProperties, VkFormatProperties2, VkFormatProperties3,
+    VkImageCreateFlags, VkImageDrmFormatModifierExplicitCreateInfoEXT,
+    VkImageDrmFormatModifierListCreateInfoEXT, VkImageFormatProperties, VkImageFormatProperties2,
+    VkImageTiling, VkImageType, VkImageUsageFlags, VkInstance, VkMemoryHeap, VkMemoryType,
+    VkPhysicalDevice, VkPhysicalDeviceCustomBorderColorPropertiesEXT,
+    VkPhysicalDeviceDepthStencilResolveProperties, VkPhysicalDeviceDescriptorIndexingProperties,
+    VkPhysicalDeviceDriverProperties, VkPhysicalDeviceDrmPropertiesEXT,
+    VkPhysicalDeviceExternalBufferInfo, VkPhysicalDeviceExternalFenceInfo,
+    VkPhysicalDeviceExternalImageFormatInfo, VkPhysicalDeviceExternalSemaphoreInfo,
+    VkPhysicalDeviceFeatures, VkPhysicalDeviceFeatures2, VkPhysicalDeviceFloatControlsProperties,
+    VkPhysicalDeviceGroupProperties, VkPhysicalDeviceIDProperties,
+    VkPhysicalDeviceImageDrmFormatModifierInfoEXT, VkPhysicalDeviceImageFormatInfo2,
+    VkPhysicalDeviceInlineUniformBlockProperties, VkPhysicalDeviceLimits,
+    VkPhysicalDeviceLineRasterizationProperties, VkPhysicalDeviceMaintenance3Properties,
+    VkPhysicalDeviceMaintenance4Properties, VkPhysicalDeviceMaintenance5Properties,
+    VkPhysicalDeviceMemoryProperties, VkPhysicalDeviceMemoryProperties2,
+    VkPhysicalDeviceMultiviewProperties, VkPhysicalDevicePointClippingProperties,
+    VkPhysicalDeviceProperties, VkPhysicalDeviceProperties2,
+    VkPhysicalDeviceProtectedMemoryProperties, VkPhysicalDeviceRobustness2PropertiesKHR,
+    VkPhysicalDeviceSamplerFilterMinmaxProperties,
     VkPhysicalDeviceShaderIntegerDotProductProperties, VkPhysicalDeviceSparseImageFormatInfo2,
     VkPhysicalDeviceSubgroupProperties, VkPhysicalDeviceSubgroupSizeControlProperties,
     VkPhysicalDeviceTexelBufferAlignmentProperties, VkPhysicalDeviceTimelineSemaphoreProperties,
@@ -914,6 +915,12 @@ pub(crate) unsafe extern "system" fn get_format_properties2(
         let count = (linear != 0) as u32;
         let listed = |room: u32, asks: bool| if asks { count } else { count.min(room) };
         let next = (*out).pNext;
+        if let Some(p) = find_in_chain(next, VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3) {
+            let p = &mut *p.cast::<VkFormatProperties3>();
+            p.linearTilingFeatures = linear as u64;
+            p.optimalTilingFeatures = f.optimalTilingFeatures as u64;
+            p.bufferFeatures = f.bufferFeatures as u64;
+        }
         let list = VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT;
         if let Some(l) = find_in_chain(next, list) {
             let l = &mut *l.cast::<VkDrmFormatModifierPropertiesListEXT>();
