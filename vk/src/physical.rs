@@ -481,8 +481,8 @@ const IMAGE_BUILT: VkFormatFeatureFlags = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT
 /// Of a depth or stencil image's: depth targets.
 const DEPTH_BUILT: VkFormatFeatureFlags = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT;
 
-/// Of a depth image's with no stencil, besides: views for sampling,
-/// filtered too.
+/// Of a depth or stencil image's, besides: views of either plane for
+/// sampling, filtered too where radv filters.
 const DEPTH_SAMPLED: VkFormatFeatureFlags =
     VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
 
@@ -523,7 +523,11 @@ pub(crate) fn format_features(f: VkFormat) -> VkFormatProperties {
             let depth = c.depth.map(|z| depth_bytes(z).unwrap_or(0));
             let planes = [depth, c.stencil.then_some(1)];
             let copies = planes.into_iter().flatten().all(buffer_copies);
-            let sampled = if c.stencil { 0 } else { DEPTH_SAMPLED };
+            let sampled = if !c.stencil || advert::shown(advert::STENCIL_SAMPLED) {
+                DEPTH_SAMPLED
+            } else {
+                0
+            };
             DEPTH_BUILT | sampled | transfer(copies)
         }
     };

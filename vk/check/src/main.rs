@@ -50,7 +50,7 @@ use stel_vk_defs::{
     VK_BUFFER_USAGE_INDEX_BUFFER_BIT, VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
     VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-    VK_COMMAND_BUFFER_LEVEL_PRIMARY, VK_COMPARE_OP_LESS, VK_CULL_MODE_NONE,
+    VK_COMMAND_BUFFER_LEVEL_PRIMARY, VK_COMPARE_OP_ALWAYS, VK_COMPARE_OP_LESS, VK_CULL_MODE_NONE,
     VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC,
     VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, VK_ERROR_OUT_OF_POOL_MEMORY, VK_ERROR_UNKNOWN,
@@ -95,13 +95,14 @@ use stel_vk_defs::{
     VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
     VK_SEMAPHORE_TYPE_TIMELINE, VK_SHADER_STAGE_COMPUTE_BIT, VK_SHADER_STAGE_FRAGMENT_BIT,
     VK_SHADER_STAGE_VERTEX_BIT, VK_SHARING_MODE_EXCLUSIVE, VK_STENCIL_FACE_BACK_BIT,
-    VK_STENCIL_FACE_FRONT_BIT, VK_STRUCTURE_TYPE_APPLICATION_INFO,
-    VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_2, VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2,
-    VK_STRUCTURE_TYPE_BIND_BUFFER_MEMORY_INFO, VK_STRUCTURE_TYPE_BIND_IMAGE_MEMORY_INFO,
-    VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO,
-    VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-    VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+    VK_STENCIL_FACE_FRONT_BIT, VK_STENCIL_OP_KEEP, VK_STENCIL_OP_REPLACE,
+    VK_STRUCTURE_TYPE_APPLICATION_INFO, VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_2,
+    VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2, VK_STRUCTURE_TYPE_BIND_BUFFER_MEMORY_INFO,
+    VK_STRUCTURE_TYPE_BIND_IMAGE_MEMORY_INFO, VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+    VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO, VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+    VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+    VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+    VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
     VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
     VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, VK_STRUCTURE_TYPE_DEVICE_QUEUE_INFO_2,
     VK_STRUCTURE_TYPE_EVENT_CREATE_INFO, VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
@@ -157,7 +158,7 @@ use stel_vk_defs::{
     VK_VERTEX_INPUT_RATE_VERTEX, VK_WHOLE_SIZE, VkAccessFlags, VkApplicationInfo,
     VkAttachmentDescription, VkAttachmentDescription2, VkAttachmentReference,
     VkAttachmentReference2, VkBaseOutStructure, VkBindBufferMemoryInfo, VkBindImageMemoryInfo,
-    VkBorderColor, VkBuffer, VkBufferCopy, VkBufferCreateInfo, VkBufferImageCopy,
+    VkBool32, VkBorderColor, VkBuffer, VkBufferCopy, VkBufferCreateInfo, VkBufferImageCopy,
     VkBufferUsageFlags, VkBufferViewCreateInfo, VkClearColorValue, VkClearDepthStencilValue,
     VkClearValue, VkCommandBuffer, VkCommandBufferAllocateInfo, VkCommandBufferBeginInfo,
     VkCommandPoolCreateInfo, VkComputePipelineCreateInfo, VkDescriptorBufferInfo,
@@ -194,8 +195,8 @@ use stel_vk_defs::{
     VkRenderPassMultiviewCreateInfo, VkRenderingAttachmentInfo, VkRenderingInfo, VkResult,
     VkSampler, VkSamplerCreateInfo, VkSamplerCustomBorderColorCreateInfoEXT, VkSemaphoreCreateInfo,
     VkSemaphoreSignalInfo, VkSemaphoreTypeCreateInfo, VkSemaphoreWaitInfo, VkShaderModule,
-    VkShaderModuleCreateInfo, VkShaderStageFlagBits, VkShaderStageFlags, VkSubmitInfo,
-    VkSubpassBeginInfo, VkSubpassDescription, VkSubpassDescription2,
+    VkShaderModuleCreateInfo, VkShaderStageFlagBits, VkShaderStageFlags, VkStencilOpState,
+    VkSubmitInfo, VkSubpassBeginInfo, VkSubpassDescription, VkSubpassDescription2,
     VkSubpassDescriptionDepthStencilResolve, VkSubpassEndInfo, VkSubresourceLayout,
     VkTimelineSemaphoreSubmitInfo, VkVertexInputAttributeDescription,
     VkVertexInputBindingDescription, VkViewport, VkWriteDescriptorSet,
@@ -2262,8 +2263,8 @@ unsafe fn make_render_pass(
             atts[1].samples = VK_SAMPLE_COUNT_1_BIT;
             atts[1].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
             atts[1].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-            atts[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-            atts[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            atts[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            atts[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE;
             atts[1].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
             atts[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
             att_count = 2;
@@ -3359,7 +3360,10 @@ unsafe fn write_sampler(vk: &Vk, set: VkDescriptorSet, sampler: VkSampler, view:
 /// a quad reaching past it (`textures.adoc`: a depth view's texel is its
 /// depth, then 0, 0, 1). Once nearest at each texel's centre, and once
 /// filtered at the corner a texel shares with three others, which weighs
-/// the four alike; for each depth format a texture can be.
+/// the four alike; for each depth format a texture can be. With stencil,
+/// the triangle also writes its reference there, and the stencil plane is
+/// read through a view of its own: an unsigned texel (`textures.adoc`, a
+/// stencil view's texel is its stencil value, then 0, 0, 1).
 unsafe fn depth_sampled_scenes(
     vk: &Vk,
     lin: &Target,
@@ -3370,6 +3374,7 @@ unsafe fn depth_sampled_scenes(
     // `tri_depth.vert`'s corners in the framebuffer, and the depths given them.
     const CORNERS: [[f32; 2]; 3] = [[6.4, 9.6], [57.6, 25.6], [25.6, 57.6]];
     const DEPTHS: [f32; 3] = [0.1, 0.8, 0.5];
+    const REFERENCE: u32 = 0x5a;
     // The depth at texel (x, y): the plane through the corners, or the
     // clear outside the triangle; none where its centre is near an edge.
     let depth_at = |x: usize, y: usize| -> Option<f32> {
@@ -3386,6 +3391,12 @@ unsafe fn depth_sampled_scenes(
         let weights = [area(p, b, c), area(a, p, c), area(a, b, p)];
         Some((0..3).map(|i| weights[i] / whole * DEPTHS[i]).sum())
     };
+    // The stencil at texel (x, y), as the read shows it: the reference
+    // inside the triangle, the clear outside.
+    let stencil_at = |x: usize, y: usize| -> Option<f32> {
+        let s = if within(CORNERS, x, y)? { REFERENCE } else { 0 };
+        Some(s as f32 / 255.0)
+    };
     let mut failures = 0;
     unsafe {
         let (d, cb) = (vk.device, vk.cbuf);
@@ -3393,6 +3404,11 @@ unsafe fn depth_sampled_scenes(
         let mut ia: VkPipelineInputAssemblyStateCreateInfo = core::mem::zeroed();
         ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
         ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
+        let shaders = [spv!("quad_solid.vert"), spv!("stencil_read.frag")];
+        let stencil_read = graphics_pipeline(vk, rp_lin, shaders, 0, &[], &[], &|gp| {
+            gp.layout = one.layout;
+            gp.pInputAssemblyState = &ia;
+        })?;
         let mut reads = Vec::new();
         for (how, frag, filter) in [
             ("nearest", spv!("depth_read.frag"), VK_FILTER_NEAREST),
@@ -3422,6 +3438,16 @@ unsafe fn depth_sampled_scenes(
         tested.depthTestEnable = 1;
         tested.depthWriteEnable = 1;
         tested.depthCompareOp = VK_COMPARE_OP_LESS;
+        tested.front = VkStencilOpState {
+            failOp: VK_STENCIL_OP_KEEP,
+            passOp: VK_STENCIL_OP_REPLACE,
+            depthFailOp: VK_STENCIL_OP_KEEP,
+            compareOp: VK_COMPARE_OP_ALWAYS,
+            compareMask: 0xff,
+            writeMask: 0xff,
+            reference: REFERENCE,
+        };
+        tested.back = tested.front;
         let tri: [f32; 8] = [1.0, 0.0, 0.0, 1.0, DEPTHS[0], DEPTHS[1], DEPTHS[2], 0.0];
         let clears = [
             clear_color([0.0, 0.0, 0.0, 1.0]),
@@ -3434,7 +3460,18 @@ unsafe fn depth_sampled_scenes(
         ];
         let both = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
         let graphics = VK_PIPELINE_BIND_POINT_GRAPHICS;
-        for (format_name, depth) in [("d32", VK_FORMAT_D32_SFLOAT), ("d16", VK_FORMAT_D16_UNORM)] {
+        for (format_name, depth, stencil) in [
+            ("d32", VK_FORMAT_D32_SFLOAT, false),
+            ("d16", VK_FORMAT_D16_UNORM, false),
+            ("d32s8", VK_FORMAT_D32_SFLOAT_S8_UINT, true),
+        ] {
+            let aspects = if stencil {
+                VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT
+            } else {
+                VK_IMAGE_ASPECT_DEPTH_BIT
+            };
+            let mut tested = tested;
+            tested.stencilTestEnable = stencil as VkBool32;
             let usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
             let ci = image_info(depth, W, H, VK_IMAGE_TILING_OPTIMAL, usage);
             let (img, req) = image(vk, &ci)?;
@@ -3444,8 +3481,12 @@ unsafe fn depth_sampled_scenes(
                 "bind depth texture",
             )?;
             let d_view = view(vk, img, depth, VK_IMAGE_ASPECT_DEPTH_BIT)?;
+            let target = match stencil {
+                true => view(vk, img, depth, aspects)?,
+                false => d_view,
+            };
             let rp = make_render_pass(vk, RGBA8, VK_IMAGE_LAYOUT_GENERAL, Some(depth), 0)?;
-            let fb = framebuffer(vk, rp, &[lin.view, d_view], W, H)?;
+            let fb = framebuffer(vk, rp, &[lin.view, target], W, H)?;
             let shaders = [spv!("tri_depth.vert"), spv!("tri_depth.frag")];
             let pipe = graphics_pipeline(vk, rp, shaders, 32, &[], &[], &|ci| {
                 ci.pDepthStencilState = &tested;
@@ -3459,7 +3500,7 @@ unsafe fn depth_sampled_scenes(
             to_read.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
             to_read.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
             to_read.image = img;
-            to_read.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+            to_read.subresourceRange.aspectMask = aspects;
             to_read.subresourceRange.levelCount = 1;
             to_read.subresourceRange.layerCount = 1;
             let ok = execute(vk, &|| {
@@ -3482,9 +3523,18 @@ unsafe fn depth_sampled_scenes(
                 );
             })?;
             check(ok, &format!("depth_{format_name} drawn"), &mut failures);
-            for (how, read, sampler) in &reads {
+            let s_view = match stencil {
+                true => Some(view(vk, img, depth, VK_IMAGE_ASPECT_STENCIL_BIT)?),
+                false => None,
+            };
+            let planes = reads
+                .iter()
+                .map(|(how, read, sampler)| (*how, read, *sampler, d_view));
+            let nearest = reads[0].2;
+            let stencil_plane = s_view.map(|v| ("stencil", &stencil_read, nearest, v));
+            for (how, read, sampler, plane) in planes.chain(stencil_plane) {
                 let name = format!("depth_{format_name}_{how}");
-                write_sampler(vk, one.set, *sampler, d_view);
+                write_sampler(vk, one.set, sampler, plane);
                 lin.poison();
                 let ok = execute(vk, &|| {
                     begin_pass(vk, rp_lin, fb_lin, AREA, &[clear_color(SCENE1_CLEAR)]);
@@ -3510,22 +3560,23 @@ unsafe fn depth_sampled_scenes(
                     // The quad covers pixels 8 to 55 each way. Between,
                     // a pixel reads the mean of its texel and the three
                     // above and left of it.
-                    let between = *how == "between";
                     let want = |x: usize, y: usize| {
                         let quad = 8..56;
                         if !quad.contains(&x) || !quad.contains(&y) {
                             return Some(SCENE1_CLEAR);
                         }
-                        let z = if between {
-                            let four = [(x - 1, y - 1), (x, y - 1), (x - 1, y), (x, y)];
-                            four.iter()
-                                .map(|&(i, j)| depth_at(i, j))
-                                .sum::<Option<f32>>()?
-                                / 4.0
-                        } else {
-                            depth_at(x, y)?
+                        let red = match how {
+                            "between" => {
+                                let four = [(x - 1, y - 1), (x, y - 1), (x - 1, y), (x, y)];
+                                four.iter()
+                                    .map(|&(i, j)| depth_at(i, j))
+                                    .sum::<Option<f32>>()?
+                                    / 4.0
+                            }
+                            "stencil" => stencil_at(x, y)?,
+                            _ => depth_at(x, y)?,
                         };
-                        Some([z, 0.0, 0.0, 1.0])
+                        Some([red, 0.0, 0.0, 1.0])
                     };
                     judged(&name, [W, H], &lin.read(), &want, &mut failures);
                 }
@@ -3534,9 +3585,16 @@ unsafe fn depth_sampled_scenes(
             cmd!(vk, PFN_vkDestroyFramebuffer)(d, fb, null());
             cmd!(vk, PFN_vkDestroyRenderPass)(d, rp, null());
             cmd!(vk, PFN_vkDestroyImageView)(d, d_view, null());
+            if stencil {
+                cmd!(vk, PFN_vkDestroyImageView)(d, target, null());
+            }
+            if let Some(v) = s_view {
+                cmd!(vk, PFN_vkDestroyImageView)(d, v, null());
+            }
             cmd!(vk, PFN_vkDestroyImage)(d, img, null());
             cmd!(vk, PFN_vkFreeMemory)(d, mem, null());
         }
+        destroy_pipe(vk, stencil_read);
         for (_, pipe, sampler) in reads {
             destroy_pipe(vk, pipe);
             cmd!(vk, PFN_vkDestroySampler)(d, sampler, null());

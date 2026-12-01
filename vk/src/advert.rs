@@ -76,6 +76,9 @@ const LINES: Status = Proven;
 /// Samplers with border colours of their own.
 const BORDERS: Status = Proven;
 
+/// Images with stencil, sampled through either plane.
+pub(crate) const STENCIL_SAMPLED: Status = Unproven;
+
 const REST: [Option<Status>; 5] = [Some(Proven), Some(Unproven), None, None, None];
 
 fn minor(shown: &dyn Fn(Status) -> bool) -> u32 {
