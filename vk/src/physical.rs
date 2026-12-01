@@ -3,7 +3,6 @@ use std::sync::Arc;
 
 use stel_compiler::{DESCRIPTOR_SLOT_BYTES, MAX_SET_BYTES};
 use stel_core::gc::v12_0_cb::ColorEncoding;
-use stel_core::gc::v12_0_cb_defs::{Z_16, Z_32_FLOAT};
 use stel_core::gc::v12_0_rsrc::SWIZZLE_1;
 use stel_core::gc::v12_0_surface::MAX_SIDE;
 use stel_core::mem::BLOCK_SIZE;
@@ -14,6 +13,7 @@ use super::format_caps_defs::caps;
 use super::handle::{dispatchable, enumerate};
 use super::instance::{find_in_chain, put_chained as put};
 use super::internal::buffer_copies;
+use super::resource::depth_bytes;
 use super::state_defs::{
     IMAGE_MAX_ARRAY_LAYERS, IMAGE_MAX_DEPTH, IMAGE_MAX_HEIGHT, IMAGE_MAX_WIDTH, radv_limits,
 };
@@ -478,8 +478,7 @@ const IMAGE_BUILT: VkFormatFeatureFlags = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT
     | VK_FORMAT_FEATURE_BLIT_SRC_BIT
     | VK_FORMAT_FEATURE_BLIT_DST_BIT;
 
-/// Of a depth or stencil image's: depth targets; copies of the depth plane
-/// by its texel size.
+/// Of a depth or stencil image's: depth targets.
 const DEPTH_BUILT: VkFormatFeatureFlags = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT;
 
 /// Of a depth image's with no stencil, besides: views for sampling,
@@ -497,10 +496,9 @@ fn blit(features: VkFormatFeatureFlags) -> VkFormatFeatureFlags {
     }
 }
 
-/// The copies built for an image whose first plane has `bpe`-byte texels:
-fn transfer(bpe: u32) -> VkFormatFeatureFlags {
-    buffer_copies(bpe) as u32
-        * (VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT)
+/// The copy features, given whether every plane of an image is copied.
+fn transfer(copies: bool) -> VkFormatFeatureFlags {
+    copies as u32 * (VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT)
 }
 
 const BUFFER_BUILT: VkFormatFeatureFlags = VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT
@@ -520,15 +518,13 @@ pub(crate) fn format_features(f: VkFormat) -> VkFormatProperties {
     };
     let image = match (image_format(f, &d), d.depth_stencil) {
         (false, _) => 0,
-        (true, false) => IMAGE_BUILT | transfer(d.bytes),
+        (true, false) => IMAGE_BUILT | transfer(buffer_copies(d.bytes)),
         (true, true) => {
-            let depth_bpe = match c.depth {
-                Some(Z_32_FLOAT) => 4,
-                Some(Z_16) => 2,
-                _ => 0,
-            };
+            let depth = c.depth.map(|z| depth_bytes(z).unwrap_or(0));
+            let planes = [depth, c.stencil.then_some(1)];
+            let copies = planes.into_iter().flatten().all(buffer_copies);
             let sampled = if c.stencil { 0 } else { DEPTH_SAMPLED };
-            DEPTH_BUILT | sampled | transfer(depth_bpe)
+            DEPTH_BUILT | sampled | transfer(copies)
         }
     };
     VkFormatProperties {
@@ -936,7 +932,7 @@ mod tests {
     use crate::vk_defs::{
         VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_D16_UNORM,
         VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT, VK_FORMAT_R8_UNORM,
-        VK_FORMAT_R32G32B32_SFLOAT,
+        VK_FORMAT_R32G32B32_SFLOAT, VK_FORMAT_S8_UINT,
     };
 
     /// radv lets bgra8 be sampled, filtered, stored, rendered to, blended,
@@ -975,6 +971,8 @@ mod tests {
         assert_eq!(d16 & 0xc000, 0xc000);
         let d24s8 = format_features(VK_FORMAT_D24_UNORM_S8_UINT);
         assert_eq!(d24s8.optimalTilingFeatures, 0);
+        let s8 = format_features(VK_FORMAT_S8_UINT).optimalTilingFeatures;
+        assert_eq!(s8 & 0xc000, 0xc000);
         let rgb32 = format_features(VK_FORMAT_R32G32B32_SFLOAT);
         assert_eq!(rgb32.optimalTilingFeatures, 0);
         assert_eq!(rgb32.bufferFeatures & 0x8, 0x8);

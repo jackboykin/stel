@@ -365,8 +365,8 @@ type Refusal = (VkResult, &'static str);
 /// which a region reaches from its first layer or slice. With it, where
 /// the region begins along z and how far it goes: from `sub`'s layers, or
 /// a 3d image's slices from `z`, `depth` of them. A 1d image is viewed so
-/// too, being laid out as a 2d one a row high. Only single-sample colour or
-/// depth planes are built; the stencil plane is not.
+/// too, being laid out as a 2d one a row high. Only single-sample
+/// uncompressed planes are built.
 fn region_view(
     img: &Image,
     image: VkImage,
@@ -380,9 +380,6 @@ fn region_view(
             VK_ERROR_FORMAT_NOT_SUPPORTED,
             "copies and clears take single-sample uncompressed images",
         ));
-    }
-    if sub.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT != 0 {
-        return Err((VK_ERROR_FORMAT_NOT_SUPPORTED, "stencil copies"));
     }
     let (first, count) = match (s.dim, sub.layerCount) {
         (Dim::D3, _) => (z as u32, depth),
@@ -521,10 +518,10 @@ unsafe fn buffer_image(
     // SAFETY: per the contract above.
     let (c, img, buf) = unsafe { (cb(h), handle::<Image>(image), handle::<Buffer>(buffer)) };
     record_regions(c, regions, |c, reg| {
-        let bpe = img.layout.surface.bpe;
+        let sub = &reg.imageSubresource;
+        let bpe = img.plane(sub.aspectMask).1.surface.bpe;
         let format =
             raw(bpe).ok_or((VK_ERROR_FORMAT_NOT_SUPPORTED, "no copy for the texel size"))?;
-        let sub = &reg.imageSubresource;
         let along = (reg.imageOffset.z, reg.imageExtent.depth);
         let (view, first, layers) = region_view(img, image, sub, along, format)?;
         let row = match reg.bufferRowLength {
@@ -598,9 +595,9 @@ pub(crate) unsafe extern "system" fn cmd_copy_image(
         )
     };
     record_regions(c, regions, |c, reg| {
-        let bpe = s.layout.surface.bpe;
+        let bpe = s.plane(reg.srcSubresource.aspectMask).1.surface.bpe;
         let format = raw(bpe)
-            .filter(|_| d.layout.surface.bpe == bpe)
+            .filter(|_| d.plane(reg.dstSubresource.aspectMask).1.surface.bpe == bpe)
             .ok_or((VK_ERROR_FORMAT_NOT_SUPPORTED, "copy between texel sizes"))?;
         let depth = reg.extent.depth;
         let (sz, dz) = ((reg.srcOffset.z, depth), (reg.dstOffset.z, depth));

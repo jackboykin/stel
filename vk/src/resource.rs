@@ -11,20 +11,21 @@ use super::memory::Chunk;
 use super::physical::{MOD_LINEAR, image_format, tiling_of};
 use super::vk_defs::{
     VK_ERROR_FEATURE_NOT_PRESENT, VK_ERROR_FORMAT_NOT_SUPPORTED,
-    VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT, VK_IMAGE_ASPECT_STENCIL_BIT,
-    VK_IMAGE_TILING_LINEAR, VK_IMAGE_TYPE_1D, VK_IMAGE_TYPE_2D,
-    VK_STRUCTURE_TYPE_BIND_IMAGE_MEMORY_SWAPCHAIN_INFO_KHR,
+    VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT, VK_FORMAT_D16_UNORM,
+    VK_FORMAT_D32_SFLOAT, VK_FORMAT_S8_UINT, VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_TILING_LINEAR,
+    VK_IMAGE_TYPE_1D, VK_IMAGE_TYPE_2D, VK_STRUCTURE_TYPE_BIND_IMAGE_MEMORY_SWAPCHAIN_INFO_KHR,
     VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
     VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS, VK_SUCCESS, VkAllocationCallbacks,
     VkBindBufferMemoryInfo, VkBindImageMemoryInfo, VkBindImageMemorySwapchainInfoKHR,
     VkBindSparseInfo, VkBuffer, VkBufferCreateInfo, VkBufferDeviceAddressInfo,
     VkBufferMemoryRequirementsInfo2, VkDevice, VkDeviceAddress, VkDeviceImageSubresourceInfo,
-    VkDeviceMemory, VkDeviceSize, VkExtent3D, VkFence, VkFormat, VkImage, VkImageCreateInfo,
-    VkImageDrmFormatModifierExplicitCreateInfoEXT, VkImageDrmFormatModifierPropertiesEXT,
-    VkImageMemoryRequirementsInfo2, VkImageSparseMemoryRequirementsInfo2, VkImageSubresource,
-    VkImageSubresource2, VkMemoryDedicatedRequirements, VkMemoryRequirements,
-    VkMemoryRequirements2, VkQueue, VkResult, VkSparseImageMemoryRequirements,
-    VkSparseImageMemoryRequirements2, VkSubresourceLayout, VkSubresourceLayout2,
+    VkDeviceMemory, VkDeviceSize, VkExtent3D, VkFence, VkFormat, VkImage, VkImageAspectFlags,
+    VkImageCreateInfo, VkImageDrmFormatModifierExplicitCreateInfoEXT,
+    VkImageDrmFormatModifierPropertiesEXT, VkImageMemoryRequirementsInfo2,
+    VkImageSparseMemoryRequirementsInfo2, VkImageSubresource, VkImageSubresource2,
+    VkMemoryDedicatedRequirements, VkMemoryRequirements, VkMemoryRequirements2, VkQueue, VkResult,
+    VkSparseImageMemoryRequirements, VkSparseImageMemoryRequirements2, VkSubresourceLayout,
+    VkSubresourceLayout2,
 };
 
 pub(crate) struct Buffer {
@@ -74,6 +75,33 @@ impl Image {
         })
     }
 
+    /// The plane `aspect` names: its start in the image and its layout. A
+    /// depth and stencil image's stencil plane follows its depth plane with
+    /// a byte a texel; any other aspect names the image's first plane.
+    pub(crate) fn plane(&self, aspect: VkImageAspectFlags) -> (u64, Layout) {
+        match self.stencil {
+            Some(at) if aspect == VK_IMAGE_ASPECT_STENCIL_BIT && self.depth.is_some() => {
+                let s = Surface {
+                    bpe: 1,
+                    ..self.layout.surface
+                };
+                (at, layout(s).unwrap_or(self.layout))
+            }
+            _ => (0, self.layout),
+        }
+    }
+
+    /// The format the plane `aspect` names reads in: stencil as S8, depth
+    /// as its depth format alone, any other as the image's own.
+    pub(crate) fn aspect_format(&self, aspect: VkImageAspectFlags) -> VkFormat {
+        match (aspect, self.depth) {
+            (VK_IMAGE_ASPECT_STENCIL_BIT, _) => VK_FORMAT_S8_UINT,
+            (_, Some(Z_16)) => VK_FORMAT_D16_UNORM,
+            (_, Some(Z_32_FLOAT)) => VK_FORMAT_D32_SFLOAT,
+            _ => self.vk_format,
+        }
+    }
+
     /// Targets are built for 2d single-sample images only: 3d slices,
     /// multisampled targets and resolving them are not.
     fn plain(&self) -> bool {
@@ -104,6 +132,16 @@ impl Image {
             depth_read_only: read_only.0,
             stencil_read_only: read_only.1,
         })
+    }
+}
+
+/// The bytes a texel of a depth plane holds in the depth format `z`: its
+/// depth bits alone. None for a format whose plane is not built.
+pub(crate) fn depth_bytes(z: u32) -> Option<u32> {
+    match z {
+        Z_16 => Some(2),
+        Z_32_FLOAT => Some(4),
+        _ => None,
     }
 }
 
@@ -235,7 +273,7 @@ pub(crate) unsafe extern "system" fn create_image(
     }
 }
 
-fn image(info: &VkImageCreateInfo) -> Result<Image, VkResult> {
+pub(crate) fn image(info: &VkImageCreateInfo) -> Result<Image, VkResult> {
     let dim = match info.imageType {
         VK_IMAGE_TYPE_1D => Dim::D1,
         VK_IMAGE_TYPE_2D => Dim::D2,
@@ -289,11 +327,7 @@ fn image(info: &VkImageCreateInfo) -> Result<Image, VkResult> {
     } else {
         // Depth, then stencil after it; a stencil-only image's one plane is
         // its stencil. The depth plane holds the depth format's bits alone.
-        let depth_plane = match depth {
-            Some(Z_16) => surface(tiling, 2),
-            Some(Z_32_FLOAT) => surface(tiling, 4),
-            _ => None,
-        };
+        let depth_plane = depth.and_then(depth_bytes).and_then(|b| surface(tiling, b));
         let stencil_plane = has_stencil.then(|| surface(tiling, 1)).flatten();
         match (depth_plane, stencil_plane) {
             (Some(d), None) if !has_stencil => Some((d, None, d.bytes)),
@@ -484,17 +518,7 @@ pub(crate) unsafe extern "system" fn queue_bind_sparse(
 /// depth pitch and as the size, times the level's slices for 3d. Vulkan
 /// defines the answer for linear images only.
 fn subresource_layout(img: &Image, s: &VkImageSubresource) -> VkSubresourceLayout {
-    let stencil_of_depth = s.aspectMask == VK_IMAGE_ASPECT_STENCIL_BIT && img.depth.is_some();
-    let (start, l) = match (stencil_of_depth, img.stencil) {
-        (true, Some(at)) => {
-            let plane = Surface {
-                bpe: 1,
-                ..img.layout.surface
-            };
-            (at, layout(plane).unwrap_or(img.layout))
-        }
-        _ => (0, img.layout),
-    };
+    let (start, l) = img.plane(s.aspectMask);
     let level = &l.levels[s.mipLevel as usize];
     let linear = l.surface.tiling == Tiling::Linear;
     let offset = if linear { level.offset } else { 0 };

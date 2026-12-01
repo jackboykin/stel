@@ -158,10 +158,19 @@ pub(crate) fn image_view(
     img: &Image,
     info: &VkImageViewCreateInfo,
 ) -> Result<ImageView, &'static str> {
-    let f = format(info.format).ok_or("view format not supported")?;
     let range = &info.subresourceRange;
-    let levels = img.layout.surface.levels;
-    let layers = img.layout.surface.layers;
+    // A view reads the one plane its aspect names. One in a depth or
+    // stencil format reads it in that plane's own; the driver's copies view
+    // a plane in a colour format of its texel size (radv's
+    // `radv_image_view_init`).
+    let f = format(info.format).ok_or("view format not supported")?;
+    let f = match f.depth_stencil {
+        true => format(img.aspect_format(range.aspectMask)).ok_or("no format for the aspect")?,
+        false => f,
+    };
+    let (start, plane) = img.plane(range.aspectMask);
+    let s = plane.surface;
+    let (levels, layers) = (s.levels, s.layers);
     let count = |n: u32, of: u32, from: u32| {
         if n == VK_REMAINING_MIP_LEVELS {
             of - from
@@ -171,8 +180,7 @@ pub(crate) fn image_view(
     };
     let level_count = count(range.levelCount, levels, range.baseMipLevel);
     let layer_count = count(range.layerCount, layers, range.baseArrayLayer);
-    let linear_pitch = img.layout.custom_pitch();
-    let s = img.layout.surface;
+    let linear_pitch = plane.custom_pitch();
     if s.samples > 1 {
         return Err("a view of a multisampled image");
     }
@@ -194,8 +202,8 @@ pub(crate) fn image_view(
             (range.baseArrayLayer, range.baseArrayLayer + layer_count - 1)
         };
         rsrc::image(&rsrc::ImageView {
-            va: img.va,
-            tiling: img.layout.surface.tiling,
+            va: img.va + start,
+            tiling: s.tiling,
             format: f.img,
             swizzle: compose(&f, &info.components),
             border_swizzle: rsrc::border_swizzle(f.swizzle),
@@ -211,7 +219,7 @@ pub(crate) fn image_view(
             pitch: linear_pitch,
         })
     };
-    if img.layout.surface.tiling == Tiling::Linear && f.bytes != img.format.bytes {
+    if s.tiling == Tiling::Linear && f.bytes != img.format.bytes {
         return Err("a linear image viewed with another texel size");
     }
     Ok(ImageView {
@@ -659,5 +667,68 @@ mod tests {
         assert!(rest && b.slot().is_none());
         b.give(4095);
         assert_eq!((b.slot(), b.slot()), (Some(4095), None));
+    }
+
+    /// A view of a depth and stencil image reads one plane. Named in the
+    /// image's format it reads in the plane's own: the depth aspect from
+    /// the image's start as 32-bit float, the stencil aspect from its plane
+    /// after depth as 8-bit uint. Named in a colour format, as the driver's
+    /// copies name them, it reads in that.
+    #[test]
+    fn a_depth_stencil_image_is_viewed_by_plane() {
+        use stel_core::gc::v12_0_rsrc_defs as d;
+        use stel_core::platform::field_get;
+
+        use crate::resource::image;
+        use crate::vk_defs::{
+            VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_R8_UINT, VK_FORMAT_R32_UINT, VK_FORMAT_S8_UINT,
+            VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_TYPE_2D, VkExtent3D,
+            VkFormat, VkImageCreateInfo,
+        };
+        const DS: VkFormat = VK_FORMAT_D32_SFLOAT_S8_UINT;
+        // SAFETY: plain data.
+        let mut ci: VkImageCreateInfo = unsafe { core::mem::zeroed() };
+        ci.imageType = VK_IMAGE_TYPE_2D;
+        ci.format = DS;
+        ci.extent = VkExtent3D {
+            width: 64,
+            height: 64,
+            depth: 1,
+        };
+        ci.mipLevels = 1;
+        ci.arrayLayers = 1;
+        ci.samples = 1;
+        let mut img = image(&ci).unwrap();
+        img.va = 0x12_3456_0000;
+        let stencil_at = img.stencil.unwrap();
+        assert!(stencil_at > 0);
+        let read = |format, aspect| {
+            // SAFETY: plain data.
+            let mut info: VkImageViewCreateInfo = unsafe { core::mem::zeroed() };
+            info.format = format;
+            info.subresourceRange.aspectMask = aspect;
+            info.subresourceRange.levelCount = 1;
+            info.subresourceRange.layerCount = 1;
+            let w = image_view(&img, &info).unwrap().sampled;
+            let va = u64::from(w[0]) << 8;
+            (va, field_get(w[1], d::SQ_IMG_RSRC_WORD1_FORMAT))
+        };
+        let img_format = |f| format(f).unwrap().img;
+        let (depth, stencil) = (VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT);
+        let depth_plane = img.va;
+        let stencil_plane = img.va + stencil_at;
+        assert_eq!(
+            read(DS, depth),
+            (depth_plane, img_format(VK_FORMAT_D32_SFLOAT))
+        );
+        assert_eq!(
+            read(DS, stencil),
+            (stencil_plane, img_format(VK_FORMAT_S8_UINT))
+        );
+        let r32 = img_format(VK_FORMAT_R32_UINT);
+        assert_ne!(r32, img_format(VK_FORMAT_D32_SFLOAT));
+        assert_eq!(read(VK_FORMAT_R32_UINT, depth), (depth_plane, r32));
+        let r8 = img_format(VK_FORMAT_R8_UINT);
+        assert_eq!(read(VK_FORMAT_R8_UINT, stencil), (stencil_plane, r8));
     }
 }
