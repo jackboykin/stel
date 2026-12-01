@@ -288,27 +288,6 @@ fn data_dwords(op: Op) -> u8 {
     }
 }
 
-fn image_coord_count(op: Op, dim: u8) -> usize {
-    let base = match dim {
-        0 => 1,
-        1 | 4 => 2,
-        2 | 3 | 5 | 6 => 3,
-        _ => 4,
-    };
-    match op {
-        Op::ImageLoadMip | Op::ImageSampleL => base + 1,
-        Op::ImageSampleD => {
-            let deriv_dims = match dim {
-                0 | 4 => 1,
-                1 | 5 => 2,
-                _ => 3,
-            };
-            base + 2 * deriv_dims
-        }
-        _ => base,
-    }
-}
-
 fn image_data_dwords(img: decode::Img, is_store: bool) -> u8 {
     let comps = img.dmask.count_ones() as usize;
     let dwords = if img.d16 { comps.div_ceil(2) } else { comps };
@@ -472,7 +451,7 @@ fn collect_image_rw(inst: &Inst, reads: &mut Vec<u16>, writes: &mut Vec<u16>) {
     if is_image_sample(inst.op) {
         push_src(reads, Src::Sgpr(g.samp), 4);
     }
-    let raw_coords = image_coord_count(inst.op, g.dim);
+    let raw_coords = decode::image_coord_count(inst.op, g.dim);
     let n_coords = if g.a16 {
         raw_coords.div_ceil(2)
     } else {

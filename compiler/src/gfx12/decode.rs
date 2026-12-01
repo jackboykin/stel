@@ -1158,6 +1158,27 @@ fn compute_rpo(blocks: &[MachineBlock]) -> Vec<usize> {
     postorder
 }
 
+pub(crate) fn image_coord_count(op: Op, dim: u8) -> usize {
+    let base = match dim {
+        0 => 1,
+        1 | 4 => 2,
+        2 | 3 | 5 | 6 => 3,
+        _ => 4,
+    };
+    match op {
+        Op::ImageLoadMip | Op::ImageSampleL => base + 1,
+        Op::ImageSampleD => {
+            let deriv_dims = match dim {
+                0 | 4 => 1,
+                1 | 5 => 2,
+                _ => 3,
+            };
+            base + 2 * deriv_dims
+        }
+        _ => base,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use alloc::string::String;

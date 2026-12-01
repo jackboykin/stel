@@ -330,27 +330,6 @@ fn data_dwords(op: Op) -> u8 {
     }
 }
 
-fn image_coord_count(op: Op, dim: u8) -> usize {
-    let base = match dim {
-        0 => 1,
-        1 | 4 => 2,
-        2 | 3 | 5 | 6 => 3,
-        _ => 4,
-    };
-    match op {
-        Op::ImageLoadMip | Op::ImageSampleL => base + 1,
-        Op::ImageSampleD => {
-            let deriv_dims = match dim {
-                0 | 4 => 1,
-                1 | 5 => 2,
-                _ => 3,
-            };
-            base + 2 * deriv_dims
-        }
-        _ => base,
-    }
-}
-
 fn image_data_dwords(img: decode::Img, is_store: bool) -> u8 {
     let comps = img.dmask.count_ones() as usize;
     let dwords = if img.d16 { comps.div_ceil(2) } else { comps };
@@ -542,7 +521,7 @@ fn record_vmem_ds_vgprs(inst: &Inst, state: &mut HazardState) {
             } else {
                 &mut state.vgpr_vmem_load
             };
-            let raw = image_coord_count(inst.op, g.dim);
+            let raw = decode::image_coord_count(inst.op, g.dim);
             let n_coords = if g.a16 { raw.div_ceil(2) } else { raw };
             let slots = if is_image_sample(inst.op) { 4 } else { 5 };
             for &v in &g.addr[..n_coords.min(slots)] {
