@@ -1,13 +1,16 @@
 use stel_vk_defs::{
-    FORMATS, FormatDesc, NumericFormat, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_TYPE_1D,
-    VK_IMAGE_TYPE_2D, VK_IMAGE_TYPE_3D, VK_REMAINING_ARRAY_LAYERS, VK_REMAINING_MIP_LEVELS,
+    ComponentName, FORMATS, FormatDesc, NumericFormat, VK_IMAGE_ASPECT_COLOR_BIT,
+    VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_TYPE_1D, VK_IMAGE_TYPE_2D,
+    VK_IMAGE_TYPE_3D, VK_REMAINING_ARRAY_LAYERS, VK_REMAINING_MIP_LEVELS, VkImageAspectFlags,
     VkImageSubresourceRange,
 };
 
 use crate::Verdict;
-use crate::image::{Held, Region, colour, draw_image, level_extent, texels};
+use crate::image::{
+    Held, Plane, Region, colour, depth_or_stencil, draw_image, fill, level_extent, planes, texels,
+};
 use crate::seed::Seed;
-use crate::vk::{Command, Gpu};
+use crate::vk::{Buffer, Command, Gpu, ImageDesc};
 
 #[derive(Clone, Copy, Debug)]
 struct Place {
@@ -183,13 +186,18 @@ fn draw_value(s: &mut Seed, p: &Place) -> u32 {
     }
 }
 
-fn draw_range(s: &mut Seed, levels: u32, layers: u32) -> VkImageSubresourceRange {
+fn draw_range(
+    s: &mut Seed,
+    levels: u32,
+    layers: u32,
+    aspect: VkImageAspectFlags,
+) -> VkImageSubresourceRange {
     let base = s.edge(u64::from(levels)) as u32;
     let count = s.edge(u64::from(levels - base)) as u32 + 1;
     let layer = s.edge(u64::from(layers)) as u32;
     let layer_count = s.edge(u64::from(layers - layer)) as u32 + 1;
     VkImageSubresourceRange {
-        aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
+        aspectMask: aspect,
         baseMipLevel: base,
         levelCount: if s.below(4) == 0 {
             VK_REMAINING_MIP_LEVELS
@@ -202,6 +210,24 @@ fn draw_range(s: &mut Seed, levels: u32, layers: u32) -> VkImageSubresourceRange
         } else {
             layer_count
         },
+    }
+}
+
+fn mark_cleared(
+    held: &Held,
+    cleared: &mut [Vec<Option<usize>>],
+    range: &VkImageSubresourceRange,
+    k: usize,
+) {
+    let end = |base: u32, count: u32, all: u32| if count == !0 { all } else { base + count };
+    let levels = end(range.baseMipLevel, range.levelCount, held.desc.levels);
+    let layers = end(range.baseArrayLayer, range.layerCount, held.desc.layers);
+    for level in range.baseMipLevel..levels {
+        for layer in range.baseArrayLayer..layers {
+            for t in texels(level_extent(&held.desc, level)) {
+                cleared[level as usize][held.at(level, layer, t) / held.block] = Some(k);
+            }
+        }
     }
 }
 
@@ -251,17 +277,8 @@ pub(crate) fn case(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
                 .find(|p| p.channel == c)
                 .map_or(0, |p| draw_value(&mut s, p))
         });
-        let range = draw_range(&mut s, desc.levels, desc.layers);
-        let end = |base: u32, count: u32, all: u32| if count == !0 { all } else { base + count };
-        for level in range.baseMipLevel..end(range.baseMipLevel, range.levelCount, desc.levels) {
-            for layer in
-                range.baseArrayLayer..end(range.baseArrayLayer, range.layerCount, desc.layers)
-            {
-                for t in texels(level_extent(&desc, level)) {
-                    cleared[level as usize][held.at(level, layer, t) / block] = Some(k);
-                }
-            }
-        }
+        let range = draw_range(&mut s, desc.levels, desc.layers, VK_IMAGE_ASPECT_COLOR_BIT);
+        mark_cleared(&held, &mut cleared, &range, k);
         commands.push(Command::Clear {
             image,
             value,
@@ -317,6 +334,197 @@ pub(crate) fn case(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
                     )));
                 }
             }
+        }
+    }
+    Ok(Verdict::Pass)
+}
+
+fn draw_depth_value(s: &mut Seed) -> (f32, u32) {
+    let edges = [0.0f32, 1.0, 0.5, 0.25, 0.75, 1e-3, 0.999];
+    let depth = if s.below(2) == 0 {
+        edges[s.below(edges.len() as u64) as usize]
+    } else {
+        s.below((1 << 24) + 1) as f32 / (1 << 24) as f32
+    };
+    let stencil = s.edge(256) as u32
+        | if s.below(4) == 0 {
+            (s.word() & 0xff) << 8
+        } else {
+            0
+        };
+    (depth, stencil)
+}
+
+fn plane_place(f: &FormatDesc, p: Plane) -> Place {
+    let (name, channel) = if p.aspect == VK_IMAGE_ASPECT_DEPTH_BIT {
+        (ComponentName::D, 0)
+    } else {
+        (ComponentName::S, 1)
+    };
+    let number = f
+        .components
+        .iter()
+        .find(|c| c.name == name)
+        .map_or(NumericFormat::Uint, |c| c.numeric_format);
+    Place {
+        channel,
+        number,
+        at: 0,
+        bits: (p.block * 8) as u32,
+    }
+}
+
+fn check_plane(
+    gpu: &Gpu,
+    held: &Held,
+    cleared: &[Vec<Option<usize>>],
+    back: &[Buffer],
+    place: Place,
+    wants: &[Vec<u64>],
+) -> Option<String> {
+    for level in 0..held.desc.levels {
+        let got = gpu.read(back[level as usize]);
+        for layer in 0..held.desc.layers {
+            for t in texels(level_extent(&held.desc, level)) {
+                let at = held.at(level, layer, t);
+                let texel = &got[at..at + held.block];
+                let wrong = match cleared[level as usize][at / held.block] {
+                    None => (texel != &held.levels[level as usize][at..at + held.block])
+                        .then(|| format!("{:02x?} not as written", texel)),
+                    Some(k) => {
+                        let v = read_bits(texel, place.at, place.bits);
+                        (!wants[k].contains(&v)).then(|| {
+                            format!(
+                                "component {place:?} is {v:#x}, not one of {:#x?}, after clear {k}",
+                                wants[k]
+                            )
+                        })
+                    }
+                };
+                if let Some(wrong) = wrong {
+                    return Some(format!("level {level} layer {layer} texel {t:?}: {wrong}"));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn draw_aspect(s: &mut Seed, ps: &[Plane]) -> VkImageAspectFlags {
+    let all = ps.iter().fold(0, |m, p| m | p.aspect);
+    if ps.len() == 1 {
+        return all;
+    }
+    [VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT, all][s.below(3) as usize]
+}
+
+fn init_planes(
+    s: &mut Seed,
+    gpu: &mut Gpu,
+    desc: ImageDesc,
+    image: crate::vk::Image,
+    ps: &[Plane],
+    commands: &mut Vec<Command>,
+) -> Result<Vec<Held>, String> {
+    let mut held = Vec::new();
+    for &p in ps {
+        let mut h = Held::plane(desc, 0, p);
+        for level in 0..desc.levels {
+            let r = Region::whole(&desc, level);
+            let bytes = fill(s, r.footprint(p.block), p);
+            let from = gpu.buffer(bytes.len())?;
+            gpu.write(from, &bytes);
+            h.levels[level as usize].copy_from_slice(&bytes);
+            commands.push(Command::ToImage {
+                from,
+                to: image,
+                regions: vec![r.of(p.aspect)],
+            });
+        }
+        held.push(h);
+    }
+    Ok(held)
+}
+
+pub(crate) fn depth(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
+    let mut s = Seed::new(seed);
+    let formats: Vec<&FormatDesc> = FORMATS.iter().filter(|f| depth_or_stencil(f)).collect();
+    let f = formats[s.below(formats.len() as u64) as usize];
+    let ps = match planes(f) {
+        Ok(ps) => ps,
+        Err(why) => return Ok(Verdict::Skip(why)),
+    };
+    let desc = match draw_image(&mut s, gpu, f, VK_IMAGE_TYPE_2D) {
+        Ok(d) => d,
+        Err(why) => return Ok(Verdict::Skip(why)),
+    };
+    let image = gpu
+        .image(&desc)
+        .map_err(|why| format!("{why}, making {desc:?}"))?;
+    let mut commands = Vec::new();
+    let held = init_planes(&mut s, gpu, desc, image, &ps, &mut commands)?;
+    let mut cleared: Vec<Vec<Vec<Option<usize>>>> = held
+        .iter()
+        .map(|h| {
+            h.levels
+                .iter()
+                .map(|l| vec![None; l.len() / h.block])
+                .collect()
+        })
+        .collect();
+    let mut clears = Vec::new();
+    for k in 0..s.below(3) as usize + 1 {
+        let (depth, stencil) = draw_depth_value(&mut s);
+        let aspect = draw_aspect(&mut s, &ps);
+        let range = draw_range(&mut s, desc.levels, desc.layers, aspect);
+        for (i, p) in ps.iter().enumerate() {
+            if range.aspectMask & p.aspect != 0 {
+                mark_cleared(&held[i], &mut cleared[i], &range, k);
+            }
+        }
+        commands.push(Command::ClearDepth {
+            image,
+            depth,
+            stencil,
+            ranges: vec![range],
+        });
+        clears.push((depth, stencil, range.aspectMask));
+    }
+    let mut back = Vec::new();
+    for &p in &ps {
+        let mut levels = Vec::new();
+        for level in 0..desc.levels {
+            let r = Region::whole(&desc, level);
+            let to = gpu.buffer(r.footprint(p.block))?;
+            commands.push(Command::ToBuffer {
+                from: image,
+                to,
+                regions: vec![r.of(p.aspect)],
+            });
+            levels.push(to);
+        }
+        back.push(levels);
+    }
+    gpu.run(&commands)
+        .map_err(|why| format!("{why}; {}, clears {clears:?}", f.name))?;
+    for (i, &p) in ps.iter().enumerate() {
+        let place = plane_place(f, p);
+        let wants: Vec<Vec<u64>> = clears
+            .iter()
+            .map(|&(d, st, _)| {
+                let word = if p.aspect == VK_IMAGE_ASPECT_DEPTH_BIT {
+                    d.to_bits()
+                } else {
+                    st
+                };
+                allowed(&place, word)
+            })
+            .collect();
+        if let Some(wrong) = check_plane(gpu, &held[i], &cleared[i], &back[i], place, &wants) {
+            return Ok(Verdict::Fail(format!(
+                "{} aspect {:#x} {wrong}; {desc:?}, clears {clears:?}",
+                f.name, p.aspect
+            )));
         }
     }
     Ok(Verdict::Pass)

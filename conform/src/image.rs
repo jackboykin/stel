@@ -15,7 +15,7 @@ const EDGES: [u32; 19] = [
 ];
 const MOST_TEXELS: u64 = 1 << 16;
 
-fn depth_or_stencil(d: &FormatDesc) -> bool {
+pub(crate) fn depth_or_stencil(d: &FormatDesc) -> bool {
     let named = |c: &stel_vk_defs::Component| matches!(c.name, ComponentName::D | ComponentName::S);
     d.components.iter().any(named)
 }
@@ -32,10 +32,10 @@ pub(crate) fn colour(d: &FormatDesc) -> bool {
 /// A plane of an image as copies see it: its aspect, the bytes a texel
 /// takes in a buffer, and whether those are a float in [0, 1].
 #[derive(Clone, Copy, Debug)]
-struct Plane {
-    aspect: VkImageAspectFlags,
-    block: usize,
-    unit_float: bool,
+pub(crate) struct Plane {
+    pub(crate) aspect: VkImageAspectFlags,
+    pub(crate) block: usize,
+    pub(crate) unit_float: bool,
 }
 
 /// The planes of an image of `f` that copies address one at a time: a
@@ -43,7 +43,7 @@ struct Plane {
 /// (`copies.adoc`, depth/stencil formats: 16-bit depth as two bytes,
 /// 32-bit float depth as four, which must lie in [0, 1], and stencil as
 /// one).
-fn planes(f: &FormatDesc) -> Result<Vec<Plane>, String> {
+pub(crate) fn planes(f: &FormatDesc) -> Result<Vec<Plane>, String> {
     let plane = |aspect, block, unit_float| Plane {
         aspect,
         block,
@@ -126,7 +126,7 @@ impl Region {
         self.of(VK_IMAGE_ASPECT_COLOR_BIT)
     }
 
-    fn of(&self, aspect: VkImageAspectFlags) -> VkBufferImageCopy {
+    pub(crate) fn of(&self, aspect: VkImageAspectFlags) -> VkBufferImageCopy {
         VkBufferImageCopy {
             bufferOffset: self.offset,
             bufferRowLength: self.row,
@@ -203,7 +203,7 @@ impl Held {
         Held::plane(desc, 0, colour)
     }
 
-    fn plane(desc: ImageDesc, image: usize, plane: Plane) -> Held {
+    pub(crate) fn plane(desc: ImageDesc, image: usize, plane: Plane) -> Held {
         let levels = (0..desc.levels)
             .map(|l| {
                 let [w, h, d] = level_extent(&desc, l);
@@ -403,7 +403,7 @@ fn units(s: &mut Seed, n: usize) -> Vec<u8> {
 }
 
 /// Bytes a copy may carry into `plane`.
-fn fill(s: &mut Seed, n: usize, plane: Plane) -> Vec<u8> {
+pub(crate) fn fill(s: &mut Seed, n: usize, plane: Plane) -> Vec<u8> {
     match plane.unit_float {
         true => units(s, n),
         false => s.bytes(n),
