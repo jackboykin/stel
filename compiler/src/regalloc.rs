@@ -182,6 +182,13 @@ pub fn allocate(func: &Function) -> Result<RegAlloc, CompileError> {
     let scratch_sgpr = scratch_sgpr_u32 as u8;
     let scratch_vgpr = scratch_vgpr_u32 as u8;
 
+    // An undefined value is whatever its phi's register holds: no copy.
+    let mut undef = vec![false; nvals];
+    for inst in func.blocks.iter().flat_map(|b| &b.insts) {
+        if let (Some(d), crate::ir::Op::Undef) = (inst.dst, &inst.op) {
+            undef[d.0 as usize] = true;
+        }
+    }
     let mut edge_copies: BTreeMap<(BlockId, BlockId), Vec<EdgeCopy>> = BTreeMap::new();
     let mut used_scratch_s = false;
     let mut used_scratch_v = false;
@@ -204,7 +211,7 @@ pub fn allocate(func: &Function) -> Result<RegAlloc, CompileError> {
                         phi.dst, pred.0
                     ))
                 })?;
-                if dst_loc != src_loc {
+                if dst_loc != src_loc && !undef[iv.0 as usize] {
                     by_pred
                         .entry(pred)
                         .or_default()

@@ -383,6 +383,7 @@ struct CfgInfo {
     vec_phi_preds: Vec<BTreeSet<BlockId>>,
     logical_targets: Vec<Vec<BlockId>>,
     const_zero: Vec<bool>,
+    undef: Vec<bool>,
 }
 
 struct Ctx<'a> {
@@ -919,6 +920,7 @@ fn build_cfg(func: &Function, ra: &RegAlloc) -> CfgInfo {
     let mut vector_phis = vec![Vec::new(); n];
     let mut vec_phi_preds = vec![BTreeSet::new(); n];
     let mut const_zero = vec![false; func.values.len()];
+    let mut undef = vec![false; func.values.len()];
 
     for (bi, blk) in func.blocks.iter().enumerate() {
         for (pi, phi) in blk.phis.iter().enumerate() {
@@ -932,6 +934,9 @@ fn build_cfg(func: &Function, ra: &RegAlloc) -> CfgInfo {
         for inst in &blk.insts {
             if let (Some(d), Op::Const(0)) = (inst.dst, &inst.op) {
                 const_zero[d.0 as usize] = true;
+            }
+            if let (Some(d), Op::Undef) = (inst.dst, &inst.op) {
+                undef[d.0 as usize] = true;
             }
         }
     }
@@ -956,6 +961,7 @@ fn build_cfg(func: &Function, ra: &RegAlloc) -> CfgInfo {
         vec_phi_preds,
         logical_targets,
         const_zero,
+        undef,
     }
 }
 
@@ -1338,7 +1344,7 @@ impl Ctx<'_> {
             &self.cfg.scalar_phis[succ.0],
             bi,
         );
-        s_edge.sgpr.parallel_rename(&pairs, self.func);
+        self.rename(&mut s_edge.sgpr, &pairs);
         ScalarState::Known(s_edge)
     }
 
@@ -1367,7 +1373,7 @@ impl Ctx<'_> {
             &self.cfg.vector_phis[succ.0],
             bi,
         );
-        v_edge.parallel_rename(&pairs, self.func);
+        self.rename(&mut v_edge, &pairs);
         VectorState::Known(v_edge)
     }
 
@@ -1459,13 +1465,27 @@ impl Ctx<'_> {
                     &self.cfg.vector_phis[target.0],
                     bi,
                 );
-                v_edge.parallel_rename(&pairs, self.func);
+                self.rename(&mut v_edge, &pairs);
                 if states[target.0]
                     .active
                     .vector
                     .meet_with(&VectorState::Known(v_edge))
                 {
                     enqueue(target);
+                }
+            }
+        }
+    }
+
+    fn rename(&self, regs: &mut RegMap, pairs: &[(Val, Val)]) {
+        regs.parallel_rename(pairs, self.func);
+        for &(dst, src) in pairs {
+            let home = self.ra.loc[dst.0 as usize];
+            if let (true, Some(PhysLoc::Sgpr(r) | PhysLoc::Vgpr(r))) =
+                (self.cfg.undef[src.0 as usize], home)
+            {
+                for sub in 0..self.func.info(dst).width {
+                    regs.insert(r + sub, SlotVal { val: dst, sub });
                 }
             }
         }
@@ -1479,6 +1499,9 @@ impl Ctx<'_> {
         site: Site,
         val: Val,
     ) -> Result<(), CheckError> {
+        if self.cfg.undef[val.0 as usize] {
+            return Ok(());
+        }
         let loc = self.ra.loc[val.0 as usize].ok_or(CheckError::Unallocated { val })?;
         let w = self.func.info(val).width;
         for sub in 0..w {
@@ -1498,6 +1521,7 @@ impl Ctx<'_> {
         let loc = self.ra.loc[val.0 as usize].ok_or(CheckError::Unallocated { val })?;
         let is_vec = matches!(loc, PhysLoc::Vgpr(_));
         let check_one = |s: &ScalarState, v: &VectorState| match sub_only {
+            Some(_) if self.cfg.undef[val.0 as usize] => Ok(()),
             Some(sub) => check_slot_present(s, v, block, site, SlotVal { val, sub }, loc),
             None => self.check_val_present(s, v, block, site, val),
         };
@@ -1656,7 +1680,7 @@ impl Ctx<'_> {
                 &self.cfg.vector_phis[target.0],
                 from,
             );
-            v_edge.parallel_rename(&pairs, self.func);
+            self.rename(&mut v_edge, &pairs);
             let v_state = VectorState::Known(v_edge);
             for &(dst, _) in &pairs {
                 self.check_val_present(&st.active.scalar, &v_state, from, Site::Edge(target), dst)?;
@@ -1708,7 +1732,7 @@ impl Ctx<'_> {
             ScalarState::Top => ScalarKnown::empty(),
         };
         apply_scalar_copies(&mut s_edge, copies);
-        s_edge.sgpr.parallel_rename(&pairs, self.func);
+        self.rename(&mut s_edge.sgpr, &pairs);
         let s_state = ScalarState::Known(s_edge);
         for &(dst, _) in &pairs {
             self.check_val_present(&s_state, &wave.vector, from, site, dst)?;
@@ -1757,7 +1781,7 @@ impl Ctx<'_> {
             VectorState::Top => RegMap::default(),
         };
         apply_vector_copies(&mut v_edge, s_ref, copies);
-        v_edge.parallel_rename(&pairs, self.func);
+        self.rename(&mut v_edge, &pairs);
         let v_state = VectorState::Known(v_edge);
         for &(dst, _) in &pairs {
             self.check_val_present(&wave.scalar, &v_state, from, site, dst)?;
@@ -1929,6 +1953,47 @@ mod tests {
         assert!(matches!(
             check(&func, &ra),
             Err(CheckError::MissingValue { val, .. }) if val == u
+        ));
+    }
+
+    #[test]
+    fn an_undefined_value_reaches_a_phi_with_no_copy() {
+        let mut func = Function::new(0, 2, 1);
+        let [b0, b1, b2, b3] = core::array::from_fn(|_| func.new_block());
+
+        let s0 = func.emit(b0, ValInfo::S1, Op::UserSgpr { idx: 0, width: 1 });
+        let s1 = func.emit(b0, ValInfo::S1, Op::UserSgpr { idx: 1, width: 1 });
+        let cmp = func.emit(b0, ValInfo::SCC, Op::Cmp(CmpOp::EqU32, s0, s1));
+        func.blocks[b0.0].term = Term::CondBranchScc {
+            cond: cmp,
+            if_true: b1,
+            if_false: b2,
+        };
+
+        let none = func.emit(b1, ValInfo::S1, Op::Undef);
+        func.blocks[b1.0].term = Term::Branch(b3);
+
+        let c20 = func.emit(b2, ValInfo::S1, Op::Const(20));
+        let some = func.emit(b2, ValInfo::S1, Op::Bin(BinOp::Add, s1, c20));
+        func.blocks[b2.0].term = Term::Branch(b3);
+
+        let dst = func.new_val(ValInfo::S1);
+        let incoming = vec![(b1, none), (b2, some)];
+        func.blocks[b3.0].phis.push(Phi { dst, incoming });
+        func.emit(b3, ValInfo::S1, Op::Bin(BinOp::Add, dst, s0));
+        func.blocks[b3.0].term = Term::EndPgm;
+
+        let mut ra = regalloc::allocate(&func).unwrap();
+        assert_eq!(ra.edge_copies.get(&(b1, b3)), None);
+        assert_eq!(check(&func, &ra), Ok(()));
+
+        let away = PhysLoc::Sgpr(9);
+        ra.num_sgprs = ra.num_sgprs.max(10);
+        ra.loc[dst.0 as usize] = Some(away);
+        ra.edge_copies.remove(&(b2, b3));
+        assert!(matches!(
+            check(&func, &ra),
+            Err(CheckError::MissingValue { val, .. }) if val == dst
         ));
     }
 
