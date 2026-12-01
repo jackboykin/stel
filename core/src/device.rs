@@ -9,7 +9,7 @@ use super::discovery_defs::{
     SDMA0_HWID, SDMA1_HWID, SMUIO_HWID,
 };
 use super::dp::aux::Channel;
-use super::dp::caps::Link;
+use super::dp::caps::{self, Link};
 use super::dp::edid;
 use super::edid::Mode;
 use super::error::{Error, ErrorKind};
@@ -830,6 +830,21 @@ impl<P: Platform> Device<P> {
         Ok(self.platform)
     }
 
+    fn darken(&mut self) {
+        if !core::mem::take(&mut self.props.display).lit {
+            return;
+        }
+        let connector = self.lit_connector();
+        let stopped = dcn4::darken(&self.platform, &self.props.ips);
+        let slept = connector.and_then(|c| caps::power_down(&mut self.aux(c)?));
+        for e in [stopped.err(), slept.err()].into_iter().flatten() {
+            self.platform.log(
+                LogLevel::Warn,
+                format_args!("the lit display was not ended cleanly: {e}"),
+            );
+        }
+    }
+
     /// Leave the card as power-on does. Once bring-up has written to it, a
     /// mode1 reset stops every engine and the secure os, whatever the device
     /// was doing and however it ended, and the card reaches no host memory
@@ -838,6 +853,7 @@ impl<P: Platform> Device<P> {
     pub fn shutdown_in_place(&mut self) -> Result<(), Error> {
         (self.mes, self.irq, self.scan, self.smu) = (None, None, None, None);
         self.plugs = None;
+        self.darken();
         let reset = if self.stage >= BringUpStage::AlwaysOn {
             smu14::mode1_reset(&self.platform, &self.props.ips)
         } else {

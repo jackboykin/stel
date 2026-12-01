@@ -92,6 +92,12 @@ impl Caps {
 }
 
 const LINK_BW_SET: u32 = 0x100;
+const SET_POWER: u32 = 0x600;
+const POWER_DOWN: u8 = 0x2;
+
+pub fn power_down<C: Channel>(ch: &mut C) -> Result<(), Error> {
+    aux::write(ch, SET_POWER, &[POWER_DOWN])
+}
 const LINK_FIELD: usize = 9;
 const LANE_COUNT_SET: usize = 0x1;
 const MAIN_LINK_CHANNEL_CODING_SET: usize = 0x8;

@@ -1368,57 +1368,10 @@ pub(crate) fn retime<P: Platform>(p: &P, ips: &IpTable, mode: &Mode) -> Result<(
     let block = Block { p, ips };
     let plan = Plan::of(&block, mode)?;
     let Chain { fe, otg, pipe, .. } = plan.chain;
-    let stream = DP.nth(r::DP0_DP_VID_STREAM_CNTL, fe);
     let hubp = on_pipe(r::HUBP0_DCHUBP_CNTL, pipe);
     let control = OTG.nth(r::OTG0_OTG_CONTROL, otg);
     let vtg = VTG.nth(r::VTG0_CONTROL, otg);
-
-    // The stream ends at the next blank, and the encoder is told to take
-    // no more of the generator's timing (`enc1_stream_encoder_dp_blank`).
-    block.update(
-        stream,
-        &[(
-            r::DP0_DP_VID_STREAM_CNTL_DP_VID_STREAM_DIS_DEFER,
-            STREAM_OFF_AT_BLANK,
-        )],
-    )?;
-    block.stream_off(fe, BLANK_POLLS)?;
-
-    // The pipe fetches nothing once its last requests are back
-    // (`hubp2_set_blank_regs`).
-    block.wait(
-        hubp,
-        r::HUBP0_DCHUBP_CNTL_HUBP_NO_OUTSTANDING_REQ,
-        1,
-        1,
-        100_000,
-    )?;
-    block.update(
-        hubp,
-        &[
-            (r::HUBP0_DCHUBP_CNTL_HUBP_BLANK_EN, 1),
-            (r::HUBP0_DCHUBP_CNTL_HUBP_TTU_DISABLE, 0),
-        ],
-    )?;
-
-    // The generator stops at its next blank (`optc401_disable_crtc`). Its
-    // output pipe stays selected, as nothing else takes it.
-    block.update(control, &[(r::OTG0_OTG_CONTROL_OTG_MASTER_EN, 0)])?;
-    block.update(vtg, &[(r::VTG0_CONTROL_VTG0_ENABLE, 0)])?;
-    block.wait(
-        control,
-        r::OTG0_OTG_CONTROL_OTG_CURRENT_MASTER_EN_STATE,
-        0,
-        10,
-        15_000,
-    )?;
-    block.wait(
-        OTG.nth(r::OTG0_OTG_CLOCK_CONTROL, otg),
-        r::OTG0_OTG_CLOCK_CONTROL_OTG_BUSY,
-        0,
-        1,
-        150_000,
-    )?;
+    block.stop(plan.chain)?;
 
     for &(reg, word) in plan.timing.as_slice() {
         block.write(reg, word)?;
@@ -1438,6 +1391,15 @@ pub(crate) fn retime<P: Platform>(p: &P, ips: &IpTable, mode: &Mode) -> Result<(
         block.write(reg, word)?;
     }
     block.stream_on(fe, plan.m)
+}
+
+pub(crate) fn darken<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
+    let block = Block { p, ips };
+    let read = |reg| block.read(reg).ok();
+    match (0..DIG.instances).find_map(|be| chain_behind(&read, be)) {
+        Some(chain) => block.stop(chain),
+        None => Ok(()),
+    }
 }
 
 const BLANK_POLLS: u32 = 10_200;
@@ -2064,6 +2026,61 @@ impl<P: Platform> Block<'_, P> {
         Err(ErrorKind::DisplayTimeout
             .at("a display register field", at.dword(), read)
             .want(want))
+    }
+
+    fn stop(&self, chain: Chain) -> Result<(), Error> {
+        let Chain { fe, otg, pipe, .. } = chain;
+        let stream = DP.nth(r::DP0_DP_VID_STREAM_CNTL, fe);
+        let hubp = on_pipe(r::HUBP0_DCHUBP_CNTL, pipe);
+        let control = OTG.nth(r::OTG0_OTG_CONTROL, otg);
+        let vtg = VTG.nth(r::VTG0_CONTROL, otg);
+
+        // The stream ends at the next blank, and the encoder is told to take
+        // no more of the generator's timing (`enc1_stream_encoder_dp_blank`).
+        self.update(
+            stream,
+            &[(
+                r::DP0_DP_VID_STREAM_CNTL_DP_VID_STREAM_DIS_DEFER,
+                STREAM_OFF_AT_BLANK,
+            )],
+        )?;
+        self.stream_off(fe, BLANK_POLLS)?;
+
+        // The pipe fetches nothing once its last requests are back
+        // (`hubp2_set_blank_regs`).
+        self.wait(
+            hubp,
+            r::HUBP0_DCHUBP_CNTL_HUBP_NO_OUTSTANDING_REQ,
+            1,
+            1,
+            100_000,
+        )?;
+        self.update(
+            hubp,
+            &[
+                (r::HUBP0_DCHUBP_CNTL_HUBP_BLANK_EN, 1),
+                (r::HUBP0_DCHUBP_CNTL_HUBP_TTU_DISABLE, 0),
+            ],
+        )?;
+
+        // The generator stops at its next blank (`optc401_disable_crtc`). Its
+        // output pipe stays selected, as nothing else takes it.
+        self.update(control, &[(r::OTG0_OTG_CONTROL_OTG_MASTER_EN, 0)])?;
+        self.update(vtg, &[(r::VTG0_CONTROL_VTG0_ENABLE, 0)])?;
+        self.wait(
+            control,
+            r::OTG0_OTG_CONTROL_OTG_CURRENT_MASTER_EN_STATE,
+            0,
+            10,
+            15_000,
+        )?;
+        self.wait(
+            OTG.nth(r::OTG0_OTG_CLOCK_CONTROL, otg),
+            r::OTG0_OTG_CLOCK_CONTROL_OTG_BUSY,
+            0,
+            1,
+            150_000,
+        )
     }
 
     fn stream_off(&self, fe: u8, polls: u32) -> Result<(), Error> {
@@ -3028,6 +3045,15 @@ mod tests {
         let card = scheduled();
         retime(&card, &ips(), &XFA240_144).expect("retimed");
         assert_eq!(ttu(&card), (4110 - 510, 0xe0));
+    }
+
+    #[test]
+    fn a_darkened_display_is_not_lit() {
+        let card = scheduled();
+        assert!(scan_on(&card).is_some());
+        darken(&card, &ips()).expect("darkened");
+        assert!(scan_on(&card).is_none());
+        darken(&card, &ips()).expect("nothing to stop");
     }
 
     #[test]
