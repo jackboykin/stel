@@ -35,6 +35,9 @@ pub struct Decorations {
     pub matrix_stride: Option<u32>,
     pub row_major: bool,
     pub spec_id: Option<u32>,
+    pub xfb_buffer: Option<u32>,
+    pub xfb_stride: Option<u32>,
+    pub stream: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1299,6 +1302,9 @@ fn apply_decoration(dec: &mut Decorations, kind: u32, args: &[u32]) {
         spv::DEC_MATRIXSTRIDE => dec.matrix_stride = args.first().copied(),
         spv::DEC_ROWMAJOR => dec.row_major = true,
         spv::DEC_SPECID => dec.spec_id = args.first().copied(),
+        spv::DEC_XFBBUFFER => dec.xfb_buffer = args.first().copied(),
+        spv::DEC_XFBSTRIDE => dec.xfb_stride = args.first().copied(),
+        spv::DEC_STREAM => dec.stream = args.first().copied(),
         _ => {}
     }
 }

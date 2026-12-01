@@ -48,7 +48,10 @@
     [
       "ExecutionMode",
       "EXEC_MODE",
-      ["LocalSize", "LocalSizeId", "OriginUpperLeft", "DepthReplacing", "EarlyFragmentTests"]
+      [
+        "LocalSize", "LocalSizeId", "OriginUpperLeft", "DepthReplacing", "EarlyFragmentTests",
+        "Xfb"
+      ]
     ],
     [
       "StorageClass",
@@ -64,7 +67,8 @@
       [
         "Block", "BufferBlock", "ArrayStride", "BuiltIn", "Location", "Component", "Index",
         "Flat", "NoPerspective", "DescriptorSet", "Binding", "Offset", "NonWritable",
-        "NonReadable", "Coherent", "MatrixStride", "RowMajor", "SpecId"
+        "NonReadable", "Coherent", "MatrixStride", "RowMajor", "SpecId", "XfbBuffer", "XfbStride",
+        "Stream"
       ]
     ],
     [
@@ -74,7 +78,7 @@
         "Position", "PointSize", "VertexIndex", "InstanceIndex", "FragCoord", "FrontFacing",
         "FragDepth", "PrimitiveId", "Layer", "ViewportIndex", "NumWorkgroups",
         "WorkgroupSize", "WorkgroupId", "LocalInvocationId", "GlobalInvocationId",
-        "LocalInvocationIndex", "ViewIndex"
+        "LocalInvocationIndex", "ViewIndex", "ClipDistance", "CullDistance"
       ]
     ],
     [
