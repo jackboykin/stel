@@ -573,6 +573,22 @@
         },
         {
           "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h",
+          "names": [
+            "regDCHUBBUB_COMPBUF_CTRL",
+            "regDCHUBBUB_GLOBAL_TIMER_CNTL",
+            "regDCHUBBUB_ARB_DATA_URGENCY_WATERMARK_A",
+            "regDCHUBBUB_ARB_UCLK_PSTATE_CHANGE_WATERMARK_A"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h",
+          "instances": "DCHUBBUB_DET",
+          "names": [
+            "regDCHUBBUB_DET0_CTRL"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h",
           "instances": "VTG",
           "names": [
             "regVTG0_CONTROL"
@@ -656,7 +672,8 @@
             "regHUBPREQ0_FLIP_PARAMETERS_3",
             "regHUBPREQ0_FLIP_PARAMETERS_4",
             "regHUBPREQ0_FLIP_PARAMETERS_5",
-            "regHUBPREQ0_FLIP_PARAMETERS_6"
+            "regHUBPREQ0_FLIP_PARAMETERS_6",
+            "regHUBPREQ0_DCN_GLOBAL_TTU_CNTL"
           ]
         }
       ],
@@ -805,6 +822,12 @@
             "MPCC0_MPCC_BOT_SEL__MPCC_BOT_SEL",
             "MPCC0_MPCC_TOP_SEL__MPCC_TOP_SEL",
             "HUBP0_DCHUBP_CNTL__HUBP_BLANK_EN",
+            "DCHUBBUB_ARB_UCLK_PSTATE_CHANGE_WATERMARK_A__DCHUBBUB_ARB_UCLK_PSTATE_CHANGE_WATERMARK_A",
+            "HUBPREQ0_DCN_GLOBAL_TTU_CNTL__MIN_TTU_VBLANK",
+            "DCHUBBUB_GLOBAL_TIMER_CNTL__DCHUBBUB_GLOBAL_TIMER_REFDIV",
+            "DCHUBBUB_ARB_DATA_URGENCY_WATERMARK_A__DCHUBBUB_ARB_DATA_URGENCY_WATERMARK_A",
+            "DCHUBBUB_COMPBUF_CTRL__COMPBUF_SIZE",
+            "DCHUBBUB_DET0_CTRL__DET0_SIZE",
             "HUBP0_DCHUBP_CNTL__HUBP_NO_OUTSTANDING_REQ",
             "HUBP0_DCHUBP_CNTL__HUBP_TTU_DISABLE",
             "HUBPREQ0_BLANK_OFFSET_0__REFCYC_H_BLANK_END",

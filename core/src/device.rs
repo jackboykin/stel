@@ -895,6 +895,9 @@ impl<P: Platform> Device<P> {
         )
         .unzip();
         (self.props.display, self.scan) = (lit.unwrap_or_default(), scan);
+        if self.props.display.lit {
+            dcn4::adopt(&self.platform, &self.props.ips)?;
+        }
         init_vram_reservations(&mut self.vram, &self.props)?;
 
         let own = OwnPages::alloc(&self.platform, &mut self.vram, &mut self.carver)?;

@@ -99,6 +99,15 @@ pub(crate) const OTG0_PIXEL_RATE_CNTL: Reg = Reg::extracted(1, 0x0080);
 pub(crate) const OTG_PIXEL_RATE_INSTANCES: u8 = 6;
 pub(crate) const OTG_PIXEL_RATE_INSTANCE_DWORDS: u32 = 0x0004;
 
+pub(crate) const DCHUBBUB_COMPBUF_CTRL: Reg = Reg::extracted(2, 0x04ba);
+pub(crate) const DCHUBBUB_GLOBAL_TIMER_CNTL: Reg = Reg::extracted(2, 0x0527);
+pub(crate) const DCHUBBUB_ARB_DATA_URGENCY_WATERMARK_A: Reg = Reg::extracted(2, 0x04fe);
+pub(crate) const DCHUBBUB_ARB_UCLK_PSTATE_CHANGE_WATERMARK_A: Reg = Reg::extracted(2, 0x050a);
+
+pub(crate) const DCHUBBUB_DET0_CTRL: Reg = Reg::extracted(2, 0x04bb);
+pub(crate) const DCHUBBUB_DET_INSTANCES: u8 = 4;
+pub(crate) const DCHUBBUB_DET_INSTANCE_DWORDS: u32 = 0x0001;
+
 pub(crate) const VTG0_CONTROL: Reg = Reg::extracted(2, 0x0530);
 pub(crate) const VTG_INSTANCES: u8 = 4;
 pub(crate) const VTG_INSTANCE_DWORDS: u32 = 0x0001;
@@ -162,6 +171,7 @@ pub(crate) const HUBPREQ0_FLIP_PARAMETERS_3: Reg = Reg::extracted(2, 0x065c);
 pub(crate) const HUBPREQ0_FLIP_PARAMETERS_4: Reg = Reg::extracted(2, 0x065d);
 pub(crate) const HUBPREQ0_FLIP_PARAMETERS_5: Reg = Reg::extracted(2, 0x065e);
 pub(crate) const HUBPREQ0_FLIP_PARAMETERS_6: Reg = Reg::extracted(2, 0x065f);
+pub(crate) const HUBPREQ0_DCN_GLOBAL_TTU_CNTL: Reg = Reg::extracted(2, 0x0622);
 pub(crate) const HUBP_INSTANCES: u8 = 4;
 pub(crate) const HUBP_INSTANCE_DWORDS: u32 = 0x00dc;
 
@@ -310,6 +320,12 @@ pub(crate) const MPCC0_MPCC_OPP_ID_MPCC_OPP_ID: Field = Field::extracted(0, 0x00
 pub(crate) const MPCC0_MPCC_BOT_SEL_MPCC_BOT_SEL: Field = Field::extracted(0, 0x0000000f);
 pub(crate) const MPCC0_MPCC_TOP_SEL_MPCC_TOP_SEL: Field = Field::extracted(0, 0x0000000f);
 pub(crate) const HUBP0_DCHUBP_CNTL_HUBP_BLANK_EN: Field = Field::extracted(0, 0x00000001);
+pub(crate) const DCHUBBUB_ARB_UCLK_PSTATE_CHANGE_WATERMARK_A_DCHUBBUB_ARB_UCLK_PSTATE_CHANGE_WATERMARK_A: Field = Field::extracted(0, 0x0000ffff);
+pub(crate) const HUBPREQ0_DCN_GLOBAL_TTU_CNTL_MIN_TTU_VBLANK: Field = Field::extracted(0, 0x00ffffff);
+pub(crate) const DCHUBBUB_GLOBAL_TIMER_CNTL_DCHUBBUB_GLOBAL_TIMER_REFDIV: Field = Field::extracted(0, 0x0000000f);
+pub(crate) const DCHUBBUB_ARB_DATA_URGENCY_WATERMARK_A_DCHUBBUB_ARB_DATA_URGENCY_WATERMARK_A: Field = Field::extracted(0, 0x00003fff);
+pub(crate) const DCHUBBUB_COMPBUF_CTRL_COMPBUF_SIZE: Field = Field::extracted(0, 0x0000001f);
+pub(crate) const DCHUBBUB_DET0_CTRL_DET0_SIZE: Field = Field::extracted(0, 0x0000001f);
 pub(crate) const HUBP0_DCHUBP_CNTL_HUBP_NO_OUTSTANDING_REQ: Field = Field::extracted(1, 0x00000002);
 pub(crate) const HUBP0_DCHUBP_CNTL_HUBP_TTU_DISABLE: Field = Field::extracted(12, 0x00001000);
 pub(crate) const HUBPREQ0_BLANK_OFFSET_0_REFCYC_H_BLANK_END: Field = Field::extracted(0, 0x00001fff);

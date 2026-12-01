@@ -92,6 +92,10 @@ const VTG: Row = Row {
     instances: r::VTG_INSTANCES,
     dwords: r::VTG_INSTANCE_DWORDS,
 };
+const DET: Row = Row {
+    instances: r::DCHUBBUB_DET_INSTANCES,
+    dwords: r::DCHUBBUB_DET_INSTANCE_DWORDS,
+};
 const HUBP: Row = Row {
     instances: r::HUBP_INSTANCES,
     dwords: r::HUBP_INSTANCE_DWORDS,
@@ -101,6 +105,7 @@ const _: () = assert!(
     DP.instances == DIG.instances
         && ODM.instances == OTG.instances
         && VTG.instances == OTG.instances
+        && DET.instances == HUBP.instances
         && PIXEL_RATE.instances >= OTG.instances
         && DP_DTO.instances >= OTG.instances
 );
@@ -747,6 +752,123 @@ fn chain_behind(read: &impl Fn(Reg) -> Option<u32>, be: u8) -> Option<Chain> {
     let top = read(MPCC.nth(r::MPCC0_MPCC_TOP_SEL, mpcc))?;
     let pipe = HUBP.index(field_get(top, r::MPCC0_MPCC_TOP_SEL_MPCC_TOP_SEL))?;
     Some(Chain { fe, otg, opp, pipe })
+}
+
+/// Set the lit pipe up for a memory clock that switches, which the
+/// firmware's never does: a switch may begin only where the pipe rides it
+/// out.
+pub(crate) fn adopt<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
+    let block = Block { p, ips };
+    let read = |reg| block.read(reg).ok();
+    let Some(Chain { otg, pipe, .. }) = (0..DIG.instances).find_map(|be| chain_behind(&read, be))
+    else {
+        return Ok(());
+    };
+    widen_buffer(p, ips, pipe)?;
+    let lit = timing(&read, otg).map(|(t, _)| t);
+    let lit = lit.ok_or(ErrorKind::Unsupported.at("the lit pipe's timing", otg, 0u8))?;
+    let vstartup = field_get(
+        block.read(OTG.nth(r::OTG0_OTG_VSTARTUP_PARAM, otg))?,
+        r::OTG0_OTG_VSTARTUP_PARAM_VSTARTUP_START,
+    );
+    block.update(
+        on_pipe(r::HUBPREQ0_DCN_GLOBAL_TTU_CNTL, pipe),
+        &[(
+            r::HUBPREQ0_DCN_GLOBAL_TTU_CNTL_MIN_TTU_VBLANK,
+            ttu_in_blank(&block, vstartup, &lit)?,
+        )],
+    )?;
+    block.update(
+        OTG.nth(r::OTG0_OTG_PSTATE_REGISTER, otg),
+        &[(
+            r::OTG0_OTG_PSTATE_REGISTER_OTG_PSTATE_KEEPOUT_START,
+            switch_lines(&block, &lit)?,
+        )],
+    )
+}
+
+const CRYSTAL_HZ: u64 = 100_000_000;
+
+/// How long a request in the vertical blank may wait before it is urgent
+/// (`MIN_TTU_VBLANK`), in hub cycles: from vstartup to the first line, less
+/// the hub's urgent latency. The hub lets a memory clock switch begin in
+/// the blank only when this is past its watermark for one.
+fn ttu_in_blank<P: Platform>(
+    block: &Block<'_, P>,
+    vstartup: u32,
+    t: &Timing,
+) -> Result<u32, Error> {
+    let urgency = field_get(
+        block.read(r::DCHUBBUB_ARB_DATA_URGENCY_WATERMARK_A)?,
+        r::DCHUBBUB_ARB_DATA_URGENCY_WATERMARK_A_DCHUBBUB_ARB_DATA_URGENCY_WATERMARK_A,
+    );
+    let window = u64::from(vstartup)
+        .saturating_mul(t.h.total.into())
+        .saturating_mul(hub_hz(block)?)
+        .checked_div(t.pixel_clock_hz.into())
+        .ok_or(ErrorKind::Unsupported.at("the lit pipe's pixel rate", 0u8, 0u8))?;
+    let most = r::HUBPREQ0_DCN_GLOBAL_TTU_CNTL_MIN_TTU_VBLANK.get(u32::MAX);
+    let ttu = window.saturating_sub(urgency.into());
+    Ok(u32::try_from(ttu).unwrap_or(most).min(most))
+}
+
+/// How many lines a memory clock switch lasts, by the hub's watermark for
+/// one, rounded up: the lines at a frame's end in which a switch may not
+/// begin (`OTG_PSTATE_KEEPOUT_START`). One begun there would run past
+/// vstartup, into the next frame's fetch.
+fn switch_lines<P: Platform>(block: &Block<'_, P>, t: &Timing) -> Result<u32, Error> {
+    let watermark = field_get(
+        block.read(r::DCHUBBUB_ARB_UCLK_PSTATE_CHANGE_WATERMARK_A)?,
+        r::DCHUBBUB_ARB_UCLK_PSTATE_CHANGE_WATERMARK_A_DCHUBBUB_ARB_UCLK_PSTATE_CHANGE_WATERMARK_A,
+    );
+    let line = u64::from(t.h.total).saturating_mul(hub_hz(block)?);
+    let lasts = u64::from(watermark).saturating_mul(t.pixel_clock_hz.into());
+    let lines = lasts
+        .saturating_add(line.saturating_sub(1))
+        .checked_div(line)
+        .ok_or(ErrorKind::Unsupported.at("the lit pipe's line", 0u8, 0u8))?;
+    let most = u32::from(t.v.total.saturating_sub(1));
+    Ok(u32::try_from(lines).unwrap_or(most).min(most))
+}
+
+fn hub_hz<P: Platform>(block: &Block<'_, P>) -> Result<u64, Error> {
+    let refdiv = field_get(
+        block.read(r::DCHUBBUB_GLOBAL_TIMER_CNTL)?,
+        r::DCHUBBUB_GLOBAL_TIMER_CNTL_DCHUBBUB_GLOBAL_TIMER_REFDIV,
+    );
+    CRYSTAL_HZ
+        .checked_div(refdiv.into())
+        .ok_or(ErrorKind::Unsupported.at("the hub's reference clock", refdiv, 0u8))
+}
+
+/// The hub's return buffer, 1344 KiB, in the 64 KiB segments it is shared
+/// out by.
+const RETURN_SEGMENTS: u32 = 1344 / 64;
+
+/// Give `pipe`'s detile buffer every segment of the return buffer that the
+/// compressed buffer and the other pipes do not hold, so that it rides out
+/// a memory clock switch. It only grows, which takes at the pipe's next
+/// vertical update with nothing to wait for.
+fn widen_buffer<P: Platform>(p: &P, ips: &IpTable, pipe: u8) -> Result<(), Error> {
+    let block = Block { p, ips };
+    let det = |i| DET.nth(r::DCHUBBUB_DET0_CTRL, i);
+    let size = r::DCHUBBUB_DET0_CTRL_DET0_SIZE;
+    let compbuf = field_get(
+        block.read(r::DCHUBBUB_COMPBUF_CTRL)?,
+        r::DCHUBBUB_COMPBUF_CTRL_COMPBUF_SIZE,
+    );
+    let mut others = compbuf;
+    for i in (0..DET.instances).filter(|&i| i != pipe) {
+        others = others.saturating_add(field_get(block.read(det(i))?, size));
+    }
+    let now = field_get(block.read(det(pipe))?, size);
+    let free = RETURN_SEGMENTS
+        .saturating_sub(others)
+        .min(size.get(u32::MAX));
+    if free > now {
+        block.update(det(pipe), &[(size, free)])?;
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1455,7 +1577,20 @@ impl Plan {
             }
             timing.push((reg, word));
         }
-
+        timing.push(kept(
+            on_pipe(r::HUBPREQ0_DCN_GLOBAL_TTU_CNTL, pipe),
+            &[(
+                r::HUBPREQ0_DCN_GLOBAL_TTU_CNTL_MIN_TTU_VBLANK,
+                ttu_in_blank(block, vstartup, &to)?,
+            )],
+        )?);
+        timing.push(kept(
+            on(r::OTG0_OTG_PSTATE_REGISTER),
+            &[(
+                r::OTG0_OTG_PSTATE_REGISTER_OTG_PSTATE_KEEPOUT_START,
+                switch_lines(block, &to)?,
+            )],
+        )?);
         let (h, v) = (to.h, to.v);
         let at = |reg| DP.nth(reg, fe);
         let attributes = [
@@ -1532,7 +1667,6 @@ enum Follows {
     Lines,
     /// A fixed time, counted in pixels: the count grows with the rate.
     Time,
-    LinesOfTime,
     HBlankEnd,
     VBlankEnd,
     /// The earliest a frame's fetch starts, in quarter lines.
@@ -1561,7 +1695,6 @@ impl Follows {
             Self::Pixels => scale(p0, p1)?,
             Self::Lines => scale(h1 * p0, h0 * p1)?,
             Self::Time => scale_up(p1, p0)?,
-            Self::LinesOfTime => scale_up(h0 * p1, h1 * p0)?,
             Self::HBlankEnd => {
                 let end = u64::from(blank_end(to.h)?);
                 end.checked_mul(u64::from(rf))?
@@ -1586,7 +1719,7 @@ fn blank_end(a: Axis) -> Option<u16> {
 
 type Fields = &'static [(Field, Follows)];
 
-const SCHEDULE: [(Reg, Which, Fields); 29] = [
+const SCHEDULE: [(Reg, Which, Fields); 28] = [
     (
         r::OTG0_OTG_VUPDATE_PARAM,
         Which::Otg,
@@ -1602,14 +1735,6 @@ const SCHEDULE: [(Reg, Which, Fields); 29] = [
         r::OTG0_OTG_VREADY_PARAM,
         Which::Otg,
         &[(r::OTG0_OTG_VREADY_PARAM_VREADY_OFFSET, Follows::Time)],
-    ),
-    (
-        r::OTG0_OTG_PSTATE_REGISTER,
-        Which::Otg,
-        &[(
-            r::OTG0_OTG_PSTATE_REGISTER_OTG_PSTATE_KEEPOUT_START,
-            Follows::LinesOfTime,
-        )],
     ),
     (
         r::HUBPREQ0_REF_FREQ_TO_PIX_FREQ,
@@ -2857,7 +2982,67 @@ mod tests {
         assert_eq!(follow(Follows::QuarterLine, 550), 514, "VUPDATE_OFFSET");
         assert_eq!(follow(Follows::NextStart, 4488), 4488 - 4 * 53);
         assert_eq!(follow(Follows::Time, 320), 701);
-        assert_eq!(follow(Follows::LinesOfTime, 29), 68);
-        assert_eq!(follow(Follows::LinesOfTime, 0), 0);
+    }
+
+    #[test]
+    fn the_lit_pipe_holds_the_return_buffer_left_over() {
+        let det = |card: &MockPlatform, i| {
+            let word = reg_on(card, DET.nth(r::DCHUBBUB_DET0_CTRL, i));
+            field_get(word, r::DCHUBBUB_DET0_CTRL_DET0_SIZE)
+        };
+        let card = card_as(DMU_LIT);
+        card.display_reg(r::DCHUBBUB_COMPBUF_CTRL, |_| 0x0004_0101);
+        card.display_reg(r::DCHUBBUB_DET0_CTRL, |_| 0x0303);
+        widen_buffer(&card, &ips(), 0).unwrap();
+        assert_eq!(det(&card, 0), 20);
+        assert_eq!(
+            reg_on(&card, r::DCHUBBUB_DET0_CTRL) >> 8,
+            3,
+            "its current size untouched"
+        );
+
+        card.display_reg(r::DCHUBBUB_DET0_CTRL, |_| 3);
+        card.display_reg(DET.nth(r::DCHUBBUB_DET0_CTRL, 2), |_| 2);
+        widen_buffer(&card, &ips(), 0).unwrap();
+        assert_eq!(det(&card, 0), 18);
+        card.display_reg(DET.nth(r::DCHUBBUB_DET0_CTRL, 2), |_| 19);
+        widen_buffer(&card, &ips(), 0).unwrap();
+        assert_eq!(det(&card, 0), 18);
+    }
+
+    #[test]
+    fn a_request_in_the_blank_turns_urgent_in_time_for_the_first_line() {
+        let ttu = |card: &MockPlatform| {
+            let word = reg_on(card, r::HUBPREQ0_DCN_GLOBAL_TTU_CNTL);
+            (
+                field_get(word, r::HUBPREQ0_DCN_GLOBAL_TTU_CNTL_MIN_TTU_VBLANK),
+                word >> 24,
+            )
+        };
+        let card = card_as(DMU_LIT);
+        assert_eq!(ttu(&card), (20_650, 0xe0));
+        adopt(&card, &ips()).expect("adopted");
+        assert_eq!(ttu(&card), (9629 - 510, 0xe0));
+        assert_eq!(lit_on(&card), LIT, "the display otherwise as it was");
+
+        let card = scheduled();
+        retime(&card, &ips(), &XFA240_144).expect("retimed");
+        assert_eq!(ttu(&card), (4110 - 510, 0xe0));
+    }
+
+    #[test]
+    fn a_memory_clock_switch_is_kept_out_of_the_lines_it_lasts() {
+        let card = scheduled();
+        let kept = |card: &MockPlatform| {
+            field_get(
+                reg_on(card, r::OTG0_OTG_PSTATE_REGISTER),
+                r::OTG0_OTG_PSTATE_REGISTER_OTG_PSTATE_KEEPOUT_START,
+            )
+        };
+        assert_eq!(kept(&card), 0);
+        adopt(&card, &ips()).expect("adopted");
+        assert_eq!(kept(&card), 28);
+        retime(&card, &ips(), &XFA240_144).expect("retimed");
+        assert_eq!(kept(&card), 64);
     }
 }
