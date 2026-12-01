@@ -25,8 +25,8 @@ use super::nbif::v6_3_1_regs::{
 };
 use super::platform::{Platform, field_set, ring_doorbell};
 use super::pm4_defs::{
-    CACHE_FLUSH_AND_INV_TS_EVENT, CS_PARTIAL_FLUSH, PACKET_TYPE3, PACKET3_ACQUIRE_MEM,
-    PACKET3_DMA_DATA, PACKET3_DMA_DATA_CMD_RAW_WAIT, PACKET3_DMA_DATA_CP_SYNC,
+    BOTTOM_OF_PIPE_TS, CACHE_FLUSH_AND_INV_TS_EVENT, CS_PARTIAL_FLUSH, PACKET_TYPE3,
+    PACKET3_ACQUIRE_MEM, PACKET3_DMA_DATA, PACKET3_DMA_DATA_CMD_RAW_WAIT, PACKET3_DMA_DATA_CP_SYNC,
     PACKET3_DMA_DATA_DST_SEL_SHIFT, PACKET3_DMA_DATA_SRC_SEL_SHIFT, PACKET3_DRAW_INDEX_2,
     PACKET3_DRAW_INDEX_AUTO, PACKET3_DRAW_INDEX_INDIRECT_MULTI, PACKET3_DRAW_INDIRECT_MULTI,
     PACKET3_EVENT_WRITE, PACKET3_EVENT_WRITE__EVENT_INDEX__CS_PARTIAL_FLUSH,
@@ -41,11 +41,12 @@ use super::pm4_fields::{
     PFP_ACQUIRE_MEM_PWS_ENA, PFP_ACQUIRE_MEM_PWS_ENA2, PFP_ACQUIRE_MEM_PWS_STAGE_SEL,
     PFP_ACQUIRE_MEM_PWS_STAGE_SEL_CP_PFP, PFP_EVENT_WRITE_EVENT_INDEX, PFP_INDIRECT_BUFFER_IB_SIZE,
     PFP_INDIRECT_BUFFER_INHERIT_VMID, PFP_RELEASE_MEM_DATA_SEL,
-    PFP_RELEASE_MEM_DATA_SEL_SEND_64_BIT_DATA, PFP_RELEASE_MEM_DST_SEL,
-    PFP_RELEASE_MEM_DST_SEL_MEMORY_CONTROLLER, PFP_RELEASE_MEM_EVENT_INDEX,
-    PFP_RELEASE_MEM_EVENT_INDEX_END_OF_PIPE, PFP_RELEASE_MEM_EVENT_TYPE, PFP_RELEASE_MEM_GLK_INV,
-    PFP_RELEASE_MEM_INT_SEL, PFP_RELEASE_MEM_INT_SEL_SEND_INTERRUPT_AFTER_WRITE_CONFIRM,
-    PFP_RELEASE_MEM_PWS_ENABLE,
+    PFP_RELEASE_MEM_DATA_SEL_SEND_64_BIT_DATA, PFP_RELEASE_MEM_DATA_SEL_SEND_GPU_CLOCK_COUNTER,
+    PFP_RELEASE_MEM_DST_SEL, PFP_RELEASE_MEM_DST_SEL_MEMORY_CONTROLLER,
+    PFP_RELEASE_MEM_EVENT_INDEX, PFP_RELEASE_MEM_EVENT_INDEX_END_OF_PIPE,
+    PFP_RELEASE_MEM_EVENT_TYPE, PFP_RELEASE_MEM_GLK_INV, PFP_RELEASE_MEM_INT_SEL,
+    PFP_RELEASE_MEM_INT_SEL_SEND_DATA_AND_WRITE_CONFIRM,
+    PFP_RELEASE_MEM_INT_SEL_SEND_INTERRUPT_AFTER_WRITE_CONFIRM, PFP_RELEASE_MEM_PWS_ENABLE,
 };
 use super::pm4_gcr_defs::{
     GCR_CNTL_GL2_INV, GCR_CNTL_GL2_WB, GCR_CNTL_GLI_INV, GCR_CNTL_GLK_INV, GCR_CNTL_GLV_INV,
@@ -215,6 +216,54 @@ impl<'a> Pm4Builder<'a> {
         let ev = (event_type & 0x3f) | field_set(0, PFP_EVENT_WRITE_EVENT_INDEX.1, event_index);
         self.push(Self::type3_header(PACKET3_EVENT_WRITE, 1))?;
         self.push(ev)
+    }
+
+    pub fn event_write_addr(
+        &mut self,
+        event_type: u32,
+        event_index: u32,
+        va: u64,
+    ) -> Result<(), Error> {
+        let ev = (event_type & 0x3f) | field_set(0, PFP_EVENT_WRITE_EVENT_INDEX.1, event_index);
+        self.push(Self::type3_header(PACKET3_EVENT_WRITE, 3))?;
+        self.push(ev)?;
+        self.push(va as u32)?;
+        self.push((va >> 32) as u32)
+    }
+
+    pub fn write_timestamp(&mut self, dst_va: u64) -> Result<(), Error> {
+        if (dst_va & 7) != 0 {
+            return Err(ErrorKind::InvalidArgument.at("write_timestamp va", dst_va, 8u8));
+        }
+        let event = field_set(0, PFP_RELEASE_MEM_EVENT_TYPE.1, BOTTOM_OF_PIPE_TS)
+            | field_set(
+                0,
+                PFP_RELEASE_MEM_EVENT_INDEX.1,
+                PFP_RELEASE_MEM_EVENT_INDEX_END_OF_PIPE,
+            );
+        let data = field_set(
+            0,
+            PFP_RELEASE_MEM_DST_SEL.1,
+            PFP_RELEASE_MEM_DST_SEL_MEMORY_CONTROLLER,
+        ) | field_set(
+            0,
+            PFP_RELEASE_MEM_INT_SEL.1,
+            PFP_RELEASE_MEM_INT_SEL_SEND_DATA_AND_WRITE_CONFIRM,
+        ) | field_set(
+            0,
+            PFP_RELEASE_MEM_DATA_SEL.1,
+            PFP_RELEASE_MEM_DATA_SEL_SEND_GPU_CLOCK_COUNTER,
+        );
+        self.put(&[
+            Self::type3_header(PACKET3_RELEASE_MEM, 7),
+            event,
+            data,
+            dst_va as u32,
+            (dst_va >> 32) as u32,
+            0,
+            0,
+            0,
+        ])
     }
 
     /// The caches the gpu reads memory through, all written back and

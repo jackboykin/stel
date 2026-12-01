@@ -22,6 +22,7 @@
 //!   `INV_TLBS` on pipe 0, rejects `compute_hqd_mask` bits above 3, verifies
 //!   `gfx_hqd_mask[0] == 0xff`, and rejects aggregated doorbells below `0x400`.
 
+use super::super::gc::v12_0_cb_defs::{PIXEL_PIPE_STAT_CONTROL, PIXEL_PIPE_STAT_DUMP};
 use super::super::gc::v12_0_regs as gc;
 use super::super::gmc::{gfxhub_v12_0_regs as gh, mmhub_v4_1_0_regs as mh};
 use super::super::ih::v7_0_regs::{
@@ -37,12 +38,15 @@ use super::super::nbif::v6_3_1_regs as nbif;
 use super::super::platform::field_get;
 use super::super::pm4_defs::{
     PACKET_TYPE3, PACKET3_ACQUIRE_MEM, PACKET3_DMA_DATA, PACKET3_DMA_DATA_SRC_SEL_SHIFT,
-    PACKET3_INDIRECT_BUFFER, PACKET3_NOP, PACKET3_RELEASE_MEM, PACKET3_WAIT_REG_MEM,
-    PACKET3_WRITE_DATA,
+    PACKET3_EVENT_WRITE, PACKET3_INDIRECT_BUFFER, PACKET3_NOP, PACKET3_RELEASE_MEM,
+    PACKET3_WAIT_REG_MEM, PACKET3_WRITE_DATA,
 };
 use super::super::pm4_fields::{
-    PFP_INDIRECT_BUFFER_IB_SIZE, PFP_INDIRECT_BUFFER_INHERIT_VMID, PFP_RELEASE_MEM_DATA_SEL,
-    PFP_RELEASE_MEM_INT_SEL,
+    PFP_EVENT_WRITE_EVENT_INDEX, PFP_EVENT_WRITE_EVENT_INDEX_PIXEL_PIPE_STAT_CONTROL_OR_DUMP,
+    PFP_EVENT_WRITE_EVENT_TYPE, PFP_EVENT_WRITE_INSTANCE_ENABLE, PFP_INDIRECT_BUFFER_IB_SIZE,
+    PFP_INDIRECT_BUFFER_INHERIT_VMID, PFP_RELEASE_MEM_DATA_SEL,
+    PFP_RELEASE_MEM_DATA_SEL_SEND_GPU_CLOCK_COUNTER, PFP_RELEASE_MEM_INT_SEL,
+    PFP_RELEASE_MEM_INT_SEL_SEND_INTERRUPT_AFTER_WRITE_CONFIRM,
 };
 use super::super::psp::gfx_if_defs::{
     GFX_CMD_ID_AUTOLOAD_RLC, GFX_CMD_ID_FB_FW_RESERV_ADDR, GFX_CMD_ID_FB_FW_RESERV_EXT_ADDR,
@@ -1072,6 +1076,27 @@ impl OracleState {
         at
     }
 
+    fn event_write_stat(&mut self, root: u64, ev: u32, lo: u32, hi: u32) {
+        if field_get(ev, PFP_EVENT_WRITE_EVENT_INDEX.1)
+            != PFP_EVENT_WRITE_EVENT_INDEX_PIXEL_PIPE_STAT_CONTROL_OR_DUMP
+        {
+            return;
+        }
+        let kind = field_get(ev, PFP_EVENT_WRITE_EVENT_TYPE.1);
+        if kind == PIXEL_PIPE_STAT_CONTROL {
+            self.pixel_pipe_enable = field_get(lo, PFP_EVENT_WRITE_INSTANCE_ENABLE.1);
+        } else if kind == PIXEL_PIPE_STAT_DUMP {
+            let va = u64::from(lo) | (u64::from(hi) << 32);
+            for i in 0..16u64 {
+                if (self.pixel_pipe_enable >> i) & 1 != 0
+                    && let Some(off) = self.gpu_at(root, va + i * 16, AMDGPU_PTE_WRITEABLE)
+                {
+                    self.write_u64_vram(off, 1u64 << 63);
+                }
+            }
+        }
+    }
+
     fn shade(&mut self, queue: usize, root: u64, opcode: u32, body: &[u32]) {
         if self.refused.is_some() {
             return;
@@ -1144,19 +1169,26 @@ impl OracleState {
                         return rptr;
                     };
                     // DATA_SEL (AMD's gfx12 pm4 table): 0 writes nothing, 1
-                    // the low half, the rest the whole of what they send.
-                    let bytes = match field_get(data, PFP_RELEASE_MEM_DATA_SEL.1) {
-                        0 => 0,
-                        1 => 4,
-                        _ => 8,
+                    // the low half, 3 the gpu clock counter, the rest val.
+                    let (bytes, out) = match field_get(data, PFP_RELEASE_MEM_DATA_SEL.1) {
+                        0 => (0, 0),
+                        1 => (4, val),
+                        PFP_RELEASE_MEM_DATA_SEL_SEND_GPU_CLOCK_COUNTER => {
+                            self.gpu_clock += 100;
+                            (8, self.gpu_clock)
+                        }
+                        _ => (8, val),
                     };
                     if bytes > 0
                         && let Some(off) = self.gpu_at(root, fence_va, AMDGPU_PTE_WRITEABLE)
                     {
                         let i = off as usize;
-                        self.vram[i..i + bytes].copy_from_slice(&val.to_le_bytes()[..bytes]);
+                        self.vram[i..i + bytes].copy_from_slice(&out.to_le_bytes()[..bytes]);
                     }
-                    if field_get(data, PFP_RELEASE_MEM_INT_SEL.1) != 0 {
+                    let int_sel = field_get(data, PFP_RELEASE_MEM_INT_SEL.1);
+                    if int_sel == 1
+                        || int_sel == PFP_RELEASE_MEM_INT_SEL_SEND_INTERRUPT_AFTER_WRITE_CONFIRM
+                    {
                         self.ih_raise(
                             SOC21_IH_CLIENTID_GRBM_CP,
                             GFX_12_0_0__SRCID__CP_EOP_INTERRUPT,
@@ -1164,6 +1196,13 @@ impl OracleState {
                             [0, 0],
                         );
                     }
+                }
+                PACKET3_EVENT_WRITE if count == 3 => {
+                    let (Some(ev), Some(lo), Some(hi)) = (dw(self, 1), dw(self, 2), dw(self, 3))
+                    else {
+                        return rptr;
+                    };
+                    self.event_write_stat(root, ev, lo, hi);
                 }
                 // `nvd.h:166-215`: poll memory until `(*addr & mask) <op> ref`.
                 PACKET3_WAIT_REG_MEM if count == 6 => {

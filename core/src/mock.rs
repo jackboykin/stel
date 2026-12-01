@@ -213,6 +213,8 @@ struct OracleState {
     gone_at_reset: bool,
     mmio_after_lost_reset: bool,
     override_pfp_ver: Option<u32>,
+    gpu_clock: u64,
+    pixel_pipe_enable: u32,
 }
 
 /// The oracle's vram: a shared memory file, so cpu views of scattered blocks
@@ -369,6 +371,8 @@ impl Default for OracleState {
             gone_at_reset: false,
             mmio_after_lost_reset: false,
             override_pfp_ver: None,
+            gpu_clock: 0,
+            pixel_pipe_enable: 0,
         }
     }
 }

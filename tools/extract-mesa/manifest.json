@@ -53,7 +53,9 @@
         ["pfp", "RELEASE_MEM", "event_index", "end_of_pipe"],
         ["pfp", "RELEASE_MEM", "dst_sel", "memory_controller"],
         ["pfp", "RELEASE_MEM", "int_sel", "send_interrupt_after_write_confirm"],
-        ["pfp", "RELEASE_MEM", "data_sel", "send_64_bit_data"]
+        ["pfp", "RELEASE_MEM", "int_sel", "send_data_and_write_confirm"],
+        ["pfp", "RELEASE_MEM", "data_sel", "send_64_bit_data"],
+        ["pfp", "RELEASE_MEM", "data_sel", "send_gpu_clock_counter"]
       ],
       "c_defines": {
         "header": "src/amd/common/sid.h",
@@ -216,6 +218,7 @@
         ["PA_SU_SC_MODE_CNTL__POLYMODE_FRONT_PTYPE", "X_DRAW_TRIANGLES"],
         ["VGT_DI_PRIM_TYPE", "DI_PT_LINELIST"],
         ["VGT_EVENT_TYPE", "PIXEL_PIPE_STAT_CONTROL"],
+        ["VGT_EVENT_TYPE", "PIXEL_PIPE_STAT_DUMP"],
         ["SurfaceNumber", "NUMBER_SNORM"],
         ["SurfaceNumber", "NUMBER_SRGB"],
         ["SurfaceNumber", "NUMBER_SINT"],
