@@ -3,7 +3,7 @@ use core::ptr::{null, null_mut};
 use std::ffi::CString;
 
 use stel_vk_defs::{
-    PFN_vkAllocateCommandBuffers, PFN_vkAllocateMemory, PFN_vkBeginCommandBuffer,
+    ComponentName, PFN_vkAllocateCommandBuffers, PFN_vkAllocateMemory, PFN_vkBeginCommandBuffer,
     PFN_vkBindBufferMemory, PFN_vkBindImageMemory, PFN_vkCmdClearColorImage, PFN_vkCmdCopyBuffer,
     PFN_vkCmdCopyBufferToImage, PFN_vkCmdCopyImage, PFN_vkCmdCopyImageToBuffer,
     PFN_vkCmdFillBuffer, PFN_vkCmdPipelineBarrier, PFN_vkCmdUpdateBuffer, PFN_vkCreateBuffer,
@@ -21,28 +21,29 @@ use stel_vk_defs::{
     VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_COMMAND_BUFFER_LEVEL_PRIMARY,
     VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
     VK_ERROR_FORMAT_NOT_SUPPORTED, VK_FORMAT_FEATURE_TRANSFER_DST_BIT,
-    VK_FORMAT_FEATURE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL,
-    VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TILING_LINEAR, VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-    VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_PIPELINE_STAGE_HOST_BIT,
-    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_QUEUE_COMPUTE_BIT, VK_QUEUE_FAMILY_IGNORED,
-    VK_QUEUE_GRAPHICS_BIT, VK_QUEUE_TRANSFER_BIT, VK_SAMPLE_COUNT_1_BIT, VK_SHARING_MODE_EXCLUSIVE,
-    VK_STRUCTURE_TYPE_APPLICATION_INFO, VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-    VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-    VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-    VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-    VK_STRUCTURE_TYPE_MEMORY_BARRIER, VK_STRUCTURE_TYPE_SUBMIT_INFO, VK_SUCCESS, VK_TIMEOUT,
-    VkApplicationInfo, VkBuffer, VkBufferCopy, VkBufferCreateInfo, VkBufferImageCopy,
-    VkClearColorValue, VkCommandBuffer, VkCommandBufferAllocateInfo, VkCommandBufferBeginInfo,
-    VkCommandPool, VkCommandPoolCreateInfo, VkDevice, VkDeviceCreateInfo, VkDeviceMemory,
-    VkDeviceQueueCreateInfo, VkExtent3D, VkFence, VkFenceCreateInfo, VkFormat, VkFormatProperties,
-    VkImage, VkImageCopy, VkImageCreateInfo, VkImageFormatProperties, VkImageMemoryBarrier,
-    VkImageSubresource, VkImageSubresourceRange, VkImageTiling, VkImageType, VkInstance,
-    VkInstanceCreateInfo, VkMemoryAllocateInfo, VkMemoryBarrier, VkMemoryRequirements,
-    VkPhysicalDevice, VkPhysicalDeviceMemoryProperties, VkQueue, VkQueueFamilyProperties, VkResult,
-    VkSubmitInfo, VkSubresourceLayout,
+    VK_FORMAT_FEATURE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT,
+    VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_UNDEFINED,
+    VK_IMAGE_TILING_LINEAR, VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+    VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+    VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_QUEUE_COMPUTE_BIT,
+    VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_GRAPHICS_BIT, VK_QUEUE_TRANSFER_BIT, VK_SAMPLE_COUNT_1_BIT,
+    VK_SHARING_MODE_EXCLUSIVE, VK_STRUCTURE_TYPE_APPLICATION_INFO,
+    VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+    VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+    VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+    VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+    VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+    VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+    VK_STRUCTURE_TYPE_SUBMIT_INFO, VK_SUCCESS, VK_TIMEOUT, VkApplicationInfo, VkBuffer,
+    VkBufferCopy, VkBufferCreateInfo, VkBufferImageCopy, VkClearColorValue, VkCommandBuffer,
+    VkCommandBufferAllocateInfo, VkCommandBufferBeginInfo, VkCommandPool, VkCommandPoolCreateInfo,
+    VkDevice, VkDeviceCreateInfo, VkDeviceMemory, VkDeviceQueueCreateInfo, VkExtent3D, VkFence,
+    VkFenceCreateInfo, VkFormat, VkFormatProperties, VkImage, VkImageAspectFlags, VkImageCopy,
+    VkImageCreateInfo, VkImageFormatProperties, VkImageMemoryBarrier, VkImageSubresource,
+    VkImageSubresourceRange, VkImageTiling, VkImageType, VkInstance, VkInstanceCreateInfo,
+    VkMemoryAllocateInfo, VkMemoryBarrier, VkMemoryRequirements, VkPhysicalDevice,
+    VkPhysicalDeviceMemoryProperties, VkQueue, VkQueueFamilyProperties, VkResult, VkSubmitInfo,
+    VkSubresourceLayout, format_desc,
 };
 
 unsafe extern "C" {
@@ -135,6 +136,19 @@ pub(crate) struct ImageDesc {
     pub(crate) extent: [u32; 3],
     pub(crate) levels: u32,
     pub(crate) layers: u32,
+}
+
+/// The aspects an image of `format` has: its depth and stencil, or its
+/// colour when it has neither.
+fn aspects(format: VkFormat) -> VkImageAspectFlags {
+    let components = format_desc(format).map_or(&[][..], |d| d.components);
+    let has = |name| components.iter().any(|c| c.name == name);
+    let depth = has(ComponentName::D) as u32 * VK_IMAGE_ASPECT_DEPTH_BIT;
+    let stencil = has(ComponentName::S) as u32 * VK_IMAGE_ASPECT_STENCIL_BIT;
+    match depth | stencil {
+        0 => VK_IMAGE_ASPECT_COLOR_BIT,
+        both => both,
+    }
 }
 
 pub(crate) struct Limits {
@@ -679,7 +693,7 @@ impl Gpu {
                     dstQueueFamilyIndex: VK_QUEUE_FAMILY_IGNORED,
                     image: i.handle,
                     subresourceRange: VkImageSubresourceRange {
-                        aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
+                        aspectMask: aspects(i.desc.format),
                         baseMipLevel: 0,
                         levelCount: i.desc.levels,
                         baseArrayLayer: 0,

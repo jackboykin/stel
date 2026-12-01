@@ -28,9 +28,10 @@ pub(crate) enum Verdict {
 
 type Family = fn(&mut Gpu, u64) -> Result<Verdict, String>;
 
-const FAMILIES: [(&str, Family); 3] = [
+const FAMILIES: [(&str, Family); 4] = [
     ("buffer", buffer::case),
     ("image", image::case),
+    ("depth", image::depth),
     ("clear", clear::case),
 ];
 

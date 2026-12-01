@@ -1,7 +1,9 @@
 use stel_vk_defs::{
-    ComponentName, FORMATS, FormatDesc, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_TILING_LINEAR,
+    ComponentName, FORMATS, FormatDesc, NumericFormat, VK_IMAGE_ASPECT_COLOR_BIT,
+    VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_TILING_LINEAR,
     VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_TYPE_1D, VK_IMAGE_TYPE_2D, VK_IMAGE_TYPE_3D,
-    VkBufferImageCopy, VkExtent3D, VkImageCopy, VkImageSubresourceLayers, VkImageType, VkOffset3D,
+    VkBufferImageCopy, VkExtent3D, VkImageAspectFlags, VkImageCopy, VkImageSubresourceLayers,
+    VkImageType, VkOffset3D,
 };
 
 use crate::Verdict;
@@ -13,15 +15,61 @@ const EDGES: [u32; 19] = [
 ];
 const MOST_TEXELS: u64 = 1 << 16;
 
+fn depth_or_stencil(d: &FormatDesc) -> bool {
+    let named = |c: &stel_vk_defs::Component| matches!(c.name, ComponentName::D | ComponentName::S);
+    d.components.iter().any(named)
+}
+
 pub(crate) fn colour(d: &FormatDesc) -> bool {
-    let depth_or_stencil =
-        |c: &&stel_vk_defs::Component| matches!(c.name, ComponentName::D | ComponentName::S);
     d.compressed.is_none()
         && d.chroma.is_none()
         && d.planes.is_empty()
         && d.block_extent == [1, 1, 1]
         && d.texels_per_block == 1
-        && !d.components.iter().any(|c| depth_or_stencil(&c))
+        && !depth_or_stencil(d)
+}
+
+/// A plane of an image as copies see it: its aspect, the bytes a texel
+/// takes in a buffer, and whether those are a float in [0, 1].
+#[derive(Clone, Copy, Debug)]
+struct Plane {
+    aspect: VkImageAspectFlags,
+    block: usize,
+    unit_float: bool,
+}
+
+/// The planes of an image of `f` that copies address one at a time: a
+/// colour format's one, or a depth format's depth and stencil
+/// (`copies.adoc`, depth/stencil formats: 16-bit depth as two bytes,
+/// 32-bit float depth as four, which must lie in [0, 1], and stencil as
+/// one).
+fn planes(f: &FormatDesc) -> Result<Vec<Plane>, String> {
+    let plane = |aspect, block, unit_float| Plane {
+        aspect,
+        block,
+        unit_float,
+    };
+    if !depth_or_stencil(f) {
+        return Ok(vec![plane(
+            VK_IMAGE_ASPECT_COLOR_BIT,
+            usize::from(f.block_size),
+            false,
+        )]);
+    }
+    let one = |c: &stel_vk_defs::Component| match (c.name, c.bits) {
+        (ComponentName::D, Some(16)) => Ok(plane(VK_IMAGE_ASPECT_DEPTH_BIT, 2, false)),
+        (ComponentName::D, Some(32)) => Ok(plane(
+            VK_IMAGE_ASPECT_DEPTH_BIT,
+            4,
+            c.numeric_format == NumericFormat::Sfloat,
+        )),
+        (ComponentName::S, Some(8)) => Ok(plane(VK_IMAGE_ASPECT_STENCIL_BIT, 1, false)),
+        _ => Err(format!(
+            "{}: a 24-bit depth plane reads back with bits undefined, not modeled",
+            f.name
+        )),
+    };
+    f.components.iter().map(one).collect()
 }
 
 pub(crate) fn level_extent(d: &ImageDesc, level: u32) -> [u32; 3] {
@@ -75,11 +123,15 @@ impl Region {
     }
 
     pub(crate) fn vk(&self) -> VkBufferImageCopy {
+        self.of(VK_IMAGE_ASPECT_COLOR_BIT)
+    }
+
+    fn of(&self, aspect: VkImageAspectFlags) -> VkBufferImageCopy {
         VkBufferImageCopy {
             bufferOffset: self.offset,
             bufferRowLength: self.row,
             bufferImageHeight: self.height,
-            imageSubresource: layers(self.level, self.layer, self.layers),
+            imageSubresource: layers(self.level, self.layer, self.layers, aspect),
             imageOffset: offset(self.at),
             imageExtent: extent(self.extent),
         }
@@ -94,9 +146,14 @@ struct Pair {
     extent: [u32; 3],
 }
 
-fn layers(level: u32, layer: u32, count: u32) -> VkImageSubresourceLayers {
+fn layers(
+    level: u32,
+    layer: u32,
+    count: u32,
+    aspect: VkImageAspectFlags,
+) -> VkImageSubresourceLayers {
     VkImageSubresourceLayers {
-        aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
+        aspectMask: aspect,
         mipLevel: level,
         baseArrayLayer: layer,
         layerCount: count,
@@ -126,24 +183,39 @@ enum Op {
     Copy { from: usize, to: usize, p: Pair },
 }
 
+/// What one plane of an image holds, level by level, and which image of
+/// the case it is a plane of.
 pub(crate) struct Held {
     pub(crate) desc: ImageDesc,
     pub(crate) block: usize,
     pub(crate) levels: Vec<Vec<u8>>,
+    image: usize,
+    plane: Plane,
 }
 
 impl Held {
     pub(crate) fn new(desc: ImageDesc, block: usize) -> Held {
+        let colour = Plane {
+            aspect: VK_IMAGE_ASPECT_COLOR_BIT,
+            block,
+            unit_float: false,
+        };
+        Held::plane(desc, 0, colour)
+    }
+
+    fn plane(desc: ImageDesc, image: usize, plane: Plane) -> Held {
         let levels = (0..desc.levels)
             .map(|l| {
                 let [w, h, d] = level_extent(&desc, l);
-                vec![0; (w * h * d * desc.layers) as usize * block]
+                vec![0; (w * h * d * desc.layers) as usize * plane.block]
             })
             .collect();
         Held {
             desc,
-            block,
+            block: plane.block,
             levels,
+            image,
+            plane,
         }
     }
 
@@ -157,7 +229,10 @@ pub(crate) fn texels([w, h, d]: [u32; 3]) -> impl Iterator<Item = [u32; 3]> {
     (0..d).flat_map(move |z| (0..h).flat_map(move |y| (0..w).map(move |x| [x, y, z])))
 }
 
+/// A case: the images it makes, each one's planes, the buffers' first
+/// bytes, and the copies, which name planes.
 struct World {
+    descs: Vec<ImageDesc>,
     images: Vec<Held>,
     buffers: Vec<Vec<u8>>,
     ops: Vec<Op>,
@@ -319,34 +394,62 @@ fn draw_pair(s: &mut Seed, a: &ImageDesc, b: &ImageDesc, same: bool) -> Option<P
     })
 }
 
-fn draw(s: &mut Seed, gpu: &Gpu) -> Result<World, String> {
-    let colours: Vec<&FormatDesc> = FORMATS.iter().filter(|f| colour(f)).collect();
-    let first = colours[s.below(colours.len() as u64) as usize];
+/// `n` bytes of floats in [0, 1], drawn over their bit patterns, so zero,
+/// one and the denormals come up among them.
+fn units(s: &mut Seed, n: usize) -> Vec<u8> {
+    let one = 1.0f32.to_bits();
+    let words = (0..n.div_ceil(4)).map(|_| s.word() % (one + 1));
+    words.flat_map(u32::to_le_bytes).take(n).collect()
+}
+
+/// Bytes a copy may carry into `plane`.
+fn fill(s: &mut Seed, n: usize, plane: Plane) -> Vec<u8> {
+    match plane.unit_float {
+        true => units(s, n),
+        false => s.bytes(n),
+    }
+}
+
+fn draw(s: &mut Seed, gpu: &Gpu, depth: bool) -> Result<World, String> {
+    let ours = |f: &&FormatDesc| match depth {
+        true => depth_or_stencil(f),
+        false => colour(f),
+    };
+    let pool: Vec<&FormatDesc> = FORMATS.iter().filter(ours).collect();
+    let first = pool[s.below(pool.len() as u64) as usize];
     let kind = [
         VK_IMAGE_TYPE_1D,
         VK_IMAGE_TYPE_2D,
         VK_IMAGE_TYPE_2D,
         VK_IMAGE_TYPE_3D,
     ][s.below(4) as usize];
-    let block = usize::from(first.block_size);
-    let mut images = vec![Held::new(draw_image(s, gpu, first, kind)?, block)];
+    let mut made = vec![(first, draw_image(s, gpu, first, kind)?)];
     if s.below(2) == 0 {
-        let alike: Vec<&&FormatDesc> = colours
-            .iter()
-            .filter(|f| f.block_size == first.block_size)
-            .collect();
+        // One a copy can reach: a colour format of the same texel size, or
+        // a depth or stencil format that is the same format.
+        let reach = |f: &&&FormatDesc| match depth {
+            true => f.format == first.format,
+            false => f.block_size == first.block_size,
+        };
+        let alike: Vec<&&FormatDesc> = pool.iter().filter(reach).collect();
         let second = alike[s.below(alike.len() as u64) as usize];
-        images.push(Held::new(draw_image(s, gpu, second, kind)?, block));
+        made.push((second, draw_image(s, gpu, second, kind)?));
     }
     let mut w = World {
-        images,
+        descs: made.iter().map(|m| m.1).collect(),
+        images: Vec::new(),
         buffers: Vec::new(),
         ops: Vec::new(),
     };
+    for (k, (f, desc)) in made.into_iter().enumerate() {
+        let each = planes(f)?.into_iter().map(|p| Held::plane(desc, k, p));
+        w.images.extend(each);
+    }
     for k in 0..w.images.len() {
         for level in 0..w.images[k].desc.levels {
             let r = Region::whole(&w.images[k].desc, level);
-            w.buffers.push(s.bytes(r.footprint(block)));
+            let plane = w.images[k].plane;
+            w.buffers.push(fill(s, r.footprint(plane.block), plane));
             w.ops.push(Op::ToImage {
                 from: w.buffers.len() - 1,
                 to: k,
@@ -356,12 +459,13 @@ fn draw(s: &mut Seed, gpu: &Gpu) -> Result<World, String> {
     }
     for _ in 0..s.below(6) + 1 {
         let k = s.below(w.images.len() as u64) as usize;
-        let d = w.images[k].desc;
+        let (d, plane) = (w.images[k].desc, w.images[k].plane);
+        let block = plane.block;
         match s.below(3) {
             0 => {
                 let r = draw_region(s, &d, block);
                 let slack = s.edge(9) as usize;
-                w.buffers.push(s.bytes(r.footprint(block) + slack));
+                w.buffers.push(fill(s, r.footprint(block) + slack, plane));
                 w.ops.push(Op::ToImage {
                     from: w.buffers.len() - 1,
                     to: k,
@@ -379,7 +483,9 @@ fn draw(s: &mut Seed, gpu: &Gpu) -> Result<World, String> {
                 });
             }
             _ => {
-                let to = s.below(w.images.len() as u64) as usize;
+                let same_aspect = |j: &usize| w.images[*j].plane.aspect == plane.aspect;
+                let alike: Vec<usize> = (0..w.images.len()).filter(same_aspect).collect();
+                let to = alike[s.below(alike.len() as u64) as usize];
                 let p = draw_pair(s, &d, &w.images[to].desc, to == k);
                 if let Some(p) = p {
                     w.ops.push(Op::Copy { from: k, to, p });
@@ -390,7 +496,7 @@ fn draw(s: &mut Seed, gpu: &Gpu) -> Result<World, String> {
     for k in 0..w.images.len() {
         for level in 0..w.images[k].desc.levels {
             let r = Region::whole(&w.images[k].desc, level);
-            w.buffers.push(vec![0; r.footprint(block)]);
+            w.buffers.push(vec![0; r.footprint(w.images[k].block)]);
             w.ops.push(Op::ToBuffer {
                 from: k,
                 to: w.buffers.len() - 1,
@@ -402,16 +508,25 @@ fn draw(s: &mut Seed, gpu: &Gpu) -> Result<World, String> {
 }
 
 pub(crate) fn case(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
+    judge(gpu, seed, false)
+}
+
+/// The same copies over depth and stencil formats, a plane at a time.
+pub(crate) fn depth(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
+    judge(gpu, seed, true)
+}
+
+fn judge(gpu: &mut Gpu, seed: u64, depth: bool) -> Result<Verdict, String> {
     let mut s = Seed::new(seed);
-    let mut w = match draw(&mut s, gpu) {
+    let mut w = match draw(&mut s, gpu, depth) {
         Ok(w) => w,
         Err(why) => return Ok(Verdict::Skip(why)),
     };
     let mut images: Vec<Image> = Vec::new();
-    for held in &w.images {
+    for desc in &w.descs {
         let made = gpu
-            .image(&held.desc)
-            .map_err(|why| format!("{why}, making {:?}", held.desc));
+            .image(desc)
+            .map_err(|why| format!("{why}, making {desc:?}"));
         images.push(made?);
     }
     let mut buffers: Vec<Buffer> = Vec::new();
@@ -423,7 +538,7 @@ pub(crate) fn case(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
     let commands: Vec<Command> = w
         .ops
         .iter()
-        .map(|op| command(op, &images, &buffers))
+        .map(|op| command(op, &w.images, &images, &buffers))
         .collect();
     gpu.run(&commands)
         .map_err(|why| format!("{why}; {}", told(&w, &w.ops)))?;
@@ -442,16 +557,16 @@ pub(crate) fn case(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
             )));
         }
     }
-    for (k, (i, held)) in images.iter().zip(&w.images).enumerate() {
-        if let Some(wrong) = linear(gpu, *i, held) {
-            return Ok(said(format!("image {k}'s memory: {wrong}")));
+    for held in &w.images {
+        if let Some(wrong) = linear(gpu, images[held.image], held) {
+            return Ok(said(format!("image {}'s memory: {wrong}", held.image)));
         }
     }
     Ok(Verdict::Pass)
 }
 
 fn told(w: &World, ops: &[Op]) -> String {
-    let descs: Vec<String> = w.images.iter().map(|i| format!("{:?}", i.desc)).collect();
+    let descs: Vec<String> = w.descs.iter().map(|d| format!("{d:?}")).collect();
     format!("images {}; program {ops:?}", descs.join(", "))
 }
 
@@ -481,25 +596,27 @@ fn linear(gpu: &Gpu, i: Image, held: &Held) -> Option<String> {
     None
 }
 
-fn command(op: &Op, images: &[Image], buffers: &[Buffer]) -> Command {
+fn command(op: &Op, planes: &[Held], images: &[Image], buffers: &[Buffer]) -> Command {
+    let image = |k: usize| images[planes[k].image];
+    let aspect = |k: usize| planes[k].plane.aspect;
     match *op {
         Op::ToImage { from, to, r } => Command::ToImage {
             from: buffers[from],
-            to: images[to],
-            regions: vec![r.vk()],
+            to: image(to),
+            regions: vec![r.of(aspect(to))],
         },
         Op::ToBuffer { from, to, r } => Command::ToBuffer {
-            from: images[from],
+            from: image(from),
             to: buffers[to],
-            regions: vec![r.vk()],
+            regions: vec![r.of(aspect(from))],
         },
         Op::Copy { from, to, p } => Command::CopyImage {
-            from: images[from],
-            to: images[to],
+            from: image(from),
+            to: image(to),
             regions: vec![VkImageCopy {
-                srcSubresource: layers(p.from.0, p.from.1, p.layers),
+                srcSubresource: layers(p.from.0, p.from.1, p.layers, aspect(from)),
                 srcOffset: offset(p.from.2),
-                dstSubresource: layers(p.to.0, p.to.1, p.layers),
+                dstSubresource: layers(p.to.0, p.to.1, p.layers, aspect(to)),
                 dstOffset: offset(p.to.2),
                 extent: extent(p.extent),
             }],
