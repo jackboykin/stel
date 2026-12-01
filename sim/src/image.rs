@@ -159,6 +159,8 @@ pub(crate) struct Tsharp {
     format: Format,
     layout: Layout,
     level: u32,
+    shown: u32,
+    deep: bool,
     width: u32,
     height: u32,
     /// coordinate, whatever the instruction's dimension.
@@ -257,6 +259,8 @@ impl Tsharp {
             format,
             layout,
             level,
+            shown: (field(w[3], d::SQ_IMG_RSRC_WORD3_LAST_LEVEL) + 1).saturating_sub(level),
+            deep: kind == r::SQ_RSRC_IMG_3D,
             width: (width >> level).max(1),
             height: (height >> level).max(1),
             array,
@@ -264,6 +268,23 @@ impl Tsharp {
             layers,
             sel,
         })
+    }
+
+    /// What `IMAGE_GET_RESINFO` answers for `mip` of the view: width,
+    /// height, depth or layers, and how many levels the view shows. A
+    /// level the view lacks answers zeros; what the card says there is not
+    /// measured.
+    pub(crate) fn resinfo(&self, mip: u32) -> [u32; 4] {
+        if mip >= self.shown {
+            return [0; 4];
+        }
+        let at = |n: u32| (n >> mip).max(1);
+        let depth = if self.deep {
+            at(self.layers)
+        } else {
+            self.layers
+        };
+        [at(self.width), at(self.height), depth, self.shown]
     }
 
     pub(crate) fn texel_bytes(&self) -> usize {

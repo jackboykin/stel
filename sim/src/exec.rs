@@ -730,6 +730,13 @@ impl Wave {
         let mut bytes = [0u8; 16];
         let bytes = &mut bytes[..t.texel_bytes()];
         for lane in (0..LANES).filter(|l| exec >> l & 1 != 0) {
+            if i.op == Op::ImageGetResinfo {
+                let info = t.resinfo(self.v(usize::from(g.addr[0]), lane)?);
+                for (k, ch) in enabled().enumerate() {
+                    self.put_v(usize::from(g.data) + k, lane, info[ch])?;
+                }
+                continue;
+            }
             let mut a = [0u32; 3];
             for (k, v) in a.iter_mut().enumerate().take(coords) {
                 *v = self.v(usize::from(g.addr[k]), lane)?;
