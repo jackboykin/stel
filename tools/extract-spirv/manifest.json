@@ -32,7 +32,7 @@
     "OpMatrixTimesVector", "OpTypeSampler", "OpTypeSampledImage", "OpSampledImage",
     "OpImage", "OpImageSampleImplicitLod", "OpImageSampleExplicitLod",
     "OpImageSampleProjImplicitLod", "OpImageFetch", "OpImageGather",
-    "OpImageQuerySizeLod", "OpImageQuerySize", "OpImageQueryLevels", "OpCopyMemory",
+    "OpImageQuerySizeLod", "OpImageQuerySize", "OpImageQueryLod", "OpImageQueryLevels", "OpCopyMemory",
     "OpGroupNonUniformIAdd", "OpExtInstWithForwardRefsKHR", "OpDPdx", "OpDPdy", "OpFwidth",
     "OpDPdxFine", "OpDPdyFine", "OpFwidthFine", "OpDPdxCoarse", "OpDPdyCoarse",
     "OpFwidthCoarse", "OpArrayLength", "OpCopyObject", "OpCopyLogical", "OpTypeMatrix",

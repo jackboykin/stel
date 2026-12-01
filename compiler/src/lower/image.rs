@@ -71,6 +71,7 @@ impl LowerCtx<'_> {
                 Ok(())
             }
             spv::OPIMAGEFETCH => self.image_fetch(blk, inst),
+            spv::OPIMAGEQUERYLOD => self.image_query_lod(blk, inst),
             spv::OPIMAGEQUERYSIZELOD | spv::OPIMAGEQUERYSIZE | spv::OPIMAGEQUERYLEVELS => {
                 self.image_query(blk, inst)
             }
@@ -334,6 +335,50 @@ impl LowerCtx<'_> {
                 )));
             }
         }
+        Ok(())
+    }
+
+    /// The level a sample here would take, clamped and then as computed,
+    /// which is the order of the card's two results. A layer has no part
+    /// in it, so the card is told of the image without its layers.
+    fn image_query_lod(&mut self, blk: BlockId, inst: &SpvInst) -> Result<(), CompileError> {
+        let what = "OpImageQueryLod";
+        let res = need_result(inst, what)?;
+        let img = self.image(blk, need_op(&inst.operands, 0, what)?)?;
+        let samp = img
+            .sampler
+            .ok_or_else(|| CompileError::new("a level query of an image with no sampler"))?;
+        if !self.whole_quads {
+            return Err(CompileError::new(
+                "a level query outside a pixel shader running in whole quads",
+            ));
+        }
+        let coord_id = need_op(&inst.operands, 1, what)?;
+        let (dim, coords) = match img.dim {
+            CUBE => {
+                let all = self.coords(blk, coord_id, 3)?;
+                let mut on_face = self.cube_coords(blk, [all[0], all[1], all[2]]);
+                on_face.truncate(2);
+                (1, on_face)
+            }
+            4 | 5 => (
+                img.dim - 4,
+                self.coords(blk, coord_id, usize::from(img.dim - 3))?,
+            ),
+            dim => (dim, self.coords(blk, coord_id, address_count(dim))?),
+        };
+        let op = Op::ImageSample {
+            op: d::OP_IMAGE_GET_LOD,
+            rsrc: img.rsrc,
+            samp,
+            coords,
+            dim,
+            dmask: 0b11,
+        };
+        let got = self.func.emit(blk, ValInfo::vgpr(2), op);
+        let each = (0..2).map(|c| self.func.emit(blk, ValInfo::V1, Op::Extract(got, c)));
+        let each: Vec<Val> = each.collect();
+        self.set_val(res, LoweredVal::Vec(each));
         Ok(())
     }
 

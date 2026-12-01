@@ -339,6 +339,7 @@ fn is_image_sample(op: Op) -> bool {
             | Op::ImageSampleLz
             | Op::ImageSampleD
             | Op::ImageSampleB
+            | Op::ImageGetLod
     )
 }
 

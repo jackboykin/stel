@@ -106,6 +106,7 @@ pub fn lower_pixel(
             inst.opcode,
             spv::OPIMAGESAMPLEIMPLICITLOD
                 | spv::OPIMAGESAMPLEPROJIMPLICITLOD
+                | spv::OPIMAGEQUERYLOD
                 | spv::OPDPDX
                 | spv::OPDPDY
                 | spv::OPFWIDTH
