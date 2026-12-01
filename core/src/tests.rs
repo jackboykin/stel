@@ -2161,6 +2161,27 @@ const SVGA_72: Mode = Mode {
 };
 
 #[test]
+fn a_halted_card_is_dark_and_off_the_bus_and_was_not_reset() {
+    let card = MockPlatform::new(false, true);
+    card.plug(0, 2, Some(Sink::monitor(Sink::edid_of(2))));
+    let mut dev = Device::bring_up(card).expect("bring-up");
+    assert!(dev.props().display.lit);
+    let resets = dev.platform().smu_mode1_resets();
+
+    dev.halt().expect("halted");
+    assert!(!dev.props().display.lit && dev.scan().is_none());
+    let sink = dev.platform().sink(0).expect("a sink");
+    assert_eq!(sink.dpcd.get(&0x600), Some(&0x02));
+    let command = dev
+        .platform()
+        .pci_read_u16(0x04)
+        .expect("the command register");
+    assert_eq!(command & 0x0004, 0, "bus mastering on");
+    assert_eq!(dev.platform().smu_mode1_resets(), resets);
+    assert!(dev.ended());
+}
+
+#[test]
 fn the_lit_display_is_retimed_to_a_mode_its_link_carries() {
     let card = MockPlatform::new(false, true);
     card.plug(0, 2, Some(Sink::monitor(Sink::edid_of(2))));

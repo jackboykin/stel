@@ -1475,13 +1475,22 @@ static int stel_suspend(struct device *dev)
 
 static DEFINE_SIMPLE_DEV_PM_OPS(stel_pm, stel_suspend, NULL);
 
+static void stel_shutdown(struct pci_dev *pdev)
+{
+	struct stel_device *sd = pci_get_drvdata(pdev);
+
+	free_irq(sd->irq, sd);
+	cancel_work_sync(&sd->reset_work);
+	cancel_delayed_work_sync(&sd->watch_work);
+	stel_card_halt(sd->card);
+}
+
 static struct pci_driver stel_pci_driver = {
 	.name = "stel",
 	.id_table = stel_ids,
 	.probe = stel_probe,
 	.remove = stel_remove,
-	/* A reboot resets the card, as an unload does. */
-	.shutdown = stel_remove,
+	.shutdown = stel_shutdown,
 	.driver.pm = pm_sleep_ptr(&stel_pm),
 };
 module_pci_driver(stel_pci_driver);

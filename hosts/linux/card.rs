@@ -144,6 +144,19 @@ impl Inner {
     }
 }
 
+impl Inner {
+    fn halt(&mut self) {
+        if !self.live {
+            return;
+        }
+        // SAFETY: `dev` is initialized while `live` is true.
+        if let Err(e) = unsafe { self.dev.assume_init_mut() }.halt() {
+            pr_err!("halt: {}\n", Show(e));
+        }
+        self.dead = true;
+    }
+}
+
 impl Drop for Inner {
     fn drop(&mut self) {
         if self.live {
@@ -494,6 +507,13 @@ extern "C" fn stel_card_shut_down(p: *mut Card) {
     let c = card(p);
     c.scanning.store(false, Ordering::Release);
     c.inner.lock().shut_down();
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn stel_card_halt(p: *mut Card) {
+    let c = card(p);
+    c.scanning.store(false, Ordering::Release);
+    c.inner.lock().halt();
 }
 
 #[unsafe(no_mangle)]

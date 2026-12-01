@@ -70,6 +70,11 @@ struct stel_card *stel_card_bring_up(struct pci_dev *pdev, struct drm_device *dr
 				     const struct stel_bars *bars);
 /* Leave the card as power-on does; later calls fail, until stel_card_free. */
 void stel_card_shut_down(struct stel_card *card);
+/*
+ * For a machine going down: stop the display and take the card off the bus,
+ * with no reset. Later calls fail.
+ */
+void stel_card_halt(struct stel_card *card);
 void stel_card_free(struct stel_card *card);
 u32 stel_card_irq(struct stel_card *card);
 u64 stel_card_gen(struct stel_card *card);

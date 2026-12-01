@@ -830,6 +830,22 @@ impl<P: Platform> Device<P> {
         Ok(self.platform)
     }
 
+    /// Stop what the card shows and reaches, for a host that is about to
+    /// reset or power off the machine: the lit display ends, the card is
+    /// taken off the bus, and the device is ended. Nothing is reset; a card
+    /// found still running is reset at the next bring-up.
+    pub fn halt(&mut self) -> Result<(), Error> {
+        self.scan = None;
+        self.darken();
+        if let Some(mes) = &mut self.mes {
+            mes.end();
+        }
+        if self.stage < BringUpStage::AlwaysOn {
+            return Ok(());
+        }
+        nbif6::set_bus_master(&self.platform, false)
+    }
+
     fn darken(&mut self) {
         if !core::mem::take(&mut self.props.display).lit {
             return;
