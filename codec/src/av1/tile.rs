@@ -4,14 +4,19 @@ use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::super::Error;
+use super::super::{Error, Plane};
 use super::frame::{
     CodedFrameHeader, RESTORE_NONE, RESTORE_SGRPROJ, RESTORE_WIENER, ReferenceStore, SEG_LVL_ALT_Q,
     SEG_LVL_SKIP, TX_MODE_SELECT,
 };
+use super::intra::{
+    CflParams, D67_PRED, DC_PRED, IntraPredParams, SMOOTH_H_PRED, SMOOTH_PRED, SMOOTH_V_PRED,
+    UV_CFL_PRED, V_PRED, predict_chroma_from_luma, predict_intra, predict_palette,
+};
 use super::sequence::SequenceHeader;
 use super::symbol::{CdfState, SymbolDecoder};
 use super::tables_defs;
+use super::transform::{ReconstructParams, ac_q, dc_q, reconstruct};
 
 const MI_SIZE: usize = 4;
 const MI_SIZE_LOG2: usize = 2;
@@ -50,11 +55,6 @@ const BLOCK_64X64: usize = 12;
 const BLOCK_128X128: usize = 15;
 const BLOCK_INVALID: usize = 22;
 
-pub(super) const DC_PRED: u8 = 0;
-const V_PRED: u8 = 1;
-const D67_PRED: u8 = 8;
-const UV_CFL_PRED: u8 = 13;
-
 const CFL_SIGN_ZERO: usize = 0;
 const CFL_SIGN_NEG: usize = 1;
 
@@ -90,6 +90,8 @@ const TX_CLASS_VERT: usize = 2;
 pub(super) struct FrameDecodeState {
     pub(super) frame_cdfs: Box<CdfState>,
     pub(super) saved_cdfs: Option<Box<CdfState>>,
+    pub(super) curr_frame: [Vec<u16>; 3],
+    pub(super) plane_stride: [usize; 3],
     stride: usize,
     mi_rows: usize,
     mi_cols: usize,
@@ -141,6 +143,16 @@ impl FrameDecodeState {
         } else {
             3
         };
+        let mut curr_frame = [Vec::new(), Vec::new(), Vec::new()];
+        let mut plane_stride = [0usize; 3];
+        for plane in 0..num_planes {
+            let sub_x = usize::from(plane > 0 && sequence.color_config.subsampling_x);
+            let sub_y = usize::from(plane > 0 && sequence.color_config.subsampling_y);
+            let w = (cols_aligned * MI_SIZE) >> sub_x;
+            let h = (rows_aligned * MI_SIZE) >> sub_y;
+            plane_stride[plane] = w;
+            curr_frame[plane] = vec![0u16; w * h];
+        }
         let mut lr_type = [Vec::new(), Vec::new(), Vec::new()];
         let mut lr_wiener = [Vec::new(), Vec::new(), Vec::new()];
         let mut lr_sgr_set = [Vec::new(), Vec::new(), Vec::new()];
@@ -170,6 +182,8 @@ impl FrameDecodeState {
         Self {
             frame_cdfs,
             saved_cdfs: None,
+            curr_frame,
+            plane_stride,
             stride: cols_aligned,
             mi_rows,
             mi_cols,
@@ -207,6 +221,52 @@ impl FrameDecodeState {
         if let Some(saved) = self.saved_cdfs.take() {
             self.frame_cdfs = saved;
         }
+    }
+
+    /// 7.18.2: crops `curr_frame` into output planes.
+    pub(super) fn extract_planes(
+        &self,
+        sequence: &SequenceHeader,
+        header: &CodedFrameHeader,
+    ) -> Vec<Plane> {
+        let num_planes = if sequence.color_config.mono_chrome {
+            1
+        } else {
+            3
+        };
+        let mut planes = Vec::with_capacity(num_planes);
+        for plane in 0..num_planes {
+            let sub_x = usize::from(plane > 0 && sequence.color_config.subsampling_x);
+            let sub_y = usize::from(plane > 0 && sequence.color_config.subsampling_y);
+            let w = (header.upscaled_width as usize + sub_x) >> sub_x;
+            let h = (header.frame_height as usize + sub_y) >> sub_y;
+            let stride = self.plane_stride[plane];
+            let src = &self.curr_frame[plane];
+            let mut samples = Vec::with_capacity(w * h);
+            for y in 0..h {
+                samples.extend_from_slice(&src[y * stride..y * stride + w]);
+            }
+            planes.push(Plane {
+                width: w,
+                height: h,
+                samples,
+            });
+        }
+        if sequence.color_config.mono_chrome {
+            let sub_x = usize::from(sequence.color_config.subsampling_x);
+            let sub_y = usize::from(sequence.color_config.subsampling_y);
+            let w = (header.upscaled_width as usize + sub_x) >> sub_x;
+            let h = (header.frame_height as usize + sub_y) >> sub_y;
+            let neutral = 1u16 << (sequence.color_config.bit_depth - 1);
+            for _ in 0..2 {
+                planes.push(Plane {
+                    width: w,
+                    height: h,
+                    samples: vec![neutral; w * h],
+                });
+            }
+        }
+        planes
     }
 }
 
@@ -263,6 +323,8 @@ pub(super) fn decode_tile(
         has_chroma: false,
         avail_u: false,
         avail_l: false,
+        avail_u_chroma: false,
+        avail_l_chroma: false,
         skip: false,
         skip_mode: false,
         segment_id: 0,
@@ -270,6 +332,12 @@ pub(super) fn decode_tile(
         is_inter: false,
         y_mode: DC_PRED,
         uv_mode: DC_PRED,
+        angle_delta_y: 0,
+        angle_delta_uv: 0,
+        cfl_alpha_u: 0,
+        cfl_alpha_v: 0,
+        max_luma_w: 0,
+        max_luma_h: 0,
         use_filter_intra: false,
         filter_intra_mode: 0,
         tx_size: TX_4X4,
@@ -340,6 +408,8 @@ struct TileDecoder<'a, 'b> {
     has_chroma: bool,
     avail_u: bool,
     avail_l: bool,
+    avail_u_chroma: bool,
+    avail_l_chroma: bool,
     skip: bool,
     skip_mode: bool,
     segment_id: u8,
@@ -347,6 +417,12 @@ struct TileDecoder<'a, 'b> {
     is_inter: bool,
     y_mode: u8,
     uv_mode: u8,
+    angle_delta_y: i32,
+    angle_delta_uv: i32,
+    cfl_alpha_u: i32,
+    cfl_alpha_v: i32,
+    max_luma_w: usize,
+    max_luma_h: usize,
     use_filter_intra: bool,
     filter_intra_mode: usize,
     tx_size: usize,
@@ -587,6 +663,21 @@ impl TileDecoder<'_, '_> {
             };
         self.avail_u = self.is_inside(r as isize - 1, c as isize);
         self.avail_l = self.is_inside(r as isize, c as isize - 1);
+        if self.has_chroma {
+            self.avail_u_chroma = if sub_y && bh4 == 1 {
+                self.is_inside(r as isize - 2, c as isize)
+            } else {
+                self.avail_u
+            };
+            self.avail_l_chroma = if sub_x && bw4 == 1 {
+                self.is_inside(r as isize, c as isize - 2)
+            } else {
+                self.avail_l
+            };
+        } else {
+            self.avail_u_chroma = false;
+            self.avail_l_chroma = false;
+        }
 
         self.mode_info()?;
         self.palette_tokens()?;
@@ -1175,8 +1266,25 @@ impl TileDecoder<'_, '_> {
         let step_x = tables_defs::TX_WIDTH[tx_sz] >> MI_SIZE_LOG2;
         let step_y = tables_defs::TX_HEIGHT[tx_sz] >> MI_SIZE_LOG2;
 
+        if !self.is_inter {
+            self.predict_intra_block(
+                plane,
+                (start_x, start_y),
+                (x, y),
+                tx_sz,
+                (sub_row, sub_col),
+                (max_x, max_y),
+            );
+            if plane == 0 {
+                self.max_luma_w = start_x + step_x * 4;
+                self.max_luma_h = start_y + step_y * 4;
+            }
+        }
         if !self.skip {
-            let _eob = self.coeffs(plane, start_x, start_y, tx_sz)?;
+            let eob = self.coeffs(plane, start_x, start_y, tx_sz)?;
+            if eob > 0 {
+                self.reconstruct_block(plane, start_x, start_y, tx_sz)?;
+            }
         }
         for i in 0..step_y {
             for j in 0..step_x {
@@ -1185,6 +1293,234 @@ impl TileDecoder<'_, '_> {
             }
         }
         Ok(())
+    }
+
+    fn predict_intra_block(
+        &mut self,
+        plane: usize,
+        (start_x, start_y): (usize, usize),
+        (x, y): (usize, usize),
+        tx_sz: usize,
+        (sub_row, sub_col): (usize, usize),
+        (max_x, max_y): (usize, usize),
+    ) {
+        let sub_x = usize::from(plane > 0 && self.sequence.color_config.subsampling_x);
+        let sub_y = usize::from(plane > 0 && self.sequence.color_config.subsampling_y);
+        let step_x = tables_defs::TX_WIDTH[tx_sz] >> MI_SIZE_LOG2;
+        let step_y = tables_defs::TX_HEIGHT[tx_sz] >> MI_SIZE_LOG2;
+        let stride = self.frame.plane_stride[plane];
+        if (plane == 0 && self.palette_size_y > 0) || (plane > 0 && self.palette_size_uv > 0) {
+            let palette = match plane {
+                0 => &self.palette_colors_y,
+                1 => &self.palette_colors_u,
+                _ => &self.palette_colors_v,
+            };
+            let map = if plane == 0 {
+                &self.color_map_y
+            } else {
+                &self.color_map_uv
+            };
+            predict_palette(
+                &mut self.frame.curr_frame[plane],
+                stride,
+                (start_x, start_y),
+                (x, y),
+                tx_sz,
+                palette,
+                map,
+            );
+            return;
+        }
+        let is_cfl = plane > 0 && self.uv_mode == UV_CFL_PRED;
+        let mode = if plane == 0 {
+            self.y_mode
+        } else if is_cfl {
+            DC_PRED
+        } else {
+            self.uv_mode
+        };
+        let params = IntraPredParams {
+            plane,
+            x: start_x,
+            y: start_y,
+            have_left: (if plane == 0 {
+                self.avail_l
+            } else {
+                self.avail_l_chroma
+            }) || x > 0,
+            have_above: (if plane == 0 {
+                self.avail_u
+            } else {
+                self.avail_u_chroma
+            }) || y > 0,
+            have_above_right: self.block_decoded[plane][sub_row >> sub_y]
+                [(sub_col >> sub_x) + step_x + 1],
+            have_below_left: self.block_decoded[plane][(sub_row >> sub_y) + step_y + 1]
+                [sub_col >> sub_x],
+            mode,
+            log2_w: tables_defs::TX_WIDTH_LOG2[tx_sz],
+            log2_h: tables_defs::TX_HEIGHT_LOG2[tx_sz],
+            max_x: max_x - 1,
+            max_y: max_y - 1,
+            bit_depth: self.sequence.color_config.bit_depth,
+            angle_delta: if plane == 0 {
+                self.angle_delta_y
+            } else {
+                self.angle_delta_uv
+            },
+            enable_intra_edge_filter: self.sequence.enable_intra_edge_filter,
+            filter_type: self.get_filter_type(plane),
+            use_filter_intra: self.use_filter_intra,
+            filter_intra_mode: self.filter_intra_mode,
+        };
+        predict_intra(&mut self.frame.curr_frame[plane], stride, &params);
+        if is_cfl {
+            let (luma_part, chroma_part) = self.frame.curr_frame.split_at_mut(plane);
+            let alpha = if plane == 1 {
+                self.cfl_alpha_u
+            } else {
+                self.cfl_alpha_v
+            };
+            predict_chroma_from_luma(
+                &luma_part[0],
+                self.frame.plane_stride[0],
+                &mut chroma_part[0],
+                stride,
+                &CflParams {
+                    start_x,
+                    start_y,
+                    tx_sz,
+                    sub_x,
+                    sub_y,
+                    max_luma_w: self.max_luma_w,
+                    max_luma_h: self.max_luma_h,
+                    alpha,
+                    bit_depth: self.sequence.color_config.bit_depth,
+                },
+            );
+        }
+    }
+
+    /// 7.11.2.8 (`get_filter_type`)
+    fn get_filter_type(&self, plane: usize) -> bool {
+        let sub_x = self.sequence.color_config.subsampling_x;
+        let sub_y = self.sequence.color_config.subsampling_y;
+        let avail_u = if plane == 0 {
+            self.avail_u
+        } else {
+            self.avail_u_chroma
+        };
+        let above_smooth = if avail_u {
+            let mut r = self.mi_row - 1;
+            let mut c = self.mi_col;
+            if plane > 0 {
+                if sub_x && (self.mi_col & 1) == 0 {
+                    c += 1;
+                }
+                if sub_y && (self.mi_row & 1) != 0 {
+                    r -= 1;
+                }
+            }
+            self.is_smooth(r, c, plane)
+        } else {
+            false
+        };
+        let avail_l = if plane == 0 {
+            self.avail_l
+        } else {
+            self.avail_l_chroma
+        };
+        let left_smooth = if avail_l {
+            let mut r = self.mi_row;
+            let mut c = self.mi_col - 1;
+            if plane > 0 {
+                if sub_x && (self.mi_col & 1) != 0 {
+                    c -= 1;
+                }
+                if sub_y && (self.mi_row & 1) == 0 {
+                    r += 1;
+                }
+            }
+            self.is_smooth(r, c, plane)
+        } else {
+            false
+        };
+        above_smooth || left_smooth
+    }
+
+    fn is_smooth(&self, r: usize, c: usize, plane: usize) -> bool {
+        let idx = self.frame.idx(r, c);
+        let mode = if plane == 0 {
+            self.frame.y_modes[idx]
+        } else {
+            if self.frame.is_inters[idx] {
+                return false;
+            }
+            self.frame.uv_modes[idx]
+        };
+        matches!(mode, SMOOTH_PRED | SMOOTH_V_PRED | SMOOTH_H_PRED)
+    }
+
+    /// 7.12.1, 7.12.2, 7.12.3
+    fn reconstruct_block(
+        &mut self,
+        plane: usize,
+        start_x: usize,
+        start_y: usize,
+        tx_sz: usize,
+    ) -> Result<(), Error> {
+        let plane_tx_type = self.compute_tx_type(plane, tx_sz, start_x >> 2, start_y >> 2);
+        let bit_depth = self.sequence.color_config.bit_depth;
+        let qindex = self.get_qindex(false);
+        let q = &self.header.quantization;
+        let dc_quant = match plane {
+            0 => dc_q(qindex + q.delta_q_y_dc, bit_depth),
+            1 => dc_q(qindex + q.delta_q_u_dc, bit_depth),
+            _ => dc_q(qindex + q.delta_q_v_dc, bit_depth),
+        };
+        let ac_quant = match plane {
+            0 => ac_q(qindex, bit_depth),
+            1 => ac_q(qindex + q.delta_q_u_ac, bit_depth),
+            _ => ac_q(qindex + q.delta_q_v_ac, bit_depth),
+        };
+        let qm_level = q
+            .qmatrix
+            .map(|_| self.header.seg_qm_level[plane][usize::from(self.segment_id)]);
+        let params = ReconstructParams {
+            plane,
+            x: start_x,
+            y: start_y,
+            tx_sz,
+            plane_tx_type,
+            lossless: self.lossless,
+            bit_depth,
+            dc_quant,
+            ac_quant,
+            qm_level,
+        };
+        let stride = self.frame.plane_stride[plane];
+        reconstruct(
+            &mut self.frame.curr_frame[plane],
+            stride,
+            &self.quant,
+            &params,
+        )
+    }
+
+    /// 7.12.1 (`get_qindex`)
+    fn get_qindex(&self, ignore_delta_q: bool) -> i32 {
+        let seg = usize::from(self.segment_id);
+        let base = if !ignore_delta_q && self.header.delta_q.is_some() {
+            i32::from(self.current_q_index)
+        } else {
+            i32::from(self.header.quantization.base_q_idx)
+        };
+        match &self.header.segmentation {
+            Some(s) if s.feature_enabled[seg][SEG_LVL_ALT_Q] => {
+                (base + s.feature_data[seg][SEG_LVL_ALT_Q]).clamp(0, 255)
+            }
+            _ => base,
+        }
     }
 
     /// 5.11.36
@@ -1657,22 +1993,24 @@ impl TileDecoder<'_, '_> {
 
     /// 5.11.42
     fn intra_angle_info_y(&mut self) -> Result<(), Error> {
+        self.angle_delta_y = 0;
         if self.mi_size >= BLOCK_8X8 && is_directional_mode(self.y_mode) {
             let delta = self
                 .dec
                 .read_symbol(&mut self.cdfs.angle_delta[usize::from(self.y_mode - V_PRED)])?;
-            let _angle_delta_y = delta as i32 - MAX_ANGLE_DELTA;
+            self.angle_delta_y = delta as i32 - MAX_ANGLE_DELTA;
         }
         Ok(())
     }
 
     /// 5.11.43
     fn intra_angle_info_uv(&mut self) -> Result<(), Error> {
+        self.angle_delta_uv = 0;
         if self.mi_size >= BLOCK_8X8 && is_directional_mode(self.uv_mode) {
             let delta = self
                 .dec
                 .read_symbol(&mut self.cdfs.angle_delta[usize::from(self.uv_mode - V_PRED)])?;
-            let _angle_delta_uv = delta as i32 - MAX_ANGLE_DELTA;
+            self.angle_delta_uv = delta as i32 - MAX_ANGLE_DELTA;
         }
         Ok(())
     }
@@ -1682,16 +2020,20 @@ impl TileDecoder<'_, '_> {
         let signs = self.dec.read_symbol(&mut self.cdfs.cfl_sign)?;
         let sign_u = (signs + 1) / 3;
         let sign_v = (signs + 1) % 3;
-        if sign_u != CFL_SIGN_ZERO {
+        self.cfl_alpha_u = if sign_u != CFL_SIGN_ZERO {
             let ctx = (sign_u - 1) * 3 + sign_v;
             let a = self.dec.read_symbol(&mut self.cdfs.cfl_alpha[ctx])? as i32 + 1;
-            let _alpha_u = if sign_u == CFL_SIGN_NEG { -a } else { a };
-        }
-        if sign_v != CFL_SIGN_ZERO {
+            if sign_u == CFL_SIGN_NEG { -a } else { a }
+        } else {
+            0
+        };
+        self.cfl_alpha_v = if sign_v != CFL_SIGN_ZERO {
             let ctx = (sign_v - 1) * 3 + sign_u;
             let a = self.dec.read_symbol(&mut self.cdfs.cfl_alpha[ctx])? as i32 + 1;
-            let _alpha_v = if sign_v == CFL_SIGN_NEG { -a } else { a };
-        }
+            if sign_v == CFL_SIGN_NEG { -a } else { a }
+        } else {
+            0
+        };
         Ok(())
     }
 

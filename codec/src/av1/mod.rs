@@ -6,12 +6,14 @@
 mod cdf_defs;
 mod descriptor;
 mod frame;
+mod intra;
 mod metadata;
 mod obu;
 mod sequence;
 mod symbol;
 mod tables_defs;
 mod tile;
+mod transform;
 
 use alloc::vec::Vec;
 
@@ -71,9 +73,9 @@ impl Decoder {
     /// Decodes one temporal unit in the low overhead format (5.2) and gives
     /// the pictures it outputs, in order.
     pub fn temporal_unit(&mut self, mut data: &[u8]) -> Result<Vec<Picture>, Error> {
-        let pictures = Vec::new();
+        let mut pictures = Vec::new();
         while !data.is_empty() {
-            let taken = self.open_bitstream_unit(data)?;
+            let taken = self.open_bitstream_unit(data, &mut pictures)?;
             data = &data[taken..];
         }
         Ok(pictures)

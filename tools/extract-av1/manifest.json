@@ -177,7 +177,22 @@
         {"name": "Mcol_Scan_16x4", "type": "u16"},
         {"name": "Mrow_Scan_16x4", "type": "u16"},
         {"name": "Default_Scan_8x32", "type": "u16"},
-        {"name": "Default_Scan_32x8", "type": "u16"}
+        {"name": "Default_Scan_32x8", "type": "u16"},
+        {"name": "Sm_Weights_Tx_4x4", "type": "i32"},
+        {"name": "Sm_Weights_Tx_8x8", "type": "i32"},
+        {"name": "Sm_Weights_Tx_16x16", "type": "i32"},
+        {"name": "Sm_Weights_Tx_32x32", "type": "i32"},
+        {"name": "Sm_Weights_Tx_64x64", "type": "i32"},
+        {"name": "Mode_To_Angle", "type": "i32"},
+        {"name": "Dr_Intra_Derivative", "type": "i32"},
+        {"name": "Intra_Filter_Taps", "type": "i32"},
+        {"name": "Intra_Edge_Kernel", "type": "i32"},
+        {"name": "Dc_Qlookup", "type": "i32"},
+        {"name": "Ac_Qlookup", "type": "i32"},
+        {"name": "Qm_Offset", "type": "usize"},
+        {"name": "Quantizer_Matrix", "type": "u8"},
+        {"name": "Cos128_Lookup", "type": "i32"},
+        {"name": "Transform_Row_Shift", "type": "u32"}
       ]
     }
   ]

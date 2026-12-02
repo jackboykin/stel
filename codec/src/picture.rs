@@ -9,6 +9,7 @@ pub struct Picture {
     pub planes: Vec<Plane>,
 }
 
+#[derive(Clone)]
 pub struct Plane {
     pub width: usize,
     pub height: usize,

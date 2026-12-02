@@ -2,10 +2,10 @@
 
 use alloc::vec::Vec;
 
-use super::super::Error;
 use super::super::bits::Bits;
+use super::super::{Error, Picture};
 use super::Decoder;
-use super::frame::{FrameHeader, uncompressed_header};
+use super::frame::{FrameHeader, KEY_FRAME, uncompressed_header};
 use super::metadata::{MetadataOutcome, metadata_obu};
 use super::sequence::sequence_header_obu;
 
@@ -83,7 +83,11 @@ fn trailing_bits(bits: &mut Bits, nb_bits: usize) -> Result<(), Error> {
 impl Decoder {
     /// 5.3.1, for the unit at the front of `data` in the low overhead
     /// format. Gives the bytes the unit took.
-    pub(super) fn open_bitstream_unit(&mut self, data: &[u8]) -> Result<usize, Error> {
+    pub(super) fn open_bitstream_unit(
+        &mut self,
+        data: &[u8],
+        pictures: &mut Vec<Picture>,
+    ) -> Result<usize, Error> {
         let mut bits = Bits::new(data);
         let header = obu_header(&mut bits)?;
         if !header.obu_has_size_field {
@@ -141,7 +145,13 @@ impl Decoder {
                         "6.8.1: OBU_FRAME_HEADER while SeenFrameHeader is 1",
                     ));
                 }
-                self.frame_header_obu(&mut bits, payload, temporal_id, spatial_id, false)?;
+                self.frame_header_obu(
+                    &mut bits,
+                    payload,
+                    (temporal_id, spatial_id),
+                    false,
+                    pictures,
+                )?;
             }
             OBU_REDUNDANT_FRAME_HEADER => {
                 if !self.seen_frame_header {
@@ -157,7 +167,7 @@ impl Decoder {
                 check_trailing = false;
             }
             OBU_TILE_GROUP => {
-                self.tile_group_obu(&mut bits, obu_size, false)?;
+                self.tile_group_obu(&mut bits, obu_size, false, pictures)?;
                 check_trailing = false;
             }
             OBU_METADATA => {
@@ -171,7 +181,13 @@ impl Decoder {
                         "6.8.1: OBU_FRAME while SeenFrameHeader is 1",
                     ));
                 }
-                self.frame_obu(&mut bits, payload, obu_size, temporal_id, spatial_id)?;
+                self.frame_obu(
+                    &mut bits,
+                    payload,
+                    obu_size,
+                    (temporal_id, spatial_id),
+                    pictures,
+                )?;
                 check_trailing = false;
             }
             OBU_TILE_LIST => return Err(Error::Refused("5.12: tile_list_obu")),
@@ -193,10 +209,11 @@ impl Decoder {
         &mut self,
         bits: &mut Bits,
         payload: &[u8],
-        temporal_id: u32,
-        spatial_id: u32,
+        layer: (u32, u32),
         is_obu_frame: bool,
+        pictures: &mut Vec<Picture>,
     ) -> Result<(), Error> {
+        let (temporal_id, spatial_id) = layer;
         let sequence = self
             .sequence
             .as_ref()
@@ -211,10 +228,27 @@ impl Decoder {
             is_obu_frame,
         )?;
         match header {
-            FrameHeader::ShowExisting(_) => {
-                self.frame_header = Some(header);
+            FrameHeader::ShowExisting(existing) => {
                 self.seen_frame_header = false;
-                Err(Error::Refused("7.4: decode_frame_wrapup"))
+                if self.operating_point_idc != 0 {
+                    return Err(Error::Refused("7.18.1: scalability output"));
+                }
+                if existing.frame_type == KEY_FRAME {
+                    return Err(Error::Refused("7.21: load_ref_frame_state"));
+                }
+                let slot = &self.refs.slots[existing.frame_to_show_map_idx];
+                if slot.saved_grain.is_some() {
+                    return Err(Error::Refused("7.18.3: film_grain"));
+                }
+                if slot.planes.is_empty() {
+                    return Err(Error::Invalid("7.18.1: empty show_existing_frame slot"));
+                }
+                pictures.push(Picture {
+                    depth: sequence.color_config.bit_depth,
+                    planes: slot.planes.clone(),
+                });
+                self.frame_header = Some(FrameHeader::ShowExisting(existing));
+                Ok(())
             }
             FrameHeader::Coded(coded) => {
                 self.tile_num = 0;
@@ -234,17 +268,17 @@ impl Decoder {
         bits: &mut Bits,
         payload: &[u8],
         sz: usize,
-        temporal_id: u32,
-        spatial_id: u32,
+        layer: (u32, u32),
+        pictures: &mut Vec<Picture>,
     ) -> Result<(), Error> {
         let start_bit_pos = bits.position();
-        self.frame_header_obu(bits, payload, temporal_id, spatial_id, true)?;
+        self.frame_header_obu(bits, payload, layer, true, pictures)?;
         bits.byte_alignment()?;
         let header_bytes = (bits.position() - start_bit_pos) / 8;
         let remaining = sz
             .checked_sub(header_bytes)
             .ok_or(Error::Invalid("5.10: frame header runs past OBU"))?;
-        self.tile_group_obu(bits, remaining, true)
+        self.tile_group_obu(bits, remaining, true, pictures)
     }
 
     /// 5.11.1
@@ -253,6 +287,7 @@ impl Decoder {
         bits: &mut Bits,
         mut sz: usize,
         is_obu_frame: bool,
+        pictures: &mut Vec<Picture>,
     ) -> Result<(), Error> {
         if !self.seen_frame_header {
             return Err(Error::Invalid("6.10.1: tile group without frame header"));
@@ -321,7 +356,42 @@ impl Decoder {
                 state.frame_end_update_cdf();
             }
             self.seen_frame_header = false;
-            return Err(Error::Refused("7.4: decode_frame_wrapup"));
+            if header.loop_filter.level[0] != 0 || header.loop_filter.level[1] != 0 {
+                return Err(Error::Refused("7.14: loop_filter"));
+            }
+            let cdef_active = !header.coded_lossless
+                && !header.allow_intrabc
+                && sequence.enable_cdef
+                && (0..(1usize << header.cdef.cdef_bits)).any(|i| {
+                    header.cdef.y_pri_strength[i] != 0
+                        || header.cdef.y_sec_strength[i] != 0
+                        || header.cdef.uv_pri_strength[i] != 0
+                        || header.cdef.uv_sec_strength[i] != 0
+                });
+            if cdef_active {
+                return Err(Error::Refused("7.15: cdef"));
+            }
+            if header.frame_width != header.upscaled_width {
+                return Err(Error::Refused("7.16: superres"));
+            }
+            if header.loop_restoration.uses_lr {
+                return Err(Error::Refused("7.17: loop_restoration"));
+            }
+            if header.film_grain.is_some() {
+                return Err(Error::Refused("7.18.3: film_grain"));
+            }
+            if self.operating_point_idc != 0 {
+                return Err(Error::Refused("7.18.1: scalability output"));
+            }
+            let planes = state.extract_planes(sequence, header);
+            self.refs
+                .update_coded(sequence, header, &state.frame_cdfs, &planes);
+            if header.show_frame {
+                pictures.push(Picture {
+                    depth: sequence.color_config.bit_depth,
+                    planes,
+                });
+            }
         }
         Ok(())
     }

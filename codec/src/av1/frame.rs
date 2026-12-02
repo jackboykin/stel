@@ -4,8 +4,8 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-use super::super::Error;
 use super::super::bits::Bits;
+use super::super::{Error, Plane};
 use super::sequence::SequenceHeader;
 
 pub(super) const KEY_FRAME: u8 = 0;
@@ -286,6 +286,7 @@ pub(super) struct RefSlot {
     pub(super) saved_feature_data: [[i32; SEG_LVL_MAX]; MAX_SEGMENTS],
     pub(super) saved_grain: Option<FilmGrainParams>,
     pub(super) saved_cdfs: Option<Box<super::symbol::CdfState>>,
+    pub(super) planes: Vec<Plane>,
 }
 
 impl Default for RefSlot {
@@ -311,6 +312,52 @@ impl Default for RefSlot {
             saved_feature_data: [[0; SEG_LVL_MAX]; MAX_SEGMENTS],
             saved_grain: None,
             saved_cdfs: None,
+            planes: Vec::new(),
+        }
+    }
+}
+
+impl ReferenceStore {
+    /// 7.20
+    pub(super) fn update_coded(
+        &mut self,
+        sequence: &SequenceHeader,
+        header: &CodedFrameHeader,
+        cdfs: &super::symbol::CdfState,
+        planes: &[Plane],
+    ) {
+        for (i, slot) in self.slots.iter_mut().enumerate() {
+            if (header.refresh_frame_flags >> i) & 1 == 0 {
+                continue;
+            }
+            slot.valid = true;
+            slot.frame_id = header.current_frame_id;
+            slot.upscaled_width = header.upscaled_width;
+            slot.frame_height = header.frame_height;
+            slot.render_width = header.render_width;
+            slot.render_height = header.render_height;
+            slot.frame_type = header.frame_type;
+            slot.showable_frame = header.showable_frame;
+            slot.shown_as_key = false;
+            slot.subsampling_x = sequence.color_config.subsampling_x;
+            slot.subsampling_y = sequence.color_config.subsampling_y;
+            slot.bit_depth = sequence.color_config.bit_depth;
+            slot.order_hint = header.order_hint;
+            slot.saved_gm_params = header.gm_params;
+            slot.saved_lf_ref_deltas = header.loop_filter.ref_deltas;
+            slot.saved_lf_mode_deltas = header.loop_filter.mode_deltas;
+            if let Some(seg) = &header.segmentation {
+                slot.saved_feature_enabled = seg.feature_enabled;
+                slot.saved_feature_data = seg.feature_data;
+            } else {
+                slot.saved_feature_enabled = [[false; SEG_LVL_MAX]; MAX_SEGMENTS];
+                slot.saved_feature_data = [[0; SEG_LVL_MAX]; MAX_SEGMENTS];
+            }
+            slot.saved_cdfs = Some(Box::new(cdfs.clone()));
+            if sequence.film_grain_params_present {
+                slot.saved_grain = header.film_grain.clone();
+            }
+            slot.planes = planes.to_vec();
         }
     }
 }
