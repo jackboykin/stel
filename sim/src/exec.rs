@@ -866,7 +866,7 @@ impl Wave {
                         continue;
                     }
                     env.mem.read(at, bytes)?;
-                    t.load(bytes)
+                    t.load(bytes, a[0], a[1])
                 }
             };
             for (k, ch) in enabled().enumerate() {

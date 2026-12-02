@@ -21,6 +21,7 @@ use stel_core::gc::v12_0_surface::{Dim, Layout, Surface, Tiling, layout};
 use stel_core::gc::{v12_0_regs as r, v12_0_rsrc_defs as d};
 use stel_core::platform::field_get as field;
 
+use crate::bc::Bc;
 use crate::{SimError, math};
 
 fn unsupported(m: String) -> SimError {
@@ -36,15 +37,49 @@ enum Number {
     Float,
 }
 
+/// A texel format, or a compressed one whose elements are blocks of 4x4
+/// texels.
 #[derive(Clone, Copy)]
 struct Format {
     channels: usize,
     bits: u32,
     number: Number,
+    bc: Option<Bc>,
 }
 
 impl Format {
     fn of(code: u32) -> Result<Format, SimError> {
+        let bc = match code {
+            d::GFX11_FORMAT_BC1_UNORM => Some(Bc::One(false)),
+            d::GFX11_FORMAT_BC1_SRGB => Some(Bc::One(true)),
+            d::GFX11_FORMAT_BC2_UNORM => Some(Bc::Two(false)),
+            d::GFX11_FORMAT_BC2_SRGB => Some(Bc::Two(true)),
+            d::GFX11_FORMAT_BC3_UNORM => Some(Bc::Three(false)),
+            d::GFX11_FORMAT_BC3_SRGB => Some(Bc::Three(true)),
+            d::GFX11_FORMAT_BC4_UNORM => Some(Bc::Four(false)),
+            d::GFX11_FORMAT_BC4_SNORM => Some(Bc::Four(true)),
+            d::GFX11_FORMAT_BC5_UNORM => Some(Bc::Five(false)),
+            d::GFX11_FORMAT_BC5_SNORM => Some(Bc::Five(true)),
+            d::GFX11_FORMAT_BC6_UFLOAT => Some(Bc::Six(false)),
+            d::GFX11_FORMAT_BC6_SFLOAT => Some(Bc::Six(true)),
+            d::GFX11_FORMAT_BC7_UNORM => Some(Bc::Seven(false)),
+            d::GFX11_FORMAT_BC7_SRGB => Some(Bc::Seven(true)),
+            _ => None,
+        };
+        if let Some(bc) = bc {
+            let number = match bc {
+                Bc::Six(_) => Number::Float,
+                Bc::Four(true) | Bc::Five(true) => Number::Snorm,
+                _ => Number::Unorm,
+            };
+            let bc = Some(bc);
+            return Ok(Format {
+                channels: 4,
+                bits: 32,
+                number,
+                bc,
+            });
+        }
         let (channels, bits, number) = match code {
             d::GFX11_FORMAT_8_UNORM => (1, 8, Number::Unorm),
             d::GFX11_FORMAT_8_SNORM => (1, 8, Number::Snorm),
@@ -88,7 +123,13 @@ impl Format {
             channels,
             bits,
             number,
+            bc: None,
         })
+    }
+
+    /// Texels along x and y an element spans.
+    fn block(self) -> u32 {
+        if self.bc.is_some() { 4 } else { 1 }
     }
 
     fn channel_bytes(self) -> usize {
@@ -96,7 +137,10 @@ impl Format {
     }
 
     fn bytes(self) -> usize {
-        self.channels * self.channel_bytes()
+        match self.bc {
+            Some(bc) => bc.bytes(),
+            None => self.channels * self.channel_bytes(),
+        }
     }
 
     fn one(self) -> u32 {
@@ -114,7 +158,13 @@ impl Format {
         ((1u64 << bits) - 1) as f32
     }
 
-    fn decode(self, b: &[u8]) -> [u32; 4] {
+    /// The texel at (x, y) of the element `b`.
+    fn decode(self, b: &[u8], x: u32, y: u32) -> [u32; 4] {
+        if let Some(bc) = self.bc {
+            return bc
+                .texel(b, (x % 4) as usize, (y % 4) as usize)
+                .map(f32::to_bits);
+        }
         let n = self.channel_bytes();
         let mut c = [0, 0, 0, self.one()];
         for (ch, bytes) in c.iter_mut().zip(b.chunks_exact(n)).take(self.channels) {
@@ -236,8 +286,8 @@ impl Tsharp {
             dim,
             bpe: format.bytes() as u32,
             samples,
-            width,
-            height,
+            width: width.div_ceil(format.block()),
+            height: height.div_ceil(format.block()),
             layers: slices,
             levels,
         };
@@ -308,15 +358,19 @@ impl Tsharp {
         self.format.bytes()
     }
 
-    /// The address of texel (x, y) sample `s` of the view's layer `l`; one
-    /// outside the view faults, as what the hardware reads or drops there is
-    /// not modelled.
+    /// The address of the element that holds texel (x, y) sample `s` of the
+    /// view's layer `l`; one outside the view faults, as what the hardware
+    /// reads or drops there is not modelled.
     pub(crate) fn texel(&self, x: u32, y: u32, l: u32, s: u32) -> Result<u64, SimError> {
         let l = if self.array { l } else { 0 };
         let s = if self.samples > 1 { s } else { 0 };
         let within = x < self.width && y < self.height && l < self.layers && s < self.samples;
         let at = within
-            .then(|| self.layout.texel(self.level, self.base_layer + l, x, y, s))
+            .then(|| {
+                let b = self.format.block();
+                self.layout
+                    .texel(self.level, self.base_layer + l, x / b, y / b, s)
+            })
             .flatten();
         at.map(|at| self.va + at).ok_or_else(|| {
             SimError::Fault(format!(
@@ -326,8 +380,14 @@ impl Tsharp {
         })
     }
 
+    /// Where each element of the view lies, layer by layer, row by row.
     fn places(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
-        let (w, h, samples) = (self.width, self.height, self.samples);
+        let b = self.format.block();
+        let (w, h, samples) = (
+            self.width.div_ceil(b),
+            self.height.div_ceil(b),
+            self.samples,
+        );
         let each = (0..self.base_layer + self.layers).flat_map(move |l| {
             (0..h).flat_map(move |y| {
                 (0..w).flat_map(move |x| (0..samples).map(move |s| (x, y, l, s)))
@@ -360,8 +420,9 @@ impl Tsharp {
         texels
     }
 
-    pub(crate) fn load(&self, b: &[u8]) -> [u32; 4] {
-        self.swizzle(self.format.decode(b))
+    /// Texel (x, y) of the element `b` holds.
+    pub(crate) fn load(&self, b: &[u8], x: u32, y: u32) -> [u32; 4] {
+        self.swizzle(self.format.decode(b, x, y))
     }
 
     fn swizzle(&self, c: [u32; 4]) -> [u32; 4] {
@@ -375,6 +436,9 @@ impl Tsharp {
     /// Stores write channel k from component k; a swizzle that moves a
     /// stored channel elsewhere is not modelled.
     pub(crate) fn check_store(&self) -> Result<(), SimError> {
+        if self.format.bc.is_some() {
+            return Err(unsupported("a store to a compressed image".into()));
+        }
         let moved = (0..self.format.channels).any(|k| self.sel[k] != r::SQ_SEL_X + k as u32);
         if moved {
             return Err(unsupported(format!(
@@ -519,11 +583,9 @@ pub(crate) fn sample(
         let mut b = [0u8; 16];
         let b = &mut b[..t.format.bytes()];
         let [ax, ay] = samp.address;
-        fetch(
-            t.texel(ax.texel(x, t.width), ay.texel(y, t.height), l, 0)?,
-            b,
-        )?;
-        Ok(t.format.decode(b))
+        let (x, y) = (ax.texel(x, t.width), ay.texel(y, t.height));
+        fetch(t.texel(x, y, l, 0)?, b)?;
+        Ok(t.format.decode(b, x, y))
     };
     if samp.filter == Filter::Nearest {
         return Ok(t.swizzle(texel(math::floor_f32(u), math::floor_f32(v))?));
