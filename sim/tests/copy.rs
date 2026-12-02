@@ -692,3 +692,174 @@ fn resolve_averages_samples_and_raw_keeps_sample_zero() {
         assert_eq!(&got[at..at + 4], &ms_bytes[s0..s0 + 4]);
     }
 }
+
+#[test]
+fn cube_array_samples_sizes_and_stores() {
+    use std::process::Command;
+
+    let src = r#"
+        #version 450
+        layout(local_size_x = 1) in;
+        layout(set = 0, binding = 0) uniform samplerCubeArray cubes;
+        layout(set = 0, binding = 1, rgba8) uniform imageCubeArray scubes;
+        layout(set = 0, binding = 2) buffer Out { uint out_data[]; };
+        void main() {
+            ivec3 sz = textureSize(cubes, 0);
+            int lvls = textureQueryLevels(cubes);
+            ivec3 ssz = imageSize(scubes);
+            out_data[0] = uint(sz.x); out_data[1] = uint(sz.y); out_data[2] = uint(sz.z);
+            out_data[3] = uint(lvls);
+            out_data[4] = uint(ssz.x); out_data[5] = uint(ssz.y); out_data[6] = uint(ssz.z);
+            vec3 dirs[6] = vec3[](
+                vec3( 1.0,  0.25, -0.25),
+                vec3(-1.0,  0.25,  0.25),
+                vec3( 0.25,  1.0, -0.25),
+                vec3( 0.25, -1.0,  0.25),
+                vec3( 0.25,  0.25,  1.0),
+                vec3(-0.25,  0.25, -1.0)
+            );
+            for (int l = 0; l < 12; l++) {
+                uvec4 t = uvec4(round(textureLod(cubes, vec4(dirs[l % 6], float(l / 6)), 0.0) * 255.0));
+                out_data[8 + l * 4 + 0] = t.r;
+                out_data[8 + l * 4 + 1] = t.g;
+                out_data[8 + l * 4 + 2] = t.b;
+                out_data[8 + l * 4 + 3] = t.a;
+            }
+            uvec4 neg = uvec4(round(textureLod(cubes, vec4(dirs[3], -1.0), 0.0) * 255.0));
+            out_data[56] = neg.r; out_data[57] = neg.g; out_data[58] = neg.b;
+            uvec4 f0 = uvec4(round(textureLod(cubes, vec4(dirs[2], 0.4), 0.0) * 255.0));
+            uvec4 f1 = uvec4(round(textureLod(cubes, vec4(dirs[2], 0.6), 0.0) * 255.0));
+            out_data[60] = f0.r;
+            out_data[61] = f1.r;
+            uvec4 r = uvec4(round(imageLoad(scubes, ivec3(3, 2, 11)) * 255.0));
+            out_data[64] = r.r; out_data[65] = r.g; out_data[66] = r.b;
+            imageStore(scubes, ivec3(1, 2, 7), vec4(123.0/255.0, 45.0/255.0, 67.0/255.0, 1.0));
+        }
+    "#;
+    let tmp = std::env::temp_dir();
+    let glsl = tmp.join(format!("stel_cube_arr_{}.comp", std::process::id()));
+    let spv_path = tmp.join(format!("stel_cube_arr_{}.spv", std::process::id()));
+    std::fs::write(&glsl, src).unwrap();
+    let st = Command::new("glslangValidator")
+        .args(["-V", "--target-env", "vulkan1.2", "-o"])
+        .arg(&spv_path)
+        .arg(&glsl)
+        .output()
+        .unwrap();
+    assert!(
+        st.status.success(),
+        "{}",
+        String::from_utf8_lossy(&st.stderr)
+    );
+    let spv_bytes = std::fs::read(&spv_path).unwrap();
+    std::fs::remove_file(&glsl).unwrap();
+    std::fs::remove_file(&spv_path).unwrap();
+    let spv: Vec<u32> = spv_bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| u32::from_le_bytes(*c))
+        .collect();
+    let layout = PipelineLayoutDesc {
+        sets: vec![SetLayoutDesc {
+            bindings: vec![
+                BindingDesc {
+                    binding: 0,
+                    kind: BindingKind::CombinedImageSampler,
+                    count: 1,
+                },
+                BindingDesc {
+                    binding: 1,
+                    kind: BindingKind::SingleSlot,
+                    count: 1,
+                },
+                BindingDesc {
+                    binding: 2,
+                    kind: BindingKind::SingleSlot,
+                    count: 1,
+                },
+            ],
+        }],
+        push_bytes: 0,
+    };
+    let sh = compile_compute(&spv, "main", &Default::default(), &layout).unwrap();
+
+    let (w, h, layers) = (4u32, 4u32, 12u32);
+    let mut texels = vec![0u8; (w * h * layers * 4) as usize];
+    for l in 0..layers {
+        for y in 0..h {
+            for x in 0..w {
+                let i = ((l * h + y) * w + x) as usize * 4;
+                texels[i] = (l * 16 + 10) as u8;
+                texels[i + 1] = (x * 40 + 20) as u8;
+                texels[i + 2] = (y * 40 + 30) as u8;
+                texels[i + 3] = 255;
+            }
+        }
+    }
+    let img = Img {
+        f: RGBA8_UNORM,
+        w,
+        h,
+        layers,
+        texels,
+    };
+    let samp = Sampler {
+        clamp: [r::SQ_TEX_CLAMP_LAST_TEXEL; 3],
+        max_aniso_ratio: 0,
+        depth_compare: r::SQ_TEX_DEPTH_COMPARE_NEVER,
+        unnormalized: false,
+        cube_wrap: true,
+        trunc_coord: true,
+        filter_mode: r::SQ_IMG_FILTER_MODE_BLEND,
+        mag_filter: r::SQ_TEX_XY_FILTER_POINT,
+        min_filter: r::SQ_TEX_XY_FILTER_POINT,
+        mip_filter: r::SQ_TEX_MIP_FILTER_POINT,
+        min_lod: 0,
+        max_lod: 0,
+        lod_bias: 0,
+        border_color_type: r::SQ_TEX_BORDER_COLOR_TRANS_BLACK,
+        border_color_ptr: 0,
+    };
+    let out = run_compute(
+        &sh,
+        &Dispatch {
+            groups: [1, 1, 1],
+            push: Vec::new(),
+            buffers: vec![Buffer {
+                set: 0,
+                binding: 2,
+                element: 0,
+                data: vec![0u8; 72 * 4],
+            }],
+            images: vec![
+                img.bind_as(0, r::SQ_RSRC_IMG_CUBE, Some(samp)),
+                img.bind_as(1, r::SQ_RSRC_IMG_2D_ARRAY, None),
+            ],
+            max_steps: 100_000,
+        },
+    )
+    .unwrap();
+    let res: Vec<u32> = out.buffers[0]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| u32::from_le_bytes(*c))
+        .collect();
+    assert_eq!(&res[0..7], &[4, 4, 2, 1, 4, 4, 2]);
+    for l in 0..12 {
+        assert_eq!(
+            &res[8 + l * 4..8 + l * 4 + 3],
+            &[(l as u32) * 16 + 10, 100, 70],
+            "face {l}"
+        );
+    }
+    assert_eq!(&res[56..59], &[3 * 16 + 10, 100, 70]);
+    assert_eq!((res[60], res[61]), (2 * 16 + 10, 8 * 16 + 10));
+    assert_eq!(&res[64..67], &[11 * 16 + 10, 140, 110]);
+    let stored_at = img.at(1, 2, 7);
+    assert_eq!(
+        &out.images[1][stored_at..stored_at + 4],
+        &[123, 45, 67, 255]
+    );
+}

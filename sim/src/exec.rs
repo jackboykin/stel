@@ -11,8 +11,8 @@ use alloc::{format, vec};
 use core::cell::Cell;
 
 use stel_compiler::gfx12::decode::{
-    self, DIM_2D, DIM_2D_ARRAY, DIM_2D_MSAA, DIM_2D_MSAA_ARRAY, Dst, EXEC_LO, Inst, NULL, Op, Src,
-    Unit, VCC_LO,
+    self, DIM_2D, DIM_2D_ARRAY, DIM_2D_MSAA, DIM_2D_MSAA_ARRAY, DIM_CUBE, Dst, EXEC_LO, Inst, NULL,
+    Op, Src, Unit, VCC_LO,
 };
 
 use crate::SimError;
@@ -173,10 +173,10 @@ fn check_supported(i: &Inst, pc: usize) -> Result<(), SimError> {
             ("a16", m.a16),
             ("dmask 0", m.dmask == 0),
             (
-                "a dim other than 2d, 2d array, 2d msaa or 2d msaa array",
+                "a dim other than 2d, cube, 2d array, 2d msaa or 2d msaa array",
                 !matches!(
                     m.dim,
-                    DIM_2D | DIM_2D_ARRAY | DIM_2D_MSAA | DIM_2D_MSAA_ARRAY
+                    DIM_2D | DIM_CUBE | DIM_2D_ARRAY | DIM_2D_MSAA | DIM_2D_MSAA_ARRAY
                 ),
             ),
         ];
@@ -825,7 +825,7 @@ impl Wave {
         }
         let coords = match g.dim {
             DIM_2D => 2,
-            DIM_2D_ARRAY | DIM_2D_MSAA => 3,
+            DIM_CUBE | DIM_2D_ARRAY | DIM_2D_MSAA => 3,
             _ => 4,
         };
         let enabled = || (0..4).filter(move |c| g.dmask >> c & 1 != 0);

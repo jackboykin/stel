@@ -166,6 +166,7 @@ pub(crate) struct Tsharp {
     samples: u32,
     /// coordinate, whatever the instruction's dimension.
     array: bool,
+    cube: bool,
     base_layer: u32,
     layers: u32,
     sel: [u32; 4],
@@ -175,12 +176,13 @@ impl Tsharp {
     pub(crate) fn parse(w: [u32; 8]) -> Result<Tsharp, SimError> {
         let uav3d = field(w[5], d::SQ_IMG_RSRC_WORD5_UAV3D) != 0;
         let kind = field(w[3], d::SQ_IMG_RSRC_WORD3_TYPE);
-        let (array, msaa) = match kind {
-            r::SQ_RSRC_IMG_2D => (false, false),
-            r::SQ_RSRC_IMG_2D_ARRAY => (true, false),
-            r::SQ_RSRC_IMG_2D_MSAA => (false, true),
-            r::SQ_RSRC_IMG_2D_MSAA_ARRAY => (true, true),
-            r::SQ_RSRC_IMG_3D if uav3d => (true, false),
+        let (array, msaa, cube) = match kind {
+            r::SQ_RSRC_IMG_2D => (false, false, false),
+            r::SQ_RSRC_IMG_2D_ARRAY => (true, false, false),
+            r::SQ_RSRC_IMG_CUBE => (true, false, true),
+            r::SQ_RSRC_IMG_2D_MSAA => (false, true, false),
+            r::SQ_RSRC_IMG_2D_MSAA_ARRAY => (true, true, false),
+            r::SQ_RSRC_IMG_3D if uav3d => (true, false, false),
             t => return Err(unsupported(format!("image type {t}"))),
         };
         let (level, levels, samples) = if msaa {
@@ -217,6 +219,9 @@ impl Tsharp {
                 })?,
             false => 1,
         };
+        if cube && (layers == 0 || layers % 6 != 0) {
+            return Err(unsupported(format!("a cube view of {layers} layers")));
+        }
         // A 3d surface's chain runs until its depth too is one slice. The
         // view names its level's slices, not the surface's depth; a surface
         // whose level holds that many is at least that many times two to
@@ -271,6 +276,7 @@ impl Tsharp {
             height: (height >> level).max(1),
             samples,
             array,
+            cube,
             base_layer,
             layers,
             sel,
@@ -483,12 +489,23 @@ pub(crate) fn sample(
     [s, tc, a]: [f32; 3],
     mut fetch: impl FnMut(u64, &mut [u8]) -> Result<(), SimError>,
 ) -> Result<[u32; 4], SimError> {
-    if samp.trunc && t.array && math::fract_f32(a) != 0.0 {
+    if samp.trunc && t.array && !t.cube && math::fract_f32(a) != 0.0 {
         return Err(unsupported(format!(
             "layer {a} under coordinate truncation, which some cards truncate"
         )));
     }
-    let l = math::round_ties_even_f32(a).clamp(0.0, (t.layers - 1) as f32) as u32;
+    let (s, tc, l) = if t.cube {
+        let id = math::round_ties_even_f32(a).max(0.0) as u32;
+        let face = id & 7;
+        if face >= 6 {
+            return Err(SimError::Fault(format!("cube face {face} out of range")));
+        }
+        let cube = (id >> 3).min(t.layers / 6 - 1);
+        (s - 1.0, tc - 1.0, cube * 6 + face)
+    } else {
+        let l = math::round_ties_even_f32(a).clamp(0.0, (t.layers - 1) as f32) as u32;
+        (s, tc, l)
+    };
     let (u, v) = match samp.unnormalized {
         true => (s, tc),
         false => (s * t.width as f32, tc * t.height as f32),
