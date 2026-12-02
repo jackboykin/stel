@@ -29,7 +29,7 @@ pub fn lower_pixel(
     let mut uses_frag_coord = false;
     let mut uses_front_facing = false;
     let mut uses_view_index = false;
-    let mut ps_inputs: Vec<(u8, u32, usize, InterpMode)> = Vec::new();
+    let mut ps_inputs: Vec<(u8, u32, usize, InterpMode, At)> = Vec::new();
     // (loc, index, gid, comps)
     let mut ps_outputs: Vec<(u8, u8, u32, usize)> = Vec::new();
     let mut depth_gid: Option<u32> = None;
@@ -68,7 +68,14 @@ pub fn lower_pixel(
                     } else {
                         InterpMode::Smooth
                     };
-                    ps_inputs.push((loc as u8, gid, comps, mode));
+                    let at = if dec.is_some_and(|d| d.sample) {
+                        At::Sample
+                    } else if dec.is_some_and(|d| d.centroid) {
+                        At::Centroid
+                    } else {
+                        At::Center
+                    };
+                    ps_inputs.push((loc as u8, gid, comps, mode, at));
                 }
             }
             spv::STORAGE_OUTPUT => {
@@ -88,7 +95,7 @@ pub fn lower_pixel(
             _ => {}
         }
     }
-    ps_inputs.sort_by_key(|&(loc, _, _, _)| loc);
+    ps_inputs.sort_by_key(|i| i.0);
     ps_outputs.sort_by_key(|&(loc, idx, _, _)| (loc, idx));
 
     let mut can_discard = false;
@@ -163,37 +170,26 @@ pub fn lower_pixel(
         count: sgprs.next,
     };
 
-    let needs_linear = ps_inputs
+    // Each set of barycentric weights an input interpolates by, as its
+    // `SPI_PS_INPUT_ENA` bit. The card hangs on a pixel shader given no set,
+    // and a fragment's w comes only with a perspective set
+    // (`radv_compute_spi_ps_input`).
+    let mut spi_ps_input_ena = ps_inputs
         .iter()
-        .any(|&(_, _, _, m)| m == InterpMode::NoPerspective);
-    // The card hangs on a pixel shader given no set of barycentric weights,
-    // and a fragment's w comes only with the perspective set
-    // (`radv_shader.c`, `radv_compute_spi_ps_input`). So that set is taken
-    // by a smooth input, by a read of the fragment's coordinate, and by any
-    // shader the linear set does not already serve.
-    let needs_persp = uses_frag_coord
-        || !needs_linear
-        || ps_inputs
-            .iter()
-            .any(|&(_, _, _, m)| m == InterpMode::Smooth);
-    let mut spi_ps_input_ena = 0u32;
-    let mut next_vgpr = 0u8;
-    let persp_ij = if needs_persp {
+        .filter_map(|i| barycentrics(i.3, i.4))
+        .fold(0u32, |m, bit| m | 1 << bit);
+    if (uses_frag_coord && spi_ps_input_ena & PERSP == 0) || spi_ps_input_ena == 0 {
         spi_ps_input_ena |= d::SPI_PS_INPUT_ENA_PERSP_CENTER_ENA.1;
-        let v = next_vgpr;
-        next_vgpr += 2;
-        Some((v, v + 1))
-    } else {
-        None
-    };
-    let linear_ij = if needs_linear {
-        spi_ps_input_ena |= d::SPI_PS_INPUT_ENA_LINEAR_CENTER_ENA.1;
-        let v = next_vgpr;
-        next_vgpr += 2;
-        Some((v, v + 1))
-    } else {
-        None
-    };
+    }
+    // The rasterizer fills the vgprs in the order of their enable bits.
+    let mut next_vgpr = 0u8;
+    let mut ij = [None; 7];
+    for (bit, set) in ij.iter_mut().enumerate() {
+        if spi_ps_input_ena & 1 << bit != 0 {
+            *set = Some((next_vgpr, next_vgpr + 1));
+            next_vgpr += 2;
+        }
+    }
     let frag_coord_vgprs = if uses_frag_coord {
         spi_ps_input_ena |= d::SPI_PS_INPUT_ENA_POS_X_FLOAT_ENA.1
             | d::SPI_PS_INPUT_ENA_POS_Y_FLOAT_ENA.1
@@ -251,8 +247,7 @@ pub fn lower_pixel(
         depth_gid,
         depth_vgpr,
         EntryVgprs {
-            persp_ij,
-            linear_ij,
+            ij,
             frag_coord: frag_coord_vgprs,
             front_face: front_face_vgpr,
         },
@@ -260,7 +255,7 @@ pub fn lower_pixel(
 
     let inputs = ps_inputs
         .iter()
-        .map(|&(location, _, _, mode)| PsInput { location, mode })
+        .map(|&(location, _, _, mode, _)| PsInput { location, mode })
         .collect();
 
     Ok(LoweredPixel {
@@ -278,11 +273,36 @@ pub fn lower_pixel(
     })
 }
 
+/// Where in the pixel an input is interpolated, in the order of the
+/// hardware's barycentric sets.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum At {
+    Sample,
+    Center,
+    Centroid,
+}
+
+/// The perspective sets' `SPI_PS_INPUT_ENA` bits.
+const PERSP: u32 = d::SPI_PS_INPUT_ENA_PERSP_SAMPLE_ENA.1
+    | d::SPI_PS_INPUT_ENA_PERSP_CENTER_ENA.1
+    | d::SPI_PS_INPUT_ENA_PERSP_CENTROID_ENA.1;
+
+/// The `SPI_PS_INPUT_ENA` bit of the barycentric set an input of `mode`
+/// interpolates by at `at`; none for a flat input.
+fn barycentrics(mode: InterpMode, at: At) -> Option<u32> {
+    let sample = match mode {
+        InterpMode::Flat => return None,
+        InterpMode::Smooth => d::SPI_PS_INPUT_ENA_PERSP_SAMPLE_ENA.0,
+        InterpMode::NoPerspective => d::SPI_PS_INPUT_ENA_LINEAR_SAMPLE_ENA.0,
+    };
+    Some(sample + at as u32)
+}
+
 /// The vgprs the rasterizer fills before a pixel shader's first instruction,
 /// each present when its `SPI_PS_INPUT_ENA` bits are set.
 struct EntryVgprs {
-    persp_ij: Option<(u8, u8)>,
-    linear_ij: Option<(u8, u8)>,
+    /// Each set of barycentric weights, by its `SPI_PS_INPUT_ENA` bit.
+    ij: [Option<(u8, u8)>; 7],
     frag_coord: Option<[u8; 4]>,
     front_face: Option<u8>,
 }
@@ -291,15 +311,14 @@ impl LowerCtx<'_> {
     fn lower_pixel_entry(
         &mut self,
         ud: &PixelUserData,
-        ps_inputs: &[(u8, u32, usize, InterpMode)],
+        ps_inputs: &[(u8, u32, usize, InterpMode, At)],
         ps_outputs: &[(u8, u8, u32, usize)],
         depth_gid: Option<u32>,
         depth_vgpr: u8,
         vgprs: EntryVgprs,
     ) -> Result<(), CompileError> {
         let EntryVgprs {
-            persp_ij,
-            linear_ij,
+            ij,
             frag_coord,
             front_face,
         } = vgprs;
@@ -325,17 +344,13 @@ impl LowerCtx<'_> {
             None
         };
 
-        let persp_vals = persp_ij.map(|(vi, vj)| {
-            (
-                self.func.emit(entry, ValInfo::V1, Op::SysVgpr(vi)),
-                self.func.emit(entry, ValInfo::V1, Op::SysVgpr(vj)),
-            )
-        });
-        let linear_vals = linear_ij.map(|(vi, vj)| {
-            (
-                self.func.emit(entry, ValInfo::V1, Op::SysVgpr(vi)),
-                self.func.emit(entry, ValInfo::V1, Op::SysVgpr(vj)),
-            )
+        let ij = ij.map(|set| {
+            set.map(|(vi, vj)| {
+                (
+                    self.func.emit(entry, ValInfo::V1, Op::SysVgpr(vi)),
+                    self.func.emit(entry, ValInfo::V1, Op::SysVgpr(vj)),
+                )
+            })
         });
         if let Some([vx, vy, vz, vw]) = frag_coord {
             self.ps_frag_coord = Some([
@@ -358,46 +373,25 @@ impl LowerCtx<'_> {
         }
         if let Some(pm) = prim_mask {
             self.func.emit_void(entry, Op::SetM0(pm));
-            for (attr_idx, &(_loc, gid, comps, mode)) in ps_inputs.iter().enumerate() {
+            for (attr_idx, &(_loc, gid, comps, mode, at)) in ps_inputs.iter().enumerate() {
+                let weights = barycentrics(mode, at)
+                    .map(|bit| {
+                        ij[bit as usize].ok_or_else(|| {
+                            CompileError::new("internal: PS input without its barycentrics")
+                        })
+                    })
+                    .transpose()?;
                 let mut vals = Vec::with_capacity(comps);
                 for chan in 0..comps {
-                    let v = match mode {
-                        InterpMode::Flat => self.func.emit(
-                            entry,
-                            ValInfo::V1,
-                            Op::LdsParamLoad {
-                                attr: attr_idx as u8,
-                                chan: chan as u8,
-                            },
-                        ),
-                        InterpMode::Smooth => {
-                            let (i, j) = persp_vals.ok_or_else(|| {
-                                CompileError::new("internal: smooth PS input without persp_ij")
-                            })?;
-                            let p = self.func.emit(
-                                entry,
-                                ValInfo::V1,
-                                Op::LdsParamRaw {
-                                    attr: attr_idx as u8,
-                                    chan: chan as u8,
-                                },
-                            );
-                            let t = self.func.emit(entry, ValInfo::V1, Op::VInterpP10 { p, i });
-                            self.func
-                                .emit(entry, ValInfo::V1, Op::VInterpP2 { p, j, acc: t })
-                        }
-                        InterpMode::NoPerspective => {
-                            let (i, j) = linear_vals.ok_or_else(|| {
-                                CompileError::new("internal: nopersp PS input without linear_ij")
-                            })?;
-                            let p = self.func.emit(
-                                entry,
-                                ValInfo::V1,
-                                Op::LdsParamRaw {
-                                    attr: attr_idx as u8,
-                                    chan: chan as u8,
-                                },
-                            );
+                    let (attr, chan) = (attr_idx as u8, chan as u8);
+                    let v = match weights {
+                        None => self
+                            .func
+                            .emit(entry, ValInfo::V1, Op::LdsParamLoad { attr, chan }),
+                        Some((i, j)) => {
+                            let p =
+                                self.func
+                                    .emit(entry, ValInfo::V1, Op::LdsParamRaw { attr, chan });
                             let t = self.func.emit(entry, ValInfo::V1, Op::VInterpP10 { p, i });
                             self.func
                                 .emit(entry, ValInfo::V1, Op::VInterpP2 { p, j, acc: t })

@@ -74,9 +74,9 @@
       "DEC",
       [
         "Block", "BufferBlock", "ArrayStride", "BuiltIn", "Location", "Component", "Index",
-        "Flat", "NoPerspective", "DescriptorSet", "Binding", "Offset", "NonWritable",
-        "NonReadable", "Coherent", "MatrixStride", "RowMajor", "SpecId", "XfbBuffer", "XfbStride",
-        "Stream"
+        "Flat", "NoPerspective", "Centroid", "Sample", "DescriptorSet", "Binding", "Offset",
+        "NonWritable", "NonReadable", "Coherent", "MatrixStride", "RowMajor", "SpecId",
+        "XfbBuffer", "XfbStride", "Stream"
       ]
     ],
     [

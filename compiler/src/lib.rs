@@ -780,11 +780,15 @@ mod tests {
 
     /// The card hangs on a pixel shader given no barycentric weights, and a
     /// fragment's w comes with the perspective ones: every shader takes a
-    /// set, the perspective one unless the linear one alone serves it.
+    /// set, a perspective one unless linear ones alone serve it. Each input
+    /// takes the set of where it is interpolated.
     #[test]
     fn a_pixel_shader_takes_a_set_of_barycentric_weights() {
         const PERSP: u32 = 0x2;
+        const PERSP_SAMPLE: u32 = 0x1;
+        const PERSP_CENTROID: u32 = 0x4;
         const LINEAR: u32 = 0x20;
+        const LINEAR_CENTROID: u32 = 0x40;
         let weights = |inputs: &str, color: &str| {
             let glsl = format!(
                 "#version 450\n{inputs}\n\
@@ -807,6 +811,13 @@ mod tests {
         assert_eq!(weights("", "vec4(gl_FrontFacing ? 1.0 : 0.0)"), PERSP);
         assert_eq!(weights(flat, "v"), LINEAR);
         assert_eq!(weights(flat, "v + gl_FragCoord"), PERSP | LINEAR);
+        let centroid = "layout(location = 0) centroid in vec4 v;";
+        assert_eq!(weights(centroid, "v + gl_FragCoord"), PERSP_CENTROID);
+        let sample = "layout(location = 0) sample in vec4 v;";
+        assert_eq!(weights(sample, "v"), PERSP_SAMPLE);
+        let both = "layout(location = 0) noperspective centroid in vec4 v;\n\
+                    layout(location = 1) in vec4 w;";
+        assert_eq!(weights(both, "v + w"), PERSP | LINEAR_CENTROID);
     }
 
     #[test]
