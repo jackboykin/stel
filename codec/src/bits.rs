@@ -35,6 +35,20 @@ impl<'a> Bits<'a> {
     pub(crate) fn flag(&mut self) -> Result<bool, Error> {
         Ok(self.f(1)? != 0)
     }
+
+    /// Takes the next `n` bytes when byte-aligned.
+    pub(crate) fn take_bytes(&mut self, n: usize) -> Result<&'a [u8], Error> {
+        let start = self.at / 8;
+        let end = start
+            .checked_add(n)
+            .ok_or(Error::Invalid("the stream ends inside a syntax element"))?;
+        let slice = self
+            .data
+            .get(start..end)
+            .ok_or(Error::Invalid("the stream ends inside a syntax element"))?;
+        self.at = end * 8;
+        Ok(slice)
+    }
 }
 
 #[cfg(test)]

@@ -1,8 +1,12 @@
-//! 5.3: a unit and its header.
+//! 5.3: a unit and its header, plus 5.6, 5.7, 5.9.1, 5.10, and 5.11.1.
+
+use alloc::vec::Vec;
 
 use super::super::Error;
 use super::super::bits::Bits;
 use super::Decoder;
+use super::frame::{FrameHeader, uncompressed_header};
+use super::metadata::{MetadataOutcome, metadata_obu};
 use super::sequence::sequence_header_obu;
 
 const OBU_SEQUENCE_HEADER: u32 = 1;
@@ -110,7 +114,12 @@ impl Decoder {
             }
         }
 
+        let (temporal_id, spatial_id) = match &header.extension {
+            Some(ext) => (ext.temporal_id, ext.spatial_id),
+            None => (0, 0),
+        };
         let mut bits = Bits::new(payload);
+        let mut check_trailing = true;
         match obu_type {
             OBU_SEQUENCE_HEADER => {
                 let sequence = sequence_header_obu(&mut bits)?;
@@ -123,22 +132,177 @@ impl Decoder {
                     .operating_point_idc;
                 self.sequence = Some(sequence);
             }
-            OBU_TEMPORAL_DELIMITER => {}
-            OBU_FRAME_HEADER | OBU_REDUNDANT_FRAME_HEADER => {
-                return Err(Error::Refused("5.9: frame_header_obu"));
+            OBU_TEMPORAL_DELIMITER => {
+                self.seen_frame_header = false;
             }
-            OBU_TILE_GROUP => return Err(Error::Refused("5.11: tile_group_obu")),
-            OBU_METADATA => return Err(Error::Refused("5.8: metadata_obu")),
-            OBU_FRAME => return Err(Error::Refused("5.10: frame_obu")),
+            OBU_FRAME_HEADER => {
+                if self.seen_frame_header {
+                    return Err(Error::Invalid(
+                        "6.8.1: OBU_FRAME_HEADER while SeenFrameHeader is 1",
+                    ));
+                }
+                self.frame_header_obu(&mut bits, payload, temporal_id, spatial_id, false)?;
+            }
+            OBU_REDUNDANT_FRAME_HEADER => {
+                if !self.seen_frame_header {
+                    return Err(Error::Invalid(
+                        "6.8.1: OBU_REDUNDANT_FRAME_HEADER while SeenFrameHeader is 0",
+                    ));
+                }
+                if payload != self.frame_header_bytes.as_slice() {
+                    return Err(Error::Invalid(
+                        "6.8.1: OBU_REDUNDANT_FRAME_HEADER differs from frame header",
+                    ));
+                }
+                check_trailing = false;
+            }
+            OBU_TILE_GROUP => {
+                self.tile_group_obu(&mut bits, obu_size, false)?;
+                check_trailing = false;
+            }
+            OBU_METADATA => {
+                if matches!(metadata_obu(&mut bits)?, MetadataOutcome::Ignored) {
+                    check_trailing = false;
+                }
+            }
+            OBU_FRAME => {
+                if self.seen_frame_header {
+                    return Err(Error::Invalid(
+                        "6.8.1: OBU_FRAME while SeenFrameHeader is 1",
+                    ));
+                }
+                self.frame_obu(&mut bits, payload, obu_size, temporal_id, spatial_id)?;
+                check_trailing = false;
+            }
             OBU_TILE_LIST => return Err(Error::Refused("5.12: tile_list_obu")),
-            OBU_PADDING => return Err(Error::Refused("5.7: padding_obu")),
+            OBU_PADDING => {
+                check_trailing = false;
+            }
             // 6.2.2: reserved units are ignored.
             _ => return Ok(taken),
         }
-        if obu_size > 0 {
+        if check_trailing && obu_size > 0 {
             let payload_bits = bits.position();
             trailing_bits(&mut bits, obu_size * 8 - payload_bits)?;
         }
         Ok(taken)
+    }
+
+    /// 5.9.1
+    fn frame_header_obu(
+        &mut self,
+        bits: &mut Bits,
+        payload: &[u8],
+        temporal_id: u32,
+        spatial_id: u32,
+        is_obu_frame: bool,
+    ) -> Result<(), Error> {
+        let sequence = self
+            .sequence
+            .as_ref()
+            .ok_or(Error::Invalid("6.8.1: frame header before sequence header"))?;
+        self.seen_frame_header = true;
+        let header = uncompressed_header(
+            bits,
+            sequence,
+            &mut self.refs,
+            temporal_id,
+            spatial_id,
+            is_obu_frame,
+        )?;
+        match header {
+            FrameHeader::ShowExisting(_) => {
+                self.frame_header = Some(header);
+                self.seen_frame_header = false;
+                Err(Error::Refused("7.4: decode_frame_wrapup"))
+            }
+            FrameHeader::Coded(_) => {
+                self.tile_num = 0;
+                self.frame_header_bytes = payload.to_vec();
+                self.frame_header = Some(header);
+                Ok(())
+            }
+        }
+    }
+
+    /// 5.10
+    fn frame_obu(
+        &mut self,
+        bits: &mut Bits,
+        payload: &[u8],
+        sz: usize,
+        temporal_id: u32,
+        spatial_id: u32,
+    ) -> Result<(), Error> {
+        let start_bit_pos = bits.position();
+        self.frame_header_obu(bits, payload, temporal_id, spatial_id, true)?;
+        bits.byte_alignment()?;
+        let header_bytes = (bits.position() - start_bit_pos) / 8;
+        let remaining = sz
+            .checked_sub(header_bytes)
+            .ok_or(Error::Invalid("5.10: frame header runs past OBU"))?;
+        self.tile_group_obu(bits, remaining, true)
+    }
+
+    /// 5.11.1
+    fn tile_group_obu(
+        &mut self,
+        bits: &mut Bits,
+        mut sz: usize,
+        is_obu_frame: bool,
+    ) -> Result<(), Error> {
+        if !self.seen_frame_header {
+            return Err(Error::Invalid("6.10.1: tile group without frame header"));
+        }
+        let Some(FrameHeader::Coded(header)) = &self.frame_header else {
+            return Err(Error::Invalid("6.10.1: tile group without coded frame"));
+        };
+        let tile_info = &header.tile_info;
+        let num_tiles = tile_info.tile_cols * tile_info.tile_rows;
+        let start_bit_pos = bits.position();
+        let tile_start_and_end_present = num_tiles > 1 && bits.flag()?;
+        if is_obu_frame && tile_start_and_end_present {
+            return Err(Error::Invalid(
+                "6.10.1: tile_start_and_end_present_flag is 1 in OBU_FRAME",
+            ));
+        }
+        let (tg_start, tg_end) = if num_tiles == 1 || !tile_start_and_end_present {
+            (0, num_tiles - 1)
+        } else {
+            let tile_bits = tile_info.tile_cols_log2 + tile_info.tile_rows_log2;
+            (bits.f(tile_bits)? as usize, bits.f(tile_bits)? as usize)
+        };
+        if tg_start != self.tile_num {
+            return Err(Error::Invalid("6.10.1: tg_start does not match TileNum"));
+        }
+        if tg_end < tg_start || tg_end >= num_tiles {
+            return Err(Error::Invalid("6.10.1: tg_end is out of range"));
+        }
+        bits.byte_alignment()?;
+        let header_bytes = (bits.position() - start_bit_pos) / 8;
+        sz = sz
+            .checked_sub(header_bytes)
+            .ok_or(Error::Invalid("5.11.1: tile group header runs past OBU"))?;
+
+        let mut tile_slices = Vec::with_capacity(tg_end - tg_start + 1);
+        for tile_num in tg_start..=tg_end {
+            let last_tile = tile_num == tg_end;
+            let tile_size = if last_tile {
+                sz
+            } else {
+                let tile_size = bits.le(tile_info.tile_size_bytes)? as usize + 1;
+                let need = tile_size
+                    .checked_add(tile_info.tile_size_bytes)
+                    .ok_or(Error::Invalid("5.11.1: tile size overflows"))?;
+                sz = sz
+                    .checked_sub(need)
+                    .ok_or(Error::Invalid("5.11.1: tile size runs past tile group"))?;
+                tile_size
+            };
+            tile_slices.push(bits.take_bytes(tile_size)?);
+        }
+        self.tile_num = tg_end + 1;
+        let _ = tile_slices;
+        Err(Error::Refused("5.11.2: decode_tile"))
     }
 }

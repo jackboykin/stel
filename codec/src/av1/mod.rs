@@ -4,11 +4,19 @@
 //! name.
 
 mod descriptor;
+mod frame;
+mod metadata;
 mod obu;
 mod sequence;
 
 use alloc::vec::Vec;
 
+use frame::ReferenceStore;
+pub use frame::{
+    CdefParams, CodedFrameHeader, DeltaLfParams, DeltaQParams, FilmGrainParams, FrameHeader,
+    LoopFilterParams, LoopRestorationParams, QuantizationParams, SegmentationParams,
+    ShowExistingFrame, TileInfo,
+};
 pub use sequence::{
     ColorConfig, DecoderModelInfo, FrameIdNumbers, OperatingParametersInfo, OperatingPoint,
     SequenceHeader, TimingInfo,
@@ -21,6 +29,11 @@ pub struct Decoder {
     /// `OperatingPointIdc`.
     operating_point_idc: u16,
     sequence: Option<SequenceHeader>,
+    refs: ReferenceStore,
+    seen_frame_header: bool,
+    frame_header: Option<FrameHeader>,
+    frame_header_bytes: Vec<u8>,
+    tile_num: usize,
 }
 
 impl Decoder {
@@ -30,12 +43,22 @@ impl Decoder {
             operating_point,
             operating_point_idc: 0,
             sequence: None,
+            refs: ReferenceStore::default(),
+            seen_frame_header: false,
+            frame_header: None,
+            frame_header_bytes: Vec::new(),
+            tile_num: 0,
         }
     }
 
     /// The sequence header in force.
     pub fn sequence(&self) -> Option<&SequenceHeader> {
         self.sequence.as_ref()
+    }
+
+    /// The frame header in force.
+    pub fn frame_header(&self) -> Option<&FrameHeader> {
+        self.frame_header.as_ref()
     }
 
     /// Decodes one temporal unit in the low overhead format (5.2) and gives

@@ -17,6 +17,16 @@ impl Bits<'_> {
         Ok(self.f(leading_zeros)? + (1 << leading_zeros) - 1)
     }
 
+    /// 4.10.4
+    pub(super) fn le(&mut self, n: usize) -> Result<u32, Error> {
+        let mut t = 0u32;
+        for i in 0..n {
+            let byte = self.f(8)?;
+            t |= byte << (i * 8);
+        }
+        Ok(t)
+    }
+
     /// 4.10.5
     pub(super) fn leb128(&mut self) -> Result<u32, Error> {
         let mut value = 0u64;
@@ -30,6 +40,44 @@ impl Bits<'_> {
         }
         Err(Error::Invalid("4.10.5: leb128 runs past 8 bytes"))
     }
+
+    /// 4.10.6
+    pub(super) fn su(&mut self, n: u32) -> Result<i32, Error> {
+        let value = self.f(n)? as i32;
+        let sign_mask = 1i32 << (n - 1);
+        if value & sign_mask != 0 {
+            Ok(value - 2 * sign_mask)
+        } else {
+            Ok(value)
+        }
+    }
+
+    /// 4.10.7
+    pub(super) fn ns(&mut self, n: u32) -> Result<u32, Error> {
+        let w = floor_log2(n) + 1;
+        let m = (1u32 << w) - n;
+        let v = self.f(w - 1)?;
+        if v < m {
+            return Ok(v);
+        }
+        let extra_bit = self.f(1)?;
+        Ok((v << 1) - m + extra_bit)
+    }
+
+    /// 5.3.5
+    pub(super) fn byte_alignment(&mut self) -> Result<(), Error> {
+        while self.position() & 7 != 0 {
+            if self.flag()? {
+                return Err(Error::Invalid("6.2.5: zero_bit is 1"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// 4.7
+pub(super) fn floor_log2(x: u32) -> u32 {
+    31 - x.leading_zeros()
 }
 
 #[cfg(test)]
@@ -62,5 +110,24 @@ mod tests {
             Bits::new(&[0x80; 9]).leb128(),
             Err(Error::Invalid(_))
         ));
+    }
+
+    /// 4.10.7's example table for `ns(5)`.
+    #[test]
+    fn ns_matches_spec_example() {
+        assert_eq!(Bits::new(&[0b0000_0000]).ns(5), Ok(0));
+        assert_eq!(Bits::new(&[0b0100_0000]).ns(5), Ok(1));
+        assert_eq!(Bits::new(&[0b1000_0000]).ns(5), Ok(2));
+        assert_eq!(Bits::new(&[0b1100_0000]).ns(5), Ok(3));
+        assert_eq!(Bits::new(&[0b1110_0000]).ns(5), Ok(4));
+        assert_eq!(Bits::new(&[]).ns(1), Ok(0));
+    }
+
+    #[test]
+    fn su_and_le() {
+        assert_eq!(Bits::new(&[0b111_11110]).su(7), Ok(-1));
+        assert_eq!(Bits::new(&[0b100_00000]).su(7), Ok(-64));
+        assert_eq!(Bits::new(&[0b011_11110]).su(7), Ok(63));
+        assert_eq!(Bits::new(&[0x34, 0x12]).le(2), Ok(0x1234));
     }
 }
