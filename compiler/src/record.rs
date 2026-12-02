@@ -213,11 +213,15 @@ pub struct PixelUserData {
     pub sets: [Option<u8>; MAX_SETS],
     pub push: PushLoc,
     pub view_index: Option<u8>,
+    /// The samples one invocation shades, as a mask at sample 0
+    /// (`ac_get_ps_iter_mask`).
+    pub iter_mask: Option<u8>,
     pub count: u8,
 }
 
 /// Compiled GFX12 wave32 pixel shader body; places outputs in `v[4*slot..4*slot+4]`
-/// (and optional `FragDepth` in `v[depth_vgpr]`) and jumps via `s_setpc_b64` to a
+/// (and optional `FragDepth` in `v[z_vgpr]`, `SampleMask` in `v[z_vgpr + 1]`)
+/// and jumps via `s_setpc_b64` to a
 /// format-keyed [`PixelTail`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PixelShader {
@@ -232,7 +236,8 @@ pub struct PixelShader {
     /// True if location 0 index 1 (dual-source blend second output) is written at `v[4..8]`.
     pub dual_src_written: bool,
     pub writes_depth: bool,
-    pub depth_vgpr: u8,
+    pub writes_mask: bool,
+    pub z_vgpr: u8,
     /// True if `OpKill` / `OpDemoteToHelperInvocation` is present (`DB_SHADER_CONTROL.KILL_ENABLE`).
     pub can_discard: bool,
     pub early_fragment_tests: bool,
@@ -251,7 +256,14 @@ pub struct PixelTailKey {
     pub written_mask: u8,
     pub dual_src: bool,
     pub writes_depth: bool,
-    pub depth_vgpr: u8,
+    pub writes_mask: bool,
+    pub z_vgpr: u8,
+    /// The target has one sample: a cleared bit 0 of the mask kills the
+    /// fragment, and the mask is not exported.
+    pub mask_kills: bool,
+    /// Alpha to coverage reads the alpha of the first target from `MRTZ`,
+    /// as the card does whenever `MRTZ` is exported.
+    pub mrtz_alpha: bool,
     /// Bitmasks of MRTs whose target format is 8-bit or 10-bit integer (clamped before packing).
     pub int8_mask: u8,
     pub int10_mask: u8,

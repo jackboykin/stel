@@ -139,6 +139,12 @@ impl Default for Multisample {
 impl Multisample {
     /// The invocations per fragment: at least the fraction asked of its
     /// samples, as a power of two the card iterates by.
+    /// The samples one invocation shades, from sample 0: every `n`th of
+    /// them for `n` invocations (`ac_get_ps_iter_mask`).
+    fn iter_mask(&self) -> u32 {
+        0xff / ((1 << self.invocations()) - 1)
+    }
+
     fn invocations(&self) -> u32 {
         let samples = self.samples.max(1);
         let least = (self.min_sample_shading * samples as f32).ceil() as u32;
@@ -418,16 +424,15 @@ fn emit_shaders_and_draw(
         set(p, ips, r::SPI_PS_INPUT_CNTL_0.after(i as u32), &[cntl])?;
     }
 
-    let z_fmt = if ps.writes_depth {
-        e::SPI_SHADER_32_R
-    } else {
-        e::SPI_SHADER_ZERO
-    };
     set(
         p,
         ips,
         r::SPI_SHADER_Z_FORMAT,
-        &[field_set(0, r::SPI_SHADER_Z_FORMAT_Z_EXPORT_FORMAT, z_fmt)],
+        &[field_set(
+            0,
+            r::SPI_SHADER_Z_FORMAT_Z_EXPORT_FORMAT,
+            res.export.z_format,
+        )],
     )?;
     set(p, ips, r::SPI_SHADER_COL_FORMAT, &[res.export.col_format])?;
     set(p, ips, r::CB_SHADER_MASK, &[res.export.cb_shader_mask])?;
@@ -460,10 +465,16 @@ fn emit_shaders_and_draw(
         r::DB_SHADER_CONTROL_Z_EXPORT_ENABLE,
         ps.writes_depth as u32,
     );
+    let tail = &res.export.tail_key;
+    db_shader = field_set(
+        db_shader,
+        r::DB_SHADER_CONTROL_MASK_EXPORT_ENABLE,
+        (ps.writes_mask && !tail.mask_kills) as u32,
+    );
     db_shader = field_set(
         db_shader,
         r::DB_SHADER_CONTROL_KILL_ENABLE,
-        ps.can_discard as u32,
+        (ps.can_discard || tail.mask_kills) as u32,
     );
     db_shader = field_set(db_shader, r::DB_SHADER_CONTROL_Z_ORDER, z_order);
     db_shader = field_set(
@@ -498,6 +509,7 @@ fn emit_shaders_and_draw(
     user.set_sets(p, ips, &ud.sets, st)?;
     user.set_push(p, ips, ud.push, st, res.ps_push_va)?;
     user.set(p, ips, ud.view_index, &[res.view])?;
+    user.set(p, ips, ud.iter_mask, &[st.draw.multisample.iter_mask()])?;
 
     match draw {
         Draw::Direct {

@@ -822,7 +822,8 @@
         ["SPI_PS_INPUT_ENA", "POS_Z_FLOAT_ENA"],
         ["SPI_PS_INPUT_ENA", "POS_W_FLOAT_ENA"],
         ["SPI_PS_INPUT_ENA", "FRONT_FACE_ENA"],
-        ["SPI_PS_INPUT_ENA", "ANCILLARY_ENA"]
+        ["SPI_PS_INPUT_ENA", "ANCILLARY_ENA"],
+        ["SPI_PS_INPUT_ENA", "SAMPLE_COVERAGE_ENA"]
       ]
     }
   ]

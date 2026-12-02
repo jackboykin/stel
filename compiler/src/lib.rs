@@ -849,6 +849,40 @@ mod tests {
         assert!(ps("layout(location = 0) sample in vec4 v;", "v").per_sample);
     }
 
+    /// A sample mask read takes the coverage, the sample and the samples an
+    /// invocation shades; a written one goes to `MRTZ` after depth.
+    #[test]
+    fn a_pixel_shader_reads_and_writes_its_sample_mask() {
+        let spv = compile_glsl_stage(
+            "frag",
+            "#version 450\n\
+             layout(location = 0) out vec4 color;\n\
+             void main() { color = vec4(1.0); gl_SampleMask[0] = gl_SampleMaskIn[0] & 5; }\n",
+        );
+        let ps = compile_pixel(&spv, "main", &Spec::default(), &PipelineLayoutDesc::default()).unwrap();
+        assert!(ps.user_data.iter_mask.is_some());
+        assert!(ps.writes_mask && !ps.writes_depth);
+        // Ancillary and coverage.
+        assert_eq!(ps.spi_ps_input_ena & 0x6000, 0x6000);
+        let key = PixelTailKey {
+            written_mask: 1,
+            writes_mask: true,
+            z_vgpr: ps.z_vgpr,
+            mrtz_alpha: true,
+            ..Default::default()
+        };
+        let tail = compile_pixel_tail(&key).unwrap();
+        let dis = disassemble_gfx12(&tail.code[..tail.exec_size / 4]);
+        assert!(dis.contains("export mrtz, off, off, v5, v3"), "{dis}");
+        let kill = compile_pixel_tail(&PixelTailKey {
+            mask_kills: true,
+            ..key
+        })
+        .unwrap();
+        let dis = disassemble_gfx12(&kill.code[..kill.exec_size / 4]);
+        assert!(dis.contains("exec_lo"), "{dis}");
+    }
+
     /// An input attachment is read at the fragment's pixel, in the layer of
     /// its view, single sampled or by a sample the shader names.
     #[test]

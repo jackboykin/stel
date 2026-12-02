@@ -514,6 +514,7 @@ pub const SPI_PS_INPUT_CNTL_0_FLAT_SHADE: Field = Field::extracted(10, 0x0000040
 pub const DB_SHADER_CONTROL_Z_EXPORT_ENABLE: Field = Field::extracted(0, 0x00000001);
 pub const DB_SHADER_CONTROL_Z_ORDER: Field = Field::extracted(4, 0x00000030);
 pub const DB_SHADER_CONTROL_KILL_ENABLE: Field = Field::extracted(6, 0x00000040);
+pub const DB_SHADER_CONTROL_MASK_EXPORT_ENABLE: Field = Field::extracted(8, 0x00000100);
 pub const DB_SHADER_CONTROL_DEPTH_BEFORE_SHADER: Field = Field::extracted(12, 0x00001000);
 pub const DB_SHADER_CONTROL_EXEC_ON_HIER_FAIL: Field = Field::extracted(9, 0x00000200);
 pub const DB_SHADER_CONTROL_EXEC_ON_NOOP: Field = Field::extracted(10, 0x00000400);

@@ -34,7 +34,9 @@ pub fn lower_pixel(
     let mut ps_inputs: Vec<(u8, u32, usize, InterpMode, At)> = Vec::new();
     // (loc, index, gid, comps)
     let mut ps_outputs: Vec<(u8, u8, u32, usize)> = Vec::new();
-    let mut depth_gid: Option<u32> = None;
+    let mut uses_sample_mask = false;
+    // What `MRTZ` takes from the shader: its depth, then its sample mask.
+    let mut z_gids: [Option<u32>; 2] = [None; 2];
 
     for gvar in spv.globals.iter().flatten() {
         let gid = gvar.id;
@@ -61,6 +63,7 @@ pub fn lower_pixel(
                         spv::BUILTIN_FRONTFACING => uses_front_facing = true,
                         spv::BUILTIN_SAMPLEID => uses_sample_id = true,
                         spv::BUILTIN_SAMPLEPOSITION => uses_sample_position = true,
+                        spv::BUILTIN_SAMPLEMASK => uses_sample_mask = true,
                         spv::BUILTIN_VIEWINDEX => uses_view_index = true,
                         _ => {}
                     }
@@ -89,8 +92,11 @@ pub fn lower_pixel(
                 }
             }
             spv::STORAGE_OUTPUT => {
-                if dec.and_then(|d| d.builtin) == Some(spv::BUILTIN_FRAGDEPTH) {
-                    depth_gid = Some(gid);
+                let builtin = dec.and_then(|d| d.builtin);
+                if builtin == Some(spv::BUILTIN_FRAGDEPTH) {
+                    z_gids[0] = Some(gid);
+                } else if builtin == Some(spv::BUILTIN_SAMPLEMASK) {
+                    z_gids[1] = Some(gid);
                 } else if let Some(loc) = dec.and_then(|d| d.location) {
                     let index = dec.and_then(|d| d.index).unwrap_or(0);
                     if loc >= MAX_COLOR_TARGETS as u32 || index > 1 || (index == 1 && loc != 0) {
@@ -177,11 +183,13 @@ pub fn lower_pixel(
         "SPI_SHADER_USER_DATA_PS",
     )?;
     let view_index = uses_view_index.then(|| sgprs.take(1));
+    let iter_mask = uses_sample_mask.then(|| sgprs.take(1));
     let ud = PixelUserData {
         epilog_pc,
         sets,
         push,
         view_index,
+        iter_mask,
         count: sgprs.next,
     };
 
@@ -224,8 +232,16 @@ pub fn lower_pixel(
     } else {
         None
     };
-    let ancillary_vgpr = if uses_sample_id {
+    let ancillary_vgpr = if uses_sample_id || uses_sample_mask {
         spi_ps_input_ena |= d::SPI_PS_INPUT_ENA_ANCILLARY_ENA.1;
+        let v = next_vgpr;
+        next_vgpr += 1;
+        Some(v)
+    } else {
+        None
+    };
+    let coverage_vgpr = if uses_sample_mask {
+        spi_ps_input_ena |= d::SPI_PS_INPUT_ENA_SAMPLE_COVERAGE_ENA.1;
         let v = next_vgpr;
         next_vgpr += 1;
         Some(v)
@@ -245,8 +261,9 @@ pub fn lower_pixel(
             max_color_slot = max_color_slot.max(loc as usize + 1);
         }
     }
-    let writes_depth = depth_gid.is_some();
-    let depth_vgpr = (max_color_slot * 4) as u8;
+    let writes_depth = z_gids[0].is_some();
+    let writes_mask = z_gids[1].is_some();
+    let z_vgpr = (max_color_slot * 4) as u8;
 
     // +1 for hardware prim_mask SGPR
     let min_sgprs = ud.count as u32 + 1;
@@ -267,13 +284,14 @@ pub fn lower_pixel(
         &ud,
         &ps_inputs,
         &ps_outputs,
-        depth_gid,
-        depth_vgpr,
+        z_gids,
+        z_vgpr,
         EntryVgprs {
             ij,
             frag_coord: frag_coord_vgprs,
             front_face: front_face_vgpr,
             ancillary: ancillary_vgpr,
+            coverage: coverage_vgpr,
         },
     )?;
 
@@ -290,7 +308,8 @@ pub fn lower_pixel(
         outputs_written,
         dual_src_written,
         writes_depth,
-        depth_vgpr,
+        writes_mask,
+        z_vgpr,
         can_discard,
         early_fragment_tests,
         writes_memory,
@@ -342,6 +361,7 @@ struct EntryVgprs {
     frag_coord: Option<[u8; 4]>,
     front_face: Option<u8>,
     ancillary: Option<u8>,
+    coverage: Option<u8>,
 }
 
 impl LowerCtx<'_> {
@@ -350,8 +370,8 @@ impl LowerCtx<'_> {
         ud: &PixelUserData,
         ps_inputs: &[(u8, u32, usize, InterpMode, At)],
         ps_outputs: &[(u8, u8, u32, usize)],
-        depth_gid: Option<u32>,
-        depth_vgpr: u8,
+        z_gids: [Option<u32>; 2],
+        z_vgpr: u8,
         vgprs: EntryVgprs,
     ) -> Result<(), CompileError> {
         let EntryVgprs {
@@ -359,6 +379,7 @@ impl LowerCtx<'_> {
             frag_coord,
             front_face,
             ancillary,
+            coverage,
         } = vgprs;
         let entry = self.func.new_block();
         self.entry_blk = entry;
@@ -404,6 +425,13 @@ impl LowerCtx<'_> {
         if let Some(va) = ancillary {
             self.ps_ancillary = Some(self.func.emit(entry, ValInfo::V1, Op::SysVgpr(va)));
         }
+        if let Some(vc) = coverage {
+            self.ps_coverage = Some(self.func.emit(entry, ValInfo::V1, Op::SysVgpr(vc)));
+        }
+        self.ps_iter_mask = ud.iter_mask.map(|s| {
+            self.func
+                .emit(entry, ValInfo::S1, Op::UserSgpr { idx: s, width: 1 })
+        });
 
         self.register_common_globals()?;
 
@@ -462,14 +490,16 @@ impl LowerCtx<'_> {
             );
             color_slots.push((slot_idx, local, comps));
         }
-        let depth_slot = if let Some(dgid) = depth_gid {
-            let local = self.alloc_local_var(entry, Bank::Vgpr, 1, Some(0));
-            let pointee = match self.spv.global(dgid).and_then(|g| self.spv.ty(g.ptr_ty)) {
+        // A mask the shader never writes keeps every sample.
+        let z_slots = [(z_gids[0], 0), (z_gids[1], u32::MAX)].map(|(gid, init)| {
+            let gid = gid?;
+            let local = self.alloc_local_var(entry, Bank::Vgpr, 1, Some(init));
+            let pointee = match self.spv.global(gid).and_then(|g| self.spv.ty(g.ptr_ty)) {
                 Some(SpvType::Pointer { pointee, .. }) => *pointee,
                 _ => 0,
             };
             self.set_val(
-                dgid,
+                gid,
                 LoweredVal::Ptr(Ptr::LocalVar {
                     slot: local,
                     base: 0,
@@ -477,9 +507,7 @@ impl LowerCtx<'_> {
                 }),
             );
             Some(local)
-        } else {
-            None
-        };
+        });
 
         self.declare_vars(entry)?;
 
@@ -501,10 +529,12 @@ impl LowerCtx<'_> {
                 tail_outputs.push((mrt_slot * 4 + c as u8, v));
             }
         }
-        if let Some(dslot) = depth_slot {
-            let dv = self.read_var(exit, dslot, 0);
-            let dv = self.ensure_vgpr(exit, dv);
-            tail_outputs.push((depth_vgpr, dv));
+        for (at, slot) in (z_vgpr..).zip(z_slots) {
+            if let Some(slot) = slot {
+                let v = self.read_var(exit, slot, 0);
+                let v = self.ensure_vgpr(exit, v);
+                tail_outputs.push((at, v));
+            }
         }
         self.func.blocks[exit.0].term = Term::TailJump {
             pc: epilog_pc,

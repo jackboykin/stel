@@ -3,6 +3,7 @@ use alloc::vec::Vec;
 
 use crate::gfx12::encode::{
     Asm, EXP_DUAL_SRC_BLEND0, EXP_DUAL_SRC_BLEND1, EXP_MRT0, EXP_MRTZ, Sdst, Src, Vop3Mods,
+    WAIT_ALU_VA_VCC_0,
 };
 use crate::gfx12::isa_defs as d;
 use crate::record::{CompileError, ExportFormat, MAX_COLOR_TARGETS, PixelTail, PixelTailKey};
@@ -10,14 +11,16 @@ use crate::record::{CompileError, ExportFormat, MAX_COLOR_TARGETS, PixelTail, Pi
 /// Compile a format-matched GFX12 pixel export tail (`aco_select_ps_epilog.cpp` rules).
 ///
 /// Expects colour slot `i` in `v[4*i .. 4*i+4]` (dual-source second source in
-/// `v[4..8]`) and optional `FragDepth` in `v[key.depth_vgpr]`.
+/// `v[4..8]`), optional `FragDepth` in `v[key.z_vgpr]` and `SampleMask` in
+/// `v[key.z_vgpr + 1]`.
 pub fn emit_pixel_tail(key: &PixelTailKey) -> Result<PixelTail, CompileError> {
     let mut asm = Asm::new();
-    let mut max_vgpr = 1u32;
-
-    if key.writes_depth {
-        max_vgpr = max_vgpr.max(key.depth_vgpr as u32 + 1);
-    }
+    let z_end = key.z_vgpr + if key.writes_mask { 2 } else { 1 };
+    let mut max_vgpr = if key.writes_depth || key.writes_mask {
+        z_end as u32
+    } else {
+        1
+    };
 
     struct PackedMrt {
         target: u8,
@@ -179,12 +182,7 @@ pub fn emit_pixel_tail(key: &PixelTailKey) -> Result<PixelTail, CompileError> {
             // (`p_dual_src_export_gfx11`). So each pair swaps the first
             // source's odd lane with the second's even one.
             const NEIGHBOUR: u8 = 0b10_11_00_01;
-            let free = if key.writes_depth {
-                key.depth_vgpr + 1
-            } else {
-                0
-            }
-            .max(8);
+            let free = z_end.max(8);
             let n = m0.count_ones() as usize;
             max_vgpr = max_vgpr.max(free as u32 + n as u32);
             let mut firsts = [0u8; 4];
@@ -233,12 +231,44 @@ pub fn emit_pixel_tail(key: &PixelTailKey) -> Result<PixelTail, CompileError> {
         }
     }
 
-    if key.writes_depth {
-        let done = mrts.is_empty();
-        asm.exp(EXP_MRTZ, [key.depth_vgpr, 0, 0, 0], 0x1, done, false);
+    // One sample takes no mask: a cleared bit 0 kills the fragment
+    // (`lower_1bit_sample_mask_to_discard`).
+    let mask = key.z_vgpr + 1;
+    if key.writes_mask && key.mask_kills {
+        let bit = max_vgpr as u8;
+        max_vgpr += 1;
+        asm.vop2(d::OP_V_AND_B32, bit, Src::imm_u32(1), mask);
+        asm.vop3(
+            d::OP_V_CMP_NE_U32,
+            Sdst::VccLo.enc() as u8,
+            Src::Vgpr(bit),
+            Src::imm_u32(0),
+            Src::imm_u32(0),
+            Vop3Mods::default(),
+        );
+        asm.sopp(d::OP_S_WAIT_ALU, WAIT_ALU_VA_VCC_0);
+        asm.sop2(d::OP_S_AND_B32, Sdst::ExecLo, Src::ExecLo, Src::VccLo);
     }
 
-    if mrts.is_empty() && !key.writes_depth {
+    // `MRTZ` is (depth, stencil, sample mask, alpha of the first target), all
+    // 32-bit (`ac_get_spi_shader_z_format`).
+    let z = [
+        key.writes_depth.then_some(key.z_vgpr),
+        None,
+        (key.writes_mask && !key.mask_kills).then_some(mask),
+        (key.mrtz_alpha && key.written_mask & 1 != 0).then_some(3),
+    ];
+    let exports_z = z.iter().any(Option::is_some);
+    if exports_z {
+        let channels = z
+            .iter()
+            .enumerate()
+            .fold(0, |m, (c, v)| m | (v.is_some() as u8) << c);
+        let done = mrts.is_empty();
+        asm.exp(EXP_MRTZ, z.map(|v| v.unwrap_or(0)), channels, done, false);
+    }
+
+    if mrts.is_empty() && !exports_z {
         // GFX11+ null export: `exp mrt0 off, off, off, off done`.
         asm.exp(EXP_MRT0, [0, 0, 0, 0], 0x0, true, false);
     } else {

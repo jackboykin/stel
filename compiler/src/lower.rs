@@ -138,7 +138,8 @@ pub struct LoweredPixel {
     pub outputs_written: u8,
     pub dual_src_written: bool,
     pub writes_depth: bool,
-    pub depth_vgpr: u8,
+    pub writes_mask: bool,
+    pub z_vgpr: u8,
     pub can_discard: bool,
     pub early_fragment_tests: bool,
     pub writes_memory: bool,
@@ -369,6 +370,8 @@ struct LowerCtx<'a> {
     ps_frag_coord: Option<[Val; 4]>,
     ps_front_face: Option<Val>,
     ps_ancillary: Option<Val>,
+    ps_coverage: Option<Val>,
+    ps_iter_mask: Option<Val>,
     view_index: Option<Val>,
     /// The pixel stage runs in whole quads (`ExecWqm` at entry), so quad
     /// neighbours' values exist for implicit derivatives.
@@ -434,6 +437,8 @@ impl<'a> LowerCtx<'a> {
             ps_frag_coord: None,
             ps_front_face: None,
             ps_ancillary: None,
+            ps_coverage: None,
+            ps_iter_mask: None,
             view_index: None,
             whole_quads: false,
             local_vars: Vec::new(),

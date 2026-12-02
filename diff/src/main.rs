@@ -97,7 +97,7 @@ fn tails(args: &[String]) -> Result<u32, String> {
                 written_mask: if both { 3 } else { 1 },
                 int8_mask: int8,
                 writes_depth: depth,
-                depth_vgpr: 8,
+                z_vgpr: 8,
                 ..Default::default()
             };
             key.formats[0] = f;

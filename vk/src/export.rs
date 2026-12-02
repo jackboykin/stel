@@ -3,7 +3,7 @@ use stel_core::gc::v12_0_cb::{ColorTarget, TARGETS};
 use stel_core::gc::{v12_0_cb_defs as e, v12_0_regs as r};
 
 use super::blend::Blend;
-use super::draw::Rendering;
+use super::draw::{Multisample, Rendering};
 
 /// Format-matched pixel export state computed from the active render targets,
 /// blend state, and pixel shader record (`ac_choose_spi_color_formats` +
@@ -12,6 +12,7 @@ use super::draw::Rendering;
 pub(crate) struct PixelExportState {
     pub tail_key: PixelTailKey,
     pub col_format: u32,
+    pub z_format: u32,
     pub cb_shader_mask: u32,
     pub sx_ps_downconvert: u32,
     pub sx_blend_opt_epsilon: u32,
@@ -143,9 +144,10 @@ fn compact_spi_col_format(raw: u32) -> u32 {
 pub(crate) fn build_pixel_export_state(
     rendering: &Rendering,
     blend: &Blend,
-    alpha_to_coverage: bool,
+    ms: &Multisample,
     ps: &PixelShader,
 ) -> PixelExportState {
+    let alpha_to_coverage = ms.alpha_to_coverage;
     let dual_src_target =
         rendering.colors[0].filter(|_| blend.dual_source() && ps.dual_src_written);
     let mut formats = [ExportFormat::Zero; TARGETS];
@@ -216,8 +218,21 @@ pub(crate) fn build_pixel_export_state(
         sx_blend_opt_epsilon |= epsilon << (i * 4);
     }
 
+    // `MRTZ` carries depth, the sample mask unless one sample turns it into
+    // a kill, and then the first target's alpha for alpha to coverage.
+    let mask_kills = ps.writes_mask && ms.samples <= 1;
+    let mask_exported = ps.writes_mask && !mask_kills;
+    let mrtz_alpha = alpha_to_coverage && (ps.writes_depth || mask_exported);
+    let z_format = if mask_exported || mrtz_alpha {
+        e::SPI_SHADER_32_ABGR
+    } else if ps.writes_depth {
+        e::SPI_SHADER_32_R
+    } else {
+        e::SPI_SHADER_ZERO
+    };
+
     let mut col_format = compact_spi_col_format(raw_col_format);
-    if col_format == 0 && !ps.writes_depth {
+    if col_format == 0 && z_format == e::SPI_SHADER_ZERO {
         col_format = e::SPI_SHADER_32_R;
     }
     if sx_ps_downconvert == 0 {
@@ -229,7 +244,10 @@ pub(crate) fn build_pixel_export_state(
         written_mask: ps.outputs_written,
         dual_src: dual_src_target.is_some(),
         writes_depth: ps.writes_depth,
-        depth_vgpr: ps.depth_vgpr,
+        writes_mask: ps.writes_mask,
+        mask_kills,
+        mrtz_alpha,
+        z_vgpr: ps.z_vgpr,
         int8_mask,
         int10_mask: 0,
     };
@@ -237,6 +255,7 @@ pub(crate) fn build_pixel_export_state(
     PixelExportState {
         tail_key,
         col_format,
+        z_format,
         cb_shader_mask,
         sx_ps_downconvert,
         sx_blend_opt_epsilon,

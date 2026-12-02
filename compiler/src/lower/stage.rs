@@ -667,6 +667,35 @@ impl LowerCtx<'_> {
                     },
                 )))
             }
+            // The coverage is the whole pixel's; an invocation covers the
+            // samples of its iteration, from its own on
+            // (`ac_nir_lower_sample_mask_in`).
+            spv::BUILTIN_SAMPLEMASK => {
+                let (Some(coverage), Some(ancillary), Some(iter)) =
+                    (self.ps_coverage, self.ps_ancillary, self.ps_iter_mask)
+                else {
+                    return Err(CompileError::new(
+                        "SampleMask read outside a fragment shader",
+                    ));
+                };
+                let sample = self.func.emit(
+                    blk,
+                    ValInfo::V1,
+                    Op::BfeU32 {
+                        src: ancillary,
+                        offset: 8,
+                        width: 4,
+                    },
+                );
+                let own = self.bin(blk, ValInfo::V1, BinOp::Shl, iter, sample);
+                Ok(LoweredVal::Scalar(self.bin(
+                    blk,
+                    ValInfo::V1,
+                    BinOp::And,
+                    coverage,
+                    own,
+                )))
+            }
             spv::BUILTIN_SAMPLEPOSITION => {
                 let fc = self.ps_frag_coord.ok_or_else(|| {
                     CompileError::new("SamplePosition used outside fragment shader")
