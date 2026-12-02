@@ -189,6 +189,14 @@ pub(crate) fn image_view(
     let level_count = count(range.levelCount, levels, range.baseMipLevel);
     let layer_count = count(range.layerCount, layers, range.baseArrayLayer);
     let linear_pitch = plane.custom_pitch();
+    // A compressed image viewed in an uncompressed format is seen as its
+    // blocks (`VK_IMAGE_CREATE_BLOCK_TEXEL_VIEW_COMPATIBLE_BIT`, and the
+    // driver's copies).
+    let blocks = f.block != img.format.block;
+    let (width, height) = match blocks {
+        true => (s.width, s.height),
+        false => (img.width, img.height),
+    };
     // A 3d view reads every slice (radv: the image's depth, or for storage
     // the level's, addressed as layers).
     let slices = |storage: bool| {
@@ -213,8 +221,8 @@ pub(crate) fn image_view(
             swizzle: compose(&f, &info.components),
             border_swizzle: rsrc::border_swizzle(f.swizzle),
             dim: dim(s.dim, info.viewType, layers, s.samples, storage),
-            width: img.width,
-            height: img.height,
+            width,
+            height,
             samples: s.samples,
             levels,
             base_level: range.baseMipLevel,
@@ -222,6 +230,7 @@ pub(crate) fn image_view(
             base_layer,
             last_layer,
             uav3d: storage && s.dim == Dim::D3,
+            no_edge_clamp: blocks && levels > 1,
             pitch: linear_pitch,
         })
     };
@@ -487,9 +496,10 @@ pub(crate) unsafe extern "system" fn destroy_ycbcr_conversion(
 mod tests {
     use super::*;
     use crate::vk_defs::{
-        VK_COMPONENT_SWIZZLE_IDENTITY, VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_D32_SFLOAT,
-        VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_VIEW_TYPE_1D_ARRAY,
-        VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_VIEW_TYPE_3D,
+        VK_COMPONENT_SWIZZLE_IDENTITY, VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_BC1_RGBA_UNORM_BLOCK,
+        VK_FORMAT_D32_SFLOAT, VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_R8G8B8A8_UNORM,
+        VK_FORMAT_R32G32_UINT, VK_IMAGE_VIEW_TYPE_1D_ARRAY, VK_IMAGE_VIEW_TYPE_2D,
+        VK_IMAGE_VIEW_TYPE_3D,
     };
 
     /// A view's mapping picks from the format's swizzle: bgra8 stores r, g,
@@ -658,10 +668,58 @@ mod tests {
             base_layer: 1,
             last_layer: 1,
             uav3d: false,
+            no_edge_clamp: false,
             pitch: None,
         };
         assert_eq!(v.sampled, rsrc::image(&expect));
         assert_ne!(unorm.img, f.img, "the view's format, not the image's");
+    }
+
+    /// A compressed image is seen as texels in its own format and as
+    /// blocks in an uncompressed one, whose levels then halve rounding up.
+    #[test]
+    fn a_compressed_image_is_viewed_as_texels_or_blocks() {
+        use stel_core::gc::v12_0_rsrc_defs as dr;
+        use stel_core::gc::v12_0_surface::{Surface, layout};
+        use stel_core::platform::field_get;
+        let f = format(VK_FORMAT_BC1_RGBA_UNORM_BLOCK).unwrap();
+        let img = Image {
+            vk_format: VK_FORMAT_BC1_RGBA_UNORM_BLOCK,
+            format: f,
+            depth: None,
+            stencil: None,
+            width: 1001,
+            height: 701,
+            bytes: 0,
+            layout: layout(Surface {
+                tiling: Tiling::Swizzle64K2d,
+                dim: Dim::D2,
+                bpe: 8,
+                samples: 1,
+                width: 251,
+                height: 176,
+                layers: 1,
+                levels: 10,
+            })
+            .unwrap(),
+            va: 0x12_3456_0000,
+        };
+        // SAFETY: plain data.
+        let mut info: VkImageViewCreateInfo = unsafe { core::mem::zeroed() };
+        info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        info.subresourceRange.levelCount = 1;
+        info.subresourceRange.layerCount = 1;
+        let mut seen = |format| {
+            info.format = format;
+            let d = image_view(&img, &info).unwrap().sampled;
+            let width = field_get(d[1], dr::SQ_IMG_RSRC_WORD1_WIDTH_LO)
+                | field_get(d[2], dr::SQ_IMG_RSRC_WORD2_WIDTH_HI) << 2;
+            let height = field_get(d[2], dr::SQ_IMG_RSRC_WORD2_HEIGHT);
+            let round_up = field_get(d[3], dr::SQ_IMG_RSRC_WORD3_NO_EDGE_CLAMP);
+            (width + 1, height + 1, round_up)
+        };
+        assert_eq!(seen(VK_FORMAT_BC1_RGBA_UNORM_BLOCK), (1001, 701, 0));
+        assert_eq!(seen(VK_FORMAT_R32G32_UINT), (251, 176, 1));
     }
     /// Slots go out in order, one given back goes out again before a new
     /// one, and the table's 4096 are all there are.

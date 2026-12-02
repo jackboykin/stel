@@ -35,6 +35,7 @@ pub const SQ_IMG_RSRC_WORD3_DST_SEL_Z: Field = Field::extracted(6, 0x000001c0);
 pub const SQ_IMG_RSRC_WORD3_DST_SEL_W: Field = Field::extracted(9, 0x00000e00);
 pub const SQ_IMG_RSRC_WORD3_LAST_LEVEL: Field = Field::extracted(15, 0x000f8000);
 pub const SQ_IMG_RSRC_WORD3_SW_MODE: Field = Field::extracted(20, 0x01f00000);
+pub const SQ_IMG_RSRC_WORD3_NO_EDGE_CLAMP: Field = Field::extracted(12, 0x00001000);
 pub const SQ_IMG_RSRC_WORD3_BC_SWIZZLE: Field = Field::extracted(25, 0x0e000000);
 pub const SQ_IMG_RSRC_WORD3_TYPE: Field = Field::extracted(28, 0xf0000000);
 pub const SQ_IMG_RSRC_WORD4_DEPTH: Field = Field::extracted(0, 0x00003fff);

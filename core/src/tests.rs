@@ -1427,6 +1427,7 @@ fn image_descriptors_match_mesas_gfx12_rule() {
         base_layer: 1,
         last_layer: 2,
         uav3d: false,
+        no_edge_clamp: false,
         pitch: None,
     };
     assert_eq!(

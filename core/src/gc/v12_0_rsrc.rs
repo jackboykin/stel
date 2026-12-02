@@ -176,6 +176,11 @@ pub struct ImageView {
     /// A 3d storage view: its slices are addressed as layers of the level
     /// (`UAV3D`, which radv sets as its array pitch).
     pub uav3d: bool,
+    /// Levels halve the base level's size rounding up, as the surface lays
+    /// them out (`NO_EDGE_CLAMP`): a view in an uncompressed format of a
+    /// compressed surface of many levels, whose last block of a row or
+    /// column halving rounded down would leave out.
+    pub no_edge_clamp: bool,
     /// Row pitch in texels when the layout gives a linear surface one of its
     /// own (one level, one layer); the hardware derives it otherwise.
     pub pitch: Option<u32>,
@@ -211,6 +216,11 @@ pub fn image(v: &ImageView) -> [u32; SQ_IMG_RSRC_DWORDS] {
         Tiling::Linear => ADDR3_LINEAR,
         Tiling::Swizzle64K2d => ADDR3_64KB_2D,
     };
+    w3 = field_set(
+        w3,
+        d::SQ_IMG_RSRC_WORD3_NO_EDGE_CLAMP,
+        v.no_edge_clamp as u32,
+    );
     w3 = field_set(w3, d::SQ_IMG_RSRC_WORD3_LAST_LEVEL, last_level);
     w3 = field_set(w3, d::SQ_IMG_RSRC_WORD3_SW_MODE, sw_mode);
     w3 = field_set(w3, d::SQ_IMG_RSRC_WORD3_BC_SWIZZLE, v.border_swizzle);

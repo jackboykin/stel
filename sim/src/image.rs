@@ -264,6 +264,10 @@ impl Tsharp {
         {
             return Err(unsupported(format!("image swizzle selector {s}")));
         }
+        let level_of = |n: u32| match field(w[3], d::SQ_IMG_RSRC_WORD3_NO_EDGE_CLAMP) {
+            0 => (n >> level).max(1),
+            _ => n.div_ceil(1 << level),
+        };
         Ok(Tsharp {
             va: (u64::from(w[0]) << 8)
                 | (u64::from(field(w[1], d::SQ_IMG_RSRC_WORD1_BASE_ADDRESS_HI)) << 40),
@@ -272,8 +276,8 @@ impl Tsharp {
             level,
             shown: (field(w[3], d::SQ_IMG_RSRC_WORD3_LAST_LEVEL) + 1).saturating_sub(level),
             deep: kind == r::SQ_RSRC_IMG_3D,
-            width: (width >> level).max(1),
-            height: (height >> level).max(1),
+            width: level_of(width),
+            height: level_of(height),
             samples,
             array,
             cube,

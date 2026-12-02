@@ -115,6 +115,7 @@
         ["SQ_IMG_RSRC_WORD3", "DST_SEL_W"],
         ["SQ_IMG_RSRC_WORD3", "LAST_LEVEL"],
         ["SQ_IMG_RSRC_WORD3", "SW_MODE"],
+        ["SQ_IMG_RSRC_WORD3", "NO_EDGE_CLAMP"],
         ["SQ_IMG_RSRC_WORD3", "BC_SWIZZLE"],
         ["SQ_IMG_RSRC_WORD3", "TYPE"],
         ["SQ_IMG_RSRC_WORD4", "DEPTH"],

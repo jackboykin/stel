@@ -106,6 +106,7 @@ impl Img {
             base_layer: 0,
             last_layer: self.layers - 1,
             uav3d: dim == r::SQ_RSRC_IMG_3D,
+            no_edge_clamp: false,
             pitch: None,
         };
         Image {
@@ -633,6 +634,7 @@ fn resolve_averages_samples_and_raw_keeps_sample_zero() {
             base_layer: 0,
             last_layer: layers - 1,
             uav3d: false,
+            no_edge_clamp: false,
             pitch: None,
         },
         sampler: None,
