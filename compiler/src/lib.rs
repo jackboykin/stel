@@ -849,6 +849,51 @@ mod tests {
         assert!(ps("layout(location = 0) sample in vec4 v;", "v").per_sample);
     }
 
+    /// An input interpolated again at its centroid takes the centroid
+    /// weights; at a sample or an offset, the center's moved across the quad.
+    #[test]
+    fn a_pixel_input_is_interpolated_again() {
+        const PERSP_CENTER: u32 = 1 << 1;
+        const PERSP_CENTROID: u32 = 1 << 2;
+        let spv = compile_glsl_stage(
+            "frag",
+            "#version 450\n\
+             layout(location = 0) in vec4 v;\n\
+             layout(location = 1) flat in int f;\n\
+             layout(location = 0) out vec4 color;\n\
+             void main() {\n\
+                 color = interpolateAtCentroid(v) + interpolateAtSample(v, f)\n\
+                     + interpolateAtOffset(v, vec2(0.25));\n\
+             }\n",
+        );
+        let ps = compile_pixel(
+            &spv,
+            "main",
+            &Spec::default(),
+            &PipelineLayoutDesc::default(),
+        )
+        .unwrap();
+        let both = PERSP_CENTER | PERSP_CENTROID;
+        assert_eq!(ps.spi_ps_input_ena & both, both);
+        assert!(ps.user_data.sample_locs.is_some());
+        // The sample's word of locations is picked between two sgprs by a
+        // lane mask, which must stay scalar.
+        let dis = disassemble_gfx12(&ps.code[..ps.exec_size / 4]);
+        let pick = dis
+            .lines()
+            .find(|l| l.contains("v_cndmask_b32"))
+            .expect(&dis);
+        let mask = pick
+            .split("//")
+            .next()
+            .unwrap()
+            .trim()
+            .rsplit(", ")
+            .next()
+            .unwrap();
+        assert!(mask.starts_with('s') || mask.starts_with("vcc"), "{dis}");
+    }
+
     /// A sample mask read takes the coverage, the sample and the samples an
     /// invocation shades; a written one goes to `MRTZ` after depth.
     #[test]
@@ -859,7 +904,13 @@ mod tests {
              layout(location = 0) out vec4 color;\n\
              void main() { color = vec4(1.0); gl_SampleMask[0] = gl_SampleMaskIn[0] & 5; }\n",
         );
-        let ps = compile_pixel(&spv, "main", &Spec::default(), &PipelineLayoutDesc::default()).unwrap();
+        let ps = compile_pixel(
+            &spv,
+            "main",
+            &Spec::default(),
+            &PipelineLayoutDesc::default(),
+        )
+        .unwrap();
         assert!(ps.user_data.iter_mask.is_some());
         assert!(ps.writes_mask && !ps.writes_depth);
         // Ancillary and coverage.

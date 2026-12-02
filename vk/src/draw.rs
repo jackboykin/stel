@@ -509,7 +509,9 @@ fn emit_shaders_and_draw(
     user.set_sets(p, ips, &ud.sets, st)?;
     user.set_push(p, ips, ud.push, st, res.ps_push_va)?;
     user.set(p, ips, ud.view_index, &[res.view])?;
-    user.set(p, ips, ud.iter_mask, &[st.draw.multisample.iter_mask()])?;
+    let ms = &st.draw.multisample;
+    user.set(p, ips, ud.iter_mask, &[ms.iter_mask()])?;
+    user.set(p, ips, ud.sample_locs, &sample_locs(ms.samples.max(1)))?;
 
     match draw {
         Draw::Direct {
@@ -665,6 +667,20 @@ const fn pack_locs(locs: [(i8, i8); 4]) -> u32 {
     v
 }
 
+/// Vulkan's standard sample locations, four samples a word, as a pixel's
+/// `PA_SC_AA_SAMPLE_LOCS_PIXEL_*_0` and `_1` hold them.
+fn sample_locs(samples: u32) -> [u32; 2] {
+    match samples {
+        2 => [pack_locs([(4, 4), (-4, -4), (0, 0), (0, 0)]); 2],
+        4 => [pack_locs([(-2, -6), (6, -2), (-6, 2), (2, 6)]); 2],
+        8 => [
+            pack_locs([(1, -3), (-1, 3), (5, 1), (-3, -5)]),
+            pack_locs([(-5, 5), (-7, -1), (3, 7), (7, -7)]),
+        ],
+        _ => [0; 2],
+    }
+}
+
 /// Default Vulkan sample locations and centroid priorities, as
 /// `radv_emit_default_sample_locations` emits them on gfx12.
 fn emit_sample_locations(p: &mut Pm4Builder, ips: &IpTable, samples: u32) -> Result<(), Error> {
@@ -674,24 +690,18 @@ fn emit_sample_locations(p: &mut Pm4Builder, ips: &IpTable, samples: u32) -> Res
         8 => 0x7654_3210_7654_3210,
         _ => 0,
     };
+    let [w0, w1] = sample_locs(samples);
     if samples == 8 {
-        let w0 = pack_locs([(1, -3), (-1, 3), (5, 1), (-3, -5)]);
-        let w1 = pack_locs([(-5, 5), (-7, -1), (3, 7), (7, -7)]);
         let seq = [w0, w1, 0, 0, w0, w1, 0, 0, w0, w1, 0, 0, w0, w1];
         set(p, ips, r::PA_SC_AA_SAMPLE_LOCS_PIXEL_X0Y0_0, &seq)?;
     } else {
-        let w = match samples {
-            2 => pack_locs([(4, 4), (-4, -4), (0, 0), (0, 0)]),
-            4 => pack_locs([(-2, -6), (6, -2), (-6, 2), (2, 6)]),
-            _ => 0,
-        };
         for reg in [
             r::PA_SC_AA_SAMPLE_LOCS_PIXEL_X0Y0_0,
             r::PA_SC_AA_SAMPLE_LOCS_PIXEL_X1Y0_0,
             r::PA_SC_AA_SAMPLE_LOCS_PIXEL_X0Y1_0,
             r::PA_SC_AA_SAMPLE_LOCS_PIXEL_X1Y1_0,
         ] {
-            set(p, ips, reg, &[w])?;
+            set(p, ips, reg, &[w0])?;
         }
     }
     set(

@@ -36,6 +36,14 @@ enum LoweredVal {
     Ptr(Ptr),
 }
 
+/// A pixel input's attribute as `v_interp` takes it, a value per component,
+/// so that it can be interpolated again by other weights.
+#[derive(Debug, Clone)]
+struct Interpolant {
+    params: Vec<Val>,
+    perspective: bool,
+}
+
 #[derive(Debug, Clone)]
 enum Ptr {
     Mem {
@@ -90,6 +98,7 @@ enum Ptr {
     StageInput {
         vals: Vec<Val>,
         comp: Option<usize>,
+        interp: Option<Interpolant>,
     },
     OutputStruct {
         struct_ty: u32,
@@ -369,6 +378,10 @@ struct LowerCtx<'a> {
     vs_clip_slot: Option<usize>,
     ps_frag_coord: Option<[Val; 4]>,
     ps_front_face: Option<Val>,
+    /// Each set of barycentric weights, by its `SPI_PS_INPUT_ENA` bit.
+    ps_ij: [Option<(Val, Val)>; 7],
+    /// The rasterizer's sample locations, packed as it takes them.
+    ps_sample_locs: Option<[Val; 2]>,
     ps_ancillary: Option<Val>,
     ps_coverage: Option<Val>,
     ps_iter_mask: Option<Val>,
@@ -436,6 +449,8 @@ impl<'a> LowerCtx<'a> {
             vs_clip_slot: None,
             ps_frag_coord: None,
             ps_front_face: None,
+            ps_ij: [None; 7],
+            ps_sample_locs: None,
             ps_ancillary: None,
             ps_coverage: None,
             ps_iter_mask: None,
@@ -983,7 +998,14 @@ impl<'a> LowerCtx<'a> {
                 }
                 let ext_op = need_op(&inst.operands, 1, "OpExtInst")?;
                 let args = &inst.operands[2..];
-                let out = self.lower_glsl450(blk, ext_op, args)?;
+                let out = match ext_op {
+                    spv::GLSL_STD_450_INTERPOLATEATCENTROID
+                    | spv::GLSL_STD_450_INTERPOLATEATSAMPLE
+                    | spv::GLSL_STD_450_INTERPOLATEATOFFSET => {
+                        self.interpolate_at(blk, ext_op, args)?
+                    }
+                    _ => self.lower_glsl450(blk, ext_op, args)?,
+                };
                 self.set_val(res, out);
             }
             _ => {

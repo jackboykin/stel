@@ -122,6 +122,7 @@
     "Fma", "Sin", "Cos", "NMin", "NMax", "FMix", "Pow", "FSign", "Determinant", "MatrixInverse",
     "Round", "SSign", "Radians", "Degrees", "Tan", "Atan", "Atan2", "Sinh", "Cosh", "Tanh", "Asinh", "Acosh",
     "Atanh", "Exp", "Log", "Step", "SmoothStep", "Length", "Distance", "Cross", "Normalize",
-    "FaceForward", "Reflect", "Refract", "NClamp", "Modf", "ModfStruct"
+    "FaceForward", "Reflect", "Refract", "NClamp", "Modf", "ModfStruct",
+    "InterpolateAtCentroid", "InterpolateAtSample", "InterpolateAtOffset"
   ]
 }

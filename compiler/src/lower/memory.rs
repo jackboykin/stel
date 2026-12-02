@@ -310,14 +310,18 @@ impl LowerCtx<'_> {
                     lay: at.1,
                 })
             }
-            Ptr::StageInput { vals, mut comp } => {
+            Ptr::StageInput {
+                vals,
+                mut comp,
+                interp,
+            } => {
                 for &idx_id in indices {
                     let c = self.known(idx_id).ok_or_else(|| {
                         CompileError::new("dynamic index into stage input unsupported")
                     })?;
                     comp = Some(c as usize);
                 }
-                Ok(Ptr::StageInput { vals, comp })
+                Ok(Ptr::StageInput { vals, comp, interp })
             }
             Ptr::OutputStruct { struct_ty } => {
                 let member_idx_id = need_op(indices, 0, "OutputStruct OpAccessChain")?;
@@ -807,7 +811,7 @@ impl LowerCtx<'_> {
                 Ok(LoweredVal::Ptr(ptr))
             }
             Ptr::Builtin { builtin, comp } => self.load_builtin(blk, builtin, comp),
-            Ptr::StageInput { vals, comp } => {
+            Ptr::StageInput { vals, comp, .. } => {
                 if let Some(c) = comp {
                     let v = *vals.get(c).ok_or_else(|| {
                         CompileError::new(format!("stage input component {c} out of range"))

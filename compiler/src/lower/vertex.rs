@@ -333,7 +333,14 @@ impl LowerCtx<'_> {
                     })
                     .collect()
             };
-            self.set_val(gid, LoweredVal::Ptr(Ptr::StageInput { vals, comp: None }));
+            self.set_val(
+                gid,
+                LoweredVal::Ptr(Ptr::StageInput {
+                    vals,
+                    comp: None,
+                    interp: None,
+                }),
+            );
         }
 
         let pos_slot = self.alloc_local_var(es_setup_blk, Bank::Vgpr, 4, Some(0));

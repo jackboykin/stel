@@ -2,9 +2,12 @@ use alloc::format;
 use alloc::vec::Vec;
 
 use super::stage::{UserSgprs, entry_point};
-use super::{LowerCtx, LoweredPixel, LoweredVal, Ptr, analyze, insts, reach, spv_scalar_count};
+use super::{
+    Interpolant, LowerCtx, LoweredPixel, LoweredVal, Ptr, analyze, insts, need_op, reach,
+    spv_scalar_count,
+};
 use crate::gfx12::rsrc_defs as d;
-use crate::ir::{Bank, Function, Op, Term, Val, ValInfo};
+use crate::ir::{Bank, BinOp, BlockId, CmpOp, Function, Op, Term, UnOp, Val, ValInfo};
 use crate::record::{
     CompileError, InterpMode, MAX_COLOR_TARGETS, MAX_GRAPHICS_USER_SGPRS, PipelineLayoutDesc,
     PixelUserData, PsInput,
@@ -121,6 +124,9 @@ pub fn lower_pixel(
 
     let mut can_discard = false;
     let mut writes_memory = false;
+    let mut interp_at_centroid = false;
+    let mut interp_at_sample = false;
+    let mut interp_moved = false;
     // Implicit derivatives read the other lanes of the quad, so the shader
     // runs in whole quads, its helper lanes computing what their quad needs.
     // A flat input is its quad's first lane, spread to the rest: that
@@ -156,6 +162,17 @@ pub fn lower_pixel(
         if inst.opcode == spv::OPIMAGEWRITE {
             writes_memory = true;
         }
+        if inst.opcode == spv::OPEXTINST && inst.operands.first().copied() == spv.glsl_std_450 {
+            match inst.operands.get(1).copied() {
+                Some(spv::GLSL_STD_450_INTERPOLATEATCENTROID) => interp_at_centroid = true,
+                Some(spv::GLSL_STD_450_INTERPOLATEATSAMPLE) => {
+                    interp_at_sample = true;
+                    interp_moved = true;
+                }
+                Some(spv::GLSL_STD_450_INTERPOLATEATOFFSET) => interp_moved = true,
+                _ => {}
+            }
+        }
         if matches!(inst.opcode, spv::OPSTORE | spv::OPCOPYMEMORY)
             && let Some(&ptr) = inst.operands.first()
             && analysis.div.reaches_shared(ptr)
@@ -163,6 +180,9 @@ pub fn lower_pixel(
             writes_memory = true;
         }
     }
+
+    // Weights moved off the center follow their slopes across the quad.
+    whole_quads |= interp_moved;
 
     // Helper lanes must not write memory, and nothing yet takes them out of
     // exec around a write.
@@ -184,12 +204,14 @@ pub fn lower_pixel(
     )?;
     let view_index = uses_view_index.then(|| sgprs.take(1));
     let iter_mask = uses_sample_mask.then(|| sgprs.take(1));
+    let sample_locs = interp_at_sample.then(|| sgprs.take(2));
     let ud = PixelUserData {
         epilog_pc,
         sets,
         push,
         view_index,
         iter_mask,
+        sample_locs,
         count: sgprs.next,
     };
 
@@ -201,6 +223,20 @@ pub fn lower_pixel(
         .iter()
         .filter_map(|i| barycentrics(i.3, i.4))
         .fold(0u32, |m, bit| m | 1 << bit);
+    // An input interpolated again takes its mode's weights at the centroid,
+    // or at the center to move them from.
+    for mode in [InterpMode::Smooth, InterpMode::NoPerspective] {
+        if ps_inputs.iter().any(|i| i.3 == mode) {
+            for (wanted, at) in [
+                (interp_at_centroid, At::Centroid),
+                (interp_moved, At::Center),
+            ] {
+                if let (true, Some(bit)) = (wanted, barycentrics(mode, at)) {
+                    spi_ps_input_ena |= 1 << bit;
+                }
+            }
+        }
+    }
     if (uses_frag_coord && spi_ps_input_ena & PERSP == 0) || spi_ps_input_ena == 0 {
         spi_ps_input_ena |= d::SPI_PS_INPUT_ENA_PERSP_CENTER_ENA.1;
     }
@@ -403,12 +439,18 @@ impl LowerCtx<'_> {
             None
         };
 
-        let ij = ij.map(|set| {
+        self.ps_ij = ij.map(|set| {
             set.map(|(vi, vj)| {
                 (
                     self.func.emit(entry, ValInfo::V1, Op::SysVgpr(vi)),
                     self.func.emit(entry, ValInfo::V1, Op::SysVgpr(vj)),
                 )
+            })
+        });
+        self.ps_sample_locs = ud.sample_locs.map(|s| {
+            [s, s + 1].map(|idx| {
+                self.func
+                    .emit(entry, ValInfo::S1, Op::UserSgpr { idx, width: 1 })
             })
         });
         if let Some([vx, vy, vz, vw]) = frag_coord {
@@ -445,12 +487,13 @@ impl LowerCtx<'_> {
             for (attr_idx, &(_loc, gid, comps, mode, at)) in ps_inputs.iter().enumerate() {
                 let weights = barycentrics(mode, at)
                     .map(|bit| {
-                        ij[bit as usize].ok_or_else(|| {
+                        self.ps_ij[bit as usize].ok_or_else(|| {
                             CompileError::new("internal: PS input without its barycentrics")
                         })
                     })
                     .transpose()?;
                 let mut vals = Vec::with_capacity(comps);
+                let mut params = Vec::new();
                 for chan in 0..comps {
                     let (attr, chan) = (attr_idx as u8, chan as u8);
                     let v = match weights {
@@ -461,6 +504,7 @@ impl LowerCtx<'_> {
                             let p =
                                 self.func
                                     .emit(entry, ValInfo::V1, Op::LdsParamRaw { attr, chan });
+                            params.push(p);
                             let t = self.func.emit(entry, ValInfo::V1, Op::VInterpP10 { p, i });
                             self.func
                                 .emit(entry, ValInfo::V1, Op::VInterpP2 { p, j, acc: t })
@@ -468,7 +512,18 @@ impl LowerCtx<'_> {
                     };
                     vals.push(v);
                 }
-                self.set_val(gid, LoweredVal::Ptr(Ptr::StageInput { vals, comp: None }));
+                let interp = weights.map(|_| Interpolant {
+                    params,
+                    perspective: mode == InterpMode::Smooth,
+                });
+                self.set_val(
+                    gid,
+                    LoweredVal::Ptr(Ptr::StageInput {
+                        vals,
+                        comp: None,
+                        interp,
+                    }),
+                );
             }
         }
 
@@ -542,5 +597,123 @@ impl LowerCtx<'_> {
         };
         self.finish_layout();
         Ok(())
+    }
+
+    /// `InterpolateAtCentroid`, `InterpolateAtSample` and
+    /// `InterpolateAtOffset`: the input again, by the weights at the
+    /// centroid, or at the center moved along their slopes across the quad
+    /// (`emit_interp_center`). A flat input is the same anywhere.
+    pub(super) fn interpolate_at(
+        &mut self,
+        blk: BlockId,
+        ext_op: u32,
+        args: &[u32],
+    ) -> Result<LoweredVal, CompileError> {
+        let LoweredVal::Ptr(Ptr::StageInput { vals, comp, interp }) =
+            self.get_val(blk, need_op(args, 0, "an interpolation")?)?
+        else {
+            return Err(CompileError::new("an interpolation of no pixel input"));
+        };
+        let comps = match comp {
+            Some(c) => c..c + 1,
+            None => 0..vals.len(),
+        };
+        let Some(interp) = interp else {
+            return Ok(LoweredVal::from_components(vals[comps].to_vec()));
+        };
+        let mode = if interp.perspective {
+            InterpMode::Smooth
+        } else {
+            InterpMode::NoPerspective
+        };
+        let set = |ctx: &Self, at| {
+            barycentrics(mode, at)
+                .and_then(|bit| ctx.ps_ij[bit as usize])
+                .ok_or_else(|| CompileError::new("internal: an interpolation without its weights"))
+        };
+        let (i, j) = if ext_op == spv::GLSL_STD_450_INTERPOLATEATCENTROID {
+            set(self, At::Centroid)?
+        } else {
+            let by = need_op(args, 1, "an interpolation")?;
+            let [dx, dy] = if ext_op == spv::GLSL_STD_450_INTERPOLATEATSAMPLE {
+                self.sample_offset(blk, by)?
+            } else {
+                let o = self.get_val(blk, by)?.as_components()?;
+                [o[0], o[1]]
+            };
+            let (i, j) = set(self, At::Center)?;
+            (self.moved(blk, i, dx, dy), self.moved(blk, j, dx, dy))
+        };
+        let out = comps
+            .map(|c| {
+                let p = interp.params[c];
+                let t = self.func.emit(blk, ValInfo::V1, Op::VInterpP10 { p, i });
+                self.func
+                    .emit(blk, ValInfo::V1, Op::VInterpP2 { p, j, acc: t })
+            })
+            .collect();
+        Ok(LoweredVal::from_components(out))
+    }
+
+    /// A weight at the center moved by `dx`, `dy` pixels, by its slopes from
+    /// the quad's first lane.
+    fn moved(&mut self, blk: BlockId, w: Val, dx: Val, dy: Val) -> Val {
+        let mut slope = |spread| {
+            self.func.emit(
+                blk,
+                ValInfo::V1,
+                Op::Derivative {
+                    src: w,
+                    sub: 0x00,
+                    spread,
+                },
+            )
+        };
+        let (sx, sy) = (slope(0x55), slope(0xaa));
+        let x = self.bin(blk, ValInfo::V1, BinOp::MulF, sx, dx);
+        let y = self.bin(blk, ValInfo::V1, BinOp::MulF, sy, dy);
+        let w = self.bin(blk, ValInfo::V1, BinOp::AddF, w, x);
+        self.bin(blk, ValInfo::V1, BinOp::AddF, w, y)
+    }
+
+    /// Sample `n`'s offset from the center in pixels: its nibbles of the
+    /// rasterizer's locations, in sixteenths, four samples a word.
+    fn sample_offset(&mut self, blk: BlockId, n: u32) -> Result<[Val; 2], CompileError> {
+        let [lo, hi] = self
+            .ps_sample_locs
+            .ok_or_else(|| CompileError::new("internal: no sample locations"))?;
+        let n = self.get_val(blk, n)?.as_components()?[0];
+        let n = self.ensure_vgpr(blk, n);
+        let four = self.emit_const_s(blk, 4);
+        let first = self
+            .func
+            .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::LtU32, n, four));
+        let word = self.func.emit(
+            blk,
+            ValInfo::V1,
+            Op::Select {
+                cond: first,
+                if_true: lo,
+                if_false: hi,
+            },
+        );
+        let three = self.emit_const_s(blk, 3);
+        let k = self.bin(blk, ValInfo::V1, BinOp::And, n, three);
+        let shift = self.bin(blk, ValInfo::V1, BinOp::Shl, k, three);
+        let at = self.bin(blk, ValInfo::V1, BinOp::Lshr, word, shift);
+        let sixteenth = self.emit_const_s(blk, (1.0f32 / 16.0).to_bits());
+        Ok([0, 4].map(|offset| {
+            let q = self.func.emit(
+                blk,
+                ValInfo::V1,
+                Op::BfeI32 {
+                    src: at,
+                    offset,
+                    width: 4,
+                },
+            );
+            let f = self.un(blk, ValInfo::V1, UnOp::CvtF32I32, q);
+            self.bin(blk, ValInfo::V1, BinOp::MulF, f, sixteenth)
+        }))
     }
 }

@@ -216,6 +216,9 @@ pub struct PixelUserData {
     /// The samples one invocation shades, as a mask at sample 0
     /// (`ac_get_ps_iter_mask`).
     pub iter_mask: Option<u8>,
+    /// Two sgprs: the sample locations, as `PA_SC_AA_SAMPLE_LOCS_PIXEL_X0Y0_0`
+    /// and `_1` hold them.
+    pub sample_locs: Option<u8>,
     pub count: u8,
 }
 
