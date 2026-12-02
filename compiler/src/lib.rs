@@ -747,6 +747,34 @@ mod tests {
     }
 
     #[test]
+    fn image_gather_emits_gather4_lz_for_the_requested_component() {
+        let layout = PipelineLayoutDesc {
+            sets: vec![SetLayoutDesc {
+                bindings: vec![BindingDesc {
+                    binding: 0,
+                    kind: BindingKind::CombinedImageSampler,
+                    count: 1,
+                }],
+            }],
+            push_bytes: 0,
+        };
+        let spv = compile_glsl_stage(
+            "frag",
+            "#version 450\n\
+             layout(set = 0, binding = 0) uniform sampler2D tex;\n\
+             layout(location = 0) in vec2 uv;\n\
+             layout(location = 0) out vec4 color;\n\
+             void main() { color = textureGather(tex, uv, 2); }\n",
+        );
+        let ps = compile_pixel(&spv, "main", &Spec::default(), &layout).unwrap();
+        let dis = disassemble_gfx12(&ps.code[..ps.exec_size / 4]);
+        assert!(
+            dis.contains("image_gather4_lz") && dis.contains("dmask:0x4"),
+            "{dis}"
+        );
+    }
+
+    #[test]
     fn a_pixel_shader_that_stores_to_a_buffer_writes_memory() {
         let binding = BindingDesc {
             binding: 0,

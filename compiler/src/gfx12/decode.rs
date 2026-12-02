@@ -142,6 +142,7 @@ ops! {
     ImageSample "image_sample", ImageSampleL "image_sample_l",
     ImageSampleLz "image_sample_lz", ImageSampleD "image_sample_d",
     ImageSampleB "image_sample_b", ImageGetLod "image_get_lod",
+    ImageGather4Lz "image_gather4_lz",
     LdsParamLoad "ds_param_load", LdsDirectLoad "ds_direct_load",
     Exp "export",
 }
@@ -430,6 +431,7 @@ const VSAMPLE: &[(u32, Op)] = &[
     (d::OP_IMAGE_SAMPLE_D, Op::ImageSampleD),
     (d::OP_IMAGE_SAMPLE_B, Op::ImageSampleB),
     (d::OP_IMAGE_GET_LOD, Op::ImageGetLod),
+    (d::OP_IMAGE_GATHER4_LZ, Op::ImageGather4Lz),
 ];
 
 const LDSDIR: &[(u32, Op)] = &[
@@ -1414,6 +1416,9 @@ mod tests {
             )),
             Op::ImageGetLod => one(format!(
                 "{n} v[4:5], [v1, v2], s[8:15], s[16:19] dmask:0x3 dim:SQ_RSRC_IMG_2D"
+            )),
+            Op::ImageGather4Lz => one(format!(
+                "{n} v[4:7], [v1, v2], s[8:15], s[16:19] dmask:0x1 dim:SQ_RSRC_IMG_2D"
             )),
             Op::ImageSampleD => one(format!(
                 "{n} v[4:7], [v1, v2, v3, v[10:12]], s[8:15], s[16:19] dmask:0xf dim:SQ_RSRC_IMG_2D"

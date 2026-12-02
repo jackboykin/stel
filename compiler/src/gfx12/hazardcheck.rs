@@ -308,6 +308,7 @@ fn is_image_sample(op: Op) -> bool {
             | Op::ImageSampleD
             | Op::ImageSampleB
             | Op::ImageGetLod
+            | Op::ImageGather4Lz
     )
 }
 
@@ -351,8 +352,12 @@ fn data_dwords(op: Op) -> u8 {
     }
 }
 
-fn image_data_dwords(img: decode::Img, is_store: bool) -> u8 {
-    let comps = img.dmask.count_ones() as usize;
+fn image_data_dwords(op: Op, img: decode::Img, is_store: bool) -> u8 {
+    let comps = if op == Op::ImageGather4Lz {
+        4
+    } else {
+        img.dmask.count_ones() as usize
+    };
     let dwords = if img.d16 { comps.div_ceil(2) } else { comps };
     (dwords + usize::from(!is_store && img.tfe)) as u8
 }
@@ -556,7 +561,7 @@ fn record_vmem_ds_vgprs(inst: &Inst, state: &mut HazardState) {
             if n_coords > slots {
                 target.set_range(g.addr[slots - 1], (n_coords - slots + 1) as u8);
             }
-            target.set_range(g.data, image_data_dwords(g, is_store));
+            target.set_range(g.data, image_data_dwords(inst.op, g, is_store));
         }
         Unit::Lds => {
             state.vgpr_ds.set(inst.mem.base);

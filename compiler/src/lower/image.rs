@@ -71,6 +71,7 @@ impl LowerCtx<'_> {
                 Ok(())
             }
             spv::OPIMAGEFETCH => self.image_fetch(blk, inst),
+            spv::OPIMAGEGATHER => self.image_gather(blk, inst),
             spv::OPIMAGEQUERYLOD => self.image_query_lod(blk, inst),
             spv::OPIMAGEQUERYSIZELOD | spv::OPIMAGEQUERYSIZE | spv::OPIMAGEQUERYLEVELS => {
                 self.image_query(blk, inst)
@@ -260,6 +261,52 @@ impl LowerCtx<'_> {
                 coords,
                 dim: img.dim,
                 dmask: 0xf,
+            },
+        );
+        self.texel(blk, res, texel);
+        Ok(())
+    }
+
+    fn image_gather(&mut self, blk: BlockId, inst: &SpvInst) -> Result<(), CompileError> {
+        let what = "OpImageGather";
+        let res = need_result(inst, what)?;
+        let img = self.image(blk, need_op(&inst.operands, 0, what)?)?;
+        let samp = img
+            .sampler
+            .ok_or_else(|| CompileError::new("a gather of an image with no sampler"))?;
+        if !matches!(img.dim, 1 | CUBE | 5) {
+            return Err(CompileError::new(format!(
+                "a gather of an image of dimension {}",
+                img.dim
+            )));
+        }
+        let coord_id = need_op(&inst.operands, 1, what)?;
+        let comp_id = need_op(&inst.operands, 2, what)?;
+        let comp = self
+            .known(comp_id)
+            .filter(|&c| c < 4)
+            .ok_or_else(|| CompileError::new("a gather's component is not a constant 0..3"))?;
+        let ops = Self::image_operands(inst, 3)?;
+        if ops.bias.or(ops.lod).or(ops.offset).or(ops.sample).is_some() {
+            return Err(CompileError::new(format!(
+                "image operands {:#x} on a gather are not supported",
+                ops.mask
+            )));
+        }
+        let mut coords = self.coords(blk, coord_id, address_count(img.dim))?;
+        if img.dim == CUBE {
+            coords = self.cube_coords(blk, [coords[0], coords[1], coords[2]]);
+        }
+        let texel = self.func.emit(
+            blk,
+            ValInfo::vgpr(4),
+            Op::ImageSample {
+                op: d::OP_IMAGE_GATHER4_LZ,
+                rsrc: img.rsrc,
+                samp,
+                coords,
+                dim: img.dim,
+                dmask: 1u8 << comp,
             },
         );
         self.texel(blk, res, texel);

@@ -306,8 +306,12 @@ fn data_dwords(op: Op) -> u8 {
     }
 }
 
-fn image_data_dwords(img: decode::Img, is_store: bool) -> u8 {
-    let comps = img.dmask.count_ones() as usize;
+fn image_data_dwords(op: Op, img: decode::Img, is_store: bool) -> u8 {
+    let comps = if op == Op::ImageGather4Lz {
+        4
+    } else {
+        img.dmask.count_ones() as usize
+    };
     let dwords = if img.d16 { comps.div_ceil(2) } else { comps };
     let extra = usize::from(!is_store && img.tfe);
     (dwords + extra) as u8
@@ -340,6 +344,7 @@ fn is_image_sample(op: Op) -> bool {
             | Op::ImageSampleD
             | Op::ImageSampleB
             | Op::ImageGetLod
+            | Op::ImageGather4Lz
     )
 }
 
@@ -508,7 +513,7 @@ fn collect_image_rw(inst: &Inst, reads: &mut Vec<u16>, writes: &mut Vec<u16>) {
         }
     }
     let is_store = inst.op == Op::ImageStore;
-    let data_n = image_data_dwords(g, is_store);
+    let data_n = image_data_dwords(inst.op, g, is_store);
     if is_store {
         push_src(reads, Src::Vgpr(g.data), data_n);
     } else {

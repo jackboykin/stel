@@ -1305,9 +1305,12 @@ impl<'a> Emitter<'a> {
                     dmask,
                     dim,
                 });
-                self.wait
-                    .sample
-                    .issue(vdst..vdst + dmask.count_ones() as u8);
+                let comps = if op == d::OP_IMAGE_GATHER4_LZ {
+                    4
+                } else {
+                    dmask.count_ones() as u8
+                };
+                self.wait.sample.issue(vdst..vdst + comps);
             }
             Op::Derivative { src, sub, spread } => {
                 let s = self.vgpr_num(src)?;

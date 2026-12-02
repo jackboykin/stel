@@ -795,6 +795,7 @@ impl<'a> LowerCtx<'a> {
             | spv::OPIMAGESAMPLEEXPLICITLOD
             | spv::OPIMAGESAMPLEPROJIMPLICITLOD
             | spv::OPIMAGEFETCH
+            | spv::OPIMAGEGATHER
             | spv::OPIMAGEQUERYSIZELOD
             | spv::OPIMAGEQUERYSIZE
             | spv::OPIMAGEQUERYLOD
