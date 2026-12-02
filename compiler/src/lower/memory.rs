@@ -785,10 +785,10 @@ impl LowerCtx<'_> {
             }
         };
         let out = if op == BufAtomic::Cmpswap {
-            let pair = self.func.emit(blk, ValInfo::V2, atomic);
+            let pair = self.without_helpers(blk, |this| this.func.emit(blk, ValInfo::V2, atomic));
             self.func.emit(blk, ValInfo::V1, Op::Extract(pair, 0))
         } else {
-            self.func.emit(blk, ValInfo::V1, atomic)
+            self.without_helpers(blk, |this| this.func.emit(blk, ValInfo::V1, atomic))
         };
         self.set_val(res, LoweredVal::Scalar(out));
         Ok(())
@@ -1107,21 +1107,24 @@ impl LowerCtx<'_> {
                 lay,
             } => {
                 let mut rest = comps.as_slice();
-                for (at, count) in self.runs(pointee_ty, lay, &offset)? {
-                    let Some((run, after)) = rest.split_at_checked(count) else {
+                let runs = self.runs(pointee_ty, lay, &offset)?;
+                self.without_helpers(blk, |this| {
+                    for (at, count) in runs {
+                        let Some((run, after)) = rest.split_at_checked(count) else {
+                            return Err(CompileError::new(
+                                "a store of fewer components than its target holds",
+                            ));
+                        };
+                        this.store_run(blk, mem, at, run)?;
+                        rest = after;
+                    }
+                    if !rest.is_empty() {
                         return Err(CompileError::new(
-                            "a store of fewer components than its target holds",
+                            "a store of more components than its target holds",
                         ));
-                    };
-                    self.store_run(blk, mem, at, run)?;
-                    rest = after;
-                }
-                if !rest.is_empty() {
-                    return Err(CompileError::new(
-                        "a store of more components than its target holds",
-                    ));
-                }
-                Ok(())
+                    }
+                    Ok(())
+                })
             }
             Ptr::Builtin { .. }
             | Ptr::Bindings { .. }

@@ -389,6 +389,11 @@ struct LowerCtx<'a> {
     /// The pixel stage runs in whole quads (`ExecWqm` at entry), so quad
     /// neighbours' values exist for implicit derivatives.
     whole_quads: bool,
+    /// The covered lanes at pixel entry before `ExecWqm`, when the shader
+    /// writes memory; helper lanes are masked out around each write.
+    live_lanes: Option<Val>,
+    /// Helper lanes run and the shader writes memory: `live_lanes` is kept.
+    mask_helpers: bool,
     local_vars: Vec<LocalVarInfo>,
     /// Per `(block, slot, comp)` current SSA value (Braun et al. SSA construction).
     var_defs: BTreeMap<(BlockId, usize, usize), Val>,
@@ -456,6 +461,8 @@ impl<'a> LowerCtx<'a> {
             ps_iter_mask: None,
             view_index: None,
             whole_quads: false,
+            live_lanes: None,
+            mask_helpers: false,
             local_vars: Vec::new(),
             var_defs: BTreeMap::new(),
             incomplete_phis: BTreeMap::new(),
@@ -682,6 +689,17 @@ impl<'a> LowerCtx<'a> {
 
     fn is_divergent_bin(&self, a: Val, b: Val) -> bool {
         self.func.info(a).bank == Bank::Vgpr || self.func.info(b).bank == Bank::Vgpr
+    }
+
+    /// Run `f` with helper lanes masked out of exec, restoring exec after.
+    pub(super) fn without_helpers<T>(&mut self, blk: BlockId, f: impl FnOnce(&mut Self) -> T) -> T {
+        let Some(live) = self.live_lanes else {
+            return f(self);
+        };
+        let saved = self.func.emit(blk, ValInfo::S1, Op::ExecSaveAnd(live));
+        let out = f(self);
+        self.func.emit_void(blk, Op::ExecSet(saved));
+        out
     }
 
     fn lower_inst(&mut self, blk: BlockId, inst: &SpvInst) -> Result<BlockId, CompileError> {

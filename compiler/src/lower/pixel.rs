@@ -159,7 +159,24 @@ pub fn lower_pixel(
         ) {
             can_discard = true;
         }
-        if inst.opcode == spv::OPIMAGEWRITE {
+        if matches!(
+            inst.opcode,
+            spv::OPIMAGEWRITE
+                | spv::OPATOMICSTORE
+                | spv::OPATOMICEXCHANGE
+                | spv::OPATOMICCOMPAREEXCHANGE
+                | spv::OPATOMICIINCREMENT
+                | spv::OPATOMICIDECREMENT
+                | spv::OPATOMICIADD
+                | spv::OPATOMICISUB
+                | spv::OPATOMICSMIN
+                | spv::OPATOMICUMIN
+                | spv::OPATOMICSMAX
+                | spv::OPATOMICUMAX
+                | spv::OPATOMICAND
+                | spv::OPATOMICOR
+                | spv::OPATOMICXOR
+        ) {
             writes_memory = true;
         }
         if inst.opcode == spv::OPEXTINST && inst.operands.first().copied() == spv.glsl_std_450 {
@@ -183,14 +200,6 @@ pub fn lower_pixel(
 
     // Weights moved off the center follow their slopes across the quad.
     whole_quads |= interp_moved;
-
-    // Helper lanes must not write memory, and nothing yet takes them out of
-    // exec around a write.
-    if whole_quads && writes_memory {
-        return Err(CompileError::new(
-            "a pixel shader that runs in whole quads and writes memory",
-        ));
-    }
 
     // SPI_SHADER_USER_DATA_PS_0..31 in s0..s31, the tail's address first; the
     // hardware puts prim_mask in the sgpr after the last.
@@ -316,6 +325,7 @@ pub fn lower_pixel(
         ud.push,
     );
     ctx.whole_quads = whole_quads;
+    ctx.mask_helpers = whole_quads && writes_memory;
     ctx.lower_pixel_entry(
         &ud,
         &ps_inputs,
@@ -480,6 +490,9 @@ impl LowerCtx<'_> {
         // The wave launches with exactly its covered lanes in exec; whole
         // quads come first, so that helper lanes interpolate too.
         if self.whole_quads {
+            if self.mask_helpers {
+                self.live_lanes = Some(self.func.emit(entry, ValInfo::S1, Op::ExecRead));
+            }
             self.func.emit_void(entry, Op::ExecWqm);
         }
         if let Some(pm) = prim_mask {

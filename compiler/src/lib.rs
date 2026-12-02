@@ -766,6 +766,10 @@ mod tests {
             ("void main() { color = b.seen; }", false),
             ("void main() { b.n[2] = 7u; color = vec4(1); }", true),
             (
+                "void main() { uint old = atomicAdd(b.n[0], 1u); color = vec4(float(old)); }",
+                true,
+            ),
+            (
                 "void put(inout uint at) { at += 1u; }\n\
                  void main() { uint k = 0u; put(k); color = vec4(k); }",
                 false,
@@ -775,6 +779,83 @@ mod tests {
             let spv = compile_glsl_stage("frag", &format!("{head}{body}\n"));
             let ps = compile_pixel(&spv, "main", &Spec::default(), &layout).unwrap();
             assert_eq!(ps.writes_memory, writes, "{body}");
+        }
+    }
+
+    #[test]
+    fn a_whole_quad_pixel_shader_masks_helper_lanes_around_writes_and_atomics() {
+        let layout = ssbo_layout(2, 4);
+        let spv = compile_glsl_stage(
+            "frag",
+            "#version 450\n\
+             layout(set = 0, binding = 0) buffer B { uint count; float dx[4]; } b;\n\
+             layout(set = 0, binding = 1, r32ui) uniform writeonly uimage2D img;\n\
+             layout(push_constant) uniform PC { uint flag; } pc;\n\
+             layout(location = 0) in vec2 uv;\n\
+             layout(location = 0) out vec4 color;\n\
+             void main() {\n\
+                 bool pick = pc.flag == 1u;\n\
+                 float d = dFdx(uv.x);\n\
+                 uint prev = atomicAdd(b.count, 1u);\n\
+                 b.dx[prev & 3u] = d;\n\
+                 imageStore(img, ivec2(gl_FragCoord.xy), uvec4(prev));\n\
+                 float dy = dFdy(uv.y);\n\
+                 color = vec4(d, dy, pick ? 1.0 : 0.0, 1.0);\n\
+             }\n",
+        );
+        let ps = compile_pixel(&spv, "main", &Spec::default(), &layout).unwrap();
+        assert!(ps.writes_memory);
+        let dis = disassemble_gfx12(&ps.code[..ps.exec_size / 4]);
+        let lines: Vec<&str> = dis
+            .lines()
+            .map(|l| l.split("//").next().unwrap_or("").trim())
+            .collect();
+        let save = lines
+            .iter()
+            .position(|l| l.starts_with("s_mov_b32 ") && l.ends_with(", exec_lo"))
+            .unwrap_or_else(|| panic!("live lanes not saved before wqm:\n{dis}"));
+        let wqm = lines
+            .iter()
+            .position(|l| l.starts_with("s_wqm_b32 exec_lo, exec_lo"))
+            .unwrap_or_else(|| panic!("missing wqm:\n{dis}"));
+        assert!(save < wqm, "live lanes saved after wqm:\n{dis}");
+        let live_reg = lines[save]
+            .strip_prefix("s_mov_b32 ")
+            .unwrap()
+            .split(',')
+            .next()
+            .unwrap()
+            .trim();
+        for op in ["buffer_atomic_add_u32", "buffer_store_b32", "image_store"] {
+            let at = lines
+                .iter()
+                .position(|l| l.starts_with(op))
+                .unwrap_or_else(|| panic!("missing {op}:\n{dis}"));
+            let mask = lines[..at]
+                .iter()
+                .rposition(|l| l.starts_with("s_and_saveexec_b32 ") && l.ends_with(live_reg))
+                .unwrap_or_else(|| panic!("no helper mask before {op}:\n{dis}"));
+            let saved_reg = lines[mask]
+                .strip_prefix("s_and_saveexec_b32 ")
+                .unwrap()
+                .split(',')
+                .next()
+                .unwrap()
+                .trim();
+            let restore = lines[at + 1..]
+                .iter()
+                .position(|l| *l == format!("s_mov_b32 exec_lo, {saved_reg}"))
+                .unwrap_or_else(|| panic!("no exec restore after {op}:\n{dis}"));
+            assert!(
+                lines[mask + 1..at].iter().all(|l| !l.contains("exec_lo")),
+                "exec changed between mask and {op}:\n{dis}"
+            );
+            assert!(
+                lines[at + 1..at + 1 + restore]
+                    .iter()
+                    .all(|l| !l.contains("exec_lo")),
+                "exec changed between {op} and restore:\n{dis}"
+            );
         }
     }
 

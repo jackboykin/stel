@@ -327,7 +327,7 @@ impl LowerCtx<'_> {
                     offset: 0,
                     coherent,
                 };
-                self.func.emit_void(blk, op);
+                self.without_helpers(blk, |this| this.func.emit_void(blk, op));
             }
             op => {
                 return Err(CompileError::new(format!(
@@ -648,17 +648,15 @@ impl LowerCtx<'_> {
                 Op::Combine(comps[..width].to_vec()),
             )
         };
-        self.func.emit_void(
-            blk,
-            Op::ImageStore {
-                rsrc,
-                coords,
-                data,
-                dim,
-                dmask,
-                coherent,
-            },
-        );
+        let op = Op::ImageStore {
+            rsrc,
+            coords,
+            data,
+            dim,
+            dmask,
+            coherent,
+        };
+        self.without_helpers(blk, |this| this.func.emit_void(blk, op));
         Ok(())
     }
 }
