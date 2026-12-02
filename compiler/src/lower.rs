@@ -63,6 +63,7 @@ enum Ptr {
         rsrc: Val,
         sampler: Option<Val>,
         dim: u8,
+        arrayed: bool,
         coherent: bool,
     },
     Sampler(Val),

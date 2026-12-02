@@ -26,6 +26,7 @@ struct Image {
     rsrc: Val,
     sampler: Option<Val>,
     dim: u8,
+    arrayed: bool,
     coherent: bool,
 }
 
@@ -53,6 +54,7 @@ impl LowerCtx<'_> {
                     rsrc: img.rsrc,
                     sampler: Some(samp),
                     dim: img.dim,
+                    arrayed: img.arrayed,
                     coherent: img.coherent,
                 };
                 self.set_val(res, LoweredVal::Ptr(ptr));
@@ -65,6 +67,7 @@ impl LowerCtx<'_> {
                     rsrc: img.rsrc,
                     sampler: None,
                     dim: img.dim,
+                    arrayed: img.arrayed,
                     coherent: img.coherent,
                 };
                 self.set_val(res, LoweredVal::Ptr(ptr));
@@ -86,11 +89,13 @@ impl LowerCtx<'_> {
                 rsrc,
                 sampler,
                 dim,
+                arrayed,
                 coherent,
             }) => Ok(Image {
                 rsrc,
                 sampler,
                 dim,
+                arrayed,
                 coherent,
             }),
             _ => Err(CompileError::new(format!(
@@ -179,12 +184,33 @@ impl LowerCtx<'_> {
         let length = un(self, UnOp::AbsF, major);
         let twice = self.bin(blk, V, BinOp::MulF, length, two);
         let scale = un(self, UnOp::Rcp, twice);
-        let middle = k(self, 0.5);
+        // Hardware cube sampling expects face coordinates in [1, 2], subtracting
+        // 1 internally so the exponent stays uniform across the face (`ac_nir_lower_tex_coords.c`).
+        let middle = k(self, 1.5);
         let [across, down] = [across, down].map(|c| {
             let c = self.bin(blk, V, BinOp::MulF, c, scale);
             self.bin(blk, V, BinOp::AddF, c, middle)
         });
         Vec::from([across, down, face])
+    }
+
+    /// Fold a cube direction (and optional cube-array layer) into the card's
+    /// cube coordinates `(s, t, face_or_layer)`. Hardware `SQ_RSRC_IMG_CUBE`
+    /// keeps the face in the low 3 bits and the cube slice above them
+    /// (`roundEven(layer) * 8 + face`).
+    fn cube_address(&mut self, blk: BlockId, coords: &[Val], arrayed: bool) -> Vec<Val> {
+        let mut out = self.cube_coords(blk, [coords[0], coords[1], coords[2]]);
+        if arrayed {
+            let zero = self.emit_const_s(blk, 0.0f32.to_bits());
+            let layer = self
+                .func
+                .emit(blk, ValInfo::V1, Op::Un(UnOp::Rndne, coords[3]));
+            let layer = self.bin(blk, ValInfo::V1, BinOp::MaxF, layer, zero);
+            let eight = self.emit_const_s(blk, 8.0f32.to_bits());
+            let scaled = self.bin(blk, ValInfo::V1, BinOp::MulF, layer, eight);
+            out[2] = self.bin(blk, ValInfo::V1, BinOp::AddF, scaled, out[2]);
+        }
+        out
     }
 
     fn image_sample(&mut self, blk: BlockId, inst: &SpvInst) -> Result<(), CompileError> {
@@ -195,7 +221,7 @@ impl LowerCtx<'_> {
             .sampler
             .ok_or_else(|| CompileError::new("a sample of an image with no sampler"))?;
         let coord_id = need_op(&inst.operands, 1, what)?;
-        let n = address_count(img.dim);
+        let n = address_count(img.dim, img.arrayed);
         let ops = Self::image_operands(inst, 2)?;
         let mut coords = if inst.opcode == spv::OPIMAGESAMPLEPROJIMPLICITLOD {
             let all = self.coords(blk, coord_id, n + 1)?;
@@ -211,7 +237,7 @@ impl LowerCtx<'_> {
             self.coords(blk, coord_id, n)?
         };
         if img.dim == CUBE {
-            coords = self.cube_coords(blk, [coords[0], coords[1], coords[2]]);
+            coords = self.cube_address(blk, &coords, img.arrayed);
         }
         let implicit = inst.opcode != spv::OPIMAGESAMPLEEXPLICITLOD;
         let op = match (implicit, ops.bias, ops.lod) {
@@ -293,9 +319,9 @@ impl LowerCtx<'_> {
                 ops.mask
             )));
         }
-        let mut coords = self.coords(blk, coord_id, address_count(img.dim))?;
+        let mut coords = self.coords(blk, coord_id, address_count(img.dim, img.arrayed))?;
         if img.dim == CUBE {
-            coords = self.cube_coords(blk, [coords[0], coords[1], coords[2]]);
+            coords = self.cube_address(blk, &coords, img.arrayed);
         }
         let texel = self.func.emit(
             blk,
@@ -412,7 +438,7 @@ impl LowerCtx<'_> {
                 img.dim - 4,
                 self.coords(blk, coord_id, usize::from(img.dim - 3))?,
             ),
-            dim => (dim, self.coords(blk, coord_id, address_count(dim))?),
+            dim => (dim, self.coords(blk, coord_id, address_count(dim, false))?),
         };
         let op = Op::ImageSample {
             op: d::OP_IMAGE_GET_LOD,
@@ -435,7 +461,7 @@ impl LowerCtx<'_> {
         let mut coords = self.coords(
             blk,
             need_op(&inst.operands, 1, "OpImageFetch")?,
-            address_count(img.dim),
+            address_count(img.dim, img.arrayed),
         )?;
         let ops = Self::image_operands(inst, 2)?;
         if let Some(offset) = ops.offset {
@@ -492,12 +518,12 @@ impl LowerCtx<'_> {
                 .as_scalar()?,
             _ => self.emit_const_s(blk, 0),
         };
-        let dmask: u8 = match (inst.opcode, img.dim) {
-            (spv::OPIMAGEQUERYLEVELS, _) => 0b1000,
-            (_, 0) => 0b0001,
-            (_, 1 | CUBE) => 0b0011,
-            (_, 2 | 5) => 0b0111,
-            (_, dim) => {
+        let dmask: u8 = match (inst.opcode, img.dim, img.arrayed) {
+            (spv::OPIMAGEQUERYLEVELS, _, _) => 0b1000,
+            (_, 0, _) => 0b0001,
+            (_, 1, _) | (_, CUBE, false) => 0b0011,
+            (_, 2 | 5, _) | (_, CUBE, true) => 0b0111,
+            (_, dim, _) => {
                 return Err(CompileError::new(format!(
                     "the size of an image of dimension {dim}, which no card has been asked"
                 )));
@@ -511,17 +537,30 @@ impl LowerCtx<'_> {
             )));
         }
         let level = self.ensure_vgpr(blk, level);
+        let hw_dim = if img.dim == CUBE && img.arrayed {
+            5
+        } else {
+            img.dim
+        };
         let op = Op::ImageLoad {
             op: d::OP_IMAGE_GET_RESINFO,
             rsrc: img.rsrc,
             coords: Vec::from([level]),
-            dim: img.dim,
+            dim: hw_dim,
             dmask,
             coherent: false,
         };
         let got = self.func.emit(blk, ValInfo::vgpr(width), op);
-        let each = (0..width).map(|c| self.func.emit(blk, ValInfo::V1, Op::Extract(got, c)));
-        let each: Vec<Val> = each.collect();
+        let mut each: Vec<Val> = (0..width)
+            .map(|c| self.func.emit(blk, ValInfo::V1, Op::Extract(got, c)))
+            .collect();
+        if inst.opcode != spv::OPIMAGEQUERYLEVELS && img.dim == CUBE && img.arrayed {
+            // The descriptor counts faces (`6 * cubes`); divide by 6 exactly for all u32.
+            let magic = self.emit_const_s(blk, 0xaaaa_aaab);
+            let two = self.emit_const_s(blk, 2);
+            let hi = self.bin(blk, ValInfo::V1, BinOp::MulHiU, each[2], magic);
+            each[2] = self.bin(blk, ValInfo::V1, BinOp::Lshr, hi, two);
+        }
         self.set_val(res, LoweredVal::from_components(each));
         Ok(())
     }
@@ -559,6 +598,7 @@ impl LowerCtx<'_> {
         }
         let width = self.spv.components(res_ty)?;
         let dmask = ((1u8 << width.min(4)) - 1).max(1);
+        let hw_dim = if dim == CUBE { 5 } else { dim };
         let loaded = self.func.emit(
             blk,
             ValInfo::vgpr(width as u8),
@@ -566,7 +606,7 @@ impl LowerCtx<'_> {
                 op: d::OP_IMAGE_LOAD,
                 rsrc,
                 coords,
-                dim,
+                dim: hw_dim,
                 dmask,
                 coherent,
             },
@@ -695,11 +735,12 @@ impl LowerCtx<'_> {
                 Op::Combine(comps[..width].to_vec()),
             )
         };
+        let hw_dim = if dim == CUBE { 5 } else { dim };
         let op = Op::ImageStore {
             rsrc,
             coords,
             data,
-            dim,
+            dim: hw_dim,
             dmask,
             coherent,
         };
@@ -708,10 +749,11 @@ impl LowerCtx<'_> {
     }
 }
 
-fn address_count(dim: u8) -> usize {
-    match dim {
-        0 => 1,
-        1 | 4 | 6 => 2,
+fn address_count(dim: u8, arrayed: bool) -> usize {
+    match (dim, arrayed) {
+        (0, _) => 1,
+        (1 | 4 | 6, _) => 2,
+        (CUBE, true) => 4,
         _ => 3,
     }
 }

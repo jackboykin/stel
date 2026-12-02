@@ -775,6 +775,64 @@ mod tests {
     }
 
     #[test]
+    fn cube_arrays_sample_gather_query_and_store() {
+        let layout = PipelineLayoutDesc {
+            sets: vec![SetLayoutDesc {
+                bindings: vec![
+                    BindingDesc {
+                        binding: 0,
+                        kind: BindingKind::CombinedImageSampler,
+                        count: 1,
+                    },
+                    BindingDesc {
+                        binding: 1,
+                        kind: BindingKind::SingleSlot,
+                        count: 1,
+                    },
+                ],
+            }],
+            push_bytes: 0,
+        };
+        let spv = compile_glsl_stage(
+            "frag",
+            "#version 450\n\
+             layout(set = 0, binding = 0) uniform samplerCubeArray cubes;\n\
+             layout(set = 0, binding = 1, rgba32f) uniform imageCubeArray storage_cubes;\n\
+             layout(location = 0) in vec4 dir_layer;\n\
+             layout(location = 0) out vec4 color;\n\
+             void main() {\n\
+                 vec4 s = texture(cubes, dir_layer);\n\
+                 vec4 sl = textureLod(cubes, dir_layer, 1.0);\n\
+                 vec4 g = textureGather(cubes, dir_layer, 1);\n\
+                 vec2 lod = textureQueryLod(cubes, dir_layer.xyz);\n\
+                 ivec3 sz = textureSize(cubes, 0);\n\
+                 int lvls = textureQueryLevels(cubes);\n\
+                 ivec3 ssz = imageSize(storage_cubes);\n\
+                 vec4 r = imageLoad(storage_cubes, ivec3(0, 0, 7));\n\
+                 imageStore(storage_cubes, ivec3(0, 0, 8), s + sl + g + r);\n\
+                 color = vec4(lod, float(sz.z + lvls + ssz.z), 1.0);\n\
+             }\n",
+        );
+        let ps = compile_pixel(&spv, "main", &Spec::default(), &layout).unwrap();
+        assert!(ps.writes_memory);
+        let dis = disassemble_gfx12(&ps.code[..ps.exec_size / 4]);
+        for needle in [
+            "v_rndne_f32",
+            "image_sample ",
+            "image_sample_l ",
+            "image_gather4_lz ",
+            "image_get_lod ",
+            "image_get_resinfo ",
+            "image_load ",
+            "image_store ",
+            "dim:SQ_RSRC_IMG_CUBE",
+            "dim:SQ_RSRC_IMG_2D_ARRAY",
+        ] {
+            assert!(dis.contains(needle), "missing {needle}:\n{dis}");
+        }
+    }
+
+    #[test]
     fn a_pixel_shader_that_stores_to_a_buffer_writes_memory() {
         let binding = BindingDesc {
             binding: 0,
