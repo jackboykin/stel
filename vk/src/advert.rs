@@ -409,6 +409,7 @@ const FEATURES: &[(Feature, Status)] = &[
     // Fragments shaded once per sample, by the pipeline's fraction or by a
     // shader that names its sample.
     (Feature::sampleRateShading, Proven),
+    (Feature::textureCompressionBC, Proven),
     (Feature::depthBiasClamp, Unproven),
     (Feature::depthBounds, Unproven),
     // Helper lanes are kept from memory; a writing shader without early

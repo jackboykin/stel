@@ -1,6 +1,5 @@
 dEQP-VK.api.info.format_properties.a8b8g8r8_srgb_pack32,Fail
 dEQP-VK.api.info.format_properties.b8g8r8a8_srgb,Fail
-dEQP-VK.api.info.format_properties.compressed_formats,Fail
 dEQP-VK.api.info.format_properties.d16_unorm,Fail
 dEQP-VK.api.info.format_properties.r8g8b8a8_srgb,Fail
 dEQP-VK.compute.pipeline.basic.image_atomic_op_local_size_1,Fail

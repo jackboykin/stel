@@ -1168,8 +1168,8 @@ mod tests {
 
     use super::*;
     use crate::vk_defs::{
-        VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_D16_UNORM,
-        VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT, VK_FORMAT_R8_UNORM,
+        Compression, FORMATS, VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_B8G8R8A8_UNORM,
+        VK_FORMAT_D16_UNORM, VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT, VK_FORMAT_R8_UNORM,
         VK_FORMAT_R32G32B32_SFLOAT, VK_FORMAT_S8_UINT,
     };
 
@@ -1214,5 +1214,22 @@ mod tests {
         let rgb32 = format_features(VK_FORMAT_R32G32B32_SFLOAT);
         assert_eq!(rgb32.optimalTilingFeatures, 0);
         assert_eq!(rgb32.bufferFeatures & 0x8, 0x8);
+    }
+
+    /// `textureCompressionBC` asks every BC format to be sampled, filtered
+    /// and blitted from when tiled (`features.adoc`); none is linear.
+    #[test]
+    fn bc_formats_offer_what_texture_compression_bc_asks() {
+        let asked = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT
+            | VK_FORMAT_FEATURE_BLIT_SRC_BIT
+            | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+        let bc = FORMATS
+            .iter()
+            .filter(|f| f.compressed == Some(Compression::Bc));
+        for f in bc {
+            let p = format_features(f.format);
+            assert_eq!(p.optimalTilingFeatures & asked, asked, "{}", f.name);
+            assert_eq!(p.linearTilingFeatures, 0, "{}", f.name);
+        }
     }
 }
