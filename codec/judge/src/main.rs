@@ -1,29 +1,51 @@
 //! `stel-codec-judge`: the codec crate against a suite of streams that
-//! carry the checksum of every picture a decoder must give.
+//! carry the checksums of the pictures a decoder must give.
 //!
-//!   stel-codec-judge av1 <directory> <list> [--strike]
+//!   stel-codec-judge <suite> <directory> <list> [--strike]
 //!
-//! `<directory>` holds each stream as `name.ivf` beside `name.ivf.md5`,
-//! which has a line for each output picture: its MD5 and
-//! `name.ivf-<width>x<height>-<number>.i420`.
+//! The suites:
 //!
-//! A stream passes when every picture has the suite's checksum. It is
+//! - `av1`: libaom's test vectors. `<directory>` holds each stream as
+//!   `name.ivf` beside `name.ivf.md5`, which has a line for each output
+//!   picture: its MD5 and `name.ivf-<width>x<height>-<number>.i420`.
+//! - `argon`: the Argon streams. `<directory>` holds groups, each with
+//!   `streams/name.obu` and `md5_ref/name.md5`, the MD5 of every output
+//!   picture one after another. A group named `not_annexb` is in the low
+//!   overhead format, any other in the length delimited one.
+//!
+//! A stream passes when its pictures have the suite's checksums. It is
 //! refused when the decoder says a part of the specification is not written
 //! yet, having given no wrong picture before that. Anything else is wrong.
 //!
 //! Nothing may be wrong. A stream that is refused must be in `<list>`, and a
 //! stream in `<list>` must be refused: the list only shrinks, and `--strike`
-//! takes out of it what now passes.
+//! takes out of it what is no longer refused.
 
 mod ivf;
 mod md5;
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::{env, fs};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex};
+use std::{env, fs, panic, thread};
 
+use md5::Md5;
 use stel_codec::{Error, Picture, av1};
+
+#[derive(Clone, Copy)]
+enum Suite {
+    Vectors,
+    Argon { annexb: bool },
+}
+
+struct Case {
+    name: String,
+    suite: Suite,
+    stream: PathBuf,
+    sums: PathBuf,
+}
 
 enum Outcome {
     Pass,
@@ -33,15 +55,16 @@ enum Outcome {
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
-    let (directory, list, strike) = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        ["av1", directory, list] => (directory, list, false),
-        ["av1", directory, list, "--strike"] => (directory, list, true),
-        _ => {
-            eprintln!("usage: stel-codec-judge av1 <directory> <list> [--strike]");
-            return ExitCode::from(2);
-        }
-    };
-    match judge(Path::new(directory), Path::new(list), strike) {
+    let (suite, directory, list, strike) =
+        match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+            [suite, directory, list] => (suite, directory, list, false),
+            [suite, directory, list, "--strike"] => (suite, directory, list, true),
+            _ => {
+                eprintln!("usage: stel-codec-judge av1|argon <directory> <list> [--strike]");
+                return ExitCode::from(2);
+            }
+        };
+    match judge(suite, Path::new(directory), Path::new(list), strike) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(why) => {
@@ -51,32 +74,120 @@ fn main() -> ExitCode {
     }
 }
 
-fn judge(directory: &Path, list: &Path, strike: bool) -> Result<bool, String> {
-    let read = |path: &Path| fs::read(path).map_err(|e| format!("{}: {e}", path.display()));
-    let listed = String::from_utf8(read(list)?).map_err(|e| format!("{}: {e}", list.display()))?;
-    let listed: Vec<&str> = listed.lines().collect();
+fn read(path: &Path) -> Result<Vec<u8>, String> {
+    fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
+}
 
+/// The names in a directory that end with `suffix`, without it, in order.
+fn names(directory: &Path, suffix: &str) -> Result<Vec<String>, String> {
     let mut names = Vec::new();
     for entry in fs::read_dir(directory).map_err(|e| format!("{}: {e}", directory.display()))? {
         let name = entry
             .map_err(|e| format!("{}: {e}", directory.display()))?
             .file_name();
-        if let Some(name) = name.to_str().and_then(|name| name.strip_suffix(".ivf")) {
+        if let Some(name) = name.to_str().and_then(|name| name.strip_suffix(suffix)) {
             names.push(name.to_owned());
         }
     }
     names.sort();
+    Ok(names)
+}
+
+fn cases(suite: &str, directory: &Path) -> Result<Vec<Case>, String> {
+    let mut cases = Vec::new();
+    match suite {
+        "av1" => {
+            for name in names(directory, ".ivf")? {
+                cases.push(Case {
+                    stream: directory.join(format!("{name}.ivf")),
+                    sums: directory.join(format!("{name}.ivf.md5")),
+                    suite: Suite::Vectors,
+                    name,
+                });
+            }
+        }
+        "argon" => {
+            for group in names(directory, "")? {
+                let streams = directory.join(&group).join("streams");
+                if !streams.is_dir() {
+                    continue;
+                }
+                for name in names(&streams, ".obu")? {
+                    cases.push(Case {
+                        stream: streams.join(format!("{name}.obu")),
+                        sums: directory
+                            .join(&group)
+                            .join("md5_ref")
+                            .join(format!("{name}.md5")),
+                        suite: Suite::Argon {
+                            annexb: !group.contains("not_annexb"),
+                        },
+                        name: format!("{group}/{name}"),
+                    });
+                }
+            }
+        }
+        _ => return Err(format!("{suite}: no such suite")),
+    }
+    Ok(cases)
+}
+
+fn judge(suite: &str, directory: &Path, list: &Path, strike: bool) -> Result<bool, String> {
+    let listed = String::from_utf8(read(list)?).map_err(|e| format!("{}: {e}", list.display()))?;
+    let listed: Vec<&str> = listed.lines().collect();
+    let cases = cases(suite, directory)?;
+
+    // Streams are judged apart from one another, so every processor takes the
+    // next. A decoder's memory grows with its stream, a megabyte of stream
+    // taking up to a third of a gigabyte, so only so much stream is in flight.
+    const IN_FLIGHT: u64 = 16 << 20;
+    let next = AtomicUsize::new(0);
+    let in_flight = (Mutex::new(0), Condvar::new());
+    let outcomes = Mutex::new(BTreeMap::new());
+    thread::scope(|scope| {
+        for _ in 0..thread::available_parallelism().map_or(1, usize::from) {
+            scope.spawn(|| {
+                while let Some(case) = cases.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let size = fs::metadata(&case.stream).map_or(0, |stream| stream.len());
+                    let Ok(mut held) = in_flight.0.lock() else {
+                        return;
+                    };
+                    while *held > 0 && *held + size > IN_FLIGHT {
+                        let Ok(woken) = in_flight.1.wait(held) else {
+                            return;
+                        };
+                        held = woken;
+                    }
+                    *held += size;
+                    drop(held);
+                    let outcome = panic::catch_unwind(|| case_outcome(case))
+                        .unwrap_or_else(|_| Ok(Outcome::Wrong("the decoder panicked".into())));
+                    if let Ok(mut held) = in_flight.0.lock() {
+                        *held -= size;
+                    }
+                    in_flight.1.notify_all();
+                    if let Ok(mut outcomes) = outcomes.lock() {
+                        outcomes.insert(case.name.as_str(), outcome);
+                    }
+                }
+            });
+        }
+    });
+    let mut outcomes = outcomes
+        .into_inner()
+        .map_err(|_| "a stream's judging panicked")?;
 
     let mut clean = true;
     let mut passed = 0;
     let mut refusals: BTreeMap<&str, usize> = BTreeMap::new();
     let mut still_listed = Vec::new();
-    for name in &names {
-        let stream = read(&directory.join(format!("{name}.ivf")))?;
-        let sums = read(&directory.join(format!("{name}.ivf.md5")))?;
-        let sums = String::from_utf8(sums).map_err(|e| format!("{name}.ivf.md5: {e}"))?;
-        let is_listed = listed.contains(&name.as_str());
-        match stream_outcome(&stream, &sums)? {
+    for case in &cases {
+        let name = case.name.as_str();
+        let is_listed = listed.contains(&name);
+        match outcomes
+            .remove(name)
+            .ok_or("a stream's judging panicked")??
+        {
             Outcome::Pass => {
                 passed += 1;
                 if is_listed && !strike {
@@ -86,8 +197,9 @@ fn judge(directory: &Path, list: &Path, strike: bool) -> Result<bool, String> {
             }
             Outcome::Refused(what) => {
                 *refusals.entry(what).or_default() += 1;
-                still_listed.push(name.as_str());
-                if !is_listed {
+                if is_listed {
+                    still_listed.push(name);
+                } else {
                     println!("{name}: refused ({what}), and is not in {}", list.display());
                     clean = false;
                 }
@@ -100,7 +212,7 @@ fn judge(directory: &Path, list: &Path, strike: bool) -> Result<bool, String> {
     }
     for name in listed
         .iter()
-        .filter(|name| !names.iter().any(|have| have == *name))
+        .filter(|name| !cases.iter().any(|case| case.name == **name))
     {
         println!(
             "{name}: in {}, and not in {}",
@@ -115,9 +227,9 @@ fn judge(directory: &Path, list: &Path, strike: bool) -> Result<bool, String> {
     for (what, count) in refusals {
         println!("{count:6} refused: {what}");
     }
-    println!("{passed:6} of {} pass", names.len());
+    println!("{passed:6} of {} pass", cases.len());
 
-    if strike && clean {
+    if strike {
         let text: String = still_listed
             .iter()
             .map(|name| format!("{name}\n"))
@@ -127,7 +239,25 @@ fn judge(directory: &Path, list: &Path, strike: bool) -> Result<bool, String> {
     Ok(clean)
 }
 
-fn stream_outcome(stream: &[u8], sums: &str) -> Result<Outcome, String> {
+fn case_outcome(case: &Case) -> Result<Outcome, String> {
+    let stream = read(&case.stream)?;
+    let sums = String::from_utf8(read(&case.sums)?)
+        .map_err(|e| format!("{}: {e}", case.sums.display()))?;
+    match case.suite {
+        Suite::Vectors => vectors_outcome(&stream, &sums),
+        Suite::Argon { annexb } => argon_outcome(&stream, &sums, annexb),
+    }
+}
+
+/// What the decoder gave for one call, or the outcome that ends the stream.
+fn decoded(pictures: Result<Vec<Picture>, Error>, at: usize) -> Result<Vec<Picture>, Outcome> {
+    pictures.map_err(|error| match error {
+        Error::Refused(what) => Outcome::Refused(what),
+        Error::Invalid(what) => Outcome::Wrong(format!("temporal unit {at}: {what}")),
+    })
+}
+
+fn vectors_outcome(stream: &[u8], sums: &str) -> Result<Outcome, String> {
     let mut expected = sums.lines().map(|line| {
         let (sum, name) = line.split_once("  ")?;
         let mut parts = name.rsplit('-');
@@ -142,12 +272,9 @@ fn stream_outcome(stream: &[u8], sums: &str) -> Result<Outcome, String> {
     let mut decoder = av1::Decoder::new(0);
     let mut given = 0;
     for (unit, data) in ivf::frames(stream)?.into_iter().enumerate() {
-        let pictures = match decoder.units(data) {
+        let pictures = match decoded(decoder.units(data), unit) {
             Ok(pictures) => pictures,
-            Err(Error::Refused(what)) => return Ok(Outcome::Refused(what)),
-            Err(Error::Invalid(what)) => {
-                return Ok(Outcome::Wrong(format!("temporal unit {unit}: {what}")));
-            }
+            Err(outcome) => return Ok(outcome),
         };
         for picture in pictures {
             given += 1;
@@ -165,7 +292,9 @@ fn stream_outcome(stream: &[u8], sums: &str) -> Result<Outcome, String> {
                     luma.width, luma.height
                 )));
             }
-            if md5::md5(&bytes(&picture)) != sum {
+            let mut md5 = Md5::new();
+            md5.update(&bytes(&picture));
+            if md5.finish() != sum {
                 return Ok(Outcome::Wrong(format!(
                     "picture {given} differs from the suite's"
                 )));
@@ -178,6 +307,84 @@ fn stream_outcome(stream: &[u8], sums: &str) -> Result<Outcome, String> {
         )));
     }
     Ok(Outcome::Pass)
+}
+
+fn argon_outcome(stream: &[u8], sums: &str, annexb: bool) -> Result<Outcome, String> {
+    let expected = sums
+        .split_whitespace()
+        .next()
+        .ok_or("an empty checksum file")?;
+    let mut decoder = av1::Decoder::new(0);
+    let mut md5 = Md5::new();
+    let mut given = 0;
+    let mut rest = stream;
+    let mut unit = 0;
+    while !rest.is_empty() {
+        let pictures = if annexb {
+            // Annex B: each temporal unit follows its size, 7 bits to a byte, low bits first.
+            let length = rest
+                .iter()
+                .position(|byte| byte & 0x80 == 0)
+                .ok_or("a size is cut short")?
+                + 1;
+            let size = rest[..length]
+                .iter()
+                .rev()
+                .fold(0, |size, byte| size << 7 | usize::from(byte & 0x7f));
+            let data = rest
+                .get(length..length + size)
+                .ok_or("a temporal unit is cut short")?;
+            rest = &rest[length + size..];
+            decoder.annexb_temporal_unit(data)
+        } else {
+            let (data, after) =
+                rest.split_at(temporal_unit_bytes(rest).ok_or("a unit is cut short")?);
+            rest = after;
+            decoder.units(data)
+        };
+        match decoded(pictures, unit) {
+            Ok(pictures) => {
+                for picture in pictures {
+                    given += 1;
+                    md5.update(&bytes(&picture));
+                }
+            }
+            Err(outcome) => return Ok(outcome),
+        }
+        unit += 1;
+    }
+    if md5.finish() != expected {
+        return Ok(Outcome::Wrong(format!(
+            "the {given} pictures differ from the suite's"
+        )));
+    }
+    Ok(Outcome::Pass)
+}
+
+/// The bytes of the temporal unit at the front of a low overhead stream:
+/// up to the second unit of type 2, a temporal delimiter. A unit is a byte
+/// of header with its type in bits 3 to 6, one more when bit 2 is set, a
+/// size as in Annex B, and that many bytes.
+fn temporal_unit_bytes(stream: &[u8]) -> Option<usize> {
+    let mut at = 0;
+    while at < stream.len() {
+        let header = stream[at];
+        if at > 0 && header >> 3 & 15 == 2 {
+            break;
+        }
+        let size_at = at + 1 + usize::from(header >> 2 & 1);
+        let length = stream
+            .get(size_at..)?
+            .iter()
+            .position(|byte| byte & 0x80 == 0)?
+            + 1;
+        let size = stream[size_at..size_at + length]
+            .iter()
+            .rev()
+            .fold(0, |size, byte| size << 7 | usize::from(byte & 0x7f));
+        at = size_at + length + size;
+    }
+    (at <= stream.len()).then_some(at)
 }
 
 /// A picture as the suite hashed it: plane after plane, a sample one byte,

@@ -211,6 +211,12 @@
         strict = true;
       };
 
+      # The Argon streams, which the gate script's `argon` step judges the codec crate by.
+      av1-argon = pkgs.runCommand "av1-argon" {nativeBuildInputs = [pkgs.zstd];} ''
+        mkdir $out
+        tar -xf ${pinned ./codec/judge/av1-argon.toml} -C $out --strip-components=1
+      '';
+
       guest-kernel = guestKernel;
       guest-module = pkgs.callPackage ./hosts/linux {kernel = guestKernel;};
 

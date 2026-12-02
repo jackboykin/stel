@@ -57,6 +57,7 @@ proofs|gate|proofs/extract.sh --check && proofs/build.sh
 cts|gate|tools/cts/run
 conform|gate|cargo build --quiet --profile suite --package stel-mock && STEL_UNPROVEN=1 cargo run --quiet --package stel-conform -- --icd target/suite/libstel_mock.so --seeds 2000 --out $O/conform
 codec|gate|cargo run --quiet --profile suite --package stel-codec-judge -- av1 \$STEL_AV1_VECTORS codec/judge/av1.txt
+argon||nix build .#av1-argon --out-link $O/argon && cargo run --quiet --profile suite --package stel-codec-judge -- argon $O/argon codec/judge/argon.txt
 seeds||STEL_SEEDS=\${1:-40000} cargo test --package stel-core every_seed
 faults||STEL_SEEDS=\${1:-8} STEL_FAULTS_EVERY=1 cargo test --package stel-core each_failure
 seams||STEL_SEEDS=\${1:-32} cargo test --release --package stel-core each_kind_of_write -- --nocapture

@@ -1,0 +1,8 @@
+# The Argon streams for AV1, as VideoLAN hosts them: streams written to reach
+# every branch of the specification, each beside the MD5 of what it decodes
+# to. 2.6 GB, so not in the dev shell: the flake's `av1-argon` package
+# unpacks them when the gate script's `argon` step asks. The hash is the
+# archive's sha256.
+
+url = "https://streams.videolan.org/argon/argon.tar.zst"
+hash = "sha256-+DdGI8DZRFu3pgqmHKBBTOwcle1aTPifK8fniuQuvpY="
