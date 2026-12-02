@@ -65,6 +65,11 @@ pub(crate) const AMDGPU_VCN_STACK_SIZE: u32 = 0x00020000;
 pub(crate) const AMDGPU_VCN_CONTEXT_SIZE: u32 = 0x00080000;
 pub(crate) const VCN_ENC_CMD_END: u32 = 0x00000001;
 pub(crate) const VCN_ENC_CMD_NO_OP: u32 = 0x00000000;
+pub(crate) const VCN_ENC_CMD_IB: u32 = 0x00000002;
+pub(crate) const VCN_ENC_CMD_FENCE: u32 = 0x00000003;
+pub(crate) const VCN_ENC_CMD_TRAP: u32 = 0x00000004;
+pub(crate) const VCN_ENC_CMD_REG_WRITE: u32 = 0x0000000b;
+pub(crate) const VCN_ENC_CMD_REG_WAIT: u32 = 0x0000000c;
 pub(crate) const AMDGPU_FW_SHARED_FLAG_0_UNIFIED_QUEUE: u32 = 0x00000004;
 pub(crate) const AMDGPU_VCN_SMU_DPM_INTERFACE_FLAG: u32 = 0x00000800;
 

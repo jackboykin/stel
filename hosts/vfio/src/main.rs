@@ -259,15 +259,24 @@ fn run(args: Args) -> Result<(), String> {
 }
 
 fn run_video_check(card: &mut Local<VfioPlatform>) -> Result<(), String> {
+    let e = |what: &'static str| move |e| format!("video {what}: {e}");
     let started = Instant::now();
-    for _ in 0..3 {
-        card.device()
-            .video_idle()
-            .map_err(|e| format!("video block: {e}"))?;
+    for jobs in [1, 2000] {
+        let queue = card.create_queue(Engine::Video).map_err(e("queue"))?;
+        for _ in 0..jobs {
+            let job = card.submit(&queue, &[]).map_err(e("submit"))?;
+            if !card.wait(&queue, job, 1_000_000_000).map_err(e("wait"))? {
+                return Err(format!(
+                    "video job {job} never finished: the fence stands at {}",
+                    queue.completed()
+                ));
+            }
+        }
         println!(
-            "video block read its ring to the end, {:?} from its start",
+            "{jobs} video jobs done, {:?} from the block's start",
             started.elapsed()
         );
+        card.destroy_queue(queue).map_err(e("queue's end"))?;
     }
     Ok(())
 }

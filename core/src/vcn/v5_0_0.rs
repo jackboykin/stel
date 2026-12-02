@@ -1,14 +1,23 @@
 
-use super::super::discovery_defs::UVD_HWID;
+use super::super::discovery_defs::{MMHUB_HWID, UVD_HWID};
 use super::super::error::{Error, ErrorKind};
+use super::super::gmc::mmhub_v4_1_0_regs::{
+    MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32, MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32,
+    MMVM_INVALIDATE_ENG0_ACK, MMVM_INVALIDATE_ENG0_REQ,
+    MMVM_INVALIDATE_ENG0_REQ_INVALIDATE_L1_PTES, MMVM_INVALIDATE_ENG0_REQ_INVALIDATE_L2_PDE0,
+    MMVM_INVALIDATE_ENG0_REQ_INVALIDATE_L2_PDE1, MMVM_INVALIDATE_ENG0_REQ_INVALIDATE_L2_PDE2,
+    MMVM_INVALIDATE_ENG0_REQ_INVALIDATE_L2_PTES, MMVM_INVALIDATE_ENG0_REQ_PER_VMID_INVALIDATE_REQ,
+    MMVM_INVALIDATE_ENG0_SEM,
+};
 use super::super::gmc::v12_0::GmcConfig;
 use super::super::mem::{BlockAllocator, PAGE_SIZE, VramBlock};
 use super::super::nbif::v6_3_1::{VCN_DOORBELLS, flush_hdp, route_vcn_doorbells};
 use super::super::platform::{Platform, field_set, ring_doorbell32, rreg32, wreg32};
+use super::super::pm4::{HANG_MS, IndirectBuffer};
 use super::super::props::IpTable;
 use super::super::psp::gfx_if_defs::GFX_FW_TYPE_VCN0_RAM;
 use super::super::psp::v14_0::PspContext;
-use super::super::reg::Reg;
+use super::super::reg::{Reg, RegAt};
 use super::super::smu::v14_0_2::SmuState;
 use super::super::smu::v14_0_2_defs::{PPSMC_MSG_POWERDOWNVCN, PPSMC_MSG_POWERUPVCN};
 use super::v5_0_0_regs::{
@@ -29,8 +38,9 @@ use super::v5_0_0_regs::{
     UVD_VCPU_CACHE_SIZE1, UVD_VCPU_CACHE_SIZE2, UVD_VCPU_CNTL, UVD_VCPU_CNTL_BLK_RST,
     UVD_VCPU_CNTL_CLK_EN, UVD_VCPU_CNTL_PRB_TIMEOUT_VAL, UVD_VCPU_NONCACHE_OFFSET0,
     UVD_VCPU_NONCACHE_SIZE0, VCN_AON_IP_ADDRESS, VCN_AON_SOC_ADDRESS, VCN_ENC_CMD_END,
-    VCN_ENC_CMD_NO_OP, VCN_RB_ENABLE, VCN_RB_ENABLE_RB1_EN, VCN_RB1_DB_CTRL, VCN_RB1_DB_CTRL_EN,
-    VCN_RB1_DB_CTRL_OFFSET, VCN_VID_IP_ADDRESS, VCN_VID_SOC_ADDRESS,
+    VCN_ENC_CMD_FENCE, VCN_ENC_CMD_IB, VCN_ENC_CMD_NO_OP, VCN_ENC_CMD_REG_WAIT,
+    VCN_ENC_CMD_REG_WRITE, VCN_ENC_CMD_TRAP, VCN_RB_ENABLE, VCN_RB_ENABLE_RB1_EN, VCN_RB1_DB_CTRL,
+    VCN_RB1_DB_CTRL_EN, VCN_RB1_DB_CTRL_OFFSET, VCN_VID_IP_ADDRESS, VCN_VID_SOC_ADDRESS,
 };
 
 const CONTEXT_AT: u64 = AMDGPU_VCN_STACK_SIZE as u64;
@@ -47,11 +57,33 @@ const START_REGS: usize = 23;
 
 const DOORBELL: u32 = VCN_DOORBELLS + 2;
 
-const TIMEOUT_MS: u32 = 1000;
+#[derive(Clone, Copy)]
+struct Hub {
+    base_lo: u32,
+    base_hi: u32,
+    sem: u32,
+    req: u32,
+    ack: u32,
+}
+
+const CONTEXT: u32 = 1;
+
+pub(crate) const MAX_IBS: usize = 8;
+
+const JOB_WORDS: usize = 2 * 20 + 5 * MAX_IBS + 2 * 4 + 2;
+
+pub(crate) struct Job<'a> {
+    pub root: u64,
+    pub ibs: &'a [IndirectBuffer],
+    pub fence: u64,
+    pub seq: u64,
+}
 
 pub(crate) struct Vcn {
     block: VramBlock,
+    hub: Hub,
     wptr: u32,
+    stood_ms: u32,
 }
 
 /// A register's word as the ram the psp loads names it.
@@ -193,32 +225,161 @@ impl Vcn {
             reg(VCN_RB1_DB_CTRL)?,
             field_set(0, VCN_RB1_DB_CTRL_OFFSET, DOORBELL) | VCN_RB1_DB_CTRL_EN.mask(),
         );
-        Ok(Self { block, wptr: 0 })
+        let hub = |r: Reg| ips.reg_offset(MMHUB_HWID, r).map(RegAt::dword);
+        Ok(Self {
+            block,
+            hub: Hub {
+                base_lo: hub(MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32)? + 2 * CONTEXT,
+                base_hi: hub(MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32)? + 2 * CONTEXT,
+                sem: hub(MMVM_INVALIDATE_ENG0_SEM)?,
+                req: hub(MMVM_INVALIDATE_ENG0_REQ)?,
+                ack: hub(MMVM_INVALIDATE_ENG0_ACK)?,
+            },
+            wptr: 0,
+            stood_ms: 0,
+        })
     }
 
-    pub(crate) fn idle<P: Platform>(&mut self, p: &P, ips: &IpTable) -> Result<(), Error> {
-        for i in 0..SUBMIT_WORDS {
+    pub(crate) fn submit<P: Platform>(
+        &mut self,
+        p: &P,
+        ips: &IpTable,
+        job: &Job<'_>,
+    ) -> Result<(), Error> {
+        if job.ibs.len() > MAX_IBS {
+            return Err(ErrorKind::InvalidArgument
+                .at("indirect buffers per video job", 0u8, job.ibs.len())
+                .want(MAX_IBS));
+        }
+        if let Some(ib) = job.ibs.iter().find(|ib| ib.va & 3 != 0 || ib.dwords == 0) {
+            return Err(ErrorKind::InvalidArgument.at(
+                "indirect buffer dwords at va",
+                ib.va,
+                ib.dwords,
+            ));
+        }
+        let mut words = Words::new();
+        self.hub.point(&mut words, job.root);
+        for ib in job.ibs {
+            words.put(&[
+                VCN_ENC_CMD_IB,
+                CONTEXT,
+                ib.va as u32,
+                (ib.va >> 32) as u32,
+                ib.dwords,
+            ]);
+        }
+        self.hub.point(&mut words, 0);
+        // The low half first: a reader between the two sees a number that is
+        // behind, never one that is ahead.
+        for (at, half) in [
+            (job.fence, job.seq as u32),
+            (job.fence.wrapping_add(4), (job.seq >> 32) as u32),
+        ] {
+            words.put(&[VCN_ENC_CMD_FENCE, at as u32, (at >> 32) as u32, half]);
+        }
+        words.put(&[VCN_ENC_CMD_TRAP, VCN_ENC_CMD_END]);
+
+        // The card passes over jobs handed to it while one runs, so the ring
+        // holds one.
+        if !self.idle(p, ips)? {
+            return Err(ErrorKind::QueueFull.at("video ring at work", 0u8, self.wptr));
+        }
+        let need = (words.len as u32).next_multiple_of(SUBMIT_WORDS);
+        for (i, &word) in (0..need).zip(&words.words) {
             p.vram_write32(
-                self.block.at(RING_AT + u64::from(self.wptr + i) * 4),
-                if i == 0 {
-                    VCN_ENC_CMD_END
-                } else {
-                    VCN_ENC_CMD_NO_OP
-                },
+                self.block
+                    .at(RING_AT + u64::from(self.wptr.wrapping_add(i) % RING_WORDS) * 4),
+                word,
             );
         }
         flush_hdp(p, ips)?;
-        self.wptr = (self.wptr + SUBMIT_WORDS) % RING_WORDS;
+        self.wptr = self.wptr.wrapping_add(need) % RING_WORDS;
+        self.stood_ms = 0;
         ring_doorbell32(p, DOORBELL, self.wptr);
+        Ok(())
+    }
+
+    pub(crate) fn idle<P: Platform>(&self, p: &P, ips: &IpTable) -> Result<bool, Error> {
+        Ok(rreg32(p, ips.reg_offset(UVD_HWID, UVD_RB_RPTR)?) == self.wptr)
+    }
+
+    pub(crate) fn watch<P: Platform>(
+        &mut self,
+        p: &P,
+        ips: &IpTable,
+        elapsed_ms: u32,
+    ) -> Result<bool, Error> {
+        if self.idle(p, ips)? {
+            self.stood_ms = 0;
+            return Ok(false);
+        }
+        self.stood_ms = self.stood_ms.saturating_add(elapsed_ms);
+        if self.stood_ms < HANG_MS {
+            return Ok(true);
+        }
+        Err(ErrorKind::QueueTimeout
+            .at("video job on the ring, ms", self.wptr, self.stood_ms)
+            .want(HANG_MS))
+    }
+
+    pub(crate) fn drain<P: Platform>(&self, p: &P, ips: &IpTable) -> Result<(), Error> {
         let rptr = ips.reg_offset(UVD_HWID, UVD_RB_RPTR)?;
-        for _ in 0..TIMEOUT_MS {
+        for _ in 0..HANG_MS * 50 {
             if rreg32(p, rptr) == self.wptr {
                 return Ok(());
             }
-            p.sleep_ms(1);
+            p.delay_us(20);
         }
         Err(ErrorKind::QueueTimeout
             .at("video ring read to", self.wptr, rreg32(p, rptr))
             .want(self.wptr))
+    }
+}
+
+struct Words {
+    words: [u32; JOB_WORDS.next_multiple_of(SUBMIT_WORDS as usize)],
+    len: usize,
+}
+
+impl Words {
+    const fn new() -> Self {
+        Self {
+            words: [VCN_ENC_CMD_NO_OP; JOB_WORDS.next_multiple_of(SUBMIT_WORDS as usize)],
+            len: 0,
+        }
+    }
+
+    fn put(&mut self, more: &[u32]) {
+        let room = self.words.get_mut(self.len..).unwrap_or_default();
+        for (word, &put) in room.iter_mut().zip(more) {
+            *word = put;
+        }
+        self.len = self.len.saturating_add(more.len());
+    }
+}
+
+impl Hub {
+    /// Point the borrowed context at `base` and drop what the hub cached
+    /// under the old one. The semaphore keeps the hub awake until it has
+    /// answered.
+    fn point(self, words: &mut Words, base: u64) {
+        let context = 1 << CONTEXT;
+        let invalidate = MMVM_INVALIDATE_ENG0_REQ_PER_VMID_INVALIDATE_REQ.set(0, context)
+            | MMVM_INVALIDATE_ENG0_REQ_INVALIDATE_L2_PTES.mask()
+            | MMVM_INVALIDATE_ENG0_REQ_INVALIDATE_L2_PDE0.mask()
+            | MMVM_INVALIDATE_ENG0_REQ_INVALIDATE_L2_PDE1.mask()
+            | MMVM_INVALIDATE_ENG0_REQ_INVALIDATE_L2_PDE2.mask()
+            | MMVM_INVALIDATE_ENG0_REQ_INVALIDATE_L1_PTES.mask();
+        words.put(&[VCN_ENC_CMD_REG_WAIT, self.sem << 2, 1, 1]);
+        words.put(&[VCN_ENC_CMD_REG_WRITE, self.base_lo << 2, base as u32]);
+        words.put(&[
+            VCN_ENC_CMD_REG_WRITE,
+            self.base_hi << 2,
+            (base >> 32) as u32,
+        ]);
+        words.put(&[VCN_ENC_CMD_REG_WRITE, self.req << 2, invalidate]);
+        words.put(&[VCN_ENC_CMD_REG_WAIT, self.ack << 2, context, context]);
+        words.put(&[VCN_ENC_CMD_REG_WRITE, self.sem << 2, 0]);
     }
 }

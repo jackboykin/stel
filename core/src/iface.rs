@@ -1,4 +1,4 @@
-use super::device::Device;
+use super::device::{Device, VideoQueue};
 use super::error::{Error, ErrorKind};
 use super::mem::{BLOCK_SIZE, VramBlock};
 use super::platform::{LogLevel, Platform};
@@ -159,6 +159,12 @@ pub struct Local<P: Platform> {
     dev: Device<P>,
     space: AddressSpace,
     queues: [Option<(Ring, *mut u8)>; MAX_QUEUES],
+    /// The video queues, whose ids follow the graphics queues'.
+    video: [Option<(VideoQueue, *mut u8)>; MAX_QUEUES],
+}
+
+fn video_slot(queue: &Queue) -> Option<usize> {
+    (queue.id as usize).checked_sub(MAX_QUEUES)
 }
 
 impl<P: Platform> Local<P> {
@@ -183,6 +189,7 @@ impl<P: Platform> Local<P> {
             dev,
             space,
             queues: [const { None }; MAX_QUEUES],
+            video: [const { None }; MAX_QUEUES],
         })
     }
 
@@ -195,6 +202,12 @@ impl<P: Platform> Local<P> {
                     .dev
                     .destroy_gfx_queue(ring.into_queue(), &mut self.space)
                 {
+                    first.get_or_insert(e);
+                }
+            }
+            if let Some((queue, view)) = self.video[slot].take() {
+                self.dev.platform().vram_unview(view, 1);
+                if let Err(e) = self.dev.destroy_video_queue(queue, &mut self.space) {
                     first.get_or_insert(e);
                 }
             }
@@ -217,7 +230,65 @@ impl<P: Platform> Local<P> {
         &mut self.dev
     }
 
+    fn create_video_queue(&mut self) -> Result<Queue, Error> {
+        let slot = self
+            .video
+            .iter()
+            .position(Option::is_none)
+            .ok_or(ErrorKind::QueueFull.at("video queues per open", 0u8, MAX_QUEUES))?;
+        let q = self.dev.create_video_queue(&mut self.space)?;
+        let p = self.dev.platform();
+        let view = p.vram_view(1).and_then(|v| {
+            p.vram_view_block(v, 0, q.block.offset())
+                .map(|_| v)
+                .inspect_err(|_| p.vram_unview(v, 1))
+        });
+        match view {
+            Ok(v) => {
+                self.video[slot] = Some((q, v));
+                // SAFETY: `v` maps the queue's 2 MiB block until `destroy_queue`;
+                // the fence is its first eight bytes.
+                Ok(unsafe { Queue::from_raw((MAX_QUEUES + slot) as u32, v.cast()) })
+            }
+            Err(e) => {
+                if let Err(d) = self.dev.destroy_video_queue(q, &mut self.space) {
+                    self.dev.platform().log(
+                        LogLevel::Error,
+                        format_args!("destroying a video queue after its view failed: {d}"),
+                    );
+                }
+                Err(e)
+            }
+        }
+    }
+
+    fn wait_video(
+        &mut self,
+        queue: VideoQueue,
+        value: u64,
+        timeout_ns: u64,
+    ) -> Result<bool, Error> {
+        if value > queue.submitted() {
+            return Err(ErrorKind::InvalidArgument
+                .at("wait seq submitted", 0u8, value)
+                .want(queue.submitted()));
+        }
+        for _ in 0..timeout_ns.div_ceil(1_000_000) {
+            for _ in 0..50 {
+                if queue.completed(self.dev.platform()) >= value {
+                    return Ok(true);
+                }
+                self.dev.platform().delay_us(20);
+            }
+            self.dev.watch_video(1)?;
+        }
+        Ok(queue.completed(self.dev.platform()) >= value)
+    }
+
     pub fn try_submit(&mut self, queue: &Queue, ibs: &[IndirectBuffer]) -> Result<u64, Error> {
+        if let Some((video, _)) = video_slot(queue).and_then(|s| self.video.get_mut(s)?.as_mut()) {
+            return self.dev.submit_video(&self.space, video, ibs);
+        }
         let (ring, _) = self
             .queues
             .get_mut(queue.id as usize)
@@ -307,8 +378,8 @@ impl<P: Platform> Interface for Local<P> {
     }
 
     fn create_queue(&mut self, engine: Engine) -> Result<Queue, Error> {
-        if engine != Engine::Graphics {
-            return Err(ErrorKind::Unsupported.at("video queue", 0u8, 0u8));
+        if engine == Engine::Video {
+            return self.create_video_queue();
         }
         let slot = self
             .queues
@@ -344,6 +415,11 @@ impl<P: Platform> Interface for Local<P> {
     }
 
     fn destroy_queue(&mut self, queue: Queue) -> Result<(), Error> {
+        if let Some((video, view)) = video_slot(&queue).and_then(|s| self.video.get_mut(s)?.take())
+        {
+            self.dev.platform().vram_unview(view, 1);
+            return self.dev.destroy_video_queue(video, &mut self.space);
+        }
         let (ring, view) = self
             .queues
             .get_mut(queue.id as usize)
@@ -358,6 +434,9 @@ impl<P: Platform> Interface for Local<P> {
         loop {
             match self.try_submit(queue, ibs) {
                 Ok(seq) => return Ok(seq),
+                Err(e) if e.kind == ErrorKind::QueueFull && video_slot(queue).is_some() => {
+                    self.dev.settle_video()?;
+                }
                 Err(e) if e.kind == ErrorKind::QueueFull => {
                     let next = queue.completed().saturating_add(1);
                     if !self.wait(queue, next, RING_FULL_WAIT_NS)? {
@@ -370,6 +449,9 @@ impl<P: Platform> Interface for Local<P> {
     }
 
     fn wait(&mut self, queue: &Queue, value: u64, timeout_ns: u64) -> Result<bool, Error> {
+        if let Some(&(video, _)) = video_slot(queue).and_then(|s| self.video.get(s)?.as_ref()) {
+            return self.wait_video(video, value, timeout_ns);
+        }
         // The fence word lives in the process's writable queue page, so a
         // process's own indirect buffers can forge it. It speaks only for that
         // process's work; the core never trusts it for memory reclamation or

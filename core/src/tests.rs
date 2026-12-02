@@ -1125,6 +1125,34 @@ fn a_wait_for_a_number_not_submitted_is_refused() {
     card.close().unwrap();
 }
 
+#[test]
+fn video_jobs_run_one_at_a_time_in_order() {
+    let mock = MockPlatform::new(false, false);
+    let mut card = Local::open(mock.clone()).unwrap();
+    let queues = [Engine::Video, Engine::Video].map(|e| card.create_queue(e).unwrap());
+    for job in 1..=20 {
+        for queue in &queues {
+            assert_eq!(card.submit(queue, &[]).unwrap(), job);
+        }
+    }
+    for queue in &queues {
+        assert!(card.wait(queue, 20, 1_000_000_000).unwrap());
+        assert_eq!(queue.completed(), 20);
+    }
+    mock.assert_never_violated();
+
+    let work = [IndirectBuffer {
+        va: 0x10_0000,
+        dwords: 16,
+    }];
+    card.submit(&queues[0], &work).unwrap();
+    mock.run_gpu();
+    assert_eq!(
+        mock.take_refused().as_deref(),
+        Some("video decode is not modelled")
+    );
+}
+
 /// A wait in the process itself watches the queue it waits on, so a queue
 /// hung with no fault ends the wait and the device rather than holding it.
 #[test]

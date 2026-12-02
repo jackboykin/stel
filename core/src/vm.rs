@@ -118,6 +118,7 @@ pub struct AddressSpace {
     va: BlockAllocator,
     pt_pages: List<Page, MAX_TRACKED_PT_PAGES>,
     active_queues: u32,
+    video_queues: u32,
 }
 
 impl AddressSpace {
@@ -160,6 +161,7 @@ impl AddressSpace {
             (&raw mut (*ptr).gmc).write(*gmc);
             (*ptr).pt_pages.push(root);
             (&raw mut (*ptr).active_queues).write(0);
+            (&raw mut (*ptr).video_queues).write(0);
             p.vram_zero(root.at(0), PAGE_SIZE as usize);
             p.vram_zero(proc_ctx.at(0), PAGE_SIZE as usize);
         }
@@ -169,6 +171,18 @@ impl AddressSpace {
     #[inline]
     pub const fn has_active_queues(&self) -> bool {
         self.active_queues > 0
+    }
+
+    pub const fn has_video_queues(&self) -> bool {
+        self.video_queues > 0
+    }
+
+    pub(super) fn note_video_queue_added(&mut self) {
+        self.video_queues = self.video_queues.saturating_add(1);
+    }
+
+    pub(super) fn note_video_queue_removed(&mut self) {
+        self.video_queues = self.video_queues.saturating_sub(1);
     }
 
     pub(super) fn note_queue_added(&mut self) {

@@ -40,7 +40,7 @@ use super::psp::gfx_if_defs::{
 use super::psp::v14_0::{self as psp14, PspContext};
 use super::smu::v14_0_2::{self as smu14, DisplayClock, SmuMetrics, SmuState};
 use super::vbios::{self, Vbios};
-use super::vcn::v5_0_0::Vcn;
+use super::vcn::v5_0_0::{Job, Vcn};
 use super::vm::{AddressSpace, MemType, PasidMap};
 
 /// Blocks `unmap_and_free` frees per suspend of the queues; a larger free
@@ -65,6 +65,25 @@ enum BringUpStage {
     AlwaysOn,
     GcPowered,
     MesStarted,
+}
+
+/// A process's queue on the video ring. Its fence is the first eight bytes
+/// of a block no process's tables map: the card writes it through the
+/// kernel's hub context, so no work of a process can.
+#[derive(Debug, Clone, Copy)]
+pub struct VideoQueue {
+    pub block: VramBlock,
+    seq: u64,
+}
+
+impl VideoQueue {
+    pub const fn submitted(&self) -> u64 {
+        self.seq
+    }
+
+    pub fn completed<P: Platform>(&self, p: &P) -> u64 {
+        p.vram_read64(self.block.at(0))
+    }
 }
 
 /// Live control-half GPU device state.
@@ -484,47 +503,103 @@ impl<P: Platform> Device<P> {
         smu.read_metrics(&self.platform, &self.props.ips)
     }
 
-    pub fn video_idle(&mut self) -> Result<(), Error> {
+    fn start_video(&mut self) -> Result<(), Error> {
+        if self.vcn.is_some() {
+            return Ok(());
+        }
         let ips = &self.props.ips;
-        let vcn = match self.vcn.as_mut() {
-            Some(vcn) => vcn,
-            None => {
-                let live = ErrorKind::InvalidArgument.at("psp and smu contexts live", 0u8, 0u8);
-                let (Some(psp), Some(smu)) = (self.psp.as_mut(), self.smu.as_mut()) else {
-                    return Err(live);
-                };
-                let version = ips
-                    .version(UVD_HWID, 0)
-                    .ok_or(ErrorKind::UnsupportedHardware.at(
-                        "ip block in discovery",
-                        UVD_HWID,
-                        0u8,
-                    ))?;
-                let name = FwName::format("vcn", version, None)?;
-                let mut staging = self
-                    .platform
-                    .dma_alloc(FW_STAGING_BYTES, PAGE_SIZE as usize)?;
-                let loaded =
-                    load_fw_into(&self.platform, &mut staging, name.as_str()).and_then(|len| {
-                        // SAFETY: the staging buffer is this call's own.
-                        let blob = unsafe { staging.as_mut_slice(len)? };
-                        let firmware = CommonHeader::parse(blob)?.payload(blob)?;
-                        psp.load_ip_fw(&self.platform, ips, &self.gmc, GFX_FW_TYPE_VCN, firmware)
-                    });
-                self.platform.dma_free(staging);
-                loaded?;
-                self.vcn.insert(Vcn::start(
-                    &self.platform,
-                    ips,
-                    &self.gmc,
-                    psp,
-                    smu,
-                    &mut self.vram,
-                    self.props.gc.gb_addr_config,
-                )?)
-            }
+        let live = ErrorKind::InvalidArgument.at("psp and smu contexts live", 0u8, 0u8);
+        let (Some(psp), Some(smu)) = (self.psp.as_mut(), self.smu.as_mut()) else {
+            return Err(live);
         };
-        vcn.idle(&self.platform, ips)
+        let version = ips
+            .version(UVD_HWID, 0)
+            .ok_or(ErrorKind::UnsupportedHardware.at("ip block in discovery", UVD_HWID, 0u8))?;
+        let name = FwName::format("vcn", version, None)?;
+        let mut staging = self
+            .platform
+            .dma_alloc(FW_STAGING_BYTES, PAGE_SIZE as usize)?;
+        let loaded = load_fw_into(&self.platform, &mut staging, name.as_str()).and_then(|len| {
+            // SAFETY: the staging buffer is this call's own.
+            let blob = unsafe { staging.as_mut_slice(len)? };
+            let firmware = CommonHeader::parse(blob)?.payload(blob)?;
+            psp.load_ip_fw(&self.platform, ips, &self.gmc, GFX_FW_TYPE_VCN, firmware)
+        });
+        self.platform.dma_free(staging);
+        loaded?;
+        self.vcn = Some(Vcn::start(
+            &self.platform,
+            ips,
+            &self.gmc,
+            psp,
+            smu,
+            &mut self.vram,
+            self.props.gc.gb_addr_config,
+        )?);
+        Ok(())
+    }
+
+    pub fn create_video_queue(&mut self, space: &mut AddressSpace) -> Result<VideoQueue, Error> {
+        self.live()?;
+        let block = self.vram.alloc_block()?;
+        self.platform.vram_zero(block.at(0), PAGE_SIZE as usize);
+        self.hdp.flush(&self.platform);
+        space.note_video_queue_added();
+        Ok(VideoQueue { block, seq: 0 })
+    }
+
+    pub fn submit_video(
+        &mut self,
+        space: &AddressSpace,
+        queue: &mut VideoQueue,
+        ibs: &[IndirectBuffer],
+    ) -> Result<u64, Error> {
+        self.live()?;
+        self.start_video()?;
+        let job = Job {
+            root: space.root_pd_addr(),
+            ibs,
+            fence: self.gmc.vram_to_mc(queue.block.offset()),
+            seq: queue.seq.wrapping_add(1),
+        };
+        let live = ErrorKind::InvalidArgument.at("video block live", 0u8, 0u8);
+        (self.vcn.as_mut().ok_or(live)?).submit(&self.platform, &self.props.ips, &job)?;
+        queue.seq = job.seq;
+        Ok(job.seq)
+    }
+
+    /// Tell the core `elapsed_ms` passed since the video ring was last
+    /// watched: whether a job is still on it. A job that hangs ends the
+    /// device, as a hung queue does.
+    pub fn watch_video(&mut self, elapsed_ms: u32) -> Result<bool, Error> {
+        self.live()?;
+        let Some(vcn) = &mut self.vcn else {
+            return Ok(false);
+        };
+        vcn.watch(&self.platform, &self.props.ips, elapsed_ms)
+            .map_err(|e| self.end(e))
+    }
+
+    /// Wait for the video ring's job, which may be reading through any
+    /// space's tables. A ring that does not finish has hung, which ends the
+    /// device.
+    pub fn settle_video(&mut self) -> Result<(), Error> {
+        let Some(vcn) = &self.vcn else { return Ok(()) };
+        vcn.drain(&self.platform, &self.props.ips)
+            .map_err(|e| self.end(e))
+    }
+
+    pub fn destroy_video_queue(
+        &mut self,
+        queue: VideoQueue,
+        space: &mut AddressSpace,
+    ) -> Result<(), Error> {
+        if !self.ended() {
+            self.settle_video()?;
+        }
+        self.vram.free_block(queue.block);
+        space.note_video_queue_removed();
+        Ok(())
     }
 
     pub fn irq_handler(&self) -> Result<IrqHandler, Error> {
@@ -803,7 +878,13 @@ impl<P: Platform> Device<P> {
             self.mes
                 .as_mut()
                 .ok_or(ErrorKind::InvalidArgument.at("mes context live", 0u8, 0u8))?;
-        mes.revoke(&self.platform, &self.gmc, space, va, count as usize)
+        mes.revoke(&self.platform, &self.gmc, space, va, count as usize)?;
+        // A video job of this space may have read the entries into the hub
+        // before they went; each job drops what the hub holds as it ends.
+        if space.has_video_queues() {
+            self.settle_video()?;
+        }
+        Ok(())
     }
 
     pub fn create_gfx_queue(

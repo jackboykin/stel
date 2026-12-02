@@ -904,6 +904,10 @@ impl MockPlatform {
             st.dma_freed_dead, None,
             "dma memory freed that was not live"
         );
+        assert!(
+            !st.vcn.left_reaching,
+            "a video job ended with the hub context it borrowed still reaching memory"
+        );
     }
 
     pub fn assert_all_hardware_invariants(&self) {

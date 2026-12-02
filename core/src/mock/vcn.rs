@@ -4,13 +4,13 @@
 //! block is off. Its ring's pointers have no low four bits.
 
 use std::collections::BTreeMap;
-use std::format;
 
+use super::super::gmc::mmhub_v4_1_0_regs as mh;
 use super::super::nbif::v6_3_1_regs as nbif;
 use super::super::platform::field_get;
 use super::super::psp::gfx_if_defs::{GFX_FW_TYPE_VCN, GFX_FW_TYPE_VCN0_RAM};
 use super::super::vcn::v5_0_0_regs as vcn;
-use super::{BASE_NBIF, BASE_VCN, MOCK_MC_BASE, OracleState, What, firmware};
+use super::{BASE_MMHUB, BASE_NBIF, BASE_VCN, MOCK_MC_BASE, OracleState, What, firmware};
 
 const OFF: u32 = 0xdead_beef;
 
@@ -50,6 +50,9 @@ pub(super) struct Vcn {
     rptr: u32,
     wptr: u32,
     hung: bool,
+    sem: bool,
+    walks: u64,
+    pub(super) left_reaching: bool,
 }
 
 impl OracleState {
@@ -193,25 +196,95 @@ impl OracleState {
         }
         let mut ended = false;
         while self.vcn.rptr != self.vcn.wptr {
-            let word = self.read_u32_vram(ring + u64::from(self.vcn.rptr) * 4);
-            match word {
-                vcn::VCN_ENC_CMD_END => ended = true,
-                vcn::VCN_ENC_CMD_NO_OP => {}
-                _ => {
-                    self.refused = Some(format!("video command {word:#x} is not modelled"));
-                    self.vcn.hung = true;
-                    return;
-                }
+            let mut command = [0u32; 5];
+            command[0] = self.read_u32_vram(ring + u64::from(self.vcn.rptr) * 4);
+            let len = match command[0] {
+                vcn::VCN_ENC_CMD_REG_WRITE => 3,
+                vcn::VCN_ENC_CMD_REG_WAIT | vcn::VCN_ENC_CMD_FENCE => 4,
+                vcn::VCN_ENC_CMD_IB => 5,
+                _ => 1,
+            };
+            let left = self.vcn.wptr.wrapping_sub(self.vcn.rptr) % words;
+            if len > left {
+                self.vcn.hung = true;
+                return;
             }
-            self.vcn.rptr = (self.vcn.rptr + 1) % words;
+            for (i, word) in (1..len).zip(&mut command[1..]) {
+                *word = self.read_u32_vram(ring + u64::from((self.vcn.rptr + i) % words) * 4);
+            }
+            if !ended && let Err(why) = self.vcn_command(command) {
+                self.refused = self.refused.take().or(why.map(Into::into));
+                self.vcn.hung = true;
+                return;
+            }
+            ended |= command[0] == vcn::VCN_ENC_CMD_END;
+            self.vcn.rptr = (self.vcn.rptr + len) % words;
         }
         if !ended {
             self.refused = Some("the video ring was handed padding alone".into());
         }
     }
 
+    fn vcn_command(&mut self, command: [u32; 5]) -> Result<(), Option<&'static str>> {
+        let sem = reg_addr!(BASE_MMHUB, mh::MMVM_INVALIDATE_ENG0_SEM);
+        let req = reg_addr!(BASE_MMHUB, mh::MMVM_INVALIDATE_ENG0_REQ);
+        let ack = reg_addr!(BASE_MMHUB, mh::MMVM_INVALIDATE_ENG0_ACK);
+        let base = [
+            reg_addr!(BASE_MMHUB, mh::MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32) + 2,
+            reg_addr!(BASE_MMHUB, mh::MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32) + 2,
+        ];
+        let [_, a, b, c, _] = command;
+        match command[0] {
+            vcn::VCN_ENC_CMD_NO_OP => {}
+            vcn::VCN_ENC_CMD_END => {
+                self.vcn.left_reaching |=
+                    self.vcn.walks != 0 || base.iter().any(|&r| self.reg(r) != 0);
+            }
+            vcn::VCN_ENC_CMD_TRAP => self.ih_raise(0x10, 119, 0, [0, 0]),
+            vcn::VCN_ENC_CMD_FENCE => {
+                let at = (u64::from(a) | u64::from(b) << 32).wrapping_sub(MOCK_MC_BASE);
+                if at.saturating_add(4) > self.vram.len() as u64 {
+                    return Err(None);
+                }
+                self.write_u32_vram(at, c);
+            }
+            vcn::VCN_ENC_CMD_REG_WAIT if a >> 2 == sem => {
+                if self.vcn.sem || b & 1 != c {
+                    return Err(None);
+                }
+                self.vcn.sem = true;
+            }
+            vcn::VCN_ENC_CMD_REG_WAIT => {
+                if self.reg(a >> 2) & b != c {
+                    return Err(None);
+                }
+            }
+            vcn::VCN_ENC_CMD_REG_WRITE if a >> 2 == sem => self.vcn.sem = b & 1 != 0,
+            vcn::VCN_ENC_CMD_REG_WRITE if base.contains(&(a >> 2)) => {
+                self.regs.insert(a >> 2, b);
+            }
+            // Asleep, the hub answers nothing.
+            vcn::VCN_ENC_CMD_REG_WRITE if a >> 2 == req => {
+                let contexts = b & 0xffff;
+                self.regs
+                    .insert(ack, if self.vcn.sem { contexts } else { 0 });
+                if self.vcn.sem && contexts & 2 != 0 {
+                    self.vcn.walks =
+                        u64::from(self.reg(base[0])) | u64::from(self.reg(base[1])) << 32;
+                }
+            }
+            vcn::VCN_ENC_CMD_REG_WRITE => return Err(Some("a video job wrote a register")),
+            vcn::VCN_ENC_CMD_IB => return Err(Some("video decode is not modelled")),
+            _ => return Err(Some("a video command is not modelled")),
+        }
+        Ok(())
+    }
+
     pub(super) fn vcn_reset(&mut self) {
-        self.vcn = Vcn::default();
+        self.vcn = Vcn {
+            left_reaching: self.vcn.left_reaching,
+            ..Vcn::default()
+        };
         let block = reg_addr!(BASE_VCN, vcn::UVD_POWER_STATUS) & !0x7ff;
         self.regs
             .retain(|at, _| !(block..block + 0x1000).contains(at));

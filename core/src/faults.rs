@@ -11,7 +11,10 @@ use std::string::String;
 use std::vec::Vec;
 
 use super::device::Device;
+use super::error::ErrorKind;
+use super::iface::{Engine, Interface, Local};
 use super::mock::{MockPlatform, What, Which};
+use super::pm4::HANG_MS;
 use super::schedule;
 
 /// Failures bring-up goes on past, and why that is right.
@@ -103,13 +106,24 @@ const VIDEO_UNNOTICED: &[(&str, &str)] = &[
 
 #[test]
 fn the_video_block_ends_at_each_failure() {
-    let work = |dev: &mut Device<MockPlatform>| (0..3).try_for_each(|_| dev.video_idle());
+    let work = |card: &mut Local<MockPlatform>| {
+        let queue = card.create_queue(Engine::Video)?;
+        for _ in 0..3 {
+            let job = card.submit(&queue, &[])?;
+                // A hang is told, not waited for.
+            if !card.wait(&queue, job, 1_000_000)? {
+                card.device().watch_video(HANG_MS)?;
+                return Err(ErrorKind::QueueTimeout.at("video job", job, queue.completed()));
+            }
+        }
+        card.destroy_queue(queue)
+    };
     let clean = MockPlatform::new(false, false);
-    let mut dev = Device::bring_up(clean.clone()).expect("bring-up");
+    let mut card = Local::open(clean.clone()).expect("bring-up");
     let up = clean.choices_made();
-    work(&mut dev).expect("the video block reads its ring");
+    work(&mut card).expect("the video block runs its jobs");
     let done = clean.choices_made();
-    dev.shutdown().expect("shutdown");
+    card.close().expect("shutdown");
     assert_eq!(clean.dma_live(), 0);
     clean.assert_as_at_power_on();
     assert_eq!(clean.take_refused(), None);
@@ -121,9 +135,9 @@ fn the_video_block_ends_at_each_failure() {
             let run = || {
                 let mock = MockPlatform::new(false, false);
                 mock.otherwise(Which::Number(n), way);
-                let mut dev = Device::bring_up(mock.clone()).expect("bring-up");
-                let worked = work(&mut dev);
-                let down = dev.shutdown();
+                let mut card = Local::open(mock.clone()).expect("bring-up");
+                let worked = work(&mut card);
+                let down = card.close();
                 assert_eq!(mock.went_otherwise(), Some(*choice), "never reached");
                 assert_eq!(mock.dma_live(), 0, "dma memory was left behind");
                 mock.assert_never_violated();
