@@ -161,8 +161,6 @@ impl PspContext {
                 .want(BLOCK_SIZE));
         }
         p.vram_write_bytes(self.fw_pri_block.at(0), bytes);
-        flush_hdp(p, ips)?;
-
         let mc = gmc.vram_to_mc(self.fw_pri_block.offset());
         self.prepare_cmd(p, GFX_CMD_ID_LOAD_IP_FW);
         p.vram_write32(
@@ -439,7 +437,6 @@ impl PspContext {
         toc: &[u8],
     ) -> Result<u32, Error> {
         p.vram_write_bytes(self.fw_pri_block.at(0), toc);
-        flush_hdp(p, ips)?;
 
         let mc = gmc.vram_to_mc(self.fw_pri_block.offset());
         self.prepare_cmd(p, GFX_CMD_ID_LOAD_TOC);
