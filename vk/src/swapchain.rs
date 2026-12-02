@@ -10,14 +10,16 @@ use super::sync::{Fence, Semaphore};
 use super::vk_defs::{
     VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, VK_ERROR_INITIALIZATION_FAILED, VK_ERROR_OUT_OF_DATE_KHR,
     VK_ERROR_SURFACE_LOST_KHR, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
-    VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_TILING_LINEAR, VK_IMAGE_TYPE_2D, VK_NOT_READY,
-    VK_PRESENT_MODE_FIFO_KHR, VK_SAMPLE_COUNT_1_BIT, VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
-    VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, VK_STRUCTURE_TYPE_IMAGE_SWAPCHAIN_CREATE_INFO_KHR,
-    VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR, VK_SUCCESS,
-    VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR, VK_TIMEOUT, VkAcquireNextImageInfoKHR,
+    VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT, VK_IMAGE_TILING_LINEAR,
+    VK_IMAGE_TYPE_2D, VK_NOT_READY, VK_PRESENT_MODE_FIFO_KHR, VK_SAMPLE_COUNT_1_BIT,
+    VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO, VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+    VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO,
+    VK_STRUCTURE_TYPE_IMAGE_SWAPCHAIN_CREATE_INFO_KHR, VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+    VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR, VK_SUCCESS, VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR,
+    VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR, VK_TIMEOUT, VkAcquireNextImageInfoKHR,
     VkAllocationCallbacks, VkDevice, VkDeviceMemory, VkExportMemoryAllocateInfo, VkExtent2D,
-    VkExtent3D, VkFence, VkImage, VkImageCreateInfo, VkImageSubresource,
-    VkImageSwapchainCreateInfoKHR, VkMemoryAllocateInfo, VkMemoryGetFdInfoKHR,
+    VkExtent3D, VkFence, VkImage, VkImageCreateInfo, VkImageFormatListCreateInfo,
+    VkImageSubresource, VkImageSwapchainCreateInfoKHR, VkMemoryAllocateInfo, VkMemoryGetFdInfoKHR,
     VkMemoryRequirements, VkPresentInfoKHR, VkQueue, VkResult, VkSemaphore, VkSubresourceLayout,
     VkSurfaceFormatKHR, VkSwapchainCreateInfoKHR, VkSwapchainKHR,
 };
@@ -76,8 +78,8 @@ fn refusal(
     let VkExtent2D { width, height } = info.imageExtent;
     let side = super::physical::max_extent();
     let asked = (info.imageFormat, info.imageColorSpace);
-    if info.flags != 0 {
-        Some("no swapchain flag is offered")
+    if info.flags & !VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR != 0 {
+        Some("a swapchain flag is not offered")
     } else if !offered.iter().any(|f| (f.format, f.colorSpace) == asked) {
         Some("the format and colour space are not offered")
     } else if info.imageArrayLayers != 1
@@ -128,6 +130,26 @@ unsafe fn presentable(
     ci.tiling = VK_IMAGE_TILING_LINEAR;
     ci.usage = info.imageUsage;
     ci.sharingMode = info.imageSharingMode;
+    // The images are linear, with no compression for a view in another
+    // format to break, and the compositor reads the same bytes whatever
+    // format the application drew them in.
+    // SAFETY: the info's chain is valid; a structure of the type found.
+    let list = unsafe {
+        super::instance::find_in_chain(
+            info.pNext as *mut c_void,
+            VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO,
+        )
+        .map(|s| VkImageFormatListCreateInfo {
+            pNext: core::ptr::null(),
+            ..*s.cast()
+        })
+    };
+    if info.flags & VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR != 0 {
+        ci.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+        if let Some(list) = &list {
+            ci.pNext = (&raw const *list).cast();
+        }
+    }
     // SAFETY: the calls an application makes for an exported image, on
     // the device's own objects; each made is owned by `chain` at once.
     unsafe {
