@@ -78,7 +78,9 @@ pub(crate) fn record_draw_on(c: &mut CommandBuffer, draw: Draw) {
     let Ok(ps_push_va) = c.upload_push(pipe.ps.user_data.push) else {
         return;
     };
-    let export = build_pixel_export_state(&rendering, &c.state.draw.blend, &pipe.ps);
+    let draw_state = &c.state.draw;
+    let to_coverage = draw_state.multisample.alpha_to_coverage;
+    let export = build_pixel_export_state(&rendering, &draw_state.blend, to_coverage, &pipe.ps);
     let (tail_va, tail_vgprs) = match c.device().pixel_tail(export.tail_key) {
         Ok(t) => t,
         Err(e) => {

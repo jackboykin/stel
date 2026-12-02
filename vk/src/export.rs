@@ -33,42 +33,97 @@ fn export_format_to_hw(f: ExportFormat) -> u32 {
     }
 }
 
-/// Choose the GFX12 SPI color export format for one active color target
-/// (`ac_choose_spi_color_formats` with RB+ enabled on GFX12).
-fn choose_export_format(t: &ColorTarget) -> (ExportFormat, bool) {
-    let f = t.format.format;
-    let n = t.format.number;
-    let sw = t.format.swap;
-    match f {
-        e::COLOR_8_8_8_8 => {
-            if n == e::NUMBER_UINT {
-                (ExportFormat::Uint16Abgr, true)
-            } else if n == e::NUMBER_SINT {
-                (ExportFormat::Sint16Abgr, true)
-            } else {
-                (ExportFormat::Fp16Abgr, false)
-            }
+/// The export format the card requires of a target's format under rb+
+/// (`ac_choose_spi_color_formats`), by whether the target blends and
+/// whether alpha must reach it: the 16-bit normalized exports do not
+/// blend, and the one and two channel exports carry no alpha.
+fn choose_export_format(t: &ColorTarget, blends: bool, alpha: bool) -> ExportFormat {
+    use ExportFormat as X;
+    let (f, n, sw) = (t.format.format, t.format.number, t.format.swap);
+    let sixteen = match n {
+        e::NUMBER_UINT => X::Uint16Abgr,
+        e::NUMBER_SINT => X::Sint16Abgr,
+        _ => X::Fp16Abgr,
+    };
+    let rg = sw == e::SWAP_STD || sw == e::SWAP_STD_REV;
+    let [normal, with_alpha, blend, blend_alpha] = match f {
+        e::COLOR_16 | e::COLOR_16_16 | e::COLOR_16_16_16_16
+            if n == e::NUMBER_UNORM || n == e::NUMBER_SNORM =>
+        {
+            let norm = match n {
+                e::NUMBER_UNORM => X::Unorm16Abgr,
+                _ => X::Snorm16Abgr,
+            };
+            let (blend, blend_alpha) = match f {
+                e::COLOR_16 if sw == e::SWAP_STD => (X::R32, X::Ar32),
+                e::COLOR_16_16 if rg => (X::Gr32, X::Abgr32),
+                e::COLOR_16 | e::COLOR_16_16 => (X::Ar32, X::Ar32),
+                _ => (X::Abgr32, X::Abgr32),
+            };
+            [norm, norm, blend, blend_alpha]
         }
-        e::COLOR_32 => {
-            if sw == e::SWAP_STD {
-                (ExportFormat::R32, false)
-            } else {
-                (ExportFormat::Ar32, false)
-            }
-        }
+        e::COLOR_32 if sw == e::SWAP_STD => [X::R32, X::Ar32, X::R32, X::Ar32],
+        e::COLOR_32_32 if rg => [X::Gr32, X::Abgr32, X::Gr32, X::Abgr32],
+        e::COLOR_32 | e::COLOR_32_32 => [X::Ar32; 4],
         e::COLOR_32_32_32_32 | e::COLOR_8_24 | e::COLOR_24_8 | e::COLOR_X24_8_32_FLOAT => {
-            (ExportFormat::Abgr32, false)
+            [X::Abgr32; 4]
         }
-        _ => {
-            if n == e::NUMBER_UINT {
-                (ExportFormat::Uint16Abgr, false)
-            } else if n == e::NUMBER_SINT {
-                (ExportFormat::Sint16Abgr, false)
+        _ => [sixteen; 4],
+    };
+    match (blends, alpha) {
+        (true, true) => blend_alpha,
+        (false, true) => with_alpha,
+        (true, false) => blend,
+        (false, false) => normal,
+    }
+}
+
+/// What the card converts a target's export down to, and the half step of
+/// its narrowest channel for the blend shortcuts
+/// (`ac_set_sx_downconvert_state_for_mrt`); none is no conversion.
+fn downconvert(t: &ColorTarget, ef: ExportFormat) -> (u32, u32) {
+    use ExportFormat as X;
+    let fp16 = ef == X::Fp16Abgr;
+    let int16 = matches!(ef, X::Uint16Abgr | X::Sint16Abgr);
+    let norm16 = matches!(ef, X::Unorm16Abgr | X::Snorm16Abgr);
+    let sw = t.format.swap;
+    match t.format.format {
+        e::COLOR_8 | e::COLOR_8_8 | e::COLOR_8_8_8_8 if fp16 || int16 => {
+            let srgb = t.format.number == e::NUMBER_SRGB;
+            (
+                e::SX_RT_EXPORT_8_8_8_8,
+                if srgb { 0 } else { e::E_8BIT_FORMAT_0_5 },
+            )
+        }
+        e::COLOR_16 | e::COLOR_16_16 if fp16 || int16 || norm16 => {
+            if sw == e::SWAP_STD || sw == e::SWAP_STD_REV {
+                (e::SX_RT_EXPORT_16_16_GR, 0)
             } else {
-                (ExportFormat::Abgr32, false)
+                (e::SX_RT_EXPORT_16_16_AR, 0)
             }
         }
+        e::COLOR_32 if sw == e::SWAP_STD && ef == X::R32 => (e::SX_RT_EXPORT_32_R, 0),
+        e::COLOR_32 if sw == e::SWAP_ALT_REV && ef == X::Ar32 => (e::SX_RT_EXPORT_32_A, 0),
+        e::COLOR_5_6_5 if fp16 => (e::SX_RT_EXPORT_5_6_5, e::E_6BIT_FORMAT_0_5),
+        e::COLOR_1_5_5_5 | e::COLOR_5_5_5_1 if fp16 => {
+            (e::SX_RT_EXPORT_1_5_5_5, e::E_5BIT_FORMAT_0_5)
+        }
+        e::COLOR_4_4_4_4 if fp16 => (e::SX_RT_EXPORT_4_4_4_4, e::E_4BIT_FORMAT_0_5),
+        e::COLOR_10_11_11 | e::COLOR_11_11_10 if fp16 => (e::SX_RT_EXPORT_10_11_11, 0),
+        e::COLOR_2_10_10_10 | e::COLOR_10_10_10_2 if fp16 || int16 => {
+            (e::SX_RT_EXPORT_2_10_10_10, e::E_10BIT_FORMAT_0_5)
+        }
+        e::COLOR_5_9_9_9 if fp16 => (e::SX_RT_EXPORT_9_9_9_E5, 0),
+        _ => (0, 0),
     }
+}
+
+/// Whether a target's integers are 8 bits wide, which the tail clamps to.
+fn is_int8(t: &ColorTarget) -> bool {
+    matches!(
+        t.format.format,
+        e::COLOR_8 | e::COLOR_8_8 | e::COLOR_8_8_8_8
+    ) && matches!(t.format.number, e::NUMBER_UINT | e::NUMBER_SINT)
 }
 
 /// Compact non-zero nibbles of `SPI_SHADER_COL_FORMAT` (`radv_compact_spi_shader_col_format`).
@@ -88,6 +143,7 @@ fn compact_spi_col_format(raw: u32) -> u32 {
 pub(crate) fn build_pixel_export_state(
     rendering: &Rendering,
     blend: &Blend,
+    alpha_to_coverage: bool,
     ps: &PixelShader,
 ) -> PixelExportState {
     let dual_src_target =
@@ -105,11 +161,9 @@ pub(crate) fn build_pixel_export_state(
             if i == 1
                 && let Some(t0) = dual_src_target
             {
-                let (ef, is_int8) = choose_export_format(&t0);
+                let ef = choose_export_format(&t0, true, true);
                 formats[1] = ef;
-                if is_int8 {
-                    int8_mask |= 1 << 1;
-                }
+                int8_mask |= (is_int8(&t0) as u8) << 1;
                 raw_col_format |= export_format_to_hw(ef) << 4;
                 cb_shader_mask |= 0xf << 4;
             }
@@ -117,15 +171,15 @@ pub(crate) fn build_pixel_export_state(
         };
         let mask = blend.attachments[i].write_mask & 0xf;
         let written = (ps.outputs_written >> i) & 1 != 0;
-        let (ef, is_int8) = if written && mask != 0 {
-            choose_export_format(&t)
+        let a = &blend.attachments[i];
+        let alpha = a.reads_source_alpha() || (i == 0 && alpha_to_coverage);
+        let ef = if written && mask != 0 {
+            int8_mask |= (is_int8(&t) as u8) << i;
+            choose_export_format(&t, a.enable, alpha)
         } else {
-            (ExportFormat::Zero, false)
+            ExportFormat::Zero
         };
         formats[i] = ef;
-        if is_int8 {
-            int8_mask |= 1 << i;
-        }
         let hw_fmt = export_format_to_hw(ef);
         raw_col_format |= hw_fmt << (i * 4);
         if ef != ExportFormat::Zero {
@@ -157,20 +211,9 @@ pub(crate) fn build_pixel_export_state(
             sx_blend_opt_control |=
                 r::SX_BLEND_OPT_CONTROL_MRT0_ALPHA_OPT_DISABLE.mask() << (i * 4);
         }
-        let is_fp16 = ef == ExportFormat::Fp16Abgr;
-        let is_int16 = matches!(ef, ExportFormat::Uint16Abgr | ExportFormat::Sint16Abgr);
-        match t.format.format {
-            e::COLOR_8_8_8_8 if is_fp16 || is_int16 => {
-                sx_ps_downconvert |= e::SX_RT_EXPORT_8_8_8_8 << (i * 4);
-                if t.format.number != e::NUMBER_SRGB {
-                    sx_blend_opt_epsilon |= e::E_8BIT_FORMAT_0_5 << (i * 4);
-                }
-            }
-            e::COLOR_32 if t.format.swap == e::SWAP_STD && ef == ExportFormat::R32 => {
-                sx_ps_downconvert |= e::SX_RT_EXPORT_32_R << (i * 4);
-            }
-            _ => {}
-        }
+        let (down, epsilon) = downconvert(&t, ef);
+        sx_ps_downconvert |= down << (i * 4);
+        sx_blend_opt_epsilon |= epsilon << (i * 4);
     }
 
     let mut col_format = compact_spi_col_format(raw_col_format);
