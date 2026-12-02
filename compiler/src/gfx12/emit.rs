@@ -404,6 +404,8 @@ impl<'a> Emitter<'a> {
 
     /// Emit VOP3 ensuring GFX12 constant-bus legality (at most 2 distinct SGPRs
     /// and at most 1 literal; if violated, materializes one operand into `scratch_vgpr`).
+    /// The third operand may be a lane mask (`v_cndmask_b32`), which must stay
+    /// scalar, so it takes its place on the bus first.
     fn emit_vop3(
         &mut self,
         vop3_op: u32,
@@ -421,7 +423,7 @@ impl<'a> Emitter<'a> {
         };
         let mut bus_count = 0;
         let mut lit_val: Option<u32> = None;
-        for s in [&mut a, &mut b, &mut c] {
+        for s in [&mut c, &mut a, &mut b] {
             if let Some(lv) = s.lit() {
                 if lit_val.is_some() && lit_val != Some(lv) {
                     let sv = self.scratch_vgpr();
