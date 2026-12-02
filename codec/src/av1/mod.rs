@@ -7,6 +7,7 @@ mod cdf_defs;
 mod descriptor;
 mod frame;
 mod intra;
+mod loop_filter;
 mod metadata;
 mod obu;
 mod sequence;

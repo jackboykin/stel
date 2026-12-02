@@ -92,28 +92,31 @@ pub(super) struct FrameDecodeState {
     pub(super) saved_cdfs: Option<Box<CdfState>>,
     pub(super) curr_frame: [Vec<u16>; 3],
     pub(super) plane_stride: [usize; 3],
-    stride: usize,
-    mi_rows: usize,
-    mi_cols: usize,
-    y_modes: Vec<u8>,
+    pub(super) loopfilter_tx_sizes: [Vec<u8>; 3],
+    pub(super) lf_tx_stride: [usize; 3],
+    pub(super) stride: usize,
+    pub(super) mi_rows: usize,
+    pub(super) mi_cols: usize,
+    pub(super) y_modes: Vec<u8>,
     uv_modes: Vec<u8>,
     is_inters: Vec<bool>,
+    pub(super) ref_frames: Vec<[i8; 2]>,
     skip_modes: Vec<bool>,
-    skips: Vec<bool>,
+    pub(super) skips: Vec<bool>,
     tx_sizes: Vec<usize>,
     inter_tx_sizes: Vec<usize>,
-    mi_sizes: Vec<usize>,
-    segment_ids: Vec<u8>,
+    pub(super) mi_sizes: Vec<usize>,
+    pub(super) segment_ids: Vec<u8>,
     palette_sizes: [Vec<usize>; 2],
     palette_colors: [Vec<[u16; PALETTE_COLORS]>; 2],
-    delta_lfs: Vec<[i8; FRAME_LF_COUNT]>,
+    pub(super) delta_lfs: Vec<[i8; FRAME_LF_COUNT]>,
     tx_types: Vec<u8>,
-    cdef_idx: Vec<i8>,
-    lr_type: [Vec<u8>; 3],
-    lr_wiener: [Vec<[[i8; 3]; 2]>; 3],
-    lr_sgr_set: [Vec<u8>; 3],
-    lr_sgr_xqd: [Vec<[i8; 2]>; 3],
-    lr_cols: [usize; 3],
+    pub(super) cdef_idx: Vec<i8>,
+    pub(super) lr_type: [Vec<u8>; 3],
+    pub(super) lr_wiener: [Vec<[[i8; 3]; 2]>; 3],
+    pub(super) lr_sgr_set: [Vec<u8>; 3],
+    pub(super) lr_sgr_xqd: [Vec<[i8; 2]>; 3],
+    pub(super) lr_cols: [usize; 3],
 }
 
 impl FrameDecodeState {
@@ -145,6 +148,8 @@ impl FrameDecodeState {
         };
         let mut curr_frame = [Vec::new(), Vec::new(), Vec::new()];
         let mut plane_stride = [0usize; 3];
+        let mut loopfilter_tx_sizes = [Vec::new(), Vec::new(), Vec::new()];
+        let mut lf_tx_stride = [0usize; 3];
         for plane in 0..num_planes {
             let sub_x = usize::from(plane > 0 && sequence.color_config.subsampling_x);
             let sub_y = usize::from(plane > 0 && sequence.color_config.subsampling_y);
@@ -152,6 +157,10 @@ impl FrameDecodeState {
             let h = (rows_aligned * MI_SIZE) >> sub_y;
             plane_stride[plane] = w;
             curr_frame[plane] = vec![0u16; w * h];
+            let lw = cols_aligned >> sub_x;
+            let lh = rows_aligned >> sub_y;
+            lf_tx_stride[plane] = lw;
+            loopfilter_tx_sizes[plane] = vec![TX_4X4 as u8; lw * lh];
         }
         let mut lr_type = [Vec::new(), Vec::new(), Vec::new()];
         let mut lr_wiener = [Vec::new(), Vec::new(), Vec::new()];
@@ -184,12 +193,15 @@ impl FrameDecodeState {
             saved_cdfs: None,
             curr_frame,
             plane_stride,
+            loopfilter_tx_sizes,
+            lf_tx_stride,
             stride: cols_aligned,
             mi_rows,
             mi_cols,
             y_modes: vec![DC_PRED; cells],
             uv_modes: vec![DC_PRED; cells],
             is_inters: vec![false; cells],
+            ref_frames: vec![[0, -1]; cells],
             skip_modes: vec![false; cells],
             skips: vec![false; cells],
             tx_sizes: vec![TX_4X4; cells],
@@ -1286,8 +1298,11 @@ impl TileDecoder<'_, '_> {
                 self.reconstruct_block(plane, start_x, start_y, tx_sz)?;
             }
         }
+        let lf_stride = self.frame.lf_tx_stride[plane];
         for i in 0..step_y {
+            let lf_row = ((row >> sub_y) + i) * lf_stride + (col >> sub_x);
             for j in 0..step_x {
+                self.frame.loopfilter_tx_sizes[plane][lf_row + j] = tx_sz as u8;
                 self.block_decoded[plane][(sub_row >> sub_y) + i + 1][(sub_col >> sub_x) + j + 1] =
                     true;
             }

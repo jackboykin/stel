@@ -357,7 +357,7 @@ impl Decoder {
             }
             self.seen_frame_header = false;
             if header.loop_filter.level[0] != 0 || header.loop_filter.level[1] != 0 {
-                return Err(Error::Refused("7.14: loop_filter"));
+                super::loop_filter::loop_filter(sequence, header, state);
             }
             let cdef_active = !header.coded_lossless
                 && !header.allow_intrabc
