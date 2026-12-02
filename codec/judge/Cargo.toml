@@ -1,0 +1,11 @@
+[package]
+name = "stel-codec-judge"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+stel-codec = { path = ".." }
+
+[lints]
+workspace = true

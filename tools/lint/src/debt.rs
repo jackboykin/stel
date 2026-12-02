@@ -80,6 +80,7 @@ pub(crate) const OS: List = List {
     instead: "Take what is needed as an argument, or go through a file already on the list.",
 };
 pub(crate) const OS_FILES: &[&str] = &[
+    "codec/judge/src/main.rs",
     "conform/src/main.rs",
     "conform/src/vk.rs",
     "core/src/mock.rs",

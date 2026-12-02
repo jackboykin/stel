@@ -7,6 +7,13 @@ name = "stel-codec"
 version = "0.1.0"
 
 [[package]]
+name = "stel-codec-judge"
+version = "0.1.0"
+dependencies = [
+ "stel-codec",
+]
+
+[[package]]
 name = "stel-compiler"
 version = "0.1.0"
 

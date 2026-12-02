@@ -96,6 +96,19 @@
           inherit (pin) hash;
         };
 
+    # A suite published one file at a time: every file of its pin, in one directory.
+    vectors = file: let
+      pin = builtins.fromTOML (builtins.readFile file);
+    in
+      pkgs.linkFarm "vectors" (pkgs.lib.mapAttrsToList (name: hash: {
+          inherit name;
+          path = pkgs.fetchurl {
+            url = pin.base + name;
+            inherit hash;
+          };
+        })
+        pin.files);
+
     # nixpkgs builds its kernel with Rust but without the firmware loader's abstractions.
     kernel = pkgs.linux_7_3.override {
       structuredExtraConfig.RUST_FW_LOADER_ABSTRACTIONS = pkgs.lib.kernel.yes;
@@ -182,6 +195,8 @@
       STEL_AMD_ISA = "${pinned ./tools/extract-isa/pin.toml}";
       STEL_LLAMA = "${pinned ./diff/llama/pin.toml}";
       STEL_VULKAN_CTS = "${pkgs.vulkan-cts}";
+      # What the codec crate's judge decodes.
+      STEL_AV1_VECTORS = "${vectors ./codec/judge/av1-vectors.toml}";
     };
 
     # The unit scripts/vfio-run.sh starts.
