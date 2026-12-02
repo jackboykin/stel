@@ -401,7 +401,7 @@ const FEATURES: &[(Feature, Status)] = &[
     (Feature::depthClamp, Proven),
     // Fragments shaded once per sample, by the pipeline's fraction or by a
     // shader that names its sample.
-    (Feature::sampleRateShading, Unproven),
+    (Feature::sampleRateShading, Proven),
     (Feature::depthBiasClamp, Unproven),
     (Feature::depthBounds, Unproven),
     (Feature::fillModeNonSolid, Unproven),
