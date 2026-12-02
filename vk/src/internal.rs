@@ -399,8 +399,8 @@ type Refusal = (VkResult, &'static str);
 /// which a region reaches from its first layer or slice. With it, where
 /// the region begins along z and how far it goes: from `sub`'s layers, or
 /// a 3d image's slices from `z`, `depth` of them. A 1d image is viewed so
-/// too, being laid out as a 2d one a row high. Only single-sample
-/// uncompressed planes are built.
+/// too, being laid out as a 2d one a row high, and a compressed one as its
+/// blocks. Only single-sample planes are built.
 fn subresource_view(
     img: &Image,
     image: VkImage,
@@ -410,10 +410,10 @@ fn subresource_view(
     allow_msaa: bool,
 ) -> Result<(ImageView, u32, u32), Refusal> {
     let s = img.layout.surface;
-    if (!allow_msaa && s.samples != 1) || img.format.block != (1, 1) {
+    if !allow_msaa && s.samples != 1 {
         return Err((
             VK_ERROR_FORMAT_NOT_SUPPORTED,
-            "copies and clears take single-sample uncompressed images",
+            "copies and clears take single-sample images",
         ));
     }
     let (first, count) = match (s.dim, sub.layerCount) {
@@ -569,6 +569,13 @@ pub(crate) fn buffer_copies(bpe: u32) -> bool {
     raw(bpe).is_some()
 }
 
+/// Texels along x and y as the image's elements: a compressed format's
+/// blocks, a region at the level's edge counting its last part block.
+fn blocks(img: &Image, x: u32, y: u32) -> (u32, u32) {
+    let (w, h) = img.format.block;
+    (x.div_ceil(w), y.div_ceil(h))
+}
+
 /// # Safety
 /// This driver's command buffer, image and buffer.
 unsafe fn buffer_image(
@@ -595,6 +602,9 @@ unsafe fn buffer_image(
             0 => reg.imageExtent.height,
             r => r,
         };
+        let (row, rows) = blocks(img, row, rows);
+        let (x, y) = blocks(img, reg.imageOffset.x as u32, reg.imageOffset.y as u32);
+        let (w, h) = blocks(img, reg.imageExtent.width, reg.imageExtent.height);
         // A buffer descriptor starts on a word; the shader takes the rest
         // of the offset. It ends on one too: a buffer's memory is a whole
         // number of words (`buffer_requirements`), so its last word, which
@@ -608,19 +618,7 @@ unsafe fn buffer_image(
         let mut set = [0u32; 16];
         set[..8].copy_from_slice(&view.storage);
         set[8..12].copy_from_slice(&raw_buffer(base, len));
-        let off = reg.imageOffset;
-        let push = [
-            off.x as u32,
-            off.y as u32,
-            reg.imageExtent.width,
-            reg.imageExtent.height,
-            row,
-            rows,
-            (at & 3) as u32,
-            bpe,
-            first,
-        ];
-        let (w, h) = (reg.imageExtent.width, reg.imageExtent.height);
+        let push = [x, y, w, h, row, rows, (at & 3) as u32, bpe, first];
         if k == Copy::BufferToImage || bpe >= 4 {
             return dispatch_copy(c, k, &set, &push, [w, h, layers]);
         }
@@ -679,43 +677,16 @@ pub(crate) unsafe extern "system" fn cmd_copy_image(
         let mut set = [0u32; 16];
         set[..8].copy_from_slice(&from.storage);
         set[8..].copy_from_slice(&to.storage);
-        if msaa {
-            let push = [
-                reg.srcOffset.x as u32,
-                reg.srcOffset.y as u32,
-                reg.dstOffset.x as u32,
-                reg.dstOffset.y as u32,
-                reg.extent.width,
-                reg.extent.height,
-                src_first,
-                dst_first,
-                ss.samples,
-            ];
-            return dispatch_copy(
-                c,
-                Copy::ImageToImageMsaa,
-                &set,
-                &push,
-                [reg.extent.width, reg.extent.height, layers],
-            );
-        }
-        let push = [
-            reg.srcOffset.x as u32,
-            reg.srcOffset.y as u32,
-            reg.dstOffset.x as u32,
-            reg.dstOffset.y as u32,
-            reg.extent.width,
-            reg.extent.height,
-            src_first,
-            dst_first,
-        ];
-        dispatch_copy(
-            c,
-            Copy::ImageToImage,
-            &set,
-            &push,
-            [reg.extent.width, reg.extent.height, layers],
-        )
+        // The extent is in the source's texels, so in its blocks.
+        let (sx, sy) = blocks(s, reg.srcOffset.x as u32, reg.srcOffset.y as u32);
+        let (dx, dy) = blocks(d, reg.dstOffset.x as u32, reg.dstOffset.y as u32);
+        let (w, h) = blocks(s, reg.extent.width, reg.extent.height);
+        let push = [sx, sy, dx, dy, w, h, src_first, dst_first, ss.samples];
+        let (k, push) = match msaa {
+            true => (Copy::ImageToImageMsaa, &push[..]),
+            false => (Copy::ImageToImage, &push[..8]),
+        };
+        dispatch_copy(c, k, &set, push, [w, h, layers])
     });
 }
 

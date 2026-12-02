@@ -298,6 +298,9 @@ pub(crate) fn image(info: &VkImageCreateInfo) -> Result<Image, VkResult> {
     // SAFETY: the create info's chain is valid.
     let aliased = unsafe { super::swapchain::aliased(info.pNext) };
     let linear = asked == VK_IMAGE_TILING_LINEAR || dim == Dim::D1 || aliased;
+    if linear && f.block != (1, 1) {
+        return Err(VK_ERROR_FORMAT_NOT_SUPPORTED);
+    }
     let tiling = if linear {
         Tiling::Linear
     } else {
