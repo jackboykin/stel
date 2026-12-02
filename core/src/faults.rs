@@ -94,29 +94,29 @@ const VIDEO_UNNOTICED: &[(&str, &str)] = &[
         "mmio_write32 1629a",
         "the mock's smu answers at once, so an answer not cleared first reads the same",
     ),
-    (
-        "mmio_write32 7eac",
-        "a ring never started has read nothing; the write is for a start after a stop",
-    ),
-    (
-        "mmio_write32 7ead",
-        "a ring never started was handed nothing; the write is for a start after a stop",
-    ),
 ];
 
+/// The video block started by a queue and stopped with it, twice, with
+/// empty jobs between: each thing that can fail fails each way it can and
+/// ends the work in an error, and each kind of write never made is noticed
+/// or one of `VIDEO_UNNOTICED`.
 #[test]
 fn the_video_block_ends_at_each_failure() {
     let work = |card: &mut Local<MockPlatform>| {
-        let queue = card.create_queue(Engine::Video)?;
-        for _ in 0..3 {
-            let job = card.submit(&queue, &[])?;
+        for jobs in [2, 1] {
+            let queue = card.create_queue(Engine::Video)?;
+            card.device().platform().run_gpu();
+            for _ in 0..jobs {
+                let job = card.submit(&queue, &[])?;
                 // A hang is told, not waited for.
-            if !card.wait(&queue, job, 1_000_000)? {
-                card.device().watch_video(HANG_MS)?;
-                return Err(ErrorKind::QueueTimeout.at("video job", job, queue.completed()));
+                if !card.wait(&queue, job, 1_000_000)? {
+                    card.device().watch_video(HANG_MS)?;
+                    return Err(ErrorKind::QueueTimeout.at("video job", job, queue.completed()));
+                }
             }
+            card.destroy_queue(queue)?;
         }
-        card.destroy_queue(queue)
+        Ok(())
     };
     let clean = MockPlatform::new(false, false);
     let mut card = Local::open(clean.clone()).expect("bring-up");

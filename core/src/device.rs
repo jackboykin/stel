@@ -102,6 +102,7 @@ pub struct Device<P: Platform> {
     smu: Option<SmuState>,
     mes: Option<MesContext>,
     vcn: Option<Vcn>,
+    video_queues: u32,
     irq: Option<IrqHandler>,
     scan: Option<Scan>,
     plugs: Option<Plugs>,
@@ -262,6 +263,7 @@ impl<P: Platform> Device<P> {
             (&raw mut (*ptr).smu).write(None);
             (&raw mut (*ptr).mes).write(None);
             (&raw mut (*ptr).vcn).write(None);
+            (&raw mut (*ptr).video_queues).write(0);
             (&raw mut (*ptr).irq).write(None);
             (&raw mut (*ptr).scan).write(None);
             (&raw mut (*ptr).plugs).write(None);
@@ -539,9 +541,28 @@ impl<P: Platform> Device<P> {
         Ok(())
     }
 
+    fn stop_video(&mut self) -> Result<(), Error> {
+        let (Some(vcn), Some(smu)) = (self.vcn.take(), self.smu.as_mut()) else {
+            return Ok(());
+        };
+        Vcn::stop(&self.platform, &self.props.ips, smu)?;
+        self.vram.free_block(vcn.block());
+        Ok(())
+    }
+
     pub fn create_video_queue(&mut self, space: &mut AddressSpace) -> Result<VideoQueue, Error> {
         self.live()?;
-        let block = self.vram.alloc_block()?;
+        self.start_video()?;
+        let block = match self.vram.alloc_block() {
+            Ok(block) => block,
+            Err(e) => {
+                if self.video_queues == 0 {
+                    self.stop_video()?;
+                }
+                return Err(e);
+            }
+        };
+        self.video_queues = self.video_queues.saturating_add(1);
         self.platform.vram_zero(block.at(0), PAGE_SIZE as usize);
         self.hdp.flush(&self.platform);
         space.note_video_queue_added();
@@ -555,7 +576,6 @@ impl<P: Platform> Device<P> {
         ibs: &[IndirectBuffer],
     ) -> Result<u64, Error> {
         self.live()?;
-        self.start_video()?;
         let job = Job {
             root: space.root_pd_addr(),
             ibs,
@@ -599,6 +619,10 @@ impl<P: Platform> Device<P> {
         }
         self.vram.free_block(queue.block);
         space.note_video_queue_removed();
+        self.video_queues = self.video_queues.saturating_sub(1);
+        if self.video_queues == 0 && !self.ended() {
+            self.stop_video()?;
+        }
         Ok(())
     }
 

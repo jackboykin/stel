@@ -1,4 +1,3 @@
-
 use super::super::discovery_defs::{MMHUB_HWID, UVD_HWID};
 use super::super::error::{Error, ErrorKind};
 use super::super::gmc::mmhub_v4_1_0_regs::{
@@ -125,6 +124,10 @@ impl Vcn {
             vram.free_block(block);
         }
         started
+    }
+
+    pub(crate) const fn block(&self) -> VramBlock {
+        self.block
     }
 
     pub(crate) fn stop<P: Platform>(p: &P, ips: &IpTable, smu: &mut SmuState) -> Result<(), Error> {
