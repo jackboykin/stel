@@ -356,10 +356,12 @@ pub(crate) const SYNC_FD: VkExternalSemaphoreHandleTypeFlagBits =
 /// The payload goes out as the host's sync file for the submission that
 /// signals it, a copy: the semaphore keeps no hold on it, and as a binary
 /// semaphore's wait, the export changes nothing here, since the next signal
-/// is the next value anyway. A payload with no submission still to come is
-/// signalled, and goes out as `-1`, which a signalled semaphore may export
-/// as (Vulkan 1.4.363, `synchronization.adoc:5233-5238`, a note). A host
-/// with no sync files (vfio) has the signal waited out here instead.
+/// is the next value anyway. A payload with no submission still to come
+/// goes out as a sync file of work the queue has finished, which reads
+/// signalled: the spec allows `-1` for it (Vulkan 1.4.363,
+/// `synchronization.adoc:5233-5238`, a note), but EGL hands `-1` on as a
+/// failure. A host with no sync files (vfio) has the signal waited out
+/// here and gives `-1`.
 pub(crate) unsafe extern "system" fn get_semaphore_fd(
     _h: VkDevice,
     info: *const VkSemaphoreGetFdInfoKHR,
@@ -374,11 +376,8 @@ pub(crate) unsafe extern "system" fn get_semaphore_fd(
         } else {
             None
         };
-        let Some(seq) = pending else {
-            *fd = -1;
-            return VK_SUCCESS;
-        };
         let q = s.queue();
+        let seq = pending.unwrap_or_else(|| q.completed());
         // Bound alone, so the card is free again for the wait below.
         let file = q.shared.card().sync_file(&q.handle, seq);
         match file {
