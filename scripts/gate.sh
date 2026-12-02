@@ -39,6 +39,7 @@ mesa="python3 tools/extract-mesa/extract.py --mesa \$STEL_MESA --check"
 vk="python3 tools/extract-vk/extract.py --headers \$STEL_VULKAN_HEADERS --check"
 spirv="python3 tools/extract-spirv/extract.py --headers \$STEL_SPIRV_HEADERS --check"
 isa="python3 tools/extract-isa/extract.py --isa \$STEL_AMD_ISA --check"
+av1="python3 tools/extract-av1/extract.py --spec \$STEL_AV1_SPEC --check"
 discovery="cc -std=c11 -Wall -Werror -I \$STEL_LINUX/drivers/gpu/drm/amd/include -o $O/discovery core/testdata/navi48-discovery.c && $O/discovery > $O/discovery.bin && cmp $O/discovery.bin core/testdata/navi48-discovery.bin"
 vbios="cc -std=c11 -Wall -Werror -I \$STEL_LINUX/drivers/gpu/drm/amd/include -o $O/vbios core/testdata/navi48-vbios.c && $O/vbios > $O/vbios.bin && cmp $O/vbios.bin core/testdata/navi48-vbios.bin"
 
@@ -51,7 +52,7 @@ check|gate|cargo check --workspace --all-targets && $arm64=core,alloc --target a
 clippy|gate|cargo clippy --workspace --all-targets -- -D warnings
 test|gate|$timed cargo test --workspace -- -Zunstable-options --ensure-time
 object|gate|nix build .#module.obj --out-link $O/module && cargo lint object $O/module-obj
-extract|gate|$regs & r=\$!; $mesa & m=\$!; $vk & v=\$!; $spirv & s=\$!; $isa & i=\$!; $discovery && $vbios; d=\$?; wait \$r && wait \$m && wait \$v && wait \$s && wait \$i && [ \$d = 0 ]
+extract|gate|$regs & r=\$!; $mesa & m=\$!; $vk & v=\$!; $spirv & s=\$!; $isa & i=\$!; $av1 & a=\$!; $discovery && $vbios; d=\$?; wait \$r && wait \$m && wait \$v && wait \$s && wait \$i && wait \$a && [ \$d = 0 ]
 proofs|gate|proofs/extract.sh --check && proofs/build.sh
 cts|gate|tools/cts/run
 conform|gate|cargo build --quiet --profile suite --package stel-mock && STEL_UNPROVEN=1 cargo run --quiet --package stel-conform -- --icd target/suite/libstel_mock.so --seeds 2000 --out $O/conform

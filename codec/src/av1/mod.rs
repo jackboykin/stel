@@ -3,11 +3,15 @@
 //! section its doc names, and a syntax element keeps the specification's
 //! name.
 
+mod cdf_defs;
 mod descriptor;
 mod frame;
 mod metadata;
 mod obu;
 mod sequence;
+mod symbol;
+mod tables_defs;
+mod tile;
 
 use alloc::vec::Vec;
 
@@ -21,6 +25,7 @@ pub use sequence::{
     ColorConfig, DecoderModelInfo, FrameIdNumbers, OperatingParametersInfo, OperatingPoint,
     SequenceHeader, TimingInfo,
 };
+use tile::FrameDecodeState;
 
 use super::{Error, Picture};
 
@@ -33,6 +38,7 @@ pub struct Decoder {
     seen_frame_header: bool,
     frame_header: Option<FrameHeader>,
     frame_header_bytes: Vec<u8>,
+    frame_state: Option<FrameDecodeState>,
     tile_num: usize,
 }
 
@@ -47,6 +53,7 @@ impl Decoder {
             seen_frame_header: false,
             frame_header: None,
             frame_header_bytes: Vec::new(),
+            frame_state: None,
             tile_num: 0,
         }
     }

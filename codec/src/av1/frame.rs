@@ -29,6 +29,7 @@ pub(super) const ALTREF_FRAME: usize = 7;
 pub(super) const MAX_SEGMENTS: usize = 8;
 pub(super) const SEG_LVL_ALT_Q: usize = 0;
 pub(super) const SEG_LVL_REF_FRAME: usize = 5;
+pub(super) const SEG_LVL_SKIP: usize = 6;
 pub(super) const SEG_LVL_MAX: usize = 8;
 
 pub(super) const MAX_LOOP_FILTER: i32 = 63;
@@ -284,6 +285,7 @@ pub(super) struct RefSlot {
     pub(super) saved_feature_enabled: [[bool; SEG_LVL_MAX]; MAX_SEGMENTS],
     pub(super) saved_feature_data: [[i32; SEG_LVL_MAX]; MAX_SEGMENTS],
     pub(super) saved_grain: Option<FilmGrainParams>,
+    pub(super) saved_cdfs: Option<Box<super::symbol::CdfState>>,
 }
 
 impl Default for RefSlot {
@@ -308,6 +310,7 @@ impl Default for RefSlot {
             saved_feature_enabled: [[false; SEG_LVL_MAX]; MAX_SEGMENTS],
             saved_feature_data: [[0; SEG_LVL_MAX]; MAX_SEGMENTS],
             saved_grain: None,
+            saved_cdfs: None,
         }
     }
 }

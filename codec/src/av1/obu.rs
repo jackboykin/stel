@@ -216,10 +216,13 @@ impl Decoder {
                 self.seen_frame_header = false;
                 Err(Error::Refused("7.4: decode_frame_wrapup"))
             }
-            FrameHeader::Coded(_) => {
+            FrameHeader::Coded(coded) => {
                 self.tile_num = 0;
                 self.frame_header_bytes = payload.to_vec();
-                self.frame_header = Some(header);
+                self.frame_state = Some(super::tile::FrameDecodeState::new(
+                    sequence, &coded, &self.refs,
+                ));
+                self.frame_header = Some(FrameHeader::Coded(coded));
                 Ok(())
             }
         }
@@ -301,8 +304,25 @@ impl Decoder {
             };
             tile_slices.push(bits.take_bytes(tile_size)?);
         }
+        let sequence = self
+            .sequence
+            .as_ref()
+            .ok_or(Error::Invalid("6.10.1: tile group without sequence header"))?;
+        let state = self
+            .frame_state
+            .as_mut()
+            .ok_or(Error::Invalid("6.10.1: tile group without frame state"))?;
+        for (offset, tile_data) in tile_slices.into_iter().enumerate() {
+            super::tile::decode_tile(sequence, header, state, tg_start + offset, tile_data)?;
+        }
         self.tile_num = tg_end + 1;
-        let _ = tile_slices;
-        Err(Error::Refused("5.11.2: decode_tile"))
+        if tg_end == num_tiles - 1 {
+            if !header.disable_frame_end_update_cdf {
+                state.frame_end_update_cdf();
+            }
+            self.seen_frame_header = false;
+            return Err(Error::Refused("7.4: decode_frame_wrapup"));
+        }
+        Ok(())
     }
 }
