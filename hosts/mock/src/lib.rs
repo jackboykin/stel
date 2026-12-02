@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use stel_core::error::{Error, ErrorKind};
-use stel_core::iface::{Blocks, IndirectBuffer, Interface, Local, MemType, Memory, Queue};
+use stel_core::iface::{Blocks, Engine, IndirectBuffer, Interface, Local, MemType, Memory, Queue};
 use stel_core::mock::{GpuMemory, MockPlatform, Shaders};
 use stel_core::pm4::GFX_RING_BYTES;
 use stel_core::props::DeviceProps;
@@ -97,8 +97,8 @@ impl Interface for Mocked {
     fn free(&mut self, mem: Memory) -> Result<(), Error> {
         self.card.free(mem)
     }
-    fn create_queue(&mut self) -> Result<Queue, Error> {
-        self.card.create_queue()
+    fn create_queue(&mut self, engine: Engine) -> Result<Queue, Error> {
+        self.card.create_queue(engine)
     }
     fn destroy_queue(&mut self, queue: Queue) -> Result<(), Error> {
         dump_ring(&self.card, &queue);

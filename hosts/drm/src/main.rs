@@ -26,7 +26,9 @@ use std::ptr::{null_mut, read_volatile, write_volatile};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use stel_core::iface::{Blocks, IndirectBuffer, Interface, MAX_QUEUES, MemType, Memory, Queue};
+use stel_core::iface::{
+    Blocks, Engine, IndirectBuffer, Interface, MAX_QUEUES, MemType, Memory, Queue,
+};
 use stel_core::mem::{BLOCK_SIZE, PAGE_SIZE};
 use stel_core::pm4::{MAX_IBS, Pm4Builder};
 use stel_core::wire::{
@@ -236,7 +238,7 @@ fn stage_open() -> Result<(), String> {
     card.free(contig).map_err(|e| format!("free contig: {e}"))?;
 
     let q = card
-        .create_queue()
+        .create_queue(Engine::Graphics)
         .map_err(|e| format!("create_queue: {e}"))?;
     check(q.completed() == 0, "fresh queue completed != 0")?;
     card.flush_hdp().map_err(|e| format!("flush_hdp: {e}"))?;
@@ -371,7 +373,7 @@ fn stage_open() -> Result<(), String> {
     )?;
 
     let qb = card_b
-        .create_queue()
+        .create_queue(Engine::Graphics)
         .map_err(|e| format!("create_queue B: {e}"))?;
     let ib_b = card_b
         .alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)
@@ -818,7 +820,10 @@ fn stage_hostile() -> Result<(), String> {
     {
         let mut qs = Vec::new();
         for i in 0..MAX_QUEUES {
-            qs.push(card.create_queue().map_err(|e| format!("q {i}: {e}"))?);
+            qs.push(
+                card.create_queue(Engine::Graphics)
+                    .map_err(|e| format!("q {i}: {e}"))?,
+            );
         }
         let mut extra: QueueCreate = unsafe { zeroed() };
         expect_err(
@@ -832,7 +837,7 @@ fn stage_hostile() -> Result<(), String> {
                 .map_err(|e| format!("destroy q: {e}"))?;
         }
         let q = card
-            .create_queue()
+            .create_queue(Engine::Graphics)
             .map_err(|e| format!("recreate q: {e}"))?;
         let seq = card.submit(&q, &[]).map_err(|e| format!("resubmit: {e}"))?;
         check(
@@ -890,7 +895,7 @@ fn stage_hostile() -> Result<(), String> {
             &r,
         )?;
         let q = card
-            .create_queue()
+            .create_queue(Engine::Graphics)
             .map_err(|e| format!("q for sync: {e}"))?;
         let seq = card.submit(&q, &[]).map_err(|e| format!("sync sub: {e}"))?;
         for ahead in [seq + 1, u64::MAX] {
@@ -914,7 +919,9 @@ fn stage_hostile() -> Result<(), String> {
         let _m = c
             .alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)
             .map_err(|e| format!("churn alloc {i}: {e}"))?;
-        let q = c.create_queue().map_err(|e| format!("churn q {i}: {e}"))?;
+        let q = c
+            .create_queue(Engine::Graphics)
+            .map_err(|e| format!("churn q {i}: {e}"))?;
         let s = c
             .submit(&q, &[])
             .map_err(|e| format!("churn sub {i}: {e}"))?;
@@ -937,7 +944,9 @@ fn stage_hostile() -> Result<(), String> {
         let gate = c
             .alloc(BLOCK_SIZE, Blocks::Any, MemType::Uc)
             .map_err(|e| format!("alloc gate C: {e}"))?;
-        let q = c.create_queue().map_err(|e| format!("q C: {e}"))?;
+        let q = c
+            .create_queue(Engine::Graphics)
+            .map_err(|e| format!("q C: {e}"))?;
         let held = submit_gated(&mut c, &q, &gate)?;
         let g = sync_file(&mut c, &q, held)?;
         check(file_status(&g)? == 0, "held sync file not pending")?;
@@ -964,7 +973,9 @@ fn stage_unplug(pci: &str) -> Result<(), String> {
     let bo = card
         .alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)
         .map_err(|e| format!("alloc: {e}"))?;
-    let q = card.create_queue().map_err(|e| format!("q: {e}"))?;
+    let q = card
+        .create_queue(Engine::Graphics)
+        .map_err(|e| format!("q: {e}"))?;
     let seq = card.submit(&q, &[]).map_err(|e| format!("sub: {e}"))?;
     check(
         card.wait_ioctl(&q, seq, 2_000_000_000)
@@ -1022,7 +1033,9 @@ fn stage_unplug(pci: &str) -> Result<(), String> {
     let bind_path = Path::new("/sys/bus/pci/drivers/stel/bind");
     std::fs::write(bind_path, pci).map_err(|e| format!("rebind {pci}: {e}"))?;
     let mut card2 = DrmCard::open().map_err(|e| format!("reopen after rebind: {e}"))?;
-    let q2 = card2.create_queue().map_err(|e| format!("rebind q: {e}"))?;
+    let q2 = card2
+        .create_queue(Engine::Graphics)
+        .map_err(|e| format!("rebind q: {e}"))?;
     let s2 = card2
         .submit(&q2, &[])
         .map_err(|e| format!("rebind sub: {e}"))?;
@@ -1047,8 +1060,12 @@ fn stage_fault() -> Result<(), String> {
         .alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)
         .map_err(|e| format!("alloc A: {e}"))?;
     write_dwords(bo_a.cpu, 0, &[0x1234_5678]);
-    let qa = a.create_queue().map_err(|e| format!("qA: {e}"))?;
-    let qb = b.create_queue().map_err(|e| format!("qB: {e}"))?;
+    let qa = a
+        .create_queue(Engine::Graphics)
+        .map_err(|e| format!("qA: {e}"))?;
+    let qb = b
+        .create_queue(Engine::Graphics)
+        .map_err(|e| format!("qB: {e}"))?;
 
     let sb0 = b
         .submit(&qb, &[])
@@ -1130,7 +1147,9 @@ fn stage_fault() -> Result<(), String> {
         read_dwords(bo_c.cpu, 0, 4) == [0; 4],
         "post-reset block not zeroed",
     )?;
-    let qc = c.create_queue().map_err(|e| format!("C q: {e}"))?;
+    let qc = c
+        .create_queue(Engine::Graphics)
+        .map_err(|e| format!("C q: {e}"))?;
     let magic = [0xdead_beef, 0xcafe_babe, 0xfeed_face, 0x1337_c0de];
     let mut pm4_buf = [0u32; 32];
     let mut pb = Pm4Builder::new(&mut pm4_buf);
@@ -1176,7 +1195,9 @@ fn stage_hang() -> Result<(), String> {
     let gate = a
         .alloc(BLOCK_SIZE, Blocks::Any, MemType::Uc)
         .map_err(|e| format!("alloc gate: {e}"))?;
-    let q = a.create_queue().map_err(|e| format!("q: {e}"))?;
+    let q = a
+        .create_queue(Engine::Graphics)
+        .map_err(|e| format!("q: {e}"))?;
 
     let t0 = Instant::now();
     let mut last = 0;
@@ -1225,7 +1246,9 @@ fn stage_hang() -> Result<(), String> {
     drop(a);
 
     let mut c = recovered(&node)?;
-    let qc = c.create_queue().map_err(|e| format!("C q: {e}"))?;
+    let qc = c
+        .create_queue(Engine::Graphics)
+        .map_err(|e| format!("C q: {e}"))?;
     let sc = c.submit(&qc, &[]).map_err(|e| format!("C submit: {e}"))?;
     check(
         c.wait_ioctl(&qc, sc, 2_000_000_000)

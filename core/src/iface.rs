@@ -121,7 +121,7 @@ pub trait Interface {
         None
     }
 
-    fn create_queue(&mut self) -> Result<Queue, Error>;
+    fn create_queue(&mut self, engine: Engine) -> Result<Queue, Error>;
     fn destroy_queue(&mut self, queue: Queue) -> Result<(), Error>;
     /// Submit `ibs` in order on `queue`, end with a fence write, and return
     /// the submission's sequence number. An empty slice is a submission too.
@@ -146,6 +146,14 @@ pub trait Interface {
 }
 
 pub const MAX_QUEUES: usize = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Engine {
+    Graphics,
+    /// The video block. Its indirect buffers are the block's messages, not
+    /// packets.
+    Video,
+}
 
 pub struct Local<P: Platform> {
     dev: Device<P>,
@@ -298,7 +306,10 @@ impl<P: Platform> Interface for Local<P> {
         self.dev.unmap_and_free(&mut self.space, mem.va, blocks)
     }
 
-    fn create_queue(&mut self) -> Result<Queue, Error> {
+    fn create_queue(&mut self, engine: Engine) -> Result<Queue, Error> {
+        if engine != Engine::Graphics {
+            return Err(ErrorKind::Unsupported.at("video queue", 0u8, 0u8));
+        }
         let slot = self
             .queues
             .iter()

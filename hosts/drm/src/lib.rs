@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use stel_core::error::{Error, ErrorKind};
 use stel_core::iface::{
-    Blocks, DrmNodes, IndirectBuffer, Interface, MAX_QUEUES, MemType, Memory, Queue,
+    Blocks, DrmNodes, Engine, IndirectBuffer, Interface, MAX_QUEUES, MemType, Memory, Queue,
 };
 use stel_core::mem::PAGE_SIZE;
 use stel_core::props::DeviceProps;
@@ -385,7 +385,10 @@ impl Interface for DrmCard {
         self.release(prime.handle).is_ok()
     }
 
-    fn create_queue(&mut self) -> Result<Queue, Error> {
+    fn create_queue(&mut self, engine: Engine) -> Result<Queue, Error> {
+        if engine != Engine::Graphics {
+            return Err(ErrorKind::Unsupported.at("video queue under the kernel host", 0u8, 0u8));
+        }
         // SAFETY: zeroed record satisfies unfilled-field checks.
         let mut req: QueueCreate = unsafe { zeroed() };
         // SAFETY: `req` matches `STEL_IOCTL_QUEUE_CREATE`.

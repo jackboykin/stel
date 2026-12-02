@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use stel_compiler::{PixelTailKey, compile_pixel_tail};
 use stel_core::error::{Error, ErrorKind};
 use stel_core::gc::v12_0_surface::{Dim, Surface, Tiling, layout};
-use stel_core::iface::{Blocks, IndirectBuffer, MemType, Queue as CoreQueue};
+use stel_core::iface::{Blocks, Engine, IndirectBuffer, MemType, Queue as CoreQueue};
 use stel_core::pm4::Pm4Builder;
 
 use super::cmd::CommandBuffer;
@@ -248,7 +248,7 @@ pub(crate) unsafe extern "system" fn create_device(
     }
     // SAFETY: this driver's physical device.
     let shared = Arc::clone(&unsafe { dispatchable::<PhysicalDevice>(phys) }.shared);
-    let handle = match shared.card().create_queue() {
+    let handle = match shared.card().create_queue(Engine::Graphics) {
         Ok(q) => q,
         Err(e) => {
             report("creating the queue", &e);

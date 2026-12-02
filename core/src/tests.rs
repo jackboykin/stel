@@ -12,7 +12,7 @@ use super::edid::Mode;
 use super::error::{Error, ErrorKind};
 use super::fw_defs::KICKER_DEVICES;
 use super::gmc::v12_0::GmcConfig;
-use super::iface::{Blocks, IndirectBuffer, Interface, Local};
+use super::iface::{Blocks, Engine, IndirectBuffer, Interface, Local};
 use super::ih::v7_0::{IrqEvent, IrqHandler, PlatformIrqIo};
 use super::ih::v7_0_regs::SOC15_IH_CLIENTID_DCE;
 use super::mem::{BLOCK_SIZE, BlockAllocator, PAGES_PER_BLOCK, PageCarver, VramBlock};
@@ -617,7 +617,7 @@ fn warm_bring_up_triggers_mode1_reset_and_proves_c81_cleared() {
         vram_off < 16 * 1024 * 1024,
         "bottom VRAM was falsely reserved (got block at 0x{vram_off:x})"
     );
-    let queue = card.create_queue().unwrap();
+    let queue = card.create_queue(Engine::Graphics).unwrap();
 
     let mut buf = [0u32; 8];
     let mut pm4 = Pm4Builder::new(&mut buf);
@@ -657,7 +657,7 @@ fn bring_up_and_shutdown_write_the_recorded_sequence() {
         let mem = card
             .alloc(3 * BLOCK_SIZE, Blocks::Any, MemType::Nc)
             .unwrap();
-        let queue = card.create_queue().unwrap();
+        let queue = card.create_queue(Engine::Graphics).unwrap();
         let mut buf = [0u32; 8];
         let mut pm4 = Pm4Builder::new(&mut buf);
         pm4.write_data(mem.va, &[0x4242_1337], true).unwrap();
@@ -1108,7 +1108,7 @@ fn a_queue_hangs_only_when_its_fence_stands_still_with_work_behind_it() {
 #[test]
 fn a_wait_for_a_number_not_submitted_is_refused() {
     let mut card = Local::open(MockPlatform::new(false, false)).unwrap();
-    let queue = card.create_queue().unwrap();
+    let queue = card.create_queue(Engine::Graphics).unwrap();
     let refused = |r: Result<bool, Error>| r.map_err(|e| e.kind);
     assert_eq!(refused(card.wait(&queue, 0, 0)), Ok(true));
     assert_eq!(
@@ -1132,7 +1132,7 @@ fn a_wait_on_a_hung_queue_ends_the_device() {
     let dev = Device::bring_up(MockPlatform::new(false, false)).unwrap();
     dev.platform().hold_queues();
     let mut card = Local::from_device(dev).unwrap();
-    let queue = card.create_queue().unwrap();
+    let queue = card.create_queue(Engine::Graphics).unwrap();
     let seq = card.submit(&queue, &[]).unwrap();
     let waited = card.wait(&queue, seq, 3_000_000_000);
     assert_eq!(waited.map_err(|e| e.kind), Err(ErrorKind::QueueTimeout));
@@ -1147,7 +1147,7 @@ fn a_wait_on_a_hung_queue_ends_the_device() {
 fn indirect_buffer_runs_dma_fill_then_copy() {
     let mut card = Local::open(MockPlatform::new(false, false)).unwrap();
     let mem = card.alloc(1, Blocks::Any, MemType::Nc).unwrap();
-    let queue = card.create_queue().unwrap();
+    let queue = card.create_queue(Engine::Graphics).unwrap();
 
     let mut ib = [0u32; 32];
     let mut pm4 = Pm4Builder::new(&mut ib);
@@ -1311,7 +1311,7 @@ fn allocations_take_scattered_blocks_behind_one_cpu_view() {
         // SAFETY: `d` is live; its view spans both blocks.
         unsafe { words.add(seam + i).write_volatile(0xa0 + i as u32) };
     }
-    let queue = card.create_queue().unwrap();
+    let queue = card.create_queue(Engine::Graphics).unwrap();
     let mut buf = [0u32; 8];
     let mut pm4 = Pm4Builder::new(&mut buf);
     pm4.dma_data(d.va, d.va + seam as u64 * 4, 16, false, true)
@@ -1755,7 +1755,7 @@ fn a_submission_takes_the_ring_less_its_preamble_and_no_more() {
 fn a_release_that_sends_no_data_writes_nothing() {
     let mut card = Local::open(MockPlatform::new(false, false)).unwrap();
     let mem = card.alloc(1, Blocks::Any, MemType::Nc).unwrap();
-    let queue = card.create_queue().unwrap();
+    let queue = card.create_queue(Engine::Graphics).unwrap();
     let mut words = [0u32; 32];
     let mut ib = Pm4Builder::new(&mut words);
     ib.graphics_barrier().unwrap();
@@ -1801,7 +1801,7 @@ fn a_space_destroyed_twice_gives_back_nothing_more() {
 fn every_buffer_of_a_submission_runs_in_order() {
     let mut card = Local::open(MockPlatform::new(false, false)).unwrap();
     let mem = card.alloc(1, Blocks::Any, MemType::Nc).unwrap();
-    let queue = card.create_queue().unwrap();
+    let queue = card.create_queue(Engine::Graphics).unwrap();
     let word = |i: usize| mem.va + 0x1000 + 4 * i as u64;
     let shared = mem.va + 0x1100;
     let mut ibs = [IndirectBuffer { va: 0, dwords: 0 }; 3];

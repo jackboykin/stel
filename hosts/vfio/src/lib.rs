@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use stel_core::error::{Error, ErrorKind};
-use stel_core::iface::{Blocks, IndirectBuffer, Interface, Local, MemType, Memory, Queue};
+use stel_core::iface::{Blocks, Engine, IndirectBuffer, Interface, Local, MemType, Memory, Queue};
 use stel_core::props::DeviceProps;
 
 use crate::vfio::VfioPlatform;
@@ -118,8 +118,8 @@ impl Interface for Opened {
     fn free(&mut self, mem: Memory) -> Result<(), Error> {
         self.card()?.free(mem)
     }
-    fn create_queue(&mut self) -> Result<Queue, Error> {
-        self.card()?.create_queue()
+    fn create_queue(&mut self, engine: Engine) -> Result<Queue, Error> {
+        self.card()?.create_queue(engine)
     }
     fn destroy_queue(&mut self, queue: Queue) -> Result<(), Error> {
         self.card()?.destroy_queue(queue)

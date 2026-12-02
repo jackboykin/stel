@@ -7,7 +7,7 @@ use stel_core::device::{Device, Plug};
 use stel_core::dp::caps::Caps;
 use stel_core::dp::{aux, edid};
 use stel_core::error::Error;
-use stel_core::iface::{Blocks, IndirectBuffer, Interface, Local, MemType, Memory, Queue};
+use stel_core::iface::{Blocks, Engine, IndirectBuffer, Interface, Local, MemType, Memory, Queue};
 use stel_core::ih::v7_0::{IrqEvent, PlatformIrqIo};
 use stel_core::mem::BLOCK_SIZE;
 use stel_core::pm4::Pm4Builder;
@@ -303,7 +303,7 @@ fn run_pm4_write_test(card: &mut Local<VfioPlatform>, phases: Phases) -> Result<
     }
 
     let queue = card
-        .create_queue()
+        .create_queue(Engine::Graphics)
         .map_err(|e| format!("create_queue failed: {e}"))?;
 
     let mut pkt_buf = [0u32; 16];
@@ -341,7 +341,9 @@ fn run_pm4_write_test(card: &mut Local<VfioPlatform>, phases: Phases) -> Result<
 fn run_alloc_checks(card: &mut Local<VfioPlatform>) -> Result<(), String> {
     let block = BLOCK_SIZE;
     let e = |what: &'static str| move |err: stel_core::error::Error| format!("{what}: {err}");
-    let queue = card.create_queue().map_err(e("create_queue"))?;
+    let queue = card
+        .create_queue(Engine::Graphics)
+        .map_err(e("create_queue"))?;
 
     let a = card
         .alloc(block, Blocks::Any, MemType::Nc)

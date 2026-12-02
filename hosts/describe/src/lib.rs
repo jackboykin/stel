@@ -2,7 +2,7 @@ extern crate stel_vk;
 
 use stel_core::discovery::parse_discovery_binary;
 use stel_core::error::{Error, ErrorKind};
-use stel_core::iface::{Blocks, IndirectBuffer, Interface, MemType, Memory, Queue};
+use stel_core::iface::{Blocks, Engine, IndirectBuffer, Interface, MemType, Memory, Queue};
 use stel_core::props::DeviceProps;
 
 const DISCOVERY: &[u8] = include_bytes!("../../../core/testdata/navi48-discovery.bin");
@@ -32,7 +32,7 @@ impl Interface for Described {
     fn free(&mut self, mem: Memory) -> Result<(), Error> {
         Err(ErrorKind::Unsupported.at("free on a described card", mem.va, 0u8))
     }
-    fn create_queue(&mut self) -> Result<Queue, Error> {
+    fn create_queue(&mut self, _engine: Engine) -> Result<Queue, Error> {
         Err(ErrorKind::Unsupported.at("queue on a described card", 0u8, 0u8))
     }
     fn destroy_queue(&mut self, queue: Queue) -> Result<(), Error> {
