@@ -241,6 +241,19 @@ def parse_pair_table(
     return out
 
 
+def excerpt(hdr_path: pathlib.Path, item: str) -> str:
+    """`struct name` or `#define NAME` as the header writes it."""
+    pattern = (
+        rf"^{re.escape(item)}\b.*$"
+        if item.startswith("#define ")
+        else rf"^{re.escape(item)} \{{$.*?^\}};$"
+    )
+    m = re.search(pattern, hdr_path.read_text(encoding="utf-8"), re.M | re.S * ("{" in pattern))
+    if not m:
+        raise SystemExit(f"No {item} in {hdr_path}")
+    return m.group(0)
+
+
 def extract_c_structs(
     linux_dir: pathlib.Path,
     group: dict,
@@ -250,6 +263,9 @@ def extract_c_structs(
     also gets `<NAME>_WIDTH`, its size in bytes. A bitfield also gets
     `<NAME>_WORD`, the byte offset of the 32-bit word holding it. A group's
     `defines` stand in for kernel macros the header expects from elsewhere.
+    A header that leans on the rest of the kernel names its `excerpt`: the
+    structs and defines the probe takes from its text, in order, instead of
+    including it.
     """
     hdr_path = linux_dir / group["header"]
     if not hdr_path.exists():
@@ -274,7 +290,11 @@ def extract_c_structs(
         "#define __packed __attribute__((packed))",
         "#define __printf(a, b)",
         *(f"#define {d}" for d in group.get("defines", [])),
-        f'#include "{hdr_path.name}"',
+        *(
+            (excerpt(hdr_path, item) for item in group["excerpt"])
+            if "excerpt" in group
+            else (f'#include "{hdr_path.name}"',)
+        ),
         "static void emit_bf(const char *name, const void *buf, size_t sz) {",
         "    const uint8_t *b = (const uint8_t *)buf;",
         "    int found = 0; uint32_t mask = 0; size_t off = 0;",
