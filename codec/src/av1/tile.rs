@@ -11,12 +11,16 @@ use super::frame::{
     ReferenceStore, SEG_LVL_ALT_Q, SEG_LVL_GLOBALMV, SEG_LVL_REF_FRAME, SEG_LVL_SKIP, SWITCHABLE,
     TOTAL_REFS_PER_FRAME, TRANSLATION, TX_MODE_SELECT, get_relative_dist,
 };
+use super::inter::{
+    COMPOUND_AVERAGE, COMPOUND_DIFFWTD, COMPOUND_DISTANCE, COMPOUND_INTRA, COMPOUND_WEDGE,
+    II_DC_PRED, II_H_PRED, II_V_PRED, InterBlockParams, InterPredState, predict_inter,
+};
 use super::intra::{
-    CflParams, D67_PRED, DC_PRED, IntraPredParams, SMOOTH_H_PRED, SMOOTH_PRED, SMOOTH_V_PRED,
-    UV_CFL_PRED, V_PRED, predict_chroma_from_luma, predict_intra, predict_palette,
+    CflParams, D67_PRED, DC_PRED, H_PRED, IntraPredParams, SMOOTH_H_PRED, SMOOTH_PRED,
+    SMOOTH_V_PRED, UV_CFL_PRED, V_PRED, predict_chroma_from_luma, predict_intra, predict_palette,
 };
 use super::motion::{
-    BlockContext, INTRA_FRAME, MvStack, NONE, find_mv_stack, find_warp_samples,
+    BlockContext, INTRA_FRAME, MvStack, NONE, WarpSamples, find_mv_stack, find_warp_samples,
     has_overlappable_candidates, is_mv_valid, motion_field_estimation,
 };
 use super::sequence::SequenceHeader;
@@ -83,11 +87,6 @@ const SIMPLE: u8 = 0;
 const OBMC: u8 = 1;
 const LOCALWARP: u8 = 2;
 
-const COMPOUND_WEDGE: u8 = 0;
-const COMPOUND_DIFFWTD: u8 = 1;
-const COMPOUND_AVERAGE: u8 = 2;
-const COMPOUND_DISTANCE: u8 = 4;
-
 const COMP_NEWMV_CTXS: usize = 5;
 const MV_INTRABC_CONTEXT: usize = 1;
 const INTRABC_DELAY_PIXELS: i32 = 256;
@@ -151,7 +150,6 @@ pub(super) struct FrameDecodeState {
     compound_idxs: Vec<u8>,
     prev_segment_ids: Vec<u8>,
     pub(super) mf_mvs: [Vec<[i16; 2]>; TOTAL_REFS_PER_FRAME],
-    pub(super) used_intrabc: bool,
     skip_modes: Vec<bool>,
     pub(super) skips: Vec<bool>,
     tx_sizes: Vec<usize>,
@@ -273,7 +271,6 @@ impl FrameDecodeState {
             compound_idxs: vec![0; cells],
             prev_segment_ids,
             mf_mvs,
-            used_intrabc: false,
             skip_modes: vec![false; cells],
             skips: vec![false; cells],
             tx_sizes: vec![TX_4X4; cells],
@@ -446,11 +443,17 @@ pub(super) fn decode_tile(
         mv_stack: MvStack::default(),
         ref_mv_idx: 0,
         interintra: false,
+        interintra_mode: 0,
         wedge_interintra: false,
+        wedge_index: 0,
+        wedge_sign: 0,
+        mask_type: 0,
         motion_mode: SIMPLE,
+        compound_type: COMPOUND_AVERAGE,
         comp_group_idx: 0,
         compound_idx: 1,
         interp_filter: [EIGHTTAP; 2],
+        warp_samples: WarpSamples::default(),
         y_mode: DC_PRED,
         uv_mode: DC_PRED,
         angle_delta_y: 0,
@@ -552,11 +555,17 @@ struct TileDecoder<'a, 'b> {
     mv_stack: MvStack,
     ref_mv_idx: usize,
     interintra: bool,
+    interintra_mode: u8,
     wedge_interintra: bool,
+    wedge_index: usize,
+    wedge_sign: u8,
+    mask_type: u8,
     motion_mode: u8,
+    compound_type: u8,
     comp_group_idx: u8,
     compound_idx: u8,
     interp_filter: [u8; 2],
+    warp_samples: WarpSamples,
     y_mode: u8,
     uv_mode: u8,
     angle_delta_y: i32,
@@ -852,6 +861,7 @@ impl TileDecoder<'_, '_> {
             }
         }
 
+        self.compute_prediction()?;
         self.residual()?;
 
         for y in 0..bh4 {
@@ -949,11 +959,13 @@ impl TileDecoder<'_, '_> {
             false
         };
         if self.use_intrabc {
-            self.frame.used_intrabc = true;
             self.is_inter = true;
             self.y_mode = DC_PRED;
             self.uv_mode = DC_PRED;
             self.motion_mode = SIMPLE;
+            self.interintra = false;
+            self.wedge_interintra = false;
+            self.compound_type = COMPOUND_AVERAGE;
             self.palette_size_y = 0;
             self.palette_size_uv = 0;
             self.interp_filter = [BILINEAR; 2];
@@ -1702,9 +1714,10 @@ impl TileDecoder<'_, '_> {
             self.motion_mode = SIMPLE;
             return Ok(());
         }
-        let warp = find_warp_samples(&self.block_ctx(), self.avail_u, self.avail_l, self.mv[0]);
+        self.warp_samples =
+            find_warp_samples(&self.block_ctx(), self.avail_u, self.avail_l, self.mv[0]);
         if self.header.force_integer_mv
-            || warp.num_samples == 0
+            || self.warp_samples.num_samples == 0
             || !self.header.allow_warped_motion
             || self.is_scaled(self.ref_frame[0] as usize)
         {
@@ -1743,7 +1756,8 @@ impl TileDecoder<'_, '_> {
             let ctx = tables_defs::SIZE_GROUP[self.mi_size] - 1;
             self.interintra = self.dec.read_symbol(&mut self.cdfs.inter_intra[ctx])? != 0;
             if self.interintra {
-                let _ii_mode = self.dec.read_symbol(&mut self.cdfs.inter_intra_mode[ctx])?;
+                self.interintra_mode =
+                    self.dec.read_symbol(&mut self.cdfs.inter_intra_mode[ctx])? as u8;
                 self.ref_frame[1] = INTRA_FRAME;
                 self.angle_delta_y = 0;
                 self.angle_delta_uv = 0;
@@ -1753,13 +1767,17 @@ impl TileDecoder<'_, '_> {
                     .read_symbol(&mut self.cdfs.wedge_inter_intra[self.mi_size])?
                     != 0;
                 if self.wedge_interintra {
-                    let _wi = self
+                    self.wedge_index = self
                         .dec
                         .read_symbol(&mut self.cdfs.wedge_index[self.mi_size])?;
+                    self.wedge_sign = 0;
                 }
+            } else {
+                self.wedge_interintra = false;
             }
         } else {
             self.interintra = false;
+            self.wedge_interintra = false;
         }
         Ok(())
     }
@@ -1768,7 +1786,20 @@ impl TileDecoder<'_, '_> {
     fn read_compound_type(&mut self, is_compound: bool) -> Result<(), Error> {
         self.comp_group_idx = 0;
         self.compound_idx = 1;
-        if self.skip_mode || !is_compound {
+        if self.skip_mode {
+            self.compound_type = COMPOUND_AVERAGE;
+            return Ok(());
+        }
+        if !is_compound {
+            self.compound_type = if self.interintra {
+                if self.wedge_interintra {
+                    COMPOUND_WEDGE
+                } else {
+                    COMPOUND_INTRA
+                }
+            } else {
+                COMPOUND_AVERAGE
+            };
             return Ok(());
         }
         let n = tables_defs::WEDGE_BITS[self.mi_size];
@@ -1776,7 +1807,7 @@ impl TileDecoder<'_, '_> {
             let ctx = self.comp_group_idx_ctx();
             self.comp_group_idx = self.dec.read_symbol(&mut self.cdfs.comp_group_idx[ctx])? as u8;
         }
-        let compound_type = if self.comp_group_idx == 0 {
+        self.compound_type = if self.comp_group_idx == 0 {
             if self.sequence.enable_jnt_comp {
                 let ctx = self.compound_idx_ctx();
                 self.compound_idx = self.dec.read_symbol(&mut self.cdfs.compound_idx[ctx])? as u8;
@@ -1794,13 +1825,13 @@ impl TileDecoder<'_, '_> {
             self.dec
                 .read_symbol(&mut self.cdfs.compound_type[self.mi_size])? as u8
         };
-        if compound_type == COMPOUND_WEDGE {
-            let _wi = self
+        if self.compound_type == COMPOUND_WEDGE {
+            self.wedge_index = self
                 .dec
                 .read_symbol(&mut self.cdfs.wedge_index[self.mi_size])?;
-            let _ws = self.dec.read_literal(1)?;
-        } else if compound_type == COMPOUND_DIFFWTD {
-            let _mt = self.dec.read_literal(1)?;
+            self.wedge_sign = self.dec.read_literal(1)? as u8;
+        } else if self.compound_type == COMPOUND_DIFFWTD {
+            self.mask_type = self.dec.read_literal(1)? as u8;
         }
         Ok(())
     }
@@ -2300,6 +2331,149 @@ impl TileDecoder<'_, '_> {
             }
         }
         Ok(())
+    }
+
+    /// 5.11.33
+    fn compute_prediction(&mut self) -> Result<(), Error> {
+        if !self.is_inter {
+            return Ok(());
+        }
+        let sb_mask = if self.sequence.use_128x128_superblock {
+            31
+        } else {
+            15
+        };
+        let sub_row = self.mi_row & sb_mask;
+        let sub_col = self.mi_col & sb_mask;
+        let is_inter_intra = self.ref_frame[1] == INTRA_FRAME;
+        let block = InterBlockParams {
+            mi_row: self.mi_row,
+            mi_col: self.mi_col,
+            mi_size: self.mi_size,
+            avail_u: self.avail_u,
+            avail_l: self.avail_l,
+            y_mode: self.y_mode,
+            motion_mode: self.motion_mode,
+            use_intrabc: self.use_intrabc,
+            interintra: self.interintra,
+            interintra_mode: self.interintra_mode,
+            wedge_interintra: self.wedge_interintra,
+            compound_type: self.compound_type,
+            wedge_index: self.wedge_index,
+            wedge_sign: self.wedge_sign,
+            mask_type: self.mask_type,
+            mv0: self.mv[0],
+            warp_samples: &self.warp_samples,
+        };
+        let mut pred_state = InterPredState::default();
+        let planes = 1 + 2 * usize::from(self.has_chroma);
+
+        for plane in 0..planes {
+            let plane_sz = self.get_plane_residual_size(self.mi_size, plane);
+            let num4x4_w = tables_defs::NUM_4X4_BLOCKS_WIDE[plane_sz];
+            let num4x4_h = tables_defs::NUM_4X4_BLOCKS_HIGH[plane_sz];
+            let sub_x = usize::from(plane > 0 && self.sequence.color_config.subsampling_x);
+            let sub_y = usize::from(plane > 0 && self.sequence.color_config.subsampling_y);
+            let base_x = (self.mi_col >> sub_x) * MI_SIZE;
+            let base_y = (self.mi_row >> sub_y) * MI_SIZE;
+
+            if is_inter_intra {
+                let mode = match self.interintra_mode {
+                    II_DC_PRED => DC_PRED,
+                    II_V_PRED => V_PRED,
+                    II_H_PRED => H_PRED,
+                    _ => SMOOTH_PRED,
+                };
+                let max_x = ((self.frame.mi_cols * MI_SIZE) >> sub_x) - 1;
+                let max_y = ((self.frame.mi_rows * MI_SIZE) >> sub_y) - 1;
+                let params = IntraPredParams {
+                    plane,
+                    x: base_x,
+                    y: base_y,
+                    have_left: if plane == 0 {
+                        self.avail_l
+                    } else {
+                        self.avail_l_chroma
+                    },
+                    have_above: if plane == 0 {
+                        self.avail_u
+                    } else {
+                        self.avail_u_chroma
+                    },
+                    have_above_right: self.block_decoded[plane][sub_row >> sub_y]
+                        [(sub_col >> sub_x) + num4x4_w + 1],
+                    have_below_left: self.block_decoded[plane][(sub_row >> sub_y) + num4x4_h + 1]
+                        [sub_col >> sub_x],
+                    mode,
+                    log2_w: MI_SIZE_LOG2 + tables_defs::MI_WIDTH_LOG2[plane_sz],
+                    log2_h: MI_SIZE_LOG2 + tables_defs::MI_HEIGHT_LOG2[plane_sz],
+                    max_x,
+                    max_y,
+                    bit_depth: self.sequence.color_config.bit_depth,
+                    angle_delta: 0,
+                    enable_intra_edge_filter: self.sequence.enable_intra_edge_filter,
+                    filter_type: self.get_filter_type(plane),
+                    use_filter_intra: false,
+                    filter_intra_mode: 0,
+                };
+                let stride = self.frame.plane_stride[plane];
+                predict_intra(&mut self.frame.curr_frame[plane], stride, &params);
+            }
+
+            let mut cand_row = (self.mi_row >> sub_y) << sub_y;
+            let mut cand_col = (self.mi_col >> sub_x) << sub_x;
+            let mut pred_w = (tables_defs::NUM_4X4_BLOCKS_WIDE[self.mi_size] * 4) >> sub_x;
+            let mut pred_h = (tables_defs::NUM_4X4_BLOCKS_HIGH[self.mi_size] * 4) >> sub_y;
+            if self.some_use_intra(cand_row, cand_col, num4x4_w << sub_x, num4x4_h << sub_y) {
+                pred_w = num4x4_w * 4;
+                pred_h = num4x4_h * 4;
+                cand_row = self.mi_row;
+                cand_col = self.mi_col;
+            }
+            let mut r = 0;
+            let mut y = 0;
+            while y < num4x4_h * 4 {
+                let mut c = 0;
+                let mut x = 0;
+                while x < num4x4_w * 4 {
+                    predict_inter(
+                        self.sequence,
+                        self.header,
+                        self.refs,
+                        self.frame,
+                        &block,
+                        &mut pred_state,
+                        (
+                            plane,
+                            base_x + x,
+                            base_y + y,
+                            pred_w,
+                            pred_h,
+                            cand_row + r,
+                            cand_col + c,
+                        ),
+                    )?;
+                    c += 1;
+                    x += pred_w;
+                }
+                r += 1;
+                y += pred_h;
+            }
+        }
+        Ok(())
+    }
+
+    fn some_use_intra(&self, cand_row: usize, cand_col: usize, w4: usize, h4: usize) -> bool {
+        for r in 0..h4 {
+            for c in 0..w4 {
+                if self.frame.ref_frames[self.frame.idx(cand_row + r, cand_col + c)][0]
+                    == INTRA_FRAME
+                {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// 5.11.34

@@ -202,7 +202,22 @@
         {"name": "Div_Mult", "type": "i32"},
         {"name": "Size_Group", "type": "usize"},
         {"name": "Compound_Mode_Ctx_Map", "type": "usize"},
-        {"name": "Wedge_Bits", "type": "u8"}
+        {"name": "Wedge_Bits", "type": "u8"},
+        {"name": "Subpel_Filters", "type": "i32"},
+        {"name": "Warped_Filters", "type": "i32"},
+        {"name": "Div_Lut", "type": "i32"},
+        {"name": "Obmc_Mask_2", "type": "i32"},
+        {"name": "Obmc_Mask_4", "type": "i32"},
+        {"name": "Obmc_Mask_8", "type": "i32"},
+        {"name": "Obmc_Mask_16", "type": "i32"},
+        {"name": "Obmc_Mask_32", "type": "i32"},
+        {"name": "Wedge_Master_Oblique_Odd", "type": "u8"},
+        {"name": "Wedge_Master_Oblique_Even", "type": "u8"},
+        {"name": "Wedge_Master_Vertical", "type": "u8"},
+        {"name": "Wedge_Codebook", "type": "usize"},
+        {"name": "Ii_Weights_1d", "type": "u8"},
+        {"name": "Quant_Dist_Weight", "type": "i32"},
+        {"name": "Quant_Dist_Lookup", "type": "i32"}
       ]
     }
   ]

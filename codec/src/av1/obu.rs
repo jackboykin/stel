@@ -364,9 +364,6 @@ impl Decoder {
                 state.frame_end_update_cdf();
             }
             self.seen_frame_header = false;
-            if !header.frame_is_intra || state.used_intrabc {
-                return Err(Error::Refused("7.11.3: predict_inter"));
-            }
             if header.loop_filter.level[0] != 0 || header.loop_filter.level[1] != 0 {
                 super::loop_filter::loop_filter(sequence, header, state);
             }

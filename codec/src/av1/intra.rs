@@ -5,6 +5,7 @@ use super::tables_defs;
 
 pub(super) const DC_PRED: u8 = 0;
 pub(super) const V_PRED: u8 = 1;
+pub(super) const H_PRED: u8 = 2;
 pub(super) const D67_PRED: u8 = 8;
 pub(super) const SMOOTH_PRED: u8 = 9;
 pub(super) const SMOOTH_V_PRED: u8 = 10;
