@@ -99,6 +99,7 @@ pub const EARLY_Z_THEN_LATE_Z: u32 = 1;
 pub const DI_SRC_SEL_DMA: u32 = 0;
 pub const DI_SRC_SEL_AUTO_INDEX: u32 = 2;
 pub const BINNING_DISABLED: u32 = 3;
+pub const SC_VRS_COMB_MODE_OVERRIDE: u32 = 1;
 pub const ADDR3_LINEAR: u32 = 0;
 pub const ADDR3_64KB_2D: u32 = 3;
 pub const ADDR_RSRC_TEX_2D: u32 = 1;

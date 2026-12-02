@@ -580,6 +580,13 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
                     multisample.mask = *ms.pSampleMask;
                 }
                 multisample.alpha_to_coverage = ms.alphaToCoverageEnable != 0;
+                if ms.sampleShadingEnable != 0 {
+                    multisample.min_sample_shading = ms.minSampleShading;
+                }
+            }
+            // A shader that names its sample shades every one of them.
+            if ps.per_sample {
+                multisample.min_sample_shading = 1.0;
             }
 
             let mut depth = DepthStencil::default();

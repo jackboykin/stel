@@ -120,6 +120,9 @@ pub(crate) struct Multisample {
     pub samples: u32,
     pub mask: u32,
     pub alpha_to_coverage: bool,
+    /// The least fraction of a fragment's samples shaded apart; zero, as
+    /// one invocation, when sample shading is off.
+    pub min_sample_shading: f32,
 }
 
 impl Default for Multisample {
@@ -128,7 +131,18 @@ impl Default for Multisample {
             samples: 1,
             mask: u32::MAX,
             alpha_to_coverage: false,
+            min_sample_shading: 0.0,
         }
+    }
+}
+
+impl Multisample {
+    /// The invocations per fragment: at least the fraction asked of its
+    /// samples, as a power of two the card iterates by.
+    fn invocations(&self) -> u32 {
+        let samples = self.samples.max(1);
+        let least = (self.min_sample_shading * samples as f32).ceil() as u32;
+        least.clamp(1, samples).next_power_of_two()
     }
 }
 
@@ -386,10 +400,6 @@ fn emit_shaders_and_draw(
     )?;
     set(p, ips, r::SPI_PS_INPUT_ENA, &[ps.spi_ps_input_ena])?;
     set(p, ips, r::SPI_PS_INPUT_ADDR, &[ps.spi_ps_input_ena])?;
-    let baryc = field_set(0, r::SPI_BARYC_CNTL_POS_FLOAT_LOCATION, 0)
-        | field_set(0, r::SPI_BARYC_CNTL_POS_FLOAT_ULC, 0)
-        | field_set(0, r::SPI_BARYC_CNTL_FRONT_FACE_ALL_BITS, 1);
-    set(p, ips, r::SPI_BARYC_CNTL, &[baryc])?;
     for (i, inp) in ps.inputs.iter().enumerate() {
         let cntl = match vs.outputs.iter().position(|&loc| loc == inp.location) {
             Some(slot) => {
@@ -695,6 +705,7 @@ fn emit_coverage(
     let samples = ms.samples.max(1);
     let log_samples = samples.ilog2().min(3);
     let msaa = samples > 1;
+    let per_sample = ms.invocations() > 1;
     let half = ms.mask & 0xffff;
     let mask = half | (half << 16);
     set(p, ips, r::PA_SC_AA_MASK_X0Y0_X1Y0, &[mask, mask])?;
@@ -702,7 +713,7 @@ fn emit_coverage(
         all(&[
             (r::PA_SC_AA_CONFIG_MSAA_NUM_SAMPLES, log_samples),
             (r::PA_SC_AA_CONFIG_MSAA_EXPOSED_SAMPLES, log_samples),
-            (r::PA_SC_AA_CONFIG_PS_ITER_SAMPLES, 0),
+            (r::PA_SC_AA_CONFIG_PS_ITER_SAMPLES, ms.invocations().ilog2()),
         ])
     } else {
         0
@@ -776,8 +787,36 @@ fn emit_coverage(
         (r::PA_SC_MODE_CNTL_1_FORCE_EOV_CNTDWN_ENABLE, 1),
         (r::PA_SC_MODE_CNTL_1_FORCE_EOV_REZ_ENABLE, 1),
         (r::PA_SC_MODE_CNTL_1_WALK_ALIGN8_PRIM_FITS_ST, 1),
+        (r::PA_SC_MODE_CNTL_1_PS_ITER_SAMPLE, per_sample as u32),
     ]);
     set(p, ips, r::PA_SC_MODE_CNTL_1, &[mode1])?;
+    // A fragment's coordinate is its center's, or, shaded per sample, its
+    // sample's.
+    let baryc = all(&[
+        (
+            r::SPI_BARYC_CNTL_POS_FLOAT_LOCATION,
+            if per_sample { 2 } else { 0 },
+        ),
+        (r::SPI_BARYC_CNTL_FRONT_FACE_ALL_BITS, 1),
+    ]);
+    set(p, ips, r::SPI_BARYC_CNTL, &[baryc])?;
+    // The rate the card shades at is its shading-rate combiners'; sample
+    // shading overrides it with `PS_ITER_SAMPLES` (`radv_emit_fsr_state`).
+    let vrs = if per_sample {
+        e::SC_VRS_COMB_MODE_OVERRIDE
+    } else {
+        0
+    };
+    set(
+        p,
+        ips,
+        r::PA_CL_VRS_CNTL,
+        &[field_set(
+            0,
+            r::PA_CL_VRS_CNTL_SAMPLE_ITER_COMBINER_MODE,
+            vrs,
+        )],
+    )?;
     // Binning off; gfx12 still wants 128x128 bins named (2 = log2(128) - 5).
     let binner = all(&[
         (r::PA_SC_BINNER_CNTL_0_BINNING_MODE, e::BINNING_DISABLED),

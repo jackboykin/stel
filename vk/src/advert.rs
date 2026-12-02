@@ -399,6 +399,9 @@ const FEATURES: &[(Feature, Status)] = &[
     (Feature::dualSrcBlend, Unproven),
     (Feature::logicOp, Unproven),
     (Feature::depthClamp, Proven),
+    // Fragments shaded once per sample, by the pipeline's fraction or by a
+    // shader that names its sample.
+    (Feature::sampleRateShading, Unproven),
     (Feature::depthBiasClamp, Unproven),
     (Feature::depthBounds, Unproven),
     (Feature::fillModeNonSolid, Unproven),
@@ -629,7 +632,6 @@ mod tests {
             "vkCmdSetRenderingAttachmentLocations",
             "vkCmdSetRenderingInputAttachmentIndices",
             "imageCubeArray",
-            "sampleRateShading",
             "samplerAnisotropy",
             "fragmentStoresAndAtomics",
             "shaderStorageImageExtendedFormats",

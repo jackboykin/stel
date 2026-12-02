@@ -290,7 +290,8 @@
         ["ZOrder", "EARLY_Z_THEN_LATE_Z"],
         ["VGT_DI_SOURCE_SELECT", "DI_SRC_SEL_DMA"],
         ["VGT_DI_SOURCE_SELECT", "DI_SRC_SEL_AUTO_INDEX"],
-        ["BinningMode", "BINNING_DISABLED"]
+        ["BinningMode", "BINNING_DISABLED"],
+        ["VRSCombinerModeSC", "SC_VRS_COMB_MODE_OVERRIDE"]
       ],
       "c_enums": {
         "header": "src/amd/addrlib/inc/addrtypes.h",
