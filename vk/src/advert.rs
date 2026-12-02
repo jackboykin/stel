@@ -392,6 +392,7 @@ const FEATURES: &[(Feature, Status)] = &[
     // drops the store.
     (Feature::robustBufferAccess, Unproven),
     (Feature::fullDrawIndexUint32, Proven),
+    (Feature::imageCubeArray, Proven),
     (Feature::multiDrawIndirect, Proven),
     (Feature::drawIndirectFirstInstance, Proven),
     // The draw path writes their state; nothing draws on the card yet.
@@ -404,6 +405,9 @@ const FEATURES: &[(Feature, Status)] = &[
     (Feature::sampleRateShading, Proven),
     (Feature::depthBiasClamp, Unproven),
     (Feature::depthBounds, Unproven),
+    // Helper lanes are kept from memory; a writing shader without early
+    // tests draws with late Z.
+    (Feature::fragmentStoresAndAtomics, Proven),
     (Feature::fillModeNonSolid, Unproven),
     (Feature::wideLines, Unproven),
     (Feature::timelineSemaphore, Proven),
@@ -631,9 +635,7 @@ mod tests {
             "vkCmdSetLineStipple",
             "vkCmdSetRenderingAttachmentLocations",
             "vkCmdSetRenderingInputAttachmentIndices",
-            "imageCubeArray",
             "samplerAnisotropy",
-            "fragmentStoresAndAtomics",
             "shaderStorageImageExtendedFormats",
             "shaderUniformBufferArrayDynamicIndexing",
             "shaderSampledImageArrayDynamicIndexing",
