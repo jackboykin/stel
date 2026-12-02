@@ -1,0 +1,93 @@
+//! AV1, by the AV1 Bitstream & Decoding Process Specification, version 1.0.0
+//! with Errata 1. A function is the syntax structure or the process of the
+//! section its doc names, and a syntax element keeps the specification's
+//! name.
+
+mod descriptor;
+mod obu;
+mod sequence;
+
+use alloc::vec::Vec;
+
+pub use sequence::{
+    ColorConfig, DecoderModelInfo, FrameIdNumbers, OperatingParametersInfo, OperatingPoint,
+    SequenceHeader, TimingInfo,
+};
+
+use super::{Error, Picture};
+
+pub struct Decoder {
+    operating_point: usize,
+    /// `OperatingPointIdc`.
+    operating_point_idc: u16,
+    sequence: Option<SequenceHeader>,
+}
+
+impl Decoder {
+    /// `operating_point` is what `choose_operating_point` (6.4.1) returns.
+    pub fn new(operating_point: usize) -> Self {
+        Self {
+            operating_point,
+            operating_point_idc: 0,
+            sequence: None,
+        }
+    }
+
+    /// The sequence header in force.
+    pub fn sequence(&self) -> Option<&SequenceHeader> {
+        self.sequence.as_ref()
+    }
+
+    /// Decodes one temporal unit in the low overhead format (5.2) and gives
+    /// the pictures it outputs, in order.
+    pub fn temporal_unit(&mut self, mut data: &[u8]) -> Result<Vec<Picture>, Error> {
+        let pictures = Vec::new();
+        while !data.is_empty() {
+            let taken = self.open_bitstream_unit(data)?;
+            data = &data[taken..];
+        }
+        Ok(pictures)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Decoder;
+
+    /// The first units of two of libaom's test vectors, whose names and
+    /// checksum files say what they hold.
+    #[test]
+    fn sequence_headers_of_real_streams() {
+        let mut decoder = Decoder::new(0);
+        let size_16x16 = [
+            0x12, 0x00, 0x0a, 0x0a, 0, 0, 0, 0x01, 0x9f, 0xfb, 0xff, 0xf3, 0x00, 0x80,
+        ];
+        assert!(decoder.temporal_unit(&size_16x16).is_ok());
+        let sequence = decoder.sequence().unwrap();
+        assert_eq!(
+            (
+                sequence.max_frame_width_minus_1,
+                sequence.max_frame_height_minus_1
+            ),
+            (15, 15)
+        );
+        assert_eq!(sequence.color_config.bit_depth, 8);
+        assert!(!sequence.film_grain_params_present);
+
+        let b10_film_grain = [
+            0x0a, 0x0b, 0, 0, 0, 0x04, 0x45, 0x7e, 0x3e, 0x7d, 0xfc, 0xe0, 0x60,
+        ];
+        assert!(decoder.temporal_unit(&b10_film_grain).is_ok());
+        let sequence = decoder.sequence().unwrap();
+        assert_eq!(
+            (
+                sequence.max_frame_width_minus_1,
+                sequence.max_frame_height_minus_1
+            ),
+            (351, 287)
+        );
+        assert_eq!(sequence.color_config.bit_depth, 10);
+        assert!(sequence.color_config.subsampling_x && sequence.color_config.subsampling_y);
+        assert!(sequence.film_grain_params_present);
+    }
+}

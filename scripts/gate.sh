@@ -47,7 +47,7 @@ steps() {
   cat << E
 fmt|gate|cargo fmt --all --check && ruff format --check . && shfmt -i 2 -sr -d $shell && alejandra --quiet --check $nix && clang-format --dry-run --Werror $c
 lint|gate|cargo lint
-check|gate|cargo check --workspace --all-targets && $arm64=core,alloc --target aarch64-unknown-none -p stel-core -p stel-compiler -p stel-sim && $arm64=std --target aarch64-unknown-linux-gnu -p stel-compiler -p stel-vk
+check|gate|cargo check --workspace --all-targets && $arm64=core,alloc --target aarch64-unknown-none -p stel-core -p stel-compiler -p stel-sim -p stel-codec && $arm64=std --target aarch64-unknown-linux-gnu -p stel-compiler -p stel-vk
 clippy|gate|cargo clippy --workspace --all-targets -- -D warnings
 test|gate|$timed cargo test --workspace -- -Zunstable-options --ensure-time
 object|gate|nix build .#module.obj --out-link $O/module && cargo lint object $O/module-obj
