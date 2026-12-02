@@ -167,6 +167,8 @@
         pkgs.ruff
         pkgs.shfmt
         pkgs.alejandra
+        # pdftotext, which turns a pinned specification to the text an extractor reads.
+        pkgs.poppler-utils
         pkgs.clang-tools
         # lake, at the Lean toolchain proofs/lean-toolchain names.
         pkgs.elan
@@ -195,7 +197,8 @@
       STEL_AMD_ISA = "${pinned ./tools/extract-isa/pin.toml}";
       STEL_LLAMA = "${pinned ./diff/llama/pin.toml}";
       STEL_VULKAN_CTS = "${pkgs.vulkan-cts}";
-      # What the codec crate's judge decodes.
+      # What the codec crate is written from, and what its judge decodes.
+      STEL_AV1_SPEC = "${pinned ./codec/av1-spec.toml}";
       STEL_AV1_VECTORS = "${vectors ./codec/judge/av1-vectors.toml}";
     };
 

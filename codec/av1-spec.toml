@@ -1,0 +1,8 @@
+# The AV1 Bitstream & Decoding Process Specification, version 1.0.0 with
+# Errata 1, as the Alliance for Open Media publishes it: the only source of
+# codec/src/av1. The hash is the file's sha256. The dev shell fetches it and
+# names it `STEL_AV1_SPEC`; `pdftotext -layout` there turns it to text.
+
+url = "https://aomediacodec.github.io/av1-spec/av1-spec.pdf"
+version = "1.0.0-errata1"
+hash = "sha256-7ETp/ELE5YUfqoeaGBjcuQFNg0u92UIMzKfc6gWjq+k="
