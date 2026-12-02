@@ -218,6 +218,14 @@ pub(crate) fn build_pixel_export_state(
         sx_blend_opt_epsilon |= epsilon << (i * 4);
     }
 
+    // With no first target, alpha to coverage still takes the shader's alpha
+    // from it (`radv_generate_ps_epilog_key`).
+    if formats[0] == ExportFormat::Zero && alpha_to_coverage && ps.outputs_written & 1 != 0 {
+        formats[0] = ExportFormat::Ar32;
+        raw_col_format |= e::SPI_SHADER_32_AR;
+        cb_shader_mask |= 0xf;
+    }
+
     // `MRTZ` carries depth, the sample mask unless one sample turns it into
     // a kill, and then the first target's alpha for alpha to coverage.
     let mask_kills = ps.writes_mask && ms.samples <= 1;
