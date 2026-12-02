@@ -24,6 +24,9 @@ pub enum What {
     /// How a firmware answers what its mailbox is handed, by whose it is
     /// and the command: well, with a refusal, or never.
     Firmware(&'static str, u32),
+    /// Whether the video block reads the work its ring was handed: it
+    /// does, or it never does.
+    Video,
     /// How a mode1 reset goes: well; with the secure os still there; or
     /// with the card not come back.
     Reset,
@@ -100,6 +103,7 @@ impl Choices {
                 | What::Scheduler(_)
                 | What::Firmware(..)
                 | What::Reset
+                | What::Video
                 | What::There(_)
                 | What::Write(..) => 0,
             },

@@ -43,6 +43,7 @@ pub mod sink;
 mod staging;
 mod tlb;
 mod torn;
+mod vcn;
 
 pub use choice::{Choice, What, Which, draw};
 pub use tlb::Reach;
@@ -103,6 +104,7 @@ const BASE_NBIF: &[u32] = &[
     0x0241_b000,
     0x0404_0000,
 ];
+const BASE_VCN: &[u32] = &[0x0000_7800, 0x0000_7e00];
 const BASE_SMUIO: &[u32] = &[0x0001_6800, 0x0001_6a00, 0x0240_1000, 0x0344_0000];
 const BASE_OSSSYS: &[u32] = &[0x0000_10a0, 0x0240_a000];
 const BASE_DMU: &[u32] = &[0x0000_0012, 0x0000_00c0, 0x0000_34c0, 0x0000_9000];
@@ -193,6 +195,7 @@ struct OracleState {
     staging: staging::Staging,
     torn: torn::Torn,
     ih: ih::Ih,
+    vcn: vcn::Vcn,
     bad_ring_headers: Vec<(u64, u32)>,
     /// The first address the running queue touched and may not, and
     /// whether a fault stopped it.
@@ -358,6 +361,7 @@ impl Default for OracleState {
             staging: staging::Staging::default(),
             torn: torn::Torn::default(),
             ih: ih::Ih::default(),
+            vcn: vcn::Vcn::default(),
             fault_va: core::cell::Cell::new(None),
             fault_stops: core::cell::Cell::new(false),
             bad_ring_headers: Vec::new(),
@@ -539,6 +543,7 @@ impl MockPlatform {
         st.pci_cfg[0x108..0x10c].copy_from_slice(&rebar_ctrl0.to_le_bytes());
 
         // Power-on register defaults from Linux v7.3 headers/sources.
+        st.vcn_reset();
         st.regs.insert(
             reg_addr!(BASE_NBIF, nbif::RCC_STRAP0_RCC_DEV0_EPF0_STRAP0),
             1 << 24,
@@ -1247,6 +1252,9 @@ impl Platform for MockPlatform {
         if let Some(word) = st.scan_read(dword_offset) {
             return word;
         }
+        if let Some(word) = st.vcn_read(dword_offset) {
+            return word;
+        }
         if let Some(word) = st.rom_read(dword_offset) {
             return word;
         }
@@ -1524,6 +1532,7 @@ impl Platform for MockPlatform {
             "psp_14_0_3_sos.bin" => firmware::psp_package(),
             "smu_14_0_3.bin" => firmware::smc(),
             "sdma_7_0_1.bin" => firmware::sdma_v3(),
+            "vcn_5_0_0.bin" => firmware::vcn(),
             "gc_12_0_1_imu.bin" => firmware::imu(),
             "gc_12_0_1_rlc.bin" => firmware::rlc(),
             "gc_12_0_1_pfp.bin" => firmware::rs64(pfp_ver, 0x0000_2000),

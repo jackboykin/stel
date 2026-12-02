@@ -4,7 +4,10 @@
 //! not. Memory the card decodes cannot fail. The core must end what it was
 //! doing with an error, and leave nothing behind.
 
+use std::collections::BTreeMap;
 use std::format;
+use std::panic::{self, AssertUnwindSafe};
+use std::string::String;
 use std::vec::Vec;
 
 use super::device::Device;
@@ -68,6 +71,93 @@ fn bring_up_and_shutdown_end_at_each_failure() {
         assert!(
             went_on,
             "{what:?} is not gone on past; take it off the list"
+        );
+    }
+}
+
+/// Writes on the video block's way that nothing notices never made, by
+/// call and register, and why that is right.
+const VIDEO_UNNOTICED: &[(&str, &str)] = &[
+    (
+        "vram_zero",
+        "the psp's command buffer held a command of the same kind, and every \
+         field of the new one is written after",
+    ),
+    (
+        "mmio_write32 16292",
+        "the smu's argument register already read 0",
+    ),
+    (
+        "mmio_write32 1629a",
+        "the mock's smu answers at once, so an answer not cleared first reads the same",
+    ),
+    (
+        "mmio_write32 7eac",
+        "a ring never started has read nothing; the write is for a start after a stop",
+    ),
+    (
+        "mmio_write32 7ead",
+        "a ring never started was handed nothing; the write is for a start after a stop",
+    ),
+];
+
+#[test]
+fn the_video_block_ends_at_each_failure() {
+    let work = |dev: &mut Device<MockPlatform>| (0..3).try_for_each(|_| dev.video_idle());
+    let clean = MockPlatform::new(false, false);
+    let mut dev = Device::bring_up(clean.clone()).expect("bring-up");
+    let up = clean.choices_made();
+    work(&mut dev).expect("the video block reads its ring");
+    let done = clean.choices_made();
+    dev.shutdown().expect("shutdown");
+    assert_eq!(clean.dma_live(), 0);
+    clean.assert_as_at_power_on();
+    assert_eq!(clean.take_refused(), None);
+
+    let mut kinds = BTreeMap::<String, (u64, u64)>::new();
+    let choices = clean.choices();
+    for (n, choice) in (0..).zip(&choices).take(done as usize).skip(up as usize) {
+        for way in 1..choice.ways {
+            let run = || {
+                let mock = MockPlatform::new(false, false);
+                mock.otherwise(Which::Number(n), way);
+                let mut dev = Device::bring_up(mock.clone()).expect("bring-up");
+                let worked = work(&mut dev);
+                let down = dev.shutdown();
+                assert_eq!(mock.went_otherwise(), Some(*choice), "never reached");
+                assert_eq!(mock.dma_live(), 0, "dma memory was left behind");
+                mock.assert_never_violated();
+                if !mock.gone() {
+                    down.map(drop).expect("shutdown");
+                    mock.assert_as_at_power_on();
+                }
+                worked.is_ok() && mock.take_refused().is_none()
+            };
+            match choice.what {
+                What::Write(call, at, _) => {
+                    let went_on = panic::catch_unwind(AssertUnwindSafe(run)).unwrap_or(false);
+                    let kind = match call {
+                        "mmio_write32" => format!("{call} {at:x}"),
+                        _ => call.into(),
+                    };
+                    let seen = kinds.entry(kind).or_default();
+                    *(if went_on { &mut seen.1 } else { &mut seen.0 }) += 1;
+                }
+                What::There(_) => _ = run(),
+                what => assert!(!run(), "the work went on with {what:?} gone way {way}"),
+            }
+        }
+    }
+    for (kind, (noticed, not)) in kinds {
+        let listed = VIDEO_UNNOTICED.iter().any(|&(listed, _)| listed == kind);
+        assert!(
+            noticed > 0 || listed,
+            "{kind}: none of {not} noticed never made; model what it does, or delete it \
+             if the card does not need it"
+        );
+        assert!(
+            noticed == 0 || !listed,
+            "{kind} is noticed; take it off the list"
         );
     }
 }

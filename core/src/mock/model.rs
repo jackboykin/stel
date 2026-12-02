@@ -61,11 +61,11 @@ use super::super::smu::v14_0_2_defs::{
     FEATURE_DPM_UCLK_BIT, FEATURE_PWR_ALL, PPCLK_FCLK, PPCLK_GFXCLK, PPCLK_SOCCLK, PPCLK_UCLK,
     PPSMC_MSG_ENABLEALLSMUFEATURES, PPSMC_MSG_GETDPMFREQBYINDEX,
     PPSMC_MSG_GETRUNNINGSMUFEATURESHIGH, PPSMC_MSG_GETRUNNINGSMUFEATURESLOW,
-    PPSMC_MSG_GETSMUVERSION, PPSMC_MSG_RUNDCBTC, PPSMC_MSG_SETALLOWEDFEATURESMASKHIGH,
-    PPSMC_MSG_SETALLOWEDFEATURESMASKLOW, PPSMC_MSG_SETDRIVERDRAMADDRHIGH,
-    PPSMC_MSG_SETDRIVERDRAMADDRLOW, PPSMC_MSG_SETSOFTMAXBYFREQ, PPSMC_MSG_SETSOFTMINBYFREQ,
-    PPSMC_MSG_TRANSFERTABLESMU2DRAM, PPSMC_RESULT_FAILED, PPSMC_RESULT_OK,
-    SMU_METRICS_METRICS_COUNTER, SMU_METRICS_SIZE, TABLE_SMU_METRICS,
+    PPSMC_MSG_GETSMUVERSION, PPSMC_MSG_POWERDOWNVCN, PPSMC_MSG_POWERUPVCN, PPSMC_MSG_RUNDCBTC,
+    PPSMC_MSG_SETALLOWEDFEATURESMASKHIGH, PPSMC_MSG_SETALLOWEDFEATURESMASKLOW,
+    PPSMC_MSG_SETDRIVERDRAMADDRHIGH, PPSMC_MSG_SETDRIVERDRAMADDRLOW, PPSMC_MSG_SETSOFTMAXBYFREQ,
+    PPSMC_MSG_SETSOFTMINBYFREQ, PPSMC_MSG_TRANSFERTABLESMU2DRAM, PPSMC_RESULT_FAILED,
+    PPSMC_RESULT_OK, SMU_METRICS_METRICS_COUNTER, SMU_METRICS_SIZE, TABLE_SMU_METRICS,
 };
 use super::super::vm_defs::{
     AMDGPU_PDE_PTE_GFX12, AMDGPU_PTE_EXECUTABLE, AMDGPU_PTE_IS_PTE, AMDGPU_PTE_READABLE,
@@ -204,6 +204,9 @@ impl OracleState {
             self.gc_touched_before_autoload = true;
         }
         if self.scan_write(addr, val) {
+            return;
+        }
+        if self.vcn_write(addr, val) {
             return;
         }
         // Detect illegal bare-metal overwrite of GFXHUB FB location registers.
@@ -496,6 +499,10 @@ impl OracleState {
                         status = 0x0000_dead;
                     } else {
                         self.psp_loaded_fw.push(fw_type);
+                        let len = self.read_u32_vram(cmd_off + 36);
+                        if !self.vcn_load(fw_type, fw_mc.saturating_sub(MOCK_MC_BASE), len) {
+                            status = 0x0000_dead;
+                        }
                         if fw_type == GFX_FW_TYPE_SMU {
                             // Cold SMU load requires polling MP1_FIRMWARE_FLAGS via RSMU
                             // before INTERRUPTS_ENABLED asserts; C2PMSG_90 stays 0.
@@ -541,6 +548,7 @@ impl OracleState {
         self.rlc_autoload_triggered = false;
         self.rlc_autoloaded = false;
         self.smu_dpm_mask = 0;
+        self.vcn_reset();
         // Wipe PCI command, BARs, and PCIe DEVCTL/LNKCTL/DEVCTL2 so omitting
         // config-space restore immediately breaks MMIO decode and invariants.
         self.pci_cfg[0x04..0x06].fill(0);
@@ -643,6 +651,10 @@ impl OracleState {
                     self.finish_autoload();
                 }
             }
+            PPSMC_MSG_POWERUPVCN | PPSMC_MSG_POWERDOWNVCN => {
+                self.vcn_power(msg == PPSMC_MSG_POWERUPVCN);
+                self.regs.insert(r_resp, PPSMC_RESULT_OK);
+            }
             PPSMC_MSG_GETRUNNINGSMUFEATURESLOW => {
                 self.regs.insert(r_arg, self.smu_dpm_mask as u32);
                 self.regs.insert(r_resp, PPSMC_RESULT_OK);
@@ -683,6 +695,9 @@ impl OracleState {
         }
         self.written = true;
         if self.ih_doorbell(dword_index, val) {
+            return;
+        }
+        if self.vcn_doorbell(dword_index, val) {
             return;
         }
         for pipe in 0..2usize {
@@ -729,6 +744,7 @@ impl OracleState {
                 self.process_mes_ring(pipe, self.mes_pipe_wptr[pipe]);
             }
         }
+        self.vcn_run();
     }
 
     /// The scheduler maps its queues again, and each takes up where its

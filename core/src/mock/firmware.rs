@@ -74,6 +74,15 @@ pub(super) fn smc() -> Vec<u8> {
     buf
 }
 
+pub(super) const VCN_BYTES: u32 = 256;
+pub(super) const VCN_BYTE: u8 = 0x77;
+
+pub(super) fn vcn() -> Vec<u8> {
+    let mut buf = vec![VCN_BYTE; 256 + VCN_BYTES as usize];
+    write_common_hdr(&mut buf, 256, 1, 0, 1, 256, VCN_BYTES);
+    buf
+}
+
 pub(super) fn sdma_v3() -> Vec<u8> {
     let mut buf = vec![0xcd; 512];
     write_common_hdr(&mut buf, 256, 3, 0, 1, 256, 256);
