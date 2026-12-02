@@ -28,6 +28,7 @@ pub(crate) const RCC_DEV0_EPF0_RCC_DOORBELL_APER_EN: Reg = Reg::extracted(2, 0x0
 pub(crate) const GDC_S2A0_S2A_DOORBELL_ENTRY_0_CTRL: Reg = Reg::extracted(2, 0x01cb);
 pub(crate) const GDC_S2A0_S2A_DOORBELL_ENTRY_1_CTRL: Reg = Reg::extracted(2, 0x01cc);
 pub(crate) const GDC_S2A0_S2A_DOORBELL_ENTRY_3_CTRL: Reg = Reg::extracted(2, 0x01ce);
+pub(crate) const GDC_S2A0_S2A_DOORBELL_ENTRY_4_CTRL: Reg = Reg::extracted(2, 0x01cf);
 pub(crate) const REGS_ROM_OFFSET_CTRL: Reg = Reg::extracted(5, 0xcc23);
 
 pub(crate) const BIF_BX0_BIF_FB_EN_FB_READ_EN: Field = Field::extracted(0, 0x00000001);
@@ -51,6 +52,11 @@ pub(crate) const GDC_S2A0_S2A_DOORBELL_ENTRY_3_CTRL_S2A_DOORBELL_PORT3_ENABLE: F
 pub(crate) const GDC_S2A0_S2A_DOORBELL_ENTRY_3_CTRL_S2A_DOORBELL_PORT3_AWID: Field = Field::extracted(1, 0x0000003e);
 pub(crate) const GDC_S2A0_S2A_DOORBELL_ENTRY_3_CTRL_S2A_DOORBELL_PORT3_AWADDR_31_28_VALUE: Field = Field::extracted(28, 0xf0000000);
 pub(crate) const REGS_ROM_OFFSET_CTRL_ROM_OFFSET: Field = Field::extracted(0, 0x0000007f);
+pub(crate) const GDC_S2A0_S2A_DOORBELL_ENTRY_4_CTRL_S2A_DOORBELL_PORT4_ENABLE: Field = Field::extracted(0, 0x00000001);
+pub(crate) const GDC_S2A0_S2A_DOORBELL_ENTRY_4_CTRL_S2A_DOORBELL_PORT4_AWID: Field = Field::extracted(1, 0x0000003e);
+pub(crate) const GDC_S2A0_S2A_DOORBELL_ENTRY_4_CTRL_S2A_DOORBELL_PORT4_RANGE_OFFSET: Field = Field::extracted(7, 0x0001ff80);
+pub(crate) const GDC_S2A0_S2A_DOORBELL_ENTRY_4_CTRL_S2A_DOORBELL_PORT4_RANGE_SIZE: Field = Field::extracted(17, 0x01fe0000);
+pub(crate) const GDC_S2A0_S2A_DOORBELL_ENTRY_4_CTRL_S2A_DOORBELL_PORT4_AWADDR_31_28_VALUE: Field = Field::extracted(28, 0xf0000000);
 
 pub(crate) const AMDGPU_NAVI10_DOORBELL_KIQ: u32 = 0x00000000;
 pub(crate) const AMDGPU_NAVI10_DOORBELL_GFX_RING0: u32 = 0x0000008b;
@@ -60,5 +66,6 @@ pub(crate) const AMDGPU_NAVI10_DOORBELL_USERQUEUE_END: u32 = 0x0000008a;
 pub(crate) const AMDGPU_NAVI10_DOORBELL_MES_RING0: u32 = 0x0000000b;
 pub(crate) const AMDGPU_NAVI10_DOORBELL_MES_RING1: u32 = 0x0000000c;
 pub(crate) const AMDGPU_NAVI10_DOORBELL_IH: u32 = 0x00000178;
+pub(crate) const AMDGPU_NAVI10_DOORBELL64_VCN0_1: u32 = 0x00000188;
 
 pub(crate) const KFD_MMIO_REMAP_HDP_REG_FLUSH_CNTL: u32 = 0x00000004;

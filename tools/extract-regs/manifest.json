@@ -1101,6 +1101,7 @@
             "regGDC_S2A0_S2A_DOORBELL_ENTRY_0_CTRL",
             "regGDC_S2A0_S2A_DOORBELL_ENTRY_1_CTRL",
             "regGDC_S2A0_S2A_DOORBELL_ENTRY_3_CTRL",
+            "regGDC_S2A0_S2A_DOORBELL_ENTRY_4_CTRL",
             "regREGS_ROM_OFFSET_CTRL"
           ]
         }
@@ -1129,7 +1130,12 @@
             "GDC_S2A0_S2A_DOORBELL_ENTRY_3_CTRL__S2A_DOORBELL_PORT3_ENABLE",
             "GDC_S2A0_S2A_DOORBELL_ENTRY_3_CTRL__S2A_DOORBELL_PORT3_AWID",
             "GDC_S2A0_S2A_DOORBELL_ENTRY_3_CTRL__S2A_DOORBELL_PORT3_AWADDR_31_28_VALUE",
-            "REGS_ROM_OFFSET_CTRL__ROM_OFFSET"
+            "REGS_ROM_OFFSET_CTRL__ROM_OFFSET",
+            "GDC_S2A0_S2A_DOORBELL_ENTRY_4_CTRL__S2A_DOORBELL_PORT4_ENABLE",
+            "GDC_S2A0_S2A_DOORBELL_ENTRY_4_CTRL__S2A_DOORBELL_PORT4_AWID",
+            "GDC_S2A0_S2A_DOORBELL_ENTRY_4_CTRL__S2A_DOORBELL_PORT4_RANGE_OFFSET",
+            "GDC_S2A0_S2A_DOORBELL_ENTRY_4_CTRL__S2A_DOORBELL_PORT4_RANGE_SIZE",
+            "GDC_S2A0_S2A_DOORBELL_ENTRY_4_CTRL__S2A_DOORBELL_PORT4_AWADDR_31_28_VALUE"
           ]
         }
       ],
@@ -1145,7 +1151,8 @@
             "AMDGPU_NAVI10_DOORBELL_USERQUEUE_END",
             "AMDGPU_NAVI10_DOORBELL_MES_RING0",
             "AMDGPU_NAVI10_DOORBELL_MES_RING1",
-            "AMDGPU_NAVI10_DOORBELL_IH"
+            "AMDGPU_NAVI10_DOORBELL_IH",
+            "AMDGPU_NAVI10_DOORBELL64_VCN0_1"
           ]
         },
         {
@@ -1159,7 +1166,12 @@
     },
     {
       "output": "core/src/gmc/mmhub_v4_1_0_regs.rs",
-      "model_only": ["MMVM_INVALIDATE_ENG0_SEM", "MMVM_INVALIDATE_ENG0_REQ", "MMVM_INVALIDATE_ENG0_ACK", "MMVM_INVALIDATE_ENG1_REQ"],
+      "model_only": [
+        "MMVM_INVALIDATE_ENG0_SEM",
+        "MMVM_INVALIDATE_ENG0_REQ",
+        "MMVM_INVALIDATE_ENG0_ACK",
+        "MMVM_INVALIDATE_ENG1_REQ"
+      ],
       "crate_private": true,
       "doc": "MMHUB 4.1.0 VM and aperture registers and extracted L2 cache defaults.",
       "regs": [
@@ -1265,7 +1277,11 @@
     },
     {
       "output": "core/src/gmc/gfxhub_v12_0_regs.rs",
-      "model_only": ["GCMC_VM_FB_LOCATION_BASE", "GCMC_VM_FB_LOCATION_TOP", "GCMC_VM_FB_OFFSET"],
+      "model_only": [
+        "GCMC_VM_FB_LOCATION_BASE",
+        "GCMC_VM_FB_LOCATION_TOP",
+        "GCMC_VM_FB_OFFSET"
+      ],
       "crate_private": true,
       "doc": "GFXHUB 12.0 VM and aperture registers (under GC block) and extracted L2 cache defaults.",
       "regs": [
@@ -1383,7 +1399,10 @@
     },
     {
       "output": "core/src/ih/v7_0_regs.rs",
-      "model_only": ["SOC21_IH_CLIENTID_GRBM_CP", "GFX_12_0_0__SRCID__CP_EOP_INTERRUPT"],
+      "model_only": [
+        "SOC21_IH_CLIENTID_GRBM_CP",
+        "GFX_12_0_0__SRCID__CP_EOP_INTERRUPT"
+      ],
       "crate_private": true,
       "doc": "OSSSYS 7.0.0 interrupt handler registers, clients and sources.",
       "consts": [
@@ -1554,7 +1573,9 @@
             "GFX_FW_TYPE_RS64_ME_P0_STACK",
             "GFX_FW_TYPE_RS64_MEC_P0_STACK",
             "GFX_FW_TYPE_RS64_MEC_P1_STACK",
-            "GFX_FW_TYPE_REG_LIST"
+            "GFX_FW_TYPE_REG_LIST",
+            "GFX_FW_TYPE_VCN",
+            "GFX_FW_TYPE_VCN0_RAM"
           ]
         }
       ],
@@ -1637,7 +1658,9 @@
     },
     {
       "output": "core/src/smu/v14_0_2_defs.rs",
-      "model_only": ["PPSMC_RESULT_FAILED"],
+      "model_only": [
+        "PPSMC_RESULT_FAILED"
+      ],
       "crate_private": true,
       "doc": "SMU 14.0.2/14.0.3 PPSMC and DEBUGSMC message opcodes, results, clock IDs, and the metrics table layout.",
       "consts": [
@@ -1660,7 +1683,9 @@
             "PPSMC_MSG_SetSoftMinByFreq",
             "PPSMC_MSG_SetSoftMaxByFreq",
             "PPSMC_MSG_GetDpmFreqByIndex",
-            "PPSMC_MSG_RunDcBtc"
+            "PPSMC_MSG_RunDcBtc",
+            "PPSMC_MSG_PowerUpVcn",
+            "PPSMC_MSG_PowerDownVcn"
           ]
         },
         {
@@ -2788,6 +2813,132 @@
             "PACKET3_DMA_DATA_ENGINE",
             "PACKET3_DMA_DATA_DST_SEL",
             "PACKET3_DMA_DATA_SRC_SEL"
+          ]
+        }
+      ]
+    },
+    {
+      "output": "core/src/vcn/v5_0_0_regs.rs",
+      "crate_private": true,
+      "doc": "VCN 5.0.0 registers for power, the memory controller and the unified ring, with the ring's commands, the firmware's memory sizes, the page it shares with the driver and the block's indirect address windows.",
+      "consts": [
+        {
+          "header": "drivers/gpu/drm/amd/amdgpu/amdgpu_vcn.h",
+          "type": "u32",
+          "names": [
+            "AMDGPU_VCN_STACK_SIZE",
+            "AMDGPU_VCN_CONTEXT_SIZE",
+            "VCN_ENC_CMD_END",
+            "VCN_ENC_CMD_NO_OP",
+            "AMDGPU_FW_SHARED_FLAG_0_UNIFIED_QUEUE",
+            "AMDGPU_VCN_SMU_DPM_INTERFACE_FLAG",
+            "FW_QUEUE_RING_RESET"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/amdgpu/vcn_v5_0_0.h",
+          "type": "u32",
+          "names": [
+            "VCN_VID_SOC_ADDRESS",
+            "VCN_AON_SOC_ADDRESS",
+            "VCN_VID_IP_ADDRESS",
+            "VCN_AON_IP_ADDRESS"
+          ]
+        }
+      ],
+      "regs": [
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/vcn/vcn_5_0_0_offset.h",
+          "names": [
+            "regUVD_POWER_STATUS",
+            "regUVD_VCPU_CNTL",
+            "regUVD_MASTINT_EN",
+            "regUVD_LMI_CTRL",
+            "regUVD_LMI_CTRL2",
+            "regUVD_LMI_VCPU_CACHE_64BIT_BAR_LOW",
+            "regUVD_LMI_VCPU_CACHE_64BIT_BAR_HIGH",
+            "regUVD_VCPU_CACHE_OFFSET0",
+            "regUVD_VCPU_CACHE_SIZE0",
+            "regUVD_LMI_VCPU_CACHE1_64BIT_BAR_LOW",
+            "regUVD_LMI_VCPU_CACHE1_64BIT_BAR_HIGH",
+            "regUVD_VCPU_CACHE_OFFSET1",
+            "regUVD_VCPU_CACHE_SIZE1",
+            "regUVD_LMI_VCPU_CACHE2_64BIT_BAR_LOW",
+            "regUVD_LMI_VCPU_CACHE2_64BIT_BAR_HIGH",
+            "regUVD_VCPU_CACHE_OFFSET2",
+            "regUVD_VCPU_CACHE_SIZE2",
+            "regUVD_LMI_VCPU_NC0_64BIT_BAR_LOW",
+            "regUVD_LMI_VCPU_NC0_64BIT_BAR_HIGH",
+            "regUVD_VCPU_NONCACHE_OFFSET0",
+            "regUVD_VCPU_NONCACHE_SIZE0",
+            "regUVD_GFX10_ADDR_CONFIG",
+            "regUVD_RB_BASE_LO",
+            "regUVD_RB_BASE_HI",
+            "regUVD_RB_SIZE",
+            "regUVD_RB_RPTR",
+            "regUVD_RB_WPTR",
+            "regVCN_RB_ENABLE",
+            "regVCN_RB1_DB_CTRL"
+          ]
+        }
+      ],
+      "fields": [
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/vcn/vcn_5_0_0_sh_mask.h",
+          "names": [
+            "UVD_POWER_STATUS__UVD_POWER_STATUS",
+            "UVD_POWER_STATUS__UVD_PG_MODE",
+            "UVD_POWER_STATUS__UVD_PG_EN",
+            "UVD_VCPU_CNTL__PRB_TIMEOUT_VAL",
+            "UVD_VCPU_CNTL__CLK_EN",
+            "UVD_VCPU_CNTL__BLK_RST",
+            "UVD_MASTINT_EN__VCPU_EN",
+            "UVD_LMI_CTRL__WRITE_CLEAN_TIMER_EN",
+            "UVD_LMI_CTRL__REQ_MODE",
+            "UVD_LMI_CTRL__CRC_RESET",
+            "UVD_LMI_CTRL__MASK_MC_URGENT",
+            "UVD_LMI_CTRL__DATA_COHERENCY_EN",
+            "UVD_LMI_CTRL__VCPU_DATA_COHERENCY_EN",
+            "UVD_LMI_CTRL__WRITE_CLEAN_TIMER",
+            "UVD_LMI_CTRL2__RE_OFLD_MIF_WR_REQ_NUM",
+            "UVD_RB_WPTR__RB_WPTR",
+            "VCN_RB_ENABLE__RB1_EN",
+            "VCN_RB1_DB_CTRL__OFFSET",
+            "VCN_RB1_DB_CTRL__EN"
+          ]
+        }
+      ],
+      "c_structs": [
+        {
+          "header": "drivers/gpu/drm/amd/amdgpu/amdgpu_vcn.h",
+          "type": "u64",
+          "structs": [
+            {
+              "c": "struct amdgpu_vcn5_fw_shared",
+              "prefix": "FW_SHARED",
+              "size": true,
+              "fields": [
+                "present_flag_0",
+                {
+                  "c": "sq.is_enabled",
+                  "rust": "SQ_IS_ENABLED"
+                },
+                {
+                  "c": "sq.queue_mode",
+                  "rust": "SQ_QUEUE_MODE"
+                }
+              ]
+            }
+          ],
+          "excerpt": [
+            "#define MAX_NUM_VCN_RB_SETUP",
+            "struct amdgpu_fw_shared_unified_queue_struct",
+            "struct amdgpu_fw_shared_fw_logging",
+            "struct amdgpu_fw_shared_smu_interface_info",
+            "struct amdgpu_fw_shared_drm_key_wa",
+            "struct amdgpu_vcn_rb_setup_info",
+            "struct amdgpu_fw_shared_rb_setup",
+            "struct amdgpu_vcn5_fw_shared"
           ]
         }
       ]

@@ -6,14 +6,16 @@ pub use super::dcn::v4_1_0::{Plug, Plugs};
 use super::discovery::discover_device;
 use super::discovery_defs::{
     DISCOVERY_TMR_OFFSET, GC_HWID, MMHUB_HWID, MP0_HWID, MP1_HWID, NBIF_HWID, OSSSYS_HWID,
-    SDMA0_HWID, SDMA1_HWID, SMUIO_HWID,
+    SDMA0_HWID, SDMA1_HWID, SMUIO_HWID, UVD_HWID,
 };
 use super::dp::aux::Channel;
 use super::dp::caps::{self, Link};
 use super::dp::edid;
 use super::edid::Mode;
 use super::error::{Error, ErrorKind};
-use super::fw::{GfxRs64Image, ImuImage, MesImage, PspPackage, RlcImage, SdmaImage, SmcImage};
+use super::fw::{
+    CommonHeader, GfxRs64Image, ImuImage, MesImage, PspPackage, RlcImage, SdmaImage, SmcImage,
+};
 use super::fw_defs::KICKER_DEVICES;
 use super::gc::v12_0::{self as gc12, Rs64StartAddrs};
 use super::gmc::v12_0::{self as gmc12, GmcConfig};
@@ -33,11 +35,12 @@ use super::psp::gfx_if_defs::{
     GFX_FW_TYPE_RLC_RESTORE_LIST_SRM_MEM, GFX_FW_TYPE_RS64_ME, GFX_FW_TYPE_RS64_ME_P0_STACK,
     GFX_FW_TYPE_RS64_MEC, GFX_FW_TYPE_RS64_MEC_P0_STACK, GFX_FW_TYPE_RS64_MEC_P1_STACK,
     GFX_FW_TYPE_RS64_PFP, GFX_FW_TYPE_RS64_PFP_P0_STACK, GFX_FW_TYPE_SDMA_UCODE_TH0,
-    GFX_FW_TYPE_SMU,
+    GFX_FW_TYPE_SMU, GFX_FW_TYPE_VCN,
 };
 use super::psp::v14_0::{self as psp14, PspContext};
 use super::smu::v14_0_2::{self as smu14, DisplayClock, SmuMetrics, SmuState};
 use super::vbios::{self, Vbios};
+use super::vcn::v5_0_0::Vcn;
 use super::vm::{AddressSpace, MemType, PasidMap};
 
 /// Blocks `unmap_and_free` frees per suspend of the queues; a larger free
@@ -76,8 +79,10 @@ pub struct Device<P: Platform> {
     gmc: GmcConfig,
     vram: BlockAllocator,
     carver: PageCarver,
+    psp: Option<PspContext>,
     smu: Option<SmuState>,
     mes: Option<MesContext>,
+    vcn: Option<Vcn>,
     irq: Option<IrqHandler>,
     scan: Option<Scan>,
     plugs: Option<Plugs>,
@@ -234,8 +239,10 @@ impl<P: Platform> Device<P> {
             (&raw mut (*ptr).props.gc.lds_size_per_cu_bytes).write(65536);
             (&raw mut (*ptr).props.gc.max_waves_per_simd).write(16);
             (&raw mut (*ptr).props.gc.num_simds_per_cu).write(2);
+            (&raw mut (*ptr).psp).write(None);
             (&raw mut (*ptr).smu).write(None);
             (&raw mut (*ptr).mes).write(None);
+            (&raw mut (*ptr).vcn).write(None);
             (&raw mut (*ptr).irq).write(None);
             (&raw mut (*ptr).scan).write(None);
             (&raw mut (*ptr).plugs).write(None);
@@ -475,6 +482,49 @@ impl<P: Platform> Device<P> {
                 .as_mut()
                 .ok_or(ErrorKind::InvalidArgument.at("smu context live", 0u8, 0u8))?;
         smu.read_metrics(&self.platform, &self.props.ips)
+    }
+
+    pub fn video_idle(&mut self) -> Result<(), Error> {
+        let ips = &self.props.ips;
+        let vcn = match self.vcn.as_mut() {
+            Some(vcn) => vcn,
+            None => {
+                let live = ErrorKind::InvalidArgument.at("psp and smu contexts live", 0u8, 0u8);
+                let (Some(psp), Some(smu)) = (self.psp.as_mut(), self.smu.as_mut()) else {
+                    return Err(live);
+                };
+                let version = ips
+                    .version(UVD_HWID, 0)
+                    .ok_or(ErrorKind::UnsupportedHardware.at(
+                        "ip block in discovery",
+                        UVD_HWID,
+                        0u8,
+                    ))?;
+                let name = FwName::format("vcn", version, None)?;
+                let mut staging = self
+                    .platform
+                    .dma_alloc(FW_STAGING_BYTES, PAGE_SIZE as usize)?;
+                let loaded =
+                    load_fw_into(&self.platform, &mut staging, name.as_str()).and_then(|len| {
+                        // SAFETY: the staging buffer is this call's own.
+                        let blob = unsafe { staging.as_mut_slice(len)? };
+                        let firmware = CommonHeader::parse(blob)?.payload(blob)?;
+                        psp.load_ip_fw(&self.platform, ips, &self.gmc, GFX_FW_TYPE_VCN, firmware)
+                    });
+                self.platform.dma_free(staging);
+                loaded?;
+                self.vcn.insert(Vcn::start(
+                    &self.platform,
+                    ips,
+                    &self.gmc,
+                    psp,
+                    smu,
+                    &mut self.vram,
+                    self.props.gc.gb_addr_config,
+                )?)
+            }
+        };
+        vcn.idle(&self.platform, ips)
     }
 
     pub fn irq_handler(&self) -> Result<IrqHandler, Error> {
@@ -867,7 +917,16 @@ impl<P: Platform> Device<P> {
     /// after: the dma memory it was handed goes back to the host.
     #[inline(never)]
     pub fn shutdown_in_place(&mut self) -> Result<(), Error> {
+        if let (Some(_), Some(smu)) = (self.vcn.take(), self.smu.as_mut())
+            && let Err(e) = Vcn::stop(&self.platform, &self.props.ips, smu)
+        {
+            self.platform.log(
+                LogLevel::Error,
+                format_args!("video block at shutdown: {e}"),
+            );
+        }
         (self.mes, self.irq, self.scan, self.smu) = (None, None, None, None);
+        self.psp = None;
         self.plugs = None;
         self.darken();
         let reset = if self.stage >= BringUpStage::AlwaysOn {
@@ -962,6 +1021,7 @@ impl<P: Platform> Device<P> {
             &mut psp,
             sos_name.as_str(),
         )?;
+        self.psp = Some(psp);
 
         let (smu, smu_ver, clocks) =
             smu14::init_and_enable_dpm(&self.platform, &self.props.ips, &self.gmc, own.smu_table)?;
