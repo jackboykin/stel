@@ -3,15 +3,17 @@ use stel_vk_defs::{
     VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_TILING_LINEAR,
     VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_TYPE_1D, VK_IMAGE_TYPE_2D, VK_IMAGE_TYPE_3D,
     VkBufferImageCopy, VkExtent3D, VkImageAspectFlags, VkImageCopy, VkImageSubresourceLayers,
-    VkImageType, VkOffset3D,
+    VkImageType, VkOffset3D, format_desc,
 };
 
 use crate::Verdict;
 use crate::seed::Seed;
 use crate::vk::{Buffer, Command, Gpu, Image, ImageDesc};
 
-const EDGES: [u32; 19] = [
-    1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 129,
+/// Sides about powers of two, and 12 and 100, whose levels end mid-block
+/// where the blocks of the level above, halved, would not.
+const EDGES: [u32; 21] = [
+    1, 2, 3, 4, 5, 7, 8, 9, 12, 15, 16, 17, 31, 32, 33, 63, 64, 65, 100, 127, 129,
 ];
 const MOST_TEXELS: u64 = 1 << 16;
 
@@ -29,8 +31,19 @@ pub(crate) fn colour(d: &FormatDesc) -> bool {
         && !depth_or_stencil(d)
 }
 
-/// A plane of an image as copies see it: its aspect, the bytes a texel
-/// takes in a buffer, and whether those are a float in [0, 1].
+/// A compressed format of flat blocks, which copies move whole.
+pub(crate) fn compressed(d: &FormatDesc) -> bool {
+    d.compressed.is_some() && d.planes.is_empty() && d.block_extent[2] == 1
+}
+
+/// The texels a block of an image's format spans along x, y and z.
+pub(crate) fn block_of(d: &ImageDesc) -> [u32; 3] {
+    format_desc(d.format).map_or([1; 3], |f| f.block_extent.map(u32::from))
+}
+
+/// A plane of an image as copies see it: its aspect, the bytes an element
+/// (a texel, or a compressed format's block) takes in a buffer, and
+/// whether those are a float in [0, 1].
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Plane {
     pub(crate) aspect: VkImageAspectFlags,
@@ -76,6 +89,20 @@ pub(crate) fn level_extent(d: &ImageDesc, level: u32) -> [u32; 3] {
     d.extent.map(|e| (e >> level).max(1))
 }
 
+/// A level's elements: its texels, or the blocks that cover them.
+pub(crate) fn level_blocks(d: &ImageDesc, level: u32) -> [u32; 3] {
+    let (texels, block) = (level_extent(d, level), block_of(d));
+    [0, 1, 2].map(|k| texels[k].div_ceil(block[k]))
+}
+
+/// Texels `extent` from `at` along an axis of a level `texels` long, in
+/// elements of `block` texels: the last may be cut by the level's edge.
+fn span(at: u32, extent: u32, block: u32, texels: u32) -> (u32, u32) {
+    (at * block, ((at + extent) * block).min(texels) - at * block)
+}
+
+/// A region of a buffer and a level, counted in the image's elements; the
+/// command names it in texels.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Region {
     offset: u64,
@@ -86,6 +113,8 @@ pub(crate) struct Region {
     layers: u32,
     at: [u32; 3],
     extent: [u32; 3],
+    block: [u32; 3],
+    texels: [u32; 3],
 }
 
 impl Region {
@@ -98,7 +127,9 @@ impl Region {
             layer: 0,
             layers: d.layers,
             at: [0; 3],
-            extent: level_extent(d, level),
+            extent: level_blocks(d, level),
+            block: block_of(d),
+            texels: level_extent(d, level),
         }
     }
 
@@ -127,13 +158,15 @@ impl Region {
     }
 
     pub(crate) fn of(&self, aspect: VkImageAspectFlags) -> VkBufferImageCopy {
+        let along =
+            [0, 1, 2].map(|k| span(self.at[k], self.extent[k], self.block[k], self.texels[k]));
         VkBufferImageCopy {
             bufferOffset: self.offset,
-            bufferRowLength: self.row,
-            bufferImageHeight: self.height,
+            bufferRowLength: self.row * self.block[0],
+            bufferImageHeight: self.height * self.block[1],
             imageSubresource: layers(self.level, self.layer, self.layers, aspect),
-            imageOffset: offset(self.at),
-            imageExtent: extent(self.extent),
+            imageOffset: offset(along.map(|a| a.0)),
+            imageExtent: extent(along.map(|a| a.1)),
         }
     }
 }
@@ -206,7 +239,7 @@ impl Held {
     pub(crate) fn plane(desc: ImageDesc, image: usize, plane: Plane) -> Held {
         let levels = (0..desc.levels)
             .map(|l| {
-                let [w, h, d] = level_extent(&desc, l);
+                let [w, h, d] = level_blocks(&desc, l);
                 vec![0; (w * h * d * desc.layers) as usize * plane.block]
             })
             .collect();
@@ -220,7 +253,7 @@ impl Held {
     }
 
     pub(crate) fn at(&self, level: u32, layer: u32, [x, y, z]: [u32; 3]) -> usize {
-        let [w, h, d] = level_extent(&self.desc, level);
+        let [w, h, d] = level_blocks(&self.desc, level);
         ((((layer * d + z) * h + y) * w + x) as usize) * self.block
     }
 }
@@ -298,7 +331,7 @@ pub(crate) fn draw_image(
     f: &FormatDesc,
     kind: VkImageType,
 ) -> Result<ImageDesc, String> {
-    let tiling = if s.below(4) == 0 {
+    let tiling = if s.below(4) == 0 && !compressed(f) {
         VK_IMAGE_TILING_LINEAR
     } else {
         VK_IMAGE_TILING_OPTIMAL
@@ -339,7 +372,7 @@ pub(crate) fn draw_image(
 
 fn draw_region(s: &mut Seed, d: &ImageDesc, block: usize) -> Region {
     let level = s.edge(u64::from(d.levels)) as u32;
-    let size = level_extent(d, level);
+    let size = level_blocks(d, level);
     let layer = s.edge(u64::from(d.layers)) as u32;
     let layers = s.edge(u64::from(d.layers - layer)) as u32 + 1;
     let at = size.map(|e| s.edge(u64::from(e)) as u32);
@@ -364,18 +397,23 @@ fn draw_region(s: &mut Seed, d: &ImageDesc, block: usize) -> Region {
         layers,
         at,
         extent,
+        block: block_of(d),
+        texels: level_extent(d, level),
     }
 }
 
 /// An image copy from `a` to `b` that fits both, and, within one image,
 /// touches a level or layers apart from what it reads
-/// (`VUID-vkCmdCopyImage-pRegions-00124`).
+/// (`VUID-vkCmdCopyImage-pRegions-00124`). It moves elements; the extent
+/// it is given in, the source's texels, must name the same ones in the
+/// destination: a block cut by a level's edge is copied only to the edge
+/// of a level of the same block.
 fn draw_pair(s: &mut Seed, a: &ImageDesc, b: &ImageDesc, same: bool) -> Option<Pair> {
     let (fl, tl) = (
         s.edge(u64::from(a.levels)) as u32,
         s.edge(u64::from(b.levels)) as u32,
     );
-    let (fs, ts) = (level_extent(a, fl), level_extent(b, tl));
+    let (fs, ts) = (level_blocks(a, fl), level_blocks(b, tl));
     let fa = s.edge(u64::from(a.layers)) as u32;
     let ta = s.edge(u64::from(b.layers)) as u32;
     let layers = s.edge(u64::from((a.layers - fa).min(b.layers - ta))) as u32 + 1;
@@ -386,6 +424,16 @@ fn draw_pair(s: &mut Seed, a: &ImageDesc, b: &ImageDesc, same: bool) -> Option<P
     let to = ts.map(|e| s.edge(u64::from(e)) as u32);
     let extent =
         [0, 1, 2].map(|k| s.edge(u64::from((fs[k] - from[k]).min(ts[k] - to[k]))) as u32 + 1);
+    let (ab, bb) = (block_of(a), block_of(b));
+    let (at, bt) = (level_extent(a, fl), level_extent(b, tl));
+    for k in 0..2 {
+        let read = span(from[k], extent[k], ab[k], at[k]).1;
+        let written = span(to[k], extent[k], bb[k], bt[k]).1;
+        let whole = read == extent[k] * ab[k] && written == extent[k] * bb[k];
+        if !whole && (ab != bb || read != written) {
+            return None;
+        }
+    }
     Some(Pair {
         from: (fl, fa, from),
         to: (tl, ta, to),
@@ -413,23 +461,26 @@ pub(crate) fn fill(s: &mut Seed, n: usize, plane: Plane) -> Vec<u8> {
 fn draw(s: &mut Seed, gpu: &Gpu, depth: bool) -> Result<World, String> {
     let ours = |f: &&FormatDesc| match depth {
         true => depth_or_stencil(f),
-        false => colour(f),
+        false => colour(f) || compressed(f),
     };
     let pool: Vec<&FormatDesc> = FORMATS.iter().filter(ours).collect();
     let first = pool[s.below(pool.len() as u64) as usize];
-    let kind = [
-        VK_IMAGE_TYPE_1D,
+    // A compressed image is tiled, so never 1d.
+    let kinds = [
         VK_IMAGE_TYPE_2D,
         VK_IMAGE_TYPE_2D,
         VK_IMAGE_TYPE_3D,
-    ][s.below(4) as usize];
+        VK_IMAGE_TYPE_1D,
+    ];
+    let kinds = &kinds[..if compressed(first) { 3 } else { 4 }];
+    let kind = kinds[s.below(kinds.len() as u64) as usize];
     let mut made = vec![(first, draw_image(s, gpu, first, kind)?)];
     if s.below(2) == 0 {
         // One a copy can reach: a colour format of the same texel size, or
         // a depth or stencil format that is the same format.
         let reach = |f: &&&FormatDesc| match depth {
             true => f.format == first.format,
-            false => f.block_size == first.block_size,
+            false => f.block_size == first.block_size && (kind != VK_IMAGE_TYPE_1D || colour(f)),
         };
         let alike: Vec<&&FormatDesc> = pool.iter().filter(reach).collect();
         let second = alike[s.below(alike.len() as u64) as usize];
@@ -579,7 +630,7 @@ fn linear(gpu: &Gpu, i: Image, held: &Held) -> Option<String> {
     for level in 0..held.desc.levels {
         for layer in 0..held.desc.layers {
             let l = gpu.layout(i, level, layer);
-            for t in texels(level_extent(&held.desc, level)) {
+            for t in texels(level_blocks(&held.desc, level)) {
                 let [x, y, z] = t.map(u64::from);
                 let m = (l.offset + z * l.depthPitch + y * l.rowPitch + x * block as u64) as usize;
                 let at = held.at(level, layer, t);
@@ -610,17 +661,24 @@ fn command(op: &Op, planes: &[Held], images: &[Image], buffers: &[Buffer]) -> Co
             to: buffers[to],
             regions: vec![r.of(aspect(from))],
         },
-        Op::Copy { from, to, p } => Command::CopyImage {
-            from: image(from),
-            to: image(to),
-            regions: vec![VkImageCopy {
-                srcSubresource: layers(p.from.0, p.from.1, p.layers, aspect(from)),
-                srcOffset: offset(p.from.2),
-                dstSubresource: layers(p.to.0, p.to.1, p.layers, aspect(to)),
-                dstOffset: offset(p.to.2),
-                extent: extent(p.extent),
-            }],
-        },
+        Op::Copy { from, to, p } => {
+            let (a, b) = (&planes[from].desc, &planes[to].desc);
+            let (ab, bb) = (block_of(a), block_of(b));
+            let texels = level_extent(a, p.from.0);
+            let src = [0, 1, 2].map(|k| span(p.from.2[k], p.extent[k], ab[k], texels[k]));
+            let dst = [0, 1, 2].map(|k| p.to.2[k] * bb[k]);
+            Command::CopyImage {
+                from: image(from),
+                to: image(to),
+                regions: vec![VkImageCopy {
+                    srcSubresource: layers(p.from.0, p.from.1, p.layers, aspect(from)),
+                    srcOffset: offset(src.map(|a| a.0)),
+                    dstSubresource: layers(p.to.0, p.to.1, p.layers, aspect(to)),
+                    dstOffset: offset(dst),
+                    extent: extent(src.map(|a| a.1)),
+                }],
+            }
+        }
     }
 }
 
@@ -639,6 +697,8 @@ mod tests {
             layers: 2,
             at: [0; 3],
             extent: [4, 2, 1],
+            block: [1; 3],
+            texels: [4, 2, 1],
         };
         assert_eq!(r.byte(4, 0, [0, 0, 0]), 8);
         assert_eq!(r.byte(4, 0, [3, 1, 0]), 8 + (5 + 3) * 4);
