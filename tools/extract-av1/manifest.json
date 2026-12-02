@@ -192,7 +192,12 @@
         {"name": "Qm_Offset", "type": "usize"},
         {"name": "Quantizer_Matrix", "type": "u8"},
         {"name": "Cos128_Lookup", "type": "i32"},
-        {"name": "Transform_Row_Shift", "type": "u32"}
+        {"name": "Transform_Row_Shift", "type": "u32"},
+        {"name": "Cdef_Uv_Dir", "type": "usize"},
+        {"name": "Div_Table", "type": "i32"},
+        {"name": "Cdef_Pri_Taps", "type": "i32"},
+        {"name": "Cdef_Sec_Taps", "type": "i32"},
+        {"name": "Cdef_Directions", "type": "i32"}
       ]
     }
   ]

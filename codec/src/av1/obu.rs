@@ -359,18 +359,7 @@ impl Decoder {
             if header.loop_filter.level[0] != 0 || header.loop_filter.level[1] != 0 {
                 super::loop_filter::loop_filter(sequence, header, state);
             }
-            let cdef_active = !header.coded_lossless
-                && !header.allow_intrabc
-                && sequence.enable_cdef
-                && (0..(1usize << header.cdef.cdef_bits)).any(|i| {
-                    header.cdef.y_pri_strength[i] != 0
-                        || header.cdef.y_sec_strength[i] != 0
-                        || header.cdef.uv_pri_strength[i] != 0
-                        || header.cdef.uv_sec_strength[i] != 0
-                });
-            if cdef_active {
-                return Err(Error::Refused("7.15: cdef"));
-            }
+            let cdef_frame = super::cdef::cdef(sequence, header, state);
             if header.frame_width != header.upscaled_width {
                 return Err(Error::Refused("7.16: superres"));
             }
@@ -383,7 +372,7 @@ impl Decoder {
             if self.operating_point_idc != 0 {
                 return Err(Error::Refused("7.18.1: scalability output"));
             }
-            let planes = state.extract_planes(sequence, header);
+            let planes = state.extract_planes(sequence, header, &cdef_frame, &state.plane_stride);
             self.refs
                 .update_coded(sequence, header, &state.frame_cdfs, &planes);
             if header.show_frame {

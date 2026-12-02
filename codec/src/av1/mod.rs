@@ -3,6 +3,7 @@
 //! section its doc names, and a syntax element keeps the specification's
 //! name.
 
+mod cdef;
 mod cdf_defs;
 mod descriptor;
 mod frame;

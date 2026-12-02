@@ -235,11 +235,13 @@ impl FrameDecodeState {
         }
     }
 
-    /// 7.18.2: crops `curr_frame` into output planes.
+    /// 7.18.2: crops a decoded plane buffer into output planes.
     pub(super) fn extract_planes(
         &self,
         sequence: &SequenceHeader,
         header: &CodedFrameHeader,
+        frame: &[Vec<u16>; 3],
+        strides: &[usize; 3],
     ) -> Vec<Plane> {
         let num_planes = if sequence.color_config.mono_chrome {
             1
@@ -252,8 +254,8 @@ impl FrameDecodeState {
             let sub_y = usize::from(plane > 0 && sequence.color_config.subsampling_y);
             let w = (header.upscaled_width as usize + sub_x) >> sub_x;
             let h = (header.frame_height as usize + sub_y) >> sub_y;
-            let stride = self.plane_stride[plane];
-            let src = &self.curr_frame[plane];
+            let stride = strides[plane];
+            let src = &frame[plane];
             let mut samples = Vec::with_capacity(w * h);
             for y in 0..h {
                 samples.extend_from_slice(&src[y * stride..y * stride + w]);
