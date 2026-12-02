@@ -408,6 +408,12 @@ impl Platform for VfioPlatform {
             .write64(u64::from(dword_index) << 2, val);
     }
 
+    fn doorbell_write32(&self, dword_index: u32, val: u32, _after: Barrier) {
+        self.doorbell_bar
+            .bar
+            .write32(u64::from(dword_index) << 2, val);
+    }
+
     fn write_barrier(&self) {
         fence(Ordering::SeqCst);
     }

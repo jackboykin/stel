@@ -231,6 +231,7 @@ pub trait Platform {
     /// `Barrier` this takes, so the core rings through it and the barrier
     /// always comes first.
     fn doorbell_write64(&self, dword_index: u32, val: u64, after: Barrier);
+    fn doorbell_write32(&self, dword_index: u32, val: u32, after: Barrier);
 
     /// Ensure prior volatile writes to VRAM/DMA are visible to the GPU before
     /// a doorbell or MMIO trigger write.
@@ -258,6 +259,11 @@ pub struct Barrier(());
 pub fn ring_doorbell<P: Platform>(p: &P, dword_index: u32, val: u64) {
     p.write_barrier();
     p.doorbell_write64(dword_index, val, Barrier(()));
+}
+
+pub fn ring_doorbell32<P: Platform>(p: &P, dword_index: u32, val: u32) {
+    p.write_barrier();
+    p.doorbell_write32(dword_index, val, Barrier(()));
 }
 
 /// A register past the bar reads all ones and takes no write, as on a card

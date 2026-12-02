@@ -1452,6 +1452,10 @@ impl Platform for MockPlatform {
         self.state.borrow_mut().handle_doorbell(dword_index, val);
     }
 
+    fn doorbell_write32(&self, dword_index: u32, val: u32, after: Barrier) {
+        self.doorbell_write64(dword_index, val.into(), after);
+    }
+
     fn write_barrier(&self) {
         if self.dropped("write_barrier", 0, 0) {
             return;

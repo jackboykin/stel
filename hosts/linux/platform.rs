@@ -199,6 +199,10 @@ impl Platform for Kp {
         self.bars.doorbells.write64(dword(dword_index), val);
     }
 
+    fn doorbell_write32(&self, dword_index: u32, val: u32, _after: Barrier) {
+        self.bars.doorbells.write32(dword(dword_index), val);
+    }
+
     fn write_barrier(&self) {
         // A full fence (mfence on x86) also drains write-combining buffers.
         fence(Ordering::SeqCst);
