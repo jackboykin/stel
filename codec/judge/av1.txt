@@ -228,7 +228,6 @@ av1-1-b8-01-size-66x32
 av1-1-b8-01-size-66x34
 av1-1-b8-01-size-66x64
 av1-1-b8-01-size-66x66
-av1-1-b8-02-allintra
 av1-1-b8-04-cdfupdate
 av1-1-b8-05-mv
 av1-1-b8-06-mfmv

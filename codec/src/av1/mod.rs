@@ -11,6 +11,7 @@ mod intra;
 mod loop_filter;
 mod metadata;
 mod obu;
+mod restoration;
 mod sequence;
 mod symbol;
 mod tables_defs;

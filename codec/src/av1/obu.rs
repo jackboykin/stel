@@ -360,19 +360,43 @@ impl Decoder {
                 super::loop_filter::loop_filter(sequence, header, state);
             }
             let cdef_frame = super::cdef::cdef(sequence, header, state);
-            if header.frame_width != header.upscaled_width {
-                return Err(Error::Refused("7.16: superres"));
-            }
-            if header.loop_restoration.uses_lr {
-                return Err(Error::Refused("7.17: loop_restoration"));
-            }
+            let upscaled_cdef = super::restoration::upscale(
+                sequence,
+                header,
+                state.mi_cols,
+                super::restoration::FrameBuf {
+                    planes: cdef_frame,
+                    strides: state.plane_stride,
+                },
+            )?;
+            let lr_frame = if header.loop_restoration.uses_lr {
+                let upscaled_curr = super::restoration::upscale(
+                    sequence,
+                    header,
+                    state.mi_cols,
+                    super::restoration::FrameBuf {
+                        planes: core::mem::take(&mut state.curr_frame),
+                        strides: state.plane_stride,
+                    },
+                )?;
+                super::restoration::loop_restoration(
+                    sequence,
+                    header,
+                    state,
+                    &upscaled_curr,
+                    upscaled_cdef,
+                )
+            } else {
+                upscaled_cdef
+            };
             if header.film_grain.is_some() {
                 return Err(Error::Refused("7.18.3: film_grain"));
             }
             if self.operating_point_idc != 0 {
                 return Err(Error::Refused("7.18.1: scalability output"));
             }
-            let planes = state.extract_planes(sequence, header, &cdef_frame, &state.plane_stride);
+            let planes =
+                state.extract_planes(sequence, header, &lr_frame.planes, &lr_frame.strides);
             self.refs
                 .update_coded(sequence, header, &state.frame_cdfs, &planes);
             if header.show_frame {

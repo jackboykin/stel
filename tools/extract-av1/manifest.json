@@ -197,7 +197,8 @@
         {"name": "Div_Table", "type": "i32"},
         {"name": "Cdef_Pri_Taps", "type": "i32"},
         {"name": "Cdef_Sec_Taps", "type": "i32"},
-        {"name": "Cdef_Directions", "type": "i32"}
+        {"name": "Cdef_Directions", "type": "i32"},
+        {"name": "Upscale_Filter", "type": "i32"}
       ]
     }
   ]
