@@ -365,13 +365,13 @@ impl Decoder {
                     return Err(Error::Invalid("7.18.1: empty show_existing_frame slot"));
                 }
                 let mut planes = slot.planes.clone();
-                if let Some(grain) = &slot.saved_grain {
+                if let Some(grain) = &existing.film_grain {
                     super::film_grain::apply_film_grain(sequence, grain, &mut planes);
                 }
                 pictures.push((
                     spatial_id,
                     Picture {
-                        depth: sequence.color_config.bit_depth,
+                        depth: slot.bit_depth,
                         planes,
                     },
                 ));
