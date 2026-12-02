@@ -6,6 +6,7 @@
 //! stel-conform --icd LIB --case NAME       one case, its whole failure said
 //! ```
 
+mod bc;
 mod buffer;
 mod clear;
 mod image;
@@ -28,12 +29,13 @@ pub(crate) enum Verdict {
 
 type Family = fn(&mut Gpu, u64) -> Result<Verdict, String>;
 
-const FAMILIES: [(&str, Family); 5] = [
+const FAMILIES: [(&str, Family); 6] = [
     ("buffer", buffer::case),
     ("image", image::case),
     ("depth", image::depth),
     ("clear", clear::case),
     ("clear_depth", clear::depth),
+    ("bc", bc::case),
 ];
 
 struct Options {

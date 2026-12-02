@@ -59,14 +59,14 @@ fn clearable(f: &FormatDesc) -> bool {
         })
 }
 
-fn read_bits(texel: &[u8], at: u32, bits: u32) -> u64 {
+pub(crate) fn read_bits(texel: &[u8], at: u32, bits: u32) -> u64 {
     (0..bits).fold(0, |v, k| {
         let b = at + k;
         v | (u64::from(texel[(b / 8) as usize] >> (b % 8) & 1) << k)
     })
 }
 
-fn f16_to_f32(h: u16) -> f32 {
+pub(crate) fn f16_to_f32(h: u16) -> f32 {
     let sign = u32::from(h >> 15) << 31;
     let e = u32::from(h >> 10 & 0x1f);
     let m = u32::from(h & 0x3ff);

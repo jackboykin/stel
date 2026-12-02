@@ -4,7 +4,7 @@ use std::ffi::CString;
 
 use stel_vk_defs::{
     ComponentName, PFN_vkAllocateCommandBuffers, PFN_vkAllocateMemory, PFN_vkBeginCommandBuffer,
-    PFN_vkBindBufferMemory, PFN_vkBindImageMemory, PFN_vkCmdClearColorImage,
+    PFN_vkBindBufferMemory, PFN_vkBindImageMemory, PFN_vkCmdBlitImage, PFN_vkCmdClearColorImage,
     PFN_vkCmdClearDepthStencilImage, PFN_vkCmdCopyBuffer, PFN_vkCmdCopyBufferToImage,
     PFN_vkCmdCopyImage, PFN_vkCmdCopyImageToBuffer, PFN_vkCmdFillBuffer, PFN_vkCmdPipelineBarrier,
     PFN_vkCmdUpdateBuffer, PFN_vkCreateBuffer, PFN_vkCreateCommandPool, PFN_vkCreateDevice,
@@ -21,7 +21,7 @@ use stel_vk_defs::{
     VK_ACCESS_TRANSFER_WRITE_BIT, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
     VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_COMMAND_BUFFER_LEVEL_PRIMARY,
     VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
-    VK_ERROR_FORMAT_NOT_SUPPORTED, VK_FORMAT_FEATURE_TRANSFER_DST_BIT,
+    VK_ERROR_FORMAT_NOT_SUPPORTED, VK_FILTER_NEAREST, VK_FORMAT_FEATURE_TRANSFER_DST_BIT,
     VK_FORMAT_FEATURE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT,
     VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_UNDEFINED,
     VK_IMAGE_TILING_LINEAR, VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
@@ -40,11 +40,12 @@ use stel_vk_defs::{
     VkClearDepthStencilValue, VkCommandBuffer, VkCommandBufferAllocateInfo,
     VkCommandBufferBeginInfo, VkCommandPool, VkCommandPoolCreateInfo, VkDevice, VkDeviceCreateInfo,
     VkDeviceMemory, VkDeviceQueueCreateInfo, VkExtent3D, VkFence, VkFenceCreateInfo, VkFormat,
-    VkFormatProperties, VkImage, VkImageAspectFlags, VkImageCopy, VkImageCreateInfo,
-    VkImageFormatProperties, VkImageMemoryBarrier, VkImageSubresource, VkImageSubresourceRange,
-    VkImageTiling, VkImageType, VkInstance, VkInstanceCreateInfo, VkMemoryAllocateInfo,
-    VkMemoryBarrier, VkMemoryRequirements, VkPhysicalDevice, VkPhysicalDeviceMemoryProperties,
-    VkQueue, VkQueueFamilyProperties, VkResult, VkSubmitInfo, VkSubresourceLayout, format_desc,
+    VkFormatFeatureFlags, VkFormatProperties, VkImage, VkImageAspectFlags, VkImageBlit,
+    VkImageCopy, VkImageCreateInfo, VkImageFormatProperties, VkImageMemoryBarrier,
+    VkImageSubresource, VkImageSubresourceRange, VkImageTiling, VkImageType, VkInstance,
+    VkInstanceCreateInfo, VkMemoryAllocateInfo, VkMemoryBarrier, VkMemoryRequirements,
+    VkPhysicalDevice, VkPhysicalDeviceMemoryProperties, VkQueue, VkQueueFamilyProperties, VkResult,
+    VkSubmitInfo, VkSubresourceLayout, format_desc,
 };
 
 unsafe extern "C" {
@@ -109,6 +110,7 @@ struct Commands {
     to_image: PFN_vkCmdCopyBufferToImage,
     to_buffer: PFN_vkCmdCopyImageToBuffer,
     copy_image: PFN_vkCmdCopyImage,
+    blit_image: PFN_vkCmdBlitImage,
     clear_colour: PFN_vkCmdClearColorImage,
     clear_depth: PFN_vkCmdClearDepthStencilImage,
 }
@@ -468,6 +470,16 @@ impl Gpu {
                 *last = b;
             }
             Ok(b)
+        }
+    }
+
+    /// The features `format` offers with optimal tiling.
+    pub(crate) fn features(&self, format: VkFormat) -> VkFormatFeatureFlags {
+        // SAFETY: a query of the live physical device into a plain structure.
+        unsafe {
+            let mut f: VkFormatProperties = core::mem::zeroed();
+            (self.format_properties)(self.phys, format, &mut f);
+            f.optimalTilingFeatures
         }
     }
 
@@ -839,6 +851,16 @@ impl Gpu {
                     regions.len() as u32,
                     regions.as_ptr(),
                 ),
+                Command::Blit { from, to, regions } => (d.blit_image)(
+                    self.cmd,
+                    from.handle,
+                    VK_IMAGE_LAYOUT_GENERAL,
+                    to.handle,
+                    VK_IMAGE_LAYOUT_GENERAL,
+                    regions.len() as u32,
+                    regions.as_ptr(),
+                    VK_FILTER_NEAREST,
+                ),
             }
         }
     }
@@ -917,6 +939,7 @@ impl Commands {
             to_image: look!(c"vkCmdCopyBufferToImage"),
             to_buffer: look!(c"vkCmdCopyImageToBuffer"),
             copy_image: look!(c"vkCmdCopyImage"),
+            blit_image: look!(c"vkCmdBlitImage"),
             clear_colour: look!(c"vkCmdClearColorImage"),
             clear_depth: look!(c"vkCmdClearDepthStencilImage"),
         })
@@ -954,6 +977,12 @@ pub(crate) enum Command {
         from: Image,
         to: Image,
         regions: Vec<VkImageCopy>,
+    },
+    /// A blit through the nearest texel.
+    Blit {
+        from: Image,
+        to: Image,
+        regions: Vec<VkImageBlit>,
     },
     Clear {
         image: Image,
