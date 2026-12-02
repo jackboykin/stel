@@ -86,7 +86,7 @@ impl Decoder {
     pub(super) fn open_bitstream_unit(
         &mut self,
         data: &[u8],
-        pictures: &mut Vec<Picture>,
+        pictures: &mut Vec<(u32, Picture)>,
     ) -> Result<usize, Error> {
         let mut bits = Bits::new(data);
         let header = obu_header(&mut bits)?;
@@ -167,7 +167,7 @@ impl Decoder {
                 check_trailing = false;
             }
             OBU_TILE_GROUP => {
-                self.tile_group_obu(&mut bits, obu_size, false, pictures)?;
+                self.tile_group_obu(&mut bits, obu_size, spatial_id, false, pictures)?;
                 check_trailing = false;
             }
             OBU_METADATA => {
@@ -211,7 +211,7 @@ impl Decoder {
         payload: &[u8],
         layer: (u32, u32),
         is_obu_frame: bool,
-        pictures: &mut Vec<Picture>,
+        pictures: &mut Vec<(u32, Picture)>,
     ) -> Result<(), Error> {
         let (temporal_id, spatial_id) = layer;
         let sequence = self
@@ -230,9 +230,6 @@ impl Decoder {
         match header {
             FrameHeader::ShowExisting(existing) => {
                 self.seen_frame_header = false;
-                if self.operating_point_idc != 0 {
-                    return Err(Error::Refused("7.18.1: scalability output"));
-                }
                 if existing.frame_type == KEY_FRAME {
                     self.refs
                         .load_and_refresh_key(existing.frame_to_show_map_idx);
@@ -244,10 +241,13 @@ impl Decoder {
                 if slot.planes.is_empty() {
                     return Err(Error::Invalid("7.18.1: empty show_existing_frame slot"));
                 }
-                pictures.push(Picture {
-                    depth: sequence.color_config.bit_depth,
-                    planes: slot.planes.clone(),
-                });
+                pictures.push((
+                    spatial_id,
+                    Picture {
+                        depth: sequence.color_config.bit_depth,
+                        planes: slot.planes.clone(),
+                    },
+                ));
                 self.frame_header = Some(FrameHeader::ShowExisting(existing));
                 Ok(())
             }
@@ -270,7 +270,7 @@ impl Decoder {
         payload: &[u8],
         sz: usize,
         layer: (u32, u32),
-        pictures: &mut Vec<Picture>,
+        pictures: &mut Vec<(u32, Picture)>,
     ) -> Result<(), Error> {
         let start_bit_pos = bits.position();
         self.frame_header_obu(bits, payload, layer, true, pictures)?;
@@ -279,7 +279,7 @@ impl Decoder {
         let remaining = sz
             .checked_sub(header_bytes)
             .ok_or(Error::Invalid("5.10: frame header runs past OBU"))?;
-        self.tile_group_obu(bits, remaining, true, pictures)
+        self.tile_group_obu(bits, remaining, layer.1, true, pictures)
     }
 
     /// 5.11.1
@@ -287,8 +287,9 @@ impl Decoder {
         &mut self,
         bits: &mut Bits,
         mut sz: usize,
+        spatial_id: u32,
         is_obu_frame: bool,
-        pictures: &mut Vec<Picture>,
+        pictures: &mut Vec<(u32, Picture)>,
     ) -> Result<(), Error> {
         if !self.seen_frame_header {
             return Err(Error::Invalid("6.10.1: tile group without frame header"));
@@ -400,9 +401,6 @@ impl Decoder {
             if header.film_grain.is_some() {
                 return Err(Error::Refused("7.18.3: film_grain"));
             }
-            if self.operating_point_idc != 0 {
-                return Err(Error::Refused("7.18.1: scalability output"));
-            }
             let (mf_ref_frames, mf_mvs) =
                 super::motion::motion_field_mv_storage(sequence, header, state);
             let segment_ids = state.extract_segment_ids(header);
@@ -416,10 +414,13 @@ impl Decoder {
             self.refs
                 .update_coded(sequence, header, &state.frame_cdfs, &motion_state, &planes);
             if header.show_frame {
-                pictures.push(Picture {
-                    depth: sequence.color_config.bit_depth,
-                    planes,
-                });
+                pictures.push((
+                    spatial_id,
+                    Picture {
+                        depth: sequence.color_config.bit_depth,
+                        planes,
+                    },
+                ));
             }
         }
         Ok(())

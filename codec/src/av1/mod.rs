@@ -78,12 +78,21 @@ impl Decoder {
     /// Decodes one temporal unit in the low overhead format (5.2) and gives
     /// the pictures it outputs, in order.
     pub fn temporal_unit(&mut self, mut data: &[u8]) -> Result<Vec<Picture>, Error> {
-        let mut pictures = Vec::new();
+        let mut outputs = Vec::new();
         while !data.is_empty() {
-            let taken = self.open_bitstream_unit(data, &mut pictures)?;
+            let taken = self.open_bitstream_unit(data, &mut outputs)?;
             data = &data[taken..];
         }
-        Ok(pictures)
+        if self.operating_point_idc == 0 {
+            Ok(outputs.into_iter().map(|(_, pic)| pic).collect())
+        } else {
+            let max_spatial = outputs.iter().map(|(sid, _)| *sid).max();
+            Ok(outputs
+                .into_iter()
+                .filter(|(sid, _)| Some(*sid) == max_spatial)
+                .map(|(_, pic)| pic)
+                .collect())
+        }
     }
 }
 
