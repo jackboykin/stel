@@ -235,17 +235,18 @@ impl Decoder {
                         .load_and_refresh_key(existing.frame_to_show_map_idx);
                 }
                 let slot = &self.refs.slots[existing.frame_to_show_map_idx];
-                if slot.saved_grain.is_some() {
-                    return Err(Error::Refused("7.18.3: film_grain"));
-                }
                 if slot.planes.is_empty() {
                     return Err(Error::Invalid("7.18.1: empty show_existing_frame slot"));
+                }
+                let mut planes = slot.planes.clone();
+                if let Some(grain) = &slot.saved_grain {
+                    super::film_grain::apply_film_grain(sequence, grain, &mut planes);
                 }
                 pictures.push((
                     spatial_id,
                     Picture {
                         depth: sequence.color_config.bit_depth,
-                        planes: slot.planes.clone(),
+                        planes,
                     },
                 ));
                 self.frame_header = Some(FrameHeader::ShowExisting(existing));
@@ -398,9 +399,6 @@ impl Decoder {
             } else {
                 upscaled_cdef
             };
-            if header.film_grain.is_some() {
-                return Err(Error::Refused("7.18.3: film_grain"));
-            }
             let (mf_ref_frames, mf_mvs) =
                 super::motion::motion_field_mv_storage(sequence, header, state);
             let segment_ids = state.extract_segment_ids(header);
@@ -409,11 +407,14 @@ impl Decoder {
                 mf_mvs,
                 segment_ids,
             };
-            let planes =
+            let mut planes =
                 state.extract_planes(sequence, header, &lr_frame.planes, &lr_frame.strides);
             self.refs
                 .update_coded(sequence, header, &state.frame_cdfs, &motion_state, &planes);
             if header.show_frame {
+                if let Some(grain) = &header.film_grain {
+                    super::film_grain::apply_film_grain(sequence, grain, &mut planes);
+                }
                 pictures.push((
                     spatial_id,
                     Picture {

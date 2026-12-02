@@ -217,7 +217,8 @@
         {"name": "Wedge_Codebook", "type": "usize"},
         {"name": "Ii_Weights_1d", "type": "u8"},
         {"name": "Quant_Dist_Weight", "type": "i32"},
-        {"name": "Quant_Dist_Lookup", "type": "i32"}
+        {"name": "Quant_Dist_Lookup", "type": "i32"},
+        {"name": "Gaussian_Sequence", "type": "i16"}
       ]
     }
   ]

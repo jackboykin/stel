@@ -6,6 +6,7 @@
 mod cdef;
 mod cdf_defs;
 mod descriptor;
+mod film_grain;
 mod frame;
 mod inter;
 mod intra;
