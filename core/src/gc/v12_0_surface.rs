@@ -27,6 +27,7 @@ pub struct Surface {
     /// Samples per pixel, a power of two up to 8; more than one only tiled
     /// and with one level.
     pub samples: u32,
+    /// In elements: texels, or a compressed format's blocks.
     pub width: u32,
     pub height: u32,
     pub layers: u32,
@@ -100,9 +101,13 @@ const fn spread(mut v: u32, mut mask: u16) -> u64 {
 }
 
 impl Layout {
-    /// The byte of the surface at which the texel (x, y) of a level of a
+    /// The byte of the surface at which the element (x, y) of a level of a
     /// layer begins, or that sample of it; None for one the level has not.
     /// A 3d surface's layers are a level's slices.
+    ///
+    /// A level holds the base level's elements halved and rounded up
+    /// (addrlib's `GetMipExtent`), which a compressed level's blocks fill
+    /// where halving texels and rounding down would leave the last out.
     ///
     /// A linear level is rows. A swizzled one is rows of 64 KiB blocks, and
     /// in a block a pixel's place is its coordinates' bits interleaved
@@ -114,9 +119,10 @@ impl Layout {
         if level >= s.levels {
             return None;
         }
-        let (w, h) = ((s.width >> level).max(1), (s.height >> level).max(1));
+        let half = |n: u32| n.div_ceil(1 << level);
+        let (w, h) = (half(s.width), half(s.height));
         let layers = match s.dim {
-            Dim::D3 => (s.layers >> level).max(1),
+            Dim::D3 => half(s.layers),
             Dim::D1 | Dim::D2 => s.layers,
         };
         if x >= w || y >= h || layer >= layers || sample >= s.samples {
@@ -152,11 +158,9 @@ impl Layout {
 /// half a block's width and a block's height, among the last twelve levels.
 /// The tail comes first in a layer, then the levels from the smallest up; a
 /// linear chain is placed smallest first too, and its rows are 128-byte
-/// multiples sized for the layer as 256-byte ones.
+/// multiples sized for the layer as 256-byte ones. A chain may go on past
+/// one element, as a compressed format's does past one block.
 pub fn layout(s: Surface) -> Option<Layout> {
-    // A 3d surface's chain runs until its depth too is one slice.
-    let deep = if s.dim == Dim::D3 { s.layers } else { 1 };
-    let max_levels = 32 - s.width.max(s.height).max(deep).leading_zeros();
     let tiled_samples = s.samples == 1 || (s.tiling != Tiling::Linear && s.levels == 1);
     if !s.bpe.is_power_of_two()
         || s.bpe > 16
@@ -169,7 +173,6 @@ pub fn layout(s: Surface) -> Option<Layout> {
         || s.height == 0
         || s.layers == 0
         || s.levels == 0
-        || s.levels > max_levels
         || s.levels as usize > MAX_LEVELS
     {
         return None;

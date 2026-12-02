@@ -310,7 +310,8 @@ impl Tsharp {
     pub(crate) fn texel(&self, x: u32, y: u32, l: u32, s: u32) -> Result<u64, SimError> {
         let l = if self.array { l } else { 0 };
         let s = if self.samples > 1 { s } else { 0 };
-        let at = (l < self.layers && s < self.samples)
+        let within = x < self.width && y < self.height && l < self.layers && s < self.samples;
+        let at = within
             .then(|| self.layout.texel(self.level, self.base_layer + l, x, y, s))
             .flatten();
         at.map(|at| self.va + at).ok_or_else(|| {

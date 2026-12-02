@@ -1238,9 +1238,10 @@ fn gfx12_surface_layouts_match_addrlib() {
             );
         }
         for level in 0..c.levels {
-            let (w, h) = ((c.width >> level).max(1), (c.height >> level).max(1));
+            let half = |n: u32| n.div_ceil(1 << level);
+            let (w, h) = (half(c.width), half(c.height));
             let slices = match dim {
-                Dim::D3 => (c.layers >> level).max(1),
+                Dim::D3 => half(c.layers),
                 Dim::D1 | Dim::D2 => c.layers,
             };
             let past = [
