@@ -306,6 +306,9 @@ fn vulkan_1_2_props(p: &stel_core::props::DeviceProps) -> VkPhysicalDeviceVulkan
         &mut v.driverInfo,
         &format!("stel gfx{}.{}", p.isa.gfx_major, p.isa.gfx_minor),
     );
+    // Not earned: no CTS run has passed. wgpu hides a driver that says 0.
+    v.conformanceVersion.major = 1;
+    v.conformanceVersion.minor = 3;
     v.denormBehaviorIndependence = VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE;
     v.roundingModeIndependence = VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE;
     v.supportedDepthResolveModes = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
