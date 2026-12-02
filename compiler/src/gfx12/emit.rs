@@ -128,6 +128,7 @@ pub fn emit_pixel(lp: &LoweredPixel, ra: &RegAlloc) -> Result<PixelShader, Compi
         can_discard: lp.can_discard,
         early_fragment_tests: lp.early_fragment_tests,
         writes_memory: lp.writes_memory,
+        per_sample: lp.per_sample,
         num_sgprs,
         num_vgprs,
     })

@@ -820,6 +820,35 @@ mod tests {
         assert_eq!(weights(both, "v + w"), PERSP | LINEAR_CENTROID);
     }
 
+    /// A shader runs once per sample when it reads which sample it is, or
+    /// where, or interpolates an input at its sample.
+    #[test]
+    fn a_pixel_shader_that_names_its_sample_runs_per_sample() {
+        const ANCILLARY: u32 = 1 << 13;
+        let ps = |inputs: &str, color: &str| {
+            let glsl = format!(
+                "#version 450\n{inputs}\n\
+                 layout(location = 0) out vec4 color;\n\
+                 void main() {{ color = {color}; }}\n"
+            );
+            let spv = compile_glsl_stage("frag", &glsl);
+            compile_pixel(
+                &spv,
+                "main",
+                &Spec::default(),
+                &PipelineLayoutDesc::default(),
+            )
+            .unwrap()
+        };
+        let plain = ps("", "gl_FragCoord");
+        assert!(!plain.per_sample);
+        let id = ps("", "vec4(float(gl_SampleID))");
+        assert!(id.per_sample && id.spi_ps_input_ena & ANCILLARY != 0);
+        let at = ps("", "vec4(gl_SamplePosition, 0, 1)");
+        assert!(at.per_sample && at.spi_ps_input_ena & ANCILLARY == 0);
+        assert!(ps("layout(location = 0) sample in vec4 v;", "v").per_sample);
+    }
+
     #[test]
     fn nothing_overwrites_what_an_export_reads() {
         let spv = words(include_bytes!("../../vk/check/shaders/tri_rgb.vert.spv"));

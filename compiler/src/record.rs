@@ -238,6 +238,9 @@ pub struct PixelShader {
     pub early_fragment_tests: bool,
     /// True if shader writes to storage buffers or images (`LATE_Z` required).
     pub writes_memory: bool,
+    /// True if the shader runs once per sample: it reads `SampleId` or
+    /// `SamplePosition`, or interpolates an input at its sample.
+    pub per_sample: bool,
     pub num_sgprs: u32,
     pub num_vgprs: u32,
 }

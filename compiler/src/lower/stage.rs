@@ -2,7 +2,7 @@ use alloc::vec::Vec;
 use alloc::{format, vec};
 
 use super::{AddrExpr, LowerCtx, LoweredCompute, LoweredVal, Mem, Ptr, Slot, analyze, reach};
-use crate::ir::{BinOp, BlockId, CmpOp, Function, Op, Phi, Term, Val, ValInfo};
+use crate::ir::{BinOp, BlockId, CmpOp, Function, Op, Phi, Term, UnOp, Val, ValInfo};
 use crate::record::{
     CompileError, ComputeUserData, MAX_COMPUTE_USER_SGPRS, MAX_SETS, PipelineLayoutDesc, PushLoc,
 };
@@ -652,6 +652,36 @@ impl LowerCtx<'_> {
                     .func
                     .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::NeU32, ff, zero));
                 Ok(LoweredVal::Scalar(mask))
+            }
+            spv::BUILTIN_SAMPLEID => {
+                let ancillary = self
+                    .ps_ancillary
+                    .ok_or_else(|| CompileError::new("SampleId used outside fragment shader"))?;
+                Ok(LoweredVal::Scalar(self.func.emit(
+                    blk,
+                    ValInfo::V1,
+                    Op::BfeU32 {
+                        src: ancillary,
+                        offset: 8,
+                        width: 4,
+                    },
+                )))
+            }
+            spv::BUILTIN_SAMPLEPOSITION => {
+                let fc = self.ps_frag_coord.ok_or_else(|| {
+                    CompileError::new("SamplePosition used outside fragment shader")
+                })?;
+                let mut at = |x: Val| {
+                    let whole = self.un(blk, ValInfo::V1, UnOp::Floor, x);
+                    self.bin(blk, ValInfo::V1, BinOp::SubF, x, whole)
+                };
+                let pos = [at(fc[0]), at(fc[1])];
+                match comp {
+                    Some(c) => pos.get(c).map(|&v| LoweredVal::Scalar(v)).ok_or_else(|| {
+                        CompileError::new(format!("SamplePosition component {c} out of range"))
+                    }),
+                    None => Ok(LoweredVal::Vec(pos.to_vec())),
+                }
             }
             other => Err(CompileError::new(format!(
                 "unsupported shader builtin {other}"

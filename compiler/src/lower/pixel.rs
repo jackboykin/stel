@@ -28,6 +28,8 @@ pub fn lower_pixel(
     let mut sgprs = UserSgprs::default();
     let mut uses_frag_coord = false;
     let mut uses_front_facing = false;
+    let mut uses_sample_id = false;
+    let mut uses_sample_position = false;
     let mut uses_view_index = false;
     let mut ps_inputs: Vec<(u8, u32, usize, InterpMode, At)> = Vec::new();
     // (loc, index, gid, comps)
@@ -51,6 +53,8 @@ pub fn lower_pixel(
                     match bi {
                         spv::BUILTIN_FRAGCOORD => uses_frag_coord = true,
                         spv::BUILTIN_FRONTFACING => uses_front_facing = true,
+                        spv::BUILTIN_SAMPLEID => uses_sample_id = true,
+                        spv::BUILTIN_SAMPLEPOSITION => uses_sample_position = true,
                         spv::BUILTIN_VIEWINDEX => uses_view_index = true,
                         _ => {}
                     }
@@ -96,6 +100,11 @@ pub fn lower_pixel(
         }
     }
     ps_inputs.sort_by_key(|i| i.0);
+    let per_sample =
+        uses_sample_id || uses_sample_position || ps_inputs.iter().any(|i| i.4 == At::Sample);
+    // A sample's position is the fraction of its coordinate, which sits on
+    // the sample when the shader runs once per sample.
+    uses_frag_coord |= uses_sample_position;
     ps_outputs.sort_by_key(|&(loc, idx, _, _)| (loc, idx));
 
     let mut can_discard = false;
@@ -209,6 +218,14 @@ pub fn lower_pixel(
     } else {
         None
     };
+    let ancillary_vgpr = if uses_sample_id {
+        spi_ps_input_ena |= d::SPI_PS_INPUT_ENA_ANCILLARY_ENA.1;
+        let v = next_vgpr;
+        next_vgpr += 1;
+        Some(v)
+    } else {
+        None
+    };
 
     let mut outputs_written = 0u8;
     let mut dual_src_written = false;
@@ -250,6 +267,7 @@ pub fn lower_pixel(
             ij,
             frag_coord: frag_coord_vgprs,
             front_face: front_face_vgpr,
+            ancillary: ancillary_vgpr,
         },
     )?;
 
@@ -270,6 +288,7 @@ pub fn lower_pixel(
         can_discard,
         early_fragment_tests,
         writes_memory,
+        per_sample,
     })
 }
 
@@ -305,6 +324,7 @@ struct EntryVgprs {
     ij: [Option<(u8, u8)>; 7],
     frag_coord: Option<[u8; 4]>,
     front_face: Option<u8>,
+    ancillary: Option<u8>,
 }
 
 impl LowerCtx<'_> {
@@ -321,6 +341,7 @@ impl LowerCtx<'_> {
             ij,
             frag_coord,
             front_face,
+            ancillary,
         } = vgprs;
         let entry = self.func.new_block();
         self.entry_blk = entry;
@@ -362,6 +383,9 @@ impl LowerCtx<'_> {
         }
         if let Some(vf) = front_face {
             self.ps_front_face = Some(self.func.emit(entry, ValInfo::V1, Op::SysVgpr(vf)));
+        }
+        if let Some(va) = ancillary {
+            self.ps_ancillary = Some(self.func.emit(entry, ValInfo::V1, Op::SysVgpr(va)));
         }
 
         self.register_common_globals()?;
