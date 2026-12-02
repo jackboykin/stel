@@ -10,6 +10,7 @@ mod frame;
 mod intra;
 mod loop_filter;
 mod metadata;
+mod motion;
 mod obu;
 mod restoration;
 mod sequence;

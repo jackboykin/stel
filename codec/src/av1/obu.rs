@@ -234,7 +234,8 @@ impl Decoder {
                     return Err(Error::Refused("7.18.1: scalability output"));
                 }
                 if existing.frame_type == KEY_FRAME {
-                    return Err(Error::Refused("7.21: load_ref_frame_state"));
+                    self.refs
+                        .load_and_refresh_key(existing.frame_to_show_map_idx);
                 }
                 let slot = &self.refs.slots[existing.frame_to_show_map_idx];
                 if slot.saved_grain.is_some() {
@@ -348,7 +349,14 @@ impl Decoder {
             .as_mut()
             .ok_or(Error::Invalid("6.10.1: tile group without frame state"))?;
         for (offset, tile_data) in tile_slices.into_iter().enumerate() {
-            super::tile::decode_tile(sequence, header, state, tg_start + offset, tile_data)?;
+            super::tile::decode_tile(
+                sequence,
+                header,
+                &self.refs,
+                state,
+                tg_start + offset,
+                tile_data,
+            )?;
         }
         self.tile_num = tg_end + 1;
         if tg_end == num_tiles - 1 {
@@ -356,6 +364,9 @@ impl Decoder {
                 state.frame_end_update_cdf();
             }
             self.seen_frame_header = false;
+            if !header.frame_is_intra || state.used_intrabc {
+                return Err(Error::Refused("7.11.3: predict_inter"));
+            }
             if header.loop_filter.level[0] != 0 || header.loop_filter.level[1] != 0 {
                 super::loop_filter::loop_filter(sequence, header, state);
             }
@@ -395,10 +406,18 @@ impl Decoder {
             if self.operating_point_idc != 0 {
                 return Err(Error::Refused("7.18.1: scalability output"));
             }
+            let (mf_ref_frames, mf_mvs) =
+                super::motion::motion_field_mv_storage(sequence, header, state);
+            let segment_ids = state.extract_segment_ids(header);
+            let motion_state = super::frame::RefMotionState {
+                mf_ref_frames,
+                mf_mvs,
+                segment_ids,
+            };
             let planes =
                 state.extract_planes(sequence, header, &lr_frame.planes, &lr_frame.strides);
             self.refs
-                .update_coded(sequence, header, &state.frame_cdfs, &planes);
+                .update_coded(sequence, header, &state.frame_cdfs, &motion_state, &planes);
             if header.show_frame {
                 pictures.push(Picture {
                     depth: sequence.color_config.bit_depth,

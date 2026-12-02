@@ -198,7 +198,11 @@
         {"name": "Cdef_Pri_Taps", "type": "i32"},
         {"name": "Cdef_Sec_Taps", "type": "i32"},
         {"name": "Cdef_Directions", "type": "i32"},
-        {"name": "Upscale_Filter", "type": "i32"}
+        {"name": "Upscale_Filter", "type": "i32"},
+        {"name": "Div_Mult", "type": "i32"},
+        {"name": "Size_Group", "type": "usize"},
+        {"name": "Compound_Mode_Ctx_Map", "type": "usize"},
+        {"name": "Wedge_Bits", "type": "u8"}
       ]
     }
   ]

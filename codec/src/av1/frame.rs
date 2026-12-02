@@ -30,6 +30,7 @@ pub(super) const MAX_SEGMENTS: usize = 8;
 pub(super) const SEG_LVL_ALT_Q: usize = 0;
 pub(super) const SEG_LVL_REF_FRAME: usize = 5;
 pub(super) const SEG_LVL_SKIP: usize = 6;
+pub(super) const SEG_LVL_GLOBALMV: usize = 7;
 pub(super) const SEG_LVL_MAX: usize = 8;
 
 pub(super) const MAX_LOOP_FILTER: i32 = 63;
@@ -43,7 +44,9 @@ const SUPERRES_NUM: u32 = 8;
 const SUPERRES_DENOM_MIN: u32 = 9;
 const SUPERRES_DENOM_BITS: u32 = 3;
 
-const SWITCHABLE: u8 = 4;
+pub(super) const EIGHTTAP: u8 = 0;
+pub(super) const BILINEAR: u8 = 3;
+pub(super) const SWITCHABLE: u8 = 4;
 
 pub(super) const RESTORE_NONE: u8 = 0;
 pub(super) const RESTORE_WIENER: u8 = 1;
@@ -269,9 +272,12 @@ pub(super) struct RefSlot {
     pub(super) valid: bool,
     pub(super) frame_id: u32,
     pub(super) upscaled_width: u32,
+    pub(super) frame_width: u32,
     pub(super) frame_height: u32,
     pub(super) render_width: u32,
     pub(super) render_height: u32,
+    pub(super) mi_cols: u32,
+    pub(super) mi_rows: u32,
     pub(super) frame_type: u8,
     pub(super) showable_frame: bool,
     pub(super) shown_as_key: bool,
@@ -279,6 +285,7 @@ pub(super) struct RefSlot {
     pub(super) subsampling_y: bool,
     pub(super) bit_depth: u8,
     pub(super) order_hint: u32,
+    pub(super) saved_order_hints: [u32; TOTAL_REFS_PER_FRAME],
     pub(super) saved_gm_params: [[i32; 6]; REFS_PER_FRAME],
     pub(super) saved_lf_ref_deltas: [i8; TOTAL_REFS_PER_FRAME],
     pub(super) saved_lf_mode_deltas: [i8; 2],
@@ -286,6 +293,9 @@ pub(super) struct RefSlot {
     pub(super) saved_feature_data: [[i32; SEG_LVL_MAX]; MAX_SEGMENTS],
     pub(super) saved_grain: Option<FilmGrainParams>,
     pub(super) saved_cdfs: Option<Box<super::symbol::CdfState>>,
+    pub(super) saved_mf_ref_frames: Vec<i8>,
+    pub(super) saved_mf_mvs: Vec<[i16; 2]>,
+    pub(super) saved_segment_ids: Vec<u8>,
     pub(super) planes: Vec<Plane>,
 }
 
@@ -295,9 +305,12 @@ impl Default for RefSlot {
             valid: false,
             frame_id: 0,
             upscaled_width: 0,
+            frame_width: 0,
             frame_height: 0,
             render_width: 0,
             render_height: 0,
+            mi_cols: 0,
+            mi_rows: 0,
             frame_type: KEY_FRAME,
             showable_frame: false,
             shown_as_key: false,
@@ -305,6 +318,7 @@ impl Default for RefSlot {
             subsampling_y: false,
             bit_depth: 8,
             order_hint: 0,
+            saved_order_hints: [0; TOTAL_REFS_PER_FRAME],
             saved_gm_params: identity_gm_params(),
             saved_lf_ref_deltas: DEFAULT_LF_REF_DELTAS,
             saved_lf_mode_deltas: DEFAULT_LF_MODE_DELTAS,
@@ -312,9 +326,18 @@ impl Default for RefSlot {
             saved_feature_data: [[0; SEG_LVL_MAX]; MAX_SEGMENTS],
             saved_grain: None,
             saved_cdfs: None,
+            saved_mf_ref_frames: Vec::new(),
+            saved_mf_mvs: Vec::new(),
+            saved_segment_ids: Vec::new(),
             planes: Vec::new(),
         }
     }
+}
+
+pub(super) struct RefMotionState {
+    pub(super) mf_ref_frames: Vec<i8>,
+    pub(super) mf_mvs: Vec<[i16; 2]>,
+    pub(super) segment_ids: Vec<u8>,
 }
 
 impl ReferenceStore {
@@ -324,6 +347,7 @@ impl ReferenceStore {
         sequence: &SequenceHeader,
         header: &CodedFrameHeader,
         cdfs: &super::symbol::CdfState,
+        motion: &RefMotionState,
         planes: &[Plane],
     ) {
         for (i, slot) in self.slots.iter_mut().enumerate() {
@@ -333,9 +357,12 @@ impl ReferenceStore {
             slot.valid = true;
             slot.frame_id = header.current_frame_id;
             slot.upscaled_width = header.upscaled_width;
+            slot.frame_width = header.frame_width;
             slot.frame_height = header.frame_height;
             slot.render_width = header.render_width;
             slot.render_height = header.render_height;
+            slot.mi_cols = header.mi_cols;
+            slot.mi_rows = header.mi_rows;
             slot.frame_type = header.frame_type;
             slot.showable_frame = header.showable_frame;
             slot.shown_as_key = false;
@@ -343,6 +370,7 @@ impl ReferenceStore {
             slot.subsampling_y = sequence.color_config.subsampling_y;
             slot.bit_depth = sequence.color_config.bit_depth;
             slot.order_hint = header.order_hint;
+            slot.saved_order_hints = header.order_hints;
             slot.saved_gm_params = header.gm_params;
             slot.saved_lf_ref_deltas = header.loop_filter.ref_deltas;
             slot.saved_lf_mode_deltas = header.loop_filter.mode_deltas;
@@ -357,7 +385,20 @@ impl ReferenceStore {
             if sequence.film_grain_params_present {
                 slot.saved_grain = header.film_grain.clone();
             }
+            slot.saved_mf_ref_frames = motion.mf_ref_frames.clone();
+            slot.saved_mf_mvs = motion.mf_mvs.clone();
+            slot.saved_segment_ids = motion.segment_ids.clone();
             slot.planes = planes.to_vec();
+        }
+    }
+
+    /// 7.21 + 7.20 for `show_existing_frame` with `KEY_FRAME`.
+    pub(super) fn load_and_refresh_key(&mut self, idx: usize) {
+        let mut loaded = self.slots[idx].clone();
+        loaded.valid = true;
+        loaded.shown_as_key = true;
+        for slot in &mut self.slots {
+            *slot = loaded.clone();
         }
     }
 }

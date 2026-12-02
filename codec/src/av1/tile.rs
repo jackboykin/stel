@@ -6,12 +6,18 @@ use alloc::vec::Vec;
 
 use super::super::{Error, Plane};
 use super::frame::{
-    CodedFrameHeader, RESTORE_NONE, RESTORE_SGRPROJ, RESTORE_WIENER, ReferenceStore, SEG_LVL_ALT_Q,
-    SEG_LVL_SKIP, TX_MODE_SELECT,
+    ALTREF_FRAME, ALTREF2_FRAME, BILINEAR, BWDREF_FRAME, CodedFrameHeader, EIGHTTAP, GOLDEN_FRAME,
+    LAST_FRAME, LAST2_FRAME, LAST3_FRAME, RESTORE_NONE, RESTORE_SGRPROJ, RESTORE_WIENER,
+    ReferenceStore, SEG_LVL_ALT_Q, SEG_LVL_GLOBALMV, SEG_LVL_REF_FRAME, SEG_LVL_SKIP, SWITCHABLE,
+    TOTAL_REFS_PER_FRAME, TRANSLATION, TX_MODE_SELECT, get_relative_dist,
 };
 use super::intra::{
     CflParams, D67_PRED, DC_PRED, IntraPredParams, SMOOTH_H_PRED, SMOOTH_PRED, SMOOTH_V_PRED,
     UV_CFL_PRED, V_PRED, predict_chroma_from_luma, predict_intra, predict_palette,
+};
+use super::motion::{
+    BlockContext, INTRA_FRAME, MvStack, NONE, find_mv_stack, find_warp_samples,
+    has_overlappable_candidates, is_mv_valid, motion_field_estimation,
 };
 use super::sequence::SequenceHeader;
 use super::symbol::{CdfState, SymbolDecoder};
@@ -51,9 +57,47 @@ const PARTITION_HORZ_4: usize = 8;
 
 const BLOCK_4X4: usize = 0;
 const BLOCK_8X8: usize = 3;
+const BLOCK_32X32: usize = 9;
 const BLOCK_64X64: usize = 12;
 const BLOCK_128X128: usize = 15;
 const BLOCK_INVALID: usize = 22;
+
+const NEARESTMV: u8 = 14;
+const NEARMV: u8 = 15;
+const GLOBALMV: u8 = 16;
+const NEWMV: u8 = 17;
+const NEAREST_NEARESTMV: u8 = 18;
+const NEAR_NEARMV: u8 = 19;
+const NEAREST_NEWMV: u8 = 20;
+const NEW_NEARESTMV: u8 = 21;
+const NEAR_NEWMV: u8 = 22;
+const NEW_NEARMV: u8 = 23;
+const GLOBAL_GLOBALMV: u8 = 24;
+const NEW_NEWMV: u8 = 25;
+
+const SINGLE_REFERENCE: usize = 0;
+const COMPOUND_REFERENCE: usize = 1;
+const UNIDIR_COMP_REFERENCE: usize = 0;
+
+const SIMPLE: u8 = 0;
+const OBMC: u8 = 1;
+const LOCALWARP: u8 = 2;
+
+const COMPOUND_WEDGE: u8 = 0;
+const COMPOUND_DIFFWTD: u8 = 1;
+const COMPOUND_AVERAGE: u8 = 2;
+const COMPOUND_DISTANCE: u8 = 4;
+
+const COMP_NEWMV_CTXS: usize = 5;
+const MV_INTRABC_CONTEXT: usize = 1;
+const INTRABC_DELAY_PIXELS: i32 = 256;
+const REF_SCALE_SHIFT: u32 = 14;
+
+const MV_JOINT_HNZVZ: usize = 1;
+const MV_JOINT_HZVNZ: usize = 2;
+const MV_JOINT_HNZVNZ: usize = 3;
+const MV_CLASS_0: usize = 0;
+const CLASS0_SIZE: i32 = 2;
 
 const CFL_SIGN_ZERO: usize = 0;
 const CFL_SIGN_NEG: usize = 1;
@@ -99,8 +143,15 @@ pub(super) struct FrameDecodeState {
     pub(super) mi_cols: usize,
     pub(super) y_modes: Vec<u8>,
     uv_modes: Vec<u8>,
-    is_inters: Vec<bool>,
+    pub(super) is_inters: Vec<bool>,
     pub(super) ref_frames: Vec<[i8; 2]>,
+    pub(super) mvs: Vec<[[i16; 2]; 2]>,
+    pub(super) interp_filters: Vec<[u8; 2]>,
+    comp_group_idxs: Vec<u8>,
+    compound_idxs: Vec<u8>,
+    prev_segment_ids: Vec<u8>,
+    pub(super) mf_mvs: [Vec<[i16; 2]>; TOTAL_REFS_PER_FRAME],
+    pub(super) used_intrabc: bool,
     skip_modes: Vec<bool>,
     pub(super) skips: Vec<bool>,
     tx_sizes: Vec<usize>,
@@ -188,6 +239,20 @@ impl FrameDecodeState {
                 lr_sgr_xqd[plane] = vec![[0; 2]; n];
             }
         }
+        let mut prev_segment_ids = vec![0u8; mi_rows * mi_cols];
+        if header.segmentation.is_some()
+            && header.primary_ref_frame != super::frame::PRIMARY_REF_NONE
+        {
+            let prev_idx = header.ref_frame_idx[usize::from(header.primary_ref_frame)];
+            let slot = &refs.slots[prev_idx];
+            if slot.mi_cols == header.mi_cols
+                && slot.mi_rows == header.mi_rows
+                && slot.saved_segment_ids.len() == mi_rows * mi_cols
+            {
+                prev_segment_ids.copy_from_slice(&slot.saved_segment_ids);
+            }
+        }
+        let mf_mvs = motion_field_estimation(sequence, header, refs);
         Self {
             frame_cdfs,
             saved_cdfs: None,
@@ -201,7 +266,14 @@ impl FrameDecodeState {
             y_modes: vec![DC_PRED; cells],
             uv_modes: vec![DC_PRED; cells],
             is_inters: vec![false; cells],
-            ref_frames: vec![[0, -1]; cells],
+            ref_frames: vec![[NONE, NONE]; cells],
+            mvs: vec![[[0; 2]; 2]; cells],
+            interp_filters: vec![[EIGHTTAP; 2]; cells],
+            comp_group_idxs: vec![0; cells],
+            compound_idxs: vec![0; cells],
+            prev_segment_ids,
+            mf_mvs,
+            used_intrabc: false,
             skip_modes: vec![false; cells],
             skips: vec![false; cells],
             tx_sizes: vec![TX_4X4; cells],
@@ -233,6 +305,19 @@ impl FrameDecodeState {
         if let Some(saved) = self.saved_cdfs.take() {
             self.frame_cdfs = saved;
         }
+    }
+
+    /// 7.4 step 7 + 7.20: segment map saved to reference slots.
+    pub(super) fn extract_segment_ids(&self, header: &CodedFrameHeader) -> Vec<u8> {
+        if header.segmentation.as_ref().is_some_and(|s| !s.update_map) {
+            return self.prev_segment_ids.clone();
+        }
+        let mut out = Vec::with_capacity(self.mi_rows * self.mi_cols);
+        for r in 0..self.mi_rows {
+            let row = r * self.stride;
+            out.extend_from_slice(&self.segment_ids[row..row + self.mi_cols]);
+        }
+        out
     }
 
     /// 7.18.2: crops a decoded plane buffer into output planes.
@@ -288,6 +373,7 @@ impl FrameDecodeState {
 pub(super) fn decode_tile(
     sequence: &SequenceHeader,
     header: &CodedFrameHeader,
+    refs: &ReferenceStore,
     frame: &mut FrameDecodeState,
     tile_num: usize,
     tile_data: &[u8],
@@ -313,6 +399,7 @@ pub(super) fn decode_tile(
     let mut tile = TileDecoder {
         sequence,
         header,
+        refs,
         frame,
         dec,
         cdfs,
@@ -330,6 +417,8 @@ pub(super) fn decode_tile(
         above_dc_ctx: core::array::from_fn(|_| vec![0u8; cols_aligned]),
         left_level_ctx: core::array::from_fn(|_| vec![0u8; rows_aligned]),
         left_dc_ctx: core::array::from_fn(|_| vec![0u8; rows_aligned]),
+        above_seg_pred_ctx: vec![0u8; cols_aligned],
+        left_seg_pred_ctx: vec![0u8; rows_aligned],
         block_decoded: [[[false; 34]; 34]; 3],
         mi_row: 0,
         mi_col: 0,
@@ -344,6 +433,24 @@ pub(super) fn decode_tile(
         segment_id: 0,
         lossless: false,
         is_inter: false,
+        use_intrabc: false,
+        ref_frame: [INTRA_FRAME, NONE],
+        left_ref_frame: [INTRA_FRAME, NONE],
+        above_ref_frame: [INTRA_FRAME, NONE],
+        left_intra: true,
+        above_intra: true,
+        left_single: true,
+        above_single: true,
+        mv: [[0; 2]; 2],
+        pred_mv: [[0; 2]; 2],
+        mv_stack: MvStack::default(),
+        ref_mv_idx: 0,
+        interintra: false,
+        wedge_interintra: false,
+        motion_mode: SIMPLE,
+        comp_group_idx: 0,
+        compound_idx: 1,
+        interp_filter: [EIGHTTAP; 2],
         y_mode: DC_PRED,
         uv_mode: DC_PRED,
         angle_delta_y: 0,
@@ -397,6 +504,7 @@ pub(super) fn decode_tile(
 struct TileDecoder<'a, 'b> {
     sequence: &'a SequenceHeader,
     header: &'a CodedFrameHeader,
+    refs: &'a ReferenceStore,
     frame: &'b mut FrameDecodeState,
     dec: SymbolDecoder<'a>,
     cdfs: Box<CdfState>,
@@ -414,6 +522,8 @@ struct TileDecoder<'a, 'b> {
     above_dc_ctx: [Vec<u8>; 3],
     left_level_ctx: [Vec<u8>; 3],
     left_dc_ctx: [Vec<u8>; 3],
+    above_seg_pred_ctx: Vec<u8>,
+    left_seg_pred_ctx: Vec<u8>,
     /// Indexed by `[plane][y + 1][x + 1]` for `y, x` in `-1..=32`.
     block_decoded: [[[bool; 34]; 34]; 3],
     mi_row: usize,
@@ -429,6 +539,24 @@ struct TileDecoder<'a, 'b> {
     segment_id: u8,
     lossless: bool,
     is_inter: bool,
+    use_intrabc: bool,
+    ref_frame: [i8; 2],
+    left_ref_frame: [i8; 2],
+    above_ref_frame: [i8; 2],
+    left_intra: bool,
+    above_intra: bool,
+    left_single: bool,
+    above_single: bool,
+    mv: [[i32; 2]; 2],
+    pred_mv: [[i32; 2]; 2],
+    mv_stack: MvStack,
+    ref_mv_idx: usize,
+    interintra: bool,
+    wedge_interintra: bool,
+    motion_mode: u8,
+    comp_group_idx: u8,
+    compound_idx: u8,
+    interp_filter: [u8; 2],
     y_mode: u8,
     uv_mode: u8,
     angle_delta_y: i32,
@@ -457,6 +585,7 @@ impl TileDecoder<'_, '_> {
             self.left_level_ctx[plane].fill(0);
             self.left_dc_ctx[plane].fill(0);
         }
+        self.left_seg_pred_ctx.fill(0);
     }
 
     /// 5.11.51
@@ -700,12 +829,25 @@ impl TileDecoder<'_, '_> {
             self.reset_block_context(bw4, bh4);
         }
 
+        let is_compound = self.ref_frame[1] > INTRA_FRAME;
         for y in 0..bh4 {
             for x in 0..bw4 {
                 let idx = self.frame.idx(r + y, c + x);
                 self.frame.y_modes[idx] = self.y_mode;
-                if self.has_chroma && !self.is_inter {
+                if self.ref_frame[0] == INTRA_FRAME && self.has_chroma {
                     self.frame.uv_modes[idx] = self.uv_mode;
+                }
+                self.frame.ref_frames[idx] = self.ref_frame;
+                if self.is_inter {
+                    if !self.use_intrabc {
+                        self.frame.comp_group_idxs[idx] = self.comp_group_idx;
+                        self.frame.compound_idxs[idx] = self.compound_idx;
+                    }
+                    self.frame.interp_filters[idx] = self.interp_filter;
+                    self.frame.mvs[idx][0] = [self.mv[0][0] as i16, self.mv[0][1] as i16];
+                    if is_compound {
+                        self.frame.mvs[idx][1] = [self.mv[1][0] as i16, self.mv[1][1] as i16];
+                    }
                 }
             }
         }
@@ -753,8 +895,30 @@ impl TileDecoder<'_, '_> {
         if self.header.frame_is_intra {
             self.intra_frame_mode_info()
         } else {
-            Err(Error::Refused("5.11.18: inter_frame_mode_info"))
+            self.inter_frame_mode_info()
         }
+    }
+
+    fn block_ctx(&self) -> BlockContext<'_> {
+        BlockContext {
+            header: self.header,
+            frame: self.frame,
+            mi_row: self.mi_row,
+            mi_col: self.mi_col,
+            mi_size: self.mi_size,
+            mi_row_start: self.mi_row_start,
+            mi_row_end: self.mi_row_end,
+            mi_col_start: self.mi_col_start,
+            mi_col_end: self.mi_col_end,
+            ref_frame: self.ref_frame,
+        }
+    }
+
+    fn seg_feature_active(&self, feature: usize) -> bool {
+        self.header
+            .segmentation
+            .as_ref()
+            .is_some_and(|s| s.feature_enabled[usize::from(self.segment_id)][feature])
     }
 
     /// 5.11.7
@@ -777,14 +941,24 @@ impl TileDecoder<'_, '_> {
         self.read_delta_qindex()?;
         self.read_delta_lf()?;
         self.read_deltas = false;
+        self.ref_frame = [INTRA_FRAME, NONE];
 
-        let use_intrabc = if self.header.allow_intrabc {
+        self.use_intrabc = if self.header.allow_intrabc {
             self.dec.read_symbol(&mut self.cdfs.intrabc)? != 0
         } else {
             false
         };
-        if use_intrabc {
-            return Err(Error::Refused("5.11.7: use_intrabc"));
+        if self.use_intrabc {
+            self.frame.used_intrabc = true;
+            self.is_inter = true;
+            self.y_mode = DC_PRED;
+            self.uv_mode = DC_PRED;
+            self.motion_mode = SIMPLE;
+            self.palette_size_y = 0;
+            self.palette_size_uv = 0;
+            self.interp_filter = [BILINEAR; 2];
+            self.mv_stack = find_mv_stack(&self.block_ctx(), false);
+            return self.assign_mv(false);
         }
 
         self.is_inter = false;
@@ -837,6 +1011,953 @@ impl TileDecoder<'_, '_> {
             self.palette_mode_info()?;
         }
         self.filter_intra_mode_info()
+    }
+
+    /// 5.11.10
+    fn read_skip_mode(&mut self) -> Result<(), Error> {
+        let bw = tables_defs::NUM_4X4_BLOCKS_WIDE[self.mi_size] * 4;
+        let bh = tables_defs::NUM_4X4_BLOCKS_HIGH[self.mi_size] * 4;
+        if self.seg_feature_active(SEG_LVL_SKIP)
+            || self.seg_feature_active(SEG_LVL_REF_FRAME)
+            || self.seg_feature_active(SEG_LVL_GLOBALMV)
+            || self.header.skip_mode_frames.is_none()
+            || bw < 8
+            || bh < 8
+        {
+            self.skip_mode = false;
+            return Ok(());
+        }
+        let mut ctx = 0usize;
+        if self.avail_u && self.frame.skip_modes[self.frame.idx(self.mi_row - 1, self.mi_col)] {
+            ctx += 1;
+        }
+        if self.avail_l && self.frame.skip_modes[self.frame.idx(self.mi_row, self.mi_col - 1)] {
+            ctx += 1;
+        }
+        self.skip_mode = self.dec.read_symbol(&mut self.cdfs.skip_mode[ctx])? != 0;
+        Ok(())
+    }
+
+    /// 5.11.18
+    fn inter_frame_mode_info(&mut self) -> Result<(), Error> {
+        self.use_intrabc = false;
+        self.left_ref_frame = if self.avail_l {
+            self.frame.ref_frames[self.frame.idx(self.mi_row, self.mi_col - 1)]
+        } else {
+            [INTRA_FRAME, NONE]
+        };
+        self.above_ref_frame = if self.avail_u {
+            self.frame.ref_frames[self.frame.idx(self.mi_row - 1, self.mi_col)]
+        } else {
+            [INTRA_FRAME, NONE]
+        };
+        self.left_intra = self.left_ref_frame[0] <= INTRA_FRAME;
+        self.above_intra = self.above_ref_frame[0] <= INTRA_FRAME;
+        self.left_single = self.left_ref_frame[1] <= INTRA_FRAME;
+        self.above_single = self.above_ref_frame[1] <= INTRA_FRAME;
+
+        self.skip = false;
+        self.inter_segment_id(true)?;
+        self.read_skip_mode()?;
+        if self.skip_mode {
+            self.skip = true;
+        } else {
+            self.read_skip()?;
+        }
+        let seg_id_pre_skip = self
+            .header
+            .segmentation
+            .as_ref()
+            .is_some_and(|s| s.seg_id_pre_skip);
+        if !seg_id_pre_skip {
+            self.inter_segment_id(false)?;
+        }
+        self.lossless = self.header.lossless_array[usize::from(self.segment_id)];
+        self.read_cdef()?;
+        self.read_delta_qindex()?;
+        self.read_delta_lf()?;
+        self.read_deltas = false;
+        self.read_is_inter()?;
+        if self.is_inter {
+            self.inter_block_mode_info()
+        } else {
+            self.intra_block_mode_info()
+        }
+    }
+
+    /// 5.11.19
+    fn inter_segment_id(&mut self, pre_skip: bool) -> Result<(), Error> {
+        let Some(seg) = &self.header.segmentation else {
+            self.segment_id = 0;
+            return Ok(());
+        };
+        let predicted = self.get_segment_id();
+        if !seg.update_map {
+            self.segment_id = predicted;
+            return Ok(());
+        }
+        if pre_skip && !seg.seg_id_pre_skip {
+            self.segment_id = 0;
+            return Ok(());
+        }
+        let bw4 = tables_defs::NUM_4X4_BLOCKS_WIDE[self.mi_size];
+        let bh4 = tables_defs::NUM_4X4_BLOCKS_HIGH[self.mi_size];
+        if !pre_skip && self.skip {
+            self.above_seg_pred_ctx[self.mi_col..self.mi_col + bw4].fill(0);
+            self.left_seg_pred_ctx[self.mi_row..self.mi_row + bh4].fill(0);
+            return self.read_segment_id();
+        }
+        if seg.temporal_update {
+            let ctx = usize::from(self.left_seg_pred_ctx[self.mi_row])
+                + usize::from(self.above_seg_pred_ctx[self.mi_col]);
+            let seg_id_predicted =
+                self.dec
+                    .read_symbol(&mut self.cdfs.segment_id_predicted[ctx])? as u8;
+            if seg_id_predicted != 0 {
+                self.segment_id = predicted;
+            } else {
+                self.read_segment_id()?;
+            }
+            self.above_seg_pred_ctx[self.mi_col..self.mi_col + bw4].fill(seg_id_predicted);
+            self.left_seg_pred_ctx[self.mi_row..self.mi_row + bh4].fill(seg_id_predicted);
+        } else {
+            self.read_segment_id()?;
+        }
+        Ok(())
+    }
+
+    /// 5.11.20
+    fn read_is_inter(&mut self) -> Result<(), Error> {
+        if self.skip_mode {
+            self.is_inter = true;
+            return Ok(());
+        }
+        if let Some(seg) = &self.header.segmentation {
+            let sid = usize::from(self.segment_id);
+            if seg.feature_enabled[sid][SEG_LVL_REF_FRAME] {
+                self.is_inter = seg.feature_data[sid][SEG_LVL_REF_FRAME] != i32::from(INTRA_FRAME);
+                return Ok(());
+            }
+            if seg.feature_enabled[sid][SEG_LVL_GLOBALMV] {
+                self.is_inter = true;
+                return Ok(());
+            }
+        }
+        let ctx = if self.avail_u && self.avail_l {
+            if self.left_intra && self.above_intra {
+                3
+            } else {
+                usize::from(self.left_intra || self.above_intra)
+            }
+        } else if self.avail_u || self.avail_l {
+            2 * usize::from(if self.avail_u {
+                self.above_intra
+            } else {
+                self.left_intra
+            })
+        } else {
+            0
+        };
+        self.is_inter = self.dec.read_symbol(&mut self.cdfs.is_inter[ctx])? != 0;
+        Ok(())
+    }
+
+    /// 5.11.21
+    fn get_segment_id(&self) -> u8 {
+        let bw4 = tables_defs::NUM_4X4_BLOCKS_WIDE[self.mi_size];
+        let bh4 = tables_defs::NUM_4X4_BLOCKS_HIGH[self.mi_size];
+        let x_mis = (self.frame.mi_cols - self.mi_col).min(bw4);
+        let y_mis = (self.frame.mi_rows - self.mi_row).min(bh4);
+        let mut seg = 7u8;
+        for y in 0..y_mis {
+            let row = (self.mi_row + y) * self.frame.mi_cols + self.mi_col;
+            for x in 0..x_mis {
+                seg = seg.min(self.frame.prev_segment_ids[row + x]);
+            }
+        }
+        seg
+    }
+
+    /// 5.11.22
+    fn intra_block_mode_info(&mut self) -> Result<(), Error> {
+        self.ref_frame = [INTRA_FRAME, NONE];
+        let ctx = tables_defs::SIZE_GROUP[self.mi_size];
+        self.y_mode = self.dec.read_symbol(&mut self.cdfs.y_mode[ctx])? as u8;
+        self.intra_angle_info_y()?;
+        if self.has_chroma {
+            let bw = tables_defs::NUM_4X4_BLOCKS_WIDE[self.mi_size] * 4;
+            let bh = tables_defs::NUM_4X4_BLOCKS_HIGH[self.mi_size] * 4;
+            let cfl_allowed = (self.lossless
+                && self.get_plane_residual_size(self.mi_size, 1) == BLOCK_4X4)
+                || (!self.lossless && bw.max(bh) <= 32);
+            let y_idx = usize::from(self.y_mode);
+            let cdf: &mut [u16] = if cfl_allowed {
+                &mut self.cdfs.uv_mode_cfl_allowed[y_idx]
+            } else {
+                &mut self.cdfs.uv_mode_cfl_not_allowed[y_idx]
+            };
+            self.uv_mode = self.dec.read_symbol(cdf)? as u8;
+            if self.uv_mode == UV_CFL_PRED {
+                self.read_cfl_alphas()?;
+            }
+            self.intra_angle_info_uv()?;
+        }
+        self.palette_size_y = 0;
+        self.palette_size_uv = 0;
+        let bw = tables_defs::NUM_4X4_BLOCKS_WIDE[self.mi_size] * 4;
+        let bh = tables_defs::NUM_4X4_BLOCKS_HIGH[self.mi_size] * 4;
+        if self.mi_size >= BLOCK_8X8
+            && bw <= 64
+            && bh <= 64
+            && self.header.allow_screen_content_tools
+        {
+            self.palette_mode_info()?;
+        }
+        self.filter_intra_mode_info()
+    }
+
+    /// 5.11.23
+    fn inter_block_mode_info(&mut self) -> Result<(), Error> {
+        self.palette_size_y = 0;
+        self.palette_size_uv = 0;
+        self.read_ref_frames()?;
+        let is_compound = self.ref_frame[1] > INTRA_FRAME;
+        self.mv_stack = find_mv_stack(&self.block_ctx(), is_compound);
+        self.read_inter_y_mode(is_compound)?;
+        self.read_drl_idx()?;
+        self.assign_mv(is_compound)?;
+        self.read_interintra_mode(is_compound)?;
+        self.read_motion_mode(is_compound)?;
+        self.read_compound_type(is_compound)?;
+        self.read_interp_filters()
+    }
+
+    fn read_inter_y_mode(&mut self, is_compound: bool) -> Result<(), Error> {
+        if self.skip_mode {
+            self.y_mode = NEAREST_NEARESTMV;
+        } else if self.seg_feature_active(SEG_LVL_SKIP) || self.seg_feature_active(SEG_LVL_GLOBALMV)
+        {
+            self.y_mode = GLOBALMV;
+        } else if is_compound {
+            let ctx = tables_defs::COMPOUND_MODE_CTX_MAP[self.mv_stack.ref_mv_ctx >> 1]
+                [self.mv_stack.new_mv_ctx.min(COMP_NEWMV_CTXS - 1)];
+            let comp_mode = self.dec.read_symbol(&mut self.cdfs.compound_mode[ctx])? as u8;
+            self.y_mode = NEAREST_NEARESTMV + comp_mode;
+        } else if self
+            .dec
+            .read_symbol(&mut self.cdfs.new_mv[self.mv_stack.new_mv_ctx])?
+            == 0
+        {
+            self.y_mode = NEWMV;
+        } else if self
+            .dec
+            .read_symbol(&mut self.cdfs.zero_mv[self.mv_stack.zero_mv_ctx])?
+            == 0
+        {
+            self.y_mode = GLOBALMV;
+        } else {
+            let ref_mv = self
+                .dec
+                .read_symbol(&mut self.cdfs.ref_mv[self.mv_stack.ref_mv_ctx])?;
+            self.y_mode = if ref_mv == 0 { NEARESTMV } else { NEARMV };
+        }
+        Ok(())
+    }
+
+    fn read_drl_idx(&mut self) -> Result<(), Error> {
+        self.ref_mv_idx = 0;
+        let has_nearmv = matches!(self.y_mode, NEARMV | NEAR_NEARMV | NEAR_NEWMV | NEW_NEARMV);
+        let range = if self.y_mode == NEWMV || self.y_mode == NEW_NEWMV {
+            0..2
+        } else if has_nearmv {
+            self.ref_mv_idx = 1;
+            1..3
+        } else {
+            return Ok(());
+        };
+        for idx in range {
+            if self.mv_stack.num_mv_found > idx + 1 {
+                let ctx = self.mv_stack.drl_ctx_stack[idx];
+                if self.dec.read_symbol(&mut self.cdfs.drl_mode[ctx])? == 0 {
+                    self.ref_mv_idx = idx;
+                    break;
+                }
+                self.ref_mv_idx = idx + 1;
+            }
+        }
+        Ok(())
+    }
+
+    fn needs_interp_filter(&self) -> bool {
+        let large = tables_defs::NUM_4X4_BLOCKS_WIDE[self.mi_size]
+            .min(tables_defs::NUM_4X4_BLOCKS_HIGH[self.mi_size])
+            >= 2;
+        if self.skip_mode || self.motion_mode == LOCALWARP {
+            false
+        } else if large && self.y_mode == GLOBALMV {
+            self.header.gm_type[self.ref_frame[0] as usize - LAST_FRAME] == TRANSLATION
+        } else if large && self.y_mode == GLOBAL_GLOBALMV {
+            self.header.gm_type[self.ref_frame[0] as usize - LAST_FRAME] == TRANSLATION
+                || self.header.gm_type[self.ref_frame[1] as usize - LAST_FRAME] == TRANSLATION
+        } else {
+            true
+        }
+    }
+
+    fn read_interp_filters(&mut self) -> Result<(), Error> {
+        if self.header.interpolation_filter != SWITCHABLE {
+            self.interp_filter = [self.header.interpolation_filter; 2];
+            return Ok(());
+        }
+        let dirs = if self.sequence.enable_dual_filter {
+            2
+        } else {
+            1
+        };
+        for dir in 0..dirs {
+            if self.needs_interp_filter() {
+                let ctx = self.interp_filter_ctx(dir);
+                self.interp_filter[dir] =
+                    self.dec.read_symbol(&mut self.cdfs.interp_filter[ctx])? as u8;
+            } else {
+                self.interp_filter[dir] = EIGHTTAP;
+            }
+        }
+        if !self.sequence.enable_dual_filter {
+            self.interp_filter[1] = self.interp_filter[0];
+        }
+        Ok(())
+    }
+
+    /// 8.3.2 (`interp_filter`)
+    fn interp_filter_ctx(&self, dir: usize) -> usize {
+        let mut ctx = ((dir & 1) * 2 + usize::from(self.ref_frame[1] > INTRA_FRAME)) * 4;
+        let mut left_type = 3usize;
+        let mut above_type = 3usize;
+        if self.avail_l {
+            let idx = self.frame.idx(self.mi_row, self.mi_col - 1);
+            let refs = self.frame.ref_frames[idx];
+            if refs[0] == self.ref_frame[0] || refs[1] == self.ref_frame[0] {
+                left_type = usize::from(self.frame.interp_filters[idx][dir]);
+            }
+        }
+        if self.avail_u {
+            let idx = self.frame.idx(self.mi_row - 1, self.mi_col);
+            let refs = self.frame.ref_frames[idx];
+            if refs[0] == self.ref_frame[0] || refs[1] == self.ref_frame[0] {
+                above_type = usize::from(self.frame.interp_filters[idx][dir]);
+            }
+        }
+        if left_type == above_type || above_type == 3 {
+            ctx += left_type;
+        } else if left_type == 3 {
+            ctx += above_type;
+        } else {
+            ctx += 3;
+        }
+        ctx
+    }
+
+    /// 5.11.25
+    fn read_ref_frames(&mut self) -> Result<(), Error> {
+        if let Some(frames) = self.header.skip_mode_frames
+            && self.skip_mode
+        {
+            self.ref_frame = [frames[0] as i8, frames[1] as i8];
+            return Ok(());
+        }
+        if let Some(seg) = &self.header.segmentation {
+            let sid = usize::from(self.segment_id);
+            if seg.feature_enabled[sid][SEG_LVL_REF_FRAME] {
+                self.ref_frame = [seg.feature_data[sid][SEG_LVL_REF_FRAME] as i8, NONE];
+                return Ok(());
+            }
+            if seg.feature_enabled[sid][SEG_LVL_SKIP] || seg.feature_enabled[sid][SEG_LVL_GLOBALMV]
+            {
+                self.ref_frame = [LAST_FRAME as i8, NONE];
+                return Ok(());
+            }
+        }
+        let bw4 = tables_defs::NUM_4X4_BLOCKS_WIDE[self.mi_size];
+        let bh4 = tables_defs::NUM_4X4_BLOCKS_HIGH[self.mi_size];
+        let comp_mode = if self.header.reference_select && bw4.min(bh4) >= 2 {
+            let ctx = self.comp_mode_ctx();
+            self.dec.read_symbol(&mut self.cdfs.comp_mode[ctx])?
+        } else {
+            SINGLE_REFERENCE
+        };
+        if comp_mode == COMPOUND_REFERENCE {
+            self.read_compound_ref_frames()
+        } else {
+            self.read_single_ref_frame()
+        }
+    }
+
+    fn read_compound_ref_frames(&mut self) -> Result<(), Error> {
+        let crt_ctx = self.comp_ref_type_ctx();
+        let comp_ref_type = self
+            .dec
+            .read_symbol(&mut self.cdfs.comp_ref_type[crt_ctx])?;
+        if comp_ref_type == UNIDIR_COMP_REFERENCE {
+            let c0 = self.single_ref_p1_ctx();
+            if self.dec.read_symbol(&mut self.cdfs.uni_comp_ref[c0][0])? != 0 {
+                self.ref_frame = [BWDREF_FRAME as i8, ALTREF_FRAME as i8];
+            } else {
+                let c1 = ref_count_ctx(
+                    self.count_refs(LAST2_FRAME as i8),
+                    self.count_refs(LAST3_FRAME as i8) + self.count_refs(GOLDEN_FRAME as i8),
+                );
+                if self.dec.read_symbol(&mut self.cdfs.uni_comp_ref[c1][1])? != 0 {
+                    let c2 = self.comp_ref_p2_ctx();
+                    let r1 = if self.dec.read_symbol(&mut self.cdfs.uni_comp_ref[c2][2])? != 0 {
+                        GOLDEN_FRAME
+                    } else {
+                        LAST3_FRAME
+                    };
+                    self.ref_frame = [LAST_FRAME as i8, r1 as i8];
+                } else {
+                    self.ref_frame = [LAST_FRAME as i8, LAST2_FRAME as i8];
+                }
+            }
+        } else {
+            let c0 = self.comp_ref_ctx();
+            self.ref_frame[0] = if self.dec.read_symbol(&mut self.cdfs.comp_ref[c0][0])? == 0 {
+                let c1 = self.comp_ref_p1_ctx();
+                if self.dec.read_symbol(&mut self.cdfs.comp_ref[c1][1])? != 0 {
+                    LAST2_FRAME as i8
+                } else {
+                    LAST_FRAME as i8
+                }
+            } else {
+                let c2 = self.comp_ref_p2_ctx();
+                if self.dec.read_symbol(&mut self.cdfs.comp_ref[c2][2])? != 0 {
+                    GOLDEN_FRAME as i8
+                } else {
+                    LAST3_FRAME as i8
+                }
+            };
+            let cb0 = self.comp_bwdref_ctx();
+            self.ref_frame[1] = if self.dec.read_symbol(&mut self.cdfs.comp_bwd_ref[cb0][0])? == 0 {
+                let cb1 = self.comp_bwdref_p1_ctx();
+                if self.dec.read_symbol(&mut self.cdfs.comp_bwd_ref[cb1][1])? != 0 {
+                    ALTREF2_FRAME as i8
+                } else {
+                    BWDREF_FRAME as i8
+                }
+            } else {
+                ALTREF_FRAME as i8
+            };
+        }
+        Ok(())
+    }
+
+    fn read_single_ref_frame(&mut self) -> Result<(), Error> {
+        let c1 = self.single_ref_p1_ctx();
+        let r0 = if self.dec.read_symbol(&mut self.cdfs.single_ref[c1][0])? != 0 {
+            let c2 = self.comp_bwdref_ctx();
+            if self.dec.read_symbol(&mut self.cdfs.single_ref[c2][1])? == 0 {
+                let c6 = self.comp_bwdref_p1_ctx();
+                if self.dec.read_symbol(&mut self.cdfs.single_ref[c6][5])? != 0 {
+                    ALTREF2_FRAME
+                } else {
+                    BWDREF_FRAME
+                }
+            } else {
+                ALTREF_FRAME
+            }
+        } else {
+            let c3 = self.comp_ref_ctx();
+            if self.dec.read_symbol(&mut self.cdfs.single_ref[c3][2])? != 0 {
+                let c5 = self.comp_ref_p2_ctx();
+                if self.dec.read_symbol(&mut self.cdfs.single_ref[c5][4])? != 0 {
+                    GOLDEN_FRAME
+                } else {
+                    LAST3_FRAME
+                }
+            } else {
+                let c4 = self.comp_ref_p1_ctx();
+                if self.dec.read_symbol(&mut self.cdfs.single_ref[c4][3])? != 0 {
+                    LAST2_FRAME
+                } else {
+                    LAST_FRAME
+                }
+            }
+        };
+        self.ref_frame = [r0 as i8, NONE];
+        Ok(())
+    }
+
+    fn count_refs(&self, frame_type: i8) -> usize {
+        let mut c = 0;
+        if self.avail_u {
+            c += usize::from(self.above_ref_frame[0] == frame_type);
+            c += usize::from(self.above_ref_frame[1] == frame_type);
+        }
+        if self.avail_l {
+            c += usize::from(self.left_ref_frame[0] == frame_type);
+            c += usize::from(self.left_ref_frame[1] == frame_type);
+        }
+        c
+    }
+
+    fn single_ref_p1_ctx(&self) -> usize {
+        let fwd = self.count_refs(LAST_FRAME as i8)
+            + self.count_refs(LAST2_FRAME as i8)
+            + self.count_refs(LAST3_FRAME as i8)
+            + self.count_refs(GOLDEN_FRAME as i8);
+        let bwd = self.count_refs(BWDREF_FRAME as i8)
+            + self.count_refs(ALTREF2_FRAME as i8)
+            + self.count_refs(ALTREF_FRAME as i8);
+        ref_count_ctx(fwd, bwd)
+    }
+
+    fn comp_ref_ctx(&self) -> usize {
+        ref_count_ctx(
+            self.count_refs(LAST_FRAME as i8) + self.count_refs(LAST2_FRAME as i8),
+            self.count_refs(LAST3_FRAME as i8) + self.count_refs(GOLDEN_FRAME as i8),
+        )
+    }
+
+    fn comp_ref_p1_ctx(&self) -> usize {
+        ref_count_ctx(
+            self.count_refs(LAST_FRAME as i8),
+            self.count_refs(LAST2_FRAME as i8),
+        )
+    }
+
+    fn comp_ref_p2_ctx(&self) -> usize {
+        ref_count_ctx(
+            self.count_refs(LAST3_FRAME as i8),
+            self.count_refs(GOLDEN_FRAME as i8),
+        )
+    }
+
+    fn comp_bwdref_ctx(&self) -> usize {
+        ref_count_ctx(
+            self.count_refs(BWDREF_FRAME as i8) + self.count_refs(ALTREF2_FRAME as i8),
+            self.count_refs(ALTREF_FRAME as i8),
+        )
+    }
+
+    fn comp_bwdref_p1_ctx(&self) -> usize {
+        ref_count_ctx(
+            self.count_refs(BWDREF_FRAME as i8),
+            self.count_refs(ALTREF2_FRAME as i8),
+        )
+    }
+
+    /// 8.3.2 (`comp_mode`)
+    fn comp_mode_ctx(&self) -> usize {
+        if self.avail_u && self.avail_l {
+            if self.above_single && self.left_single {
+                usize::from(
+                    check_backward(self.above_ref_frame[0])
+                        ^ check_backward(self.left_ref_frame[0]),
+                )
+            } else if self.above_single {
+                2 + usize::from(check_backward(self.above_ref_frame[0]) || self.above_intra)
+            } else if self.left_single {
+                2 + usize::from(check_backward(self.left_ref_frame[0]) || self.left_intra)
+            } else {
+                4
+            }
+        } else if self.avail_u {
+            if self.above_single {
+                usize::from(check_backward(self.above_ref_frame[0]))
+            } else {
+                3
+            }
+        } else if self.avail_l {
+            if self.left_single {
+                usize::from(check_backward(self.left_ref_frame[0]))
+            } else {
+                3
+            }
+        } else {
+            1
+        }
+    }
+
+    /// 8.3.2 (`comp_ref_type`)
+    fn comp_ref_type_ctx(&self) -> usize {
+        let a0 = self.above_ref_frame[0];
+        let a1 = self.above_ref_frame[1];
+        let l0 = self.left_ref_frame[0];
+        let l1 = self.left_ref_frame[1];
+        let above_comp = self.avail_u && !self.above_intra && !self.above_single;
+        let left_comp = self.avail_l && !self.left_intra && !self.left_single;
+        let above_uni = above_comp && is_samedir_ref_pair(a0, a1);
+        let left_uni = left_comp && is_samedir_ref_pair(l0, l1);
+
+        if self.avail_u && !self.above_intra && self.avail_l && !self.left_intra {
+            let samedir = usize::from(is_samedir_ref_pair(a0, l0));
+            if !above_comp && !left_comp {
+                1 + 2 * samedir
+            } else if !above_comp {
+                if !left_uni { 1 } else { 3 + samedir }
+            } else if !left_comp {
+                if !above_uni { 1 } else { 3 + samedir }
+            } else if !above_uni && !left_uni {
+                0
+            } else if !above_uni || !left_uni {
+                2
+            } else {
+                3 + usize::from((a0 == BWDREF_FRAME as i8) == (l0 == BWDREF_FRAME as i8))
+            }
+        } else if self.avail_u && self.avail_l {
+            if above_comp {
+                1 + 2 * usize::from(above_uni)
+            } else if left_comp {
+                1 + 2 * usize::from(left_uni)
+            } else {
+                2
+            }
+        } else if above_comp {
+            4 * usize::from(above_uni)
+        } else if left_comp {
+            4 * usize::from(left_uni)
+        } else {
+            2
+        }
+    }
+
+    /// 5.11.26
+    fn assign_mv(&mut self, is_compound: bool) -> Result<(), Error> {
+        for i in 0..(1 + usize::from(is_compound)) {
+            let comp_mode = if self.use_intrabc {
+                NEWMV
+            } else {
+                self.get_mode(i)
+            };
+            if self.use_intrabc {
+                let mut pred = self.mv_stack.ref_stack_mv[0][0];
+                if pred == [0, 0] {
+                    pred = self.mv_stack.ref_stack_mv[1][0];
+                }
+                if pred == [0, 0] {
+                    let sb_size = if self.sequence.use_128x128_superblock {
+                        BLOCK_128X128
+                    } else {
+                        BLOCK_64X64
+                    };
+                    let sb_size4 = tables_defs::NUM_4X4_BLOCKS_HIGH[sb_size];
+                    pred = if self.mi_row < self.mi_row_start + sb_size4 {
+                        [0, -((sb_size4 * MI_SIZE) as i32 + INTRABC_DELAY_PIXELS) * 8]
+                    } else {
+                        [-((sb_size4 * MI_SIZE) as i32 * 8), 0]
+                    };
+                }
+                self.pred_mv[0] = pred;
+            } else if comp_mode == GLOBALMV {
+                self.pred_mv[i] = self.mv_stack.global_mvs[i];
+            } else {
+                let mut pos = if comp_mode == NEARESTMV {
+                    0
+                } else {
+                    self.ref_mv_idx
+                };
+                if comp_mode == NEWMV && self.mv_stack.num_mv_found <= 1 {
+                    pos = 0;
+                }
+                self.pred_mv[i] = self.mv_stack.ref_stack_mv[pos][i];
+            }
+            if comp_mode == NEWMV {
+                self.read_mv(i)?;
+            } else {
+                self.mv[i] = self.pred_mv[i];
+            }
+        }
+        if !is_mv_valid(
+            self.sequence,
+            &self.block_ctx(),
+            &self.mv,
+            is_compound,
+            self.use_intrabc,
+            self.has_chroma,
+        ) {
+            return Err(Error::Invalid("6.10.25: is_mv_valid is 0"));
+        }
+        Ok(())
+    }
+
+    /// 5.11.27
+    fn read_motion_mode(&mut self, is_compound: bool) -> Result<(), Error> {
+        let min_dim = tables_defs::NUM_4X4_BLOCKS_WIDE[self.mi_size]
+            .min(tables_defs::NUM_4X4_BLOCKS_HIGH[self.mi_size]);
+        if self.skip_mode || !self.header.is_motion_mode_switchable || min_dim < 2 {
+            self.motion_mode = SIMPLE;
+            return Ok(());
+        }
+        if !self.header.force_integer_mv
+            && (self.y_mode == GLOBALMV || self.y_mode == GLOBAL_GLOBALMV)
+            && self.header.gm_type[self.ref_frame[0] as usize - LAST_FRAME] > TRANSLATION
+        {
+            self.motion_mode = SIMPLE;
+            return Ok(());
+        }
+        if is_compound
+            || self.ref_frame[1] == INTRA_FRAME
+            || !has_overlappable_candidates(&self.block_ctx(), self.avail_u, self.avail_l)
+        {
+            self.motion_mode = SIMPLE;
+            return Ok(());
+        }
+        let warp = find_warp_samples(&self.block_ctx(), self.avail_u, self.avail_l, self.mv[0]);
+        if self.header.force_integer_mv
+            || warp.num_samples == 0
+            || !self.header.allow_warped_motion
+            || self.is_scaled(self.ref_frame[0] as usize)
+        {
+            let use_obmc = self
+                .dec
+                .read_symbol(&mut self.cdfs.use_obmc[self.mi_size])?
+                != 0;
+            self.motion_mode = if use_obmc { OBMC } else { SIMPLE };
+        } else {
+            self.motion_mode =
+                self.dec
+                    .read_symbol(&mut self.cdfs.motion_mode[self.mi_size])? as u8;
+        }
+        Ok(())
+    }
+
+    fn is_scaled(&self, ref_frame: usize) -> bool {
+        let ref_idx = self.header.ref_frame_idx[ref_frame - LAST_FRAME];
+        let slot = &self.refs.slots[ref_idx];
+        let fw = self.header.frame_width;
+        let fh = self.header.frame_height;
+        let x_scale = ((slot.upscaled_width << REF_SCALE_SHIFT) + fw / 2) / fw;
+        let y_scale = ((slot.frame_height << REF_SCALE_SHIFT) + fh / 2) / fh;
+        let no_scale = 1u32 << REF_SCALE_SHIFT;
+        x_scale != no_scale || y_scale != no_scale
+    }
+
+    /// 5.11.28
+    fn read_interintra_mode(&mut self, is_compound: bool) -> Result<(), Error> {
+        if !self.skip_mode
+            && self.sequence.enable_interintra_compound
+            && !is_compound
+            && self.mi_size >= BLOCK_8X8
+            && self.mi_size <= BLOCK_32X32
+        {
+            let ctx = tables_defs::SIZE_GROUP[self.mi_size] - 1;
+            self.interintra = self.dec.read_symbol(&mut self.cdfs.inter_intra[ctx])? != 0;
+            if self.interintra {
+                let _ii_mode = self.dec.read_symbol(&mut self.cdfs.inter_intra_mode[ctx])?;
+                self.ref_frame[1] = INTRA_FRAME;
+                self.angle_delta_y = 0;
+                self.angle_delta_uv = 0;
+                self.use_filter_intra = false;
+                self.wedge_interintra = self
+                    .dec
+                    .read_symbol(&mut self.cdfs.wedge_inter_intra[self.mi_size])?
+                    != 0;
+                if self.wedge_interintra {
+                    let _wi = self
+                        .dec
+                        .read_symbol(&mut self.cdfs.wedge_index[self.mi_size])?;
+                }
+            }
+        } else {
+            self.interintra = false;
+        }
+        Ok(())
+    }
+
+    /// 5.11.29
+    fn read_compound_type(&mut self, is_compound: bool) -> Result<(), Error> {
+        self.comp_group_idx = 0;
+        self.compound_idx = 1;
+        if self.skip_mode || !is_compound {
+            return Ok(());
+        }
+        let n = tables_defs::WEDGE_BITS[self.mi_size];
+        if self.sequence.enable_masked_compound {
+            let ctx = self.comp_group_idx_ctx();
+            self.comp_group_idx = self.dec.read_symbol(&mut self.cdfs.comp_group_idx[ctx])? as u8;
+        }
+        let compound_type = if self.comp_group_idx == 0 {
+            if self.sequence.enable_jnt_comp {
+                let ctx = self.compound_idx_ctx();
+                self.compound_idx = self.dec.read_symbol(&mut self.cdfs.compound_idx[ctx])? as u8;
+                if self.compound_idx != 0 {
+                    COMPOUND_AVERAGE
+                } else {
+                    COMPOUND_DISTANCE
+                }
+            } else {
+                COMPOUND_AVERAGE
+            }
+        } else if n == 0 {
+            COMPOUND_DIFFWTD
+        } else {
+            self.dec
+                .read_symbol(&mut self.cdfs.compound_type[self.mi_size])? as u8
+        };
+        if compound_type == COMPOUND_WEDGE {
+            let _wi = self
+                .dec
+                .read_symbol(&mut self.cdfs.wedge_index[self.mi_size])?;
+            let _ws = self.dec.read_literal(1)?;
+        } else if compound_type == COMPOUND_DIFFWTD {
+            let _mt = self.dec.read_literal(1)?;
+        }
+        Ok(())
+    }
+
+    /// 8.3.2 (`comp_group_idx`)
+    fn comp_group_idx_ctx(&self) -> usize {
+        let mut ctx = 0usize;
+        if self.avail_u {
+            if !self.above_single {
+                ctx += usize::from(
+                    self.frame.comp_group_idxs[self.frame.idx(self.mi_row - 1, self.mi_col)],
+                );
+            } else if self.above_ref_frame[0] == ALTREF_FRAME as i8 {
+                ctx += 3;
+            }
+        }
+        if self.avail_l {
+            if !self.left_single {
+                ctx += usize::from(
+                    self.frame.comp_group_idxs[self.frame.idx(self.mi_row, self.mi_col - 1)],
+                );
+            } else if self.left_ref_frame[0] == ALTREF_FRAME as i8 {
+                ctx += 3;
+            }
+        }
+        ctx.min(5)
+    }
+
+    /// 8.3.2 (`compound_idx`)
+    fn compound_idx_ctx(&self) -> usize {
+        let fwd = get_relative_dist(
+            self.header.order_hints[self.ref_frame[0] as usize],
+            self.header.order_hint,
+            self.sequence.enable_order_hint,
+            self.sequence.order_hint_bits,
+        )
+        .abs();
+        let bck = get_relative_dist(
+            self.header.order_hints[self.ref_frame[1] as usize],
+            self.header.order_hint,
+            self.sequence.enable_order_hint,
+            self.sequence.order_hint_bits,
+        )
+        .abs();
+        let mut ctx = if fwd == bck { 3 } else { 0 };
+        if self.avail_u {
+            if !self.above_single {
+                ctx += usize::from(
+                    self.frame.compound_idxs[self.frame.idx(self.mi_row - 1, self.mi_col)],
+                );
+            } else if self.above_ref_frame[0] == ALTREF_FRAME as i8 {
+                ctx += 1;
+            }
+        }
+        if self.avail_l {
+            if !self.left_single {
+                ctx += usize::from(
+                    self.frame.compound_idxs[self.frame.idx(self.mi_row, self.mi_col - 1)],
+                );
+            } else if self.left_ref_frame[0] == ALTREF_FRAME as i8 {
+                ctx += 1;
+            }
+        }
+        ctx
+    }
+
+    /// 5.11.30
+    fn get_mode(&self, ref_list: usize) -> u8 {
+        if ref_list == 0 {
+            if self.y_mode < NEAREST_NEARESTMV {
+                self.y_mode
+            } else if matches!(self.y_mode, NEW_NEWMV | NEW_NEARESTMV | NEW_NEARMV) {
+                NEWMV
+            } else if matches!(self.y_mode, NEAREST_NEARESTMV | NEAREST_NEWMV) {
+                NEARESTMV
+            } else if matches!(self.y_mode, NEAR_NEARMV | NEAR_NEWMV) {
+                NEARMV
+            } else {
+                GLOBALMV
+            }
+        } else if matches!(self.y_mode, NEW_NEWMV | NEAREST_NEWMV | NEAR_NEWMV) {
+            NEWMV
+        } else if matches!(self.y_mode, NEAREST_NEARESTMV | NEW_NEARESTMV) {
+            NEARESTMV
+        } else if matches!(self.y_mode, NEAR_NEARMV | NEW_NEARMV) {
+            NEARMV
+        } else {
+            GLOBALMV
+        }
+    }
+
+    /// 5.11.31
+    fn read_mv(&mut self, r: usize) -> Result<(), Error> {
+        let mv_ctx = if self.use_intrabc {
+            MV_INTRABC_CONTEXT
+        } else {
+            0
+        };
+        let mv_joint = self.dec.read_symbol(&mut self.cdfs.mv_joint[mv_ctx])?;
+        let mut diff = [0i32; 2];
+        if mv_joint == MV_JOINT_HZVNZ || mv_joint == MV_JOINT_HNZVNZ {
+            diff[0] = self.read_mv_component(mv_ctx, 0)?;
+        }
+        if mv_joint == MV_JOINT_HNZVZ || mv_joint == MV_JOINT_HNZVNZ {
+            diff[1] = self.read_mv_component(mv_ctx, 1)?;
+        }
+        self.mv[r][0] = self.pred_mv[r][0] + diff[0];
+        self.mv[r][1] = self.pred_mv[r][1] + diff[1];
+        Ok(())
+    }
+
+    /// 5.11.32
+    fn read_mv_component(&mut self, mv_ctx: usize, comp: usize) -> Result<i32, Error> {
+        let mv_sign = self.dec.read_symbol(&mut self.cdfs.mv_sign[mv_ctx][comp])? != 0;
+        let mv_class = self
+            .dec
+            .read_symbol(&mut self.cdfs.mv_class[mv_ctx][comp])?;
+        let mag = if mv_class == MV_CLASS_0 {
+            let bit = self
+                .dec
+                .read_symbol(&mut self.cdfs.mv_class0_bit[mv_ctx][comp])?;
+            let fr = if self.header.force_integer_mv {
+                3
+            } else {
+                self.dec
+                    .read_symbol(&mut self.cdfs.mv_class0_fr[mv_ctx][comp][bit])?
+            };
+            let hp = if self.header.allow_high_precision_mv {
+                self.dec
+                    .read_symbol(&mut self.cdfs.mv_class0_hp[mv_ctx][comp])?
+            } else {
+                1
+            };
+            (((bit << 3) | (fr << 1) | hp) + 1) as i32
+        } else {
+            let mut d = 0i32;
+            for i in 0..mv_class {
+                let bit = self
+                    .dec
+                    .read_symbol(&mut self.cdfs.mv_bit[mv_ctx][comp][i])?
+                    as i32;
+                d |= bit << i;
+            }
+            let base = CLASS0_SIZE << (mv_class + 2);
+            let fr = if self.header.force_integer_mv {
+                3
+            } else {
+                self.dec.read_symbol(&mut self.cdfs.mv_fr[mv_ctx][comp])? as i32
+            };
+            let hp = if self.header.allow_high_precision_mv {
+                self.dec.read_symbol(&mut self.cdfs.mv_hp[mv_ctx][comp])? as i32
+            } else {
+                1
+            };
+            base + ((d << 3) | (fr << 1) | hp) + 1
+        };
+        Ok(if mv_sign { -mag } else { mag })
     }
 
     /// 5.11.8
@@ -2593,6 +3714,25 @@ fn find_tx_size(w: usize, h: usize) -> usize {
         }
     }
     TX_4X4
+}
+
+/// 8.3.2 (`ref_count_ctx`)
+fn ref_count_ctx(counts0: usize, counts1: usize) -> usize {
+    match counts0.cmp(&counts1) {
+        core::cmp::Ordering::Less => 0,
+        core::cmp::Ordering::Equal => 1,
+        core::cmp::Ordering::Greater => 2,
+    }
+}
+
+/// 8.3.2 (`check_backward`)
+fn check_backward(ref_frame: i8) -> bool {
+    ref_frame >= BWDREF_FRAME as i8 && ref_frame <= ALTREF_FRAME as i8
+}
+
+/// 8.3.2 (`is_samedir_ref_pair`)
+fn is_samedir_ref_pair(r0: i8, r1: i8) -> bool {
+    (r0 >= BWDREF_FRAME as i8) == (r1 >= BWDREF_FRAME as i8)
 }
 
 /// 5.11.41 (`get_scan`)
