@@ -67,7 +67,6 @@ pub(crate) const VCN_ENC_CMD_END: u32 = 0x00000001;
 pub(crate) const VCN_ENC_CMD_NO_OP: u32 = 0x00000000;
 pub(crate) const AMDGPU_FW_SHARED_FLAG_0_UNIFIED_QUEUE: u32 = 0x00000004;
 pub(crate) const AMDGPU_VCN_SMU_DPM_INTERFACE_FLAG: u32 = 0x00000800;
-pub(crate) const FW_QUEUE_RING_RESET: u32 = 0x00000001;
 
 pub(crate) const VCN_VID_SOC_ADDRESS: u32 = 0x0001fc00;
 pub(crate) const VCN_AON_SOC_ADDRESS: u32 = 0x0001f800;
@@ -77,4 +76,3 @@ pub(crate) const VCN_AON_IP_ADDRESS: u32 = 0x00030000;
 pub(crate) const FW_SHARED_SIZE: u64 = 532;
 pub(crate) const FW_SHARED_PRESENT_FLAG_0: u64 = 0;
 pub(crate) const FW_SHARED_SQ_IS_ENABLED: u64 = 16;
-pub(crate) const FW_SHARED_SQ_QUEUE_MODE: u64 = 17;

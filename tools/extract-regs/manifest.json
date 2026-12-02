@@ -2831,8 +2831,7 @@
             "VCN_ENC_CMD_END",
             "VCN_ENC_CMD_NO_OP",
             "AMDGPU_FW_SHARED_FLAG_0_UNIFIED_QUEUE",
-            "AMDGPU_VCN_SMU_DPM_INTERFACE_FLAG",
-            "FW_QUEUE_RING_RESET"
+            "AMDGPU_VCN_SMU_DPM_INTERFACE_FLAG"
           ]
         },
         {
@@ -2922,10 +2921,6 @@
                 {
                   "c": "sq.is_enabled",
                   "rust": "SQ_IS_ENABLED"
-                },
-                {
-                  "c": "sq.queue_mode",
-                  "rust": "SQ_QUEUE_MODE"
                 }
               ]
             }
