@@ -187,33 +187,26 @@ fn ar_filter_chroma(
     (has_y, has_cb, has_cr): (bool, bool, bool),
 ) -> (i32, i32) {
     let lag = isize::from(params.ar_coeff_lag);
+    let coeff = |has: bool, coeffs: &[u8], idx: usize| {
+        if has { i32::from(coeffs[idx]) - 128 } else { 0 }
+    };
     let mut s0 = 0i32;
     let mut s1 = 0i32;
     let mut pos = 0usize;
     for dr in -lag..=0 {
         let ny = (y as isize + dr) as usize;
         for dc in -lag..=lag {
-            let c0 = if has_cb {
-                i32::from(params.ar_coeffs_cb_plus_128[pos]) - 128
-            } else {
-                0
-            };
-            let c1 = if has_cr {
-                i32::from(params.ar_coeffs_cr_plus_128[pos]) - 128
-            } else {
-                0
-            };
             if dr == 0 && dc == 0 {
                 if has_y {
                     let avg = luma_grain_avg(luma, x, y, sub_x, sub_y);
-                    s0 += avg * c0;
-                    s1 += avg * c1;
+                    s0 += avg * coeff(has_cb, &params.ar_coeffs_cb_plus_128, pos);
+                    s1 += avg * coeff(has_cr, &params.ar_coeffs_cr_plus_128, pos);
                 }
                 return (s0, s1);
             }
             let nx = (x as isize + dc) as usize;
-            s0 += cb[ny][nx] * c0;
-            s1 += cr[ny][nx] * c1;
+            s0 += cb[ny][nx] * coeff(has_cb, &params.ar_coeffs_cb_plus_128, pos);
+            s1 += cr[ny][nx] * coeff(has_cr, &params.ar_coeffs_cr_plus_128, pos);
             pos += 1;
         }
     }

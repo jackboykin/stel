@@ -159,12 +159,7 @@ impl Decoder {
                         "6.8.1: OBU_REDUNDANT_FRAME_HEADER while SeenFrameHeader is 0",
                     ));
                 }
-                if payload != self.frame_header_bytes.as_slice() {
-                    return Err(Error::Invalid(
-                        "6.8.1: OBU_REDUNDANT_FRAME_HEADER differs from frame header",
-                    ));
-                }
-                check_trailing = false;
+                self.frame_header_copy(&mut bits)?;
             }
             OBU_TILE_GROUP => {
                 self.tile_group_obu(&mut bits, obu_size, spatial_id, false, pictures)?;
@@ -253,8 +248,17 @@ impl Decoder {
                 Ok(())
             }
             FrameHeader::Coded(coded) => {
+                let header_bits = bits.position();
+                let mut saved = payload[..header_bits.div_ceil(8)].to_vec();
+                let rem = header_bits % 8;
+                if rem != 0
+                    && let Some(last) = saved.last_mut()
+                {
+                    *last &= 0xffu8 << (8 - rem);
+                }
                 self.tile_num = 0;
-                self.frame_header_bytes = payload.to_vec();
+                self.frame_header_bytes = saved;
+                self.frame_header_bits = header_bits;
                 self.frame_state = Some(super::tile::FrameDecodeState::new(
                     sequence, &coded, &self.refs,
                 ));
@@ -262,6 +266,27 @@ impl Decoder {
                 Ok(())
             }
         }
+    }
+
+    /// 5.9.1: `frame_header_copy()`.
+    fn frame_header_copy(&self, bits: &mut Bits) -> Result<(), Error> {
+        let full = self.frame_header_bits / 8;
+        let rem = (self.frame_header_bits % 8) as u32;
+        let bytes = bits.take_bytes(full)?;
+        if bytes != &self.frame_header_bytes[..full] {
+            return Err(Error::Invalid(
+                "6.8.1: OBU_REDUNDANT_FRAME_HEADER differs from frame header",
+            ));
+        }
+        if rem != 0 {
+            let tail = (bits.f(rem)? as u8) << (8 - rem);
+            if tail != self.frame_header_bytes[full] {
+                return Err(Error::Invalid(
+                    "6.8.1: OBU_REDUNDANT_FRAME_HEADER differs from frame header",
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// 5.10

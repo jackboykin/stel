@@ -46,6 +46,7 @@ pub struct Decoder {
     seen_frame_header: bool,
     frame_header: Option<FrameHeader>,
     frame_header_bytes: Vec<u8>,
+    frame_header_bits: usize,
     frame_state: Option<FrameDecodeState>,
     tile_num: usize,
 }
@@ -61,6 +62,7 @@ impl Decoder {
             seen_frame_header: false,
             frame_header: None,
             frame_header_bytes: Vec::new(),
+            frame_header_bits: 0,
             frame_state: None,
             tile_num: 0,
         }

@@ -1858,11 +1858,11 @@ fn film_grain_params(
                 "6.8.20: film_grain_params_ref_idx is not in ref_frame_idx",
             ));
         }
-        let mut grain = refs.slots[idx].saved_grain.clone().ok_or(Error::Invalid(
-            "6.8.20: film_grain_params_ref_idx names a frame without grain params",
-        ))?;
-        grain.grain_seed = grain_seed;
-        return Ok(Some(grain));
+        let mut grain = refs.slots[idx].saved_grain.clone();
+        if let Some(grain) = &mut grain {
+            grain.grain_seed = grain_seed;
+        }
+        return Ok(grain);
     }
 
     let (point_y_value, point_y_scaling) = read_grain_points(bits, 14)?;
