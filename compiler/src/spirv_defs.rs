@@ -274,6 +274,7 @@ pub const DIM_2D: u32 = 1;
 pub const DIM_3D: u32 = 2;
 pub const DIM_CUBE: u32 = 3;
 pub const DIM_BUFFER: u32 = 5;
+pub const DIM_SUBPASSDATA: u32 = 6;
 pub const IMAGE_OPERANDS_BIAS: u32 = 1;
 pub const IMAGE_OPERANDS_LOD: u32 = 2;
 pub const IMAGE_OPERANDS_GRAD: u32 = 4;

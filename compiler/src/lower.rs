@@ -58,6 +58,11 @@ enum Ptr {
         coherent: bool,
     },
     Sampler(Val),
+    /// An input attachment, read at the fragment, by its 8-SGPR descriptor.
+    Subpass {
+        rsrc: Val,
+        ms: bool,
+    },
     /// A view of a buffer as texels, by its 4-SGPR descriptor.
     TexelBuffer {
         rsrc: Val,

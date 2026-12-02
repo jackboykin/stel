@@ -146,6 +146,10 @@ impl LowerCtx<'_> {
             let rsrc = self.descriptor(at, 0, 4)?;
             return Ok(Some(Ptr::TexelBuffer { rsrc, coherent }));
         }
+        if dim == spv::DIM_SUBPASSDATA {
+            let rsrc = self.descriptor(at, 0, 8)?;
+            return Ok(Some(Ptr::Subpass { rsrc, ms }));
+        }
         let hw_dim = match (dim, arrayed, ms) {
             (spv::DIM_1D, false, false) => 0,
             (spv::DIM_2D, false, false) => 1,
@@ -397,9 +401,11 @@ impl LowerCtx<'_> {
                     _ => self.lower_access_chain(blk, one, rest),
                 }
             }
-            Ptr::Image { .. } | Ptr::Sampler(_) | Ptr::TexelBuffer { .. } => Err(
-                CompileError::new("cannot OpAccessChain an image or sampler handle"),
-            ),
+            Ptr::Image { .. } | Ptr::Sampler(_) | Ptr::Subpass { .. } | Ptr::TexelBuffer { .. } => {
+                Err(CompileError::new(
+                    "cannot OpAccessChain an image or sampler handle",
+                ))
+            }
         }
     }
 
@@ -790,12 +796,14 @@ impl LowerCtx<'_> {
         ptr: Ptr,
         res_ty: u32,
     ) -> Result<LoweredVal, CompileError> {
-        if let Ptr::Image { .. } | Ptr::Sampler(_) | Ptr::TexelBuffer { .. } = ptr {
+        if let Ptr::Image { .. } | Ptr::Sampler(_) | Ptr::Subpass { .. } | Ptr::TexelBuffer { .. } =
+            ptr
+        {
             return Ok(LoweredVal::Ptr(ptr));
         }
         let width = self.spv.components(res_ty)?;
         match ptr {
-            Ptr::Image { .. } | Ptr::Sampler(_) | Ptr::TexelBuffer { .. } => {
+            Ptr::Image { .. } | Ptr::Sampler(_) | Ptr::Subpass { .. } | Ptr::TexelBuffer { .. } => {
                 Ok(LoweredVal::Ptr(ptr))
             }
             Ptr::Builtin { builtin, comp } => self.load_builtin(blk, builtin, comp),
@@ -1115,6 +1123,7 @@ impl LowerCtx<'_> {
             | Ptr::Bindings { .. }
             | Ptr::Image { .. }
             | Ptr::Sampler(_)
+            | Ptr::Subpass { .. }
             | Ptr::TexelBuffer { .. }
             | Ptr::StageInput { .. }
             | Ptr::OutputStruct { .. }

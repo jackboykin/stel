@@ -849,6 +849,44 @@ mod tests {
         assert!(ps("layout(location = 0) sample in vec4 v;", "v").per_sample);
     }
 
+    /// An input attachment is read at the fragment's pixel, in the layer of
+    /// its view, single sampled or by a sample the shader names.
+    #[test]
+    fn an_input_attachment_is_read_at_the_fragment() {
+        const POS_XY: u32 = 0x300;
+        let layout = PipelineLayoutDesc {
+            sets: vec![SetLayoutDesc {
+                bindings: vec![
+                    BindingDesc {
+                        binding: 0,
+                        kind: BindingKind::SingleSlot,
+                        count: 1,
+                    },
+                    BindingDesc {
+                        binding: 1,
+                        kind: BindingKind::SingleSlot,
+                        count: 1,
+                    },
+                ],
+            }],
+            push_bytes: 0,
+        };
+        let spv = compile_glsl_stage(
+            "frag",
+            "#version 450\n\
+             layout(input_attachment_index = 0, set = 0, binding = 0) uniform subpassInput one;\n\
+             layout(input_attachment_index = 1, set = 0, binding = 1) uniform subpassInputMS many;\n\
+             layout(location = 0) out vec4 color;\n\
+             void main() { color = subpassLoad(one) + subpassLoad(many, 3); }\n",
+        );
+        let ps = compile_pixel(&spv, "main", &Spec::default(), &layout).unwrap();
+        assert_eq!(ps.spi_ps_input_ena & POS_XY, POS_XY);
+        assert!(ps.user_data.view_index.is_some());
+        let dis = disassemble_gfx12(&ps.code[..ps.exec_size / 4]);
+        assert!(dis.contains("SQ_RSRC_IMG_2D_ARRAY"), "{dis}");
+        assert!(dis.contains("SQ_RSRC_IMG_2D_MSAA_ARRAY"), "{dis}");
+    }
+
     #[test]
     fn nothing_overwrites_what_an_export_reads() {
         let spv = words(include_bytes!("../../vk/check/shaders/tri_rgb.vert.spv"));

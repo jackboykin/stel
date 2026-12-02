@@ -484,6 +484,9 @@ impl LowerCtx<'_> {
         let res_ty = need_ty(inst, "OpImageRead")?;
         let img_id = need_op(&inst.operands, 0, "OpImageRead")?;
         let coord_id = need_op(&inst.operands, 1, "OpImageRead")?;
+        if let LoweredVal::Ptr(Ptr::Subpass { rsrc, ms }) = self.get_val(blk, img_id)? {
+            return self.subpass_read(blk, inst, rsrc, ms);
+        }
         let (rsrc, dim, coherent) = match self.get_val(blk, img_id)? {
             LoweredVal::Ptr(Ptr::Image {
                 rsrc,
@@ -531,6 +534,70 @@ impl LowerCtx<'_> {
                 })
                 .collect();
             LoweredVal::Vec(vs)
+        };
+        self.set_val(res, out);
+        Ok(())
+    }
+
+    /// An input attachment's texel at the fragment's pixel, moved by the
+    /// read's coordinate, in the layer of its view. The instruction takes the
+    /// layer even when the view has one (`ac_get_sampler_dim`).
+    fn subpass_read(
+        &mut self,
+        blk: BlockId,
+        inst: &SpvInst,
+        rsrc: Val,
+        ms: bool,
+    ) -> Result<(), CompileError> {
+        let res = need_result(inst, "OpImageRead")?;
+        let res_ty = need_ty(inst, "OpImageRead")?;
+        let coord_id = need_op(&inst.operands, 1, "OpImageRead")?;
+        let fc = self
+            .ps_frag_coord
+            .ok_or_else(|| CompileError::new("an input attachment read outside a fragment"))?;
+        let moved = self.get_val(blk, coord_id)?.as_components()?;
+        let mut coords = Vec::with_capacity(4);
+        for (axis, &by) in moved.iter().take(2).enumerate() {
+            let pixel = self.un(blk, ValInfo::V1, UnOp::CvtU32F32, fc[axis]);
+            coords.push(self.bin(blk, ValInfo::V1, BinOp::Add, pixel, by));
+        }
+        let layer = match self.view_index {
+            Some(v) => v,
+            None => self.emit_const_s(blk, 0),
+        };
+        coords.push(self.ensure_vgpr(blk, layer));
+        let ops = Self::image_operands(inst, 2)?;
+        if ms {
+            let sample = ops.sample.ok_or_else(|| {
+                CompileError::new("a multisampled input attachment read with no sample")
+            })?;
+            let s = self.get_val(blk, sample)?.as_components()?[0];
+            coords.push(self.ensure_vgpr(blk, s));
+        }
+        let width = self.spv.components(res_ty)?;
+        let loaded = self.func.emit(
+            blk,
+            ValInfo::vgpr(width as u8),
+            Op::ImageLoad {
+                op: d::OP_IMAGE_LOAD,
+                rsrc,
+                coords,
+                dim: if ms { 7 } else { 5 },
+                dmask: ((1u8 << width.min(4)) - 1).max(1),
+                coherent: false,
+            },
+        );
+        let out = if width == 1 {
+            LoweredVal::Scalar(loaded)
+        } else {
+            LoweredVal::Vec(
+                (0..width)
+                    .map(|c| {
+                        self.func
+                            .emit(blk, ValInfo::V1, Op::Extract(loaded, c as u8))
+                    })
+                    .collect(),
+            )
         };
         self.set_val(res, out);
         Ok(())

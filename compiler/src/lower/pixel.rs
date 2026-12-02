@@ -47,6 +47,12 @@ pub fn lower_pixel(
             _ => continue,
         };
         sgprs.note_global(gvar.storage, dec)?;
+        // An input attachment is read at the fragment's pixel, in its view's
+        // layer.
+        if gvar.storage == spv::STORAGE_UNIFORMCONSTANT && reads_subpass(spv, pointee) {
+            uses_frag_coord = true;
+            uses_view_index = true;
+        }
         match gvar.storage {
             spv::STORAGE_INPUT => {
                 if let Some(bi) = dec.and_then(|d| d.builtin) {
@@ -290,6 +296,17 @@ pub fn lower_pixel(
         writes_memory,
         per_sample,
     })
+}
+
+/// Whether a uniform of type `ty` is an input attachment, or an array of them.
+fn reads_subpass(spv: &SpvModule, ty: u32) -> bool {
+    match spv.ty(ty) {
+        Some(&(SpvType::Array { elem, .. } | SpvType::RuntimeArray { elem })) => {
+            reads_subpass(spv, elem)
+        }
+        Some(&SpvType::Image { dim, .. }) => dim == spv::DIM_SUBPASSDATA,
+        _ => false,
+    }
 }
 
 /// Where in the pixel an input is interpolated, in the order of the
