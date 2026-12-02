@@ -80,26 +80,157 @@ fn trailing_bits(bits: &mut Bits, nb_bits: usize) -> Result<(), Error> {
     Ok(())
 }
 
+enum UnitMode<'a> {
+    LowOverhead,
+    AnnexB {
+        length: usize,
+        first_obu: bool,
+        seen_frame: &'a mut bool,
+    },
+}
+
 impl Decoder {
-    /// 5.3.1, for the unit at the front of `data` in the low overhead
-    /// format. Gives the bytes the unit took.
+    /// B.2: `temporal_unit( sz )`.
+    pub(super) fn temporal_unit(
+        &mut self,
+        mut data: &[u8],
+        pictures: &mut Vec<(u32, Picture)>,
+    ) -> Result<(), Error> {
+        let mut first_obu = true;
+        while !data.is_empty() {
+            let mut bits = Bits::new(data);
+            let frame_unit_size = bits.leb128()? as usize;
+            let leb_bytes = bits.position() / 8;
+            let end = leb_bytes
+                .checked_add(frame_unit_size)
+                .ok_or(Error::Invalid("B.2: frame_unit_size overflows"))?;
+            let frame_data = data.get(leb_bytes..end).ok_or(Error::Invalid(
+                "B.2: frame_unit_size runs past temporal_unit",
+            ))?;
+            self.frame_unit(frame_data, &mut first_obu, pictures)?;
+            data = &data[end..];
+        }
+        if first_obu {
+            return Err(Error::Invalid(
+                "B.3: temporal_unit has no temporal delimiter OBU",
+            ));
+        }
+        Ok(())
+    }
+
+    /// B.2: `frame_unit( sz )`.
+    fn frame_unit(
+        &mut self,
+        mut data: &[u8],
+        first_obu: &mut bool,
+        pictures: &mut Vec<(u32, Picture)>,
+    ) -> Result<(), Error> {
+        let mut seen_frame = false;
+        let mut unused_out = Vec::new();
+        while !data.is_empty() {
+            let mut bits = Bits::new(data);
+            let obu_length = bits.leb128()? as usize;
+            let leb_bytes = bits.position() / 8;
+            let end = leb_bytes
+                .checked_add(obu_length)
+                .ok_or(Error::Invalid("B.2: obu_length overflows"))?;
+            let obu_data = data
+                .get(leb_bytes..end)
+                .ok_or(Error::Invalid("B.2: obu_length runs past frame_unit"))?;
+            self.open_bitstream_unit_with_mode(
+                obu_data,
+                UnitMode::AnnexB {
+                    length: obu_length,
+                    first_obu: *first_obu,
+                    seen_frame: &mut seen_frame,
+                },
+                pictures,
+                &mut unused_out,
+            )?;
+            *first_obu = false;
+            data = &data[end..];
+        }
+        if self.seen_frame_header {
+            return Err(Error::Invalid("B.3: frame extends past frame_unit"));
+        }
+        Ok(())
+    }
+
+    /// 5.3.1, for the unit at the front of `data` in the low overhead format.
     pub(super) fn open_bitstream_unit(
         &mut self,
         data: &[u8],
         pictures: &mut Vec<(u32, Picture)>,
+        flushed: &mut Vec<Picture>,
+    ) -> Result<usize, Error> {
+        self.open_bitstream_unit_with_mode(data, UnitMode::LowOverhead, pictures, flushed)
+    }
+
+    /// 5.3.1
+    fn open_bitstream_unit_with_mode(
+        &mut self,
+        data: &[u8],
+        mode: UnitMode<'_>,
+        pictures: &mut Vec<(u32, Picture)>,
+        flushed: &mut Vec<Picture>,
     ) -> Result<usize, Error> {
         let mut bits = Bits::new(data);
         let header = obu_header(&mut bits)?;
-        if !header.obu_has_size_field {
+        let (start, obu_size) = if header.obu_has_size_field {
+            let obu_size = bits.leb128()? as usize;
+            let start = bits.position() / 8;
+            if let UnitMode::AnnexB { length, .. } = &mode
+                && start.checked_add(obu_size) != Some(*length)
+            {
+                return Err(Error::Invalid("B.3: obu_size disagrees with obu_length"));
+            }
+            (start, obu_size)
+        } else if let UnitMode::AnnexB { length, .. } = &mode {
+            let start = bits.position() / 8;
+            let obu_size = length
+                .checked_sub(start)
+                .ok_or(Error::Invalid("5.3.1: obu_length shorter than obu_header"))?;
+            (start, obu_size)
+        } else {
             return Err(Error::Invalid("5.2: obu_has_size_field is 0"));
-        }
-        let obu_size = bits.leb128()? as usize;
-        let start = bits.position() / 8;
+        };
+        let taken = start
+            .checked_add(obu_size)
+            .ok_or(Error::Invalid("5.3.1: obu_size overflows"))?;
         let payload = data
-            .get(start..start + obu_size)
+            .get(start..taken)
             .ok_or(Error::Invalid("5.3.1: obu_size runs past the data"))?;
-        let taken = start + obu_size;
         let obu_type = header.obu_type;
+
+        if let UnitMode::AnnexB {
+            first_obu,
+            seen_frame,
+            ..
+        } = mode
+        {
+            if first_obu && obu_type != OBU_TEMPORAL_DELIMITER {
+                return Err(Error::Invalid(
+                    "B.3: first OBU in temporal_unit is not a temporal delimiter",
+                ));
+            }
+            if !first_obu && obu_type == OBU_TEMPORAL_DELIMITER {
+                return Err(Error::Invalid(
+                    "B.3: temporal delimiter outside start of temporal_unit",
+                ));
+            }
+            if obu_type == OBU_FRAME_HEADER || obu_type == OBU_FRAME {
+                if *seen_frame {
+                    return Err(Error::Invalid(
+                        "B.3: frame_unit contains more than one frame",
+                    ));
+                }
+                *seen_frame = true;
+            }
+        }
+
+        if obu_type == OBU_TEMPORAL_DELIMITER && !pictures.is_empty() {
+            self.flush_temporal_unit(pictures, flushed);
+        }
 
         if obu_type != OBU_SEQUENCE_HEADER
             && obu_type != OBU_TEMPORAL_DELIMITER

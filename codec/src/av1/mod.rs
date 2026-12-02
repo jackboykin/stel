@@ -81,27 +81,40 @@ impl Decoder {
     /// Decodes one temporal unit of the length delimited format: what
     /// follows `temporal_unit_size` in `temporal_unit( sz )` of Annex B.
     /// Gives the pictures it outputs, in order.
-    pub fn annexb_temporal_unit(&mut self, _data: &[u8]) -> Result<Vec<Picture>, Error> {
-        Err(Error::Refused("11: Annex B"))
+    pub fn annexb_temporal_unit(&mut self, data: &[u8]) -> Result<Vec<Picture>, Error> {
+        let mut pending = Vec::new();
+        self.temporal_unit(data, &mut pending)?;
+        let mut out = Vec::new();
+        self.flush_temporal_unit(&mut pending, &mut out);
+        Ok(out)
     }
 
     /// Decodes whole temporal units in the low overhead format (5.2), one
     /// after another, and gives the pictures they output, in order.
     pub fn units(&mut self, mut data: &[u8]) -> Result<Vec<Picture>, Error> {
-        let mut outputs = Vec::new();
+        let mut pending = Vec::new();
+        let mut out = Vec::new();
         while !data.is_empty() {
-            let taken = self.open_bitstream_unit(data, &mut outputs)?;
+            let taken = self.open_bitstream_unit(data, &mut pending, &mut out)?;
             data = &data[taken..];
         }
+        self.flush_temporal_unit(&mut pending, &mut out);
+        Ok(out)
+    }
+
+    /// 7.18.1: filters a temporal unit's pictures by the operating point's
+    /// spatial layer policy.
+    fn flush_temporal_unit(&self, pending: &mut Vec<(u32, Picture)>, out: &mut Vec<Picture>) {
         if self.operating_point_idc == 0 {
-            Ok(outputs.into_iter().map(|(_, pic)| pic).collect())
+            out.extend(pending.drain(..).map(|(_, pic)| pic));
         } else {
-            let max_spatial = outputs.iter().map(|(sid, _)| *sid).max();
-            Ok(outputs
-                .into_iter()
-                .filter(|(sid, _)| Some(*sid) == max_spatial)
-                .map(|(_, pic)| pic)
-                .collect())
+            let max_spatial = pending.iter().map(|(sid, _)| *sid).max();
+            out.extend(
+                pending
+                    .drain(..)
+                    .filter(|(sid, _)| Some(*sid) == max_spatial)
+                    .map(|(_, pic)| pic),
+            );
         }
     }
 }
