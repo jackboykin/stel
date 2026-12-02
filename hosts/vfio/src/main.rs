@@ -245,8 +245,9 @@ fn run(args: Args) -> Result<(), String> {
         );
     }
 
-    let test_res =
-        run_pm4_write_test(&mut card, args.phases).and_then(|_| run_alloc_checks(&mut card));
+    let test_res = run_pm4_write_test(&mut card, args.phases)
+        .and_then(|_| run_alloc_checks(&mut card))
+        .and_then(|_| run_video_check(&mut card));
     let shutdown_res = card
         .close()
         .map(|_| ())
@@ -255,6 +256,20 @@ fn run(args: Args) -> Result<(), String> {
         (Err(t), Err(s)) => Err(format!("{t}; then {s}")),
         (t, s) => t.and(s),
     }
+}
+
+fn run_video_check(card: &mut Local<VfioPlatform>) -> Result<(), String> {
+    let started = Instant::now();
+    for _ in 0..3 {
+        card.device()
+            .video_idle()
+            .map_err(|e| format!("video block: {e}"))?;
+        println!(
+            "video block read its ring to the end, {:?} from its start",
+            started.elapsed()
+        );
+    }
+    Ok(())
 }
 
 fn submit_ib(
