@@ -76,9 +76,16 @@ impl Decoder {
         self.frame_header.as_ref()
     }
 
-    /// Decodes one temporal unit in the low overhead format (5.2) and gives
-    /// the pictures it outputs, in order.
-    pub fn temporal_unit(&mut self, mut data: &[u8]) -> Result<Vec<Picture>, Error> {
+    /// Decodes one temporal unit of the length delimited format: what
+    /// follows `temporal_unit_size` in `temporal_unit( sz )` of Annex B.
+    /// Gives the pictures it outputs, in order.
+    pub fn annexb_temporal_unit(&mut self, _data: &[u8]) -> Result<Vec<Picture>, Error> {
+        Err(Error::Refused("11: Annex B"))
+    }
+
+    /// Decodes whole temporal units in the low overhead format (5.2), one
+    /// after another, and gives the pictures they output, in order.
+    pub fn units(&mut self, mut data: &[u8]) -> Result<Vec<Picture>, Error> {
         let mut outputs = Vec::new();
         while !data.is_empty() {
             let taken = self.open_bitstream_unit(data, &mut outputs)?;
@@ -109,7 +116,7 @@ mod tests {
         let size_16x16 = [
             0x12, 0x00, 0x0a, 0x0a, 0, 0, 0, 0x01, 0x9f, 0xfb, 0xff, 0xf3, 0x00, 0x80,
         ];
-        assert!(decoder.temporal_unit(&size_16x16).is_ok());
+        assert!(decoder.units(&size_16x16).is_ok());
         let sequence = decoder.sequence().unwrap();
         assert_eq!(
             (
@@ -124,7 +131,7 @@ mod tests {
         let b10_film_grain = [
             0x0a, 0x0b, 0, 0, 0, 0x04, 0x45, 0x7e, 0x3e, 0x7d, 0xfc, 0xe0, 0x60,
         ];
-        assert!(decoder.temporal_unit(&b10_film_grain).is_ok());
+        assert!(decoder.units(&b10_film_grain).is_ok());
         let sequence = decoder.sequence().unwrap();
         assert_eq!(
             (

@@ -142,7 +142,7 @@ fn stream_outcome(stream: &[u8], sums: &str) -> Result<Outcome, String> {
     let mut decoder = av1::Decoder::new(0);
     let mut given = 0;
     for (unit, data) in ivf::frames(stream)?.into_iter().enumerate() {
-        let pictures = match decoder.temporal_unit(data) {
+        let pictures = match decoder.units(data) {
             Ok(pictures) => pictures,
             Err(Error::Refused(what)) => return Ok(Outcome::Refused(what)),
             Err(Error::Invalid(what)) => {
