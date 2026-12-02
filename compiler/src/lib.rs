@@ -1016,6 +1016,22 @@ mod tests {
         assert!(ps("layout(location = 0) sample in vec4 v;", "v").per_sample);
     }
 
+    /// Two constants met only once a call is inlined: a scalar instruction
+    /// takes one literal, so the other is moved to an sgpr first (wgpu's
+    /// timestamp normalization).
+    #[test]
+    fn a_scalar_op_of_two_constants_assembles() {
+        let spv = compile_glsl_stage(
+            "comp",
+            "#version 450\n\
+             layout(local_size_x = 64) in;\n\
+             layout(set = 0, binding = 0) buffer B { uint v[]; } b;\n\
+             uint low(uint x) { return x & 0xffffu; }\n\
+             void main() { b.v[gl_GlobalInvocationID.x] = low(0xa0000000u); }\n",
+        );
+        compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(1, 0)).unwrap();
+    }
+
     /// An input interpolated again at its centroid takes the centroid
     /// weights; at a sample or an offset, the center's moved across the quad.
     #[test]

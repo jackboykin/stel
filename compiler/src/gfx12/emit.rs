@@ -369,13 +369,29 @@ impl<'a> Emitter<'a> {
         self.haz.after_salu(Some(dst), 1);
     }
 
+    /// A scalar instruction takes one literal: a second, distinct one goes
+    /// through the scratch sgpr first.
+    fn one_literal(&mut self, a: Src, b: Src) -> Src {
+        match (a.lit(), b.lit()) {
+            (Some(x), Some(y)) if x != y => {
+                self.used_scratch_sgpr = true;
+                let scratch = self.ra.scratch_sgpr;
+                self.emit_s_mov(Sdst::Sgpr(scratch), b);
+                Src::Sgpr(scratch)
+            }
+            _ => b,
+        }
+    }
+
     fn emit_sop2(&mut self, op: u32, dst: Sdst, a: Src, b: Src) {
+        let b = self.one_literal(a, b);
         self.haz.before_alu(&mut self.asm, false, &[a, b]);
         self.asm.sop2(op, dst, a, b);
         self.haz.after_salu(Some(dst), 1);
     }
 
     fn emit_sopc(&mut self, op: u32, a: Src, b: Src) {
+        let b = self.one_literal(a, b);
         self.haz.before_alu(&mut self.asm, false, &[a, b]);
         self.asm.sopc(op, a, b);
         self.haz.after_salu(None, 0);
