@@ -771,23 +771,36 @@ pub(crate) fn multi_planar(f: VkFormat) -> bool {
     stel_vk_defs::format_desc(f).is_some_and(|d| !d.planes.is_empty())
 }
 
+fn features_in(p: &VkFormatProperties, tiling: VkImageTiling) -> VkFormatFeatureFlags {
+    match tiling {
+        VK_IMAGE_TILING_LINEAR => p.linearTilingFeatures,
+        _ => p.optimalTilingFeatures,
+    }
+}
+
+/// The tiling Vulkan names an image of this tiling by.
+fn vk_tiling(t: Tiling) -> VkImageTiling {
+    match t {
+        Tiling::Linear => VK_IMAGE_TILING_LINEAR,
+        Tiling::Swizzle64K2d => VK_IMAGE_TILING_OPTIMAL,
+    }
+}
+
 /// A format's features: radv's for gfx12, cut to what is built, and for
 /// images to the formats `create_image` makes. A multi-planar format has
 /// of `PLANAR_BUILT` what each of its planes' formats has.
 pub(crate) fn format_features(f: VkFormat) -> VkFormatProperties {
     if multi_planar(f) {
         let planes = planes_of(f).unwrap_or_default();
-        let every = |of: fn(&VkFormatProperties) -> VkFormatFeatureFlags| {
+        let planes: Vec<_> = planes.iter().map(|&(p, ..)| format_features(p)).collect();
+        let every = |tiling| {
             let all = if planes.is_empty() { 0 } else { PLANAR_BUILT };
-            planes
-                .iter()
-                .fold(all, |a, &(p, ..)| a & of(&format_features(p)))
+            let built = planes.iter().fold(all, |a, p| a & features_in(p, tiling));
+            built | video_features(f, tiling)
         };
         return VkFormatProperties {
-            linearTilingFeatures: every(|p| p.linearTilingFeatures)
-                | video_features(f, VK_IMAGE_TILING_LINEAR),
-            optimalTilingFeatures: every(|p| p.optimalTilingFeatures)
-                | video_features(f, VK_IMAGE_TILING_OPTIMAL),
+            linearTilingFeatures: every(VK_IMAGE_TILING_LINEAR),
+            optimalTilingFeatures: every(VK_IMAGE_TILING_OPTIMAL),
             bufferFeatures: 0,
         };
     }
@@ -938,20 +951,14 @@ pub(crate) fn image_format_properties(
     usage: VkImageUsageFlags,
     flags: VkImageCreateFlags,
 ) -> Option<VkImageFormatProperties> {
-    let of_tiling = |props: VkFormatProperties| {
-        if tiling == VK_IMAGE_TILING_LINEAR {
-            props.linearTilingFeatures
-        } else {
-            props.optimalTilingFeatures
-        }
-    };
-    let features = of_tiling(format_features(format));
+    let of_tiling = |f| features_in(&format_features(f), tiling);
+    let features = of_tiling(format);
     let planar = multi_planar(format);
     let viewed = match planar && flags & VK_IMAGE_CREATE_EXTENDED_USAGE_BIT != 0 {
         true => planes_of(format)
             .unwrap_or_default()
             .iter()
-            .fold(features, |a, &(p, ..)| a | of_tiling(format_features(p))),
+            .fold(features, |a, &(p, ..)| a | of_tiling(p)),
         false => features,
     };
     let unmet = NEEDS
@@ -1098,13 +1105,9 @@ fn offered() -> impl Iterator<Item = Tiling> {
 fn modifiers_of(f: VkFormat) -> impl Iterator<Item = (Tiling, VkFormatFeatureFlags)> {
     let p = format_features(f);
     let shared = p.linearTilingFeatures != 0;
-    let features = move |t| match t {
-        Tiling::Linear => p.linearTilingFeatures,
-        Tiling::Swizzle64K2d => p.optimalTilingFeatures,
-    };
     offered()
         .filter(move |_| shared)
-        .map(move |t| (t, features(t)))
+        .map(move |t| (t, features_in(&p, vk_tiling(t))))
 }
 
 /// The tiling a requested one means. A drm modifier tiling means the
@@ -1147,15 +1150,12 @@ pub(crate) unsafe fn tiling_of(
             &[]
         }
     };
-    let may = |t: Tiling| match t {
-        Tiling::Linear => usage & VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR == 0,
-        Tiling::Swizzle64K2d => ty != VK_IMAGE_TYPE_1D,
+    let may = |t: Tiling| {
+        let flat = t == Tiling::Linear || ty != VK_IMAGE_TYPE_1D;
+        flat && decode::tilings(usage).contains(&vk_tiling(t))
     };
     let (t, _) = modifiers_of(format).find(|&(t, _)| may(t) && asked.contains(&modifier(t)))?;
-    Some(match t {
-        Tiling::Linear => VK_IMAGE_TILING_LINEAR,
-        Tiling::Swizzle64K2d => VK_IMAGE_TILING_OPTIMAL,
-    })
+    Some(vk_tiling(t))
 }
 
 pub(crate) unsafe extern "system" fn get_image_format_properties2(
@@ -1288,10 +1288,7 @@ pub(crate) unsafe extern "system" fn get_video_format_properties(
         }
         let nv12 = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
         let features = format_features(nv12);
-        let of = |t| match t {
-            VK_IMAGE_TILING_LINEAR => features.linearTilingFeatures,
-            _ => features.optimalTilingFeatures,
-        };
+        let of = |t| features_in(&features, t);
         let tilings: Vec<(VkImageTiling, VkImageUsageFlags)> = decode::tilings(usage)
             .iter()
             .map(|&t| (t, decode::usages(usage, usages(of(t)))))
