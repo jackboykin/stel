@@ -1089,8 +1089,10 @@ pub(crate) fn modifier(t: Tiling) -> u64 {
     }
 }
 
+/// Tiled first: a modifier list is taken in this order.
 fn offered() -> impl Iterator<Item = Tiling> {
-    [Tiling::Linear].into_iter()
+    let tiled = advert::shown(advert::MODIFIER_64K_2D).then_some(Tiling::Swizzle64K2d);
+    tiled.into_iter().chain([Tiling::Linear])
 }
 
 fn modifiers_of(f: VkFormat) -> impl Iterator<Item = (Tiling, VkFormatFeatureFlags)> {
@@ -1193,15 +1195,12 @@ pub(crate) unsafe extern "system" fn get_image_format_properties2(
         if let Err(r) = listed_profiles(i.pNext) {
             return r;
         }
-        get_image_format_properties(
-            h,
-            i.format,
-            i.type_,
-            tiling,
-            i.usage,
-            i.flags,
-            &mut (*out).imageFormatProperties,
-        )
+        let props = &mut (*out).imageFormatProperties;
+        let r = get_image_format_properties(h, i.format, i.type_, tiling, i.usage, i.flags, props);
+        if i.tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT && r == VK_SUCCESS {
+            props.sampleCounts = VK_SAMPLE_COUNT_1_BIT;
+        }
+        r
     }
 }
 
@@ -1516,5 +1515,40 @@ mod tests {
             assert_eq!(p.optimalTilingFeatures & asked, asked, "{}", f.name);
             assert_eq!(p.linearTilingFeatures, 0, "{}", f.name);
         }
+    }
+
+    #[test]
+    fn a_modifier_list_takes_tiled_where_it_may() {
+        let tiled = advert::shown(advert::MODIFIER_64K_2D);
+        let both = [DRM_FORMAT_MOD_LINEAR, AMD_FMT_MOD_GFX12_64K_2D];
+        let take = |list: &[u64], ty, usage, f| {
+            let l = VkImageDrmFormatModifierListCreateInfoEXT {
+                sType: VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT,
+                pNext: core::ptr::null(),
+                drmFormatModifierCount: list.len() as u32,
+                pDrmFormatModifiers: list.as_ptr(),
+            };
+            let drm = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
+            // SAFETY: a chain of one list, as long as it says.
+            unsafe { tiling_of(f, drm, (&raw const l).cast(), ty, usage) }
+        };
+        let (linear, optimal) = (VK_IMAGE_TILING_LINEAR, VK_IMAGE_TILING_OPTIMAL);
+        let (sampled, dpb) = (
+            VK_IMAGE_USAGE_SAMPLED_BIT,
+            VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR,
+        );
+        let (rgba, nv12) = (VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_G8_B8R8_2PLANE_420_UNORM);
+        let best = if tiled { optimal } else { linear };
+        assert_eq!(take(&both, VK_IMAGE_TYPE_2D, sampled, rgba), Some(best));
+        assert_eq!(take(&both, VK_IMAGE_TYPE_1D, sampled, rgba), Some(linear));
+        assert_eq!(take(&both[..1], VK_IMAGE_TYPE_2D, dpb, nv12), None);
+        assert_eq!(
+            take(&both, VK_IMAGE_TYPE_2D, dpb, nv12),
+            tiled.then_some(optimal)
+        );
+        assert_eq!(
+            take(&both, VK_IMAGE_TYPE_2D, sampled, VK_FORMAT_D32_SFLOAT),
+            None
+        );
     }
 }

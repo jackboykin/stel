@@ -92,6 +92,8 @@ const DIVISOR: Status = Proven;
 /// Images with stencil, sampled through either plane.
 pub(crate) const STENCIL_SAMPLED: Status = Proven;
 
+pub(crate) const MODIFIER_64K_2D: Status = Unproven;
+
 pub(crate) const VIDEO: Status = Unproven;
 
 const REST: [Option<Status>; 5] = [
