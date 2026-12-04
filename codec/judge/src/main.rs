@@ -53,6 +53,16 @@ struct Case {
     sums: PathBuf,
 }
 
+impl Case {
+    fn memory(&self) -> u64 {
+        let size = |file: &Path| fs::metadata(file).map_or(0, |file| file.len());
+        match self.suite {
+            Suite::Vectors | Suite::Argon { .. } => 320 * size(&self.stream),
+            Suite::H264 => size(&self.stream) + size(&self.sums),
+        }
+    }
+}
+
 enum Outcome {
     Pass,
     Refused(&'static str),
@@ -154,9 +164,8 @@ fn judge(suite: &str, directory: &Path, list: &Path, strike: bool) -> Result<boo
     let cases = cases(suite, directory)?;
 
     // Streams are judged apart from one another, so every processor takes the
-    // next. A decoder's memory grows with its stream, a megabyte of stream
-    // taking up to a third of a gigabyte, so only so much stream is in flight.
-    const IN_FLIGHT: u64 = 16 << 20;
+    // next, while those in flight take no more memory than this.
+    const IN_FLIGHT: u64 = 5 << 30;
     let next = AtomicUsize::new(0);
     let in_flight = (Mutex::new(0), Condvar::new());
     let outcomes = Mutex::new(BTreeMap::new());
@@ -164,7 +173,7 @@ fn judge(suite: &str, directory: &Path, list: &Path, strike: bool) -> Result<boo
         for _ in 0..thread::available_parallelism().map_or(1, usize::from) {
             scope.spawn(|| {
                 while let Some(case) = cases.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let size = fs::metadata(&case.stream).map_or(0, |stream| stream.len());
+                    let size = case.memory();
                     let Ok(mut held) = in_flight.0.lock() else {
                         return;
                     };
