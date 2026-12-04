@@ -1,0 +1,17 @@
+stage vertex
+entry main
+push 52
+set
+binding 0 SingleSlot 1
+binding 1 SingleSlot 1
+binding 2 SingleSlot 1
+binding 3 SingleSlot 1
+binding 4 SingleSlot 1
+set
+set
+binding 0 CombinedImageSampler 1
+binding 1 CombinedImageSampler 1
+binding 2 CombinedImageSampler 1
+binding 128 CombinedImageSampler 1
+binding 129 CombinedImageSampler 1
+binding 130 CombinedImageSampler 1
