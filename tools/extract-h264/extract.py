@@ -74,6 +74,7 @@ def level_limits(lines):
         prove("A-1", rises, f"a limit falls from level {lower[0]} to {higher[0]}")
         prove("A-1", lower[6] <= higher[6], "MaxVmvR falls")
     prove("A-1", all(0 < limit for level in levels for limit in level[1:8]), "a limit is missing")
+    prove("A-1", all(level[2] <= level[3] for level in levels), "MaxDpbMbs is under MaxFS")
     rows = ", ".join("[" + ", ".join(map(str, level)) + "]" for level in levels)
     return [
         "/// Table A-1: for each level, from the lowest, ten times its level number (9",

@@ -339,6 +339,44 @@ impl SeqParameterSet {
         LEVEL_LIMITS.iter().find(|limits| limits[0] == level)
     }
 
+    pub fn cropped_size(&self) -> (u32, u32) {
+        let (crop_unit_x, crop_unit_y) = self.crop_unit();
+        let crop = self.frame_cropping.unwrap_or(FrameCropping {
+            frame_crop_left_offset: 0,
+            frame_crop_right_offset: 0,
+            frame_crop_top_offset: 0,
+            frame_crop_bottom_offset: 0,
+        });
+        let across = crop
+            .frame_crop_left_offset
+            .saturating_add(crop.frame_crop_right_offset);
+        let down = crop
+            .frame_crop_top_offset
+            .saturating_add(crop.frame_crop_bottom_offset);
+        (
+            (self.pic_width_in_mbs().saturating_mul(16))
+                .saturating_sub(crop_unit_x.saturating_mul(across)),
+            (self.frame_height_in_mbs().saturating_mul(16))
+                .saturating_sub(crop_unit_y.saturating_mul(down)),
+        )
+    }
+
+    pub fn max_dec_frame_buffering(&self) -> u32 {
+        let restriction = self
+            .vui_parameters
+            .as_ref()
+            .and_then(|vui| vui.bitstream_restriction.as_ref());
+        match restriction {
+            Some(restriction) => restriction.max_dec_frame_buffering,
+            None if matches!(self.profile_idc, 44 | 86 | 100 | 110 | 122 | 244)
+                && self.constraint_set_flags[3] =>
+            {
+                0
+            }
+            None => self.max_dpb_frames(),
+        }
+    }
+
     pub fn max_dpb_frames(&self) -> u32 {
         let frame = u64::from(self.pic_width_in_mbs()) * u64::from(self.frame_height_in_mbs());
         let max_dpb_mbs = self.level_limits().map_or(0, |limits| limits[3]);

@@ -278,7 +278,47 @@ fn decoded(pictures: Result<Vec<Picture>, Error>, at: usize) -> Result<Vec<Pictu
     })
 }
 
+fn h264_pictures(stream: &[u8]) -> Result<u64, Error> {
+    let mut pictures = h264::Pictures::new();
+    let mut frame_bytes = [0u64; 17];
+    let mut total = 0;
+    let mut leave = |output: &[h264::Output], frame_bytes: &[u64; 17]| {
+        for output in output {
+            let fields = output.fields.iter().filter(|&&leaves| leaves).count();
+            total += frame_bytes[output.slot] * fields as u64 / 2;
+        }
+    };
+    for unit in h264::nal_units(stream) {
+        let step = pictures.nal_unit(unit?.nal_unit)?;
+        leave(&step.output, &frame_bytes);
+        if let (Some(slot), Some(sps)) = (step.slice, pictures.seq_parameter_set()) {
+            let (width, height) = sps.cropped_size();
+            let (sub_width_c, sub_height_c) = match sps.chroma_format_idc {
+                2 => (2, 1),
+                3 => (1, 1),
+                _ => (2, 2),
+            };
+            let samples = u64::from(width) * u64::from(height)
+                + 2 * u64::from(width / sub_width_c) * u64::from(height / sub_height_c);
+            let deep = sps.bit_depth_luma_minus8.max(sps.bit_depth_chroma_minus8) > 0;
+            frame_bytes[slot] = samples * (1 + u64::from(deep));
+        }
+    }
+    leave(&pictures.end_of_stream()?, &frame_bytes);
+    Ok(total)
+}
+
 fn h264_outcome(stream: &[u8], expected: Option<&[u8]>) -> Outcome {
+    match (h264_pictures(stream), expected) {
+        (Err(Error::Invalid(rule)), _) => return Outcome::Wrong(format!("invalid: {rule}")),
+        (Ok(bytes), Some(expected)) if bytes != expected.len() as u64 => {
+            return Outcome::Wrong(format!(
+                "pictures of {bytes} bytes leave, and the suite's are {}",
+                expected.len()
+            ));
+        }
+        _ => {}
+    }
     let mut decoder = h264::Decoder::new();
     let mut given = 0;
     let mut rest = expected;
@@ -307,7 +347,7 @@ fn h264_outcome(stream: &[u8], expected: Option<&[u8]>) -> Outcome {
             return outcome;
         }
     }
-    if let Err(outcome) = judge(decoder.end_of_stream()) {
+    if let Err(outcome) = decoded(decoder.end_of_stream(), 0).and_then(&mut judge) {
         return outcome;
     }
     if rest.is_some_and(|rest| !rest.is_empty()) {
