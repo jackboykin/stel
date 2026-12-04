@@ -2,11 +2,12 @@ use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::ir::{Bank, BinOp, Function, Inst, Op, Val, ValInfo};
+use crate::ir::{Bank, BinOp, BlockId, Function, Inst, Op, Val, ValInfo};
 
 pub fn optimize(func: &mut Function) {
     fold_constants_and_offsets(func);
     dce(func);
+    sink_loads(func);
     hoist_loads(func);
     sink_stores(func);
     widen_buffer_ops(func);
@@ -287,6 +288,168 @@ fn widen_buffer_ops(func: &mut Function) {
             }));
         }
         func.blocks[bi].insts = out;
+    }
+}
+
+const UNREACHED: usize = usize::MAX;
+
+fn meet(idom: &[usize], num: &[usize], mut a: usize, mut b: usize) -> usize {
+    while a != b {
+        while num[a] < num[b] {
+            a = idom[a];
+        }
+        while num[b] < num[a] {
+            b = idom[b];
+        }
+    }
+    a
+}
+
+fn dominators(succs: &[Vec<BlockId>], preds: &[Vec<usize>]) -> (Vec<usize>, Vec<usize>) {
+    let n = succs.len();
+    let mut order = Vec::with_capacity(n);
+    let mut num = vec![UNREACHED; n];
+    let mut seen = vec![false; n];
+    let mut stack = vec![(0, 0)];
+    seen[0] = true;
+    while let Some((b, k)) = stack.last_mut() {
+        if let Some(s) = succs[*b].get(*k) {
+            *k += 1;
+            if !core::mem::replace(&mut seen[s.0], true) {
+                stack.push((s.0, 0));
+            }
+        } else {
+            num[*b] = order.len();
+            order.push(*b);
+            stack.pop();
+        }
+    }
+    let mut idom = vec![UNREACHED; n];
+    idom[0] = 0;
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &b in order.iter().rev().skip(1) {
+            let known = preds[b].iter().filter(|&&p| idom[p] != UNREACHED);
+            let new = known
+                .copied()
+                .reduce(|a, p| meet(&idom, &num, a, p))
+                .unwrap_or(UNREACHED);
+            changed |= idom[b] != new;
+            idom[b] = new;
+        }
+    }
+    (idom, num)
+}
+
+fn looped(succs: &[Vec<BlockId>], preds: &[Vec<usize>], idom: &[usize]) -> Vec<bool> {
+    let n = succs.len();
+    let dominates = |head: usize, mut b: usize| {
+        while b != head && b != 0 {
+            b = idom[b];
+        }
+        b == head
+    };
+    let mut looped = vec![false; n];
+    for latch in (0..n).filter(|&b| idom[b] != UNREACHED) {
+        for head in &succs[latch] {
+            if !dominates(head.0, latch) {
+                continue;
+            }
+            looped[head.0] = true;
+            let mut work = vec![latch];
+            while let Some(b) = work.pop() {
+                if b != head.0 && !core::mem::replace(&mut looped[b], true) {
+                    work.extend(&preds[b]);
+                }
+            }
+        }
+    }
+    looped
+}
+
+/// A load left where the program starts holds its registers across
+/// everything before its use.
+fn sink_loads(func: &mut Function) {
+    let n = func.values.len();
+    let succs: Vec<_> = func.blocks.iter().map(|b| b.term.succs()).collect();
+    let mut preds = vec![Vec::new(); succs.len()];
+    for (b, to) in succs.iter().enumerate() {
+        for s in to {
+            preds[s.0].push(b);
+        }
+    }
+    let (idom, num) = dominators(&succs, &preds);
+    let looped = looped(&succs, &preds, &idom);
+    let mut home = vec![UNREACHED; n];
+    for (b, blk) in func.blocks.iter().enumerate() {
+        for inst in &blk.insts {
+            let constant = matches!(
+                inst.op,
+                Op::SLoad {
+                    coherent: false,
+                    ..
+                }
+            );
+            if let (Some(d), true) = (inst.dst, constant && idom[b] != UNREACHED) {
+                home[d.0 as usize] = b;
+            }
+        }
+    }
+    let mut near = vec![UNREACHED; n];
+    let mut first = vec![UNREACHED; n];
+    let mut used = |v: Val, b: usize| {
+        let v = v.0 as usize;
+        if home[v] == UNREACHED {
+            return;
+        }
+        near[v] = match (near[v], idom[b]) {
+            (_, UNREACHED) => home[v],
+            (UNREACHED, _) => b,
+            (a, _) => meet(&idom, &num, a, b),
+        };
+        first[v] = first[v].min(b);
+    };
+    for (b, blk) in func.blocks.iter().enumerate() {
+        for phi in &blk.phis {
+            for &(pred, v) in &phi.incoming {
+                used(v, pred.0);
+            }
+        }
+        for inst in &blk.insts {
+            inst.op.visit_uses(|v| used(v, b));
+        }
+        blk.term.visit_uses(|v| used(v, b));
+    }
+    for v in 0..n {
+        let (home, mut to) = (home[v], near[v]);
+        if to == UNREACHED {
+            near[v] = home;
+            continue;
+        }
+        while to != home && (looped[to] || !(home..=first[v]).contains(&to)) {
+            to = if to == 0 { home } else { idom[to] };
+        }
+        near[v] = to;
+    }
+    let sinks = |inst: &Inst| {
+        inst.dst
+            .is_some_and(|d| near[d.0 as usize] != home[d.0 as usize])
+    };
+    let mut sunk = Vec::new();
+    for blk in &mut func.blocks {
+        sunk.extend(blk.insts.extract_if(.., |inst| sinks(inst)));
+    }
+    for load in sunk {
+        let Some(dst) = load.dst else { continue };
+        let insts = &mut func.blocks[near[dst.0 as usize]].insts;
+        let reads = |inst: &Inst| {
+            let mut reads = false;
+            inst.op.visit_uses(|u| reads |= u == dst);
+            reads
+        };
+        let at = insts.iter().position(reads).unwrap_or(insts.len());
+        insts.insert(at, load);
     }
 }
 

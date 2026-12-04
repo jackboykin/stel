@@ -1373,4 +1373,49 @@ mod tests {
             "missing s_wait_alu depctr_sa_sdst(0) between s_mul_i32 and v_cmp:\n{dis}"
         );
     }
+
+    #[test]
+    fn a_load_sinks_to_its_use_but_not_into_a_loop() {
+        let mut func = ir::Function::new(0, 0, 1);
+        let [b0, b1, b2] = [(); 3].map(|()| func.new_block());
+        let base = ir::Op::UserSgpr { idx: 0, width: 2 };
+        let base = func.emit(b0, ir::ValInfo::S2, base);
+        let mut load = |offset| {
+            let op = ir::Op::SLoad {
+                base,
+                offset,
+                width: 4,
+                coherent: false,
+            };
+            func.emit(b0, ir::ValInfo::S4, op)
+        };
+        let (looped, after) = (load(0), load(16));
+        for (blk, rsrc) in [(b1, looped), (b2, after)] {
+            let data = func.emit(blk, ir::ValInfo::V1, ir::Op::Const(0));
+            let store = ir::Op::BufferStore {
+                rsrc,
+                voff: None,
+                data,
+                offset: 0,
+                width: 1,
+                coherent: false,
+            };
+            func.emit_void(blk, store);
+        }
+        func.blocks[b0.0].term = ir::Term::Branch(b1);
+        func.blocks[b1.0].term = ir::Term::CondBranchExecZ {
+            if_zero: b2,
+            if_nonzero: b1,
+        };
+        opt::optimize(&mut func);
+        let loads = |b: ir::BlockId| {
+            let dsts = func.blocks[b.0].insts.iter();
+            let loads = dsts.filter(|i| matches!(i.op, ir::Op::SLoad { .. }));
+            loads.filter_map(|i| i.dst).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            [loads(b0), loads(b1), loads(b2)],
+            [vec![looped], vec![], vec![after]]
+        );
+    }
 }
