@@ -27,6 +27,31 @@ impl<'a> Rbsp<'a> {
         self.bits.f(n)
     }
 
+    pub(super) fn flag(&mut self) -> Result<bool, Error> {
+        Ok(self.u(1)? != 0)
+    }
+
+    pub(super) fn ue(&mut self) -> Result<u32, Error> {
+        let mut leading_zero_bits = 0;
+        while !self.flag()? {
+            leading_zero_bits += 1;
+        }
+        if leading_zero_bits > 31 {
+            return Err(Error::Invalid("9.1: an Exp-Golomb code past 2^32 - 2"));
+        }
+        Ok((1 << leading_zero_bits) - 1 + self.u(leading_zero_bits)?)
+    }
+
+    pub(super) fn se(&mut self) -> Result<i32, Error> {
+        let code_num = self.ue()?;
+        let magnitude = code_num.div_ceil(2) as i32;
+        Ok(if code_num % 2 == 1 {
+            magnitude
+        } else {
+            -magnitude
+        })
+    }
+
     pub(super) fn more_rbsp_data(&self) -> bool {
         self.bits.position() < self.stop
     }
@@ -47,6 +72,30 @@ impl<'a> Rbsp<'a> {
 #[cfg(test)]
 mod tests {
     use super::Rbsp;
+
+    #[test]
+    fn exp_golomb_codes_by_table_9_2() {
+        let mut rbsp = Rbsp::new(&[
+            0b1010_0110,
+            0b0100_0010,
+            0b1001_1000,
+            0b1110_0010,
+            0b0010_0000,
+        ])
+        .unwrap();
+        for code_num in 0..8 {
+            assert_eq!(rbsp.ue(), Ok(code_num));
+        }
+        assert!(!rbsp.more_rbsp_data());
+        assert_eq!(rbsp.rbsp_trailing_bits(), Ok(()));
+        assert!(rbsp.flag().is_err());
+
+        let mut rbsp = Rbsp::new(&[0b1010_0110, 0b0100_0010, 0b1100_0000]).unwrap();
+        for value in [0, 1, -1, 2, -2] {
+            assert_eq!(rbsp.se(), Ok(value));
+        }
+        assert_eq!(rbsp.rbsp_trailing_bits(), Ok(()));
+    }
 
     #[test]
     fn trailing_bits_end_the_payload() {
