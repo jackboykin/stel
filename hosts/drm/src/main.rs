@@ -18,6 +18,8 @@
 //!   `stel-drm video`   - video jobs one at a time and back to back from two opens,
 //!                        waits and sync files on their points, a queue ended with
 //!                        jobs waiting, and a process killed with jobs on the ring
+//!   `stel-drm decode <stream.h264>...` - h.264 streams decoded on the card, every
+//!                        picture judged by the cpu's (`stel_codec_card`)
 
 use std::io::Read;
 use std::mem::zeroed;
@@ -26,8 +28,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::ptr::{null_mut, read_volatile, write_volatile};
-use std::thread;
 use std::time::{Duration, Instant};
+use std::{fs, ptr, thread};
 
 use stel_core::iface::{
     Blocks, Engine, IndirectBuffer, Interface, MAX_QUEUES, MemType, Memory, Queue,
@@ -62,6 +64,24 @@ fn write_dwords(dst: *mut u8, offset: usize, dwords: &[u32]) {
         // SAFETY: caller ensures `offset + i * 4` is within the mapped BO.
         unsafe { write_volatile(dst.add(offset + i * 4).cast::<u32>(), w) };
     }
+}
+
+fn write_memory(mem: &Memory, at: usize, bytes: &[u8]) {
+    assert!(
+        at + bytes.len() <= mem.bytes as usize,
+        "a write past its memory"
+    );
+    // SAFETY: `mem` is live and its cpu view spans `mem.bytes`, as checked.
+    unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), mem.cpu.add(at), bytes.len()) };
+}
+
+fn read_memory(mem: &Memory, at: usize, out: &mut [u8]) {
+    assert!(
+        at + out.len() <= mem.bytes as usize,
+        "a read past its memory"
+    );
+    // SAFETY: as in `write_memory`.
+    unsafe { ptr::copy_nonoverlapping(mem.cpu.add(at), out.as_mut_ptr(), out.len()) };
 }
 
 fn read_dwords(src: *const u8, offset: usize, count: usize) -> Vec<u32> {
@@ -1430,6 +1450,21 @@ fn stage_video_spin() -> Result<(), String> {
     }
 }
 
+fn stage_decode(paths: &[String]) -> Result<(), String> {
+    let mut card = DrmCard::open().map_err(|e| format!("open: {e}"))?;
+    let streams = paths.iter().map(|path| {
+        let path = Path::new(path);
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()));
+        (name.into_owned(), bytes)
+    });
+    let copies = stel_codec_card::Copies {
+        write: write_memory,
+        read: read_memory,
+    };
+    stel_codec_card::streams(&mut card, copies, streams, 3)
+}
+
 /// Flips, half to each of two painted surfaces.
 const FLIPS: usize = 120;
 const XR24: u32 = u32::from_le_bytes(*b"XR24");
@@ -2035,9 +2070,11 @@ fn main() -> ExitCode {
         }
         Some("video") => stage_video(),
         Some("video-spin") => stage_video_spin(),
+        Some("decode") => stage_decode(args.get(2..).unwrap_or_default()),
         _ => {
             eprintln!(
-                "usage: stel-drm <open|hostile|unplug [pci]|fault|hang|flip [seconds]|video>"
+                "usage: stel-drm <open|hostile|unplug [pci]|fault|hang|flip [seconds]|video|\
+                 decode stream.h264...>"
             );
             return ExitCode::FAILURE;
         }

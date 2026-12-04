@@ -8,6 +8,7 @@ license.workspace = true
 crate-type = ["rlib", "cdylib"]
 
 [dependencies]
+stel-codec-card = { path = "../../codec/card" }
 stel-core = { path = "../../core" }
 stel-vk = { path = "../../vk" }
 

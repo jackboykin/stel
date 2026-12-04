@@ -58,6 +58,7 @@ dependencies = [
 name = "stel-drm"
 version = "0.1.0"
 dependencies = [
+ "stel-codec-card",
  "stel-core",
  "stel-vk",
 ]

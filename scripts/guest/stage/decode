@@ -1,0 +1,8 @@
+# STEL_H264_VECTORS: nix build .#h264-vectors, given through GUEST_ENV.
+with-stel sh -c '
+  vectors=${STEL_H264_VECTORS:?no STEL_H264_VECTORS in GUEST_ENV}
+  /bin/stel-drm decode "$vectors"/HCHP3_HHI_A.h264 "$vectors"/HPCV_BRCM_A.h264 > /dev/null &
+  sleep 1
+  kill -9 $!
+  wait $!
+  /bin/stel-drm decode "$vectors"/*.h264'
