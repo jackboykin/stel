@@ -20,7 +20,7 @@ use super::vk_defs::{
     VK_FORMAT_S8_UINT, VK_IMAGE_ASPECT_MEMORY_PLANE_1_BIT_EXT,
     VK_IMAGE_ASPECT_MEMORY_PLANE_2_BIT_EXT, VK_IMAGE_ASPECT_PLANE_1_BIT,
     VK_IMAGE_ASPECT_PLANE_2_BIT, VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_TILING_LINEAR,
-    VK_IMAGE_TYPE_1D, VK_IMAGE_TYPE_2D, VK_INCOMPLETE,
+    VK_IMAGE_TYPE_1D, VK_IMAGE_TYPE_2D, VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR, VK_INCOMPLETE,
     VK_STRUCTURE_TYPE_BIND_IMAGE_MEMORY_SWAPCHAIN_INFO_KHR,
     VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
     VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS,
@@ -398,20 +398,37 @@ pub(crate) fn image(info: &VkImageCreateInfo) -> Result<Image, VkResult> {
     let stencil = c.is_some_and(|c| c.stencil);
     let mut planes = Vec::with_capacity(formats.len());
     let mut bytes = 0;
+    let surface = |pf: &Format, width: u32, height: u32| Surface {
+        tiling,
+        dim,
+        bpe: pf.bytes,
+        samples: info.samples,
+        width: width.div_ceil(pf.block.0),
+        height: height.div_ceil(pf.block.1),
+        layers,
+        levels: info.mipLevels,
+    };
+    let mut sized = Vec::with_capacity(formats.len());
     for (vk_format, [dx, dy]) in formats {
         let pf = format(vk_format).ok_or(VK_ERROR_FORMAT_NOT_SUPPORTED)?;
         let (width, height) = (width.div_ceil(dx), height.div_ceil(dy));
-        let layout = layout(Surface {
-            tiling,
-            dim,
-            bpe: pf.bytes,
-            samples: info.samples,
-            width: width.div_ceil(pf.block.0),
-            height: height.div_ceil(pf.block.1),
-            layers,
-            levels: info.mipLevels,
-        })
-        .ok_or(VK_ERROR_FORMAT_NOT_SUPPORTED)?;
+        let layout = layout(surface(&pf, width, height)).ok_or(VK_ERROR_FORMAT_NOT_SUPPORTED)?;
+        sized.push((vk_format, pf, width, height, layout));
+    }
+    // The block reads a reference's chroma at its luma's pitch, so both
+    // planes take the wider one.
+    if info.usage & VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR != 0 {
+        let pitch = |l: &Layout| l.levels[0].pitch * l.surface.bpe;
+        let wide = sized.iter().map(|s| pitch(&s.4)).max().unwrap_or(0);
+        for (_, pf, _, height, l) in &mut sized {
+            let elements = wide / pf.bytes * pf.block.0;
+            *l = layout(surface(pf, elements, *height)).ok_or(VK_ERROR_FORMAT_NOT_SUPPORTED)?;
+            if pitch(l) != wide {
+                return Err(VK_ERROR_FORMAT_NOT_SUPPORTED);
+            }
+        }
+    }
+    for (vk_format, pf, width, height, layout) in sized {
         let at = u64::next_multiple_of(bytes, layout.align);
         bytes = at + layout.bytes;
         planes.push(Plane {

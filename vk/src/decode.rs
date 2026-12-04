@@ -23,7 +23,6 @@ use super::vk_defs::{
     VK_STD_VULKAN_VIDEO_CODEC_H264_DECODE_SPEC_VERSION, VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
     VK_VIDEO_CAPABILITY_SEPARATE_REFERENCE_IMAGES_BIT_KHR, VK_VIDEO_CHROMA_SUBSAMPLING_420_BIT_KHR,
     VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR, VK_VIDEO_COMPONENT_BIT_DEPTH_8_BIT_KHR,
-    VK_VIDEO_DECODE_CAPABILITY_DPB_AND_OUTPUT_COINCIDE_BIT_KHR,
     VK_VIDEO_DECODE_CAPABILITY_DPB_AND_OUTPUT_DISTINCT_BIT_KHR,
     VK_VIDEO_DECODE_H264_PICTURE_LAYOUT_INTERLACED_INTERLEAVED_LINES_BIT_KHR,
     VK_VIDEO_DECODE_H264_PICTURE_LAYOUT_PROGRESSIVE_KHR, VkExtensionProperties, VkExtent2D,
@@ -89,8 +88,15 @@ pub(crate) const CAPABILITIES: VkVideoCapabilityFlagsKHR =
 /// Distinct only: a reference is laid out for the block alone, and the block
 /// writes the output and the reference in one pass.
 pub(crate) const DECODE_CAPABILITIES: VkVideoDecodeCapabilityFlagsKHR =
-    VK_VIDEO_DECODE_CAPABILITY_DPB_AND_OUTPUT_COINCIDE_BIT_KHR
-        | VK_VIDEO_DECODE_CAPABILITY_DPB_AND_OUTPUT_DISTINCT_BIT_KHR;
+    VK_VIDEO_DECODE_CAPABILITY_DPB_AND_OUTPUT_DISTINCT_BIT_KHR;
+
+pub(crate) fn usages(usage: VkImageUsageFlags, offered: VkImageUsageFlags) -> VkImageUsageFlags {
+    if usage & VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR != 0 {
+        VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR
+    } else {
+        offered
+    }
+}
 
 pub(crate) fn std_header() -> VkExtensionProperties {
     let mut name = [0; 256];
@@ -865,8 +871,8 @@ mod tests {
         };
         let l = reference_layout(extent).unwrap();
         assert_eq!(l.swizzle, ADDR3_64KB_2D);
-        assert_eq!((l.luma.offset, l.luma.pitch, l.luma.rows), (0, 1280, 768));
+        assert_eq!((l.luma.offset, l.luma.pitch, l.luma.rows), (0, 1536, 768));
         assert_eq!((l.chroma.pitch, l.chroma.rows), (1536, 384));
-        assert_eq!(l.chroma.offset, 1280 * 768);
+        assert_eq!(l.chroma.offset, 1536 * 768);
     }
 }

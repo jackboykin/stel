@@ -1262,7 +1262,7 @@ pub(crate) unsafe extern "system" fn get_video_format_properties(
         };
         let tilings: Vec<(VkImageTiling, VkImageUsageFlags)> = decode::tilings(usage)
             .iter()
-            .map(|&t| (t, usages(of(t))))
+            .map(|&t| (t, decode::usages(usage, usages(of(t)))))
             .filter(|&(_, offered)| usage & !offered == 0)
             .collect();
         if tilings.is_empty() {
