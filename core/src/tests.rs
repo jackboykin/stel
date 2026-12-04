@@ -1169,12 +1169,20 @@ fn video_jobs_wait_their_turn() {
     assert_eq!(a.submitted(), 3);
 
     let p = dev.platform().clone();
+    let mut irq = dev.irq_handler().unwrap();
     let mut done = Vec::new();
     while dev.pump_video().unwrap() {
         p.run_gpu();
-        done.push((a.completed(&p), b.completed(&p)));
+        let traps = unread(&dev, &mut irq)
+            .iter()
+            .filter(|e| e.is_video_trap())
+            .count();
+        done.push((a.completed(&p), b.completed(&p), traps));
     }
-    assert_eq!(done, [(1, 0), (1, 1), (2, 1), (3, 1), (3, 2)]);
+    assert_eq!(
+        done,
+        [(1, 0, 1), (1, 1, 1), (2, 1, 1), (3, 1, 1), (3, 2, 1)]
+    );
 
     assert_eq!(dev.submit_video(&space, &mut a, &[]).unwrap(), 4);
     assert_eq!(dev.submit_video(&space, &mut b, &[]).unwrap(), 3);

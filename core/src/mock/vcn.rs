@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 
 use super::super::gmc::mmhub_v4_1_0_regs as mh;
+use super::super::ih::v7_0_regs::{SOC21_IH_CLIENTID_VCN, VCN_5_0__SRCID__UVD_ENC_GENERAL_PURPOSE};
 use super::super::nbif::v6_3_1_regs as nbif;
 use super::super::platform::field_get;
 use super::super::psp::gfx_if_defs::{GFX_FW_TYPE_VCN, GFX_FW_TYPE_VCN0_RAM};
@@ -240,7 +241,12 @@ impl OracleState {
                 self.vcn.left_reaching |=
                     self.vcn.walks != 0 || base.iter().any(|&r| self.reg(r) != 0);
             }
-            vcn::VCN_ENC_CMD_TRAP => self.ih_raise(0x10, 119, 0, [0, 0]),
+            vcn::VCN_ENC_CMD_TRAP => self.ih_raise(
+                SOC21_IH_CLIENTID_VCN,
+                VCN_5_0__SRCID__UVD_ENC_GENERAL_PURPOSE,
+                0,
+                [0, 0],
+            ),
             vcn::VCN_ENC_CMD_FENCE => {
                 let at = (u64::from(a) | u64::from(b) << 32).wrapping_sub(MOCK_MC_BASE);
                 if at.saturating_add(4) > self.vram.len() as u64 {

@@ -6,6 +6,7 @@
 //! - `drivers/gpu/drm/amd/include/asic_reg/oss/osssys_7_0_0_sh_mask.h`
 //! - `drivers/gpu/drm/amd/include/soc15_ih_clientid.h`
 //! - `drivers/gpu/drm/amd/include/ivsrcid/gfx/irqsrcs_gfx_12_0_0.h`
+//! - `drivers/gpu/drm/amd/include/ivsrcid/vcn/irqsrcs_vcn_5_0.h`
 //!
 //! Upstream's copyright and license notice is in `NOTICE`.
 
@@ -43,7 +44,10 @@ pub(crate) const SOC15_IH_CLIENTID_DCE: u8 = 0x04;
 pub(crate) const SOC21_IH_CLIENTID_GFX: u8 = 0x0a;
 #[cfg(any(test, feature = "mock"))]
 pub(crate) const SOC21_IH_CLIENTID_GRBM_CP: u8 = 0x14;
+pub(crate) const SOC21_IH_CLIENTID_VCN: u8 = 0x10;
 
 pub(crate) const GFX_12_0_0__SRCID__UTCL2_FAULT: u8 = 0x00;
 #[cfg(any(test, feature = "mock"))]
 pub(crate) const GFX_12_0_0__SRCID__CP_EOP_INTERRUPT: u8 = 0xb5;
+
+pub(crate) const VCN_5_0__SRCID__UVD_ENC_GENERAL_PURPOSE: u8 = 0x77;

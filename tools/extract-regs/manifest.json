@@ -1409,7 +1409,8 @@
           "names": [
             "SOC15_IH_CLIENTID_DCE",
             "SOC21_IH_CLIENTID_GFX",
-            "SOC21_IH_CLIENTID_GRBM_CP"
+            "SOC21_IH_CLIENTID_GRBM_CP",
+            "SOC21_IH_CLIENTID_VCN"
           ]
         },
         {
@@ -1418,6 +1419,13 @@
           "names": [
             "GFX_12_0_0__SRCID__UTCL2_FAULT",
             "GFX_12_0_0__SRCID__CP_EOP_INTERRUPT"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/include/ivsrcid/vcn/irqsrcs_vcn_5_0.h",
+          "type": "u8",
+          "names": [
+            "VCN_5_0__SRCID__UVD_ENC_GENERAL_PURPOSE"
           ]
         }
       ],

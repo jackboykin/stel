@@ -15,6 +15,7 @@ use super::v7_0_regs::{
     IH_RB_CNTL_WPTR_WRITEBACK_ENABLE, IH_RB_RPTR, IH_RB_WPTR, IH_RB_WPTR_ADDR_HI,
     IH_RB_WPTR_ADDR_LO, IH_RB_WPTR_RB_OVERFLOW, IH_STORM_CLIENT_LIST_CNTL,
     IH_STORM_CLIENT_LIST_CNTL_CLIENT18_IS_STORM_CLIENT, SOC21_IH_CLIENTID_GFX,
+    SOC21_IH_CLIENTID_VCN, VCN_5_0__SRCID__UVD_ENC_GENERAL_PURPOSE,
 };
 
 /// 4 KiB IH ring holds 128 32-byte IV entries (`RB_SIZE = log2(4096/4) = 10`).
@@ -50,6 +51,11 @@ pub struct IrqEvent {
 impl IrqEvent {
     pub const fn is_gfx_vm_fault(&self) -> bool {
         self.client_id == SOC21_IH_CLIENTID_GFX && self.src_id == GFX_12_0_0__SRCID__UTCL2_FAULT
+    }
+
+    pub const fn is_video_trap(&self) -> bool {
+        self.client_id == SOC21_IH_CLIENTID_VCN
+            && self.src_id == VCN_5_0__SRCID__UVD_ENC_GENERAL_PURPOSE
     }
 
     /// Bits 12 to 43 of the address are the first source data word, 44 to 47
