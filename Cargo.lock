@@ -97,6 +97,7 @@ dependencies = [
 name = "stel-vk"
 version = "0.1.0"
 dependencies = [
+ "stel-codec",
  "stel-compiler",
  "stel-core",
  "stel-vk-defs",

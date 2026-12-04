@@ -1,4 +1,4 @@
-use stel_codec::h264::{self, Marking, PicOrderCntType, Pictures, Stored};
+use stel_codec::h264::{self, Marking, Pictures, Stored};
 use stel_codec::{Error, Picture, Plane};
 use stel_core::iface::{Blocks, Engine, IndirectBuffer, Interface, MemType, Memory, Queue};
 use stel_vk::video::{self, Buffers, Layout, Session, h264 as card_h264};
@@ -130,8 +130,7 @@ impl Room {
 struct Pending {
     sps: card_h264::Sps,
     pps: card_h264::Pps,
-    scaling_4x4: [[u8; 16]; 6],
-    scaling_8x8: [[u8; 64]; 2],
+    scaling: card_h264::Scaling,
     frame_num: u32,
     order_cnt: [i32; 2],
     slot: usize,
@@ -292,56 +291,6 @@ fn begin(pictures: &Pictures, slice: &h264::Slice) -> Result<Pending, String> {
         (Some(sps), Some(pps)) => (sps, pps),
         _ => return Err("a slice before its parameter sets".into()),
     };
-    let (pic_order_cnt_type, log2_max_pic_order_cnt_lsb_minus4, delta_pic_order_always_zero_flag) =
-        match &sps.pic_order_cnt_type {
-            PicOrderCntType::Type0 {
-                log2_max_pic_order_cnt_lsb_minus4,
-            } => (0, *log2_max_pic_order_cnt_lsb_minus4, false),
-            PicOrderCntType::Type1 {
-                delta_pic_order_always_zero_flag,
-                ..
-            } => (1, 0, *delta_pic_order_always_zero_flag),
-            PicOrderCntType::Type2 => (2, 0, false),
-        };
-    let card_sps = card_h264::Sps {
-        profile_idc: sps.profile_idc,
-        level_idc: sps.level_idc,
-        chroma_format_idc: sps.chroma_format_idc,
-        bit_depth_luma_minus8: sps.bit_depth_luma_minus8,
-        bit_depth_chroma_minus8: sps.bit_depth_chroma_minus8,
-        log2_max_frame_num_minus4: sps.log2_max_frame_num_minus4,
-        pic_order_cnt_type,
-        log2_max_pic_order_cnt_lsb_minus4,
-        max_num_ref_frames: sps.max_num_ref_frames as u8,
-        pic_width_in_mbs_minus1: sps.pic_width_in_mbs_minus1,
-        pic_height_in_map_units_minus1: sps.pic_height_in_map_units_minus1,
-        direct_8x8_inference_flag: sps.direct_8x8_inference_flag,
-        mb_adaptive_frame_field_flag: sps.mb_adaptive_frame_field_flag,
-        frame_mbs_only_flag: sps.frame_mbs_only_flag,
-        delta_pic_order_always_zero_flag,
-        gaps_in_frame_num_value_allowed_flag: sps.gaps_in_frame_num_value_allowed_flag,
-    };
-    let card_pps = card_h264::Pps {
-        entropy_coding_mode_flag: pps.entropy_coding_mode_flag,
-        bottom_field_pic_order_in_frame_present_flag: pps
-            .bottom_field_pic_order_in_frame_present_flag,
-        num_ref_idx_l0_default_active_minus1: pps.num_ref_idx_l0_default_active_minus1,
-        num_ref_idx_l1_default_active_minus1: pps.num_ref_idx_l1_default_active_minus1,
-        weighted_pred_flag: pps.weighted_pred_flag,
-        weighted_bipred_idc: pps.weighted_bipred_idc,
-        pic_init_qp_minus26: pps.pic_init_qp_minus26,
-        pic_init_qs_minus26: pps.pic_init_qs_minus26,
-        chroma_qp_index_offset: pps.chroma_qp_index_offset,
-        deblocking_filter_control_present_flag: pps.deblocking_filter_control_present_flag,
-        constrained_intra_pred_flag: pps.constrained_intra_pred_flag,
-        redundant_pic_cnt_present_flag: pps.redundant_pic_cnt_present_flag,
-        transform_8x8_mode_flag: pps.transform_8x8_mode_flag,
-        second_chroma_qp_index_offset: pps.second_chroma_qp_index_offset,
-    };
-    let (lists_4x4, lists_8x8) = h264::scaling_lists(
-        sps.seq_scaling_matrix.as_ref(),
-        pps.pic_scaling_matrix.as_ref(),
-    );
     let refs = pictures
         .frame_buffers()
         .iter()
@@ -364,13 +313,12 @@ fn begin(pictures: &Pictures, slice: &h264::Slice) -> Result<Pending, String> {
             })
         });
     Ok(Pending {
-        sps: card_sps,
-        pps: card_pps,
-        scaling_4x4: lists_4x4.map(|l| h264::raster_4x4(&l)),
-        scaling_8x8: [
-            h264::raster_8x8(&lists_8x8[0]),
-            h264::raster_8x8(&lists_8x8[1]),
-        ],
+        sps: sps.into(),
+        pps: pps.into(),
+        scaling: card_h264::Scaling::of(
+            sps.seq_scaling_matrix.as_ref(),
+            pps.pic_scaling_matrix.as_ref(),
+        ),
         frame_num: slice.header.frame_num.into(),
         order_cnt: slice.field_order_cnt,
         slot: slice.slot,
@@ -405,8 +353,7 @@ fn finish(
     let picture = card_h264::Picture {
         sps: &p.sps,
         pps: &p.pps,
-        scaling_4x4: &p.scaling_4x4,
-        scaling_8x8: &p.scaling_8x8,
+        scaling: &p.scaling,
         frame_num: p.frame_num,
         order_cnt: p.order_cnt,
         slot: p.slot as u8,

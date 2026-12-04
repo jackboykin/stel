@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 stel-compiler = { path = "../compiler" }
+stel-codec = { path = "../codec" }
 stel-core = { path = "../core" }
 stel-vk-defs = { path = "defs" }
 

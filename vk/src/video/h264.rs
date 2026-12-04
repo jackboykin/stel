@@ -1,6 +1,11 @@
+use stel_codec::h264::{
+    PicOrderCntType, PicParameterSet, ScalingMatrix, SeqParameterSet, raster_4x4, raster_8x8,
+    scaling_lists,
+};
+
 use super::{Buffers, Layout, Package, Session, put, vcn_defs as vcn};
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Sps {
     pub profile_idc: u8,
     pub level_idc: u8,
@@ -31,7 +36,44 @@ impl Sps {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+impl From<&SeqParameterSet> for Sps {
+    fn from(sps: &SeqParameterSet) -> Self {
+        let (
+            pic_order_cnt_type,
+            log2_max_pic_order_cnt_lsb_minus4,
+            delta_pic_order_always_zero_flag,
+        ) = match sps.pic_order_cnt_type {
+            PicOrderCntType::Type0 {
+                log2_max_pic_order_cnt_lsb_minus4,
+            } => (0, log2_max_pic_order_cnt_lsb_minus4, false),
+            PicOrderCntType::Type1 {
+                delta_pic_order_always_zero_flag,
+                ..
+            } => (1, 0, delta_pic_order_always_zero_flag),
+            PicOrderCntType::Type2 => (2, 0, false),
+        };
+        Sps {
+            profile_idc: sps.profile_idc,
+            level_idc: sps.level_idc,
+            chroma_format_idc: sps.chroma_format_idc,
+            bit_depth_luma_minus8: sps.bit_depth_luma_minus8,
+            bit_depth_chroma_minus8: sps.bit_depth_chroma_minus8,
+            log2_max_frame_num_minus4: sps.log2_max_frame_num_minus4,
+            pic_order_cnt_type,
+            log2_max_pic_order_cnt_lsb_minus4,
+            max_num_ref_frames: sps.max_num_ref_frames as u8,
+            pic_width_in_mbs_minus1: sps.pic_width_in_mbs_minus1,
+            pic_height_in_map_units_minus1: sps.pic_height_in_map_units_minus1,
+            direct_8x8_inference_flag: sps.direct_8x8_inference_flag,
+            mb_adaptive_frame_field_flag: sps.mb_adaptive_frame_field_flag,
+            frame_mbs_only_flag: sps.frame_mbs_only_flag,
+            delta_pic_order_always_zero_flag,
+            gaps_in_frame_num_value_allowed_flag: sps.gaps_in_frame_num_value_allowed_flag,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Pps {
     pub entropy_coding_mode_flag: bool,
     pub bottom_field_pic_order_in_frame_present_flag: bool,
@@ -49,7 +91,45 @@ pub struct Pps {
     pub second_chroma_qp_index_offset: i8,
 }
 
-#[derive(Clone, Copy, Debug)]
+impl From<&PicParameterSet> for Pps {
+    fn from(pps: &PicParameterSet) -> Self {
+        Pps {
+            entropy_coding_mode_flag: pps.entropy_coding_mode_flag,
+            bottom_field_pic_order_in_frame_present_flag: pps
+                .bottom_field_pic_order_in_frame_present_flag,
+            num_ref_idx_l0_default_active_minus1: pps.num_ref_idx_l0_default_active_minus1,
+            num_ref_idx_l1_default_active_minus1: pps.num_ref_idx_l1_default_active_minus1,
+            weighted_pred_flag: pps.weighted_pred_flag,
+            weighted_bipred_idc: pps.weighted_bipred_idc,
+            pic_init_qp_minus26: pps.pic_init_qp_minus26,
+            pic_init_qs_minus26: pps.pic_init_qs_minus26,
+            chroma_qp_index_offset: pps.chroma_qp_index_offset,
+            deblocking_filter_control_present_flag: pps.deblocking_filter_control_present_flag,
+            constrained_intra_pred_flag: pps.constrained_intra_pred_flag,
+            redundant_pic_cnt_present_flag: pps.redundant_pic_cnt_present_flag,
+            transform_8x8_mode_flag: pps.transform_8x8_mode_flag,
+            second_chroma_qp_index_offset: pps.second_chroma_qp_index_offset,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Scaling {
+    pub lists_4x4: [[u8; 16]; 6],
+    pub lists_8x8: [[u8; 64]; 2],
+}
+
+impl Scaling {
+    pub fn of(seq: Option<&ScalingMatrix>, pic: Option<&ScalingMatrix>) -> Self {
+        let (lists_4x4, lists_8x8) = scaling_lists(seq, pic);
+        Scaling {
+            lists_4x4: lists_4x4.map(|l| raster_4x4(&l)),
+            lists_8x8: [raster_8x8(&lists_8x8[0]), raster_8x8(&lists_8x8[1])],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Reference {
     pub slot: u8,
     pub va: u64,
@@ -64,8 +144,7 @@ pub struct Reference {
 pub struct Picture<'a> {
     pub sps: &'a Sps,
     pub pps: &'a Pps,
-    pub scaling_4x4: &'a [[u8; 16]; 6],
-    pub scaling_8x8: &'a [[u8; 64]; 2],
+    pub scaling: &'a Scaling,
     pub frame_num: u32,
     pub order_cnt: [i32; 2],
     pub slot: u8,
@@ -213,10 +292,10 @@ pub fn decode(
     put(message, a, vcn::AVC_NON_EXISTING_FRAME_FLAGS, non_existing);
 
     let s = super::SCALING_AT;
-    for (n, list) in picture.scaling_4x4.iter().enumerate() {
+    for (n, list) in picture.scaling.lists_4x4.iter().enumerate() {
         message[s + vcn::AVC_ITS_SCALING_LIST_4X4.0 + 16 * n..][..16].copy_from_slice(list);
     }
-    for (n, list) in picture.scaling_8x8.iter().enumerate() {
+    for (n, list) in picture.scaling.lists_8x8.iter().enumerate() {
         message[s + vcn::AVC_ITS_SCALING_LIST_8X8.0 + 64 * n..][..64].copy_from_slice(list);
     }
     package
