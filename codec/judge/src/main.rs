@@ -287,99 +287,182 @@ fn decoded(pictures: Result<Vec<Picture>, Error>, at: usize) -> Result<Vec<Pictu
     })
 }
 
-fn h264_syntax(stream: &[u8]) -> Result<u64, Error> {
+struct Leaves {
+    output: h264::Output,
+    began: usize,
+    at: usize,
+    bytes: usize,
+    row: Option<usize>,
+}
+
+fn h264_syntax(stream: &[u8]) -> (Vec<Leaves>, Result<(), Error>) {
     let mut pictures = h264::Pictures::new();
     let mut macroblocks = h264::Macroblocks::new();
     let mut macroblock = Box::default();
     let mut parsing = true;
-    let mut frame_bytes = [0u64; 17];
-    let mut total = 0;
-    let mut leave = |output: &[h264::Output], frame_bytes: &[u64; 17]| {
-        for output in output {
+    let mut frames = [(0, 0); 17];
+    let mut leaves: Vec<Leaves> = Vec::new();
+    let mut leave = |output: &[h264::Output], frames: &[(usize, usize); 17]| {
+        for &output in output {
             let fields = output.fields.iter().filter(|&&leaves| leaves).count();
-            total += frame_bytes[output.slot] * fields as u64 / 2;
+            let (frame_bytes, began) = frames[output.slot];
+            let mut picture = Leaves {
+                output,
+                began,
+                at: leaves.last().map_or(0, |last| last.at + last.bytes),
+                bytes: frame_bytes * fields / 2,
+                row: None,
+            };
+            if let Some(last) = leaves.last_mut()
+                && (last.output.slot, last.began) == (output.slot, began)
+                && last.row.is_none()
+                && fields == 1
+                && last.output.fields == output.fields.map(|leaves| !leaves)
+            {
+                last.bytes = frame_bytes;
+                last.row = Some(usize::from(last.output.fields[1]));
+                picture = Leaves {
+                    at: last.at,
+                    bytes: frame_bytes,
+                    row: Some(usize::from(output.fields[1])),
+                    ..picture
+                };
+            }
+            leaves.push(picture);
         }
     };
-    for unit in h264::nal_units(stream) {
-        let step = pictures.nal_unit(unit?.nal_unit)?;
-        leave(&step.output, &frame_bytes);
-        let parameter_sets = (pictures.pic_parameter_set(), pictures.seq_parameter_set());
-        let (Some(slice), (Some(pps), Some(sps))) = (&step.slice, parameter_sets) else {
-            continue;
-        };
-        let (width, height) = sps.cropped_size();
-        let (sub_width_c, sub_height_c) = match sps.chroma_format_idc {
-            2 => (2, 1),
-            3 => (1, 1),
-            _ => (2, 2),
-        };
-        let samples = u64::from(width) * u64::from(height)
-            + 2 * u64::from(width / sub_width_c) * u64::from(height / sub_height_c);
-        let deep = sps.bit_depth_luma_minus8.max(sps.bit_depth_chroma_minus8) > 0;
-        frame_bytes[slice.slot] = samples * (1 + u64::from(deep));
-        if !parsing {
-            continue;
-        }
-        if step.ended {
-            macroblocks.end_picture()?;
-        }
-        match macroblocks.slice_data(slice, pps, sps) {
-            Ok(mut slice_data) => while slice_data.macroblock(&mut macroblock)?.is_some() {},
-            Err(Error::Refused(_)) => parsing = false,
-            Err(invalid) => return Err(invalid),
-        }
-    }
-    leave(&pictures.end_of_stream()?, &frame_bytes);
-    if parsing {
-        macroblocks.end_picture()?;
-    }
-    Ok(total)
-}
-
-fn h264_outcome(stream: &[u8], expected: Option<&[u8]>) -> Outcome {
-    match (h264_syntax(stream), expected) {
-        (Err(Error::Invalid(rule)), _) => return Outcome::Wrong(format!("invalid: {rule}")),
-        (Ok(bytes), Some(expected)) if bytes != expected.len() as u64 => {
-            return Outcome::Wrong(format!(
-                "pictures of {bytes} bytes leave, and the suite's are {}",
-                expected.len()
-            ));
-        }
-        _ => {}
-    }
-    let mut decoder = h264::Decoder::new();
-    let mut given = 0;
-    let mut rest = expected;
-    let mut judge = |pictures: Vec<Picture>| {
-        for picture in pictures {
-            given += 1;
-            let Some(expected) = &mut rest else { continue };
-            let bytes = bytes(&picture);
-            let Some((same, after)) = expected.split_at_checked(bytes.len()) else {
-                return Err(Outcome::Wrong(format!(
-                    "picture {given} is past the end of the suite's"
-                )));
+    let mut syntax = || {
+        for (at, unit) in h264::nal_units(stream).enumerate() {
+            let step = pictures.nal_unit(unit?.nal_unit)?;
+            leave(&step.output, &frames);
+            let parameter_sets = (pictures.pic_parameter_set(), pictures.seq_parameter_set());
+            let (Some(slice), (Some(pps), Some(sps))) = (&step.slice, parameter_sets) else {
+                continue;
             };
-            if bytes != same {
-                return Err(Outcome::Wrong(format!(
-                    "picture {given} differs from the suite's"
-                )));
+            let (width, height) = sps.cropped_size();
+            let (sub_width_c, sub_height_c) = match sps.chroma_format_idc {
+                2 => (2, 1),
+                3 => (1, 1),
+                _ => (2, 2),
+            };
+            let samples = width as usize * height as usize
+                + 2 * (width / sub_width_c) as usize * (height / sub_height_c) as usize;
+            let deep = sps.bit_depth_luma_minus8.max(sps.bit_depth_chroma_minus8) > 0;
+            let frame = &mut frames[slice.slot];
+            frame.0 = samples * (1 + usize::from(deep));
+            let first = pictures.frame_buffers()[slice.slot].first;
+            let bottom = slice.header.bottom_field_flag;
+            if slice.first && bottom.is_none_or(|bottom| first == usize::from(bottom)) {
+                frame.1 = at;
             }
-            *expected = after;
+            if !parsing {
+                continue;
+            }
+            if step.ended {
+                macroblocks.end_picture()?;
+            }
+            match macroblocks.slice_data(slice, pps, sps) {
+                Ok(mut slice_data) => while slice_data.macroblock(&mut macroblock)?.is_some() {},
+                Err(Error::Refused(_)) => parsing = false,
+                Err(invalid) => return Err(invalid),
+            }
+        }
+        leave(&pictures.end_of_stream()?, &frames);
+        if parsing {
+            macroblocks.end_picture()?;
         }
         Ok(())
     };
-    for (at, unit) in h264::nal_units(stream).enumerate() {
-        let pictures = unit.and_then(|unit| decoder.nal_unit(unit.nal_unit));
-        if let Err(outcome) = decoded(pictures, at).and_then(&mut judge) {
-            return outcome;
+    let ended = syntax();
+    (leaves, ended)
+}
+
+fn h264_differs(mut picture: Picture, expected: &[u8], row: Option<usize>) -> Option<String> {
+    if let [luma] = &picture.planes[..] {
+        let (width, height) = (luma.width / 2, luma.height / 2);
+        let chroma = stel_codec::Plane {
+            width,
+            height,
+            samples: vec![1 << (picture.depth - 1); width * height],
+        };
+        picture.planes.extend([chroma.clone(), chroma]);
+    }
+    let sample_bytes = if picture.depth == 8 { 1 } else { 2 };
+    let (first, step) = row.map_or((0, 1), |row| (row, 2));
+    let mut rest = expected;
+    let mut suite = Vec::new();
+    for plane in &picture.planes {
+        let row_bytes = plane.width * sample_bytes;
+        let Some((rows, after)) = rest.split_at_checked(row_bytes * plane.height * step) else {
+            return Some("is larger than the suite's".into());
+        };
+        let rows = rows.chunks_exact(row_bytes.max(1));
+        suite.extend(rows.skip(first).step_by(step).flatten());
+        rest = after;
+    }
+    let bytes = bytes(&picture);
+    let differs = bytes.iter().zip(&suite).position(|(a, b)| a != b)?;
+    let mut sample = differs / sample_bytes;
+    let mut planes = picture.planes.iter().enumerate();
+    let (component, plane) = planes.find(|(_, plane)| {
+        let within = sample < plane.samples.len();
+        sample -= if within { 0 } else { plane.samples.len() };
+        within
+    })?;
+    let (x, y) = (sample % plane.width, sample / plane.width);
+    let different = bytes.iter().zip(&suite).filter(|(a, b)| a != b).count();
+    Some(format!(
+        "differs from the suite's in {different} bytes, first in plane {component} at ({x}, {y})"
+    ))
+}
+
+fn h264_outcome(stream: &[u8], expected: Option<&[u8]>) -> Outcome {
+    let (leaves, ended) = h264_syntax(stream);
+    match (ended, expected) {
+        (Err(Error::Invalid(rule)), _) => return Outcome::Wrong(format!("invalid: {rule}")),
+        (Ok(()), Some(expected)) => {
+            let bytes = leaves.last().map_or(0, |last| last.at + last.bytes);
+            if bytes != expected.len() {
+                return Outcome::Wrong(format!(
+                    "pictures of {bytes} bytes leave, and the suite's are {}",
+                    expected.len()
+                ));
+            }
         }
+        _ => {}
+    }
+    let suite =
+        |leaves: &Leaves| Some((expected?.get(leaves.at..)?.get(..leaves.bytes)?, leaves.row));
+    let mut decoder = h264::Decoder::new();
+    let mut given = 0;
+    let mut judge = |pictures: Vec<Picture>| {
+        for picture in pictures {
+            given += 1;
+            let Some((expected, row)) = leaves.get(given - 1).and_then(suite) else {
+                continue;
+            };
+            if let Some(differs) = h264_differs(picture, expected, row) {
+                return Err(Outcome::Wrong(format!("picture {given} {differs}")));
+            }
+        }
+        Ok(())
+    };
+    let mut units = h264::nal_units(stream).enumerate();
+    let outcome = units.try_for_each(|(at, unit)| {
+        let pictures = unit.and_then(|unit| decoder.nal_unit(unit.nal_unit));
+        decoded(pictures, at).and_then(&mut judge)
+    });
+    if let Err(outcome) = outcome {
+        return outcome;
     }
     if let Err(outcome) = decoded(decoder.end_of_stream(), 0).and_then(&mut judge) {
         return outcome;
     }
-    if rest.is_some_and(|rest| !rest.is_empty()) {
-        return Outcome::Wrong(format!("{given} pictures, fewer than the suite has"));
+    if given != leaves.len() {
+        return Outcome::Wrong(format!(
+            "{given} pictures leave, and the picture state alone has {}",
+            leaves.len()
+        ));
     }
     Outcome::Pass
 }
