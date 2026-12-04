@@ -251,6 +251,34 @@
       guest-kernel = guestKernel;
       guest-module = pkgs.callPackage ./hosts/linux {kernel = guestKernel;};
 
+      # The system guest stages run on, laid out as nixos lays out
+      # /run/current-system, whatever system the host booted.
+      guest-system = let
+        nixos = nixpkgs.lib.nixosSystem {
+          inherit system;
+          modules = [
+            {
+              boot.isContainer = true;
+              services.desktopManager.plasma6.enable = true;
+              hardware.graphics.enable = true;
+              system.stateVersion = "26.11";
+            }
+          ];
+        };
+        c = nixos.config;
+        drivers = pkgs.buildEnv {
+          name = "graphics-drivers";
+          paths = [c.hardware.graphics.package] ++ c.hardware.graphics.extraPackages;
+        };
+      in
+        pkgs.runCommand "stel-guest-system" {} ''
+          mkdir -p $out/firmware
+          ln -s ${c.system.path} $out/sw
+          ln -s ${c.system.build.etc}/etc $out/etc
+          ln -s ${drivers} $out/opengl-driver
+          ln -s ${pkgs.linux-firmware}/lib/firmware/amdgpu $out/firmware/amdgpu
+        '';
+
       guest = pkgs.runCommand "stel-guest-tools" {} ''
         mkdir -p $out/bin $out/lib $out/share
         ln -s ${pkgs.qemu_kvm}/bin/qemu-system-x86_64 ${pkgs.pkgsStatic.busybox}/bin/busybox $out/bin

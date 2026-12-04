@@ -3,9 +3,10 @@
 # an initramfs holding busybox, the guest's init and stages, the modules that
 # mount the host's nix store over 9p, stel.ko, wl-fill, glmark2, regs-read, and (when built) stel-drm,
 # libstel_drm.so, stel-vk-check, stel-conform and gles-check. Everything else the guest
-# runs, firmware and shared libraries and mesa, it reads from the host's store;
-# the host's system and graphics driver profiles stand where nixos puts them,
-# so a program from the host's system (kwin) finds what it would there.
+# runs, firmware and shared libraries and mesa, it reads from the host's store:
+# the flake's own system for guests (guest-system, plasma's) stands where
+# nixos puts a system and its graphics drivers, so a program of it (kwin)
+# finds what it would there, whatever system the host booted.
 #
 #   scripts/guest-pack.sh <dir> [<kernel image> <kernel modules dir> <stel.ko>]
 #
@@ -13,13 +14,14 @@
 # with-stel reads, and the module this tree's, built against it. A module
 # given must be built against the kernel given, whose modules dir is its
 # lib/modules/<version>. FW_DIR overrides where the firmware is read from,
-# MESA_DIR where mesa is (the system's by default).
+# MESA_DIR where mesa is (the guest system's by default).
 set -euo pipefail
 mkdir -p "$1"
 dir=$(readlink -f "$1")
-fw=$(readlink -f "${FW_DIR:-/run/current-system/firmware/amdgpu}")
-mesa=${MESA_DIR:-/run/opengl-driver}
 repo=$(readlink -f "$(dirname "$0")/..")
+sys=$(nice nix build "$repo#guest-system" --no-link --print-out-paths)
+fw=$(readlink -f "${FW_DIR:-$sys/firmware/amdgpu}")
+mesa=$(readlink -f "${MESA_DIR:-$sys/opengl-driver}")
 if [[ $# -gt 1 ]]; then
   kernel=$2 kmods=$3 module=$4
 else
@@ -44,8 +46,10 @@ cp -r "$repo/scripts/guest/stage" "$root/"
 # busybox's insmod reads no zstd; a module not compressed passes through.
 zstd -dcf "$module" > "$root/stel.ko"
 ln -s "$fw" "$root/lib/firmware/amdgpu"
-for p in /run/current-system /run/opengl-driver /etc/fonts /etc/dbus-1; do
-  [ -e "$p" ] && ln -s "$(readlink -f "$p")" "$root$p"
+ln -s "$sys" "$root/run/current-system"
+ln -s "$mesa" "$root/run/opengl-driver"
+for p in fonts dbus-1; do
+  ln -s "$(readlink -f "$sys/etc/$p")" "$root/etc/$p"
 done
 echo "root:x:0:0:root:/tmp/home:/bin/sh" > "$root/etc/passwd"
 echo "root:x:0:" > "$root/etc/group"

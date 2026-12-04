@@ -1,4 +1,4 @@
-# A guest stage: kwin_wayland from the host's system on its virtual backend
+# A guest stage: kwin_wayland from the guest system on its virtual backend
 # (or $backend), compositing through zink on the drm icd over the render
 # node, with no kms (or $mesa_driver, judged by $compositing and $renderer).
 # Its session shows wl-fill's picture, from shared memory unless $through
