@@ -121,8 +121,9 @@ impl Interface for Mocked {
         self.computed(seq).map(|()| seq)
     }
     fn wait(&mut self, queue: &Queue, value: u64, timeout_ns: u64) -> Result<bool, Error> {
-        let done = self.card.wait(queue, value, timeout_ns)?;
-        self.computed(value).map(|()| done)
+        let done = self.card.wait(queue, value, timeout_ns);
+        self.computed(value)?;
+        done
     }
     fn flush_hdp(&mut self) -> Result<(), Error> {
         self.card.flush_hdp()
