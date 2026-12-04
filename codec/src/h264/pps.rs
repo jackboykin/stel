@@ -51,12 +51,26 @@ pub enum SliceGroupMap {
     },
 }
 
-fn se_within(rbsp: &mut Rbsp, min: i32, max: i32, rule: &'static str) -> Result<i8, Error> {
+pub(super) fn se_within(
+    rbsp: &mut Rbsp,
+    min: i32,
+    max: i32,
+    rule: &'static str,
+) -> Result<i8, Error> {
     let value = rbsp.se()?;
     if !(min..=max).contains(&value) {
         return Err(Error::Invalid(rule));
     }
     Ok(value as i8)
+}
+
+pub(super) fn pic_parameter_set_id(data: &[u8]) -> Result<u8, Error> {
+    let id = ue_to(
+        &mut Rbsp::new(data)?,
+        255,
+        "7.4.2.2: pic_parameter_set_id is over 255",
+    )?;
+    Ok(id as u8)
 }
 
 pub fn pic_parameter_set_rbsp<'a>(
@@ -67,8 +81,8 @@ pub fn pic_parameter_set_rbsp<'a>(
     let rbsp = &mut rbsp;
     let pic_parameter_set_id = ue_to(rbsp, 255, "7.4.2.2: pic_parameter_set_id is over 255")? as u8;
     let seq_parameter_set_id = ue_to(rbsp, 31, "7.4.2.2: seq_parameter_set_id is over 31")? as u8;
-    let sps = seq_parameter_set(seq_parameter_set_id).ok_or(Error::Refused(
-        "7.4.1.2.1: a picture parameter set received before its sequence parameter set",
+    let sps = seq_parameter_set(seq_parameter_set_id).ok_or(Error::Invalid(
+        "7.4.1.2.1: a picture parameter set names a sequence parameter set that was not received",
     ))?;
     let pic_size_in_map_units =
         u64::from(sps.pic_width_in_mbs()) * (u64::from(sps.pic_height_in_map_units_minus1) + 1);
