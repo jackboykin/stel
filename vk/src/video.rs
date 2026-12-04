@@ -350,6 +350,21 @@ fn package(buffers: &[(Place, u64)]) -> Package {
     })
 }
 
+/// Laid out as `rvcn_cmn_engine_op_writememory`.
+pub fn write_memory(va: u64, value: u32) -> [u32; 9] {
+    [
+        vcn::RADEON_VCN_ENGINE_INFO_SIZE,
+        vcn::RADEON_VCN_ENGINE_INFO,
+        vcn::RADEON_VCN_ENGINE_TYPE_COMMON,
+        9 * 4,
+        (vcn::IB_PACKAGE_BYTES + 3 * 4) as u32,
+        vcn::RADEON_VCN_IB_COMMON_OP_WRITEMEMORY,
+        va as u32,
+        (va >> 32) as u32,
+        value,
+    ]
+}
+
 fn put(m: &mut [u8], at: usize, (offset, bytes): (usize, usize), value: u32) {
     m[at + offset..][..bytes].copy_from_slice(&value.to_le_bytes()[..bytes]);
 }

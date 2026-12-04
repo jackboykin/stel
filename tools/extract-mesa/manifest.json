@@ -782,7 +782,10 @@
       "c_defines": [
         {
           "header": "src/amd/common/ac_vcn.h",
-          "names": ["RADEON_VCN_ENGINE_INFO", "RADEON_VCN_ENGINE_INFO_SIZE", "RADEON_VCN_ENGINE_TYPE_DECODE"]
+          "names": [
+            "RADEON_VCN_ENGINE_INFO", "RADEON_VCN_ENGINE_INFO_SIZE", "RADEON_VCN_ENGINE_TYPE_DECODE",
+            "RADEON_VCN_ENGINE_TYPE_COMMON", "RADEON_VCN_IB_COMMON_OP_WRITEMEMORY"
+          ]
         },
         {
           "header": "src/amd/common/ac_vcn_dec.h",

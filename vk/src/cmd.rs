@@ -20,7 +20,7 @@ use super::shader::{ComputePipeline, GraphicsPipeline, Grid, Groups, Pipeline, e
 use super::state_defs::MAX_VBS;
 use super::sync::Point;
 use super::vertex::{Bound, IndexBuffer};
-use super::video::{MESSAGE_ALIGN, MESSAGE_BYTES, Package};
+use super::video::{self, MESSAGE_ALIGN, MESSAGE_BYTES, Package};
 use super::view::ImageView;
 use super::vk_defs::{
     VK_ERROR_FEATURE_NOT_PRESENT, VK_ERROR_UNKNOWN, VK_PIPELINE_BIND_POINT_COMPUTE,
@@ -151,10 +151,17 @@ impl CommandBuffer {
 
     /// Append the packets `f` builds from the current state, recording the
     /// first failure. Room for the largest group: a draw with every target.
+    /// The video block takes no packets: a command needing them there fails.
     pub(crate) fn emit_from_state(
         &mut self,
         f: impl FnOnce(&mut Pm4Builder, &State) -> Result<(), stel_core::error::Error>,
     ) {
+        if self.video {
+            return self.fail(
+                VK_ERROR_FEATURE_NOT_PRESENT,
+                "a command the video queue has no package for",
+            );
+        }
         let mut buf = [0u32; 1024];
         let mut pm4 = Pm4Builder::new(&mut buf);
         match f(&mut pm4, &self.state) {
@@ -739,11 +746,25 @@ pub(crate) unsafe extern "system" fn cmd_bind_descriptor_sets(
 }
 
 /// Set or reset an event once all work recorded before it has finished: an
-/// end-of-pipe write, whatever the stage mask (later is always correct).
+/// end-of-pipe write, whatever the stage mask (later is always correct). On
+/// the video queue, the block's write after the packages before it.
 fn cmd_write_event(h: VkCommandBuffer, e: VkEvent, value: u64) {
     // SAFETY: this driver's command buffer and event.
     let (c, va) = unsafe { (cb(h), handle::<Event>(e).va()) };
+    if c.video {
+        c.words
+            .extend_from_slice(&video::write_memory(va, value as u32));
+        return;
+    }
     c.emit(|p| p.put(&release_mem_fence64(va, value, FenceSignal::Silent)));
+}
+
+/// The video block cannot wait: it runs its packages in order, so an event
+/// set before on its queue is met, and one set elsewhere is not waited for.
+fn wait_event(c: &mut CommandBuffer, va: u64) {
+    if !c.video {
+        c.emit(|p| p.wait_mem_geq(va, 1, u32::MAX));
+    }
 }
 
 pub(crate) unsafe extern "system" fn cmd_set_event(
@@ -783,7 +804,7 @@ pub(crate) unsafe extern "system" fn cmd_wait_events(
     for i in 0..n as usize {
         // SAFETY: as above.
         let va = unsafe { handle::<Event>(*events.add(i)) }.va();
-        c.emit(|p| p.wait_mem_geq(va, 1, u32::MAX));
+        wait_event(c, va);
     }
     barrier(c, src | dst);
 }
@@ -817,7 +838,7 @@ pub(crate) unsafe extern "system" fn cmd_wait_events2(
         // SAFETY: as above.
         unsafe {
             let va = handle::<Event>(*events.add(i)).va();
-            c.emit(|p| p.wait_mem_geq(va, 1, u32::MAX));
+            wait_event(c, va);
             stages |= dep_stages(&*deps.add(i));
         }
     }
