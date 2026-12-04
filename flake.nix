@@ -220,6 +220,30 @@
         tar -xf ${pinned ./codec/judge/av1-argon.toml} -C $out --strip-components=1
       '';
 
+      h264-vectors = let
+        pin = builtins.fromTOML (builtins.readFile ./codec/judge/h264-vectors.toml);
+        member = archive: name: "unzip -p ${archive} ${pkgs.lib.escapeShellArg name}";
+        unpack = name: stream: let
+          archive = pkgs.fetchurl {
+            url = pin.base + stream.archive;
+            inherit (stream) hash;
+          };
+        in
+          if stream ? stream
+          then
+            ''
+              ${member archive stream.stream} > $out/${name}.h264
+            ''
+            + pkgs.lib.optionalString (stream ? pictures) ''
+              ${member archive stream.pictures} ${pkgs.lib.optionalString (stream ? head) "| head -c ${toString stream.head}"} > $out/${name}.yuv
+            ''
+          else ''
+            ln -s ${archive} $out/${name}.h264
+          '';
+      in
+        pkgs.runCommand "h264-vectors" {nativeBuildInputs = [pkgs.unzip];}
+        ("mkdir $out\n" + pkgs.lib.concatStrings (pkgs.lib.mapAttrsToList unpack pin.streams));
+
       guest-kernel = guestKernel;
       guest-module = pkgs.callPackage ./hosts/linux {kernel = guestKernel;};
 

@@ -1,0 +1,253 @@
+# The conformance streams of Recommendation ITU-T H.264.1 for the profiles of
+# annex A, as the ITU keeps them one archive a stream: 242 streams, 190 of them
+# beside the pictures they decode to. `stream` and `pictures` are the members
+# of the archive that hold them; an archive that is no zip is the stream, and
+# `head` keeps that many bytes of the pictures. Each hash is the archive's
+# sha256. 4.2 GB, so not in the dev shell: the flake's `h264-vectors` package
+# unpacks them when the gate script's `h264` step asks.
+
+base = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/"
+
+[streams]
+AUD_MW_E = {archive = "AVCv1/AUD_MW_E.zip", hash = "sha256-7K7UoF0CyP/A7H3QKmQPh7qdn4wtqzJz7x1to9f4Vo4=", stream = "AUD_MW_E.264", pictures = "AUD_MW_E_rec.qcif"}
+BA1_FT_C = {archive = "AVCv1/BA1_FT_C.zip", hash = "sha256-8h4bC3uCCsbweLxemqMoTgaNL98RkubFxCUJoHC4u4Q=", stream = "BA1_FT_C.264", pictures = "BA1_FT_C.yuv"}
+BA1_Sony_D = {archive = "AVCv1/BA1_Sony_D.zip", hash = "sha256-OZ6uLrA/gvwpG9xP6c7dEQtAqWNo/+HhvPn/ZDb6nfc=", stream = "BA1_Sony_D.jsv", pictures = "BA1_Sony_D.yuv"}
+BA2_Sony_F = {archive = "AVCv1/BA2_Sony_F.zip", hash = "sha256-fuJ8CHn9Q9MgPMFNXyOB5ze/sof8a9xLZP938WxXQ5c=", stream = "BA2_Sony_F.jsv", pictures = "BA2_Sony_F.yuv"}
+BA3_SVA_C = {archive = "AVCv1/BA3_SVA_C.zip", hash = "sha256-HHAD/3tFByBPUOCyeRSf0YPAiQ7ioSxMLQCNs4cpm4I=", stream = "BA3_SVA_C.264", pictures = "BA3_SVA_C_rec.yuv"}
+BA_MW_D = {archive = "AVCv1/BA_MW_D.zip", hash = "sha256-+F0MHmqDF+z/Gb8R0UlrMn7hHjkd4nRTAxBi6mIkGEM=", stream = "BA_MW_D.264", pictures = "BA_MW_D_rec.qcif"}
+BAMQ1_JVC_C = {archive = "AVCv1/BAMQ1_JVC_C.zip", hash = "sha256-TTewLNls5X+R2zBrzSmXasJriO+8HIszIhAfeRQ3gwM=", stream = "BAMQ1_JVC_C.264", pictures = "BAMQ1_JVC_C.yuv"}
+BAMQ2_JVC_C = {archive = "AVCv1/BAMQ2_JVC_C.zip", hash = "sha256-7vOrpKnJmk6mHsNaq3ckahxP8ySViOHj+xU+gLwF0lY=", stream = "BAMQ2_JVC_C.264", pictures = "BAMQ2_JVC_C.yuv"}
+BANM_MW_D = {archive = "AVCv1/BANM_MW_D.zip", hash = "sha256-tQ4ufKKjVQh+nZkxdGJqAnzqLaX4T3BMwLLGy5FF370=", stream = "BANM_MW_D.264", pictures = "BANM_MW_D_rec.qcif"}
+BASQP1_Sony_C = {archive = "AVCv1/BASQP1_Sony_C.zip", hash = "sha256-982/ruQ/8uiLeNC0Hdzeg6xRSIZ+e33xdZ2X4ClPbBk=", stream = "BASQP1_Sony_C.jsv", pictures = "BASQP1_Sony_C.yuv"}
+CABA1_Sony_D = {archive = "AVCv1/CABA1_Sony_D.zip", hash = "sha256-lybxwQEtrvGYyYgQqIp3dqMxWcG8japuVXtVlZ21Dq0=", stream = "CABA1_Sony_D.jsv", pictures = "CABA1_Sony_D.yuv"}
+CABA1_SVA_B = {archive = "AVCv1/CABA1_SVA_B.zip", hash = "sha256-0M+UAG3yMZpsmGg6YBP4XqWhwNOCx5ZSO3UcJj6MiYk=", stream = "CABA1_SVA_B.264", pictures = "CABA1_SVA_B_rec.yuv"}
+CABA2_Sony_E = {archive = "AVCv1/CABA2_Sony_E.zip", hash = "sha256-v6aGL+ob12HVAc5GE9AK4Ig53J7acR6RsqshQYbkV4w=", stream = "CABA2_Sony_E.jsv", pictures = "CABA2_Sony_E.yuv"}
+CABA2_SVA_B = {archive = "AVCv1/CABA2_SVA_B.zip", hash = "sha256-aMcAkUwJJrXct17z/mAaNDTB3jr2xJBqNXO6+ZmHUts=", stream = "CABA2_SVA_B.264", pictures = "CABA2_SVA_B_rec.yuv"}
+CABA3_Sony_C = {archive = "AVCv1/CABA3_Sony_C.zip", hash = "sha256-w7Yc/yKPCYR/F7sNA39CdfgnWVZbPxmrOfbN5ILZB1U=", stream = "CABA3_Sony_C.jsv", pictures = "CABA3_Sony_C.yuv"}
+CABA3_SVA_B = {archive = "AVCv1/CABA3_SVA_B.zip", hash = "sha256-N1mW095hv296WPSMRqR3gEY20Rj+dDUB7vSMBPs5k88=", stream = "CABA3_SVA_B.264", pictures = "CABA3_SVA_B_rec.yuv"}
+CABA3_TOSHIBA_E = {archive = "AVCv1/CABA3_TOSHIBA_E.zip", hash = "sha256-ftDYLr1vyW/jsbLa8JaTYBQIM+GAyPshfoyK2BfUAXg=", stream = "CABA3_TOSHIBA_E.264", pictures = "CABA3_TOSHIBA_E_dec.yuv"}
+cabac_mot_fld0_full = {archive = "AVCv1/cabac_mot_fld0_full.zip", hash = "sha256-fm33voVY9CsZRhAOQG+JFB8rtans+1i4oZ+YvtoEfDQ=", stream = "camp_mot_fld0_full.26l", pictures = "camp_mot_fld0_full_rec.yuv"}
+cabac_mot_frm0_full = {archive = "AVCv1/cabac_mot_frm0_full.zip", hash = "sha256-KMp+vIl7T3yVlk3V3ogqg63s0Ejn9eLQObXEx4g3qZo=", stream = "camp_mot_frm0_full.26l", pictures = "camp_mot_frm0_full_rec.yuv"}
+cabac_mot_mbaff0_full = {archive = "AVCv1/cabac_mot_mbaff0_full.zip", hash = "sha256-trUdvRnL4ygebvbzbISibtpKYfd5Sv1Wnf2s0RInNzI=", stream = "camp_mot_mbaff0_full.26l", pictures = "camp_mot_mbaff0_full_rec.yuv"}
+cabac_mot_paff0_full = {archive = "AVCv1/cabac_mot_picaff0_full.zip", hash = "sha256-CtbXPK0vnZ2Zj//tb1r0YULAo+FRjilj1gno7ujjYiY=", stream = "camp_mot_picaff0_full.26l", pictures = "camp_mot_picaff0_full_rec.yuv"}
+CABACI3_Sony_B = {archive = "AVCv1/CABACI3_Sony_B.zip", hash = "sha256-/Pa3E+xzoANaEkCylR2MmOkJXh7wNpTxevpdiW11JZc=", stream = "CABACI3_Sony_B.jsv", pictures = "CABACI3_Sony_B.yuv"}
+CABAST3_Sony_E = {archive = "AVCv1/CABAST3_Sony_E.zip", hash = "sha256-gnGhdWzP17Q08YnhqqgUTTygJlMfTStYdZrnMAwcnWg=", stream = "CABAST3_Sony_E.jsv", pictures = "CABAST3_Sony_E.yuv"}
+CABASTBR3_Sony_B = {archive = "AVCv1/CABASTBR3_Sony_B.zip", hash = "sha256-ZIiuJKchYS09y/X77K/T065IludwSyRqW94nMONAdNs=", stream = "CABASTBR3_Sony_B.jsv", pictures = "CABASTBR3_Sony_B.yuv"}
+CABREF3_Sand_D = {archive = "AVCv1/CABREF3_Sand_D.zip", hash = "sha256-Ef8rPXLrgV/nZR6+6zqDXMcKAw92SVsx7cOq3YS/oDI=", stream = "CABREF3_Sand_D.264", pictures = "CABREF3_Sand_D.yuv"}
+CACQP3_Sony_D = {archive = "AVCv1/CACQP3_Sony_D.zip", hash = "sha256-yO/bxdCvYrmdHjV3F8Jus07RPzz4ussEpgv4egvSoFQ=", stream = "CACQP3_Sony_D.jsv", pictures = "CACQP3_Sony_D.yuv"}
+CAFI_SVA_C = {archive = "AVCv1/CAFI1_SVA_C.zip", hash = "sha256-ccE3ZcZOAtga5yzChzFQ1F7agXL9TvcGa3v/A6LoQjE=", stream = "CAFI1_SVA_C.264", pictures = "CAFI1_SVA_C_rec.yuv"}
+CAMA1_Sony_C = {archive = "AVCv1/CAMA1_Sony_C.zip", hash = "sha256-4qr5nZNPYKVBDUAGlikPzIlPy5FsJocD1hra3hyoVOs=", stream = "CAMA1_Sony_C.jsv", pictures = "CAMA1_Sony_C.yuv"}
+CAMA1_TOSHIBA_B = {archive = "AVCv1/CAMA1_TOSHIBA_B.zip", hash = "sha256-CB8b3R04I41V0OTSNz34ZB7vDbMpDUys77HWpdmRsMY=", stream = "CAMA1_TOSHIBA_B.264", pictures = "CAMA1_TOSHIBA_B_dec.yuv"}
+CAMA1_VTC_C = {archive = "AVCv1/cama1_vtc_c.zip", hash = "sha256-r6dmekAPiTZ6b1hTgLoZyEOtq6crjicujb+bf/6AvPQ=", stream = "cama1_vtc_c.avc", pictures = "cama1_vtc_c_recon.yuv"}
+CAMA2_VTC_B = {archive = "AVCv1/cama2_vtc_b.zip", hash = "sha256-xUVuGBR5tAN23c5+5/hs0Z6dNCzRwX6nhT2F20AePzo=", stream = "cama2_vtc_b.avc", pictures = "cama2_vtc_b_recon.yuv"}
+CAMA3_Sand_E = {archive = "AVCv1/CAMA3_Sand_E.zip", hash = "sha256-RJplkf8Won3HprBcwHejJFmONIeUmY5GBiADFnkVpqk=", stream = "CAMA3_Sand_E.264", pictures = "CAMA3_Sand_E.yuv"}
+CAMA3_VTC_B = {archive = "AVCv1/cama3_vtc_b.zip", hash = "sha256-vd/pQ9TmmMz+uHSZaWXSvqmwHIVXvEOMyiiZLPGbPOk=", stream = "cama3_vtc_b.avc", pictures = "cama3_vtc_b_recon.yuv"}
+CAMACI3_Sony_C = {archive = "AVCv1/CAMACI3_Sony_C.zip", hash = "sha256-2gIHUJUKiSd/8QtT1Zg6tSXWG6mxgFYvxPwdqa9yEic=", stream = "CAMACI3_Sony_C.jsv", pictures = "CAMACI3_Sony_C.yuv"}
+CAMANL1_TOSHIBA_B = {archive = "AVCv1/CAMANL1_TOSHIBA_B.zip", hash = "sha256-n5AnKAr7bYlxRPpfOFG/xHHuKLw32NI/wWrjdU1phgg=", stream = "CAMANL1_TOSHIBA_B.264", pictures = "CAMANL1_TOSHIBA_B_dec.yuv"}
+CAMANL2_TOSHIBA_B = {archive = "AVCv1/CAMANL2_TOSHIBA_B.zip", hash = "sha256-ywRTCtmOp9ignkEkYupIexH1pux5Ef2ILbfL90B+aC8=", stream = "CAMANL2_TOSHIBA_B.264", pictures = "CAMANL2_TOSHIBA_B_dec.yuv"}
+CAMANL3_Sand_E = {archive = "AVCv1/CAMANL3_Sand_E.zip", hash = "sha256-Cca4QsgB8jaM/gVfog8zIE4iGgHjrERU/YxlYpm79Bo=", stream = "CAMANL3_Sand_E.264", pictures = "CAMANL3_Sand_E.yuv"}
+CAMASL3_Sony_B = {archive = "AVCv1/CAMASL3_Sony_B.zip", hash = "sha256-TmdbNwHl7ULH+UyNBOx1URGiu1ladZ5RLcE2H7L1nM0=", stream = "CAMASL3_Sony_B.jsv", pictures = "CAMASL3_Sony_B.yuv"}
+CAMP_MOT_MBAFF_L30 = {archive = "AVCv1/CAMP_MOT_MBAFF_L30.zip", hash = "sha256-ryfA+hUmFaZI6xmJse8EbycTQi8gQFSXroY7QGKx9Hc=", stream = "CAMP_MOT_MBAFF_L30.26l", pictures = "CAMP_MOT_MBAFF_L30_rec.yuv"}
+CAMP_MOT_MBAFF_L31 = {archive = "AVCv1/CAMP_MOT_MBAFF_L31.zip", hash = "sha256-cRWtHH5pWJyw0hb8IMFPj+n05O+UuhUWAck7Pzr0T48=", stream = "CAMP_MOT_MBAFF_L31.26l", pictures = "CAMP_MOT_MBAFF_L31_rec.yuv"}
+CANL1_Sony_E = {archive = "AVCv1/CANL1_Sony_E.zip", hash = "sha256-dwPxh9uliMG23xOF4V9KWNh6jTTUkugZZS6ZGs/TLrI=", stream = "CANL1_Sony_E.jsv", pictures = "CANL1_Sony_E.yuv"}
+CANL1_SVA_B = {archive = "AVCv1/CANL1_SVA_B.zip", hash = "sha256-LzZOT/EX+fzgtVrkF/L17pktbkBC4gfu0KIStxWAric=", stream = "CANL1_SVA_B.264", pictures = "CANL1_SVA_B_rec.yuv"}
+CANL1_TOSHIBA_G = {archive = "AVCv1/CANL1_TOSHIBA_G.zip", hash = "sha256-xVTplZma+hFzYu8HM5EMPSyzIvi6jcez9GcjnoR4v0Y=", stream = "CANL1_TOSHIBA_G.264", pictures = "CANL1_TOSHIBA_G_dec.yuv"}
+CANL2_Sony_E = {archive = "AVCv1/CANL2_Sony_E.zip", hash = "sha256-JWA5u9+27uafm/HyDmltyDzOqXbB89+MKlS4U0LSrKY=", stream = "CANL2_Sony_E.jsv", pictures = "CANL2_Sony_E.yuv"}
+CANL2_SVA_B = {archive = "AVCv1/CANL2_SVA_B.zip", hash = "sha256-CTbwgWxbROARXF3OplcXxnjz3oz4WDCCg/Eyg1hzMYY=", stream = "CANL2_SVA_B.264", pictures = "CANL2_SVA_B_rec.yuv"}
+CANL3_Sony_C = {archive = "AVCv1/CANL3_Sony_C.zip", hash = "sha256-Ti+6plwlO8BeAo8GjWUikK/S9nn9SWnteOuJWSv5M58=", stream = "CANL3_Sony_C.jsv", pictures = "CANL3_Sony_C.yuv"}
+CANL3_SVA_B = {archive = "AVCv1/CANL3_SVA_B.zip", hash = "sha256-I5jsp7jalYIMywJbN8EQPYq9n5oG60XMw7lwSrHy/y4=", stream = "CANL3_SVA_B.264", pictures = "CANL3_SVA_B_rec.yuv"}
+CANL4_SVA_B = {archive = "AVCv1/CANL4_SVA_B.zip", hash = "sha256-oZ4llDiRemjwJt5ARe/yXS3+QWwIHSFbykCQEhRhfKs=", stream = "CANL4_SVA_B.264", pictures = "CANL4_SVA_B_rec.yuv"}
+CANLMA2_Sony_C = {archive = "AVCv1/CANLMA2_Sony_C.zip", hash = "sha256-tMgitv5sO+pr4isrtuohtZZPT8Vm8Uqd8G00ZxtvXTE=", stream = "CANLMA2_Sony_C.jsv", pictures = "CANLMA2_Sony_C.yuv"}
+CANLMA3_Sony_C = {archive = "AVCv1/CANLMA3_Sony_C.zip", hash = "sha256-bGVZOoSACtktXuQWnz4z4/dNVgVegqswn+gqiF8H7x4=", stream = "CANLMA3_Sony_C.jsv", pictures = "CANLMA3_Sony_C.yuv"}
+CAPA1_TOSHIBA_B = {archive = "AVCv1/CAPA1_TOSHIBA_B.zip", hash = "sha256-V9Q2aAXhhSW394Da/dDfetrwnU+Et0JIepbZAzhPqDM=", stream = "CAPA1_TOSHIBA_B.264", pictures = "CAPA1_TOSHIBA_B_dec.yuv"}
+CAPAMA3_Sand_F = {archive = "AVCv1/CAPAMA3_Sand_F.zip", hash = "sha256-lkEY2wlRBhy3ZrPfDlUY/5X38Cetx4pEfHYMxbyRCFw=", stream = "CAPAMA3_Sand_F.264", pictures = "CAPAMA3_Sand_F.yuv"}
+CAPCM1_Sand_E = {archive = "AVCv1/CAPCM1_Sand_E.zip", hash = "sha256-Qfz2lWehGmqAoalm1kKVtcgVaPS2k0XkyX4z189+7/4=", stream = "CAPCM1_Sand_E.264", pictures = "CAPCM1_Sand_E.yuv"}
+CAPCMNL1_Sand_E = {archive = "AVCv1/CAPCMNL1_Sand_E.zip", hash = "sha256-V4ae4HwxM5MBr2x/mOd5rifQSKrdGAlDt5TcxuQnwiU=", stream = "CAPCMNL1_Sand_E.264", pictures = "CAPCMNL1_Sand_E.yuv"}
+CAPM3_Sony_D = {archive = "AVCv1/CAPM3_Sony_D.zip", hash = "sha256-Ydu3PVrMFqEPX3XfqKNopx+H0RnYAvfCu+u1q80y8HU=", stream = "CAPM3_Sony_D.jsv", pictures = "CAPM3_Sony_D.yuv"}
+CAQP1_Sony_B = {archive = "AVCv1/CAQP1_Sony_B.zip", hash = "sha256-GyBV1nrzhh2p/bBc4UDXlkW0VPNp/GKkH2Spzish6Kc=", stream = "CAQP1_Sony_B.jsv", pictures = "CAQP1_Sony_B.yuv"}
+cavlc_mot_fld0_full_B = {archive = "AVCv1/cavlc_mot_fld0_full_B.zip", hash = "sha256-q3fKTMXYaHdRCcELVos43M06QZSCZkZ1shxh1BKLzxY=", stream = "cvmp_mot_fld0_full_B.26l", pictures = "cvmp_mot_fld0_full_B_rec.yuv"}
+cavlc_mot_frm0_full_B = {archive = "AVCv1/cavlc_mot_frm0_full_B.zip", hash = "sha256-Qs5eUS2QrHfsUfiKRbqvAuKI27S3sSN83YsYd5AAv6s=", stream = "cvmp_mot_frm0_full_B.26l", pictures = "cvmp_mot_frm0_full_rec_B.yuv"}
+cavlc_mot_mbaff0_full_B = {archive = "AVCv1/cavlc_mot_mbaff0_full_B.zip", hash = "sha256-I9pvb069XMsOEiQi9V+KKJfVO7i0/aqPStA7JNSmyS8=", stream = "cvmp_mot_mbaff0_full_B.26l", pictures = "cvmp_mot_mbaff0_full_B_rec.yuv"}
+cavlc_mot_picaff0_full_B = {archive = "AVCv1/cavlc_mot_picaff0_full_B.zip", hash = "sha256-C8l9rFtJd9pjj/p+woXiJiifaTVGjnG0dgzq7/qKPeM=", stream = "cvmp_mot_picaff0_full_B.26l", pictures = "cvmp_mot_picaff0_full_B_rec.yuv"}
+CAWP1_TOSHIBA_E = {archive = "AVCv1/CAWP1_TOSHIBA_E.zip", hash = "sha256-9oy8RZAXbICpZSstqYNfZNCahhPJdrNF5cLy7Usugho=", stream = "CAWP1_TOSHIBA_E/CAWP1_TOSHIBA_E.264", pictures = "CAWP1_TOSHIBA_E/CAWP1_TOSHIBA_E_dec.yuv"}
+CAWP5_TOSHIBA_E = {archive = "AVCv1/CAWP5_TOSHIBA_E.zip", hash = "sha256-9WnleLjWPU4Knpc8uH+sAKGrChxYlaIzZIkUDj9ZVVI=", stream = "CAWP5_TOSHIBA_E/CAWP5_TOSHIBA_E.264", pictures = "CAWP5_TOSHIBA_E/CAWP5_TOSHIBA_E_dec.yuv"}
+CI1_FT_B = {archive = "AVCv1/CI1_FT_B.zip", hash = "sha256-tEuCWGtL6CMtd+fQlxaRAE967V732HMLIPgUBfvHfRo=", stream = "CI1_FT_B.264", pictures = "CI1_FT_B.yuv"}
+CI_MW_D = {archive = "AVCv1/CI_MW_D.zip", hash = "sha256-bkGCWYMDfjr1Cj5K3WrJ294+pvQatvd8xDLeIqKSDUk=", stream = "CI_MW_D.264", pictures = "CI_MW_D_rec.qcif"}
+CVBS3_Sony_C = {archive = "AVCv1/CVBS3_Sony_C.zip", hash = "sha256-TNtrjVNGGSCUeUuWhZCqJWw22N3c8isokOj0pz+NiwM=", stream = "CVBS3_Sony_C.jsv", pictures = "CVBS3_Sony_C.yuv"}
+CVCANLMA2_Sony_C = {archive = "AVCv1/CVCANLMA2_Sony_C.zip", hash = "sha256-mleQBvKTXnW7SXgU7aCr1fSfdAvkDzqBtkP446Y8dVI=", stream = "CVCANLMA2_Sony_C.jsv", pictures = "CVCANLMA2_Sony_C.yuv"}
+CVFC1_Sony_C = {archive = "AVCv1/CVFC1_Sony_C.zip", hash = "sha256-maovFQHNHKivGikrsfHxy0nmGJoxMbxbyBaLPdMikFo=", stream = "CVFC1_Sony_C.jsv", pictures = "CVFC1_Sony_C_nogray.yuv"}
+CVFI1_Sony_D = {archive = "AVCv1/CVFI1_Sony_D.zip", hash = "sha256-iAVFoZuKnAAsJtq8z9Z5676mJLx9EQTWqKplPZaRP3s=", stream = "CVFI1_Sony_D.jsv", pictures = "CVFI1_Sony_D.yuv"}
+CVFI1_SVA_C = {archive = "AVCv1/CVFI1_SVA_C.zip", hash = "sha256-Pz2gwq4EAOlUmvG+pWfuCDPbMUHTmy0Q52EvjCRgKd4=", stream = "CVFI1_SVA_C.264", pictures = "CVFI1_SVA_C_rec.yuv"}
+CVFI2_Sony_H = {archive = "AVCv1/CVFI2_Sony_H.zip", hash = "sha256-Tv4eECL+lGSYihn1Or5eC7LwZ9xBf6ck+ff3ksuMTVE=", stream = "CVFI2_Sony_H.jsv", pictures = "CVFI2_Sony_H.yuv"}
+CVFI2_SVA_C = {archive = "AVCv1/CVFI2_SVA_C.zip", hash = "sha256-DEav0STZkxrTSek1XkBfn2Gy8WgiNhhpHQI6uOBKKHc=", stream = "CVFI2_SVA_C.264", pictures = "CVFI2_SVA_C_rec.yuv"}
+CVMA1_Sony_D = {archive = "AVCv1/CVMA1_Sony_D.zip", hash = "sha256-vwCQpgnCfKiTh2XP/SJpEOSzHdvpk+DIwWsnuBMPWmw=", stream = "CVMA1_Sony_D.jsv", pictures = "CVMA1_Sony_D.yuv"}
+CVMA1_TOSHIBA_B = {archive = "AVCv1/CVMA1_TOSHIBA_B.zip", hash = "sha256-h9cXCPIVpbkUa+aQTdw9CSEY33rq08EZmUwgOSjDeSQ=", stream = "CVMA1_TOSHIBA_B.264", pictures = "CVMA1_TOSHIBA_B_dec.yuv"}
+CVMANL1_TOSHIBA_B = {archive = "AVCv1/CVMANL1_TOSHIBA_B.zip", hash = "sha256-+hgKAds0N+si91eGUJp/Z1+BK6MGYLKu++tY4xSI5Eo=", stream = "CVMANL1_TOSHIBA_B.264", pictures = "CVMANL1_TOSHIBA_B_dec.yuv"}
+CVMANL2_TOSHIBA_B = {archive = "AVCv1/CVMANL2_TOSHIBA_B.zip", hash = "sha256-OfcJEq5O4Qh6h2Dgog2wAI0GMHM0XLRTYZMRK/aiBi0=", stream = "CVMANL2_TOSHIBA_B.264", pictures = "CVMANL2_TOSHIBA_B_dec.yuv"}
+CVMAPAQP3_Sony_E = {archive = "AVCv1/CVMAPAQP3_Sony_E.zip", hash = "sha256-NW/BM2zHBOhHjB/RnjqepyNfZCyccnSfDqyC3JpV6RA=", stream = "CVMAPAQP3_Sony_E.jsv", pictures = "CVMAPAQP3_Sony_E.yuv"}
+CVMAQP2_Sony_G = {archive = "AVCv1/CVMAQP2_Sony_G.zip", hash = "sha256-e6hkC1hLz12W6UKAC58uanDU/vpMcHaJE8fLVZ3c03k=", stream = "CVMAQP2_Sony_G.jsv", pictures = "CVMAQP2_Sony_G.yuv"}
+CVMAQP3_Sony_D = {archive = "AVCv1/CVMAQP3_Sony_D.zip", hash = "sha256-hnNg3OxvnadXK+ZxfiAYLtX/f7V0umZbDSL85PsQaCI=", stream = "CVMAQP3_Sony_D.jsv", pictures = "CVMAQP3_Sony_D.yuv"}
+CVMP_MOT_FLD_L30_B = {archive = "AVCv1/CVMP_MOT_FLD_L30_B.zip", hash = "sha256-bcp8Kmf8Fmx24cF+N9xCjxY/Ij08Y6uvMvcc9Ntg7ss=", stream = "CVMP_MOT_FLD_L30_B.26l", pictures = "CVMP_MOT_FLD_L30_B_rec.yuv"}
+CVMP_MOT_FRM_L31_B = {archive = "AVCv1/CVMP_MOT_FRM_L31_B.zip", hash = "sha256-OQGh33SrKhDCsYS3itoW0iB7sZMDXDiY8kk8FwInh18=", stream = "CVMP_MOT_FRM_L31_B.26l", pictures = "CVMP_MOT_FRM_L31_B_rec.yuv"}
+CVNLFI1_Sony_C = {archive = "AVCv1/CVNLFI1_Sony_C.zip", hash = "sha256-eTf0YmsJZ24pbbDybALsOPKtV41oqLDMUo6JELqhkTo=", stream = "CVNLFI1_Sony_C.jsv", pictures = "CVNLFI1_Sony_C.yuv"}
+CVNLFI2_Sony_H = {archive = "AVCv1/CVNLFI2_Sony_H.zip", hash = "sha256-eTwlXBXbZI/096d9gm3X18FiACgPFHig4BT0VUzXMYA=", stream = "CVNLFI2_Sony_H.jsv", pictures = "CVNLFI2_Sony_H.yuv"}
+CVPA1_TOSHIBA_B = {archive = "AVCv1/CVPA1_TOSHIBA_B.zip", hash = "sha256-bzSeuPrmTtLI4AuouOGU7zKx68SY9Hw0hoe2rH2jybM=", stream = "CVPA1_TOSHIBA_B.264", pictures = "CVPA1_TOSHIBA_B_dec.yuv"}
+CVPCMNL1_SVA_C = {archive = "AVCv1/CVPCMNL1_SVA_C.zip", hash = "sha256-TX14pZCsrzbxl9dGwSIoHzwGKavLlkRxIVsX6MOfQdg=", stream = "CVPCMNL1_SVA_C.264", pictures = "CVPCMNL1_SVA_C_rec.yuv"}
+CVPCMNL2_SVA_C = {archive = "AVCv1/CVPCMNL2_SVA_C.zip", hash = "sha256-kLBXSqfQL4slDEmXt4/U8RKYP9PrnrfBLfbVt1YM6x0=", stream = "CVPCMNL2_SVA_C.264", pictures = "CVPCMNL2_SVA_C_rec.yuv"}
+CVSE2_Sony_B = {archive = "AVCv1/CVSE2_Sony_B.zip", hash = "sha256-DRk5jVqLwC1d8JBr09fFLmNB6ZIDfrZ8c/x4KFL74X0=", stream = "CVSE2_Sony_B.jsv", pictures = "CVSE2_Sony_B-norpt.yuv"}
+CVSE3_Sony_H = {archive = "AVCv1/CVSE3_Sony_H.zip", hash = "sha256-iGbZb0UxKWvfRfLxujC1T4Y1JVYl/EIGn6Xdh/XhUtc=", stream = "CVSE3_Sony_H.jsv", pictures = "CVSE3_Sony_H-norpt.yuv"}
+CVSEFDFT3_Sony_E = {archive = "AVCv1/CVSEFDFT3_Sony_E.zip", hash = "sha256-uYqIkEET8e1ZJxFo+83VT+x73mPq+Gm9ytqf5HUr5LU=", stream = "CVSEFDFT3_Sony_E.jsv", pictures = "CVSEFDFT3_Sony_E-norpt.yuv"}
+CVWP1_TOSHIBA_E = {archive = "AVCv1/CVWP1_TOSHIBA_E.zip", hash = "sha256-RAI0m+lVcwpnQB4hjG/SCHThu6TzPqXFEj4lqAaCxro=", stream = "CVWP1_TOSHIBA_E/CVWP1_TOSHIBA_E.264", pictures = "CVWP1_TOSHIBA_E/CVWP1_TOSHIBA_E_dec.yuv"}
+CVWP2_TOSHIBA_E = {archive = "AVCv1/CVWP2_TOSHIBA_E.zip", hash = "sha256-ZeWyCLZzKKT6RCw0tFb+HGIvrXdxPTCDfgolGBwu4Ic=", stream = "CVWP2_TOSHIBA_E/CVWP2_TOSHIBA_E.264", pictures = "CVWP2_TOSHIBA_E/CVWP2_TOSHIBA_E_dec.yuv"}
+CVWP3_TOSHIBA_E = {archive = "AVCv1/CVWP3_TOSHIBA_E.zip", hash = "sha256-teQrlfx0JeuA0Pq8J8/uwlzFKHluEvVhLIiXl35MO1Y=", stream = "CVWP3_TOSHIBA_E/CVWP3_TOSHIBA_E.264", pictures = "CVWP3_TOSHIBA_E/CVWP3_TOSHIBA_E_dec.yuv"}
+CVWP5_TOSHIBA_E = {archive = "AVCv1/CVWP5_TOSHIBA_E.zip", hash = "sha256-SY/YVX4mQpJ3AaDgQ+cLq6TiWrVhIU7wJgZNreBkWy4=", stream = "CVWP5_TOSHIBA_E/CVWP5_TOSHIBA_E.264", pictures = "CVWP5_TOSHIBA_E/CVWP5_TOSHIBA_E_dec.yuv"}
+FI1_Sony_E = {archive = "AVCv1/FI1_Sony_E.zip", hash = "sha256-nOA2vNkb+JqmJWtNVGEjHnT4SC3Pdr7QdavdvPQQj58=", stream = "FI1_Sony_E.jsv", pictures = "FI1_Sony_E.yuv"}
+FM1_BT_B = {archive = "AVCv1/FM1_BT_B.zip", hash = "sha256-no3mvH6H7vKPYDoIlDjrUMevVC05WCU8vywfHvBegW8=", stream = "FM1_BT_B.h264", pictures = "FM1_BT_B.yuv"}
+FM1_FT_E = {archive = "AVCv1/FM1_FT_E.zip", hash = "sha256-ZHSsJXCBlbKX1/KEp1Mb5fGBxabg8eZfee6OL9rjqcs=", stream = "FM1_FT_E.264", pictures = "FM1_FT_E.yuv"}
+FM2_SVA_C = {archive = "AVCv1/FM2_SVA_C.zip", hash = "sha256-fieod2xw5H5LREGAmm7CPIpi4aBu6jZKZAeDn8hlDU8=", stream = "FM2_SVA_C.264", pictures = "FM2_SVA_C_rec.yuv"}
+HCBP1_HHI_A = {archive = "AVCv1/HCBP1_HHI_A.zip", hash = "sha256-kDgUfEMArjc8B8QdChcqxZMzmXjzZHCiVh5rTF2mVkU=", stream = "HCBP1_HHI_A.264", pictures = "HCBP1_HHI_A.yuv"}
+HCBP2_HHI_A = {archive = "AVCv1/HCBP2_HHI_A.zip", hash = "sha256-mEf11JQawFwHNvl3c5gAXX+nL66m8oOhji+nLI6kJlk=", stream = "HCBP2_HHI_A.264", pictures = "HCBP2_HHI_A.yuv"}
+HCMP1_HHI_A = {archive = "AVCv1/HCMP1_HHI_A.zip", hash = "sha256-TddknkLE4m4i44d/PQswzULdPEVtl+4cGaRlMilxIh4=", stream = "HCMP1_HHI_A.264", pictures = "HCMP1_HHI_A.yuv"}
+LS_SVA_D = {archive = "AVCv1/LS_SVA_D.zip", hash = "sha256-s0oohSYwq+dwtoDb1+DGGaAerP/9LZKKtK/zvHZ0Z5Y=", stream = "LS_SVA_D.264", pictures = "LS_SVA_D_rec.yuv"}
+MIDR_MW_D = {archive = "AVCv1/MIDR_MW_D.zip", hash = "sha256-aefQS9S3gvk0AbEredWKlrOTGdkydDr4vHE0x1LWtXc=", stream = "MIDR_MW_D.264", pictures = "MIDR_MW_D_rec.qcif"}
+MPS_MW_A = {archive = "AVCv1/MPS_MW_A.zip", hash = "sha256-3Zak6JAiQJf099jkw7R6uju5huhrY3TWpQr0RFOEFXU=", stream = "MPS_MW_A.264", pictures = "MPS_MW_A_rec.qcif"}
+MR1_BT_A = {archive = "AVCv1/MR1_BT_A.zip", hash = "sha256-p21OGZ5v+ycpLRoHxRblreolHmPj91beSQwVOyPUaE0=", stream = "MR1_BT_A.h264", pictures = "MR1_BT_A.yuv"}
+MR1_MW_A = {archive = "AVCv1/MR1_MW_A.zip", hash = "sha256-Yxce0iUd8JvuVWDbh8wGPnpU8WAllnNNA3eaYjm8Cdg=", stream = "MR1_MW_A.264", pictures = "MR1_MW_A_rec.qcif"}
+MR2_MW_A = {archive = "AVCv1/MR2_MW_A.zip", hash = "sha256-l+cD/vQnBOXpHcltkkFnkPOLTfCj+XsCwTj53vTocyU=", stream = "MR2_MW_A.264", pictures = "MR2_MW_A_rec.qcif"}
+MR2_Tandberg_E = {archive = "AVCv1/MR2_TANDBERG_E.zip", hash = "sha256-of727j6XCTYAM8xdCho5o2gnxKKPT8lpOQTbWoflo3Q=", stream = "MR2_TANDBERG_E.264", pictures = "MR2_TANDBERG_E.yuv"}
+MR3_Tandberg_B = {archive = "AVCv1/MR3_TANDBERG_B.zip", hash = "sha256-AH7WZER5NRN6V4mvMdbGw3ryyuK5i5zwR8k23eaY8Gg=", stream = "MR3_TANDBERG_B.264", pictures = "MR3_TANDBERG_B.yuv"}
+MR4_Tandberg_C = {archive = "AVCv1/MR4_TANDBERG_C.zip", hash = "sha256-oQEnebPWpgoEWdGWECUZTBwBbuMfAS9QFMB23niwnss=", stream = "MR4_TANDBERG_C.264", pictures = "MR4_TANDBERG_C.yuv"}
+MR5_Tandberg_C = {archive = "AVCv1/MR5_TANDBERG_C.zip", hash = "sha256-+4a29lEtFPv+GjaeHPojCoei4tYw+ndi38OzPjshmGU=", stream = "MR5_TANDBERG_C.264", pictures = "MR5_TANDBERG_C.yuv"}
+MR6_BT_B = {archive = "AVCv1/MR6_BT_B.zip", hash = "sha256-bYVDMbf+/cPGRLq0N4pzi8CvbpgWI+WltltkAWkvMxA=", stream = "MR6_BT_B.h264", pictures = "MR6_BT_B.yuv"}
+MR7_BT_B = {archive = "AVCv1/MR7_BT_B.zip", hash = "sha256-AgpaM0ZjTFYz3vQmwsFFp61kgF1YyN3pTr+sjExwMEY=", stream = "MR7_BT_B.h264", pictures = "MR7_BT_B.yuv"}
+MR8_BT_B = {archive = "AVCv1/MR8_BT_B.zip", hash = "sha256-IDP0SXVYNzNtelgw2/qMzDbByEOE1/idHLpzgkA5U1M=", stream = "MR8_BT_B.h264", pictures = "MR8_BT_B.yuv"}
+MR9_BT_B = {archive = "AVCv1/MR9_BT_B.zip", hash = "sha256-/RCgvjL2++XTXkpLc3B6+Xs9jBmZvFaAxT1waMIL9y4=", stream = "MR9_BT_B.h264", pictures = "MR9_BT_B.yuv"}
+MV1_BRCM_D = {archive = "AVCv1/MV1_BRCM_D.zip", hash = "sha256-ZSd4b/rL8A2RfTtU9W6KFtEeRqxoBmEGhQiNDtDua1s=", stream = "src19td.IBP.264", pictures = "src19td_rec.yuv"}
+NL1_Sony_D = {archive = "AVCv1/NL1_Sony_D.zip", hash = "sha256-Gya/6NBc9UuV5BB3nkj5DMVTBRhuDGGEteoozp3BsC0=", stream = "NL1_Sony_D.jsv", pictures = "NL1_Sony_D.yuv"}
+NL2_Sony_H = {archive = "AVCv1/NL2_Sony_H.zip", hash = "sha256-IB41HpyWgNUUApz07BGjAJNo1pVewILP+cJExsA7gYw=", stream = "NL2_Sony_H.jsv", pictures = "NL2_Sony_H.yuv"}
+NL3_SVA_E = {archive = "AVCv1/NL3_SVA_E.zip", hash = "sha256-Cdej/PQw4GNbVbxDCMVoQoY83B1SzD4+xgFEh9E8GXc=", stream = "NL3_SVA_E.264", pictures = "NL3_SVA_E_rec.yuv"}
+NLMQ1_JVC_C = {archive = "AVCv1/NLMQ1_JVC_C.zip", hash = "sha256-B5zr2aEulWkWS//pHdLtgw3IzSUYZlJTDZomIvXdw5g=", stream = "NLMQ1_JVC_C.264", pictures = "NLMQ1_JVC_C.yuv"}
+NLMQ2_JVC_C = {archive = "AVCv1/NLMQ2_JVC_C.zip", hash = "sha256-Nc6CHr9ntKTHBt+Q/Bo6J6hrDQ/DzV/MUmJO81KzgfE=", stream = "NLMQ2_JVC_C.264", pictures = "NLMQ2_JVC_C.yuv"}
+NRF_MW_E = {archive = "AVCv1/NRF_MW_E.zip", hash = "sha256-xI8Gf+isEwm5kpLQJDJKCnVhvygxKhM5laQtepiumDU=", stream = "NRF_MW_E.264", pictures = "NRF_MW_E_rec.qcif"}
+Sharp_MP_Field1_B = {archive = "AVCv1/Sharp_MP_Field_1_B.zip", hash = "sha256-i+slxLjJOgrXEaiPBWiNUw96TUPzfy961W4rG7ZS5OA=", stream = "Sharp_MP_Field_1_B.jvt", pictures = "Sharp_MP_Field_1_rec_B.yuv"}
+Sharp_MP_Field2_B = {archive = "AVCv1/Sharp_MP_Field_2_B.zip", hash = "sha256-u6a0jcPwnZs/6PJ00ZbzUEJHrbq03Z1I5TOYX4MzYiE=", stream = "Sharp_MP_Field_2_B.jvt", pictures = "Sharp_MP_Field_2_rec_B.yuv"}
+Sharp_MP_Field3_B = {archive = "AVCv1/Sharp_MP_Field_3_B.zip", hash = "sha256-0zkXLcArxCkcwlZuEef3WbAWCVwNPukMmep8Fr2UDs4=", stream = "Sharp_MP_Field_3_B.jvt", pictures = "Sharp_MP_Field_3_rec_B.yuv"}
+Sharp_MP_PAFF_1r2 = {archive = "AVCv1/Sharp_MP_PAFF_1r2.zip", hash = "sha256-u3w1BCPtO5F/uwQQuVwb+Vr4EPEgj+qQNs/uC4S8ILY=", stream = "Sharp_MP_PAFF_1r2.jvt", pictures = "Sharp_MP_PAFF_1r2_rec.yuv"}
+Sharp_MP_PAFF_2r = {archive = "AVCv1/Sharp_MP_PAFF_2r.zip", hash = "sha256-2kRY6zMiR5LrRS0n5nQme3Lng5ahYTD6iQ/45kbS7xk=", stream = "Sharp_MP_PAFF_2.jvt", pictures = "Sharp_MP_PAFF_2_rec.yuv"}
+SL1_SVA_B = {archive = "AVCv1/SL1_SVA_B.zip", hash = "sha256-YNYQRsOu5rmqaz3U+tQIG+nJWa/+wr1kGAhjLt/+0bI=", stream = "SL1_SVA_B.264", pictures = "SL1_SVA_B_rec.yuv"}
+SP1_BT_A = {archive = "AVCv1/SP1_BT_A.zip", hash = "sha256-qpofpP7a09BDe413yu+/Gzz7YK3VeyMdxn673tYNnYo=", stream = "sp1_bt_a.h264", pictures = "sp1_bt_a.yuv"}
+SP2_BT_B = {archive = "AVCv1/sp2_bt_b.zip", hash = "sha256-YRkHcM7JN2/g7OkGdnAHRXBoP0VHUo1qX6Y4avCKS4o=", stream = "H26L/BitstreamExchange/sp2_bt_b.h264", pictures = "H26L/BitstreamExchange/sp2_bt_b.yuv"}
+SVA_BA1_B = {archive = "AVCv1/SVA_BA1_B.zip", hash = "sha256-HRnlM51ne6aSCRLnyi0KKIn/Yf4MS78BZ9o3H6hVBhs=", stream = "SVA_BA1_B.264", pictures = "SVA_BA1_B_rec.yuv"}
+SVA_BA2_D = {archive = "AVCv1/SVA_BA2_D.zip", hash = "sha256-4M7+5+kgbQbK17vb4UQbZWYgjWk7zrxDlvqJa+OiyNQ=", stream = "SVA_BA2_D.264", pictures = "SVA_BA2_D_rec.yuv"}
+SVA_Base_B = {archive = "AVCv1/SVA_Base_B.zip", hash = "sha256-CrhYKJPGcdskLSpkV0Wpa0W9TkeczOiwptmJ7ofiWac=", stream = "SVA_Base_B.264", pictures = "SVA_Base_B_rec.yuv"}
+SVA_CL1_E = {archive = "AVCv1/SVA_CL1_E.zip", hash = "sha256-Y2CY8Q8s3IDjFFGxmMaIvMho/lNnB8Rs4uDq9Uoz+pg=", stream = "SVA_CL1_E.264", pictures = "SVA_CL1_E_rec.yuv"}
+SVA_FM1_E = {archive = "AVCv1/SVA_FM1_E.zip", hash = "sha256-nbSQiKZ9lg0TY2BcQKYD04yHNh87g+cw5lQcWh20wQ8=", stream = "SVA_FM1_E.264", pictures = "SVA_FM1_E_rec.yuv"}
+SVA_NL1_B = {archive = "AVCv1/SVA_NL1_B.zip", hash = "sha256-VxUESB30YfEcTwKN+HVNBtH13CQXHFcbm0gIsMtZXb8=", stream = "SVA_NL1_B.264", pictures = "SVA_NL1_B_rec.yuv"}
+SVA_NL2_E = {archive = "AVCv1/SVA_NL2_E.zip", hash = "sha256-8h4G0lOyBapl55YVja7PvPxOorXEGvFBL2vdVKClmXc=", stream = "SVA_NL2_E.264", pictures = "SVA_NL2_E_rec.yuv"}
+alphaconformanceG = {archive = "FRExt/alphaconformanceG.zip", hash = "sha256-oKhT8bKAtdhunZ8INN7BUEiPqtMasm/lmnyh+nTKcc0=", stream = "alphaconformanceG/alphaconformanceG.264", pictures = "alphaconformanceG/test8b43.yuv", head = 31334400}
+brcm_freh10 = {archive = "FRExt/brcm_freh10.zip", hash = "sha256-chJrlcrekuHosFic5LyARIRpIKWmUMxiackrXFnIr5Q=", stream = "freh10.264", pictures = "Freh10_dec.yuv"}
+brcm_freh11 = {archive = "FRExt/brcm_freh11.zip", hash = "sha256-SgbJxmP8/xBNQWwN10DNwk/ox627tj7I4j2+GStjG40=", stream = "freh11.264", pictures = "Freh11_dec.yuv"}
+brcm_freh3 = {archive = "FRExt/brcm_freh3.zip", hash = "sha256-bZDAYtgOhySV7hvFCrPdMvfpFVWnsyLORcPqfHGgHvY=", stream = "freh3.264", pictures = "Freh3_dec.yuv"}
+brcm_freh4 = {archive = "FRExt/brcm_freh4.zip", hash = "sha256-1epLHg2bV34TmzDednQYqENzxdZTMDXlkb4vfNbezds=", stream = "freh4.264", pictures = "Freh4_dec.yuv"}
+brcm_freh5 = {archive = "FRExt/brcm_freh5.zip", hash = "sha256-yA5CbQ/Dv3YmrLoOBKPYzqL3r5U/XBHKjo2iVLJdo7E=", stream = "freh5.264", pictures = "Freh5_dec.yuv"}
+brcm_freh6 = {archive = "FRExt/brcm_freh6.zip", hash = "sha256-Z2DURHvBsAQHTwbrxjDT3Vj7vn3DhRxDyIuAu06LxKI=", stream = "freh6.264", pictures = "Freh6_dec.yuv"}
+brcm_freh8 = {archive = "FRExt/brcm_freh8.zip", hash = "sha256-AGNdCXVll1G+/MzuHyO6o5UmOe7uv1ujUhy6dRUC/Fs=", stream = "freh8.264", pictures = "Freh8_dec.yuv"}
+brcm_freh9 = {archive = "FRExt/brcm_freh9.zip", hash = "sha256-Kn1GCml6zMhi/VGe03XRvt4c90tSHhgxYxPxpBdGPUo=", stream = "freh9.264", pictures = "Freh9_dec.yuv"}
+FREH10-1 = {archive = "FRExt/FREH10-1.zip", hash = "sha256-wvZ0f1B+CK/aMrcPN02sLQqBBO0435+tcAuHPKsR2UY=", stream = "WB_10bit_QP21_I-Only_1920x1088.264"}
+FREH10-2 = {archive = "FRExt/FREH10-2.zip", hash = "sha256-JI0ytsRJrmUr9lVrFBPSMVH+IREV+b6yBQft9xCyJHM=", stream = "WB_10bit_QP21_1920x1088.264"}
+brcm_freh12_B = {archive = "FRExt/freh12_b.zip", hash = "sha256-UxVXRUzg0TqqlJlxIeZNYHJuuhRMd1bZML4sXfGewQQ=", stream = "Freh12_B.264", pictures = "Freh12_B_dec.yuv"}
+brcm_freh1_B = {archive = "FRExt/freh1_b.zip", hash = "sha256-hYYyJC8Mb0sTTGqQdoJCeuCaxVLJqLzC0WSwOJYEMyY=", stream = "Freh1_B.264", pictures = "Freh1_B_dec.yuv"}
+brcm_freh2_B = {archive = "FRExt/freh2_b.zip", hash = "sha256-vq66xWih2+/gVS2X4gdz0pzpan7M1A+dFj+bEaPrASw=", stream = "Freh2_B.264", pictures = "Freh2_B_dec.yuv"}
+brcm_freh7_B = {archive = "FRExt/freh7_b.zip", hash = "sha256-4yK6CAldN7mv4MYS9YQ2SaX/ke/TCj0bZ0XdEQgg3cM=", stream = "Freh7_B.264", pictures = "Freh7_B_dec.yuv"}
+FREXT01_JVC_D = {archive = "FRExt/FREXT01_JVC_D.zip", hash = "sha256-YIA95HaSpBmbcsFs77ifYEVooS1FdOZWXesFg3+Uf/4=", stream = "FREXT01_JVC_D.264", pictures = "FREXT01_JVC_D.yuv"}
+FREXT01_JVC_C = {archive = "FRExt/FREXT02_JVC_C.zip", hash = "sha256-33OFaTn9HRV2IzxbjZi9F/QobwwOCkyuapbdsfztvIY=", stream = "FREXT02_JVC_C.264", pictures = "FREXT02_JVC_C.yuv"}
+FRExt1_Panasonic_D = {archive = "FRExt/FRExt1_Panasonic_D.zip", hash = "sha256-gy6n+ub+YpbD8Dd1haJMs79z+/tRo629hSz1cala4W0=", stream = "FRExt1_Panasonic.avc", pictures = "FRExt1_Panasonic_rec.yuv"}
+FREXT1_TANDBERG_A = {archive = "FRExt/FREXT1_TANDBERG_A.zip", hash = "sha256-uQ+gbQtJjc2loWrIGFcnBUPl0GFMYjh+ZJpVntp3W8U=", stream = "FREXT1_TANDBERG_A.264", pictures = "FREXT1_TANDBERG_A.yuv"}
+FRExt2_Panasonic_C = {archive = "FRExt/FRExt2_Panasonic_C.zip", hash = "sha256-hWoJY5yBNDX1yj+JFa8YEH610IT5tlSdDP4K7wFHJHY=", stream = "FRExt2_Panasonic.avc", pictures = "FRExt2_Panasonic_rec.yuv"}
+FREXT2_TANDBERG_A = {archive = "FRExt/FREXT2_TANDBERG_A.zip", hash = "sha256-/If7qwuaJC0rJVKNaHMA/TE9URsdUGZ2lcOmELYQAdo=", stream = "FREXT2_TANDBERG_A.264", pictures = "FREXT2_TANDBERG_A.yuv"}
+FRExt3_Panasonic_E = {archive = "FRExt/FRExt3_Panasonic_E.zip", hash = "sha256-hElhbiJE54MOUlattVuprIdbHCyPZbW2Ti/6P2Mmxoo=", stream = "FRExt3_Panasonic.avc", pictures = "FRExt3_Panasonic_rec.yuv"}
+FREXT3_TANDBERG_A = {archive = "FRExt/FREXT3_TANDBERG_A.zip", hash = "sha256-DJDFohv3CvkvEoWG+dGPRjPiXwoBuaomF9TxJnqHQ7E=", stream = "FREXT3_TANDBERG_A.264", pictures = "FREXT3_TANDBERG_A.yuv"}
+FRExt4_Panasonic_B = {archive = "FRExt/FRExt4_Panasonic_B.zip", hash = "sha256-xAb5PkCS1ZLJgr0w7eyQ+S3r1OzsweytEuuUN9rNe54=", stream = "FRExt4_Panasonic.avc", pictures = "FRExt4_Panasonic_rec.yuv"}
+FREXT_MMCO4_Sony_B = {archive = "FRExt/FRExt_MMCO4_Sony_B.zip", hash = "sha256-iSvmPRlN+6wVu8Ck9X/zPVQgv90ZTmQj//gTBKEOoqs=", stream = "FRExt_MMCO4_Sony_B/FRExt_MMCO4_Sony_B.264", pictures = "FRExt_MMCO4_Sony_B/FRExt_MMCO4_Sony_B.yuv"}
+HCAFF1_HHI_B = {archive = "FRExt/HCAFF1_HHI_B.zip", hash = "sha256-cLJjZPmKIf3f4drKCVSZheMwnTwhRsPXVXVYfp5gWC0=", stream = "HCAFF1_HHI.264", pictures = "HCAFF1_HHI.yuv"}
+HCAFR1_HHI_C = {archive = "FRExt/HCAFR1_HHI_C.zip", hash = "sha256-0Ng9A672BlcVwPkdGzGmxEXB1K5YqsJQX4VqGlSWL5Q=", stream = "HCAFR1_HHI.264", pictures = "HCAFR1_HHI.yuv"}
+HCAFR2_HHI_A = {archive = "FRExt/HCAFR2_HHI_A.zip", hash = "sha256-U9+Ir5C5drtLUcp3ZFcaofNZ1/NV6kArfxfHjqhsrzg=", stream = "HCAFR2_HHI.264", pictures = "HCAFR2_HHI.yuv"}
+HCAFR3_HHI_A = {archive = "FRExt/HCAFR3_HHI_A.zip", hash = "sha256-5Fbwq/u5POFzlguaSdI/km+9A43jFH2HWQa8+x+jrM8=", stream = "HCAFR3_HHI.264", pictures = "HCAFR3_HHI.yuv"}
+HCAFR4_HHI_A = {archive = "FRExt/HCAFR4_HHI_A.zip", hash = "sha256-fCR0Oj03TNLNIEEpFl/bNC+QbtdQ97I11TtXvFA1D5Q=", stream = "HCAFR4_HHI.264", pictures = "HCAFR4_HHI.yuv"}
+HCAMFF1_HHI_B = {archive = "FRExt/HCAMFF1_HHI_B.zip", hash = "sha256-CGzLxq7uR8dD7vWN3pAzWFjvJexxUm7S6CzvXHGiNdU=", stream = "HCAMFF1_HHI.264", pictures = "HCAMFF1_HHI.yuv"}
+HCHP1_HHI_B = {archive = "FRExt/HCHP1_HHI_B.zip", hash = "sha256-QIa9WXGbVdJ+4/JH4El0mIoG3TDUnLDBDKGce9i34cY=", stream = "HCHP1_HHI_B.264", pictures = "HCHP1_HHI_B.yuv"}
+HCHP2_HHI_A = {archive = "FRExt/HCHP2_HHI_A.zip", hash = "sha256-9+ygYtnoTVXg1C7OqbiGkE1TqIxtOEIMQIBU8iVfU0w=", stream = "HCHP2_HHI_A.264", pictures = "HCHP2_HHI_A.yuv"}
+HCHP3_HHI_A = {archive = "FRExt/HCHP3_HHI_A.zip", hash = "sha256-LDASoKxbxwSyDOk2mg+0G8zrcj4iB85jf1Sd7TR2vH8=", stream = "HCHP3_HHI_A.264", pictures = "HCHP3_HHI_A.yuv"}
+Hi422FREXT10_Sony_A = {archive = "FRExt/Hi422FR10_SONY_A.zip", hash = "sha256-xXeOa0hWHcqtJ586jmuaaChH+/rUAMgVaRHIA1raK08=", stream = "Hi422FR10_SONY_B.264", pictures = "Hi422FR10_SONY_B.yuv"}
+Hi422FREXT11_Sony_A = {archive = "FRExt/Hi422FR11_SONY_A.zip", hash = "sha256-Wjr9r0gWGoEDuu9hWlya7HS+vo7UhNGhMMC/mr60ot8=", stream = "Hi422FR11_SONY_B.264", pictures = "Hi422FR11_SONY_B.yuv"}
+Hi422FREXT12_Sony_A = {archive = "FRExt/Hi422FR12_SONY_A.zip", hash = "sha256-t2G8lyBXu/9bL1HQvyjxF66nAHunfK//w9lrn0vjnaM=", stream = "Hi422FR12_SONY_B.264", pictures = "Hi422FR12_SONY_B.yuv"}
+Hi422FREXT13_Sony_A = {archive = "FRExt/Hi422FR13_SONY_A.zip", hash = "sha256-hJMNU3bK7U8eUY+v/1Wa7SXi8ZUKQoGOD9O44D5WqFo=", stream = "Hi422FR13_SONY_B.264", pictures = "Hi422FR13_SONY_B.yuv"}
+Hi422FREXT14_Sony_A = {archive = "FRExt/Hi422FR14_SONY_A.zip", hash = "sha256-bdlnkQ//MYWI4WtVEzfyUrBZpMThRL1jUsjqBKmu9eA=", stream = "Hi422FR14_SONY_B.264", pictures = "Hi422FR14_SONY_B.yuv"}
+Hi422FREXT15_Sony_A = {archive = "FRExt/Hi422FR15_SONY_A.zip", hash = "sha256-Sx62nyYjeJRA7/AfH71sUhiYXXD/HmxoLfFh3r0X/NI=", stream = "Hi422FR15_SONY_B.264", pictures = "Hi422FR15_SONY_B.yuv"}
+Hi422FREXT1_Sony_A = {archive = "FRExt/Hi422FR1_SONY_A.zip", hash = "sha256-ABYECM/LIeNjbUfR8Xgzzx6+ekuNwsj63viX9Qn8HYE=", stream = "Hi422FR1_SONY_A.jsv"}
+Hi422FREXT2_Sony_A = {archive = "FRExt/Hi422FR2_SONY_A.zip", hash = "sha256-hCWjcf0V+tXHtJ24IQDNF0iGs9UkKFtHi9O5iCk+hbk=", stream = "Hi422FR2_SONY_A.jsv"}
+Hi422FREXT3_Sony_A = {archive = "FRExt/Hi422FR3_SONY_A.zip", hash = "sha256-eXwudZ2aDcW8EMA/lC17e0gRcNA/8P7qqyHR8aWibDw=", stream = "Hi422FR3_SONY_A/Hi422FR3_SONY_A.jsv"}
+Hi422FREXT4_Sony_A = {archive = "FRExt/Hi422FR4_SONY_A.zip", hash = "sha256-mSTZ+QMyzoNgIEdSbjKDrCKn3Po5wz1Gup1AJnln+Ro=", stream = "Hi422FR4_SONY_A.jsv"}
+Hi422FREXT6_Sony_A = {archive = "FRExt/Hi422FR6_SONY_A.zip", hash = "sha256-okl+hjODVExwJATf97sgjsq2YZ9SgdJaCZhvYEOnyeM=", stream = "Hi422FR6_SONY_A.jsv"}
+Hi422FREXT7_Sony_A = {archive = "FRExt/Hi422FR7_SONY_A.zip", hash = "sha256-ICCzhD33L66/6dCOb9BYyxbYjvTooJLKmSCU2S+AasA=", stream = "Hi422FR7_SONY_A.jsv"}
+Hi422FREXT8_Sony_A = {archive = "FRExt/Hi422FR8_SONY_A.zip", hash = "sha256-Z59PuNcCdGIbEsEDgY2Iu/W83W0dUrlOWZBkK8NMnQ8=", stream = "Hi422FR8_SONY_A/Hi422FR8_SONY_A.jsv"}
+Hi422FREXT9_Sony_A = {archive = "FRExt/Hi422FR9_SONY_A.zip", hash = "sha256-Ja/8WAMtngEdtvXomW6tG3PoOkzvPKAbcQ8O4+uXSWg=", stream = "Hi422FR9_SONY_A.jsv"}
+Hi422FREXT16_Sony_A = {archive = "FRExt/Hi422FREXT16_SONY_A.zip", hash = "sha256-9zYnK54ASq6V5VIEl5sRKJWd2OYE1tGBe/95UPlC788=", stream = "Hi422FREXT16_SONY_A.264"}
+Hi422FREXT17_Sony_A = {archive = "FRExt/Hi422FREXT17_SONY_A.zip", hash = "sha256-01vIKjIdvGbR2AxUD2rRK1sffVM0+S6cJA0FD6VV/Ss=", stream = "Hi422FREXT17_SONY_A.264"}
+Hi422FREXT18_Sony_A = {archive = "FRExt/Hi422FREXT18_SONY_A.zip", hash = "sha256-nIxgQ4Sv6o/8OhtzyFKm+VWMOFTdtyv4y99Gmutak2g=", stream = "Hi422FREXT18_SONY_A.264"}
+Hi422FREXT19_Sony_A = {archive = "FRExt/Hi422FREXT19_SONY_A.zip", hash = "sha256-krFsMcEYCoPul2eZGCOuFW2weZcpwltYRgcpuAOK0+I=", stream = "Hi422FREXT19_SONY_A.264"}
+HPCA_BRCM_C = {archive = "FRExt/HPCA_BRCM_C.zip", hash = "sha256-1Pn+75Gon3BhGuAXvBjMzciJ+auotUobVZ77ky7e5eM=", stream = "HPCA_BRCM_C.264", pictures = "HPCA_BRCM_C.yuv"}
+HPCADQ_BRCM_B = {archive = "FRExt/HPCADQ_BRCM_B.zip", hash = "sha256-AINodVZWqGE6eeQsmhkHuDPaOhkDC0Mg6c6pMKhQzNw=", stream = "HPCADQ_BRCM_B.264", pictures = "HPCADQ_BRCM_B.yuv"}
+HPCAFL_BRCM_C = {archive = "FRExt/HPCAFL_BRCM_C.zip", hash = "sha256-9yIHxAbsRGH+MZe1ko+AlejaHbHdl7yHM/T6+CBpq+U=", stream = "HPCAFL_BRCM_C.264", pictures = "HPCAFL_BRCM_C.yuv"}
+HPCAFLNL_BRCM_C = {archive = "FRExt/HPCAFLNL_BRCM_C.zip", hash = "sha256-UnZCqt8NjkkiQKnNIw/C6YWzHh7wl8w+6k5MikGE8BQ=", stream = "HPCAFLNL_BRCM_C.264", pictures = "HPCAFLNL_BRCM_C.yuv"}
+HPCALQ_BRCM_B = {archive = "FRExt/HPCALQ_BRCM_B.zip", hash = "sha256-B4Zz90T4J1ZzZxL3GQg8xP1w4eAmOkhvOoFoctjDZjg=", stream = "HPCALQ_BRCM_B.264", pictures = "HPCALQ_BRCM_B.yuv"}
+HPCAMAPALQ_BRCM_B = {archive = "FRExt/HPCAMAPALQ_BRCM_B.zip", hash = "sha256-DSm1SD2+WAHdtqBzbnIT1VKc7HhSlzrdfmKgWCniFjQ=", stream = "HPCAMAPALQ_BRCM_B.264", pictures = "HPCAMAPALQ_BRCM_B.yuv"}
+HPCAMOLQ_BRCM_B = {archive = "FRExt/HPCAMOLQ_BRCM_B.zip", hash = "sha256-XKnSsrn0RIIelwcEYapxbinRxwkIJrthAxs8cz3dIBA=", stream = "HPCAMOLQ_BRCM_B.264", pictures = "HPCAMOLQ_BRCM_B.YUV"}
+HPCANL_BRCM_C = {archive = "FRExt/HPCANL_BRCM_C.zip", hash = "sha256-b8pmSrkmxa5wIbDtSeGkBqonZjOfjpPA54Mo8OKOFzU=", stream = "HPCANL_BRCM_C.264", pictures = "HPCANL_BRCM_C.yuv"}
+HPCAQ2LQ_BRCM_B = {archive = "FRExt/HPCAQ2LQ_BRCM_B.zip", hash = "sha256-YvmwMA1zXGX3k65B17tRGGGBgv4B1XtzM4Ge+0ikIiQ=", stream = "HPCAQ2LQ_BRCM_B.264", pictures = "HPCAQ2LQ_BRCM_B.YUV"}
+HPCV_BRCM_A = {archive = "FRExt/HPCV_BRCM_A.zip", hash = "sha256-LWjd6ealM6d9HbhL33WUju2ZcS5DWFcxeVKzzzPI5Ec=", stream = "HPCV_BRCM_A.264", pictures = "HPCV_BRCM_A.YUV"}
+HPCVFL_BRCM_A = {archive = "FRExt/HPCVFL_BRCM_A.zip", hash = "sha256-sqZrOOeoNDb9USJ6LoeTHdPUhRsjN8BaIWC1xivelFM=", stream = "HPCVFL_BRCM_A.264", pictures = "HPCVFL_BRCM_A.YUV"}
+HPCVFLNL_BRCM_A = {archive = "FRExt/HPCVFLNL_BRCM_A.zip", hash = "sha256-3lWGcl7uPjMjiuzxcHlonbCXMg+h2sHmbeflc06egmU=", stream = "HPCVFLNL_BRCM_A.264", pictures = "HPCVFLNL_BRCM_A.YUV"}
+HPCVMOLQ_BRCM_B = {archive = "FRExt/HPCVMOLQ_BRCM_B.zip", hash = "sha256-nfuIgTfHl0ZHRnLBKE56LDw6Wl43Ijx07Nzh+5/BIs4=", stream = "HPCVMOLQ_BRCM_B.264", pictures = "HPCVMOLQ_BRCM_B.YUV"}
+HPCVNL_BRCM_A = {archive = "FRExt/HPCVNL_BRCM_A.zip", hash = "sha256-wQ2Z9GNBenXg4ht0NfbAdVstMyshSwhxt53pkNF5p8E=", stream = "HPCVNL_BRCM_A.264", pictures = "HPCVNL_BRCM_A.YUV"}
+HVLCFI0_Sony_B = {archive = "FRExt/HVLCFI0_Sony_B.zip", hash = "sha256-oO1KhFtiy2HEObP5gx68S64PRs6vBaaDet6tR/QKh0A=", stream = "HVLCFI0_Sony_B/HVLCFI0_Sony_B.264", pictures = "HVLCFI0_Sony_B/HVLCFI0_Sony_B.yuv"}
+HVLCMFF0_Sony_A = {archive = "FRExt/HVLCMFF0_Sony_B.zip", hash = "sha256-m/5FVdBc+kMMxn5VMSFNPJdr/K72xbeyJSy1YlRmxjI=", stream = "HVLCMFF0_Sony_B/HVLCMFF0_Sony_B.264", pictures = "HVLCMFF0_Sony_B/HVLCMFF0_Sony_B.yuv"}
+HVLCPFF0_Sony_B = {archive = "FRExt/HVLCPFF0_Sony_B.zip", hash = "sha256-sQ5VUvkdrryJb8eKKluogm0lzFvpIxwjvsOjb753d+o=", stream = "HVLCPFF0_Sony_B/HVLCPFF0_Sony_B.264", pictures = "HVLCPFF0_Sony_B/HVLCPFF0_Sony_B.yuv"}
+PPCV444I1_2008 = {archive = "Professional_profiles/PPCV444I1_2008.bits", hash = "sha256-5KwRzyAXNOQDQ1/QOvH0mabBpXaaFR84+ei4UY05D2g="}
+PPCV444I2_2008 = {archive = "Professional_profiles/PPCV444I2_2008.bits", hash = "sha256-laa8jILJWMTgr3nP13dakZSqsmJwz63b09uxGoZFKI8="}
+PPCV444I3_2008 = {archive = "Professional_profiles/PPCV444I3_2008.bits", hash = "sha256-5FhFziiGulvUlh04CcsioaMISB9WiNlJ7RWKduVK5wU="}
+PPCV444I4_Mitsubishi_A = {archive = "Professional_profiles/PPCV444I4_Mitsubishi_A.zip", hash = "sha256-77I0ZLIx8Lh1qbBPBqxmIqGhYtfUvQhpD7OwUHPUnyY=", stream = "PPCV444I4_Mitsubishi_A.264"}
+PPCV444I5_Mitsubishi_A = {archive = "Professional_profiles/PPCV444I5_Mitsubishi_A.zip", hash = "sha256-XEf0b21pwwahoRkJ8Q5OmkvwOYruS8IXM3GW+zfkXlc=", stream = "PPCV444I5_Mitsubishi_A.264"}
+PPCV444I6_Mitsubishi_A = {archive = "Professional_profiles/PPCV444I6_Mitsubishi_A.zip", hash = "sha256-iRtYNac8b1vv5PfCp47nV2WMR405I3zuDaZdrOUFQJo=", stream = "PPCV444I6_Mitsubishi_A.264"}
+PPCV444I7_SejongUniv_A = {archive = "Professional_profiles/PPCV444I7_SejongUniv_A.zip", hash = "sha256-+A37kZHxPJA9G0sS0K2ho7DdhA1zC9ff2OmXdEZYdYY=", stream = "PPCV444I-7.264"}
+PPH10I1_Panasonic_A = {archive = "Professional_profiles/PPH10I1_Panasonic_A.zip", hash = "sha256-W8cg/Y4VL6nB4QZFs7/dsOMsdNrWi7YUWSI1OmDxvrA=", stream = "PPH10I1_Panasonic_A.264"}
+PPH10I2_Panasonic_A = {archive = "Professional_profiles/PPH10I2_Panasonic_A.zip", hash = "sha256-0dGMZv3K2tECSr2qil09ZKsktCCLtp1avXuZDfvyQoE=", stream = "PPH10I2_Panasonic_A.264"}
+PPH10I3_Panasonic_A = {archive = "Professional_profiles/PPH10I3_Panasonic_A.zip", hash = "sha256-s2ITgz1qxteUkMWVLD4ZrwBuEKs0SFgZQlmXt1OC3QY=", stream = "PPH10I3_Panasonic_A.264"}
+PPH10I4_Panasonic_A = {archive = "Professional_profiles/PPH10I4_Panasonic_A.zip", hash = "sha256-/U3NxrYdV4HEJxMCxDl2yBmApTEeEL1eM0S83CJnF+4=", stream = "PPH10I4_Panasonic_A.264"}
+PPH10I5_Panasonic_A = {archive = "Professional_profiles/PPH10I5_Panasonic_A.zip", hash = "sha256-QRXjyYOMAtcfWthr6ntV73sk3GFbq7zB5mUlZjZPVm4=", stream = "PPH10I5_Panasonic_A.264"}
+PPH10I6_Panasonic_A = {archive = "Professional_profiles/PPH10I6_Panasonic_A.zip", hash = "sha256-z8V8/VeR+xIlILyxeaMVx6O3408kG8svfVzJxdg/6KQ=", stream = "PPH10I6_Panasonic_A.264"}
+PPH10I7_Panasonic_A = {archive = "Professional_profiles/PPH10I7_Panasonic_A.zip", hash = "sha256-geRB4ivHTVzn8Kte0lbHz5LuvRp8834qpmEHpIYbBSU=", stream = "PPH10I7_Panasonic_A.264"}
+PPH422I1_Panasonic_A = {archive = "Professional_profiles/PPH422I1_Panasonic_A.zip", hash = "sha256-7GKnDRcqeSDvZ6Yd3iqLEjT8pLLoU5GtDsAbfZdnfiA=", stream = "PPH422I1_Panasonic_A.264"}
+PPH422I2_Panasonic_A = {archive = "Professional_profiles/PPH422I2_Panasonic_A.zip", hash = "sha256-8240XotkTZW83i1AcxdyQipaPbjOkv+ZT1IfHp0n9sE=", stream = "PPH422I2_Panasonic_A.264"}
+PPH422I3_Panasonic_A = {archive = "Professional_profiles/PPH422I3_Panasonic_A.zip", hash = "sha256-1P3Z7eP6ajII1uWeeGME7L/4QXM+P9/HnDbx+LhvA6k=", stream = "PPH422I3_Panasonic_A.264"}
+PPH422I4_Panasonic_A = {archive = "Professional_profiles/PPH422I4_Panasonic_A.zip", hash = "sha256-m034dbIiarbxplbRLAigOMC8aX6Ri9DW/NLV/NYIZMM=", stream = "PPH422I4_Panasonic_A.264"}
+PPH422I5_Panasonic_A = {archive = "Professional_profiles/PPH422I5_Panasonic_A.zip", hash = "sha256-bvtZOQ85l17A3Sv7PpYId7C0fplxD/s554TBaij7uxs=", stream = "PPH422I5_Panasonic_A.264"}
+PPH422I6_Panasonic_A = {archive = "Professional_profiles/PPH422I6_Panasonic_A.zip", hash = "sha256-GRJXIrIG+lr/X7gRr7yaAU8CLVBCpmTD8ybcjAkmB8E=", stream = "PPH422I6_Panasonic_A.264"}
+PPH422I7_Panasonic_A = {archive = "Professional_profiles/PPH422I7_Panasonic_A.zip", hash = "sha256-O+RYcBQcCE2AImC6fZilnrtUaGJNLjISt03iwNntlyo=", stream = "PPH422I7_Panasonic_A.264"}
+PPH444I1_2008 = {archive = "Professional_profiles/PPH444I1_2008.bits", hash = "sha256-Jcc9pU+PZpALCGB7X0N0dv8GshRy+A9Bf2OB/yWj33I="}
+PPH444I2_2008 = {archive = "Professional_profiles/PPH444I2_2008.bits", hash = "sha256-G+Wm3DYp32Qaw+zdLE6ylhLVz5FVrlbGZPEo4i+EmAo="}
+PPH444I3_2008 = {archive = "Professional_profiles/PPH444I3_2008.bits", hash = "sha256-CNWX10Tlekt/v61fJ7KptOYbkoFbd+JwE8rWoI630oI="}
+PPH444I4_Mitsubishi_A = {archive = "Professional_profiles/PPH444I4_Mitsubishi_A.zip", hash = "sha256-LYDnMUeOmbU9fUz0WJTGYBfL3cmaf4sBJnaPR0uQGaI=", stream = "PPH444I4_Mitsubishi_A.264"}
+PPH444I5_Mitsubishi_A = {archive = "Professional_profiles/PPH444I5_Mitsubishi_A.zip", hash = "sha256-xVx4SvcBS0XGtq2Wx1Qt07FDwnw3XcH/NC4NUF0gtDY=", stream = "PPH444I5_Mitsubishi_A.264"}
+PPH444I6_Mitsubishi_A = {archive = "Professional_profiles/PPH444I6_Mitsubishi_A.zip", hash = "sha256-+zRUtqM7qRg4N2WsEtDP6RMluyeA7U+nx9Dny2v9ZmE=", stream = "PPH444I6_Mitsubishi_A.264"}
+PPH444I7_SejongUniv_A = {archive = "Professional_profiles/PPH444I7_SejongUniv_A.zip", hash = "sha256-aBxMFE9wGOYOlkmEF0envuThUQGA5a7dXMngOty5v0M=", stream = "PPH444I-7.264"}
+PPH444P10_SejongUniv_A = {archive = "Professional_profiles/PPH444P10_SejongUniv_A.zip", hash = "sha256-rXsPPBEwJn6ij8Tf3XDH9OOLM0ds4dBnLxowHO2cHU8=", stream = "PPH444P-10.264"}
+PPH444P1_2008 = {archive = "Professional_profiles/PPH444P1_2008.bits", hash = "sha256-NziDFDDUdGjbVbhSuQdDchc+xisfRVC1cdkdALTdCfc="}
+PPH444P2_2008 = {archive = "Professional_profiles/PPH444P2_2008.bits", hash = "sha256-UuiP4MO2AXyP+j3SNXEQ/WyDVIbeq637xLQwHkExo18="}
+PPH444P3_2008 = {archive = "Professional_profiles/PPH444P3_2008.bits", hash = "sha256-N81zpz3nd0QaKBd0SFrfIpKXcy657ju3VaIePRTykCs="}
+PPH444P4_2008 = {archive = "Professional_profiles/PPH444P4_2008.bits", hash = "sha256-PzVszDzg4IcCbC2uPdqMwqg+dZWiSTkiY4U5AZtWAlk="}
+PPH444P5_2008 = {archive = "Professional_profiles/PPH444P5_2008.bits", hash = "sha256-jaxg57Sc+qQqeannjplZzxMAbwuRsD3hICw5axNPOck="}
+PPH444P6_Mitsubishi_A = {archive = "Professional_profiles/PPH444P6_Mitsubishi_A.zip", hash = "sha256-m/DoWKlQJdt/buMGK3Mq1AWFWGD/UNXuesyuvaAkXRQ=", stream = "PPH444P6_Mitsubishi_A.264"}
+PPH444P7_Mitsubishi_A = {archive = "Professional_profiles/PPH444P7_Mitsubishi_A.zip", hash = "sha256-obZrcOu/3Vk3SGg2Q5+5HZS5UjZMmzc9OgcvhELbGPo=", stream = "PPH444P7_Mitsubishi_A.264"}
+PPH444P8_Mitsubishi_A = {archive = "Professional_profiles/PPH444P8_Mitsubishi_A.zip", hash = "sha256-b/eDzNDtu/IuqIggx3sx1m/Ta3xgxC3flyjWvaQY6Gs=", stream = "PPH444P8_Mitsubishi_A.264"}
+PPH444P9_Mitsubishi_A = {archive = "Professional_profiles/PPH444P9_Mitsubishi_A.zip", hash = "sha256-VARPo9mZ8SzBU1/Q7cZx9+2yUZQnha0JY4eBtAQwobE=", stream = "PPH444P9_Mitsubishi_A.264"}

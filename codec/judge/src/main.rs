@@ -13,6 +13,11 @@
 //!   picture one after another. A group named `not_annexb` is in the low
 //!   overhead format, any other in the length delimited one.
 //!
+//! - `h264`: the conformance streams of H.264.1. `<directory>` holds each
+//!   stream as `name.h264`, a byte stream, and beside most of them
+//!   `name.yuv`: every output picture one after another, plane after plane.
+//!   A stream with no such file is judged by its syntax alone.
+//!
 //! A stream passes when its pictures have the suite's checksums. It is
 //! refused when the decoder says a part of the specification is not written
 //! yet, having given no wrong picture before that. Anything else is wrong.
@@ -32,12 +37,13 @@ use std::sync::{Condvar, Mutex};
 use std::{env, fs, panic, thread};
 
 use md5::Md5;
-use stel_codec::{Error, Picture, av1};
+use stel_codec::{Error, Picture, av1, h264};
 
 #[derive(Clone, Copy)]
 enum Suite {
     Vectors,
     Argon { annexb: bool },
+    H264,
 }
 
 struct Case {
@@ -60,7 +66,7 @@ fn main() -> ExitCode {
             [suite, directory, list] => (suite, directory, list, false),
             [suite, directory, list, "--strike"] => (suite, directory, list, true),
             _ => {
-                eprintln!("usage: stel-codec-judge av1|argon <directory> <list> [--strike]");
+                eprintln!("usage: stel-codec-judge av1|argon|h264 <directory> <list> [--strike]");
                 return ExitCode::from(2);
             }
         };
@@ -125,6 +131,16 @@ fn cases(suite: &str, directory: &Path) -> Result<Vec<Case>, String> {
                         name: format!("{group}/{name}"),
                     });
                 }
+            }
+        }
+        "h264" => {
+            for name in names(directory, ".h264")? {
+                cases.push(Case {
+                    stream: directory.join(format!("{name}.h264")),
+                    sums: directory.join(format!("{name}.yuv")),
+                    suite: Suite::H264,
+                    name,
+                });
             }
         }
         _ => return Err(format!("{suite}: no such suite")),
@@ -241,11 +257,16 @@ fn judge(suite: &str, directory: &Path, list: &Path, strike: bool) -> Result<boo
 
 fn case_outcome(case: &Case) -> Result<Outcome, String> {
     let stream = read(&case.stream)?;
-    let sums = String::from_utf8(read(&case.sums)?)
-        .map_err(|e| format!("{}: {e}", case.sums.display()))?;
+    let sums = || {
+        String::from_utf8(read(&case.sums)?).map_err(|e| format!("{}: {e}", case.sums.display()))
+    };
     match case.suite {
-        Suite::Vectors => vectors_outcome(&stream, &sums),
-        Suite::Argon { annexb } => argon_outcome(&stream, &sums, annexb),
+        Suite::Vectors => vectors_outcome(&stream, &sums()?),
+        Suite::Argon { annexb } => argon_outcome(&stream, &sums()?, annexb),
+        Suite::H264 => {
+            let pictures = case.sums.exists().then(|| read(&case.sums)).transpose()?;
+            Ok(h264_outcome(&stream, pictures.as_deref()))
+        }
     }
 }
 
@@ -253,8 +274,46 @@ fn case_outcome(case: &Case) -> Result<Outcome, String> {
 fn decoded(pictures: Result<Vec<Picture>, Error>, at: usize) -> Result<Vec<Picture>, Outcome> {
     pictures.map_err(|error| match error {
         Error::Refused(what) => Outcome::Refused(what),
-        Error::Invalid(what) => Outcome::Wrong(format!("temporal unit {at}: {what}")),
+        Error::Invalid(what) => Outcome::Wrong(format!("unit {at}: {what}")),
     })
+}
+
+fn h264_outcome(stream: &[u8], expected: Option<&[u8]>) -> Outcome {
+    let mut decoder = h264::Decoder::new();
+    let mut given = 0;
+    let mut rest = expected;
+    let mut judge = |pictures: Vec<Picture>| {
+        for picture in pictures {
+            given += 1;
+            let Some(expected) = &mut rest else { continue };
+            let bytes = bytes(&picture);
+            let Some((same, after)) = expected.split_at_checked(bytes.len()) else {
+                return Err(Outcome::Wrong(format!(
+                    "picture {given} is past the end of the suite's"
+                )));
+            };
+            if bytes != same {
+                return Err(Outcome::Wrong(format!(
+                    "picture {given} differs from the suite's"
+                )));
+            }
+            *expected = after;
+        }
+        Ok(())
+    };
+    for (at, unit) in h264::nal_units(stream).enumerate() {
+        let pictures = unit.and_then(|unit| decoder.nal_unit(unit.nal_unit));
+        if let Err(outcome) = decoded(pictures, at).and_then(&mut judge) {
+            return outcome;
+        }
+    }
+    if let Err(outcome) = judge(decoder.end_of_stream()) {
+        return outcome;
+    }
+    if rest.is_some_and(|rest| !rest.is_empty()) {
+        return Outcome::Wrong(format!("{given} pictures, fewer than the suite has"));
+    }
+    Outcome::Pass
 }
 
 fn vectors_outcome(stream: &[u8], sums: &str) -> Result<Outcome, String> {

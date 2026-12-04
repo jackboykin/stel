@@ -61,6 +61,7 @@ cts|gate|tools/cts/run
 conform|gate|cargo build --quiet --profile suite --package stel-mock && $conform/conform && STEL_LAZY_QUEUES=1 $conform/conform-lazy
 codec|gate|cargo run --quiet --profile suite --package stel-codec-judge -- av1 \$STEL_AV1_VECTORS codec/judge/av1.txt
 argon||nix build .#av1-argon --out-link $O/argon && cargo run --quiet --profile suite --package stel-codec-judge -- argon $O/argon codec/judge/argon.txt
+h264||nix build .#h264-vectors --out-link $O/h264 && cargo run --quiet --profile suite --package stel-codec-judge -- h264 $O/h264 codec/judge/h264.txt
 seeds||STEL_SEEDS=\${1:-40000} cargo test --package stel-core every_seed
 faults||STEL_SEEDS=\${1:-8} STEL_FAULTS_EVERY=1 cargo test --package stel-core each_failure
 seams||STEL_SEEDS=\${1:-32} cargo test --release --package stel-core each_kind_of_write -- --nocapture
