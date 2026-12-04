@@ -18,7 +18,7 @@ use super::internal::COPIES;
 use super::memory::{Chunk, Heap, PAGE, write_words};
 use super::physical::{GRAPHICS_FAMILY, PhysicalDevice, SHARE_HANDLES, VIDEO_FAMILY};
 use super::shader::{ComputePipeline, GraphicsPipeline, upload_code};
-use super::sync::{self, Fence, Point, Semaphore, Turn};
+use super::sync::{self, Fence, Lies, Point, Semaphore, Turn};
 use super::view::Borders;
 use super::vk_defs::{
     VK_ERROR_DEVICE_LOST, VK_ERROR_INITIALIZATION_FAILED, VK_ERROR_INVALID_EXTERNAL_HANDLE,
@@ -131,7 +131,7 @@ pub(crate) struct Queue {
 
 /// One batch of a `vkQueueSubmit`, from the call until the card is given
 /// it. Batches go in the order they were submitted, each once every signal
-/// it waits for is met (`Semaphore::met`), so one that waits holds all
+/// it waits for is met (`Semaphore::blocks`), so one that waits holds all
 /// behind it.
 pub(crate) struct Batch {
     waits: Vec<(*const Semaphore, u64)>,
@@ -191,16 +191,24 @@ impl Batch {
 
     fn ready(&self, queue: &Queue) -> bool {
         // SAFETY: a semaphore lives until the batches naming it have run.
-        let met = |&(s, value): &(*const Semaphore, u64)| unsafe { &*s }.met(value, queue);
-        self.waits.iter().all(met)
+        let lies = |&(s, value): &(*const Semaphore, u64)| unsafe { &*s }.blocks(value, queue);
+        self.waits.iter().all(|w| matches!(lies(w), Lies::Done))
     }
 
-    fn blockers<'a>(&'a self, queue: &'a Queue) -> impl Iterator<Item = Point> + 'a {
-        // SAFETY: as in `ready`.
-        let unmet =
-            move |&&(s, value): &&(*const Semaphore, u64)| !unsafe { &*s }.met(value, queue);
-        let at = |&(s, value): &(*const Semaphore, u64)| unsafe { &*s }.sent_at(value);
-        self.waits.iter().filter(unmet).filter_map(at)
+    fn blockers(&self, queue: &Queue) -> Option<Vec<Point>> {
+        let (mut points, mut blocked) = (Vec::new(), false);
+        for &(s, value) in &self.waits {
+            // SAFETY: as in `ready`.
+            match unsafe { &*s }.blocks(value, queue) {
+                Lies::Done => {}
+                Lies::At(p) => {
+                    points.push(p);
+                    blocked = true;
+                }
+                Lies::Unsent => blocked = true,
+            }
+        }
+        blocked.then_some(points)
     }
 }
 
@@ -238,14 +246,16 @@ impl Device {
         }
     }
 
-    pub(crate) fn blockers(&self) -> Vec<Point> {
+    /// None when a held batch may go now, so its caller pumps again rather
+    /// than sleep on what has already come.
+    pub(crate) fn blockers(&self) -> Option<Vec<Point>> {
         let mut points = Vec::new();
         for q in self.queues() {
             if let Some(b) = q.held().front() {
-                points.extend(b.blockers(q));
+                points.extend(b.blockers(q)?);
             }
         }
-        points
+        Some(points)
     }
 
     pub(crate) fn signalled(&self) -> VkResult {
@@ -427,7 +437,9 @@ impl Queue {
             if self.held().is_empty() {
                 break;
             }
-            sync::sleep(dev, &dev.blockers(), true, turn, None)?;
+            if let Some(points) = dev.blockers() {
+                sync::sleep(dev, &points, true, turn, None)?;
+            }
         }
         self.wait_given()
     }

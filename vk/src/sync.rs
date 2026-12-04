@@ -66,7 +66,7 @@ impl Point {
     }
 }
 
-enum Lies {
+pub(crate) enum Lies {
     Done,
     At(Point),
     Unsent,
@@ -160,7 +160,10 @@ fn wait_any(
             }
         }
         if unsent {
-            points.extend(dev.blockers());
+            match dev.blockers() {
+                Some(blockers) => points.extend(blockers),
+                None => continue,
+            }
         }
         let left = end.map(|d| d.saturating_duration_since(Instant::now()));
         if left == Some(Duration::ZERO) {
@@ -225,6 +228,17 @@ struct SemState {
     points: Vec<(u64, Point)>,
 }
 
+impl SemState {
+    fn lies(&self, value: u64) -> Lies {
+        if self.reached >= value {
+            return Lies::Done;
+        }
+        let sent = self.points.iter().filter(|p| p.0 >= value);
+        sent.min_by_key(|p| p.0)
+            .map_or(Lies::Unsent, |p| Lies::At(p.1))
+    }
+}
+
 impl Semaphore {
     fn settled(&self) -> MutexGuard<'_, SemState> {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -262,11 +276,15 @@ impl Semaphore {
         self.settled().points.push((value, at));
     }
 
-    pub(crate) fn sent_at(&self, value: u64) -> Option<Point> {
-        match self.lies(value) {
-            Lies::At(p) => Some(p),
-            Lies::Done | Lies::Unsent => None,
+    /// Where `value` lies for work given to `queue` now, which runs after
+    /// that queue's earlier work: a signal among it is as good as done.
+    pub(crate) fn blocks(&self, value: u64, queue: &Queue) -> Lies {
+        let st = self.settled();
+        let earlier = |&(v, p): &(u64, Point)| v >= value && core::ptr::eq(p.queue, queue);
+        if st.points.iter().any(earlier) {
+            return Lies::Done;
         }
+        st.lies(value)
     }
 
     pub(crate) fn signal(&self, named: Option<u64>) {
@@ -275,22 +293,8 @@ impl Semaphore {
         st.reached = st.reached.max(value);
     }
 
-    /// Whether work given to `queue` now runs after `value` is signalled:
-    /// it is done, or it is that queue's earlier work.
-    pub(crate) fn met(&self, value: u64, queue: &Queue) -> bool {
-        let st = self.settled();
-        let earlier = |&(v, p): &(u64, Point)| v >= value && core::ptr::eq(p.queue, queue);
-        st.reached >= value || st.points.iter().any(earlier)
-    }
-
     fn lies(&self, value: u64) -> Lies {
-        let st = self.settled();
-        if st.reached >= value {
-            return Lies::Done;
-        }
-        let sent = st.points.iter().filter(|p| p.0 >= value);
-        sent.min_by_key(|p| p.0)
-            .map_or(Lies::Unsent, |p| Lies::At(p.1))
+        self.settled().lies(value)
     }
 }
 
@@ -472,7 +476,10 @@ pub(crate) unsafe extern "system" fn get_semaphore_fd(
                 Lies::Done => break dev.graphics().done(),
                 Lies::At(p) => break p,
                 Lies::Unsent => {
-                    if let Err(r) = sleep(dev, &dev.blockers(), true, turn, None) {
+                    let Some(points) = dev.blockers() else {
+                        continue;
+                    };
+                    if let Err(r) = sleep(dev, &points, true, turn, None) {
                         return r;
                     }
                 }
