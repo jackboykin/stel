@@ -1440,7 +1440,7 @@ fn stage_decode(paths: &[String]) -> Result<(), String> {
         let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()));
         (name.into_owned(), bytes)
     });
-    stel_codec_card::streams(&mut card, streams, 3)
+    stel_codec_card::streams(&mut card, streams)
 }
 
 /// Flips, half to each of two painted surfaces.

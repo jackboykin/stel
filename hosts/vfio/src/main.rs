@@ -28,7 +28,6 @@ struct Args {
     verbose: bool,
     phases: Phases,
     decode: Vec<PathBuf>,
-    refs_swizzle: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -50,7 +49,6 @@ fn parse_args() -> Result<Option<Args>, String> {
             plugs: Duration::ZERO,
         },
         decode: Vec::new(),
-        refs_swizzle: 3,
     };
 
     let mut it = env::args().skip(1);
@@ -59,13 +57,13 @@ fn parse_args() -> Result<Option<Args>, String> {
             "--help" | "-h" => {
                 eprintln!(
                     "Usage: stel-vfio [--pci BDF] [--group N] [--fw-dir PATH] [--plugs S] [--hold S] [--busy S] [--verbose]\n\
-                     \x20      [--decode STREAM.h264]... [--refs-swizzle MODE]\n\
+                     \x20      [--decode STREAM.h264]...\n\
                      Defaults: --pci {DEFAULT_PCI} --group {DEFAULT_GROUP} --fw-dir {DEFAULT_FW_DIR} --plugs 0 --hold 3 --busy 0\n\
                      After bring-up the connectors' hot plug lines are listened to for --plugs seconds, then the\n\
                      card is watched idle for --hold seconds, then under pm4 load for --busy;\n\
                      each is capped at 10 s and the run stops if hotspot or memory reaches {HOT_LIMIT_C} C.\n\
                      With --decode the checks give way to decoding each stream on the video block, every\n\
-                     picture judged against the cpu's, its references in gfx12 swizzle --refs-swizzle (3)."
+                     picture judged against the cpu's."
                 );
                 return Ok(None);
             }
@@ -85,12 +83,6 @@ fn parse_args() -> Result<Option<Args>, String> {
             "--decode" => args
                 .decode
                 .push(it.next().ok_or("--decode requires a value")?.into()),
-            "--refs-swizzle" => {
-                let s = it.next().ok_or("--refs-swizzle requires a value")?;
-                args.refs_swizzle = s
-                    .parse()
-                    .map_err(|_| format!("invalid --refs-swizzle {s}"))?;
-            }
             other => return Err(format!("unknown argument: {other}")),
         }
     }
@@ -275,8 +267,7 @@ fn run(args: Args) -> Result<(), String> {
             .and_then(|_| run_alloc_checks(&mut card))
             .and_then(|_| run_video_check(&mut card))
     } else {
-        streams
-            .and_then(|streams| stel_codec_card::streams(card.as_mut(), streams, args.refs_swizzle))
+        streams.and_then(|streams| stel_codec_card::streams(card.as_mut(), streams))
     };
     let shutdown_res = card
         .close()

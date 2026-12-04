@@ -1,15 +1,17 @@
 use stel_codec::h264::{self, Marking, Pictures, Stored};
 use stel_codec::{Error, Picture, Plane};
+use stel_core::gc::v12_0_cb_defs::{ADDR3_64KB_2D, ADDR3_LINEAR};
 use stel_core::iface::{Blocks, Engine, IndirectBuffer, Interface, MemType, Memory, Queue};
 use stel_vk::video::{self, Buffers, Layout, Session, h264 as card_h264};
 
 const SLOTS: usize = 17;
 const DECODE_NS: u64 = 1_000_000_000;
+/// A side, in 8-bit samples, of the block a 64 KiB 2d swizzle is made of.
+const BLOCK: u32 = 256;
 
 pub fn streams(
     card: &mut dyn Interface,
     streams: impl IntoIterator<Item = (String, Result<Vec<u8>, String>)>,
-    refs_swizzle: u32,
 ) -> Result<(), String> {
     let queue = card
         .create_queue(Engine::Video)
@@ -17,7 +19,7 @@ pub fn streams(
     let (mut taken, mut pictures, mut wrong) = (0, 0, 0);
     for (n, (name, bytes)) in streams.into_iter().enumerate() {
         let handle = 0x5354_0000 + n as u32;
-        let decoded = bytes.and_then(|b| stream(card, &queue, &b, handle, refs_swizzle));
+        let decoded = bytes.and_then(|b| stream(card, &queue, &b, handle));
         match decoded {
             Ok(Some((right, of))) => {
                 (taken, pictures) = (taken + 1, pictures + of);
@@ -140,7 +142,6 @@ fn stream(
     queue: &Queue,
     bytes: &[u8],
     handle: u32,
-    refs_swizzle: u32,
 ) -> Result<Option<(usize, usize)>, String> {
     let Some((width, height)) = takes(bytes).map_err(|e| format!("syntax: {e:?}"))? else {
         return Ok(None);
@@ -151,13 +152,15 @@ fn stream(
         height,
         slots: SLOTS as u32,
     };
-    let layout = nv12(width.next_multiple_of(256), height.next_multiple_of(64), 0);
-    // Rows of a 2d swizzle's block of 8-bit samples.
-    let side = [64, 16, 64, 256][refs_swizzle as usize & 3];
+    let layout = nv12(
+        width.next_multiple_of(256),
+        height.next_multiple_of(64),
+        ADDR3_LINEAR,
+    );
     let dpb = nv12(
-        width.next_multiple_of(2 * side).max(layout.luma.pitch),
-        height.next_multiple_of(side),
-        refs_swizzle,
+        width.next_multiple_of(2 * BLOCK),
+        height.next_multiple_of(BLOCK),
+        ADDR3_64KB_2D,
     );
     let piece = |bytes: u64| bytes.next_multiple_of(1 << 16);
     let context = piece(session.context_bytes().into());
