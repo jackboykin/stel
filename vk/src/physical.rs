@@ -13,7 +13,7 @@ use super::format_caps_defs::caps;
 use super::handle::{dispatchable, enumerate};
 use super::instance::{find_in_chain, put_chained as put};
 use super::internal::buffer_copies;
-use super::resource::depth_plane;
+use super::resource::{depth_plane, planes_of};
 use super::state_defs::{
     IMAGE_MAX_ARRAY_LAYERS, IMAGE_MAX_DEPTH, IMAGE_MAX_HEIGHT, IMAGE_MAX_WIDTH, radv_limits,
 };
@@ -718,9 +718,32 @@ const BUFFER_BUILT: VkFormatFeatureFlags = VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT
     | VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT
     | VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_ATOMIC_BIT;
 
+const PLANAR_BUILT: VkFormatFeatureFlags = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT
+    | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT
+    | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+
+pub(crate) fn multi_planar(f: VkFormat) -> bool {
+    stel_vk_defs::format_desc(f).is_some_and(|d| !d.planes.is_empty())
+}
+
 /// A format's features: radv's for gfx12, cut to what is built, and for
-/// images to the formats `create_image` makes.
+/// images to the formats `create_image` makes. A multi-planar format has
+/// of `PLANAR_BUILT` what each of its planes' formats has.
 pub(crate) fn format_features(f: VkFormat) -> VkFormatProperties {
+    if multi_planar(f) {
+        let planes = planes_of(f).unwrap_or_default();
+        let every = |of: fn(&VkFormatProperties) -> VkFormatFeatureFlags| {
+            let all = if planes.is_empty() { 0 } else { PLANAR_BUILT };
+            planes
+                .iter()
+                .fold(all, |a, &(p, _)| a & of(&format_features(p)))
+        };
+        return VkFormatProperties {
+            linearTilingFeatures: every(|p| p.linearTilingFeatures),
+            optimalTilingFeatures: every(|p| p.optimalTilingFeatures),
+            bufferFeatures: 0,
+        };
+    }
     let (Some(c), Some(d)) = (caps(f), format(f)) else {
         return VkFormatProperties {
             linearTilingFeatures: 0,
@@ -806,11 +829,21 @@ pub(crate) fn image_format_properties(
     usage: VkImageUsageFlags,
     flags: VkImageCreateFlags,
 ) -> Option<VkImageFormatProperties> {
-    let props = format_features(format);
-    let features = if tiling == VK_IMAGE_TILING_LINEAR {
-        props.linearTilingFeatures
-    } else {
-        props.optimalTilingFeatures
+    let of_tiling = |props: VkFormatProperties| {
+        if tiling == VK_IMAGE_TILING_LINEAR {
+            props.linearTilingFeatures
+        } else {
+            props.optimalTilingFeatures
+        }
+    };
+    let features = of_tiling(format_features(format));
+    let planar = multi_planar(format);
+    let viewed = match planar && flags & VK_IMAGE_CREATE_EXTENDED_USAGE_BIT != 0 {
+        true => planes_of(format)
+            .unwrap_or_default()
+            .iter()
+            .fold(features, |a, &(p, _)| a | of_tiling(format_features(p))),
+        false => features,
     };
     // A usage, and the features one of which the format must have for it.
     // An attachment only read, or kept for a pass alone, is still one.
@@ -838,7 +871,7 @@ pub(crate) fn image_format_properties(
     ];
     let unmet = needs
         .iter()
-        .any(|&(u, f)| usage & u != 0 && features & f == 0);
+        .any(|&(u, f)| usage & u != 0 && viewed & f == 0);
     // 1d images are linear whatever is asked (mesa), and 3d ones tiled;
     // depth and stencil are 2d only, and compressed formats tiled only.
     let fmt = super::format::format(format);
@@ -849,6 +882,7 @@ pub(crate) fn image_format_properties(
             let w = MAX_SIDE.min(IMAGE_MAX_WIDTH);
             ((w, 1, 1), IMAGE_MAX_ARRAY_LAYERS)
         }
+        VK_IMAGE_TYPE_2D if planar => ((max_extent(), max_extent(), 1), 1),
         VK_IMAGE_TYPE_2D => ((max_extent(), max_extent(), 1), IMAGE_MAX_ARRAY_LAYERS),
         VK_IMAGE_TYPE_3D if !depth_stencil && tiling != VK_IMAGE_TILING_LINEAR => {
             let s = max_extent_3d();
@@ -860,7 +894,7 @@ pub(crate) fn image_format_properties(
     // the image itself.
     let free = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT
         | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT
-        | if ty == VK_IMAGE_TYPE_2D {
+        | if ty == VK_IMAGE_TYPE_2D && !planar {
             VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT
         } else {
             0
@@ -875,6 +909,7 @@ pub(crate) fn image_format_properties(
     }
     let widest = extent.0.max(extent.1).max(extent.2);
     let sample_counts = if ty == VK_IMAGE_TYPE_2D
+        && !planar
         && tiling != VK_IMAGE_TILING_LINEAR
         && usage & VK_IMAGE_USAGE_STORAGE_BIT == 0
         && flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT == 0
@@ -890,7 +925,7 @@ pub(crate) fn image_format_properties(
             height: extent.1,
             depth: extent.2,
         },
-        maxMipLevels: widest.ilog2() + 1,
+        maxMipLevels: if planar { 1 } else { widest.ilog2() + 1 },
         maxArrayLayers: layers,
         sampleCounts: sample_counts,
         // An image is bound whole to one allocation, which is one mapping.
@@ -923,6 +958,7 @@ pub(crate) unsafe extern "system" fn get_format_properties2(
         (*out).formatProperties = f;
         let linear = f.linearTilingFeatures;
         let count = (linear != 0) as u32;
+        let planes = planes_of(format).map_or(1, |p| p.len() as u32);
         let listed = |room: u32, asks: bool| if asks { count } else { count.min(room) };
         let next = (*out).pNext;
         if let Some(p) = find_in_chain(next, VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3) {
@@ -939,7 +975,7 @@ pub(crate) unsafe extern "system" fn get_format_properties2(
             if l.drmFormatModifierCount > 0 && !out.is_null() {
                 *out = VkDrmFormatModifierPropertiesEXT {
                     drmFormatModifier: MOD_LINEAR,
-                    drmFormatModifierPlaneCount: 1,
+                    drmFormatModifierPlaneCount: planes,
                     drmFormatModifierTilingFeatures: linear,
                 };
             }
@@ -952,7 +988,7 @@ pub(crate) unsafe extern "system" fn get_format_properties2(
             if l.drmFormatModifierCount > 0 && !out.is_null() {
                 *out = VkDrmFormatModifierProperties2EXT {
                     drmFormatModifier: MOD_LINEAR,
-                    drmFormatModifierPlaneCount: 1,
+                    drmFormatModifierPlaneCount: planes,
                     drmFormatModifierTilingFeatures: linear as u64,
                 };
             }

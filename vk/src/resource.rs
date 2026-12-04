@@ -10,9 +10,11 @@ use super::instance::find_in_chain;
 use super::memory::Chunk;
 use super::physical::{MOD_LINEAR, image_format, tiling_of};
 use super::vk_defs::{
-    VK_ERROR_FEATURE_NOT_PRESENT, VK_ERROR_FORMAT_NOT_SUPPORTED,
+    self, VK_ERROR_FEATURE_NOT_PRESENT, VK_ERROR_FORMAT_NOT_SUPPORTED,
     VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT, VK_FORMAT_D16_UNORM,
-    VK_FORMAT_D32_SFLOAT, VK_FORMAT_S8_UINT, VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_TILING_LINEAR,
+    VK_FORMAT_D32_SFLOAT, VK_FORMAT_S8_UINT, VK_IMAGE_ASPECT_MEMORY_PLANE_1_BIT_EXT,
+    VK_IMAGE_ASPECT_MEMORY_PLANE_2_BIT_EXT, VK_IMAGE_ASPECT_PLANE_1_BIT,
+    VK_IMAGE_ASPECT_PLANE_2_BIT, VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_TILING_LINEAR,
     VK_IMAGE_TYPE_1D, VK_IMAGE_TYPE_2D, VK_STRUCTURE_TYPE_BIND_IMAGE_MEMORY_SWAPCHAIN_INFO_KHR,
     VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
     VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS, VK_SUCCESS, VkAllocationCallbacks,
@@ -25,7 +27,7 @@ use super::vk_defs::{
     VkImageMemoryRequirementsInfo2, VkImageSparseMemoryRequirementsInfo2, VkImageSubresource,
     VkImageSubresource2, VkMemoryDedicatedRequirements, VkMemoryRequirements,
     VkMemoryRequirements2, VkQueue, VkResult, VkSparseImageMemoryRequirements,
-    VkSparseImageMemoryRequirements2, VkSubresourceLayout, VkSubresourceLayout2,
+    VkSparseImageMemoryRequirements2, VkSubresourceLayout, VkSubresourceLayout2, format_desc,
 };
 
 pub(crate) struct Buffer {
@@ -109,11 +111,13 @@ impl Image {
 
     pub(crate) fn plane(&self, aspect: VkImageAspectFlags) -> &Plane {
         let last = self.planes.len() - 1;
-        &self.planes[if aspect == VK_IMAGE_ASPECT_STENCIL_BIT {
-            last
-        } else {
-            0
-        }]
+        let n = match aspect {
+            VK_IMAGE_ASPECT_STENCIL_BIT => last,
+            VK_IMAGE_ASPECT_PLANE_1_BIT | VK_IMAGE_ASPECT_MEMORY_PLANE_1_BIT_EXT => 1,
+            VK_IMAGE_ASPECT_PLANE_2_BIT | VK_IMAGE_ASPECT_MEMORY_PLANE_2_BIT_EXT => 2,
+            _ => 0,
+        };
+        &self.planes[n.min(last)]
     }
 
     pub(crate) fn align(&self) -> u64 {
@@ -301,15 +305,49 @@ pub(crate) unsafe extern "system" fn create_image(
     }
 }
 
+pub(crate) fn planes_of(f: VkFormat) -> Option<Vec<(VkFormat, [u32; 2])>> {
+    if let Some(d) = format_desc(f).filter(|d| !d.planes.is_empty()) {
+        let plane = |p: &vk_defs::Plane| {
+            let pf = format(p.compatible)?;
+            let built = image_format(p.compatible, &pf) && !pf.depth_stencil;
+            built.then_some((
+                p.compatible,
+                [p.width_divisor, p.height_divisor].map(u32::from),
+            ))
+        };
+        return d.planes.iter().map(plane).collect();
+    }
+    let whole = format(f).filter(|d| image_format(f, d))?;
+    if !whole.depth_stencil {
+        return Some(vec![(f, [1, 1])]);
+    }
+    let c = caps(f)?;
+    let depth = match c.depth.map(depth_plane) {
+        Some(None) => return None,
+        depth => depth.flatten(),
+    };
+    let stencil = c.stencil.then_some(VK_FORMAT_S8_UINT);
+    Some(
+        depth
+            .into_iter()
+            .chain(stencil)
+            .map(|p| (p, [1, 1]))
+            .collect(),
+    )
+}
+
 pub(crate) fn image(info: &VkImageCreateInfo) -> Result<Image, VkResult> {
     let dim = match info.imageType {
         VK_IMAGE_TYPE_1D => Dim::D1,
         VK_IMAGE_TYPE_2D => Dim::D2,
         _ => Dim::D3,
     };
-    let Some(f) = format(info.format).filter(|f| image_format(info.format, f)) else {
+    let formats = planes_of(info.format).ok_or(VK_ERROR_FORMAT_NOT_SUPPORTED)?;
+    let whole = format(info.format);
+    let one = dim == Dim::D2 && info.mipLevels == 1 && info.arrayLayers == 1 && info.samples == 1;
+    if whole.is_none() && !one {
         return Err(VK_ERROR_FORMAT_NOT_SUPPORTED);
-    };
+    }
     // SAFETY: the create info's chain is valid.
     let Some(asked) = (unsafe { tiling_of(info.tiling, info.pNext) }) else {
         return Err(VK_ERROR_FORMAT_NOT_SUPPORTED);
@@ -318,7 +356,7 @@ pub(crate) fn image(info: &VkImageCreateInfo) -> Result<Image, VkResult> {
     // SAFETY: the create info's chain is valid.
     let aliased = unsafe { super::swapchain::aliased(info.pNext) };
     let linear = asked == VK_IMAGE_TILING_LINEAR || dim == Dim::D1 || aliased;
-    if linear && f.block != (1, 1) {
+    if linear && whole.is_some_and(|f| f.block != (1, 1) || f.depth_stencil) {
         return Err(VK_ERROR_FORMAT_NOT_SUPPORTED);
     }
     let tiling = if linear {
@@ -339,22 +377,11 @@ pub(crate) fn image(info: &VkImageCreateInfo) -> Result<Image, VkResult> {
     let c = caps(info.format);
     let depth = c.and_then(|c| c.depth);
     let stencil = c.is_some_and(|c| c.stencil);
-    let formats = match (f.depth_stencil, depth.map(depth_plane)) {
-        (false, _) => vec![info.format],
-        (true, Some(None)) => return Err(VK_ERROR_FORMAT_NOT_SUPPORTED),
-        (true, depth) => depth
-            .flatten()
-            .into_iter()
-            .chain(stencil.then_some(VK_FORMAT_S8_UINT))
-            .collect(),
-    };
-    if linear && f.depth_stencil {
-        return Err(VK_ERROR_FORMAT_NOT_SUPPORTED);
-    }
     let mut planes = Vec::with_capacity(formats.len());
     let mut bytes = 0;
-    for vk_format in formats {
+    for (vk_format, [dx, dy]) in formats {
         let pf = format(vk_format).ok_or(VK_ERROR_FORMAT_NOT_SUPPORTED)?;
+        let (width, height) = (width.div_ceil(dx), height.div_ceil(dy));
         let layout = layout(Surface {
             tiling,
             dim,
@@ -378,7 +405,7 @@ pub(crate) fn image(info: &VkImageCreateInfo) -> Result<Image, VkResult> {
         });
     }
     // SAFETY: the create info's chain is valid.
-    unsafe { explicit_plane_fits(info, &planes[0].layout)? };
+    unsafe { explicit_planes_fit(info, &planes)? };
     Ok(Image {
         vk_format: info.format,
         depth,
@@ -391,14 +418,14 @@ pub(crate) fn image(info: &VkImageCreateInfo) -> Result<Image, VkResult> {
     })
 }
 
-/// An image whose one plane's layout the creator states (an import from
-/// another process) must be laid out as it says: from the start of its
-/// binding, with this driver's row pitch. Another layout is refused, not
-/// adopted.
+/// An image whose planes' layout the creator states (an import from
+/// another process) must be laid out as it says: each plane where this
+/// driver puts it, with this driver's row pitch. Another layout is
+/// refused, not adopted.
 ///
 /// # Safety
 /// `info`'s chain is valid.
-unsafe fn explicit_plane_fits(info: &VkImageCreateInfo, layout: &Layout) -> Result<(), VkResult> {
+unsafe fn explicit_planes_fit(info: &VkImageCreateInfo, planes: &[Plane]) -> Result<(), VkResult> {
     let ty = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT;
     // SAFETY: per the contract above.
     let Some(e) = (unsafe { find_in_chain(info.pNext as *mut _, ty) }) else {
@@ -406,12 +433,16 @@ unsafe fn explicit_plane_fits(info: &VkImageCreateInfo, layout: &Layout) -> Resu
     };
     // SAFETY: a structure of the type found.
     let e = unsafe { &*e.cast::<VkImageDrmFormatModifierExplicitCreateInfoEXT>() };
+    let n = e.drmFormatModifierPlaneCount as usize;
     // SAFETY: `pPlaneLayouts` holds the count it states.
-    let plane = (e.drmFormatModifierPlaneCount == 1).then(|| unsafe { &*e.pPlaneLayouts });
-    let pitch = layout.levels[0].pitch as u64 * layout.surface.bpe as u64;
-    match plane {
-        Some(p) if p.offset == 0 && p.rowPitch == pitch => Ok(()),
-        _ => Err(VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT),
+    let stated = unsafe { core::slice::from_raw_parts(e.pPlaneLayouts, n) };
+    let fits = |(s, p): (&VkSubresourceLayout, &Plane)| {
+        let l = &p.layout;
+        s.offset == p.at && s.rowPitch == u64::from(l.levels[0].pitch) * u64::from(l.surface.bpe)
+    };
+    match n == planes.len() && stated.iter().zip(planes).all(fits) {
+        true => Ok(()),
+        false => Err(VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT),
     }
 }
 
