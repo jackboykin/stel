@@ -388,7 +388,7 @@ impl Gpu {
             };
             gpu.queue_and_commands(family)?;
             if let Some(family) = decodes {
-                gpu.decoding = Some(video::Decoding::of(&gpu, family, get_device)?);
+                gpu.decoding = Some(video::Decoding::of(&gpu, family, &of, get_device)?);
             }
             Ok(gpu)
         }
@@ -1558,7 +1558,7 @@ pub(crate) enum Command {
 }
 
 pub(crate) mod video {
-    use core::ffi::CStr;
+    use core::ffi::{CStr, c_void};
     use core::ptr::{null, null_mut};
 
     use stel_vk_defs::{
@@ -1567,25 +1567,32 @@ pub(crate) mod video {
         PFN_vkCreateImageView, PFN_vkCreateVideoSessionKHR, PFN_vkCreateVideoSessionParametersKHR,
         PFN_vkDestroyImageView, PFN_vkDestroyVideoSessionKHR,
         PFN_vkDestroyVideoSessionParametersKHR, PFN_vkGetDeviceProcAddr,
+        PFN_vkGetPhysicalDeviceVideoCapabilitiesKHR,
+        PFN_vkGetPhysicalDeviceVideoFormatPropertiesKHR,
         PFN_vkGetVideoSessionMemoryRequirementsKHR, StdVideoDecodeH264PictureInfo,
         StdVideoDecodeH264ReferenceInfo, StdVideoH264PictureParameterSet, StdVideoH264ScalingLists,
         StdVideoH264SequenceParameterSet, VK_BUFFER_USAGE_VIDEO_DECODE_SRC_BIT_KHR,
-        VK_FORMAT_G8_B8R8_2PLANE_420_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_PLANE_0_BIT,
-        VK_IMAGE_ASPECT_PLANE_1_BIT, VK_IMAGE_TILING_LINEAR, VK_IMAGE_TILING_OPTIMAL,
-        VK_IMAGE_TYPE_2D, VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR,
+        VK_ERROR_VIDEO_PICTURE_LAYOUT_NOT_SUPPORTED_KHR,
+        VK_ERROR_VIDEO_PROFILE_CODEC_NOT_SUPPORTED_KHR,
+        VK_ERROR_VIDEO_PROFILE_FORMAT_NOT_SUPPORTED_KHR,
+        VK_ERROR_VIDEO_PROFILE_OPERATION_NOT_SUPPORTED_KHR, VK_FORMAT_G8_B8R8_2PLANE_420_UNORM,
+        VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_PLANE_0_BIT, VK_IMAGE_ASPECT_PLANE_1_BIT,
+        VK_IMAGE_TILING_LINEAR, VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR,
         VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR, VK_IMAGE_VIEW_TYPE_2D,
-        VK_STD_VULKAN_VIDEO_CODEC_H264_DECODE_EXTENSION_NAME,
-        VK_STD_VULKAN_VIDEO_CODEC_H264_DECODE_SPEC_VERSION,
         VK_STRUCTURE_TYPE_BIND_VIDEO_SESSION_MEMORY_INFO_KHR,
         VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-        VK_STRUCTURE_TYPE_VIDEO_BEGIN_CODING_INFO_KHR,
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_FORMAT_INFO_KHR,
+        VK_STRUCTURE_TYPE_VIDEO_BEGIN_CODING_INFO_KHR, VK_STRUCTURE_TYPE_VIDEO_CAPABILITIES_KHR,
         VK_STRUCTURE_TYPE_VIDEO_CODING_CONTROL_INFO_KHR,
+        VK_STRUCTURE_TYPE_VIDEO_DECODE_CAPABILITIES_KHR,
+        VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_CAPABILITIES_KHR,
         VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_DPB_SLOT_INFO_KHR,
         VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PICTURE_INFO_KHR,
         VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PROFILE_INFO_KHR,
         VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_SESSION_PARAMETERS_ADD_INFO_KHR,
         VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_SESSION_PARAMETERS_CREATE_INFO_KHR,
         VK_STRUCTURE_TYPE_VIDEO_DECODE_INFO_KHR, VK_STRUCTURE_TYPE_VIDEO_END_CODING_INFO_KHR,
+        VK_STRUCTURE_TYPE_VIDEO_FORMAT_PROPERTIES_KHR,
         VK_STRUCTURE_TYPE_VIDEO_PICTURE_RESOURCE_INFO_KHR,
         VK_STRUCTURE_TYPE_VIDEO_PROFILE_INFO_KHR, VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR,
         VK_STRUCTURE_TYPE_VIDEO_REFERENCE_SLOT_INFO_KHR,
@@ -1594,24 +1601,24 @@ pub(crate) mod video {
         VK_STRUCTURE_TYPE_VIDEO_SESSION_PARAMETERS_CREATE_INFO_KHR,
         VK_VIDEO_CHROMA_SUBSAMPLING_420_BIT_KHR, VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR,
         VK_VIDEO_CODING_CONTROL_RESET_BIT_KHR, VK_VIDEO_COMPONENT_BIT_DEPTH_8_BIT_KHR,
+        VK_VIDEO_DECODE_CAPABILITY_DPB_AND_OUTPUT_DISTINCT_BIT_KHR,
         VK_VIDEO_DECODE_H264_PICTURE_LAYOUT_INTERLACED_INTERLEAVED_LINES_BIT_KHR,
         VK_VIDEO_DECODE_H264_PICTURE_LAYOUT_PROGRESSIVE_KHR, VkBindVideoSessionMemoryInfoKHR,
-        VkCommandBuffer, VkCommandBufferBeginInfo, VkCommandPool, VkComponentMapping,
-        VkDeviceMemory, VkExtensionProperties, VkExtent2D, VkImageSubresourceRange, VkImageTiling,
-        VkImageUsageFlags, VkImageView, VkImageViewCreateInfo, VkOffset2D, VkQueue,
-        VkVideoBeginCodingInfoKHR, VkVideoCodingControlInfoKHR, VkVideoDecodeH264DpbSlotInfoKHR,
+        VkCommandBuffer, VkCommandBufferBeginInfo, VkCommandPool, VkDeviceMemory, VkExtent2D,
+        VkImageSubresourceRange, VkImageUsageFlags, VkImageView, VkImageViewCreateInfo, VkOffset2D,
+        VkPhysicalDeviceVideoFormatInfoKHR, VkQueue, VkVideoBeginCodingInfoKHR,
+        VkVideoCapabilitiesKHR, VkVideoCodingControlInfoKHR, VkVideoDecodeCapabilitiesKHR,
+        VkVideoDecodeH264CapabilitiesKHR, VkVideoDecodeH264DpbSlotInfoKHR,
         VkVideoDecodeH264PictureInfoKHR, VkVideoDecodeH264ProfileInfoKHR,
         VkVideoDecodeH264SessionParametersAddInfoKHR,
         VkVideoDecodeH264SessionParametersCreateInfoKHR, VkVideoDecodeInfoKHR,
-        VkVideoEndCodingInfoKHR, VkVideoPictureResourceInfoKHR, VkVideoProfileInfoKHR,
-        VkVideoProfileListInfoKHR, VkVideoReferenceSlotInfoKHR, VkVideoSessionCreateInfoKHR,
-        VkVideoSessionKHR, VkVideoSessionMemoryRequirementsKHR,
+        VkVideoEndCodingInfoKHR, VkVideoFormatPropertiesKHR, VkVideoPictureResourceInfoKHR,
+        VkVideoProfileInfoKHR, VkVideoProfileListInfoKHR, VkVideoReferenceSlotInfoKHR,
+        VkVideoSessionCreateInfoKHR, VkVideoSessionKHR, VkVideoSessionMemoryRequirementsKHR,
         VkVideoSessionParametersCreateInfoKHR, VkVideoSessionParametersKHR,
     };
 
     use super::{Buffer, Gpu, Image, ImageDesc, Memory, entry, ok};
-
-    const SLOTS: usize = 17;
 
     #[derive(Clone, Copy)]
     struct Commands {
@@ -1636,18 +1643,28 @@ pub(crate) mod video {
         queue: VkQueue,
         pub(super) pool: VkCommandPool,
         cmd: VkCommandBuffer,
+        capabilities: PFN_vkGetPhysicalDeviceVideoCapabilitiesKHR,
+        formats: PFN_vkGetPhysicalDeviceVideoFormatPropertiesKHR,
         f: Commands,
     }
 
     impl Decoding {
         /// # Safety
-        /// `get` is the `vkGetDeviceProcAddr` of the gpu's device, which was
-        /// made with a queue of `family` and the video extensions.
+        /// `of` looks up the commands of the gpu's instance, and `get` is the
+        /// `vkGetDeviceProcAddr` of its device, which was made with a queue
+        /// of `family` and the video extensions.
         pub(super) unsafe fn of(
             gpu: &Gpu,
             family: u32,
+            of: &dyn Fn(&CStr) -> *const c_void,
             get: PFN_vkGetDeviceProcAddr,
         ) -> Result<Decoding, String> {
+            let name = c"vkGetPhysicalDeviceVideoCapabilitiesKHR";
+            // SAFETY: the type is the named command's.
+            let capabilities = unsafe { entry(of(name), name) }?;
+            let name = c"vkGetPhysicalDeviceVideoFormatPropertiesKHR";
+            // SAFETY: the type is the named command's.
+            let formats = unsafe { entry(of(name), name) }?;
             macro_rules! look {
                 ($name:literal) => {{
                     let name: &CStr = $name;
@@ -1679,6 +1696,8 @@ pub(crate) mod video {
                 queue,
                 pool,
                 cmd,
+                capabilities,
+                formats,
                 f,
             })
         }
@@ -1732,6 +1751,8 @@ pub(crate) mod video {
         extent: VkExtent2D,
         slots: Vec<Slot>,
         bitstream: Option<Buffer>,
+        /// What the driver has a stream's range be a multiple of.
+        range_align: usize,
         reset: bool,
     }
 
@@ -1754,29 +1775,18 @@ pub(crate) mod video {
     }
 
     impl Gpu {
-        /// None when the device has no queue that decodes H.264.
+        /// A session for H.264 of 8 bits in 4:2:0, or why the driver offers
+        /// none this case can use.
         pub(crate) fn video(
             &mut self,
             profile_idc: i32,
             interlaced: bool,
             extent: (u32, u32),
-        ) -> Result<Option<Video<'_>>, String> {
+        ) -> Result<Result<Video<'_>, String>, String> {
             let Some(q) = self.decoding else {
-                return Ok(None);
+                return Ok(Err("no video decode queue".into()));
             };
-            Video::new(self, q, (profile_idc, interlaced), extent).map(Some)
-        }
-    }
-
-    fn std_header() -> VkExtensionProperties {
-        let mut name = [0; 256];
-        let bytes = VK_STD_VULKAN_VIDEO_CODEC_H264_DECODE_EXTENSION_NAME.to_bytes();
-        for (to, &from) in name.iter_mut().zip(bytes) {
-            *to = from as core::ffi::c_char;
-        }
-        VkExtensionProperties {
-            extensionName: name,
-            specVersion: VK_STD_VULKAN_VIDEO_CODEC_H264_DECODE_SPEC_VERSION,
+            Video::new(self, q, (profile_idc, interlaced), extent)
         }
     }
 
@@ -1786,7 +1796,7 @@ pub(crate) mod video {
             q: Decoding,
             (profile_idc, interlaced): (i32, bool),
             (width, height): (u32, u32),
-        ) -> Result<Video<'a>, String> {
+        ) -> Result<Result<Video<'a>, String>, String> {
             let mut profile = Box::new(Profile {
                 h264: VkVideoDecodeH264ProfileInfoKHR {
                     sType: VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PROFILE_INFO_KHR,
@@ -1816,21 +1826,85 @@ pub(crate) mod video {
             profile.profile.pNext = (&raw const profile.h264).cast();
             profile.list.pProfiles = &raw const profile.profile;
 
-            let extent = VkExtent2D { width, height };
-            let header = std_header();
-            let nv12 = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
+            let mut h264 = VkVideoDecodeH264CapabilitiesKHR {
+                sType: VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_CAPABILITIES_KHR,
+                pNext: null_mut(),
+                maxLevelIdc: 0,
+                fieldOffsetGranularity: VkOffset2D { x: 0, y: 0 },
+            };
+            let mut decode = VkVideoDecodeCapabilitiesKHR {
+                sType: VK_STRUCTURE_TYPE_VIDEO_DECODE_CAPABILITIES_KHR,
+                pNext: (&raw mut h264).cast(),
+                flags: 0,
+            };
+            // SAFETY: a plain structure, zeroed before the driver fills it,
+            // heading a chain that outlives the call.
+            let (r, caps) = unsafe {
+                let mut caps: VkVideoCapabilitiesKHR = core::mem::zeroed();
+                caps.sType = VK_STRUCTURE_TYPE_VIDEO_CAPABILITIES_KHR;
+                caps.pNext = (&raw mut decode).cast();
+                (
+                    (q.capabilities)(gpu.phys, &profile.profile, &mut caps),
+                    caps,
+                )
+            };
+            if matches!(
+                r,
+                VK_ERROR_VIDEO_PROFILE_OPERATION_NOT_SUPPORTED_KHR
+                    | VK_ERROR_VIDEO_PROFILE_FORMAT_NOT_SUPPORTED_KHR
+                    | VK_ERROR_VIDEO_PROFILE_CODEC_NOT_SUPPORTED_KHR
+                    | VK_ERROR_VIDEO_PICTURE_LAYOUT_NOT_SUPPORTED_KHR
+            ) {
+                return Ok(Err(format!(
+                    "the queue does not decode the profile: VkResult {r}"
+                )));
+            }
+            ok(r, "vkGetPhysicalDeviceVideoCapabilitiesKHR")?;
+            let (min, max) = (caps.minCodedExtent, caps.maxCodedExtent);
+            if width > max.width || height > max.height {
+                return Ok(Err(format!(
+                    "the queue decodes no picture of {width}x{height}"
+                )));
+            }
+            if decode.flags & VK_VIDEO_DECODE_CAPABILITY_DPB_AND_OUTPUT_DISTINCT_BIT_KHR == 0 {
+                return Ok(Err("the queue's outputs are its references".into()));
+            }
+            let profiles: *const c_void = (&raw const profile.list).cast();
+            // SAFETY: the profile list outlives the calls.
+            let (references, outputs) = unsafe {
+                (
+                    Self::formats(gpu, &q, profiles, VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR)?,
+                    Self::formats(gpu, &q, profiles, VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR)?,
+                )
+            };
+            // The output is read where it is mapped, as nv12.
+            let read = |f: &&VkVideoFormatPropertiesKHR| {
+                f.format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM
+                    && f.imageTiling == VK_IMAGE_TILING_LINEAR
+            };
+            let Some(reference) = references.first() else {
+                return Ok(Err("no format for a reference".into()));
+            };
+            let Some(output) = outputs.iter().find(read) else {
+                return Ok(Err("no output is linear nv12".into()));
+            };
+
+            let extent = VkExtent2D {
+                width: width.max(min.width),
+                height: height.max(min.height),
+            };
             let info = VkVideoSessionCreateInfoKHR {
                 sType: VK_STRUCTURE_TYPE_VIDEO_SESSION_CREATE_INFO_KHR,
                 pNext: null(),
                 queueFamilyIndex: q.family,
                 flags: 0,
                 pVideoProfile: &profile.profile,
-                pictureFormat: nv12,
+                pictureFormat: output.format,
                 maxCodedExtent: extent,
-                referencePictureFormat: nv12,
-                maxDpbSlots: SLOTS as u32,
-                maxActiveReferencePictures: SLOTS as u32 - 1,
-                pStdHeaderVersion: &header,
+                referencePictureFormat: reference.format,
+                maxDpbSlots: caps.maxDpbSlots,
+                maxActiveReferencePictures: caps.maxActiveReferencePictures,
+                pStdHeaderVersion: &caps.stdHeaderVersion,
             };
             let mut session = 0;
             // SAFETY: the call follows the API on the live device.
@@ -1845,18 +1919,14 @@ pub(crate) mod video {
                 extent,
                 slots: Vec::new(),
                 bitstream: None,
+                range_align: caps.minBitstreamBufferSizeAlignment as usize,
                 reset: false,
             };
             video.bind_session()?;
-            for _ in 0..SLOTS {
-                let reference = video.picture(
-                    VK_IMAGE_TILING_OPTIMAL,
-                    VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR,
-                )?;
-                let output = video.picture(
-                    VK_IMAGE_TILING_LINEAR,
-                    VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR,
-                )?;
+            for _ in 0..caps.maxDpbSlots {
+                let dpb = VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR;
+                let reference = video.picture(reference, dpb)?;
+                let output = video.picture(output, VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR)?;
                 if output.0.at.is_null() {
                     return Err("an output picture cannot be read from the cpu".into());
                 }
@@ -1865,7 +1935,37 @@ pub(crate) mod video {
                     output,
                 });
             }
-            Ok(video)
+            Ok(Ok(video))
+        }
+
+        /// The pictures the driver offers the profiles for `usage`.
+        ///
+        /// # Safety
+        /// `profiles` is a valid profile list.
+        unsafe fn formats(
+            gpu: &Gpu,
+            q: &Decoding,
+            profiles: *const c_void,
+            usage: VkImageUsageFlags,
+        ) -> Result<Vec<VkVideoFormatPropertiesKHR>, String> {
+            let info = VkPhysicalDeviceVideoFormatInfoKHR {
+                sType: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_FORMAT_INFO_KHR,
+                pNext: profiles,
+                imageUsage: usage,
+            };
+            let name = "vkGetPhysicalDeviceVideoFormatPropertiesKHR";
+            // SAFETY: a two-call query of the live physical device, into
+            // plain structures zeroed but for their types.
+            unsafe {
+                let mut n = 0;
+                ok((q.formats)(gpu.phys, &info, &mut n, null_mut()), name)?;
+                let mut blank: VkVideoFormatPropertiesKHR = core::mem::zeroed();
+                blank.sType = VK_STRUCTURE_TYPE_VIDEO_FORMAT_PROPERTIES_KHR;
+                let mut all = vec![blank; n as usize];
+                ok((q.formats)(gpu.phys, &info, &mut n, all.as_mut_ptr()), name)?;
+                all.truncate(n as usize);
+                Ok(all)
+            }
         }
 
         fn bind_session(&mut self) -> Result<(), String> {
@@ -1907,14 +2007,13 @@ pub(crate) mod video {
 
         fn picture(
             &mut self,
-            tiling: VkImageTiling,
+            offered: &VkVideoFormatPropertiesKHR,
             usage: VkImageUsageFlags,
         ) -> Result<(Image, VkImageView), String> {
-            let nv12 = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
             let desc = ImageDesc {
-                format: nv12,
-                kind: VK_IMAGE_TYPE_2D,
-                tiling,
+                format: offered.format,
+                kind: offered.imageType,
+                tiling: offered.imageTiling,
                 extent: [self.extent.width, self.extent.height, 1],
                 levels: 1,
                 layers: 1,
@@ -1926,20 +2025,14 @@ pub(crate) mod video {
                 self.gpu
                     .make_image(&desc, usage, profiles, Memory::Own(null()))
             }?;
-            let identity = 0;
             let info = VkImageViewCreateInfo {
                 sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
                 pNext: null(),
                 flags: 0,
                 image: image.handle,
                 viewType: VK_IMAGE_VIEW_TYPE_2D,
-                format: nv12,
-                components: VkComponentMapping {
-                    r: identity,
-                    g: identity,
-                    b: identity,
-                    a: identity,
-                },
+                format: offered.format,
+                components: offered.componentMapping,
                 subresourceRange: VkImageSubresourceRange {
                     aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
                     baseMipLevel: 0,
@@ -1970,7 +2063,11 @@ pub(crate) mod video {
         }
 
         pub(crate) fn decode(&mut self, d: &Decode<'_>) -> Result<(), String> {
-            let range = d.slices.len().next_multiple_of(256);
+            let slots = d.refs.iter().map(|r| r.0).chain([d.slot]);
+            if let Some(s) = slots.max().filter(|&s| usize::from(s) >= self.slots.len()) {
+                return Err(format!("slot {s} of the session's {}", self.slots.len()));
+            }
+            let range = d.slices.len().next_multiple_of(self.range_align.max(1));
             let buffer = self.bitstream(range)?;
             let mut padded = d.slices.to_vec();
             padded.resize(range, 0);

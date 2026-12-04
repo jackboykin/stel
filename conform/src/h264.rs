@@ -20,8 +20,9 @@ pub(crate) fn case(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
             "{name}: not a stream the queue takes"
         )));
     };
-    let Some(mut video) = gpu.video(t.profile_idc, t.interlaced, t.size)? else {
-        return Ok(Verdict::Skip("no video decode queue".into()));
+    let mut video = match gpu.video(t.profile_idc, t.interlaced, t.size)? {
+        Ok(video) => video,
+        Err(why) => return Ok(Verdict::Skip(format!("{name}: {why}"))),
     };
     let judged = h264::judge(&mut video, &bytes).map_err(|e| format!("{name}: {e}"))?;
     Ok(match judged.first {
