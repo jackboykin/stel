@@ -122,6 +122,25 @@ impl<'a> Rbsp<'a> {
         }
         Ok(())
     }
+
+    pub(super) fn cabac_bits(&mut self, n: u32) -> Result<u32, Error> {
+        self.bits.f(n)
+    }
+
+    pub(super) fn cabac_slice_trailing_bits(&mut self) -> Result<(), Error> {
+        if self.bits.position() < self.stop {
+            return Err(Error::Invalid(
+                "7.3.2.10: more data after CABAC end_of_slice_flag",
+            ));
+        }
+        let trailing_bytes = self.bits.len() - (self.stop / 8 + 1);
+        if !trailing_bytes.is_multiple_of(2) {
+            return Err(Error::Invalid(
+                "7.3.2.10: odd zero byte after rbsp_trailing_bits",
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

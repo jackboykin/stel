@@ -61,6 +61,28 @@ impl Position {
         ))
     }
 
+    pub(super) fn mb(self, n: Neighbour, in_slice: impl Fn(usize) -> bool) -> Option<usize> {
+        let (x_d, y_d) = n.difference();
+        self.neighbouring_location((x_d, y_d), (16, 16), in_slice)
+            .map(|(mb_addr_n, _, _)| mb_addr_n)
+    }
+
+    pub(super) fn luma8x8(
+        self,
+        luma8x8_blk_idx: usize,
+        n: Neighbour,
+        in_slice: impl Fn(usize) -> bool,
+    ) -> Option<(usize, usize)> {
+        let (x, y) = (
+            (luma8x8_blk_idx % 2 * 8) as i32,
+            (luma8x8_blk_idx / 2 * 8) as i32,
+        );
+        let (x_d, y_d) = n.difference();
+        let (mb_addr_n, x_w, y_w) =
+            self.neighbouring_location((x + x_d, y + y_d), (16, 16), in_slice)?;
+        Some((mb_addr_n, 2 * (y_w / 8) + x_w / 8))
+    }
+
     pub(super) fn luma4x4(
         self,
         luma4x4_blk_idx: usize,

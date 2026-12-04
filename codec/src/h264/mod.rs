@@ -1,4 +1,5 @@
 mod byte_stream;
+mod cabac;
 mod cavlc;
 mod construct;
 mod deblock;

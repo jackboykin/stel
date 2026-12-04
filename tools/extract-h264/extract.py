@@ -379,6 +379,253 @@ def cavlc(lines):
     ]
 
 
+def cabac_init(lines):
+    """Tables 9-12 to 9-33: CABAC context initialisation (m, n) for I/SI and
+    cabac_init_idc 0, 1, 2."""
+    token_re = re.compile(r"^(-?\d+|na)$")
+    caption_re = re.compile(
+        r"^\s*Table (9-\d+) – Values of variables m and n for ctxIdx from ([^.]*)$"
+    )
+    start = next(i for i, line in enumerate(lines) if caption_re.match(line))
+    end = next(
+        i
+        for i, line in enumerate(lines[start:], start)
+        if re.match(r"^\s*9\.3\.1\.2\s+Initialization", line)
+    )
+    tables = {}
+    current = None
+    for line in lines[start:end]:
+        line = line.replace("\u2212", "-")
+        m = caption_re.match(line)
+        if m:
+            current = m.group(1)
+            want = set()
+            for a, b in re.findall(r"(\d+) to (\d+)", m.group(2)):
+                want |= set(range(int(a), int(b) + 1))
+            tables.setdefault(current, (want, []))
+            continue
+        tables[current][1].append(line)
+
+    def val(text):
+        return None if text == "na" else int(text)
+
+    init = {}
+    fixed_v16_typo = 0
+    for number, (want, rows) in tables.items():
+        got = {}
+        vertical = not any(
+            re.match(r"^\s*(I slices|[012])?\s*m\s+(-?\d|na)", line) for line in rows
+        )
+        if vertical:
+            for line in rows:
+                tokens = line.split()
+                if not tokens or not all(token_re.match(t) for t in tokens):
+                    continue
+                prove(number, len(tokens) in (9, 18), f"unexpected row width {len(tokens)}")
+                # H.264 V16 prints ctxIdx 641 where 541 belongs in Table 9-26.
+                if (
+                    number == "9-26"
+                    and len(tokens) == 18
+                    and tokens[0] == "497"
+                    and tokens[9] == "641"
+                ):
+                    tokens[9] = "541"
+                    fixed_v16_typo += 1
+                for at in range(0, len(tokens), 9):
+                    idx = int(tokens[at])
+                    pairs = [
+                        (val(tokens[at + 1 + 2 * i]), val(tokens[at + 2 + 2 * i])) for i in range(4)
+                    ]
+                    prove(number, idx not in got, f"ctxIdx {idx} given twice")
+                    got[idx] = pairs
+        else:
+            header = None
+            bands = []
+            for line in rows:
+                found = [(m.start(), m.group()) for m in re.finditer(r"\S+", line)]
+                if not found:
+                    continue
+                if header is None:
+                    if len(found) > 3 and all(t.isdigit() for _, t in found):
+                        header = [(at + len(t) / 2, int(t)) for at, t in found]
+                    continue
+                m = re.match(r"^\s*(I slices|[012])?\s*([mn])(?=\s|$)", line)
+                if m:
+                    bands.append((m.group(1), m.group(2), []))
+                    found = [
+                        (m2.start() + m.end(), m2.group())
+                        for m2 in re.finditer(r"\S+", line[m.end() :])
+                    ]
+                prove(number, bool(bands), f"unexpected row before m/n: {line}")
+                prove(
+                    number,
+                    all(token_re.match(t) or t == "-" for _, t in found),
+                    f"bad token in {line}",
+                )
+                bands[-1][2].extend(found)
+            sets = []
+            pending = None
+            for label, which, pieces in bands:
+                columns = [[] for _ in header]
+                for at, text in pieces:
+                    centre = at + len(text) / 2
+                    nearest = min(range(len(header)), key=lambda i: abs(header[i][0] - centre))
+                    columns[nearest].append(text)
+                values = []
+                for col in columns:
+                    joined = "".join(col)
+                    prove(number, bool(col) and bool(token_re.match(joined)), f"bad cell {col}")
+                    values.append(val(joined))
+                if which == "m":
+                    pending = (label, values)
+                else:
+                    prove(number, label is None and pending is not None, "n without m")
+                    sets.append((pending[0], list(zip(pending[1], values))))
+            labels = [label for label, _ in sets]
+            prove(
+                number,
+                labels in ([None], ["0", "1", "2"], ["I slices", "0", "1", "2"]),
+                str(labels),
+            )
+            for at, (_, idx) in enumerate(header):
+                if labels == [None]:
+                    got[idx] = [sets[0][1][at]] * 4
+                elif len(labels) == 3:
+                    got[idx] = [(None, None)] + [s[1][at] for s in sets]
+                else:
+                    got[idx] = [s[1][at] for s in sets]
+        prove(number, set(got) == want, f"got {len(got)} ctxIdx, caption names {len(want)}")
+        for idx, pairs in got.items():
+            prove(number, idx not in init, f"ctxIdx {idx} given by an earlier table")
+            init[idx] = pairs
+
+    prove("9-26", fixed_v16_typo == 1, f"expected 1 V16 typo fix, got {fixed_v16_typo}")
+    prove("9-12..33", sorted(set(range(1024)) - set(init)) == [276], "missing ctxIdx != [276]")
+    na_i = sorted(idx for idx, pairs in init.items() if pairs[0] == (None, None))
+    prove("9-12..33", na_i == list(range(11, 60)), f"unexpected I-slice na range: {na_i}")
+    rows = []
+    for idx in range(1024):
+        if idx == 276:
+            rows.append([[0, 0]] * 4)
+            continue
+        pairs = init[idx]
+        entry = []
+        for s_idx, (m, n) in enumerate(pairs):
+            if m is None:
+                prove("9-12..33", s_idx == 0 and n is None, f"unexpected na at ctxIdx {idx}")
+                entry.append([0, 0])
+            else:
+                prove("9-12..33", -128 <= m <= 127 and -128 <= n <= 127, f"i8 overflow at {idx}")
+                entry.append([m, n])
+        rows.append(entry)
+    rendered = "[" + ", ".join(array(entry) for entry in rows) + "]"
+    return [
+        "/// Tables 9-12 to 9-33: `[m, n]` for each `ctxIdx` 0 to 1023, indexed by",
+        "/// `[I/SI, cabac_init_idc 0, 1, 2]`. Unused entries (`ctxIdx` 276, and",
+        "/// `11..=59` in I/SI slices) are `[0, 0]`.",
+        f"pub(super) const CABAC_INIT: [[[i8; 2]; 4]; 1024] = {rendered};",
+    ]
+
+
+def cabac_tables(lines):
+    """Tables 9-40, 9-43, 9-44 and 9-45."""
+    names_40 = [
+        "coded_block_flag",
+        "significant_coeff_flag",
+        "last_significant_coeff_flag",
+        "coeff_abs_level_minus1",
+    ]
+    cat = {}
+    for line in table(lines, "9-40", r"^9\.3\.3\.1\.1\s"):
+        t = line.split()
+        if t and t[0] in names_40 and len(t) == 15 and all(x.isdigit() for x in t[1:]):
+            vals = [int(x) for x in t[1:]]
+            prove("9-40", t[0] not in cat and all(0 <= v <= 47 for v in vals), t[0])
+            cat[t[0]] = vals
+    prove("9-40", set(cat) == set(names_40), "missing syntax element")
+    cat_rows = [cat[name] for name in names_40]
+
+    pos = {}
+    for line in table(lines, "9-43", r"^9\.3\.3\.2\s"):
+        t = line.split()
+        if t and all(x.isdigit() for x in t) and len(t) in (4, 8):
+            for at in range(0, len(t), 4):
+                k = int(t[at])
+                prove("9-43", k not in pos, f"duplicate pos {k}")
+                pos[k] = [int(x) for x in t[at + 1 : at + 4]]
+    prove("9-43", sorted(pos) == list(range(63)), "positions not 0..62")
+    pos_rows = [pos[i] for i in range(63)]
+    prove(
+        "9-43", max(r[0] for r in pos_rows) == 14 and max(r[1] for r in pos_rows) == 14, "sig max"
+    )
+    prove("9-43", max(r[2] for r in pos_rows) == 8, "last max")
+    prove("9-43", all(a[2] <= b[2] for a, b in zip(pos_rows, pos_rows[1:])), "last falls")
+
+    lps = {}
+    for line in table(lines, "9-44", r"^\s*Table 9-45 – "):
+        t = line.split()
+        if t and all(x.isdigit() for x in t) and len(t) in (5, 10):
+            for at in range(0, len(t), 5):
+                state = int(t[at])
+                prove("9-44", state not in lps, f"duplicate state {state}")
+                lps[state] = [int(x) for x in t[at + 1 : at + 5]]
+    prove("9-44", sorted(lps) == list(range(64)), "states not 0..63")
+    for s in range(64):
+        prove("9-44", lps[s] == sorted(lps[s]), f"state {s} columns fall")
+        prove(
+            "9-44",
+            all(6 <= v <= 240 for v in lps[s]) or (s == 63 and lps[s] == [2, 2, 2, 2]),
+            str(s),
+        )
+    for s in range(1, 63):
+        prove("9-44", all(a >= b for a, b in zip(lps[s - 1], lps[s])), f"state {s} rises")
+    lps_rows = [lps[s] for s in range(64)]
+
+    trans = {}
+    group = {}
+    for line in table(lines, "9-45", r"^\s*9\.3\.3\.2\.2\s"):
+        t = line.split()
+        if t and t[0] in ("pStateIdx", "transIdxLPS", "transIdxMPS"):
+            prove("9-45", all(x.isdigit() for x in t[1:]) and len(t) == 17, line)
+            group[t[0]] = [int(x) for x in t[1:]]
+            if t[0] == "transIdxMPS":
+                for state, a, b in zip(
+                    group["pStateIdx"], group["transIdxLPS"], group["transIdxMPS"]
+                ):
+                    prove("9-45", state not in trans, f"duplicate state {state}")
+                    trans[state] = (a, b)
+                group = {}
+    prove("9-45", sorted(trans) == list(range(64)), "states not 0..63")
+    for s in range(64):
+        a, b = trans[s]
+        prove("9-45", b == min(s + 1, 62) or (s == 63 and b == 63), f"mps at {s}")
+        prove("9-45", a <= s or s == 0, f"lps at {s}")
+    prove("9-45", all(trans[s][0] <= trans[s + 1][0] for s in range(62)), "lps not monotone")
+    trans_lps = [trans[s][0] for s in range(64)]
+    trans_mps = [trans[s][1] for s in range(64)]
+
+    return [
+        "/// Table 9-40: `ctxIdxBlockCatOffset` for `coded_block_flag`,",
+        "/// `significant_coeff_flag`, `last_significant_coeff_flag` and",
+        "/// `coeff_abs_level_minus1`, by `ctxBlockCat` 0 to 13.",
+        f"pub(super) const CTX_IDX_BLOCK_CAT_OFFSET: [[u8; 14]; 4] = {array(cat_rows)};",
+        "",
+        "/// Table 9-43: for 8x8 blocks (`ctxBlockCat` 5, 9 or 13), `ctxIdxInc` at",
+        "/// each scanning position 0 to 62: frame `significant_coeff_flag`, field",
+        "/// `significant_coeff_flag` and `last_significant_coeff_flag`.",
+        f"pub(super) const CTX_IDX_INC_8X8: [[u8; 3]; 63] = {array(pos_rows)};",
+        "",
+        "/// Table 9-44: `rangeTabLPS[pStateIdx][qCodIRangeIdx]`.",
+        f"pub(super) const RANGE_TAB_LPS: [[u8; 4]; 64] = {array(lps_rows)};",
+        "",
+        "/// Table 9-45: `transIdxLPS[pStateIdx]`.",
+        f"pub(super) const TRANS_IDX_LPS: [u8; 64] = {trans_lps};",
+        "",
+        "/// Table 9-45: `transIdxMPS[pStateIdx]`.",
+        f"pub(super) const TRANS_IDX_MPS: [u8; 64] = {trans_mps};",
+    ]
+
+
 def scan_4x4(lines):
     """Table 8-13: where each entry of a list of 16 goes, as 4 * i + j of c_ij."""
     scans = {"zig-zag": {}, "field": {}}
@@ -591,6 +838,8 @@ TABLES = [
     deblocking_thresholds,
     coded_block_pattern,
     cavlc,
+    cabac_init,
+    cabac_tables,
     level_limits,
 ]
 
