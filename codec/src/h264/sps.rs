@@ -2,6 +2,7 @@ use alloc::vec::Vec;
 
 use super::super::Error;
 use super::rbsp::Rbsp;
+use super::tables_defs::LEVEL_LIMITS;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SeqParameterSet {
@@ -290,10 +291,60 @@ fn seq_parameter_set_data(rbsp: &mut Rbsp) -> Result<SeqParameterSet, Error> {
     if rbsp.flag()? {
         sps.vui_parameters = Some(vui_parameters(rbsp)?);
     }
+
+    let &[_, _, max_fs, ..] = sps
+        .level_limits()
+        .ok_or(Error::Invalid("A.3: level_idc names no level of Table A-1"))?;
+    let width = u64::from(sps.pic_width_in_mbs());
+    let height = u64::from(sps.frame_height_in_mbs());
+    let max_fs = u64::from(max_fs);
+    if width * height > max_fs || width * width > max_fs * 8 || height * height > max_fs * 8 {
+        return Err(Error::Invalid(
+            "A.3: the frame is larger than the level's MaxFS allows",
+        ));
+    }
+    let max_dpb_frames = sps.max_dpb_frames();
+    if sps.max_num_ref_frames > max_dpb_frames {
+        return Err(Error::Invalid(
+            "7.4.2.1.1: max_num_ref_frames is over MaxDpbFrames",
+        ));
+    }
+    if let Some(restriction) = sps
+        .vui_parameters
+        .as_ref()
+        .and_then(|vui| vui.bitstream_restriction.as_ref())
+    {
+        if restriction.max_dec_frame_buffering > max_dpb_frames {
+            return Err(Error::Invalid(
+                "A.3: max_dec_frame_buffering is over MaxDpbFrames",
+            ));
+        }
+        if restriction.max_dec_frame_buffering < sps.max_num_ref_frames {
+            return Err(Error::Invalid(
+                "E.2.1: max_dec_frame_buffering is under max_num_ref_frames",
+            ));
+        }
+    }
     Ok(sps)
 }
 
 impl SeqParameterSet {
+    fn level_limits(&self) -> Option<&'static [u32; 9]> {
+        // Level 1b is coded as level_idc 11 with constraint_set3_flag in profiles 66, 77 and 88.
+        let level = match (self.profile_idc, self.level_idc) {
+            (66 | 77 | 88, 11) if self.constraint_set_flags[3] => 9,
+            (66 | 77 | 88, 9) => return None,
+            (_, level_idc) => u32::from(level_idc),
+        };
+        LEVEL_LIMITS.iter().find(|limits| limits[0] == level)
+    }
+
+    pub fn max_dpb_frames(&self) -> u32 {
+        let frame = u64::from(self.pic_width_in_mbs()) * u64::from(self.frame_height_in_mbs());
+        let max_dpb_mbs = self.level_limits().map_or(0, |limits| limits[3]);
+        (u64::from(max_dpb_mbs) / frame).min(16) as u32
+    }
+
     pub fn chroma_array_type(&self) -> u8 {
         if self.separate_colour_plane_flag {
             0
@@ -681,6 +732,8 @@ mod tests {
             0x16, 0x09, 0x44,
         ]);
         assert_eq!(sps.profile_idc, 100);
+        assert_eq!(sps.pic_width_in_mbs() * sps.frame_height_in_mbs(), 396);
+        assert_eq!(sps.max_dpb_frames(), 12);
         let matrix = sps.seq_scaling_matrix.unwrap();
         assert_eq!(
             matrix.lists_4x4[0],
@@ -712,6 +765,9 @@ mod tests {
         assert!(broken(8, 0x62).is_ok());
         assert!(broken(1, 44).is_err());
         assert!(broken(8, 0x64).is_err());
+        assert!(broken(3, 10).is_err());
+        assert!(broken(3, 11).is_ok());
+        assert!(broken(3, 9).is_err());
         assert!(seq_parameter_set_rbsp(&[0x4d, 0x40, 0x15, 0x04, 0x20, 0x80]).is_err());
     }
 }

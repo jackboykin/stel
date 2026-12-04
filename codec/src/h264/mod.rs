@@ -6,6 +6,7 @@ mod rbsp;
 mod sei;
 mod slice;
 mod sps;
+mod tables_defs;
 
 use alloc::vec::Vec;
 
