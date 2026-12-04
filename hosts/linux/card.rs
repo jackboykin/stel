@@ -24,7 +24,7 @@ use kernel::sync::Mutex;
 use super::platform::{Bars, Kp, Show};
 use super::stel::bits::Bits;
 use super::stel::dcn::v4_1_0::{Scan, Seen};
-use super::stel::device::{Device, Plug, Plugs, VideoQueue};
+use super::stel::device::{Device, Plug, Plugs, Work};
 use super::stel::error::{Error, ErrorKind};
 use super::stel::iface::{Engine, MAX_QUEUES};
 use super::stel::ih::v7_0::{IH_RING_ENTRIES, IrqEvent, IrqHandler};
@@ -202,38 +202,12 @@ struct Mapping {
     count: u32,
 }
 
-enum Work {
-    Graphics { ring: Ring, card_slot: u32 },
-    Video(VideoQueue),
-}
-
 struct LiveQueue {
     work: Work,
     fence_bo: *mut c_void,
 }
 
 impl LiveQueue {
-    fn fence_vram(&self) -> u64 {
-        match &self.work {
-            Work::Graphics { ring, .. } => ring.queue().fence_vram().offset(),
-            Work::Video(q) => q.fence_vram().offset(),
-        }
-    }
-
-    fn submitted(&self) -> u64 {
-        match &self.work {
-            Work::Graphics { ring, .. } => ring.submitted(),
-            Work::Video(q) => q.submitted(),
-        }
-    }
-
-    fn completed(&self, p: &Kp) -> u64 {
-        match &self.work {
-            Work::Graphics { ring, .. } => ring.completed(p),
-            Work::Video(q) => q.completed(p),
-        }
-    }
-
     fn end(
         self,
         dev: &mut Device<Kp>,
@@ -241,7 +215,8 @@ impl LiveQueue {
         space: &mut AddressSpace,
     ) -> Result<(), Error> {
         match self.work {
-            Work::Graphics { ring, card_slot } => {
+            Work::Graphics(ring) => {
+                let card_slot = ring.queue().slot.into();
                 dev.destroy_gfx_queue_unmapped(ring.into_queue(), space)?;
                 slots.clear(card_slot);
             }
@@ -875,7 +850,7 @@ extern "C" fn stel_open_watch(p: *mut Card, o: *mut Open, elapsed_ms: u32) -> bo
     let watched = card(p).with_open(open(o), |dev, _, _, OpenParts { queues, .. }| {
         let mut busy = false;
         for lq in queues.iter_mut().flatten() {
-            if let Work::Graphics { ring, .. } = &mut lq.work {
+            if let Work::Graphics(ring) = &mut lq.work {
                 busy |= dev.watch(ring, elapsed_ms)?;
             }
         }
@@ -1105,10 +1080,7 @@ pub(crate) fn queue_create(
                 )?;
                 let q = dev.create_gfx_queue_with_block(space, card_slot, block)?;
                 slots.set(card_slot);
-                Work::Graphics {
-                    ring: Ring::new(q),
-                    card_slot,
-                }
+                Work::Graphics(Ring::new(q))
             }
             Engine::Video => Work::Video(dev.create_video_queue_with_block(space, block)?),
         };
@@ -1165,14 +1137,10 @@ pub(crate) fn queue_try_submit(
             .get_mut(id as usize)
             .and_then(Option::as_mut)
             .ok_or(ErrorKind::InvalidArgument.at("queue id", 0u8, id))?;
-        let submitted = match &mut lq.work {
-            Work::Graphics { ring, .. } => dev.submit(ring, ibs),
-            Work::Video(q) => dev.submit_video(space, q, ibs),
-        };
-        match submitted {
+        match dev.submit_work(space, &mut lq.work, ibs) {
             Ok(seq) => Ok(SubmitTry::Submitted(seq)),
             Err(err) if err.kind == ErrorKind::QueueFull => {
-                let done = lq.completed(dev.platform());
+                let done = lq.work.completed(dev.platform());
                 Ok(SubmitTry::Full {
                     fence: Fence::of(lq),
                     want_seq: done.saturating_add(1),
@@ -1198,8 +1166,8 @@ impl Fence {
         unsafe { stel_glue_fence_bo_get(lq.fence_bo) };
         Self {
             bo: lq.fence_bo,
-            vram: lq.fence_vram(),
-            submitted: lq.submitted(),
+            vram: lq.work.fence_vram().offset(),
+            submitted: lq.work.submitted(),
         }
     }
 }

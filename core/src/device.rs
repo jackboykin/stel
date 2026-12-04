@@ -89,6 +89,38 @@ impl VideoQueue {
     }
 }
 
+/// A process's queue: a ring of its own on the graphics block, or a turn
+/// on the video block's one ring.
+pub enum Work {
+    Graphics(Ring),
+    Video(VideoQueue),
+}
+
+impl Work {
+    pub const fn block(&self) -> VramBlock {
+        match self {
+            Self::Graphics(ring) => ring.queue().mem_block,
+            Self::Video(queue) => queue.block,
+        }
+    }
+
+    pub const fn fence_vram(&self) -> VramAt {
+        self.block().at(OFF_FENCE)
+    }
+
+    pub const fn submitted(&self) -> u64 {
+        match self {
+            Self::Graphics(ring) => ring.submitted(),
+            Self::Video(queue) => queue.submitted(),
+        }
+    }
+
+    /// As `Ring::completed`.
+    pub fn completed<P: Platform>(&self, p: &P) -> u64 {
+        p.vram_read64(self.fence_vram())
+    }
+}
+
 /// Live control-half GPU device state.
 ///
 /// Constructed in place in caller storage by `Device::bring_up_in_place` (or
@@ -601,6 +633,25 @@ impl<P: Platform> Device<P> {
         self.pump_video()?;
         queue.seq = job.seq;
         Ok(job.seq)
+    }
+
+    pub fn submit_work(
+        &mut self,
+        space: &AddressSpace,
+        work: &mut Work,
+        ibs: &[IndirectBuffer],
+    ) -> Result<u64, Error> {
+        match work {
+            Work::Graphics(ring) => self.submit(ring, ibs),
+            Work::Video(queue) => self.submit_video(space, queue, ibs),
+        }
+    }
+
+    pub fn destroy_work(&mut self, work: Work, space: &mut AddressSpace) -> Result<(), Error> {
+        match work {
+            Work::Graphics(ring) => self.destroy_gfx_queue(ring.into_queue(), space),
+            Work::Video(queue) => self.destroy_video_queue(queue, space),
+        }
     }
 
     pub fn pump_video(&mut self) -> Result<bool, Error> {

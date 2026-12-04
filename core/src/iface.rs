@@ -1,4 +1,4 @@
-use super::device::{Device, VideoQueue};
+use super::device::{Device, Work};
 use super::error::{Error, ErrorKind};
 use super::mem::{BLOCK_SIZE, VramBlock};
 use super::platform::{LogLevel, Platform};
@@ -191,13 +191,7 @@ pub enum Engine {
 pub struct Local<P: Platform> {
     dev: Device<P>,
     space: AddressSpace,
-    queues: [Option<(Ring, *mut u8)>; MAX_QUEUES],
-    /// The video queues, whose ids follow the graphics queues'.
-    video: [Option<(VideoQueue, *mut u8)>; MAX_QUEUES],
-}
-
-fn video_slot(queue: &Queue) -> Option<usize> {
-    (queue.id as usize).checked_sub(MAX_QUEUES)
+    queues: [Option<(Work, *mut u8)>; MAX_QUEUES],
 }
 
 impl<P: Platform> Local<P> {
@@ -222,27 +216,15 @@ impl<P: Platform> Local<P> {
             dev,
             space,
             queues: [const { None }; MAX_QUEUES],
-            video: [const { None }; MAX_QUEUES],
         })
     }
 
     pub fn close(mut self) -> Result<P, Error> {
         let mut first = None;
-        for slot in 0..MAX_QUEUES {
-            if let Some((ring, view)) = self.queues[slot].take() {
-                self.dev.platform().vram_unview(view, 1);
-                if let Err(e) = self
-                    .dev
-                    .destroy_gfx_queue(ring.into_queue(), &mut self.space)
-                {
-                    first.get_or_insert(e);
-                }
-            }
-            if let Some((queue, view)) = self.video[slot].take() {
-                self.dev.platform().vram_unview(view, 1);
-                if let Err(e) = self.dev.destroy_video_queue(queue, &mut self.space) {
-                    first.get_or_insert(e);
-                }
+        for (work, view) in self.queues.into_iter().flatten() {
+            self.dev.platform().vram_unview(view, 1);
+            if let Err(e) = self.dev.destroy_work(work, &mut self.space) {
+                first.get_or_insert(e);
             }
         }
         if let Err(e) = self.dev.destroy_address_space(self.space) {
@@ -263,76 +245,13 @@ impl<P: Platform> Local<P> {
         &mut self.dev
     }
 
-    fn create_video_queue(&mut self) -> Result<Queue, Error> {
-        let slot = self
-            .video
-            .iter()
-            .position(Option::is_none)
-            .ok_or(ErrorKind::QueueFull.at("video queues per open", 0u8, MAX_QUEUES))?;
-        let q = self.dev.create_video_queue(&mut self.space)?;
-        let p = self.dev.platform();
-        let view = p.vram_view(1).and_then(|v| {
-            p.vram_view_block(v, 0, q.block.offset())
-                .map(|_| v)
-                .inspect_err(|_| p.vram_unview(v, 1))
-        });
-        match view {
-            Ok(v) => {
-                self.video[slot] = Some((q, v));
-                // SAFETY: `v` maps the queue's 2 MiB block until `destroy_queue`;
-                // `OFF_FENCE` is 8-byte aligned within it.
-                let fence = unsafe { v.add(OFF_FENCE as usize).cast() };
-                // SAFETY: as above.
-                Ok(unsafe { Queue::from_raw((MAX_QUEUES + slot) as u32, fence) })
-            }
-            Err(e) => {
-                if let Err(d) = self.dev.destroy_video_queue(q, &mut self.space) {
-                    self.dev.platform().log(
-                        LogLevel::Error,
-                        format_args!("destroying a video queue after its view failed: {d}"),
-                    );
-                }
-                Err(e)
-            }
-        }
-    }
-
-    fn wait_video(
-        &mut self,
-        queue: VideoQueue,
-        value: u64,
-        timeout_ns: u64,
-    ) -> Result<bool, Error> {
-        if value > queue.submitted() {
-            return Err(ErrorKind::InvalidArgument
-                .at("wait seq submitted", 0u8, value)
-                .want(queue.submitted()));
-        }
-        // No interrupts under this host: the ring is handed its next job as
-        // it is polled.
-        for _ in 0..timeout_ns.div_ceil(1_000_000) {
-            for _ in 0..50 {
-                if queue.completed(self.dev.platform()) >= value {
-                    return Ok(true);
-                }
-                self.dev.pump_video()?;
-                self.dev.platform().delay_us(20);
-            }
-            self.dev.watch_video(1)?;
-        }
-        Ok(queue.completed(self.dev.platform()) >= value)
-    }
-
     pub fn try_submit(&mut self, queue: &Queue, ibs: &[IndirectBuffer]) -> Result<u64, Error> {
-        if let Some((video, _)) = video_slot(queue).and_then(|s| self.video.get_mut(s)?.as_mut()) {
-            return self.dev.submit_video(&self.space, video, ibs);
-        }
-        let (ring, _) = self
+        let (work, _) = self
             .queues
             .get_mut(queue.id as usize)
             .and_then(Option::as_mut)
             .ok_or(ErrorKind::InvalidArgument.at("queue id", 0u8, queue.id))?;
-        self.dev.submit(ring, ibs)
+        self.dev.submit_work(&self.space, work, ibs)
     }
 
     pub fn read_ring(&self, queue: &Queue, dst: &mut [u8]) -> Result<(), Error> {
@@ -341,11 +260,9 @@ impl<P: Platform> Local<P> {
                 .at("ring dump byte length", 0u8, dst.len())
                 .want(GFX_RING_BYTES));
         }
-        let (ring, _) = self
-            .queues
-            .get(queue.id as usize)
-            .and_then(Option::as_ref)
-            .ok_or(ErrorKind::InvalidArgument.at("queue id", 0u8, queue.id))?;
+        let Some(Some((Work::Graphics(ring), _))) = self.queues.get(queue.id as usize) else {
+            return Err(ErrorKind::InvalidArgument.at("queue id", 0u8, queue.id));
+        };
         self.dev
             .platform()
             .vram_read_bytes(ring.queue().ring_dword(0), dst);
@@ -416,32 +333,33 @@ impl<P: Platform> Interface for Local<P> {
     }
 
     fn create_queue(&mut self, engine: Engine) -> Result<Queue, Error> {
-        if engine == Engine::Video {
-            return self.create_video_queue();
-        }
         let slot = self
             .queues
             .iter()
             .position(Option::is_none)
             .ok_or(ErrorKind::QueueFull.at("queues per open", 0u8, MAX_QUEUES))?;
-        let q = self.dev.create_gfx_queue(&mut self.space, slot as u32)?;
+        let work = match engine {
+            Engine::Graphics => {
+                let q = self.dev.create_gfx_queue(&mut self.space, slot as u32)?;
+                Work::Graphics(Ring::new(q))
+            }
+            Engine::Video => Work::Video(self.dev.create_video_queue(&mut self.space)?),
+        };
         let p = self.dev.platform();
         let view = p.vram_view(1).and_then(|v| {
-            p.vram_view_block(v, 0, q.mem_block.offset())
+            p.vram_view_block(v, 0, work.block().offset())
                 .map(|_| v)
                 .inspect_err(|_| p.vram_unview(v, 1))
         });
         match view {
             Ok(v) => {
+                self.queues[slot] = Some((work, v));
                 // SAFETY: `v` maps the queue's 2 MiB block until `destroy_queue`;
                 // `OFF_FENCE` is 8-byte aligned within it.
-                let handle =
-                    unsafe { Queue::from_raw(slot as u32, v.add(OFF_FENCE as usize).cast()) };
-                self.queues[slot] = Some((Ring::new(q), v));
-                Ok(handle)
+                Ok(unsafe { Queue::from_raw(slot as u32, v.add(OFF_FENCE as usize).cast()) })
             }
             Err(e) => {
-                if let Err(d) = self.dev.destroy_gfx_queue(q, &mut self.space) {
+                if let Err(d) = self.dev.destroy_work(work, &mut self.space) {
                     self.dev.platform().log(
                         LogLevel::Error,
                         format_args!("destroying a queue after its view failed: {d}"),
@@ -453,19 +371,13 @@ impl<P: Platform> Interface for Local<P> {
     }
 
     fn destroy_queue(&mut self, queue: Queue) -> Result<(), Error> {
-        if let Some((video, view)) = video_slot(&queue).and_then(|s| self.video.get_mut(s)?.take())
-        {
-            self.dev.platform().vram_unview(view, 1);
-            return self.dev.destroy_video_queue(video, &mut self.space);
-        }
-        let (ring, view) = self
+        let (work, view) = self
             .queues
             .get_mut(queue.id as usize)
             .and_then(Option::take)
             .ok_or(ErrorKind::InvalidArgument.at("queue id", 0u8, queue.id))?;
         self.dev.platform().vram_unview(view, 1);
-        self.dev
-            .destroy_gfx_queue(ring.into_queue(), &mut self.space)
+        self.dev.destroy_work(work, &mut self.space)
     }
 
     fn submit(&mut self, queue: &Queue, ibs: &[IndirectBuffer]) -> Result<u64, Error> {
@@ -484,36 +396,40 @@ impl<P: Platform> Interface for Local<P> {
     }
 
     fn wait(&mut self, queue: &Queue, value: u64, timeout_ns: u64) -> Result<bool, Error> {
-        if let Some(&(video, _)) = video_slot(queue).and_then(|s| self.video.get(s)?.as_ref()) {
-            return self.wait_video(video, value, timeout_ns);
-        }
         // The fence word lives in the process's writable queue page, so a
         // process's own indirect buffers can forge it. It speaks only for that
         // process's work; the core never trusts it for memory reclamation or
         // cross-process isolation.
-        let (ring, _) = self
+        let (work, _) = self
             .queues
             .get_mut(queue.id as usize)
             .and_then(Option::as_mut)
             .ok_or(ErrorKind::InvalidArgument.at("queue id", 0u8, queue.id))?;
-        if value > ring.submitted() {
+        if value > work.submitted() {
             return Err(ErrorKind::InvalidArgument
                 .at("wait seq submitted", 0u8, value)
-                .want(ring.submitted()));
+                .want(work.submitted()));
         }
         // No interrupts under this host: poll every 20 us, and watch the
         // queue after each millisecond of polling. A poll takes at least its
-        // 20 us, so a hang is never judged sooner than it is.
+        // 20 us, so a hang is never judged sooner than it is. The video
+        // ring is handed its next job as it is polled.
         for _ in 0..timeout_ns.div_ceil(1_000_000) {
             for _ in 0..50 {
-                if ring.completed(self.dev.platform()) >= value {
+                if work.completed(self.dev.platform()) >= value {
                     return Ok(true);
+                }
+                if let Work::Video(_) = work {
+                    self.dev.pump_video()?;
                 }
                 self.dev.platform().delay_us(20);
             }
-            self.dev.watch(ring, 1)?;
+            match work {
+                Work::Graphics(ring) => self.dev.watch(ring, 1)?,
+                Work::Video(_) => self.dev.watch_video(1)?,
+            };
         }
-        Ok(ring.completed(self.dev.platform()) >= value)
+        Ok(work.completed(self.dev.platform()) >= value)
     }
 
     fn flush_hdp(&mut self) -> Result<(), Error> {

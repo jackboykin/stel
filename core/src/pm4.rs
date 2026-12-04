@@ -447,9 +447,10 @@ pub struct GfxQueue {
     pub ptb: Page,
     pub mqd: Page,
     pub gang_ctx: Page,
-    /// Doorbell dword index (`qword_index * 2`).
-    pub doorbell_dword: u32,
+    /// The doorbell slot it was made on, below `MAX_GFX_QUEUE_SLOTS`.
+    pub slot: u8,
 }
+const _: () = assert!(MAX_GFX_QUEUE_SLOTS <= 1 << u8::BITS);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IndirectBuffer {
@@ -728,7 +729,7 @@ impl Ring {
         p.vram_write64(self.queue.wptr_vram(), wptr);
         self.units = seq;
         hdp.flush(p);
-        ring_doorbell(p, self.queue.doorbell_dword, wptr);
+        ring_doorbell(p, self.queue.doorbell_dword(), wptr);
         Ok(seq)
     }
 }
@@ -784,7 +785,7 @@ impl GfxQueue {
             ptb,
             mqd,
             gang_ctx,
-            doorbell_dword: (AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START + queue_slot) << 1,
+            slot: queue_slot as u8,
         };
 
         // Uncached (MTYPE_UC) 4 KiB PTEs so CPU-polled rptr/fence and GPU-polled
@@ -796,6 +797,12 @@ impl GfxQueue {
         register_queue(ctx, space, &q)?;
         space.note_queue_added();
         Ok(q)
+    }
+
+    /// Its doorbell's dword index, twice the qword's.
+    #[inline]
+    pub const fn doorbell_dword(&self) -> u32 {
+        (AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START + self.slot as u32) << 1
     }
 
     #[inline]
@@ -852,7 +859,7 @@ impl GfxQueue {
         ctx.mes.remove_gfx_queue(
             ctx.p,
             ctx.gmc,
-            self.doorbell_dword,
+            self.doorbell_dword(),
             ctx.gmc.vram_to_mc(self.gang_ctx.offset()),
         )?;
         space.note_queue_removed();
@@ -899,7 +906,7 @@ fn register_queue<P: Platform>(
         gang_context_mc: ctx.gmc.vram_to_mc(q.gang_ctx.offset()),
         mqd_mc: ctx.gmc.vram_to_mc(q.mqd.offset()),
         wptr_mc: ctx.gmc.vram_to_mc(q.wptr_vram().offset()),
-        doorbell_dword: q.doorbell_dword,
+        doorbell_dword: q.doorbell_dword(),
         queue_size_dwords: (GFX_RING_BYTES / 4) as u32,
         vm_context_cntl: ctx.gmc.vm_cntx_cntl,
     };
@@ -944,7 +951,7 @@ fn init_gfx_mqd<P: Platform>(p: &P, gmc: &GmcConfig, q: &GfxQueue) {
     db_cntl = field_set(
         db_cntl,
         CP_RB_DOORBELL_CONTROL_DOORBELL_OFFSET,
-        q.doorbell_dword,
+        q.doorbell_dword(),
     );
     db_cntl = field_set(db_cntl, CP_RB_DOORBELL_CONTROL_DOORBELL_EN, 1);
 
