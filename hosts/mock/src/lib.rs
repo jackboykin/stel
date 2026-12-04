@@ -84,6 +84,16 @@ fn dump_ring(local: &Local<MockPlatform>, queue: &Queue) {
     }
 }
 
+impl Mocked {
+    fn computed(&mut self, seq: u64) -> Result<(), Error> {
+        let Some(why) = self.card.device().platform().take_refused() else {
+            return Ok(());
+        };
+        eprintln!("[stel-mock] not computed: {why}");
+        Err(ErrorKind::Unsupported.at("compute the model can run", seq, 0u8))
+    }
+}
+
 impl Interface for Mocked {
     fn props(&self) -> &DeviceProps {
         self.card.props()
@@ -104,20 +114,15 @@ impl Interface for Mocked {
         dump_ring(&self.card, &queue);
         self.card.destroy_queue(queue)
     }
-    /// The queues run as they are rung, so the submission's work is done,
-    /// or refused, when the card has been handed it.
+    /// Queues that run as they are rung have done a submission's work, or
+    /// refused it, when the card has been handed it.
     fn submit(&mut self, queue: &Queue, ibs: &[IndirectBuffer]) -> Result<u64, Error> {
         let seq = self.card.submit(queue, ibs)?;
-        match self.card.device().platform().take_refused() {
-            None => Ok(seq),
-            Some(why) => {
-                eprintln!("[stel-mock] not computed: {why}");
-                Err(ErrorKind::Unsupported.at("compute the model can run", seq, 0u8))
-            }
-        }
+        self.computed(seq).map(|()| seq)
     }
     fn wait(&mut self, queue: &Queue, value: u64, timeout_ns: u64) -> Result<bool, Error> {
-        self.card.wait(queue, value, timeout_ns)
+        let done = self.card.wait(queue, value, timeout_ns)?;
+        self.computed(value).map(|()| done)
     }
     fn flush_hdp(&mut self) -> Result<(), Error> {
         self.card.flush_hdp()
@@ -127,7 +132,11 @@ impl Interface for Mocked {
 #[unsafe(no_mangle)]
 pub fn stel_open_card() -> Result<Box<dyn Interface + Send>, Error> {
     let platform = MockPlatform::new(false, false);
-    platform.eager_queues();
+    // `STEL_LAZY_QUEUES` has the queues run only as the cpu waits, so a
+    // submission is still in flight when it returns.
+    if std::env::var_os("STEL_LAZY_QUEUES").is_none() {
+        platform.eager_queues();
+    }
     let mut card = Local::open(platform)?;
     let fresh = Cp::new(&card.props().ips)?;
     let shaders = Simulated {
