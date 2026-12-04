@@ -9,10 +9,11 @@ use super::super::gmc::mmhub_v4_1_0_regs::{
     MMVM_INVALIDATE_ENG0_SEM,
 };
 use super::super::gmc::v12_0::GmcConfig;
+use super::super::list::List;
 use super::super::mem::{BlockAllocator, PAGE_SIZE, VramBlock};
 use super::super::nbif::v6_3_1::{VCN_DOORBELLS, flush_hdp, route_vcn_doorbells};
 use super::super::platform::{Platform, field_set, ring_doorbell32, rreg32, wreg32};
-use super::super::pm4::{HANG_MS, IndirectBuffer};
+use super::super::pm4::{HANG_MS, IndirectBuffer, OFF_FENCE};
 use super::super::props::IpTable;
 use super::super::psp::gfx_if_defs::GFX_FW_TYPE_VCN0_RAM;
 use super::super::psp::v14_0::PspContext;
@@ -71,11 +72,88 @@ pub(crate) const MAX_IBS: usize = 8;
 
 const JOB_WORDS: usize = 2 * 20 + 5 * MAX_IBS + 2 * 4 + 2;
 
-pub(crate) struct Job<'a> {
+pub(crate) const MAX_VIDEO_QUEUES: u32 = 16;
+pub(crate) const WAITING_PER_QUEUE: usize = 2;
+const WAITING: usize = MAX_VIDEO_QUEUES as usize * WAITING_PER_QUEUE;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Job {
     pub root: u64,
-    pub ibs: &'a [IndirectBuffer],
-    pub fence: u64,
+    pub ibs: List<IndirectBuffer, MAX_IBS>,
+    pub queue: VramBlock,
     pub seq: u64,
+}
+
+impl Job {
+    pub(crate) fn new(
+        root: u64,
+        ibs: &[IndirectBuffer],
+        queue: VramBlock,
+        seq: u64,
+    ) -> Result<Self, Error> {
+        let mut list = List::new(IndirectBuffer { va: 0, dwords: 0 });
+        if !list.extend(ibs) {
+            return Err(ErrorKind::InvalidArgument
+                .at("indirect buffers per video job", 0u8, ibs.len())
+                .want(MAX_IBS));
+        }
+        if let Some(ib) = ibs.iter().find(|ib| ib.va & 3 != 0 || ib.dwords == 0) {
+            return Err(ErrorKind::InvalidArgument.at(
+                "indirect buffer dwords at va",
+                ib.va,
+                ib.dwords,
+            ));
+        }
+        Ok(Self {
+            root,
+            ibs: list,
+            queue,
+            seq,
+        })
+    }
+}
+
+/// An entry whose count is 0 is free.
+pub(crate) struct Waiting {
+    jobs: [(u64, Job); WAITING],
+    came: u64,
+}
+
+impl Waiting {
+    pub(crate) fn push(&mut self, job: Job) -> Result<(), Error> {
+        let theirs = |&&(came, j): &&(u64, Job)| came != 0 && j.queue == job.queue;
+        let full = self
+            .jobs
+            .iter()
+            .filter(theirs)
+            .nth(WAITING_PER_QUEUE - 1)
+            .is_some();
+        let free = self.jobs.iter_mut().find(|(came, _)| *came == 0);
+        match free {
+            Some(entry) if !full => {
+                self.came = self.came.saturating_add(1);
+                *entry = (self.came, job);
+                Ok(())
+            }
+            _ => Err(ErrorKind::QueueFull
+                .at("video jobs waiting, of the queue at", 0u8, job.queue.0)
+                .want(WAITING_PER_QUEUE)),
+        }
+    }
+
+    fn oldest(&mut self) -> Option<&mut (u64, Job)> {
+        (self.jobs.iter_mut())
+            .filter(|(came, _)| *came != 0)
+            .min_by_key(|(came, _)| *came)
+    }
+
+    pub(crate) fn forget(&mut self, queue: VramBlock) {
+        for (came, job) in &mut self.jobs {
+            if job.queue == queue {
+                *came = 0;
+            }
+        }
+    }
 }
 
 pub(crate) struct Vcn {
@@ -83,6 +161,7 @@ pub(crate) struct Vcn {
     hub: Hub,
     wptr: u32,
     stood_ms: u32,
+    ran: Option<(VramBlock, u64)>,
 }
 
 /// A register's word as the ram the psp loads names it.
@@ -232,38 +311,56 @@ impl Vcn {
         Ok(Self {
             block,
             hub: Hub {
-                base_lo: hub(MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32)? + 2 * CONTEXT,
-                base_hi: hub(MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32)? + 2 * CONTEXT,
+                base_lo: hub(MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32)?.wrapping_add(2 * CONTEXT),
+                base_hi: hub(MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32)?.wrapping_add(2 * CONTEXT),
                 sem: hub(MMVM_INVALIDATE_ENG0_SEM)?,
                 req: hub(MMVM_INVALIDATE_ENG0_REQ)?,
                 ack: hub(MMVM_INVALIDATE_ENG0_ACK)?,
             },
             wptr: 0,
             stood_ms: 0,
+            ran: None,
         })
     }
 
-    pub(crate) fn submit<P: Platform>(
+    pub(crate) fn pump<P: Platform>(
         &mut self,
         p: &P,
         ips: &IpTable,
-        job: &Job<'_>,
+        gmc: &GmcConfig,
+        waiting: &mut Waiting,
+    ) -> Result<bool, Error> {
+        if !self.free(p, ips)? {
+            return Ok(true);
+        }
+        self.hand_next(p, ips, gmc, waiting)
+    }
+
+    fn hand_next<P: Platform>(
+        &mut self,
+        p: &P,
+        ips: &IpTable,
+        gmc: &GmcConfig,
+        waiting: &mut Waiting,
+    ) -> Result<bool, Error> {
+        let Some((came, job)) = waiting.oldest() else {
+            return Ok(false);
+        };
+        *came = 0;
+        self.hand(p, ips, gmc, job)?;
+        Ok(true)
+    }
+
+    fn hand<P: Platform>(
+        &mut self,
+        p: &P,
+        ips: &IpTable,
+        gmc: &GmcConfig,
+        job: &Job,
     ) -> Result<(), Error> {
-        if job.ibs.len() > MAX_IBS {
-            return Err(ErrorKind::InvalidArgument
-                .at("indirect buffers per video job", 0u8, job.ibs.len())
-                .want(MAX_IBS));
-        }
-        if let Some(ib) = job.ibs.iter().find(|ib| ib.va & 3 != 0 || ib.dwords == 0) {
-            return Err(ErrorKind::InvalidArgument.at(
-                "indirect buffer dwords at va",
-                ib.va,
-                ib.dwords,
-            ));
-        }
         let mut words = Words::new();
         self.hub.point(&mut words, job.root);
-        for ib in job.ibs {
+        for ib in job.ibs.as_slice() {
             words.put(&[
                 VCN_ENC_CMD_IB,
                 CONTEXT,
@@ -275,20 +372,16 @@ impl Vcn {
         self.hub.point(&mut words, 0);
         // The low half first: a reader between the two sees a number that is
         // behind, never one that is ahead.
+        let fence = gmc.vram_to_mc(job.queue.at(OFF_FENCE).offset());
         for (at, half) in [
-            (job.fence, job.seq as u32),
-            (job.fence.wrapping_add(4), (job.seq >> 32) as u32),
+            (fence, job.seq as u32),
+            (fence.wrapping_add(4), (job.seq >> 32) as u32),
         ] {
             words.put(&[VCN_ENC_CMD_FENCE, at as u32, (at >> 32) as u32, half]);
         }
         words.put(&[VCN_ENC_CMD_TRAP, VCN_ENC_CMD_END]);
 
-        // The card passes over jobs handed to it while one runs, so the ring
-        // holds one.
-        if !self.idle(p, ips)? {
-            return Err(ErrorKind::QueueFull.at("video ring at work", 0u8, self.wptr));
-        }
-        let need = (words.len as u32).next_multiple_of(SUBMIT_WORDS);
+        let need = (words.len as u32).wrapping_add(SUBMIT_WORDS - 1) & !(SUBMIT_WORDS - 1);
         for (i, &word) in (0..need).zip(&words.words) {
             p.vram_write32(
                 self.block
@@ -299,6 +392,7 @@ impl Vcn {
         flush_hdp(p, ips)?;
         self.wptr = self.wptr.wrapping_add(need) % RING_WORDS;
         self.stood_ms = 0;
+        self.ran = Some((job.queue, job.seq));
         ring_doorbell32(p, DOORBELL, self.wptr);
         Ok(())
     }
@@ -307,15 +401,29 @@ impl Vcn {
         Ok(rreg32(p, ips.reg_offset(UVD_HWID, UVD_RB_RPTR)?) == self.wptr)
     }
 
+    /// The card passes over a job handed to the ring while it runs.
+    fn free<P: Platform>(&self, p: &P, ips: &IpTable) -> Result<bool, Error> {
+        if self.idle(p, ips)? {
+            return Ok(true);
+        }
+        let done = |(queue, seq): (VramBlock, u64)| p.vram_read64(queue.at(OFF_FENCE)) >= seq;
+        if !self.ran.is_some_and(done) {
+            return Ok(false);
+        }
+        self.drain(p, ips)?;
+        Ok(true)
+    }
+
     pub(crate) fn watch<P: Platform>(
         &mut self,
         p: &P,
         ips: &IpTable,
+        gmc: &GmcConfig,
+        waiting: &mut Waiting,
         elapsed_ms: u32,
     ) -> Result<bool, Error> {
-        if self.idle(p, ips)? {
-            self.stood_ms = 0;
-            return Ok(false);
+        if self.free(p, ips)? {
+            return self.hand_next(p, ips, gmc, waiting);
         }
         self.stood_ms = self.stood_ms.saturating_add(elapsed_ms);
         if self.stood_ms < HANG_MS {

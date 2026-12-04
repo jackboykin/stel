@@ -40,7 +40,7 @@ use super::psp::gfx_if_defs::{
 use super::psp::v14_0::{self as psp14, PspContext};
 use super::smu::v14_0_2::{self as smu14, DisplayClock, SmuMetrics, SmuState};
 use super::vbios::{self, Vbios};
-use super::vcn::v5_0_0::{Job, Vcn};
+use super::vcn::v5_0_0::{Job, MAX_VIDEO_QUEUES, Vcn, Waiting};
 use super::vm::{AddressSpace, MemType, PasidMap};
 
 /// Blocks `unmap_and_free` frees per suspend of the queues; a larger free
@@ -105,6 +105,7 @@ pub struct Device<P: Platform> {
     smu: Option<SmuState>,
     mes: Option<MesContext>,
     vcn: Option<Vcn>,
+    video_jobs: Waiting,
     video_queues: u32,
     irq: Option<IrqHandler>,
     scan: Option<Scan>,
@@ -251,9 +252,9 @@ impl<P: Platform> Device<P> {
     pub fn bring_up_in_place(slot: &mut MaybeUninit<Self>, platform: P) -> Result<(), Error> {
         let ptr = slot.as_mut_ptr();
         // SAFETY: initialize every field of `*ptr` in place before forming `&mut Device<P>`.
-        // Plain numeric/array sub-structs (`props`, `gmc`, `hdp`, `vram`, `carver`)
-        // are zero-valid; `platform` and typed fields are written explicitly so `Option`
-        // discriminants and `DeviceProps` defaults are exact.
+        // Plain numeric/array sub-structs (`props`, `gmc`, `hdp`, `vram`, `carver`,
+        // `video_jobs`) are zero-valid; `platform` and typed fields are written
+        // explicitly so `Option` discriminants and `DeviceProps` defaults are exact.
         unsafe {
             core::ptr::write_bytes(ptr, 0, 1);
             (&raw mut (*ptr).platform).write(platform);
@@ -566,6 +567,11 @@ impl<P: Platform> Device<P> {
         block: VramBlock,
     ) -> Result<VideoQueue, Error> {
         self.live()?;
+        if self.video_queues >= MAX_VIDEO_QUEUES {
+            return Err(ErrorKind::QueueFull
+                .at("video queues on the card", 0u8, self.video_queues)
+                .want(MAX_VIDEO_QUEUES));
+        }
         self.start_video()?;
         self.video_queues = self.video_queues.saturating_add(1);
         self.platform
@@ -582,27 +588,42 @@ impl<P: Platform> Device<P> {
         ibs: &[IndirectBuffer],
     ) -> Result<u64, Error> {
         self.live()?;
-        let job = Job {
-            root: space.root_pd_addr(),
+        let job = Job::new(
+            space.root_pd_addr(),
             ibs,
-            fence: self.gmc.vram_to_mc(queue.fence_vram().offset()),
-            seq: queue.seq.wrapping_add(1),
-        };
-        let live = ErrorKind::InvalidArgument.at("video block live", 0u8, 0u8);
-        (self.vcn.as_mut().ok_or(live)?).submit(&self.platform, &self.props.ips, &job)?;
+            queue.block,
+            queue.seq.wrapping_add(1),
+        )?;
+        if self.vcn.is_none() {
+            return Err(ErrorKind::InvalidArgument.at("video block live", 0u8, 0u8));
+        }
+        self.video_jobs.push(job)?;
+        self.pump_video()?;
         queue.seq = job.seq;
         Ok(job.seq)
     }
 
+    pub fn pump_video(&mut self) -> Result<bool, Error> {
+        self.live()?;
+        let Some(vcn) = &mut self.vcn else {
+            return Ok(false);
+        };
+        let (p, ips) = (&self.platform, &self.props.ips);
+        vcn.pump(p, ips, &self.gmc, &mut self.video_jobs)
+            .map_err(|e| self.end(e))
+    }
+
     /// Tell the core `elapsed_ms` passed since the video ring was last
-    /// watched: whether a job is still on it. A job that hangs ends the
-    /// device, as a hung queue does.
+    /// watched: whether a job is on it or waiting for it. A ring found free
+    /// is handed the next job. A job that hangs ends the device, as a hung
+    /// queue does.
     pub fn watch_video(&mut self, elapsed_ms: u32) -> Result<bool, Error> {
         self.live()?;
         let Some(vcn) = &mut self.vcn else {
             return Ok(false);
         };
-        vcn.watch(&self.platform, &self.props.ips, elapsed_ms)
+        let (p, ips) = (&self.platform, &self.props.ips);
+        vcn.watch(p, ips, &self.gmc, &mut self.video_jobs, elapsed_ms)
             .map_err(|e| self.end(e))
     }
 
@@ -630,6 +651,7 @@ impl<P: Platform> Device<P> {
         queue: VideoQueue,
         space: &mut AddressSpace,
     ) -> Result<VramBlock, Error> {
+        self.video_jobs.forget(queue.block);
         if !self.ended() {
             self.settle_video()?;
         }
@@ -983,7 +1005,7 @@ impl<P: Platform> Device<P> {
         &mut self,
         space: &mut AddressSpace,
     ) -> Result<(), Error> {
-        if space.has_active_queues() && !self.ended() {
+        if (space.has_active_queues() || space.has_video_queues()) && !self.ended() {
             return Err(ErrorKind::InvalidArgument.at(
                 "queues of the address space",
                 space.pasid,

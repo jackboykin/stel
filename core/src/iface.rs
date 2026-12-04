@@ -275,11 +275,14 @@ impl<P: Platform> Local<P> {
                 .at("wait seq submitted", 0u8, value)
                 .want(queue.submitted()));
         }
+        // No interrupts under this host: the ring is handed its next job as
+        // it is polled.
         for _ in 0..timeout_ns.div_ceil(1_000_000) {
             for _ in 0..50 {
                 if queue.completed(self.dev.platform()) >= value {
                     return Ok(true);
                 }
+                self.dev.pump_video()?;
                 self.dev.platform().delay_us(20);
             }
             self.dev.watch_video(1)?;
@@ -436,9 +439,6 @@ impl<P: Platform> Interface for Local<P> {
         loop {
             match self.try_submit(queue, ibs) {
                 Ok(seq) => return Ok(seq),
-                Err(e) if e.kind == ErrorKind::QueueFull && video_slot(queue).is_some() => {
-                    self.dev.settle_video()?;
-                }
                 Err(e) if e.kind == ErrorKind::QueueFull => {
                     let next = queue.completed().saturating_add(1);
                     if !self.wait(queue, next, RING_FULL_WAIT_NS)? {

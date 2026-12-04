@@ -1153,6 +1153,42 @@ fn video_jobs_run_one_at_a_time_in_order() {
     );
 }
 
+#[test]
+fn video_jobs_wait_their_turn() {
+    let mock = MockPlatform::new(false, false);
+    let mut dev = Device::bring_up(mock.clone()).unwrap();
+    let mut space = dev.create_address_space().unwrap();
+    let mut queues = [0; 2].map(|_| dev.create_video_queue(&mut space).unwrap());
+    for (which, seq) in [(0, 1), (1, 1), (0, 2), (0, 3), (1, 2)] {
+        let submitted = dev.submit_video(&space, &mut queues[which], &[]);
+        assert_eq!(submitted.unwrap(), seq);
+    }
+    let [mut a, mut b] = queues;
+    let full = dev.submit_video(&space, &mut a, &[]);
+    assert_eq!(full.map_err(|e| e.kind), Err(ErrorKind::QueueFull));
+    assert_eq!(a.submitted(), 3);
+
+    let p = dev.platform().clone();
+    let mut done = Vec::new();
+    while dev.pump_video().unwrap() {
+        p.run_gpu();
+        done.push((a.completed(&p), b.completed(&p)));
+    }
+    assert_eq!(done, [(1, 0), (1, 1), (2, 1), (3, 1), (3, 2)]);
+
+    assert_eq!(dev.submit_video(&space, &mut a, &[]).unwrap(), 4);
+    assert_eq!(dev.submit_video(&space, &mut b, &[]).unwrap(), 3);
+    dev.destroy_video_queue(b, &mut space).unwrap();
+    while dev.pump_video().unwrap() {
+        p.run_gpu();
+    }
+    assert_eq!(a.completed(&p), 4);
+    dev.destroy_video_queue(a, &mut space).unwrap();
+    dev.destroy_address_space(space).unwrap();
+    mock.assert_never_violated();
+    dev.shutdown().unwrap();
+}
+
 /// A wait in the process itself watches the queue it waits on, so a queue
 /// hung with no fault ends the wait and the device rather than holding it.
 #[test]
