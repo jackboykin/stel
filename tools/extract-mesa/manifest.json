@@ -58,13 +58,15 @@
         ["pfp", "RELEASE_MEM", "data_sel", "send_64_bit_data"],
         ["pfp", "RELEASE_MEM", "data_sel", "send_gpu_clock_counter"]
       ],
-      "c_defines": {
-        "header": "src/amd/common/sid.h",
-        "names": [
-          "SI_SH_REG_OFFSET", "SI_SH_REG_END", "SI_CONTEXT_REG_OFFSET", "SI_CONTEXT_REG_END",
-          "CIK_UCONFIG_REG_OFFSET", "CIK_UCONFIG_REG_END"
-        ]
-      }
+      "c_defines": [
+        {
+          "header": "src/amd/common/sid.h",
+          "names": [
+            "SI_SH_REG_OFFSET", "SI_SH_REG_END", "SI_CONTEXT_REG_OFFSET", "SI_CONTEXT_REG_END",
+            "CIK_UCONFIG_REG_OFFSET", "CIK_UCONFIG_REG_END"
+          ]
+        }
+      ]
     },
     {
       "output": "core/src/pm4_gcr_defs.rs",
@@ -769,6 +771,114 @@
           ["subPixelInterpolationOffsetBits", "u32"],
           ["maxSampleMaskWords", "u32"],
           ["discreteQueuePriorities", "u32"]
+        ]
+      }
+    },
+    {
+      "output": "vk/src/video/vcn_defs.rs",
+      "crate_private": true,
+      "doc": "The video block's decode messages and the package that hands them over: layouts as (offset, bytes), and enumerants.",
+      "source": "mesa's `ac_vcn_dec.h`, `ac_vcn.h` and `ac_vcn_dec.c`, the structs laid out by `cc`",
+      "c_defines": [
+        {
+          "header": "src/amd/common/ac_vcn.h",
+          "names": ["RADEON_VCN_ENGINE_INFO", "RADEON_VCN_ENGINE_INFO_SIZE", "RADEON_VCN_ENGINE_TYPE_DECODE"]
+        },
+        {
+          "header": "src/amd/common/ac_vcn_dec.h",
+          "names": [
+            "RDECODE_IB_PARAM_DECODE_BUFFER",
+            "RDECODE_CMDBUF_FLAGS_MSG_BUFFER", "RDECODE_CMDBUF_FLAGS_BITSTREAM_BUFFER",
+            "RDECODE_CMDBUF_FLAGS_DECODING_TARGET_BUFFER", "RDECODE_CMDBUF_FLAGS_IT_SCALING_BUFFER",
+            "RDECODE_CMDBUF_FLAGS_CONTEXT_BUFFER", "RDECODE_CMDBUF_FLAGS_SESSION_CONTEXT_BUFFER",
+            "RDECODE_MSG_CREATE", "RDECODE_MSG_DECODE",
+            "RDECODE_MESSAGE_CREATE", "RDECODE_MESSAGE_DECODE", "RDECODE_MESSAGE_AVC", "RDECODE_MESSAGE_DYNAMIC_DPB",
+            "RDECODE_CODEC_H264_PERF", "RDECODE_ARRAY_MODE_ADDRLIB_SEL_GFX11",
+            "RDECODE_H264_PROFILE_BASELINE", "RDECODE_H264_PROFILE_MAIN", "RDECODE_H264_PROFILE_HIGH",
+            "RDECODE_SPS_INFO_H264_DIRECT_8X8_INFERENCE_FLAG_SHIFT",
+            "RDECODE_SPS_INFO_H264_MB_ADAPTIVE_FRAME_FIELD_FLAG_SHIFT",
+            "RDECODE_SPS_INFO_H264_FRAME_MBS_ONLY_FLAG_SHIFT",
+            "RDECODE_SPS_INFO_H264_DELTA_PIC_ORDER_ALWAYS_ZERO_FLAG_SHIFT",
+            "RDECODE_SPS_INFO_H264_GAPS_IN_FRAME_NUM_VALUE_ALLOWED_FLAG_SHIFT",
+            "RDECODE_FLAGS_USE_DYNAMIC_DPB_MASK"
+          ]
+        },
+        {"header": "src/amd/common/ac_vcn_dec.c", "names": ["RDECODE_SESSION_CONTEXT_SIZE"]}
+      ],
+      "c_structs": {
+        "header": "src/amd/common/ac_vcn_dec.h",
+        "excerpt": [
+          "rvcn_decode_buffer_t", "rvcn_decode_ib_package_t", "rvcn_dec_message_index_t",
+          "rvcn_dec_message_header_t", "rvcn_dec_message_create_t", "rvcn_dec_message_decode_t",
+          "rvcn_dec_message_dynamic_dpb_t2_t", "radeon_mvcElement_t", "rvcn_dec_message_avc_t",
+          "rvcn_dec_avc_its_t"
+        ],
+        "structs": [
+          {
+            "c": "rvcn_decode_ib_package_t", "prefix": "IB_PACKAGE",
+            "fields": ["package_size", "package_type"]
+          },
+          {
+            "c": "rvcn_decode_buffer_t", "prefix": "DECODE_BUFFER",
+            "fields": [
+              "valid_buf_flag", "msg_buffer_address_hi", "msg_buffer_address_lo",
+              "target_buffer_address_hi", "target_buffer_address_lo",
+              "session_contex_buffer_address_hi", "session_contex_buffer_address_lo",
+              "bitstream_buffer_address_hi", "bitstream_buffer_address_lo",
+              "context_buffer_address_hi", "context_buffer_address_lo",
+              "it_sclr_table_buffer_address_hi", "it_sclr_table_buffer_address_lo"
+            ]
+          },
+          {
+            "c": "rvcn_dec_message_header_t", "prefix": "HEADER",
+            "fields": [
+              "header_size", "total_size", "num_buffers", "msg_type", "stream_handle", "index[0]"
+            ]
+          },
+          {
+            "c": "rvcn_dec_message_index_t", "prefix": "INDEX",
+            "fields": ["message_id", "offset", "size"]
+          },
+          {
+            "c": "rvcn_dec_message_create_t", "prefix": "CREATE",
+            "fields": ["stream_type", "width_in_samples", "height_in_samples"]
+          },
+          {
+            "c": "rvcn_dec_message_decode_t", "prefix": "DECODE",
+            "fields": [
+              "stream_type", "decode_flags", "width_in_samples", "height_in_samples", "bsd_size",
+              "dt_size", "hw_ctxt_size", "sw_ctxt_size", "decode_buffer_flags", "db_pitch",
+              "db_aligned_height", "db_swizzle_mode", "db_array_mode", "dt_pitch", "dt_uv_pitch",
+              "dt_swizzle_mode", "dt_array_mode", "dt_luma_top_offset", "dt_chroma_top_offset",
+              "mif_wrc_en", "db_pitch_uv"
+            ]
+          },
+          {
+            "c": "rvcn_dec_message_dynamic_dpb_t2_t", "prefix": "DYNAMIC",
+            "fields": [
+              "dpbLumaPitch", "dpbLumaAlignedHeight", "dpbLumaAlignedSize", "dpbChromaPitch",
+              "dpbChromaAlignedHeight", "dpbChromaAlignedSize", "dpbArraySize", "dpbCurrLo",
+              "dpbCurrHi", "dpbAddrLo[0]", "dpbAddrHi[0]"
+            ]
+          },
+          {
+            "c": "rvcn_dec_message_avc_t", "prefix": "AVC",
+            "fields": [
+              "profile", "level", "sps_info_flags", "pps_info_flags", "chroma_format",
+              "bit_depth_luma_minus8", "bit_depth_chroma_minus8", "log2_max_frame_num_minus4",
+              "pic_order_cnt_type", "log2_max_pic_order_cnt_lsb_minus4", "num_ref_frames",
+              "pic_init_qp_minus26", "pic_init_qs_minus26", "chroma_qp_index_offset",
+              "second_chroma_qp_index_offset", "num_ref_idx_l0_active_minus1",
+              "num_ref_idx_l1_active_minus1", "frame_num", "frame_num_list[0]",
+              "curr_field_order_cnt_list[0]", "field_order_cnt_list[0][0]", "decoded_pic_idx",
+              "curr_pic_ref_frame_num", "ref_frame_list[0]", "non_existing_frame_flags",
+              "used_for_reference_flags"
+            ]
+          },
+          {
+            "c": "rvcn_dec_avc_its_t", "prefix": "AVC_ITS",
+            "fields": ["scaling_list_4x4[0][0]", "scaling_list_8x8[0][0]"]
+          }
         ]
       }
     },

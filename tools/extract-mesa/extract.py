@@ -17,6 +17,8 @@ the hand-kept names in manifest.json:
 - for hand-kept Vulkan formats, the image format mesa's own
   `gfx10_format_table.py` maps each to, through its gallium format
   (`vk_format.c`) as `u_format.yaml` describes it.
+- the video block's decode messages: structs of `ac_vcn_dec.h` as `cc`
+  lays them out, and the numbers mesa's headers define for them.
 
 mesa's format parser reads YAML; PyYAML does the reading (through
 `uv run --with pyyaml` when python lacks it) and mesa's parser gets the
@@ -28,6 +30,7 @@ import concurrent.futures
 import functools
 import importlib.util
 import json
+import math
 import pathlib
 import re
 import subprocess
@@ -94,6 +97,49 @@ def c_enum(mesa, header, name):
     if not m:
         raise SystemExit(f"{name} has no explicit value in {header}")
     return int(m.group(1), 0)
+
+
+def c_define(text, header, name):
+    """A define's value: a number, or a product of numbers, in parentheses or not."""
+    num = r"(?:0x[0-9a-fA-F]+|\d+)"
+    m = re.search(rf"^#define {name}\s+\(?\s*({num}(?:\s*\*\s*{num})*)\s*\)?\s*$", text, re.M)
+    if not m:
+        raise SystemExit(f"{name} is not a plain number in {header}")
+    return math.prod(int(n, 0) for n in m.group(1).split("*"))
+
+
+def c_structs(mesa, spec, out):
+    """Sizes and field places of structs a header declares, as `cc` lays them
+    out. The header leans on the rest of mesa, so the probe takes the structs
+    it names from its text, in order, instead of including it. A struct gives
+    `<PREFIX>_BYTES`; a field gives `(offset, bytes)`, of its first element
+    when it names one (`list[0]`)."""
+    text = (mesa / spec["header"]).read_text()
+    lines = ["#include <stddef.h>", "#include <stdio.h>"]
+    for name in spec["excerpt"]:
+        end = re.search(rf"^\}}\s*{name};$", text, re.M)
+        if not end:
+            raise SystemExit(f"no typedef struct {name} in {spec['header']}")
+        lines.append(text[text.rfind("typedef struct", 0, end.start()) : end.end()])
+    lines.append("int main(void)\n{")
+    for st in spec["structs"]:
+        c, prefix = st["c"], st["prefix"]
+        lines.append(f'   printf("{prefix}_BYTES: usize = %zu\\n", sizeof({c}));')
+        for f in st["fields"]:
+            rust = (
+                f"{prefix}_{re.sub(r'([a-z0-9])([A-Z])', r'\1_\2', f.replace('[0]', '')).upper()}"
+            )
+            lines.append(
+                f'   printf("{rust}: (usize, usize) = (%zu, %zu)\\n", offsetof({c}, {f}), '
+                f"sizeof((({c} *)0)->{f}));"
+            )
+    lines.append("   return 0;\n}")
+    with tempfile.TemporaryDirectory(prefix="stel-structs-") as tmp:
+        src, exe = pathlib.Path(tmp) / "probe.c", pathlib.Path(tmp) / "probe"
+        src.write_text("\n".join(lines) + "\n")
+        subprocess.run(["cc", "-std=c11", "-Wall", "-Werror", str(src), "-o", str(exe)], check=True)
+        res = subprocess.run([str(exe)], capture_output=True, text=True, check=True)
+    out += [f"pub const {ln};" for ln in res.stdout.splitlines()]
 
 
 def texels_of(seed, w, h, layers, levels, volume, samples):
@@ -884,14 +930,12 @@ def generate(mesa, pin, entry, tool):
             raise SystemExit(f"{engine} {packet}.{name} has no {value}")
         out.append(f"pub const {f'{engine}_{packet}_{name}_{value}'.upper()}: u32 = {e['value']};")
     rsrc(data, out, entry)
-    d = entry.get("c_defines")
-    if d:
+    for d in entry.get("c_defines", []):
         text = (mesa / d["header"]).read_text()
         for name in d["names"]:
-            m = re.search(rf"^#define {name}\s+(0x[0-9a-fA-F]+|\d+)\s*$", text, re.M)
-            if not m:
-                raise SystemExit(f"{name} is not a plain number in {d['header']}")
-            out.append(f"pub const {name}: u32 = 0x{int(m.group(1), 0):08x};")
+            out.append(f"pub const {name}: u32 = 0x{c_define(text, d['header'], name):08x};")
+    if "c_structs" in entry:
+        c_structs(mesa, entry["c_structs"], out)
     c = entry.get("c_enums")
     if c:
         for name in c["names"]:
