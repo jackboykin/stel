@@ -20,7 +20,7 @@ use super::format::{Format, format};
 use super::handle::{dispatchable, drop_handle, handle, new_handle};
 use super::instance::find_in_chain;
 use super::memory::{Chunk, write_words};
-use super::physical::color_encoding;
+use super::physical::{color_encoding, multi_planar};
 use super::resource::{Buffer, Image};
 use super::vk_defs::{
     VK_BORDER_COLOR_FLOAT_CUSTOM_EXT, VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK,
@@ -167,6 +167,20 @@ pub(crate) fn image_view(
     info: &VkImageViewCreateInfo,
 ) -> Result<ImageView, &'static str> {
     let range = &info.subresourceRange;
+    // A view of a whole multi-planar image names its picture for the video
+    // block. Nothing samples it, which would need a sampler conversion.
+    if multi_planar(info.format) {
+        return Ok(ImageView {
+            image: info.image,
+            vk_format: info.format,
+            base_level: range.baseMipLevel,
+            base_layer: range.baseArrayLayer,
+            last_layer: range.baseArrayLayer,
+            color: None,
+            sampled: [0; SQ_IMG_RSRC_DWORDS],
+            storage: [0; SQ_IMG_RSRC_DWORDS],
+        });
+    }
     // A view reads the one plane its aspect names. One in a depth or
     // stencil format reads it in that plane's own; the driver's copies view
     // a plane in a colour format of its texel size (radv's

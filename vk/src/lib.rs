@@ -3,6 +3,7 @@ use stel_vk_defs as vk_defs;
 mod advert;
 mod blend;
 mod cmd;
+mod decode;
 mod depth;
 mod descriptor;
 mod device;

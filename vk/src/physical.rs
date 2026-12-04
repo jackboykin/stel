@@ -8,9 +8,10 @@ use stel_core::gc::v12_0_surface::MAX_SIDE;
 use stel_core::mem::BLOCK_SIZE;
 use stel_core::vm::VA_WINDOW_BYTES;
 
+use super::decode::{self, Profile};
 use super::format::{Format, format};
 use super::format_caps_defs::caps;
-use super::handle::{dispatchable, enumerate};
+use super::handle::{dispatchable, enumerate, slice};
 use super::instance::{find_in_chain, put_chained as put};
 use super::internal::buffer_copies;
 use super::resource::{depth_plane, planes_of};
@@ -20,7 +21,8 @@ use super::state_defs::{
 use super::sync::SYNC_FD;
 use super::view::Borders;
 use super::vk_defs::{
-    Feature, VK_DRIVER_ID_AMD_OPEN_SOURCE, VK_ERROR_FORMAT_NOT_SUPPORTED,
+    Feature, VK_COMPONENT_SWIZZLE_IDENTITY, VK_DRIVER_ID_AMD_OPEN_SOURCE,
+    VK_ERROR_FORMAT_NOT_SUPPORTED, VK_ERROR_IMAGE_USAGE_NOT_SUPPORTED_KHR,
     VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT, VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT,
     VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT,
     VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT, VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT,
@@ -31,18 +33,23 @@ use super::vk_defs::{
     VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT, VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_ATOMIC_BIT,
     VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT, VK_FORMAT_FEATURE_TRANSFER_DST_BIT,
     VK_FORMAT_FEATURE_TRANSFER_SRC_BIT, VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT,
-    VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT, VK_IMAGE_CREATE_BLOCK_TEXEL_VIEW_COMPATIBLE_BIT,
+    VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT, VK_FORMAT_FEATURE_VIDEO_DECODE_DPB_BIT_KHR,
+    VK_FORMAT_FEATURE_VIDEO_DECODE_OUTPUT_BIT_KHR, VK_FORMAT_G8_B8R8_2PLANE_420_UNORM,
+    VK_IMAGE_CREATE_ALIAS_BIT, VK_IMAGE_CREATE_BLOCK_TEXEL_VIEW_COMPATIBLE_BIT,
     VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT, VK_IMAGE_CREATE_EXTENDED_USAGE_BIT,
     VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT, VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
-    VK_IMAGE_TILING_LINEAR, VK_IMAGE_TYPE_1D, VK_IMAGE_TYPE_2D, VK_IMAGE_TYPE_3D,
-    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
-    VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT, VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_USAGE_STORAGE_BIT,
-    VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT, VK_INCOMPLETE, VK_MEMORY_HEAP_DEVICE_LOCAL_BIT,
-    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU,
-    VK_POINT_CLIPPING_BEHAVIOR_ALL_CLIP_PLANES, VK_QUEUE_COMPUTE_BIT, VK_QUEUE_GRAPHICS_BIT,
-    VK_QUEUE_TRANSFER_BIT, VK_QUEUE_VIDEO_DECODE_BIT_KHR, VK_RESOLVE_MODE_SAMPLE_ZERO_BIT,
-    VK_SAMPLE_COUNT_1_BIT, VK_SAMPLE_COUNT_2_BIT, VK_SAMPLE_COUNT_4_BIT, VK_SAMPLE_COUNT_8_BIT,
+    VK_IMAGE_TILING_LINEAR, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_TYPE_1D, VK_IMAGE_TYPE_2D,
+    VK_IMAGE_TYPE_3D, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+    VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT,
+    VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+    VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT,
+    VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR, VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR,
+    VK_INCOMPLETE, VK_MEMORY_HEAP_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+    VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+    VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU, VK_POINT_CLIPPING_BEHAVIOR_ALL_CLIP_PLANES,
+    VK_QUEUE_COMPUTE_BIT, VK_QUEUE_GRAPHICS_BIT, VK_QUEUE_TRANSFER_BIT,
+    VK_QUEUE_VIDEO_DECODE_BIT_KHR, VK_RESOLVE_MODE_SAMPLE_ZERO_BIT, VK_SAMPLE_COUNT_1_BIT,
+    VK_SAMPLE_COUNT_2_BIT, VK_SAMPLE_COUNT_4_BIT, VK_SAMPLE_COUNT_8_BIT,
     VK_SEMAPHORE_TYPE_TIMELINE, VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE,
     VK_SHADER_STAGE_COMPUTE_BIT, VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_2_EXT,
     VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT,
@@ -81,8 +88,11 @@ use super::vk_defs::{
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES,
     VK_STRUCTURE_TYPE_QUEUE_FAMILY_QUERY_RESULT_STATUS_PROPERTIES_KHR,
     VK_STRUCTURE_TYPE_QUEUE_FAMILY_VIDEO_PROPERTIES_KHR,
-    VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, VK_SUBGROUP_FEATURE_BASIC_BIT, VK_SUCCESS,
-    VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR, VkBaseOutStructure,
+    VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, VK_STRUCTURE_TYPE_VIDEO_DECODE_CAPABILITIES_KHR,
+    VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_CAPABILITIES_KHR,
+    VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PROFILE_INFO_KHR,
+    VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR, VK_SUBGROUP_FEATURE_BASIC_BIT, VK_SUCCESS,
+    VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR, VkBaseOutStructure, VkComponentMapping,
     VkDrmFormatModifierProperties2EXT, VkDrmFormatModifierPropertiesEXT,
     VkDrmFormatModifierPropertiesList2EXT, VkDrmFormatModifierPropertiesListEXT,
     VkExtensionProperties, VkExtent3D, VkExternalBufferProperties, VkExternalFenceProperties,
@@ -92,7 +102,7 @@ use super::vk_defs::{
     VkImageCreateFlags, VkImageDrmFormatModifierExplicitCreateInfoEXT,
     VkImageDrmFormatModifierListCreateInfoEXT, VkImageFormatProperties, VkImageFormatProperties2,
     VkImageTiling, VkImageType, VkImageUsageFlags, VkInstance, VkMemoryHeap, VkMemoryType,
-    VkPhysicalDevice, VkPhysicalDeviceCustomBorderColorPropertiesEXT,
+    VkOffset2D, VkPhysicalDevice, VkPhysicalDeviceCustomBorderColorPropertiesEXT,
     VkPhysicalDeviceDepthStencilResolveProperties, VkPhysicalDeviceDescriptorIndexingProperties,
     VkPhysicalDeviceDriverProperties, VkPhysicalDeviceDrmPropertiesEXT,
     VkPhysicalDeviceExternalBufferInfo, VkPhysicalDeviceExternalFenceInfo,
@@ -113,12 +123,15 @@ use super::vk_defs::{
     VkPhysicalDeviceTexelBufferAlignmentProperties, VkPhysicalDeviceTimelineSemaphoreProperties,
     VkPhysicalDeviceToolProperties, VkPhysicalDeviceTransformFeedbackPropertiesEXT,
     VkPhysicalDeviceVertexAttributeDivisorProperties,
-    VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT, VkPhysicalDeviceVulkan11Properties,
-    VkPhysicalDeviceVulkan12Properties, VkPhysicalDeviceVulkan13Properties,
-    VkQueueFamilyProperties, VkQueueFamilyProperties2, VkQueueFamilyQueryResultStatusPropertiesKHR,
-    VkQueueFamilyVideoPropertiesKHR, VkResult, VkSampleCountFlagBits, VkSemaphoreTypeCreateInfo,
-    VkSparseImageFormatProperties, VkSparseImageFormatProperties2, VkStructureType,
-    VkVideoCodecOperationFlagsKHR,
+    VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT, VkPhysicalDeviceVideoFormatInfoKHR,
+    VkPhysicalDeviceVulkan11Properties, VkPhysicalDeviceVulkan12Properties,
+    VkPhysicalDeviceVulkan13Properties, VkQueueFamilyProperties, VkQueueFamilyProperties2,
+    VkQueueFamilyQueryResultStatusPropertiesKHR, VkQueueFamilyVideoPropertiesKHR, VkResult,
+    VkSampleCountFlagBits, VkSemaphoreTypeCreateInfo, VkSparseImageFormatProperties,
+    VkSparseImageFormatProperties2, VkStructureType, VkVideoCapabilitiesKHR,
+    VkVideoCodecOperationFlagsKHR, VkVideoDecodeCapabilitiesKHR, VkVideoDecodeH264CapabilitiesKHR,
+    VkVideoDecodeH264ProfileInfoKHR, VkVideoFormatPropertiesKHR, VkVideoProfileInfoKHR,
+    VkVideoProfileListInfoKHR,
 };
 use super::{Shared, advert};
 
@@ -771,8 +784,10 @@ pub(crate) fn format_features(f: VkFormat) -> VkFormatProperties {
                 .fold(all, |a, &(p, _)| a & of(&format_features(p)))
         };
         return VkFormatProperties {
-            linearTilingFeatures: every(|p| p.linearTilingFeatures),
-            optimalTilingFeatures: every(|p| p.optimalTilingFeatures),
+            linearTilingFeatures: every(|p| p.linearTilingFeatures)
+                | video_features(f, VK_IMAGE_TILING_LINEAR),
+            optimalTilingFeatures: every(|p| p.optimalTilingFeatures)
+                | video_features(f, VK_IMAGE_TILING_OPTIMAL),
             bufferFeatures: 0,
         };
     }
@@ -805,6 +820,19 @@ pub(crate) fn format_features(f: VkFormat) -> VkFormatProperties {
         optimalTilingFeatures: blit(c.optimal as u32 & image),
         bufferFeatures: c.buffer as u32 & BUFFER_BUILT,
     }
+}
+
+fn video_features(f: VkFormat, tiling: VkImageTiling) -> VkFormatFeatureFlags {
+    if f != VK_FORMAT_G8_B8R8_2PLANE_420_UNORM || !advert::shown(advert::VIDEO) {
+        return 0;
+    }
+    let refers = decode::tilings(VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR).contains(&tiling);
+    VK_FORMAT_FEATURE_VIDEO_DECODE_OUTPUT_BIT_KHR
+        | if refers {
+            VK_FORMAT_FEATURE_VIDEO_DECODE_DPB_BIT_KHR
+        } else {
+            0
+        }
 }
 
 /// The formats images are made in: colour formats a texture reads, and the
@@ -854,6 +882,55 @@ pub(crate) unsafe extern "system" fn get_image_format_properties(
     }
 }
 
+const NEEDS: [(VkImageUsageFlags, VkFormatFeatureFlags); 8] = {
+    let target =
+        VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT;
+    [
+        (
+            VK_IMAGE_USAGE_SAMPLED_BIT,
+            VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT,
+        ),
+        (
+            VK_IMAGE_USAGE_STORAGE_BIT,
+            VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT,
+        ),
+        (
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+            VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT,
+        ),
+        (
+            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+            VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT,
+        ),
+        (VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT, target),
+        (VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT, target),
+        (
+            VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR,
+            VK_FORMAT_FEATURE_VIDEO_DECODE_OUTPUT_BIT_KHR,
+        ),
+        (
+            VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR,
+            VK_FORMAT_FEATURE_VIDEO_DECODE_DPB_BIT_KHR,
+        ),
+    ]
+};
+
+fn usages(features: VkFormatFeatureFlags) -> VkImageUsageFlags {
+    let transfer = [
+        (
+            VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+            VK_FORMAT_FEATURE_TRANSFER_SRC_BIT,
+        ),
+        (
+            VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+            VK_FORMAT_FEATURE_TRANSFER_DST_BIT,
+        ),
+    ];
+    let all = NEEDS.iter().chain(&transfer);
+    all.filter(|&&(_, f)| features & f != 0)
+        .fold(0, |u, &(usage, _)| u | usage)
+}
+
 pub(crate) fn image_format_properties(
     format: VkFormat,
     ty: VkImageType,
@@ -877,31 +954,7 @@ pub(crate) fn image_format_properties(
             .fold(features, |a, &(p, _)| a | of_tiling(format_features(p))),
         false => features,
     };
-    // A usage, and the features one of which the format must have for it.
-    // An attachment only read, or kept for a pass alone, is still one.
-    let target =
-        VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT;
-    let needs = [
-        (
-            VK_IMAGE_USAGE_SAMPLED_BIT,
-            VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT,
-        ),
-        (
-            VK_IMAGE_USAGE_STORAGE_BIT,
-            VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT,
-        ),
-        (
-            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
-            VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT,
-        ),
-        (
-            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
-            VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT,
-        ),
-        (VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT, target),
-        (VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT, target),
-    ];
-    let unmet = needs
+    let unmet = NEEDS
         .iter()
         .any(|&(u, f)| usage & u != 0 && viewed & f == 0);
     // 1d images are linear whatever is asked (mesa), and 3d ones tiled;
@@ -926,6 +979,7 @@ pub(crate) fn image_format_properties(
     // the image itself.
     let free = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT
         | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT
+        | VK_IMAGE_CREATE_ALIAS_BIT
         | if ty == VK_IMAGE_TYPE_2D && !planar {
             VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT
         } else {
@@ -1104,6 +1158,9 @@ pub(crate) unsafe extern "system" fn get_image_format_properties2(
         let Some(tiling) = tiling_of(i.tiling, i.pNext) else {
             return VK_ERROR_FORMAT_NOT_SUPPORTED;
         };
+        if let Err(r) = listed_profiles(i.pNext) {
+            return r;
+        }
         get_image_format_properties(
             h,
             i.format,
@@ -1113,6 +1170,132 @@ pub(crate) unsafe extern "system" fn get_image_format_properties2(
             i.flags,
             &mut (*out).imageFormatProperties,
         )
+    }
+}
+
+/// # Safety
+/// `p` is a valid profile, with its chain.
+pub(crate) unsafe fn video_profile(p: *const VkVideoProfileInfoKHR) -> Result<Profile, VkResult> {
+    // SAFETY: per the contract above; a structure of the type found.
+    unsafe {
+        let ty = VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PROFILE_INFO_KHR;
+        let h264 = find_in_chain((*p).pNext as *mut c_void, ty);
+        decode::profile(
+            &*p,
+            h264.map(|h| &*h.cast::<VkVideoDecodeH264ProfileInfoKHR>()),
+        )
+    }
+}
+
+/// # Safety
+/// `next` is a valid input chain.
+pub(crate) unsafe fn listed_profiles(next: *const c_void) -> Result<Vec<Profile>, VkResult> {
+    let ty = VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR;
+    // SAFETY: per the contract above; a structure of the type found, whose
+    // profiles hold their count, each valid.
+    unsafe {
+        let Some(list) = find_in_chain(next as *mut c_void, ty) else {
+            return Ok(Vec::new());
+        };
+        let list = &*list.cast::<VkVideoProfileListInfoKHR>();
+        let profiles = slice(list.pProfiles, list.profileCount);
+        profiles.iter().map(|p| video_profile(p)).collect()
+    }
+}
+
+pub(crate) unsafe extern "system" fn get_video_capabilities(
+    _h: VkPhysicalDevice,
+    profile: *const VkVideoProfileInfoKHR,
+    out: *mut VkVideoCapabilitiesKHR,
+) -> VkResult {
+    // SAFETY: a valid profile and out pointer, with their chains.
+    unsafe {
+        if let Err(r) = video_profile(profile) {
+            return r;
+        }
+        let c = &mut *out;
+        c.flags = decode::CAPABILITIES;
+        c.minBitstreamBufferOffsetAlignment = decode::BITSTREAM_OFFSET_ALIGN;
+        c.minBitstreamBufferSizeAlignment = decode::BITSTREAM_SIZE_ALIGN;
+        c.pictureAccessGranularity = decode::GRANULARITY;
+        c.minCodedExtent = decode::MIN_EXTENT;
+        c.maxCodedExtent = decode::MAX_EXTENT;
+        c.maxDpbSlots = decode::MAX_DPB_SLOTS;
+        c.maxActiveReferencePictures = decode::MAX_ACTIVE_REFERENCES;
+        c.stdHeaderVersion = decode::std_header();
+        let ty = VK_STRUCTURE_TYPE_VIDEO_DECODE_CAPABILITIES_KHR;
+        if let Some(d) = find_in_chain(c.pNext, ty) {
+            (*d.cast::<VkVideoDecodeCapabilitiesKHR>()).flags = decode::DECODE_CAPABILITIES;
+        }
+        let ty = VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_CAPABILITIES_KHR;
+        if let Some(h) = find_in_chain(c.pNext, ty) {
+            let h = &mut *h.cast::<VkVideoDecodeH264CapabilitiesKHR>();
+            h.maxLevelIdc = decode::MAX_LEVEL;
+            h.fieldOffsetGranularity = VkOffset2D { x: 0, y: 0 };
+        }
+    }
+    VK_SUCCESS
+}
+
+pub(crate) unsafe extern "system" fn get_video_format_properties(
+    _h: VkPhysicalDevice,
+    info: *const VkPhysicalDeviceVideoFormatInfoKHR,
+    count: *mut u32,
+    out: *mut VkVideoFormatPropertiesKHR,
+) -> VkResult {
+    // SAFETY: a valid info with its chain; two-call buffers whose sType and
+    // pNext the caller fills.
+    unsafe {
+        let usage = (*info).imageUsage;
+        if let Err(r) = listed_profiles((*info).pNext) {
+            return r;
+        }
+        let video =
+            VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR | VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR;
+        if usage & video == 0 {
+            return VK_ERROR_IMAGE_USAGE_NOT_SUPPORTED_KHR;
+        }
+        let nv12 = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
+        let features = format_features(nv12);
+        let of = |t| match t {
+            VK_IMAGE_TILING_LINEAR => features.linearTilingFeatures,
+            _ => features.optimalTilingFeatures,
+        };
+        let tilings: Vec<(VkImageTiling, VkImageUsageFlags)> = decode::tilings(usage)
+            .iter()
+            .map(|&t| (t, usages(of(t))))
+            .filter(|&(_, offered)| usage & !offered == 0)
+            .collect();
+        if tilings.is_empty() {
+            return VK_ERROR_FORMAT_NOT_SUPPORTED;
+        }
+        if out.is_null() {
+            *count = tilings.len() as u32;
+            return VK_SUCCESS;
+        }
+        let n = (*count as usize).min(tilings.len());
+        for (i, &(tiling, offered)) in tilings.iter().take(n).enumerate() {
+            let p = &mut *out.add(i);
+            p.format = nv12;
+            p.componentMapping = VkComponentMapping {
+                r: VK_COMPONENT_SWIZZLE_IDENTITY,
+                g: VK_COMPONENT_SWIZZLE_IDENTITY,
+                b: VK_COMPONENT_SWIZZLE_IDENTITY,
+                a: VK_COMPONENT_SWIZZLE_IDENTITY,
+            };
+            p.imageCreateFlags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT
+                | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT
+                | VK_IMAGE_CREATE_ALIAS_BIT;
+            p.imageType = VK_IMAGE_TYPE_2D;
+            p.imageTiling = tiling;
+            p.imageUsageFlags = offered;
+        }
+        *count = n as u32;
+        if n < tilings.len() {
+            VK_INCOMPLETE
+        } else {
+            VK_SUCCESS
+        }
     }
 }
 

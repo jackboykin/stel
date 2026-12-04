@@ -49,6 +49,8 @@ table!(instance_command {
     PFN_vkGetPhysicalDeviceQueueFamilyProperties => physical::get_queue_family_properties,
     PFN_vkGetPhysicalDeviceQueueFamilyProperties2 => physical::get_queue_family_properties2,
     PFN_vkGetPhysicalDeviceQueueFamilyProperties2KHR => physical::get_queue_family_properties2,
+    PFN_vkGetPhysicalDeviceVideoCapabilitiesKHR => physical::get_video_capabilities,
+    PFN_vkGetPhysicalDeviceVideoFormatPropertiesKHR => physical::get_video_format_properties,
     PFN_vkGetPhysicalDeviceFormatProperties => physical::get_format_properties,
     PFN_vkGetPhysicalDeviceImageFormatProperties => physical::get_image_format_properties,
     PFN_vkGetPhysicalDeviceSparseImageFormatProperties => physical::get_sparse_image_format_properties,
