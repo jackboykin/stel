@@ -338,6 +338,130 @@ def cavlc(lines):
     ]
 
 
+def scan_4x4(lines):
+    """Table 8-13: where each entry of a list of 16 goes, as 4 * i + j of c_ij."""
+    scans = {"zig-zag": {}, "field": {}}
+    idx = None
+    for line in table(lines, "8-13", r"^8\.5\.7\s"):
+        row = line.split()
+        if row[:1] == ["idx"]:
+            idx = [int(cell) for cell in row[1:]]
+        elif row and row[0] in scans:
+            prove(
+                "8-13", idx is not None and len(row) - 1 == len(idx), f"{row[0]}: a cell is missing"
+            )
+            for at, cell in zip(idx, row[1:]):
+                c = re.fullmatch(r"c(\d)(\d)", cell)
+                prove("8-13", c is not None, f"{row[0]}: {cell}")
+                scans[row[0]][at] = 4 * int(c[1]) + int(c[2])
+    for name, scan in scans.items():
+        every = list(range(16))
+        prove("8-13", sorted(scan) == every, f"{name}: not every idx")
+        prove("8-13", sorted(scan.values()) == every, f"{name}: not every position once")
+    rows = [[scan[at] for at in range(16)] for scan in scans.values()]
+    return [
+        "/// Table 8-13: for each `idx` of a list of 16, 4 * i + j of the `c[i][j]` it",
+        "/// is, by the zig-zag scan and then by the field scan.",
+        f"pub(super) const SCAN_4X4: [[u8; 16]; 2] = {array(rows)};",
+    ]
+
+
+def joined_columns(rows, header_at):
+    """Rows whose narrow cells wrap over lines: a piece belongs to the column
+    it stands nearest, and a column's pieces join downward."""
+    columns = [[] for _ in header_at]
+    for line in rows:
+        for piece in re.finditer(r"\S+", line):
+            centre = piece.start() + len(piece.group()) / 2
+            nearest = min(range(len(header_at)), key=lambda i: abs(header_at[i] - centre))
+            columns[nearest].append(piece.group())
+    return [int("".join(column)) for column in columns]
+
+
+def qp_c(lines):
+    """Table 8-15, whose two-digit cells are written a digit over a digit."""
+    rows = table(lines, "8-15", r"^When the current slice is an SP or SI")
+    rows = [line for line in rows if line.strip()]
+    prove("8-15", len(rows) == 4, f"{len(rows)} lines")
+    first = [piece.start() for piece in re.finditer(r"\S+", rows[0])][2]
+    at = [p.start() + 0.5 for p in re.finditer(r"\S+", rows[0]) if p.start() >= first]
+    right = [" " * (first - 1) + line[first - 1 :] for line in rows]
+    qp_i = joined_columns(right[:2], at)
+    qp_c = joined_columns(right[2:], at)
+    prove("8-15", qp_i == list(range(30, 52)), "qPI is not 30 to 51")
+    steps = all(0 <= b - a <= 1 for a, b in zip(qp_c, qp_c[1:]))
+    prove("8-15", qp_c[0] == 29 and steps and qp_c[-1] == 39, "QPC does not rise from 29 to 39")
+    return [
+        "/// Table 8-15: `QPC` for `qPI` of 30 to 51. Under 30 it is `qPI`.",
+        f"pub(super) const QP_C: [u8; 22] = {qp_c};",
+    ]
+
+
+def norm_adjust_4x4(lines):
+    """(8-315): the matrix v of normAdjust4x4, which stands in an equation."""
+    end = next(i for i, line in enumerate(lines) if line.rstrip().endswith("(8-315)"))
+    rows = []
+    for line in lines[end - 12 : end + 12]:
+        line = re.sub(r"\(\d+-\d+\)\s*$", "", line)
+        row = re.sub(r"[\uf000-\uf0ff]|v\s*=|\.", " ", line).split()
+        if len(row) == 3 and all(cell.isdigit() for cell in row):
+            rows.append([int(cell) for cell in row])
+    prove("8-315", len(rows) == 6, f"{len(rows)} rows")
+    for lower, higher in zip(rows, rows[1:]):
+        grows = all(abs(b / a - 2 ** (1 / 6)) < 0.1 for a, b in zip(lower, higher))
+        prove("8-315", grows, "a row is not the row before times the sixth root of two")
+    for row in rows:
+        norms = abs(row[1] / row[0] - 1.6) < 0.08 and abs(row[2] / row[0] - 1.6**0.5) < 0.08
+        prove("8-315", norms, "a row is not in the ratios 1, 8/5 and its root")
+    return [
+        "/// (8-315): the matrix v of `normAdjust4x4`.",
+        f"pub(super) const NORM_ADJUST_4X4: [[u8; 3]; 6] = {array(rows)};",
+    ]
+
+
+def deblocking_thresholds(lines):
+    """Tables 8-16 and 8-17."""
+
+    def rows(number, stop, labels):
+        found = {label: {} for label in labels}
+        index = None
+        for line in table(lines, number, stop):
+            line = line.replace("\uf061", "α").replace("\uf062", "β").strip()
+            row = line.split()
+            if len(row) == 26 and all(cell.isdigit() for cell in row):
+                index = [int(cell) for cell in row]
+            for label in labels:
+                if line.startswith(label):
+                    values = [int(cell) for cell in line[len(label) :].split()]
+                    prove(
+                        number,
+                        index is not None and len(values) == 26,
+                        f"{label}: a cell is missing",
+                    )
+                    found[label].update(zip(index, values))
+        ordered = []
+        for label, values in found.items():
+            prove(number, sorted(values) == list(range(52)), f"{label}: not every index")
+            ordered.append([values[at] for at in range(52)])
+            prove(number, ordered[-1] == sorted(ordered[-1]), f"{label} falls")
+        return ordered
+
+    alpha, beta = rows("8-16", r"^8\.7\.2\.3\s", ["α′", "β′"])
+    t_c0 = rows("8-17", r"^The threshold variables ap and aq", ["bS = 1", "bS = 2", "bS = 3"])
+    rises = all(a <= b <= c for a, b, c in zip(*t_c0))
+    prove("8-17", rises, "t′C0 falls as bS rises")
+    return [
+        "/// Table 8-16: α′ for each `indexA`.",
+        f"pub(super) const ALPHA: [u8; 52] = {alpha};",
+        "",
+        "/// Table 8-16: β′ for each `indexB`.",
+        f"pub(super) const BETA: [u8; 52] = {beta};",
+        "",
+        "/// Table 8-17: t′C0 for `bS` of 1, 2 and 3, for each `indexA`.",
+        f"pub(super) const T_C0: [[u8; 52]; 3] = {array(t_c0)};",
+    ]
+
+
 def level_limits(lines):
     """Table A-1. A level is named by ten times its number, and level 1b by 9."""
     levels = []
@@ -367,7 +491,17 @@ def level_limits(lines):
     ]
 
 
-TABLES = [intra_16x16, inter, coded_block_pattern, cavlc, level_limits]
+TABLES = [
+    intra_16x16,
+    inter,
+    scan_4x4,
+    qp_c,
+    norm_adjust_4x4,
+    deblocking_thresholds,
+    coded_block_pattern,
+    cavlc,
+    level_limits,
+]
 
 
 def generate(lines, pin):

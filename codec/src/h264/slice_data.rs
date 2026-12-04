@@ -483,7 +483,7 @@ impl SliceData<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use alloc::boxed::Box;
     use alloc::format;
     use alloc::vec::Vec;
@@ -494,11 +494,11 @@ mod tests {
     use super::Macroblocks;
     use crate::Error;
 
-    fn unit(header: u8, bits: &str) -> Vec<u8> {
+    pub(in super::super) fn unit(header: u8, bits: &str) -> Vec<u8> {
         [&[header][..], &payload(bits)].concat()
     }
 
-    fn parameter_sets() -> [Vec<u8>; 2] {
+    pub(in super::super) fn parameter_sets() -> [Vec<u8>; 2] {
         [
             unit(
                 0x67,
@@ -508,7 +508,7 @@ mod tests {
         ]
     }
 
-    fn idr(slice_data: &str) -> Vec<u8> {
+    pub(in super::super) fn idr(slice_data: &str) -> Vec<u8> {
         unit(0x65, &format!("1 0001000 1 0000 1 0 0 1 {slice_data}"))
     }
 

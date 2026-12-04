@@ -1,7 +1,11 @@
 mod byte_stream;
 mod cavlc;
+mod construct;
+mod deblock;
 mod delimiters;
 mod dpb;
+mod frame;
+mod intra;
 mod macroblock;
 mod nal;
 mod neighbours;
@@ -14,13 +18,17 @@ mod slice;
 mod slice_data;
 mod sps;
 mod tables_defs;
+mod transform;
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 pub use byte_stream::{ByteStreamNalUnit, NalUnits, nal_units};
+use construct::Construction;
 pub use delimiters::{access_unit_delimiter_rbsp, end_rbsp, filler_data_rbsp};
+use dpb::FRAME_BUFFERS;
 pub use dpb::{Field, FrameBuffer, Marking, Output};
+use frame::{Format, Frame};
 pub use macroblock::{Macroblock, MbType, PredMode, SubMbType};
 pub use nal::{NalUnit, nal_unit};
 pub use pictures::{Pictures, Slice, Step};
@@ -44,6 +52,9 @@ pub struct Decoder {
     pictures: Pictures,
     macroblocks: Macroblocks,
     macroblock: Box<Macroblock>,
+    frames: [Frame; FRAME_BUFFERS],
+    construction: Construction,
+    current: Option<usize>,
 }
 
 impl Decoder {
@@ -54,32 +65,98 @@ impl Decoder {
     pub fn nal_unit(&mut self, data: &[u8]) -> Result<Vec<Picture>, Error> {
         let step = self.pictures.nal_unit(data)?;
         if step.ended {
-            self.macroblocks.end_picture()?;
+            self.end_picture()?;
         }
-        let Some(slice) = &step.slice else {
-            return Ok(Vec::new());
-        };
+        let pictures = self.leave(&step.output);
+        if let Some(slice) = &step.slice {
+            self.slice(slice)?;
+        }
+        Ok(pictures)
+    }
+
+    pub fn end_of_stream(&mut self) -> Result<Vec<Picture>, Error> {
+        let output = self.pictures.end_of_stream()?;
+        self.end_picture()?;
+        Ok(self.leave(&output))
+    }
+
+    fn leave(&self, output: &[Output]) -> Vec<Picture> {
+        let picture = |output: &Output| self.frames[output.slot].picture(output.fields);
+        output.iter().map(picture).collect()
+    }
+
+    fn end_picture(&mut self) -> Result<(), Error> {
+        self.macroblocks.end_picture()?;
+        if let Some(slot) = self.current.take() {
+            self.construction.deblocking_filter(&mut self.frames[slot]);
+        }
+        Ok(())
+    }
+
+    fn slice(&mut self, slice: &Slice) -> Result<(), Error> {
         let parameter_sets = (
             self.pictures.pic_parameter_set(),
             self.pictures.seq_parameter_set(),
         );
         let (Some(pps), Some(sps)) = parameter_sets else {
-            return Ok(Vec::new());
+            return Ok(());
         };
         let mut slice_data = self.macroblocks.slice_data(slice, pps, sps)?;
-        if slice_data.macroblock(&mut self.macroblock)?.is_some() {
-            return Err(Error::Refused(if self.macroblock.mb_type.is_intra() {
-                "8.3: intra prediction"
-            } else {
-                "8.4: inter prediction"
-            }));
+        let frame = &mut self.frames[slice.slot];
+        if slice.first {
+            let format = Format::of(sps);
+            if frame.format != format {
+                *frame = Frame::new(format);
+            }
+            self.construction.begin_picture(&slice.header, sps);
+            self.current = Some(slice.slot);
         }
-        Ok(Vec::new())
+        self.construction.begin_slice(&slice.header, pps, sps)?;
+        while let Some(curr_mb_addr) = slice_data.macroblock(&mut self.macroblock)? {
+            self.construction
+                .macroblock(frame, curr_mb_addr, &self.macroblock)?;
+        }
+        Ok(())
     }
+}
 
-    pub fn end_of_stream(&mut self) -> Result<Vec<Picture>, Error> {
-        self.pictures.end_of_stream()?;
-        self.macroblocks.end_picture()?;
-        Ok(Vec::new())
+#[cfg(test)]
+mod tests {
+    use alloc::format;
+    use alloc::string::String;
+    use alloc::vec::Vec;
+
+    use super::Decoder;
+    use super::slice_data::tests::{idr, parameter_sets};
+
+    #[test]
+    fn a_picture_of_two_intra_macroblocks() {
+        let luma: String = (0..256)
+            .map(|at| format!("{:08b}", 8 * (at / 16) + at % 16))
+            .collect();
+        let chroma = ["01100000".repeat(64), "10100000".repeat(64)].concat();
+        let idr = idr(&format!("000011010 000000 {luma}{chroma} 011 1 011 000011"));
+        let mut decoder = Decoder::new();
+        let mut pictures = Vec::new();
+        for unit in parameter_sets().iter().chain([&idr]) {
+            pictures.extend(decoder.nal_unit(unit).unwrap());
+        }
+        pictures.extend(decoder.end_of_stream().unwrap());
+        let [picture] = &pictures[..] else {
+            panic!("{} pictures", pictures.len());
+        };
+        let [luma, cb, cr] = &picture.planes[..] else {
+            panic!("{} planes", picture.planes.len());
+        };
+        assert_eq!((picture.depth, luma.width, luma.height), (8, 32, 16));
+        for (at, &sample) in luma.samples.iter().enumerate() {
+            let (x, y) = (at % 32, at / 32);
+            assert_eq!(usize::from(sample), 8 * y + x.min(15), "at ({x}, {y})");
+        }
+        assert_eq!((cb.width, cb.height), (16, 8));
+        assert_eq!(
+            (&cb.samples[..], &cr.samples[..]),
+            (&[0x60; 128][..], &[0xa0; 128][..])
+        );
     }
 }
