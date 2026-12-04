@@ -72,6 +72,11 @@ impl Layout {
     pub fn custom_pitch(&self) -> Option<u32> {
         custom_pitch(&self.surface).then_some(self.levels[0].pitch)
     }
+
+    /// The bytes from one row of a level to the next.
+    pub fn row_bytes(&self, level: usize) -> u32 {
+        self.levels[level].pitch * self.surface.bpe
+    }
 }
 
 /// Mesa's 256-byte linear pitch: for 2d linear surfaces of one level, one

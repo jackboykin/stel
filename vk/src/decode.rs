@@ -336,7 +336,7 @@ pub(crate) fn picture(image: &Image) -> Option<Picture> {
         let level = &p.layout.levels[0];
         video::Plane {
             offset: p.at as u32,
-            pitch: level.pitch * p.layout.surface.bpe,
+            pitch: p.layout.row_bytes(0),
             rows: level.height,
         }
     };

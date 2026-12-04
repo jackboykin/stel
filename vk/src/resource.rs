@@ -427,12 +427,11 @@ pub(crate) fn image(info: &VkImageCreateInfo) -> Result<Image, VkResult> {
     // The block reads a reference's chroma at its luma's pitch, so both
     // planes take the wider one.
     if info.usage & VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR != 0 {
-        let pitch = |l: &Layout| l.levels[0].pitch * l.surface.bpe;
-        let wide = sized.iter().map(|s| pitch(&s.4)).max().unwrap_or(0);
+        let wide = sized.iter().map(|s| s.4.row_bytes(0)).max().unwrap_or(0);
         for (_, pf, _, height, l) in &mut sized {
             let elements = wide / pf.bytes * pf.block.0;
             *l = layout(surface(pf, elements, *height)).ok_or(VK_ERROR_FORMAT_NOT_SUPPORTED)?;
-            if pitch(l) != wide {
+            if l.row_bytes(0) != wide {
                 return Err(VK_ERROR_FORMAT_NOT_SUPPORTED);
             }
         }
@@ -486,7 +485,7 @@ unsafe fn stated_planes<'a>(info: &VkImageCreateInfo) -> Option<&'a [VkSubresour
 }
 
 fn placed(s: &VkSubresourceLayout, l: &Layout, after: u64) -> Result<u64, VkResult> {
-    let pitch = u64::from(l.levels[0].pitch) * u64::from(l.surface.bpe);
+    let pitch = u64::from(l.row_bytes(0));
     match s.rowPitch == pitch && s.offset.is_multiple_of(l.align) && s.offset >= after {
         true => Ok(s.offset),
         false => Err(VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT),
@@ -683,13 +682,10 @@ pub(crate) unsafe extern "system" fn queue_bind_sparse(
 fn subresource_layout(img: &Image, s: &VkImageSubresource) -> VkSubresourceLayout {
     let plane = img.plane(s.aspectMask);
     let (start, l) = (plane.at, &plane.layout);
-    let level = &l.levels[s.mipLevel as usize];
-    let linear = l.surface.tiling == Tiling::Linear;
-    let offset = if linear { level.offset } else { 0 };
-    let pitch = if linear {
-        level.pitch
-    } else {
-        l.levels[0].pitch
+    let level = s.mipLevel as usize;
+    let (offset, pitched) = match l.surface.tiling {
+        Tiling::Linear => (l.levels[level].offset, level),
+        Tiling::Swizzle64K2d => (0, 0),
     };
     let slices = if l.surface.dim == Dim::D3 {
         (l.surface.layers >> s.mipLevel).max(1)
@@ -699,7 +695,7 @@ fn subresource_layout(img: &Image, s: &VkImageSubresource) -> VkSubresourceLayou
     VkSubresourceLayout {
         offset: start + s.arrayLayer as u64 * l.layer_bytes + offset,
         size: l.layer_bytes * slices as u64,
-        rowPitch: pitch as u64 * l.surface.bpe as u64,
+        rowPitch: l.row_bytes(pitched).into(),
         arrayPitch: l.layer_bytes,
         depthPitch: l.layer_bytes,
     }
