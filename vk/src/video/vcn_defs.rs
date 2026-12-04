@@ -1,4 +1,4 @@
-//! The video block's decode messages and the package that hands them over: layouts as (offset, bytes), and enumerants.
+//! The video block's decode messages and the package that hands them over: a field as (offset, bytes), an array as (offset, an element's bytes, how many), and enumerants.
 //!
 //! Generated mechanically from mesa mesa-26.3.1 (fec8830e9c94b1d67f3d8469467d5529fb2978cd)
 //! mesa's `ac_vcn_dec.h`, `ac_vcn.h` and `ac_vcn_dec.c`, the structs laid out by `cc`.
@@ -58,7 +58,7 @@ pub(crate) const HEADER_TOTAL_SIZE: (usize, usize) = (4, 4);
 pub(crate) const HEADER_NUM_BUFFERS: (usize, usize) = (8, 4);
 pub(crate) const HEADER_MSG_TYPE: (usize, usize) = (12, 4);
 pub(crate) const HEADER_STREAM_HANDLE: (usize, usize) = (16, 4);
-pub(crate) const HEADER_INDEX: (usize, usize) = (24, 16);
+pub(crate) const HEADER_INDEX: (usize, usize, usize) = (24, 16, 1);
 pub(crate) const INDEX_BYTES: usize = 16;
 pub(crate) const INDEX_MESSAGE_ID: (usize, usize) = (0, 4);
 pub(crate) const INDEX_OFFSET: (usize, usize) = (4, 4);
@@ -99,8 +99,8 @@ pub(crate) const DYNAMIC_DPB_CHROMA_ALIGNED_SIZE: (usize, usize) = (24, 4);
 pub(crate) const DYNAMIC_DPB_ARRAY_SIZE: (usize, usize) = (28, 4);
 pub(crate) const DYNAMIC_DPB_CURR_LO: (usize, usize) = (32, 4);
 pub(crate) const DYNAMIC_DPB_CURR_HI: (usize, usize) = (36, 4);
-pub(crate) const DYNAMIC_DPB_ADDR_LO: (usize, usize) = (40, 4);
-pub(crate) const DYNAMIC_DPB_ADDR_HI: (usize, usize) = (104, 4);
+pub(crate) const DYNAMIC_DPB_ADDR_LO: (usize, usize, usize) = (40, 4, 16);
+pub(crate) const DYNAMIC_DPB_ADDR_HI: (usize, usize, usize) = (104, 4, 16);
 pub(crate) const AVC_BYTES: usize = 1124;
 pub(crate) const AVC_PROFILE: (usize, usize) = (0, 4);
 pub(crate) const AVC_LEVEL: (usize, usize) = (4, 4);
@@ -120,14 +120,14 @@ pub(crate) const AVC_SECOND_CHROMA_QP_INDEX_OFFSET: (usize, usize) = (27, 1);
 pub(crate) const AVC_NUM_REF_IDX_L0_ACTIVE_MINUS1: (usize, usize) = (30, 1);
 pub(crate) const AVC_NUM_REF_IDX_L1_ACTIVE_MINUS1: (usize, usize) = (31, 1);
 pub(crate) const AVC_FRAME_NUM: (usize, usize) = (260, 4);
-pub(crate) const AVC_FRAME_NUM_LIST: (usize, usize) = (264, 4);
-pub(crate) const AVC_CURR_FIELD_ORDER_CNT_LIST: (usize, usize) = (328, 4);
-pub(crate) const AVC_FIELD_ORDER_CNT_LIST: (usize, usize) = (336, 4);
+pub(crate) const AVC_FRAME_NUM_LIST: (usize, usize, usize) = (264, 4, 16);
+pub(crate) const AVC_CURR_FIELD_ORDER_CNT_LIST: (usize, usize, usize) = (328, 4, 2);
+pub(crate) const AVC_FIELD_ORDER_CNT_LIST: (usize, usize, usize) = (336, 4, 32);
 pub(crate) const AVC_DECODED_PIC_IDX: (usize, usize) = (464, 4);
 pub(crate) const AVC_CURR_PIC_REF_FRAME_NUM: (usize, usize) = (468, 4);
-pub(crate) const AVC_REF_FRAME_LIST: (usize, usize) = (472, 1);
+pub(crate) const AVC_REF_FRAME_LIST: (usize, usize, usize) = (472, 1, 16);
 pub(crate) const AVC_NON_EXISTING_FRAME_FLAGS: (usize, usize) = (1116, 2);
 pub(crate) const AVC_USED_FOR_REFERENCE_FLAGS: (usize, usize) = (1120, 4);
 pub(crate) const AVC_ITS_BYTES: usize = 224;
-pub(crate) const AVC_ITS_SCALING_LIST_4X4: (usize, usize) = (0, 1);
-pub(crate) const AVC_ITS_SCALING_LIST_8X8: (usize, usize) = (96, 1);
+pub(crate) const AVC_ITS_SCALING_LIST_4X4: (usize, usize, usize) = (0, 16, 6);
+pub(crate) const AVC_ITS_SCALING_LIST_8X8: (usize, usize, usize) = (96, 64, 2);

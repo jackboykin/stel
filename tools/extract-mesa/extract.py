@@ -112,8 +112,9 @@ def c_structs(mesa, spec, out):
     """Sizes and field places of structs a header declares, as `cc` lays them
     out. The header leans on the rest of mesa, so the probe takes the structs
     it names from its text, in order, instead of including it. A struct gives
-    `<PREFIX>_BYTES`; a field gives `(offset, bytes)`, of its first element
-    when it names one (`list[0]`)."""
+    `<PREFIX>_BYTES`; a field gives `(offset, bytes)`, and one naming an
+    array's first element (`list[0]`) gives `(offset, bytes, count)`: where
+    the array starts, an element's size, and how many it holds."""
     text = (mesa / spec["header"]).read_text()
     lines = ["#include <stddef.h>", "#include <stdio.h>"]
     for name in spec["excerpt"]:
@@ -126,13 +127,16 @@ def c_structs(mesa, spec, out):
         c, prefix = st["c"], st["prefix"]
         lines.append(f'   printf("{prefix}_BYTES: usize = %zu\\n", sizeof({c}));')
         for f in st["fields"]:
-            rust = (
-                f"{prefix}_{re.sub(r'([a-z0-9])([A-Z])', r'\1_\2', f.replace('[0]', '')).upper()}"
-            )
-            lines.append(
-                f'   printf("{rust}: (usize, usize) = (%zu, %zu)\\n", offsetof({c}, {f}), '
-                f"sizeof((({c} *)0)->{f}));"
-            )
+            whole = f.replace("[0]", "")
+            rust = f"{prefix}_{re.sub(r'([a-z0-9])([A-Z])', r'\1_\2', whole).upper()}"
+            at, one = f"offsetof({c}, {f})", f"sizeof((({c} *)0)->{f})"
+            if whole == f:
+                lines.append(f'   printf("{rust}: (usize, usize) = (%zu, %zu)\\n", {at}, {one});')
+            else:
+                lines.append(
+                    f'   printf("{rust}: (usize, usize, usize) = (%zu, %zu, %zu)\\n", {at}, {one}, '
+                    f"sizeof((({c} *)0)->{whole}) / {one});"
+                )
     lines.append("   return 0;\n}")
     with tempfile.TemporaryDirectory(prefix="stel-structs-") as tmp:
         src, exe = pathlib.Path(tmp) / "probe.c", pathlib.Path(tmp) / "probe"

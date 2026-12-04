@@ -252,14 +252,9 @@ fn decode(
         vcn::DYNAMIC_DPB_CURR_LO,
         luma(at.setup),
     );
-    for (n, va) in refs.map(luma).enumerate() {
-        put(
-            message,
-            p + n * 4,
-            vcn::DYNAMIC_DPB_ADDR_HI,
-            (va >> 32) as u32,
-        );
-        put(message, p + n * 4, vcn::DYNAMIC_DPB_ADDR_LO, va as u32);
+    let places = elements(vcn::DYNAMIC_DPB_ADDR_HI).zip(elements(vcn::DYNAMIC_DPB_ADDR_LO));
+    for ((hi, lo), va) in places.zip(refs.map(luma)) {
+        put_va(message, p, hi, lo, va);
     }
     package(&buffers)
 }
@@ -368,6 +363,11 @@ pub fn write_memory(va: u64, value: u32) -> [u32; 9] {
         (va >> 32) as u32,
         value,
     ]
+}
+
+/// The place of each element of an array, which the block has no more of.
+fn elements((offset, bytes, count): (usize, usize, usize)) -> impl Iterator<Item = (usize, usize)> {
+    (0..count).map(move |n| (offset + n * bytes, bytes))
 }
 
 fn put(m: &mut [u8], at: usize, (offset, bytes): (usize, usize), value: u32) {

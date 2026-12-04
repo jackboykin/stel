@@ -1,7 +1,7 @@
 use stel_codec::h264::{raster_4x4, raster_8x8, scaling_lists};
 use stel_codec_std::h264 as std_h264;
 
-use super::{Buffers, Layout, Package, Session, put, vcn_defs as vcn};
+use super::{Buffers, Layout, Package, Session, elements, put, vcn_defs as vcn};
 use crate::vk_defs::{
     STD_VIDEO_H264_POC_TYPE_0, STD_VIDEO_H264_POC_TYPE_1, StdVideoH264PictureParameterSet,
     StdVideoH264ScalingLists, StdVideoH264SequenceParameterSet,
@@ -125,6 +125,11 @@ pub struct Scaling {
     pub lists_4x4: [[u8; 16]; 6],
     pub lists_8x8: [[u8; 64]; 2],
 }
+
+const _: () = assert!(
+    matches!(vcn::AVC_ITS_SCALING_LIST_4X4, (_, 16, 6))
+        && matches!(vcn::AVC_ITS_SCALING_LIST_8X8, (_, 64, 2))
+);
 
 impl Scaling {
     pub fn of(
@@ -272,47 +277,45 @@ pub fn decode(
     ] {
         put(message, a, field, value);
     }
-    for (n, cnt) in picture.order_cnt.into_iter().enumerate() {
-        put(
-            message,
-            a + 4 * n,
-            vcn::AVC_CURR_FIELD_ORDER_CNT_LIST,
-            cnt as u32,
-        );
+    for (at, cnt) in elements(vcn::AVC_CURR_FIELD_ORDER_CNT_LIST).zip(picture.order_cnt) {
+        put(message, a, at, cnt as u32);
     }
 
-    let (mut used, mut non_existing) = (0, 0);
-    for n in 0..16 {
-        put(message, a + n, vcn::AVC_REF_FRAME_LIST, 0xff);
+    for at in elements(vcn::AVC_REF_FRAME_LIST) {
+        put(message, a, at, 0xff);
     }
-    for (n, r) in picture.refs.iter().enumerate() {
+    let (mut used, mut non_existing) = (0, 0);
+    let listed = elements(vcn::AVC_REF_FRAME_LIST).zip(elements(vcn::AVC_FRAME_NUM_LIST));
+    for (n, ((frame, num), r)) in listed.zip(picture.refs).enumerate() {
         put(
             message,
-            a + n,
-            vcn::AVC_REF_FRAME_LIST,
+            a,
+            frame,
             u32::from(r.slot) | u32::from(r.long_term) << 7,
         );
-        put(message, a + 4 * n, vcn::AVC_FRAME_NUM_LIST, r.frame_num);
-        for (f, cnt) in r.order_cnt.into_iter().enumerate() {
-            put(
-                message,
-                a + 4 * (2 * n + f),
-                vcn::AVC_FIELD_ORDER_CNT_LIST,
-                cnt as u32,
-            );
-            used |= u32::from(r.fields[f]) << (2 * n + f);
+        put(message, a, num, r.frame_num);
+        for (f, on) in r.fields.into_iter().enumerate() {
+            used |= u32::from(on) << (2 * n + f);
         }
         non_existing |= u32::from(r.non_existing) << n;
+    }
+    let cnts = picture.refs.iter().flat_map(|r| r.order_cnt);
+    for (at, cnt) in elements(vcn::AVC_FIELD_ORDER_CNT_LIST).zip(cnts) {
+        put(message, a, at, cnt as u32);
     }
     put(message, a, vcn::AVC_USED_FOR_REFERENCE_FLAGS, used);
     put(message, a, vcn::AVC_NON_EXISTING_FRAME_FLAGS, non_existing);
 
     let s = super::SCALING_AT;
-    for (n, list) in picture.scaling.lists_4x4.iter().enumerate() {
-        message[s + vcn::AVC_ITS_SCALING_LIST_4X4.0 + 16 * n..][..16].copy_from_slice(list);
+    let Scaling {
+        lists_4x4,
+        lists_8x8,
+    } = picture.scaling;
+    for ((at, bytes), list) in elements(vcn::AVC_ITS_SCALING_LIST_4X4).zip(lists_4x4) {
+        message[s + at..][..bytes].copy_from_slice(list);
     }
-    for (n, list) in picture.scaling.lists_8x8.iter().enumerate() {
-        message[s + vcn::AVC_ITS_SCALING_LIST_8X8.0 + 64 * n..][..64].copy_from_slice(list);
+    for ((at, bytes), list) in elements(vcn::AVC_ITS_SCALING_LIST_8X8).zip(lists_8x8) {
+        message[s + at..][..bytes].copy_from_slice(list);
     }
     package
 }
