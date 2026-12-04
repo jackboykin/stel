@@ -8,6 +8,9 @@
 //! one is a timeline whose every signal takes the next value. A point is
 //! given when the card is handed the work, which is when the batch is
 //! submitted or later (`device::Batch`), so a signal may have none yet.
+//! A batch held for another queue's point goes once that point is done,
+//! which is seen by whoever looks next: every look at a point, every
+//! submission and every host signal pumps each queue of the device.
 //!
 //! A binary semaphore crosses a process as a sync file: one exported is
 //! the host's file for the submission that signals it, and one imported is
@@ -48,10 +51,6 @@ impl Point {
         Point { queue, seq }
     }
 
-    pub(crate) fn seq(&self) -> u64 {
-        self.seq
-    }
-
     fn queue(&self) -> &Queue {
         // SAFETY: a device's queues outlive the fences and semaphores made
         // on it, which are all that keep a point.
@@ -60,6 +59,10 @@ impl Point {
 
     fn done(&self) -> bool {
         self.queue().completed() >= self.seq
+    }
+
+    pub(crate) fn wait(&self, timeout_ns: u64) -> Result<bool, VkResult> {
+        self.queue().wait(self.seq, timeout_ns)
     }
 }
 
@@ -134,9 +137,6 @@ fn wait(
     VK_SUCCESS
 }
 
-/// The sleep is on the earliest point, which is the first that can be done
-/// when every wait is at a point of one queue. With a wait elsewhere it is
-/// a slice long, and with no point at all it is for the device's turn.
 fn wait_any(
     dev: &Device,
     n: usize,
@@ -147,32 +147,50 @@ fn wait_any(
         return VK_SUCCESS;
     }
     loop {
+        if let Err(r) = dev.pump() {
+            return r;
+        }
         let turn = dev.turn.now();
-        let (mut first, mut alone) = (None::<Point>, true);
+        let (mut points, mut unsent) = (Vec::new(), false);
         for i in 0..n {
-            match (lies(i), first) {
-                (Lies::Done, _) => return VK_SUCCESS,
-                (Lies::At(p), None) => first = Some(p),
-                (Lies::At(p), Some(f)) if core::ptr::eq(p.queue, f.queue) => {
-                    first = Some(if p.seq < f.seq { p } else { f });
-                }
-                (Lies::At(_) | Lies::Unsent, _) => alone = false,
+            match lies(i) {
+                Lies::Done => return VK_SUCCESS,
+                Lies::At(p) => points.push(p),
+                Lies::Unsent => unsent = true,
             }
+        }
+        if unsent {
+            points.extend(dev.blockers());
         }
         let left = end.map(|d| d.saturating_duration_since(Instant::now()));
         if left == Some(Duration::ZERO) {
             return VK_TIMEOUT;
         }
-        let Some(p) = first else {
-            dev.turn.wait(turn, left);
-            continue;
-        };
-        let ns = left.map_or(u64::MAX, |d| d.as_nanos().min(u64::MAX as u128) as u64);
-        let ns = if alone { ns } else { ns.min(SLICE_NS) };
-        if let Err(r) = p.queue().wait(p.seq, ns) {
+        if let Err(r) = sleep(dev, &points, unsent, turn, left) {
             return r;
         }
     }
+}
+
+pub(crate) fn sleep(
+    dev: &Device,
+    points: &[Point],
+    open: bool,
+    turn: u64,
+    left: Option<Duration>,
+) -> Result<(), VkResult> {
+    let Some(&first) = points.first() else {
+        dev.turn.wait(turn, left);
+        return Ok(());
+    };
+    let alone = !open && points.iter().all(|p| core::ptr::eq(p.queue, first.queue));
+    let on_first = points
+        .iter()
+        .filter(|p| core::ptr::eq(p.queue, first.queue));
+    let p = on_first.min_by_key(|p| p.seq).unwrap_or(&first);
+    let ns = left.map_or(u64::MAX, |d| d.as_nanos().min(u64::MAX as u128) as u64);
+    let ns = if alone { ns } else { ns.min(SLICE_NS) };
+    p.wait(ns).map(drop)
 }
 
 pub(crate) struct Fence {
@@ -244,6 +262,13 @@ impl Semaphore {
         self.settled().points.push((value, at));
     }
 
+    pub(crate) fn sent_at(&self, value: u64) -> Option<Point> {
+        match self.lies(value) {
+            Lies::At(p) => Some(p),
+            Lies::Done | Lies::Unsent => None,
+        }
+    }
+
     pub(crate) fn signal(&self, named: Option<u64>) {
         let value = self.promised(named);
         let mut st = self.settled();
@@ -282,7 +307,7 @@ pub(crate) unsafe extern "system" fn create_fence(
     // SAFETY: this driver's device; valid info and out pointer.
     unsafe {
         let signaled = (*info).flags & VK_FENCE_CREATE_SIGNALED_BIT != 0;
-        let done = dispatchable::<Device>(h).queue().done();
+        let done = dispatchable::<Device>(h).graphics().done();
         *out = new_handle(Fence {
             at: Mutex::new(signaled.then_some(done)),
         });
@@ -311,9 +336,13 @@ pub(crate) unsafe extern "system" fn reset_fences(
     VK_SUCCESS
 }
 
-pub(crate) unsafe extern "system" fn get_fence_status(_h: VkDevice, f: VkFence) -> VkResult {
-    // SAFETY: this driver's fence.
-    match unsafe { handle::<Fence>(f) }.lies() {
+pub(crate) unsafe extern "system" fn get_fence_status(h: VkDevice, f: VkFence) -> VkResult {
+    // SAFETY: this driver's device and fence.
+    let (dev, f) = unsafe { (dispatchable::<Device>(h), handle::<Fence>(f)) };
+    if let Err(r) = dev.pump() {
+        return r;
+    }
+    match f.lies() {
         Lies::Done => VK_SUCCESS,
         Lies::At(_) | Lies::Unsent => VK_NOT_READY,
     }
@@ -369,12 +398,17 @@ pub(crate) unsafe extern "system" fn destroy_semaphore(
 }
 
 pub(crate) unsafe extern "system" fn get_semaphore_counter_value(
-    _h: VkDevice,
+    h: VkDevice,
     s: VkSemaphore,
     out: *mut u64,
 ) -> VkResult {
-    // SAFETY: this driver's semaphore; valid out pointer.
-    unsafe { *out = handle::<Semaphore>(s).settled().reached };
+    // SAFETY: this driver's device and semaphore; valid out pointer.
+    unsafe {
+        if let Err(r) = dispatchable::<Device>(h).pump() {
+            return r;
+        }
+        *out = handle::<Semaphore>(s).settled().reached;
+    }
     VK_SUCCESS
 }
 
@@ -392,6 +426,17 @@ pub(crate) unsafe extern "system" fn wait_semaphores(
     let all = info.flags & VK_SEMAPHORE_WAIT_ANY_BIT == 0;
     let n = info.semaphoreCount as usize;
     wait(dev, n, &lies, all, deadline(timeout_ns))
+}
+
+/// # Safety
+/// The semaphores are this driver's.
+pub(crate) unsafe fn wait_signalled(dev: &Device, semaphores: &[VkSemaphore]) -> VkResult {
+    let lies = |i: usize| {
+        // SAFETY: per the contract above.
+        let s = unsafe { handle::<Semaphore>(semaphores[i]) };
+        s.lies(s.awaited(None))
+    };
+    wait(dev, semaphores.len(), &lies, true, None)
 }
 
 pub(crate) const SYNC_FD: VkExternalSemaphoreHandleTypeFlagBits =
@@ -419,16 +464,23 @@ pub(crate) unsafe extern "system" fn get_semaphore_fd(
         let s = handle::<Semaphore>((*info).semaphore);
         let latest = s.awaited(None);
         let at = loop {
+            if let Err(r) = dev.pump() {
+                return r;
+            }
             let turn = dev.turn.now();
             match s.lies(latest) {
-                Lies::Done => break dev.queue().done(),
+                Lies::Done => break dev.graphics().done(),
                 Lies::At(p) => break p,
-                Lies::Unsent => dev.turn.wait(turn, None),
+                Lies::Unsent => {
+                    if let Err(r) = sleep(dev, &dev.blockers(), true, turn, None) {
+                        return r;
+                    }
+                }
             }
         };
         let q = at.queue();
         // Bound alone, so the card is free again for the wait below.
-        let file = q.shared.card().sync_file(&q.handle, at.seq);
+        let file = dev.shared.card().sync_file(&q.handle, at.seq);
         match file {
             Ok(file) => {
                 *fd = file as i32;
@@ -471,9 +523,8 @@ pub(crate) unsafe extern "system" fn import_semaphore_fd(
             return VK_ERROR_INVALID_EXTERNAL_HANDLE;
         }
         handle::<Semaphore>(i.semaphore).signal(None);
-        dev.turn.pass();
+        dev.signalled()
     }
-    VK_SUCCESS
 }
 
 pub(crate) unsafe extern "system" fn signal_semaphore(
@@ -486,8 +537,7 @@ pub(crate) unsafe extern "system" fn signal_semaphore(
         (dispatchable::<Device>(h), s, (*info).value)
     };
     s.signal(Some(value));
-    let queue = dev.queue();
-    queue.pump(queue.held()).err().unwrap_or(VK_SUCCESS)
+    dev.signalled()
 }
 
 struct PrivateDataSlot {

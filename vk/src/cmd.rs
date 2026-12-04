@@ -16,6 +16,7 @@ use super::physical::{MAX_BOUND_SETS, MAX_PUSH_CONSTANT_BYTES};
 use super::resource::Buffer;
 use super::shader::{ComputePipeline, GraphicsPipeline, Grid, Groups, Pipeline, emit_dispatch};
 use super::state_defs::MAX_VBS;
+use super::sync::Point;
 use super::vertex::{Bound, IndexBuffer};
 use super::vk_defs::{
     VK_ERROR_FEATURE_NOT_PRESENT, VK_ERROR_UNKNOWN, VK_PIPELINE_BIND_POINT_COMPUTE,
@@ -79,7 +80,7 @@ pub(crate) struct CommandBuffer {
     ib: Option<Chunk>,
     upload: Vec<Chunk>,
     upload_used: u64,
-    last_seq: u64,
+    last: Option<Point>,
     error: Option<VkResult>,
 }
 
@@ -98,13 +99,13 @@ impl CommandBuffer {
             .map(|c| (c.va, self.words.len() as u32))
     }
 
-    pub(crate) fn submitted(&mut self, seq: u64) {
-        self.last_seq = seq;
+    pub(crate) fn submitted(&mut self, at: Point) {
+        self.last = Some(at);
     }
 
     fn reset(&mut self) {
         if self.ib.is_some() || !self.upload.is_empty() {
-            if let Err(r) = self.device().queue().wait(self.last_seq, u64::MAX) {
+            if let Err(r) = self.last.map_or(Ok(true), |p| p.wait(u64::MAX)) {
                 eprintln!(
                     "[stel-vk] lost the queue while freeing a command buffer ({r}); its memory stays reserved"
                 );
@@ -278,7 +279,7 @@ pub(crate) unsafe extern "system" fn allocate_command_buffers(
                 ib: None,
                 upload: Vec::new(),
                 upload_used: 0,
-                last_seq: 0,
+                last: None,
                 error: None,
             });
             pool.buffers.push(b);

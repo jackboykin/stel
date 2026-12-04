@@ -3,10 +3,10 @@ use std::os::fd::{FromRawFd, OwnedFd};
 use std::time::{Duration, Instant};
 
 use super::device::{self, Device, Queue};
-use super::handle::{dispatchable, drop_handle, enumerate, handle, new_handle};
+use super::handle::{dispatchable, drop_handle, enumerate, handle, new_handle, slice};
 use super::resource::{self, Image};
 use super::surface::{self, FORMATS, Surface};
-use super::sync::{Fence, Semaphore};
+use super::sync::{self, Fence, Semaphore};
 use super::vk_defs::{
     VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, VK_ERROR_INITIALIZATION_FAILED, VK_ERROR_OUT_OF_DATE_KHR,
     VK_ERROR_SURFACE_LOST_KHR, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
@@ -355,12 +355,11 @@ pub(crate) unsafe extern "system" fn acquire_next_image(
             handle::<Semaphore>(semaphore).signal(None);
         }
         if fence != 0 {
-            handle::<Fence>(fence).set(Some(dev.queue().done()));
+            handle::<Fence>(fence).set(Some(dev.graphics().done()));
         }
-        dev.turn.pass();
         *index = i;
+        dev.signalled()
     }
-    VK_SUCCESS
 }
 
 pub(crate) unsafe extern "system" fn acquire_next_image2(
@@ -402,11 +401,9 @@ fn present(chain: &mut Swapchain, index: u32) -> VkResult {
 
 /// Every image presented is first finished: the compositor reads the
 /// buffer as soon as it is shown, with no fence on it to wait for. So this
-/// waits on the cpu until the queue has done everything the card was given
-/// before the present, which covers each semaphore the present waits on:
-/// all work goes to the one queue in order, and a binary semaphore a
-/// present waits on has its signal submitted already, with all that signal
-/// waits for, so no batch still held signals it. The host's sync file
+/// waits on the cpu until each semaphore the present waits on is signalled,
+/// on whichever queue, and the queue has done everything the card was
+/// given before the present. The host's sync file
 /// for that point is not handed over instead, since the compositor would
 /// need a protocol to take it: kwin offers only linux-drm-syncobj, whose
 /// timelines are drm syncobjs this kernel has none of.
@@ -414,12 +411,18 @@ pub(crate) unsafe extern "system" fn queue_present(
     q: VkQueue,
     info: *const VkPresentInfoKHR,
 ) -> VkResult {
-    // SAFETY: this driver's queue; a valid info naming its swapchains.
+    // SAFETY: this driver's queue; a valid info naming its semaphores and
+    // swapchains.
     unsafe {
-        if let Err(r) = dispatchable::<Queue>(q).wait_given() {
+        let (queue, info) = (dispatchable::<Queue>(q), &*info);
+        let waits = slice(info.pWaitSemaphores, info.waitSemaphoreCount);
+        match sync::wait_signalled(queue.device(), waits) {
+            VK_SUCCESS => {}
+            r => return r,
+        }
+        if let Err(r) = queue.wait_given() {
             return r;
         }
-        let info = &*info;
         let mut first = VK_SUCCESS;
         for i in 0..info.swapchainCount as usize {
             let chain = handle::<Swapchain>(*info.pSwapchains.add(i));

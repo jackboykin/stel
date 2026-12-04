@@ -67,12 +67,12 @@ impl QueryPool {
         let fill = u64::from(self.fill_word()) | (u64::from(self.fill_word()) << 32);
         let qwords = (u64::from(count) * self.stride / 8) as usize;
         let ptr = self.slot_cpu(first);
-        dev.queue().make_host_writes_visible();
+        dev.make_host_writes_visible();
         for i in 0..qwords {
             // SAFETY: `first + count <= self.count`, so `i` stays inside `self.mem`.
             unsafe { ptr.add(i).write_volatile(fill) };
         }
-        dev.queue().make_host_writes_visible();
+        dev.make_host_writes_visible();
     }
 }
 
@@ -189,7 +189,7 @@ fn read_query(
     if avail || !wait {
         return Ok((val, avail));
     }
-    dev.queue().wait_idle()?;
+    dev.wait_idle()?;
     Ok(read_once(pool, query))
 }
 
@@ -220,6 +220,9 @@ pub(crate) unsafe extern "system" fn get_query_pool_results(
 ) -> VkResult {
     // SAFETY: this driver's device and query pool.
     let (dev, pool) = unsafe { (dispatchable::<Device>(h), handle::<QueryPool>(pool)) };
+    if let Err(r) = dev.pump() {
+        return r;
+    }
     let is64 = flags & VK_QUERY_RESULT_64_BIT != 0;
     let wait = flags & VK_QUERY_RESULT_WAIT_BIT != 0;
     let with_avail = flags & VK_QUERY_RESULT_WITH_AVAILABILITY_BIT != 0;

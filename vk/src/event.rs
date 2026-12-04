@@ -27,10 +27,10 @@ impl Event {
     /// write-combined, a later word may otherwise land before an earlier
     /// one, and work waiting on the event read what was not yet there.
     fn write(&self, dev: &Device, v: u64) {
-        dev.queue().make_host_writes_visible();
+        dev.make_host_writes_visible();
         // SAFETY: the chunk holds the word; vram is written volatile.
         unsafe { self.word.cpu.cast::<u64>().write_volatile(v) };
-        dev.queue().make_host_writes_visible();
+        dev.make_host_writes_visible();
     }
 
     fn read(&self) -> u64 {

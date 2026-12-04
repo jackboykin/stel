@@ -18,7 +18,7 @@ use super::internal::COPIES;
 use super::memory::{Chunk, Heap, PAGE, write_words};
 use super::physical::{PhysicalDevice, SHARE_HANDLES};
 use super::shader::{ComputePipeline, GraphicsPipeline, upload_code};
-use super::sync::{Fence, Point, Semaphore, Turn};
+use super::sync::{self, Fence, Point, Semaphore, Turn};
 use super::view::Borders;
 use super::vk_defs::{
     VK_ERROR_DEVICE_LOST, VK_ERROR_INITIALIZATION_FAILED, VK_ERROR_INVALID_EXTERNAL_HANDLE,
@@ -51,8 +51,8 @@ pub(crate) struct InternalPipelines {
 pub(crate) struct Device {
     pub shared: Arc<Shared>,
     pub heap: Mutex<Heap>,
-    pub queue: VkQueue,
-    pub turn: Arc<Turn>,
+    pub queues: Vec<VkQueue>,
+    pub turn: Turn,
     pub rings: OnceLock<(Chunk, u32)>,
     pub pixel_tails: Mutex<HashMap<PixelTailKey, CachedTail>>,
     pub internal: Mutex<InternalPipelines>,
@@ -86,7 +86,7 @@ fn start_queue(dev: &Device) -> Result<(), VkResult> {
     // SAFETY: `ib` holds `words.len() * 4` bytes of live VRAM.
     unsafe { write_words(ib.cpu, &words) };
     super::cmd::dump_ib(&words);
-    let seq = match dev.queue().submit(&[IndirectBuffer {
+    let seq = match dev.graphics().submit(&[IndirectBuffer {
         va: ib.va,
         dwords: words.len() as u32,
     }]) {
@@ -96,7 +96,7 @@ fn start_queue(dev: &Device) -> Result<(), VkResult> {
             return Err(r);
         }
     };
-    if !dev.queue().wait(seq, u64::MAX)? {
+    if !dev.graphics().wait(seq, u64::MAX)? {
         return Err(VK_ERROR_DEVICE_LOST);
     }
     dev.free(ib);
@@ -110,7 +110,7 @@ fn start_queue(dev: &Device) -> Result<(), VkResult> {
     let drain = dev.alloc((p.dwords().len() * 4) as u64, PAGE)?;
     // SAFETY: `drain` holds the barrier's words; it lives as the device does.
     unsafe { write_words(drain.cpu, p.dwords()) };
-    dev.queue()
+    dev.graphics()
         .drain
         .set(IndirectBuffer {
             va: drain.va,
@@ -120,14 +120,13 @@ fn start_queue(dev: &Device) -> Result<(), VkResult> {
 }
 
 pub(crate) struct Queue {
-    pub shared: Arc<Shared>,
     pub handle: CoreQueue,
+    device: *const Device,
     last_seq: AtomicU64,
     /// A buffer holding one barrier as `vkCmdPipelineBarrier` makes it of
     /// every stage, which a submission that waits on a semaphore runs first.
     drain: OnceLock<IndirectBuffer>,
     held: Mutex<VecDeque<Batch>>,
-    turn: Arc<Turn>,
 }
 
 /// One batch of a `vkQueueSubmit`, from the call until the card is given
@@ -195,6 +194,14 @@ impl Batch {
         let met = |&(s, value): &(*const Semaphore, u64)| unsafe { &*s }.met(value, queue);
         self.waits.iter().all(met)
     }
+
+    fn blockers<'a>(&'a self, queue: &'a Queue) -> impl Iterator<Item = Point> + 'a {
+        // SAFETY: as in `ready`.
+        let unmet =
+            move |&&(s, value): &&(*const Semaphore, u64)| !unsafe { &*s }.met(value, queue);
+        let at = |&(s, value): &(*const Semaphore, u64)| unsafe { &*s }.sent_at(value);
+        self.waits.iter().filter(unmet).filter_map(at)
+    }
 }
 
 impl Device {
@@ -202,9 +209,59 @@ impl Device {
         self.heap.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub(crate) fn queue(&self) -> &Queue {
-        // SAFETY: the device's queue lives as long as the device.
-        unsafe { dispatchable::<Queue>(self.queue) }
+    pub(crate) fn graphics(&self) -> &Queue {
+        // SAFETY: the device's queues live as long as the device.
+        unsafe { dispatchable::<Queue>(self.queues[0]) }
+    }
+
+    pub(crate) fn queues(&self) -> impl Iterator<Item = &Queue> {
+        // SAFETY: as in `graphics`.
+        self.queues
+            .iter()
+            .map(|&q| &*unsafe { dispatchable::<Queue>(q) })
+    }
+
+    /// Whatever may release a batch calls this: a submission, a signal from
+    /// the host, and every look at a point.
+    pub(crate) fn pump(&self) -> Result<(), VkResult> {
+        let mut lost = Ok(());
+        loop {
+            let mut moved = false;
+            for q in self.queues() {
+                let (m, r) = q.pump();
+                moved |= m;
+                lost = lost.and(r);
+            }
+            if !moved {
+                return lost;
+            }
+        }
+    }
+
+    pub(crate) fn blockers(&self) -> Vec<Point> {
+        let mut points = Vec::new();
+        for q in self.queues() {
+            if let Some(b) = q.held().front() {
+                points.extend(b.blockers(q));
+            }
+        }
+        points
+    }
+
+    pub(crate) fn signalled(&self) -> VkResult {
+        let lost = self.pump();
+        self.turn.pass();
+        lost.err().unwrap_or(VK_SUCCESS)
+    }
+
+    pub(crate) fn make_host_writes_visible(&self) {
+        if let Err(e) = self.shared.card().flush_hdp() {
+            report("flushing host writes", &e);
+        }
+    }
+
+    pub(crate) fn wait_idle(&self) -> Result<(), VkResult> {
+        self.queues().try_for_each(Queue::wait_idle)
     }
 
     /// Memory the gpu reaches through its l2, as all its work's should.
@@ -262,10 +319,9 @@ impl Device {
 }
 
 impl Queue {
-    pub(crate) fn make_host_writes_visible(&self) {
-        if let Err(e) = self.shared.card().flush_hdp() {
-            report("flushing host writes", &e);
-        }
+    pub(crate) fn device(&self) -> &Device {
+        // SAFETY: a device outlives its queues.
+        unsafe { &*self.device }
     }
 
     pub(crate) fn completed(&self) -> u64 {
@@ -294,16 +350,19 @@ impl Queue {
                 fence,
             });
         }
-        self.pump(held)
+        drop(held);
+        let lost = self.device().pump();
+        self.device().turn.pass();
+        lost
     }
 
-    /// Give the card each batch at the front that can go, and say its first
-    /// refusal. A batch with no work takes the point of the work before it,
-    /// and the card is not asked. So does a batch the card refuses, and
-    /// everything held behind it: what waited for them must still end.
-    pub(crate) fn pump(&self, mut held: MutexGuard<'_, VecDeque<Batch>>) -> Result<(), VkResult> {
-        let mut lost = Ok(());
+    /// A batch with no work, or one the card refuses, takes the point of the
+    /// work before it, and so does everything held behind a refused one: what
+    /// waited for them must still end.
+    fn pump(&self) -> (bool, Result<(), VkResult>) {
+        let (mut held, mut moved, mut lost) = (self.held(), false, Ok(()));
         while let Some(b) = held.pop_front_if(|b| lost.is_err() || b.ready(self)) {
+            moved = true;
             let before = self.last_seq.load(Ordering::Acquire);
             let sent = match b.ibs.is_empty() || lost.is_err() {
                 true => Ok(before),
@@ -313,7 +372,7 @@ impl Queue {
             // SAFETY: what a batch names lives until it has run.
             unsafe {
                 for &cb in &b.buffers {
-                    dispatchable::<CommandBuffer>(cb).submitted(at.seq());
+                    dispatchable::<CommandBuffer>(cb).submitted(at);
                 }
                 for &(s, value) in &b.signals {
                     (*s).sent(value, at);
@@ -325,15 +384,18 @@ impl Queue {
             lost = lost.and(sent.map(drop));
         }
         drop(held);
-        self.turn.pass();
-        lost
+        if moved {
+            self.device().turn.pass();
+        }
+        (moved, lost)
     }
 
     pub(crate) fn wait(&self, seq: u64, timeout_ns: u64) -> Result<bool, VkResult> {
         if seq == 0 || self.completed() >= seq {
             return Ok(true);
         }
-        self.shared
+        let shared = &self.device().shared;
+        shared
             .card()
             .wait(&self.handle, seq, timeout_ns)
             .map_err(|e| {
@@ -348,18 +410,21 @@ impl Queue {
     }
 
     pub(crate) fn wait_idle(&self) -> Result<(), VkResult> {
+        let dev = self.device();
         loop {
-            let turn = self.turn.now();
+            dev.pump()?;
+            let turn = dev.turn.now();
             if self.held().is_empty() {
                 break;
             }
-            self.turn.wait(turn, None);
+            sync::sleep(dev, &dev.blockers(), true, turn, None)?;
         }
         self.wait_given()
     }
 
     fn submit(&self, ibs: &[IndirectBuffer]) -> Result<u64, VkResult> {
-        let seq = self.shared.card().submit(&self.handle, ibs).map_err(|e| {
+        let shared = &self.device().shared;
+        let seq = shared.card().submit(&self.handle, ibs).map_err(|e| {
             report("submitting", &e);
             // A host that does not take the work has lost nothing.
             if e.kind == ErrorKind::Unsupported {
@@ -386,35 +451,37 @@ pub(crate) unsafe extern "system" fn create_device(
     }
     // SAFETY: this driver's physical device.
     let shared = Arc::clone(&unsafe { dispatchable::<PhysicalDevice>(phys) }.shared);
-    let handle = match shared.card().create_queue(Engine::Graphics) {
-        Ok(q) => q,
-        Err(e) => {
-            report("creating the queue", &e);
-            return VK_ERROR_INITIALIZATION_FAILED;
-        }
-    };
-    let turn = Arc::new(Turn::default());
-    let queue = new_dispatchable(Queue {
-        shared: Arc::clone(&shared),
-        handle,
-        last_seq: AtomicU64::new(0),
-        drain: OnceLock::new(),
-        held: Mutex::new(VecDeque::new()),
-        turn: Arc::clone(&turn),
-    });
     let device = Device {
         shared,
         heap: Mutex::new(Heap::default()),
-        queue,
-        turn,
+        queues: Vec::new(),
+        turn: Turn::default(),
         rings: OnceLock::new(),
         pixel_tails: Mutex::new(HashMap::new()),
         internal: Mutex::new(InternalPipelines::default()),
         borders: Mutex::new(Borders::default()),
     };
     let h = new_dispatchable(device);
-    // SAFETY: just made.
-    if let Err(r) = start_queue(unsafe { dispatchable::<Device>(h) }) {
+    // SAFETY: just made; it stays where it is until destroyed.
+    let dev = unsafe { dispatchable::<Device>(h) };
+    let handle = match dev.shared.card().create_queue(Engine::Graphics) {
+        Ok(q) => q,
+        Err(e) => {
+            report("creating the queue", &e);
+            // SAFETY: as above; it has no queue.
+            unsafe { drop_dispatchable::<Device>(h) };
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+    };
+    let queue = new_dispatchable(Queue {
+        handle,
+        device: &raw const *dev,
+        last_seq: AtomicU64::new(0),
+        drain: OnceLock::new(),
+        held: Mutex::new(VecDeque::new()),
+    });
+    dev.queues.push(queue);
+    if let Err(r) = start_queue(dev) {
         // SAFETY: as above; nothing has run on the queue that needs waiting.
         unsafe { destroy_device(h, core::ptr::null()) };
         return r;
@@ -434,14 +501,18 @@ pub(crate) unsafe extern "system" fn destroy_device(
     // SAFETY: this driver's device; the application has no work in flight.
     unsafe {
         let dev = dispatchable::<Device>(h);
-        let q = dev.queue().handle;
         let mut card = dev.shared.card();
-        if let Err(e) = card.destroy_queue(q) {
-            // If the queue hung and MES could not unmap it, skip per-block
-            // `heap.release` (which would call `mes.suspend_gang` on each
-            // block) so `Opened::drop` halts MES and CP immediately.
-            report("destroying the queue", &e);
-        } else {
+        let mut hung = false;
+        for q in dev.queues() {
+            if let Err(e) = card.destroy_queue(q.handle) {
+                report("destroying a queue", &e);
+                hung = true;
+            }
+        }
+        // If a queue hung and could not be unmapped, skip per-block
+        // `heap.release` (which would call `mes.suspend_gang` on each
+        // block) so `Opened::drop` halts MES and CP immediately.
+        if !hung {
             if let Some((rings, _)) = dev.rings.take()
                 && let Err(e) = dev.heap().free(&mut **card, rings)
             {
@@ -450,29 +521,30 @@ pub(crate) unsafe extern "system" fn destroy_device(
             dev.heap().release(&mut **card);
         }
         drop(card);
-        drop_dispatchable::<Queue>(dev.queue);
+        for &q in &dev.queues {
+            drop_dispatchable::<Queue>(q);
+        }
         drop_dispatchable::<Device>(h);
     }
 }
 
 pub(crate) unsafe extern "system" fn get_device_queue(
     h: VkDevice,
-    _family: u32,
+    family: u32,
     _index: u32,
     out: *mut VkQueue,
 ) {
-    // SAFETY: this driver's device; valid out pointer.
-    unsafe { *out = dispatchable::<Device>(h).queue };
+    // SAFETY: this driver's device, made with the family; valid out pointer.
+    unsafe { *out = dispatchable::<Device>(h).queues[family as usize] };
 }
 
 pub(crate) unsafe extern "system" fn get_device_queue2(
     h: VkDevice,
-    _info: *const VkDeviceQueueInfo2,
+    info: *const VkDeviceQueueInfo2,
     out: *mut VkQueue,
 ) {
-    // SAFETY: this driver's device; no queue is protected, so the one
-    // queue is the only one asked for.
-    unsafe { *out = dispatchable::<Device>(h).queue };
+    // SAFETY: valid info; no queue is protected, so no flag changes which.
+    unsafe { get_device_queue(h, (*info).queueFamilyIndex, (*info).queueIndex, out) };
 }
 
 /// One device in its group: it reaches its own memory every way.
@@ -750,5 +822,6 @@ pub(crate) unsafe extern "system" fn queue_wait_idle(q: VkQueue) -> VkResult {
 
 pub(crate) unsafe extern "system" fn device_wait_idle(h: VkDevice) -> VkResult {
     // SAFETY: this driver's device.
-    unsafe { queue_wait_idle(dispatchable::<Device>(h).queue) }
+    let dev = unsafe { dispatchable::<Device>(h) };
+    dev.wait_idle().err().unwrap_or(VK_SUCCESS)
 }
