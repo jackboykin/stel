@@ -37,24 +37,34 @@ pub(crate) enum Verdict {
 }
 
 type Family = fn(&mut Gpu, u64) -> Result<Verdict, String>;
+type Cases = fn(&Options) -> u64;
 
-const FAMILIES: [(&str, Family); 10] = [
-    ("buffer", buffer::case),
-    ("image", image::case),
-    ("depth", image::depth),
-    ("planar", image::planar_case),
-    ("clear", clear::case),
-    ("clear_depth", clear::depth),
-    ("bc", bc::case),
-    ("sync", sync::case),
-    ("h264", h264::case),
-    ("modifier", modifier::case),
+const FAMILIES: [(&str, Family, Cases); 10] = [
+    ("buffer", buffer::case, seeded),
+    ("image", image::case, seeded),
+    ("depth", image::depth, seeded),
+    ("planar", image::planar_case, seeded),
+    ("clear", clear::case, seeded),
+    ("clear_depth", clear::depth, seeded),
+    ("bc", bc::case, seeded),
+    ("sync", sync::case, seeded),
+    ("h264", h264::case, streamed),
+    ("modifier", modifier::case, seeded),
 ];
 
-static STREAMS: OnceLock<Vec<PathBuf>> = OnceLock::new();
+/// The directory `--streams` names, and its streams.
+static STREAMS: OnceLock<(String, Vec<PathBuf>)> = OnceLock::new();
+
+fn seeded(o: &Options) -> u64 {
+    o.seeds
+}
+
+fn streamed(_: &Options) -> u64 {
+    STREAMS.get().map_or(0, |(_, all)| all.len() as u64)
+}
 
 pub(crate) fn stream(n: u64) -> Option<(String, Result<Vec<u8>, String>)> {
-    let path = STREAMS.get()?.get(usize::try_from(n).ok()?)?;
+    let path = STREAMS.get()?.1.get(usize::try_from(n).ok()?)?;
     let name = path.file_stem()?.to_string_lossy().into_owned();
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()));
     Some((name, bytes))
@@ -70,13 +80,6 @@ fn streams(dir: &str) -> Result<Vec<PathBuf>, String> {
     Ok(all)
 }
 
-fn seeds(family: &str, o: &Options) -> u64 {
-    match family {
-        "h264" => STREAMS.get().map_or(0, Vec::len) as u64,
-        _ => o.seeds,
-    }
-}
-
 struct Options {
     icd: String,
     jobs: usize,
@@ -86,7 +89,6 @@ struct Options {
     out: String,
     case: Option<String>,
     worker: Option<(usize, usize, usize)>,
-    streams: Option<String>,
 }
 
 fn main() -> ExitCode {
@@ -110,7 +112,6 @@ fn options() -> Result<Options, String> {
         out: "target/conform".into(),
         case: None,
         worker: None,
-        streams: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -129,10 +130,10 @@ fn options() -> Result<Options, String> {
             "--case" => o.case = Some(value()?),
             "--streams" => {
                 let dir = value()?;
+                let all = streams(&dir)?;
                 STREAMS
-                    .set(streams(&dir)?)
+                    .set((dir, all))
                     .map_err(|_| "--streams is given once")?;
-                o.streams = Some(dir);
             }
             "--worker" => {
                 let v = value()?;
@@ -154,7 +155,7 @@ fn options() -> Result<Options, String> {
 fn cases(o: &Options) -> Vec<String> {
     let all = FAMILIES
         .iter()
-        .flat_map(|(f, _)| (0..seeds(f, o)).map(move |s| format!("{f}.{s}")));
+        .flat_map(|(f, _, cases)| (0..cases(o)).map(move |s| format!("{f}.{s}")));
     all.filter(|n| n.starts_with(&o.only)).collect()
 }
 
@@ -182,7 +183,7 @@ fn run(o: Options) -> Result<bool, String> {
 
 fn one(gpu: &mut Gpu, name: &str) -> (&'static str, Option<String>) {
     let parsed = name.rsplit_once('.').and_then(|(family, seed)| {
-        let f = FAMILIES.iter().find(|(n, _)| *n == family)?.1;
+        let f = FAMILIES.iter().find(|(n, ..)| *n == family)?.1;
         Some((f, seed.parse::<u64>().ok()?))
     });
     let Some((family, seed)) = parsed else {
@@ -240,6 +241,7 @@ fn spawn(
         .append(true)
         .open(format!("{}/worker-{shard}.log", o.out))
         .map_err(|e| e.to_string())?;
+    let streams = STREAMS.get().map(|(dir, _)| ["--streams", dir.as_str()]);
     let mut child = Command::new(me)
         .args([
             "--icd",
@@ -250,7 +252,7 @@ fn spawn(
             &o.only,
         ])
         .args(["--worker", &format!("{shard}/{}/{from}", o.jobs)])
-        .args(o.streams.iter().flat_map(|d| ["--streams", d.as_str()]))
+        .args(streams.into_iter().flatten())
         .stdout(Stdio::piped())
         .stderr(log)
         .spawn()
