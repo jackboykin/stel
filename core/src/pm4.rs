@@ -545,8 +545,6 @@ const fn unit(a: [u32; 4], b: [u32; 4], c: [u32; 8]) -> [u32; UNIT_DWORDS as usi
     u
 }
 
-const RING_INFLIGHT: usize = 64;
-
 /// How long a queue's fence may stand still with work behind it before the
 /// queue is judged hung: amdgpu's default for every queue
 /// (`amdgpu_device_get_job_timeout_settings`, amdgpu_device.c:3581-3583).
@@ -566,10 +564,10 @@ pub const HANG_MS: u32 = 2000;
 /// wrapping the ring can therefore only skip or replay its own indirect
 /// buffers in its own VMID.
 const UNIT_DWORDS: u64 = 16;
-const RING_DWORDS: u64 = GFX_RING_BYTES / 4;
-/// The units a submission may take: all the ring's but one, which keeps a
-/// full ring apart from an empty one.
-const MAX_UNITS: usize = (RING_DWORDS / UNIT_DWORDS) as usize - 1;
+pub(crate) const RING_UNITS: u64 = GFX_RING_BYTES / 4 / UNIT_DWORDS;
+/// The units that may stand unread, and so the most a submission may take:
+/// all the ring's but one, which keeps a full ring apart from an empty one.
+const MAX_UNITS: usize = RING_UNITS as usize - 1;
 /// The indirect buffers one submission may carry: two to a unit, after the
 /// preamble's.
 pub const MAX_IBS: usize = (MAX_UNITS - 1) * 2;
@@ -594,12 +592,13 @@ const NOP8: [u32; 8] = [
 
 /// Core-owned queue submission state: writes top-level `INDIRECT_BUFFER`
 /// packets (always with `INHERIT_VMID` set) and a trailing fence write onto
-/// the ring, advances `wptr`, flushes HDP and rings the doorbell.
+/// the ring, advances the write pointer, flushes HDP and rings the doorbell.
 pub struct Ring {
     queue: GfxQueue,
-    wptr: u64,
-    seq: u64,
-    ends: [u64; RING_INFLIGHT],
+    /// The units written since the queue was made. A submission's sequence
+    /// number is this as it ends, so the fence word is how far the cp has
+    /// read.
+    units: u64,
     /// The fence value the last watch found with work behind it, and how
     /// long it has stood there since the first watch that found it.
     still: Option<(u64, u32)>,
@@ -609,9 +608,7 @@ impl Ring {
     pub const fn new(queue: GfxQueue) -> Self {
         Self {
             queue,
-            wptr: 0,
-            seq: 0,
-            ends: [0; RING_INFLIGHT],
+            units: 0,
             still: None,
         }
     }
@@ -625,7 +622,7 @@ impl Ring {
     }
 
     pub const fn submitted(&self) -> u64 {
-        self.seq
+        self.units
     }
 
     /// The highest sequence number written to this queue's fence word.
@@ -642,8 +639,8 @@ impl Ring {
     /// watch that finds the fence where it stands, so work is never judged
     /// to have stood longer than it has.
     pub(crate) fn watch<P: Platform>(&mut self, p: &P, elapsed_ms: u32) -> Result<bool, Error> {
-        let done = self.completed(p).min(self.seq);
-        if done == self.seq {
+        let done = self.completed(p).min(self.units);
+        if done == self.units {
             self.still = None;
             return Ok(false);
         }
@@ -683,44 +680,30 @@ impl Ring {
             }
         }
 
-        let seq = self.seq + 1;
+        // A process's indirect buffer can forge its own fence word ahead of
+        // `self.units` or back to 0; `done` is clamped and the room saturates,
+        // so ring accounting never underflows. Even if the fence is forged
+        // and the ring wraps over packets the CP has not reached, fixed
+        // 16-dword `[4, 4, 8]` units keep every resume point a core header.
+        let done = self.completed(p).min(self.units);
+        let free = (MAX_UNITS as u64).saturating_sub(self.units - done);
+        // The preamble, then the buffers two to a unit, one unit at least:
+        // at most `MAX_UNITS` by the bound above.
+        let units = 1 + ibs.len().div_ceil(2).max(1) as u64;
+        if units > free {
+            return Err(ErrorKind::QueueFull
+                .at("ring units free", self.units, free)
+                .want(units));
+        }
+        let seq = self.units + units;
         // Waiters sleep on this word, so its landing raises the cp's
         // end-of-pipe interrupt.
         let fence = release_mem_fence64(self.queue.fence_va(), seq, FenceSignal::Interrupt);
 
-        // A process's indirect buffer can forge its own fence word ahead of
-        // `self.seq` or back to 0; clamp `done` so ring accounting never
-        // underflows or indexes a stale `ends` slot. Even if `fence` is forged
-        // and the ring wraps over packets the CP has not reached, fixed
-        // 16-dword `[4, 4, 8]` units keep every resume point a core header.
-        let done = self.completed(p).min(self.seq);
-        let inflight = self.seq - done;
-        if inflight >= RING_INFLIGHT as u64 {
-            return Err(ErrorKind::QueueFull
-                .at("submissions in flight", done, inflight)
-                .want(RING_INFLIGHT - 1));
-        }
-        let consumed = if done == 0 {
-            0
-        } else {
-            self.ends[done as usize % RING_INFLIGHT]
-        };
-        let free = (RING_DWORDS - UNIT_DWORDS).saturating_sub(self.wptr.saturating_sub(consumed));
-        // The preamble, then the buffers two to a unit, one unit at least.
-        let units = 1 + ibs.len().div_ceil(2).max(1);
-        // At most `MAX_UNITS` by the bound above; saturated, more is refused.
-        let need = (units as u64).saturating_mul(UNIT_DWORDS);
-        if need > free {
-            return Err(ErrorKind::QueueFull
-                .at("ring dwords free", self.wptr, free)
-                .want(need));
-        }
-
-        let slot = |i: usize| {
-            ibs.get(i)
+        let slot = |i: u64| {
+            ibs.get(i as usize)
                 .map_or(NOP4, |ib| indirect_buffer(ib.va, ib.dwords))
         };
-        let mut wptr = self.wptr;
         for u in 0..units {
             let words = match u.checked_sub(1) {
                 // A submission begins with the caches the gpu reads memory
@@ -732,18 +715,18 @@ impl Ring {
                     unit(slot(k * 2), slot(k * 2 + 1), end)
                 }
             };
-            // A unit never straddles the ring's end, since it divides the ring.
-            p.vram_write_dwords(self.queue.ring_dword(wptr), &words);
-            wptr += UNIT_DWORDS;
+            // A unit never straddles the ring's end, since it divides the
+            // ring; and the ring divides what a pointer wraps at.
+            let at = (self.units + u).wrapping_mul(UNIT_DWORDS);
+            p.vram_write_dwords(self.queue.ring_dword(at), &words);
         }
 
         // The write pointer in memory is where the scheduler resumes the
         // queue from: once it is written the submission stands, and nothing
         // after it can fail.
+        let wptr = seq.wrapping_mul(UNIT_DWORDS);
         p.vram_write64(self.queue.wptr_vram(), wptr);
-        self.wptr = wptr;
-        self.seq = seq;
-        self.ends[seq as usize % RING_INFLIGHT] = wptr;
+        self.units = seq;
         hdp.flush(p);
         ring_doorbell(p, self.queue.doorbell_dword, wptr);
         Ok(seq)

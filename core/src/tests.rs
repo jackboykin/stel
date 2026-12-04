@@ -683,8 +683,8 @@ fn bring_up_and_shutdown_write_the_recorded_sequence() {
         });
         (text.lines().count(), sum)
     };
-    assert_eq!(run(false), (1596, 0x45bd_1d43_c426_b1d2), "cold");
-    assert_eq!(run(true), (1282, 0x3c7f_bcde_4829_5658), "warm");
+    assert_eq!(run(false), (1596, 0x4a0c_b85c_e483_0643), "cold");
+    assert_eq!(run(true), (1282, 0x0ff6_8939_d739_daad), "warm");
 }
 
 #[test]
@@ -1764,7 +1764,11 @@ fn a_submission_takes_the_ring_less_its_preamble_and_no_more() {
     };
     let refused = dev.submit(&mut ring, &vec![ib; most + 1]);
     assert_eq!(refused.map_err(|e| e.kind), Err(ErrorKind::InvalidArgument));
-    assert_eq!(dev.submit(&mut ring, &vec![ib; most]), Ok(1));
+    // Its number is where it ends: a unit for the preamble, and its buffers'.
+    assert_eq!(
+        dev.submit(&mut ring, &vec![ib; most]),
+        Ok(1 + most as u64 / 2)
+    );
 
     // A space is not taken apart under its queue.
     let pasid = space.pasid;
@@ -1972,9 +1976,9 @@ fn empty_submit_bad_ib_and_forged_fence_stay_harmless() {
     let mut ring = Ring::new(queue);
 
     let s1 = dev.submit(&mut ring, &[]).unwrap();
-    assert_eq!(s1, 1);
+    assert_eq!(s1, 2);
     dev.platform().run_gpu();
-    assert_eq!(ring.completed(dev.platform()), 1);
+    assert_eq!(ring.completed(dev.platform()), 2);
 
     for bad in [
         IndirectBuffer {
@@ -2024,13 +2028,25 @@ fn empty_submit_bad_ib_and_forged_fence_stay_harmless() {
             }],
         )
         .unwrap();
-    assert_eq!(s2, 2);
+    assert_eq!(s2, 4);
     dev.platform()
         .vram_write64(ring.queue().fence_vram(), u64::MAX);
     let s3 = dev.submit(&mut ring, &[]).unwrap();
-    assert_eq!(s3, 3);
+    assert_eq!(s3, 6);
     dev.platform().run_gpu();
-    assert_eq!(ring.completed(dev.platform()), 3);
+    assert_eq!(ring.completed(dev.platform()), 6);
+
+    // A fence forged back with more than a ring written since leaves no
+    // room, and no count below none.
+    while ring.submitted() <= GFX_RING_BYTES / 4 / 16 {
+        dev.submit(&mut ring, &[]).unwrap();
+        dev.platform().run_gpu();
+    }
+    dev.platform().vram_write64(ring.queue().fence_vram(), 0);
+    assert_eq!(
+        dev.submit(&mut ring, &[]).map_err(|e| e.kind),
+        Err(ErrorKind::QueueFull)
+    );
 
     dev.destroy_gfx_queue(ring.into_queue(), &mut space)
         .unwrap();

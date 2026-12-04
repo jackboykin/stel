@@ -25,22 +25,24 @@ use super::mem::{BLOCK_SIZE, VramBlock};
 use super::mock::{Choice, MockPlatform, What, Which, draw, vram_at};
 use super::nbif::v6_3_1_regs::AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START;
 use super::platform::{Platform, field_set, ring_doorbell, rreg32, wreg32};
-use super::pm4::{HANG_MS, MAX_GFX_QUEUE_SLOTS, Pm4Builder, Ring};
+use super::pm4::{HANG_MS, MAX_GFX_QUEUE_SLOTS, Pm4Builder, RING_UNITS, Ring};
 use super::pm4_defs::{PACKET_TYPE3, PACKET3_NOP};
 use super::vm::{AddressSpace, MemType};
 
 const MAX_CLIENTS: usize = 4;
-/// Where in a block a submission's indirect buffer is written: a place for
-/// each of the 64 submissions a queue may have in flight and one for the
-/// next, so none is overwritten before the gpu has read it.
+/// Where in a block a submission's indirect buffer is written: by where on
+/// the ring the submission begins. One takes two units at least, so a place
+/// for every two of the ring's and one for the next keeps each from being
+/// overwritten before the gpu has read it.
 const IB_AT: u64 = 0;
-const IB_BYTES: u64 = 64;
-const IBS: u64 = 65;
+const IB_BYTES: u64 = 32;
+const IBS: u64 = RING_UNITS / 2 + 1;
 /// Where the words a queue's submissions write land: apart from every
 /// buffer and from every other queue's words, so which of two queues the
 /// gpu runs first never decides what a word holds.
 const DATA_AT: u64 = IB_AT + MAX_GFX_QUEUE_SLOTS as u64 * IBS * IB_BYTES;
 const DATA_WORDS: u64 = 64;
+const _: () = assert!(DATA_AT + MAX_GFX_QUEUE_SLOTS as u64 * DATA_WORDS * 4 <= BLOCK_SIZE);
 
 struct Mem {
     va: u64,
@@ -552,9 +554,9 @@ impl World {
         let client = self.clients[c].as_mut().expect("live");
         let queue = &client.queues[q];
         let ib =
-            IB_AT + (u64::from(queue.slot) * IBS + (queue.ring.submitted() + 1) % IBS) * IB_BYTES;
+            IB_AT + (u64::from(queue.slot) * IBS + queue.ring.submitted() / 2 % IBS) * IB_BYTES;
         let (ib_va, ib_at) = (client.mems[m].va + ib, client.mems[m].blocks[0] + ib);
-        let mut buffer = [0u32; 16];
+        let mut buffer = [0u32; IB_BYTES as usize / 4];
         let mut ib = Pm4Builder::new(&mut buffer);
         ib.write_data(to, words, false).map_err(|e| e.kind)?;
         let p = self.dev.platform();
