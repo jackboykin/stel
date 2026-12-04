@@ -1,6 +1,6 @@
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicU64, Ordering};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use stel_compiler::{PixelTailKey, compile_pixel_tail};
@@ -11,14 +11,14 @@ use stel_core::pm4::Pm4Builder;
 
 use super::cmd::CommandBuffer;
 use super::handle::{
-    dispatchable, drop_dispatchable, drop_handle, handle, new_dispatchable, new_handle,
+    dispatchable, drop_dispatchable, drop_handle, handle, new_dispatchable, new_handle, slice,
 };
 use super::instance::find_in_chain;
 use super::internal::COPIES;
 use super::memory::{Chunk, Heap, PAGE, write_words};
 use super::physical::{PhysicalDevice, SHARE_HANDLES};
 use super::shader::{ComputePipeline, GraphicsPipeline, upload_code};
-use super::sync::{Fence, Semaphore};
+use super::sync::{Fence, Point, Semaphore, Turn};
 use super::view::Borders;
 use super::vk_defs::{
     VK_ERROR_DEVICE_LOST, VK_ERROR_INITIALIZATION_FAILED, VK_ERROR_INVALID_EXTERNAL_HANDLE,
@@ -27,12 +27,12 @@ use super::vk_defs::{
     VK_PEER_MEMORY_FEATURE_COPY_SRC_BIT, VK_PEER_MEMORY_FEATURE_GENERIC_DST_BIT,
     VK_PEER_MEMORY_FEATURE_GENERIC_SRC_BIT, VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
     VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR, VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
-    VK_SUCCESS, VK_TIMEOUT, VkAllocationCallbacks, VkDevice, VkDeviceCreateInfo, VkDeviceMemory,
-    VkDeviceMemoryOpaqueCaptureAddressInfo, VkDeviceQueueInfo2, VkDeviceSize,
+    VK_SUCCESS, VkAllocationCallbacks, VkCommandBuffer, VkDevice, VkDeviceCreateInfo,
+    VkDeviceMemory, VkDeviceMemoryOpaqueCaptureAddressInfo, VkDeviceQueueInfo2, VkDeviceSize,
     VkExportMemoryAllocateInfo, VkExternalMemoryHandleTypeFlagBits, VkFence,
     VkImportMemoryFdInfoKHR, VkMappedMemoryRange, VkMemoryAllocateInfo, VkMemoryFdPropertiesKHR,
     VkMemoryGetFdInfoKHR, VkMemoryMapFlags, VkPeerMemoryFeatureFlags, VkPhysicalDevice, VkQueue,
-    VkResult, VkSubmitInfo, VkSubmitInfo2, VkTimelineSemaphoreSubmitInfo,
+    VkResult, VkSemaphore, VkSubmitInfo, VkSubmitInfo2, VkTimelineSemaphoreSubmitInfo,
 };
 use super::{Shared, advert, preamble, report};
 
@@ -52,6 +52,7 @@ pub(crate) struct Device {
     pub shared: Arc<Shared>,
     pub heap: Mutex<Heap>,
     pub queue: VkQueue,
+    pub turn: Arc<Turn>,
     pub rings: OnceLock<(Chunk, u32)>,
     pub pixel_tails: Mutex<HashMap<PixelTailKey, CachedTail>>,
     pub internal: Mutex<InternalPipelines>,
@@ -125,6 +126,75 @@ pub(crate) struct Queue {
     /// A buffer holding one barrier as `vkCmdPipelineBarrier` makes it of
     /// every stage, which a submission that waits on a semaphore runs first.
     drain: OnceLock<IndirectBuffer>,
+    held: Mutex<VecDeque<Batch>>,
+    turn: Arc<Turn>,
+}
+
+/// One batch of a `vkQueueSubmit`, from the call until the card is given
+/// it. Batches go in the order they were submitted, each once every signal
+/// it waits for is met (`Semaphore::met`), so one that waits holds all
+/// behind it.
+pub(crate) struct Batch {
+    waits: Vec<(*const Semaphore, u64)>,
+    ibs: Vec<IndirectBuffer>,
+    buffers: Vec<VkCommandBuffer>,
+    signals: Vec<(*const Semaphore, u64)>,
+    fence: Option<*const Fence>,
+}
+
+impl Batch {
+    /// # Safety
+    /// The handles are this driver's, and live until the batch has run.
+    unsafe fn new(
+        queue: &Queue,
+        waits: impl Iterator<Item = (VkSemaphore, Option<u64>)>,
+        buffers: impl Iterator<Item = VkCommandBuffer>,
+        signals: impl Iterator<Item = (VkSemaphore, Option<u64>)>,
+    ) -> Batch {
+        // SAFETY: per the contract above.
+        unsafe {
+            let waits: Vec<_> = waits
+                .map(|(s, value)| {
+                    let s = &*handle::<Semaphore>(s);
+                    (&raw const *s, s.awaited(value))
+                })
+                .collect();
+            let buffers: Vec<VkCommandBuffer> = buffers.collect();
+            let filled = buffers
+                .iter()
+                .filter_map(|&cb| dispatchable::<CommandBuffer>(cb).ib())
+                .map(|(va, dwords)| IndirectBuffer { va, dwords });
+            // Work after a semaphore's signal runs after the work before it,
+            // which consecutive submissions on one ring do not: the cp
+            // starts the next before the last has finished
+            // (`radv_queue.c`, the full flush preamble for a submission
+            // that waits).
+            let drain = queue.drain.get().filter(|_| !waits.is_empty());
+            let mut ibs: Vec<IndirectBuffer> = filled.collect();
+            if let (false, Some(drain)) = (ibs.is_empty(), drain) {
+                ibs.insert(0, *drain);
+            }
+            let signals = signals
+                .map(|(s, value)| {
+                    let s = &*handle::<Semaphore>(s);
+                    (&raw const *s, s.promised(value))
+                })
+                .collect();
+            Batch {
+                waits,
+                ibs,
+                buffers,
+                signals,
+                fence: None,
+            }
+        }
+    }
+
+    fn ready(&self, queue: &Queue) -> bool {
+        // SAFETY: a semaphore lives until the batches naming it have run.
+        let met = |&(s, value): &(*const Semaphore, u64)| unsafe { &*s }.met(value, queue);
+        self.waits.iter().all(met)
+    }
 }
 
 impl Device {
@@ -202,6 +272,63 @@ impl Queue {
         self.handle.completed()
     }
 
+    pub(crate) fn done(&self) -> Point {
+        Point::new(self, self.completed())
+    }
+
+    pub(crate) fn held(&self) -> MutexGuard<'_, VecDeque<Batch>> {
+        self.held.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn take(&self, batches: impl Iterator<Item = Batch>, fence: VkFence) -> Result<(), VkResult> {
+        let mut held = self.held();
+        held.extend(batches);
+        if fence != 0 {
+            // SAFETY: this driver's fence, live until the batch has run.
+            let fence = Some(&raw const *unsafe { handle::<Fence>(fence) });
+            held.push_back(Batch {
+                waits: Vec::new(),
+                ibs: Vec::new(),
+                buffers: Vec::new(),
+                signals: Vec::new(),
+                fence,
+            });
+        }
+        self.pump(held)
+    }
+
+    /// Give the card each batch at the front that can go, and say its first
+    /// refusal. A batch with no work takes the point of the work before it,
+    /// and the card is not asked. So does a batch the card refuses, and
+    /// everything held behind it: what waited for them must still end.
+    pub(crate) fn pump(&self, mut held: MutexGuard<'_, VecDeque<Batch>>) -> Result<(), VkResult> {
+        let mut lost = Ok(());
+        while let Some(b) = held.pop_front_if(|b| lost.is_err() || b.ready(self)) {
+            let before = self.last_seq.load(Ordering::Acquire);
+            let sent = match b.ibs.is_empty() || lost.is_err() {
+                true => Ok(before),
+                false => self.submit(&b.ibs),
+            };
+            let at = Point::new(self, sent.unwrap_or(before));
+            // SAFETY: what a batch names lives until it has run.
+            unsafe {
+                for &cb in &b.buffers {
+                    dispatchable::<CommandBuffer>(cb).submitted(at.seq());
+                }
+                for &(s, value) in &b.signals {
+                    (*s).sent(value, at);
+                }
+                if let Some(f) = b.fence {
+                    (*f).set(Some(at));
+                }
+            }
+            lost = lost.and(sent.map(drop));
+        }
+        drop(held);
+        self.turn.pass();
+        lost
+    }
+
     pub(crate) fn wait(&self, seq: u64, timeout_ns: u64) -> Result<bool, VkResult> {
         if seq == 0 || self.completed() >= seq {
             return Ok(true);
@@ -215,9 +342,20 @@ impl Queue {
             })
     }
 
-    pub(crate) fn wait_idle(&self) -> Result<(), VkResult> {
+    pub(crate) fn wait_given(&self) -> Result<(), VkResult> {
         self.wait(self.last_seq.load(Ordering::Acquire), u64::MAX)
-            .map(|_| ())
+            .map(drop)
+    }
+
+    pub(crate) fn wait_idle(&self) -> Result<(), VkResult> {
+        loop {
+            let turn = self.turn.now();
+            if self.held().is_empty() {
+                break;
+            }
+            self.turn.wait(turn, None);
+        }
+        self.wait_given()
     }
 
     fn submit(&self, ibs: &[IndirectBuffer]) -> Result<u64, VkResult> {
@@ -230,7 +368,7 @@ impl Queue {
                 VK_ERROR_DEVICE_LOST
             }
         })?;
-        self.last_seq.fetch_max(seq, Ordering::Relaxed);
+        self.last_seq.fetch_max(seq, Ordering::Release);
         Ok(seq)
     }
 }
@@ -255,16 +393,20 @@ pub(crate) unsafe extern "system" fn create_device(
             return VK_ERROR_INITIALIZATION_FAILED;
         }
     };
+    let turn = Arc::new(Turn::default());
     let queue = new_dispatchable(Queue {
         shared: Arc::clone(&shared),
         handle,
         last_seq: AtomicU64::new(0),
         drain: OnceLock::new(),
+        held: Mutex::new(VecDeque::new()),
+        turn: Arc::clone(&turn),
     });
     let device = Device {
         shared,
         heap: Mutex::new(Heap::default()),
         queue,
+        turn,
         rings: OnceLock::new(),
         pixel_tails: Mutex::new(HashMap::new()),
         internal: Mutex::new(InternalPipelines::default()),
@@ -536,87 +678,45 @@ pub(crate) unsafe extern "system" fn queue_submit(
     submits: *const VkSubmitInfo,
     fence: VkFence,
 ) -> VkResult {
-    // SAFETY: this driver's queue; `submits` holds `count` infos.
-    let queue = unsafe { dispatchable::<Queue>(q) };
-    let submits = if count == 0 {
-        &[][..]
-    } else {
-        unsafe { core::slice::from_raw_parts(submits, count as usize) }
-    };
-    let mut last = 0;
-    for s in submits {
-        match unsafe { submit_one(queue, s) } {
-            Ok(seq) => last = seq,
-            Err(r) => return r,
-        }
-    }
-    if fence != 0 {
-        // A fence with nothing before it still needs a sequence number of its own.
-        if last == 0 {
-            match queue.submit(&[]) {
-                Ok(seq) => last = seq,
-                Err(r) => return r,
-            }
-        }
-        // SAFETY: this driver's fence.
-        unsafe { handle::<Fence>(fence) }.submitted(last);
-    }
-    VK_SUCCESS
-}
-
-/// # Safety
-/// `s` is a valid VkSubmitInfo naming this driver's objects.
-unsafe fn submit_one(queue: &Queue, s: &VkSubmitInfo) -> Result<u64, VkResult> {
-    // SAFETY: per the contract above.
-    unsafe {
-        let timeline = super::instance::find_in_chain(
+    // SAFETY: this driver's queue; `submits` holds `count` infos, each
+    // valid and naming this driver's objects.
+    let (queue, submits) = unsafe { (&*dispatchable::<Queue>(q), slice(submits, count)) };
+    let batches = submits.iter().map(|s| unsafe {
+        let timeline = find_in_chain(
             s.pNext as *mut c_void,
             VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
         )
         .map(|t| &*t.cast::<VkTimelineSemaphoreSubmitInfo>());
-        let wait_values = timeline.map_or(core::ptr::null(), |t| t.pWaitSemaphoreValues);
-        for i in 0..s.waitSemaphoreCount as usize {
-            let sem = handle::<Semaphore>(*s.pWaitSemaphores.add(i));
-            let value = if wait_values.is_null() {
-                None
-            } else {
-                Some(*wait_values.add(i))
-            };
-            sem.gpu_wait(value)?;
-        }
+        let waited = timeline.map_or(&[][..], |t| {
+            slice(t.pWaitSemaphoreValues, t.waitSemaphoreValueCount)
+        });
+        let signalled = timeline.map_or(&[][..], |t| {
+            slice(t.pSignalSemaphoreValues, t.signalSemaphoreValueCount)
+        });
+        Batch::new(
+            queue,
+            named(slice(s.pWaitSemaphores, s.waitSemaphoreCount), waited),
+            slice(s.pCommandBuffers, s.commandBufferCount)
+                .iter()
+                .copied(),
+            named(
+                slice(s.pSignalSemaphores, s.signalSemaphoreCount),
+                signalled,
+            ),
+        )
+    });
+    queue.take(batches, fence).err().unwrap_or(VK_SUCCESS)
+}
 
-        // Work after a semaphore's signal runs after the work before it, which
-        // consecutive submissions on one ring do not: the cp starts the next
-        // before the last has finished (`radv_queue.c`, the full flush
-        // preamble for a submission that waits).
-        let mut ibs = Vec::with_capacity(1 + s.commandBufferCount as usize);
-        if s.waitSemaphoreCount > 0 {
-            ibs.extend(queue.drain.get().copied());
-        }
-        for i in 0..s.commandBufferCount as usize {
-            let cb = dispatchable::<CommandBuffer>(*s.pCommandBuffers.add(i));
-            let Some((va, dwords)) = cb.ib() else {
-                continue;
-            };
-            ibs.push(IndirectBuffer { va, dwords });
-        }
-        let seq = queue.submit(&ibs)?;
-        for i in 0..s.commandBufferCount as usize {
-            dispatchable::<CommandBuffer>(*s.pCommandBuffers.add(i)).submitted(seq);
-        }
-
-        let signal_values = timeline.map_or(core::ptr::null(), |t| t.pSignalSemaphoreValues);
-        for i in 0..s.signalSemaphoreCount as usize {
-            let sem = handle::<Semaphore>(*s.pSignalSemaphores.add(i));
-            let value = if signal_values.is_null() {
-                None
-            } else {
-                Some(*signal_values.add(i))
-            };
-            sem.signal_at(value, seq);
-        }
-        Ok(seq)
-    }
+fn named<'a>(
+    semaphores: &'a [VkSemaphore],
+    values: &'a [u64],
+) -> impl Iterator<Item = (VkSemaphore, Option<u64>)> + 'a {
+    let values = values.iter().copied().map(Some);
+    semaphores
+        .iter()
+        .copied()
+        .zip(values.chain(core::iter::repeat(None)))
 }
 
 pub(crate) unsafe extern "system" fn queue_submit2(
@@ -625,76 +725,27 @@ pub(crate) unsafe extern "system" fn queue_submit2(
     submits: *const VkSubmitInfo2,
     fence: VkFence,
 ) -> VkResult {
-    // SAFETY: this driver's queue; `submits` holds `count` infos.
-    let queue = unsafe { dispatchable::<Queue>(q) };
-    let submits = if count == 0 {
-        &[][..]
-    } else {
-        unsafe { core::slice::from_raw_parts(submits, count as usize) }
-    };
-    let mut last = 0;
-    for s in submits {
-        // SAFETY: valid submit info naming this driver's objects.
-        match unsafe { submit_one2(queue, s) } {
-            Ok(seq) => last = seq,
-            Err(r) => return r,
-        }
-    }
-    if fence != 0 {
-        if last == 0 {
-            match queue.submit(&[]) {
-                Ok(seq) => last = seq,
-                Err(r) => return r,
-            }
-        }
-        // SAFETY: this driver's fence.
-        unsafe { handle::<Fence>(fence) }.submitted(last);
-    }
-    VK_SUCCESS
-}
-
-/// # Safety
-/// `s` is a valid VkSubmitInfo2 naming this driver's objects.
-unsafe fn submit_one2(queue: &Queue, s: &VkSubmitInfo2) -> Result<u64, VkResult> {
-    // SAFETY: per the contract above.
-    unsafe {
-        for i in 0..s.waitSemaphoreInfoCount as usize {
-            let w = &*s.pWaitSemaphoreInfos.add(i);
-            handle::<Semaphore>(w.semaphore).gpu_wait(Some(w.value))?;
-        }
-        let mut ibs = Vec::with_capacity(1 + s.commandBufferInfoCount as usize);
-        if s.waitSemaphoreInfoCount > 0 {
-            ibs.extend(queue.drain.get().copied());
-        }
-        for i in 0..s.commandBufferInfoCount as usize {
-            let cbi = &*s.pCommandBufferInfos.add(i);
-            let cb = dispatchable::<CommandBuffer>(cbi.commandBuffer);
-            if let Some((va, dwords)) = cb.ib() {
-                ibs.push(IndirectBuffer { va, dwords });
-            }
-        }
-        let seq = queue.submit(&ibs)?;
-        for i in 0..s.commandBufferInfoCount as usize {
-            let cbi = &*s.pCommandBufferInfos.add(i);
-            dispatchable::<CommandBuffer>(cbi.commandBuffer).submitted(seq);
-        }
-        for i in 0..s.signalSemaphoreInfoCount as usize {
-            let sig = &*s.pSignalSemaphoreInfos.add(i);
-            handle::<Semaphore>(sig.semaphore).signal_at(Some(sig.value), seq);
-        }
-        Ok(seq)
-    }
+    // SAFETY: this driver's queue; `submits` holds `count` infos, each
+    // valid and naming this driver's objects.
+    let (queue, submits) = unsafe { (&*dispatchable::<Queue>(q), slice(submits, count)) };
+    let batches = submits.iter().map(|s| unsafe {
+        let waits = slice(s.pWaitSemaphoreInfos, s.waitSemaphoreInfoCount);
+        let buffers = slice(s.pCommandBufferInfos, s.commandBufferInfoCount);
+        let signals = slice(s.pSignalSemaphoreInfos, s.signalSemaphoreInfoCount);
+        Batch::new(
+            queue,
+            waits.iter().map(|w| (w.semaphore, Some(w.value))),
+            buffers.iter().map(|b| b.commandBuffer),
+            signals.iter().map(|g| (g.semaphore, Some(g.value))),
+        )
+    });
+    queue.take(batches, fence).err().unwrap_or(VK_SUCCESS)
 }
 
 pub(crate) unsafe extern "system" fn queue_wait_idle(q: VkQueue) -> VkResult {
     // SAFETY: this driver's queue.
     let queue = unsafe { dispatchable::<Queue>(q) };
-    let last = queue.last_seq.load(Ordering::Relaxed);
-    match queue.wait(last, u64::MAX) {
-        Ok(true) => VK_SUCCESS,
-        Ok(false) => VK_TIMEOUT,
-        Err(r) => r,
-    }
+    queue.wait_idle().err().unwrap_or(VK_SUCCESS)
 }
 
 pub(crate) unsafe extern "system" fn device_wait_idle(h: VkDevice) -> VkResult {
