@@ -27,7 +27,7 @@ pub use byte_stream::{ByteStreamNalUnit, NalUnits, nal_units};
 use construct::Construction;
 pub use delimiters::{access_unit_delimiter_rbsp, end_rbsp, filler_data_rbsp};
 use dpb::FRAME_BUFFERS;
-pub use dpb::{Field, FrameBuffer, Marking, Output};
+pub use dpb::{Field, FrameBuffer, Marking, Stored};
 use frame::{Format, Frame};
 pub use macroblock::{Macroblock, MbType, PredMode, SubMbType};
 pub use nal::{NalUnit, nal_unit};
@@ -55,7 +55,7 @@ pub struct Decoder {
     frames: [Frame; FRAME_BUFFERS],
     construction: Construction,
     current: Option<usize>,
-    left: Vec<(Output, Picture)>,
+    left: Vec<(Stored, Picture)>,
 }
 
 impl Decoder {
@@ -82,18 +82,18 @@ impl Decoder {
         Ok(self.left.drain(..).map(|(_, picture)| picture).collect())
     }
 
-    pub fn waiting(&mut self) -> Vec<(Output, Picture)> {
+    pub fn waiting(&mut self) -> Vec<(Stored, Picture)> {
         let buffers = self.pictures.frame_buffers().iter().enumerate();
         let waiting = buffers.filter_map(|(slot, buffer)| {
             let fields = buffer.fields.map(|field| field.needed_for_output);
             let picture = || self.frames[slot].picture(fields);
-            (fields != [false; 2]).then(|| (Output { slot, fields }, picture()))
+            (fields != [false; 2]).then(|| (Stored { slot, fields }, picture()))
         });
         self.left.drain(..).chain(waiting).collect()
     }
 
-    fn leave(&mut self, output: &[Output]) {
-        let picture = |&output: &Output| (output, self.frames[output.slot].picture(output.fields));
+    fn leave(&mut self, output: &[Stored]) {
+        let picture = |&output: &Stored| (output, self.frames[output.slot].picture(output.fields));
         self.left.extend(output.iter().map(picture));
     }
 

@@ -298,7 +298,7 @@ fn decoded(pictures: Result<Vec<Picture>, Error>, at: usize) -> Result<Vec<Pictu
 }
 
 struct Leaves {
-    output: h264::Output,
+    output: h264::Stored,
     began: usize,
     at: usize,
     bytes: usize,
@@ -312,7 +312,7 @@ fn h264_syntax(stream: &[u8]) -> (Vec<Leaves>, Result<(), Error>) {
     let mut parsing = true;
     let mut frames = [(0, 0); 17];
     let mut leaves: Vec<Leaves> = Vec::new();
-    let mut leave = |output: &[h264::Output], frames: &[(usize, usize); 17]| {
+    let mut leave = |output: &[h264::Stored], frames: &[(usize, usize); 17]| {
         for &output in output {
             let fields = output.fields.iter().filter(|&&leaves| leaves).count();
             let (frame_bytes, began) = frames[output.slot];

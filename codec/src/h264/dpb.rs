@@ -52,7 +52,7 @@ impl FrameBuffer {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Output {
+pub struct Stored {
     pub slot: usize,
     pub fields: [bool; 2],
 }
@@ -120,7 +120,7 @@ impl Dpb {
         self.buffers = Default::default();
     }
 
-    pub(super) fn bump(&mut self, output: &mut Vec<Output>) -> bool {
+    pub(super) fn bump(&mut self, output: &mut Vec<Stored>) -> bool {
         let first = self
             .buffers
             .iter()
@@ -152,15 +152,15 @@ impl Dpb {
         for (field, leaves) in buffer.fields.iter_mut().zip(fields) {
             field.needed_for_output &= !leaves;
         }
-        output.push(Output { slot, fields });
+        output.push(Stored { slot, fields });
         true
     }
 
-    pub(super) fn flush(&mut self, output: &mut Vec<Output>) {
+    pub(super) fn flush(&mut self, output: &mut Vec<Stored>) {
         while self.bump(output) {}
     }
 
-    fn make_room(&mut self, output: &mut Vec<Output>) -> Result<(), Error> {
+    fn make_room(&mut self, output: &mut Vec<Stored>) -> Result<(), Error> {
         while self.fullness() >= self.size {
             if !self.bump(output) {
                 return Err(Error::Invalid(
@@ -208,7 +208,7 @@ impl Dpb {
         max_frame_num: u32,
         max_num_ref_frames: u32,
         order_cnt: [i32; 2],
-        output: &mut Vec<Output>,
+        output: &mut Vec<Stored>,
     ) -> Result<(), Error> {
         self.sliding_window(frame_num, max_frame_num, max_num_ref_frames)?;
         self.make_room(output)?;
@@ -368,7 +368,7 @@ impl Dpb {
         current: &Current,
         order_cnt: [i32; 2],
         marking: Marking,
-        output: &mut Vec<Output>,
+        output: &mut Vec<Stored>,
     ) -> Result<(), Error> {
         let fields = current.fields();
         let order_cnt_of = |at: usize| order_cnt[at];
@@ -386,7 +386,7 @@ impl Dpb {
                         .map(|field| field.order_cnt)
                         .min();
                     if waiting.is_none_or(|waiting| first < Some(waiting)) {
-                        output.push(Output {
+                        output.push(Stored {
                             slot: current.slot,
                             fields,
                         });
@@ -414,7 +414,7 @@ mod tests {
     use alloc::vec::Vec;
 
     use super::super::slice::MemoryManagementControlOperation as Operation;
-    use super::{Current, Dpb, FrameBuffer, Marking, Output};
+    use super::{Current, Dpb, FrameBuffer, Marking, Stored};
 
     fn dpb(size: usize) -> Dpb {
         Dpb {
@@ -430,7 +430,7 @@ mod tests {
         frame_num: u32,
         order_cnt: i32,
         marking: Marking,
-        output: &mut Vec<Output>,
+        output: &mut Vec<Stored>,
     ) -> usize {
         let first = dpb.buffers.iter().position(|buffer| {
             !buffer.is_empty()
@@ -461,7 +461,7 @@ mod tests {
         slot
     }
 
-    fn slots(output: &[Output]) -> Vec<usize> {
+    fn slots(output: &[Stored]) -> Vec<usize> {
         output.iter().map(|output| output.slot).collect()
     }
 
@@ -572,15 +572,15 @@ mod tests {
         assert_eq!(
             output,
             [
-                Output {
+                Stored {
                     slot: top,
                     fields: [true, false]
                 },
-                Output {
+                Stored {
                     slot: top,
                     fields: [false, true]
                 },
-                Output {
+                Stored {
                     slot: frame,
                     fields: [true, true]
                 },

@@ -2,7 +2,7 @@ use alloc::vec::Vec;
 
 use super::super::Error;
 use super::delimiters::{access_unit_delimiter_rbsp, end_rbsp, filler_data_rbsp};
-use super::dpb::{Current, Dpb, FrameBuffer, Marking, Output};
+use super::dpb::{Current, Dpb, FrameBuffer, Marking, Stored};
 use super::nal::{NalUnit, nal_unit};
 use super::order_cnt::{Carried, Coded, after_all_unused, pic_order_cnt};
 use super::pps::{PicParameterSet, pic_parameter_set_id, pic_parameter_set_rbsp};
@@ -109,7 +109,7 @@ pub struct Slice {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Step {
     pub ended: bool,
-    pub output: Vec<Output>,
+    pub output: Vec<Stored>,
     pub slice: Option<Slice>,
 }
 
@@ -202,7 +202,7 @@ impl Pictures {
         Ok(step)
     }
 
-    pub fn end_of_stream(&mut self) -> Result<Vec<Output>, Error> {
+    pub fn end_of_stream(&mut self) -> Result<Vec<Stored>, Error> {
         let mut output = Vec::new();
         self.end_picture(&mut output)?;
         self.dpb.flush(&mut output);
@@ -245,7 +245,7 @@ impl Pictures {
         &mut self,
         header: SliceHeader,
         reference: bool,
-        output: &mut Vec<Output>,
+        output: &mut Vec<Stored>,
     ) -> Result<(), Error> {
         let (_, sps) = self.parameter_sets.activate(header.pic_parameter_set_id)?;
         let idr_pic_flag = header.idr_pic_id.is_some();
@@ -402,7 +402,7 @@ impl Pictures {
         Ok(())
     }
 
-    fn end_picture(&mut self, output: &mut Vec<Output>) -> Result<bool, Error> {
+    fn end_picture(&mut self, output: &mut Vec<Stored>) -> Result<bool, Error> {
         let (Some(picture), Some(sps)) = (self.current.take(), &self.sequence) else {
             return Ok(false);
         };
