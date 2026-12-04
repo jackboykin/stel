@@ -205,7 +205,7 @@ mod tests {
         text
     }
 
-    fn ssbo_layout(n_bindings: u32, push_bytes: u32) -> PipelineLayoutDesc {
+    pub(crate) fn ssbo_layout(n_bindings: u32, push_bytes: u32) -> PipelineLayoutDesc {
         PipelineLayoutDesc {
             sets: vec![SetLayoutDesc {
                 bindings: (0..n_bindings)

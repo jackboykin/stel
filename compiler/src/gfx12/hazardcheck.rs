@@ -739,12 +739,11 @@ pub fn check(code: &[u32]) -> Result<(), CompileError> {
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec;
     use alloc::vec::Vec;
 
     use super::*;
-    use crate::tests::assemble;
-    use crate::{BindingDesc, BindingKind, PipelineLayoutDesc, SetLayoutDesc, compile_compute};
+    use crate::compile_compute;
+    use crate::tests::{assemble, ssbo_layout, words};
 
     const S_NOP_0: u32 = 0xbf80_0000;
 
@@ -765,19 +764,8 @@ mod tests {
 
     #[test]
     fn plant_stripped_wait_alu_on_compiled_shader() {
-        let spv = crate::tests::words(include_bytes!(
-            "../../../vk/check/shaders/indirect_push.spv"
-        ));
-        let layout = PipelineLayoutDesc {
-            sets: vec![SetLayoutDesc {
-                bindings: vec![BindingDesc {
-                    binding: 0,
-                    kind: BindingKind::SingleSlot,
-                    count: 1,
-                }],
-            }],
-            push_bytes: 128,
-        };
+        let spv = words(include_bytes!("../../../vk/check/shaders/stress_fma.spv"));
+        let layout = ssbo_layout(1, 16);
         let sh = compile_compute(&spv, "main", &Default::default(), &layout).unwrap();
         let exec = &sh.code[..sh.exec_size / 4];
         check(exec).unwrap();
