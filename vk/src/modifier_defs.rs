@@ -7,3 +7,4 @@
 //! Upstream's copyright and license notice is in `NOTICE`.
 
 pub(crate) const DRM_FORMAT_MOD_LINEAR: u64 = 0x0000000000000000;
+pub(crate) const AMD_FMT_MOD_GFX12_64K_2D: u64 = 0x0200000000000305;

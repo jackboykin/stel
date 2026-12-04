@@ -2965,6 +2965,10 @@
             {
               "c": "DRM_FORMAT_MOD_LINEAR",
               "rust": "DRM_FORMAT_MOD_LINEAR"
+            },
+            {
+              "c": "AMD_FMT_MOD | AMD_FMT_MOD_SET(TILE_VERSION, AMD_FMT_MOD_TILE_VER_GFX12) | AMD_FMT_MOD_SET(TILE, AMD_FMT_MOD_TILE_GFX12_64K_2D) | AMD_FMT_MOD_SET(DCC, 0)",
+              "rust": "AMD_FMT_MOD_GFX12_64K_2D"
             }
           ]
         }

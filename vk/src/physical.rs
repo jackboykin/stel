@@ -4,7 +4,7 @@ use std::sync::Arc;
 use stel_compiler::{DESCRIPTOR_SLOT_BYTES, MAX_SET_BYTES, XFB_BUFFERS};
 use stel_core::gc::v12_0_cb::ColorEncoding;
 use stel_core::gc::v12_0_rsrc::SWIZZLE_1;
-use stel_core::gc::v12_0_surface::MAX_SIDE;
+use stel_core::gc::v12_0_surface::{MAX_SIDE, Tiling};
 use stel_core::mem::BLOCK_SIZE;
 use stel_core::vm::VA_WINDOW_BYTES;
 
@@ -13,7 +13,7 @@ use super::format_caps_defs::caps;
 use super::handle::{dispatchable, enumerate, slice};
 use super::instance::{find_in_chain, put_chained as put};
 use super::internal::buffer_copies;
-use super::modifier_defs::DRM_FORMAT_MOD_LINEAR;
+use super::modifier_defs::{AMD_FMT_MOD_GFX12_64K_2D, DRM_FORMAT_MOD_LINEAR};
 use super::resource::{depth_plane, planes_of};
 use super::state_defs::{
     IMAGE_MAX_ARRAY_LAYERS, IMAGE_MAX_DEPTH, IMAGE_MAX_HEIGHT, IMAGE_MAX_WIDTH, radv_limits,
@@ -1042,55 +1042,83 @@ pub(crate) unsafe extern "system" fn get_format_properties2(
     unsafe {
         let f = format_features(format);
         (*out).formatProperties = f;
-        let linear = f.linearTilingFeatures;
-        let count = (linear != 0) as u32;
-        let planes = planes_of(format).map_or(1, |p| p.len() as u32);
-        let listed = |room: u32, asks: bool| if asks { count } else { count.min(room) };
         let next = (*out).pNext;
         if let Some(p) = find_in_chain(next, VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3) {
             let p = &mut *p.cast::<VkFormatProperties3>();
-            p.linearTilingFeatures = linear as u64;
+            p.linearTilingFeatures = f.linearTilingFeatures as u64;
             p.optimalTilingFeatures = f.optimalTilingFeatures as u64;
             p.bufferFeatures = f.bufferFeatures as u64;
         }
+        let planes = planes_of(format).map_or(1, |p| p.len() as u32);
+        let offered = modifiers_of(format).map(|(t, features)| VkDrmFormatModifierPropertiesEXT {
+            drmFormatModifier: modifier(t),
+            drmFormatModifierPlaneCount: planes,
+            drmFormatModifierTilingFeatures: features,
+        });
+        let offered: Vec<_> = offered.collect();
         let list = VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT;
         if let Some(l) = find_in_chain(next, list) {
             let l = &mut *l.cast::<VkDrmFormatModifierPropertiesListEXT>();
-            let out = l.pDrmFormatModifierProperties;
-            l.drmFormatModifierCount = listed(l.drmFormatModifierCount, out.is_null());
-            if l.drmFormatModifierCount > 0 && !out.is_null() {
-                *out = VkDrmFormatModifierPropertiesEXT {
-                    drmFormatModifier: DRM_FORMAT_MOD_LINEAR,
-                    drmFormatModifierPlaneCount: planes,
-                    drmFormatModifierTilingFeatures: linear,
-                };
-            }
+            enumerate(
+                &offered,
+                &mut l.drmFormatModifierCount,
+                l.pDrmFormatModifierProperties,
+            );
         }
         let list = VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_2_EXT;
         if let Some(l) = find_in_chain(next, list) {
             let l = &mut *l.cast::<VkDrmFormatModifierPropertiesList2EXT>();
-            let out = l.pDrmFormatModifierProperties;
-            l.drmFormatModifierCount = listed(l.drmFormatModifierCount, out.is_null());
-            if l.drmFormatModifierCount > 0 && !out.is_null() {
-                *out = VkDrmFormatModifierProperties2EXT {
-                    drmFormatModifier: DRM_FORMAT_MOD_LINEAR,
-                    drmFormatModifierPlaneCount: planes,
-                    drmFormatModifierTilingFeatures: linear as u64,
-                };
-            }
+            let wide = offered.iter().map(|m| VkDrmFormatModifierProperties2EXT {
+                drmFormatModifier: m.drmFormatModifier,
+                drmFormatModifierPlaneCount: m.drmFormatModifierPlaneCount,
+                drmFormatModifierTilingFeatures: m.drmFormatModifierTilingFeatures as u64,
+            });
+            enumerate(
+                &wide.collect::<Vec<_>>(),
+                &mut l.drmFormatModifierCount,
+                l.pDrmFormatModifierProperties,
+            );
         }
     }
 }
 
-/// The tiling a requested one means: a drm modifier tiling is linear when
-/// the modifier the chain names (or one of those it lists) is linear, and
-/// unsupported otherwise.
+pub(crate) fn modifier(t: Tiling) -> u64 {
+    match t {
+        Tiling::Linear => DRM_FORMAT_MOD_LINEAR,
+        Tiling::Swizzle64K2d => AMD_FMT_MOD_GFX12_64K_2D,
+    }
+}
+
+fn offered() -> impl Iterator<Item = Tiling> {
+    [Tiling::Linear].into_iter()
+}
+
+fn modifiers_of(f: VkFormat) -> impl Iterator<Item = (Tiling, VkFormatFeatureFlags)> {
+    let p = format_features(f);
+    let shared = p.linearTilingFeatures != 0;
+    let features = move |t| match t {
+        Tiling::Linear => p.linearTilingFeatures,
+        Tiling::Swizzle64K2d => p.optimalTilingFeatures,
+    };
+    offered()
+        .filter(move |_| shared)
+        .map(move |t| (t, features(t)))
+}
+
+/// The tiling a requested one means. A drm modifier tiling means the
+/// tiling of the modifier the chain names, or of the first offered that it
+/// lists, which must be one the format is offered in and the image may
+/// have: a 1d image is linear whatever is asked, and a reference is tiled
+/// (`decode::tilings`). Unsupported otherwise.
 ///
 /// # Safety
 /// `next` is a valid input chain.
 pub(crate) unsafe fn tiling_of(
+    format: VkFormat,
     tiling: VkImageTiling,
     next: *const c_void,
+    ty: VkImageType,
+    usage: VkImageUsageFlags,
 ) -> Option<VkImageTiling> {
     if tiling != VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT {
         return Some(tiling);
@@ -1098,28 +1126,34 @@ pub(crate) unsafe fn tiling_of(
     let next = next as *mut c_void;
     // SAFETY: per the contract above.
     let named = |ty| unsafe { find_in_chain(next, ty) };
-    // SAFETY: each structure found is of the type asked.
-    let linear = unsafe {
+    // SAFETY: each structure found is of the type asked, its list as long
+    // as it says.
+    let asked: &[u64] = unsafe {
         let info = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT;
         let list = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT;
         let explicit = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT;
         if let Some(i) = named(info) {
-            (*i.cast::<VkPhysicalDeviceImageDrmFormatModifierInfoEXT>()).drmFormatModifier
-                == DRM_FORMAT_MOD_LINEAR
+            let i = &*i.cast::<VkPhysicalDeviceImageDrmFormatModifierInfoEXT>();
+            core::slice::from_ref(&i.drmFormatModifier)
         } else if let Some(l) = named(list) {
             let l = &*l.cast::<VkImageDrmFormatModifierListCreateInfoEXT>();
-            let n = l.drmFormatModifierCount as usize;
-            n > 0
-                && core::slice::from_raw_parts(l.pDrmFormatModifiers, n)
-                    .contains(&DRM_FORMAT_MOD_LINEAR)
+            slice(l.pDrmFormatModifiers, l.drmFormatModifierCount)
         } else if let Some(e) = named(explicit) {
-            (*e.cast::<VkImageDrmFormatModifierExplicitCreateInfoEXT>()).drmFormatModifier
-                == DRM_FORMAT_MOD_LINEAR
+            let e = &*e.cast::<VkImageDrmFormatModifierExplicitCreateInfoEXT>();
+            core::slice::from_ref(&e.drmFormatModifier)
         } else {
-            false
+            &[]
         }
     };
-    linear.then_some(VK_IMAGE_TILING_LINEAR)
+    let may = |t: Tiling| match t {
+        Tiling::Linear => usage & VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR == 0,
+        Tiling::Swizzle64K2d => ty != VK_IMAGE_TYPE_1D,
+    };
+    let (t, _) = modifiers_of(format).find(|&(t, _)| may(t) && asked.contains(&modifier(t)))?;
+    Some(match t {
+        Tiling::Linear => VK_IMAGE_TILING_LINEAR,
+        Tiling::Swizzle64K2d => VK_IMAGE_TILING_OPTIMAL,
+    })
 }
 
 pub(crate) unsafe extern "system" fn get_image_format_properties2(
@@ -1153,7 +1187,7 @@ pub(crate) unsafe extern "system" fn get_image_format_properties2(
                 },
             );
         }
-        let Some(tiling) = tiling_of(i.tiling, i.pNext) else {
+        let Some(tiling) = tiling_of(i.format, i.tiling, i.pNext, i.type_, i.usage) else {
             return VK_ERROR_FORMAT_NOT_SUPPORTED;
         };
         if let Err(r) = listed_profiles(i.pNext) {

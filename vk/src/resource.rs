@@ -11,8 +11,7 @@ use super::format_caps_defs::caps;
 use super::handle::{drop_handle, handle, new_handle, slice};
 use super::instance::find_in_chain;
 use super::memory::Chunk;
-use super::modifier_defs::DRM_FORMAT_MOD_LINEAR;
-use super::physical::{image_format, tiling_of, video_profile};
+use super::physical::{image_format, modifier, tiling_of, video_profile};
 use super::vk_defs::{
     self, VK_BUFFER_USAGE_VIDEO_DECODE_SRC_BIT_KHR, VK_ERROR_FEATURE_NOT_PRESENT,
     VK_ERROR_FORMAT_NOT_SUPPORTED, VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT,
@@ -369,7 +368,16 @@ pub(crate) fn image(info: &VkImageCreateInfo) -> Result<Image, VkResult> {
         return Err(VK_ERROR_FORMAT_NOT_SUPPORTED);
     }
     // SAFETY: the create info's chain is valid.
-    let Some(asked) = (unsafe { tiling_of(info.tiling, info.pNext) }) else {
+    let asked = unsafe {
+        tiling_of(
+            info.format,
+            info.tiling,
+            info.pNext,
+            info.imageType,
+            info.usage,
+        )
+    };
+    let Some(asked) = asked else {
         return Err(VK_ERROR_FORMAT_NOT_SUPPORTED);
     };
     // An image aliasing a swapchain's is laid out as they are: linear.
@@ -483,14 +491,16 @@ unsafe fn explicit_planes_fit(info: &VkImageCreateInfo, planes: &[Plane]) -> Res
     }
 }
 
-/// Every image made with a drm modifier tiling is linear (`tiling_of`).
 pub(crate) unsafe extern "system" fn get_image_drm_format_modifier_properties(
     _h: VkDevice,
-    _i: VkImage,
+    i: VkImage,
     out: *mut VkImageDrmFormatModifierPropertiesEXT,
 ) -> VkResult {
-    // SAFETY: valid out pointer.
-    unsafe { (*out).drmFormatModifier = DRM_FORMAT_MOD_LINEAR };
+    // SAFETY: this driver's image; valid out pointer.
+    unsafe {
+        let tiling = handle::<Image>(i).planes[0].layout.surface.tiling;
+        (*out).drmFormatModifier = modifier(tiling);
+    }
     VK_SUCCESS
 }
 
