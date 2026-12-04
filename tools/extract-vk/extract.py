@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Extract Vulkan types, enumerants and commands from a pinned vk.xml into
-plain Rust, for the hand-kept list of names in manifest.json, and every
-format as vk.xml's `<formats>` describes it.
+"""Extract Vulkan types, enumerants and commands from a pinned vk.xml, and
+the video codecs' standard types from its video.xml, into plain Rust, for
+the hand-kept list of names in manifest.json, and every format as vk.xml's
+`<formats>` describes it.
 
 Every struct and union also gets compile-time checks of its size and of each
 field's offset, taken from a C probe compiled against the same pin's
-vulkan_core.h, so a wrong mapping cannot build.
+vulkan_core.h, so a wrong mapping cannot build. A run of C bitfields becomes
+the 32-bit words that hold it, each bitfield read by a method of its name;
+the size check covers them.
 """
 
 from __future__ import annotations
@@ -54,66 +57,70 @@ def for_vulkan(el: ET.Element) -> bool:
 
 
 class Registry:
-    def __init__(self, root: ET.Element):
+    """What the registries given say, read as one: vk.xml, then video.xml."""
+
+    def __init__(self, roots: list[ET.Element]):
         self.types: dict[str, ET.Element] = {}
-        for t in root.find("types"):
-            if t.tag != "type" or not for_vulkan(t):
-                continue
-            named = t.find("name") if t.find("name") is not None else t.find("proto/name")
-            name = t.get("name") or (named.text if named is not None else None)
-            if name:
-                self.types[name] = t
+        for root in roots:
+            for t in root.find("types"):
+                if t.tag != "type" or not for_vulkan(t):
+                    continue
+                named = t.find("name") if t.find("name") is not None else t.find("proto/name")
+                name = t.get("name") or (named.text if named is not None else None)
+                if name:
+                    self.types[name] = t
         self.consts: dict[str, str] = {}
         self.enumerants: dict[str, int] = {}
         self.parent: dict[str, str] = {}
         self.enum_rust: dict[str, str] = {}
         self.aliases: dict[str, str] = {}
-        for enums in root.iter("enums"):
-            kind = enums.get("type")
-            if kind == "bitmask":
-                self.enum_rust[enums.get("name")] = (
-                    "u64" if enums.get("bitwidth") == "64" else "u32"
-                )
-            elif kind == "enum":
-                self.enum_rust[enums.get("name")] = "i32"
-            for e in enums.iter("enum"):
-                if not for_vulkan(e):
-                    continue
-                name = e.get("name")
-                if e.get("alias"):
-                    self.aliases[name] = e.get("alias")
-                elif enums.get("name") == "API Constants":
-                    self.consts[name] = (e.get("type"), e.get("value"))
-                else:
-                    self.enumerants[name] = self.value(e, None)
-                    self.parent[name] = enums.get("name")
         # An extension's own name and spec version.
         self.ext_consts: dict[str, str] = {}
-        for ext in root.iter("extension"):
-            for e in ext.iter("enum"):
-                if e.get("extends") is None and e.get("value") is not None:
-                    self.ext_consts[e.get("name")] = e.get("value")
-        for parent in list(root.iter("feature")) + list(root.iter("extension")):
-            if not for_vulkan(parent) and parent.tag == "feature":
-                continue
-            ext_number = parent.get("number") if parent.tag == "extension" else None
-            for e in parent.iter("enum"):
-                if e.get("extends") is None or not for_vulkan(e):
-                    continue
-                name = e.get("name")
-                if e.get("alias"):
-                    self.aliases.setdefault(name, e.get("alias"))
-                    continue
-                self.enumerants.setdefault(name, self.value(e, ext_number))
-                self.parent.setdefault(name, e.get("extends"))
         self.commands: dict[str, ET.Element] = {}
-        for c in root.find("commands"):
-            if not for_vulkan(c):
-                continue
-            if c.get("alias"):
-                self.aliases[c.get("name")] = c.get("alias")
-                continue
-            self.commands[c.find("proto/name").text] = c
+        for root in roots:
+            for enums in root.iter("enums"):
+                kind = enums.get("type")
+                if kind == "bitmask":
+                    self.enum_rust[enums.get("name")] = (
+                        "u64" if enums.get("bitwidth") == "64" else "u32"
+                    )
+                elif kind == "enum":
+                    self.enum_rust[enums.get("name")] = "i32"
+                for e in enums.iter("enum"):
+                    if not for_vulkan(e):
+                        continue
+                    name = e.get("name")
+                    if e.get("alias"):
+                        self.aliases[name] = e.get("alias")
+                    elif enums.get("name") == "API Constants":
+                        self.consts[name] = (e.get("type"), e.get("value"))
+                    else:
+                        self.enumerants[name] = self.value(e, None)
+                        self.parent[name] = enums.get("name")
+            for ext in root.iter("extension"):
+                for e in ext.iter("enum"):
+                    if e.get("extends") is None and e.get("value") is not None:
+                        self.ext_consts[e.get("name")] = e.get("value")
+            for parent in list(root.iter("feature")) + list(root.iter("extension")):
+                if not for_vulkan(parent) and parent.tag == "feature":
+                    continue
+                ext_number = parent.get("number") if parent.tag == "extension" else None
+                for e in parent.iter("enum"):
+                    if e.get("extends") is None or not for_vulkan(e):
+                        continue
+                    name = e.get("name")
+                    if e.get("alias"):
+                        self.aliases.setdefault(name, e.get("alias"))
+                        continue
+                    self.enumerants.setdefault(name, self.value(e, ext_number))
+                    self.parent.setdefault(name, e.get("extends"))
+            for c in root.findall("commands/command"):
+                if not for_vulkan(c):
+                    continue
+                if c.get("alias"):
+                    self.aliases[c.get("name")] = c.get("alias")
+                    continue
+                self.commands[c.find("proto/name").text] = c
 
     @staticmethod
     def value(e: ET.Element, ext_number: str | None) -> int:
@@ -178,18 +185,19 @@ def member_decl(reg: Registry, m: ET.Element) -> tuple[str, str]:
         outer = "const" if consts >= 2 else "mut"
         ty = f"*{outer} *{inner} {ty}"
     if after.strip().startswith("["):
-        dims = []
-        enum = m.find("enum")
-        if enum is not None:
-            dims.append(enum.text)
-        else:
-            dims += [d.split("]")[0] for d in after.split("[")[1:]]
+        dims = [d.split("]")[0].strip() for d in after.split("[")[1:]]
         for d in reversed(dims):
             ty = f"[{ty}; {d}]" if d.isdigit() else f"[{ty}; {d} as usize]"
     if ":" in after:
         raise SystemExit(f"bitfield member {name}: not supported")
     rust_name = f"{name}_" if name in RUST_KEYWORDS else name
     return rust_name, ty
+
+
+def bitfield(m: ET.Element) -> int | None:
+    """The width of a bitfield member (`<name>x</name> : 1`), or None."""
+    tail = (m.find("name").tail or "").strip()
+    return int(tail[1:]) if tail.startswith(":") else None
 
 
 def emit_type(reg: Registry, name: str, out: list[str], probes: list[str]) -> None:
@@ -214,13 +222,41 @@ def emit_type(reg: Registry, name: str, out: list[str], probes: list[str]) -> No
         out.append("#[derive(Clone, Copy)]")
         out.append(f"pub {kw} {name} {{")
         fields = []
+        words: list[list[tuple[str, int, int]]] = []
+        used = 32
         for m in t.findall("member"):
             if not for_vulkan(m):
                 continue
-            fname, fty = member_decl(reg, m)
-            fields.append((fname, m.find("name").text))
-            out.append(f"    pub {fname}: {fty},")
+            width = bitfield(m)
+            if width is None:
+                fname, fty = member_decl(reg, m)
+                fields.append((fname, m.find("name").text))
+                out.append(f"    pub {fname}: {fty},")
+                used = 32
+                continue
+            if m.find("type").text != "uint32_t":
+                raise SystemExit(f"{name}: a bitfield not of uint32_t")
+            if used + width > 32:
+                words.append([])
+                out.append(f"    pub bits{len(words) - 1}: u32,")
+                used = 0
+            words[-1].append((m.find("name").text, used, width))
+            used += width
         out.append("}")
+        if words:
+            out.append("")
+            out.append(f"impl {name} {{")
+            for k, word in enumerate(words):
+                for field, at, width in word:
+                    shifted = f"self.bits{k}" + (f" >> {at}" if at else "")
+                    if width == 1:
+                        out.append(f"    pub const fn {field}(&self) -> bool {{")
+                        out.append(f"        {shifted} & 1 != 0")
+                    else:
+                        out.append(f"    pub const fn {field}(&self) -> u32 {{")
+                        out.append(f"        {shifted} & {(1 << width) - 1}")
+                    out.append("    }")
+            out.append("}")
         probes.append(f'    printf("SIZE {name} %zu\\n", sizeof({name}));')
         for rust_name, c_name in fields:
             probes.append(
@@ -658,13 +694,14 @@ def probe_layouts(include: pathlib.Path, probes: list[str]) -> list[str]:
 
 def generate(headers: pathlib.Path, pin: dict, manifest: dict) -> str:
     root = ET.parse(headers / "registry" / "vk.xml").getroot()
-    reg = Registry(root)
+    reg = Registry([root, ET.parse(headers / "registry" / "video.xml").getroot()])
     out = [
         "//! Vulkan types, enumerants and commands the driver uses, and every format.",
         "//!",
         f"//! Generated mechanically from Vulkan-Headers {pin['tag']} ({pin['commit']})",
-        "//! `registry/vk.xml` by `tools/extract-vk/extract.py`; layouts are checked",
-        "//! against the same pin's `vulkan_core.h` and `vulkan_wayland.h`.",
+        "//! `registry/vk.xml` and `registry/video.xml` by `tools/extract-vk/extract.py`;",
+        "//! layouts are checked against the same pin's `vulkan_core.h` and",
+        "//! `vulkan_wayland.h`.",
         "//!",
         "//! Upstream's copyright and license notice is in `NOTICE`.",
         "",
@@ -682,6 +719,14 @@ def generate(headers: pathlib.Path, pin: dict, manifest: dict) -> str:
         out.append(f"pub const {name}: {ty} = {v};")
     for name in manifest.get("extension_constants", []):
         v = reg.ext_consts[name]
+        # A video standard's version names a define of the version macro.
+        made = reg.types.get(v)
+        if made is not None:
+            version = re.search(
+                r"VK_MAKE_VIDEO_STD_VERSION\((\d+), *(\d+), *(\d+)\)", "".join(made.itertext())
+            )
+            major, minor, patch = (int(n) for n in version.groups())
+            v = str(major << 22 | minor << 12 | patch)
         if v.startswith('"'):
             out.append(f"pub const {name}: &core::ffi::CStr = c{v};")
         else:

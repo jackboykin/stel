@@ -1,8 +1,9 @@
 //! Vulkan types, enumerants and commands the driver uses, and every format.
 //!
 //! Generated mechanically from Vulkan-Headers v1.4.363 (6802bb4733b63ed5efd3adb308a6c885ef180ea1)
-//! `registry/vk.xml` by `tools/extract-vk/extract.py`; layouts are checked
-//! against the same pin's `vulkan_core.h` and `vulkan_wayland.h`.
+//! `registry/vk.xml` and `registry/video.xml` by `tools/extract-vk/extract.py`;
+//! layouts are checked against the same pin's `vulkan_core.h` and
+//! `vulkan_wayland.h`.
 //!
 //! Upstream's copyright and license notice is in `NOTICE`.
 
@@ -108,6 +109,23 @@ pub const VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME: &core::ffi::CStr = c"VK_E
 pub const VK_EXT_SWAPCHAIN_COLOR_SPACE_SPEC_VERSION: u32 = 5;
 pub const VK_KHR_SWAPCHAIN_MUTABLE_FORMAT_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_swapchain_mutable_format";
 pub const VK_KHR_SWAPCHAIN_MUTABLE_FORMAT_SPEC_VERSION: u32 = 1;
+pub const VK_KHR_VIDEO_QUEUE_SPEC_VERSION: u32 = 8;
+pub const VK_KHR_VIDEO_QUEUE_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_video_queue";
+pub const VK_KHR_VIDEO_DECODE_QUEUE_SPEC_VERSION: u32 = 8;
+pub const VK_KHR_VIDEO_DECODE_QUEUE_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_video_decode_queue";
+pub const VK_KHR_VIDEO_DECODE_H264_SPEC_VERSION: u32 = 9;
+pub const VK_KHR_VIDEO_DECODE_H264_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_video_decode_h264";
+pub const STD_VIDEO_H264_CPB_CNT_LIST_SIZE: u32 = 32;
+pub const STD_VIDEO_H264_SCALING_LIST_4X4_NUM_LISTS: u32 = 6;
+pub const STD_VIDEO_H264_SCALING_LIST_4X4_NUM_ELEMENTS: u32 = 16;
+pub const STD_VIDEO_H264_SCALING_LIST_8X8_NUM_LISTS: u32 = 6;
+pub const STD_VIDEO_H264_SCALING_LIST_8X8_NUM_ELEMENTS: u32 = 64;
+pub const STD_VIDEO_H264_MAX_NUM_LIST_REF: u32 = 32;
+pub const STD_VIDEO_H264_MAX_CHROMA_PLANES: u32 = 2;
+pub const STD_VIDEO_H264_NO_REFERENCE_PICTURE: u32 = 0xFF;
+pub const VK_STD_VULKAN_VIDEO_CODEC_H264_DECODE_SPEC_VERSION: u32 = 4194304;
+pub const VK_STD_VULKAN_VIDEO_CODEC_H264_DECODE_EXTENSION_NAME: &core::ffi::CStr = c"VK_STD_vulkan_video_codec_h264_decode";
+pub const STD_VIDEO_DECODE_H264_FIELD_ORDER_COUNT_LIST_SIZE: u32 = 2;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -3205,6 +3223,568 @@ pub struct VkDescriptorPoolInlineUniformBlockCreateInfo {
     pub pNext: *const c_void,
     pub maxInlineUniformBlockBindings: u32,
 }
+pub type VkVideoSessionKHR = u64;
+pub type VkVideoSessionParametersKHR = u64;
+pub type VkVideoCodecOperationFlagBitsKHR = u32;
+pub type VkVideoCodecOperationFlagsKHR = u32;
+pub type VkVideoChromaSubsamplingFlagBitsKHR = u32;
+pub type VkVideoChromaSubsamplingFlagsKHR = u32;
+pub type VkVideoComponentBitDepthFlagBitsKHR = u32;
+pub type VkVideoComponentBitDepthFlagsKHR = u32;
+pub type VkVideoCapabilityFlagBitsKHR = u32;
+pub type VkVideoCapabilityFlagsKHR = u32;
+pub type VkVideoSessionCreateFlagBitsKHR = u32;
+pub type VkVideoSessionCreateFlagsKHR = u32;
+pub type VkVideoSessionParametersCreateFlagBitsKHR = u32;
+pub type VkVideoSessionParametersCreateFlagsKHR = u32;
+pub type VkVideoBeginCodingFlagsKHR = u32;
+pub type VkVideoEndCodingFlagsKHR = u32;
+pub type VkVideoCodingControlFlagBitsKHR = u32;
+pub type VkVideoCodingControlFlagsKHR = u32;
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkQueueFamilyQueryResultStatusPropertiesKHR {
+    pub sType: VkStructureType,
+    pub pNext: *mut c_void,
+    pub queryResultStatusSupport: u32,
+}
+pub type VkQueryResultStatusKHR = i32;
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkQueueFamilyVideoPropertiesKHR {
+    pub sType: VkStructureType,
+    pub pNext: *mut c_void,
+    pub videoCodecOperations: VkVideoCodecOperationFlagsKHR,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkVideoProfileInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const c_void,
+    pub videoCodecOperation: VkVideoCodecOperationFlagBitsKHR,
+    pub chromaSubsampling: VkVideoChromaSubsamplingFlagsKHR,
+    pub lumaBitDepth: VkVideoComponentBitDepthFlagsKHR,
+    pub chromaBitDepth: VkVideoComponentBitDepthFlagsKHR,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkVideoProfileListInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const c_void,
+    pub profileCount: u32,
+    pub pProfiles: *const VkVideoProfileInfoKHR,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkVideoCapabilitiesKHR {
+    pub sType: VkStructureType,
+    pub pNext: *mut c_void,
+    pub flags: VkVideoCapabilityFlagsKHR,
+    pub minBitstreamBufferOffsetAlignment: u64,
+    pub minBitstreamBufferSizeAlignment: u64,
+    pub pictureAccessGranularity: VkExtent2D,
+    pub minCodedExtent: VkExtent2D,
+    pub maxCodedExtent: VkExtent2D,
+    pub maxDpbSlots: u32,
+    pub maxActiveReferencePictures: u32,
+    pub stdHeaderVersion: VkExtensionProperties,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPhysicalDeviceVideoFormatInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const c_void,
+    pub imageUsage: VkImageUsageFlags,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkVideoFormatPropertiesKHR {
+    pub sType: VkStructureType,
+    pub pNext: *mut c_void,
+    pub format: VkFormat,
+    pub componentMapping: VkComponentMapping,
+    pub imageCreateFlags: VkImageCreateFlags,
+    pub imageType: VkImageType,
+    pub imageTiling: VkImageTiling,
+    pub imageUsageFlags: VkImageUsageFlags,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkVideoPictureResourceInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const c_void,
+    pub codedOffset: VkOffset2D,
+    pub codedExtent: VkExtent2D,
+    pub baseArrayLayer: u32,
+    pub imageViewBinding: VkImageView,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkVideoReferenceSlotInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const c_void,
+    pub slotIndex: i32,
+    pub pPictureResource: *const VkVideoPictureResourceInfoKHR,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkVideoSessionMemoryRequirementsKHR {
+    pub sType: VkStructureType,
+    pub pNext: *mut c_void,
+    pub memoryBindIndex: u32,
+    pub memoryRequirements: VkMemoryRequirements,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkBindVideoSessionMemoryInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const c_void,
+    pub memoryBindIndex: u32,
+    pub memory: VkDeviceMemory,
+    pub memoryOffset: u64,
+    pub memorySize: u64,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkVideoSessionCreateInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const c_void,
+    pub queueFamilyIndex: u32,
+    pub flags: VkVideoSessionCreateFlagsKHR,
+    pub pVideoProfile: *const VkVideoProfileInfoKHR,
+    pub pictureFormat: VkFormat,
+    pub maxCodedExtent: VkExtent2D,
+    pub referencePictureFormat: VkFormat,
+    pub maxDpbSlots: u32,
+    pub maxActiveReferencePictures: u32,
+    pub pStdHeaderVersion: *const VkExtensionProperties,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkVideoSessionParametersCreateInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const c_void,
+    pub flags: VkVideoSessionParametersCreateFlagsKHR,
+    pub videoSessionParametersTemplate: VkVideoSessionParametersKHR,
+    pub videoSession: VkVideoSessionKHR,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkVideoSessionParametersUpdateInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const c_void,
+    pub updateSequenceCount: u32,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkVideoBeginCodingInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const c_void,
+    pub flags: VkVideoBeginCodingFlagsKHR,
+    pub videoSession: VkVideoSessionKHR,
+    pub videoSessionParameters: VkVideoSessionParametersKHR,
+    pub referenceSlotCount: u32,
+    pub pReferenceSlots: *const VkVideoReferenceSlotInfoKHR,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkVideoEndCodingInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const c_void,
+    pub flags: VkVideoEndCodingFlagsKHR,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkVideoCodingControlInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const c_void,
+    pub flags: VkVideoCodingControlFlagsKHR,
+}
+pub type VkVideoDecodeCapabilityFlagBitsKHR = u32;
+pub type VkVideoDecodeCapabilityFlagsKHR = u32;
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkVideoDecodeCapabilitiesKHR {
+    pub sType: VkStructureType,
+    pub pNext: *mut c_void,
+    pub flags: VkVideoDecodeCapabilityFlagsKHR,
+}
+pub type VkVideoDecodeUsageFlagBitsKHR = u32;
+pub type VkVideoDecodeUsageFlagsKHR = u32;
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkVideoDecodeUsageInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const c_void,
+    pub videoUsageHints: VkVideoDecodeUsageFlagsKHR,
+}
+pub type VkVideoDecodeFlagsKHR = u32;
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkVideoDecodeInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const c_void,
+    pub flags: VkVideoDecodeFlagsKHR,
+    pub srcBuffer: VkBuffer,
+    pub srcBufferOffset: u64,
+    pub srcBufferRange: u64,
+    pub dstPictureResource: VkVideoPictureResourceInfoKHR,
+    pub pSetupReferenceSlot: *const VkVideoReferenceSlotInfoKHR,
+    pub referenceSlotCount: u32,
+    pub pReferenceSlots: *const VkVideoReferenceSlotInfoKHR,
+}
+pub type VkVideoDecodeH264PictureLayoutFlagBitsKHR = u32;
+pub type VkVideoDecodeH264PictureLayoutFlagsKHR = u32;
+pub type StdVideoH264ProfileIdc = i32;
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkVideoDecodeH264ProfileInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const c_void,
+    pub stdProfileIdc: StdVideoH264ProfileIdc,
+    pub pictureLayout: VkVideoDecodeH264PictureLayoutFlagBitsKHR,
+}
+pub type StdVideoH264LevelIdc = i32;
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkVideoDecodeH264CapabilitiesKHR {
+    pub sType: VkStructureType,
+    pub pNext: *mut c_void,
+    pub maxLevelIdc: StdVideoH264LevelIdc,
+    pub fieldOffsetGranularity: VkOffset2D,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct StdVideoH264SpsFlags {
+    pub bits0: u32,
+}
+
+impl StdVideoH264SpsFlags {
+    pub const fn constraint_set0_flag(&self) -> bool {
+        self.bits0 & 1 != 0
+    }
+    pub const fn constraint_set1_flag(&self) -> bool {
+        self.bits0 >> 1 & 1 != 0
+    }
+    pub const fn constraint_set2_flag(&self) -> bool {
+        self.bits0 >> 2 & 1 != 0
+    }
+    pub const fn constraint_set3_flag(&self) -> bool {
+        self.bits0 >> 3 & 1 != 0
+    }
+    pub const fn constraint_set4_flag(&self) -> bool {
+        self.bits0 >> 4 & 1 != 0
+    }
+    pub const fn constraint_set5_flag(&self) -> bool {
+        self.bits0 >> 5 & 1 != 0
+    }
+    pub const fn direct_8x8_inference_flag(&self) -> bool {
+        self.bits0 >> 6 & 1 != 0
+    }
+    pub const fn mb_adaptive_frame_field_flag(&self) -> bool {
+        self.bits0 >> 7 & 1 != 0
+    }
+    pub const fn frame_mbs_only_flag(&self) -> bool {
+        self.bits0 >> 8 & 1 != 0
+    }
+    pub const fn delta_pic_order_always_zero_flag(&self) -> bool {
+        self.bits0 >> 9 & 1 != 0
+    }
+    pub const fn separate_colour_plane_flag(&self) -> bool {
+        self.bits0 >> 10 & 1 != 0
+    }
+    pub const fn gaps_in_frame_num_value_allowed_flag(&self) -> bool {
+        self.bits0 >> 11 & 1 != 0
+    }
+    pub const fn qpprime_y_zero_transform_bypass_flag(&self) -> bool {
+        self.bits0 >> 12 & 1 != 0
+    }
+    pub const fn frame_cropping_flag(&self) -> bool {
+        self.bits0 >> 13 & 1 != 0
+    }
+    pub const fn seq_scaling_matrix_present_flag(&self) -> bool {
+        self.bits0 >> 14 & 1 != 0
+    }
+    pub const fn vui_parameters_present_flag(&self) -> bool {
+        self.bits0 >> 15 & 1 != 0
+    }
+}
+pub type StdVideoH264ChromaFormatIdc = i32;
+pub type StdVideoH264PocType = i32;
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct StdVideoH264ScalingLists {
+    pub scaling_list_present_mask: u16,
+    pub use_default_scaling_matrix_mask: u16,
+    pub ScalingList4x4: [[u8; STD_VIDEO_H264_SCALING_LIST_4X4_NUM_ELEMENTS as usize]; STD_VIDEO_H264_SCALING_LIST_4X4_NUM_LISTS as usize],
+    pub ScalingList8x8: [[u8; STD_VIDEO_H264_SCALING_LIST_8X8_NUM_ELEMENTS as usize]; STD_VIDEO_H264_SCALING_LIST_8X8_NUM_LISTS as usize],
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct StdVideoH264SpsVuiFlags {
+    pub bits0: u32,
+}
+
+impl StdVideoH264SpsVuiFlags {
+    pub const fn aspect_ratio_info_present_flag(&self) -> bool {
+        self.bits0 & 1 != 0
+    }
+    pub const fn overscan_info_present_flag(&self) -> bool {
+        self.bits0 >> 1 & 1 != 0
+    }
+    pub const fn overscan_appropriate_flag(&self) -> bool {
+        self.bits0 >> 2 & 1 != 0
+    }
+    pub const fn video_signal_type_present_flag(&self) -> bool {
+        self.bits0 >> 3 & 1 != 0
+    }
+    pub const fn video_full_range_flag(&self) -> bool {
+        self.bits0 >> 4 & 1 != 0
+    }
+    pub const fn color_description_present_flag(&self) -> bool {
+        self.bits0 >> 5 & 1 != 0
+    }
+    pub const fn chroma_loc_info_present_flag(&self) -> bool {
+        self.bits0 >> 6 & 1 != 0
+    }
+    pub const fn timing_info_present_flag(&self) -> bool {
+        self.bits0 >> 7 & 1 != 0
+    }
+    pub const fn fixed_frame_rate_flag(&self) -> bool {
+        self.bits0 >> 8 & 1 != 0
+    }
+    pub const fn bitstream_restriction_flag(&self) -> bool {
+        self.bits0 >> 9 & 1 != 0
+    }
+    pub const fn nal_hrd_parameters_present_flag(&self) -> bool {
+        self.bits0 >> 10 & 1 != 0
+    }
+    pub const fn vcl_hrd_parameters_present_flag(&self) -> bool {
+        self.bits0 >> 11 & 1 != 0
+    }
+}
+pub type StdVideoH264AspectRatioIdc = i32;
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct StdVideoH264HrdParameters {
+    pub cpb_cnt_minus1: u8,
+    pub bit_rate_scale: u8,
+    pub cpb_size_scale: u8,
+    pub reserved1: u8,
+    pub bit_rate_value_minus1: [u32; STD_VIDEO_H264_CPB_CNT_LIST_SIZE as usize],
+    pub cpb_size_value_minus1: [u32; STD_VIDEO_H264_CPB_CNT_LIST_SIZE as usize],
+    pub cbr_flag: [u8; STD_VIDEO_H264_CPB_CNT_LIST_SIZE as usize],
+    pub initial_cpb_removal_delay_length_minus1: u32,
+    pub cpb_removal_delay_length_minus1: u32,
+    pub dpb_output_delay_length_minus1: u32,
+    pub time_offset_length: u32,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct StdVideoH264SequenceParameterSetVui {
+    pub flags: StdVideoH264SpsVuiFlags,
+    pub aspect_ratio_idc: StdVideoH264AspectRatioIdc,
+    pub sar_width: u16,
+    pub sar_height: u16,
+    pub video_format: u8,
+    pub colour_primaries: u8,
+    pub transfer_characteristics: u8,
+    pub matrix_coefficients: u8,
+    pub num_units_in_tick: u32,
+    pub time_scale: u32,
+    pub max_num_reorder_frames: u8,
+    pub max_dec_frame_buffering: u8,
+    pub chroma_sample_loc_type_top_field: u8,
+    pub chroma_sample_loc_type_bottom_field: u8,
+    pub reserved1: u32,
+    pub pHrdParameters: *const StdVideoH264HrdParameters,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct StdVideoH264SequenceParameterSet {
+    pub flags: StdVideoH264SpsFlags,
+    pub profile_idc: StdVideoH264ProfileIdc,
+    pub level_idc: StdVideoH264LevelIdc,
+    pub chroma_format_idc: StdVideoH264ChromaFormatIdc,
+    pub seq_parameter_set_id: u8,
+    pub bit_depth_luma_minus8: u8,
+    pub bit_depth_chroma_minus8: u8,
+    pub log2_max_frame_num_minus4: u8,
+    pub pic_order_cnt_type: StdVideoH264PocType,
+    pub offset_for_non_ref_pic: i32,
+    pub offset_for_top_to_bottom_field: i32,
+    pub log2_max_pic_order_cnt_lsb_minus4: u8,
+    pub num_ref_frames_in_pic_order_cnt_cycle: u8,
+    pub max_num_ref_frames: u8,
+    pub reserved1: u8,
+    pub pic_width_in_mbs_minus1: u32,
+    pub pic_height_in_map_units_minus1: u32,
+    pub frame_crop_left_offset: u32,
+    pub frame_crop_right_offset: u32,
+    pub frame_crop_top_offset: u32,
+    pub frame_crop_bottom_offset: u32,
+    pub reserved2: u32,
+    pub pOffsetForRefFrame: *const i32,
+    pub pScalingLists: *const StdVideoH264ScalingLists,
+    pub pSequenceParameterSetVui: *const StdVideoH264SequenceParameterSetVui,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct StdVideoH264PpsFlags {
+    pub bits0: u32,
+}
+
+impl StdVideoH264PpsFlags {
+    pub const fn transform_8x8_mode_flag(&self) -> bool {
+        self.bits0 & 1 != 0
+    }
+    pub const fn redundant_pic_cnt_present_flag(&self) -> bool {
+        self.bits0 >> 1 & 1 != 0
+    }
+    pub const fn constrained_intra_pred_flag(&self) -> bool {
+        self.bits0 >> 2 & 1 != 0
+    }
+    pub const fn deblocking_filter_control_present_flag(&self) -> bool {
+        self.bits0 >> 3 & 1 != 0
+    }
+    pub const fn weighted_pred_flag(&self) -> bool {
+        self.bits0 >> 4 & 1 != 0
+    }
+    pub const fn bottom_field_pic_order_in_frame_present_flag(&self) -> bool {
+        self.bits0 >> 5 & 1 != 0
+    }
+    pub const fn entropy_coding_mode_flag(&self) -> bool {
+        self.bits0 >> 6 & 1 != 0
+    }
+    pub const fn pic_scaling_matrix_present_flag(&self) -> bool {
+        self.bits0 >> 7 & 1 != 0
+    }
+}
+pub type StdVideoH264WeightedBipredIdc = i32;
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct StdVideoH264PictureParameterSet {
+    pub flags: StdVideoH264PpsFlags,
+    pub seq_parameter_set_id: u8,
+    pub pic_parameter_set_id: u8,
+    pub num_ref_idx_l0_default_active_minus1: u8,
+    pub num_ref_idx_l1_default_active_minus1: u8,
+    pub weighted_bipred_idc: StdVideoH264WeightedBipredIdc,
+    pub pic_init_qp_minus26: i8,
+    pub pic_init_qs_minus26: i8,
+    pub chroma_qp_index_offset: i8,
+    pub second_chroma_qp_index_offset: i8,
+    pub pScalingLists: *const StdVideoH264ScalingLists,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkVideoDecodeH264SessionParametersAddInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const c_void,
+    pub stdSPSCount: u32,
+    pub pStdSPSs: *const StdVideoH264SequenceParameterSet,
+    pub stdPPSCount: u32,
+    pub pStdPPSs: *const StdVideoH264PictureParameterSet,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkVideoDecodeH264SessionParametersCreateInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const c_void,
+    pub maxStdSPSCount: u32,
+    pub maxStdPPSCount: u32,
+    pub pParametersAddInfo: *const VkVideoDecodeH264SessionParametersAddInfoKHR,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct StdVideoDecodeH264PictureInfoFlags {
+    pub bits0: u32,
+}
+
+impl StdVideoDecodeH264PictureInfoFlags {
+    pub const fn field_pic_flag(&self) -> bool {
+        self.bits0 & 1 != 0
+    }
+    pub const fn is_intra(&self) -> bool {
+        self.bits0 >> 1 & 1 != 0
+    }
+    pub const fn IdrPicFlag(&self) -> bool {
+        self.bits0 >> 2 & 1 != 0
+    }
+    pub const fn bottom_field_flag(&self) -> bool {
+        self.bits0 >> 3 & 1 != 0
+    }
+    pub const fn is_reference(&self) -> bool {
+        self.bits0 >> 4 & 1 != 0
+    }
+    pub const fn complementary_field_pair(&self) -> bool {
+        self.bits0 >> 5 & 1 != 0
+    }
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct StdVideoDecodeH264PictureInfo {
+    pub flags: StdVideoDecodeH264PictureInfoFlags,
+    pub seq_parameter_set_id: u8,
+    pub pic_parameter_set_id: u8,
+    pub reserved1: u8,
+    pub reserved2: u8,
+    pub frame_num: u16,
+    pub idr_pic_id: u16,
+    pub PicOrderCnt: [i32; STD_VIDEO_DECODE_H264_FIELD_ORDER_COUNT_LIST_SIZE as usize],
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkVideoDecodeH264PictureInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const c_void,
+    pub pStdPictureInfo: *const StdVideoDecodeH264PictureInfo,
+    pub sliceCount: u32,
+    pub pSliceOffsets: *const u32,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct StdVideoDecodeH264ReferenceInfoFlags {
+    pub bits0: u32,
+}
+
+impl StdVideoDecodeH264ReferenceInfoFlags {
+    pub const fn top_field_flag(&self) -> bool {
+        self.bits0 & 1 != 0
+    }
+    pub const fn bottom_field_flag(&self) -> bool {
+        self.bits0 >> 1 & 1 != 0
+    }
+    pub const fn used_for_long_term_reference(&self) -> bool {
+        self.bits0 >> 2 & 1 != 0
+    }
+    pub const fn is_non_existing(&self) -> bool {
+        self.bits0 >> 3 & 1 != 0
+    }
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct StdVideoDecodeH264ReferenceInfo {
+    pub flags: StdVideoDecodeH264ReferenceInfoFlags,
+    pub FrameNum: u16,
+    pub reserved: u16,
+    pub PicOrderCnt: [i32; STD_VIDEO_DECODE_H264_FIELD_ORDER_COUNT_LIST_SIZE as usize],
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkVideoDecodeH264DpbSlotInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const c_void,
+    pub pStdReferenceInfo: *const StdVideoDecodeH264ReferenceInfo,
+}
+pub type StdVideoH264ModificationOfPicNumsIdc = i32;
+pub type StdVideoH264MemMgmtControlOp = i32;
+pub type StdVideoH264CabacInitIdc = i32;
+pub type StdVideoH264DisableDeblockingFilterIdc = i32;
+pub type StdVideoH264SliceType = i32;
+pub type StdVideoH264PictureType = i32;
+pub type StdVideoH264NonVclNaluType = i32;
+pub type StdVideoDecodeH264FieldOrderCount = i32;
 
 pub const VK_SUCCESS: VkResult = 0;
 pub const VK_NOT_READY: VkResult = 1;
@@ -3762,6 +4342,183 @@ pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES: Vk
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INLINE_UNIFORM_BLOCK_PROPERTIES: VkStructureType = 1000138001;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TEXEL_BUFFER_ALIGNMENT_PROPERTIES: VkStructureType = 1000281001;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_PROPERTIES: VkStructureType = 1000280001;
+pub const VK_STRUCTURE_TYPE_VIDEO_PROFILE_INFO_KHR: VkStructureType = 1000023000;
+pub const VK_STRUCTURE_TYPE_VIDEO_CAPABILITIES_KHR: VkStructureType = 1000023001;
+pub const VK_STRUCTURE_TYPE_VIDEO_PICTURE_RESOURCE_INFO_KHR: VkStructureType = 1000023002;
+pub const VK_STRUCTURE_TYPE_VIDEO_SESSION_MEMORY_REQUIREMENTS_KHR: VkStructureType = 1000023003;
+pub const VK_STRUCTURE_TYPE_BIND_VIDEO_SESSION_MEMORY_INFO_KHR: VkStructureType = 1000023004;
+pub const VK_STRUCTURE_TYPE_VIDEO_SESSION_CREATE_INFO_KHR: VkStructureType = 1000023005;
+pub const VK_STRUCTURE_TYPE_VIDEO_SESSION_PARAMETERS_CREATE_INFO_KHR: VkStructureType = 1000023006;
+pub const VK_STRUCTURE_TYPE_VIDEO_SESSION_PARAMETERS_UPDATE_INFO_KHR: VkStructureType = 1000023007;
+pub const VK_STRUCTURE_TYPE_VIDEO_BEGIN_CODING_INFO_KHR: VkStructureType = 1000023008;
+pub const VK_STRUCTURE_TYPE_VIDEO_END_CODING_INFO_KHR: VkStructureType = 1000023009;
+pub const VK_STRUCTURE_TYPE_VIDEO_CODING_CONTROL_INFO_KHR: VkStructureType = 1000023010;
+pub const VK_STRUCTURE_TYPE_VIDEO_REFERENCE_SLOT_INFO_KHR: VkStructureType = 1000023011;
+pub const VK_STRUCTURE_TYPE_QUEUE_FAMILY_VIDEO_PROPERTIES_KHR: VkStructureType = 1000023012;
+pub const VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR: VkStructureType = 1000023013;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_FORMAT_INFO_KHR: VkStructureType = 1000023014;
+pub const VK_STRUCTURE_TYPE_VIDEO_FORMAT_PROPERTIES_KHR: VkStructureType = 1000023015;
+pub const VK_STRUCTURE_TYPE_QUEUE_FAMILY_QUERY_RESULT_STATUS_PROPERTIES_KHR: VkStructureType = 1000023016;
+pub const VK_OBJECT_TYPE_VIDEO_SESSION_KHR: VkObjectType = 1000023000;
+pub const VK_OBJECT_TYPE_VIDEO_SESSION_PARAMETERS_KHR: VkObjectType = 1000023001;
+pub const VK_QUERY_TYPE_RESULT_STATUS_ONLY_KHR: VkQueryType = 1000023000;
+pub const VK_QUERY_RESULT_WITH_STATUS_BIT_KHR: VkQueryResultFlagBits = 16;
+pub const VK_ERROR_IMAGE_USAGE_NOT_SUPPORTED_KHR: VkResult = -1000023000;
+pub const VK_ERROR_VIDEO_PICTURE_LAYOUT_NOT_SUPPORTED_KHR: VkResult = -1000023001;
+pub const VK_ERROR_VIDEO_PROFILE_OPERATION_NOT_SUPPORTED_KHR: VkResult = -1000023002;
+pub const VK_ERROR_VIDEO_PROFILE_FORMAT_NOT_SUPPORTED_KHR: VkResult = -1000023003;
+pub const VK_ERROR_VIDEO_PROFILE_CODEC_NOT_SUPPORTED_KHR: VkResult = -1000023004;
+pub const VK_ERROR_VIDEO_STD_VERSION_NOT_SUPPORTED_KHR: VkResult = -1000023005;
+pub const VK_STRUCTURE_TYPE_VIDEO_DECODE_INFO_KHR: VkStructureType = 1000024000;
+pub const VK_STRUCTURE_TYPE_VIDEO_DECODE_CAPABILITIES_KHR: VkStructureType = 1000024001;
+pub const VK_STRUCTURE_TYPE_VIDEO_DECODE_USAGE_INFO_KHR: VkStructureType = 1000024002;
+pub const VK_QUEUE_VIDEO_DECODE_BIT_KHR: VkQueueFlagBits = 32;
+pub const VK_PIPELINE_STAGE_2_VIDEO_DECODE_BIT_KHR: VkPipelineStageFlagBits2 = 67108864;
+pub const VK_ACCESS_2_VIDEO_DECODE_READ_BIT_KHR: VkAccessFlagBits2 = 34359738368;
+pub const VK_ACCESS_2_VIDEO_DECODE_WRITE_BIT_KHR: VkAccessFlagBits2 = 68719476736;
+pub const VK_BUFFER_USAGE_VIDEO_DECODE_SRC_BIT_KHR: VkBufferUsageFlagBits = 8192;
+pub const VK_BUFFER_USAGE_VIDEO_DECODE_DST_BIT_KHR: VkBufferUsageFlagBits = 16384;
+pub const VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR: VkImageUsageFlagBits = 1024;
+pub const VK_IMAGE_USAGE_VIDEO_DECODE_SRC_BIT_KHR: VkImageUsageFlagBits = 2048;
+pub const VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR: VkImageUsageFlagBits = 4096;
+pub const VK_FORMAT_FEATURE_VIDEO_DECODE_OUTPUT_BIT_KHR: VkFormatFeatureFlagBits = 33554432;
+pub const VK_FORMAT_FEATURE_VIDEO_DECODE_DPB_BIT_KHR: VkFormatFeatureFlagBits = 67108864;
+pub const VK_IMAGE_LAYOUT_VIDEO_DECODE_DST_KHR: VkImageLayout = 1000024000;
+pub const VK_IMAGE_LAYOUT_VIDEO_DECODE_SRC_KHR: VkImageLayout = 1000024001;
+pub const VK_IMAGE_LAYOUT_VIDEO_DECODE_DPB_KHR: VkImageLayout = 1000024002;
+pub const VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_CAPABILITIES_KHR: VkStructureType = 1000040000;
+pub const VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PICTURE_INFO_KHR: VkStructureType = 1000040001;
+pub const VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PROFILE_INFO_KHR: VkStructureType = 1000040003;
+pub const VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_SESSION_PARAMETERS_CREATE_INFO_KHR: VkStructureType = 1000040004;
+pub const VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_SESSION_PARAMETERS_ADD_INFO_KHR: VkStructureType = 1000040005;
+pub const VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_DPB_SLOT_INFO_KHR: VkStructureType = 1000040006;
+pub const VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR: VkVideoCodecOperationFlagBitsKHR = 1;
+pub const VK_VIDEO_CODEC_OPERATION_NONE_KHR: VkVideoCodecOperationFlagBitsKHR = 0;
+pub const VK_VIDEO_CHROMA_SUBSAMPLING_INVALID_KHR: VkVideoChromaSubsamplingFlagBitsKHR = 0;
+pub const VK_VIDEO_CHROMA_SUBSAMPLING_MONOCHROME_BIT_KHR: VkVideoChromaSubsamplingFlagBitsKHR = 1;
+pub const VK_VIDEO_CHROMA_SUBSAMPLING_420_BIT_KHR: VkVideoChromaSubsamplingFlagBitsKHR = 2;
+pub const VK_VIDEO_CHROMA_SUBSAMPLING_422_BIT_KHR: VkVideoChromaSubsamplingFlagBitsKHR = 4;
+pub const VK_VIDEO_CHROMA_SUBSAMPLING_444_BIT_KHR: VkVideoChromaSubsamplingFlagBitsKHR = 8;
+pub const VK_VIDEO_COMPONENT_BIT_DEPTH_INVALID_KHR: VkVideoComponentBitDepthFlagBitsKHR = 0;
+pub const VK_VIDEO_COMPONENT_BIT_DEPTH_8_BIT_KHR: VkVideoComponentBitDepthFlagBitsKHR = 1;
+pub const VK_VIDEO_COMPONENT_BIT_DEPTH_10_BIT_KHR: VkVideoComponentBitDepthFlagBitsKHR = 4;
+pub const VK_VIDEO_COMPONENT_BIT_DEPTH_12_BIT_KHR: VkVideoComponentBitDepthFlagBitsKHR = 16;
+pub const VK_VIDEO_CAPABILITY_PROTECTED_CONTENT_BIT_KHR: VkVideoCapabilityFlagBitsKHR = 1;
+pub const VK_VIDEO_CAPABILITY_SEPARATE_REFERENCE_IMAGES_BIT_KHR: VkVideoCapabilityFlagBitsKHR = 2;
+pub const VK_VIDEO_SESSION_CREATE_PROTECTED_CONTENT_BIT_KHR: VkVideoSessionCreateFlagBitsKHR = 1;
+pub const VK_VIDEO_DECODE_H264_PICTURE_LAYOUT_PROGRESSIVE_KHR: VkVideoDecodeH264PictureLayoutFlagBitsKHR = 0;
+pub const VK_VIDEO_DECODE_H264_PICTURE_LAYOUT_INTERLACED_INTERLEAVED_LINES_BIT_KHR: VkVideoDecodeH264PictureLayoutFlagBitsKHR = 1;
+pub const VK_VIDEO_DECODE_H264_PICTURE_LAYOUT_INTERLACED_SEPARATE_PLANES_BIT_KHR: VkVideoDecodeH264PictureLayoutFlagBitsKHR = 2;
+pub const VK_VIDEO_CODING_CONTROL_RESET_BIT_KHR: VkVideoCodingControlFlagBitsKHR = 1;
+pub const VK_QUERY_RESULT_STATUS_ERROR_KHR: VkQueryResultStatusKHR = -1;
+pub const VK_QUERY_RESULT_STATUS_NOT_READY_KHR: VkQueryResultStatusKHR = 0;
+pub const VK_QUERY_RESULT_STATUS_COMPLETE_KHR: VkQueryResultStatusKHR = 1;
+pub const VK_VIDEO_DECODE_USAGE_DEFAULT_KHR: VkVideoDecodeUsageFlagBitsKHR = 0;
+pub const VK_VIDEO_DECODE_USAGE_TRANSCODING_BIT_KHR: VkVideoDecodeUsageFlagBitsKHR = 1;
+pub const VK_VIDEO_DECODE_USAGE_OFFLINE_BIT_KHR: VkVideoDecodeUsageFlagBitsKHR = 2;
+pub const VK_VIDEO_DECODE_USAGE_STREAMING_BIT_KHR: VkVideoDecodeUsageFlagBitsKHR = 4;
+pub const VK_VIDEO_DECODE_CAPABILITY_DPB_AND_OUTPUT_COINCIDE_BIT_KHR: VkVideoDecodeCapabilityFlagBitsKHR = 1;
+pub const VK_VIDEO_DECODE_CAPABILITY_DPB_AND_OUTPUT_DISTINCT_BIT_KHR: VkVideoDecodeCapabilityFlagBitsKHR = 2;
+pub const STD_VIDEO_H264_CHROMA_FORMAT_IDC_MONOCHROME: StdVideoH264ChromaFormatIdc = 0;
+pub const STD_VIDEO_H264_CHROMA_FORMAT_IDC_420: StdVideoH264ChromaFormatIdc = 1;
+pub const STD_VIDEO_H264_CHROMA_FORMAT_IDC_422: StdVideoH264ChromaFormatIdc = 2;
+pub const STD_VIDEO_H264_CHROMA_FORMAT_IDC_444: StdVideoH264ChromaFormatIdc = 3;
+pub const STD_VIDEO_H264_CHROMA_FORMAT_IDC_INVALID: StdVideoH264ChromaFormatIdc = 2147483647;
+pub const STD_VIDEO_H264_PROFILE_IDC_BASELINE: StdVideoH264ProfileIdc = 66;
+pub const STD_VIDEO_H264_PROFILE_IDC_MAIN: StdVideoH264ProfileIdc = 77;
+pub const STD_VIDEO_H264_PROFILE_IDC_HIGH: StdVideoH264ProfileIdc = 100;
+pub const STD_VIDEO_H264_PROFILE_IDC_HIGH_10: StdVideoH264ProfileIdc = 110;
+pub const STD_VIDEO_H264_PROFILE_IDC_HIGH_422: StdVideoH264ProfileIdc = 122;
+pub const STD_VIDEO_H264_PROFILE_IDC_HIGH_444_PREDICTIVE: StdVideoH264ProfileIdc = 244;
+pub const STD_VIDEO_H264_PROFILE_IDC_INVALID: StdVideoH264ProfileIdc = 2147483647;
+pub const STD_VIDEO_H264_LEVEL_IDC_1_0: StdVideoH264LevelIdc = 0;
+pub const STD_VIDEO_H264_LEVEL_IDC_1_1: StdVideoH264LevelIdc = 1;
+pub const STD_VIDEO_H264_LEVEL_IDC_1_2: StdVideoH264LevelIdc = 2;
+pub const STD_VIDEO_H264_LEVEL_IDC_1_3: StdVideoH264LevelIdc = 3;
+pub const STD_VIDEO_H264_LEVEL_IDC_2_0: StdVideoH264LevelIdc = 4;
+pub const STD_VIDEO_H264_LEVEL_IDC_2_1: StdVideoH264LevelIdc = 5;
+pub const STD_VIDEO_H264_LEVEL_IDC_2_2: StdVideoH264LevelIdc = 6;
+pub const STD_VIDEO_H264_LEVEL_IDC_3_0: StdVideoH264LevelIdc = 7;
+pub const STD_VIDEO_H264_LEVEL_IDC_3_1: StdVideoH264LevelIdc = 8;
+pub const STD_VIDEO_H264_LEVEL_IDC_3_2: StdVideoH264LevelIdc = 9;
+pub const STD_VIDEO_H264_LEVEL_IDC_4_0: StdVideoH264LevelIdc = 10;
+pub const STD_VIDEO_H264_LEVEL_IDC_4_1: StdVideoH264LevelIdc = 11;
+pub const STD_VIDEO_H264_LEVEL_IDC_4_2: StdVideoH264LevelIdc = 12;
+pub const STD_VIDEO_H264_LEVEL_IDC_5_0: StdVideoH264LevelIdc = 13;
+pub const STD_VIDEO_H264_LEVEL_IDC_5_1: StdVideoH264LevelIdc = 14;
+pub const STD_VIDEO_H264_LEVEL_IDC_5_2: StdVideoH264LevelIdc = 15;
+pub const STD_VIDEO_H264_LEVEL_IDC_6_0: StdVideoH264LevelIdc = 16;
+pub const STD_VIDEO_H264_LEVEL_IDC_6_1: StdVideoH264LevelIdc = 17;
+pub const STD_VIDEO_H264_LEVEL_IDC_6_2: StdVideoH264LevelIdc = 18;
+pub const STD_VIDEO_H264_LEVEL_IDC_INVALID: StdVideoH264LevelIdc = 2147483647;
+pub const STD_VIDEO_H264_POC_TYPE_0: StdVideoH264PocType = 0;
+pub const STD_VIDEO_H264_POC_TYPE_1: StdVideoH264PocType = 1;
+pub const STD_VIDEO_H264_POC_TYPE_2: StdVideoH264PocType = 2;
+pub const STD_VIDEO_H264_POC_TYPE_INVALID: StdVideoH264PocType = 2147483647;
+pub const STD_VIDEO_H264_ASPECT_RATIO_IDC_UNSPECIFIED: StdVideoH264AspectRatioIdc = 0;
+pub const STD_VIDEO_H264_ASPECT_RATIO_IDC_SQUARE: StdVideoH264AspectRatioIdc = 1;
+pub const STD_VIDEO_H264_ASPECT_RATIO_IDC_12_11: StdVideoH264AspectRatioIdc = 2;
+pub const STD_VIDEO_H264_ASPECT_RATIO_IDC_10_11: StdVideoH264AspectRatioIdc = 3;
+pub const STD_VIDEO_H264_ASPECT_RATIO_IDC_16_11: StdVideoH264AspectRatioIdc = 4;
+pub const STD_VIDEO_H264_ASPECT_RATIO_IDC_40_33: StdVideoH264AspectRatioIdc = 5;
+pub const STD_VIDEO_H264_ASPECT_RATIO_IDC_24_11: StdVideoH264AspectRatioIdc = 6;
+pub const STD_VIDEO_H264_ASPECT_RATIO_IDC_20_11: StdVideoH264AspectRatioIdc = 7;
+pub const STD_VIDEO_H264_ASPECT_RATIO_IDC_32_11: StdVideoH264AspectRatioIdc = 8;
+pub const STD_VIDEO_H264_ASPECT_RATIO_IDC_80_33: StdVideoH264AspectRatioIdc = 9;
+pub const STD_VIDEO_H264_ASPECT_RATIO_IDC_18_11: StdVideoH264AspectRatioIdc = 10;
+pub const STD_VIDEO_H264_ASPECT_RATIO_IDC_15_11: StdVideoH264AspectRatioIdc = 11;
+pub const STD_VIDEO_H264_ASPECT_RATIO_IDC_64_33: StdVideoH264AspectRatioIdc = 12;
+pub const STD_VIDEO_H264_ASPECT_RATIO_IDC_160_99: StdVideoH264AspectRatioIdc = 13;
+pub const STD_VIDEO_H264_ASPECT_RATIO_IDC_4_3: StdVideoH264AspectRatioIdc = 14;
+pub const STD_VIDEO_H264_ASPECT_RATIO_IDC_3_2: StdVideoH264AspectRatioIdc = 15;
+pub const STD_VIDEO_H264_ASPECT_RATIO_IDC_2_1: StdVideoH264AspectRatioIdc = 16;
+pub const STD_VIDEO_H264_ASPECT_RATIO_IDC_EXTENDED_SAR: StdVideoH264AspectRatioIdc = 255;
+pub const STD_VIDEO_H264_ASPECT_RATIO_IDC_INVALID: StdVideoH264AspectRatioIdc = 2147483647;
+pub const STD_VIDEO_H264_WEIGHTED_BIPRED_IDC_DEFAULT: StdVideoH264WeightedBipredIdc = 0;
+pub const STD_VIDEO_H264_WEIGHTED_BIPRED_IDC_EXPLICIT: StdVideoH264WeightedBipredIdc = 1;
+pub const STD_VIDEO_H264_WEIGHTED_BIPRED_IDC_IMPLICIT: StdVideoH264WeightedBipredIdc = 2;
+pub const STD_VIDEO_H264_WEIGHTED_BIPRED_IDC_INVALID: StdVideoH264WeightedBipredIdc = 2147483647;
+pub const STD_VIDEO_H264_MODIFICATION_OF_PIC_NUMS_IDC_SHORT_TERM_SUBTRACT: StdVideoH264ModificationOfPicNumsIdc = 0;
+pub const STD_VIDEO_H264_MODIFICATION_OF_PIC_NUMS_IDC_SHORT_TERM_ADD: StdVideoH264ModificationOfPicNumsIdc = 1;
+pub const STD_VIDEO_H264_MODIFICATION_OF_PIC_NUMS_IDC_LONG_TERM: StdVideoH264ModificationOfPicNumsIdc = 2;
+pub const STD_VIDEO_H264_MODIFICATION_OF_PIC_NUMS_IDC_END: StdVideoH264ModificationOfPicNumsIdc = 3;
+pub const STD_VIDEO_H264_MODIFICATION_OF_PIC_NUMS_IDC_INVALID: StdVideoH264ModificationOfPicNumsIdc = 2147483647;
+pub const STD_VIDEO_H264_MEM_MGMT_CONTROL_OP_END: StdVideoH264MemMgmtControlOp = 0;
+pub const STD_VIDEO_H264_MEM_MGMT_CONTROL_OP_UNMARK_SHORT_TERM: StdVideoH264MemMgmtControlOp = 1;
+pub const STD_VIDEO_H264_MEM_MGMT_CONTROL_OP_UNMARK_LONG_TERM: StdVideoH264MemMgmtControlOp = 2;
+pub const STD_VIDEO_H264_MEM_MGMT_CONTROL_OP_MARK_LONG_TERM: StdVideoH264MemMgmtControlOp = 3;
+pub const STD_VIDEO_H264_MEM_MGMT_CONTROL_OP_SET_MAX_LONG_TERM_INDEX: StdVideoH264MemMgmtControlOp = 4;
+pub const STD_VIDEO_H264_MEM_MGMT_CONTROL_OP_UNMARK_ALL: StdVideoH264MemMgmtControlOp = 5;
+pub const STD_VIDEO_H264_MEM_MGMT_CONTROL_OP_MARK_CURRENT_AS_LONG_TERM: StdVideoH264MemMgmtControlOp = 6;
+pub const STD_VIDEO_H264_MEM_MGMT_CONTROL_OP_INVALID: StdVideoH264MemMgmtControlOp = 2147483647;
+pub const STD_VIDEO_H264_CABAC_INIT_IDC_0: StdVideoH264CabacInitIdc = 0;
+pub const STD_VIDEO_H264_CABAC_INIT_IDC_1: StdVideoH264CabacInitIdc = 1;
+pub const STD_VIDEO_H264_CABAC_INIT_IDC_2: StdVideoH264CabacInitIdc = 2;
+pub const STD_VIDEO_H264_CABAC_INIT_IDC_INVALID: StdVideoH264CabacInitIdc = 2147483647;
+pub const STD_VIDEO_H264_DISABLE_DEBLOCKING_FILTER_IDC_DISABLED: StdVideoH264DisableDeblockingFilterIdc = 0;
+pub const STD_VIDEO_H264_DISABLE_DEBLOCKING_FILTER_IDC_ENABLED: StdVideoH264DisableDeblockingFilterIdc = 1;
+pub const STD_VIDEO_H264_DISABLE_DEBLOCKING_FILTER_IDC_PARTIAL: StdVideoH264DisableDeblockingFilterIdc = 2;
+pub const STD_VIDEO_H264_DISABLE_DEBLOCKING_FILTER_IDC_INVALID: StdVideoH264DisableDeblockingFilterIdc = 2147483647;
+pub const STD_VIDEO_H264_SLICE_TYPE_P: StdVideoH264SliceType = 0;
+pub const STD_VIDEO_H264_SLICE_TYPE_B: StdVideoH264SliceType = 1;
+pub const STD_VIDEO_H264_SLICE_TYPE_I: StdVideoH264SliceType = 2;
+pub const STD_VIDEO_H264_SLICE_TYPE_INVALID: StdVideoH264SliceType = 2147483647;
+pub const STD_VIDEO_H264_PICTURE_TYPE_P: StdVideoH264PictureType = 0;
+pub const STD_VIDEO_H264_PICTURE_TYPE_B: StdVideoH264PictureType = 1;
+pub const STD_VIDEO_H264_PICTURE_TYPE_I: StdVideoH264PictureType = 2;
+pub const STD_VIDEO_H264_PICTURE_TYPE_IDR: StdVideoH264PictureType = 5;
+pub const STD_VIDEO_H264_PICTURE_TYPE_INVALID: StdVideoH264PictureType = 2147483647;
+pub const STD_VIDEO_H264_NON_VCL_NALU_TYPE_SPS: StdVideoH264NonVclNaluType = 0;
+pub const STD_VIDEO_H264_NON_VCL_NALU_TYPE_PPS: StdVideoH264NonVclNaluType = 1;
+pub const STD_VIDEO_H264_NON_VCL_NALU_TYPE_AUD: StdVideoH264NonVclNaluType = 2;
+pub const STD_VIDEO_H264_NON_VCL_NALU_TYPE_PREFIX: StdVideoH264NonVclNaluType = 3;
+pub const STD_VIDEO_H264_NON_VCL_NALU_TYPE_END_OF_SEQUENCE: StdVideoH264NonVclNaluType = 4;
+pub const STD_VIDEO_H264_NON_VCL_NALU_TYPE_END_OF_STREAM: StdVideoH264NonVclNaluType = 5;
+pub const STD_VIDEO_H264_NON_VCL_NALU_TYPE_PRECODED: StdVideoH264NonVclNaluType = 6;
+pub const STD_VIDEO_H264_NON_VCL_NALU_TYPE_INVALID: StdVideoH264NonVclNaluType = 2147483647;
+pub const STD_VIDEO_DECODE_H264_FIELD_ORDER_COUNT_TOP: StdVideoDecodeH264FieldOrderCount = 0;
+pub const STD_VIDEO_DECODE_H264_FIELD_ORDER_COUNT_BOTTOM: StdVideoDecodeH264FieldOrderCount = 1;
+pub const STD_VIDEO_DECODE_H264_FIELD_ORDER_COUNT_INVALID: StdVideoDecodeH264FieldOrderCount = 2147483647;
 
 pub type PFN_vkCreateInstance = unsafe extern "system" fn(pCreateInfo: *const VkInstanceCreateInfo, pAllocator: *const VkAllocationCallbacks, pInstance: *mut VkInstance) -> VkResult;
 pub type PFN_vkDestroyInstance = unsafe extern "system" fn(instance: VkInstance, pAllocator: *const VkAllocationCallbacks);
@@ -4055,6 +4812,19 @@ pub type PFN_vkGetDeviceImageSparseMemoryRequirements = unsafe extern "system" f
 pub type PFN_vkCmdSetRasterizerDiscardEnable = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, rasterizerDiscardEnable: u32);
 pub type PFN_vkCmdSetDepthBiasEnable = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, depthBiasEnable: u32);
 pub type PFN_vkCmdSetPrimitiveRestartEnable = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, primitiveRestartEnable: u32);
+pub type PFN_vkGetPhysicalDeviceVideoCapabilitiesKHR = unsafe extern "system" fn(physicalDevice: VkPhysicalDevice, pVideoProfile: *const VkVideoProfileInfoKHR, pCapabilities: *mut VkVideoCapabilitiesKHR) -> VkResult;
+pub type PFN_vkGetPhysicalDeviceVideoFormatPropertiesKHR = unsafe extern "system" fn(physicalDevice: VkPhysicalDevice, pVideoFormatInfo: *const VkPhysicalDeviceVideoFormatInfoKHR, pVideoFormatPropertyCount: *mut u32, pVideoFormatProperties: *mut VkVideoFormatPropertiesKHR) -> VkResult;
+pub type PFN_vkCreateVideoSessionKHR = unsafe extern "system" fn(device: VkDevice, pCreateInfo: *const VkVideoSessionCreateInfoKHR, pAllocator: *const VkAllocationCallbacks, pVideoSession: *mut VkVideoSessionKHR) -> VkResult;
+pub type PFN_vkDestroyVideoSessionKHR = unsafe extern "system" fn(device: VkDevice, videoSession: VkVideoSessionKHR, pAllocator: *const VkAllocationCallbacks);
+pub type PFN_vkGetVideoSessionMemoryRequirementsKHR = unsafe extern "system" fn(device: VkDevice, videoSession: VkVideoSessionKHR, pMemoryRequirementsCount: *mut u32, pMemoryRequirements: *mut VkVideoSessionMemoryRequirementsKHR) -> VkResult;
+pub type PFN_vkBindVideoSessionMemoryKHR = unsafe extern "system" fn(device: VkDevice, videoSession: VkVideoSessionKHR, bindSessionMemoryInfoCount: u32, pBindSessionMemoryInfos: *const VkBindVideoSessionMemoryInfoKHR) -> VkResult;
+pub type PFN_vkCreateVideoSessionParametersKHR = unsafe extern "system" fn(device: VkDevice, pCreateInfo: *const VkVideoSessionParametersCreateInfoKHR, pAllocator: *const VkAllocationCallbacks, pVideoSessionParameters: *mut VkVideoSessionParametersKHR) -> VkResult;
+pub type PFN_vkUpdateVideoSessionParametersKHR = unsafe extern "system" fn(device: VkDevice, videoSessionParameters: VkVideoSessionParametersKHR, pUpdateInfo: *const VkVideoSessionParametersUpdateInfoKHR) -> VkResult;
+pub type PFN_vkDestroyVideoSessionParametersKHR = unsafe extern "system" fn(device: VkDevice, videoSessionParameters: VkVideoSessionParametersKHR, pAllocator: *const VkAllocationCallbacks);
+pub type PFN_vkCmdBeginVideoCodingKHR = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, pBeginInfo: *const VkVideoBeginCodingInfoKHR);
+pub type PFN_vkCmdEndVideoCodingKHR = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, pEndCodingInfo: *const VkVideoEndCodingInfoKHR);
+pub type PFN_vkCmdControlVideoCodingKHR = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, pCodingControlInfo: *const VkVideoCodingControlInfoKHR);
+pub type PFN_vkCmdDecodeVideoKHR = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, pDecodeInfo: *const VkVideoDecodeInfoKHR);
 
 /// The commands a version or extension (`by`) brings, needed once
 /// `depends` holds as well (vk.xml's expression: `,` is or, `+` is and;
@@ -4139,6 +4909,8 @@ pub const REQUIRES: &[Require] = &[
     Require { by: "VK_KHR_swapchain", depends: "", instance: &[], device: &["vkCreateSwapchainKHR", "vkDestroySwapchainKHR", "vkGetSwapchainImagesKHR", "vkAcquireNextImageKHR", "vkQueuePresentKHR"] },
     Require { by: "VK_KHR_swapchain", depends: "VK_VERSION_1_1", instance: &["vkGetPhysicalDevicePresentRectanglesKHR"], device: &["vkGetDeviceGroupPresentCapabilitiesKHR", "vkGetDeviceGroupSurfacePresentModesKHR", "vkAcquireNextImage2KHR"] },
     Require { by: "VK_KHR_wayland_surface", depends: "", instance: &["vkCreateWaylandSurfaceKHR", "vkGetPhysicalDeviceWaylandPresentationSupportKHR"], device: &[] },
+    Require { by: "VK_KHR_video_queue", depends: "", instance: &["vkGetPhysicalDeviceVideoCapabilitiesKHR", "vkGetPhysicalDeviceVideoFormatPropertiesKHR"], device: &["vkCreateVideoSessionKHR", "vkDestroyVideoSessionKHR", "vkGetVideoSessionMemoryRequirementsKHR", "vkBindVideoSessionMemoryKHR", "vkCreateVideoSessionParametersKHR", "vkUpdateVideoSessionParametersKHR", "vkDestroyVideoSessionParametersKHR", "vkCmdBeginVideoCodingKHR", "vkCmdEndVideoCodingKHR", "vkCmdControlVideoCodingKHR"] },
+    Require { by: "VK_KHR_video_decode_queue", depends: "", instance: &[], device: &["vkCmdDecodeVideoKHR"] },
     Require { by: "VK_EXT_transform_feedback", depends: "", instance: &[], device: &["vkCmdBindTransformFeedbackBuffersEXT", "vkCmdBeginTransformFeedbackEXT", "vkCmdEndTransformFeedbackEXT", "vkCmdBeginQueryIndexedEXT", "vkCmdEndQueryIndexedEXT", "vkCmdDrawIndirectByteCountEXT"] },
     Require { by: "VK_KHR_dynamic_rendering", depends: "", instance: &[], device: &["vkCmdBeginRenderingKHR", "vkCmdEndRenderingKHR"] },
     Require { by: "VK_KHR_get_physical_device_properties2", depends: "", instance: &["vkGetPhysicalDeviceFeatures2KHR", "vkGetPhysicalDeviceProperties2KHR", "vkGetPhysicalDeviceFormatProperties2KHR", "vkGetPhysicalDeviceImageFormatProperties2KHR", "vkGetPhysicalDeviceQueueFamilyProperties2KHR", "vkGetPhysicalDeviceMemoryProperties2KHR", "vkGetPhysicalDeviceSparseImageFormatProperties2KHR"], device: &[] },
@@ -4165,7 +4937,10 @@ pub const EXTENSION_DEPENDS: &[(&str, &str)] = &[
     ("VK_KHR_surface", ""),
     ("VK_KHR_swapchain", "VK_KHR_surface"),
     ("VK_KHR_wayland_surface", "VK_KHR_surface"),
+    ("VK_KHR_video_queue", "(VK_VERSION_1_1+VK_KHR_synchronization2),VK_VERSION_1_3"),
+    ("VK_KHR_video_decode_queue", "VK_KHR_video_queue+(VK_KHR_synchronization2,VK_VERSION_1_3)"),
     ("VK_EXT_transform_feedback", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
+    ("VK_KHR_video_decode_h264", "VK_KHR_video_decode_queue"),
     ("VK_KHR_dynamic_rendering", "((VK_KHR_get_physical_device_properties2,VK_VERSION_1_1)+VK_KHR_depth_stencil_resolve),VK_VERSION_1_2"),
     ("VK_KHR_multiview", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_KHR_get_physical_device_properties2", ""),
@@ -7665,3 +8440,253 @@ const _: () = assert!(size_of::<VkDescriptorPoolInlineUniformBlockCreateInfo>() 
 const _: () = assert!(offset_of!(VkDescriptorPoolInlineUniformBlockCreateInfo, sType) == 0);
 const _: () = assert!(offset_of!(VkDescriptorPoolInlineUniformBlockCreateInfo, pNext) == 8);
 const _: () = assert!(offset_of!(VkDescriptorPoolInlineUniformBlockCreateInfo, maxInlineUniformBlockBindings) == 16);
+const _: () = assert!(size_of::<VkQueueFamilyQueryResultStatusPropertiesKHR>() == 24);
+const _: () = assert!(offset_of!(VkQueueFamilyQueryResultStatusPropertiesKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkQueueFamilyQueryResultStatusPropertiesKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkQueueFamilyQueryResultStatusPropertiesKHR, queryResultStatusSupport) == 16);
+const _: () = assert!(size_of::<VkQueueFamilyVideoPropertiesKHR>() == 24);
+const _: () = assert!(offset_of!(VkQueueFamilyVideoPropertiesKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkQueueFamilyVideoPropertiesKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkQueueFamilyVideoPropertiesKHR, videoCodecOperations) == 16);
+const _: () = assert!(size_of::<VkVideoProfileInfoKHR>() == 32);
+const _: () = assert!(offset_of!(VkVideoProfileInfoKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkVideoProfileInfoKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkVideoProfileInfoKHR, videoCodecOperation) == 16);
+const _: () = assert!(offset_of!(VkVideoProfileInfoKHR, chromaSubsampling) == 20);
+const _: () = assert!(offset_of!(VkVideoProfileInfoKHR, lumaBitDepth) == 24);
+const _: () = assert!(offset_of!(VkVideoProfileInfoKHR, chromaBitDepth) == 28);
+const _: () = assert!(size_of::<VkVideoProfileListInfoKHR>() == 32);
+const _: () = assert!(offset_of!(VkVideoProfileListInfoKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkVideoProfileListInfoKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkVideoProfileListInfoKHR, profileCount) == 16);
+const _: () = assert!(offset_of!(VkVideoProfileListInfoKHR, pProfiles) == 24);
+const _: () = assert!(size_of::<VkVideoCapabilitiesKHR>() == 336);
+const _: () = assert!(offset_of!(VkVideoCapabilitiesKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkVideoCapabilitiesKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkVideoCapabilitiesKHR, flags) == 16);
+const _: () = assert!(offset_of!(VkVideoCapabilitiesKHR, minBitstreamBufferOffsetAlignment) == 24);
+const _: () = assert!(offset_of!(VkVideoCapabilitiesKHR, minBitstreamBufferSizeAlignment) == 32);
+const _: () = assert!(offset_of!(VkVideoCapabilitiesKHR, pictureAccessGranularity) == 40);
+const _: () = assert!(offset_of!(VkVideoCapabilitiesKHR, minCodedExtent) == 48);
+const _: () = assert!(offset_of!(VkVideoCapabilitiesKHR, maxCodedExtent) == 56);
+const _: () = assert!(offset_of!(VkVideoCapabilitiesKHR, maxDpbSlots) == 64);
+const _: () = assert!(offset_of!(VkVideoCapabilitiesKHR, maxActiveReferencePictures) == 68);
+const _: () = assert!(offset_of!(VkVideoCapabilitiesKHR, stdHeaderVersion) == 72);
+const _: () = assert!(size_of::<VkPhysicalDeviceVideoFormatInfoKHR>() == 24);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVideoFormatInfoKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVideoFormatInfoKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkPhysicalDeviceVideoFormatInfoKHR, imageUsage) == 16);
+const _: () = assert!(size_of::<VkVideoFormatPropertiesKHR>() == 56);
+const _: () = assert!(offset_of!(VkVideoFormatPropertiesKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkVideoFormatPropertiesKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkVideoFormatPropertiesKHR, format) == 16);
+const _: () = assert!(offset_of!(VkVideoFormatPropertiesKHR, componentMapping) == 20);
+const _: () = assert!(offset_of!(VkVideoFormatPropertiesKHR, imageCreateFlags) == 36);
+const _: () = assert!(offset_of!(VkVideoFormatPropertiesKHR, imageType) == 40);
+const _: () = assert!(offset_of!(VkVideoFormatPropertiesKHR, imageTiling) == 44);
+const _: () = assert!(offset_of!(VkVideoFormatPropertiesKHR, imageUsageFlags) == 48);
+const _: () = assert!(size_of::<VkVideoPictureResourceInfoKHR>() == 48);
+const _: () = assert!(offset_of!(VkVideoPictureResourceInfoKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkVideoPictureResourceInfoKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkVideoPictureResourceInfoKHR, codedOffset) == 16);
+const _: () = assert!(offset_of!(VkVideoPictureResourceInfoKHR, codedExtent) == 24);
+const _: () = assert!(offset_of!(VkVideoPictureResourceInfoKHR, baseArrayLayer) == 32);
+const _: () = assert!(offset_of!(VkVideoPictureResourceInfoKHR, imageViewBinding) == 40);
+const _: () = assert!(size_of::<VkVideoReferenceSlotInfoKHR>() == 32);
+const _: () = assert!(offset_of!(VkVideoReferenceSlotInfoKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkVideoReferenceSlotInfoKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkVideoReferenceSlotInfoKHR, slotIndex) == 16);
+const _: () = assert!(offset_of!(VkVideoReferenceSlotInfoKHR, pPictureResource) == 24);
+const _: () = assert!(size_of::<VkVideoSessionMemoryRequirementsKHR>() == 48);
+const _: () = assert!(offset_of!(VkVideoSessionMemoryRequirementsKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkVideoSessionMemoryRequirementsKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkVideoSessionMemoryRequirementsKHR, memoryBindIndex) == 16);
+const _: () = assert!(offset_of!(VkVideoSessionMemoryRequirementsKHR, memoryRequirements) == 24);
+const _: () = assert!(size_of::<VkBindVideoSessionMemoryInfoKHR>() == 48);
+const _: () = assert!(offset_of!(VkBindVideoSessionMemoryInfoKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkBindVideoSessionMemoryInfoKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkBindVideoSessionMemoryInfoKHR, memoryBindIndex) == 16);
+const _: () = assert!(offset_of!(VkBindVideoSessionMemoryInfoKHR, memory) == 24);
+const _: () = assert!(offset_of!(VkBindVideoSessionMemoryInfoKHR, memoryOffset) == 32);
+const _: () = assert!(offset_of!(VkBindVideoSessionMemoryInfoKHR, memorySize) == 40);
+const _: () = assert!(size_of::<VkVideoSessionCreateInfoKHR>() == 64);
+const _: () = assert!(offset_of!(VkVideoSessionCreateInfoKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkVideoSessionCreateInfoKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkVideoSessionCreateInfoKHR, queueFamilyIndex) == 16);
+const _: () = assert!(offset_of!(VkVideoSessionCreateInfoKHR, flags) == 20);
+const _: () = assert!(offset_of!(VkVideoSessionCreateInfoKHR, pVideoProfile) == 24);
+const _: () = assert!(offset_of!(VkVideoSessionCreateInfoKHR, pictureFormat) == 32);
+const _: () = assert!(offset_of!(VkVideoSessionCreateInfoKHR, maxCodedExtent) == 36);
+const _: () = assert!(offset_of!(VkVideoSessionCreateInfoKHR, referencePictureFormat) == 44);
+const _: () = assert!(offset_of!(VkVideoSessionCreateInfoKHR, maxDpbSlots) == 48);
+const _: () = assert!(offset_of!(VkVideoSessionCreateInfoKHR, maxActiveReferencePictures) == 52);
+const _: () = assert!(offset_of!(VkVideoSessionCreateInfoKHR, pStdHeaderVersion) == 56);
+const _: () = assert!(size_of::<VkVideoSessionParametersCreateInfoKHR>() == 40);
+const _: () = assert!(offset_of!(VkVideoSessionParametersCreateInfoKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkVideoSessionParametersCreateInfoKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkVideoSessionParametersCreateInfoKHR, flags) == 16);
+const _: () = assert!(offset_of!(VkVideoSessionParametersCreateInfoKHR, videoSessionParametersTemplate) == 24);
+const _: () = assert!(offset_of!(VkVideoSessionParametersCreateInfoKHR, videoSession) == 32);
+const _: () = assert!(size_of::<VkVideoSessionParametersUpdateInfoKHR>() == 24);
+const _: () = assert!(offset_of!(VkVideoSessionParametersUpdateInfoKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkVideoSessionParametersUpdateInfoKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkVideoSessionParametersUpdateInfoKHR, updateSequenceCount) == 16);
+const _: () = assert!(size_of::<VkVideoBeginCodingInfoKHR>() == 56);
+const _: () = assert!(offset_of!(VkVideoBeginCodingInfoKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkVideoBeginCodingInfoKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkVideoBeginCodingInfoKHR, flags) == 16);
+const _: () = assert!(offset_of!(VkVideoBeginCodingInfoKHR, videoSession) == 24);
+const _: () = assert!(offset_of!(VkVideoBeginCodingInfoKHR, videoSessionParameters) == 32);
+const _: () = assert!(offset_of!(VkVideoBeginCodingInfoKHR, referenceSlotCount) == 40);
+const _: () = assert!(offset_of!(VkVideoBeginCodingInfoKHR, pReferenceSlots) == 48);
+const _: () = assert!(size_of::<VkVideoEndCodingInfoKHR>() == 24);
+const _: () = assert!(offset_of!(VkVideoEndCodingInfoKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkVideoEndCodingInfoKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkVideoEndCodingInfoKHR, flags) == 16);
+const _: () = assert!(size_of::<VkVideoCodingControlInfoKHR>() == 24);
+const _: () = assert!(offset_of!(VkVideoCodingControlInfoKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkVideoCodingControlInfoKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkVideoCodingControlInfoKHR, flags) == 16);
+const _: () = assert!(size_of::<VkVideoDecodeCapabilitiesKHR>() == 24);
+const _: () = assert!(offset_of!(VkVideoDecodeCapabilitiesKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkVideoDecodeCapabilitiesKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkVideoDecodeCapabilitiesKHR, flags) == 16);
+const _: () = assert!(size_of::<VkVideoDecodeUsageInfoKHR>() == 24);
+const _: () = assert!(offset_of!(VkVideoDecodeUsageInfoKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkVideoDecodeUsageInfoKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkVideoDecodeUsageInfoKHR, videoUsageHints) == 16);
+const _: () = assert!(size_of::<VkVideoDecodeInfoKHR>() == 120);
+const _: () = assert!(offset_of!(VkVideoDecodeInfoKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkVideoDecodeInfoKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkVideoDecodeInfoKHR, flags) == 16);
+const _: () = assert!(offset_of!(VkVideoDecodeInfoKHR, srcBuffer) == 24);
+const _: () = assert!(offset_of!(VkVideoDecodeInfoKHR, srcBufferOffset) == 32);
+const _: () = assert!(offset_of!(VkVideoDecodeInfoKHR, srcBufferRange) == 40);
+const _: () = assert!(offset_of!(VkVideoDecodeInfoKHR, dstPictureResource) == 48);
+const _: () = assert!(offset_of!(VkVideoDecodeInfoKHR, pSetupReferenceSlot) == 96);
+const _: () = assert!(offset_of!(VkVideoDecodeInfoKHR, referenceSlotCount) == 104);
+const _: () = assert!(offset_of!(VkVideoDecodeInfoKHR, pReferenceSlots) == 112);
+const _: () = assert!(size_of::<VkVideoDecodeH264ProfileInfoKHR>() == 24);
+const _: () = assert!(offset_of!(VkVideoDecodeH264ProfileInfoKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkVideoDecodeH264ProfileInfoKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkVideoDecodeH264ProfileInfoKHR, stdProfileIdc) == 16);
+const _: () = assert!(offset_of!(VkVideoDecodeH264ProfileInfoKHR, pictureLayout) == 20);
+const _: () = assert!(size_of::<VkVideoDecodeH264CapabilitiesKHR>() == 32);
+const _: () = assert!(offset_of!(VkVideoDecodeH264CapabilitiesKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkVideoDecodeH264CapabilitiesKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkVideoDecodeH264CapabilitiesKHR, maxLevelIdc) == 16);
+const _: () = assert!(offset_of!(VkVideoDecodeH264CapabilitiesKHR, fieldOffsetGranularity) == 20);
+const _: () = assert!(size_of::<StdVideoH264SpsFlags>() == 4);
+const _: () = assert!(size_of::<StdVideoH264ScalingLists>() == 484);
+const _: () = assert!(offset_of!(StdVideoH264ScalingLists, scaling_list_present_mask) == 0);
+const _: () = assert!(offset_of!(StdVideoH264ScalingLists, use_default_scaling_matrix_mask) == 2);
+const _: () = assert!(offset_of!(StdVideoH264ScalingLists, ScalingList4x4) == 4);
+const _: () = assert!(offset_of!(StdVideoH264ScalingLists, ScalingList8x8) == 100);
+const _: () = assert!(size_of::<StdVideoH264SpsVuiFlags>() == 4);
+const _: () = assert!(size_of::<StdVideoH264HrdParameters>() == 308);
+const _: () = assert!(offset_of!(StdVideoH264HrdParameters, cpb_cnt_minus1) == 0);
+const _: () = assert!(offset_of!(StdVideoH264HrdParameters, bit_rate_scale) == 1);
+const _: () = assert!(offset_of!(StdVideoH264HrdParameters, cpb_size_scale) == 2);
+const _: () = assert!(offset_of!(StdVideoH264HrdParameters, reserved1) == 3);
+const _: () = assert!(offset_of!(StdVideoH264HrdParameters, bit_rate_value_minus1) == 4);
+const _: () = assert!(offset_of!(StdVideoH264HrdParameters, cpb_size_value_minus1) == 132);
+const _: () = assert!(offset_of!(StdVideoH264HrdParameters, cbr_flag) == 260);
+const _: () = assert!(offset_of!(StdVideoH264HrdParameters, initial_cpb_removal_delay_length_minus1) == 292);
+const _: () = assert!(offset_of!(StdVideoH264HrdParameters, cpb_removal_delay_length_minus1) == 296);
+const _: () = assert!(offset_of!(StdVideoH264HrdParameters, dpb_output_delay_length_minus1) == 300);
+const _: () = assert!(offset_of!(StdVideoH264HrdParameters, time_offset_length) == 304);
+const _: () = assert!(size_of::<StdVideoH264SequenceParameterSetVui>() == 40);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSetVui, flags) == 0);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSetVui, aspect_ratio_idc) == 4);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSetVui, sar_width) == 8);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSetVui, sar_height) == 10);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSetVui, video_format) == 12);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSetVui, colour_primaries) == 13);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSetVui, transfer_characteristics) == 14);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSetVui, matrix_coefficients) == 15);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSetVui, num_units_in_tick) == 16);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSetVui, time_scale) == 20);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSetVui, max_num_reorder_frames) == 24);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSetVui, max_dec_frame_buffering) == 25);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSetVui, chroma_sample_loc_type_top_field) == 26);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSetVui, chroma_sample_loc_type_bottom_field) == 27);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSetVui, reserved1) == 28);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSetVui, pHrdParameters) == 32);
+const _: () = assert!(size_of::<StdVideoH264SequenceParameterSet>() == 88);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSet, flags) == 0);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSet, profile_idc) == 4);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSet, level_idc) == 8);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSet, chroma_format_idc) == 12);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSet, seq_parameter_set_id) == 16);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSet, bit_depth_luma_minus8) == 17);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSet, bit_depth_chroma_minus8) == 18);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSet, log2_max_frame_num_minus4) == 19);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSet, pic_order_cnt_type) == 20);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSet, offset_for_non_ref_pic) == 24);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSet, offset_for_top_to_bottom_field) == 28);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSet, log2_max_pic_order_cnt_lsb_minus4) == 32);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSet, num_ref_frames_in_pic_order_cnt_cycle) == 33);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSet, max_num_ref_frames) == 34);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSet, reserved1) == 35);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSet, pic_width_in_mbs_minus1) == 36);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSet, pic_height_in_map_units_minus1) == 40);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSet, frame_crop_left_offset) == 44);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSet, frame_crop_right_offset) == 48);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSet, frame_crop_top_offset) == 52);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSet, frame_crop_bottom_offset) == 56);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSet, reserved2) == 60);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSet, pOffsetForRefFrame) == 64);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSet, pScalingLists) == 72);
+const _: () = assert!(offset_of!(StdVideoH264SequenceParameterSet, pSequenceParameterSetVui) == 80);
+const _: () = assert!(size_of::<StdVideoH264PpsFlags>() == 4);
+const _: () = assert!(size_of::<StdVideoH264PictureParameterSet>() == 24);
+const _: () = assert!(offset_of!(StdVideoH264PictureParameterSet, flags) == 0);
+const _: () = assert!(offset_of!(StdVideoH264PictureParameterSet, seq_parameter_set_id) == 4);
+const _: () = assert!(offset_of!(StdVideoH264PictureParameterSet, pic_parameter_set_id) == 5);
+const _: () = assert!(offset_of!(StdVideoH264PictureParameterSet, num_ref_idx_l0_default_active_minus1) == 6);
+const _: () = assert!(offset_of!(StdVideoH264PictureParameterSet, num_ref_idx_l1_default_active_minus1) == 7);
+const _: () = assert!(offset_of!(StdVideoH264PictureParameterSet, weighted_bipred_idc) == 8);
+const _: () = assert!(offset_of!(StdVideoH264PictureParameterSet, pic_init_qp_minus26) == 12);
+const _: () = assert!(offset_of!(StdVideoH264PictureParameterSet, pic_init_qs_minus26) == 13);
+const _: () = assert!(offset_of!(StdVideoH264PictureParameterSet, chroma_qp_index_offset) == 14);
+const _: () = assert!(offset_of!(StdVideoH264PictureParameterSet, second_chroma_qp_index_offset) == 15);
+const _: () = assert!(offset_of!(StdVideoH264PictureParameterSet, pScalingLists) == 16);
+const _: () = assert!(size_of::<VkVideoDecodeH264SessionParametersAddInfoKHR>() == 48);
+const _: () = assert!(offset_of!(VkVideoDecodeH264SessionParametersAddInfoKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkVideoDecodeH264SessionParametersAddInfoKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkVideoDecodeH264SessionParametersAddInfoKHR, stdSPSCount) == 16);
+const _: () = assert!(offset_of!(VkVideoDecodeH264SessionParametersAddInfoKHR, pStdSPSs) == 24);
+const _: () = assert!(offset_of!(VkVideoDecodeH264SessionParametersAddInfoKHR, stdPPSCount) == 32);
+const _: () = assert!(offset_of!(VkVideoDecodeH264SessionParametersAddInfoKHR, pStdPPSs) == 40);
+const _: () = assert!(size_of::<VkVideoDecodeH264SessionParametersCreateInfoKHR>() == 32);
+const _: () = assert!(offset_of!(VkVideoDecodeH264SessionParametersCreateInfoKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkVideoDecodeH264SessionParametersCreateInfoKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkVideoDecodeH264SessionParametersCreateInfoKHR, maxStdSPSCount) == 16);
+const _: () = assert!(offset_of!(VkVideoDecodeH264SessionParametersCreateInfoKHR, maxStdPPSCount) == 20);
+const _: () = assert!(offset_of!(VkVideoDecodeH264SessionParametersCreateInfoKHR, pParametersAddInfo) == 24);
+const _: () = assert!(size_of::<StdVideoDecodeH264PictureInfoFlags>() == 4);
+const _: () = assert!(size_of::<StdVideoDecodeH264PictureInfo>() == 20);
+const _: () = assert!(offset_of!(StdVideoDecodeH264PictureInfo, flags) == 0);
+const _: () = assert!(offset_of!(StdVideoDecodeH264PictureInfo, seq_parameter_set_id) == 4);
+const _: () = assert!(offset_of!(StdVideoDecodeH264PictureInfo, pic_parameter_set_id) == 5);
+const _: () = assert!(offset_of!(StdVideoDecodeH264PictureInfo, reserved1) == 6);
+const _: () = assert!(offset_of!(StdVideoDecodeH264PictureInfo, reserved2) == 7);
+const _: () = assert!(offset_of!(StdVideoDecodeH264PictureInfo, frame_num) == 8);
+const _: () = assert!(offset_of!(StdVideoDecodeH264PictureInfo, idr_pic_id) == 10);
+const _: () = assert!(offset_of!(StdVideoDecodeH264PictureInfo, PicOrderCnt) == 12);
+const _: () = assert!(size_of::<VkVideoDecodeH264PictureInfoKHR>() == 40);
+const _: () = assert!(offset_of!(VkVideoDecodeH264PictureInfoKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkVideoDecodeH264PictureInfoKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkVideoDecodeH264PictureInfoKHR, pStdPictureInfo) == 16);
+const _: () = assert!(offset_of!(VkVideoDecodeH264PictureInfoKHR, sliceCount) == 24);
+const _: () = assert!(offset_of!(VkVideoDecodeH264PictureInfoKHR, pSliceOffsets) == 32);
+const _: () = assert!(size_of::<StdVideoDecodeH264ReferenceInfoFlags>() == 4);
+const _: () = assert!(size_of::<StdVideoDecodeH264ReferenceInfo>() == 16);
+const _: () = assert!(offset_of!(StdVideoDecodeH264ReferenceInfo, flags) == 0);
+const _: () = assert!(offset_of!(StdVideoDecodeH264ReferenceInfo, FrameNum) == 4);
+const _: () = assert!(offset_of!(StdVideoDecodeH264ReferenceInfo, reserved) == 6);
+const _: () = assert!(offset_of!(StdVideoDecodeH264ReferenceInfo, PicOrderCnt) == 8);
+const _: () = assert!(size_of::<VkVideoDecodeH264DpbSlotInfoKHR>() == 24);
+const _: () = assert!(offset_of!(VkVideoDecodeH264DpbSlotInfoKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkVideoDecodeH264DpbSlotInfoKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkVideoDecodeH264DpbSlotInfoKHR, pStdReferenceInfo) == 16);
