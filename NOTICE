@@ -4,9 +4,10 @@ the projects below, as tools/*/pin.toml pins them. Those values stay
 under their upstream notices, given here.
 
 
-linux v7.3 (amdgpu)
+linux v7.3 (amdgpu, drm_fourcc.h)
 
 Copyright 2012-2024 Advanced Micro Devices, Inc.
+Copyright 2011 Intel Corporation
 
 Permission is hereby granted, free of charge, to any person obtaining a
 copy of this software and associated documentation files (the "Software"),
@@ -28,7 +29,8 @@ OTHER DEALINGS IN THE SOFTWARE.
 
 soc15_hw_ip.h words its disclaimer "THE COPYRIGHT HOLDER(S) BE LIABLE".
 dcn_4_1_0_offset.h is marked SPDX MIT. dcn_4_1_0_sh_mask.h carries no
-notice; it is the field half of dcn_4_1_0_offset.h.
+notice; it is the field half of dcn_4_1_0_offset.h. drm_fourcc.h is
+marked SPDX MIT.
 
 
 mesa 26.3.1

@@ -2947,6 +2947,28 @@
           ]
         }
       ]
+    },
+    {
+      "output": "vk/src/modifier_defs.rs",
+      "doc": "The drm format modifiers vk lays images out in.",
+      "crate_private": true,
+      "c_structs": [
+        {
+          "header": "include/uapi/drm/drm_fourcc.h",
+          "type": "u64",
+          "defines": [
+            "_DRM_H_",
+            "__u32 uint32_t",
+            "__u64 uint64_t"
+          ],
+          "values": [
+            {
+              "c": "DRM_FORMAT_MOD_LINEAR",
+              "rust": "DRM_FORMAT_MOD_LINEAR"
+            }
+          ]
+        }
+      ]
     }
   ]
 }

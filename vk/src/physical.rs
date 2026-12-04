@@ -13,6 +13,7 @@ use super::format_caps_defs::caps;
 use super::handle::{dispatchable, enumerate, slice};
 use super::instance::{find_in_chain, put_chained as put};
 use super::internal::buffer_copies;
+use super::modifier_defs::DRM_FORMAT_MOD_LINEAR;
 use super::resource::{depth_plane, planes_of};
 use super::state_defs::{
     IMAGE_MAX_ARRAY_LAYERS, IMAGE_MAX_DEPTH, IMAGE_MAX_HEIGHT, IMAGE_MAX_WIDTH, radv_limits,
@@ -1059,7 +1060,7 @@ pub(crate) unsafe extern "system" fn get_format_properties2(
             l.drmFormatModifierCount = listed(l.drmFormatModifierCount, out.is_null());
             if l.drmFormatModifierCount > 0 && !out.is_null() {
                 *out = VkDrmFormatModifierPropertiesEXT {
-                    drmFormatModifier: MOD_LINEAR,
+                    drmFormatModifier: DRM_FORMAT_MOD_LINEAR,
                     drmFormatModifierPlaneCount: planes,
                     drmFormatModifierTilingFeatures: linear,
                 };
@@ -1072,7 +1073,7 @@ pub(crate) unsafe extern "system" fn get_format_properties2(
             l.drmFormatModifierCount = listed(l.drmFormatModifierCount, out.is_null());
             if l.drmFormatModifierCount > 0 && !out.is_null() {
                 *out = VkDrmFormatModifierProperties2EXT {
-                    drmFormatModifier: MOD_LINEAR,
+                    drmFormatModifier: DRM_FORMAT_MOD_LINEAR,
                     drmFormatModifierPlaneCount: planes,
                     drmFormatModifierTilingFeatures: linear as u64,
                 };
@@ -1080,10 +1081,6 @@ pub(crate) unsafe extern "system" fn get_format_properties2(
         }
     }
 }
-
-/// The one drm format modifier: `DRM_FORMAT_MOD_LINEAR`, which is linear
-/// tiling (`drm_fourcc.h`).
-pub(crate) const MOD_LINEAR: u64 = 0;
 
 /// The tiling a requested one means: a drm modifier tiling is linear when
 /// the modifier the chain names (or one of those it lists) is linear, and
@@ -1108,14 +1105,16 @@ pub(crate) unsafe fn tiling_of(
         let explicit = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT;
         if let Some(i) = named(info) {
             (*i.cast::<VkPhysicalDeviceImageDrmFormatModifierInfoEXT>()).drmFormatModifier
-                == MOD_LINEAR
+                == DRM_FORMAT_MOD_LINEAR
         } else if let Some(l) = named(list) {
             let l = &*l.cast::<VkImageDrmFormatModifierListCreateInfoEXT>();
             let n = l.drmFormatModifierCount as usize;
-            n > 0 && core::slice::from_raw_parts(l.pDrmFormatModifiers, n).contains(&MOD_LINEAR)
+            n > 0
+                && core::slice::from_raw_parts(l.pDrmFormatModifiers, n)
+                    .contains(&DRM_FORMAT_MOD_LINEAR)
         } else if let Some(e) = named(explicit) {
             (*e.cast::<VkImageDrmFormatModifierExplicitCreateInfoEXT>()).drmFormatModifier
-                == MOD_LINEAR
+                == DRM_FORMAT_MOD_LINEAR
         } else {
             false
         }

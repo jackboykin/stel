@@ -21,6 +21,8 @@ mod icd;
 mod instance;
 mod internal;
 mod memory;
+#[rustfmt::skip]
+mod modifier_defs;
 mod pass;
 mod physical;
 mod pipeline_cache;

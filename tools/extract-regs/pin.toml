@@ -1,8 +1,9 @@
-# Pinned upstream Linux kernel source used to generate register and firmware tables.
+# Pinned upstream Linux kernel source used to generate register and firmware
+# tables, and the drm format modifiers.
 # The dev shell fetches the directories under `sparse` and names the tree `STEL_LINUX`.
 
 repo = "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git"
 tag = "v7.3"
 commit = "c03c1a14507dfaf8b856c2608f9ac216021fc222"
-sparse = ["drivers/gpu/drm/amd", "include/uapi/linux"]
-hash = "sha256-6WiomAHoDNwCv3TS1wBjgXWt96i1dvYo6NNc89q+7gg="
+sparse = ["drivers/gpu/drm/amd", "include/uapi/drm", "include/uapi/linux"]
+hash = "sha256-Hr6SYnKWNb/RNgWGhQmL9Sn087yNtbAsX/bgFQKQw6g="

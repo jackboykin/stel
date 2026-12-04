@@ -11,7 +11,8 @@ use super::format_caps_defs::caps;
 use super::handle::{drop_handle, handle, new_handle, slice};
 use super::instance::find_in_chain;
 use super::memory::Chunk;
-use super::physical::{MOD_LINEAR, image_format, tiling_of, video_profile};
+use super::modifier_defs::DRM_FORMAT_MOD_LINEAR;
+use super::physical::{image_format, tiling_of, video_profile};
 use super::vk_defs::{
     self, VK_BUFFER_USAGE_VIDEO_DECODE_SRC_BIT_KHR, VK_ERROR_FEATURE_NOT_PRESENT,
     VK_ERROR_FORMAT_NOT_SUPPORTED, VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT,
@@ -489,7 +490,7 @@ pub(crate) unsafe extern "system" fn get_image_drm_format_modifier_properties(
     out: *mut VkImageDrmFormatModifierPropertiesEXT,
 ) -> VkResult {
     // SAFETY: valid out pointer.
-    unsafe { (*out).drmFormatModifier = MOD_LINEAR };
+    unsafe { (*out).drmFormatModifier = DRM_FORMAT_MOD_LINEAR };
     VK_SUCCESS
 }
 

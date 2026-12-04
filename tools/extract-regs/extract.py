@@ -265,7 +265,8 @@ def extract_c_structs(
     `defines` stand in for kernel macros the header expects from elsewhere.
     A header that leans on the rest of the kernel names its `excerpt`: the
     structs and defines the probe takes from its text, in order, instead of
-    including it.
+    including it. A group's `values` are C expressions in the header's own
+    macros, each printed as the constant it names.
     """
     hdr_path = linux_dir / group["header"]
     if not hdr_path.exists():
@@ -312,7 +313,11 @@ def extract_c_structs(
         "int main(void) {",
     ]
 
-    for st in group["structs"]:
+    for v in group.get("values", []):
+        probe_lines.append(
+            f'    printf("VAL {v["rust"]} %llu\\n", (unsigned long long)({v["c"]}));'
+        )
+    for st in group.get("structs", []):
         c_ty = st["c"]
         prefix = st["prefix"]
         if st.get("size", False):
@@ -366,6 +371,8 @@ def extract_c_structs(
         if kind in ("SIZE", "OFF"):
             name, val = parts[1], int(parts[2])
             out_lines.append(f"pub const {name}: {ty} = {val};")
+        elif kind == "VAL":
+            out_lines.append(f"pub const {parts[1]}: {ty} = {fmt_hex(int(parts[2]), ty)};")
         elif kind == "BF":
             name, word, shift, mask = parts[1], int(parts[2]), int(parts[3]), int(parts[4])
             out_lines.append(f"pub const {name}: Field = Field::extracted({shift}, 0x{mask:08x});")

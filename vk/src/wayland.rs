@@ -22,6 +22,8 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use super::modifier_defs::DRM_FORMAT_MOD_LINEAR;
+
 /// `struct wl_message`.
 #[repr(C)]
 struct Message {
@@ -66,9 +68,6 @@ const DESTROY: u32 = 1;
 
 /// The linux-dmabuf version bound: 3 names each modifier a format is taken in.
 const DMABUF_VERSION: u32 = 3;
-
-/// `DRM_FORMAT_MOD_LINEAR` (`drm_fourcc.h`), the one layout shown.
-const MOD_LINEAR: u64 = 0;
 
 /// Request opcodes, in each interface's order in `wayland.xml` and
 /// `linux-dmabuf-v1.xml`.
@@ -314,7 +313,7 @@ struct DmabufListener {
 unsafe extern "C" fn format(_: *mut Vec<u32>, _: Proxy, _: u32) {}
 
 unsafe extern "C" fn modifier(linear: *mut Vec<u32>, _: Proxy, format: u32, hi: u32, lo: u32) {
-    if ((hi as u64) << 32 | lo as u64) == MOD_LINEAR {
+    if ((hi as u64) << 32 | lo as u64) == DRM_FORMAT_MOD_LINEAR {
         // SAFETY: the listener's data, touched only while the queue dispatches.
         unsafe { (*linear).push(format) };
     }
@@ -474,10 +473,10 @@ impl Connection {
                 Arg { u: plane.offset },
                 Arg { u: plane.stride },
                 Arg {
-                    u: (MOD_LINEAR >> 32) as u32,
+                    u: (DRM_FORMAT_MOD_LINEAR >> 32) as u32,
                 },
                 Arg {
-                    u: MOD_LINEAR as u32,
+                    u: DRM_FORMAT_MOD_LINEAR as u32,
                 },
             ];
             lib.send(params, op::PARAMS_ADD, core::ptr::null(), 0, &mut add);
