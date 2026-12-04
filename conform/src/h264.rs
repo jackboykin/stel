@@ -50,7 +50,8 @@ fn takes(stream: &[u8]) -> Result<Option<Taken>, stel_codec::Error> {
         t.interlaced |= !sps.frame_mbs_only_flag;
         t.size.0 = t.size.0.max(sps.pic_width_in_mbs() * 16);
         t.size.1 = t.size.1.max(sps.frame_height_in_mbs() * 16);
-        matches!(sps.profile_idc, 66 | 77 | 100)
+        std_h264::level(sps.level_idc).is_some()
+            && matches!(sps.profile_idc, 66 | 77 | 100)
             && sps.chroma_format_idc == 1
             && sps.bit_depth_luma_minus8 + sps.bit_depth_chroma_minus8 == 0
     })?;
@@ -118,13 +119,14 @@ impl Other for Video {
             (r.slot as u8, info)
         });
         let refs: Vec<_> = refs.collect();
+        let sps = std_h264::sps(&p.sps).ok_or("a level the queue has no name for")?;
         Video::decode(
             self,
             &Decode {
                 slices: &p.slices,
                 offsets: &p.offsets,
                 sets: &Sets {
-                    sps: std_h264::sps(&p.sps),
+                    sps,
                     sps_lists: p.sps.seq_scaling_matrix.as_ref().map(std_h264::lists),
                     pps: std_h264::pps(&p.pps),
                     pps_lists: p.pps.pic_scaling_matrix.as_ref().map(std_h264::lists),

@@ -494,7 +494,7 @@ mod tests {
     fn parameters(seq: &SeqParameterSet, pic: &PicParameterSet) -> Parameters {
         let mut params = Parameters::default();
         let lists = seq.seq_scaling_matrix.as_ref().map(std_h264::lists);
-        params.add_sps(&std_h264::sps(seq), lists.as_ref());
+        params.add_sps(&std_h264::sps(seq).unwrap(), lists.as_ref());
         let lists = pic.pic_scaling_matrix.as_ref().map(std_h264::lists);
         params.add_pps(&std_h264::pps(pic), lists.as_ref());
         params

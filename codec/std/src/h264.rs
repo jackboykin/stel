@@ -11,7 +11,10 @@ const LEVELS: [u8; 19] = [
     10, 11, 12, 13, 20, 21, 22, 30, 31, 32, 40, 41, 42, 50, 51, 52, 60, 61, 62,
 ];
 
+/// Level 1b has no name of its own here, and is said as a Baseline or Main
+/// stream writes it: 1.1.
 pub fn level(level_idc: u8) -> Option<StdVideoH264LevelIdc> {
+    let level_idc = if level_idc == 9 { 11 } else { level_idc };
     let at = LEVELS.iter().position(|&l| l == level_idc)?;
     Some(at as StdVideoH264LevelIdc)
 }
@@ -84,26 +87,29 @@ pub fn matrix(l: &StdVideoH264ScalingLists) -> ScalingMatrix {
     }
 }
 
-/// Its scaling lists are [`lists`] of the sequence's matrix, for the one who
-/// hands the set on to point it at.
-pub fn sps(s: &SeqParameterSet) -> StdVideoH264SequenceParameterSet {
-    let (poc, lsb, always_zero, non_ref, top_to_bottom) = match &s.pic_order_cnt_type {
+/// None for a level the Std structures have no name for. The offsets of a
+/// type 1 order count are pointed at where `s` holds them, so the set is read
+/// only while `s` stands. Its scaling lists are [`lists`] of the sequence's
+/// matrix, for the one who hands the set on to point it at.
+pub fn sps(s: &SeqParameterSet) -> Option<StdVideoH264SequenceParameterSet> {
+    let (poc, lsb, always_zero, non_ref, top_to_bottom, cycle) = match &s.pic_order_cnt_type {
         PicOrderCntType::Type0 {
             log2_max_pic_order_cnt_lsb_minus4,
-        } => (0, *log2_max_pic_order_cnt_lsb_minus4, false, 0, 0),
+        } => (0, *log2_max_pic_order_cnt_lsb_minus4, false, 0, 0, &[][..]),
         PicOrderCntType::Type1 {
             delta_pic_order_always_zero_flag,
             offset_for_non_ref_pic,
             offset_for_top_to_bottom_field,
-            ..
+            offset_for_ref_frame,
         } => (
             1,
             0,
             *delta_pic_order_always_zero_flag,
             *offset_for_non_ref_pic,
             *offset_for_top_to_bottom_field,
+            &offset_for_ref_frame[..],
         ),
-        PicOrderCntType::Type2 => (2, 0, false, 0, 0),
+        PicOrderCntType::Type2 => (2, 0, false, 0, 0, &[][..]),
     };
     let crop = s.frame_cropping;
     let flags = [
@@ -118,14 +124,14 @@ pub fn sps(s: &SeqParameterSet) -> StdVideoH264SequenceParameterSet {
         (14, s.seq_scaling_matrix.is_some()),
     ];
     let constraints = bits(&s.constraint_set_flags);
-    StdVideoH264SequenceParameterSet {
+    Some(StdVideoH264SequenceParameterSet {
         flags: StdVideoH264SpsFlags {
             bits0: flags
                 .iter()
                 .fold(constraints, |b, &(n, on)| b | u32::from(on) << n),
         },
         profile_idc: s.profile_idc.into(),
-        level_idc: level(s.level_idc).unwrap_or(0),
+        level_idc: level(s.level_idc)?,
         chroma_format_idc: s.chroma_format_idc.into(),
         seq_parameter_set_id: s.seq_parameter_set_id,
         bit_depth_luma_minus8: s.bit_depth_luma_minus8,
@@ -135,7 +141,7 @@ pub fn sps(s: &SeqParameterSet) -> StdVideoH264SequenceParameterSet {
         offset_for_non_ref_pic: non_ref,
         offset_for_top_to_bottom_field: top_to_bottom,
         log2_max_pic_order_cnt_lsb_minus4: lsb,
-        num_ref_frames_in_pic_order_cnt_cycle: 0,
+        num_ref_frames_in_pic_order_cnt_cycle: cycle.len() as u8,
         max_num_ref_frames: s.max_num_ref_frames as u8,
         reserved1: 0,
         pic_width_in_mbs_minus1: s.pic_width_in_mbs_minus1,
@@ -145,10 +151,14 @@ pub fn sps(s: &SeqParameterSet) -> StdVideoH264SequenceParameterSet {
         frame_crop_top_offset: crop.map_or(0, |c| c.frame_crop_top_offset),
         frame_crop_bottom_offset: crop.map_or(0, |c| c.frame_crop_bottom_offset),
         reserved2: 0,
-        pOffsetForRefFrame: core::ptr::null(),
+        pOffsetForRefFrame: if cycle.is_empty() {
+            core::ptr::null()
+        } else {
+            cycle.as_ptr()
+        },
         pScalingLists: core::ptr::null(),
         pSequenceParameterSetVui: core::ptr::null(),
-    }
+    })
 }
 
 /// Its scaling lists are [`lists`] of the picture's matrix, as with [`sps`].
