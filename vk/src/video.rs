@@ -93,7 +93,8 @@ pub const PACKAGE_WORDS: usize =
 
 pub type Package = [u32; PACKAGE_WORDS];
 
-pub fn create(session: &Session, at: &Buffers, message: &mut [u8]) -> Package {
+/// `at` is where the block will find `message`.
+pub fn create(session: &Session, context: u64, at: u64, message: &mut [u8]) -> Package {
     message[..vcn::HEADER_BYTES + vcn::CREATE_BYTES].fill(0);
     header(
         message,
@@ -118,7 +119,7 @@ pub fn create(session: &Session, at: &Buffers, message: &mut [u8]) -> Package {
     );
     put(message, c, vcn::CREATE_WIDTH_IN_SAMPLES, session.width);
     put(message, c, vcn::CREATE_HEIGHT_IN_SAMPLES, session.height);
-    package(&[(SESSION, at.context), (MESSAGE, at.message)])
+    package(&[(SESSION, context), (MESSAGE, at)])
 }
 
 fn decode(

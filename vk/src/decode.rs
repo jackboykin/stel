@@ -376,15 +376,7 @@ pub(crate) fn reset(
     let context = s
         .memory
         .ok_or("a session reset before its memory is bound")?;
-    let at = Buffers {
-        context,
-        message: va,
-        bitstream: 0,
-        bitstream_bytes: 0,
-        target: 0,
-        setup: 0,
-    };
-    Ok(video::create(&s.card, &at, message))
+    Ok(video::create(&s.card, context, va, message))
 }
 
 fn references(slots: &[Slot]) -> Vec<Reference> {

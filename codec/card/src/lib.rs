@@ -202,7 +202,7 @@ fn decode_stream(
     };
     let mut message = vec![0; video::MESSAGE_BYTES];
     room.write(room.mem.va, &vec![0; session.context_bytes() as usize])?;
-    let package = video::create(session, &at, &mut message);
+    let package = video::create(session, at.context, at.message, &mut message);
     submit(card, queue, room, &message, &package, "create")?;
 
     let mut pictures = Pictures::new();
