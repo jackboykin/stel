@@ -3,12 +3,18 @@
 //!
 //! ```text
 //! stel-conform --icd LIB [--jobs N] [--seeds N] [--only PREFIX] [--timeout S] [--out DIR]
+//!              [--streams DIR]
 //! stel-conform --icd LIB --case NAME       one case, its whole failure said
 //! ```
+//!
+//! `--streams` names a directory of H.264 streams (`*.h264`), which the
+//! `h264` family decodes, a case a stream in the order of their names.
+//! Without it the family has no cases.
 
 mod bc;
 mod buffer;
 mod clear;
+mod h264;
 mod image;
 mod seed;
 mod sync;
@@ -16,8 +22,9 @@ mod vk;
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
 use std::process::{Child, Command, ExitCode, Stdio};
-use std::sync::mpsc;
+use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use vk::Gpu;
@@ -30,7 +37,7 @@ pub(crate) enum Verdict {
 
 type Family = fn(&mut Gpu, u64) -> Result<Verdict, String>;
 
-const FAMILIES: [(&str, Family); 8] = [
+const FAMILIES: [(&str, Family); 9] = [
     ("buffer", buffer::case),
     ("image", image::case),
     ("depth", image::depth),
@@ -39,7 +46,34 @@ const FAMILIES: [(&str, Family); 8] = [
     ("clear_depth", clear::depth),
     ("bc", bc::case),
     ("sync", sync::case),
+    ("h264", h264::case),
 ];
+
+static STREAMS: OnceLock<Vec<PathBuf>> = OnceLock::new();
+
+pub(crate) fn stream(n: u64) -> Option<(String, Result<Vec<u8>, String>)> {
+    let path = STREAMS.get()?.get(usize::try_from(n).ok()?)?;
+    let name = path.file_stem()?.to_string_lossy().into_owned();
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()));
+    Some((name, bytes))
+}
+
+fn streams(dir: &str) -> Result<Vec<PathBuf>, String> {
+    let entries = std::fs::read_dir(dir).map_err(|e| format!("--streams {dir}: {e}"))?;
+    let mut all: Vec<PathBuf> = entries
+        .filter_map(|e| Some(e.ok()?.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "h264"))
+        .collect();
+    all.sort();
+    Ok(all)
+}
+
+fn seeds(family: &str, o: &Options) -> u64 {
+    match family {
+        "h264" => STREAMS.get().map_or(0, Vec::len) as u64,
+        _ => o.seeds,
+    }
+}
 
 struct Options {
     icd: String,
@@ -50,6 +84,7 @@ struct Options {
     out: String,
     case: Option<String>,
     worker: Option<(usize, usize, usize)>,
+    streams: Option<String>,
 }
 
 fn main() -> ExitCode {
@@ -73,6 +108,7 @@ fn options() -> Result<Options, String> {
         out: "target/conform".into(),
         case: None,
         worker: None,
+        streams: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -89,6 +125,13 @@ fn options() -> Result<Options, String> {
             "--timeout" => o.timeout = Duration::from_secs(number(value()?)?),
             "--out" => o.out = value()?,
             "--case" => o.case = Some(value()?),
+            "--streams" => {
+                let dir = value()?;
+                STREAMS
+                    .set(streams(&dir)?)
+                    .map_err(|_| "--streams is given once")?;
+                o.streams = Some(dir);
+            }
             "--worker" => {
                 let v = value()?;
                 let n: Vec<usize> = v.split('/').filter_map(|x| x.parse().ok()).collect();
@@ -109,7 +152,7 @@ fn options() -> Result<Options, String> {
 fn cases(o: &Options) -> Vec<String> {
     let all = FAMILIES
         .iter()
-        .flat_map(|(f, _)| (0..o.seeds).map(move |s| format!("{f}.{s}")));
+        .flat_map(|(f, _)| (0..seeds(f, o)).map(move |s| format!("{f}.{s}")));
     all.filter(|n| n.starts_with(&o.only)).collect()
 }
 
@@ -205,6 +248,7 @@ fn spawn(
             &o.only,
         ])
         .args(["--worker", &format!("{shard}/{}/{from}", o.jobs)])
+        .args(o.streams.iter().flat_map(|d| ["--streams", d.as_str()]))
         .stdout(Stdio::piped())
         .stderr(log)
         .spawn()
