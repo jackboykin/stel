@@ -10,7 +10,7 @@ use stel_core::vm::VA_WINDOW_BYTES;
 
 use super::format::{Format, format};
 use super::format_caps_defs::caps;
-use super::handle::{dispatchable, enumerate, slice};
+use super::handle::{dispatchable, enumerate, enumerate_into, slice};
 use super::instance::{find_in_chain, put_chained as put};
 use super::internal::buffer_copies;
 use super::modifier_defs::{AMD_FMT_MOD_GFX12_64K_2D, DRM_FORMAT_MOD_LINEAR};
@@ -44,7 +44,7 @@ use super::vk_defs::{
     VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_USAGE_TRANSFER_DST_BIT,
     VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT,
     VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR, VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR,
-    VK_INCOMPLETE, VK_MEMORY_HEAP_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+    VK_MEMORY_HEAP_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
     VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
     VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU, VK_POINT_CLIPPING_BEHAVIOR_ALL_CLIP_PLANES,
     VK_QUEUE_COMPUTE_BIT, VK_QUEUE_GRAPHICS_BIT, VK_QUEUE_TRANSFER_BIT,
@@ -640,7 +640,12 @@ pub(crate) const GRAPHICS_FAMILY: u32 = 0;
 /// Not transfer: ffmpeg would take it for its transfer family.
 pub(crate) const VIDEO_FAMILY: u32 = 1;
 
-fn queue_families() -> Vec<(VkQueueFamilyProperties, VkVideoCodecOperationFlagsKHR)> {
+/// Each family by its index, with the video codecs it decodes, and how
+/// many of them are shown.
+fn queue_families() -> (
+    [(VkQueueFamilyProperties, VkVideoCodecOperationFlagsKHR); 2],
+    usize,
+) {
     let family = |flags, timestamp_bits| VkQueueFamilyProperties {
         queueFlags: flags,
         queueCount: 1,
@@ -656,11 +661,8 @@ fn queue_families() -> Vec<(VkQueueFamilyProperties, VkVideoCodecOperationFlagsK
         family(VK_QUEUE_VIDEO_DECODE_BIT_KHR, 0),
         VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR,
     );
-    let shown = advert::shown(advert::VIDEO).then_some(video);
-    [(family(graphics, 64), 0)]
-        .into_iter()
-        .chain(shown)
-        .collect()
+    let shown = advert::shown(advert::VIDEO);
+    ([(family(graphics, 64), 0), video], 1 + shown as usize)
 }
 
 pub(crate) unsafe extern "system" fn get_queue_family_properties(
@@ -668,9 +670,9 @@ pub(crate) unsafe extern "system" fn get_queue_family_properties(
     count: *mut u32,
     out: *mut VkQueueFamilyProperties,
 ) {
-    let families: Vec<_> = queue_families().into_iter().map(|f| f.0).collect();
+    let (families, n) = queue_families();
     // SAFETY: two-call buffers.
-    unsafe { enumerate(&families, count, out) };
+    unsafe { enumerate_into(n, count, out, |i, to| *to = families[i].0) };
 }
 
 pub(crate) unsafe extern "system" fn get_queue_family_properties2(
@@ -678,27 +680,22 @@ pub(crate) unsafe extern "system" fn get_queue_family_properties2(
     count: *mut u32,
     out: *mut VkQueueFamilyProperties2,
 ) {
-    let families = queue_families();
+    let (families, n) = queue_families();
     // SAFETY: two-call buffers; the caller fills each sType and pNext.
     unsafe {
-        if out.is_null() {
-            *count = families.len() as u32;
-            return;
-        }
-        *count = (*count).min(families.len() as u32);
-        for (i, &(family, operations)) in families.iter().take(*count as usize).enumerate() {
-            let out = &mut *out.add(i);
-            out.queueFamilyProperties = family;
+        enumerate_into(n, count, out, |i, to| {
+            let (family, operations) = families[i];
+            to.queueFamilyProperties = family;
             let ty = VK_STRUCTURE_TYPE_QUEUE_FAMILY_VIDEO_PROPERTIES_KHR;
-            if let Some(v) = find_in_chain(out.pNext, ty) {
+            if let Some(v) = find_in_chain(to.pNext, ty) {
                 (*v.cast::<VkQueueFamilyVideoPropertiesKHR>()).videoCodecOperations = operations;
             }
             let ty = VK_STRUCTURE_TYPE_QUEUE_FAMILY_QUERY_RESULT_STATUS_PROPERTIES_KHR;
-            if let Some(q) = find_in_chain(out.pNext, ty) {
+            if let Some(q) = find_in_chain(to.pNext, ty) {
                 (*q.cast::<VkQueueFamilyQueryResultStatusPropertiesKHR>())
                     .queryResultStatusSupport = 0;
             }
-        }
+        });
     }
 }
 
@@ -1299,13 +1296,8 @@ pub(crate) unsafe extern "system" fn get_video_format_properties(
         if tilings.is_empty() {
             return VK_ERROR_FORMAT_NOT_SUPPORTED;
         }
-        if out.is_null() {
-            *count = tilings.len() as u32;
-            return VK_SUCCESS;
-        }
-        let n = (*count as usize).min(tilings.len());
-        for (i, &(tiling, offered)) in tilings.iter().take(n).enumerate() {
-            let p = &mut *out.add(i);
+        enumerate_into(tilings.len(), count, out, |i, p| {
+            let (tiling, offered) = tilings[i];
             p.format = nv12;
             p.componentMapping = VkComponentMapping {
                 r: VK_COMPONENT_SWIZZLE_IDENTITY,
@@ -1319,13 +1311,7 @@ pub(crate) unsafe extern "system" fn get_video_format_properties(
             p.imageType = VK_IMAGE_TYPE_2D;
             p.imageTiling = tiling;
             p.imageUsageFlags = offered;
-        }
-        *count = n as u32;
-        if n < tilings.len() {
-            VK_INCOMPLETE
-        } else {
-            VK_SUCCESS
-        }
+        })
     }
 }
 
@@ -1355,20 +1341,12 @@ pub(crate) unsafe extern "system" fn enumerate_physical_device_groups(
         let mut dev = core::ptr::null_mut();
         let mut one = 1;
         super::instance::enumerate_physical_devices(i, &mut one, &mut dev);
-        if out.is_null() {
-            *count = 1;
-            return VK_SUCCESS;
-        }
-        if *count == 0 {
-            return VK_INCOMPLETE;
-        }
-        let g = &mut *out;
-        g.physicalDeviceCount = 1;
-        g.physicalDevices[0] = dev;
-        g.subsetAllocation = 0;
-        *count = 1;
+        enumerate_into(1, count, out, |_, g| {
+            g.physicalDeviceCount = 1;
+            g.physicalDevices[0] = dev;
+            g.subsetAllocation = 0;
+        })
     }
-    VK_SUCCESS
 }
 
 /// The handle types memory crosses a process as: a dma-buf fd either way,

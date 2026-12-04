@@ -8,7 +8,7 @@ use stel_core::gc::v12_0_surface::{Dim, Layout, Surface, Tiling, layout};
 use super::decode::{self, Parameters, VideoSession};
 use super::format::{Format, format};
 use super::format_caps_defs::caps;
-use super::handle::{drop_handle, handle, new_handle, slice};
+use super::handle::{drop_handle, enumerate_into, handle, new_handle, slice};
 use super::instance::find_in_chain;
 use super::memory::Chunk;
 use super::physical::{image_format, listed_planes, modifier, tiling_of, video_profile};
@@ -20,7 +20,7 @@ use super::vk_defs::{
     VK_FORMAT_S8_UINT, VK_IMAGE_ASPECT_MEMORY_PLANE_1_BIT_EXT,
     VK_IMAGE_ASPECT_MEMORY_PLANE_2_BIT_EXT, VK_IMAGE_ASPECT_PLANE_1_BIT,
     VK_IMAGE_ASPECT_PLANE_2_BIT, VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_TILING_LINEAR,
-    VK_IMAGE_TYPE_1D, VK_IMAGE_TYPE_2D, VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR, VK_INCOMPLETE,
+    VK_IMAGE_TYPE_1D, VK_IMAGE_TYPE_2D, VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR,
     VK_STRUCTURE_TYPE_BIND_IMAGE_MEMORY_SWAPCHAIN_INFO_KHR,
     VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
     VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS,
@@ -776,23 +776,16 @@ pub(crate) unsafe extern "system" fn get_video_session_memory_requirements(
 ) -> VkResult {
     // SAFETY: this driver's session; valid count and out pointers.
     unsafe {
-        if out.is_null() {
-            *count = 1;
-            return VK_SUCCESS;
-        }
-        if *count == 0 {
-            return VK_INCOMPLETE;
-        }
         let session = handle::<VideoSession>(s);
-        (*out).memoryBindIndex = 0;
-        (*out).memoryRequirements = VkMemoryRequirements {
-            size: session.bytes(),
-            alignment: decode::MEMORY_ALIGN,
-            memoryTypeBits: 1,
-        };
-        *count = 1;
+        enumerate_into(1, count, out, |_, to| {
+            to.memoryBindIndex = 0;
+            to.memoryRequirements = VkMemoryRequirements {
+                size: session.bytes(),
+                alignment: decode::MEMORY_ALIGN,
+                memoryTypeBits: 1,
+            };
+        })
     }
-    VK_SUCCESS
 }
 
 pub(crate) unsafe extern "system" fn bind_video_session_memory(

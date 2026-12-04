@@ -78,20 +78,34 @@ pub(crate) unsafe fn drop_handle<T>(h: u64) -> Option<T> {
 /// # Safety
 /// `count` is valid; `out`, when not null, holds `*count` items.
 pub(crate) unsafe fn enumerate<T: Copy>(items: &[T], count: *mut u32, out: *mut T) -> i32 {
+    // SAFETY: per the contract above.
+    unsafe { enumerate_into(items.len(), count, out, |i, to| *to = items[i]) }
+}
+
+/// A two-call enumeration of `n` items that `fill` writes into the
+/// caller's own, by index: structures the caller has headed keep their
+/// `sType` and `pNext`.
+///
+/// # Safety
+/// As `enumerate`.
+pub(crate) unsafe fn enumerate_into<T>(
+    n: usize,
+    count: *mut u32,
+    out: *mut T,
+    mut fill: impl FnMut(usize, &mut T),
+) -> i32 {
     use super::vk_defs::{VK_INCOMPLETE, VK_SUCCESS};
     // SAFETY: per the contract above.
     unsafe {
         if out.is_null() {
-            *count = items.len() as u32;
+            *count = n as u32;
             return VK_SUCCESS;
         }
-        let n = (*count as usize).min(items.len());
-        core::ptr::copy_nonoverlapping(items.as_ptr(), out, n);
-        *count = n as u32;
-        if n < items.len() {
-            VK_INCOMPLETE
-        } else {
-            VK_SUCCESS
+        let held = (*count as usize).min(n);
+        for i in 0..held {
+            fill(i, &mut *out.add(i));
         }
+        *count = held as u32;
+        if held < n { VK_INCOMPLETE } else { VK_SUCCESS }
     }
 }
