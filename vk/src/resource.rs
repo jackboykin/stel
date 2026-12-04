@@ -11,7 +11,7 @@ use super::format_caps_defs::caps;
 use super::handle::{drop_handle, handle, new_handle, slice};
 use super::instance::find_in_chain;
 use super::memory::Chunk;
-use super::physical::{image_format, modifier, tiling_of, video_profile};
+use super::physical::{image_format, listed_planes, modifier, tiling_of, video_profile};
 use super::vk_defs::{
     self, VK_BUFFER_USAGE_VIDEO_DECODE_SRC_BIT_KHR, VK_ERROR_FEATURE_NOT_PRESENT,
     VK_ERROR_FORMAT_NOT_SUPPORTED, VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT,
@@ -40,7 +40,7 @@ use super::vk_defs::{
     VkVideoDecodeH264SessionParametersAddInfoKHR, VkVideoDecodeH264SessionParametersCreateInfoKHR,
     VkVideoSessionCreateInfoKHR, VkVideoSessionKHR, VkVideoSessionMemoryRequirementsKHR,
     VkVideoSessionParametersCreateInfoKHR, VkVideoSessionParametersKHR,
-    VkVideoSessionParametersUpdateInfoKHR, format_desc,
+    VkVideoSessionParametersUpdateInfoKHR,
 };
 
 pub(crate) struct Buffer {
@@ -327,14 +327,14 @@ pub(crate) unsafe extern "system" fn create_image(
 /// A format's planes: each one's format, and what divides the image's
 /// extent into its own.
 pub(crate) fn planes_of(f: VkFormat) -> Option<Vec<(VkFormat, Format, [u32; 2])>> {
-    if let Some(d) = format_desc(f).filter(|d| !d.planes.is_empty()) {
+    if let Some(planes) = listed_planes(f) {
         let plane = |p: &vk_defs::Plane| {
             let pf = format(p.compatible)?;
             let built = image_format(p.compatible, &pf) && !pf.depth_stencil;
             let divisors = [p.width_divisor, p.height_divisor].map(u32::from);
             built.then_some((p.compatible, pf, divisors))
         };
-        return d.planes.iter().map(plane).collect();
+        return planes.iter().map(plane).collect();
     }
     let whole = format(f).filter(|d| image_format(f, d))?;
     if !whole.depth_stencil {

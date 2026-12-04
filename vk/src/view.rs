@@ -20,7 +20,7 @@ use super::format::{Format, format};
 use super::handle::{dispatchable, drop_handle, handle, new_handle};
 use super::instance::find_in_chain;
 use super::memory::{Chunk, write_words};
-use super::physical::{color_encoding, multi_planar};
+use super::physical::{color_encoding, listed_planes};
 use super::resource::{Buffer, Image};
 use super::vk_defs::{
     VK_BORDER_COLOR_FLOAT_CUSTOM_EXT, VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK,
@@ -169,7 +169,7 @@ pub(crate) fn image_view(
     let range = &info.subresourceRange;
     // A view of a whole multi-planar image names its picture for the video
     // block. Nothing samples it, which would need a sampler conversion.
-    if multi_planar(info.format) {
+    if listed_planes(info.format).is_some() {
         return Ok(ImageView {
             image: info.image,
             vk_format: info.format,

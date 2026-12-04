@@ -767,8 +767,10 @@ const PLANAR_BUILT: VkFormatFeatureFlags = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT
     | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT
     | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
 
-pub(crate) fn multi_planar(f: VkFormat) -> bool {
-    stel_vk_defs::format_desc(f).is_some_and(|d| !d.planes.is_empty())
+/// A multi-planar format's planes, as vk.xml lists them.
+pub(crate) fn listed_planes(f: VkFormat) -> Option<&'static [stel_vk_defs::Plane]> {
+    let planes = stel_vk_defs::format_desc(f)?.planes;
+    (!planes.is_empty()).then_some(planes)
 }
 
 fn features_in(p: &VkFormatProperties, tiling: VkImageTiling) -> VkFormatFeatureFlags {
@@ -790,7 +792,7 @@ fn vk_tiling(t: Tiling) -> VkImageTiling {
 /// images to the formats `create_image` makes. A multi-planar format has
 /// of `PLANAR_BUILT` what each of its planes' formats has.
 pub(crate) fn format_features(f: VkFormat) -> VkFormatProperties {
-    if multi_planar(f) {
+    if listed_planes(f).is_some() {
         let planes = planes_of(f).unwrap_or_default();
         let planes: Vec<_> = planes.iter().map(|&(p, ..)| format_features(p)).collect();
         let every = |tiling| {
@@ -953,7 +955,7 @@ pub(crate) fn image_format_properties(
 ) -> Option<VkImageFormatProperties> {
     let of_tiling = |f| features_in(&format_features(f), tiling);
     let features = of_tiling(format);
-    let planar = multi_planar(format);
+    let planar = listed_planes(format).is_some();
     let viewed = match planar && flags & VK_IMAGE_CREATE_EXTENDED_USAGE_BIT != 0 {
         true => planes_of(format)
             .unwrap_or_default()
