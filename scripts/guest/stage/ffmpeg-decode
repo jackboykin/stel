@@ -1,0 +1,29 @@
+# STEL_FFMPEG: nix build nixpkgs#ffmpeg-headless, given through GUEST_ENV.
+# STEL_H264_VECTORS: nix build .#h264-vectors, given through GUEST_ENV.
+# Six streams differ by ffmpeg's doing: MR2-5_Tandberg (a reference's order
+# count from before an mmco 5), CVFC1 (no crop on download) and FM1_FT
+# (slice groups).
+with-stel sh -c '
+  ffmpeg=${STEL_FFMPEG:?no STEL_FFMPEG in GUEST_ENV}/bin/ffmpeg
+  vectors=${STEL_H264_VECTORS:?no STEL_H264_VECTORS in GUEST_ENV}
+  export VK_DRIVER_FILES=/etc/stel_icd.json STEL_UNPROVEN=1
+  same=0 differ=0 refused=0
+  for s in "$vectors"/*.h264; do
+    n=$(basename "$s" .h264)
+    "$ffmpeg" -v error -i "$s" -pix_fmt nv12 -f framemd5 - 2>/dev/null |
+      grep -v "^#" | cut -d, -f6 > /tmp/cpu
+    if ! "$ffmpeg" -v error -init_hw_device vulkan=vk -hwaccel vulkan -hwaccel_device vk \
+      -hwaccel_output_format vulkan -i "$s" -vf hwdownload,format=nv12 \
+      -f framemd5 - 2>/tmp/err | grep -v "^#" | cut -d, -f6 > /tmp/card ||
+      [ ! -s /tmp/card ]; then
+      refused=$((refused + 1))
+      echo "$n: refused: $(head -c 300 /tmp/err | tr "\n" " ")" >> /out/ffmpeg.txt
+    elif cmp -s /tmp/cpu /tmp/card; then
+      same=$((same + 1))
+      echo "$n: same, $(wc -l < /tmp/card) frames" >> /out/ffmpeg.txt
+    else
+      differ=$((differ + 1))
+      echo "$n: differs, $(wc -l < /tmp/cpu) frames on the cpu, $(wc -l < /tmp/card) on the card, first at $(diff /tmp/cpu /tmp/card | head -1)" >> /out/ffmpeg.txt
+    fi
+  done
+  echo "ffmpeg: same $same, differ $differ, refused $refused"'
