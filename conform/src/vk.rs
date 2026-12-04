@@ -868,9 +868,15 @@ impl Gpu {
         }
     }
 
-    pub(crate) fn layout(&self, i: Image, level: u32, layer: u32) -> VkSubresourceLayout {
+    pub(crate) fn layout(
+        &self,
+        i: Image,
+        aspect: VkImageAspectFlags,
+        level: u32,
+        layer: u32,
+    ) -> VkSubresourceLayout {
         let sub = VkImageSubresource {
-            aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
+            aspectMask: aspect,
             mipLevel: level,
             arrayLayer: layer,
         };

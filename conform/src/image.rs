@@ -1,9 +1,10 @@
 use stel_vk_defs::{
     ComponentName, FORMATS, FormatDesc, NumericFormat, VK_IMAGE_ASPECT_COLOR_BIT,
-    VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_TILING_LINEAR,
+    VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_PLANE_0_BIT, VK_IMAGE_ASPECT_PLANE_1_BIT,
+    VK_IMAGE_ASPECT_PLANE_2_BIT, VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_TILING_LINEAR,
     VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_TYPE_1D, VK_IMAGE_TYPE_2D, VK_IMAGE_TYPE_3D,
-    VkBufferImageCopy, VkExtent3D, VkImageAspectFlags, VkImageCopy, VkImageSubresourceLayers,
-    VkImageType, VkOffset3D, format_desc,
+    VkBufferImageCopy, VkExtent3D, VkFormat, VkImageAspectFlags, VkImageCopy,
+    VkImageSubresourceLayers, VkImageType, VkOffset3D, format_desc,
 };
 
 use crate::Verdict;
@@ -42,26 +43,56 @@ pub(crate) fn block_of(d: &ImageDesc) -> [u32; 3] {
 }
 
 /// A plane of an image as copies see it: its aspect, the bytes an element
-/// (a texel, or a compressed format's block) takes in a buffer, and
-/// whether those are a float in [0, 1].
+/// (a texel, or a compressed format's block) takes in a buffer, whether
+/// those are a float in [0, 1], and the format and the divisors of the
+/// image's extent it is addressed in (a multi-planar format's plane its
+/// own, any other the image's).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Plane {
     pub(crate) aspect: VkImageAspectFlags,
     pub(crate) block: usize,
     pub(crate) unit_float: bool,
+    pub(crate) format: VkFormat,
+    pub(crate) divisor: [u32; 2],
+}
+
+pub(crate) fn planar(d: &FormatDesc) -> bool {
+    !d.planes.is_empty()
 }
 
 /// The planes of an image of `f` that copies address one at a time: a
-/// colour format's one, or a depth format's depth and stencil
+/// colour format's one, a depth format's depth and stencil
 /// (`copies.adoc`, depth/stencil formats: 16-bit depth as two bytes,
 /// 32-bit float depth as four, which must lie in [0, 1], and stencil as
-/// one).
+/// one), or a multi-planar format's planes, each as the format it is
+/// compatible with over its share of the extent (`formats.adoc`,
+/// multi-planar formats).
 pub(crate) fn planes(f: &FormatDesc) -> Result<Vec<Plane>, String> {
     let plane = |aspect, block, unit_float| Plane {
         aspect,
         block,
         unit_float,
+        format: f.format,
+        divisor: [1, 1],
     };
+    if planar(f) {
+        let aspects = [
+            VK_IMAGE_ASPECT_PLANE_0_BIT,
+            VK_IMAGE_ASPECT_PLANE_1_BIT,
+            VK_IMAGE_ASPECT_PLANE_2_BIT,
+        ];
+        let one = |p: &stel_vk_defs::Plane| {
+            let d = format_desc(p.compatible).ok_or(format!("{}: a plane of no format", f.name))?;
+            Ok(Plane {
+                aspect: aspects[usize::from(p.index)],
+                block: usize::from(d.block_size),
+                unit_float: false,
+                format: p.compatible,
+                divisor: [p.width_divisor, p.height_divisor].map(u32::from),
+            })
+        };
+        return f.planes.iter().map(one).collect();
+    }
     if !depth_or_stencil(f) {
         return Ok(vec![plane(
             VK_IMAGE_ASPECT_COLOR_BIT,
@@ -232,11 +263,20 @@ impl Held {
             aspect: VK_IMAGE_ASPECT_COLOR_BIT,
             block,
             unit_float: false,
+            format: desc.format,
+            divisor: [1, 1],
         };
         Held::plane(desc, 0, colour)
     }
 
     pub(crate) fn plane(desc: ImageDesc, image: usize, plane: Plane) -> Held {
+        let [w, h, d] = desc.extent;
+        let [dx, dy] = plane.divisor;
+        let desc = ImageDesc {
+            format: plane.format,
+            extent: [w.div_ceil(dx), h.div_ceil(dy), d],
+            ..desc
+        };
         let levels = (0..desc.levels)
             .map(|l| {
                 let [w, h, d] = level_blocks(&desc, l);
@@ -365,6 +405,12 @@ pub(crate) fn draw_image(
         let big = (0..3).max_by_key(|&k| d.extent[k]).unwrap_or(0);
         d.extent[big] = d.extent[big].div_ceil(2);
     }
+    // A multi-planar image's extent is a whole number of its planes' texels
+    // (`VUID-VkImageCreateInfo-format-04712`, `04713`).
+    for p in f.planes {
+        d.extent[0] = d.extent[0].next_multiple_of(p.width_divisor.into());
+        d.extent[1] = d.extent[1].next_multiple_of(p.height_divisor.into());
+    }
     let chain = 32 - d.extent.iter().max().unwrap_or(&1).leading_zeros();
     d.levels = (s.edge(u64::from(chain)) as u32 + 1).min(most.levels.max(1));
     Ok(d)
@@ -458,10 +504,18 @@ pub(crate) fn fill(s: &mut Seed, n: usize, plane: Plane) -> Vec<u8> {
     }
 }
 
-fn draw(s: &mut Seed, gpu: &Gpu, depth: bool) -> Result<World, String> {
-    let ours = |f: &&FormatDesc| match depth {
-        true => depth_or_stencil(f),
-        false => colour(f) || compressed(f),
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Colour,
+    Depth,
+    Planar,
+}
+
+fn draw(s: &mut Seed, gpu: &Gpu, kind: Kind) -> Result<World, String> {
+    let ours = |f: &&FormatDesc| match kind {
+        Kind::Depth => depth_or_stencil(f),
+        Kind::Colour => colour(f) || compressed(f),
+        Kind::Planar => planar(f),
     };
     let pool: Vec<&FormatDesc> = FORMATS.iter().filter(ours).collect();
     let first = pool[s.below(pool.len() as u64) as usize];
@@ -472,19 +526,27 @@ fn draw(s: &mut Seed, gpu: &Gpu, depth: bool) -> Result<World, String> {
         VK_IMAGE_TYPE_3D,
         VK_IMAGE_TYPE_1D,
     ];
-    let kinds = &kinds[..if compressed(first) { 3 } else { 4 }];
-    let kind = kinds[s.below(kinds.len() as u64) as usize];
-    let mut made = vec![(first, draw_image(s, gpu, first, kind)?)];
+    let kinds = match (kind, compressed(first)) {
+        (Kind::Planar, _) => &kinds[..1],
+        (_, true) => &kinds[..3],
+        _ => &kinds[..],
+    };
+    let shape = kinds[s.below(kinds.len() as u64) as usize];
+    let mut made = vec![(first, draw_image(s, gpu, first, shape)?)];
     if s.below(2) == 0 {
-        // One a copy can reach: a colour format of the same texel size, or
-        // a depth or stencil format that is the same format.
-        let reach = |f: &&&FormatDesc| match depth {
-            true => f.format == first.format,
-            false => f.block_size == first.block_size && (kind != VK_IMAGE_TYPE_1D || colour(f)),
+        let sizes = planes(first)?.iter().map(|p| p.block).collect::<Vec<_>>();
+        let reach = |f: &&FormatDesc| match kind {
+            Kind::Depth => f.format == first.format,
+            Kind::Colour => {
+                ours(f)
+                    && f.block_size == first.block_size
+                    && (shape != VK_IMAGE_TYPE_1D || colour(f))
+            }
+            Kind::Planar => planar(f) || (colour(f) && sizes.contains(&usize::from(f.block_size))),
         };
-        let alike: Vec<&&FormatDesc> = pool.iter().filter(reach).collect();
+        let alike: Vec<&FormatDesc> = FORMATS.iter().filter(reach).collect();
         let second = alike[s.below(alike.len() as u64) as usize];
-        made.push((second, draw_image(s, gpu, second, kind)?));
+        made.push((second, draw_image(s, gpu, second, shape)?));
     }
     let mut w = World {
         descs: made.iter().map(|m| m.1).collect(),
@@ -534,8 +596,12 @@ fn draw(s: &mut Seed, gpu: &Gpu, depth: bool) -> Result<World, String> {
                 });
             }
             _ => {
-                let same_aspect = |j: &usize| w.images[*j].plane.aspect == plane.aspect;
-                let alike: Vec<usize> = (0..w.images.len()).filter(same_aspect).collect();
+                let fits = |j: &usize| {
+                    let other = w.images[*j].plane;
+                    other.block == plane.block
+                        && (kind != Kind::Depth || other.aspect == plane.aspect)
+                };
+                let alike: Vec<usize> = (0..w.images.len()).filter(fits).collect();
                 let to = alike[s.below(alike.len() as u64) as usize];
                 let p = draw_pair(s, &d, &w.images[to].desc, to == k);
                 if let Some(p) = p {
@@ -559,17 +625,21 @@ fn draw(s: &mut Seed, gpu: &Gpu, depth: bool) -> Result<World, String> {
 }
 
 pub(crate) fn case(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
-    judge(gpu, seed, false)
+    judge(gpu, seed, Kind::Colour)
 }
 
 /// The same copies over depth and stencil formats, a plane at a time.
 pub(crate) fn depth(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
-    judge(gpu, seed, true)
+    judge(gpu, seed, Kind::Depth)
 }
 
-fn judge(gpu: &mut Gpu, seed: u64, depth: bool) -> Result<Verdict, String> {
+pub(crate) fn planar_case(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
+    judge(gpu, seed, Kind::Planar)
+}
+
+fn judge(gpu: &mut Gpu, seed: u64, kind: Kind) -> Result<Verdict, String> {
     let mut s = Seed::new(seed);
-    let mut w = match draw(&mut s, gpu, depth) {
+    let mut w = match draw(&mut s, gpu, kind) {
         Ok(w) => w,
         Err(why) => return Ok(Verdict::Skip(why)),
     };
@@ -629,7 +699,7 @@ fn linear(gpu: &Gpu, i: Image, held: &Held) -> Option<String> {
     let block = held.block;
     for level in 0..held.desc.levels {
         for layer in 0..held.desc.layers {
-            let l = gpu.layout(i, level, layer);
+            let l = gpu.layout(i, held.plane.aspect, level, layer);
             for t in texels(level_blocks(&held.desc, level)) {
                 let [x, y, z] = t.map(u64::from);
                 let m = (l.offset + z * l.depthPitch + y * l.rowPitch + x * block as u64) as usize;
