@@ -12,7 +12,7 @@ use super::handle::{
 };
 use super::memory::{Chunk, PAGE, write_words};
 use super::pass::InPass;
-use super::physical::{MAX_BOUND_SETS, MAX_PUSH_CONSTANT_BYTES};
+use super::physical::{MAX_BOUND_SETS, MAX_PUSH_CONSTANT_BYTES, VIDEO_FAMILY};
 use super::resource::Buffer;
 use super::shader::{ComputePipeline, GraphicsPipeline, Grid, Groups, Pipeline, emit_dispatch};
 use super::state_defs::MAX_VBS;
@@ -37,6 +37,7 @@ use super::{dynamic, report};
 
 pub(crate) struct CommandPool {
     device: *const Device,
+    video: bool,
     buffers: Vec<VkCommandBuffer>,
 }
 
@@ -75,6 +76,7 @@ impl Default for State {
 
 pub(crate) struct CommandBuffer {
     device: *const Device,
+    pub video: bool,
     words: Vec<u32>,
     pub state: State,
     ib: Option<Chunk>,
@@ -207,14 +209,15 @@ pub(crate) unsafe fn cb<'a>(h: VkCommandBuffer) -> &'a mut CommandBuffer {
 
 pub(crate) unsafe extern "system" fn create_command_pool(
     h: VkDevice,
-    _info: *const VkCommandPoolCreateInfo,
+    info: *const VkCommandPoolCreateInfo,
     _alloc: *const VkAllocationCallbacks,
     out: *mut VkCommandPool,
 ) -> VkResult {
-    // SAFETY: this driver's device; valid out pointer.
+    // SAFETY: this driver's device; valid info and out pointer.
     unsafe {
         *out = new_handle(CommandPool {
             device: dispatchable::<Device>(h),
+            video: (*info).queueFamilyIndex == VIDEO_FAMILY,
             buffers: Vec::new(),
         })
     };
@@ -274,6 +277,7 @@ pub(crate) unsafe extern "system" fn allocate_command_buffers(
         for i in 0..(*info).commandBufferCount as usize {
             let b = new_dispatchable(CommandBuffer {
                 device: pool.device,
+                video: pool.video,
                 words: Vec::new(),
                 state: State::default(),
                 ib: None,
@@ -504,6 +508,9 @@ pub(crate) unsafe extern "system" fn cmd_pipeline_barrier(
 /// Everything recorded before is done and its writes seen by what follows,
 /// with every cache dropped, through the stages `stages` names.
 fn barrier(c: &mut CommandBuffer, stages: VkPipelineStageFlags) {
+    if c.video {
+        return;
+    }
     const PURE_COMPUTE_OR_TRANSFER: VkPipelineStageFlags = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
         | VK_PIPELINE_STAGE_TRANSFER_BIT
         | VK_PIPELINE_STAGE_HOST_BIT;

@@ -3,7 +3,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use super::advert;
 use super::handle::{drop_handle, enumerate, handle, new_handle};
-use super::physical::{image_format_properties, max_extent};
+use super::physical::{GRAPHICS_FAMILY, image_format_properties, max_extent};
 use super::vk_defs::{
     VK_COLOR_SPACE_PASS_THROUGH_EXT, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,
     VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
@@ -223,7 +223,7 @@ pub(crate) unsafe extern "system" fn get_surface_support(
     unsafe {
         let surface = handle::<Surface>(s);
         let shown = surface.conn().is_ok_and(|c| !formats(&c).is_empty());
-        *out = (family == 0 && shown) as VkBool32;
+        *out = (family == GRAPHICS_FAMILY && shown) as VkBool32;
     }
     VK_SUCCESS
 }

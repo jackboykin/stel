@@ -41,8 +41,8 @@ use super::vk_defs::{
     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU,
     VK_POINT_CLIPPING_BEHAVIOR_ALL_CLIP_PLANES, VK_QUEUE_COMPUTE_BIT, VK_QUEUE_GRAPHICS_BIT,
-    VK_QUEUE_TRANSFER_BIT, VK_RESOLVE_MODE_SAMPLE_ZERO_BIT, VK_SAMPLE_COUNT_1_BIT,
-    VK_SAMPLE_COUNT_2_BIT, VK_SAMPLE_COUNT_4_BIT, VK_SAMPLE_COUNT_8_BIT,
+    VK_QUEUE_TRANSFER_BIT, VK_QUEUE_VIDEO_DECODE_BIT_KHR, VK_RESOLVE_MODE_SAMPLE_ZERO_BIT,
+    VK_SAMPLE_COUNT_1_BIT, VK_SAMPLE_COUNT_2_BIT, VK_SAMPLE_COUNT_4_BIT, VK_SAMPLE_COUNT_8_BIT,
     VK_SEMAPHORE_TYPE_TIMELINE, VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE,
     VK_SHADER_STAGE_COMPUTE_BIT, VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_2_EXT,
     VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT,
@@ -79,8 +79,11 @@ use super::vk_defs::{
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES,
+    VK_STRUCTURE_TYPE_QUEUE_FAMILY_QUERY_RESULT_STATUS_PROPERTIES_KHR,
+    VK_STRUCTURE_TYPE_QUEUE_FAMILY_VIDEO_PROPERTIES_KHR,
     VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, VK_SUBGROUP_FEATURE_BASIC_BIT, VK_SUCCESS,
-    VkBaseOutStructure, VkDrmFormatModifierProperties2EXT, VkDrmFormatModifierPropertiesEXT,
+    VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR, VkBaseOutStructure,
+    VkDrmFormatModifierProperties2EXT, VkDrmFormatModifierPropertiesEXT,
     VkDrmFormatModifierPropertiesList2EXT, VkDrmFormatModifierPropertiesListEXT,
     VkExtensionProperties, VkExtent3D, VkExternalBufferProperties, VkExternalFenceProperties,
     VkExternalImageFormatProperties, VkExternalMemoryHandleTypeFlagBits,
@@ -112,9 +115,10 @@ use super::vk_defs::{
     VkPhysicalDeviceVertexAttributeDivisorProperties,
     VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT, VkPhysicalDeviceVulkan11Properties,
     VkPhysicalDeviceVulkan12Properties, VkPhysicalDeviceVulkan13Properties,
-    VkQueueFamilyProperties, VkQueueFamilyProperties2, VkResult, VkSampleCountFlagBits,
-    VkSemaphoreTypeCreateInfo, VkSparseImageFormatProperties, VkSparseImageFormatProperties2,
-    VkStructureType,
+    VkQueueFamilyProperties, VkQueueFamilyProperties2, VkQueueFamilyQueryResultStatusPropertiesKHR,
+    VkQueueFamilyVideoPropertiesKHR, VkResult, VkSampleCountFlagBits, VkSemaphoreTypeCreateInfo,
+    VkSparseImageFormatProperties, VkSparseImageFormatProperties2, VkStructureType,
+    VkVideoCodecOperationFlagsKHR,
 };
 use super::{Shared, advert};
 
@@ -619,17 +623,31 @@ pub(crate) unsafe extern "system" fn get_memory_properties2(
     unsafe { (*out).memoryProperties = memory_properties(&phys(h).shared) };
 }
 
-fn queue_family() -> VkQueueFamilyProperties {
-    VkQueueFamilyProperties {
-        queueFlags: (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT),
+pub(crate) const GRAPHICS_FAMILY: u32 = 0;
+/// Not transfer: ffmpeg would take it for its transfer family.
+pub(crate) const VIDEO_FAMILY: u32 = 1;
+
+fn queue_families() -> Vec<(VkQueueFamilyProperties, VkVideoCodecOperationFlagsKHR)> {
+    let family = |flags, timestamp_bits| VkQueueFamilyProperties {
+        queueFlags: flags,
         queueCount: 1,
-        timestampValidBits: 64,
+        timestampValidBits: timestamp_bits,
         minImageTransferGranularity: VkExtent3D {
             width: 1,
             height: 1,
             depth: 1,
         },
-    }
+    };
+    let graphics = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT;
+    let video = (
+        family(VK_QUEUE_VIDEO_DECODE_BIT_KHR, 0),
+        VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR,
+    );
+    let shown = advert::shown(advert::VIDEO).then_some(video);
+    [(family(graphics, 64), 0)]
+        .into_iter()
+        .chain(shown)
+        .collect()
 }
 
 pub(crate) unsafe extern "system" fn get_queue_family_properties(
@@ -637,8 +655,9 @@ pub(crate) unsafe extern "system" fn get_queue_family_properties(
     count: *mut u32,
     out: *mut VkQueueFamilyProperties,
 ) {
+    let families: Vec<_> = queue_families().into_iter().map(|f| f.0).collect();
     // SAFETY: two-call buffers.
-    unsafe { enumerate(&[queue_family()], count, out) };
+    unsafe { enumerate(&families, count, out) };
 }
 
 pub(crate) unsafe extern "system" fn get_queue_family_properties2(
@@ -646,13 +665,26 @@ pub(crate) unsafe extern "system" fn get_queue_family_properties2(
     count: *mut u32,
     out: *mut VkQueueFamilyProperties2,
 ) {
-    // SAFETY: two-call buffers; the caller fills sType and pNext.
+    let families = queue_families();
+    // SAFETY: two-call buffers; the caller fills each sType and pNext.
     unsafe {
         if out.is_null() {
-            *count = 1;
-        } else if *count >= 1 {
-            (*out).queueFamilyProperties = queue_family();
-            *count = 1;
+            *count = families.len() as u32;
+            return;
+        }
+        *count = (*count).min(families.len() as u32);
+        for (i, &(family, operations)) in families.iter().take(*count as usize).enumerate() {
+            let out = &mut *out.add(i);
+            out.queueFamilyProperties = family;
+            let ty = VK_STRUCTURE_TYPE_QUEUE_FAMILY_VIDEO_PROPERTIES_KHR;
+            if let Some(v) = find_in_chain(out.pNext, ty) {
+                (*v.cast::<VkQueueFamilyVideoPropertiesKHR>()).videoCodecOperations = operations;
+            }
+            let ty = VK_STRUCTURE_TYPE_QUEUE_FAMILY_QUERY_RESULT_STATUS_PROPERTIES_KHR;
+            if let Some(q) = find_in_chain(out.pNext, ty) {
+                (*q.cast::<VkQueueFamilyQueryResultStatusPropertiesKHR>())
+                    .queryResultStatusSupport = 0;
+            }
         }
     }
 }

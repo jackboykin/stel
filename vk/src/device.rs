@@ -16,7 +16,7 @@ use super::handle::{
 use super::instance::find_in_chain;
 use super::internal::COPIES;
 use super::memory::{Chunk, Heap, PAGE, write_words};
-use super::physical::{PhysicalDevice, SHARE_HANDLES};
+use super::physical::{GRAPHICS_FAMILY, PhysicalDevice, SHARE_HANDLES, VIDEO_FAMILY};
 use super::shader::{ComputePipeline, GraphicsPipeline, upload_code};
 use super::sync::{self, Fence, Point, Semaphore, Turn};
 use super::view::Borders;
@@ -211,7 +211,7 @@ impl Device {
 
     pub(crate) fn graphics(&self) -> &Queue {
         // SAFETY: the device's queues live as long as the device.
-        unsafe { dispatchable::<Queue>(self.queues[0]) }
+        unsafe { dispatchable::<Queue>(self.queues[GRAPHICS_FAMILY as usize]) }
     }
 
     pub(crate) fn queues(&self) -> impl Iterator<Item = &Queue> {
@@ -319,6 +319,16 @@ impl Device {
 }
 
 impl Queue {
+    fn open(device: &Device, handle: CoreQueue) -> VkQueue {
+        new_dispatchable(Queue {
+            handle,
+            device,
+            last_seq: AtomicU64::new(0),
+            drain: OnceLock::new(),
+            held: Mutex::new(VecDeque::new()),
+        })
+    }
+
     pub(crate) fn device(&self) -> &Device {
         // SAFETY: a device outlives its queues.
         unsafe { &*self.device }
@@ -464,25 +474,22 @@ pub(crate) unsafe extern "system" fn create_device(
     let h = new_dispatchable(device);
     // SAFETY: just made; it stays where it is until destroyed.
     let dev = unsafe { dispatchable::<Device>(h) };
-    let handle = match dev.shared.card().create_queue(Engine::Graphics) {
-        Ok(q) => q,
-        Err(e) => {
-            report("creating the queue", &e);
-            // SAFETY: as above; it has no queue.
-            unsafe { drop_dispatchable::<Device>(h) };
-            return VK_ERROR_INITIALIZATION_FAILED;
-        }
+    // SAFETY: a valid create info, whose queue infos hold their count.
+    let asked = unsafe { slice((*info).pQueueCreateInfos, (*info).queueCreateInfoCount) };
+    let video = asked.iter().any(|q| q.queueFamilyIndex == VIDEO_FAMILY);
+    // In the order of their families, so a queue's place is its family.
+    let engines = [Engine::Graphics, Engine::Video];
+    let mut open = |&engine: &Engine| {
+        let handle = dev.shared.card().create_queue(engine).map_err(|e| {
+            report("creating a queue", &e);
+            VK_ERROR_INITIALIZATION_FAILED
+        })?;
+        dev.queues.push(Queue::open(dev, handle));
+        Ok(())
     };
-    let queue = new_dispatchable(Queue {
-        handle,
-        device: &raw const *dev,
-        last_seq: AtomicU64::new(0),
-        drain: OnceLock::new(),
-        held: Mutex::new(VecDeque::new()),
-    });
-    dev.queues.push(queue);
-    if let Err(r) = start_queue(dev) {
-        // SAFETY: as above; nothing has run on the queue that needs waiting.
+    let opened = engines[..1 + video as usize].iter().try_for_each(&mut open);
+    if let Err(r) = opened.and_then(|()| start_queue(dev)) {
+        // SAFETY: as above; nothing has run on a queue that needs waiting.
         unsafe { destroy_device(h, core::ptr::null()) };
         return r;
     }
