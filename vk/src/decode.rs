@@ -24,7 +24,7 @@ use super::vk_defs::{
     VK_VIDEO_DECODE_CAPABILITY_DPB_AND_OUTPUT_DISTINCT_BIT_KHR,
     VK_VIDEO_DECODE_H264_PICTURE_LAYOUT_INTERLACED_INTERLEAVED_LINES_BIT_KHR,
     VK_VIDEO_DECODE_H264_PICTURE_LAYOUT_PROGRESSIVE_KHR, VkExtensionProperties, VkExtent2D,
-    VkExtent3D, VkImageCreateInfo, VkImageTiling, VkImageUsageFlags, VkResult,
+    VkExtent3D, VkFormat, VkImageCreateInfo, VkImageTiling, VkImageUsageFlags, VkResult,
     VkVideoCapabilityFlagsKHR, VkVideoDecodeCapabilityFlagsKHR, VkVideoDecodeH264ProfileInfoKHR,
     VkVideoProfileInfoKHR, VkVideoSessionKHR, VkVideoSessionParametersKHR,
 };
@@ -297,13 +297,20 @@ pub(crate) fn takes_header(h: &VkExtensionProperties) -> bool {
     name(h) == name(&ours) && h.specVersion <= ours.specVersion
 }
 
+/// What the block decodes into and refers to: nv12.
+pub(crate) const PICTURE_FORMAT: VkFormat = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
+
+pub(crate) fn takes_formats(picture: VkFormat, reference: Option<VkFormat>) -> bool {
+    picture == PICTURE_FORMAT && reference.is_none_or(|r| r == PICTURE_FORMAT)
+}
+
 pub(crate) fn reference_layout(extent: VkExtent2D) -> Option<Layout> {
     let info = VkImageCreateInfo {
         sType: VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
         pNext: core::ptr::null(),
         flags: 0,
         imageType: VK_IMAGE_TYPE_2D,
-        format: VK_FORMAT_G8_B8R8_2PLANE_420_UNORM,
+        format: PICTURE_FORMAT,
         extent: VkExtent3D {
             width: extent.width,
             height: extent.height,

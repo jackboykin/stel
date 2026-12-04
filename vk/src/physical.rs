@@ -34,12 +34,11 @@ use super::vk_defs::{
     VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT, VK_FORMAT_FEATURE_TRANSFER_DST_BIT,
     VK_FORMAT_FEATURE_TRANSFER_SRC_BIT, VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT,
     VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT, VK_FORMAT_FEATURE_VIDEO_DECODE_DPB_BIT_KHR,
-    VK_FORMAT_FEATURE_VIDEO_DECODE_OUTPUT_BIT_KHR, VK_FORMAT_G8_B8R8_2PLANE_420_UNORM,
-    VK_IMAGE_CREATE_ALIAS_BIT, VK_IMAGE_CREATE_BLOCK_TEXEL_VIEW_COMPATIBLE_BIT,
-    VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT, VK_IMAGE_CREATE_EXTENDED_USAGE_BIT,
-    VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT, VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
-    VK_IMAGE_TILING_LINEAR, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_TYPE_1D, VK_IMAGE_TYPE_2D,
-    VK_IMAGE_TYPE_3D, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+    VK_FORMAT_FEATURE_VIDEO_DECODE_OUTPUT_BIT_KHR, VK_IMAGE_CREATE_ALIAS_BIT,
+    VK_IMAGE_CREATE_BLOCK_TEXEL_VIEW_COMPATIBLE_BIT, VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT,
+    VK_IMAGE_CREATE_EXTENDED_USAGE_BIT, VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT,
+    VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT, VK_IMAGE_TILING_LINEAR, VK_IMAGE_TILING_OPTIMAL,
+    VK_IMAGE_TYPE_1D, VK_IMAGE_TYPE_2D, VK_IMAGE_TYPE_3D, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
     VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT,
     VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_USAGE_TRANSFER_DST_BIT,
     VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT,
@@ -835,7 +834,7 @@ pub(crate) fn format_features(f: VkFormat) -> VkFormatProperties {
 }
 
 fn video_features(f: VkFormat, tiling: VkImageTiling) -> VkFormatFeatureFlags {
-    if f != VK_FORMAT_G8_B8R8_2PLANE_420_UNORM || !advert::shown(advert::VIDEO) {
+    if f != decode::PICTURE_FORMAT || !advert::shown(advert::VIDEO) {
         return 0;
     }
     let refers = decode::tilings(VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR).contains(&tiling);
@@ -1285,8 +1284,7 @@ pub(crate) unsafe extern "system" fn get_video_format_properties(
         if usage & video == 0 {
             return VK_ERROR_IMAGE_USAGE_NOT_SUPPORTED_KHR;
         }
-        let nv12 = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
-        let features = format_features(nv12);
+        let features = format_features(decode::PICTURE_FORMAT);
         let of = |t| features_in(&features, t);
         let tilings: Vec<(VkImageTiling, VkImageUsageFlags)> = decode::tilings(usage)
             .iter()
@@ -1298,7 +1296,7 @@ pub(crate) unsafe extern "system" fn get_video_format_properties(
         }
         enumerate_into(tilings.len(), count, out, |i, p| {
             let (tiling, offered) = tilings[i];
-            p.format = nv12;
+            p.format = decode::PICTURE_FORMAT;
             p.componentMapping = VkComponentMapping {
                 r: VK_COMPONENT_SWIZZLE_IDENTITY,
                 g: VK_COMPONENT_SWIZZLE_IDENTITY,
@@ -1514,7 +1512,7 @@ mod tests {
             VK_IMAGE_USAGE_SAMPLED_BIT,
             VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR,
         );
-        let (rgba, nv12) = (VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_G8_B8R8_2PLANE_420_UNORM);
+        let (rgba, nv12) = (VK_FORMAT_B8G8R8A8_UNORM, decode::PICTURE_FORMAT);
         let best = if tiled { optimal } else { linear };
         assert_eq!(take(&both, VK_IMAGE_TYPE_2D, sampled, rgba), Some(best));
         assert_eq!(take(&both, VK_IMAGE_TYPE_1D, sampled, rgba), Some(linear));
