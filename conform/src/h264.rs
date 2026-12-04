@@ -7,7 +7,7 @@ use stel_vk_defs::{
 
 use crate::Verdict;
 use crate::vk::Gpu;
-use crate::vk::video::{Decode, Sets, Video};
+use crate::vk::video::{Asked, Decode, Sets, Video};
 
 pub(crate) fn case(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
     let Some((name, bytes)) = crate::stream(seed) else {
@@ -20,7 +20,7 @@ pub(crate) fn case(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
             "{name}: not a stream the queue takes"
         )));
     };
-    let mut video = match gpu.video(t.profile_idc, t.interlaced, t.size)? {
+    let mut video = match gpu.video(&t)? {
         Ok(video) => video,
         Err(why) => return Ok(Verdict::Skip(format!("{name}: {why}"))),
     };
@@ -34,27 +34,20 @@ pub(crate) fn case(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
     })
 }
 
-struct Taken {
-    profile_idc: i32,
-    interlaced: bool,
-    size: (u32, u32),
-}
-
-fn takes(stream: &[u8]) -> Result<Option<Taken>, stel_codec::Error> {
-    let mut t = Taken {
-        profile_idc: 66,
-        interlaced: false,
-        size: (0, 0),
-    };
+/// None for a stream Vulkan has no way to state: one the walk cannot hand
+/// whole, or with a level or a bit depth that has no name there.
+fn takes(stream: &[u8]) -> Result<Option<Asked>, stel_codec::Error> {
+    let mut t = Asked::default();
     let whole = h264::whole(stream, |sps| {
-        t.profile_idc = t.profile_idc.max(sps.profile_idc.into());
+        let depth = (sps.bit_depth_luma_minus8, sps.bit_depth_chroma_minus8);
+        t.profile_idc = t.profile_idc.max(sps.profile_idc);
         t.interlaced |= !sps.frame_mbs_only_flag;
+        t.chroma_format_idc = t.chroma_format_idc.max(sps.chroma_format_idc);
+        t.bit_depth_minus8.0 = t.bit_depth_minus8.0.max(depth.0);
+        t.bit_depth_minus8.1 = t.bit_depth_minus8.1.max(depth.1);
         t.size.0 = t.size.0.max(sps.pic_width_in_mbs() * 16);
         t.size.1 = t.size.1.max(sps.frame_height_in_mbs() * 16);
-        std_h264::level(sps.level_idc).is_some()
-            && matches!(sps.profile_idc, 66 | 77 | 100)
-            && sps.chroma_format_idc == 1
-            && sps.bit_depth_luma_minus8 + sps.bit_depth_chroma_minus8 == 0
+        std_h264::level(sps.level_idc).is_some() && matches!(depth, (0 | 2 | 4, 0 | 2 | 4))
     })?;
     Ok(whole.then_some(t))
 }
@@ -145,11 +138,6 @@ impl Other for Video<'_> {
     }
 
     fn read(&mut self, slot: usize) -> Result<h264::Nv12, String> {
-        let nv12 = self.output(slot as u8);
-        Ok(h264::Nv12 {
-            bytes: nv12.bytes,
-            luma: nv12.luma,
-            chroma: nv12.chroma,
-        })
+        Ok(self.output(slot as u8))
     }
 }

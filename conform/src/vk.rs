@@ -1561,6 +1561,7 @@ pub(crate) mod video {
     use core::ffi::{CStr, c_void};
     use core::ptr::{null, null_mut};
 
+    use stel_codec::h264::Nv12;
     use stel_vk_defs::{
         PFN_vkBindVideoSessionMemoryKHR, PFN_vkCmdBeginVideoCodingKHR,
         PFN_vkCmdControlVideoCodingKHR, PFN_vkCmdDecodeVideoKHR, PFN_vkCmdEndVideoCodingKHR,
@@ -1599,8 +1600,7 @@ pub(crate) mod video {
         VK_STRUCTURE_TYPE_VIDEO_SESSION_CREATE_INFO_KHR,
         VK_STRUCTURE_TYPE_VIDEO_SESSION_MEMORY_REQUIREMENTS_KHR,
         VK_STRUCTURE_TYPE_VIDEO_SESSION_PARAMETERS_CREATE_INFO_KHR,
-        VK_VIDEO_CHROMA_SUBSAMPLING_420_BIT_KHR, VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR,
-        VK_VIDEO_CODING_CONTROL_RESET_BIT_KHR, VK_VIDEO_COMPONENT_BIT_DEPTH_8_BIT_KHR,
+        VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR, VK_VIDEO_CODING_CONTROL_RESET_BIT_KHR,
         VK_VIDEO_DECODE_CAPABILITY_DPB_AND_OUTPUT_DISTINCT_BIT_KHR,
         VK_VIDEO_DECODE_H264_PICTURE_LAYOUT_INTERLACED_INTERLEAVED_LINES_BIT_KHR,
         VK_VIDEO_DECODE_H264_PICTURE_LAYOUT_PROGRESSIVE_KHR, VkBindVideoSessionMemoryInfoKHR,
@@ -1733,10 +1733,14 @@ pub(crate) mod video {
         pub(crate) refs: &'a [(u8, StdVideoDecodeH264ReferenceInfo)],
     }
 
-    pub(crate) struct Nv12 {
-        pub(crate) bytes: Vec<u8>,
-        pub(crate) luma: (usize, usize),
-        pub(crate) chroma: (usize, usize),
+    /// The most any of a stream's sequences asks of a session, in each respect.
+    #[derive(Default)]
+    pub(crate) struct Asked {
+        pub(crate) profile_idc: u8,
+        pub(crate) interlaced: bool,
+        pub(crate) chroma_format_idc: u8,
+        pub(crate) bit_depth_minus8: (u8, u8),
+        pub(crate) size: (u32, u32),
     }
 
     /// A session on the gpu's decode queue, with a picture to decode into
@@ -1775,18 +1779,13 @@ pub(crate) mod video {
     }
 
     impl Gpu {
-        /// A session for H.264 of 8 bits in 4:2:0, or why the driver offers
+        /// A session for what the stream asks, or why the driver offers
         /// none this case can use.
-        pub(crate) fn video(
-            &mut self,
-            profile_idc: i32,
-            interlaced: bool,
-            extent: (u32, u32),
-        ) -> Result<Result<Video<'_>, String>, String> {
+        pub(crate) fn video(&mut self, t: &Asked) -> Result<Result<Video<'_>, String>, String> {
             let Some(q) = self.decoding else {
                 return Ok(Err("no video decode queue".into()));
             };
-            Video::new(self, q, (profile_idc, interlaced), extent)
+            Video::new(self, q, t)
         }
     }
 
@@ -1794,15 +1793,15 @@ pub(crate) mod video {
         fn new(
             gpu: &'a mut Gpu,
             q: Decoding,
-            (profile_idc, interlaced): (i32, bool),
-            (width, height): (u32, u32),
+            t: &Asked,
         ) -> Result<Result<Video<'a>, String>, String> {
+            let (width, height) = t.size;
             let mut profile = Box::new(Profile {
                 h264: VkVideoDecodeH264ProfileInfoKHR {
                     sType: VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PROFILE_INFO_KHR,
                     pNext: null(),
-                    stdProfileIdc: profile_idc,
-                    pictureLayout: if interlaced {
+                    stdProfileIdc: t.profile_idc.into(),
+                    pictureLayout: if t.interlaced {
                         VK_VIDEO_DECODE_H264_PICTURE_LAYOUT_INTERLACED_INTERLEAVED_LINES_BIT_KHR
                     } else {
                         VK_VIDEO_DECODE_H264_PICTURE_LAYOUT_PROGRESSIVE_KHR
@@ -1812,9 +1811,11 @@ pub(crate) mod video {
                     sType: VK_STRUCTURE_TYPE_VIDEO_PROFILE_INFO_KHR,
                     pNext: null(),
                     videoCodecOperation: VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR,
-                    chromaSubsampling: VK_VIDEO_CHROMA_SUBSAMPLING_420_BIT_KHR,
-                    lumaBitDepth: VK_VIDEO_COMPONENT_BIT_DEPTH_8_BIT_KHR,
-                    chromaBitDepth: VK_VIDEO_COMPONENT_BIT_DEPTH_8_BIT_KHR,
+                    // Vulkan numbers a subsampling's bit by chroma_format_idc,
+                    // and a depth's by how far it is past 8.
+                    chromaSubsampling: 1 << t.chroma_format_idc,
+                    lumaBitDepth: 1 << t.bit_depth_minus8.0,
+                    chromaBitDepth: 1 << t.bit_depth_minus8.1,
                 },
                 list: VkVideoProfileListInfoKHR {
                     sType: VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR,
