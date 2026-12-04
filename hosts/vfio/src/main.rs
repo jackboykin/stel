@@ -185,15 +185,6 @@ fn listen(dev: &mut Device<VfioPlatform>, phase: Duration) -> Result<(), String>
 }
 
 fn run(args: Args) -> Result<(), String> {
-    let streams = args
-        .decode
-        .iter()
-        .map(|path| {
-            let name = path.file_stem().unwrap_or_default().to_string_lossy();
-            let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()));
-            Ok((name.into_owned(), Ok(bytes?)))
-        })
-        .collect::<Result<Vec<_>, String>>();
     let platform = VfioPlatform::open(args.group, &args.pci, args.fw_dir, args.verbose)
         .map_err(|e| format!("failed to open VFIO device {}: {e}", args.pci))?;
 
@@ -267,7 +258,12 @@ fn run(args: Args) -> Result<(), String> {
             .and_then(|_| run_alloc_checks(&mut card))
             .and_then(|_| run_video_check(&mut card))
     } else {
-        streams.and_then(|streams| stel_codec_card::streams(card.as_mut(), streams))
+        let streams = args.decode.iter().map(|path| {
+            let name = path.file_stem().unwrap_or_default().to_string_lossy();
+            let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()));
+            (name.into_owned(), bytes)
+        });
+        stel_codec_card::streams(card.as_mut(), streams)
     };
     let shutdown_res = card
         .close()
