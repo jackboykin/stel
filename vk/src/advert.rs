@@ -404,7 +404,7 @@ pub(crate) fn extensions(list: &[Extension]) -> Vec<VkExtensionProperties> {
         .collect()
 }
 
-fn extension(name: &CStr, spec: u32) -> VkExtensionProperties {
+pub(crate) fn extension(name: &CStr, spec: u32) -> VkExtensionProperties {
     // SAFETY: plain data.
     let mut e: VkExtensionProperties = unsafe { core::mem::zeroed() };
     for (dst, &b) in e.extensionName.iter_mut().zip(name.to_bytes()) {

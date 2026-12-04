@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use super::advert;
 use super::resource::{self, Image, Plane as ImagePlane};
 use super::video::h264::{self as card, Pps, Reference, Scaling, Sps};
 use super::video::{self, Buffers, Layout, Package, Session};
@@ -90,15 +91,10 @@ pub(crate) fn usages(usage: VkImageUsageFlags, offered: VkImageUsageFlags) -> Vk
 }
 
 pub(crate) fn std_header() -> VkExtensionProperties {
-    let mut name = [0; 256];
-    let bytes = VK_STD_VULKAN_VIDEO_CODEC_H264_DECODE_EXTENSION_NAME.to_bytes();
-    for (to, &from) in name.iter_mut().zip(bytes) {
-        *to = from as core::ffi::c_char;
-    }
-    VkExtensionProperties {
-        extensionName: name,
-        specVersion: VK_STD_VULKAN_VIDEO_CODEC_H264_DECODE_SPEC_VERSION,
-    }
+    advert::extension(
+        VK_STD_VULKAN_VIDEO_CODEC_H264_DECODE_EXTENSION_NAME,
+        VK_STD_VULKAN_VIDEO_CODEC_H264_DECODE_SPEC_VERSION,
+    )
 }
 
 /// The block reads a linear reference wrong.
@@ -207,12 +203,10 @@ impl VideoSession {
 }
 
 pub(crate) fn takes_header(h: &VkExtensionProperties) -> bool {
-    let ours = std_header();
-    let name = |p: &VkExtensionProperties| {
-        let end = p.extensionName.iter().position(|&c| c == 0);
-        p.extensionName[..end.unwrap_or(p.extensionName.len())].to_vec()
-    };
-    name(h) == name(&ours) && h.specVersion <= ours.specVersion
+    let ours = VK_STD_VULKAN_VIDEO_CODEC_H264_DECODE_EXTENSION_NAME.to_bytes_with_nul();
+    let theirs = h.extensionName.iter().map(|&c| c as u8);
+    theirs.take(ours.len()).eq(ours.iter().copied())
+        && h.specVersion <= VK_STD_VULKAN_VIDEO_CODEC_H264_DECODE_SPEC_VERSION
 }
 
 /// What the block decodes into and refers to: nv12.
