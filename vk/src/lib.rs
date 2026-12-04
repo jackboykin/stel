@@ -39,6 +39,7 @@ mod sync;
 mod testing;
 mod texel;
 mod vertex;
+pub mod video;
 mod view;
 mod wayland;
 mod xfb;
