@@ -86,16 +86,16 @@ if [ -f "$repo/target/release/libstel_drm.so" ] && [ -x "$repo/target/release/st
 }
 JSON
   if [ -x "$repo/target/gles-check" ]; then
-    # glvnd's libEGL finds mesa through the vendor file; zink loads libvulkan.so.1 itself.
     cp "$repo/target/gles-check" "$root/bin/gles-check"
-    cat > "$root/etc/egl_mesa.json" << JSON
+  fi
+fi
+# glvnd's libEGL finds mesa through the vendor file.
+cat > "$root/etc/egl_mesa.json" << JSON
 {
     "file_format_version": "1.0.0",
     "ICD": { "library_path": "$(readlink -f "$mesa/lib/libEGL_mesa.so.0")" }
 }
 JSON
-  fi
-fi
 
 (cd "$root" && find . | "$dir/tools/bin/busybox" cpio -o -H newc -R 0:0) > "$dir/initrd"
 ln -sfn "$(readlink -f "$kernel")" "$dir/bzImage"
