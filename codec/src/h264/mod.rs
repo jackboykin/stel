@@ -5,6 +5,7 @@ mod deblock;
 mod delimiters;
 mod dpb;
 mod frame;
+mod inter;
 mod intra;
 mod macroblock;
 mod nal;
@@ -115,19 +116,22 @@ impl Decoder {
             return Ok(());
         };
         let mut slice_data = self.macroblocks.slice_data(slice, pps, sps)?;
-        let frame = &mut self.frames[slice.slot];
         if slice.first {
             let format = Format::of(sps);
-            if frame.format != format {
-                *frame = Frame::new(format);
+            if self.frames[slice.slot].format != format {
+                self.frames[slice.slot] = Frame::new(format);
             }
             self.construction.begin_picture(&slice.header, sps);
             self.current = Some(slice.slot);
         }
-        self.construction.begin_slice(&slice.header, pps, sps)?;
+        self.construction.begin_slice(slice, pps, sps)?;
         while let Some(curr_mb_addr) = slice_data.macroblock(&mut self.macroblock)? {
-            self.construction
-                .macroblock(frame, curr_mb_addr, &self.macroblock)?;
+            self.construction.macroblock(
+                &mut self.frames,
+                slice.slot,
+                curr_mb_addr,
+                &self.macroblock,
+            )?;
         }
         Ok(())
     }

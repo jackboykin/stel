@@ -20,6 +20,42 @@ impl Rows {
             },
         }
     }
+
+    pub(super) fn of_fields(fields: [bool; 2]) -> Self {
+        match fields {
+            [true, true] => Self { first: 0, step: 1 },
+            [true, false] => Self { first: 0, step: 2 },
+            _ => Self { first: 1, step: 2 },
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct PicturePlane<'a> {
+    samples: &'a [u16],
+    first: usize,
+    stride: usize,
+    max_x: i32,
+    max_y: i32,
+}
+
+impl<'a> PicturePlane<'a> {
+    #[cfg(test)]
+    pub(super) fn from_slice(samples: &'a [u16], width: usize, height: usize) -> Self {
+        Self {
+            samples,
+            first: 0,
+            stride: width,
+            max_x: width as i32 - 1,
+            max_y: height as i32 - 1,
+        }
+    }
+
+    pub(super) fn at(&self, x: i32, y: i32) -> i32 {
+        let x = x.clamp(0, self.max_x) as usize;
+        let y = y.clamp(0, self.max_y) as usize;
+        self.samples[self.first + y * self.stride + x].into()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -98,6 +134,17 @@ impl Frame {
     ) {
         let plane = &mut self.planes[component];
         plane.samples[(rows.first + rows.step * y) * plane.width + x] = sample as u16;
+    }
+
+    pub(super) fn picture_plane(&self, component: usize, rows: Rows) -> PicturePlane<'_> {
+        let plane = &self.planes[component];
+        PicturePlane {
+            samples: &plane.samples,
+            first: rows.first * plane.width,
+            stride: rows.step * plane.width,
+            max_x: plane.width as i32 - 1,
+            max_y: (plane.height / rows.step) as i32 - 1,
+        }
     }
 
     pub(super) fn samples_at(

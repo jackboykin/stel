@@ -1,12 +1,18 @@
 use alloc::vec::Vec;
 
 use super::super::Error;
+use super::dpb::{FRAME_BUFFERS, Stored};
 use super::frame::{Frame, Rows};
+use super::inter::{
+    NeighbourMotion, PredWeights, chroma_mv, default_weight, interpolate_chroma, interpolate_luma,
+    luma_mv_pred, median_mv_pred,
+};
 use super::intra::{Neighbouring, intra_4x4, intra_16x16, intra_chroma};
 use super::macroblock::{Macroblock, MbType};
 use super::neighbours::{Neighbour, Position, chroma4x4_location, luma4x4_location};
+use super::pictures::Slice;
 use super::pps::PicParameterSet;
-use super::slice::{SliceHeader, SliceType};
+use super::slice::{PredWeightTable, SliceHeader, SliceType};
 use super::sps::SeqParameterSet;
 use super::transform::{
     LevelScale4x4, chroma_dc, intra_16x16_dc, inverse_scan_4x4, level_scale_4x4, qp_c, residual_4x4,
@@ -19,6 +25,9 @@ pub(super) struct Constructed {
     pub transform_size_8x8_flag: bool,
     pub qp: [i8; 3],
     pub intra4x4_pred_mode: [u8; 16],
+    pub non_zero_luma: u16,
+    pub ref_idx: [[i8; 2]; 16],
+    pub mv: [[[i16; 2]; 2]; 16],
 }
 
 impl Default for Constructed {
@@ -29,16 +38,20 @@ impl Default for Constructed {
             transform_size_8x8_flag: false,
             qp: [0; 3],
             intra4x4_pred_mode: [2; 16],
+            non_zero_luma: 0,
+            ref_idx: [[-1; 2]; 16],
+            mv: [[[0; 2]; 2]; 16],
         }
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct SliceOf {
+    pub slice_type: SliceType,
     pub disable_deblocking_filter_idc: u8,
     pub filter_offset_a: i32,
     pub filter_offset_b: i32,
-    pub switching: bool,
+    pub ref_pic_list: [Vec<Option<Stored>>; 2],
 }
 
 #[derive(Default)]
@@ -46,17 +59,22 @@ pub(super) struct Construction {
     pub pic_width_in_mbs: usize,
     pub rows: Rows,
     pub field_pic_flag: bool,
+    bottom_field_flag: Option<bool>,
     pub chroma_array_type: u8,
+    pub sub_c: (usize, usize),
     pub mb_size_c: (usize, usize),
     pub bit_depth: [u8; 2],
     pub macroblocks: Vec<Constructed>,
     pub slices: Vec<SliceOf>,
+    weighted_pred_flag: bool,
+    pred_weight_table: Option<PredWeightTable>,
     constrained_intra_pred_flag: bool,
     transform_bypass: bool,
     chroma_qp_index_offset: [i32; 2],
     qp_y_prev: i32,
     qp: [i32; 3],
     level_scale_4x4: LevelScale4x4,
+    decoded_4x4: u16,
 }
 
 impl Construction {
@@ -66,7 +84,11 @@ impl Construction {
         self.pic_width_in_mbs = sps.pic_width_in_mbs() as usize;
         self.rows = Rows::of(header.bottom_field_flag);
         self.field_pic_flag = header.field_pic_flag();
+        self.bottom_field_flag = header.bottom_field_flag;
         self.chroma_array_type = sps.chroma_array_type();
+        self.sub_c = sps
+            .sub_width_height_c()
+            .map_or((1, 1), |(w, h)| (w as usize, h as usize));
         self.mb_size_c = sps
             .sub_width_height_c()
             .map_or((0, 0), |(sub_width_c, sub_height_c)| {
@@ -86,10 +108,11 @@ impl Construction {
 
     pub(super) fn begin_slice(
         &mut self,
-        header: &SliceHeader,
+        slice: &Slice,
         pps: &PicParameterSet,
         sps: &SeqParameterSet,
     ) -> Result<(), Error> {
+        let header = &slice.header;
         if sps.separate_colour_plane_flag {
             return Err(Error::Refused("7.4.2.1.1: colour planes coded apart"));
         }
@@ -98,11 +121,14 @@ impl Construction {
         }
         self.level_scale_4x4 = level_scale_4x4(&[[16; 4]; 4]);
         self.slices.push(SliceOf {
+            slice_type: header.slice_type(),
             disable_deblocking_filter_idc: header.disable_deblocking_filter_idc,
             filter_offset_a: i32::from(header.slice_alpha_c0_offset_div2) << 1,
             filter_offset_b: i32::from(header.slice_beta_offset_div2) << 1,
-            switching: matches!(header.slice_type(), SliceType::Sp | SliceType::Si),
+            ref_pic_list: slice.ref_pic_list.clone(),
         });
+        self.weighted_pred_flag = pps.weighted_pred_flag;
+        self.pred_weight_table = header.pred_weight_table.clone();
         self.constrained_intra_pred_flag = pps.constrained_intra_pred_flag;
         self.transform_bypass = sps.qpprime_y_zero_transform_bypass_flag;
         self.chroma_qp_index_offset = [
@@ -120,7 +146,8 @@ impl Construction {
 
     pub(super) fn macroblock(
         &mut self,
-        frame: &mut Frame,
+        frames: &mut [Frame; FRAME_BUFFERS],
+        slot: usize,
         curr_mb_addr: usize,
         macroblock: &Macroblock,
     ) -> Result<(), Error> {
@@ -156,7 +183,7 @@ impl Construction {
             _ => 0..1,
         };
         match macroblock.mb_type {
-            MbType::IPcm => return self.pcm(frame, curr_mb_addr, macroblock),
+            MbType::IPcm => return self.pcm(&mut frames[slot], curr_mb_addr, macroblock),
             _ if self.transform_bypass && self.qp[0] == 0 => {
                 return Err(Error::Refused("8.5.15: transform bypass"));
             }
@@ -168,7 +195,7 @@ impl Construction {
                     self.intra4x4_pred_mode(curr_mb_addr, macroblock, luma4x4_blk_idx);
                 }
                 for component in luma_like {
-                    self.intra_4x4(frame, curr_mb_addr, macroblock, component)?;
+                    self.intra_4x4(&mut frames[slot], curr_mb_addr, macroblock, component)?;
                 }
             }
             MbType::I16x16 {
@@ -176,15 +203,15 @@ impl Construction {
             } => {
                 for component in luma_like {
                     let mode = intra16x16_pred_mode;
-                    self.intra_16x16(frame, curr_mb_addr, macroblock, mode, component)?;
+                    self.intra_16x16(&mut frames[slot], curr_mb_addr, macroblock, mode, component)?;
                 }
             }
             MbType::Si => return Err(Error::Refused("8.6.2: SI macroblocks")),
-            _ => return Err(Error::Refused("8.4: inter prediction")),
+            _ => return self.inter(frames, slot, curr_mb_addr, macroblock),
         }
         if matches!(self.chroma_array_type, 1 | 2) {
             for component in 1..3 {
-                self.intra_chroma(frame, curr_mb_addr, macroblock, component)?;
+                self.intra_chroma(&mut frames[slot], curr_mb_addr, macroblock, component)?;
             }
         }
         Ok(())
@@ -424,4 +451,324 @@ impl Construction {
             self.construct(frame, curr_mb_addr, component, (x_o, y_o), pred, &r);
         }
     }
+
+    fn neighbour_motion(
+        &self,
+        curr_mb_addr: usize,
+        location: (i32, i32),
+        list: usize,
+    ) -> NeighbourMotion {
+        let position = Position {
+            curr_mb_addr,
+            pic_width_in_mbs: self.pic_width_in_mbs,
+        };
+        let slice = self.macroblocks[curr_mb_addr].slice;
+        let in_slice = |mb_addr: usize| self.macroblocks[mb_addr].slice == slice;
+        let Some((mb_addr_n, x_w, y_w)) =
+            position.neighbouring_location(location, (16, 16), in_slice)
+        else {
+            return NeighbourMotion::UNAVAILABLE;
+        };
+        let blk = (y_w / 4) * 4 + (x_w / 4);
+        if mb_addr_n == curr_mb_addr && (self.decoded_4x4 & (1 << blk)) == 0 {
+            return NeighbourMotion::UNAVAILABLE;
+        }
+        let mb = &self.macroblocks[mb_addr_n];
+        NeighbourMotion {
+            available: true,
+            mv: mb.mv[blk][list].map(i32::from),
+            ref_idx: mb.ref_idx[blk][list],
+        }
+    }
+
+    fn neighbours_abc(
+        &self,
+        curr_mb_addr: usize,
+        (x_o, y_o): (i32, i32),
+        pred_part_width: i32,
+        list: usize,
+    ) -> (NeighbourMotion, NeighbourMotion, NeighbourMotion) {
+        let a = self.neighbour_motion(curr_mb_addr, (x_o - 1, y_o), list);
+        let b = self.neighbour_motion(curr_mb_addr, (x_o, y_o - 1), list);
+        let mut c = self.neighbour_motion(curr_mb_addr, (x_o + pred_part_width, y_o - 1), list);
+        if !c.available {
+            c = self.neighbour_motion(curr_mb_addr, (x_o - 1, y_o - 1), list);
+        }
+        (a, b, c)
+    }
+
+    fn inter_partition(
+        &mut self,
+        frames: &[Frame; FRAME_BUFFERS],
+        curr_mb_addr: usize,
+        macroblock: &Macroblock,
+        part: Partition,
+        pred: &mut [[[i32; 16]; 16]; 3],
+    ) -> Result<(), Error> {
+        let (x_mb, y_mb) = self.origin(curr_mb_addr, (16, 16));
+        let (x_o, y_o) = part.origin;
+        let (part_w, part_h) = part.size;
+        let (ref_idx_l0, mv_l0) = self.p_partition_mv(curr_mb_addr, macroblock, part)?;
+        let mv_l0_i16 = [
+            i16::try_from(mv_l0[0])
+                .map_err(|_| Error::Invalid("A.3.1: motion vector is outside -8192 to 8191.75"))?,
+            i16::try_from(mv_l0[1])
+                .map_err(|_| Error::Invalid("A.3.1: motion vector is outside -8192 to 8191.75"))?,
+        ];
+        let mb = &mut self.macroblocks[curr_mb_addr];
+        for by in y_o / 4..(y_o + part_h) / 4 {
+            for bx in x_o / 4..(x_o + part_w) / 4 {
+                let blk = by * 4 + bx;
+                mb.ref_idx[blk][0] = ref_idx_l0;
+                mb.mv[blk][0] = mv_l0_i16;
+                self.decoded_4x4 |= 1 << blk;
+            }
+        }
+        let slice_idx = self.macroblocks[curr_mb_addr].slice as usize - 1;
+        let ref_pic = self.slices[slice_idx].ref_pic_list[0]
+            .get(ref_idx_l0 as usize)
+            .copied()
+            .flatten()
+            .ok_or(Error::Invalid(
+                "8.4.2.1: reference index names no reference picture",
+            ))?;
+        let ref_frame = &frames[ref_pic.slot];
+        let ref_rows = Rows::of_fields(ref_pic.fields);
+
+        let (x_al, y_al) = (x_mb + x_o, y_mb + y_o);
+        let mut part_l0 = [[0i32; 16]; 16];
+        interpolate_luma(
+            ref_frame.picture_plane(0, ref_rows),
+            (x_al as i32 + (mv_l0[0] >> 2), y_al as i32 + (mv_l0[1] >> 2)),
+            (mv_l0[0] & 3, mv_l0[1] & 3),
+            part.size,
+            self.bit_depth[0],
+            &mut part_l0,
+        );
+        self.write_weighted_l0(
+            &part_l0,
+            &mut pred[0],
+            part.origin,
+            part.size,
+            0,
+            ref_idx_l0,
+        );
+        if self.chroma_array_type == 0 {
+            return Ok(());
+        }
+
+        let mv_c = chroma_mv(
+            mv_l0,
+            self.chroma_array_type,
+            self.bottom_field_flag,
+            ref_pic.fields,
+        );
+        let (sub_w, sub_h) = self.sub_c;
+        let size_c = (part_w / sub_w, part_h / sub_h);
+        let origin_c = (x_o / sub_w, y_o / sub_h);
+        let (int_c, frac_c) = match self.chroma_array_type {
+            1 => (
+                (
+                    (x_al / 2) as i32 + (mv_c[0] >> 3),
+                    (y_al / 2) as i32 + (mv_c[1] >> 3),
+                ),
+                (mv_c[0] & 7, mv_c[1] & 7),
+            ),
+            2 => (
+                (
+                    (x_al / 2) as i32 + (mv_c[0] >> 3),
+                    y_al as i32 + (mv_c[1] >> 2),
+                ),
+                (mv_c[0] & 7, (mv_c[1] & 3) << 1),
+            ),
+            _ => (
+                (x_al as i32 + (mv_c[0] >> 2), y_al as i32 + (mv_c[1] >> 2)),
+                (mv_c[0] & 3, mv_c[1] & 3),
+            ),
+        };
+        for (component, dst) in pred.iter_mut().enumerate().skip(1) {
+            let plane = ref_frame.picture_plane(component, ref_rows);
+            if self.chroma_array_type == 3 {
+                interpolate_luma(
+                    plane,
+                    int_c,
+                    frac_c,
+                    size_c,
+                    self.bit_depth[1],
+                    &mut part_l0,
+                );
+            } else {
+                interpolate_chroma(plane, int_c, frac_c, size_c, &mut part_l0);
+            }
+            self.write_weighted_l0(&part_l0, dst, origin_c, size_c, component, ref_idx_l0);
+        }
+        Ok(())
+    }
+
+    fn p_partition_mv(
+        &self,
+        curr_mb_addr: usize,
+        macroblock: &Macroblock,
+        part: Partition,
+    ) -> Result<(i8, [i32; 2]), Error> {
+        if macroblock.mb_type == MbType::PSkip {
+            let (a, b, c) = self.neighbours_abc(curr_mb_addr, (0, 0), 16, 0);
+            let mv = if !a.available
+                || !b.available
+                || (a.ref_idx == 0 && a.mv == [0, 0])
+                || (b.ref_idx == 0 && b.mv == [0, 0])
+            {
+                [0, 0]
+            } else {
+                median_mv_pred(a, b, c, 0)
+            };
+            return Ok((0, mv));
+        }
+        let ref_idx_l0 = macroblock.ref_idx[0][part.mb_part_idx] as i8;
+        let (x_o, y_o) = part.origin;
+        let (a, b, c) = self.neighbours_abc(
+            curr_mb_addr,
+            (x_o as i32, y_o as i32),
+            part.size.0 as i32,
+            0,
+        );
+        let mvp = luma_mv_pred(macroblock.mb_type, part.mb_part_idx, a, b, c, ref_idx_l0);
+        let mvd = macroblock.mvd[0][part.mb_part_idx][part.sub_mb_part_idx];
+        Ok((
+            ref_idx_l0,
+            [mvp[0] + i32::from(mvd[0]), mvp[1] + i32::from(mvd[1])],
+        ))
+    }
+
+    fn write_weighted_l0(
+        &self,
+        part_l0: &[[i32; 16]; 16],
+        dst: &mut [[i32; 16]; 16],
+        (x_o, y_o): (usize, usize),
+        (width, height): (usize, usize),
+        component: usize,
+        ref_idx_l0: i8,
+    ) {
+        let bit_depth = self.bit_depth[usize::from(component > 0)];
+        let weights = self
+            .weighted_pred_flag
+            .then(|| {
+                self.pred_weight_table
+                    .as_ref()
+                    .map(|t| PredWeights::explicit(t, component, [ref_idx_l0, -1], bit_depth))
+            })
+            .flatten();
+        for (y, row) in part_l0.iter().take(height).enumerate() {
+            for (x, &sample) in row.iter().take(width).enumerate() {
+                dst[y_o + y][x_o + x] = match weights {
+                    Some(w) => w.apply([true, false], sample, 0, bit_depth),
+                    None => default_weight([true, false], sample, 0),
+                };
+            }
+        }
+    }
+
+    fn inter(
+        &mut self,
+        frames: &mut [Frame; FRAME_BUFFERS],
+        slot: usize,
+        curr_mb_addr: usize,
+        macroblock: &Macroblock,
+    ) -> Result<(), Error> {
+        let slice_type = self.slices[self.macroblocks[curr_mb_addr].slice as usize - 1].slice_type;
+        if slice_type == SliceType::Sp {
+            return Err(Error::Refused("8.6.1: SP slices"));
+        }
+        if slice_type == SliceType::B {
+            return Err(Error::Refused("8.4: B slices"));
+        }
+        if macroblock.transform_size_8x8_flag {
+            return Err(Error::Refused("8.5.3: 8x8 luma residual blocks"));
+        }
+        self.decoded_4x4 = 0;
+        let mut pred = [[[0i32; 16]; 16]; 3];
+        match macroblock.mb_type {
+            MbType::PSkip => {
+                let part = Partition {
+                    mb_part_idx: 0,
+                    sub_mb_part_idx: 0,
+                    origin: (0, 0),
+                    size: (16, 16),
+                };
+                self.inter_partition(frames, curr_mb_addr, macroblock, part, &mut pred)?;
+            }
+            MbType::Inter { width, height, .. } => {
+                let (w, h) = (usize::from(width), usize::from(height));
+                let cols = 16 / w;
+                for mb_part_idx in 0..(256 / (w * h)) {
+                    let part = Partition {
+                        mb_part_idx,
+                        sub_mb_part_idx: 0,
+                        origin: ((mb_part_idx % cols) * w, (mb_part_idx / cols) * h),
+                        size: (w, h),
+                    };
+                    self.inter_partition(frames, curr_mb_addr, macroblock, part, &mut pred)?;
+                }
+            }
+            MbType::Inter8x8 | MbType::P8x8ref0 => {
+                for mb_part_idx in 0..4 {
+                    let (x_p, y_p) = ((mb_part_idx % 2) * 8, (mb_part_idx / 2) * 8);
+                    let sub = macroblock.sub_mb_type[mb_part_idx];
+                    let (w, h) = (usize::from(sub.width), usize::from(sub.height));
+                    let cols = 8 / w;
+                    for sub_mb_part_idx in 0..usize::from(sub.num_sub_mb_part) {
+                        let part = Partition {
+                            mb_part_idx,
+                            sub_mb_part_idx,
+                            origin: (
+                                x_p + (sub_mb_part_idx % cols) * w,
+                                y_p + (sub_mb_part_idx / cols) * h,
+                            ),
+                            size: (w, h),
+                        };
+                        self.inter_partition(frames, curr_mb_addr, macroblock, part, &mut pred)?;
+                    }
+                }
+            }
+            _ => unreachable!(),
+        }
+
+        let frame = &mut frames[slot];
+        let luma_like = if self.chroma_array_type == 3 { 3 } else { 1 };
+        let mut non_zero_luma = 0u16;
+        for (component, pred_plane) in pred.iter().enumerate().take(luma_like) {
+            let qp = self.qp[component];
+            for luma4x4_blk_idx in 0..16 {
+                let (x_o, y_o) = luma4x4_location(luma4x4_blk_idx);
+                let (x_o, y_o) = (x_o as usize, y_o as usize);
+                let level4x4 = &macroblock.levels[component][luma4x4_blk_idx];
+                let r = if level4x4.iter().any(|&l| l != 0) {
+                    if component == 0 {
+                        non_zero_luma |= 1 << ((y_o / 4) * 4 + (x_o / 4));
+                    }
+                    let c = inverse_scan_4x4(level4x4, self.field_pic_flag);
+                    residual_4x4(&c, qp, &self.level_scale_4x4, false)
+                } else {
+                    [[0; 4]; 4]
+                };
+                let pred = |x: usize, y: usize| pred_plane[y_o + y][x_o + x];
+                self.construct(frame, curr_mb_addr, component, (x_o, y_o), pred, &r);
+            }
+        }
+        self.macroblocks[curr_mb_addr].non_zero_luma = non_zero_luma;
+        if matches!(self.chroma_array_type, 1 | 2) {
+            for (component, pred_plane) in pred.iter().enumerate().skip(1) {
+                self.chroma_residual(frame, curr_mb_addr, macroblock, component, pred_plane);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Partition {
+    mb_part_idx: usize,
+    sub_mb_part_idx: usize,
+    origin: (usize, usize),
+    size: (usize, usize),
 }

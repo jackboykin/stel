@@ -179,3 +179,238 @@ impl Dpb {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec;
+
+    use super::super::dpb::{Current, Dpb, Field, FrameBuffer, Marking, Stored};
+    use super::super::slice::{ModificationOfPicNums, SliceHeader};
+
+    fn header(
+        slice_type: u8,
+        num_ref_idx_active_minus1: [Option<u8>; 2],
+        ref_pic_list_modification: [alloc::vec::Vec<ModificationOfPicNums>; 2],
+    ) -> SliceHeader {
+        SliceHeader {
+            first_mb_in_slice: 0,
+            slice_type,
+            pic_parameter_set_id: 0,
+            colour_plane_id: None,
+            frame_num: 0,
+            bottom_field_flag: None,
+            idr_pic_id: None,
+            pic_order_cnt_lsb: 0,
+            delta_pic_order_cnt_bottom: 0,
+            delta_pic_order_cnt: [0; 2],
+            redundant_pic_cnt: 0,
+            direct_spatial_mv_pred_flag: None,
+            num_ref_idx_active_minus1,
+            ref_pic_list_modification,
+            pred_weight_table: None,
+            dec_ref_pic_marking: None,
+            cabac_init_idc: None,
+            slice_qp_delta: 0,
+            sp_for_switch_flag: None,
+            slice_qs_delta: None,
+            disable_deblocking_filter_idc: 0,
+            slice_alpha_c0_offset_div2: 0,
+            slice_beta_offset_div2: 0,
+            slice_group_change_cycle: None,
+        }
+    }
+
+    fn frame(slot: usize) -> Stored {
+        Stored {
+            slot,
+            fields: [true, true],
+        }
+    }
+
+    fn short_term_frame(frame_num: u32, order_cnt: i32) -> FrameBuffer {
+        FrameBuffer {
+            fields: [Field {
+                order_cnt,
+                marking: Marking::ShortTerm,
+                needed_for_output: false,
+            }; 2],
+            frame: true,
+            reference: true,
+            frame_num,
+            ..FrameBuffer::default()
+        }
+    }
+
+    fn long_term_frame(long_term_frame_idx: u32) -> FrameBuffer {
+        FrameBuffer {
+            fields: [Field {
+                order_cnt: 0,
+                marking: Marking::LongTerm,
+                needed_for_output: false,
+            }; 2],
+            frame: true,
+            reference: true,
+            long_term_frame_idx,
+            ..FrameBuffer::default()
+        }
+    }
+
+    #[test]
+    fn p_frame_list_orders_by_pic_num_then_long_term_and_modifies() {
+        let mut dpb = Dpb::default();
+        dpb.buffers[0] = short_term_frame(15, 0);
+        dpb.buffers[1] = short_term_frame(1, 0);
+        dpb.buffers[2] = short_term_frame(0, 0);
+        dpb.buffers[3] = long_term_frame(2);
+        dpb.buffers[4] = long_term_frame(0);
+        dpb.buffers[5].fields[0].marking = Marking::ShortTerm;
+        dpb.buffers[5].frame_num = 2;
+
+        let current = Current {
+            slot: 6,
+            bottom_field_flag: None,
+            frame_num: 2,
+            max_frame_num: 16,
+        };
+        let lists = dpb
+            .ref_pic_lists(
+                &current,
+                0,
+                false,
+                &header(0, [Some(5), None], [vec![], vec![]]),
+            )
+            .unwrap();
+        assert_eq!(
+            lists[0],
+            vec![
+                Some(frame(1)),
+                Some(frame(2)),
+                Some(frame(0)),
+                Some(frame(4)),
+                Some(frame(3)),
+                None,
+            ]
+        );
+        assert!(lists[1].is_empty());
+
+        let mods = vec![
+            ModificationOfPicNums::Subtract {
+                abs_diff_pic_num_minus1: 2,
+            },
+            ModificationOfPicNums::LongTerm {
+                long_term_pic_num: 2,
+            },
+            ModificationOfPicNums::Add {
+                abs_diff_pic_num_minus1: 0,
+            },
+        ];
+        let lists = dpb
+            .ref_pic_lists(
+                &current,
+                0,
+                false,
+                &header(0, [Some(3), None], [mods, vec![]]),
+            )
+            .unwrap();
+        assert_eq!(
+            lists[0],
+            vec![
+                Some(frame(0)),
+                Some(frame(3)),
+                Some(frame(2)),
+                Some(frame(1))
+            ]
+        );
+    }
+
+    #[test]
+    fn p_field_list_alternates_starting_with_current_parity() {
+        let mut dpb = Dpb::default();
+        dpb.buffers[0] = short_term_frame(1, 0);
+        dpb.buffers[1] = short_term_frame(2, 0);
+        dpb.buffers[2].fields[0].marking = Marking::ShortTerm;
+        dpb.buffers[2].frame_num = 3;
+        let current = Current {
+            slot: 2,
+            bottom_field_flag: Some(true),
+            frame_num: 3,
+            max_frame_num: 16,
+        };
+        let lists = dpb
+            .ref_pic_lists(
+                &current,
+                0,
+                false,
+                &header(0, [Some(4), None], [vec![], vec![]]),
+            )
+            .unwrap();
+        let top = |slot| {
+            Some(Stored {
+                slot,
+                fields: [true, false],
+            })
+        };
+        let bot = |slot| {
+            Some(Stored {
+                slot,
+                fields: [false, true],
+            })
+        };
+        assert_eq!(lists[0], vec![bot(1), top(2), bot(0), top(1), top(0)]);
+    }
+
+    #[test]
+    fn b_frame_lists_order_by_poc_and_swap_when_identical() {
+        let mut dpb = Dpb::default();
+        dpb.buffers[0] = short_term_frame(0, 2);
+        dpb.buffers[1] = short_term_frame(1, 6);
+        dpb.buffers[2] = short_term_frame(2, 10);
+        dpb.buffers[3] = short_term_frame(3, 14);
+        let current = Current {
+            slot: 4,
+            bottom_field_flag: None,
+            frame_num: 4,
+            max_frame_num: 16,
+        };
+        let h = header(1, [Some(3), Some(3)], [vec![], vec![]]);
+        let lists = dpb.ref_pic_lists(&current, 8, false, &h).unwrap();
+        assert_eq!(
+            lists[0],
+            vec![
+                Some(frame(1)),
+                Some(frame(0)),
+                Some(frame(2)),
+                Some(frame(3))
+            ]
+        );
+        assert_eq!(
+            lists[1],
+            vec![
+                Some(frame(2)),
+                Some(frame(3)),
+                Some(frame(1)),
+                Some(frame(0))
+            ]
+        );
+
+        let lists = dpb.ref_pic_lists(&current, 20, false, &h).unwrap();
+        assert_eq!(
+            lists[0],
+            vec![
+                Some(frame(3)),
+                Some(frame(2)),
+                Some(frame(1)),
+                Some(frame(0))
+            ]
+        );
+        assert_eq!(
+            lists[1],
+            vec![
+                Some(frame(2)),
+                Some(frame(3)),
+                Some(frame(1)),
+                Some(frame(0))
+            ]
+        );
+    }
+}

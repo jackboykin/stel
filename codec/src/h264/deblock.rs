@@ -1,5 +1,7 @@
 use super::construct::{Constructed, Construction};
+use super::dpb::Stored;
 use super::frame::Frame;
+use super::slice::SliceType;
 use super::tables_defs::{ALPHA, BETA, T_C0};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,15 +110,72 @@ impl Edge {
 }
 
 impl Construction {
-    fn b_s(&self, p: &Constructed, q: &Constructed, mb_edge: bool, vertical_edge_flag: bool) -> u8 {
-        let switching =
-            |macroblock: &Constructed| self.slices[macroblock.slice as usize - 1].switching;
+    fn b_s(
+        &self,
+        p: &Constructed,
+        q: &Constructed,
+        blk_p: usize,
+        blk_q: usize,
+        mb_edge: bool,
+        vertical_edge_flag: bool,
+    ) -> u8 {
+        let switching = |mb: &Constructed| {
+            matches!(
+                self.slices[mb.slice as usize - 1].slice_type,
+                SliceType::Sp | SliceType::Si
+            )
+        };
         let intra = p.mb_type.is_intra() || q.mb_type.is_intra() || switching(p) || switching(q);
-        match intra {
-            true if mb_edge && (!self.field_pic_flag || vertical_edge_flag) => 4,
-            true => 3,
-            false => 0,
+        if intra {
+            return if mb_edge && (!self.field_pic_flag || vertical_edge_flag) {
+                4
+            } else {
+                3
+            };
         }
+        if ((p.non_zero_luma >> blk_p) | (q.non_zero_luma >> blk_q)) & 1 != 0 {
+            return 2;
+        }
+        let ref_pic = |mb: &Constructed, blk: usize, list: usize| -> Option<Stored> {
+            let idx = usize::try_from(mb.ref_idx[blk][list]).ok()?;
+            self.slices[mb.slice as usize - 1].ref_pic_list[list][idx]
+        };
+        let rp = [ref_pic(p, blk_p, 0), ref_pic(p, blk_p, 1)];
+        let rq = [ref_pic(q, blk_q, 0), ref_pic(q, blk_q, 1)];
+        let mv_p = p.mv[blk_p];
+        let mv_q = q.mv[blk_q];
+        let v_thresh = if self.field_pic_flag { 2 } else { 4 };
+        let mv_diff = |a: [i16; 2], b: [i16; 2]| {
+            (i32::from(a[0]) - i32::from(b[0])).abs() >= 4
+                || (i32::from(a[1]) - i32::from(b[1])).abs() >= v_thresh
+        };
+        let n_p = usize::from(rp[0].is_some()) + usize::from(rp[1].is_some());
+        let n_q = usize::from(rq[0].is_some()) + usize::from(rq[1].is_some());
+        if n_p != n_q {
+            return 1;
+        }
+        let strong_diff = match n_p {
+            1 => {
+                let (lp, lq) = (usize::from(rp[0].is_none()), usize::from(rq[0].is_none()));
+                rp[lp] != rq[lq] || mv_diff(mv_p[lp], mv_q[lq])
+            }
+            2 => {
+                let direct = rp[0] == rq[0] && rp[1] == rq[1];
+                let cross = rp[0] == rq[1] && rp[1] == rq[0];
+                if !direct && !cross {
+                    true
+                } else if rp[0] == rp[1] {
+                    (mv_diff(mv_p[0], mv_q[0]) || mv_diff(mv_p[1], mv_q[1]))
+                        && (mv_diff(mv_p[0], mv_q[1]) || mv_diff(mv_p[1], mv_q[0]))
+                } else if direct {
+                    mv_diff(mv_p[0], mv_q[0]) || mv_diff(mv_p[1], mv_q[1])
+                } else {
+                    mv_diff(mv_p[0], mv_q[1]) || mv_diff(mv_p[1], mv_q[0])
+                }
+            }
+            _ => false,
+        };
+        u8::from(strong_diff)
     }
 
     pub(super) fn deblocking_filter(&self, frame: &mut Frame) {
@@ -160,6 +219,9 @@ impl Construction {
             true => (mb_width, mb_height),
             false => (mb_height, mb_width),
         };
+        let (sub_w, sub_h) = if luma_like { (1, 1) } else { self.sub_c };
+        let sub_across = if vertical_edge_flag { sub_w } else { sub_h };
+        let seg_len = along / 4;
         for e in (0..across).step_by(4) {
             let p = match (e, neighbour) {
                 (0, Some(p)) => p,
@@ -167,24 +229,37 @@ impl Construction {
                 _ if luma_like && q.transform_size_8x8_flag && e % 8 == 4 => continue,
                 _ => q,
             };
-            let edge = Edge::new(
-                self.b_s(p, q, e == 0, vertical_edge_flag),
-                (p.qp[component].into(), q.qp[component].into()),
-                (slice.filter_offset_a, slice.filter_offset_b),
-                !luma_like,
-                self.bit_depth[usize::from(chroma_edge_flag)],
-            );
+            let q_across = (sub_across * e) / 4;
+            let p_across = if e == 0 { 3 } else { q_across - 1 };
             let (x, y) = match vertical_edge_flag {
                 true => (x_p + e, y_p),
                 false => (x_p, y_p + e),
             };
             let (samples, q0, [in_row, in_column]) = frame.samples_at(component, self.rows, x, y);
-            let (across, along_step) = match vertical_edge_flag {
+            let (across_step, along_step) = match vertical_edge_flag {
                 true => (in_row, in_column),
                 false => (in_column, in_row),
             };
-            for k in 0..along {
-                edge.filter_at(samples, q0 + k * along_step, across);
+            for blk_along in 0..4 {
+                let (blk_p, blk_q) = if vertical_edge_flag {
+                    (blk_along * 4 + p_across, blk_along * 4 + q_across)
+                } else {
+                    (p_across * 4 + blk_along, q_across * 4 + blk_along)
+                };
+                let b_s = self.b_s(p, q, blk_p, blk_q, e == 0, vertical_edge_flag);
+                if b_s == 0 {
+                    continue;
+                }
+                let edge = Edge::new(
+                    b_s,
+                    (p.qp[component].into(), q.qp[component].into()),
+                    (slice.filter_offset_a, slice.filter_offset_b),
+                    !luma_like,
+                    self.bit_depth[usize::from(chroma_edge_flag)],
+                );
+                for k in blk_along * seg_len..(blk_along + 1) * seg_len {
+                    edge.filter_at(samples, q0 + k * along_step, across_step);
+                }
             }
         }
     }
@@ -192,7 +267,60 @@ impl Construction {
 
 #[cfg(test)]
 mod tests {
+    use alloc::vec;
+
+    use super::super::construct::{Constructed, Construction, SliceOf};
+    use super::super::dpb::Stored;
+    use super::super::macroblock::MbType;
+    use super::super::slice::SliceType;
     use super::Edge;
+
+    #[test]
+    fn inter_boundary_strength_follows_8_7_2_1() {
+        let r0 = Some(Stored {
+            slot: 0,
+            fields: [true, true],
+        });
+        let r1 = Some(Stored {
+            slot: 1,
+            fields: [true, true],
+        });
+        let mut c = Construction::default();
+        c.slices.push(SliceOf {
+            slice_type: SliceType::P,
+            disable_deblocking_filter_idc: 0,
+            filter_offset_a: 0,
+            filter_offset_b: 0,
+            ref_pic_list: [vec![r0, r1], vec![r0, r1]],
+        });
+        let inter = |ref_idx: [i8; 2], mv: [[i16; 2]; 2], nz: u16| {
+            let mut mb = Constructed {
+                slice: 1,
+                mb_type: MbType::PSkip,
+                non_zero_luma: nz,
+                ..Constructed::default()
+            };
+            mb.ref_idx[0] = ref_idx;
+            mb.mv[0] = mv;
+            mb
+        };
+        let p = inter([0, -1], [[0, 0], [0, 0]], 0);
+        let q = inter([0, -1], [[3, 3], [0, 0]], 0);
+        assert_eq!(c.b_s(&p, &q, 0, 0, false, true), 0);
+        let q_dx4 = inter([0, -1], [[4, 0], [0, 0]], 0);
+        assert_eq!(c.b_s(&p, &q_dx4, 0, 0, false, true), 1);
+        let q_r1 = inter([1, -1], [[0, 0], [0, 0]], 0);
+        assert_eq!(c.b_s(&p, &q_r1, 0, 0, false, true), 1);
+        let q_nz = inter([0, -1], [[0, 0], [0, 0]], 1);
+        assert_eq!(c.b_s(&p, &q_nz, 0, 0, false, true), 2);
+        c.field_pic_flag = true;
+        let q_dy2 = inter([0, -1], [[0, 2], [0, 0]], 0);
+        assert_eq!(c.b_s(&p, &q_dy2, 0, 0, false, true), 1);
+        c.field_pic_flag = false;
+        let bp = inter([0, 1], [[2, 0], [10, 0]], 0);
+        let bq = inter([1, 0], [[10, 0], [2, 0]], 0);
+        assert_eq!(c.b_s(&bp, &bq, 0, 0, false, true), 0);
+    }
 
     #[test]
     fn thresholds_follow_the_tables() {
