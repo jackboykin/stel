@@ -187,7 +187,7 @@ pub fn decode(
     message: &mut [u8],
 ) -> Package {
     let (sps, pps) = (picture.sps, picture.pps);
-    let slots = u32::from(sps.max_num_ref_frames).min(16);
+    let dpb_size = u32::from(sps.max_num_ref_frames).min(16);
     // The block lists as many as a picture may refer to, and is told no more.
     let refs = || {
         let held = picture.refs.iter().enumerate();
@@ -202,7 +202,7 @@ pub fn decode(
         sps.size(),
         (dpb, layout),
         at_each,
-        slots,
+        dpb_size,
     );
 
     let a = super::CODEC_AT;

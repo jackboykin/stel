@@ -151,7 +151,7 @@ fn stream(
         handle,
         width,
         height,
-        slots: SLOTS as u32,
+        contexts: SLOTS as u32,
     };
     let layout = nv12(
         width.next_multiple_of(256),

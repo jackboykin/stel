@@ -82,7 +82,11 @@ pub(crate) const CAPABILITIES: VkVideoCapabilityFlagsKHR =
 pub(crate) const DECODE_CAPABILITIES: VkVideoDecodeCapabilityFlagsKHR =
     VK_VIDEO_DECODE_CAPABILITY_DPB_AND_OUTPUT_DISTINCT_BIT_KHR;
 
-pub(crate) fn usages(usage: VkImageUsageFlags, offered: VkImageUsageFlags) -> VkImageUsageFlags {
+/// A reference is nothing else besides.
+pub(crate) fn offered_with(
+    usage: VkImageUsageFlags,
+    offered: VkImageUsageFlags,
+) -> VkImageUsageFlags {
     if usage & VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR != 0 {
         VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR
     } else {
@@ -186,7 +190,7 @@ impl VideoSession {
                 handle: HANDLES.fetch_add(1, Ordering::Relaxed),
                 width: extent.width,
                 height: extent.height,
-                slots: (slots + 1).min(MAX_DPB_SLOTS),
+                contexts: (slots + 1).min(MAX_DPB_SLOTS),
             },
             scratch,
             memory: None,
@@ -344,7 +348,7 @@ pub(crate) fn decode(
         va: context + s.scratch_at(),
         layout: s.scratch,
     };
-    let last = s.card.slots as u8 - 1;
+    let last = s.card.contexts as u8 - 1;
     let (slot, setup) = d.setup.unwrap_or_else(|| {
         let unbound = |i: &u8| d.bound >> i & 1 == 0 && refs[usize::from(*i)].is_none();
         ((0..last).find(unbound).unwrap_or(last), scratch)

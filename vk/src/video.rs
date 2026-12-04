@@ -45,7 +45,8 @@ pub struct Session {
     pub handle: u32,
     pub width: u32,
     pub height: u32,
-    pub slots: u32,
+    /// How many pictures the firmware keeps what it needs of.
+    pub contexts: u32,
 }
 
 impl Session {
@@ -53,11 +54,11 @@ impl Session {
         vcn::RDECODE_SESSION_CONTEXT_SIZE + self.codec_context_bytes()
     }
 
-    /// 192 bytes per macroblock of every slot, rows rounded to pairs
+    /// 192 bytes per macroblock of every context, rows rounded to pairs
     /// (`ac_vcn_dec.c`, `calc_ctx_size_avc`).
     const fn codec_context_bytes(&self) -> u32 {
         let mbs = self.width.div_ceil(16) * self.height.div_ceil(16).next_multiple_of(2);
-        self.slots * (mbs * 192).next_multiple_of(256)
+        self.contexts * (mbs * 192).next_multiple_of(256)
     }
 }
 
@@ -130,7 +131,7 @@ fn decode(
     size: (u32, u32),
     (dpb, layout): (&Layout, &Layout),
     refs: impl Iterator<Item = u64>,
-    slots: u32,
+    dpb_size: u32,
 ) -> Package {
     message[..MESSAGE_BYTES].fill(0);
     header(
@@ -241,7 +242,7 @@ fn decode(
         (vcn::DYNAMIC_DPB_CHROMA_PITCH, pairs(&dpb.chroma)),
         (vcn::DYNAMIC_DPB_CHROMA_ALIGNED_HEIGHT, dpb.chroma.rows),
         (vcn::DYNAMIC_DPB_CHROMA_ALIGNED_SIZE, dpb.chroma.bytes()),
-        (vcn::DYNAMIC_DPB_ARRAY_SIZE, slots),
+        (vcn::DYNAMIC_DPB_ARRAY_SIZE, dpb_size),
     ] {
         put(message, p, field, value);
     }
