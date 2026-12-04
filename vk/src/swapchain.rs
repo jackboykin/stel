@@ -358,7 +358,7 @@ pub(crate) unsafe extern "system" fn acquire_next_image(
             handle::<Fence>(fence).set(Some(dev.graphics().done()));
         }
         *index = i;
-        dev.signalled()
+        dev.signalled().err().unwrap_or(VK_SUCCESS)
     }
 }
 

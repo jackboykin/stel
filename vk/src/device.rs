@@ -18,7 +18,7 @@ use super::internal::COPIES;
 use super::memory::{Chunk, Heap, PAGE, write_words};
 use super::physical::{GRAPHICS_FAMILY, PhysicalDevice, SHARE_HANDLES, VIDEO_FAMILY};
 use super::shader::{ComputePipeline, GraphicsPipeline, upload_code};
-use super::sync::{self, Fence, Lies, Point, Semaphore, Turn};
+use super::sync::{self, Fence, Lies, Look, Point, Semaphore, Turn};
 use super::view::Borders;
 use super::vk_defs::{
     VK_ERROR_DEVICE_LOST, VK_ERROR_INITIALIZATION_FAILED, VK_ERROR_INVALID_EXTERNAL_HANDLE,
@@ -258,10 +258,11 @@ impl Device {
         Some(points)
     }
 
-    pub(crate) fn signalled(&self) -> VkResult {
+    /// After a call that may have given a sleeper its work.
+    pub(crate) fn signalled(&self) -> Result<(), VkResult> {
         let lost = self.pump();
         self.turn.pass();
-        lost.err().unwrap_or(VK_SUCCESS)
+        lost
     }
 
     pub(crate) fn make_host_writes_visible(&self) {
@@ -371,9 +372,7 @@ impl Queue {
             });
         }
         drop(held);
-        let lost = self.device().pump();
-        self.device().turn.pass();
-        lost
+        self.device().signalled()
     }
 
     /// A batch with no work, or one the card refuses, takes the point of the
@@ -430,17 +429,11 @@ impl Queue {
     }
 
     pub(crate) fn wait_idle(&self) -> Result<(), VkResult> {
-        let dev = self.device();
-        loop {
-            dev.pump()?;
-            let turn = dev.turn.now();
-            if self.held().is_empty() {
-                break;
-            }
-            if let Some(points) = dev.blockers() {
-                sync::sleep(dev, &points, true, turn, None)?;
-            }
-        }
+        let look = || match self.held().is_empty() {
+            true => Look::Found(()),
+            false => Look::Wait(Vec::new(), true),
+        };
+        sync::until(self.device(), None, look)?;
         self.wait_given()
     }
 

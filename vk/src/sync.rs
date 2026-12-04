@@ -146,20 +146,44 @@ fn wait_any(
     if n == 0 {
         return VK_SUCCESS;
     }
-    loop {
-        if let Err(r) = dev.pump() {
-            return r;
-        }
-        let turn = dev.turn.now();
-        let (mut points, mut unsent) = (Vec::new(), false);
+    let look = || {
+        let (mut points, mut open) = (Vec::new(), false);
         for i in 0..n {
             match lies(i) {
-                Lies::Done => return VK_SUCCESS,
+                Lies::Done => return Look::Found(()),
                 Lies::At(p) => points.push(p),
-                Lies::Unsent => unsent = true,
+                Lies::Unsent => open = true,
             }
         }
-        if unsent {
+        Look::Wait(points, open)
+    };
+    until(dev, end, look).err().unwrap_or(VK_SUCCESS)
+}
+
+/// What a look at something awaited finds: it, or the points whose end
+/// brings it, and whether work the card has not been given may bring it too.
+pub(crate) enum Look<T> {
+    Found(T),
+    Wait(Vec<Point>, bool),
+}
+
+/// Every wait of the device: pump, look, and sleep on what the look found,
+/// until it finds what is awaited or `end` passes, which is `VK_TIMEOUT`.
+/// The turn is read before the look, so a call between the look and the
+/// sleep is not missed.
+pub(crate) fn until<T>(
+    dev: &Device,
+    end: Option<Instant>,
+    look: impl Fn() -> Look<T>,
+) -> Result<T, VkResult> {
+    loop {
+        dev.pump()?;
+        let turn = dev.turn.now();
+        let (mut points, open) = match look() {
+            Look::Found(found) => return Ok(found),
+            Look::Wait(points, open) => (points, open),
+        };
+        if open {
             match dev.blockers() {
                 Some(blockers) => points.extend(blockers),
                 None => continue,
@@ -167,33 +191,34 @@ fn wait_any(
         }
         let left = end.map(|d| d.saturating_duration_since(Instant::now()));
         if left == Some(Duration::ZERO) {
-            return VK_TIMEOUT;
+            return Err(VK_TIMEOUT);
         }
-        if let Err(r) = sleep(dev, &points, unsent, turn, left) {
-            return r;
-        }
+        sleep(dev, &points, open, turn, left)?;
     }
 }
 
-pub(crate) fn sleep(
+fn sleep(
     dev: &Device,
     points: &[Point],
     open: bool,
     turn: u64,
     left: Option<Duration>,
 ) -> Result<(), VkResult> {
-    let Some(&first) = points.first() else {
+    let Some(first) = points.first() else {
         dev.turn.wait(turn, left);
         return Ok(());
     };
-    let alone = !open && points.iter().all(|p| core::ptr::eq(p.queue, first.queue));
-    let on_first = points
-        .iter()
-        .filter(|p| core::ptr::eq(p.queue, first.queue));
-    let p = on_first.min_by_key(|p| p.seq).unwrap_or(&first);
+    let (mut soonest, mut alone) = (first, !open);
+    for p in points {
+        if !core::ptr::eq(p.queue, first.queue) {
+            alone = false;
+        } else if p.seq < soonest.seq {
+            soonest = p;
+        }
+    }
     let ns = left.map_or(u64::MAX, |d| d.as_nanos().min(u64::MAX as u128) as u64);
     let ns = if alone { ns } else { ns.min(SLICE_NS) };
-    p.wait(ns).map(drop)
+    soonest.wait(ns).map(drop)
 }
 
 pub(crate) struct Fence {
@@ -467,23 +492,14 @@ pub(crate) unsafe extern "system" fn get_semaphore_fd(
         let dev = dispatchable::<Device>(h);
         let s = handle::<Semaphore>((*info).semaphore);
         let latest = s.awaited(None);
-        let at = loop {
-            if let Err(r) = dev.pump() {
-                return r;
-            }
-            let turn = dev.turn.now();
-            match s.lies(latest) {
-                Lies::Done => break dev.graphics().done(),
-                Lies::At(p) => break p,
-                Lies::Unsent => {
-                    let Some(points) = dev.blockers() else {
-                        continue;
-                    };
-                    if let Err(r) = sleep(dev, &points, true, turn, None) {
-                        return r;
-                    }
-                }
-            }
+        let look = || match s.lies(latest) {
+            Lies::Done => Look::Found(dev.graphics().done()),
+            Lies::At(p) => Look::Found(p),
+            Lies::Unsent => Look::Wait(Vec::new(), true),
+        };
+        let at = match until(dev, None, look) {
+            Ok(at) => at,
+            Err(r) => return r,
         };
         let q = at.queue();
         // Bound alone, so the card is free again for the wait below.
@@ -530,7 +546,7 @@ pub(crate) unsafe extern "system" fn import_semaphore_fd(
             return VK_ERROR_INVALID_EXTERNAL_HANDLE;
         }
         handle::<Semaphore>(i.semaphore).signal(None);
-        dev.signalled()
+        dev.signalled().err().unwrap_or(VK_SUCCESS)
     }
 }
 
@@ -544,7 +560,7 @@ pub(crate) unsafe extern "system" fn signal_semaphore(
         (dispatchable::<Device>(h), s, (*info).value)
     };
     s.signal(Some(value));
-    dev.signalled()
+    dev.signalled().err().unwrap_or(VK_SUCCESS)
 }
 
 struct PrivateDataSlot {
