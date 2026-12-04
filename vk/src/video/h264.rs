@@ -147,6 +147,7 @@ impl Scaling {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Reference {
+    pub slot: u8,
     pub va: u64,
     pub frame_num: u32,
     pub long_term: bool,
@@ -154,9 +155,6 @@ pub struct Reference {
     pub fields: [bool; 2],
     pub non_existing: bool,
 }
-
-/// The pictures one refers to, each at the slot it is in.
-pub type References = [Option<Reference>; SLOTS as usize];
 
 #[derive(Clone, Copy, Debug)]
 pub struct Picture<'a> {
@@ -166,7 +164,7 @@ pub struct Picture<'a> {
     pub frame_num: u32,
     pub order_cnt: [i32; 2],
     pub slot: u8,
-    pub refs: &'a References,
+    pub refs: &'a [Reference],
 }
 
 /// The block's name for a profile, of those it is asked for here.
@@ -189,12 +187,8 @@ pub fn decode(
     let (sps, pps) = (picture.sps, picture.pps);
     let dpb_size = u32::from(sps.max_num_ref_frames).min(16);
     // The block lists as many as a picture may refer to, and is told no more.
-    let refs = || {
-        let held = picture.refs.iter().enumerate();
-        let held = held.filter_map(|(slot, r)| Some((slot as u32, r.as_ref()?)));
-        held.take(vcn::AVC_REF_FRAME_LIST.2)
-    };
-    let at_each = refs().map(|(_, r)| r.va);
+    let refs = &picture.refs[..picture.refs.len().min(vcn::AVC_REF_FRAME_LIST.2)];
+    let at_each = refs.iter().map(|r| r.va);
     let package = super::decode(
         session,
         at,
@@ -289,7 +283,7 @@ pub fn decode(
         ),
         (vcn::AVC_FRAME_NUM, picture.frame_num),
         (vcn::AVC_DECODED_PIC_IDX, picture.slot.into()),
-        (vcn::AVC_CURR_PIC_REF_FRAME_NUM, refs().count() as u32),
+        (vcn::AVC_CURR_PIC_REF_FRAME_NUM, refs.len() as u32),
     ] {
         put(message, a, field, value);
     }
@@ -302,15 +296,20 @@ pub fn decode(
     }
     let (mut used, mut non_existing) = (0, 0);
     let listed = elements(vcn::AVC_REF_FRAME_LIST).zip(elements(vcn::AVC_FRAME_NUM_LIST));
-    for (n, ((frame, num), (slot, r))) in listed.zip(refs()).enumerate() {
-        put(message, a, frame, slot | u32::from(r.long_term) << 7);
+    for (n, ((frame, num), r)) in listed.zip(refs).enumerate() {
+        put(
+            message,
+            a,
+            frame,
+            u32::from(r.slot) | u32::from(r.long_term) << 7,
+        );
         put(message, a, num, r.frame_num);
         for (f, on) in r.fields.into_iter().enumerate() {
             used |= u32::from(on) << (2 * n + f);
         }
         non_existing |= u32::from(r.non_existing) << n;
     }
-    let cnts = refs().flat_map(|(_, r)| r.order_cnt);
+    let cnts = refs.iter().flat_map(|r| r.order_cnt);
     for (at, cnt) in elements(vcn::AVC_FIELD_ORDER_CNT_LIST).zip(cnts) {
         put(message, a, at, cnt as u32);
     }
