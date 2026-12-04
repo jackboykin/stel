@@ -116,6 +116,18 @@ pub struct Step {
     pub slice: Option<Slice>,
 }
 
+/// A frame buffer with a field marked as used for reference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reference {
+    pub slot: usize,
+    pub fields: [bool; 2],
+    pub long_term: bool,
+    /// `LongTermFrameIdx` of a long-term reference.
+    pub frame_num: u32,
+    pub order_cnt: [i32; 2],
+    pub non_existing: bool,
+}
+
 #[derive(Default)]
 pub struct Pictures {
     parameter_sets: ParameterSets,
@@ -136,6 +148,26 @@ impl Pictures {
 
     pub fn frame_buffers(&self) -> &[FrameBuffer] {
         &self.dpb.buffers
+    }
+
+    pub fn references(&self) -> impl Iterator<Item = Reference> + '_ {
+        let buffers = self.dpb.buffers.iter().enumerate();
+        buffers.filter_map(|(slot, buffer)| {
+            let fields = buffer.fields.map(|f| f.marking != Marking::Unused);
+            let long_term = buffer.fields.iter().any(|f| f.marking == Marking::LongTerm);
+            (fields != [false; 2]).then_some(Reference {
+                slot,
+                fields,
+                long_term,
+                frame_num: if long_term {
+                    buffer.long_term_frame_idx
+                } else {
+                    buffer.frame_num
+                },
+                order_cnt: buffer.fields.map(|f| f.order_cnt),
+                non_existing: buffer.non_existing,
+            })
+        })
     }
 
     pub fn seq_parameter_set(&self) -> Option<&SeqParameterSet> {

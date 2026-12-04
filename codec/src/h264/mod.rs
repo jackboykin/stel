@@ -8,6 +8,7 @@ mod dpb;
 mod frame;
 mod inter;
 mod intra;
+mod judge;
 mod macroblock;
 mod nal;
 mod neighbours;
@@ -32,9 +33,10 @@ pub use delimiters::{access_unit_delimiter_rbsp, end_rbsp, filler_data_rbsp};
 use dpb::FRAME_BUFFERS;
 pub use dpb::{Field, FrameBuffer, Marking, Stored};
 use frame::{Format, Frame};
+pub use judge::{CodedPicture, Judged, Nv12, Other, judge, whole};
 pub use macroblock::{Macroblock, MbType, PredMode, SubMbType};
 pub use nal::{NalUnit, nal_unit};
-pub use pictures::{Pictures, Slice, Step};
+pub use pictures::{Pictures, Reference, Slice, Step};
 pub use pps::{PicParameterSet, SliceGroupMap, SliceGroups, pic_parameter_set_rbsp};
 pub use sei::{SeiMessage, sei_rbsp};
 pub use slice::{
@@ -70,7 +72,26 @@ impl Decoder {
     }
 
     pub fn nal_unit(&mut self, data: &[u8]) -> Result<Vec<Picture>, Error> {
-        let step = self.pictures.nal_unit(data)?;
+        self.step(Some(data))?;
+        Ok(self.left.drain(..).map(|(_, picture)| picture).collect())
+    }
+
+    pub fn end_of_stream(&mut self) -> Result<Vec<Picture>, Error> {
+        self.step(None)?;
+        Ok(self.left.drain(..).map(|(_, picture)| picture).collect())
+    }
+
+    /// A NAL unit, or the stream's end. What the step puts out is left in
+    /// `left`, in the step's order.
+    fn step(&mut self, data: Option<&[u8]>) -> Result<Step, Error> {
+        let step = match data {
+            Some(data) => self.pictures.nal_unit(data)?,
+            None => Step {
+                ended: true,
+                output: self.pictures.end_of_stream()?,
+                slice: None,
+            },
+        };
         if step.ended {
             self.end_picture()?;
         }
@@ -78,14 +99,7 @@ impl Decoder {
         if let Some(slice) = &step.slice {
             self.slice(slice)?;
         }
-        Ok(self.left.drain(..).map(|(_, picture)| picture).collect())
-    }
-
-    pub fn end_of_stream(&mut self) -> Result<Vec<Picture>, Error> {
-        let output = self.pictures.end_of_stream()?;
-        self.end_picture()?;
-        self.leave(&output);
-        Ok(self.left.drain(..).map(|(_, picture)| picture).collect())
+        Ok(step)
     }
 
     pub fn waiting(&mut self) -> Vec<(Stored, Picture)> {
