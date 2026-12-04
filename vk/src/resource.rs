@@ -324,21 +324,21 @@ pub(crate) unsafe extern "system" fn create_image(
     }
 }
 
-pub(crate) fn planes_of(f: VkFormat) -> Option<Vec<(VkFormat, [u32; 2])>> {
+/// A format's planes: each one's format, and what divides the image's
+/// extent into its own.
+pub(crate) fn planes_of(f: VkFormat) -> Option<Vec<(VkFormat, Format, [u32; 2])>> {
     if let Some(d) = format_desc(f).filter(|d| !d.planes.is_empty()) {
         let plane = |p: &vk_defs::Plane| {
             let pf = format(p.compatible)?;
             let built = image_format(p.compatible, &pf) && !pf.depth_stencil;
-            built.then_some((
-                p.compatible,
-                [p.width_divisor, p.height_divisor].map(u32::from),
-            ))
+            let divisors = [p.width_divisor, p.height_divisor].map(u32::from);
+            built.then_some((p.compatible, pf, divisors))
         };
         return d.planes.iter().map(plane).collect();
     }
     let whole = format(f).filter(|d| image_format(f, d))?;
     if !whole.depth_stencil {
-        return Some(vec![(f, [1, 1])]);
+        return Some(vec![(f, whole, [1, 1])]);
     }
     let c = caps(f)?;
     let depth = match c.depth.map(depth_plane) {
@@ -346,13 +346,8 @@ pub(crate) fn planes_of(f: VkFormat) -> Option<Vec<(VkFormat, [u32; 2])>> {
         depth => depth.flatten(),
     };
     let stencil = c.stencil.then_some(VK_FORMAT_S8_UINT);
-    Some(
-        depth
-            .into_iter()
-            .chain(stencil)
-            .map(|p| (p, [1, 1]))
-            .collect(),
-    )
+    let planes = depth.into_iter().chain(stencil);
+    planes.map(|p| Some((p, format(p)?, [1, 1]))).collect()
 }
 
 pub(crate) fn image(info: &VkImageCreateInfo) -> Result<Image, VkResult> {
@@ -402,11 +397,6 @@ pub(crate) fn image(info: &VkImageCreateInfo) -> Result<Image, VkResult> {
     } else {
         info.arrayLayers
     };
-    let c = caps(info.format);
-    let depth = c.and_then(|c| c.depth);
-    let stencil = c.is_some_and(|c| c.stencil);
-    let mut planes = Vec::with_capacity(formats.len());
-    let mut bytes = 0;
     let surface = |pf: &Format, width: u32, height: u32| Surface {
         tiling,
         dim,
@@ -417,49 +407,50 @@ pub(crate) fn image(info: &VkImageCreateInfo) -> Result<Image, VkResult> {
         layers,
         levels: info.mipLevels,
     };
-    let mut sized = Vec::with_capacity(formats.len());
-    for (vk_format, [dx, dy]) in formats {
-        let pf = format(vk_format).ok_or(VK_ERROR_FORMAT_NOT_SUPPORTED)?;
+    let mut planes = Vec::with_capacity(formats.len());
+    for (vk_format, pf, [dx, dy]) in formats {
         let (width, height) = (width.div_ceil(dx), height.div_ceil(dy));
-        let layout = layout(surface(&pf, width, height)).ok_or(VK_ERROR_FORMAT_NOT_SUPPORTED)?;
-        sized.push((vk_format, pf, width, height, layout));
-    }
-    // The block reads a reference's chroma at its luma's pitch, so both
-    // planes take the wider one.
-    if info.usage & VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR != 0 {
-        let wide = sized.iter().map(|s| s.4.row_bytes(0)).max().unwrap_or(0);
-        for (_, pf, _, height, l) in &mut sized {
-            let elements = wide / pf.bytes * pf.block.0;
-            *l = layout(surface(pf, elements, *height)).ok_or(VK_ERROR_FORMAT_NOT_SUPPORTED)?;
-            if l.row_bytes(0) != wide {
-                return Err(VK_ERROR_FORMAT_NOT_SUPPORTED);
-            }
-        }
-    }
-    // SAFETY: the create info's chain is valid.
-    let stated = unsafe { stated_planes(info) };
-    if stated.is_some_and(|s| s.len() != sized.len()) {
-        return Err(VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT);
-    }
-    for (k, (vk_format, pf, width, height, layout)) in sized.into_iter().enumerate() {
-        let at = match stated {
-            Some(s) => placed(&s[k], &layout, bytes)?,
-            None => u64::next_multiple_of(bytes, layout.align),
-        };
-        bytes = at + layout.bytes;
         planes.push(Plane {
-            at,
-            layout,
+            at: 0,
+            layout: layout(surface(&pf, width, height)).ok_or(VK_ERROR_FORMAT_NOT_SUPPORTED)?,
             vk_format,
             format: pf,
             width,
             height,
         });
     }
+    // The block reads a reference's chroma at its luma's pitch, so both
+    // planes take the wider one.
+    if info.usage & VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR != 0 {
+        let pitches = planes.iter().map(|p| p.layout.row_bytes(0));
+        let wide = pitches.max().unwrap_or(0);
+        for p in &mut planes {
+            let elements = wide / p.format.bytes * p.format.block.0;
+            let widened = layout(surface(&p.format, elements, p.height));
+            p.layout = widened.ok_or(VK_ERROR_FORMAT_NOT_SUPPORTED)?;
+            if p.layout.row_bytes(0) != wide {
+                return Err(VK_ERROR_FORMAT_NOT_SUPPORTED);
+            }
+        }
+    }
+    // SAFETY: the create info's chain is valid.
+    let stated = unsafe { stated_planes(info) };
+    if stated.is_some_and(|s| s.len() != planes.len()) {
+        return Err(VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT);
+    }
+    let mut bytes = 0;
+    for (k, p) in planes.iter_mut().enumerate() {
+        p.at = match stated {
+            Some(s) => placed(&s[k], &p.layout, bytes)?,
+            None => u64::next_multiple_of(bytes, p.layout.align),
+        };
+        bytes = p.at + p.layout.bytes;
+    }
+    let c = caps(info.format);
     Ok(Image {
         vk_format: info.format,
-        depth,
-        stencil,
+        depth: c.and_then(|c| c.depth),
+        stencil: c.is_some_and(|c| c.stencil),
         planes,
         width,
         height,

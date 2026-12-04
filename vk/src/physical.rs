@@ -781,7 +781,7 @@ pub(crate) fn format_features(f: VkFormat) -> VkFormatProperties {
             let all = if planes.is_empty() { 0 } else { PLANAR_BUILT };
             planes
                 .iter()
-                .fold(all, |a, &(p, _)| a & of(&format_features(p)))
+                .fold(all, |a, &(p, ..)| a & of(&format_features(p)))
         };
         return VkFormatProperties {
             linearTilingFeatures: every(|p| p.linearTilingFeatures)
@@ -951,7 +951,7 @@ pub(crate) fn image_format_properties(
         true => planes_of(format)
             .unwrap_or_default()
             .iter()
-            .fold(features, |a, &(p, _)| a | of_tiling(format_features(p))),
+            .fold(features, |a, &(p, ..)| a | of_tiling(format_features(p))),
         false => features,
     };
     let unmet = NEEDS
