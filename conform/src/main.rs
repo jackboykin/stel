@@ -11,6 +11,7 @@ mod buffer;
 mod clear;
 mod image;
 mod seed;
+mod sync;
 mod vk;
 
 use std::collections::BTreeMap;
@@ -29,13 +30,14 @@ pub(crate) enum Verdict {
 
 type Family = fn(&mut Gpu, u64) -> Result<Verdict, String>;
 
-const FAMILIES: [(&str, Family); 6] = [
+const FAMILIES: [(&str, Family); 7] = [
     ("buffer", buffer::case),
     ("image", image::case),
     ("depth", image::depth),
     ("clear", clear::case),
     ("clear_depth", clear::depth),
     ("bc", bc::case),
+    ("sync", sync::case),
 ];
 
 struct Options {

@@ -8,17 +8,19 @@ use stel_vk_defs::{
     PFN_vkCmdClearDepthStencilImage, PFN_vkCmdCopyBuffer, PFN_vkCmdCopyBufferToImage,
     PFN_vkCmdCopyImage, PFN_vkCmdCopyImageToBuffer, PFN_vkCmdFillBuffer, PFN_vkCmdPipelineBarrier,
     PFN_vkCmdUpdateBuffer, PFN_vkCreateBuffer, PFN_vkCreateCommandPool, PFN_vkCreateDevice,
-    PFN_vkCreateFence, PFN_vkCreateImage, PFN_vkCreateInstance, PFN_vkDestroyBuffer,
-    PFN_vkDestroyCommandPool, PFN_vkDestroyDevice, PFN_vkDestroyFence, PFN_vkDestroyImage,
-    PFN_vkDestroyInstance, PFN_vkDeviceWaitIdle, PFN_vkEndCommandBuffer,
-    PFN_vkEnumeratePhysicalDevices, PFN_vkFreeMemory, PFN_vkGetBufferMemoryRequirements,
-    PFN_vkGetDeviceProcAddr, PFN_vkGetDeviceQueue, PFN_vkGetImageMemoryRequirements,
-    PFN_vkGetImageSubresourceLayout, PFN_vkGetInstanceProcAddr,
+    PFN_vkCreateFence, PFN_vkCreateImage, PFN_vkCreateInstance, PFN_vkCreateSemaphore,
+    PFN_vkDestroyBuffer, PFN_vkDestroyCommandPool, PFN_vkDestroyDevice, PFN_vkDestroyFence,
+    PFN_vkDestroyImage, PFN_vkDestroyInstance, PFN_vkDestroySemaphore, PFN_vkDeviceWaitIdle,
+    PFN_vkEndCommandBuffer, PFN_vkEnumeratePhysicalDevices, PFN_vkFreeCommandBuffers,
+    PFN_vkFreeMemory, PFN_vkGetBufferMemoryRequirements, PFN_vkGetDeviceProcAddr,
+    PFN_vkGetDeviceQueue, PFN_vkGetFenceStatus, PFN_vkGetImageMemoryRequirements,
+    PFN_vkGetImageSubresourceLayout, PFN_vkGetInstanceProcAddr, PFN_vkGetPhysicalDeviceFeatures2,
     PFN_vkGetPhysicalDeviceFormatProperties, PFN_vkGetPhysicalDeviceImageFormatProperties,
-    PFN_vkGetPhysicalDeviceMemoryProperties, PFN_vkGetPhysicalDeviceQueueFamilyProperties,
-    PFN_vkMapMemory, PFN_vkQueueSubmit, PFN_vkResetCommandBuffer, PFN_vkResetFences,
-    PFN_vkWaitForFences, VK_ACCESS_HOST_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT,
-    VK_ACCESS_TRANSFER_WRITE_BIT, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+    PFN_vkGetPhysicalDeviceMemoryProperties, PFN_vkGetPhysicalDeviceProperties,
+    PFN_vkGetPhysicalDeviceQueueFamilyProperties, PFN_vkGetSemaphoreCounterValue, PFN_vkMapMemory,
+    PFN_vkQueueSubmit, PFN_vkResetCommandBuffer, PFN_vkResetFences, PFN_vkSignalSemaphore,
+    PFN_vkWaitForFences, PFN_vkWaitSemaphores, VK_ACCESS_HOST_READ_BIT,
+    VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
     VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_COMMAND_BUFFER_LEVEL_PRIMARY,
     VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
     VK_ERROR_FORMAT_NOT_SUPPORTED, VK_FILTER_NEAREST, VK_FORMAT_FEATURE_TRANSFER_DST_BIT,
@@ -28,24 +30,31 @@ use stel_vk_defs::{
     VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
     VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_QUEUE_COMPUTE_BIT,
     VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_GRAPHICS_BIT, VK_QUEUE_TRANSFER_BIT, VK_SAMPLE_COUNT_1_BIT,
-    VK_SHARING_MODE_EXCLUSIVE, VK_STRUCTURE_TYPE_APPLICATION_INFO,
-    VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-    VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-    VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, VK_STRUCTURE_TYPE_MEMORY_BARRIER,
-    VK_STRUCTURE_TYPE_SUBMIT_INFO, VK_SUCCESS, VK_TIMEOUT, VkApplicationInfo, VkBuffer,
-    VkBufferCopy, VkBufferCreateInfo, VkBufferImageCopy, VkClearColorValue,
-    VkClearDepthStencilValue, VkCommandBuffer, VkCommandBufferAllocateInfo,
+    VK_SEMAPHORE_TYPE_TIMELINE, VK_SEMAPHORE_WAIT_ANY_BIT, VK_SHARING_MODE_EXCLUSIVE,
+    VK_STRUCTURE_TYPE_APPLICATION_INFO, VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+    VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+    VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+    VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
+    VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+    VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+    VK_STRUCTURE_TYPE_MEMORY_BARRIER, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
+    VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO,
+    VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
+    VK_STRUCTURE_TYPE_SUBMIT_INFO, VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, VK_SUCCESS,
+    VK_TIMEOUT, VkApplicationInfo, VkBuffer, VkBufferCopy, VkBufferCreateInfo, VkBufferImageCopy,
+    VkClearColorValue, VkClearDepthStencilValue, VkCommandBuffer, VkCommandBufferAllocateInfo,
     VkCommandBufferBeginInfo, VkCommandPool, VkCommandPoolCreateInfo, VkDevice, VkDeviceCreateInfo,
     VkDeviceMemory, VkDeviceQueueCreateInfo, VkExtent3D, VkFence, VkFenceCreateInfo, VkFormat,
     VkFormatFeatureFlags, VkFormatProperties, VkImage, VkImageAspectFlags, VkImageBlit,
     VkImageCopy, VkImageCreateInfo, VkImageFormatProperties, VkImageMemoryBarrier,
     VkImageSubresource, VkImageSubresourceRange, VkImageTiling, VkImageType, VkInstance,
     VkInstanceCreateInfo, VkMemoryAllocateInfo, VkMemoryBarrier, VkMemoryRequirements,
-    VkPhysicalDevice, VkPhysicalDeviceMemoryProperties, VkQueue, VkQueueFamilyProperties, VkResult,
-    VkSubmitInfo, VkSubresourceLayout, format_desc,
+    VkPhysicalDevice, VkPhysicalDeviceFeatures2, VkPhysicalDeviceMemoryProperties,
+    VkPhysicalDeviceProperties, VkPhysicalDeviceTimelineSemaphoreFeatures, VkQueue,
+    VkQueueFamilyProperties, VkResult, VkSemaphore, VkSemaphoreCreateInfo, VkSemaphoreSignalInfo,
+    VkSemaphoreTypeCreateInfo, VkSemaphoreWaitInfo, VkSubmitInfo, VkSubresourceLayout,
+    VkTimelineSemaphoreSubmitInfo, format_desc,
 };
 
 unsafe extern "C" {
@@ -58,6 +67,7 @@ const RTLD_NOW: i32 = 2;
 type Negotiate = unsafe extern "system" fn(*mut u32) -> VkResult;
 
 const LOADER_INTERFACE: u32 = 5;
+const API_1_2: u32 = (1 << 22) | (2 << 12);
 const API_1_4: u32 = (1 << 22) | (4 << 12);
 const WAIT_NS: u64 = 20_000_000_000;
 
@@ -91,9 +101,15 @@ struct Commands {
     bind: PFN_vkBindBufferMemory,
     map: PFN_vkMapMemory,
     destroy_pool: PFN_vkDestroyCommandPool,
+    allocate_commands: PFN_vkAllocateCommandBuffers,
+    free_commands: PFN_vkFreeCommandBuffers,
+    create_fence: PFN_vkCreateFence,
     destroy_fence: PFN_vkDestroyFence,
     reset_fences: PFN_vkResetFences,
+    fence_status: PFN_vkGetFenceStatus,
     wait: PFN_vkWaitForFences,
+    create_semaphore: PFN_vkCreateSemaphore,
+    destroy_semaphore: PFN_vkDestroySemaphore,
     begin: PFN_vkBeginCommandBuffer,
     end: PFN_vkEndCommandBuffer,
     reset: PFN_vkResetCommandBuffer,
@@ -163,6 +179,19 @@ pub(crate) struct Limits {
 
 const IMAGE_USAGE: u32 = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 
+#[derive(Clone, Copy)]
+struct Timelines {
+    wait: PFN_vkWaitSemaphores,
+    signal: PFN_vkSignalSemaphore,
+    value: PFN_vkGetSemaphoreCounterValue,
+}
+
+pub(crate) struct Batch<'a> {
+    pub(crate) waits: &'a [(VkSemaphore, u64)],
+    pub(crate) commands: Option<VkCommandBuffer>,
+    pub(crate) signals: &'a [(VkSemaphore, u64)],
+}
+
 pub(crate) struct Gpu {
     destroy_instance: PFN_vkDestroyInstance,
     format_properties: PFN_vkGetPhysicalDeviceFormatProperties,
@@ -176,8 +205,12 @@ pub(crate) struct Gpu {
     fence: VkFence,
     host_memory: u32,
     d: Commands,
+    timelines: Option<Timelines>,
     buffers: Vec<Buffer>,
     images: Vec<(Image, bool)>,
+    semaphores: Vec<VkSemaphore>,
+    fences: Vec<VkFence>,
+    recorded: Vec<VkCommandBuffer>,
 }
 
 impl Gpu {
@@ -243,8 +276,21 @@ impl Gpu {
             let made = Self::on(instance, &of).inspect_err(|_| destroy_instance(instance, null()));
             let (phys, family, host_memory) = made?;
             let made = Self::device(phys, family, &of);
-            let (device, get_device): (VkDevice, PFN_vkGetDeviceProcAddr) =
+            let (device, get_device, timelines): (VkDevice, PFN_vkGetDeviceProcAddr, bool) =
                 made.inspect_err(|_| destroy_instance(instance, null()))?;
+            let timelines = if timelines {
+                let of = |name: &CStr| get_device(device, name.as_ptr());
+                Some(Timelines {
+                    wait: entry(of(c"vkWaitSemaphores"), c"vkWaitSemaphores")?,
+                    signal: entry(of(c"vkSignalSemaphore"), c"vkSignalSemaphore")?,
+                    value: entry(
+                        of(c"vkGetSemaphoreCounterValue"),
+                        c"vkGetSemaphoreCounterValue",
+                    )?,
+                })
+            } else {
+                None
+            };
             let mut gpu = Gpu {
                 destroy_instance,
                 format_properties: entry(
@@ -264,8 +310,12 @@ impl Gpu {
                 fence: 0,
                 host_memory,
                 d: Commands::of(device, get_device)?,
+                timelines,
                 buffers: Vec::new(),
                 images: Vec::new(),
+                semaphores: Vec::new(),
+                fences: Vec::new(),
+                recorded: Vec::new(),
             };
             gpu.queue_and_commands(family, get_device)?;
             Ok(gpu)
@@ -321,11 +371,42 @@ impl Gpu {
 
     /// # Safety
     /// `of` looks up the commands of the instance `phys` belongs to.
+    unsafe fn has_timelines(phys: VkPhysicalDevice, of: &dyn Fn(&CStr) -> *const c_void) -> bool {
+        // SAFETY: queries of the live physical device into plain structures.
+        unsafe {
+            let name = c"vkGetPhysicalDeviceProperties";
+            let Ok(properties) = entry::<PFN_vkGetPhysicalDeviceProperties>(of(name), name) else {
+                return false;
+            };
+            let name = c"vkGetPhysicalDeviceFeatures2";
+            let Ok(features) = entry::<PFN_vkGetPhysicalDeviceFeatures2>(of(name), name) else {
+                return false;
+            };
+            let mut p: VkPhysicalDeviceProperties = core::mem::zeroed();
+            properties(phys, &mut p);
+            if p.apiVersion < API_1_2 {
+                return false;
+            }
+            let mut timeline = VkPhysicalDeviceTimelineSemaphoreFeatures {
+                sType: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
+                pNext: null_mut(),
+                timelineSemaphore: 0,
+            };
+            let mut f: VkPhysicalDeviceFeatures2 = core::mem::zeroed();
+            f.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+            f.pNext = (&raw mut timeline).cast();
+            features(phys, &mut f);
+            timeline.timelineSemaphore != 0
+        }
+    }
+
+    /// # Safety
+    /// `of` looks up the commands of the instance `phys` belongs to.
     unsafe fn device(
         phys: VkPhysicalDevice,
         family: u32,
         of: &dyn Fn(&CStr) -> *const c_void,
-    ) -> Result<(VkDevice, PFN_vkGetDeviceProcAddr), String> {
+    ) -> Result<(VkDevice, PFN_vkGetDeviceProcAddr, bool), String> {
         // SAFETY: the calls follow the API.
         unsafe {
             let create: PFN_vkCreateDevice = entry(of(c"vkCreateDevice"), c"vkCreateDevice")?;
@@ -340,9 +421,19 @@ impl Gpu {
                 queueCount: 1,
                 pQueuePriorities: &priority,
             };
+            let timelines = Self::has_timelines(phys, of);
+            let timeline = VkPhysicalDeviceTimelineSemaphoreFeatures {
+                sType: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
+                pNext: null_mut(),
+                timelineSemaphore: 1,
+            };
             let info = VkDeviceCreateInfo {
                 sType: VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-                pNext: null(),
+                pNext: if timelines {
+                    (&raw const timeline).cast()
+                } else {
+                    null()
+                },
                 flags: 0,
                 queueCreateInfoCount: 1,
                 pQueueCreateInfos: &queue,
@@ -354,7 +445,7 @@ impl Gpu {
             };
             let mut device = null_mut();
             ok(create(phys, &info, null(), &mut device), "vkCreateDevice")?;
-            Ok((device, get))
+            Ok((device, get, timelines))
         }
     }
 
@@ -383,30 +474,209 @@ impl Gpu {
                 create_pool(self.device, &info, null(), &mut self.pool),
                 "vkCreateCommandPool",
             )?;
-            let allocate: PFN_vkAllocateCommandBuffers =
-                entry(of(c"vkAllocateCommandBuffers"), c"vkAllocateCommandBuffers")?;
-            let info = VkCommandBufferAllocateInfo {
-                sType: VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+            self.cmd = self.command_buffer()?;
+            self.fence = self.new_fence()?;
+            Ok(())
+        }
+    }
+
+    fn new_fence(&self) -> Result<VkFence, String> {
+        let info = VkFenceCreateInfo {
+            sType: VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
+            pNext: null(),
+            flags: 0,
+        };
+        let mut fence = 0;
+        // SAFETY: the call follows the API on the live device.
+        let r = unsafe { (self.d.create_fence)(self.device, &info, null(), &mut fence) };
+        ok(r, "vkCreateFence").map(|()| fence)
+    }
+
+    fn command_buffer(&self) -> Result<VkCommandBuffer, String> {
+        let info = VkCommandBufferAllocateInfo {
+            sType: VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+            pNext: null(),
+            commandPool: self.pool,
+            level: VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+            commandBufferCount: 1,
+        };
+        let mut cmd = null_mut();
+        // SAFETY: the call follows the API on the live device and its pool.
+        let r = unsafe { (self.d.allocate_commands)(self.device, &info, &mut cmd) };
+        ok(r, "vkAllocateCommandBuffers").map(|()| cmd)
+    }
+
+    pub(crate) fn timelines(&self) -> bool {
+        self.timelines.is_some()
+    }
+
+    pub(crate) fn fence(&mut self) -> Result<VkFence, String> {
+        let fence = self.new_fence()?;
+        self.fences.push(fence);
+        Ok(fence)
+    }
+
+    /// A timeline starting at `initial`, or a binary semaphore.
+    pub(crate) fn semaphore(&mut self, initial: Option<u64>) -> Result<VkSemaphore, String> {
+        let kind = VkSemaphoreTypeCreateInfo {
+            sType: VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
+            pNext: null(),
+            semaphoreType: VK_SEMAPHORE_TYPE_TIMELINE,
+            initialValue: initial.unwrap_or(0),
+        };
+        let info = VkSemaphoreCreateInfo {
+            sType: VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+            pNext: if initial.is_some() {
+                (&raw const kind).cast()
+            } else {
+                null()
+            },
+            flags: 0,
+        };
+        let mut semaphore = 0;
+        // SAFETY: the call follows the API on the live device.
+        let r = unsafe { (self.d.create_semaphore)(self.device, &info, null(), &mut semaphore) };
+        ok(r, "vkCreateSemaphore")?;
+        self.semaphores.push(semaphore);
+        Ok(semaphore)
+    }
+
+    pub(crate) fn recorded(&mut self, record: &[Command]) -> Result<VkCommandBuffer, String> {
+        let cmd = self.command_buffer()?;
+        self.recorded.push(cmd);
+        self.commands(cmd, record)?;
+        Ok(cmd)
+    }
+
+    pub(crate) fn submit(&self, batches: &[Batch], fence: Option<VkFence>) -> VkResult {
+        let stages: Vec<u32> = batches
+            .iter()
+            .flat_map(|b| b.waits.iter().map(|_| VK_PIPELINE_STAGE_TRANSFER_BIT))
+            .collect();
+        let split = |list: &[(VkSemaphore, u64)]| -> (Vec<VkSemaphore>, Vec<u64>) {
+            list.iter().copied().unzip()
+        };
+        let lists: Vec<_> = batches
+            .iter()
+            .map(|b| (split(b.waits), split(b.signals)))
+            .collect();
+        let values: Vec<VkTimelineSemaphoreSubmitInfo> = lists
+            .iter()
+            .map(|(waits, signals)| VkTimelineSemaphoreSubmitInfo {
+                sType: VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
                 pNext: null(),
-                commandPool: self.pool,
-                level: VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-                commandBufferCount: 1,
-            };
-            ok(
-                allocate(self.device, &info, &mut self.cmd),
-                "vkAllocateCommandBuffers",
-            )?;
-            let create_fence: PFN_vkCreateFence = entry(of(c"vkCreateFence"), c"vkCreateFence")?;
-            let info = VkFenceCreateInfo {
-                sType: VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
-                pNext: null(),
-                flags: 0,
-            };
-            ok(
-                create_fence(self.device, &info, null(), &mut self.fence),
-                "vkCreateFence",
+                waitSemaphoreValueCount: waits.1.len() as u32,
+                pWaitSemaphoreValues: waits.1.as_ptr(),
+                signalSemaphoreValueCount: signals.1.len() as u32,
+                pSignalSemaphoreValues: signals.1.as_ptr(),
+            })
+            .collect();
+        let submits: Vec<VkSubmitInfo> = (batches.iter().zip(&lists).zip(&values))
+            .map(|((b, (waits, signals)), values)| VkSubmitInfo {
+                sType: VK_STRUCTURE_TYPE_SUBMIT_INFO,
+                pNext: (&raw const *values).cast(),
+                waitSemaphoreCount: waits.0.len() as u32,
+                pWaitSemaphores: waits.0.as_ptr(),
+                pWaitDstStageMask: stages.as_ptr(),
+                commandBufferCount: b.commands.is_some() as u32,
+                pCommandBuffers: b.commands.as_ref().map_or(null(), |c| &raw const *c),
+                signalSemaphoreCount: signals.0.len() as u32,
+                pSignalSemaphores: signals.0.as_ptr(),
+            })
+            .collect();
+        // SAFETY: the call follows the API; every handle is one this case
+        // made, and every array outlives the call.
+        unsafe {
+            (self.d.submit)(
+                self.queue,
+                submits.len() as u32,
+                submits.as_ptr(),
+                fence.unwrap_or(0),
             )
         }
+    }
+
+    /// `vkSignalSemaphore`: from another thread once `after` microseconds
+    /// have passed, while this one runs `meanwhile`.
+    pub(crate) fn signal<R>(
+        &self,
+        semaphore: VkSemaphore,
+        value: u64,
+        after: Option<u64>,
+        meanwhile: impl FnOnce() -> R,
+    ) -> (VkResult, R) {
+        let Some(t) = self.timelines else {
+            return (VK_ERROR_FORMAT_NOT_SUPPORTED, meanwhile());
+        };
+        let device = self.device as usize;
+        let signal = move || {
+            let info = VkSemaphoreSignalInfo {
+                sType: VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO,
+                pNext: null(),
+                semaphore,
+                value,
+            };
+            // SAFETY: the call follows the API on the live device, which
+            // any thread may call.
+            unsafe { (t.signal)(device as VkDevice, &info) }
+        };
+        let Some(after) = after else {
+            return (signal(), meanwhile());
+        };
+        std::thread::scope(|s| {
+            let aside = s.spawn(move || {
+                std::thread::sleep(std::time::Duration::from_micros(after));
+                signal()
+            });
+            let r = meanwhile();
+            (aside.join().unwrap_or(VK_ERROR_FORMAT_NOT_SUPPORTED), r)
+        })
+    }
+
+    pub(crate) fn wait_fences(&self, fences: &[VkFence], all: bool, ns: u64) -> VkResult {
+        let n = fences.len() as u32;
+        // SAFETY: the call follows the API; the fences are this case's.
+        unsafe { (self.d.wait)(self.device, n, fences.as_ptr(), all as u32, ns) }
+    }
+
+    pub(crate) fn fence_status(&self, fence: VkFence) -> VkResult {
+        // SAFETY: the call follows the API; the fence is this case's.
+        unsafe { (self.d.fence_status)(self.device, fence) }
+    }
+
+    pub(crate) fn reset_fences(&self, fences: &[VkFence]) -> VkResult {
+        // SAFETY: the call follows the API; the fences are this case's.
+        unsafe { (self.d.reset_fences)(self.device, fences.len() as u32, fences.as_ptr()) }
+    }
+
+    pub(crate) fn wait_semaphores(
+        &self,
+        waits: &[(VkSemaphore, u64)],
+        all: bool,
+        ns: u64,
+    ) -> VkResult {
+        let Some(t) = self.timelines else {
+            return VK_ERROR_FORMAT_NOT_SUPPORTED;
+        };
+        let (semaphores, values): (Vec<VkSemaphore>, Vec<u64>) = waits.iter().copied().unzip();
+        let info = VkSemaphoreWaitInfo {
+            sType: VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
+            pNext: null(),
+            flags: if all { 0 } else { VK_SEMAPHORE_WAIT_ANY_BIT },
+            semaphoreCount: waits.len() as u32,
+            pSemaphores: semaphores.as_ptr(),
+            pValues: values.as_ptr(),
+        };
+        // SAFETY: the call follows the API; the semaphores are this case's.
+        unsafe { (t.wait)(self.device, &info, ns) }
+    }
+
+    pub(crate) fn value(&self, semaphore: VkSemaphore) -> Result<u64, String> {
+        let t = self.timelines.ok_or("no timeline semaphores")?;
+        let mut value = 0;
+        // SAFETY: the call follows the API; the semaphore is this case's.
+        let r = unsafe { (t.value)(self.device, semaphore, &mut value) };
+        ok(r, "vkGetSemaphoreCounterValue").map(|()| value)
     }
 
     pub(crate) fn buffer(&mut self, bytes: usize) -> Result<Buffer, String> {
@@ -635,7 +905,7 @@ impl Gpu {
         out
     }
 
-    pub(crate) fn run(&mut self, record: &[Command]) -> Result<(), String> {
+    fn commands(&mut self, cmd: VkCommandBuffer, record: &[Command]) -> Result<(), String> {
         let begin = VkCommandBufferBeginInfo {
             sType: VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
             pNext: null(),
@@ -645,21 +915,27 @@ impl Gpu {
         // SAFETY: the calls follow the API on the live device; every handle
         // a command names is one this case made.
         unsafe {
-            ok((self.d.reset)(self.cmd, 0), "vkResetCommandBuffer")?;
-            ok((self.d.begin)(self.cmd, &begin), "vkBeginCommandBuffer")?;
-            self.leave_first_layouts();
-            let d = &self.d;
+            ok((self.d.reset)(cmd, 0), "vkResetCommandBuffer")?;
+            ok((self.d.begin)(cmd, &begin), "vkBeginCommandBuffer")?;
+            self.leave_first_layouts(cmd);
             for (n, c) in record.iter().enumerate() {
                 if n > 0 {
-                    self.barrier(
-                        VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
-                        false,
-                    );
+                    let both = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+                    self.barrier(cmd, both, false);
                 }
-                self.record(c);
+                self.record(cmd, c);
             }
-            self.barrier(VK_ACCESS_HOST_READ_BIT, true);
-            ok((d.end)(self.cmd), "vkEndCommandBuffer")?;
+            self.barrier(cmd, VK_ACCESS_HOST_READ_BIT, true);
+            ok((self.d.end)(cmd), "vkEndCommandBuffer")
+        }
+    }
+
+    pub(crate) fn run(&mut self, record: &[Command]) -> Result<(), String> {
+        self.commands(self.cmd, record)?;
+        let d = &self.d;
+        // SAFETY: the calls follow the API on the live device, with the
+        // command buffer just recorded.
+        unsafe {
             let submit = VkSubmitInfo {
                 sType: VK_STRUCTURE_TYPE_SUBMIT_INFO,
                 pNext: null(),
@@ -689,7 +965,7 @@ impl Gpu {
 
     /// # Safety
     /// The command buffer is recording.
-    unsafe fn leave_first_layouts(&mut self) {
+    unsafe fn leave_first_layouts(&mut self, cmd: VkCommandBuffer) {
         let barriers: Vec<VkImageMemoryBarrier> = self
             .images
             .iter_mut()
@@ -723,7 +999,7 @@ impl Gpu {
         // the recording buffer.
         unsafe {
             (self.d.barrier)(
-                self.cmd,
+                cmd,
                 VK_PIPELINE_STAGE_TRANSFER_BIT,
                 VK_PIPELINE_STAGE_TRANSFER_BIT,
                 0,
@@ -739,7 +1015,7 @@ impl Gpu {
 
     /// # Safety
     /// The command buffer is recording.
-    unsafe fn barrier(&self, to: u32, host: bool) {
+    unsafe fn barrier(&self, cmd: VkCommandBuffer, to: u32, host: bool) {
         let b = VkMemoryBarrier {
             sType: VK_STRUCTURE_TYPE_MEMORY_BARRIER,
             pNext: null(),
@@ -755,7 +1031,7 @@ impl Gpu {
         // SAFETY: one memory barrier, recorded into the recording buffer.
         unsafe {
             (self.d.barrier)(
-                self.cmd,
+                cmd,
                 VK_PIPELINE_STAGE_TRANSFER_BIT,
                 stage,
                 zero,
@@ -771,13 +1047,13 @@ impl Gpu {
 
     /// # Safety
     /// The command buffer is recording, and `c` names buffers this case made.
-    unsafe fn record(&self, c: &Command) {
+    unsafe fn record(&self, cmd: VkCommandBuffer, c: &Command) {
         let d = &self.d;
         // SAFETY: the arguments are the command's, as the API takes them.
         unsafe {
             match c {
                 Command::Copy { from, to, regions } => (d.copy_buffer)(
-                    self.cmd,
+                    cmd,
                     from.handle,
                     to.handle,
                     regions.len() as u32,
@@ -789,17 +1065,13 @@ impl Gpu {
                     bytes,
                     word,
                 } => {
-                    (d.fill_buffer)(self.cmd, to.handle, *at, *bytes, *word);
+                    (d.fill_buffer)(cmd, to.handle, *at, *bytes, *word);
                 }
-                Command::Update { to, at, data } => (d.update_buffer)(
-                    self.cmd,
-                    to.handle,
-                    *at,
-                    data.len() as u64,
-                    data.as_ptr().cast(),
-                ),
+                Command::Update { to, at, data } => {
+                    (d.update_buffer)(cmd, to.handle, *at, data.len() as u64, data.as_ptr().cast())
+                }
                 Command::ToImage { from, to, regions } => (d.to_image)(
-                    self.cmd,
+                    cmd,
                     from.handle,
                     to.handle,
                     VK_IMAGE_LAYOUT_GENERAL,
@@ -807,7 +1079,7 @@ impl Gpu {
                     regions.as_ptr(),
                 ),
                 Command::ToBuffer { from, to, regions } => (d.to_buffer)(
-                    self.cmd,
+                    cmd,
                     from.handle,
                     VK_IMAGE_LAYOUT_GENERAL,
                     to.handle,
@@ -819,7 +1091,7 @@ impl Gpu {
                     value,
                     ranges,
                 } => (d.clear_colour)(
-                    self.cmd,
+                    cmd,
                     image.handle,
                     VK_IMAGE_LAYOUT_GENERAL,
                     &VkClearColorValue { uint32: *value },
@@ -832,7 +1104,7 @@ impl Gpu {
                     stencil,
                     ranges,
                 } => (d.clear_depth)(
-                    self.cmd,
+                    cmd,
                     image.handle,
                     VK_IMAGE_LAYOUT_GENERAL,
                     &VkClearDepthStencilValue {
@@ -843,7 +1115,7 @@ impl Gpu {
                     ranges.as_ptr(),
                 ),
                 Command::CopyImage { from, to, regions } => (d.copy_image)(
-                    self.cmd,
+                    cmd,
                     from.handle,
                     VK_IMAGE_LAYOUT_GENERAL,
                     to.handle,
@@ -852,7 +1124,7 @@ impl Gpu {
                     regions.as_ptr(),
                 ),
                 Command::Blit { from, to, regions } => (d.blit_image)(
-                    self.cmd,
+                    cmd,
                     from.handle,
                     VK_IMAGE_LAYOUT_GENERAL,
                     to.handle,
@@ -877,6 +1149,17 @@ impl Gpu {
             for (i, _) in self.images.drain(..) {
                 (d.destroy_image)(self.device, i.handle, null());
                 (d.free)(self.device, i.memory, null());
+            }
+            for s in self.semaphores.drain(..) {
+                (d.destroy_semaphore)(self.device, s, null());
+            }
+            for f in self.fences.drain(..) {
+                (d.destroy_fence)(self.device, f, null());
+            }
+            let n = self.recorded.len() as u32;
+            if n > 0 {
+                (d.free_commands)(self.device, self.pool, n, self.recorded.as_ptr());
+                self.recorded.clear();
             }
             ok(idle, "vkDeviceWaitIdle")
         }
@@ -920,9 +1203,15 @@ impl Commands {
             bind: look!(c"vkBindBufferMemory"),
             map: look!(c"vkMapMemory"),
             destroy_pool: look!(c"vkDestroyCommandPool"),
+            allocate_commands: look!(c"vkAllocateCommandBuffers"),
+            free_commands: look!(c"vkFreeCommandBuffers"),
+            create_fence: look!(c"vkCreateFence"),
             destroy_fence: look!(c"vkDestroyFence"),
             reset_fences: look!(c"vkResetFences"),
+            fence_status: look!(c"vkGetFenceStatus"),
             wait: look!(c"vkWaitForFences"),
+            create_semaphore: look!(c"vkCreateSemaphore"),
+            destroy_semaphore: look!(c"vkDestroySemaphore"),
             begin: look!(c"vkBeginCommandBuffer"),
             end: look!(c"vkEndCommandBuffer"),
             reset: look!(c"vkResetCommandBuffer"),
