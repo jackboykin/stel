@@ -450,10 +450,31 @@ fn h264_outcome(stream: &[u8], expected: Option<&[u8]>) -> Outcome {
     let mut units = h264::nal_units(stream).enumerate();
     let outcome = units.try_for_each(|(at, unit)| {
         let pictures = unit.and_then(|unit| decoder.nal_unit(unit.nal_unit));
-        decoded(pictures, at).and_then(&mut judge)
+        decoded(pictures, at)
+            .and_then(&mut judge)
+            .map_err(|outcome| (at, outcome))
     });
-    if let Err(outcome) = outcome {
-        return outcome;
+    match outcome {
+        Ok(()) => {}
+        Err((refused, Outcome::Refused(what))) => {
+            for (output, picture) in decoder.waiting() {
+                let later = leaves.iter().enumerate().skip(given);
+                let Some((nth, (expected, row))) = later
+                    .filter(|(_, leaves)| leaves.began < refused && leaves.output == output)
+                    .find_map(|(nth, leaves)| Some((nth, suite(leaves)?)))
+                else {
+                    continue;
+                };
+                if let Some(differs) = h264_differs(picture, expected, row) {
+                    return Outcome::Wrong(format!(
+                        "picture {} {differs}, before unit {refused} is refused: {what}",
+                        nth + 1
+                    ));
+                }
+            }
+            return Outcome::Refused(what);
+        }
+        Err((_, outcome)) => return outcome,
     }
     if let Err(outcome) = decoded(decoder.end_of_stream(), 0).and_then(&mut judge) {
         return outcome;

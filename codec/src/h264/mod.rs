@@ -55,6 +55,7 @@ pub struct Decoder {
     frames: [Frame; FRAME_BUFFERS],
     construction: Construction,
     current: Option<usize>,
+    left: Vec<(Output, Picture)>,
 }
 
 impl Decoder {
@@ -67,22 +68,33 @@ impl Decoder {
         if step.ended {
             self.end_picture()?;
         }
-        let pictures = self.leave(&step.output);
+        self.leave(&step.output);
         if let Some(slice) = &step.slice {
             self.slice(slice)?;
         }
-        Ok(pictures)
+        Ok(self.left.drain(..).map(|(_, picture)| picture).collect())
     }
 
     pub fn end_of_stream(&mut self) -> Result<Vec<Picture>, Error> {
         let output = self.pictures.end_of_stream()?;
         self.end_picture()?;
-        Ok(self.leave(&output))
+        self.leave(&output);
+        Ok(self.left.drain(..).map(|(_, picture)| picture).collect())
     }
 
-    fn leave(&self, output: &[Output]) -> Vec<Picture> {
-        let picture = |output: &Output| self.frames[output.slot].picture(output.fields);
-        output.iter().map(picture).collect()
+    pub fn waiting(&mut self) -> Vec<(Output, Picture)> {
+        let buffers = self.pictures.frame_buffers().iter().enumerate();
+        let waiting = buffers.filter_map(|(slot, buffer)| {
+            let fields = buffer.fields.map(|field| field.needed_for_output);
+            let picture = || self.frames[slot].picture(fields);
+            (fields != [false; 2]).then(|| (Output { slot, fields }, picture()))
+        });
+        self.left.drain(..).chain(waiting).collect()
+    }
+
+    fn leave(&mut self, output: &[Output]) {
+        let picture = |&output: &Output| (output, self.frames[output.slot].picture(output.fields));
+        self.left.extend(output.iter().map(picture));
     }
 
     fn end_picture(&mut self) -> Result<(), Error> {
