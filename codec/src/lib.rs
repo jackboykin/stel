@@ -8,6 +8,7 @@ extern crate alloc;
 
 pub mod av1;
 mod bits;
+pub mod h264;
 mod picture;
 
 pub use picture::{Picture, Plane};

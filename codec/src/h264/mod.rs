@@ -1,0 +1,60 @@
+mod byte_stream;
+mod delimiters;
+mod nal;
+mod rbsp;
+
+use alloc::vec::Vec;
+
+pub use byte_stream::{ByteStreamNalUnit, NalUnits, nal_units};
+pub use delimiters::{access_unit_delimiter_rbsp, end_rbsp, filler_data_rbsp};
+pub use nal::{NalUnit, nal_unit};
+
+use super::{Error, Picture};
+
+#[derive(Default)]
+pub struct Decoder {}
+
+impl Decoder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn nal_unit(&mut self, data: &[u8]) -> Result<Vec<Picture>, Error> {
+        let unit = nal_unit(data)?;
+        match (unit.nal_unit_type, unit.nal_ref_idc) {
+            (6 | 9..=12, 1..) => {
+                return Err(Error::Invalid(
+                    "7.4.1: nal_ref_idc is not 0 in a NAL unit of type 6, 9, 10, 11 or 12",
+                ));
+            }
+            (5 | 7 | 8 | 13 | 15, 0) => {
+                return Err(Error::Invalid(
+                    "7.4.1: nal_ref_idc is 0 in a NAL unit of type 5, 7, 8, 13 or 15",
+                ));
+            }
+            _ => {}
+        }
+        match unit.nal_unit_type {
+            1 | 5 => {
+                return Err(Error::Refused(
+                    "7.3.2.8: slice_layer_without_partitioning_rbsp",
+                ));
+            }
+            2..=4 => return Err(Error::Refused("7.3.2.9: slice data partitions")),
+            6 => return Err(Error::Refused("7.3.2.3: sei_rbsp")),
+            7 => return Err(Error::Refused("7.3.2.1: seq_parameter_set_rbsp")),
+            8 => return Err(Error::Refused("7.3.2.2: pic_parameter_set_rbsp")),
+            9 => {
+                access_unit_delimiter_rbsp(&unit.rbsp)?;
+            }
+            10 | 11 => end_rbsp(&unit.rbsp)?,
+            12 => filler_data_rbsp(&unit.rbsp)?,
+            _ => {}
+        }
+        Ok(Vec::new())
+    }
+
+    pub fn end_of_stream(&mut self) -> Vec<Picture> {
+        Vec::new()
+    }
+}

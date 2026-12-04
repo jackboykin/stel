@@ -12,6 +12,10 @@ impl<'a> Bits<'a> {
         Self { data, at: 0 }
     }
 
+    pub(crate) fn len(&self) -> usize {
+        self.data.len()
+    }
+
     /// Bits read so far.
     pub(crate) fn position(&self) -> usize {
         self.at
