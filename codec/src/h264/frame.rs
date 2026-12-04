@@ -85,8 +85,11 @@ impl Format {
             sub_c: sub_c.map(|(sub_width_c, sub_height_c)| {
                 [sub_width_c, sub_height_c].map(|sub| sub as usize)
             }),
-            bit_depth: [sps.bit_depth_luma_minus8, sps.bit_depth_chroma_minus8]
-                .map(|minus8| 8 + minus8),
+            bit_depth: if sps.chroma_array_type() == 0 {
+                [8 + sps.bit_depth_luma_minus8; 2]
+            } else {
+                [sps.bit_depth_luma_minus8, sps.bit_depth_chroma_minus8].map(|minus8| 8 + minus8)
+            },
             cropping: [left, top, width, height].map(|luma| luma as usize),
         }
     }

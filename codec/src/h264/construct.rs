@@ -129,6 +129,7 @@ pub(super) struct Construction {
     bottom_field_flag: Option<bool>,
     curr_poc: i32,
     direct_8x8_inference_flag: bool,
+    pub plane_id: usize,
     pub chroma_array_type: u8,
     pub sub_c: (usize, usize),
     pub mb_size_c: (usize, usize),
@@ -150,7 +151,7 @@ pub(super) struct Construction {
 }
 
 impl Construction {
-    pub(super) fn begin_picture(&mut self, slice: &Slice, sps: &SeqParameterSet) {
+    pub(super) fn begin_picture(&mut self, slice: &Slice, sps: &SeqParameterSet, plane_id: usize) {
         let header = &slice.header;
         let pic_height_in_mbs =
             sps.frame_height_in_mbs() / (1 + u32::from(header.field_pic_flag()));
@@ -160,6 +161,7 @@ impl Construction {
         self.bottom_field_flag = header.bottom_field_flag;
         self.curr_poc = slice.order_cnt;
         self.direct_8x8_inference_flag = sps.direct_8x8_inference_flag;
+        self.plane_id = plane_id;
         self.chroma_array_type = sps.chroma_array_type();
         self.sub_c = sps
             .sub_width_height_c()
@@ -222,14 +224,19 @@ impl Construction {
         sps: &SeqParameterSet,
     ) -> Result<(), Error> {
         let header = &slice.header;
-        if sps.separate_colour_plane_flag {
-            return Err(Error::Refused("7.4.2.1.1: colour planes coded apart"));
-        }
         let (lists_4x4, lists_8x8) = scaling_lists(sps, pps);
-        self.level_scale_4x4 =
+        let scale_4x4 =
             lists_4x4.map(|l| level_scale_4x4(&inverse_scan_4x4(&l.map(i32::from), false)));
-        self.level_scale_8x8 =
+        let scale_8x8 =
             lists_8x8.map(|l| level_scale_8x8(&inverse_scan_8x8(&l.map(i32::from), false)));
+        self.level_scale_4x4 = scale_4x4;
+        self.level_scale_8x8 = scale_8x8;
+        if sps.separate_colour_plane_flag {
+            self.level_scale_4x4[0] = scale_4x4[self.plane_id];
+            self.level_scale_4x4[3] = scale_4x4[self.plane_id + 3];
+            self.level_scale_8x8[0] = scale_8x8[2 * self.plane_id];
+            self.level_scale_8x8[1] = scale_8x8[2 * self.plane_id + 1];
+        }
         self.slices.push(SliceOf {
             slice_type: header.slice_type(),
             disable_deblocking_filter_idc: header.disable_deblocking_filter_idc,
@@ -342,6 +349,14 @@ impl Construction {
         )
     }
 
+    pub(super) fn frame_plane(&self, component: usize) -> usize {
+        if component == 0 {
+            self.plane_id
+        } else {
+            component
+        }
+    }
+
     pub(super) fn mb_size(&self, component: usize) -> (usize, usize) {
         match (component, self.chroma_array_type) {
             (0, _) | (_, 3) => (16, 16),
@@ -375,7 +390,8 @@ impl Construction {
             let (x_m, y_m) = self.origin(mb_addr_n, mb_size);
             Some((x_m + x_w, y_m + y_w))
         };
-        let sample = |x: usize, y: usize| frame.sample(component, self.rows, x, y);
+        let plane = self.frame_plane(component);
+        let sample = |x: usize, y: usize| frame.sample(plane, self.rows, x, y);
         Neighbouring {
             corner: at(-1, -1).map(|(x, y)| sample(x, y)),
             above: at(0, -1).map(|(x, y)| {
@@ -401,10 +417,11 @@ impl Construction {
     ) {
         let (x_p, y_p) = self.origin(curr_mb_addr, self.mb_size(component));
         let max = (1 << self.bit_depth[usize::from(component > 0)]) - 1;
+        let plane = self.frame_plane(component);
         for (i, r) in r.iter().enumerate() {
             for (j, r) in r.iter().enumerate() {
                 let u = (pred(j, i) + r).clamp(0, max);
-                frame.set_sample(component, self.rows, x_p + x_o + j, y_p + y_o + i, u);
+                frame.set_sample(plane, self.rows, x_p + x_o + j, y_p + y_o + i, u);
             }
         }
     }
@@ -418,7 +435,7 @@ impl Construction {
         let (x_p, y_p) = self.origin(curr_mb_addr, (16, 16));
         for (i, &pcm_sample_luma) in macroblock.pcm_sample_luma.iter().enumerate() {
             let (x, y) = (x_p + i % 16, y_p + i / 16);
-            frame.set_sample(0, self.rows, x, y, pcm_sample_luma.into());
+            frame.set_sample(self.plane_id, self.rows, x, y, pcm_sample_luma.into());
         }
         let (mb_width_c, mb_height_c) = self.mb_size_c;
         if mb_width_c == 0 {
@@ -992,7 +1009,7 @@ impl Construction {
             let Some(pic) = *pic else {
                 continue;
             };
-            let plane = frames[pic.slot].picture_plane(0, Rows::of_fields(pic.fields));
+            let plane = frames[pic.slot].picture_plane(self.plane_id, Rows::of_fields(pic.fields));
             let m = mv[list];
             interpolate_luma(
                 plane,

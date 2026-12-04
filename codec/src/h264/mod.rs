@@ -56,8 +56,9 @@ pub struct Decoder {
     macroblocks: Macroblocks,
     macroblock: Box<Macroblock>,
     frames: [Frame; FRAME_BUFFERS],
-    colocated: [Colocated; FRAME_BUFFERS],
-    construction: Construction,
+    colocated: [[Colocated; FRAME_BUFFERS]; 3],
+    construction: [Construction; 3],
+    colour_planes: usize,
     current: Option<usize>,
     left: Vec<(Stored, Picture)>,
 }
@@ -104,8 +105,10 @@ impl Decoder {
     fn end_picture(&mut self) -> Result<(), Error> {
         self.macroblocks.end_picture()?;
         if let Some(slot) = self.current.take() {
-            self.construction.deblocking_filter(&mut self.frames[slot]);
-            self.construction.save_colocated(&mut self.colocated[slot]);
+            for plane in 0..self.colour_planes {
+                self.construction[plane].deblocking_filter(&mut self.frames[slot]);
+                self.construction[plane].save_colocated(&mut self.colocated[plane][slot]);
+            }
         }
         Ok(())
     }
@@ -118,9 +121,10 @@ impl Decoder {
         let (Some(pps), Some(sps)) = parameter_sets else {
             return Ok(());
         };
+        let plane = usize::from(slice.header.colour_plane_id.unwrap_or(0));
         let refs = RefPictures {
             buffers: self.pictures.frame_buffers(),
-            colocated: &self.colocated,
+            colocated: &self.colocated[plane],
         };
         let mut slice_data = self.macroblocks.slice_data(slice, pps, sps)?;
         if slice.first {
@@ -128,12 +132,16 @@ impl Decoder {
             if self.frames[slice.slot].format != format {
                 self.frames[slice.slot] = Frame::new(format);
             }
-            self.construction.begin_picture(slice, sps);
+            self.colour_planes = if sps.separate_colour_plane_flag { 3 } else { 1 };
+            for p in 0..self.colour_planes {
+                self.construction[p].begin_picture(slice, sps, p);
+            }
             self.current = Some(slice.slot);
         }
-        self.construction.begin_slice(slice, pps, sps)?;
+        let construction = &mut self.construction[plane];
+        construction.begin_slice(slice, pps, sps)?;
         while let Some(curr_mb_addr) = slice_data.macroblock(&mut self.macroblock)? {
-            self.construction.macroblock(
+            construction.macroblock(
                 &mut self.frames,
                 slice.slot,
                 &refs,

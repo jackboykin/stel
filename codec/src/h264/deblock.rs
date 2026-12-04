@@ -235,7 +235,8 @@ impl Construction {
                 true => (x_p + e, y_p),
                 false => (x_p, y_p + e),
             };
-            let (samples, q0, [in_row, in_column]) = frame.samples_at(component, self.rows, x, y);
+            let (samples, q0, [in_row, in_column]) =
+                frame.samples_at(self.frame_plane(component), self.rows, x, y);
             let (across_step, along_step) = match vertical_edge_flag {
                 true => (in_row, in_column),
                 false => (in_column, in_row),
