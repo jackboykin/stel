@@ -250,7 +250,10 @@ impl Construction {
         sps: &SeqParameterSet,
     ) -> Result<(), Error> {
         let header = &slice.header;
-        let (lists_4x4, lists_8x8) = scaling_lists(sps, pps);
+        let (lists_4x4, lists_8x8) = scaling_lists(
+            sps.seq_scaling_matrix.as_ref(),
+            pps.pic_scaling_matrix.as_ref(),
+        );
         let scale_4x4 =
             lists_4x4.map(|l| level_scale_4x4(&inverse_scan_4x4(&l.map(i32::from), false)));
         let scale_8x8 =

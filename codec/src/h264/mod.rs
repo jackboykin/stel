@@ -47,6 +47,7 @@ pub use sps::{
     HrdParameters, PicOrderCntType, ScalingList, ScalingMatrix, SeqParameterSet, TimingInfo,
     VideoSignalType, VuiParameters, seq_parameter_set_rbsp,
 };
+pub use transform::{raster_4x4, raster_8x8, scaling_lists};
 
 use super::{Error, Picture};
 

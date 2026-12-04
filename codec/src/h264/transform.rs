@@ -1,26 +1,25 @@
-use super::pps::PicParameterSet;
-use super::sps::{ScalingList, ScalingMatrix, SeqParameterSet};
+use super::sps::{ScalingList, ScalingMatrix};
 use super::tables_defs::{
     DEFAULT_4X4_INTER, DEFAULT_4X4_INTRA, DEFAULT_8X8_INTER, DEFAULT_8X8_INTRA, LEVEL_SCALE_2,
     NORM_ADJUST_4X4, NORM_ADJUST_8X8, QP_C, SCAN_4X4, SCAN_8X8,
 };
 
-pub(super) fn scaling_lists(
-    sps: &SeqParameterSet,
-    pps: &PicParameterSet,
+pub fn scaling_lists(
+    seq: Option<&ScalingMatrix>,
+    pic: Option<&ScalingMatrix>,
 ) -> ([[u8; 16]; 6], [[u8; 64]; 6]) {
-    let seq_4x4 = match &sps.seq_scaling_matrix {
+    let seq_4x4 = match seq {
         None => [[16; 16]; 6],
         Some(m) => resolve_4x4(m, None),
     };
-    let seq_8x8 = match &sps.seq_scaling_matrix {
+    let seq_8x8 = match seq {
         None => [[16; 64]; 6],
         Some(m) => resolve_8x8(m, None),
     };
-    match &pps.pic_scaling_matrix {
+    match pic {
         None => (seq_4x4, seq_8x8),
         Some(m) => {
-            let rule_b = sps.seq_scaling_matrix.is_some();
+            let rule_b = seq.is_some();
             (
                 resolve_4x4(m, rule_b.then_some(&seq_4x4)),
                 resolve_8x8(m, rule_b.then_some(&seq_8x8)),
@@ -69,6 +68,24 @@ fn resolve_8x8(matrix: &ScalingMatrix, seq: Option<&[[u8; 64]; 6]>) -> [[u8; 64]
         };
     }
     out
+}
+
+/// The weight the zig-zag scan (8.5.6) places at `c[i][j]` is at `4 * i + j`.
+pub fn raster_4x4(list: &[u8; 16]) -> [u8; 16] {
+    let mut c = [0; 16];
+    for (&w, &at) in list.iter().zip(&SCAN_4X4[0]) {
+        c[usize::from(at)] = w;
+    }
+    c
+}
+
+/// The weight the zig-zag scan (8.5.7) places at `c[i][j]` is at `8 * i + j`.
+pub fn raster_8x8(list: &[u8; 64]) -> [u8; 64] {
+    let mut c = [0; 64];
+    for (&w, &at) in list.iter().zip(&SCAN_8X8[0]) {
+        c[usize::from(at)] = w;
+    }
+    c
 }
 
 pub(super) fn inverse_scan_4x4(list: &[i32; 16], field: bool) -> [[i32; 4]; 4] {
