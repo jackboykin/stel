@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Packs a guest for scripts/guest.sh into one directory: the kernel image and
 # an initramfs holding busybox, the guest's init and stages, the modules that
-# mount the host's nix store over 9p, stel.ko, wl-fill, glmark2, regs-read, and (when built) stel-drm,
-# libstel_drm.so, stel-vk-check, stel-conform and gles-check. Everything else the guest
-# runs, firmware and shared libraries and mesa, it reads from the host's store:
-# the flake's own system for guests (guest-system, plasma's) stands where
-# nixos puts a system and its graphics drivers, so a program of it (kwin)
-# finds what it would there, whatever system the host booted.
+# mount the host's nix store over 9p, stel.ko, wl-fill, glmark2, regs-read,
+# dmabuf-decode, and (when built) stel-drm, libstel_drm.so, stel-vk-check,
+# stel-conform and gles-check. Everything else the guest runs, firmware and
+# shared libraries and mesa, it reads from the host's store: the flake's own
+# system for guests (guest-system, plasma's) stands where nixos puts a system
+# and its graphics drivers, so a program of it (kwin) finds what it would
+# there, whatever system the host booted.
 #
 #   scripts/guest-pack.sh <dir> [<kernel image> <kernel modules dir> <stel.ko>]
 #
@@ -39,7 +40,8 @@ mkdir -p "$root"/{bin,etc,lib/firmware,lib/store,nix/store,proc,run,share,sys,de
 cp "$dir/tools/bin/busybox" "$root/bin/"
 cp "$repo/scripts/guest/init" "$root/init"
 cp "$repo/scripts/guest/with-stel" "$root/bin/"
-for t in bin/wl-fill bin/glmark2-es2-wayland bin/regs-read share/dcn_4_1_0_offset.h; do
+for t in bin/wl-fill bin/glmark2-es2-wayland bin/regs-read bin/dmabuf-decode \
+  share/dcn_4_1_0_offset.h; do
   ln -s "$(readlink -f "$dir/tools/$t")" "$root/$t"
 done
 cp -r "$repo/scripts/guest/stage" "$root/"
