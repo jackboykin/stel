@@ -31,6 +31,15 @@ impl<'a> Rbsp<'a> {
         Ok(self.u(1)? != 0)
     }
 
+    pub(super) fn bytes(&mut self, n: usize) -> Result<&'a [u8], Error> {
+        if !self.bits.position().is_multiple_of(8) || n > (self.stop - self.bits.position()) / 8 {
+            return Err(Error::Invalid(
+                "7.3: the payload ends inside a syntax element",
+            ));
+        }
+        self.bits.take_bytes(n)
+    }
+
     pub(super) fn ue(&mut self) -> Result<u32, Error> {
         let mut leading_zero_bits = 0;
         while !self.flag()? {

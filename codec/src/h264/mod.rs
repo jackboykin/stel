@@ -3,6 +3,7 @@ mod delimiters;
 mod nal;
 mod pps;
 mod rbsp;
+mod sei;
 mod sps;
 
 use alloc::vec::Vec;
@@ -11,6 +12,7 @@ pub use byte_stream::{ByteStreamNalUnit, NalUnits, nal_units};
 pub use delimiters::{access_unit_delimiter_rbsp, end_rbsp, filler_data_rbsp};
 pub use nal::{NalUnit, nal_unit};
 pub use pps::{PicParameterSet, SliceGroupMap, SliceGroups, pic_parameter_set_rbsp};
+pub use sei::{SeiMessage, sei_rbsp};
 pub use sps::{
     AspectRatioInfo, BitstreamRestriction, ChromaLocInfo, ColourDescription, Cpb, FrameCropping,
     HrdParameters, PicOrderCntType, ScalingList, ScalingMatrix, SeqParameterSet, TimingInfo,
@@ -52,7 +54,9 @@ impl Decoder {
                 ));
             }
             2..=4 => return Err(Error::Refused("7.3.2.9: slice data partitions")),
-            6 => return Err(Error::Refused("7.3.2.3: sei_rbsp")),
+            6 => {
+                sei_rbsp(&unit.rbsp)?;
+            }
             7 => {
                 let sps = seq_parameter_set_rbsp(&unit.rbsp)?;
                 let id = usize::from(sps.seq_parameter_set_id);
