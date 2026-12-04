@@ -88,8 +88,8 @@ const CODEC_AT: usize = DYNAMIC_AT + vcn::DYNAMIC_BYTES;
 const SCALING_AT: usize = (CODEC_AT + vcn::AVC_BYTES).next_multiple_of(MESSAGE_ALIGN as usize);
 
 const ENGINE_BYTES: usize = vcn::RADEON_VCN_ENGINE_INFO_SIZE as usize;
-pub const PACKAGE_WORDS: usize =
-    (ENGINE_BYTES + vcn::IB_PACKAGE_BYTES + vcn::DECODE_BUFFER_BYTES) / 4;
+const BODY_AT: usize = ENGINE_BYTES + vcn::IB_PACKAGE_BYTES;
+pub const PACKAGE_WORDS: usize = (BODY_AT + vcn::DECODE_BUFFER_BYTES) / 4;
 
 pub type Package = [u32; PACKAGE_WORDS];
 
@@ -311,58 +311,61 @@ const TARGET: Place = (
     vcn::DECODE_BUFFER_TARGET_BUFFER_ADDRESS_LO,
 );
 
-/// Framed by the engine header and tail `ac_vcn.c` writes
-/// (`ac_vcn_sq_header`, `ac_vcn_sq_tail`).
-fn package(buffers: &[(Place, u64)]) -> Package {
-    let mut b = [0u8; PACKAGE_WORDS * 4];
-    for (n, word) in [
+/// A package of `N` words with its body yet to fill: the engine header and
+/// tail `ac_vcn.c` writes (`ac_vcn_sq_header`, `ac_vcn_sq_tail`), then the
+/// package's own size and kind.
+fn framed<const N: usize>(engine: u32, kind: u32) -> [u32; N] {
+    let mut w = [0; N];
+    let header = [
         vcn::RADEON_VCN_ENGINE_INFO_SIZE,
         vcn::RADEON_VCN_ENGINE_INFO,
-        vcn::RADEON_VCN_ENGINE_TYPE_DECODE,
-        (PACKAGE_WORDS * 4) as u32,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        b[n * 4..][..4].copy_from_slice(&word.to_le_bytes());
-    }
-    put(
-        &mut b,
-        ENGINE_BYTES,
-        vcn::IB_PACKAGE_PACKAGE_SIZE,
-        (vcn::IB_PACKAGE_BYTES + vcn::DECODE_BUFFER_BYTES) as u32,
-    );
-    put(
-        &mut b,
-        ENGINE_BYTES,
-        vcn::IB_PACKAGE_PACKAGE_TYPE,
-        vcn::RDECODE_IB_PARAM_DECODE_BUFFER,
-    );
-    let at = ENGINE_BYTES + vcn::IB_PACKAGE_BYTES;
-    let mut valid = 0;
-    for &((flag, hi, lo), va) in buffers {
-        put_va(&mut b, at, hi, lo, va);
-        valid |= flag;
-    }
-    put(&mut b, at, vcn::DECODE_BUFFER_VALID_BUF_FLAG, valid);
-    core::array::from_fn(|n| {
-        u32::from_le_bytes([b[4 * n], b[4 * n + 1], b[4 * n + 2], b[4 * n + 3]])
-    })
+        engine,
+        (N * 4) as u32,
+    ];
+    w[..header.len()].copy_from_slice(&header);
+    let package = (N * 4 - ENGINE_BYTES) as u32;
+    set(&mut w, ENGINE_BYTES, vcn::IB_PACKAGE_PACKAGE_SIZE, package);
+    set(&mut w, ENGINE_BYTES, vcn::IB_PACKAGE_PACKAGE_TYPE, kind);
+    w
 }
 
-/// Laid out as `rvcn_cmn_engine_op_writememory`.
-pub fn write_memory(va: u64, value: u32) -> [u32; 9] {
-    [
-        vcn::RADEON_VCN_ENGINE_INFO_SIZE,
-        vcn::RADEON_VCN_ENGINE_INFO,
+/// A package's fields are each a word of their own.
+fn set(words: &mut [u32], at: usize, (offset, bytes): (usize, usize), value: u32) {
+    debug_assert!((at + offset).is_multiple_of(4) && bytes == 4);
+    words[(at + offset) / 4] = value;
+}
+
+fn package(buffers: &[(Place, u64)]) -> Package {
+    let mut w = framed(
+        vcn::RADEON_VCN_ENGINE_TYPE_DECODE,
+        vcn::RDECODE_IB_PARAM_DECODE_BUFFER,
+    );
+    let mut valid = 0;
+    for &((flag, hi, lo), va) in buffers {
+        set(&mut w, BODY_AT, hi, (va >> 32) as u32);
+        set(&mut w, BODY_AT, lo, va as u32);
+        valid |= flag;
+    }
+    set(&mut w, BODY_AT, vcn::DECODE_BUFFER_VALID_BUF_FLAG, valid);
+    w
+}
+
+pub const WRITE_MEMORY_WORDS: usize = (BODY_AT + vcn::WRITE_MEMORY_BYTES) / 4;
+
+pub fn write_memory(va: u64, value: u32) -> [u32; WRITE_MEMORY_WORDS] {
+    let mut w = framed(
         vcn::RADEON_VCN_ENGINE_TYPE_COMMON,
-        9 * 4,
-        (vcn::IB_PACKAGE_BYTES + 3 * 4) as u32,
         vcn::RADEON_VCN_IB_COMMON_OP_WRITEMEMORY,
-        va as u32,
+    );
+    set(
+        &mut w,
+        BODY_AT,
+        vcn::WRITE_MEMORY_DEST_ADDR_HI,
         (va >> 32) as u32,
-        value,
-    ]
+    );
+    set(&mut w, BODY_AT, vcn::WRITE_MEMORY_DEST_ADDR_LO, va as u32);
+    set(&mut w, BODY_AT, vcn::WRITE_MEMORY_DATA, value);
+    w
 }
 
 /// The place of each element of an array, which the block has no more of.

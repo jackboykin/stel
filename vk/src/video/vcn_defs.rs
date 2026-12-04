@@ -131,3 +131,7 @@ pub(crate) const AVC_USED_FOR_REFERENCE_FLAGS: (usize, usize) = (1120, 4);
 pub(crate) const AVC_ITS_BYTES: usize = 224;
 pub(crate) const AVC_ITS_SCALING_LIST_4X4: (usize, usize, usize) = (0, 16, 6);
 pub(crate) const AVC_ITS_SCALING_LIST_8X8: (usize, usize, usize) = (96, 64, 2);
+pub(crate) const WRITE_MEMORY_BYTES: usize = 12;
+pub(crate) const WRITE_MEMORY_DEST_ADDR_LO: (usize, usize) = (0, 4);
+pub(crate) const WRITE_MEMORY_DEST_ADDR_HI: (usize, usize) = (4, 4);
+pub(crate) const WRITE_MEMORY_DATA: (usize, usize) = (8, 4);

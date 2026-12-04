@@ -111,13 +111,20 @@ def c_define(text, header, name):
 def c_structs(mesa, spec, out):
     """Sizes and field places of structs a header declares, as `cc` lays them
     out. The header leans on the rest of mesa, so the probe takes the structs
-    it names from its text, in order, instead of including it. A struct gives
+    it names from its text, in order, instead of including it: a typedef by
+    its name, a tagged struct as `struct tag`. A struct gives
     `<PREFIX>_BYTES`; a field gives `(offset, bytes)`, and one naming an
     array's first element (`list[0]`) gives `(offset, bytes, count)`: where
     the array starts, an element's size, and how many it holds."""
     text = (mesa / spec["header"]).read_text()
     lines = ["#include <stddef.h>", "#include <stdio.h>"]
     for name in spec["excerpt"]:
+        if name.startswith("struct "):
+            m = re.search(rf"^{name}\s*\{{.*?^\}};$", text, re.M | re.S)
+            if not m:
+                raise SystemExit(f"no {name} in {spec['header']}")
+            lines.append(m.group(0))
+            continue
         end = re.search(rf"^\}}\s*{name};$", text, re.M)
         if not end:
             raise SystemExit(f"no typedef struct {name} in {spec['header']}")
@@ -938,8 +945,8 @@ def generate(mesa, pin, entry, tool):
         text = (mesa / d["header"]).read_text()
         for name in d["names"]:
             out.append(f"pub const {name}: u32 = 0x{c_define(text, d['header'], name):08x};")
-    if "c_structs" in entry:
-        c_structs(mesa, entry["c_structs"], out)
+    for spec in entry.get("c_structs", []):
+        c_structs(mesa, spec, out)
     c = entry.get("c_enums")
     if c:
         for name in c["names"]:

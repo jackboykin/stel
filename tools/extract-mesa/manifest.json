@@ -808,7 +808,7 @@
         },
         {"header": "src/amd/common/ac_vcn_dec.c", "names": ["RDECODE_SESSION_CONTEXT_SIZE"]}
       ],
-      "c_structs": {
+      "c_structs": [{
         "header": "src/amd/common/ac_vcn_dec.h",
         "excerpt": [
           "rvcn_decode_buffer_t", "rvcn_decode_ib_package_t", "rvcn_dec_message_index_t",
@@ -883,7 +883,16 @@
             "fields": ["scaling_list_4x4[0]", "scaling_list_8x8[0]"]
           }
         ]
-      }
+      }, {
+        "header": "src/amd/common/ac_vcn.h",
+        "excerpt": ["struct rvcn_cmn_engine_op_writememory"],
+        "structs": [
+          {
+            "c": "struct rvcn_cmn_engine_op_writememory", "prefix": "WRITE_MEMORY",
+            "fields": ["dest_addr_lo", "dest_addr_hi", "data"]
+          }
+        ]
+      }]
     },
     {
       "output": "compiler/src/gfx12/rsrc_defs.rs",
