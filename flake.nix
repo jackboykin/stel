@@ -87,7 +87,9 @@
       pin = builtins.fromTOML (builtins.readFile file);
     in
       if pin ? url
-      then pkgs.fetchurl {inherit (pin) url hash;}
+      then
+        pkgs.fetchurl ({inherit (pin) url hash;}
+          // pkgs.lib.optionalAttrs (pin ? name) {inherit (pin) name;})
       else
         pkgs.fetchgit {
           url = pin.repo;
@@ -200,6 +202,7 @@
       # What the codec crate is written from, and what its judge decodes.
       STEL_AV1_SPEC = "${pinned ./codec/av1-spec.toml}";
       STEL_AV1_VECTORS = "${vectors ./codec/judge/av1-vectors.toml}";
+      STEL_H264_SPEC = "${pinned ./codec/h264-spec.toml}";
     };
 
     # The unit scripts/vfio-run.sh starts.

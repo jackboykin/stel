@@ -1,0 +1,9 @@
+# Recommendation ITU-T H.264, Advanced video coding for generic audiovisual
+# services, edition V16 (06/2026), as the ITU publishes it: the only source of
+# codec/src/h264. The hash is the file's sha256. The dev shell fetches it and
+# names it `STEL_H264_SPEC`; `pdftotext -layout` there turns it to text.
+
+url = "https://www.itu.int/rec/dologin_pub.asp?lang=e&id=T-REC-H.264-202606-I!!PDF-E&type=items"
+name = "T-REC-H.264-202606-I.pdf"
+version = "V16"
+hash = "sha256-Aozyz+/WCDztmNOssLWG2TKOFjHBPW8hBXrVTFabG3k="
