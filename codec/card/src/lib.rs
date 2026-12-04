@@ -9,6 +9,19 @@ const DECODE_NS: u64 = 1_000_000_000;
 /// A side, in 8-bit samples, of the block a 64 KiB 2d swizzle is made of.
 const BLOCK: u32 = 256;
 
+/// Why a stream was not judged.
+enum Failed {
+    Stream(String),
+    /// The card answers no more, so no later stream is tried.
+    Card(String),
+}
+
+impl From<String> for Failed {
+    fn from(why: String) -> Self {
+        Failed::Stream(why)
+    }
+}
+
 pub fn streams(
     card: &mut dyn Interface,
     streams: impl IntoIterator<Item = (String, Result<Vec<u8>, String>)>,
@@ -19,6 +32,7 @@ pub fn streams(
     let (mut taken, mut pictures, mut wrong) = (0, 0, 0);
     for (n, (name, bytes)) in streams.into_iter().enumerate() {
         let handle = 0x5354_0000 + n as u32;
+        let bytes = bytes.map_err(Failed::Stream);
         match bytes.and_then(|b| stream(card, &queue, &b, handle)) {
             Ok(Some(judged)) => {
                 (taken, pictures) = (taken + 1, pictures + judged.pictures);
@@ -32,12 +46,14 @@ pub fn streams(
                 }
             }
             Ok(None) => println!("{name}: passed over"),
-            Err(e) => {
+            Err(Failed::Stream(e)) => {
                 wrong += 1;
                 println!("{name}: {e}");
-                if e.contains("hangs") {
-                    break;
-                }
+            }
+            Err(Failed::Card(e)) => {
+                wrong += 1;
+                println!("{name}: {e}");
+                break;
             }
         }
     }
@@ -126,7 +142,7 @@ fn stream(
     queue: &Queue,
     bytes: &[u8],
     handle: u32,
-) -> Result<Option<Judged>, String> {
+) -> Result<Option<Judged>, Failed> {
     let Some((width, height)) = takes(bytes).map_err(|e| format!("syntax: {e:?}"))? else {
         return Ok(None);
     };
@@ -176,15 +192,14 @@ fn stream(
         message: vec![0; video::MESSAGE_BYTES],
     };
     let judged = block.create().and_then(|()| h264::judge(&mut block, bytes));
-    block
-        .card
-        .free(block.room.mem)
-        .map_err(|e| format!("free: {e}"))?;
-    judged.map(Some)
+    let freed = block.card.free(block.room.mem);
+    let judged = judged?;
+    freed.map_err(|e| format!("free: {e}"))?;
+    Ok(Some(judged))
 }
 
 impl Block<'_> {
-    fn create(&mut self) -> Result<(), String> {
+    fn create(&mut self) -> Result<(), Failed> {
         let (context, message) = (self.room.mem.va, self.room.message);
         let zeros = vec![0; self.session.context_bytes() as usize];
         self.room.write(context, &zeros)?;
@@ -192,7 +207,7 @@ impl Block<'_> {
         self.submit(&package, "create")
     }
 
-    fn submit(&mut self, package: &video::Package, what: &str) -> Result<(), String> {
+    fn submit(&mut self, package: &video::Package, what: &str) -> Result<(), Failed> {
         let room = &self.room;
         room.write(room.message, &self.message)?;
         let words: Vec<u8> = package.iter().flat_map(|w| w.to_le_bytes()).collect();
@@ -201,27 +216,24 @@ impl Block<'_> {
             va: room.package,
             dwords: package.len() as u32,
         };
-        let seq = self
-            .card
-            .submit(self.queue, &[ib])
-            .map_err(|e| format!("{what}: {e}"))?;
-        match self.card.wait(self.queue, seq, DECODE_NS) {
+        let seq = self.card.submit(self.queue, &[ib]);
+        match seq.and_then(|seq| self.card.wait(self.queue, seq, DECODE_NS)) {
             Ok(true) => Ok(()),
-            Ok(false) => Err(format!("{what}: the block hangs")),
-            Err(e) => Err(format!("{what}: {e}")),
+            Ok(false) => Err(Failed::Card(format!("{what}: the block hangs"))),
+            Err(e) => Err(Failed::Card(format!("{what}: {e}"))),
         }
     }
 }
 
 impl Other for Block<'_> {
-    type Error = String;
+    type Error = Failed;
 
-    fn decode(&mut self, p: &CodedPicture) -> Result<(), String> {
+    fn decode(&mut self, p: &CodedPicture) -> Result<(), Failed> {
         let room = &self.room;
         let bytes = p.slices.len();
         let pad = bytes.next_multiple_of(video::BITSTREAM_BYTES_ALIGN as usize) - bytes;
         if (bytes + pad) as u64 > room.bitstream_bytes {
-            return Err("a picture larger than its room".into());
+            return Err(Failed::Stream("a picture larger than its room".into()));
         }
         room.write(room.bitstream, &p.slices)?;
         room.write(room.bitstream + bytes as u64, &vec![0; pad])?;
@@ -263,7 +275,7 @@ impl Other for Block<'_> {
         self.submit(&package, "decode")
     }
 
-    fn read(&mut self, slot: usize) -> Result<Nv12, String> {
+    fn read(&mut self, slot: usize) -> Result<Nv12, Failed> {
         let l = self.room.layout;
         let plane = |p: video::Plane| (p.offset as usize, p.pitch as usize);
         Ok(Nv12 {
