@@ -23,6 +23,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "stel-codec-std"
+version = "0.1.0"
+dependencies = [
+ "stel-codec",
+ "stel-vk-defs",
+]
+
+[[package]]
 name = "stel-compiler"
 version = "0.1.0"
 
@@ -31,6 +39,7 @@ name = "stel-conform"
 version = "0.1.0"
 dependencies = [
  "stel-codec",
+ "stel-codec-std",
  "stel-vk-defs",
 ]
 
@@ -99,6 +108,7 @@ name = "stel-vk"
 version = "0.1.0"
 dependencies = [
  "stel-codec",
+ "stel-codec-std",
  "stel-compiler",
  "stel-core",
  "stel-vk-defs",

@@ -1,0 +1,12 @@
+[package]
+name = "stel-codec-std"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+stel-codec = { path = ".." }
+stel-vk-defs = { path = "../../vk/defs" }
+
+[lints]
+workspace = true

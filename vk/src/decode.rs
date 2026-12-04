@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use stel_codec::h264::{ScalingList, ScalingMatrix};
+use stel_codec::h264::ScalingMatrix;
+use stel_codec_std::h264 as std_h264;
 
 use super::resource::{self, Image, Plane as ImagePlane};
 use super::video::h264::{self as card, Pps, Reference, Scaling, Sps};
@@ -112,16 +113,12 @@ pub(crate) fn tilings(usage: VkImageUsageFlags) -> &'static [VkImageTiling] {
     }
 }
 
-const LEVELS: [u8; 19] = [
-    10, 11, 12, 13, 20, 21, 22, 30, 31, 32, 40, 41, 42, 50, 51, 52, 60, 61, 62,
-];
-
 fn sps(s: &StdVideoH264SequenceParameterSet) -> Sps {
     let f = s.flags;
     let poc = s.pic_order_cnt_type;
     Sps {
         profile_idc: s.profile_idc as u8,
-        level_idc: LEVELS.get(s.level_idc as usize).copied().unwrap_or(0),
+        level_idc: std_h264::level_idc(s.level_idc).unwrap_or(0),
         chroma_format_idc: s.chroma_format_idc as u8,
         bit_depth_luma_minus8: s.bit_depth_luma_minus8,
         bit_depth_chroma_minus8: s.bit_depth_chroma_minus8,
@@ -165,28 +162,6 @@ fn pps(p: &StdVideoH264PictureParameterSet) -> Pps {
     }
 }
 
-fn matrix(l: &StdVideoH264ScalingLists) -> ScalingMatrix {
-    fn list<const N: usize>(
-        l: &StdVideoH264ScalingLists,
-        i: usize,
-        coded: [u8; N],
-    ) -> ScalingList<N> {
-        let bit = |mask: u16| mask >> i & 1 != 0;
-        match (
-            bit(l.scaling_list_present_mask),
-            bit(l.use_default_scaling_matrix_mask),
-        ) {
-            (false, _) => ScalingList::FallBack,
-            (true, true) => ScalingList::Default,
-            (true, false) => ScalingList::Coded(coded),
-        }
-    }
-    ScalingMatrix {
-        lists_4x4: core::array::from_fn(|i| list(l, i, l.ScalingList4x4[i])),
-        lists_8x8: core::array::from_fn(|i| list(l, 6 + i, l.ScalingList8x8[i])),
-    }
-}
-
 #[derive(Clone)]
 struct Seq {
     sps: Sps,
@@ -213,7 +188,7 @@ impl Parameters {
     ) {
         let seq = Seq {
             sps: sps(s),
-            matrix: lists.map(matrix),
+            matrix: lists.map(std_h264::matrix),
         };
         self.seqs.insert(s.seq_parameter_set_id, seq);
     }
@@ -225,7 +200,7 @@ impl Parameters {
     ) {
         let pic = Pic {
             pps: pps(p),
-            matrix: lists.map(matrix),
+            matrix: lists.map(std_h264::matrix),
         };
         let key = (p.seq_parameter_set_id, p.pic_parameter_set_id);
         self.pics.insert(key, pic);
@@ -477,15 +452,13 @@ pub(crate) fn decode(
 #[cfg(test)]
 mod tests {
     use stel_codec::h264::{
-        PicOrderCntType, PicParameterSet, SeqParameterSet, nal_unit, pic_parameter_set_rbsp,
-        seq_parameter_set_rbsp,
+        PicParameterSet, SeqParameterSet, nal_unit, pic_parameter_set_rbsp, seq_parameter_set_rbsp,
     };
     use stel_core::gc::v12_0_cb_defs::{ADDR3_64KB_2D, ADDR3_LINEAR};
 
     use super::*;
     use crate::vk_defs::{
         StdVideoDecodeH264PictureInfoFlags, StdVideoDecodeH264ReferenceInfoFlags,
-        StdVideoH264PpsFlags, StdVideoH264SpsFlags,
     };
 
     const STREAMS: [(&str, &[&str]); 3] = [
@@ -509,125 +482,6 @@ mod tests {
         nal_unit(&bytes).unwrap().rbsp
     }
 
-    fn bits(flags: &[bool]) -> u32 {
-        flags
-            .iter()
-            .enumerate()
-            .fold(0, |b, (n, &on)| b | u32::from(on) << n)
-    }
-
-    fn std_lists(m: &ScalingMatrix) -> StdVideoH264ScalingLists {
-        fn put<const N: usize>(
-            l: &mut StdVideoH264ScalingLists,
-            i: usize,
-            list: &ScalingList<N>,
-            to: &mut [u8; N],
-        ) {
-            let (present, default) = match list {
-                ScalingList::FallBack => (false, false),
-                ScalingList::Default => (true, true),
-                ScalingList::Coded(c) => {
-                    *to = *c;
-                    (true, false)
-                }
-            };
-            l.scaling_list_present_mask |= u16::from(present) << i;
-            l.use_default_scaling_matrix_mask |= u16::from(default) << i;
-        }
-        let mut l = StdVideoH264ScalingLists {
-            scaling_list_present_mask: 0,
-            use_default_scaling_matrix_mask: 0,
-            ScalingList4x4: [[0; 16]; 6],
-            ScalingList8x8: [[0; 64]; 6],
-        };
-        let (mut lists_4x4, mut lists_8x8) = (l.ScalingList4x4, l.ScalingList8x8);
-        for (i, (list, to)) in m.lists_4x4.iter().zip(&mut lists_4x4).enumerate() {
-            put(&mut l, i, list, to);
-        }
-        for (i, (list, to)) in m.lists_8x8.iter().zip(&mut lists_8x8).enumerate() {
-            put(&mut l, 6 + i, list, to);
-        }
-        (l.ScalingList4x4, l.ScalingList8x8) = (lists_4x4, lists_8x8);
-        l
-    }
-
-    fn std_sps(s: &SeqParameterSet) -> StdVideoH264SequenceParameterSet {
-        let (poc, lsb, always_zero) = match s.pic_order_cnt_type {
-            PicOrderCntType::Type0 {
-                log2_max_pic_order_cnt_lsb_minus4,
-            } => (0, log2_max_pic_order_cnt_lsb_minus4, false),
-            PicOrderCntType::Type1 {
-                delta_pic_order_always_zero_flag,
-                ..
-            } => (1, 0, delta_pic_order_always_zero_flag),
-            PicOrderCntType::Type2 => (2, 0, false),
-        };
-        let flags = [
-            (6, s.direct_8x8_inference_flag),
-            (7, s.mb_adaptive_frame_field_flag),
-            (8, s.frame_mbs_only_flag),
-            (9, always_zero),
-            (11, s.gaps_in_frame_num_value_allowed_flag),
-            (14, s.seq_scaling_matrix.is_some()),
-        ];
-        StdVideoH264SequenceParameterSet {
-            flags: StdVideoH264SpsFlags {
-                bits0: flags.iter().fold(0, |b, &(n, on)| b | u32::from(on) << n),
-            },
-            profile_idc: s.profile_idc.into(),
-            level_idc: LEVELS.iter().position(|&l| l == s.level_idc).unwrap() as i32,
-            chroma_format_idc: s.chroma_format_idc.into(),
-            seq_parameter_set_id: s.seq_parameter_set_id,
-            bit_depth_luma_minus8: s.bit_depth_luma_minus8,
-            bit_depth_chroma_minus8: s.bit_depth_chroma_minus8,
-            log2_max_frame_num_minus4: s.log2_max_frame_num_minus4,
-            pic_order_cnt_type: poc,
-            offset_for_non_ref_pic: 0,
-            offset_for_top_to_bottom_field: 0,
-            log2_max_pic_order_cnt_lsb_minus4: lsb,
-            num_ref_frames_in_pic_order_cnt_cycle: 0,
-            max_num_ref_frames: s.max_num_ref_frames as u8,
-            reserved1: 0,
-            pic_width_in_mbs_minus1: s.pic_width_in_mbs_minus1,
-            pic_height_in_map_units_minus1: s.pic_height_in_map_units_minus1,
-            frame_crop_left_offset: 0,
-            frame_crop_right_offset: 0,
-            frame_crop_top_offset: 0,
-            frame_crop_bottom_offset: 0,
-            reserved2: 0,
-            pOffsetForRefFrame: core::ptr::null(),
-            pScalingLists: core::ptr::null(),
-            pSequenceParameterSetVui: core::ptr::null(),
-        }
-    }
-
-    fn std_pps(p: &PicParameterSet) -> StdVideoH264PictureParameterSet {
-        StdVideoH264PictureParameterSet {
-            flags: StdVideoH264PpsFlags {
-                bits0: bits(&[
-                    p.transform_8x8_mode_flag,
-                    p.redundant_pic_cnt_present_flag,
-                    p.constrained_intra_pred_flag,
-                    p.deblocking_filter_control_present_flag,
-                    p.weighted_pred_flag,
-                    p.bottom_field_pic_order_in_frame_present_flag,
-                    p.entropy_coding_mode_flag,
-                    p.pic_scaling_matrix.is_some(),
-                ]),
-            },
-            seq_parameter_set_id: p.seq_parameter_set_id,
-            pic_parameter_set_id: p.pic_parameter_set_id,
-            num_ref_idx_l0_default_active_minus1: p.num_ref_idx_l0_default_active_minus1,
-            num_ref_idx_l1_default_active_minus1: p.num_ref_idx_l1_default_active_minus1,
-            weighted_bipred_idc: p.weighted_bipred_idc.into(),
-            pic_init_qp_minus26: p.pic_init_qp_minus26,
-            pic_init_qs_minus26: p.pic_init_qs_minus26,
-            chroma_qp_index_offset: p.chroma_qp_index_offset,
-            second_chroma_qp_index_offset: p.second_chroma_qp_index_offset,
-            pScalingLists: core::ptr::null(),
-        }
-    }
-
     fn sets(sps: &str, ppss: &[&str]) -> (SeqParameterSet, Vec<PicParameterSet>) {
         let seq = seq_parameter_set_rbsp(&rbsp(sps)).unwrap();
         let pics = ppss
@@ -639,10 +493,10 @@ mod tests {
 
     fn parameters(seq: &SeqParameterSet, pic: &PicParameterSet) -> Parameters {
         let mut params = Parameters::default();
-        let lists = seq.seq_scaling_matrix.as_ref().map(std_lists);
-        params.add_sps(&std_sps(seq), lists.as_ref());
-        let lists = pic.pic_scaling_matrix.as_ref().map(std_lists);
-        params.add_pps(&std_pps(pic), lists.as_ref());
+        let lists = seq.seq_scaling_matrix.as_ref().map(std_h264::lists);
+        params.add_sps(&std_h264::sps(seq), lists.as_ref());
+        let lists = pic.pic_scaling_matrix.as_ref().map(std_h264::lists);
+        params.add_pps(&std_h264::pps(pic), lists.as_ref());
         params
     }
 
@@ -684,7 +538,7 @@ mod tests {
     ) -> StdVideoDecodeH264ReferenceInfo {
         StdVideoDecodeH264ReferenceInfo {
             flags: StdVideoDecodeH264ReferenceInfoFlags {
-                bits0: bits(&flags),
+                bits0: std_h264::bits(&flags),
             },
             FrameNum: frame_num,
             reserved: 0,

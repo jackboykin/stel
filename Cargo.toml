@@ -4,6 +4,7 @@ members = [
     "codec",
     "codec/card",
     "codec/judge",
+    "codec/std",
     "compiler",
     "conform",
     "core",
