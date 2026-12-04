@@ -278,8 +278,11 @@ fn decoded(pictures: Result<Vec<Picture>, Error>, at: usize) -> Result<Vec<Pictu
     })
 }
 
-fn h264_pictures(stream: &[u8]) -> Result<u64, Error> {
+fn h264_syntax(stream: &[u8]) -> Result<u64, Error> {
     let mut pictures = h264::Pictures::new();
+    let mut macroblocks = h264::Macroblocks::new();
+    let mut macroblock = Box::default();
+    let mut parsing = true;
     let mut frame_bytes = [0u64; 17];
     let mut total = 0;
     let mut leave = |output: &[h264::Output], frame_bytes: &[u64; 17]| {
@@ -291,25 +294,41 @@ fn h264_pictures(stream: &[u8]) -> Result<u64, Error> {
     for unit in h264::nal_units(stream) {
         let step = pictures.nal_unit(unit?.nal_unit)?;
         leave(&step.output, &frame_bytes);
-        if let (Some(slot), Some(sps)) = (step.slice, pictures.seq_parameter_set()) {
-            let (width, height) = sps.cropped_size();
-            let (sub_width_c, sub_height_c) = match sps.chroma_format_idc {
-                2 => (2, 1),
-                3 => (1, 1),
-                _ => (2, 2),
-            };
-            let samples = u64::from(width) * u64::from(height)
-                + 2 * u64::from(width / sub_width_c) * u64::from(height / sub_height_c);
-            let deep = sps.bit_depth_luma_minus8.max(sps.bit_depth_chroma_minus8) > 0;
-            frame_bytes[slot] = samples * (1 + u64::from(deep));
+        let parameter_sets = (pictures.pic_parameter_set(), pictures.seq_parameter_set());
+        let (Some(slice), (Some(pps), Some(sps))) = (&step.slice, parameter_sets) else {
+            continue;
+        };
+        let (width, height) = sps.cropped_size();
+        let (sub_width_c, sub_height_c) = match sps.chroma_format_idc {
+            2 => (2, 1),
+            3 => (1, 1),
+            _ => (2, 2),
+        };
+        let samples = u64::from(width) * u64::from(height)
+            + 2 * u64::from(width / sub_width_c) * u64::from(height / sub_height_c);
+        let deep = sps.bit_depth_luma_minus8.max(sps.bit_depth_chroma_minus8) > 0;
+        frame_bytes[slice.slot] = samples * (1 + u64::from(deep));
+        if !parsing {
+            continue;
+        }
+        if step.ended {
+            macroblocks.end_picture()?;
+        }
+        match macroblocks.slice_data(slice, pps, sps) {
+            Ok(mut slice_data) => while slice_data.macroblock(&mut macroblock)?.is_some() {},
+            Err(Error::Refused(_)) => parsing = false,
+            Err(invalid) => return Err(invalid),
         }
     }
     leave(&pictures.end_of_stream()?, &frame_bytes);
+    if parsing {
+        macroblocks.end_picture()?;
+    }
     Ok(total)
 }
 
 fn h264_outcome(stream: &[u8], expected: Option<&[u8]>) -> Outcome {
-    match (h264_pictures(stream), expected) {
+    match (h264_syntax(stream), expected) {
         (Err(Error::Invalid(rule)), _) => return Outcome::Wrong(format!("invalid: {rule}")),
         (Ok(bytes), Some(expected)) if bytes != expected.len() as u64 => {
             return Outcome::Wrong(format!(

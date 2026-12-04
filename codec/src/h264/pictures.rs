@@ -97,10 +97,20 @@ struct Previous {
     idr_pic_id: Option<u16>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Slice {
+    pub slot: usize,
+    pub first: bool,
+    pub header: SliceHeader,
+    pub rbsp: Vec<u8>,
+    pub slice_data: usize,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Step {
+    pub ended: bool,
     pub output: Vec<Output>,
-    pub slice: Option<usize>,
+    pub slice: Option<Slice>,
 }
 
 #[derive(Default)]
@@ -129,6 +139,10 @@ impl Pictures {
         self.sequence.as_ref()
     }
 
+    pub fn pic_parameter_set(&self) -> Option<&PicParameterSet> {
+        self.parameter_sets.active.as_ref()
+    }
+
     pub fn nal_unit(&mut self, data: &[u8]) -> Result<Step, Error> {
         let unit = nal_unit(data)?;
         if self.stream_ended {
@@ -151,10 +165,10 @@ impl Pictures {
         }
         let mut step = Step::default();
         if matches!(unit.nal_unit_type, 6..=11 | 14..=18) {
-            self.end_picture(&mut step.output)?;
+            step.ended = self.end_picture(&mut step.output)?;
         }
         match unit.nal_unit_type {
-            1 | 5 => step.slice = self.slice(&unit, &mut step.output)?,
+            1 | 5 => return self.slice(unit, step),
             2..=4 => return Err(Error::Refused("7.3.2.9: slice data partitions")),
             6 => {
                 sei_rbsp(&unit.rbsp)?;
@@ -195,24 +209,36 @@ impl Pictures {
         Ok(output)
     }
 
-    fn slice(&mut self, unit: &NalUnit, output: &mut Vec<Output>) -> Result<Option<usize>, Error> {
+    fn slice(&mut self, unit: NalUnit, mut step: Step) -> Result<Step, Error> {
         let mut rbsp = Rbsp::new(&unit.rbsp)?;
         let parameter_sets = &mut self.parameter_sets;
         let header = slice_header(&mut rbsp, unit.nal_ref_idc, unit.nal_unit_type, |id| {
             parameter_sets.activate(id)
         })?;
+        let slice_data = rbsp.position();
         if header.redundant_pic_cnt > 0 {
-            return Ok(None);
+            return Ok(step);
         }
         let reference = unit.nal_ref_idc != 0;
-        match &mut self.current {
-            Some(current) if !current.ends_before(&header, reference) => current.slice(&header)?,
-            _ => {
-                self.end_picture(output)?;
-                self.begin_picture(header, reference, output)?;
+        let first = match &mut self.current {
+            Some(current) if !current.ends_before(&header, reference) => {
+                current.slice(&header)?;
+                false
             }
-        }
-        Ok(self.current.as_ref().map(|current| current.slot))
+            _ => {
+                step.ended = self.end_picture(&mut step.output)?;
+                self.begin_picture(header.clone(), reference, &mut step.output)?;
+                true
+            }
+        };
+        step.slice = self.current.as_ref().map(|current| Slice {
+            slot: current.slot,
+            first,
+            header,
+            rbsp: unit.rbsp,
+            slice_data,
+        });
+        Ok(step)
     }
 
     fn begin_picture(
@@ -376,9 +402,9 @@ impl Pictures {
         Ok(())
     }
 
-    fn end_picture(&mut self, output: &mut Vec<Output>) -> Result<(), Error> {
+    fn end_picture(&mut self, output: &mut Vec<Output>) -> Result<bool, Error> {
         let (Some(picture), Some(sps)) = (self.current.take(), &self.sequence) else {
-            return Ok(());
+            return Ok(false);
         };
         let header = &picture.header;
         let current = Current {
@@ -462,6 +488,6 @@ impl Pictures {
             second_field: picture.second_field,
             idr_pic_id: header.idr_pic_id,
         });
-        Ok(())
+        Ok(true)
     }
 }

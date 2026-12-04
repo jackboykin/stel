@@ -31,17 +31,19 @@ def body(spec_pdf):
 
 
 def table(lines, number, stop):
-    """The lines of Table `number`, from its caption to the first line `stop` matches."""
-    caption = re.compile(rf"^\s*Table {re.escape(number)} – [^.]*$")
+    """The lines of Table `number`, from its caption to the first line `stop`
+    matches. A table that runs over pages repeats its caption, which is dropped."""
+    caption = re.compile(rf"^\s*Table {re.escape(number)}( \((continued|concluded)\))? – [^.]*$")
     starts = [i for i, line in enumerate(lines) if caption.match(line)]
-    if len(starts) != 1:
-        raise SystemExit(f"Table {number}: {len(starts)} captions")
+    if not starts:
+        raise SystemExit(f"Table {number}: no caption")
     stop = re.compile(stop)
     rows = []
     for line in lines[starts[0] + 1 :]:
         if stop.match(line):
             return rows
-        rows.append(line)
+        if not caption.match(line):
+            rows.append(line)
     raise SystemExit(f"Table {number}: no end")
 
 
@@ -53,6 +55,287 @@ def cells(line):
 def prove(table_number, holds, what):
     if not holds:
         raise SystemExit(f"Table {table_number}: {what}")
+
+
+def array(rows):
+    """Rows of numbers as a Rust array of arrays."""
+    return "[" + ", ".join("[" + ", ".join(map(str, row)) + "]" for row in rows) + "]"
+
+
+def int_rows(rows, width):
+    """The lines that are `width` integers and nothing else."""
+    found = (line.split() for line in rows)
+    return [
+        list(map(int, row)) for row in found if len(row) == width and all(c.isdigit() for c in row)
+    ]
+
+
+def intra_16x16(lines):
+    """Table 7-11, the rows of mb_type 1 to 24."""
+    rows = []
+    for line in table(lines, "7-11", r"^The following semantics are assigned"):
+        row = line.split()
+        name = len(row) == 7 and re.fullmatch(r"I_16x16_(\d)_(\d)_(\d)", row[1])
+        if not name:
+            continue
+        mode, chroma, luma = (int(cell) for cell in row[4:])
+        prove("7-11", row[2:4] == ["na", "Intra_16x16"], f"mb_type {row[0]} is not Intra_16x16")
+        prove("7-11", name.groups() == (str(mode), str(chroma), str(luma // 15)), row[1])
+        prove("7-11", int(row[0]) == 1 + mode + 4 * chroma + 12 * (luma // 15), row[1])
+        prove("7-11", luma in (0, 15) and mode < 4 and chroma < 3, row[1])
+        rows.append([mode, chroma, luma])
+    prove("7-11", len(rows) == 24, f"{len(rows)} Intra_16x16 rows")
+    return [
+        "/// Table 7-11: for `mb_type` 1 to 24 of an I slice, `Intra16x16PredMode`,",
+        "/// `CodedBlockPatternChroma` and `CodedBlockPatternLuma`.",
+        f"pub(super) const MB_TYPE_INTRA_16X16: [[u8; 3]; 24] = {array(rows)};",
+    ]
+
+
+PRED_MODE = {"Pred_L0": 0, "Pred_L1": 1, "BiPred": 2, "Direct": 3, "na": 255}
+PRED_NAME = {"L0": 0, "L1": 1, "Bi": 2}
+
+
+def inter(lines):
+    """Tables 7-13, 7-14, 7-17 and 7-18: the types a slice codes, not those it infers."""
+    source = []
+    for number, name, count, what in (
+        ("7-13", "MB_TYPE_P", 5, "`mb_type` 0 to 4 of a P or SP slice"),
+        ("7-14", "MB_TYPE_B", 23, "`mb_type` 0 to 22 of a B slice"),
+    ):
+        rows = []
+        for line in table(lines, number, r"^The following semantics are assigned"):
+            row = line.split()
+            if len(row) != 7 or not row[0].isdigit():
+                continue
+            parts, modes = (
+                (255 if row[2] == "na" else int(row[2])),
+                [PRED_MODE[c] for c in row[3:5]],
+            )
+            width, height = int(row[5]), int(row[6])
+            prove(number, int(row[0]) == len(rows), f"mb_type {row[0]} is out of place")
+            spelled = re.fullmatch(r"[PB]_(L0|L1|Bi)(?:_(L0|L1|Bi))?_(\d+)x(\d+)", row[1])
+            if spelled:
+                named = [PRED_NAME[m] if m else 255 for m in spelled.groups()[:2]]
+                size = (int(spelled[3]), int(spelled[4]))
+                prove(number, (modes, (width, height)) == (named, size), row[1])
+                prove(number, parts == 256 // (width * height) == 2 - modes.count(255), row[1])
+            else:
+                prove(number, row[1] in ("P_8x8", "P_8x8ref0", "B_8x8", "B_Direct_16x16"), row[1])
+                direct = row[1] == "B_Direct_16x16"
+                prove(number, modes == [3 if direct else 255, 255], row[1])
+                prove(number, (parts, width, height) == (255 if direct else 4, 8, 8), row[1])
+            rows.append([parts, *modes, width, height])
+        prove(number, len(rows) == count, f"{len(rows)} rows")
+        source += [
+            f"/// Table {number}: for {what}, `NumMbPart`, `MbPartPredMode` of",
+            "/// the first partition and of the second, `MbPartWidth` and `MbPartHeight`. A",
+            "/// mode is 0 for Pred_L0, 1 for Pred_L1, 2 for BiPred and 3 for Direct, and what",
+            "/// is not applicable is 255.",
+            f"pub(super) const {name}: [[u8; 5]; {count}] = {array(rows)};",
+            "",
+        ]
+    for number, name, count, what in (
+        ("7-17", "SUB_MB_TYPE_P", 4, "a P macroblock"),
+        ("7-18", "SUB_MB_TYPE_B", 13, "a B macroblock"),
+    ):
+        rows = []
+        for line in table(lines, number, r"^The following semantics are assigned"):
+            row = line.split()
+            if len(row) != 6 or not row[0].isdigit():
+                continue
+            parts, mode, width, height = int(row[2]), PRED_MODE[row[3]], int(row[4]), int(row[5])
+            prove(number, int(row[0]) == len(rows), f"sub_mb_type {row[0]} is out of place")
+            spelled = re.fullmatch(r"[PB]_(L0|L1|Bi)_(\d)x(\d)", row[1])
+            if spelled:
+                size = (int(spelled[2]), int(spelled[3]))
+                prove(number, (mode, (width, height)) == (PRED_NAME[spelled[1]], size), row[1])
+                prove(number, parts == 64 // (width * height), row[1])
+            else:
+                prove(number, row[1] == "B_Direct_8x8", row[1])
+                prove(number, (parts, mode, width, height) == (4, 3, 4, 4), row[1])
+            rows.append([parts, mode, width, height])
+        prove(number, len(rows) == count, f"{len(rows)} rows")
+        source += [
+            f"/// Table {number}: for each `sub_mb_type` of {what}, `NumSubMbPart`,",
+            "/// `SubMbPredMode`, a mode as above, `SubMbPartWidth` and `SubMbPartHeight`.",
+            f"pub(super) const {name}: [[u8; 4]; {count}] = {array(rows)};",
+            "",
+        ]
+    return source[:-1]
+
+
+def coded_block_pattern(lines):
+    """Table 9-4: (a) for ChromaArrayType 1 or 2, (b) for 0 or 3."""
+    rows = table(lines, "9-4", r"^9\.2\s")
+    split = next(i for i, line in enumerate(rows) if "(b) ChromaArrayType" in line)
+    source = []
+    for part, count, name, when in (
+        (rows[:split], 48, "A", "1 or 2"),
+        (rows[split:], 16, "B", "0 or 3"),
+    ):
+        found = int_rows(part, 3)
+        prove("9-4", [row[0] for row in found] == list(range(count)), f"({name}) codeNum")
+        for column in (1, 2):
+            values = sorted(row[column] for row in found)
+            prove("9-4", values == list(range(count)), f"({name}) is not one to one")
+        source += [
+            f"/// Table 9-4 ({name.lower()}): `coded_block_pattern` for each `codeNum`, with",
+            f"/// `ChromaArrayType` {when}: in an Intra_4x4 or Intra_8x8 macroblock, and in an",
+            "/// Inter one.",
+            f"pub(super) const CODED_BLOCK_PATTERN_{name}: [[u8; 2]; {count}] = "
+            f"{array(row[1:] for row in found)};",
+        ]
+    return source
+
+
+BITS = re.compile(r"^[01]+(?: [01]+)*$")
+
+
+def code_grid(number, rows, keys, columns):
+    """Rows of `keys` integers and then `columns` code words or `-`, as one
+    {key: code word} per column. A row with a cell missing is placed by the
+    columns of the nearest row that has them all."""
+    parsed = []
+    for at, line in enumerate(rows):
+        found = [(m.start(), m.group()) for m in re.finditer(r"\S+(?: \S+)*", line)]
+        if len(found) <= keys or not all(text.isdigit() for _, text in found[:keys]):
+            continue
+        body = found[keys:]
+        if all(BITS.match(text) or text == "-" for _, text in body):
+            parsed.append((at, tuple(int(text) for _, text in found[:keys]), body))
+    full = [(at, body) for at, _, body in parsed if len(body) == columns]
+    codes = [{} for _ in range(columns)]
+    for at, key, body in parsed:
+        placed = range(columns)
+        if len(body) != columns:
+            _, near = min(full, key=lambda row: abs(row[0] - at))
+            placed = [min(range(columns), key=lambda i: abs(near[i][0] - x)) for x, _ in body]
+            prove(number, len(set(placed)) == len(body), f"row {key}: two cells in one column")
+        for column, (_, text) in zip(placed, body):
+            prove(number, key not in codes[column], f"row {key} twice")
+            if text != "-":
+                codes[column][key] = text.replace(" ", "")
+    return codes
+
+
+def code(number, name, words):
+    """A code, {value: code word}, as the two tables `Code` is: proven to be a
+    code no word of which begins another, and to decode each word to its value."""
+    prove(number, len(set(words.values())) == len(words), f"{name}: a code word twice")
+    ordered = sorted(words.values())
+    prefix_free = all(not b.startswith(a) for a, b in zip(ordered, ordered[1:]))
+    prove(number, prefix_free, f"{name}: a code word begins another")
+    prove(number, max(map(len, ordered)) <= 16, f"{name}: a code word past 16 bits")
+    entries = [(0, 0)]
+    zeros = []
+    for count in range(17):
+        head = "0" * count + "1"
+        group = {word: value for value, word in words.items() if word.startswith(head)}
+        whole = [
+            (word, value)
+            for value, word in words.items()
+            if word == "0" * len(word) and len(word) <= count
+        ]
+        if whole:
+            zeros.append((0, len(entries)))
+            entries.append((len(whole[0][0]), whole[0][1]))
+        elif group:
+            extra = max(len(word) for word in group) - len(head)
+            zeros.append((extra, len(entries)))
+            for rest in range(1 << extra):
+                bits = format(rest, f"0{extra}b") if extra else ""
+                match = [
+                    (len(word), value)
+                    for word, value in group.items()
+                    if (head + bits).startswith(word)
+                ]
+                entries.append(match[0] if match else (0, 0))
+        else:
+            zeros.append((0, 0))
+    for value, word in words.items():
+        for fill in "01":
+            peek = int((word + fill * 16)[:16], 2)
+            count = 16 - peek.bit_length()
+            extra, base = zeros[count]
+            rest = (peek << (count + 1) & 0xFFFF) >> (16 - extra) if extra else 0
+            prove(
+                number,
+                entries[base + rest] == (len(word), value),
+                f"{name}: {word} is not read back",
+            )
+    return (
+        "Code { zeros: ["
+        + ", ".join(f"({extra}, {base})" for extra, base in zeros)
+        + "], words: &["
+        + ", ".join(f"({length}, {value})" for length, value in entries)
+        + "] }"
+    )
+
+
+def codes(number, name, columns, value=lambda key: key[0]):
+    return (
+        "["
+        + ", ".join(
+            code(number, f"{name} {i}", {value(k): w for k, w in c.items()})
+            for i, c in enumerate(columns)
+        )
+        + "]"
+    )
+
+
+def cavlc(lines):
+    """Tables 9-5, 9-7, 9-8, 9-9 and 9-10."""
+    coeff_token = code_grid("9-5", table(lines, "9-5", r"^9\.2\.2\s"), 2, 6)
+    for column, most in zip(coeff_token, (16, 16, 16, 16, 4, 8)):
+        keys = {(ones, total) for total in range(most + 1) for ones in range(min(total, 3) + 1)}
+        prove("9-5", set(column) == keys, "a column is not every TrailingOnes and TotalCoeff")
+    total_zeros = []
+    for number, first, count in (("9-7", 1, 7), ("9-8", 8, 8)):
+        columns = code_grid(number, table(lines, number, r"^\s*Table 9-[89] – "), 1, count)
+        for at, column in enumerate(columns, first):
+            prove(number, set(column) == {(n,) for n in range(16 - at + 1)}, f"tzVlcIndex {at}")
+        total_zeros += columns
+    rows = table(lines, "9-9", r"^\s*Table 9-10 – ")
+    split = next(i for i, line in enumerate(rows) if "(b) Chroma DC 2x4" in line)
+    chroma_dc = []
+    for part, count, most in ((rows[:split], 3, 4), (rows[split:], 7, 8)):
+        columns = code_grid("9-9", part, 1, count)
+        for at, column in enumerate(columns, 1):
+            prove("9-9", set(column) == {(n,) for n in range(most - at + 1)}, f"tzVlcIndex {at}")
+        chroma_dc.append(columns)
+    run_before = code_grid("9-10", table(lines, "9-10", r"^9\.2\.4\s"), 1, 7)
+    for at, column in enumerate(run_before, 1):
+        runs = range(at + 1) if at < 7 else range(15)
+        prove("9-10", set(column) == {(n,) for n in runs}, f"zerosLeft {at}")
+    return [
+        "/// Table 9-5: `coeff_token` for `nC` of 0 and 1, of 2 and 3, of 4 to 7, of 8",
+        "/// and over, of -1 and of -2. A value is `TrailingOnes( coeff_token )` and four",
+        "/// times `TotalCoeff( coeff_token )`.",
+        "pub(super) static COEFF_TOKEN: [Code; 6] = "
+        + codes("9-5", "coeff_token", coeff_token, lambda key: key[0] + 4 * key[1])
+        + ";",
+        "",
+        "/// Tables 9-7 and 9-8: `total_zeros` for `tzVlcIndex` 1 to 15.",
+        "pub(super) static TOTAL_ZEROS: [Code; 15] = "
+        + codes("9-7", "total_zeros", total_zeros)
+        + ";",
+        "",
+        "/// Table 9-9 (a): `total_zeros` of a 2x2 chroma DC block, for `tzVlcIndex` 1 to 3.",
+        "pub(super) static TOTAL_ZEROS_CHROMA_DC_2X2: [Code; 3] = "
+        + codes("9-9", "total_zeros 2x2", chroma_dc[0])
+        + ";",
+        "",
+        "/// Table 9-9 (b): `total_zeros` of a 2x4 chroma DC block, for `tzVlcIndex` 1 to 7.",
+        "pub(super) static TOTAL_ZEROS_CHROMA_DC_2X4: [Code; 7] = "
+        + codes("9-9", "total_zeros 2x4", chroma_dc[1])
+        + ";",
+        "",
+        "/// Table 9-10: `run_before` for `zerosLeft` 1 to 6, and over 6.",
+        "pub(super) static RUN_BEFORE: [Code; 7] = "
+        + codes("9-10", "run_before", run_before)
+        + ";",
+    ]
 
 
 def level_limits(lines):
@@ -84,7 +367,7 @@ def level_limits(lines):
     ]
 
 
-TABLES = [level_limits]
+TABLES = [intra_16x16, inter, coded_block_pattern, cavlc, level_limits]
 
 
 def generate(lines, pin):
@@ -93,6 +376,8 @@ def generate(lines, pin):
         "//!",
         "//! Generated mechanically from Recommendation ITU-T H.264, edition",
         f"//! {pin['version']} (`{pin['name']}`), by `tools/extract-h264/extract.py`.",
+        "",
+        "use super::cavlc::Code;",
     ]
     for read in TABLES:
         source += ["", *read(lines)]

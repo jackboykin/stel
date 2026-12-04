@@ -36,6 +36,16 @@ impl<'a> Bits<'a> {
         Ok((all >> below & ((1 << n) - 1)) as u32)
     }
 
+    pub(crate) fn peek16(&self) -> u16 {
+        let next = |i| u32::from(*self.data.get(self.at / 8 + i).unwrap_or(&0));
+        let three = next(0) << 16 | next(1) << 8 | next(2);
+        (three >> (8 - self.at % 8)) as u16
+    }
+
+    pub(crate) fn skip(&mut self, n: usize) {
+        self.at += n;
+    }
+
     pub(crate) fn flag(&mut self) -> Result<bool, Error> {
         Ok(self.f(1)? != 0)
     }
@@ -69,5 +79,19 @@ mod tests {
         assert_eq!(bits.position(), 48);
         assert_eq!(bits.f(0), Ok(0));
         assert!(matches!(bits.f(1), Err(Error::Invalid(_))));
+    }
+
+    #[test]
+    fn a_peek_reads_nothing_and_ends_in_zeros() {
+        let mut bits = Bits::new(&[0b1010_0000, 0xff, 0x81]);
+        assert_eq!(bits.peek16(), 0xa0ff);
+        bits.skip(3);
+        assert_eq!(bits.peek16(), 0x07fc);
+        assert_eq!(bits.f(13), Ok(0xff));
+        assert_eq!(bits.peek16(), 0x8100);
+        bits.skip(7);
+        assert_eq!(bits.peek16(), 0x8000);
+        assert_eq!(bits.f(1), Ok(1));
+        assert_eq!(bits.peek16(), 0);
     }
 }

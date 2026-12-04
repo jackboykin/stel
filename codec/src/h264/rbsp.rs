@@ -1,5 +1,6 @@
 use super::super::Error;
 use super::super::bits::Bits;
+use super::cavlc::Code;
 
 pub(super) struct Rbsp<'a> {
     bits: Bits<'a>,
@@ -16,6 +17,21 @@ impl<'a> Rbsp<'a> {
             bits: Bits::new(data),
             stop: last * 8 + 7 - data[last].trailing_zeros() as usize,
         })
+    }
+
+    pub(super) fn from(data: &'a [u8], position: usize) -> Result<Self, Error> {
+        let mut rbsp = Self::new(data)?;
+        if position > rbsp.stop {
+            return Err(Error::Invalid(
+                "7.3: the payload ends inside a syntax element",
+            ));
+        }
+        rbsp.bits.skip(position);
+        Ok(rbsp)
+    }
+
+    pub(super) fn position(&self) -> usize {
+        self.bits.position()
     }
 
     pub(super) fn u(&mut self, n: u32) -> Result<u32, Error> {
@@ -61,6 +77,36 @@ impl<'a> Rbsp<'a> {
         })
     }
 
+    pub(super) fn te(&mut self, x: u32) -> Result<u32, Error> {
+        if x > 1 {
+            self.ue()
+        } else {
+            Ok(u32::from(!self.flag()?))
+        }
+    }
+
+    pub(super) fn ce(&mut self, code: &Code) -> Result<u8, Error> {
+        let next = self.bits.peek16();
+        let zeros = next.leading_zeros() as usize;
+        let (choosing, words) = code.zeros[zeros];
+        let chosen = (u32::from(next) << (zeros + 1) & 0xffff) >> (16 - u32::from(choosing));
+        let (length, value) = code.words[usize::from(words) + chosen as usize];
+        if length == 0 {
+            return Err(Error::Invalid("9.2: bits that are no code word"));
+        }
+        if self.bits.position() + usize::from(length) > self.stop {
+            return Err(Error::Invalid(
+                "7.3: the payload ends inside a syntax element",
+            ));
+        }
+        self.bits.skip(length.into());
+        Ok(value)
+    }
+
+    pub(super) fn byte_aligned(&self) -> bool {
+        self.bits.position().is_multiple_of(8)
+    }
+
     pub(super) fn more_rbsp_data(&self) -> bool {
         self.bits.position() < self.stop
     }
@@ -76,6 +122,22 @@ impl<'a> Rbsp<'a> {
         }
         Ok(())
     }
+}
+
+#[cfg(test)]
+pub(super) fn payload(bits: &str) -> alloc::vec::Vec<u8> {
+    let bits: alloc::vec::Vec<u8> = bits
+        .bytes()
+        .filter(|bit| !bit.is_ascii_whitespace())
+        .chain(*b"1")
+        .map(|bit| bit - b'0')
+        .collect();
+    let byte = |byte: &[u8]| {
+        byte.iter()
+            .enumerate()
+            .fold(0, |all, (i, bit)| all | bit << (7 - i))
+    };
+    bits.chunks(8).map(byte).collect()
 }
 
 #[cfg(test)]
