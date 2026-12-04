@@ -11,6 +11,18 @@ pub(super) struct Rows {
 }
 
 impl Rows {
+    pub(super) fn new(first: usize, step: usize) -> Self {
+        Self { first, step }
+    }
+
+    pub(super) fn first(self) -> usize {
+        self.first
+    }
+
+    pub(super) fn step(self) -> usize {
+        self.step
+    }
+
     pub(super) fn of(bottom_field_flag: Option<bool>) -> Self {
         match bottom_field_flag {
             None => Self { first: 0, step: 1 },

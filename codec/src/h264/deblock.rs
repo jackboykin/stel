@@ -1,6 +1,5 @@
 use super::construct::{Constructed, Construction};
-use super::dpb::Stored;
-use super::frame::Frame;
+use super::frame::{Frame, Rows};
 use super::slice::SliceType;
 use super::tables_defs::{ALPHA, BETA, T_C0};
 
@@ -112,13 +111,14 @@ impl Edge {
 impl Construction {
     fn b_s(
         &self,
-        p: &Constructed,
-        q: &Constructed,
-        blk_p: usize,
-        blk_q: usize,
+        (p_addr, q_addr): (usize, usize),
+        (blk_p, blk_q): (usize, usize),
         mb_edge: bool,
         vertical_edge_flag: bool,
+        mixed_mode: bool,
     ) -> u8 {
+        let p = &self.macroblocks[p_addr];
+        let q = &self.macroblocks[q_addr];
         let switching = |mb: &Constructed| {
             matches!(
                 self.slices[mb.slice as usize - 1].slice_type,
@@ -127,7 +127,12 @@ impl Construction {
         };
         let intra = p.mb_type.is_intra() || q.mb_type.is_intra() || switching(p) || switching(q);
         if intra {
-            return if mb_edge && (!self.field_pic_flag || vertical_edge_flag) {
+            let both_frame =
+                !self.field_pic_flag && !p.mb_field_decoding_flag && !q.mb_field_decoding_flag;
+            return if mb_edge
+                && (both_frame
+                    || ((self.mbaff_frame_flag || self.field_pic_flag) && vertical_edge_flag))
+            {
                 4
             } else {
                 3
@@ -136,15 +141,24 @@ impl Construction {
         if ((p.non_zero_luma >> blk_p) | (q.non_zero_luma >> blk_q)) & 1 != 0 {
             return 2;
         }
-        let ref_pic = |mb: &Constructed, blk: usize, list: usize| -> Option<Stored> {
-            let idx = usize::try_from(mb.ref_idx[blk][list]).ok()?;
-            self.slices[mb.slice as usize - 1].ref_pic_list[list][idx]
-        };
-        let rp = [ref_pic(p, blk_p, 0), ref_pic(p, blk_p, 1)];
-        let rq = [ref_pic(q, blk_q, 0), ref_pic(q, blk_q, 1)];
+        if mixed_mode {
+            return 1;
+        }
+        let rp = [
+            self.resolve_ref_pic(p_addr, 0, p.ref_idx[blk_p][0]),
+            self.resolve_ref_pic(p_addr, 1, p.ref_idx[blk_p][1]),
+        ];
+        let rq = [
+            self.resolve_ref_pic(q_addr, 0, q.ref_idx[blk_q][0]),
+            self.resolve_ref_pic(q_addr, 1, q.ref_idx[blk_q][1]),
+        ];
         let mv_p = p.mv[blk_p];
         let mv_q = q.mv[blk_q];
-        let v_thresh = if self.field_pic_flag { 2 } else { 4 };
+        let v_thresh = if self.field_pic_flag || q.mb_field_decoding_flag {
+            2
+        } else {
+            4
+        };
         let mv_diff = |a: [i16; 2], b: [i16; 2]| {
             (i32::from(a[0]) - i32::from(b[0])).abs() >= 4
                 || (i32::from(a[1]) - i32::from(b[1])).abs() >= v_thresh
@@ -189,6 +203,239 @@ impl Construction {
         }
     }
 
+    fn filter_edge_line(
+        &self,
+        frame: &mut Frame,
+        (p_addr, q_addr): (usize, usize),
+        (component, vertical_edge_flag, mixed_mode): (usize, bool, bool),
+        (rows, x, y): (Rows, usize, usize),
+        (p_across, q_across, mb_edge): (usize, usize, bool),
+    ) {
+        let p = &self.macroblocks[p_addr];
+        let q = &self.macroblocks[q_addr];
+        let slice = &self.slices[q.slice as usize - 1];
+        let chroma_edge_flag = component > 0;
+        let luma_like = !chroma_edge_flag || self.chroma_array_type == 3;
+        let (mb_width, mb_height) = self.mb_size(component);
+        let seg_len = if vertical_edge_flag {
+            mb_height
+        } else {
+            mb_width
+        } / 4;
+        let (samples, q0, [in_row, in_column]) =
+            frame.samples_at(self.frame_plane(component), rows, x, y);
+        let (across_step, along_step) = match vertical_edge_flag {
+            true => (in_row, in_column),
+            false => (in_column, in_row),
+        };
+        for blk_along in 0..4 {
+            let (blk_p, blk_q) = if vertical_edge_flag {
+                (blk_along * 4 + p_across, blk_along * 4 + q_across)
+            } else {
+                (p_across * 4 + blk_along, q_across * 4 + blk_along)
+            };
+            let b_s = self.b_s(
+                (p_addr, q_addr),
+                (blk_p, blk_q),
+                mb_edge,
+                vertical_edge_flag,
+                mixed_mode,
+            );
+            if b_s == 0 {
+                continue;
+            }
+            let edge = Edge::new(
+                b_s,
+                (p.qp[component].into(), q.qp[component].into()),
+                (slice.filter_offset_a, slice.filter_offset_b),
+                !luma_like,
+                self.bit_depth[usize::from(chroma_edge_flag)],
+            );
+            for k in blk_along * seg_len..(blk_along + 1) * seg_len {
+                edge.filter_at(samples, q0 + k * along_step, across_step);
+            }
+        }
+    }
+
+    fn filter_left_mixed(
+        &self,
+        frame: &mut Frame,
+        curr_mb_addr: usize,
+        component: usize,
+        x_p: usize,
+        rows: Rows,
+    ) {
+        let q = &self.macroblocks[curr_mb_addr];
+        let slice = &self.slices[q.slice as usize - 1];
+        let chroma_edge_flag = component > 0;
+        let luma_like = !chroma_edge_flag || self.chroma_array_type == 3;
+        let (_, mb_height) = self.mb_size(component);
+        let sub_h = if luma_like { 1 } else { self.sub_c.1 };
+        let q_field = q.mb_field_decoding_flag;
+        let position = self.position(curr_mb_addr);
+        let is_frame = |mb_addr: usize| !self.macroblocks[mb_addr].mb_field_decoding_flag;
+        let (samples, q0, [across_step, along_step]) =
+            frame.samples_at(self.frame_plane(component), rows, x_p, 0);
+        for k in 0..mb_height {
+            // 8.7.2: 4:2:0 frame chroma row k belongs to field k % 2, so its
+            // same-field luma row is 4 * (k / 2) + (k % 2).
+            let y_l = if sub_h == 2 && !q_field {
+                4 * (k / 2) + (k % 2)
+            } else {
+                sub_h * k
+            };
+            let Some((p_addr, _, y_w)) =
+                position.neighbouring_location((-1, y_l as i32), (16, 16), |_| true, is_frame)
+            else {
+                continue;
+            };
+            let blk_p = (y_w / 4) * 4 + 3;
+            let blk_q = (y_l / 4) * 4;
+            let b_s = self.b_s((p_addr, curr_mb_addr), (blk_p, blk_q), true, true, true);
+            if b_s == 0 {
+                continue;
+            }
+            let p = &self.macroblocks[p_addr];
+            let edge = Edge::new(
+                b_s,
+                (p.qp[component].into(), q.qp[component].into()),
+                (slice.filter_offset_a, slice.filter_offset_b),
+                !luma_like,
+                self.bit_depth[usize::from(chroma_edge_flag)],
+            );
+            edge.filter_at(samples, q0 + k * along_step, across_step);
+        }
+    }
+
+    fn filter_left_edge(
+        &self,
+        frame: &mut Frame,
+        curr_mb_addr: usize,
+        component: usize,
+        x_p: usize,
+        rows: Rows,
+    ) {
+        let q = &self.macroblocks[curr_mb_addr];
+        let idc = self.slices[q.slice as usize - 1].disable_deblocking_filter_idc;
+        let width = self.pic_width_in_mbs;
+        if !self.mbaff_frame_flag {
+            if curr_mb_addr.is_multiple_of(width) {
+                return;
+            }
+            let p_addr = curr_mb_addr - 1;
+            if idc == 2 && self.macroblocks[p_addr].slice != q.slice {
+                return;
+            }
+            self.filter_edge_line(
+                frame,
+                (p_addr, curr_mb_addr),
+                (component, true, false),
+                (rows, x_p, 0),
+                (3, 0, true),
+            );
+            return;
+        }
+        let pair = curr_mb_addr / 2;
+        if pair.is_multiple_of(width) {
+            return;
+        }
+        let left_pair = 2 * (pair - 1);
+        if idc == 2 && self.macroblocks[left_pair].slice != q.slice {
+            return;
+        }
+        if self.macroblocks[left_pair].mb_field_decoding_flag != q.mb_field_decoding_flag {
+            self.filter_left_mixed(frame, curr_mb_addr, component, x_p, rows);
+        } else {
+            let p_addr = left_pair + (curr_mb_addr % 2);
+            self.filter_edge_line(
+                frame,
+                (p_addr, curr_mb_addr),
+                (component, true, false),
+                (rows, x_p, 0),
+                (3, 0, true),
+            );
+        }
+    }
+
+    fn filter_top_edge(
+        &self,
+        frame: &mut Frame,
+        curr_mb_addr: usize,
+        component: usize,
+        x_p: usize,
+        rows: Rows,
+    ) {
+        let q = &self.macroblocks[curr_mb_addr];
+        let idc = self.slices[q.slice as usize - 1].disable_deblocking_filter_idc;
+        let width = self.pic_width_in_mbs;
+        if !self.mbaff_frame_flag {
+            if curr_mb_addr < width {
+                return;
+            }
+            let p_addr = curr_mb_addr - width;
+            if idc == 2 && self.macroblocks[p_addr].slice != q.slice {
+                return;
+            }
+            self.filter_edge_line(
+                frame,
+                (p_addr, curr_mb_addr),
+                (component, false, false),
+                (rows, x_p, 0),
+                (3, 0, true),
+            );
+            return;
+        }
+        if !q.mb_field_decoding_flag && curr_mb_addr % 2 == 1 {
+            self.filter_edge_line(
+                frame,
+                (curr_mb_addr - 1, curr_mb_addr),
+                (component, false, false),
+                (rows, x_p, 0),
+                (3, 0, true),
+            );
+            return;
+        }
+        let pair = curr_mb_addr / 2;
+        if pair < width {
+            return;
+        }
+        let above_pair = 2 * (pair - width);
+        if idc == 2 && self.macroblocks[above_pair].slice != q.slice {
+            return;
+        }
+        let above_field = self.macroblocks[above_pair].mb_field_decoding_flag;
+        if !q.mb_field_decoding_flag && above_field {
+            for parity in 0..2 {
+                let edge_rows = Rows::new(rows.first() + parity, 2);
+                self.filter_edge_line(
+                    frame,
+                    (above_pair + parity, curr_mb_addr),
+                    (component, false, true),
+                    (edge_rows, x_p, 0),
+                    (3, 0, true),
+                );
+            }
+        } else if q.mb_field_decoding_flag && above_field {
+            let p_addr = above_pair + (curr_mb_addr % 2);
+            self.filter_edge_line(
+                frame,
+                (p_addr, curr_mb_addr),
+                (component, false, false),
+                (rows, x_p, 0),
+                (3, 0, true),
+            );
+        } else {
+            let mixed = q.mb_field_decoding_flag != above_field;
+            self.filter_edge_line(
+                frame,
+                (above_pair + 1, curr_mb_addr),
+                (component, false, mixed),
+                (rows, x_p, 0),
+                (3, 0, true),
+            );
+        }
+    }
+
     fn filter_edges(
         &self,
         frame: &mut Frame,
@@ -201,67 +448,38 @@ impl Construction {
         if slice.disable_deblocking_filter_idc == 1 {
             return;
         }
-        let width = self.pic_width_in_mbs;
-        let (distance, first) = match vertical_edge_flag {
-            true => (1, curr_mb_addr.is_multiple_of(width)),
-            false => (width, curr_mb_addr < width),
-        };
-        let neighbour = curr_mb_addr.checked_sub(distance).filter(|_| !first);
-        let neighbour = neighbour
-            .map(|mb_addr| &self.macroblocks[mb_addr])
-            .filter(|p| slice.disable_deblocking_filter_idc != 2 || p.slice == q.slice);
-
+        let (x_p, rows) = self.mb_origin_rows(curr_mb_addr, component);
         let chroma_edge_flag = component > 0;
         let luma_like = !chroma_edge_flag || self.chroma_array_type == 3;
         let (mb_width, mb_height) = self.mb_size(component);
-        let (x_p, y_p) = self.origin(curr_mb_addr, (mb_width, mb_height));
-        let (across, along) = match vertical_edge_flag {
-            true => (mb_width, mb_height),
-            false => (mb_height, mb_width),
+        let (across, sub_across) = match vertical_edge_flag {
+            true => (mb_width, if luma_like { 1 } else { self.sub_c.0 }),
+            false => (mb_height, if luma_like { 1 } else { self.sub_c.1 }),
         };
-        let (sub_w, sub_h) = if luma_like { (1, 1) } else { self.sub_c };
-        let sub_across = if vertical_edge_flag { sub_w } else { sub_h };
-        let seg_len = along / 4;
-        for e in (0..across).step_by(4) {
-            let p = match (e, neighbour) {
-                (0, Some(p)) => p,
-                (0, None) => continue,
-                _ if luma_like && q.transform_size_8x8_flag && e % 8 == 4 => continue,
-                _ => q,
-            };
-            let q_across = (sub_across * e) / 4;
-            let p_across = if e == 0 { 3 } else { q_across - 1 };
-            let (x, y) = match vertical_edge_flag {
-                true => (x_p + e, y_p),
-                false => (x_p, y_p + e),
-            };
-            let (samples, q0, [in_row, in_column]) =
-                frame.samples_at(self.frame_plane(component), self.rows, x, y);
-            let (across_step, along_step) = match vertical_edge_flag {
-                true => (in_row, in_column),
-                false => (in_column, in_row),
-            };
-            for blk_along in 0..4 {
-                let (blk_p, blk_q) = if vertical_edge_flag {
-                    (blk_along * 4 + p_across, blk_along * 4 + q_across)
-                } else {
-                    (p_across * 4 + blk_along, q_across * 4 + blk_along)
-                };
-                let b_s = self.b_s(p, q, blk_p, blk_q, e == 0, vertical_edge_flag);
-                if b_s == 0 {
-                    continue;
-                }
-                let edge = Edge::new(
-                    b_s,
-                    (p.qp[component].into(), q.qp[component].into()),
-                    (slice.filter_offset_a, slice.filter_offset_b),
-                    !luma_like,
-                    self.bit_depth[usize::from(chroma_edge_flag)],
-                );
-                for k in blk_along * seg_len..(blk_along + 1) * seg_len {
-                    edge.filter_at(samples, q0 + k * along_step, across_step);
-                }
+
+        if vertical_edge_flag {
+            self.filter_left_edge(frame, curr_mb_addr, component, x_p, rows);
+        } else {
+            self.filter_top_edge(frame, curr_mb_addr, component, x_p, rows);
+        }
+
+        for e in (4..across).step_by(4) {
+            if luma_like && q.transform_size_8x8_flag && e % 8 == 4 {
+                continue;
             }
+            let q_across = (sub_across * e) / 4;
+            let (x, y) = if vertical_edge_flag {
+                (x_p + e, 0)
+            } else {
+                (x_p, e)
+            };
+            self.filter_edge_line(
+                frame,
+                (curr_mb_addr, curr_mb_addr),
+                (component, vertical_edge_flag, false),
+                (rows, x, y),
+                (q_across - 1, q_across, false),
+            );
         }
     }
 }
@@ -305,22 +523,26 @@ mod tests {
             mb.mv[0] = mv;
             mb
         };
+        let bs = |c: &mut Construction, p: Constructed, q: Constructed| {
+            c.macroblocks = vec![p, q];
+            c.b_s((0, 1), (0, 0), false, true, false)
+        };
         let p = inter([0, -1], [[0, 0], [0, 0]], 0);
         let q = inter([0, -1], [[3, 3], [0, 0]], 0);
-        assert_eq!(c.b_s(&p, &q, 0, 0, false, true), 0);
+        assert_eq!(bs(&mut c, p, q), 0);
         let q_dx4 = inter([0, -1], [[4, 0], [0, 0]], 0);
-        assert_eq!(c.b_s(&p, &q_dx4, 0, 0, false, true), 1);
+        assert_eq!(bs(&mut c, p, q_dx4), 1);
         let q_r1 = inter([1, -1], [[0, 0], [0, 0]], 0);
-        assert_eq!(c.b_s(&p, &q_r1, 0, 0, false, true), 1);
+        assert_eq!(bs(&mut c, p, q_r1), 1);
         let q_nz = inter([0, -1], [[0, 0], [0, 0]], 1);
-        assert_eq!(c.b_s(&p, &q_nz, 0, 0, false, true), 2);
+        assert_eq!(bs(&mut c, p, q_nz), 2);
         c.field_pic_flag = true;
         let q_dy2 = inter([0, -1], [[0, 2], [0, 0]], 0);
-        assert_eq!(c.b_s(&p, &q_dy2, 0, 0, false, true), 1);
+        assert_eq!(bs(&mut c, p, q_dy2), 1);
         c.field_pic_flag = false;
         let bp = inter([0, 1], [[2, 0], [10, 0]], 0);
         let bq = inter([1, 0], [[10, 0], [2, 0]], 0);
-        assert_eq!(c.b_s(&bp, &bq, 0, 0, false, true), 0);
+        assert_eq!(bs(&mut c, bp, bq), 0);
     }
 
     #[test]

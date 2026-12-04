@@ -135,6 +135,7 @@ impl SubMbType {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Macroblock {
     pub mb_type: MbType,
+    pub mb_field_decoding_flag: bool,
     pub transform_size_8x8_flag: bool,
     pub coded_block_pattern: u8,
     pub mb_qp_delta: i8,
@@ -153,6 +154,7 @@ impl Default for Macroblock {
     fn default() -> Self {
         Self {
             mb_type: MbType::PSkip,
+            mb_field_decoding_flag: false,
             transform_size_8x8_flag: false,
             coded_block_pattern: 0,
             mb_qp_delta: 0,

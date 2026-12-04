@@ -106,6 +106,7 @@ pub struct Slice {
     pub slice_data: usize,
     pub ref_pic_list: [Vec<Option<Stored>>; 2],
     pub order_cnt: i32,
+    pub field_order_cnt: [i32; 2],
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -260,6 +261,7 @@ impl Pictures {
             slice_data,
             ref_pic_list,
             order_cnt,
+            field_order_cnt: picture.order_cnt,
         });
         Ok(step)
     }

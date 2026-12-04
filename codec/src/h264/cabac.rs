@@ -154,6 +154,10 @@ impl Cabac<'_, '_> {
         self.decision(offset + ctx_idx_inc)
     }
 
+    pub(super) fn mb_field_decoding_flag(&mut self, ctx_idx_inc: usize) -> Result<bool, Error> {
+        self.decision(70 + ctx_idx_inc)
+    }
+
     fn mb_type_i(&mut self, offset: usize, bin0_inc: usize) -> Result<u32, Error> {
         if !self.decision(offset + bin0_inc)? {
             return Ok(0);

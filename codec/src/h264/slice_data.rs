@@ -18,6 +18,7 @@ struct Parsed {
     slice: u32,
     total_coeff: [[u8; 16]; 3],
     mb_type: MbType,
+    mb_field_decoding_flag: bool,
     transform_size_8x8_flag: bool,
     coded_block_pattern: u8,
     intra_chroma_pred_mode: u8,
@@ -34,6 +35,7 @@ impl Default for Parsed {
             slice: 0,
             total_coeff: [[0; 16]; 3],
             mb_type: MbType::PSkip,
+            mb_field_decoding_flag: false,
             transform_size_8x8_flag: false,
             coded_block_pattern: 0,
             intra_chroma_pred_mode: 0,
@@ -83,11 +85,6 @@ impl Macroblocks {
     ) -> Result<SliceData<'a>, Error> {
         let header = &slice.header;
         let mbaff_frame_flag = sps.mb_adaptive_frame_field_flag && !header.field_pic_flag();
-        if mbaff_frame_flag {
-            return Err(Error::Refused(
-                "7.3.4: macroblock-adaptive frame-field frames",
-            ));
-        }
         if slice.first {
             let pic_height_in_mbs =
                 sps.frame_height_in_mbs() / (1 + u32::from(header.field_pic_flag()));
@@ -134,12 +131,15 @@ impl Macroblocks {
             sps,
             first: colour_plane * self.pic_size_in_mbs,
             macroblocks: self,
-            curr_mb_addr: header.first_mb_in_slice as usize,
+            curr_mb_addr: header.first_mb_in_slice as usize * (1 + usize::from(mbaff_frame_flag)),
+            mbaff_frame_flag,
             mb_skip_run: 0,
             mb_skip_run_read: false,
             cabac,
             ended: false,
             prev_mb_qp_delta_non_zero: false,
+            pending_bottom_skipped: None,
+            pending_bottom_field_flag: None,
         })
     }
 
@@ -161,11 +161,14 @@ pub struct SliceData<'a> {
     macroblocks: &'a mut Macroblocks,
     first: usize,
     curr_mb_addr: usize,
+    mbaff_frame_flag: bool,
     mb_skip_run: u32,
     mb_skip_run_read: bool,
     cabac: Option<cabac::Engine>,
     ended: bool,
     prev_mb_qp_delta_non_zero: bool,
+    pending_bottom_skipped: Option<bool>,
+    pending_bottom_field_flag: Option<bool>,
 }
 
 impl<'a> SliceData<'a> {
@@ -192,6 +195,9 @@ impl<'a> SliceData<'a> {
             }
         }
         let curr_mb_addr = self.begin_macroblock(macroblock)?;
+        let field_flag = self.cavlc_field_flag(curr_mb_addr)?;
+        macroblock.mb_field_decoding_flag = field_flag;
+        self.parsed().mb_field_decoding_flag = field_flag;
         if self.mb_skip_run > 0 {
             self.mb_skip_run -= 1;
             macroblock.mb_type = match slice_type {
@@ -207,6 +213,26 @@ impl<'a> SliceData<'a> {
         Ok(Some(curr_mb_addr))
     }
 
+    fn cavlc_field_flag(&mut self, curr_mb_addr: usize) -> Result<bool, Error> {
+        if !self.mbaff_frame_flag {
+            return Ok(self.header.field_pic_flag());
+        }
+        if !curr_mb_addr.is_multiple_of(2) {
+            return Ok(self.pending_bottom_field_flag.take().unwrap_or_else(|| {
+                self.macroblocks.parsed[self.first + curr_mb_addr - 1].mb_field_decoding_flag
+            }));
+        }
+        if self.mb_skip_run == 0 {
+            return self.rbsp.flag();
+        }
+        if self.mb_skip_run == 1 && self.rbsp.more_rbsp_data() {
+            let flag = self.rbsp.flag()?;
+            self.pending_bottom_field_flag = Some(flag);
+            return Ok(flag);
+        }
+        Ok(self.infer_mb_field_decoding_flag())
+    }
+
     fn macroblock_cabac(&mut self, macroblock: &mut Macroblock) -> Result<Option<usize>, Error> {
         if self.ended {
             return Ok(None);
@@ -214,11 +240,25 @@ impl<'a> SliceData<'a> {
         let slice_type = self.header.slice_type();
         let skips = !matches!(slice_type, SliceType::I | SliceType::Si);
         let curr_mb_addr = self.begin_macroblock(macroblock)?;
-        let skipped = if skips {
-            let inc = self.ctx_inc_mb_skip_flag();
-            self.cabac_mut().mb_skip_flag(slice_type, inc)?
+        let is_top = curr_mb_addr.is_multiple_of(2);
+        let inferred = if self.mbaff_frame_flag && is_top {
+            self.infer_mb_field_decoding_flag()
+        } else if self.mbaff_frame_flag {
+            self.pending_bottom_field_flag.take().unwrap_or_else(|| {
+                self.macroblocks.parsed[self.first + curr_mb_addr - 1].mb_field_decoding_flag
+            })
         } else {
-            false
+            self.header.field_pic_flag()
+        };
+        self.parsed().mb_field_decoding_flag = inferred;
+        macroblock.mb_field_decoding_flag = inferred;
+        let skipped = match self.pending_bottom_skipped.take() {
+            Some(s) => s,
+            None if skips => {
+                let inc = self.ctx_inc_mb_skip_flag();
+                self.cabac_mut().mb_skip_flag(slice_type, inc)?
+            }
+            None => false,
         };
         if skipped {
             macroblock.mb_type = match slice_type {
@@ -226,16 +266,85 @@ impl<'a> SliceData<'a> {
                 _ => MbType::PSkip,
             };
             self.parsed().mb_type = macroblock.mb_type;
+            if self.mbaff_frame_flag && is_top {
+                let field_flag = self.peek_cabac_bottom(curr_mb_addr, inferred)?;
+                self.parsed().mb_field_decoding_flag = field_flag;
+                macroblock.mb_field_decoding_flag = field_flag;
+            }
         } else {
+            if self.mbaff_frame_flag && is_top {
+                let inc = self.ctx_inc_mb_field_decoding_flag();
+                let field_flag = self.cabac_mut().mb_field_decoding_flag(inc)?;
+                self.parsed().mb_field_decoding_flag = field_flag;
+                macroblock.mb_field_decoding_flag = field_flag;
+            }
             self.macroblock_layer(macroblock)?;
         }
         self.prev_mb_qp_delta_non_zero = macroblock.mb_qp_delta != 0;
-        if self.cabac_mut().terminate()? {
+        if (!self.mbaff_frame_flag || !is_top) && self.cabac_mut().terminate()? {
             self.ended = true;
             self.rbsp.cabac_slice_trailing_bits()?;
         }
         self.curr_mb_addr = self.next_mb_address(self.curr_mb_addr);
         Ok(Some(curr_mb_addr))
+    }
+
+    // In MBAFF CABAC, a skipped top macroblock's field flag is coded on the
+    // bottom macroblock if it is not skipped.
+    fn peek_cabac_bottom(&mut self, top: usize, inferred: bool) -> Result<bool, Error> {
+        let slice_type = self.header.slice_type();
+        let bottom = top + 1;
+        if bottom >= self.macroblocks.pic_size_in_mbs {
+            return Err(Error::Invalid(
+                "7.3.4: a slice goes on past the last macroblock of its picture",
+            ));
+        }
+        self.curr_mb_addr = bottom;
+        self.parsed().mb_field_decoding_flag = inferred;
+        let bot_inc = self.ctx_inc_mb_skip_flag();
+        let bot_skipped = self.cabac_mut().mb_skip_flag(slice_type, bot_inc)?;
+        let field_flag = if bot_skipped {
+            inferred
+        } else {
+            let inc = self.ctx_inc_mb_field_decoding_flag();
+            self.cabac_mut().mb_field_decoding_flag(inc)?
+        };
+        self.curr_mb_addr = top;
+        self.pending_bottom_skipped = Some(bot_skipped);
+        self.pending_bottom_field_flag = Some(field_flag);
+        Ok(field_flag)
+    }
+
+    fn infer_mb_field_decoding_flag(&self) -> bool {
+        let parsed = &self.macroblocks.parsed[self.first..];
+        let slice = self.macroblocks.slices;
+        let in_slice = |addr: usize| parsed[addr].slice == slice;
+        let pos = self.position();
+        if let Some(a) = pos.mbaff_pair_neighbour(Neighbour::A, in_slice) {
+            return parsed[a].mb_field_decoding_flag;
+        }
+        if let Some(b) = pos.mbaff_pair_neighbour(Neighbour::B, in_slice) {
+            return parsed[b].mb_field_decoding_flag;
+        }
+        false
+    }
+
+    fn ctx_inc_mb_field_decoding_flag(&self) -> usize {
+        let parsed = &self.macroblocks.parsed[self.first..];
+        let slice = self.macroblocks.slices;
+        let in_slice = |addr: usize| parsed[addr].slice == slice;
+        let pos = self.position();
+        let cond = |n| {
+            usize::from(
+                pos.mbaff_pair_neighbour(n, in_slice)
+                    .is_some_and(|addr| parsed[addr].mb_field_decoding_flag),
+            )
+        };
+        cond(Neighbour::A) + cond(Neighbour::B)
+    }
+
+    fn curr_field(&self) -> bool {
+        self.macroblocks.parsed[self.first + self.curr_mb_addr].mb_field_decoding_flag
     }
 
     fn next_mb_address(&self, n: usize) -> usize {
@@ -287,6 +396,7 @@ impl<'a> SliceData<'a> {
         Position {
             curr_mb_addr: self.curr_mb_addr,
             pic_width_in_mbs: self.macroblocks.pic_width_in_mbs,
+            mbaff_frame_flag: self.mbaff_frame_flag,
         }
     }
 
@@ -306,7 +416,11 @@ impl<'a> SliceData<'a> {
     fn neighbour_mb(&self, n: Neighbour) -> Option<&Parsed> {
         let parsed = &self.macroblocks.parsed[self.first..];
         let slice = self.macroblocks.slices;
-        let addr = self.position().mb(n, |addr| parsed[addr].slice == slice)?;
+        let addr = self.position().mb(
+            n,
+            |addr| parsed[addr].slice == slice,
+            |addr| !parsed[addr].mb_field_decoding_flag,
+        )?;
         Some(&parsed[addr])
     }
 
@@ -364,15 +478,21 @@ impl<'a> SliceData<'a> {
         let parsed = &self.macroblocks.parsed[self.first..];
         let slice = self.macroblocks.slices;
         let position = self.position();
+        let curr_field = self.curr_field();
         let cond = |n| {
-            let Some((mb_addr, blk_n)) =
-                position.luma4x4(blk_idx, n, |addr| parsed[addr].slice == slice)
-            else {
+            let Some((mb_addr, blk_n)) = position.luma4x4(
+                blk_idx,
+                n,
+                |addr| parsed[addr].slice == slice,
+                |addr| !parsed[addr].mb_field_decoding_flag,
+            ) else {
                 return 0;
             };
             let mb = &parsed[mb_addr];
             let uses = (mb.pred_uses[blk_n] >> list) & 1 != 0;
-            usize::from(uses && mb.ref_idx[list][blk_n] > 0)
+            let threshold =
+                u8::from(self.mbaff_frame_flag && !curr_field && mb.mb_field_decoding_flag);
+            usize::from(uses && mb.ref_idx[list][blk_n] > threshold)
         };
         cond(Neighbour::A) + 2 * cond(Neighbour::B)
     }
@@ -381,17 +501,29 @@ impl<'a> SliceData<'a> {
         let parsed = &self.macroblocks.parsed[self.first..];
         let slice = self.macroblocks.slices;
         let position = self.position();
+        let curr_field = self.curr_field();
         let abs_mvd = |n| {
-            let Some((mb_addr, blk_n)) =
-                position.luma4x4(blk_idx, n, |addr| parsed[addr].slice == slice)
-            else {
+            let Some((mb_addr, blk_n)) = position.luma4x4(
+                blk_idx,
+                n,
+                |addr| parsed[addr].slice == slice,
+                |addr| !parsed[addr].mb_field_decoding_flag,
+            ) else {
                 return 0u32;
             };
             let mb = &parsed[mb_addr];
             if (mb.pred_uses[blk_n] >> list) & 1 == 0 {
                 return 0;
             }
-            u32::from(mb.abs_mvd[list][blk_n][comp_idx])
+            let mut val = u32::from(mb.abs_mvd[list][blk_n][comp_idx]);
+            if comp_idx == 1 && self.mbaff_frame_flag {
+                match (curr_field, mb.mb_field_decoding_flag) {
+                    (false, true) => val *= 2,
+                    (true, false) => val /= 2,
+                    _ => {}
+                }
+            }
+            val
         };
         let sum = abs_mvd(Neighbour::A) + abs_mvd(Neighbour::B);
         if sum > 32 {
@@ -423,15 +555,17 @@ impl<'a> SliceData<'a> {
         let position = self.position();
         let mb_size_c = self.mb_size_c();
         let cond = |n| {
+            let is_frame = |addr: usize| !parsed[addr].mb_field_decoding_flag;
             let found = if chroma_subsampled {
                 position.chroma4x4(
                     blk_idx,
                     n,
                     (mb_size_c.0 as i32, mb_size_c.1 as i32),
                     |addr| parsed[addr].slice == slice,
+                    is_frame,
                 )
             } else {
-                position.luma4x4(blk_idx, n, |addr| parsed[addr].slice == slice)
+                position.luma4x4(blk_idx, n, |addr| parsed[addr].slice == slice, is_frame)
             };
             match found {
                 None => usize::from(is_intra),
@@ -447,7 +581,12 @@ impl<'a> SliceData<'a> {
         let parsed = &self.macroblocks.parsed[self.first..];
         let slice = self.macroblocks.slices;
         let position = self.position();
-        let cond = |n| match position.luma8x8(blk8x8_idx, n, |addr| parsed[addr].slice == slice) {
+        let cond = |n| match position.luma8x8(
+            blk8x8_idx,
+            n,
+            |addr| parsed[addr].slice == slice,
+            |addr| !parsed[addr].mb_field_decoding_flag,
+        ) {
             None => usize::from(is_intra),
             Some((mb_addr, blk8x8_n)) => {
                 let mb = &parsed[mb_addr];
@@ -581,6 +720,7 @@ impl<'a> SliceData<'a> {
             let position = Position {
                 curr_mb_addr: self.curr_mb_addr,
                 pic_width_in_mbs: self.macroblocks.pic_width_in_mbs,
+                mbaff_frame_flag: self.mbaff_frame_flag,
             };
             let parsed = &self.macroblocks.parsed[self.first..];
             let slice = self.macroblocks.slices;
@@ -608,10 +748,13 @@ impl<'a> SliceData<'a> {
     }
 
     fn ref_idx_range(&self, list: usize) -> Option<u32> {
-        match self.header.num_ref_idx_active_minus1[list] {
-            Some(0) | None => None,
-            Some(num_ref_idx_active_minus1) => Some(num_ref_idx_active_minus1.into()),
-        }
+        let active_minus1 = self.header.num_ref_idx_active_minus1[list]?;
+        let range = if self.mbaff_frame_flag && self.curr_field() {
+            2 * u32::from(active_minus1) + 1
+        } else {
+            u32::from(active_minus1)
+        };
+        (range > 0).then_some(range)
     }
 
     fn ref_idx(&mut self, list: usize, blk_idx: usize, range: u32) -> Result<u8, Error> {
@@ -818,14 +961,15 @@ impl<'a> SliceData<'a> {
         let parsed = &self.macroblocks.parsed[self.first..];
         let slice = self.macroblocks.slices;
         let in_slice = |mb_addr: usize| parsed[mb_addr].slice == slice;
+        let is_frame = |mb_addr: usize| !parsed[mb_addr].mb_field_decoding_flag;
         let chroma = component > 0 && self.sps.chroma_array_type() != 3;
         let n = |neighbour| {
             let (mb_addr_n, blk_idx_n) = if chroma {
                 let (mb_width_c, mb_height_c) = self.mb_size_c();
                 let mb_size_c = (mb_width_c as i32, mb_height_c as i32);
-                position.chroma4x4(blk_idx, neighbour, mb_size_c, in_slice)?
+                position.chroma4x4(blk_idx, neighbour, mb_size_c, in_slice, is_frame)?
             } else {
-                position.luma4x4(blk_idx, neighbour, in_slice)?
+                position.luma4x4(blk_idx, neighbour, in_slice, is_frame)?
             };
             Some(parsed[mb_addr_n].total_coeff[component][blk_idx_n])
         };
@@ -851,7 +995,7 @@ impl<'a> SliceData<'a> {
             _ => (CoeffTokenCode::ChromaDc2x4, 2),
         };
         let is_intra = macroblock.mb_type.is_intra();
-        let field = self.header.field_pic_flag();
+        let field = self.curr_field();
         let coded_block_pattern_chroma = macroblock.coded_block_pattern_chroma();
         if coded_block_pattern_chroma & 3 != 0 {
             for component in 1..3 {
@@ -895,7 +1039,7 @@ impl<'a> SliceData<'a> {
         };
         let intra_16x16 = matches!(macroblock.mb_type, MbType::I16x16 { .. });
         let is_intra = macroblock.mb_type.is_intra();
-        let field = self.header.field_pic_flag();
+        let field = self.curr_field();
         if intra_16x16 {
             let i16x16_dc_level = &mut macroblock.dc[component];
             if self.cabac.is_some() {
@@ -953,7 +1097,7 @@ impl<'a> SliceData<'a> {
         } else {
             None
         };
-        let field = self.header.field_pic_flag();
+        let field = self.curr_field();
         let level8x8 = macroblock.levels[component][4 * i8x8..4 * i8x8 + 4].as_flattened_mut();
         let cbf = self
             .cabac_mut()
@@ -975,7 +1119,7 @@ impl<'a> SliceData<'a> {
         if self.cabac.is_some() {
             let chroma_subsampled = ctx_block_cat == 4;
             let inc = self.ctx_inc_cbf_4x4(component, blk_idx, is_intra, chroma_subsampled);
-            let field = self.header.field_pic_flag();
+            let field = self.curr_field();
             let cbf =
                 self.cabac_mut()
                     .residual_block(coeff_level, ctx_block_cat, field, 1, Some(inc))?;
@@ -1183,9 +1327,12 @@ fn cbp_luma_ctx(
     partial: u8,
 ) -> usize {
     let cond = |n| {
-        let Some((mb_addr, blk_n)) =
-            position.luma8x8(blk8x8, n, |addr| parsed[addr].slice == slice)
-        else {
+        let Some((mb_addr, blk_n)) = position.luma8x8(
+            blk8x8,
+            n,
+            |addr| parsed[addr].slice == slice,
+            |addr| !parsed[addr].mb_field_decoding_flag,
+        ) else {
             return 0;
         };
         if mb_addr == curr {
@@ -1202,7 +1349,11 @@ fn cbp_luma_ctx(
 
 fn cbp_chroma_ctx(position: Position, parsed: &[Parsed], slice: u32, bin_idx: usize) -> usize {
     let cond = |n| {
-        let Some(mb_addr) = position.mb(n, |addr| parsed[addr].slice == slice) else {
+        let Some(mb_addr) = position.mb(
+            n,
+            |addr| parsed[addr].slice == slice,
+            |addr| !parsed[addr].mb_field_decoding_flag,
+        ) else {
             return 0;
         };
         let mb = &parsed[mb_addr];

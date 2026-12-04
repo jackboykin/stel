@@ -273,37 +273,54 @@ pub(super) fn intra_16x16(
     })
 }
 
+pub(super) fn intra_chroma_dc(
+    above: Option<&[i32]>,
+    left: [Option<[i32; 4]>; 4],
+    (mb_width_c, mb_height_c): (usize, usize),
+    bit_depth: u8,
+) -> [[i32; 16]; 16] {
+    let mut pred = [[0; 16]; 16];
+    for y_o in (0..mb_height_c).step_by(4) {
+        let left_blk = left[y_o / 4].as_ref().map(|b| &b[..]);
+        for x_o in (0..mb_width_c).step_by(4) {
+            let above_blk = above.map(|a| &a[x_o..x_o + 4]);
+            let val = match (x_o > 0, y_o > 0) {
+                (true, false) if above_blk.is_some() => dc(above_blk, None, bit_depth),
+                (false, true) if left_blk.is_some() => dc(None, left_blk, bit_depth),
+                _ => dc(above_blk, left_blk, bit_depth),
+            };
+            for row in &mut pred[y_o..y_o + 4] {
+                row[x_o..x_o + 4].fill(val);
+            }
+        }
+    }
+    pred
+}
+
 pub(super) fn intra_chroma(
     intra_chroma_pred_mode: u8,
     p: &Neighbouring,
     (mb_width_c, mb_height_c): (usize, usize),
     bit_depth: u8,
 ) -> Result<[[i32; 16]; 16], Error> {
-    let mut pred = [[0; 16]; 16];
-    match intra_chroma_pred_mode {
+    let pred = match intra_chroma_pred_mode {
         0 => {
-            for y_o in (0..mb_height_c).step_by(4) {
-                for x_o in (0..mb_width_c).step_by(4) {
-                    let above = p.above.as_ref().map(|above| &above[x_o..x_o + 4]);
-                    let left = p.left.as_ref().map(|left| &left[y_o..y_o + 4]);
-                    let dc = match (x_o > 0, y_o > 0) {
-                        (true, false) if above.is_some() => dc(above, None, bit_depth),
-                        (false, true) if left.is_some() => dc(None, left, bit_depth),
-                        _ => dc(above, left, bit_depth),
-                    };
-                    for row in &mut pred[y_o..y_o + 4] {
-                        row[x_o..x_o + 4].fill(dc);
-                    }
-                }
-            }
+            let left =
+                core::array::from_fn(|k| p.left.map(|l| core::array::from_fn(|i| l[4 * k + i])));
+            intra_chroma_dc(
+                p.above.as_ref().map(|a| &a[..]),
+                left,
+                (mb_width_c, mb_height_c),
+                bit_depth,
+            )
         }
-        1 => pred = p.left.ok_or(NOT_AVAILABLE)?.map(|left| [left; 16]),
-        2 => pred = [p.above.ok_or(NOT_AVAILABLE)?; 16],
+        1 => p.left.ok_or(NOT_AVAILABLE)?.map(|left| [left; 16]),
+        2 => [p.above.ok_or(NOT_AVAILABLE)?; 16],
         _ => {
             let weight_v = if mb_height_c == 16 { 5 } else { 34 };
-            pred = plane(p, (mb_width_c, mb_height_c), (34, weight_v), bit_depth)?;
+            plane(p, (mb_width_c, mb_height_c), (34, weight_v), bit_depth)?
         }
-    }
+    };
     Ok(pred)
 }
 
