@@ -79,7 +79,7 @@ fn reference(
     }
 }
 
-impl Other for Video {
+impl Other for Video<'_> {
     type Error = String;
 
     fn decode(&mut self, p: &CodedPicture) -> Result<(), String> {

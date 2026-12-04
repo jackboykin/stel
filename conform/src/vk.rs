@@ -33,14 +33,16 @@ use stel_vk_defs::{
     VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
     VK_IMAGE_TILING_LINEAR, VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
     VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME,
-    VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
-    VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_QUEUE_COMPUTE_BIT,
-    VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_GRAPHICS_BIT, VK_QUEUE_TRANSFER_BIT, VK_SAMPLE_COUNT_1_BIT,
-    VK_SEMAPHORE_TYPE_TIMELINE, VK_SEMAPHORE_WAIT_ANY_BIT, VK_SHARING_MODE_EXCLUSIVE,
-    VK_STRUCTURE_TYPE_APPLICATION_INFO, VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-    VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-    VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+    VK_KHR_VIDEO_DECODE_H264_EXTENSION_NAME, VK_KHR_VIDEO_DECODE_QUEUE_EXTENSION_NAME,
+    VK_KHR_VIDEO_QUEUE_EXTENSION_NAME, VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_QUEUE_COMPUTE_BIT, VK_QUEUE_FAMILY_IGNORED,
+    VK_QUEUE_GRAPHICS_BIT, VK_QUEUE_TRANSFER_BIT, VK_QUEUE_VIDEO_DECODE_BIT_KHR,
+    VK_SAMPLE_COUNT_1_BIT, VK_SEMAPHORE_TYPE_TIMELINE, VK_SEMAPHORE_WAIT_ANY_BIT,
+    VK_SHARING_MODE_EXCLUSIVE, VK_STRUCTURE_TYPE_APPLICATION_INFO,
+    VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+    VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+    VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
     VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT,
     VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
     VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO, VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
@@ -56,22 +58,22 @@ use stel_vk_defs::{
     VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
     VK_STRUCTURE_TYPE_SUBMIT_INFO, VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, VK_SUCCESS,
     VK_TIMEOUT, VkApplicationInfo, VkBuffer, VkBufferCopy, VkBufferCreateInfo, VkBufferImageCopy,
-    VkClearColorValue, VkClearDepthStencilValue, VkCommandBuffer, VkCommandBufferAllocateInfo,
-    VkCommandBufferBeginInfo, VkCommandPool, VkCommandPoolCreateInfo, VkDevice, VkDeviceCreateInfo,
-    VkDeviceMemory, VkDeviceQueueCreateInfo, VkDrmFormatModifierPropertiesEXT,
-    VkDrmFormatModifierPropertiesListEXT, VkExportMemoryAllocateInfo, VkExtensionProperties,
-    VkExtent3D, VkExternalMemoryImageCreateInfo, VkFence, VkFenceCreateInfo, VkFormat,
-    VkFormatFeatureFlags, VkFormatProperties, VkFormatProperties2, VkImage, VkImageAspectFlags,
-    VkImageBlit, VkImageCopy, VkImageCreateInfo, VkImageDrmFormatModifierExplicitCreateInfoEXT,
-    VkImageDrmFormatModifierListCreateInfoEXT, VkImageDrmFormatModifierPropertiesEXT,
-    VkImageFormatProperties, VkImageMemoryBarrier, VkImageSubresource, VkImageSubresourceRange,
-    VkImageTiling, VkImageType, VkInstance, VkInstanceCreateInfo, VkMemoryAllocateInfo,
-    VkMemoryBarrier, VkMemoryRequirements, VkPhysicalDevice, VkPhysicalDeviceFeatures2,
-    VkPhysicalDeviceMemoryProperties, VkPhysicalDeviceProperties,
-    VkPhysicalDeviceTimelineSemaphoreFeatures, VkQueue, VkQueueFamilyProperties, VkResult,
-    VkSemaphore, VkSemaphoreCreateInfo, VkSemaphoreSignalInfo, VkSemaphoreTypeCreateInfo,
-    VkSemaphoreWaitInfo, VkSubmitInfo, VkSubresourceLayout, VkTimelineSemaphoreSubmitInfo,
-    format_desc,
+    VkBufferUsageFlags, VkClearColorValue, VkClearDepthStencilValue, VkCommandBuffer,
+    VkCommandBufferAllocateInfo, VkCommandBufferBeginInfo, VkCommandPool, VkCommandPoolCreateInfo,
+    VkDevice, VkDeviceCreateInfo, VkDeviceMemory, VkDeviceQueueCreateInfo,
+    VkDrmFormatModifierPropertiesEXT, VkDrmFormatModifierPropertiesListEXT,
+    VkExportMemoryAllocateInfo, VkExtensionProperties, VkExtent3D, VkExternalMemoryImageCreateInfo,
+    VkFence, VkFenceCreateInfo, VkFormat, VkFormatFeatureFlags, VkFormatProperties,
+    VkFormatProperties2, VkImage, VkImageAspectFlags, VkImageBlit, VkImageCopy, VkImageCreateInfo,
+    VkImageDrmFormatModifierExplicitCreateInfoEXT, VkImageDrmFormatModifierListCreateInfoEXT,
+    VkImageDrmFormatModifierPropertiesEXT, VkImageFormatProperties, VkImageMemoryBarrier,
+    VkImageSubresource, VkImageSubresourceRange, VkImageTiling, VkImageType, VkImageUsageFlags,
+    VkInstance, VkInstanceCreateInfo, VkMemoryAllocateInfo, VkMemoryBarrier, VkMemoryRequirements,
+    VkPhysicalDevice, VkPhysicalDeviceFeatures2, VkPhysicalDeviceMemoryProperties,
+    VkPhysicalDeviceProperties, VkPhysicalDeviceTimelineSemaphoreFeatures, VkQueue,
+    VkQueueFamilyProperties, VkResult, VkSemaphore, VkSemaphoreCreateInfo, VkSemaphoreSignalInfo,
+    VkSemaphoreTypeCreateInfo, VkSemaphoreWaitInfo, VkSubmitInfo, VkSubresourceLayout,
+    VkTimelineSemaphoreSubmitInfo, format_desc,
 };
 
 unsafe extern "C" {
@@ -117,6 +119,8 @@ struct Commands {
     free: PFN_vkFreeMemory,
     bind: PFN_vkBindBufferMemory,
     map: PFN_vkMapMemory,
+    get_queue: PFN_vkGetDeviceQueue,
+    create_pool: PFN_vkCreateCommandPool,
     destroy_pool: PFN_vkDestroyCommandPool,
     allocate_commands: PFN_vkAllocateCommandBuffers,
     free_commands: PFN_vkFreeCommandBuffers,
@@ -210,6 +214,12 @@ const SHARING: [&CStr; 4] = [
     VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME,
 ];
 
+const VIDEO: [&CStr; 3] = [
+    VK_KHR_VIDEO_QUEUE_EXTENSION_NAME,
+    VK_KHR_VIDEO_DECODE_QUEUE_EXTENSION_NAME,
+    VK_KHR_VIDEO_DECODE_H264_EXTENSION_NAME,
+];
+
 #[derive(Clone, Copy)]
 struct Sharing {
     format_properties: PFN_vkGetPhysicalDeviceFormatProperties2,
@@ -233,7 +243,6 @@ pub(crate) struct Batch<'a> {
 }
 
 pub(crate) struct Gpu {
-    gipa: PFN_vkGetInstanceProcAddr,
     destroy_instance: PFN_vkDestroyInstance,
     format_properties: PFN_vkGetPhysicalDeviceFormatProperties,
     image_format_properties: PFN_vkGetPhysicalDeviceImageFormatProperties,
@@ -248,6 +257,7 @@ pub(crate) struct Gpu {
     d: Commands,
     timelines: Option<Timelines>,
     sharing: Option<Sharing>,
+    decoding: Option<video::Decoding>,
     buffers: Vec<Buffer>,
     images: Vec<(Image, bool)>,
     semaphores: Vec<VkSemaphore>,
@@ -316,9 +326,9 @@ impl Gpu {
             let destroy_instance: PFN_vkDestroyInstance =
                 entry(of(c"vkDestroyInstance"), c"vkDestroyInstance")?;
             let made = Self::on(instance, &of).inspect_err(|_| destroy_instance(instance, null()));
-            let (phys, family, host_memory) = made?;
-            let made = Self::device(phys, family, &of);
-            let (device, get_device, timelines, sharing) =
+            let (phys, family, decodes, host_memory) = made?;
+            let made = Self::device(phys, family, decodes, &of);
+            let (device, get_device, timelines, sharing, decodes) =
                 made.inspect_err(|_| destroy_instance(instance, null()))?;
             let timelines = if timelines {
                 let of = |name: &CStr| get_device(device, name.as_ptr());
@@ -349,7 +359,6 @@ impl Gpu {
                 None
             };
             let mut gpu = Gpu {
-                gipa,
                 destroy_instance,
                 format_properties: entry(
                     of(c"vkGetPhysicalDeviceFormatProperties"),
@@ -370,13 +379,17 @@ impl Gpu {
                 d: Commands::of(device, get_device)?,
                 timelines,
                 sharing,
+                decoding: None,
                 buffers: Vec::new(),
                 images: Vec::new(),
                 semaphores: Vec::new(),
                 fences: Vec::new(),
                 recorded: Vec::new(),
             };
-            gpu.queue_and_commands(family, get_device)?;
+            gpu.queue_and_commands(family)?;
+            if let Some(family) = decodes {
+                gpu.decoding = Some(video::Decoding::of(&gpu, family, get_device)?);
+            }
             Ok(gpu)
         }
     }
@@ -386,7 +399,7 @@ impl Gpu {
     unsafe fn on(
         instance: VkInstance,
         of: &dyn Fn(&CStr) -> *const c_void,
-    ) -> Result<(VkPhysicalDevice, u32, u32), String> {
+    ) -> Result<(VkPhysicalDevice, u32, Option<u32>, u32), String> {
         // SAFETY: the calls follow the API, counts before arrays.
         unsafe {
             let enumerate: PFN_vkEnumeratePhysicalDevices = entry(
@@ -414,6 +427,9 @@ impl Gpu {
                 .iter()
                 .position(transfers)
                 .ok_or("no queue family transfers")?;
+            let decodes =
+                |p: &VkQueueFamilyProperties| p.queueFlags & VK_QUEUE_VIDEO_DECODE_BIT_KHR != 0;
+            let decodes = props.iter().position(decodes).map(|f| f as u32);
             let memory: PFN_vkGetPhysicalDeviceMemoryProperties = entry(
                 of(c"vkGetPhysicalDeviceMemoryProperties"),
                 c"vkGetPhysicalDeviceMemoryProperties",
@@ -424,7 +440,7 @@ impl Gpu {
             let types = &m.memoryTypes[..m.memoryTypeCount as usize];
             let host = types.iter().position(|t| t.propertyFlags & want == want);
             let host = host.ok_or("no memory type is host-visible and coherent")?;
-            Ok((phys, family as u32, host as u32))
+            Ok((phys, family as u32, decodes, host as u32))
         }
     }
 
@@ -488,28 +504,37 @@ impl Gpu {
     unsafe fn device(
         phys: VkPhysicalDevice,
         family: u32,
+        decodes: Option<u32>,
         of: &dyn Fn(&CStr) -> *const c_void,
-    ) -> Result<(VkDevice, PFN_vkGetDeviceProcAddr, bool, bool), String> {
+    ) -> Result<(VkDevice, PFN_vkGetDeviceProcAddr, bool, bool, Option<u32>), String> {
         // SAFETY: the calls follow the API.
         unsafe {
             let create: PFN_vkCreateDevice = entry(of(c"vkCreateDevice"), c"vkCreateDevice")?;
             let get: PFN_vkGetDeviceProcAddr =
                 entry(of(c"vkGetDeviceProcAddr"), c"vkGetDeviceProcAddr")?;
-            let priority = 1.0f32;
-            let queue = VkDeviceQueueCreateInfo {
-                sType: VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-                pNext: null(),
-                flags: 0,
-                queueFamilyIndex: family,
-                queueCount: 1,
-                pQueuePriorities: &priority,
-            };
             let timelines = Self::has_timelines(phys, of);
             let sharing = Self::offers(phys, of, &SHARING);
-            let enabled: Vec<*const c_char> = match sharing {
-                true => SHARING.iter().map(|n| n.as_ptr()).collect(),
-                false => Vec::new(),
-            };
+            let decodes = decodes.filter(|_| Self::offers(phys, of, &VIDEO));
+            let priority = 1.0f32;
+            let families = [Some(family), decodes.filter(|&d| d != family)];
+            let queues: Vec<VkDeviceQueueCreateInfo> = families
+                .into_iter()
+                .flatten()
+                .map(|family| VkDeviceQueueCreateInfo {
+                    sType: VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+                    pNext: null(),
+                    flags: 0,
+                    queueFamilyIndex: family,
+                    queueCount: 1,
+                    pQueuePriorities: &priority,
+                })
+                .collect();
+            let sharing_names = SHARING.iter().filter(|_| sharing);
+            let video_names = VIDEO.iter().filter(|_| decodes.is_some());
+            let enabled: Vec<*const c_char> = sharing_names
+                .chain(video_names)
+                .map(|n| n.as_ptr())
+                .collect();
             let timeline = VkPhysicalDeviceTimelineSemaphoreFeatures {
                 sType: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
                 pNext: null_mut(),
@@ -523,8 +548,8 @@ impl Gpu {
                     null()
                 },
                 flags: 0,
-                queueCreateInfoCount: 1,
-                pQueueCreateInfos: &queue,
+                queueCreateInfoCount: queues.len() as u32,
+                pQueueCreateInfos: queues.as_ptr(),
                 enabledLayerCount: 0,
                 ppEnabledLayerNames: null(),
                 enabledExtensionCount: enabled.len() as u32,
@@ -533,39 +558,33 @@ impl Gpu {
             };
             let mut device = null_mut();
             ok(create(phys, &info, null(), &mut device), "vkCreateDevice")?;
-            Ok((device, get, timelines, sharing))
+            Ok((device, get, timelines, sharing, decodes))
         }
     }
 
-    /// # Safety
-    /// `get` is the live device's `vkGetDeviceProcAddr`.
-    unsafe fn queue_and_commands(
-        &mut self,
-        family: u32,
-        get: PFN_vkGetDeviceProcAddr,
-    ) -> Result<(), String> {
-        // SAFETY: the calls follow the API, on the device just made.
-        unsafe {
-            let of = |name: &CStr| get(self.device, name.as_ptr());
-            let get_queue: PFN_vkGetDeviceQueue =
-                entry(of(c"vkGetDeviceQueue"), c"vkGetDeviceQueue")?;
-            get_queue(self.device, family, 0, &mut self.queue);
-            let create_pool: PFN_vkCreateCommandPool =
-                entry(of(c"vkCreateCommandPool"), c"vkCreateCommandPool")?;
-            let info = VkCommandPoolCreateInfo {
-                sType: VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-                pNext: null(),
-                flags: VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
-                queueFamilyIndex: family,
-            };
-            ok(
-                create_pool(self.device, &info, null(), &mut self.pool),
-                "vkCreateCommandPool",
-            )?;
-            self.cmd = self.command_buffer()?;
-            self.fence = self.new_fence()?;
-            Ok(())
-        }
+    fn queue_and_commands(&mut self, family: u32) -> Result<(), String> {
+        (self.queue, self.pool) = self.queue_and_pool(family)?;
+        self.cmd = self.command_buffer(self.pool)?;
+        self.fence = self.new_fence()?;
+        Ok(())
+    }
+
+    /// The first queue of a family the device was made with, and a pool of
+    /// command buffers for it.
+    fn queue_and_pool(&self, family: u32) -> Result<(VkQueue, VkCommandPool), String> {
+        let info = VkCommandPoolCreateInfo {
+            sType: VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+            pNext: null(),
+            flags: VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+            queueFamilyIndex: family,
+        };
+        let (mut queue, mut pool) = (null_mut(), 0);
+        // SAFETY: the calls follow the API on the live device.
+        let r = unsafe {
+            (self.d.get_queue)(self.device, family, 0, &mut queue);
+            (self.d.create_pool)(self.device, &info, null(), &mut pool)
+        };
+        ok(r, "vkCreateCommandPool").map(|()| (queue, pool))
     }
 
     fn new_fence(&self) -> Result<VkFence, String> {
@@ -580,11 +599,11 @@ impl Gpu {
         ok(r, "vkCreateFence").map(|()| fence)
     }
 
-    fn command_buffer(&self) -> Result<VkCommandBuffer, String> {
+    fn command_buffer(&self, pool: VkCommandPool) -> Result<VkCommandBuffer, String> {
         let info = VkCommandBufferAllocateInfo {
             sType: VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
             pNext: null(),
-            commandPool: self.pool,
+            commandPool: pool,
             level: VK_COMMAND_BUFFER_LEVEL_PRIMARY,
             commandBufferCount: 1,
         };
@@ -630,7 +649,7 @@ impl Gpu {
     }
 
     pub(crate) fn recorded(&mut self, record: &[Command]) -> Result<VkCommandBuffer, String> {
-        let cmd = self.command_buffer()?;
+        let cmd = self.command_buffer(self.pool)?;
         self.recorded.push(cmd);
         self.commands(cmd, record)?;
         Ok(cmd)
@@ -768,13 +787,26 @@ impl Gpu {
     }
 
     pub(crate) fn buffer(&mut self, bytes: usize) -> Result<Buffer, String> {
+        let usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        // SAFETY: no chain.
+        unsafe { self.make_buffer(bytes, usage, null()) }
+    }
+
+    /// # Safety
+    /// The chain is valid.
+    unsafe fn make_buffer(
+        &mut self,
+        bytes: usize,
+        usage: VkBufferUsageFlags,
+        next: *const c_void,
+    ) -> Result<Buffer, String> {
         let d = &self.d;
         let info = VkBufferCreateInfo {
             sType: VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-            pNext: null(),
+            pNext: next,
             flags: 0,
             size: bytes as u64,
-            usage: VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            usage,
             sharingMode: VK_SHARING_MODE_EXCLUSIVE,
             queueFamilyIndexCount: 0,
             pQueueFamilyIndices: null(),
@@ -882,7 +914,7 @@ impl Gpu {
 
     pub(crate) fn image(&mut self, d: &ImageDesc) -> Result<Image, String> {
         // SAFETY: no chain, and memory of the image's own.
-        unsafe { self.make_image(d, null(), Memory::Own(null())) }
+        unsafe { self.make_image(d, IMAGE_USAGE, null(), Memory::Own(null())) }
     }
 
     pub(crate) fn sharing(&self) -> bool {
@@ -965,7 +997,7 @@ impl Gpu {
         };
         // SAFETY: the chain lives to the end of the call, and `over` is an
         // image this case made.
-        unsafe { self.make_image(&d, (&raw const external).cast(), memory) }
+        unsafe { self.make_image(&d, IMAGE_USAGE, (&raw const external).cast(), memory) }
     }
 
     pub(crate) fn modifier(&self, i: Image) -> Result<u64, String> {
@@ -985,6 +1017,7 @@ impl Gpu {
     unsafe fn make_image(
         &mut self,
         d: &ImageDesc,
+        usage: VkImageUsageFlags,
         next: *const c_void,
         memory: Memory,
     ) -> Result<Image, String> {
@@ -1003,7 +1036,7 @@ impl Gpu {
             arrayLayers: d.layers,
             samples: VK_SAMPLE_COUNT_1_BIT,
             tiling: d.tiling,
-            usage: IMAGE_USAGE,
+            usage,
             sharingMode: VK_SHARING_MODE_EXCLUSIVE,
             queueFamilyIndexCount: 0,
             pQueueFamilyIndices: null(),
@@ -1036,27 +1069,8 @@ impl Gpu {
                 }
                 Memory::Own(chain) => chain,
             };
-            let host = need.memoryTypeBits >> self.host_memory & 1 != 0;
-            let kind = if host {
-                self.host_memory
-            } else {
-                need.memoryTypeBits.trailing_zeros()
-            };
-            let alloc = VkMemoryAllocateInfo {
-                sType: VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-                pNext: chain,
-                allocationSize: need.size,
-                memoryTypeIndex: kind,
-            };
-            let mut memory = 0;
-            let made = (d2.allocate)(dev, &alloc, null(), &mut memory);
-            if made != VK_SUCCESS {
-                (d2.destroy_image)(dev, handle, null());
-                return Err(format!(
-                    "vkAllocateMemory of {}: VkResult {made}",
-                    need.size
-                ));
-            }
+            let made = self.memory(&need, chain);
+            let (memory, host) = made.inspect_err(|_| (d2.destroy_image)(dev, handle, null()))?;
             let mut i = Image {
                 handle,
                 memory,
@@ -1075,6 +1089,40 @@ impl Gpu {
                 }
             }
             Ok(i)
+        }
+    }
+
+    /// Memory for what needs it, of the host's type where that may hold it,
+    /// and whether it is.
+    ///
+    /// # Safety
+    /// The chain is valid.
+    unsafe fn memory(
+        &self,
+        need: &VkMemoryRequirements,
+        chain: *const c_void,
+    ) -> Result<(VkDeviceMemory, bool), String> {
+        let host = need.memoryTypeBits >> self.host_memory & 1 != 0;
+        let kind = if host {
+            self.host_memory
+        } else {
+            need.memoryTypeBits.trailing_zeros()
+        };
+        let alloc = VkMemoryAllocateInfo {
+            sType: VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+            pNext: chain,
+            allocationSize: need.size,
+            memoryTypeIndex: kind,
+        };
+        let mut memory = 0;
+        // SAFETY: the call follows the API on the live device.
+        let made = unsafe { (self.d.allocate)(self.device, &alloc, null(), &mut memory) };
+        match made {
+            VK_SUCCESS => Ok((memory, host)),
+            _ => Err(format!(
+                "vkAllocateMemory of {}: VkResult {made}",
+                need.size
+            )),
         }
     }
 
@@ -1148,9 +1196,14 @@ impl Gpu {
 
     pub(crate) fn run(&mut self, record: &[Command]) -> Result<(), String> {
         self.commands(self.cmd, record)?;
+        self.execute(self.queue, self.cmd)
+    }
+
+    /// Submits commands recorded for `queue`, and waits for them to end.
+    fn execute(&self, queue: VkQueue, cmd: VkCommandBuffer) -> Result<(), String> {
         let d = &self.d;
-        // SAFETY: the calls follow the API on the live device, with the
-        // command buffer just recorded.
+        // SAFETY: the calls follow the API on the live device, with a
+        // command buffer recorded for the queue.
         unsafe {
             let submit = VkSubmitInfo {
                 sType: VK_STRUCTURE_TYPE_SUBMIT_INFO,
@@ -1159,14 +1212,11 @@ impl Gpu {
                 pWaitSemaphores: null(),
                 pWaitDstStageMask: null(),
                 commandBufferCount: 1,
-                pCommandBuffers: &self.cmd,
+                pCommandBuffers: &cmd,
                 signalSemaphoreCount: 0,
                 pSignalSemaphores: null(),
             };
-            ok(
-                (d.submit)(self.queue, 1, &submit, self.fence),
-                "vkQueueSubmit",
-            )?;
+            ok((d.submit)(queue, 1, &submit, self.fence), "vkQueueSubmit")?;
             let waited = (d.wait)(self.device, 1, &self.fence, 1, WAIT_NS);
             if waited == VK_TIMEOUT {
                 return Err("the submission never finished".into());
@@ -1390,6 +1440,9 @@ impl Drop for Gpu {
         // SAFETY: the device is idle and nothing made from it lives.
         unsafe {
             (d.destroy_fence)(self.device, self.fence, null());
+            if let Some(decoding) = &self.decoding {
+                (d.destroy_pool)(self.device, decoding.pool, null());
+            }
             (d.destroy_pool)(self.device, self.pool, null());
             (d.destroy_device)(self.device, null());
             (self.destroy_instance)(self.instance, null());
@@ -1418,6 +1471,8 @@ impl Commands {
             free: look!(c"vkFreeMemory"),
             bind: look!(c"vkBindBufferMemory"),
             map: look!(c"vkMapMemory"),
+            get_queue: look!(c"vkGetDeviceQueue"),
+            create_pool: look!(c"vkCreateCommandPool"),
             destroy_pool: look!(c"vkDestroyCommandPool"),
             allocate_commands: look!(c"vkAllocateCommandBuffers"),
             free_commands: look!(c"vkFreeCommandBuffers"),
@@ -1503,40 +1558,27 @@ pub(crate) enum Command {
 }
 
 pub(crate) mod video {
-    use core::ffi::{CStr, c_void};
+    use core::ffi::CStr;
     use core::ptr::{null, null_mut};
 
     use stel_vk_defs::{
-        PFN_vkAllocateCommandBuffers, PFN_vkAllocateMemory, PFN_vkBeginCommandBuffer,
-        PFN_vkBindBufferMemory, PFN_vkBindImageMemory, PFN_vkBindVideoSessionMemoryKHR,
-        PFN_vkCmdBeginVideoCodingKHR, PFN_vkCmdControlVideoCodingKHR, PFN_vkCmdDecodeVideoKHR,
-        PFN_vkCmdEndVideoCodingKHR, PFN_vkCreateBuffer, PFN_vkCreateCommandPool,
-        PFN_vkCreateDevice, PFN_vkCreateFence, PFN_vkCreateImage, PFN_vkCreateImageView,
-        PFN_vkCreateVideoSessionKHR, PFN_vkCreateVideoSessionParametersKHR, PFN_vkDestroyBuffer,
-        PFN_vkDestroyDevice, PFN_vkDestroyVideoSessionParametersKHR, PFN_vkDeviceWaitIdle,
-        PFN_vkEndCommandBuffer, PFN_vkGetBufferMemoryRequirements, PFN_vkGetDeviceProcAddr,
-        PFN_vkGetDeviceQueue, PFN_vkGetImageMemoryRequirements, PFN_vkGetImageSubresourceLayout,
-        PFN_vkGetPhysicalDeviceQueueFamilyProperties, PFN_vkGetVideoSessionMemoryRequirementsKHR,
-        PFN_vkMapMemory, PFN_vkQueueSubmit, PFN_vkResetCommandBuffer, PFN_vkResetFences,
-        PFN_vkWaitForFences, StdVideoDecodeH264PictureInfo, StdVideoDecodeH264ReferenceInfo,
-        StdVideoH264PictureParameterSet, StdVideoH264ScalingLists,
+        PFN_vkBindVideoSessionMemoryKHR, PFN_vkCmdBeginVideoCodingKHR,
+        PFN_vkCmdControlVideoCodingKHR, PFN_vkCmdDecodeVideoKHR, PFN_vkCmdEndVideoCodingKHR,
+        PFN_vkCreateImageView, PFN_vkCreateVideoSessionKHR, PFN_vkCreateVideoSessionParametersKHR,
+        PFN_vkDestroyImageView, PFN_vkDestroyVideoSessionKHR,
+        PFN_vkDestroyVideoSessionParametersKHR, PFN_vkGetDeviceProcAddr,
+        PFN_vkGetVideoSessionMemoryRequirementsKHR, StdVideoDecodeH264PictureInfo,
+        StdVideoDecodeH264ReferenceInfo, StdVideoH264PictureParameterSet, StdVideoH264ScalingLists,
         StdVideoH264SequenceParameterSet, VK_BUFFER_USAGE_VIDEO_DECODE_SRC_BIT_KHR,
-        VK_COMMAND_BUFFER_LEVEL_PRIMARY, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
         VK_FORMAT_G8_B8R8_2PLANE_420_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_PLANE_0_BIT,
-        VK_IMAGE_ASPECT_PLANE_1_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TILING_LINEAR,
-        VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_TYPE_2D, VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR,
+        VK_IMAGE_ASPECT_PLANE_1_BIT, VK_IMAGE_TILING_LINEAR, VK_IMAGE_TILING_OPTIMAL,
+        VK_IMAGE_TYPE_2D, VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR,
         VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR, VK_IMAGE_VIEW_TYPE_2D,
-        VK_KHR_VIDEO_DECODE_H264_EXTENSION_NAME, VK_KHR_VIDEO_DECODE_QUEUE_EXTENSION_NAME,
-        VK_KHR_VIDEO_QUEUE_EXTENSION_NAME, VK_QUEUE_VIDEO_DECODE_BIT_KHR, VK_SAMPLE_COUNT_1_BIT,
-        VK_SHARING_MODE_EXCLUSIVE, VK_STD_VULKAN_VIDEO_CODEC_H264_DECODE_EXTENSION_NAME,
+        VK_STD_VULKAN_VIDEO_CODEC_H264_DECODE_EXTENSION_NAME,
         VK_STD_VULKAN_VIDEO_CODEC_H264_DECODE_SPEC_VERSION,
-        VK_STRUCTURE_TYPE_BIND_VIDEO_SESSION_MEMORY_INFO_KHR, VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-        VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-        VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-        VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-        VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-        VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-        VK_STRUCTURE_TYPE_SUBMIT_INFO, VK_STRUCTURE_TYPE_VIDEO_BEGIN_CODING_INFO_KHR,
+        VK_STRUCTURE_TYPE_BIND_VIDEO_SESSION_MEMORY_INFO_KHR,
+        VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        VK_STRUCTURE_TYPE_VIDEO_BEGIN_CODING_INFO_KHR,
         VK_STRUCTURE_TYPE_VIDEO_CODING_CONTROL_INFO_KHR,
         VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_DPB_SLOT_INFO_KHR,
         VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PICTURE_INFO_KHR,
@@ -1554,16 +1596,12 @@ pub(crate) mod video {
         VK_VIDEO_CODING_CONTROL_RESET_BIT_KHR, VK_VIDEO_COMPONENT_BIT_DEPTH_8_BIT_KHR,
         VK_VIDEO_DECODE_H264_PICTURE_LAYOUT_INTERLACED_INTERLEAVED_LINES_BIT_KHR,
         VK_VIDEO_DECODE_H264_PICTURE_LAYOUT_PROGRESSIVE_KHR, VkBindVideoSessionMemoryInfoKHR,
-        VkBuffer, VkBufferCreateInfo, VkCommandBuffer, VkCommandBufferAllocateInfo,
-        VkCommandBufferBeginInfo, VkCommandPool, VkCommandPoolCreateInfo, VkComponentMapping,
-        VkDevice, VkDeviceCreateInfo, VkDeviceMemory, VkDeviceQueueCreateInfo,
-        VkExtensionProperties, VkExtent2D, VkExtent3D, VkFence, VkFenceCreateInfo, VkImage,
-        VkImageCreateInfo, VkImageSubresource, VkImageSubresourceRange, VkImageTiling,
-        VkImageUsageFlags, VkImageView, VkImageViewCreateInfo, VkMemoryAllocateInfo,
-        VkMemoryRequirements, VkOffset2D, VkPhysicalDevice, VkQueue, VkQueueFamilyProperties,
-        VkSubmitInfo, VkSubresourceLayout, VkVideoBeginCodingInfoKHR, VkVideoCodingControlInfoKHR,
-        VkVideoDecodeH264DpbSlotInfoKHR, VkVideoDecodeH264PictureInfoKHR,
-        VkVideoDecodeH264ProfileInfoKHR, VkVideoDecodeH264SessionParametersAddInfoKHR,
+        VkCommandBuffer, VkCommandBufferBeginInfo, VkCommandPool, VkComponentMapping,
+        VkDeviceMemory, VkExtensionProperties, VkExtent2D, VkImageSubresourceRange, VkImageTiling,
+        VkImageUsageFlags, VkImageView, VkImageViewCreateInfo, VkOffset2D, VkQueue,
+        VkVideoBeginCodingInfoKHR, VkVideoCodingControlInfoKHR, VkVideoDecodeH264DpbSlotInfoKHR,
+        VkVideoDecodeH264PictureInfoKHR, VkVideoDecodeH264ProfileInfoKHR,
+        VkVideoDecodeH264SessionParametersAddInfoKHR,
         VkVideoDecodeH264SessionParametersCreateInfoKHR, VkVideoDecodeInfoKHR,
         VkVideoEndCodingInfoKHR, VkVideoPictureResourceInfoKHR, VkVideoProfileInfoKHR,
         VkVideoProfileListInfoKHR, VkVideoReferenceSlotInfoKHR, VkVideoSessionCreateInfoKHR,
@@ -1571,30 +1609,18 @@ pub(crate) mod video {
         VkVideoSessionParametersCreateInfoKHR, VkVideoSessionParametersKHR,
     };
 
-    use super::{Gpu, WAIT_NS, entry, ok};
+    use super::{Buffer, Gpu, Image, ImageDesc, Memory, entry, ok};
 
-    pub(crate) const SLOTS: usize = 17;
+    const SLOTS: usize = 17;
 
+    #[derive(Clone, Copy)]
     struct Commands {
-        destroy_device: PFN_vkDestroyDevice,
-        wait_idle: PFN_vkDeviceWaitIdle,
-        allocate: PFN_vkAllocateMemory,
-        map: PFN_vkMapMemory,
-        create_buffer: PFN_vkCreateBuffer,
-        destroy_buffer: PFN_vkDestroyBuffer,
-        buffer_requirements: PFN_vkGetBufferMemoryRequirements,
-        bind_buffer: PFN_vkBindBufferMemory,
-        create_image: PFN_vkCreateImage,
-        image_requirements: PFN_vkGetImageMemoryRequirements,
-        bind_image: PFN_vkBindImageMemory,
         create_view: PFN_vkCreateImageView,
-        subresource_layout: PFN_vkGetImageSubresourceLayout,
-        begin: PFN_vkBeginCommandBuffer,
-        end: PFN_vkEndCommandBuffer,
-        reset: PFN_vkResetCommandBuffer,
-        submit: PFN_vkQueueSubmit,
-        wait: PFN_vkWaitForFences,
-        reset_fences: PFN_vkResetFences,
+        destroy_view: PFN_vkDestroyImageView,
+        create_session: PFN_vkCreateVideoSessionKHR,
+        destroy_session: PFN_vkDestroyVideoSessionKHR,
+        session_requirements: PFN_vkGetVideoSessionMemoryRequirementsKHR,
+        bind_session: PFN_vkBindVideoSessionMemoryKHR,
         create_parameters: PFN_vkCreateVideoSessionParametersKHR,
         destroy_parameters: PFN_vkDestroyVideoSessionParametersKHR,
         begin_coding: PFN_vkCmdBeginVideoCodingKHR,
@@ -1603,9 +1629,64 @@ pub(crate) mod video {
         end_coding: PFN_vkCmdEndVideoCodingKHR,
     }
 
+    /// The device's decode queue, and what only it is commanded with.
+    #[derive(Clone, Copy)]
+    pub(super) struct Decoding {
+        family: u32,
+        queue: VkQueue,
+        pub(super) pool: VkCommandPool,
+        cmd: VkCommandBuffer,
+        f: Commands,
+    }
+
+    impl Decoding {
+        /// # Safety
+        /// `get` is the `vkGetDeviceProcAddr` of the gpu's device, which was
+        /// made with a queue of `family` and the video extensions.
+        pub(super) unsafe fn of(
+            gpu: &Gpu,
+            family: u32,
+            get: PFN_vkGetDeviceProcAddr,
+        ) -> Result<Decoding, String> {
+            macro_rules! look {
+                ($name:literal) => {{
+                    let name: &CStr = $name;
+                    // SAFETY: the field's type is the named command's.
+                    unsafe { entry(get(gpu.device, name.as_ptr()), name)? }
+                }};
+            }
+            let f = Commands {
+                create_view: look!(c"vkCreateImageView"),
+                destroy_view: look!(c"vkDestroyImageView"),
+                create_session: look!(c"vkCreateVideoSessionKHR"),
+                destroy_session: look!(c"vkDestroyVideoSessionKHR"),
+                session_requirements: look!(c"vkGetVideoSessionMemoryRequirementsKHR"),
+                bind_session: look!(c"vkBindVideoSessionMemoryKHR"),
+                create_parameters: look!(c"vkCreateVideoSessionParametersKHR"),
+                destroy_parameters: look!(c"vkDestroyVideoSessionParametersKHR"),
+                begin_coding: look!(c"vkCmdBeginVideoCodingKHR"),
+                control: look!(c"vkCmdControlVideoCodingKHR"),
+                decode: look!(c"vkCmdDecodeVideoKHR"),
+                end_coding: look!(c"vkCmdEndVideoCodingKHR"),
+            };
+            let (queue, pool) = gpu.queue_and_pool(family)?;
+            let made = gpu.command_buffer(pool);
+            // SAFETY: the pool just made, which nothing else holds.
+            let cmd =
+                made.inspect_err(|_| unsafe { (gpu.d.destroy_pool)(gpu.device, pool, null()) })?;
+            Ok(Decoding {
+                family,
+                queue,
+                pool,
+                cmd,
+                f,
+            })
+        }
+    }
+
     struct Slot {
         reference: VkImageView,
-        output: (VkImage, VkImageView, *mut u8),
+        output: (Image, VkImageView),
     }
 
     /// Boxed: each structure of the chain points at the one before.
@@ -1639,159 +1720,51 @@ pub(crate) mod video {
         pub(crate) chroma: (usize, usize),
     }
 
-    pub(crate) struct Video {
-        device: VkDevice,
-        queue: VkQueue,
-        cmd: VkCommandBuffer,
-        fence: VkFence,
-        f: Commands,
-        host_memory: u32,
+    /// A session on the gpu's decode queue, with a picture to decode into
+    /// and one to read for each of its slots. The pictures and the stream's
+    /// buffer are the gpu's, which frees them when it is reset.
+    pub(crate) struct Video<'a> {
+        gpu: &'a mut Gpu,
+        q: Decoding,
         profile: Box<Profile>,
         session: VkVideoSessionKHR,
+        memory: Vec<VkDeviceMemory>,
         extent: VkExtent2D,
         slots: Vec<Slot>,
-        bitstream: Option<(VkBuffer, *mut u8, usize)>,
+        bitstream: Option<Buffer>,
         reset: bool,
     }
 
-    impl Drop for Video {
+    impl Drop for Video<'_> {
         fn drop(&mut self) {
-            // SAFETY: the live device, idle before it is destroyed.
+            let (d, f, device) = (&self.gpu.d, &self.q.f, self.gpu.device);
+            // SAFETY: the live device, idle before what this made of it goes.
             unsafe {
-                (self.f.wait_idle)(self.device);
-                (self.f.destroy_device)(self.device, null());
+                (d.wait_idle)(device);
+                for s in &self.slots {
+                    (f.destroy_view)(device, s.reference, null());
+                    (f.destroy_view)(device, s.output.1, null());
+                }
+                (f.destroy_session)(device, self.session, null());
+                for &m in &self.memory {
+                    (d.free)(device, m, null());
+                }
             }
         }
     }
 
     impl Gpu {
+        /// None when the device has no queue that decodes H.264.
         pub(crate) fn video(
-            &self,
+            &mut self,
             profile_idc: i32,
             interlaced: bool,
             extent: (u32, u32),
-        ) -> Result<Option<Video>, String> {
-            // SAFETY: the calls follow the API on the gpu's live instance.
-            unsafe {
-                let of = |name: &CStr| (self.gipa)(self.instance, name.as_ptr());
-                let families: PFN_vkGetPhysicalDeviceQueueFamilyProperties = entry(
-                    of(c"vkGetPhysicalDeviceQueueFamilyProperties"),
-                    c"vkGetPhysicalDeviceQueueFamilyProperties",
-                )?;
-                let mut count = 0u32;
-                families(self.phys, &mut count, null_mut());
-                let mut props: Vec<VkQueueFamilyProperties> =
-                    vec![core::mem::zeroed(); count as usize];
-                families(self.phys, &mut count, props.as_mut_ptr());
-                let decodes =
-                    |p: &VkQueueFamilyProperties| p.queueFlags & VK_QUEUE_VIDEO_DECODE_BIT_KHR != 0;
-                let Some(family) = props.iter().position(decodes) else {
-                    return Ok(None);
-                };
-                let (device, get) = video_device(self.phys, family as u32, &of)?;
-                let made = Video::make(
-                    device,
-                    get,
-                    family as u32,
-                    self.host_memory,
-                    (profile_idc, interlaced),
-                    extent,
-                );
-                if made.is_err() {
-                    let name = c"vkDestroyDevice";
-                    if let Ok(destroy) =
-                        entry::<PFN_vkDestroyDevice>(get(device, name.as_ptr()), name)
-                    {
-                        destroy(device, null());
-                    }
-                }
-                made.map(Some)
-            }
-        }
-    }
-
-    /// # Safety
-    /// `of` looks up the commands of the instance `phys` belongs to.
-    unsafe fn video_device(
-        phys: VkPhysicalDevice,
-        family: u32,
-        of: &dyn Fn(&CStr) -> *const c_void,
-    ) -> Result<(VkDevice, PFN_vkGetDeviceProcAddr), String> {
-        // SAFETY: the calls follow the API.
-        unsafe {
-            let create: PFN_vkCreateDevice = entry(of(c"vkCreateDevice"), c"vkCreateDevice")?;
-            let get: PFN_vkGetDeviceProcAddr =
-                entry(of(c"vkGetDeviceProcAddr"), c"vkGetDeviceProcAddr")?;
-            let priority = 1.0f32;
-            let queue = VkDeviceQueueCreateInfo {
-                sType: VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-                pNext: null(),
-                flags: 0,
-                queueFamilyIndex: family,
-                queueCount: 1,
-                pQueuePriorities: &priority,
+        ) -> Result<Option<Video<'_>>, String> {
+            let Some(q) = self.decoding else {
+                return Ok(None);
             };
-            let extensions = [
-                VK_KHR_VIDEO_QUEUE_EXTENSION_NAME.as_ptr(),
-                VK_KHR_VIDEO_DECODE_QUEUE_EXTENSION_NAME.as_ptr(),
-                VK_KHR_VIDEO_DECODE_H264_EXTENSION_NAME.as_ptr(),
-            ];
-            let info = VkDeviceCreateInfo {
-                sType: VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-                pNext: null(),
-                flags: 0,
-                queueCreateInfoCount: 1,
-                pQueueCreateInfos: &queue,
-                enabledLayerCount: 0,
-                ppEnabledLayerNames: null(),
-                enabledExtensionCount: extensions.len() as u32,
-                ppEnabledExtensionNames: extensions.as_ptr(),
-                pEnabledFeatures: null(),
-            };
-            let mut device = null_mut();
-            ok(create(phys, &info, null(), &mut device), "vkCreateDevice")?;
-            Ok((device, get))
-        }
-    }
-
-    impl Commands {
-        /// # Safety
-        /// `get` is the live `device`'s `vkGetDeviceProcAddr`.
-        unsafe fn of(device: VkDevice, get: PFN_vkGetDeviceProcAddr) -> Result<Commands, String> {
-            macro_rules! look {
-                ($name:literal) => {{
-                    let name = $name;
-                    // SAFETY: the field's type is the named command's.
-                    unsafe { entry(get(device, name.as_ptr()), name)? }
-                }};
-            }
-            Ok(Commands {
-                destroy_device: look!(c"vkDestroyDevice"),
-                wait_idle: look!(c"vkDeviceWaitIdle"),
-                allocate: look!(c"vkAllocateMemory"),
-                map: look!(c"vkMapMemory"),
-                create_buffer: look!(c"vkCreateBuffer"),
-                destroy_buffer: look!(c"vkDestroyBuffer"),
-                buffer_requirements: look!(c"vkGetBufferMemoryRequirements"),
-                bind_buffer: look!(c"vkBindBufferMemory"),
-                create_image: look!(c"vkCreateImage"),
-                image_requirements: look!(c"vkGetImageMemoryRequirements"),
-                bind_image: look!(c"vkBindImageMemory"),
-                create_view: look!(c"vkCreateImageView"),
-                subresource_layout: look!(c"vkGetImageSubresourceLayout"),
-                begin: look!(c"vkBeginCommandBuffer"),
-                end: look!(c"vkEndCommandBuffer"),
-                reset: look!(c"vkResetCommandBuffer"),
-                submit: look!(c"vkQueueSubmit"),
-                wait: look!(c"vkWaitForFences"),
-                reset_fences: look!(c"vkResetFences"),
-                create_parameters: look!(c"vkCreateVideoSessionParametersKHR"),
-                destroy_parameters: look!(c"vkDestroyVideoSessionParametersKHR"),
-                begin_coding: look!(c"vkCmdBeginVideoCodingKHR"),
-                control: look!(c"vkCmdControlVideoCodingKHR"),
-                decode: look!(c"vkCmdDecodeVideoKHR"),
-                end_coding: look!(c"vkCmdEndVideoCodingKHR"),
-            })
+            Video::new(self, q, (profile_idc, interlaced), extent).map(Some)
         }
     }
 
@@ -1807,189 +1780,101 @@ pub(crate) mod video {
         }
     }
 
-    impl Video {
-        /// # Safety
-        /// `get` is the live `device`'s `vkGetDeviceProcAddr`; `family` its
-        /// video decode family; `host_memory` a host-visible memory type.
-        unsafe fn make(
-            device: VkDevice,
-            get: PFN_vkGetDeviceProcAddr,
-            family: u32,
-            host_memory: u32,
+    impl<'a> Video<'a> {
+        fn new(
+            gpu: &'a mut Gpu,
+            q: Decoding,
             (profile_idc, interlaced): (i32, bool),
             (width, height): (u32, u32),
-        ) -> Result<Video, String> {
-            // SAFETY: the calls follow the API on the device just made.
-            unsafe {
-                let f = Commands::of(device, get)?;
-                let of = |name: &CStr| get(device, name.as_ptr());
-                let get_queue: PFN_vkGetDeviceQueue =
-                    entry(of(c"vkGetDeviceQueue"), c"vkGetDeviceQueue")?;
-                let mut queue = null_mut();
-                get_queue(device, family, 0, &mut queue);
-                let create_pool: PFN_vkCreateCommandPool =
-                    entry(of(c"vkCreateCommandPool"), c"vkCreateCommandPool")?;
-                let info = VkCommandPoolCreateInfo {
-                    sType: VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+        ) -> Result<Video<'a>, String> {
+            let mut profile = Box::new(Profile {
+                h264: VkVideoDecodeH264ProfileInfoKHR {
+                    sType: VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PROFILE_INFO_KHR,
                     pNext: null(),
-                    flags: VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
-                    queueFamilyIndex: family,
-                };
-                let mut pool: VkCommandPool = 0;
-                ok(
-                    create_pool(device, &info, null(), &mut pool),
-                    "vkCreateCommandPool",
-                )?;
-                let allocate: PFN_vkAllocateCommandBuffers =
-                    entry(of(c"vkAllocateCommandBuffers"), c"vkAllocateCommandBuffers")?;
-                let info = VkCommandBufferAllocateInfo {
-                    sType: VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-                    pNext: null(),
-                    commandPool: pool,
-                    level: VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-                    commandBufferCount: 1,
-                };
-                let mut cmd = null_mut();
-                ok(
-                    allocate(device, &info, &mut cmd),
-                    "vkAllocateCommandBuffers",
-                )?;
-                let create_fence: PFN_vkCreateFence =
-                    entry(of(c"vkCreateFence"), c"vkCreateFence")?;
-                let info = VkFenceCreateInfo {
-                    sType: VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
-                    pNext: null(),
-                    flags: 0,
-                };
-                let mut fence = 0;
-                ok(
-                    create_fence(device, &info, null(), &mut fence),
-                    "vkCreateFence",
-                )?;
-
-                let mut profile = Box::new(Profile {
-                    h264: VkVideoDecodeH264ProfileInfoKHR {
-                        sType: VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PROFILE_INFO_KHR,
-                        pNext: null(),
-                        stdProfileIdc: profile_idc,
-                        pictureLayout: if interlaced {
-                            VK_VIDEO_DECODE_H264_PICTURE_LAYOUT_INTERLACED_INTERLEAVED_LINES_BIT_KHR
-                        } else {
-                            VK_VIDEO_DECODE_H264_PICTURE_LAYOUT_PROGRESSIVE_KHR
-                        },
+                    stdProfileIdc: profile_idc,
+                    pictureLayout: if interlaced {
+                        VK_VIDEO_DECODE_H264_PICTURE_LAYOUT_INTERLACED_INTERLEAVED_LINES_BIT_KHR
+                    } else {
+                        VK_VIDEO_DECODE_H264_PICTURE_LAYOUT_PROGRESSIVE_KHR
                     },
-                    profile: VkVideoProfileInfoKHR {
-                        sType: VK_STRUCTURE_TYPE_VIDEO_PROFILE_INFO_KHR,
-                        pNext: null(),
-                        videoCodecOperation: VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR,
-                        chromaSubsampling: VK_VIDEO_CHROMA_SUBSAMPLING_420_BIT_KHR,
-                        lumaBitDepth: VK_VIDEO_COMPONENT_BIT_DEPTH_8_BIT_KHR,
-                        chromaBitDepth: VK_VIDEO_COMPONENT_BIT_DEPTH_8_BIT_KHR,
-                    },
-                    list: VkVideoProfileListInfoKHR {
-                        sType: VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR,
-                        pNext: null(),
-                        profileCount: 1,
-                        pProfiles: null(),
-                    },
-                });
-                profile.profile.pNext = (&raw const profile.h264).cast();
-                profile.list.pProfiles = &raw const profile.profile;
-
-                let extent = VkExtent2D { width, height };
-                let header = std_header();
-                let nv12 = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
-                let info = VkVideoSessionCreateInfoKHR {
-                    sType: VK_STRUCTURE_TYPE_VIDEO_SESSION_CREATE_INFO_KHR,
+                },
+                profile: VkVideoProfileInfoKHR {
+                    sType: VK_STRUCTURE_TYPE_VIDEO_PROFILE_INFO_KHR,
                     pNext: null(),
-                    queueFamilyIndex: family,
-                    flags: 0,
-                    pVideoProfile: &profile.profile,
-                    pictureFormat: nv12,
-                    maxCodedExtent: extent,
-                    referencePictureFormat: nv12,
-                    maxDpbSlots: SLOTS as u32,
-                    maxActiveReferencePictures: SLOTS as u32 - 1,
-                    pStdHeaderVersion: &header,
-                };
-                let create: PFN_vkCreateVideoSessionKHR =
-                    entry(of(c"vkCreateVideoSessionKHR"), c"vkCreateVideoSessionKHR")?;
-                let mut session = 0;
-                ok(
-                    create(device, &info, null(), &mut session),
-                    "vkCreateVideoSessionKHR",
-                )?;
-                let mut video = Video {
-                    device,
-                    queue,
-                    cmd,
-                    fence,
-                    f,
-                    host_memory,
-                    profile,
-                    session,
-                    extent,
-                    slots: Vec::new(),
-                    bitstream: None,
-                    reset: false,
-                };
-                video.bind_session(get)?;
-                for _ in 0..SLOTS {
-                    let reference = video
-                        .picture(
-                            VK_IMAGE_TILING_OPTIMAL,
-                            VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR,
-                        )?
-                        .1;
-                    let output = video.picture(
-                        VK_IMAGE_TILING_LINEAR,
-                        VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR,
-                    )?;
-                    video.slots.push(Slot { reference, output });
-                }
-                Ok(video)
-            }
-        }
+                    videoCodecOperation: VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR,
+                    chromaSubsampling: VK_VIDEO_CHROMA_SUBSAMPLING_420_BIT_KHR,
+                    lumaBitDepth: VK_VIDEO_COMPONENT_BIT_DEPTH_8_BIT_KHR,
+                    chromaBitDepth: VK_VIDEO_COMPONENT_BIT_DEPTH_8_BIT_KHR,
+                },
+                list: VkVideoProfileListInfoKHR {
+                    sType: VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR,
+                    pNext: null(),
+                    profileCount: 1,
+                    pProfiles: null(),
+                },
+            });
+            profile.profile.pNext = (&raw const profile.h264).cast();
+            profile.list.pProfiles = &raw const profile.profile;
 
-        fn memory(&self, r: &VkMemoryRequirements) -> Result<VkDeviceMemory, String> {
-            let host = 1 << self.host_memory;
-            let index = if r.memoryTypeBits & host != 0 {
-                self.host_memory
-            } else {
-                r.memoryTypeBits.trailing_zeros()
-            };
-            let info = VkMemoryAllocateInfo {
-                sType: VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+            let extent = VkExtent2D { width, height };
+            let header = std_header();
+            let nv12 = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
+            let info = VkVideoSessionCreateInfoKHR {
+                sType: VK_STRUCTURE_TYPE_VIDEO_SESSION_CREATE_INFO_KHR,
                 pNext: null(),
-                allocationSize: r.size,
-                memoryTypeIndex: index,
+                queueFamilyIndex: q.family,
+                flags: 0,
+                pVideoProfile: &profile.profile,
+                pictureFormat: nv12,
+                maxCodedExtent: extent,
+                referencePictureFormat: nv12,
+                maxDpbSlots: SLOTS as u32,
+                maxActiveReferencePictures: SLOTS as u32 - 1,
+                pStdHeaderVersion: &header,
             };
-            let mut memory = 0;
+            let mut session = 0;
             // SAFETY: the call follows the API on the live device.
-            let r = unsafe { (self.f.allocate)(self.device, &info, null(), &mut memory) };
-            ok(r, "vkAllocateMemory").map(|()| memory)
+            let r = unsafe { (q.f.create_session)(gpu.device, &info, null(), &mut session) };
+            ok(r, "vkCreateVideoSessionKHR")?;
+            let mut video = Video {
+                gpu,
+                q,
+                profile,
+                session,
+                memory: Vec::new(),
+                extent,
+                slots: Vec::new(),
+                bitstream: None,
+                reset: false,
+            };
+            video.bind_session()?;
+            for _ in 0..SLOTS {
+                let reference = video.picture(
+                    VK_IMAGE_TILING_OPTIMAL,
+                    VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR,
+                )?;
+                let output = video.picture(
+                    VK_IMAGE_TILING_LINEAR,
+                    VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR,
+                )?;
+                if output.0.at.is_null() {
+                    return Err("an output picture cannot be read from the cpu".into());
+                }
+                video.slots.push(Slot {
+                    reference: reference.1,
+                    output,
+                });
+            }
+            Ok(video)
         }
 
-        fn mapped(&self, memory: VkDeviceMemory, bytes: u64) -> Result<*mut u8, String> {
-            let mut at = null_mut();
-            // SAFETY: the call follows the API on the live device's memory.
-            let r = unsafe { (self.f.map)(self.device, memory, 0, bytes, 0, &mut at) };
-            ok(r, "vkMapMemory").map(|()| at.cast())
-        }
-
-        /// # Safety
-        /// `get` is the live device's `vkGetDeviceProcAddr`.
-        unsafe fn bind_session(&self, get: PFN_vkGetDeviceProcAddr) -> Result<(), String> {
-            // SAFETY: the calls follow the API on the live session.
+        fn bind_session(&mut self) -> Result<(), String> {
+            let (f, device) = (&self.q.f, self.gpu.device);
+            // SAFETY: the calls follow the API on the live session, counts
+            // before arrays; no chain hangs off the memory.
             unsafe {
-                let of = |name: &CStr| get(self.device, name.as_ptr());
-                let name = c"vkGetVideoSessionMemoryRequirementsKHR";
-                let requirements: PFN_vkGetVideoSessionMemoryRequirementsKHR =
-                    entry(of(name), name)?;
-                let name = c"vkBindVideoSessionMemoryKHR";
-                let bind: PFN_vkBindVideoSessionMemoryKHR = entry(of(name), name)?;
                 let mut count = 0;
-                let r = requirements(self.device, self.session, &mut count, null_mut());
+                let r = (f.session_requirements)(device, self.session, &mut count, null_mut());
                 ok(r, "vkGetVideoSessionMemoryRequirementsKHR")?;
                 let mut all: Vec<VkVideoSessionMemoryRequirementsKHR> = (0..count)
                     .map(|_| VkVideoSessionMemoryRequirementsKHR {
@@ -1999,152 +1884,102 @@ pub(crate) mod video {
                         memoryRequirements: core::mem::zeroed(),
                     })
                     .collect();
-                let r = requirements(self.device, self.session, &mut count, all.as_mut_ptr());
+                let r =
+                    (f.session_requirements)(device, self.session, &mut count, all.as_mut_ptr());
                 ok(r, "vkGetVideoSessionMemoryRequirementsKHR")?;
-                let binds = all
-                    .iter()
-                    .map(|m| {
-                        Ok(VkBindVideoSessionMemoryInfoKHR {
-                            sType: VK_STRUCTURE_TYPE_BIND_VIDEO_SESSION_MEMORY_INFO_KHR,
-                            pNext: null(),
-                            memoryBindIndex: m.memoryBindIndex,
-                            memory: self.memory(&m.memoryRequirements)?,
-                            memoryOffset: 0,
-                            memorySize: m.memoryRequirements.size,
-                        })
-                    })
-                    .collect::<Result<Vec<_>, String>>()?;
-                let r = bind(
-                    self.device,
-                    self.session,
-                    binds.len() as u32,
-                    binds.as_ptr(),
-                );
+                let mut binds = Vec::new();
+                for m in &all {
+                    let (memory, _) = self.gpu.memory(&m.memoryRequirements, null())?;
+                    self.memory.push(memory);
+                    binds.push(VkBindVideoSessionMemoryInfoKHR {
+                        sType: VK_STRUCTURE_TYPE_BIND_VIDEO_SESSION_MEMORY_INFO_KHR,
+                        pNext: null(),
+                        memoryBindIndex: m.memoryBindIndex,
+                        memory,
+                        memoryOffset: 0,
+                        memorySize: m.memoryRequirements.size,
+                    });
+                }
+                let r = (f.bind_session)(device, self.session, binds.len() as u32, binds.as_ptr());
                 ok(r, "vkBindVideoSessionMemoryKHR")
             }
         }
 
         fn picture(
-            &self,
+            &mut self,
             tiling: VkImageTiling,
             usage: VkImageUsageFlags,
-        ) -> Result<(VkImage, VkImageView, *mut u8), String> {
-            let info = VkImageCreateInfo {
-                sType: VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-                pNext: (&raw const self.profile.list).cast(),
-                flags: 0,
-                imageType: VK_IMAGE_TYPE_2D,
-                format: VK_FORMAT_G8_B8R8_2PLANE_420_UNORM,
-                extent: VkExtent3D {
-                    width: self.extent.width,
-                    height: self.extent.height,
-                    depth: 1,
-                },
-                mipLevels: 1,
-                arrayLayers: 1,
-                samples: VK_SAMPLE_COUNT_1_BIT,
+        ) -> Result<(Image, VkImageView), String> {
+            let nv12 = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
+            let desc = ImageDesc {
+                format: nv12,
+                kind: VK_IMAGE_TYPE_2D,
                 tiling,
-                usage,
-                sharingMode: VK_SHARING_MODE_EXCLUSIVE,
-                queueFamilyIndexCount: 0,
-                pQueueFamilyIndices: null(),
-                initialLayout: VK_IMAGE_LAYOUT_UNDEFINED,
+                extent: [self.extent.width, self.extent.height, 1],
+                levels: 1,
+                layers: 1,
             };
-            // SAFETY: the calls follow the API on the live device.
-            unsafe {
-                let mut image = 0;
-                let r = (self.f.create_image)(self.device, &info, null(), &mut image);
-                ok(r, "vkCreateImage")?;
-                let mut req: VkMemoryRequirements = core::mem::zeroed();
-                (self.f.image_requirements)(self.device, image, &mut req);
-                let memory = self.memory(&req)?;
-                ok(
-                    (self.f.bind_image)(self.device, image, memory, 0),
-                    "vkBindImageMemory",
-                )?;
-                let at = self.mapped(memory, req.size)?;
-                let identity = 0;
-                let info = VkImageViewCreateInfo {
-                    sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-                    pNext: null(),
-                    flags: 0,
-                    image,
-                    viewType: VK_IMAGE_VIEW_TYPE_2D,
-                    format: VK_FORMAT_G8_B8R8_2PLANE_420_UNORM,
-                    components: VkComponentMapping {
-                        r: identity,
-                        g: identity,
-                        b: identity,
-                        a: identity,
-                    },
-                    subresourceRange: VkImageSubresourceRange {
-                        aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
-                        baseMipLevel: 0,
-                        levelCount: 1,
-                        baseArrayLayer: 0,
-                        layerCount: 1,
-                    },
-                };
-                let mut view = 0;
-                let r = (self.f.create_view)(self.device, &info, null(), &mut view);
-                ok(r, "vkCreateImageView")?;
-                Ok((image, view, at))
-            }
+            let profiles = (&raw const self.profile.list).cast();
+            // SAFETY: the profile list outlives the call, and the image's
+            // memory is its own.
+            let image = unsafe {
+                self.gpu
+                    .make_image(&desc, usage, profiles, Memory::Own(null()))
+            }?;
+            let identity = 0;
+            let info = VkImageViewCreateInfo {
+                sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+                pNext: null(),
+                flags: 0,
+                image: image.handle,
+                viewType: VK_IMAGE_VIEW_TYPE_2D,
+                format: nv12,
+                components: VkComponentMapping {
+                    r: identity,
+                    g: identity,
+                    b: identity,
+                    a: identity,
+                },
+                subresourceRange: VkImageSubresourceRange {
+                    aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
+                    baseMipLevel: 0,
+                    levelCount: 1,
+                    baseArrayLayer: 0,
+                    layerCount: 1,
+                },
+            };
+            let mut view = 0;
+            // SAFETY: the call follows the API on the live device.
+            let r = unsafe { (self.q.f.create_view)(self.gpu.device, &info, null(), &mut view) };
+            ok(r, "vkCreateImageView").map(|()| (image, view))
         }
 
-        fn bitstream(&mut self, bytes: usize) -> Result<(VkBuffer, *mut u8), String> {
-            if let Some((b, at, held)) = self.bitstream
-                && held >= bytes
+        fn bitstream(&mut self, bytes: usize) -> Result<Buffer, String> {
+            if let Some(b) = self.bitstream
+                && b.bytes >= bytes
             {
-                return Ok((b, at));
+                return Ok(b);
             }
             let bytes = bytes.next_power_of_two().max(1 << 20);
-            let info = VkBufferCreateInfo {
-                sType: VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-                pNext: (&raw const self.profile.list).cast(),
-                flags: 0,
-                size: bytes as u64,
-                usage: VK_BUFFER_USAGE_VIDEO_DECODE_SRC_BIT_KHR,
-                sharingMode: VK_SHARING_MODE_EXCLUSIVE,
-                queueFamilyIndexCount: 0,
-                pQueueFamilyIndices: null(),
-            };
-            // SAFETY: the calls follow the API on the live device; the old
-            // buffer's work has ended.
-            unsafe {
-                if let Some((old, ..)) = self.bitstream.take() {
-                    (self.f.destroy_buffer)(self.device, old, null());
-                }
-                let mut buffer = 0;
-                let r = (self.f.create_buffer)(self.device, &info, null(), &mut buffer);
-                ok(r, "vkCreateBuffer")?;
-                let mut req: VkMemoryRequirements = core::mem::zeroed();
-                (self.f.buffer_requirements)(self.device, buffer, &mut req);
-                let memory = self.memory(&req)?;
-                ok(
-                    (self.f.bind_buffer)(self.device, buffer, memory, 0),
-                    "vkBindBufferMemory",
-                )?;
-                let at = self.mapped(memory, req.size)?;
-                self.bitstream = Some((buffer, at, bytes));
-                Ok((buffer, at))
-            }
+            let usage = VK_BUFFER_USAGE_VIDEO_DECODE_SRC_BIT_KHR;
+            let profiles = (&raw const self.profile.list).cast();
+            // SAFETY: the profile list outlives the call.
+            let b = unsafe { self.gpu.make_buffer(bytes, usage, profiles) }?;
+            self.bitstream = Some(b);
+            Ok(b)
         }
 
         pub(crate) fn decode(&mut self, d: &Decode<'_>) -> Result<(), String> {
             let range = d.slices.len().next_multiple_of(256);
-            let (buffer, at) = self.bitstream(range)?;
-            // SAFETY: the mapped buffer holds `range` bytes, which no work
-            // reads now.
-            unsafe {
-                core::ptr::copy_nonoverlapping(d.slices.as_ptr(), at, d.slices.len());
-                core::ptr::write_bytes(at.add(d.slices.len()), 0, range - d.slices.len());
-            }
+            let buffer = self.bitstream(range)?;
+            let mut padded = d.slices.to_vec();
+            padded.resize(range, 0);
+            self.gpu.write(buffer, &padded);
             let parameters = self.parameters(d.sets)?;
             let recorded = self.record(d, buffer, range as u64, parameters);
-            let ran = recorded.and_then(|()| self.run());
+            let ran = recorded.and_then(|()| self.gpu.execute(self.q.queue, self.q.cmd));
             // SAFETY: the parameters' work has ended or never began.
-            unsafe { (self.f.destroy_parameters)(self.device, parameters, null()) };
+            unsafe { (self.q.f.destroy_parameters)(self.gpu.device, parameters, null()) };
             ran
         }
 
@@ -2180,8 +2015,9 @@ pub(crate) mod video {
             };
             let mut parameters = 0;
             // SAFETY: the call follows the API on the live session.
-            let r =
-                unsafe { (self.f.create_parameters)(self.device, &info, null(), &mut parameters) };
+            let r = unsafe {
+                (self.q.f.create_parameters)(self.gpu.device, &info, null(), &mut parameters)
+            };
             ok(r, "vkCreateVideoSessionParametersKHR").map(|()| parameters)
         }
 
@@ -2203,7 +2039,7 @@ pub(crate) mod video {
         fn record(
             &mut self,
             d: &Decode<'_>,
-            buffer: VkBuffer,
+            buffer: Buffer,
             range: u64,
             parameters: VkVideoSessionParametersKHR,
         ) -> Result<(), String> {
@@ -2261,7 +2097,7 @@ pub(crate) mod video {
                 sType: VK_STRUCTURE_TYPE_VIDEO_DECODE_INFO_KHR,
                 pNext: (&raw const h264).cast(),
                 flags: 0,
-                srcBuffer: buffer,
+                srcBuffer: buffer.handle,
                 srcBufferOffset: 0,
                 srcBufferRange: range,
                 dstPictureResource: self
@@ -2286,77 +2122,33 @@ pub(crate) mod video {
                 flags: 0,
                 pInheritanceInfo: null(),
             };
+            let (d, f, cmd) = (&self.gpu.d, &self.q.f, self.q.cmd);
             // SAFETY: the calls follow the API on the live command buffer,
             // whose last work has ended; every structure outlives them.
             unsafe {
-                ok((self.f.reset)(self.cmd, 0), "vkResetCommandBuffer")?;
-                ok((self.f.begin)(self.cmd, &info), "vkBeginCommandBuffer")?;
-                (self.f.begin_coding)(self.cmd, &begin);
+                ok((d.reset)(cmd, 0), "vkResetCommandBuffer")?;
+                ok((d.begin)(cmd, &info), "vkBeginCommandBuffer")?;
+                (f.begin_coding)(cmd, &begin);
                 if !self.reset {
-                    (self.f.control)(self.cmd, &control);
+                    (f.control)(cmd, &control);
                     self.reset = true;
                 }
-                (self.f.decode)(self.cmd, &decode);
-                (self.f.end_coding)(self.cmd, &end);
-                ok((self.f.end)(self.cmd), "vkEndCommandBuffer")
-            }
-        }
-
-        fn run(&self) -> Result<(), String> {
-            let submit = VkSubmitInfo {
-                sType: VK_STRUCTURE_TYPE_SUBMIT_INFO,
-                pNext: null(),
-                waitSemaphoreCount: 0,
-                pWaitSemaphores: null(),
-                pWaitDstStageMask: null(),
-                commandBufferCount: 1,
-                pCommandBuffers: &self.cmd,
-                signalSemaphoreCount: 0,
-                pSignalSemaphores: null(),
-            };
-            // SAFETY: the calls follow the API on the live queue and fence.
-            unsafe {
-                ok(
-                    (self.f.submit)(self.queue, 1, &submit, self.fence),
-                    "vkQueueSubmit",
-                )?;
-                ok(
-                    (self.f.wait)(self.device, 1, &self.fence, 1, WAIT_NS),
-                    "vkWaitForFences",
-                )?;
-                ok(
-                    (self.f.reset_fences)(self.device, 1, &self.fence),
-                    "vkResetFences",
-                )
+                (f.decode)(cmd, &decode);
+                (f.end_coding)(cmd, &end);
+                ok((d.end)(cmd), "vkEndCommandBuffer")
             }
         }
 
         pub(crate) fn output(&self, slot: u8) -> Nv12 {
-            let (image, _, at) = self.slots[usize::from(slot)].output;
+            let image = self.slots[usize::from(slot)].output.0;
             let plane = |aspect| {
-                let sub = VkImageSubresource {
-                    aspectMask: aspect,
-                    mipLevel: 0,
-                    arrayLayer: 0,
-                };
-                // SAFETY: a query of the live linear image.
-                unsafe {
-                    let mut l: VkSubresourceLayout = core::mem::zeroed();
-                    (self.f.subresource_layout)(self.device, image, &sub, &mut l);
-                    l
-                }
+                let l = self.gpu.layout(image, aspect, 0, 0);
+                (l.offset as usize, l.rowPitch as usize)
             };
-            let (luma, chroma) = (
-                plane(VK_IMAGE_ASPECT_PLANE_0_BIT),
-                plane(VK_IMAGE_ASPECT_PLANE_1_BIT),
-            );
-            let bytes = (chroma.offset + chroma.size) as usize;
-            // SAFETY: the mapped image holds its planes, which no work writes now.
-            let bytes = unsafe { core::slice::from_raw_parts(at, bytes) }.to_vec();
             Nv12 {
-                bytes,
-                luma: (luma.offset as usize, luma.rowPitch as usize),
-                chroma: (chroma.offset as usize, chroma.rowPitch as usize),
+                bytes: self.gpu.read_image(image).unwrap_or_default(),
+                luma: plane(VK_IMAGE_ASPECT_PLANE_0_BIT),
+                chroma: plane(VK_IMAGE_ASPECT_PLANE_1_BIT),
             }
         }
     }
