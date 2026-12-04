@@ -160,7 +160,9 @@ pub(crate) struct Vcn {
     block: VramBlock,
     hub: Hub,
     wptr: u32,
-    stood_ms: u32,
+    /// From the first watch that finds the job, so it is never judged to
+    /// have stood longer than it has.
+    stood_ms: Option<u32>,
     ran: Option<(VramBlock, u64)>,
 }
 
@@ -318,7 +320,7 @@ impl Vcn {
                 ack: hub(MMVM_INVALIDATE_ENG0_ACK)?,
             },
             wptr: 0,
-            stood_ms: 0,
+            stood_ms: None,
             ran: None,
         })
     }
@@ -391,7 +393,7 @@ impl Vcn {
         }
         flush_hdp(p, ips)?;
         self.wptr = self.wptr.wrapping_add(need) % RING_WORDS;
-        self.stood_ms = 0;
+        self.stood_ms = None;
         self.ran = Some((job.queue, job.seq));
         ring_doorbell32(p, DOORBELL, self.wptr);
         Ok(())
@@ -425,12 +427,13 @@ impl Vcn {
         if self.free(p, ips)? {
             return self.hand_next(p, ips, gmc, waiting);
         }
-        self.stood_ms = self.stood_ms.saturating_add(elapsed_ms);
-        if self.stood_ms < HANG_MS {
+        let stood = self.stood_ms.map_or(0, |ms| ms.saturating_add(elapsed_ms));
+        self.stood_ms = Some(stood);
+        if stood < HANG_MS {
             return Ok(true);
         }
         Err(ErrorKind::QueueTimeout
-            .at("video job on the ring, ms", self.wptr, self.stood_ms)
+            .at("video job on the ring, ms", self.wptr, stood)
             .want(HANG_MS))
     }
 
