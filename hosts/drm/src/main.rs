@@ -15,13 +15,16 @@
 //!                        surfaces flipped on it, each flip's event in the blank that
 //!                        takes it and each frame's sums its surface's; then each
 //!                        painting held for the seconds, for a person to see
+//!   `stel-drm video`   - video jobs one at a time and back to back from two opens,
+//!                        waits and sync files on their points, a queue ended with
+//!                        jobs waiting, and a process killed with jobs on the ring
 
 use std::io::Read;
 use std::mem::zeroed;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 use std::ptr::{null_mut, read_volatile, write_volatile};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -1269,6 +1272,164 @@ fn stage_hang() -> Result<(), String> {
     Ok(())
 }
 
+fn stage_video() -> Result<(), String> {
+    let node = find_stel_node().ok_or("no stel drm node under /dev/dri")?;
+    let mut a = DrmCard::open_path(&node).map_err(|e| format!("open: {e}"))?;
+    let free0 = a.free_vram();
+    let qa = a
+        .create_queue(Engine::Video)
+        .map_err(|e| format!("video queue: {e}"))?;
+
+    let t0 = Instant::now();
+    for _ in 0..2000 {
+        let seq = a.submit(&qa, &[]).map_err(|e| format!("submit: {e}"))?;
+        check(
+            a.wait_ioctl(&qa, seq, 1_000_000_000)
+                .map_err(|e| format!("wait: {e}"))?,
+            &format!("video job {seq} never finished"),
+        )?;
+    }
+    println!("video: 2000 jobs, each waited for, in {:?}", t0.elapsed());
+
+    let mut b = DrmCard::open_path(&node).map_err(|e| format!("open b: {e}"))?;
+    let qb = b
+        .create_queue(Engine::Video)
+        .map_err(|e| format!("video queue b: {e}"))?;
+    let t1 = Instant::now();
+    let (mut sa, mut sb) = (0, 0);
+    for _ in 0..1000 {
+        sa = a.submit(&qa, &[]).map_err(|e| format!("submit a: {e}"))?;
+        sb = b.submit(&qb, &[]).map_err(|e| format!("submit b: {e}"))?;
+    }
+    let waited = a
+        .wait_ioctl(&qa, sa, 2_000_000_000)
+        .map_err(|e| format!("wait a: {e}"))?
+        && b.wait_ioctl(&qb, sb, 2_000_000_000)
+            .map_err(|e| format!("wait b: {e}"))?;
+    check(waited, "back to back jobs never finished")?;
+    check(
+        (qa.completed(), qb.completed()) == (sa, sb),
+        "a fence word past its last job",
+    )?;
+    println!(
+        "video: 1000 jobs from each of two opens, back to back, in {:?}",
+        t1.elapsed()
+    );
+
+    let reached = sync_file(&mut a, &qa, sa)?;
+    check(
+        file_status(&reached)? == 1,
+        "a sync file for a video point reached is not signalled",
+    )?;
+    let mut last = sa;
+    for _ in 0..50 {
+        last = a.submit(&qa, &[]).map_err(|e| format!("submit: {e}"))?;
+    }
+    let f = sync_file(&mut a, &qa, last)?;
+    let pending = file_status(&f)?;
+    let dt = settles(&f, 1, Duration::from_secs(2), "video point")?;
+    check(
+        a.sync_file(&qa, last + 1).is_err() && a.wait_ioctl(&qa, last + 1, 0).is_err(),
+        "a video number not yet submitted is waited for",
+    )?;
+    println!("video: a sync file 50 jobs ahead, made {pending}, signalled in {dt:?}");
+
+    for _ in 0..2 {
+        sb = b.submit(&qb, &[]).map_err(|e| format!("submit b: {e}"))?;
+    }
+    for _ in 0..2 {
+        last = a.submit(&qa, &[]).map_err(|e| format!("submit a: {e}"))?;
+    }
+    let f = sync_file(&mut a, &qa, last)?;
+    a.destroy_queue(qa).map_err(|e| format!("destroy a: {e}"))?;
+    let (st, _) = file_settle(&f, Duration::from_secs(2))?;
+    check(
+        st == 1 || st == -ECANCELED,
+        &format!("a point of a queue ended with jobs waiting ended {st}"),
+    )?;
+    check(
+        b.wait_ioctl(&qb, sb, 1_000_000_000)
+            .map_err(|e| format!("wait b: {e}"))?,
+        "the other open's jobs stopped with the queue",
+    )?;
+    println!("video: a queue ended with jobs waiting, its last point {st}; the other's ran on");
+
+    let exe = std::env::current_exe().map_err(|e| format!("this program: {e}"))?;
+    let mut spin = Command::new(exe)
+        .arg("video-spin")
+        .spawn()
+        .map_err(|e| format!("spawn: {e}"))?;
+    thread::sleep(Duration::from_millis(500));
+    spin.kill().map_err(|e| format!("kill: {e}"))?;
+    let status = spin.wait().map_err(|e| format!("reap: {e}"))?;
+    for _ in 0..100 {
+        sb = b.submit(&qb, &[]).map_err(|e| format!("submit b: {e}"))?;
+    }
+    check(
+        b.wait_ioctl(&qb, sb, 1_000_000_000)
+            .map_err(|e| format!("wait b: {e}"))?,
+        "jobs after a process killed with jobs on the ring never finished",
+    )?;
+    let mut c = DrmCard::open_path(&node).map_err(|e| format!("open c: {e}"))?;
+    let qc = c
+        .create_queue(Engine::Video)
+        .map_err(|e| format!("video queue c: {e}"))?;
+    let sc = c.submit(&qc, &[]).map_err(|e| format!("submit c: {e}"))?;
+    check(
+        c.wait_ioctl(&qc, sc, 1_000_000_000)
+            .map_err(|e| format!("wait c: {e}"))?,
+        "a new open's job after the kill never finished",
+    )?;
+    println!("video: a process killed ({status}) with jobs on the ring; the next open's ran");
+
+    c.destroy_queue(qc).map_err(|e| format!("destroy c: {e}"))?;
+    b.destroy_queue(qb).map_err(|e| format!("destroy b: {e}"))?;
+    check(a.free_vram() == free0, "vram leaked by video queues")?;
+    drop((a, b, c));
+
+    let mut d = DrmCard::open_path(&node).map_err(|e| format!("open d: {e}"))?;
+    let qd = d
+        .create_queue(Engine::Video)
+        .map_err(|e| format!("video queue d: {e}"))?;
+    let unmapped = IndirectBuffer {
+        va: 1 << 40,
+        dwords: 64,
+    };
+    let sd = d
+        .submit(&qd, &[unmapped])
+        .map_err(|e| format!("submit d: {e}"))?;
+    let t2 = Instant::now();
+    let ended = d.wait_ioctl(&qd, sd, 5_000_000_000);
+    println!(
+        "video: a job reading memory never mapped: {ended:?} after {:?}",
+        t2.elapsed()
+    );
+    drop(d);
+    let mut e = recovered(&node)?;
+    let qe = e
+        .create_queue(Engine::Video)
+        .map_err(|e| format!("video queue e: {e}"))?;
+    let se = e.submit(&qe, &[]).map_err(|e| format!("submit e: {e}"))?;
+    check(
+        e.wait_ioctl(&qe, se, 1_000_000_000)
+            .map_err(|e| format!("wait e: {e}"))?,
+        "the next open's job never finished",
+    )?;
+    e.destroy_queue(qe).map_err(|e| format!("destroy e: {e}"))?;
+    println!("video: ALL CHECKS PASSED");
+    Ok(())
+}
+
+fn stage_video_spin() -> Result<(), String> {
+    let mut card = DrmCard::open().map_err(|e| format!("open: {e}"))?;
+    let q = card
+        .create_queue(Engine::Video)
+        .map_err(|e| format!("video queue: {e}"))?;
+    loop {
+        card.submit(&q, &[]).map_err(|e| format!("submit: {e}"))?;
+    }
+}
+
 /// Flips, half to each of two painted surfaces.
 const FLIPS: usize = 120;
 const XR24: u32 = u32::from_le_bytes(*b"XR24");
@@ -1872,8 +2033,12 @@ fn main() -> ExitCode {
             let seconds = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(0);
             stage_flip(Duration::from_secs(seconds))
         }
+        Some("video") => stage_video(),
+        Some("video-spin") => stage_video_spin(),
         _ => {
-            eprintln!("usage: stel-drm <open|hostile|unplug [pci]|fault|hang|flip [seconds]>");
+            eprintln!(
+                "usage: stel-drm <open|hostile|unplug [pci]|fault|hang|flip [seconds]|video>"
+            );
             return ExitCode::FAILURE;
         }
     };
