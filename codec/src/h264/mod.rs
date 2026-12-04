@@ -26,7 +26,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 pub use byte_stream::{ByteStreamNalUnit, NalUnits, nal_units};
-use construct::Construction;
+use construct::{Colocated, Construction, RefPictures};
 pub use delimiters::{access_unit_delimiter_rbsp, end_rbsp, filler_data_rbsp};
 use dpb::FRAME_BUFFERS;
 pub use dpb::{Field, FrameBuffer, Marking, Stored};
@@ -55,6 +55,7 @@ pub struct Decoder {
     macroblocks: Macroblocks,
     macroblock: Box<Macroblock>,
     frames: [Frame; FRAME_BUFFERS],
+    colocated: [Colocated; FRAME_BUFFERS],
     construction: Construction,
     current: Option<usize>,
     left: Vec<(Stored, Picture)>,
@@ -103,6 +104,7 @@ impl Decoder {
         self.macroblocks.end_picture()?;
         if let Some(slot) = self.current.take() {
             self.construction.deblocking_filter(&mut self.frames[slot]);
+            self.construction.save_colocated(&mut self.colocated[slot]);
         }
         Ok(())
     }
@@ -115,13 +117,17 @@ impl Decoder {
         let (Some(pps), Some(sps)) = parameter_sets else {
             return Ok(());
         };
+        let refs = RefPictures {
+            buffers: self.pictures.frame_buffers(),
+            colocated: &self.colocated,
+        };
         let mut slice_data = self.macroblocks.slice_data(slice, pps, sps)?;
         if slice.first {
             let format = Format::of(sps);
             if self.frames[slice.slot].format != format {
                 self.frames[slice.slot] = Frame::new(format);
             }
-            self.construction.begin_picture(&slice.header, sps);
+            self.construction.begin_picture(slice, sps);
             self.current = Some(slice.slot);
         }
         self.construction.begin_slice(slice, pps, sps)?;
@@ -129,6 +135,7 @@ impl Decoder {
             self.construction.macroblock(
                 &mut self.frames,
                 slice.slot,
+                &refs,
                 curr_mb_addr,
                 &self.macroblock,
             )?;

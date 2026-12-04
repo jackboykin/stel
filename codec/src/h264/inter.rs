@@ -88,6 +88,36 @@ fn median(a: i32, b: i32, c: i32) -> i32 {
     a + b + c - a.min(b).min(c) - a.max(b).max(c)
 }
 
+pub(super) fn min_positive(x: i8, y: i8) -> i8 {
+    if x >= 0 && y >= 0 { x.min(y) } else { x.max(y) }
+}
+
+pub(super) fn dist_scale_factor(curr_poc: i32, poc0: i32, poc1: i32) -> i32 {
+    let tb = (i64::from(curr_poc) - i64::from(poc0)).clamp(-128, 127) as i32;
+    let td = (i64::from(poc1) - i64::from(poc0)).clamp(-128, 127) as i32;
+    let tx = (16384 + (td / 2).abs()) / td;
+    ((tb * tx + 32) >> 6).clamp(-1024, 1023)
+}
+
+pub(super) fn temporal_direct_mvs(
+    mv_col: [i32; 2],
+    curr_poc: i32,
+    poc0: i32,
+    poc1: i32,
+    pic0_long_term: bool,
+) -> [[i32; 2]; 2] {
+    if pic0_long_term || poc1 == poc0 {
+        return [mv_col, [0, 0]];
+    }
+    let scale = dist_scale_factor(curr_poc, poc0, poc1);
+    let mv_l0 = [
+        (scale * mv_col[0] + 128) >> 8,
+        (scale * mv_col[1] + 128) >> 8,
+    ];
+    let mv_l1 = [mv_l0[0] - mv_col[0], mv_l0[1] - mv_col[1]];
+    [mv_l0, mv_l1]
+}
+
 pub(super) fn chroma_mv(
     mv: [i32; 2],
     chroma_array_type: u8,
@@ -287,6 +317,24 @@ impl PredWeights {
         Self { log_wd, w, o }
     }
 
+    pub(super) fn implicit(curr_poc: i32, poc0: i32, poc1: i32, long_term: bool) -> Self {
+        let w = if long_term || poc1 == poc0 {
+            [32, 32]
+        } else {
+            let w1 = dist_scale_factor(curr_poc, poc0, poc1) >> 2;
+            if (-64..=128).contains(&w1) {
+                [64 - w1, w1]
+            } else {
+                [32, 32]
+            }
+        };
+        Self {
+            log_wd: 5,
+            w,
+            o: [0, 0],
+        }
+    }
+
     pub(super) fn apply(self, pred_flag: [bool; 2], p0: i32, p1: i32, bit_depth: u8) -> i32 {
         let max = (1 << bit_depth) - 1;
         let uni = |p: i32, w: i32, o: i32| {
@@ -323,8 +371,9 @@ mod tests {
     use super::super::frame::PicturePlane;
     use super::super::macroblock::{MbType, PredMode};
     use super::{
-        NeighbourMotion, PredWeights, chroma_mv, default_weight, interpolate_chroma,
-        interpolate_luma, luma_mv_pred, median_mv_pred,
+        NeighbourMotion, PredWeights, chroma_mv, default_weight, dist_scale_factor,
+        interpolate_chroma, interpolate_luma, luma_mv_pred, median_mv_pred, min_positive,
+        temporal_direct_mvs,
     };
 
     fn nb(mv: [i32; 2], ref_idx: i8) -> NeighbourMotion {
@@ -428,5 +477,32 @@ mod tests {
         assert_eq!(w.apply([true, false], 100, 0, 8), 135);
         assert_eq!(w.apply([true, true], 100, 50, 8), 84);
         assert_eq!(default_weight([true, true], 100, 51), 76);
+    }
+
+    #[test]
+    fn direct_and_implicit_weights_follow_poc_scaling() {
+        assert_eq!(min_positive(-1, -1), -1);
+        assert_eq!(min_positive(-1, 2), 2);
+        assert_eq!(min_positive(3, 1), 1);
+
+        assert_eq!(dist_scale_factor(2, 0, 8), 64);
+        assert_eq!(
+            temporal_direct_mvs([40, -20], 2, 0, 8, false),
+            [[10, -5], [-30, 15]]
+        );
+        assert_eq!(
+            temporal_direct_mvs([40, -20], 2, 0, 8, true),
+            [[40, -20], [0, 0]]
+        );
+        assert_eq!(
+            PredWeights::implicit(2, 0, 8, false),
+            PredWeights {
+                log_wd: 5,
+                w: [48, 16],
+                o: [0, 0],
+            }
+        );
+        assert_eq!(PredWeights::implicit(2, 4, 4, false).w, [32, 32]);
+        assert_eq!(PredWeights::implicit(2, 0, 8, true).w, [32, 32]);
     }
 }

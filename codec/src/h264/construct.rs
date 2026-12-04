@@ -1,22 +1,88 @@
 use alloc::vec::Vec;
 
 use super::super::Error;
-use super::dpb::{FRAME_BUFFERS, Stored};
+use super::dpb::{FRAME_BUFFERS, FrameBuffer, Marking, Stored};
 use super::frame::{Frame, Rows};
 use super::inter::{
     NeighbourMotion, PredWeights, chroma_mv, default_weight, interpolate_chroma, interpolate_luma,
-    luma_mv_pred, median_mv_pred,
+    luma_mv_pred, median_mv_pred, min_positive, temporal_direct_mvs,
 };
 use super::intra::{Neighbouring, intra_4x4, intra_16x16, intra_chroma};
-use super::macroblock::{Macroblock, MbType};
+use super::macroblock::{Macroblock, MbType, PredMode};
 use super::neighbours::{Neighbour, Position, chroma4x4_location, luma4x4_location};
 use super::pictures::Slice;
 use super::pps::PicParameterSet;
-use super::slice::{PredWeightTable, SliceHeader, SliceType};
+use super::slice::{PredWeightTable, SliceType};
 use super::sps::SeqParameterSet;
 use super::transform::{
     LevelScale4x4, chroma_dc, intra_16x16_dc, inverse_scan_4x4, level_scale_4x4, qp_c, residual_4x4,
 };
+
+#[derive(Clone, Copy)]
+struct ColBlock {
+    mv: [i16; 2],
+    ref_idx: i8,
+    ref_pic: u8,
+}
+
+impl ColBlock {
+    const INTRA: Self = Self {
+        mv: [0, 0],
+        ref_idx: -1,
+        ref_pic: 0,
+    };
+
+    fn ref_pic(self) -> Option<Stored> {
+        if self.ref_pic == 0 {
+            return None;
+        }
+        Some(Stored {
+            slot: usize::from(self.ref_pic >> 2),
+            fields: [self.ref_pic & 2 != 0, self.ref_pic & 1 != 0],
+        })
+    }
+}
+
+fn pack_stored(stored: Option<Stored>) -> u8 {
+    let Some(Stored { slot, fields }) = stored else {
+        return 0;
+    };
+    ((slot as u8) << 2) | (u8::from(fields[0]) << 1) | u8::from(fields[1])
+}
+
+#[derive(Default)]
+pub(super) struct Colocated {
+    fields: [Vec<[ColBlock; 16]>; 2],
+}
+
+pub(super) struct RefPictures<'a> {
+    pub buffers: &'a [FrameBuffer],
+    pub colocated: &'a [Colocated; FRAME_BUFFERS],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VertMvScale {
+    OneToOne,
+    FrmToFld,
+    FldToFrm,
+}
+
+fn pic_order_cnt(buffers: &[FrameBuffer], pic: Stored) -> i32 {
+    let fields = &buffers[pic.slot].fields;
+    match pic.fields {
+        [true, true] => fields[0].order_cnt.min(fields[1].order_cnt),
+        [true, false] => fields[0].order_cnt,
+        _ => fields[1].order_cnt,
+    }
+}
+
+fn has_marking(buffers: &[FrameBuffer], pic: Stored, marking: Marking) -> bool {
+    buffers[pic.slot]
+        .fields
+        .iter()
+        .zip(pic.fields)
+        .all(|(field, used)| !used || field.marking == marking)
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Constructed {
@@ -60,6 +126,8 @@ pub(super) struct Construction {
     pub rows: Rows,
     pub field_pic_flag: bool,
     bottom_field_flag: Option<bool>,
+    curr_poc: i32,
+    direct_8x8_inference_flag: bool,
     pub chroma_array_type: u8,
     pub sub_c: (usize, usize),
     pub mb_size_c: (usize, usize),
@@ -67,6 +135,8 @@ pub(super) struct Construction {
     pub macroblocks: Vec<Constructed>,
     pub slices: Vec<SliceOf>,
     weighted_pred_flag: bool,
+    weighted_bipred_idc: u8,
+    direct_spatial_mv_pred_flag: bool,
     pred_weight_table: Option<PredWeightTable>,
     constrained_intra_pred_flag: bool,
     transform_bypass: bool,
@@ -78,13 +148,16 @@ pub(super) struct Construction {
 }
 
 impl Construction {
-    pub(super) fn begin_picture(&mut self, header: &SliceHeader, sps: &SeqParameterSet) {
+    pub(super) fn begin_picture(&mut self, slice: &Slice, sps: &SeqParameterSet) {
+        let header = &slice.header;
         let pic_height_in_mbs =
             sps.frame_height_in_mbs() / (1 + u32::from(header.field_pic_flag()));
         self.pic_width_in_mbs = sps.pic_width_in_mbs() as usize;
         self.rows = Rows::of(header.bottom_field_flag);
         self.field_pic_flag = header.field_pic_flag();
         self.bottom_field_flag = header.bottom_field_flag;
+        self.curr_poc = slice.order_cnt;
+        self.direct_8x8_inference_flag = sps.direct_8x8_inference_flag;
         self.chroma_array_type = sps.chroma_array_type();
         self.sub_c = sps
             .sub_width_height_c()
@@ -104,6 +177,40 @@ impl Construction {
             Constructed::default(),
         );
         self.slices.clear();
+    }
+
+    pub(super) fn save_colocated(&self, colocated: &mut Colocated) {
+        let field_idx = usize::from(self.bottom_field_flag == Some(true));
+        if self.bottom_field_flag.is_none() {
+            colocated.fields[1].clear();
+        }
+        let has_inter = self.macroblocks.iter().any(|mb| !mb.mb_type.is_intra());
+        let dst = &mut colocated.fields[field_idx];
+        dst.clear();
+        if !has_inter {
+            return;
+        }
+        dst.resize(self.macroblocks.len(), [ColBlock::INTRA; 16]);
+        for (mb, out) in self.macroblocks.iter().zip(dst.iter_mut()) {
+            if mb.mb_type.is_intra() {
+                continue;
+            }
+            let lists = &self.slices[mb.slice as usize - 1].ref_pic_list;
+            for (blk, cell) in out.iter_mut().enumerate() {
+                let (list, ref_idx) = if mb.ref_idx[blk][0] >= 0 {
+                    (0, mb.ref_idx[blk][0])
+                } else if mb.ref_idx[blk][1] >= 0 {
+                    (1, mb.ref_idx[blk][1])
+                } else {
+                    continue;
+                };
+                *cell = ColBlock {
+                    mv: mb.mv[blk][list],
+                    ref_idx,
+                    ref_pic: pack_stored(lists[list][ref_idx as usize]),
+                };
+            }
+        }
     }
 
     pub(super) fn begin_slice(
@@ -128,6 +235,8 @@ impl Construction {
             ref_pic_list: slice.ref_pic_list.clone(),
         });
         self.weighted_pred_flag = pps.weighted_pred_flag;
+        self.weighted_bipred_idc = pps.weighted_bipred_idc;
+        self.direct_spatial_mv_pred_flag = header.direct_spatial_mv_pred_flag.unwrap_or(false);
         self.pred_weight_table = header.pred_weight_table.clone();
         self.constrained_intra_pred_flag = pps.constrained_intra_pred_flag;
         self.transform_bypass = sps.qpprime_y_zero_transform_bypass_flag;
@@ -148,6 +257,7 @@ impl Construction {
         &mut self,
         frames: &mut [Frame; FRAME_BUFFERS],
         slot: usize,
+        refs: &RefPictures<'_>,
         curr_mb_addr: usize,
         macroblock: &Macroblock,
     ) -> Result<(), Error> {
@@ -207,7 +317,7 @@ impl Construction {
                 }
             }
             MbType::Si => return Err(Error::Refused("8.6.2: SI macroblocks")),
-            _ => return self.inter(frames, slot, curr_mb_addr, macroblock),
+            _ => return self.inter(frames, slot, refs, curr_mb_addr, macroblock),
         }
         if matches!(self.chroma_array_type, 1 | 2) {
             for component in 1..3 {
@@ -497,123 +607,157 @@ impl Construction {
         (a, b, c)
     }
 
-    fn inter_partition(
-        &mut self,
-        frames: &[Frame; FRAME_BUFFERS],
+    fn colocated_block(
+        &self,
+        refs: &RefPictures<'_>,
         curr_mb_addr: usize,
-        macroblock: &Macroblock,
-        part: Partition,
-        pred: &mut [[[i32; 16]; 16]; 3],
-    ) -> Result<(), Error> {
-        let (x_mb, y_mb) = self.origin(curr_mb_addr, (16, 16));
-        let (x_o, y_o) = part.origin;
-        let (part_w, part_h) = part.size;
-        let (ref_idx_l0, mv_l0) = self.p_partition_mv(curr_mb_addr, macroblock, part)?;
-        let mv_l0_i16 = [
-            i16::try_from(mv_l0[0])
-                .map_err(|_| Error::Invalid("A.3.1: motion vector is outside -8192 to 8191.75"))?,
-            i16::try_from(mv_l0[1])
-                .map_err(|_| Error::Invalid("A.3.1: motion vector is outside -8192 to 8191.75"))?,
-        ];
-        let mb = &mut self.macroblocks[curr_mb_addr];
-        for by in y_o / 4..(y_o + part_h) / 4 {
-            for bx in x_o / 4..(x_o + part_w) / 4 {
-                let blk = by * 4 + bx;
-                mb.ref_idx[blk][0] = ref_idx_l0;
-                mb.mv[blk][0] = mv_l0_i16;
-                self.decoded_4x4 |= 1 << blk;
-            }
-        }
+        mb_part_idx: usize,
+        sub_mb_part_idx: usize,
+    ) -> Result<(ColBlock, VertMvScale, Stored), Error> {
         let slice_idx = self.macroblocks[curr_mb_addr].slice as usize - 1;
-        let ref_pic = self.slices[slice_idx].ref_pic_list[0]
+        let first_ref_l1 = self.slices[slice_idx].ref_pic_list[1]
+            .first()
+            .copied()
+            .flatten()
+            .ok_or(Error::Invalid(
+                "8.4.1.2.1: RefPicList1[ 0 ] is no reference picture",
+            ))?;
+        let buf1 = &refs.buffers[first_ref_l1.slot];
+        let (col_is_frame, col_field) = match (self.field_pic_flag, buf1.frame) {
+            (true, true) => (true, 0),
+            (true, false) => (false, usize::from(first_ref_l1.fields[1])),
+            (false, true) => (true, 0),
+            (false, false) => {
+                let top_diff =
+                    (i64::from(buf1.fields[0].order_cnt) - i64::from(self.curr_poc)).abs();
+                let bot_diff =
+                    (i64::from(buf1.fields[1].order_cnt) - i64::from(self.curr_poc)).abs();
+                (false, usize::from(top_diff >= bot_diff))
+            }
+        };
+        let luma4x4_blk_idx = if self.direct_8x8_inference_flag {
+            5 * mb_part_idx
+        } else {
+            4 * mb_part_idx + sub_mb_part_idx
+        };
+        let (x_col, y_col) = luma4x4_location(luma4x4_blk_idx);
+        let (x_col, y_col) = (x_col as usize, y_col as usize);
+        let width = self.pic_width_in_mbs;
+        let (mb_addr_col, y_m, scale) = match (self.field_pic_flag, col_is_frame) {
+            (true, false) | (false, true) => (curr_mb_addr, y_col, VertMvScale::OneToOne),
+            (true, true) => (
+                2 * width * (curr_mb_addr / width) + (curr_mb_addr % width) + width * (y_col / 8),
+                (2 * y_col) % 16,
+                VertMvScale::FrmToFld,
+            ),
+            (false, false) => (
+                width * (curr_mb_addr / (2 * width)) + (curr_mb_addr % width),
+                8 * ((curr_mb_addr / width) % 2) + 4 * (y_col / 8),
+                VertMvScale::FldToFrm,
+            ),
+        };
+        let blk_col = (y_m / 4) * 4 + (x_col / 4);
+        let col = refs.colocated[first_ref_l1.slot].fields[col_field]
+            .get(mb_addr_col)
+            .map_or(ColBlock::INTRA, |mb| mb[blk_col]);
+        Ok((col, scale, first_ref_l1))
+    }
+
+    fn spatial_direct(
+        &self,
+        refs: &RefPictures<'_>,
+        curr_mb_addr: usize,
+        col: ColBlock,
+        first_ref_l1: Stored,
+    ) -> ([i8; 2], [[i32; 2]; 2]) {
+        let nb = [0, 1].map(|list| self.neighbours_abc(curr_mb_addr, (0, 0), 16, list));
+        let mut ref_idx =
+            nb.map(|(a, b, c)| min_positive(a.ref_idx, min_positive(b.ref_idx, c.ref_idx)));
+        let direct_zero = ref_idx[0] < 0 && ref_idx[1] < 0;
+        if direct_zero {
+            ref_idx = [0, 0];
+        }
+        let col_zero = has_marking(refs.buffers, first_ref_l1, Marking::ShortTerm)
+            && col.ref_idx == 0
+            && (-1..=1).contains(&col.mv[0])
+            && (-1..=1).contains(&col.mv[1]);
+        let mut mv = [[0i32; 2]; 2];
+        for list in 0..2 {
+            if direct_zero || ref_idx[list] < 0 || (ref_idx[list] == 0 && col_zero) {
+                continue;
+            }
+            let (a, b, c) = nb[list];
+            mv[list] = median_mv_pred(a, b, c, ref_idx[list]);
+        }
+        (ref_idx, mv)
+    }
+
+    fn temporal_direct(
+        &self,
+        refs: &RefPictures<'_>,
+        slice_idx: usize,
+        col: ColBlock,
+        scale: VertMvScale,
+        first_ref_l1: Stored,
+    ) -> Result<([i8; 2], [[i32; 2]; 2]), Error> {
+        let list0 = &self.slices[slice_idx].ref_pic_list[0];
+        let ref_idx_l0 = if col.ref_idx < 0 {
+            0i8
+        } else {
+            let ref_pic_col = col.ref_pic().ok_or(Error::Invalid(
+                "8.4.1.2.3: co-located reference picture is absent",
+            ))?;
+            let target = match scale {
+                VertMvScale::OneToOne => ref_pic_col,
+                VertMvScale::FrmToFld => {
+                    let bottom = self.bottom_field_flag.unwrap_or(false);
+                    Stored {
+                        slot: ref_pic_col.slot,
+                        fields: [!bottom, bottom],
+                    }
+                }
+                VertMvScale::FldToFrm => Stored {
+                    slot: ref_pic_col.slot,
+                    fields: [true, true],
+                },
+            };
+            list0
+                .iter()
+                .position(|&entry| entry == Some(target))
+                .ok_or(Error::Invalid(
+                    "8.4.1.2.3: RefPicList0 does not contain the co-located reference picture",
+                ))? as i8
+        };
+        let pic0 = list0
             .get(ref_idx_l0 as usize)
             .copied()
             .flatten()
             .ok_or(Error::Invalid(
-                "8.4.2.1: reference index names no reference picture",
+                "8.4.1.2.3: RefPicList0[ refIdxL0 ] is no reference picture",
             ))?;
-        let ref_frame = &frames[ref_pic.slot];
-        let ref_rows = Rows::of_fields(ref_pic.fields);
-
-        let (x_al, y_al) = (x_mb + x_o, y_mb + y_o);
-        let mut part_l0 = [[0i32; 16]; 16];
-        interpolate_luma(
-            ref_frame.picture_plane(0, ref_rows),
-            (x_al as i32 + (mv_l0[0] >> 2), y_al as i32 + (mv_l0[1] >> 2)),
-            (mv_l0[0] & 3, mv_l0[1] & 3),
-            part.size,
-            self.bit_depth[0],
-            &mut part_l0,
-        );
-        self.write_weighted_l0(
-            &part_l0,
-            &mut pred[0],
-            part.origin,
-            part.size,
-            0,
-            ref_idx_l0,
-        );
-        if self.chroma_array_type == 0 {
-            return Ok(());
+        let mut mv_col = col.mv.map(i32::from);
+        match scale {
+            VertMvScale::FrmToFld => mv_col[1] /= 2,
+            VertMvScale::FldToFrm => mv_col[1] *= 2,
+            VertMvScale::OneToOne => {}
         }
-
-        let mv_c = chroma_mv(
-            mv_l0,
-            self.chroma_array_type,
-            self.bottom_field_flag,
-            ref_pic.fields,
-        );
-        let (sub_w, sub_h) = self.sub_c;
-        let size_c = (part_w / sub_w, part_h / sub_h);
-        let origin_c = (x_o / sub_w, y_o / sub_h);
-        let (int_c, frac_c) = match self.chroma_array_type {
-            1 => (
-                (
-                    (x_al / 2) as i32 + (mv_c[0] >> 3),
-                    (y_al / 2) as i32 + (mv_c[1] >> 3),
-                ),
-                (mv_c[0] & 7, mv_c[1] & 7),
-            ),
-            2 => (
-                (
-                    (x_al / 2) as i32 + (mv_c[0] >> 3),
-                    y_al as i32 + (mv_c[1] >> 2),
-                ),
-                (mv_c[0] & 7, (mv_c[1] & 3) << 1),
-            ),
-            _ => (
-                (x_al as i32 + (mv_c[0] >> 2), y_al as i32 + (mv_c[1] >> 2)),
-                (mv_c[0] & 3, mv_c[1] & 3),
-            ),
-        };
-        for (component, dst) in pred.iter_mut().enumerate().skip(1) {
-            let plane = ref_frame.picture_plane(component, ref_rows);
-            if self.chroma_array_type == 3 {
-                interpolate_luma(
-                    plane,
-                    int_c,
-                    frac_c,
-                    size_c,
-                    self.bit_depth[1],
-                    &mut part_l0,
-                );
-            } else {
-                interpolate_chroma(plane, int_c, frac_c, size_c, &mut part_l0);
-            }
-            self.write_weighted_l0(&part_l0, dst, origin_c, size_c, component, ref_idx_l0);
-        }
-        Ok(())
+        let poc0 = pic_order_cnt(refs.buffers, pic0);
+        let poc1 = pic_order_cnt(refs.buffers, first_ref_l1);
+        let pic0_long_term = has_marking(refs.buffers, pic0, Marking::LongTerm);
+        let mv = temporal_direct_mvs(mv_col, self.curr_poc, poc0, poc1, pic0_long_term);
+        Ok(([ref_idx_l0, 0], mv))
     }
 
-    fn p_partition_mv(
+    fn partition_motion(
         &self,
+        refs: &RefPictures<'_>,
         curr_mb_addr: usize,
         macroblock: &Macroblock,
         part: Partition,
-    ) -> Result<(i8, [i32; 2]), Error> {
+    ) -> Result<([i8; 2], [[i32; 2]; 2]), Error> {
         if macroblock.mb_type == MbType::PSkip {
             let (a, b, c) = self.neighbours_abc(curr_mb_addr, (0, 0), 16, 0);
-            let mv = if !a.available
+            let mv_l0 = if !a.available
                 || !b.available
                 || (a.ref_idx == 0 && a.mv == [0, 0])
                 || (b.ref_idx == 0 && b.mv == [0, 0])
@@ -622,65 +766,349 @@ impl Construction {
             } else {
                 median_mv_pred(a, b, c, 0)
             };
-            return Ok((0, mv));
+            return Ok(([0, -1], [mv_l0, [0, 0]]));
         }
-        let ref_idx_l0 = macroblock.ref_idx[0][part.mb_part_idx] as i8;
+        let Some(pred_mode) = part.mode else {
+            let (col, scale, first_ref_l1) =
+                self.colocated_block(refs, curr_mb_addr, part.mb_part_idx, part.sub_mb_part_idx)?;
+            if self.direct_spatial_mv_pred_flag {
+                return Ok(self.spatial_direct(refs, curr_mb_addr, col, first_ref_l1));
+            }
+            let slice_idx = self.macroblocks[curr_mb_addr].slice as usize - 1;
+            return self.temporal_direct(refs, slice_idx, col, scale, first_ref_l1);
+        };
+        let mut ref_idx = [-1i8; 2];
+        let mut mv = [[0i32; 2]; 2];
         let (x_o, y_o) = part.origin;
-        let (a, b, c) = self.neighbours_abc(
-            curr_mb_addr,
-            (x_o as i32, y_o as i32),
-            part.size.0 as i32,
-            0,
-        );
-        let mvp = luma_mv_pred(macroblock.mb_type, part.mb_part_idx, a, b, c, ref_idx_l0);
-        let mvd = macroblock.mvd[0][part.mb_part_idx][part.sub_mb_part_idx];
-        Ok((
-            ref_idx_l0,
-            [mvp[0] + i32::from(mvd[0]), mvp[1] + i32::from(mvd[1])],
-        ))
+        for list in 0..2 {
+            if !pred_mode.uses(list) {
+                continue;
+            }
+            ref_idx[list] = macroblock.ref_idx[list][part.mb_part_idx] as i8;
+            let (a, b, c) = self.neighbours_abc(
+                curr_mb_addr,
+                (x_o as i32, y_o as i32),
+                part.size.0 as i32,
+                list,
+            );
+            let mvp = luma_mv_pred(macroblock.mb_type, part.mb_part_idx, a, b, c, ref_idx[list]);
+            let mvd = macroblock.mvd[list][part.mb_part_idx][part.sub_mb_part_idx];
+            mv[list] = [mvp[0] + i32::from(mvd[0]), mvp[1] + i32::from(mvd[1])];
+        }
+        Ok((ref_idx, mv))
     }
 
-    fn write_weighted_l0(
+    fn prediction_weights(
         &self,
-        part_l0: &[[i32; 16]; 16],
-        dst: &mut [[i32; 16]; 16],
-        (x_o, y_o): (usize, usize),
-        (width, height): (usize, usize),
+        refs: &RefPictures<'_>,
+        slice_type: SliceType,
         component: usize,
-        ref_idx_l0: i8,
-    ) {
+        ref_idx: [i8; 2],
+        ref_pic: [Option<Stored>; 2],
+    ) -> Result<Option<PredWeights>, Error> {
         let bit_depth = self.bit_depth[usize::from(component > 0)];
-        let weights = self
-            .weighted_pred_flag
-            .then(|| {
-                self.pred_weight_table
-                    .as_ref()
-                    .map(|t| PredWeights::explicit(t, component, [ref_idx_l0, -1], bit_depth))
-            })
-            .flatten();
-        for (y, row) in part_l0.iter().take(height).enumerate() {
-            for (x, &sample) in row.iter().take(width).enumerate() {
+        let pred_flag = [ref_idx[0] >= 0, ref_idx[1] >= 0];
+        let explicit = match slice_type {
+            SliceType::P => self.weighted_pred_flag,
+            SliceType::B if self.weighted_bipred_idc == 1 => true,
+            SliceType::B if self.weighted_bipred_idc == 2 && pred_flag == [true, true] => {
+                let (Some(pic0), Some(pic1)) = (ref_pic[0], ref_pic[1]) else {
+                    return Ok(None);
+                };
+                let poc0 = pic_order_cnt(refs.buffers, pic0);
+                let poc1 = pic_order_cnt(refs.buffers, pic1);
+                let long_term = has_marking(refs.buffers, pic0, Marking::LongTerm)
+                    || has_marking(refs.buffers, pic1, Marking::LongTerm);
+                return Ok(Some(PredWeights::implicit(
+                    self.curr_poc,
+                    poc0,
+                    poc1,
+                    long_term,
+                )));
+            }
+            _ => false,
+        };
+        if !explicit {
+            return Ok(None);
+        }
+        let Some(table) = &self.pred_weight_table else {
+            return Ok(None);
+        };
+        let w = PredWeights::explicit(table, component, ref_idx, bit_depth);
+        if pred_flag == [true, true] {
+            let max_sum = if w.log_wd == 7 { 127 } else { 128 };
+            if !(-128..=max_sum).contains(&(w.w[0] + w.w[1])) {
+                return Err(Error::Invalid(
+                    "8.4.3: w0C + w1C is outside -128 to 128 (or 127 when logWDC is 7)",
+                ));
+            }
+        }
+        Ok(Some(w))
+    }
+
+    fn write_weighted(
+        part_pred: &[[[i32; 16]; 16]; 2],
+        dst: &mut [[i32; 16]; 16],
+        ((x_o, y_o), (width, height)): ((usize, usize), (usize, usize)),
+        pred_flag: [bool; 2],
+        weights: Option<PredWeights>,
+        bit_depth: u8,
+    ) {
+        for y in 0..height {
+            for x in 0..width {
+                let (p0, p1) = (part_pred[0][y][x], part_pred[1][y][x]);
                 dst[y_o + y][x_o + x] = match weights {
-                    Some(w) => w.apply([true, false], sample, 0, bit_depth),
-                    None => default_weight([true, false], sample, 0),
+                    Some(w) => w.apply(pred_flag, p0, p1, bit_depth),
+                    None => default_weight(pred_flag, p0, p1),
                 };
             }
         }
+    }
+
+    fn inter_partition(
+        &mut self,
+        frames: &[Frame; FRAME_BUFFERS],
+        refs: &RefPictures<'_>,
+        curr_mb_addr: usize,
+        macroblock: &Macroblock,
+        part: Partition,
+        pred: &mut [[[i32; 16]; 16]; 3],
+    ) -> Result<(), Error> {
+        let (x_mb, y_mb) = self.origin(curr_mb_addr, (16, 16));
+        let (x_o, y_o) = part.origin;
+        let (part_w, part_h) = part.size;
+        let (ref_idx, mv) = self.partition_motion(refs, curr_mb_addr, macroblock, part)?;
+        let pred_flag = [ref_idx[0] >= 0, ref_idx[1] >= 0];
+        let mut mv_i16 = [[0i16; 2]; 2];
+        for list in 0..2 {
+            if !pred_flag[list] {
+                continue;
+            }
+            mv_i16[list] = [
+                i16::try_from(mv[list][0]).map_err(|_| {
+                    Error::Invalid("A.3.1: motion vector is outside -8192 to 8191.75")
+                })?,
+                i16::try_from(mv[list][1]).map_err(|_| {
+                    Error::Invalid("A.3.1: motion vector is outside -8192 to 8191.75")
+                })?,
+            ];
+        }
+        let mb = &mut self.macroblocks[curr_mb_addr];
+        for by in y_o / 4..(y_o + part_h) / 4 {
+            for bx in x_o / 4..(x_o + part_w) / 4 {
+                let blk = by * 4 + bx;
+                mb.ref_idx[blk] = ref_idx;
+                mb.mv[blk] = mv_i16;
+                self.decoded_4x4 |= 1 << blk;
+            }
+        }
+        let slice_idx = self.macroblocks[curr_mb_addr].slice as usize - 1;
+        let slice_type = self.slices[slice_idx].slice_type;
+        let mut ref_pic = [None; 2];
+        for (list, slot_pic) in ref_pic.iter_mut().enumerate() {
+            if !pred_flag[list] {
+                continue;
+            }
+            *slot_pic = Some(
+                self.slices[slice_idx].ref_pic_list[list]
+                    .get(ref_idx[list] as usize)
+                    .copied()
+                    .flatten()
+                    .ok_or(Error::Invalid(
+                        "8.4.2.1: reference index names no reference picture",
+                    ))?,
+            );
+        }
+
+        let (x_al, y_al) = (x_mb + x_o, y_mb + y_o);
+        let mut part_pred = [[[0i32; 16]; 16]; 2];
+        for (list, pic) in ref_pic.iter().enumerate() {
+            let Some(pic) = *pic else {
+                continue;
+            };
+            let plane = frames[pic.slot].picture_plane(0, Rows::of_fields(pic.fields));
+            let m = mv[list];
+            interpolate_luma(
+                plane,
+                (x_al as i32 + (m[0] >> 2), y_al as i32 + (m[1] >> 2)),
+                (m[0] & 3, m[1] & 3),
+                part.size,
+                self.bit_depth[0],
+                &mut part_pred[list],
+            );
+        }
+        let weights_l = self.prediction_weights(refs, slice_type, 0, ref_idx, ref_pic)?;
+        Self::write_weighted(
+            &part_pred,
+            &mut pred[0],
+            (part.origin, part.size),
+            pred_flag,
+            weights_l,
+            self.bit_depth[0],
+        );
+        if self.chroma_array_type == 0 {
+            return Ok(());
+        }
+
+        let (sub_w, sub_h) = self.sub_c;
+        let size_c = (part_w / sub_w, part_h / sub_h);
+        let origin_c = (x_o / sub_w, y_o / sub_h);
+        for (component, dst) in pred.iter_mut().enumerate().skip(1) {
+            self.interpolate_chroma_lists(
+                frames,
+                component,
+                ((x_al, y_al), size_c),
+                ref_pic,
+                mv,
+                &mut part_pred,
+            );
+            let weights_c =
+                self.prediction_weights(refs, slice_type, component, ref_idx, ref_pic)?;
+            Self::write_weighted(
+                &part_pred,
+                dst,
+                (origin_c, size_c),
+                pred_flag,
+                weights_c,
+                self.bit_depth[1],
+            );
+        }
+        Ok(())
+    }
+
+    fn interpolate_chroma_lists(
+        &self,
+        frames: &[Frame; FRAME_BUFFERS],
+        component: usize,
+        ((x_al, y_al), size_c): ((usize, usize), (usize, usize)),
+        ref_pic: [Option<Stored>; 2],
+        mv: [[i32; 2]; 2],
+        out: &mut [[[i32; 16]; 16]; 2],
+    ) {
+        for (list, pic) in ref_pic.iter().enumerate() {
+            let Some(pic) = *pic else {
+                continue;
+            };
+            let mv_c = chroma_mv(
+                mv[list],
+                self.chroma_array_type,
+                self.bottom_field_flag,
+                pic.fields,
+            );
+            let (int_c, frac_c) = match self.chroma_array_type {
+                1 => (
+                    (
+                        (x_al / 2) as i32 + (mv_c[0] >> 3),
+                        (y_al / 2) as i32 + (mv_c[1] >> 3),
+                    ),
+                    (mv_c[0] & 7, mv_c[1] & 7),
+                ),
+                2 => (
+                    (
+                        (x_al / 2) as i32 + (mv_c[0] >> 3),
+                        y_al as i32 + (mv_c[1] >> 2),
+                    ),
+                    (mv_c[0] & 7, (mv_c[1] & 3) << 1),
+                ),
+                _ => (
+                    (x_al as i32 + (mv_c[0] >> 2), y_al as i32 + (mv_c[1] >> 2)),
+                    (mv_c[0] & 3, mv_c[1] & 3),
+                ),
+            };
+            let plane = frames[pic.slot].picture_plane(component, Rows::of_fields(pic.fields));
+            if self.chroma_array_type == 3 {
+                interpolate_luma(
+                    plane,
+                    int_c,
+                    frac_c,
+                    size_c,
+                    self.bit_depth[1],
+                    &mut out[list],
+                );
+            } else {
+                interpolate_chroma(plane, int_c, frac_c, size_c, &mut out[list]);
+            }
+        }
+    }
+
+    fn inter_direct_quadrant(
+        &mut self,
+        frames: &[Frame; FRAME_BUFFERS],
+        refs: &RefPictures<'_>,
+        curr_mb_addr: usize,
+        macroblock: &Macroblock,
+        mb_part_idx: usize,
+        pred: &mut [[[i32; 16]; 16]; 3],
+    ) -> Result<(), Error> {
+        let (x_p, y_p) = ((mb_part_idx % 2) * 8, (mb_part_idx / 2) * 8);
+        for sub_mb_part_idx in 0..4 {
+            let part = Partition {
+                mb_part_idx,
+                sub_mb_part_idx,
+                origin: (
+                    x_p + (sub_mb_part_idx % 2) * 4,
+                    y_p + (sub_mb_part_idx / 2) * 4,
+                ),
+                size: (4, 4),
+                mode: None,
+            };
+            self.inter_partition(frames, refs, curr_mb_addr, macroblock, part, pred)?;
+        }
+        Ok(())
+    }
+
+    fn inter_sub_mbs(
+        &mut self,
+        frames: &[Frame; FRAME_BUFFERS],
+        refs: &RefPictures<'_>,
+        curr_mb_addr: usize,
+        macroblock: &Macroblock,
+        pred: &mut [[[i32; 16]; 16]; 3],
+    ) -> Result<(), Error> {
+        for mb_part_idx in 0..4 {
+            let sub = macroblock.sub_mb_type[mb_part_idx];
+            if sub.pred_mode.is_none() {
+                self.inter_direct_quadrant(
+                    frames,
+                    refs,
+                    curr_mb_addr,
+                    macroblock,
+                    mb_part_idx,
+                    pred,
+                )?;
+                continue;
+            }
+            let (x_p, y_p) = ((mb_part_idx % 2) * 8, (mb_part_idx / 2) * 8);
+            let (w, h) = (usize::from(sub.width), usize::from(sub.height));
+            let cols = 8 / w;
+            for sub_mb_part_idx in 0..usize::from(sub.num_sub_mb_part) {
+                let part = Partition {
+                    mb_part_idx,
+                    sub_mb_part_idx,
+                    origin: (
+                        x_p + (sub_mb_part_idx % cols) * w,
+                        y_p + (sub_mb_part_idx / cols) * h,
+                    ),
+                    size: (w, h),
+                    mode: sub.pred_mode,
+                };
+                self.inter_partition(frames, refs, curr_mb_addr, macroblock, part, pred)?;
+            }
+        }
+        Ok(())
     }
 
     fn inter(
         &mut self,
         frames: &mut [Frame; FRAME_BUFFERS],
         slot: usize,
+        refs: &RefPictures<'_>,
         curr_mb_addr: usize,
         macroblock: &Macroblock,
     ) -> Result<(), Error> {
         let slice_type = self.slices[self.macroblocks[curr_mb_addr].slice as usize - 1].slice_type;
         if slice_type == SliceType::Sp {
             return Err(Error::Refused("8.6.1: SP slices"));
-        }
-        if slice_type == SliceType::B {
-            return Err(Error::Refused("8.4: B slices"));
         }
         if macroblock.transform_size_8x8_flag {
             return Err(Error::Refused("8.5.3: 8x8 luma residual blocks"));
@@ -694,41 +1122,42 @@ impl Construction {
                     sub_mb_part_idx: 0,
                     origin: (0, 0),
                     size: (16, 16),
+                    mode: Some(PredMode::L0),
                 };
-                self.inter_partition(frames, curr_mb_addr, macroblock, part, &mut pred)?;
+                self.inter_partition(frames, refs, curr_mb_addr, macroblock, part, &mut pred)?;
             }
-            MbType::Inter { width, height, .. } => {
+            MbType::BSkip | MbType::BDirect16x16 => {
+                for mb_part_idx in 0..4 {
+                    self.inter_direct_quadrant(
+                        frames,
+                        refs,
+                        curr_mb_addr,
+                        macroblock,
+                        mb_part_idx,
+                        &mut pred,
+                    )?;
+                }
+            }
+            MbType::Inter {
+                width,
+                height,
+                pred_mode,
+            } => {
                 let (w, h) = (usize::from(width), usize::from(height));
                 let cols = 16 / w;
-                for mb_part_idx in 0..(256 / (w * h)) {
+                for (mb_part_idx, mode) in pred_mode.into_iter().enumerate().take(256 / (w * h)) {
                     let part = Partition {
                         mb_part_idx,
                         sub_mb_part_idx: 0,
                         origin: ((mb_part_idx % cols) * w, (mb_part_idx / cols) * h),
                         size: (w, h),
+                        mode: Some(mode),
                     };
-                    self.inter_partition(frames, curr_mb_addr, macroblock, part, &mut pred)?;
+                    self.inter_partition(frames, refs, curr_mb_addr, macroblock, part, &mut pred)?;
                 }
             }
             MbType::Inter8x8 | MbType::P8x8ref0 => {
-                for mb_part_idx in 0..4 {
-                    let (x_p, y_p) = ((mb_part_idx % 2) * 8, (mb_part_idx / 2) * 8);
-                    let sub = macroblock.sub_mb_type[mb_part_idx];
-                    let (w, h) = (usize::from(sub.width), usize::from(sub.height));
-                    let cols = 8 / w;
-                    for sub_mb_part_idx in 0..usize::from(sub.num_sub_mb_part) {
-                        let part = Partition {
-                            mb_part_idx,
-                            sub_mb_part_idx,
-                            origin: (
-                                x_p + (sub_mb_part_idx % cols) * w,
-                                y_p + (sub_mb_part_idx / cols) * h,
-                            ),
-                            size: (w, h),
-                        };
-                        self.inter_partition(frames, curr_mb_addr, macroblock, part, &mut pred)?;
-                    }
-                }
+                self.inter_sub_mbs(frames, refs, curr_mb_addr, macroblock, &mut pred)?;
             }
             _ => unreachable!(),
         }
@@ -771,4 +1200,5 @@ struct Partition {
     sub_mb_part_idx: usize,
     origin: (usize, usize),
     size: (usize, usize),
+    mode: Option<PredMode>,
 }
