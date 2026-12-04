@@ -78,6 +78,7 @@ dependencies = [
 name = "stel-vfio"
 version = "0.1.0"
 dependencies = [
+ "stel-codec",
  "stel-core",
  "stel-vk",
 ]

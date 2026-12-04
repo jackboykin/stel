@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
-use std::{env, ptr, thread};
+use std::{env, fs, ptr, thread};
 
 use stel_core::device::{Device, Plug};
 use stel_core::dp::caps::Caps;
@@ -15,6 +15,8 @@ use stel_core::props::ConnectorKind;
 use stel_vfio::HOT_LIMIT_C;
 use stel_vfio::vfio::VfioPlatform;
 
+mod decode;
+
 const DEFAULT_PCI: &str = "0000:03:00.0";
 const DEFAULT_GROUP: u32 = 14;
 const DEFAULT_FW_DIR: &str = "/run/current-system/firmware/amdgpu";
@@ -27,6 +29,8 @@ struct Args {
     fw_dir: PathBuf,
     verbose: bool,
     phases: Phases,
+    decode: Vec<PathBuf>,
+    refs_swizzle: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -47,6 +51,8 @@ fn parse_args() -> Result<Option<Args>, String> {
             busy: Duration::ZERO,
             plugs: Duration::ZERO,
         },
+        decode: Vec::new(),
+        refs_swizzle: 3,
     };
 
     let mut it = env::args().skip(1);
@@ -55,10 +61,13 @@ fn parse_args() -> Result<Option<Args>, String> {
             "--help" | "-h" => {
                 eprintln!(
                     "Usage: stel-vfio [--pci BDF] [--group N] [--fw-dir PATH] [--plugs S] [--hold S] [--busy S] [--verbose]\n\
+                     \x20      [--decode STREAM.h264]... [--refs-swizzle MODE]\n\
                      Defaults: --pci {DEFAULT_PCI} --group {DEFAULT_GROUP} --fw-dir {DEFAULT_FW_DIR} --plugs 0 --hold 3 --busy 0\n\
                      After bring-up the connectors' hot plug lines are listened to for --plugs seconds, then the\n\
                      card is watched idle for --hold seconds, then under pm4 load for --busy;\n\
-                     each is capped at 10 s and the run stops if hotspot or memory reaches {HOT_LIMIT_C} C."
+                     each is capped at 10 s and the run stops if hotspot or memory reaches {HOT_LIMIT_C} C.\n\
+                     With --decode the checks give way to decoding each stream on the video block, every\n\
+                     picture judged against the cpu's, its references in gfx12 swizzle --refs-swizzle (3)."
                 );
                 return Ok(None);
             }
@@ -75,6 +84,15 @@ fn parse_args() -> Result<Option<Args>, String> {
             "--plugs" => args.phases.plugs = secs(it.next(), "--plugs")?,
             "--hold" => args.phases.hold = secs(it.next(), "--hold")?,
             "--busy" => args.phases.busy = secs(it.next(), "--busy")?,
+            "--decode" => args
+                .decode
+                .push(it.next().ok_or("--decode requires a value")?.into()),
+            "--refs-swizzle" => {
+                let s = it.next().ok_or("--refs-swizzle requires a value")?;
+                args.refs_swizzle = s
+                    .parse()
+                    .map_err(|_| format!("invalid --refs-swizzle {s}"))?;
+            }
             other => return Err(format!("unknown argument: {other}")),
         }
     }
@@ -177,6 +195,15 @@ fn listen(dev: &mut Device<VfioPlatform>, phase: Duration) -> Result<(), String>
 }
 
 fn run(args: Args) -> Result<(), String> {
+    let streams = args
+        .decode
+        .iter()
+        .map(|path| {
+            let name = path.file_stem().unwrap_or_default().to_string_lossy();
+            let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()));
+            Ok((name.into_owned(), bytes?))
+        })
+        .collect::<Result<Vec<_>, String>>();
     let platform = VfioPlatform::open(args.group, &args.pci, args.fw_dir, args.verbose)
         .map_err(|e| format!("failed to open VFIO device {}: {e}", args.pci))?;
 
@@ -245,9 +272,13 @@ fn run(args: Args) -> Result<(), String> {
         );
     }
 
-    let test_res = run_pm4_write_test(&mut card, args.phases)
-        .and_then(|_| run_alloc_checks(&mut card))
-        .and_then(|_| run_video_check(&mut card));
+    let test_res = if args.decode.is_empty() {
+        run_pm4_write_test(&mut card, args.phases)
+            .and_then(|_| run_alloc_checks(&mut card))
+            .and_then(|_| run_video_check(&mut card))
+    } else {
+        streams.and_then(|streams| decode::streams(&mut card, &streams, args.refs_swizzle))
+    };
     let shutdown_res = card
         .close()
         .map(|_| ())
@@ -279,6 +310,24 @@ fn run_video_check(card: &mut Local<VfioPlatform>) -> Result<(), String> {
         card.destroy_queue(queue).map_err(e("queue's end"))?;
     }
     Ok(())
+}
+
+fn write_memory(mem: &Memory, at: usize, bytes: &[u8]) {
+    assert!(
+        at + bytes.len() <= mem.bytes as usize,
+        "a write past its memory"
+    );
+    // SAFETY: `mem` is live and its cpu view spans `mem.bytes`, as checked.
+    unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), mem.cpu.add(at), bytes.len()) };
+}
+
+fn read_memory(mem: &Memory, at: usize, out: &mut [u8]) {
+    assert!(
+        at + out.len() <= mem.bytes as usize,
+        "a read past its memory"
+    );
+    // SAFETY: as in `write_memory`.
+    unsafe { ptr::copy_nonoverlapping(mem.cpu.add(at), out.as_mut_ptr(), out.len()) };
 }
 
 fn submit_ib(
