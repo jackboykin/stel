@@ -6,15 +6,8 @@ use stel_vk::video::{self, Buffers, Layout, Session, h264 as card_h264};
 const SLOTS: usize = 17;
 const DECODE_NS: u64 = 1_000_000_000;
 
-#[derive(Clone, Copy)]
-pub struct Copies {
-    pub write: fn(&Memory, usize, &[u8]),
-    pub read: fn(&Memory, usize, &mut [u8]),
-}
-
 pub fn streams(
     card: &mut dyn Interface,
-    copies: Copies,
     streams: impl IntoIterator<Item = (String, Result<Vec<u8>, String>)>,
     refs_swizzle: u32,
 ) -> Result<(), String> {
@@ -24,7 +17,7 @@ pub fn streams(
     let (mut taken, mut pictures, mut wrong) = (0, 0, 0);
     for (n, (name, bytes)) in streams.into_iter().enumerate() {
         let handle = 0x5354_0000 + n as u32;
-        let decoded = bytes.and_then(|b| stream(card, copies, &queue, &b, handle, refs_swizzle));
+        let decoded = bytes.and_then(|b| stream(card, &queue, &b, handle, refs_swizzle));
         match decoded {
             Ok(Some((right, of))) => {
                 (taken, pictures) = (taken + 1, pictures + of);
@@ -96,7 +89,6 @@ const fn nv12(pitch: u32, rows: u32, swizzle: u32) -> Layout {
 
 struct Room {
     mem: Memory,
-    copies: Copies,
     message: u64,
     package: u64,
     bitstream: u64,
@@ -116,14 +108,19 @@ impl Room {
         self.refs + slot as u64 * u64::from(self.dpb.bytes()).next_multiple_of(1 << 16)
     }
 
-    fn write(&self, va: u64, bytes: &[u8]) {
-        (self.copies.write)(&self.mem, (va - self.mem.va) as usize, bytes);
+    fn write(&self, va: u64, bytes: &[u8]) -> Result<(), String> {
+        let within = self.mem.write((va - self.mem.va) as usize, bytes);
+        within
+            .then_some(())
+            .ok_or("a write past the stream's memory".into())
     }
 
-    fn read(&self, va: u64, bytes: usize) -> Vec<u8> {
+    fn read(&self, va: u64, bytes: usize) -> Result<Vec<u8>, String> {
         let mut out = vec![0; bytes];
-        (self.copies.read)(&self.mem, (va - self.mem.va) as usize, &mut out);
-        out
+        let within = self.mem.read((va - self.mem.va) as usize, &mut out);
+        within
+            .then_some(out)
+            .ok_or("a read past the stream's memory".into())
     }
 }
 
@@ -140,7 +137,6 @@ struct Pending {
 
 fn stream(
     card: &mut dyn Interface,
-    copies: Copies,
     queue: &Queue,
     bytes: &[u8],
     handle: u32,
@@ -182,7 +178,6 @@ fn stream(
         refs: mem.va + refs,
         dpb,
         mem,
-        copies,
     };
     let result = decode_stream(card, queue, &room, &session, bytes);
     card.free(room.mem).map_err(|e| format!("free: {e}"))?;
@@ -205,7 +200,7 @@ fn decode_stream(
         setup: 0,
     };
     let mut message = vec![0; video::MESSAGE_BYTES];
-    room.write(room.mem.va, &vec![0; session.context_bytes() as usize]);
+    room.write(room.mem.va, &vec![0; session.context_bytes() as usize])?;
     let package = video::create(session, &at, &mut message);
     submit(card, queue, room, &message, &package, "create")?;
 
@@ -256,7 +251,7 @@ fn decode_stream(
             let sps = pictures
                 .seq_parameter_set()
                 .ok_or("output before a sequence")?;
-            card_out.push(read_picture(room, sps, stored));
+            card_out.push(read_picture(room, sps, stored)?);
         }
         if let Some((slice, unit)) = slice {
             if slice.first {
@@ -343,7 +338,7 @@ fn finish(
     if p.slices.len() as u64 > room.bitstream_bytes {
         return Err("a picture larger than its room".into());
     }
-    room.write(room.bitstream, &p.slices);
+    room.write(room.bitstream, &p.slices)?;
     for r in &mut p.refs {
         r.va = room.reference(r.slot.into());
     }
@@ -371,9 +366,9 @@ fn submit(
     package: &video::Package,
     what: &str,
 ) -> Result<(), String> {
-    room.write(room.message, message);
+    room.write(room.message, message)?;
     let words: Vec<u8> = package.iter().flat_map(|w| w.to_le_bytes()).collect();
-    room.write(room.package, &words);
+    room.write(room.package, &words)?;
     let ib = IndirectBuffer {
         va: room.package,
         dwords: package.len() as u32,
@@ -388,9 +383,13 @@ fn submit(
     }
 }
 
-fn read_picture(room: &Room, sps: &h264::SeqParameterSet, stored: Stored) -> Picture {
+fn read_picture(
+    room: &Room,
+    sps: &h264::SeqParameterSet,
+    stored: Stored,
+) -> Result<Picture, String> {
     let l = room.layout;
-    let nv12 = room.read(room.output(stored.slot), l.bytes() as usize);
+    let nv12 = room.read(room.output(stored.slot), l.bytes() as usize)?;
     let (luma, chroma) = nv12.split_at(l.chroma.offset as usize);
     let (crop_x, crop_y) = sps.crop_unit();
     let crop = sps.frame_cropping;
@@ -411,14 +410,14 @@ fn read_picture(room: &Room, sps: &h264::SeqParameterSet, stored: Stored) -> Pic
             samples,
         }
     };
-    Picture {
+    Ok(Picture {
         depth: 8,
         planes: vec![
             plane(1, &|x, y| luma[y * pitch + x]),
             plane(2, &|x, y| chroma[y * pitch + 2 * x]),
             plane(2, &|x, y| chroma[y * pitch + 2 * x + 1]),
         ],
-    }
+    })
 }
 
 fn differs(card: &Picture, cpu: &Picture) -> Option<String> {

@@ -21,6 +21,39 @@ pub struct Memory {
 // SAFETY: `cpu` views device memory that lives until `free`.
 unsafe impl Send for Memory {}
 
+impl Memory {
+    fn holds(&self, at: usize, bytes: usize) -> bool {
+        at.checked_add(bytes)
+            .is_some_and(|end| end as u64 <= self.bytes)
+    }
+
+    /// Whether the bytes lay within the memory, and so were written.
+    #[must_use]
+    pub fn write(&self, at: usize, bytes: &[u8]) -> bool {
+        let holds = self.holds(at, bytes.len());
+        if holds {
+            // SAFETY: the memory is live and its cpu view spans `self.bytes`, as checked.
+            unsafe {
+                core::ptr::copy_nonoverlapping(bytes.as_ptr(), self.cpu.add(at), bytes.len())
+            };
+        }
+        holds
+    }
+
+    /// Whether `out` lay within the memory, and so was filled.
+    #[must_use]
+    pub fn read(&self, at: usize, out: &mut [u8]) -> bool {
+        let holds = self.holds(at, out.len());
+        if holds {
+            // SAFETY: as in `write`.
+            unsafe {
+                core::ptr::copy_nonoverlapping(self.cpu.add(at), out.as_mut_ptr(), out.len())
+            };
+        }
+        holds
+    }
+}
+
 /// A live queue handle above the interface.
 ///
 /// Carries only the queue's id and a read-only view of its fence word; no

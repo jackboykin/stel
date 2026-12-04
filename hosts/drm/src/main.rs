@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::ptr::{null_mut, read_volatile, write_volatile};
 use std::time::{Duration, Instant};
-use std::{fs, ptr, thread};
+use std::{fs, thread};
 
 use stel_core::iface::{
     Blocks, Engine, IndirectBuffer, Interface, MAX_QUEUES, MemType, Memory, Queue,
@@ -64,24 +64,6 @@ fn write_dwords(dst: *mut u8, offset: usize, dwords: &[u32]) {
         // SAFETY: caller ensures `offset + i * 4` is within the mapped BO.
         unsafe { write_volatile(dst.add(offset + i * 4).cast::<u32>(), w) };
     }
-}
-
-fn write_memory(mem: &Memory, at: usize, bytes: &[u8]) {
-    assert!(
-        at + bytes.len() <= mem.bytes as usize,
-        "a write past its memory"
-    );
-    // SAFETY: `mem` is live and its cpu view spans `mem.bytes`, as checked.
-    unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), mem.cpu.add(at), bytes.len()) };
-}
-
-fn read_memory(mem: &Memory, at: usize, out: &mut [u8]) {
-    assert!(
-        at + out.len() <= mem.bytes as usize,
-        "a read past its memory"
-    );
-    // SAFETY: as in `write_memory`.
-    unsafe { ptr::copy_nonoverlapping(mem.cpu.add(at), out.as_mut_ptr(), out.len()) };
 }
 
 fn read_dwords(src: *const u8, offset: usize, count: usize) -> Vec<u32> {
@@ -1458,11 +1440,7 @@ fn stage_decode(paths: &[String]) -> Result<(), String> {
         let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()));
         (name.into_owned(), bytes)
     });
-    let copies = stel_codec_card::Copies {
-        write: write_memory,
-        read: read_memory,
-    };
-    stel_codec_card::streams(&mut card, copies, streams, 3)
+    stel_codec_card::streams(&mut card, streams, 3)
 }
 
 /// Flips, half to each of two painted surfaces.

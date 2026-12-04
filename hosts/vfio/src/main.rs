@@ -275,13 +275,8 @@ fn run(args: Args) -> Result<(), String> {
             .and_then(|_| run_alloc_checks(&mut card))
             .and_then(|_| run_video_check(&mut card))
     } else {
-        let copies = stel_codec_card::Copies {
-            write: write_memory,
-            read: read_memory,
-        };
-        streams.and_then(|streams| {
-            stel_codec_card::streams(card.as_mut(), copies, streams, args.refs_swizzle)
-        })
+        streams
+            .and_then(|streams| stel_codec_card::streams(card.as_mut(), streams, args.refs_swizzle))
     };
     let shutdown_res = card
         .close()
@@ -314,24 +309,6 @@ fn run_video_check(card: &mut Local<VfioPlatform>) -> Result<(), String> {
         card.destroy_queue(queue).map_err(e("queue's end"))?;
     }
     Ok(())
-}
-
-fn write_memory(mem: &Memory, at: usize, bytes: &[u8]) {
-    assert!(
-        at + bytes.len() <= mem.bytes as usize,
-        "a write past its memory"
-    );
-    // SAFETY: `mem` is live and its cpu view spans `mem.bytes`, as checked.
-    unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), mem.cpu.add(at), bytes.len()) };
-}
-
-fn read_memory(mem: &Memory, at: usize, out: &mut [u8]) {
-    assert!(
-        at + out.len() <= mem.bytes as usize,
-        "a read past its memory"
-    );
-    // SAFETY: as in `write_memory`.
-    unsafe { ptr::copy_nonoverlapping(mem.cpu.add(at), out.as_mut_ptr(), out.len()) };
 }
 
 fn submit_ib(
