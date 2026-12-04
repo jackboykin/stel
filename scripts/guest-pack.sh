@@ -2,7 +2,7 @@
 # Packs a guest for scripts/guest.sh into one directory: the kernel image and
 # an initramfs holding busybox, the guest's init and stages, the modules that
 # mount the host's nix store over 9p, stel.ko, wl-fill, glmark2, regs-read, and (when built) stel-drm,
-# libstel_drm.so, stel-vk-check and gles-check. Everything else the guest
+# libstel_drm.so, stel-vk-check, stel-conform and gles-check. Everything else the guest
 # runs, firmware and shared libraries and mesa, it reads from the host's store;
 # the host's system and graphics driver profiles stand where nixos puts them,
 # so a program from the host's system (kwin) finds what it would there.
@@ -68,6 +68,9 @@ fi
 if [ -f "$repo/target/release/libstel_drm.so" ] && [ -x "$repo/target/release/stel-vk-check" ]; then
   cp "$repo/target/release/libstel_drm.so" "$root/lib/libstel_drm.so"
   cp "$repo/target/release/stel-vk-check" "$root/bin/stel-vk-check"
+  if [ -x "$repo/target/release/stel-conform" ]; then
+    cp "$repo/target/release/stel-conform" "$root/bin/stel-conform"
+  fi
   ln -s "$(readlink -f "$dir/tools/lib/libvulkan.so.1")" "$root/lib/libvulkan.so.1"
   cat > "$root/etc/stel_icd.json" << 'JSON'
 {

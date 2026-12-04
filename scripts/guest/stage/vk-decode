@@ -1,0 +1,5 @@
+# STEL_H264_VECTORS: nix build .#h264-vectors, given through GUEST_ENV.
+with-stel sh -c '
+  vectors=${STEL_H264_VECTORS:?no STEL_H264_VECTORS in GUEST_ENV}
+  STEL_UNPROVEN=1 /bin/stel-conform --icd /lib/libstel_drm.so --streams "$vectors" \
+    --only h264. --jobs 1 --timeout 120 --out /out/conform'
