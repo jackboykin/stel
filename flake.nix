@@ -111,6 +111,31 @@
         })
         pin.files);
 
+    h264Pin = builtins.fromTOML (builtins.readFile ./codec/judge/h264-vectors.toml);
+    h264Vectors = keep: let
+      member = archive: name: "unzip -p ${archive} ${pkgs.lib.escapeShellArg name}";
+      unpack = name: stream: let
+        archive = pkgs.fetchurl {
+          url = h264Pin.base + stream.archive;
+          inherit (stream) hash;
+        };
+      in
+        if stream ? stream
+        then
+          ''
+            ${member archive stream.stream} > $out/${name}.h264
+          ''
+          + pkgs.lib.optionalString (stream ? pictures) ''
+            ${member archive stream.pictures} ${pkgs.lib.optionalString (stream ? head) "| head -c ${toString stream.head}"} > $out/${name}.yuv
+          ''
+        else ''
+          ln -s ${archive} $out/${name}.h264
+        '';
+      streams = pkgs.lib.filterAttrs (name: stream: keep name) h264Pin.streams;
+    in
+      pkgs.runCommand "h264-vectors" {nativeBuildInputs = [pkgs.unzip];}
+      ("mkdir $out\n" + pkgs.lib.concatStrings (pkgs.lib.mapAttrsToList unpack streams));
+
     # nixpkgs builds its kernel with Rust but without the firmware loader's abstractions.
     kernel = pkgs.linux_7_3.override {
       structuredExtraConfig.RUST_FW_LOADER_ABSTRACTIONS = pkgs.lib.kernel.yes;
@@ -203,6 +228,7 @@
       STEL_AV1_SPEC = "${pinned ./codec/av1-spec.toml}";
       STEL_AV1_VECTORS = "${vectors ./codec/judge/av1-vectors.toml}";
       STEL_H264_SPEC = "${pinned ./codec/h264-spec.toml}";
+      STEL_H264_VECTORS = "${h264Vectors (name: builtins.elem name h264Pin.gate)}";
     };
 
     # The unit scripts/vfio-run.sh starts.
@@ -220,29 +246,7 @@
         tar -xf ${pinned ./codec/judge/av1-argon.toml} -C $out --strip-components=1
       '';
 
-      h264-vectors = let
-        pin = builtins.fromTOML (builtins.readFile ./codec/judge/h264-vectors.toml);
-        member = archive: name: "unzip -p ${archive} ${pkgs.lib.escapeShellArg name}";
-        unpack = name: stream: let
-          archive = pkgs.fetchurl {
-            url = pin.base + stream.archive;
-            inherit (stream) hash;
-          };
-        in
-          if stream ? stream
-          then
-            ''
-              ${member archive stream.stream} > $out/${name}.h264
-            ''
-            + pkgs.lib.optionalString (stream ? pictures) ''
-              ${member archive stream.pictures} ${pkgs.lib.optionalString (stream ? head) "| head -c ${toString stream.head}"} > $out/${name}.yuv
-            ''
-          else ''
-            ln -s ${archive} $out/${name}.h264
-          '';
-      in
-        pkgs.runCommand "h264-vectors" {nativeBuildInputs = [pkgs.unzip];}
-        ("mkdir $out\n" + pkgs.lib.concatStrings (pkgs.lib.mapAttrsToList unpack pin.streams));
+      h264-vectors = h264Vectors (name: true);
 
       guest-kernel = guestKernel;
       guest-module = pkgs.callPackage ./hosts/linux {kernel = guestKernel;};

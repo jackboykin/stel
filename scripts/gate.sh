@@ -60,7 +60,7 @@ extract|gate|$regs & r=\$!; $mesa & m=\$!; $vk & v=\$!; $spirv & s=\$!; $isa & i
 proofs|gate|proofs/extract.sh --check && proofs/build.sh
 cts|gate|tools/cts/run
 conform|gate|cargo build --quiet --profile suite --package stel-mock && $conform/conform && STEL_LAZY_QUEUES=1 $conform/conform-lazy
-codec|gate|cargo run --quiet --profile suite --package stel-codec-judge -- av1 \$STEL_AV1_VECTORS codec/judge/av1.txt
+codec|gate|cargo run --quiet --profile suite --package stel-codec-judge -- av1 \$STEL_AV1_VECTORS codec/judge/av1.txt && cargo run --quiet --profile suite --package stel-codec-judge -- h264 \$STEL_H264_VECTORS codec/judge/h264.txt --part
 argon||nix build .#av1-argon --out-link $O/argon && cargo run --quiet --profile suite --package stel-codec-judge -- argon $O/argon codec/judge/argon.txt
 h264||nix build .#h264-vectors --out-link $O/h264 && cargo run --quiet --profile suite --package stel-codec-judge -- h264 $O/h264 codec/judge/h264.txt
 seeds||STEL_SEEDS=\${1:-40000} cargo test --package stel-core every_seed

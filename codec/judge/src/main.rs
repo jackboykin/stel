@@ -1,7 +1,7 @@
 //! `stel-codec-judge`: the codec crate against a suite of streams that
 //! carry the checksums of the pictures a decoder must give.
 //!
-//!   stel-codec-judge <suite> <directory> <list> [--strike]
+//!   stel-codec-judge <suite> <directory> <list> [--strike|--part]
 //!
 //! The suites:
 //!
@@ -24,7 +24,8 @@
 //!
 //! Nothing may be wrong. A stream that is refused must be in `<list>`, and a
 //! stream in `<list>` must be refused: the list only shrinks, and `--strike`
-//! takes out of it what is no longer refused.
+//! takes out of it what is no longer refused. With `--part` the directory
+//! holds a part of the suite, and the list may name streams it does not.
 
 mod ivf;
 mod md5;
@@ -71,16 +72,19 @@ enum Outcome {
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
-    let (suite, directory, list, strike) =
-        match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-            [suite, directory, list] => (suite, directory, list, false),
-            [suite, directory, list, "--strike"] => (suite, directory, list, true),
-            _ => {
-                eprintln!("usage: stel-codec-judge av1|argon|h264 <directory> <list> [--strike]");
-                return ExitCode::from(2);
-            }
-        };
-    match judge(suite, Path::new(directory), Path::new(list), strike) {
+    let (suite, directory, list, flag) = match args.iter().map(String::as_str).collect::<Vec<_>>()[..]
+    {
+        [suite, directory, list] => (suite, directory, list, ""),
+        [suite, directory, list, flag @ ("--strike" | "--part")] => (suite, directory, list, flag),
+        _ => {
+            eprintln!(
+                "usage: stel-codec-judge av1|argon|h264 <directory> <list> [--strike|--part]"
+            );
+            return ExitCode::from(2);
+        }
+    };
+    let (strike, part) = (flag == "--strike", flag == "--part");
+    match judge(suite, Path::new(directory), Path::new(list), strike, part) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(why) => {
@@ -158,7 +162,13 @@ fn cases(suite: &str, directory: &Path) -> Result<Vec<Case>, String> {
     Ok(cases)
 }
 
-fn judge(suite: &str, directory: &Path, list: &Path, strike: bool) -> Result<bool, String> {
+fn judge(
+    suite: &str,
+    directory: &Path,
+    list: &Path,
+    strike: bool,
+    part: bool,
+) -> Result<bool, String> {
     let listed = String::from_utf8(read(list)?).map_err(|e| format!("{}: {e}", list.display()))?;
     let listed: Vec<&str> = listed.lines().collect();
     let cases = cases(suite, directory)?;
@@ -237,7 +247,7 @@ fn judge(suite: &str, directory: &Path, list: &Path, strike: bool) -> Result<boo
     }
     for name in listed
         .iter()
-        .filter(|name| !cases.iter().any(|case| case.name == **name))
+        .filter(|name| !part && !cases.iter().any(|case| case.name == **name))
     {
         println!(
             "{name}: in {}, and not in {}",

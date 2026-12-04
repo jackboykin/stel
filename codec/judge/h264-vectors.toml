@@ -5,8 +5,32 @@
 # `head` keeps that many bytes of the pictures. Each hash is the archive's
 # sha256. 4.2 GB, so not in the dev shell: the flake's `h264-vectors` package
 # unpacks them when the gate script's `h264` step asks.
+#
+# `gate` names the streams the dev shell does hold, as `STEL_H264_VECTORS`,
+# for the gate itself: 21 MB of archives that are judged in a tenth of a
+# second. They are small ones that between them use what the decoder has
+# and what it is to have next, and the list grows with the decoder: intra
+# pictures in frames with one slice and several, in fields and in I_PCM,
+# 4:2:2, then P and B slices with list modification and marking, slice
+# groups, the 8x8 transform with scaling lists, and CABAC in frames, fields
+# and MBAFF frames, with 10 bits.
 
 base = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/"
+gate = [
+  "BASQP1_Sony_C",
+  "SVA_NL1_B",
+  "SVA_BA1_B",
+  "FI1_Sony_E",
+  "CVPCMNL2_SVA_C",
+  "FREXT1_TANDBERG_A",
+  "MR1_BT_A",
+  "SL1_SVA_B",
+  "FM2_SVA_C",
+  "FRExt1_Panasonic_D",
+  "Hi422FREXT15_Sony_A",
+  "HCAMFF1_HHI_B",
+  "HCAFF1_HHI_B",
+]
 
 [streams]
 AUD_MW_E = {archive = "AVCv1/AUD_MW_E.zip", hash = "sha256-7K7UoF0CyP/A7H3QKmQPh7qdn4wtqzJz7x1to9f4Vo4=", stream = "AUD_MW_E.264", pictures = "AUD_MW_E_rec.qcif"}
