@@ -1,37 +1,51 @@
+use core::ffi::c_void;
+
 use stel_core::gc::v12_0_cb::{ColorEncoding, ColorTarget};
 use stel_core::gc::v12_0_cb_defs::{Z_16, Z_32_FLOAT, Z_INVALID};
 use stel_core::gc::v12_0_db::DepthTarget;
 use stel_core::gc::v12_0_surface::{Dim, Layout, Surface, Tiling, layout};
 
+use super::decode::{self, Parameters, VideoSession};
 use super::format::{Format, format};
 use super::format_caps_defs::caps;
-use super::handle::{drop_handle, handle, new_handle};
+use super::handle::{drop_handle, handle, new_handle, slice};
 use super::instance::find_in_chain;
 use super::memory::Chunk;
-use super::physical::{MOD_LINEAR, image_format, tiling_of};
+use super::physical::{MOD_LINEAR, image_format, tiling_of, video_profile};
 use super::vk_defs::{
-    self, VK_ERROR_FEATURE_NOT_PRESENT, VK_ERROR_FORMAT_NOT_SUPPORTED,
-    VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT, VK_FORMAT_D16_UNORM,
-    VK_FORMAT_D32_SFLOAT, VK_FORMAT_S8_UINT, VK_IMAGE_ASPECT_MEMORY_PLANE_1_BIT_EXT,
+    self, VK_BUFFER_USAGE_VIDEO_DECODE_SRC_BIT_KHR, VK_ERROR_FEATURE_NOT_PRESENT,
+    VK_ERROR_FORMAT_NOT_SUPPORTED, VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT,
+    VK_ERROR_OUT_OF_DEVICE_MEMORY, VK_ERROR_VIDEO_STD_VERSION_NOT_SUPPORTED_KHR,
+    VK_FORMAT_D16_UNORM, VK_FORMAT_D32_SFLOAT, VK_FORMAT_G8_B8R8_2PLANE_420_UNORM,
+    VK_FORMAT_S8_UINT, VK_IMAGE_ASPECT_MEMORY_PLANE_1_BIT_EXT,
     VK_IMAGE_ASPECT_MEMORY_PLANE_2_BIT_EXT, VK_IMAGE_ASPECT_PLANE_1_BIT,
     VK_IMAGE_ASPECT_PLANE_2_BIT, VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_TILING_LINEAR,
-    VK_IMAGE_TYPE_1D, VK_IMAGE_TYPE_2D, VK_STRUCTURE_TYPE_BIND_IMAGE_MEMORY_SWAPCHAIN_INFO_KHR,
+    VK_IMAGE_TYPE_1D, VK_IMAGE_TYPE_2D, VK_INCOMPLETE,
+    VK_STRUCTURE_TYPE_BIND_IMAGE_MEMORY_SWAPCHAIN_INFO_KHR,
     VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
-    VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS, VK_SUCCESS, VkAllocationCallbacks,
-    VkBindBufferMemoryInfo, VkBindImageMemoryInfo, VkBindImageMemorySwapchainInfoKHR,
-    VkBindSparseInfo, VkBuffer, VkBufferCreateInfo, VkBufferDeviceAddressInfo,
-    VkBufferMemoryRequirementsInfo2, VkDevice, VkDeviceAddress, VkDeviceBufferMemoryRequirements,
+    VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS,
+    VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_SESSION_PARAMETERS_ADD_INFO_KHR,
+    VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_SESSION_PARAMETERS_CREATE_INFO_KHR, VK_SUCCESS,
+    VkAllocationCallbacks, VkBindBufferMemoryInfo, VkBindImageMemoryInfo,
+    VkBindImageMemorySwapchainInfoKHR, VkBindSparseInfo, VkBindVideoSessionMemoryInfoKHR, VkBuffer,
+    VkBufferCreateInfo, VkBufferDeviceAddressInfo, VkBufferMemoryRequirementsInfo2,
+    VkBufferUsageFlags, VkDevice, VkDeviceAddress, VkDeviceBufferMemoryRequirements,
     VkDeviceImageMemoryRequirements, VkDeviceImageSubresourceInfo, VkDeviceMemory, VkDeviceSize,
     VkExtent3D, VkFence, VkFormat, VkImage, VkImageAspectFlags, VkImageCreateInfo,
     VkImageDrmFormatModifierExplicitCreateInfoEXT, VkImageDrmFormatModifierPropertiesEXT,
     VkImageMemoryRequirementsInfo2, VkImageSparseMemoryRequirementsInfo2, VkImageSubresource,
     VkImageSubresource2, VkMemoryDedicatedRequirements, VkMemoryRequirements,
     VkMemoryRequirements2, VkQueue, VkResult, VkSparseImageMemoryRequirements,
-    VkSparseImageMemoryRequirements2, VkSubresourceLayout, VkSubresourceLayout2, format_desc,
+    VkSparseImageMemoryRequirements2, VkSubresourceLayout, VkSubresourceLayout2,
+    VkVideoDecodeH264SessionParametersAddInfoKHR, VkVideoDecodeH264SessionParametersCreateInfoKHR,
+    VkVideoSessionCreateInfoKHR, VkVideoSessionKHR, VkVideoSessionMemoryRequirementsKHR,
+    VkVideoSessionParametersCreateInfoKHR, VkVideoSessionParametersKHR,
+    VkVideoSessionParametersUpdateInfoKHR, format_desc,
 };
 
 pub(crate) struct Buffer {
     pub size: u64,
+    pub align: u64,
     pub va: u64,
     pub cpu: *mut u8,
 }
@@ -169,9 +183,13 @@ pub(crate) fn depth_plane(z: u32) -> Option<VkFormat> {
     }
 }
 
-/// Buffers start on a dword: the CP's dma and buffer descriptors address
-/// dwords.
-const BUFFER_ALIGN: u64 = 4;
+fn buffer_align(usage: VkBufferUsageFlags) -> u64 {
+    if usage & VK_BUFFER_USAGE_VIDEO_DECODE_SRC_BIT_KHR != 0 {
+        decode::BITSTREAM_OFFSET_ALIGN
+    } else {
+        4
+    }
+}
 
 pub(crate) unsafe extern "system" fn create_buffer(
     _h: VkDevice,
@@ -183,6 +201,7 @@ pub(crate) unsafe extern "system" fn create_buffer(
     unsafe {
         *out = new_handle(Buffer {
             size: (*info).size,
+            align: buffer_align((*info).usage),
             va: 0,
             cpu: core::ptr::null_mut(),
         })
@@ -201,8 +220,8 @@ pub(crate) unsafe extern "system" fn destroy_buffer(
 
 fn buffer_requirements(b: &Buffer) -> VkMemoryRequirements {
     VkMemoryRequirements {
-        size: b.size.div_ceil(BUFFER_ALIGN) * BUFFER_ALIGN,
-        alignment: BUFFER_ALIGN,
+        size: b.size.next_multiple_of(b.align),
+        alignment: b.align,
         memoryTypeBits: 1,
     }
 }
@@ -573,9 +592,10 @@ pub(crate) unsafe extern "system" fn get_device_buffer_memory_requirements(
 ) {
     // SAFETY: valid info and out chain.
     unsafe {
-        let size = (*(*info).pCreateInfo).size;
+        let i = &*(*info).pCreateInfo;
         let b = Buffer {
-            size,
+            size: i.size,
+            align: buffer_align(i.usage),
             va: 0,
             cpu: core::ptr::null_mut(),
         };
@@ -690,6 +710,156 @@ pub(crate) unsafe extern "system" fn get_device_image_subresource_layout(
             Err(_) => core::mem::zeroed(),
         };
     }
+}
+
+pub(crate) unsafe extern "system" fn create_video_session(
+    _h: VkDevice,
+    info: *const VkVideoSessionCreateInfoKHR,
+    _alloc: *const VkAllocationCallbacks,
+    out: *mut VkVideoSessionKHR,
+) -> VkResult {
+    // SAFETY: a valid create info with its profile and header; valid out
+    // pointer.
+    unsafe {
+        let i = &*info;
+        if let Err(r) = video_profile(i.pVideoProfile) {
+            return r;
+        }
+        let nv12 = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
+        let refers = i.maxDpbSlots > 0;
+        if i.pictureFormat != nv12 || (refers && i.referencePictureFormat != nv12) {
+            return VK_ERROR_FORMAT_NOT_SUPPORTED;
+        }
+        if !decode::takes_header(&*i.pStdHeaderVersion) {
+            return VK_ERROR_VIDEO_STD_VERSION_NOT_SUPPORTED_KHR;
+        }
+        let Some(scratch) = decode::reference_layout(i.maxCodedExtent) else {
+            return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+        };
+        let session = VideoSession::new(i.maxCodedExtent, i.maxDpbSlots, scratch);
+        *out = new_handle(session);
+    }
+    VK_SUCCESS
+}
+
+pub(crate) unsafe extern "system" fn destroy_video_session(
+    _h: VkDevice,
+    s: VkVideoSessionKHR,
+    _alloc: *const VkAllocationCallbacks,
+) {
+    // SAFETY: this driver's session.
+    unsafe { drop_handle::<VideoSession>(s) };
+}
+
+pub(crate) unsafe extern "system" fn get_video_session_memory_requirements(
+    _h: VkDevice,
+    s: VkVideoSessionKHR,
+    count: *mut u32,
+    out: *mut VkVideoSessionMemoryRequirementsKHR,
+) -> VkResult {
+    // SAFETY: this driver's session; valid count and out pointers.
+    unsafe {
+        if out.is_null() {
+            *count = 1;
+            return VK_SUCCESS;
+        }
+        if *count == 0 {
+            return VK_INCOMPLETE;
+        }
+        let session = handle::<VideoSession>(s);
+        (*out).memoryBindIndex = 0;
+        (*out).memoryRequirements = VkMemoryRequirements {
+            size: session.bytes(),
+            alignment: decode::MEMORY_ALIGN,
+            memoryTypeBits: 1,
+        };
+        *count = 1;
+    }
+    VK_SUCCESS
+}
+
+pub(crate) unsafe extern "system" fn bind_video_session_memory(
+    _h: VkDevice,
+    s: VkVideoSessionKHR,
+    n: u32,
+    infos: *const VkBindVideoSessionMemoryInfoKHR,
+) -> VkResult {
+    // SAFETY: this driver's session; `infos` holds `n` binds of this
+    // driver's memory.
+    unsafe {
+        let session = handle::<VideoSession>(s);
+        for info in slice(infos, n) {
+            session.memory = Some(handle::<Chunk>(info.memory).va + info.memoryOffset);
+        }
+    }
+    VK_SUCCESS
+}
+
+/// # Safety
+/// `a` is valid, its sets holding their counts and their lists.
+unsafe fn add_sets(p: &mut Parameters, a: &VkVideoDecodeH264SessionParametersAddInfoKHR) {
+    // SAFETY: per the contract above.
+    unsafe {
+        for s in slice(a.pStdSPSs, a.stdSPSCount) {
+            let matrix = s.flags.seq_scaling_matrix_present_flag();
+            p.add_sps(s, matrix.then(|| &*s.pScalingLists));
+        }
+        for s in slice(a.pStdPPSs, a.stdPPSCount) {
+            let matrix = s.flags.pic_scaling_matrix_present_flag();
+            p.add_pps(s, matrix.then(|| &*s.pScalingLists));
+        }
+    }
+}
+
+pub(crate) unsafe extern "system" fn create_video_session_parameters(
+    _h: VkDevice,
+    info: *const VkVideoSessionParametersCreateInfoKHR,
+    _alloc: *const VkAllocationCallbacks,
+    out: *mut VkVideoSessionParametersKHR,
+) -> VkResult {
+    // SAFETY: a valid create info, with its chain; its template, if any,
+    // this driver's; valid out pointer.
+    unsafe {
+        let i = &*info;
+        let mut p = match i.videoSessionParametersTemplate {
+            0 => Parameters::default(),
+            t => handle::<Parameters>(t).clone(),
+        };
+        let ty = VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_SESSION_PARAMETERS_CREATE_INFO_KHR;
+        if let Some(c) = find_in_chain(i.pNext as *mut c_void, ty) {
+            let c = &*c.cast::<VkVideoDecodeH264SessionParametersCreateInfoKHR>();
+            if let Some(a) = c.pParametersAddInfo.as_ref() {
+                add_sets(&mut p, a);
+            }
+        }
+        *out = new_handle(p);
+    }
+    VK_SUCCESS
+}
+
+pub(crate) unsafe extern "system" fn update_video_session_parameters(
+    _h: VkDevice,
+    p: VkVideoSessionParametersKHR,
+    info: *const VkVideoSessionParametersUpdateInfoKHR,
+) -> VkResult {
+    // SAFETY: this driver's parameters; a valid update info with its chain.
+    unsafe {
+        let ty = VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_SESSION_PARAMETERS_ADD_INFO_KHR;
+        if let Some(a) = find_in_chain((*info).pNext as *mut c_void, ty) {
+            let a = &*a.cast::<VkVideoDecodeH264SessionParametersAddInfoKHR>();
+            add_sets(handle::<Parameters>(p), a);
+        }
+    }
+    VK_SUCCESS
+}
+
+pub(crate) unsafe extern "system" fn destroy_video_session_parameters(
+    _h: VkDevice,
+    p: VkVideoSessionParametersKHR,
+    _alloc: *const VkAllocationCallbacks,
+) {
+    // SAFETY: this driver's parameters.
+    unsafe { drop_handle::<Parameters>(p) };
 }
 
 #[cfg(test)]

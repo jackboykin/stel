@@ -8,7 +8,6 @@ use stel_core::gc::v12_0_surface::MAX_SIDE;
 use stel_core::mem::BLOCK_SIZE;
 use stel_core::vm::VA_WINDOW_BYTES;
 
-use super::decode::{self, Profile};
 use super::format::{Format, format};
 use super::format_caps_defs::caps;
 use super::handle::{dispatchable, enumerate, slice};
@@ -133,7 +132,7 @@ use super::vk_defs::{
     VkVideoDecodeH264ProfileInfoKHR, VkVideoFormatPropertiesKHR, VkVideoProfileInfoKHR,
     VkVideoProfileListInfoKHR,
 };
-use super::{Shared, advert};
+use super::{Shared, advert, decode};
 
 const MAX_WORKGROUP_INVOCATIONS: u32 = 1024;
 /// Driver decision: push constants this driver passes in user data.
@@ -1175,7 +1174,7 @@ pub(crate) unsafe extern "system" fn get_image_format_properties2(
 
 /// # Safety
 /// `p` is a valid profile, with its chain.
-pub(crate) unsafe fn video_profile(p: *const VkVideoProfileInfoKHR) -> Result<Profile, VkResult> {
+pub(crate) unsafe fn video_profile(p: *const VkVideoProfileInfoKHR) -> Result<(), VkResult> {
     // SAFETY: per the contract above; a structure of the type found.
     unsafe {
         let ty = VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PROFILE_INFO_KHR;
@@ -1189,17 +1188,17 @@ pub(crate) unsafe fn video_profile(p: *const VkVideoProfileInfoKHR) -> Result<Pr
 
 /// # Safety
 /// `next` is a valid input chain.
-pub(crate) unsafe fn listed_profiles(next: *const c_void) -> Result<Vec<Profile>, VkResult> {
+pub(crate) unsafe fn listed_profiles(next: *const c_void) -> Result<(), VkResult> {
     let ty = VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR;
     // SAFETY: per the contract above; a structure of the type found, whose
     // profiles hold their count, each valid.
     unsafe {
         let Some(list) = find_in_chain(next as *mut c_void, ty) else {
-            return Ok(Vec::new());
+            return Ok(());
         };
         let list = &*list.cast::<VkVideoProfileListInfoKHR>();
         let profiles = slice(list.pProfiles, list.profileCount);
-        profiles.iter().map(|p| video_profile(p)).collect()
+        profiles.iter().try_for_each(|p| video_profile(p))
     }
 }
 

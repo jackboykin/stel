@@ -3,34 +3,43 @@ use core::ffi::c_void;
 use stel_compiler::PushLoc;
 use stel_core::pm4::{FenceSignal, Pm4Builder, release_mem_fence64};
 
+use super::decode::{self, Coding, Decode, Parameters, Picture, Slot, VideoSession};
 use super::descriptor::{self, Set};
 use super::device::Device;
 use super::draw::{DrawState, Rendering};
 use super::event::Event;
 use super::handle::{
-    dispatchable, drop_dispatchable, drop_handle, handle, new_dispatchable, new_handle,
+    dispatchable, drop_dispatchable, drop_handle, handle, new_dispatchable, new_handle, slice,
 };
+use super::instance::find_in_chain;
 use super::memory::{Chunk, PAGE, write_words};
 use super::pass::InPass;
 use super::physical::{MAX_BOUND_SETS, MAX_PUSH_CONSTANT_BYTES, VIDEO_FAMILY};
-use super::resource::Buffer;
+use super::resource::{Buffer, Image};
 use super::shader::{ComputePipeline, GraphicsPipeline, Grid, Groups, Pipeline, emit_dispatch};
 use super::state_defs::MAX_VBS;
 use super::sync::Point;
 use super::vertex::{Bound, IndexBuffer};
+use super::video::{MESSAGE_ALIGN, MESSAGE_BYTES, Package};
+use super::view::ImageView;
 use super::vk_defs::{
     VK_ERROR_FEATURE_NOT_PRESENT, VK_ERROR_UNKNOWN, VK_PIPELINE_BIND_POINT_COMPUTE,
     VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_PIPELINE_STAGE_2_BLIT_BIT,
     VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
     VK_PIPELINE_STAGE_2_COPY_BIT, VK_PIPELINE_STAGE_2_HOST_BIT, VK_PIPELINE_STAGE_2_RESOLVE_BIT,
     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
-    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_SUCCESS, VK_WHOLE_SIZE, VkAllocationCallbacks, VkBuffer,
+    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_DPB_SLOT_INFO_KHR,
+    VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PICTURE_INFO_KHR, VK_SUCCESS,
+    VK_VIDEO_CODING_CONTROL_RESET_BIT_KHR, VK_WHOLE_SIZE, VkAllocationCallbacks, VkBuffer,
     VkBufferCopy, VkBufferMemoryBarrier, VkCommandBuffer, VkCommandBufferAllocateInfo,
     VkCommandBufferBeginInfo, VkCommandBufferResetFlags, VkCommandPool, VkCommandPoolCreateInfo,
     VkCommandPoolResetFlags, VkCommandPoolTrimFlags, VkCopyBufferInfo2, VkDependencyFlags,
     VkDependencyInfo, VkDescriptorSet, VkDevice, VkDeviceSize, VkEvent, VkImageMemoryBarrier,
     VkMemoryBarrier, VkPipeline, VkPipelineBindPoint, VkPipelineLayout, VkPipelineStageFlags,
-    VkPipelineStageFlags2, VkResult, VkShaderStageFlags,
+    VkPipelineStageFlags2, VkResult, VkShaderStageFlags, VkVideoBeginCodingInfoKHR,
+    VkVideoCodingControlInfoKHR, VkVideoDecodeH264DpbSlotInfoKHR, VkVideoDecodeH264PictureInfoKHR,
+    VkVideoDecodeInfoKHR, VkVideoEndCodingInfoKHR, VkVideoPictureResourceInfoKHR,
+    VkVideoReferenceSlotInfoKHR,
 };
 use super::xfb::Xfb;
 use super::{dynamic, report};
@@ -83,6 +92,7 @@ pub(crate) struct CommandBuffer {
     upload: Vec<Chunk>,
     upload_used: u64,
     last: Option<Point>,
+    coding: Option<Coding>,
     error: Option<VkResult>,
 }
 
@@ -120,6 +130,7 @@ impl CommandBuffer {
             }
         }
         self.upload_used = 0;
+        self.coding = None;
         self.words.clear();
         self.state = State::default();
         self.error = None;
@@ -156,7 +167,11 @@ impl CommandBuffer {
     }
 
     pub(crate) fn upload(&mut self, bytes: u64) -> Result<(u64, *mut u8), VkResult> {
-        let at = self.upload_used.next_multiple_of(UPLOAD_ALIGN);
+        self.upload_on(bytes, UPLOAD_ALIGN)
+    }
+
+    fn upload_on(&mut self, bytes: u64, align: u64) -> Result<(u64, *mut u8), VkResult> {
+        let at = self.upload_used.next_multiple_of(align);
         let (at, va, cpu) = match self.upload.last() {
             Some(c) if at + bytes <= c.bytes() => (at, c.va, c.cpu),
             _ => {
@@ -284,6 +299,7 @@ pub(crate) unsafe extern "system" fn allocate_command_buffers(
                 upload: Vec::new(),
                 upload_used: 0,
                 last: None,
+                coding: None,
                 error: None,
             });
             pool.buffers.push(b);
@@ -508,13 +524,17 @@ pub(crate) unsafe extern "system" fn cmd_pipeline_barrier(
 /// Everything recorded before is done and its writes seen by what follows,
 /// with every cache dropped, through the stages `stages` names.
 fn barrier(c: &mut CommandBuffer, stages: VkPipelineStageFlags) {
-    if c.video {
-        return;
-    }
     const PURE_COMPUTE_OR_TRANSFER: VkPipelineStageFlags = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
         | VK_PIPELINE_STAGE_TRANSFER_BIT
         | VK_PIPELINE_STAGE_HOST_BIT;
-    let pure_compute = stages != 0 && (stages & !PURE_COMPUTE_OR_TRANSFER) == 0;
+    emit_barrier(c, stages != 0 && (stages & !PURE_COMPUTE_OR_TRANSFER) == 0);
+}
+
+/// The video block runs its packages in order, so it needs none.
+fn emit_barrier(c: &mut CommandBuffer, pure_compute: bool) {
+    if c.video {
+        return;
+    }
     if pure_compute {
         c.emit(|p| p.compute_barrier());
     } else {
@@ -550,12 +570,7 @@ fn barrier2(c: &mut CommandBuffer, stages: VkPipelineStageFlags2) {
         | VK_PIPELINE_STAGE_2_RESOLVE_BIT
         | VK_PIPELINE_STAGE_2_CLEAR_BIT
         | VK_PIPELINE_STAGE_2_HOST_BIT;
-    let pure_compute = stages != 0 && (stages & !PURE_COMPUTE_OR_TRANSFER) == 0;
-    if pure_compute {
-        c.emit(|p| p.compute_barrier());
-    } else {
-        c.emit(|p| p.graphics_barrier());
-    }
+    emit_barrier(c, stages != 0 && (stages & !PURE_COMPUTE_OR_TRANSFER) == 0);
 }
 
 pub(crate) unsafe extern "system" fn cmd_pipeline_barrier2(
@@ -807,4 +822,159 @@ pub(crate) unsafe extern "system" fn cmd_wait_events2(
         }
     }
     barrier2(c, stages);
+}
+
+pub(crate) unsafe extern "system" fn cmd_begin_video_coding(
+    h: VkCommandBuffer,
+    info: *const VkVideoBeginCodingInfoKHR,
+) {
+    // SAFETY: this driver's command buffer; a valid begin info, its slots
+    // holding their count.
+    unsafe {
+        let i = &*info;
+        let slots = slice(i.pReferenceSlots, i.referenceSlotCount);
+        cb(h).coding = Some(Coding {
+            session: i.videoSession,
+            parameters: i.videoSessionParameters,
+            bound: slots
+                .iter()
+                .filter_map(|s| 1u32.checked_shl(u32::try_from(s.slotIndex).ok()?))
+                .fold(0, |bound, slot| bound | slot),
+        });
+    }
+}
+
+pub(crate) unsafe extern "system" fn cmd_end_video_coding(
+    h: VkCommandBuffer,
+    _info: *const VkVideoEndCodingInfoKHR,
+) {
+    // SAFETY: this driver's command buffer.
+    unsafe { cb(h).coding = None };
+}
+
+pub(crate) unsafe extern "system" fn cmd_control_video_coding(
+    h: VkCommandBuffer,
+    info: *const VkVideoCodingControlInfoKHR,
+) {
+    // SAFETY: this driver's command buffer; a valid control info.
+    unsafe {
+        if (*info).flags & VK_VIDEO_CODING_CONTROL_RESET_BIT_KHR == 0 {
+            return;
+        }
+        let c = cb(h);
+        let Some(session) = c.coding.map(|k| k.session) else {
+            return c.fail(VK_ERROR_UNKNOWN, "a video control outside a coding scope");
+        };
+        let session = &*handle::<VideoSession>(session);
+        record_video(c, |va, message| decode::reset(session, va, message));
+    }
+}
+
+/// # Safety
+/// `r` is valid and names this driver's view, of this driver's image.
+unsafe fn picture_of(r: &VkVideoPictureResourceInfoKHR) -> Option<Picture> {
+    // SAFETY: per the contract above.
+    unsafe {
+        let view = handle::<ImageView>(r.imageViewBinding);
+        decode::picture(handle::<Image>(view.image))
+    }
+}
+
+/// # Safety
+/// `s` is valid, with its chain and its picture resource.
+unsafe fn slot_of(s: &VkVideoReferenceSlotInfoKHR) -> Option<Slot> {
+    // SAFETY: per the contract above; a structure of the type found.
+    unsafe {
+        let ty = VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_DPB_SLOT_INFO_KHR;
+        let dpb =
+            &*find_in_chain(s.pNext as *mut c_void, ty)?.cast::<VkVideoDecodeH264DpbSlotInfoKHR>();
+        Some(Slot {
+            index: u8::try_from(s.slotIndex).ok()?,
+            picture: picture_of(&*s.pPictureResource)?,
+            info: *dpb.pStdReferenceInfo,
+        })
+    }
+}
+
+pub(crate) unsafe extern "system" fn cmd_decode_video(
+    h: VkCommandBuffer,
+    info: *const VkVideoDecodeInfoKHR,
+) {
+    // SAFETY: this driver's command buffer; a valid decode info, with its
+    // chain, slots and pictures, naming this driver's objects.
+    unsafe {
+        let c = cb(h);
+        let Some(coding) = c.coding else {
+            return c.fail(VK_ERROR_UNKNOWN, "a decode outside a coding scope");
+        };
+        decode_video(c, coding, &*info);
+    }
+}
+
+/// # Safety
+/// As `cmd_decode_video`'s; `coding`'s session and parameters this driver's.
+unsafe fn decode_video(c: &mut CommandBuffer, coding: Coding, i: &VkVideoDecodeInfoKHR) {
+    // SAFETY: per the contract above.
+    unsafe {
+        let session = &*handle::<VideoSession>(coding.session);
+        if coding.parameters == 0 {
+            return c.fail(VK_ERROR_UNKNOWN, "a decode without session parameters");
+        }
+        let params = &*handle::<Parameters>(coding.parameters);
+        let ty = VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PICTURE_INFO_KHR;
+        let Some(h264) = find_in_chain(i.pNext as *mut c_void, ty) else {
+            return c.fail(VK_ERROR_UNKNOWN, "a decode without its H.264 picture info");
+        };
+        let std = &*(*h264.cast::<VkVideoDecodeH264PictureInfoKHR>()).pStdPictureInfo;
+        let setup = match i.pSetupReferenceSlot.as_ref() {
+            None => Ok(None),
+            Some(s) => match (u8::try_from(s.slotIndex), picture_of(&*s.pPictureResource)) {
+                (Ok(index), Some(p)) => Ok(Some((index, p))),
+                _ => Err(()),
+            },
+        };
+        let refs: Option<Vec<Slot>> = slice(i.pReferenceSlots, i.referenceSlotCount)
+            .iter()
+            .map(|s| slot_of(s))
+            .collect();
+        let (Some(target), Ok(setup), Some(refs)) =
+            (picture_of(&i.dstPictureResource), setup, refs)
+        else {
+            return c.fail(
+                VK_ERROR_UNKNOWN,
+                "a decode naming a picture that is not nv12",
+            );
+        };
+        let src = handle::<Buffer>(i.srcBuffer);
+        let d = Decode {
+            info: std,
+            bitstream: (src.va + i.srcBufferOffset, i.srcBufferRange as u32),
+            target,
+            setup,
+            refs: &refs,
+            bound: coding.bound,
+        };
+        record_video(c, |va, message| {
+            decode::decode(session, params, &d, va, message)
+        });
+    }
+}
+
+fn record_video(
+    c: &mut CommandBuffer,
+    f: impl FnOnce(u64, &mut [u8]) -> Result<Package, &'static str>,
+) {
+    let mut message = [0; MESSAGE_BYTES];
+    let (va, cpu) = match c.upload_on(MESSAGE_BYTES as u64, MESSAGE_ALIGN) {
+        Ok(at) => at,
+        Err(r) => return c.fail(r, "no memory for a video message"),
+    };
+    match f(va, &mut message) {
+        Ok(package) => {
+            // SAFETY: the upload holds the message.
+            unsafe { core::ptr::copy_nonoverlapping(message.as_ptr(), cpu, MESSAGE_BYTES) };
+            c.words.extend_from_slice(&package);
+        }
+        Err(why) => c.fail(VK_ERROR_UNKNOWN, why),
+    }
 }

@@ -76,6 +76,7 @@ const fn pairs(chroma: &Plane) -> u32 {
 }
 
 pub const MESSAGE_BYTES: usize = SCALING_AT + vcn::AVC_ITS_BYTES;
+pub const MESSAGE_ALIGN: u64 = 256;
 
 const DECODE_AT: usize = vcn::HEADER_BYTES + 2 * vcn::INDEX_BYTES;
 const DYNAMIC_AT: usize = DECODE_AT + vcn::DECODE_BYTES;
