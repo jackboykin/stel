@@ -1,3 +1,4 @@
+use alloc::vec;
 use alloc::vec::Vec;
 
 use super::super::Error;
@@ -6,7 +7,7 @@ use super::cavlc::{CoeffTokenCode, residual_block_cavlc};
 use super::macroblock::{Macroblock, MbType, PredMode, SubMbType};
 use super::neighbours::{Neighbour, Position};
 use super::pictures::Slice;
-use super::pps::PicParameterSet;
+use super::pps::{PicParameterSet, SliceGroupMap, SliceGroups};
 use super::rbsp::Rbsp;
 use super::slice::{SliceHeader, SliceType};
 use super::sps::SeqParameterSet;
@@ -49,6 +50,7 @@ pub struct Macroblocks {
     pic_width_in_mbs: usize,
     pic_size_in_mbs: usize,
     parsed: Vec<Parsed>,
+    mb_to_slice_group_map: Vec<u8>,
     cabac_contexts: [u8; 1024],
     slices: u32,
     missing: usize,
@@ -60,6 +62,7 @@ impl Default for Macroblocks {
             pic_width_in_mbs: 0,
             pic_size_in_mbs: 0,
             parsed: Vec::new(),
+            mb_to_slice_group_map: Vec::new(),
             cabac_contexts: [0; 1024],
             slices: 0,
             missing: 0,
@@ -79,6 +82,12 @@ impl Macroblocks {
         sps: &'a SeqParameterSet,
     ) -> Result<SliceData<'a>, Error> {
         let header = &slice.header;
+        let mbaff_frame_flag = sps.mb_adaptive_frame_field_flag && !header.field_pic_flag();
+        if mbaff_frame_flag {
+            return Err(Error::Refused(
+                "7.3.4: macroblock-adaptive frame-field frames",
+            ));
+        }
         if slice.first {
             let pic_height_in_mbs =
                 sps.frame_height_in_mbs() / (1 + u32::from(header.field_pic_flag()));
@@ -88,18 +97,13 @@ impl Macroblocks {
             self.missing = colour_planes * self.pic_size_in_mbs;
             self.parsed.clear();
             self.parsed.resize(self.missing, Parsed::default());
+            self.mb_to_slice_group_map = match &pps.slice_groups {
+                Some(groups) => mb_to_slice_group_map(groups, sps, header, mbaff_frame_flag),
+                None => Vec::new(),
+            };
             self.slices = 0;
         }
         self.slices += 1;
-        if pps.slice_groups.is_some() {
-            return Err(Error::Refused("8.2.2: slice groups"));
-        }
-        let mbaff_frame_flag = sps.mb_adaptive_frame_field_flag && !header.field_pic_flag();
-        if mbaff_frame_flag {
-            return Err(Error::Refused(
-                "7.3.4: macroblock-adaptive frame-field frames",
-            ));
-        }
         let mut rbsp = Rbsp::from(&slice.rbsp, slice.slice_data)?;
         let cabac = if pps.entropy_coding_mode_flag {
             while !rbsp.byte_aligned() {
@@ -199,7 +203,7 @@ impl<'a> SliceData<'a> {
             self.mb_skip_run_read = false;
             self.macroblock_layer(macroblock)?;
         }
-        self.curr_mb_addr += 1;
+        self.curr_mb_addr = self.next_mb_address(self.curr_mb_addr);
         Ok(Some(curr_mb_addr))
     }
 
@@ -230,8 +234,21 @@ impl<'a> SliceData<'a> {
             self.ended = true;
             self.rbsp.cabac_slice_trailing_bits()?;
         }
-        self.curr_mb_addr += 1;
+        self.curr_mb_addr = self.next_mb_address(self.curr_mb_addr);
         Ok(Some(curr_mb_addr))
+    }
+
+    fn next_mb_address(&self, n: usize) -> usize {
+        let map = &self.macroblocks.mb_to_slice_group_map;
+        if map.is_empty() {
+            return n + 1;
+        }
+        let group = map[n];
+        let mut i = n + 1;
+        while i < map.len() && map[i] != group {
+            i += 1;
+        }
+        i
     }
 
     fn begin_macroblock(&mut self, macroblock: &mut Macroblock) -> Result<usize, Error> {
@@ -975,6 +992,178 @@ impl<'a> SliceData<'a> {
     }
 }
 
+fn mb_to_slice_group_map(
+    groups: &SliceGroups,
+    sps: &SeqParameterSet,
+    header: &SliceHeader,
+    mbaff_frame_flag: bool,
+) -> Vec<u8> {
+    let pic_width = sps.pic_width_in_mbs() as usize;
+    let pic_height_units = sps.pic_height_in_map_units_minus1 as usize + 1;
+    let pic_size_units = pic_width * pic_height_units;
+    let num_groups = usize::from(groups.num_slice_groups_minus1) + 1;
+    let unit_map = match &groups.map {
+        SliceGroupMap::Interleaved { run_length_minus1 } => {
+            interleaved_map(pic_size_units, run_length_minus1)
+        }
+        SliceGroupMap::Dispersed => (0..pic_size_units)
+            .map(|i| (((i % pic_width) + (((i / pic_width) * num_groups) / 2)) % num_groups) as u8)
+            .collect(),
+        SliceGroupMap::Foreground { rectangles } => foreground_map(
+            pic_width,
+            pic_size_units,
+            groups.num_slice_groups_minus1,
+            rectangles,
+        ),
+        SliceGroupMap::Changing {
+            slice_group_map_type,
+            slice_group_change_direction_flag,
+            slice_group_change_rate_minus1,
+        } => {
+            let cycle = u64::from(header.slice_group_change_cycle.unwrap_or(0));
+            let rate = u64::from(*slice_group_change_rate_minus1) + 1;
+            let map_units_in_group0 = (cycle * rate).min(pic_size_units as u64) as usize;
+            let dir = *slice_group_change_direction_flag;
+            match slice_group_map_type {
+                3 => box_out_map(pic_width, pic_height_units, dir, map_units_in_group0),
+                4 => raster_scan_map(pic_size_units, dir, map_units_in_group0),
+                _ => wipe_map(pic_width, pic_height_units, dir, map_units_in_group0),
+            }
+        }
+        SliceGroupMap::Explicit { slice_group_id } => slice_group_id.clone(),
+    };
+    if sps.frame_mbs_only_flag || header.field_pic_flag() {
+        return unit_map;
+    }
+    let pic_size_in_mbs = pic_size_units * 2;
+    if mbaff_frame_flag {
+        (0..pic_size_in_mbs).map(|i| unit_map[i / 2]).collect()
+    } else {
+        (0..pic_size_in_mbs)
+            .map(|i| unit_map[(i / (2 * pic_width)) * pic_width + (i % pic_width)])
+            .collect()
+    }
+}
+
+fn interleaved_map(pic_size_units: usize, run_length_minus1: &[u32]) -> Vec<u8> {
+    let mut map = vec![0u8; pic_size_units];
+    let mut i = 0;
+    while i < pic_size_units {
+        for (group, &run_minus1) in run_length_minus1.iter().enumerate() {
+            let run = run_minus1 as usize + 1;
+            let end = i.saturating_add(run).min(pic_size_units);
+            map[i..end].fill(group as u8);
+            i = end;
+            if i >= pic_size_units {
+                break;
+            }
+        }
+    }
+    map
+}
+
+fn foreground_map(
+    pic_width: usize,
+    pic_size_units: usize,
+    background: u8,
+    rectangles: &[(u32, u32)],
+) -> Vec<u8> {
+    let mut map = vec![background; pic_size_units];
+    for (group, &(top_left, bottom_right)) in rectangles.iter().enumerate().rev() {
+        let (x0, y0) = (top_left as usize % pic_width, top_left as usize / pic_width);
+        let (x1, y1) = (
+            bottom_right as usize % pic_width,
+            bottom_right as usize / pic_width,
+        );
+        for y in y0..=y1 {
+            map[y * pic_width + x0..=y * pic_width + x1].fill(group as u8);
+        }
+    }
+    map
+}
+
+fn box_out_map(
+    pic_width: usize,
+    pic_height: usize,
+    dir_flag: bool,
+    map_units_in_group0: usize,
+) -> Vec<u8> {
+    let mut map = vec![1u8; pic_width * pic_height];
+    let dir = i32::from(dir_flag);
+    let mut x = (pic_width as i32 - dir) / 2;
+    let mut y = (pic_height as i32 - dir) / 2;
+    let (mut left, mut top) = (x, y);
+    let (mut right, mut bottom) = (x, y);
+    let (mut x_dir, mut y_dir) = (dir - 1, dir);
+    let mut k = 0;
+    while k < map_units_in_group0 {
+        let cell = &mut map[y as usize * pic_width + x as usize];
+        if *cell == 1 {
+            *cell = 0;
+            k += 1;
+        }
+        if x_dir == -1 && x == left {
+            left = (left - 1).max(0);
+            x = left;
+            (x_dir, y_dir) = (0, 2 * dir - 1);
+        } else if x_dir == 1 && x == right {
+            right = (right + 1).min(pic_width as i32 - 1);
+            x = right;
+            (x_dir, y_dir) = (0, 1 - 2 * dir);
+        } else if y_dir == -1 && y == top {
+            top = (top - 1).max(0);
+            y = top;
+            (x_dir, y_dir) = (1 - 2 * dir, 0);
+        } else if y_dir == 1 && y == bottom {
+            bottom = (bottom + 1).min(pic_height as i32 - 1);
+            y = bottom;
+            (x_dir, y_dir) = (2 * dir - 1, 0);
+        } else {
+            x += x_dir;
+            y += y_dir;
+        }
+    }
+    map
+}
+
+fn raster_scan_map(pic_size_units: usize, dir_flag: bool, map_units_in_group0: usize) -> Vec<u8> {
+    let upper_left = if dir_flag {
+        pic_size_units - map_units_in_group0
+    } else {
+        map_units_in_group0
+    };
+    let a = u8::from(dir_flag);
+    let b = 1 - a;
+    (0..pic_size_units)
+        .map(|i| if i < upper_left { a } else { b })
+        .collect()
+}
+
+fn wipe_map(
+    pic_width: usize,
+    pic_height: usize,
+    dir_flag: bool,
+    map_units_in_group0: usize,
+) -> Vec<u8> {
+    let pic_size_units = pic_width * pic_height;
+    let upper_left = if dir_flag {
+        pic_size_units - map_units_in_group0
+    } else {
+        map_units_in_group0
+    };
+    let a = u8::from(dir_flag);
+    let b = 1 - a;
+    let mut map = vec![0u8; pic_size_units];
+    let mut k = 0;
+    for j in 0..pic_width {
+        for i in 0..pic_height {
+            map[i * pic_width + j] = if k < upper_left { a } else { b };
+            k += 1;
+        }
+    }
+    map
+}
+
 fn interleave_cavlc_8x8(blocks: &mut [[i32; 16]]) {
     let level4x4: [[i32; 16]; 4] = core::array::from_fn(|i4x4| blocks[i4x4]);
     let level8x8 = blocks.as_flattened_mut();
@@ -1172,6 +1361,20 @@ pub(super) mod tests {
         levels[0][0] = 1;
         levels[1][1] = 1;
         assert_eq!(macroblock.levels, [levels, [[0; 16]; 16], [[0; 16]; 16]]);
+    }
+
+    #[test]
+    fn slice_group_maps_follow_clause_8_2_2() {
+        use super::{box_out_map, foreground_map, interleaved_map, raster_scan_map, wipe_map};
+        assert_eq!(interleaved_map(7, &[1, 0]), [0, 0, 1, 0, 0, 1, 0]);
+        assert_eq!(
+            foreground_map(3, 9, 1, &[(0, 4)]),
+            [0, 0, 1, 0, 0, 1, 1, 1, 1]
+        );
+        assert_eq!(box_out_map(3, 3, false, 4), [0, 0, 1, 0, 0, 1, 1, 1, 1]);
+        assert_eq!(raster_scan_map(5, false, 2), [0, 0, 1, 1, 1]);
+        assert_eq!(raster_scan_map(5, true, 2), [1, 1, 1, 0, 0]);
+        assert_eq!(wipe_map(3, 2, false, 3), [0, 0, 1, 0, 1, 1]);
     }
 
     #[test]
