@@ -4,7 +4,7 @@ use stel_core::gc::v12_0_cb_defs::{ADDR3_64KB_2D, ADDR3_LINEAR};
 use stel_core::iface::{Blocks, Engine, IndirectBuffer, Interface, MemType, Memory, Queue};
 use stel_vk::video::{self, Buffers, Layout, Session, h264 as card_h264};
 
-const SLOTS: usize = 17;
+const SLOTS: usize = card_h264::SLOTS as usize;
 const DECODE_NS: u64 = 1_000_000_000;
 /// A side, in 8-bit samples, of the block a 64 KiB 2d swizzle is made of.
 const BLOCK: u32 = 256;
@@ -60,11 +60,7 @@ fn takes(stream: &[u8]) -> Result<Option<(u32, u32)>, Error> {
         else {
             continue;
         };
-        if !matches!(sps.profile_idc, 66 | 77 | 100)
-            || sps.chroma_format_idc != 1
-            || sps.bit_depth_luma_minus8 + sps.bit_depth_chroma_minus8 != 0
-            || pps.slice_groups.is_some()
-        {
+        if !card_h264::Sps::from(sps).taken() || pps.slice_groups.is_some() {
             return Ok(None);
         }
         size.0 = size.0.max(sps.pic_width_in_mbs() * 16);
@@ -164,7 +160,7 @@ fn stream(
     );
     let piece = |bytes: u64| bytes.next_multiple_of(1 << 16);
     let context = piece(session.context_bytes().into());
-    let bitstream_bytes = piece(bytes.len() as u64 + 256);
+    let bitstream_bytes = piece(bytes.len() as u64 + video::BITSTREAM_BYTES_ALIGN);
     let outputs = context + (1 << 16) + bitstream_bytes;
     let refs = outputs + SLOTS as u64 * piece(layout.bytes().into());
     let total = refs + SLOTS as u64 * piece(dpb.bytes().into());
@@ -173,7 +169,9 @@ fn stream(
         .map_err(|e| format!("alloc: {e}"))?;
     let room = Room {
         message: mem.va + context,
-        package: mem.va + context + video::MESSAGE_BYTES.next_multiple_of(256) as u64,
+        package: mem.va
+            + context
+            + (video::MESSAGE_BYTES as u64).next_multiple_of(video::MESSAGE_ALIGN),
         bitstream: mem.va + context + (1 << 16),
         bitstream_bytes,
         outputs: mem.va + outputs,
@@ -337,7 +335,11 @@ fn finish(
     let Some(mut p) = pending else {
         return Ok(());
     };
-    p.slices.resize(p.slices.len().next_multiple_of(128), 0);
+    let padded = p
+        .slices
+        .len()
+        .next_multiple_of(video::BITSTREAM_BYTES_ALIGN as usize);
+    p.slices.resize(padded, 0);
     if p.slices.len() as u64 > room.bitstream_bytes {
         return Err("a picture larger than its room".into());
     }

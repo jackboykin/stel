@@ -5,6 +5,9 @@ use stel_codec::h264::{
 
 use super::{Buffers, Layout, Package, Session, put, vcn_defs as vcn};
 
+/// A picture and the sixteen it may refer to.
+pub const SLOTS: u32 = 17;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Sps {
     pub profile_idc: u8,
@@ -33,6 +36,14 @@ impl Sps {
             (self.pic_width_in_mbs_minus1 + 1) * 16,
             frame_height_in_mbs * 16,
         )
+    }
+
+    /// Whether the block is given such a sequence: of a profile it is asked
+    /// for here, in 4:2:0 of 8 bits.
+    pub fn taken(&self) -> bool {
+        profile(self.profile_idc.into()).is_some()
+            && self.chroma_format_idc == 1
+            && self.bit_depth_luma_minus8 + self.bit_depth_chroma_minus8 == 0
     }
 }
 
@@ -151,11 +162,13 @@ pub struct Picture<'a> {
     pub refs: &'a [Reference],
 }
 
-fn profile(profile_idc: u8) -> u32 {
+/// The block's name for a profile, of those it is asked for here.
+pub fn profile(profile_idc: u32) -> Option<u32> {
     match profile_idc {
-        77 => vcn::RDECODE_H264_PROFILE_MAIN,
-        100 => vcn::RDECODE_H264_PROFILE_HIGH,
-        _ => vcn::RDECODE_H264_PROFILE_BASELINE,
+        66 => Some(vcn::RDECODE_H264_PROFILE_BASELINE),
+        77 => Some(vcn::RDECODE_H264_PROFILE_MAIN),
+        100 => Some(vcn::RDECODE_H264_PROFILE_HIGH),
+        _ => None,
     }
 }
 
@@ -204,7 +217,10 @@ pub fn decode(
         | u32::from(pps.bottom_field_pic_order_in_frame_present_flag) << 7
         | u32::from(pps.entropy_coding_mode_flag) << 8;
     for (field, value) in [
-        (vcn::AVC_PROFILE, profile(sps.profile_idc)),
+        (
+            vcn::AVC_PROFILE,
+            profile(sps.profile_idc.into()).unwrap_or(vcn::RDECODE_H264_PROFILE_BASELINE),
+        ),
         (vcn::AVC_LEVEL, sps.level_idc.into()),
         (
             vcn::AVC_SPS_INFO_FLAGS,

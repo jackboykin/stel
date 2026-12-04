@@ -8,8 +8,7 @@ use super::video::h264::{self as card, Pps, Reference, Scaling, Sps};
 use super::video::{self, Buffers, Layout, Package, Session};
 use super::vk_defs::{
     STD_VIDEO_H264_LEVEL_IDC_5_2, STD_VIDEO_H264_POC_TYPE_0, STD_VIDEO_H264_POC_TYPE_1,
-    STD_VIDEO_H264_PROFILE_IDC_BASELINE, STD_VIDEO_H264_PROFILE_IDC_HIGH,
-    STD_VIDEO_H264_PROFILE_IDC_MAIN, StdVideoDecodeH264PictureInfo,
+    STD_VIDEO_H264_PROFILE_IDC_BASELINE, StdVideoDecodeH264PictureInfo,
     StdVideoDecodeH264ReferenceInfo, StdVideoH264PictureParameterSet, StdVideoH264ScalingLists,
     StdVideoH264SequenceParameterSet, VK_ERROR_VIDEO_PICTURE_LAYOUT_NOT_SUPPORTED_KHR,
     VK_ERROR_VIDEO_PROFILE_CODEC_NOT_SUPPORTED_KHR,
@@ -43,14 +42,10 @@ pub(crate) fn profile(
         return Err(VK_ERROR_VIDEO_PROFILE_FORMAT_NOT_SUPPORTED_KHR);
     }
     let h264 = h264.ok_or(VK_ERROR_VIDEO_PROFILE_CODEC_NOT_SUPPORTED_KHR)?;
-    let baseline = h264.stdProfileIdc == STD_VIDEO_H264_PROFILE_IDC_BASELINE;
-    let main_or_high = matches!(
-        h264.stdProfileIdc,
-        STD_VIDEO_H264_PROFILE_IDC_MAIN | STD_VIDEO_H264_PROFILE_IDC_HIGH
-    );
-    if !baseline && !main_or_high {
+    if card::profile(h264.stdProfileIdc as u32).is_none() {
         return Err(VK_ERROR_VIDEO_PROFILE_CODEC_NOT_SUPPORTED_KHR);
     }
+    let baseline = h264.stdProfileIdc == STD_VIDEO_H264_PROFILE_IDC_BASELINE;
     match h264.pictureLayout {
         VK_VIDEO_DECODE_H264_PICTURE_LAYOUT_PROGRESSIVE_KHR => Ok(()),
         VK_VIDEO_DECODE_H264_PICTURE_LAYOUT_INTERLACED_INTERLEAVED_LINES_BIT_KHR if !baseline => {
@@ -60,11 +55,11 @@ pub(crate) fn profile(
     }
 }
 
-pub(crate) const BITSTREAM_OFFSET_ALIGN: u64 = 256;
-pub(crate) const BITSTREAM_SIZE_ALIGN: u64 = 128;
+pub(crate) const BITSTREAM_OFFSET_ALIGN: u64 = video::BITSTREAM_ALIGN;
+pub(crate) const BITSTREAM_SIZE_ALIGN: u64 = video::BITSTREAM_BYTES_ALIGN;
 
-pub(crate) const MAX_DPB_SLOTS: u32 = 17;
-pub(crate) const MAX_ACTIVE_REFERENCES: u32 = 16;
+pub(crate) const MAX_DPB_SLOTS: u32 = card::SLOTS;
+pub(crate) const MAX_ACTIVE_REFERENCES: u32 = card::SLOTS - 1;
 
 pub(crate) const MIN_EXTENT: VkExtent2D = VkExtent2D {
     width: 64,

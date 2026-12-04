@@ -77,11 +77,15 @@ const fn pairs(chroma: &Plane) -> u32 {
 
 pub const MESSAGE_BYTES: usize = SCALING_AT + vcn::AVC_ITS_BYTES;
 pub const MESSAGE_ALIGN: u64 = 256;
+/// What a picture's slices start at a multiple of in their buffer, and what
+/// their length is a multiple of.
+pub const BITSTREAM_ALIGN: u64 = 256;
+pub const BITSTREAM_BYTES_ALIGN: u64 = 128;
 
 const DECODE_AT: usize = vcn::HEADER_BYTES + 2 * vcn::INDEX_BYTES;
 const DYNAMIC_AT: usize = DECODE_AT + vcn::DECODE_BYTES;
 const CODEC_AT: usize = DYNAMIC_AT + vcn::DYNAMIC_BYTES;
-const SCALING_AT: usize = (CODEC_AT + vcn::AVC_BYTES).next_multiple_of(256);
+const SCALING_AT: usize = (CODEC_AT + vcn::AVC_BYTES).next_multiple_of(MESSAGE_ALIGN as usize);
 
 const ENGINE_BYTES: usize = vcn::RADEON_VCN_ENGINE_INFO_SIZE as usize;
 pub const PACKAGE_WORDS: usize =
