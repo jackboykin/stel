@@ -1,41 +1,35 @@
-//! `--decode`: H.264 streams decoded by the card's video block, every
-//! picture it gives compared with the one the codec crate decodes on the cpu.
-//!
-//! The codec crate's syntax feeds the block: each picture's slices behind
-//! start codes, its parameter sets, its numbers and its references by slot.
-//! A stream the block cannot take (a profile other than Constrained
-//! Baseline, Main and High, more than 8 bits, not 4:2:0, slice groups, data
-//! partitions) is passed over. The pictures given out are linear, for the
-//! cpu to read; the references are in their own layout, 64 KiB 2d unless
-//! `--refs-swizzle` names another.
-
 use stel_codec::h264::{self, Marking, PicOrderCntType, Pictures, Stored};
 use stel_codec::{Error, Picture, Plane};
-use stel_core::iface::{Blocks, Engine, IndirectBuffer, Interface, Local, MemType, Memory, Queue};
-use stel_vfio::vfio::VfioPlatform;
+use stel_core::iface::{Blocks, Engine, IndirectBuffer, Interface, MemType, Memory, Queue};
 use stel_vk::video::{self, Buffers, Layout, Session, h264 as card_h264};
 
-use crate::{read_memory, write_memory};
-
 const SLOTS: usize = 17;
-/// What a decode may take before the block is taken to hang.
 const DECODE_NS: u64 = 1_000_000_000;
 
-/// Decodes each named stream, and fails unless every picture is right.
-pub(crate) fn streams(
-    card: &mut Local<VfioPlatform>,
-    streams: &[(String, Vec<u8>)],
+#[derive(Clone, Copy)]
+pub struct Copies {
+    pub write: fn(&Memory, usize, &[u8]),
+    pub read: fn(&Memory, usize, &mut [u8]),
+}
+
+pub fn streams(
+    card: &mut dyn Interface,
+    copies: Copies,
+    streams: impl IntoIterator<Item = (String, Result<Vec<u8>, String>)>,
     refs_swizzle: u32,
 ) -> Result<(), String> {
     let queue = card
         .create_queue(Engine::Video)
         .map_err(|e| format!("video queue: {e}"))?;
-    let mut wrong = 0;
-    for (n, (name, bytes)) in streams.iter().enumerate() {
-        match stream(card, &queue, bytes, 0x5354_0000 + n as u32, refs_swizzle) {
-            Ok(Some((right, pictures))) => {
-                wrong += usize::from(right != pictures);
-                println!("{name}: {right} of {pictures} pictures right");
+    let (mut taken, mut pictures, mut wrong) = (0, 0, 0);
+    for (n, (name, bytes)) in streams.into_iter().enumerate() {
+        let handle = 0x5354_0000 + n as u32;
+        let decoded = bytes.and_then(|b| stream(card, copies, &queue, &b, handle, refs_swizzle));
+        match decoded {
+            Ok(Some((right, of))) => {
+                (taken, pictures) = (taken + 1, pictures + of);
+                wrong += usize::from(right != of);
+                println!("{name}: {right} of {of} pictures right");
             }
             Ok(None) => println!("{name}: passed over"),
             Err(e) => {
@@ -49,13 +43,13 @@ pub(crate) fn streams(
     }
     card.destroy_queue(queue)
         .map_err(|e| format!("queue's end: {e}"))?;
+    println!("{taken} streams decoded, {pictures} pictures; {wrong} streams wrong");
     match wrong {
         0 => Ok(()),
         _ => Err(format!("{wrong} streams wrong")),
     }
 }
 
-/// Whether the block can take the stream, and the largest coded frame it has.
 fn takes(stream: &[u8]) -> Result<Option<(u32, u32)>, Error> {
     let mut pictures = Pictures::new();
     let mut size = (0, 0);
@@ -84,17 +78,15 @@ fn takes(stream: &[u8]) -> Result<Option<(u32, u32)>, Error> {
     Ok(Some(size))
 }
 
-/// Where everything of a stream's decode lies in one piece of memory.
 struct Room {
     mem: Memory,
+    copies: Copies,
     message: u64,
     package: u64,
     bitstream: u64,
     bitstream_bytes: u64,
-    /// The pictures given out, a slot's each, linear.
     outputs: u64,
     layout: Layout,
-    /// The references, a slot's each, and their layout.
     refs: u64,
     dpb: Layout,
 }
@@ -109,17 +101,16 @@ impl Room {
     }
 
     fn write(&self, va: u64, bytes: &[u8]) {
-        write_memory(&self.mem, (va - self.mem.va) as usize, bytes);
+        (self.copies.write)(&self.mem, (va - self.mem.va) as usize, bytes);
     }
 
     fn read(&self, va: u64, bytes: usize) -> Vec<u8> {
         let mut out = vec![0; bytes];
-        read_memory(&self.mem, (va - self.mem.va) as usize, &mut out);
+        (self.copies.read)(&self.mem, (va - self.mem.va) as usize, &mut out);
         out
     }
 }
 
-/// A picture whose slices are being gathered.
 struct Pending {
     sps: card_h264::Sps,
     pps: card_h264::Pps,
@@ -133,7 +124,8 @@ struct Pending {
 }
 
 fn stream(
-    card: &mut Local<VfioPlatform>,
+    card: &mut dyn Interface,
+    copies: Copies,
     queue: &Queue,
     bytes: &[u8],
     handle: u32,
@@ -153,8 +145,7 @@ fn stream(
         rows: height.next_multiple_of(64),
         swizzle: 0,
     };
-    // A 2d swizzle's block is 16, 64 or 256 rows of 8-bit samples, and its
-    // chroma's (16-bit pairs) twice as many bytes wide.
+    // Rows of a 2d swizzle's block of 8-bit samples.
     let side = [64, 16, 64, 256][refs_swizzle as usize & 3];
     let dpb = Layout {
         pitch: width.next_multiple_of(2 * side).max(layout.pitch),
@@ -180,6 +171,7 @@ fn stream(
         refs: mem.va + refs,
         dpb,
         mem,
+        copies,
     };
     let result = decode_stream(card, queue, &room, &session, bytes);
     card.free(room.mem).map_err(|e| format!("free: {e}"))?;
@@ -187,7 +179,7 @@ fn stream(
 }
 
 fn decode_stream(
-    card: &mut Local<VfioPlatform>,
+    card: &mut dyn Interface,
     queue: &Queue,
     room: &Room,
     session: &Session,
@@ -283,8 +275,6 @@ fn decode_stream(
     Ok((right, compared))
 }
 
-/// What the block is told of the picture `slice` begins: its sets, its
-/// numbers, and every picture marked for reference as it begins.
 fn begin(pictures: &Pictures, slice: &h264::Slice) -> Result<Pending, String> {
     let (sps, pps) = match (pictures.seq_parameter_set(), pictures.pic_parameter_set()) {
         (Some(sps), Some(pps)) => (sps, pps),
@@ -377,9 +367,8 @@ fn begin(pictures: &Pictures, slice: &h264::Slice) -> Result<Pending, String> {
     })
 }
 
-/// Decodes a gathered picture into its slot, and waits for it.
 fn finish(
-    card: &mut Local<VfioPlatform>,
+    card: &mut dyn Interface,
     queue: &Queue,
     room: &Room,
     session: &Session,
@@ -416,7 +405,7 @@ fn finish(
 }
 
 fn submit(
-    card: &mut Local<VfioPlatform>,
+    card: &mut dyn Interface,
     queue: &Queue,
     room: &Room,
     message: &[u8],
@@ -440,8 +429,6 @@ fn submit(
     }
 }
 
-/// The picture in `stored`'s slot as the cpu decoder gives it: cropped,
-/// and only the rows of the fields that leave.
 fn read_picture(room: &Room, sps: &h264::SeqParameterSet, stored: Stored) -> Picture {
     let l = room.layout;
     let nv12 = room.read(room.output(stored.slot), l.bytes() as usize);

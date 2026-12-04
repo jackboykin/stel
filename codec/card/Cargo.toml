@@ -1,0 +1,13 @@
+[package]
+name = "stel-codec-card"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+stel-codec = { path = ".." }
+stel-core = { path = "../../core" }
+stel-vk = { path = "../../vk" }
+
+[lints]
+workspace = true

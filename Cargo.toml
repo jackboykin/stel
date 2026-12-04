@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "codec",
+    "codec/card",
     "codec/judge",
     "compiler",
     "conform",

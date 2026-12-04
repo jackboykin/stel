@@ -7,6 +7,15 @@ name = "stel-codec"
 version = "0.1.0"
 
 [[package]]
+name = "stel-codec-card"
+version = "0.1.0"
+dependencies = [
+ "stel-codec",
+ "stel-core",
+ "stel-vk",
+]
+
+[[package]]
 name = "stel-codec-judge"
 version = "0.1.0"
 dependencies = [
@@ -78,7 +87,7 @@ dependencies = [
 name = "stel-vfio"
 version = "0.1.0"
 dependencies = [
- "stel-codec",
+ "stel-codec-card",
  "stel-core",
  "stel-vk",
 ]

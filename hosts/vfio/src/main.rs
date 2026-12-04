@@ -15,8 +15,6 @@ use stel_core::props::ConnectorKind;
 use stel_vfio::HOT_LIMIT_C;
 use stel_vfio::vfio::VfioPlatform;
 
-mod decode;
-
 const DEFAULT_PCI: &str = "0000:03:00.0";
 const DEFAULT_GROUP: u32 = 14;
 const DEFAULT_FW_DIR: &str = "/run/current-system/firmware/amdgpu";
@@ -201,7 +199,7 @@ fn run(args: Args) -> Result<(), String> {
         .map(|path| {
             let name = path.file_stem().unwrap_or_default().to_string_lossy();
             let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()));
-            Ok((name.into_owned(), bytes?))
+            Ok((name.into_owned(), Ok(bytes?)))
         })
         .collect::<Result<Vec<_>, String>>();
     let platform = VfioPlatform::open(args.group, &args.pci, args.fw_dir, args.verbose)
@@ -277,7 +275,13 @@ fn run(args: Args) -> Result<(), String> {
             .and_then(|_| run_alloc_checks(&mut card))
             .and_then(|_| run_video_check(&mut card))
     } else {
-        streams.and_then(|streams| decode::streams(&mut card, &streams, args.refs_swizzle))
+        let copies = stel_codec_card::Copies {
+            write: write_memory,
+            read: read_memory,
+        };
+        streams.and_then(|streams| {
+            stel_codec_card::streams(card.as_mut(), copies, streams, args.refs_swizzle)
+        })
     };
     let shutdown_res = card
         .close()
