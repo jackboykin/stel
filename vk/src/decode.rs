@@ -445,7 +445,7 @@ mod tests {
 
     fn info(seq: &SeqParameterSet, pic: &PicParameterSet) -> StdVideoDecodeH264PictureInfo {
         StdVideoDecodeH264PictureInfo {
-            flags: StdVideoDecodeH264PictureInfoFlags { bits0: 0 },
+            flags: StdVideoDecodeH264PictureInfoFlags::default(),
             seq_parameter_set_id: seq.seq_parameter_set_id,
             pic_parameter_set_id: pic.pic_parameter_set_id,
             reserved1: 0,
@@ -457,14 +457,12 @@ mod tests {
     }
 
     fn reference(
-        flags: [bool; 4],
+        flags: StdVideoDecodeH264ReferenceInfoFlags,
         frame_num: u16,
         order_cnt: [i32; 2],
     ) -> StdVideoDecodeH264ReferenceInfo {
         StdVideoDecodeH264ReferenceInfo {
-            flags: StdVideoDecodeH264ReferenceInfoFlags {
-                bits0: std_h264::bits(&flags),
-            },
+            flags,
             FrameNum: frame_num,
             reserved: 0,
             PicOrderCnt: order_cnt,
@@ -556,26 +554,27 @@ mod tests {
             },
             swizzle: ADDR3_LINEAR,
         };
+        let frame = StdVideoDecodeH264ReferenceInfoFlags::default();
         let slots = [
             Slot {
                 index: 4,
                 picture: slot_picture(4, dpb),
-                info: reference([false, false, false, false], 3, [12, 13]),
+                info: reference(frame, 3, [12, 13]),
             },
             Slot {
                 index: 1,
                 picture: slot_picture(1, dpb),
-                info: reference([false, false, true, false], 0, [2, 3]),
+                info: reference(frame.with_used_for_long_term_reference(true), 0, [2, 3]),
             },
             Slot {
                 index: 2,
                 picture: slot_picture(2, dpb),
-                info: reference([false, true, false, false], 4, [16, 17]),
+                info: reference(frame.with_bottom_field_flag(true), 4, [16, 17]),
             },
             Slot {
                 index: 2,
                 picture: slot_picture(2, dpb),
-                info: reference([true, false, false, false], 4, [16, 17]),
+                info: reference(frame.with_top_field_flag(true), 4, [16, 17]),
             },
         ];
         let refs = [

@@ -7,8 +7,9 @@ the hand-kept list of names in manifest.json, and every format as vk.xml's
 Every struct and union also gets compile-time checks of its size and of each
 field's offset, taken from a C probe compiled against the same pin's
 vulkan_core.h, so a wrong mapping cannot build. A run of C bitfields becomes
-the 32-bit words that hold it, each bitfield read by a method of its name;
-the size check covers them.
+the 32-bit words that hold it, each bitfield read by a method of its name and
+set by that name after `with_`; the size check covers them. A struct of
+nothing else starts from `default()`, with none set.
 """
 
 from __future__ import annotations
@@ -219,6 +220,7 @@ def emit_type(reg: Registry, name: str, out: list[str], probes: list[str]) -> No
     elif cat in ("struct", "union"):
         kw = "struct" if cat == "struct" else "union"
         out.append("#[repr(C)]")
+        derive = len(out)
         out.append("#[derive(Clone, Copy)]")
         out.append(f"pub {kw} {name} {{")
         fields = []
@@ -244,17 +246,25 @@ def emit_type(reg: Registry, name: str, out: list[str], probes: list[str]) -> No
             used += width
         out.append("}")
         if words:
+            if not fields:
+                out[derive] = "#[derive(Clone, Copy, Default)]"
             out.append("")
             out.append(f"impl {name} {{")
             for k, word in enumerate(words):
                 for field, at, width in word:
-                    shifted = f"self.bits{k}" + (f" >> {at}" if at else "")
+                    bits, mask = f"self.bits{k}", (1 << width) - 1
+                    shifted = bits + (f" >> {at}" if at else "")
+                    ty, read, value = ("u32", f"& {mask}", f"(value & {mask})")
                     if width == 1:
-                        out.append(f"    pub const fn {field}(&self) -> bool {{")
-                        out.append(f"        {shifted} & 1 != 0")
-                    else:
-                        out.append(f"    pub const fn {field}(&self) -> u32 {{")
-                        out.append(f"        {shifted} & {(1 << width) - 1}")
+                        ty, read, value = ("bool", "& 1 != 0", "(value as u32)")
+                    shl = f" << {at}" if at else ""
+                    hole = f"({mask}{shl})" if at else str(mask)
+                    out.append(f"    pub const fn {field}(&self) -> {ty} {{")
+                    out.append(f"        {shifted} {read}")
+                    out.append("    }")
+                    out.append(f"    pub const fn with_{field}(mut self, value: {ty}) -> Self {{")
+                    out.append(f"        {bits} = {bits} & !{hole} | {value}{shl};")
+                    out.append("        self")
                     out.append("    }")
             out.append("}")
         probes.append(f'    printf("SIZE {name} %zu\\n", sizeof({name}));')

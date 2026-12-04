@@ -1,5 +1,5 @@
 use stel_codec::h264::{self, CodedPicture, Other};
-use stel_codec_std::h264::{self as std_h264, bits};
+use stel_codec_std::h264 as std_h264;
 use stel_vk_defs::{
     StdVideoDecodeH264PictureInfo, StdVideoDecodeH264PictureInfoFlags,
     StdVideoDecodeH264ReferenceInfo, StdVideoDecodeH264ReferenceInfoFlags,
@@ -64,9 +64,11 @@ fn reference(
         f => f,
     };
     StdVideoDecodeH264ReferenceInfo {
-        flags: StdVideoDecodeH264ReferenceInfoFlags {
-            bits0: bits(&[top, bottom, long_term, non_existing]),
-        },
+        flags: StdVideoDecodeH264ReferenceInfoFlags::default()
+            .with_top_field_flag(top)
+            .with_bottom_field_flag(bottom)
+            .with_used_for_long_term_reference(long_term)
+            .with_is_non_existing(non_existing),
         FrameNum: frame_num as u16,
         reserved: 0,
         PicOrderCnt: order_cnt,
@@ -80,15 +82,11 @@ impl Other for Video<'_> {
         let h = &p.slice.header;
         let field = h.bottom_field_flag;
         let info = StdVideoDecodeH264PictureInfo {
-            flags: StdVideoDecodeH264PictureInfoFlags {
-                bits0: bits(&[
-                    field.is_some(),
-                    false,
-                    h.idr_pic_id.is_some(),
-                    field == Some(true),
-                    p.reference,
-                ]),
-            },
+            flags: StdVideoDecodeH264PictureInfoFlags::default()
+                .with_field_pic_flag(field.is_some())
+                .with_IdrPicFlag(h.idr_pic_id.is_some())
+                .with_bottom_field_flag(field == Some(true))
+                .with_is_reference(p.reference),
             seq_parameter_set_id: p.sps.seq_parameter_set_id,
             pic_parameter_set_id: p.pps.pic_parameter_set_id,
             reserved1: 0,

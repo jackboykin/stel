@@ -3454,7 +3454,7 @@ pub struct VkVideoDecodeH264CapabilitiesKHR {
     pub fieldOffsetGranularity: VkOffset2D,
 }
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct StdVideoH264SpsFlags {
     pub bits0: u32,
 }
@@ -3463,50 +3463,114 @@ impl StdVideoH264SpsFlags {
     pub const fn constraint_set0_flag(&self) -> bool {
         self.bits0 & 1 != 0
     }
+    pub const fn with_constraint_set0_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !1 | (value as u32);
+        self
+    }
     pub const fn constraint_set1_flag(&self) -> bool {
         self.bits0 >> 1 & 1 != 0
+    }
+    pub const fn with_constraint_set1_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 1) | (value as u32) << 1;
+        self
     }
     pub const fn constraint_set2_flag(&self) -> bool {
         self.bits0 >> 2 & 1 != 0
     }
+    pub const fn with_constraint_set2_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 2) | (value as u32) << 2;
+        self
+    }
     pub const fn constraint_set3_flag(&self) -> bool {
         self.bits0 >> 3 & 1 != 0
+    }
+    pub const fn with_constraint_set3_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 3) | (value as u32) << 3;
+        self
     }
     pub const fn constraint_set4_flag(&self) -> bool {
         self.bits0 >> 4 & 1 != 0
     }
+    pub const fn with_constraint_set4_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 4) | (value as u32) << 4;
+        self
+    }
     pub const fn constraint_set5_flag(&self) -> bool {
         self.bits0 >> 5 & 1 != 0
+    }
+    pub const fn with_constraint_set5_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 5) | (value as u32) << 5;
+        self
     }
     pub const fn direct_8x8_inference_flag(&self) -> bool {
         self.bits0 >> 6 & 1 != 0
     }
+    pub const fn with_direct_8x8_inference_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 6) | (value as u32) << 6;
+        self
+    }
     pub const fn mb_adaptive_frame_field_flag(&self) -> bool {
         self.bits0 >> 7 & 1 != 0
+    }
+    pub const fn with_mb_adaptive_frame_field_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 7) | (value as u32) << 7;
+        self
     }
     pub const fn frame_mbs_only_flag(&self) -> bool {
         self.bits0 >> 8 & 1 != 0
     }
+    pub const fn with_frame_mbs_only_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 8) | (value as u32) << 8;
+        self
+    }
     pub const fn delta_pic_order_always_zero_flag(&self) -> bool {
         self.bits0 >> 9 & 1 != 0
+    }
+    pub const fn with_delta_pic_order_always_zero_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 9) | (value as u32) << 9;
+        self
     }
     pub const fn separate_colour_plane_flag(&self) -> bool {
         self.bits0 >> 10 & 1 != 0
     }
+    pub const fn with_separate_colour_plane_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 10) | (value as u32) << 10;
+        self
+    }
     pub const fn gaps_in_frame_num_value_allowed_flag(&self) -> bool {
         self.bits0 >> 11 & 1 != 0
+    }
+    pub const fn with_gaps_in_frame_num_value_allowed_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 11) | (value as u32) << 11;
+        self
     }
     pub const fn qpprime_y_zero_transform_bypass_flag(&self) -> bool {
         self.bits0 >> 12 & 1 != 0
     }
+    pub const fn with_qpprime_y_zero_transform_bypass_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 12) | (value as u32) << 12;
+        self
+    }
     pub const fn frame_cropping_flag(&self) -> bool {
         self.bits0 >> 13 & 1 != 0
+    }
+    pub const fn with_frame_cropping_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 13) | (value as u32) << 13;
+        self
     }
     pub const fn seq_scaling_matrix_present_flag(&self) -> bool {
         self.bits0 >> 14 & 1 != 0
     }
+    pub const fn with_seq_scaling_matrix_present_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 14) | (value as u32) << 14;
+        self
+    }
     pub const fn vui_parameters_present_flag(&self) -> bool {
         self.bits0 >> 15 & 1 != 0
+    }
+    pub const fn with_vui_parameters_present_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 15) | (value as u32) << 15;
+        self
     }
 }
 pub type StdVideoH264ChromaFormatIdc = i32;
@@ -3520,7 +3584,7 @@ pub struct StdVideoH264ScalingLists {
     pub ScalingList8x8: [[u8; STD_VIDEO_H264_SCALING_LIST_8X8_NUM_ELEMENTS as usize]; STD_VIDEO_H264_SCALING_LIST_8X8_NUM_LISTS as usize],
 }
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct StdVideoH264SpsVuiFlags {
     pub bits0: u32,
 }
@@ -3529,38 +3593,86 @@ impl StdVideoH264SpsVuiFlags {
     pub const fn aspect_ratio_info_present_flag(&self) -> bool {
         self.bits0 & 1 != 0
     }
+    pub const fn with_aspect_ratio_info_present_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !1 | (value as u32);
+        self
+    }
     pub const fn overscan_info_present_flag(&self) -> bool {
         self.bits0 >> 1 & 1 != 0
+    }
+    pub const fn with_overscan_info_present_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 1) | (value as u32) << 1;
+        self
     }
     pub const fn overscan_appropriate_flag(&self) -> bool {
         self.bits0 >> 2 & 1 != 0
     }
+    pub const fn with_overscan_appropriate_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 2) | (value as u32) << 2;
+        self
+    }
     pub const fn video_signal_type_present_flag(&self) -> bool {
         self.bits0 >> 3 & 1 != 0
+    }
+    pub const fn with_video_signal_type_present_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 3) | (value as u32) << 3;
+        self
     }
     pub const fn video_full_range_flag(&self) -> bool {
         self.bits0 >> 4 & 1 != 0
     }
+    pub const fn with_video_full_range_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 4) | (value as u32) << 4;
+        self
+    }
     pub const fn color_description_present_flag(&self) -> bool {
         self.bits0 >> 5 & 1 != 0
+    }
+    pub const fn with_color_description_present_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 5) | (value as u32) << 5;
+        self
     }
     pub const fn chroma_loc_info_present_flag(&self) -> bool {
         self.bits0 >> 6 & 1 != 0
     }
+    pub const fn with_chroma_loc_info_present_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 6) | (value as u32) << 6;
+        self
+    }
     pub const fn timing_info_present_flag(&self) -> bool {
         self.bits0 >> 7 & 1 != 0
+    }
+    pub const fn with_timing_info_present_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 7) | (value as u32) << 7;
+        self
     }
     pub const fn fixed_frame_rate_flag(&self) -> bool {
         self.bits0 >> 8 & 1 != 0
     }
+    pub const fn with_fixed_frame_rate_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 8) | (value as u32) << 8;
+        self
+    }
     pub const fn bitstream_restriction_flag(&self) -> bool {
         self.bits0 >> 9 & 1 != 0
+    }
+    pub const fn with_bitstream_restriction_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 9) | (value as u32) << 9;
+        self
     }
     pub const fn nal_hrd_parameters_present_flag(&self) -> bool {
         self.bits0 >> 10 & 1 != 0
     }
+    pub const fn with_nal_hrd_parameters_present_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 10) | (value as u32) << 10;
+        self
+    }
     pub const fn vcl_hrd_parameters_present_flag(&self) -> bool {
         self.bits0 >> 11 & 1 != 0
+    }
+    pub const fn with_vcl_hrd_parameters_present_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 11) | (value as u32) << 11;
+        self
     }
 }
 pub type StdVideoH264AspectRatioIdc = i32;
@@ -3629,7 +3741,7 @@ pub struct StdVideoH264SequenceParameterSet {
     pub pSequenceParameterSetVui: *const StdVideoH264SequenceParameterSetVui,
 }
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct StdVideoH264PpsFlags {
     pub bits0: u32,
 }
@@ -3638,26 +3750,58 @@ impl StdVideoH264PpsFlags {
     pub const fn transform_8x8_mode_flag(&self) -> bool {
         self.bits0 & 1 != 0
     }
+    pub const fn with_transform_8x8_mode_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !1 | (value as u32);
+        self
+    }
     pub const fn redundant_pic_cnt_present_flag(&self) -> bool {
         self.bits0 >> 1 & 1 != 0
+    }
+    pub const fn with_redundant_pic_cnt_present_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 1) | (value as u32) << 1;
+        self
     }
     pub const fn constrained_intra_pred_flag(&self) -> bool {
         self.bits0 >> 2 & 1 != 0
     }
+    pub const fn with_constrained_intra_pred_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 2) | (value as u32) << 2;
+        self
+    }
     pub const fn deblocking_filter_control_present_flag(&self) -> bool {
         self.bits0 >> 3 & 1 != 0
+    }
+    pub const fn with_deblocking_filter_control_present_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 3) | (value as u32) << 3;
+        self
     }
     pub const fn weighted_pred_flag(&self) -> bool {
         self.bits0 >> 4 & 1 != 0
     }
+    pub const fn with_weighted_pred_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 4) | (value as u32) << 4;
+        self
+    }
     pub const fn bottom_field_pic_order_in_frame_present_flag(&self) -> bool {
         self.bits0 >> 5 & 1 != 0
+    }
+    pub const fn with_bottom_field_pic_order_in_frame_present_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 5) | (value as u32) << 5;
+        self
     }
     pub const fn entropy_coding_mode_flag(&self) -> bool {
         self.bits0 >> 6 & 1 != 0
     }
+    pub const fn with_entropy_coding_mode_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 6) | (value as u32) << 6;
+        self
+    }
     pub const fn pic_scaling_matrix_present_flag(&self) -> bool {
         self.bits0 >> 7 & 1 != 0
+    }
+    pub const fn with_pic_scaling_matrix_present_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 7) | (value as u32) << 7;
+        self
     }
 }
 pub type StdVideoH264WeightedBipredIdc = i32;
@@ -3696,7 +3840,7 @@ pub struct VkVideoDecodeH264SessionParametersCreateInfoKHR {
     pub pParametersAddInfo: *const VkVideoDecodeH264SessionParametersAddInfoKHR,
 }
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct StdVideoDecodeH264PictureInfoFlags {
     pub bits0: u32,
 }
@@ -3705,20 +3849,44 @@ impl StdVideoDecodeH264PictureInfoFlags {
     pub const fn field_pic_flag(&self) -> bool {
         self.bits0 & 1 != 0
     }
+    pub const fn with_field_pic_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !1 | (value as u32);
+        self
+    }
     pub const fn is_intra(&self) -> bool {
         self.bits0 >> 1 & 1 != 0
+    }
+    pub const fn with_is_intra(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 1) | (value as u32) << 1;
+        self
     }
     pub const fn IdrPicFlag(&self) -> bool {
         self.bits0 >> 2 & 1 != 0
     }
+    pub const fn with_IdrPicFlag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 2) | (value as u32) << 2;
+        self
+    }
     pub const fn bottom_field_flag(&self) -> bool {
         self.bits0 >> 3 & 1 != 0
+    }
+    pub const fn with_bottom_field_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 3) | (value as u32) << 3;
+        self
     }
     pub const fn is_reference(&self) -> bool {
         self.bits0 >> 4 & 1 != 0
     }
+    pub const fn with_is_reference(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 4) | (value as u32) << 4;
+        self
+    }
     pub const fn complementary_field_pair(&self) -> bool {
         self.bits0 >> 5 & 1 != 0
+    }
+    pub const fn with_complementary_field_pair(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 5) | (value as u32) << 5;
+        self
     }
 }
 #[repr(C)]
@@ -3743,7 +3911,7 @@ pub struct VkVideoDecodeH264PictureInfoKHR {
     pub pSliceOffsets: *const u32,
 }
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct StdVideoDecodeH264ReferenceInfoFlags {
     pub bits0: u32,
 }
@@ -3752,14 +3920,30 @@ impl StdVideoDecodeH264ReferenceInfoFlags {
     pub const fn top_field_flag(&self) -> bool {
         self.bits0 & 1 != 0
     }
+    pub const fn with_top_field_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !1 | (value as u32);
+        self
+    }
     pub const fn bottom_field_flag(&self) -> bool {
         self.bits0 >> 1 & 1 != 0
+    }
+    pub const fn with_bottom_field_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 1) | (value as u32) << 1;
+        self
     }
     pub const fn used_for_long_term_reference(&self) -> bool {
         self.bits0 >> 2 & 1 != 0
     }
+    pub const fn with_used_for_long_term_reference(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 2) | (value as u32) << 2;
+        self
+    }
     pub const fn is_non_existing(&self) -> bool {
         self.bits0 >> 3 & 1 != 0
+    }
+    pub const fn with_is_non_existing(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 3) | (value as u32) << 3;
+        self
     }
 }
 #[repr(C)]

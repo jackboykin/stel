@@ -23,14 +23,6 @@ pub fn level_idc(level: StdVideoH264LevelIdc) -> Option<u8> {
     LEVELS.get(usize::try_from(level).ok()?).copied()
 }
 
-/// A word whose bit `n` is `flags[n]`.
-pub fn bits(flags: &[bool]) -> u32 {
-    flags
-        .iter()
-        .enumerate()
-        .fold(0, |b, (n, &on)| b | u32::from(on) << n)
-}
-
 pub fn lists(m: &ScalingMatrix) -> StdVideoH264ScalingLists {
     fn put<const N: usize>(
         (present, default): (&mut u16, &mut u16),
@@ -112,24 +104,24 @@ pub fn sps(s: &SeqParameterSet) -> Option<StdVideoH264SequenceParameterSet> {
         PicOrderCntType::Type2 => (2, 0, false, 0, 0, &[][..]),
     };
     let crop = s.frame_cropping;
-    let flags = [
-        (6, s.direct_8x8_inference_flag),
-        (7, s.mb_adaptive_frame_field_flag),
-        (8, s.frame_mbs_only_flag),
-        (9, always_zero),
-        (10, s.separate_colour_plane_flag),
-        (11, s.gaps_in_frame_num_value_allowed_flag),
-        (12, s.qpprime_y_zero_transform_bypass_flag),
-        (13, crop.is_some()),
-        (14, s.seq_scaling_matrix.is_some()),
-    ];
-    let constraints = bits(&s.constraint_set_flags);
+    let [set0, set1, set2, set3, set4, set5] = s.constraint_set_flags;
     Some(StdVideoH264SequenceParameterSet {
-        flags: StdVideoH264SpsFlags {
-            bits0: flags
-                .iter()
-                .fold(constraints, |b, &(n, on)| b | u32::from(on) << n),
-        },
+        flags: StdVideoH264SpsFlags::default()
+            .with_constraint_set0_flag(set0)
+            .with_constraint_set1_flag(set1)
+            .with_constraint_set2_flag(set2)
+            .with_constraint_set3_flag(set3)
+            .with_constraint_set4_flag(set4)
+            .with_constraint_set5_flag(set5)
+            .with_direct_8x8_inference_flag(s.direct_8x8_inference_flag)
+            .with_mb_adaptive_frame_field_flag(s.mb_adaptive_frame_field_flag)
+            .with_frame_mbs_only_flag(s.frame_mbs_only_flag)
+            .with_delta_pic_order_always_zero_flag(always_zero)
+            .with_separate_colour_plane_flag(s.separate_colour_plane_flag)
+            .with_gaps_in_frame_num_value_allowed_flag(s.gaps_in_frame_num_value_allowed_flag)
+            .with_qpprime_y_zero_transform_bypass_flag(s.qpprime_y_zero_transform_bypass_flag)
+            .with_frame_cropping_flag(crop.is_some())
+            .with_seq_scaling_matrix_present_flag(s.seq_scaling_matrix.is_some()),
         profile_idc: s.profile_idc.into(),
         level_idc: level(s.level_idc)?,
         chroma_format_idc: s.chroma_format_idc.into(),
@@ -164,18 +156,17 @@ pub fn sps(s: &SeqParameterSet) -> Option<StdVideoH264SequenceParameterSet> {
 /// Its scaling lists are [`lists`] of the picture's matrix, as with [`sps`].
 pub fn pps(p: &PicParameterSet) -> StdVideoH264PictureParameterSet {
     StdVideoH264PictureParameterSet {
-        flags: StdVideoH264PpsFlags {
-            bits0: bits(&[
-                p.transform_8x8_mode_flag,
-                p.redundant_pic_cnt_present_flag,
-                p.constrained_intra_pred_flag,
-                p.deblocking_filter_control_present_flag,
-                p.weighted_pred_flag,
+        flags: StdVideoH264PpsFlags::default()
+            .with_transform_8x8_mode_flag(p.transform_8x8_mode_flag)
+            .with_redundant_pic_cnt_present_flag(p.redundant_pic_cnt_present_flag)
+            .with_constrained_intra_pred_flag(p.constrained_intra_pred_flag)
+            .with_deblocking_filter_control_present_flag(p.deblocking_filter_control_present_flag)
+            .with_weighted_pred_flag(p.weighted_pred_flag)
+            .with_bottom_field_pic_order_in_frame_present_flag(
                 p.bottom_field_pic_order_in_frame_present_flag,
-                p.entropy_coding_mode_flag,
-                p.pic_scaling_matrix.is_some(),
-            ]),
-        },
+            )
+            .with_entropy_coding_mode_flag(p.entropy_coding_mode_flag)
+            .with_pic_scaling_matrix_present_flag(p.pic_scaling_matrix.is_some()),
         seq_parameter_set_id: p.seq_parameter_set_id,
         pic_parameter_set_id: p.pic_parameter_set_id,
         num_ref_idx_l0_default_active_minus1: p.num_ref_idx_l0_default_active_minus1,
