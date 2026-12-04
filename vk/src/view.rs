@@ -173,10 +173,11 @@ pub(crate) fn image_view(
     // `radv_image_view_init`).
     let f = format(info.format).ok_or("view format not supported")?;
     let f = match f.depth_stencil {
-        true => format(img.aspect_format(range.aspectMask)).ok_or("no format for the aspect")?,
+        true => img.plane(range.aspectMask).format,
         false => f,
     };
-    let (start, plane) = img.plane(range.aspectMask);
+    let p = img.plane(range.aspectMask);
+    let (start, plane) = (p.at, &p.layout);
     let s = plane.surface;
     let (levels, layers) = (s.levels, s.layers);
     let count = |n: u32, of: u32, from: u32| {
@@ -192,10 +193,10 @@ pub(crate) fn image_view(
     // A compressed image viewed in an uncompressed format is seen as its
     // blocks (`VK_IMAGE_CREATE_BLOCK_TEXEL_VIEW_COMPATIBLE_BIT`, and the
     // driver's copies).
-    let blocks = f.block != img.format.block;
+    let blocks = f.block != p.format.block;
     let (width, height) = match blocks {
         true => (s.width, s.height),
-        false => (img.width, img.height),
+        false => (p.width, p.height),
     };
     // A 3d view reads every slice (radv: the image's depth, or for storage
     // the level's, addressed as layers).
@@ -234,7 +235,7 @@ pub(crate) fn image_view(
             pitch: linear_pitch,
         })
     };
-    if s.tiling == Tiling::Linear && f.bytes != img.format.bytes {
+    if s.tiling == Tiling::Linear && f.bytes != p.format.bytes {
         return Err("a linear image viewed with another texel size");
     }
     Ok(ImageView {
@@ -568,16 +569,8 @@ mod tests {
     #[test]
     fn views_of_3d_and_1d_images_follow_radvs_rules() {
         use stel_core::gc::v12_0_surface::{Surface, layout};
-        let f = format(VK_FORMAT_R8G8B8A8_UNORM).unwrap();
-        let image = |dim, tiling, height, layers| Image {
-            vk_format: VK_FORMAT_R8G8B8A8_UNORM,
-            format: f,
-            depth: None,
-            stencil: None,
-            width: 64,
-            height,
-            bytes: 0,
-            layout: layout(Surface {
+        let image = |dim, tiling, height, layers| {
+            let l = layout(Surface {
                 tiling,
                 dim,
                 bpe: 4,
@@ -586,9 +579,11 @@ mod tests {
                 height,
                 layers,
                 levels: 3,
-            })
-            .unwrap(),
-            va: 0x12_3456_0000,
+            });
+            Image {
+                va: 0x12_3456_0000,
+                ..Image::of_layout(VK_FORMAT_R8G8B8A8_UNORM, (64, height), l.unwrap())
+            }
         };
         // SAFETY: plain data.
         let mut info: VkImageViewCreateInfo = unsafe { core::mem::zeroed() };
@@ -622,25 +617,22 @@ mod tests {
         use stel_core::gc::v12_0_surface::{Surface, layout};
         let f = format(VK_FORMAT_R8G8B8A8_SRGB).unwrap();
         let img = Image {
-            vk_format: VK_FORMAT_R8G8B8A8_SRGB,
-            format: f,
-            depth: None,
-            stencil: None,
-            width: 1000,
-            height: 700,
-            bytes: 0,
-            layout: layout(Surface {
-                tiling: Tiling::Swizzle64K2d,
-                dim: Dim::D2,
-                bpe: 4,
-                samples: 1,
-                width: 1000,
-                height: 700,
-                layers: 3,
-                levels: 10,
-            })
-            .unwrap(),
             va: 0x12_3456_0000,
+            ..Image::of_layout(
+                VK_FORMAT_R8G8B8A8_SRGB,
+                (1000, 700),
+                layout(Surface {
+                    tiling: Tiling::Swizzle64K2d,
+                    dim: Dim::D2,
+                    bpe: 4,
+                    samples: 1,
+                    width: 1000,
+                    height: 700,
+                    layers: 3,
+                    levels: 10,
+                })
+                .unwrap(),
+            )
         };
         // SAFETY: plain data.
         let mut info: VkImageViewCreateInfo = unsafe { core::mem::zeroed() };
@@ -682,27 +674,23 @@ mod tests {
         use stel_core::gc::v12_0_rsrc_defs as dr;
         use stel_core::gc::v12_0_surface::{Surface, layout};
         use stel_core::platform::field_get;
-        let f = format(VK_FORMAT_BC1_RGBA_UNORM_BLOCK).unwrap();
         let img = Image {
-            vk_format: VK_FORMAT_BC1_RGBA_UNORM_BLOCK,
-            format: f,
-            depth: None,
-            stencil: None,
-            width: 1001,
-            height: 701,
-            bytes: 0,
-            layout: layout(Surface {
-                tiling: Tiling::Swizzle64K2d,
-                dim: Dim::D2,
-                bpe: 8,
-                samples: 1,
-                width: 251,
-                height: 176,
-                layers: 1,
-                levels: 10,
-            })
-            .unwrap(),
             va: 0x12_3456_0000,
+            ..Image::of_layout(
+                VK_FORMAT_BC1_RGBA_UNORM_BLOCK,
+                (1001, 701),
+                layout(Surface {
+                    tiling: Tiling::Swizzle64K2d,
+                    dim: Dim::D2,
+                    bpe: 8,
+                    samples: 1,
+                    width: 251,
+                    height: 176,
+                    layers: 1,
+                    levels: 10,
+                })
+                .unwrap(),
+            )
         };
         // SAFETY: plain data.
         let mut info: VkImageViewCreateInfo = unsafe { core::mem::zeroed() };
@@ -766,7 +754,7 @@ mod tests {
         ci.samples = 1;
         let mut img = image(&ci).unwrap();
         img.va = 0x12_3456_0000;
-        let stencil_at = img.stencil.unwrap();
+        let stencil_at = img.plane(VK_IMAGE_ASPECT_STENCIL_BIT).at;
         assert!(stencil_at > 0);
         let read = |format, aspect| {
             // SAFETY: plain data.

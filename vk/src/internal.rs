@@ -14,7 +14,7 @@ use super::draw::{Draw, DrawState, Multisample, Rendering};
 use super::format::{Number, format as format_info};
 use super::handle::{handle, slice};
 use super::render::record_draw_on;
-use super::resource::{Buffer, Image};
+use super::resource::{Buffer, Image, Plane};
 use super::shader::{ComputePipeline, GraphicsPipeline, emit_dispatch, upload_code};
 use super::texel::texel;
 use super::view::{ImageView, image_view, sampler};
@@ -409,7 +409,7 @@ fn subresource_view(
     format: VkFormat,
     allow_msaa: bool,
 ) -> Result<(ImageView, u32, u32), Refusal> {
-    let s = img.layout.surface;
+    let s = img.plane(sub.aspectMask).layout.surface;
     if !allow_msaa && s.samples != 1 {
         return Err((
             VK_ERROR_FORMAT_NOT_SUPPORTED,
@@ -569,10 +569,10 @@ pub(crate) fn buffer_copies(bpe: u32) -> bool {
     raw(bpe).is_some()
 }
 
-/// Texels along x and y as the image's elements: a compressed format's
+/// Texels along x and y as the plane's elements: a compressed format's
 /// blocks, a region at the level's edge counting its last part block.
-fn blocks(img: &Image, x: u32, y: u32) -> (u32, u32) {
-    let (w, h) = img.format.block;
+fn blocks(plane: &Plane, x: u32, y: u32) -> (u32, u32) {
+    let (w, h) = plane.format.block;
     (x.div_ceil(w), y.div_ceil(h))
 }
 
@@ -589,7 +589,8 @@ unsafe fn buffer_image(
     let (c, img, buf) = unsafe { (cb(h), handle::<Image>(image), handle::<Buffer>(buffer)) };
     record_regions(c, regions, |c, reg| {
         let sub = &reg.imageSubresource;
-        let bpe = img.plane(sub.aspectMask).1.surface.bpe;
+        let plane = img.plane(sub.aspectMask);
+        let bpe = plane.layout.surface.bpe;
         let format =
             raw(bpe).ok_or((VK_ERROR_FORMAT_NOT_SUPPORTED, "no copy for the texel size"))?;
         let along = (reg.imageOffset.z, reg.imageExtent.depth);
@@ -602,9 +603,9 @@ unsafe fn buffer_image(
             0 => reg.imageExtent.height,
             r => r,
         };
-        let (row, rows) = blocks(img, row, rows);
-        let (x, y) = blocks(img, reg.imageOffset.x as u32, reg.imageOffset.y as u32);
-        let (w, h) = blocks(img, reg.imageExtent.width, reg.imageExtent.height);
+        let (row, rows) = blocks(plane, row, rows);
+        let (x, y) = blocks(plane, reg.imageOffset.x as u32, reg.imageOffset.y as u32);
+        let (w, h) = blocks(plane, reg.imageExtent.width, reg.imageExtent.height);
         // A buffer descriptor starts on a word; the shader takes the rest
         // of the offset. It ends on one too: a buffer's memory is a whole
         // number of words (`buffer_requirements`), so its last word, which
@@ -656,8 +657,11 @@ pub(crate) unsafe extern "system" fn cmd_copy_image(
         )
     };
     record_regions(c, regions, |c, reg| {
-        let ss = s.plane(reg.srcSubresource.aspectMask).1.surface;
-        let ds = d.plane(reg.dstSubresource.aspectMask).1.surface;
+        let (sp, dp) = (
+            s.plane(reg.srcSubresource.aspectMask),
+            d.plane(reg.dstSubresource.aspectMask),
+        );
+        let (ss, ds) = (sp.layout.surface, dp.layout.surface);
         if ss.samples != ds.samples {
             return Err((
                 VK_ERROR_FORMAT_NOT_SUPPORTED,
@@ -678,9 +682,9 @@ pub(crate) unsafe extern "system" fn cmd_copy_image(
         set[..8].copy_from_slice(&from.storage);
         set[8..].copy_from_slice(&to.storage);
         // The extent is in the source's texels, so in its blocks.
-        let (sx, sy) = blocks(s, reg.srcOffset.x as u32, reg.srcOffset.y as u32);
-        let (dx, dy) = blocks(d, reg.dstOffset.x as u32, reg.dstOffset.y as u32);
-        let (w, h) = blocks(s, reg.extent.width, reg.extent.height);
+        let (sx, sy) = blocks(sp, reg.srcOffset.x as u32, reg.srcOffset.y as u32);
+        let (dx, dy) = blocks(dp, reg.dstOffset.x as u32, reg.dstOffset.y as u32);
+        let (w, h) = blocks(sp, reg.extent.width, reg.extent.height);
         let push = [sx, sy, dx, dy, w, h, src_first, dst_first, ss.samples];
         let (k, push) = match msaa {
             true => (Copy::ImageToImageMsaa, &push[..]),
@@ -748,7 +752,7 @@ pub(crate) unsafe extern "system" fn cmd_blit_image(
         }
         let [s0, s1] = reg.srcOffsets;
         let [d0, d1] = reg.dstOffsets;
-        if s.layout.surface.dim == Dim::D3 || d.layout.surface.dim == Dim::D3 {
+        if s.planes[0].layout.surface.dim == Dim::D3 || d.planes[0].layout.surface.dim == Dim::D3 {
             return Err((VK_ERROR_FORMAT_NOT_SUPPORTED, "3d blits"));
         }
         let (from, src_first, layers) =
@@ -809,8 +813,16 @@ fn resolve_region(c: &mut CommandBuffer, p: &ResolveParams) -> Result<(), Refusa
     if w == 0 || h == 0 {
         return Ok(());
     }
-    let src_s = p.src_img.plane(p.reg.srcSubresource.aspectMask).1.surface;
-    let dst_s = p.dst_img.plane(p.reg.dstSubresource.aspectMask).1.surface;
+    let src_s = p
+        .src_img
+        .plane(p.reg.srcSubresource.aspectMask)
+        .layout
+        .surface;
+    let dst_s = p
+        .dst_img
+        .plane(p.reg.dstSubresource.aspectMask)
+        .layout
+        .surface;
     if src_s.samples <= 1 || dst_s.samples != 1 {
         return Err((
             VK_ERROR_FORMAT_NOT_SUPPORTED,
@@ -1133,10 +1145,11 @@ fn clear_plane(
     range: &VkImageSubresourceRange,
     words: [u32; 4],
 ) -> Result<(), Refusal> {
-    let s = img.plane(aspect).1.surface;
+    let plane = img.plane(aspect);
+    let s = plane.layout.surface;
     let format =
         raw(s.bpe).ok_or((VK_ERROR_FORMAT_NOT_SUPPORTED, "no clear for the texel size"))?;
-    let texel = texel(img.aspect_format(aspect), words)
+    let texel = texel(plane.vk_format, words)
         .ok_or((VK_ERROR_FORMAT_NOT_SUPPORTED, "clearing an unknown format"))?;
     let levels = match range.levelCount {
         VK_REMAINING_MIP_LEVELS => s.levels - range.baseMipLevel,

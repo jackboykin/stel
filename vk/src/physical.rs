@@ -13,7 +13,7 @@ use super::format_caps_defs::caps;
 use super::handle::{dispatchable, enumerate};
 use super::instance::{find_in_chain, put_chained as put};
 use super::internal::buffer_copies;
-use super::resource::depth_bytes;
+use super::resource::depth_plane;
 use super::state_defs::{
     IMAGE_MAX_ARRAY_LAYERS, IMAGE_MAX_DEPTH, IMAGE_MAX_HEIGHT, IMAGE_MAX_WIDTH, radv_limits,
 };
@@ -732,7 +732,9 @@ pub(crate) fn format_features(f: VkFormat) -> VkFormatProperties {
         (false, _) => 0,
         (true, false) => IMAGE_BUILT | transfer(buffer_copies(d.bytes)),
         (true, true) => {
-            let depth = c.depth.map(|z| depth_bytes(z).unwrap_or(0));
+            let depth = c
+                .depth
+                .map(|z| depth_plane(z).and_then(format).map_or(0, |d| d.bytes));
             let planes = [depth, c.stencil.then_some(1)];
             let copies = planes.into_iter().flatten().all(buffer_copies);
             let sampled = if !c.stencil || advert::shown(advert::STENCIL_SAMPLED) {

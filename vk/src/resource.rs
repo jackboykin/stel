@@ -36,17 +36,22 @@ pub(crate) struct Buffer {
 
 pub(crate) struct Image {
     pub vk_format: VkFormat,
-    pub format: Format,
     pub depth: Option<u32>,
-    /// Bytes from the image's start to its stencil plane, when it has
-    /// stencil (0 for a stencil-only image, whose one plane it is).
-    pub stencil: Option<u64>,
-    /// Level 0's extent in texels; the layout counts in blocks.
+    pub stencil: bool,
+    pub planes: Vec<Plane>,
     pub width: u32,
     pub height: u32,
-    pub layout: Layout,
     pub bytes: u64,
     pub va: u64,
+}
+
+pub(crate) struct Plane {
+    pub at: u64,
+    pub layout: Layout,
+    pub vk_format: VkFormat,
+    pub format: Format,
+    pub width: u32,
+    pub height: u32,
 }
 
 impl Image {
@@ -56,19 +61,19 @@ impl Image {
         level: u32,
         layers: (u32, u32),
     ) -> Option<ColorTarget> {
-        let s = self.layout.surface;
+        let l = &self.planes[0].layout;
         if !self.plain() {
             return None;
         }
         Some(ColorTarget {
             format,
-            tiling: s.tiling,
-            pitch: self.layout.custom_pitch(),
+            tiling: l.surface.tiling,
+            pitch: l.custom_pitch(),
             width: self.width,
             height: self.height,
-            samples: s.samples,
-            levels: s.levels,
-            layers: s.layers,
+            samples: l.surface.samples,
+            levels: l.surface.levels,
+            layers: l.surface.layers,
             level,
             first_layer: layers.0,
             last_layer: layers.1,
@@ -76,35 +81,51 @@ impl Image {
         })
     }
 
-    /// The plane `aspect` names: its start in the image and its layout. A
-    /// depth and stencil image's stencil plane follows its depth plane with
-    /// a byte a texel; any other aspect names the image's first plane.
-    pub(crate) fn plane(&self, aspect: VkImageAspectFlags) -> (u64, Layout) {
-        match self.stencil {
-            Some(at) if aspect == VK_IMAGE_ASPECT_STENCIL_BIT && self.depth.is_some() => {
-                let s = Surface {
-                    bpe: 1,
-                    ..self.layout.surface
-                };
-                (at, layout(s).unwrap_or(self.layout))
-            }
-            _ => (0, self.layout),
+    #[cfg(test)]
+    pub(crate) fn of_layout(
+        vk_format: VkFormat,
+        (width, height): (u32, u32),
+        layout: Layout,
+    ) -> Self {
+        let format = format(vk_format).expect("a format of the table");
+        Image {
+            vk_format,
+            depth: None,
+            stencil: false,
+            planes: vec![Plane {
+                at: 0,
+                layout,
+                vk_format,
+                format,
+                width,
+                height,
+            }],
+            width,
+            height,
+            bytes: layout.bytes,
+            va: 0,
         }
     }
 
-    /// The format the plane `aspect` names reads in: stencil as S8, depth
-    /// as its depth format alone, any other as the image's own.
-    pub(crate) fn aspect_format(&self, aspect: VkImageAspectFlags) -> VkFormat {
-        match (aspect, self.depth) {
-            (VK_IMAGE_ASPECT_STENCIL_BIT, _) => VK_FORMAT_S8_UINT,
-            (_, Some(Z_16)) => VK_FORMAT_D16_UNORM,
-            (_, Some(Z_32_FLOAT)) => VK_FORMAT_D32_SFLOAT,
-            _ => self.vk_format,
-        }
+    pub(crate) fn plane(&self, aspect: VkImageAspectFlags) -> &Plane {
+        let last = self.planes.len() - 1;
+        &self.planes[if aspect == VK_IMAGE_ASPECT_STENCIL_BIT {
+            last
+        } else {
+            0
+        }]
+    }
+
+    pub(crate) fn align(&self) -> u64 {
+        self.planes
+            .iter()
+            .map(|p| p.layout.align)
+            .max()
+            .unwrap_or(1)
     }
 
     fn plain(&self) -> bool {
-        let s = self.layout.surface;
+        let s = self.planes[0].layout.surface;
         s.dim == Dim::D2 && matches!(s.samples, 1 | 2 | 4 | 8)
     }
 
@@ -114,33 +135,32 @@ impl Image {
         layers: (u32, u32),
         read_only: (bool, bool),
     ) -> Option<DepthTarget> {
-        if (self.depth.is_none() && self.stencil.is_none()) || !self.plain() {
+        if (self.depth.is_none() && !self.stencil) || !self.plain() {
             return None;
         }
+        let s = self.planes[0].layout.surface;
         Some(DepthTarget {
             format: self.depth.unwrap_or(Z_INVALID),
-            stencil: self.stencil.is_some(),
+            stencil: self.stencil,
             width: self.width,
             height: self.height,
-            samples: self.layout.surface.samples,
-            levels: self.layout.surface.levels,
+            samples: s.samples,
+            levels: s.levels,
             level,
             first_layer: layers.0,
             last_layer: layers.1,
             va: self.va,
-            stencil_va: self.va + self.stencil.unwrap_or(0),
+            stencil_va: self.va + self.plane(VK_IMAGE_ASPECT_STENCIL_BIT).at,
             depth_read_only: read_only.0,
             stencil_read_only: read_only.1,
         })
     }
 }
 
-/// The bytes a texel of a depth plane holds in the depth format `z`: its
-/// depth bits alone. None for a format whose plane is not built.
-pub(crate) fn depth_bytes(z: u32) -> Option<u32> {
+pub(crate) fn depth_plane(z: u32) -> Option<VkFormat> {
     match z {
-        Z_16 => Some(2),
-        Z_32_FLOAT => Some(4),
+        Z_16 => Some(VK_FORMAT_D16_UNORM),
+        Z_32_FLOAT => Some(VK_FORMAT_D32_SFLOAT),
         _ => None,
     }
 }
@@ -316,53 +336,56 @@ pub(crate) fn image(info: &VkImageCreateInfo) -> Result<Image, VkResult> {
     } else {
         info.arrayLayers
     };
-    let surface = |tiling, bpe| {
-        layout(Surface {
+    let c = caps(info.format);
+    let depth = c.and_then(|c| c.depth);
+    let stencil = c.is_some_and(|c| c.stencil);
+    let formats = match (f.depth_stencil, depth.map(depth_plane)) {
+        (false, _) => vec![info.format],
+        (true, Some(None)) => return Err(VK_ERROR_FORMAT_NOT_SUPPORTED),
+        (true, depth) => depth
+            .flatten()
+            .into_iter()
+            .chain(stencil.then_some(VK_FORMAT_S8_UINT))
+            .collect(),
+    };
+    if linear && f.depth_stencil {
+        return Err(VK_ERROR_FORMAT_NOT_SUPPORTED);
+    }
+    let mut planes = Vec::with_capacity(formats.len());
+    let mut bytes = 0;
+    for vk_format in formats {
+        let pf = format(vk_format).ok_or(VK_ERROR_FORMAT_NOT_SUPPORTED)?;
+        let layout = layout(Surface {
             tiling,
             dim,
-            bpe,
+            bpe: pf.bytes,
             samples: info.samples,
-            width: width.div_ceil(f.block.0),
-            height: height.div_ceil(f.block.1),
+            width: width.div_ceil(pf.block.0),
+            height: height.div_ceil(pf.block.1),
             layers,
             levels: info.mipLevels,
         })
-    };
-    let c = caps(info.format);
-    let depth = c.and_then(|c| c.depth);
-    let has_stencil = c.is_some_and(|c| c.stencil);
-    let planes = if !f.depth_stencil {
-        surface(tiling, f.bytes).map(|l| (l, None, l.bytes))
-    } else if linear {
-        None
-    } else {
-        // Depth, then stencil after it; a stencil-only image's one plane is
-        // its stencil. The depth plane holds the depth format's bits alone.
-        let depth_plane = depth.and_then(depth_bytes).and_then(|b| surface(tiling, b));
-        let stencil_plane = has_stencil.then(|| surface(tiling, 1)).flatten();
-        match (depth_plane, stencil_plane) {
-            (Some(d), None) if !has_stencil => Some((d, None, d.bytes)),
-            (Some(d), Some(s)) => {
-                let at = d.bytes.next_multiple_of(s.align);
-                Some((d, Some(at), at + s.bytes))
-            }
-            (None, Some(s)) if depth.is_none() => Some((s, Some(0), s.bytes)),
-            _ => None,
-        }
-    };
-    let Some((layout, stencil, bytes)) = planes else {
-        return Err(VK_ERROR_FORMAT_NOT_SUPPORTED);
-    };
+        .ok_or(VK_ERROR_FORMAT_NOT_SUPPORTED)?;
+        let at = u64::next_multiple_of(bytes, layout.align);
+        bytes = at + layout.bytes;
+        planes.push(Plane {
+            at,
+            layout,
+            vk_format,
+            format: pf,
+            width,
+            height,
+        });
+    }
     // SAFETY: the create info's chain is valid.
-    unsafe { explicit_plane_fits(info, &layout)? };
+    unsafe { explicit_plane_fits(info, &planes[0].layout)? };
     Ok(Image {
         vk_format: info.format,
-        format: f,
         depth,
         stencil,
+        planes,
         width,
         height,
-        layout,
         bytes,
         va: 0,
     })
@@ -422,7 +445,7 @@ pub(crate) unsafe extern "system" fn get_image_memory_requirements(
         let img = handle::<Image>(i);
         *out = VkMemoryRequirements {
             size: img.bytes,
-            alignment: img.layout.align,
+            alignment: img.align(),
             memoryTypeBits: 1,
         };
     }
@@ -540,7 +563,7 @@ pub(crate) unsafe extern "system" fn get_device_image_memory_requirements(
         let req = match image(&*(*info).pCreateInfo) {
             Ok(img) => VkMemoryRequirements {
                 size: img.bytes,
-                alignment: img.layout.align,
+                alignment: img.align(),
                 memoryTypeBits: 1,
             },
             Err(_) => core::mem::zeroed(),
@@ -577,7 +600,8 @@ pub(crate) unsafe extern "system" fn queue_bind_sparse(
 /// depth pitch and as the size, times the level's slices for 3d. Vulkan
 /// defines the answer for linear images only.
 fn subresource_layout(img: &Image, s: &VkImageSubresource) -> VkSubresourceLayout {
-    let (start, l) = img.plane(s.aspectMask);
+    let plane = img.plane(s.aspectMask);
+    let (start, l) = (plane.at, &plane.layout);
     let level = &l.levels[s.mipLevel as usize];
     let linear = l.surface.tiling == Tiling::Linear;
     let offset = if linear { level.offset } else { 0 };
@@ -648,15 +672,10 @@ mod tests {
     /// 128 bytes); a layer's chain is every pitch.
     #[test]
     fn linear_subresources_are_where_addrlib_puts_them() {
-        let f = format(VK_FORMAT_R8_UNORM).unwrap();
-        let img = Image {
-            vk_format: VK_FORMAT_R8_UNORM,
-            format: f,
-            depth: None,
-            stencil: None,
-            width: 256,
-            height: 256,
-            layout: layout(Surface {
+        let img = Image::of_layout(
+            VK_FORMAT_R8_UNORM,
+            (256, 256),
+            layout(Surface {
                 tiling: Tiling::Linear,
                 dim: Dim::D2,
                 bpe: 1,
@@ -667,9 +686,7 @@ mod tests {
                 levels: 9,
             })
             .unwrap(),
-            bytes: 0,
-            va: 0,
-        };
+        );
         let s = VkImageSubresource {
             aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
             mipLevel: 2,
