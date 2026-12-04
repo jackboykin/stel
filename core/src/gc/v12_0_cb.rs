@@ -11,8 +11,8 @@
 use super::super::platform::field_set;
 use super::super::reg::Reg;
 use super::v12_0_cb_defs::{
-    ADDR_RSRC_TEX_2D, ADDR3_64KB_2D, ADDR3_LINEAR, COLOR_8_24, COLOR_24_8, COLOR_INVALID,
-    COLOR_X24_8_32_FLOAT, NUMBER_SINT, NUMBER_SNORM, NUMBER_SRGB, NUMBER_UINT, NUMBER_UNORM,
+    ADDR_RSRC_TEX_2D, COLOR_8_24, COLOR_24_8, COLOR_INVALID, COLOR_X24_8_32_FLOAT, NUMBER_SINT,
+    NUMBER_SNORM, NUMBER_SRGB, NUMBER_UINT, NUMBER_UNORM,
 };
 use super::v12_0_regs as r;
 use super::v12_0_surface::Tiling;
@@ -114,10 +114,6 @@ pub fn color_target(t: &ColorTarget, i: usize) -> [(Reg, u32); 9] {
     // A linear surface of one level and one layer has rows of its own
     // pitch (mesa's custom pitch, a 256-byte multiple where gfx12 needs
     // 128), stated as its width; any other is addressed from its true width.
-    let sw_mode = match t.tiling {
-        Tiling::Linear => ADDR3_LINEAR,
-        Tiling::Swizzle64K2d => ADDR3_64KB_2D,
-    };
     let width = t.pitch.unwrap_or(t.width);
     let mut attrib2 = field_set(0, r::CB_COLOR0_ATTRIB2_MIP0_HEIGHT, t.height - 1);
     attrib2 = field_set(attrib2, r::CB_COLOR0_ATTRIB2_MIP0_WIDTH, width - 1);
@@ -130,7 +126,11 @@ pub fn color_target(t: &ColorTarget, i: usize) -> [(Reg, u32); 9] {
         r::CB_COLOR0_ATTRIB3_RESOURCE_TYPE,
         ADDR_RSRC_TEX_2D,
     );
-    attrib3 = field_set(attrib3, r::CB_COLOR0_ATTRIB3_COLOR_SW_MODE, sw_mode);
+    attrib3 = field_set(
+        attrib3,
+        r::CB_COLOR0_ATTRIB3_COLOR_SW_MODE,
+        t.tiling.swizzle(),
+    );
     let max_comp = match t.samples {
         8.. => 3,
         4.. => 2,

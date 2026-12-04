@@ -2,8 +2,6 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use stel_codec::h264::{ScalingList, ScalingMatrix};
-use stel_core::gc::v12_0_cb_defs::{ADDR3_64KB_2D, ADDR3_LINEAR};
-use stel_core::gc::v12_0_surface::Tiling;
 
 use super::resource::{self, Image, Plane as ImagePlane};
 use super::video::h264::{self as card, Pps, Reference, Scaling, Sps};
@@ -342,16 +340,12 @@ pub(crate) fn picture(image: &Image) -> Option<Picture> {
             rows: level.height,
         }
     };
-    let swizzle = match luma.layout.surface.tiling {
-        Tiling::Linear => ADDR3_LINEAR,
-        Tiling::Swizzle64K2d => ADDR3_64KB_2D,
-    };
     Some(Picture {
         va: image.va,
         layout: Layout {
             luma: plane(luma),
             chroma: plane(chroma),
-            swizzle,
+            swizzle: luma.layout.surface.tiling.swizzle(),
         },
     })
 }
@@ -492,6 +486,7 @@ mod tests {
         PicOrderCntType, PicParameterSet, SeqParameterSet, nal_unit, pic_parameter_set_rbsp,
         seq_parameter_set_rbsp,
     };
+    use stel_core::gc::v12_0_cb_defs::{ADDR3_64KB_2D, ADDR3_LINEAR};
 
     use super::*;
     use crate::vk_defs::{

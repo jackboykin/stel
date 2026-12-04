@@ -6,7 +6,6 @@
 //! The rules are mesa's for gfx12 (`ac_descriptors.c`), cited at each.
 
 use super::super::platform::{field_get, field_set};
-use super::v12_0_cb_defs::{ADDR3_64KB_2D, ADDR3_LINEAR};
 use super::v12_0_regs::{SQ_OOB_COMPLETE, SQ_SEL_0, SQ_SEL_1, SQ_SEL_X};
 use super::v12_0_rsrc_defs as d;
 pub use super::v12_0_rsrc_defs::{SQ_BUF_RSRC_DWORDS, SQ_IMG_RSRC_DWORDS, SQ_IMG_SAMP_DWORDS};
@@ -212,17 +211,13 @@ pub fn image(v: &ImageView) -> [u32; SQ_IMG_RSRC_DWORDS] {
     for (f, s) in sels.into_iter().zip(v.swizzle) {
         w3 = field_set(w3, f, sel(s));
     }
-    let sw_mode = match v.tiling {
-        Tiling::Linear => ADDR3_LINEAR,
-        Tiling::Swizzle64K2d => ADDR3_64KB_2D,
-    };
     w3 = field_set(
         w3,
         d::SQ_IMG_RSRC_WORD3_NO_EDGE_CLAMP,
         v.no_edge_clamp as u32,
     );
     w3 = field_set(w3, d::SQ_IMG_RSRC_WORD3_LAST_LEVEL, last_level);
-    w3 = field_set(w3, d::SQ_IMG_RSRC_WORD3_SW_MODE, sw_mode);
+    w3 = field_set(w3, d::SQ_IMG_RSRC_WORD3_SW_MODE, v.tiling.swizzle());
     w3 = field_set(w3, d::SQ_IMG_RSRC_WORD3_BC_SWIZZLE, v.border_swizzle);
     w3 = field_set(w3, d::SQ_IMG_RSRC_WORD3_TYPE, v.dim);
     // DEPTH is the last layer; with a pitch of the surface's own it carries

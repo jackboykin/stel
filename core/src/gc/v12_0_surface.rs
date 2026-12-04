@@ -1,8 +1,20 @@
+use super::v12_0_cb_defs::{ADDR3_64KB_2D, ADDR3_LINEAR};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tiling {
     Linear,
     /// `AMD_FMT_MOD_TILE_GFX12_64K_2D`.
     Swizzle64K2d,
+}
+
+impl Tiling {
+    /// The swizzle mode a register or descriptor states it as.
+    pub const fn swizzle(self) -> u32 {
+        match self {
+            Tiling::Linear => ADDR3_LINEAR,
+            Tiling::Swizzle64K2d => ADDR3_64KB_2D,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
