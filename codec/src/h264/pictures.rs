@@ -104,6 +104,7 @@ pub struct Slice {
     pub header: SliceHeader,
     pub rbsp: Vec<u8>,
     pub slice_data: usize,
+    pub ref_pic_list: [Vec<Option<Stored>>; 2],
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -231,12 +232,32 @@ impl Pictures {
                 true
             }
         };
-        step.slice = self.current.as_ref().map(|current| Slice {
-            slot: current.slot,
+        let (Some(picture), Some(sps)) = (&self.current, &self.sequence) else {
+            return Ok(step);
+        };
+        let current = Current {
+            slot: picture.slot,
+            bottom_field_flag: header.bottom_field_flag,
+            frame_num: header.frame_num.into(),
+            max_frame_num: 1 << (sps.log2_max_frame_num_minus4 + 4),
+        };
+        let [top, bottom] = picture.order_cnt;
+        let order_cnt = match header.bottom_field_flag {
+            None => top.min(bottom),
+            Some(false) => top,
+            Some(true) => bottom,
+        };
+        let order_cnt_type_0 = matches!(sps.pic_order_cnt_type, PicOrderCntType::Type0 { .. });
+        let ref_pic_list =
+            self.dpb
+                .ref_pic_lists(&current, order_cnt, order_cnt_type_0, &header)?;
+        step.slice = Some(Slice {
+            slot: picture.slot,
             first,
             header,
             rbsp: unit.rbsp,
             slice_data,
+            ref_pic_list,
         });
         Ok(step)
     }

@@ -42,7 +42,7 @@ impl FrameBuffer {
             .any(|field| field.marking != Marking::Unused)
     }
 
-    fn frame_num_wrap(&self, frame_num: u32, max_frame_num: u32) -> i64 {
+    pub(super) fn frame_num_wrap(&self, frame_num: u32, max_frame_num: u32) -> i64 {
         if self.frame_num > frame_num {
             i64::from(self.frame_num) - i64::from(max_frame_num)
         } else {
@@ -227,7 +227,7 @@ impl Dpb {
         Ok(())
     }
 
-    fn named(
+    pub(super) fn named(
         &self,
         marking: Marking,
         number: i64,
