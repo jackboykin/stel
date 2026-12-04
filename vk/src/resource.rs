@@ -93,7 +93,7 @@ impl Image {
             level,
             first_layer: layers.0,
             last_layer: layers.1,
-            va: self.va,
+            va: self.va + self.planes[0].at,
         })
     }
 
@@ -167,7 +167,7 @@ impl Image {
             level,
             first_layer: layers.0,
             last_layer: layers.1,
-            va: self.va,
+            va: self.va + self.planes[0].at,
             stencil_va: self.va + self.plane(VK_IMAGE_ASPECT_STENCIL_BIT).at,
             depth_read_only: read_only.0,
             stencil_read_only: read_only.1,
@@ -437,8 +437,16 @@ pub(crate) fn image(info: &VkImageCreateInfo) -> Result<Image, VkResult> {
             }
         }
     }
-    for (vk_format, pf, width, height, layout) in sized {
-        let at = u64::next_multiple_of(bytes, layout.align);
+    // SAFETY: the create info's chain is valid.
+    let stated = unsafe { stated_planes(info) };
+    if stated.is_some_and(|s| s.len() != sized.len()) {
+        return Err(VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT);
+    }
+    for (k, (vk_format, pf, width, height, layout)) in sized.into_iter().enumerate() {
+        let at = match stated {
+            Some(s) => placed(&s[k], &layout, bytes)?,
+            None => u64::next_multiple_of(bytes, layout.align),
+        };
         bytes = at + layout.bytes;
         planes.push(Plane {
             at,
@@ -449,8 +457,6 @@ pub(crate) fn image(info: &VkImageCreateInfo) -> Result<Image, VkResult> {
             height,
         });
     }
-    // SAFETY: the create info's chain is valid.
-    unsafe { explicit_planes_fit(info, &planes)? };
     Ok(Image {
         vk_format: info.format,
         depth,
@@ -463,30 +469,26 @@ pub(crate) fn image(info: &VkImageCreateInfo) -> Result<Image, VkResult> {
     })
 }
 
-/// An image whose planes' layout the creator states (an import from
-/// another process) must be laid out as it says: each plane where this
-/// driver puts it, with this driver's row pitch. Another layout is
-/// refused, not adopted.
+/// The layouts of its planes the creator states, for an image that
+/// another process laid out and this one imports.
 ///
 /// # Safety
 /// `info`'s chain is valid.
-unsafe fn explicit_planes_fit(info: &VkImageCreateInfo, planes: &[Plane]) -> Result<(), VkResult> {
+unsafe fn stated_planes<'a>(info: &VkImageCreateInfo) -> Option<&'a [VkSubresourceLayout]> {
     let ty = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT;
-    // SAFETY: per the contract above.
-    let Some(e) = (unsafe { find_in_chain(info.pNext as *mut _, ty) }) else {
-        return Ok(());
-    };
-    // SAFETY: a structure of the type found.
-    let e = unsafe { &*e.cast::<VkImageDrmFormatModifierExplicitCreateInfoEXT>() };
-    let n = e.drmFormatModifierPlaneCount as usize;
-    // SAFETY: `pPlaneLayouts` holds the count it states.
-    let stated = unsafe { core::slice::from_raw_parts(e.pPlaneLayouts, n) };
-    let fits = |(s, p): (&VkSubresourceLayout, &Plane)| {
-        let l = &p.layout;
-        s.offset == p.at && s.rowPitch == u64::from(l.levels[0].pitch) * u64::from(l.surface.bpe)
-    };
-    match n == planes.len() && stated.iter().zip(planes).all(fits) {
-        true => Ok(()),
+    // SAFETY: per the contract above; a structure of the type found, its
+    // list as long as it says.
+    unsafe {
+        let e = find_in_chain(info.pNext as *mut _, ty)?;
+        let e = &*e.cast::<VkImageDrmFormatModifierExplicitCreateInfoEXT>();
+        Some(slice(e.pPlaneLayouts, e.drmFormatModifierPlaneCount))
+    }
+}
+
+fn placed(s: &VkSubresourceLayout, l: &Layout, after: u64) -> Result<u64, VkResult> {
+    let pitch = u64::from(l.levels[0].pitch) * u64::from(l.surface.bpe);
+    match s.rowPitch == pitch && s.offset.is_multiple_of(l.align) && s.offset >= after {
+        true => Ok(s.offset),
         false => Err(VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT),
     }
 }
@@ -893,7 +895,12 @@ pub(crate) unsafe extern "system" fn destroy_video_session_parameters(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vk_defs::{VK_FORMAT_R8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT};
+    use crate::vk_defs::{
+        VK_FORMAT_R8_UNORM, VK_FORMAT_R8G8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT,
+        VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT, VK_IMAGE_LAYOUT_UNDEFINED,
+        VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT, VK_IMAGE_USAGE_SAMPLED_BIT, VK_SAMPLE_COUNT_1_BIT,
+        VK_SHARING_MODE_EXCLUSIVE, VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+    };
 
     /// A 9-level, 6-layer 256x256 linear r8 image (an addrlib case: levels
     /// from the smallest up, 130,816 bytes a layer): level 2 of layer 3
@@ -925,6 +932,71 @@ mod tests {
         assert_eq!(
             (l.offset, l.rowPitch, l.arrayPitch, l.size),
             (3 * 130_816 + 16_128, 128, 130_816, 130_816)
+        );
+    }
+
+    fn imported(
+        format: VkFormat,
+        width: u32,
+        plane: VkSubresourceLayout,
+    ) -> Result<Image, VkResult> {
+        let explicit = VkImageDrmFormatModifierExplicitCreateInfoEXT {
+            sType: VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
+            pNext: core::ptr::null(),
+            drmFormatModifier: modifier(Tiling::Linear),
+            drmFormatModifierPlaneCount: 1,
+            pPlaneLayouts: &plane,
+        };
+        image(&VkImageCreateInfo {
+            sType: VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+            pNext: (&raw const explicit).cast(),
+            flags: 0,
+            imageType: VK_IMAGE_TYPE_2D,
+            format,
+            extent: VkExtent3D {
+                width,
+                height: 64,
+                depth: 1,
+            },
+            mipLevels: 1,
+            arrayLayers: 1,
+            samples: VK_SAMPLE_COUNT_1_BIT,
+            tiling: VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
+            usage: VK_IMAGE_USAGE_SAMPLED_BIT,
+            sharingMode: VK_SHARING_MODE_EXCLUSIVE,
+            queueFamilyIndexCount: 0,
+            pQueueFamilyIndices: core::ptr::null(),
+            initialLayout: VK_IMAGE_LAYOUT_UNDEFINED,
+        })
+    }
+
+    #[test]
+    fn an_imported_plane_lies_where_its_creator_says() {
+        let at = |offset, pitch| VkSubresourceLayout {
+            offset,
+            size: 0,
+            rowPitch: pitch,
+            arrayPitch: 0,
+            depthPitch: 0,
+        };
+        let rg8 = imported(VK_FORMAT_R8G8_UNORM, 360, at(0x3_0000, 768)).unwrap();
+        let s = VkImageSubresource {
+            aspectMask: VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT,
+            mipLevel: 0,
+            arrayLayer: 0,
+        };
+        let l = subresource_layout(&rg8, &s);
+        assert_eq!((l.offset, l.rowPitch), (0x3_0000, 768));
+        assert_eq!(rg8.bytes, 0x3_0000 + rg8.planes[0].layout.bytes);
+        let wrong = Err(VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT);
+        let refused = |r: Result<Image, VkResult>| r.map(|i| i.bytes);
+        assert_eq!(
+            refused(imported(VK_FORMAT_R8G8_UNORM, 360, at(0x3_0000, 720))),
+            wrong
+        );
+        assert_eq!(
+            refused(imported(VK_FORMAT_R8G8_UNORM, 360, at(0x3_0080, 768))),
+            wrong
         );
     }
 }
