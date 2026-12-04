@@ -555,16 +555,18 @@ impl<P: Platform> Device<P> {
 
     pub fn create_video_queue(&mut self, space: &mut AddressSpace) -> Result<VideoQueue, Error> {
         self.live()?;
+        let block = self.vram.alloc_block()?;
+        self.create_video_queue_with_block(space, block)
+            .inspect_err(|_| self.vram.free_block(block))
+    }
+
+    pub fn create_video_queue_with_block(
+        &mut self,
+        space: &mut AddressSpace,
+        block: VramBlock,
+    ) -> Result<VideoQueue, Error> {
+        self.live()?;
         self.start_video()?;
-        let block = match self.vram.alloc_block() {
-            Ok(block) => block,
-            Err(e) => {
-                if self.video_queues == 0 {
-                    self.stop_video()?;
-                }
-                return Err(e);
-            }
-        };
         self.video_queues = self.video_queues.saturating_add(1);
         self.platform
             .vram_zero(block.at(OFF_FENCE), PAGE_SIZE as usize);
@@ -618,16 +620,25 @@ impl<P: Platform> Device<P> {
         queue: VideoQueue,
         space: &mut AddressSpace,
     ) -> Result<(), Error> {
+        let block = self.destroy_video_queue_unmapped(queue, space)?;
+        self.vram.free_block(block);
+        Ok(())
+    }
+
+    pub fn destroy_video_queue_unmapped(
+        &mut self,
+        queue: VideoQueue,
+        space: &mut AddressSpace,
+    ) -> Result<VramBlock, Error> {
         if !self.ended() {
             self.settle_video()?;
         }
-        self.vram.free_block(queue.block);
         space.note_video_queue_removed();
         self.video_queues = self.video_queues.saturating_sub(1);
         if self.video_queues == 0 && !self.ended() {
             self.stop_video()?;
         }
-        Ok(())
+        Ok(queue.block)
     }
 
     pub fn irq_handler(&self) -> Result<IrqHandler, Error> {
