@@ -1,5 +1,6 @@
 use stel_codec::Error;
 use stel_codec::h264::{self, CodedPicture, Judged, Nv12, Other};
+use stel_codec_std::h264 as std_h264;
 use stel_core::gc::v12_0_cb_defs::{ADDR3_64KB_2D, ADDR3_LINEAR};
 use stel_core::iface::{Blocks, Engine, IndirectBuffer, Interface, MemType, Memory, Queue};
 use stel_vk::video::{self, Buffers, Layout, Session, h264 as card_h264};
@@ -71,7 +72,7 @@ fn takes(stream: &[u8]) -> Result<Option<(u32, u32)>, Error> {
     let whole = h264::whole(stream, |sps| {
         size.0 = size.0.max(sps.pic_width_in_mbs() * 16);
         size.1 = size.1.max(sps.frame_height_in_mbs() * 16);
-        card_h264::Sps::from(sps).taken()
+        std_h264::sps(sps).is_some_and(|sps| card_h264::Sps::from(&sps).taken())
     })?;
     Ok(whole.then_some(size))
 }
@@ -256,11 +257,17 @@ impl Other for Block<'_> {
             target: room.output(slot),
             setup: room.reference(slot),
         };
-        let (sps, pps) = (card_h264::Sps::from(&p.sps), card_h264::Pps::from(&p.pps));
-        let scaling = card_h264::Scaling::of(
-            p.sps.seq_scaling_matrix.as_ref(),
-            p.pps.pic_scaling_matrix.as_ref(),
+        let sps = std_h264::sps(&p.sps).ok_or("a level with no name".to_string())?;
+        let (sps, pps) = (
+            card_h264::Sps::from(&sps),
+            card_h264::Pps::from(&std_h264::pps(&p.pps)),
         );
+        let lists = |m: &Option<_>| m.as_ref().map(std_h264::lists);
+        let lists = (
+            lists(&p.sps.seq_scaling_matrix),
+            lists(&p.pps.pic_scaling_matrix),
+        );
+        let scaling = card_h264::Scaling::of(lists.0.as_ref(), lists.1.as_ref());
         let picture = card_h264::Picture {
             sps: &sps,
             pps: &pps,

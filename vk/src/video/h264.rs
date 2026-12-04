@@ -1,9 +1,11 @@
-use stel_codec::h264::{
-    PicOrderCntType, PicParameterSet, ScalingMatrix, SeqParameterSet, raster_4x4, raster_8x8,
-    scaling_lists,
-};
+use stel_codec::h264::{raster_4x4, raster_8x8, scaling_lists};
+use stel_codec_std::h264 as std_h264;
 
 use super::{Buffers, Layout, Package, Session, put, vcn_defs as vcn};
+use crate::vk_defs::{
+    STD_VIDEO_H264_POC_TYPE_0, STD_VIDEO_H264_POC_TYPE_1, StdVideoH264PictureParameterSet,
+    StdVideoH264ScalingLists, StdVideoH264SequenceParameterSet,
+};
 
 /// A picture and the sixteen it may refer to.
 pub const SLOTS: u32 = 17;
@@ -47,39 +49,32 @@ impl Sps {
     }
 }
 
-impl From<&SeqParameterSet> for Sps {
-    fn from(sps: &SeqParameterSet) -> Self {
-        let (
-            pic_order_cnt_type,
-            log2_max_pic_order_cnt_lsb_minus4,
-            delta_pic_order_always_zero_flag,
-        ) = match sps.pic_order_cnt_type {
-            PicOrderCntType::Type0 {
-                log2_max_pic_order_cnt_lsb_minus4,
-            } => (0, log2_max_pic_order_cnt_lsb_minus4, false),
-            PicOrderCntType::Type1 {
-                delta_pic_order_always_zero_flag,
-                ..
-            } => (1, 0, delta_pic_order_always_zero_flag),
-            PicOrderCntType::Type2 => (2, 0, false),
-        };
+impl From<&StdVideoH264SequenceParameterSet> for Sps {
+    fn from(s: &StdVideoH264SequenceParameterSet) -> Self {
+        let f = s.flags;
+        let poc = s.pic_order_cnt_type;
         Sps {
-            profile_idc: sps.profile_idc,
-            level_idc: sps.level_idc,
-            chroma_format_idc: sps.chroma_format_idc,
-            bit_depth_luma_minus8: sps.bit_depth_luma_minus8,
-            bit_depth_chroma_minus8: sps.bit_depth_chroma_minus8,
-            log2_max_frame_num_minus4: sps.log2_max_frame_num_minus4,
-            pic_order_cnt_type,
-            log2_max_pic_order_cnt_lsb_minus4,
-            max_num_ref_frames: sps.max_num_ref_frames as u8,
-            pic_width_in_mbs_minus1: sps.pic_width_in_mbs_minus1,
-            pic_height_in_map_units_minus1: sps.pic_height_in_map_units_minus1,
-            direct_8x8_inference_flag: sps.direct_8x8_inference_flag,
-            mb_adaptive_frame_field_flag: sps.mb_adaptive_frame_field_flag,
-            frame_mbs_only_flag: sps.frame_mbs_only_flag,
-            delta_pic_order_always_zero_flag,
-            gaps_in_frame_num_value_allowed_flag: sps.gaps_in_frame_num_value_allowed_flag,
+            profile_idc: s.profile_idc as u8,
+            level_idc: std_h264::level_idc(s.level_idc).unwrap_or(0),
+            chroma_format_idc: s.chroma_format_idc as u8,
+            bit_depth_luma_minus8: s.bit_depth_luma_minus8,
+            bit_depth_chroma_minus8: s.bit_depth_chroma_minus8,
+            log2_max_frame_num_minus4: s.log2_max_frame_num_minus4,
+            pic_order_cnt_type: poc as u8,
+            log2_max_pic_order_cnt_lsb_minus4: if poc == STD_VIDEO_H264_POC_TYPE_0 {
+                s.log2_max_pic_order_cnt_lsb_minus4
+            } else {
+                0
+            },
+            max_num_ref_frames: s.max_num_ref_frames,
+            pic_width_in_mbs_minus1: s.pic_width_in_mbs_minus1,
+            pic_height_in_map_units_minus1: s.pic_height_in_map_units_minus1,
+            direct_8x8_inference_flag: f.direct_8x8_inference_flag(),
+            mb_adaptive_frame_field_flag: f.mb_adaptive_frame_field_flag(),
+            frame_mbs_only_flag: f.frame_mbs_only_flag(),
+            delta_pic_order_always_zero_flag: poc == STD_VIDEO_H264_POC_TYPE_1
+                && f.delta_pic_order_always_zero_flag(),
+            gaps_in_frame_num_value_allowed_flag: f.gaps_in_frame_num_value_allowed_flag(),
         }
     }
 }
@@ -102,24 +97,25 @@ pub struct Pps {
     pub second_chroma_qp_index_offset: i8,
 }
 
-impl From<&PicParameterSet> for Pps {
-    fn from(pps: &PicParameterSet) -> Self {
+impl From<&StdVideoH264PictureParameterSet> for Pps {
+    fn from(p: &StdVideoH264PictureParameterSet) -> Self {
+        let f = p.flags;
         Pps {
-            entropy_coding_mode_flag: pps.entropy_coding_mode_flag,
-            bottom_field_pic_order_in_frame_present_flag: pps
-                .bottom_field_pic_order_in_frame_present_flag,
-            num_ref_idx_l0_default_active_minus1: pps.num_ref_idx_l0_default_active_minus1,
-            num_ref_idx_l1_default_active_minus1: pps.num_ref_idx_l1_default_active_minus1,
-            weighted_pred_flag: pps.weighted_pred_flag,
-            weighted_bipred_idc: pps.weighted_bipred_idc,
-            pic_init_qp_minus26: pps.pic_init_qp_minus26,
-            pic_init_qs_minus26: pps.pic_init_qs_minus26,
-            chroma_qp_index_offset: pps.chroma_qp_index_offset,
-            deblocking_filter_control_present_flag: pps.deblocking_filter_control_present_flag,
-            constrained_intra_pred_flag: pps.constrained_intra_pred_flag,
-            redundant_pic_cnt_present_flag: pps.redundant_pic_cnt_present_flag,
-            transform_8x8_mode_flag: pps.transform_8x8_mode_flag,
-            second_chroma_qp_index_offset: pps.second_chroma_qp_index_offset,
+            entropy_coding_mode_flag: f.entropy_coding_mode_flag(),
+            bottom_field_pic_order_in_frame_present_flag: f
+                .bottom_field_pic_order_in_frame_present_flag(),
+            num_ref_idx_l0_default_active_minus1: p.num_ref_idx_l0_default_active_minus1,
+            num_ref_idx_l1_default_active_minus1: p.num_ref_idx_l1_default_active_minus1,
+            weighted_pred_flag: f.weighted_pred_flag(),
+            weighted_bipred_idc: p.weighted_bipred_idc as u8,
+            pic_init_qp_minus26: p.pic_init_qp_minus26,
+            pic_init_qs_minus26: p.pic_init_qs_minus26,
+            chroma_qp_index_offset: p.chroma_qp_index_offset,
+            deblocking_filter_control_present_flag: f.deblocking_filter_control_present_flag(),
+            constrained_intra_pred_flag: f.constrained_intra_pred_flag(),
+            redundant_pic_cnt_present_flag: f.redundant_pic_cnt_present_flag(),
+            transform_8x8_mode_flag: f.transform_8x8_mode_flag(),
+            second_chroma_qp_index_offset: p.second_chroma_qp_index_offset,
         }
     }
 }
@@ -131,8 +127,12 @@ pub struct Scaling {
 }
 
 impl Scaling {
-    pub fn of(seq: Option<&ScalingMatrix>, pic: Option<&ScalingMatrix>) -> Self {
-        let (lists_4x4, lists_8x8) = scaling_lists(seq, pic);
+    pub fn of(
+        seq: Option<&StdVideoH264ScalingLists>,
+        pic: Option<&StdVideoH264ScalingLists>,
+    ) -> Self {
+        let (seq, pic) = (seq.map(std_h264::matrix), pic.map(std_h264::matrix));
+        let (lists_4x4, lists_8x8) = scaling_lists(seq.as_ref(), pic.as_ref());
         Scaling {
             lists_4x4: lists_4x4.map(|l| raster_4x4(&l)),
             lists_8x8: [raster_8x8(&lists_8x8[0]), raster_8x8(&lists_8x8[1])],

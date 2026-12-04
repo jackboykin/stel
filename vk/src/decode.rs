@@ -1,17 +1,14 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use stel_codec::h264::ScalingMatrix;
-use stel_codec_std::h264 as std_h264;
-
 use super::resource::{self, Image, Plane as ImagePlane};
 use super::video::h264::{self as card, Pps, Reference, Scaling, Sps};
 use super::video::{self, Buffers, Layout, Package, Session};
 use super::vk_defs::{
-    STD_VIDEO_H264_LEVEL_IDC_5_2, STD_VIDEO_H264_POC_TYPE_0, STD_VIDEO_H264_POC_TYPE_1,
-    STD_VIDEO_H264_PROFILE_IDC_BASELINE, StdVideoDecodeH264PictureInfo,
-    StdVideoDecodeH264ReferenceInfo, StdVideoH264PictureParameterSet, StdVideoH264ScalingLists,
-    StdVideoH264SequenceParameterSet, VK_ERROR_VIDEO_PICTURE_LAYOUT_NOT_SUPPORTED_KHR,
+    STD_VIDEO_H264_LEVEL_IDC_5_2, STD_VIDEO_H264_PROFILE_IDC_BASELINE,
+    StdVideoDecodeH264PictureInfo, StdVideoDecodeH264ReferenceInfo,
+    StdVideoH264PictureParameterSet, StdVideoH264ScalingLists, StdVideoH264SequenceParameterSet,
+    VK_ERROR_VIDEO_PICTURE_LAYOUT_NOT_SUPPORTED_KHR,
     VK_ERROR_VIDEO_PROFILE_CODEC_NOT_SUPPORTED_KHR,
     VK_ERROR_VIDEO_PROFILE_FORMAT_NOT_SUPPORTED_KHR,
     VK_ERROR_VIDEO_PROFILE_OPERATION_NOT_SUPPORTED_KHR, VK_FORMAT_G8_B8R8_2PLANE_420_UNORM,
@@ -113,65 +110,16 @@ pub(crate) fn tilings(usage: VkImageUsageFlags) -> &'static [VkImageTiling] {
     }
 }
 
-fn sps(s: &StdVideoH264SequenceParameterSet) -> Sps {
-    let f = s.flags;
-    let poc = s.pic_order_cnt_type;
-    Sps {
-        profile_idc: s.profile_idc as u8,
-        level_idc: std_h264::level_idc(s.level_idc).unwrap_or(0),
-        chroma_format_idc: s.chroma_format_idc as u8,
-        bit_depth_luma_minus8: s.bit_depth_luma_minus8,
-        bit_depth_chroma_minus8: s.bit_depth_chroma_minus8,
-        log2_max_frame_num_minus4: s.log2_max_frame_num_minus4,
-        pic_order_cnt_type: poc as u8,
-        log2_max_pic_order_cnt_lsb_minus4: if poc == STD_VIDEO_H264_POC_TYPE_0 {
-            s.log2_max_pic_order_cnt_lsb_minus4
-        } else {
-            0
-        },
-        max_num_ref_frames: s.max_num_ref_frames,
-        pic_width_in_mbs_minus1: s.pic_width_in_mbs_minus1,
-        pic_height_in_map_units_minus1: s.pic_height_in_map_units_minus1,
-        direct_8x8_inference_flag: f.direct_8x8_inference_flag(),
-        mb_adaptive_frame_field_flag: f.mb_adaptive_frame_field_flag(),
-        frame_mbs_only_flag: f.frame_mbs_only_flag(),
-        delta_pic_order_always_zero_flag: poc == STD_VIDEO_H264_POC_TYPE_1
-            && f.delta_pic_order_always_zero_flag(),
-        gaps_in_frame_num_value_allowed_flag: f.gaps_in_frame_num_value_allowed_flag(),
-    }
-}
-
-fn pps(p: &StdVideoH264PictureParameterSet) -> Pps {
-    let f = p.flags;
-    Pps {
-        entropy_coding_mode_flag: f.entropy_coding_mode_flag(),
-        bottom_field_pic_order_in_frame_present_flag: f
-            .bottom_field_pic_order_in_frame_present_flag(),
-        num_ref_idx_l0_default_active_minus1: p.num_ref_idx_l0_default_active_minus1,
-        num_ref_idx_l1_default_active_minus1: p.num_ref_idx_l1_default_active_minus1,
-        weighted_pred_flag: f.weighted_pred_flag(),
-        weighted_bipred_idc: p.weighted_bipred_idc as u8,
-        pic_init_qp_minus26: p.pic_init_qp_minus26,
-        pic_init_qs_minus26: p.pic_init_qs_minus26,
-        chroma_qp_index_offset: p.chroma_qp_index_offset,
-        deblocking_filter_control_present_flag: f.deblocking_filter_control_present_flag(),
-        constrained_intra_pred_flag: f.constrained_intra_pred_flag(),
-        redundant_pic_cnt_present_flag: f.redundant_pic_cnt_present_flag(),
-        transform_8x8_mode_flag: f.transform_8x8_mode_flag(),
-        second_chroma_qp_index_offset: p.second_chroma_qp_index_offset,
-    }
-}
-
 #[derive(Clone)]
 struct Seq {
     sps: Sps,
-    matrix: Option<ScalingMatrix>,
+    lists: Option<StdVideoH264ScalingLists>,
 }
 
 #[derive(Clone)]
 struct Pic {
     pps: Pps,
-    matrix: Option<ScalingMatrix>,
+    lists: Option<StdVideoH264ScalingLists>,
 }
 
 #[derive(Clone, Default)]
@@ -187,8 +135,8 @@ impl Parameters {
         lists: Option<&StdVideoH264ScalingLists>,
     ) {
         let seq = Seq {
-            sps: sps(s),
-            matrix: lists.map(std_h264::matrix),
+            sps: s.into(),
+            lists: lists.copied(),
         };
         self.seqs.insert(s.seq_parameter_set_id, seq);
     }
@@ -199,8 +147,8 @@ impl Parameters {
         lists: Option<&StdVideoH264ScalingLists>,
     ) {
         let pic = Pic {
-            pps: pps(p),
-            matrix: lists.map(std_h264::matrix),
+            pps: p.into(),
+            lists: lists.copied(),
         };
         let key = (p.seq_parameter_set_id, p.pic_parameter_set_id);
         self.pics.insert(key, pic);
@@ -210,7 +158,7 @@ impl Parameters {
         let seq = self.seqs.get(&info.seq_parameter_set_id)?;
         let key = (info.seq_parameter_set_id, info.pic_parameter_set_id);
         let pic = self.pics.get(&key)?;
-        let scaling = Scaling::of(seq.matrix.as_ref(), pic.matrix.as_ref());
+        let scaling = Scaling::of(seq.lists.as_ref(), pic.lists.as_ref());
         Some((&seq.sps, &pic.pps, scaling))
     }
 }
@@ -454,6 +402,7 @@ mod tests {
     use stel_codec::h264::{
         PicParameterSet, SeqParameterSet, nal_unit, pic_parameter_set_rbsp, seq_parameter_set_rbsp,
     };
+    use stel_codec_std::h264 as std_h264;
     use stel_core::gc::v12_0_cb_defs::{ADDR3_64KB_2D, ADDR3_LINEAR};
 
     use super::*;
@@ -461,18 +410,8 @@ mod tests {
         StdVideoDecodeH264PictureInfoFlags, StdVideoDecodeH264ReferenceInfoFlags,
     };
 
-    const STREAMS: [(&str, &[&str]); 3] = [
-        ("27640028ad001b2a0584b2", &["28ee0b8c03"]),
-        (
-            "67640015ad9464763b8ac4444a323931dc526222a51cc73410690a2a3235088acdcd9a6a14c42429b66488cd42229337326688a348d1393d7c9fafe4fd7c9eb93524a22668dcde2be4fc9fcdf93e4f2726690b660584b2",
-            &[
-                "68ce01662c",
-                "68ca80598e11846118461184611847",
-                "68cb80598e11846118461184611847",
-            ],
-        ),
-        ("274d40288d94a0b09640", &["28e88101e2"]),
-    ];
+    const SPS: &str = "67640015ad9464763b8ac4444a323931dc526222a51cc73410690a2a3235088acdcd9a6a14c42429b66488cd42229337326688a348d1393d7c9fafe4fd7c9eb93524a22668dcde2be4fc9fcdf93e4f2726690b660584b2";
+    const PPS: &str = "68cb80598e11846118461184611847";
 
     fn rbsp(hex: &str) -> Vec<u8> {
         let bytes: Vec<u8> = (0..hex.len())
@@ -482,22 +421,26 @@ mod tests {
         nal_unit(&bytes).unwrap().rbsp
     }
 
-    fn sets(sps: &str, ppss: &[&str]) -> (SeqParameterSet, Vec<PicParameterSet>) {
-        let seq = seq_parameter_set_rbsp(&rbsp(sps)).unwrap();
-        let pics = ppss
-            .iter()
-            .map(|p| pic_parameter_set_rbsp(&rbsp(p), |_| Some(&seq)).unwrap())
-            .collect();
-        (seq, pics)
+    fn sets() -> (SeqParameterSet, PicParameterSet) {
+        let seq = seq_parameter_set_rbsp(&rbsp(SPS)).unwrap();
+        let pic = pic_parameter_set_rbsp(&rbsp(PPS), |_| Some(&seq)).unwrap();
+        (seq, pic)
     }
 
-    fn parameters(seq: &SeqParameterSet, pic: &PicParameterSet) -> Parameters {
-        let mut params = Parameters::default();
-        let lists = seq.seq_scaling_matrix.as_ref().map(std_h264::lists);
-        params.add_sps(&std_h264::sps(seq).unwrap(), lists.as_ref());
-        let lists = pic.pic_scaling_matrix.as_ref().map(std_h264::lists);
-        params.add_pps(&std_h264::pps(pic), lists.as_ref());
-        params
+    type Lists = Option<StdVideoH264ScalingLists>;
+
+    fn std_sets(
+        seq: &SeqParameterSet,
+        pic: &PicParameterSet,
+    ) -> (
+        (StdVideoH264SequenceParameterSet, Lists),
+        (StdVideoH264PictureParameterSet, Lists),
+    ) {
+        let lists = |m: &Option<_>| m.as_ref().map(std_h264::lists);
+        (
+            (std_h264::sps(seq).unwrap(), lists(&seq.seq_scaling_matrix)),
+            (std_h264::pps(pic), lists(&pic.pic_scaling_matrix)),
+        )
     }
 
     fn info(seq: &SeqParameterSet, pic: &PicParameterSet) -> StdVideoDecodeH264PictureInfo {
@@ -510,24 +453,6 @@ mod tests {
             frame_num: 5,
             idr_pic_id: 0,
             PicOrderCnt: [20, 21],
-        }
-    }
-
-    #[test]
-    fn std_sets_are_what_the_tracer_tells_the_block() {
-        for (sps, ppss) in STREAMS {
-            let (seq, pics) = sets(sps, ppss);
-            for pic in &pics {
-                let params = parameters(&seq, pic);
-                let (s, p, scaling) = params.sets(&info(&seq, pic)).unwrap();
-                assert_eq!(*s, Sps::from(&seq));
-                assert_eq!(*p, Pps::from(pic));
-                let codec = Scaling::of(
-                    seq.seq_scaling_matrix.as_ref(),
-                    pic.pic_scaling_matrix.as_ref(),
-                );
-                assert_eq!(scaling, codec);
-            }
         }
     }
 
@@ -573,16 +498,16 @@ mod tests {
         (slot, setup): (u8, u64),
     ) -> ([Vec<u8>; 2], [Package; 2]) {
         let s = session();
-        let params = parameters(seq, pic);
+        let ((std_sps, sps_lists), (std_pps, pps_lists)) = std_sets(seq, pic);
+        let mut params = Parameters::default();
+        params.add_sps(&std_sps, sps_lists.as_ref());
+        params.add_pps(&std_pps, pps_lists.as_ref());
         let va = 0x30_0000_0000;
         let mut ours = vec![0; video::MESSAGE_BYTES];
         let package = decode(&s, &params, d, va, &mut ours).unwrap();
 
-        let (sps, pps) = (Sps::from(seq), Pps::from(pic));
-        let scaling = Scaling::of(
-            seq.seq_scaling_matrix.as_ref(),
-            pic.pic_scaling_matrix.as_ref(),
-        );
+        let (sps, pps) = (Sps::from(&std_sps), Pps::from(&std_pps));
+        let scaling = Scaling::of(sps_lists.as_ref(), pps_lists.as_ref());
         let at = Buffers {
             context: MEMORY,
             message: va,
@@ -614,9 +539,9 @@ mod tests {
 
     #[test]
     fn a_decode_tells_the_block_what_the_tracer_does() {
-        let (seq, pics) = sets(STREAMS[1].0, STREAMS[1].1);
-        let sets = (&seq, &pics[2]);
-        let std = info(&seq, &pics[2]);
+        let (seq, pic) = sets();
+        let sets = (&seq, &pic);
+        let std = info(&seq, &pic);
         let dpb = session().scratch;
         let linear = Layout {
             luma: video::Plane {
