@@ -3,20 +3,40 @@ mod vcn_defs;
 
 use vcn_defs as vcn;
 
+/// The block reads a reference right only in a 2d swizzle, and finds its
+/// chroma [`Layout::chroma_after`] bytes past the luma address it is given.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Layout {
-    pub pitch: u32,
-    pub rows: u32,
+    pub luma: Plane,
+    pub chroma: Plane,
     pub swizzle: u32,
 }
 
-impl Layout {
-    pub const fn luma_bytes(&self) -> u32 {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Plane {
+    pub offset: u32,
+    pub pitch: u32,
+    pub rows: u32,
+}
+
+impl Plane {
+    pub const fn bytes(&self) -> u32 {
         self.pitch * self.rows
     }
 
+    const fn end(&self) -> u32 {
+        self.offset + self.bytes()
+    }
+}
+
+impl Layout {
     pub const fn bytes(&self) -> u32 {
-        self.luma_bytes() + self.luma_bytes() / 2
+        let (luma, chroma) = (self.luma.end(), self.chroma.end());
+        if luma > chroma { luma } else { chroma }
+    }
+
+    pub const fn chroma_after(&self) -> u32 {
+        self.chroma.offset - self.luma.offset
     }
 }
 
@@ -49,6 +69,10 @@ pub struct Buffers {
     pub bitstream_bytes: u32,
     pub target: u64,
     pub setup: u64,
+}
+
+const fn pairs(chroma: &Plane) -> u32 {
+    chroma.pitch / 2
 }
 
 pub const MESSAGE_BYTES: usize = SCALING_AT + vcn::AVC_ITS_BYTES;
@@ -180,23 +204,23 @@ fn decode(
         flags & !vcn::RDECODE_CMDBUF_FLAGS_SESSION_CONTEXT_BUFFER,
     );
     for (field, value) in [
-        (vcn::DECODE_DB_PITCH, dpb.pitch),
-        (vcn::DECODE_DB_PITCH_UV, dpb.pitch / 2),
-        (vcn::DECODE_DB_ALIGNED_HEIGHT, dpb.rows),
+        (vcn::DECODE_DB_PITCH, dpb.luma.pitch),
+        (vcn::DECODE_DB_PITCH_UV, pairs(&dpb.chroma)),
+        (vcn::DECODE_DB_ALIGNED_HEIGHT, dpb.luma.rows),
         (vcn::DECODE_DB_SWIZZLE_MODE, dpb.swizzle),
         (
             vcn::DECODE_DB_ARRAY_MODE,
             vcn::RDECODE_ARRAY_MODE_ADDRLIB_SEL_GFX11,
         ),
-        (vcn::DECODE_DT_PITCH, layout.pitch),
-        (vcn::DECODE_DT_UV_PITCH, layout.pitch / 2),
+        (vcn::DECODE_DT_PITCH, layout.luma.pitch),
+        (vcn::DECODE_DT_UV_PITCH, pairs(&layout.chroma)),
         (vcn::DECODE_DT_SWIZZLE_MODE, layout.swizzle),
         (
             vcn::DECODE_DT_ARRAY_MODE,
             vcn::RDECODE_ARRAY_MODE_ADDRLIB_SEL_GFX11,
         ),
-        (vcn::DECODE_DT_LUMA_TOP_OFFSET, 0),
-        (vcn::DECODE_DT_CHROMA_TOP_OFFSET, layout.luma_bytes()),
+        (vcn::DECODE_DT_LUMA_TOP_OFFSET, layout.luma.offset),
+        (vcn::DECODE_DT_CHROMA_TOP_OFFSET, layout.chroma.offset),
         (vcn::DECODE_MIF_WRC_EN, 1),
     ] {
         put(message, d, field, value);
@@ -204,24 +228,25 @@ fn decode(
 
     let p = DYNAMIC_AT;
     for (field, value) in [
-        (vcn::DYNAMIC_DPB_LUMA_PITCH, dpb.pitch),
-        (vcn::DYNAMIC_DPB_LUMA_ALIGNED_HEIGHT, dpb.rows),
-        (vcn::DYNAMIC_DPB_LUMA_ALIGNED_SIZE, dpb.luma_bytes()),
-        (vcn::DYNAMIC_DPB_CHROMA_PITCH, dpb.pitch / 2),
-        (vcn::DYNAMIC_DPB_CHROMA_ALIGNED_HEIGHT, dpb.rows / 2),
-        (vcn::DYNAMIC_DPB_CHROMA_ALIGNED_SIZE, dpb.luma_bytes() / 2),
+        (vcn::DYNAMIC_DPB_LUMA_PITCH, dpb.luma.pitch),
+        (vcn::DYNAMIC_DPB_LUMA_ALIGNED_HEIGHT, dpb.luma.rows),
+        (vcn::DYNAMIC_DPB_LUMA_ALIGNED_SIZE, dpb.chroma_after()),
+        (vcn::DYNAMIC_DPB_CHROMA_PITCH, pairs(&dpb.chroma)),
+        (vcn::DYNAMIC_DPB_CHROMA_ALIGNED_HEIGHT, dpb.chroma.rows),
+        (vcn::DYNAMIC_DPB_CHROMA_ALIGNED_SIZE, dpb.chroma.bytes()),
         (vcn::DYNAMIC_DPB_ARRAY_SIZE, slots),
     ] {
         put(message, p, field, value);
     }
+    let luma = |va: u64| va + u64::from(dpb.luma.offset);
     put_va(
         message,
         p,
         vcn::DYNAMIC_DPB_CURR_HI,
         vcn::DYNAMIC_DPB_CURR_LO,
-        at.setup,
+        luma(at.setup),
     );
-    for (n, va) in refs.enumerate() {
+    for (n, va) in refs.map(luma).enumerate() {
         put(
             message,
             p + n * 4,

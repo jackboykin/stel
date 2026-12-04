@@ -78,6 +78,22 @@ fn takes(stream: &[u8]) -> Result<Option<(u32, u32)>, Error> {
     Ok(Some(size))
 }
 
+const fn nv12(pitch: u32, rows: u32, swizzle: u32) -> Layout {
+    Layout {
+        luma: video::Plane {
+            offset: 0,
+            pitch,
+            rows,
+        },
+        chroma: video::Plane {
+            offset: pitch * rows,
+            pitch,
+            rows: rows / 2,
+        },
+        swizzle,
+    }
+}
+
 struct Room {
     mem: Memory,
     copies: Copies,
@@ -140,18 +156,14 @@ fn stream(
         height,
         slots: SLOTS as u32,
     };
-    let layout = Layout {
-        pitch: width.next_multiple_of(256),
-        rows: height.next_multiple_of(64),
-        swizzle: 0,
-    };
+    let layout = nv12(width.next_multiple_of(256), height.next_multiple_of(64), 0);
     // Rows of a 2d swizzle's block of 8-bit samples.
     let side = [64, 16, 64, 256][refs_swizzle as usize & 3];
-    let dpb = Layout {
-        pitch: width.next_multiple_of(2 * side).max(layout.pitch),
-        rows: height.next_multiple_of(side),
-        swizzle: refs_swizzle,
-    };
+    let dpb = nv12(
+        width.next_multiple_of(2 * side).max(layout.luma.pitch),
+        height.next_multiple_of(side),
+        refs_swizzle,
+    );
     let piece = |bytes: u64| bytes.next_multiple_of(1 << 16);
     let context = piece(session.context_bytes().into());
     let bitstream_bytes = piece(bytes.len() as u64 + 256);
@@ -432,13 +444,13 @@ fn submit(
 fn read_picture(room: &Room, sps: &h264::SeqParameterSet, stored: Stored) -> Picture {
     let l = room.layout;
     let nv12 = room.read(room.output(stored.slot), l.bytes() as usize);
-    let (luma, chroma) = nv12.split_at(l.luma_bytes() as usize);
+    let (luma, chroma) = nv12.split_at(l.chroma.offset as usize);
     let (crop_x, crop_y) = sps.crop_unit();
     let crop = sps.frame_cropping;
     let left = crop.map_or(0, |c| c.frame_crop_left_offset * crop_x) as usize;
     let top = crop.map_or(0, |c| c.frame_crop_top_offset * crop_y) as usize;
     let (width, height) = sps.cropped_size();
-    let (width, height, pitch) = (width as usize, height as usize, l.pitch as usize);
+    let (width, height, pitch) = (width as usize, height as usize, l.luma.pitch as usize);
     let plane = |sub: usize, sample: &dyn Fn(usize, usize) -> u8| {
         let (left, top, width, height) = (left / sub, top / sub, width / sub, height / sub);
         let rows = (top..top + height).filter(|row| stored.fields[row % 2]);
