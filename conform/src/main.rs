@@ -16,6 +16,7 @@ mod buffer;
 mod clear;
 mod h264;
 mod image;
+mod modifier;
 mod seed;
 mod sync;
 mod vk;
@@ -37,7 +38,7 @@ pub(crate) enum Verdict {
 
 type Family = fn(&mut Gpu, u64) -> Result<Verdict, String>;
 
-const FAMILIES: [(&str, Family); 9] = [
+const FAMILIES: [(&str, Family); 10] = [
     ("buffer", buffer::case),
     ("image", image::case),
     ("depth", image::depth),
@@ -47,6 +48,7 @@ const FAMILIES: [(&str, Family); 9] = [
     ("bc", bc::case),
     ("sync", sync::case),
     ("h264", h264::case),
+    ("modifier", modifier::case),
 ];
 
 static STREAMS: OnceLock<Vec<PathBuf>> = OnceLock::new();

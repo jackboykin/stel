@@ -11,11 +11,13 @@ use stel_vk_defs::{
     PFN_vkCreateFence, PFN_vkCreateImage, PFN_vkCreateInstance, PFN_vkCreateSemaphore,
     PFN_vkDestroyBuffer, PFN_vkDestroyCommandPool, PFN_vkDestroyDevice, PFN_vkDestroyFence,
     PFN_vkDestroyImage, PFN_vkDestroyInstance, PFN_vkDestroySemaphore, PFN_vkDeviceWaitIdle,
-    PFN_vkEndCommandBuffer, PFN_vkEnumeratePhysicalDevices, PFN_vkFreeCommandBuffers,
-    PFN_vkFreeMemory, PFN_vkGetBufferMemoryRequirements, PFN_vkGetDeviceProcAddr,
-    PFN_vkGetDeviceQueue, PFN_vkGetFenceStatus, PFN_vkGetImageMemoryRequirements,
-    PFN_vkGetImageSubresourceLayout, PFN_vkGetInstanceProcAddr, PFN_vkGetPhysicalDeviceFeatures2,
-    PFN_vkGetPhysicalDeviceFormatProperties, PFN_vkGetPhysicalDeviceImageFormatProperties,
+    PFN_vkEndCommandBuffer, PFN_vkEnumerateDeviceExtensionProperties,
+    PFN_vkEnumeratePhysicalDevices, PFN_vkFreeCommandBuffers, PFN_vkFreeMemory,
+    PFN_vkGetBufferMemoryRequirements, PFN_vkGetDeviceProcAddr, PFN_vkGetDeviceQueue,
+    PFN_vkGetFenceStatus, PFN_vkGetImageDrmFormatModifierPropertiesEXT,
+    PFN_vkGetImageMemoryRequirements, PFN_vkGetImageSubresourceLayout, PFN_vkGetInstanceProcAddr,
+    PFN_vkGetPhysicalDeviceFeatures2, PFN_vkGetPhysicalDeviceFormatProperties,
+    PFN_vkGetPhysicalDeviceFormatProperties2, PFN_vkGetPhysicalDeviceImageFormatProperties,
     PFN_vkGetPhysicalDeviceMemoryProperties, PFN_vkGetPhysicalDeviceProperties,
     PFN_vkGetPhysicalDeviceQueueFamilyProperties, PFN_vkGetSemaphoreCounterValue, PFN_vkMapMemory,
     PFN_vkQueueSubmit, PFN_vkResetCommandBuffer, PFN_vkResetFences, PFN_vkSignalSemaphore,
@@ -23,10 +25,14 @@ use stel_vk_defs::{
     VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
     VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_COMMAND_BUFFER_LEVEL_PRIMARY,
     VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
-    VK_ERROR_FORMAT_NOT_SUPPORTED, VK_FILTER_NEAREST, VK_FORMAT_FEATURE_TRANSFER_DST_BIT,
-    VK_FORMAT_FEATURE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT,
-    VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_UNDEFINED,
+    VK_ERROR_FORMAT_NOT_SUPPORTED, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME,
+    VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME,
+    VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, VK_FILTER_NEAREST,
+    VK_FORMAT_FEATURE_TRANSFER_DST_BIT, VK_FORMAT_FEATURE_TRANSFER_SRC_BIT,
+    VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT,
+    VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
     VK_IMAGE_TILING_LINEAR, VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+    VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME,
     VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
     VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_QUEUE_COMPUTE_BIT,
     VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_GRAPHICS_BIT, VK_QUEUE_TRANSFER_BIT, VK_SAMPLE_COUNT_1_BIT,
@@ -34,10 +40,17 @@ use stel_vk_defs::{
     VK_STRUCTURE_TYPE_APPLICATION_INFO, VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
     VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
     VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-    VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-    VK_STRUCTURE_TYPE_MEMORY_BARRIER, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+    VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+    VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT,
+    VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
+    VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO, VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
+    VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2, VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+    VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
+    VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT,
+    VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT,
+    VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+    VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
     VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO,
     VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
@@ -45,16 +58,20 @@ use stel_vk_defs::{
     VK_TIMEOUT, VkApplicationInfo, VkBuffer, VkBufferCopy, VkBufferCreateInfo, VkBufferImageCopy,
     VkClearColorValue, VkClearDepthStencilValue, VkCommandBuffer, VkCommandBufferAllocateInfo,
     VkCommandBufferBeginInfo, VkCommandPool, VkCommandPoolCreateInfo, VkDevice, VkDeviceCreateInfo,
-    VkDeviceMemory, VkDeviceQueueCreateInfo, VkExtent3D, VkFence, VkFenceCreateInfo, VkFormat,
-    VkFormatFeatureFlags, VkFormatProperties, VkImage, VkImageAspectFlags, VkImageBlit,
-    VkImageCopy, VkImageCreateInfo, VkImageFormatProperties, VkImageMemoryBarrier,
-    VkImageSubresource, VkImageSubresourceRange, VkImageTiling, VkImageType, VkInstance,
-    VkInstanceCreateInfo, VkMemoryAllocateInfo, VkMemoryBarrier, VkMemoryRequirements,
-    VkPhysicalDevice, VkPhysicalDeviceFeatures2, VkPhysicalDeviceMemoryProperties,
-    VkPhysicalDeviceProperties, VkPhysicalDeviceTimelineSemaphoreFeatures, VkQueue,
-    VkQueueFamilyProperties, VkResult, VkSemaphore, VkSemaphoreCreateInfo, VkSemaphoreSignalInfo,
-    VkSemaphoreTypeCreateInfo, VkSemaphoreWaitInfo, VkSubmitInfo, VkSubresourceLayout,
-    VkTimelineSemaphoreSubmitInfo, format_desc,
+    VkDeviceMemory, VkDeviceQueueCreateInfo, VkDrmFormatModifierPropertiesEXT,
+    VkDrmFormatModifierPropertiesListEXT, VkExportMemoryAllocateInfo, VkExtensionProperties,
+    VkExtent3D, VkExternalMemoryImageCreateInfo, VkFence, VkFenceCreateInfo, VkFormat,
+    VkFormatFeatureFlags, VkFormatProperties, VkFormatProperties2, VkImage, VkImageAspectFlags,
+    VkImageBlit, VkImageCopy, VkImageCreateInfo, VkImageDrmFormatModifierExplicitCreateInfoEXT,
+    VkImageDrmFormatModifierListCreateInfoEXT, VkImageDrmFormatModifierPropertiesEXT,
+    VkImageFormatProperties, VkImageMemoryBarrier, VkImageSubresource, VkImageSubresourceRange,
+    VkImageTiling, VkImageType, VkInstance, VkInstanceCreateInfo, VkMemoryAllocateInfo,
+    VkMemoryBarrier, VkMemoryRequirements, VkPhysicalDevice, VkPhysicalDeviceFeatures2,
+    VkPhysicalDeviceMemoryProperties, VkPhysicalDeviceProperties,
+    VkPhysicalDeviceTimelineSemaphoreFeatures, VkQueue, VkQueueFamilyProperties, VkResult,
+    VkSemaphore, VkSemaphoreCreateInfo, VkSemaphoreSignalInfo, VkSemaphoreTypeCreateInfo,
+    VkSemaphoreWaitInfo, VkSubmitInfo, VkSubresourceLayout, VkTimelineSemaphoreSubmitInfo,
+    format_desc,
 };
 
 unsafe extern "C" {
@@ -186,6 +203,29 @@ struct Timelines {
     value: PFN_vkGetSemaphoreCounterValue,
 }
 
+const SHARING: [&CStr; 4] = [
+    VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME,
+    VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME,
+    VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
+    VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME,
+];
+
+#[derive(Clone, Copy)]
+struct Sharing {
+    format_properties: PFN_vkGetPhysicalDeviceFormatProperties2,
+    modifier: PFN_vkGetImageDrmFormatModifierPropertiesEXT,
+}
+
+enum Memory {
+    Own(*const c_void),
+    Alias(VkDeviceMemory),
+}
+
+pub(crate) enum Shared<'a> {
+    Listed(&'a [u64]),
+    Stated(u64, &'a [VkSubresourceLayout]),
+}
+
 pub(crate) struct Batch<'a> {
     pub(crate) waits: &'a [(VkSemaphore, u64)],
     pub(crate) commands: Option<VkCommandBuffer>,
@@ -207,6 +247,7 @@ pub(crate) struct Gpu {
     host_memory: u32,
     d: Commands,
     timelines: Option<Timelines>,
+    sharing: Option<Sharing>,
     buffers: Vec<Buffer>,
     images: Vec<(Image, bool)>,
     semaphores: Vec<VkSemaphore>,
@@ -277,7 +318,7 @@ impl Gpu {
             let made = Self::on(instance, &of).inspect_err(|_| destroy_instance(instance, null()));
             let (phys, family, host_memory) = made?;
             let made = Self::device(phys, family, &of);
-            let (device, get_device, timelines): (VkDevice, PFN_vkGetDeviceProcAddr, bool) =
+            let (device, get_device, timelines, sharing) =
                 made.inspect_err(|_| destroy_instance(instance, null()))?;
             let timelines = if timelines {
                 let of = |name: &CStr| get_device(device, name.as_ptr());
@@ -287,6 +328,21 @@ impl Gpu {
                     value: entry(
                         of(c"vkGetSemaphoreCounterValue"),
                         c"vkGetSemaphoreCounterValue",
+                    )?,
+                })
+            } else {
+                None
+            };
+            let sharing = if sharing {
+                let of_device = |name: &CStr| get_device(device, name.as_ptr());
+                Some(Sharing {
+                    format_properties: entry(
+                        of(c"vkGetPhysicalDeviceFormatProperties2"),
+                        c"vkGetPhysicalDeviceFormatProperties2",
+                    )?,
+                    modifier: entry(
+                        of_device(c"vkGetImageDrmFormatModifierPropertiesEXT"),
+                        c"vkGetImageDrmFormatModifierPropertiesEXT",
                     )?,
                 })
             } else {
@@ -313,6 +369,7 @@ impl Gpu {
                 host_memory,
                 d: Commands::of(device, get_device)?,
                 timelines,
+                sharing,
                 buffers: Vec::new(),
                 images: Vec::new(),
                 semaphores: Vec::new(),
@@ -373,6 +430,30 @@ impl Gpu {
 
     /// # Safety
     /// `of` looks up the commands of the instance `phys` belongs to.
+    unsafe fn offers(
+        phys: VkPhysicalDevice,
+        of: &dyn Fn(&CStr) -> *const c_void,
+        names: &[&CStr],
+    ) -> bool {
+        // SAFETY: a two-call enumeration of the live physical device.
+        unsafe {
+            let name = c"vkEnumerateDeviceExtensionProperties";
+            let Ok(list) = entry::<PFN_vkEnumerateDeviceExtensionProperties>(of(name), name) else {
+                return false;
+            };
+            let mut n = 0u32;
+            list(phys, null(), &mut n, null_mut());
+            let mut all: Vec<VkExtensionProperties> = vec![core::mem::zeroed(); n as usize];
+            list(phys, null(), &mut n, all.as_mut_ptr());
+            let named = |e: &VkExtensionProperties| CStr::from_ptr(e.extensionName.as_ptr());
+            names
+                .iter()
+                .all(|want| all.iter().any(|e| named(e) == *want))
+        }
+    }
+
+    /// # Safety
+    /// `of` looks up the commands of the instance `phys` belongs to.
     unsafe fn has_timelines(phys: VkPhysicalDevice, of: &dyn Fn(&CStr) -> *const c_void) -> bool {
         // SAFETY: queries of the live physical device into plain structures.
         unsafe {
@@ -408,7 +489,7 @@ impl Gpu {
         phys: VkPhysicalDevice,
         family: u32,
         of: &dyn Fn(&CStr) -> *const c_void,
-    ) -> Result<(VkDevice, PFN_vkGetDeviceProcAddr, bool), String> {
+    ) -> Result<(VkDevice, PFN_vkGetDeviceProcAddr, bool, bool), String> {
         // SAFETY: the calls follow the API.
         unsafe {
             let create: PFN_vkCreateDevice = entry(of(c"vkCreateDevice"), c"vkCreateDevice")?;
@@ -424,6 +505,11 @@ impl Gpu {
                 pQueuePriorities: &priority,
             };
             let timelines = Self::has_timelines(phys, of);
+            let sharing = Self::offers(phys, of, &SHARING);
+            let enabled: Vec<*const c_char> = match sharing {
+                true => SHARING.iter().map(|n| n.as_ptr()).collect(),
+                false => Vec::new(),
+            };
             let timeline = VkPhysicalDeviceTimelineSemaphoreFeatures {
                 sType: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
                 pNext: null_mut(),
@@ -441,13 +527,13 @@ impl Gpu {
                 pQueueCreateInfos: &queue,
                 enabledLayerCount: 0,
                 ppEnabledLayerNames: null(),
-                enabledExtensionCount: 0,
-                ppEnabledExtensionNames: null(),
+                enabledExtensionCount: enabled.len() as u32,
+                ppEnabledExtensionNames: enabled.as_ptr(),
                 pEnabledFeatures: null(),
             };
             let mut device = null_mut();
             ok(create(phys, &info, null(), &mut device), "vkCreateDevice")?;
-            Ok((device, get, timelines))
+            Ok((device, get, timelines, sharing))
         }
     }
 
@@ -795,9 +881,116 @@ impl Gpu {
     }
 
     pub(crate) fn image(&mut self, d: &ImageDesc) -> Result<Image, String> {
+        // SAFETY: no chain, and memory of the image's own.
+        unsafe { self.make_image(d, null(), Memory::Own(null())) }
+    }
+
+    pub(crate) fn sharing(&self) -> bool {
+        self.sharing.is_some()
+    }
+
+    pub(crate) fn modifiers(&self, format: VkFormat) -> Vec<VkDrmFormatModifierPropertiesEXT> {
+        let Some(s) = self.sharing else {
+            return Vec::new();
+        };
+        let mut list = VkDrmFormatModifierPropertiesListEXT {
+            sType: VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT,
+            pNext: null_mut(),
+            drmFormatModifierCount: 0,
+            pDrmFormatModifierProperties: null_mut(),
+        };
+        // SAFETY: a two-call query of the live physical device.
+        unsafe {
+            let mut f = VkFormatProperties2 {
+                sType: VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2,
+                pNext: (&raw mut list).cast(),
+                formatProperties: core::mem::zeroed(),
+            };
+            (s.format_properties)(self.phys, format, &mut f);
+            let mut out = vec![core::mem::zeroed(); list.drmFormatModifierCount as usize];
+            list.pDrmFormatModifierProperties = out.as_mut_ptr();
+            (s.format_properties)(self.phys, format, &mut f);
+            out.truncate(list.drmFormatModifierCount as usize);
+            out
+        }
+    }
+
+    pub(crate) fn shared(
+        &mut self,
+        d: &ImageDesc,
+        how: Shared,
+        over: Option<Image>,
+    ) -> Result<Image, String> {
+        let dma_buf = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+        let list;
+        let explicit;
+        let layout: *const c_void = match how {
+            Shared::Listed(m) => {
+                list = VkImageDrmFormatModifierListCreateInfoEXT {
+                    sType: VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT,
+                    pNext: null(),
+                    drmFormatModifierCount: m.len() as u32,
+                    pDrmFormatModifiers: m.as_ptr(),
+                };
+                (&raw const list).cast()
+            }
+            Shared::Stated(m, planes) => {
+                explicit = VkImageDrmFormatModifierExplicitCreateInfoEXT {
+                    sType: VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
+                    pNext: null(),
+                    drmFormatModifier: m,
+                    drmFormatModifierPlaneCount: planes.len() as u32,
+                    pPlaneLayouts: planes.as_ptr(),
+                };
+                (&raw const explicit).cast()
+            }
+        };
+        let external = VkExternalMemoryImageCreateInfo {
+            sType: VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
+            pNext: layout,
+            handleTypes: dma_buf,
+        };
+        let export = VkExportMemoryAllocateInfo {
+            sType: VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
+            pNext: null(),
+            handleTypes: dma_buf,
+        };
+        let memory = match over {
+            Some(i) => Memory::Alias(i.memory),
+            None => Memory::Own((&raw const export).cast()),
+        };
+        let d = ImageDesc {
+            tiling: VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
+            ..*d
+        };
+        // SAFETY: the chain lives to the end of the call, and `over` is an
+        // image this case made.
+        unsafe { self.make_image(&d, (&raw const external).cast(), memory) }
+    }
+
+    pub(crate) fn modifier(&self, i: Image) -> Result<u64, String> {
+        let s = self.sharing.ok_or("the device does not share images")?;
+        let mut p = VkImageDrmFormatModifierPropertiesEXT {
+            sType: VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT,
+            pNext: null_mut(),
+            drmFormatModifier: 0,
+        };
+        // SAFETY: a query of an image this case made, into a plain structure.
+        let r = unsafe { (s.modifier)(self.device, i.handle, &mut p) };
+        ok(r, "vkGetImageDrmFormatModifierPropertiesEXT").map(|()| p.drmFormatModifier)
+    }
+
+    /// # Safety
+    /// Both chains are valid, and aliased memory is this device's.
+    unsafe fn make_image(
+        &mut self,
+        d: &ImageDesc,
+        next: *const c_void,
+        memory: Memory,
+    ) -> Result<Image, String> {
         let info = VkImageCreateInfo {
             sType: VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-            pNext: null(),
+            pNext: next,
             flags: 0,
             imageType: d.kind,
             format: d.format,
@@ -828,6 +1021,21 @@ impl Gpu {
             )?;
             let mut need: VkMemoryRequirements = core::mem::zeroed();
             (d2.image_requirements)(dev, handle, &mut need);
+            let chain = match memory {
+                Memory::Alias(aliased) => {
+                    let i = Image {
+                        handle,
+                        memory: 0,
+                        at: null_mut(),
+                        bytes: need.size as usize,
+                        desc: *d,
+                    };
+                    self.images.push((i, false));
+                    let r = (d2.bind_image)(dev, handle, aliased, 0);
+                    return ok(r, "vkBindImageMemory").map(|()| i);
+                }
+                Memory::Own(chain) => chain,
+            };
             let host = need.memoryTypeBits >> self.host_memory & 1 != 0;
             let kind = if host {
                 self.host_memory
@@ -836,7 +1044,7 @@ impl Gpu {
             };
             let alloc = VkMemoryAllocateInfo {
                 sType: VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-                pNext: null(),
+                pNext: chain,
                 allocationSize: need.size,
                 memoryTypeIndex: kind,
             };
