@@ -599,6 +599,14 @@ fn stage_hostile() -> Result<(), String> {
             "qcreate off",
             &r,
         )?;
+        let mut r: QueueCreate = unsafe { zeroed() };
+        r.engine = 2;
+        expect_err(
+            unsafe { ioctl_raw(fd, STEL_IOCTL_QUEUE_CREATE, &mut r) },
+            EINVAL,
+            "qcreate engine",
+            &r,
+        )?;
 
         let mut r: QueueDestroy = unsafe { zeroed() };
         r.pad = 1;

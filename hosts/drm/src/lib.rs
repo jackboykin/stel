@@ -386,11 +386,9 @@ impl Interface for DrmCard {
     }
 
     fn create_queue(&mut self, engine: Engine) -> Result<Queue, Error> {
-        if engine != Engine::Graphics {
-            return Err(ErrorKind::Unsupported.at("video queue under the kernel host", 0u8, 0u8));
-        }
         // SAFETY: zeroed record satisfies unfilled-field checks.
         let mut req: QueueCreate = unsafe { zeroed() };
+        req.engine = wire::engine_number(engine);
         // SAFETY: `req` matches `STEL_IOCTL_QUEUE_CREATE`.
         if let Err(e) = unsafe { ioctl_retry(self.raw_fd(), STEL_IOCTL_QUEUE_CREATE, &mut req) } {
             return Err(wire_err("stel queue create", e, &req.err));
