@@ -21,12 +21,12 @@ use super::gc::v12_0::{self as gc12, Rs64StartAddrs};
 use super::gmc::v12_0::{self as gmc12, GmcConfig};
 use super::ih::v7_0::{self as ih7, IrqHandler, PlatformIrqIo};
 use super::list::List;
-use super::mem::{BLOCK_SIZE, BlockAllocator, PAGE_SIZE, Page, PageCarver, VramBlock};
+use super::mem::{BLOCK_SIZE, BlockAllocator, PAGE_SIZE, Page, PageCarver, VramAt, VramBlock};
 use super::mes::v12_0::{self as mes12, MesContext};
 use super::mes::v12_api_defs::AMDGPU_MES_VERSION_MASK;
 use super::nbif::v6_3_1::{self as nbif6, Hdp};
 use super::platform::{DmaBuf, LogLevel, Platform};
-use super::pm4::{GfxQueue, IndirectBuffer, QueueCtx, Ring};
+use super::pm4::{GfxQueue, IndirectBuffer, OFF_FENCE, QueueCtx, Ring};
 use super::props::{DeviceProps, Display, IpTable, IpVersion};
 use super::psp::gfx_if_defs::{
     GFX_FW_TYPE_CP_MES, GFX_FW_TYPE_CP_MES_KIQ, GFX_FW_TYPE_IMU_D, GFX_FW_TYPE_IMU_I,
@@ -67,9 +67,8 @@ enum BringUpStage {
     MesStarted,
 }
 
-/// A process's queue on the video ring. Its fence is the first eight bytes
-/// of a block no process's tables map: the card writes it through the
-/// kernel's hub context, so no work of a process can.
+/// No process's tables map its block: the card writes the fence through
+/// the kernel's hub context, so no work of a process can.
 #[derive(Debug, Clone, Copy)]
 pub struct VideoQueue {
     pub block: VramBlock,
@@ -81,8 +80,12 @@ impl VideoQueue {
         self.seq
     }
 
+    pub const fn fence_vram(&self) -> VramAt {
+        self.block.at(OFF_FENCE)
+    }
+
     pub fn completed<P: Platform>(&self, p: &P) -> u64 {
-        p.vram_read64(self.block.at(0))
+        p.vram_read64(self.fence_vram())
     }
 }
 
@@ -563,7 +566,8 @@ impl<P: Platform> Device<P> {
             }
         };
         self.video_queues = self.video_queues.saturating_add(1);
-        self.platform.vram_zero(block.at(0), PAGE_SIZE as usize);
+        self.platform
+            .vram_zero(block.at(OFF_FENCE), PAGE_SIZE as usize);
         self.hdp.flush(&self.platform);
         space.note_video_queue_added();
         Ok(VideoQueue { block, seq: 0 })
@@ -579,7 +583,7 @@ impl<P: Platform> Device<P> {
         let job = Job {
             root: space.root_pd_addr(),
             ibs,
-            fence: self.gmc.vram_to_mc(queue.block.offset()),
+            fence: self.gmc.vram_to_mc(queue.fence_vram().offset()),
             seq: queue.seq.wrapping_add(1),
         };
         let live = ErrorKind::InvalidArgument.at("video block live", 0u8, 0u8);

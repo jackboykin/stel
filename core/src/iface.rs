@@ -247,8 +247,10 @@ impl<P: Platform> Local<P> {
             Ok(v) => {
                 self.video[slot] = Some((q, v));
                 // SAFETY: `v` maps the queue's 2 MiB block until `destroy_queue`;
-                // the fence is its first eight bytes.
-                Ok(unsafe { Queue::from_raw((MAX_QUEUES + slot) as u32, v.cast()) })
+                // `OFF_FENCE` is 8-byte aligned within it.
+                let fence = unsafe { v.add(OFF_FENCE as usize).cast() };
+                // SAFETY: as above.
+                Ok(unsafe { Queue::from_raw((MAX_QUEUES + slot) as u32, fence) })
             }
             Err(e) => {
                 if let Err(d) = self.dev.destroy_video_queue(q, &mut self.space) {
