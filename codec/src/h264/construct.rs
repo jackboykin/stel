@@ -263,6 +263,10 @@ impl Construction {
             .map(|bit_depth| 6 * (i32::from(bit_depth) - 8))
     }
 
+    fn bypass(&self) -> bool {
+        self.transform_bypass && self.qp[0] == 0
+    }
+
     pub(super) fn macroblock(
         &mut self,
         frames: &mut [Frame; FRAME_BUFFERS],
@@ -304,9 +308,6 @@ impl Construction {
         };
         match macroblock.mb_type {
             MbType::IPcm => return self.pcm(&mut frames[slot], curr_mb_addr, macroblock),
-            _ if self.transform_bypass && self.qp[0] == 0 => {
-                return Err(Error::Refused("8.5.15: transform bypass"));
-            }
             MbType::INxN if macroblock.transform_size_8x8_flag => {
                 for luma8x8_blk_idx in 0..4 {
                     self.intra8x8_pred_mode(curr_mb_addr, macroblock, luma8x8_blk_idx);
@@ -493,6 +494,7 @@ impl Construction {
     ) -> Result<(), Error> {
         let bit_depth = self.bit_depth[usize::from(component > 0)];
         let qp = self.qp[component];
+        let bypass = self.bypass();
         for luma4x4_blk_idx in 0..16 {
             let (x_o, y_o) = luma4x4_location(luma4x4_blk_idx);
             let at = (x_o as usize, y_o as usize);
@@ -505,7 +507,14 @@ impl Construction {
             let pred = intra_4x4(mode, &p, bit_depth)?;
             let level4x4 = &macroblock.levels[component][luma4x4_blk_idx];
             let c = inverse_scan_4x4(level4x4, self.field_pic_flag);
-            let r = residual_4x4(&c, qp, &self.level_scale_4x4[component], false);
+            let mut r = if bypass {
+                c
+            } else {
+                residual_4x4(&c, qp, &self.level_scale_4x4[component], false)
+            };
+            if bypass && mode <= 1 {
+                intra_residual_bypass(&mut r, 4, 4, mode == 1);
+            }
             let pred = |x: usize, y: usize| pred[y][x];
             self.construct(frame, curr_mb_addr, component, at, pred, &r);
         }
@@ -554,6 +563,7 @@ impl Construction {
     ) -> Result<(), Error> {
         let bit_depth = self.bit_depth[usize::from(component > 0)];
         let qp = self.qp[component];
+        let bypass = self.bypass();
         for luma8x8_blk_idx in 0..4 {
             let at = ((luma8x8_blk_idx % 2) * 8, (luma8x8_blk_idx / 2) * 8);
             let p = self.neighbouring(frame, curr_mb_addr, component, at, (8, 8));
@@ -561,7 +571,14 @@ impl Construction {
             let pred = intra_8x8(mode, &p, bit_depth)?;
             let level8x8 = macroblock.levels[component][4 * luma8x8_blk_idx..][..4].as_flattened();
             let c = inverse_scan_8x8(level8x8, self.field_pic_flag);
-            let r = residual_8x8(&c, qp, &self.level_scale_8x8[2 * component]);
+            let mut r = if bypass {
+                c
+            } else {
+                residual_8x8(&c, qp, &self.level_scale_8x8[2 * component])
+            };
+            if bypass && mode <= 1 {
+                intra_residual_bypass(&mut r, 8, 8, mode == 1);
+            }
             let pred = |x: usize, y: usize| pred[y][x];
             self.construct(frame, curr_mb_addr, component, at, pred, &r);
         }
@@ -578,20 +595,36 @@ impl Construction {
     ) -> Result<(), Error> {
         let bit_depth = self.bit_depth[usize::from(component > 0)];
         let qp = self.qp[component];
+        let bypass = self.bypass();
         let p = self.neighbouring(frame, curr_mb_addr, component, (0, 0), (16, 16));
         let pred = intra_16x16(intra16x16_pred_mode, &p, bit_depth)?;
         let c = inverse_scan_4x4(&macroblock.dc[component], self.field_pic_flag);
-        let dc_y = intra_16x16_dc(&c, qp, &self.level_scale_4x4[component]);
+        let dc_y = if bypass {
+            c
+        } else {
+            intra_16x16_dc(&c, qp, &self.level_scale_4x4[component])
+        };
+        let mut r_mb = [[0i32; 16]; 16];
         for luma4x4_blk_idx in 0..16 {
             let (x_o, y_o) = luma4x4_location(luma4x4_blk_idx);
             let (x_o, y_o) = (x_o as usize, y_o as usize);
             let mut luma_list = macroblock.levels[component][luma4x4_blk_idx];
             luma_list[0] = dc_y[y_o / 4][x_o / 4];
             let c = inverse_scan_4x4(&luma_list, self.field_pic_flag);
-            let r = residual_4x4(&c, qp, &self.level_scale_4x4[component], true);
-            let pred = |x: usize, y: usize| pred[y_o + y][x_o + x];
-            self.construct(frame, curr_mb_addr, component, (x_o, y_o), pred, &r);
+            let r = if bypass {
+                c
+            } else {
+                residual_4x4(&c, qp, &self.level_scale_4x4[component], true)
+            };
+            for (i, row) in r.iter().enumerate() {
+                r_mb[y_o + i][x_o..x_o + 4].copy_from_slice(row);
+            }
         }
+        if bypass && intra16x16_pred_mode <= 1 {
+            intra_residual_bypass(&mut r_mb, 16, 16, intra16x16_pred_mode == 1);
+        }
+        let pred = |x: usize, y: usize| pred[y][x];
+        self.construct(frame, curr_mb_addr, component, (0, 0), pred, &r_mb);
         Ok(())
     }
 
@@ -620,6 +653,7 @@ impl Construction {
         inter: bool,
     ) {
         let qp = self.qp[component];
+        let bypass = self.bypass();
         let level_scale = &self.level_scale_4x4[component + if inter { 3 } else { 0 }];
         let level = &macroblock.dc[component];
         let c = match self.chroma_array_type {
@@ -631,17 +665,43 @@ impl Construction {
                 [level[4], level[7]],
             ],
         };
-        let dc_c = chroma_dc(&c, self.chroma_array_type, qp, level_scale);
+        let dc_c = if bypass {
+            c
+        } else {
+            chroma_dc(&c, self.chroma_array_type, qp, level_scale)
+        };
         let (mb_width_c, mb_height_c) = self.mb_size_c;
+        let mut r_mb = [[0i32; 16]; 16];
         for chroma4x4_blk_idx in 0..mb_width_c / 4 * (mb_height_c / 4) {
             let (x_o, y_o) = chroma4x4_location(chroma4x4_blk_idx);
             let (x_o, y_o) = (x_o as usize, y_o as usize);
             let mut chroma_list = macroblock.levels[component][chroma4x4_blk_idx];
             chroma_list[0] = dc_c[chroma4x4_blk_idx / 2][chroma4x4_blk_idx % 2];
             let c = inverse_scan_4x4(&chroma_list, self.field_pic_flag);
-            let r = residual_4x4(&c, qp, level_scale, true);
-            let pred = |x: usize, y: usize| pred[y_o + y][x_o + x];
-            self.construct(frame, curr_mb_addr, component, (x_o, y_o), pred, &r);
+            let r = if bypass {
+                c
+            } else {
+                residual_4x4(&c, qp, level_scale, true)
+            };
+            for (i, row) in r.iter().enumerate() {
+                r_mb[y_o + i][x_o..x_o + 4].copy_from_slice(row);
+            }
+        }
+        if bypass && !inter && matches!(macroblock.intra_chroma_pred_mode, 1 | 2) {
+            intra_residual_bypass(
+                &mut r_mb,
+                mb_width_c,
+                mb_height_c,
+                macroblock.intra_chroma_pred_mode == 1,
+            );
+        }
+        let (x_p, y_p) = self.origin(curr_mb_addr, self.mb_size_c);
+        let max = (1 << self.bit_depth[1]) - 1;
+        for i in 0..mb_height_c {
+            for j in 0..mb_width_c {
+                let u = (pred[i][j] + r_mb[i][j]).clamp(0, max);
+                frame.set_sample(component, self.rows, x_p + j, y_p + i, u);
+            }
         }
     }
 
@@ -1264,6 +1324,7 @@ impl Construction {
             return self.inter_luma_8x8(frame, curr_mb_addr, macroblock, pred);
         }
         let luma_like = if self.chroma_array_type == 3 { 3 } else { 1 };
+        let bypass = self.bypass();
         let mut non_zero_luma = 0u16;
         for (component, pred_plane) in pred.iter().enumerate().take(luma_like) {
             let qp = self.qp[component];
@@ -1276,12 +1337,12 @@ impl Construction {
                     if component == 0 {
                         non_zero_luma |= 1 << ((y_o / 4) * 4 + (x_o / 4));
                     }
-                    residual_4x4(
-                        &inverse_scan_4x4(level4x4, self.field_pic_flag),
-                        qp,
-                        scale,
-                        false,
-                    )
+                    let c = inverse_scan_4x4(level4x4, self.field_pic_flag);
+                    if bypass {
+                        c
+                    } else {
+                        residual_4x4(&c, qp, scale, false)
+                    }
                 } else {
                     [[0; 4]; 4]
                 };
@@ -1300,6 +1361,7 @@ impl Construction {
         pred: &[[[i32; 16]; 16]; 3],
     ) -> u16 {
         let luma_like = if self.chroma_array_type == 3 { 3 } else { 1 };
+        let bypass = self.bypass();
         let masks = [0x0033u16, 0x00cc, 0x3300, 0xcc00];
         let mut non_zero_luma = 0u16;
         for (component, pred_plane) in pred.iter().enumerate().take(luma_like) {
@@ -1312,7 +1374,12 @@ impl Construction {
                     if component == 0 {
                         non_zero_luma |= mask;
                     }
-                    residual_8x8(&inverse_scan_8x8(level8x8, self.field_pic_flag), qp, scale)
+                    let c = inverse_scan_8x8(level8x8, self.field_pic_flag);
+                    if bypass {
+                        c
+                    } else {
+                        residual_8x8(&c, qp, scale)
+                    }
                 } else {
                     [[0; 8]; 8]
                 };
@@ -1321,6 +1388,28 @@ impl Construction {
             }
         }
         non_zero_luma
+    }
+}
+
+fn intra_residual_bypass<const N: usize>(
+    r: &mut [[i32; N]; N],
+    width: usize,
+    height: usize,
+    hor_pred: bool,
+) {
+    if hor_pred {
+        for row in &mut r[..height] {
+            for j in 1..width {
+                row[j] += row[j - 1];
+            }
+        }
+    } else {
+        for i in 1..height {
+            let (above, curr) = r.split_at_mut(i);
+            for (dst, &src) in curr[0][..width].iter_mut().zip(&above[i - 1][..width]) {
+                *dst += src;
+            }
+        }
     }
 }
 

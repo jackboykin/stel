@@ -33,13 +33,10 @@ HVLCMFF0_Sony_A
 Hi422FREXT17_Sony_A
 Hi422FREXT19_Sony_A
 MR9_BT_B
-PPCV444I7_SejongUniv_A
 PPH10I6_Panasonic_A
 PPH10I7_Panasonic_A
 PPH422I6_Panasonic_A
 PPH422I7_Panasonic_A
-PPH444I7_SejongUniv_A
-PPH444P10_SejongUniv_A
 SP1_BT_A
 SP2_BT_B
 brcm_freh5
