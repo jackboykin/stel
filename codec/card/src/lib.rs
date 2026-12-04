@@ -238,16 +238,20 @@ impl Other for Block<'_> {
         }
         room.write(room.bitstream, &p.slices)?;
         room.write(room.bitstream + bytes as u64, &vec![0; pad])?;
-        let refs = p.refs.iter().map(|r| card_h264::Reference {
-            slot: r.slot as u8,
-            va: room.reference(r.slot),
-            frame_num: r.frame_num,
-            long_term: r.long_term,
-            order_cnt: r.order_cnt,
-            fields: r.fields,
-            non_existing: r.non_existing,
-        });
-        let refs: Vec<_> = refs.collect();
+        let mut refs: card_h264::References = [None; _];
+        for r in &p.refs {
+            let held = refs
+                .get_mut(r.slot)
+                .ok_or("a reference past the last slot".to_string())?;
+            *held = Some(card_h264::Reference {
+                va: room.reference(r.slot),
+                frame_num: r.frame_num,
+                long_term: r.long_term,
+                order_cnt: r.order_cnt,
+                fields: r.fields,
+                non_existing: r.non_existing,
+            });
+        }
         let slot = p.slice.slot;
         let at = Buffers {
             context: room.mem.va,

@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::advert;
 use super::resource::{self, Image, Plane as ImagePlane};
-use super::video::h264::{self as card, Pps, Reference, Scaling, Sps};
+use super::video::h264::{self as card, Pps, Reference, References, Scaling, Sps};
 use super::video::{self, Buffers, Layout, Package, Session};
 use super::vk_defs::{
     STD_VIDEO_H264_LEVEL_IDC_5_2, STD_VIDEO_H264_PROFILE_IDC_BASELINE,
@@ -296,37 +296,32 @@ pub(crate) fn reset(
     Ok(video::create(&s.card, context, va, message))
 }
 
-fn references(slots: &[Slot]) -> Vec<Reference> {
-    let mut refs: Vec<Reference> = Vec::with_capacity(slots.len());
+/// A slot named for each of its fields is one reference, of both.
+fn references(slots: &[Slot]) -> Result<References, &'static str> {
+    let mut refs: References = [None; _];
     for s in slots {
         let f = s.info.flags;
         let fields = match [f.top_field_flag(), f.bottom_field_flag()] {
             [false, false] => [true, true],
             fields => fields,
         };
-        let at = match refs.iter().position(|r| r.slot == s.index) {
-            Some(at) => at,
-            None => {
-                refs.push(Reference {
-                    slot: s.index,
-                    va: s.picture.va,
-                    frame_num: s.info.FrameNum.into(),
-                    long_term: f.used_for_long_term_reference(),
-                    order_cnt: s.info.PicOrderCnt,
-                    fields: [false; 2],
-                    non_existing: f.is_non_existing(),
-                });
-                refs.len() - 1
-            }
-        };
-        let r = &mut refs[at];
+        let r = refs
+            .get_mut(usize::from(s.index))
+            .ok_or("a reference in a slot past the block's last")?;
+        let r = r.get_or_insert(Reference {
+            va: s.picture.va,
+            frame_num: s.info.FrameNum.into(),
+            long_term: f.used_for_long_term_reference(),
+            order_cnt: s.info.PicOrderCnt,
+            fields: [false; 2],
+            non_existing: f.is_non_existing(),
+        });
         for (n, _) in fields.iter().enumerate().filter(|(_, on)| **on) {
             r.fields[n] = true;
             r.order_cnt[n] = s.info.PicOrderCnt[n];
         }
     }
-    refs.sort_by_key(|r| r.slot);
-    refs
+    Ok(refs)
 }
 
 /// A decode that sets up no reference still has the block write one, into
@@ -344,14 +339,14 @@ pub(crate) fn decode(
     let (sps, pps, scaling) = params
         .sets(d.info)
         .ok_or("a picture naming a parameter set the session's parameters lack")?;
-    let refs = references(d.refs);
+    let refs = references(d.refs)?;
     let scratch = Picture {
         va: context + s.scratch_at(),
         layout: s.scratch,
     };
     let last = s.card.slots as u8 - 1;
     let (slot, setup) = d.setup.unwrap_or_else(|| {
-        let unbound = |i: &u8| d.bound >> i & 1 == 0 && refs.iter().all(|r| r.slot != *i);
+        let unbound = |i: &u8| d.bound >> i & 1 == 0 && refs[usize::from(*i)].is_none();
         ((0..last).find(unbound).unwrap_or(last), scratch)
     });
     let dpb = match (d.setup, d.refs.first()) {
@@ -486,7 +481,7 @@ mod tests {
     fn both(
         (seq, pic): (&SeqParameterSet, &PicParameterSet),
         d: &Decode<'_>,
-        refs: &[Reference],
+        refs: &References,
         (slot, setup): (u8, u64),
     ) -> ([Vec<u8>; 2], [Package; 2]) {
         let s = session();
@@ -571,35 +566,18 @@ mod tests {
                 info: reference(frame.with_top_field_flag(true), 4, [16, 17]),
             },
         ];
-        let refs = [
-            Reference {
-                slot: 1,
-                va: slot_picture(1, dpb).va,
-                frame_num: 0,
-                long_term: true,
-                order_cnt: [2, 3],
-                fields: [true, true],
-                non_existing: false,
-            },
-            Reference {
-                slot: 2,
-                va: slot_picture(2, dpb).va,
-                frame_num: 4,
-                long_term: false,
-                order_cnt: [16, 17],
-                fields: [true, true],
-                non_existing: false,
-            },
-            Reference {
-                slot: 4,
-                va: slot_picture(4, dpb).va,
-                frame_num: 3,
-                long_term: false,
-                order_cnt: [12, 13],
-                fields: [true, true],
-                non_existing: false,
-            },
-        ];
+        let held = |slot, frame_num, long_term, order_cnt| Reference {
+            va: slot_picture(slot, dpb).va,
+            frame_num,
+            long_term,
+            order_cnt,
+            fields: [true, true],
+            non_existing: false,
+        };
+        let mut refs: References = [None; _];
+        refs[1] = Some(held(1, 0, true, [2, 3]));
+        refs[2] = Some(held(2, 4, false, [16, 17]));
+        refs[4] = Some(held(4, 3, false, [12, 13]));
         let target = Picture {
             va: 0x40_0000_0000,
             layout: linear,
