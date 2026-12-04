@@ -20,7 +20,7 @@ use super::shader::{ComputePipeline, GraphicsPipeline, Grid, Groups, Pipeline, e
 use super::state_defs::MAX_VBS;
 use super::sync::Point;
 use super::vertex::{Bound, IndexBuffer};
-use super::video::{self, MESSAGE_ALIGN, MESSAGE_BYTES, Package};
+use super::video::{self, CREATE_MESSAGE_BYTES, MESSAGE_ALIGN, MESSAGE_BYTES, Package};
 use super::view::ImageView;
 use super::vk_defs::{
     VK_ERROR_FEATURE_NOT_PRESENT, VK_ERROR_UNKNOWN, VK_PIPELINE_BIND_POINT_COMPUTE,
@@ -887,7 +887,9 @@ pub(crate) unsafe extern "system" fn cmd_control_video_coding(
             return c.fail(VK_ERROR_UNKNOWN, "a video control outside a coding scope");
         };
         let session = &*handle::<VideoSession>(session);
-        record_video(c, |va, message| decode::reset(session, va, message));
+        record_video(c, CREATE_MESSAGE_BYTES, |va, message| {
+            decode::reset(session, va, message)
+        });
     }
 }
 
@@ -975,27 +977,26 @@ unsafe fn decode_video(c: &mut CommandBuffer, coding: Coding, i: &VkVideoDecodeI
             refs: &refs,
             bound: coding.bound,
         };
-        record_video(c, |va, message| {
+        record_video(c, MESSAGE_BYTES, |va, message| {
             decode::decode(session, params, &d, va, message)
         });
     }
 }
 
+/// `f` writes a message of `bytes` where the block will read it.
 fn record_video(
     c: &mut CommandBuffer,
+    bytes: usize,
     f: impl FnOnce(u64, &mut [u8]) -> Result<Package, &'static str>,
 ) {
-    let mut message = [0; MESSAGE_BYTES];
-    let (va, cpu) = match c.upload_on(MESSAGE_BYTES as u64, MESSAGE_ALIGN) {
+    let (va, cpu) = match c.upload_on(bytes as u64, MESSAGE_ALIGN) {
         Ok(at) => at,
         Err(r) => return c.fail(r, "no memory for a video message"),
     };
-    match f(va, &mut message) {
-        Ok(package) => {
-            // SAFETY: the upload holds the message.
-            unsafe { core::ptr::copy_nonoverlapping(message.as_ptr(), cpu, MESSAGE_BYTES) };
-            c.words.extend_from_slice(&package);
-        }
+    // SAFETY: the upload is `bytes` long, and this recording's alone.
+    let message = unsafe { core::slice::from_raw_parts_mut(cpu, bytes) };
+    match f(va, message) {
+        Ok(package) => c.words.extend_from_slice(&package),
         Err(why) => c.fail(VK_ERROR_UNKNOWN, why),
     }
 }

@@ -76,6 +76,7 @@ const fn pairs(chroma: &Plane) -> u32 {
 }
 
 pub const MESSAGE_BYTES: usize = SCALING_AT + vcn::AVC_ITS_BYTES;
+pub const CREATE_MESSAGE_BYTES: usize = vcn::HEADER_BYTES + vcn::CREATE_BYTES;
 pub const MESSAGE_ALIGN: u64 = 256;
 /// What a picture's slices start at a multiple of in their buffer, and what
 /// their length is a multiple of.
@@ -95,12 +96,12 @@ pub type Package = [u32; PACKAGE_WORDS];
 
 /// `at` is where the block will find `message`.
 pub fn create(session: &Session, context: u64, at: u64, message: &mut [u8]) -> Package {
-    message[..vcn::HEADER_BYTES + vcn::CREATE_BYTES].fill(0);
+    message[..CREATE_MESSAGE_BYTES].fill(0);
     header(
         message,
         session,
         vcn::RDECODE_MSG_CREATE,
-        vcn::HEADER_BYTES + vcn::CREATE_BYTES,
+        CREATE_MESSAGE_BYTES,
         1,
     );
     index(
