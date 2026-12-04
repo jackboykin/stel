@@ -145,6 +145,10 @@ impl Scaling {
     }
 }
 
+/// A slot is named in seven bits beside the long-term one, and all eight
+/// set mark a place in the list as empty.
+pub const SLOT_END: u8 = 127;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Reference {
     pub slot: u8,

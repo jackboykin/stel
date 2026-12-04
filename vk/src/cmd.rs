@@ -912,7 +912,9 @@ unsafe fn slot_of(s: &VkVideoReferenceSlotInfoKHR) -> Option<Slot> {
         let dpb =
             &*find_in_chain(s.pNext as *mut c_void, ty)?.cast::<VkVideoDecodeH264DpbSlotInfoKHR>();
         Some(Slot {
-            index: u8::try_from(s.slotIndex).ok()?,
+            index: u8::try_from(s.slotIndex)
+                .ok()
+                .filter(|&i| i < video::h264::SLOT_END)?,
             picture: picture_of(&*s.pPictureResource)?,
             info: *dpb.pStdReferenceInfo,
         })
