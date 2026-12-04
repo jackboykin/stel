@@ -83,6 +83,16 @@
       $CC -O1 -Wall -Werror -o $out/bin/regs-read ${./tools/regs/read.c}
     '';
 
+    dmabuf-decode =
+      pkgs.runCommandCC "dmabuf-decode" {
+        nativeBuildInputs = [pkgs.pkg-config];
+        buildInputs = [pkgs.ffmpeg-headless pkgs.vulkan-headers pkgs.libdrm];
+      } ''
+        mkdir -p $out/bin
+        $CC -O1 -Wall -Werror -o $out/bin/dmabuf-decode ${./tools/dmabuf-decode/decode.c} \
+          $(pkg-config --cflags --libs libavformat libavcodec libavutil libdrm)
+      '';
+
     pinned = file: let
       pin = builtins.fromTOML (builtins.readFile file);
     in
@@ -282,7 +292,7 @@
       guest = pkgs.runCommand "stel-guest-tools" {} ''
         mkdir -p $out/bin $out/lib $out/share
         ln -s ${pkgs.qemu_kvm}/bin/qemu-system-x86_64 ${pkgs.pkgsStatic.busybox}/bin/busybox $out/bin
-        ln -s ${wl-fill}/bin/wl-fill ${regs-read}/bin/regs-read $out/bin
+        ln -s ${wl-fill}/bin/wl-fill ${regs-read}/bin/regs-read ${dmabuf-decode}/bin/dmabuf-decode $out/bin
         ln -s ${pkgs.glmark2}/bin/glmark2-es2-wayland $out/bin
         ln -s ${pkgs.vulkan-loader}/lib/libvulkan.so.1 $out/lib/libvulkan.so.1
         ln -s ${ovmf.fd}/FV/OVMF_CODE.fd ${ovmf.fd}/FV/OVMF_VARS.fd $out/share
