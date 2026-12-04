@@ -1,7 +1,8 @@
 use super::error::{Error, ErrorKind};
+use super::iface::Engine;
 
 pub const ABI_MAJOR: i32 = 1;
-pub const ABI_MINOR: i32 = 1;
+pub const ABI_MINOR: i32 = 2;
 
 pub const INFO: u32 = 0;
 pub const ALLOC: u32 = 1;
@@ -218,23 +219,38 @@ impl Record for Memory {
     }
 }
 
-/// Out: a new queue. Its creator may map one 4 KiB page read-only at
-/// `fence_offset` to read the 64-bit fence word at byte 0; nothing else of the
-/// queue is mapped into the process.
+/// An engine's number in a `QueueCreate`.
+pub const fn engine_number(engine: Engine) -> u32 {
+    match engine {
+        Engine::Graphics => 0,
+        Engine::Video => 1,
+    }
+}
+
+/// In: `engine`, an engine's number. Out: a new queue on it. Its creator may
+/// map one 4 KiB page read-only at `fence_offset` to read the 64-bit fence
+/// word at byte 0; nothing else of the queue is mapped into the process.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct QueueCreate {
     pub id: u32,
-    pub pad: u32,
+    pub engine: u32,
     pub fence_offset: u64,
     pub err: WireError,
+}
+
+impl QueueCreate {
+    pub fn engine(&self) -> Result<Engine, Error> {
+        let numbered = |&e: &Engine| engine_number(e) == self.engine;
+        let engine = [Engine::Graphics, Engine::Video].into_iter().find(numbered);
+        engine.ok_or(ErrorKind::InvalidArgument.at("queue engine", 0u8, self.engine))
+    }
 }
 
 impl Record for QueueCreate {
     fn unfilled(&self) -> impl Iterator<Item = (&'static str, u64)> {
         [
             ("queue create id", self.id as u64),
-            ("queue create pad", self.pad as u64),
             ("queue create fence offset", self.fence_offset),
             ("queue create error", self.err.any()),
         ]

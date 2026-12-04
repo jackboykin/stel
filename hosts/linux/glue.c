@@ -54,6 +54,7 @@ struct stel_device {
 	struct work_struct reset_work;
 	/* Runs while a queue has work outstanding, so a hung one ends the card. */
 	struct delayed_work watch_work;
+	struct work_struct video_work;
 	unsigned long watched_at;
 	int irq;
 	bool lit;
@@ -362,8 +363,9 @@ void stel_glue_watch(struct drm_device *dev)
 }
 
 /*
- * Each open's queues, under the file list's lock so none is freed meanwhile:
- * a file leaves the list before the driver's postclose frees its open.
+ * The card's video ring, then each open's queues, under the file list's lock
+ * so none is freed meanwhile: a file leaves the list before the driver's
+ * postclose frees its open.
  */
 static void stel_watch_work_fn(struct work_struct *work)
 {
@@ -372,12 +374,13 @@ static void stel_watch_work_fn(struct work_struct *work)
 	unsigned long now = jiffies;
 	u32 elapsed = jiffies_to_msecs(now - sd->watched_at);
 	struct drm_file *file;
-	bool busy = false;
+	bool busy;
 	int idx;
 
 	sd->watched_at = now;
 	if (!drm_dev_enter(&sd->drm, &idx))
 		return;
+	busy = stel_card_watch(sd->card, elapsed);
 	mutex_lock(&sd->drm.filelist_mutex);
 	list_for_each_entry(file, &sd->drm.filelist, lhead) busy |=
 		stel_open_watch(sd->card, file->driver_priv, elapsed);
@@ -385,6 +388,17 @@ static void stel_watch_work_fn(struct work_struct *work)
 	drm_dev_exit(idx);
 	if (busy)
 		stel_glue_watch(&sd->drm);
+}
+
+static void stel_video_work_fn(struct work_struct *work)
+{
+	struct stel_device *sd = container_of(work, struct stel_device, video_work);
+	int idx;
+
+	if (!drm_dev_enter(&sd->drm, &idx))
+		return;
+	stel_card_pump(sd->card);
+	drm_dev_exit(idx);
 }
 
 /*
@@ -1289,6 +1303,8 @@ static irqreturn_t stel_irq(int irq, void *arg)
 		if (seen & STEL_IRQ_FLIP)
 			stel_flipped(sd);
 	}
+	if (seen & STEL_IRQ_VIDEO)
+		schedule_work(&sd->video_work);
 	if (seen & STEL_IRQ_FAULT)
 		schedule_work(&sd->reset_work);
 	return seen ? IRQ_HANDLED : IRQ_NONE;
@@ -1384,6 +1400,7 @@ static int stel_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	INIT_LIST_HEAD(&sd->points);
 	INIT_WORK(&sd->reset_work, stel_reset_work_fn);
 	INIT_DELAYED_WORK(&sd->watch_work, stel_watch_work_fn);
+	INIT_WORK(&sd->video_work, stel_video_work_fn);
 	r = stel_map_bars(pdev, &sd->bars);
 	if (r)
 		return r;
@@ -1436,6 +1453,7 @@ static int stel_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 
 err_irq:
 	free_irq(sd->irq, sd);
+	cancel_work_sync(&sd->video_work);
 err_vectors:
 	pci_free_irq_vectors(pdev);
 err_card:
@@ -1451,6 +1469,7 @@ static void stel_remove(struct pci_dev *pdev)
 	stel_wake(sd);
 	free_irq(sd->irq, sd);
 	cancel_work_sync(&sd->reset_work);
+	cancel_work_sync(&sd->video_work);
 	cancel_delayed_work_sync(&sd->watch_work);
 	if (sd->lit)
 		drm_atomic_helper_shutdown(&sd->drm);
@@ -1481,6 +1500,7 @@ static void stel_shutdown(struct pci_dev *pdev)
 
 	free_irq(sd->irq, sd);
 	cancel_work_sync(&sd->reset_work);
+	cancel_work_sync(&sd->video_work);
 	cancel_delayed_work_sync(&sd->watch_work);
 	stel_card_halt(sd->card);
 }

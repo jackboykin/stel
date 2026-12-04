@@ -58,13 +58,15 @@ struct stel_mode {
 
 /*
  * What stel_card_irq heard: an interrupt a fence waiter may be waiting on,
- * the lit pipe taking the surface it was last flipped to, a fault, and the
- * lit display's scan reaching the vertical blank's vstartup line.
+ * the lit pipe taking the surface it was last flipped to, a fault, the lit
+ * display's scan reaching the vertical blank's vstartup line, and the video
+ * ring's trap, after which the ring may be handed its next job.
  */
 #define STEL_IRQ_FENCE (1u << 0)
 #define STEL_IRQ_FLIP (1u << 1)
 #define STEL_IRQ_FAULT (1u << 2)
 #define STEL_IRQ_BLANK (1u << 3)
+#define STEL_IRQ_VIDEO (1u << 4)
 
 struct stel_card *stel_card_bring_up(struct pci_dev *pdev, struct drm_device *drm,
 				     const struct stel_bars *bars);
@@ -131,6 +133,14 @@ void stel_open_free(struct stel_card *card, struct stel_open *open, struct drm_f
  * with work behind it too long ends the card, which schedules its reset.
  */
 bool stel_open_watch(struct stel_card *card, struct stel_open *open, u32 elapsed_ms);
+/*
+ * Tell the card's own ring, the video ring, elapsed_ms passed since it was
+ * last watched: whether it still has work. A free ring is handed its next
+ * job; one whose job hangs ends the card, as a queue's does.
+ */
+bool stel_card_watch(struct stel_card *card, u32 elapsed_ms);
+/* Hand the video ring its next job if it is free, as after its trap. */
+void stel_card_pump(struct stel_card *card);
 
 extern const u64 stel_block_bytes;
 extern const u64 stel_off_fence;

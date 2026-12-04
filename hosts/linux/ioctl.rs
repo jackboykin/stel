@@ -171,9 +171,8 @@ fn queue_create(
     file: *mut DrmFile,
     r: &mut QueueCreate,
 ) -> Result<(), Error> {
-    let (id, fence_offset) = card::queue_create(c, o, file)?;
+    let (id, fence_offset) = card::queue_create(c, o, file, r.engine()?)?;
     r.id = id;
-    r.pad = 0;
     r.fence_offset = fence_offset;
     Ok(())
 }
