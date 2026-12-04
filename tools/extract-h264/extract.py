@@ -70,6 +70,47 @@ def int_rows(rows, width):
     ]
 
 
+def default_scaling_lists(lines):
+    """Tables 7-3 and 7-4: Default_4x4 and Default_8x8 Intra/Inter scaling lists."""
+    lists = {
+        "Default_4x4_Intra": {},
+        "Default_4x4_Inter": {},
+        "Default_8x8_Intra": {},
+        "Default_8x8_Inter": {},
+    }
+    for number, stop, size in (
+        ("7-3", r"^\s*Table 7-4", 16),
+        ("7-4", r"^log2_max_frame_num_minus4", 64),
+    ):
+        idx = None
+        for line in table(lines, number, stop):
+            row = line.split()
+            if row[:1] == ["idx"]:
+                idx = [int(c) for c in row[1:]]
+            elif row and "[" in row[0] and "]" in row:
+                name = row[0].split("[")[0]
+                if name in lists:
+                    vals = [int(c) for c in row[row.index("]") + 1 :]]
+                    prove(number, idx is not None and len(vals) == len(idx), f"{name}: bad row")
+                    lists[name].update(zip(idx, vals))
+        for kind in ("Intra", "Inter"):
+            name = f"Default_{4 if size == 16 else 8}x{4 if size == 16 else 8}_{kind}"
+            found = lists[name]
+            prove(number, sorted(found) == list(range(size)), f"{name}: missing indices")
+            ordered = [found[i] for i in range(size)]
+            prove(number, ordered[0] < ordered[-1] and all(1 <= v <= 255 for v in ordered), name)
+            lists[name] = ordered
+    return [
+        "/// Table 7-3: `Default_4x4_Intra` and `Default_4x4_Inter`.",
+        f"pub(super) const DEFAULT_4X4_INTRA: [u8; 16] = {lists['Default_4x4_Intra']};",
+        f"pub(super) const DEFAULT_4X4_INTER: [u8; 16] = {lists['Default_4x4_Inter']};",
+        "",
+        "/// Table 7-4: `Default_8x8_Intra` and `Default_8x8_Inter`.",
+        f"pub(super) const DEFAULT_8X8_INTRA: [u8; 64] = {lists['Default_8x8_Intra']};",
+        f"pub(super) const DEFAULT_8X8_INTER: [u8; 64] = {lists['Default_8x8_Inter']};",
+    ]
+
+
 def intra_16x16(lines):
     """Table 7-11, the rows of mb_type 1 to 24."""
     rows = []
@@ -366,6 +407,34 @@ def scan_4x4(lines):
     ]
 
 
+def scan_8x8(lines):
+    """Table 8-14: zig-zag and field inverse scans for 8x8 blocks."""
+    scans = {"zig-zag": {}, "field": {}}
+    idx = None
+    for line in table(lines, "8-14", r"^8\.5\.8\s"):
+        row = line.split()
+        if row[:1] == ["idx"]:
+            idx = [int(cell) for cell in row[1:]]
+        elif row and row[0] in scans:
+            prove(
+                "8-14", idx is not None and len(row) - 1 == len(idx), f"{row[0]}: a cell is missing"
+            )
+            for at, cell in zip(idx, row[1:]):
+                c = re.fullmatch(r"c(\d)(\d)", cell)
+                prove("8-14", c is not None, f"{row[0]}: {cell}")
+                scans[row[0]][at] = 8 * int(c[1]) + int(c[2])
+    for name, scan in scans.items():
+        every = list(range(64))
+        prove("8-14", sorted(scan) == every, f"{name}: not every idx")
+        prove("8-14", sorted(scan.values()) == every, f"{name}: not every position once")
+    rows = [[scan[at] for at in range(64)] for scan in scans.values()]
+    return [
+        "/// Table 8-14: for each `idx` of a list of 64, 8 * i + j of the `c[i][j]` it",
+        "/// is, by the zig-zag scan and then by the field scan.",
+        f"pub(super) const SCAN_8X8: [[u8; 64]; 2] = {array(rows)};",
+    ]
+
+
 def joined_columns(rows, header_at):
     """Rows whose narrow cells wrap over lines: a piece belongs to the column
     it stands nearest, and a column's pieces join downward."""
@@ -416,6 +485,25 @@ def norm_adjust_4x4(lines):
     return [
         "/// (8-315): the matrix v of `normAdjust4x4`.",
         f"pub(super) const NORM_ADJUST_4X4: [[u8; 3]; 6] = {array(rows)};",
+    ]
+
+
+def norm_adjust_8x8(lines):
+    """(8-318): the matrix v of normAdjust8x8, which stands in an equation."""
+    end = next(i for i, line in enumerate(lines) if line.rstrip().endswith("(8-318)"))
+    rows = []
+    for line in lines[end - 12 : end + 12]:
+        line = re.sub(r"\(\d+-\d+\)\s*$", "", line)
+        row = re.sub(r"[\uf000-\uf0ff]|v\s*=|\.", " ", line).split()
+        if len(row) == 6 and all(cell.isdigit() for cell in row):
+            rows.append([int(cell) for cell in row])
+    prove("8-318", len(rows) == 6, f"{len(rows)} rows")
+    for lower, higher in zip(rows, rows[1:]):
+        grows = all(abs(b / a - 2 ** (1 / 6)) < 0.1 for a, b in zip(lower, higher))
+        prove("8-318", grows, "a row is not the row before times the sixth root of two")
+    return [
+        "/// (8-318): the matrix v of `normAdjust8x8`.",
+        f"pub(super) const NORM_ADJUST_8X8: [[u8; 6]; 6] = {array(rows)};",
     ]
 
 
@@ -492,11 +580,14 @@ def level_limits(lines):
 
 
 TABLES = [
+    default_scaling_lists,
     intra_16x16,
     inter,
     scan_4x4,
+    scan_8x8,
     qp_c,
     norm_adjust_4x4,
+    norm_adjust_8x8,
     deblocking_thresholds,
     coded_block_pattern,
     cavlc,

@@ -31,9 +31,75 @@ pub(super) fn intra_4x4(
     p: &Neighbouring,
     bit_depth: u8,
 ) -> Result<[[i32; 4]; 4], Error> {
+    intra_nxn::<4>(intra4x4_pred_mode, p, bit_depth)
+}
+
+pub(super) fn intra_8x8(
+    intra8x8_pred_mode: u8,
+    p: &Neighbouring,
+    bit_depth: u8,
+) -> Result<[[i32; 8]; 8], Error> {
+    let filtered = filter_8x8_reference(p);
+    intra_nxn::<8>(intra8x8_pred_mode, &filtered, bit_depth)
+}
+
+fn filter_8x8_reference(p: &Neighbouring) -> Neighbouring {
+    let raw_above = p.above.map(|a| {
+        let right = p.above_right.unwrap_or([a[7]; 8]);
+        core::array::from_fn::<i32, 16, _>(|x| if x < 8 { a[x] } else { right[x - 8] })
+    });
+    let above = raw_above.map(|a| {
+        core::array::from_fn(|x| match x {
+            0 => match p.corner {
+                Some(c) => (c + 2 * a[0] + a[1] + 2) >> 2,
+                None => (3 * a[0] + a[1] + 2) >> 2,
+            },
+            15 => (a[14] + 3 * a[15] + 2) >> 2,
+            _ => (a[x - 1] + 2 * a[x] + a[x + 1] + 2) >> 2,
+        })
+    });
+    let corner = p.corner.map(|c| match (raw_above, p.left) {
+        (Some(a), Some(l)) => (a[0] + 2 * c + l[0] + 2) >> 2,
+        (Some(a), None) => (3 * c + a[0] + 2) >> 2,
+        (None, Some(l)) => (3 * c + l[0] + 2) >> 2,
+        (None, None) => c,
+    });
+    let left = p.left.map(|l| {
+        core::array::from_fn(|y| match y {
+            0 => match p.corner {
+                Some(c) => (c + 2 * l[0] + l[1] + 2) >> 2,
+                None => (3 * l[0] + l[1] + 2) >> 2,
+            },
+            7 => (l[6] + 3 * l[7] + 2) >> 2,
+            1..=6 => (l[y - 1] + 2 * l[y] + l[y + 1] + 2) >> 2,
+            _ => 0,
+        })
+    });
+    Neighbouring {
+        corner,
+        above,
+        above_right: above.map(|a| core::array::from_fn(|x| a[8 + x])),
+        left,
+    }
+}
+
+fn intra_nxn<const N: usize>(
+    mode: u8,
+    p: &Neighbouring,
+    bit_depth: u8,
+) -> Result<[[i32; N]; N], Error> {
+    let n = N as i32;
     let above = p.above.map(|above| {
-        let right = p.above_right.unwrap_or([above[3]; 8]);
-        core::array::from_fn::<i32, 8, _>(|x| if x < 4 { above[x] } else { right[x - 4] })
+        let right = p.above_right.unwrap_or([above[N - 1]; 8]);
+        core::array::from_fn::<i32, 16, _>(|x| {
+            if x < N {
+                above[x]
+            } else if x < 2 * N {
+                right[x - N]
+            } else {
+                0
+            }
+        })
     });
     let needs = |above: bool, left: bool, corner: bool| {
         let has = (!above || p.above.is_some())
@@ -54,7 +120,7 @@ pub(super) fn intra_4x4(
     };
     let three = |a: i32, b: i32, c: i32| (a + 2 * b + c + 2) >> 2;
     let two = |a: i32, b: i32| (a + b + 1) >> 1;
-    Ok(match intra4x4_pred_mode {
+    Ok(match mode {
         0 => {
             needs(true, false, false)?;
             each(&|x, _| p(x, -1))
@@ -64,15 +130,15 @@ pub(super) fn intra_4x4(
             each(&|_, y| p(-1, y))
         }
         2 => {
-            let above = needs(true, false, false).ok().map(|()| &above[..4]);
-            let left = needs(false, true, false).ok().map(|()| &left[..4]);
-            [[dc(above, left, bit_depth); 4]; 4]
+            let above = needs(true, false, false).ok().map(|()| &above[..N]);
+            let left = needs(false, true, false).ok().map(|()| &left[..N]);
+            [[dc(above, left, bit_depth); N]; N]
         }
         3 => {
             needs(true, false, false)?;
             each(&|x, y| {
-                if (x, y) == (3, 3) {
-                    (p(6, -1) + 3 * p(7, -1) + 2) >> 2
+                if (x, y) == (n - 1, n - 1) {
+                    (p(2 * n - 2, -1) + 3 * p(2 * n - 1, -1) + 2) >> 2
                 } else {
                     three(p(x + y, -1), p(x + y + 1, -1), p(x + y + 2, -1))
                 }
@@ -94,11 +160,19 @@ pub(super) fn intra_4x4(
             needs(true, true, true)?;
             each(&|x, y| {
                 let across = x - (y >> 1);
-                match 2 * x - y {
-                    0 | 2 | 4 | 6 => two(p(across - 1, -1), p(across, -1)),
-                    1 | 3 | 5 => three(p(across - 2, -1), p(across - 1, -1), p(across, -1)),
-                    -1 => three(p(-1, 0), p(-1, -1), p(0, -1)),
-                    _ => three(p(-1, y - 1), p(-1, y - 2), p(-1, y - 3)),
+                let z = 2 * x - y;
+                if z >= 0 && z % 2 == 0 {
+                    two(p(across - 1, -1), p(across, -1))
+                } else if z > 0 {
+                    three(p(across - 2, -1), p(across - 1, -1), p(across, -1))
+                } else if z == -1 {
+                    three(p(-1, 0), p(-1, -1), p(0, -1))
+                } else {
+                    three(
+                        p(-1, y - 2 * x - 1),
+                        p(-1, y - 2 * x - 2),
+                        p(-1, y - 2 * x - 3),
+                    )
                 }
             })
         }
@@ -106,11 +180,19 @@ pub(super) fn intra_4x4(
             needs(true, true, true)?;
             each(&|x, y| {
                 let down = y - (x >> 1);
-                match 2 * y - x {
-                    0 | 2 | 4 | 6 => two(p(-1, down - 1), p(-1, down)),
-                    1 | 3 | 5 => three(p(-1, down - 2), p(-1, down - 1), p(-1, down)),
-                    -1 => three(p(-1, 0), p(-1, -1), p(0, -1)),
-                    _ => three(p(x - 1, -1), p(x - 2, -1), p(x - 3, -1)),
+                let z = 2 * y - x;
+                if z >= 0 && z % 2 == 0 {
+                    two(p(-1, down - 1), p(-1, down))
+                } else if z > 0 {
+                    three(p(-1, down - 2), p(-1, down - 1), p(-1, down))
+                } else if z == -1 {
+                    three(p(-1, 0), p(-1, -1), p(0, -1))
+                } else {
+                    three(
+                        p(x - 2 * y - 1, -1),
+                        p(x - 2 * y - 2, -1),
+                        p(x - 2 * y - 3, -1),
+                    )
                 }
             })
         }
@@ -127,13 +209,18 @@ pub(super) fn intra_4x4(
         }
         _ => {
             needs(false, true, false)?;
+            let limit = 2 * n - 3;
             each(&|x, y| {
                 let down = y + (x >> 1);
-                match x + 2 * y {
-                    0 | 2 | 4 => two(p(-1, down), p(-1, down + 1)),
-                    1 | 3 => three(p(-1, down), p(-1, down + 1), p(-1, down + 2)),
-                    5 => (p(-1, 2) + 3 * p(-1, 3) + 2) >> 2,
-                    _ => p(-1, 3),
+                let z = x + 2 * y;
+                if z < limit && z % 2 == 0 {
+                    two(p(-1, down), p(-1, down + 1))
+                } else if z < limit {
+                    three(p(-1, down), p(-1, down + 1), p(-1, down + 2))
+                } else if z == limit {
+                    (p(-1, n - 2) + 3 * p(-1, n - 1) + 2) >> 2
+                } else {
+                    p(-1, n - 1)
                 }
             })
         }
