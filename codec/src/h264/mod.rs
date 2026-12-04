@@ -1,6 +1,7 @@
 mod byte_stream;
 mod delimiters;
 mod nal;
+mod pps;
 mod rbsp;
 mod sps;
 
@@ -9,6 +10,7 @@ use alloc::vec::Vec;
 pub use byte_stream::{ByteStreamNalUnit, NalUnits, nal_units};
 pub use delimiters::{access_unit_delimiter_rbsp, end_rbsp, filler_data_rbsp};
 pub use nal::{NalUnit, nal_unit};
+pub use pps::{PicParameterSet, SliceGroupMap, SliceGroups, pic_parameter_set_rbsp};
 pub use sps::{
     AspectRatioInfo, BitstreamRestriction, ChromaLocInfo, ColourDescription, Cpb, FrameCropping,
     HrdParameters, PicOrderCntType, ScalingList, ScalingMatrix, SeqParameterSet, TimingInfo,
@@ -20,6 +22,7 @@ use super::{Error, Picture};
 #[derive(Default)]
 pub struct Decoder {
     seq_parameter_sets: [Option<SeqParameterSet>; 32],
+    pic_parameter_sets: Vec<Option<PicParameterSet>>,
 }
 
 impl Decoder {
@@ -55,7 +58,14 @@ impl Decoder {
                 let id = usize::from(sps.seq_parameter_set_id);
                 self.seq_parameter_sets[id] = Some(sps);
             }
-            8 => return Err(Error::Refused("7.3.2.2: pic_parameter_set_rbsp")),
+            8 => {
+                let pps = pic_parameter_set_rbsp(&unit.rbsp, |id| {
+                    self.seq_parameter_sets[usize::from(id)].as_ref()
+                })?;
+                let id = usize::from(pps.pic_parameter_set_id);
+                self.pic_parameter_sets.resize(256, None);
+                self.pic_parameter_sets[id] = Some(pps);
+            }
             9 => {
                 access_unit_delimiter_rbsp(&unit.rbsp)?;
             }
