@@ -754,6 +754,28 @@ def norm_adjust_8x8(lines):
     ]
 
 
+def level_scale_2(lines):
+    """(8-419): the matrix w of LevelScale2 for SP and SI slices."""
+    end = next(i for i, line in enumerate(lines) if "(8-419)" in line)
+    rows = []
+    for line in lines[end - 8 : end + 8]:
+        line = re.sub(r"\(\d+-\d+\)\s*$", "", line)
+        row = re.sub(r"[\uf000-\uf0ff]|w\s*=", " ", line).split()
+        if len(row) == 3 and all(cell.isdigit() for cell in row):
+            rows.append([int(cell) for cell in row])
+    prove("8-419", len(rows) == 6, f"{len(rows)} rows")
+    for higher, lower in zip(rows, rows[1:]):
+        falls = all(abs(a / b - 2 ** (1 / 6)) < 0.1 for a, b in zip(higher, lower))
+        prove("8-419", falls, "a row is not the next times the sixth root of two")
+    for row in rows:
+        ratios = abs(row[0] / row[1] - 2.5) < 0.12 and abs(row[0] / row[2] - 2.5**0.5) < 0.08
+        prove("8-419", ratios, "a row is not in the inverse norm ratios")
+    return [
+        "/// (8-419): the matrix w of `LevelScale2`.",
+        f"pub(super) const LEVEL_SCALE_2: [[u16; 3]; 6] = {array(rows)};",
+    ]
+
+
 def deblocking_thresholds(lines):
     """Tables 8-16 and 8-17."""
 
@@ -835,6 +857,7 @@ TABLES = [
     qp_c,
     norm_adjust_4x4,
     norm_adjust_8x8,
+    level_scale_2,
     deblocking_thresholds,
     coded_block_pattern,
     cavlc,

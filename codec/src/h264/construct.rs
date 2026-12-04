@@ -17,6 +17,7 @@ use super::sps::SeqParameterSet;
 use super::transform::{
     LevelScale4x4, LevelScale8x8, chroma_dc, intra_16x16_dc, inverse_scan_4x4, inverse_scan_8x8,
     level_scale_4x4, level_scale_8x8, qp_c, residual_4x4, residual_8x8, scaling_lists,
+    sp_chroma_blocks, sp_luma_4x4,
 };
 
 #[derive(Clone, Copy)]
@@ -141,6 +142,8 @@ pub(super) struct Construction {
     direct_spatial_mv_pred_flag: bool,
     pred_weight_table: Option<PredWeightTable>,
     constrained_intra_pred_flag: bool,
+    sp_for_switch_flag: bool,
+    qs: [i32; 3],
     transform_bypass: bool,
     chroma_qp_index_offset: [i32; 2],
     qp_y_prev: i32,
@@ -249,10 +252,18 @@ impl Construction {
         self.direct_spatial_mv_pred_flag = header.direct_spatial_mv_pred_flag.unwrap_or(false);
         self.pred_weight_table = header.pred_weight_table.clone();
         self.constrained_intra_pred_flag = pps.constrained_intra_pred_flag;
+        self.sp_for_switch_flag = header.sp_for_switch_flag.unwrap_or(false);
         self.transform_bypass = sps.qpprime_y_zero_transform_bypass_flag;
         self.chroma_qp_index_offset = [
             pps.chroma_qp_index_offset.into(),
             pps.second_chroma_qp_index_offset.into(),
+        ];
+        let qs_y =
+            26 + i32::from(pps.pic_init_qs_minus26) + i32::from(header.slice_qs_delta.unwrap_or(0));
+        self.qs = [
+            qs_y,
+            qp_c(qs_y, self.chroma_qp_index_offset[0], 0),
+            qp_c(qs_y, self.chroma_qp_index_offset[1], 0),
         ];
         self.qp_y_prev = 26 + i32::from(pps.pic_init_qp_minus26) + i32::from(header.slice_qp_delta);
         Ok(())
@@ -332,7 +343,13 @@ impl Construction {
                     self.intra_16x16(&mut frames[slot], curr_mb_addr, macroblock, mode, component)?;
                 }
             }
-            MbType::Si => return Err(Error::Refused("8.6.2: SI macroblocks")),
+            MbType::Si => {
+                for luma4x4_blk_idx in 0..16 {
+                    self.intra4x4_pred_mode(curr_mb_addr, macroblock, luma4x4_blk_idx);
+                }
+                self.si_macroblock(&mut frames[slot], curr_mb_addr, macroblock)?;
+                return Ok(());
+            }
             _ => return self.inter(frames, slot, refs, curr_mb_addr, macroblock),
         }
         if matches!(self.chroma_array_type, 1 | 2) {
@@ -378,11 +395,18 @@ impl Construction {
             pic_width_in_mbs: self.pic_width_in_mbs,
         };
         let mb_size = self.mb_size(component);
+        let curr_type = self.macroblocks[curr_mb_addr].mb_type;
         let slice = self.macroblocks[curr_mb_addr].slice;
         let available = |mb_addr: usize| {
             let macroblock = &self.macroblocks[mb_addr];
-            macroblock.slice == slice
-                && (macroblock.mb_type.is_intra() || !self.constrained_intra_pred_flag)
+            if macroblock.slice != slice {
+                return false;
+            }
+            if !self.constrained_intra_pred_flag {
+                return true;
+            }
+            macroblock.mb_type.is_intra()
+                && (macroblock.mb_type != MbType::Si || curr_type == MbType::Si)
         };
         let at = |x: i32, y: i32| {
             let location = (x_o as i32 + x, y_o as i32 + y);
@@ -465,13 +489,15 @@ impl Construction {
         };
         let slice = self.macroblocks[curr_mb_addr].slice;
         let in_slice = |mb_addr: usize| self.macroblocks[mb_addr].slice == slice;
+        let curr_si = self.macroblocks[curr_mb_addr].mb_type == MbType::Si;
         let mode = |neighbour| {
             let (mb_addr_n, luma4x4_blk_idx_n) =
                 position.luma4x4(luma4x4_blk_idx, neighbour, in_slice)?;
             let macroblock = &self.macroblocks[mb_addr_n];
-            let inter = !macroblock.mb_type.is_intra();
-            (!(inter && self.constrained_intra_pred_flag))
-                .then_some(macroblock.intra4x4_pred_mode[luma4x4_blk_idx_n])
+            let blocked = (!macroblock.mb_type.is_intra()
+                || (macroblock.mb_type == MbType::Si && !curr_si))
+                && self.constrained_intra_pred_flag;
+            (!blocked).then_some(macroblock.intra4x4_pred_mode[luma4x4_blk_idx_n])
         };
         let pred_intra4x4_pred_mode = match (mode(Neighbour::A), mode(Neighbour::B)) {
             (Some(a), Some(b)) => a.min(b),
@@ -952,7 +978,7 @@ impl Construction {
         let bit_depth = self.bit_depth[usize::from(component > 0)];
         let pred_flag = [ref_idx[0] >= 0, ref_idx[1] >= 0];
         let explicit = match slice_type {
-            SliceType::P => self.weighted_pred_flag,
+            SliceType::P | SliceType::Sp => self.weighted_pred_flag,
             SliceType::B if self.weighted_bipred_idc == 1 => true,
             SliceType::B if self.weighted_bipred_idc == 2 && pred_flag == [true, true] => {
                 let (Some(pic0), Some(pic1)) = (ref_pic[0], ref_pic[1]) else {
@@ -1250,9 +1276,6 @@ impl Construction {
         macroblock: &Macroblock,
     ) -> Result<(), Error> {
         let slice_type = self.slices[self.macroblocks[curr_mb_addr].slice as usize - 1].slice_type;
-        if slice_type == SliceType::Sp {
-            return Err(Error::Refused("8.6.1: SP slices"));
-        }
         self.decoded_4x4 = 0;
         let mut pred = [[[0i32; 16]; 16]; 3];
         match macroblock.mb_type {
@@ -1303,6 +1326,11 @@ impl Construction {
         }
 
         let frame = &mut frames[slot];
+        if slice_type == SliceType::Sp {
+            self.sp_inter_reconstruct(frame, curr_mb_addr, macroblock, &pred);
+            return Ok(());
+        }
+
         self.macroblocks[curr_mb_addr].non_zero_luma =
             self.inter_luma_residual(frame, curr_mb_addr, macroblock, &pred);
         if matches!(self.chroma_array_type, 1 | 2) {
@@ -1311,6 +1339,128 @@ impl Construction {
             }
         }
         Ok(())
+    }
+
+    fn si_macroblock(
+        &mut self,
+        frame: &mut Frame,
+        curr_mb_addr: usize,
+        macroblock: &Macroblock,
+    ) -> Result<(), Error> {
+        let bit_depth = self.bit_depth[0];
+        let zero = |_: usize, _: usize| 0;
+        for blk in 0..16 {
+            let (x_o, y_o) = luma4x4_location(blk);
+            let at = (x_o as usize, y_o as usize);
+            let mut p = self.neighbouring(frame, curr_mb_addr, 0, at, (4, 4));
+            if matches!(blk, 3 | 11) {
+                p.above_right = None;
+            }
+            let mode = self.macroblocks[curr_mb_addr].intra4x4_pred_mode[blk];
+            let pred = intra_4x4(mode, &p, bit_depth)?;
+            let cr = inverse_scan_4x4(&macroblock.levels[0][blk], self.field_pic_flag);
+            let r = sp_luma_4x4(
+                &pred,
+                &cr,
+                (self.qp[0], self.qs[0]),
+                &self.level_scale_4x4[0],
+                true,
+            );
+            self.construct(frame, curr_mb_addr, 0, at, zero, &r);
+        }
+        if matches!(self.chroma_array_type, 1 | 2) {
+            let mb_size_c = self.mb_size_c;
+            for component in 1..3 {
+                let p = self.neighbouring(frame, curr_mb_addr, component, (0, 0), mb_size_c);
+                let pred = intra_chroma(
+                    macroblock.intra_chroma_pred_mode,
+                    &p,
+                    mb_size_c,
+                    self.bit_depth[1],
+                )?;
+                self.sp_chroma_reconstruct(frame, curr_mb_addr, macroblock, component, &pred, true);
+            }
+        }
+        Ok(())
+    }
+
+    fn sp_inter_reconstruct(
+        &self,
+        frame: &mut Frame,
+        curr_mb_addr: usize,
+        macroblock: &Macroblock,
+        pred: &[[[i32; 16]; 16]; 3],
+    ) {
+        let switching = self.sp_for_switch_flag;
+        let zero = |_: usize, _: usize| 0;
+        for blk in 0..16 {
+            let (x_o, y_o) = luma4x4_location(blk);
+            let (x_o, y_o) = (x_o as usize, y_o as usize);
+            let p = core::array::from_fn(|i| core::array::from_fn(|j| pred[0][y_o + i][x_o + j]));
+            let cr = inverse_scan_4x4(&macroblock.levels[0][blk], self.field_pic_flag);
+            let r = sp_luma_4x4(
+                &p,
+                &cr,
+                (self.qp[0], self.qs[0]),
+                &self.level_scale_4x4[3],
+                switching,
+            );
+            self.construct(frame, curr_mb_addr, 0, (x_o, y_o), zero, &r);
+        }
+        if self.chroma_array_type == 1 {
+            for (component, pred_plane) in pred.iter().enumerate().skip(1) {
+                self.sp_chroma_reconstruct(
+                    frame,
+                    curr_mb_addr,
+                    macroblock,
+                    component,
+                    pred_plane,
+                    switching,
+                );
+            }
+        }
+    }
+
+    fn sp_chroma_reconstruct(
+        &self,
+        frame: &mut Frame,
+        curr_mb_addr: usize,
+        macroblock: &Macroblock,
+        component: usize,
+        pred: &[[i32; 16]; 16],
+        switching: bool,
+    ) {
+        let preds = core::array::from_fn(|blk| {
+            let (x_o, y_o) = chroma4x4_location(blk);
+            let (x_o, y_o) = (x_o as usize, y_o as usize);
+            core::array::from_fn(|i| core::array::from_fn(|j| pred[y_o + i][x_o + j]))
+        });
+        let dc_level: [i32; 4] = core::array::from_fn(|k| macroblock.dc[component][k]);
+        let ac_cr = core::array::from_fn(|blk| {
+            let mut list = macroblock.levels[component][blk];
+            list[0] = 0;
+            inverse_scan_4x4(&list, self.field_pic_flag)
+        });
+        let blocks = sp_chroma_blocks(
+            &preds,
+            &dc_level,
+            &ac_cr,
+            (self.qp[component], self.qs[component]),
+            &self.level_scale_4x4[component],
+            switching,
+        );
+        let zero = |_: usize, _: usize| 0;
+        for (blk, r) in blocks.iter().enumerate() {
+            let (x_o, y_o) = chroma4x4_location(blk);
+            self.construct(
+                frame,
+                curr_mb_addr,
+                component,
+                (x_o as usize, y_o as usize),
+                zero,
+                r,
+            );
+        }
     }
 
     fn inter_luma_residual(

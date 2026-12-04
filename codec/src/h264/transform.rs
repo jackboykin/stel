@@ -1,8 +1,8 @@
 use super::pps::PicParameterSet;
 use super::sps::{ScalingList, ScalingMatrix, SeqParameterSet};
 use super::tables_defs::{
-    DEFAULT_4X4_INTER, DEFAULT_4X4_INTRA, DEFAULT_8X8_INTER, DEFAULT_8X8_INTRA, NORM_ADJUST_4X4,
-    NORM_ADJUST_8X8, QP_C, SCAN_4X4, SCAN_8X8,
+    DEFAULT_4X4_INTER, DEFAULT_4X4_INTRA, DEFAULT_8X8_INTER, DEFAULT_8X8_INTRA, LEVEL_SCALE_2,
+    NORM_ADJUST_4X4, NORM_ADJUST_8X8, QP_C, SCAN_4X4, SCAN_8X8,
 };
 
 pub(super) fn scaling_lists(
@@ -283,6 +283,136 @@ pub(super) fn residual_8x8(
         }
     }
     r
+}
+
+fn forward_4x4(p: &[[i32; 4]; 4]) -> [[i32; 4]; 4] {
+    let mut t = [[0; 4]; 4];
+    for (row, out) in p.iter().zip(&mut t) {
+        let [a, b, c, d] = *row;
+        *out = [
+            a + b + c + d,
+            2 * a + b - c - 2 * d,
+            a - b - c + d,
+            a - 2 * b + 2 * c - d,
+        ];
+    }
+    let mut cp = [[0; 4]; 4];
+    for j in 0..4 {
+        let [a, b, c, d] = [t[0][j], t[1][j], t[2][j], t[3][j]];
+        cp[0][j] = a + b + c + d;
+        cp[1][j] = 2 * a + b - c - 2 * d;
+        cp[2][j] = a - b - c + d;
+        cp[3][j] = a - 2 * b + 2 * c - d;
+    }
+    cp
+}
+
+fn hadamard_2x2(m: [[i32; 2]; 2]) -> [[i32; 2]; 2] {
+    let [[a, b], [c, d]] = m;
+    [
+        [a + b + c + d, a - b + c - d],
+        [a + b - c - d, a - b - c + d],
+    ]
+}
+
+fn sp_pos(i: usize, j: usize) -> usize {
+    match (i % 2, j % 2) {
+        (0, 0) => 0,
+        (1, 1) => 1,
+        _ => 2,
+    }
+}
+
+fn sp_quant(val: i32, qs: i32, pos: usize, extra_shift: i32) -> i32 {
+    let scale = i64::from(LEVEL_SCALE_2[(qs % 6) as usize][pos]);
+    let shift = 15 + extra_shift + (qs / 6);
+    let mag = (i64::from(val).abs() * scale + (1i64 << (shift - 1))) >> shift;
+    if val < 0 { -(mag as i32) } else { mag as i32 }
+}
+
+fn sp_coeff(
+    cp: i32,
+    cr: i32,
+    (qp, qs): (i32, i32),
+    (i, j): (usize, usize),
+    level_scale: &LevelScale4x4,
+    switching: bool,
+) -> i32 {
+    const A: [i64; 3] = [16, 25, 20];
+    let pos = sp_pos(i, j);
+    if switching {
+        cr + sp_quant(cp, qs, pos, 0)
+    } else {
+        let ls = i64::from(level_scale[(qp % 6) as usize][i][j]);
+        let delta = ((i64::from(cr) * ls * A[pos]) << (qp / 6)) >> 10;
+        sp_quant(cp + delta as i32, qs, pos, 0)
+    }
+}
+
+pub(super) fn sp_luma_4x4(
+    pred: &[[i32; 4]; 4],
+    cr: &[[i32; 4]; 4],
+    (qp_y, qs_y): (i32, i32),
+    level_scale: &LevelScale4x4,
+    switching: bool,
+) -> [[i32; 4]; 4] {
+    let cp = forward_4x4(pred);
+    let c = core::array::from_fn(|i| {
+        core::array::from_fn(|j| {
+            sp_coeff(
+                cp[i][j],
+                cr[i][j],
+                (qp_y, qs_y),
+                (i, j),
+                level_scale,
+                switching,
+            )
+        })
+    });
+    residual_4x4(&c, qs_y, level_scale, false)
+}
+
+pub(super) fn sp_chroma_blocks(
+    preds: &[[[i32; 4]; 4]; 4],
+    dc_level: &[i32; 4],
+    ac_cr: &[[[i32; 4]; 4]; 4],
+    (qp_c, qs_c): (i32, i32),
+    level_scale: &LevelScale4x4,
+    switching: bool,
+) -> [[[i32; 4]; 4]; 4] {
+    let cp: [[[i32; 4]; 4]; 4] = core::array::from_fn(|b| forward_4x4(&preds[b]));
+    let dc_p = hadamard_2x2([[cp[0][0][0], cp[1][0][0]], [cp[2][0][0], cp[3][0][0]]]);
+    let ls_qp = i64::from(level_scale[(qp_c % 6) as usize][0][0]);
+    let dc_r = core::array::from_fn(|i| {
+        core::array::from_fn(|j| {
+            let lvl = dc_level[i * 2 + j];
+            if switching {
+                sp_quant(dc_p[i][j], qs_c, 0, 1) + lvl
+            } else {
+                let delta = ((i64::from(lvl) * ls_qp * 16) << (qp_c / 6)) >> 9;
+                sp_quant(dc_p[i][j] + delta as i32, qs_c, 0, 1)
+            }
+        })
+    });
+    let f = hadamard_2x2(dc_r);
+    let ls_qs = i64::from(level_scale[(qs_c % 6) as usize][0][0]);
+    core::array::from_fn(|blk| {
+        let mut c = core::array::from_fn(|i| {
+            core::array::from_fn(|j| {
+                sp_coeff(
+                    cp[blk][i][j],
+                    ac_cr[blk][i][j],
+                    (qp_c, qs_c),
+                    (i, j),
+                    level_scale,
+                    switching,
+                )
+            })
+        });
+        // H.264 V16 omits (8-431)'s LevelScale4x4 scaling from (8-441) and uses row-major (8-304) order.
+        c[0][0] = ((i64::from(f[blk / 2][blk % 2]) * ls_qs) << (qs_c / 6) >> 5) as i32;
+        residual_4x4(&c, qs_c, level_scale, true)
+    })
 }
 
 #[cfg(test)]

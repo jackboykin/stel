@@ -37,8 +37,6 @@ PPH10I6_Panasonic_A
 PPH10I7_Panasonic_A
 PPH422I6_Panasonic_A
 PPH422I7_Panasonic_A
-SP1_BT_A
-SP2_BT_B
 brcm_freh5
 cabac_mot_mbaff0_full
 cavlc_mot_mbaff0_full_B
