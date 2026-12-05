@@ -9,7 +9,7 @@ use super::super::fw_defs::{
 use super::super::gmc::v12_0::GmcConfig;
 use super::super::mem::{BLOCK_SIZE, BlockAllocator, PAGE_SIZE, Page, PageCarver, VramBlock};
 use super::super::nbif::v6_3_1::flush_hdp;
-use super::super::platform::{LogLevel, Platform, rreg32, wreg32};
+use super::super::platform::{LogLevel, Platform, rreg32, until, wreg32};
 use super::super::props::{IpTable, IpVersion};
 use super::super::reg::RegAt;
 use super::gfx_if_defs::{
@@ -513,15 +513,8 @@ impl PspContext {
         wreg32(p, c67, next_wptr);
 
         let cmd_id = p.vram_read32(self.cmd_vram_offset.at(PSP_CMD_RESP_CMD_ID));
-        let mut fence = 0;
-        for _ in 0..20_000 {
-            fence = p.vram_read32(self.fence_vram_offset.at(0));
-            if fence == seq {
-                break;
-            }
-            p.delay_us(100);
-        }
-        if fence != seq {
+        let read = || p.vram_read32(self.fence_vram_offset.at(0));
+        if let Err(fence) = until(p, (100, 2_000_000), read, |fence| fence == seq) {
             return Err(ErrorKind::PspTimeout
                 .at("psp fence for command", cmd_id, fence)
                 .want(seq));

@@ -27,7 +27,7 @@ use super::super::error::{Error, ErrorKind};
 use super::super::ih::v7_0::{IrqEvent, IrqIo};
 use super::super::ih::v7_0_regs::SOC15_IH_CLIENTID_DCE;
 use super::super::list::List;
-use super::super::platform::{Platform, field_get, field_set, rreg32, wreg32};
+use super::super::platform::{Platform, field_get, field_set, rreg32, until, wreg32};
 use super::super::props::ConnectorKind::DisplayPort;
 use super::super::props::{
     Axis, Connector, ConnectorKind, Display, IpTable, MAX_CONNECTORS, Surface, Timing,
@@ -533,13 +533,11 @@ impl<'a, P: Platform> Aux<'a, P> {
     }
 
     fn wait(&self, reg: RegAt, field: Field, want: u32, us: u32, polls: u32) -> bool {
-        for _ in 0..polls {
-            if field_get(rreg32(self.p, reg), field) == want {
-                return true;
-            }
-            self.p.delay_us(us);
-        }
-        field_get(rreg32(self.p, reg), field) == want
+        let read = || field_get(rreg32(self.p, reg), field);
+        until(self.p, (us, us.saturating_mul(polls)), read, |got| {
+            got == want
+        })
+        .is_ok()
     }
 
     fn exchange(
@@ -2013,19 +2011,15 @@ impl<P: Platform> Block<'_, P> {
 
     fn wait(&self, reg: Reg, field: Field, want: u32, us: u32, polls: u32) -> Result<(), Error> {
         let at = self.at(reg)?;
-        for _ in 0..polls {
-            if field_get(rreg32(self.p, at), field) == want {
-                return Ok(());
-            }
-            self.p.delay_us(us);
+        let read = || field_get(rreg32(self.p, at), field);
+        match until(self.p, (us, us.saturating_mul(polls)), read, |got| {
+            got == want
+        }) {
+            Ok(_) => Ok(()),
+            Err(read) => Err(ErrorKind::DisplayTimeout
+                .at("a display register field", at.dword(), read)
+                .want(want)),
         }
-        let read = field_get(rreg32(self.p, at), field);
-        if read == want {
-            return Ok(());
-        }
-        Err(ErrorKind::DisplayTimeout
-            .at("a display register field", at.dword(), read)
-            .want(want))
     }
 
     fn stop(&self, chain: Chain) -> Result<(), Error> {
@@ -2262,7 +2256,8 @@ mod tests {
         assert_eq!(asked.2, Ok(3 * BLOCK));
         let behind = card.sink(connector.aux.into()).unwrap();
         assert_eq!(behind.seen, direct.seen);
-        assert_eq!(behind.waited_us, direct.waited_us);
+        let late = (behind.waited_us.checked_sub(direct.waited_us)).expect("as long as asked");
+        assert!(late <= (behind.seen.len() as u64) * u64::from(AUX_POLL_US));
         assert!(direct.waited_us > 0);
     }
 

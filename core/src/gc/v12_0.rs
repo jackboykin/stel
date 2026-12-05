@@ -8,7 +8,7 @@ use super::super::nbif::v6_3_1_regs::{
     AMDGPU_NAVI10_DOORBELL_KIQ, AMDGPU_NAVI10_DOORBELL_USERQUEUE_END,
 };
 use super::super::platform::{
-    LogLevel, Platform, field_get, field_set, flush_mmio_read, rreg32, wreg32,
+    LogLevel, Platform, field_get, field_set, flush_mmio_read, rreg32, until, wreg32,
 };
 use super::super::props::IpTable;
 use super::super::reg::{Reg, RegAt};
@@ -51,15 +51,8 @@ pub(crate) fn enable_clock_gating<P: Platform>(
         safe_mode,
         field_set(r::RLC_SAFE_MODE_CMD.mask(), r::RLC_SAFE_MODE_MESSAGE, 1),
     );
-    let mut got = 0;
-    for _ in 0..10_000 {
-        got = rreg32(p, safe_mode);
-        if field_get(got, r::RLC_SAFE_MODE_CMD) == 0 {
-            break;
-        }
-        p.delay_us(1);
-    }
-    if field_get(got, r::RLC_SAFE_MODE_CMD) != 0 {
+    let entered = |got| field_get(got, r::RLC_SAFE_MODE_CMD) == 0;
+    if let Err(got) = until(p, (1, 10_000), || rreg32(p, safe_mode), entered) {
         return Err(ErrorKind::GcTimeout.at(
             "rlc safe mode entry (RLC_SAFE_MODE.CMD)",
             safe_mode,
@@ -195,15 +188,13 @@ pub(crate) fn wait_rlc_autoload<P: Platform>(p: &P, ips: &IpTable) -> Result<(),
     let cp_stat_reg = ips.reg_offset(GC_HWID, CP_STAT)?;
     let boot_reg = ips.reg_offset(GC_HWID, RLC_RLCS_BOOTLOAD_STATUS)?;
 
-    let (mut cp_stat, mut boot) = (0, 0);
-    for _ in 0..20_000 {
-        cp_stat = rreg32(p, cp_stat_reg);
-        boot = rreg32(p, boot_reg);
-        if cp_stat == 0 && field_get(boot, RLC_RLCS_BOOTLOAD_STATUS_BOOTLOAD_COMPLETE) == 1 {
-            return Ok(());
-        }
-        p.delay_us(100);
-    }
+    let read = || (rreg32(p, cp_stat_reg), rreg32(p, boot_reg));
+    let done = |(cp_stat, boot)| {
+        cp_stat == 0 && field_get(boot, RLC_RLCS_BOOTLOAD_STATUS_BOOTLOAD_COMPLETE) == 1
+    };
+    let Err((cp_stat, boot)) = until(p, (100, 2_000_000), read, done) else {
+        return Ok(());
+    };
     if cp_stat != 0 {
         return Err(ErrorKind::GcTimeout
             .at("rlc autoload: CP_STAT idle", cp_stat_reg, cp_stat)

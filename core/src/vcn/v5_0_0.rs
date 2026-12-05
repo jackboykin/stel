@@ -5,7 +5,7 @@ use super::super::list::List;
 use super::super::mem::{PAGE_SIZE, VramBlock};
 use super::super::mes::v12_0::MES_VMIDS;
 use super::super::nbif::v6_3_1::{VCN_DOORBELLS, flush_hdp, route_vcn_doorbells};
-use super::super::platform::{Platform, field_set, ring_doorbell32, rreg32, wreg32};
+use super::super::platform::{Platform, field_set, ring_doorbell32, rreg32, until, wreg32};
 use super::super::pm4::{HANG_MS, IndirectBuffer, OFF_FENCE};
 use super::super::props::IpTable;
 use super::super::psp::gfx_if_defs::GFX_FW_TYPE_VCN0_RAM;
@@ -431,15 +431,13 @@ impl Vcn {
 
     pub(crate) fn drain<P: Platform>(&self, p: &P, ips: &IpTable) -> Result<(), Error> {
         let rptr = ips.reg_offset(UVD_HWID, UVD_RB_RPTR)?;
-        for _ in 0..HANG_MS * 50 {
-            if rreg32(p, rptr) == self.wptr {
-                return Ok(());
-            }
-            p.delay_us(20);
+        let read = || rreg32(p, rptr);
+        match until(p, (20_000, HANG_MS * 1000), read, |read| read == self.wptr) {
+            Ok(_) => Ok(()),
+            Err(read) => Err(ErrorKind::QueueTimeout
+                .at("video ring read to", self.wptr, read)
+                .want(self.wptr)),
         }
-        Err(ErrorKind::QueueTimeout
-            .at("video ring read to", self.wptr, rreg32(p, rptr))
-            .want(self.wptr))
     }
 }
 

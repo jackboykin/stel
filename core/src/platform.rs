@@ -254,6 +254,28 @@ pub trait Platform {
 /// Proof that `write_barrier` has just run.
 pub struct Barrier(());
 
+pub fn until<P: Platform, T: Copy>(
+    p: &P,
+    (every_us, budget_us): (u32, u32),
+    mut read: impl FnMut() -> T,
+    done: impl Fn(T) -> bool,
+) -> Result<T, T> {
+    let most = every_us.max(1);
+    let (mut waited, mut pause) = (0u32, 1u32);
+    loop {
+        let got = read();
+        if done(got) {
+            return Ok(got);
+        }
+        if waited >= budget_us {
+            return Err(got);
+        }
+        p.delay_us(pause);
+        waited = waited.saturating_add(pause);
+        pause = pause.saturating_mul(2).min(most);
+    }
+}
+
 /// Ring a doorbell. The gpu acts on the ring as soon as it sees the write, so
 /// everything written for it is made visible first.
 pub fn ring_doorbell<P: Platform>(p: &P, dword_index: u32, val: u64) {

@@ -42,7 +42,7 @@ use super::super::nbif::v6_3_1::Hdp;
 use super::super::nbif::v6_3_1_regs::{
     AMDGPU_NAVI10_DOORBELL_MES_RING0, AMDGPU_NAVI10_DOORBELL_MES_RING1,
 };
-use super::super::platform::{LogLevel, Platform, field_set, ring_doorbell, rreg32, wreg32};
+use super::super::platform::{LogLevel, Platform, field_set, ring_doorbell, rreg32, until, wreg32};
 use super::super::props::IpTable;
 use super::super::reg::Reg;
 use super::super::vm::{AddressSpace, MAX_VM_PFN, check_block_span};
@@ -742,19 +742,12 @@ impl MesContext {
         // unless it answers, and answers well. An answer is the very word
         // asked for: a card that has gone reads all ones, which is neither.
         self.ended = true;
-        let mut fence = 0;
-        for _ in 0..20_000 {
-            fence = p.vram_read64(fence_vram.at(0));
-            if fence == seq {
-                break;
-            }
-            p.delay_us(100);
-        }
-        if fence != seq {
-            return Err(ErrorKind::MesTimeout
+        let read = || p.vram_read64(fence_vram.at(0));
+        until(p, (100, 2_000_000), read, |fence| fence == seq).map_err(|fence| {
+            ErrorKind::MesTimeout
                 .at("mes fence in vram", fence_vram.offset(), fence)
-                .want(seq));
-        }
+                .want(seq)
+        })?;
         let status = p.vram_read64(status_vram.at(0));
         if (status as u32) != 1 {
             return Err(ErrorKind::MesFailed

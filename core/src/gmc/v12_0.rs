@@ -3,7 +3,7 @@ use core::num::NonZeroU16;
 use super::super::discovery_defs::{GC_HWID, MMHUB_HWID};
 use super::super::error::{Error, ErrorKind};
 use super::super::mem::Page;
-use super::super::platform::{LogLevel, Platform, field_get, field_set, rreg32, wreg32};
+use super::super::platform::{LogLevel, Platform, field_get, field_set, rreg32, until, wreg32};
 use super::super::props::IpTable;
 use super::super::reg::{Reg, RegAt};
 use super::super::vm::MAX_VM_PFN;
@@ -629,17 +629,8 @@ fn flush_hub_tlb<P: Platform>(
     let acked = |got: u32| got & !fields == 0 && got & want == want;
 
     if let Some(sem_reg) = sem {
-        let mut got = 0;
-        for _ in 0..10_000 {
-            got = rreg32(p, sem_reg);
-            if held(got) {
-                break;
-            }
-            p.delay_us(1);
-        }
-        if !held(got) {
-            return Err(ErrorKind::GmcTimeout.at("tlb invalidate semaphore", sem_reg, got));
-        }
+        until(p, (1, 10_000), || rreg32(p, sem_reg), held)
+            .map_err(|got| ErrorKind::GmcTimeout.at("tlb invalidate semaphore", sem_reg, got))?;
     }
 
     if let Some((lo, hi)) = range {
@@ -666,19 +657,12 @@ fn flush_hub_tlb<P: Platform>(
     );
     wreg32(p, req, req_val);
 
-    let mut got = 0;
-    for _ in 0..10_000 {
-        got = rreg32(p, ack);
-        if acked(got) {
-            break;
-        }
-        p.delay_us(1);
-    }
+    let answer = until(p, (1, 10_000), || rreg32(p, ack), acked);
     if let Some(sem_reg) = sem {
         wreg32(p, sem_reg, 0);
     }
 
-    if !acked(got) {
+    if let Err(got) = answer {
         return Err(ErrorKind::GmcTimeout
             .at("tlb invalidate ack", ack, got)
             .want(want));
