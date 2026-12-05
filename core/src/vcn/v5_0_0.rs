@@ -1,23 +1,16 @@
-use super::super::discovery_defs::{MMHUB_HWID, UVD_HWID};
+use super::super::discovery_defs::UVD_HWID;
 use super::super::error::{Error, ErrorKind};
-use super::super::gmc::mmhub_v4_1_0_regs::{
-    MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32, MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32,
-    MMVM_INVALIDATE_ENG0_ACK, MMVM_INVALIDATE_ENG0_REQ,
-    MMVM_INVALIDATE_ENG0_REQ_INVALIDATE_L1_PTES, MMVM_INVALIDATE_ENG0_REQ_INVALIDATE_L2_PDE0,
-    MMVM_INVALIDATE_ENG0_REQ_INVALIDATE_L2_PDE1, MMVM_INVALIDATE_ENG0_REQ_INVALIDATE_L2_PDE2,
-    MMVM_INVALIDATE_ENG0_REQ_INVALIDATE_L2_PTES, MMVM_INVALIDATE_ENG0_REQ_PER_VMID_INVALIDATE_REQ,
-    MMVM_INVALIDATE_ENG0_SEM,
-};
-use super::super::gmc::v12_0::GmcConfig;
+use super::super::gmc::v12_0::{GmcConfig, mmhub_bit, point_mmhub_context};
 use super::super::list::List;
 use super::super::mem::{BlockAllocator, PAGE_SIZE, VramBlock};
+use super::super::mes::v12_0::MES_VMIDS;
 use super::super::nbif::v6_3_1::{VCN_DOORBELLS, flush_hdp, route_vcn_doorbells};
 use super::super::platform::{Platform, field_set, ring_doorbell32, rreg32, wreg32};
 use super::super::pm4::{HANG_MS, IndirectBuffer, OFF_FENCE};
 use super::super::props::IpTable;
 use super::super::psp::gfx_if_defs::GFX_FW_TYPE_VCN0_RAM;
 use super::super::psp::v14_0::PspContext;
-use super::super::reg::{Reg, RegAt};
+use super::super::reg::Reg;
 use super::super::smu::v14_0_2::SmuState;
 use super::super::smu::v14_0_2_defs::{PPSMC_MSG_POWERDOWNVCN, PPSMC_MSG_POWERUPVCN};
 use super::v5_0_0_regs::{
@@ -38,9 +31,9 @@ use super::v5_0_0_regs::{
     UVD_VCPU_CACHE_SIZE1, UVD_VCPU_CACHE_SIZE2, UVD_VCPU_CNTL, UVD_VCPU_CNTL_BLK_RST,
     UVD_VCPU_CNTL_CLK_EN, UVD_VCPU_CNTL_PRB_TIMEOUT_VAL, UVD_VCPU_NONCACHE_OFFSET0,
     UVD_VCPU_NONCACHE_SIZE0, VCN_AON_IP_ADDRESS, VCN_AON_SOC_ADDRESS, VCN_ENC_CMD_END,
-    VCN_ENC_CMD_FENCE, VCN_ENC_CMD_IB, VCN_ENC_CMD_NO_OP, VCN_ENC_CMD_REG_WAIT,
-    VCN_ENC_CMD_REG_WRITE, VCN_ENC_CMD_TRAP, VCN_RB_ENABLE, VCN_RB_ENABLE_RB1_EN, VCN_RB1_DB_CTRL,
-    VCN_RB1_DB_CTRL_EN, VCN_RB1_DB_CTRL_OFFSET, VCN_VID_IP_ADDRESS, VCN_VID_SOC_ADDRESS,
+    VCN_ENC_CMD_FENCE, VCN_ENC_CMD_IB, VCN_ENC_CMD_NO_OP, VCN_ENC_CMD_TRAP, VCN_RB_ENABLE,
+    VCN_RB_ENABLE_RB1_EN, VCN_RB1_DB_CTRL, VCN_RB1_DB_CTRL_EN, VCN_RB1_DB_CTRL_OFFSET,
+    VCN_VID_IP_ADDRESS, VCN_VID_SOC_ADDRESS,
 };
 
 const CONTEXT_AT: u64 = AMDGPU_VCN_STACK_SIZE as u64;
@@ -57,20 +50,14 @@ const START_REGS: usize = 23;
 
 const DOORBELL: u32 = VCN_DOORBELLS + 2;
 
-#[derive(Clone, Copy)]
-struct Hub {
-    base_lo: u32,
-    base_hi: u32,
-    sem: u32,
-    req: u32,
-    ack: u32,
-}
-
-const CONTEXT: u32 = 1;
+/// The mmhub contexts the scheduler is not given. Each space with a video
+/// queue holds one of its own: the block keeps what it read through a
+/// context from one job to the next, so two spaces cannot share one.
+const CONTEXTS: u16 = !MES_VMIDS & !1;
 
 pub(crate) const MAX_IBS: usize = 8;
 
-const JOB_WORDS: usize = 2 * 20 + 5 * MAX_IBS + 2 * 4 + 2;
+const JOB_WORDS: usize = 5 * MAX_IBS + 2 * 4 + 2;
 
 pub(crate) const MAX_VIDEO_QUEUES: u32 = 16;
 pub(crate) const WAITING_PER_QUEUE: usize = 2;
@@ -78,7 +65,7 @@ const WAITING: usize = MAX_VIDEO_QUEUES as usize * WAITING_PER_QUEUE;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Job {
-    pub root: u64,
+    pub context: u32,
     pub ibs: List<IndirectBuffer, MAX_IBS>,
     pub queue: VramBlock,
     pub seq: u64,
@@ -86,7 +73,7 @@ pub(crate) struct Job {
 
 impl Job {
     pub(crate) fn new(
-        root: u64,
+        context: u32,
         ibs: &[IndirectBuffer],
         queue: VramBlock,
         seq: u64,
@@ -105,7 +92,7 @@ impl Job {
             ));
         }
         Ok(Self {
-            root,
+            context,
             ibs: list,
             queue,
             seq,
@@ -158,7 +145,7 @@ impl Waiting {
 
 pub(crate) struct Vcn {
     block: VramBlock,
-    hub: Hub,
+    free: u16,
     wptr: u32,
     /// From the first watch that finds the job, so it is never judged to
     /// have stood longer than it has.
@@ -309,20 +296,36 @@ impl Vcn {
             reg(VCN_RB1_DB_CTRL)?,
             field_set(0, VCN_RB1_DB_CTRL_OFFSET, DOORBELL) | VCN_RB1_DB_CTRL_EN.mask(),
         );
-        let hub = |r: Reg| ips.reg_offset(MMHUB_HWID, r).map(RegAt::dword);
         Ok(Self {
             block,
-            hub: Hub {
-                base_lo: hub(MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32)?.wrapping_add(2 * CONTEXT),
-                base_hi: hub(MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32)?.wrapping_add(2 * CONTEXT),
-                sem: hub(MMVM_INVALIDATE_ENG0_SEM)?,
-                req: hub(MMVM_INVALIDATE_ENG0_REQ)?,
-                ack: hub(MMVM_INVALIDATE_ENG0_ACK)?,
-            },
+            free: CONTEXTS,
             wptr: 0,
             stood_ms: None,
             ran: None,
         })
+    }
+
+    pub(crate) fn hold<P: Platform>(
+        &mut self,
+        p: &P,
+        ips: &IpTable,
+        root: u64,
+    ) -> Result<u32, Error> {
+        if self.free == 0 {
+            return Err(ErrorKind::QueueFull
+                .at("video contexts on the card", 0u8, CONTEXTS.count_ones())
+                .want(CONTEXTS.count_ones()));
+        }
+        let context = self.free.trailing_zeros();
+        point_mmhub_context(p, ips, context, root)?;
+        self.free &= !mmhub_bit(context);
+        Ok(context)
+    }
+
+    /// Give `context` back once no job of its space is waiting or on the
+    /// ring. It points where it did until it is held again.
+    pub(crate) const fn release(&mut self, context: u32) {
+        self.free |= mmhub_bit(context);
     }
 
     pub(crate) fn pump<P: Platform>(
@@ -361,17 +364,15 @@ impl Vcn {
         job: &Job,
     ) -> Result<(), Error> {
         let mut words = Words::new();
-        self.hub.point(&mut words, job.root);
         for ib in job.ibs.as_slice() {
             words.put(&[
                 VCN_ENC_CMD_IB,
-                CONTEXT,
+                job.context,
                 ib.va as u32,
                 (ib.va >> 32) as u32,
                 ib.dwords,
             ]);
         }
-        self.hub.point(&mut words, 0);
         // The low half first: a reader between the two sees a number that is
         // behind, never one that is ahead.
         let fence = gmc.vram_to_mc(job.queue.at(OFF_FENCE).offset());
@@ -470,30 +471,5 @@ impl Words {
             *word = put;
         }
         self.len = self.len.saturating_add(more.len());
-    }
-}
-
-impl Hub {
-    /// Point the borrowed context at `base` and drop what the hub cached
-    /// under the old one. The semaphore keeps the hub awake until it has
-    /// answered.
-    fn point(self, words: &mut Words, base: u64) {
-        let context = 1 << CONTEXT;
-        let invalidate = MMVM_INVALIDATE_ENG0_REQ_PER_VMID_INVALIDATE_REQ.set(0, context)
-            | MMVM_INVALIDATE_ENG0_REQ_INVALIDATE_L2_PTES.mask()
-            | MMVM_INVALIDATE_ENG0_REQ_INVALIDATE_L2_PDE0.mask()
-            | MMVM_INVALIDATE_ENG0_REQ_INVALIDATE_L2_PDE1.mask()
-            | MMVM_INVALIDATE_ENG0_REQ_INVALIDATE_L2_PDE2.mask()
-            | MMVM_INVALIDATE_ENG0_REQ_INVALIDATE_L1_PTES.mask();
-        words.put(&[VCN_ENC_CMD_REG_WAIT, self.sem << 2, 1, 1]);
-        words.put(&[VCN_ENC_CMD_REG_WRITE, self.base_lo << 2, base as u32]);
-        words.put(&[
-            VCN_ENC_CMD_REG_WRITE,
-            self.base_hi << 2,
-            (base >> 32) as u32,
-        ]);
-        words.put(&[VCN_ENC_CMD_REG_WRITE, self.req << 2, invalidate]);
-        words.put(&[VCN_ENC_CMD_REG_WAIT, self.ack << 2, context, context]);
-        words.put(&[VCN_ENC_CMD_REG_WRITE, self.sem << 2, 0]);
     }
 }

@@ -84,6 +84,10 @@ fn bring_up_and_shutdown_end_at_each_failure() {
 /// call and register, and why that is right.
 const VIDEO_UNNOTICED: &[(&str, &str)] = &[
     (
+        "mmio_write32 1a5d2",
+        "the mock's tables sit below 4 GiB, so a context's high half already reads 0",
+    ),
+    (
         "mmio_write32 16292",
         "the smu's argument register already read 0",
     ),

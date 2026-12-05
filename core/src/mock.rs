@@ -603,13 +603,6 @@ impl MockPlatform {
         st.regs
             .insert(reg_addr!(BASE_GC, gc::CP_MES_GP3_LO), 0x0000_0097);
 
-        let mm_eng_dist =
-            mh::MMVM_INVALIDATE_ENG1_REQ.offset() - mh::MMVM_INVALIDATE_ENG0_REQ.offset();
-        st.regs.insert(
-            reg_addr!(BASE_MMHUB, mh::MMVM_INVALIDATE_ENG0_SEM) + mm_eng_dist * 17,
-            1,
-        );
-
         st.regs.insert(
             reg_addr!(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_35),
             MBOX_READY_FLAG,
@@ -903,10 +896,6 @@ impl MockPlatform {
         assert_eq!(
             st.dma_freed_dead, None,
             "dma memory freed that was not live"
-        );
-        assert!(
-            !st.vcn.left_reaching,
-            "a video job ended with the hub context it borrowed still reaching memory"
         );
     }
 

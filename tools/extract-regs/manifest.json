@@ -1166,9 +1166,6 @@
     },
     {
       "output": "core/src/gmc/mmhub_v4_1_0_regs.rs",
-      "model_only": [
-        "MMVM_INVALIDATE_ENG1_REQ"
-      ],
       "crate_private": true,
       "doc": "MMHUB 4.1.0 VM and aperture registers and extracted L2 cache defaults.",
       "regs": [
@@ -2824,6 +2821,10 @@
     },
     {
       "output": "core/src/vcn/v5_0_0_regs.rs",
+      "model_only": [
+        "VCN_ENC_CMD_REG_WRITE",
+        "VCN_ENC_CMD_REG_WAIT"
+      ],
       "crate_private": true,
       "doc": "VCN 5.0.0 registers for power, the memory controller and the unified ring, with the ring's commands, the firmware's memory sizes, the page it shares with the driver and the block's indirect address windows.",
       "consts": [

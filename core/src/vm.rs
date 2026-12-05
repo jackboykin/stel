@@ -119,6 +119,8 @@ pub struct AddressSpace {
     pt_pages: List<Page, MAX_TRACKED_PT_PAGES>,
     active_queues: u32,
     video_queues: u32,
+    /// The mmhub context its video jobs walk while it has a video queue, or 0.
+    video_context: u32,
 }
 
 impl AddressSpace {
@@ -162,6 +164,7 @@ impl AddressSpace {
             (*ptr).pt_pages.push(root);
             (&raw mut (*ptr).active_queues).write(0);
             (&raw mut (*ptr).video_queues).write(0);
+            (&raw mut (*ptr).video_context).write(0);
             p.vram_zero(root.at(0), PAGE_SIZE as usize);
             p.vram_zero(proc_ctx.at(0), PAGE_SIZE as usize);
         }
@@ -177,12 +180,19 @@ impl AddressSpace {
         self.video_queues > 0
     }
 
-    pub(super) fn note_video_queue_added(&mut self) {
-        self.video_queues = self.video_queues.saturating_add(1);
+    pub(super) const fn video_context(&self) -> u32 {
+        self.video_context
     }
 
-    pub(super) fn note_video_queue_removed(&mut self) {
+    pub(super) fn note_video_queue_added(&mut self, context: u32) {
+        self.video_queues = self.video_queues.saturating_add(1);
+        self.video_context = context;
+    }
+
+    /// The context the space held, once its last video queue is gone.
+    pub(super) fn note_video_queue_removed(&mut self) -> Option<u32> {
         self.video_queues = self.video_queues.saturating_sub(1);
+        (self.video_queues == 0).then(|| core::mem::take(&mut self.video_context))
     }
 
     pub(super) fn note_queue_added(&mut self) {

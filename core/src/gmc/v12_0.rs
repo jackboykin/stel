@@ -549,7 +549,53 @@ pub(crate) fn flush_gfxhub_tlb<P: Platform>(
     let lo = eng(gh::GCVM_INVALIDATE_ENG0_ADDR_RANGE_LO32, addr_dist)?;
     let hi = eng(gh::GCVM_INVALIDATE_ENG0_ADDR_RANGE_HI32, addr_dist)?;
 
-    flush_hub_tlb(p, None, req, ack, lo, hi, vmid_mask)
+    flush_hub_tlb(p, None, req, ack, Some((lo, hi)), vmid_mask)
+}
+
+pub(crate) fn point_mmhub_context<P: Platform>(
+    p: &P,
+    ips: &IpTable,
+    vmid: u32,
+    base: u64,
+) -> Result<(), Error> {
+    let mm = |reg| ips.reg_offset(MMHUB_HWID, reg);
+    wreg32(
+        p,
+        mm(mh::MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32)?.after(2 * vmid),
+        base as u32,
+    );
+    wreg32(
+        p,
+        mm(mh::MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32)?.after(2 * vmid),
+        (base >> 32) as u32,
+    );
+    flush_mmhub_tlb(p, ips, mmhub_bit(vmid))
+}
+
+/// The bit that names MMHUB context `vmid` in a mask; a context past the
+/// hub's sixteen names none.
+pub(crate) const fn mmhub_bit(vmid: u32) -> u16 {
+    match 1u16.checked_shl(vmid) {
+        Some(bit) => bit,
+        None => 0,
+    }
+}
+
+pub(crate) fn flush_mmhub_tlb<P: Platform>(
+    p: &P,
+    ips: &IpTable,
+    vmid_mask: u16,
+) -> Result<(), Error> {
+    let eng_dist = mh::MMVM_INVALIDATE_ENG1_REQ.offset() - mh::MMVM_INVALIDATE_ENG0_REQ.offset();
+    let eng = |reg| {
+        Ok(ips
+            .reg_offset(MMHUB_HWID, reg)?
+            .after(eng_dist * TLB_INV_ENG))
+    };
+    let sem = eng(mh::MMVM_INVALIDATE_ENG0_SEM)?;
+    let req = eng(mh::MMVM_INVALIDATE_ENG0_REQ)?;
+    let ack = eng(mh::MMVM_INVALIDATE_ENG0_ACK)?;
+    flush_hub_tlb(p, Some(sem), req, ack, None, vmid_mask)
 }
 
 fn flush_hub_tlb<P: Platform>(
@@ -557,8 +603,7 @@ fn flush_hub_tlb<P: Platform>(
     sem: Option<RegAt>,
     req: RegAt,
     ack: RegAt,
-    lo: RegAt,
-    hi: RegAt,
+    range: Option<(RegAt, RegAt)>,
     vmid_mask: u16,
 ) -> Result<(), Error> {
     if let Some(sem_reg) = sem {
@@ -575,8 +620,10 @@ fn flush_hub_tlb<P: Platform>(
         }
     }
 
-    wreg32(p, lo, 0xffff_ffff);
-    wreg32(p, hi, 0x0000_001f);
+    if let Some((lo, hi)) = range {
+        wreg32(p, lo, 0xffff_ffff);
+        wreg32(p, hi, 0x0000_001f);
+    }
 
     let mut req_val = 0u32;
     req_val = field_set(

@@ -24,7 +24,7 @@
 
 use super::super::gc::v12_0_cb_defs::{PIXEL_PIPE_STAT_CONTROL, PIXEL_PIPE_STAT_DUMP};
 use super::super::gc::v12_0_regs as gc;
-use super::super::gmc::{gfxhub_v12_0_regs as gh, mmhub_v4_1_0_regs as mh};
+use super::super::gmc::gfxhub_v12_0_regs as gh;
 use super::super::ih::v7_0_regs::{
     GFX_12_0_0__SRCID__CP_EOP_INTERRUPT, GFX_12_0_0__SRCID__UTCL2_FAULT, SOC21_IH_CLIENTID_GFX,
     SOC21_IH_CLIENTID_GRBM_CP,
@@ -72,7 +72,7 @@ use super::super::vm_defs::{
     AMDGPU_PTE_VALID, AMDGPU_PTE_WRITEABLE,
 };
 use super::{
-    BASE_DMU, BASE_GC, BASE_MMHUB, BASE_MP0, BASE_MP1, BASE_NBIF, BASE_SMUIO, MOCK_FB_OFFSET,
+    BASE_DMU, BASE_GC, BASE_MP0, BASE_MP1, BASE_NBIF, BASE_SMUIO, MOCK_FB_OFFSET,
     MOCK_FW_RESERVE_BYTES, MOCK_FW_RESERVE_EXT_BYTES, MOCK_MC_BASE, MOCK_METRICS_COUNTER,
     MOCK_ROM_OFFSET, MOCK_VRAM_BYTES, MappedUserQueue, NAVI48_VBIOS, OracleState, What, smuio,
 };
@@ -334,17 +334,8 @@ impl OracleState {
             self.handle_smu_msg(val);
             return;
         }
-        let mm_eng_dist =
-            mh::MMVM_INVALIDATE_ENG1_REQ.offset() - mh::MMVM_INVALIDATE_ENG0_REQ.offset();
         let gc_eng_dist =
             gh::GCVM_INVALIDATE_ENG1_REQ.offset() - gh::GCVM_INVALIDATE_ENG0_REQ.offset();
-        if addr == reg_addr!(BASE_MMHUB, mh::MMVM_INVALIDATE_ENG0_REQ) + mm_eng_dist * 17 {
-            self.regs.insert(
-                reg_addr!(BASE_MMHUB, mh::MMVM_INVALIDATE_ENG0_ACK) + mm_eng_dist * 17,
-                val & 0xffff,
-            );
-            return;
-        }
         if addr == reg_addr!(BASE_GC, gh::GCVM_INVALIDATE_ENG0_REQ) + gc_eng_dist * 17 {
             self.regs.insert(
                 reg_addr!(BASE_GC, gh::GCVM_INVALIDATE_ENG0_ACK) + gc_eng_dist * 17,

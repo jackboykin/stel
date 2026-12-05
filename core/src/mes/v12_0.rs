@@ -67,6 +67,7 @@ use super::v12_api_defs::{
     MES_SUSPEND_SUSPEND_FENCE_ADDR,
 };
 
+pub(crate) const MES_VMIDS: u16 = 0xff00;
 const PIPE_SCHED: usize = 0;
 const PIPE_KIQ: usize = 1;
 const MES_RING_BYTES: usize = PAGE_SIZE as usize;
@@ -630,8 +631,8 @@ impl MesContext {
         pkt.header = mes_header(MES_SCH_API_SET_HW_RSRC);
 
         if pipe == PIPE_SCHED {
-            pkt.vmid_mask_mmhub = 0xff00;
-            pkt.vmid_mask_gfxhub = 0xff00;
+            pkt.vmid_mask_mmhub = MES_VMIDS.into();
+            pkt.vmid_mask_gfxhub = MES_VMIDS.into();
             pkt.paging_vmid = 0;
             // GC 12.0.1 has 8 GFX queues on pipe 0 (`amdgpu_mes.c:109-111`,
             // `gfx_v12_0.c:1418-1420`) and 4 compute queues per pipe with kernel queues disabled.

@@ -46,6 +46,13 @@ const PSPS: [u32; 21] = [
 const RPTR: u32 = reg_addr!(BASE_VCN, vcn::UVD_RB_RPTR);
 const WPTR: u32 = reg_addr!(BASE_VCN, vcn::UVD_RB_WPTR);
 
+const ENGINE: u32 = 17;
+const ENGINE_DIST: u32 =
+    mh::MMVM_INVALIDATE_ENG1_REQ.offset() - mh::MMVM_INVALIDATE_ENG0_REQ.offset();
+const SEM: u32 = reg_addr!(BASE_MMHUB, mh::MMVM_INVALIDATE_ENG0_SEM) + ENGINE_DIST * ENGINE;
+const REQ: u32 = reg_addr!(BASE_MMHUB, mh::MMVM_INVALIDATE_ENG0_REQ) + ENGINE_DIST * ENGINE;
+const ACK: u32 = reg_addr!(BASE_MMHUB, mh::MMVM_INVALIDATE_ENG0_ACK) + ENGINE_DIST * ENGINE;
+
 #[derive(Default)]
 pub(super) struct Vcn {
     powered: bool,
@@ -54,9 +61,12 @@ pub(super) struct Vcn {
     rptr: u32,
     wptr: u32,
     hung: bool,
+    /// The host holds the hub's semaphore, which keeps the hub awake.
     sem: bool,
-    walks: u64,
-    pub(super) left_reaching: bool,
+    /// Each context the block has read through, with the tables it read.
+    /// The block keeps them across jobs: only the host's invalidation of the
+    /// context, through the hub, drops them.
+    walked: BTreeMap<u32, u64>,
 }
 
 impl OracleState {
@@ -91,10 +101,11 @@ impl OracleState {
         true
     }
 
-    pub(super) fn vcn_read(&self, addr: u32) -> Option<u32> {
+    pub(super) fn vcn_read(&mut self, addr: u32) -> Option<u32> {
         match addr {
             RPTR => Some(self.vcn.rptr),
             WPTR => Some(self.vcn.wptr),
+            SEM => Some(u32::from(!core::mem::replace(&mut self.vcn.sem, true))),
             _ => PSPS.contains(&addr).then_some(OFF),
         }
     }
@@ -103,6 +114,13 @@ impl OracleState {
         match addr {
             RPTR => self.vcn.rptr = val & vcn::UVD_RB_WPTR_RB_WPTR.mask(),
             WPTR => self.vcn.wptr = val & vcn::UVD_RB_WPTR_RB_WPTR.mask(),
+            SEM => self.vcn.sem = val & 1 != 0,
+            REQ => {
+                let contexts = field_get(val, mh::MMVM_INVALIDATE_ENG0_REQ_PER_VMID_INVALIDATE_REQ);
+                let answered = if self.vcn.sem { contexts } else { 0 };
+                self.vcn.walked.retain(|&c, _| answered & 1 << c == 0);
+                self.regs.insert(ACK, answered);
+            }
             _ => return PSPS.contains(&addr),
         }
         true
@@ -230,20 +248,9 @@ impl OracleState {
     }
 
     fn vcn_command(&mut self, command: [u32; 5]) -> Result<(), Option<&'static str>> {
-        let sem = reg_addr!(BASE_MMHUB, mh::MMVM_INVALIDATE_ENG0_SEM);
-        let req = reg_addr!(BASE_MMHUB, mh::MMVM_INVALIDATE_ENG0_REQ);
-        let ack = reg_addr!(BASE_MMHUB, mh::MMVM_INVALIDATE_ENG0_ACK);
-        let base = [
-            reg_addr!(BASE_MMHUB, mh::MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32) + 2,
-            reg_addr!(BASE_MMHUB, mh::MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32) + 2,
-        ];
         let [_, a, b, c, _] = command;
         match command[0] {
-            vcn::VCN_ENC_CMD_NO_OP => {}
-            vcn::VCN_ENC_CMD_END => {
-                self.vcn.left_reaching |=
-                    self.vcn.walks != 0 || base.iter().any(|&r| self.reg(r) != 0);
-            }
+            vcn::VCN_ENC_CMD_NO_OP | vcn::VCN_ENC_CMD_END => {}
             vcn::VCN_ENC_CMD_TRAP => self.ih_raise(
                 SOC21_IH_CLIENTID_VCN,
                 VCN_5_0__SRCID__UVD_ENC_GENERAL_PURPOSE,
@@ -257,37 +264,25 @@ impl OracleState {
                 }
                 self.write_u32_vram(at, c);
             }
-            vcn::VCN_ENC_CMD_REG_WAIT if a >> 2 == sem => {
-                if self.vcn.sem || b & 1 != c {
-                    return Err(None);
-                }
-                self.vcn.sem = true;
-            }
             vcn::VCN_ENC_CMD_REG_WAIT => {
                 if self.reg(a >> 2) & b != c {
                     return Err(None);
                 }
             }
-            vcn::VCN_ENC_CMD_REG_WRITE if a >> 2 == sem => self.vcn.sem = b & 1 != 0,
-            vcn::VCN_ENC_CMD_REG_WRITE if base.contains(&(a >> 2)) => {
-                self.regs.insert(a >> 2, b);
-            }
-            // Asleep, the hub answers nothing.
-            vcn::VCN_ENC_CMD_REG_WRITE if a >> 2 == req => {
-                let contexts = b & 0xffff;
-                self.regs
-                    .insert(ack, if self.vcn.sem { contexts } else { 0 });
-                if self.vcn.sem && contexts & 2 != 0 {
-                    self.vcn.walks =
-                        u64::from(self.reg(base[0])) | u64::from(self.reg(base[1])) << 32;
-                }
-            }
             vcn::VCN_ENC_CMD_REG_WRITE => return Err(Some("a video job wrote a register")),
             vcn::VCN_ENC_CMD_IB => {
-                let context = a;
                 let tables = self
-                    .context_tables(context)
+                    .context_tables(a)
                     .ok_or(Some("a video job named no context"))?;
+                if tables == 0 {
+                    return Err(Some("a video job named a context pointing at no tables"));
+                }
+                let held = self.vcn.walked.insert(a, tables);
+                if held.is_some_and(|held| held != tables) {
+                    return Err(Some(
+                        "a video job read through a context the block still held another space's tables of",
+                    ));
+                }
                 let [_, _, lo, hi, dwords] = command;
                 return self.vcn_message(tables, u64::from(lo) | u64::from(hi) << 32, dwords);
             }
@@ -296,7 +291,6 @@ impl OracleState {
         Ok(())
     }
 
-    /// Where the hub's `context` finds its tables, if the hub has it.
     fn context_tables(&self, context: u32) -> Option<u64> {
         let lo = reg_addr!(BASE_MMHUB, mh::MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32);
         let hi = reg_addr!(BASE_MMHUB, mh::MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32);
@@ -359,10 +353,7 @@ impl OracleState {
     }
 
     pub(super) fn vcn_reset(&mut self) {
-        self.vcn = Vcn {
-            left_reaching: self.vcn.left_reaching,
-            ..Vcn::default()
-        };
+        self.vcn = Vcn::default();
         let block = reg_addr!(BASE_VCN, vcn::UVD_POWER_STATUS) & !0x7ff;
         self.regs
             .retain(|at, _| !(block..block + 0x1000).contains(at));

@@ -605,11 +605,24 @@ impl<P: Platform> Device<P> {
                 .want(MAX_VIDEO_QUEUES));
         }
         self.start_video()?;
+        let held = match (space.video_context(), &mut self.vcn) {
+            (0, Some(vcn)) => vcn.hold(&self.platform, &self.props.ips, space.root_pd_addr()),
+            (context, _) => Ok(context),
+        };
+        let context = match held {
+            Ok(context) => context,
+            Err(e) => {
+                if self.video_queues == 0 {
+                    self.stop_video().ok();
+                }
+                return Err(e);
+            }
+        };
         self.video_queues = self.video_queues.saturating_add(1);
         self.platform
             .vram_zero(block.at(OFF_FENCE), PAGE_SIZE as usize);
         self.hdp.flush(&self.platform);
-        space.note_video_queue_added();
+        space.note_video_queue_added(context);
         Ok(VideoQueue { block, seq: 0 })
     }
 
@@ -621,7 +634,7 @@ impl<P: Platform> Device<P> {
     ) -> Result<u64, Error> {
         self.live()?;
         let job = Job::new(
-            space.root_pd_addr(),
+            space.video_context(),
             ibs,
             queue.block,
             queue.seq.wrapping_add(1),
@@ -706,7 +719,9 @@ impl<P: Platform> Device<P> {
         if !self.ended() {
             self.settle_video()?;
         }
-        space.note_video_queue_removed();
+        if let (Some(context), Some(vcn)) = (space.note_video_queue_removed(), &mut self.vcn) {
+            vcn.release(context);
+        }
         self.video_queues = self.video_queues.saturating_sub(1);
         if self.video_queues == 0 && !self.ended() {
             self.stop_video()?;
@@ -992,9 +1007,11 @@ impl<P: Platform> Device<P> {
                 .ok_or(ErrorKind::InvalidArgument.at("mes context live", 0u8, 0u8))?;
         mes.revoke(&self.platform, &self.gmc, space, va, count as usize)?;
         // A video job of this space may have read the entries into the hub
-        // before they went; each job drops what the hub holds as it ends.
-        if space.has_video_queues() {
+        // before they went.
+        if let context @ 1.. = space.video_context() {
             self.settle_video()?;
+            gmc12::flush_mmhub_tlb(&self.platform, &self.props.ips, gmc12::mmhub_bit(context))
+                .map_err(|e| self.end(e))?;
         }
         Ok(())
     }
