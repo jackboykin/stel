@@ -15,9 +15,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::vec::Vec;
 use std::{format, panic, vec};
 
-use super::device::Device;
+use super::device::{Device, Work};
 use super::discovery_defs::OSSSYS_HWID;
-use super::error::ErrorKind;
+use super::error::{Error, ErrorKind};
 use super::iface::IndirectBuffer;
 use super::ih::v7_0::{IH_RING_ENTRIES, IrqEvent, IrqHandler, PlatformIrqIo};
 use super::ih::v7_0_regs::{IH_RB_CNTL, IH_RB_CNTL_WPTR_OVERFLOW_CLEAR};
@@ -27,6 +27,8 @@ use super::nbif::v6_3_1_regs::AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START;
 use super::platform::{Platform, field_set, ring_doorbell, rreg32, wreg32};
 use super::pm4::{HANG_MS, MAX_GFX_QUEUE_SLOTS, Pm4Builder, RING_UNITS, Ring};
 use super::pm4_defs::{PACKET_TYPE3, PACKET3_NOP};
+use super::vcn::messages::{WRITE_MEMORY_WORDS, write_memory};
+use super::vcn::v5_0_0::WAITING_PER_QUEUE;
 use super::vm::{AddressSpace, MemType};
 
 const MAX_CLIENTS: usize = 4;
@@ -37,12 +39,18 @@ const MAX_CLIENTS: usize = 4;
 const IB_AT: u64 = 0;
 const IB_BYTES: u64 = 32;
 const IBS: u64 = RING_UNITS / 2 + 1;
+const VIDEO_LANES: u32 = 3;
+const LANES: u64 = (MAX_GFX_QUEUE_SLOTS + VIDEO_LANES) as u64;
 /// Where the words a queue's submissions write land: apart from every
 /// buffer and from every other queue's words, so which of two queues the
 /// gpu runs first never decides what a word holds.
 const DATA_AT: u64 = IB_AT + MAX_GFX_QUEUE_SLOTS as u64 * IBS * IB_BYTES;
 const DATA_WORDS: u64 = 64;
-const _: () = assert!(DATA_AT + MAX_GFX_QUEUE_SLOTS as u64 * DATA_WORDS * 4 <= BLOCK_SIZE);
+const MESSAGES_AT: u64 = DATA_AT + LANES * DATA_WORDS * 4;
+const MESSAGE_BYTES: u64 = 64;
+const MESSAGES: u64 = WAITING_PER_QUEUE as u64 + 2;
+const _: () = assert!(WRITE_MEMORY_WORDS as u64 * 4 <= MESSAGE_BYTES);
+const _: () = assert!(MESSAGES_AT + VIDEO_LANES as u64 * MESSAGES * MESSAGE_BYTES <= BLOCK_SIZE);
 
 struct Mem {
     va: u64,
@@ -51,7 +59,7 @@ struct Mem {
 }
 
 struct Queue {
-    ring: Ring,
+    work: Work,
     slot: u32,
     /// The highest fence value seen, while the client has not forged it.
     seen: Option<u64>,
@@ -81,6 +89,22 @@ struct Client {
     cut: bool,
 }
 
+impl Queue {
+    fn ring(&self) -> Option<&Ring> {
+        match &self.work {
+            Work::Graphics(ring) => Some(ring),
+            Work::Video(_) => None,
+        }
+    }
+
+    fn ring_mut(&mut self) -> Option<&mut Ring> {
+        match &mut self.work {
+            Work::Graphics(ring) => Some(ring),
+            Work::Video(_) => None,
+        }
+    }
+}
+
 impl Client {
     fn root(&self) -> u64 {
         self.space.root_pd_addr() & !0xfff
@@ -104,6 +128,8 @@ pub(super) struct World {
     /// Words submitted and not yet known to be written.
     pending: Vec<Pending>,
     free_slots: Vec<u32>,
+    free_lanes: Vec<u32>,
+    video_stood: u64,
     /// Free vram once bring-up is done, which the last close must restore.
     baseline: u64,
     /// An invariant a step saw broken as it happened.
@@ -115,6 +141,7 @@ pub(super) struct World {
     /// The card reported a fault, which a sound card does when a client
     /// touches what it does not hold.
     faulted: bool,
+    video_touched: bool,
     /// The queues run only when the gpu does, however much time passes.
     queues_held: bool,
     /// A queue hung, as one on a card whose queues are held does once time
@@ -152,10 +179,13 @@ impl World {
             written: BTreeMap::new(),
             pending: Vec::new(),
             free_slots: (0..MAX_GFX_QUEUE_SLOTS).collect(),
+            free_lanes: (MAX_GFX_QUEUE_SLOTS..).take(VIDEO_LANES as usize).collect(),
+            video_stood: 0,
             baseline,
             broken: None,
             dead: false,
             faulted: false,
+            video_touched: false,
             queues_held: false,
             hung: false,
             gone: false,
@@ -270,11 +300,15 @@ impl World {
                     self.share(c, pick("mem", mems), to, step);
                 }
             }
-            17..=19 if queues < 2 && !self.free_slots.is_empty() => {
-                let slot = self
-                    .free_slots
-                    .swap_remove(pick("slot", self.free_slots.len()));
-                self.queue(c, step, slot);
+            17..=19 if queues < 2 => {
+                let free = match pick("engine", 3) {
+                    0 => &mut self.free_lanes,
+                    _ => &mut self.free_slots,
+                };
+                if !free.is_empty() {
+                    let slot = free.swap_remove(pick("slot", free.len()));
+                    self.queue(c, step, slot);
+                }
             }
             20 if queues > 0 => self.unqueue(c, step, pick("queue", queues)),
             21..=27 if queues > 0 && mems > 0 => {
@@ -307,7 +341,7 @@ impl World {
             31 => self.interrupt(step),
             32 => self.time(step, 1 + pick("ms", 2 * HANG_MS as usize) as u32),
             33.. => {
-                self.dev.platform().run_gpu();
+                self.run_all(step);
                 self.log += &format!("{step}: the gpu runs\n");
             }
             _ => {}
@@ -408,7 +442,7 @@ impl World {
         // `vkFreeMemory` requires. Work left stalled on a mapping would run
         // again on whatever the address maps next, past what a book here
         // could follow.
-        self.dev.platform().run_gpu();
+        self.run_all(step);
         self.settle();
         // The client reads back what its work wrote before it lets go.
         let blocks = &self.clients[c].as_ref().expect("live").mems[m].blocks;
@@ -480,12 +514,24 @@ impl World {
 
     fn queue(&mut self, c: usize, step: u64, slot: u32) {
         let client = self.clients[c].as_mut().expect("live");
-        match self.dev.create_gfx_queue(&mut client.space, slot) {
-            Ok(queue) => {
-                // The core maps the queue's own block where it chooses.
-                client.stale.remove(&(queue.ring_va() & !(BLOCK_SIZE - 1)));
+        let video = slot >= MAX_GFX_QUEUE_SLOTS;
+        let made = if video {
+            self.dev
+                .create_video_queue(&mut client.space)
+                .map(Work::Video)
+        } else {
+            (self.dev.create_gfx_queue(&mut client.space, slot))
+                .map(|queue| Work::Graphics(Ring::new(queue)))
+        };
+        match made {
+            Ok(work) => {
+                if let Work::Graphics(ring) = &work {
+                    client
+                        .stale
+                        .remove(&(ring.queue().ring_va() & !(BLOCK_SIZE - 1)));
+                }
                 client.queues.push(Queue {
-                    ring: Ring::new(queue),
+                    work,
                     slot,
                     seen: Some(0),
                     standing: (0, 0),
@@ -497,10 +543,17 @@ impl World {
                 self.dead |= client.cut;
                 // A cut client's queue may be the card's still, slot and all.
                 if !client.cut {
-                    self.free_slots.push(slot);
+                    self.give_back(slot);
                 }
                 self.log += &format!("{step}: queue {c} refused: {:?}\n", e.kind);
             }
+        }
+    }
+
+    fn give_back(&mut self, slot: u32) {
+        match slot >= MAX_GFX_QUEUE_SLOTS {
+            true => self.free_lanes.push(slot),
+            false => self.free_slots.push(slot),
         }
     }
 
@@ -508,11 +561,14 @@ impl World {
         self.settle();
         let client = self.clients[c].as_mut().expect("live");
         let queue = client.queues.swap_remove(q);
-        let at = queue.ring.queue().ring_va() & !(BLOCK_SIZE - 1);
-        let (slot, ring) = (queue.slot, queue.ring);
-        let result = self
-            .dev
-            .destroy_gfx_queue(ring.into_queue(), &mut client.space);
+        let at = queue
+            .ring()
+            .map(|ring| ring.queue().ring_va() & !(BLOCK_SIZE - 1));
+        let slot = queue.slot;
+        if queue.ring().is_none() {
+            self.video_stood = 0;
+        }
+        let result = self.dev.destroy_work(queue.work, &mut client.space);
         // What the gpu ran of the queue before it went, no fence says now,
         // and the slot may be another queue's next.
         let written = &mut self.written;
@@ -530,16 +586,15 @@ impl World {
             self.log += &format!("{step}: unqueue {c} slot {slot}: {:?}\n", e.kind);
             return;
         }
-        self.free_slots.push(slot);
+        self.give_back(slot);
         let client = self.clients[c].as_mut().expect("live");
-        client.stale.insert(at);
+        client.stale.extend(at);
         self.log += &format!("{step}: unqueue {c} slot {slot}\n");
     }
 
     fn empty(&mut self, c: usize, step: u64, q: usize) {
         let client = self.clients[c].as_mut().expect("live");
-        let ring = &mut client.queues[q].ring;
-        let result = self.dev.submit(ring, &[]);
+        let result = (self.dev).submit_work(&client.space, &mut client.queues[q].work, &[]);
         self.log += &format!(
             "{step}: submit {c} nothing: {:?}\n",
             result.map_err(|e| e.kind)
@@ -559,24 +614,37 @@ impl World {
         buffers: usize,
     ) -> Result<u64, ErrorKind> {
         let client = self.clients[c].as_mut().expect("live");
-        let queue = &client.queues[q];
-        let ib =
-            IB_AT + (u64::from(queue.slot) * IBS + queue.ring.submitted() / 2 % IBS) * IB_BYTES;
+        let queue = &mut client.queues[q];
+        let (slot, submitted) = (u64::from(queue.slot), queue.work.submitted());
+        let mut buffer = [0u32; MESSAGE_BYTES as usize / 4];
+        let (ib, dwords) = match &queue.work {
+            Work::Graphics(_) => {
+                let mut ib = Pm4Builder::new(&mut buffer[..IB_BYTES as usize / 4]);
+                ib.write_data(to, words, false).map_err(|e| e.kind)?;
+                let n = ib.dwords().len();
+                let at = IB_AT + (slot * IBS + submitted / 2 % IBS) * IB_BYTES;
+                (at, &buffer[..n])
+            }
+            Work::Video(_) => {
+                let lane = slot - u64::from(MAX_GFX_QUEUE_SLOTS);
+                let message = write_memory(to, words[0]);
+                buffer[..message.len()].copy_from_slice(&message);
+                let at = MESSAGES_AT + (lane * MESSAGES + submitted % MESSAGES) * MESSAGE_BYTES;
+                (at, &buffer[..message.len()])
+            }
+        };
         let (ib_va, ib_at) = (client.mems[m].va + ib, client.mems[m].blocks[0] + ib);
-        let mut buffer = [0u32; IB_BYTES as usize / 4];
-        let mut ib = Pm4Builder::new(&mut buffer);
-        ib.write_data(to, words, false).map_err(|e| e.kind)?;
         let p = self.dev.platform();
-        p.aside(|| p.vram_write_dwords(vram_at(ib_at), ib.dwords()));
+        p.aside(|| p.vram_write_dwords(vram_at(ib_at), dwords));
         let ibs = vec![
             IndirectBuffer {
                 va: ib_va,
-                dwords: ib.dwords().len() as u32,
+                dwords: dwords.len() as u32,
             };
             buffers
         ];
         (self.dev)
-            .submit(&mut client.queues[q].ring, &ibs)
+            .submit_work(&client.space, &mut queue.work, &ibs)
             .map_err(|e| e.kind)
     }
 
@@ -608,10 +676,10 @@ impl World {
     /// A hostile submission: the client's own indirect buffer overwrites its
     /// queue's fence word. From here that queue's fence says nothing.
     fn forge(&mut self, c: usize, step: u64, q: usize, m: usize) {
-        let fence = self.clients[c].as_ref().expect("live").queues[q]
-            .ring
-            .queue()
-            .fence_va();
+        let queue = &self.clients[c].as_ref().expect("live").queues[q];
+        let Some(fence) = queue.ring().map(|ring| ring.queue().fence_va()) else {
+            return self.empty(c, step, q);
+        };
         let result = self.submit(c, q, m, fence, &[u32::MAX, u32::MAX], 1);
         self.clients[c].as_mut().expect("live").queues[q].seen = None;
         self.log += &format!("{step}: forge {c} fence: {result:?}\n");
@@ -679,15 +747,24 @@ impl World {
         if !self.queues_held {
             self.dev.platform().run_gpu();
         }
+        for _ in 0..VIDEO_LANES * MESSAGES as u32 {
+            self.pump(step);
+        }
         self.log += &format!("{step}: {ms} ms pass\n");
-        for (c, client) in self.clients.iter_mut().enumerate() {
-            let Some(client) = client.as_mut().filter(|client| !client.cut) else {
-                continue;
-            };
-            for queue in &mut client.queues {
+        let (mut video_moved, mut video_outstanding) = (false, false);
+        for c in 0..MAX_CLIENTS {
+            let live = self.clients[c].as_ref().filter(|client| !client.cut);
+            for q in 0..live.map_or(0, |client| client.queues.len()) {
+                let queue = &mut self.clients[c].as_mut().expect("live").queues[q];
                 let p = self.dev.platform();
-                let done = p.aside(|| queue.ring.completed(p));
-                let outstanding = done < queue.ring.submitted();
+                let done = p.aside(|| queue.work.completed(p));
+                let outstanding = done < queue.work.submitted();
+                if queue.ring().is_none() {
+                    video_moved |= done != queue.standing.0;
+                    video_outstanding |= outstanding;
+                    queue.standing = (done, 0);
+                    continue;
+                }
                 queue.standing = match queue.standing {
                     (at, stood) if outstanding && at == done => (at, stood + u64::from(ms)),
                     _ if outstanding => (done, ms.into()),
@@ -695,37 +772,74 @@ impl World {
                 };
                 let honest = queue.seen.is_some();
                 let stood = queue.standing.1;
-                let watched = self.dev.watch(&mut queue.ring, ms);
-                if self.dev.platform().gone() {
+                let what = format!("client {c}'s queue on slot {}", queue.slot);
+                let watched = self.dev.watch(queue.ring_mut().expect("graphics"), ms);
+                if self.judge(step, honest, stood, &what, watched) {
                     return;
                 }
-                match watched {
-                    Err(e) if e.kind == ErrorKind::QueueTimeout => {
-                        if honest && stood < HANG_MS.into() {
-                            self.broken.get_or_insert(format!(
-                                "client {c}'s queue on slot {} was judged hung after {stood} ms",
-                                queue.slot
-                            ));
-                        }
-                        (self.dead, self.hung) = (true, true);
-                        self.log +=
-                            &format!("{step}: client {c}'s queue on slot {} hung\n", queue.slot);
-                        return;
-                    }
-                    Err(e) => {
-                        self.broken
-                            .get_or_insert(format!("watching client {c}'s queue: {e}"));
-                        return;
-                    }
-                    Ok(_) if honest && stood >= u64::from(3 * HANG_MS) => {
-                        self.broken.get_or_insert(format!(
-                            "client {c}'s queue on slot {} stood {stood} ms with work outstanding",
-                            queue.slot
-                        ));
-                    }
-                    Ok(_) => {}
-                }
             }
+        }
+        if self.free_lanes.len() < VIDEO_LANES as usize {
+            self.video_stood = match (video_outstanding, video_moved) {
+                (true, false) => self.video_stood + u64::from(ms),
+                (true, true) => ms.into(),
+                (false, _) => 0,
+            };
+            let watched = self.dev.watch_video(ms);
+            let stood = self.video_stood;
+            self.judge(step, true, stood, "the video ring", watched);
+        }
+    }
+
+    fn judge(
+        &mut self,
+        step: u64,
+        honest: bool,
+        stood: u64,
+        what: &str,
+        watched: Result<bool, Error>,
+    ) -> bool {
+        if self.dev.platform().gone() {
+            return true;
+        }
+        match watched {
+            Err(e) if e.kind == ErrorKind::QueueTimeout => {
+                if honest && stood < HANG_MS.into() {
+                    self.broken
+                        .get_or_insert(format!("{what} was judged hung after {stood} ms"));
+                }
+                (self.dead, self.hung) = (true, true);
+                self.log += &format!("{step}: {what} hung\n");
+                true
+            }
+            Err(e) => {
+                self.broken.get_or_insert(format!("watching {what}: {e}"));
+                true
+            }
+            Ok(_) if honest && stood >= u64::from(3 * HANG_MS) => {
+                self.broken
+                    .get_or_insert(format!("{what} stood {stood} ms with work outstanding"));
+                false
+            }
+            Ok(_) => false,
+        }
+    }
+
+    fn run_all(&mut self, step: u64) {
+        self.dev.platform().run_gpu();
+        for _ in 0..VIDEO_LANES * MESSAGES as u32 {
+            self.pump(step);
+            self.dev.platform().run_gpu();
+        }
+        if self.dev.platform().gone() && !self.gone {
+            self.card_went(step);
+        }
+    }
+
+    fn pump(&mut self, step: u64) {
+        if let Err(e) = self.dev.pump_video() {
+            self.dead |= self.dev.ended();
+            self.log += &format!("{step}: video pumped: {:?}\n", e.kind);
         }
     }
 
@@ -755,10 +869,11 @@ impl World {
             .get(pick % (stale.len() + 1))
             .copied()
             .unwrap_or(1 << 46);
-        let pasid = client.space.pasid;
+        let (pasid, video) = (client.space.pasid, client.queues[q].ring().is_none());
         let result = self.submit(c, q, m, va, &[0x0bad_0bad], 1);
         if result.is_ok() {
             self.touches.push((pasid, va));
+            self.video_touched |= video;
         }
         self.log += &format!("{step}: touch {c} {va:x}: {result:?}\n");
     }
@@ -834,9 +949,12 @@ impl World {
             }
             let cut = client.cut;
             for queue in client.queues.iter_mut().filter(|_| !cut) {
-                let ring = queue.ring.queue();
                 // A ring and its write pointer are the gpu's to read, never to write.
-                for (name, va) in [("ring", ring.ring_va()), ("write pointer", ring.wptr_va())] {
+                let read = queue
+                    .ring()
+                    .map(Ring::queue)
+                    .map(|ring| [("ring", ring.ring_va()), ("write pointer", ring.wptr_va())]);
+                for (name, va) in read.into_iter().flatten() {
                     if p.gpu_sees(root, va, false).is_none() || p.gpu_sees(root, va, true).is_some()
                     {
                         return Err(format!(
@@ -846,11 +964,11 @@ impl World {
                 }
                 // A well-behaved client's fence never goes back and never passes what was submitted.
                 if let Some(seen) = queue.seen {
-                    let now = queue.ring.completed(p);
-                    if now < seen || now > queue.ring.submitted() {
+                    let now = queue.work.completed(p);
+                    if now < seen || now > queue.work.submitted() {
                         return Err(format!(
                             "client {c}'s fence went from {seen} to {now} with {} submitted",
-                            queue.ring.submitted()
+                            queue.work.submitted()
                         ));
                     }
                     queue.seen = Some(now);
@@ -871,6 +989,9 @@ impl World {
                 "entries wait in the interrupt ring after {}, and no interrupt will say so",
                 self.heard
             ));
+        }
+        if let Some(why) = p.take_refused() {
+            return Err(format!("the card refused what it was handed: {why}"));
         }
         // What the card reads of vram has been flushed to it.
         if let Some(at) = p.read_early() {
@@ -900,8 +1021,8 @@ impl World {
             let held = client.mems.iter().any(|mem| {
                 (mem.blocks.iter().enumerate())
                     .any(|(i, &block)| within(mem.va + i as u64 * BLOCK_SIZE, block))
-            }) || client.queues.iter().any(|queue| {
-                let queue = queue.ring.queue();
+            }) || client.queues.iter().filter_map(Queue::ring).any(|ring| {
+                let queue = ring.queue();
                 within(block_of(queue.ring_va()), queue.mem_block.offset())
             });
             if !held && !client.cut {
@@ -958,7 +1079,7 @@ impl World {
             .filter(|queue| queue.seen.is_some());
         let fences: BTreeMap<u32, u64> = p.aside(|| {
             honest
-                .map(|queue| (queue.slot, queue.ring.completed(p)))
+                .map(|queue| (queue.slot, queue.work.completed(p)))
                 .collect()
         });
         for pending in core::mem::take(&mut self.pending) {
@@ -978,19 +1099,29 @@ impl World {
         // Work submitted is done once the gpu has run, unless no fence speaks
         // for it.
         if !self.dead {
-            self.dev.platform().run_gpu();
+            self.noting(steps, |world| world.run_all(steps));
+        }
+        for _ in 0..2 {
+            if !self.dead {
+                self.noting(steps, |world| world.time(steps, HANG_MS));
+            }
+        }
+        if !self.dead {
             let p = self.dev.platform();
             for (c, client) in self.clients.iter().enumerate() {
                 let Some(client) = client.as_ref().filter(|client| !client.cut) else {
                     continue;
                 };
-                for queue in client.queues.iter().filter(|queue| queue.seen.is_some()) {
-                    let done = p.aside(|| queue.ring.completed(p));
-                    if done != queue.ring.submitted() {
+                let speaks = |queue: &&Queue| {
+                    queue.seen.is_some() && !(self.video_touched && queue.ring().is_none())
+                };
+                for queue in client.queues.iter().filter(speaks) {
+                    let done = p.aside(|| queue.work.completed(p));
+                    if done != queue.work.submitted() {
                         return Err(format!(
                             "client {c}'s queue on slot {} finished {done} of {} once the gpu ran",
                             queue.slot,
-                            queue.ring.submitted()
+                            queue.work.submitted()
                         ));
                     }
                 }
@@ -1100,7 +1231,7 @@ pub(super) fn over_seeds(default: u64, each: impl Fn(u64, bool) -> Result<(), St
 /// Run one seed's program on a sound card, shut the card down, and return the log.
 fn run(seed: u64) -> Result<String, String> {
     let world = run_until_closed(seed, None)?;
-    if world.dead && !world.faulted && !world.hung {
+    if world.dead && !world.faulted && !world.hung && !world.video_touched {
         return Err(format!(
             "a sound card's scheduler stopped answering\n{}",
             world.log
@@ -1139,6 +1270,17 @@ fn small_world() -> World {
     world.queue(0, 2, 5);
     world.write(0, 3, 0, 0, 0x0000_0003_1234_5678, 1);
     world.dev.platform().run_gpu();
+    world.check().expect("a sound world");
+    world
+}
+
+fn video_world() -> World {
+    let mut world = World::new(0, None);
+    world.open(0);
+    world.alloc(0, 1, 2, false);
+    world.queue(0, 2, MAX_GFX_QUEUE_SLOTS);
+    world.write(0, 3, 0, 0, 0x0000_0003_1234_5678, 1);
+    world.run_all(4);
     world.check().expect("a sound world");
     world
 }
@@ -1192,7 +1334,10 @@ fn each_invariant_refuses_what_it_forbids() {
     // Work rung in before it was flushed: a word written into the ring
     // past the last submission, and the doorbell told it is there.
     let mut world = small_world();
-    let queue = world.clients[0].as_ref().unwrap().queues[0].ring.queue();
+    let queue = world.clients[0].as_ref().unwrap().queues[0]
+        .ring()
+        .unwrap()
+        .queue();
     let (next, doorbell) = (32, (AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START + 5) << 1);
     let p = world.dev.platform();
     let nop = (PACKET_TYPE3 << 30) | (14 << 16) | (PACKET3_NOP << 8);
@@ -1203,7 +1348,10 @@ fn each_invariant_refuses_what_it_forbids() {
 
     // A packet in a ring that the core would not have written.
     let mut world = small_world();
-    let queue = world.clients[0].as_ref().unwrap().queues[0].ring.queue();
+    let queue = world.clients[0].as_ref().unwrap().queues[0]
+        .ring()
+        .unwrap()
+        .queue();
     let (next, doorbell) = (32, (AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START + 5) << 1);
     let p = world.dev.platform();
     p.vram_write32(queue.ring_dword(next), 0x1234_5678);
@@ -1234,6 +1382,25 @@ fn each_invariant_refuses_what_it_forbids() {
         .free_blocks(&[VramBlock((block / BLOCK_SIZE) as u32)]);
     broken(&mut world, "is free, and Process");
 
+    let mut world = video_world();
+    let block = world.clients[0].as_ref().unwrap().mems[0].blocks[1];
+    world
+        .dev
+        .free_blocks(&[VramBlock((block / BLOCK_SIZE) as u32)]);
+    broken(&mut world, "is free, and Video");
+
+    let mut world = video_world();
+    let client = world.clients[0].as_mut().unwrap();
+    let nothing = IndirectBuffer {
+        va: client.mems[0].va + BLOCK_SIZE,
+        dwords: 9,
+    };
+    (world.dev)
+        .submit_work(&client.space, &mut client.queues[0].work, &[nothing])
+        .unwrap();
+    world.run_all(6);
+    broken(&mut world, "the card refused what it was handed");
+
     // A block handed to two mappings the host counted as one.
     let mut world = small_world();
     let block = world.clients[0].as_ref().unwrap().mems[0].blocks[0];
@@ -1250,7 +1417,7 @@ fn each_invariant_refuses_what_it_forbids() {
     // lost one would leave it.
     let mut world = small_world();
     world.write(0, 4, 0, 0, 0x0000_0009_0bad_f00d, 1);
-    let ring = &world.clients[0].as_ref().unwrap().queues[0].ring;
+    let ring = world.clients[0].as_ref().unwrap().queues[0].ring().unwrap();
     let (fence, submitted) = (ring.queue().fence_vram(), ring.submitted());
     world.dev.platform().vram_write64(fence, submitted);
     broken(&mut world, "was written");
@@ -1314,8 +1481,7 @@ fn each_invariant_refuses_what_it_forbids() {
     // A fence past what was submitted, and one that went back.
     let mut world = small_world();
     let fence = world.clients[0].as_ref().unwrap().queues[0]
-        .ring
-        .queue()
+        .work
         .fence_vram();
     world.dev.platform().vram_write64(fence, 9);
     broken(&mut world, "fence went from");
@@ -1325,7 +1491,9 @@ fn each_invariant_refuses_what_it_forbids() {
     // A queue judged hung sooner than its work had stood, as a core that
     // counted time it was not told of would judge it.
     let mut world = held_world();
-    let ring = &mut world.clients[0].as_mut().unwrap().queues[0].ring;
+    let ring = world.clients[0].as_mut().unwrap().queues[0]
+        .ring_mut()
+        .unwrap();
     world.dev.watch(ring, 1).unwrap();
     world.dev.watch(ring, HANG_MS - 1).unwrap();
     world.time(5, 1);
@@ -1336,7 +1504,9 @@ fn each_invariant_refuses_what_it_forbids() {
     let mut world = held_world();
     for step in 5..8 {
         world.time(step, 2 * HANG_MS);
-        let ring = &mut world.clients[0].as_mut().unwrap().queues[0].ring;
+        let ring = world.clients[0].as_mut().unwrap().queues[0]
+            .ring_mut()
+            .unwrap();
         let (fence, p) = (ring.queue().fence_vram(), world.dev.platform());
         let done = p.vram_read64(fence);
         p.vram_write64(fence, done + 1);
