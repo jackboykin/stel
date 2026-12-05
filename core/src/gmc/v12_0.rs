@@ -606,16 +606,23 @@ fn flush_hub_tlb<P: Platform>(
     range: Option<(RegAt, RegAt)>,
     vmid_mask: u16,
 ) -> Result<(), Error> {
+    // A gone card reads all ones, which no answer can be.
+    let held = |got: u32| got == mh::MMVM_INVALIDATE_ENG0_SEM_SEMAPHORE.mask();
+    let fields = mh::MMVM_INVALIDATE_ENG0_ACK_PER_VMID_INVALIDATE_ACK.mask()
+        | mh::MMVM_INVALIDATE_ENG0_ACK_SEMAPHORE.mask();
+    let want = vmid_mask as u32;
+    let acked = |got: u32| got & !fields == 0 && got & want == want;
+
     if let Some(sem_reg) = sem {
         let mut got = 0;
         for _ in 0..10_000 {
             got = rreg32(p, sem_reg);
-            if got & 1 != 0 {
+            if held(got) {
                 break;
             }
             p.delay_us(1);
         }
-        if got & 1 == 0 {
+        if !held(got) {
             return Err(ErrorKind::GmcTimeout.at("tlb invalidate semaphore", sem_reg, got));
         }
     }
@@ -644,11 +651,10 @@ fn flush_hub_tlb<P: Platform>(
     );
     wreg32(p, req, req_val);
 
-    let want = vmid_mask as u32;
     let mut got = 0;
     for _ in 0..10_000 {
         got = rreg32(p, ack);
-        if got & want == want {
+        if acked(got) {
             break;
         }
         p.delay_us(1);
@@ -657,7 +663,7 @@ fn flush_hub_tlb<P: Platform>(
         wreg32(p, sem_reg, 0);
     }
 
-    if got & want != want {
+    if !acked(got) {
         return Err(ErrorKind::GmcTimeout
             .at("tlb invalidate ack", ack, got)
             .want(want));
