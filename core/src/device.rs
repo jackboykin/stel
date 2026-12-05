@@ -565,25 +565,41 @@ impl<P: Platform> Device<P> {
         });
         self.platform.dma_free(staging);
         loaded?;
-        self.vcn = Some(Vcn::start(
+        let block = self.vram.alloc_block()?;
+        let gb_addr_config = self.props.gc.gb_addr_config;
+        match Vcn::start(
             &self.platform,
             ips,
             &self.gmc,
             psp,
             smu,
-            &mut self.vram,
-            self.props.gc.gb_addr_config,
-        )?);
+            block,
+            gb_addr_config,
+        ) {
+            Ok(vcn) => self.vcn = Some(vcn),
+            Err(e) => return self.power_down_video(block).and(Err(e)),
+        }
         Ok(())
     }
 
     fn stop_video(&mut self) -> Result<(), Error> {
-        let (Some(vcn), Some(smu)) = (self.vcn.take(), self.smu.as_mut()) else {
-            return Ok(());
-        };
-        Vcn::stop(&self.platform, &self.props.ips, smu)?;
-        self.vram.free_block(vcn.block());
-        Ok(())
+        match self.vcn.take() {
+            Some(vcn) => self.power_down_video(vcn.block()),
+            None => Ok(()),
+        }
+    }
+
+    /// On failure the block is kept: the video block may still write to it
+    /// until the reset frees it.
+    fn power_down_video(&mut self, block: VramBlock) -> Result<(), Error> {
+        let smu = (self.smu.as_mut()).ok_or(ErrorKind::InvalidArgument.at("smu live", 0u8, 0u8));
+        match smu.and_then(|smu| Vcn::stop(&self.platform, &self.props.ips, smu)) {
+            Ok(()) => {
+                self.vram.free_block(block);
+                Ok(())
+            }
+            Err(e) => Err(self.end(e)),
+        }
     }
 
     pub fn create_video_queue(&mut self, space: &mut AddressSpace) -> Result<VideoQueue, Error> {

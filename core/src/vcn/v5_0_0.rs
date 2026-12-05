@@ -2,7 +2,7 @@ use super::super::discovery_defs::UVD_HWID;
 use super::super::error::{Error, ErrorKind};
 use super::super::gmc::v12_0::{GmcConfig, mmhub_bit, point_mmhub_context};
 use super::super::list::List;
-use super::super::mem::{BlockAllocator, PAGE_SIZE, VramBlock};
+use super::super::mem::{PAGE_SIZE, VramBlock};
 use super::super::mes::v12_0::MES_VMIDS;
 use super::super::nbif::v6_3_1::{VCN_DOORBELLS, flush_hdp, route_vcn_doorbells};
 use super::super::platform::{Platform, field_set, ring_doorbell32, rreg32, wreg32};
@@ -175,10 +175,9 @@ impl Vcn {
         gmc: &GmcConfig,
         psp: &mut PspContext,
         smu: &mut SmuState,
-        vram: &mut BlockAllocator,
+        block: VramBlock,
         gb_addr_config: u32,
     ) -> Result<Self, Error> {
-        let block = vram.alloc_block()?;
         p.vram_zero(block.at(0), (RING_AT + PAGE_SIZE) as usize);
         p.vram_write32(
             block.at(SHARED_AT + FW_SHARED_PRESENT_FLAG_0),
@@ -186,12 +185,7 @@ impl Vcn {
         );
         p.vram_write_bytes(block.at(SHARED_AT + FW_SHARED_SQ_IS_ENABLED), &[1]);
         smu.send_msg(p, ips, PPSMC_MSG_POWERUPVCN, Some(0))?;
-        let started = Self::start_powered(p, ips, gmc, psp, block, gb_addr_config);
-        if started.is_err() {
-            Self::stop(p, ips, smu).ok();
-            vram.free_block(block);
-        }
-        started
+        Self::start_powered(p, ips, gmc, psp, block, gb_addr_config)
     }
 
     pub(crate) const fn block(&self) -> VramBlock {
