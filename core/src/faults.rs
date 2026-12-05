@@ -12,10 +12,12 @@ use std::vec::Vec;
 
 use super::device::Device;
 use super::error::ErrorKind;
-use super::iface::{Engine, Interface, Local};
+use super::iface::{Blocks, Engine, Interface, Local, MemType};
+use super::mem::BLOCK_SIZE;
 use super::mock::{MockPlatform, What, Which};
 use super::pm4::HANG_MS;
 use super::schedule;
+use super::tests::{video_write, video_written};
 
 /// Failures bring-up goes on past, and why that is right.
 const TOLERATED: &[(What, &str)] = &[(
@@ -82,11 +84,6 @@ fn bring_up_and_shutdown_end_at_each_failure() {
 /// call and register, and why that is right.
 const VIDEO_UNNOTICED: &[(&str, &str)] = &[
     (
-        "vram_zero",
-        "the psp's command buffer held a command of the same kind, and every \
-         field of the new one is written after",
-    ),
-    (
         "mmio_write32 16292",
         "the smu's argument register already read 0",
     ),
@@ -96,27 +93,32 @@ const VIDEO_UNNOTICED: &[(&str, &str)] = &[
     ),
 ];
 
-/// The video block started by a queue and stopped with it, twice, with
-/// empty jobs between: each thing that can fail fails each way it can and
-/// ends the work in an error, and each kind of write never made is noticed
-/// or one of `VIDEO_UNNOTICED`.
 #[test]
 fn the_video_block_ends_at_each_failure() {
     let work = |card: &mut Local<MockPlatform>| {
+        let mem = card.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)?;
         for jobs in [2, 1] {
             let queue = card.create_queue(Engine::Video)?;
             card.device().platform().run_gpu();
-            for _ in 0..jobs {
-                let job = card.submit(&queue, &[])?;
+            for n in 0..jobs {
+                let value = jobs * 10 + n;
+                let ib = video_write(&mem, value);
+                let job = card.submit(&queue, &[ib])?;
                 // A hang is told, not waited for.
                 if !card.wait(&queue, job, 1_000_000)? {
                     card.device().watch_video(HANG_MS)?;
                     return Err(ErrorKind::QueueTimeout.at("video job", job, queue.completed()));
                 }
+                let written = video_written(&mem);
+                if written != value {
+                    return Err(ErrorKind::Lost
+                        .at("a video job's write", 0u8, written)
+                        .want(value));
+                }
             }
             card.destroy_queue(queue)?;
         }
-        Ok(())
+        card.free(mem)
     };
     let clean = MockPlatform::new(false, false);
     let mut card = Local::open(clean.clone()).expect("bring-up");

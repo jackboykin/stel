@@ -4,13 +4,16 @@
 //! block is off. Its ring's pointers have no low four bits.
 
 use std::collections::BTreeMap;
+use std::vec::Vec;
 
 use super::super::gmc::mmhub_v4_1_0_regs as mh;
 use super::super::ih::v7_0_regs::{SOC21_IH_CLIENTID_VCN, VCN_5_0__SRCID__UVD_ENC_GENERAL_PURPOSE};
 use super::super::nbif::v6_3_1_regs as nbif;
 use super::super::platform::field_get;
 use super::super::psp::gfx_if_defs::{GFX_FW_TYPE_VCN, GFX_FW_TYPE_VCN0_RAM};
-use super::super::vcn::v5_0_0_regs as vcn;
+use super::super::vcn::messages::{BODY_AT, ENGINE_BYTES};
+use super::super::vcn::{messages_defs as msg, v5_0_0_regs as vcn};
+use super::super::vm_defs::{AMDGPU_PTE_READABLE, AMDGPU_PTE_WRITEABLE};
 use super::{BASE_MMHUB, BASE_NBIF, BASE_VCN, MOCK_MC_BASE, OracleState, What, firmware};
 
 const OFF: u32 = 0xdead_beef;
@@ -280,10 +283,79 @@ impl OracleState {
                 }
             }
             vcn::VCN_ENC_CMD_REG_WRITE => return Err(Some("a video job wrote a register")),
-            vcn::VCN_ENC_CMD_IB => return Err(Some("video decode is not modelled")),
+            vcn::VCN_ENC_CMD_IB => {
+                let context = a;
+                let tables = self
+                    .context_tables(context)
+                    .ok_or(Some("a video job named no context"))?;
+                let [_, _, lo, hi, dwords] = command;
+                return self.vcn_message(tables, u64::from(lo) | u64::from(hi) << 32, dwords);
+            }
             _ => return Err(Some("a video command is not modelled")),
         }
         Ok(())
+    }
+
+    /// Where the hub's `context` finds its tables, if the hub has it.
+    fn context_tables(&self, context: u32) -> Option<u64> {
+        let lo = reg_addr!(BASE_MMHUB, mh::MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32);
+        let hi = reg_addr!(BASE_MMHUB, mh::MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32);
+        let at = |base: u32| self.reg(base + 2 * context);
+        (context < 16).then(|| u64::from(at(lo)) | u64::from(at(hi)) << 32)
+    }
+
+    fn vcn_message(
+        &mut self,
+        tables: u64,
+        va: u64,
+        dwords: u32,
+    ) -> Result<(), Option<&'static str>> {
+        let root = tables & !0xfff;
+        let through = |s: &Self, va: u64, need: u64| {
+            s.staging
+                .unobserved(|| s.translate_va(root, va, need))
+                .ok_or(None)
+        };
+        let mut words = Vec::new();
+        for i in 0..u64::from(dwords) {
+            let at = through(self, va + i * 4, AMDGPU_PTE_READABLE)?;
+            words.push(self.read_u32_vram(at));
+        }
+        let field = |at: usize, (offset, _): (usize, usize)| words.get((at + offset) / 4).copied();
+        if words.get(..2)
+            != Some(
+                &[
+                    msg::RADEON_VCN_ENGINE_INFO_SIZE,
+                    msg::RADEON_VCN_ENGINE_INFO,
+                ][..],
+            )
+            || words.get(3) != Some(&(dwords * 4))
+        {
+            return Err(Some("a video message is not framed"));
+        }
+        match (words[2], field(ENGINE_BYTES, msg::IB_PACKAGE_PACKAGE_TYPE)) {
+            (
+                msg::RADEON_VCN_ENGINE_TYPE_COMMON,
+                Some(msg::RADEON_VCN_IB_COMMON_OP_WRITEMEMORY),
+            ) => {
+                let (Some(lo), Some(hi), Some(data)) = (
+                    field(BODY_AT, msg::WRITE_MEMORY_DEST_ADDR_LO),
+                    field(BODY_AT, msg::WRITE_MEMORY_DEST_ADDR_HI),
+                    field(BODY_AT, msg::WRITE_MEMORY_DATA),
+                ) else {
+                    return Err(Some("a write to memory too short"));
+                };
+                let at = through(
+                    self,
+                    u64::from(lo) | u64::from(hi) << 32,
+                    AMDGPU_PTE_WRITEABLE,
+                )?;
+                self.write_u32_vram(at, data);
+                Ok(())
+            }
+            (msg::RADEON_VCN_ENGINE_TYPE_DECODE, _) => Err(Some("video decode is not modelled")),
+            _ => Err(Some("a video message is not modelled")),
+        }
     }
 
     pub(super) fn vcn_reset(&mut self) {

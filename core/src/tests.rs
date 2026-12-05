@@ -12,7 +12,7 @@ use super::edid::Mode;
 use super::error::{Error, ErrorKind};
 use super::fw_defs::KICKER_DEVICES;
 use super::gmc::v12_0::GmcConfig;
-use super::iface::{Blocks, Engine, IndirectBuffer, Interface, Local};
+use super::iface::{Blocks, Engine, IndirectBuffer, Interface, Local, Memory};
 use super::ih::v7_0::{IrqEvent, IrqHandler, PlatformIrqIo};
 use super::ih::v7_0_regs::SOC15_IH_CLIENTID_DCE;
 use super::mem::{BLOCK_SIZE, BlockAllocator, PAGES_PER_BLOCK, PageCarver, VramBlock};
@@ -41,6 +41,8 @@ use super::psp::gfx_if_defs::{
 };
 use super::smu::v14_0_2::DALSMC_MSG_SET_HARD_MIN_BY_FREQ;
 use super::smu::v14_0_2_defs::{PPCLK_DISPCLK, PPCLK_DPPCLK};
+use super::vcn::messages::{framed, write_memory};
+use super::vcn::messages_defs as msg;
 use super::vm::{AddressSpace, MemType, USER_VA_BASE};
 use super::vm_defs::{
     AMDGPU_PDE_PTE_GFX12, AMDGPU_PTE_EXECUTABLE, AMDGPU_PTE_READABLE, AMDGPU_PTE_VALID,
@@ -1141,16 +1143,45 @@ fn video_jobs_run_one_at_a_time_in_order() {
     }
     mock.assert_never_violated();
 
-    let work = [IndirectBuffer {
-        va: 0x10_0000,
-        dwords: 16,
-    }];
-    card.submit(&queues[0], &work).unwrap();
+    let mem = card.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc).unwrap();
+    let seq = card
+        .submit(&queues[0], &[video_write(&mem, 0x5eed)])
+        .unwrap();
+    assert!(card.wait(&queues[0], seq, 1_000_000_000).unwrap());
+    assert_eq!(video_written(&mem), 0x5eed);
+    let decode: [u32; 8] = framed(
+        msg::RADEON_VCN_ENGINE_TYPE_DECODE,
+        msg::RDECODE_IB_PARAM_DECODE_BUFFER,
+    );
+    card.submit(&queues[0], &[video_job(&mem, &decode)])
+        .unwrap();
     mock.run_gpu();
     assert_eq!(
         mock.take_refused().as_deref(),
         Some("video decode is not modelled")
     );
+}
+
+fn video_job(mem: &Memory, words: &[u32]) -> IndirectBuffer {
+    for (i, &w) in words.iter().enumerate() {
+        // SAFETY: `mem` is live and its cpu view spans its blocks.
+        unsafe { core::ptr::write_volatile(mem.cpu.cast::<u32>().add(i), w) };
+    }
+    IndirectBuffer {
+        va: mem.va,
+        dwords: words.len() as u32,
+    }
+}
+
+pub(crate) fn video_write(mem: &Memory, value: u32) -> IndirectBuffer {
+    video_job(mem, &write_memory(mem.va + VIDEO_WRITTEN, value))
+}
+
+const VIDEO_WRITTEN: u64 = 0x1000;
+
+pub(crate) fn video_written(mem: &Memory) -> u32 {
+    // SAFETY: `mem` is live and its cpu view spans its blocks.
+    unsafe { core::ptr::read_volatile(mem.cpu.add(VIDEO_WRITTEN as usize).cast::<u32>()) }
 }
 
 #[test]
