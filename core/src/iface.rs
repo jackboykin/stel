@@ -251,7 +251,7 @@ impl<P: Platform> Local<P> {
             .get_mut(queue.id as usize)
             .and_then(Option::as_mut)
             .ok_or(ErrorKind::InvalidArgument.at("queue id", 0u8, queue.id))?;
-        self.dev.submit_work(&self.space, work, ibs)
+        self.dev.submit_work(work, ibs)
     }
 
     pub fn read_ring(&self, queue: &Queue, dst: &mut [u8]) -> Result<(), Error> {

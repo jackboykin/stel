@@ -113,7 +113,9 @@ impl Client {
     fn walks(&self, by: Walker) -> bool {
         match by {
             Walker::Process(pasid) => pasid == self.space.pasid,
-            Walker::Video(context) => context == self.space.video_context(),
+            Walker::Video(context) => {
+                (self.space.video_context()).is_some_and(|held| held.number() == context)
+            }
         }
     }
 }
@@ -594,7 +596,7 @@ impl World {
 
     fn empty(&mut self, c: usize, step: u64, q: usize) {
         let client = self.clients[c].as_mut().expect("live");
-        let result = (self.dev).submit_work(&client.space, &mut client.queues[q].work, &[]);
+        let result = (self.dev).submit_work(&mut client.queues[q].work, &[]);
         self.log += &format!(
             "{step}: submit {c} nothing: {:?}\n",
             result.map_err(|e| e.kind)
@@ -644,7 +646,7 @@ impl World {
             buffers
         ];
         (self.dev)
-            .submit_work(&client.space, &mut queue.work, &ibs)
+            .submit_work(&mut queue.work, &ibs)
             .map_err(|e| e.kind)
     }
 
@@ -1396,7 +1398,7 @@ fn each_invariant_refuses_what_it_forbids() {
         dwords: 9,
     };
     (world.dev)
-        .submit_work(&client.space, &mut client.queues[0].work, &[nothing])
+        .submit_work(&mut client.queues[0].work, &[nothing])
         .unwrap();
     world.run_all(6);
     broken(&mut world, "the card refused what it was handed");

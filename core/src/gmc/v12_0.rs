@@ -1,3 +1,5 @@
+use core::num::NonZeroU16;
+
 use super::super::discovery_defs::{GC_HWID, MMHUB_HWID};
 use super::super::error::{Error, ErrorKind};
 use super::super::mem::Page;
@@ -555,29 +557,42 @@ pub(crate) fn flush_gfxhub_tlb<P: Platform>(
 pub(crate) fn point_mmhub_context<P: Platform>(
     p: &P,
     ips: &IpTable,
-    vmid: u32,
+    context: MmhubContext,
     base: u64,
 ) -> Result<(), Error> {
     let mm = |reg| ips.reg_offset(MMHUB_HWID, reg);
+    let pair = 2 * context.number();
     wreg32(
         p,
-        mm(mh::MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32)?.after(2 * vmid),
+        mm(mh::MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32)?.after(pair),
         base as u32,
     );
     wreg32(
         p,
-        mm(mh::MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32)?.after(2 * vmid),
+        mm(mh::MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32)?.after(pair),
         (base >> 32) as u32,
     );
-    flush_mmhub_tlb(p, ips, mmhub_bit(vmid))
+    flush_mmhub_tlb(p, ips, context.mask())
 }
 
-/// The bit that names MMHUB context `vmid` in a mask; a context past the
-/// hub's sixteen names none.
-pub(crate) const fn mmhub_bit(vmid: u32) -> u16 {
-    match 1u16.checked_shl(vmid) {
-        Some(bit) => bit,
-        None => 0,
+#[repr(transparent)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct MmhubContext(NonZeroU16);
+
+impl MmhubContext {
+    pub(crate) const fn lowest(mask: u16) -> Option<Self> {
+        match NonZeroU16::new(mask.isolate_lowest_one()) {
+            Some(bit) => Some(Self(bit)),
+            None => None,
+        }
+    }
+
+    pub(crate) const fn mask(self) -> u16 {
+        self.0.get()
+    }
+
+    pub(crate) const fn number(self) -> u32 {
+        self.0.trailing_zeros()
     }
 }
 

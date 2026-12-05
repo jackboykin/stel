@@ -1191,11 +1191,11 @@ fn video_jobs_wait_their_turn() {
     let mut space = dev.create_address_space().unwrap();
     let mut queues = [0; 2].map(|_| dev.create_video_queue(&mut space).unwrap());
     for (which, seq) in [(0, 1), (1, 1), (0, 2), (0, 3), (1, 2)] {
-        let submitted = dev.submit_video(&space, &mut queues[which], &[]);
+        let submitted = dev.submit_video(&mut queues[which], &[]);
         assert_eq!(submitted.unwrap(), seq);
     }
     let [mut a, mut b] = queues;
-    let full = dev.submit_video(&space, &mut a, &[]);
+    let full = dev.submit_video(&mut a, &[]);
     assert_eq!(full.map_err(|e| e.kind), Err(ErrorKind::QueueFull));
     assert_eq!(a.submitted(), 3);
 
@@ -1215,8 +1215,8 @@ fn video_jobs_wait_their_turn() {
         [(1, 0, 1), (1, 1, 1), (2, 1, 1), (3, 1, 1), (3, 2, 1)]
     );
 
-    assert_eq!(dev.submit_video(&space, &mut a, &[]).unwrap(), 4);
-    assert_eq!(dev.submit_video(&space, &mut b, &[]).unwrap(), 3);
+    assert_eq!(dev.submit_video(&mut a, &[]).unwrap(), 4);
+    assert_eq!(dev.submit_video(&mut b, &[]).unwrap(), 3);
     dev.destroy_video_queue(b, &mut space).unwrap();
     while dev.pump_video().unwrap() {
         p.run_gpu();

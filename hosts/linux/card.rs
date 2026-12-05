@@ -1132,12 +1132,12 @@ pub(crate) fn queue_try_submit(
     id: u32,
     ibs: &[IndirectBuffer],
 ) -> Result<SubmitTry, Error> {
-    card.with_open(o, |dev, _, _, OpenParts { space, queues, .. }| {
+    card.with_open(o, |dev, _, _, OpenParts { queues, .. }| {
         let lq = queues
             .get_mut(id as usize)
             .and_then(Option::as_mut)
             .ok_or(ErrorKind::InvalidArgument.at("queue id", 0u8, id))?;
-        match dev.submit_work(space, &mut lq.work, ibs) {
+        match dev.submit_work(&mut lq.work, ibs) {
             Ok(seq) => Ok(SubmitTry::Submitted(seq)),
             Err(err) if err.kind == ErrorKind::QueueFull => {
                 let done = lq.work.completed(dev.platform());

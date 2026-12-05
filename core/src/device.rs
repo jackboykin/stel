@@ -18,7 +18,7 @@ use super::fw::{
 };
 use super::fw_defs::KICKER_DEVICES;
 use super::gc::v12_0::{self as gc12, Rs64StartAddrs};
-use super::gmc::v12_0::{self as gmc12, GmcConfig};
+use super::gmc::v12_0::{self as gmc12, GmcConfig, MmhubContext};
 use super::ih::v7_0::{self as ih7, IrqHandler, PlatformIrqIo};
 use super::list::List;
 use super::mem::{BLOCK_SIZE, BlockAllocator, PAGE_SIZE, Page, PageCarver, VramAt, VramBlock};
@@ -73,6 +73,7 @@ enum BringUpStage {
 pub struct VideoQueue {
     pub block: VramBlock,
     seq: u64,
+    context: MmhubContext,
 }
 
 impl VideoQueue {
@@ -622,8 +623,9 @@ impl<P: Platform> Device<P> {
         }
         self.start_video()?;
         let held = match (space.video_context(), &mut self.vcn) {
-            (0, Some(vcn)) => vcn.hold(&self.platform, &self.props.ips, space.root_pd_addr()),
-            (context, _) => Ok(context),
+            (Some(context), _) => Ok(context),
+            (None, Some(vcn)) => vcn.hold(&self.platform, &self.props.ips, space.root_pd_addr()),
+            (None, None) => Err(ErrorKind::InvalidArgument.at("video block live", 0u8, 0u8)),
         };
         let context = match held {
             Ok(context) => context,
@@ -639,22 +641,20 @@ impl<P: Platform> Device<P> {
             .vram_zero(block.at(OFF_FENCE), PAGE_SIZE as usize);
         self.hdp.flush(&self.platform);
         space.note_video_queue_added(context);
-        Ok(VideoQueue { block, seq: 0 })
+        Ok(VideoQueue {
+            block,
+            seq: 0,
+            context,
+        })
     }
 
     pub fn submit_video(
         &mut self,
-        space: &AddressSpace,
         queue: &mut VideoQueue,
         ibs: &[IndirectBuffer],
     ) -> Result<u64, Error> {
         self.live()?;
-        let job = Job::new(
-            space.video_context(),
-            ibs,
-            queue.block,
-            queue.seq.wrapping_add(1),
-        )?;
+        let job = Job::new(queue.context, ibs, queue.block, queue.seq.wrapping_add(1))?;
         if self.vcn.is_none() {
             return Err(ErrorKind::InvalidArgument.at("video block live", 0u8, 0u8));
         }
@@ -664,15 +664,10 @@ impl<P: Platform> Device<P> {
         Ok(job.seq)
     }
 
-    pub fn submit_work(
-        &mut self,
-        space: &AddressSpace,
-        work: &mut Work,
-        ibs: &[IndirectBuffer],
-    ) -> Result<u64, Error> {
+    pub fn submit_work(&mut self, work: &mut Work, ibs: &[IndirectBuffer]) -> Result<u64, Error> {
         match work {
             Work::Graphics(ring) => self.submit(ring, ibs),
-            Work::Video(queue) => self.submit_video(space, queue, ibs),
+            Work::Video(queue) => self.submit_video(queue, ibs),
         }
     }
 
@@ -1019,11 +1014,9 @@ impl<P: Platform> Device<P> {
                 .as_mut()
                 .ok_or(ErrorKind::InvalidArgument.at("mes context live", 0u8, 0u8))?;
         mes.revoke(&self.platform, &self.gmc, space, va, count as usize)?;
-        // A video job of this space may have read the entries into the hub
-        // before they went.
-        if let context @ 1.. = space.video_context() {
+        if let Some(context) = space.video_context() {
             self.settle_video()?;
-            gmc12::flush_mmhub_tlb(&self.platform, &self.props.ips, gmc12::mmhub_bit(context))
+            gmc12::flush_mmhub_tlb(&self.platform, &self.props.ips, context.mask())
                 .map_err(|e| self.end(e))?;
         }
         Ok(())

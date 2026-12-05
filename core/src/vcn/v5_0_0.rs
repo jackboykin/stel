@@ -1,6 +1,6 @@
 use super::super::discovery_defs::UVD_HWID;
 use super::super::error::{Error, ErrorKind};
-use super::super::gmc::v12_0::{GmcConfig, mmhub_bit, point_mmhub_context};
+use super::super::gmc::v12_0::{GmcConfig, MmhubContext, point_mmhub_context};
 use super::super::list::List;
 use super::super::mem::{PAGE_SIZE, VramBlock};
 use super::super::mes::v12_0::MES_VMIDS;
@@ -73,7 +73,7 @@ pub(crate) struct Job {
 
 impl Job {
     pub(crate) fn new(
-        context: u32,
+        context: MmhubContext,
         ibs: &[IndirectBuffer],
         queue: VramBlock,
         seq: u64,
@@ -92,7 +92,7 @@ impl Job {
             ));
         }
         Ok(Self {
-            context,
+            context: context.number(),
             ibs: list,
             queue,
             seq,
@@ -304,22 +304,19 @@ impl Vcn {
         p: &P,
         ips: &IpTable,
         root: u64,
-    ) -> Result<u32, Error> {
-        if self.free == 0 {
-            return Err(ErrorKind::QueueFull
+    ) -> Result<MmhubContext, Error> {
+        let context = MmhubContext::lowest(self.free).ok_or(
+            ErrorKind::QueueFull
                 .at("video contexts on the card", 0u8, CONTEXTS.count_ones())
-                .want(CONTEXTS.count_ones()));
-        }
-        let context = self.free.trailing_zeros();
+                .want(CONTEXTS.count_ones()),
+        )?;
         point_mmhub_context(p, ips, context, root)?;
-        self.free &= !mmhub_bit(context);
+        self.free &= !context.mask();
         Ok(context)
     }
 
-    /// Give `context` back once no job of its space is waiting or on the
-    /// ring. It points where it did until it is held again.
-    pub(crate) const fn release(&mut self, context: u32) {
-        self.free |= mmhub_bit(context);
+    pub(crate) const fn release(&mut self, context: MmhubContext) {
+        self.free |= context.mask();
     }
 
     pub(crate) fn pump<P: Platform>(
