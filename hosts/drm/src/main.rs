@@ -1383,6 +1383,7 @@ fn stage_video() -> Result<(), String> {
         "a new open's job after the kill never finished",
     )?;
     println!("video: a process killed ({status}) with jobs on the ring; the next open's ran");
+    video_writes_own(&node)?;
 
     c.destroy_queue(qc).map_err(|e| format!("destroy c: {e}"))?;
     b.destroy_queue(qb).map_err(|e| format!("destroy b: {e}"))?;
@@ -1419,6 +1420,119 @@ fn stage_video() -> Result<(), String> {
     )?;
     e.destroy_queue(qe).map_err(|e| format!("destroy e: {e}"))?;
     println!("video: ALL CHECKS PASSED");
+    Ok(())
+}
+
+struct Writer {
+    card: DrmCard,
+    queue: Queue,
+    buf: Memory,
+    ib: Memory,
+}
+
+impl Writer {
+    fn open(node: &Path) -> Result<Self, String> {
+        let mut card = DrmCard::open_path(node).map_err(|e| format!("open: {e}"))?;
+        let queue = card
+            .create_queue(Engine::Video)
+            .map_err(|e| format!("queue: {e}"))?;
+        let buf = card
+            .alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)
+            .map_err(|e| format!("buf: {e}"))?;
+        let ib = card
+            .alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)
+            .map_err(|e| format!("ib: {e}"))?;
+        Ok(Self {
+            card,
+            queue,
+            buf,
+            ib,
+        })
+    }
+
+    fn queue(&mut self, slot: usize, va: u64, value: u32) -> Result<u64, String> {
+        let words = stel_core::vcn::messages::write_memory(va, value);
+        let at = slot * 64;
+        write_dwords(self.ib.cpu, at, &words);
+        let ib = IndirectBuffer {
+            va: self.ib.va + at as u64,
+            dwords: words.len() as u32,
+        };
+        self.card
+            .submit(&self.queue, &[ib])
+            .map_err(|e| format!("submit: {e}"))
+    }
+
+    fn close(mut self) -> Result<(), String> {
+        self.card.free(self.buf).map_err(|e| format!("free: {e}"))?;
+        self.card.free(self.ib).map_err(|e| format!("free: {e}"))?;
+        self.card
+            .destroy_queue(self.queue)
+            .map_err(|e| format!("destroy: {e}"))
+    }
+
+    fn wait(&mut self, seq: u64) -> Result<(), String> {
+        let done = self
+            .card
+            .wait_ioctl(&self.queue, seq, 2_000_000_000)
+            .map_err(|e| format!("wait: {e}"))?;
+        check(done, "write job never finished")
+    }
+}
+
+fn video_writes_own(node: &Path) -> Result<(), String> {
+    const JOBS: usize = 600;
+    let mut opens = [Writer::open(node)?, Writer::open(node)?];
+    check(
+        opens[0].buf.va == opens[1].buf.va && opens[0].ib.va == opens[1].ib.va,
+        "two fresh opens laid out apart",
+    )?;
+    let turn = |n: usize| usize::from(n.is_multiple_of(3));
+    let mut last = [0; 2];
+    for n in 0..JOBS {
+        let w = &mut opens[turn(n)];
+        last[turn(n)] = w.queue(n, w.buf.va + n as u64 * 4, n as u32 + 1)?;
+    }
+    for (w, seq) in opens.iter_mut().zip(last) {
+        w.wait(seq)?;
+    }
+    for (t, w) in opens.iter().enumerate() {
+        let words = read_dwords(w.buf.cpu, 0, JOBS);
+        for (n, &got) in words.iter().enumerate() {
+            let want = if turn(n) == t { n as u32 + 1 } else { 0 };
+            check(
+                got == want,
+                &format!("open {t}'s word {n} is {got:#x}, want {want:#x}"),
+            )?;
+        }
+    }
+    let w = &mut opens[0];
+    let va = w.buf.va;
+    let held = w
+        .card
+        .alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)
+        .map_err(|e| format!("alloc: {e}"))?;
+    let gone = std::mem::replace(&mut w.buf, held);
+    w.card.free(gone).map_err(|e| format!("free: {e}"))?;
+    let refill = w
+        .card
+        .alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)
+        .map_err(|e| format!("alloc: {e}"))?;
+    check(refill.va == va, "a freed address not mapped again")?;
+    let seq = w.queue(0, va, 0x5eed)?;
+    w.wait(seq)?;
+    let landed = read_dwords(refill.cpu, 0, 1)[0];
+    w.card.free(refill).map_err(|e| format!("free: {e}"))?;
+    check(
+        landed == 0x5eed,
+        "a job wrote through a freed buffer's translation",
+    )?;
+    for w in opens {
+        w.close()?;
+    }
+    println!(
+        "video: {JOBS} jobs of two opens laid out alike, back to back, wrote only their own memory; a remapped address its new buffer"
+    );
     Ok(())
 }
 
