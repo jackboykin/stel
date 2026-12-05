@@ -14,7 +14,9 @@ use super::super::psp::gfx_if_defs::{GFX_FW_TYPE_VCN, GFX_FW_TYPE_VCN0_RAM};
 use super::super::vcn::messages::{BODY_AT, ENGINE_BYTES};
 use super::super::vcn::{messages_defs as msg, v5_0_0_regs as vcn};
 use super::super::vm_defs::{AMDGPU_PTE_READABLE, AMDGPU_PTE_WRITEABLE};
-use super::{BASE_MMHUB, BASE_NBIF, BASE_VCN, MOCK_MC_BASE, OracleState, What, firmware};
+use super::{
+    BASE_MMHUB, BASE_NBIF, BASE_VCN, MOCK_FB_OFFSET, MOCK_MC_BASE, OracleState, What, firmware,
+};
 
 const OFF: u32 = 0xdead_beef;
 
@@ -61,12 +63,7 @@ pub(super) struct Vcn {
     rptr: u32,
     wptr: u32,
     hung: bool,
-    /// The host holds the hub's semaphore, which keeps the hub awake.
     sem: bool,
-    /// Each context the block has read through, with the tables it read.
-    /// The block keeps them across jobs: only the host's invalidation of the
-    /// context, through the hub, drops them.
-    walked: BTreeMap<u32, u64>,
 }
 
 impl OracleState {
@@ -118,7 +115,7 @@ impl OracleState {
             REQ => {
                 let contexts = field_get(val, mh::MMVM_INVALIDATE_ENG0_REQ_PER_VMID_INVALIDATE_REQ);
                 let answered = if self.vcn.sem { contexts } else { 0 };
-                self.vcn.walked.retain(|&c, _| answered & 1 << c == 0);
+                self.tlb_video_invalidated(answered);
                 self.regs.insert(ACK, answered);
             }
             _ => return PSPS.contains(&addr),
@@ -277,12 +274,8 @@ impl OracleState {
                 if tables == 0 {
                     return Err(Some("a video job named a context pointing at no tables"));
                 }
-                let held = self.vcn.walked.insert(a, tables);
-                if held.is_some_and(|held| held != tables) {
-                    return Err(Some(
-                        "a video job read through a context the block still held another space's tables of",
-                    ));
-                }
+                let root = (tables & !0xfff).checked_sub(MOCK_FB_OFFSET).ok_or(None)?;
+                self.tlb_video_walk(a, root).map_err(Some)?;
                 let [_, _, lo, hi, dwords] = command;
                 return self.vcn_message(tables, u64::from(lo) | u64::from(hi) << 32, dwords);
             }

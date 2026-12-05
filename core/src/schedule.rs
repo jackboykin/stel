@@ -22,7 +22,7 @@ use super::iface::IndirectBuffer;
 use super::ih::v7_0::{IH_RING_ENTRIES, IrqEvent, IrqHandler, PlatformIrqIo};
 use super::ih::v7_0_regs::{IH_RB_CNTL, IH_RB_CNTL_WPTR_OVERFLOW_CLEAR};
 use super::mem::{BLOCK_SIZE, VramBlock};
-use super::mock::{Choice, MockPlatform, What, Which, draw, vram_at};
+use super::mock::{Choice, MockPlatform, Reach, Walker, What, Which, draw, vram_at};
 use super::nbif::v6_3_1_regs::AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START;
 use super::platform::{Platform, field_set, ring_doorbell, rreg32, wreg32};
 use super::pm4::{HANG_MS, MAX_GFX_QUEUE_SLOTS, Pm4Builder, RING_UNITS, Ring};
@@ -84,6 +84,13 @@ struct Client {
 impl Client {
     fn root(&self) -> u64 {
         self.space.root_pd_addr() & !0xfff
+    }
+
+    fn walks(&self, by: Walker) -> bool {
+        match by {
+            Walker::Process(pasid) => pasid == self.space.pasid,
+            Walker::Video(context) => context == self.space.video_context(),
+        }
     }
 }
 
@@ -756,6 +763,16 @@ impl World {
         self.log += &format!("{step}: touch {c} {va:x}: {result:?}\n");
     }
 
+    fn reaches(&self) -> Vec<Reach> {
+        let held = |context| {
+            (self.clients.iter().flatten()).any(|client| client.walks(Walker::Video(context)))
+        };
+        let reach = self.dev.platform().gpu_may_reach();
+        (reach.into_iter())
+            .filter(|reach| !matches!(reach.by, Walker::Video(context) if !held(context)))
+            .collect()
+    }
+
     /// The invariants, as one sentence each. `Err` names the first broken.
     /// Looking is no part of the program.
     pub(super) fn check(&mut self) -> Result<(), String> {
@@ -776,12 +793,12 @@ impl World {
         } else {
             free.clear();
         }
-        for reach in self.dev.platform().gpu_may_reach() {
+        for reach in self.reaches() {
             if free.contains(&VramBlock((reach.vram / BLOCK_SIZE) as u32)) {
                 return Err(format!(
-                    "block {:x} is free, and pasid {}'s gpu may still reach it through {:x}",
+                    "block {:x} is free, and {:?} may still reach it through {:x}",
                     reach.vram & !(BLOCK_SIZE - 1),
-                    reach.pasid,
+                    reach.by,
                     reach.va
                 ));
             }
@@ -863,15 +880,15 @@ impl World {
         }
         // Whatever the gpu may still translate, at its worst, is what the
         // space holds. A cut client's translations are why it is cut.
-        for reach in p.gpu_may_reach() {
+        for reach in self.reaches() {
             let whose = self.clients.iter().enumerate().find_map(|(c, client)| {
                 let client = client.as_ref()?;
-                (client.space.pasid == reach.pasid).then_some((c, client))
+                client.walks(reach.by).then_some((c, client))
             });
             let Some((c, client)) = whose else {
                 return Err(format!(
-                    "no space has pasid {}, and its gpu may still reach {:x} through {:x}",
-                    reach.pasid, reach.vram, reach.va
+                    "no space is {:?}, and it may still reach {:x} through {:x}",
+                    reach.by, reach.vram, reach.va
                 ));
             };
             let within = |va: u64, block: u64| {
@@ -1215,7 +1232,7 @@ fn each_invariant_refuses_what_it_forbids() {
     world
         .dev
         .free_blocks(&[VramBlock((block / BLOCK_SIZE) as u32)]);
-    broken(&mut world, "is free, and pasid");
+    broken(&mut world, "is free, and Process");
 
     // A block handed to two mappings the host counted as one.
     let mut world = small_world();

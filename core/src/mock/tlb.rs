@@ -24,11 +24,15 @@ const ROOT_SHIFT: u8 = 39;
 const HUGE_SHIFT: u8 = 21;
 const PAGE_SHIFT: u8 = 12;
 
-/// A table some registered queue's walk reaches: whose it is, the address
-/// bits one entry spans, and the address of its first entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Walker {
+    Process(u16),
+    Video(u32),
+}
+
 #[derive(Clone, Copy)]
 struct Table {
-    pasid: u16,
+    by: Walker,
     shift: u8,
     va: u64,
 }
@@ -61,11 +65,9 @@ fn entry(shift: u8, e: u64) -> Entry {
     }
 }
 
-/// One translation the gpu may hold: `len` bytes at `va` of the process
-/// `pasid`, which are the bytes at `vram`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Reach {
-    pub pasid: u16,
+    pub by: Walker,
     pub va: u64,
     pub vram: u64,
     pub len: u64,
@@ -78,7 +80,8 @@ pub(super) struct Tlb {
     roots: BTreeMap<u64, (u16, u32)>,
     /// Every table a walk from one of those roots reaches now.
     tables: BTreeMap<u64, Table>,
-    cached: BTreeMap<(u16, u64), Reach>,
+    cached: BTreeMap<(Walker, u64), Reach>,
+    video: BTreeMap<u32, u64>,
     /// A write into a followed table that was neither a whole entry nor a
     /// zeroing: the model lost track of that table.
     pub(super) unfollowed: Option<u64>,
@@ -100,23 +103,23 @@ impl OracleState {
         self.tlb.tables.insert(page, table);
         for index in 0..ENTRIES {
             let e = self.cpu_u64_vram(page + index * 8);
-            self.tlb_see(table, index, e);
+            self.tlb_see(table, index, e, true);
         }
     }
 
-    fn tlb_see(&mut self, table: Table, index: u64, e: u64) {
+    fn tlb_see(&mut self, table: Table, index: u64, e: u64, follow: bool) {
         let va = table.va + (index << table.shift);
         match entry(table.shift, e) {
             Entry::Absent => {}
             Entry::Leaf { vram, write } => {
                 let reach = Reach {
-                    pasid: table.pasid,
+                    by: table.by,
                     va,
                     vram,
                     len: 1 << table.shift,
                     write,
                 };
-                self.tlb.cached.insert((table.pasid, va), reach);
+                self.tlb.cached.insert((table.by, va), reach);
             }
             Entry::Table(page) => {
                 let below = Table {
@@ -124,9 +127,48 @@ impl OracleState {
                     va,
                     ..table
                 };
-                self.tlb_follow(page, below);
+                match follow {
+                    true => self.tlb_follow(page, below),
+                    false => self.tlb_read(page, below),
+                }
             }
         }
+    }
+
+    fn tlb_read(&mut self, page: u64, table: Table) {
+        if page as usize + TABLE_BYTES as usize > self.vram.len() {
+            return;
+        }
+        for index in 0..ENTRIES {
+            let e = self.cpu_u64_vram(page + index * 8);
+            self.tlb_see(table, index, e, false);
+        }
+    }
+
+    pub(super) fn tlb_video_walk(&mut self, context: u32, root: u64) -> Result<(), &'static str> {
+        if self
+            .tlb
+            .video
+            .insert(context, root)
+            .is_some_and(|held| held != root)
+        {
+            return Err(
+                "a video job read through a context the block still held another space's tables of",
+            );
+        }
+        let table = Table {
+            by: Walker::Video(context),
+            shift: ROOT_SHIFT,
+            va: 0,
+        };
+        self.tlb_read(root, table);
+        Ok(())
+    }
+
+    pub(super) fn tlb_video_invalidated(&mut self, contexts: u32) {
+        let kept = |c: u32| contexts & 1 << c == 0;
+        self.tlb.video.retain(|&c, _| kept(c));
+        (self.tlb.cached).retain(|&(by, _), _| !matches!(by, Walker::Video(c) if !kept(c)));
     }
 
     /// No walk reaches the table at `page` any more, nor what hangs from it.
@@ -143,7 +185,7 @@ impl OracleState {
 
     fn tlb_follow_root(&mut self, root: u64, pasid: u16) {
         let table = Table {
-            pasid,
+            by: Walker::Process(pasid),
             shift: ROOT_SHIFT,
             va: 0,
         };
@@ -166,7 +208,7 @@ impl OracleState {
         if let Entry::Table(below) = entry(table.shift, self.cpu_u64_vram(off)) {
             self.tlb_forget(below);
         }
-        self.tlb_see(table, (off & (TABLE_BYTES - 1)) / 8, val);
+        self.tlb_see(table, (off & (TABLE_BYTES - 1)) / 8, val, true);
     }
 
     /// The driver is about to zero `len` bytes at `off`.
@@ -215,7 +257,7 @@ impl OracleState {
     /// The process's translations are dropped; with a queue registered, its
     /// buffers touch everything still mapped at once.
     pub(super) fn tlb_invalidated(&mut self, pasid: u16) {
-        self.tlb.cached.retain(|&(of, _), _| of != pasid);
+        (self.tlb.cached).retain(|&(by, _), _| by != Walker::Process(pasid));
         if !self.mes_suspended {
             self.tlb_walk_roots(Some(pasid));
         }

@@ -46,7 +46,7 @@ mod torn;
 mod vcn;
 
 pub use choice::{Choice, What, Which, draw};
-pub use tlb::Reach;
+pub use tlb::{Reach, Walker};
 
 /// What runs the shaders the model's command processor launches. It is told
 /// each packet the processor meets and does not carry out itself, in the
