@@ -753,7 +753,7 @@ fn cmd_write_event(h: VkCommandBuffer, e: VkEvent, value: u64) {
     let (c, va) = unsafe { (cb(h), handle::<Event>(e).va()) };
     if c.video {
         c.words
-            .extend_from_slice(&video::write_memory(va, value as u32));
+            .extend_from_slice(&stel_core::vcn::messages::write_memory(va, value as u32));
         return;
     }
     c.emit(|p| p.put(&release_mem_fence64(va, value, FenceSignal::Silent)));

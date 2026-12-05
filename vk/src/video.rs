@@ -1,7 +1,7 @@
 pub mod h264;
-mod vcn_defs;
 
-use vcn_defs as vcn;
+use stel_core::vcn::messages::{BODY_AT, framed, set};
+use stel_core::vcn::messages_defs as vcn;
 
 /// The block reads a reference right only in a 2d swizzle, and finds its
 /// chroma [`Layout::chroma_after`] bytes past the luma address it is given.
@@ -89,8 +89,6 @@ const DYNAMIC_AT: usize = DECODE_AT + vcn::DECODE_BYTES;
 const CODEC_AT: usize = DYNAMIC_AT + vcn::DYNAMIC_BYTES;
 const SCALING_AT: usize = (CODEC_AT + vcn::AVC_BYTES).next_multiple_of(MESSAGE_ALIGN as usize);
 
-const ENGINE_BYTES: usize = vcn::RADEON_VCN_ENGINE_INFO_SIZE as usize;
-const BODY_AT: usize = ENGINE_BYTES + vcn::IB_PACKAGE_BYTES;
 pub const PACKAGE_WORDS: usize = (BODY_AT + vcn::DECODE_BUFFER_BYTES) / 4;
 
 pub type Package = [u32; PACKAGE_WORDS];
@@ -313,30 +311,6 @@ const TARGET: Place = (
     vcn::DECODE_BUFFER_TARGET_BUFFER_ADDRESS_LO,
 );
 
-/// A package of `N` words with its body yet to fill: the engine header and
-/// tail `ac_vcn.c` writes (`ac_vcn_sq_header`, `ac_vcn_sq_tail`), then the
-/// package's own size and kind.
-fn framed<const N: usize>(engine: u32, kind: u32) -> [u32; N] {
-    let mut w = [0; N];
-    let header = [
-        vcn::RADEON_VCN_ENGINE_INFO_SIZE,
-        vcn::RADEON_VCN_ENGINE_INFO,
-        engine,
-        (N * 4) as u32,
-    ];
-    w[..header.len()].copy_from_slice(&header);
-    let package = (N * 4 - ENGINE_BYTES) as u32;
-    set(&mut w, ENGINE_BYTES, vcn::IB_PACKAGE_PACKAGE_SIZE, package);
-    set(&mut w, ENGINE_BYTES, vcn::IB_PACKAGE_PACKAGE_TYPE, kind);
-    w
-}
-
-/// A package's fields are each a word of their own.
-fn set(words: &mut [u32], at: usize, (offset, bytes): (usize, usize), value: u32) {
-    debug_assert!((at + offset).is_multiple_of(4) && bytes == 4);
-    words[(at + offset) / 4] = value;
-}
-
 fn package(buffers: &[(Place, u64)]) -> Package {
     let mut w = framed(
         vcn::RADEON_VCN_ENGINE_TYPE_DECODE,
@@ -349,24 +323,6 @@ fn package(buffers: &[(Place, u64)]) -> Package {
         valid |= flag;
     }
     set(&mut w, BODY_AT, vcn::DECODE_BUFFER_VALID_BUF_FLAG, valid);
-    w
-}
-
-pub const WRITE_MEMORY_WORDS: usize = (BODY_AT + vcn::WRITE_MEMORY_BYTES) / 4;
-
-pub fn write_memory(va: u64, value: u32) -> [u32; WRITE_MEMORY_WORDS] {
-    let mut w = framed(
-        vcn::RADEON_VCN_ENGINE_TYPE_COMMON,
-        vcn::RADEON_VCN_IB_COMMON_OP_WRITEMEMORY,
-    );
-    set(
-        &mut w,
-        BODY_AT,
-        vcn::WRITE_MEMORY_DEST_ADDR_HI,
-        (va >> 32) as u32,
-    );
-    set(&mut w, BODY_AT, vcn::WRITE_MEMORY_DEST_ADDR_LO, va as u32);
-    set(&mut w, BODY_AT, vcn::WRITE_MEMORY_DATA, value);
     w
 }
 

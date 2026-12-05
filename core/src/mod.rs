@@ -99,7 +99,10 @@ pub(crate) mod smu {
     pub(crate) mod v14_0_2_defs;
 }
 
-pub(crate) mod vcn {
+pub mod vcn {
+    pub mod messages;
+    #[rustfmt::skip]
+    pub mod messages_defs;
     pub(crate) mod v5_0_0;
     #[rustfmt::skip]
     pub(crate) mod v5_0_0_regs;

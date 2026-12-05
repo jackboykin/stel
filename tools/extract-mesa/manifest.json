@@ -775,8 +775,7 @@
       }
     },
     {
-      "output": "vk/src/video/vcn_defs.rs",
-      "crate_private": true,
+      "output": "core/src/vcn/messages_defs.rs",
       "doc": "The video block's decode messages and the package that hands them over: a field as (offset, bytes), an array as (offset, an element's bytes, how many), and enumerants.",
       "source": "mesa's `ac_vcn_dec.h`, `ac_vcn.h` and `ac_vcn_dec.c`, the structs laid out by `cc`",
       "c_defines": [

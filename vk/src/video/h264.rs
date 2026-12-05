@@ -1,7 +1,7 @@
 use stel_codec::h264::{raster_4x4, raster_8x8, scaling_lists};
 use stel_codec_std::h264 as std_h264;
 
-use super::{Buffers, Layout, Package, Session, elements, put, vcn_defs as vcn};
+use super::{Buffers, Layout, Package, Session, elements, put, vcn};
 use crate::vk_defs::{
     STD_VIDEO_H264_POC_TYPE_0, STD_VIDEO_H264_POC_TYPE_1, StdVideoH264PictureParameterSet,
     StdVideoH264ScalingLists, StdVideoH264SequenceParameterSet,
