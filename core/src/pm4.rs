@@ -837,25 +837,11 @@ impl GfxQueue {
         self.mem_block.at(OFF_FENCE)
     }
 
-    /// `destroy_unmapped`, and the block freed with it.
-    pub fn destroy<P: Platform>(
-        self,
+    pub fn remove<P: Platform>(
+        &self,
         ctx: &mut QueueCtx<'_, P>,
         space: &mut AddressSpace,
     ) -> Result<(), Error> {
-        let block = self.destroy_unmapped(ctx, space)?;
-        ctx.vram.free_block(block);
-        Ok(())
-    }
-
-    /// Remove the queue from the scheduler, revoke its mapping, free its
-    /// carved pages, and return `mem_block` to the caller, which is then safe
-    /// to release. It fails only as the device ends.
-    pub fn destroy_unmapped<P: Platform>(
-        self,
-        ctx: &mut QueueCtx<'_, P>,
-        space: &mut AddressSpace,
-    ) -> Result<VramBlock, Error> {
         ctx.mes.remove_gfx_queue(
             ctx.p,
             ctx.gmc,
@@ -863,12 +849,14 @@ impl GfxQueue {
             ctx.gmc.vram_to_mc(self.gang_ctx.offset()),
         )?;
         space.note_queue_removed();
-        (ctx.mes).revoke(ctx.p, ctx.gmc, space, self.base_va, 1)?;
+        Ok(())
+    }
 
+    pub fn release<P: Platform>(self, ctx: &mut QueueCtx<'_, P>) -> VramBlock {
         for page in [self.gang_ctx, self.mqd, self.ptb] {
             ctx.carver.free_page(ctx.vram, page);
         }
-        Ok(self.mem_block)
+        self.mem_block
     }
 }
 

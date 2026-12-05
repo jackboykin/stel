@@ -575,11 +575,6 @@ impl MesContext {
         self.submit_and_poll(p, gmc, PIPE_KIQ, as_bytes(&pkt), status_off)
     }
 
-    /// Take `count` blocks' entries from `va` of `space` away from the gpu:
-    /// the queues suspended if the space has any, the entries cleared, the
-    /// hdp and the tlbs flushed, the queues resumed. This is the one way an
-    /// entry the gpu could have walked leaves a space. Past the check of
-    /// its arguments it fails only as the device ends.
     pub fn revoke<P: Platform>(
         &mut self,
         p: &P,

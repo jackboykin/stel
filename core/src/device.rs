@@ -996,9 +996,6 @@ impl<P: Platform> Device<P> {
         Ok(va)
     }
 
-    /// Take the entries of `count` blocks from `va` away from the gpu
-    /// (`MesContext::revoke`). The blocks stay allocated; once no space maps
-    /// them they may be freed.
     pub fn unmap(&mut self, space: &mut AddressSpace, va: u64, count: u32) -> Result<(), Error> {
         self.live()?;
         let mes =
@@ -1048,7 +1045,9 @@ impl<P: Platform> Device<P> {
         queue: GfxQueue,
         space: &mut AddressSpace,
     ) -> Result<(), Error> {
-        queue.destroy(&mut self.queue_ctx()?, space)
+        let block = self.destroy_gfx_queue_unmapped(queue, space)?;
+        self.vram.free_block(block);
+        Ok(())
     }
 
     pub fn destroy_gfx_queue_unmapped(
@@ -1056,7 +1055,9 @@ impl<P: Platform> Device<P> {
         queue: GfxQueue,
         space: &mut AddressSpace,
     ) -> Result<VramBlock, Error> {
-        queue.destroy_unmapped(&mut self.queue_ctx()?, space)
+        queue.remove(&mut self.queue_ctx()?, space)?;
+        self.unmap(space, queue.base_va, 1)?;
+        Ok(queue.release(&mut self.queue_ctx()?))
     }
 
     /// Give back a space's tables and its pasid. Refused, the space keeps
