@@ -1159,6 +1159,11 @@ static int stel_adopt(struct stel_device *sd)
 	if (r)
 		goto out;
 	cs->active = true;
+	/*
+	 * A reset leaves the pipe dark and its blanks off without the atomic
+	 * state knowing, so adopting always modesets.
+	 */
+	cs->mode_changed = true;
 	r = drm_atomic_set_crtc_for_plane(ps, &sd->crtc);
 	if (r)
 		goto out;
