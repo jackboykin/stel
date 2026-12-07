@@ -1,0 +1,41 @@
+# STEL_FFMPEG: nix build nixpkgs#ffmpeg-headless, given through GUEST_ENV.
+# STEL_AV1_VECTORS: nix build .#av1-vectors, given through GUEST_ENV; the
+# streams of it STEL_AV1_STREAMS names, as a glob, else every 8-bit one.
+# A guest stage: every stream decoded on the card by ffmpeg's own vulkan
+# decoder, and judged frame by frame against dav1d on the cpu. The queue
+# takes no monochrome profile, so ffmpeg refuses that stream; the stage
+# fails if any stream fares otherwise.
+with-stel sh -c '
+  ffmpeg=${STEL_FFMPEG:?no STEL_FFMPEG in GUEST_ENV}/bin/ffmpeg
+  vectors=${STEL_AV1_VECTORS:?no STEL_AV1_VECTORS in GUEST_ENV}
+  export VK_DRIVER_FILES=/etc/stel_icd.json STEL_UNPROVEN=1
+  md5s() { grep -v "^#" | cut -d, -f6 | tr -d " "; }
+  same=0 differs=0 refused=0 unexpected=
+  for s in "$vectors"/${STEL_AV1_STREAMS:-av1-1-b8-*}.ivf; do
+    n=$(basename "$s" .ivf)
+    case $n in
+      *-monochrome) want=refused ;;
+      *) want=same ;;
+    esac
+    "$ffmpeg" -v error -c:v libdav1d -i "$s" -pix_fmt nv12 -f framemd5 - 2>/dev/null | md5s > /tmp/cpu
+    "$ffmpeg" -v ${STEL_FFMPEG_LOG:-error} -init_hw_device vulkan=vk -hwaccel vulkan -hwaccel_device vk \
+      -hwaccel_output_format vulkan -c:v av1 -i "$s" -vf hwdownload,format=nv12 -f framemd5 - \
+      2>/tmp/err | md5s > /tmp/card
+    said=$(tail -c 300 /tmp/err | tr "\n" " ")
+    if [ ! -s /tmp/card ]; then
+      got=refused
+    elif cmp -s /tmp/cpu /tmp/card; then
+      got=same said="$(wc -l < /tmp/card) frames"
+    else
+      got=differs
+      said="$(wc -l < /tmp/cpu) frames on the cpu, $(wc -l < /tmp/card) on the card, $(cmp /tmp/cpu /tmp/card 2>&1 | sed "s/.*line/first at frame/") $said"
+    fi
+    eval "$got=$(($got + 1))"
+    [ $got = $want ] || {
+      unexpected="$unexpected $n"
+      got="$got (not $want)"
+    }
+    echo "$n: $got, $said" >> /out/av1-ffmpeg.txt
+  done
+  echo "av1-ffmpeg: same $same, differs $differs, refused $refused${unexpected:+; not as expected:$unexpected}"
+  [ -z "$unexpected" ]'
