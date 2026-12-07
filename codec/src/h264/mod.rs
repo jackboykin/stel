@@ -33,7 +33,7 @@ pub use delimiters::{access_unit_delimiter_rbsp, end_rbsp, filler_data_rbsp};
 use dpb::FRAME_BUFFERS;
 pub use dpb::{Field, FrameBuffer, Marking, Stored};
 use frame::{Format, Frame};
-pub use judge::{CodedPicture, Judged, Nv12, Other, judge, whole};
+pub use judge::{CodedPicture, Other, judge, whole};
 pub use macroblock::{Macroblock, MbType, PredMode, SubMbType};
 pub use nal::{NalUnit, nal_unit};
 pub use pictures::{Pictures, Reference, Slice, Step};

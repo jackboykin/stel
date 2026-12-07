@@ -135,7 +135,7 @@ impl Other for Video<'_> {
         )
     }
 
-    fn read(&mut self, slot: usize) -> Result<h264::Nv12, String> {
+    fn read(&mut self, slot: usize) -> Result<stel_codec::Nv12, String> {
         Ok(self.output(slot as u8))
     }
 }

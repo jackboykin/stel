@@ -1,5 +1,5 @@
-use stel_codec::Error;
-use stel_codec::h264::{self, CodedPicture, Judged, Nv12, Other};
+use stel_codec::h264::{self, CodedPicture, Other};
+use stel_codec::{Error, Judged, Nv12};
 use stel_codec_std::h264 as std_h264;
 use stel_core::gc::v12_0_cb_defs::{ADDR3_64KB_2D, ADDR3_LINEAR};
 use stel_core::iface::{Blocks, Engine, IndirectBuffer, Interface, MemType, Memory, Queue};

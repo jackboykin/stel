@@ -9,8 +9,10 @@ extern crate alloc;
 pub mod av1;
 mod bits;
 pub mod h264;
+mod judge;
 mod picture;
 
+pub use judge::{Judged, Nv12};
 pub use picture::{Picture, Plane};
 
 /// Why a stream was not decoded.

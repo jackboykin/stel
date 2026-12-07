@@ -1561,7 +1561,7 @@ pub(crate) mod video {
     use core::ffi::{CStr, c_void};
     use core::ptr::{null, null_mut};
 
-    use stel_codec::h264::Nv12;
+    use stel_codec::Nv12;
     use stel_vk_defs::{
         PFN_vkBindVideoSessionMemoryKHR, PFN_vkCmdBeginVideoCodingKHR,
         PFN_vkCmdControlVideoCodingKHR, PFN_vkCmdDecodeVideoKHR, PFN_vkCmdEndVideoCodingKHR,
