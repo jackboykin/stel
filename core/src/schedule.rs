@@ -136,6 +136,7 @@ pub(super) struct World {
     baseline: u64,
     /// An invariant a step saw broken as it happened.
     broken: Option<String>,
+    ended: bool,
     /// The scheduler firmware timed out or failed, or the card reported a
     /// fault. The kernel host resets the card at that; the runner asks
     /// nothing more of it but to shut down.
@@ -185,6 +186,7 @@ impl World {
             video_stood: 0,
             baseline,
             broken: None,
+            ended: false,
             dead: false,
             faulted: false,
             video_touched: false,
@@ -219,6 +221,12 @@ impl World {
         let went = p.went_otherwise();
         self.began.push((p.choices_made(), step));
         part(self);
+        if self.dev.ended() != self.ended {
+            self.broken.get_or_insert(format!(
+                "the device ended at step {step}, and no call was refused for it"
+            ));
+            self.ended = true;
+        }
         match (went, self.dev.platform().went_otherwise()) {
             (None, Some(Choice { what, .. })) if !matches!(what, What::Write(..)) => {
                 self.log += &format!("    {what:?} went another way in that\n");
@@ -366,7 +374,7 @@ impl World {
                 self.log += &format!("{step}: open {c}\n");
             }
             Err(e) => {
-                self.dead |= self.dev.ended();
+                self.dead |= refused(&self.dev, &mut self.ended, &mut self.broken, e);
                 self.log += &format!("{step}: open {c} refused: {:?}\n", e.kind);
             }
         }
@@ -429,7 +437,7 @@ impl World {
                 client.mems.push(Mem { va, blocks: found });
             }
             Err(e) => {
-                client.cut |= self.dev.ended();
+                client.cut |= refused(&self.dev, &mut self.ended, &mut self.broken, e);
                 self.dead |= client.cut;
                 self.log += &format!("{step}: alloc {c} {blocks} refused: {:?}\n", e.kind);
             }
@@ -469,7 +477,7 @@ impl World {
                 .map(|()| self.dev.free_blocks(&last))
         };
         if let Err(e) = result {
-            client.cut |= self.dev.ended();
+            client.cut |= refused(&self.dev, &mut self.ended, &mut self.broken, e);
             self.dead |= client.cut;
             self.log += &format!("{step}: free {c} {:x}: {:?}\n", mem.va, e.kind);
             client.mems.push(mem);
@@ -507,7 +515,7 @@ impl World {
                 self.log += &format!("{step}: share {from} to {to} at {va:x}\n");
             }
             Err(e) => {
-                client.cut |= self.dev.ended();
+                client.cut |= refused(&self.dev, &mut self.ended, &mut self.broken, e);
                 self.dead |= client.cut;
                 self.log += &format!("{step}: share {from} to {to} refused: {:?}\n", e.kind);
             }
@@ -541,7 +549,7 @@ impl World {
                 self.log += &format!("{step}: queue {c} on slot {slot}\n");
             }
             Err(e) => {
-                client.cut |= self.dev.ended();
+                client.cut |= refused(&self.dev, &mut self.ended, &mut self.broken, e);
                 self.dead |= client.cut;
                 // A cut client's queue may be the card's still, slot and all.
                 if !client.cut {
@@ -582,7 +590,7 @@ impl World {
             !gone
         });
         if let Err(e) = result {
-            client.cut |= self.dev.ended();
+            client.cut |= refused(&self.dev, &mut self.ended, &mut self.broken, e);
             self.dead |= client.cut;
             // The slot is not offered again: the card may still hold the queue.
             self.log += &format!("{step}: unqueue {c} slot {slot}: {:?}\n", e.kind);
@@ -597,6 +605,9 @@ impl World {
     fn empty(&mut self, c: usize, step: u64, q: usize) {
         let client = self.clients[c].as_mut().expect("live");
         let result = (self.dev).submit_work(&mut client.queues[q].work, &[]);
+        if let Err(e) = result {
+            refused(&self.dev, &mut self.ended, &mut self.broken, e);
+        }
         self.log += &format!(
             "{step}: submit {c} nothing: {:?}\n",
             result.map_err(|e| e.kind)
@@ -645,9 +656,10 @@ impl World {
             };
             buffers
         ];
-        (self.dev)
-            .submit_work(&mut queue.work, &ibs)
-            .map_err(|e| e.kind)
+        (self.dev).submit_work(&mut queue.work, &ibs).map_err(|e| {
+            refused(&self.dev, &mut self.ended, &mut self.broken, e);
+            e.kind
+        })
     }
 
     /// A well-behaved submission: one word into the client's own memory,
@@ -801,6 +813,9 @@ impl World {
         what: &str,
         watched: Result<bool, Error>,
     ) -> bool {
+        if let Err(e) = watched {
+            refused(&self.dev, &mut self.ended, &mut self.broken, e);
+        }
         if self.dev.platform().gone() {
             return true;
         }
@@ -840,7 +855,7 @@ impl World {
 
     fn pump(&mut self, step: u64) {
         if let Err(e) = self.dev.pump_video() {
-            self.dead |= self.dev.ended();
+            self.dead |= refused(&self.dev, &mut self.ended, &mut self.broken, e);
             self.log += &format!("{step}: video pumped: {:?}\n", e.kind);
         }
     }
@@ -1525,4 +1540,21 @@ fn held_world() -> World {
     world.queues_held = true;
     world.write(0, 4, 0, 0, 0x0000_0005_0bad_f00d, 1);
     world
+}
+
+fn refused(
+    dev: &Device<MockPlatform>,
+    ended: &mut bool,
+    broken: &mut Option<String>,
+    e: Error,
+) -> bool {
+    let now = dev.ended();
+    if now && !*ended && dev.cause() != Some(e) {
+        broken.get_or_insert(format!(
+            "refused with {e}, the device keeps {:?} as what ended it",
+            dev.cause()
+        ));
+    }
+    *ended = now;
+    now
 }
