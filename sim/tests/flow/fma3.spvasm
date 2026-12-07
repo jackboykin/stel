@@ -1,0 +1,41 @@
+; Fma of three constants, none an inline one, so each is a literal.
+               OpCapability Shader
+          %1 = OpExtInstImport "GLSL.std.450"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %gid
+               OpExecutionMode %main LocalSize 64 1 1
+               OpDecorate %gid BuiltIn GlobalInvocationId
+               OpDecorate %arr ArrayStride 4
+               OpDecorate %OU BufferBlock
+               OpMemberDecorate %OU 0 Offset 0
+               OpDecorate %ou Binding 1
+               OpDecorate %ou DescriptorSet 0
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+       %uint = OpTypeInt 32 0
+        %int = OpTypeInt 32 1
+      %float = OpTypeFloat 32
+      %uvec3 = OpTypeVector %uint 3
+     %in_v3 = OpTypePointer Input %uvec3
+        %gid = OpVariable %in_v3 Input
+     %in_u = OpTypePointer Input %uint
+      %u0 = OpConstant %uint 0
+      %i0 = OpConstant %int 0
+        %arr = OpTypeRuntimeArray %uint
+         %OU = OpTypeStruct %arr
+      %OU_p = OpTypePointer Uniform %OU
+         %ou = OpVariable %OU_p Uniform
+     %uni_u = OpTypePointer Uniform %uint
+          %a = OpConstant %float 1.1
+          %b = OpConstant %float 2.2
+          %c = OpConstant %float 3.3
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+         %gp = OpAccessChain %in_u %gid %u0
+          %g = OpLoad %uint %gp
+          %f = OpExtInst %float %1 Fma %a %b %c
+          %r = OpBitcast %uint %f
+         %op = OpAccessChain %uni_u %ou %i0 %g
+               OpStore %op %r
+               OpReturn
+               OpFunctionEnd

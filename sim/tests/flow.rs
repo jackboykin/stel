@@ -5,7 +5,8 @@
 //! uniform and divergent and nested; `*_o.spv` are glslang's `-Os` builds
 //! of the same source, which reach the compiler as phis instead of variables.
 //! Rebuild them with `glslangValidator -V --target-env vulkan1.0 [-Os]`.
-//! `chainloop.spv` is assembled from `chainloop.spvasm` by `spirv-as`.
+//! `chainloop.spv` and `fma3.spv` are assembled from their `.spvasm` by
+//! `spirv-as`.
 
 use stel_compiler::{BindingDesc, BindingKind, PipelineLayoutDesc, SetLayoutDesc, compile_compute};
 use stel_sim::{Buffer, Dispatch, run_compute};
@@ -379,6 +380,13 @@ fn matrices() {
         h = fold(h, &dets);
         h = inverse(&big).iter().fold(h, |h, c| fold(h, c));
         fold(h, &inverse(&two).concat())
+    });
+}
+
+#[test]
+fn three_operands_each_a_literal_of_its_own() {
+    run(&["fma3.spv".into()], [0, 0], |_| {
+        1.1f32.mul_add(2.2, 3.3).to_bits()
     });
 }
 

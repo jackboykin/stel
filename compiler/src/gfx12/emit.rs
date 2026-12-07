@@ -419,7 +419,9 @@ impl<'a> Emitter<'a> {
     }
 
     /// Emit VOP3 ensuring GFX12 constant-bus legality (at most 2 distinct SGPRs
-    /// and at most 1 literal; if violated, materializes one operand into `scratch_vgpr`).
+    /// and at most 1 literal). An operand that breaks it is moved to the
+    /// scratch vgpr. Only three distinct literals need a second move, and
+    /// that one goes to the scratch sgpr, which the bus then has room for.
     /// The third operand may be a lane mask (`v_cndmask_b32`), which must stay
     /// scalar, so it takes its place on the bus first.
     fn emit_vop3(
@@ -439,24 +441,22 @@ impl<'a> Emitter<'a> {
         };
         let mut bus_count = 0;
         let mut lit_val: Option<u32> = None;
+        let mut moved = false;
         for s in [&mut c, &mut a, &mut b] {
-            if let Some(lv) = s.lit() {
-                if lit_val.is_some() && lit_val != Some(lv) {
-                    let sv = self.scratch_vgpr();
-                    self.emit_v_mov(sv, *s);
-                    *s = Src::Vgpr(sv);
-                    continue;
-                }
-                lit_val = Some(lv);
+            let other_lit = s.lit().is_some_and(|lv| *lit_val.get_or_insert(lv) != lv);
+            let over = other_lit || is_const_bus(*s) && bus_count == 2;
+            if over && !moved {
+                moved = true;
+                let sv = self.scratch_vgpr();
+                self.emit_v_mov(sv, *s);
+                *s = Src::Vgpr(sv);
+            } else if over {
+                self.used_scratch_sgpr = true;
+                let ss = self.ra.scratch_sgpr;
+                self.emit_s_mov(Sdst::Sgpr(ss), *s);
+                *s = Src::Sgpr(ss);
             }
-            if is_const_bus(*s) {
-                bus_count += 1;
-                if bus_count > 2 {
-                    let sv = self.scratch_vgpr();
-                    self.emit_v_mov(sv, *s);
-                    *s = Src::Vgpr(sv);
-                }
-            }
+            bus_count += is_const_bus(*s) as u32;
         }
         self.haz.before_alu(&mut self.asm, true, &[a, b, c]);
         self.asm.vop3(vop3_op, dst, a, b, c, mods);
