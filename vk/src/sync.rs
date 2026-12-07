@@ -16,6 +16,7 @@
 //! the host's file for the submission that signals it, and one imported is
 //! waited out on the cpu.
 
+use core::sync::atomic::{AtomicBool, Ordering};
 use std::collections::BTreeMap;
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -244,6 +245,7 @@ impl Fence {
 pub(crate) struct Semaphore {
     timeline: bool,
     state: Mutex<SemState>,
+    gone: AtomicBool,
 }
 
 #[derive(Default)]
@@ -312,6 +314,13 @@ impl Semaphore {
             return Lies::Done;
         }
         st.lies(value)
+    }
+
+    /// Whether a wait for `value` will never be met. A batch held for it
+    /// waited on a semaphore destroyed under it, which the spec does not
+    /// allow; the driver's answer is to let the batch go without its work.
+    pub(crate) fn forsaken(&self, value: u64) -> bool {
+        self.gone.load(Ordering::Acquire) && matches!(self.settled().lies(value), Lies::Unsent)
     }
 
     pub(crate) fn signal(&self, named: Option<u64>) {
@@ -421,18 +430,27 @@ pub(crate) unsafe extern "system" fn create_semaphore(
                 reached: ty.map_or(0, |t| t.initialValue),
                 ..SemState::default()
             }),
+            gone: AtomicBool::new(false),
         });
     }
     VK_SUCCESS
 }
 
 pub(crate) unsafe extern "system" fn destroy_semaphore(
-    _h: VkDevice,
+    h: VkDevice,
     s: VkSemaphore,
     _alloc: *const VkAllocationCallbacks,
 ) {
-    // SAFETY: this driver's semaphore.
-    unsafe { drop_shared::<Semaphore>(s) };
+    if s == 0 {
+        return;
+    }
+    // SAFETY: this driver's device and semaphore.
+    unsafe {
+        shared::<Semaphore>(s).gone.store(true, Ordering::Release);
+        drop_shared::<Semaphore>(s);
+        // A lost device is told at the next call that can say so.
+        dispatchable::<Device>(h).signalled().ok();
+    }
 }
 
 pub(crate) unsafe extern "system" fn get_semaphore_counter_value(

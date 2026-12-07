@@ -193,7 +193,14 @@ impl Batch {
         self.waits.iter().all(|w| matches!(lies(w), Lies::Done))
     }
 
+    fn forsaken(&self) -> bool {
+        self.waits.iter().any(|(s, value)| s.forsaken(*value))
+    }
+
     fn blockers(&self, queue: &Queue) -> Option<Vec<Point>> {
+        if self.forsaken() {
+            return None;
+        }
         let (mut points, mut blocked) = (Vec::new(), false);
         for (s, value) in &self.waits {
             match s.blocks(*value, queue) {
@@ -373,14 +380,20 @@ impl Queue {
     }
 
     /// A batch with no work, or one the card refuses, takes the point of the
-    /// work before it, and so does everything held behind a refused one: what
-    /// waited for them must still end.
+    /// work before it, and so does everything held behind a refused one, and
+    /// a forsaken one with its work not run: what waited for them must still
+    /// end.
     fn pump(&self) -> (bool, Result<(), VkResult>) {
         let (mut held, mut moved, mut lost) = (self.held(), false, Ok(()));
-        while let Some(b) = held.pop_front_if(|b| lost.is_err() || b.ready(self)) {
+        let mut skip = false;
+        let go = |b: &mut Batch, skip: &mut bool, lost: bool| {
+            *skip = lost || b.forsaken();
+            *skip || b.ready(self)
+        };
+        while let Some(b) = held.pop_front_if(|b| go(b, &mut skip, lost.is_err())) {
             moved = true;
             let before = self.last_seq.load(Ordering::Acquire);
-            let sent = match b.ibs.is_empty() || lost.is_err() {
+            let sent = match b.ibs.is_empty() || skip {
                 true => Ok(before),
                 false => self.submit(&b.ibs),
             };
