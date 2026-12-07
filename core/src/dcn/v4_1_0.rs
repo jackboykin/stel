@@ -97,6 +97,10 @@ const DET: Row = Row {
     instances: r::DCHUBBUB_DET_INSTANCES,
     dwords: r::DCHUBBUB_DET_INSTANCE_DWORDS,
 };
+const DSCL: Row = Row {
+    instances: r::DSCL_INSTANCES,
+    dwords: r::DSCL_INSTANCE_DWORDS,
+};
 const HUBP: Row = Row {
     instances: r::HUBP_INSTANCES,
     dwords: r::HUBP_INSTANCE_DWORDS,
@@ -158,18 +162,6 @@ pub(crate) const CRC_WINDOWS: [[(Reg, Field, Field); 2]; 2] = [
     ],
 ];
 const CRC_EITHER_WINDOW: u32 = 0;
-/// Where a crc window finds the first pixel and the first row of the
-/// surface a pipe shows. Measured on a navi 48, on the display its firmware
-/// lit at the surface's own size, by turning single pixels of a surface and
-/// flipping to it: the engine sums a raster of the mode's size in which the
-/// surface lies one pixel right and one line down. The raster's line 0 is
-/// not the surface's, and tells of the frame before: a window from 0, as
-/// `dc_stream_configure_crc` sets one, sums the frame after a flip to what
-/// neither surface sums to. Its column 0 is not the surface's either. From
-/// 1 a window sums pixels of the surface alone: all but its last row and
-/// its last column, which no window reaches. Whether a monitor is sent
-/// that raster, or the surface where it belongs, the sums cannot say.
-pub(crate) const CRC_WINDOW_ORIGIN: u32 = 1;
 
 const DIG_BE_MODE_DP: u32 = 0;
 const MPCC_BOT_NONE: u32 = 0xf;
@@ -768,6 +760,7 @@ pub(crate) fn adopt<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
         return Ok(());
     };
     widen_buffer(p, ips, pipe)?;
+    pass_through(&block, pipe)?;
     let lit = timing(&read, otg).map(|(t, _)| t);
     let lit = lit.ok_or(ErrorKind::Unsupported.at("the lit pipe's timing", otg, 0u8))?;
     let vstartup = field_get(
@@ -787,6 +780,26 @@ pub(crate) fn adopt<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
             r::OTG0_OTG_PSTATE_REGISTER_OTG_PSTATE_KEEPOUT_START,
             switch_lines(&block, &lit)?,
         )],
+    )
+}
+
+pub(crate) const SCALING_BYPASS: u32 = 0;
+const RATIO_ONE: u32 = 1 << 24;
+
+/// The firmware leaves the scaler on at a ratio of one, which shifts the
+/// picture a pixel right and a line down; amdgpu bypasses it there.
+fn pass_through<P: Platform>(block: &Block<'_, P>, pipe: u8) -> Result<(), Error> {
+    let on = |reg| DSCL.nth(reg, pipe);
+    let h = block.read(on(r::DSCL0_SCL_HORZ_FILTER_SCALE_RATIO))?;
+    let v = block.read(on(r::DSCL0_SCL_VERT_FILTER_SCALE_RATIO))?;
+    if field_get(h, r::DSCL0_SCL_HORZ_FILTER_SCALE_RATIO_SCL_H_SCALE_RATIO) != RATIO_ONE
+        || field_get(v, r::DSCL0_SCL_VERT_FILTER_SCALE_RATIO_SCL_V_SCALE_RATIO) != RATIO_ONE
+    {
+        return Ok(());
+    }
+    block.update(
+        on(r::DSCL0_SCL_MODE),
+        &[(r::DSCL0_SCL_MODE_DSCL_MODE, SCALING_BYPASS)],
     )
 }
 
@@ -1075,7 +1088,7 @@ impl Scan {
         let extents = self.active.iter().cycle();
         let windows = CRC_WINDOWS.as_flattened().iter().zip(self.crc_windows);
         for ((&(_, start, end), reg), &extent) in windows.zip(extents) {
-            let word = field_set(io.mmio_read32(reg), start, CRC_WINDOW_ORIGIN);
+            let word = field_set(io.mmio_read32(reg), start, 0);
             io.mmio_write32(reg, field_set(word, end, extent.into()));
         }
         let control = field_set(control, r::OTG0_OTG_CRC_CNTL_OTG_CRC_CONT_EN, 1);
@@ -3029,6 +3042,15 @@ mod tests {
         card.display_reg(DET.nth(r::DCHUBBUB_DET0_CTRL, 2), |_| 19);
         widen_buffer(&card, &ips(), 0).unwrap();
         assert_eq!(det(&card, 0), 18);
+    }
+
+    #[test]
+    fn a_pipe_that_scales_keeps_its_scaler() {
+        let card = card_as(DMU_LIT);
+        card.display_reg(r::DSCL0_SCL_VERT_FILTER_SCALE_RATIO, |_| RATIO_ONE / 2);
+        adopt(&card, &ips()).expect("adopted");
+        let mode = reg_on(&card, r::DSCL0_SCL_MODE);
+        assert_ne!(field_get(mode, r::DSCL0_SCL_MODE_DSCL_MODE), SCALING_BYPASS);
     }
 
     #[test]

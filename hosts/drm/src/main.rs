@@ -1922,9 +1922,6 @@ fn blanks_from_anywhere(lit: &Lit, m: &DrmModeInfo) -> Result<(), String> {
     Ok(())
 }
 
-/// The card sums all of a surface but its last row and its last column
-/// (the core's `CRC_WINDOW_ORIGIN` says what was measured). That is held
-/// to here as well, so that sums which come to take those in are noticed.
 fn flips_summed(
     lit: &Lit,
     node: &Path,
@@ -1965,14 +1962,8 @@ fn flips_summed(
     let bars = show(fbs[0], firmware)?;
     let painted = [bars, show(fbs[1], bars)?];
     let mut all = vec![firmware, painted[0], painted[1]];
-    let (right, bottom) = (f.width - 2, f.height - 2);
-    for (x, y) in [
-        (0, 0),
-        (right, 0),
-        (0, bottom),
-        (right, bottom),
-        (right + 1, bottom + 1),
-    ] {
+    let (right, bottom) = (f.width - 1, f.height - 1);
+    for (x, y) in [(0, 0), (right, 0), (0, bottom), (right, bottom)] {
         let at = (y as usize) * (f.pitch as usize) + (x as usize) * 4;
         // SAFETY: the surface spans `pitch * height` bytes.
         let pixel = unsafe { &mut *first.add(at).cast::<u32>() };
@@ -1981,14 +1972,7 @@ fn flips_summed(
         let back = show(fbs[1], turned)?;
         *pixel ^= 0x00ff_ffff;
         check(back == painted[1], "a surface summed to two things")?;
-        if (x, y) == (right + 1, bottom + 1) {
-            check(
-                turned == painted[0],
-                "the surface's last pixel is summed now: see CRC_WINDOW_ORIGIN",
-            )?;
-        } else {
-            all.push(turned);
-        }
+        all.push(turned);
     }
     println!(
         "flip: the firmware's surface sums to {:x?}, the bars to {:x?} and {:x?}, and with a pixel turned to {:x?}",

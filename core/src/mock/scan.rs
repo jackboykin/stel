@@ -21,10 +21,9 @@
 //! from the line the next starts on. The card's are a crc of the pixels it
 //! sent, which is not known: the model's are of the surface the pipe
 //! fetched, each channel's bytes added up, and nothing unless one of the
-//! engine's windows alone is the frame's active part and no more, counted
-//! from `CRC_WINDOW_ORIGIN` as the card was measured to count it.
+//! engine's windows alone is the frame's active part and no more.
 
-use super::super::dcn::v4_1_0::{CRC_WINDOW_ORIGIN, CRC_WINDOWS};
+use super::super::dcn::v4_1_0::{CRC_WINDOWS, SCALING_BYPASS};
 use super::super::dcn::v4_1_0_regs as dcn;
 use super::super::ih::v7_0_regs::SOC15_IH_CLIENTID_DCE;
 use super::super::platform::{field_get, field_set};
@@ -194,13 +193,13 @@ impl OracleState {
                 .zip(active)
                 .all(|(&(reg, start, end), active)| {
                     let extent = dmu(reg);
-                    field_get(extent, start) == CRC_WINDOW_ORIGIN
-                        && field_get(extent, end) == active
+                    field_get(extent, start) == 0 && field_get(extent, end) == active
                 })
         });
         let either = field_get(control, dcn::OTG0_OTG_CRC_CNTL_OTG_CRC0_SELECT) == 0;
+        let mode = field_get(dmu(dcn::DSCL0_SCL_MODE), dcn::DSCL0_SCL_MODE_DSCL_MODE);
         let mut sums = [0u32; 3];
-        if covered && either {
+        if covered && either && mode == SCALING_BYPASS {
             let viewport = dmu(dcn::HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION);
             let width = dcn::HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION_PRI_VIEWPORT_WIDTH;
             let height = dcn::HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION_PRI_VIEWPORT_HEIGHT;
