@@ -257,6 +257,7 @@
       '';
 
       h264-vectors = h264Vectors (name: true);
+      av1-vectors = vectors ./codec/judge/av1-vectors.toml;
 
       guest-kernel = guestKernel;
       guest-module = pkgs.callPackage ./hosts/linux {kernel = guestKernel;};

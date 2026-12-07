@@ -18,8 +18,9 @@
 //!   `stel-drm video`   - video jobs one at a time and back to back from two opens,
 //!                        waits and sync files on their points, a queue ended with
 //!                        jobs waiting, and a process killed with jobs on the ring
-//!   `stel-drm decode <stream.h264>...` - h.264 streams decoded on the card, every
-//!                        picture judged by the cpu's (`stel_codec_card`)
+//!   `stel-drm decode <stream>...` - h.264 streams, and av1 ones in ivf, decoded
+//!                        on the card, every picture judged by the cpu's
+//!                        (`stel_codec_card`)
 
 use std::io::Read;
 use std::mem::zeroed;
@@ -2166,7 +2167,7 @@ fn main() -> ExitCode {
         _ => {
             eprintln!(
                 "usage: stel-drm <open|hostile|unplug [pci]|fault|hang|flip [seconds]|video|\
-                 decode stream.h264...>"
+                 decode stream...>"
             );
             return ExitCode::FAILURE;
         }

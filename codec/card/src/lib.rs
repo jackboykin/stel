@@ -1,11 +1,11 @@
-use stel_codec::h264::{self, CodedPicture, Other};
-use stel_codec::{Error, Judged, Nv12};
-use stel_codec_std::h264 as std_h264;
+mod av1;
+mod h264;
+
+use stel_codec::{Judged, Nv12};
 use stel_core::gc::v12_0_cb_defs::{ADDR3_64KB_2D, ADDR3_LINEAR};
 use stel_core::iface::{Blocks, Engine, IndirectBuffer, Interface, MemType, Memory, Queue};
-use stel_vk::video::{self, Buffers, Codec, Layout, Session, h264 as card_h264};
+use stel_vk::video::{self, Buffers, Codec, Layout, Session};
 
-const SLOTS: usize = card_h264::SLOTS as usize;
 const DECODE_NS: u64 = 1_000_000_000;
 /// A side, in 8-bit samples, of the block a 64 KiB 2d swizzle is made of.
 const BLOCK: u32 = 256;
@@ -65,16 +65,6 @@ pub fn streams(
         0 => Ok(()),
         _ => Err(format!("{wrong} streams wrong")),
     }
-}
-
-fn takes(stream: &[u8]) -> Result<Option<(u32, u32)>, Error> {
-    let mut size = (0, 0);
-    let whole = h264::whole(stream, |sps| {
-        size.0 = size.0.max(sps.pic_width_in_mbs() * 16);
-        size.1 = size.1.max(sps.frame_height_in_mbs() * 16);
-        std_h264::sps(sps).is_some_and(|sps| card_h264::Sps::from(&sps).taken())
-    })?;
-    Ok(whole.then_some(size))
 }
 
 const fn nv12(pitch: u32, rows: u32, swizzle: u32) -> Layout {
@@ -144,16 +134,30 @@ fn stream(
     bytes: &[u8],
     handle: u32,
 ) -> Result<Option<Judged>, Failed> {
-    let Some((width, height)) = takes(bytes).map_err(|e| format!("syntax: {e:?}"))? else {
-        return Ok(None);
-    };
+    if bytes.starts_with(b"DKIF") {
+        av1::stream(card, queue, bytes, handle)
+    } else {
+        h264::stream(card, queue, bytes, handle)
+    }
+}
+
+fn judged(
+    card: &mut dyn Interface,
+    queue: &Queue,
+    handle: u32,
+    codec: Codec,
+    (width, height): (u32, u32),
+    bytes: usize,
+    judge: impl FnOnce(&mut Block<'_>) -> Result<Judged, Failed>,
+) -> Result<Judged, Failed> {
     let session = Session {
         handle,
-        codec: Codec::H264,
+        codec,
         width,
         height,
-        contexts: SLOTS as u32,
+        contexts: codec.slots(),
     };
+    let slots = u64::from(codec.slots());
     let layout = nv12(
         width.next_multiple_of(256),
         height.next_multiple_of(64),
@@ -166,10 +170,10 @@ fn stream(
     );
     let piece = |bytes: u64| bytes.next_multiple_of(1 << 16);
     let context = piece(session.context_bytes().into());
-    let bitstream_bytes = piece(bytes.len() as u64 + video::BITSTREAM_BYTES_ALIGN);
+    let bitstream_bytes = piece(bytes as u64 + video::BITSTREAM_BYTES_ALIGN);
     let outputs = context + (1 << 16) + bitstream_bytes;
-    let refs = outputs + SLOTS as u64 * piece(layout.bytes().into());
-    let total = refs + SLOTS as u64 * piece(dpb.bytes().into());
+    let refs = outputs + slots * piece(layout.bytes().into());
+    let total = refs + slots * piece(dpb.bytes().into());
     let mem = card
         .alloc(total, Blocks::Any, MemType::Nc)
         .map_err(|e| format!("alloc: {e}"))?;
@@ -193,11 +197,11 @@ fn stream(
         session,
         message: vec![0; video::MESSAGE_BYTES],
     };
-    let judged = block.create().and_then(|()| h264::judge(&mut block, bytes));
+    let judged = block.create().and_then(|()| judge(&mut block));
     let freed = block.card.free(block.room.mem);
     let judged = judged?;
     freed.map_err(|e| format!("free: {e}"))?;
-    Ok(Some(judged))
+    Ok(judged)
 }
 
 impl Block<'_> {
@@ -209,6 +213,44 @@ impl Block<'_> {
         self.room.write(at, &self.session.codec_context())?;
         let package = video::create(&self.session, context, message, &mut self.message);
         self.submit(&package, "create")
+    }
+
+    fn bitstream(&self, bytes: &[u8]) -> Result<u32, Failed> {
+        let room = &self.room;
+        let padded = bytes
+            .len()
+            .next_multiple_of(video::BITSTREAM_BYTES_ALIGN as usize);
+        if padded as u64 > room.bitstream_bytes {
+            return Err(Failed::Stream("a picture larger than its room".into()));
+        }
+        room.write(room.bitstream, bytes)?;
+        room.write(
+            room.bitstream + bytes.len() as u64,
+            &vec![0; padded - bytes.len()],
+        )?;
+        Ok(padded as u32)
+    }
+
+    fn buffers(&self, bitstream_bytes: u32, slot: usize) -> Buffers {
+        let room = &self.room;
+        Buffers {
+            context: room.mem.va,
+            message: room.message,
+            bitstream: room.bitstream,
+            bitstream_bytes,
+            target: room.output(slot),
+            setup: room.reference(slot),
+        }
+    }
+
+    fn output(&self, slot: usize) -> Result<Nv12, Failed> {
+        let l = self.room.layout;
+        let plane = |p: video::Plane| (p.offset as usize, p.pitch as usize);
+        Ok(Nv12 {
+            bytes: self.room.read(self.room.output(slot), l.bytes() as usize)?,
+            luma: plane(l.luma),
+            chroma: plane(l.chroma),
+        })
     }
 
     fn submit(&mut self, package: &video::Package, what: &str) -> Result<(), Failed> {
@@ -226,72 +268,5 @@ impl Block<'_> {
             Ok(false) => Err(Failed::Card(format!("{what}: the block hangs"))),
             Err(e) => Err(Failed::Card(format!("{what}: {e}"))),
         }
-    }
-}
-
-impl Other for Block<'_> {
-    type Error = Failed;
-
-    fn decode(&mut self, p: &CodedPicture) -> Result<(), Failed> {
-        let room = &self.room;
-        let bytes = p.slices.len();
-        let pad = bytes.next_multiple_of(video::BITSTREAM_BYTES_ALIGN as usize) - bytes;
-        if (bytes + pad) as u64 > room.bitstream_bytes {
-            return Err(Failed::Stream("a picture larger than its room".into()));
-        }
-        room.write(room.bitstream, &p.slices)?;
-        room.write(room.bitstream + bytes as u64, &vec![0; pad])?;
-        let refs = p.refs.iter().map(|r| card_h264::Reference {
-            slot: r.slot as u8,
-            va: room.reference(r.slot),
-            frame_num: r.frame_num,
-            long_term: r.long_term,
-            order_cnt: r.order_cnt,
-            fields: r.fields,
-            non_existing: r.non_existing,
-        });
-        let refs: Vec<_> = refs.collect();
-        let slot = p.slice.slot;
-        let at = Buffers {
-            context: room.mem.va,
-            message: room.message,
-            bitstream: room.bitstream,
-            bitstream_bytes: (bytes + pad) as u32,
-            target: room.output(slot),
-            setup: room.reference(slot),
-        };
-        let sps = std_h264::sps(&p.sps).ok_or("a level with no name".to_string())?;
-        let (sps, pps) = (
-            card_h264::Sps::from(&sps),
-            card_h264::Pps::from(&std_h264::pps(&p.pps)),
-        );
-        let lists = |m: &Option<_>| m.as_ref().map(std_h264::lists);
-        let lists = (
-            lists(&p.sps.seq_scaling_matrix),
-            lists(&p.pps.pic_scaling_matrix),
-        );
-        let scaling = card_h264::Scaling::of(lists.0.as_ref(), lists.1.as_ref());
-        let picture = card_h264::Picture {
-            sps: &sps,
-            pps: &pps,
-            scaling: &scaling,
-            frame_num: p.slice.header.frame_num.into(),
-            order_cnt: p.slice.field_order_cnt,
-            slot: slot as u8,
-            refs: &refs,
-        };
-        let layouts = (&room.dpb, &room.layout);
-        let package = card_h264::decode(&self.session, &at, layouts, &picture, &mut self.message);
-        self.submit(&package, "decode")
-    }
-
-    fn read(&mut self, slot: usize) -> Result<Nv12, Failed> {
-        let l = self.room.layout;
-        let plane = |p: video::Plane| (p.offset as usize, p.pitch as usize);
-        Ok(Nv12 {
-            bytes: self.room.read(self.room.output(slot), l.bytes() as usize)?,
-            luma: plane(l.luma),
-            chroma: plane(l.chroma),
-        })
     }
 }

@@ -1,0 +1,5 @@
+# STEL_AV1_VECTORS: nix build .#av1-vectors, given through GUEST_ENV; the
+# streams of it STEL_AV1_STREAMS names, as a glob, else every 8-bit one.
+with-stel sh -c '
+  vectors=${STEL_AV1_VECTORS:?no STEL_AV1_VECTORS in GUEST_ENV}
+  /bin/stel-drm decode "$vectors"/${STEL_AV1_STREAMS:-av1-1-b8-*}.ivf'
