@@ -23,7 +23,9 @@ use std::time::{Duration, Instant};
 use stel_core::error::ErrorKind;
 
 use super::device::{Device, Queue};
-use super::handle::{dispatchable, drop_handle, handle, new_handle};
+use super::handle::{
+    dispatchable, drop_handle, drop_shared, handle, new_handle, new_shared, shared,
+};
 use super::instance::find_in_chain;
 use super::report;
 use super::vk_defs::{
@@ -337,7 +339,7 @@ pub(crate) unsafe extern "system" fn create_fence(
     unsafe {
         let signaled = (*info).flags & VK_FENCE_CREATE_SIGNALED_BIT != 0;
         let done = dispatchable::<Device>(h).graphics().done();
-        *out = new_handle(Fence {
+        *out = new_shared(Fence {
             at: Mutex::new(signaled.then_some(done)),
         });
     }
@@ -350,7 +352,7 @@ pub(crate) unsafe extern "system" fn destroy_fence(
     _alloc: *const VkAllocationCallbacks,
 ) {
     // SAFETY: this driver's fence.
-    unsafe { drop_handle::<Fence>(f) };
+    unsafe { drop_shared::<Fence>(f) };
 }
 
 pub(crate) unsafe extern "system" fn reset_fences(
@@ -360,14 +362,14 @@ pub(crate) unsafe extern "system" fn reset_fences(
 ) -> VkResult {
     for i in 0..n as usize {
         // SAFETY: `fences` holds `n` of this driver's fences.
-        unsafe { handle::<Fence>(*fences.add(i)) }.set(None);
+        unsafe { shared::<Fence>(*fences.add(i)) }.set(None);
     }
     VK_SUCCESS
 }
 
 pub(crate) unsafe extern "system" fn get_fence_status(h: VkDevice, f: VkFence) -> VkResult {
     // SAFETY: this driver's device and fence.
-    let (dev, f) = unsafe { (dispatchable::<Device>(h), handle::<Fence>(f)) };
+    let (dev, f) = unsafe { (dispatchable::<Device>(h), shared::<Fence>(f)) };
     if let Err(r) = dev.pump() {
         return r;
     }
@@ -386,7 +388,7 @@ pub(crate) unsafe extern "system" fn wait_for_fences(
 ) -> VkResult {
     // SAFETY: this driver's device; `fences` holds `n` of its fences.
     let (dev, lies) = unsafe {
-        let lies = move |i: usize| handle::<Fence>(*fences.add(i)).lies();
+        let lies = move |i: usize| shared::<Fence>(*fences.add(i)).lies();
         (dispatchable::<Device>(h), lies)
     };
     wait(dev, n as usize, &lies, wait_all != 0, deadline(timeout_ns))
@@ -406,7 +408,7 @@ pub(crate) unsafe extern "system" fn create_semaphore(
         )
         .map(|t| &*t.cast::<VkSemaphoreTypeCreateInfo>());
         let timeline = ty.is_some_and(|t| t.semaphoreType == VK_SEMAPHORE_TYPE_TIMELINE);
-        *out = new_handle(Semaphore {
+        *out = new_shared(Semaphore {
             timeline,
             state: Mutex::new(SemState {
                 reached: ty.map_or(0, |t| t.initialValue),
@@ -423,7 +425,7 @@ pub(crate) unsafe extern "system" fn destroy_semaphore(
     _alloc: *const VkAllocationCallbacks,
 ) {
     // SAFETY: this driver's semaphore.
-    unsafe { drop_handle::<Semaphore>(s) };
+    unsafe { drop_shared::<Semaphore>(s) };
 }
 
 pub(crate) unsafe extern "system" fn get_semaphore_counter_value(
@@ -436,7 +438,7 @@ pub(crate) unsafe extern "system" fn get_semaphore_counter_value(
         if let Err(r) = dispatchable::<Device>(h).pump() {
             return r;
         }
-        *out = handle::<Semaphore>(s).settled().reached;
+        *out = shared::<Semaphore>(s).settled().reached;
     }
     VK_SUCCESS
 }
@@ -450,7 +452,7 @@ pub(crate) unsafe extern "system" fn wait_semaphores(
     // with its value.
     let (dev, info) = unsafe { (dispatchable::<Device>(h), &*info) };
     let lies = |i: usize| unsafe {
-        handle::<Semaphore>(*info.pSemaphores.add(i)).lies(*info.pValues.add(i))
+        shared::<Semaphore>(*info.pSemaphores.add(i)).lies(*info.pValues.add(i))
     };
     let all = info.flags & VK_SEMAPHORE_WAIT_ANY_BIT == 0;
     let n = info.semaphoreCount as usize;
@@ -462,7 +464,7 @@ pub(crate) unsafe extern "system" fn wait_semaphores(
 pub(crate) unsafe fn wait_signalled(dev: &Device, semaphores: &[VkSemaphore]) -> VkResult {
     let lies = |i: usize| {
         // SAFETY: per the contract above.
-        let s = unsafe { handle::<Semaphore>(semaphores[i]) };
+        let s = unsafe { shared::<Semaphore>(semaphores[i]) };
         s.lies(s.awaited(None))
     };
     wait(dev, semaphores.len(), &lies, true, None)
@@ -490,7 +492,7 @@ pub(crate) unsafe extern "system" fn get_semaphore_fd(
     // out pointer.
     unsafe {
         let dev = dispatchable::<Device>(h);
-        let s = handle::<Semaphore>((*info).semaphore);
+        let s = shared::<Semaphore>((*info).semaphore);
         let latest = s.awaited(None);
         let look = || match s.lies(latest) {
             Lies::Done => Look::Found(dev.graphics().done()),
@@ -545,7 +547,7 @@ pub(crate) unsafe extern "system" fn import_semaphore_fd(
             report("waiting on an imported sync file", &e);
             return VK_ERROR_INVALID_EXTERNAL_HANDLE;
         }
-        handle::<Semaphore>(i.semaphore).signal(None);
+        shared::<Semaphore>(i.semaphore).signal(None);
         dev.signalled().err().unwrap_or(VK_SUCCESS)
     }
 }
@@ -556,7 +558,7 @@ pub(crate) unsafe extern "system" fn signal_semaphore(
 ) -> VkResult {
     // SAFETY: this driver's device; valid info naming its semaphore.
     let (dev, s, value) = unsafe {
-        let s = handle::<Semaphore>((*info).semaphore);
+        let s = shared::<Semaphore>((*info).semaphore);
         (dispatchable::<Device>(h), s, (*info).value)
     };
     s.signal(Some(value));

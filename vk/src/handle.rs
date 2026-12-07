@@ -3,9 +3,12 @@
 //!
 //! A dispatchable handle points at an object whose first word the loader
 //! owns (it starts as `ICD_LOADER_MAGIC` and the loader replaces it with its
-//! dispatch table). A non-dispatchable handle is a boxed object as a u64.
+//! dispatch table). A non-dispatchable handle is a boxed object as a u64,
+//! or, for an object work in flight may hold past its destruction, one
+//! owner of it.
 
 use core::ffi::c_void;
+use std::sync::Arc;
 
 /// What a dispatchable object's first word must hold when created
 /// (`vk_icd.h`, `ICD_LOADER_MAGIC`).
@@ -71,6 +74,38 @@ pub(crate) unsafe fn handle<'a, T>(h: u64) -> &'a mut T {
 pub(crate) unsafe fn drop_handle<T>(h: u64) -> Option<T> {
     // SAFETY: per the contract above.
     (h != 0).then(|| *unsafe { Box::from_raw(h as *mut T) })
+}
+
+pub(crate) fn new_shared<T>(obj: T) -> u64 {
+    Arc::into_raw(Arc::new(obj)) as u64
+}
+
+/// # Safety
+/// `h` came from `new_shared::<T>` and is live.
+pub(crate) unsafe fn shared<'a, T>(h: u64) -> &'a T {
+    // SAFETY: per the contract above.
+    unsafe { &*(h as *const T) }
+}
+
+/// Another owner of what `h` names.
+///
+/// # Safety
+/// As `shared`.
+pub(crate) unsafe fn own<T>(h: u64) -> Arc<T> {
+    // SAFETY: per the contract above, the handle holds one count.
+    unsafe {
+        Arc::increment_strong_count(h as *const T);
+        Arc::from_raw(h as *const T)
+    }
+}
+
+/// # Safety
+/// As `shared`; the handle is dead afterwards. A null handle is ignored.
+pub(crate) unsafe fn drop_shared<T>(h: u64) {
+    if h != 0 {
+        // SAFETY: per the contract above.
+        drop(unsafe { Arc::from_raw(h as *const T) });
+    }
 }
 
 /// Write `items` into a Vulkan two-call enumeration (`pCount`, `pItems`).

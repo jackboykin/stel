@@ -9,9 +9,9 @@ use stel_core::gc::v12_0_surface::{Dim, Surface, Tiling, layout};
 use stel_core::iface::{Blocks, Engine, IndirectBuffer, MemType, Queue as CoreQueue};
 use stel_core::pm4::Pm4Builder;
 
-use super::cmd::CommandBuffer;
+use super::cmd::{Ended, cb};
 use super::handle::{
-    dispatchable, drop_dispatchable, drop_handle, handle, new_dispatchable, new_handle, slice,
+    dispatchable, drop_dispatchable, drop_handle, handle, new_dispatchable, new_handle, own, slice,
 };
 use super::instance::find_in_chain;
 use super::internal::COPIES;
@@ -132,18 +132,19 @@ pub(crate) struct Queue {
 /// One batch of a `vkQueueSubmit`, from the call until the card is given
 /// it. Batches go in the order they were submitted, each once every signal
 /// it waits for is met (`Semaphore::blocks`), so one that waits holds all
-/// behind it.
+/// behind it. A batch owns what it names, so one the application destroys
+/// first is still there when the batch goes.
 pub(crate) struct Batch {
-    waits: Vec<(*const Semaphore, u64)>,
+    waits: Vec<(Arc<Semaphore>, u64)>,
     ibs: Vec<IndirectBuffer>,
-    buffers: Vec<VkCommandBuffer>,
-    signals: Vec<(*const Semaphore, u64)>,
-    fence: Option<*const Fence>,
+    recordings: Vec<Arc<Ended>>,
+    signals: Vec<(Arc<Semaphore>, u64)>,
+    fence: Option<Arc<Fence>>,
 }
 
 impl Batch {
     /// # Safety
-    /// The handles are this driver's, and live until the batch has run.
+    /// The handles are this driver's and live.
     unsafe fn new(
         queue: &Queue,
         waits: impl Iterator<Item = (VkSemaphore, Option<u64>)>,
@@ -154,35 +155,33 @@ impl Batch {
         unsafe {
             let waits: Vec<_> = waits
                 .map(|(s, value)| {
-                    let s = &*handle::<Semaphore>(s);
-                    (&raw const *s, s.awaited(value))
+                    let s = own::<Semaphore>(s);
+                    let value = s.awaited(value);
+                    (s, value)
                 })
                 .collect();
-            let buffers: Vec<VkCommandBuffer> = buffers.collect();
-            let filled = buffers
-                .iter()
-                .filter_map(|&cb| dispatchable::<CommandBuffer>(cb).ib())
-                .map(|(va, dwords)| IndirectBuffer { va, dwords });
+            let recordings: Vec<Arc<Ended>> = buffers.filter_map(|b| cb(b).ended.clone()).collect();
             // Work after a semaphore's signal runs after the work before it,
             // which consecutive submissions on one ring do not: the cp
             // starts the next before the last has finished
             // (`radv_queue.c`, the full flush preamble for a submission
             // that waits).
             let drain = queue.drain.get().filter(|_| !waits.is_empty());
-            let mut ibs: Vec<IndirectBuffer> = filled.collect();
+            let mut ibs: Vec<IndirectBuffer> = recordings.iter().filter_map(|r| r.ib).collect();
             if let (false, Some(drain)) = (ibs.is_empty(), drain) {
                 ibs.insert(0, *drain);
             }
             let signals = signals
                 .map(|(s, value)| {
-                    let s = &*handle::<Semaphore>(s);
-                    (&raw const *s, s.promised(value))
+                    let s = own::<Semaphore>(s);
+                    let value = s.promised(value);
+                    (s, value)
                 })
                 .collect();
             Batch {
                 waits,
                 ibs,
-                buffers,
+                recordings,
                 signals,
                 fence: None,
             }
@@ -190,16 +189,14 @@ impl Batch {
     }
 
     fn ready(&self, queue: &Queue) -> bool {
-        // SAFETY: a semaphore lives until the batches naming it have run.
-        let lies = |&(s, value): &(*const Semaphore, u64)| unsafe { &*s }.blocks(value, queue);
+        let lies = |(s, value): &(Arc<Semaphore>, u64)| s.blocks(*value, queue);
         self.waits.iter().all(|w| matches!(lies(w), Lies::Done))
     }
 
     fn blockers(&self, queue: &Queue) -> Option<Vec<Point>> {
         let (mut points, mut blocked) = (Vec::new(), false);
-        for &(s, value) in &self.waits {
-            // SAFETY: as in `ready`.
-            match unsafe { &*s }.blocks(value, queue) {
+        for (s, value) in &self.waits {
+            match s.blocks(*value, queue) {
                 Lies::Done => {}
                 Lies::At(p) => {
                     points.push(p);
@@ -361,12 +358,12 @@ impl Queue {
         let mut held = self.held();
         held.extend(batches);
         if fence != 0 {
-            // SAFETY: this driver's fence, live until the batch has run.
-            let fence = Some(&raw const *unsafe { handle::<Fence>(fence) });
+            // SAFETY: this driver's fence.
+            let fence = Some(unsafe { own::<Fence>(fence) });
             held.push_back(Batch {
                 waits: Vec::new(),
                 ibs: Vec::new(),
-                buffers: Vec::new(),
+                recordings: Vec::new(),
                 signals: Vec::new(),
                 fence,
             });
@@ -388,17 +385,14 @@ impl Queue {
                 false => self.submit(&b.ibs),
             };
             let at = Point::new(self, sent.unwrap_or(before));
-            // SAFETY: what a batch names lives until it has run.
-            unsafe {
-                for &cb in &b.buffers {
-                    dispatchable::<CommandBuffer>(cb).submitted(at);
-                }
-                for &(s, value) in &b.signals {
-                    (*s).sent(value, at);
-                }
-                if let Some(f) = b.fence {
-                    (*f).set(Some(at));
-                }
+            for r in &b.recordings {
+                r.submitted(at);
+            }
+            for (s, value) in &b.signals {
+                s.sent(*value, at);
+            }
+            if let Some(f) = &b.fence {
+                f.set(Some(at));
             }
             lost = lost.and(sent.map(drop));
         }
@@ -510,6 +504,10 @@ pub(crate) unsafe extern "system" fn destroy_device(
     // SAFETY: this driver's device; the application has no work in flight.
     unsafe {
         let dev = dispatchable::<Device>(h);
+        // A batch still held is let go before the memory it holds goes.
+        for q in dev.queues() {
+            drop(core::mem::take(&mut *q.held()));
+        }
         let mut card = dev.shared.card();
         let mut hung = false;
         for q in dev.queues() {

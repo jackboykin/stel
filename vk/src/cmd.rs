@@ -1,6 +1,8 @@
 use core::ffi::c_void;
+use std::sync::{Arc, Mutex};
 
 use stel_compiler::PushLoc;
+use stel_core::iface::IndirectBuffer;
 use stel_core::pm4::{FenceSignal, Pm4Builder, release_mem_fence64};
 
 use super::decode::{self, Coding, Decode, Parameters, Picture, Slot, VideoSession};
@@ -88,10 +90,9 @@ pub(crate) struct CommandBuffer {
     pub video: bool,
     words: Vec<u32>,
     pub state: State,
-    ib: Option<Chunk>,
     upload: Vec<Chunk>,
     upload_used: u64,
-    last: Option<Point>,
+    pub ended: Option<Arc<Ended>>,
     coding: Option<Coding>,
     error: Option<VkResult>,
 }
@@ -99,35 +100,52 @@ pub(crate) struct CommandBuffer {
 // SAFETY: the device outlives its pools and buffers.
 unsafe impl Send for CommandBuffer {}
 
+pub(crate) struct Ended {
+    device: *const Device,
+    pub ib: Option<IndirectBuffer>,
+    memory: Vec<Chunk>,
+    last: Mutex<Option<Point>>,
+}
+
+// SAFETY: the device, and the queue a point names, outlive the recordings
+// made on it; the rest is plain data.
+unsafe impl Send for Ended {}
+// SAFETY: as for `Send`; the point is behind its lock.
+unsafe impl Sync for Ended {}
+
+impl Ended {
+    pub(crate) fn submitted(&self, at: Point) {
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Some(at);
+    }
+}
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        let last = *self.last.get_mut().unwrap_or_else(|e| e.into_inner());
+        if let Err(r) = last.map_or(Ok(true), |p| p.wait(u64::MAX)) {
+            eprintln!(
+                "[stel-vk] lost the queue while freeing a command buffer ({r}); its memory stays reserved"
+            );
+            return;
+        }
+        for c in self.memory.drain(..) {
+            // SAFETY: see the Send impl.
+            unsafe { (*self.device).free(c) };
+        }
+    }
+}
+
 impl CommandBuffer {
     pub(crate) fn device(&self) -> &Device {
         // SAFETY: see the Send impl.
         unsafe { &*self.device }
     }
 
-    pub(crate) fn ib(&self) -> Option<(u64, u32)> {
-        self.ib
-            .filter(|_| !self.words.is_empty())
-            .map(|c| (c.va, self.words.len() as u32))
-    }
-
-    pub(crate) fn submitted(&mut self, at: Point) {
-        self.last = Some(at);
-    }
-
     fn reset(&mut self) {
-        if self.ib.is_some() || !self.upload.is_empty() {
-            if let Err(r) = self.last.map_or(Ok(true), |p| p.wait(u64::MAX)) {
-                eprintln!(
-                    "[stel-vk] lost the queue while freeing a command buffer ({r}); its memory stays reserved"
-                );
-                return;
-            }
-            let dev = self.device;
-            for c in self.ib.take().into_iter().chain(self.upload.drain(..)) {
-                // SAFETY: see the Send impl.
-                unsafe { (*dev).free(c) };
-            }
+        self.ended = None;
+        for c in self.upload.drain(..) {
+            // SAFETY: see the Send impl.
+            unsafe { (*self.device).free(c) };
         }
         self.upload_used = 0;
         self.coding = None;
@@ -302,10 +320,9 @@ pub(crate) unsafe extern "system" fn allocate_command_buffers(
                 video: pool.video,
                 words: Vec::new(),
                 state: State::default(),
-                ib: None,
                 upload: Vec::new(),
                 upload_used: 0,
-                last: None,
+                ended: None,
                 coding: None,
                 error: None,
             });
@@ -361,20 +378,33 @@ pub(crate) unsafe extern "system" fn end_command_buffer(h: VkCommandBuffer) -> V
     if let Some(r) = c.error {
         return r;
     }
-    if c.words.is_empty() {
-        return VK_SUCCESS;
+    let mut memory = core::mem::take(&mut c.upload);
+    let mut ib = None;
+    if !c.words.is_empty() {
+        dump_ib(&c.words);
+        let bytes = c.words.len() as u64 * 4;
+        let chunk = match c.device().alloc(bytes, PAGE) {
+            Ok(chunk) => chunk,
+            Err(r) => {
+                c.upload = memory;
+                return r;
+            }
+        };
+        // SAFETY: the chunk holds `bytes`.
+        unsafe { write_words(chunk.cpu, &c.words) };
+        ib = Some(IndirectBuffer {
+            va: chunk.va,
+            dwords: c.words.len() as u32,
+        });
+        memory.push(chunk);
     }
-    dump_ib(&c.words);
-    let bytes = c.words.len() as u64 * 4;
-    match c.device().alloc(bytes, PAGE) {
-        Ok(chunk) => {
-            // SAFETY: the chunk holds `bytes`.
-            unsafe { write_words(chunk.cpu, &c.words) };
-            c.ib = Some(chunk);
-            VK_SUCCESS
-        }
-        Err(r) => r,
-    }
+    c.ended = Some(Arc::new(Ended {
+        device: c.device,
+        ib,
+        memory,
+        last: Mutex::new(None),
+    }));
+    VK_SUCCESS
 }
 
 /// With `STEL_DUMP_IB` naming a directory, the queue preamble and every

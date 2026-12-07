@@ -3,7 +3,7 @@ use std::os::fd::{FromRawFd, OwnedFd};
 use std::time::{Duration, Instant};
 
 use super::device::{self, Device, Queue};
-use super::handle::{dispatchable, drop_handle, enumerate, handle, new_handle, slice};
+use super::handle::{dispatchable, drop_handle, enumerate, handle, new_handle, shared, slice};
 use super::resource::{self, Image};
 use super::surface::{self, FORMATS, Surface};
 use super::sync::{self, Fence, Semaphore};
@@ -352,10 +352,10 @@ pub(crate) unsafe extern "system" fn acquire_next_image(
         };
         let dev = dispatchable::<Device>(h);
         if semaphore != 0 {
-            handle::<Semaphore>(semaphore).signal(None);
+            shared::<Semaphore>(semaphore).signal(None);
         }
         if fence != 0 {
-            handle::<Fence>(fence).set(Some(dev.graphics().done()));
+            shared::<Fence>(fence).set(Some(dev.graphics().done()));
         }
         *index = i;
         dev.signalled().err().unwrap_or(VK_SUCCESS)
