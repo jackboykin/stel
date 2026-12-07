@@ -11,6 +11,9 @@
 //! interrupt handler runs. A reset wipes the display, so the scan the
 //! firmware's display had is the only one there is, and it ends where the
 //! first reset shuts the card down.
+//!
+//! A call's error goes back to its caller, and is logged only for debugging,
+//! so no caller can fill the log.
 
 use core::cell::UnsafeCell;
 use core::ffi::{c_int, c_void};
@@ -456,8 +459,7 @@ extern "C" fn stel_card_bring_up(
             c.scanning.store(scan.is_some(), Ordering::Release);
             p
         }
-        Err(e) => {
-            pr_err!("bring-up failed: {}\n", Show(e));
+        Err(_) => {
             stel_card_free(p);
             core::ptr::null_mut()
         }
@@ -537,7 +539,6 @@ extern "C" fn stel_card_finish_reset(p: *mut Card) -> c_int {
             0
         }
         Err(e) => {
-            pr_err!("mode1 recovery bring-up failed: {}\n", Show(e));
             g.dead = true;
             g.resetting = false;
             c.fault_pending.store(false, Ordering::Release);
@@ -860,7 +861,7 @@ extern "C" fn stel_open_new(p: *mut Card) -> *mut Open {
     match created {
         Ok(()) => KBox::into_raw(boxed),
         Err(e) => {
-            pr_err!("open: {}\n", Show(e));
+            pr_debug!("open: {}\n", Show(e));
             drop(boxed);
             core::ptr::null_mut()
         }
@@ -892,7 +893,7 @@ extern "C" fn stel_card_watch(p: *mut Card, elapsed_ms: u32) -> bool {
 #[unsafe(no_mangle)]
 extern "C" fn stel_card_pump(p: *mut Card) {
     if let Err(e) = card(p).with(|dev, _, _| dev.pump_video()) {
-        pr_err!("video ring: {}\n", Show(e));
+        pr_debug!("video ring: {}\n", Show(e));
     }
 }
 
@@ -923,7 +924,7 @@ extern "C" fn stel_open_quiesce(p: *mut Card, o: *mut Open, file: *mut DrmFile) 
                 if let Some(lq) = slot.take() {
                     release[i] = Some(lq.fence_bo);
                     if let Err(e) = lq.end(dev, queue_slots, space) {
-                        pr_err!("close queue: {}\n", Show(e));
+                        pr_debug!("close queue: {}\n", Show(e));
                         c.ended(dead, dev.ended());
                     }
                 }
@@ -1038,7 +1039,7 @@ extern "C" fn stel_open_map(
     match r {
         Ok(()) => 0,
         Err(e) => {
-            pr_err!("map: {}\n", Show(e));
+            pr_debug!("map: {}\n", Show(e));
             errno(&e)
         }
     }
@@ -1069,7 +1070,7 @@ extern "C" fn stel_open_unmap(p: *mut Card, o: *mut Open, key: u64) {
     let dev = unsafe { g.dev.assume_init_mut() };
     let space = unsafe { st.space.assume_init_mut() };
     if let Err(e) = dev.unmap(space, m.va, m.count) {
-        pr_err!("unmap: {}\n", Show(e));
+        pr_debug!("unmap: {}\n", Show(e));
     }
     let ended = dev.ended();
     c.ended(&mut g.dead, ended);
