@@ -39,7 +39,7 @@ use super::psp::gfx_if_defs::{
 };
 use super::psp::v14_0::{self as psp14, PspContext};
 use super::smu::v14_0_2::{self as smu14, DisplayClock, SmuMetrics, SmuState};
-use super::state::{self, State};
+use super::state::{self, QueueState, State};
 use super::vbios::{self, Vbios};
 use super::vcn::v5_0_0::{Job, MAX_VIDEO_QUEUES, Vcn, Waiting};
 use super::vm::{AddressSpace, MemType, PasidMap};
@@ -829,6 +829,19 @@ impl<P: Platform> Device<P> {
             BringUpStage::GcPowered | BringUpStage::MesStarted => state::GC_POWERED,
         };
         State::read(&self.platform, &self.props.ips, cause, blocks)
+    }
+
+    pub fn queue_state(&self, space: &AddressSpace, work: &Work) -> QueueState {
+        QueueState {
+            pasid: space.pasid,
+            video: matches!(work, Work::Video(_)),
+            submitted: work.submitted(),
+            done: work.completed(&self.platform),
+            stood_ms: match work {
+                Work::Graphics(ring) => ring.stood_ms(),
+                Work::Video(_) => None,
+            },
+        }
     }
 
     pub fn log_state(&self, heading: fmt::Arguments<'_>, state: &State) {

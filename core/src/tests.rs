@@ -4,7 +4,7 @@ use std::vec::Vec;
 use super::dcn::v4_1_0::{Plug, Scan, Seen};
 use super::dcn::v4_1_0_regs as dcn;
 use super::dcn::v4_1_0_regs::{DCN_1_0__SRCID__DC_HPD1_INT, DCN_1_0__SRCID__HUBP0_FLIP_INTERRUPT};
-use super::device::Device;
+use super::device::{Device, Work};
 use super::discovery::parse_discovery_binary;
 use super::discovery_defs::{GC_HWID, MMHUB_HWID, MP0_HWID, MP1_HWID, NBIF_HWID};
 use super::dp::edid::{self, BLOCK};
@@ -1103,6 +1103,9 @@ fn a_queue_hangs_only_when_its_fence_stands_still_with_work_behind_it() {
     assert!(dev.ended());
     assert_eq!(kind(dev.watch(&mut ring, 1)), Err(ErrorKind::Lost));
     assert_eq!(dev.state().cause, Some(hung));
+    let hung = dev.queue_state(&space, &Work::Graphics(ring));
+    assert!(hung.done < hung.submitted);
+    assert_eq!(hung.stood_ms, Some(HANG_MS));
 
     dev.destroy_address_space(space).unwrap();
     dev.shutdown().unwrap();

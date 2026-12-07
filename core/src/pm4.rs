@@ -626,6 +626,13 @@ impl Ring {
         self.units
     }
 
+    pub const fn stood_ms(&self) -> Option<u32> {
+        match self.still {
+            Some((_, ms)) => Some(ms),
+            None => None,
+        }
+    }
+
     /// The highest sequence number written to this queue's fence word.
     ///
     /// A process's own indirect buffers can write this word, so it speaks only

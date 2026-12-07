@@ -183,3 +183,27 @@ impl fmt::Display for State {
         self.lines().try_for_each(|line| write!(f, "\n{line}"))
     }
 }
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct QueueState {
+    pub pasid: u16,
+    pub video: bool,
+    pub submitted: u64,
+    pub done: u64,
+    pub stood_ms: Option<u32>,
+}
+
+impl fmt::Display for QueueState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let engine = if self.video { "video" } else { "graphics" };
+        write!(
+            f,
+            "pasid {} {engine} queue: {} of {} done",
+            self.pasid, self.done, self.submitted
+        )?;
+        match self.stood_ms {
+            Some(ms) => write!(f, ", standing {} ms", u64::from(ms)),
+            None => Ok(()),
+        }
+    }
+}
