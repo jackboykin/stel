@@ -29,6 +29,7 @@ pub const VK_MAX_DRIVER_NAME_SIZE: u32 = 256;
 pub const VK_MAX_DRIVER_INFO_SIZE: u32 = 256;
 pub const VK_MAX_DESCRIPTION_SIZE: u32 = 256;
 pub const VK_QUEUE_FAMILY_FOREIGN_EXT: u32 = !2;
+pub const VK_MAX_VIDEO_AV1_REFERENCES_PER_FRAME_KHR: u32 = 7;
 pub const VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_get_physical_device_properties2";
 pub const VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_SPEC_VERSION: u32 = 2;
 pub const VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_timeline_semaphore";
@@ -126,6 +127,31 @@ pub const STD_VIDEO_H264_NO_REFERENCE_PICTURE: u32 = 0xFF;
 pub const VK_STD_VULKAN_VIDEO_CODEC_H264_DECODE_SPEC_VERSION: u32 = 4194304;
 pub const VK_STD_VULKAN_VIDEO_CODEC_H264_DECODE_EXTENSION_NAME: &core::ffi::CStr = c"VK_STD_vulkan_video_codec_h264_decode";
 pub const STD_VIDEO_DECODE_H264_FIELD_ORDER_COUNT_LIST_SIZE: u32 = 2;
+pub const VK_KHR_VIDEO_DECODE_AV1_SPEC_VERSION: u32 = 1;
+pub const VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_video_decode_av1";
+pub const VK_STD_VULKAN_VIDEO_CODEC_AV1_DECODE_SPEC_VERSION: u32 = 4194304;
+pub const VK_STD_VULKAN_VIDEO_CODEC_AV1_DECODE_EXTENSION_NAME: &core::ffi::CStr = c"VK_STD_vulkan_video_codec_av1_decode";
+pub const STD_VIDEO_AV1_NUM_REF_FRAMES: u32 = 8;
+pub const STD_VIDEO_AV1_REFS_PER_FRAME: u32 = 7;
+pub const STD_VIDEO_AV1_TOTAL_REFS_PER_FRAME: u32 = 8;
+pub const STD_VIDEO_AV1_MAX_TILE_COLS: u32 = 64;
+pub const STD_VIDEO_AV1_MAX_TILE_ROWS: u32 = 64;
+pub const STD_VIDEO_AV1_MAX_SEGMENTS: u32 = 8;
+pub const STD_VIDEO_AV1_SEG_LVL_MAX: u32 = 8;
+pub const STD_VIDEO_AV1_PRIMARY_REF_NONE: u32 = 7;
+pub const STD_VIDEO_AV1_SELECT_INTEGER_MV: u32 = 2;
+pub const STD_VIDEO_AV1_SELECT_SCREEN_CONTENT_TOOLS: u32 = 2;
+pub const STD_VIDEO_AV1_SKIP_MODE_FRAMES: u32 = 2;
+pub const STD_VIDEO_AV1_MAX_LOOP_FILTER_STRENGTHS: u32 = 4;
+pub const STD_VIDEO_AV1_LOOP_FILTER_ADJUSTMENTS: u32 = 2;
+pub const STD_VIDEO_AV1_MAX_CDEF_FILTER_STRENGTHS: u32 = 8;
+pub const STD_VIDEO_AV1_MAX_NUM_PLANES: u32 = 3;
+pub const STD_VIDEO_AV1_GLOBAL_MOTION_PARAMS: u32 = 6;
+pub const STD_VIDEO_AV1_MAX_NUM_Y_POINTS: u32 = 14;
+pub const STD_VIDEO_AV1_MAX_NUM_CB_POINTS: u32 = 10;
+pub const STD_VIDEO_AV1_MAX_NUM_CR_POINTS: u32 = 10;
+pub const STD_VIDEO_AV1_MAX_NUM_POS_LUMA: u32 = 24;
+pub const STD_VIDEO_AV1_MAX_NUM_POS_CHROMA: u32 = 25;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -3969,6 +3995,813 @@ pub type StdVideoH264SliceType = i32;
 pub type StdVideoH264PictureType = i32;
 pub type StdVideoH264NonVclNaluType = i32;
 pub type StdVideoDecodeH264FieldOrderCount = i32;
+pub type StdVideoAV1Profile = i32;
+pub type StdVideoAV1Level = i32;
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct StdVideoAV1SequenceHeaderFlags {
+    pub bits0: u32,
+}
+
+impl StdVideoAV1SequenceHeaderFlags {
+    pub const fn still_picture(&self) -> bool {
+        self.bits0 & 1 != 0
+    }
+    pub const fn with_still_picture(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !1 | (value as u32);
+        self
+    }
+    pub const fn reduced_still_picture_header(&self) -> bool {
+        self.bits0 >> 1 & 1 != 0
+    }
+    pub const fn with_reduced_still_picture_header(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 1) | (value as u32) << 1;
+        self
+    }
+    pub const fn use_128x128_superblock(&self) -> bool {
+        self.bits0 >> 2 & 1 != 0
+    }
+    pub const fn with_use_128x128_superblock(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 2) | (value as u32) << 2;
+        self
+    }
+    pub const fn enable_filter_intra(&self) -> bool {
+        self.bits0 >> 3 & 1 != 0
+    }
+    pub const fn with_enable_filter_intra(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 3) | (value as u32) << 3;
+        self
+    }
+    pub const fn enable_intra_edge_filter(&self) -> bool {
+        self.bits0 >> 4 & 1 != 0
+    }
+    pub const fn with_enable_intra_edge_filter(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 4) | (value as u32) << 4;
+        self
+    }
+    pub const fn enable_interintra_compound(&self) -> bool {
+        self.bits0 >> 5 & 1 != 0
+    }
+    pub const fn with_enable_interintra_compound(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 5) | (value as u32) << 5;
+        self
+    }
+    pub const fn enable_masked_compound(&self) -> bool {
+        self.bits0 >> 6 & 1 != 0
+    }
+    pub const fn with_enable_masked_compound(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 6) | (value as u32) << 6;
+        self
+    }
+    pub const fn enable_warped_motion(&self) -> bool {
+        self.bits0 >> 7 & 1 != 0
+    }
+    pub const fn with_enable_warped_motion(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 7) | (value as u32) << 7;
+        self
+    }
+    pub const fn enable_dual_filter(&self) -> bool {
+        self.bits0 >> 8 & 1 != 0
+    }
+    pub const fn with_enable_dual_filter(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 8) | (value as u32) << 8;
+        self
+    }
+    pub const fn enable_order_hint(&self) -> bool {
+        self.bits0 >> 9 & 1 != 0
+    }
+    pub const fn with_enable_order_hint(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 9) | (value as u32) << 9;
+        self
+    }
+    pub const fn enable_jnt_comp(&self) -> bool {
+        self.bits0 >> 10 & 1 != 0
+    }
+    pub const fn with_enable_jnt_comp(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 10) | (value as u32) << 10;
+        self
+    }
+    pub const fn enable_ref_frame_mvs(&self) -> bool {
+        self.bits0 >> 11 & 1 != 0
+    }
+    pub const fn with_enable_ref_frame_mvs(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 11) | (value as u32) << 11;
+        self
+    }
+    pub const fn frame_id_numbers_present_flag(&self) -> bool {
+        self.bits0 >> 12 & 1 != 0
+    }
+    pub const fn with_frame_id_numbers_present_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 12) | (value as u32) << 12;
+        self
+    }
+    pub const fn enable_superres(&self) -> bool {
+        self.bits0 >> 13 & 1 != 0
+    }
+    pub const fn with_enable_superres(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 13) | (value as u32) << 13;
+        self
+    }
+    pub const fn enable_cdef(&self) -> bool {
+        self.bits0 >> 14 & 1 != 0
+    }
+    pub const fn with_enable_cdef(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 14) | (value as u32) << 14;
+        self
+    }
+    pub const fn enable_restoration(&self) -> bool {
+        self.bits0 >> 15 & 1 != 0
+    }
+    pub const fn with_enable_restoration(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 15) | (value as u32) << 15;
+        self
+    }
+    pub const fn film_grain_params_present(&self) -> bool {
+        self.bits0 >> 16 & 1 != 0
+    }
+    pub const fn with_film_grain_params_present(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 16) | (value as u32) << 16;
+        self
+    }
+    pub const fn timing_info_present_flag(&self) -> bool {
+        self.bits0 >> 17 & 1 != 0
+    }
+    pub const fn with_timing_info_present_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 17) | (value as u32) << 17;
+        self
+    }
+    pub const fn initial_display_delay_present_flag(&self) -> bool {
+        self.bits0 >> 18 & 1 != 0
+    }
+    pub const fn with_initial_display_delay_present_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 18) | (value as u32) << 18;
+        self
+    }
+    pub const fn reserved(&self) -> u32 {
+        self.bits0 >> 19 & 8191
+    }
+    pub const fn with_reserved(mut self, value: u32) -> Self {
+        self.bits0 = self.bits0 & !(8191 << 19) | (value & 8191) << 19;
+        self
+    }
+}
+pub type StdVideoAV1ColorPrimaries = i32;
+pub type StdVideoAV1TransferCharacteristics = i32;
+pub type StdVideoAV1MatrixCoefficients = i32;
+pub type StdVideoAV1ChromaSamplePosition = i32;
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct StdVideoAV1ColorConfigFlags {
+    pub bits0: u32,
+}
+
+impl StdVideoAV1ColorConfigFlags {
+    pub const fn mono_chrome(&self) -> bool {
+        self.bits0 & 1 != 0
+    }
+    pub const fn with_mono_chrome(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !1 | (value as u32);
+        self
+    }
+    pub const fn color_range(&self) -> bool {
+        self.bits0 >> 1 & 1 != 0
+    }
+    pub const fn with_color_range(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 1) | (value as u32) << 1;
+        self
+    }
+    pub const fn separate_uv_delta_q(&self) -> bool {
+        self.bits0 >> 2 & 1 != 0
+    }
+    pub const fn with_separate_uv_delta_q(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 2) | (value as u32) << 2;
+        self
+    }
+    pub const fn color_description_present_flag(&self) -> bool {
+        self.bits0 >> 3 & 1 != 0
+    }
+    pub const fn with_color_description_present_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 3) | (value as u32) << 3;
+        self
+    }
+    pub const fn reserved(&self) -> u32 {
+        self.bits0 >> 4 & 268435455
+    }
+    pub const fn with_reserved(mut self, value: u32) -> Self {
+        self.bits0 = self.bits0 & !(268435455 << 4) | (value & 268435455) << 4;
+        self
+    }
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct StdVideoAV1ColorConfig {
+    pub flags: StdVideoAV1ColorConfigFlags,
+    pub BitDepth: u8,
+    pub subsampling_x: u8,
+    pub subsampling_y: u8,
+    pub reserved1: u8,
+    pub color_primaries: StdVideoAV1ColorPrimaries,
+    pub transfer_characteristics: StdVideoAV1TransferCharacteristics,
+    pub matrix_coefficients: StdVideoAV1MatrixCoefficients,
+    pub chroma_sample_position: StdVideoAV1ChromaSamplePosition,
+}
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct StdVideoAV1TimingInfoFlags {
+    pub bits0: u32,
+}
+
+impl StdVideoAV1TimingInfoFlags {
+    pub const fn equal_picture_interval(&self) -> bool {
+        self.bits0 & 1 != 0
+    }
+    pub const fn with_equal_picture_interval(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !1 | (value as u32);
+        self
+    }
+    pub const fn reserved(&self) -> u32 {
+        self.bits0 >> 1 & 2147483647
+    }
+    pub const fn with_reserved(mut self, value: u32) -> Self {
+        self.bits0 = self.bits0 & !(2147483647 << 1) | (value & 2147483647) << 1;
+        self
+    }
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct StdVideoAV1TimingInfo {
+    pub flags: StdVideoAV1TimingInfoFlags,
+    pub num_units_in_display_tick: u32,
+    pub time_scale: u32,
+    pub num_ticks_per_picture_minus_1: u32,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct StdVideoAV1SequenceHeader {
+    pub flags: StdVideoAV1SequenceHeaderFlags,
+    pub seq_profile: StdVideoAV1Profile,
+    pub frame_width_bits_minus_1: u8,
+    pub frame_height_bits_minus_1: u8,
+    pub max_frame_width_minus_1: u16,
+    pub max_frame_height_minus_1: u16,
+    pub delta_frame_id_length_minus_2: u8,
+    pub additional_frame_id_length_minus_1: u8,
+    pub order_hint_bits_minus_1: u8,
+    pub seq_force_integer_mv: u8,
+    pub seq_force_screen_content_tools: u8,
+    pub reserved1: [u8; 5],
+    pub pColorConfig: *const StdVideoAV1ColorConfig,
+    pub pTimingInfo: *const StdVideoAV1TimingInfo,
+}
+pub type StdVideoAV1FrameType = i32;
+pub type StdVideoAV1ReferenceName = i32;
+pub type StdVideoAV1InterpolationFilter = i32;
+pub type StdVideoAV1TxMode = i32;
+pub type StdVideoAV1FrameRestorationType = i32;
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct StdVideoAV1TileInfoFlags {
+    pub bits0: u32,
+}
+
+impl StdVideoAV1TileInfoFlags {
+    pub const fn uniform_tile_spacing_flag(&self) -> bool {
+        self.bits0 & 1 != 0
+    }
+    pub const fn with_uniform_tile_spacing_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !1 | (value as u32);
+        self
+    }
+    pub const fn reserved(&self) -> u32 {
+        self.bits0 >> 1 & 2147483647
+    }
+    pub const fn with_reserved(mut self, value: u32) -> Self {
+        self.bits0 = self.bits0 & !(2147483647 << 1) | (value & 2147483647) << 1;
+        self
+    }
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct StdVideoAV1TileInfo {
+    pub flags: StdVideoAV1TileInfoFlags,
+    pub TileCols: u8,
+    pub TileRows: u8,
+    pub context_update_tile_id: u16,
+    pub tile_size_bytes_minus_1: u8,
+    pub reserved1: [u8; 7],
+    pub pMiColStarts: *const u16,
+    pub pMiRowStarts: *const u16,
+    pub pWidthInSbsMinus1: *const u16,
+    pub pHeightInSbsMinus1: *const u16,
+}
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct StdVideoAV1QuantizationFlags {
+    pub bits0: u32,
+}
+
+impl StdVideoAV1QuantizationFlags {
+    pub const fn using_qmatrix(&self) -> bool {
+        self.bits0 & 1 != 0
+    }
+    pub const fn with_using_qmatrix(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !1 | (value as u32);
+        self
+    }
+    pub const fn diff_uv_delta(&self) -> bool {
+        self.bits0 >> 1 & 1 != 0
+    }
+    pub const fn with_diff_uv_delta(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 1) | (value as u32) << 1;
+        self
+    }
+    pub const fn reserved(&self) -> u32 {
+        self.bits0 >> 2 & 1073741823
+    }
+    pub const fn with_reserved(mut self, value: u32) -> Self {
+        self.bits0 = self.bits0 & !(1073741823 << 2) | (value & 1073741823) << 2;
+        self
+    }
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct StdVideoAV1Quantization {
+    pub flags: StdVideoAV1QuantizationFlags,
+    pub base_q_idx: u8,
+    pub DeltaQYDc: i8,
+    pub DeltaQUDc: i8,
+    pub DeltaQUAc: i8,
+    pub DeltaQVDc: i8,
+    pub DeltaQVAc: i8,
+    pub qm_y: u8,
+    pub qm_u: u8,
+    pub qm_v: u8,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct StdVideoAV1Segmentation {
+    pub FeatureEnabled: [u8; STD_VIDEO_AV1_MAX_SEGMENTS as usize],
+    pub FeatureData: [[i16; STD_VIDEO_AV1_SEG_LVL_MAX as usize]; STD_VIDEO_AV1_MAX_SEGMENTS as usize],
+}
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct StdVideoAV1LoopFilterFlags {
+    pub bits0: u32,
+}
+
+impl StdVideoAV1LoopFilterFlags {
+    pub const fn loop_filter_delta_enabled(&self) -> bool {
+        self.bits0 & 1 != 0
+    }
+    pub const fn with_loop_filter_delta_enabled(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !1 | (value as u32);
+        self
+    }
+    pub const fn loop_filter_delta_update(&self) -> bool {
+        self.bits0 >> 1 & 1 != 0
+    }
+    pub const fn with_loop_filter_delta_update(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 1) | (value as u32) << 1;
+        self
+    }
+    pub const fn reserved(&self) -> u32 {
+        self.bits0 >> 2 & 1073741823
+    }
+    pub const fn with_reserved(mut self, value: u32) -> Self {
+        self.bits0 = self.bits0 & !(1073741823 << 2) | (value & 1073741823) << 2;
+        self
+    }
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct StdVideoAV1LoopFilter {
+    pub flags: StdVideoAV1LoopFilterFlags,
+    pub loop_filter_level: [u8; STD_VIDEO_AV1_MAX_LOOP_FILTER_STRENGTHS as usize],
+    pub loop_filter_sharpness: u8,
+    pub update_ref_delta: u8,
+    pub loop_filter_ref_deltas: [i8; STD_VIDEO_AV1_TOTAL_REFS_PER_FRAME as usize],
+    pub update_mode_delta: u8,
+    pub loop_filter_mode_deltas: [i8; STD_VIDEO_AV1_LOOP_FILTER_ADJUSTMENTS as usize],
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct StdVideoAV1CDEF {
+    pub cdef_damping_minus_3: u8,
+    pub cdef_bits: u8,
+    pub cdef_y_pri_strength: [u8; STD_VIDEO_AV1_MAX_CDEF_FILTER_STRENGTHS as usize],
+    pub cdef_y_sec_strength: [u8; STD_VIDEO_AV1_MAX_CDEF_FILTER_STRENGTHS as usize],
+    pub cdef_uv_pri_strength: [u8; STD_VIDEO_AV1_MAX_CDEF_FILTER_STRENGTHS as usize],
+    pub cdef_uv_sec_strength: [u8; STD_VIDEO_AV1_MAX_CDEF_FILTER_STRENGTHS as usize],
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct StdVideoAV1LoopRestoration {
+    pub FrameRestorationType: [StdVideoAV1FrameRestorationType; STD_VIDEO_AV1_MAX_NUM_PLANES as usize],
+    pub LoopRestorationSize: [u16; STD_VIDEO_AV1_MAX_NUM_PLANES as usize],
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct StdVideoAV1GlobalMotion {
+    pub GmType: [u8; STD_VIDEO_AV1_NUM_REF_FRAMES as usize],
+    pub gm_params: [[i32; STD_VIDEO_AV1_GLOBAL_MOTION_PARAMS as usize]; STD_VIDEO_AV1_NUM_REF_FRAMES as usize],
+}
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct StdVideoAV1FilmGrainFlags {
+    pub bits0: u32,
+}
+
+impl StdVideoAV1FilmGrainFlags {
+    pub const fn chroma_scaling_from_luma(&self) -> bool {
+        self.bits0 & 1 != 0
+    }
+    pub const fn with_chroma_scaling_from_luma(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !1 | (value as u32);
+        self
+    }
+    pub const fn overlap_flag(&self) -> bool {
+        self.bits0 >> 1 & 1 != 0
+    }
+    pub const fn with_overlap_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 1) | (value as u32) << 1;
+        self
+    }
+    pub const fn clip_to_restricted_range(&self) -> bool {
+        self.bits0 >> 2 & 1 != 0
+    }
+    pub const fn with_clip_to_restricted_range(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 2) | (value as u32) << 2;
+        self
+    }
+    pub const fn update_grain(&self) -> bool {
+        self.bits0 >> 3 & 1 != 0
+    }
+    pub const fn with_update_grain(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 3) | (value as u32) << 3;
+        self
+    }
+    pub const fn reserved(&self) -> u32 {
+        self.bits0 >> 4 & 268435455
+    }
+    pub const fn with_reserved(mut self, value: u32) -> Self {
+        self.bits0 = self.bits0 & !(268435455 << 4) | (value & 268435455) << 4;
+        self
+    }
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct StdVideoAV1FilmGrain {
+    pub flags: StdVideoAV1FilmGrainFlags,
+    pub grain_scaling_minus_8: u8,
+    pub ar_coeff_lag: u8,
+    pub ar_coeff_shift_minus_6: u8,
+    pub grain_scale_shift: u8,
+    pub grain_seed: u16,
+    pub film_grain_params_ref_idx: u8,
+    pub num_y_points: u8,
+    pub point_y_value: [u8; STD_VIDEO_AV1_MAX_NUM_Y_POINTS as usize],
+    pub point_y_scaling: [u8; STD_VIDEO_AV1_MAX_NUM_Y_POINTS as usize],
+    pub num_cb_points: u8,
+    pub point_cb_value: [u8; STD_VIDEO_AV1_MAX_NUM_CB_POINTS as usize],
+    pub point_cb_scaling: [u8; STD_VIDEO_AV1_MAX_NUM_CB_POINTS as usize],
+    pub num_cr_points: u8,
+    pub point_cr_value: [u8; STD_VIDEO_AV1_MAX_NUM_CR_POINTS as usize],
+    pub point_cr_scaling: [u8; STD_VIDEO_AV1_MAX_NUM_CR_POINTS as usize],
+    pub ar_coeffs_y_plus_128: [i8; STD_VIDEO_AV1_MAX_NUM_POS_LUMA as usize],
+    pub ar_coeffs_cb_plus_128: [i8; STD_VIDEO_AV1_MAX_NUM_POS_CHROMA as usize],
+    pub ar_coeffs_cr_plus_128: [i8; STD_VIDEO_AV1_MAX_NUM_POS_CHROMA as usize],
+    pub cb_mult: u8,
+    pub cb_luma_mult: u8,
+    pub cb_offset: u16,
+    pub cr_mult: u8,
+    pub cr_luma_mult: u8,
+    pub cr_offset: u16,
+}
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct StdVideoDecodeAV1PictureInfoFlags {
+    pub bits0: u32,
+}
+
+impl StdVideoDecodeAV1PictureInfoFlags {
+    pub const fn error_resilient_mode(&self) -> bool {
+        self.bits0 & 1 != 0
+    }
+    pub const fn with_error_resilient_mode(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !1 | (value as u32);
+        self
+    }
+    pub const fn disable_cdf_update(&self) -> bool {
+        self.bits0 >> 1 & 1 != 0
+    }
+    pub const fn with_disable_cdf_update(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 1) | (value as u32) << 1;
+        self
+    }
+    pub const fn use_superres(&self) -> bool {
+        self.bits0 >> 2 & 1 != 0
+    }
+    pub const fn with_use_superres(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 2) | (value as u32) << 2;
+        self
+    }
+    pub const fn render_and_frame_size_different(&self) -> bool {
+        self.bits0 >> 3 & 1 != 0
+    }
+    pub const fn with_render_and_frame_size_different(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 3) | (value as u32) << 3;
+        self
+    }
+    pub const fn allow_screen_content_tools(&self) -> bool {
+        self.bits0 >> 4 & 1 != 0
+    }
+    pub const fn with_allow_screen_content_tools(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 4) | (value as u32) << 4;
+        self
+    }
+    pub const fn is_filter_switchable(&self) -> bool {
+        self.bits0 >> 5 & 1 != 0
+    }
+    pub const fn with_is_filter_switchable(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 5) | (value as u32) << 5;
+        self
+    }
+    pub const fn force_integer_mv(&self) -> bool {
+        self.bits0 >> 6 & 1 != 0
+    }
+    pub const fn with_force_integer_mv(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 6) | (value as u32) << 6;
+        self
+    }
+    pub const fn frame_size_override_flag(&self) -> bool {
+        self.bits0 >> 7 & 1 != 0
+    }
+    pub const fn with_frame_size_override_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 7) | (value as u32) << 7;
+        self
+    }
+    pub const fn buffer_removal_time_present_flag(&self) -> bool {
+        self.bits0 >> 8 & 1 != 0
+    }
+    pub const fn with_buffer_removal_time_present_flag(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 8) | (value as u32) << 8;
+        self
+    }
+    pub const fn allow_intrabc(&self) -> bool {
+        self.bits0 >> 9 & 1 != 0
+    }
+    pub const fn with_allow_intrabc(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 9) | (value as u32) << 9;
+        self
+    }
+    pub const fn frame_refs_short_signaling(&self) -> bool {
+        self.bits0 >> 10 & 1 != 0
+    }
+    pub const fn with_frame_refs_short_signaling(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 10) | (value as u32) << 10;
+        self
+    }
+    pub const fn allow_high_precision_mv(&self) -> bool {
+        self.bits0 >> 11 & 1 != 0
+    }
+    pub const fn with_allow_high_precision_mv(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 11) | (value as u32) << 11;
+        self
+    }
+    pub const fn is_motion_mode_switchable(&self) -> bool {
+        self.bits0 >> 12 & 1 != 0
+    }
+    pub const fn with_is_motion_mode_switchable(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 12) | (value as u32) << 12;
+        self
+    }
+    pub const fn use_ref_frame_mvs(&self) -> bool {
+        self.bits0 >> 13 & 1 != 0
+    }
+    pub const fn with_use_ref_frame_mvs(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 13) | (value as u32) << 13;
+        self
+    }
+    pub const fn disable_frame_end_update_cdf(&self) -> bool {
+        self.bits0 >> 14 & 1 != 0
+    }
+    pub const fn with_disable_frame_end_update_cdf(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 14) | (value as u32) << 14;
+        self
+    }
+    pub const fn allow_warped_motion(&self) -> bool {
+        self.bits0 >> 15 & 1 != 0
+    }
+    pub const fn with_allow_warped_motion(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 15) | (value as u32) << 15;
+        self
+    }
+    pub const fn reduced_tx_set(&self) -> bool {
+        self.bits0 >> 16 & 1 != 0
+    }
+    pub const fn with_reduced_tx_set(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 16) | (value as u32) << 16;
+        self
+    }
+    pub const fn reference_select(&self) -> bool {
+        self.bits0 >> 17 & 1 != 0
+    }
+    pub const fn with_reference_select(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 17) | (value as u32) << 17;
+        self
+    }
+    pub const fn skip_mode_present(&self) -> bool {
+        self.bits0 >> 18 & 1 != 0
+    }
+    pub const fn with_skip_mode_present(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 18) | (value as u32) << 18;
+        self
+    }
+    pub const fn delta_q_present(&self) -> bool {
+        self.bits0 >> 19 & 1 != 0
+    }
+    pub const fn with_delta_q_present(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 19) | (value as u32) << 19;
+        self
+    }
+    pub const fn delta_lf_present(&self) -> bool {
+        self.bits0 >> 20 & 1 != 0
+    }
+    pub const fn with_delta_lf_present(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 20) | (value as u32) << 20;
+        self
+    }
+    pub const fn delta_lf_multi(&self) -> bool {
+        self.bits0 >> 21 & 1 != 0
+    }
+    pub const fn with_delta_lf_multi(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 21) | (value as u32) << 21;
+        self
+    }
+    pub const fn segmentation_enabled(&self) -> bool {
+        self.bits0 >> 22 & 1 != 0
+    }
+    pub const fn with_segmentation_enabled(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 22) | (value as u32) << 22;
+        self
+    }
+    pub const fn segmentation_update_map(&self) -> bool {
+        self.bits0 >> 23 & 1 != 0
+    }
+    pub const fn with_segmentation_update_map(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 23) | (value as u32) << 23;
+        self
+    }
+    pub const fn segmentation_temporal_update(&self) -> bool {
+        self.bits0 >> 24 & 1 != 0
+    }
+    pub const fn with_segmentation_temporal_update(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 24) | (value as u32) << 24;
+        self
+    }
+    pub const fn segmentation_update_data(&self) -> bool {
+        self.bits0 >> 25 & 1 != 0
+    }
+    pub const fn with_segmentation_update_data(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 25) | (value as u32) << 25;
+        self
+    }
+    pub const fn UsesLr(&self) -> bool {
+        self.bits0 >> 26 & 1 != 0
+    }
+    pub const fn with_UsesLr(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 26) | (value as u32) << 26;
+        self
+    }
+    pub const fn usesChromaLr(&self) -> bool {
+        self.bits0 >> 27 & 1 != 0
+    }
+    pub const fn with_usesChromaLr(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 27) | (value as u32) << 27;
+        self
+    }
+    pub const fn apply_grain(&self) -> bool {
+        self.bits0 >> 28 & 1 != 0
+    }
+    pub const fn with_apply_grain(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 28) | (value as u32) << 28;
+        self
+    }
+    pub const fn reserved(&self) -> u32 {
+        self.bits0 >> 29 & 7
+    }
+    pub const fn with_reserved(mut self, value: u32) -> Self {
+        self.bits0 = self.bits0 & !(7 << 29) | (value & 7) << 29;
+        self
+    }
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct StdVideoDecodeAV1PictureInfo {
+    pub flags: StdVideoDecodeAV1PictureInfoFlags,
+    pub frame_type: StdVideoAV1FrameType,
+    pub current_frame_id: u32,
+    pub OrderHint: u8,
+    pub primary_ref_frame: u8,
+    pub refresh_frame_flags: u8,
+    pub reserved1: u8,
+    pub interpolation_filter: StdVideoAV1InterpolationFilter,
+    pub TxMode: StdVideoAV1TxMode,
+    pub delta_q_res: u8,
+    pub delta_lf_res: u8,
+    pub SkipModeFrame: [u8; STD_VIDEO_AV1_SKIP_MODE_FRAMES as usize],
+    pub coded_denom: u8,
+    pub reserved2: [u8; 3],
+    pub OrderHints: [u8; STD_VIDEO_AV1_NUM_REF_FRAMES as usize],
+    pub expectedFrameId: [u32; STD_VIDEO_AV1_NUM_REF_FRAMES as usize],
+    pub pTileInfo: *const StdVideoAV1TileInfo,
+    pub pQuantization: *const StdVideoAV1Quantization,
+    pub pSegmentation: *const StdVideoAV1Segmentation,
+    pub pLoopFilter: *const StdVideoAV1LoopFilter,
+    pub pCDEF: *const StdVideoAV1CDEF,
+    pub pLoopRestoration: *const StdVideoAV1LoopRestoration,
+    pub pGlobalMotion: *const StdVideoAV1GlobalMotion,
+    pub pFilmGrain: *const StdVideoAV1FilmGrain,
+}
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct StdVideoDecodeAV1ReferenceInfoFlags {
+    pub bits0: u32,
+}
+
+impl StdVideoDecodeAV1ReferenceInfoFlags {
+    pub const fn disable_frame_end_update_cdf(&self) -> bool {
+        self.bits0 & 1 != 0
+    }
+    pub const fn with_disable_frame_end_update_cdf(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !1 | (value as u32);
+        self
+    }
+    pub const fn segmentation_enabled(&self) -> bool {
+        self.bits0 >> 1 & 1 != 0
+    }
+    pub const fn with_segmentation_enabled(mut self, value: bool) -> Self {
+        self.bits0 = self.bits0 & !(1 << 1) | (value as u32) << 1;
+        self
+    }
+    pub const fn reserved(&self) -> u32 {
+        self.bits0 >> 2 & 1073741823
+    }
+    pub const fn with_reserved(mut self, value: u32) -> Self {
+        self.bits0 = self.bits0 & !(1073741823 << 2) | (value & 1073741823) << 2;
+        self
+    }
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct StdVideoDecodeAV1ReferenceInfo {
+    pub flags: StdVideoDecodeAV1ReferenceInfoFlags,
+    pub frame_type: u8,
+    pub RefFrameSignBias: u8,
+    pub OrderHint: u8,
+    pub SavedOrderHints: [u8; STD_VIDEO_AV1_NUM_REF_FRAMES as usize],
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkVideoDecodeAV1ProfileInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const c_void,
+    pub stdProfile: StdVideoAV1Profile,
+    pub filmGrainSupport: u32,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkVideoDecodeAV1CapabilitiesKHR {
+    pub sType: VkStructureType,
+    pub pNext: *mut c_void,
+    pub maxLevel: StdVideoAV1Level,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkVideoDecodeAV1SessionParametersCreateInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const c_void,
+    pub pStdSequenceHeader: *const StdVideoAV1SequenceHeader,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkVideoDecodeAV1PictureInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const c_void,
+    pub pStdPictureInfo: *const StdVideoDecodeAV1PictureInfo,
+    pub referenceNameSlotIndices: [i32; VK_MAX_VIDEO_AV1_REFERENCES_PER_FRAME_KHR as usize],
+    pub frameHeaderOffset: u32,
+    pub tileCount: u32,
+    pub pTileOffsets: *const u32,
+    pub pTileSizes: *const u32,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkVideoDecodeAV1DpbSlotInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const c_void,
+    pub pStdReferenceInfo: *const StdVideoDecodeAV1ReferenceInfo,
+}
 
 pub const VK_SUCCESS: VkResult = 0;
 pub const VK_NOT_READY: VkResult = 1;
@@ -4708,6 +5541,26 @@ pub const STD_VIDEO_H264_NON_VCL_NALU_TYPE_INVALID: StdVideoH264NonVclNaluType =
 pub const STD_VIDEO_DECODE_H264_FIELD_ORDER_COUNT_TOP: StdVideoDecodeH264FieldOrderCount = 0;
 pub const STD_VIDEO_DECODE_H264_FIELD_ORDER_COUNT_BOTTOM: StdVideoDecodeH264FieldOrderCount = 1;
 pub const STD_VIDEO_DECODE_H264_FIELD_ORDER_COUNT_INVALID: StdVideoDecodeH264FieldOrderCount = 2147483647;
+pub const STD_VIDEO_AV1_PROFILE_MAIN: StdVideoAV1Profile = 0;
+pub const STD_VIDEO_AV1_PROFILE_HIGH: StdVideoAV1Profile = 1;
+pub const STD_VIDEO_AV1_PROFILE_PROFESSIONAL: StdVideoAV1Profile = 2;
+pub const STD_VIDEO_AV1_FRAME_TYPE_KEY: StdVideoAV1FrameType = 0;
+pub const STD_VIDEO_AV1_FRAME_TYPE_INTER: StdVideoAV1FrameType = 1;
+pub const STD_VIDEO_AV1_FRAME_TYPE_INTRA_ONLY: StdVideoAV1FrameType = 2;
+pub const STD_VIDEO_AV1_FRAME_TYPE_SWITCH: StdVideoAV1FrameType = 3;
+pub const STD_VIDEO_AV1_INTERPOLATION_FILTER_EIGHTTAP: StdVideoAV1InterpolationFilter = 0;
+pub const STD_VIDEO_AV1_INTERPOLATION_FILTER_SWITCHABLE: StdVideoAV1InterpolationFilter = 4;
+pub const STD_VIDEO_AV1_TX_MODE_ONLY_4X4: StdVideoAV1TxMode = 0;
+pub const STD_VIDEO_AV1_TX_MODE_LARGEST: StdVideoAV1TxMode = 1;
+pub const STD_VIDEO_AV1_TX_MODE_SELECT: StdVideoAV1TxMode = 2;
+pub const STD_VIDEO_AV1_FRAME_RESTORATION_TYPE_NONE: StdVideoAV1FrameRestorationType = 0;
+pub const STD_VIDEO_AV1_LEVEL_6_1: StdVideoAV1Level = 17;
+pub const VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_CAPABILITIES_KHR: VkStructureType = 1000512000;
+pub const VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_PICTURE_INFO_KHR: VkStructureType = 1000512001;
+pub const VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_PROFILE_INFO_KHR: VkStructureType = 1000512003;
+pub const VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_SESSION_PARAMETERS_CREATE_INFO_KHR: VkStructureType = 1000512004;
+pub const VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_DPB_SLOT_INFO_KHR: VkStructureType = 1000512005;
+pub const VK_VIDEO_CODEC_OPERATION_DECODE_AV1_BIT_KHR: VkVideoCodecOperationFlagBitsKHR = 4;
 
 pub type PFN_vkCreateInstance = unsafe extern "system" fn(pCreateInfo: *const VkInstanceCreateInfo, pAllocator: *const VkAllocationCallbacks, pInstance: *mut VkInstance) -> VkResult;
 pub type PFN_vkDestroyInstance = unsafe extern "system" fn(instance: VkInstance, pAllocator: *const VkAllocationCallbacks);
@@ -5164,6 +6017,7 @@ pub const EXTENSION_DEPENDS: &[(&str, &str)] = &[
     ("VK_EXT_custom_border_color", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_EXT_physical_device_drm", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_KHR_maintenance5", "(VK_VERSION_1_1+VK_KHR_dynamic_rendering),VK_VERSION_1_3"),
+    ("VK_KHR_video_decode_av1", "VK_KHR_video_decode_queue"),
     ("VK_KHR_vertex_attribute_divisor", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_KHR_robustness2", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
 ];
@@ -8879,3 +9733,171 @@ const _: () = assert!(size_of::<VkVideoDecodeH264DpbSlotInfoKHR>() == 24);
 const _: () = assert!(offset_of!(VkVideoDecodeH264DpbSlotInfoKHR, sType) == 0);
 const _: () = assert!(offset_of!(VkVideoDecodeH264DpbSlotInfoKHR, pNext) == 8);
 const _: () = assert!(offset_of!(VkVideoDecodeH264DpbSlotInfoKHR, pStdReferenceInfo) == 16);
+const _: () = assert!(size_of::<StdVideoAV1SequenceHeaderFlags>() == 4);
+const _: () = assert!(size_of::<StdVideoAV1ColorConfigFlags>() == 4);
+const _: () = assert!(size_of::<StdVideoAV1ColorConfig>() == 24);
+const _: () = assert!(offset_of!(StdVideoAV1ColorConfig, flags) == 0);
+const _: () = assert!(offset_of!(StdVideoAV1ColorConfig, BitDepth) == 4);
+const _: () = assert!(offset_of!(StdVideoAV1ColorConfig, subsampling_x) == 5);
+const _: () = assert!(offset_of!(StdVideoAV1ColorConfig, subsampling_y) == 6);
+const _: () = assert!(offset_of!(StdVideoAV1ColorConfig, reserved1) == 7);
+const _: () = assert!(offset_of!(StdVideoAV1ColorConfig, color_primaries) == 8);
+const _: () = assert!(offset_of!(StdVideoAV1ColorConfig, transfer_characteristics) == 12);
+const _: () = assert!(offset_of!(StdVideoAV1ColorConfig, matrix_coefficients) == 16);
+const _: () = assert!(offset_of!(StdVideoAV1ColorConfig, chroma_sample_position) == 20);
+const _: () = assert!(size_of::<StdVideoAV1TimingInfoFlags>() == 4);
+const _: () = assert!(size_of::<StdVideoAV1TimingInfo>() == 16);
+const _: () = assert!(offset_of!(StdVideoAV1TimingInfo, flags) == 0);
+const _: () = assert!(offset_of!(StdVideoAV1TimingInfo, num_units_in_display_tick) == 4);
+const _: () = assert!(offset_of!(StdVideoAV1TimingInfo, time_scale) == 8);
+const _: () = assert!(offset_of!(StdVideoAV1TimingInfo, num_ticks_per_picture_minus_1) == 12);
+const _: () = assert!(size_of::<StdVideoAV1SequenceHeader>() == 40);
+const _: () = assert!(offset_of!(StdVideoAV1SequenceHeader, flags) == 0);
+const _: () = assert!(offset_of!(StdVideoAV1SequenceHeader, seq_profile) == 4);
+const _: () = assert!(offset_of!(StdVideoAV1SequenceHeader, frame_width_bits_minus_1) == 8);
+const _: () = assert!(offset_of!(StdVideoAV1SequenceHeader, frame_height_bits_minus_1) == 9);
+const _: () = assert!(offset_of!(StdVideoAV1SequenceHeader, max_frame_width_minus_1) == 10);
+const _: () = assert!(offset_of!(StdVideoAV1SequenceHeader, max_frame_height_minus_1) == 12);
+const _: () = assert!(offset_of!(StdVideoAV1SequenceHeader, delta_frame_id_length_minus_2) == 14);
+const _: () = assert!(offset_of!(StdVideoAV1SequenceHeader, additional_frame_id_length_minus_1) == 15);
+const _: () = assert!(offset_of!(StdVideoAV1SequenceHeader, order_hint_bits_minus_1) == 16);
+const _: () = assert!(offset_of!(StdVideoAV1SequenceHeader, seq_force_integer_mv) == 17);
+const _: () = assert!(offset_of!(StdVideoAV1SequenceHeader, seq_force_screen_content_tools) == 18);
+const _: () = assert!(offset_of!(StdVideoAV1SequenceHeader, reserved1) == 19);
+const _: () = assert!(offset_of!(StdVideoAV1SequenceHeader, pColorConfig) == 24);
+const _: () = assert!(offset_of!(StdVideoAV1SequenceHeader, pTimingInfo) == 32);
+const _: () = assert!(size_of::<StdVideoAV1TileInfoFlags>() == 4);
+const _: () = assert!(size_of::<StdVideoAV1TileInfo>() == 48);
+const _: () = assert!(offset_of!(StdVideoAV1TileInfo, flags) == 0);
+const _: () = assert!(offset_of!(StdVideoAV1TileInfo, TileCols) == 4);
+const _: () = assert!(offset_of!(StdVideoAV1TileInfo, TileRows) == 5);
+const _: () = assert!(offset_of!(StdVideoAV1TileInfo, context_update_tile_id) == 6);
+const _: () = assert!(offset_of!(StdVideoAV1TileInfo, tile_size_bytes_minus_1) == 8);
+const _: () = assert!(offset_of!(StdVideoAV1TileInfo, reserved1) == 9);
+const _: () = assert!(offset_of!(StdVideoAV1TileInfo, pMiColStarts) == 16);
+const _: () = assert!(offset_of!(StdVideoAV1TileInfo, pMiRowStarts) == 24);
+const _: () = assert!(offset_of!(StdVideoAV1TileInfo, pWidthInSbsMinus1) == 32);
+const _: () = assert!(offset_of!(StdVideoAV1TileInfo, pHeightInSbsMinus1) == 40);
+const _: () = assert!(size_of::<StdVideoAV1QuantizationFlags>() == 4);
+const _: () = assert!(size_of::<StdVideoAV1Quantization>() == 16);
+const _: () = assert!(offset_of!(StdVideoAV1Quantization, flags) == 0);
+const _: () = assert!(offset_of!(StdVideoAV1Quantization, base_q_idx) == 4);
+const _: () = assert!(offset_of!(StdVideoAV1Quantization, DeltaQYDc) == 5);
+const _: () = assert!(offset_of!(StdVideoAV1Quantization, DeltaQUDc) == 6);
+const _: () = assert!(offset_of!(StdVideoAV1Quantization, DeltaQUAc) == 7);
+const _: () = assert!(offset_of!(StdVideoAV1Quantization, DeltaQVDc) == 8);
+const _: () = assert!(offset_of!(StdVideoAV1Quantization, DeltaQVAc) == 9);
+const _: () = assert!(offset_of!(StdVideoAV1Quantization, qm_y) == 10);
+const _: () = assert!(offset_of!(StdVideoAV1Quantization, qm_u) == 11);
+const _: () = assert!(offset_of!(StdVideoAV1Quantization, qm_v) == 12);
+const _: () = assert!(size_of::<StdVideoAV1Segmentation>() == 136);
+const _: () = assert!(offset_of!(StdVideoAV1Segmentation, FeatureEnabled) == 0);
+const _: () = assert!(offset_of!(StdVideoAV1Segmentation, FeatureData) == 8);
+const _: () = assert!(size_of::<StdVideoAV1LoopFilterFlags>() == 4);
+const _: () = assert!(size_of::<StdVideoAV1LoopFilter>() == 24);
+const _: () = assert!(offset_of!(StdVideoAV1LoopFilter, flags) == 0);
+const _: () = assert!(offset_of!(StdVideoAV1LoopFilter, loop_filter_level) == 4);
+const _: () = assert!(offset_of!(StdVideoAV1LoopFilter, loop_filter_sharpness) == 8);
+const _: () = assert!(offset_of!(StdVideoAV1LoopFilter, update_ref_delta) == 9);
+const _: () = assert!(offset_of!(StdVideoAV1LoopFilter, loop_filter_ref_deltas) == 10);
+const _: () = assert!(offset_of!(StdVideoAV1LoopFilter, update_mode_delta) == 18);
+const _: () = assert!(offset_of!(StdVideoAV1LoopFilter, loop_filter_mode_deltas) == 19);
+const _: () = assert!(size_of::<StdVideoAV1CDEF>() == 34);
+const _: () = assert!(offset_of!(StdVideoAV1CDEF, cdef_damping_minus_3) == 0);
+const _: () = assert!(offset_of!(StdVideoAV1CDEF, cdef_bits) == 1);
+const _: () = assert!(offset_of!(StdVideoAV1CDEF, cdef_y_pri_strength) == 2);
+const _: () = assert!(offset_of!(StdVideoAV1CDEF, cdef_y_sec_strength) == 10);
+const _: () = assert!(offset_of!(StdVideoAV1CDEF, cdef_uv_pri_strength) == 18);
+const _: () = assert!(offset_of!(StdVideoAV1CDEF, cdef_uv_sec_strength) == 26);
+const _: () = assert!(size_of::<StdVideoAV1LoopRestoration>() == 20);
+const _: () = assert!(offset_of!(StdVideoAV1LoopRestoration, FrameRestorationType) == 0);
+const _: () = assert!(offset_of!(StdVideoAV1LoopRestoration, LoopRestorationSize) == 12);
+const _: () = assert!(size_of::<StdVideoAV1GlobalMotion>() == 200);
+const _: () = assert!(offset_of!(StdVideoAV1GlobalMotion, GmType) == 0);
+const _: () = assert!(offset_of!(StdVideoAV1GlobalMotion, gm_params) == 8);
+const _: () = assert!(size_of::<StdVideoAV1FilmGrainFlags>() == 4);
+const _: () = assert!(size_of::<StdVideoAV1FilmGrain>() == 164);
+const _: () = assert!(offset_of!(StdVideoAV1FilmGrain, flags) == 0);
+const _: () = assert!(offset_of!(StdVideoAV1FilmGrain, grain_scaling_minus_8) == 4);
+const _: () = assert!(offset_of!(StdVideoAV1FilmGrain, ar_coeff_lag) == 5);
+const _: () = assert!(offset_of!(StdVideoAV1FilmGrain, ar_coeff_shift_minus_6) == 6);
+const _: () = assert!(offset_of!(StdVideoAV1FilmGrain, grain_scale_shift) == 7);
+const _: () = assert!(offset_of!(StdVideoAV1FilmGrain, grain_seed) == 8);
+const _: () = assert!(offset_of!(StdVideoAV1FilmGrain, film_grain_params_ref_idx) == 10);
+const _: () = assert!(offset_of!(StdVideoAV1FilmGrain, num_y_points) == 11);
+const _: () = assert!(offset_of!(StdVideoAV1FilmGrain, point_y_value) == 12);
+const _: () = assert!(offset_of!(StdVideoAV1FilmGrain, point_y_scaling) == 26);
+const _: () = assert!(offset_of!(StdVideoAV1FilmGrain, num_cb_points) == 40);
+const _: () = assert!(offset_of!(StdVideoAV1FilmGrain, point_cb_value) == 41);
+const _: () = assert!(offset_of!(StdVideoAV1FilmGrain, point_cb_scaling) == 51);
+const _: () = assert!(offset_of!(StdVideoAV1FilmGrain, num_cr_points) == 61);
+const _: () = assert!(offset_of!(StdVideoAV1FilmGrain, point_cr_value) == 62);
+const _: () = assert!(offset_of!(StdVideoAV1FilmGrain, point_cr_scaling) == 72);
+const _: () = assert!(offset_of!(StdVideoAV1FilmGrain, ar_coeffs_y_plus_128) == 82);
+const _: () = assert!(offset_of!(StdVideoAV1FilmGrain, ar_coeffs_cb_plus_128) == 106);
+const _: () = assert!(offset_of!(StdVideoAV1FilmGrain, ar_coeffs_cr_plus_128) == 131);
+const _: () = assert!(offset_of!(StdVideoAV1FilmGrain, cb_mult) == 156);
+const _: () = assert!(offset_of!(StdVideoAV1FilmGrain, cb_luma_mult) == 157);
+const _: () = assert!(offset_of!(StdVideoAV1FilmGrain, cb_offset) == 158);
+const _: () = assert!(offset_of!(StdVideoAV1FilmGrain, cr_mult) == 160);
+const _: () = assert!(offset_of!(StdVideoAV1FilmGrain, cr_luma_mult) == 161);
+const _: () = assert!(offset_of!(StdVideoAV1FilmGrain, cr_offset) == 162);
+const _: () = assert!(size_of::<StdVideoDecodeAV1PictureInfoFlags>() == 4);
+const _: () = assert!(size_of::<StdVideoDecodeAV1PictureInfo>() == 136);
+const _: () = assert!(offset_of!(StdVideoDecodeAV1PictureInfo, flags) == 0);
+const _: () = assert!(offset_of!(StdVideoDecodeAV1PictureInfo, frame_type) == 4);
+const _: () = assert!(offset_of!(StdVideoDecodeAV1PictureInfo, current_frame_id) == 8);
+const _: () = assert!(offset_of!(StdVideoDecodeAV1PictureInfo, OrderHint) == 12);
+const _: () = assert!(offset_of!(StdVideoDecodeAV1PictureInfo, primary_ref_frame) == 13);
+const _: () = assert!(offset_of!(StdVideoDecodeAV1PictureInfo, refresh_frame_flags) == 14);
+const _: () = assert!(offset_of!(StdVideoDecodeAV1PictureInfo, reserved1) == 15);
+const _: () = assert!(offset_of!(StdVideoDecodeAV1PictureInfo, interpolation_filter) == 16);
+const _: () = assert!(offset_of!(StdVideoDecodeAV1PictureInfo, TxMode) == 20);
+const _: () = assert!(offset_of!(StdVideoDecodeAV1PictureInfo, delta_q_res) == 24);
+const _: () = assert!(offset_of!(StdVideoDecodeAV1PictureInfo, delta_lf_res) == 25);
+const _: () = assert!(offset_of!(StdVideoDecodeAV1PictureInfo, SkipModeFrame) == 26);
+const _: () = assert!(offset_of!(StdVideoDecodeAV1PictureInfo, coded_denom) == 28);
+const _: () = assert!(offset_of!(StdVideoDecodeAV1PictureInfo, reserved2) == 29);
+const _: () = assert!(offset_of!(StdVideoDecodeAV1PictureInfo, OrderHints) == 32);
+const _: () = assert!(offset_of!(StdVideoDecodeAV1PictureInfo, expectedFrameId) == 40);
+const _: () = assert!(offset_of!(StdVideoDecodeAV1PictureInfo, pTileInfo) == 72);
+const _: () = assert!(offset_of!(StdVideoDecodeAV1PictureInfo, pQuantization) == 80);
+const _: () = assert!(offset_of!(StdVideoDecodeAV1PictureInfo, pSegmentation) == 88);
+const _: () = assert!(offset_of!(StdVideoDecodeAV1PictureInfo, pLoopFilter) == 96);
+const _: () = assert!(offset_of!(StdVideoDecodeAV1PictureInfo, pCDEF) == 104);
+const _: () = assert!(offset_of!(StdVideoDecodeAV1PictureInfo, pLoopRestoration) == 112);
+const _: () = assert!(offset_of!(StdVideoDecodeAV1PictureInfo, pGlobalMotion) == 120);
+const _: () = assert!(offset_of!(StdVideoDecodeAV1PictureInfo, pFilmGrain) == 128);
+const _: () = assert!(size_of::<StdVideoDecodeAV1ReferenceInfoFlags>() == 4);
+const _: () = assert!(size_of::<StdVideoDecodeAV1ReferenceInfo>() == 16);
+const _: () = assert!(offset_of!(StdVideoDecodeAV1ReferenceInfo, flags) == 0);
+const _: () = assert!(offset_of!(StdVideoDecodeAV1ReferenceInfo, frame_type) == 4);
+const _: () = assert!(offset_of!(StdVideoDecodeAV1ReferenceInfo, RefFrameSignBias) == 5);
+const _: () = assert!(offset_of!(StdVideoDecodeAV1ReferenceInfo, OrderHint) == 6);
+const _: () = assert!(offset_of!(StdVideoDecodeAV1ReferenceInfo, SavedOrderHints) == 7);
+const _: () = assert!(size_of::<VkVideoDecodeAV1ProfileInfoKHR>() == 24);
+const _: () = assert!(offset_of!(VkVideoDecodeAV1ProfileInfoKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkVideoDecodeAV1ProfileInfoKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkVideoDecodeAV1ProfileInfoKHR, stdProfile) == 16);
+const _: () = assert!(offset_of!(VkVideoDecodeAV1ProfileInfoKHR, filmGrainSupport) == 20);
+const _: () = assert!(size_of::<VkVideoDecodeAV1CapabilitiesKHR>() == 24);
+const _: () = assert!(offset_of!(VkVideoDecodeAV1CapabilitiesKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkVideoDecodeAV1CapabilitiesKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkVideoDecodeAV1CapabilitiesKHR, maxLevel) == 16);
+const _: () = assert!(size_of::<VkVideoDecodeAV1SessionParametersCreateInfoKHR>() == 24);
+const _: () = assert!(offset_of!(VkVideoDecodeAV1SessionParametersCreateInfoKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkVideoDecodeAV1SessionParametersCreateInfoKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkVideoDecodeAV1SessionParametersCreateInfoKHR, pStdSequenceHeader) == 16);
+const _: () = assert!(size_of::<VkVideoDecodeAV1PictureInfoKHR>() == 80);
+const _: () = assert!(offset_of!(VkVideoDecodeAV1PictureInfoKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkVideoDecodeAV1PictureInfoKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkVideoDecodeAV1PictureInfoKHR, pStdPictureInfo) == 16);
+const _: () = assert!(offset_of!(VkVideoDecodeAV1PictureInfoKHR, referenceNameSlotIndices) == 24);
+const _: () = assert!(offset_of!(VkVideoDecodeAV1PictureInfoKHR, frameHeaderOffset) == 52);
+const _: () = assert!(offset_of!(VkVideoDecodeAV1PictureInfoKHR, tileCount) == 56);
+const _: () = assert!(offset_of!(VkVideoDecodeAV1PictureInfoKHR, pTileOffsets) == 64);
+const _: () = assert!(offset_of!(VkVideoDecodeAV1PictureInfoKHR, pTileSizes) == 72);
+const _: () = assert!(size_of::<VkVideoDecodeAV1DpbSlotInfoKHR>() == 24);
+const _: () = assert!(offset_of!(VkVideoDecodeAV1DpbSlotInfoKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkVideoDecodeAV1DpbSlotInfoKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkVideoDecodeAV1DpbSlotInfoKHR, pStdReferenceInfo) == 16);
