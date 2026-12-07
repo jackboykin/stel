@@ -194,6 +194,7 @@ pub(crate) struct Card {
     drm: *mut DrmDevice,
     bars: Bars,
     waits: Waits,
+    befell: Befell,
 }
 
 // SAFETY: `inner` is behind its mutex; `irq` and `plugs` are touched only by the interrupt
@@ -436,6 +437,7 @@ extern "C" fn stel_card_bring_up(
         drm,
         bars,
         waits <- pin_init::init_zeroed(),
+        befell: Befell::default(),
     });
     let Ok(boxed) = KBox::pin_init(init, GFP_KERNEL) else {
         pr_err!("no memory for the card\n");
@@ -506,6 +508,7 @@ extern "C" fn stel_card_begin_reset(p: *mut Card) -> bool {
     }
     _ = write!(text, "{}", c.waits);
 
+    c.befell.resets.fetch_add(1, Ordering::Relaxed);
     g.epoch = g.epoch.wrapping_add(1);
     c.live_gen.store(g.epoch, Ordering::Release);
     g.resetting = true;
@@ -596,8 +599,10 @@ extern "C" fn stel_card_irq(p: *mut Card) -> u32 {
         if d.events == 0 && !d.lost {
             break;
         }
+        if d.lost && card.befell.overflows.fetch_add(1, Ordering::Relaxed) == 0 {
+            pr_warn!("irq: ring overflowed, events lost; stel_state counts each time\n");
+        }
         if d.lost {
-            pr_warn!("irq: ring overflowed, events lost\n");
             // Any lost wakes the fence waiters, who each read their own
             // word, and may have been the display's: a blank heard of
             // twice is one all the same, and the pipe says of its flip. A
@@ -632,6 +637,7 @@ extern "C" fn stel_card_irq(p: *mut Card) -> u32 {
                 seen |= STEL_IRQ_VIDEO;
             }
             if ev.is_gfx_vm_fault() {
+                card.befell.faults.fetch_add(1, Ordering::Relaxed);
                 if !card.fault_pending.swap(true, Ordering::AcqRel) {
                     pr_err!(
                         "irq: gfx vm fault pasid={} vmid={} va={:#x} flags={:#x}; scheduling mode1 reset\n",
@@ -1283,7 +1289,7 @@ extern "C" fn stel_card_show(p: *mut Card, m: *mut c_void) {
     // SAFETY: `g.dev` is initialized while `g.live` is true.
     let dev = unsafe { g.dev.assume_init_ref() };
     _ = writeln!(out, "{}", dev.state());
-    _ = write!(out, "{}", card(p).waits);
+    _ = write!(out, "{}{}", card(p).befell, card(p).waits);
 }
 
 #[unsafe(no_mangle)]
@@ -1307,6 +1313,26 @@ extern "C" fn stel_card_show_last_end(p: *mut Card, m: *mut c_void) {
     let g = card(p).inner.lock();
     // SAFETY: `m` is the seq_file debugfs is showing.
     unsafe { stel_glue_seq_write(m, g.last_end.as_ptr(), g.last_end.len()) };
+}
+
+#[derive(Default)]
+struct Befell {
+    resets: AtomicU64,
+    faults: AtomicU64,
+    overflows: AtomicU64,
+}
+
+impl fmt::Display for Befell {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let n = |c: &AtomicU64| c.load(Ordering::Relaxed);
+        writeln!(
+            f,
+            "{} resets, {} gfx vm faults heard, {} interrupt ring overflows",
+            n(&self.resets),
+            n(&self.faults),
+            n(&self.overflows),
+        )
+    }
 }
 
 enum Why {
