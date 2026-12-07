@@ -24,7 +24,7 @@ use stel_core::error::ErrorKind;
 
 use super::device::{Device, Queue};
 use super::handle::{
-    dispatchable, drop_handle, drop_shared, handle, new_handle, new_shared, shared,
+    dispatchable, drop_handle, drop_shared, handle, new_handle, new_shared, own, shared, slice,
 };
 use super::instance::find_in_chain;
 use super::report;
@@ -387,11 +387,18 @@ pub(crate) unsafe extern "system" fn wait_for_fences(
     timeout_ns: u64,
 ) -> VkResult {
     // SAFETY: this driver's device; `fences` holds `n` of its fences.
-    let (dev, lies) = unsafe {
-        let lies = move |i: usize| shared::<Fence>(*fences.add(i)).lies();
-        (dispatchable::<Device>(h), lies)
+    let (dev, fences) = unsafe {
+        let fences = slice(fences, n).iter().map(|&f| own::<Fence>(f));
+        (dispatchable::<Device>(h), fences.collect::<Vec<_>>())
     };
-    wait(dev, n as usize, &lies, wait_all != 0, deadline(timeout_ns))
+    let lies = |i: usize| fences[i].lies();
+    wait(
+        dev,
+        fences.len(),
+        &lies,
+        wait_all != 0,
+        deadline(timeout_ns),
+    )
 }
 
 pub(crate) unsafe extern "system" fn create_semaphore(
@@ -450,24 +457,30 @@ pub(crate) unsafe extern "system" fn wait_semaphores(
 ) -> VkResult {
     // SAFETY: this driver's device; valid info naming its semaphores, each
     // with its value.
-    let (dev, info) = unsafe { (dispatchable::<Device>(h), &*info) };
-    let lies = |i: usize| unsafe {
-        shared::<Semaphore>(*info.pSemaphores.add(i)).lies(*info.pValues.add(i))
+    let (dev, info, awaited) = unsafe {
+        let i = &*info;
+        let semaphores = slice(i.pSemaphores, i.semaphoreCount);
+        let values = slice(i.pValues, i.semaphoreCount);
+        let owned = semaphores.iter().map(|&s| own::<Semaphore>(s));
+        (
+            dispatchable::<Device>(h),
+            i,
+            owned.zip(values.iter().copied()).collect::<Vec<_>>(),
+        )
     };
+    let lies = |i: usize| awaited[i].0.lies(awaited[i].1);
     let all = info.flags & VK_SEMAPHORE_WAIT_ANY_BIT == 0;
-    let n = info.semaphoreCount as usize;
-    wait(dev, n, &lies, all, deadline(timeout_ns))
+    wait(dev, awaited.len(), &lies, all, deadline(timeout_ns))
 }
 
 /// # Safety
 /// The semaphores are this driver's.
 pub(crate) unsafe fn wait_signalled(dev: &Device, semaphores: &[VkSemaphore]) -> VkResult {
-    let lies = |i: usize| {
-        // SAFETY: per the contract above.
-        let s = unsafe { shared::<Semaphore>(semaphores[i]) };
-        s.lies(s.awaited(None))
-    };
-    wait(dev, semaphores.len(), &lies, true, None)
+    // SAFETY: per the contract above.
+    let owned = semaphores.iter().map(|&s| unsafe { own::<Semaphore>(s) });
+    let awaited: Vec<_> = owned.map(|s| (s.awaited(None), s)).collect();
+    let lies = |i: usize| awaited[i].1.lies(awaited[i].0);
+    wait(dev, awaited.len(), &lies, true, None)
 }
 
 pub(crate) const SYNC_FD: VkExternalSemaphoreHandleTypeFlagBits =
