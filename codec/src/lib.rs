@@ -9,6 +9,7 @@ extern crate alloc;
 pub mod av1;
 mod bits;
 pub mod h264;
+pub mod ivf;
 mod judge;
 mod picture;
 

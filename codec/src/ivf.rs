@@ -1,7 +1,10 @@
 //! The IVF container the AV1 test vectors come in: a 32-byte header, then
 //! each frame as its size in 4 bytes, a timestamp in 8, and its data.
 
-pub(crate) fn frames(file: &[u8]) -> Result<Vec<&[u8]>, String> {
+use alloc::string::String;
+use alloc::vec::Vec;
+
+pub fn frames(file: &[u8]) -> Result<Vec<&[u8]>, String> {
     if file.get(..4) != Some(b"DKIF") {
         return Err("not an IVF file".into());
     }

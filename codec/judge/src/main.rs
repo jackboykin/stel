@@ -27,7 +27,6 @@
 //! takes out of it what is no longer refused. With `--part` the directory
 //! holds a part of the suite, and the list may name streams it does not.
 
-mod ivf;
 mod md5;
 
 use std::collections::BTreeMap;
@@ -38,7 +37,7 @@ use std::sync::{Condvar, Mutex};
 use std::{env, fs, panic, thread};
 
 use md5::Md5;
-use stel_codec::{Error, Picture, av1, h264};
+use stel_codec::{Error, Picture, av1, h264, ivf};
 
 #[derive(Clone, Copy)]
 enum Suite {
