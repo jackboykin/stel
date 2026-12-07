@@ -32,22 +32,25 @@ census=
 }
 [ $# -gt 0 ] || set -- 'dEQP-VK\.((api\.)?info|compute\.pipeline|spirv_assembly\.instruction\.compute|ssbo\.layout\.single_basic_type)\.'
 cargo build --quiet --profile suite --manifest-path "$root/Cargo.toml" --package stel-mock
-mkdir -p "$out"
-cat > "$out/icd.json" << E
-{
-    "file_format_version": "1.0.0",
-    "ICD": {
-        "library_path": "$root/target/suite/libstel_mock.so",
-        "api_version": "1.4.0"
-    }
-}
-E
+# A run judges its own copy of the driver: a build beside it rewrites the
+# library under target/suite.
 suite() {
   into=$1
   shift
   rm -rf "$into"
+  mkdir -p "$into"
+  cp "$root/target/suite/libstel_mock.so" "$into/"
+  cat > "$into/icd.json" << E
+{
+    "file_format_version": "1.0.0",
+    "ICD": {
+        "library_path": "$into/libstel_mock.so",
+        "api_version": "1.4.0"
+    }
+}
+E
   deqp-runner run --deqp "$cts/bin/deqp-vk" --caselist "$cts"/vk-default/*.txt "$cts"/vk-default/*/*.txt \
-    --output "$into" --timeout 30 --env VK_DRIVER_FILES="$out/icd.json" STEL_UNPROVEN=1 "$@"
+    --output "$into" --timeout 30 --env VK_DRIVER_FILES="$into/icd.json" STEL_UNPROVEN=1 "$@"
 }
 if [ -z "$census" ]; then
   suite "$out/model" --baseline "$here/model.csv" --include-tests "$@"
