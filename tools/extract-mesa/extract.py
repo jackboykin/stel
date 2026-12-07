@@ -112,13 +112,28 @@ def c_structs(mesa, spec, out):
     """Sizes and field places of structs a header declares, as `cc` lays them
     out. The header leans on the rest of mesa, so the probe takes the structs
     it names from its text, in order, instead of including it: a typedef by
-    its name, a tagged struct as `struct tag`. A struct gives
-    `<PREFIX>_BYTES`; a field gives `(offset, bytes)`, and one naming an
-    array's first element (`list[0]`) gives `(offset, bytes, count)`: where
-    the array starts, an element's size, and how many it holds."""
+    its name, a tagged struct as `struct tag`. A header that leans on nothing
+    is taken `whole`. A struct gives `<PREFIX>_BYTES`; a field gives `(offset, bytes)`, and one
+    naming an array's first element (`list[0]`) gives `(offset, bytes,
+    count)`: where the array starts, an element's size, and how many it
+    holds. A union member's `.` is a `_` in its name. `functions` of mesa's
+    are pasted after the structs, with `defines` of a header before them, and
+    each of `values` is a C expression the probe prints as a number, of
+    `usize` unless it names its type, after a prelude of C of the manifest's
+    own."""
     text = (mesa / spec["header"]).read_text()
-    lines = ["#include <stddef.h>", "#include <stdio.h>"]
-    for name in spec["excerpt"]:
+    lines = ["#include <stddef.h>", "#include <stdint.h>", "#include <stdio.h>"]
+    for header, names in spec.get("defines", []):
+        htext = (mesa / header).read_text()
+        for name in names:
+            m = re.search(rf"^#define {name}\b.*$", htext, re.M)
+            if not m:
+                raise SystemExit(f"no {name} in {header}")
+            lines.append(m.group(0))
+    lines += spec.get("prelude", [])
+    if spec.get("whole"):
+        lines += ['#pragma GCC diagnostic ignored "-Wunused-const-variable"', text]
+    for name in spec.get("excerpt", []):
         if name.startswith("struct "):
             m = re.search(rf"^{name}\s*\{{.*?^\}};$", text, re.M | re.S)
             if not m:
@@ -127,15 +142,19 @@ def c_structs(mesa, spec, out):
             continue
         end = re.search(rf"^\}}\s*{name};$", text, re.M)
         if not end:
-            raise SystemExit(f"no typedef struct {name} in {spec['header']}")
-        lines.append(text[text.rfind("typedef struct", 0, end.start()) : end.end()])
+            raise SystemExit(f"no typedef {name} in {spec['header']}")
+        lines.append(text[text.rfind("typedef ", 0, end.start()) : end.end()])
+    if "functions" in spec:
+        source = (mesa / spec["functions"]["source"]).read_text()
+        lines += [c_function(source, name) for name in spec["functions"]["names"]]
     lines.append("int main(void)\n{")
-    for st in spec["structs"]:
+    for st in spec.get("structs", []):
         c, prefix = st["c"], st["prefix"]
         lines.append(f'   printf("{prefix}_BYTES: usize = %zu\\n", sizeof({c}));')
         for f in st["fields"]:
             whole = f.replace("[0]", "")
-            rust = f"{prefix}_{re.sub(r'([a-z0-9])([A-Z])', r'\1_\2', whole).upper()}"
+            name = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", whole).replace(".", "_").upper()
+            rust = f"{prefix}_{name}"
             at, one = f"offsetof({c}, {f})", f"sizeof((({c} *)0)->{f})"
             if whole == f:
                 lines.append(f'   printf("{rust}: (usize, usize) = (%zu, %zu)\\n", {at}, {one});')
@@ -144,6 +163,9 @@ def c_structs(mesa, spec, out):
                     f'   printf("{rust}: (usize, usize, usize) = (%zu, %zu, %zu)\\n", {at}, {one}, '
                     f"sizeof((({c} *)0)->{whole}) / {one});"
                 )
+    for rust, expr, *ty in spec.get("values", []):
+        ty = ty[0] if ty else "usize"
+        lines.append(f'   printf("{rust}: {ty} = %llu\\n", (unsigned long long)({expr}));')
     lines.append("   return 0;\n}")
     with tempfile.TemporaryDirectory(prefix="stel-structs-") as tmp:
         src, exe = pathlib.Path(tmp) / "probe.c", pathlib.Path(tmp) / "probe"

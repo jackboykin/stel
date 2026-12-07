@@ -802,7 +802,40 @@
             "RDECODE_SPS_INFO_H264_FRAME_MBS_ONLY_FLAG_SHIFT",
             "RDECODE_SPS_INFO_H264_DELTA_PIC_ORDER_ALWAYS_ZERO_FLAG_SHIFT",
             "RDECODE_SPS_INFO_H264_GAPS_IN_FRAME_NUM_VALUE_ALLOWED_FLAG_SHIFT",
-            "RDECODE_FLAGS_USE_DYNAMIC_DPB_MASK"
+            "RDECODE_FLAGS_USE_DYNAMIC_DPB_MASK",
+            "RDECODE_CMDBUF_FLAGS_PROB_TBL_BUFFER", "RDECODE_MESSAGE_AV1", "RDECODE_CODEC_AV1",
+            "RDECODE_FRAME_HDR_INFO_AV1_SHOW_FRAME_SHIFT",
+            "RDECODE_FRAME_HDR_INFO_AV1_DISABLE_CDF_UPDATE_SHIFT",
+            "RDECODE_FRAME_HDR_INFO_AV1_REFRESH_FRAME_CONTEXT_SHIFT",
+            "RDECODE_FRAME_HDR_INFO_AV1_INTRA_ONLY_SHIFT",
+            "RDECODE_FRAME_HDR_INFO_AV1_ALLOW_INTRABC_SHIFT",
+            "RDECODE_FRAME_HDR_INFO_AV1_ALLOW_HIGH_PRECISION_MV_SHIFT",
+            "RDECODE_FRAME_HDR_INFO_AV1_MONOCHROME_SHIFT",
+            "RDECODE_FRAME_HDR_INFO_AV1_SKIP_MODE_FLAG_SHIFT",
+            "RDECODE_FRAME_HDR_INFO_AV1_USING_QMATRIX_SHIFT",
+            "RDECODE_FRAME_HDR_INFO_AV1_ENABLE_FILTER_INTRA_SHIFT",
+            "RDECODE_FRAME_HDR_INFO_AV1_ENABLE_INTRA_EDGE_FILTER_SHIFT",
+            "RDECODE_FRAME_HDR_INFO_AV1_ENABLE_INTERINTRA_COMPOUND_SHIFT",
+            "RDECODE_FRAME_HDR_INFO_AV1_ENABLE_MASKED_COMPOUND_SHIFT",
+            "RDECODE_FRAME_HDR_INFO_AV1_ALLOW_WARPED_MOTION_SHIFT",
+            "RDECODE_FRAME_HDR_INFO_AV1_ENABLE_DUAL_FILTER_SHIFT",
+            "RDECODE_FRAME_HDR_INFO_AV1_ENABLE_ORDER_HINT_SHIFT",
+            "RDECODE_FRAME_HDR_INFO_AV1_ENABLE_JNT_COMP_SHIFT",
+            "RDECODE_FRAME_HDR_INFO_AV1_ALLOW_REF_FRAME_MVS_SHIFT",
+            "RDECODE_FRAME_HDR_INFO_AV1_ALLOW_SCREEN_CONTENT_TOOLS_SHIFT",
+            "RDECODE_FRAME_HDR_INFO_AV1_CUR_FRAME_FORCE_INTEGER_MV_SHIFT",
+            "RDECODE_FRAME_HDR_INFO_AV1_MODE_REF_DELTA_ENABLED_SHIFT",
+            "RDECODE_FRAME_HDR_INFO_AV1_MODE_REF_DELTA_UPDATE_SHIFT",
+            "RDECODE_FRAME_HDR_INFO_AV1_DELTA_Q_PRESENT_FLAG_SHIFT",
+            "RDECODE_FRAME_HDR_INFO_AV1_DELTA_LF_PRESENT_FLAG_SHIFT",
+            "RDECODE_FRAME_HDR_INFO_AV1_REDUCED_TX_SET_USED_SHIFT",
+            "RDECODE_FRAME_HDR_INFO_AV1_SEGMENTATION_ENABLED_SHIFT",
+            "RDECODE_FRAME_HDR_INFO_AV1_SEGMENTATION_UPDATE_MAP_SHIFT",
+            "RDECODE_FRAME_HDR_INFO_AV1_SEGMENTATION_TEMPORAL_UPDATE_SHIFT",
+            "RDECODE_FRAME_HDR_INFO_AV1_DELTA_LF_MULTI_SHIFT",
+            "RDECODE_FRAME_HDR_INFO_AV1_SWITCHABLE_SKIP_MODE_SHIFT",
+            "RDECODE_FRAME_HDR_INFO_AV1_SKIP_REFERENCE_UPDATE_SHIFT",
+            "RDECODE_FRAME_HDR_INFO_AV1_DISABLE_REF_FRAME_MVS_SHIFT"
           ]
         },
         {"header": "src/amd/common/ac_vcn_dec.c", "names": ["RDECODE_SESSION_CONTEXT_SIZE"]}
@@ -813,7 +846,9 @@
           "rvcn_decode_buffer_t", "rvcn_decode_ib_package_t", "rvcn_dec_message_index_t",
           "rvcn_dec_message_header_t", "rvcn_dec_message_create_t", "rvcn_dec_message_decode_t",
           "rvcn_dec_message_dynamic_dpb_t2_t", "radeon_mvcElement_t", "rvcn_dec_message_avc_t",
-          "rvcn_dec_avc_its_t"
+          "rvcn_dec_avc_its_t", "rvcn_dec_transformation_type_e", "rvcn_dec_warped_motion_params_t",
+          "rvcn_dec_film_grain_params_t", "rvcn_dec_av1_tile_info_t", "rvcn_dec_message_av1_t",
+          "rvcn_dec_av1_fg_init_buf_t", "rvcn_dec_av1_segment_fg_t"
         ],
         "structs": [
           {
@@ -828,7 +863,8 @@
               "session_contex_buffer_address_hi", "session_contex_buffer_address_lo",
               "bitstream_buffer_address_hi", "bitstream_buffer_address_lo",
               "context_buffer_address_hi", "context_buffer_address_lo",
-              "it_sclr_table_buffer_address_hi", "it_sclr_table_buffer_address_lo"
+              "it_sclr_table_buffer_address_hi", "it_sclr_table_buffer_address_lo",
+              "prob_tbl_buffer_address_hi", "prob_tbl_buffer_address_lo"
             ]
           },
           {
@@ -880,6 +916,56 @@
           {
             "c": "rvcn_dec_avc_its_t", "prefix": "AVC_ITS",
             "fields": ["scaling_list_4x4[0]", "scaling_list_8x8[0]"]
+          },
+          {
+            "c": "rvcn_dec_message_av1_t", "prefix": "AV1",
+            "fields": [
+              "frame_header_flags", "frame_offset", "profile", "frame_type", "primary_ref_frame",
+              "curr_pic_idx", "sb_size", "interp_filter", "filter_level[0]", "filter_level_u",
+              "filter_level_v", "sharpness_level", "ref_deltas[0]", "mode_deltas[0]", "base_qindex",
+              "y_dc_delta_q", "u_dc_delta_q", "v_dc_delta_q", "u_ac_delta_q", "v_ac_delta_q",
+              "qm_y", "qm_u", "qm_v", "delta_q_res", "delta_lf_res", "tile_cols", "tile_rows",
+              "tx_mode", "reference_mode", "chroma_format", "tile_size_bytes",
+              "context_update_tile_id", "tile_col_start_sb[0]", "tile_row_start_sb[0]", "max_width",
+              "max_height", "width", "height", "superres_upscaled_width",
+              "superres_scale_denominator", "order_hint_bits", "ref_frame_map[0]", "frame_refs[0]",
+              "ref_frame_sign_bias[0]", "bit_depth_luma_minus8", "bit_depth_chroma_minus8",
+              "feature_data[0]", "feature_mask[0]", "cdef_damping", "cdef_bits",
+              "cdef_strengths[0]", "cdef_uv_strengths[0]", "frame_restoration_type[0]",
+              "log2_restoration_unit_size_minus5[0]", "p010_mode", "msb_mode", "preskip_segid",
+              "last_active_segid", "seg_lossless_flag", "film_grain", "global_motion[0]",
+              "tile_info[0]"
+            ]
+          },
+          {
+            "c": "rvcn_dec_film_grain_params_t", "prefix": "AV1_FG",
+            "fields": [
+              "apply_grain", "scaling_points_y[0]", "num_y_points", "scaling_points_cb[0]",
+              "num_cb_points", "scaling_points_cr[0]", "num_cr_points", "scaling_shift",
+              "ar_coeff_lag", "ar_coeffs_y[0]", "ar_coeffs_cb[0]", "ar_coeffs_cr[0]",
+              "ar_coeff_shift", "cb_mult", "cb_luma_mult", "cb_offset", "cr_mult", "cr_luma_mult",
+              "cr_offset", "overlap_flag", "clip_to_restricted_range", "bit_depth_minus_8",
+              "chroma_scaling_from_luma", "grain_scale_shift", "random_seed"
+            ]
+          },
+          {
+            "c": "rvcn_dec_warped_motion_params_t", "prefix": "AV1_WM",
+            "fields": ["wmtype", "wmmat[0]"]
+          },
+          {
+            "c": "rvcn_dec_av1_tile_info_t", "prefix": "AV1_TILE_INFO",
+            "fields": ["offset", "size"]
+          },
+          {
+            "c": "rvcn_dec_av1_segment_fg_t", "prefix": "AV1_SEG_FG",
+            "fields": ["seg.feature_data[0]", "seg.feature_mask[0]", "fg_buf"]
+          },
+          {
+            "c": "rvcn_dec_av1_fg_init_buf_t", "prefix": "AV1_FG_BUF",
+            "fields": [
+              "luma_grain_block", "cb_grain_block", "cr_grain_block", "scaling_lut_y",
+              "scaling_lut_cb", "scaling_lut_cr"
+            ]
           }
         ]
       }, {
@@ -890,6 +976,81 @@
             "c": "struct rvcn_cmn_engine_op_writememory", "prefix": "WRITE_MEMORY",
             "fields": ["dest_addr_lo", "dest_addr_hi", "data"]
           }
+        ]
+}, {
+        "header": "src/amd/common/ac_vcn_av1_default.h",
+        "defines": [
+          ["src/amd/common/ac_vcn_dec.h", ["RDECODE_AV1_VER_0", "RDECODE_AV1_VER_1", "RDECODE_AV1_VER_2"]]
+        ],
+        "prelude": [
+          "#include <string.h>",
+          "#define align(v, a) (((v) + (a) - 1) & ~((a) - 1))",
+          "#define MAX2(a, b) ((a) > (b) ? (a) : (b))",
+          "static uint8_t filled[1 << 17];",
+          "static uint64_t fnv(void (*fill)(unsigned, uint8_t *), unsigned arg, size_t n)",
+          "{",
+          "   uint64_t h = 0xcbf29ce484222325;",
+          "   fill(arg, filled);",
+          "   for (size_t i = 0; i < n && n <= sizeof(filled); i++)",
+          "      h = (h ^ filled[i]) * 0x100000001b3;",
+          "   return h;",
+          "}"
+        ],
+        "whole": true,
+        "functions": {
+          "source": "src/amd/common/ac_vcn_dec.c",
+          "names": [
+            "ac_vcn_dec_frame_ctx_size_av1", "ac_vcn_dec_calc_ctx_size_av1",
+            "ac_vcn_av1_init_mode_probs", "ac_vcn_av1_init_mv_probs", "ac_vcn_av1_default_coef_probs",
+            "ac_vcn_vcn4_av1_init_mode_probs", "ac_vcn_vcn4_av1_init_mv_probs",
+            "ac_vcn_vcn4_av1_default_coef_probs", "ac_vcn_av1_init_probs"
+          ]
+        },
+        "structs": [
+          {
+            "c": "rvcn_av1_vcn4_frame_context_t", "prefix": "AV1_CDF",
+            "fields": [
+              "txb_skip_cdf[0][0]", "eob_extra_cdf[0][0][0]", "dc_sign_cdf[0][0]", "newmv_cdf[0]",
+              "zeromv_cdf[0]", "refmv_cdf[0]", "drl_cdf[0]", "compound_type_cdf[0]",
+              "interintra_cdf[0]", "wedge_interintra_cdf[0]", "obmc_cdf[0]", "comp_inter_cdf[0]",
+              "single_ref_cdf[0][0]", "comp_ref_type_cdf[0]", "uni_comp_ref_cdf[0][0]",
+              "comp_ref_cdf[0][0]", "comp_bwdref_cdf[0][0]", "txfm_partition_cdf[0]",
+              "skip_mode_cdfs[0]", "skip_cdfs[0]", "intra_inter_cdf[0]", "palette_y_mode_cdf[0][0]",
+              "palette_uv_mode_cdf[0]", "filter_intra_cdfs[0]", "wiener_restore_cdf",
+              "sgrproj_restore_cdf", "intrabc_cdf", "nmvc_0_sign_cdf", "nmvc_0_class0_hp_cdf",
+              "nmvc_0_hp_cdf", "nmvc_0_class0_cdf", "nmvc_0_bits_cdf[0]", "nmvc_1_sign_cdf",
+              "nmvc_1_class0_hp_cdf", "nmvc_1_hp_cdf", "nmvc_1_class0_cdf", "nmvc_1_bits_cdf[0]",
+              "ndvc_0_sign_cdf", "ndvc_0_class0_hp_cdf", "ndvc_0_hp_cdf", "ndvc_0_class0_cdf",
+              "ndvc_0_bits_cdf[0]", "ndvc_1_sign_cdf", "ndvc_1_class0_hp_cdf", "ndvc_1_hp_cdf",
+              "ndvc_1_class0_cdf", "ndvc_1_bits_cdf[0]", "pred_cdf[0]", "compound_index_cdf[0]",
+              "comp_group_idx_cdf[0]", "coeff_base_eob_cdf[0][0][0]", "motion_mode_cdf[0]",
+              "switchable_restore_cdf", "switchable_interp_cdf[0]", "tx_size_cdf[0][0]",
+              "coeff_base_cdf[0][0][0]", "coeff_br_cdf[0][0][0]", "interintra_mode_cdf[0]",
+              "delta_q_cdf", "delta_lf_multi_cdf[0]", "delta_lf_cdf", "nmvc_joints_cdf",
+              "nmvc_0_class0_fp_cdf[0]", "nmvc_0_fp_cdf", "nmvc_1_class0_fp_cdf[0]",
+              "nmvc_1_fp_cdf", "ndvc_joints_cdf", "ndvc_0_class0_fp_cdf[0]", "ndvc_0_fp_cdf",
+              "ndvc_1_class0_fp_cdf[0]", "ndvc_1_fp_cdf", "eob_flag_cdf16[0][0]",
+              "filter_intra_mode_cdf", "eob_flag_cdf32[0][0]", "eob_flag_cdf64[0][0]",
+              "palette_y_size_cdf[0]", "palette_uv_size_cdf[0]", "angle_delta_cdf[0]",
+              "eob_flag_cdf128[0][0]", "inter_compound_mode_cdf[0]",
+              "palette_y_color_index_cdf[0][0]", "palette_uv_color_index_cdf[0][0]", "cfl_sign_cdf",
+              "tree_cdf", "spatial_pred_seg_cdf[0]", "eob_flag_cdf256[0][0]",
+              "eob_flag_cdf512[0][0]", "partition_cdf[0]", "eob_flag_cdf1024[0][0]",
+              "nmvc_0_classes_cdf", "nmvc_1_classes_cdf", "ndvc_0_classes_cdf",
+              "ndvc_1_classes_cdf", "y_mode_cdf[0]", "kf_y_cdf[0][0]", "uv_mode_cdf[0][0]",
+              "wedge_idx_cdf[0]", "intra_ext_tx_cdf[0][0][0]", "inter_ext_tx_cdf[0][0]",
+              "cfl_alpha_cdf[0]"
+            ]
+          }
+        ],
+        "values": [
+          ["AV1_FRAME_CONTEXT_BYTES", "ac_vcn_dec_frame_ctx_size_av1(RDECODE_AV1_VER_2)"],
+          ["AV1_CONTEXT_BYTES", "ac_vcn_dec_calc_ctx_size_av1(RDECODE_AV1_VER_2)"],
+          [
+            "AV1_DEFAULT_CONTEXTS_FNV",
+            "fnv(ac_vcn_av1_init_probs, RDECODE_AV1_VER_2, 4 * ac_vcn_dec_frame_ctx_size_av1(RDECODE_AV1_VER_2))",
+            "u64"
+          ]
         ]
       }]
     },
