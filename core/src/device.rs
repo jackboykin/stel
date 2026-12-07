@@ -631,7 +631,7 @@ impl<P: Platform> Device<P> {
             Ok(context) => context,
             Err(e) => {
                 if self.video_queues == 0 {
-                    self.stop_video().ok();
+                    self.stop_video()?;
                 }
                 return Err(e);
             }
