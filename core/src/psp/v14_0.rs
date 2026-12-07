@@ -80,6 +80,22 @@ pub(crate) const SHOWN: Block = Block::new(
 );
 
 impl PspContext {
+    fn stage<P: Platform>(
+        &self,
+        p: &P,
+        what: &'static str,
+        at: u32,
+        bytes: &[u8],
+    ) -> Result<(), Error> {
+        if bytes.is_empty() || bytes.len() > BLOCK_SIZE as usize {
+            return Err(ErrorKind::InvalidArgument
+                .at(what, at, bytes.len())
+                .want(BLOCK_SIZE));
+        }
+        p.vram_write_bytes(self.fw_pri_block.at(0), bytes);
+        Ok(())
+    }
+
     pub(crate) fn start<P: Platform>(
         p: &P,
         ips: &IpTable,
@@ -144,12 +160,7 @@ impl PspContext {
         fw_type: u32,
         bytes: &[u8],
     ) -> Result<(), Error> {
-        if bytes.is_empty() || bytes.len() > BLOCK_SIZE as usize {
-            return Err(ErrorKind::InvalidArgument
-                .at("ip firmware size", fw_type, bytes.len())
-                .want(BLOCK_SIZE));
-        }
-        p.vram_write_bytes(self.fw_pri_block.at(0), bytes);
+        self.stage(p, "ip firmware size", fw_type, bytes)?;
         let mc = gmc.vram_to_mc(self.fw_pri_block.offset());
         self.prepare_cmd(p, GFX_CMD_ID_LOAD_IP_FW);
         p.vram_write32(
@@ -247,7 +258,7 @@ impl PspContext {
             MBOX_READY_FLAG,
             MBOX_READY_FLAG,
         )?;
-        p.vram_write_bytes(self.fw_pri_block.at(0), bytes);
+        self.stage(p, "bootloader stage size", bl_cmd, bytes)?;
         flush_hdp(p, ips)?;
 
         let mc_mb = (gmc.vram_to_mc(self.fw_pri_block.offset()) >> 20) as u32;
@@ -281,7 +292,7 @@ impl PspContext {
             MBOX_READY_FLAG,
             MBOX_READY_FLAG,
         )?;
-        p.vram_write_bytes(self.fw_pri_block.at(0), sos);
+        self.stage(p, "sos size", PSP_BL__LOAD_SOSDRV, sos)?;
         flush_hdp(p, ips)?;
 
         let before = rreg32(p, c81);
@@ -425,7 +436,7 @@ impl PspContext {
         gmc: &GmcConfig,
         toc: &[u8],
     ) -> Result<u32, Error> {
-        p.vram_write_bytes(self.fw_pri_block.at(0), toc);
+        self.stage(p, "toc size", PSP_FW_TYPE_PSP_TOC, toc)?;
 
         let mc = gmc.vram_to_mc(self.fw_pri_block.offset());
         self.prepare_cmd(p, GFX_CMD_ID_LOAD_TOC);
