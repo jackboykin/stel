@@ -1097,9 +1097,12 @@ fn a_queue_hangs_only_when_its_fence_stands_still_with_work_behind_it() {
     }
     assert_eq!(kind(dev.watch(&mut ring, HANG_MS - 1501)), Ok(true));
     assert!(!dev.ended());
-    assert_eq!(kind(dev.watch(&mut ring, 1)), Err(ErrorKind::QueueTimeout));
+    assert_eq!(dev.state().cause, None);
+    let hung = dev.watch(&mut ring, 1).unwrap_err();
+    assert_eq!(hung.kind, ErrorKind::QueueTimeout);
     assert!(dev.ended());
     assert_eq!(kind(dev.watch(&mut ring, 1)), Err(ErrorKind::Lost));
+    assert_eq!(dev.state().cause, Some(hung));
 
     dev.destroy_address_space(space).unwrap();
     dev.shutdown().unwrap();

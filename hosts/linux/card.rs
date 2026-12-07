@@ -299,27 +299,19 @@ impl Card {
         // SAFETY: `dev` is initialized while `live` is true.
         let dev = unsafe { dev.assume_init_mut() };
         let r = f(dev, queue_slots, *epoch);
-        if self.ended(dead, dev.ended()) {
-            match &r {
-                Err(e) => pr_err!("card: ended by {}; scheduling mode1 reset\n", Show(*e)),
-                Ok(_) => pr_err!("card: ended; scheduling mode1 reset\n"),
-            }
-        }
+        self.ended(dead, dev.ended());
         r
     }
 
     /// Once the core's device has ended (`Device::ended`), this generation
-    /// of the card is asked nothing more and a reset is scheduled. Says
-    /// whether that is news.
-    fn ended(&self, dead: &mut bool, ended: bool) -> bool {
-        let news = ended && !*dead;
-        if news {
+    /// of the card is asked nothing more and a reset is scheduled.
+    fn ended(&self, dead: &mut bool, ended: bool) {
+        if ended && !*dead {
             *dead = true;
             self.fault_pending.store(true, Ordering::Release);
             // SAFETY: `self.drm` outlives `Card`.
             unsafe { stel_glue_schedule_reset(self.drm) };
         }
-        news
     }
 
     fn with_open<R>(
@@ -478,7 +470,13 @@ extern "C" fn stel_card_begin_reset(p: *mut Card) -> bool {
         return false;
     }
     // SAFETY: `g.dev` is initialized while `g.live` is true.
-    unsafe { g.dev.assume_init_ref() }.dump_engines();
+    let dev = unsafe { g.dev.assume_init_ref() };
+    let state = dev.state();
+    match (state.cause, g.dead) {
+        (Some(e), _) => dev.log_state(format_args!("reset: the card ended by {e}"), &state),
+        (None, false) => dev.log_state(format_args!("reset: a gfx vm fault"), &state),
+        (None, true) => dev.log_state(format_args!("reset: the card ended"), &state),
+    }
 
     g.epoch = g.epoch.wrapping_add(1);
     c.live_gen.store(g.epoch, Ordering::Release);

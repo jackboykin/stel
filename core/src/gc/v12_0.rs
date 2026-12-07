@@ -8,10 +8,11 @@ use super::super::nbif::v6_3_1_regs::{
     AMDGPU_NAVI10_DOORBELL_KIQ, AMDGPU_NAVI10_DOORBELL_USERQUEUE_END,
 };
 use super::super::platform::{
-    LogLevel, Platform, field_get, field_set, flush_mmio_read, rreg32, until, wreg32,
+    Platform, field_get, field_set, flush_mmio_read, rreg32, until, wreg32,
 };
 use super::super::props::IpTable;
 use super::super::reg::{Reg, RegAt};
+use super::super::state::{At, Block, Shown, shown};
 use super::v12_0_regs as r;
 use super::v12_0_regs::{
     CP_GFX_ERROR, CP_ME_CNTL, CP_ME_CNTL_ME_HALT, CP_ME_CNTL_ME_PIPE0_RESET, CP_ME_CNTL_PFP_HALT,
@@ -452,56 +453,25 @@ fn unhalt_cp<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
     Ok(())
 }
 
-pub(crate) fn dump_regs<P: Platform>(p: &P, ips: &IpTable) {
-    let rd = |reg| {
-        ips.reg_offset(GC_HWID, reg)
-            .map(|r| rreg32(p, r))
-            .unwrap_or(0xffff_ffff)
-    };
-    p.log(
-        LogLevel::Error,
-        format_args!(
-            "gc dump: GRBM_STATUS=0x{:08x} STATUS2=0x{:08x} STATUS3=0x{:08x} CP_STAT=0x{:08x} CP_GFX_ERROR=0x{:08x} RLC_BOOT=0x{:08x}",
-            rd(GRBM_STATUS),
-            rd(GRBM_STATUS2),
-            rd(GRBM_STATUS3),
-            rd(CP_STAT),
-            rd(CP_GFX_ERROR),
-            rd(RLC_RLCS_BOOTLOAD_STATUS),
-        ),
-    );
-    // Where the command processor stands in the indirect buffer it is
-    // fetching: the buffer, and the words of it still to come.
-    p.log(
-        LogLevel::Error,
-        format_args!(
-            "gc dump: CP_IB1_BASE=0x{:04x}{:08x} BUFSZ=0x{:x} CMD_BUFSZ=0x{:x}",
-            rd(r::CP_IB1_BASE_HI),
-            rd(r::CP_IB1_BASE_LO),
-            rd(r::CP_IB1_BUFSZ),
-            rd(r::CP_IB1_CMD_BUFSZ),
-        ),
-    );
-    // What stalls it, and the headers of the last eight packets each of its
-    // two processors took: each read of a header register gives the next.
-    p.log(
-        LogLevel::Error,
-        format_args!(
-            "gc dump: CP_STALLED_STAT1=0x{:08x} CP_BUSY_STAT=0x{:08x}",
-            rd(r::CP_STALLED_STAT1),
-            rd(r::CP_BUSY_STAT),
-        ),
-    );
-    for (who, reg) in [("pfp", r::CP_PFP_HEADER_DUMP), ("me", r::CP_ME_HEADER_DUMP)] {
-        let [a, b, c, d, e, f, g, h]: [u32; 8] = core::array::from_fn(|_| rd(reg));
-        p.log(
-            LogLevel::Error,
-            format_args!(
-                "gc dump: {who} headers {a:08x} {b:08x} {c:08x} {d:08x} {e:08x} {f:08x} {g:08x} {h:08x}"
-            ),
-        );
-    }
-}
+pub(crate) const SHOWN: Block = Block::new(
+    "gc",
+    &[
+        shown!(GC_HWID, GRBM_STATUS),
+        shown!(GC_HWID, GRBM_STATUS2),
+        shown!(GC_HWID, GRBM_STATUS3),
+        shown!(GC_HWID, CP_STAT),
+        shown!(GC_HWID, CP_GFX_ERROR),
+        shown!(GC_HWID, RLC_RLCS_BOOTLOAD_STATUS),
+        shown!(GC_HWID, r::CP_IB1_BASE_HI),
+        shown!(GC_HWID, r::CP_IB1_BASE_LO),
+        shown!(GC_HWID, r::CP_IB1_BUFSZ),
+        shown!(GC_HWID, r::CP_IB1_CMD_BUFSZ),
+        shown!(GC_HWID, r::CP_STALLED_STAT1),
+        shown!(GC_HWID, r::CP_BUSY_STAT),
+        shown!(GC_HWID, r::CP_PFP_HEADER_DUMP, 8),
+        shown!(GC_HWID, r::CP_ME_HEADER_DUMP, 8),
+    ],
+);
 
 fn write_pc_start<P: Platform>(p: &P, reg_lo: RegAt, reg_hi: RegAt, addr: u64) {
     let shifted = addr >> 2;

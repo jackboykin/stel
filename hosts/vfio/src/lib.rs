@@ -95,7 +95,8 @@ impl Drop for Opened {
         if let Some(card) = self.card.as_mut()
             && card.device().fault_held()
         {
-            card.device().dump_engines();
+            let dev = card.device();
+            dev.log_state(format_args!("closing with a fault held"), &dev.state());
         }
         if let Some(card) = self.card.take()
             && let Err(e) = card.close()
@@ -150,7 +151,8 @@ impl Interface for Opened {
             }
             if end.is_some_and(|e| Instant::now() >= e) {
                 // A wait that times out is the moment the engines' state explains.
-                self.card()?.device().dump_engines();
+                let dev = self.card()?.device();
+                dev.log_state(format_args!("a wait timed out"), &dev.state());
                 return Ok(false);
             }
         }

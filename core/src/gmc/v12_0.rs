@@ -3,9 +3,10 @@ use core::num::NonZeroU16;
 use super::super::discovery_defs::{GC_HWID, MMHUB_HWID};
 use super::super::error::{Error, ErrorKind};
 use super::super::mem::Page;
-use super::super::platform::{LogLevel, Platform, field_get, field_set, rreg32, until, wreg32};
+use super::super::platform::{Platform, field_get, field_set, rreg32, until, wreg32};
 use super::super::props::IpTable;
 use super::super::reg::{Reg, RegAt};
+use super::super::state::{At, Block, Shown, shown};
 use super::super::vm::MAX_VM_PFN;
 use super::super::vm_defs::{AMDGPU_PTE_VALID, MTYPE_UC};
 use super::{gfxhub_v12_0_regs as gh, mmhub_v4_1_0_regs as mh};
@@ -670,50 +671,23 @@ fn flush_hub_tlb<P: Platform>(
     Ok(())
 }
 
-/// Log a hub's protection fault status and the faulting va, which the hub
-/// keeps as a page number in `FAULT_ADDR_HI32:LO32` (tinygrad `ip.py`).
-fn dump_hub_fault<P: Platform>(p: &P, ips: &IpTable, hub: u16, regs: [Reg; 3]) {
-    let rd = |reg| {
-        ips.reg_offset(hub, reg)
-            .map(|r| rreg32(p, r))
-            .unwrap_or(0xffff_ffff)
-    };
-    let [status, hi, lo] = regs.map(rd);
-    let va = (((hi as u64) << 32) | lo as u64) << 12;
-    let name = if hub == GC_HWID { "gfxhub" } else { "mmhub" };
-    p.log(
-        LogLevel::Error,
-        format_args!("gmc dump: {name} fault status {status:#010x} va {va:#x}"),
-    );
-}
+pub(crate) const MMHUB_SHOWN: Block = Block::new(
+    "mmhub",
+    &[
+        shown!(MMHUB_HWID, mh::MMVM_L2_PROTECTION_FAULT_STATUS_LO32),
+        shown!(MMHUB_HWID, mh::MMVM_L2_PROTECTION_FAULT_ADDR_HI32),
+        shown!(MMHUB_HWID, mh::MMVM_L2_PROTECTION_FAULT_ADDR_LO32),
+    ],
+);
 
-/// Safe whenever MMHUB is alive.
-pub(crate) fn dump_mmhub_fault_reg<P: Platform>(p: &P, ips: &IpTable) {
-    dump_hub_fault(
-        p,
-        ips,
-        MMHUB_HWID,
-        [
-            mh::MMVM_L2_PROTECTION_FAULT_STATUS_LO32,
-            mh::MMVM_L2_PROTECTION_FAULT_ADDR_HI32,
-            mh::MMVM_L2_PROTECTION_FAULT_ADDR_LO32,
-        ],
-    );
-}
-
-/// Only call once GC is powered.
-pub(crate) fn dump_gfxhub_fault_reg<P: Platform>(p: &P, ips: &IpTable) {
-    dump_hub_fault(
-        p,
-        ips,
-        GC_HWID,
-        [
-            gh::GCVM_L2_PROTECTION_FAULT_STATUS_LO32,
-            gh::GCVM_L2_PROTECTION_FAULT_ADDR_HI32,
-            gh::GCVM_L2_PROTECTION_FAULT_ADDR_LO32,
-        ],
-    );
-}
+pub(crate) const GFXHUB_SHOWN: Block = Block::new(
+    "gfxhub",
+    &[
+        shown!(GC_HWID, gh::GCVM_L2_PROTECTION_FAULT_STATUS_LO32),
+        shown!(GC_HWID, gh::GCVM_L2_PROTECTION_FAULT_ADDR_HI32),
+        shown!(GC_HWID, gh::GCVM_L2_PROTECTION_FAULT_ADDR_LO32),
+    ],
+);
 
 /// Whether either hub holds a protection fault. The status latches the first
 /// fault until `PROTECTION_FAULT_CNTL`'s clear bit is written, as amdgpu does
@@ -726,11 +700,6 @@ pub(crate) fn fault_held<P: Platform>(p: &P, ips: &IpTable) -> bool {
     ]
     .into_iter()
     .any(|(hub, reg)| ips.reg_offset(hub, reg).map(|r| rreg32(p, r)).ok() != Some(0))
-}
-
-pub(crate) fn dump_fault_regs<P: Platform>(p: &P, ips: &IpTable) {
-    dump_mmhub_fault_reg(p, ips);
-    dump_gfxhub_fault_reg(p, ips);
 }
 
 pub(crate) const fn build_vm_cntx_cntl() -> u32 {

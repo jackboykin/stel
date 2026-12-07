@@ -42,9 +42,10 @@ use super::super::nbif::v6_3_1::Hdp;
 use super::super::nbif::v6_3_1_regs::{
     AMDGPU_NAVI10_DOORBELL_MES_RING0, AMDGPU_NAVI10_DOORBELL_MES_RING1,
 };
-use super::super::platform::{LogLevel, Platform, field_set, ring_doorbell, rreg32, until, wreg32};
+use super::super::platform::{Platform, field_set, ring_doorbell, rreg32, until, wreg32};
 use super::super::props::IpTable;
 use super::super::reg::Reg;
+use super::super::state::{At, Block, Shown, shown};
 use super::super::vm::{AddressSpace, MAX_VM_PFN, check_block_span};
 use super::v12_api_defs::{
     AMD_PRIORITY_LEVEL_NORMAL, API_FRAME_SIZE_IN_DWORDS, MES_ADD_QUEUE_API_STATUS,
@@ -351,36 +352,14 @@ pub struct MesContext {
     pub kiq_version: u32,
 }
 
-pub(crate) fn dump_regs<P: Platform>(p: &P, ips: &IpTable) {
-    let cntl = ips
-        .reg_offset(GC_HWID, CP_MES_CNTL)
-        .map(|r| rreg32(p, r))
-        .unwrap_or(0xffff_ffff);
-    let mut pcs = [0xffff_ffffu32; 2];
-    let mut vers = [0xffff_ffffu32; 2];
-    for pipe in 0..2usize {
-        if grbm_select(p, ips, 3, pipe as u32, 0, 0).is_ok() {
-            pcs[pipe] = ips
-                .reg_offset(GC_HWID, CP_MES_INSTR_PNTR)
-                .map(|r| rreg32(p, r))
-                .unwrap_or(0xffff_ffff);
-            vers[pipe] = ips
-                .reg_offset(GC_HWID, CP_MES_GP3_LO)
-                .map(|r| rreg32(p, r))
-                .unwrap_or(0xffff_ffff);
-        }
-    }
-    if grbm_select(p, ips, 0, 0, 0, 0).is_err() {
-        return;
-    }
-    p.log(
-        LogLevel::Error,
-        format_args!(
-            "mes dump: CP_MES_CNTL=0x{cntl:08x} P0(pc=0x{:08x} ver=0x{:08x}) P1(pc=0x{:08x} ver=0x{:08x})",
-            pcs[0], vers[0], pcs[1], vers[1]
-        ),
-    );
-}
+pub(crate) const SHOWN: Block = Block::new(
+    "mes",
+    &[
+        shown!(GC_HWID, CP_MES_CNTL),
+        shown!(me 3, CP_MES_INSTR_PNTR, 2),
+        shown!(me 3, CP_MES_GP3_LO, 2),
+    ],
+);
 
 impl MesContext {
     pub(crate) const fn hdp(&self) -> Hdp {
@@ -422,8 +401,7 @@ impl MesContext {
             kiq_version: 0,
         };
 
-        ctx.init_pipes(p, ips, gmc, ucode_start_addr)
-            .inspect_err(|_| dump_regs(p, ips))?;
+        ctx.init_pipes(p, ips, gmc, ucode_start_addr)?;
         Ok(ctx)
     }
 

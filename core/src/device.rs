@@ -22,7 +22,7 @@ use super::gmc::v12_0::{self as gmc12, GmcConfig, MmhubContext};
 use super::ih::v7_0::{self as ih7, IrqHandler, PlatformIrqIo};
 use super::list::List;
 use super::mem::{BLOCK_SIZE, BlockAllocator, PAGE_SIZE, Page, PageCarver, VramAt, VramBlock};
-use super::mes::v12_0::{self as mes12, MesContext};
+use super::mes::v12_0::MesContext;
 use super::mes::v12_api_defs::AMDGPU_MES_VERSION_MASK;
 use super::nbif::v6_3_1::{self as nbif6, Hdp};
 use super::platform::{DmaBuf, LogLevel, Platform};
@@ -39,6 +39,7 @@ use super::psp::gfx_if_defs::{
 };
 use super::psp::v14_0::{self as psp14, PspContext};
 use super::smu::v14_0_2::{self as smu14, DisplayClock, SmuMetrics, SmuState};
+use super::state::{self, State};
 use super::vbios::{self, Vbios};
 use super::vcn::v5_0_0::{Job, MAX_VIDEO_QUEUES, Vcn, Waiting};
 use super::vm::{AddressSpace, MemType, PasidMap};
@@ -315,7 +316,8 @@ impl<P: Platform> Device<P> {
         // SAFETY: every field of `*ptr` is now initialized.
         let dev = unsafe { &mut *ptr };
         if let Err(e) = dev.bring_up_body() {
-            dump_bringup_error(&dev.platform, &dev.props.ips, dev.stage, e);
+            let state = dev.state_over(Some(e));
+            dev.log_state(format_args!("bring-up failed: {e}"), &state);
             if let Err(t) = dev.shutdown_in_place() {
                 dev.platform.log(
                     LogLevel::Error,
@@ -813,6 +815,30 @@ impl<P: Platform> Device<P> {
         self.mes.as_ref().and_then(MesContext::cause)
     }
 
+    /// Reading moves the command processor's packet logs on, so a host reads
+    /// it where it would show it, not to look.
+    pub fn state(&self) -> State {
+        self.state_over(self.cause())
+    }
+
+    fn state_over(&self, cause: Option<Error>) -> State {
+        let blocks = match self.stage {
+            _ if self.props.ips.entries().is_empty() => 0,
+            BringUpStage::Discovery => 0,
+            BringUpStage::AlwaysOn => state::ALWAYS_ON,
+            BringUpStage::GcPowered | BringUpStage::MesStarted => state::GC_POWERED,
+        };
+        State::read(&self.platform, &self.props.ips, cause, blocks)
+    }
+
+    pub fn log_state(&self, heading: fmt::Arguments<'_>, state: &State) {
+        let p = &self.platform;
+        p.log(LogLevel::Error, heading);
+        for line in state.lines() {
+            p.log(LogLevel::Error, format_args!("{line}"));
+        }
+    }
+
     fn live(&self) -> Result<(), Error> {
         if self.ended() {
             return Err(ErrorKind::Lost.at("card, which ended earlier", 0u8, 0u8));
@@ -1045,12 +1071,6 @@ impl<P: Platform> Device<P> {
 
     pub fn fault_held(&self) -> bool {
         gmc12::fault_held(&self.platform, &self.props.ips)
-    }
-
-    pub fn dump_engines(&self) {
-        gc12::dump_regs(&self.platform, &self.props.ips);
-        gmc12::dump_fault_regs(&self.platform, &self.props.ips);
-        mes12::dump_regs(&self.platform, &self.props.ips);
     }
 
     pub fn destroy_gfx_queue(
@@ -1613,22 +1633,4 @@ fn load_fw_into<P: Platform>(p: &P, staging: &mut DmaBuf, name: &str) -> Result<
         p.log(LogLevel::Error, format_args!("firmware {name}: {e}"));
     }
     res
-}
-
-#[inline(never)]
-fn dump_bringup_error<P: Platform>(p: &P, ips: &IpTable, stage: BringUpStage, err: Error) {
-    p.log(LogLevel::Error, format_args!("bring-up failed: {err}"));
-    if stage < BringUpStage::AlwaysOn || ips.entries().is_empty() {
-        return;
-    }
-    psp14::dump_regs(p, ips);
-    smu14::dump_regs(p, ips);
-    gmc12::dump_mmhub_fault_reg(p, ips);
-    if stage >= BringUpStage::GcPowered {
-        gmc12::dump_gfxhub_fault_reg(p, ips);
-        gc12::dump_regs(p, ips);
-    }
-    if stage >= BringUpStage::MesStarted {
-        mes12::dump_regs(p, ips);
-    }
 }

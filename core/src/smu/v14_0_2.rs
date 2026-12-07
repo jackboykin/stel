@@ -14,6 +14,7 @@ use super::super::psp::v14_0_regs::{
     MPASP_SMN_C2PMSG_81, SMNMP1_FIRMWARE_FLAGS,
 };
 use super::super::reg::RegAt;
+use super::super::state::{At, Block, Shown, shown};
 use super::v14_0_2_defs::{
     DEBUGSMC_MSG_MODE1RESET, FEATURE_DPM_FCLK_BIT, FEATURE_DPM_GFXCLK_BIT, FEATURE_DPM_SOCCLK_BIT,
     FEATURE_DPM_UCLK_BIT, FEATURE_PWR_ALL, PPCLK_DISPCLK, PPCLK_DPPCLK, PPCLK_FCLK, PPCLK_GFXCLK,
@@ -230,27 +231,22 @@ impl SmuState {
     }
 }
 
-pub(crate) fn dump_regs<P: Platform>(p: &P, ips: &IpTable) {
-    let rd = |reg| {
-        ips.reg_offset(MP1_HWID, reg)
-            .map(|r| rreg32(p, r))
-            .unwrap_or(0xffff_ffff)
-    };
-    let fw_flags = rreg32_smn(p, ips, MP1_PUBLIC | SMNMP1_FIRMWARE_FLAGS).unwrap_or(0xffff_ffff);
-    p.log(
-        LogLevel::Error,
-        format_args!(
-            "smu dump: C2PMSG_66=0x{:08x} C2PMSG_82=0x{:08x} C2PMSG_90=0x{:08x} DBG_53=0x{:08x} DBG_54=0x{:08x} DBG_75=0x{:08x} FW_FLAGS=0x{:08x}",
-            rd(MP1_SMN_C2PMSG_66),
-            rd(MP1_SMN_C2PMSG_82),
-            rd(MP1_SMN_C2PMSG_90),
-            rd(MP1_SMN_C2PMSG_53),
-            rd(MP1_SMN_C2PMSG_54),
-            rd(MP1_SMN_C2PMSG_75),
-            fw_flags,
+pub(crate) const SHOWN: Block = Block::new(
+    "smu",
+    &[
+        shown!(MP1_HWID, MP1_SMN_C2PMSG_66),
+        shown!(MP1_HWID, MP1_SMN_C2PMSG_82),
+        shown!(MP1_HWID, MP1_SMN_C2PMSG_90),
+        shown!(MP1_HWID, MP1_SMN_C2PMSG_53),
+        shown!(MP1_HWID, MP1_SMN_C2PMSG_54),
+        shown!(MP1_HWID, MP1_SMN_C2PMSG_75),
+        Shown::new(
+            "SMNMP1_FIRMWARE_FLAGS",
+            At::Smn(MP1_PUBLIC | SMNMP1_FIRMWARE_FLAGS),
+            1,
         ),
-    );
-}
+    ],
+);
 
 /// Issue a Navi 48 Mode1 reset over the MP1 debug mailbox (`DEBUGSMC_MSG_Mode1Reset`).
 ///

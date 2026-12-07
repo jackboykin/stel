@@ -9,9 +9,10 @@ use super::super::fw_defs::{
 use super::super::gmc::v12_0::GmcConfig;
 use super::super::mem::{BLOCK_SIZE, BlockAllocator, PAGE_SIZE, Page, PageCarver, VramBlock};
 use super::super::nbif::v6_3_1::flush_hdp;
-use super::super::platform::{LogLevel, Platform, rreg32, until, wreg32};
+use super::super::platform::{Platform, rreg32, until, wreg32};
 use super::super::props::{IpTable, IpVersion};
 use super::super::reg::RegAt;
+use super::super::state::{At, Block, Shown, shown};
 use super::gfx_if_defs::{
     GFX_CMD_ID_AUTOLOAD_RLC, GFX_CMD_ID_FB_FW_RESERV_ADDR, GFX_CMD_ID_FB_FW_RESERV_EXT_ADDR,
     GFX_CMD_ID_LOAD_IP_FW, GFX_CMD_ID_LOAD_TOC, GFX_CTRL_CMD_ID_DESTROY_RINGS,
@@ -64,26 +65,18 @@ pub(crate) fn is_sos_alive<P: Platform>(p: &P, ips: &IpTable) -> Result<bool, Er
     Ok(rreg32(p, reg) != 0)
 }
 
-pub(crate) fn dump_regs<P: Platform>(p: &P, ips: &IpTable) {
-    let rd = |reg| {
-        ips.reg_offset(MP0_HWID, reg)
-            .map(|r| rreg32(p, r))
-            .unwrap_or(0xffff_ffff)
-    };
-    p.log(
-        LogLevel::Error,
-        format_args!(
-            "psp dump: C2PMSG_33=0x{:08x} C2PMSG_35=0x{:08x} C2PMSG_36=0x{:08x} C2PMSG_64=0x{:08x} C2PMSG_67=0x{:08x} C2PMSG_71=0x{:08x} C2PMSG_81=0x{:08x}",
-            rd(MPASP_SMN_C2PMSG_33),
-            rd(MPASP_SMN_C2PMSG_35),
-            rd(MPASP_SMN_C2PMSG_36),
-            rd(MPASP_SMN_C2PMSG_64),
-            rd(MPASP_SMN_C2PMSG_67),
-            rd(MPASP_SMN_C2PMSG_71),
-            rd(MPASP_SMN_C2PMSG_81),
-        ),
-    );
-}
+pub(crate) const SHOWN: Block = Block::new(
+    "psp",
+    &[
+        shown!(MP0_HWID, MPASP_SMN_C2PMSG_33),
+        shown!(MP0_HWID, MPASP_SMN_C2PMSG_35),
+        shown!(MP0_HWID, MPASP_SMN_C2PMSG_36),
+        shown!(MP0_HWID, MPASP_SMN_C2PMSG_64),
+        shown!(MP0_HWID, MPASP_SMN_C2PMSG_67),
+        shown!(MP0_HWID, MPASP_SMN_C2PMSG_71),
+        shown!(MP0_HWID, MPASP_SMN_C2PMSG_81),
+    ],
+);
 
 impl PspContext {
     pub(crate) fn start<P: Platform>(
@@ -96,13 +89,8 @@ impl PspContext {
         pkg: &PspPackage,
     ) -> Result<(Self, Option<[FwReserveRegion; 2]>), Error> {
         let mut ctx = Self::alloc(p, vram, carver)?;
-        match ctx.start_inner(p, ips, gmc, sos_blob, pkg) {
-            Ok(reserves) => Ok((ctx, reserves)),
-            Err(e) => {
-                dump_regs(p, ips);
-                Err(e)
-            }
-        }
+        let reserves = ctx.start_inner(p, ips, gmc, sos_blob, pkg)?;
+        Ok((ctx, reserves))
     }
 
     fn alloc<P: Platform>(

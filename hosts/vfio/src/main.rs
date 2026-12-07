@@ -450,7 +450,11 @@ fn wait(card: &mut Local<VfioPlatform>, queue: &Queue, seq: u64) -> Result<(), S
     match card.wait(queue, seq, 2_000_000_000) {
         Ok(true) => Ok(()),
         Ok(false) => {
-            card.device().dump_engines();
+            let dev = card.device();
+            dev.log_state(
+                format_args!("fence {seq} did not land in 2 s"),
+                &dev.state(),
+            );
             Err(format!("fence {seq} did not land in 2 s"))
         }
         Err(e) => Err(format!("wait failed: {e}")),
