@@ -205,6 +205,8 @@ impl Block<'_> {
         let (context, message) = (self.room.mem.va, self.room.message);
         let zeros = vec![0; self.session.context_bytes() as usize];
         self.room.write(context, &zeros)?;
+        let at = context + u64::from(video::CODEC_CONTEXT_AT);
+        self.room.write(at, &self.session.codec_context())?;
         let package = video::create(&self.session, context, message, &mut self.message);
         self.submit(&package, "create")
     }

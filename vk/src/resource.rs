@@ -11,8 +11,9 @@ use super::format::{Format, format};
 use super::format_caps_defs::caps;
 use super::handle::{drop_handle, enumerate_into, handle, new_handle, slice};
 use super::instance::find_in_chain;
-use super::memory::Chunk;
+use super::memory::{Chunk, write_words};
 use super::physical::{image_format, listed_planes, modifier, tiling_of, video_profile};
+use super::video;
 use super::vk_defs::{
     self, VK_BUFFER_USAGE_VIDEO_DECODE_SRC_BIT_KHR, VK_ERROR_FEATURE_NOT_PRESENT,
     VK_ERROR_FORMAT_NOT_SUPPORTED, VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT,
@@ -802,7 +803,18 @@ pub(crate) unsafe extern "system" fn bind_video_session_memory(
     unsafe {
         let session = handle::<VideoSession>(s);
         for info in slice(infos, n) {
-            session.memory = Some(handle::<Chunk>(info.memory).va + info.memoryOffset);
+            let chunk = handle::<Chunk>(info.memory);
+            session.memory = Some(chunk.va + info.memoryOffset);
+            // The block reads the codec's context first as the driver leaves it.
+            let at = info.memoryOffset + u64::from(video::CODEC_CONTEXT_AT);
+            let bytes = session.card.codec_context();
+            let words: Vec<u32> = bytes
+                .as_chunks()
+                .0
+                .iter()
+                .map(|&w| u32::from_le_bytes(w))
+                .collect();
+            write_words(chunk.cpu.add(at as usize), &words);
         }
     }
     VK_SUCCESS

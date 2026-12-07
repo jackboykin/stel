@@ -1,3 +1,4 @@
+pub mod av1;
 pub mod h264;
 
 use stel_core::vcn::messages::{BODY_AT, framed, set};
@@ -89,7 +90,14 @@ pub struct Session {
 
 impl Session {
     pub const fn context_bytes(&self) -> u32 {
-        vcn::RDECODE_SESSION_CONTEXT_SIZE + self.codec_context_bytes()
+        CODEC_CONTEXT_AT + self.codec_context_bytes()
+    }
+
+    pub fn codec_context(&self) -> Vec<u8> {
+        match self.codec {
+            Codec::H264 => Vec::new(),
+            Codec::Av1 => av1::default_contexts(),
+        }
     }
 
     /// For h.264, 192 bytes per macroblock of every context, rows rounded
@@ -124,6 +132,7 @@ pub const MESSAGE_BYTES: usize = {
     let (h264, av1) = (Codec::H264.message_bytes(), Codec::Av1.message_bytes());
     if h264 > av1 { h264 } else { av1 }
 };
+pub const CODEC_CONTEXT_AT: u32 = vcn::RDECODE_SESSION_CONTEXT_SIZE;
 pub const CREATE_MESSAGE_BYTES: usize = vcn::HEADER_BYTES + vcn::CREATE_BYTES;
 pub const MESSAGE_ALIGN: u64 = 256;
 /// What a picture's slices start at a multiple of in their buffer, and what
@@ -201,10 +210,7 @@ fn decode(
     let buffers = [
         (SESSION, at.context),
         (MESSAGE, at.message),
-        (
-            CONTEXT,
-            at.context + u64::from(vcn::RDECODE_SESSION_CONTEXT_SIZE),
-        ),
+        (CONTEXT, at.context + u64::from(CODEC_CONTEXT_AT)),
         (codec.tables().0, at.message + codec.tables_at() as u64),
         (BITSTREAM, at.bitstream),
         (TARGET, at.target),
