@@ -1,6 +1,5 @@
-//! What the block is told of av1, in the spec's terms.
-
-use stel_codec::av1::cdf_defs as cdf;
+use stel_codec::av1::{cdf_defs as cdf, grain_tables};
+use stel_codec_std::av1 as std_av1;
 
 use super::{Buffers, Codec, Layout, Package, Session, elements, put, vcn};
 use crate::vk_defs::{
@@ -403,6 +402,9 @@ pub fn decode(
 
     segmentation(p, message, a);
     cdef(p.frame.cdef.filter(|_| seq.enable_cdef()), message, a);
+    if let Some(g) = p.frame.film_grain.filter(|_| f.apply_grain()) {
+        film_grain(p.color, g, message, a + vcn::AV1_FILM_GRAIN.0);
+    }
     if let Some(r) = p.frame.restoration.filter(|_| f.UsesLr()) {
         let types = elements(vcn::AV1_FRAME_RESTORATION_TYPE).zip(r.FrameRestorationType);
         let sizes = elements(vcn::AV1_LOG2_RESTORATION_UNIT_SIZE_MINUS5).zip(r.LoopRestorationSize);
@@ -484,8 +486,119 @@ fn segmentation(p: &Picture<'_>, message: &mut [u8], a: usize) {
     put(message, a, vcn::AV1_SEG_LOSSLESS_FLAG, lossless);
 }
 
-/// CDEF's strengths, each primary strength above its coded secondary one;
-/// with none, the spec's (5.9.19).
+/// The block takes only the windows of the grain its noise reads
+/// (7.18.3.5): luma's 64 by 64 at 9 in, each chroma's 32 by 32 at 6.
+fn film_grain(
+    color: &StdVideoAV1ColorConfig,
+    g: &StdVideoAV1FilmGrain,
+    message: &mut [u8],
+    at: usize,
+) {
+    for (places, count, values, scaling, n) in [
+        (
+            vcn::AV1_FG_SCALING_POINTS_Y,
+            vcn::AV1_FG_NUM_Y_POINTS,
+            &g.point_y_value[..],
+            &g.point_y_scaling[..],
+            g.num_y_points,
+        ),
+        (
+            vcn::AV1_FG_SCALING_POINTS_CB,
+            vcn::AV1_FG_NUM_CB_POINTS,
+            &g.point_cb_value[..],
+            &g.point_cb_scaling[..],
+            g.num_cb_points,
+        ),
+        (
+            vcn::AV1_FG_SCALING_POINTS_CR,
+            vcn::AV1_FG_NUM_CR_POINTS,
+            &g.point_cr_value[..],
+            &g.point_cr_scaling[..],
+            g.num_cr_points,
+        ),
+    ] {
+        let n = usize::from(n).min(values.len());
+        put(message, at, count, n as u32);
+        let points = values.iter().zip(scaling).take(n);
+        for (place, (&v, &s)) in elements(places).zip(points) {
+            put(message, at, place, u32::from(v) | u32::from(s) << 8);
+        }
+    }
+    let less_128 = |c: i8| u32::from((c as u8).wrapping_sub(128));
+    for (places, coeffs) in [
+        (vcn::AV1_FG_AR_COEFFS_Y, &g.ar_coeffs_y_plus_128[..]),
+        (vcn::AV1_FG_AR_COEFFS_CB, &g.ar_coeffs_cb_plus_128[..]),
+        (vcn::AV1_FG_AR_COEFFS_CR, &g.ar_coeffs_cr_plus_128[..]),
+    ] {
+        for (place, &c) in elements(places).zip(coeffs) {
+            put(message, at, place, less_128(c));
+        }
+    }
+    let f = g.flags;
+    for (field, value) in [
+        (vcn::AV1_FG_APPLY_GRAIN, 1),
+        (
+            vcn::AV1_FG_SCALING_SHIFT,
+            u32::from(g.grain_scaling_minus_8) + 8,
+        ),
+        (vcn::AV1_FG_AR_COEFF_LAG, g.ar_coeff_lag.min(3).into()),
+        (
+            vcn::AV1_FG_AR_COEFF_SHIFT,
+            u32::from(g.ar_coeff_shift_minus_6) + 6,
+        ),
+        (vcn::AV1_FG_CB_MULT, g.cb_mult.into()),
+        (vcn::AV1_FG_CB_LUMA_MULT, g.cb_luma_mult.into()),
+        (vcn::AV1_FG_CB_OFFSET, g.cb_offset.into()),
+        (vcn::AV1_FG_CR_MULT, g.cr_mult.into()),
+        (vcn::AV1_FG_CR_LUMA_MULT, g.cr_luma_mult.into()),
+        (vcn::AV1_FG_CR_OFFSET, g.cr_offset.into()),
+        (vcn::AV1_FG_OVERLAP_FLAG, f.overlap_flag().into()),
+        (
+            vcn::AV1_FG_CLIP_TO_RESTRICTED_RANGE,
+            f.clip_to_restricted_range().into(),
+        ),
+        (vcn::AV1_FG_BIT_DEPTH_MINUS_8, u32::from(color.BitDepth) - 8),
+        (
+            vcn::AV1_FG_CHROMA_SCALING_FROM_LUMA,
+            f.chroma_scaling_from_luma().into(),
+        ),
+        (vcn::AV1_FG_GRAIN_SCALE_SHIFT, g.grain_scale_shift.into()),
+        (vcn::AV1_FG_RANDOM_SEED, g.grain_seed.into()),
+    ] {
+        put(message, at, field, value);
+    }
+
+    let tables = grain_tables(
+        &std_av1::color_config(color),
+        &std_av1::film_grain_params(g),
+    );
+    let buf = Codec::Av1.tables_at() + vcn::AV1_SEG_FG_FG_BUF.0;
+    let sample = |v: i32| u32::from(v as u16);
+    for (place, (grain, first, side)) in [
+        (vcn::AV1_FG_BUF_LUMA_GRAIN_BLOCK, (&tables.grain[0], 9, 64)),
+        (vcn::AV1_FG_BUF_CB_GRAIN_BLOCK, (&tables.grain[1], 6, 32)),
+        (vcn::AV1_FG_BUF_CR_GRAIN_BLOCK, (&tables.grain[2], 6, 32)),
+    ] {
+        let rows = grain[first..first + side].iter();
+        let window = rows.flat_map(|row| &row[first..first + side]);
+        for (n, &v) in window.enumerate() {
+            put(message, buf + place.0, (2 * n, 2), sample(v));
+        }
+    }
+    for (place, lut) in [
+        vcn::AV1_FG_BUF_SCALING_LUT_Y,
+        vcn::AV1_FG_BUF_SCALING_LUT_CB,
+        vcn::AV1_FG_BUF_SCALING_LUT_CR,
+    ]
+    .into_iter()
+    .zip(&tables.scaling)
+    {
+        for (n, &v) in lut.iter().enumerate() {
+            put(message, buf + place.0, (2 * n, 2), sample(v));
+        }
+    }
+}
+
 fn cdef(c: Option<&StdVideoAV1CDEF>, message: &mut [u8], a: usize) {
     let Some(c) = c else {
         put(message, a, vcn::AV1_CDEF_DAMPING, 3);

@@ -26,11 +26,9 @@ pub(super) fn stream(
     judged(card, queue, handle, Codec::Av1, size, stream.len(), judge).map(Some)
 }
 
-/// Whether the block is given such a sequence here: of 8-bit 4:2:0
-/// samples, or luma alone, with no film grain.
 fn taken(s: &SequenceHeader) -> bool {
     let c = &s.color_config;
-    c.bit_depth == 8 && c.subsampling_x && c.subsampling_y && !s.film_grain_params_present
+    c.bit_depth == 8 && c.subsampling_x && c.subsampling_y
 }
 
 impl Other for Block<'_> {
