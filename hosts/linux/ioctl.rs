@@ -71,10 +71,7 @@ fn from_errno(what: &'static str, ret: c_int) -> Error {
 
 fn finish(r: Result<(), Error>, err: &mut WireError) -> c_int {
     match r {
-        Ok(()) => {
-            *err = WireError::NONE;
-            0
-        }
+        Ok(()) => 0,
         Err(e) => {
             *err = WireError::new(e);
             errno(&e)
@@ -392,18 +389,12 @@ unsafe extern "C" fn do_submit(
     // SAFETY: the drm core passes its device and file.
     let (c, o) = unsafe { parts(dev, file) };
     match submit(c, o, dev, r) {
-        Ok(()) => {
-            r.err = WireError::NONE;
-            0
-        }
+        Ok(()) => 0,
         Err((Some(e), code)) => {
             r.err = WireError::new(e);
             code
         }
-        Err((None, code)) => {
-            r.err = WireError::NONE;
-            code
-        }
+        Err((None, code)) => code,
     }
 }
 
@@ -418,18 +409,12 @@ unsafe extern "C" fn do_wait(
     // SAFETY: the drm core passes its device and file.
     let (c, o) = unsafe { parts(dev, file) };
     match wait(c, o, dev, r) {
-        Ok(()) => {
-            r.err = WireError::NONE;
-            0
-        }
+        Ok(()) => 0,
         Err((Some(e), code)) => {
             r.err = WireError::new(e);
             code
         }
-        Err((None, code)) => {
-            r.err = WireError::NONE;
-            code
-        }
+        Err((None, code)) => code,
     }
 }
 

@@ -1,8 +1,8 @@
 use super::error::{Error, ErrorKind};
 use super::iface::Engine;
 
-pub const ABI_MAJOR: i32 = 1;
-pub const ABI_MINOR: i32 = 2;
+pub const ABI_MAJOR: i32 = 2;
+pub const ABI_MINOR: i32 = 0;
 
 pub const INFO: u32 = 0;
 pub const ALLOC: u32 = 1;
@@ -27,8 +27,6 @@ pub struct WireError {
     pub want: u64,
     pub what: [u8; WHAT_BYTES],
 }
-
-pub const NO_ERROR: u32 = u32::MAX;
 
 const KINDS: [ErrorKind; 29] = [
     ErrorKind::InvalidArgument,
@@ -63,15 +61,6 @@ const KINDS: [ErrorKind; 29] = [
 ];
 
 impl WireError {
-    pub const NONE: Self = Self {
-        kind: NO_ERROR,
-        has_want: 0,
-        at: 0,
-        read: 0,
-        want: 0,
-        what: [0; WHAT_BYTES],
-    };
-
     pub fn new(e: Error) -> Self {
         let mut what = [0; WHAT_BYTES];
         let mut len = e.what.len().min(WHAT_BYTES);
@@ -82,7 +71,7 @@ impl WireError {
             *to = from;
         }
         Self {
-            kind: e.kind as u32,
+            kind: e.kind as u32 + 1,
             has_want: e.want.is_some() as u32,
             at: e.at,
             read: e.read,
@@ -91,8 +80,11 @@ impl WireError {
         }
     }
 
+    /// A kind is sent one past its number, so an error as the caller sent
+    /// it, zeros, is none.
     pub fn kind(&self) -> Option<ErrorKind> {
-        KINDS.get(self.kind as usize).copied()
+        let i = self.kind.checked_sub(1)?;
+        KINDS.get(i as usize).copied()
     }
 
     pub fn what(&self) -> &str {
@@ -401,6 +393,9 @@ mod tests {
         assert_eq!(KINDS.len(), ErrorKind::Lost as usize + 1);
         for (i, k) in KINDS.iter().enumerate() {
             assert_eq!(*k as usize, i);
+            let sent = WireError::new(k.at("", 0u8, 0u8));
+            assert_eq!(sent.kind(), Some(*k));
+            assert_eq!(WireError { kind: 0, ..sent }.kind(), None);
         }
     }
 
