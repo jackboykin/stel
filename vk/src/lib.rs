@@ -49,18 +49,22 @@ mod xfb;
 
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
-use stel_core::error::Error;
-use stel_core::iface::Interface;
+use stel_core::error::{Error, ErrorKind};
+use stel_core::iface::{Interface, Queue, Sleep};
 use stel_core::props::DeviceProps;
 
-pub type Card = Box<dyn Interface + Send>;
+pub struct Card {
+    pub calls: Box<dyn Interface + Send>,
+    pub sleep: Option<Box<dyn Sleep + Send + Sync>>,
+}
 
 unsafe extern "Rust" {
     fn stel_open_card() -> Result<Card, Error>;
 }
 
 pub struct Shared {
-    card: Mutex<Card>,
+    calls: Mutex<Box<dyn Interface + Send>>,
+    sleep: Option<Box<dyn Sleep + Send + Sync>>,
     props: DeviceProps,
 }
 
@@ -75,10 +79,11 @@ impl Shared {
             return Ok(shared);
         }
         // SAFETY: the host defines this function with this signature.
-        let card = unsafe { stel_open_card() }?;
-        let props = *card.props();
+        let Card { calls, sleep } = unsafe { stel_open_card() }?;
+        let props = *calls.props();
         let shared = Arc::new(Self {
-            card: Mutex::new(card),
+            calls: Mutex::new(calls),
+            sleep,
             props,
         });
         *open = Arc::downgrade(&shared);
@@ -86,8 +91,22 @@ impl Shared {
     }
 
     /// The card, for one call. A panic elsewhere does not make it unusable.
-    fn card(&self) -> MutexGuard<'_, Card> {
-        self.card.lock().unwrap_or_else(|e| e.into_inner())
+    fn card(&self) -> MutexGuard<'_, Box<dyn Interface + Send>> {
+        self.calls.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn wait(&self, queue: &Queue, value: u64, timeout_ns: u64) -> Result<bool, Error> {
+        match &self.sleep {
+            Some(sleep) => sleep.wait(queue, value, timeout_ns),
+            None => self.card().wait(queue, value, timeout_ns),
+        }
+    }
+
+    fn wait_file(&self, name: u64) -> Result<(), Error> {
+        match &self.sleep {
+            Some(sleep) => sleep.wait_file(name),
+            None => Err(ErrorKind::Unsupported.at("wait on a sync file", name, 0u8)),
+        }
     }
 }
 

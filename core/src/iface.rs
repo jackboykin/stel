@@ -138,12 +138,6 @@ pub trait Interface {
     fn accepts(&mut self, _name: u64) -> bool {
         false
     }
-    /// Sleep until the sync file `name` (another party's work; under Linux
-    /// a sync_file fd) signals, and release it. The name is consumed when
-    /// this succeeds and stays the caller's when it fails.
-    fn wait_file(&mut self, name: u64) -> Result<(), Error> {
-        Err(ErrorKind::Unsupported.at("wait on a sync file", name, 0u8))
-    }
     /// A new sync file (under Linux, a sync_file fd), which the caller owns,
     /// that signals once `queue` reaches `seq`, a number `submit` returned.
     /// Like the fence word, it speaks only for this process's work.
@@ -176,6 +170,14 @@ pub trait Interface {
     fn flip(&mut self, va: u64) -> Result<(), Error> {
         Err(ErrorKind::Unsupported.at("flip", va, 0u8))
     }
+}
+
+pub trait Sleep {
+    fn wait(&self, queue: &Queue, value: u64, timeout_ns: u64) -> Result<bool, Error>;
+    /// Sleep until the sync file `name` (another party's work; under Linux
+    /// a sync_file fd) signals, and release it. The name is consumed when
+    /// this succeeds and stays the caller's when it fails.
+    fn wait_file(&self, name: u64) -> Result<(), Error>;
 }
 
 pub const MAX_QUEUES: usize = 8;

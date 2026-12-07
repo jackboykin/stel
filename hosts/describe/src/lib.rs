@@ -50,12 +50,15 @@ impl Interface for Described {
 }
 
 #[unsafe(no_mangle)]
-pub fn stel_open_card() -> Result<Box<dyn Interface + Send>, Error> {
+pub fn stel_open_card() -> Result<stel_vk::Card, Error> {
     let mut props = DeviceProps::new();
     parse_discovery_binary(DISCOVERY, &mut props)?;
     props.vendor_id = VENDOR_ID;
     props.device_id = DEVICE_ID;
     props.vram_size_bytes = VRAM_BYTES;
     props.visible_vram_bytes = VRAM_BYTES;
-    Ok(Box::new(Described { props }))
+    Ok(stel_vk::Card {
+        calls: Box::new(Described { props }),
+        sleep: None,
+    })
 }

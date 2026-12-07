@@ -175,7 +175,7 @@ impl Interface for Opened {
 /// The icd's way in: bring the card named by `STEL_PCI`, `STEL_GROUP` and
 /// `STEL_FW_DIR` (defaults: this machine's card) up and open it.
 #[unsafe(no_mangle)]
-pub fn stel_open_card() -> Result<Box<dyn Interface + Send>, Error> {
+pub fn stel_open_card() -> Result<stel_vk::Card, Error> {
     let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_string());
     let pci = env("STEL_PCI", DEFAULT_PCI);
     let group = env("STEL_GROUP", &DEFAULT_GROUP.to_string())
@@ -200,5 +200,8 @@ pub fn stel_open_card() -> Result<Box<dyn Interface + Send>, Error> {
         log_periodic: std::env::var("STEL_LOG_METRICS").is_ok(),
     };
     opened.log_metrics("opened")?;
-    Ok(Box::new(opened))
+    Ok(stel_vk::Card {
+        calls: Box::new(opened),
+        sleep: None,
+    })
 }

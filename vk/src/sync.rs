@@ -540,7 +540,7 @@ pub(crate) unsafe extern "system" fn import_semaphore_fd(
             return VK_ERROR_INVALID_EXTERNAL_HANDLE;
         }
         if i.fd >= 0
-            && let Err(e) = dev.shared.card().wait_file(i.fd as u64)
+            && let Err(e) = dev.shared.wait_file(i.fd as u64)
         {
             report("waiting on an imported sync file", &e);
             return VK_ERROR_INVALID_EXTERNAL_HANDLE;

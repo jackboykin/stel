@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use stel_core::error::{Error, ErrorKind};
 use stel_core::iface::{
-    Blocks, DrmNodes, Engine, IndirectBuffer, Interface, MAX_QUEUES, MemType, Memory, Queue,
+    Blocks, DrmNodes, Engine, IndirectBuffer, Interface, MAX_QUEUES, MemType, Memory, Queue, Sleep,
 };
 use stel_core::mem::PAGE_SIZE;
 use stel_core::props::DeviceProps;
@@ -171,39 +171,16 @@ impl DrmCard {
     }
 
     /// Always invoke `STEL_WAIT` without consulting the user-space fence word first.
-    pub fn wait_ioctl(
-        &mut self,
-        queue: &Queue,
-        value: u64,
-        timeout_ns: u64,
-    ) -> Result<bool, Error> {
-        let start = Instant::now();
-        let limit = Duration::from_nanos(timeout_ns);
-        loop {
-            let rem_ns = if timeout_ns == u64::MAX {
-                u64::MAX
-            } else {
-                limit
-                    .checked_sub(start.elapsed())
-                    .map_or(0, |d| d.as_nanos().min(u64::MAX as u128) as u64)
-            };
-            // SAFETY: zeroed record satisfies unfilled-field checks.
-            let mut req: Wait = unsafe { zeroed() };
-            req.id = queue.id;
-            req.value = value;
-            req.timeout_ns = rem_ns;
-            // SAFETY: `req` matches `STEL_IOCTL_WAIT`.
-            match unsafe { ioctl_raw(self.raw_fd(), STEL_IOCTL_WAIT, &mut req) } {
-                Ok(()) => return Ok(req.reached != 0),
-                Err(EINTR) => {
-                    if timeout_ns != u64::MAX && rem_ns == 0 {
-                        return Ok(false);
-                    }
-                    continue;
-                }
-                Err(e) => return Err(wire_err("stel wait", e, &req.err)),
-            }
-        }
+    pub fn wait_ioctl(&self, queue: &Queue, value: u64, timeout_ns: u64) -> Result<bool, Error> {
+        wait_on(self.raw_fd(), queue, value, timeout_ns)
+    }
+
+    pub fn sleeper(&self) -> Result<Sleeper, Error> {
+        let file = self
+            .file
+            .try_clone()
+            .map_err(|e| os_err("dup the card's fd", &e))?;
+        Ok(Sleeper { file })
     }
 
     fn mmap_bo(&self, bytes: u64, map_offset: u64) -> Result<*mut u8, Error> {
@@ -266,6 +243,79 @@ impl DrmCard {
         // SAFETY: `req` matches `DRM_IOCTL_GEM_CLOSE`.
         unsafe { ioctl_retry(self.raw_fd(), DRM_IOCTL_GEM_CLOSE, &mut req) }
             .map_err(|e| ErrorKind::PlatformIo.at("drm gem close", handle, e as u32))
+    }
+}
+
+fn wait(fd: RawFd, queue: &Queue, value: u64, timeout_ns: u64) -> Result<bool, Error> {
+    if queue.completed() >= value {
+        return Ok(true);
+    }
+    wait_on(fd, queue, value, timeout_ns)
+}
+
+fn wait_on(fd: RawFd, queue: &Queue, value: u64, timeout_ns: u64) -> Result<bool, Error> {
+    let start = Instant::now();
+    let limit = Duration::from_nanos(timeout_ns);
+    loop {
+        let rem_ns = if timeout_ns == u64::MAX {
+            u64::MAX
+        } else {
+            limit
+                .checked_sub(start.elapsed())
+                .map_or(0, |d| d.as_nanos().min(u64::MAX as u128) as u64)
+        };
+        // SAFETY: zeroed record satisfies unfilled-field checks.
+        let mut req: Wait = unsafe { zeroed() };
+        req.id = queue.id;
+        req.value = value;
+        req.timeout_ns = rem_ns;
+        // SAFETY: `req` matches `STEL_IOCTL_WAIT`.
+        match unsafe { ioctl_raw(fd, STEL_IOCTL_WAIT, &mut req) } {
+            Ok(()) => return Ok(req.reached != 0),
+            Err(EINTR) => {
+                if timeout_ns != u64::MAX && rem_ns == 0 {
+                    return Ok(false);
+                }
+                continue;
+            }
+            Err(e) => return Err(wire_err("stel wait", e, &req.err)),
+        }
+    }
+}
+
+pub struct Sleeper {
+    file: File,
+}
+
+impl Sleep for Sleeper {
+    fn wait(&self, queue: &Queue, value: u64, timeout_ns: u64) -> Result<bool, Error> {
+        wait(self.file.as_raw_fd(), queue, value, timeout_ns)
+    }
+
+    fn wait_file(&self, name: u64) -> Result<(), Error> {
+        let fd = i32::try_from(name)
+            .map_err(|_| ErrorKind::InvalidArgument.at("sync file fd", name, 0u8))?;
+        let mut p = PollFd {
+            fd,
+            events: POLLIN,
+            revents: 0,
+        };
+        loop {
+            // SAFETY: one valid `pollfd`; no timeout.
+            if unsafe { poll(&mut p, 1, -1) } >= 0 {
+                break;
+            }
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() != Some(EINTR) {
+                return Err(os_err("poll sync file", &err));
+            }
+        }
+        if p.revents & POLLIN == 0 {
+            return Err(ErrorKind::InvalidArgument.at("sync file poll", name, p.revents as u16));
+        }
+        // SAFETY: the caller handed over `fd`, consumed on success.
+        unsafe { close(fd) };
+        Ok(())
     }
 }
 
@@ -475,10 +525,7 @@ impl Interface for DrmCard {
     }
 
     fn wait(&mut self, queue: &Queue, value: u64, timeout_ns: u64) -> Result<bool, Error> {
-        if queue.completed() >= value {
-            return Ok(true);
-        }
-        self.wait_ioctl(queue, value, timeout_ns)
+        wait(self.raw_fd(), queue, value, timeout_ns)
     }
 
     fn flush_hdp(&mut self) -> Result<(), Error> {
@@ -488,32 +535,6 @@ impl Interface for DrmCard {
         if let Err(e) = unsafe { ioctl_retry(self.raw_fd(), STEL_IOCTL_FLUSH_HDP, &mut req) } {
             return Err(wire_err("stel flush hdp", e, &req.err));
         }
-        Ok(())
-    }
-
-    fn wait_file(&mut self, name: u64) -> Result<(), Error> {
-        let fd = i32::try_from(name)
-            .map_err(|_| ErrorKind::InvalidArgument.at("sync file fd", name, 0u8))?;
-        let mut p = PollFd {
-            fd,
-            events: POLLIN,
-            revents: 0,
-        };
-        loop {
-            // SAFETY: one valid `pollfd`; no timeout.
-            if unsafe { poll(&mut p, 1, -1) } >= 0 {
-                break;
-            }
-            let err = io::Error::last_os_error();
-            if err.raw_os_error() != Some(EINTR) {
-                return Err(os_err("poll sync file", &err));
-            }
-        }
-        if p.revents & POLLIN == 0 {
-            return Err(ErrorKind::InvalidArgument.at("sync file poll", name, p.revents as u16));
-        }
-        // SAFETY: the caller handed over `fd`, consumed on success.
-        unsafe { close(fd) };
         Ok(())
     }
 
@@ -583,9 +604,13 @@ impl DrmCard {
 }
 
 #[unsafe(no_mangle)]
-pub fn stel_open_card() -> Result<Box<dyn Interface + Send>, Error> {
+pub fn stel_open_card() -> Result<stel_vk::Card, Error> {
     let card = DrmCard::open()?;
-    Ok(Box::new(card))
+    let sleep = card.sleeper()?;
+    Ok(stel_vk::Card {
+        calls: Box::new(card),
+        sleep: Some(Box::new(sleep)),
+    })
 }
 
 pub fn find_stel_node() -> Option<PathBuf> {

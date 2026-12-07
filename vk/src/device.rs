@@ -414,13 +414,10 @@ impl Queue {
             return Ok(true);
         }
         let shared = &self.device().shared;
-        shared
-            .card()
-            .wait(&self.handle, seq, timeout_ns)
-            .map_err(|e| {
-                report("waiting on the queue", &e);
-                VK_ERROR_DEVICE_LOST
-            })
+        shared.wait(&self.handle, seq, timeout_ns).map_err(|e| {
+            report("waiting on the queue", &e);
+            VK_ERROR_DEVICE_LOST
+        })
     }
 
     pub(crate) fn wait_given(&self) -> Result<(), VkResult> {

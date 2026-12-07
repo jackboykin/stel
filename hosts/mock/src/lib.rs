@@ -131,7 +131,7 @@ impl Interface for Mocked {
 }
 
 #[unsafe(no_mangle)]
-pub fn stel_open_card() -> Result<Box<dyn Interface + Send>, Error> {
+pub fn stel_open_card() -> Result<stel_vk::Card, Error> {
     let platform = MockPlatform::new(false, false);
     // `STEL_LAZY_QUEUES` has the queues run only as the cpu waits, so a
     // submission is still in flight when it returns.
@@ -145,5 +145,8 @@ pub fn stel_open_card() -> Result<Box<dyn Interface + Send>, Error> {
         queues: BTreeMap::new(),
     };
     card.device().platform().run_shaders(Box::new(shaders));
-    Ok(Box::new(Mocked { card }))
+    Ok(stel_vk::Card {
+        calls: Box::new(Mocked { card }),
+        sleep: None,
+    })
 }
