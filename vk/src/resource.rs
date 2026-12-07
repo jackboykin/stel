@@ -4,6 +4,7 @@ use stel_core::gc::v12_0_cb::{ColorEncoding, ColorTarget};
 use stel_core::gc::v12_0_cb_defs::{Z_16, Z_32_FLOAT, Z_INVALID};
 use stel_core::gc::v12_0_db::DepthTarget;
 use stel_core::gc::v12_0_surface::{Dim, Layout, Surface, Tiling, layout};
+use stel_core::vm::VA_WINDOW_BYTES;
 
 use super::decode::{self, Parameters, VideoSession};
 use super::format::{Format, format};
@@ -199,6 +200,9 @@ pub(crate) unsafe extern "system" fn create_buffer(
 ) -> VkResult {
     // SAFETY: valid info and out pointer.
     unsafe {
+        if (*info).size > VA_WINDOW_BYTES {
+            return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+        }
         *out = new_handle(Buffer {
             size: (*info).size,
             align: buffer_align((*info).usage),
