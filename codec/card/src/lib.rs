@@ -3,7 +3,7 @@ use stel_codec::h264::{self, CodedPicture, Judged, Nv12, Other};
 use stel_codec_std::h264 as std_h264;
 use stel_core::gc::v12_0_cb_defs::{ADDR3_64KB_2D, ADDR3_LINEAR};
 use stel_core::iface::{Blocks, Engine, IndirectBuffer, Interface, MemType, Memory, Queue};
-use stel_vk::video::{self, Buffers, Layout, Session, h264 as card_h264};
+use stel_vk::video::{self, Buffers, Codec, Layout, Session, h264 as card_h264};
 
 const SLOTS: usize = card_h264::SLOTS as usize;
 const DECODE_NS: u64 = 1_000_000_000;
@@ -149,6 +149,7 @@ fn stream(
     };
     let session = Session {
         handle,
+        codec: Codec::H264,
         width,
         height,
         contexts: SLOTS as u32,

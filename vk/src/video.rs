@@ -40,9 +40,47 @@ impl Layout {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Codec {
+    H264,
+    Av1,
+}
+
+impl Codec {
+    const fn stream(self) -> u32 {
+        match self {
+            Codec::H264 => vcn::RDECODE_CODEC_H264_PERF,
+            Codec::Av1 => vcn::RDECODE_CODEC_AV1,
+        }
+    }
+
+    const fn message(self) -> (u32, usize) {
+        match self {
+            Codec::H264 => (vcn::RDECODE_MESSAGE_AVC, vcn::AVC_BYTES),
+            Codec::Av1 => (vcn::RDECODE_MESSAGE_AV1, vcn::AV1_BYTES),
+        }
+    }
+
+    const fn tables(self) -> (Place, usize) {
+        match self {
+            Codec::H264 => (SCALING, vcn::AVC_ITS_BYTES),
+            Codec::Av1 => (PROB_TBL, vcn::AV1_SEG_FG_BYTES),
+        }
+    }
+
+    pub const fn tables_at(self) -> usize {
+        (CODEC_AT + self.message().1).next_multiple_of(MESSAGE_ALIGN as usize)
+    }
+
+    const fn message_bytes(self) -> usize {
+        self.tables_at() + self.tables().1
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Session {
     pub handle: u32,
+    pub codec: Codec,
     pub width: u32,
     pub height: u32,
     /// How many pictures the firmware keeps what it needs of.
@@ -54,11 +92,17 @@ impl Session {
         vcn::RDECODE_SESSION_CONTEXT_SIZE + self.codec_context_bytes()
     }
 
-    /// 192 bytes per macroblock of every context, rows rounded to pairs
-    /// (`ac_vcn_dec.c`, `calc_ctx_size_avc`).
+    /// For h.264, 192 bytes per macroblock of every context, rows rounded
+    /// to pairs (`ac_vcn_dec.c`, `calc_ctx_size_avc`); av1's is one size,
+    /// whatever the session.
     const fn codec_context_bytes(&self) -> u32 {
-        let mbs = self.width.div_ceil(16) * self.height.div_ceil(16).next_multiple_of(2);
-        self.contexts * (mbs * 192).next_multiple_of(256)
+        match self.codec {
+            Codec::H264 => {
+                let mbs = self.width.div_ceil(16) * self.height.div_ceil(16).next_multiple_of(2);
+                self.contexts * (mbs * 192).next_multiple_of(256)
+            }
+            Codec::Av1 => vcn::AV1_CONTEXT_BYTES as u32,
+        }
     }
 }
 
@@ -76,7 +120,10 @@ const fn pairs(chroma: &Plane) -> u32 {
     chroma.pitch / 2
 }
 
-pub const MESSAGE_BYTES: usize = SCALING_AT + vcn::AVC_ITS_BYTES;
+pub const MESSAGE_BYTES: usize = {
+    let (h264, av1) = (Codec::H264.message_bytes(), Codec::Av1.message_bytes());
+    if h264 > av1 { h264 } else { av1 }
+};
 pub const CREATE_MESSAGE_BYTES: usize = vcn::HEADER_BYTES + vcn::CREATE_BYTES;
 pub const MESSAGE_ALIGN: u64 = 256;
 /// What a picture's slices start at a multiple of in their buffer, and what
@@ -87,7 +134,6 @@ pub const BITSTREAM_BYTES_ALIGN: u64 = 128;
 const DECODE_AT: usize = vcn::HEADER_BYTES + 2 * vcn::INDEX_BYTES;
 const DYNAMIC_AT: usize = DECODE_AT + vcn::DECODE_BYTES;
 const CODEC_AT: usize = DYNAMIC_AT + vcn::DYNAMIC_BYTES;
-const SCALING_AT: usize = (CODEC_AT + vcn::AVC_BYTES).next_multiple_of(MESSAGE_ALIGN as usize);
 
 pub const PACKAGE_WORDS: usize = (BODY_AT + vcn::DECODE_BUFFER_BYTES) / 4;
 
@@ -111,12 +157,7 @@ pub fn create(session: &Session, context: u64, at: u64, message: &mut [u8]) -> P
         vcn::CREATE_BYTES,
     );
     let c = vcn::HEADER_BYTES;
-    put(
-        message,
-        c,
-        vcn::CREATE_STREAM_TYPE,
-        vcn::RDECODE_CODEC_H264_PERF,
-    );
+    put(message, c, vcn::CREATE_STREAM_TYPE, session.codec.stream());
     put(message, c, vcn::CREATE_WIDTH_IN_SAMPLES, session.width);
     put(message, c, vcn::CREATE_HEIGHT_IN_SAMPLES, session.height);
     package(&[(SESSION, context), (MESSAGE, at)])
@@ -131,12 +172,14 @@ fn decode(
     refs: impl Iterator<Item = u64>,
     dpb_size: u32,
 ) -> Package {
+    let codec = session.codec;
+    let (id, bytes) = codec.message();
     message[..MESSAGE_BYTES].fill(0);
     header(
         message,
         session,
         vcn::RDECODE_MSG_DECODE,
-        CODEC_AT + vcn::AVC_BYTES,
+        CODEC_AT + bytes,
         3,
     );
     index(
@@ -146,13 +189,7 @@ fn decode(
         DECODE_AT,
         vcn::DECODE_BYTES,
     );
-    index(
-        message,
-        vcn::HEADER_BYTES,
-        vcn::RDECODE_MESSAGE_AVC,
-        CODEC_AT,
-        vcn::AVC_BYTES,
-    );
+    index(message, vcn::HEADER_BYTES, id, CODEC_AT, bytes);
     index(
         message,
         vcn::HEADER_BYTES + vcn::INDEX_BYTES,
@@ -168,19 +205,14 @@ fn decode(
             CONTEXT,
             at.context + u64::from(vcn::RDECODE_SESSION_CONTEXT_SIZE),
         ),
-        (SCALING, at.message + SCALING_AT as u64),
+        (codec.tables().0, at.message + codec.tables_at() as u64),
         (BITSTREAM, at.bitstream),
         (TARGET, at.target),
     ];
     let flags = buffers.iter().fold(0, |f, &((flag, ..), _)| f | flag);
 
     let d = DECODE_AT;
-    put(
-        message,
-        d,
-        vcn::DECODE_STREAM_TYPE,
-        vcn::RDECODE_CODEC_H264_PERF,
-    );
+    put(message, d, vcn::DECODE_STREAM_TYPE, codec.stream());
     put(
         message,
         d,
@@ -304,6 +336,11 @@ const BITSTREAM: Place = (
     vcn::RDECODE_CMDBUF_FLAGS_BITSTREAM_BUFFER,
     vcn::DECODE_BUFFER_BITSTREAM_BUFFER_ADDRESS_HI,
     vcn::DECODE_BUFFER_BITSTREAM_BUFFER_ADDRESS_LO,
+);
+const PROB_TBL: Place = (
+    vcn::RDECODE_CMDBUF_FLAGS_PROB_TBL_BUFFER,
+    vcn::DECODE_BUFFER_PROB_TBL_BUFFER_ADDRESS_HI,
+    vcn::DECODE_BUFFER_PROB_TBL_BUFFER_ADDRESS_LO,
 );
 const TARGET: Place = (
     vcn::RDECODE_CMDBUF_FLAGS_DECODING_TARGET_BUFFER,

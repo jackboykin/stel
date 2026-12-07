@@ -320,7 +320,7 @@ pub fn decode(
     put(message, a, vcn::AVC_USED_FOR_REFERENCE_FLAGS, used);
     put(message, a, vcn::AVC_NON_EXISTING_FRAME_FLAGS, non_existing);
 
-    let s = super::SCALING_AT;
+    let s = super::Codec::H264.tables_at();
     let Scaling {
         lists_4x4,
         lists_8x8,

@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use super::advert;
 use super::resource::{self, Image, Plane as ImagePlane};
 use super::video::h264::{self as card, Pps, Reference, Scaling, Sps};
-use super::video::{self, Buffers, Layout, Package, Session};
+use super::video::{self, Buffers, Codec, Layout, Package, Session};
 use super::vk_defs::{
     STD_VIDEO_H264_LEVEL_IDC_5_2, STD_VIDEO_H264_PROFILE_IDC_BASELINE,
     StdVideoDecodeH264PictureInfo, StdVideoDecodeH264ReferenceInfo,
@@ -188,6 +188,7 @@ impl VideoSession {
         VideoSession {
             card: Session {
                 handle: HANDLES.fetch_add(1, Ordering::Relaxed),
+                codec: Codec::H264,
                 width: extent.width,
                 height: extent.height,
                 contexts: (slots + 1).min(MAX_DPB_SLOTS),
