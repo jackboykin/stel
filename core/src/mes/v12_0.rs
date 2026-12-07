@@ -47,6 +47,7 @@ use super::super::props::IpTable;
 use super::super::reg::Reg;
 use super::super::state::{At, Block, Shown, shown};
 use super::super::vm::{AddressSpace, MAX_VM_PFN, check_block_span};
+use super::super::waits::Wait;
 use super::v12_api_defs::{
     AMD_PRIORITY_LEVEL_NORMAL, API_FRAME_SIZE_IN_DWORDS, MES_ADD_QUEUE_API_STATUS,
     MES_ADD_QUEUE_DOORBELL_OFFSET, MES_ADD_QUEUE_MAP_LEGACY_KQ, MES_ADD_QUEUE_MQD_ADDR,
@@ -728,7 +729,10 @@ impl MesContext {
 
 fn answer<P: Platform>(p: &P, seq: u64, fence_vram: Page, status_vram: Page) -> Result<(), Error> {
     let read = || p.vram_read64(fence_vram.at(0));
-    until(p, (100, 2_000_000), read, |fence| fence == seq).map_err(|fence| {
+    until(p, Wait::MesFence, (100, 2_000_000), read, |fence| {
+        fence == seq
+    })
+    .map_err(|fence| {
         ErrorKind::MesTimeout
             .at("mes fence in vram", fence_vram.offset(), fence)
             .want(seq)

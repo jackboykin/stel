@@ -3,6 +3,7 @@ use core::{fmt, ptr};
 use super::error::{Error, ErrorKind};
 use super::mem::VramAt;
 use super::reg::{Field, RegAt};
+use super::waits::Wait;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogLevel {
@@ -249,6 +250,8 @@ pub trait Platform {
     fn load_firmware(&self, name: &str, dst: &mut [u8]) -> Result<usize, Error>;
 
     fn log(&self, level: LogLevel, args: fmt::Arguments<'_>);
+
+    fn waited(&self, _wait: Wait, _us: u32, _came: bool) {}
 }
 
 /// Proof that `write_barrier` has just run.
@@ -256,6 +259,7 @@ pub struct Barrier(());
 
 pub fn until<P: Platform, T: Copy>(
     p: &P,
+    wait: Wait,
     (every_us, budget_us): (u32, u32),
     mut read: impl FnMut() -> T,
     done: impl Fn(T) -> bool,
@@ -265,9 +269,11 @@ pub fn until<P: Platform, T: Copy>(
     loop {
         let got = read();
         if done(got) {
+            p.waited(wait, waited, true);
             return Ok(got);
         }
         if waited >= budget_us {
+            p.waited(wait, waited, false);
             return Err(got);
         }
         p.delay_us(pause);

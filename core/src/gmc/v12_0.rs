@@ -9,6 +9,7 @@ use super::super::reg::{Reg, RegAt};
 use super::super::state::{At, Block, Shown, shown};
 use super::super::vm::MAX_VM_PFN;
 use super::super::vm_defs::{AMDGPU_PTE_VALID, MTYPE_UC};
+use super::super::waits::Wait;
 use super::{gfxhub_v12_0_regs as gh, mmhub_v4_1_0_regs as mh};
 
 /// 4-level page tables (`PDB2 -> PDB1 -> PDB0 -> PTB`) correspond to `PAGE_TABLE_DEPTH = 3`.
@@ -630,8 +631,14 @@ fn flush_hub_tlb<P: Platform>(
     let acked = |got: u32| got & !fields == 0 && got & want == want;
 
     if let Some(sem_reg) = sem {
-        until(p, (1, 10_000), || rreg32(p, sem_reg), held)
-            .map_err(|got| ErrorKind::GmcTimeout.at("tlb invalidate semaphore", sem_reg, got))?;
+        until(
+            p,
+            Wait::HubSemaphore,
+            (1, 10_000),
+            || rreg32(p, sem_reg),
+            held,
+        )
+        .map_err(|got| ErrorKind::GmcTimeout.at("tlb invalidate semaphore", sem_reg, got))?;
     }
 
     if let Some((lo, hi)) = range {
@@ -658,7 +665,13 @@ fn flush_hub_tlb<P: Platform>(
     );
     wreg32(p, req, req_val);
 
-    let answer = until(p, (1, 10_000), || rreg32(p, ack), acked);
+    let answer = until(
+        p,
+        Wait::TlbInvalidate,
+        (1, 10_000),
+        || rreg32(p, ack),
+        acked,
+    );
     if let Some(sem_reg) = sem {
         wreg32(p, sem_reg, 0);
     }

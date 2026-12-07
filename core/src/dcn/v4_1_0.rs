@@ -34,6 +34,7 @@ use super::super::props::{
 };
 use super::super::reg::{Field, Reg, RegAt};
 use super::super::vbios::{Path, Pin, Vbios};
+use super::super::waits::Wait;
 use super::v4_1_0_regs as r;
 
 #[derive(Clone, Copy)]
@@ -534,9 +535,13 @@ impl<'a, P: Platform> Aux<'a, P> {
 
     fn wait(&self, reg: RegAt, field: Field, want: u32, us: u32, polls: u32) -> bool {
         let read = || field_get(rreg32(self.p, reg), field);
-        until(self.p, (us, us.saturating_mul(polls)), read, |got| {
-            got == want
-        })
+        until(
+            self.p,
+            Wait::Aux,
+            (us, us.saturating_mul(polls)),
+            read,
+            |got| got == want,
+        )
         .is_ok()
     }
 
@@ -2012,9 +2017,13 @@ impl<P: Platform> Block<'_, P> {
     fn wait(&self, reg: Reg, field: Field, want: u32, us: u32, polls: u32) -> Result<(), Error> {
         let at = self.at(reg)?;
         let read = || field_get(rreg32(self.p, at), field);
-        match until(self.p, (us, us.saturating_mul(polls)), read, |got| {
-            got == want
-        }) {
+        match until(
+            self.p,
+            Wait::Display,
+            (us, us.saturating_mul(polls)),
+            read,
+            |got| got == want,
+        ) {
             Ok(_) => Ok(()),
             Err(read) => Err(ErrorKind::DisplayTimeout
                 .at("a display register field", at.dword(), read)

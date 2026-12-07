@@ -13,6 +13,7 @@ use super::super::platform::{Platform, rreg32, until, wreg32};
 use super::super::props::{IpTable, IpVersion};
 use super::super::reg::RegAt;
 use super::super::state::{At, Block, Shown, shown};
+use super::super::waits::Wait;
 use super::gfx_if_defs::{
     GFX_CMD_ID_AUTOLOAD_RLC, GFX_CMD_ID_FB_FW_RESERV_ADDR, GFX_CMD_ID_FB_FW_RESERV_EXT_ADDR,
     GFX_CMD_ID_LOAD_IP_FW, GFX_CMD_ID_LOAD_TOC, GFX_CTRL_CMD_ID_DESTROY_RINGS,
@@ -502,7 +503,9 @@ impl PspContext {
 
         let cmd_id = p.vram_read32(self.cmd_vram_offset.at(PSP_CMD_RESP_CMD_ID));
         let read = || p.vram_read32(self.fence_vram_offset.at(0));
-        if let Err(fence) = until(p, (100, 2_000_000), read, |fence| fence == seq) {
+        if let Err(fence) = until(p, Wait::PspFence, (100, 2_000_000), read, |fence| {
+            fence == seq
+        }) {
             return Err(ErrorKind::PspTimeout
                 .at("psp fence for command", cmd_id, fence)
                 .want(seq));

@@ -13,6 +13,7 @@ use super::super::platform::{
 use super::super::props::IpTable;
 use super::super::reg::{Reg, RegAt};
 use super::super::state::{At, Block, Shown, shown};
+use super::super::waits::Wait;
 use super::v12_0_regs as r;
 use super::v12_0_regs::{
     CP_GFX_ERROR, CP_ME_CNTL, CP_ME_CNTL_ME_HALT, CP_ME_CNTL_ME_PIPE0_RESET, CP_ME_CNTL_PFP_HALT,
@@ -53,7 +54,13 @@ pub(crate) fn enable_clock_gating<P: Platform>(
         field_set(r::RLC_SAFE_MODE_CMD.mask(), r::RLC_SAFE_MODE_MESSAGE, 1),
     );
     let entered = |got| field_get(got, r::RLC_SAFE_MODE_CMD) == 0;
-    if let Err(got) = until(p, (1, 10_000), || rreg32(p, safe_mode), entered) {
+    if let Err(got) = until(
+        p,
+        Wait::RlcSafeMode,
+        (1, 10_000),
+        || rreg32(p, safe_mode),
+        entered,
+    ) {
         return Err(ErrorKind::GcTimeout.at(
             "rlc safe mode entry (RLC_SAFE_MODE.CMD)",
             safe_mode,
@@ -193,7 +200,7 @@ pub(crate) fn wait_rlc_autoload<P: Platform>(p: &P, ips: &IpTable) -> Result<(),
     let done = |(cp_stat, boot)| {
         cp_stat == 0 && field_get(boot, RLC_RLCS_BOOTLOAD_STATUS_BOOTLOAD_COMPLETE) == 1
     };
-    let Err((cp_stat, boot)) = until(p, (100, 2_000_000), read, done) else {
+    let Err((cp_stat, boot)) = until(p, Wait::RlcAutoload, (100, 2_000_000), read, done) else {
         return Ok(());
     };
     if cp_stat != 0 {

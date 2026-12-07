@@ -13,6 +13,7 @@ use super::super::psp::v14_0::PspContext;
 use super::super::reg::Reg;
 use super::super::smu::v14_0_2::SmuState;
 use super::super::smu::v14_0_2_defs::{PPSMC_MSG_POWERDOWNVCN, PPSMC_MSG_POWERUPVCN};
+use super::super::waits::Wait;
 use super::v5_0_0_regs::{
     AMDGPU_FW_SHARED_FLAG_0_UNIFIED_QUEUE, AMDGPU_VCN_CONTEXT_SIZE,
     AMDGPU_VCN_SMU_DPM_INTERFACE_FLAG, AMDGPU_VCN_STACK_SIZE, FW_SHARED_PRESENT_FLAG_0,
@@ -432,7 +433,9 @@ impl Vcn {
     pub(crate) fn drain<P: Platform>(&self, p: &P, ips: &IpTable) -> Result<(), Error> {
         let rptr = ips.reg_offset(UVD_HWID, UVD_RB_RPTR)?;
         let read = || rreg32(p, rptr);
-        match until(p, (20_000, HANG_MS * 1000), read, |read| read == self.wptr) {
+        match until(p, Wait::VideoRing, (20_000, HANG_MS * 1000), read, |read| {
+            read == self.wptr
+        }) {
             Ok(_) => Ok(()),
             Err(read) => Err(ErrorKind::QueueTimeout
                 .at("video ring read to", self.wptr, read)

@@ -42,6 +42,11 @@ fn bring_up_and_shutdown_end_at_each_failure() {
         dev.shutdown().expect("shutdown");
         assert_eq!(clean.dma_live(), 0);
         assert_eq!(clean.errors(), [""; 0], "a clean bring-up logged errors");
+        let (waits, missed) = clean.waits();
+        assert!(
+            waits > 0 && missed == 0,
+            "a clean bring-up waited {waits} times, {missed} in vain"
+        );
         clean.assert_as_at_power_on();
 
         for (n, choice) in (0..).zip(&clean.choices()) {

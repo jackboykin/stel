@@ -27,6 +27,7 @@ pub(crate) mod vbios;
 #[rustfmt::skip]
 pub(crate) mod vbios_defs;
 pub mod vm;
+pub mod waits;
 #[rustfmt::skip]
 pub(crate) mod vm_defs;
 pub mod wire;

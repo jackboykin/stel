@@ -19,6 +19,7 @@ use super::psp::v14_0_regs as psp_r;
 use super::reg::{Reg, RegAt};
 use super::smuio::v14_0_2_regs as smuio;
 use super::vm_defs::{AMDGPU_PTE_READABLE, AMDGPU_PTE_VALID, AMDGPU_PTE_WRITEABLE};
+use super::waits::{Wait, Waits};
 
 /// A register's address on the mock's card, settled as the mock is built:
 /// a register whose base the mock does not list does not compile.
@@ -154,6 +155,7 @@ struct OracleState {
     rlc_autoloaded: bool,
     gc_touched_before_autoload: bool,
     errors: Vec<String>,
+    waits: Waits,
     sh_mem_bases_by_vmid: [Option<u32>; 16],
     rlc_sched_before_mes_enable: bool,
     smu_dpm_mask: u64,
@@ -329,6 +331,7 @@ impl Default for OracleState {
             rlc_autoloaded: false,
             gc_touched_before_autoload: false,
             errors: Vec::new(),
+            waits: Waits::default(),
             sh_mem_bases_by_vmid: [None; 16],
             rlc_sched_before_mes_enable: false,
             smu_dpm_mask: 0,
@@ -812,6 +815,10 @@ impl MockPlatform {
 
     pub fn errors(&self) -> Vec<String> {
         self.state.borrow().errors.clone()
+    }
+
+    pub fn waits(&self) -> (u64, u64) {
+        self.state.borrow().waits.counted()
     }
 
     pub fn gc_touched_before_autoload(&self) -> bool {
@@ -1548,6 +1555,10 @@ impl Platform for MockPlatform {
         }
         dst[..blob.len()].copy_from_slice(&blob);
         Ok(blob.len())
+    }
+
+    fn waited(&self, wait: Wait, us: u32, came: bool) {
+        self.state.borrow().waits.note(wait, us, came);
     }
 
     fn log(&self, level: LogLevel, args: fmt::Arguments<'_>) {
