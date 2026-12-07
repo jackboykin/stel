@@ -88,6 +88,14 @@ bool stel_card_faulting(struct stel_card *card);
  */
 bool stel_card_begin_reset(struct stel_card *card);
 int stel_card_finish_reset(struct stel_card *card);
+/* Between the two: keep the open's queues as the reset finds them. */
+void stel_open_note_end(struct stel_card *card, struct stel_open *open);
+
+/* For debugfs, into the seq_file m. */
+void stel_card_show(struct stel_card *card, void *m);
+void stel_open_show(struct stel_card *card, struct stel_open *open, void *m);
+void stel_card_show_last_end(struct stel_card *card, void *m);
+void stel_glue_seq_write(void *m, const char *s, size_t len);
 
 /* 0 and *mode filled if a pipe is lit, else -ENODEV. */
 int stel_card_mode(struct stel_card *card, struct stel_mode *mode);

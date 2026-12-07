@@ -14,6 +14,7 @@
 
 use core::cell::UnsafeCell;
 use core::ffi::{c_int, c_void};
+use core::fmt::{self, Write};
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -65,6 +66,7 @@ unsafe extern "C" {
     fn stel_glue_fence_bo_release(file: *mut DrmFile, bo_ptr: *mut c_void);
     fn stel_glue_fence_bo_get(bo_ptr: *mut c_void);
     fn stel_glue_fence_bo_put(bo_ptr: *mut c_void);
+    fn stel_glue_seq_write(m: *mut c_void, s: *const u8, len: usize);
 }
 
 /// Mirrors `struct stel_bars` in `stel.h`.
@@ -127,6 +129,7 @@ struct Inner {
     /// BOs see a mismatch and never touch the new generation's hardware state.
     epoch: u64,
     queue_slots: Slots,
+    last_end: KVec<u8>,
 }
 
 impl Inner {
@@ -289,6 +292,7 @@ impl Card {
             resetting,
             epoch,
             queue_slots,
+            ..
         } = &mut *g;
         if *resetting || *dead || self.fault_pending.load(Ordering::Acquire) {
             return Err(ErrorKind::Lost.at("card healthy", 0u8, 0u8));
@@ -414,6 +418,7 @@ extern "C" fn stel_card_bring_up(
             resetting: false,
             epoch: 1,
             queue_slots: Slots::clear_below(MAX_GFX_QUEUE_SLOTS),
+            last_end: KVec::new(),
         }),
         live_gen: AtomicU64::new(1),
         fault_pending: AtomicBool::new(false),
@@ -472,10 +477,17 @@ extern "C" fn stel_card_begin_reset(p: *mut Card) -> bool {
     // SAFETY: `g.dev` is initialized while `g.live` is true.
     let dev = unsafe { g.dev.assume_init_ref() };
     let state = dev.state();
-    match (state.cause, g.dead) {
-        (Some(e), _) => dev.log_state(format_args!("reset: the card ended by {e}"), &state),
-        (None, false) => dev.log_state(format_args!("reset: a gfx vm fault"), &state),
-        (None, true) => dev.log_state(format_args!("reset: the card ended"), &state),
+    let why = match (state.cause, g.dead) {
+        (Some(e), _) => Why::EndedBy(e),
+        (None, false) => Why::Fault,
+        (None, true) => Why::Ended,
+    };
+    dev.log_state(format_args!("reset: {why}"), &state);
+    g.last_end.clear();
+    let mut text = Text(&mut g.last_end);
+    _ = writeln!(text, "reset: {why}");
+    for line in state.lines() {
+        _ = writeln!(text, "{line}");
     }
 
     g.epoch = g.epoch.wrapping_add(1);
@@ -1218,4 +1230,99 @@ pub(crate) fn from_c<'a>(p: *mut Card) -> &'a Card {
 
 pub(crate) fn open_from_c<'a>(p: *mut Open) -> &'a Open {
     open(p)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn stel_open_note_end(p: *mut Card, o: *mut Open) {
+    let mut g = card(p).inner.lock();
+    if !g.resetting {
+        return;
+    }
+    // SAFETY: an open's state is reached only under the card's mutex.
+    let st = unsafe { &*open(o).st.get() };
+    if st.state != SpaceState::Live {
+        return;
+    }
+    // SAFETY: `g.dev` is initialized until the reset finishes; `st.space` while the space is live.
+    let (dev, space) = unsafe { (g.dev.assume_init_ref(), st.space.assume_init_ref()) };
+    let mut noted = KVec::<u8>::new();
+    for lq in st.queues.iter().flatten() {
+        let q = dev.queue_state(space, &lq.work);
+        if q.done < q.submitted {
+            pr_err!("reset: {}\n", Show(q));
+        }
+        _ = writeln!(Text(&mut noted), "{q}");
+    }
+    _ = g.last_end.extend_from_slice(&noted, GFP_KERNEL);
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn stel_card_show(p: *mut Card, m: *mut c_void) {
+    let g = card(p).inner.lock();
+    let mut out = Seq(m);
+    if !g.live || g.resetting {
+        _ = writeln!(out, "down");
+        return;
+    }
+    // SAFETY: `g.dev` is initialized while `g.live` is true.
+    _ = writeln!(out, "{}", unsafe { g.dev.assume_init_ref() }.state());
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn stel_open_show(p: *mut Card, o: *mut Open, m: *mut c_void) {
+    let g = card(p).inner.lock();
+    // SAFETY: an open's state is reached only under the card's mutex.
+    let st = unsafe { &*open(o).st.get() };
+    if !g.live || g.resetting || !st.usable(g.epoch) {
+        return;
+    }
+    // SAFETY: `g.dev` is initialized while `g.live` is true; `st.space` while the space is usable.
+    let (dev, space) = unsafe { (g.dev.assume_init_ref(), st.space.assume_init_ref()) };
+    let mut out = Seq(m);
+    for lq in st.queues.iter().flatten() {
+        _ = writeln!(out, "{}", dev.queue_state(space, &lq.work));
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn stel_card_show_last_end(p: *mut Card, m: *mut c_void) {
+    let g = card(p).inner.lock();
+    // SAFETY: `m` is the seq_file debugfs is showing.
+    unsafe { stel_glue_seq_write(m, g.last_end.as_ptr(), g.last_end.len()) };
+}
+
+enum Why {
+    EndedBy(Error),
+    Fault,
+    Ended,
+}
+
+impl fmt::Display for Why {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EndedBy(e) => write!(f, "the card ended by {e}"),
+            Self::Fault => f.write_str("a gfx vm fault"),
+            Self::Ended => f.write_str("the card ended"),
+        }
+    }
+}
+
+struct Text<'a>(&'a mut KVec<u8>);
+
+impl fmt::Write for Text<'_> {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        self.0
+            .extend_from_slice(s.as_bytes(), GFP_KERNEL)
+            .map_err(|_| fmt::Error)
+    }
+}
+
+struct Seq(*mut c_void);
+
+impl fmt::Write for Seq {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        // SAFETY: `self.0` is the seq_file of the show this runs under.
+        unsafe { stel_glue_seq_write(self.0, s.as_ptr(), s.len()) };
+        Ok(())
+    }
 }

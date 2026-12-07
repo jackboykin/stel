@@ -15,6 +15,7 @@
 #include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/pci.h>
+#include <linux/seq_file.h>
 #include <linux/sync_file.h>
 #include <linux/wait.h>
 #include <linux/workqueue.h>
@@ -23,6 +24,7 @@
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_atomic_uapi.h>
 #include <drm/drm_client.h>
+#include <drm/drm_debugfs.h>
 #include <drm/drm_debugfs_crc.h>
 #include <drm/drm_drv.h>
 #include <drm/drm_dumb_buffers.h>
@@ -1318,6 +1320,7 @@ static irqreturn_t stel_irq(int irq, void *arg)
 static void stel_reset_work_fn(struct work_struct *work)
 {
 	struct stel_device *sd = container_of(work, struct stel_device, reset_work);
+	struct drm_file *file;
 	int idx;
 	int r;
 
@@ -1329,6 +1332,10 @@ static void stel_reset_work_fn(struct work_struct *work)
 		drm_dev_exit(idx);
 		return;
 	}
+	mutex_lock(&sd->drm.filelist_mutex);
+	list_for_each_entry(file, &sd->drm.filelist, lhead)
+		stel_open_note_end(sd->card, file->driver_priv);
+	mutex_unlock(&sd->drm.filelist_mutex);
 	stel_wake(sd);
 	/*
 	 * The reset will leave nothing lit: the pipe takes no flip a commit
@@ -1353,6 +1360,33 @@ static void stel_reset_work_fn(struct work_struct *work)
 	enable_irq(sd->irq);
 	stel_wake(sd);
 	drm_dev_exit(idx);
+}
+
+void stel_glue_seq_write(void *m, const char *s, size_t len)
+{
+	seq_write(m, s, len);
+}
+
+static int stel_debugfs_state(struct seq_file *m, void *data)
+{
+	struct drm_debugfs_entry *entry = m->private;
+	struct stel_device *sd = to_sd(entry->dev);
+	struct drm_file *file;
+
+	stel_card_show(sd->card, m);
+	mutex_lock(&sd->drm.filelist_mutex);
+	list_for_each_entry(file, &sd->drm.filelist, lhead)
+		stel_open_show(sd->card, file->driver_priv, m);
+	mutex_unlock(&sd->drm.filelist_mutex);
+	return 0;
+}
+
+static int stel_debugfs_last_end(struct seq_file *m, void *data)
+{
+	struct drm_debugfs_entry *entry = m->private;
+
+	stel_card_show_last_end(to_sd(entry->dev)->card, m);
+	return 0;
 }
 
 static int stel_map_bars(struct pci_dev *pdev, struct stel_bars *b)
@@ -1442,6 +1476,8 @@ static int stel_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	} else {
 		sd->drm.driver_features &= ~(DRIVER_MODESET | DRIVER_ATOMIC);
 	}
+	drm_debugfs_add_file(&sd->drm, "stel_state", stel_debugfs_state, NULL);
+	drm_debugfs_add_file(&sd->drm, "stel_last_end", stel_debugfs_last_end, NULL);
 	r = drm_dev_register(&sd->drm, 0);
 	if (r)
 		goto err_irq;
