@@ -24,6 +24,7 @@ mod transform;
 
 use alloc::vec::Vec;
 
+pub use film_grain::{GrainTables, grain_tables};
 use frame::ReferenceStore;
 pub use frame::{
     CdefParams, CodedFrameHeader, DeltaLfParams, DeltaQParams, FilmGrainParams, FrameHeader,

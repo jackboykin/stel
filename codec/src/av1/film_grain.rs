@@ -6,17 +6,28 @@ use alloc::vec::Vec;
 use super::super::Plane;
 use super::frame::FilmGrainParams;
 use super::intra::{clip1, round2};
-use super::sequence::SequenceHeader;
+use super::sequence::{ColorConfig, SequenceHeader};
 use super::tables_defs;
 
 const MC_IDENTITY: u8 = 0;
 
 type GrainGrid = [[i32; 82]; 73];
 
-struct GrainPlanes {
-    luma: GrainGrid,
-    cb: GrainGrid,
-    cr: GrainGrid,
+pub struct GrainTables {
+    pub grain: [GrainGrid; 3],
+    pub scaling: [[i32; 256]; 3],
+}
+
+pub fn grain_tables(color: &ColorConfig, params: &FilmGrainParams) -> GrainTables {
+    GrainTables {
+        grain: generate_grain(color, params, grain_range(color.bit_depth)),
+        scaling: scaling_lookup(color, params),
+    }
+}
+
+const fn grain_range(bit_depth: u8) -> (i32, i32) {
+    let center = 128i32 << (bit_depth - 8);
+    (-center, (256i32 << (bit_depth - 8)) - 1 - center)
 }
 
 fn round2_any(x: i32, n: u32) -> i32 {
@@ -42,30 +53,18 @@ pub(super) fn apply_film_grain(
     params: &FilmGrainParams,
     planes: &mut [Plane],
 ) {
-    let bit_depth = sequence.color_config.bit_depth;
-    let grain_center = 128i32 << (bit_depth - 8);
-    let grain_min = -grain_center;
-    let grain_max = (256i32 << (bit_depth - 8)) - 1 - grain_center;
-
-    let grain = generate_grain(sequence, params, (grain_min, grain_max));
-    let scaling_lut = scaling_lookup(sequence, params);
-    add_noise(
-        sequence,
-        params,
-        &grain,
-        &scaling_lut,
-        (grain_min, grain_max),
-        planes,
-    );
+    let tables = grain_tables(&sequence.color_config, params);
+    let range = grain_range(sequence.color_config.bit_depth);
+    add_noise(sequence, params, &tables, range, planes);
 }
 
 /// 7.18.3.3
 fn generate_grain(
-    sequence: &SequenceHeader,
+    color: &ColorConfig,
     params: &FilmGrainParams,
     (grain_min, grain_max): (i32, i32),
-) -> GrainPlanes {
-    let bit_depth = sequence.color_config.bit_depth;
+) -> [GrainGrid; 3] {
+    let bit_depth = color.bit_depth;
     let scale_shift = u32::from(12 - bit_depth + params.grain_scale_shift);
     let ar_shift = u32::from(params.ar_coeff_shift_minus_6 + 6);
     let lag = isize::from(params.ar_coeff_lag);
@@ -94,12 +93,12 @@ fn generate_grain(
 
     let mut cb = [[0i32; 82]; 73];
     let mut cr = [[0i32; 82]; 73];
-    if sequence.color_config.mono_chrome {
-        return GrainPlanes { luma, cb, cr };
+    if color.mono_chrome {
+        return [luma, cb, cr];
     }
 
-    let sub_x = usize::from(sequence.color_config.subsampling_x);
-    let sub_y = usize::from(sequence.color_config.subsampling_y);
+    let sub_x = usize::from(color.subsampling_x);
+    let sub_y = usize::from(color.subsampling_y);
     let chroma_w = if sub_x != 0 { 44 } else { 82 };
     let chroma_h = if sub_y != 0 { 38 } else { 73 };
     let has_cb = !params.point_cb_value.is_empty() || params.chroma_scaling_from_luma;
@@ -140,7 +139,7 @@ fn generate_grain(
         }
     }
 
-    GrainPlanes { luma, cb, cr }
+    [luma, cb, cr]
 }
 
 fn fill_chroma_noise(
@@ -226,12 +225,8 @@ fn luma_grain_avg(luma: &[[i32; 82]; 73], x: usize, y: usize, sub_x: usize, sub_
 }
 
 /// 7.18.3.4
-fn scaling_lookup(sequence: &SequenceHeader, params: &FilmGrainParams) -> [[i32; 256]; 3] {
-    let num_planes = if sequence.color_config.mono_chrome {
-        1
-    } else {
-        3
-    };
+fn scaling_lookup(color: &ColorConfig, params: &FilmGrainParams) -> [[i32; 256]; 3] {
+    let num_planes = if color.mono_chrome { 1 } else { 3 };
     let mut luts = [[0i32; 256]; 3];
     for (plane, lut) in luts.iter_mut().enumerate().take(num_planes) {
         let (xs, ys) = if plane == 0 || params.chroma_scaling_from_luma {
@@ -270,8 +265,7 @@ fn scaling_lookup(sequence: &SequenceHeader, params: &FilmGrainParams) -> [[i32;
 fn add_noise(
     sequence: &SequenceHeader,
     params: &FilmGrainParams,
-    grain: &GrainPlanes,
-    luts: &[[i32; 256]; 3],
+    tables: &GrainTables,
     bounds: (i32, i32),
     planes: &mut [Plane],
 ) {
@@ -285,13 +279,21 @@ fn add_noise(
     let sub_x = usize::from(sequence.color_config.subsampling_x);
     let sub_y = usize::from(sequence.color_config.subsampling_y);
 
-    let noise_image = build_noise_image(params, grain, bounds, (w, h), (num_planes, sub_x, sub_y));
-    blend_noise(sequence, params, luts, &noise_image, (w, h), planes);
+    let shape = (num_planes, sub_x, sub_y);
+    let noise_image = build_noise_image(params, &tables.grain, bounds, (w, h), shape);
+    blend_noise(
+        sequence,
+        params,
+        &tables.scaling,
+        &noise_image,
+        (w, h),
+        planes,
+    );
 }
 
 fn build_noise_image(
     params: &FilmGrainParams,
-    grain: &GrainPlanes,
+    grain: &[GrainGrid; 3],
     bounds: (i32, i32),
     (w, h): (usize, usize),
     (num_planes, sub_x, sub_y): (usize, usize, usize),
@@ -325,11 +327,7 @@ fn build_noise_image(
             for plane in 0..num_planes {
                 let p_sub_x = if plane > 0 { sub_x } else { 0 };
                 let p_sub_y = if plane > 0 { sub_y } else { 0 };
-                let src = match plane {
-                    0 => &grain.luma,
-                    1 => &grain.cb,
-                    _ => &grain.cr,
-                };
+                let src = &grain[plane];
                 let base = luma_num * stripe_h[plane] * stripe_w[plane];
                 fill_noise_block(
                     &mut stripes[plane][base..],
