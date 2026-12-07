@@ -11,8 +11,8 @@ pub const PAGES_PER_BLOCK: usize = (BLOCK_SIZE / PAGE_SIZE) as usize;
 const BITMAP_WORDS: usize = 256;
 pub const MAX_BLOCKS: usize = BITMAP_WORDS * 64;
 
-/// Maximum number of 2 MiB blocks that can be carved into 4 KiB pages (16 * 512 = 8192 pages = 32 MiB).
-const MAX_CARVED_BLOCKS: usize = 16;
+/// Blocks that may be carved into 4 KiB pages at once: 32768 pages, 128 MiB.
+const MAX_CARVED_BLOCKS: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VramBlock(pub u32);
@@ -207,6 +207,22 @@ impl PageCarver {
         Self {
             slabs: [None; MAX_CARVED_BLOCKS],
         }
+    }
+
+    pub fn available_pages(&self, vram: &BlockAllocator) -> usize {
+        let mut in_slabs = 0usize;
+        let mut empty_slots = 0usize;
+        for slot in &self.slabs {
+            match slot {
+                Some(slab) => in_slabs = in_slabs.saturating_add(slab.pages.count_clear() as usize),
+                None => empty_slots = empty_slots.saturating_add(1),
+            }
+        }
+        in_slabs.saturating_add(
+            empty_slots
+                .min(vram.free_blocks() as usize)
+                .saturating_mul(PAGES_PER_BLOCK),
+        )
     }
 
     /// One free 4 KiB page: of a block already carved while one has room,

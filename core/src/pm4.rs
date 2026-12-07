@@ -444,7 +444,6 @@ impl<'a> Pm4Builder<'a> {
 pub struct GfxQueue {
     pub mem_block: VramBlock,
     pub base_va: u64,
-    pub ptb: Page,
     pub mqd: Page,
     pub gang_ctx: Page,
     /// The doorbell slot it was made on, below `MAX_GFX_QUEUE_SLOTS`.
@@ -789,7 +788,6 @@ impl GfxQueue {
         let q = Self {
             mem_block,
             base_va,
-            ptb,
             mqd,
             gang_ctx,
             slot: queue_slot as u8,
@@ -860,7 +858,7 @@ impl GfxQueue {
     }
 
     pub fn release<P: Platform>(self, ctx: &mut QueueCtx<'_, P>) -> VramBlock {
-        for page in [self.gang_ctx, self.mqd, self.ptb] {
+        for page in [self.gang_ctx, self.mqd] {
             ctx.carver.free_page(ctx.vram, page);
         }
         self.mem_block

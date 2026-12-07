@@ -49,12 +49,13 @@ impl MemType {
     }
 }
 
-/// GPU access permissions for a 4 KiB GFX12 PTE (`amdgpu_vm.h:65-68`).
+/// GPU access permissions for a GFX12 leaf entry (`amdgpu_vm.h:65-68`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PagePerms {
     Ro,
     Rx,
     Rw,
+    Rwx,
 }
 
 impl PagePerms {
@@ -63,6 +64,7 @@ impl PagePerms {
             Self::Ro => AMDGPU_PTE_READABLE,
             Self::Rx => AMDGPU_PTE_READABLE | AMDGPU_PTE_EXECUTABLE,
             Self::Rw => AMDGPU_PTE_READABLE | AMDGPU_PTE_WRITEABLE,
+            Self::Rwx => AMDGPU_PTE_READABLE | AMDGPU_PTE_WRITEABLE | AMDGPU_PTE_EXECUTABLE,
         }
     }
 }
@@ -272,13 +274,24 @@ impl AddressSpace {
         self.set_entry(p, va, pde)
     }
 
-    /// Hang a table the caller filled at `va`'s 2 MiB entry, as a directory
-    /// entry and not a leaf (`AMDGPU_PDE_PTE_GFX12` clear), in tables
-    /// `ensure_tables` made. The caller owns `ptb` and frees it only once
-    /// the entry is revoked. It fails as `map_block` does.
+    /// Hang a 4 KiB page table at `va`'s 2 MiB entry, as a directory entry
+    /// and not a leaf (`AMDGPU_PDE_PTE_GFX12` clear), in tables `ensure_tables`
+    /// made. Once hung, `ptb` is freed when `va` is unmapped or the space is
+    /// destroyed. It fails as `map_block` does.
     pub fn map_ptb<P: Platform>(&self, p: &P, va: u64, ptb: Page) -> Result<(), Error> {
         let pde = (self.gmc.vram_to_phys(ptb.offset()) & 0x0000_ffff_ffff_f000) | AMDGPU_PTE_VALID;
         self.set_entry(p, va, pde)
+    }
+
+    pub fn mapped_ptb<P: Platform>(&self, p: &P, va: u64) -> Result<Option<Page>, Error> {
+        let Some(entry) = self.entry_of(p, va)? else {
+            return Ok(None);
+        };
+        let pde = p.vram_read64(entry);
+        if pde & AMDGPU_PTE_VALID == 0 || pde & AMDGPU_PDE_PTE_GFX12 != 0 {
+            return Ok(None);
+        }
+        self.child_table(entry, pde).map(Some)
     }
 
     /// Unmap `num_blocks` 2 MiB pages starting at `va` by clearing their PDB0
@@ -318,6 +331,24 @@ impl AddressSpace {
             .phys_to_vram(pde & 0x0000_ffff_ffe0_0000)
             .ok_or(ErrorKind::InvalidArgument.at("mapped block outside vram", va, pde))?;
         Ok(Some(VramBlock::holding(vram)))
+    }
+
+    pub(super) fn release_ptbs<P: Platform>(
+        &self,
+        p: &P,
+        vram: &mut BlockAllocator,
+        carver: &mut PageCarver,
+    ) {
+        if self.va.free_blocks() as usize == VA_WINDOW_BLOCKS {
+            return;
+        }
+        for b in 0..VA_WINDOW_BLOCKS as u32 {
+            if self.va.is_used(b)
+                && let Ok(Some(ptb)) = self.mapped_ptb(p, USER_VA_BASE + (b as u64) * BLOCK_SIZE)
+            {
+                carver.free_page(vram, ptb);
+            }
+        }
     }
 
     /// Give the tables and the process context back. A space has its root

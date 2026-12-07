@@ -42,7 +42,7 @@ use super::smu::v14_0_2::{self as smu14, DisplayClock, SmuMetrics, SmuState};
 use super::state::{self, QueueState, State};
 use super::vbios::{self, Vbios};
 use super::vcn::v5_0_0::{Job, MAX_VIDEO_QUEUES, Vcn, Waiting};
-use super::vm::{AddressSpace, MemType, PasidMap};
+use super::vm::{AddressSpace, MemType, PasidMap, check_block_span};
 
 /// Blocks `unmap_and_free` frees per suspend of the queues; a larger free
 /// takes several, keeping the stack bounded.
@@ -1052,15 +1052,37 @@ impl<P: Platform> Device<P> {
 
     pub fn unmap(&mut self, space: &mut AddressSpace, va: u64, count: u32) -> Result<(), Error> {
         self.live()?;
-        let mes =
-            self.mes
-                .as_mut()
-                .ok_or(ErrorKind::InvalidArgument.at("mes context live", 0u8, 0u8))?;
-        mes.revoke(&self.platform, &self.gmc, space, va, count as usize)?;
-        if let Some(context) = space.video_context() {
-            self.settle_video()?;
-            gmc12::flush_mmhub_tlb(&self.platform, &self.props.ips, context.mask())
-                .map_err(|e| self.end(e))?;
+        check_block_span(va, count as usize)?;
+        let mut done = 0u32;
+        while done < count {
+            let batch = count.saturating_sub(done).min(FREE_BATCH as u32);
+            let from = va.wrapping_add(u64::from(done) * BLOCK_SIZE);
+            // Read any 4 KiB tables hanging from these slots before clearing
+            // their PDB0 entries, and free them only once both hubs have
+            // forgotten them.
+            let mut ptbs = List::<Page, FREE_BATCH>::new(Page::holding(0));
+            for i in 0..batch {
+                if let Some(ptb) = space
+                    .mapped_ptb(&self.platform, from.wrapping_add(u64::from(i) * BLOCK_SIZE))?
+                {
+                    ptbs.push(ptb);
+                }
+            }
+            let mes = self.mes.as_mut().ok_or(ErrorKind::InvalidArgument.at(
+                "mes context live",
+                0u8,
+                0u8,
+            ))?;
+            mes.revoke(&self.platform, &self.gmc, space, from, batch as usize)?;
+            if let Some(context) = space.video_context() {
+                self.settle_video()?;
+                gmc12::flush_mmhub_tlb(&self.platform, &self.props.ips, context.mask())
+                    .map_err(|e| self.end(e))?;
+            }
+            for &ptb in ptbs.as_slice() {
+                self.carver.free_page(&mut self.vram, ptb);
+            }
+            done = done.wrapping_add(batch);
         }
         Ok(())
     }
@@ -1126,6 +1148,9 @@ impl<P: Platform> Device<P> {
                 space.pasid,
                 0u8,
             ));
+        }
+        if !self.ended() {
+            space.release_ptbs(&self.platform, &mut self.vram, &mut self.carver);
         }
         self.pasids.free(core::mem::take(&mut space.pasid));
         space.destroy_in_place(&mut self.vram, &mut self.carver);

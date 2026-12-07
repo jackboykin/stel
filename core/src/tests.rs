@@ -1965,7 +1965,11 @@ fn gpu_write_to_ring_or_wptr_is_refused() {
         .unwrap();
     assert_eq!(pde0 & AMDGPU_PTE_VALID, AMDGPU_PTE_VALID);
     assert_eq!(pde0 & AMDGPU_PDE_PTE_GFX12, 0);
-    let read_pte = |page: u64| dev.platform().vram_read64(queue.ptb.at(page * 8));
+    let ptb = space
+        .mapped_ptb(dev.platform(), queue.base_va)
+        .unwrap()
+        .unwrap();
+    let read_pte = |page: u64| dev.platform().vram_read64(ptb.at(page * 8));
     let ring_pte = read_pte(0);
     assert_eq!(ring_pte & AMDGPU_PTE_WRITEABLE, 0);
     assert_eq!(
