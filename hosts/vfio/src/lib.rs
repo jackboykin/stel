@@ -90,6 +90,12 @@ impl Drop for Opened {
         if let Err(e) = self.log_metrics("closing") {
             eprintln!("[stel-vfio] closing: reading metrics: {e}");
         }
+        if let Some(card) = self.card.as_mut() {
+            eprint!(
+                "[stel-vfio] the waits on the card:\n{}",
+                card.device().platform().waits
+            );
+        }
         // A fault nothing waited on would otherwise go unseen. A clean close
         // holds none, and its idle engines are nothing to show.
         if let Some(card) = self.card.as_mut()
@@ -153,6 +159,10 @@ impl Interface for Opened {
                 // A wait that times out is the moment the engines' state explains.
                 let dev = self.card()?.device();
                 dev.log_state(format_args!("a wait timed out"), &dev.state());
+                eprint!(
+                    "[stel-vfio] the waits on the card:\n{}",
+                    dev.platform().waits
+                );
                 return Ok(false);
             }
         }

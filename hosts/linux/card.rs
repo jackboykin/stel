@@ -35,6 +35,7 @@ use super::stel::pm4::{IndirectBuffer, MAX_GFX_QUEUE_SLOTS, OFF_FENCE, Ring};
 use super::stel::edid::Mode;
 use super::stel::props::{Axis, DeviceProps, Timing};
 use super::stel::vm::{AddressSpace, MemType};
+use super::stel::waits::Waits;
 
 const STEL_IRQ_FENCE: u32 = 1 << 0;
 const STEL_IRQ_FLIP: u32 = 1 << 1;
@@ -189,6 +190,7 @@ pub(crate) struct Card {
     pdev: *mut bindings::pci_dev,
     drm: *mut DrmDevice,
     bars: Bars,
+    waits: Waits,
 }
 
 // SAFETY: `inner` is behind its mutex; `irq` and `plugs` are touched only by the interrupt
@@ -430,6 +432,7 @@ extern "C" fn stel_card_bring_up(
         pdev,
         drm,
         bars,
+        waits <- pin_init::init_zeroed(),
     });
     let Ok(boxed) = KBox::pin_init(init, GFP_KERNEL) else {
         pr_err!("no memory for the card\n");
@@ -440,7 +443,11 @@ extern "C" fn stel_card_bring_up(
     let c = card(p);
     // SAFETY: `props` is exclusive before `Card` is published.
     let props_ptr = unsafe { (*c.props.get()).as_mut_ptr() };
-    let up = bring_up_into(&mut c.inner.lock(), Some(props_ptr), Kp { pdev, bars });
+    let up = bring_up_into(&mut c.inner.lock(), Some(props_ptr), Kp {
+            pdev,
+            bars,
+            waits: &raw const c.waits,
+        });
     match up {
         Ok((irq, scan, plugs)) => {
             // SAFETY: the interrupt is not requested until this returns, and
@@ -474,21 +481,28 @@ extern "C" fn stel_card_begin_reset(p: *mut Card) -> bool {
     if !g.live || (!g.dead && !c.fault_pending.load(Ordering::Acquire)) {
         return false;
     }
-    // SAFETY: `g.dev` is initialized while `g.live` is true.
-    let dev = unsafe { g.dev.assume_init_ref() };
+    let Inner {
+        dev,
+        dead,
+        last_end,
+        ..
+    } = &mut *g;
+    // SAFETY: `dev` is initialized while `live` is true.
+    let dev = unsafe { dev.assume_init_ref() };
     let state = dev.state();
-    let why = match (state.cause, g.dead) {
+    let why = match (state.cause, *dead) {
         (Some(e), _) => Why::EndedBy(e),
         (None, false) => Why::Fault,
         (None, true) => Why::Ended,
     };
     dev.log_state(format_args!("reset: {why}"), &state);
-    g.last_end.clear();
-    let mut text = Text(&mut g.last_end);
+    last_end.clear();
+    let mut text = Text(last_end);
     _ = writeln!(text, "reset: {why}");
     for line in state.lines() {
         _ = writeln!(text, "{line}");
     }
+    _ = write!(text, "{}", c.waits);
 
     g.epoch = g.epoch.wrapping_add(1);
     c.live_gen.store(g.epoch, Ordering::Release);
@@ -512,6 +526,7 @@ extern "C" fn stel_card_finish_reset(p: *mut Card) -> c_int {
     let kp = Kp {
         pdev: c.pdev,
         bars: c.bars,
+        waits: &raw const c.waits,
     };
     match bring_up_into(&mut g, None, kp) {
         Ok((irq, _, plugs)) => {
@@ -1265,7 +1280,9 @@ extern "C" fn stel_card_show(p: *mut Card, m: *mut c_void) {
         return;
     }
     // SAFETY: `g.dev` is initialized while `g.live` is true.
-    _ = writeln!(out, "{}", unsafe { g.dev.assume_init_ref() }.state());
+    let dev = unsafe { g.dev.assume_init_ref() };
+    _ = writeln!(out, "{}", dev.state());
+    _ = write!(out, "{}", card(p).waits);
 }
 
 #[unsafe(no_mangle)]
@@ -1326,3 +1343,6 @@ impl fmt::Write for Seq {
         Ok(())
     }
 }
+
+// SAFETY: a `Waits` of zeros is `Waits::default()`.
+unsafe impl pin_init::Zeroable for Waits {}

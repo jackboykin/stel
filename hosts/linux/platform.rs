@@ -11,6 +11,7 @@ use super::stel::ih::v7_0::IrqIo;
 use super::stel::mem::VramAt;
 use super::stel::platform::{Bar, Barrier, DmaBuf, LogLevel, Platform};
 use super::stel::reg::RegAt;
+use super::stel::waits::{Wait, Waits};
 
 /// The card's bars, mapped while the card is bound. Plain views, so the
 /// interrupt half holds its own copy and takes no lock.
@@ -64,6 +65,7 @@ impl<T: fmt::Display> kernel::fmt::Display for Show<T> {
 pub(crate) struct Kp {
     pub(crate) pdev: *mut bindings::pci_dev,
     pub(crate) bars: Bars,
+    pub(crate) waits: *const Waits,
 }
 
 // SAFETY: the pci device outlives the card, and every call into it here is
@@ -267,6 +269,11 @@ impl Platform for Kp {
         )?;
         slot.copy_from_slice(data);
         Ok(data.len())
+    }
+
+    fn waited(&self, wait: Wait, us: u32, came: bool) {
+        // SAFETY: the card outlives its platform.
+        unsafe { &*self.waits }.note(wait, us, came);
     }
 
     fn log(&self, level: LogLevel, args: fmt::Arguments<'_>) {

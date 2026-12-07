@@ -12,6 +12,7 @@ use stel_core::error::{Error, ErrorKind};
 use stel_core::mem::{BLOCK_SIZE, VramAt};
 use stel_core::platform::{Bar, Barrier, DmaBuf, LogLevel, Platform};
 use stel_core::reg::RegAt;
+use stel_core::waits::{Wait, Waits};
 
 // Linux `_IO(';', 100 + n)` ioctl numbers (all VFIO ioctls use `_IO`, verified in vfio.h).
 const VFIO_TYPE: c_ulong = b';' as c_ulong;
@@ -158,6 +159,7 @@ pub struct VfioPlatform {
     next_iova: u64,
     fw_dir: PathBuf,
     verbose: bool,
+    pub waits: Waits,
 }
 
 impl VfioPlatform {
@@ -252,6 +254,7 @@ impl VfioPlatform {
             next_iova: 0x1000_0000,
             fw_dir,
             verbose,
+            waits: Waits::default(),
         })
     }
 }
@@ -495,6 +498,10 @@ impl Platform for VfioPlatform {
 
     fn load_firmware(&self, name: &str, dst: &mut [u8]) -> Result<usize, Error> {
         load_firmware_from_dir(&self.fw_dir, name, dst)
+    }
+
+    fn waited(&self, wait: Wait, us: u32, came: bool) {
+        self.waits.note(wait, us, came);
     }
 
     fn log(&self, level: LogLevel, args: fmt::Arguments<'_>) {
