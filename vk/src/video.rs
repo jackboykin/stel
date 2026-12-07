@@ -48,6 +48,13 @@ pub enum Codec {
 }
 
 impl Codec {
+    pub const fn slots(self) -> u32 {
+        match self {
+            Codec::H264 => h264::SLOTS,
+            Codec::Av1 => av1::SLOTS,
+        }
+    }
+
     const fn stream(self) -> u32 {
         match self {
             Codec::H264 => vcn::RDECODE_CODEC_H264_PERF,

@@ -2,7 +2,512 @@
 
 use stel_codec::av1::cdf_defs as cdf;
 
-use super::vcn;
+use super::{Buffers, Codec, Layout, Package, Session, elements, put, vcn};
+use crate::vk_defs::{
+    STD_VIDEO_AV1_FRAME_TYPE_INTRA_ONLY, STD_VIDEO_AV1_NUM_REF_FRAMES,
+    STD_VIDEO_AV1_REFS_PER_FRAME, StdVideoAV1CDEF, StdVideoAV1ColorConfig, StdVideoAV1FilmGrain,
+    StdVideoAV1GlobalMotion, StdVideoAV1LoopFilter, StdVideoAV1LoopRestoration,
+    StdVideoAV1Quantization, StdVideoAV1Segmentation, StdVideoAV1SequenceHeader,
+    StdVideoAV1TileInfo, StdVideoDecodeAV1PictureInfo,
+};
+
+pub const SLOTS: u32 = STD_VIDEO_AV1_NUM_REF_FRAMES + 1;
+const NO_SLOT: u32 = 0x7f;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Reference {
+    pub slot: u8,
+    pub va: u64,
+}
+
+#[derive(Clone, Copy)]
+pub struct Frame<'a> {
+    pub info: &'a StdVideoDecodeAV1PictureInfo,
+    pub tile_info: &'a StdVideoAV1TileInfo,
+    pub tile_sbs: (&'a [u16], &'a [u16]),
+    pub quantization: &'a StdVideoAV1Quantization,
+    pub segmentation: Option<&'a StdVideoAV1Segmentation>,
+    pub loop_filter: &'a StdVideoAV1LoopFilter,
+    pub cdef: Option<&'a StdVideoAV1CDEF>,
+    pub restoration: Option<&'a StdVideoAV1LoopRestoration>,
+    pub global_motion: Option<&'a StdVideoAV1GlobalMotion>,
+    pub film_grain: Option<&'a StdVideoAV1FilmGrain>,
+    pub tiles: (&'a [u32], &'a [u32]),
+}
+
+pub struct Picture<'a> {
+    pub sequence: &'a StdVideoAV1SequenceHeader,
+    pub color: &'a StdVideoAV1ColorConfig,
+    pub frame: Frame<'a>,
+    /// `UpscaledWidth` and `FrameHeight`.
+    pub extent: (u32, u32),
+    /// The slot the frame is decoded into, and whether it is kept there.
+    pub slot: (u8, bool),
+    pub names: [Option<u8>; STD_VIDEO_AV1_REFS_PER_FRAME as usize],
+    pub refs: &'a [Reference],
+}
+
+impl Picture<'_> {
+    const fn superblock_shift(&self) -> u32 {
+        if self.sequence.flags.use_128x128_superblock() {
+            5
+        } else {
+            4
+        }
+    }
+
+    const fn frame_width(&self) -> u32 {
+        let denom = self.superres_denom();
+        (self.extent.0 * 8 + denom / 2) / denom
+    }
+
+    const fn superres_denom(&self) -> u32 {
+        if self.frame.info.flags.use_superres() {
+            self.frame.info.coded_denom as u32 + 9
+        } else {
+            8
+        }
+    }
+
+    const fn order_hint_bits(&self) -> u32 {
+        if self.sequence.flags.enable_order_hint() {
+            self.sequence.order_hint_bits_minus_1 as u32 + 1
+        } else {
+            0
+        }
+    }
+
+    fn sign_bias(&self, name: usize) -> bool {
+        let bits = self.order_hint_bits();
+        if bits == 0 {
+            return false;
+        }
+        let diff =
+            i32::from(self.frame.info.OrderHints[name]) - i32::from(self.frame.info.OrderHint);
+        let m = 1 << (bits - 1);
+        (diff & (m - 1)) - (diff & m) > 0
+    }
+
+    fn tile_starts(&self) -> [Vec<u32>; 2] {
+        let shift = self.superblock_shift();
+        let mi = |samples: u32| 2 * samples.div_ceil(8);
+        let sbs = |samples: u32| mi(samples).div_ceil(1 << shift);
+        let t = self.frame.tile_info;
+        let axes = [
+            (
+                sbs(self.frame_width()),
+                u32::from(t.TileCols),
+                self.frame.tile_sbs.0,
+            ),
+            (
+                sbs(self.extent.1),
+                u32::from(t.TileRows),
+                self.frame.tile_sbs.1,
+            ),
+        ];
+        axes.map(|(whole, count, sizes)| {
+            if t.flags.uniform_tile_spacing_flag() {
+                // The spacing the log2 of `count` tiles gives; any log2 that
+                // gives `count` tiles gives this spacing.
+                let size = (0..=6)
+                    .map(|log2| whole.div_ceil(1 << log2))
+                    .find(|&size| whole.div_ceil(size) == count)
+                    .unwrap_or(whole);
+                (0..count).map(|i| i * size).chain([whole]).collect()
+            } else {
+                let sizes = sizes.iter().take(count as usize);
+                let ends = sizes.scan(0, |at, &size| {
+                    *at += u32::from(size) + 1;
+                    Some(*at)
+                });
+                [0].into_iter().chain(ends).collect()
+            }
+        })
+    }
+}
+
+pub fn decode(
+    session: &Session,
+    at: &Buffers,
+    (dpb, layout): (&Layout, &Layout),
+    picture: &Picture<'_>,
+    message: &mut [u8],
+) -> Package {
+    let p = picture;
+    let (slot, kept) = p.slot;
+    // The block names every slot but the frame's, those referred to first,
+    // and pairs each with its picture's address; one it does not read is
+    // given the frame's own.
+    let referred: Vec<u8> = p.refs.iter().map(|r| r.slot).collect();
+    let rest = (0..SLOTS as u8).filter(|s| *s != slot && !referred.contains(s));
+    let ids: Vec<u8> = referred.iter().copied().chain(rest).collect();
+    let addresses = ids.iter().map(|&id| {
+        let found = p.refs.iter().find(|r| r.slot == id);
+        found.map_or(at.setup, |r| r.va)
+    });
+    let package = super::decode(
+        session,
+        at,
+        message,
+        p.extent,
+        (dpb, layout),
+        addresses,
+        SLOTS - 1,
+    );
+
+    let a = super::CODEC_AT;
+    let f = p.frame.info.flags;
+    let q = p.frame.quantization;
+    let seq = p.sequence.flags;
+    let header_flags = [
+        // Vulkan does not say whether a frame is shown; the block puts out
+        // every frame it decodes.
+        (true, vcn::RDECODE_FRAME_HDR_INFO_AV1_SHOW_FRAME_SHIFT),
+        (
+            f.disable_cdf_update(),
+            vcn::RDECODE_FRAME_HDR_INFO_AV1_DISABLE_CDF_UPDATE_SHIFT,
+        ),
+        (
+            !f.disable_frame_end_update_cdf(),
+            vcn::RDECODE_FRAME_HDR_INFO_AV1_REFRESH_FRAME_CONTEXT_SHIFT,
+        ),
+        (
+            p.frame.info.frame_type == STD_VIDEO_AV1_FRAME_TYPE_INTRA_ONLY,
+            vcn::RDECODE_FRAME_HDR_INFO_AV1_INTRA_ONLY_SHIFT,
+        ),
+        (
+            f.allow_intrabc(),
+            vcn::RDECODE_FRAME_HDR_INFO_AV1_ALLOW_INTRABC_SHIFT,
+        ),
+        (
+            f.allow_high_precision_mv(),
+            vcn::RDECODE_FRAME_HDR_INFO_AV1_ALLOW_HIGH_PRECISION_MV_SHIFT,
+        ),
+        (
+            p.color.flags.mono_chrome(),
+            vcn::RDECODE_FRAME_HDR_INFO_AV1_MONOCHROME_SHIFT,
+        ),
+        (
+            f.skip_mode_present(),
+            vcn::RDECODE_FRAME_HDR_INFO_AV1_SKIP_MODE_FLAG_SHIFT,
+        ),
+        (
+            q.flags.using_qmatrix(),
+            vcn::RDECODE_FRAME_HDR_INFO_AV1_USING_QMATRIX_SHIFT,
+        ),
+        (
+            seq.enable_filter_intra(),
+            vcn::RDECODE_FRAME_HDR_INFO_AV1_ENABLE_FILTER_INTRA_SHIFT,
+        ),
+        (
+            seq.enable_intra_edge_filter(),
+            vcn::RDECODE_FRAME_HDR_INFO_AV1_ENABLE_INTRA_EDGE_FILTER_SHIFT,
+        ),
+        (
+            seq.enable_interintra_compound(),
+            vcn::RDECODE_FRAME_HDR_INFO_AV1_ENABLE_INTERINTRA_COMPOUND_SHIFT,
+        ),
+        (
+            seq.enable_masked_compound(),
+            vcn::RDECODE_FRAME_HDR_INFO_AV1_ENABLE_MASKED_COMPOUND_SHIFT,
+        ),
+        (
+            f.allow_warped_motion(),
+            vcn::RDECODE_FRAME_HDR_INFO_AV1_ALLOW_WARPED_MOTION_SHIFT,
+        ),
+        (
+            seq.enable_dual_filter(),
+            vcn::RDECODE_FRAME_HDR_INFO_AV1_ENABLE_DUAL_FILTER_SHIFT,
+        ),
+        (
+            seq.enable_order_hint(),
+            vcn::RDECODE_FRAME_HDR_INFO_AV1_ENABLE_ORDER_HINT_SHIFT,
+        ),
+        (
+            seq.enable_jnt_comp(),
+            vcn::RDECODE_FRAME_HDR_INFO_AV1_ENABLE_JNT_COMP_SHIFT,
+        ),
+        (
+            f.use_ref_frame_mvs(),
+            vcn::RDECODE_FRAME_HDR_INFO_AV1_ALLOW_REF_FRAME_MVS_SHIFT,
+        ),
+        (
+            f.allow_screen_content_tools(),
+            vcn::RDECODE_FRAME_HDR_INFO_AV1_ALLOW_SCREEN_CONTENT_TOOLS_SHIFT,
+        ),
+        (
+            f.force_integer_mv(),
+            vcn::RDECODE_FRAME_HDR_INFO_AV1_CUR_FRAME_FORCE_INTEGER_MV_SHIFT,
+        ),
+        (
+            p.frame.loop_filter.flags.loop_filter_delta_enabled(),
+            vcn::RDECODE_FRAME_HDR_INFO_AV1_MODE_REF_DELTA_ENABLED_SHIFT,
+        ),
+        (
+            p.frame.loop_filter.flags.loop_filter_delta_update(),
+            vcn::RDECODE_FRAME_HDR_INFO_AV1_MODE_REF_DELTA_UPDATE_SHIFT,
+        ),
+        (
+            f.delta_q_present(),
+            vcn::RDECODE_FRAME_HDR_INFO_AV1_DELTA_Q_PRESENT_FLAG_SHIFT,
+        ),
+        (
+            f.delta_lf_present(),
+            vcn::RDECODE_FRAME_HDR_INFO_AV1_DELTA_LF_PRESENT_FLAG_SHIFT,
+        ),
+        (
+            f.reduced_tx_set(),
+            vcn::RDECODE_FRAME_HDR_INFO_AV1_REDUCED_TX_SET_USED_SHIFT,
+        ),
+        (
+            f.segmentation_enabled(),
+            vcn::RDECODE_FRAME_HDR_INFO_AV1_SEGMENTATION_ENABLED_SHIFT,
+        ),
+        (
+            f.segmentation_update_map(),
+            vcn::RDECODE_FRAME_HDR_INFO_AV1_SEGMENTATION_UPDATE_MAP_SHIFT,
+        ),
+        (
+            f.segmentation_temporal_update(),
+            vcn::RDECODE_FRAME_HDR_INFO_AV1_SEGMENTATION_TEMPORAL_UPDATE_SHIFT,
+        ),
+        (
+            f.delta_lf_multi(),
+            vcn::RDECODE_FRAME_HDR_INFO_AV1_DELTA_LF_MULTI_SHIFT,
+        ),
+        // The bit mesa names a switchable skip mode, and sets so.
+        (
+            f.is_motion_mode_switchable(),
+            vcn::RDECODE_FRAME_HDR_INFO_AV1_SWITCHABLE_SKIP_MODE_SHIFT,
+        ),
+        (
+            !kept,
+            vcn::RDECODE_FRAME_HDR_INFO_AV1_SKIP_REFERENCE_UPDATE_SHIFT,
+        ),
+        (
+            !seq.enable_ref_frame_mvs(),
+            vcn::RDECODE_FRAME_HDR_INFO_AV1_DISABLE_REF_FRAME_MVS_SHIFT,
+        ),
+    ];
+    let lf = p.frame.loop_filter;
+    let bit_depth = u32::from(p.color.BitDepth) - 8;
+    for (field, value) in [
+        (
+            vcn::AV1_FRAME_HEADER_FLAGS,
+            header_flags
+                .iter()
+                .fold(0, |f, &(on, s)| f | u32::from(on) << s),
+        ),
+        (vcn::AV1_FRAME_OFFSET, p.frame.info.OrderHint.into()),
+        (vcn::AV1_PROFILE, p.sequence.seq_profile as u32),
+        (vcn::AV1_FRAME_TYPE, p.frame.info.frame_type as u32),
+        (
+            vcn::AV1_PRIMARY_REF_FRAME,
+            p.frame.info.primary_ref_frame.into(),
+        ),
+        (vcn::AV1_CURR_PIC_IDX, slot.into()),
+        (vcn::AV1_SB_SIZE, seq.use_128x128_superblock().into()),
+        (
+            vcn::AV1_INTERP_FILTER,
+            p.frame.info.interpolation_filter as u32,
+        ),
+        (vcn::AV1_FILTER_LEVEL_U, lf.loop_filter_level[2].into()),
+        (vcn::AV1_FILTER_LEVEL_V, lf.loop_filter_level[3].into()),
+        (vcn::AV1_SHARPNESS_LEVEL, lf.loop_filter_sharpness.into()),
+        (vcn::AV1_BASE_QINDEX, q.base_q_idx.into()),
+        (vcn::AV1_Y_DC_DELTA_Q, q.DeltaQYDc as u32),
+        (vcn::AV1_U_DC_DELTA_Q, q.DeltaQUDc as u32),
+        (vcn::AV1_V_DC_DELTA_Q, q.DeltaQVDc as u32),
+        (vcn::AV1_U_AC_DELTA_Q, q.DeltaQUAc as u32),
+        (vcn::AV1_V_AC_DELTA_Q, q.DeltaQVAc as u32),
+        (vcn::AV1_DELTA_Q_RES, 1 << p.frame.info.delta_q_res),
+        (vcn::AV1_DELTA_LF_RES, 1 << p.frame.info.delta_lf_res),
+        (vcn::AV1_TILE_COLS, p.frame.tile_info.TileCols.into()),
+        (vcn::AV1_TILE_ROWS, p.frame.tile_info.TileRows.into()),
+        (vcn::AV1_TX_MODE, p.frame.info.TxMode as u32),
+        (
+            vcn::AV1_REFERENCE_MODE,
+            if f.reference_select() { 2 } else { 0 },
+        ),
+        (
+            vcn::AV1_CHROMA_FORMAT,
+            (!p.color.flags.mono_chrome()).into(),
+        ),
+        // Each tile's bytes are given whole in `tile_info`.
+        (vcn::AV1_TILE_SIZE_BYTES, 0xff),
+        (
+            vcn::AV1_CONTEXT_UPDATE_TILE_ID,
+            p.frame.tile_info.context_update_tile_id.into(),
+        ),
+        (
+            vcn::AV1_MAX_WIDTH,
+            u32::from(p.sequence.max_frame_width_minus_1) + 1,
+        ),
+        (
+            vcn::AV1_MAX_HEIGHT,
+            u32::from(p.sequence.max_frame_height_minus_1) + 1,
+        ),
+        (vcn::AV1_WIDTH, p.frame_width()),
+        (vcn::AV1_HEIGHT, p.extent.1),
+        (vcn::AV1_SUPERRES_UPSCALED_WIDTH, p.extent.0),
+        (vcn::AV1_SUPERRES_SCALE_DENOMINATOR, p.superres_denom()),
+        (vcn::AV1_ORDER_HINT_BITS, p.order_hint_bits()),
+        (vcn::AV1_BIT_DEPTH_LUMA_MINUS8, bit_depth),
+        (vcn::AV1_BIT_DEPTH_CHROMA_MINUS8, bit_depth),
+    ] {
+        put(message, a, field, value);
+    }
+    // A matrix of 15 is the absence of one (5.9.12).
+    for (field, qm) in [
+        (vcn::AV1_QM_Y, q.qm_y),
+        (vcn::AV1_QM_U, q.qm_u),
+        (vcn::AV1_QM_V, q.qm_v),
+    ] {
+        put(
+            message,
+            a,
+            field,
+            if q.flags.using_qmatrix() {
+                qm.into()
+            } else {
+                0xff
+            },
+        );
+    }
+    for (place, level) in elements(vcn::AV1_FILTER_LEVEL).zip(lf.loop_filter_level) {
+        put(message, a, place, level.into());
+    }
+    for (place, delta) in elements(vcn::AV1_REF_DELTAS).zip(lf.loop_filter_ref_deltas) {
+        put(message, a, place, delta as u32);
+    }
+    for (place, delta) in elements(vcn::AV1_MODE_DELTAS).zip(lf.loop_filter_mode_deltas) {
+        put(message, a, place, delta as u32);
+    }
+    let [cols, rows] = p.tile_starts();
+    for (place, start) in elements(vcn::AV1_TILE_COL_START_SB).zip(cols) {
+        put(message, a, place, start);
+    }
+    for (place, start) in elements(vcn::AV1_TILE_ROW_START_SB).zip(rows) {
+        put(message, a, place, start);
+    }
+    for (place, id) in elements(vcn::AV1_REF_FRAME_MAP).zip(&ids) {
+        put(message, a, place, (*id).into());
+    }
+    for (name, (place, sign)) in elements(vcn::AV1_FRAME_REFS)
+        .zip(elements(vcn::AV1_REF_FRAME_SIGN_BIAS))
+        .enumerate()
+    {
+        put(message, a, place, p.names[name].map_or(NO_SLOT, u32::from));
+        put(message, a, sign, p.sign_bias(name + 1).into());
+    }
+
+    segmentation(p, message, a);
+    cdef(p.frame.cdef.filter(|_| seq.enable_cdef()), message, a);
+    if let Some(r) = p.frame.restoration.filter(|_| f.UsesLr()) {
+        let types = elements(vcn::AV1_FRAME_RESTORATION_TYPE).zip(r.FrameRestorationType);
+        let sizes = elements(vcn::AV1_LOG2_RESTORATION_UNIT_SIZE_MINUS5).zip(r.LoopRestorationSize);
+        for ((place, kind), (size_place, size)) in types.zip(sizes) {
+            put(message, a, place, kind as u32);
+            put(message, a, size_place, size.into());
+        }
+    }
+    if let Some(gm) = p.frame.global_motion {
+        let wm = elements(vcn::AV1_GLOBAL_MOTION).zip(gm.GmType.iter().zip(&gm.gm_params));
+        for ((at, _), (&kind, params)) in wm {
+            put(message, a + at, vcn::AV1_WM_WMTYPE, kind.into());
+            for (place, &param) in elements(vcn::AV1_WM_WMMAT).zip(params) {
+                put(message, a + at, place, param as u32);
+            }
+        }
+    }
+    let tiles = p.frame.tiles.0.iter().zip(p.frame.tiles.1);
+    for ((at, _), (&offset, &size)) in elements(vcn::AV1_TILE_INFO).zip(tiles) {
+        put(message, a + at, vcn::AV1_TILE_INFO_OFFSET, offset);
+        put(message, a + at, vcn::AV1_TILE_INFO_SIZE, size);
+    }
+    package
+}
+
+fn segmentation(p: &Picture<'_>, message: &mut [u8], a: usize) {
+    let q = p.frame.quantization;
+    let deltas = [
+        q.DeltaQYDc,
+        q.DeltaQUDc,
+        q.DeltaQUAc,
+        q.DeltaQVDc,
+        q.DeltaQVAc,
+    ];
+    let none = StdVideoAV1Segmentation {
+        FeatureEnabled: [0; 8],
+        FeatureData: [[0; 8]; 8],
+    };
+    let s = p
+        .frame
+        .segmentation
+        .filter(|_| p.frame.info.flags.segmentation_enabled())
+        .unwrap_or(&none);
+    let (mut lossless, mut last_active, mut preskip) = (0, 0, false);
+    let tables = Codec::Av1.tables_at();
+    let features = elements(vcn::AV1_FEATURE_DATA).zip(elements(vcn::AV1_FEATURE_MASK));
+    for (segment, ((row, _), mask)) in features.enumerate() {
+        let enabled = s.FeatureEnabled[segment];
+        put(message, a, mask, enabled.into());
+        put(
+            message,
+            tables,
+            (vcn::AV1_SEG_FG_SEG_FEATURE_MASK.0 + segment, 1),
+            enabled.into(),
+        );
+        for (j, &data) in s.FeatureData[segment].iter().enumerate() {
+            put(message, a + row, (4 * j, 4), i32::from(data) as u32);
+            let table = (
+                vcn::AV1_SEG_FG_SEG_FEATURE_DATA.0 + 2 * (8 * segment + j),
+                2,
+            );
+            put(message, tables, table, data as u32);
+            if enabled >> j & 1 != 0 {
+                last_active = segment as u32;
+                // SEG_LVL_REF_FRAME and after are read before `skip`.
+                preskip |= j >= 5;
+            }
+        }
+        let alt = if enabled & 1 != 0 {
+            i32::from(s.FeatureData[segment][0])
+        } else {
+            0
+        };
+        let qindex = (i32::from(q.base_q_idx) + alt).clamp(0, 255);
+        lossless |= u32::from(qindex == 0 && deltas.iter().all(|&d| d == 0)) << segment;
+    }
+    put(message, a, vcn::AV1_LAST_ACTIVE_SEGID, last_active);
+    put(message, a, vcn::AV1_PRESKIP_SEGID, preskip.into());
+    put(message, a, vcn::AV1_SEG_LOSSLESS_FLAG, lossless);
+}
+
+/// CDEF's strengths, each primary strength above its coded secondary one;
+/// with none, the spec's (5.9.19).
+fn cdef(c: Option<&StdVideoAV1CDEF>, message: &mut [u8], a: usize) {
+    let Some(c) = c else {
+        put(message, a, vcn::AV1_CDEF_DAMPING, 3);
+        return;
+    };
+    put(
+        message,
+        a,
+        vcn::AV1_CDEF_DAMPING,
+        u32::from(c.cdef_damping_minus_3) + 3,
+    );
+    put(message, a, vcn::AV1_CDEF_BITS, c.cdef_bits.into());
+    let strength = |pri: u8, sec: u8| u32::from(pri) << 2 | u32::from(sec & 3);
+    let y = c.cdef_y_pri_strength.iter().zip(&c.cdef_y_sec_strength);
+    for (place, (&pri, &sec)) in elements(vcn::AV1_CDEF_STRENGTHS).zip(y) {
+        put(message, a, place, strength(pri, sec));
+    }
+    let uv = c.cdef_uv_pri_strength.iter().zip(&c.cdef_uv_sec_strength);
+    for (place, (&pri, &sec)) in elements(vcn::AV1_CDEF_UV_STRENGTHS).zip(uv) {
+        put(message, a, place, strength(pri, sec));
+    }
+}
 
 /// The four default frame contexts, one for each coefficient context of
 /// the spec (8.3.2, `get_qctx`), as the block keeps them at the start of a
@@ -434,7 +939,6 @@ fn empty(times: usize) -> impl Iterator<Item = Cdf<'static>> {
     core::iter::repeat_n(Cdf::Empty, times)
 }
 
-/// Each of a field's slots of `slot` bytes, from `cdfs`, which fill it.
 fn fill<'a>(
     context: &mut [u8],
     (at, slot, count): (usize, usize, usize),
