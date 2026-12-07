@@ -1,5 +1,5 @@
 use core::ffi::c_void;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
@@ -50,6 +50,7 @@ pub(crate) struct InternalPipelines {
 
 pub(crate) struct Device {
     pub shared: Arc<Shared>,
+    lost: AtomicBool,
     pub heap: Mutex<Heap>,
     pub queues: Vec<VkQueue>,
     pub turn: Turn,
@@ -236,6 +237,9 @@ impl Device {
     /// Whatever may release a batch calls this: a submission, a signal from
     /// the host, and every look at a point.
     pub(crate) fn pump(&self) -> Result<(), VkResult> {
+        if self.lost.load(Ordering::Acquire) {
+            return Err(VK_ERROR_DEVICE_LOST);
+        }
         let mut lost = Ok(());
         loop {
             let mut moved = false;
@@ -267,6 +271,16 @@ impl Device {
         let lost = self.pump();
         self.turn.pass();
         lost
+    }
+
+    fn failed(&self, what: &str, e: &Error) -> VkResult {
+        report(what, e);
+        if e.kind == ErrorKind::Unsupported {
+            return VK_ERROR_UNKNOWN;
+        }
+        self.lost.store(true, Ordering::Release);
+        self.turn.pass();
+        VK_ERROR_DEVICE_LOST
     }
 
     pub(crate) fn make_host_writes_visible(&self) {
@@ -420,11 +434,12 @@ impl Queue {
         if seq == 0 || self.completed() >= seq {
             return Ok(true);
         }
-        let shared = &self.device().shared;
-        shared.wait(&self.handle, seq, timeout_ns).map_err(|e| {
-            report("waiting on the queue", &e);
-            VK_ERROR_DEVICE_LOST
-        })
+        let dev = self.device();
+        if dev.lost.load(Ordering::Acquire) {
+            return Err(VK_ERROR_DEVICE_LOST);
+        }
+        let waited = dev.shared.wait(&self.handle, seq, timeout_ns);
+        waited.map_err(|e| dev.failed("waiting on the queue", &e))
     }
 
     pub(crate) fn wait_given(&self) -> Result<(), VkResult> {
@@ -442,16 +457,9 @@ impl Queue {
     }
 
     fn submit(&self, ibs: &[IndirectBuffer]) -> Result<u64, VkResult> {
-        let shared = &self.device().shared;
-        let seq = shared.card().submit(&self.handle, ibs).map_err(|e| {
-            report("submitting", &e);
-            // A host that does not take the work has lost nothing.
-            if e.kind == ErrorKind::Unsupported {
-                VK_ERROR_UNKNOWN
-            } else {
-                VK_ERROR_DEVICE_LOST
-            }
-        })?;
+        let dev = self.device();
+        let seq = dev.shared.card().submit(&self.handle, ibs);
+        let seq = seq.map_err(|e| dev.failed("submitting", &e))?;
         self.last_seq.fetch_max(seq, Ordering::Release);
         Ok(seq)
     }
@@ -472,6 +480,7 @@ pub(crate) unsafe extern "system" fn create_device(
     let shared = Arc::clone(&unsafe { dispatchable::<PhysicalDevice>(phys) }.shared);
     let device = Device {
         shared,
+        lost: AtomicBool::new(false),
         heap: Mutex::new(Heap::default()),
         queues: Vec::new(),
         turn: Turn::default(),
