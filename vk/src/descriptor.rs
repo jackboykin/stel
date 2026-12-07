@@ -872,6 +872,7 @@ mod tests {
         let buf = new_handle(Buffer {
             size: 0x3000,
             align: 4,
+            video: false,
             va: 0x80_1234_5000,
             cpu: core::ptr::null_mut(),
         });
@@ -899,6 +900,7 @@ mod tests {
         let buf = new_handle(Buffer {
             size: 0x10000,
             align: 4,
+            video: false,
             va: 0x80_0000_0000,
             cpu: core::ptr::null_mut(),
         });
@@ -983,6 +985,7 @@ mod tests {
         let buf = new_handle(Buffer {
             size: 0x1_0000,
             align: 4,
+            video: false,
             va: 0x7f_ffff_ff00,
             cpu: core::ptr::null_mut(),
         });

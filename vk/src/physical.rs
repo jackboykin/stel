@@ -45,11 +45,11 @@ use super::vk_defs::{
     VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT,
     VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR, VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR,
     VK_MEMORY_HEAP_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-    VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
-    VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU, VK_POINT_CLIPPING_BEHAVIOR_ALL_CLIP_PLANES,
-    VK_QUEUE_COMPUTE_BIT, VK_QUEUE_GRAPHICS_BIT, VK_QUEUE_TRANSFER_BIT,
-    VK_QUEUE_VIDEO_DECODE_BIT_KHR, VK_RESOLVE_MODE_SAMPLE_ZERO_BIT, VK_SAMPLE_COUNT_1_BIT,
-    VK_SAMPLE_COUNT_2_BIT, VK_SAMPLE_COUNT_4_BIT, VK_SAMPLE_COUNT_8_BIT,
+    VK_MEMORY_PROPERTY_HOST_CACHED_BIT, VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU,
+    VK_POINT_CLIPPING_BEHAVIOR_ALL_CLIP_PLANES, VK_QUEUE_COMPUTE_BIT, VK_QUEUE_GRAPHICS_BIT,
+    VK_QUEUE_TRANSFER_BIT, VK_QUEUE_VIDEO_DECODE_BIT_KHR, VK_RESOLVE_MODE_SAMPLE_ZERO_BIT,
+    VK_SAMPLE_COUNT_1_BIT, VK_SAMPLE_COUNT_2_BIT, VK_SAMPLE_COUNT_4_BIT, VK_SAMPLE_COUNT_8_BIT,
     VK_SEMAPHORE_TYPE_TIMELINE, VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE,
     VK_SHADER_STAGE_COMPUTE_BIT, VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_2_EXT,
     VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT,
@@ -605,7 +605,8 @@ pub(crate) unsafe extern "system" fn get_features2(
     }
 }
 
-/// The one heap: vram, host-visible, not cached.
+/// Vram, host-visible and not cached; and where the host has it, host
+/// memory, cached.
 fn memory_properties(shared: &Shared) -> VkPhysicalDeviceMemoryProperties {
     // SAFETY: plain data.
     let mut m: VkPhysicalDeviceMemoryProperties = unsafe { core::mem::zeroed() };
@@ -621,6 +622,20 @@ fn memory_properties(shared: &Shared) -> VkPhysicalDeviceMemoryProperties {
         size: shared.props.vram_size_bytes,
         flags: VK_MEMORY_HEAP_DEVICE_LOCAL_BIT,
     };
+    if shared.host_bytes > 0 {
+        m.memoryTypeCount = 2;
+        m.memoryTypes[1] = VkMemoryType {
+            propertyFlags: (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+                | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
+                | VK_MEMORY_PROPERTY_HOST_CACHED_BIT),
+            heapIndex: 1,
+        };
+        m.memoryHeapCount = 2;
+        m.memoryHeaps[1] = VkMemoryHeap {
+            size: shared.host_bytes,
+            flags: 0,
+        };
+    }
     m
 }
 

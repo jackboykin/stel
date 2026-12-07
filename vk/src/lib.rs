@@ -66,6 +66,7 @@ pub struct Shared {
     calls: Mutex<Box<dyn Interface + Send>>,
     sleep: Option<Box<dyn Sleep + Send + Sync>>,
     props: DeviceProps,
+    host_bytes: u64,
 }
 
 /// The card this process has open, if any. A process holds a card once,
@@ -81,13 +82,23 @@ impl Shared {
         // SAFETY: the host defines this function with this signature.
         let Card { calls, sleep } = unsafe { stel_open_card() }?;
         let props = *calls.props();
+        let host_bytes = calls.host_memory();
         let shared = Arc::new(Self {
             calls: Mutex::new(calls),
             sleep,
             props,
+            host_bytes,
         });
         *open = Arc::downgrade(&shared);
         Ok(shared)
+    }
+
+    pub(crate) fn has_host_memory(&self) -> bool {
+        self.host_bytes > 0
+    }
+
+    pub(crate) fn memory_type_bits(&self) -> u32 {
+        if self.has_host_memory() { 0b11 } else { 0b01 }
     }
 
     /// The card, for one call. A panic elsewhere does not make it unusable.

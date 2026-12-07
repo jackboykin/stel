@@ -7,9 +7,10 @@ use stel_core::gc::v12_0_surface::{Dim, Layout, Surface, Tiling, layout};
 use stel_core::vm::VA_WINDOW_BYTES;
 
 use super::decode::{self, Parameters, VideoSession};
+use super::device::Device;
 use super::format::{Format, format};
 use super::format_caps_defs::caps;
-use super::handle::{drop_handle, enumerate_into, handle, new_handle, slice};
+use super::handle::{dispatchable, drop_handle, enumerate_into, handle, new_handle, slice};
 use super::instance::find_in_chain;
 use super::memory::{Chunk, write_words};
 use super::physical::{image_format, listed_planes, modifier, tiling_of, video_profile};
@@ -22,7 +23,7 @@ use super::vk_defs::{
     VK_IMAGE_ASPECT_MEMORY_PLANE_1_BIT_EXT, VK_IMAGE_ASPECT_MEMORY_PLANE_2_BIT_EXT,
     VK_IMAGE_ASPECT_PLANE_1_BIT, VK_IMAGE_ASPECT_PLANE_2_BIT, VK_IMAGE_ASPECT_STENCIL_BIT,
     VK_IMAGE_TILING_LINEAR, VK_IMAGE_TYPE_1D, VK_IMAGE_TYPE_2D,
-    VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR,
+    VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR, VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR,
     VK_STRUCTURE_TYPE_BIND_IMAGE_MEMORY_SWAPCHAIN_INFO_KHR,
     VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
     VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS,
@@ -49,6 +50,7 @@ use super::vk_defs::{
 pub(crate) struct Buffer {
     pub size: u64,
     pub align: u64,
+    pub video: bool,
     pub va: u64,
     pub cpu: *mut u8,
 }
@@ -57,6 +59,7 @@ pub(crate) struct Image {
     pub vk_format: VkFormat,
     pub depth: Option<u32>,
     pub stencil: bool,
+    pub video: bool,
     pub planes: Vec<Plane>,
     pub width: u32,
     pub height: u32,
@@ -111,6 +114,7 @@ impl Image {
             vk_format,
             depth: None,
             stencil: false,
+            video: false,
             planes: vec![Plane {
                 at: 0,
                 layout,
@@ -208,6 +212,7 @@ pub(crate) unsafe extern "system" fn create_buffer(
         *out = new_handle(Buffer {
             size: (*info).size,
             align: buffer_align((*info).usage),
+            video: (*info).usage & VK_BUFFER_USAGE_VIDEO_DECODE_SRC_BIT_KHR != 0,
             va: 0,
             cpu: core::ptr::null_mut(),
         })
@@ -224,31 +229,43 @@ pub(crate) unsafe extern "system" fn destroy_buffer(
     unsafe { drop_handle::<Buffer>(b) };
 }
 
-fn buffer_requirements(b: &Buffer) -> VkMemoryRequirements {
+fn memory_type_bits(dev: &Device, video: bool) -> u32 {
+    if video {
+        1
+    } else {
+        dev.shared.memory_type_bits()
+    }
+}
+
+fn buffer_requirements(dev: &Device, b: &Buffer) -> VkMemoryRequirements {
     VkMemoryRequirements {
         size: b.size.next_multiple_of(b.align),
         alignment: b.align,
-        memoryTypeBits: 1,
+        memoryTypeBits: memory_type_bits(dev, b.video),
     }
 }
 
 pub(crate) unsafe extern "system" fn get_buffer_memory_requirements(
-    _h: VkDevice,
+    h: VkDevice,
     b: VkBuffer,
     out: *mut VkMemoryRequirements,
 ) {
-    // SAFETY: this driver's buffer; valid out pointer.
-    unsafe { *out = buffer_requirements(handle::<Buffer>(b)) };
+    // SAFETY: this driver's device and buffer; valid out pointer.
+    unsafe {
+        let dev = dispatchable::<Device>(h);
+        *out = buffer_requirements(dev, handle::<Buffer>(b));
+    }
 }
 
 pub(crate) unsafe extern "system" fn get_buffer_memory_requirements2(
-    _h: VkDevice,
+    h: VkDevice,
     info: *const VkBufferMemoryRequirementsInfo2,
     out: *mut VkMemoryRequirements2,
 ) {
-    // SAFETY: valid info naming this driver's buffer; valid out pointer.
+    // SAFETY: valid info naming this driver's device and buffer; valid out pointer.
     unsafe {
-        (*out).memoryRequirements = buffer_requirements(handle::<Buffer>((*info).buffer));
+        let dev = dispatchable::<Device>(h);
+        (*out).memoryRequirements = buffer_requirements(dev, handle::<Buffer>((*info).buffer));
         dedicated((*out).pNext);
     }
 }
@@ -261,7 +278,11 @@ unsafe fn bind_buffer(b: VkBuffer, mem: VkDeviceMemory, offset: u64) {
         let chunk = handle::<Chunk>(mem);
         let buf = handle::<Buffer>(b);
         buf.va = chunk.va + offset;
-        buf.cpu = chunk.cpu.add(offset as usize);
+        buf.cpu = if chunk.cpu.is_null() {
+            core::ptr::null_mut()
+        } else {
+            chunk.cpu.add(offset as usize)
+        };
     }
 }
 
@@ -453,10 +474,14 @@ pub(crate) fn image(info: &VkImageCreateInfo) -> Result<Image, VkResult> {
         bytes = p.at + p.layout.bytes;
     }
     let c = caps(info.format);
+    let video = info.usage
+        & (VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR | VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR)
+        != 0;
     Ok(Image {
         vk_format: info.format,
         depth: c.and_then(|c| c.depth),
         stencil: c.is_some_and(|c| c.stencil),
+        video,
         planes,
         width,
         height,
@@ -512,17 +537,18 @@ pub(crate) unsafe extern "system" fn destroy_image(
 }
 
 pub(crate) unsafe extern "system" fn get_image_memory_requirements(
-    _h: VkDevice,
+    h: VkDevice,
     i: VkImage,
     out: *mut VkMemoryRequirements,
 ) {
-    // SAFETY: this driver's image; valid out pointer.
+    // SAFETY: this driver's device and image; valid out pointer.
     unsafe {
+        let dev = dispatchable::<Device>(h);
         let img = handle::<Image>(i);
         *out = VkMemoryRequirements {
             size: img.bytes,
             alignment: img.align(),
-            memoryTypeBits: 1,
+            memoryTypeBits: memory_type_bits(dev, img.video),
         };
     }
 }
@@ -612,36 +638,39 @@ pub(crate) unsafe extern "system" fn get_image_sparse_memory_requirements2(
 }
 
 pub(crate) unsafe extern "system" fn get_device_buffer_memory_requirements(
-    _h: VkDevice,
+    h: VkDevice,
     info: *const VkDeviceBufferMemoryRequirements,
     out: *mut VkMemoryRequirements2,
 ) {
-    // SAFETY: valid info and out chain.
+    // SAFETY: valid device, info and out chain.
     unsafe {
+        let dev = dispatchable::<Device>(h);
         let i = &*(*info).pCreateInfo;
         let b = Buffer {
             size: i.size,
             align: buffer_align(i.usage),
+            video: i.usage & VK_BUFFER_USAGE_VIDEO_DECODE_SRC_BIT_KHR != 0,
             va: 0,
             cpu: core::ptr::null_mut(),
         };
-        (*out).memoryRequirements = buffer_requirements(&b);
+        (*out).memoryRequirements = buffer_requirements(dev, &b);
         dedicated((*out).pNext);
     }
 }
 
 pub(crate) unsafe extern "system" fn get_device_image_memory_requirements(
-    _h: VkDevice,
+    h: VkDevice,
     info: *const VkDeviceImageMemoryRequirements,
     out: *mut VkMemoryRequirements2,
 ) {
-    // SAFETY: valid info and out chain.
+    // SAFETY: valid device, info and out chain.
     unsafe {
+        let dev = dispatchable::<Device>(h);
         let req = match image(&*(*info).pCreateInfo) {
             Ok(img) => VkMemoryRequirements {
                 size: img.bytes,
                 alignment: img.align(),
-                memoryTypeBits: 1,
+                memoryTypeBits: memory_type_bits(dev, img.video),
             },
             Err(_) => core::mem::zeroed(),
         };

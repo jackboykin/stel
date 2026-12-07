@@ -545,7 +545,7 @@ unsafe fn exercise(vk: &mut Vk, opts: &RunOpts) -> Result<u32, String> {
         if !opts.graphics_only {
             check(
                 flags & want == want,
-                "one heap, device-local and host-visible",
+                "type 0 device-local and host-visible",
                 &mut failures,
             );
         }

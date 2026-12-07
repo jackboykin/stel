@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use stel_compiler::{PixelTailKey, compile_pixel_tail};
 use stel_core::error::{Error, ErrorKind};
 use stel_core::gc::v12_0_surface::{Dim, Surface, Tiling, layout};
-use stel_core::iface::{Blocks, Engine, IndirectBuffer, MemType, Queue as CoreQueue};
+use stel_core::iface::{Blocks, Engine, IndirectBuffer, MemType, MemoryKind, Queue as CoreQueue};
 use stel_core::pm4::Pm4Builder;
 
 use super::cmd::{Ended, cb};
@@ -22,13 +22,14 @@ use super::sync::{self, Fence, Lies, Look, Point, Semaphore, Turn};
 use super::view::Borders;
 use super::vk_defs::{
     VK_ERROR_DEVICE_LOST, VK_ERROR_INITIALIZATION_FAILED, VK_ERROR_INVALID_EXTERNAL_HANDLE,
-    VK_ERROR_OUT_OF_DEVICE_MEMORY, VK_ERROR_TOO_MANY_OBJECTS, VK_ERROR_UNKNOWN,
-    VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, VK_PEER_MEMORY_FEATURE_COPY_DST_BIT,
-    VK_PEER_MEMORY_FEATURE_COPY_SRC_BIT, VK_PEER_MEMORY_FEATURE_GENERIC_DST_BIT,
-    VK_PEER_MEMORY_FEATURE_GENERIC_SRC_BIT, VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
-    VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR, VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
-    VK_SUCCESS, VkAllocationCallbacks, VkCommandBuffer, VkDevice, VkDeviceCreateInfo,
-    VkDeviceMemory, VkDeviceMemoryOpaqueCaptureAddressInfo, VkDeviceQueueInfo2, VkDeviceSize,
+    VK_ERROR_MEMORY_MAP_FAILED, VK_ERROR_OUT_OF_DEVICE_MEMORY, VK_ERROR_TOO_MANY_OBJECTS,
+    VK_ERROR_UNKNOWN, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+    VK_PEER_MEMORY_FEATURE_COPY_DST_BIT, VK_PEER_MEMORY_FEATURE_COPY_SRC_BIT,
+    VK_PEER_MEMORY_FEATURE_GENERIC_DST_BIT, VK_PEER_MEMORY_FEATURE_GENERIC_SRC_BIT,
+    VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO, VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR,
+    VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, VK_SUCCESS, VkAllocationCallbacks,
+    VkCommandBuffer, VkDevice, VkDeviceCreateInfo, VkDeviceMemory,
+    VkDeviceMemoryOpaqueCaptureAddressInfo, VkDeviceQueueInfo2, VkDeviceSize,
     VkExportMemoryAllocateInfo, VkExternalMemoryHandleTypeFlagBits, VkFence,
     VkImportMemoryFdInfoKHR, VkMappedMemoryRange, VkMemoryAllocateInfo, VkMemoryFdPropertiesKHR,
     VkMemoryGetFdInfoKHR, VkMemoryMapFlags, VkPeerMemoryFeatureFlags, VkPhysicalDevice, VkQueue,
@@ -295,20 +296,26 @@ impl Device {
 
     /// Memory the gpu reaches through its l2, as all its work's should.
     pub(crate) fn alloc(&self, bytes: u64, align: u64) -> Result<Chunk, VkResult> {
-        self.alloc_as(bytes, align, MemType::Nc)
+        self.alloc_placed(bytes, align, Blocks::Any, MemType::Nc)
     }
 
     /// Memory the gpu reaches around its l2: a word the cpu and the gpu
     /// pass to each other while work runs, which an l2 line would hide
     /// from the one that did not write it (`Interface::alloc`).
     pub(crate) fn alloc_uncached(&self, bytes: u64, align: u64) -> Result<Chunk, VkResult> {
-        self.alloc_as(bytes, align, MemType::Uc)
+        self.alloc_placed(bytes, align, Blocks::Any, MemType::Uc)
     }
 
-    fn alloc_as(&self, bytes: u64, align: u64, mtype: MemType) -> Result<Chunk, VkResult> {
+    fn alloc_placed(
+        &self,
+        bytes: u64,
+        align: u64,
+        place: Blocks,
+        mtype: MemType,
+    ) -> Result<Chunk, VkResult> {
         let mut card = self.shared.card();
         self.heap()
-            .alloc(&mut **card, bytes, align, mtype)
+            .alloc(&mut **card, bytes, align, place, mtype)
             .map_err(|e| {
                 report("allocating device memory", &e);
                 VK_ERROR_OUT_OF_DEVICE_MEMORY
@@ -611,8 +618,25 @@ pub(crate) unsafe extern "system" fn allocate_memory(
         let chunk = match import {
             Some(i) if i.handleType & !SHARE_HANDLES != 0 => Err(VK_ERROR_INVALID_EXTERNAL_HANDLE),
             Some(i) => dev.accept(i.fd),
-            None if export => dev.alloc_shared((*info).allocationSize),
-            None => dev.alloc((*info).allocationSize, max_resource_align()),
+            None => {
+                let host = match (*info).memoryTypeIndex {
+                    0 => false,
+                    1 if dev.shared.has_host_memory() => true,
+                    _ => return VK_ERROR_OUT_OF_DEVICE_MEMORY,
+                };
+                if export {
+                    let place = if host { Blocks::Host } else { Blocks::Adjacent };
+                    dev.alloc_shared((*info).allocationSize, place)
+                } else {
+                    let place = if host { Blocks::Host } else { Blocks::Any };
+                    dev.alloc_placed(
+                        (*info).allocationSize,
+                        max_resource_align(),
+                        place,
+                        MemType::Nc,
+                    )
+                }
+            }
         };
         match chunk {
             Ok(chunk) => {
@@ -625,13 +649,10 @@ pub(crate) unsafe extern "system" fn allocate_memory(
 }
 
 impl Device {
-    /// Memory another process may map, in adjacent blocks of its own: any
-    /// of it may become a surface the display scans out.
-    fn alloc_shared(&self, bytes: u64) -> Result<Chunk, VkResult> {
-        let mem = self
-            .shared
-            .card()
-            .alloc(bytes, Blocks::Adjacent, MemType::Nc);
+    /// Memory another process may map. Vram comes in adjacent blocks of its
+    /// own: any of it may become a surface the display scans out.
+    fn alloc_shared(&self, bytes: u64, place: Blocks) -> Result<Chunk, VkResult> {
+        let mem = self.shared.card().alloc(bytes, place, MemType::Nc);
         mem.map(Chunk::shared).map_err(|e| {
             report("allocating shareable memory", &e);
             VK_ERROR_OUT_OF_DEVICE_MEMORY
@@ -678,7 +699,7 @@ pub(crate) unsafe extern "system" fn get_memory_fd(
     }
 }
 
-/// Any dma-buf this driver can import is in the one memory type.
+/// A dma-buf this driver can import is of the type its memory is in.
 pub(crate) unsafe extern "system" fn get_memory_fd_properties(
     h: VkDevice,
     ty: VkExternalMemoryHandleTypeFlagBits,
@@ -691,10 +712,14 @@ pub(crate) unsafe extern "system" fn get_memory_fd_properties(
     // SAFETY: this driver's device, and a valid out pointer.
     unsafe {
         let dev = dispatchable::<Device>(h);
-        if dev.shared.card().accepts(fd as u32 as u64).is_none() {
+        let Some(kind) = dev.shared.card().accepts(fd as u32 as u64) else {
             return VK_ERROR_INVALID_EXTERNAL_HANDLE;
-        }
-        (*out).memoryTypeBits = 1;
+        };
+        (*out).memoryTypeBits = match kind {
+            MemoryKind::Vram => 1 << 0,
+            MemoryKind::Host if dev.shared.has_host_memory() => 1 << 1,
+            MemoryKind::Host => 1 << 0,
+        };
     }
     VK_SUCCESS
 }
@@ -755,9 +780,15 @@ pub(crate) unsafe extern "system" fn map_memory(
     _flags: VkMemoryMapFlags,
     out: *mut *mut c_void,
 ) -> VkResult {
-    // Memory is always mapped: the one heap is host-visible.
+    // An import whose exporter refuses to be mapped has no pointer.
     // SAFETY: this driver's memory; valid out pointer.
-    unsafe { *out = handle::<Chunk>(mem).cpu.add(offset as usize).cast() };
+    unsafe {
+        let cpu = handle::<Chunk>(mem).cpu;
+        if cpu.is_null() {
+            return VK_ERROR_MEMORY_MAP_FAILED;
+        }
+        *out = cpu.add(offset as usize).cast();
+    }
     VK_SUCCESS
 }
 

@@ -84,6 +84,7 @@ impl Chunk {
 
 struct Slab {
     mem: Memory,
+    place: Blocks,
     mtype: MemType,
     used: [u64; WORDS],
 }
@@ -99,10 +100,11 @@ impl Heap {
         card: &mut dyn Interface,
         bytes: u64,
         align: u64,
+        place: Blocks,
         mtype: MemType,
     ) -> Result<Chunk, Error> {
         if bytes > BLOCK_SIZE / 2 || align > BLOCK_SIZE / 2 {
-            let mem = card.alloc(bytes, Blocks::Any, mtype)?;
+            let mem = card.alloc(bytes, place, mtype)?;
             return Ok(Chunk {
                 va: mem.va,
                 cpu: mem.cpu,
@@ -115,13 +117,14 @@ impl Heap {
             .slabs
             .iter()
             .enumerate()
-            .filter(|(_, s)| s.mtype == mtype)
+            .filter(|(_, s)| s.place == place && s.mtype == mtype)
             .find_map(|(i, s)| free_run(&s.used, PAGES, count, step).map(|first| (i, first)));
         let (i, first) = match found {
             Some(f) => f,
             None => {
                 self.slabs.push(Slab {
-                    mem: card.alloc(BLOCK_SIZE, Blocks::Any, mtype)?,
+                    mem: card.alloc(BLOCK_SIZE, place, mtype)?,
+                    place,
                     mtype,
                     used: [0; WORDS],
                 });
@@ -211,5 +214,97 @@ mod tests {
         assert_eq!(free_run(&used, PAGES, 4, 4), Some(8));
         mark(&mut used, 0, PAGES, true);
         assert_eq!(free_run(&used, PAGES, 1, 1), None);
+    }
+
+    #[test]
+    fn heap_slabs_separate_vram_and_host_placements() {
+        use stel_core::iface::{Engine, IndirectBuffer, MemoryKind, Queue};
+        use stel_core::props::DeviceProps;
+
+        struct StubCard {
+            props: DeviceProps,
+            next_va: u64,
+            allocs: Vec<(Blocks, u64)>,
+            freed: Vec<u64>,
+        }
+        impl Interface for StubCard {
+            fn props(&self) -> &DeviceProps {
+                &self.props
+            }
+            fn free_vram(&self) -> u64 {
+                0
+            }
+            fn alloc(
+                &mut self,
+                bytes: u64,
+                blocks: Blocks,
+                _mtype: MemType,
+            ) -> Result<Memory, Error> {
+                let va = self.next_va;
+                self.next_va += bytes.next_multiple_of(BLOCK_SIZE);
+                self.allocs.push((blocks, va));
+                Ok(Memory {
+                    va,
+                    bytes,
+                    cpu: core::ptr::null_mut(),
+                    handle: va,
+                    kind: if blocks == Blocks::Host {
+                        MemoryKind::Host
+                    } else {
+                        MemoryKind::Vram
+                    },
+                })
+            }
+            fn free(&mut self, mem: Memory) -> Result<(), Error> {
+                self.freed.push(mem.va);
+                Ok(())
+            }
+            fn create_queue(&mut self, _engine: Engine) -> Result<Queue, Error> {
+                unreachable!()
+            }
+            fn destroy_queue(&mut self, _queue: Queue) -> Result<(), Error> {
+                unreachable!()
+            }
+            fn submit(&mut self, _queue: &Queue, _ibs: &[IndirectBuffer]) -> Result<u64, Error> {
+                unreachable!()
+            }
+            fn wait(
+                &mut self,
+                _queue: &Queue,
+                _value: u64,
+                _timeout_ns: u64,
+            ) -> Result<bool, Error> {
+                unreachable!()
+            }
+            fn flush_hdp(&mut self) -> Result<(), Error> {
+                Ok(())
+            }
+        }
+
+        let mut card = StubCard {
+            props: DeviceProps::new(),
+            next_va: BLOCK_SIZE,
+            allocs: Vec::new(),
+            freed: Vec::new(),
+        };
+        let mut heap = Heap::default();
+        let a = heap
+            .alloc(&mut card, 4096, 4096, Blocks::Any, MemType::Nc)
+            .unwrap();
+        let b = heap
+            .alloc(&mut card, 4096, 4096, Blocks::Host, MemType::Nc)
+            .unwrap();
+        let c = heap
+            .alloc(&mut card, 4096, 4096, Blocks::Host, MemType::Nc)
+            .unwrap();
+        assert_eq!(card.allocs.len(), 2);
+        assert_eq!(card.allocs[0].0, Blocks::Any);
+        assert_eq!(card.allocs[1].0, Blocks::Host);
+        assert_eq!(b.va / BLOCK_SIZE, c.va / BLOCK_SIZE);
+        assert_ne!(a.va / BLOCK_SIZE, b.va / BLOCK_SIZE);
+        heap.free(&mut card, a).unwrap();
+        heap.free(&mut card, b).unwrap();
+        heap.free(&mut card, c).unwrap();
+        assert_eq!(card.freed.len(), 2);
     }
 }
