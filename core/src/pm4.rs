@@ -793,7 +793,7 @@ impl GfxQueue {
         write_queue_ptb(ctx, ptb, mem_block);
         space
             .map_ptb(ctx.p, base_va, ptb)
-            .inspect_err(|_| ctx.mes.end())?;
+            .inspect_err(|e| ctx.mes.end(*e))?;
         register_queue(ctx, space, &q)?;
         space.note_queue_added();
         Ok(q)

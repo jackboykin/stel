@@ -809,6 +809,10 @@ impl<P: Platform> Device<P> {
         self.mes.as_ref().is_none_or(MesContext::ended)
     }
 
+    pub fn cause(&self) -> Option<Error> {
+        self.mes.as_ref().and_then(MesContext::cause)
+    }
+
     fn live(&self) -> Result<(), Error> {
         if self.ended() {
             return Err(ErrorKind::Lost.at("card, which ended earlier", 0u8, 0u8));
@@ -819,7 +823,7 @@ impl<P: Platform> Device<P> {
     /// End the device over `e`, which is what the caller then returns.
     fn end(&mut self, e: Error) -> Error {
         if let Some(mes) = &mut self.mes {
-            mes.end();
+            mes.end(e);
         }
         e
     }
@@ -1108,7 +1112,7 @@ impl<P: Platform> Device<P> {
         self.scan = None;
         self.darken();
         if let Some(mes) = &mut self.mes {
-            mes.end();
+            mes.end(ErrorKind::Lost.at("card, halted by its host", 0u8, 0u8));
         }
         if self.stage < BringUpStage::AlwaysOn {
             return Ok(());

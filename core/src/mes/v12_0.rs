@@ -345,9 +345,7 @@ pub struct AddGfxQueueParams {
 pub struct MesContext {
     pipes: [MesPipeState; 2],
     hdp: Hdp,
-    /// The device has ended (`Device::ended`): nothing more is asked of the
-    /// scheduler.
-    ended: bool,
+    ended: Option<Error>,
     aggregated_doorbells: [u32; 5],
     pub sched_version: u32,
     pub kiq_version: u32,
@@ -389,12 +387,16 @@ impl MesContext {
         self.hdp
     }
 
-    pub(crate) const fn ended(&self) -> bool {
+    pub(crate) const fn cause(&self) -> Option<Error> {
         self.ended
     }
 
-    pub(crate) const fn end(&mut self) {
-        self.ended = true;
+    pub(crate) const fn ended(&self) -> bool {
+        self.ended.is_some()
+    }
+
+    pub(crate) fn end(&mut self, e: Error) {
+        self.ended.get_or_insert(e);
     }
 
     pub fn init<P: Platform>(
@@ -414,7 +416,7 @@ impl MesContext {
         let mut ctx = Self {
             pipes: [sched, kiq],
             hdp: Hdp::find(ips)?,
-            ended: false,
+            ended: None,
             aggregated_doorbells,
             sched_version: 0,
             kiq_version: 0,
@@ -590,7 +592,7 @@ impl MesContext {
         }
         space
             .unmap_blocks(p, va, count)
-            .inspect_err(|_| self.end())?;
+            .inspect_err(|e| self.end(*e))?;
         self.hdp.flush(p);
         self.invalidate_tlbs(p, gmc, space.pasid)?;
         if suspended {
@@ -701,7 +703,7 @@ impl MesContext {
                 .want(MES_FRAME_BYTES));
         }
 
-        if self.ended {
+        if self.ended() {
             return Err(ErrorKind::Lost.at("card, which ended earlier", pipe, 0u8));
         }
         let ps = &mut self.pipes[pipe];
@@ -737,26 +739,29 @@ impl MesContext {
         ps.wptr_dw = wptr;
         ps.fence_seq = seq;
 
-        let (fence_vram, status_vram) = (ps.fence_vram, ps.status_vram);
         // From here the firmware has the command, and the device has ended
         // unless it answers, and answers well. An answer is the very word
         // asked for: a card that has gone reads all ones, which is neither.
-        self.ended = true;
-        let read = || p.vram_read64(fence_vram.at(0));
-        until(p, (100, 2_000_000), read, |fence| fence == seq).map_err(|fence| {
-            ErrorKind::MesTimeout
-                .at("mes fence in vram", fence_vram.offset(), fence)
-                .want(seq)
-        })?;
-        let status = p.vram_read64(status_vram.at(0));
-        if (status as u32) != 1 {
-            return Err(ErrorKind::MesFailed
-                .at("mes api status in vram", status_vram.offset(), status)
-                .want(1u8));
-        }
-        self.ended = false;
-        Ok(())
+        let answer = answer(p, seq, ps.fence_vram, ps.status_vram);
+        self.ended = answer.err();
+        answer
     }
+}
+
+fn answer<P: Platform>(p: &P, seq: u64, fence_vram: Page, status_vram: Page) -> Result<(), Error> {
+    let read = || p.vram_read64(fence_vram.at(0));
+    until(p, (100, 2_000_000), read, |fence| fence == seq).map_err(|fence| {
+        ErrorKind::MesTimeout
+            .at("mes fence in vram", fence_vram.offset(), fence)
+            .want(seq)
+    })?;
+    let status = p.vram_read64(status_vram.at(0));
+    if (status as u32) != 1 {
+        return Err(ErrorKind::MesFailed
+            .at("mes api status in vram", status_vram.offset(), status)
+            .want(1u8));
+    }
+    Ok(())
 }
 
 /// Write a frame at dword `at_dw` of a pipe's ring. The ring is one page,
