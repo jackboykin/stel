@@ -55,6 +55,15 @@ impl Codec {
         }
     }
 
+    /// The end of the indices the block can name a slot by: h.264 names
+    /// any its field holds, av1 only those it keeps.
+    pub const fn slot_end(self) -> u8 {
+        match self {
+            Codec::H264 => h264::SLOT_END,
+            Codec::Av1 => av1::SLOTS as u8,
+        }
+    }
+
     const fn stream(self) -> u32 {
         match self {
             Codec::H264 => vcn::RDECODE_CODEC_H264_PERF,

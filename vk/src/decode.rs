@@ -1,13 +1,15 @@
 use std::collections::BTreeMap;
+use std::ffi::CStr;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::advert;
 use super::resource::{self, Image, Plane as ImagePlane};
 use super::video::h264::{self as card, Pps, Reference, Scaling, Sps};
-use super::video::{self, Buffers, Codec, Layout, Package, Session};
+use super::video::{self, Buffers, Codec, Layout, Package, Session, av1 as card_av1};
 use super::vk_defs::{
-    STD_VIDEO_H264_LEVEL_IDC_5_2, STD_VIDEO_H264_PROFILE_IDC_BASELINE,
-    StdVideoDecodeH264PictureInfo, StdVideoDecodeH264ReferenceInfo,
+    STD_VIDEO_AV1_LEVEL_6_1, STD_VIDEO_AV1_PROFILE_MAIN, STD_VIDEO_AV1_REFS_PER_FRAME,
+    STD_VIDEO_H264_LEVEL_IDC_5_2, STD_VIDEO_H264_PROFILE_IDC_BASELINE, StdVideoAV1ColorConfig,
+    StdVideoAV1SequenceHeader, StdVideoDecodeH264PictureInfo, StdVideoDecodeH264ReferenceInfo,
     StdVideoH264PictureParameterSet, StdVideoH264ScalingLists, StdVideoH264SequenceParameterSet,
     VK_ERROR_VIDEO_PICTURE_LAYOUT_NOT_SUPPORTED_KHR,
     VK_ERROR_VIDEO_PROFILE_CODEC_NOT_SUPPORTED_KHR,
@@ -15,65 +17,89 @@ use super::vk_defs::{
     VK_ERROR_VIDEO_PROFILE_OPERATION_NOT_SUPPORTED_KHR, VK_FORMAT_G8_B8R8_2PLANE_420_UNORM,
     VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TILING_LINEAR, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_TYPE_2D,
     VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR, VK_SAMPLE_COUNT_1_BIT, VK_SHARING_MODE_EXCLUSIVE,
+    VK_STD_VULKAN_VIDEO_CODEC_AV1_DECODE_EXTENSION_NAME,
+    VK_STD_VULKAN_VIDEO_CODEC_AV1_DECODE_SPEC_VERSION,
     VK_STD_VULKAN_VIDEO_CODEC_H264_DECODE_EXTENSION_NAME,
     VK_STD_VULKAN_VIDEO_CODEC_H264_DECODE_SPEC_VERSION, VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
     VK_VIDEO_CAPABILITY_SEPARATE_REFERENCE_IMAGES_BIT_KHR, VK_VIDEO_CHROMA_SUBSAMPLING_420_BIT_KHR,
-    VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR, VK_VIDEO_COMPONENT_BIT_DEPTH_8_BIT_KHR,
+    VK_VIDEO_CODEC_OPERATION_DECODE_AV1_BIT_KHR, VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR,
+    VK_VIDEO_COMPONENT_BIT_DEPTH_8_BIT_KHR,
     VK_VIDEO_DECODE_CAPABILITY_DPB_AND_OUTPUT_DISTINCT_BIT_KHR,
     VK_VIDEO_DECODE_H264_PICTURE_LAYOUT_INTERLACED_INTERLEAVED_LINES_BIT_KHR,
     VK_VIDEO_DECODE_H264_PICTURE_LAYOUT_PROGRESSIVE_KHR, VkExtensionProperties, VkExtent2D,
     VkExtent3D, VkFormat, VkImageCreateInfo, VkImageTiling, VkImageUsageFlags, VkResult,
-    VkVideoCapabilityFlagsKHR, VkVideoDecodeCapabilityFlagsKHR, VkVideoDecodeH264ProfileInfoKHR,
-    VkVideoProfileInfoKHR, VkVideoSessionKHR, VkVideoSessionParametersKHR,
+    VkVideoCapabilityFlagsKHR, VkVideoDecodeAV1ProfileInfoKHR, VkVideoDecodeCapabilityFlagsKHR,
+    VkVideoDecodeH264ProfileInfoKHR, VkVideoProfileInfoKHR, VkVideoSessionKHR,
+    VkVideoSessionParametersKHR,
 };
 
 pub(crate) fn profile(
     p: &VkVideoProfileInfoKHR,
     h264: Option<&VkVideoDecodeH264ProfileInfoKHR>,
-) -> Result<(), VkResult> {
-    if p.videoCodecOperation != VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR {
-        return Err(VK_ERROR_VIDEO_PROFILE_OPERATION_NOT_SUPPORTED_KHR);
-    }
+    av1: Option<&VkVideoDecodeAV1ProfileInfoKHR>,
+) -> Result<Codec, VkResult> {
+    let codec = match p.videoCodecOperation {
+        VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR => Codec::H264,
+        VK_VIDEO_CODEC_OPERATION_DECODE_AV1_BIT_KHR => Codec::Av1,
+        _ => return Err(VK_ERROR_VIDEO_PROFILE_OPERATION_NOT_SUPPORTED_KHR),
+    };
     let depth = VK_VIDEO_COMPONENT_BIT_DEPTH_8_BIT_KHR;
     if (p.chromaSubsampling, p.lumaBitDepth, p.chromaBitDepth)
         != (VK_VIDEO_CHROMA_SUBSAMPLING_420_BIT_KHR, depth, depth)
     {
         return Err(VK_ERROR_VIDEO_PROFILE_FORMAT_NOT_SUPPORTED_KHR);
     }
-    let h264 = h264.ok_or(VK_ERROR_VIDEO_PROFILE_CODEC_NOT_SUPPORTED_KHR)?;
-    if card::profile(h264.stdProfileIdc as u32).is_none() {
-        return Err(VK_ERROR_VIDEO_PROFILE_CODEC_NOT_SUPPORTED_KHR);
-    }
-    let baseline = h264.stdProfileIdc == STD_VIDEO_H264_PROFILE_IDC_BASELINE;
-    match h264.pictureLayout {
-        VK_VIDEO_DECODE_H264_PICTURE_LAYOUT_PROGRESSIVE_KHR => Ok(()),
-        VK_VIDEO_DECODE_H264_PICTURE_LAYOUT_INTERLACED_INTERLEAVED_LINES_BIT_KHR if !baseline => {
-            Ok(())
+    let unknown = VK_ERROR_VIDEO_PROFILE_CODEC_NOT_SUPPORTED_KHR;
+    match codec {
+        Codec::H264 => {
+            let h264 = h264.ok_or(unknown)?;
+            if card::profile(h264.stdProfileIdc as u32).is_none() {
+                return Err(unknown);
+            }
+            let baseline = h264.stdProfileIdc == STD_VIDEO_H264_PROFILE_IDC_BASELINE;
+            match h264.pictureLayout {
+                VK_VIDEO_DECODE_H264_PICTURE_LAYOUT_PROGRESSIVE_KHR => {}
+                VK_VIDEO_DECODE_H264_PICTURE_LAYOUT_INTERLACED_INTERLEAVED_LINES_BIT_KHR
+                    if !baseline => {}
+                _ => return Err(VK_ERROR_VIDEO_PICTURE_LAYOUT_NOT_SUPPORTED_KHR),
+            }
         }
-        _ => Err(VK_ERROR_VIDEO_PICTURE_LAYOUT_NOT_SUPPORTED_KHR),
+        Codec::Av1 => {
+            if av1.ok_or(unknown)?.stdProfile != STD_VIDEO_AV1_PROFILE_MAIN {
+                return Err(unknown);
+            }
+        }
     }
+    Ok(codec)
 }
 
 pub(crate) const BITSTREAM_OFFSET_ALIGN: u64 = video::BITSTREAM_ALIGN;
 pub(crate) const BITSTREAM_SIZE_ALIGN: u64 = video::BITSTREAM_BYTES_ALIGN;
 
-pub(crate) const MAX_DPB_SLOTS: u32 = card::SLOTS;
-pub(crate) const MAX_ACTIVE_REFERENCES: u32 = card::SLOTS - 1;
+pub(crate) const fn max_active_references(codec: Codec) -> u32 {
+    match codec {
+        Codec::H264 => card::SLOTS - 1,
+        Codec::Av1 => STD_VIDEO_AV1_REFS_PER_FRAME,
+    }
+}
 
-pub(crate) const MIN_EXTENT: VkExtent2D = VkExtent2D {
-    width: 64,
-    height: 64,
-};
-pub(crate) const MAX_EXTENT: VkExtent2D = VkExtent2D {
-    width: 4096,
-    height: 4096,
-};
+/// The least and the most a picture may be: for av1, what the block's
+/// context is sized for (`ac_video.c`).
+pub(crate) fn extents(codec: Codec) -> (VkExtent2D, VkExtent2D) {
+    let extent = |width, height| VkExtent2D { width, height };
+    match codec {
+        Codec::H264 => (extent(64, 64), extent(4096, 4096)),
+        Codec::Av1 => (extent(16, 16), extent(8192, 4352)),
+    }
+}
 pub(crate) const GRANULARITY: VkExtent2D = VkExtent2D {
     width: 16,
     height: 16,
 };
 
 pub(crate) const MAX_LEVEL: i32 = STD_VIDEO_H264_LEVEL_IDC_5_2;
+/// The first level whose pictures are as large as av1's largest extent.
+pub(crate) const MAX_AV1_LEVEL: i32 = STD_VIDEO_AV1_LEVEL_6_1;
 
 pub(crate) const CAPABILITIES: VkVideoCapabilityFlagsKHR =
     VK_VIDEO_CAPABILITY_SEPARATE_REFERENCE_IMAGES_BIT_KHR;
@@ -94,11 +120,22 @@ pub(crate) fn offered_with(
     }
 }
 
-pub(crate) fn std_header() -> VkExtensionProperties {
-    advert::extension(
-        VK_STD_VULKAN_VIDEO_CODEC_H264_DECODE_EXTENSION_NAME,
-        VK_STD_VULKAN_VIDEO_CODEC_H264_DECODE_SPEC_VERSION,
-    )
+pub(crate) fn std_header(codec: Codec) -> VkExtensionProperties {
+    let (name, spec) = std_name(codec);
+    advert::extension(name, spec)
+}
+
+const fn std_name(codec: Codec) -> (&'static CStr, u32) {
+    match codec {
+        Codec::H264 => (
+            VK_STD_VULKAN_VIDEO_CODEC_H264_DECODE_EXTENSION_NAME,
+            VK_STD_VULKAN_VIDEO_CODEC_H264_DECODE_SPEC_VERSION,
+        ),
+        Codec::Av1 => (
+            VK_STD_VULKAN_VIDEO_CODEC_AV1_DECODE_EXTENSION_NAME,
+            VK_STD_VULKAN_VIDEO_CODEC_AV1_DECODE_SPEC_VERSION,
+        ),
+    }
 }
 
 /// The block reads a linear reference wrong.
@@ -122,10 +159,17 @@ struct Pic {
     lists: Option<StdVideoH264ScalingLists>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Av1Sequence {
+    header: StdVideoAV1SequenceHeader,
+    color: StdVideoAV1ColorConfig,
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Parameters {
     seqs: BTreeMap<u8, Seq>,
     pics: BTreeMap<(u8, u8), Pic>,
+    av1: Option<Av1Sequence>,
 }
 
 impl Parameters {
@@ -152,6 +196,22 @@ impl Parameters {
         };
         let key = (p.seq_parameter_set_id, p.pic_parameter_set_id);
         self.pics.insert(key, pic);
+    }
+
+    pub(crate) fn set_av1(
+        &mut self,
+        header: &StdVideoAV1SequenceHeader,
+        color: &StdVideoAV1ColorConfig,
+    ) {
+        let header = StdVideoAV1SequenceHeader {
+            pColorConfig: core::ptr::null(),
+            pTimingInfo: core::ptr::null(),
+            ..*header
+        };
+        self.av1 = Some(Av1Sequence {
+            header,
+            color: *color,
+        });
     }
 
     fn sets(&self, info: &StdVideoDecodeH264PictureInfo) -> Option<(&Sps, &Pps, Scaling)> {
@@ -184,14 +244,14 @@ pub(crate) struct VideoSession {
 impl VideoSession {
     /// The firmware keeps a context for each slot, and one more for a picture
     /// set up nowhere.
-    pub(crate) fn new(extent: VkExtent2D, slots: u32, scratch: Layout) -> Self {
+    pub(crate) fn new(codec: Codec, extent: VkExtent2D, slots: u32, scratch: Layout) -> Self {
         VideoSession {
             card: Session {
                 handle: HANDLES.fetch_add(1, Ordering::Relaxed),
-                codec: Codec::H264,
+                codec,
                 width: extent.width,
                 height: extent.height,
-                contexts: (slots + 1).min(MAX_DPB_SLOTS),
+                contexts: (slots + 1).min(codec.slots()),
             },
             scratch,
             memory: None,
@@ -207,11 +267,11 @@ impl VideoSession {
     }
 }
 
-pub(crate) fn takes_header(h: &VkExtensionProperties) -> bool {
-    let ours = VK_STD_VULKAN_VIDEO_CODEC_H264_DECODE_EXTENSION_NAME.to_bytes_with_nul();
+pub(crate) fn takes_header(codec: Codec, h: &VkExtensionProperties) -> bool {
+    let (name, spec) = std_name(codec);
+    let ours = name.to_bytes_with_nul();
     let theirs = h.extensionName.iter().map(|&c| c as u8);
-    theirs.take(ours.len()).eq(ours.iter().copied())
-        && h.specVersion <= VK_STD_VULKAN_VIDEO_CODEC_H264_DECODE_SPEC_VERSION
+    theirs.take(ours.len()).eq(ours.iter().copied()) && h.specVersion <= spec
 }
 
 /// What the block decodes into and refers to: nv12.
@@ -274,20 +334,26 @@ pub(crate) fn picture(image: &Image) -> Option<Picture> {
     })
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct Slot {
-    pub index: u8,
-    pub picture: Picture,
-    pub info: StdVideoDecodeH264ReferenceInfo,
-}
-
 pub(crate) struct Decode<'a> {
-    pub info: &'a StdVideoDecodeH264PictureInfo,
     pub bitstream: (u64, u32),
     pub target: Picture,
     pub setup: Option<(u8, Picture)>,
-    pub refs: &'a [Slot],
+    pub refs: &'a [(u8, Picture)],
     pub bound: u32,
+    pub coded: Coded<'a>,
+}
+
+pub(crate) enum Coded<'a> {
+    /// Each reference's info, in the order of `Decode::refs`.
+    H264(
+        &'a StdVideoDecodeH264PictureInfo,
+        Vec<StdVideoDecodeH264ReferenceInfo>,
+    ),
+    Av1 {
+        frame: card_av1::Frame<'a>,
+        names: [i32; STD_VIDEO_AV1_REFS_PER_FRAME as usize],
+        extent: VkExtent2D,
+    },
 }
 
 pub(crate) fn reset(
@@ -301,23 +367,26 @@ pub(crate) fn reset(
     Ok(video::create(&s.card, context, va, message))
 }
 
-fn references(slots: &[Slot]) -> Vec<Reference> {
+fn references(
+    slots: &[(u8, Picture)],
+    infos: &[StdVideoDecodeH264ReferenceInfo],
+) -> Vec<Reference> {
     let mut refs: Vec<Reference> = Vec::with_capacity(slots.len());
-    for s in slots {
-        let f = s.info.flags;
+    for (&(index, picture), info) in slots.iter().zip(infos) {
+        let f = info.flags;
         let fields = match [f.top_field_flag(), f.bottom_field_flag()] {
             [false, false] => [true, true],
             fields => fields,
         };
-        let at = match refs.iter().position(|r| r.slot == s.index) {
+        let at = match refs.iter().position(|r| r.slot == index) {
             Some(at) => at,
             None => {
                 refs.push(Reference {
-                    slot: s.index,
-                    va: s.picture.va,
-                    frame_num: s.info.FrameNum.into(),
+                    slot: index,
+                    va: picture.va,
+                    frame_num: info.FrameNum.into(),
                     long_term: f.used_for_long_term_reference(),
-                    order_cnt: s.info.PicOrderCnt,
+                    order_cnt: info.PicOrderCnt,
                     fields: [false; 2],
                     non_existing: f.is_non_existing(),
                 });
@@ -327,15 +396,46 @@ fn references(slots: &[Slot]) -> Vec<Reference> {
         let r = &mut refs[at];
         for (n, _) in fields.iter().enumerate().filter(|(_, on)| **on) {
             r.fields[n] = true;
-            r.order_cnt[n] = s.info.PicOrderCnt[n];
+            r.order_cnt[n] = info.PicOrderCnt[n];
         }
     }
     refs.sort_by_key(|r| r.slot);
     refs
 }
 
-/// A decode that sets up no reference still has the block write one, into
-/// the session's scratch picture.
+/// A decode that sets up no reference still has the block write one: into
+/// the session's scratch picture, in a slot nothing is bound to or refers to.
+fn placed(
+    s: &VideoSession,
+    setup: Option<(u8, Picture)>,
+    refs: &[(u8, Picture)],
+    bound: u32,
+) -> Result<(u8, Picture, Layout), &'static str> {
+    let context = s
+        .memory
+        .ok_or("a decode before the session's memory is bound")?;
+    let scratch = Picture {
+        va: context + s.scratch_at(),
+        layout: s.scratch,
+    };
+    let last = s.card.contexts as u8 - 1;
+    let (slot, picture) = setup.unwrap_or_else(|| {
+        let unbound = |i: &u8| bound >> i & 1 == 0 && refs.iter().all(|r| r.0 != *i);
+        ((0..last).find(unbound).unwrap_or(last), scratch)
+    });
+    let dpb = match (setup, refs.first()) {
+        (Some((_, p)), _) | (None, Some(&(_, p))) => p.layout,
+        (None, None) => scratch.layout,
+    };
+    if refs.iter().any(|r| r.1.layout != dpb) {
+        return Err("references of different layouts");
+    }
+    if setup.is_none() && dpb.bytes() > scratch.layout.bytes() {
+        return Err("references larger than the session's pictures");
+    }
+    Ok((slot, picture, dpb))
+}
+
 pub(crate) fn decode(
     s: &VideoSession,
     params: &Parameters,
@@ -343,57 +443,67 @@ pub(crate) fn decode(
     va: u64,
     message: &mut [u8],
 ) -> Result<Package, &'static str> {
-    let context = s
-        .memory
-        .ok_or("a decode before the session's memory is bound")?;
-    let (sps, pps, scaling) = params
-        .sets(d.info)
-        .ok_or("a picture naming a parameter set the session's parameters lack")?;
-    let refs = references(d.refs);
-    let scratch = Picture {
-        va: context + s.scratch_at(),
-        layout: s.scratch,
-    };
-    let last = s.card.contexts as u8 - 1;
-    let (slot, setup) = d.setup.unwrap_or_else(|| {
-        let unbound = |i: &u8| d.bound >> i & 1 == 0 && refs.iter().all(|r| r.slot != *i);
-        ((0..last).find(unbound).unwrap_or(last), scratch)
-    });
-    let dpb = match (d.setup, d.refs.first()) {
-        (Some((_, p)), _) => p.layout,
-        (None, Some(r)) => r.picture.layout,
-        (None, None) => scratch.layout,
-    };
-    if d.refs.iter().any(|r| r.picture.layout != dpb) {
-        return Err("references of different layouts");
-    }
-    if d.setup.is_none() && dpb.bytes() > scratch.layout.bytes() {
-        return Err("references larger than the session's pictures");
-    }
+    let (slot, setup, dpb) = placed(s, d.setup, d.refs, d.bound)?;
     let at = Buffers {
-        context,
+        context: s.memory.unwrap_or_default(),
         message: va,
         bitstream: d.bitstream.0,
         bitstream_bytes: d.bitstream.1,
         target: d.target.va,
         setup: setup.va,
     };
-    let picture = card::Picture {
-        sps,
-        pps,
-        scaling: &scaling,
-        frame_num: d.info.frame_num.into(),
-        order_cnt: d.info.PicOrderCnt,
-        slot,
-        refs: &refs,
-    };
-    Ok(card::decode(
-        &s.card,
-        &at,
-        (&dpb, &d.target.layout),
-        &picture,
-        message,
-    ))
+    let layouts = (&dpb, &d.target.layout);
+    match &d.coded {
+        Coded::H264(info, infos) => {
+            let (sps, pps, scaling) = params
+                .sets(info)
+                .ok_or("a picture naming a parameter set the session's parameters lack")?;
+            let picture = card::Picture {
+                sps,
+                pps,
+                scaling: &scaling,
+                frame_num: info.frame_num.into(),
+                order_cnt: info.PicOrderCnt,
+                slot,
+                refs: &references(d.refs, infos),
+            };
+            Ok(card::decode(&s.card, &at, layouts, &picture, message))
+        }
+        Coded::Av1 {
+            frame,
+            names,
+            extent,
+        } => {
+            let sequence = params
+                .av1
+                .as_ref()
+                .ok_or("a decode with no av1 sequence header")?;
+            let mut refs: Vec<card_av1::Reference> = Vec::with_capacity(d.refs.len());
+            for &(slot, picture) in d.refs {
+                if refs.iter().all(|r| r.slot != slot) {
+                    refs.push(card_av1::Reference {
+                        slot,
+                        va: picture.va,
+                    });
+                }
+            }
+            let named = |i: i32| {
+                u8::try_from(i)
+                    .ok()
+                    .filter(|i| refs.iter().any(|r| r.slot == *i))
+            };
+            let picture = card_av1::Picture {
+                sequence: &sequence.header,
+                color: &sequence.color,
+                frame: *frame,
+                extent: (extent.width, extent.height),
+                slot: (slot, d.setup.is_some()),
+                names: names.map(named),
+                refs: &refs,
+            };
+            Ok(card_av1::decode(&s.card, &at, layouts, &picture, message))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -476,7 +586,7 @@ mod tests {
             width: 1920,
             height: 1088,
         };
-        let mut s = VideoSession::new(extent, 16, reference_layout(extent).unwrap());
+        let mut s = VideoSession::new(Codec::H264, extent, 16, reference_layout(extent).unwrap());
         s.memory = Some(MEMORY);
         s
     }
@@ -490,6 +600,7 @@ mod tests {
 
     fn both(
         (seq, pic): (&SeqParameterSet, &PicParameterSet),
+        info: &StdVideoDecodeH264PictureInfo,
         d: &Decode<'_>,
         refs: &[Reference],
         (slot, setup): (u8, u64),
@@ -517,8 +628,8 @@ mod tests {
             sps: &sps,
             pps: &pps,
             scaling: &scaling,
-            frame_num: d.info.frame_num.into(),
-            order_cnt: d.info.PicOrderCnt,
+            frame_num: info.frame_num.into(),
+            order_cnt: info.PicOrderCnt,
             slot,
             refs,
         };
@@ -556,26 +667,16 @@ mod tests {
         let frame = StdVideoDecodeH264ReferenceInfoFlags::default();
         // ffmpeg names a slot by its place among 36 pictures, past the 17 offered.
         let slots = [
-            Slot {
-                index: 35,
-                picture: slot_picture(35, dpb),
-                info: reference(frame, 3, [12, 13]),
-            },
-            Slot {
-                index: 1,
-                picture: slot_picture(1, dpb),
-                info: reference(frame.with_used_for_long_term_reference(true), 0, [2, 3]),
-            },
-            Slot {
-                index: 2,
-                picture: slot_picture(2, dpb),
-                info: reference(frame.with_bottom_field_flag(true), 4, [16, 17]),
-            },
-            Slot {
-                index: 2,
-                picture: slot_picture(2, dpb),
-                info: reference(frame.with_top_field_flag(true), 4, [16, 17]),
-            },
+            (35, slot_picture(35, dpb)),
+            (1, slot_picture(1, dpb)),
+            (2, slot_picture(2, dpb)),
+            (2, slot_picture(2, dpb)),
+        ];
+        let infos = vec![
+            reference(frame, 3, [12, 13]),
+            reference(frame.with_used_for_long_term_reference(true), 0, [2, 3]),
+            reference(frame.with_bottom_field_flag(true), 4, [16, 17]),
+            reference(frame.with_top_field_flag(true), 4, [16, 17]),
         ];
         let refs = [
             Reference {
@@ -612,20 +713,20 @@ mod tests {
         };
         let setup = slot_picture(6, dpb);
         let d = Decode {
-            info: &std,
             bitstream: (0x50_0000_0100, 0x2380),
             target,
             setup: Some((6, setup)),
             refs: &slots,
             bound: 1 << 1 | 1 << 2 | 1 << 4 | 1 << 6,
+            coded: Coded::H264(&std, infos),
         };
-        let (messages, packages) = both(sets, &d, &refs, (6, setup.va));
+        let (messages, packages) = both(sets, &std, &d, &refs, (6, setup.va));
         assert!(messages[0] == messages[1]);
         assert_eq!(packages[0], packages[1]);
 
         let d = Decode { setup: None, ..d };
         let scratch = MEMORY + session().scratch_at();
-        let (messages, packages) = both(sets, &d, &refs, (0, scratch));
+        let (messages, packages) = both(sets, &std, &d, &refs, (0, scratch));
         assert!(messages[0] == messages[1]);
         assert_eq!(packages[0], packages[1]);
     }

@@ -5,7 +5,7 @@ use stel_compiler::PushLoc;
 use stel_core::iface::IndirectBuffer;
 use stel_core::pm4::{FenceSignal, Pm4Builder, release_mem_fence64};
 
-use super::decode::{self, Coding, Decode, Parameters, Picture, Slot, VideoSession};
+use super::decode::{self, Coded, Coding, Decode, Parameters, Picture, VideoSession};
 use super::descriptor::{self, Set};
 use super::device::Device;
 use super::draw::{DrawState, Rendering};
@@ -22,7 +22,9 @@ use super::shader::{ComputePipeline, GraphicsPipeline, Grid, Groups, Pipeline, e
 use super::state_defs::MAX_VBS;
 use super::sync::Point;
 use super::vertex::{Bound, IndexBuffer};
-use super::video::{self, CREATE_MESSAGE_BYTES, MESSAGE_ALIGN, MESSAGE_BYTES, Package};
+use super::video::{
+    CREATE_MESSAGE_BYTES, Codec, MESSAGE_ALIGN, MESSAGE_BYTES, Package, av1 as card_av1,
+};
 use super::view::ImageView;
 use super::vk_defs::{
     VK_ERROR_FEATURE_NOT_PRESENT, VK_ERROR_UNKNOWN, VK_PIPELINE_BIND_POINT_COMPUTE,
@@ -30,7 +32,8 @@ use super::vk_defs::{
     VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
     VK_PIPELINE_STAGE_2_COPY_BIT, VK_PIPELINE_STAGE_2_HOST_BIT, VK_PIPELINE_STAGE_2_RESOLVE_BIT,
     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
-    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_DPB_SLOT_INFO_KHR,
+    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_PICTURE_INFO_KHR,
+    VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_DPB_SLOT_INFO_KHR,
     VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PICTURE_INFO_KHR, VK_SUCCESS,
     VK_VIDEO_CODING_CONTROL_RESET_BIT_KHR, VK_WHOLE_SIZE, VkAllocationCallbacks, VkBuffer,
     VkBufferCopy, VkBufferMemoryBarrier, VkCommandBuffer, VkCommandBufferAllocateInfo,
@@ -39,9 +42,9 @@ use super::vk_defs::{
     VkDependencyInfo, VkDescriptorSet, VkDevice, VkDeviceSize, VkEvent, VkImageMemoryBarrier,
     VkMemoryBarrier, VkPipeline, VkPipelineBindPoint, VkPipelineLayout, VkPipelineStageFlags,
     VkPipelineStageFlags2, VkResult, VkShaderStageFlags, VkVideoBeginCodingInfoKHR,
-    VkVideoCodingControlInfoKHR, VkVideoDecodeH264DpbSlotInfoKHR, VkVideoDecodeH264PictureInfoKHR,
-    VkVideoDecodeInfoKHR, VkVideoEndCodingInfoKHR, VkVideoPictureResourceInfoKHR,
-    VkVideoReferenceSlotInfoKHR,
+    VkVideoCodingControlInfoKHR, VkVideoDecodeAV1PictureInfoKHR, VkVideoDecodeH264DpbSlotInfoKHR,
+    VkVideoDecodeH264PictureInfoKHR, VkVideoDecodeInfoKHR, VkVideoEndCodingInfoKHR,
+    VkVideoPictureResourceInfoKHR, VkVideoReferenceSlotInfoKHR,
 };
 use super::xfb::Xfb;
 use super::{dynamic, report};
@@ -933,24 +936,6 @@ unsafe fn picture_of(r: &VkVideoPictureResourceInfoKHR) -> Option<Picture> {
     }
 }
 
-/// # Safety
-/// `s` is valid, with its chain and its picture resource.
-unsafe fn slot_of(s: &VkVideoReferenceSlotInfoKHR) -> Option<Slot> {
-    // SAFETY: per the contract above; a structure of the type found.
-    unsafe {
-        let ty = VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_DPB_SLOT_INFO_KHR;
-        let dpb =
-            &*find_in_chain(s.pNext as *mut c_void, ty)?.cast::<VkVideoDecodeH264DpbSlotInfoKHR>();
-        Some(Slot {
-            index: u8::try_from(s.slotIndex)
-                .ok()
-                .filter(|&i| i < video::h264::SLOT_END)?,
-            picture: picture_of(&*s.pPictureResource)?,
-            info: *dpb.pStdReferenceInfo,
-        })
-    }
-}
-
 pub(crate) unsafe extern "system" fn cmd_decode_video(
     h: VkCommandBuffer,
     info: *const VkVideoDecodeInfoKHR,
@@ -969,45 +954,93 @@ pub(crate) unsafe extern "system" fn cmd_decode_video(
 /// # Safety
 /// As `cmd_decode_video`'s; `coding`'s session and parameters this driver's.
 unsafe fn decode_video(c: &mut CommandBuffer, coding: Coding, i: &VkVideoDecodeInfoKHR) {
-    // SAFETY: per the contract above.
+    // SAFETY: per the contract above; each picture info's pointers valid,
+    // its lists holding their counts.
     unsafe {
         let session = &*handle::<VideoSession>(coding.session);
         if coding.parameters == 0 {
             return c.fail(VK_ERROR_UNKNOWN, "a decode without session parameters");
         }
         let params = &*handle::<Parameters>(coding.parameters);
-        let ty = VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PICTURE_INFO_KHR;
-        let Some(h264) = find_in_chain(i.pNext as *mut c_void, ty) else {
-            return c.fail(VK_ERROR_UNKNOWN, "a decode without its H.264 picture info");
+        let codec = session.card.codec;
+        let slot = |s: &VkVideoReferenceSlotInfoKHR| {
+            let index = u8::try_from(s.slotIndex)
+                .ok()
+                .filter(|&i| i < codec.slot_end())?;
+            Some((index, picture_of(&*s.pPictureResource)?))
         };
-        let std = &*(*h264.cast::<VkVideoDecodeH264PictureInfoKHR>()).pStdPictureInfo;
         let setup = match i.pSetupReferenceSlot.as_ref() {
-            None => Ok(None),
-            Some(s) => match (u8::try_from(s.slotIndex), picture_of(&*s.pPictureResource)) {
-                (Ok(index), Some(p)) => Ok(Some((index, p))),
-                _ => Err(()),
-            },
+            None => Some(None),
+            Some(s) => slot(s).map(Some),
         };
-        let refs: Option<Vec<Slot>> = slice(i.pReferenceSlots, i.referenceSlotCount)
-            .iter()
-            .map(|s| slot_of(s))
-            .collect();
-        let (Some(target), Ok(setup), Some(refs)) =
+        let slots = slice(i.pReferenceSlots, i.referenceSlotCount);
+        let refs: Option<Vec<(u8, Picture)>> = slots.iter().map(slot).collect();
+        let (Some(target), Some(setup), Some(refs)) =
             (picture_of(&i.dstPictureResource), setup, refs)
         else {
             return c.fail(
                 VK_ERROR_UNKNOWN,
-                "a decode naming a picture that is not nv12",
+                "a decode naming a picture that is not nv12, or a slot past the last",
             );
+        };
+        let coded = match codec {
+            Codec::H264 => {
+                let ty = VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PICTURE_INFO_KHR;
+                let Some(h264) = find_in_chain(i.pNext as *mut c_void, ty) else {
+                    return c.fail(VK_ERROR_UNKNOWN, "a decode without its H.264 picture info");
+                };
+                let ty = VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_DPB_SLOT_INFO_KHR;
+                let info = |s: &VkVideoReferenceSlotInfoKHR| {
+                    let dpb = find_in_chain(s.pNext as *mut c_void, ty)?;
+                    Some(*(*dpb.cast::<VkVideoDecodeH264DpbSlotInfoKHR>()).pStdReferenceInfo)
+                };
+                let Some(infos) = slots.iter().map(info).collect() else {
+                    return c.fail(VK_ERROR_UNKNOWN, "a reference without its H.264 info");
+                };
+                let h264 = &*h264.cast::<VkVideoDecodeH264PictureInfoKHR>();
+                Coded::H264(&*h264.pStdPictureInfo, infos)
+            }
+            Codec::Av1 => {
+                let ty = VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_PICTURE_INFO_KHR;
+                let Some(av1) = find_in_chain(i.pNext as *mut c_void, ty) else {
+                    return c.fail(VK_ERROR_UNKNOWN, "a decode without its AV1 picture info");
+                };
+                let av1 = &*av1.cast::<VkVideoDecodeAV1PictureInfoKHR>();
+                let std = &*av1.pStdPictureInfo;
+                let tile_info = &*std.pTileInfo;
+                Coded::Av1 {
+                    frame: card_av1::Frame {
+                        info: std,
+                        tile_info,
+                        tile_sbs: (
+                            slice(tile_info.pWidthInSbsMinus1, tile_info.TileCols.into()),
+                            slice(tile_info.pHeightInSbsMinus1, tile_info.TileRows.into()),
+                        ),
+                        quantization: &*std.pQuantization,
+                        segmentation: std.pSegmentation.as_ref(),
+                        loop_filter: &*std.pLoopFilter,
+                        cdef: std.pCDEF.as_ref(),
+                        restoration: std.pLoopRestoration.as_ref(),
+                        global_motion: std.pGlobalMotion.as_ref(),
+                        film_grain: std.pFilmGrain.as_ref(),
+                        tiles: (
+                            slice(av1.pTileOffsets, av1.tileCount),
+                            slice(av1.pTileSizes, av1.tileCount),
+                        ),
+                    },
+                    names: av1.referenceNameSlotIndices,
+                    extent: i.dstPictureResource.codedExtent,
+                }
+            }
         };
         let src = handle::<Buffer>(i.srcBuffer);
         let d = Decode {
-            info: std,
             bitstream: (src.va + i.srcBufferOffset, i.srcBufferRange as u32),
             target,
             setup,
             refs: &refs,
             bound: coding.bound,
+            coded,
         };
         record_video(c, MESSAGE_BYTES, |va, message| {
             decode::decode(session, params, &d, va, message)

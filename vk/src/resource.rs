@@ -26,6 +26,7 @@ use super::vk_defs::{
     VK_STRUCTURE_TYPE_BIND_IMAGE_MEMORY_SWAPCHAIN_INFO_KHR,
     VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
     VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS,
+    VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_SESSION_PARAMETERS_CREATE_INFO_KHR,
     VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_SESSION_PARAMETERS_ADD_INFO_KHR,
     VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_SESSION_PARAMETERS_CREATE_INFO_KHR, VK_SUCCESS,
     VkAllocationCallbacks, VkBindBufferMemoryInfo, VkBindImageMemoryInfo,
@@ -39,10 +40,10 @@ use super::vk_defs::{
     VkImageSubresource2, VkMemoryDedicatedRequirements, VkMemoryRequirements,
     VkMemoryRequirements2, VkQueue, VkResult, VkSparseImageMemoryRequirements,
     VkSparseImageMemoryRequirements2, VkSubresourceLayout, VkSubresourceLayout2,
-    VkVideoDecodeH264SessionParametersAddInfoKHR, VkVideoDecodeH264SessionParametersCreateInfoKHR,
-    VkVideoSessionCreateInfoKHR, VkVideoSessionKHR, VkVideoSessionMemoryRequirementsKHR,
-    VkVideoSessionParametersCreateInfoKHR, VkVideoSessionParametersKHR,
-    VkVideoSessionParametersUpdateInfoKHR,
+    VkVideoDecodeAV1SessionParametersCreateInfoKHR, VkVideoDecodeH264SessionParametersAddInfoKHR,
+    VkVideoDecodeH264SessionParametersCreateInfoKHR, VkVideoSessionCreateInfoKHR,
+    VkVideoSessionKHR, VkVideoSessionMemoryRequirementsKHR, VkVideoSessionParametersCreateInfoKHR,
+    VkVideoSessionParametersKHR, VkVideoSessionParametersUpdateInfoKHR,
 };
 
 pub(crate) struct Buffer {
@@ -744,20 +745,21 @@ pub(crate) unsafe extern "system" fn create_video_session(
     // pointer.
     unsafe {
         let i = &*info;
-        if let Err(r) = video_profile(i.pVideoProfile) {
-            return r;
-        }
+        let codec = match video_profile(i.pVideoProfile) {
+            Ok(codec) => codec,
+            Err(r) => return r,
+        };
         let reference = (i.maxDpbSlots > 0).then_some(i.referencePictureFormat);
         if !decode::takes_formats(i.pictureFormat, reference) {
             return VK_ERROR_FORMAT_NOT_SUPPORTED;
         }
-        if !decode::takes_header(&*i.pStdHeaderVersion) {
+        if !decode::takes_header(codec, &*i.pStdHeaderVersion) {
             return VK_ERROR_VIDEO_STD_VERSION_NOT_SUPPORTED_KHR;
         }
         let Some(scratch) = decode::reference_layout(i.maxCodedExtent) else {
             return VK_ERROR_OUT_OF_DEVICE_MEMORY;
         };
-        let session = VideoSession::new(i.maxCodedExtent, i.maxDpbSlots, scratch);
+        let session = VideoSession::new(codec, i.maxCodedExtent, i.maxDpbSlots, scratch);
         *out = new_handle(session);
     }
     VK_SUCCESS
@@ -855,6 +857,17 @@ pub(crate) unsafe extern "system" fn create_video_session_parameters(
             let c = &*c.cast::<VkVideoDecodeH264SessionParametersCreateInfoKHR>();
             if let Some(a) = c.pParametersAddInfo.as_ref() {
                 add_sets(&mut p, a);
+            }
+        }
+        let ty = VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_SESSION_PARAMETERS_CREATE_INFO_KHR;
+        if let Some(c) = find_in_chain(i.pNext as *mut c_void, ty) {
+            // A program may make parameters before it has read a sequence
+            // header, to have them at hand (ffmpeg does).
+            let c = &*c.cast::<VkVideoDecodeAV1SessionParametersCreateInfoKHR>();
+            if let Some(header) = c.pStdSequenceHeader.as_ref()
+                && let Some(color) = header.pColorConfig.as_ref()
+            {
+                p.set_av1(header, color);
             }
         }
         *out = new_handle(p);

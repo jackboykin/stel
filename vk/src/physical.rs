@@ -19,6 +19,7 @@ use super::state_defs::{
     IMAGE_MAX_ARRAY_LAYERS, IMAGE_MAX_DEPTH, IMAGE_MAX_HEIGHT, IMAGE_MAX_WIDTH, radv_limits,
 };
 use super::sync::SYNC_FD;
+use super::video::Codec;
 use super::view::Borders;
 use super::vk_defs::{
     Feature, VK_COMPONENT_SWIZZLE_IDENTITY, VK_DRIVER_ID_AMD_OPEN_SOURCE,
@@ -87,36 +88,39 @@ use super::vk_defs::{
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES,
     VK_STRUCTURE_TYPE_QUEUE_FAMILY_QUERY_RESULT_STATUS_PROPERTIES_KHR,
     VK_STRUCTURE_TYPE_QUEUE_FAMILY_VIDEO_PROPERTIES_KHR,
-    VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, VK_STRUCTURE_TYPE_VIDEO_DECODE_CAPABILITIES_KHR,
+    VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
+    VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_CAPABILITIES_KHR,
+    VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_PROFILE_INFO_KHR,
+    VK_STRUCTURE_TYPE_VIDEO_DECODE_CAPABILITIES_KHR,
     VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_CAPABILITIES_KHR,
     VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PROFILE_INFO_KHR,
     VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR, VK_SUBGROUP_FEATURE_BASIC_BIT, VK_SUCCESS,
-    VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR, VkBaseOutStructure, VkComponentMapping,
-    VkDrmFormatModifierProperties2EXT, VkDrmFormatModifierPropertiesEXT,
-    VkDrmFormatModifierPropertiesList2EXT, VkDrmFormatModifierPropertiesListEXT,
-    VkExtensionProperties, VkExtent3D, VkExternalBufferProperties, VkExternalFenceProperties,
-    VkExternalImageFormatProperties, VkExternalMemoryHandleTypeFlagBits,
-    VkExternalMemoryHandleTypeFlags, VkExternalMemoryProperties, VkExternalSemaphoreProperties,
-    VkFormat, VkFormatFeatureFlags, VkFormatProperties, VkFormatProperties2, VkFormatProperties3,
-    VkImageCreateFlags, VkImageDrmFormatModifierExplicitCreateInfoEXT,
-    VkImageDrmFormatModifierListCreateInfoEXT, VkImageFormatProperties, VkImageFormatProperties2,
-    VkImageTiling, VkImageType, VkImageUsageFlags, VkInstance, VkMemoryHeap, VkMemoryType,
-    VkOffset2D, VkPhysicalDevice, VkPhysicalDeviceCustomBorderColorPropertiesEXT,
-    VkPhysicalDeviceDepthStencilResolveProperties, VkPhysicalDeviceDescriptorIndexingProperties,
-    VkPhysicalDeviceDriverProperties, VkPhysicalDeviceDrmPropertiesEXT,
-    VkPhysicalDeviceExternalBufferInfo, VkPhysicalDeviceExternalFenceInfo,
-    VkPhysicalDeviceExternalImageFormatInfo, VkPhysicalDeviceExternalSemaphoreInfo,
-    VkPhysicalDeviceFeatures, VkPhysicalDeviceFeatures2, VkPhysicalDeviceFloatControlsProperties,
-    VkPhysicalDeviceGroupProperties, VkPhysicalDeviceIDProperties,
-    VkPhysicalDeviceImageDrmFormatModifierInfoEXT, VkPhysicalDeviceImageFormatInfo2,
-    VkPhysicalDeviceInlineUniformBlockProperties, VkPhysicalDeviceLimits,
-    VkPhysicalDeviceLineRasterizationProperties, VkPhysicalDeviceMaintenance3Properties,
-    VkPhysicalDeviceMaintenance4Properties, VkPhysicalDeviceMaintenance5Properties,
-    VkPhysicalDeviceMemoryProperties, VkPhysicalDeviceMemoryProperties2,
-    VkPhysicalDeviceMultiviewProperties, VkPhysicalDevicePointClippingProperties,
-    VkPhysicalDeviceProperties, VkPhysicalDeviceProperties2,
-    VkPhysicalDeviceProtectedMemoryProperties, VkPhysicalDeviceRobustness2PropertiesKHR,
-    VkPhysicalDeviceSamplerFilterMinmaxProperties,
+    VK_VIDEO_CODEC_OPERATION_DECODE_AV1_BIT_KHR, VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR,
+    VkBaseOutStructure, VkComponentMapping, VkDrmFormatModifierProperties2EXT,
+    VkDrmFormatModifierPropertiesEXT, VkDrmFormatModifierPropertiesList2EXT,
+    VkDrmFormatModifierPropertiesListEXT, VkExtensionProperties, VkExtent3D,
+    VkExternalBufferProperties, VkExternalFenceProperties, VkExternalImageFormatProperties,
+    VkExternalMemoryHandleTypeFlagBits, VkExternalMemoryHandleTypeFlags,
+    VkExternalMemoryProperties, VkExternalSemaphoreProperties, VkFormat, VkFormatFeatureFlags,
+    VkFormatProperties, VkFormatProperties2, VkFormatProperties3, VkImageCreateFlags,
+    VkImageDrmFormatModifierExplicitCreateInfoEXT, VkImageDrmFormatModifierListCreateInfoEXT,
+    VkImageFormatProperties, VkImageFormatProperties2, VkImageTiling, VkImageType,
+    VkImageUsageFlags, VkInstance, VkMemoryHeap, VkMemoryType, VkOffset2D, VkPhysicalDevice,
+    VkPhysicalDeviceCustomBorderColorPropertiesEXT, VkPhysicalDeviceDepthStencilResolveProperties,
+    VkPhysicalDeviceDescriptorIndexingProperties, VkPhysicalDeviceDriverProperties,
+    VkPhysicalDeviceDrmPropertiesEXT, VkPhysicalDeviceExternalBufferInfo,
+    VkPhysicalDeviceExternalFenceInfo, VkPhysicalDeviceExternalImageFormatInfo,
+    VkPhysicalDeviceExternalSemaphoreInfo, VkPhysicalDeviceFeatures, VkPhysicalDeviceFeatures2,
+    VkPhysicalDeviceFloatControlsProperties, VkPhysicalDeviceGroupProperties,
+    VkPhysicalDeviceIDProperties, VkPhysicalDeviceImageDrmFormatModifierInfoEXT,
+    VkPhysicalDeviceImageFormatInfo2, VkPhysicalDeviceInlineUniformBlockProperties,
+    VkPhysicalDeviceLimits, VkPhysicalDeviceLineRasterizationProperties,
+    VkPhysicalDeviceMaintenance3Properties, VkPhysicalDeviceMaintenance4Properties,
+    VkPhysicalDeviceMaintenance5Properties, VkPhysicalDeviceMemoryProperties,
+    VkPhysicalDeviceMemoryProperties2, VkPhysicalDeviceMultiviewProperties,
+    VkPhysicalDevicePointClippingProperties, VkPhysicalDeviceProperties,
+    VkPhysicalDeviceProperties2, VkPhysicalDeviceProtectedMemoryProperties,
+    VkPhysicalDeviceRobustness2PropertiesKHR, VkPhysicalDeviceSamplerFilterMinmaxProperties,
     VkPhysicalDeviceShaderIntegerDotProductProperties, VkPhysicalDeviceSparseImageFormatInfo2,
     VkPhysicalDeviceSubgroupProperties, VkPhysicalDeviceSubgroupSizeControlProperties,
     VkPhysicalDeviceTexelBufferAlignmentProperties, VkPhysicalDeviceTimelineSemaphoreProperties,
@@ -128,7 +132,8 @@ use super::vk_defs::{
     VkQueueFamilyQueryResultStatusPropertiesKHR, VkQueueFamilyVideoPropertiesKHR, VkResult,
     VkSampleCountFlagBits, VkSemaphoreTypeCreateInfo, VkSparseImageFormatProperties,
     VkSparseImageFormatProperties2, VkStructureType, VkVideoCapabilitiesKHR,
-    VkVideoCodecOperationFlagsKHR, VkVideoDecodeCapabilitiesKHR, VkVideoDecodeH264CapabilitiesKHR,
+    VkVideoCodecOperationFlagsKHR, VkVideoDecodeAV1CapabilitiesKHR, VkVideoDecodeAV1ProfileInfoKHR,
+    VkVideoDecodeCapabilitiesKHR, VkVideoDecodeH264CapabilitiesKHR,
     VkVideoDecodeH264ProfileInfoKHR, VkVideoFormatPropertiesKHR, VkVideoProfileInfoKHR,
     VkVideoProfileListInfoKHR,
 };
@@ -658,7 +663,7 @@ fn queue_families() -> (
     let graphics = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT;
     let video = (
         family(VK_QUEUE_VIDEO_DECODE_BIT_KHR, 0),
-        VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR,
+        VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR | VK_VIDEO_CODEC_OPERATION_DECODE_AV1_BIT_KHR,
     );
     let shown = advert::shown(advert::VIDEO);
     ([(family(graphics, 64), 0), video], 1 + shown as usize)
@@ -1204,15 +1209,15 @@ pub(crate) unsafe extern "system" fn get_image_format_properties2(
 
 /// # Safety
 /// `p` is a valid profile, with its chain.
-pub(crate) unsafe fn video_profile(p: *const VkVideoProfileInfoKHR) -> Result<(), VkResult> {
+pub(crate) unsafe fn video_profile(p: *const VkVideoProfileInfoKHR) -> Result<Codec, VkResult> {
     // SAFETY: per the contract above; a structure of the type found.
     unsafe {
+        let next = (*p).pNext as *mut c_void;
         let ty = VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PROFILE_INFO_KHR;
-        let h264 = find_in_chain((*p).pNext as *mut c_void, ty);
-        decode::profile(
-            &*p,
-            h264.map(|h| &*h.cast::<VkVideoDecodeH264ProfileInfoKHR>()),
-        )
+        let h264 = find_in_chain(next, ty).map(|h| &*h.cast::<VkVideoDecodeH264ProfileInfoKHR>());
+        let ty = VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_PROFILE_INFO_KHR;
+        let av1 = find_in_chain(next, ty).map(|a| &*a.cast::<VkVideoDecodeAV1ProfileInfoKHR>());
+        decode::profile(&*p, h264, av1)
     }
 }
 
@@ -1228,7 +1233,7 @@ pub(crate) unsafe fn listed_profiles(next: *const c_void) -> Result<(), VkResult
         };
         let list = &*list.cast::<VkVideoProfileListInfoKHR>();
         let profiles = slice(list.pProfiles, list.profileCount);
-        profiles.iter().try_for_each(|p| video_profile(p))
+        profiles.iter().try_for_each(|p| video_profile(p).map(drop))
     }
 }
 
@@ -1239,19 +1244,19 @@ pub(crate) unsafe extern "system" fn get_video_capabilities(
 ) -> VkResult {
     // SAFETY: a valid profile and out pointer, with their chains.
     unsafe {
-        if let Err(r) = video_profile(profile) {
-            return r;
-        }
+        let codec = match video_profile(profile) {
+            Ok(codec) => codec,
+            Err(r) => return r,
+        };
         let c = &mut *out;
         c.flags = decode::CAPABILITIES;
         c.minBitstreamBufferOffsetAlignment = decode::BITSTREAM_OFFSET_ALIGN;
         c.minBitstreamBufferSizeAlignment = decode::BITSTREAM_SIZE_ALIGN;
         c.pictureAccessGranularity = decode::GRANULARITY;
-        c.minCodedExtent = decode::MIN_EXTENT;
-        c.maxCodedExtent = decode::MAX_EXTENT;
-        c.maxDpbSlots = decode::MAX_DPB_SLOTS;
-        c.maxActiveReferencePictures = decode::MAX_ACTIVE_REFERENCES;
-        c.stdHeaderVersion = decode::std_header();
+        (c.minCodedExtent, c.maxCodedExtent) = decode::extents(codec);
+        c.maxDpbSlots = codec.slots();
+        c.maxActiveReferencePictures = decode::max_active_references(codec);
+        c.stdHeaderVersion = decode::std_header(codec);
         let ty = VK_STRUCTURE_TYPE_VIDEO_DECODE_CAPABILITIES_KHR;
         if let Some(d) = find_in_chain(c.pNext, ty) {
             (*d.cast::<VkVideoDecodeCapabilitiesKHR>()).flags = decode::DECODE_CAPABILITIES;
@@ -1261,6 +1266,10 @@ pub(crate) unsafe extern "system" fn get_video_capabilities(
             let h = &mut *h.cast::<VkVideoDecodeH264CapabilitiesKHR>();
             h.maxLevelIdc = decode::MAX_LEVEL;
             h.fieldOffsetGranularity = VkOffset2D { x: 0, y: 0 };
+        }
+        let ty = VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_CAPABILITIES_KHR;
+        if let Some(a) = find_in_chain(c.pNext, ty) {
+            (*a.cast::<VkVideoDecodeAV1CapabilitiesKHR>()).maxLevel = decode::MAX_AV1_LEVEL;
         }
     }
     VK_SUCCESS
