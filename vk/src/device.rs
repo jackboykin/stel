@@ -17,7 +17,7 @@ use super::instance::find_in_chain;
 use super::internal::COPIES;
 use super::memory::{Chunk, Heap, PAGE, write_words};
 use super::physical::{GRAPHICS_FAMILY, PhysicalDevice, SHARE_HANDLES, VIDEO_FAMILY};
-use super::shader::{ComputePipeline, GraphicsPipeline, upload_code};
+use super::shader::{ComputePipeline, GraphicsPipeline, refusing, upload_code};
 use super::sync::{self, Fence, Lies, Look, Point, Semaphore, Turn};
 use super::view::Borders;
 use super::vk_defs::{
@@ -327,7 +327,7 @@ impl Device {
         if let Some(t) = cache.get(&key) {
             return Ok((t.va, t.num_vgprs));
         }
-        let tail = compile_pixel_tail(&key).map_err(|e| {
+        let tail = refusing(|| compile_pixel_tail(&key)).map_err(|e| {
             eprintln!("[stel-vk] compiler (pixel tail): {e}");
             ErrorKind::Unsupported.at("compiling pixel export tail", 0u8, 0u8)
         })?;

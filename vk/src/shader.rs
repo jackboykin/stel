@@ -1,8 +1,9 @@
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use stel_compiler::{
-    ComputeShader, MAX_COMPUTE_USER_SGPRS, PipelineLayoutDesc, PixelShader, PushLoc, Spec,
-    SpecEntry, VertexShader, compile_compute, compile_pixel, compile_vertex,
+    CompileError, ComputeShader, MAX_COMPUTE_USER_SGPRS, PipelineLayoutDesc, PixelShader, PushLoc,
+    Spec, SpecEntry, VertexShader, compile_compute, compile_pixel, compile_vertex,
 };
 use stel_core::discovery_defs::GC_HWID;
 use stel_core::error::{Error, ErrorKind};
@@ -80,10 +81,19 @@ pub(crate) fn compile(
     }
     let desc = layout.to_compiler_desc();
     dump_shader("compute", spirv, entry, spec, &desc);
-    compile_compute(spirv, entry, spec, &desc).map_err(|e| {
+    refusing(|| compile_compute(spirv, entry, spec, &desc)).map_err(|e| {
         eprintln!("[stel-vk] compiler: {e}");
         ErrorKind::Unsupported.at("compiling compute shader", 0u8, 0u8)
     })
+}
+
+/// The compiler, its panics refused as its errors are. It is pure, so a
+/// panic leaves nothing behind but the shader it did not make.
+pub(crate) fn refusing<T>(
+    compile: impl FnOnce() -> Result<T, CompileError>,
+) -> Result<T, CompileError> {
+    let panicked = |_| Err(CompileError::new("the compiler panicked"));
+    catch_unwind(AssertUnwindSafe(compile)).unwrap_or_else(panicked)
 }
 
 fn dump_shader(stage: &str, spirv: &[u32], entry: &str, spec: &Spec, layout: &PipelineLayoutDesc) {
@@ -424,7 +434,9 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
                 &spec,
                 &layout_desc,
             );
-            let vs = match compile_vertex(stage_spirv(vs_stage), vs_entry, &spec, &layout_desc) {
+            let vs = match refusing(|| {
+                compile_vertex(stage_spirv(vs_stage), vs_entry, &spec, &layout_desc)
+            }) {
                 Ok(s) => s,
                 Err(e) => {
                     eprintln!("[stel-vk] compiler (vertex): {e}");
@@ -442,7 +454,8 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
                         data,
                     };
                     dump_shader("pixel", stage_spirv(s), ps_entry, &spec, &layout_desc);
-                    match compile_pixel(stage_spirv(s), ps_entry, &spec, &layout_desc) {
+                    match refusing(|| compile_pixel(stage_spirv(s), ps_entry, &spec, &layout_desc))
+                    {
                         Ok(s) => s,
                         Err(e) => {
                             eprintln!("[stel-vk] compiler (pixel): {e}");
