@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 use core::ptr::null;
 
-use stel_codec::av1::{CodedFrameHeader, FilmGrainParams, SequenceHeader};
+use stel_codec::av1::{CodedFrameHeader, ColorConfig, FilmGrainParams, SequenceHeader};
 use stel_vk_defs::{
     StdVideoAV1CDEF, StdVideoAV1ColorConfig, StdVideoAV1ColorConfigFlags, StdVideoAV1FilmGrain,
     StdVideoAV1FilmGrainFlags, StdVideoAV1GlobalMotion, StdVideoAV1LoopFilter,
@@ -339,4 +339,117 @@ fn film_grain(g: Option<&FilmGrainParams>) -> StdVideoAV1FilmGrain {
     (out.cb_mult, out.cb_luma_mult, out.cb_offset) = (g.cb_mult, g.cb_luma_mult, g.cb_offset);
     (out.cr_mult, out.cr_luma_mult, out.cr_offset) = (g.cr_mult, g.cr_luma_mult, g.cr_offset);
     out
+}
+
+pub fn color_config(c: &StdVideoAV1ColorConfig) -> ColorConfig {
+    ColorConfig {
+        bit_depth: c.BitDepth,
+        mono_chrome: c.flags.mono_chrome(),
+        color_description_present_flag: c.flags.color_description_present_flag(),
+        color_primaries: c.color_primaries as u8,
+        transfer_characteristics: c.transfer_characteristics as u8,
+        matrix_coefficients: c.matrix_coefficients as u8,
+        color_range: c.flags.color_range(),
+        subsampling_x: c.subsampling_x != 0,
+        subsampling_y: c.subsampling_y != 0,
+        chroma_sample_position: c.chroma_sample_position as u8,
+        separate_uv_delta_q: c.flags.separate_uv_delta_q(),
+    }
+}
+
+pub fn film_grain_params(g: &StdVideoAV1FilmGrain) -> FilmGrainParams {
+    let points = |values: &[u8], scaling: &[u8], n: u8| {
+        let n = usize::from(n).min(values.len());
+        (values[..n].to_vec(), scaling[..n].to_vec())
+    };
+    let (point_y_value, point_y_scaling) =
+        points(&g.point_y_value, &g.point_y_scaling, g.num_y_points);
+    let (point_cb_value, point_cb_scaling) =
+        points(&g.point_cb_value, &g.point_cb_scaling, g.num_cb_points);
+    let (point_cr_value, point_cr_scaling) =
+        points(&g.point_cr_value, &g.point_cr_scaling, g.num_cr_points);
+    // Which coefficients a lag of `ar_coeff_lag` reads, and of which planes
+    // (5.9.30).
+    let lag = usize::from(g.ar_coeff_lag);
+    let luma = 2 * lag * (lag + 1);
+    let chroma = luma + usize::from(g.num_y_points > 0);
+    let from_luma = g.flags.chroma_scaling_from_luma();
+    let coeffs = |c: &[i8], read: bool, n: usize| -> Vec<u8> {
+        let n = if read { n.min(c.len()) } else { 0 };
+        c[..n].iter().map(|&c| c as u8).collect()
+    };
+    let ar_coeffs_y_plus_128 = coeffs(&g.ar_coeffs_y_plus_128, g.num_y_points > 0, luma);
+    let ar_coeffs_cb_plus_128 = coeffs(
+        &g.ar_coeffs_cb_plus_128,
+        from_luma || g.num_cb_points > 0,
+        chroma,
+    );
+    let ar_coeffs_cr_plus_128 = coeffs(
+        &g.ar_coeffs_cr_plus_128,
+        from_luma || g.num_cr_points > 0,
+        chroma,
+    );
+    FilmGrainParams {
+        grain_seed: g.grain_seed,
+        point_y_value,
+        point_y_scaling,
+        chroma_scaling_from_luma: from_luma,
+        point_cb_value,
+        point_cb_scaling,
+        point_cr_value,
+        point_cr_scaling,
+        grain_scaling_minus_8: g.grain_scaling_minus_8,
+        ar_coeff_lag: g.ar_coeff_lag,
+        ar_coeffs_y_plus_128,
+        ar_coeffs_cb_plus_128,
+        ar_coeffs_cr_plus_128,
+        ar_coeff_shift_minus_6: g.ar_coeff_shift_minus_6,
+        grain_scale_shift: g.grain_scale_shift,
+        cb_mult: g.cb_mult,
+        cb_luma_mult: g.cb_luma_mult,
+        cb_offset: g.cb_offset,
+        cr_mult: g.cr_mult,
+        cr_luma_mult: g.cr_luma_mult,
+        cr_offset: g.cr_offset,
+        overlap_flag: g.flags.overlap_flag(),
+        clip_to_restricted_range: g.flags.clip_to_restricted_range(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec;
+
+    use super::*;
+
+    #[test]
+    fn grain_goes_through_vulkan_unchanged() {
+        let lag2 = |n: usize| (0..n as u8).map(|i| i * 7 + 1).collect::<Vec<u8>>();
+        let grain = FilmGrainParams {
+            grain_seed: 0x1234,
+            point_y_value: vec![0, 64, 255],
+            point_y_scaling: vec![20, 40, 60],
+            chroma_scaling_from_luma: false,
+            point_cb_value: vec![10],
+            point_cb_scaling: vec![30],
+            point_cr_value: vec![],
+            point_cr_scaling: vec![],
+            grain_scaling_minus_8: 3,
+            ar_coeff_lag: 2,
+            ar_coeffs_y_plus_128: lag2(12),
+            ar_coeffs_cb_plus_128: lag2(13),
+            ar_coeffs_cr_plus_128: vec![],
+            ar_coeff_shift_minus_6: 1,
+            grain_scale_shift: 2,
+            cb_mult: 128,
+            cb_luma_mult: 192,
+            cb_offset: 256,
+            cr_mult: 0,
+            cr_luma_mult: 0,
+            cr_offset: 0,
+            overlap_flag: true,
+            clip_to_restricted_range: false,
+        };
+        assert_eq!(film_grain_params(&film_grain(Some(&grain))), grain);
+    }
 }
