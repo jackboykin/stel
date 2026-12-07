@@ -2,6 +2,7 @@ use std::alloc::Layout;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::string::String;
 use std::vec::Vec;
 use std::{fmt, format};
 
@@ -152,6 +153,7 @@ struct OracleState {
     rlc_autoload_triggered: bool,
     rlc_autoloaded: bool,
     gc_touched_before_autoload: bool,
+    errors: Vec<String>,
     sh_mem_bases_by_vmid: [Option<u32>; 16],
     rlc_sched_before_mes_enable: bool,
     smu_dpm_mask: u64,
@@ -326,6 +328,7 @@ impl Default for OracleState {
             rlc_autoload_triggered: false,
             rlc_autoloaded: false,
             gc_touched_before_autoload: false,
+            errors: Vec::new(),
             sh_mem_bases_by_vmid: [None; 16],
             rlc_sched_before_mes_enable: false,
             smu_dpm_mask: 0,
@@ -805,6 +808,10 @@ impl MockPlatform {
             .borrow()
             .regs
             .contains_key(&reg_addr!(BASE_MMHUB, mh::MMVM_CONTEXT0_CNTL))
+    }
+
+    pub fn errors(&self) -> Vec<String> {
+        self.state.borrow().errors.clone()
     }
 
     pub fn gc_touched_before_autoload(&self) -> bool {
@@ -1543,5 +1550,9 @@ impl Platform for MockPlatform {
         Ok(blob.len())
     }
 
-    fn log(&self, _level: LogLevel, _args: fmt::Arguments<'_>) {}
+    fn log(&self, level: LogLevel, args: fmt::Arguments<'_>) {
+        if level == LogLevel::Error {
+            self.state.borrow_mut().errors.push(format!("{args}"));
+        }
+    }
 }

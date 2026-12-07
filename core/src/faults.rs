@@ -41,6 +41,7 @@ fn bring_up_and_shutdown_end_at_each_failure() {
         let up = clean.choices_made();
         dev.shutdown().expect("shutdown");
         assert_eq!(clean.dma_live(), 0);
+        assert_eq!(clean.errors(), [""; 0], "a clean bring-up logged errors");
         clean.assert_as_at_power_on();
 
         for (n, choice) in (0..).zip(&clean.choices()) {
@@ -53,6 +54,18 @@ fn bring_up_and_shutdown_end_at_each_failure() {
                 let came_up = Device::bring_up(mock.clone()).map(|dev| _ = dev.shutdown());
                 let what = format!("with {:?} gone way {way} (choice {n})", choice.what);
                 assert_eq!(mock.went_otherwise(), Some(*choice), "never reached {what}");
+                let said = mock.errors();
+                let failed = said
+                    .iter()
+                    .filter(|l| l.starts_with("bring-up failed"))
+                    .count();
+                match came_up {
+                    Err(e) => assert!(
+                        failed == 1 && said.contains(&format!("bring-up failed: {e}")),
+                        "bring-up failed {what}, and logged {said:?}"
+                    ),
+                    Ok(()) => assert_eq!(failed, 0, "bring-up came up {what}, and logged {said:?}"),
+                }
                 let tolerated = TOLERATED.iter().position(|&(what, _)| what == choice.what);
                 if let (Ok(()), Some(listed)) = (came_up, tolerated) {
                     went_on[listed] = true;
