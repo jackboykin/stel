@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 
 use stel_core::error::{Error, ErrorKind};
 use stel_core::iface::{Blocks, Engine, IndirectBuffer, Interface, Local, MemType, Memory, Queue};
+use stel_core::mem::BLOCK_SIZE;
 use stel_core::props::DeviceProps;
+use stel_core::vm::VA_WINDOW_BYTES;
 
 use crate::vfio::VfioPlatform;
 
@@ -26,9 +28,26 @@ struct Opened {
     /// Taken only when dropped, to be closed.
     card: Option<Local<VfioPlatform>>,
     props: DeviceProps,
+    host_bytes: u64,
     checked: Instant,
     started: Instant,
     log_periodic: bool,
+}
+
+fn host_memory_budget() -> u64 {
+    let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") else {
+        return 0;
+    };
+    let Some(kb) = meminfo.lines().find_map(|line| {
+        line.strip_prefix("MemTotal:")?
+            .split_whitespace()
+            .next()?
+            .parse::<u64>()
+            .ok()
+    }) else {
+        return 0;
+    };
+    (kb.saturating_mul(1024) / 2).min(VA_WINDOW_BYTES) & !(BLOCK_SIZE - 1)
 }
 
 // SAFETY: the platform's raw views are of the card's bars and dma memory,
@@ -119,6 +138,9 @@ impl Interface for Opened {
     fn free_vram(&self) -> u64 {
         self.card.as_ref().map_or(0, Local::free_vram)
     }
+    fn host_memory(&self) -> u64 {
+        self.host_bytes
+    }
     fn alloc(&mut self, bytes: u64, blocks: Blocks, mtype: MemType) -> Result<Memory, Error> {
         self.card()?.alloc(bytes, blocks, mtype)
     }
@@ -194,6 +216,7 @@ pub fn stel_open_card() -> Result<stel_vk::Card, Error> {
     let card = Local::open(platform)?;
     let mut opened = Opened {
         props: *card.props(),
+        host_bytes: host_memory_budget(),
         card: Some(card),
         checked: Instant::now(),
         started: Instant::now(),

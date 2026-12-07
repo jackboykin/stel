@@ -137,7 +137,7 @@ fn placement(
     }
     Ok(Placement {
         handle,
-        pad: 0,
+        flags: 0,
         va: card::mapping_va(c, o, key)?,
         bytes: u64::from(count) * BLOCK_SIZE,
         map_offset,

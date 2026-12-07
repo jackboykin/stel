@@ -1,12 +1,12 @@
 use super::device::{Device, Work};
 use super::error::{Error, ErrorKind};
-use super::mem::{BLOCK_SIZE, VramBlock};
-use super::platform::{LogLevel, Platform};
+use super::mem::{BLOCK_SIZE, PAGES_PER_BLOCK, VramBlock};
+use super::platform::{DmaBuf, LogLevel, Platform};
 pub use super::pm4::IndirectBuffer;
 use super::pm4::{GFX_RING_BYTES, OFF_FENCE, Ring};
 use super::props::DeviceProps;
-use super::vm::AddressSpace;
 pub use super::vm::MemType;
+use super::vm::{AddressSpace, BusRun, PagePerms};
 
 const RING_FULL_WAIT_NS: u64 = 5_000_000_000;
 
@@ -16,6 +16,7 @@ pub struct Memory {
     pub bytes: u64,
     pub cpu: *mut u8,
     pub handle: u64,
+    pub kind: MemoryKind,
 }
 
 // SAFETY: `cpu` views device memory that lives until `free`.
@@ -23,8 +24,10 @@ unsafe impl Send for Memory {}
 
 impl Memory {
     fn holds(&self, at: usize, bytes: usize) -> bool {
-        at.checked_add(bytes)
-            .is_some_and(|end| end as u64 <= self.bytes)
+        !self.cpu.is_null()
+            && at
+                .checked_add(bytes)
+                .is_some_and(|end| end as u64 <= self.bytes)
     }
 
     /// Whether the bytes lay within the memory, and so were written.
@@ -103,6 +106,13 @@ pub enum Blocks {
     /// aperture must be. Only the Vulkan driver knows which memory another
     /// process may scan out, so it asks for this on all it may share.
     Adjacent,
+    Host,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryKind {
+    Vram,
+    Host,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -114,6 +124,9 @@ pub struct DrmNodes {
 pub trait Interface {
     fn props(&self) -> &DeviceProps;
     fn free_vram(&self) -> u64;
+    fn host_memory(&self) -> u64 {
+        0
+    }
 
     /// Whole blocks, placed as `blocks` says, which the gpu reaches through
     /// its l2 or around it as `mtype` says. Through it (`MemType::Nc`) is
@@ -133,10 +146,10 @@ pub trait Interface {
     fn accept(&mut self, name: u64) -> Result<Memory, Error> {
         Err(ErrorKind::Unsupported.at("accept memory", name, 0u8))
     }
-    /// Whether `accept` would map what `name` shares. The name stays the
-    /// caller's.
-    fn accepts(&mut self, _name: u64) -> bool {
-        false
+    /// The kind of memory `name` shares, if `accept` would map it. The name
+    /// stays the caller's.
+    fn accepts(&mut self, _name: u64) -> Option<MemoryKind> {
+        None
     }
     /// A new sync file (under Linux, a sync_file fd), which the caller owns,
     /// that signals once `queue` reaches `seq`, a number `submit` returned.
@@ -303,6 +316,37 @@ impl<P: Platform> Interface for Local<P> {
 
     fn alloc(&mut self, bytes: u64, placed: Blocks, mtype: MemType) -> Result<Memory, Error> {
         let blocks = bytes.div_ceil(BLOCK_SIZE).max(1);
+        if placed == Blocks::Host {
+            let alloc_bytes = blocks
+                .checked_mul(BLOCK_SIZE)
+                .and_then(|b| usize::try_from(b).ok())
+                .ok_or(ErrorKind::OutOfMemory.at("host allocation bytes", bytes, 0u8))?;
+            let pages = u32::try_from(blocks.saturating_mul(PAGES_PER_BLOCK as u64))
+                .map_err(|_| ErrorKind::OutOfMemory.at("host allocation pages", blocks, 0u8))?;
+            let dma = self
+                .dev
+                .platform_mut()
+                .dma_alloc(alloc_bytes, BLOCK_SIZE as usize)?;
+            let runs = [BusRun::new(dma.device_addr, pages)];
+            match self
+                .dev
+                .map_bus(&mut self.space, &runs, PagePerms::Rwx, mtype)
+            {
+                Ok(va) => {
+                    return Ok(Memory {
+                        va,
+                        bytes: dma.size as u64,
+                        cpu: dma.cpu_ptr,
+                        handle: dma.device_addr,
+                        kind: MemoryKind::Host,
+                    });
+                }
+                Err(e) => {
+                    self.dev.platform_mut().dma_free(dma);
+                    return Err(e);
+                }
+            }
+        }
         let va = self.dev.alloc_and_map(
             &mut self.space,
             blocks as u32,
@@ -315,6 +359,7 @@ impl<P: Platform> Interface for Local<P> {
                 bytes: blocks * BLOCK_SIZE,
                 cpu,
                 handle: va,
+                kind: MemoryKind::Vram,
             }),
             Err(e) => {
                 if let Err(u) = self.dev.unmap_and_free(&mut self.space, va, blocks as u32) {
@@ -329,9 +374,25 @@ impl<P: Platform> Interface for Local<P> {
     }
 
     fn free(&mut self, mem: Memory) -> Result<(), Error> {
-        let blocks = (mem.bytes / BLOCK_SIZE) as u32;
-        self.dev.platform().vram_unview(mem.cpu, blocks as usize);
-        self.dev.unmap_and_free(&mut self.space, mem.va, blocks)
+        match mem.kind {
+            MemoryKind::Host => {
+                let slots = mem.bytes.div_ceil(BLOCK_SIZE).max(1) as u32;
+                let res = self.dev.unmap(&mut self.space, mem.va, slots);
+                if res.is_ok() {
+                    self.dev.platform_mut().dma_free(DmaBuf {
+                        cpu_ptr: mem.cpu,
+                        device_addr: mem.handle,
+                        size: mem.bytes as usize,
+                    });
+                }
+                res
+            }
+            MemoryKind::Vram => {
+                let blocks = (mem.bytes / BLOCK_SIZE) as u32;
+                self.dev.platform().vram_unview(mem.cpu, blocks as usize);
+                self.dev.unmap_and_free(&mut self.space, mem.va, blocks)
+            }
+        }
     }
 
     fn create_queue(&mut self, engine: Engine) -> Result<Queue, Error> {

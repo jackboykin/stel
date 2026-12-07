@@ -1,7 +1,7 @@
 use super::error::{Error, ErrorKind};
 use super::iface::Engine;
 
-pub const ABI_MAJOR: i32 = 2;
+pub const ABI_MAJOR: i32 = 3;
 pub const ABI_MINOR: i32 = 0;
 
 pub const INFO: u32 = 0;
@@ -124,7 +124,7 @@ impl Placement {
     fn unfilled_out(&self) -> [(&'static str, u64); 5] {
         [
             ("placement handle", self.handle as u64),
-            ("placement pad", self.pad as u64),
+            ("placement flags", self.flags as u64),
             ("placement va", self.va),
             ("placement bytes", self.bytes),
             ("placement map offset", self.map_offset),
@@ -132,9 +132,9 @@ impl Placement {
     }
 }
 
-/// The card's properties and free vram. `props` is the caller's buffer of
-/// `props_bytes` bytes for a `DeviceProps` (may be 0 when `props == 0` to query
-/// only `free_vram` and `props_bytes`).
+/// The card's properties, free vram and host memory budget. `props` is the
+/// caller's buffer of `props_bytes` bytes for a `DeviceProps` (may be 0 when
+/// `props == 0` to query only `free_vram`, `host_bytes` and `props_bytes`).
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct Info {
@@ -142,6 +142,7 @@ pub struct Info {
     pub pad: u32,
     pub props: u64,
     pub free_vram: u64,
+    pub host_bytes: u64,
     pub err: WireError,
 }
 
@@ -150,6 +151,7 @@ impl Record for Info {
         [
             ("info pad", self.pad as u64),
             ("info free vram", self.free_vram),
+            ("info host bytes", self.host_bytes),
             ("info error", self.err.any()),
         ]
         .into_iter()
@@ -159,14 +161,21 @@ impl Record for Info {
 pub const ALLOC_CONTIGUOUS: u32 = 1;
 /// The gpu reaches the memory around its l2 (`Interface::alloc`).
 pub const ALLOC_UNCACHED: u32 = 2;
+/// The memory is the host's, reached by bus address (`Blocks::Host`).
+pub const ALLOC_HOST: u32 = 4;
 
-/// Where an allocation is: its handle, gpu address, size and the offset at
+/// `Placement::flags`: host memory, not vram.
+pub const MEMORY_HOST: u32 = 1;
+/// `Placement::flags`: neither the gpu nor the cpu may write it.
+pub const MEMORY_READ_ONLY: u32 = 2;
+
+/// Where an allocation is: its handle, flags, gpu address, size and the offset at
 /// which mapping the device file shows it to the cpu.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct Placement {
     pub handle: u32,
-    pub pad: u32,
+    pub flags: u32,
     pub va: u64,
     pub bytes: u64,
     pub map_offset: u64,
@@ -356,7 +365,7 @@ impl Record for SyncFile {
 
 const _: () = {
     assert!(size_of::<WireError>() == 96);
-    assert!(size_of::<Info>() == 120);
+    assert!(size_of::<Info>() == 128);
     assert!(size_of::<Placement>() == 32);
     assert!(size_of::<Alloc>() == 144);
     assert!(size_of::<Memory>() == 128);

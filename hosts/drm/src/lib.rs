@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 
 use stel_core::error::{Error, ErrorKind};
 use stel_core::iface::{
-    Blocks, DrmNodes, Engine, IndirectBuffer, Interface, MAX_QUEUES, MemType, Memory, Queue, Sleep,
+    Blocks, DrmNodes, Engine, IndirectBuffer, Interface, MAX_QUEUES, MemType, Memory, MemoryKind,
+    Queue, Sleep,
 };
 use stel_core::mem::PAGE_SIZE;
 use stel_core::props::DeviceProps;
@@ -79,6 +80,7 @@ pub fn probe_version(fd: RawFd) -> Result<(String, i32, i32), i32> {
 pub struct DrmCard {
     file: File,
     props: DeviceProps,
+    host_bytes: u64,
     fence_maps: [Option<*mut c_void>; MAX_QUEUES],
     /// How many live `Memory` values name each gem handle. Drm gives an
     /// open one handle per object, so memory of its own that it accepts
@@ -147,6 +149,7 @@ impl DrmCard {
         Ok(Self {
             file,
             props,
+            host_bytes: info.host_bytes,
             fence_maps: [None; MAX_QUEUES],
             held: HashMap::new(),
         })
@@ -183,22 +186,18 @@ impl DrmCard {
         Ok(Sleeper { file })
     }
 
-    fn mmap_bo(&self, bytes: u64, map_offset: u64) -> Result<*mut u8, Error> {
+    fn mmap_bo(&self, bytes: u64, map_offset: u64, writable: bool) -> Result<*mut u8, Error> {
         let len = usize::try_from(bytes)
             .map_err(|_| ErrorKind::OutOfMemory.at("mmap length", bytes, 0u8))?;
         let off = i64::try_from(map_offset)
             .map_err(|_| ErrorKind::InvalidArgument.at("mmap offset", map_offset, 0u8))?;
-        // SAFETY: mapping a valid DRM GEM mmap offset on our open fd.
-        let ptr = unsafe {
-            mmap(
-                null_mut(),
-                len,
-                PROT_READ | PROT_WRITE,
-                MAP_SHARED,
-                self.raw_fd(),
-                off,
-            )
+        let prot = if writable {
+            PROT_READ | PROT_WRITE
+        } else {
+            PROT_READ
         };
+        // SAFETY: mapping a valid DRM GEM mmap offset on our open fd.
+        let ptr = unsafe { mmap(null_mut(), len, prot, MAP_SHARED, self.raw_fd(), off) };
         if ptr == MAP_FAILED {
             return Err(os_err("mmap bo", &io::Error::last_os_error()));
         }
@@ -221,13 +220,21 @@ impl DrmCard {
         self.gem_close(handle)
     }
 
-    fn view(&mut self, handle: u32, va: u64, bytes: u64, map_offset: u64) -> Result<Memory, Error> {
-        match self.mmap_bo(bytes, map_offset) {
+    fn view(
+        &mut self,
+        handle: u32,
+        va: u64,
+        bytes: u64,
+        map_offset: u64,
+        flags: u32,
+    ) -> Result<Memory, Error> {
+        match self.mmap_bo(bytes, map_offset, true) {
             Ok(cpu) => Ok(Memory {
                 va,
                 bytes,
                 cpu,
                 handle: u64::from(handle),
+                kind: memory_kind(flags),
             }),
             Err(e) => {
                 if let Err(r) = self.release(handle) {
@@ -238,11 +245,44 @@ impl DrmCard {
         }
     }
 
+    fn view_imported(
+        &self,
+        handle: u32,
+        va: u64,
+        bytes: u64,
+        map_offset: u64,
+        flags: u32,
+    ) -> Memory {
+        let writable = flags & wire::MEMORY_READ_ONLY == 0;
+        let cpu = if writable {
+            self.mmap_bo(bytes, map_offset, true)
+                .or_else(|_| self.mmap_bo(bytes, map_offset, false))
+                .unwrap_or(null_mut())
+        } else {
+            self.mmap_bo(bytes, map_offset, false).unwrap_or(null_mut())
+        };
+        Memory {
+            va,
+            bytes,
+            cpu,
+            handle: u64::from(handle),
+            kind: memory_kind(flags),
+        }
+    }
+
     fn gem_close(&self, handle: u32) -> Result<(), Error> {
         let mut req = DrmGemClose { handle, pad: 0 };
         // SAFETY: `req` matches `DRM_IOCTL_GEM_CLOSE`.
         unsafe { ioctl_retry(self.raw_fd(), DRM_IOCTL_GEM_CLOSE, &mut req) }
             .map_err(|e| ErrorKind::PlatformIo.at("drm gem close", handle, e as u32))
+    }
+}
+
+fn memory_kind(flags: u32) -> MemoryKind {
+    if flags & wire::MEMORY_HOST != 0 {
+        MemoryKind::Host
+    } else {
+        MemoryKind::Vram
     }
 }
 
@@ -346,6 +386,10 @@ impl Interface for DrmCard {
         }
     }
 
+    fn host_memory(&self) -> u64 {
+        self.host_bytes
+    }
+
     fn alloc(&mut self, bytes: u64, blocks: Blocks, mtype: MemType) -> Result<Memory, Error> {
         // SAFETY: zeroed record satisfies unfilled-field checks.
         let mut req: Alloc = unsafe { zeroed() };
@@ -353,6 +397,7 @@ impl Interface for DrmCard {
         req.flags = match blocks {
             Blocks::Any => 0,
             Blocks::Adjacent => wire::ALLOC_CONTIGUOUS,
+            Blocks::Host => wire::ALLOC_HOST,
         } | match mtype {
             MemType::Nc => 0,
             MemType::Uc => wire::ALLOC_UNCACHED,
@@ -363,7 +408,7 @@ impl Interface for DrmCard {
         }
         let out = req.out;
         self.hold(out.handle);
-        self.view(out.handle, out.va, out.bytes, out.map_offset)
+        self.view(out.handle, out.va, out.bytes, out.map_offset, out.flags)
     }
 
     fn free(&mut self, mem: Memory) -> Result<(), Error> {
@@ -412,14 +457,14 @@ impl Interface for DrmCard {
             return Err(wire_err("stel memory", e, &mem.err));
         }
         let at = mem.at;
-        let mem = self.view(prime.handle, at.va, at.bytes, at.map_offset)?;
+        let mem = self.view_imported(prime.handle, at.va, at.bytes, at.map_offset, at.flags);
         // The handle holds the dma-buf now, so the name is done with.
         // SAFETY: the caller handed over `name`, an fd, consumed on success.
         unsafe { close(name as i32) };
         Ok(mem)
     }
 
-    fn accepts(&mut self, name: u64) -> bool {
+    fn accepts(&mut self, name: u64) -> Option<MemoryKind> {
         let mut prime = DrmPrimeHandle {
             handle: 0,
             flags: 0,
@@ -428,11 +473,18 @@ impl Interface for DrmCard {
         // SAFETY: `prime` matches `DRM_IOCTL_PRIME_FD_TO_HANDLE`.
         if unsafe { ioctl_retry(self.raw_fd(), DRM_IOCTL_PRIME_FD_TO_HANDLE, &mut prime) }.is_err()
         {
-            return false;
+            return None;
         }
-        // A handle already held stays; a new one is closed again.
         self.hold(prime.handle);
-        self.release(prime.handle).is_ok()
+        // SAFETY: zeroed record with only `at.handle` filled.
+        let mut mem: WireMemory = unsafe { zeroed() };
+        mem.at.handle = prime.handle;
+        // SAFETY: `mem` matches `STEL_IOCTL_MEMORY`.
+        let flags = unsafe { ioctl_retry(self.raw_fd(), STEL_IOCTL_MEMORY, &mut mem) }
+            .ok()
+            .map(|()| mem.at.flags);
+        let released = self.release(prime.handle).is_ok();
+        flags.filter(|_| released).map(memory_kind)
     }
 
     fn create_queue(&mut self, engine: Engine) -> Result<Queue, Error> {

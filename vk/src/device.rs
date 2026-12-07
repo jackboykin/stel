@@ -691,7 +691,7 @@ pub(crate) unsafe extern "system" fn get_memory_fd_properties(
     // SAFETY: this driver's device, and a valid out pointer.
     unsafe {
         let dev = dispatchable::<Device>(h);
-        if !dev.shared.card().accepts(fd as u32 as u64) {
+        if dev.shared.card().accepts(fd as u32 as u64).is_none() {
             return VK_ERROR_INVALID_EXTERNAL_HANDLE;
         }
         (*out).memoryTypeBits = 1;

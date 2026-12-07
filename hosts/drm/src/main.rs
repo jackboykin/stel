@@ -803,6 +803,7 @@ fn stage_hostile() -> Result<(), String> {
             bytes: al.out.bytes,
             cpu: null_mut(),
             handle: al.out.handle as u64,
+            kind: stel_core::iface::MemoryKind::Vram,
         };
         let dmabuf_fd = card
             .share(&mem)

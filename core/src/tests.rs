@@ -2540,3 +2540,49 @@ fn host_pages_map_scatter_and_huge_and_fault_past_end_or_on_ro() {
     dev.destroy_address_space(space).unwrap();
     dev.shutdown().unwrap();
 }
+
+#[test]
+fn local_host_alloc_maps_through_gpu_and_releases_cleanly() {
+    let mut card = Local::open(MockPlatform::new(false, false)).unwrap();
+    let free_vram = card.free_vram();
+    let host = card.alloc(4096, Blocks::Host, MemType::Nc).unwrap();
+    assert_eq!(
+        card.free_vram(),
+        free_vram,
+        "huge host alloc spends no vram"
+    );
+    assert_eq!(card.block_at(host.va).unwrap(), None);
+    assert!(host.write(0, &0x1122_3344u32.to_le_bytes()));
+
+    let ib_mem = card.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc).unwrap();
+    let mut ib_buf = [0u32; 32];
+    let mut ib = Pm4Builder::new(&mut ib_buf);
+    ib.dma_data(host.va + 0x100, host.va, 4, false, true)
+        .unwrap();
+    ib.write_data(host.va + 0x200, &[0x5566_7788], false)
+        .unwrap();
+    let words = ib.dwords();
+    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    assert!(ib_mem.write(0, &bytes));
+    card.flush_hdp().unwrap();
+
+    let q = card.create_queue(Engine::Graphics).unwrap();
+    let job = IndirectBuffer {
+        va: ib_mem.va,
+        dwords: words.len() as u32,
+    };
+    let seq = card.submit(&q, &[job]).unwrap();
+    assert!(card.wait(&q, seq, 1_000_000_000).unwrap());
+
+    let mut back = [0u8; 4];
+    assert!(host.read(0x100, &mut back));
+    assert_eq!(u32::from_le_bytes(back), 0x1122_3344);
+    assert!(host.read(0x200, &mut back));
+    assert_eq!(u32::from_le_bytes(back), 0x5566_7788);
+
+    card.destroy_queue(q).unwrap();
+    card.free(ib_mem).unwrap();
+    card.free(host).unwrap();
+    let p = card.close().unwrap();
+    p.assert_never_violated();
+}

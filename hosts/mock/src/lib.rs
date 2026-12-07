@@ -101,6 +101,9 @@ impl Interface for Mocked {
     fn free_vram(&self) -> u64 {
         self.card.free_vram()
     }
+    fn host_memory(&self) -> u64 {
+        256 << 20
+    }
     fn alloc(&mut self, bytes: u64, blocks: Blocks, mtype: MemType) -> Result<Memory, Error> {
         self.card.alloc(bytes, blocks, mtype)
     }
