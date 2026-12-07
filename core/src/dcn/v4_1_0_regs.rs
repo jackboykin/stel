@@ -175,6 +175,12 @@ pub(crate) const HUBPREQ0_DCN_GLOBAL_TTU_CNTL: Reg = Reg::extracted(2, 0x0622);
 pub(crate) const HUBP_INSTANCES: u8 = 4;
 pub(crate) const HUBP_INSTANCE_DWORDS: u32 = 0x00dc;
 
+pub(crate) const DSCL0_SCL_MODE: Reg = Reg::extracted(2, 0x0d08);
+pub(crate) const DSCL0_SCL_HORZ_FILTER_SCALE_RATIO: Reg = Reg::extracted(2, 0x0d0d);
+pub(crate) const DSCL0_SCL_VERT_FILTER_SCALE_RATIO: Reg = Reg::extracted(2, 0x0d11);
+pub(crate) const DSCL_INSTANCES: u8 = 4;
+pub(crate) const DSCL_INSTANCE_DWORDS: u32 = 0x016b;
+
 pub(crate) const DP_AUX0_AUX_CONTROL_AUX_EN: Field = Field::extracted(0, 0x00000001);
 pub(crate) const DP_AUX0_AUX_CONTROL_AUX_RESET: Field = Field::extracted(4, 0x00000010);
 pub(crate) const DP_AUX0_AUX_CONTROL_AUX_RESET_DONE: Field = Field::extracted(5, 0x00000020);
@@ -377,6 +383,9 @@ pub(crate) const HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT_SURFACE_FLIP_OCCURRED: F
 #[cfg(any(test, feature = "mock"))]
 pub(crate) const HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT_SURFACE_FLIP_INT_STATUS: Field = Field::extracted(17, 0x00020000);
 pub(crate) const HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE_HIGH_SURFACE_EARLIEST_INUSE_ADDRESS_HIGH: Field = Field::extracted(0, 0x0000ffff);
+pub(crate) const DSCL0_SCL_MODE_DSCL_MODE: Field = Field::extracted(0, 0x00000007);
+pub(crate) const DSCL0_SCL_HORZ_FILTER_SCALE_RATIO_SCL_H_SCALE_RATIO: Field = Field::extracted(0, 0x07ffffff);
+pub(crate) const DSCL0_SCL_VERT_FILTER_SCALE_RATIO_SCL_V_SCALE_RATIO: Field = Field::extracted(0, 0x07ffffff);
 
 pub(crate) const DCN_1_0__SRCID__DC_D1_OTG_VSTARTUP: u8 = 0x3c;
 pub(crate) const DCN_1_0__SRCID__DC_D2_OTG_VSTARTUP: u8 = 0x3d;

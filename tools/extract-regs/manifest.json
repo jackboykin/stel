@@ -675,6 +675,15 @@
             "regHUBPREQ0_FLIP_PARAMETERS_6",
             "regHUBPREQ0_DCN_GLOBAL_TTU_CNTL"
           ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h",
+          "instances": "DSCL",
+          "names": [
+            "regDSCL0_SCL_MODE",
+            "regDSCL0_SCL_HORZ_FILTER_SCALE_RATIO",
+            "regDSCL0_SCL_VERT_FILTER_SCALE_RATIO"
+          ]
         }
       ],
       "fields": [
@@ -876,7 +885,10 @@
             "HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT__SURFACE_FLIP_CLEAR",
             "HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT__SURFACE_FLIP_OCCURRED",
             "HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT__SURFACE_FLIP_INT_STATUS",
-            "HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE_HIGH__SURFACE_EARLIEST_INUSE_ADDRESS_HIGH"
+            "HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE_HIGH__SURFACE_EARLIEST_INUSE_ADDRESS_HIGH",
+            "DSCL0_SCL_MODE__DSCL_MODE",
+            "DSCL0_SCL_HORZ_FILTER_SCALE_RATIO__SCL_H_SCALE_RATIO",
+            "DSCL0_SCL_VERT_FILTER_SCALE_RATIO__SCL_V_SCALE_RATIO"
           ]
         }
       ],
