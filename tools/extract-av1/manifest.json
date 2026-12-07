@@ -2,6 +2,7 @@
   "files": [
     {
       "output": "codec/src/av1/cdf_defs.rs",
+      "public": true,
       "doc": "9.4: default CDF tables.",
       "tables": [
         {"name": "Default_Intra_Frame_Y_Mode_Cdf", "type": "u16"},

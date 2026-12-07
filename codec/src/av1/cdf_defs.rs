@@ -3,7 +3,7 @@
 //! Generated mechanically from the AV1 Bitstream & Decoding Process Specification,
 //! version 1.0.0-errata1 (`https://aomediacodec.github.io/av1-spec/av1-spec.pdf`), by `tools/extract-av1/extract.py`.
 
-pub(super) const DEFAULT_INTRA_FRAME_Y_MODE_CDF: [[[u16; 14]; 5]; 5] = [
+pub const DEFAULT_INTRA_FRAME_Y_MODE_CDF: [[[u16; 14]; 5]; 5] = [
     [
         [
             15588, 17027, 19338, 20218, 20682, 21110, 21825, 23244, 24189, 28165, 29093, 30466,
@@ -115,7 +115,7 @@ pub(super) const DEFAULT_INTRA_FRAME_Y_MODE_CDF: [[[u16; 14]; 5]; 5] = [
         ],
     ],
 ];
-pub(super) const DEFAULT_Y_MODE_CDF: [[u16; 14]; 4] = [
+pub const DEFAULT_Y_MODE_CDF: [[u16; 14]; 4] = [
     [
         22801, 23489, 24293, 24756, 25601, 26123, 26606, 27418, 27945, 29228, 29685, 30349, 32768,
         0,
@@ -133,7 +133,7 @@ pub(super) const DEFAULT_Y_MODE_CDF: [[u16; 14]; 4] = [
         0,
     ],
 ];
-pub(super) const DEFAULT_UV_MODE_CFL_NOT_ALLOWED_CDF: [[u16; 14]; 13] = [
+pub const DEFAULT_UV_MODE_CFL_NOT_ALLOWED_CDF: [[u16; 14]; 13] = [
     [
         22631, 24152, 25378, 25661, 25986, 26520, 27055, 27923, 28244, 30059, 30941, 31961, 32768,
         0,
@@ -184,7 +184,7 @@ pub(super) const DEFAULT_UV_MODE_CFL_NOT_ALLOWED_CDF: [[u16; 14]; 13] = [
         0,
     ],
 ];
-pub(super) const DEFAULT_UV_MODE_CFL_ALLOWED_CDF: [[u16; 15]; 13] = [
+pub const DEFAULT_UV_MODE_CFL_ALLOWED_CDF: [[u16; 15]; 13] = [
     [
         10407, 11208, 12900, 13181, 13823, 14175, 14899, 15656, 15986, 20086, 20995, 22455, 24212,
         32768, 0,
@@ -237,7 +237,7 @@ pub(super) const DEFAULT_UV_MODE_CFL_ALLOWED_CDF: [[u16; 15]; 13] = [
         3144, 5087, 7382, 7504, 7593, 7690, 7801, 8064, 8232, 9248, 9875, 10521, 29048, 32768, 0,
     ],
 ];
-pub(super) const DEFAULT_ANGLE_DELTA_CDF: [[u16; 8]; 8] = [
+pub const DEFAULT_ANGLE_DELTA_CDF: [[u16; 8]; 8] = [
     [2180, 5032, 7567, 22776, 26989, 30217, 32768, 0],
     [2301, 5608, 8801, 23487, 26974, 30330, 32768, 0],
     [3780, 11018, 13699, 19354, 23083, 31286, 32768, 0],
@@ -247,14 +247,14 @@ pub(super) const DEFAULT_ANGLE_DELTA_CDF: [[u16; 8]; 8] = [
     [2240, 11096, 15453, 20341, 22561, 28917, 32768, 0],
     [3605, 10428, 12459, 17676, 21244, 30655, 32768, 0],
 ];
-pub(super) const DEFAULT_INTRABC_CDF: [u16; 3] = [30531, 32768, 0];
-pub(super) const DEFAULT_PARTITION_W8_CDF: [[u16; 5]; 4] = [
+pub const DEFAULT_INTRABC_CDF: [u16; 3] = [30531, 32768, 0];
+pub const DEFAULT_PARTITION_W8_CDF: [[u16; 5]; 4] = [
     [19132, 25510, 30392, 32768, 0],
     [13928, 19855, 28540, 32768, 0],
     [12522, 23679, 28629, 32768, 0],
     [9896, 18783, 25853, 32768, 0],
 ];
-pub(super) const DEFAULT_PARTITION_W16_CDF: [[u16; 11]; 4] = [
+pub const DEFAULT_PARTITION_W16_CDF: [[u16; 11]; 4] = [
     [
         15597, 20929, 24571, 26706, 27664, 28821, 29601, 30571, 31902, 32768, 0,
     ],
@@ -268,7 +268,7 @@ pub(super) const DEFAULT_PARTITION_W16_CDF: [[u16; 11]; 4] = [
         2662, 6362, 8614, 20860, 23053, 24778, 26436, 27829, 31171, 32768, 0,
     ],
 ];
-pub(super) const DEFAULT_PARTITION_W32_CDF: [[u16; 11]; 4] = [
+pub const DEFAULT_PARTITION_W32_CDF: [[u16; 11]; 4] = [
     [
         18462, 20920, 23124, 27647, 28227, 29049, 29519, 30178, 31544, 32768, 0,
     ],
@@ -282,7 +282,7 @@ pub(super) const DEFAULT_PARTITION_W32_CDF: [[u16; 11]; 4] = [
         1394, 2208, 2796, 28614, 29061, 29466, 29840, 30185, 31899, 32768, 0,
     ],
 ];
-pub(super) const DEFAULT_PARTITION_W64_CDF: [[u16; 11]; 4] = [
+pub const DEFAULT_PARTITION_W64_CDF: [[u16; 11]; 4] = [
     [
         20137, 21547, 23078, 29566, 29837, 30261, 30524, 30892, 31724, 32768, 0,
     ],
@@ -296,30 +296,30 @@ pub(super) const DEFAULT_PARTITION_W64_CDF: [[u16; 11]; 4] = [
         870, 1212, 1487, 31198, 31394, 31574, 31743, 31881, 32332, 32768, 0,
     ],
 ];
-pub(super) const DEFAULT_PARTITION_W128_CDF: [[u16; 9]; 4] = [
+pub const DEFAULT_PARTITION_W128_CDF: [[u16; 9]; 4] = [
     [27899, 28219, 28529, 32484, 32539, 32619, 32639, 32768, 0],
     [6607, 6990, 8268, 32060, 32219, 32338, 32371, 32768, 0],
     [5429, 6676, 7122, 32027, 32227, 32531, 32582, 32768, 0],
     [711, 966, 1172, 32448, 32538, 32617, 32664, 32768, 0],
 ];
-pub(super) const DEFAULT_TX_8X8_CDF: [[u16; 3]; 3] =
+pub const DEFAULT_TX_8X8_CDF: [[u16; 3]; 3] =
     [[19968, 32768, 0], [19968, 32768, 0], [24320, 32768, 0]];
-pub(super) const DEFAULT_TX_16X16_CDF: [[u16; 4]; 3] = [
+pub const DEFAULT_TX_16X16_CDF: [[u16; 4]; 3] = [
     [12272, 30172, 32768, 0],
     [12272, 30172, 32768, 0],
     [18677, 30848, 32768, 0],
 ];
-pub(super) const DEFAULT_TX_32X32_CDF: [[u16; 4]; 3] = [
+pub const DEFAULT_TX_32X32_CDF: [[u16; 4]; 3] = [
     [12986, 15180, 32768, 0],
     [12986, 15180, 32768, 0],
     [24302, 25602, 32768, 0],
 ];
-pub(super) const DEFAULT_TX_64X64_CDF: [[u16; 4]; 3] = [
+pub const DEFAULT_TX_64X64_CDF: [[u16; 4]; 3] = [
     [5782, 11475, 32768, 0],
     [5782, 11475, 32768, 0],
     [16803, 22759, 32768, 0],
 ];
-pub(super) const DEFAULT_TXFM_SPLIT_CDF: [[u16; 3]; 21] = [
+pub const DEFAULT_TXFM_SPLIT_CDF: [[u16; 3]; 21] = [
     [28581, 32768, 0],
     [23846, 32768, 0],
     [20847, 32768, 0],
@@ -342,8 +342,8 @@ pub(super) const DEFAULT_TXFM_SPLIT_CDF: [[u16; 3]; 21] = [
     [22401, 32768, 0],
     [16088, 32768, 0],
 ];
-pub(super) const DEFAULT_FILTER_INTRA_MODE_CDF: [u16; 6] = [8949, 12776, 17211, 29558, 32768, 0];
-pub(super) const DEFAULT_FILTER_INTRA_CDF: [[u16; 3]; 22] = [
+pub const DEFAULT_FILTER_INTRA_MODE_CDF: [u16; 6] = [8949, 12776, 17211, 29558, 32768, 0];
+pub const DEFAULT_FILTER_INTRA_CDF: [[u16; 3]; 22] = [
     [4621, 32768, 0],
     [6743, 32768, 0],
     [5893, 32768, 0],
@@ -367,17 +367,17 @@ pub(super) const DEFAULT_FILTER_INTRA_CDF: [[u16; 3]; 22] = [
     [16384, 32768, 0],
     [16384, 32768, 0],
 ];
-pub(super) const DEFAULT_SEGMENT_ID_CDF: [[u16; 9]; 3] = [
+pub const DEFAULT_SEGMENT_ID_CDF: [[u16; 9]; 3] = [
     [5622, 7893, 16093, 18233, 27809, 28373, 32533, 32768, 0],
     [14274, 18230, 22557, 24935, 29980, 30851, 32344, 32768, 0],
     [27527, 28487, 28723, 28890, 32397, 32647, 32679, 32768, 0],
 ];
-pub(super) const DEFAULT_SEGMENT_ID_PREDICTED_CDF: [[u16; 3]; 3] =
+pub const DEFAULT_SEGMENT_ID_PREDICTED_CDF: [[u16; 3]; 3] =
     [[16384, 32768, 0], [16384, 32768, 0], [16384, 32768, 0]];
-pub(super) const DEFAULT_MV_CLASS0_HP_CDF: [u16; 3] = [20480, 32768, 0];
-pub(super) const DEFAULT_MV_HP_CDF: [u16; 3] = [16384, 32768, 0];
-pub(super) const DEFAULT_MV_SIGN_CDF: [u16; 3] = [16384, 32768, 0];
-pub(super) const DEFAULT_MV_BIT_CDF: [[u16; 3]; 10] = [
+pub const DEFAULT_MV_CLASS0_HP_CDF: [u16; 3] = [20480, 32768, 0];
+pub const DEFAULT_MV_HP_CDF: [u16; 3] = [16384, 32768, 0];
+pub const DEFAULT_MV_SIGN_CDF: [u16; 3] = [16384, 32768, 0];
+pub const DEFAULT_MV_BIT_CDF: [[u16; 3]; 10] = [
     [17408, 32768, 0],
     [17920, 32768, 0],
     [18944, 32768, 0],
@@ -389,8 +389,8 @@ pub(super) const DEFAULT_MV_BIT_CDF: [[u16; 3]; 10] = [
     [29952, 32768, 0],
     [30720, 32768, 0],
 ];
-pub(super) const DEFAULT_MV_CLASS0_BIT_CDF: [u16; 3] = [27648, 32768, 0];
-pub(super) const DEFAULT_NEW_MV_CDF: [[u16; 3]; 6] = [
+pub const DEFAULT_MV_CLASS0_BIT_CDF: [u16; 3] = [27648, 32768, 0];
+pub const DEFAULT_NEW_MV_CDF: [[u16; 3]; 6] = [
     [24035, 32768, 0],
     [16630, 32768, 0],
     [15339, 32768, 0],
@@ -398,8 +398,8 @@ pub(super) const DEFAULT_NEW_MV_CDF: [[u16; 3]; 6] = [
     [12222, 32768, 0],
     [4676, 32768, 0],
 ];
-pub(super) const DEFAULT_ZERO_MV_CDF: [[u16; 3]; 2] = [[2175, 32768, 0], [1054, 32768, 0]];
-pub(super) const DEFAULT_REF_MV_CDF: [[u16; 3]; 6] = [
+pub const DEFAULT_ZERO_MV_CDF: [[u16; 3]; 2] = [[2175, 32768, 0], [1054, 32768, 0]];
+pub const DEFAULT_REF_MV_CDF: [[u16; 3]; 6] = [
     [23974, 32768, 0],
     [24188, 32768, 0],
     [17848, 32768, 0],
@@ -407,36 +407,36 @@ pub(super) const DEFAULT_REF_MV_CDF: [[u16; 3]; 6] = [
     [24312, 32768, 0],
     [19923, 32768, 0],
 ];
-pub(super) const DEFAULT_DRL_MODE_CDF: [[u16; 3]; 3] =
+pub const DEFAULT_DRL_MODE_CDF: [[u16; 3]; 3] =
     [[13104, 32768, 0], [24560, 32768, 0], [18945, 32768, 0]];
-pub(super) const DEFAULT_IS_INTER_CDF: [[u16; 3]; 4] = [
+pub const DEFAULT_IS_INTER_CDF: [[u16; 3]; 4] = [
     [806, 32768, 0],
     [16662, 32768, 0],
     [20186, 32768, 0],
     [26538, 32768, 0],
 ];
-pub(super) const DEFAULT_COMP_MODE_CDF: [[u16; 3]; 5] = [
+pub const DEFAULT_COMP_MODE_CDF: [[u16; 3]; 5] = [
     [26828, 32768, 0],
     [24035, 32768, 0],
     [12031, 32768, 0],
     [10640, 32768, 0],
     [2901, 32768, 0],
 ];
-pub(super) const DEFAULT_SKIP_MODE_CDF: [[u16; 3]; 3] =
+pub const DEFAULT_SKIP_MODE_CDF: [[u16; 3]; 3] =
     [[32621, 32768, 0], [20708, 32768, 0], [8127, 32768, 0]];
-pub(super) const DEFAULT_SKIP_CDF: [[u16; 3]; 3] =
+pub const DEFAULT_SKIP_CDF: [[u16; 3]; 3] =
     [[31671, 32768, 0], [16515, 32768, 0], [4576, 32768, 0]];
-pub(super) const DEFAULT_COMP_REF_CDF: [[[u16; 3]; 3]; 3] = [
+pub const DEFAULT_COMP_REF_CDF: [[[u16; 3]; 3]; 3] = [
     [[4946, 32768, 0], [9468, 32768, 0], [1503, 32768, 0]],
     [[19891, 32768, 0], [22441, 32768, 0], [15160, 32768, 0]],
     [[30731, 32768, 0], [31059, 32768, 0], [27544, 32768, 0]],
 ];
-pub(super) const DEFAULT_COMP_BWD_REF_CDF: [[[u16; 3]; 2]; 3] = [
+pub const DEFAULT_COMP_BWD_REF_CDF: [[[u16; 3]; 2]; 3] = [
     [[2235, 32768, 0], [1423, 32768, 0]],
     [[17182, 32768, 0], [15175, 32768, 0]],
     [[30606, 32768, 0], [30489, 32768, 0]],
 ];
-pub(super) const DEFAULT_SINGLE_REF_CDF: [[[u16; 3]; 6]; 3] = [
+pub const DEFAULT_SINGLE_REF_CDF: [[[u16; 3]; 6]; 3] = [
     [
         [4897, 32768, 0],
         [1555, 32768, 0],
@@ -462,7 +462,7 @@ pub(super) const DEFAULT_SINGLE_REF_CDF: [[[u16; 3]; 6]; 3] = [
         [30304, 32768, 0],
     ],
 ];
-pub(super) const DEFAULT_COMPOUND_MODE_CDF: [[u16; 9]; 8] = [
+pub const DEFAULT_COMPOUND_MODE_CDF: [[u16; 9]; 8] = [
     [7760, 13823, 15808, 17641, 19156, 20666, 26891, 32768, 0],
     [10730, 19452, 21145, 22749, 24039, 25131, 28724, 32768, 0],
     [10664, 20221, 21588, 22906, 24295, 25387, 28436, 32768, 0],
@@ -472,7 +472,7 @@ pub(super) const DEFAULT_COMPOUND_MODE_CDF: [[u16; 9]; 8] = [
     [17125, 24273, 25814, 27492, 28214, 28704, 30592, 32768, 0],
     [13046, 23214, 24505, 25942, 27435, 28442, 29330, 32768, 0],
 ];
-pub(super) const DEFAULT_INTERP_FILTER_CDF: [[u16; 4]; 16] = [
+pub const DEFAULT_INTERP_FILTER_CDF: [[u16; 4]; 16] = [
     [31935, 32720, 32768, 0],
     [5568, 32719, 32768, 0],
     [422, 2938, 32768, 0],
@@ -490,7 +490,7 @@ pub(super) const DEFAULT_INTERP_FILTER_CDF: [[u16; 4]; 16] = [
     [601, 943, 32768, 0],
     [14969, 21398, 32768, 0],
 ];
-pub(super) const DEFAULT_MOTION_MODE_CDF: [[u16; 4]; 22] = [
+pub const DEFAULT_MOTION_MODE_CDF: [[u16; 4]; 22] = [
     [10923, 21845, 32768, 0],
     [10923, 21845, 32768, 0],
     [10923, 21845, 32768, 0],
@@ -514,8 +514,8 @@ pub(super) const DEFAULT_MOTION_MODE_CDF: [[u16; 4]; 22] = [
     [28973, 31594, 32768, 0],
     [29742, 31203, 32768, 0],
 ];
-pub(super) const DEFAULT_MV_JOINT_CDF: [u16; 5] = [4096, 11264, 19328, 32768, 0];
-pub(super) const DEFAULT_MV_CLASS_CDF: [[u16; 12]; 2] = [
+pub const DEFAULT_MV_JOINT_CDF: [u16; 5] = [4096, 11264, 19328, 32768, 0];
+pub const DEFAULT_MV_CLASS_CDF: [[u16; 12]; 2] = [
     [
         28672, 30976, 31858, 32320, 32551, 32656, 32740, 32757, 32762, 32767, 32768, 0,
     ],
@@ -523,7 +523,7 @@ pub(super) const DEFAULT_MV_CLASS_CDF: [[u16; 12]; 2] = [
         28672, 30976, 31858, 32320, 32551, 32656, 32740, 32757, 32762, 32767, 32768, 0,
     ],
 ];
-pub(super) const DEFAULT_MV_CLASS0_FR_CDF: [[[u16; 5]; 2]; 2] = [
+pub const DEFAULT_MV_CLASS0_FR_CDF: [[[u16; 5]; 2]; 2] = [
     [
         [16384, 24576, 26624, 32768, 0],
         [12288, 21248, 24128, 32768, 0],
@@ -533,11 +533,11 @@ pub(super) const DEFAULT_MV_CLASS0_FR_CDF: [[[u16; 5]; 2]; 2] = [
         [12288, 21248, 24128, 32768, 0],
     ],
 ];
-pub(super) const DEFAULT_MV_FR_CDF: [[u16; 5]; 2] = [
+pub const DEFAULT_MV_FR_CDF: [[u16; 5]; 2] = [
     [8192, 17408, 21248, 32768, 0],
     [8192, 17408, 21248, 32768, 0],
 ];
-pub(super) const DEFAULT_PALETTE_Y_SIZE_CDF: [[u16; 8]; 7] = [
+pub const DEFAULT_PALETTE_Y_SIZE_CDF: [[u16; 8]; 7] = [
     [7952, 13000, 18149, 21478, 25527, 29241, 32768, 0],
     [7139, 11421, 16195, 19544, 23666, 28073, 32768, 0],
     [7788, 12741, 17325, 20500, 24315, 28530, 32768, 0],
@@ -546,7 +546,7 @@ pub(super) const DEFAULT_PALETTE_Y_SIZE_CDF: [[u16; 8]; 7] = [
     [9711, 14888, 16923, 21052, 25661, 27875, 32768, 0],
     [14940, 20797, 21678, 24186, 27033, 28999, 32768, 0],
 ];
-pub(super) const DEFAULT_PALETTE_UV_SIZE_CDF: [[u16; 8]; 7] = [
+pub const DEFAULT_PALETTE_UV_SIZE_CDF: [[u16; 8]; 7] = [
     [8713, 19979, 27128, 29609, 31331, 32272, 32768, 0],
     [5839, 15573, 23581, 26947, 29848, 31700, 32768, 0],
     [4426, 11260, 17999, 21483, 25863, 29430, 32768, 0],
@@ -555,105 +555,105 @@ pub(super) const DEFAULT_PALETTE_UV_SIZE_CDF: [[u16; 8]; 7] = [
     [2464, 8451, 12861, 21632, 25525, 28555, 32768, 0],
     [1269, 5435, 10433, 18963, 21700, 25865, 32768, 0],
 ];
-pub(super) const DEFAULT_PALETTE_SIZE_2_Y_COLOR_CDF: [[u16; 3]; 5] = [
+pub const DEFAULT_PALETTE_SIZE_2_Y_COLOR_CDF: [[u16; 3]; 5] = [
     [28710, 32768, 0],
     [16384, 32768, 0],
     [10553, 32768, 0],
     [27036, 32768, 0],
     [31603, 32768, 0],
 ];
-pub(super) const DEFAULT_PALETTE_SIZE_3_Y_COLOR_CDF: [[u16; 4]; 5] = [
+pub const DEFAULT_PALETTE_SIZE_3_Y_COLOR_CDF: [[u16; 4]; 5] = [
     [27877, 30490, 32768, 0],
     [11532, 25697, 32768, 0],
     [6544, 30234, 32768, 0],
     [23018, 28072, 32768, 0],
     [31915, 32385, 32768, 0],
 ];
-pub(super) const DEFAULT_PALETTE_SIZE_4_Y_COLOR_CDF: [[u16; 5]; 5] = [
+pub const DEFAULT_PALETTE_SIZE_4_Y_COLOR_CDF: [[u16; 5]; 5] = [
     [25572, 28046, 30045, 32768, 0],
     [9478, 21590, 27256, 32768, 0],
     [7248, 26837, 29824, 32768, 0],
     [19167, 24486, 28349, 32768, 0],
     [31400, 31825, 32250, 32768, 0],
 ];
-pub(super) const DEFAULT_PALETTE_SIZE_5_Y_COLOR_CDF: [[u16; 6]; 5] = [
+pub const DEFAULT_PALETTE_SIZE_5_Y_COLOR_CDF: [[u16; 6]; 5] = [
     [24779, 26955, 28576, 30282, 32768, 0],
     [8669, 20364, 24073, 28093, 32768, 0],
     [4255, 27565, 29377, 31067, 32768, 0],
     [19864, 23674, 26716, 29530, 32768, 0],
     [31646, 31893, 32147, 32426, 32768, 0],
 ];
-pub(super) const DEFAULT_PALETTE_SIZE_6_Y_COLOR_CDF: [[u16; 7]; 5] = [
+pub const DEFAULT_PALETTE_SIZE_6_Y_COLOR_CDF: [[u16; 7]; 5] = [
     [23132, 25407, 26970, 28435, 30073, 32768, 0],
     [7443, 17242, 20717, 24762, 27982, 32768, 0],
     [6300, 24862, 26944, 28784, 30671, 32768, 0],
     [18916, 22895, 25267, 27435, 29652, 32768, 0],
     [31270, 31550, 31808, 32059, 32353, 32768, 0],
 ];
-pub(super) const DEFAULT_PALETTE_SIZE_7_Y_COLOR_CDF: [[u16; 8]; 5] = [
+pub const DEFAULT_PALETTE_SIZE_7_Y_COLOR_CDF: [[u16; 8]; 5] = [
     [23105, 25199, 26464, 27684, 28931, 30318, 32768, 0],
     [6950, 15447, 18952, 22681, 25567, 28563, 32768, 0],
     [7560, 23474, 25490, 27203, 28921, 30708, 32768, 0],
     [18544, 22373, 24457, 26195, 28119, 30045, 32768, 0],
     [31198, 31451, 31670, 31882, 32123, 32391, 32768, 0],
 ];
-pub(super) const DEFAULT_PALETTE_SIZE_8_Y_COLOR_CDF: [[u16; 9]; 5] = [
+pub const DEFAULT_PALETTE_SIZE_8_Y_COLOR_CDF: [[u16; 9]; 5] = [
     [21689, 23883, 25163, 26352, 27506, 28827, 30195, 32768, 0],
     [6892, 15385, 17840, 21606, 24287, 26753, 29204, 32768, 0],
     [5651, 23182, 25042, 26518, 27982, 29392, 30900, 32768, 0],
     [19349, 22578, 24418, 25994, 27524, 29031, 30448, 32768, 0],
     [31028, 31270, 31504, 31705, 31927, 32153, 32392, 32768, 0],
 ];
-pub(super) const DEFAULT_PALETTE_SIZE_2_UV_COLOR_CDF: [[u16; 3]; 5] = [
+pub const DEFAULT_PALETTE_SIZE_2_UV_COLOR_CDF: [[u16; 3]; 5] = [
     [29089, 32768, 0],
     [16384, 32768, 0],
     [8713, 32768, 0],
     [29257, 32768, 0],
     [31610, 32768, 0],
 ];
-pub(super) const DEFAULT_PALETTE_SIZE_3_UV_COLOR_CDF: [[u16; 4]; 5] = [
+pub const DEFAULT_PALETTE_SIZE_3_UV_COLOR_CDF: [[u16; 4]; 5] = [
     [25257, 29145, 32768, 0],
     [12287, 27293, 32768, 0],
     [7033, 27960, 32768, 0],
     [20145, 25405, 32768, 0],
     [30608, 31639, 32768, 0],
 ];
-pub(super) const DEFAULT_PALETTE_SIZE_4_UV_COLOR_CDF: [[u16; 5]; 5] = [
+pub const DEFAULT_PALETTE_SIZE_4_UV_COLOR_CDF: [[u16; 5]; 5] = [
     [24210, 27175, 29903, 32768, 0],
     [9888, 22386, 27214, 32768, 0],
     [5901, 26053, 29293, 32768, 0],
     [18318, 22152, 28333, 32768, 0],
     [30459, 31136, 31926, 32768, 0],
 ];
-pub(super) const DEFAULT_PALETTE_SIZE_5_UV_COLOR_CDF: [[u16; 6]; 5] = [
+pub const DEFAULT_PALETTE_SIZE_5_UV_COLOR_CDF: [[u16; 6]; 5] = [
     [22980, 25479, 27781, 29986, 32768, 0],
     [8413, 21408, 24859, 28874, 32768, 0],
     [2257, 29449, 30594, 31598, 32768, 0],
     [19189, 21202, 25915, 28620, 32768, 0],
     [31844, 32044, 32281, 32518, 32768, 0],
 ];
-pub(super) const DEFAULT_PALETTE_SIZE_6_UV_COLOR_CDF: [[u16; 7]; 5] = [
+pub const DEFAULT_PALETTE_SIZE_6_UV_COLOR_CDF: [[u16; 7]; 5] = [
     [22217, 24567, 26637, 28683, 30548, 32768, 0],
     [7307, 16406, 19636, 24632, 28424, 32768, 0],
     [4441, 25064, 26879, 28942, 30919, 32768, 0],
     [17210, 20528, 23319, 26750, 29582, 32768, 0],
     [30674, 30953, 31396, 31735, 32207, 32768, 0],
 ];
-pub(super) const DEFAULT_PALETTE_SIZE_7_UV_COLOR_CDF: [[u16; 8]; 5] = [
+pub const DEFAULT_PALETTE_SIZE_7_UV_COLOR_CDF: [[u16; 8]; 5] = [
     [21239, 23168, 25044, 26962, 28705, 30506, 32768, 0],
     [6545, 15012, 18004, 21817, 25503, 28701, 32768, 0],
     [3448, 26295, 27437, 28704, 30126, 31442, 32768, 0],
     [15889, 18323, 21704, 24698, 26976, 29690, 32768, 0],
     [30988, 31204, 31479, 31734, 31983, 32325, 32768, 0],
 ];
-pub(super) const DEFAULT_PALETTE_SIZE_8_UV_COLOR_CDF: [[u16; 9]; 5] = [
+pub const DEFAULT_PALETTE_SIZE_8_UV_COLOR_CDF: [[u16; 9]; 5] = [
     [21442, 23288, 24758, 26246, 27649, 28980, 30563, 32768, 0],
     [5863, 14933, 17552, 20668, 23683, 26411, 29273, 32768, 0],
     [3415, 25810, 26877, 27990, 29223, 30394, 31618, 32768, 0],
     [17965, 20084, 22232, 23974, 26274, 28402, 30390, 32768, 0],
     [31190, 31329, 31516, 31679, 31825, 32026, 32322, 32768, 0],
 ];
-pub(super) const DEFAULT_PALETTE_Y_MODE_CDF: [[[u16; 3]; 3]; 7] = [
+pub const DEFAULT_PALETTE_Y_MODE_CDF: [[[u16; 3]; 3]; 7] = [
     [[31676, 32768, 0], [3419, 32768, 0], [1261, 32768, 0]],
     [[31912, 32768, 0], [2859, 32768, 0], [980, 32768, 0]],
     [[31823, 32768, 0], [3400, 32768, 0], [781, 32768, 0]],
@@ -662,11 +662,10 @@ pub(super) const DEFAULT_PALETTE_Y_MODE_CDF: [[[u16; 3]; 3]; 7] = [
     [[32265, 32768, 0], [4015, 32768, 0], [1521, 32768, 0]],
     [[32450, 32768, 0], [7946, 32768, 0], [129, 32768, 0]],
 ];
-pub(super) const DEFAULT_PALETTE_UV_MODE_CDF: [[u16; 3]; 2] =
-    [[32461, 32768, 0], [21488, 32768, 0]];
-pub(super) const DEFAULT_DELTA_Q_CDF: [u16; 5] = [28160, 32120, 32677, 32768, 0];
-pub(super) const DEFAULT_DELTA_LF_CDF: [u16; 5] = [28160, 32120, 32677, 32768, 0];
-pub(super) const DEFAULT_INTRA_TX_TYPE_SET1_CDF: [[[u16; 8]; 13]; 2] = [
+pub const DEFAULT_PALETTE_UV_MODE_CDF: [[u16; 3]; 2] = [[32461, 32768, 0], [21488, 32768, 0]];
+pub const DEFAULT_DELTA_Q_CDF: [u16; 5] = [28160, 32120, 32677, 32768, 0];
+pub const DEFAULT_DELTA_LF_CDF: [u16; 5] = [28160, 32120, 32677, 32768, 0];
+pub const DEFAULT_INTRA_TX_TYPE_SET1_CDF: [[[u16; 8]; 13]; 2] = [
     [
         [1535, 8035, 9461, 12751, 23467, 27825, 32768, 0],
         [564, 3335, 9709, 10870, 18143, 28094, 32768, 0],
@@ -698,7 +697,7 @@ pub(super) const DEFAULT_INTRA_TX_TYPE_SET1_CDF: [[[u16; 8]; 13]; 2] = [
         [3511, 6332, 11165, 15335, 19323, 23594, 32768, 0],
     ],
 ];
-pub(super) const DEFAULT_INTRA_TX_TYPE_SET2_CDF: [[[u16; 6]; 13]; 3] = [
+pub const DEFAULT_INTRA_TX_TYPE_SET2_CDF: [[[u16; 6]; 13]; 3] = [
     [
         [6554, 13107, 19661, 26214, 32768, 0],
         [6554, 13107, 19661, 26214, 32768, 0],
@@ -745,7 +744,7 @@ pub(super) const DEFAULT_INTRA_TX_TYPE_SET2_CDF: [[[u16; 6]; 13]; 3] = [
         [1968, 5556, 12023, 18547, 32768, 0],
     ],
 ];
-pub(super) const DEFAULT_INTER_TX_TYPE_SET1_CDF: [[u16; 17]; 2] = [
+pub const DEFAULT_INTER_TX_TYPE_SET1_CDF: [[u16; 17]; 2] = [
     [
         4458, 5560, 7695, 9709, 13330, 14789, 17537, 20266, 21504, 22848, 23934, 25474, 27727,
         28915, 30631, 32768, 0,
@@ -755,16 +754,16 @@ pub(super) const DEFAULT_INTER_TX_TYPE_SET1_CDF: [[u16; 17]; 2] = [
         30749, 32768, 0,
     ],
 ];
-pub(super) const DEFAULT_INTER_TX_TYPE_SET2_CDF: [u16; 13] = [
+pub const DEFAULT_INTER_TX_TYPE_SET2_CDF: [u16; 13] = [
     770, 2421, 5225, 12907, 15819, 18927, 21561, 24089, 26595, 28526, 30529, 32768, 0,
 ];
-pub(super) const DEFAULT_INTER_TX_TYPE_SET3_CDF: [[u16; 3]; 4] = [
+pub const DEFAULT_INTER_TX_TYPE_SET3_CDF: [[u16; 3]; 4] = [
     [16384, 32768, 0],
     [4167, 32768, 0],
     [1998, 32768, 0],
     [748, 32768, 0],
 ];
-pub(super) const DEFAULT_COMPOUND_IDX_CDF: [[u16; 3]; 6] = [
+pub const DEFAULT_COMPOUND_IDX_CDF: [[u16; 3]; 6] = [
     [18244, 32768, 0],
     [12865, 32768, 0],
     [7053, 32768, 0],
@@ -772,7 +771,7 @@ pub(super) const DEFAULT_COMPOUND_IDX_CDF: [[u16; 3]; 6] = [
     [9334, 32768, 0],
     [4644, 32768, 0],
 ];
-pub(super) const DEFAULT_COMP_GROUP_IDX_CDF: [[u16; 3]; 6] = [
+pub const DEFAULT_COMP_GROUP_IDX_CDF: [[u16; 3]; 6] = [
     [26607, 32768, 0],
     [22891, 32768, 0],
     [18840, 32768, 0],
@@ -780,7 +779,7 @@ pub(super) const DEFAULT_COMP_GROUP_IDX_CDF: [[u16; 3]; 6] = [
     [19934, 32768, 0],
     [22674, 32768, 0],
 ];
-pub(super) const DEFAULT_COMPOUND_TYPE_CDF: [[u16; 3]; 22] = [
+pub const DEFAULT_COMPOUND_TYPE_CDF: [[u16; 3]; 22] = [
     [16384, 32768, 0],
     [16384, 32768, 0],
     [16384, 32768, 0],
@@ -804,14 +803,14 @@ pub(super) const DEFAULT_COMPOUND_TYPE_CDF: [[u16; 3]; 22] = [
     [16384, 32768, 0],
     [16384, 32768, 0],
 ];
-pub(super) const DEFAULT_INTER_INTRA_CDF: [[u16; 3]; 3] =
+pub const DEFAULT_INTER_INTRA_CDF: [[u16; 3]; 3] =
     [[26887, 32768, 0], [27597, 32768, 0], [30237, 32768, 0]];
-pub(super) const DEFAULT_INTER_INTRA_MODE_CDF: [[u16; 5]; 3] = [
+pub const DEFAULT_INTER_INTRA_MODE_CDF: [[u16; 5]; 3] = [
     [1875, 11082, 27332, 32768, 0],
     [2473, 9996, 26388, 32768, 0],
     [4238, 11537, 25926, 32768, 0],
 ];
-pub(super) const DEFAULT_WEDGE_INDEX_CDF: [[u16; 17]; 22] = [
+pub const DEFAULT_WEDGE_INDEX_CDF: [[u16; 17]; 22] = [
     [
         2048, 4096, 6144, 8192, 10240, 12288, 14336, 16384, 18432, 20480, 22528, 24576, 26624,
         28672, 30720, 32768, 0,
@@ -901,7 +900,7 @@ pub(super) const DEFAULT_WEDGE_INDEX_CDF: [[u16; 17]; 22] = [
         28672, 30720, 32768, 0,
     ],
 ];
-pub(super) const DEFAULT_WEDGE_INTER_INTRA_CDF: [[u16; 3]; 22] = [
+pub const DEFAULT_WEDGE_INTER_INTRA_CDF: [[u16; 3]; 22] = [
     [16384, 32768, 0],
     [16384, 32768, 0],
     [16384, 32768, 0],
@@ -925,7 +924,7 @@ pub(super) const DEFAULT_WEDGE_INTER_INTRA_CDF: [[u16; 3]; 22] = [
     [16384, 32768, 0],
     [16384, 32768, 0],
 ];
-pub(super) const DEFAULT_USE_OBMC_CDF: [[u16; 3]; 22] = [
+pub const DEFAULT_USE_OBMC_CDF: [[u16; 3]; 22] = [
     [16384, 32768, 0],
     [16384, 32768, 0],
     [16384, 32768, 0],
@@ -949,21 +948,21 @@ pub(super) const DEFAULT_USE_OBMC_CDF: [[u16; 3]; 22] = [
     [24008, 32768, 0],
     [26879, 32768, 0],
 ];
-pub(super) const DEFAULT_COMP_REF_TYPE_CDF: [[u16; 3]; 5] = [
+pub const DEFAULT_COMP_REF_TYPE_CDF: [[u16; 3]; 5] = [
     [1198, 32768, 0],
     [2070, 32768, 0],
     [9166, 32768, 0],
     [7499, 32768, 0],
     [22475, 32768, 0],
 ];
-pub(super) const DEFAULT_UNI_COMP_REF_CDF: [[[u16; 3]; 3]; 3] = [
+pub const DEFAULT_UNI_COMP_REF_CDF: [[[u16; 3]; 3]; 3] = [
     [[5284, 32768, 0], [3865, 32768, 0], [3128, 32768, 0]],
     [[23152, 32768, 0], [14173, 32768, 0], [15270, 32768, 0]],
     [[31774, 32768, 0], [25120, 32768, 0], [26710, 32768, 0]],
 ];
-pub(super) const DEFAULT_CFL_SIGN_CDF: [u16; 9] =
+pub const DEFAULT_CFL_SIGN_CDF: [u16; 9] =
     [1418, 2123, 13340, 18405, 26972, 28343, 32294, 32768, 0];
-pub(super) const DEFAULT_CFL_ALPHA_CDF: [[u16; 17]; 6] = [
+pub const DEFAULT_CFL_ALPHA_CDF: [[u16; 17]; 6] = [
     [
         7637, 20719, 31401, 32481, 32657, 32688, 32692, 32696, 32700, 32704, 32708, 32712, 32716,
         32720, 32724, 32768, 0,
@@ -989,10 +988,10 @@ pub(super) const DEFAULT_CFL_ALPHA_CDF: [[u16; 17]; 6] = [
         32656, 32660, 32768, 0,
     ],
 ];
-pub(super) const DEFAULT_USE_WIENER_CDF: [u16; 3] = [11570, 32768, 0];
-pub(super) const DEFAULT_USE_SGRPROJ_CDF: [u16; 3] = [16855, 32768, 0];
-pub(super) const DEFAULT_RESTORATION_TYPE_CDF: [u16; 4] = [9413, 22581, 32768, 0];
-pub(super) const DEFAULT_TXB_SKIP_CDF: [[[[u16; 3]; 13]; 5]; 4] = [
+pub const DEFAULT_USE_WIENER_CDF: [u16; 3] = [11570, 32768, 0];
+pub const DEFAULT_USE_SGRPROJ_CDF: [u16; 3] = [16855, 32768, 0];
+pub const DEFAULT_RESTORATION_TYPE_CDF: [u16; 4] = [9413, 22581, 32768, 0];
+pub const DEFAULT_TXB_SKIP_CDF: [[[[u16; 3]; 13]; 5]; 4] = [
     [
         [
             [31849, 32768, 0],
@@ -1302,7 +1301,7 @@ pub(super) const DEFAULT_TXB_SKIP_CDF: [[[[u16; 3]; 13]; 5]; 4] = [
         ],
     ],
 ];
-pub(super) const DEFAULT_EOB_PT_16_CDF: [[[[u16; 6]; 2]; 2]; 4] = [
+pub const DEFAULT_EOB_PT_16_CDF: [[[[u16; 6]; 2]; 2]; 4] = [
     [
         [
             [840, 1039, 1980, 4895, 32768, 0],
@@ -1344,7 +1343,7 @@ pub(super) const DEFAULT_EOB_PT_16_CDF: [[[[u16; 6]; 2]; 2]; 4] = [
         ],
     ],
 ];
-pub(super) const DEFAULT_EOB_PT_32_CDF: [[[[u16; 7]; 2]; 2]; 4] = [
+pub const DEFAULT_EOB_PT_32_CDF: [[[[u16; 7]; 2]; 2]; 4] = [
     [
         [
             [400, 520, 977, 2102, 6542, 32768, 0],
@@ -1386,7 +1385,7 @@ pub(super) const DEFAULT_EOB_PT_32_CDF: [[[[u16; 7]; 2]; 2]; 4] = [
         ],
     ],
 ];
-pub(super) const DEFAULT_EOB_PT_64_CDF: [[[[u16; 8]; 2]; 2]; 4] = [
+pub const DEFAULT_EOB_PT_64_CDF: [[[[u16; 8]; 2]; 2]; 4] = [
     [
         [
             [329, 498, 1101, 1784, 3265, 7758, 32768, 0],
@@ -1428,7 +1427,7 @@ pub(super) const DEFAULT_EOB_PT_64_CDF: [[[[u16; 8]; 2]; 2]; 4] = [
         ],
     ],
 ];
-pub(super) const DEFAULT_EOB_PT_128_CDF: [[[[u16; 9]; 2]; 2]; 4] = [
+pub const DEFAULT_EOB_PT_128_CDF: [[[[u16; 9]; 2]; 2]; 4] = [
     [
         [
             [219, 482, 1140, 2091, 3680, 6028, 12586, 32768, 0],
@@ -1470,7 +1469,7 @@ pub(super) const DEFAULT_EOB_PT_128_CDF: [[[[u16; 9]; 2]; 2]; 4] = [
         ],
     ],
 ];
-pub(super) const DEFAULT_EOB_PT_256_CDF: [[[[u16; 10]; 2]; 2]; 4] = [
+pub const DEFAULT_EOB_PT_256_CDF: [[[[u16; 10]; 2]; 2]; 4] = [
     [
         [
             [310, 584, 1887, 3589, 6168, 8611, 11352, 15652, 32768, 0],
@@ -1528,7 +1527,7 @@ pub(super) const DEFAULT_EOB_PT_256_CDF: [[[[u16; 10]; 2]; 2]; 4] = [
         ],
     ],
 ];
-pub(super) const DEFAULT_EOB_PT_512_CDF: [[[u16; 11]; 2]; 4] = [
+pub const DEFAULT_EOB_PT_512_CDF: [[[u16; 11]; 2]; 4] = [
     [
         [
             641, 983, 3707, 5430, 10234, 14958, 18788, 23412, 26061, 32768, 0,
@@ -1562,7 +1561,7 @@ pub(super) const DEFAULT_EOB_PT_512_CDF: [[[u16; 11]; 2]; 4] = [
         ],
     ],
 ];
-pub(super) const DEFAULT_EOB_PT_1024_CDF: [[[u16; 12]; 2]; 4] = [
+pub const DEFAULT_EOB_PT_1024_CDF: [[[u16; 12]; 2]; 4] = [
     [
         [
             393, 421, 751, 1623, 3160, 6352, 13345, 18047, 22571, 25830, 32768, 0,
@@ -1596,7 +1595,7 @@ pub(super) const DEFAULT_EOB_PT_1024_CDF: [[[u16; 12]; 2]; 4] = [
         ],
     ],
 ];
-pub(super) const DEFAULT_EOB_EXTRA_CDF: [[[[[u16; 3]; 9]; 2]; 5]; 4] = [
+pub const DEFAULT_EOB_EXTRA_CDF: [[[[[u16; 3]; 9]; 2]; 5]; 4] = [
     [
         [
             [
@@ -2086,7 +2085,7 @@ pub(super) const DEFAULT_EOB_EXTRA_CDF: [[[[[u16; 3]; 9]; 2]; 5]; 4] = [
         ],
     ],
 ];
-pub(super) const DEFAULT_DC_SIGN_CDF: [[[[u16; 3]; 3]; 2]; 4] = [
+pub const DEFAULT_DC_SIGN_CDF: [[[[u16; 3]; 3]; 2]; 4] = [
     [
         [[16000, 32768, 0], [13056, 32768, 0], [18816, 32768, 0]],
         [[15232, 32768, 0], [12928, 32768, 0], [17280, 32768, 0]],
@@ -2104,7 +2103,7 @@ pub(super) const DEFAULT_DC_SIGN_CDF: [[[[u16; 3]; 3]; 2]; 4] = [
         [[15232, 32768, 0], [12928, 32768, 0], [17280, 32768, 0]],
     ],
 ];
-pub(super) const DEFAULT_COEFF_BASE_EOB_CDF: [[[[[u16; 4]; 4]; 2]; 5]; 4] = [
+pub const DEFAULT_COEFF_BASE_EOB_CDF: [[[[[u16; 4]; 4]; 2]; 5]; 4] = [
     [
         [
             [
@@ -2394,7 +2393,7 @@ pub(super) const DEFAULT_COEFF_BASE_EOB_CDF: [[[[[u16; 4]; 4]; 2]; 5]; 4] = [
         ],
     ],
 ];
-pub(super) static DEFAULT_COEFF_BASE_CDF: [[[[[u16; 5]; 42]; 2]; 5]; 4] = [
+pub static DEFAULT_COEFF_BASE_CDF: [[[[[u16; 5]; 42]; 2]; 5]; 4] = [
     [
         [
             [
@@ -4204,7 +4203,7 @@ pub(super) static DEFAULT_COEFF_BASE_CDF: [[[[[u16; 5]; 42]; 2]; 5]; 4] = [
         ],
     ],
 ];
-pub(super) static DEFAULT_COEFF_BR_CDF: [[[[[u16; 5]; 21]; 2]; 5]; 4] = [
+pub static DEFAULT_COEFF_BR_CDF: [[[[[u16; 5]; 21]; 2]; 5]; 4] = [
     [
         [
             [

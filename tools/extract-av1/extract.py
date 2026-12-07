@@ -302,7 +302,8 @@ def generate_file(text, pin, constants, entry):
             total *= d
         elem_bytes = {"u8": 1, "i8": 1, "u16": 2, "i16": 2, "u32": 4, "i32": 4, "usize": 8}[ty]
         kw = "static" if total * elem_bytes >= 4096 else "const"
-        lines.append(f"pub(super) {kw} {rust_name}: {rty} = {body};")
+        vis = "pub" if entry.get("public") else "pub(super)"
+        lines.append(f"{vis} {kw} {rust_name}: {rty} = {body};")
     return rustfmt("\n".join(lines) + "\n")
 
 
