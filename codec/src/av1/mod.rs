@@ -10,6 +10,7 @@ mod film_grain;
 mod frame;
 mod inter;
 mod intra;
+mod judge;
 mod loop_filter;
 mod metadata;
 mod motion;
@@ -29,6 +30,7 @@ pub use frame::{
     LoopFilterParams, LoopRestorationParams, QuantizationParams, SegmentationParams,
     ShowExistingFrame, TileInfo,
 };
+pub use judge::{CodedFrame, Other, judge, sequence};
 pub use sequence::{
     ColorConfig, DecoderModelInfo, FrameIdNumbers, OperatingParametersInfo, OperatingPoint,
     SequenceHeader, TimingInfo,
@@ -49,6 +51,7 @@ pub struct Decoder {
     frame_header_bits: usize,
     frame_state: Option<FrameDecodeState>,
     tile_num: usize,
+    tap: Option<judge::Tap>,
 }
 
 impl Decoder {
@@ -65,6 +68,7 @@ impl Decoder {
             frame_header_bits: 0,
             frame_state: None,
             tile_num: 0,
+            tap: None,
         }
     }
 

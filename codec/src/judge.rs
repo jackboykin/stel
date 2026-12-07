@@ -20,7 +20,8 @@ impl Nv12 {
         row: impl Fn(usize) -> bool,
     ) -> Picture {
         let plane = |sub: usize, sample: &dyn Fn(usize, usize) -> u8| {
-            let (left, top, width, height) = (left / sub, top / sub, width / sub, height / sub);
+            let (left, top) = (left / sub, top / sub);
+            let (width, height) = (width.div_ceil(sub), height.div_ceil(sub));
             let rows = (top..top + height).filter(|&y| row(y));
             let samples: Vec<u16> = rows
                 .flat_map(|y| (left..left + width).map(move |x| (x, y)))

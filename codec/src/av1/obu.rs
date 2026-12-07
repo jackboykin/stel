@@ -365,6 +365,10 @@ impl Decoder {
                     return Err(Error::Invalid("7.18.1: empty show_existing_frame slot"));
                 }
                 let mut planes = slot.planes.clone();
+                if let Some(tap) = &mut self.tap {
+                    tap.units
+                        .push(super::judge::Unit::Shown(spatial_id, existing.clone()));
+                }
                 if let Some(grain) = &existing.film_grain {
                     super::film_grain::apply_film_grain(sequence, grain, &mut planes);
                 }
@@ -506,6 +510,9 @@ impl Decoder {
             .frame_state
             .as_mut()
             .ok_or(Error::Invalid("6.10.1: tile group without frame state"))?;
+        if let Some(tap) = &mut self.tap {
+            tap.tiles(&tile_slices);
+        }
         for (offset, tile_data) in tile_slices.into_iter().enumerate() {
             super::tile::decode_tile(
                 sequence,
@@ -567,6 +574,9 @@ impl Decoder {
                 state.extract_planes(sequence, header, &lr_frame.planes, &lr_frame.strides);
             self.refs
                 .update_coded(sequence, header, &state.frame_cdfs, &motion_state, &planes);
+            if let Some(tap) = &mut self.tap {
+                tap.frame(spatial_id, header);
+            }
             if header.show_frame {
                 if let Some(grain) = &header.film_grain {
                     super::film_grain::apply_film_grain(sequence, grain, &mut planes);
