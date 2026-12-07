@@ -211,6 +211,7 @@ pub struct LoopFilterParams {
     pub level: [u8; 4],
     pub sharpness: u8,
     pub delta_enabled: bool,
+    pub delta_update: bool,
     pub ref_deltas: [i8; TOTAL_REFS_PER_FRAME],
     pub mode_deltas: [i8; 2],
 }
@@ -1113,6 +1114,7 @@ fn loop_filter_params(
             level: [0; 4],
             sharpness: 0,
             delta_enabled: false,
+            delta_update: false,
             ref_deltas: *ref_deltas,
             mode_deltas: *mode_deltas,
         });
@@ -1126,7 +1128,8 @@ fn loop_filter_params(
     }
     let sharpness = bits.f(3)? as u8;
     let delta_enabled = bits.flag()?;
-    if delta_enabled && bits.flag()? {
+    let delta_update = delta_enabled && bits.flag()?;
+    if delta_update {
         for delta in ref_deltas.iter_mut() {
             if bits.flag()? {
                 *delta = bits.su(7)? as i8;
@@ -1142,6 +1145,7 @@ fn loop_filter_params(
         level,
         sharpness,
         delta_enabled,
+        delta_update,
         ref_deltas: *ref_deltas,
         mode_deltas: *mode_deltas,
     })
