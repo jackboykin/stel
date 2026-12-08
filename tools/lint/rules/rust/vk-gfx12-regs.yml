@@ -1,0 +1,14 @@
+id: vk-gfx12-regs
+language: rust
+severity: error
+message: >-
+  GFX12 register packing belongs under `vk/src/gfx12/`: move `v12_0_regs` and `GC_HWID` uses into
+  `vk/src/gfx12/`
+files:
+  - vk/src/**
+ignores:
+  - vk/src/gfx12/**
+  - "**/*_defs.rs"
+rule:
+  kind: identifier
+  regex: ^(v12_0_regs|GC_HWID)$

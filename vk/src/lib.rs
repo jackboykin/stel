@@ -10,12 +10,12 @@ mod device;
 mod draw;
 mod dynamic;
 mod event;
-mod export;
 mod format;
 #[rustfmt::skip]
 mod format_caps_defs;
 #[rustfmt::skip]
 mod format_defs;
+mod gfx12;
 mod handle;
 mod icd;
 mod instance;
@@ -26,7 +26,6 @@ mod modifier_defs;
 mod pass;
 mod physical;
 mod pipeline_cache;
-mod preamble;
 #[rustfmt::skip]
 mod preamble_defs;
 mod query;

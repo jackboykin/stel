@@ -1,19 +1,16 @@
 use core::ffi::c_void;
 
 use stel_core::gc::v12_0_cb_defs::PIXEL_PIPE_STAT_DUMP;
-use stel_core::gc::v12_0_regs as r;
-use stel_core::platform::field_set;
 use stel_core::pm4_defs::{CS_PARTIAL_FLUSH, PACKET3_EVENT_WRITE__EVENT_INDEX__CS_PARTIAL_FLUSH};
 use stel_core::pm4_fields::PFP_EVENT_WRITE_EVENT_INDEX_PIXEL_PIPE_STAT_CONTROL_OR_DUMP;
 
 use super::cmd::{CommandBuffer, cb};
 use super::device::Device;
-use super::draw::CONTEXT;
+use super::gfx12::emit_occlusion_counting;
 use super::handle::{dispatchable, drop_handle, handle, new_handle};
 use super::internal::dispatch_query_copy;
 use super::memory::{Chunk, PAGE};
 use super::resource::Buffer;
-use super::shader::set_regs;
 use super::vk_defs::{
     VK_ERROR_FEATURE_NOT_PRESENT, VK_NOT_READY, VK_QUERY_RESULT_64_BIT,
     VK_QUERY_RESULT_PARTIAL_BIT, VK_QUERY_RESULT_WAIT_BIT, VK_QUERY_RESULT_WITH_AVAILABILITY_BIT,
@@ -76,21 +73,9 @@ impl QueryPool {
     }
 }
 
-fn db_count_control(enable: bool) -> u32 {
-    if !enable {
-        return 0;
-    }
-    let v = field_set(0, r::DB_COUNT_CONTROL_PERFECT_ZPASS_COUNTS, 1);
-    let v = field_set(v, r::DB_COUNT_CONTROL_DISABLE_CONSERVATIVE_ZPASS_COUNTS, 1);
-    let v = field_set(v, r::DB_COUNT_CONTROL_ZPASS_ENABLE, 1);
-    let v = field_set(v, r::DB_COUNT_CONTROL_SLICE_EVEN_ENABLE, 1);
-    field_set(v, r::DB_COUNT_CONTROL_SLICE_ODD_ENABLE, 1)
-}
-
 pub(crate) fn set_occlusion_counting(c: &mut CommandBuffer, enable: bool) {
     let ips = c.device().shared.props.ips;
-    let val = db_count_control(enable);
-    c.emit(|p| set_regs(p, &ips, CONTEXT, r::DB_COUNT_CONTROL, &[val]));
+    c.emit(|p| emit_occlusion_counting(p, &ips, enable));
 }
 
 pub(crate) unsafe extern "system" fn create_query_pool(

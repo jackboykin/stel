@@ -14,12 +14,14 @@ use super::depth::{DepthStencil, StencilFace};
 use super::device::Device;
 use super::draw::{Draw, DrawState, Multisample, Rendering};
 use super::format::{Number, format as format_info};
+use super::gfx12::dispatch::emit_dispatch;
+use super::gfx12::view::{image_view, sampler};
 use super::handle::{handle, slice};
 use super::render::record_draw_on;
 use super::resource::{Buffer, Image, Plane};
-use super::shader::{ComputePipeline, GraphicsPipeline, emit_dispatch, upload_code};
+use super::shader::{ComputePipeline, GraphicsPipeline, upload_code};
 use super::texel::texel;
-use super::view::{ImageView, image_view, sampler};
+use super::view::ImageView;
 use super::vk_defs::{
     VK_COMPARE_OP_ALWAYS, VK_ERROR_FEATURE_NOT_PRESENT, VK_ERROR_FORMAT_NOT_SUPPORTED,
     VK_ERROR_UNKNOWN, VK_FILTER_LINEAR, VK_FILTER_NEAREST, VK_FORMAT_A8B8G8R8_SRGB_PACK32,

@@ -21,7 +21,7 @@ use stel_core::pm4_fields as f;
 use stel_core::props::GcTopology;
 use stel_core::reg::Field;
 
-use super::preamble_defs as mesa;
+use crate::preamble_defs as mesa;
 
 pub(crate) struct Env {
     pub gc: GcTopology,

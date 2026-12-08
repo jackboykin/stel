@@ -1,0 +1,11 @@
+id: vk-gfx12-regs
+valid:
+  - "use super::gfx12::draw::emit_draw;"
+  - "use stel_core::gc::v12_0_cb::TARGETS;"
+  - "use stel_core::gc::v12_0_rsrc::raw_buffer;"
+invalid:
+  - "use stel_core::gc::v12_0_regs as r;"
+  - "use stel_core::gc::{v12_0_cb_defs as e, v12_0_regs as r};"
+  - "use stel_core::discovery_defs::GC_HWID;"
+  - "let at = ips.reg_offset(GC_HWID, reg)?;"
+  - "let reg = stel_core::gc::v12_0_regs::DB_COUNT_CONTROL;"

@@ -10,6 +10,7 @@ use super::descriptor::{self, Set};
 use super::device::Device;
 use super::draw::{DrawState, Rendering};
 use super::event::Event;
+use super::gfx12::dispatch::{Grid, Groups, emit_dispatch};
 use super::handle::{
     dispatchable, dispatchable_mut, drop_dispatchable, drop_handle, handle, handle_mut,
     new_dispatchable, new_handle, slice, slice_mut,
@@ -19,7 +20,7 @@ use super::memory::{Chunk, PAGE, write_words};
 use super::pass::InPass;
 use super::physical::{MAX_BOUND_SETS, MAX_PUSH_CONSTANT_BYTES, VIDEO_FAMILY};
 use super::resource::{Buffer, Image};
-use super::shader::{ComputePipeline, GraphicsPipeline, Grid, Groups, Pipeline, emit_dispatch};
+use super::shader::{ComputePipeline, GraphicsPipeline, Pipeline};
 use super::state_defs::MAX_VBS;
 use super::sync::Point;
 use super::vertex::{Bound, IndexBuffer};

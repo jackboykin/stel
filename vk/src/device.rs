@@ -10,6 +10,7 @@ use stel_core::iface::{Blocks, Engine, IndirectBuffer, MemType, MemoryKind, Queu
 use stel_core::pm4::Pm4Builder;
 
 use super::cmd::{Ended, cb};
+use super::gfx12::preamble;
 use super::handle::{
     dispatchable, dispatchable_mut, drop_dispatchable, drop_handle, handle, new_dispatchable,
     new_handle, own, slice,
@@ -36,7 +37,7 @@ use super::vk_defs::{
     VkMemoryGetFdInfoKHR, VkMemoryMapFlags, VkPeerMemoryFeatureFlags, VkPhysicalDevice, VkQueue,
     VkResult, VkSemaphore, VkSubmitInfo, VkSubmitInfo2, VkTimelineSemaphoreSubmitInfo,
 };
-use super::{Shared, advert, preamble, report};
+use super::{Shared, advert, report};
 
 pub(crate) struct CachedTail {
     pub va: u64,

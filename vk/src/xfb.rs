@@ -6,12 +6,10 @@
 //! buffer's place to its counter.
 
 use stel_compiler::{XFB_BUFFERS, XFB_TABLE_DWORDS};
-use stel_core::gc::v12_0_regs as r;
 use stel_core::gc::v12_0_rsrc::raw_buffer;
 
 use super::cmd::CommandBuffer;
-use super::draw::UCONFIG;
-use super::shader::set_regs;
+use super::gfx12::emit_xfb_ordered_id_reset;
 use super::vertex::Bound;
 use super::vk_defs::{
     VK_ERROR_UNKNOWN, VK_PRIMITIVE_TOPOLOGY_LINE_LIST,
@@ -98,7 +96,7 @@ pub(crate) fn begin(c: &mut CommandBuffer, resumed: &[(u64, u64)]) {
             p.dma_data(claimed(state, binding), va, 4, false, true)?;
             p.dma_data(written(state, binding), va, 4, false, true)?;
         }
-        set_regs(p, &ips, UCONFIG, r::GE_GS_ORDERED_ID_BASE, &[0])
+        emit_xfb_ordered_id_reset(p, &ips)
     });
     c.state.xfb.active = Some(state);
 }

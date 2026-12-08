@@ -1,12 +1,11 @@
 use core::ptr::null;
 
 use stel_core::gc::v12_0_cb::TARGETS;
-use stel_core::gc::v12_0_regs as r;
-use stel_core::platform::field_get;
 
 use super::cmd::{CommandBuffer, cb};
-use super::draw::{Draw, DrawResources, Rendering, Resolve, emit_draw};
-use super::export::build_pixel_export_state;
+use super::draw::{Draw, DrawResources, Rendering, Resolve};
+use super::gfx12::draw::emit_draw;
+use super::gfx12::export::build_pixel_export_state;
 use super::handle::handle;
 use super::internal::{ClearSpec, record_clear, record_resolves};
 use super::resource::{Buffer, Image};
@@ -109,11 +108,11 @@ pub(crate) fn record_draw_on(c: &mut CommandBuffer, draw: Draw) {
     };
     let props = &c.device().shared.props;
     let ips = props.ips;
-    let tile_pipes = 1 << field_get(props.gc.gb_addr_config, r::GB_ADDR_CONFIG_NUM_PIPES);
+    let gb_addr_config = props.gc.gb_addr_config;
     // Under multiview the draw is replayed once a view, each into its own
     // layer of the targets and told its view.
     if rendering.view_mask == 0 {
-        return c.emit_from_state(|p, st| emit_draw(p, &ips, tile_pipes, st, &res, draw));
+        return c.emit_from_state(|p, st| emit_draw(p, &ips, gb_addr_config, st, &res, draw));
     }
     for view in (0..32).filter(|v| rendering.view_mask & 1 << v != 0) {
         let res = DrawResources {
@@ -121,7 +120,7 @@ pub(crate) fn record_draw_on(c: &mut CommandBuffer, draw: Draw) {
             view,
             ..res
         };
-        c.emit_from_state(|p, st| emit_draw(p, &ips, tile_pipes, st, &res, draw));
+        c.emit_from_state(|p, st| emit_draw(p, &ips, gb_addr_config, st, &res, draw));
     }
 }
 
