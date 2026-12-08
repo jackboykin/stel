@@ -667,6 +667,7 @@ pub(crate) unsafe fn rendering(
     }
     if let Some(sa) = &s {
         if sa.clear {
+            // SAFETY: stencil attachments supply `clearValue.depthStencil.stencil`.
             clear.stencil = Some(unsafe { sa.value.depthStencil.stencil });
         }
         resolves[TARGETS + 1] = sa.resolve(VK_IMAGE_ASPECT_STENCIL_BIT);

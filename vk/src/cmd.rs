@@ -740,8 +740,7 @@ pub(crate) unsafe extern "system" fn cmd_bind_descriptor_sets(
 ) {
     // SAFETY: this driver's command buffer; `sets` holds `n` of its sets and
     // `dyn_offsets` `ndyn` offsets.
-    let c = unsafe { cb(h) };
-    let offsets = unsafe { slice(dyn_offsets, ndyn) };
+    let (c, offsets) = unsafe { (cb(h), slice(dyn_offsets, ndyn)) };
     let mut taken = 0;
     for i in 0..n as usize {
         if first as usize + i >= c.state.sets.len() {

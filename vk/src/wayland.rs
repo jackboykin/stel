@@ -119,6 +119,7 @@ struct Lib {
 
 // SAFETY: the library's entry points and its interfaces are immutable.
 unsafe impl Send for Lib {}
+// SAFETY: as for `Send`.
 unsafe impl Sync for Lib {}
 
 static LIB: OnceLock<Result<Lib, &'static str>> = OnceLock::new();

@@ -70,14 +70,19 @@ macro_rules! fns {
         struct Fns { $($n: $t,)* }
         impl Fns {
             unsafe fn load(gipa: GetProc, inst: VkInstance) -> Result<Fns, String> {
-                Ok(Fns { $($n: unsafe {
-                    let name = concat!(stringify!($t), "\0");
-                    let p = gipa(inst, name["PFN_".len()..].as_ptr().cast());
-                    if p.is_null() {
-                        return Err(format!("{} not found", stringify!($t)));
-                    }
-                    core::mem::transmute::<*const c_void, $t>(p)
-                },)* })
+                Ok(Fns {
+                    $($n: {
+                        // SAFETY: `gipa` is the loader's lookup; `$t` matches the named Vulkan command.
+                        unsafe {
+                            let name = concat!(stringify!($t), "\0");
+                            let p = gipa(inst, name["PFN_".len()..].as_ptr().cast());
+                            if p.is_null() {
+                                return Err(format!("{} not found", stringify!($t)));
+                            }
+                            core::mem::transmute::<*const c_void, $t>(p)
+                        }
+                    },)*
+                })
             }
         }
     };
@@ -305,6 +310,7 @@ pub(crate) fn run(args: &[String]) -> Result<u32, String> {
 }
 
 unsafe fn open_vk(loader: &str) -> Result<Vk, String> {
+    // SAFETY: `loader` is a Vulkan loader library path; all Vulkan calls use valid structs.
     unsafe {
         let path = std::ffi::CString::new(loader).map_err(|_| "bad loader path")?;
         let lib = dlopen(path.as_ptr(), 2);
@@ -365,6 +371,7 @@ unsafe fn open_vk(loader: &str) -> Result<Vk, String> {
 }
 
 unsafe fn open_device(vk: &mut Vk) -> Result<(), String> {
+    // SAFETY: `vk` holds a live instance and loaded Vulkan entry points.
     unsafe {
         let mut n = 1u32;
         let mut phys = null_mut();
@@ -478,6 +485,7 @@ unsafe fn open_device(vk: &mut Vk) -> Result<(), String> {
 }
 
 unsafe fn open_memory(vk: &mut Vk, phys: VkPhysicalDevice) -> Result<(), String> {
+    // SAFETY: `vk` holds a live device and `phys` is its physical device.
     unsafe {
         let mut mp: VkPhysicalDeviceMemoryProperties = core::mem::zeroed();
         (vk.f.get_physical_device_memory_properties)(phys, &mut mp);
@@ -529,6 +537,7 @@ struct Objects {
 }
 
 unsafe fn destroy(vk: &Vk, o: &Objects) {
+    // SAFETY: all handles in `o` belong to `vk.device` and are idle.
     unsafe {
         let d = vk.device;
         for &b in &o.buffers {
@@ -582,6 +591,7 @@ unsafe fn dispatch_case(
     timeout_ms: u64,
     o: &mut Objects,
 ) -> Result<Outcome, String> {
+    // SAFETY: `vk` holds a live device and pool; all Vulkan pointers are valid for each call.
     unsafe {
         let d = vk.device;
         let nsets = case
@@ -681,6 +691,7 @@ unsafe fn bind_buffers(
     case: &Case,
     o: &mut Objects,
 ) -> Result<Vec<VkDescriptorSet>, String> {
+    // SAFETY: `vk` and `o` hold live handles on `vk.device`.
     unsafe {
         let d = vk.device;
         let count = |t| {
@@ -789,6 +800,7 @@ unsafe fn record_and_wait(
     sets: &[VkDescriptorSet],
     timeout_ms: u64,
 ) -> Result<Outcome, String> {
+    // SAFETY: `vk`, `pipe`, `layout`, and `sets` are live on `vk.device`.
     unsafe {
         let d = vk.device;
         let cb = vk.cbuf;

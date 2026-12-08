@@ -266,6 +266,7 @@ impl Drop for Vk {
     fn drop(&mut self) {
         // The device and instance go on every way out, an early error or a
         // timeout included, so the host closes the card and leaves no engine running.
+        // SAFETY: non-null device and instance handles are destroyed once on drop.
         unsafe {
             if !self.device.is_null() {
                 cmd!(self, PFN_vkDestroyDevice)(self.device, null());
@@ -472,6 +473,7 @@ fn run() -> Result<u32, String> {
 
 unsafe fn exercise(vk: &mut Vk, opts: &RunOpts) -> Result<u32, String> {
     let mut failures = 0;
+    // SAFETY: Vulkan C ABI calls use handles, pointers, and mappings valid for this run.
     unsafe {
         let app = VkApplicationInfo {
             sType: VK_STRUCTURE_TYPE_APPLICATION_INFO,
@@ -889,6 +891,7 @@ unsafe fn exercise(vk: &mut Vk, opts: &RunOpts) -> Result<u32, String> {
 unsafe fn events(vk: &Vk, b: &Buf) -> Result<u32, String> {
     let (queue, cbuf) = (vk.queue, vk.cbuf);
     let mut failures = 0;
+    // SAFETY: `vk` and `b` hold live handles and mapped memory; Vulkan C ABI arguments are valid.
     unsafe {
         let info = VkEventCreateInfo {
             sType: VK_STRUCTURE_TYPE_EVENT_CREATE_INFO,
@@ -951,6 +954,7 @@ unsafe fn events(vk: &Vk, b: &Buf) -> Result<u32, String> {
 
 unsafe fn pipeline_cache(vk: &Vk) -> Result<u32, String> {
     let mut failures = 0;
+    // SAFETY: `vk.device` is live and `h` is a POD header struct matching the queried size.
     unsafe {
         let info = VkPipelineCacheCreateInfo {
             sType: VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
@@ -990,6 +994,7 @@ unsafe fn pipeline_cache(vk: &Vk) -> Result<u32, String> {
 }
 
 unsafe fn opaque_fd_roundtrip(vk: &Vk) -> u32 {
+    // SAFETY: `vk.device` is live; exported and imported memory pointers stay within the allocation.
     unsafe {
         let export = VkExportMemoryAllocateInfo {
             sType: VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
@@ -1050,6 +1055,7 @@ unsafe fn alloc_for(
     map: bool,
     next: *const c_void,
 ) -> Result<(VkDeviceMemory, *mut u8), String> {
+    // SAFETY: caller provides a live `vk.device` and a valid `next` chain for `vkAllocateMemory`.
     unsafe {
         let types = &vk.mem_props.memoryTypes;
         let idx = (0..vk.mem_props.memoryTypeCount)
@@ -1090,6 +1096,7 @@ unsafe fn alloc(vk: &Vk, bytes: u64) -> Result<(VkDeviceMemory, *mut u8), String
         alignment: 0,
         memoryTypeBits: 1,
     };
+    // SAFETY: caller provides a live `vk.device` and `next` is null.
     unsafe { alloc_for(vk, &req, 0, true, null()) }
 }
 
@@ -1099,6 +1106,7 @@ unsafe fn buffer(
     offset: u64,
     bytes: u64,
 ) -> Result<Buf, String> {
+    // SAFETY: caller provides a live `vk.device` and `mem` with at least `offset + bytes` mapped.
     unsafe {
         let ci = VkBufferCreateInfo {
             sType: VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
@@ -1139,6 +1147,7 @@ unsafe fn buffer(
 
 unsafe fn descriptors(vk: &Vk, buf: &Buf) -> Result<u32, String> {
     let mut failures = 0;
+    // SAFETY: `vk.device` and `buf` are live; all Vulkan C ABI handles and descriptors are valid.
     unsafe {
         let d = vk.device;
         let mut ici = image_info(
@@ -1355,6 +1364,7 @@ unsafe fn descriptors(vk: &Vk, buf: &Buf) -> Result<u32, String> {
 
 unsafe fn draw_state(vk: &Vk, b: &Buf) -> Result<u32, String> {
     let mut failures = 0;
+    // SAFETY: `vk` and `b` hold live handles; all Vulkan C ABI structs and pointers are valid.
     unsafe {
         let (d, cbuf) = (vk.device, vk.cbuf);
         let ici = image_info(
@@ -1514,6 +1524,7 @@ unsafe fn image(
     vk: &Vk,
     ci: &VkImageCreateInfo,
 ) -> Result<(VkImage, VkMemoryRequirements), String> {
+    // SAFETY: `vk.device` is live and `ci` is a valid `VkImageCreateInfo`.
     unsafe {
         let mut image = 0;
         vk_ok(
@@ -1532,6 +1543,7 @@ unsafe fn view(
     format: VkFormat,
     aspect: VkImageAspectFlags,
 ) -> Result<VkImageView, String> {
+    // SAFETY: caller provides a live `vk.device` and valid `image` handle.
     unsafe { view_layers(vk, image, format, aspect, 1) }
 }
 
@@ -1542,6 +1554,7 @@ unsafe fn view_layers(
     aspect: VkImageAspectFlags,
     layers: u32,
 ) -> Result<VkImageView, String> {
+    // SAFETY: caller provides a live `vk.device` and valid `image` handle.
     unsafe {
         let mut ci: VkImageViewCreateInfo = core::mem::zeroed();
         ci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
@@ -1571,6 +1584,7 @@ unsafe fn framebuffer(
     width: u32,
     height: u32,
 ) -> Result<VkFramebuffer, String> {
+    // SAFETY: caller provides a live `vk.device`, `pass`, and attachment `views`.
     unsafe {
         let mut ci: VkFramebufferCreateInfo = core::mem::zeroed();
         ci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
@@ -1596,6 +1610,7 @@ unsafe fn begin_pass(
     area: VkRect2D,
     clears: &[VkClearValue],
 ) {
+    // SAFETY: `vk.cbuf` is recording and `pass`, `fb`, and `clears` are valid for the call.
     unsafe {
         let mut bi: VkRenderPassBeginInfo = core::mem::zeroed();
         bi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
@@ -1615,6 +1630,7 @@ fn clear_color(float32: [f32; 4]) -> VkClearValue {
 }
 
 unsafe fn barrier(vk: &Vk, stages: [VkPipelineStageFlags; 2], access: [VkAccessFlags; 2]) {
+    // SAFETY: `vk.cbuf` is recording and `mb` is a valid `VkMemoryBarrier`.
     unsafe {
         let mut mb: VkMemoryBarrier = core::mem::zeroed();
         mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
@@ -1630,6 +1646,7 @@ unsafe fn host_buffer(
     bytes: u64,
     usage: VkBufferUsageFlags,
 ) -> Result<(VkBuffer, VkDeviceMemory, *mut u8), String> {
+    // SAFETY: `vk.device` is live; Vulkan C ABI handles and pointers are valid.
     unsafe {
         let ci = VkBufferCreateInfo {
             sType: VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
@@ -1669,6 +1686,7 @@ unsafe fn storage_sets(
     ),
     String,
 > {
+    // SAFETY: `vk.device` is live; descriptor layout, pool, and set arrays match the counts.
     unsafe {
         let d = vk.device;
         let slots: Vec<_> = (0..bindings)
@@ -1727,6 +1745,7 @@ unsafe fn storage_sets(
 }
 
 unsafe fn write_ssbo(vk: &Vk, set: VkDescriptorSet, binding: u32, buf: VkBuffer) {
+    // SAFETY: `vk.device`, `set`, and `buf` are live handles matching the write struct.
     unsafe {
         let bi = VkDescriptorBufferInfo {
             buffer: buf,
@@ -1751,6 +1770,7 @@ struct Pipe {
 }
 
 unsafe fn destroy_pipe(vk: &Vk, p: Pipe) {
+    // SAFETY: `vk.device` is live and `p`'s handles are owned here and not used after.
     unsafe {
         cmd!(vk, PFN_vkDestroyPipeline)(vk.device, p.pipe, null());
         cmd!(vk, PFN_vkDestroyPipelineLayout)(vk.device, p.layout, null());
@@ -1769,6 +1789,7 @@ fn words(spv: &[u8]) -> Vec<u32> {
 }
 
 unsafe fn shader_module(vk: &Vk, spv: &[u8]) -> Result<VkShaderModule, String> {
+    // SAFETY: `vk.device` is live and `words` provides 4-byte-aligned SPIR-V code.
     unsafe {
         let words = words(spv);
         let ci = VkShaderModuleCreateInfo {
@@ -1805,6 +1826,7 @@ unsafe fn pipeline_layout(
     stages: VkShaderStageFlags,
     push_bytes: u32,
 ) -> Result<VkPipelineLayout, String> {
+    // SAFETY: `vk.device` is live and `sets` and `range` live for the call.
     unsafe {
         let range = VkPushConstantRange {
             stageFlags: stages,
@@ -1835,6 +1857,7 @@ unsafe fn compute_pipeline(
     set_layout: VkDescriptorSetLayout,
     push_bytes: u32,
 ) -> Result<Pipe, String> {
+    // SAFETY: `vk.device` and `set_layout` are live and `spv` is valid SPIR-V.
     unsafe {
         let module = shader_module(vk, spv)?;
         let layout = pipeline_layout(vk, &[set_layout], VK_SHADER_STAGE_COMPUTE_BIT, push_bytes)?;
@@ -1862,12 +1885,14 @@ unsafe fn compute_pipeline(
 
 unsafe fn push<T>(vk: &Vk, layout: VkPipelineLayout, stages: VkShaderStageFlags, data: &[T]) {
     let bytes = size_of_val(data) as u32;
+    // SAFETY: `vk.cbuf` is recording, `layout` is valid, and `data` holds `bytes` initialized bytes.
     unsafe {
         cmd!(vk, PFN_vkCmdPushConstants)(vk.cbuf, layout, stages, 0, bytes, data.as_ptr().cast())
     }
 }
 
 unsafe fn dispatch(vk: &Vk, p: &Pipe, set: VkDescriptorSet, constants: &[u32], groups: u32) {
+    // SAFETY: `vk.cbuf` is recording and `p`, `set`, and `constants` are valid for compute dispatch.
     unsafe {
         let (cb, point) = (vk.cbuf, VK_PIPELINE_BIND_POINT_COMPUTE);
         cmd!(vk, PFN_vkCmdBindPipeline)(cb, point, p.pipe);
@@ -1886,6 +1911,7 @@ unsafe fn begin(vk: &Vk, cb: VkCommandBuffer) -> Result<(), String> {
         flags: 0,
         pInheritanceInfo: null(),
     };
+    // SAFETY: `cb` is a live command buffer and `info` is valid for `vkBeginCommandBuffer`.
     unsafe { vk_ok(cmd!(vk, PFN_vkBeginCommandBuffer)(cb, &info), "begin") }
 }
 
@@ -1901,6 +1927,7 @@ unsafe fn submit(vk: &Vk, fence: VkFence) -> Result<(), String> {
         signalSemaphoreCount: 0,
         pSignalSemaphores: null(),
     };
+    // SAFETY: `vk.queue`, `vk.cbuf`, and `fence` are live handles valid for submission.
     unsafe {
         vk_ok(
             cmd!(vk, PFN_vkQueueSubmit)(vk.queue, 1, &info, fence),
@@ -1910,6 +1937,7 @@ unsafe fn submit(vk: &Vk, fence: VkFence) -> Result<(), String> {
 }
 
 unsafe fn submit_and_wait(vk: &Vk, timeout_ns: u64) -> Result<bool, String> {
+    // SAFETY: `vk.device`, `vk.queue`, `vk.cbuf`, and `vk.fence` are live handles.
     unsafe {
         vk_ok(
             cmd!(vk, PFN_vkResetFences)(vk.device, 1, &vk.fence),
@@ -1925,6 +1953,7 @@ unsafe fn submit_and_wait(vk: &Vk, timeout_ns: u64) -> Result<bool, String> {
 }
 
 unsafe fn execute(vk: &Vk, record: &dyn Fn()) -> Result<bool, String> {
+    // SAFETY: `vk` holds live handles and `record` only records valid commands on `vk.cbuf`.
     unsafe {
         begin(vk, vk.cbuf)?;
         record();
@@ -1935,6 +1964,7 @@ unsafe fn execute(vk: &Vk, record: &dyn Fn()) -> Result<bool, String> {
 
 unsafe fn compute_shaders(vk: &Vk) -> Result<u32, String> {
     let mut failures = 0;
+    // SAFETY: `vk` holds live handles; all Vulkan C ABI calls and mapped reads/writes stay in bounds.
     unsafe {
         let (d, cbuf) = (vk.device, vk.cbuf);
         let mem = alloc(vk, 256 << 10)?;
@@ -2172,6 +2202,7 @@ unsafe fn compute_shaders(vk: &Vk) -> Result<u32, String> {
 
 unsafe fn stress_compute(vk: &Vk, stress_secs: u64) -> Result<u32, String> {
     let mut failures = 0;
+    // SAFETY: `vk` holds live handles; `out.cpu` is mapped for `threads` u32 words.
     unsafe {
         let d = vk.device;
         let workgroups = 4096u32;
@@ -2269,6 +2300,7 @@ unsafe fn make_render_pass(
     depth_fmt: Option<VkFormat>,
     view_mask: u32,
 ) -> Result<VkRenderPass, String> {
+    // SAFETY: `vk.device` is live and all render pass create-info pointers live for the call.
     unsafe {
         let mut atts: [VkAttachmentDescription; 2] = core::mem::zeroed();
         atts[0].format = color_fmt;
@@ -2350,6 +2382,7 @@ unsafe fn graphics_pipeline(
     attrs: &[VkVertexInputAttributeDescription],
     edit: &dyn Fn(&mut VkGraphicsPipelineCreateInfo),
 ) -> Result<Pipe, String> {
+    // SAFETY: `vk.device` and `rp` are live and all pipeline create-info pointers live for the call.
     unsafe {
         let d = vk.device;
         let modules = vec![shader_module(vk, vs)?, shader_module(vk, fs)?];
@@ -2535,6 +2568,7 @@ unsafe fn graphics_scenes(vk: &Vk, opts: &RunOpts) -> Result<u32, String> {
     const DRAWN: VkPipelineStageFlags = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
     let mut failures = 0;
+    // SAFETY: `vk` holds live handles; all Vulkan C ABI calls and mapped accesses are valid and in bounds.
     unsafe {
         let (d, cb) = (vk.device, vk.cbuf);
 
@@ -3245,6 +3279,7 @@ unsafe fn divisor_scenes(
         return Ok(0);
     }
     let mut failures = 0;
+    // SAFETY: `vk`, `lin`, `rp_lin`, and `fb_lin` are live; host copies fit their allocated buffers.
     unsafe {
         let (d, cb) = (vk.device, vk.cbuf);
         let usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
@@ -3361,6 +3396,7 @@ impl Capture {
     /// The index of the vertex in slot `k` of buffer 0, if its position
     /// is one `xfb.vert` makes.
     unsafe fn vertex(&self, k: usize) -> Option<u32> {
+        // SAFETY: caller guarantees `k` is within the mapped `pos` buffer and 4-byte aligned.
         let word = |at: usize| unsafe { self.pos.add(at).cast::<f32>().read_volatile() };
         let i = word(k * 16);
         let whole = [word(k * 16 + 4), word(k * 16 + 8), word(k * 16 + 12)] == [-i, 0.5, 1.0];
@@ -3370,7 +3406,9 @@ impl Capture {
     /// Whether slot `k` of buffer 1 holds vertex `v`'s colour after 16
     /// bytes left as they were.
     unsafe fn coloured(&self, k: usize, v: u32) -> bool {
+        // SAFETY: caller guarantees `k` is within the mapped `colour` buffer.
         let at = |b: usize| unsafe { self.colour.add(k * 32 + b).read_volatile() };
+        // SAFETY: caller guarantees `k` is within the mapped `colour` buffer and `b` is 4-byte aligned.
         let word = |b: usize| unsafe { self.colour.add(k * 32 + b).cast::<f32>().read_volatile() };
         let i = v as f32;
         (0..16).all(|b| at(b) == POISON)
@@ -3378,6 +3416,7 @@ impl Capture {
     }
 
     unsafe fn counter(&self, b: usize) -> u32 {
+        // SAFETY: caller guarantees `b` is within the mapped `counters` buffer.
         unsafe { self.counters.add(4 * b).cast::<u32>().read_volatile() }
     }
 
@@ -3386,6 +3425,7 @@ impl Capture {
     unsafe fn first_written(&self, b: usize, from: usize, to: usize) -> Option<usize> {
         let (base, stride) = [(self.pos, 16), (self.colour, 32)][b];
         let poisoned = |k: usize| {
+            // SAFETY: caller guarantees `from..to` lies within the mapped buffer `b`.
             (0..stride).all(|i| unsafe { base.add(k * stride + i).read_volatile() } == POISON)
         };
         (from..to).find(|&k| !poisoned(k))
@@ -3430,6 +3470,7 @@ unsafe fn xfb_scenes(vk: &Vk, rp_lin: VkRenderPass, fb_lin: VkFramebuffer) -> Re
         return Ok(0);
     }
     let mut failures = 0;
+    // SAFETY: `vk`, `rp_lin`, and `fb_lin` are live; mapped transform feedback buffers cover `WIDE` slots.
     unsafe {
         let d = vk.device;
         let usage = VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT;
@@ -3590,6 +3631,7 @@ unsafe fn xfb_scenes(vk: &Vk, rp_lin: VkRenderPass, fb_lin: VkFramebuffer) -> Re
 /// winding, with the colour whole; and whether every slot after them, up
 /// to `slots`, was left untouched in both buffers.
 unsafe fn judge_capture(cap: &Capture, tris: &[[u32; 3]], slots: usize) -> (usize, bool) {
+    // SAFETY: caller guarantees `cap` maps at least `slots` entries and `3 * tris.len() <= slots`.
     unsafe {
         let written = tris
             .iter()
@@ -3613,6 +3655,7 @@ unsafe fn judge_capture(cap: &Capture, tris: &[[u32; 3]], slots: usize) -> (usiz
 /// `xfb.vert` with no vertex input, drawing a list or a strip, with
 /// rasterization off.
 unsafe fn xfb_pipeline(vk: &Vk, rp: VkRenderPass, strip: bool) -> Result<Pipe, String> {
+    // SAFETY: `vk.device` and `rp` are live and the state structs live for `graphics_pipeline`.
     unsafe {
         let mut ia: VkPipelineInputAssemblyStateCreateInfo = core::mem::zeroed();
         ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
@@ -3663,6 +3706,7 @@ unsafe fn line_scenes(
         ));
     }
     let mut failures = 0;
+    // SAFETY: `vk`, `lin`, `rp_lin`, and `fb_lin` are live; all Vulkan C ABI structs live for each call.
     unsafe {
         let cb = vk.cbuf;
         for (name, mode, rule) in scenes {
@@ -3726,6 +3770,7 @@ struct SamplerSet {
 }
 
 unsafe fn sampler_set(vk: &Vk) -> Result<SamplerSet, String> {
+    // SAFETY: `vk.device` is live and all descriptor create/allocate structs are valid.
     unsafe {
         let d = vk.device;
         let binding = VkDescriptorSetLayoutBinding {
@@ -3787,6 +3832,7 @@ unsafe fn sampler_set(vk: &Vk) -> Result<SamplerSet, String> {
 }
 
 unsafe fn destroy_sampler_set(vk: &Vk, one: SamplerSet) {
+    // SAFETY: `vk.device` is live and `one`'s handles are owned here and not used after.
     unsafe {
         let d = vk.device;
         cmd!(vk, PFN_vkDestroyPipelineLayout)(d, one.layout, null());
@@ -3797,6 +3843,7 @@ unsafe fn destroy_sampler_set(vk: &Vk, one: SamplerSet) {
 
 /// The set's sampler and view, read in shader-read-only layout.
 unsafe fn write_sampler(vk: &Vk, set: VkDescriptorSet, sampler: VkSampler, view: VkImageView) {
+    // SAFETY: `vk.device`, `set`, `sampler`, and `view` are live handles matching the write struct.
     unsafe {
         let ii = VkDescriptorImageInfo {
             sampler,
@@ -3855,6 +3902,7 @@ unsafe fn depth_sampled_scenes(
         Some(s as f32 / 255.0)
     };
     let mut failures = 0;
+    // SAFETY: `vk`, `lin`, `rp_lin`, and `fb_lin` are live; all Vulkan C ABI calls and mappings are valid.
     unsafe {
         let (d, cb) = (vk.device, vk.cbuf);
         let one = sampler_set(vk)?;
@@ -4077,6 +4125,7 @@ unsafe fn border_scenes(
     const TEXELS: u32 = 4;
     let texel = |i: usize, j: usize| [i as u8 * 60 + 20, j as u8 * 60 + 20, 100, 255];
     let mut failures = 0;
+    // SAFETY: `vk`, `lin`, `rp_lin`, and `fb_lin` are live; `up_cpu` maps 64 bytes for the 4x4 texture.
     unsafe {
         let (d, cb) = (vk.device, vk.cbuf);
         let usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
@@ -4277,6 +4326,7 @@ unsafe fn sized_scene(vk: &Vk, name: &str, [w, h]: [u32; 2], strip: bool) -> Res
     const COLOR: VkImageAspectFlags = VK_IMAGE_ASPECT_COLOR_BIT;
     const CLEAR: [f32; 4] = [0.125, 0.25, 0.5, 1.0];
     let mut failures = 0;
+    // SAFETY: `vk` holds live handles and `rb_cpu` maps `bytes` bytes for readback.
     unsafe {
         let (d, cb) = (vk.device, vk.cbuf);
         let usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
@@ -4438,6 +4488,7 @@ unsafe fn target(
     view_next: *const c_void,
     place: Place,
 ) -> Result<Target, String> {
+    // SAFETY: `vk.device` is live, `ci` and `view_next` are valid, and `offset + layout.offset` lies in the mapping.
     unsafe {
         let d = vk.device;
         let (image, mut req) = image(vk, ci)?;
@@ -4503,6 +4554,7 @@ unsafe fn target(
 }
 
 unsafe fn free_target(vk: &Vk, t: Target) {
+    // SAFETY: `vk.device` is live and `t`'s handles are owned here and not used after.
     unsafe {
         cmd!(vk, PFN_vkDestroyImageView)(vk.device, t.view, null());
         cmd!(vk, PFN_vkDestroyImage)(vk.device, t.image, null());
@@ -4511,6 +4563,7 @@ unsafe fn free_target(vk: &Vk, t: Target) {
 }
 
 unsafe fn drawn_to_host(vk: &Vk) {
+    // SAFETY: `vk.cbuf` is recording.
     unsafe {
         barrier(
             vk,
@@ -4591,6 +4644,7 @@ unsafe fn drawn(
     draw: &dyn Fn(),
 ) -> Result<u32, String> {
     let mut failures = 0;
+    // SAFETY: `vk` and `target` are live and `draw` only records valid commands on `vk.cbuf`.
     unsafe {
         target.poison();
         let ok = execute(vk, &|| {
@@ -4609,6 +4663,7 @@ unsafe fn binds_at_offset(vk: &Vk, bind: PFN_vkBindBufferMemory2) -> Result<bool
     const PAGE: u64 = 4096;
     const KEPT: u32 = 0x5a5a_5a5a;
     const FILL: u32 = 0x600d_f111;
+    // SAFETY: `vk.device` and `bind` are valid and `words` covers `size` mapped bytes.
     unsafe {
         let d = vk.device;
         let ci = VkBufferCreateInfo {
@@ -4664,6 +4719,7 @@ unsafe fn binds_at_offset(vk: &Vk, bind: PFN_vkBindBufferMemory2) -> Result<bool
 }
 
 unsafe fn render_pass2(vk: &Vk, resolve: bool) -> Result<VkRenderPass, String> {
+    // SAFETY: `vk.device` is live and all render pass 2 structs live for the call.
     unsafe {
         let mut a: VkAttachmentDescription2 = core::mem::zeroed();
         a.sType = VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_2;
@@ -4720,6 +4776,7 @@ unsafe fn floor_scenes(
 ) -> Result<u32, String> {
     const RGBA8: VkFormat = VK_FORMAT_R8G8B8A8_UNORM;
     let mut failures = 0;
+    // SAFETY: `vk`, `lin`, `rp_lin`, and `fb_lin` are live; all Vulkan C ABI calls and mappings are valid.
     unsafe {
         let (d, cb) = (vk.device, vk.cbuf);
         let scene1 = [spv!("tri_solid.vert"), spv!("tri_solid.frag")];

@@ -636,10 +636,8 @@ fn warm_bring_up_triggers_mode1_reset_and_proves_c81_cleared() {
     assert!(card.wait(&queue, seq, 1_000_000).unwrap());
     assert!(queue.completed() >= seq);
     // SAFETY: `mem` is live and its cpu view spans its blocks.
-    assert_eq!(
-        unsafe { core::ptr::read_volatile(mem.cpu.cast::<u32>()) },
-        0x4242_1337
-    );
+    let word = unsafe { core::ptr::read_volatile(mem.cpu.cast::<u32>()) };
+    assert_eq!(word, 0x4242_1337);
 
     card.destroy_queue(queue).unwrap();
     card.free(mem).unwrap();

@@ -576,6 +576,7 @@ fn stage_hostile() -> Result<(), String> {
         ioctl_call(fd, &mut qc).map_err(|e| format!("qcreate raw: {e}"))?;
         let off = qc.fence_offset as i64;
 
+        // SAFETY: `fd` is open and `off` is the fence page offset; expected to fail.
         let p = unsafe {
             mmap(
                 null_mut(),
@@ -591,6 +592,7 @@ fn stage_hostile() -> Result<(), String> {
             "writable mmap of fence page unexpectedly succeeded",
         )?;
 
+        // SAFETY: `fd` is open and `off` is the fence page offset; expected to fail.
         let p = unsafe {
             mmap(
                 null_mut(),
@@ -607,6 +609,7 @@ fn stage_hostile() -> Result<(), String> {
         )?;
 
         // RO mmap succeeds, mprotect RW MUST fail (VM_MAYWRITE cleared).
+        // SAFETY: `fd` is open and `off` is the valid fence page offset.
         let p = unsafe {
             mmap(
                 null_mut(),
@@ -618,8 +621,10 @@ fn stage_hostile() -> Result<(), String> {
             )
         };
         check(p != MAP_FAILED, "RO mmap of fence page failed")?;
+        // SAFETY: `p` is the live one-page mapping from `mmap` above.
         let mp = unsafe { mprotect(p, PAGE_SIZE as usize, PROT_READ | PROT_WRITE) };
         check(mp != 0, "mprotect RW on fence page unexpectedly succeeded")?;
+        // SAFETY: `p` is the live one-page mapping from `mmap` above and is not used after.
         unsafe { munmap(p, PAGE_SIZE as usize) };
 
         let mut qd = QueueDestroy::zeroed();
@@ -627,6 +632,7 @@ fn stage_hostile() -> Result<(), String> {
         ioctl_call(fd, &mut qd).map_err(|e| format!("qdestroy 1: {e}"))?;
         expect_ioctl_err::<QueueDestroy>(fd, EINVAL, "double qdestroy", |r| r.id = qc.id)?;
 
+        // SAFETY: `fd` is open and `off` is the revoked fence offset; expected to fail.
         let p = unsafe {
             mmap(
                 null_mut(),
@@ -645,6 +651,7 @@ fn stage_hostile() -> Result<(), String> {
         let mut al = Alloc::zeroed();
         al.bytes = BLOCK_SIZE;
         ioctl_call(fd, &mut al).map_err(|e| format!("alloc raw: {e}"))?;
+        // SAFETY: `fd` is open and `al.out.map_offset` is a live BO offset; expected to fail.
         let p = unsafe {
             mmap(
                 null_mut(),
@@ -670,6 +677,7 @@ fn stage_hostile() -> Result<(), String> {
         let dmabuf_fd = card
             .share(&mem)
             .map_err(|e| format!("share for mmap check: {e}"))?;
+        // SAFETY: `dmabuf_fd` is an open exported dma-buf fd; expected to fail.
         let p = unsafe {
             mmap(
                 null_mut(),
@@ -684,6 +692,7 @@ fn stage_hostile() -> Result<(), String> {
             p == MAP_FAILED,
             "mmap on exported dma-buf fd unexpectedly succeeded",
         )?;
+        // SAFETY: `dmabuf_fd` is owned here and not used after.
         unsafe { close(dmabuf_fd as i32) };
         let mut gc = DrmGemClose {
             handle: al.out.handle,
@@ -803,6 +812,7 @@ fn stage_hostile() -> Result<(), String> {
         check(file_status(&g)? == 0, "held sync file not pending")?;
         // The view alone goes, so closing the file ends the queue first and
         // the block, still mapped for the gpu, after it.
+        // SAFETY: `gate.cpu` is the live `gate.bytes` mapping and is not touched after.
         unsafe { munmap(gate.cpu.cast(), gate.bytes as usize) };
         drop(c);
         let (st, dc) = file_settle(&g, Duration::from_secs(1))?;

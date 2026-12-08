@@ -28,6 +28,7 @@ pub(crate) unsafe fn write_words(cpu: *mut u8, words: &[u32]) {
 
 // SAFETY: `cpu` views device memory owned by the chunk until it is freed.
 unsafe impl Send for Chunk {}
+// SAFETY: `Chunk` holds no unsynchronized interior mutability; callers synchronize GPU/CPU writes.
 unsafe impl Sync for Chunk {}
 
 #[derive(Debug, Clone, Copy)]

@@ -305,6 +305,7 @@ fn submit_ib(
     off: u64,
     words: &[u32],
 ) -> Result<u64, String> {
+    // SAFETY: `off` lies inside the live allocation `mem`.
     let dst = unsafe { mem.cpu.add(off as usize).cast::<u32>() };
     for (i, &w) in words.iter().enumerate() {
         // SAFETY: caller places `words` inside the live allocation `mem`.
@@ -488,6 +489,7 @@ fn watch_power(
             .map_err(|e| format!("pm4 build failed: {e}"))?;
     }
     let ib_words = pm4.dwords();
+    // SAFETY: `IB_OFF` lies inside the 2 MiB block `mem`.
     let dst = unsafe { mem.cpu.add(IB_OFF as usize).cast::<u32>() };
     for (i, &w) in ib_words.iter().enumerate() {
         // SAFETY: `IB_OFF` + ~32 KiB sits inside the 2 MiB block `mem`.

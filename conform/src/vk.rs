@@ -282,10 +282,8 @@ impl Gpu {
         };
         let mut version = LOADER_INTERFACE;
         // SAFETY: the driver writes the version it agrees to.
-        ok(
-            unsafe { negotiate(&mut version) },
-            "negotiating the loader interface",
-        )?;
+        let r = unsafe { negotiate(&mut version) };
+        ok(r, "negotiating the loader interface")?;
         // SAFETY: every call below follows the Vulkan API with valid arguments.
         unsafe { Self::make(gipa) }
     }

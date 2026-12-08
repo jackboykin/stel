@@ -307,8 +307,9 @@ impl Pool {
             va,
             first,
             layout: Some(Arc::clone(layout)),
-            // SAFETY: the run lies inside the pool's memory and host copy.
+            // SAFETY: the run lies inside the pool's memory.
             cpu: unsafe { cpu.add(dw) },
+            // SAFETY: the run lies inside the pool's host copy.
             mirror: unsafe { self.mirror.as_mut_ptr().add(dw) },
         };
         // A descriptor never written reads as all zeros: no memory at all.

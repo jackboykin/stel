@@ -814,29 +814,32 @@ pub(crate) unsafe extern "system" fn queue_submit(
     // SAFETY: this driver's queue; `submits` holds `count` infos, each
     // valid and naming this driver's objects.
     let (queue, submits) = unsafe { (dispatchable::<Queue>(q), slice(submits, count)) };
-    let batches = submits.iter().map(|s| unsafe {
-        let timeline = find_in_chain(
-            s.pNext as *mut c_void,
-            VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
-        )
-        .map(|t| &*t.cast::<VkTimelineSemaphoreSubmitInfo>());
-        let waited = timeline.map_or(&[][..], |t| {
-            slice(t.pWaitSemaphoreValues, t.waitSemaphoreValueCount)
-        });
-        let signalled = timeline.map_or(&[][..], |t| {
-            slice(t.pSignalSemaphoreValues, t.signalSemaphoreValueCount)
-        });
-        Batch::new(
-            queue,
-            named(slice(s.pWaitSemaphores, s.waitSemaphoreCount), waited),
-            slice(s.pCommandBuffers, s.commandBufferCount)
-                .iter()
-                .copied(),
-            named(
-                slice(s.pSignalSemaphores, s.signalSemaphoreCount),
-                signalled,
-            ),
-        )
+    let batches = submits.iter().map(|s| {
+        // SAFETY: `s` is a valid submit info naming this driver's objects.
+        unsafe {
+            let timeline = find_in_chain(
+                s.pNext as *mut c_void,
+                VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
+            )
+            .map(|t| &*t.cast::<VkTimelineSemaphoreSubmitInfo>());
+            let waited = timeline.map_or(&[][..], |t| {
+                slice(t.pWaitSemaphoreValues, t.waitSemaphoreValueCount)
+            });
+            let signalled = timeline.map_or(&[][..], |t| {
+                slice(t.pSignalSemaphoreValues, t.signalSemaphoreValueCount)
+            });
+            Batch::new(
+                queue,
+                named(slice(s.pWaitSemaphores, s.waitSemaphoreCount), waited),
+                slice(s.pCommandBuffers, s.commandBufferCount)
+                    .iter()
+                    .copied(),
+                named(
+                    slice(s.pSignalSemaphores, s.signalSemaphoreCount),
+                    signalled,
+                ),
+            )
+        }
     });
     queue.take(batches, fence).err().unwrap_or(VK_SUCCESS)
 }
@@ -861,16 +864,19 @@ pub(crate) unsafe extern "system" fn queue_submit2(
     // SAFETY: this driver's queue; `submits` holds `count` infos, each
     // valid and naming this driver's objects.
     let (queue, submits) = unsafe { (dispatchable::<Queue>(q), slice(submits, count)) };
-    let batches = submits.iter().map(|s| unsafe {
-        let waits = slice(s.pWaitSemaphoreInfos, s.waitSemaphoreInfoCount);
-        let buffers = slice(s.pCommandBufferInfos, s.commandBufferInfoCount);
-        let signals = slice(s.pSignalSemaphoreInfos, s.signalSemaphoreInfoCount);
-        Batch::new(
-            queue,
-            waits.iter().map(|w| (w.semaphore, Some(w.value))),
-            buffers.iter().map(|b| b.commandBuffer),
-            signals.iter().map(|g| (g.semaphore, Some(g.value))),
-        )
+    let batches = submits.iter().map(|s| {
+        // SAFETY: `s` is a valid submit info naming this driver's objects.
+        unsafe {
+            let waits = slice(s.pWaitSemaphoreInfos, s.waitSemaphoreInfoCount);
+            let buffers = slice(s.pCommandBufferInfos, s.commandBufferInfoCount);
+            let signals = slice(s.pSignalSemaphoreInfos, s.signalSemaphoreInfoCount);
+            Batch::new(
+                queue,
+                waits.iter().map(|w| (w.semaphore, Some(w.value))),
+                buffers.iter().map(|b| b.commandBuffer),
+                signals.iter().map(|g| (g.semaphore, Some(g.value))),
+            )
+        }
     });
     queue.take(batches, fence).err().unwrap_or(VK_SUCCESS)
 }

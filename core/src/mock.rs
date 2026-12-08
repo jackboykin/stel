@@ -1492,8 +1492,8 @@ impl Platform for MockPlatform {
         if vram_offset as usize + BLOCK_SIZE as usize > st.vram.len() {
             return Err(ErrorKind::InvalidArgument.at("mock view block", vram_offset, 0u8));
         }
-        // SAFETY: maps the vram file's block over the view's slot.
         let at = view.wrapping_add(index * BLOCK_SIZE as usize);
+        // SAFETY: maps the vram file's block over the view's slot.
         let got = unsafe {
             mmap(
                 at,

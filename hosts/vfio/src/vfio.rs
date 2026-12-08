@@ -118,6 +118,7 @@ impl MappedBar {
         }
         let len = usize::try_from(info.size)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "BAR size overflow"))?;
+        // SAFETY: `dev_fd` is a live VFIO device fd and `info` describes a mappable BAR.
         let ptr = unsafe {
             mmap(
                 ptr::null_mut(),
@@ -141,6 +142,7 @@ impl MappedBar {
 
 impl Drop for MappedBar {
     fn drop(&mut self) {
+        // SAFETY: `self.bar` was mapped by `MappedBar::map` for `self.bar.len()` bytes.
         unsafe { munmap(self.bar.base().cast::<c_void>(), self.bar.len()) };
     }
 }
@@ -168,6 +170,7 @@ impl VfioPlatform {
             .read(true)
             .write(true)
             .open("/dev/vfio/vfio")?;
+        // SAFETY: `container` is a live `/dev/vfio/vfio` fd; this ioctl takes no pointer.
         let ver = unsafe { ioctl(container.as_raw_fd(), VFIO_GET_API_VERSION) };
         if ver != VFIO_API_VERSION {
             return Err(io::Error::new(
@@ -186,9 +189,9 @@ impl VfioPlatform {
             argsz: std::mem::size_of::<VfioGroupStatus>() as u32,
             flags: 0,
         };
-        checked_ioctl(unsafe {
-            ioctl(group_file.as_raw_fd(), VFIO_GROUP_GET_STATUS, &mut status)
-        })?;
+        // SAFETY: `group_file` is a live VFIO group fd and `status` matches `VFIO_GROUP_GET_STATUS`.
+        let rc = unsafe { ioctl(group_file.as_raw_fd(), VFIO_GROUP_GET_STATUS, &mut status) };
+        checked_ioctl(rc)?;
         if (status.flags & VFIO_GROUP_FLAGS_VIABLE) == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -197,24 +200,30 @@ impl VfioPlatform {
         }
 
         let container_fd = container.as_raw_fd();
-        checked_ioctl(unsafe {
+        // SAFETY: `group_file` and `container_fd` are live VFIO fds.
+        let rc = unsafe {
             ioctl(
                 group_file.as_raw_fd(),
                 VFIO_GROUP_SET_CONTAINER,
                 &container_fd,
             )
-        })?;
+        };
+        checked_ioctl(rc)?;
 
-        let iommu_type =
-            if unsafe { ioctl(container_fd, VFIO_CHECK_EXTENSION, VFIO_TYPE1V2_IOMMU) } > 0 {
-                VFIO_TYPE1V2_IOMMU
-            } else {
-                VFIO_TYPE1_IOMMU
-            };
-        checked_ioctl(unsafe { ioctl(container_fd, VFIO_SET_IOMMU, iommu_type) })?;
+        // SAFETY: `container_fd` is a live VFIO container fd.
+        let has_v2 = unsafe { ioctl(container_fd, VFIO_CHECK_EXTENSION, VFIO_TYPE1V2_IOMMU) } > 0;
+        let iommu_type = if has_v2 {
+            VFIO_TYPE1V2_IOMMU
+        } else {
+            VFIO_TYPE1_IOMMU
+        };
+        // SAFETY: `container_fd` is a live VFIO container fd.
+        let rc = unsafe { ioctl(container_fd, VFIO_SET_IOMMU, iommu_type) };
+        checked_ioctl(rc)?;
 
         let c_pci = CString::new(pci_addr)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid PCI address"))?;
+        // SAFETY: `group_file` is a live VFIO group fd and `c_pci` is NUL-terminated.
         let dev_fd = unsafe {
             ioctl(
                 group_file.as_raw_fd(),
@@ -262,6 +271,7 @@ impl VfioPlatform {
 impl Platform for VfioPlatform {
     fn pci_read_u16(&self, offset: u16) -> Result<u16, Error> {
         let mut buf = [0u8; 2];
+        // SAFETY: `buf` holds 2 writable bytes and `dev_fd` is a live VFIO device fd.
         let n = unsafe {
             pread(
                 self.dev_fd.as_raw_fd(),
@@ -283,6 +293,7 @@ impl Platform for VfioPlatform {
 
     fn pci_write_u16(&self, offset: u16, val: u16) -> Result<(), Error> {
         let buf = val.to_le_bytes();
+        // SAFETY: `buf` holds 2 readable bytes and `dev_fd` is a live VFIO device fd.
         let n = unsafe {
             pwrite(
                 self.dev_fd.as_raw_fd(),
@@ -299,6 +310,7 @@ impl Platform for VfioPlatform {
 
     fn pci_write_u32(&self, offset: u16, val: u32) -> Result<(), Error> {
         let buf = val.to_le_bytes();
+        // SAFETY: `buf` holds 4 readable bytes and `dev_fd` is a live VFIO device fd.
         let n = unsafe {
             pwrite(
                 self.dev_fd.as_raw_fd(),
@@ -356,6 +368,7 @@ impl Platform for VfioPlatform {
     fn vram_view(&self, blocks: usize) -> Result<*mut u8, Error> {
         let len = blocks * BLOCK_SIZE as usize;
         // An inaccessible reservation that the blocks are mapped over.
+        // SAFETY: anonymous `PROT_NONE` reservation of `len` bytes.
         let base = unsafe { mmap(ptr::null_mut(), len, 0, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) };
         if base == MAP_FAILED {
             return Err(os_error("reserve a vram view (errno)", len));
@@ -374,6 +387,7 @@ impl Platform for VfioPlatform {
                 .want(self.vram_bar.bar.len()));
         }
         let at = view.wrapping_add(index * BLOCK_SIZE as usize);
+        // SAFETY: `at` lies inside `view`'s reservation and `vram_offset` is bounds-checked above.
         let got = unsafe {
             mmap(
                 at.cast(),
@@ -394,6 +408,7 @@ impl Platform for VfioPlatform {
     }
 
     fn vram_unview(&self, view: *mut u8, blocks: usize) {
+        // SAFETY: `view` came from `vram_view(blocks)` and is unused afterwards.
         unsafe { munmap(view.cast(), blocks * BLOCK_SIZE as usize) };
     }
 
@@ -427,6 +442,7 @@ impl Platform for VfioPlatform {
         let align_u64 = (align.max(page)) as u64;
         let iova = self.next_iova.div_ceil(align_u64) * align_u64;
 
+        // SAFETY: anonymous private mapping of `alloc_size` bytes.
         let ptr = unsafe {
             mmap(
                 ptr::null_mut(),
@@ -448,9 +464,11 @@ impl Platform for VfioPlatform {
             iova,
             size: alloc_size as u64,
         };
+        // SAFETY: `container` is a live VFIO container fd and `map` describes `ptr..ptr+alloc_size`.
         let rc = unsafe { ioctl(self.container.as_raw_fd(), VFIO_IOMMU_MAP_DMA, &map) };
         if rc < 0 {
             let e = ErrorKind::OutOfMemory.at("vfio dma map at iova (errno)", iova, errno());
+            // SAFETY: `ptr` was mapped above for `alloc_size` bytes and never handed out.
             unsafe {
                 munmap(ptr, alloc_size);
             }
@@ -475,6 +493,7 @@ impl Platform for VfioPlatform {
             iova: buf.device_addr,
             size: buf.size as u64,
         };
+        // SAFETY: `buf` came from `dma_alloc` and is no longer referenced by the device or caller.
         unsafe {
             let _ = ioctl(self.container.as_raw_fd(), VFIO_IOMMU_UNMAP_DMA, &mut unmap);
             munmap(buf.cpu_ptr.cast::<c_void>(), buf.size);
@@ -595,12 +614,15 @@ fn region_info(dev_fd: RawFd, index: u32) -> io::Result<VfioRegionInfo> {
         size: 0,
         offset: 0,
     };
-    checked_ioctl(unsafe { ioctl(dev_fd, VFIO_DEVICE_GET_REGION_INFO, &mut info) })?;
+    // SAFETY: `dev_fd` is a live VFIO device fd and `info` matches `VFIO_DEVICE_GET_REGION_INFO`.
+    let rc = unsafe { ioctl(dev_fd, VFIO_DEVICE_GET_REGION_INFO, &mut info) };
+    checked_ioctl(rc)?;
     Ok(info)
 }
 
 fn pread_u32(fd: RawFd, offset: i64) -> io::Result<u32> {
     let mut buf = [0u8; 4];
+    // SAFETY: `buf` holds 4 writable bytes and `fd` is a live VFIO device fd.
     let n = unsafe { pread(fd, buf.as_mut_ptr().cast::<c_void>(), 4, offset) };
     if n != 4 {
         return Err(io::Error::last_os_error());
