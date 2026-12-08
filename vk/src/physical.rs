@@ -168,8 +168,7 @@ unsafe fn phys<'a>(h: VkPhysicalDevice) -> &'a PhysicalDevice {
 
 pub(crate) fn properties(shared: &Shared) -> VkPhysicalDeviceProperties {
     let p = &shared.props;
-    // SAFETY: VkPhysicalDeviceProperties is plain data; zero is a valid start.
-    let mut out: VkPhysicalDeviceProperties = unsafe { core::mem::zeroed() };
+    let mut out: VkPhysicalDeviceProperties = super::vk_defs::zeroed();
     out.apiVersion = advert::api_version();
     out.driverVersion = 1;
     out.vendorID = p.vendor_id as u32;
@@ -189,9 +188,7 @@ pub(crate) fn properties(shared: &Shared) -> VkPhysicalDeviceProperties {
 
 fn limits(shared: &Shared) -> VkPhysicalDeviceLimits {
     let p = &shared.props;
-    // SAFETY: plain data; every limit not set below is zero, a feature this
-    // driver does not offer yet.
-    let mut l: VkPhysicalDeviceLimits = unsafe { core::mem::zeroed() };
+    let mut l: VkPhysicalDeviceLimits = super::vk_defs::zeroed();
     // radv's, where this driver's paths take what radv's take; then what
     // this driver decides itself.
     radv_limits(&mut l);
@@ -298,8 +295,7 @@ fn copy_cstr(dst: &mut [c_char], src: &str) {
 }
 
 fn vulkan_1_1_props(p: &stel_core::props::DeviceProps) -> VkPhysicalDeviceVulkan11Properties {
-    // SAFETY: plain data.
-    let mut v: VkPhysicalDeviceVulkan11Properties = unsafe { core::mem::zeroed() };
+    let mut v: VkPhysicalDeviceVulkan11Properties = super::vk_defs::zeroed();
     v.deviceUUID[..4].copy_from_slice(&[0x02, 0x10, 0x50, 0x75]);
     v.deviceUUID[4..6].copy_from_slice(&p.vendor_id.to_le_bytes());
     v.deviceUUID[6..8].copy_from_slice(&p.device_id.to_le_bytes());
@@ -319,8 +315,7 @@ fn vulkan_1_1_props(p: &stel_core::props::DeviceProps) -> VkPhysicalDeviceVulkan
 }
 
 fn vulkan_1_2_props(p: &stel_core::props::DeviceProps) -> VkPhysicalDeviceVulkan12Properties {
-    // SAFETY: plain data.
-    let mut v: VkPhysicalDeviceVulkan12Properties = unsafe { core::mem::zeroed() };
+    let mut v: VkPhysicalDeviceVulkan12Properties = super::vk_defs::zeroed();
     v.driverID = VK_DRIVER_ID_AMD_OPEN_SOURCE;
     copy_cstr(&mut v.driverName, "stel");
     copy_cstr(
@@ -340,8 +335,7 @@ fn vulkan_1_2_props(p: &stel_core::props::DeviceProps) -> VkPhysicalDeviceVulkan
 }
 
 fn vulkan_1_3_props() -> VkPhysicalDeviceVulkan13Properties {
-    // SAFETY: plain data.
-    let mut v: VkPhysicalDeviceVulkan13Properties = unsafe { core::mem::zeroed() };
+    let mut v: VkPhysicalDeviceVulkan13Properties = super::vk_defs::zeroed();
     v.minSubgroupSize = 32;
     v.maxSubgroupSize = 32;
     v.maxComputeWorkgroupSubgroups = MAX_WORKGROUP_INVOCATIONS / 32;
@@ -371,7 +365,7 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
     unsafe {
         match ty {
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES => {
-                let mut v: VkPhysicalDeviceIDProperties = core::mem::zeroed();
+                let mut v: VkPhysicalDeviceIDProperties = super::vk_defs::zeroed();
                 v.deviceUUID[..4].copy_from_slice(&[0x02, 0x10, 0x50, 0x75]);
                 v.deviceUUID[4..6].copy_from_slice(&p.vendor_id.to_le_bytes());
                 v.deviceUUID[6..8].copy_from_slice(&p.device_id.to_le_bytes());
@@ -380,7 +374,7 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
                 put(s, v);
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT => {
-                let mut v: VkPhysicalDeviceDrmPropertiesEXT = core::mem::zeroed();
+                let mut v: VkPhysicalDeviceDrmPropertiesEXT = super::vk_defs::zeroed();
                 let nodes = shared.card().drm().unwrap_or_default();
                 if let Some((major, minor)) = nodes.primary {
                     (v.hasPrimary, v.primaryMajor, v.primaryMinor) =
@@ -392,7 +386,7 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
                 put(s, v);
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES => {
-                let mut v: VkPhysicalDeviceSubgroupProperties = core::mem::zeroed();
+                let mut v: VkPhysicalDeviceSubgroupProperties = super::vk_defs::zeroed();
                 // Waves are 32 lanes, always; Vulkan 1.1's floor of stages
                 // and operations.
                 v.subgroupSize = 32;
@@ -401,12 +395,12 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
                 put(s, v);
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_POINT_CLIPPING_PROPERTIES => {
-                let mut v: VkPhysicalDevicePointClippingProperties = core::mem::zeroed();
+                let mut v: VkPhysicalDevicePointClippingProperties = super::vk_defs::zeroed();
                 v.pointClippingBehavior = VK_POINT_CLIPPING_BEHAVIOR_ALL_CLIP_PLANES;
                 put(s, v);
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES => {
-                let mut v: VkPhysicalDeviceMaintenance3Properties = core::mem::zeroed();
+                let mut v: VkPhysicalDeviceMaintenance3Properties = super::vk_defs::zeroed();
                 // A set's slots are 32 bytes, addressed by 32-bit offsets.
                 v.maxPerSetDescriptors = u32::MAX / 32;
                 // An allocation is one mapping; how much the card holds is
@@ -417,7 +411,7 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES => {
                 // No image has more than one sample, so no resolve is ever
                 // asked; the mode every driver must offer is offered.
-                let mut v: VkPhysicalDeviceDepthStencilResolveProperties = core::mem::zeroed();
+                let mut v: VkPhysicalDeviceDepthStencilResolveProperties = super::vk_defs::zeroed();
                 v.supportedDepthResolveModes = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
                 v.supportedStencilResolveModes = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
                 put(s, v);
@@ -425,7 +419,7 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_PROPERTIES => {
                 // What radv reports of the same rasterizer, and the least
                 // Vulkan allows.
-                let mut v: VkPhysicalDeviceLineRasterizationProperties = core::mem::zeroed();
+                let mut v: VkPhysicalDeviceLineRasterizationProperties = super::vk_defs::zeroed();
                 v.lineSubPixelPrecisionBits = 4;
                 put(s, v);
             }
@@ -435,7 +429,8 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
             // the subgroup's lds. Draws by a byte count use the opaque draw
             // registers; stream queries are not yet built.
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT => {
-                let mut v: VkPhysicalDeviceTransformFeedbackPropertiesEXT = core::mem::zeroed();
+                let mut v: VkPhysicalDeviceTransformFeedbackPropertiesEXT =
+                    super::vk_defs::zeroed();
                 v.maxTransformFeedbackStreams = 1;
                 v.maxTransformFeedbackBuffers = XFB_BUFFERS as u32;
                 // Claims run past a full buffer's end before they are given
@@ -449,19 +444,21 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES_EXT => {
                 let mut v: VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT =
-                    core::mem::zeroed();
+                    super::vk_defs::zeroed();
                 v.maxVertexAttribDivisor = u32::MAX;
                 put(s, v);
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES => {
-                let mut v: VkPhysicalDeviceVertexAttributeDivisorProperties = core::mem::zeroed();
+                let mut v: VkPhysicalDeviceVertexAttributeDivisorProperties =
+                    super::vk_defs::zeroed();
                 v.maxVertexAttribDivisor = u32::MAX;
                 v.supportsNonZeroFirstInstance = 1;
                 put(s, v);
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_PROPERTIES_EXT => {
                 // Every slot of the border colour table.
-                let mut v: VkPhysicalDeviceCustomBorderColorPropertiesEXT = core::mem::zeroed();
+                let mut v: VkPhysicalDeviceCustomBorderColorPropertiesEXT =
+                    super::vk_defs::zeroed();
                 if advert::offers(Feature::customBorderColors) {
                     v.maxCustomBorderColorSamplers = Borders::SLOTS.into();
                 }
@@ -469,7 +466,7 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_PROPERTIES_KHR => {
                 // Buffer descriptors bound ranges in 4-byte units.
-                let mut v: VkPhysicalDeviceRobustness2PropertiesKHR = core::mem::zeroed();
+                let mut v: VkPhysicalDeviceRobustness2PropertiesKHR = super::vk_defs::zeroed();
                 v.robustStorageBufferAccessSizeAlignment = 4;
                 v.robustUniformBufferAccessSizeAlignment = 4;
                 put(s, v);
@@ -477,7 +474,7 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
             // A view is a replay into a layer: any of the view mask's 32
             // bits, and the instance index untouched (read signed in shaders).
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_PROPERTIES => {
-                let mut v: VkPhysicalDeviceMultiviewProperties = core::mem::zeroed();
+                let mut v: VkPhysicalDeviceMultiviewProperties = super::vk_defs::zeroed();
                 if advert::offers(Feature::multiview) {
                     v.maxMultiviewViewCount = 32;
                     v.maxMultiviewInstanceIndex = i32::MAX as u32;
@@ -487,7 +484,7 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
             // A semaphore's value and a wait's are compared as they are
             // given, however far apart.
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_PROPERTIES => {
-                let mut v: VkPhysicalDeviceTimelineSemaphoreProperties = core::mem::zeroed();
+                let mut v: VkPhysicalDeviceTimelineSemaphoreProperties = super::vk_defs::zeroed();
                 v.maxTimelineSemaphoreValueDifference = u64::MAX;
                 put(s, v);
             }
@@ -495,11 +492,11 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
             // which their zeroed limits say.
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROTECTED_MEMORY_PROPERTIES => put(
                 s,
-                core::mem::zeroed::<VkPhysicalDeviceProtectedMemoryProperties>(),
+                super::vk_defs::zeroed::<VkPhysicalDeviceProtectedMemoryProperties>(),
             ),
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_PROPERTIES => put(
                 s,
-                core::mem::zeroed::<VkPhysicalDeviceMaintenance5Properties>(),
+                super::vk_defs::zeroed::<VkPhysicalDeviceMaintenance5Properties>(),
             ),
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES => {
                 put(s, vulkan_1_1_props(p));
@@ -509,7 +506,7 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES => {
                 let p12 = vulkan_1_2_props(p);
-                let mut v: VkPhysicalDeviceDriverProperties = core::mem::zeroed();
+                let mut v: VkPhysicalDeviceDriverProperties = super::vk_defs::zeroed();
                 v.driverID = p12.driverID;
                 v.driverName = p12.driverName;
                 v.driverInfo = p12.driverInfo;
@@ -518,29 +515,29 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES => {
                 let p12 = vulkan_1_2_props(p);
-                let mut v: VkPhysicalDeviceFloatControlsProperties = core::mem::zeroed();
+                let mut v: VkPhysicalDeviceFloatControlsProperties = super::vk_defs::zeroed();
                 v.denormBehaviorIndependence = p12.denormBehaviorIndependence;
                 v.roundingModeIndependence = p12.roundingModeIndependence;
                 put(s, v);
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES => put(
                 s,
-                core::mem::zeroed::<VkPhysicalDeviceDescriptorIndexingProperties>(),
+                super::vk_defs::zeroed::<VkPhysicalDeviceDescriptorIndexingProperties>(),
             ),
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_FILTER_MINMAX_PROPERTIES => put(
                 s,
-                core::mem::zeroed::<VkPhysicalDeviceSamplerFilterMinmaxProperties>(),
+                super::vk_defs::zeroed::<VkPhysicalDeviceSamplerFilterMinmaxProperties>(),
             ),
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES => {
                 put(s, vulkan_1_3_props());
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_PROPERTIES => {
-                let mut v: VkPhysicalDeviceMaintenance4Properties = core::mem::zeroed();
+                let mut v: VkPhysicalDeviceMaintenance4Properties = super::vk_defs::zeroed();
                 v.maxBufferSize = VA_WINDOW_BYTES;
                 put(s, v);
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES => {
-                let mut v: VkPhysicalDeviceSubgroupSizeControlProperties = core::mem::zeroed();
+                let mut v: VkPhysicalDeviceSubgroupSizeControlProperties = super::vk_defs::zeroed();
                 v.minSubgroupSize = 32;
                 v.maxSubgroupSize = 32;
                 v.maxComputeWorkgroupSubgroups = MAX_WORKGROUP_INVOCATIONS / 32;
@@ -548,7 +545,7 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
                 put(s, v);
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INLINE_UNIFORM_BLOCK_PROPERTIES => {
-                let mut v: VkPhysicalDeviceInlineUniformBlockProperties = core::mem::zeroed();
+                let mut v: VkPhysicalDeviceInlineUniformBlockProperties = super::vk_defs::zeroed();
                 v.maxInlineUniformBlockSize = 256;
                 v.maxPerStageDescriptorInlineUniformBlocks = 4;
                 v.maxPerStageDescriptorUpdateAfterBindInlineUniformBlocks = 4;
@@ -557,7 +554,8 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
                 put(s, v);
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TEXEL_BUFFER_ALIGNMENT_PROPERTIES => {
-                let mut v: VkPhysicalDeviceTexelBufferAlignmentProperties = core::mem::zeroed();
+                let mut v: VkPhysicalDeviceTexelBufferAlignmentProperties =
+                    super::vk_defs::zeroed();
                 v.storageTexelBufferOffsetAlignmentBytes = 4;
                 v.storageTexelBufferOffsetSingleTexelAlignment = 1;
                 v.uniformTexelBufferOffsetAlignmentBytes = 4;
@@ -566,7 +564,7 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_PROPERTIES => put(
                 s,
-                core::mem::zeroed::<VkPhysicalDeviceShaderIntegerDotProductProperties>(),
+                super::vk_defs::zeroed::<VkPhysicalDeviceShaderIntegerDotProductProperties>(),
             ),
             _ => {}
         }
@@ -608,8 +606,7 @@ pub(crate) unsafe extern "system" fn get_features2(
 /// Vram, host-visible and not cached; and where the host has it, host
 /// memory, cached.
 fn memory_properties(shared: &Shared) -> VkPhysicalDeviceMemoryProperties {
-    // SAFETY: plain data.
-    let mut m: VkPhysicalDeviceMemoryProperties = unsafe { core::mem::zeroed() };
+    let mut m: VkPhysicalDeviceMemoryProperties = super::vk_defs::zeroed();
     m.memoryTypeCount = 1;
     m.memoryTypes[0] = VkMemoryType {
         propertyFlags: (VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
@@ -906,7 +903,7 @@ pub(crate) unsafe extern "system" fn get_image_format_properties(
     let props = image_format_properties(format, ty, tiling, usage, flags);
     // SAFETY: valid out pointer. A combination not supported reads as all
     // zeros, as Vulkan requires.
-    unsafe { *out = props.unwrap_or(core::mem::zeroed()) };
+    unsafe { *out = props.unwrap_or(super::vk_defs::zeroed()) };
     match props {
         Some(_) => VK_SUCCESS,
         None => VK_ERROR_FORMAT_NOT_SUPPORTED,
@@ -1203,7 +1200,7 @@ pub(crate) unsafe extern "system" fn get_image_format_properties2(
                 p,
                 VkExternalImageFormatProperties {
                     externalMemoryProperties: memory,
-                    ..core::mem::zeroed()
+                    ..super::vk_defs::zeroed()
                 },
             );
         }

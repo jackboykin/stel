@@ -674,7 +674,7 @@ pub(crate) unsafe extern "system" fn get_device_image_memory_requirements(
                 alignment: img.align(),
                 memoryTypeBits: memory_type_bits(dev, img.video),
             },
-            Err(_) => core::mem::zeroed(),
+            Err(_) => crate::vk_defs::zeroed(),
         };
         (*out).memoryRequirements = req;
         dedicated((*out).pNext);
@@ -761,7 +761,7 @@ pub(crate) unsafe extern "system" fn get_device_image_subresource_layout(
         let info = &*info;
         (*out).subresourceLayout = match image(&*info.pCreateInfo) {
             Ok(img) => subresource_layout(&img, &(*info.pSubresource).imageSubresource),
-            Err(_) => core::mem::zeroed(),
+            Err(_) => crate::vk_defs::zeroed(),
         };
     }
 }

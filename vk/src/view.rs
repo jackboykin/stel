@@ -514,7 +514,7 @@ mod tests {
         VK_COMPONENT_SWIZZLE_IDENTITY, VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_BC1_RGBA_UNORM_BLOCK,
         VK_FORMAT_D32_SFLOAT, VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_R8G8B8A8_UNORM,
         VK_FORMAT_R32G32_UINT, VK_IMAGE_VIEW_TYPE_1D_ARRAY, VK_IMAGE_VIEW_TYPE_2D,
-        VK_IMAGE_VIEW_TYPE_3D,
+        VK_IMAGE_VIEW_TYPE_3D, zeroed,
     };
 
     /// A view's mapping picks from the format's swizzle: bgra8 stores r, g,
@@ -546,8 +546,7 @@ mod tests {
     /// truncate conformantly; a disabled compare is never.
     #[test]
     fn samplers_follow_radvs_rules() {
-        // SAFETY: plain data.
-        let mut s: VkSamplerCreateInfo = unsafe { core::mem::zeroed() };
+        let mut s: VkSamplerCreateInfo = zeroed();
         s.magFilter = VK_FILTER_LINEAR;
         s.minFilter = VK_FILTER_NEAREST;
         s.anisotropyEnable = 1;
@@ -599,8 +598,7 @@ mod tests {
                 ..Image::of_layout(VK_FORMAT_R8G8B8A8_UNORM, (64, height), l.unwrap())
             }
         };
-        // SAFETY: plain data.
-        let mut info: VkImageViewCreateInfo = unsafe { core::mem::zeroed() };
+        let mut info: VkImageViewCreateInfo = zeroed();
         info.viewType = VK_IMAGE_VIEW_TYPE_3D;
         info.format = VK_FORMAT_R8G8B8A8_UNORM;
         info.subresourceRange.baseMipLevel = 1;
@@ -648,8 +646,7 @@ mod tests {
                 .unwrap(),
             )
         };
-        // SAFETY: plain data.
-        let mut info: VkImageViewCreateInfo = unsafe { core::mem::zeroed() };
+        let mut info: VkImageViewCreateInfo = zeroed();
         info.viewType = VK_IMAGE_VIEW_TYPE_2D;
         info.format = VK_FORMAT_R8G8B8A8_UNORM;
         info.subresourceRange.baseMipLevel = 2;
@@ -706,8 +703,7 @@ mod tests {
                 .unwrap(),
             )
         };
-        // SAFETY: plain data.
-        let mut info: VkImageViewCreateInfo = unsafe { core::mem::zeroed() };
+        let mut info: VkImageViewCreateInfo = zeroed();
         info.viewType = VK_IMAGE_VIEW_TYPE_2D;
         info.subresourceRange.levelCount = 1;
         info.subresourceRange.layerCount = 1;
@@ -754,8 +750,7 @@ mod tests {
             VkFormat, VkImageCreateInfo,
         };
         const DS: VkFormat = VK_FORMAT_D32_SFLOAT_S8_UINT;
-        // SAFETY: plain data.
-        let mut ci: VkImageCreateInfo = unsafe { core::mem::zeroed() };
+        let mut ci: VkImageCreateInfo = zeroed();
         ci.imageType = VK_IMAGE_TYPE_2D;
         ci.format = DS;
         ci.extent = VkExtent3D {
@@ -771,8 +766,7 @@ mod tests {
         let stencil_at = img.plane(VK_IMAGE_ASPECT_STENCIL_BIT).at;
         assert!(stencil_at > 0);
         let read = |format, aspect| {
-            // SAFETY: plain data.
-            let mut info: VkImageViewCreateInfo = unsafe { core::mem::zeroed() };
+            let mut info: VkImageViewCreateInfo = zeroed();
             info.format = format;
             info.subresourceRange.aspectMask = aspect;
             info.subresourceRange.levelCount = 1;

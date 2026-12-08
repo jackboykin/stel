@@ -12,6 +12,44 @@
 use core::ffi::{c_char, c_void};
 use core::mem::{offset_of, size_of};
 
+/// # Safety
+/// Every bit of `Self` may validly be zero.
+pub unsafe trait Zeroed: Copy {}
+
+pub fn zeroed<T: Zeroed>() -> T {
+    // SAFETY: `T: Zeroed` guarantees all-zero is a valid bit pattern.
+    unsafe { core::mem::zeroed() }
+}
+
+// SAFETY: all-zero is valid for primitive scalars, raw pointers, and arrays of `Zeroed`.
+unsafe impl Zeroed for u8 {}
+// SAFETY: primitive scalar.
+unsafe impl Zeroed for u16 {}
+// SAFETY: primitive scalar.
+unsafe impl Zeroed for u32 {}
+// SAFETY: primitive scalar.
+unsafe impl Zeroed for u64 {}
+// SAFETY: primitive scalar.
+unsafe impl Zeroed for i8 {}
+// SAFETY: primitive scalar.
+unsafe impl Zeroed for i16 {}
+// SAFETY: primitive scalar.
+unsafe impl Zeroed for i32 {}
+// SAFETY: primitive scalar.
+unsafe impl Zeroed for i64 {}
+// SAFETY: primitive scalar.
+unsafe impl Zeroed for usize {}
+// SAFETY: primitive scalar.
+unsafe impl Zeroed for f32 {}
+// SAFETY: primitive scalar.
+unsafe impl Zeroed for f64 {}
+// SAFETY: null is valid for raw pointers.
+unsafe impl<T: ?Sized> Zeroed for *const T {}
+// SAFETY: null is valid for raw pointers.
+unsafe impl<T: ?Sized> Zeroed for *mut T {}
+// SAFETY: an array of all-zero `Zeroed` elements is valid.
+unsafe impl<T: Zeroed, const N: usize> Zeroed for [T; N] {}
+
 pub const VK_MAX_PHYSICAL_DEVICE_NAME_SIZE: u32 = 256;
 pub const VK_UUID_SIZE: u32 = 16;
 pub const VK_LUID_SIZE: u32 = 8;
@@ -159,6 +197,9 @@ pub struct VkBaseOutStructure {
     pub sType: VkStructureType,
     pub pNext: *mut VkBaseOutStructure,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkBaseOutStructure {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut VkBaseOutStructure>(); };
 pub type VkDeviceAddress = u64;
 pub type VkDeviceSize = u64;
 pub type VkFlags = u32;
@@ -250,6 +291,9 @@ pub struct VkApplicationInfo {
     pub engineVersion: u32,
     pub apiVersion: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkApplicationInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<*const c_char>(); z::<u32>(); z::<*const c_char>(); z::<u32>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkInstanceCreateInfo {
@@ -262,6 +306,9 @@ pub struct VkInstanceCreateInfo {
     pub enabledExtensionCount: u32,
     pub ppEnabledExtensionNames: *const *const c_char,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkInstanceCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkInstanceCreateFlags>(); z::<*const VkApplicationInfo>(); z::<u32>(); z::<*const *const c_char>(); z::<u32>(); z::<*const *const c_char>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkAllocationCallbacks {
@@ -272,12 +319,18 @@ pub struct VkAllocationCallbacks {
     pub pfnInternalAllocation: *const c_void,
     pub pfnInternalFree: *const c_void,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkAllocationCallbacks {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<*mut c_void>(); z::<*const c_void>(); z::<*const c_void>(); z::<*const c_void>(); z::<*const c_void>(); z::<*const c_void>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkExtensionProperties {
     pub extensionName: [c_char; VK_MAX_EXTENSION_NAME_SIZE as usize],
     pub specVersion: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkExtensionProperties {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<[c_char; VK_MAX_EXTENSION_NAME_SIZE as usize]>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceLimits {
@@ -388,6 +441,9 @@ pub struct VkPhysicalDeviceLimits {
     pub optimalBufferCopyRowPitchAlignment: u64,
     pub nonCoherentAtomSize: u64,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceLimits {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u64>(); z::<u64>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<[u32; 3]>(); z::<u32>(); z::<[u32; 3]>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<f32>(); z::<f32>(); z::<u32>(); z::<[u32; 2]>(); z::<[f32; 2]>(); z::<u32>(); z::<usize>(); z::<u64>(); z::<u64>(); z::<u64>(); z::<i32>(); z::<u32>(); z::<i32>(); z::<u32>(); z::<f32>(); z::<f32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<VkSampleCountFlags>(); z::<VkSampleCountFlags>(); z::<VkSampleCountFlags>(); z::<VkSampleCountFlags>(); z::<u32>(); z::<VkSampleCountFlags>(); z::<VkSampleCountFlags>(); z::<VkSampleCountFlags>(); z::<VkSampleCountFlags>(); z::<VkSampleCountFlags>(); z::<u32>(); z::<u32>(); z::<f32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<[f32; 2]>(); z::<[f32; 2]>(); z::<f32>(); z::<f32>(); z::<u32>(); z::<u32>(); z::<u64>(); z::<u64>(); z::<u64>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceSparseProperties {
@@ -397,6 +453,9 @@ pub struct VkPhysicalDeviceSparseProperties {
     pub residencyAlignedMipSize: u32,
     pub residencyNonResidentStrict: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceSparseProperties {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceProperties {
@@ -410,6 +469,9 @@ pub struct VkPhysicalDeviceProperties {
     pub limits: VkPhysicalDeviceLimits,
     pub sparseProperties: VkPhysicalDeviceSparseProperties,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceProperties {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<VkPhysicalDeviceType>(); z::<[c_char; VK_MAX_PHYSICAL_DEVICE_NAME_SIZE as usize]>(); z::<[u8; VK_UUID_SIZE as usize]>(); z::<VkPhysicalDeviceLimits>(); z::<VkPhysicalDeviceSparseProperties>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceProperties2 {
@@ -417,6 +479,9 @@ pub struct VkPhysicalDeviceProperties2 {
     pub pNext: *mut c_void,
     pub properties: VkPhysicalDeviceProperties,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceProperties2 {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<VkPhysicalDeviceProperties>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceFeatures {
@@ -476,6 +541,9 @@ pub struct VkPhysicalDeviceFeatures {
     pub variableMultisampleRate: u32,
     pub inheritedQueries: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceFeatures {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceFeatures2 {
@@ -483,6 +551,9 @@ pub struct VkPhysicalDeviceFeatures2 {
     pub pNext: *mut c_void,
     pub features: VkPhysicalDeviceFeatures,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceFeatures2 {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<VkPhysicalDeviceFeatures>(); };
 pub type VkDriverId = i32;
 pub type VkImageCreateFlagBits = u32;
 pub type VkPeerMemoryFeatureFlagBits = u32;
@@ -495,6 +566,9 @@ pub struct VkPhysicalDeviceGroupProperties {
     pub physicalDevices: [VkPhysicalDevice; VK_MAX_DEVICE_GROUP_SIZE as usize],
     pub subsetAllocation: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceGroupProperties {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); z::<[VkPhysicalDevice; VK_MAX_DEVICE_GROUP_SIZE as usize]>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkFormatProperties2 {
@@ -502,6 +576,9 @@ pub struct VkFormatProperties2 {
     pub pNext: *mut c_void,
     pub formatProperties: VkFormatProperties,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkFormatProperties2 {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<VkFormatProperties>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkFormatProperties3 {
@@ -511,6 +588,9 @@ pub struct VkFormatProperties3 {
     pub optimalTilingFeatures: VkFormatFeatureFlags2,
     pub bufferFeatures: VkFormatFeatureFlags2,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkFormatProperties3 {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<VkFormatFeatureFlags2>(); z::<VkFormatFeatureFlags2>(); z::<VkFormatFeatureFlags2>(); };
 pub type VkFormatFeatureFlags2 = u64;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -523,6 +603,9 @@ pub struct VkPhysicalDeviceImageFormatInfo2 {
     pub usage: VkImageUsageFlags,
     pub flags: VkImageCreateFlags,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceImageFormatInfo2 {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkFormat>(); z::<VkImageType>(); z::<VkImageTiling>(); z::<VkImageUsageFlags>(); z::<VkImageCreateFlags>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkImageFormatProperties2 {
@@ -530,6 +613,9 @@ pub struct VkImageFormatProperties2 {
     pub pNext: *mut c_void,
     pub imageFormatProperties: VkImageFormatProperties,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkImageFormatProperties2 {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<VkImageFormatProperties>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceSparseImageFormatInfo2 {
@@ -541,6 +627,9 @@ pub struct VkPhysicalDeviceSparseImageFormatInfo2 {
     pub usage: VkImageUsageFlags,
     pub tiling: VkImageTiling,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceSparseImageFormatInfo2 {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkFormat>(); z::<VkImageType>(); z::<VkSampleCountFlagBits>(); z::<VkImageUsageFlags>(); z::<VkImageTiling>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkSparseImageFormatProperties2 {
@@ -548,6 +637,9 @@ pub struct VkSparseImageFormatProperties2 {
     pub pNext: *mut c_void,
     pub properties: VkSparseImageFormatProperties,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkSparseImageFormatProperties2 {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<VkSparseImageFormatProperties>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceExternalBufferInfo {
@@ -557,6 +649,9 @@ pub struct VkPhysicalDeviceExternalBufferInfo {
     pub usage: VkBufferUsageFlags,
     pub handleType: VkExternalMemoryHandleTypeFlagBits,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceExternalBufferInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkBufferCreateFlags>(); z::<VkBufferUsageFlags>(); z::<VkExternalMemoryHandleTypeFlagBits>(); };
 pub type VkExternalMemoryHandleTypeFlagBits = u32;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -565,6 +660,9 @@ pub struct VkExternalBufferProperties {
     pub pNext: *mut c_void,
     pub externalMemoryProperties: VkExternalMemoryProperties,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkExternalBufferProperties {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<VkExternalMemoryProperties>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkExternalMemoryProperties {
@@ -572,6 +670,9 @@ pub struct VkExternalMemoryProperties {
     pub exportFromImportedHandleTypes: VkExternalMemoryHandleTypeFlags,
     pub compatibleHandleTypes: VkExternalMemoryHandleTypeFlags,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkExternalMemoryProperties {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkExternalMemoryFeatureFlags>(); z::<VkExternalMemoryHandleTypeFlags>(); z::<VkExternalMemoryHandleTypeFlags>(); };
 pub type VkExternalMemoryFeatureFlags = u32;
 pub type VkExternalMemoryHandleTypeFlags = u32;
 #[repr(C)]
@@ -581,6 +682,9 @@ pub struct VkPhysicalDeviceExternalFenceInfo {
     pub pNext: *const c_void,
     pub handleType: VkExternalFenceHandleTypeFlagBits,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceExternalFenceInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkExternalFenceHandleTypeFlagBits>(); };
 pub type VkExternalFenceHandleTypeFlagBits = u32;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -591,6 +695,9 @@ pub struct VkExternalFenceProperties {
     pub compatibleHandleTypes: VkExternalFenceHandleTypeFlags,
     pub externalFenceFeatures: VkExternalFenceFeatureFlags,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkExternalFenceProperties {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<VkExternalFenceHandleTypeFlags>(); z::<VkExternalFenceHandleTypeFlags>(); z::<VkExternalFenceFeatureFlags>(); };
 pub type VkExternalFenceHandleTypeFlags = u32;
 pub type VkExternalFenceFeatureFlags = u32;
 #[repr(C)]
@@ -600,6 +707,9 @@ pub struct VkPhysicalDeviceExternalSemaphoreInfo {
     pub pNext: *const c_void,
     pub handleType: VkExternalSemaphoreHandleTypeFlagBits,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceExternalSemaphoreInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkExternalSemaphoreHandleTypeFlagBits>(); };
 pub type VkExternalSemaphoreHandleTypeFlagBits = u32;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -610,6 +720,9 @@ pub struct VkExternalSemaphoreProperties {
     pub compatibleHandleTypes: VkExternalSemaphoreHandleTypeFlags,
     pub externalSemaphoreFeatures: VkExternalSemaphoreFeatureFlags,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkExternalSemaphoreProperties {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<VkExternalSemaphoreHandleTypeFlags>(); z::<VkExternalSemaphoreHandleTypeFlags>(); z::<VkExternalSemaphoreFeatureFlags>(); };
 pub type VkExternalSemaphoreHandleTypeFlags = u32;
 pub type VkExternalSemaphoreFeatureFlags = u32;
 #[repr(C)]
@@ -621,6 +734,9 @@ pub struct VkDeviceQueueInfo2 {
     pub queueFamilyIndex: u32,
     pub queueIndex: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkDeviceQueueInfo2 {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkDeviceQueueCreateFlags>(); z::<u32>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkImageMemoryRequirementsInfo2 {
@@ -628,6 +744,9 @@ pub struct VkImageMemoryRequirementsInfo2 {
     pub pNext: *const c_void,
     pub image: VkImage,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkImageMemoryRequirementsInfo2 {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkImage>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkBindImageMemoryInfo {
@@ -637,6 +756,9 @@ pub struct VkBindImageMemoryInfo {
     pub memory: VkDeviceMemory,
     pub memoryOffset: u64,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkBindImageMemoryInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkImage>(); z::<VkDeviceMemory>(); z::<u64>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkImageSparseMemoryRequirementsInfo2 {
@@ -644,6 +766,9 @@ pub struct VkImageSparseMemoryRequirementsInfo2 {
     pub pNext: *const c_void,
     pub image: VkImage,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkImageSparseMemoryRequirementsInfo2 {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkImage>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkSparseImageMemoryRequirements2 {
@@ -651,6 +776,9 @@ pub struct VkSparseImageMemoryRequirements2 {
     pub pNext: *mut c_void,
     pub memoryRequirements: VkSparseImageMemoryRequirements,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkSparseImageMemoryRequirements2 {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<VkSparseImageMemoryRequirements>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkSparseImageMemoryRequirements {
@@ -660,6 +788,9 @@ pub struct VkSparseImageMemoryRequirements {
     pub imageMipTailOffset: u64,
     pub imageMipTailStride: u64,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkSparseImageMemoryRequirements {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkSparseImageFormatProperties>(); z::<u32>(); z::<u64>(); z::<u64>(); z::<u64>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkDescriptorSetLayoutSupport {
@@ -667,6 +798,9 @@ pub struct VkDescriptorSetLayoutSupport {
     pub pNext: *mut c_void,
     pub supported: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkDescriptorSetLayoutSupport {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkDescriptorUpdateTemplateCreateInfo {
@@ -681,6 +815,9 @@ pub struct VkDescriptorUpdateTemplateCreateInfo {
     pub pipelineLayout: VkPipelineLayout,
     pub set: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkDescriptorUpdateTemplateCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkDescriptorUpdateTemplateCreateFlags>(); z::<u32>(); z::<*const VkDescriptorUpdateTemplateEntry>(); z::<VkDescriptorUpdateTemplateType>(); z::<VkDescriptorSetLayout>(); z::<VkPipelineBindPoint>(); z::<VkPipelineLayout>(); z::<u32>(); };
 pub type VkDescriptorUpdateTemplateCreateFlags = u32;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -692,6 +829,9 @@ pub struct VkDescriptorUpdateTemplateEntry {
     pub offset: usize,
     pub stride: usize,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkDescriptorUpdateTemplateEntry {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<u32>(); z::<u32>(); z::<u32>(); z::<VkDescriptorType>(); z::<usize>(); z::<usize>(); };
 pub type VkDescriptorUpdateTemplateType = i32;
 pub type VkDescriptorUpdateTemplate = u64;
 #[repr(C)]
@@ -708,6 +848,9 @@ pub struct VkSamplerYcbcrConversionCreateInfo {
     pub chromaFilter: VkFilter,
     pub forceExplicitReconstruction: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkSamplerYcbcrConversionCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkFormat>(); z::<VkSamplerYcbcrModelConversion>(); z::<VkSamplerYcbcrRange>(); z::<VkComponentMapping>(); z::<VkChromaLocation>(); z::<VkChromaLocation>(); z::<VkFilter>(); z::<u32>(); };
 pub type VkSamplerYcbcrModelConversion = i32;
 pub type VkSamplerYcbcrRange = i32;
 pub type VkChromaLocation = i32;
@@ -727,6 +870,9 @@ pub struct VkRenderPassCreateInfo2 {
     pub correlatedViewMaskCount: u32,
     pub pCorrelatedViewMasks: *const u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkRenderPassCreateInfo2 {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkRenderPassCreateFlags>(); z::<u32>(); z::<*const VkAttachmentDescription2>(); z::<u32>(); z::<*const VkSubpassDescription2>(); z::<u32>(); z::<*const VkSubpassDependency2>(); z::<u32>(); z::<*const u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkAttachmentDescription2 {
@@ -742,6 +888,9 @@ pub struct VkAttachmentDescription2 {
     pub initialLayout: VkImageLayout,
     pub finalLayout: VkImageLayout,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkAttachmentDescription2 {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkAttachmentDescriptionFlags>(); z::<VkFormat>(); z::<VkSampleCountFlagBits>(); z::<VkAttachmentLoadOp>(); z::<VkAttachmentStoreOp>(); z::<VkAttachmentLoadOp>(); z::<VkAttachmentStoreOp>(); z::<VkImageLayout>(); z::<VkImageLayout>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkSubpassDescription2 {
@@ -759,6 +908,9 @@ pub struct VkSubpassDescription2 {
     pub preserveAttachmentCount: u32,
     pub pPreserveAttachments: *const u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkSubpassDescription2 {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkSubpassDescriptionFlags>(); z::<VkPipelineBindPoint>(); z::<u32>(); z::<u32>(); z::<*const VkAttachmentReference2>(); z::<u32>(); z::<*const VkAttachmentReference2>(); z::<*const VkAttachmentReference2>(); z::<*const VkAttachmentReference2>(); z::<u32>(); z::<*const u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkAttachmentReference2 {
@@ -768,6 +920,9 @@ pub struct VkAttachmentReference2 {
     pub layout: VkImageLayout,
     pub aspectMask: VkImageAspectFlags,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkAttachmentReference2 {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<u32>(); z::<VkImageLayout>(); z::<VkImageAspectFlags>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkSubpassDependency2 {
@@ -782,6 +937,9 @@ pub struct VkSubpassDependency2 {
     pub dependencyFlags: VkDependencyFlags,
     pub viewOffset: i32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkSubpassDependency2 {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<u32>(); z::<u32>(); z::<VkPipelineStageFlags>(); z::<VkPipelineStageFlags>(); z::<VkAccessFlags>(); z::<VkAccessFlags>(); z::<VkDependencyFlags>(); z::<i32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkSubpassBeginInfo {
@@ -789,12 +947,18 @@ pub struct VkSubpassBeginInfo {
     pub pNext: *const c_void,
     pub contents: VkSubpassContents,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkSubpassBeginInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkSubpassContents>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkSubpassEndInfo {
     pub sType: VkStructureType,
     pub pNext: *const c_void,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkSubpassEndInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkSubpassDescriptionDepthStencilResolve {
@@ -804,6 +968,9 @@ pub struct VkSubpassDescriptionDepthStencilResolve {
     pub stencilResolveMode: VkResolveModeFlagBits,
     pub pDepthStencilResolveAttachment: *const VkAttachmentReference2,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkSubpassDescriptionDepthStencilResolve {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkResolveModeFlagBits>(); z::<VkResolveModeFlagBits>(); z::<*const VkAttachmentReference2>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkMemoryDedicatedRequirements {
@@ -812,6 +979,9 @@ pub struct VkMemoryDedicatedRequirements {
     pub prefersDedicatedAllocation: u32,
     pub requiresDedicatedAllocation: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkMemoryDedicatedRequirements {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkMemoryDedicatedAllocateInfo {
@@ -820,6 +990,9 @@ pub struct VkMemoryDedicatedAllocateInfo {
     pub image: VkImage,
     pub buffer: VkBuffer,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkMemoryDedicatedAllocateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkImage>(); z::<VkBuffer>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceIDProperties {
@@ -831,6 +1004,9 @@ pub struct VkPhysicalDeviceIDProperties {
     pub deviceNodeMask: u32,
     pub deviceLUIDValid: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceIDProperties {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<[u8; VK_UUID_SIZE as usize]>(); z::<[u8; VK_UUID_SIZE as usize]>(); z::<[u8; VK_LUID_SIZE as usize]>(); z::<u32>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceSubgroupProperties {
@@ -841,6 +1017,9 @@ pub struct VkPhysicalDeviceSubgroupProperties {
     pub supportedOperations: VkSubgroupFeatureFlags,
     pub quadOperationsInAllStages: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceSubgroupProperties {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); z::<VkShaderStageFlags>(); z::<VkSubgroupFeatureFlags>(); z::<u32>(); };
 pub type VkSubgroupFeatureFlags = u32;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -849,6 +1028,9 @@ pub struct VkPhysicalDevicePointClippingProperties {
     pub pNext: *mut c_void,
     pub pointClippingBehavior: VkPointClippingBehavior,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDevicePointClippingProperties {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<VkPointClippingBehavior>(); };
 pub type VkPointClippingBehavior = i32;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -858,6 +1040,9 @@ pub struct VkPhysicalDeviceMultiviewProperties {
     pub maxMultiviewViewCount: u32,
     pub maxMultiviewInstanceIndex: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceMultiviewProperties {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceMultiviewFeatures {
@@ -867,6 +1052,9 @@ pub struct VkPhysicalDeviceMultiviewFeatures {
     pub multiviewGeometryShader: u32,
     pub multiviewTessellationShader: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceMultiviewFeatures {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); z::<u32>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceProtectedMemoryProperties {
@@ -874,6 +1062,9 @@ pub struct VkPhysicalDeviceProtectedMemoryProperties {
     pub pNext: *mut c_void,
     pub protectedNoFault: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceProtectedMemoryProperties {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceProtectedMemoryFeatures {
@@ -881,6 +1072,9 @@ pub struct VkPhysicalDeviceProtectedMemoryFeatures {
     pub pNext: *mut c_void,
     pub protectedMemory: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceProtectedMemoryFeatures {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceMaintenance3Properties {
@@ -889,6 +1083,9 @@ pub struct VkPhysicalDeviceMaintenance3Properties {
     pub maxPerSetDescriptors: u32,
     pub maxMemoryAllocationSize: u64,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceMaintenance3Properties {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); z::<u64>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceDepthStencilResolveProperties {
@@ -899,6 +1096,9 @@ pub struct VkPhysicalDeviceDepthStencilResolveProperties {
     pub independentResolveNone: u32,
     pub independentResolve: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceDepthStencilResolveProperties {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<VkResolveModeFlags>(); z::<VkResolveModeFlags>(); z::<u32>(); z::<u32>(); };
 pub type VkResolveModeFlags = u32;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -910,6 +1110,9 @@ pub struct VkPhysicalDevice16BitStorageFeatures {
     pub storagePushConstant16: u32,
     pub storageInputOutput16: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDevice16BitStorageFeatures {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceVariablePointersFeatures {
@@ -918,6 +1121,9 @@ pub struct VkPhysicalDeviceVariablePointersFeatures {
     pub variablePointersStorageBuffer: u32,
     pub variablePointers: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceVariablePointersFeatures {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceSamplerYcbcrConversionFeatures {
@@ -925,6 +1131,9 @@ pub struct VkPhysicalDeviceSamplerYcbcrConversionFeatures {
     pub pNext: *mut c_void,
     pub samplerYcbcrConversion: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceSamplerYcbcrConversionFeatures {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceShaderDrawParametersFeatures {
@@ -932,6 +1141,9 @@ pub struct VkPhysicalDeviceShaderDrawParametersFeatures {
     pub pNext: *mut c_void,
     pub shaderDrawParameters: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceShaderDrawParametersFeatures {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceDynamicRenderingFeatures {
@@ -939,6 +1151,9 @@ pub struct VkPhysicalDeviceDynamicRenderingFeatures {
     pub pNext: *mut c_void,
     pub dynamicRendering: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceDynamicRenderingFeatures {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceMaintenance5Features {
@@ -946,6 +1161,9 @@ pub struct VkPhysicalDeviceMaintenance5Features {
     pub pNext: *mut c_void,
     pub maintenance5: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceMaintenance5Features {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceMaintenance5Properties {
@@ -958,6 +1176,9 @@ pub struct VkPhysicalDeviceMaintenance5Properties {
     pub nonStrictSinglePixelWideLinesUseParallelogram: u32,
     pub nonStrictWideLinesUseParallelogram: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceMaintenance5Properties {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkRenderingAreaInfo {
@@ -969,6 +1190,9 @@ pub struct VkRenderingAreaInfo {
     pub depthAttachmentFormat: VkFormat,
     pub stencilAttachmentFormat: VkFormat,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkRenderingAreaInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<u32>(); z::<u32>(); z::<*const VkFormat>(); z::<VkFormat>(); z::<VkFormat>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkDeviceImageSubresourceInfo {
@@ -977,6 +1201,9 @@ pub struct VkDeviceImageSubresourceInfo {
     pub pCreateInfo: *const VkImageCreateInfo,
     pub pSubresource: *const VkImageSubresource2,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkDeviceImageSubresourceInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<*const VkImageCreateInfo>(); z::<*const VkImageSubresource2>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkImageSubresource2 {
@@ -984,6 +1211,9 @@ pub struct VkImageSubresource2 {
     pub pNext: *mut c_void,
     pub imageSubresource: VkImageSubresource,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkImageSubresource2 {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<VkImageSubresource>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkSubresourceLayout2 {
@@ -991,6 +1221,9 @@ pub struct VkSubresourceLayout2 {
     pub pNext: *mut c_void,
     pub subresourceLayout: VkSubresourceLayout,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkSubresourceLayout2 {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<VkSubresourceLayout>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPipelineCreateFlags2CreateInfo {
@@ -998,6 +1231,9 @@ pub struct VkPipelineCreateFlags2CreateInfo {
     pub pNext: *const c_void,
     pub flags: VkPipelineCreateFlags2,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPipelineCreateFlags2CreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkPipelineCreateFlags2>(); };
 pub type VkPipelineCreateFlags2 = u64;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -1006,6 +1242,9 @@ pub struct VkBufferUsageFlags2CreateInfo {
     pub pNext: *const c_void,
     pub usage: VkBufferUsageFlags2,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkBufferUsageFlags2CreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkBufferUsageFlags2>(); };
 pub type VkBufferUsageFlags2 = u64;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -1016,6 +1255,9 @@ pub struct VkPhysicalDeviceRobustness2FeaturesKHR {
     pub robustImageAccess2: u32,
     pub nullDescriptor: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceRobustness2FeaturesKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); z::<u32>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceRobustness2PropertiesKHR {
@@ -1024,6 +1266,9 @@ pub struct VkPhysicalDeviceRobustness2PropertiesKHR {
     pub robustStorageBufferAccessSizeAlignment: u64,
     pub robustUniformBufferAccessSizeAlignment: u64,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceRobustness2PropertiesKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u64>(); z::<u64>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceDepthClipEnableFeaturesEXT {
@@ -1031,6 +1276,9 @@ pub struct VkPhysicalDeviceDepthClipEnableFeaturesEXT {
     pub pNext: *mut c_void,
     pub depthClipEnable: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceDepthClipEnableFeaturesEXT {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceScalarBlockLayoutFeatures {
@@ -1038,6 +1286,9 @@ pub struct VkPhysicalDeviceScalarBlockLayoutFeatures {
     pub pNext: *mut c_void,
     pub scalarBlockLayout: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceScalarBlockLayoutFeatures {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceCustomBorderColorFeaturesEXT {
@@ -1046,6 +1297,9 @@ pub struct VkPhysicalDeviceCustomBorderColorFeaturesEXT {
     pub customBorderColors: u32,
     pub customBorderColorWithoutFormat: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceCustomBorderColorFeaturesEXT {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); z::<u32>(); };
 pub type VkLineRasterizationMode = i32;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -1059,6 +1313,9 @@ pub struct VkPhysicalDeviceLineRasterizationFeatures {
     pub stippledBresenhamLines: u32,
     pub stippledSmoothLines: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceLineRasterizationFeatures {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceLineRasterizationProperties {
@@ -1066,6 +1323,9 @@ pub struct VkPhysicalDeviceLineRasterizationProperties {
     pub pNext: *mut c_void,
     pub lineSubPixelPrecisionBits: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceLineRasterizationProperties {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPipelineRasterizationLineStateCreateInfo {
@@ -1076,12 +1336,18 @@ pub struct VkPipelineRasterizationLineStateCreateInfo {
     pub lineStippleFactor: u32,
     pub lineStipplePattern: u16,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPipelineRasterizationLineStateCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkLineRasterizationMode>(); z::<u32>(); z::<u32>(); z::<u16>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkVertexInputBindingDivisorDescription {
     pub binding: u32,
     pub divisor: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkVertexInputBindingDivisorDescription {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<u32>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPipelineVertexInputDivisorStateCreateInfo {
@@ -1090,6 +1356,9 @@ pub struct VkPipelineVertexInputDivisorStateCreateInfo {
     pub vertexBindingDivisorCount: u32,
     pub pVertexBindingDivisors: *const VkVertexInputBindingDivisorDescription,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPipelineVertexInputDivisorStateCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<u32>(); z::<*const VkVertexInputBindingDivisorDescription>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceVertexAttributeDivisorProperties {
@@ -1098,6 +1367,9 @@ pub struct VkPhysicalDeviceVertexAttributeDivisorProperties {
     pub maxVertexAttribDivisor: u32,
     pub supportsNonZeroFirstInstance: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceVertexAttributeDivisorProperties {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT {
@@ -1105,6 +1377,9 @@ pub struct VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT {
     pub pNext: *mut c_void,
     pub maxVertexAttribDivisor: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceVertexAttributeDivisorFeatures {
@@ -1113,6 +1388,9 @@ pub struct VkPhysicalDeviceVertexAttributeDivisorFeatures {
     pub vertexAttributeInstanceRateDivisor: u32,
     pub vertexAttributeInstanceRateZeroDivisor: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceVertexAttributeDivisorFeatures {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceTransformFeedbackFeaturesEXT {
@@ -1121,6 +1399,9 @@ pub struct VkPhysicalDeviceTransformFeedbackFeaturesEXT {
     pub transformFeedback: u32,
     pub geometryStreams: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceTransformFeedbackFeaturesEXT {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceTransformFeedbackPropertiesEXT {
@@ -1137,6 +1418,9 @@ pub struct VkPhysicalDeviceTransformFeedbackPropertiesEXT {
     pub transformFeedbackRasterizationStreamSelect: u32,
     pub transformFeedbackDraw: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceTransformFeedbackPropertiesEXT {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); z::<u32>(); z::<u64>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPipelineRasterizationStateStreamCreateInfoEXT {
@@ -1145,6 +1429,9 @@ pub struct VkPipelineRasterizationStateStreamCreateInfoEXT {
     pub flags: VkPipelineRasterizationStateStreamCreateFlagsEXT,
     pub rasterizationStream: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPipelineRasterizationStateStreamCreateInfoEXT {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkPipelineRasterizationStateStreamCreateFlagsEXT>(); z::<u32>(); };
 pub type VkPipelineRasterizationStateStreamCreateFlagsEXT = u32;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -1153,6 +1440,9 @@ pub struct VkPhysicalDeviceCustomBorderColorPropertiesEXT {
     pub pNext: *mut c_void,
     pub maxCustomBorderColorSamplers: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceCustomBorderColorPropertiesEXT {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkSamplerCustomBorderColorCreateInfoEXT {
@@ -1161,6 +1451,9 @@ pub struct VkSamplerCustomBorderColorCreateInfoEXT {
     pub customBorderColor: VkClearColorValue,
     pub format: VkFormat,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkSamplerCustomBorderColorCreateInfoEXT {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkClearColorValue>(); z::<VkFormat>(); };
 pub type VkPipelineRasterizationDepthClipStateCreateFlagsEXT = u32;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -1170,6 +1463,9 @@ pub struct VkPipelineRasterizationDepthClipStateCreateInfoEXT {
     pub flags: VkPipelineRasterizationDepthClipStateCreateFlagsEXT,
     pub depthClipEnable: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPipelineRasterizationDepthClipStateCreateInfoEXT {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkPipelineRasterizationDepthClipStateCreateFlagsEXT>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkExternalMemoryImageCreateInfo {
@@ -1177,6 +1473,9 @@ pub struct VkExternalMemoryImageCreateInfo {
     pub pNext: *const c_void,
     pub handleTypes: VkExternalMemoryHandleTypeFlags,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkExternalMemoryImageCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkExternalMemoryHandleTypeFlags>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkExternalMemoryBufferCreateInfo {
@@ -1184,6 +1483,9 @@ pub struct VkExternalMemoryBufferCreateInfo {
     pub pNext: *const c_void,
     pub handleTypes: VkExternalMemoryHandleTypeFlags,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkExternalMemoryBufferCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkExternalMemoryHandleTypeFlags>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkExportMemoryAllocateInfo {
@@ -1191,6 +1493,9 @@ pub struct VkExportMemoryAllocateInfo {
     pub pNext: *const c_void,
     pub handleTypes: VkExternalMemoryHandleTypeFlags,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkExportMemoryAllocateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkExternalMemoryHandleTypeFlags>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkImportMemoryFdInfoKHR {
@@ -1199,6 +1504,9 @@ pub struct VkImportMemoryFdInfoKHR {
     pub handleType: VkExternalMemoryHandleTypeFlagBits,
     pub fd: i32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkImportMemoryFdInfoKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkExternalMemoryHandleTypeFlagBits>(); z::<i32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkMemoryGetFdInfoKHR {
@@ -1207,6 +1515,9 @@ pub struct VkMemoryGetFdInfoKHR {
     pub memory: VkDeviceMemory,
     pub handleType: VkExternalMemoryHandleTypeFlagBits,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkMemoryGetFdInfoKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkDeviceMemory>(); z::<VkExternalMemoryHandleTypeFlagBits>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkMemoryFdPropertiesKHR {
@@ -1214,6 +1525,9 @@ pub struct VkMemoryFdPropertiesKHR {
     pub pNext: *mut c_void,
     pub memoryTypeBits: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkMemoryFdPropertiesKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkExternalImageFormatProperties {
@@ -1221,6 +1535,9 @@ pub struct VkExternalImageFormatProperties {
     pub pNext: *mut c_void,
     pub externalMemoryProperties: VkExternalMemoryProperties,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkExternalImageFormatProperties {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<VkExternalMemoryProperties>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceExternalImageFormatInfo {
@@ -1228,6 +1545,9 @@ pub struct VkPhysicalDeviceExternalImageFormatInfo {
     pub pNext: *const c_void,
     pub handleType: VkExternalMemoryHandleTypeFlagBits,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceExternalImageFormatInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkExternalMemoryHandleTypeFlagBits>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkImageFormatListCreateInfo {
@@ -1236,6 +1556,9 @@ pub struct VkImageFormatListCreateInfo {
     pub viewFormatCount: u32,
     pub pViewFormats: *const VkFormat,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkImageFormatListCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<u32>(); z::<*const VkFormat>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkDrmFormatModifierPropertiesListEXT {
@@ -1244,6 +1567,9 @@ pub struct VkDrmFormatModifierPropertiesListEXT {
     pub drmFormatModifierCount: u32,
     pub pDrmFormatModifierProperties: *mut VkDrmFormatModifierPropertiesEXT,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkDrmFormatModifierPropertiesListEXT {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); z::<*mut VkDrmFormatModifierPropertiesEXT>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkDrmFormatModifierPropertiesEXT {
@@ -1251,6 +1577,9 @@ pub struct VkDrmFormatModifierPropertiesEXT {
     pub drmFormatModifierPlaneCount: u32,
     pub drmFormatModifierTilingFeatures: VkFormatFeatureFlags,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkDrmFormatModifierPropertiesEXT {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<u64>(); z::<u32>(); z::<VkFormatFeatureFlags>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkDrmFormatModifierPropertiesList2EXT {
@@ -1259,6 +1588,9 @@ pub struct VkDrmFormatModifierPropertiesList2EXT {
     pub drmFormatModifierCount: u32,
     pub pDrmFormatModifierProperties: *mut VkDrmFormatModifierProperties2EXT,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkDrmFormatModifierPropertiesList2EXT {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); z::<*mut VkDrmFormatModifierProperties2EXT>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkDrmFormatModifierProperties2EXT {
@@ -1266,6 +1598,9 @@ pub struct VkDrmFormatModifierProperties2EXT {
     pub drmFormatModifierPlaneCount: u32,
     pub drmFormatModifierTilingFeatures: VkFormatFeatureFlags2,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkDrmFormatModifierProperties2EXT {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<u64>(); z::<u32>(); z::<VkFormatFeatureFlags2>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceImageDrmFormatModifierInfoEXT {
@@ -1276,6 +1611,9 @@ pub struct VkPhysicalDeviceImageDrmFormatModifierInfoEXT {
     pub queueFamilyIndexCount: u32,
     pub pQueueFamilyIndices: *const u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceImageDrmFormatModifierInfoEXT {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<u64>(); z::<VkSharingMode>(); z::<u32>(); z::<*const u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkImageDrmFormatModifierListCreateInfoEXT {
@@ -1284,6 +1622,9 @@ pub struct VkImageDrmFormatModifierListCreateInfoEXT {
     pub drmFormatModifierCount: u32,
     pub pDrmFormatModifiers: *const u64,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkImageDrmFormatModifierListCreateInfoEXT {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<u32>(); z::<*const u64>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkImageDrmFormatModifierExplicitCreateInfoEXT {
@@ -1293,6 +1634,9 @@ pub struct VkImageDrmFormatModifierExplicitCreateInfoEXT {
     pub drmFormatModifierPlaneCount: u32,
     pub pPlaneLayouts: *const VkSubresourceLayout,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkImageDrmFormatModifierExplicitCreateInfoEXT {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<u64>(); z::<u32>(); z::<*const VkSubresourceLayout>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkImageDrmFormatModifierPropertiesEXT {
@@ -1300,6 +1644,9 @@ pub struct VkImageDrmFormatModifierPropertiesEXT {
     pub pNext: *mut c_void,
     pub drmFormatModifier: u64,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkImageDrmFormatModifierPropertiesEXT {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u64>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceDrmPropertiesEXT {
@@ -1312,6 +1659,9 @@ pub struct VkPhysicalDeviceDrmPropertiesEXT {
     pub renderMajor: i64,
     pub renderMinor: i64,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceDrmPropertiesEXT {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); z::<u32>(); z::<i64>(); z::<i64>(); z::<i64>(); z::<i64>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkExportSemaphoreCreateInfo {
@@ -1319,6 +1669,9 @@ pub struct VkExportSemaphoreCreateInfo {
     pub pNext: *const c_void,
     pub handleTypes: VkExternalSemaphoreHandleTypeFlags,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkExportSemaphoreCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkExternalSemaphoreHandleTypeFlags>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkImportSemaphoreFdInfoKHR {
@@ -1329,6 +1682,9 @@ pub struct VkImportSemaphoreFdInfoKHR {
     pub handleType: VkExternalSemaphoreHandleTypeFlagBits,
     pub fd: i32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkImportSemaphoreFdInfoKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkSemaphore>(); z::<VkSemaphoreImportFlags>(); z::<VkExternalSemaphoreHandleTypeFlagBits>(); z::<i32>(); };
 pub type VkSemaphoreImportFlags = u32;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -1338,6 +1694,9 @@ pub struct VkSemaphoreGetFdInfoKHR {
     pub semaphore: VkSemaphore,
     pub handleType: VkExternalSemaphoreHandleTypeFlagBits,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkSemaphoreGetFdInfoKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkSemaphore>(); z::<VkExternalSemaphoreHandleTypeFlagBits>(); };
 pub type VkSemaphoreImportFlagBits = u32;
 pub type VkSemaphoreWaitFlagBits = u32;
 pub type VkExternalMemoryFeatureFlagBits = u32;
@@ -1398,6 +1757,9 @@ pub struct VkPhysicalDeviceVulkan12Features {
     pub shaderOutputLayer: u32,
     pub subgroupBroadcastDynamicId: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceVulkan12Features {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceTimelineSemaphoreFeatures {
@@ -1405,6 +1767,9 @@ pub struct VkPhysicalDeviceTimelineSemaphoreFeatures {
     pub pNext: *mut c_void,
     pub timelineSemaphore: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceTimelineSemaphoreFeatures {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceTimelineSemaphoreProperties {
@@ -1412,18 +1777,27 @@ pub struct VkPhysicalDeviceTimelineSemaphoreProperties {
     pub pNext: *mut c_void,
     pub maxTimelineSemaphoreValueDifference: u64,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceTimelineSemaphoreProperties {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u64>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkMemoryType {
     pub propertyFlags: VkMemoryPropertyFlags,
     pub heapIndex: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkMemoryType {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkMemoryPropertyFlags>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkMemoryHeap {
     pub size: u64,
     pub flags: VkMemoryHeapFlags,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkMemoryHeap {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<u64>(); z::<VkMemoryHeapFlags>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceMemoryProperties {
@@ -1432,6 +1806,9 @@ pub struct VkPhysicalDeviceMemoryProperties {
     pub memoryHeapCount: u32,
     pub memoryHeaps: [VkMemoryHeap; VK_MAX_MEMORY_HEAPS as usize],
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceMemoryProperties {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<u32>(); z::<[VkMemoryType; VK_MAX_MEMORY_TYPES as usize]>(); z::<u32>(); z::<[VkMemoryHeap; VK_MAX_MEMORY_HEAPS as usize]>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceMemoryProperties2 {
@@ -1439,6 +1816,9 @@ pub struct VkPhysicalDeviceMemoryProperties2 {
     pub pNext: *mut c_void,
     pub memoryProperties: VkPhysicalDeviceMemoryProperties,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceMemoryProperties2 {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<VkPhysicalDeviceMemoryProperties>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkExtent3D {
@@ -1446,24 +1826,36 @@ pub struct VkExtent3D {
     pub height: u32,
     pub depth: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkExtent3D {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<u32>(); z::<u32>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkExtent2D {
     pub width: u32,
     pub height: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkExtent2D {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<u32>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkOffset2D {
     pub x: i32,
     pub y: i32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkOffset2D {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<i32>(); z::<i32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkRect2D {
     pub offset: VkOffset2D,
     pub extent: VkExtent2D,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkRect2D {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkOffset2D>(); z::<VkExtent2D>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkQueueFamilyProperties {
@@ -1472,6 +1864,9 @@ pub struct VkQueueFamilyProperties {
     pub timestampValidBits: u32,
     pub minImageTransferGranularity: VkExtent3D,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkQueueFamilyProperties {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkQueueFlags>(); z::<u32>(); z::<u32>(); z::<VkExtent3D>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkQueueFamilyProperties2 {
@@ -1479,6 +1874,9 @@ pub struct VkQueueFamilyProperties2 {
     pub pNext: *mut c_void,
     pub queueFamilyProperties: VkQueueFamilyProperties,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkQueueFamilyProperties2 {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<VkQueueFamilyProperties>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkFormatProperties {
@@ -1486,6 +1884,9 @@ pub struct VkFormatProperties {
     pub optimalTilingFeatures: VkFormatFeatureFlags,
     pub bufferFeatures: VkFormatFeatureFlags,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkFormatProperties {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkFormatFeatureFlags>(); z::<VkFormatFeatureFlags>(); z::<VkFormatFeatureFlags>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkDeviceQueueCreateInfo {
@@ -1496,6 +1897,9 @@ pub struct VkDeviceQueueCreateInfo {
     pub queueCount: u32,
     pub pQueuePriorities: *const f32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkDeviceQueueCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkDeviceQueueCreateFlags>(); z::<u32>(); z::<u32>(); z::<*const f32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkDeviceCreateInfo {
@@ -1510,6 +1914,9 @@ pub struct VkDeviceCreateInfo {
     pub ppEnabledExtensionNames: *const *const c_char,
     pub pEnabledFeatures: *const VkPhysicalDeviceFeatures,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkDeviceCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkDeviceCreateFlags>(); z::<u32>(); z::<*const VkDeviceQueueCreateInfo>(); z::<u32>(); z::<*const *const c_char>(); z::<u32>(); z::<*const *const c_char>(); z::<*const VkPhysicalDeviceFeatures>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkMemoryAllocateInfo {
@@ -1518,6 +1925,9 @@ pub struct VkMemoryAllocateInfo {
     pub allocationSize: u64,
     pub memoryTypeIndex: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkMemoryAllocateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<u64>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkMemoryRequirements {
@@ -1525,6 +1935,9 @@ pub struct VkMemoryRequirements {
     pub alignment: u64,
     pub memoryTypeBits: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkMemoryRequirements {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<u64>(); z::<u64>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkMemoryRequirements2 {
@@ -1532,6 +1945,9 @@ pub struct VkMemoryRequirements2 {
     pub pNext: *mut c_void,
     pub memoryRequirements: VkMemoryRequirements,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkMemoryRequirements2 {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<VkMemoryRequirements>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkMappedMemoryRange {
@@ -1541,6 +1957,9 @@ pub struct VkMappedMemoryRange {
     pub offset: u64,
     pub size: u64,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkMappedMemoryRange {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkDeviceMemory>(); z::<u64>(); z::<u64>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkBufferCreateInfo {
@@ -1553,6 +1972,9 @@ pub struct VkBufferCreateInfo {
     pub queueFamilyIndexCount: u32,
     pub pQueueFamilyIndices: *const u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkBufferCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkBufferCreateFlags>(); z::<u64>(); z::<VkBufferUsageFlags>(); z::<VkSharingMode>(); z::<u32>(); z::<*const u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkBufferMemoryRequirementsInfo2 {
@@ -1560,6 +1982,9 @@ pub struct VkBufferMemoryRequirementsInfo2 {
     pub pNext: *const c_void,
     pub buffer: VkBuffer,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkBufferMemoryRequirementsInfo2 {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkBuffer>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkBindBufferMemoryInfo {
@@ -1569,6 +1994,9 @@ pub struct VkBindBufferMemoryInfo {
     pub memory: VkDeviceMemory,
     pub memoryOffset: u64,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkBindBufferMemoryInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkBuffer>(); z::<VkDeviceMemory>(); z::<u64>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkBufferDeviceAddressInfo {
@@ -1576,6 +2004,9 @@ pub struct VkBufferDeviceAddressInfo {
     pub pNext: *const c_void,
     pub buffer: VkBuffer,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkBufferDeviceAddressInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkBuffer>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkBufferCopy {
@@ -1583,6 +2014,9 @@ pub struct VkBufferCopy {
     pub dstOffset: u64,
     pub size: u64,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkBufferCopy {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<u64>(); z::<u64>(); z::<u64>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkImageCreateInfo {
@@ -1602,6 +2036,9 @@ pub struct VkImageCreateInfo {
     pub pQueueFamilyIndices: *const u32,
     pub initialLayout: VkImageLayout,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkImageCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkImageCreateFlags>(); z::<VkImageType>(); z::<VkFormat>(); z::<VkExtent3D>(); z::<u32>(); z::<u32>(); z::<VkSampleCountFlagBits>(); z::<VkImageTiling>(); z::<VkImageUsageFlags>(); z::<VkSharingMode>(); z::<u32>(); z::<*const u32>(); z::<VkImageLayout>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkComponentMapping {
@@ -1610,6 +2047,9 @@ pub struct VkComponentMapping {
     pub b: VkComponentSwizzle,
     pub a: VkComponentSwizzle,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkComponentMapping {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkComponentSwizzle>(); z::<VkComponentSwizzle>(); z::<VkComponentSwizzle>(); z::<VkComponentSwizzle>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkImageSubresourceRange {
@@ -1619,6 +2059,9 @@ pub struct VkImageSubresourceRange {
     pub baseArrayLayer: u32,
     pub layerCount: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkImageSubresourceRange {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkImageAspectFlags>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkImageViewCreateInfo {
@@ -1631,6 +2074,9 @@ pub struct VkImageViewCreateInfo {
     pub components: VkComponentMapping,
     pub subresourceRange: VkImageSubresourceRange,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkImageViewCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkImageViewCreateFlags>(); z::<VkImage>(); z::<VkImageViewType>(); z::<VkFormat>(); z::<VkComponentMapping>(); z::<VkImageSubresourceRange>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkCommandPoolCreateInfo {
@@ -1639,6 +2085,9 @@ pub struct VkCommandPoolCreateInfo {
     pub flags: VkCommandPoolCreateFlags,
     pub queueFamilyIndex: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkCommandPoolCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkCommandPoolCreateFlags>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkCommandBufferAllocateInfo {
@@ -1648,6 +2097,9 @@ pub struct VkCommandBufferAllocateInfo {
     pub level: VkCommandBufferLevel,
     pub commandBufferCount: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkCommandBufferAllocateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkCommandPool>(); z::<VkCommandBufferLevel>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkCommandBufferInheritanceInfo {
@@ -1660,6 +2112,9 @@ pub struct VkCommandBufferInheritanceInfo {
     pub queryFlags: VkQueryControlFlags,
     pub pipelineStatistics: VkQueryPipelineStatisticFlags,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkCommandBufferInheritanceInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkRenderPass>(); z::<u32>(); z::<VkFramebuffer>(); z::<u32>(); z::<VkQueryControlFlags>(); z::<VkQueryPipelineStatisticFlags>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkCommandBufferBeginInfo {
@@ -1668,6 +2123,9 @@ pub struct VkCommandBufferBeginInfo {
     pub flags: VkCommandBufferUsageFlags,
     pub pInheritanceInfo: *const VkCommandBufferInheritanceInfo,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkCommandBufferBeginInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkCommandBufferUsageFlags>(); z::<*const VkCommandBufferInheritanceInfo>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkMemoryBarrier {
@@ -1676,6 +2134,9 @@ pub struct VkMemoryBarrier {
     pub srcAccessMask: VkAccessFlags,
     pub dstAccessMask: VkAccessFlags,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkMemoryBarrier {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkAccessFlags>(); z::<VkAccessFlags>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkBufferMemoryBarrier {
@@ -1689,6 +2150,9 @@ pub struct VkBufferMemoryBarrier {
     pub offset: u64,
     pub size: u64,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkBufferMemoryBarrier {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkAccessFlags>(); z::<VkAccessFlags>(); z::<u32>(); z::<u32>(); z::<VkBuffer>(); z::<u64>(); z::<u64>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkImageMemoryBarrier {
@@ -1703,6 +2167,9 @@ pub struct VkImageMemoryBarrier {
     pub image: VkImage,
     pub subresourceRange: VkImageSubresourceRange,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkImageMemoryBarrier {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkAccessFlags>(); z::<VkAccessFlags>(); z::<VkImageLayout>(); z::<VkImageLayout>(); z::<u32>(); z::<u32>(); z::<VkImage>(); z::<VkImageSubresourceRange>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkViewport {
@@ -1713,6 +2180,9 @@ pub struct VkViewport {
     pub minDepth: f32,
     pub maxDepth: f32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkViewport {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<f32>(); z::<f32>(); z::<f32>(); z::<f32>(); z::<f32>(); z::<f32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkSubmitInfo {
@@ -1726,6 +2196,9 @@ pub struct VkSubmitInfo {
     pub signalSemaphoreCount: u32,
     pub pSignalSemaphores: *const VkSemaphore,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkSubmitInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<u32>(); z::<*const VkSemaphore>(); z::<*const VkPipelineStageFlags>(); z::<u32>(); z::<*const VkCommandBuffer>(); z::<u32>(); z::<*const VkSemaphore>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkTimelineSemaphoreSubmitInfo {
@@ -1736,6 +2209,9 @@ pub struct VkTimelineSemaphoreSubmitInfo {
     pub signalSemaphoreValueCount: u32,
     pub pSignalSemaphoreValues: *const u64,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkTimelineSemaphoreSubmitInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<u32>(); z::<*const u64>(); z::<u32>(); z::<*const u64>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkFenceCreateInfo {
@@ -1743,6 +2219,9 @@ pub struct VkFenceCreateInfo {
     pub pNext: *const c_void,
     pub flags: VkFenceCreateFlags,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkFenceCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkFenceCreateFlags>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkSemaphoreCreateInfo {
@@ -1750,6 +2229,9 @@ pub struct VkSemaphoreCreateInfo {
     pub pNext: *const c_void,
     pub flags: VkSemaphoreCreateFlags,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkSemaphoreCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkSemaphoreCreateFlags>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkSemaphoreTypeCreateInfo {
@@ -1758,6 +2240,9 @@ pub struct VkSemaphoreTypeCreateInfo {
     pub semaphoreType: VkSemaphoreType,
     pub initialValue: u64,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkSemaphoreTypeCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkSemaphoreType>(); z::<u64>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkSemaphoreWaitInfo {
@@ -1768,6 +2253,9 @@ pub struct VkSemaphoreWaitInfo {
     pub pSemaphores: *const VkSemaphore,
     pub pValues: *const u64,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkSemaphoreWaitInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkSemaphoreWaitFlags>(); z::<u32>(); z::<*const VkSemaphore>(); z::<*const u64>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkSemaphoreSignalInfo {
@@ -1776,6 +2264,9 @@ pub struct VkSemaphoreSignalInfo {
     pub semaphore: VkSemaphore,
     pub value: u64,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkSemaphoreSignalInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkSemaphore>(); z::<u64>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkShaderModuleCreateInfo {
@@ -1785,6 +2276,9 @@ pub struct VkShaderModuleCreateInfo {
     pub codeSize: usize,
     pub pCode: *const u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkShaderModuleCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkShaderModuleCreateFlags>(); z::<usize>(); z::<*const u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPushConstantRange {
@@ -1792,6 +2286,9 @@ pub struct VkPushConstantRange {
     pub offset: u32,
     pub size: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPushConstantRange {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkShaderStageFlags>(); z::<u32>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPipelineLayoutCreateInfo {
@@ -1803,6 +2300,9 @@ pub struct VkPipelineLayoutCreateInfo {
     pub pushConstantRangeCount: u32,
     pub pPushConstantRanges: *const VkPushConstantRange,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPipelineLayoutCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkPipelineLayoutCreateFlags>(); z::<u32>(); z::<*const VkDescriptorSetLayout>(); z::<u32>(); z::<*const VkPushConstantRange>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkSpecializationMapEntry {
@@ -1810,6 +2310,9 @@ pub struct VkSpecializationMapEntry {
     pub offset: u32,
     pub size: usize,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkSpecializationMapEntry {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<u32>(); z::<u32>(); z::<usize>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkSpecializationInfo {
@@ -1818,6 +2321,9 @@ pub struct VkSpecializationInfo {
     pub dataSize: usize,
     pub pData: *const c_void,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkSpecializationInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<u32>(); z::<*const VkSpecializationMapEntry>(); z::<usize>(); z::<*const c_void>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPipelineShaderStageCreateInfo {
@@ -1829,6 +2335,9 @@ pub struct VkPipelineShaderStageCreateInfo {
     pub pName: *const c_char,
     pub pSpecializationInfo: *const VkSpecializationInfo,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPipelineShaderStageCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkPipelineShaderStageCreateFlags>(); z::<VkShaderStageFlagBits>(); z::<VkShaderModule>(); z::<*const c_char>(); z::<*const VkSpecializationInfo>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkComputePipelineCreateInfo {
@@ -1840,6 +2349,9 @@ pub struct VkComputePipelineCreateInfo {
     pub basePipelineHandle: VkPipeline,
     pub basePipelineIndex: i32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkComputePipelineCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkPipelineCreateFlags>(); z::<VkPipelineShaderStageCreateInfo>(); z::<VkPipelineLayout>(); z::<VkPipeline>(); z::<i32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkDescriptorSetLayoutBinding {
@@ -1849,6 +2361,9 @@ pub struct VkDescriptorSetLayoutBinding {
     pub stageFlags: VkShaderStageFlags,
     pub pImmutableSamplers: *const VkSampler,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkDescriptorSetLayoutBinding {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<u32>(); z::<VkDescriptorType>(); z::<u32>(); z::<VkShaderStageFlags>(); z::<*const VkSampler>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkDescriptorSetLayoutCreateInfo {
@@ -1858,6 +2373,9 @@ pub struct VkDescriptorSetLayoutCreateInfo {
     pub bindingCount: u32,
     pub pBindings: *const VkDescriptorSetLayoutBinding,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkDescriptorSetLayoutCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkDescriptorSetLayoutCreateFlags>(); z::<u32>(); z::<*const VkDescriptorSetLayoutBinding>(); };
 pub type VkSampler = u64;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -1866,18 +2384,27 @@ pub union VkClearColorValue {
     pub int32: [i32; 4],
     pub uint32: [u32; 4],
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkClearColorValue {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<[f32; 4]>(); z::<[i32; 4]>(); z::<[u32; 4]>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkClearDepthStencilValue {
     pub depth: f32,
     pub stencil: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkClearDepthStencilValue {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<f32>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub union VkClearValue {
     pub color: VkClearColorValue,
     pub depthStencil: VkClearDepthStencilValue,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkClearValue {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkClearColorValue>(); z::<VkClearDepthStencilValue>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkRenderingAttachmentInfo {
@@ -1892,6 +2419,9 @@ pub struct VkRenderingAttachmentInfo {
     pub storeOp: VkAttachmentStoreOp,
     pub clearValue: VkClearValue,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkRenderingAttachmentInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkImageView>(); z::<VkImageLayout>(); z::<VkResolveModeFlagBits>(); z::<VkImageView>(); z::<VkImageLayout>(); z::<VkAttachmentLoadOp>(); z::<VkAttachmentStoreOp>(); z::<VkClearValue>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkRenderingInfo {
@@ -1906,6 +2436,9 @@ pub struct VkRenderingInfo {
     pub pDepthAttachment: *const VkRenderingAttachmentInfo,
     pub pStencilAttachment: *const VkRenderingAttachmentInfo,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkRenderingInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkRenderingFlags>(); z::<VkRect2D>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<*const VkRenderingAttachmentInfo>(); z::<*const VkRenderingAttachmentInfo>(); z::<*const VkRenderingAttachmentInfo>(); };
 pub type VkQueryPipelineStatisticFlags = u32;
 pub type VkQueryControlFlags = u32;
 pub type VkRenderPass = u64;
@@ -1922,6 +2455,9 @@ pub struct VkImageFormatProperties {
     pub sampleCounts: VkSampleCountFlags,
     pub maxResourceSize: u64,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkImageFormatProperties {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkExtent3D>(); z::<u32>(); z::<u32>(); z::<VkSampleCountFlags>(); z::<u64>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkSparseImageFormatProperties {
@@ -1929,6 +2465,9 @@ pub struct VkSparseImageFormatProperties {
     pub imageGranularity: VkExtent3D,
     pub flags: VkSparseImageFormatFlags,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkSparseImageFormatProperties {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkImageAspectFlags>(); z::<VkExtent3D>(); z::<VkSparseImageFormatFlags>(); };
 pub type VkSparseImageFormatFlags = u32;
 pub type VkDescriptorPool = u64;
 pub type VkDescriptorPoolCreateFlags = u32;
@@ -1939,6 +2478,9 @@ pub struct VkDescriptorPoolSize {
     pub type_: VkDescriptorType,
     pub descriptorCount: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkDescriptorPoolSize {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkDescriptorType>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkDescriptorPoolCreateInfo {
@@ -1949,6 +2491,9 @@ pub struct VkDescriptorPoolCreateInfo {
     pub poolSizeCount: u32,
     pub pPoolSizes: *const VkDescriptorPoolSize,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkDescriptorPoolCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkDescriptorPoolCreateFlags>(); z::<u32>(); z::<u32>(); z::<*const VkDescriptorPoolSize>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkDescriptorSetAllocateInfo {
@@ -1958,6 +2503,9 @@ pub struct VkDescriptorSetAllocateInfo {
     pub descriptorSetCount: u32,
     pub pSetLayouts: *const VkDescriptorSetLayout,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkDescriptorSetAllocateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkDescriptorPool>(); z::<u32>(); z::<*const VkDescriptorSetLayout>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkDescriptorBufferInfo {
@@ -1965,6 +2513,9 @@ pub struct VkDescriptorBufferInfo {
     pub offset: u64,
     pub range: u64,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkDescriptorBufferInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkBuffer>(); z::<u64>(); z::<u64>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkDescriptorImageInfo {
@@ -1972,6 +2523,9 @@ pub struct VkDescriptorImageInfo {
     pub imageView: VkImageView,
     pub imageLayout: VkImageLayout,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkDescriptorImageInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkSampler>(); z::<VkImageView>(); z::<VkImageLayout>(); };
 pub type VkBufferView = u64;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -1987,6 +2541,9 @@ pub struct VkWriteDescriptorSet {
     pub pBufferInfo: *const VkDescriptorBufferInfo,
     pub pTexelBufferView: *const VkBufferView,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkWriteDescriptorSet {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkDescriptorSet>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<VkDescriptorType>(); z::<*const VkDescriptorImageInfo>(); z::<*const VkDescriptorBufferInfo>(); z::<*const VkBufferView>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkCopyDescriptorSet {
@@ -2000,6 +2557,9 @@ pub struct VkCopyDescriptorSet {
     pub dstArrayElement: u32,
     pub descriptorCount: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkCopyDescriptorSet {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkDescriptorSet>(); z::<u32>(); z::<u32>(); z::<VkDescriptorSet>(); z::<u32>(); z::<u32>(); z::<u32>(); };
 pub type VkCullModeFlagBits = u32;
 pub type VkCullModeFlags = u32;
 pub type VkFrontFace = i32;
@@ -2032,6 +2592,9 @@ pub struct VkSamplerCreateInfo {
     pub borderColor: VkBorderColor,
     pub unnormalizedCoordinates: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkSamplerCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkSamplerCreateFlags>(); z::<VkFilter>(); z::<VkFilter>(); z::<VkSamplerMipmapMode>(); z::<VkSamplerAddressMode>(); z::<VkSamplerAddressMode>(); z::<VkSamplerAddressMode>(); z::<f32>(); z::<u32>(); z::<f32>(); z::<u32>(); z::<VkCompareOp>(); z::<f32>(); z::<f32>(); z::<VkBorderColor>(); z::<u32>(); };
 pub type VkSamplerReductionMode = i32;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -2040,6 +2603,9 @@ pub struct VkSamplerReductionModeCreateInfo {
     pub pNext: *const c_void,
     pub reductionMode: VkSamplerReductionMode,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkSamplerReductionModeCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkSamplerReductionMode>(); };
 pub type VkBufferViewCreateFlags = u32;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -2052,6 +2618,9 @@ pub struct VkBufferViewCreateInfo {
     pub offset: u64,
     pub range: u64,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkBufferViewCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkBufferViewCreateFlags>(); z::<VkBuffer>(); z::<VkFormat>(); z::<u64>(); z::<u64>(); };
 pub type VkDescriptorPoolCreateFlagBits = u32;
 pub type VkEventCreateFlags = u32;
 #[repr(C)]
@@ -2061,6 +2630,9 @@ pub struct VkEventCreateInfo {
     pub pNext: *const c_void,
     pub flags: VkEventCreateFlags,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkEventCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkEventCreateFlags>(); };
 pub type VkPipelineCacheCreateFlags = u32;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -2071,6 +2643,9 @@ pub struct VkPipelineCacheCreateInfo {
     pub initialDataSize: usize,
     pub pInitialData: *const c_void,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPipelineCacheCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkPipelineCacheCreateFlags>(); z::<usize>(); z::<*const c_void>(); };
 pub type VkPipelineCacheHeaderVersion = i32;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -2081,6 +2656,9 @@ pub struct VkPipelineCacheHeaderVersionOne {
     pub deviceID: u32,
     pub pipelineCacheUUID: [u8; VK_UUID_SIZE as usize],
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPipelineCacheHeaderVersionOne {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<u32>(); z::<VkPipelineCacheHeaderVersion>(); z::<u32>(); z::<u32>(); z::<[u8; VK_UUID_SIZE as usize]>(); };
 pub type VkEvent = u64;
 pub type VkPipelineStageFlagBits = u32;
 pub type VkImageUsageFlagBits = u32;
@@ -2099,6 +2677,9 @@ pub struct VkVertexInputBindingDescription {
     pub stride: u32,
     pub inputRate: VkVertexInputRate,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkVertexInputBindingDescription {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<u32>(); z::<u32>(); z::<VkVertexInputRate>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkVertexInputAttributeDescription {
@@ -2107,6 +2688,9 @@ pub struct VkVertexInputAttributeDescription {
     pub format: VkFormat,
     pub offset: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkVertexInputAttributeDescription {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<u32>(); z::<u32>(); z::<VkFormat>(); z::<u32>(); };
 pub type VkColorComponentFlagBits = u32;
 pub type VkColorComponentFlags = u32;
 pub type VkImageAspectFlagBits = u32;
@@ -2118,6 +2702,9 @@ pub struct VkDrawIndirectCommand {
     pub firstVertex: u32,
     pub firstInstance: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkDrawIndirectCommand {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkDrawIndexedIndirectCommand {
@@ -2127,6 +2714,9 @@ pub struct VkDrawIndexedIndirectCommand {
     pub vertexOffset: i32,
     pub firstInstance: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkDrawIndexedIndirectCommand {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<u32>(); z::<u32>(); z::<u32>(); z::<i32>(); z::<u32>(); };
 pub type VkRenderPassCreateFlags = u32;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -2141,6 +2731,9 @@ pub struct VkRenderPassCreateInfo {
     pub dependencyCount: u32,
     pub pDependencies: *const VkSubpassDependency,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkRenderPassCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkRenderPassCreateFlags>(); z::<u32>(); z::<*const VkAttachmentDescription>(); z::<u32>(); z::<*const VkSubpassDescription>(); z::<u32>(); z::<*const VkSubpassDependency>(); };
 pub type VkAttachmentDescriptionFlags = u32;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -2155,6 +2748,9 @@ pub struct VkAttachmentDescription {
     pub initialLayout: VkImageLayout,
     pub finalLayout: VkImageLayout,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkAttachmentDescription {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkAttachmentDescriptionFlags>(); z::<VkFormat>(); z::<VkSampleCountFlagBits>(); z::<VkAttachmentLoadOp>(); z::<VkAttachmentStoreOp>(); z::<VkAttachmentLoadOp>(); z::<VkAttachmentStoreOp>(); z::<VkImageLayout>(); z::<VkImageLayout>(); };
 pub type VkSubpassDescriptionFlags = u32;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -2170,12 +2766,18 @@ pub struct VkSubpassDescription {
     pub preserveAttachmentCount: u32,
     pub pPreserveAttachments: *const u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkSubpassDescription {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkSubpassDescriptionFlags>(); z::<VkPipelineBindPoint>(); z::<u32>(); z::<*const VkAttachmentReference>(); z::<u32>(); z::<*const VkAttachmentReference>(); z::<*const VkAttachmentReference>(); z::<*const VkAttachmentReference>(); z::<u32>(); z::<*const u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkAttachmentReference {
     pub attachment: u32,
     pub layout: VkImageLayout,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkAttachmentReference {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<u32>(); z::<VkImageLayout>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkSubpassDependency {
@@ -2187,6 +2789,9 @@ pub struct VkSubpassDependency {
     pub dstAccessMask: VkAccessFlags,
     pub dependencyFlags: VkDependencyFlags,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkSubpassDependency {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<u32>(); z::<u32>(); z::<VkPipelineStageFlags>(); z::<VkPipelineStageFlags>(); z::<VkAccessFlags>(); z::<VkAccessFlags>(); z::<VkDependencyFlags>(); };
 pub type VkFramebufferCreateFlags = u32;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -2201,6 +2806,9 @@ pub struct VkFramebufferCreateInfo {
     pub height: u32,
     pub layers: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkFramebufferCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkFramebufferCreateFlags>(); z::<VkRenderPass>(); z::<u32>(); z::<*const VkImageView>(); z::<u32>(); z::<u32>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkRenderPassBeginInfo {
@@ -2212,6 +2820,9 @@ pub struct VkRenderPassBeginInfo {
     pub clearValueCount: u32,
     pub pClearValues: *const VkClearValue,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkRenderPassBeginInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkRenderPass>(); z::<VkFramebuffer>(); z::<VkRect2D>(); z::<u32>(); z::<*const VkClearValue>(); };
 pub type VkSubpassContents = i32;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -2220,6 +2831,9 @@ pub struct VkImageSubresource {
     pub mipLevel: u32,
     pub arrayLayer: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkImageSubresource {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkImageAspectFlags>(); z::<u32>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkSubresourceLayout {
@@ -2229,6 +2843,9 @@ pub struct VkSubresourceLayout {
     pub arrayPitch: u64,
     pub depthPitch: u64,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkSubresourceLayout {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<u64>(); z::<u64>(); z::<u64>(); z::<u64>(); z::<u64>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkOffset3D {
@@ -2236,6 +2853,9 @@ pub struct VkOffset3D {
     pub y: i32,
     pub z: i32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkOffset3D {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<i32>(); z::<i32>(); z::<i32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkImageSubresourceLayers {
@@ -2244,6 +2864,9 @@ pub struct VkImageSubresourceLayers {
     pub baseArrayLayer: u32,
     pub layerCount: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkImageSubresourceLayers {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkImageAspectFlags>(); z::<u32>(); z::<u32>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkBufferImageCopy {
@@ -2254,6 +2877,9 @@ pub struct VkBufferImageCopy {
     pub imageOffset: VkOffset3D,
     pub imageExtent: VkExtent3D,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkBufferImageCopy {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<u64>(); z::<u32>(); z::<u32>(); z::<VkImageSubresourceLayers>(); z::<VkOffset3D>(); z::<VkExtent3D>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkClearAttachment {
@@ -2261,6 +2887,9 @@ pub struct VkClearAttachment {
     pub colorAttachment: u32,
     pub clearValue: VkClearValue,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkClearAttachment {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkImageAspectFlags>(); z::<u32>(); z::<VkClearValue>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkClearRect {
@@ -2268,6 +2897,9 @@ pub struct VkClearRect {
     pub baseArrayLayer: u32,
     pub layerCount: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkClearRect {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkRect2D>(); z::<u32>(); z::<u32>(); };
 pub type VkPipelineVertexInputStateCreateFlags = u32;
 pub type VkPipelineInputAssemblyStateCreateFlags = u32;
 pub type VkPipelineTessellationStateCreateFlags = u32;
@@ -2289,6 +2921,9 @@ pub struct VkPipelineVertexInputStateCreateInfo {
     pub vertexAttributeDescriptionCount: u32,
     pub pVertexAttributeDescriptions: *const VkVertexInputAttributeDescription,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPipelineVertexInputStateCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkPipelineVertexInputStateCreateFlags>(); z::<u32>(); z::<*const VkVertexInputBindingDescription>(); z::<u32>(); z::<*const VkVertexInputAttributeDescription>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPipelineInputAssemblyStateCreateInfo {
@@ -2298,6 +2933,9 @@ pub struct VkPipelineInputAssemblyStateCreateInfo {
     pub topology: VkPrimitiveTopology,
     pub primitiveRestartEnable: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPipelineInputAssemblyStateCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkPipelineInputAssemblyStateCreateFlags>(); z::<VkPrimitiveTopology>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPipelineTessellationStateCreateInfo {
@@ -2306,6 +2944,9 @@ pub struct VkPipelineTessellationStateCreateInfo {
     pub flags: VkPipelineTessellationStateCreateFlags,
     pub patchControlPoints: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPipelineTessellationStateCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkPipelineTessellationStateCreateFlags>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPipelineViewportStateCreateInfo {
@@ -2317,6 +2958,9 @@ pub struct VkPipelineViewportStateCreateInfo {
     pub scissorCount: u32,
     pub pScissors: *const VkRect2D,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPipelineViewportStateCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkPipelineViewportStateCreateFlags>(); z::<u32>(); z::<*const VkViewport>(); z::<u32>(); z::<*const VkRect2D>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPipelineRasterizationStateCreateInfo {
@@ -2334,6 +2978,9 @@ pub struct VkPipelineRasterizationStateCreateInfo {
     pub depthBiasSlopeFactor: f32,
     pub lineWidth: f32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPipelineRasterizationStateCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkPipelineRasterizationStateCreateFlags>(); z::<u32>(); z::<u32>(); z::<VkPolygonMode>(); z::<VkCullModeFlags>(); z::<VkFrontFace>(); z::<u32>(); z::<f32>(); z::<f32>(); z::<f32>(); z::<f32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPipelineMultisampleStateCreateInfo {
@@ -2347,6 +2994,9 @@ pub struct VkPipelineMultisampleStateCreateInfo {
     pub alphaToCoverageEnable: u32,
     pub alphaToOneEnable: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPipelineMultisampleStateCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkPipelineMultisampleStateCreateFlags>(); z::<VkSampleCountFlagBits>(); z::<u32>(); z::<f32>(); z::<*const u32>(); z::<u32>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPipelineDepthStencilStateCreateInfo {
@@ -2363,6 +3013,9 @@ pub struct VkPipelineDepthStencilStateCreateInfo {
     pub minDepthBounds: f32,
     pub maxDepthBounds: f32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPipelineDepthStencilStateCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkPipelineDepthStencilStateCreateFlags>(); z::<u32>(); z::<u32>(); z::<VkCompareOp>(); z::<u32>(); z::<u32>(); z::<VkStencilOpState>(); z::<VkStencilOpState>(); z::<f32>(); z::<f32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkStencilOpState {
@@ -2374,6 +3027,9 @@ pub struct VkStencilOpState {
     pub writeMask: u32,
     pub reference: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkStencilOpState {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStencilOp>(); z::<VkStencilOp>(); z::<VkStencilOp>(); z::<VkCompareOp>(); z::<u32>(); z::<u32>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPipelineColorBlendAttachmentState {
@@ -2386,6 +3042,9 @@ pub struct VkPipelineColorBlendAttachmentState {
     pub alphaBlendOp: VkBlendOp,
     pub colorWriteMask: VkColorComponentFlags,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPipelineColorBlendAttachmentState {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<u32>(); z::<VkBlendFactor>(); z::<VkBlendFactor>(); z::<VkBlendOp>(); z::<VkBlendFactor>(); z::<VkBlendFactor>(); z::<VkBlendOp>(); z::<VkColorComponentFlags>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPipelineColorBlendStateCreateInfo {
@@ -2398,6 +3057,9 @@ pub struct VkPipelineColorBlendStateCreateInfo {
     pub pAttachments: *const VkPipelineColorBlendAttachmentState,
     pub blendConstants: [f32; 4],
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPipelineColorBlendStateCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkPipelineColorBlendStateCreateFlags>(); z::<u32>(); z::<VkLogicOp>(); z::<u32>(); z::<*const VkPipelineColorBlendAttachmentState>(); z::<[f32; 4]>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPipelineDynamicStateCreateInfo {
@@ -2407,6 +3069,9 @@ pub struct VkPipelineDynamicStateCreateInfo {
     pub dynamicStateCount: u32,
     pub pDynamicStates: *const VkDynamicState,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPipelineDynamicStateCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkPipelineDynamicStateCreateFlags>(); z::<u32>(); z::<*const VkDynamicState>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkGraphicsPipelineCreateInfo {
@@ -2430,6 +3095,9 @@ pub struct VkGraphicsPipelineCreateInfo {
     pub basePipelineHandle: VkPipeline,
     pub basePipelineIndex: i32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkGraphicsPipelineCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkPipelineCreateFlags>(); z::<u32>(); z::<*const VkPipelineShaderStageCreateInfo>(); z::<*const VkPipelineVertexInputStateCreateInfo>(); z::<*const VkPipelineInputAssemblyStateCreateInfo>(); z::<*const VkPipelineTessellationStateCreateInfo>(); z::<*const VkPipelineViewportStateCreateInfo>(); z::<*const VkPipelineRasterizationStateCreateInfo>(); z::<*const VkPipelineMultisampleStateCreateInfo>(); z::<*const VkPipelineDepthStencilStateCreateInfo>(); z::<*const VkPipelineColorBlendStateCreateInfo>(); z::<*const VkPipelineDynamicStateCreateInfo>(); z::<VkPipelineLayout>(); z::<VkRenderPass>(); z::<u32>(); z::<VkPipeline>(); z::<i32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPipelineRenderingCreateInfo {
@@ -2441,6 +3109,9 @@ pub struct VkPipelineRenderingCreateInfo {
     pub depthAttachmentFormat: VkFormat,
     pub stencilAttachmentFormat: VkFormat,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPipelineRenderingCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<u32>(); z::<u32>(); z::<*const VkFormat>(); z::<VkFormat>(); z::<VkFormat>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkRenderPassMultiviewCreateInfo {
@@ -2453,6 +3124,9 @@ pub struct VkRenderPassMultiviewCreateInfo {
     pub correlationMaskCount: u32,
     pub pCorrelationMasks: *const u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkRenderPassMultiviewCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<u32>(); z::<*const u32>(); z::<u32>(); z::<*const i32>(); z::<u32>(); z::<*const u32>(); };
 pub type VkQueryPool = u64;
 pub type VkQueryType = i32;
 pub type VkQueryPoolCreateFlags = u32;
@@ -2466,6 +3140,9 @@ pub struct VkQueryPoolCreateInfo {
     pub queryCount: u32,
     pub pipelineStatistics: VkQueryPipelineStatisticFlags,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkQueryPoolCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkQueryPoolCreateFlags>(); z::<VkQueryType>(); z::<u32>(); z::<VkQueryPipelineStatisticFlags>(); };
 pub type VkQueryResultFlagBits = u32;
 pub type VkQueryResultFlags = u32;
 #[repr(C)]
@@ -2475,6 +3152,9 @@ pub struct VkDeviceMemoryOpaqueCaptureAddressInfo {
     pub pNext: *const c_void,
     pub memory: VkDeviceMemory,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkDeviceMemoryOpaqueCaptureAddressInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkDeviceMemory>(); };
 pub type VkFramebufferCreateFlagBits = u32;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -2484,6 +3164,9 @@ pub struct VkRenderPassAttachmentBeginInfo {
     pub attachmentCount: u32,
     pub pAttachments: *const VkImageView,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkRenderPassAttachmentBeginInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<u32>(); z::<*const VkImageView>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkAttachmentReferenceStencilLayout {
@@ -2491,6 +3174,9 @@ pub struct VkAttachmentReferenceStencilLayout {
     pub pNext: *mut c_void,
     pub stencilLayout: VkImageLayout,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkAttachmentReferenceStencilLayout {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<VkImageLayout>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkConformanceVersion {
@@ -2499,6 +3185,9 @@ pub struct VkConformanceVersion {
     pub subminor: u8,
     pub patch: u8,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkConformanceVersion {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<u8>(); z::<u8>(); z::<u8>(); z::<u8>(); };
 pub type VkShaderFloatControlsIndependence = i32;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -2521,6 +3210,9 @@ pub struct VkPhysicalDeviceVulkan11Properties {
     pub maxPerSetDescriptors: u32,
     pub maxMemoryAllocationSize: u64,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceVulkan11Properties {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<[u8; VK_UUID_SIZE as usize]>(); z::<[u8; VK_UUID_SIZE as usize]>(); z::<[u8; VK_LUID_SIZE as usize]>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<VkShaderStageFlags>(); z::<VkSubgroupFeatureFlags>(); z::<u32>(); z::<VkPointClippingBehavior>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u64>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceVulkan12Properties {
@@ -2579,6 +3271,9 @@ pub struct VkPhysicalDeviceVulkan12Properties {
     pub maxTimelineSemaphoreValueDifference: u64,
     pub framebufferIntegerColorSampleCounts: VkSampleCountFlags,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceVulkan12Properties {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<VkDriverId>(); z::<[c_char; VK_MAX_DRIVER_NAME_SIZE as usize]>(); z::<[c_char; VK_MAX_DRIVER_INFO_SIZE as usize]>(); z::<VkConformanceVersion>(); z::<VkShaderFloatControlsIndependence>(); z::<VkShaderFloatControlsIndependence>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<VkResolveModeFlags>(); z::<VkResolveModeFlags>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u64>(); z::<VkSampleCountFlags>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceDriverProperties {
@@ -2589,6 +3284,9 @@ pub struct VkPhysicalDeviceDriverProperties {
     pub driverInfo: [c_char; VK_MAX_DRIVER_INFO_SIZE as usize],
     pub conformanceVersion: VkConformanceVersion,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceDriverProperties {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<VkDriverId>(); z::<[c_char; VK_MAX_DRIVER_NAME_SIZE as usize]>(); z::<[c_char; VK_MAX_DRIVER_INFO_SIZE as usize]>(); z::<VkConformanceVersion>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceFloatControlsProperties {
@@ -2612,6 +3310,9 @@ pub struct VkPhysicalDeviceFloatControlsProperties {
     pub shaderRoundingModeRTZFloat32: u32,
     pub shaderRoundingModeRTZFloat64: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceFloatControlsProperties {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<VkShaderFloatControlsIndependence>(); z::<VkShaderFloatControlsIndependence>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceDescriptorIndexingProperties {
@@ -2641,6 +3342,9 @@ pub struct VkPhysicalDeviceDescriptorIndexingProperties {
     pub maxDescriptorSetUpdateAfterBindStorageImages: u32,
     pub maxDescriptorSetUpdateAfterBindInputAttachments: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceDescriptorIndexingProperties {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceSamplerFilterMinmaxProperties {
@@ -2649,6 +3353,9 @@ pub struct VkPhysicalDeviceSamplerFilterMinmaxProperties {
     pub filterMinmaxSingleComponentFormats: u32,
     pub filterMinmaxImageComponentMapping: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceSamplerFilterMinmaxProperties {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkImageCopy {
@@ -2658,6 +3365,9 @@ pub struct VkImageCopy {
     pub dstOffset: VkOffset3D,
     pub extent: VkExtent3D,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkImageCopy {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkImageSubresourceLayers>(); z::<VkOffset3D>(); z::<VkImageSubresourceLayers>(); z::<VkOffset3D>(); z::<VkExtent3D>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkImageBlit {
@@ -2666,6 +3376,9 @@ pub struct VkImageBlit {
     pub dstSubresource: VkImageSubresourceLayers,
     pub dstOffsets: [VkOffset3D; 2],
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkImageBlit {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkImageSubresourceLayers>(); z::<[VkOffset3D; 2]>(); z::<VkImageSubresourceLayers>(); z::<[VkOffset3D; 2]>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkImageResolve {
@@ -2675,6 +3388,9 @@ pub struct VkImageResolve {
     pub dstOffset: VkOffset3D,
     pub extent: VkExtent3D,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkImageResolve {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkImageSubresourceLayers>(); z::<VkOffset3D>(); z::<VkImageSubresourceLayers>(); z::<VkOffset3D>(); z::<VkExtent3D>(); };
 pub type VkSparseMemoryBindFlags = u32;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -2685,6 +3401,9 @@ pub struct VkSparseMemoryBind {
     pub memoryOffset: u64,
     pub flags: VkSparseMemoryBindFlags,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkSparseMemoryBind {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<u64>(); z::<u64>(); z::<VkDeviceMemory>(); z::<u64>(); z::<VkSparseMemoryBindFlags>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkSparseBufferMemoryBindInfo {
@@ -2692,6 +3411,9 @@ pub struct VkSparseBufferMemoryBindInfo {
     pub bindCount: u32,
     pub pBinds: *const VkSparseMemoryBind,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkSparseBufferMemoryBindInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkBuffer>(); z::<u32>(); z::<*const VkSparseMemoryBind>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkSparseImageOpaqueMemoryBindInfo {
@@ -2699,6 +3421,9 @@ pub struct VkSparseImageOpaqueMemoryBindInfo {
     pub bindCount: u32,
     pub pBinds: *const VkSparseMemoryBind,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkSparseImageOpaqueMemoryBindInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkImage>(); z::<u32>(); z::<*const VkSparseMemoryBind>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkSparseImageMemoryBind {
@@ -2709,6 +3434,9 @@ pub struct VkSparseImageMemoryBind {
     pub memoryOffset: u64,
     pub flags: VkSparseMemoryBindFlags,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkSparseImageMemoryBind {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkImageSubresource>(); z::<VkOffset3D>(); z::<VkExtent3D>(); z::<VkDeviceMemory>(); z::<u64>(); z::<VkSparseMemoryBindFlags>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkSparseImageMemoryBindInfo {
@@ -2716,6 +3444,9 @@ pub struct VkSparseImageMemoryBindInfo {
     pub bindCount: u32,
     pub pBinds: *const VkSparseImageMemoryBind,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkSparseImageMemoryBindInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkImage>(); z::<u32>(); z::<*const VkSparseImageMemoryBind>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkBindSparseInfo {
@@ -2732,6 +3463,9 @@ pub struct VkBindSparseInfo {
     pub signalSemaphoreCount: u32,
     pub pSignalSemaphores: *const VkSemaphore,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkBindSparseInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<u32>(); z::<*const VkSemaphore>(); z::<u32>(); z::<*const VkSparseBufferMemoryBindInfo>(); z::<u32>(); z::<*const VkSparseImageOpaqueMemoryBindInfo>(); z::<u32>(); z::<*const VkSparseImageMemoryBindInfo>(); z::<u32>(); z::<*const VkSemaphore>(); };
 pub type VkSurfaceKHR = u64;
 pub type VkSwapchainKHR = u64;
 pub type VkSurfaceTransformFlagBitsKHR = u32;
@@ -2754,12 +3488,18 @@ pub struct VkSurfaceCapabilitiesKHR {
     pub supportedCompositeAlpha: VkCompositeAlphaFlagsKHR,
     pub supportedUsageFlags: VkImageUsageFlags,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkSurfaceCapabilitiesKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<u32>(); z::<u32>(); z::<VkExtent2D>(); z::<VkExtent2D>(); z::<VkExtent2D>(); z::<u32>(); z::<VkSurfaceTransformFlagsKHR>(); z::<VkSurfaceTransformFlagBitsKHR>(); z::<VkCompositeAlphaFlagsKHR>(); z::<VkImageUsageFlags>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkSurfaceFormatKHR {
     pub format: VkFormat,
     pub colorSpace: VkColorSpaceKHR,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkSurfaceFormatKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkFormat>(); z::<VkColorSpaceKHR>(); };
 pub type VkWaylandSurfaceCreateFlagsKHR = u32;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -2770,6 +3510,9 @@ pub struct VkWaylandSurfaceCreateInfoKHR {
     pub display: *mut c_void,
     pub surface: *mut c_void,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkWaylandSurfaceCreateInfoKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkWaylandSurfaceCreateFlagsKHR>(); z::<*mut c_void>(); z::<*mut c_void>(); };
 pub type VkSwapchainCreateFlagBitsKHR = u32;
 pub type VkSwapchainCreateFlagsKHR = u32;
 #[repr(C)]
@@ -2794,6 +3537,9 @@ pub struct VkSwapchainCreateInfoKHR {
     pub clipped: u32,
     pub oldSwapchain: VkSwapchainKHR,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkSwapchainCreateInfoKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkSwapchainCreateFlagsKHR>(); z::<VkSurfaceKHR>(); z::<u32>(); z::<VkFormat>(); z::<VkColorSpaceKHR>(); z::<VkExtent2D>(); z::<u32>(); z::<VkImageUsageFlags>(); z::<VkSharingMode>(); z::<u32>(); z::<*const u32>(); z::<VkSurfaceTransformFlagBitsKHR>(); z::<VkCompositeAlphaFlagBitsKHR>(); z::<VkPresentModeKHR>(); z::<u32>(); z::<VkSwapchainKHR>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPresentInfoKHR {
@@ -2806,6 +3552,9 @@ pub struct VkPresentInfoKHR {
     pub pImageIndices: *const u32,
     pub pResults: *mut VkResult,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPresentInfoKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<u32>(); z::<*const VkSemaphore>(); z::<u32>(); z::<*const VkSwapchainKHR>(); z::<*const u32>(); z::<*mut VkResult>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkAcquireNextImageInfoKHR {
@@ -2817,6 +3566,9 @@ pub struct VkAcquireNextImageInfoKHR {
     pub fence: VkFence,
     pub deviceMask: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkAcquireNextImageInfoKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkSwapchainKHR>(); z::<u64>(); z::<VkSemaphore>(); z::<VkFence>(); z::<u32>(); };
 pub type VkDeviceGroupPresentModeFlagBitsKHR = u32;
 pub type VkDeviceGroupPresentModeFlagsKHR = u32;
 #[repr(C)]
@@ -2827,6 +3579,9 @@ pub struct VkDeviceGroupPresentCapabilitiesKHR {
     pub presentMask: [u32; VK_MAX_DEVICE_GROUP_SIZE as usize],
     pub modes: VkDeviceGroupPresentModeFlagsKHR,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkDeviceGroupPresentCapabilitiesKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<[u32; VK_MAX_DEVICE_GROUP_SIZE as usize]>(); z::<VkDeviceGroupPresentModeFlagsKHR>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkImageSwapchainCreateInfoKHR {
@@ -2834,6 +3589,9 @@ pub struct VkImageSwapchainCreateInfoKHR {
     pub pNext: *const c_void,
     pub swapchain: VkSwapchainKHR,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkImageSwapchainCreateInfoKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkSwapchainKHR>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkBindImageMemorySwapchainInfoKHR {
@@ -2842,6 +3600,9 @@ pub struct VkBindImageMemorySwapchainInfoKHR {
     pub swapchain: VkSwapchainKHR,
     pub imageIndex: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkBindImageMemorySwapchainInfoKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkSwapchainKHR>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkImageViewUsageCreateInfo {
@@ -2849,6 +3610,9 @@ pub struct VkImageViewUsageCreateInfo {
     pub pNext: *const c_void,
     pub usage: VkImageUsageFlags,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkImageViewUsageCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkImageUsageFlags>(); };
 pub type VkCommandPoolCreateFlagBits = u32;
 pub type VkCommandBufferUsageFlagBits = u32;
 #[repr(C)]
@@ -2862,6 +3626,9 @@ pub struct VkPhysicalDeviceToolProperties {
     pub description: [c_char; VK_MAX_DESCRIPTION_SIZE as usize],
     pub layer: [c_char; VK_MAX_EXTENSION_NAME_SIZE as usize],
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceToolProperties {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<[c_char; VK_MAX_EXTENSION_NAME_SIZE as usize]>(); z::<[c_char; VK_MAX_EXTENSION_NAME_SIZE as usize]>(); z::<VkToolPurposeFlags>(); z::<[c_char; VK_MAX_DESCRIPTION_SIZE as usize]>(); z::<[c_char; VK_MAX_EXTENSION_NAME_SIZE as usize]>(); };
 pub type VkToolPurposeFlags = u32;
 pub type VkToolPurposeFlagBits = u32;
 pub type VkPrivateDataSlot = u64;
@@ -2873,6 +3640,9 @@ pub struct VkPrivateDataSlotCreateInfo {
     pub pNext: *const c_void,
     pub flags: VkPrivateDataSlotCreateFlags,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPrivateDataSlotCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkPrivateDataSlotCreateFlags>(); };
 pub type VkObjectType = i32;
 pub type VkPipelineCreateFlagBits = u32;
 pub type VkPipelineStageFlagBits2 = u64;
@@ -2889,6 +3659,9 @@ pub struct VkMemoryBarrier2 {
     pub dstStageMask: VkPipelineStageFlags2,
     pub dstAccessMask: VkAccessFlags2,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkMemoryBarrier2 {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkPipelineStageFlags2>(); z::<VkAccessFlags2>(); z::<VkPipelineStageFlags2>(); z::<VkAccessFlags2>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkBufferMemoryBarrier2 {
@@ -2904,6 +3677,9 @@ pub struct VkBufferMemoryBarrier2 {
     pub offset: u64,
     pub size: u64,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkBufferMemoryBarrier2 {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkPipelineStageFlags2>(); z::<VkAccessFlags2>(); z::<VkPipelineStageFlags2>(); z::<VkAccessFlags2>(); z::<u32>(); z::<u32>(); z::<VkBuffer>(); z::<u64>(); z::<u64>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkImageMemoryBarrier2 {
@@ -2920,6 +3696,9 @@ pub struct VkImageMemoryBarrier2 {
     pub image: VkImage,
     pub subresourceRange: VkImageSubresourceRange,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkImageMemoryBarrier2 {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkPipelineStageFlags2>(); z::<VkAccessFlags2>(); z::<VkPipelineStageFlags2>(); z::<VkAccessFlags2>(); z::<VkImageLayout>(); z::<VkImageLayout>(); z::<u32>(); z::<u32>(); z::<VkImage>(); z::<VkImageSubresourceRange>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkDependencyInfo {
@@ -2933,6 +3712,9 @@ pub struct VkDependencyInfo {
     pub imageMemoryBarrierCount: u32,
     pub pImageMemoryBarriers: *const VkImageMemoryBarrier2,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkDependencyInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkDependencyFlags>(); z::<u32>(); z::<*const VkMemoryBarrier2>(); z::<u32>(); z::<*const VkBufferMemoryBarrier2>(); z::<u32>(); z::<*const VkImageMemoryBarrier2>(); };
 pub type VkSubmitFlags = u32;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -2944,6 +3726,9 @@ pub struct VkSemaphoreSubmitInfo {
     pub stageMask: VkPipelineStageFlags2,
     pub deviceIndex: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkSemaphoreSubmitInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkSemaphore>(); z::<u64>(); z::<VkPipelineStageFlags2>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkCommandBufferSubmitInfo {
@@ -2952,6 +3737,9 @@ pub struct VkCommandBufferSubmitInfo {
     pub commandBuffer: VkCommandBuffer,
     pub deviceMask: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkCommandBufferSubmitInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkCommandBuffer>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkSubmitInfo2 {
@@ -2965,6 +3753,9 @@ pub struct VkSubmitInfo2 {
     pub signalSemaphoreInfoCount: u32,
     pub pSignalSemaphoreInfos: *const VkSemaphoreSubmitInfo,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkSubmitInfo2 {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkSubmitFlags>(); z::<u32>(); z::<*const VkSemaphoreSubmitInfo>(); z::<u32>(); z::<*const VkCommandBufferSubmitInfo>(); z::<u32>(); z::<*const VkSemaphoreSubmitInfo>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkBufferCopy2 {
@@ -2974,6 +3765,9 @@ pub struct VkBufferCopy2 {
     pub dstOffset: u64,
     pub size: u64,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkBufferCopy2 {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<u64>(); z::<u64>(); z::<u64>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkCopyBufferInfo2 {
@@ -2984,6 +3778,9 @@ pub struct VkCopyBufferInfo2 {
     pub regionCount: u32,
     pub pRegions: *const VkBufferCopy2,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkCopyBufferInfo2 {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkBuffer>(); z::<VkBuffer>(); z::<u32>(); z::<*const VkBufferCopy2>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkImageCopy2 {
@@ -2995,6 +3792,9 @@ pub struct VkImageCopy2 {
     pub dstOffset: VkOffset3D,
     pub extent: VkExtent3D,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkImageCopy2 {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkImageSubresourceLayers>(); z::<VkOffset3D>(); z::<VkImageSubresourceLayers>(); z::<VkOffset3D>(); z::<VkExtent3D>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkCopyImageInfo2 {
@@ -3007,6 +3807,9 @@ pub struct VkCopyImageInfo2 {
     pub regionCount: u32,
     pub pRegions: *const VkImageCopy2,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkCopyImageInfo2 {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkImage>(); z::<VkImageLayout>(); z::<VkImage>(); z::<VkImageLayout>(); z::<u32>(); z::<*const VkImageCopy2>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkBufferImageCopy2 {
@@ -3019,6 +3822,9 @@ pub struct VkBufferImageCopy2 {
     pub imageOffset: VkOffset3D,
     pub imageExtent: VkExtent3D,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkBufferImageCopy2 {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<u64>(); z::<u32>(); z::<u32>(); z::<VkImageSubresourceLayers>(); z::<VkOffset3D>(); z::<VkExtent3D>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkCopyBufferToImageInfo2 {
@@ -3030,6 +3836,9 @@ pub struct VkCopyBufferToImageInfo2 {
     pub regionCount: u32,
     pub pRegions: *const VkBufferImageCopy2,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkCopyBufferToImageInfo2 {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkBuffer>(); z::<VkImage>(); z::<VkImageLayout>(); z::<u32>(); z::<*const VkBufferImageCopy2>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkCopyImageToBufferInfo2 {
@@ -3041,6 +3850,9 @@ pub struct VkCopyImageToBufferInfo2 {
     pub regionCount: u32,
     pub pRegions: *const VkBufferImageCopy2,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkCopyImageToBufferInfo2 {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkImage>(); z::<VkImageLayout>(); z::<VkBuffer>(); z::<u32>(); z::<*const VkBufferImageCopy2>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkImageBlit2 {
@@ -3051,6 +3863,9 @@ pub struct VkImageBlit2 {
     pub dstSubresource: VkImageSubresourceLayers,
     pub dstOffsets: [VkOffset3D; 2],
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkImageBlit2 {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkImageSubresourceLayers>(); z::<[VkOffset3D; 2]>(); z::<VkImageSubresourceLayers>(); z::<[VkOffset3D; 2]>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkBlitImageInfo2 {
@@ -3064,6 +3879,9 @@ pub struct VkBlitImageInfo2 {
     pub pRegions: *const VkImageBlit2,
     pub filter: VkFilter,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkBlitImageInfo2 {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkImage>(); z::<VkImageLayout>(); z::<VkImage>(); z::<VkImageLayout>(); z::<u32>(); z::<*const VkImageBlit2>(); z::<VkFilter>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkImageResolve2 {
@@ -3075,6 +3893,9 @@ pub struct VkImageResolve2 {
     pub dstOffset: VkOffset3D,
     pub extent: VkExtent3D,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkImageResolve2 {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkImageSubresourceLayers>(); z::<VkOffset3D>(); z::<VkImageSubresourceLayers>(); z::<VkOffset3D>(); z::<VkExtent3D>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkResolveImageInfo2 {
@@ -3087,6 +3908,9 @@ pub struct VkResolveImageInfo2 {
     pub regionCount: u32,
     pub pRegions: *const VkImageResolve2,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkResolveImageInfo2 {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkImage>(); z::<VkImageLayout>(); z::<VkImage>(); z::<VkImageLayout>(); z::<u32>(); z::<*const VkImageResolve2>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkDeviceBufferMemoryRequirements {
@@ -3094,6 +3918,9 @@ pub struct VkDeviceBufferMemoryRequirements {
     pub pNext: *const c_void,
     pub pCreateInfo: *const VkBufferCreateInfo,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkDeviceBufferMemoryRequirements {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<*const VkBufferCreateInfo>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkDeviceImageMemoryRequirements {
@@ -3102,6 +3929,9 @@ pub struct VkDeviceImageMemoryRequirements {
     pub pCreateInfo: *const VkImageCreateInfo,
     pub planeAspect: VkImageAspectFlagBits,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkDeviceImageMemoryRequirements {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<*const VkImageCreateInfo>(); z::<VkImageAspectFlagBits>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceVulkan13Properties {
@@ -3153,6 +3983,9 @@ pub struct VkPhysicalDeviceVulkan13Properties {
     pub uniformTexelBufferOffsetSingleTexelAlignment: u32,
     pub maxBufferSize: u64,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceVulkan13Properties {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<VkShaderStageFlags>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u64>(); z::<u32>(); z::<u64>(); z::<u32>(); z::<u64>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceMaintenance4Properties {
@@ -3160,6 +3993,9 @@ pub struct VkPhysicalDeviceMaintenance4Properties {
     pub pNext: *mut c_void,
     pub maxBufferSize: u64,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceMaintenance4Properties {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u64>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceSubgroupSizeControlProperties {
@@ -3170,6 +4006,9 @@ pub struct VkPhysicalDeviceSubgroupSizeControlProperties {
     pub maxComputeWorkgroupSubgroups: u32,
     pub requiredSubgroupSizeStages: VkShaderStageFlags,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceSubgroupSizeControlProperties {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<VkShaderStageFlags>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceInlineUniformBlockProperties {
@@ -3181,6 +4020,9 @@ pub struct VkPhysicalDeviceInlineUniformBlockProperties {
     pub maxDescriptorSetInlineUniformBlocks: u32,
     pub maxDescriptorSetUpdateAfterBindInlineUniformBlocks: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceInlineUniformBlockProperties {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceTexelBufferAlignmentProperties {
@@ -3191,6 +4033,9 @@ pub struct VkPhysicalDeviceTexelBufferAlignmentProperties {
     pub uniformTexelBufferOffsetAlignmentBytes: u64,
     pub uniformTexelBufferOffsetSingleTexelAlignment: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceTexelBufferAlignmentProperties {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u64>(); z::<u32>(); z::<u64>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceShaderIntegerDotProductProperties {
@@ -3227,6 +4072,9 @@ pub struct VkPhysicalDeviceShaderIntegerDotProductProperties {
     pub integerDotProductAccumulatingSaturating64BitSignedAccelerated: u32,
     pub integerDotProductAccumulatingSaturating64BitMixedSignednessAccelerated: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceShaderIntegerDotProductProperties {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPipelineShaderStageRequiredSubgroupSizeCreateInfo {
@@ -3234,6 +4082,9 @@ pub struct VkPipelineShaderStageRequiredSubgroupSizeCreateInfo {
     pub pNext: *const c_void,
     pub requiredSubgroupSize: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPipelineShaderStageRequiredSubgroupSizeCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkWriteDescriptorSetInlineUniformBlock {
@@ -3242,6 +4093,9 @@ pub struct VkWriteDescriptorSetInlineUniformBlock {
     pub dataSize: u32,
     pub pData: *const c_void,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkWriteDescriptorSetInlineUniformBlock {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<u32>(); z::<*const c_void>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkDescriptorPoolInlineUniformBlockCreateInfo {
@@ -3249,6 +4103,9 @@ pub struct VkDescriptorPoolInlineUniformBlockCreateInfo {
     pub pNext: *const c_void,
     pub maxInlineUniformBlockBindings: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkDescriptorPoolInlineUniformBlockCreateInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<u32>(); };
 pub type VkVideoSessionKHR = u64;
 pub type VkVideoSessionParametersKHR = u64;
 pub type VkVideoCodecOperationFlagBitsKHR = u32;
@@ -3274,6 +4131,9 @@ pub struct VkQueueFamilyQueryResultStatusPropertiesKHR {
     pub pNext: *mut c_void,
     pub queryResultStatusSupport: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkQueueFamilyQueryResultStatusPropertiesKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); };
 pub type VkQueryResultStatusKHR = i32;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -3282,6 +4142,9 @@ pub struct VkQueueFamilyVideoPropertiesKHR {
     pub pNext: *mut c_void,
     pub videoCodecOperations: VkVideoCodecOperationFlagsKHR,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkQueueFamilyVideoPropertiesKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<VkVideoCodecOperationFlagsKHR>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkVideoProfileInfoKHR {
@@ -3292,6 +4155,9 @@ pub struct VkVideoProfileInfoKHR {
     pub lumaBitDepth: VkVideoComponentBitDepthFlagsKHR,
     pub chromaBitDepth: VkVideoComponentBitDepthFlagsKHR,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkVideoProfileInfoKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkVideoCodecOperationFlagBitsKHR>(); z::<VkVideoChromaSubsamplingFlagsKHR>(); z::<VkVideoComponentBitDepthFlagsKHR>(); z::<VkVideoComponentBitDepthFlagsKHR>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkVideoProfileListInfoKHR {
@@ -3300,6 +4166,9 @@ pub struct VkVideoProfileListInfoKHR {
     pub profileCount: u32,
     pub pProfiles: *const VkVideoProfileInfoKHR,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkVideoProfileListInfoKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<u32>(); z::<*const VkVideoProfileInfoKHR>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkVideoCapabilitiesKHR {
@@ -3315,6 +4184,9 @@ pub struct VkVideoCapabilitiesKHR {
     pub maxActiveReferencePictures: u32,
     pub stdHeaderVersion: VkExtensionProperties,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkVideoCapabilitiesKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<VkVideoCapabilityFlagsKHR>(); z::<u64>(); z::<u64>(); z::<VkExtent2D>(); z::<VkExtent2D>(); z::<VkExtent2D>(); z::<u32>(); z::<u32>(); z::<VkExtensionProperties>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceVideoFormatInfoKHR {
@@ -3322,6 +4194,9 @@ pub struct VkPhysicalDeviceVideoFormatInfoKHR {
     pub pNext: *const c_void,
     pub imageUsage: VkImageUsageFlags,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceVideoFormatInfoKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkImageUsageFlags>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkVideoFormatPropertiesKHR {
@@ -3334,6 +4209,9 @@ pub struct VkVideoFormatPropertiesKHR {
     pub imageTiling: VkImageTiling,
     pub imageUsageFlags: VkImageUsageFlags,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkVideoFormatPropertiesKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<VkFormat>(); z::<VkComponentMapping>(); z::<VkImageCreateFlags>(); z::<VkImageType>(); z::<VkImageTiling>(); z::<VkImageUsageFlags>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkVideoPictureResourceInfoKHR {
@@ -3344,6 +4222,9 @@ pub struct VkVideoPictureResourceInfoKHR {
     pub baseArrayLayer: u32,
     pub imageViewBinding: VkImageView,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkVideoPictureResourceInfoKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkOffset2D>(); z::<VkExtent2D>(); z::<u32>(); z::<VkImageView>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkVideoReferenceSlotInfoKHR {
@@ -3352,6 +4233,9 @@ pub struct VkVideoReferenceSlotInfoKHR {
     pub slotIndex: i32,
     pub pPictureResource: *const VkVideoPictureResourceInfoKHR,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkVideoReferenceSlotInfoKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<i32>(); z::<*const VkVideoPictureResourceInfoKHR>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkVideoSessionMemoryRequirementsKHR {
@@ -3360,6 +4244,9 @@ pub struct VkVideoSessionMemoryRequirementsKHR {
     pub memoryBindIndex: u32,
     pub memoryRequirements: VkMemoryRequirements,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkVideoSessionMemoryRequirementsKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); z::<VkMemoryRequirements>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkBindVideoSessionMemoryInfoKHR {
@@ -3370,6 +4257,9 @@ pub struct VkBindVideoSessionMemoryInfoKHR {
     pub memoryOffset: u64,
     pub memorySize: u64,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkBindVideoSessionMemoryInfoKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<u32>(); z::<VkDeviceMemory>(); z::<u64>(); z::<u64>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkVideoSessionCreateInfoKHR {
@@ -3385,6 +4275,9 @@ pub struct VkVideoSessionCreateInfoKHR {
     pub maxActiveReferencePictures: u32,
     pub pStdHeaderVersion: *const VkExtensionProperties,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkVideoSessionCreateInfoKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<u32>(); z::<VkVideoSessionCreateFlagsKHR>(); z::<*const VkVideoProfileInfoKHR>(); z::<VkFormat>(); z::<VkExtent2D>(); z::<VkFormat>(); z::<u32>(); z::<u32>(); z::<*const VkExtensionProperties>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkVideoSessionParametersCreateInfoKHR {
@@ -3394,6 +4287,9 @@ pub struct VkVideoSessionParametersCreateInfoKHR {
     pub videoSessionParametersTemplate: VkVideoSessionParametersKHR,
     pub videoSession: VkVideoSessionKHR,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkVideoSessionParametersCreateInfoKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkVideoSessionParametersCreateFlagsKHR>(); z::<VkVideoSessionParametersKHR>(); z::<VkVideoSessionKHR>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkVideoSessionParametersUpdateInfoKHR {
@@ -3401,6 +4297,9 @@ pub struct VkVideoSessionParametersUpdateInfoKHR {
     pub pNext: *const c_void,
     pub updateSequenceCount: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkVideoSessionParametersUpdateInfoKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkVideoBeginCodingInfoKHR {
@@ -3412,6 +4311,9 @@ pub struct VkVideoBeginCodingInfoKHR {
     pub referenceSlotCount: u32,
     pub pReferenceSlots: *const VkVideoReferenceSlotInfoKHR,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkVideoBeginCodingInfoKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkVideoBeginCodingFlagsKHR>(); z::<VkVideoSessionKHR>(); z::<VkVideoSessionParametersKHR>(); z::<u32>(); z::<*const VkVideoReferenceSlotInfoKHR>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkVideoEndCodingInfoKHR {
@@ -3419,6 +4321,9 @@ pub struct VkVideoEndCodingInfoKHR {
     pub pNext: *const c_void,
     pub flags: VkVideoEndCodingFlagsKHR,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkVideoEndCodingInfoKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkVideoEndCodingFlagsKHR>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkVideoCodingControlInfoKHR {
@@ -3426,6 +4331,9 @@ pub struct VkVideoCodingControlInfoKHR {
     pub pNext: *const c_void,
     pub flags: VkVideoCodingControlFlagsKHR,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkVideoCodingControlInfoKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkVideoCodingControlFlagsKHR>(); };
 pub type VkVideoDecodeCapabilityFlagBitsKHR = u32;
 pub type VkVideoDecodeCapabilityFlagsKHR = u32;
 #[repr(C)]
@@ -3435,6 +4343,9 @@ pub struct VkVideoDecodeCapabilitiesKHR {
     pub pNext: *mut c_void,
     pub flags: VkVideoDecodeCapabilityFlagsKHR,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkVideoDecodeCapabilitiesKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<VkVideoDecodeCapabilityFlagsKHR>(); };
 pub type VkVideoDecodeUsageFlagBitsKHR = u32;
 pub type VkVideoDecodeUsageFlagsKHR = u32;
 #[repr(C)]
@@ -3444,6 +4355,9 @@ pub struct VkVideoDecodeUsageInfoKHR {
     pub pNext: *const c_void,
     pub videoUsageHints: VkVideoDecodeUsageFlagsKHR,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkVideoDecodeUsageInfoKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkVideoDecodeUsageFlagsKHR>(); };
 pub type VkVideoDecodeFlagsKHR = u32;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -3459,6 +4373,9 @@ pub struct VkVideoDecodeInfoKHR {
     pub referenceSlotCount: u32,
     pub pReferenceSlots: *const VkVideoReferenceSlotInfoKHR,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkVideoDecodeInfoKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkVideoDecodeFlagsKHR>(); z::<VkBuffer>(); z::<u64>(); z::<u64>(); z::<VkVideoPictureResourceInfoKHR>(); z::<*const VkVideoReferenceSlotInfoKHR>(); z::<u32>(); z::<*const VkVideoReferenceSlotInfoKHR>(); };
 pub type VkVideoDecodeH264PictureLayoutFlagBitsKHR = u32;
 pub type VkVideoDecodeH264PictureLayoutFlagsKHR = u32;
 pub type StdVideoH264ProfileIdc = i32;
@@ -3470,6 +4387,9 @@ pub struct VkVideoDecodeH264ProfileInfoKHR {
     pub stdProfileIdc: StdVideoH264ProfileIdc,
     pub pictureLayout: VkVideoDecodeH264PictureLayoutFlagBitsKHR,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkVideoDecodeH264ProfileInfoKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<StdVideoH264ProfileIdc>(); z::<VkVideoDecodeH264PictureLayoutFlagBitsKHR>(); };
 pub type StdVideoH264LevelIdc = i32;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -3479,11 +4399,16 @@ pub struct VkVideoDecodeH264CapabilitiesKHR {
     pub maxLevelIdc: StdVideoH264LevelIdc,
     pub fieldOffsetGranularity: VkOffset2D,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkVideoDecodeH264CapabilitiesKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<StdVideoH264LevelIdc>(); z::<VkOffset2D>(); };
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct StdVideoH264SpsFlags {
     pub bits0: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for StdVideoH264SpsFlags {}
 
 impl StdVideoH264SpsFlags {
     pub const fn constraint_set0_flag(&self) -> bool {
@@ -3609,11 +4534,16 @@ pub struct StdVideoH264ScalingLists {
     pub ScalingList4x4: [[u8; STD_VIDEO_H264_SCALING_LIST_4X4_NUM_ELEMENTS as usize]; STD_VIDEO_H264_SCALING_LIST_4X4_NUM_LISTS as usize],
     pub ScalingList8x8: [[u8; STD_VIDEO_H264_SCALING_LIST_8X8_NUM_ELEMENTS as usize]; STD_VIDEO_H264_SCALING_LIST_8X8_NUM_LISTS as usize],
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for StdVideoH264ScalingLists {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<u16>(); z::<u16>(); z::<[[u8; STD_VIDEO_H264_SCALING_LIST_4X4_NUM_ELEMENTS as usize]; STD_VIDEO_H264_SCALING_LIST_4X4_NUM_LISTS as usize]>(); z::<[[u8; STD_VIDEO_H264_SCALING_LIST_8X8_NUM_ELEMENTS as usize]; STD_VIDEO_H264_SCALING_LIST_8X8_NUM_LISTS as usize]>(); };
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct StdVideoH264SpsVuiFlags {
     pub bits0: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for StdVideoH264SpsVuiFlags {}
 
 impl StdVideoH264SpsVuiFlags {
     pub const fn aspect_ratio_info_present_flag(&self) -> bool {
@@ -3717,6 +4647,9 @@ pub struct StdVideoH264HrdParameters {
     pub dpb_output_delay_length_minus1: u32,
     pub time_offset_length: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for StdVideoH264HrdParameters {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<u8>(); z::<u8>(); z::<u8>(); z::<u8>(); z::<[u32; STD_VIDEO_H264_CPB_CNT_LIST_SIZE as usize]>(); z::<[u32; STD_VIDEO_H264_CPB_CNT_LIST_SIZE as usize]>(); z::<[u8; STD_VIDEO_H264_CPB_CNT_LIST_SIZE as usize]>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct StdVideoH264SequenceParameterSetVui {
@@ -3737,6 +4670,9 @@ pub struct StdVideoH264SequenceParameterSetVui {
     pub reserved1: u32,
     pub pHrdParameters: *const StdVideoH264HrdParameters,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for StdVideoH264SequenceParameterSetVui {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<StdVideoH264SpsVuiFlags>(); z::<StdVideoH264AspectRatioIdc>(); z::<u16>(); z::<u16>(); z::<u8>(); z::<u8>(); z::<u8>(); z::<u8>(); z::<u32>(); z::<u32>(); z::<u8>(); z::<u8>(); z::<u8>(); z::<u8>(); z::<u32>(); z::<*const StdVideoH264HrdParameters>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct StdVideoH264SequenceParameterSet {
@@ -3766,11 +4702,16 @@ pub struct StdVideoH264SequenceParameterSet {
     pub pScalingLists: *const StdVideoH264ScalingLists,
     pub pSequenceParameterSetVui: *const StdVideoH264SequenceParameterSetVui,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for StdVideoH264SequenceParameterSet {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<StdVideoH264SpsFlags>(); z::<StdVideoH264ProfileIdc>(); z::<StdVideoH264LevelIdc>(); z::<StdVideoH264ChromaFormatIdc>(); z::<u8>(); z::<u8>(); z::<u8>(); z::<u8>(); z::<StdVideoH264PocType>(); z::<i32>(); z::<i32>(); z::<u8>(); z::<u8>(); z::<u8>(); z::<u8>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<*const i32>(); z::<*const StdVideoH264ScalingLists>(); z::<*const StdVideoH264SequenceParameterSetVui>(); };
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct StdVideoH264PpsFlags {
     pub bits0: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for StdVideoH264PpsFlags {}
 
 impl StdVideoH264PpsFlags {
     pub const fn transform_8x8_mode_flag(&self) -> bool {
@@ -3846,6 +4787,9 @@ pub struct StdVideoH264PictureParameterSet {
     pub second_chroma_qp_index_offset: i8,
     pub pScalingLists: *const StdVideoH264ScalingLists,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for StdVideoH264PictureParameterSet {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<StdVideoH264PpsFlags>(); z::<u8>(); z::<u8>(); z::<u8>(); z::<u8>(); z::<StdVideoH264WeightedBipredIdc>(); z::<i8>(); z::<i8>(); z::<i8>(); z::<i8>(); z::<*const StdVideoH264ScalingLists>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkVideoDecodeH264SessionParametersAddInfoKHR {
@@ -3856,6 +4800,9 @@ pub struct VkVideoDecodeH264SessionParametersAddInfoKHR {
     pub stdPPSCount: u32,
     pub pStdPPSs: *const StdVideoH264PictureParameterSet,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkVideoDecodeH264SessionParametersAddInfoKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<u32>(); z::<*const StdVideoH264SequenceParameterSet>(); z::<u32>(); z::<*const StdVideoH264PictureParameterSet>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkVideoDecodeH264SessionParametersCreateInfoKHR {
@@ -3865,11 +4812,16 @@ pub struct VkVideoDecodeH264SessionParametersCreateInfoKHR {
     pub maxStdPPSCount: u32,
     pub pParametersAddInfo: *const VkVideoDecodeH264SessionParametersAddInfoKHR,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkVideoDecodeH264SessionParametersCreateInfoKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<u32>(); z::<u32>(); z::<*const VkVideoDecodeH264SessionParametersAddInfoKHR>(); };
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct StdVideoDecodeH264PictureInfoFlags {
     pub bits0: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for StdVideoDecodeH264PictureInfoFlags {}
 
 impl StdVideoDecodeH264PictureInfoFlags {
     pub const fn field_pic_flag(&self) -> bool {
@@ -3927,6 +4879,9 @@ pub struct StdVideoDecodeH264PictureInfo {
     pub idr_pic_id: u16,
     pub PicOrderCnt: [i32; STD_VIDEO_DECODE_H264_FIELD_ORDER_COUNT_LIST_SIZE as usize],
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for StdVideoDecodeH264PictureInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<StdVideoDecodeH264PictureInfoFlags>(); z::<u8>(); z::<u8>(); z::<u8>(); z::<u8>(); z::<u16>(); z::<u16>(); z::<[i32; STD_VIDEO_DECODE_H264_FIELD_ORDER_COUNT_LIST_SIZE as usize]>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkVideoDecodeH264PictureInfoKHR {
@@ -3936,11 +4891,16 @@ pub struct VkVideoDecodeH264PictureInfoKHR {
     pub sliceCount: u32,
     pub pSliceOffsets: *const u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkVideoDecodeH264PictureInfoKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<*const StdVideoDecodeH264PictureInfo>(); z::<u32>(); z::<*const u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct StdVideoDecodeH264ReferenceInfoFlags {
     pub bits0: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for StdVideoDecodeH264ReferenceInfoFlags {}
 
 impl StdVideoDecodeH264ReferenceInfoFlags {
     pub const fn top_field_flag(&self) -> bool {
@@ -3980,6 +4940,9 @@ pub struct StdVideoDecodeH264ReferenceInfo {
     pub reserved: u16,
     pub PicOrderCnt: [i32; STD_VIDEO_DECODE_H264_FIELD_ORDER_COUNT_LIST_SIZE as usize],
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for StdVideoDecodeH264ReferenceInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<StdVideoDecodeH264ReferenceInfoFlags>(); z::<u16>(); z::<u16>(); z::<[i32; STD_VIDEO_DECODE_H264_FIELD_ORDER_COUNT_LIST_SIZE as usize]>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkVideoDecodeH264DpbSlotInfoKHR {
@@ -3987,6 +4950,9 @@ pub struct VkVideoDecodeH264DpbSlotInfoKHR {
     pub pNext: *const c_void,
     pub pStdReferenceInfo: *const StdVideoDecodeH264ReferenceInfo,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkVideoDecodeH264DpbSlotInfoKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<*const StdVideoDecodeH264ReferenceInfo>(); };
 pub type StdVideoH264ModificationOfPicNumsIdc = i32;
 pub type StdVideoH264MemMgmtControlOp = i32;
 pub type StdVideoH264CabacInitIdc = i32;
@@ -4002,6 +4968,8 @@ pub type StdVideoAV1Level = i32;
 pub struct StdVideoAV1SequenceHeaderFlags {
     pub bits0: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for StdVideoAV1SequenceHeaderFlags {}
 
 impl StdVideoAV1SequenceHeaderFlags {
     pub const fn still_picture(&self) -> bool {
@@ -4154,6 +5122,8 @@ pub type StdVideoAV1ChromaSamplePosition = i32;
 pub struct StdVideoAV1ColorConfigFlags {
     pub bits0: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for StdVideoAV1ColorConfigFlags {}
 
 impl StdVideoAV1ColorConfigFlags {
     pub const fn mono_chrome(&self) -> bool {
@@ -4205,11 +5175,16 @@ pub struct StdVideoAV1ColorConfig {
     pub matrix_coefficients: StdVideoAV1MatrixCoefficients,
     pub chroma_sample_position: StdVideoAV1ChromaSamplePosition,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for StdVideoAV1ColorConfig {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<StdVideoAV1ColorConfigFlags>(); z::<u8>(); z::<u8>(); z::<u8>(); z::<u8>(); z::<StdVideoAV1ColorPrimaries>(); z::<StdVideoAV1TransferCharacteristics>(); z::<StdVideoAV1MatrixCoefficients>(); z::<StdVideoAV1ChromaSamplePosition>(); };
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct StdVideoAV1TimingInfoFlags {
     pub bits0: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for StdVideoAV1TimingInfoFlags {}
 
 impl StdVideoAV1TimingInfoFlags {
     pub const fn equal_picture_interval(&self) -> bool {
@@ -4235,6 +5210,9 @@ pub struct StdVideoAV1TimingInfo {
     pub time_scale: u32,
     pub num_ticks_per_picture_minus_1: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for StdVideoAV1TimingInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<StdVideoAV1TimingInfoFlags>(); z::<u32>(); z::<u32>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct StdVideoAV1SequenceHeader {
@@ -4253,6 +5231,9 @@ pub struct StdVideoAV1SequenceHeader {
     pub pColorConfig: *const StdVideoAV1ColorConfig,
     pub pTimingInfo: *const StdVideoAV1TimingInfo,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for StdVideoAV1SequenceHeader {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<StdVideoAV1SequenceHeaderFlags>(); z::<StdVideoAV1Profile>(); z::<u8>(); z::<u8>(); z::<u16>(); z::<u16>(); z::<u8>(); z::<u8>(); z::<u8>(); z::<u8>(); z::<u8>(); z::<[u8; 5]>(); z::<*const StdVideoAV1ColorConfig>(); z::<*const StdVideoAV1TimingInfo>(); };
 pub type StdVideoAV1FrameType = i32;
 pub type StdVideoAV1ReferenceName = i32;
 pub type StdVideoAV1InterpolationFilter = i32;
@@ -4263,6 +5244,8 @@ pub type StdVideoAV1FrameRestorationType = i32;
 pub struct StdVideoAV1TileInfoFlags {
     pub bits0: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for StdVideoAV1TileInfoFlags {}
 
 impl StdVideoAV1TileInfoFlags {
     pub const fn uniform_tile_spacing_flag(&self) -> bool {
@@ -4294,11 +5277,16 @@ pub struct StdVideoAV1TileInfo {
     pub pWidthInSbsMinus1: *const u16,
     pub pHeightInSbsMinus1: *const u16,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for StdVideoAV1TileInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<StdVideoAV1TileInfoFlags>(); z::<u8>(); z::<u8>(); z::<u16>(); z::<u8>(); z::<[u8; 7]>(); z::<*const u16>(); z::<*const u16>(); z::<*const u16>(); z::<*const u16>(); };
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct StdVideoAV1QuantizationFlags {
     pub bits0: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for StdVideoAV1QuantizationFlags {}
 
 impl StdVideoAV1QuantizationFlags {
     pub const fn using_qmatrix(&self) -> bool {
@@ -4337,17 +5325,25 @@ pub struct StdVideoAV1Quantization {
     pub qm_u: u8,
     pub qm_v: u8,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for StdVideoAV1Quantization {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<StdVideoAV1QuantizationFlags>(); z::<u8>(); z::<i8>(); z::<i8>(); z::<i8>(); z::<i8>(); z::<i8>(); z::<u8>(); z::<u8>(); z::<u8>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct StdVideoAV1Segmentation {
     pub FeatureEnabled: [u8; STD_VIDEO_AV1_MAX_SEGMENTS as usize],
     pub FeatureData: [[i16; STD_VIDEO_AV1_SEG_LVL_MAX as usize]; STD_VIDEO_AV1_MAX_SEGMENTS as usize],
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for StdVideoAV1Segmentation {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<[u8; STD_VIDEO_AV1_MAX_SEGMENTS as usize]>(); z::<[[i16; STD_VIDEO_AV1_SEG_LVL_MAX as usize]; STD_VIDEO_AV1_MAX_SEGMENTS as usize]>(); };
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct StdVideoAV1LoopFilterFlags {
     pub bits0: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for StdVideoAV1LoopFilterFlags {}
 
 impl StdVideoAV1LoopFilterFlags {
     pub const fn loop_filter_delta_enabled(&self) -> bool {
@@ -4383,6 +5379,9 @@ pub struct StdVideoAV1LoopFilter {
     pub update_mode_delta: u8,
     pub loop_filter_mode_deltas: [i8; STD_VIDEO_AV1_LOOP_FILTER_ADJUSTMENTS as usize],
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for StdVideoAV1LoopFilter {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<StdVideoAV1LoopFilterFlags>(); z::<[u8; STD_VIDEO_AV1_MAX_LOOP_FILTER_STRENGTHS as usize]>(); z::<u8>(); z::<u8>(); z::<[i8; STD_VIDEO_AV1_TOTAL_REFS_PER_FRAME as usize]>(); z::<u8>(); z::<[i8; STD_VIDEO_AV1_LOOP_FILTER_ADJUSTMENTS as usize]>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct StdVideoAV1CDEF {
@@ -4393,23 +5392,34 @@ pub struct StdVideoAV1CDEF {
     pub cdef_uv_pri_strength: [u8; STD_VIDEO_AV1_MAX_CDEF_FILTER_STRENGTHS as usize],
     pub cdef_uv_sec_strength: [u8; STD_VIDEO_AV1_MAX_CDEF_FILTER_STRENGTHS as usize],
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for StdVideoAV1CDEF {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<u8>(); z::<u8>(); z::<[u8; STD_VIDEO_AV1_MAX_CDEF_FILTER_STRENGTHS as usize]>(); z::<[u8; STD_VIDEO_AV1_MAX_CDEF_FILTER_STRENGTHS as usize]>(); z::<[u8; STD_VIDEO_AV1_MAX_CDEF_FILTER_STRENGTHS as usize]>(); z::<[u8; STD_VIDEO_AV1_MAX_CDEF_FILTER_STRENGTHS as usize]>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct StdVideoAV1LoopRestoration {
     pub FrameRestorationType: [StdVideoAV1FrameRestorationType; STD_VIDEO_AV1_MAX_NUM_PLANES as usize],
     pub LoopRestorationSize: [u16; STD_VIDEO_AV1_MAX_NUM_PLANES as usize],
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for StdVideoAV1LoopRestoration {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<[StdVideoAV1FrameRestorationType; STD_VIDEO_AV1_MAX_NUM_PLANES as usize]>(); z::<[u16; STD_VIDEO_AV1_MAX_NUM_PLANES as usize]>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct StdVideoAV1GlobalMotion {
     pub GmType: [u8; STD_VIDEO_AV1_NUM_REF_FRAMES as usize],
     pub gm_params: [[i32; STD_VIDEO_AV1_GLOBAL_MOTION_PARAMS as usize]; STD_VIDEO_AV1_NUM_REF_FRAMES as usize],
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for StdVideoAV1GlobalMotion {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<[u8; STD_VIDEO_AV1_NUM_REF_FRAMES as usize]>(); z::<[[i32; STD_VIDEO_AV1_GLOBAL_MOTION_PARAMS as usize]; STD_VIDEO_AV1_NUM_REF_FRAMES as usize]>(); };
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct StdVideoAV1FilmGrainFlags {
     pub bits0: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for StdVideoAV1FilmGrainFlags {}
 
 impl StdVideoAV1FilmGrainFlags {
     pub const fn chroma_scaling_from_luma(&self) -> bool {
@@ -4477,11 +5487,16 @@ pub struct StdVideoAV1FilmGrain {
     pub cr_luma_mult: u8,
     pub cr_offset: u16,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for StdVideoAV1FilmGrain {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<StdVideoAV1FilmGrainFlags>(); z::<u8>(); z::<u8>(); z::<u8>(); z::<u8>(); z::<u16>(); z::<u8>(); z::<u8>(); z::<[u8; STD_VIDEO_AV1_MAX_NUM_Y_POINTS as usize]>(); z::<[u8; STD_VIDEO_AV1_MAX_NUM_Y_POINTS as usize]>(); z::<u8>(); z::<[u8; STD_VIDEO_AV1_MAX_NUM_CB_POINTS as usize]>(); z::<[u8; STD_VIDEO_AV1_MAX_NUM_CB_POINTS as usize]>(); z::<u8>(); z::<[u8; STD_VIDEO_AV1_MAX_NUM_CR_POINTS as usize]>(); z::<[u8; STD_VIDEO_AV1_MAX_NUM_CR_POINTS as usize]>(); z::<[i8; STD_VIDEO_AV1_MAX_NUM_POS_LUMA as usize]>(); z::<[i8; STD_VIDEO_AV1_MAX_NUM_POS_CHROMA as usize]>(); z::<[i8; STD_VIDEO_AV1_MAX_NUM_POS_CHROMA as usize]>(); z::<u8>(); z::<u8>(); z::<u16>(); z::<u8>(); z::<u8>(); z::<u16>(); };
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct StdVideoDecodeAV1PictureInfoFlags {
     pub bits0: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for StdVideoDecodeAV1PictureInfoFlags {}
 
 impl StdVideoDecodeAV1PictureInfoFlags {
     pub const fn error_resilient_mode(&self) -> bool {
@@ -4723,11 +5738,16 @@ pub struct StdVideoDecodeAV1PictureInfo {
     pub pGlobalMotion: *const StdVideoAV1GlobalMotion,
     pub pFilmGrain: *const StdVideoAV1FilmGrain,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for StdVideoDecodeAV1PictureInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<StdVideoDecodeAV1PictureInfoFlags>(); z::<StdVideoAV1FrameType>(); z::<u32>(); z::<u8>(); z::<u8>(); z::<u8>(); z::<u8>(); z::<StdVideoAV1InterpolationFilter>(); z::<StdVideoAV1TxMode>(); z::<u8>(); z::<u8>(); z::<[u8; STD_VIDEO_AV1_SKIP_MODE_FRAMES as usize]>(); z::<u8>(); z::<[u8; 3]>(); z::<[u8; STD_VIDEO_AV1_NUM_REF_FRAMES as usize]>(); z::<[u32; STD_VIDEO_AV1_NUM_REF_FRAMES as usize]>(); z::<*const StdVideoAV1TileInfo>(); z::<*const StdVideoAV1Quantization>(); z::<*const StdVideoAV1Segmentation>(); z::<*const StdVideoAV1LoopFilter>(); z::<*const StdVideoAV1CDEF>(); z::<*const StdVideoAV1LoopRestoration>(); z::<*const StdVideoAV1GlobalMotion>(); z::<*const StdVideoAV1FilmGrain>(); };
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct StdVideoDecodeAV1ReferenceInfoFlags {
     pub bits0: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for StdVideoDecodeAV1ReferenceInfoFlags {}
 
 impl StdVideoDecodeAV1ReferenceInfoFlags {
     pub const fn disable_frame_end_update_cdf(&self) -> bool {
@@ -4761,6 +5781,9 @@ pub struct StdVideoDecodeAV1ReferenceInfo {
     pub OrderHint: u8,
     pub SavedOrderHints: [u8; STD_VIDEO_AV1_NUM_REF_FRAMES as usize],
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for StdVideoDecodeAV1ReferenceInfo {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<StdVideoDecodeAV1ReferenceInfoFlags>(); z::<u8>(); z::<u8>(); z::<u8>(); z::<[u8; STD_VIDEO_AV1_NUM_REF_FRAMES as usize]>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkVideoDecodeAV1ProfileInfoKHR {
@@ -4769,6 +5792,9 @@ pub struct VkVideoDecodeAV1ProfileInfoKHR {
     pub stdProfile: StdVideoAV1Profile,
     pub filmGrainSupport: u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkVideoDecodeAV1ProfileInfoKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<StdVideoAV1Profile>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkVideoDecodeAV1CapabilitiesKHR {
@@ -4776,6 +5802,9 @@ pub struct VkVideoDecodeAV1CapabilitiesKHR {
     pub pNext: *mut c_void,
     pub maxLevel: StdVideoAV1Level,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkVideoDecodeAV1CapabilitiesKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<StdVideoAV1Level>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkVideoDecodeAV1SessionParametersCreateInfoKHR {
@@ -4783,6 +5812,9 @@ pub struct VkVideoDecodeAV1SessionParametersCreateInfoKHR {
     pub pNext: *const c_void,
     pub pStdSequenceHeader: *const StdVideoAV1SequenceHeader,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkVideoDecodeAV1SessionParametersCreateInfoKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<*const StdVideoAV1SequenceHeader>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkVideoDecodeAV1PictureInfoKHR {
@@ -4795,6 +5827,9 @@ pub struct VkVideoDecodeAV1PictureInfoKHR {
     pub pTileOffsets: *const u32,
     pub pTileSizes: *const u32,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkVideoDecodeAV1PictureInfoKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<*const StdVideoDecodeAV1PictureInfo>(); z::<[i32; VK_MAX_VIDEO_AV1_REFERENCES_PER_FRAME_KHR as usize]>(); z::<u32>(); z::<u32>(); z::<*const u32>(); z::<*const u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkVideoDecodeAV1DpbSlotInfoKHR {
@@ -4802,6 +5837,9 @@ pub struct VkVideoDecodeAV1DpbSlotInfoKHR {
     pub pNext: *const c_void,
     pub pStdReferenceInfo: *const StdVideoDecodeAV1ReferenceInfo,
 }
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkVideoDecodeAV1DpbSlotInfoKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<*const StdVideoDecodeAV1ReferenceInfo>(); };
 
 pub const VK_SUCCESS: VkResult = 0;
 pub const VK_NOT_READY: VkResult = 1;

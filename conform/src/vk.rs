@@ -418,7 +418,8 @@ impl Gpu {
             )?;
             let mut count = 0u32;
             families(phys, &mut count, null_mut());
-            let mut props: Vec<VkQueueFamilyProperties> = vec![core::mem::zeroed(); count as usize];
+            let mut props: Vec<VkQueueFamilyProperties> =
+                vec![stel_vk_defs::zeroed(); count as usize];
             families(phys, &mut count, props.as_mut_ptr());
             // A graphics or compute queue transfers, whether it says so or not.
             let any = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT;
@@ -434,7 +435,7 @@ impl Gpu {
                 of(c"vkGetPhysicalDeviceMemoryProperties"),
                 c"vkGetPhysicalDeviceMemoryProperties",
             )?;
-            let mut m: VkPhysicalDeviceMemoryProperties = core::mem::zeroed();
+            let mut m: VkPhysicalDeviceMemoryProperties = stel_vk_defs::zeroed();
             memory(phys, &mut m);
             let want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
             let types = &m.memoryTypes[..m.memoryTypeCount as usize];
@@ -459,7 +460,7 @@ impl Gpu {
             };
             let mut n = 0u32;
             list(phys, null(), &mut n, null_mut());
-            let mut all: Vec<VkExtensionProperties> = vec![core::mem::zeroed(); n as usize];
+            let mut all: Vec<VkExtensionProperties> = vec![stel_vk_defs::zeroed(); n as usize];
             list(phys, null(), &mut n, all.as_mut_ptr());
             let named = |e: &VkExtensionProperties| CStr::from_ptr(e.extensionName.as_ptr());
             names
@@ -481,7 +482,7 @@ impl Gpu {
             let Ok(features) = entry::<PFN_vkGetPhysicalDeviceFeatures2>(of(name), name) else {
                 return false;
             };
-            let mut p: VkPhysicalDeviceProperties = core::mem::zeroed();
+            let mut p: VkPhysicalDeviceProperties = stel_vk_defs::zeroed();
             properties(phys, &mut p);
             if p.apiVersion < API_1_2 {
                 return false;
@@ -491,7 +492,7 @@ impl Gpu {
                 pNext: null_mut(),
                 timelineSemaphore: 0,
             };
-            let mut f: VkPhysicalDeviceFeatures2 = core::mem::zeroed();
+            let mut f: VkPhysicalDeviceFeatures2 = stel_vk_defs::zeroed();
             f.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
             f.pNext = (&raw mut timeline).cast();
             features(phys, &mut f);
@@ -819,7 +820,7 @@ impl Gpu {
                 (d.create_buffer)(self.device, &info, null(), &mut handle),
                 "vkCreateBuffer",
             )?;
-            let mut need: VkMemoryRequirements = core::mem::zeroed();
+            let mut need: VkMemoryRequirements = stel_vk_defs::zeroed();
             (d.requirements)(self.device, handle, &mut need);
             let mut b = Buffer {
                 handle,
@@ -867,7 +868,7 @@ impl Gpu {
     pub(crate) fn features(&self, format: VkFormat) -> VkFormatFeatureFlags {
         // SAFETY: a query of the live physical device into a plain structure.
         unsafe {
-            let mut f: VkFormatProperties = core::mem::zeroed();
+            let mut f: VkFormatProperties = stel_vk_defs::zeroed();
             (self.format_properties)(self.phys, format, &mut f);
             f.optimalTilingFeatures
         }
@@ -878,8 +879,8 @@ impl Gpu {
         let mut p: VkImageFormatProperties;
         // SAFETY: queries of the live physical device into plain structures.
         let r = unsafe {
-            f = core::mem::zeroed();
-            p = core::mem::zeroed();
+            f = stel_vk_defs::zeroed();
+            p = stel_vk_defs::zeroed();
             (self.format_properties)(self.phys, d.format, &mut f);
             (self.image_format_properties)(
                 self.phys,
@@ -936,10 +937,10 @@ impl Gpu {
             let mut f = VkFormatProperties2 {
                 sType: VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2,
                 pNext: (&raw mut list).cast(),
-                formatProperties: core::mem::zeroed(),
+                formatProperties: stel_vk_defs::zeroed(),
             };
             (s.format_properties)(self.phys, format, &mut f);
-            let mut out = vec![core::mem::zeroed(); list.drmFormatModifierCount as usize];
+            let mut out = vec![stel_vk_defs::zeroed(); list.drmFormatModifierCount as usize];
             list.pDrmFormatModifierProperties = out.as_mut_ptr();
             (s.format_properties)(self.phys, format, &mut f);
             out.truncate(list.drmFormatModifierCount as usize);
@@ -1052,7 +1053,7 @@ impl Gpu {
                 (d2.create_image)(dev, &info, null(), &mut handle),
                 "vkCreateImage",
             )?;
-            let mut need: VkMemoryRequirements = core::mem::zeroed();
+            let mut need: VkMemoryRequirements = stel_vk_defs::zeroed();
             (d2.image_requirements)(dev, handle, &mut need);
             let chain = match memory {
                 Memory::Alias(aliased) => {
@@ -1140,7 +1141,7 @@ impl Gpu {
         };
         // SAFETY: a query of an image this case made, into a plain structure.
         unsafe {
-            let mut l: VkSubresourceLayout = core::mem::zeroed();
+            let mut l: VkSubresourceLayout = stel_vk_defs::zeroed();
             (self.d.subresource_layout)(self.device, i.handle, &sub, &mut l);
             l
         }
@@ -1841,7 +1842,7 @@ pub(crate) mod video {
             // SAFETY: a plain structure, zeroed before the driver fills it,
             // heading a chain that outlives the call.
             let (r, caps) = unsafe {
-                let mut caps: VkVideoCapabilitiesKHR = core::mem::zeroed();
+                let mut caps: VkVideoCapabilitiesKHR = stel_vk_defs::zeroed();
                 caps.sType = VK_STRUCTURE_TYPE_VIDEO_CAPABILITIES_KHR;
                 caps.pNext = (&raw mut decode).cast();
                 (
@@ -1960,7 +1961,7 @@ pub(crate) mod video {
             unsafe {
                 let mut n = 0;
                 ok((q.formats)(gpu.phys, &info, &mut n, null_mut()), name)?;
-                let mut blank: VkVideoFormatPropertiesKHR = core::mem::zeroed();
+                let mut blank: VkVideoFormatPropertiesKHR = stel_vk_defs::zeroed();
                 blank.sType = VK_STRUCTURE_TYPE_VIDEO_FORMAT_PROPERTIES_KHR;
                 let mut all = vec![blank; n as usize];
                 ok((q.formats)(gpu.phys, &info, &mut n, all.as_mut_ptr()), name)?;
@@ -1982,7 +1983,7 @@ pub(crate) mod video {
                         sType: VK_STRUCTURE_TYPE_VIDEO_SESSION_MEMORY_REQUIREMENTS_KHR,
                         pNext: null_mut(),
                         memoryBindIndex: 0,
-                        memoryRequirements: core::mem::zeroed(),
+                        memoryRequirements: stel_vk_defs::zeroed(),
                     })
                     .collect();
                 let r =

@@ -36,7 +36,7 @@ use super::vk_defs::{
     VkCopyBufferToImageInfo2, VkCopyImageInfo2, VkCopyImageToBufferInfo2, VkExtent3D, VkFilter,
     VkFormat, VkImage, VkImageAspectFlags, VkImageBlit, VkImageCopy, VkImageLayout, VkImageResolve,
     VkImageSubresourceLayers, VkImageSubresourceRange, VkImageViewCreateInfo, VkOffset3D, VkRect2D,
-    VkResolveImageInfo2, VkResolveModeFlagBits, VkResult, VkSamplerCreateInfo, VkViewport,
+    VkResolveImageInfo2, VkResolveModeFlagBits, VkResult, VkSamplerCreateInfo, VkViewport, zeroed,
 };
 
 #[derive(Clone, Copy, Default)]
@@ -458,8 +458,7 @@ fn subresource_view(
         (_, VK_REMAINING_ARRAY_LAYERS) => (sub.baseArrayLayer, s.layers - sub.baseArrayLayer),
         (_, l) => (sub.baseArrayLayer, l),
     };
-    // SAFETY: plain data; zero components are the identity mapping.
-    let mut info: VkImageViewCreateInfo = unsafe { core::mem::zeroed() };
+    let mut info: VkImageViewCreateInfo = zeroed();
     info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     info.image = image;
     info.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
@@ -768,8 +767,7 @@ pub(crate) unsafe extern "system" fn cmd_blit_image(
             slice(regions, n),
         )
     };
-    // SAFETY: plain data; zero is nearest mip selection and no compare.
-    let mut info: VkSamplerCreateInfo = unsafe { core::mem::zeroed() };
+    let mut info: VkSamplerCreateInfo = zeroed();
     info.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
     info.magFilter = filter;
     info.minFilter = filter;

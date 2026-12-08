@@ -18,7 +18,7 @@ use super::vk_defs::{
     VkRenderPassAttachmentBeginInfo, VkRenderPassBeginInfo, VkRenderPassCreateInfo,
     VkRenderPassCreateInfo2, VkRenderPassMultiviewCreateInfo, VkRenderingAreaInfo,
     VkRenderingAttachmentInfo, VkRenderingInfo, VkResult, VkSubpassBeginInfo, VkSubpassContents,
-    VkSubpassEndInfo,
+    VkSubpassEndInfo, zeroed,
 };
 
 struct Subpass {
@@ -256,8 +256,7 @@ pub(crate) unsafe extern "system" fn destroy_framebuffer(
 }
 
 fn attachment(at: &InPass, a: u32, stencil: bool) -> VkRenderingAttachmentInfo {
-    // SAFETY: plain data; zero is no view, no resolve.
-    let mut info: VkRenderingAttachmentInfo = unsafe { core::mem::zeroed() };
+    let mut info: VkRenderingAttachmentInfo = zeroed();
     info.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
     info.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
     info.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -307,8 +306,7 @@ fn begin_subpass(h: VkCommandBuffer, at: InPass) {
     depth.imageLayout = s.depth_layout;
     let mut stencil = attachment(&at, s.depth, true);
     stencil.imageLayout = s.stencil_layout;
-    // SAFETY: plain data.
-    let mut info: VkRenderingInfo = unsafe { core::mem::zeroed() };
+    let mut info: VkRenderingInfo = zeroed();
     info.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
     info.renderArea = at.area;
     info.layerCount = 1;
@@ -334,7 +332,7 @@ pub(crate) unsafe extern "system" fn cmd_begin_render_pass(
     // SAFETY: valid begin info naming this driver's pass and framebuffer.
     let at = unsafe {
         let info = &*info;
-        let mut clear_values: [VkClearValue; MAX_PASS_CLEARS] = core::mem::zeroed();
+        let mut clear_values: [VkClearValue; MAX_PASS_CLEARS] = zeroed();
         let clear_count = if info.pClearValues.is_null() {
             0
         } else {
@@ -431,21 +429,18 @@ mod tests {
 
     #[test]
     fn subpasses_load_with_the_attachments_own_op_once() {
-        // SAFETY: plain data.
-        let mut d: VkAttachmentDescription = unsafe { core::mem::zeroed() };
+        let mut d: VkAttachmentDescription = zeroed();
         d.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
         d.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
         let r = VkAttachmentReference {
             attachment: 0,
             layout: 0,
         };
-        // SAFETY: plain data.
-        let mut s: VkSubpassDescription = unsafe { core::mem::zeroed() };
+        let mut s: VkSubpassDescription = zeroed();
         s.colorAttachmentCount = 1;
         s.pColorAttachments = &r;
         let subpasses = [s, s];
-        // SAFETY: plain data.
-        let mut info: VkRenderPassCreateInfo = unsafe { core::mem::zeroed() };
+        let mut info: VkRenderPassCreateInfo = zeroed();
         info.attachmentCount = 1;
         info.pAttachments = &d;
         info.subpassCount = 2;
@@ -458,10 +453,8 @@ mod tests {
             pass: unsafe { handle::<RenderPass>(pass) },
             framebuffer: &fb,
             subpass,
-            // SAFETY: plain data.
-            area: unsafe { core::mem::zeroed() },
-            // SAFETY: plain data.
-            clear_values: unsafe { core::mem::zeroed() },
+            area: zeroed(),
+            clear_values: zeroed(),
             clear_count: 0,
             views: [0; MAX_PASS_VIEWS],
             view_count: 0,

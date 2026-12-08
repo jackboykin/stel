@@ -867,13 +867,10 @@ mod tests {
     /// `imageView`; radv's colour surface takes `iview->vk.format`).
     #[test]
     fn a_colour_target_is_in_its_views_format() {
-        // SAFETY: plain data; the fields below make each a valid create info.
-        let (mut ici, mut vci, mut att, mut ri): (
-            VkImageCreateInfo,
-            VkImageViewCreateInfo,
-            VkRenderingAttachmentInfo,
-            VkRenderingInfo,
-        ) = unsafe { core::mem::zeroed() };
+        let mut ici: VkImageCreateInfo = crate::vk_defs::zeroed();
+        let mut vci: VkImageViewCreateInfo = crate::vk_defs::zeroed();
+        let mut att: VkRenderingAttachmentInfo = crate::vk_defs::zeroed();
+        let mut ri: VkRenderingInfo = crate::vk_defs::zeroed();
         ici.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
         ici.imageType = VK_IMAGE_TYPE_2D;
         ici.format = VK_FORMAT_R8G8B8A8_SRGB;

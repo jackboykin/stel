@@ -224,6 +224,7 @@ def emit_type(reg: Registry, name: str, out: list[str], probes: list[str]) -> No
         out.append("#[derive(Clone, Copy)]")
         out.append(f"pub {kw} {name} {{")
         fields = []
+        field_types = []
         words: list[list[tuple[str, int, int]]] = []
         used = 32
         for m in t.findall("member"):
@@ -233,6 +234,7 @@ def emit_type(reg: Registry, name: str, out: list[str], probes: list[str]) -> No
             if width is None:
                 fname, fty = member_decl(reg, m)
                 fields.append((fname, m.find("name").text))
+                field_types.append(fty)
                 out.append(f"    pub {fname}: {fty},")
                 used = 32
                 continue
@@ -245,6 +247,11 @@ def emit_type(reg: Registry, name: str, out: list[str], probes: list[str]) -> No
             words[-1].append((m.find("name").text, used, width))
             used += width
         out.append("}")
+        out.append("// SAFETY: every field is `Zeroed`, checked at compile time below.")
+        out.append(f"unsafe impl Zeroed for {name} {{}}")
+        if field_types:
+            checks = " ".join(f"z::<{fty}>();" for fty in field_types)
+            out.append(f"const _: fn() = || {{ fn z<T: Zeroed>() {{}} {checks} }};")
         if words:
             if not fields:
                 out[derive] = "#[derive(Clone, Copy, Default)]"
@@ -719,6 +726,44 @@ def generate(headers: pathlib.Path, pin: dict, manifest: dict) -> str:
         "",
         "use core::ffi::{c_char, c_void};",
         "use core::mem::{offset_of, size_of};",
+        "",
+        "/// # Safety",
+        "/// Every bit of `Self` may validly be zero.",
+        "pub unsafe trait Zeroed: Copy {}",
+        "",
+        "pub fn zeroed<T: Zeroed>() -> T {",
+        "    // SAFETY: `T: Zeroed` guarantees all-zero is a valid bit pattern.",
+        "    unsafe { core::mem::zeroed() }",
+        "}",
+        "",
+        "// SAFETY: all-zero is valid for primitive scalars, raw pointers, and arrays of `Zeroed`.",
+        "unsafe impl Zeroed for u8 {}",
+        "// SAFETY: primitive scalar.",
+        "unsafe impl Zeroed for u16 {}",
+        "// SAFETY: primitive scalar.",
+        "unsafe impl Zeroed for u32 {}",
+        "// SAFETY: primitive scalar.",
+        "unsafe impl Zeroed for u64 {}",
+        "// SAFETY: primitive scalar.",
+        "unsafe impl Zeroed for i8 {}",
+        "// SAFETY: primitive scalar.",
+        "unsafe impl Zeroed for i16 {}",
+        "// SAFETY: primitive scalar.",
+        "unsafe impl Zeroed for i32 {}",
+        "// SAFETY: primitive scalar.",
+        "unsafe impl Zeroed for i64 {}",
+        "// SAFETY: primitive scalar.",
+        "unsafe impl Zeroed for usize {}",
+        "// SAFETY: primitive scalar.",
+        "unsafe impl Zeroed for f32 {}",
+        "// SAFETY: primitive scalar.",
+        "unsafe impl Zeroed for f64 {}",
+        "// SAFETY: null is valid for raw pointers.",
+        "unsafe impl<T: ?Sized> Zeroed for *const T {}",
+        "// SAFETY: null is valid for raw pointers.",
+        "unsafe impl<T: ?Sized> Zeroed for *mut T {}",
+        "// SAFETY: an array of all-zero `Zeroed` elements is valid.",
+        "unsafe impl<T: Zeroed, const N: usize> Zeroed for [T; N] {}",
         "",
     ]
     for name in manifest["constants"]:

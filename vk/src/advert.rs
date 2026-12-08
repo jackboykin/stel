@@ -61,7 +61,7 @@ use super::vk_defs::{
     VK_KHR_VIDEO_QUEUE_EXTENSION_NAME, VK_KHR_VIDEO_QUEUE_SPEC_VERSION,
     VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME, VK_KHR_WAYLAND_SURFACE_SPEC_VERSION, VkBaseOutStructure,
     VkBool32, VkDeviceCreateInfo, VkExtensionProperties, VkPhysicalDeviceFeatures, VkResult,
-    VkStructureType,
+    VkStructureType, zeroed,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -411,8 +411,7 @@ pub(crate) fn extensions(list: &[Extension]) -> Vec<VkExtensionProperties> {
 }
 
 pub(crate) fn extension(name: &CStr, spec: u32) -> VkExtensionProperties {
-    // SAFETY: plain data.
-    let mut e: VkExtensionProperties = unsafe { core::mem::zeroed() };
+    let mut e: VkExtensionProperties = zeroed();
     for (dst, &b) in e.extensionName.iter_mut().zip(name.to_bytes()) {
         *dst = b as core::ffi::c_char;
     }
@@ -527,8 +526,7 @@ unsafe fn fill(out: *mut VkBool32, members: &[Feature]) {
 const _: () = assert!(size_of::<VkPhysicalDeviceFeatures>() == 4 * CORE_FEATURES.len());
 
 pub(crate) fn features() -> VkPhysicalDeviceFeatures {
-    // SAFETY: plain data.
-    let mut f: VkPhysicalDeviceFeatures = unsafe { core::mem::zeroed() };
+    let mut f: VkPhysicalDeviceFeatures = zeroed();
     // SAFETY: the structure is a `VkBool32` a core feature and no more.
     unsafe { fill((&raw mut f).cast(), CORE_FEATURES) };
     f
@@ -733,8 +731,7 @@ mod tests {
     }
 
     fn device_info(next: *const c_void) -> VkDeviceCreateInfo {
-        // SAFETY: plain data.
-        let mut info: VkDeviceCreateInfo = unsafe { core::mem::zeroed() };
+        let mut info: VkDeviceCreateInfo = zeroed();
         info.pNext = next;
         info
     }
@@ -743,10 +740,10 @@ mod tests {
     fn a_feature_reads_the_same_from_every_structure() {
         // SAFETY: plain data, each filled as the structure its type names.
         unsafe {
-            let mut own: VkPhysicalDeviceTimelineSemaphoreFeatures = core::mem::zeroed();
+            let mut own: VkPhysicalDeviceTimelineSemaphoreFeatures = zeroed();
             let ty = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES;
             chained_features(ty, (&raw mut own).cast());
-            let mut gathered: VkPhysicalDeviceVulkan12Features = core::mem::zeroed();
+            let mut gathered: VkPhysicalDeviceVulkan12Features = zeroed();
             let ty = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
             chained_features(ty, (&raw mut gathered).cast());
             assert_eq!((own.timelineSemaphore, gathered.timelineSemaphore), (1, 1));
@@ -763,9 +760,7 @@ mod tests {
         // SAFETY: each info and chain below is valid.
         let refused = |info: &VkDeviceCreateInfo| unsafe { refusal(info) }.map(|r| r.0);
 
-        // SAFETY: plain data.
-        let mut timeline: VkPhysicalDeviceTimelineSemaphoreFeatures =
-            unsafe { core::mem::zeroed() };
+        let mut timeline: VkPhysicalDeviceTimelineSemaphoreFeatures = zeroed();
         timeline.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES;
         timeline.timelineSemaphore = 1;
         assert_eq!(refused(&device_info((&raw const timeline).cast())), None);
@@ -780,8 +775,7 @@ mod tests {
         assert_eq!(refused(&info), Some(VK_ERROR_FEATURE_NOT_PRESENT));
 
         let core_info = |f: fn(&mut VkPhysicalDeviceFeatures)| {
-            // SAFETY: plain data.
-            let mut core: VkPhysicalDeviceFeatures = unsafe { core::mem::zeroed() };
+            let mut core: VkPhysicalDeviceFeatures = zeroed();
             f(&mut core);
             let mut info = device_info(core::ptr::null());
             info.pEnabledFeatures = &raw const core;

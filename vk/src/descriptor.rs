@@ -832,8 +832,7 @@ mod tests {
         ty: VkDescriptorType,
         info: &VkDescriptorBufferInfo,
     ) {
-        // SAFETY: plain data; the fields below make it a valid write.
-        let mut w: VkWriteDescriptorSet = unsafe { core::mem::zeroed() };
+        let mut w: VkWriteDescriptorSet = crate::vk_defs::zeroed();
         w.dstSet = set;
         w.dstBinding = binding;
         w.dstArrayElement = element;
@@ -1054,8 +1053,7 @@ mod tests {
             (0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),
             (1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
         ] {
-            // SAFETY: plain data; the fields below make it a valid write.
-            let mut w: VkWriteDescriptorSet = unsafe { core::mem::zeroed() };
+            let mut w: VkWriteDescriptorSet = crate::vk_defs::zeroed();
             w.dstSet = set;
             w.dstBinding = binding;
             w.descriptorCount = 1;
@@ -1093,8 +1091,7 @@ mod tests {
             dataSize: 8,
             pData: payload.as_ptr().cast(),
         };
-        // SAFETY: plain data.
-        let mut w: VkWriteDescriptorSet = unsafe { core::mem::zeroed() };
+        let mut w: VkWriteDescriptorSet = crate::vk_defs::zeroed();
         w.pNext = (&raw const inline).cast();
         w.dstSet = a;
         w.dstBinding = 0;
@@ -1104,8 +1101,7 @@ mod tests {
         // SAFETY: valid write into `a`.
         unsafe { write(&w) }.unwrap();
         assert_eq!(vram[SLOT_DWORDS + 1..SLOT_DWORDS + 3], payload);
-        // SAFETY: plain data.
-        let mut c: VkCopyDescriptorSet = unsafe { core::mem::zeroed() };
+        let mut c: VkCopyDescriptorSet = crate::vk_defs::zeroed();
         c.srcSet = a;
         c.srcBinding = 0;
         c.srcArrayElement = 4;

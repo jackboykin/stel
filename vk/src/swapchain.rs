@@ -23,7 +23,7 @@ use super::vk_defs::{
     VkExtent3D, VkFence, VkImage, VkImageCreateInfo, VkImageFormatListCreateInfo,
     VkImageSubresource, VkImageSwapchainCreateInfoKHR, VkMemoryAllocateInfo, VkMemoryGetFdInfoKHR,
     VkMemoryRequirements, VkPresentInfoKHR, VkQueue, VkResult, VkSemaphore, VkSubresourceLayout,
-    VkSurfaceFormatKHR, VkSwapchainCreateInfoKHR, VkSwapchainKHR,
+    VkSurfaceFormatKHR, VkSwapchainCreateInfoKHR, VkSwapchainKHR, zeroed,
 };
 use super::wayland::{Buffer, Frame, Plane};
 
@@ -116,8 +116,7 @@ unsafe fn presentable(
     fourcc: u32,
 ) -> Result<(), VkResult> {
     let dev = chain.dev;
-    // SAFETY: plain data; every field is set below or zero.
-    let mut ci: VkImageCreateInfo = unsafe { core::mem::zeroed() };
+    let mut ci: VkImageCreateInfo = zeroed();
     ci.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     ci.imageType = VK_IMAGE_TYPE_2D;
     ci.format = info.imageFormat;
@@ -166,7 +165,7 @@ unsafe fn presentable(
             buffer: None,
             acquired: false,
         });
-        let mut reqs: VkMemoryRequirements = core::mem::zeroed();
+        let mut reqs: VkMemoryRequirements = zeroed();
         resource::get_image_memory_requirements(dev, image, &mut reqs);
         let export = VkExportMemoryAllocateInfo {
             sType: VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
@@ -201,7 +200,7 @@ unsafe fn presentable(
             mipLevel: 0,
             arrayLayer: 0,
         };
-        let mut l: VkSubresourceLayout = core::mem::zeroed();
+        let mut l: VkSubresourceLayout = zeroed();
         resource::get_image_subresource_layout(dev, image, &plane0, &mut l);
         let plane = Plane {
             width: ci.extent.width,
