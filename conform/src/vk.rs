@@ -21,25 +21,25 @@ use stel_vk_defs::{
     PFN_vkGetPhysicalDeviceMemoryProperties, PFN_vkGetPhysicalDeviceProperties,
     PFN_vkGetPhysicalDeviceQueueFamilyProperties, PFN_vkGetSemaphoreCounterValue, PFN_vkMapMemory,
     PFN_vkQueueSubmit, PFN_vkResetCommandBuffer, PFN_vkResetFences, PFN_vkSignalSemaphore,
-    PFN_vkWaitForFences, PFN_vkWaitSemaphores, VK_ACCESS_HOST_READ_BIT,
-    VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-    VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-    VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
-    VK_ERROR_FORMAT_NOT_SUPPORTED, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME,
-    VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME,
+    PFN_vkWaitForFences, PFN_vkWaitSemaphores, VK_ACCESS_HOST_READ_BIT, VK_ACCESS_MEMORY_READ_BIT,
+    VK_ACCESS_MEMORY_WRITE_BIT, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+    VK_COMMAND_BUFFER_LEVEL_PRIMARY, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+    VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, VK_ERROR_FORMAT_NOT_SUPPORTED,
+    VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME, VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME,
     VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, VK_FILTER_NEAREST,
     VK_FORMAT_FEATURE_TRANSFER_DST_BIT, VK_FORMAT_FEATURE_TRANSFER_SRC_BIT,
     VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT,
     VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
-    VK_IMAGE_TILING_LINEAR, VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-    VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME,
-    VK_KHR_VIDEO_DECODE_H264_EXTENSION_NAME, VK_KHR_VIDEO_DECODE_QUEUE_EXTENSION_NAME,
-    VK_KHR_VIDEO_QUEUE_EXTENSION_NAME, VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_PIPELINE_STAGE_HOST_BIT,
-    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_QUEUE_COMPUTE_BIT, VK_QUEUE_FAMILY_IGNORED,
-    VK_QUEUE_GRAPHICS_BIT, VK_QUEUE_TRANSFER_BIT, VK_QUEUE_VIDEO_DECODE_BIT_KHR,
-    VK_SAMPLE_COUNT_1_BIT, VK_SEMAPHORE_TYPE_TIMELINE, VK_SEMAPHORE_WAIT_ANY_BIT,
-    VK_SHARING_MODE_EXCLUSIVE, VK_STRUCTURE_TYPE_APPLICATION_INFO,
+    VK_IMAGE_TILING_LINEAR, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_TYPE_2D,
+    VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+    VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
+    VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME, VK_KHR_VIDEO_DECODE_H264_EXTENSION_NAME,
+    VK_KHR_VIDEO_DECODE_QUEUE_EXTENSION_NAME, VK_KHR_VIDEO_QUEUE_EXTENSION_NAME,
+    VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+    VK_QUEUE_COMPUTE_BIT, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_GRAPHICS_BIT, VK_QUEUE_TRANSFER_BIT,
+    VK_QUEUE_VIDEO_DECODE_BIT_KHR, VK_SAMPLE_COUNT_1_BIT, VK_SEMAPHORE_TYPE_TIMELINE,
+    VK_SEMAPHORE_WAIT_ANY_BIT, VK_SHARING_MODE_EXCLUSIVE, VK_STRUCTURE_TYPE_APPLICATION_INFO,
     VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
     VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
     VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
@@ -52,6 +52,7 @@ use stel_vk_defs::{
     VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT,
     VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
     VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
     VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO,
@@ -68,12 +69,13 @@ use stel_vk_defs::{
     VkImageDrmFormatModifierExplicitCreateInfoEXT, VkImageDrmFormatModifierListCreateInfoEXT,
     VkImageDrmFormatModifierPropertiesEXT, VkImageFormatProperties, VkImageMemoryBarrier,
     VkImageSubresource, VkImageSubresourceRange, VkImageTiling, VkImageType, VkImageUsageFlags,
-    VkInstance, VkInstanceCreateInfo, VkMemoryAllocateInfo, VkMemoryBarrier, VkMemoryRequirements,
-    VkPhysicalDevice, VkPhysicalDeviceFeatures2, VkPhysicalDeviceMemoryProperties,
-    VkPhysicalDeviceProperties, VkPhysicalDeviceTimelineSemaphoreFeatures, VkQueue,
-    VkQueueFamilyProperties, VkResult, VkSemaphore, VkSemaphoreCreateInfo, VkSemaphoreSignalInfo,
-    VkSemaphoreTypeCreateInfo, VkSemaphoreWaitInfo, VkSubmitInfo, VkSubresourceLayout,
-    VkTimelineSemaphoreSubmitInfo, format_desc,
+    VkImageView, VkInstance, VkInstanceCreateInfo, VkMemoryAllocateInfo, VkMemoryBarrier,
+    VkMemoryRequirements, VkPhysicalDevice, VkPhysicalDeviceDynamicRenderingFeatures,
+    VkPhysicalDeviceFeatures2, VkPhysicalDeviceMemoryProperties, VkPhysicalDeviceProperties,
+    VkPhysicalDeviceTimelineSemaphoreFeatures, VkPipeline, VkQueue, VkQueueFamilyProperties,
+    VkResult, VkSemaphore, VkSemaphoreCreateInfo, VkSemaphoreSignalInfo, VkSemaphoreTypeCreateInfo,
+    VkSemaphoreWaitInfo, VkSubmitInfo, VkSubresourceLayout, VkTimelineSemaphoreSubmitInfo,
+    format_desc,
 };
 
 unsafe extern "C" {
@@ -242,6 +244,13 @@ pub(crate) struct Batch<'a> {
     pub(crate) signals: &'a [(VkSemaphore, u64)],
 }
 
+struct DeviceFeatures {
+    timelines: bool,
+    sharing: bool,
+    dynamic: bool,
+    decodes: Option<u32>,
+}
+
 pub(crate) struct Gpu {
     destroy_instance: PFN_vkDestroyInstance,
     format_properties: PFN_vkGetPhysicalDeviceFormatProperties,
@@ -258,8 +267,11 @@ pub(crate) struct Gpu {
     timelines: Option<Timelines>,
     sharing: Option<Sharing>,
     decoding: Option<video::Decoding>,
+    gfx: Option<gfx::Graphics>,
     buffers: Vec<Buffer>,
     images: Vec<(Image, bool)>,
+    views: Vec<VkImageView>,
+    pipelines: Vec<VkPipeline>,
     semaphores: Vec<VkSemaphore>,
     fences: Vec<VkFence>,
     recorded: Vec<VkCommandBuffer>,
@@ -326,9 +338,9 @@ impl Gpu {
             let made = Self::on(instance, &of).inspect_err(|_| destroy_instance(instance, null()));
             let (phys, family, decodes, host_memory) = made?;
             let made = Self::device(phys, family, decodes, &of);
-            let (device, get_device, timelines, sharing, decodes) =
+            let (device, get_device, feat) =
                 made.inspect_err(|_| destroy_instance(instance, null()))?;
-            let timelines = if timelines {
+            let timelines = if feat.timelines {
                 let of = |name: &CStr| get_device(device, name.as_ptr());
                 Some(Timelines {
                     wait: entry(of(c"vkWaitSemaphores"), c"vkWaitSemaphores")?,
@@ -341,7 +353,7 @@ impl Gpu {
             } else {
                 None
             };
-            let sharing = if sharing {
+            let sharing = if feat.sharing {
                 let of_device = |name: &CStr| get_device(device, name.as_ptr());
                 Some(Sharing {
                     format_properties: entry(
@@ -353,6 +365,11 @@ impl Gpu {
                         c"vkGetImageDrmFormatModifierPropertiesEXT",
                     )?,
                 })
+            } else {
+                None
+            };
+            let gfx = if feat.dynamic {
+                Some(gfx::Graphics::of(device, get_device)?)
             } else {
                 None
             };
@@ -378,14 +395,17 @@ impl Gpu {
                 timelines,
                 sharing,
                 decoding: None,
+                gfx,
                 buffers: Vec::new(),
                 images: Vec::new(),
+                views: Vec::new(),
+                pipelines: Vec::new(),
                 semaphores: Vec::new(),
                 fences: Vec::new(),
                 recorded: Vec::new(),
             };
             gpu.queue_and_commands(family)?;
-            if let Some(family) = decodes {
+            if let Some(family) = feat.decodes {
                 gpu.decoding = Some(video::Decoding::of(&gpu, family, &of, get_device)?);
             }
             Ok(gpu)
@@ -421,10 +441,10 @@ impl Gpu {
             families(phys, &mut count, props.as_mut_ptr());
             // A graphics or compute queue transfers, whether it says so or not.
             let any = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT;
-            let transfers = |p: &VkQueueFamilyProperties| p.queueFlags & any != 0;
             let family = props
                 .iter()
-                .position(transfers)
+                .position(|p| p.queueFlags & VK_QUEUE_GRAPHICS_BIT != 0)
+                .or_else(|| props.iter().position(|p| p.queueFlags & any != 0))
                 .ok_or("no queue family transfers")?;
             let decodes =
                 |p: &VkQueueFamilyProperties| p.queueFlags & VK_QUEUE_VIDEO_DECODE_BIT_KHR != 0;
@@ -500,12 +520,37 @@ impl Gpu {
 
     /// # Safety
     /// `of` looks up the commands of the instance `phys` belongs to.
+    unsafe fn has_dynamic_rendering(
+        phys: VkPhysicalDevice,
+        of: &dyn Fn(&CStr) -> *const c_void,
+    ) -> bool {
+        // SAFETY: queries of the live physical device into plain structures.
+        unsafe {
+            let name = c"vkGetPhysicalDeviceFeatures2";
+            let Ok(features) = entry::<PFN_vkGetPhysicalDeviceFeatures2>(of(name), name) else {
+                return false;
+            };
+            let mut dyn_ren = VkPhysicalDeviceDynamicRenderingFeatures {
+                sType: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES,
+                pNext: null_mut(),
+                dynamicRendering: 0,
+            };
+            let mut f: VkPhysicalDeviceFeatures2 = stel_vk_defs::zeroed();
+            f.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+            f.pNext = (&raw mut dyn_ren).cast();
+            features(phys, &mut f);
+            dyn_ren.dynamicRendering != 0
+        }
+    }
+
+    /// # Safety
+    /// `of` looks up the commands of the instance `phys` belongs to.
     unsafe fn device(
         phys: VkPhysicalDevice,
         family: u32,
         decodes: Option<u32>,
         of: &dyn Fn(&CStr) -> *const c_void,
-    ) -> Result<(VkDevice, PFN_vkGetDeviceProcAddr, bool, bool, Option<u32>), String> {
+    ) -> Result<(VkDevice, PFN_vkGetDeviceProcAddr, DeviceFeatures), String> {
         // SAFETY: the calls follow the API.
         unsafe {
             let create: PFN_vkCreateDevice = entry(of(c"vkCreateDevice"), c"vkCreateDevice")?;
@@ -513,6 +558,8 @@ impl Gpu {
                 entry(of(c"vkGetDeviceProcAddr"), c"vkGetDeviceProcAddr")?;
             let timelines = Self::has_timelines(phys, of);
             let sharing = Self::offers(phys, of, &SHARING);
+            let dynamic = Self::offers(phys, of, &[VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME])
+                && Self::has_dynamic_rendering(phys, of);
             let decodes = decodes.filter(|_| Self::offers(phys, of, &VIDEO));
             let priority = 1.0f32;
             let families = [Some(family), decodes.filter(|&d| d != family)];
@@ -530,22 +577,37 @@ impl Gpu {
                 .collect();
             let sharing_names = SHARING.iter().filter(|_| sharing);
             let video_names = VIDEO.iter().filter(|_| decodes.is_some());
+            let dyn_name = [VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME]
+                .into_iter()
+                .filter(|_| dynamic);
             let enabled: Vec<*const c_char> = sharing_names
-                .chain(video_names)
+                .copied()
+                .chain(video_names.copied())
+                .chain(dyn_name)
                 .map(|n| n.as_ptr())
                 .collect();
-            let timeline = VkPhysicalDeviceTimelineSemaphoreFeatures {
+            let mut timeline = VkPhysicalDeviceTimelineSemaphoreFeatures {
                 sType: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
                 pNext: null_mut(),
                 timelineSemaphore: 1,
             };
+            let mut dyn_ren = VkPhysicalDeviceDynamicRenderingFeatures {
+                sType: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES,
+                pNext: null_mut(),
+                dynamicRendering: 1,
+            };
+            let mut next: *const c_void = null();
+            if timelines {
+                timeline.pNext = next.cast_mut();
+                next = (&raw const timeline).cast();
+            }
+            if dynamic {
+                dyn_ren.pNext = next.cast_mut();
+                next = (&raw const dyn_ren).cast();
+            }
             let info = VkDeviceCreateInfo {
                 sType: VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-                pNext: if timelines {
-                    (&raw const timeline).cast()
-                } else {
-                    null()
-                },
+                pNext: next,
                 flags: 0,
                 queueCreateInfoCount: queues.len() as u32,
                 pQueueCreateInfos: queues.as_ptr(),
@@ -557,7 +619,16 @@ impl Gpu {
             };
             let mut device = null_mut();
             ok(create(phys, &info, null(), &mut device), "vkCreateDevice")?;
-            Ok((device, get, timelines, sharing, decodes))
+            Ok((
+                device,
+                get,
+                DeviceFeatures {
+                    timelines,
+                    sharing,
+                    dynamic,
+                    decodes,
+                },
+            ))
         }
     }
 
@@ -913,7 +984,69 @@ impl Gpu {
 
     pub(crate) fn image(&mut self, d: &ImageDesc) -> Result<Image, String> {
         // SAFETY: no chain, and memory of the image's own.
-        unsafe { self.make_image(d, IMAGE_USAGE, null(), Memory::Own(null())) }
+        unsafe {
+            self.make_image(
+                d,
+                VK_SAMPLE_COUNT_1_BIT,
+                IMAGE_USAGE,
+                null(),
+                Memory::Own(null()),
+            )
+        }
+    }
+
+    pub(crate) fn sample_counts(&self, format: VkFormat, usage: VkImageUsageFlags) -> u32 {
+        // SAFETY: query of the live physical device into a plain structure.
+        unsafe {
+            let mut p: VkImageFormatProperties = stel_vk_defs::zeroed();
+            let r = (self.image_format_properties)(
+                self.phys,
+                format,
+                VK_IMAGE_TYPE_2D,
+                VK_IMAGE_TILING_OPTIMAL,
+                usage,
+                0,
+                &mut p,
+            );
+            if r == VK_SUCCESS { p.sampleCounts } else { 0 }
+        }
+    }
+
+    pub(crate) fn attachment(
+        &mut self,
+        format: VkFormat,
+        extent: [u32; 2],
+        samples: u32,
+        usage: VkImageUsageFlags,
+    ) -> Result<Image, String> {
+        let d = ImageDesc {
+            format,
+            kind: VK_IMAGE_TYPE_2D,
+            tiling: VK_IMAGE_TILING_OPTIMAL,
+            extent: [extent[0], extent[1], 1],
+            levels: 1,
+            layers: 1,
+        };
+        // SAFETY: no chain, and memory of the image's own.
+        unsafe { self.make_image(&d, samples, usage, null(), Memory::Own(null())) }
+    }
+
+    pub(crate) fn view(
+        &mut self,
+        image: Image,
+        aspect: VkImageAspectFlags,
+    ) -> Result<VkImageView, String> {
+        let g = self.gfx.as_ref().ok_or("no dynamic rendering")?;
+        let view = g.view(self.device, image, aspect)?;
+        self.views.push(view);
+        Ok(view)
+    }
+
+    pub(crate) fn pipeline(&mut self, desc: &gfx::PipelineDesc) -> Result<VkPipeline, String> {
+        let g = self.gfx.as_ref().ok_or("no dynamic rendering")?;
+        let pipe = g.pipeline(self.device, desc)?;
+        self.pipelines.push(pipe);
+        Ok(pipe)
     }
 
     pub(crate) fn sharing(&self) -> bool {
@@ -996,7 +1129,15 @@ impl Gpu {
         };
         // SAFETY: the chain lives to the end of the call, and `over` is an
         // image this case made.
-        unsafe { self.make_image(&d, IMAGE_USAGE, (&raw const external).cast(), memory) }
+        unsafe {
+            self.make_image(
+                &d,
+                VK_SAMPLE_COUNT_1_BIT,
+                IMAGE_USAGE,
+                (&raw const external).cast(),
+                memory,
+            )
+        }
     }
 
     pub(crate) fn modifier(&self, i: Image) -> Result<u64, String> {
@@ -1016,6 +1157,7 @@ impl Gpu {
     unsafe fn make_image(
         &mut self,
         d: &ImageDesc,
+        samples: u32,
         usage: VkImageUsageFlags,
         next: *const c_void,
         memory: Memory,
@@ -1033,7 +1175,7 @@ impl Gpu {
             },
             mipLevels: d.levels,
             arrayLayers: d.layers,
-            samples: VK_SAMPLE_COUNT_1_BIT,
+            samples,
             tiling: d.tiling,
             usage,
             sharingMode: VK_SHARING_MODE_EXCLUSIVE,
@@ -1183,7 +1325,7 @@ impl Gpu {
             self.leave_first_layouts(cmd);
             for (n, c) in record.iter().enumerate() {
                 if n > 0 {
-                    let both = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+                    let both = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
                     self.barrier(cmd, both, false);
                 }
                 self.record(cmd, c);
@@ -1231,6 +1373,7 @@ impl Gpu {
     /// # Safety
     /// The command buffer is recording.
     unsafe fn leave_first_layouts(&mut self, cmd: VkCommandBuffer) {
+        let access = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
         let barriers: Vec<VkImageMemoryBarrier> = self
             .images
             .iter_mut()
@@ -1241,7 +1384,7 @@ impl Gpu {
                     sType: VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
                     pNext: null(),
                     srcAccessMask: 0,
-                    dstAccessMask: VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+                    dstAccessMask: access,
                     oldLayout: VK_IMAGE_LAYOUT_UNDEFINED,
                     newLayout: VK_IMAGE_LAYOUT_GENERAL,
                     srcQueueFamilyIndex: VK_QUEUE_FAMILY_IGNORED,
@@ -1265,8 +1408,8 @@ impl Gpu {
         unsafe {
             (self.d.barrier)(
                 cmd,
-                VK_PIPELINE_STAGE_TRANSFER_BIT,
-                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                 0,
                 0,
                 null(),
@@ -1284,20 +1427,20 @@ impl Gpu {
         let b = VkMemoryBarrier {
             sType: VK_STRUCTURE_TYPE_MEMORY_BARRIER,
             pNext: null(),
-            srcAccessMask: VK_ACCESS_TRANSFER_WRITE_BIT,
+            srcAccessMask: VK_ACCESS_MEMORY_WRITE_BIT,
             dstAccessMask: to,
         };
         let stage = if host {
             VK_PIPELINE_STAGE_HOST_BIT
         } else {
-            VK_PIPELINE_STAGE_TRANSFER_BIT
+            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT
         };
         let (none, zero) = (null(), 0);
         // SAFETY: one memory barrier, recorded into the recording buffer.
         unsafe {
             (self.d.barrier)(
                 cmd,
-                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                 stage,
                 zero,
                 1,
@@ -1398,6 +1541,11 @@ impl Gpu {
                     regions.as_ptr(),
                     VK_FILTER_NEAREST,
                 ),
+                Command::Render(pass) => {
+                    if let Some(g) = &self.gfx {
+                        g.record(cmd, pass);
+                    }
+                }
             }
         }
     }
@@ -1407,6 +1555,14 @@ impl Gpu {
         // SAFETY: the device is idle when the buffers and memory go.
         unsafe {
             let idle = (d.wait_idle)(self.device);
+            if let Some(g) = &self.gfx {
+                for p in self.pipelines.drain(..) {
+                    g.destroy_pipeline(self.device, p);
+                }
+                for v in self.views.drain(..) {
+                    g.destroy_view(self.device, v);
+                }
+            }
             for b in self.buffers.drain(..) {
                 (d.destroy_buffer)(self.device, b.handle, null());
                 (d.free)(self.device, b.memory, null());
@@ -1438,6 +1594,9 @@ impl Drop for Gpu {
         let d = &self.d;
         // SAFETY: the device is idle and nothing made from it lives.
         unsafe {
+            if let Some(g) = &self.gfx {
+                g.destroy(self.device);
+            }
             (d.destroy_fence)(self.device, self.fence, null());
             if let Some(decoding) = &self.decoding {
                 (d.destroy_pool)(self.device, decoding.pool, null());
@@ -1554,6 +1713,7 @@ pub(crate) enum Command {
         stencil: u32,
         ranges: Vec<VkImageSubresourceRange>,
     },
+    Render(gfx::RenderPass),
 }
 
 pub(crate) mod video {
@@ -2022,8 +2182,13 @@ pub(crate) mod video {
             // SAFETY: the profile list outlives the call, and the image's
             // memory is its own.
             let image = unsafe {
-                self.gpu
-                    .make_image(&desc, usage, profiles, Memory::Own(null()))
+                self.gpu.make_image(
+                    &desc,
+                    super::VK_SAMPLE_COUNT_1_BIT,
+                    usage,
+                    profiles,
+                    Memory::Own(null()),
+                )
             }?;
             let info = VkImageViewCreateInfo {
                 sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
@@ -2246,6 +2411,646 @@ pub(crate) mod video {
                 bytes: self.gpu.read_image(image).unwrap_or_default(),
                 luma: plane(VK_IMAGE_ASPECT_PLANE_0_BIT),
                 chroma: plane(VK_IMAGE_ASPECT_PLANE_1_BIT),
+            }
+        }
+    }
+}
+
+pub(crate) mod gfx {
+    use core::ptr::null;
+
+    use stel_vk_defs::{
+        PFN_vkCmdBeginRenderingKHR, PFN_vkCmdBindPipeline, PFN_vkCmdClearAttachments,
+        PFN_vkCmdDraw, PFN_vkCmdEndRenderingKHR, PFN_vkCmdPushConstants, PFN_vkCmdSetScissor,
+        PFN_vkCmdSetStencilReference, PFN_vkCmdSetViewport, PFN_vkCreateGraphicsPipelines,
+        PFN_vkCreateImageView, PFN_vkCreatePipelineLayout, PFN_vkCreateShaderModule,
+        PFN_vkDestroyImageView, PFN_vkDestroyPipeline, PFN_vkDestroyPipelineLayout,
+        PFN_vkDestroyShaderModule, PFN_vkGetDeviceProcAddr, VK_ATTACHMENT_STORE_OP_STORE,
+        VK_COMPARE_OP_ALWAYS, VK_CULL_MODE_NONE, VK_DYNAMIC_STATE_SCISSOR,
+        VK_DYNAMIC_STATE_STENCIL_REFERENCE, VK_DYNAMIC_STATE_VIEWPORT, VK_FORMAT_UNDEFINED,
+        VK_FRONT_FACE_COUNTER_CLOCKWISE, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT,
+        VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_VIEW_TYPE_2D,
+        VK_PIPELINE_BIND_POINT_GRAPHICS, VK_POLYGON_MODE_FILL, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+        VK_RESOLVE_MODE_NONE, VK_SHADER_STAGE_FRAGMENT_BIT, VK_SHADER_STAGE_VERTEX_BIT,
+        VK_STENCIL_FACE_BACK_BIT, VK_STENCIL_FACE_FRONT_BIT, VK_STENCIL_OP_KEEP,
+        VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+        VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+        VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+        VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+        VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+        VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+        VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+        VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
+        VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+        VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+        VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+        VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, VK_STRUCTURE_TYPE_RENDERING_INFO,
+        VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, VkAttachmentLoadOp, VkClearAttachment,
+        VkClearColorValue, VkClearDepthStencilValue, VkClearRect, VkClearValue, VkCommandBuffer,
+        VkCompareOp, VkComponentMapping, VkDevice, VkFormat, VkGraphicsPipelineCreateInfo,
+        VkImageAspectFlags, VkImageSubresourceRange, VkImageView, VkImageViewCreateInfo,
+        VkPipeline, VkPipelineColorBlendAttachmentState, VkPipelineColorBlendStateCreateInfo,
+        VkPipelineDepthStencilStateCreateInfo, VkPipelineDynamicStateCreateInfo,
+        VkPipelineInputAssemblyStateCreateInfo, VkPipelineLayout, VkPipelineLayoutCreateInfo,
+        VkPipelineMultisampleStateCreateInfo, VkPipelineRasterizationStateCreateInfo,
+        VkPipelineRenderingCreateInfo, VkPipelineShaderStageCreateInfo,
+        VkPipelineVertexInputStateCreateInfo, VkPipelineViewportStateCreateInfo,
+        VkPushConstantRange, VkRect2D, VkRenderingAttachmentInfo, VkRenderingInfo,
+        VkResolveModeFlagBits, VkShaderModule, VkShaderModuleCreateInfo, VkStencilOp,
+        VkStencilOpState, VkViewport,
+    };
+
+    use super::{Image, entry, ok};
+
+    const TRI_VS: &[u8] = include_bytes!("../shaders/tri.vert.spv");
+    const TRI_PS: &[u8] = include_bytes!("../shaders/tri.frag.spv");
+    const PUSH_STAGES: u32 = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+    const PUSH_BYTES: u32 = 48;
+
+    pub(crate) fn tri_push(color: [f32; 4], v: [(f32, f32); 3], depth: f32) -> [f32; 12] {
+        [
+            color[0], color[1], color[2], color[3], v[0].0, v[0].1, v[1].0, v[1].1, v[2].0, v[2].1,
+            depth, 0.0,
+        ]
+    }
+
+    #[derive(Clone, Copy)]
+    pub(crate) struct StencilFace {
+        pub(crate) fail: VkStencilOp,
+        pub(crate) pass: VkStencilOp,
+        pub(crate) depth_fail: VkStencilOp,
+        pub(crate) compare: VkCompareOp,
+        pub(crate) compare_mask: u32,
+        pub(crate) write_mask: u32,
+    }
+
+    impl Default for StencilFace {
+        fn default() -> Self {
+            Self {
+                fail: VK_STENCIL_OP_KEEP,
+                pass: VK_STENCIL_OP_KEEP,
+                depth_fail: VK_STENCIL_OP_KEEP,
+                compare: VK_COMPARE_OP_ALWAYS,
+                compare_mask: 0xff,
+                write_mask: 0xff,
+            }
+        }
+    }
+
+    impl StencilFace {
+        fn vk(self) -> VkStencilOpState {
+            VkStencilOpState {
+                failOp: self.fail,
+                passOp: self.pass,
+                depthFailOp: self.depth_fail,
+                compareOp: self.compare,
+                compareMask: self.compare_mask,
+                writeMask: self.write_mask,
+                reference: 0,
+            }
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    pub(crate) struct PipelineDesc {
+        pub(crate) color_format: Option<VkFormat>,
+        pub(crate) depth_format: VkFormat,
+        pub(crate) stencil_format: VkFormat,
+        pub(crate) samples: u32,
+        pub(crate) color_write: bool,
+        pub(crate) depth_test: bool,
+        pub(crate) depth_write: bool,
+        pub(crate) depth_compare: VkCompareOp,
+        pub(crate) stencil_test: bool,
+        pub(crate) front: StencilFace,
+        pub(crate) back: StencilFace,
+    }
+
+    impl PipelineDesc {
+        pub(crate) fn color(format: VkFormat, samples: u32) -> Self {
+            Self {
+                color_format: Some(format),
+                depth_format: VK_FORMAT_UNDEFINED,
+                stencil_format: VK_FORMAT_UNDEFINED,
+                samples,
+                color_write: true,
+                depth_test: false,
+                depth_write: false,
+                depth_compare: VK_COMPARE_OP_ALWAYS,
+                stencil_test: false,
+                front: StencilFace::default(),
+                back: StencilFace::default(),
+            }
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    pub(crate) enum ClearVal {
+        Color([f32; 4]),
+        DepthStencil(f32, u32),
+    }
+
+    impl ClearVal {
+        fn vk(self) -> VkClearValue {
+            match self {
+                Self::Color(float32) => VkClearValue {
+                    color: VkClearColorValue { float32 },
+                },
+                Self::DepthStencil(depth, stencil) => VkClearValue {
+                    depthStencil: VkClearDepthStencilValue { depth, stencil },
+                },
+            }
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    pub(crate) struct RenderAttachment {
+        pub(crate) view: VkImageView,
+        pub(crate) load_op: VkAttachmentLoadOp,
+        pub(crate) clear: ClearVal,
+        pub(crate) resolve: Option<(VkImageView, VkResolveModeFlagBits)>,
+    }
+
+    impl RenderAttachment {
+        fn vk(self) -> VkRenderingAttachmentInfo {
+            let (resolve_view, resolve_mode) = match self.resolve {
+                Some((v, m)) => (v, m),
+                None => (0, VK_RESOLVE_MODE_NONE),
+            };
+            VkRenderingAttachmentInfo {
+                sType: VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+                pNext: null(),
+                imageView: self.view,
+                imageLayout: VK_IMAGE_LAYOUT_GENERAL,
+                resolveMode: resolve_mode,
+                resolveImageView: resolve_view,
+                resolveImageLayout: VK_IMAGE_LAYOUT_GENERAL,
+                loadOp: self.load_op,
+                storeOp: VK_ATTACHMENT_STORE_OP_STORE,
+                clearValue: self.clear.vk(),
+            }
+        }
+    }
+
+    pub(crate) enum RenderOp {
+        Clear {
+            aspect: VkImageAspectFlags,
+            color: [f32; 4],
+            depth: f32,
+            stencil: u32,
+            rect: VkRect2D,
+        },
+        Draw {
+            pipeline: VkPipeline,
+            scissor: VkRect2D,
+            stencil_ref: u32,
+            push: [f32; 12],
+        },
+    }
+
+    pub(crate) struct RenderPass {
+        pub(crate) area: VkRect2D,
+        pub(crate) color: Option<RenderAttachment>,
+        pub(crate) depth: Option<RenderAttachment>,
+        pub(crate) stencil: Option<RenderAttachment>,
+        pub(crate) ops: Vec<RenderOp>,
+    }
+
+    pub(crate) struct Graphics {
+        begin_rendering: PFN_vkCmdBeginRenderingKHR,
+        end_rendering: PFN_vkCmdEndRenderingKHR,
+        clear_attachments: PFN_vkCmdClearAttachments,
+        create_view: PFN_vkCreateImageView,
+        destroy_view: PFN_vkDestroyImageView,
+        create_shader: PFN_vkCreateShaderModule,
+        destroy_shader: PFN_vkDestroyShaderModule,
+        create_layout: PFN_vkCreatePipelineLayout,
+        destroy_layout: PFN_vkDestroyPipelineLayout,
+        create_pipelines: PFN_vkCreateGraphicsPipelines,
+        destroy_pipeline: PFN_vkDestroyPipeline,
+        bind_pipeline: PFN_vkCmdBindPipeline,
+        set_viewport: PFN_vkCmdSetViewport,
+        set_scissor: PFN_vkCmdSetScissor,
+        push_constants: PFN_vkCmdPushConstants,
+        set_stencil_ref: PFN_vkCmdSetStencilReference,
+        draw: PFN_vkCmdDraw,
+        vs: VkShaderModule,
+        ps: VkShaderModule,
+        layout: VkPipelineLayout,
+    }
+
+    fn words(spv: &[u8]) -> Vec<u32> {
+        spv.as_chunks::<4>()
+            .0
+            .iter()
+            .map(|w| u32::from_le_bytes(*w))
+            .collect()
+    }
+
+    impl Graphics {
+        /// # Safety
+        /// `get` is the live `device`'s `vkGetDeviceProcAddr`.
+        pub(crate) unsafe fn of(
+            device: VkDevice,
+            get: PFN_vkGetDeviceProcAddr,
+        ) -> Result<Self, String> {
+            macro_rules! look {
+                ($name:literal) => {{
+                    let name = $name;
+                    // SAFETY: the field's type is the named command's.
+                    unsafe { entry(get(device, name.as_ptr()), name)? }
+                }};
+            }
+            let mut g = Self {
+                begin_rendering: look!(c"vkCmdBeginRenderingKHR"),
+                end_rendering: look!(c"vkCmdEndRenderingKHR"),
+                clear_attachments: look!(c"vkCmdClearAttachments"),
+                create_view: look!(c"vkCreateImageView"),
+                destroy_view: look!(c"vkDestroyImageView"),
+                create_shader: look!(c"vkCreateShaderModule"),
+                destroy_shader: look!(c"vkDestroyShaderModule"),
+                create_layout: look!(c"vkCreatePipelineLayout"),
+                destroy_layout: look!(c"vkDestroyPipelineLayout"),
+                create_pipelines: look!(c"vkCreateGraphicsPipelines"),
+                destroy_pipeline: look!(c"vkDestroyPipeline"),
+                bind_pipeline: look!(c"vkCmdBindPipeline"),
+                set_viewport: look!(c"vkCmdSetViewport"),
+                set_scissor: look!(c"vkCmdSetScissor"),
+                push_constants: look!(c"vkCmdPushConstants"),
+                set_stencil_ref: look!(c"vkCmdSetStencilReference"),
+                draw: look!(c"vkCmdDraw"),
+                vs: 0,
+                ps: 0,
+                layout: 0,
+            };
+            g.vs = g.shader(device, TRI_VS)?;
+            g.ps = match g.shader(device, TRI_PS) {
+                Ok(m) => m,
+                Err(e) => {
+                    // SAFETY: `vs` was just created on the live device.
+                    unsafe { (g.destroy_shader)(device, g.vs, null()) };
+                    return Err(e);
+                }
+            };
+            let range = VkPushConstantRange {
+                stageFlags: PUSH_STAGES,
+                offset: 0,
+                size: PUSH_BYTES,
+            };
+            let info = VkPipelineLayoutCreateInfo {
+                sType: VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+                pNext: null(),
+                flags: 0,
+                setLayoutCount: 0,
+                pSetLayouts: null(),
+                pushConstantRangeCount: 1,
+                pPushConstantRanges: &range,
+            };
+            // SAFETY: valid layout create info on the live device.
+            let r = unsafe { (g.create_layout)(device, &info, null(), &mut g.layout) };
+            if let Err(e) = ok(r, "vkCreatePipelineLayout") {
+                // SAFETY: `vs` and `ps` were created on the live device.
+                unsafe {
+                    (g.destroy_shader)(device, g.ps, null());
+                    (g.destroy_shader)(device, g.vs, null());
+                }
+                return Err(e);
+            }
+            Ok(g)
+        }
+
+        fn shader(&self, device: VkDevice, spv: &[u8]) -> Result<VkShaderModule, String> {
+            let code = words(spv);
+            let info = VkShaderModuleCreateInfo {
+                sType: VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+                pNext: null(),
+                flags: 0,
+                codeSize: code.len() * 4,
+                pCode: code.as_ptr(),
+            };
+            let mut module = 0;
+            // SAFETY: valid SPIR-V words on the live device.
+            let r = unsafe { (self.create_shader)(device, &info, null(), &mut module) };
+            ok(r, "vkCreateShaderModule").map(|()| module)
+        }
+
+        pub(crate) fn view(
+            &self,
+            device: VkDevice,
+            image: Image,
+            aspect: VkImageAspectFlags,
+        ) -> Result<VkImageView, String> {
+            let info = VkImageViewCreateInfo {
+                sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+                pNext: null(),
+                flags: 0,
+                image: image.handle,
+                viewType: VK_IMAGE_VIEW_TYPE_2D,
+                format: image.desc.format,
+                components: VkComponentMapping {
+                    r: 0,
+                    g: 0,
+                    b: 0,
+                    a: 0,
+                },
+                subresourceRange: VkImageSubresourceRange {
+                    aspectMask: aspect,
+                    baseMipLevel: 0,
+                    levelCount: 1,
+                    baseArrayLayer: 0,
+                    layerCount: 1,
+                },
+            };
+            let mut view = 0;
+            // SAFETY: `image` is live on `device` and the create info is valid.
+            let r = unsafe { (self.create_view)(device, &info, null(), &mut view) };
+            ok(r, "vkCreateImageView").map(|()| view)
+        }
+
+        pub(crate) fn pipeline(
+            &self,
+            device: VkDevice,
+            d: &PipelineDesc,
+        ) -> Result<VkPipeline, String> {
+            let stages = [
+                VkPipelineShaderStageCreateInfo {
+                    sType: VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                    pNext: null(),
+                    flags: 0,
+                    stage: VK_SHADER_STAGE_VERTEX_BIT,
+                    module: self.vs,
+                    pName: c"main".as_ptr(),
+                    pSpecializationInfo: null(),
+                },
+                VkPipelineShaderStageCreateInfo {
+                    sType: VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                    pNext: null(),
+                    flags: 0,
+                    stage: VK_SHADER_STAGE_FRAGMENT_BIT,
+                    module: self.ps,
+                    pName: c"main".as_ptr(),
+                    pSpecializationInfo: null(),
+                },
+            ];
+            let vi = VkPipelineVertexInputStateCreateInfo {
+                sType: VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+                pNext: null(),
+                flags: 0,
+                vertexBindingDescriptionCount: 0,
+                pVertexBindingDescriptions: null(),
+                vertexAttributeDescriptionCount: 0,
+                pVertexAttributeDescriptions: null(),
+            };
+            let ia = VkPipelineInputAssemblyStateCreateInfo {
+                sType: VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+                pNext: null(),
+                flags: 0,
+                topology: VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+                primitiveRestartEnable: 0,
+            };
+            let vp = VkPipelineViewportStateCreateInfo {
+                sType: VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+                pNext: null(),
+                flags: 0,
+                viewportCount: 1,
+                pViewports: null(),
+                scissorCount: 1,
+                pScissors: null(),
+            };
+            let rs = VkPipelineRasterizationStateCreateInfo {
+                sType: VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+                pNext: null(),
+                flags: 0,
+                depthClampEnable: 0,
+                rasterizerDiscardEnable: 0,
+                polygonMode: VK_POLYGON_MODE_FILL,
+                cullMode: VK_CULL_MODE_NONE,
+                frontFace: VK_FRONT_FACE_COUNTER_CLOCKWISE,
+                depthBiasEnable: 0,
+                depthBiasConstantFactor: 0.0,
+                depthBiasClamp: 0.0,
+                depthBiasSlopeFactor: 0.0,
+                lineWidth: 1.0,
+            };
+            let ms = VkPipelineMultisampleStateCreateInfo {
+                sType: VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+                pNext: null(),
+                flags: 0,
+                rasterizationSamples: d.samples,
+                sampleShadingEnable: 0,
+                minSampleShading: 0.0,
+                pSampleMask: null(),
+                alphaToCoverageEnable: 0,
+                alphaToOneEnable: 0,
+            };
+            let ds = VkPipelineDepthStencilStateCreateInfo {
+                sType: VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+                pNext: null(),
+                flags: 0,
+                depthTestEnable: u32::from(d.depth_test),
+                depthWriteEnable: u32::from(d.depth_write),
+                depthCompareOp: d.depth_compare,
+                depthBoundsTestEnable: 0,
+                stencilTestEnable: u32::from(d.stencil_test),
+                front: d.front.vk(),
+                back: d.back.vk(),
+                minDepthBounds: 0.0,
+                maxDepthBounds: 1.0,
+            };
+            let blend_att = VkPipelineColorBlendAttachmentState {
+                blendEnable: 0,
+                srcColorBlendFactor: 0,
+                dstColorBlendFactor: 0,
+                colorBlendOp: 0,
+                srcAlphaBlendFactor: 0,
+                dstAlphaBlendFactor: 0,
+                alphaBlendOp: 0,
+                colorWriteMask: if d.color_write { 0xf } else { 0 },
+            };
+            let has_color = d.color_format.is_some();
+            let cb = VkPipelineColorBlendStateCreateInfo {
+                sType: VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+                pNext: null(),
+                flags: 0,
+                logicOpEnable: 0,
+                logicOp: 0,
+                attachmentCount: u32::from(has_color),
+                pAttachments: if has_color { &blend_att } else { null() },
+                blendConstants: [0.0; 4],
+            };
+            let dyn_states = [
+                VK_DYNAMIC_STATE_VIEWPORT,
+                VK_DYNAMIC_STATE_SCISSOR,
+                VK_DYNAMIC_STATE_STENCIL_REFERENCE,
+            ];
+            let dyn_info = VkPipelineDynamicStateCreateInfo {
+                sType: VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+                pNext: null(),
+                flags: 0,
+                dynamicStateCount: dyn_states.len() as u32,
+                pDynamicStates: dyn_states.as_ptr(),
+            };
+            let color_fmt = d.color_format.unwrap_or(VK_FORMAT_UNDEFINED);
+            let rendering = VkPipelineRenderingCreateInfo {
+                sType: VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
+                pNext: null(),
+                viewMask: 0,
+                colorAttachmentCount: u32::from(has_color),
+                pColorAttachmentFormats: if has_color { &color_fmt } else { null() },
+                depthAttachmentFormat: d.depth_format,
+                stencilAttachmentFormat: d.stencil_format,
+            };
+            let info = VkGraphicsPipelineCreateInfo {
+                sType: VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+                pNext: (&raw const rendering).cast(),
+                flags: 0,
+                stageCount: stages.len() as u32,
+                pStages: stages.as_ptr(),
+                pVertexInputState: &vi,
+                pInputAssemblyState: &ia,
+                pTessellationState: null(),
+                pViewportState: &vp,
+                pRasterizationState: &rs,
+                pMultisampleState: &ms,
+                pDepthStencilState: &ds,
+                pColorBlendState: &cb,
+                pDynamicState: &dyn_info,
+                layout: self.layout,
+                renderPass: 0,
+                subpass: 0,
+                basePipelineHandle: 0,
+                basePipelineIndex: -1,
+            };
+            let mut pipe = 0;
+            // SAFETY: all pipeline state structures live through the call on the live device.
+            let r = unsafe { (self.create_pipelines)(device, 0, 1, &info, null(), &mut pipe) };
+            ok(r, "vkCreateGraphicsPipelines").map(|()| pipe)
+        }
+
+        /// # Safety
+        /// `cmd` is recording on the device this `Graphics` belongs to; all handles in `pass` are live.
+        pub(crate) unsafe fn record(&self, cmd: VkCommandBuffer, pass: &RenderPass) {
+            let color = pass.color.map(RenderAttachment::vk);
+            let depth = pass.depth.map(RenderAttachment::vk);
+            let stencil = pass.stencil.map(RenderAttachment::vk);
+            let info = VkRenderingInfo {
+                sType: VK_STRUCTURE_TYPE_RENDERING_INFO,
+                pNext: null(),
+                flags: 0,
+                renderArea: pass.area,
+                layerCount: 1,
+                viewMask: 0,
+                colorAttachmentCount: u32::from(color.is_some()),
+                pColorAttachments: color.as_ref().map_or(null(), |a| a),
+                pDepthAttachment: depth.as_ref().map_or(null(), |a| a),
+                pStencilAttachment: stencil.as_ref().map_or(null(), |a| a),
+            };
+            let vp = VkViewport {
+                x: pass.area.offset.x as f32,
+                y: pass.area.offset.y as f32,
+                width: pass.area.extent.width as f32,
+                height: pass.area.extent.height as f32,
+                minDepth: 0.0,
+                maxDepth: 1.0,
+            };
+            // SAFETY: per the contract above; every struct lives through its command.
+            unsafe {
+                (self.begin_rendering)(cmd, &info);
+                (self.set_viewport)(cmd, 0, 1, &vp);
+                for op in &pass.ops {
+                    self.record_op(cmd, op);
+                }
+                (self.end_rendering)(cmd);
+            }
+        }
+
+        /// # Safety
+        /// `cmd` is inside dynamic rendering on this device.
+        unsafe fn record_op(&self, cmd: VkCommandBuffer, op: &RenderOp) {
+            match op {
+                RenderOp::Clear {
+                    aspect,
+                    color,
+                    depth,
+                    stencil,
+                    rect,
+                } => {
+                    let mut atts = Vec::new();
+                    if *aspect & VK_IMAGE_ASPECT_COLOR_BIT != 0 {
+                        atts.push(VkClearAttachment {
+                            aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
+                            colorAttachment: 0,
+                            clearValue: ClearVal::Color(*color).vk(),
+                        });
+                    }
+                    let ds_mask =
+                        *aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
+                    if ds_mask != 0 {
+                        atts.push(VkClearAttachment {
+                            aspectMask: ds_mask,
+                            colorAttachment: 0,
+                            clearValue: ClearVal::DepthStencil(*depth, *stencil).vk(),
+                        });
+                    }
+                    let cr = VkClearRect {
+                        rect: *rect,
+                        baseArrayLayer: 0,
+                        layerCount: 1,
+                    };
+                    // SAFETY: per the contract above; `atts` and `cr` live through the call.
+                    unsafe {
+                        (self.clear_attachments)(cmd, atts.len() as u32, atts.as_ptr(), 1, &cr);
+                    }
+                }
+                RenderOp::Draw {
+                    pipeline,
+                    scissor,
+                    stencil_ref,
+                    push,
+                } => {
+                    // SAFETY: per the contract above; `pipeline` is live and `push` is 48 bytes.
+                    unsafe {
+                        (self.bind_pipeline)(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, *pipeline);
+                        (self.set_scissor)(cmd, 0, 1, scissor);
+                        let faces = VK_STENCIL_FACE_FRONT_BIT | VK_STENCIL_FACE_BACK_BIT;
+                        (self.set_stencil_ref)(cmd, faces, *stencil_ref);
+                        (self.push_constants)(
+                            cmd,
+                            self.layout,
+                            PUSH_STAGES,
+                            0,
+                            PUSH_BYTES,
+                            push.as_ptr().cast(),
+                        );
+                        (self.draw)(cmd, 3, 1, 0, 0);
+                    }
+                }
+            }
+        }
+
+        /// # Safety
+        /// The device is idle and `pipe` belongs to it.
+        pub(crate) unsafe fn destroy_pipeline(&self, device: VkDevice, pipe: VkPipeline) {
+            // SAFETY: per the contract above.
+            unsafe { (self.destroy_pipeline)(device, pipe, null()) };
+        }
+
+        /// # Safety
+        /// The device is idle and `view` belongs to it.
+        pub(crate) unsafe fn destroy_view(&self, device: VkDevice, view: VkImageView) {
+            // SAFETY: per the contract above.
+            unsafe { (self.destroy_view)(device, view, null()) };
+        }
+
+        /// # Safety
+        /// The device is idle and no pipelines using this layout or shaders remain.
+        pub(crate) unsafe fn destroy(&self, device: VkDevice) {
+            // SAFETY: per the contract above.
+            unsafe {
+                (self.destroy_layout)(device, self.layout, null());
+                (self.destroy_shader)(device, self.ps, null());
+                (self.destroy_shader)(device, self.vs, null());
             }
         }
     }

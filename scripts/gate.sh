@@ -45,7 +45,7 @@ discovery="cc -std=c11 -Wall -Werror -I \$STEL_LINUX/drivers/gpu/drm/amd/include
 vbios="cc -std=c11 -Wall -Werror -I \$STEL_LINUX/drivers/gpu/drm/amd/include -o $O/vbios core/testdata/navi48-vbios.c && $O/vbios > $O/vbios.bin && cmp $O/vbios.bin core/testdata/navi48-vbios.bin"
 # The suite of our own runs over the model twice: with queues that run as
 # they are rung, and with queues that run only as the cpu waits.
-conform="STEL_UNPROVEN=1 cargo run --quiet --package stel-conform -- --icd target/suite/libstel_mock.so --seeds 2000 --out $O"
+conform="STEL_UNPROVEN=1 cargo run --quiet --package stel-conform -- --icd target/suite/libstel_mock.so --no-draw --seeds 2000 --out $O"
 
 # name | in the gate | command
 steps() {

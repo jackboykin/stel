@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! stel-conform --icd LIB [--jobs N] [--seeds N] [--only PREFIX] [--timeout S] [--out DIR]
-//!              [--streams DIR]
+//!              [--streams DIR] [--no-draw]
 //! stel-conform --icd LIB --case NAME       one case, its whole failure said
 //! ```
 //!
@@ -14,6 +14,7 @@
 mod bc;
 mod buffer;
 mod clear;
+mod draw;
 mod h264;
 mod image;
 mod modifier;
@@ -39,13 +40,14 @@ pub(crate) enum Verdict {
 type Family = fn(&mut Gpu, u64) -> Result<Verdict, String>;
 type Cases = fn(&Options) -> u64;
 
-const FAMILIES: [(&str, Family, Cases); 10] = [
+const FAMILIES: [(&str, Family, Cases); 11] = [
     ("buffer", buffer::case, seeded),
     ("image", image::case, seeded),
     ("depth", image::depth, seeded),
     ("planar", image::planar_case, seeded),
     ("clear", clear::case, seeded),
     ("clear_depth", clear::depth, seeded),
+    ("draw", draw::case, drawn),
     ("bc", bc::case, seeded),
     ("sync", sync::case, seeded),
     ("h264", h264::case, streamed),
@@ -57,6 +59,10 @@ static STREAMS: OnceLock<(String, Vec<PathBuf>)> = OnceLock::new();
 
 fn seeded(o: &Options) -> u64 {
     o.seeds
+}
+
+fn drawn(o: &Options) -> u64 {
+    if o.no_draw { 0 } else { o.seeds }
 }
 
 fn streamed(_: &Options) -> u64 {
@@ -87,6 +93,7 @@ struct Options {
     only: String,
     timeout: Duration,
     out: String,
+    no_draw: bool,
     case: Option<String>,
     worker: Option<(usize, usize, usize)>,
 }
@@ -110,6 +117,7 @@ fn options() -> Result<Options, String> {
         only: String::new(),
         timeout: Duration::from_secs(30),
         out: "target/conform".into(),
+        no_draw: false,
         case: None,
         worker: None,
     };
@@ -127,6 +135,7 @@ fn options() -> Result<Options, String> {
             "--only" => o.only = value()?,
             "--timeout" => o.timeout = Duration::from_secs(number(value()?)?),
             "--out" => o.out = value()?,
+            "--no-draw" => o.no_draw = true,
             "--case" => o.case = Some(value()?),
             "--streams" => {
                 let dir = value()?;
@@ -252,6 +261,7 @@ fn spawn(
             &o.only,
         ])
         .args(["--worker", &format!("{shard}/{}/{from}", o.jobs)])
+        .args(o.no_draw.then_some("--no-draw"))
         .args(streams.into_iter().flatten())
         .stdout(Stdio::piped())
         .stderr(log)
