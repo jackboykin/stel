@@ -27,12 +27,10 @@ use stel_core::wire::{
 };
 
 use crate::uapi::{
-    DRM_CLOEXEC, DRM_IOCTL_GEM_CLOSE, DRM_IOCTL_PRIME_FD_TO_HANDLE, DRM_IOCTL_PRIME_HANDLE_TO_FD,
-    DRM_IOCTL_VERSION, DRM_RDWR, DrmGemClose, DrmPrimeHandle, DrmVersion, EINTR, EINVAL, EIO,
-    MAP_FAILED, MAP_SHARED, POLLIN, PROT_READ, PROT_WRITE, PollFd, STEL_IOCTL_ALLOC,
-    STEL_IOCTL_FLUSH_HDP, STEL_IOCTL_INFO, STEL_IOCTL_MEMORY, STEL_IOCTL_QUEUE_CREATE,
-    STEL_IOCTL_QUEUE_DESTROY, STEL_IOCTL_SUBMIT, STEL_IOCTL_SYNC_FILE, STEL_IOCTL_WAIT, close,
-    ioctl_raw, ioctl_retry, mmap, munmap, poll,
+    DRM_CLOEXEC, DRM_IOCTL_PRIME_FD_TO_HANDLE, DRM_IOCTL_PRIME_HANDLE_TO_FD, DRM_IOCTL_VERSION,
+    DRM_RDWR, DrmGemClose, DrmPrimeHandle, DrmVersion, EINTR, EINVAL, EIO, Ioctl, MAP_FAILED,
+    MAP_SHARED, POLLIN, PROT_READ, PROT_WRITE, PollFd, STEL_IOCTL_INFO, close, ioctl_call,
+    ioctl_call_retry, ioctl_info_query, ioctl_retry, mmap, munmap, poll, zeroed_info,
 };
 
 fn wire_err(what: &'static str, errno: i32, w: &WireError) -> Error {
@@ -272,8 +270,7 @@ impl DrmCard {
 
     fn gem_close(&self, handle: u32) -> Result<(), Error> {
         let mut req = DrmGemClose { handle, pad: 0 };
-        // SAFETY: `req` matches `DRM_IOCTL_GEM_CLOSE`.
-        unsafe { ioctl_retry(self.raw_fd(), DRM_IOCTL_GEM_CLOSE, &mut req) }
+        ioctl_call_retry(self.raw_fd(), &mut req)
             .map_err(|e| ErrorKind::PlatformIo.at("drm gem close", handle, e as u32))
     }
 }
@@ -304,13 +301,11 @@ fn wait_on(fd: RawFd, queue: &Queue, value: u64, timeout_ns: u64) -> Result<bool
                 .checked_sub(start.elapsed())
                 .map_or(0, |d| d.as_nanos().min(u64::MAX as u128) as u64)
         };
-        // SAFETY: zeroed record satisfies unfilled-field checks.
-        let mut req: Wait = unsafe { zeroed() };
+        let mut req = Wait::zeroed();
         req.id = queue.id;
         req.value = value;
         req.timeout_ns = rem_ns;
-        // SAFETY: `req` matches `STEL_IOCTL_WAIT`.
-        match unsafe { ioctl_raw(fd, STEL_IOCTL_WAIT, &mut req) } {
+        match ioctl_call(fd, &mut req) {
             Ok(()) => return Ok(req.reached != 0),
             Err(EINTR) => {
                 if timeout_ns != u64::MAX && rem_ns == 0 {
@@ -376,10 +371,8 @@ impl Interface for DrmCard {
     }
 
     fn free_vram(&self) -> u64 {
-        // SAFETY: zeroed `Info` with `props = 0, props_bytes = 0` queries `free_vram` only.
-        let mut info: Info = unsafe { zeroed() };
-        // SAFETY: `info` matches `STEL_IOCTL_INFO`.
-        if unsafe { ioctl_retry(self.raw_fd(), STEL_IOCTL_INFO, &mut info) }.is_ok() {
+        let mut info = zeroed_info();
+        if ioctl_info_query(self.raw_fd(), &mut info).is_ok() {
             info.free_vram
         } else {
             0
@@ -391,8 +384,7 @@ impl Interface for DrmCard {
     }
 
     fn alloc(&mut self, bytes: u64, blocks: Blocks, mtype: MemType) -> Result<Memory, Error> {
-        // SAFETY: zeroed record satisfies unfilled-field checks.
-        let mut req: Alloc = unsafe { zeroed() };
+        let mut req = Alloc::zeroed();
         req.bytes = bytes;
         req.flags = match blocks {
             Blocks::Any => 0,
@@ -402,8 +394,7 @@ impl Interface for DrmCard {
             MemType::Nc => 0,
             MemType::Uc => wire::ALLOC_UNCACHED,
         };
-        // SAFETY: `req` matches `STEL_IOCTL_ALLOC`.
-        if let Err(e) = unsafe { ioctl_retry(self.raw_fd(), STEL_IOCTL_ALLOC, &mut req) } {
+        if let Err(e) = ioctl_call_retry(self.raw_fd(), &mut req) {
             return Err(wire_err("stel alloc", e, &req.err));
         }
         let out = req.out;
@@ -446,11 +437,9 @@ impl Interface for DrmCard {
         )?;
         self.hold(prime.handle);
 
-        // SAFETY: zeroed record with only `at.handle` filled.
-        let mut mem: WireMemory = unsafe { zeroed() };
+        let mut mem = WireMemory::zeroed();
         mem.at.handle = prime.handle;
-        // SAFETY: `mem` matches `STEL_IOCTL_MEMORY`.
-        if let Err(e) = unsafe { ioctl_retry(self.raw_fd(), STEL_IOCTL_MEMORY, &mut mem) } {
+        if let Err(e) = ioctl_call_retry(self.raw_fd(), &mut mem) {
             if let Err(r) = self.release(prime.handle) {
                 eprintln!("[stel-drm] releasing an imported handle the core refused: {r}");
             }
@@ -476,11 +465,9 @@ impl Interface for DrmCard {
             return None;
         }
         self.hold(prime.handle);
-        // SAFETY: zeroed record with only `at.handle` filled.
-        let mut mem: WireMemory = unsafe { zeroed() };
+        let mut mem = WireMemory::zeroed();
         mem.at.handle = prime.handle;
-        // SAFETY: `mem` matches `STEL_IOCTL_MEMORY`.
-        let flags = unsafe { ioctl_retry(self.raw_fd(), STEL_IOCTL_MEMORY, &mut mem) }
+        let flags = ioctl_call_retry(self.raw_fd(), &mut mem)
             .ok()
             .map(|()| mem.at.flags);
         let released = self.release(prime.handle).is_ok();
@@ -488,11 +475,9 @@ impl Interface for DrmCard {
     }
 
     fn create_queue(&mut self, engine: Engine) -> Result<Queue, Error> {
-        // SAFETY: zeroed record satisfies unfilled-field checks.
-        let mut req: QueueCreate = unsafe { zeroed() };
+        let mut req = QueueCreate::zeroed();
         req.engine = wire::engine_number(engine);
-        // SAFETY: `req` matches `STEL_IOCTL_QUEUE_CREATE`.
-        if let Err(e) = unsafe { ioctl_retry(self.raw_fd(), STEL_IOCTL_QUEUE_CREATE, &mut req) } {
+        if let Err(e) = ioctl_call_retry(self.raw_fd(), &mut req) {
             return Err(wire_err("stel queue create", e, &req.err));
         }
         let off = i64::try_from(req.fence_offset).map_err(|_| {
@@ -560,8 +545,7 @@ impl Interface for DrmCard {
             &heap
         };
 
-        // SAFETY: zeroed record satisfies unfilled-field checks.
-        let mut req: Submit = unsafe { zeroed() };
+        let mut req = Submit::zeroed();
         req.id = queue.id;
         req.count = slice.len() as u32;
         req.ibs = if slice.is_empty() {
@@ -569,8 +553,7 @@ impl Interface for DrmCard {
         } else {
             slice.as_ptr() as u64
         };
-        // SAFETY: `req` matches `STEL_IOCTL_SUBMIT` and `slice` stays live across the call.
-        if let Err(e) = unsafe { ioctl_retry(self.raw_fd(), STEL_IOCTL_SUBMIT, &mut req) } {
+        if let Err(e) = ioctl_call_retry(self.raw_fd(), &mut req) {
             return Err(wire_err("stel submit", e, &req.err));
         }
         Ok(req.seq)
@@ -581,22 +564,18 @@ impl Interface for DrmCard {
     }
 
     fn flush_hdp(&mut self) -> Result<(), Error> {
-        // SAFETY: zeroed record satisfies unfilled-field checks.
-        let mut req: FlushHdp = unsafe { zeroed() };
-        // SAFETY: `req` matches `STEL_IOCTL_FLUSH_HDP`.
-        if let Err(e) = unsafe { ioctl_retry(self.raw_fd(), STEL_IOCTL_FLUSH_HDP, &mut req) } {
+        let mut req = FlushHdp::zeroed();
+        if let Err(e) = ioctl_call_retry(self.raw_fd(), &mut req) {
             return Err(wire_err("stel flush hdp", e, &req.err));
         }
         Ok(())
     }
 
     fn sync_file(&mut self, queue: &Queue, seq: u64) -> Result<u64, Error> {
-        // SAFETY: zeroed record satisfies unfilled-field checks.
-        let mut req: SyncFile = unsafe { zeroed() };
+        let mut req = SyncFile::zeroed();
         req.id = queue.id;
         req.seq = seq;
-        // SAFETY: `req` matches `STEL_IOCTL_SYNC_FILE`.
-        if let Err(e) = unsafe { ioctl_retry(self.raw_fd(), STEL_IOCTL_SYNC_FILE, &mut req) } {
+        if let Err(e) = ioctl_call_retry(self.raw_fd(), &mut req) {
             return Err(wire_err("stel sync file", e, &req.err));
         }
         Ok(u64::from(req.fd))
@@ -644,11 +623,9 @@ impl DrmCard {
     }
 
     fn destroy_queue_id(&self, id: u32) -> Result<(), Error> {
-        // SAFETY: zeroed record satisfies unfilled-field checks.
-        let mut req: QueueDestroy = unsafe { zeroed() };
+        let mut req = QueueDestroy::zeroed();
         req.id = id;
-        // SAFETY: `req` matches `STEL_IOCTL_QUEUE_DESTROY`.
-        if let Err(e) = unsafe { ioctl_retry(self.raw_fd(), STEL_IOCTL_QUEUE_DESTROY, &mut req) } {
+        if let Err(e) = ioctl_call_retry(self.raw_fd(), &mut req) {
             return Err(wire_err("stel queue destroy", e, &req.err));
         }
         Ok(())

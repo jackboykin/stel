@@ -24,7 +24,7 @@
 
 use std::io::Read;
 use std::mem::zeroed;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -43,16 +43,13 @@ use stel_core::wire::{
 };
 use stel_drm::uapi::{
     CLOCK_MONOTONIC, DRM_CRTC_SEQUENCE_RELATIVE, DRM_EVENT_CRTC_SEQUENCE, DRM_EVENT_FLIP_COMPLETE,
-    DRM_EVENT_VBLANK_BYTES, DRM_IOCTL_CRTC_GET_SEQUENCE, DRM_IOCTL_CRTC_QUEUE_SEQUENCE,
-    DRM_IOCTL_GEM_CLOSE, DRM_IOCTL_MODE_ADDFB2, DRM_IOCTL_MODE_GETCRTC, DRM_IOCTL_MODE_GETFB,
-    DRM_IOCTL_MODE_GETRESOURCES, DRM_IOCTL_MODE_PAGE_FLIP, DRM_IOCTL_MODE_RMFB,
-    DRM_MODE_FB_MODIFIERS, DRM_MODE_PAGE_FLIP_EVENT, DrmCrtcGetSequence, DrmCrtcQueueSequence,
-    DrmGemClose, DrmModeCardRes, DrmModeCrtc, DrmModeCrtcPageFlip, DrmModeFbCmd, DrmModeFbCmd2,
-    DrmModeInfo, EBUSY, ECANCELED, EINVAL, EIO, ENODEV, ENOMEM, MAP_FAILED, MAP_SHARED, O_NONBLOCK,
-    POLLIN, PROT_READ, PROT_WRITE, PollFd, STEL_IOCTL_ALLOC, STEL_IOCTL_FLUSH_HDP, STEL_IOCTL_INFO,
-    STEL_IOCTL_MEMORY, STEL_IOCTL_QUEUE_CREATE, STEL_IOCTL_QUEUE_DESTROY, STEL_IOCTL_SUBMIT,
-    STEL_IOCTL_SYNC_FILE, STEL_IOCTL_WAIT, SYNC_IOC_FILE_INFO, SyncFileInfo, Timespec,
-    clock_gettime, close, ioctl_raw, ioctl_retry, mmap, mprotect, munmap, poll, read,
+    DRM_EVENT_VBLANK_BYTES, DRM_IOCTL_MODE_GETCRTC, DRM_IOCTL_MODE_GETRESOURCES,
+    DRM_IOCTL_MODE_RMFB, DRM_MODE_FB_MODIFIERS, DRM_MODE_PAGE_FLIP_EVENT, DrmCrtcGetSequence,
+    DrmCrtcQueueSequence, DrmGemClose, DrmModeCardRes, DrmModeCrtc, DrmModeCrtcPageFlip,
+    DrmModeFbCmd, DrmModeFbCmd2, DrmModeInfo, EBUSY, ECANCELED, EINVAL, EIO, ENODEV, ENOMEM, Ioctl,
+    MAP_FAILED, MAP_SHARED, O_NONBLOCK, POLLIN, PROT_READ, PROT_WRITE, PollFd, SYNC_IOC_FILE_INFO,
+    SyncFileInfo, Timespec, clock_gettime, close, ioctl_call, ioctl_call_retry, ioctl_info_query,
+    ioctl_raw, ioctl_retry, mmap, mprotect, munmap, poll, read, zeroed_info,
 };
 use stel_drm::{DrmCard, find_stel_node, probe_version};
 
@@ -486,223 +483,97 @@ fn expect_err<T>(res: Result<(), i32>, want: i32, label: &str, rec: &T) -> Resul
     }
 }
 
+fn expect_ioctl_err<T: Ioctl + std::fmt::Debug>(
+    fd: RawFd,
+    want: i32,
+    label: &str,
+    fill: impl FnOnce(&mut T),
+) -> Result<(), String> {
+    let mut r = T::zeroed();
+    fill(&mut r);
+    expect_err(ioctl_call(fd, &mut r), want, label, &r)
+}
+
+fn expect_info_err(
+    fd: RawFd,
+    want: i32,
+    label: &str,
+    fill: impl FnOnce(&mut Info),
+) -> Result<(), String> {
+    let mut r = zeroed_info();
+    fill(&mut r);
+    expect_err(ioctl_info_query(fd, &mut r), want, label, &r)
+}
+
 fn stage_hostile() -> Result<(), String> {
     let node = find_stel_node().ok_or("no stel drm node under /dev/dri")?;
     let mut card = DrmCard::open_path(&node).map_err(|e| format!("open: {e}"))?;
     let fd = card.raw_fd();
 
     // 1. Unfilled padding / output fields MUST be rejected with EINVAL on every ioctl.
-    {
-        let mut r: Info = unsafe { zeroed() };
-        r.pad = 1;
-        expect_err(
-            unsafe { ioctl_raw(fd, STEL_IOCTL_INFO, &mut r) },
-            EINVAL,
-            "info pad",
-            &r,
-        )?;
-        let mut r: Info = unsafe { zeroed() };
-        r.free_vram = 1;
-        expect_err(
-            unsafe { ioctl_raw(fd, STEL_IOCTL_INFO, &mut r) },
-            EINVAL,
-            "info free_vram",
-            &r,
-        )?;
-        let mut r: Info = unsafe { zeroed() };
-        r.err.kind = 1;
-        expect_err(
-            unsafe { ioctl_raw(fd, STEL_IOCTL_INFO, &mut r) },
-            EINVAL,
-            "info err",
-            &r,
-        )?;
+    expect_info_err(fd, EINVAL, "info pad", |r| r.pad = 1)?;
+    expect_info_err(fd, EINVAL, "info free_vram", |r| r.free_vram = 1)?;
+    expect_info_err(fd, EINVAL, "info err", |r| r.err.kind = 1)?;
 
-        let mut r: Alloc = unsafe { zeroed() };
+    expect_ioctl_err::<Alloc>(fd, EINVAL, "alloc pad", |r| {
         r.bytes = BLOCK_SIZE;
         r.pad = 1;
-        expect_err(
-            unsafe { ioctl_raw(fd, STEL_IOCTL_ALLOC, &mut r) },
-            EINVAL,
-            "alloc pad",
-            &r,
-        )?;
-        let mut r: Alloc = unsafe { zeroed() };
+    })?;
+    expect_ioctl_err::<Alloc>(fd, EINVAL, "alloc out.va", |r| {
         r.bytes = BLOCK_SIZE;
         r.out.va = 1;
-        expect_err(
-            unsafe { ioctl_raw(fd, STEL_IOCTL_ALLOC, &mut r) },
-            EINVAL,
-            "alloc out.va",
-            &r,
-        )?;
-        let mut r: Alloc = unsafe { zeroed() };
-        r.bytes = 0;
-        expect_err(
-            unsafe { ioctl_raw(fd, STEL_IOCTL_ALLOC, &mut r) },
-            EINVAL,
-            "alloc bytes=0",
-            &r,
-        )?;
-        let mut r: Alloc = unsafe { zeroed() };
+    })?;
+    expect_ioctl_err::<Alloc>(fd, EINVAL, "alloc bytes=0", |r| r.bytes = 0)?;
+    expect_ioctl_err::<Alloc>(fd, EINVAL, "alloc bad flags", |r| {
         r.bytes = BLOCK_SIZE;
         // The lowest bit no flag names.
         r.flags = 4;
-        expect_err(
-            unsafe { ioctl_raw(fd, STEL_IOCTL_ALLOC, &mut r) },
-            EINVAL,
-            "alloc bad flags",
-            &r,
-        )?;
-        let mut r: Alloc = unsafe { zeroed() };
-        r.bytes = u64::MAX;
-        expect_err(
-            unsafe { ioctl_raw(fd, STEL_IOCTL_ALLOC, &mut r) },
-            ENOMEM,
-            "alloc u64::MAX",
-            &r,
-        )?;
-        let mut r: Alloc = unsafe { zeroed() };
+    })?;
+    expect_ioctl_err::<Alloc>(fd, ENOMEM, "alloc u64::MAX", |r| r.bytes = u64::MAX)?;
+    expect_ioctl_err::<Alloc>(fd, ENOMEM, "alloc 64 GiB", |r| {
         r.bytes = 64 * 1024 * 1024 * 1024;
-        expect_err(
-            unsafe { ioctl_raw(fd, STEL_IOCTL_ALLOC, &mut r) },
-            ENOMEM,
-            "alloc 64 GiB",
-            &r,
-        )?;
+    })?;
 
-        let mut r: WireMemory = unsafe { zeroed() };
+    expect_ioctl_err::<WireMemory>(fd, EINVAL, "memory va", |r| {
         r.at.handle = 1;
         r.at.va = 1;
-        expect_err(
-            unsafe { ioctl_raw(fd, STEL_IOCTL_MEMORY, &mut r) },
-            EINVAL,
-            "memory va",
-            &r,
-        )?;
-        let mut r: WireMemory = unsafe { zeroed() };
-        r.at.handle = 99999;
-        expect_err(
-            unsafe { ioctl_raw(fd, STEL_IOCTL_MEMORY, &mut r) },
-            EINVAL,
-            "memory bogus handle",
-            &r,
-        )?;
+    })?;
+    expect_ioctl_err::<WireMemory>(fd, EINVAL, "memory bogus handle", |r| r.at.handle = 99999)?;
 
-        let mut r: QueueCreate = unsafe { zeroed() };
-        r.id = 1;
-        expect_err(
-            unsafe { ioctl_raw(fd, STEL_IOCTL_QUEUE_CREATE, &mut r) },
-            EINVAL,
-            "qcreate id",
-            &r,
-        )?;
-        let mut r: QueueCreate = unsafe { zeroed() };
-        r.fence_offset = 1;
-        expect_err(
-            unsafe { ioctl_raw(fd, STEL_IOCTL_QUEUE_CREATE, &mut r) },
-            EINVAL,
-            "qcreate off",
-            &r,
-        )?;
-        let mut r: QueueCreate = unsafe { zeroed() };
-        r.engine = 2;
-        expect_err(
-            unsafe { ioctl_raw(fd, STEL_IOCTL_QUEUE_CREATE, &mut r) },
-            EINVAL,
-            "qcreate engine",
-            &r,
-        )?;
+    expect_ioctl_err::<QueueCreate>(fd, EINVAL, "qcreate id", |r| r.id = 1)?;
+    expect_ioctl_err::<QueueCreate>(fd, EINVAL, "qcreate off", |r| r.fence_offset = 1)?;
+    expect_ioctl_err::<QueueCreate>(fd, EINVAL, "qcreate engine", |r| r.engine = 2)?;
 
-        let mut r: QueueDestroy = unsafe { zeroed() };
-        r.pad = 1;
-        expect_err(
-            unsafe { ioctl_raw(fd, STEL_IOCTL_QUEUE_DESTROY, &mut r) },
-            EINVAL,
-            "qdestroy pad",
-            &r,
-        )?;
-        let mut r: QueueDestroy = unsafe { zeroed() };
-        r.id = 99;
-        expect_err(
-            unsafe { ioctl_raw(fd, STEL_IOCTL_QUEUE_DESTROY, &mut r) },
-            EINVAL,
-            "qdestroy bogus",
-            &r,
-        )?;
+    expect_ioctl_err::<QueueDestroy>(fd, EINVAL, "qdestroy pad", |r| r.pad = 1)?;
+    expect_ioctl_err::<QueueDestroy>(fd, EINVAL, "qdestroy bogus", |r| r.id = 99)?;
 
-        let mut r: Submit = unsafe { zeroed() };
-        r.seq = 1;
-        expect_err(
-            unsafe { ioctl_raw(fd, STEL_IOCTL_SUBMIT, &mut r) },
-            EINVAL,
-            "submit seq",
-            &r,
-        )?;
-        let mut r: Submit = unsafe { zeroed() };
+    expect_ioctl_err::<Submit>(fd, EINVAL, "submit seq", |r| r.seq = 1)?;
+    expect_ioctl_err::<Submit>(fd, EINVAL, "submit count>MAX_IBS", |r| {
         r.count = MAX_IBS as u32 + 1;
-        expect_err(
-            unsafe { ioctl_raw(fd, STEL_IOCTL_SUBMIT, &mut r) },
-            EINVAL,
-            "submit count>MAX_IBS",
-            &r,
-        )?;
-        let mut r: Submit = unsafe { zeroed() };
+    })?;
+    expect_ioctl_err::<Submit>(fd, EINVAL, "submit null ibs", |r| {
         r.count = 1;
         r.ibs = 0;
-        expect_err(
-            unsafe { ioctl_raw(fd, STEL_IOCTL_SUBMIT, &mut r) },
-            EINVAL,
-            "submit null ibs",
-            &r,
-        )?;
-        let mut bad_ib = WireIb {
-            va: 0,
-            dwords: 4,
-            pad: 1,
-        };
-        let mut r: Submit = unsafe { zeroed() };
+    })?;
+    let mut bad_ib = WireIb {
+        va: 0,
+        dwords: 4,
+        pad: 1,
+    };
+    expect_ioctl_err::<Submit>(fd, EINVAL, "submit ib.pad", |r| {
         r.count = 1;
         r.ibs = (&raw mut bad_ib) as u64;
-        expect_err(
-            unsafe { ioctl_raw(fd, STEL_IOCTL_SUBMIT, &mut r) },
-            EINVAL,
-            "submit ib.pad",
-            &r,
-        )?;
+    })?;
 
-        let mut r: Wait = unsafe { zeroed() };
-        r.reached = 1;
-        expect_err(
-            unsafe { ioctl_raw(fd, STEL_IOCTL_WAIT, &mut r) },
-            EINVAL,
-            "wait reached",
-            &r,
-        )?;
-        let mut r: Wait = unsafe { zeroed() };
-        r.id = 99;
-        expect_err(
-            unsafe { ioctl_raw(fd, STEL_IOCTL_WAIT, &mut r) },
-            EINVAL,
-            "wait bogus id",
-            &r,
-        )?;
+    expect_ioctl_err::<Wait>(fd, EINVAL, "wait reached", |r| r.reached = 1)?;
+    expect_ioctl_err::<Wait>(fd, EINVAL, "wait bogus id", |r| r.id = 99)?;
 
-        let mut r: FlushHdp = unsafe { zeroed() };
-        r.err.what[0] = b'x';
-        expect_err(
-            unsafe { ioctl_raw(fd, STEL_IOCTL_FLUSH_HDP, &mut r) },
-            EINVAL,
-            "flush err",
-            &r,
-        )?;
-    }
+    expect_ioctl_err::<FlushHdp>(fd, EINVAL, "flush err", |r| r.err.what[0] = b'x')?;
     println!("hostile: unfilled/invalid ioctl rejection ok");
 
     {
-        let mut qc: QueueCreate = unsafe { zeroed() };
-        unsafe { ioctl_raw(fd, STEL_IOCTL_QUEUE_CREATE, &mut qc) }
-            .map_err(|e| format!("qcreate raw: {e}"))?;
+        let mut qc = QueueCreate::zeroed();
+        ioctl_call(fd, &mut qc).map_err(|e| format!("qcreate raw: {e}"))?;
         let off = qc.fence_offset as i64;
 
         let p = unsafe {
@@ -751,18 +622,10 @@ fn stage_hostile() -> Result<(), String> {
         check(mp != 0, "mprotect RW on fence page unexpectedly succeeded")?;
         unsafe { munmap(p, PAGE_SIZE as usize) };
 
-        let mut qd: QueueDestroy = unsafe { zeroed() };
+        let mut qd = QueueDestroy::zeroed();
         qd.id = qc.id;
-        unsafe { ioctl_raw(fd, STEL_IOCTL_QUEUE_DESTROY, &mut qd) }
-            .map_err(|e| format!("qdestroy 1: {e}"))?;
-        let mut qd2: QueueDestroy = unsafe { zeroed() };
-        qd2.id = qc.id;
-        expect_err(
-            unsafe { ioctl_raw(fd, STEL_IOCTL_QUEUE_DESTROY, &mut qd2) },
-            EINVAL,
-            "double qdestroy",
-            &qd2,
-        )?;
+        ioctl_call(fd, &mut qd).map_err(|e| format!("qdestroy 1: {e}"))?;
+        expect_ioctl_err::<QueueDestroy>(fd, EINVAL, "double qdestroy", |r| r.id = qc.id)?;
 
         let p = unsafe {
             mmap(
@@ -779,10 +642,9 @@ fn stage_hostile() -> Result<(), String> {
             "mmap of revoked fence page unexpectedly succeeded",
         )?;
 
-        let mut al: Alloc = unsafe { zeroed() };
+        let mut al = Alloc::zeroed();
         al.bytes = BLOCK_SIZE;
-        unsafe { ioctl_raw(fd, STEL_IOCTL_ALLOC, &mut al) }
-            .map_err(|e| format!("alloc raw: {e}"))?;
+        ioctl_call(fd, &mut al).map_err(|e| format!("alloc raw: {e}"))?;
         let p = unsafe {
             mmap(
                 null_mut(),
@@ -827,8 +689,7 @@ fn stage_hostile() -> Result<(), String> {
             handle: al.out.handle,
             pad: 0,
         };
-        unsafe { ioctl_raw(fd, DRM_IOCTL_GEM_CLOSE, &mut gc) }
-            .map_err(|e| format!("gem close: {e}"))?;
+        ioctl_call(fd, &mut gc).map_err(|e| format!("gem close: {e}"))?;
     }
     println!("hostile: mmap hardening (fence RO/mprotect/revoke, BO size, dma-buf) ok");
 
@@ -840,13 +701,7 @@ fn stage_hostile() -> Result<(), String> {
                     .map_err(|e| format!("q {i}: {e}"))?,
             );
         }
-        let mut extra: QueueCreate = unsafe { zeroed() };
-        expect_err(
-            unsafe { ioctl_raw(fd, STEL_IOCTL_QUEUE_CREATE, &mut extra) },
-            EBUSY,
-            "9th queue",
-            &extra,
-        )?;
+        expect_ioctl_err::<QueueCreate>(fd, EBUSY, "9th queue", |_| {})?;
         for q in qs {
             card.destroy_queue(q)
                 .map_err(|e| format!("destroy q: {e}"))?;
@@ -868,15 +723,10 @@ fn stage_hostile() -> Result<(), String> {
         // A number not yet submitted is refused, as for a sync file: no
         // submission would ever reach it.
         for ahead in [seq + 1, u64::MAX] {
-            let mut w: Wait = unsafe { zeroed() };
-            w.id = q.id;
-            w.value = ahead;
-            expect_err(
-                unsafe { ioctl_raw(fd, STEL_IOCTL_WAIT, &mut w) },
-                EINVAL,
-                "wait for a number not submitted",
-                &w,
-            )?;
+            expect_ioctl_err::<Wait>(fd, EINVAL, "wait for a number not submitted", |w| {
+                w.id = q.id;
+                w.value = ahead;
+            })?;
         }
         check(
             card.wait_ioctl(&q, seq, u64::MAX)
@@ -893,35 +743,21 @@ fn stage_hostile() -> Result<(), String> {
     // filled output. One pending ends with ECANCELED once its queue is
     // destroyed, or its open closes.
     {
-        let mut r: SyncFile = unsafe { zeroed() };
-        r.fd = 1;
-        expect_err(
-            unsafe { ioctl_raw(fd, STEL_IOCTL_SYNC_FILE, &mut r) },
-            EINVAL,
-            "sync file fd",
-            &r,
-        )?;
-        let mut r: SyncFile = unsafe { zeroed() };
-        r.id = 99;
-        expect_err(
-            unsafe { ioctl_raw(fd, STEL_IOCTL_SYNC_FILE, &mut r) },
-            EINVAL,
-            "sync file bogus id",
-            &r,
-        )?;
+        expect_ioctl_err::<SyncFile>(fd, EINVAL, "sync file fd", |r| r.fd = 1)?;
+        expect_ioctl_err::<SyncFile>(fd, EINVAL, "sync file bogus id", |r| r.id = 99)?;
         let q = card
             .create_queue(Engine::Graphics)
             .map_err(|e| format!("q for sync: {e}"))?;
         let seq = card.submit(&q, &[]).map_err(|e| format!("sync sub: {e}"))?;
         for ahead in [seq + 1, u64::MAX] {
-            let mut r: SyncFile = unsafe { zeroed() };
-            r.id = q.id;
-            r.seq = ahead;
-            expect_err(
-                unsafe { ioctl_raw(fd, STEL_IOCTL_SYNC_FILE, &mut r) },
+            expect_ioctl_err::<SyncFile>(
+                fd,
                 EINVAL,
                 "sync file for a number not submitted",
-                &r,
+                |r| {
+                    r.id = q.id;
+                    r.seq = ahead;
+                },
             )?;
         }
         card.destroy_queue(q)
@@ -1009,11 +845,11 @@ fn stage_unplug(pci: &str) -> Result<(), String> {
     let qid = q.id;
     let t0 = Instant::now();
     let waiter = thread::spawn(move || {
-        let mut w: Wait = unsafe { zeroed() };
+        let mut w = Wait::zeroed();
         w.id = qid;
         w.value = held;
         w.timeout_ns = 10_000_000_000;
-        let r = unsafe { ioctl_raw(fd, STEL_IOCTL_WAIT, &mut w) };
+        let r = ioctl_call(fd, &mut w);
         (r, t0.elapsed())
     });
 
@@ -1034,8 +870,8 @@ fn stage_unplug(pci: &str) -> Result<(), String> {
     let df = settles(&f, -ENODEV, Duration::from_secs(2), "unplugged")?;
     println!("unplug: held sync file ended ENODEV in {df:?}");
 
-    let mut f: FlushHdp = unsafe { zeroed() };
-    let r = unsafe { ioctl_raw(fd, STEL_IOCTL_FLUSH_HDP, &mut f) };
+    let mut f = FlushHdp::zeroed();
+    let r = ioctl_call(fd, &mut f);
     check(
         r == Err(ENODEV),
         &format!("post-unplug ioctl got {r:?}, want ENODEV"),
@@ -1234,13 +1070,11 @@ fn stage_hang() -> Result<(), String> {
     let (fd, qid) = (a.raw_fd(), q.id);
     let t1 = Instant::now();
     let waiter = thread::spawn(move || {
-        // SAFETY: an all-zero `Wait` is a valid record to fill.
-        let mut w: Wait = unsafe { zeroed() };
+        let mut w = Wait::zeroed();
         w.id = qid;
         w.value = held;
         w.timeout_ns = 10_000_000_000;
-        // SAFETY: `w` matches `STEL_IOCTL_WAIT`, and `fd` stays open until joined.
-        let r = unsafe { ioctl_raw(fd, STEL_IOCTL_WAIT, &mut w) };
+        let r = ioctl_call(fd, &mut w);
         (r, t1.elapsed())
     });
     let (st, dt) = file_settle(&f, Duration::from_secs(5))?;
@@ -1652,9 +1486,7 @@ impl Lit {
             user_data: n,
             ..Default::default()
         };
-        // SAFETY: `req` matches `DRM_IOCTL_MODE_PAGE_FLIP`.
-        unsafe { ioctl_retry(self.fd, DRM_IOCTL_MODE_PAGE_FLIP, &mut req) }
-            .map_err(|e| format!("flip {n} to fb {fb}: {e}"))?;
+        ioctl_call_retry(self.fd, &mut req).map_err(|e| format!("flip {n} to fb {fb}: {e}"))?;
         self.event(DRM_EVENT_FLIP_COMPLETE, n)
     }
 
@@ -1665,9 +1497,7 @@ impl Lit {
             sequence: after,
             user_data: after,
         };
-        // SAFETY: `req` matches `DRM_IOCTL_CRTC_QUEUE_SEQUENCE`.
-        unsafe { ioctl_retry(self.fd, DRM_IOCTL_CRTC_QUEUE_SEQUENCE, &mut req) }
-            .map_err(|e| format!("queue sequence: {e}"))?;
+        ioctl_call_retry(self.fd, &mut req).map_err(|e| format!("queue sequence: {e}"))?;
         self.event(DRM_EVENT_CRTC_SEQUENCE, after)
     }
 
@@ -1676,9 +1506,7 @@ impl Lit {
             crtc_id: self.crtc,
             ..Default::default()
         };
-        // SAFETY: `req` matches `DRM_IOCTL_CRTC_GET_SEQUENCE`.
-        unsafe { ioctl_retry(self.fd, DRM_IOCTL_CRTC_GET_SEQUENCE, &mut req) }
-            .map_err(|e| format!("get sequence: {e}"))?;
+        ioctl_call_retry(self.fd, &mut req).map_err(|e| format!("get sequence: {e}"))?;
         Ok((req.sequence, req.sequence_ns))
     }
 
@@ -1778,8 +1606,7 @@ fn stage_flip(hold: Duration) -> Result<(), String> {
         fb_id: c.fb_id,
         ..Default::default()
     };
-    // SAFETY: `f` matches `DRM_IOCTL_MODE_GETFB`.
-    unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_GETFB, &mut f) }.map_err(|e| format!("getfb: {e}"))?;
+    ioctl_call_retry(fd, &mut f).map_err(|e| format!("getfb: {e}"))?;
     let m = c.mode;
     let line_ns = f64::from(m.htotal) * 1e6 / f64::from(m.clock);
     let mut lit = Lit {
@@ -1822,9 +1649,7 @@ fn stage_flip(hold: Duration) -> Result<(), String> {
             pitches: [f.pitch, 0, 0, 0],
             ..Default::default()
         };
-        // SAFETY: `add` matches `DRM_IOCTL_MODE_ADDFB2`.
-        unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_ADDFB2, &mut add) }
-            .map_err(|e| format!("addfb2: {e}"))?;
+        ioctl_call_retry(fd, &mut add).map_err(|e| format!("addfb2: {e}"))?;
         surfaces.push((add.fb_id, mem));
     }
     let fbs = [surfaces[0].0, surfaces[1].0];

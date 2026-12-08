@@ -308,3 +308,68 @@ pub unsafe fn ioctl_retry<T>(fd: RawFd, req: c_ulong, arg: &mut T) -> Result<(),
         }
     }
 }
+
+/// # Safety
+/// `REQ` encodes the kernel ioctl whose argument layout is `Self`, all-zero is
+/// a valid representation of `Self`, and the ioctl writes only into `Self`
+/// (no userspace output pointer fields).
+pub unsafe trait Ioctl: Sized {
+    const REQ: c_ulong;
+
+    fn zeroed() -> Self {
+        // SAFETY: per the trait contract above.
+        unsafe { std::mem::zeroed() }
+    }
+}
+
+macro_rules! impl_ioctl {
+    ($($ty:ty => $req:ident),+ $(,)?) => {
+        $(
+            // SAFETY: `$ty` matches `$req`, accepts all-zero, and has no
+            // kernel-written userspace pointer fields.
+            unsafe impl Ioctl for $ty {
+                const REQ: c_ulong = $req;
+            }
+        )+
+    };
+}
+
+impl_ioctl!(
+    Alloc => STEL_IOCTL_ALLOC,
+    WireMemory => STEL_IOCTL_MEMORY,
+    QueueCreate => STEL_IOCTL_QUEUE_CREATE,
+    QueueDestroy => STEL_IOCTL_QUEUE_DESTROY,
+    Submit => STEL_IOCTL_SUBMIT,
+    Wait => STEL_IOCTL_WAIT,
+    FlushHdp => STEL_IOCTL_FLUSH_HDP,
+    SyncFile => STEL_IOCTL_SYNC_FILE,
+    DrmGemClose => DRM_IOCTL_GEM_CLOSE,
+    DrmCrtcGetSequence => DRM_IOCTL_CRTC_GET_SEQUENCE,
+    DrmCrtcQueueSequence => DRM_IOCTL_CRTC_QUEUE_SEQUENCE,
+    DrmModeFbCmd => DRM_IOCTL_MODE_GETFB,
+    DrmModeFbCmd2 => DRM_IOCTL_MODE_ADDFB2,
+    DrmModeCrtcPageFlip => DRM_IOCTL_MODE_PAGE_FLIP,
+);
+
+pub fn ioctl_call<T: Ioctl>(fd: RawFd, arg: &mut T) -> Result<(), i32> {
+    // SAFETY: `T::REQ` matches `T` and has no output pointers, per `Ioctl`.
+    unsafe { ioctl_raw(fd, T::REQ, arg) }
+}
+
+pub fn ioctl_call_retry<T: Ioctl>(fd: RawFd, arg: &mut T) -> Result<(), i32> {
+    // SAFETY: `T::REQ` matches `T` and has no output pointers, per `Ioctl`.
+    unsafe { ioctl_retry(fd, T::REQ, arg) }
+}
+
+pub fn zeroed_info() -> Info {
+    // SAFETY: `Info` is a `#[repr(C)]` record of integers where all-zero is valid.
+    unsafe { std::mem::zeroed() }
+}
+
+pub fn ioctl_info_query(fd: RawFd, info: &mut Info) -> Result<(), i32> {
+    if info.props != 0 || info.props_bytes != 0 {
+        return Err(EINVAL);
+    }
+    // SAFETY: `props == 0`, so the kernel writes only into `info`, matching `STEL_IOCTL_INFO`.
+    unsafe { ioctl_retry(fd, STEL_IOCTL_INFO, info) }
+}
