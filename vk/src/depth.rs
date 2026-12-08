@@ -134,14 +134,18 @@ pub(crate) fn depth_regs(ds: &DepthStencil, t: Option<&DepthTarget>) -> Option<[
         stencil_op(b.depth_fail)?,
     );
     let pair = |lo, hi, front: u32, back: u32| field_set(field_set(0, lo, front), hi, back);
+    // gfx12 hardware bug (radv's has_db_force_stencil_valid_bug).
+    let force_valid = t.is_some_and(|t| t.samples > 1)
+        && stencil
+        && (f.pass != f.depth_fail || b.pass != b.depth_fail);
+    let mut render_override = field_set(0, r::DB_RENDER_OVERRIDE_FORCE_STENCIL_READ, 1);
+    render_override = field_set(
+        render_override,
+        r::DB_RENDER_OVERRIDE_FORCE_STENCIL_VALID,
+        force_valid as u32,
+    );
     Some([
-        (
-            r::DB_RENDER_OVERRIDE,
-            // radv always forces the stencil read on gfx12. It also forces
-            // stencil valid for multisampled depth on a hardware bug, which
-            // needs multisampled depth images first.
-            field_set(0, r::DB_RENDER_OVERRIDE_FORCE_STENCIL_READ, 1),
-        ),
+        (r::DB_RENDER_OVERRIDE, render_override),
         (r::DB_DEPTH_CONTROL, c),
         (r::DB_STENCIL_CONTROL, s),
         (
@@ -236,5 +240,44 @@ mod tests {
             e::FRAG_ALWAYS,
         ];
         assert_eq!(vk.map(|c| c as u32), hw);
+    }
+
+    #[test]
+    fn msaa_stencil_with_differing_zpass_zfail_forces_stencil_valid() {
+        use crate::vk_defs::VK_STENCIL_OP_INCREMENT_AND_WRAP;
+        let target = |samples| DepthTarget {
+            format: e::Z_32_FLOAT,
+            stencil: true,
+            width: 64,
+            height: 64,
+            samples,
+            levels: 1,
+            level: 0,
+            first_layer: 0,
+            last_layer: 0,
+            va: 0,
+            stencil_va: 0,
+            depth_read_only: false,
+            stencil_read_only: false,
+        };
+        let mut ds = DepthStencil {
+            stencil_test: true,
+            front: StencilFace {
+                pass: VK_STENCIL_OP_INCREMENT_AND_WRAP,
+                depth_fail: VK_STENCIL_OP_KEEP,
+                ..StencilFace::default()
+            },
+            ..DepthStencil::default()
+        };
+        let ov = |ds: &DepthStencil, samples| depth_regs(ds, Some(&target(samples))).unwrap()[0].1;
+        assert_eq!(ov(&ds, 1), 0x0000_1000);
+        assert_eq!(ov(&ds, 4), 0x4000_1000);
+        assert_eq!(ov(&ds, 8), 0x4000_1000);
+        ds.front.depth_fail = VK_STENCIL_OP_INCREMENT_AND_WRAP;
+        assert_eq!(ov(&ds, 8), 0x0000_1000);
+        ds.back.pass = VK_STENCIL_OP_INCREMENT_AND_WRAP;
+        assert_eq!(ov(&ds, 8), 0x4000_1000);
+        ds.stencil_test = false;
+        assert_eq!(ov(&ds, 8), 0x0000_1000);
     }
 }

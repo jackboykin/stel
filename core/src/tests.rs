@@ -1761,6 +1761,10 @@ fn depth_target_registers_match_mesas_gfx12_rules() {
             0
         ]
     );
+    let override2 = |samples| depth_target(&DepthTarget { samples, ..t })[2].1;
+    assert_eq!(override2(2), 0x0800_0000);
+    assert_eq!(override2(4), 0x0800_0100);
+    assert_eq!(override2(8), 0x0800_0100);
 }
 
 /// Three draws whose arguments lie 20 bytes apart, as radv's

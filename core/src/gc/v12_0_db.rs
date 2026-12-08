@@ -45,9 +45,12 @@ pub fn depth_target(t: &DepthTarget) -> [(Reg, u32); 15] {
         r::DB_DEPTH_VIEW1_STENCIL_READ_ONLY,
         t.stencil_read_only as u32,
     );
-    // radv: centroids computed the gfx10.3 way. It also decompresses z on a
-    // flush for four or more samples, which no depth image has yet.
-    let override2 = field_set(0, r::DB_RENDER_OVERRIDE2_CENTROID_COMPUTATION_MODE, 1);
+    let mut override2 = field_set(0, r::DB_RENDER_OVERRIDE2_CENTROID_COMPUTATION_MODE, 1);
+    override2 = field_set(
+        override2,
+        r::DB_RENDER_OVERRIDE2_DECOMPRESS_Z_ON_FLUSH,
+        (t.samples >= 4) as u32,
+    );
     let mut size = field_set(0, r::DB_DEPTH_SIZE_XY_X_MAX, t.width - 1);
     size = field_set(size, r::DB_DEPTH_SIZE_XY_Y_MAX, t.height - 1);
     let mut z = field_set(0, r::DB_Z_INFO_FORMAT, t.format);

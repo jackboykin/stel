@@ -463,6 +463,7 @@ pub const DB_STENCIL_WRITE_MASK_WRITEMASK: Field = Field::extracted(0, 0x000000f
 pub const VGT_DRAW_INITIATOR_USE_OPAQUE: Field = Field::extracted(6, 0x00000040);
 pub const DB_STENCIL_WRITE_MASK_WRITEMASK_BF: Field = Field::extracted(8, 0x0000ff00);
 pub const DB_RENDER_OVERRIDE_FORCE_STENCIL_READ: Field = Field::extracted(12, 0x00001000);
+pub const DB_RENDER_OVERRIDE_FORCE_STENCIL_VALID: Field = Field::extracted(30, 0x40000000);
 pub const DB_RENDER_OVERRIDE2_CENTROID_COMPUTATION_MODE: Field = Field::extracted(27, 0x18000000);
 pub const DB_RENDER_OVERRIDE2_DECOMPRESS_Z_ON_FLUSH: Field = Field::extracted(8, 0x00000100);
 pub const PA_SU_POLY_OFFSET_DB_FMT_CNTL_POLY_OFFSET_NEG_NUM_DB_BITS: Field = Field::extracted(0, 0x000000ff);
