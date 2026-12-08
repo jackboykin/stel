@@ -421,6 +421,8 @@
           "type": "u64",
           "names": [
             "AMDGPU_PTE_VALID",
+            "AMDGPU_PTE_SYSTEM",
+            "AMDGPU_PTE_SNOOPED",
             "AMDGPU_PTE_EXECUTABLE",
             "AMDGPU_PTE_READABLE",
             "AMDGPU_PTE_WRITEABLE",

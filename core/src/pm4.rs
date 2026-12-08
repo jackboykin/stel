@@ -18,7 +18,7 @@ use super::gc::v12_0_regs::{
     VGT_DRAW_INITIATOR_USE_OPAQUE,
 };
 use super::gmc::v12_0::GmcConfig;
-use super::mem::{BlockAllocator, PAGE_SIZE, Page, PageCarver, VramAt, VramBlock};
+use super::mem::{BLOCK_SIZE, BlockAllocator, PAGE_SIZE, Page, PageCarver, VramAt, VramBlock};
 use super::mes::v12_0::{AddGfxQueueParams, MesContext};
 use super::nbif::v6_3_1::Hdp;
 use super::nbif::v6_3_1_regs::{
@@ -53,7 +53,7 @@ use super::pm4_gcr_defs::{
     GCR_CNTL_GL2_INV, GCR_CNTL_GL2_WB, GCR_CNTL_GLI_INV, GCR_CNTL_GLK_INV, GCR_CNTL_GLV_INV,
     GLI_ALL,
 };
-use super::vm::{AddressSpace, MemType, PagePerms, make_pte};
+use super::vm::{AddressSpace, Frame, MemType, PagePerms};
 
 /// Layout inside the queue's single 2 MiB VRAM block (driver-chosen, 4 KiB page aligned).
 pub const GFX_RING_BYTES: u64 = 64 * 1024;
@@ -795,9 +795,14 @@ impl GfxQueue {
 
         // Uncached (MTYPE_UC) 4 KiB PTEs so CPU-polled rptr/fence and GPU-polled
         // wptr stay coherent while ring and wptr stay read-only to the GPU.
-        write_queue_ptb(ctx, ptb, mem_block);
+        let pages = (0..BLOCK_SIZE / PAGE_SIZE).map(|page| {
+            let at = page * PAGE_SIZE;
+            (QUEUE_REGIONS.iter())
+                .find(|&&(off, len, _)| (off..off + len).contains(&at))
+                .map(|&(_, _, perms)| (Frame::Vram(mem_block.offset() + at), perms))
+        });
         space
-            .map_ptb(ctx.p, base_va, ptb)
+            .map_table(ctx.p, base_va, ptb, MemType::Uc, pages)
             .inspect_err(|e| ctx.mes.end(*e))?;
         register_queue(ctx, space, &q)?;
         space.note_queue_added();
@@ -862,20 +867,6 @@ impl GfxQueue {
             ctx.carver.free_page(ctx.vram, page);
         }
         self.mem_block
-    }
-}
-
-fn write_queue_ptb<P: Platform>(ctx: &QueueCtx<'_, P>, ptb: Page, mem_block: VramBlock) {
-    ctx.p.vram_zero(ptb.at(0), PAGE_SIZE as usize);
-    for &(off, len, perms) in QUEUE_REGIONS {
-        let first = off / PAGE_SIZE;
-        let pages = len / PAGE_SIZE;
-        for i in 0..pages {
-            let page = first + i;
-            let phys = ctx.gmc.vram_to_phys(mem_block.offset() + page * PAGE_SIZE);
-            ctx.p
-                .vram_write64(ptb.at(page * 8), make_pte(phys, perms, MemType::Uc));
-        }
     }
 }
 

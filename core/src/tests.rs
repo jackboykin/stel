@@ -43,7 +43,7 @@ use super::smu::v14_0_2::DALSMC_MSG_SET_HARD_MIN_BY_FREQ;
 use super::smu::v14_0_2_defs::{PPCLK_DISPCLK, PPCLK_DPPCLK};
 use super::vcn::messages::{framed, write_memory};
 use super::vcn::messages_defs as msg;
-use super::vm::{AddressSpace, MemType, USER_VA_BASE};
+use super::vm::{AddressSpace, BusRun, MemType, PagePerms, USER_VA_BASE};
 use super::vm_defs::{
     AMDGPU_PDE_PTE_GFX12, AMDGPU_PTE_EXECUTABLE, AMDGPU_PTE_READABLE, AMDGPU_PTE_VALID,
     AMDGPU_PTE_WRITEABLE, MTYPE_NC, MTYPE_UC,
@@ -2367,4 +2367,176 @@ fn the_lit_display_is_retimed_to_a_mode_its_link_carries() {
     assert_eq!(sent[..2], floor(PPCLK_DISPCLK, 51));
     assert_eq!(sent[4..6], floor(PPCLK_DPPCLK, 51));
     assert!(dev.scan().is_some());
+}
+
+#[test]
+fn host_pages_map_scatter_and_huge_and_fault_past_end_or_on_ro() {
+    let mut dev = Device::bring_up(MockPlatform::new(false, false)).unwrap();
+    let mut space = dev.create_address_space().unwrap();
+    let mut ring = Ring::new(dev.create_gfx_queue(&mut space, 0).unwrap());
+    let ib_va = dev
+        .alloc_and_map(&mut space, 1, false, MemType::Uc)
+        .unwrap();
+    let ib_vram = u64::from(
+        space
+            .mapped_block(dev.platform(), ib_va)
+            .unwrap()
+            .unwrap()
+            .0,
+    ) * BLOCK_SIZE;
+
+    let run_ib = |dev: &mut Device<MockPlatform>, ring: &mut Ring, ib: &[u32]| {
+        for (i, &w) in ib.iter().enumerate() {
+            dev.platform()
+                .vram_write32(vram_at(ib_vram + i as u64 * 4), w);
+        }
+        dev.flush_hdp();
+        let job = IndirectBuffer {
+            va: ib_va,
+            dwords: ib.len() as u32,
+        };
+        dev.submit(ring, &[job]).unwrap();
+        dev.platform().run_gpu();
+    };
+
+    let p0 = dev.platform_mut().dma_alloc(4096, 4096).unwrap();
+    let p1 = dev.platform_mut().dma_alloc(4096, 4096).unwrap();
+    let p2 = dev.platform_mut().dma_alloc(4096, 4096).unwrap();
+    let runs = [
+        BusRun::new(p0.device_addr, 1),
+        BusRun::new(p1.device_addr, 1),
+        BusRun::new(p2.device_addr, 1),
+    ];
+    let host_va = dev
+        .map_bus(&mut space, &runs, PagePerms::Rwx, MemType::Nc)
+        .unwrap();
+    assert!(space.mapped_ptb(dev.platform(), host_va).unwrap().is_some());
+    assert_eq!(space.mapped_block(dev.platform(), host_va).unwrap(), None);
+
+    // SAFETY: p0, p1, p2 are live 4 KiB DMA buffers owned by this test.
+    unsafe {
+        p0.cpu_ptr.cast::<u32>().write(0x1122_3344);
+        p0.cpu_ptr.cast::<u32>().add(1).write(0x5566_7788);
+    }
+    let mut ib_buf = [0u32; 64];
+    let mut ib = Pm4Builder::new(&mut ib_buf);
+    ib.dma_data(ib_va + 0x1000, host_va, 8, false, true)
+        .unwrap();
+    ib.dma_data(host_va + 2 * 4096, ib_va + 0x1000, 8, false, true)
+        .unwrap();
+    ib.write_data(host_va + 4096, &[0xcafe_babe], false)
+        .unwrap();
+    run_ib(&mut dev, &mut ring, ib.dwords());
+    // SAFETY: p1 and p2 are live 4 KiB DMA buffers.
+    unsafe {
+        assert_eq!(p1.cpu_ptr.cast::<u32>().read(), 0xcafe_babe);
+        assert_eq!(p2.cpu_ptr.cast::<u32>().read(), 0x1122_3344);
+        assert_eq!(p2.cpu_ptr.cast::<u32>().add(1).read(), 0x5566_7788);
+    }
+
+    let mut ib = Pm4Builder::new(&mut ib_buf);
+    ib.write_data(host_va + 3 * 4096, &[0xdead_beef], false)
+        .unwrap();
+    run_ib(&mut dev, &mut ring, ib.dwords());
+    let mut irq = dev.irq_handler().unwrap();
+    let mut events = [IrqEvent {
+        client_id: 0,
+        src_id: 0,
+        ring_id: 0,
+        vmid: 0,
+        pasid: 0,
+        src_data: [0; 4],
+    }; 16];
+    let drained = irq.poll(&PlatformIrqIo(dev.platform()), &mut events);
+    assert!(
+        events[..drained.events]
+            .iter()
+            .any(|e| e.is_gfx_vm_fault() && e.fault_va() == host_va + 3 * 4096),
+        "partial slot tail must fault"
+    );
+
+    dev.unmap(&mut space, host_va, 1).unwrap();
+    assert_eq!(space.mapped_ptb(dev.platform(), host_va).unwrap(), None);
+    for buf in [p0, p1, p2] {
+        dev.platform_mut().dma_free(buf);
+    }
+
+    let huge = dev
+        .platform_mut()
+        .dma_alloc(BLOCK_SIZE as usize, BLOCK_SIZE as usize)
+        .unwrap();
+    let free_before = dev.free_vram_bytes();
+    let huge_va = dev
+        .map_bus(
+            &mut space,
+            &[BusRun::new(huge.device_addr, PAGES_PER_BLOCK as u32)],
+            PagePerms::Ro,
+            MemType::Nc,
+        )
+        .unwrap();
+    assert_eq!(space.mapped_ptb(dev.platform(), huge_va).unwrap(), None);
+    assert_eq!(space.mapped_block(dev.platform(), huge_va).unwrap(), None);
+    assert_eq!(dev.free_vram_bytes(), free_before);
+    // SAFETY: huge is a live 2 MiB DMA buffer.
+    unsafe { huge.cpu_ptr.cast::<u32>().write(0x7788_99aa) };
+    let mut ib = Pm4Builder::new(&mut ib_buf);
+    ib.dma_data(ib_va + 0x2000, huge_va, 4, false, true)
+        .unwrap();
+    run_ib(&mut dev, &mut ring, ib.dwords());
+    assert_eq!(
+        dev.platform().vram_read32(vram_at(ib_vram + 0x2000)),
+        0x7788_99aa
+    );
+    let mut ib = Pm4Builder::new(&mut ib_buf);
+    ib.write_data(huge_va, &[0x0bad_f00d], false).unwrap();
+    run_ib(&mut dev, &mut ring, ib.dwords());
+    // SAFETY: huge is live.
+    unsafe { assert_eq!(huge.cpu_ptr.cast::<u32>().read(), 0x7788_99aa) };
+    let drained = irq.poll(&PlatformIrqIo(dev.platform()), &mut events);
+    assert!(
+        events[..drained.events]
+            .iter()
+            .any(|e| e.is_gfx_vm_fault() && e.fault_va() == huge_va),
+        "RO huge host page must refuse GPU write"
+    );
+
+    dev.unmap(&mut space, huge_va, 1).unwrap();
+    dev.platform_mut().dma_free(huge);
+
+    let before = dev.free_vram_bytes();
+    assert_eq!(
+        dev.map_bus(&mut space, &[], PagePerms::Rwx, MemType::Nc)
+            .unwrap_err()
+            .kind,
+        ErrorKind::InvalidArgument
+    );
+    assert_eq!(
+        dev.map_bus(
+            &mut space,
+            &[BusRun::new(0x1001, 1)],
+            PagePerms::Rwx,
+            MemType::Nc
+        )
+        .unwrap_err()
+        .kind,
+        ErrorKind::InvalidArgument
+    );
+    assert_eq!(
+        dev.map_bus(
+            &mut space,
+            &[BusRun::new(0x1000, 0)],
+            PagePerms::Rwx,
+            MemType::Nc
+        )
+        .unwrap_err()
+        .kind,
+        ErrorKind::InvalidArgument
+    );
+    assert_eq!(dev.free_vram_bytes(), before);
+
+    dev.destroy_gfx_queue(ring.into_queue(), &mut space)
+        .unwrap();
+    dev.unmap_and_free(&mut space, ib_va, 1).unwrap();
+    dev.destroy_address_space(space).unwrap();
+    dev.shutdown().unwrap();
 }

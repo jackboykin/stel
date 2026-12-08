@@ -69,12 +69,13 @@ use super::super::smu::v14_0_2_defs::{
 };
 use super::super::vm_defs::{
     AMDGPU_PDE_PTE_GFX12, AMDGPU_PTE_EXECUTABLE, AMDGPU_PTE_IS_PTE, AMDGPU_PTE_READABLE,
-    AMDGPU_PTE_VALID, AMDGPU_PTE_WRITEABLE,
+    AMDGPU_PTE_SYSTEM, AMDGPU_PTE_VALID, AMDGPU_PTE_WRITEABLE,
 };
 use super::{
     BASE_DMU, BASE_GC, BASE_MP0, BASE_MP1, BASE_NBIF, BASE_SMUIO, MOCK_FB_OFFSET,
     MOCK_FW_RESERVE_BYTES, MOCK_FW_RESERVE_EXT_BYTES, MOCK_MC_BASE, MOCK_METRICS_COUNTER,
-    MOCK_ROM_OFFSET, MOCK_VRAM_BYTES, MappedUserQueue, NAVI48_VBIOS, OracleState, What, smuio,
+    MOCK_ROM_OFFSET, MOCK_VRAM_BYTES, MappedUserQueue, NAVI48_VBIOS, OracleState, Target, What,
+    smuio,
 };
 
 impl OracleState {
@@ -151,6 +152,68 @@ impl OracleState {
         let mut w = [0; 8];
         w.copy_from_slice(&self.vram[i..i + 8]);
         u64::from_le_bytes(w)
+    }
+
+    pub(super) fn read_target_bytes(&self, target: Target, out: &mut [u8]) {
+        match target {
+            Target::Vram(off) => {
+                self.staging.read(off, out.len() as u64);
+                let i = off as usize;
+                out.copy_from_slice(&self.vram[i..i + out.len()]);
+            }
+            Target::Bus(bus) => {
+                if !self.read_dma_bytes(bus, out) {
+                    if self.bad_bus_access.get().is_none() {
+                        self.bad_bus_access.set(Some((bus, false)));
+                    }
+                    out.fill(0);
+                }
+            }
+        }
+    }
+
+    pub(super) fn write_target_bytes(&mut self, target: Target, data: &[u8]) {
+        match target {
+            Target::Vram(off) => {
+                let i = off as usize;
+                self.vram[i..i + data.len()].copy_from_slice(data);
+            }
+            Target::Bus(bus) => {
+                if !self.write_dma_bytes(bus, data) && self.bad_bus_access.get().is_none() {
+                    self.bad_bus_access.set(Some((bus, true)));
+                }
+            }
+        }
+    }
+
+    pub(super) fn read_u8_target(&self, target: Target) -> u8 {
+        let mut b = [0u8; 1];
+        self.read_target_bytes(target, &mut b);
+        b[0]
+    }
+
+    pub(super) fn read_u32_target(&self, target: Target) -> u32 {
+        let mut b = [0u8; 4];
+        self.read_target_bytes(target, &mut b);
+        u32::from_le_bytes(b)
+    }
+
+    pub(super) fn read_u64_target(&self, target: Target) -> u64 {
+        let mut b = [0u8; 8];
+        self.read_target_bytes(target, &mut b);
+        u64::from_le_bytes(b)
+    }
+
+    pub(super) fn write_u8_target(&mut self, target: Target, val: u8) {
+        self.write_target_bytes(target, &[val]);
+    }
+
+    pub(super) fn write_u32_target(&mut self, target: Target, val: u32) {
+        self.write_target_bytes(target, &val.to_le_bytes());
+    }
+
+    pub(super) fn write_u64_target(&mut self, target: Target, val: u64) {
+        self.write_target_bytes(target, &val.to_le_bytes());
     }
 
     fn check_ps1_sig(&self, vram_off: u64) -> bool {
@@ -566,6 +629,8 @@ impl OracleState {
         }
         if way == 0 {
             self.written = false;
+            self.tlb.reset();
+            self.user_queues.clear();
         }
         self.regs.insert(
             reg_addr!(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_35),
@@ -748,7 +813,7 @@ impl OracleState {
                 continue;
             }
             if let Some(at) = self.translate_va(q.root_pd_vram, q.wptr_va, AMDGPU_PTE_READABLE) {
-                self.user_queues[idx].wptr_dw = self.read_u64_vram(at);
+                self.user_queues[idx].wptr_dw = self.read_u64_target(at);
             }
         }
     }
@@ -866,9 +931,12 @@ impl OracleState {
                         if let Some(root) = root_pd.checked_sub(MOCK_FB_OFFSET) {
                             self.tlb_queue_added(root, pasid);
                         }
-                        let ring_vram = self
-                            .staging
-                            .unobserved(|| self.translate_va(root_pd, ring_va, 0));
+                        let ring_vram = self.staging.unobserved(|| {
+                            match self.translate_va(root_pd, ring_va, 0) {
+                                Some(Target::Vram(off)) => Some(off),
+                                _ => None,
+                            }
+                        });
                         self.user_queues.push(MappedUserQueue {
                             ring_va,
                             wptr_va,
@@ -936,9 +1004,9 @@ impl OracleState {
     }
 
     /// Walk GFX12 4-level page tables (`PDB2 -> PDB1 -> PDB0 [-> PTB]`,
-    /// `gmc_v12_0.c:450-483`, `amdgpu_vm.h:57-68, 140`) to `va`'s vram offset,
+    /// `gmc_v12_0.c:450-483`, `amdgpu_vm.h:57-68, 140`) to where `va` lands,
     /// refusing any leaf lacking `AMDGPU_PTE_VALID` or any bit in `need`.
-    pub(super) fn translate_va(&self, root_pd_phys: u64, va: u64, need: u64) -> Option<u64> {
+    pub(super) fn translate_va(&self, root_pd_phys: u64, va: u64, need: u64) -> Option<Target> {
         let idx2 = (va >> 39) & 0x1ff;
         let idx1 = (va >> 30) & 0x1ff;
         let idx0 = (va >> 21) & 0x1ff;
@@ -963,8 +1031,14 @@ impl OracleState {
             if pde0 & need != need {
                 return None;
             }
-            let blk_vram = (pde0 & 0x0000_ffff_ffe0_0000).checked_sub(MOCK_FB_OFFSET)?;
-            Some(blk_vram + (va & 0x001f_ffff))
+            let base = pde0 & 0x0000_ffff_ffe0_0000;
+            let off = va & 0x001f_ffff;
+            if pde0 & AMDGPU_PTE_SYSTEM != 0 {
+                Some(Target::Bus(base + off))
+            } else {
+                let blk_vram = base.checked_sub(MOCK_FB_OFFSET)?;
+                Some(Target::Vram(blk_vram + off))
+            }
         } else {
             // 4 KiB leaf PTE in PTB (`gmc_v12_0.c:450-469`).
             let ptb = (pde0 & 0x0000_ffff_ffff_f000).checked_sub(MOCK_FB_OFFSET)?;
@@ -974,8 +1048,14 @@ impl OracleState {
             if pte & need != need {
                 return None;
             }
-            let page_vram = (pte & 0x0000_ffff_ffff_f000).checked_sub(MOCK_FB_OFFSET)?;
-            Some(page_vram + (va & 0xfff))
+            let base = pte & 0x0000_ffff_ffff_f000;
+            let off = va & 0xfff;
+            if pte & AMDGPU_PTE_SYSTEM != 0 {
+                Some(Target::Bus(base + off))
+            } else {
+                let page_vram = base.checked_sub(MOCK_FB_OFFSET)?;
+                Some(Target::Vram(page_vram + off))
+            }
         }
     }
 
@@ -992,7 +1072,7 @@ impl OracleState {
             self.fault_stops.set(true);
             return self.queue_faulted(idx);
         };
-        let polled = self.read_u64_vram(at);
+        let polled = self.read_u64_target(at);
         self.user_queues[idx].wptr_dw = q.wptr_dw.max(polled);
         let q = self.user_queues[idx];
         if q.rptr_dw >= q.wptr_dw {
@@ -1045,7 +1125,10 @@ impl OracleState {
             let at = self
                 .staging
                 .unobserved(|| self.translate_va(root, va_of(i), 0));
-            at.map_or_else(std::vec::Vec::new, |at| self.torn_reads(at))
+            match at {
+                Some(Target::Vram(off)) => self.torn_reads(off),
+                _ => std::vec::Vec::new(),
+            }
         };
         let inherits = || {
             let inherit = PFP_INDIRECT_BUFFER_INHERIT_VMID.1.mask();
@@ -1065,17 +1148,17 @@ impl OracleState {
     /// A fetch that faults stops the queue there: on the card the cp stayed
     /// where its fetch faulted.
     fn fetch_pm4(&self, root: u64, va: u64) -> Option<u32> {
-        let Some(off) = self.gpu_at(root, va, AMDGPU_PTE_READABLE | AMDGPU_PTE_EXECUTABLE) else {
+        let Some(at) = self.gpu_at(root, va, AMDGPU_PTE_READABLE | AMDGPU_PTE_EXECUTABLE) else {
             self.fault_stops.set(true);
             return None;
         };
-        Some(self.read_u32_vram(off))
+        Some(self.read_u32_target(at))
     }
 
     /// A queue's access to `va`, which faults if the tables do not allow it.
     /// A write that faults is dropped, and the queue goes on. The queue's
     /// first fault in a run is the one reported.
-    fn gpu_at(&self, root: u64, va: u64, need: u64) -> Option<u64> {
+    fn gpu_at(&self, root: u64, va: u64, need: u64) -> Option<Target> {
         let at = self.translate_va(root, va, need);
         if at.is_none() && self.fault_va.get().is_none() {
             self.fault_va.set(Some(va));
@@ -1096,9 +1179,9 @@ impl OracleState {
             let va = u64::from(lo) | (u64::from(hi) << 32);
             for i in 0..16u64 {
                 if (self.pixel_pipe_enable >> i) & 1 != 0
-                    && let Some(off) = self.gpu_at(root, va + i * 16, AMDGPU_PTE_WRITEABLE)
+                    && let Some(at) = self.gpu_at(root, va + i * 16, AMDGPU_PTE_WRITEABLE)
                 {
-                    self.write_u64_vram(off, 1u64 << 63);
+                    self.write_u64_target(at, 1u64 << 63);
                 }
             }
         }
@@ -1164,8 +1247,8 @@ impl OracleState {
                         let Some(w) = dw(self, 4 + i) else {
                             return rptr;
                         };
-                        if let Some(off) = self.gpu_at(root, dst_va + i * 4, AMDGPU_PTE_WRITEABLE) {
-                            self.write_u32_vram(off, w);
+                        if let Some(at) = self.gpu_at(root, dst_va + i * 4, AMDGPU_PTE_WRITEABLE) {
+                            self.write_u32_target(at, w);
                         }
                     }
                 }
@@ -1187,10 +1270,9 @@ impl OracleState {
                         _ => (8, val),
                     };
                     if bytes > 0
-                        && let Some(off) = self.gpu_at(root, fence_va, AMDGPU_PTE_WRITEABLE)
+                        && let Some(at) = self.gpu_at(root, fence_va, AMDGPU_PTE_WRITEABLE)
                     {
-                        let i = off as usize;
-                        self.vram[i..i + bytes].copy_from_slice(&out.to_le_bytes()[..bytes]);
+                        self.write_target_bytes(at, &out.to_le_bytes()[..bytes]);
                     }
                     let int_sel = field_get(data, PFP_RELEASE_MEM_INT_SEL.1);
                     if int_sel == 1
@@ -1220,11 +1302,11 @@ impl OracleState {
                     };
                     let mem_space = (ctrl >> 4) & 3;
                     if mem_space == 1 {
-                        let Some(off) = self.gpu_at(root, addr, AMDGPU_PTE_READABLE) else {
+                        let Some(at) = self.gpu_at(root, addr, AMDGPU_PTE_READABLE) else {
                             self.fault_stops.set(true);
                             return rptr;
                         };
-                        let val = self.read_u32_vram(off) & mask;
+                        let val = self.read_u32_target(at) & mask;
                         let met = match ctrl & 7 {
                             0 => true,
                             1 => val < reference,
@@ -1280,13 +1362,13 @@ impl OracleState {
                     for i in 0..bytes {
                         let b = if fill {
                             (src as u32).to_le_bytes()[(i % 4) as usize]
-                        } else if let Some(off) = self.gpu_at(root, src + i, AMDGPU_PTE_READABLE) {
-                            self.read_u8_vram(off)
+                        } else if let Some(at) = self.gpu_at(root, src + i, AMDGPU_PTE_READABLE) {
+                            self.read_u8_target(at)
                         } else {
                             continue;
                         };
-                        if let Some(off) = self.gpu_at(root, dst + i, AMDGPU_PTE_WRITEABLE) {
-                            self.vram[off as usize] = b;
+                        if let Some(at) = self.gpu_at(root, dst + i, AMDGPU_PTE_WRITEABLE) {
+                            self.write_u8_target(at, b);
                         }
                     }
                 }
@@ -1307,25 +1389,26 @@ impl OracleState {
 }
 
 /// A queue's memory as its shaders reach it: through the queue's page
-/// tables, a page at a time, into vram. It lives for one packet, over which
-/// the tables do not change, so the last page it walked to is kept.
+/// tables, a page at a time, into vram or host memory. It lives for one
+/// packet, over which the tables do not change, so the last page it walked to
+/// is kept.
 struct Through<'a> {
     st: &'a mut OracleState,
     root: u64,
-    last: core::cell::Cell<Option<(u64, u64, u64)>>,
+    last: core::cell::Cell<Option<(u64, u64, Target)>>,
 }
 
 impl Through<'_> {
-    fn page(&self, va: u64, need: u64) -> Option<u64> {
-        if let Some((at, asked, off)) = self.last.get()
+    fn page(&self, va: u64, need: u64) -> Option<Target> {
+        if let Some((at, asked, target)) = self.last.get()
             && at == va
             && asked == need
         {
-            return Some(off);
+            return Some(target);
         }
-        let off = self.st.translate_va(self.root, va, need)?;
-        self.last.set(Some((va, need, off)));
-        Some(off)
+        let target = self.st.translate_va(self.root, va, need)?;
+        self.last.set(Some((va, need, target)));
+        Some(target)
     }
 
     fn pages(
@@ -1333,14 +1416,14 @@ impl Through<'_> {
         va: u64,
         len: usize,
         need: u64,
-        mut each: impl FnMut(&Self, usize, usize, usize),
+        mut each: impl FnMut(&Self, Target, usize, usize),
     ) -> Result<(), u64> {
         let mut done = 0;
         while done < len {
             let at = va + done as u64;
             let n = ((0x1000 - (at & 0xfff)) as usize).min(len - done);
-            let off = self.page(at & !0xfff, need).ok_or(at)? + (at & 0xfff);
-            each(self, off as usize, done, n);
+            let target = self.page(at & !0xfff, need).ok_or(at)?.add(at & 0xfff);
+            each(self, target, done, n);
             done += n;
         }
         Ok(())
@@ -1349,9 +1432,8 @@ impl Through<'_> {
 
 impl super::GpuMemory for Through<'_> {
     fn read(&self, va: u64, out: &mut [u8]) -> Result<(), u64> {
-        self.pages(va, out.len(), AMDGPU_PTE_READABLE, |t, i, from, n| {
-            t.st.staging.read(i as u64, n as u64);
-            out[from..from + n].copy_from_slice(&t.st.vram[i..i + n]);
+        self.pages(va, out.len(), AMDGPU_PTE_READABLE, |t, target, from, n| {
+            t.st.read_target_bytes(target, &mut out[from..from + n]);
         })
     }
 
@@ -1359,11 +1441,14 @@ impl super::GpuMemory for Through<'_> {
     /// faults writes nothing.
     fn write(&mut self, va: u64, data: &[u8]) -> Result<(), u64> {
         let mut at = std::vec::Vec::with_capacity(data.len().div_ceil(0x1000) + 1);
-        self.pages(va, data.len(), AMDGPU_PTE_WRITEABLE, |_, i, from, n| {
-            at.push((i, from, n))
-        })?;
-        for (i, from, n) in at {
-            self.st.vram[i..i + n].copy_from_slice(&data[from..from + n]);
+        self.pages(
+            va,
+            data.len(),
+            AMDGPU_PTE_WRITEABLE,
+            |_, target, from, n| at.push((target, from, n)),
+        )?;
+        for (target, from, n) in at {
+            self.st.write_target_bytes(target, &data[from..from + n]);
         }
         Ok(())
     }

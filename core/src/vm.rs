@@ -3,12 +3,14 @@ use super::error::{Error, ErrorKind};
 use super::gmc::v12_0::{GmcConfig, MmhubContext};
 use super::list::List;
 use super::mem::{
-    BLOCK_SIZE, BlockAllocator, MAX_BLOCKS, PAGE_SIZE, Page, PageCarver, VramAt, VramBlock,
+    BLOCK_SIZE, BlockAllocator, MAX_BLOCKS, PAGE_SIZE, PAGES_PER_BLOCK, Page, PageCarver, VramAt,
+    VramBlock,
 };
 use super::platform::Platform;
 use super::vm_defs::{
     AMDGPU_PDE_PTE_GFX12, AMDGPU_PTE_EXECUTABLE, AMDGPU_PTE_IS_PTE, AMDGPU_PTE_READABLE,
-    AMDGPU_PTE_VALID, AMDGPU_PTE_WRITEABLE, MTYPE_NC, MTYPE_UC,
+    AMDGPU_PTE_SNOOPED, AMDGPU_PTE_SYSTEM, AMDGPU_PTE_VALID, AMDGPU_PTE_WRITEABLE, MTYPE_NC,
+    MTYPE_UC,
 };
 
 /// Default base VA handed out to client allocations (4 GiB, leaving low addresses unmapped
@@ -47,6 +49,132 @@ impl MemType {
         };
         (m & 0x3) << GFX12_MTYPE_SHIFT
     }
+}
+
+/// Adjacent 4 KiB pages the card reaches by bus address.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BusRun {
+    pub bus_addr: u64,
+    pub pages: u32,
+    pub pad: u32,
+}
+
+impl BusRun {
+    pub const fn new(bus_addr: u64, pages: u32) -> Self {
+        Self {
+            bus_addr,
+            pages,
+            pad: 0,
+        }
+    }
+}
+
+/// What a leaf names: a frame of vram by its offset, or a host page by its
+/// bus address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Frame {
+    Vram(u64),
+    Bus(u64),
+}
+
+const PTE_ADDR_MASK: u64 = 0x0000_ffff_ffff_f000;
+const HUGE_ADDR_MASK: u64 = 0x0000_ffff_ffe0_0000;
+const BUS_ADDR_LIMIT: u64 = 1u64 << 48;
+
+pub(super) struct BusCursor<'a> {
+    runs: &'a [BusRun],
+    index: usize,
+    offset: u32,
+}
+
+impl<'a> BusCursor<'a> {
+    pub(super) const fn new(runs: &'a [BusRun]) -> Self {
+        Self {
+            runs,
+            index: 0,
+            offset: 0,
+        }
+    }
+
+    fn current(&self) -> Option<(u64, u32)> {
+        let run = self.runs.get(self.index)?;
+        let rem = run.pages.saturating_sub(self.offset);
+        Some((
+            run.bus_addr
+                .wrapping_add(u64::from(self.offset) * PAGE_SIZE),
+            rem,
+        ))
+    }
+
+    pub(super) fn advance(&mut self, mut pages: u32) {
+        while pages > 0 {
+            let Some(run) = self.runs.get(self.index) else {
+                break;
+            };
+            let rem = run.pages.saturating_sub(self.offset);
+            if pages < rem {
+                self.offset = self.offset.wrapping_add(pages);
+                return;
+            }
+            pages = pages.saturating_sub(rem);
+            self.index = self.index.wrapping_add(1);
+            self.offset = 0;
+        }
+    }
+
+    pub(super) fn take_huge(&mut self) -> Option<u64> {
+        let (addr, rem) = self.current()?;
+        if rem >= PAGES_PER_BLOCK as u32 && addr.is_multiple_of(BLOCK_SIZE) {
+            self.advance(PAGES_PER_BLOCK as u32);
+            Some(addr)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn next_page(&mut self) -> Option<u64> {
+        let (addr, _) = self.current()?;
+        self.advance(1);
+        Some(addr)
+    }
+}
+
+/// How many 2 MiB slots `runs` span, and how many of those need a table.
+pub(super) fn validate_bus_runs(runs: &[BusRun]) -> Result<(usize, usize), Error> {
+    if runs.is_empty() {
+        return Err(ErrorKind::InvalidArgument.at("bus runs", 0u8, 0u8));
+    }
+    let mut total_pages = 0u64;
+    for run in runs {
+        if run.pages == 0 || run.bus_addr == 0 || run.bus_addr & !PTE_ADDR_MASK != 0 {
+            return Err(ErrorKind::InvalidArgument.at("bus run address", run.bus_addr, run.pages));
+        }
+        run.bus_addr
+            .checked_add(u64::from(run.pages) * PAGE_SIZE)
+            .filter(|&end| end <= BUS_ADDR_LIMIT)
+            .ok_or(ErrorKind::InvalidArgument.at("bus run end", run.bus_addr, run.pages))?;
+        total_pages = total_pages
+            .checked_add(u64::from(run.pages))
+            .ok_or(ErrorKind::InvalidArgument.at("bus page count", 0u8, run.pages))?;
+    }
+    let slots = usize::try_from(total_pages.div_ceil(PAGES_PER_BLOCK as u64))
+        .ok()
+        .filter(|&n| n <= VA_WINDOW_BLOCKS)
+        .ok_or(
+            ErrorKind::AddressSpaceFull
+                .at("bus va blocks", 0u8, total_pages)
+                .want(VA_WINDOW_BLOCKS),
+        )?;
+    let mut cursor = BusCursor::new(runs);
+    let mut ptbs = 0usize;
+    for _ in 0..slots {
+        if cursor.take_huge().is_none() {
+            ptbs = ptbs.saturating_add(1);
+            cursor.advance(PAGES_PER_BLOCK as u32);
+        }
+    }
+    Ok((slots, ptbs))
 }
 
 /// GPU access permissions for a GFX12 leaf entry (`amdgpu_vm.h:65-68`).
@@ -181,6 +309,10 @@ impl AddressSpace {
         self.video_queues > 0
     }
 
+    pub(super) const fn is_last_video_queue(&self) -> bool {
+        self.video_queues == 1
+    }
+
     pub(super) const fn video_context(&self) -> Option<MmhubContext> {
         self.video_context
     }
@@ -260,9 +392,24 @@ impl AddressSpace {
         Ok(())
     }
 
-    /// Write `va`'s entry for `blk`, in tables `ensure_tables` made. It
-    /// fails only where the tables are not as the core left them: the entry
-    /// is set already, or a table that leads to it is gone.
+    /// Write `va`'s entry as a 2 MiB leaf naming `frame`, in tables
+    /// `ensure_tables` made. It fails only where the tables are not as the
+    /// core left them: the entry is set already, or a table that leads to it
+    /// is gone.
+    pub fn map_leaf<P: Platform>(
+        &self,
+        p: &P,
+        va: u64,
+        frame: Frame,
+        perms: PagePerms,
+        mtype: MemType,
+    ) -> Result<(), Error> {
+        self.set_entry(p, va, self.leaf(frame, HUGE_ADDR_MASK, perms, mtype))
+    }
+
+    /// A block of vram as a leaf. Every mapping is executable, as mesa and
+    /// tinygrad map all memory: the command processor fetches shaders and
+    /// indirect buffers from ordinary memory.
     pub fn map_block<P: Platform>(
         &self,
         p: &P,
@@ -270,17 +417,47 @@ impl AddressSpace {
         blk: VramBlock,
         mtype: MemType,
     ) -> Result<(), Error> {
-        let pde = make_huge_pde(self.gmc.vram_to_phys(blk.offset()), mtype);
+        self.map_leaf(p, va, Frame::Vram(blk.offset()), PagePerms::Rwx, mtype)
+    }
+
+    /// Write `va`'s entry as a table of 4 KiB entries, in the page `ptb`,
+    /// each naming what `entries` gives in turn. `None`, and every entry
+    /// past the last given, stays unmapped. Once hung, `ptb` is freed when
+    /// `va` is unmapped. It fails as `map_leaf` does.
+    pub fn map_table<P: Platform>(
+        &self,
+        p: &P,
+        va: u64,
+        ptb: Page,
+        mtype: MemType,
+        entries: impl Iterator<Item = Option<(Frame, PagePerms)>>,
+    ) -> Result<(), Error> {
+        p.vram_zero(ptb.at(0), PAGE_SIZE as usize);
+        for (i, entry) in entries.take(PAGES_PER_BLOCK).enumerate() {
+            if let Some((frame, perms)) = entry {
+                let pte = self.leaf(frame, PTE_ADDR_MASK, perms, mtype);
+                p.vram_write64(ptb.at(i as u64 * 8), pte);
+            }
+        }
+        let pde = (self.gmc.vram_to_phys(ptb.offset()) & PTE_ADDR_MASK) | AMDGPU_PTE_VALID;
         self.set_entry(p, va, pde)
     }
 
-    /// Hang a 4 KiB page table at `va`'s 2 MiB entry, as a directory entry
-    /// and not a leaf (`AMDGPU_PDE_PTE_GFX12` clear), in tables `ensure_tables`
-    /// made. Once hung, `ptb` is freed when `va` is unmapped or the space is
-    /// destroyed. It fails as `map_block` does.
-    pub fn map_ptb<P: Platform>(&self, p: &P, va: u64, ptb: Page) -> Result<(), Error> {
-        let pde = (self.gmc.vram_to_phys(ptb.offset()) & 0x0000_ffff_ffff_f000) | AMDGPU_PTE_VALID;
-        self.set_entry(p, va, pde)
+    /// A GFX12 leaf entry, a 4 KiB pte or a 2 MiB pde as `mask` says
+    /// (`gmc_v12_0.c:450-469`, `amdgpu_vm_pt.c:684-697`,
+    /// `amdgpu_ttm.c:1451-1454`). Every leaf carries bit 63: without it the
+    /// card takes a PDB0 entry for a directory and does not walk a PTB entry.
+    fn leaf(&self, frame: Frame, mask: u64, perms: PagePerms, mtype: MemType) -> u64 {
+        let (addr, system) = match frame {
+            Frame::Vram(offset) => (self.gmc.vram_to_phys(offset), 0),
+            Frame::Bus(bus) => (bus, AMDGPU_PTE_SYSTEM | AMDGPU_PTE_SNOOPED),
+        };
+        (addr & mask)
+            | AMDGPU_PTE_IS_PTE
+            | AMDGPU_PTE_VALID
+            | system
+            | perms.pte_bits()
+            | mtype.pte_bits()
     }
 
     pub fn mapped_ptb<P: Platform>(&self, p: &P, va: u64) -> Result<Option<Page>, Error> {
@@ -323,7 +500,10 @@ impl AddressSpace {
         let Some(pde) = self.read_pdb0_entry(p, va)? else {
             return Ok(None);
         };
-        if pde & AMDGPU_PTE_VALID == 0 || pde & AMDGPU_PDE_PTE_GFX12 == 0 {
+        if pde & AMDGPU_PTE_VALID == 0
+            || pde & AMDGPU_PDE_PTE_GFX12 == 0
+            || pde & AMDGPU_PTE_SYSTEM != 0
+        {
             return Ok(None);
         }
         let vram = self
@@ -462,31 +642,4 @@ pub(super) fn check_block_span(va: u64, num_blocks: usize) -> Result<u64, Error>
         .and_then(|size| va.checked_add(size))
         .filter(|_| va.is_multiple_of(BLOCK_SIZE))
         .ok_or(ErrorKind::InvalidArgument.at("block-aligned va span", va, num_blocks))
-}
-
-/// Encode a GFX12 4 KiB leaf PTE in a PTB from a physical VRAM address
-/// (`gmc_v12_0.c:450-469`, `amdgpu_vm_pt.c:684-697`).
-#[inline]
-pub const fn make_pte(vram_phys_addr: u64, perms: PagePerms, mtype: MemType) -> u64 {
-    // gfx12 marks every 4 KiB entry as a pte (`gmc_v12_0.c:540`, `:648`);
-    // without the mark the card does not walk it.
-    let flags = AMDGPU_PTE_IS_PTE | AMDGPU_PTE_VALID | perms.pte_bits() | mtype.pte_bits();
-    (vram_phys_addr & 0x0000_ffff_ffff_f000) | flags
-}
-
-/// Encode a GFX12 2 MiB huge-page PDE at level PDB0 from a physical VRAM address.
-///
-/// Setting `AMDGPU_PDE_PTE_GFX12` (bit 63) tells the GFX12 walker that this
-/// PDB0 entry terminates the walk and maps a 2 MiB physical VRAM block directly.
-/// Every mapping is executable, as mesa and tinygrad map all memory: the CP
-/// fetches shaders and indirect buffers from ordinary memory.
-#[inline]
-pub const fn make_huge_pde(vram_phys_addr: u64, mtype: MemType) -> u64 {
-    let flags = AMDGPU_PDE_PTE_GFX12
-        | AMDGPU_PTE_VALID
-        | AMDGPU_PTE_READABLE
-        | AMDGPU_PTE_WRITEABLE
-        | AMDGPU_PTE_EXECUTABLE
-        | mtype.pte_bits();
-    (vram_phys_addr & 0x0000_ffff_ffe0_0000) | flags
 }

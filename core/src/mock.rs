@@ -48,7 +48,7 @@ mod torn;
 mod vcn;
 
 pub use choice::{Choice, What, Which, draw};
-pub use tlb::{Reach, Walker};
+pub use tlb::{Reach, Target, Walker};
 
 /// What runs the shaders the model's command processor launches. It is told
 /// each packet the processor meets and does not carry out itself, in the
@@ -134,9 +134,13 @@ struct OracleState {
     regs: BTreeMap<u32, u32>,
     vram: MockVram,
     /// Dma memory not yet freed, by device address.
-    dma: BTreeMap<u64, Layout>,
+    dma: BTreeMap<u64, (*mut u8, Layout)>,
     /// A device address freed that was not live.
     dma_freed_dead: Option<u64>,
+    dma_freed_reachable: Option<u64>,
+    /// The first bus address the card touched that no live dma memory backs,
+    /// and whether it wrote.
+    bad_bus_access: core::cell::Cell<Option<(u64, bool)>>,
     next_iova: u64,
     trace: Vec<(char, u64, u64)>,
     choices: choice::Choices,
@@ -315,6 +319,8 @@ impl Default for OracleState {
             vram: MockVram::default(),
             dma: BTreeMap::new(),
             dma_freed_dead: None,
+            dma_freed_reachable: None,
+            bad_bus_access: core::cell::Cell::new(None),
             next_iova: 0,
             trace: Vec::new(),
             choices: choice::Choices::default(),
@@ -384,6 +390,37 @@ impl Default for OracleState {
             gpu_clock: 0,
             pixel_pipe_enable: 0,
         }
+    }
+}
+
+impl OracleState {
+    fn dma_ptr(&self, bus: u64, len: usize) -> Option<*mut u8> {
+        let (&base, &(ptr, layout)) = self.dma.range(..=bus).next_back()?;
+        let off = usize::try_from(bus - base).ok()?;
+        if off.checked_add(len).is_some_and(|end| end <= layout.size()) {
+            // SAFETY: `ptr` maps `layout.size()` bytes while live in `self.dma`.
+            Some(unsafe { ptr.add(off) })
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn read_dma_bytes(&self, bus: u64, out: &mut [u8]) -> bool {
+        let Some(ptr) = self.dma_ptr(bus, out.len()) else {
+            return false;
+        };
+        // SAFETY: `ptr` spans `out.len()` bytes of a live DMA allocation.
+        unsafe { core::ptr::copy_nonoverlapping(ptr, out.as_mut_ptr(), out.len()) };
+        true
+    }
+
+    pub(super) fn write_dma_bytes(&self, bus: u64, data: &[u8]) -> bool {
+        let Some(ptr) = self.dma_ptr(bus, data.len()) else {
+            return false;
+        };
+        // SAFETY: `ptr` spans `data.len()` bytes of a live DMA allocation.
+        unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), ptr, data.len()) };
+        true
     }
 }
 
@@ -841,9 +878,9 @@ impl MockPlatform {
         self.state.borrow().mes_opcodes.clone()
     }
 
-    /// Where in vram the gpu would read `va`, or write it, through the page
-    /// tables rooted at `root_pd`, by the model's own walk.
-    pub fn gpu_sees(&self, root_pd: u64, va: u64, write: bool) -> Option<u64> {
+    /// Where the gpu would read `va`, or write it, through the page tables
+    /// rooted at `root_pd`, by the model's own walk.
+    pub fn gpu_sees_target(&self, root_pd: u64, va: u64, write: bool) -> Option<Target> {
         let need = if write {
             AMDGPU_PTE_WRITEABLE
         } else {
@@ -851,6 +888,24 @@ impl MockPlatform {
         };
         let st = self.state.borrow();
         st.staging.unobserved(|| st.translate_va(root_pd, va, need))
+    }
+
+    /// Where in vram the gpu would read `va`, or write it, through the page
+    /// tables rooted at `root_pd`, by the model's own walk.
+    /// The same, where it lands in vram.
+    pub fn gpu_sees(&self, root_pd: u64, va: u64, write: bool) -> Option<u64> {
+        match self.gpu_sees_target(root_pd, va, write) {
+            Some(Target::Vram(off)) => Some(off),
+            _ => None,
+        }
+    }
+
+    pub fn dma_freed_reachable(&self) -> Option<u64> {
+        self.state.borrow().dma_freed_reachable
+    }
+
+    pub fn bad_bus_access(&self) -> Option<(u64, bool)> {
+        self.state.borrow().bad_bus_access.get()
     }
 
     /// Where the card first read vram that a write was still on its way to
@@ -910,6 +965,15 @@ impl MockPlatform {
         assert_eq!(
             st.dma_freed_dead, None,
             "dma memory freed that was not live"
+        );
+        assert_eq!(
+            st.dma_freed_reachable, None,
+            "dma memory freed while the card could still reach it"
+        );
+        assert_eq!(
+            st.bad_bus_access.get(),
+            None,
+            "the card accessed a bus address that no live dma allocation backs"
         );
     }
 
@@ -1480,9 +1544,15 @@ impl Platform for MockPlatform {
 
     fn dma_alloc(&mut self, size: usize, align: usize) -> Result<DmaBuf, Error> {
         self.fault("dma_alloc", size as u64)?;
-        let layout = Layout::from_size_align(size.max(4096), align.max(4096))
+        let align = align.max(4096);
+        let alloc_size = size
+            .div_ceil(4096)
+            .max(1)
+            .checked_mul(4096)
+            .ok_or(ErrorKind::InvalidArgument.at("mock dma size", size, align))?;
+        let layout = Layout::from_size_align(alloc_size, align)
             .ok()
-            .filter(|layout| layout.align() == 4096)
+            .filter(|l| l.align() <= BLOCK_SIZE as usize)
             .ok_or(ErrorKind::InvalidArgument.at("mock dma layout", size, align))?;
         // SAFETY: fresh anonymous pages, page aligned and zero, unmapped in
         // `dma_free` by the size kept beside the address.
@@ -1500,9 +1570,9 @@ impl Platform for MockPlatform {
             return Err(ErrorKind::OutOfMemory.at("mock dma alloc", 0u8, size));
         }
         let mut st = self.state.borrow_mut();
-        let iova = st.next_iova;
-        st.next_iova += layout.size() as u64;
-        st.dma.insert(iova, layout);
+        let iova = st.next_iova.div_ceil(align as u64) * align as u64;
+        st.next_iova = iova + layout.size() as u64;
+        st.dma.insert(iova, (cpu_ptr, layout));
         Ok(DmaBuf {
             cpu_ptr,
             device_addr: iova,
@@ -1516,8 +1586,15 @@ impl Platform for MockPlatform {
         }
         let mut st = self.state.borrow_mut();
         match st.dma.remove(&buf.device_addr) {
-            // SAFETY: mapped by `dma_alloc` at this size.
-            Some(layout) => unsafe { _ = munmap(buf.cpu_ptr.cast(), layout.size()) },
+            Some((cpu_ptr, layout)) => {
+                if !st.gone
+                    && let Some(bus) = st.tlb.reaches_bus(buf.device_addr, layout.size() as u64)
+                {
+                    st.dma_freed_reachable.get_or_insert(bus);
+                }
+                // SAFETY: mapped by `dma_alloc` at this size.
+                unsafe { _ = munmap(cpu_ptr.cast(), layout.size()) };
+            }
             None => st.dma_freed_dead = Some(buf.device_addr),
         }
     }

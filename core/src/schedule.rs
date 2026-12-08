@@ -21,15 +21,15 @@ use super::error::{Error, ErrorKind};
 use super::iface::IndirectBuffer;
 use super::ih::v7_0::{IH_RING_ENTRIES, IrqEvent, IrqHandler, PlatformIrqIo};
 use super::ih::v7_0_regs::{IH_RB_CNTL, IH_RB_CNTL_WPTR_OVERFLOW_CLEAR};
-use super::mem::{BLOCK_SIZE, VramBlock};
-use super::mock::{Choice, MockPlatform, Reach, Walker, What, Which, draw, vram_at};
+use super::mem::{BLOCK_SIZE, PAGE_SIZE, PAGES_PER_BLOCK, VramBlock};
+use super::mock::{Choice, MockPlatform, Reach, Target, Walker, What, Which, draw, vram_at};
 use super::nbif::v6_3_1_regs::AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START;
-use super::platform::{Platform, field_set, ring_doorbell, rreg32, wreg32};
+use super::platform::{DmaBuf, Platform, field_set, ring_doorbell, rreg32, wreg32};
 use super::pm4::{HANG_MS, MAX_GFX_QUEUE_SLOTS, Pm4Builder, RING_UNITS, Ring};
 use super::pm4_defs::{PACKET_TYPE3, PACKET3_NOP};
 use super::vcn::messages::{WRITE_MEMORY_WORDS, write_memory};
 use super::vcn::v5_0_0::WAITING_PER_QUEUE;
-use super::vm::{AddressSpace, MemType};
+use super::vm::{AddressSpace, BusRun, MemType, PagePerms};
 
 const MAX_CLIENTS: usize = 4;
 /// Where in a block a submission's indirect buffer is written: by where on
@@ -58,6 +58,33 @@ struct Mem {
     blocks: Vec<u64>,
 }
 
+struct HostMem {
+    va: u64,
+    slots: u32,
+    bufs: Vec<DmaBuf>,
+    writable: bool,
+}
+
+impl HostMem {
+    fn total_pages(&self) -> u64 {
+        self.bufs.iter().map(|b| b.size as u64 / PAGE_SIZE).sum()
+    }
+
+    fn holds(&self, va: u64, bus: u64, len: u64) -> bool {
+        let Some(mut off) = va.checked_sub(self.va) else {
+            return false;
+        };
+        for b in &self.bufs {
+            let size = b.size as u64;
+            if off < size {
+                return off + len <= size && bus == b.device_addr + off;
+            }
+            off -= size;
+        }
+        false
+    }
+}
+
 struct Queue {
     work: Work,
     slot: u32,
@@ -80,6 +107,7 @@ struct Pending {
 struct Client {
     space: AddressSpace,
     mems: Vec<Mem>,
+    host_mems: Vec<HostMem>,
     queues: Vec<Queue>,
     /// Addresses this client unmapped and has not been handed again.
     stale: BTreeSet<u64>,
@@ -125,6 +153,7 @@ pub(super) struct World {
     clients: Vec<Option<Client>>,
     /// How many mappings hold each block, by its vram offset.
     held: BTreeMap<u64, u32>,
+    held_dma: BTreeMap<u64, (DmaBuf, u32)>,
     /// Every word a submission wrote through the gpu, by vram offset.
     written: BTreeMap<u64, u32>,
     /// Words submitted and not yet known to be written.
@@ -179,6 +208,7 @@ impl World {
             dev,
             clients: (0..MAX_CLIENTS).map(|_| None).collect(),
             held: BTreeMap::new(),
+            held_dma: BTreeMap::new(),
             written: BTreeMap::new(),
             pending: Vec::new(),
             free_slots: (0..MAX_GFX_QUEUE_SLOTS).collect(),
@@ -283,13 +313,17 @@ impl World {
             return self.open(step);
         }
         let c = live[pick("client", live.len())];
-        let (mems, queues) = {
+        let (mems, host_mems, queues) = {
             let client = self.clients[c].as_ref().expect("live");
-            (client.mems.len(), client.queues.len())
+            (
+                client.mems.len(),
+                client.host_mems.len(),
+                client.queues.len(),
+            )
         };
         match kind {
             3 => self.close(c, step),
-            4..=9 => {
+            4..=8 => {
                 // Now and then up to all that is free and more, so that vram
                 // runs out and what follows is refused.
                 let most = match pick("much", 8) {
@@ -303,7 +337,9 @@ impl World {
                     pick("adjacent", 2) == 1,
                 );
             }
-            10..=13 if mems > 0 => self.free(c, step, pick("mem", mems), pick("path", 2) == 1),
+            9 => self.alloc_bus(c, step, pick("huge", 2) == 1, pick("ro", 4) != 0),
+            10..=12 if mems > 0 => self.free(c, step, pick("mem", mems), pick("path", 2) == 1),
+            13 if host_mems > 0 => self.free_bus(c, step, pick("host", host_mems)),
             14..=16 if mems > 0 && live.len() > 1 => {
                 let to = live[pick("to", live.len())];
                 if to != c {
@@ -367,6 +403,7 @@ impl World {
                 self.clients[c] = Some(Client {
                     space,
                     mems: vec![],
+                    host_mems: vec![],
                     queues: vec![],
                     stale: BTreeSet::new(),
                     cut: false,
@@ -381,20 +418,24 @@ impl World {
     }
 
     fn close(&mut self, c: usize, step: u64) {
-        // (lost, queues, mappings) of the client, as each teardown leaves it.
+        // (lost, queues, mappings, host mappings) of the client, as each teardown leaves it.
         let has = |world: &World| {
             let client = world.clients[c].as_ref().expect("live");
             (
                 client.cut || world.dead,
                 client.queues.len(),
                 client.mems.len(),
+                client.host_mems.len(),
             )
         };
-        while let (false, 1.., _) = has(self) {
+        while let (false, 1.., _, _) = has(self) {
             self.unqueue(c, step, 0);
         }
-        while let (false, _, 1..) = has(self) {
+        while let (false, _, 1.., _) = has(self) {
             self.free(c, step, 0, false);
+        }
+        while let (false, _, _, 1..) = has(self) {
+            self.free_bus(c, step, 0);
         }
         if has(self).0 {
             return;
@@ -494,6 +535,121 @@ impl World {
             }
         }
         self.log += &format!("{step}: free {c} {:x}\n", mem.va);
+    }
+
+    fn alloc_bus(&mut self, c: usize, step: u64, huge: bool, writable: bool) {
+        let mut bufs = Vec::new();
+        let alloc_res = if huge {
+            self.dev
+                .platform_mut()
+                .dma_alloc(BLOCK_SIZE as usize, BLOCK_SIZE as usize)
+                .map(|b| bufs.push(b))
+        } else {
+            let pages = 1 + self.pick("bus_pages", step, 4) as usize;
+            let mut r = Ok(());
+            for _ in 0..pages {
+                match self
+                    .dev
+                    .platform_mut()
+                    .dma_alloc(PAGE_SIZE as usize, PAGE_SIZE as usize)
+                {
+                    Ok(b) => bufs.push(b),
+                    Err(e) => {
+                        r = Err(e);
+                        break;
+                    }
+                }
+            }
+            r
+        };
+        if let Err(e) = alloc_res {
+            for b in bufs {
+                self.dev.platform_mut().dma_free(b);
+            }
+            self.log += &format!("{step}: alloc_bus {c} dma refused: {:?}\n", e.kind);
+            return;
+        }
+        let runs: Vec<BusRun> = bufs
+            .iter()
+            .map(|b| BusRun::new(b.device_addr, (b.size as u64 / PAGE_SIZE) as u32))
+            .collect();
+        let total_pages: u64 = runs.iter().map(|r| u64::from(r.pages)).sum();
+        let slots = total_pages.div_ceil(PAGES_PER_BLOCK as u64) as u32;
+        let perms = if writable {
+            PagePerms::Rwx
+        } else {
+            PagePerms::Ro
+        };
+        let client = self.clients[c].as_mut().expect("live");
+        match self
+            .dev
+            .map_bus(&mut client.space, &runs, perms, MemType::Nc)
+        {
+            Ok(va) => {
+                for &b in &bufs {
+                    self.held_dma
+                        .entry(b.device_addr)
+                        .and_modify(|(_, n)| *n += 1)
+                        .or_insert((b, 1));
+                }
+                for i in 0..u64::from(slots) {
+                    client.stale.remove(&(va + i * BLOCK_SIZE));
+                }
+                self.log += &format!("{step}: alloc_bus {c} {total_pages}p at {va:x}\n");
+                client.host_mems.push(HostMem {
+                    va,
+                    slots,
+                    bufs,
+                    writable,
+                });
+            }
+            Err(e) => {
+                client.cut |= refused(&self.dev, &mut self.ended, &mut self.broken, e);
+                self.dead |= client.cut;
+                if client.cut {
+                    for &b in &bufs {
+                        self.held_dma
+                            .entry(b.device_addr)
+                            .and_modify(|(_, n)| *n += 1)
+                            .or_insert((b, 1));
+                    }
+                } else {
+                    for b in bufs {
+                        self.dev.platform_mut().dma_free(b);
+                    }
+                }
+                self.log += &format!("{step}: alloc_bus {c} refused: {:?}\n", e.kind);
+            }
+        }
+    }
+
+    fn free_bus(&mut self, c: usize, step: u64, m: usize) {
+        self.run_all(step);
+        self.settle();
+        let client = self.clients[c].as_mut().expect("live");
+        let host = client.host_mems.swap_remove(m);
+        if let Err(e) = self.dev.unmap(&mut client.space, host.va, host.slots) {
+            client.cut |= refused(&self.dev, &mut self.ended, &mut self.broken, e);
+            self.dead |= client.cut;
+            self.log += &format!("{step}: free_bus {c} {:x}: {:?}\n", host.va, e.kind);
+            client.host_mems.push(host);
+            return;
+        }
+        for i in 0..u64::from(host.slots) {
+            client.stale.insert(host.va + i * BLOCK_SIZE);
+        }
+        for b in host.bufs {
+            let drop_now = {
+                let entry = self.held_dma.get_mut(&b.device_addr).expect("held dma");
+                entry.1 -= 1;
+                entry.1 == 0
+            };
+            if drop_now {
+                let (buf, _) = self.held_dma.remove(&b.device_addr).expect("held dma");
+                self.dev.platform_mut().dma_free(buf);
+            }
+        }
+        self.log += &format!("{step}: free_bus {c} {:x}\n", host.va);
     }
 
     fn share(&mut self, from: usize, m: usize, to: usize, step: u64) {
@@ -896,13 +1052,7 @@ impl World {
     }
 
     fn reaches(&self) -> Vec<Reach> {
-        let held = |context| {
-            (self.clients.iter().flatten()).any(|client| client.walks(Walker::Video(context)))
-        };
-        let reach = self.dev.platform().gpu_may_reach();
-        (reach.into_iter())
-            .filter(|reach| !matches!(reach.by, Walker::Video(context) if !held(context)))
-            .collect()
+        self.dev.platform().gpu_may_reach()
     }
 
     /// The invariants, as one sentence each. `Err` names the first broken.
@@ -926,16 +1076,29 @@ impl World {
             free.clear();
         }
         for reach in self.reaches() {
-            if free.contains(&VramBlock((reach.vram / BLOCK_SIZE) as u32)) {
+            if let Target::Vram(vram) = reach.target
+                && free.contains(&VramBlock((vram / BLOCK_SIZE) as u32))
+            {
                 return Err(format!(
                     "block {:x} is free, and {:?} may still reach it through {:x}",
-                    reach.vram & !(BLOCK_SIZE - 1),
+                    vram & !(BLOCK_SIZE - 1),
                     reach.by,
                     reach.va
                 ));
             }
         }
         let p = self.dev.platform();
+        if let Some(bus) = p.dma_freed_reachable() {
+            return Err(format!(
+                "dma bus address {bus:x} was freed while the card could still reach it"
+            ));
+        }
+        if let Some((bus, write)) = p.bad_bus_access() {
+            return Err(format!(
+                "the card {} bus address {bus:x}, which no live dma backs",
+                if write { "wrote" } else { "read" }
+            ));
+        }
         let mut holders: BTreeMap<u64, u32> = BTreeMap::new();
         for (c, client) in self.clients.iter_mut().enumerate() {
             let Some(client) = client else { continue };
@@ -955,12 +1118,43 @@ impl World {
                     }
                 }
             }
+            for host in &client.host_mems {
+                let mut page_va = host.va;
+                for b in &host.bufs {
+                    let pages = b.size as u64 / PAGE_SIZE;
+                    let sees_r = p.gpu_sees_target(root, page_va, false);
+                    let want = Some(Target::Bus(b.device_addr));
+                    if sees_r != want && !(client.cut && sees_r.is_none()) {
+                        return Err(format!(
+                            "client {c} host page at {page_va:x} is given bus {:x} and the gpu sees {sees_r:x?}",
+                            b.device_addr
+                        ));
+                    }
+                    let sees_w = p.gpu_sees_target(root, page_va, true);
+                    if !client.cut && sees_w.is_some() != host.writable {
+                        return Err(format!(
+                            "client {c} host page at {page_va:x} writable={} but gpu write sees {sees_w:x?}",
+                            host.writable
+                        ));
+                    }
+                    page_va += pages * PAGE_SIZE;
+                }
+                let mapped_bytes = host.total_pages() * PAGE_SIZE;
+                if !client.cut && mapped_bytes < u64::from(host.slots) * BLOCK_SIZE {
+                    let tail_va = host.va + mapped_bytes;
+                    if let Some(target) = p.gpu_sees_target(root, tail_va, false) {
+                        return Err(format!(
+                            "client {c} host tail at {tail_va:x} should be unmapped, sees {target:x?}"
+                        ));
+                    }
+                }
+            }
             // What a space gave back, the gpu no longer reaches through it.
             // A cut client is cut for what it could not give back.
             for &va in client.stale.iter().filter(|_| !client.cut) {
-                if let Some(block) = p.gpu_sees(root, va, false) {
+                if let Some(target) = p.gpu_sees_target(root, va, false) {
                     return Err(format!(
-                        "client {c} unmapped {va:x} and the gpu still sees block {block:x} there"
+                        "client {c} unmapped {va:x} and the gpu still sees {target:x?} there"
                     ));
                 }
             }
@@ -1025,27 +1219,35 @@ impl World {
             });
             let Some((c, client)) = whose else {
                 return Err(format!(
-                    "no space is {:?}, and it may still reach {:x} through {:x}",
-                    reach.by, reach.vram, reach.va
+                    "no space is {:?}, and it may still reach {:x?} through {:x}",
+                    reach.by, reach.target, reach.va
                 ));
             };
-            let within = |va: u64, block: u64| {
-                (va..va + BLOCK_SIZE).contains(&reach.va)
-                    && reach.va - va + reach.len <= BLOCK_SIZE
-                    && reach.vram == block + (reach.va - va)
+            let held = match reach.target {
+                Target::Vram(vram) => {
+                    let within = |va: u64, block: u64| {
+                        (va..va + BLOCK_SIZE).contains(&reach.va)
+                            && reach.va - va + reach.len <= BLOCK_SIZE
+                            && vram == block + (reach.va - va)
+                    };
+                    let block_of = |at: u64| at & !(BLOCK_SIZE - 1);
+                    client.mems.iter().any(|mem| {
+                        (mem.blocks.iter().enumerate())
+                            .any(|(i, &block)| within(mem.va + i as u64 * BLOCK_SIZE, block))
+                    }) || client.queues.iter().filter_map(Queue::ring).any(|ring| {
+                        let queue = ring.queue();
+                        within(block_of(queue.ring_va()), queue.mem_block.offset())
+                    })
+                }
+                Target::Bus(bus) => client
+                    .host_mems
+                    .iter()
+                    .any(|h| h.holds(reach.va, bus, reach.len) && reach.write == h.writable),
             };
-            let block_of = |at: u64| at & !(BLOCK_SIZE - 1);
-            let held = client.mems.iter().any(|mem| {
-                (mem.blocks.iter().enumerate())
-                    .any(|(i, &block)| within(mem.va + i as u64 * BLOCK_SIZE, block))
-            }) || client.queues.iter().filter_map(Queue::ring).any(|ring| {
-                let queue = ring.queue();
-                within(block_of(queue.ring_va()), queue.mem_block.offset())
-            });
             if !held && !client.cut {
                 return Err(format!(
-                    "client {c}'s gpu may still reach {:x} through {:x}, which the client does not hold",
-                    reach.vram, reach.va
+                    "client {c}'s gpu may still reach {:x?} through {:x}, which the client does not hold",
+                    reach.target, reach.va
                 ));
             }
         }
@@ -1195,12 +1397,17 @@ pub(super) fn run_until_closed(seed: u64, other: Option<(Which, u64)>) -> Result
 impl World {
     /// Shut the card down, and hand back the model, the log, and how the
     /// shutdown went. A card still there holds what bring-up set until then.
-    pub(super) fn shut_down(self) -> (MockPlatform, String, Result<(), String>) {
-        let p = self.dev.platform().clone();
+    pub(super) fn shut_down(mut self) -> (MockPlatform, String, Result<(), String>) {
+        let mut p = self.dev.platform().clone();
         if !p.gone() {
             p.assert_all_hardware_invariants();
         }
         let down = self.dev.shutdown();
+        if down.is_ok() || p.gone() {
+            for (_, (buf, _)) in core::mem::take(&mut self.held_dma) {
+                p.dma_free(buf);
+            }
+        }
         p.assert_never_violated();
         (
             p,
@@ -1531,6 +1738,82 @@ fn each_invariant_refuses_what_it_forbids() {
         world.dev.platform().vram_write64(fence, done);
     }
     broken(&mut world, "with work outstanding");
+
+    // A host page freed while the card can still reach it.
+    let mut world = small_world();
+    let buf = world.dev.platform_mut().dma_alloc(4096, 4096).unwrap();
+    let va = world
+        .dev
+        .map_bus(
+            &mut world.clients[0].as_mut().unwrap().space,
+            &[BusRun::new(buf.device_addr, 1)],
+            PagePerms::Rwx,
+            MemType::Nc,
+        )
+        .unwrap();
+    let mut ib_buf = [0u32; 16];
+    let mut ib = Pm4Builder::new(&mut ib_buf);
+    ib.write_data(va, &[0x1234_5678], false).unwrap();
+    let mem = &world.clients[0].as_ref().unwrap().mems[0];
+    let ib_words = ib.dwords();
+    for (i, &w) in ib_words.iter().enumerate() {
+        world
+            .dev
+            .platform()
+            .vram_write32(vram_at(mem.blocks[0] + 0x1000 + i as u64 * 4), w);
+    }
+    world.dev.flush_hdp();
+    let job = IndirectBuffer {
+        va: mem.va + 0x1000,
+        dwords: ib_words.len() as u32,
+    };
+    world
+        .dev
+        .submit_work(
+            &mut world.clients[0].as_mut().unwrap().queues[0].work,
+            &[job],
+        )
+        .unwrap();
+    world.dev.platform().run_gpu();
+    world.dev.platform_mut().dma_free(buf);
+    broken(&mut world, "was freed while the card could still reach it");
+
+    // A write by the gpu to a bus address no live dma memory backs.
+    let mut world = small_world();
+    let va = world
+        .dev
+        .map_bus(
+            &mut world.clients[0].as_mut().unwrap().space,
+            &[BusRun::new(0x0000_000f_0000_0000, 1)],
+            PagePerms::Rwx,
+            MemType::Nc,
+        )
+        .unwrap();
+    let mut ib_buf = [0u32; 16];
+    let mut ib = Pm4Builder::new(&mut ib_buf);
+    ib.write_data(va, &[0xdead_beef], false).unwrap();
+    let mem = &world.clients[0].as_ref().unwrap().mems[0];
+    let ib_words = ib.dwords();
+    for (i, &w) in ib_words.iter().enumerate() {
+        world
+            .dev
+            .platform()
+            .vram_write32(vram_at(mem.blocks[0] + 0x2000 + i as u64 * 4), w);
+    }
+    world.dev.flush_hdp();
+    let job = IndirectBuffer {
+        va: mem.va + 0x2000,
+        dwords: ib_words.len() as u32,
+    };
+    world
+        .dev
+        .submit_work(
+            &mut world.clients[0].as_mut().unwrap().queues[0].work,
+            &[job],
+        )
+        .unwrap();
+    world.dev.platform().run_gpu();
+    broken(&mut world, "which no live dma backs");
 }
 
 /// The small world on a card whose queues are held, with work outstanding.

@@ -306,7 +306,7 @@ impl OracleState {
         let mut words = Vec::new();
         for i in 0..u64::from(dwords) {
             let at = through(self, va + i * 4, AMDGPU_PTE_READABLE)?;
-            words.push(self.read_u32_vram(at));
+            words.push(self.read_u32_target(at));
         }
         let field = |at: usize, (offset, _): (usize, usize)| words.get((at + offset) / 4).copied();
         if words.get(..2)
@@ -337,7 +337,7 @@ impl OracleState {
                     u64::from(lo) | u64::from(hi) << 32,
                     AMDGPU_PTE_WRITEABLE,
                 )?;
-                self.write_u32_vram(at, data);
+                self.write_u32_target(at, data);
                 Ok(())
             }
             (msg::RADEON_VCN_ENGINE_TYPE_DECODE, _) => Err(Some("video decode is not modelled")),

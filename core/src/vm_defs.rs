@@ -8,6 +8,8 @@
 //! Upstream's copyright and license notice is in `NOTICE`.
 
 pub(crate) const AMDGPU_PTE_VALID: u64 = 0x0000000000000001;
+pub(crate) const AMDGPU_PTE_SYSTEM: u64 = 0x0000000000000002;
+pub(crate) const AMDGPU_PTE_SNOOPED: u64 = 0x0000000000000004;
 pub(crate) const AMDGPU_PTE_EXECUTABLE: u64 = 0x0000000000000010;
 pub(crate) const AMDGPU_PTE_READABLE: u64 = 0x0000000000000020;
 pub(crate) const AMDGPU_PTE_WRITEABLE: u64 = 0x0000000000000040;

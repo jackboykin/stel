@@ -15,7 +15,9 @@
 use std::collections::BTreeMap;
 use std::vec::Vec;
 
-use super::super::vm_defs::{AMDGPU_PDE_PTE_GFX12, AMDGPU_PTE_VALID, AMDGPU_PTE_WRITEABLE};
+use super::super::vm_defs::{
+    AMDGPU_PDE_PTE_GFX12, AMDGPU_PTE_SYSTEM, AMDGPU_PTE_VALID, AMDGPU_PTE_WRITEABLE,
+};
 use super::{MOCK_FB_OFFSET, OracleState};
 
 const TABLE_BYTES: u64 = 4096;
@@ -37,10 +39,25 @@ struct Table {
     va: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Target {
+    Vram(u64),
+    Bus(u64),
+}
+
+impl Target {
+    pub const fn add(self, off: u64) -> Self {
+        match self {
+            Self::Vram(at) => Self::Vram(at + off),
+            Self::Bus(at) => Self::Bus(at + off),
+        }
+    }
+}
+
 enum Entry {
     Absent,
     Table(u64),
-    Leaf { vram: u64, write: bool },
+    Leaf { target: Target, write: bool },
 }
 
 /// What the walker makes of `e` in a table whose entries span `1 << shift`.
@@ -50,17 +67,25 @@ fn entry(shift: u8, e: u64) -> Entry {
         return Entry::Absent;
     }
     let leaf = e & AMDGPU_PDE_PTE_GFX12 != 0;
+    let system = e & AMDGPU_PTE_SYSTEM != 0;
     let address = match (shift, leaf) {
         (PAGE_SHIFT, true) | (_, false) => e & 0x0000_ffff_ffff_f000,
         (HUGE_SHIFT, true) => e & 0x0000_ffff_ffe0_0000,
         _ => return Entry::Absent,
     };
-    match (address.checked_sub(MOCK_FB_OFFSET), shift, leaf) {
-        (Some(vram), _, true) => Entry::Leaf {
-            vram,
-            write: e & AMDGPU_PTE_WRITEABLE != 0,
+    let write = e & AMDGPU_PTE_WRITEABLE != 0;
+    if leaf && system {
+        return Entry::Leaf {
+            target: Target::Bus(address),
+            write,
+        };
+    }
+    match (address.checked_sub(MOCK_FB_OFFSET), shift, leaf, system) {
+        (Some(vram), _, true, false) => Entry::Leaf {
+            target: Target::Vram(vram),
+            write,
         },
-        (Some(page), HUGE_SHIFT.., false) => Entry::Table(page),
+        (Some(page), HUGE_SHIFT.., false, false) => Entry::Table(page),
         _ => Entry::Absent,
     }
 }
@@ -69,7 +94,7 @@ fn entry(shift: u8, e: u64) -> Entry {
 pub struct Reach {
     pub by: Walker,
     pub va: u64,
-    pub vram: u64,
+    pub target: Target,
     pub len: u64,
     pub write: bool,
 }
@@ -91,6 +116,21 @@ impl Tlb {
     pub(super) fn reach(&self) -> Vec<Reach> {
         self.cached.values().copied().collect()
     }
+
+    pub(super) fn reset(&mut self) {
+        self.roots.clear();
+        self.tables.clear();
+        self.cached.clear();
+        self.video.clear();
+    }
+
+    pub(super) fn reaches_bus(&self, base: u64, len: u64) -> Option<u64> {
+        let end = base.saturating_add(len);
+        self.cached.values().find_map(|r| match r.target {
+            Target::Bus(b) if b < end && b.saturating_add(r.len) > base => Some(b),
+            _ => None,
+        })
+    }
 }
 
 impl OracleState {
@@ -111,11 +151,11 @@ impl OracleState {
         let va = table.va + (index << table.shift);
         match entry(table.shift, e) {
             Entry::Absent => {}
-            Entry::Leaf { vram, write } => {
+            Entry::Leaf { target, write } => {
                 let reach = Reach {
                     by: table.by,
                     va,
-                    vram,
+                    target,
                     len: 1 << table.shift,
                     write,
                 };

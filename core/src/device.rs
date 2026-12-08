@@ -42,7 +42,10 @@ use super::smu::v14_0_2::{self as smu14, DisplayClock, SmuMetrics, SmuState};
 use super::state::{self, QueueState, State};
 use super::vbios::{self, Vbios};
 use super::vcn::v5_0_0::{Job, MAX_VIDEO_QUEUES, Vcn, Waiting};
-use super::vm::{AddressSpace, MemType, PasidMap, check_block_span};
+use super::vm::{
+    AddressSpace, BusCursor, BusRun, Frame, MemType, PagePerms, PasidMap, check_block_span,
+    validate_bus_runs,
+};
 
 /// Blocks `unmap_and_free` frees per suspend of the queues; a larger free
 /// takes several, keeping the stack bounded.
@@ -373,6 +376,10 @@ impl<P: Platform> Device<P> {
 
     pub fn platform(&self) -> &P {
         &self.platform
+    }
+
+    pub fn platform_mut(&mut self) -> &mut P {
+        &mut self.platform
     }
 
     pub fn free_vram_bytes(&self) -> u64 {
@@ -732,7 +739,17 @@ impl<P: Platform> Device<P> {
         if !self.ended() {
             self.settle_video()?;
         }
-        if let (Some(context), Some(vcn)) = (space.note_video_queue_removed(), &mut self.vcn) {
+        if space.is_last_video_queue()
+            && let Some(context) = space.video_context()
+            && !self.ended()
+            && self.vcn.is_some()
+        {
+            gmc12::flush_mmhub_tlb(&self.platform, &self.props.ips, context.mask())
+                .map_err(|e| self.end(e))?;
+        }
+        if let Some(context) = space.note_video_queue_removed()
+            && let Some(vcn) = &mut self.vcn
+        {
             vcn.release(context);
         }
         self.video_queues = self.video_queues.saturating_sub(1);
@@ -1050,6 +1067,57 @@ impl<P: Platform> Device<P> {
         Ok(va)
     }
 
+    /// fails only as the device ends.
+    /// Map the host pages `runs` names, in order, at one new va. The core
+    /// owns none of this memory: the caller keeps every page backed until
+    /// `unmap` returns or a reset finishes.
+    pub fn map_bus(
+        &mut self,
+        space: &mut AddressSpace,
+        runs: &[BusRun],
+        perms: PagePerms,
+        mtype: MemType,
+    ) -> Result<u64, Error> {
+        self.live()?;
+        let (slots, ptbs_needed) = validate_bus_runs(runs)?;
+        let va = space.reserve_va(slots)?;
+        let ready = space
+            .ensure_tables(&self.platform, &mut self.vram, &mut self.carver, va, slots)
+            .and_then(|()| {
+                let avail = self.carver.available_pages(&self.vram);
+                if avail < ptbs_needed {
+                    Err(ErrorKind::OutOfVram
+                        .at("ptb pages", 0u8, avail)
+                        .want(ptbs_needed))
+                } else {
+                    Ok(())
+                }
+            });
+        if let Err(e) = ready {
+            space.release_va(va, slots);
+            return Err(e);
+        }
+        let mut cursor = BusCursor::new(runs);
+        for s in 0..slots {
+            let slot_va = va.wrapping_add((s as u64) * BLOCK_SIZE);
+            let mapped = match cursor.take_huge() {
+                Some(bus) => space.map_leaf(&self.platform, slot_va, Frame::Bus(bus), perms, mtype),
+                None => {
+                    let ptb = self
+                        .carver
+                        .alloc_page(&mut self.vram)
+                        .map_err(|e| self.end(e))?;
+                    let pages = core::iter::from_fn(|| cursor.next_page())
+                        .map(|bus| Some((Frame::Bus(bus), perms)));
+                    space.map_table(&self.platform, slot_va, ptb, mtype, pages)
+                }
+            };
+            mapped.map_err(|e| self.end(e))?;
+        }
+        self.show_mappings(space)?;
+        Ok(va)
+    }
+
     pub fn unmap(&mut self, space: &mut AddressSpace, va: u64, count: u32) -> Result<(), Error> {
         self.live()?;
         check_block_span(va, count as usize)?;
@@ -1057,13 +1125,13 @@ impl<P: Platform> Device<P> {
         while done < count {
             let batch = count.saturating_sub(done).min(FREE_BATCH as u32);
             let from = va.wrapping_add(u64::from(done) * BLOCK_SIZE);
-            // Read any 4 KiB tables hanging from these slots before clearing
-            // their PDB0 entries, and free them only once both hubs have
-            // forgotten them.
+            // A table is read before its entry is cleared, and freed only
+            // once both hubs have forgotten it.
             let mut ptbs = List::<Page, FREE_BATCH>::new(Page::holding(0));
             for i in 0..batch {
                 if let Some(ptb) = space
-                    .mapped_ptb(&self.platform, from.wrapping_add(u64::from(i) * BLOCK_SIZE))?
+                    .mapped_ptb(&self.platform, from.wrapping_add(u64::from(i) * BLOCK_SIZE))
+                    .map_err(|e| self.end(e))?
                 {
                     ptbs.push(ptb);
                 }
@@ -1073,7 +1141,8 @@ impl<P: Platform> Device<P> {
                 0u8,
                 0u8,
             ))?;
-            mes.revoke(&self.platform, &self.gmc, space, from, batch as usize)?;
+            mes.revoke(&self.platform, &self.gmc, space, from, batch as usize)
+                .map_err(|e| self.end(e))?;
             if let Some(context) = space.video_context() {
                 self.settle_video()?;
                 gmc12::flush_mmhub_tlb(&self.platform, &self.props.ips, context.mask())
