@@ -8,7 +8,7 @@ use super::cmd::{CommandBuffer, cb};
 use super::draw::{Draw, DrawResources, Rendering, Resolve, emit_draw};
 use super::export::build_pixel_export_state;
 use super::handle::handle;
-use super::internal::{ClearSpec, record_clear_on_load, record_resolves};
+use super::internal::{ClearSpec, record_clear, record_resolves};
 use super::resource::{Buffer, Image};
 use super::state_defs::{MAX_VBS, index_type};
 use super::vertex::{Bound, IndexBuffer, vertex_table};
@@ -22,9 +22,9 @@ use super::vk_defs::{
     VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_STENCIL_READ_ONLY_OPTIMAL,
     VK_RESOLVE_MODE_NONE, VK_STENCIL_FACE_BACK_BIT, VK_STENCIL_FACE_FRONT_BIT, VK_WHOLE_SIZE,
     VkBool32, VkBuffer, VkClearValue, VkCommandBuffer, VkCompareOp, VkCullModeFlags, VkDeviceSize,
-    VkFrontFace, VkImageLayout, VkImageView, VkIndexType, VkPrimitiveTopology, VkRect2D,
-    VkRenderingAttachmentInfo, VkRenderingInfo, VkResolveModeFlagBits, VkStencilFaceFlags,
-    VkStencilOp, VkViewport,
+    VkFrontFace, VkImageAspectFlags, VkImageLayout, VkImageView, VkIndexType, VkPrimitiveTopology,
+    VkRect2D, VkRenderingAttachmentInfo, VkRenderingInfo, VkResolveModeFlagBits,
+    VkStencilFaceFlags, VkStencilOp, VkViewport,
 };
 use super::xfb;
 
@@ -566,6 +566,18 @@ struct Attached<'a> {
     resolve: Option<(VkImageView, VkResolveModeFlagBits)>,
 }
 
+impl Attached<'_> {
+    fn resolve(&self, aspect: VkImageAspectFlags) -> Option<Resolve> {
+        let (dst, mode) = self.resolve?;
+        Some(Resolve {
+            src: self.handle,
+            dst,
+            aspect,
+            mode,
+        })
+    }
+}
+
 /// The view an attachment names, if any, along with its clear value, layout,
 /// and resolve destination.
 ///
@@ -637,14 +649,7 @@ pub(crate) unsafe fn rendering(
             // SAFETY: colour attachments supply `clearValue.color.float32`.
             clear.colors[i] = Some(unsafe { a.value.color.float32 });
         }
-        if let Some((dst, mode)) = a.resolve {
-            resolves[i] = Some(Resolve {
-                src: a.handle,
-                dst,
-                aspect: VK_IMAGE_ASPECT_COLOR_BIT,
-                mode,
-            });
-        }
+        resolves[i] = a.resolve(VK_IMAGE_ASPECT_COLOR_BIT);
     }
     // SAFETY: as the contract says.
     let (d, s) = unsafe {
@@ -658,24 +663,13 @@ pub(crate) unsafe fn rendering(
             // SAFETY: depth attachments supply `clearValue.depthStencil.depth`.
             clear.depth = Some(unsafe { da.value.depthStencil.depth });
         }
-        if let Some((dst, mode)) = da.resolve {
-            resolves[TARGETS] = Some(Resolve {
-                src: da.handle,
-                dst,
-                aspect: VK_IMAGE_ASPECT_DEPTH_BIT,
-                mode,
-            });
-        }
+        resolves[TARGETS] = da.resolve(VK_IMAGE_ASPECT_DEPTH_BIT);
     }
-    if let Some(sa) = &s
-        && let Some((dst, mode)) = sa.resolve
-    {
-        resolves[TARGETS + 1] = Some(Resolve {
-            src: sa.handle,
-            dst,
-            aspect: VK_IMAGE_ASPECT_STENCIL_BIT,
-            mode,
-        });
+    if let Some(sa) = &s {
+        if sa.clear {
+            clear.stencil = Some(unsafe { sa.value.depthStencil.stencil });
+        }
+        resolves[TARGETS + 1] = sa.resolve(VK_IMAGE_ASPECT_STENCIL_BIT);
     }
     let depth = match d.as_ref().or(s.as_ref()) {
         None => None,
@@ -716,7 +710,7 @@ pub(crate) unsafe fn begin_rendering_on(c: &mut CommandBuffer, info: &VkRenderin
     match unsafe { rendering(info) } {
         Ok((r, clear)) => {
             c.state.rendering = Some(r);
-            record_clear_on_load(c, &r, &clear);
+            record_clear(c, &r, r.area, &clear);
         }
         Err(why) => c.fail(VK_ERROR_UNKNOWN, why),
     }

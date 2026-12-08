@@ -1545,4 +1545,123 @@ mod tests {
         };
         assert_eq!(guardband(&v, &line).discard, [1.0625, 1.0625]);
     }
+
+    #[test]
+    fn clear_draws_emit_expected_gfx12_state() {
+        use stel_core::platform::field_get;
+
+        use crate::internal::{ClearSpec, clear_draws};
+
+        let mut col = target();
+        col.samples = 8;
+        let ds_target = DepthTarget {
+            format: e::Z_32_FLOAT,
+            stencil: true,
+            width: 100,
+            height: 60,
+            samples: 8,
+            levels: 1,
+            level: 0,
+            first_layer: 0,
+            last_layer: 0,
+            va: 0x10_0000_0000,
+            stencil_va: 0x10_0010_0000,
+            depth_read_only: false,
+            stencil_read_only: false,
+        };
+        let mut colors = [None; TARGETS];
+        colors[0] = Some(col);
+        let base = Rendering {
+            colors,
+            depth: Some(ds_target),
+            resolves: [None; TARGETS + 2],
+            area: rect(0, 0, 100, 60),
+            view_mask: 0,
+        };
+        let check = |area, spec: &ClearSpec, regs: &[(Reg, u32)], fields: &[(Reg, Field, u32)]| {
+            let mut draws = Vec::new();
+            clear_draws(&base, area, spec, |r, d, p| draws.push((r, d, p)));
+            assert_eq!(draws.len(), 1);
+            let (rendering, draw, push) = draws[0];
+            let st = State {
+                rendering: Some(rendering),
+                draw,
+                ..State::default()
+            };
+            let w = written(&st, DIRECT_TEST);
+            for &(reg, want) in regs {
+                assert_eq!(w.reg(reg), want, "{reg:?}");
+            }
+            for &(reg, field, want) in fields {
+                assert_eq!(field_get(w.reg(reg), field), want, "{reg:?}");
+            }
+            push
+        };
+
+        check(
+            rect(0, 0, 100, 60),
+            &ClearSpec {
+                stencil: Some(0x5a),
+                ..ClearSpec::default()
+            },
+            &[
+                (r::DB_STENCIL_CONTROL, 0x0033_3333),
+                (r::DB_STENCIL_REF, 0x5a5a),
+                (r::DB_STENCIL_READ_MASK, 0xffff),
+                (r::DB_STENCIL_WRITE_MASK, 0xffff),
+                (r::CB_TARGET_MASK, 0),
+            ],
+            &[
+                (r::DB_DEPTH_CONTROL, r::DB_DEPTH_CONTROL_Z_ENABLE, 0),
+                (r::DB_DEPTH_CONTROL, r::DB_DEPTH_CONTROL_Z_WRITE_ENABLE, 0),
+                (r::DB_DEPTH_CONTROL, r::DB_DEPTH_CONTROL_STENCIL_ENABLE, 1),
+                (r::DB_DEPTH_CONTROL, r::DB_DEPTH_CONTROL_BACKFACE_ENABLE, 1),
+                (r::PA_SC_MODE_CNTL_0, r::PA_SC_MODE_CNTL_0_MSAA_ENABLE, 1),
+                (
+                    r::DB_RENDER_OVERRIDE2,
+                    r::DB_RENDER_OVERRIDE2_DECOMPRESS_Z_ON_FLUSH,
+                    1,
+                ),
+            ],
+        );
+
+        let push = check(
+            rect(0, 0, 100, 60),
+            &ClearSpec {
+                depth: Some(0.75),
+                ..ClearSpec::default()
+            },
+            &[(r::CB_TARGET_MASK, 0)],
+            &[
+                (r::DB_DEPTH_CONTROL, r::DB_DEPTH_CONTROL_Z_ENABLE, 1),
+                (r::DB_DEPTH_CONTROL, r::DB_DEPTH_CONTROL_Z_WRITE_ENABLE, 1),
+                (r::DB_DEPTH_CONTROL, r::DB_DEPTH_CONTROL_STENCIL_ENABLE, 0),
+            ],
+        );
+        assert_eq!(push[4], 0.75);
+
+        let mut combined = ClearSpec {
+            depth: Some(0.25),
+            stencil: Some(0x12),
+            ..ClearSpec::default()
+        };
+        combined.colors[0] = Some([0.2, 0.4, 0.6, 0.8]);
+        let push = check(
+            rect(10, 20, 30, 15),
+            &combined,
+            &[
+                (r::CB_TARGET_MASK, 0xf),
+                (r::DB_STENCIL_REF, 0x1212),
+                (r::PA_SC_WINDOW_SCISSOR_TL, 0x0014_000a),
+                (r::PA_SC_WINDOW_SCISSOR_BR, 0x0022_0027),
+                (r::PA_SC_VPORT_SCISSOR_0_TL, 0x0014_000a),
+                (r::PA_SC_VPORT_SCISSOR_0_BR, 0x0022_0027),
+            ],
+            &[
+                (r::DB_DEPTH_CONTROL, r::DB_DEPTH_CONTROL_Z_WRITE_ENABLE, 1),
+                (r::DB_DEPTH_CONTROL, r::DB_DEPTH_CONTROL_STENCIL_ENABLE, 1),
+            ],
+        );
+        assert_eq!(push, [0.2, 0.4, 0.6, 0.8, 0.25]);
+    }
 }

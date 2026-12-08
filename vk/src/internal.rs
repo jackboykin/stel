@@ -2,13 +2,15 @@ use stel_compiler::{
     BindingDesc, BindingKind, PipelineLayoutDesc, SetLayoutDesc, Spec, compile_compute,
     compile_pixel, compile_vertex,
 };
-use stel_core::gc::v12_0_cb::TARGETS;
+use stel_core::gc::v12_0_cb::{ColorTarget, TARGETS};
+use stel_core::gc::v12_0_cb_defs::Z_INVALID;
+use stel_core::gc::v12_0_db::DepthTarget;
 use stel_core::gc::v12_0_rsrc::{self as rsrc, raw_buffer};
 use stel_core::gc::v12_0_surface::Dim;
 
 use super::blend::{Attachment, Blend};
 use super::cmd::{CommandBuffer, State, cb};
-use super::depth::DepthStencil;
+use super::depth::{DepthStencil, StencilFace};
 use super::device::Device;
 use super::draw::{Draw, DrawState, Multisample, Rendering};
 use super::format::{Number, format as format_info};
@@ -28,11 +30,11 @@ use super::vk_defs::{
     VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_REMAINING_ARRAY_LAYERS,
     VK_REMAINING_MIP_LEVELS, VK_RESOLVE_MODE_AVERAGE_BIT, VK_RESOLVE_MODE_SAMPLE_ZERO_BIT,
     VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE,
-    VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
-    VkBlitImageInfo2, VkBuffer, VkBufferImageCopy, VkClearAttachment, VkClearColorValue,
-    VkClearDepthStencilValue, VkClearRect, VkCommandBuffer, VkCopyBufferToImageInfo2,
-    VkCopyImageInfo2, VkCopyImageToBufferInfo2, VkExtent3D, VkFilter, VkFormat, VkImage,
-    VkImageAspectFlags, VkImageBlit, VkImageCopy, VkImageLayout, VkImageResolve,
+    VK_STENCIL_OP_REPLACE, VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+    VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, VkBlitImageInfo2, VkBuffer, VkBufferImageCopy,
+    VkClearAttachment, VkClearColorValue, VkClearDepthStencilValue, VkClearRect, VkCommandBuffer,
+    VkCopyBufferToImageInfo2, VkCopyImageInfo2, VkCopyImageToBufferInfo2, VkExtent3D, VkFilter,
+    VkFormat, VkImage, VkImageAspectFlags, VkImageBlit, VkImageCopy, VkImageLayout, VkImageResolve,
     VkImageSubresourceLayers, VkImageSubresourceRange, VkImageViewCreateInfo, VkOffset3D, VkRect2D,
     VkResolveImageInfo2, VkResolveModeFlagBits, VkResult, VkSamplerCreateInfo, VkViewport,
 };
@@ -41,12 +43,20 @@ use super::vk_defs::{
 pub(crate) struct ClearSpec {
     pub colors: [Option<[f32; 4]>; TARGETS],
     pub depth: Option<f32>,
+    pub stencil: Option<u32>,
 }
 
 impl ClearSpec {
     pub(crate) fn any(&self) -> bool {
-        self.depth.is_some() || self.colors.iter().any(Option::is_some)
+        self.depth.is_some() || self.stencil.is_some() || self.colors.iter().any(Option::is_some)
     }
+}
+
+#[derive(Clone, Copy)]
+struct DepthClear {
+    target: DepthTarget,
+    depth: Option<f32>,
+    stencil: Option<u32>,
 }
 
 /// The clear draw's stages, as glslang compiled them: a fullscreen triangle
@@ -191,50 +201,56 @@ fn words(spv: &[u8]) -> Vec<u32> {
         .collect()
 }
 
-pub(crate) fn record_clear_on_load(c: &mut CommandBuffer, r: &Rendering, clear: &ClearSpec) {
-    if !clear.any() {
+pub(crate) fn clear_draws(
+    r: &Rendering,
+    area: VkRect2D,
+    clear: &ClearSpec,
+    mut emit: impl FnMut(Rendering, DrawState, [f32; 5]),
+) {
+    if !clear.any() || area.extent.width == 0 || area.extent.height == 0 {
         return;
     }
-    let pipe = match clear_pipeline(c.device()) {
-        Ok(p) => p,
-        Err(err) => return c.fail(err, "building internal clear pipeline"),
-    };
-    let vp = VkViewport {
-        x: r.area.offset.x as f32,
-        y: r.area.offset.y as f32,
-        width: r.area.extent.width as f32,
-        height: r.area.extent.height as f32,
-        minDepth: 0.0,
-        maxDepth: 1.0,
-    };
-
-    let mut depth_left = clear.depth;
+    let mut ds = r.depth.and_then(|target| {
+        let depth = clear.depth.filter(|_| target.format != Z_INVALID);
+        let stencil = clear.stencil.filter(|_| target.stencil);
+        (depth.is_some() || stencil.is_some()).then_some(DepthClear {
+            target,
+            depth,
+            stencil,
+        })
+    });
     for (i, col_clear) in clear.colors.iter().enumerate() {
-        let Some(rgba) = *col_clear else {
+        let (Some(rgba), Some(target)) = (*col_clear, r.colors[i]) else {
             continue;
         };
-        let Some(target) = r.colors[i] else {
-            continue;
-        };
-        let do_depth = depth_left.take();
-        emit_one_clear(
-            c,
-            pipe,
-            r.area,
-            vp,
-            Some((target, rgba)),
-            r.depth.zip(do_depth),
-        );
+        let (rendering, draw, push) =
+            clear_state(area, r.view_mask, Some((target, rgba)), ds.take());
+        emit(rendering, draw, push);
     }
-    if let Some(d) = depth_left
-        && let Some(dt) = r.depth
-    {
-        emit_one_clear(c, pipe, r.area, vp, None, Some((dt, d)));
+    if let Some(ds) = ds {
+        let (rendering, draw, push) = clear_state(area, r.view_mask, None, Some(ds));
+        emit(rendering, draw, push);
     }
 }
 
-/// `vkCmdClearAttachments`: the clear-on-load draw, cut to each rectangle.
-/// A rectangle's layers past the first, and stencil, are not built.
+pub(crate) fn record_clear(
+    c: &mut CommandBuffer,
+    r: &Rendering,
+    area: VkRect2D,
+    clear: &ClearSpec,
+) {
+    let mut pipe = None;
+    clear_draws(r, area, clear, |rendering, draw, push| {
+        let p = *pipe.get_or_insert_with(|| {
+            clear_pipeline(c.device())
+                .map_err(|err| c.fail(err, "building internal clear pipeline"))
+        });
+        if let Ok(p) = p {
+            emit_one_clear(c, p, rendering, draw, push);
+        }
+    });
+}
+
 pub(crate) unsafe extern "system" fn cmd_clear_attachments(
     h: VkCommandBuffer,
     na: u32,
@@ -253,10 +269,24 @@ pub(crate) unsafe extern "system" fn cmd_clear_attachments(
     let Some(r) = c.state.rendering else {
         return c.fail(VK_ERROR_UNKNOWN, "clearing attachments outside rendering");
     };
-    let pipe = match clear_pipeline(c.device()) {
-        Ok(p) => p,
-        Err(err) => return c.fail(err, "building internal clear pipeline"),
-    };
+    let mut clear = ClearSpec::default();
+    for a in attachments {
+        // SAFETY: the union's member is the one the aspect names.
+        unsafe {
+            if a.aspectMask & VK_IMAGE_ASPECT_COLOR_BIT != 0 {
+                if let Some(slot) = clear.colors.get_mut(a.colorAttachment as usize) {
+                    *slot = Some(a.clearValue.color.float32);
+                }
+            } else {
+                if a.aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT != 0 {
+                    clear.depth = Some(a.clearValue.depthStencil.depth);
+                }
+                if a.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT != 0 {
+                    clear.stencil = Some(a.clearValue.depthStencil.stencil);
+                }
+            }
+        }
+    }
     for rect in rects {
         if rect.baseArrayLayer != 0 || rect.layerCount != 1 {
             return c.fail(
@@ -264,44 +294,24 @@ pub(crate) unsafe extern "system" fn cmd_clear_attachments(
                 "clearing layers past the first",
             );
         }
-        let vp = VkViewport {
-            x: rect.rect.offset.x as f32,
-            y: rect.rect.offset.y as f32,
-            width: rect.rect.extent.width as f32,
-            height: rect.rect.extent.height as f32,
-            minDepth: 0.0,
-            maxDepth: 1.0,
-        };
-        for a in attachments {
-            if a.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT != 0 {
-                return c.fail(VK_ERROR_FEATURE_NOT_PRESENT, "clearing stencil");
-            }
-            // SAFETY: the union's member is the one the aspect names.
-            let (color, depth) = unsafe {
-                if a.aspectMask & VK_IMAGE_ASPECT_COLOR_BIT != 0 {
-                    let target = r.colors.get(a.colorAttachment as usize).copied().flatten();
-                    (target.map(|t| (t, a.clearValue.color.float32)), None)
-                } else {
-                    (None, r.depth.map(|t| (t, a.clearValue.depthStencil.depth)))
-                }
-            };
-            if color.is_some() || depth.is_some() {
-                emit_one_clear(c, pipe, rect.rect, vp, color, depth);
-            }
-        }
+        record_clear(c, &r, rect.rect, &clear);
     }
 }
 
-/// One clear draw, on a copy of the bound state so the application's stays
-/// as it bound it.
-fn emit_one_clear(
-    c: &mut CommandBuffer,
-    pipe: *const GraphicsPipeline,
+fn clear_state(
     area: VkRect2D,
-    vp: VkViewport,
-    color: Option<(stel_core::gc::v12_0_cb::ColorTarget, [f32; 4])>,
-    depth: Option<(stel_core::gc::v12_0_db::DepthTarget, f32)>,
-) {
+    view_mask: u32,
+    color: Option<(ColorTarget, [f32; 4])>,
+    ds: Option<DepthClear>,
+) -> (Rendering, DrawState, [f32; 5]) {
+    let vp = VkViewport {
+        x: area.offset.x as f32,
+        y: area.offset.y as f32,
+        width: area.extent.width as f32,
+        height: area.extent.height as f32,
+        minDepth: 0.0,
+        maxDepth: 1.0,
+    };
     let mut colors = [None; TARGETS];
     let mut blend = Blend::default();
     let rgba = match color {
@@ -321,47 +331,80 @@ fn emit_one_clear(
             [0.0; 4]
         }
     };
-    let (depth_target, depth_val, depth_state) = match depth {
-        Some((dt, z)) => (
-            Some(dt),
-            z,
-            DepthStencil {
-                depth_test: true,
-                depth_write: true,
-                compare: VK_COMPARE_OP_ALWAYS,
-                ..DepthStencil::default()
-            },
-        ),
+    let (depth_target, depth_val, depth_state) = match ds {
+        Some(dc) => {
+            let face = dc
+                .stencil
+                .map_or_else(StencilFace::default, |reference| StencilFace {
+                    fail: VK_STENCIL_OP_REPLACE,
+                    pass: VK_STENCIL_OP_REPLACE,
+                    depth_fail: VK_STENCIL_OP_REPLACE,
+                    compare: VK_COMPARE_OP_ALWAYS,
+                    compare_mask: 0xff,
+                    write_mask: 0xff,
+                    reference,
+                });
+            (
+                Some(dc.target),
+                dc.depth.unwrap_or(0.0),
+                DepthStencil {
+                    depth_test: dc.depth.is_some(),
+                    depth_write: dc.depth.is_some(),
+                    compare: VK_COMPARE_OP_ALWAYS,
+                    stencil_test: dc.stencil.is_some(),
+                    front: face,
+                    back: face,
+                    ..DepthStencil::default()
+                },
+            )
+        }
         None => (None, 0.0, DepthStencil::default()),
     };
 
     let samples = color
         .map(|(t, _)| t.samples)
-        .or_else(|| depth.map(|(d, _)| d.samples))
+        .or_else(|| ds.map(|dc| dc.target.samples))
         .unwrap_or(1);
+    let rendering = Rendering {
+        colors,
+        depth: depth_target,
+        resolves: [None; TARGETS + 2],
+        area,
+        view_mask,
+    };
+    let draw = DrawState {
+        viewport: Some(vp),
+        scissor: Some(area),
+        multisample: Multisample {
+            samples,
+            ..Multisample::default()
+        },
+        blend,
+        depth: depth_state,
+        ..DrawState::default()
+    };
+    (
+        rendering,
+        draw,
+        [rgba[0], rgba[1], rgba[2], rgba[3], depth_val],
+    )
+}
+
+/// One clear draw, on a copy of the bound state so the application's stays
+/// as it bound it.
+fn emit_one_clear(
+    c: &mut CommandBuffer,
+    pipe: *const GraphicsPipeline,
+    rendering: Rendering,
+    draw_state: DrawState,
+    push_vals: [f32; 5],
+) {
     let mut st = State {
         graphics: Some(pipe),
-        rendering: Some(Rendering {
-            colors,
-            depth: depth_target,
-            resolves: [None; TARGETS + 2],
-            area,
-            view_mask: c.state.rendering.map_or(0, |r| r.view_mask),
-        }),
-        draw: DrawState {
-            viewport: Some(vp),
-            scissor: Some(area),
-            multisample: Multisample {
-                samples,
-                ..Multisample::default()
-            },
-            blend,
-            depth: depth_state,
-            ..DrawState::default()
-        },
+        rendering: Some(rendering),
+        draw: draw_state,
         ..c.state
     };
-    let push_vals = [rgba[0], rgba[1], rgba[2], rgba[3], depth_val];
     for (k, v) in push_vals.iter().enumerate() {
         st.push[k * 4..(k + 1) * 4].copy_from_slice(&v.to_bits().to_le_bytes());
     }
