@@ -131,6 +131,8 @@ struct stel_bo {
 			/* Card generation whose allocator handed out `blocks`. */
 			u64 gen;
 			u64 fence_context;
+			/* What a mapping reads once a reset has zapped it. */
+			struct page *dead_page;
 			u32 count;
 			u32 *blocks;
 		} vram;
@@ -207,6 +209,8 @@ static void stel_bo_free(struct drm_gem_object *obj)
 
 	switch (bo->kind) {
 	case STEL_BO_VRAM:
+		if (bo->vram.dead_page)
+			__free_page(bo->vram.dead_page);
 		if (!bo->vram.borrowed)
 			stel_blocks_free(sd->card, bo->vram.blocks, bo->vram.count, bo->vram.gen);
 		break;
@@ -364,14 +368,46 @@ out:
 	return r;
 }
 
+static struct page *stel_bo_dead_page(struct stel_bo *bo)
+{
+	struct page *dead = READ_ONCE(bo->vram.dead_page);
+	struct page *fresh;
+
+	if (dead)
+		return dead;
+	fresh = alloc_page(GFP_KERNEL | __GFP_ZERO);
+	if (!fresh)
+		return NULL;
+	dead = cmpxchg(&bo->vram.dead_page, NULL, fresh);
+	if (dead) {
+		__free_page(fresh);
+		return dead;
+	}
+	return fresh;
+}
+
+/*
+ * A host object's pages come as they are touched. Vram is mapped whole by
+ * stel_bo_mmap, so a fault there is on a mapping a reset zapped: the pointer
+ * stays good and reads a page of the object's own.
+ */
 static vm_fault_t stel_bo_fault(struct vm_fault *vmf)
 {
 	struct vm_area_struct *vma = vmf->vma;
 	struct stel_bo *bo = to_bo(vma->vm_private_data);
+	struct page *dead;
 
-	if (bo->kind != STEL_BO_HOST || vmf->pgoff >= bo->bus.host.nr_pages)
-		return VM_FAULT_SIGBUS;
-	return vmf_insert_pfn(vma, vmf->address, page_to_pfn(bo->bus.host.pages[vmf->pgoff]));
+	if (bo->kind == STEL_BO_HOST) {
+		if (vmf->pgoff >= bo->bus.host.nr_pages)
+			return VM_FAULT_SIGBUS;
+		return vmf_insert_pfn(vma, vmf->address,
+				      page_to_pfn(bo->bus.host.pages[vmf->pgoff]));
+	}
+	dead = stel_bo_dead_page(bo);
+	if (!dead)
+		return VM_FAULT_OOM;
+	return vmf_insert_pfn_prot(vma, vmf->address, page_to_pfn(dead),
+				   vm_get_page_prot(vma->vm_flags));
 }
 
 static const struct vm_operations_struct stel_bo_vm_ops = {
