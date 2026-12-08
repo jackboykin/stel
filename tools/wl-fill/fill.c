@@ -13,6 +13,7 @@
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES2/gl2.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -123,8 +124,9 @@ static const struct xdg_toplevel_listener toplevel_listener = {toplevel_configur
 static int show_shm(struct wl_surface *s)
 {
 	int stride = width * 4, bytes = stride * height;
-	int fd = memfd_create("wl-fill", MFD_CLOEXEC);
-	if (fd < 0 || ftruncate(fd, bytes) < 0)
+	int fd = memfd_create("wl-fill", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+	/* Sealed against shrinking, as toolkits do: a udmabuf takes no other. */
+	if (fd < 0 || ftruncate(fd, bytes) < 0 || fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK) < 0)
 		return 0;
 	uint32_t *px = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
 	if (px == MAP_FAILED)

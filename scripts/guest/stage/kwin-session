@@ -18,11 +18,19 @@ dbus-send --session --print-reply --dest=org.kde.KWin /KWin org.kde.KWin.support
 busctl --address="$DBUS_SESSION_BUS_ADDRESS" call org.kde.KWin.ScreenShot2 \
   /org/kde/KWin/ScreenShot2 org.kde.KWin.ScreenShot2 CaptureActiveScreen 'a{sv}h' 0 3 \
   3> "$out/shot.raw" > "$out/shot.txt" 2>&1
+# Shared memory reaches the card as a udmabuf the card is attached to; a copy
+# through kwin's own mapping would show the same picture.
+awk '/^[0-9]/ { u = /\tudmabuf\t/ } u' /sys/kernel/debug/dma_buf/bufinfo > "$out/import.txt" 2>&1
 sleep 2
 kill $fill
 field() { sed -n "s/.*\"$1\" [us] \"\{0,1\}\([0-9a-z]*\).*/\1/p" "$out/shot.txt"; }
 wl-fill judge "$out/shot.raw" "$(field width)" "$(field height)" "$(field stride)" \
   "$(field format)" > "$out/judge.txt" 2>&1
-echo $? > "$out/judge.rc"
-cat "$out/fill.txt" "$out/shot.txt" "$out/judge.txt" > "$out/report.txt"
+rc=$?
+if [ "${through:-shm}" = shm ] && ! grep -Eq '^[[:space:]]+[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-9]' "$out/import.txt"; then
+  echo "kwin-session: no udmabuf is attached to the card" >> "$out/judge.txt"
+  rc=1
+fi
+echo $rc > "$out/judge.rc"
+cat "$out/fill.txt" "$out/shot.txt" "$out/import.txt" "$out/judge.txt" > "$out/report.txt"
 wait

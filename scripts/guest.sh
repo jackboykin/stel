@@ -13,6 +13,8 @@
 #   scripts/vfio-run.sh scripts/guest.sh <dir> load <log> 0000:03:00.0
 # Without one the caller bounds it:
 #   timeout 300 scripts/guest.sh <dir> load <log>
+# A warning is a panic, and dma debugging reports on stel alone: udmabuf maps
+# for its own device segments longer than that device claims to support.
 # GUEST_ENV adds name=value words to the kernel command line, which reach
 # the stage as its environment (MESA_DEBUG=1, say); through vfio-run.sh, set
 # it in the payload (scripts/vfio-run.sh env GUEST_ENV=... scripts/guest.sh ...).
@@ -39,7 +41,7 @@ fi
   -virtfs local,path=/nix/store,mount_tag=store,security_model=none,readonly=on \
   -virtfs local,path="$out",mount_tag=out,security_model=none \
   -kernel "$dir/bzImage" -initrd "$dir/initrd" \
-  -append "console=ttyS0,115200 ignore_loglevel panic=-1 oops=panic panic_on_warn=1 stel_stage=$stage ${GUEST_ENV:-}" \
+  -append "console=ttyS0,115200 ignore_loglevel panic=-1 oops=panic panic_on_warn=1 dma_debug_driver=stel stel_stage=$stage ${GUEST_ENV:-}" \
   -serial "file:$log" \
   "${card[@]}"
 rc=$(grep -ao 'stel-guest: rc [0-9]*' "$log" | tail -1 | cut -d' ' -f3)

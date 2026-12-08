@@ -16,11 +16,6 @@ mount -t devpts pts /dev/pts
 # unless $animations says how many times slower than usual they run.
 mkdir -p /tmp/home/.config
 printf '[KDE]\nAnimationDurationFactor=%s\n' "${animations:-0}" > /tmp/home/.config/kdeglobals
-# kwin reads a client's shared memory through udmabuf where it can, and the
-# guest kernel's dma debugging warns of udmabuf's own mapping (a segment
-# longer than the device claims to support), which here is a panic. Without
-# the device kwin maps the memory itself.
-rm -f /dev/udmabuf
 s=/run/current-system/sw
 with-stel env PATH="/bin:$s/bin" HOME=/tmp/home XDG_RUNTIME_DIR=/tmp/xdg \
   XDG_DATA_DIRS="$s/share" XDG_CONFIG_DIRS="$s/etc/xdg" \
