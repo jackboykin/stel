@@ -13,17 +13,18 @@ use super::state_defs::{MAX_VBS, index_type};
 use super::vertex::{Bound, IndexBuffer, vertex_table};
 use super::view::ImageView;
 use super::vk_defs::{
-    VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ERROR_UNKNOWN, VK_IMAGE_ASPECT_COLOR_BIT,
-    VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT,
-    VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_STENCIL_READ_ONLY_OPTIMAL,
+    VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_LOAD_OP_LOAD,
+    VK_ERROR_UNKNOWN, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT,
+    VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_STENCIL_READ_ONLY_OPTIMAL,
     VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL,
     VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL,
     VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_STENCIL_READ_ONLY_OPTIMAL,
-    VK_RESOLVE_MODE_NONE, VK_STENCIL_FACE_BACK_BIT, VK_STENCIL_FACE_FRONT_BIT, VK_WHOLE_SIZE,
-    VkBool32, VkBuffer, VkClearValue, VkCommandBuffer, VkCompareOp, VkCullModeFlags, VkDeviceSize,
-    VkFrontFace, VkImageAspectFlags, VkImageLayout, VkImageView, VkIndexType, VkPrimitiveTopology,
-    VkRect2D, VkRenderingAttachmentInfo, VkRenderingInfo, VkResolveModeFlagBits,
-    VkStencilFaceFlags, VkStencilOp, VkViewport,
+    VK_RESOLVE_MODE_AVERAGE_BIT, VK_RESOLVE_MODE_NONE, VK_RESOLVE_MODE_SAMPLE_ZERO_BIT,
+    VK_STENCIL_FACE_BACK_BIT, VK_STENCIL_FACE_FRONT_BIT, VK_WHOLE_SIZE, VkBool32, VkBuffer,
+    VkClearValue, VkCommandBuffer, VkCompareOp, VkCullModeFlags, VkDeviceSize, VkFrontFace,
+    VkImageAspectFlags, VkImageLayout, VkImageView, VkIndexType, VkPrimitiveTopology, VkRect2D,
+    VkRenderingAttachmentInfo, VkRenderingInfo, VkResolveModeFlagBits, VkStencilFaceFlags,
+    VkStencilOp, VkViewport,
 };
 use super::xfb;
 
@@ -582,20 +583,34 @@ impl Attached<'_> {
 ///
 /// # Safety
 /// `att` is null or a valid attachment naming null or this driver's view.
-unsafe fn attached<'a>(att: *const VkRenderingAttachmentInfo) -> Option<Attached<'a>> {
+unsafe fn attached<'a>(
+    att: *const VkRenderingAttachmentInfo,
+) -> Result<Option<Attached<'a>>, &'static str> {
     // SAFETY: per the contract above.
-    let a = (unsafe { att.as_ref() }).filter(|a| a.imageView != 0)?;
-    let resolve = (a.resolveMode != VK_RESOLVE_MODE_NONE && a.resolveImageView != 0)
-        .then_some((a.resolveImageView, a.resolveMode));
-    Some(Attached {
+    let Some(a) = (unsafe { att.as_ref() }).filter(|a| a.imageView != 0) else {
+        return Ok(None);
+    };
+    let clear = match a.loadOp {
+        VK_ATTACHMENT_LOAD_OP_CLEAR => true,
+        VK_ATTACHMENT_LOAD_OP_LOAD | VK_ATTACHMENT_LOAD_OP_DONT_CARE => false,
+        _ => return Err("unsupported attachment load op"),
+    };
+    let resolve = match a.resolveMode {
+        VK_RESOLVE_MODE_NONE => None,
+        VK_RESOLVE_MODE_AVERAGE_BIT | VK_RESOLVE_MODE_SAMPLE_ZERO_BIT => {
+            (a.resolveImageView != 0).then_some((a.resolveImageView, a.resolveMode))
+        }
+        _ => return Err("unsupported resolve mode"),
+    };
+    Ok(Some(Attached {
         // SAFETY: as above.
         view: unsafe { handle::<ImageView>(a.imageView) },
         handle: a.imageView,
-        clear: a.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR,
+        clear,
         value: a.clearValue,
         layout: a.imageLayout,
         resolve,
-    })
+    }))
 }
 
 fn depth_is_read_only(layout: VkImageLayout) -> bool {
@@ -633,7 +648,7 @@ pub(crate) unsafe fn rendering(
     let mut clear = ClearSpec::default();
     for (i, slot) in colors.iter_mut().enumerate().take(n) {
         // SAFETY: the info holds `n` colour attachments.
-        let Some(a) = (unsafe { attached(info.pColorAttachments.add(i)) }) else {
+        let Some(a) = (unsafe { attached(info.pColorAttachments.add(i)) })? else {
             continue;
         };
         let v = a.view;
@@ -651,12 +666,9 @@ pub(crate) unsafe fn rendering(
         resolves[i] = a.resolve(VK_IMAGE_ASPECT_COLOR_BIT);
     }
     // SAFETY: as the contract says.
-    let (d, s) = unsafe {
-        (
-            attached(info.pDepthAttachment),
-            attached(info.pStencilAttachment),
-        )
-    };
+    let d = unsafe { attached(info.pDepthAttachment) }?;
+    // SAFETY: as the contract says.
+    let s = unsafe { attached(info.pStencilAttachment) }?;
     if let Some(da) = &d {
         if da.clear {
             // SAFETY: depth attachments supply `clearValue.depthStencil.depth`.
