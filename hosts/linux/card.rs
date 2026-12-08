@@ -37,7 +37,7 @@ use super::stel::platform::Bar;
 use super::stel::pm4::{IndirectBuffer, MAX_GFX_QUEUE_SLOTS, OFF_FENCE, Ring};
 use super::stel::edid::Mode;
 use super::stel::props::{Axis, DeviceProps, Timing};
-use super::stel::vm::{AddressSpace, MemType};
+use super::stel::vm::{AddressSpace, BusRun, MemType, PagePerms, VA_WINDOW_BYTES};
 use super::stel::waits::Waits;
 
 const STEL_IRQ_FENCE: u32 = 1 << 0;
@@ -110,6 +110,8 @@ pub(crate) struct CMode {
 
 #[unsafe(export_name = "stel_block_bytes")]
 static STEL_BLOCK_BYTES: u64 = BLOCK_SIZE;
+#[unsafe(export_name = "stel_va_window_bytes")]
+static STEL_VA_WINDOW_BYTES: u64 = VA_WINDOW_BYTES;
 #[unsafe(export_name = "stel_off_fence")]
 static STEL_OFF_FENCE: u64 = OFF_FENCE;
 #[unsafe(export_name = "stel_blanks")]
@@ -137,18 +139,24 @@ struct Inner {
 }
 
 impl Inner {
-    /// Shut a live device down, which resets the card.
-    fn shut_down(&mut self) {
+    /// Shut a live device down, which resets the card. Whether the card was
+    /// reset, or was down already, and so reaches no host memory.
+    fn shut_down(&mut self) -> bool {
         if !self.live {
-            return;
+            return true;
         }
         // SAFETY: `dev` is initialized while `live` is true.
-        if let Err(e) = unsafe { self.dev.assume_init_mut() }.shutdown_in_place() {
-            pr_err!("shutdown: {}\n", Show(e));
-        }
+        let ok = match unsafe { self.dev.assume_init_mut() }.shutdown_in_place() {
+            Ok(()) => true,
+            Err(e) => {
+                pr_err!("shutdown: {}\n", Show(e));
+                false
+            }
+        };
         self.live = false;
         // SAFETY: `dev` is torn down and no longer live.
         unsafe { core::ptr::drop_in_place(self.dev.as_mut_ptr()) };
+        ok
     }
 }
 
@@ -479,11 +487,11 @@ extern "C" fn stel_card_faulting(p: *mut Card) -> bool {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn stel_card_begin_reset(p: *mut Card) -> bool {
+extern "C" fn stel_card_begin_reset(p: *mut Card) -> u64 {
     let c = card(p);
     let mut g = c.inner.lock();
     if !g.live || (!g.dead && !c.fault_pending.load(Ordering::Acquire)) {
-        return false;
+        return 0;
     }
     let Inner {
         dev,
@@ -509,23 +517,28 @@ extern "C" fn stel_card_begin_reset(p: *mut Card) -> bool {
     _ = write!(text, "{}", c.waits);
 
     c.befell.resets.fetch_add(1, Ordering::Relaxed);
+    let retired = g.epoch;
     g.epoch = g.epoch.wrapping_add(1);
     c.live_gen.store(g.epoch, Ordering::Release);
     g.resetting = true;
-    true
+    retired
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn stel_card_finish_reset(p: *mut Card) -> c_int {
+extern "C" fn stel_card_finish_reset(p: *mut Card, reset_ok: *mut bool) -> c_int {
     let c = card(p);
     let mut g = c.inner.lock();
     if !g.resetting {
+        // SAFETY: glue.c passes a writable `reset_ok`.
+        unsafe { reset_ok.write(false) };
         return EINVAL.to_errno();
     }
     // Shutting the card down resets it, which wipes the display: its scan
     // ends here, for good.
     c.scanning.store(false, Ordering::Release);
-    g.shut_down();
+    let ok = g.shut_down();
+    // SAFETY: glue.c passes a writable `reset_ok`.
+    unsafe { reset_ok.write(ok) };
     g.queue_slots = Slots::clear_below(MAX_GFX_QUEUE_SLOTS);
     g.dead = false;
     let kp = Kp {
@@ -551,10 +564,10 @@ extern "C" fn stel_card_finish_reset(p: *mut Card) -> c_int {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn stel_card_shut_down(p: *mut Card) {
+extern "C" fn stel_card_shut_down(p: *mut Card) -> bool {
     let c = card(p);
     c.scanning.store(false, Ordering::Release);
-    c.inner.lock().shut_down();
+    c.inner.lock().shut_down()
 }
 
 #[unsafe(no_mangle)]
@@ -1051,35 +1064,82 @@ extern "C" fn stel_open_map(
     }
 }
 
-/// Take a buffer's mapping out of an open's space. Where that cannot be
-/// done the card is dead, or ends here: either way this generation hands
-/// nothing out again, so the buffer's blocks may be freed all the same.
 #[unsafe(no_mangle)]
-extern "C" fn stel_open_unmap(p: *mut Card, o: *mut Open, key: u64) {
+extern "C" fn stel_open_map_bus(
+    p: *mut Card,
+    o: *mut Open,
+    key: u64,
+    runs: *const BusRun,
+    run_count: u32,
+    slots: u32,
+    writable: bool,
+    uncached: bool,
+) -> c_int {
+    if run_count == 0 || runs.is_null() {
+        return EINVAL.to_errno();
+    }
+    // SAFETY: glue.c passes `run_count` valid `BusRun` entries it owns.
+    let runs = unsafe { core::slice::from_raw_parts(runs, run_count as usize) };
+    let perms = if writable {
+        PagePerms::Rwx
+    } else {
+        PagePerms::Ro
+    };
+    let mtype = if uncached { MemType::Uc } else { MemType::Nc };
+    let r = card(p).with_open(
+        open(o),
+        |dev, _, _, OpenParts { space, maps, .. }| -> Result<(), Error> {
+            maps.reserve(1, GFP_KERNEL)
+                .map_err(|_| ErrorKind::OutOfMemory.at("mapping record", 0u8, 0u8))?;
+            let va = dev.map_bus(space, runs, perms, mtype)?;
+            maps.push(Mapping { key, va, count: slots }, GFP_KERNEL)
+                .map_err(|_| ErrorKind::OutOfMemory.at("mapping record", 0u8, 0u8))
+        },
+    );
+    match r {
+        Ok(()) => 0,
+        Err(e) => {
+            pr_debug!("map_bus: {}\n", Show(e));
+            errno(&e)
+        }
+    }
+}
+
+/// Take a buffer's mapping out of an open's space. 0 if the card no longer
+/// reaches it; otherwise the generation it was mapped in, whose reset must
+/// finish before that is so.
+#[unsafe(no_mangle)]
+extern "C" fn stel_open_unmap(p: *mut Card, o: *mut Open, key: u64) -> u64 {
     let c = card(p);
     let mut g = c.inner.lock();
     // SAFETY: an open's state is reached only under the card's mutex.
     let st = unsafe { &mut *open(o).st.get() };
     let Some(i) = st.maps.iter().position(|m| m.key == key) else {
-        return;
+        return 0;
     };
     let last = st.maps.len() - 1;
     st.maps.swap(i, last);
     let Some(m) = st.maps.pop() else {
-        return;
+        return 0;
     };
+    let map_gen = st.epoch;
     let healthy = g.live && !g.resetting && !g.dead && !c.fault_pending.load(Ordering::Acquire);
     if !healthy || !st.usable(g.epoch) {
-        return;
+        return map_gen;
     }
     // SAFETY: `g.dev` and `st.space` are live in the same generation.
     let dev = unsafe { g.dev.assume_init_mut() };
     let space = unsafe { st.space.assume_init_mut() };
-    if let Err(e) = dev.unmap(space, m.va, m.count) {
-        pr_debug!("unmap: {}\n", Show(e));
-    }
+    let unmapped = match dev.unmap(space, m.va, m.count) {
+        Ok(()) => true,
+        Err(e) => {
+            pr_debug!("unmap: {}\n", Show(e));
+            false
+        }
+    };
     let ended = dev.ended();
     c.ended(&mut g.dead, ended);
+    if unmapped { 0 } else { map_gen }
 }
 
 pub(crate) fn queue_create(

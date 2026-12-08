@@ -8,15 +8,19 @@
  * is Rust's (stel.h).
  */
 #include <linux/aperture.h>
+#include <linux/dma-buf.h>
 #include <linux/dma-fence.h>
+#include <linux/dma-mapping.h>
 #include <linux/file.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/pci.h>
+#include <linux/scatterlist.h>
 #include <linux/seq_file.h>
 #include <linux/sync_file.h>
+#include <linux/vmalloc.h>
 #include <linux/wait.h>
 #include <linux/workqueue.h>
 
@@ -53,6 +57,15 @@ struct stel_device {
 	wait_queue_head_t fence_wq;
 	spinlock_t points_lock;
 	struct list_head points;
+	u64 host_limit_pages;
+	atomic64_t host_used_pages;
+	/*
+	 * Host objects the card may still reach, held until a reset finishes
+	 * past the generation they were mapped in.
+	 */
+	spinlock_t retire_lock;
+	struct list_head retiring_bos;
+	u64 reset_done_gen;
 	struct work_struct reset_work;
 	/* Runs while a queue has work outstanding, so a hung one ends the card. */
 	struct delayed_work watch_work;
@@ -95,23 +108,50 @@ static struct stel_device *to_sd(struct drm_device *dev)
 
 static void stel_wake(struct stel_device *sd);
 
-/* Memory: whole blocks, which never move. */
+enum stel_bo_kind {
+	STEL_BO_VRAM,
+	STEL_BO_HOST,
+	STEL_BO_IMPORT,
+};
+
+/* Memory: blocks of vram, pages of our own, or another driver's dma-buf. */
 struct stel_bo {
 	struct drm_gem_object base;
-	/* The firmware's scanout, or blocks never had: not ours to free. */
-	bool borrowed;
-	bool contiguous;
-	/* Every open maps it around the gpu's l2 (STEL_ALLOC_UNCACHED). */
-	bool uncached;
-	/* Backing block for a queue: exposes only the 4 KiB fence page RO. */
-	bool fence_only;
-	/* Set on queue destroy, so its waiters and fences end at once. */
-	bool queue_dead;
-	/* Card generation whose allocator handed out `blocks`. */
-	u64 gen;
-	u64 fence_context;
-	u32 count;
-	u32 blocks[] __counted_by(count);
+	enum stel_bo_kind kind;
+	union {
+		struct {
+			/* The firmware's scanout, or blocks never had: not ours to free. */
+			bool borrowed;
+			/* Every open maps it around the gpu's l2 (STEL_ALLOC_UNCACHED). */
+			bool uncached;
+			/* Backing block for a queue: exposes only the 4 KiB fence page RO. */
+			bool fence_only;
+			/* Set on queue destroy, so its waiters and fences end at once. */
+			bool queue_dead;
+			/* Card generation whose allocator handed out `blocks`. */
+			u64 gen;
+			u64 fence_context;
+			u32 count;
+			u32 *blocks;
+		} vram;
+		struct {
+			struct list_head retire_link;
+			u64 retire_gen;
+			struct sg_table *sgt;
+			struct stel_bus_run *runs;
+			u32 nr_runs;
+			union {
+				struct {
+					bool uncached;
+					struct page **pages;
+					u32 nr_pages;
+				} host;
+				struct {
+					bool writable;
+				} import;
+			};
+		} bus;
+	};
 };
 
 static struct stel_bo *to_bo(struct drm_gem_object *obj)
@@ -119,12 +159,77 @@ static struct stel_bo *to_bo(struct drm_gem_object *obj)
 	return container_of(obj, struct stel_bo, base);
 }
 
+static void stel_bo_retire(struct stel_device *sd, struct stel_bo *bo, u64 stuck_gen)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&sd->retire_lock, flags);
+	if (stuck_gen > sd->reset_done_gen) {
+		if (list_empty(&bo->bus.retire_link)) {
+			drm_gem_object_get(&bo->base);
+			list_add_tail(&bo->bus.retire_link, &sd->retiring_bos);
+		}
+		bo->bus.retire_gen = max(bo->bus.retire_gen, stuck_gen);
+	}
+	spin_unlock_irqrestore(&sd->retire_lock, flags);
+}
+
+static void stel_retire_drain(struct stel_device *sd, u64 up_to_gen)
+{
+	struct stel_bo *bo, *put;
+	unsigned long flags;
+
+	for (;;) {
+		put = NULL;
+		spin_lock_irqsave(&sd->retire_lock, flags);
+		if (up_to_gen > sd->reset_done_gen)
+			sd->reset_done_gen = up_to_gen;
+		list_for_each_entry(bo, &sd->retiring_bos, bus.retire_link)
+		{
+			if (bo->bus.retire_gen <= sd->reset_done_gen) {
+				list_del_init(&bo->bus.retire_link);
+				put = bo;
+				break;
+			}
+		}
+		spin_unlock_irqrestore(&sd->retire_lock, flags);
+		if (!put)
+			break;
+		drm_gem_object_put(&put->base);
+	}
+}
+
 static void stel_bo_free(struct drm_gem_object *obj)
 {
 	struct stel_bo *bo = to_bo(obj);
+	struct stel_device *sd = to_sd(obj->dev);
+	u32 i;
 
-	if (!bo->borrowed)
-		stel_blocks_free(to_sd(obj->dev)->card, bo->blocks, bo->count, bo->gen);
+	switch (bo->kind) {
+	case STEL_BO_VRAM:
+		if (!bo->vram.borrowed)
+			stel_blocks_free(sd->card, bo->vram.blocks, bo->vram.count, bo->vram.gen);
+		break;
+	case STEL_BO_HOST:
+		kvfree(bo->bus.runs);
+		if (bo->bus.sgt) {
+			dma_unmap_sgtable(obj->dev->dev, bo->bus.sgt, DMA_BIDIRECTIONAL, 0);
+			sg_free_table(bo->bus.sgt);
+			kfree(bo->bus.sgt);
+		}
+		if (bo->bus.host.pages) {
+			for (i = 0; i < bo->bus.host.nr_pages; i++)
+				if (bo->bus.host.pages[i])
+					__free_page(bo->bus.host.pages[i]);
+			kvfree(bo->bus.host.pages);
+		}
+		atomic64_sub(bo->bus.host.nr_pages, &sd->host_used_pages);
+		break;
+	case STEL_BO_IMPORT:
+		kvfree(bo->bus.runs);
+		drm_prime_gem_destroy(obj, bo->bus.sgt);
+		break;
+	}
 	drm_gem_object_release(obj);
 	kfree(bo);
 }
@@ -132,14 +237,35 @@ static void stel_bo_free(struct drm_gem_object *obj)
 static int stel_bo_open(struct drm_gem_object *obj, struct drm_file *file)
 {
 	struct stel_bo *bo = to_bo(obj);
+	struct stel_device *sd = to_sd(obj->dev);
 
-	return stel_open_map(to_sd(obj->dev)->card, file->driver_priv, (u64)(uintptr_t)obj,
-			     bo->blocks, bo->count, bo->gen, bo->uncached);
+	if (bo->kind == STEL_BO_VRAM)
+		return stel_open_map(sd->card, file->driver_priv, (u64)(uintptr_t)obj,
+				     bo->vram.blocks, bo->vram.count, bo->vram.gen,
+				     bo->vram.uncached);
+	return stel_open_map_bus(sd->card, file->driver_priv, (u64)(uintptr_t)obj, bo->bus.runs,
+				 bo->bus.nr_runs, DIV_ROUND_UP(obj->size, stel_block_bytes),
+				 bo->kind == STEL_BO_HOST || bo->bus.import.writable,
+				 bo->kind == STEL_BO_HOST && bo->bus.host.uncached);
 }
 
 static void stel_bo_close(struct drm_gem_object *obj, struct drm_file *file)
 {
-	stel_open_unmap(to_sd(obj->dev)->card, file->driver_priv, (u64)(uintptr_t)obj);
+	struct stel_bo *bo = to_bo(obj);
+	struct stel_device *sd = to_sd(obj->dev);
+	u64 stuck = stel_open_unmap(sd->card, file->driver_priv, (u64)(uintptr_t)obj);
+
+	if (stuck && bo->kind != STEL_BO_VRAM)
+		stel_bo_retire(sd, bo, stuck);
+}
+
+static struct sg_table *stel_bo_get_sg_table(struct drm_gem_object *obj)
+{
+	struct stel_bo *bo = to_bo(obj);
+
+	if (bo->kind != STEL_BO_HOST)
+		return ERR_PTR(-ENOSYS);
+	return drm_prime_pages_to_sg(obj->dev, bo->bus.host.pages, bo->bus.host.nr_pages);
 }
 
 static const struct file_operations stel_fops;
@@ -151,24 +277,56 @@ static int stel_bo_mmap(struct drm_gem_object *obj, struct vm_area_struct *vma)
 	struct stel_device *sd = to_sd(dev);
 	u64 vram_bus = sd->bars.vram_bus;
 	unsigned long len = vma->vm_end - vma->vm_start;
+	bool own_file = vma->vm_file->f_op == &stel_fops;
 	int idx;
 	u32 i;
 	int r;
 
+	if (bo->kind == STEL_BO_IMPORT) {
+		if (!own_file || vma->vm_pgoff - drm_vma_node_start(&obj->vma_node) != 0 ||
+		    len != obj->size)
+			return -EINVAL;
+		if (!bo->bus.import.writable) {
+			if (vma->vm_flags & VM_WRITE)
+				return -EACCES;
+			vm_flags_clear(vma, VM_MAYWRITE);
+		}
+		vma->vm_private_data = NULL;
+		vma->vm_ops = NULL;
+		r = dma_buf_mmap(obj->dma_buf, vma, 0);
+		if (!r) {
+			vm_flags_set(vma, VM_DONTEXPAND);
+			drm_gem_object_put(obj);
+		}
+		return r;
+	}
+
+	if (bo->kind == STEL_BO_HOST) {
+		if (vma_is_cow_mapping(vma))
+			return -EINVAL;
+		/* Our file and a dma-buf's both come with the fake offset on. */
+		vma->vm_pgoff -= drm_vma_node_start(&obj->vma_node);
+		if ((u64)vma->vm_pgoff * PAGE_SIZE + len > obj->size)
+			return -EINVAL;
+		vm_flags_set(vma, VM_PFNMAP | VM_DONTEXPAND | VM_DONTDUMP);
+		vma->vm_page_prot = vm_get_page_prot(vma->vm_flags);
+		return 0;
+	}
+
 	/*
-	 * Only through our own file: unplugging and reset zap those mappings,
-	 * while one made through a dma-buf's file would outlive the card.
+	 * Vram only through our own file: unplugging and reset zap those
+	 * mappings, while one made through a dma-buf's file would outlive the card.
 	 */
-	if (vma->vm_file->f_op != &stel_fops)
+	if (!own_file || vma_is_cow_mapping(vma))
 		return -EINVAL;
 	if (!drm_dev_enter(dev, &idx))
 		return -ENODEV;
-	if (stel_card_faulting(sd->card) || bo->gen != stel_card_gen(sd->card)) {
+	if (stel_card_faulting(sd->card) || bo->vram.gen != stel_card_gen(sd->card)) {
 		r = -EIO;
 		goto out;
 	}
 
-	if (bo->fence_only) {
+	if (bo->vram.fence_only) {
 		if ((vma->vm_flags & VM_WRITE) ||
 		    vma->vm_pgoff - drm_vma_node_start(&obj->vma_node) != 0 || len != PAGE_SIZE) {
 			r = -EINVAL;
@@ -179,22 +337,22 @@ static int stel_bo_mmap(struct drm_gem_object *obj, struct vm_area_struct *vma)
 		vma->vm_page_prot = pgprot_noncached(vm_get_page_prot(vma->vm_flags));
 		r = io_remap_pfn_range(
 			vma, vma->vm_start,
-			(vram_bus + (u64)bo->blocks[0] * stel_block_bytes + stel_off_fence) >>
+			(vram_bus + (u64)bo->vram.blocks[0] * stel_block_bytes + stel_off_fence) >>
 				PAGE_SHIFT,
 			PAGE_SIZE, vma->vm_page_prot);
 		goto out;
 	}
 
 	if (vma->vm_pgoff - drm_vma_node_start(&obj->vma_node) != 0 ||
-	    len != (u64)bo->count * stel_block_bytes) {
+	    len != (u64)bo->vram.count * stel_block_bytes) {
 		r = -EINVAL;
 		goto out;
 	}
 	vm_flags_set(vma, VM_IO | VM_PFNMAP | VM_DONTEXPAND | VM_DONTDUMP);
 	vma->vm_page_prot = pgprot_writecombine(vm_get_page_prot(vma->vm_flags));
-	for (i = 0; i < bo->count; i++) {
+	for (i = 0; i < bo->vram.count; i++) {
 		r = io_remap_pfn_range(vma, vma->vm_start + i * stel_block_bytes,
-				       (vram_bus + (u64)bo->blocks[i] * stel_block_bytes) >>
+				       (vram_bus + (u64)bo->vram.blocks[i] * stel_block_bytes) >>
 					       PAGE_SHIFT,
 				       stel_block_bytes, vma->vm_page_prot);
 		if (r)
@@ -206,7 +364,18 @@ out:
 	return r;
 }
 
+static vm_fault_t stel_bo_fault(struct vm_fault *vmf)
+{
+	struct vm_area_struct *vma = vmf->vma;
+	struct stel_bo *bo = to_bo(vma->vm_private_data);
+
+	if (bo->kind != STEL_BO_HOST || vmf->pgoff >= bo->bus.host.nr_pages)
+		return VM_FAULT_SIGBUS;
+	return vmf_insert_pfn(vma, vmf->address, page_to_pfn(bo->bus.host.pages[vmf->pgoff]));
+}
+
 static const struct vm_operations_struct stel_bo_vm_ops = {
+	.fault = stel_bo_fault,
 	.open = drm_gem_vm_open,
 	.close = drm_gem_vm_close,
 };
@@ -215,20 +384,199 @@ static const struct drm_gem_object_funcs stel_bo_funcs = {
 	.free = stel_bo_free,
 	.open = stel_bo_open,
 	.close = stel_bo_close,
+	.get_sg_table = stel_bo_get_sg_table,
 	.mmap = stel_bo_mmap,
 	.vm_ops = &stel_bo_vm_ops,
 };
 
-static struct stel_bo *stel_bo_new(struct stel_device *sd, u32 count, size_t gem_size)
+static struct stel_bo *stel_bo_new(struct stel_device *sd, enum stel_bo_kind kind, u32 vram_blocks,
+				   size_t gem_size)
 {
-	struct stel_bo *bo = kzalloc(struct_size(bo, blocks, count), GFP_KERNEL);
+	struct stel_bo *bo =
+		kzalloc(size_add(sizeof(*bo), array_size(vram_blocks, sizeof(u32))), GFP_KERNEL);
 
 	if (!bo)
 		return NULL;
-	bo->count = count;
+	bo->kind = kind;
+	if (kind == STEL_BO_VRAM) {
+		bo->vram.count = vram_blocks;
+		bo->vram.blocks = (u32 *)(bo + 1);
+	} else {
+		INIT_LIST_HEAD(&bo->bus.retire_link);
+	}
 	bo->base.funcs = &stel_bo_funcs;
 	drm_gem_private_object_init(&sd->drm, &bo->base, gem_size);
 	return bo;
+}
+
+static int stel_runs_from_sgt(struct sg_table *sgt, size_t size, struct stel_bus_run **runs_out,
+			      u32 *nr_runs_out)
+{
+	struct stel_bus_run *runs;
+	struct scatterlist *sg;
+	u64 remaining = size;
+	u32 nr_runs = 0;
+	unsigned int i;
+
+	if (size == 0 || !PAGE_ALIGNED(size) || size > stel_va_window_bytes || sgt->nents == 0)
+		return -EINVAL;
+	runs = kvcalloc(sgt->nents, sizeof(*runs), GFP_KERNEL);
+	if (!runs)
+		return -ENOMEM;
+
+	for_each_sgtable_dma_sg(sgt, sg, i)
+	{
+		dma_addr_t addr = sg_dma_address(sg);
+		unsigned int len = sg_dma_len(sg);
+		u64 take;
+		u32 pages;
+
+		if (remaining == 0)
+			break;
+		if (len == 0)
+			continue;
+		if (!PAGE_ALIGNED(addr) || !PAGE_ALIGNED(len)) {
+			kvfree(runs);
+			return -EINVAL;
+		}
+		take = min_t(u64, len, remaining);
+		pages = take >> PAGE_SHIFT;
+		if (nr_runs > 0 &&
+		    runs[nr_runs - 1].bus_addr + (u64)runs[nr_runs - 1].pages * PAGE_SIZE == addr &&
+		    (u64)runs[nr_runs - 1].pages + pages <= U32_MAX) {
+			runs[nr_runs - 1].pages += pages;
+		} else {
+			runs[nr_runs].bus_addr = addr;
+			runs[nr_runs].pages = pages;
+			nr_runs++;
+		}
+		remaining -= take;
+	}
+	if (remaining != 0 || nr_runs == 0) {
+		kvfree(runs);
+		return -EINVAL;
+	}
+	*runs_out = runs;
+	*nr_runs_out = nr_runs;
+	return 0;
+}
+
+static bool stel_host_reserve_pages(struct stel_device *sd, u32 nr_pages)
+{
+	s64 cur = atomic64_read(&sd->host_used_pages);
+
+	do {
+		if ((u64)cur + nr_pages > sd->host_limit_pages)
+			return false;
+	} while (!atomic64_try_cmpxchg(&sd->host_used_pages, &cur, cur + nr_pages));
+	return true;
+}
+
+static int stel_bo_create_host(struct drm_file *file, u64 bytes, bool uncached, u32 *handle)
+{
+	struct stel_device *sd = to_sd(file->minor->dev);
+	unsigned int huge_order = get_order(stel_block_bytes);
+	u32 huge_pages = 1u << huge_order;
+	u64 aligned;
+	u32 nr_pages, i = 0, k;
+	struct stel_bo *bo;
+	struct sg_table *sgt;
+	struct page *p;
+	int r;
+
+	aligned = PAGE_ALIGN(bytes);
+	if (bytes == 0 || aligned == 0 || aligned > stel_va_window_bytes)
+		return -ENOMEM;
+	nr_pages = aligned >> PAGE_SHIFT;
+	if (!stel_host_reserve_pages(sd, nr_pages))
+		return -ENOMEM;
+
+	bo = stel_bo_new(sd, STEL_BO_HOST, 0, aligned);
+	if (!bo) {
+		atomic64_sub(nr_pages, &sd->host_used_pages);
+		return -ENOMEM;
+	}
+	bo->bus.host.nr_pages = nr_pages;
+	bo->bus.host.uncached = uncached;
+	bo->bus.host.pages = kvcalloc(nr_pages, sizeof(*bo->bus.host.pages), GFP_KERNEL);
+	if (!bo->bus.host.pages) {
+		r = -ENOMEM;
+		goto err_put;
+	}
+
+	while (i < nr_pages) {
+		if (nr_pages - i >= huge_pages) {
+			p = alloc_pages(GFP_KERNEL | __GFP_ZERO | __GFP_NOWARN | __GFP_NORETRY,
+					huge_order);
+			if (p) {
+				split_page(p, huge_order);
+				for (k = 0; k < huge_pages; k++)
+					bo->bus.host.pages[i + k] = p + k;
+				i += huge_pages;
+				cond_resched();
+				continue;
+			}
+		}
+		p = alloc_page(GFP_KERNEL | __GFP_ZERO);
+		if (!p) {
+			r = -ENOMEM;
+			goto err_put;
+		}
+		bo->bus.host.pages[i++] = p;
+		if ((i & 511) == 0)
+			cond_resched();
+	}
+
+	sgt = drm_prime_pages_to_sg(&sd->drm, bo->bus.host.pages, nr_pages);
+	if (IS_ERR(sgt)) {
+		r = PTR_ERR(sgt);
+		goto err_put;
+	}
+	r = dma_map_sgtable(sd->drm.dev, sgt, DMA_BIDIRECTIONAL, 0);
+	if (r) {
+		sg_free_table(sgt);
+		kfree(sgt);
+		goto err_put;
+	}
+	bo->bus.sgt = sgt;
+
+	r = stel_runs_from_sgt(sgt, aligned, &bo->bus.runs, &bo->bus.nr_runs);
+	if (r)
+		goto err_put;
+
+	r = drm_gem_create_mmap_offset(&bo->base);
+	if (!r)
+		r = drm_gem_handle_create(file, &bo->base, handle);
+err_put:
+	drm_gem_object_put(&bo->base);
+	return r;
+}
+
+static struct drm_gem_object *stel_prime_import_sg_table(struct drm_device *dev,
+							 struct dma_buf_attachment *attach,
+							 struct sg_table *sgt)
+{
+	struct stel_device *sd = to_sd(dev);
+	size_t size = attach->dmabuf->size;
+	struct stel_bus_run *runs;
+	struct stel_bo *bo;
+	u32 nr_runs;
+	int r;
+
+	r = stel_runs_from_sgt(sgt, size, &runs, &nr_runs);
+	if (r)
+		return ERR_PTR(r);
+
+	bo = stel_bo_new(sd, STEL_BO_IMPORT, 0, size);
+	if (!bo) {
+		kvfree(runs);
+		return ERR_PTR(-ENOMEM);
+	}
+	bo->bus.sgt = sgt;
+	bo->bus.runs = runs;
+	bo->bus.nr_runs = nr_runs;
+	bo->bus.import.writable = (attach->dmabuf->file->f_mode & FMODE_WRITE) != 0;
+	return &bo->base;
 }
 
 /* No process sees what another left: blocks are cleared before anyone holds them. */
@@ -243,27 +591,31 @@ static void stel_blocks_zero(struct stel_device *sd, const u32 *blocks, u32 coun
 	wmb();
 }
 
-int stel_glue_bo_create(struct drm_file *file, u32 count, bool contiguous, bool uncached,
+int stel_glue_bo_create(struct drm_file *file, u64 bytes, bool host, bool contiguous, bool uncached,
 			u32 *handle)
 {
 	struct stel_device *sd = to_sd(file->minor->dev);
 	struct stel_bo *bo;
+	u32 count;
 	int r;
 
-	if (count == 0 || (u64)count * stel_block_bytes > sd->bars.vram_len)
+	if (host)
+		return stel_bo_create_host(file, bytes, uncached, handle);
+
+	if (bytes == 0 || bytes > sd->bars.vram_len)
 		return -ENOMEM;
-	bo = stel_bo_new(sd, count, (size_t)count * stel_block_bytes);
+	count = DIV_ROUND_UP(bytes, stel_block_bytes);
+	bo = stel_bo_new(sd, STEL_BO_VRAM, count, (size_t)count * stel_block_bytes);
 	if (!bo)
 		return -ENOMEM;
-	r = stel_blocks_alloc(sd->card, bo->blocks, count, contiguous, &bo->gen);
+	r = stel_blocks_alloc(sd->card, bo->vram.blocks, count, contiguous, &bo->vram.gen);
 	if (r) {
-		bo->borrowed = true;
+		bo->vram.borrowed = true;
 		drm_gem_object_put(&bo->base);
 		return r;
 	}
-	stel_blocks_zero(sd, bo->blocks, count);
-	bo->contiguous = contiguous;
-	bo->uncached = uncached;
+	stel_blocks_zero(sd, bo->vram.blocks, count);
+	bo->vram.uncached = uncached;
 	r = drm_gem_create_mmap_offset(&bo->base);
 	if (!r)
 		r = drm_gem_handle_create(file, &bo->base, handle);
@@ -274,20 +626,20 @@ int stel_glue_bo_create(struct drm_file *file, u32 count, bool contiguous, bool 
 int stel_glue_fence_bo_create(struct drm_file *file, u32 *block_out, u64 *map_offset, void **bo_out)
 {
 	struct stel_device *sd = to_sd(file->minor->dev);
-	struct stel_bo *bo = stel_bo_new(sd, 1, PAGE_SIZE);
+	struct stel_bo *bo = stel_bo_new(sd, STEL_BO_VRAM, 1, PAGE_SIZE);
 	int r;
 
 	if (!bo)
 		return -ENOMEM;
-	bo->fence_only = true;
-	bo->fence_context = dma_fence_context_alloc(1);
-	r = stel_blocks_alloc(sd->card, bo->blocks, 1, false, &bo->gen);
+	bo->vram.fence_only = true;
+	bo->vram.fence_context = dma_fence_context_alloc(1);
+	r = stel_blocks_alloc(sd->card, bo->vram.blocks, 1, false, &bo->vram.gen);
 	if (r) {
-		bo->borrowed = true;
+		bo->vram.borrowed = true;
 		drm_gem_object_put(&bo->base);
 		return r;
 	}
-	stel_blocks_zero(sd, bo->blocks, 1);
+	stel_blocks_zero(sd, bo->vram.blocks, 1);
 	r = drm_gem_create_mmap_offset(&bo->base);
 	if (!r)
 		r = drm_vma_node_allow(&bo->base.vma_node, file);
@@ -295,7 +647,7 @@ int stel_glue_fence_bo_create(struct drm_file *file, u32 *block_out, u64 *map_of
 		drm_gem_object_put(&bo->base);
 		return r;
 	}
-	*block_out = bo->blocks[0];
+	*block_out = bo->vram.blocks[0];
 	*map_offset = drm_vma_node_offset_addr(&bo->base.vma_node);
 	*bo_out = bo;
 	return 0;
@@ -316,24 +668,29 @@ void stel_glue_fence_bo_release(struct drm_file *file, void *bo_ptr)
 	struct stel_bo *bo = bo_ptr;
 	struct stel_device *sd = to_sd(bo->base.dev);
 
-	WRITE_ONCE(bo->queue_dead, true);
+	WRITE_ONCE(bo->vram.queue_dead, true);
 	/* Its fences leave the list here, before the block can go. */
 	stel_wake(sd);
 	drm_vma_node_revoke(&bo->base.vma_node, file);
 	drm_gem_object_put(&bo->base);
 }
 
-int stel_glue_bo_lookup(struct drm_file *file, u32 handle, u64 *key, u64 *map_offset, u32 *count)
+int stel_glue_bo_lookup(struct drm_file *file, u32 handle, u64 *key, u64 *map_offset, u64 *bytes,
+			bool *host, bool *writable)
 {
 	struct drm_gem_object *obj = drm_gem_object_lookup(file, handle);
+	struct stel_bo *bo;
 	int r;
 
 	if (!obj)
 		return -ENOENT;
+	bo = to_bo(obj);
 	r = drm_gem_create_mmap_offset(obj);
 	*key = (u64)(uintptr_t)obj;
 	*map_offset = drm_vma_node_offset_addr(&obj->vma_node);
-	*count = to_bo(obj)->count;
+	*bytes = obj->size;
+	*host = bo->kind != STEL_BO_VRAM;
+	*writable = bo->kind != STEL_BO_IMPORT || bo->bus.import.writable;
 	drm_gem_object_put(obj);
 	return r;
 }
@@ -346,6 +703,11 @@ struct stel_card *stel_glue_card(struct drm_device *dev)
 struct stel_open *stel_glue_open(struct drm_file *file)
 {
 	return file->driver_priv;
+}
+
+u64 stel_glue_host_bytes(struct drm_device *dev)
+{
+	return to_sd(dev)->host_limit_pages << PAGE_SHIFT;
 }
 
 void stel_glue_schedule_reset(struct drm_device *dev)
@@ -416,12 +778,12 @@ static int stel_point(struct stel_device *sd, struct stel_bo *bo, u64 fence_vram
 
 	if (!drm_dev_enter(&sd->drm, &idx))
 		return -ENODEV;
-	if (stel_card_faulting(sd->card) || bo->gen != stel_card_gen(sd->card))
+	if (stel_card_faulting(sd->card) || bo->vram.gen != stel_card_gen(sd->card))
 		r = -EIO;
 	else if (readq(sd->bars.vram + fence_vram) >= value)
 		r = 1;
 	else
-		r = READ_ONCE(bo->queue_dead) ? -ECANCELED : 0;
+		r = READ_ONCE(bo->vram.queue_dead) ? -ECANCELED : 0;
 	drm_dev_exit(idx);
 	return r;
 }
@@ -542,7 +904,7 @@ int stel_glue_sync_file(struct drm_device *dev, void *fence_bo, u64 fence_vram, 
 		put_unused_fd(fd);
 		return -ENOMEM;
 	}
-	dma_fence_init64(&f->base, &stel_fence_ops, NULL, bo->fence_context, value);
+	dma_fence_init64(&f->base, &stel_fence_ops, NULL, bo->vram.fence_context, value);
 	f->bo = bo;
 	f->fence_vram = fence_vram;
 	file = sync_file_create(&f->base);
@@ -613,7 +975,7 @@ static int stel_dumb_create(struct drm_file *file, struct drm_device *dev,
 
 	if (r)
 		return r;
-	return stel_glue_bo_create(file, args->size / stel_block_bytes, true, false, &args->handle);
+	return stel_glue_bo_create(file, args->size, false, true, false, &args->handle);
 }
 
 /* Not const: the ioctl count and version are Rust's, known at load. */
@@ -623,6 +985,7 @@ static struct drm_driver stel_driver = {
 	.postclose = stel_drm_postclose,
 	.ioctls = stel_ioctls,
 	.dumb_create = stel_dumb_create,
+	.gem_prime_import_sg_table = stel_prime_import_sg_table,
 	.fops = &stel_fops,
 	.name = "stel",
 	.desc = "stel: an amd gpu driver",
@@ -650,8 +1013,10 @@ static bool stel_bo_scanout(struct stel_bo *bo)
 {
 	u32 i;
 
-	for (i = 1; i < bo->count; i++)
-		if (bo->blocks[i] != bo->blocks[0] + i)
+	if (bo->kind != STEL_BO_VRAM || bo->vram.count == 0)
+		return false;
+	for (i = 1; i < bo->vram.count; i++)
+		if (bo->vram.blocks[i] != bo->vram.blocks[0] + i)
 			return false;
 	return true;
 }
@@ -725,7 +1090,7 @@ static void stel_plane_atomic_update(struct drm_plane *plane, struct drm_atomic_
 	sd->flip_to = sd->mode.fb_offset;
 	if (ps->fb && ps->visible) {
 		bo = to_bo(ps->fb->obj[0]);
-		sd->flip_to = (u64)bo->blocks[0] * stel_block_bytes + ps->fb->offsets[0];
+		sd->flip_to = (u64)bo->vram.blocks[0] * stel_block_bytes + ps->fb->offsets[0];
 		pitch = ps->fb->pitches[0];
 	}
 	sd->flip_pitch = pitch;
@@ -1101,14 +1466,13 @@ static struct drm_framebuffer *stel_firmware_fb(struct stel_device *sd)
 	u32 i;
 	int r;
 
-	bo = stel_bo_new(sd, count, (size_t)count * stel_block_bytes);
+	bo = stel_bo_new(sd, STEL_BO_VRAM, count, (size_t)count * stel_block_bytes);
 	if (!bo)
 		return ERR_PTR(-ENOMEM);
-	bo->borrowed = true;
-	bo->contiguous = true;
-	bo->gen = stel_card_gen(sd->card);
+	bo->vram.borrowed = true;
+	bo->vram.gen = stel_card_gen(sd->card);
 	for (i = 0; i < count; i++)
-		bo->blocks[i] = first + i;
+		bo->vram.blocks[i] = first + i;
 	fb = kzalloc(sizeof(*fb), GFP_KERNEL);
 	if (!fb) {
 		drm_gem_object_put(&bo->base);
@@ -1275,7 +1639,10 @@ static const struct drm_client_funcs stel_client_funcs = {
 /* Also runs at once if registering it fails, while the card is still up. */
 static void stel_card_release(struct drm_device *dev, void *card)
 {
-	stel_card_shut_down(card);
+	struct stel_device *sd = to_sd(dev);
+
+	if (stel_card_shut_down(card))
+		stel_retire_drain(sd, U64_MAX);
 	stel_card_free(card);
 }
 
@@ -1321,13 +1688,16 @@ static void stel_reset_work_fn(struct work_struct *work)
 {
 	struct stel_device *sd = container_of(work, struct stel_device, reset_work);
 	struct drm_file *file;
+	bool reset_ok = false;
+	u64 retired;
 	int idx;
 	int r;
 
 	if (!drm_dev_enter(&sd->drm, &idx))
 		return;
 	disable_irq(sd->irq);
-	if (!stel_card_begin_reset(sd->card)) {
+	retired = stel_card_begin_reset(sd->card);
+	if (!retired) {
 		enable_irq(sd->irq);
 		drm_dev_exit(idx);
 		return;
@@ -1349,7 +1719,9 @@ static void stel_reset_work_fn(struct work_struct *work)
 	/* No cpu may reach the card's memory as it shuts down, nor fresh blocks after. */
 	unmap_mapping_range(sd->drm.anon_inode->i_mapping, 0, 0, 1);
 
-	r = stel_card_finish_reset(sd->card);
+	r = stel_card_finish_reset(sd->card, &reset_ok);
+	if (reset_ok)
+		stel_retire_drain(sd, retired);
 	if (r) {
 		drm_err(&sd->drm, "stel: mode1 recovery failed (%d)\n", r);
 	} else {
@@ -1422,6 +1794,7 @@ static int stel_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	r = dma_set_mask_and_coherent(&pdev->dev, DMA_BIT_MASK(44));
 	if (r)
 		return r;
+	dma_set_max_seg_size(&pdev->dev, UINT_MAX);
 	r = pcim_request_all_regions(pdev, stel_driver.name);
 	if (r)
 		return r;
@@ -1435,6 +1808,17 @@ static int stel_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	init_waitqueue_head(&sd->fence_wq);
 	spin_lock_init(&sd->points_lock);
 	spin_lock_init(&sd->blank_lock);
+	spin_lock_init(&sd->retire_lock);
+	INIT_LIST_HEAD(&sd->retiring_bos);
+	{
+		u64 host_cap =
+			min_t(u64, ((u64)totalram_pages() * PAGE_SIZE) / 2, stel_va_window_bytes);
+
+		if (host_cap >= stel_block_bytes)
+			host_cap &= ~(stel_block_bytes - 1);
+		sd->host_limit_pages = host_cap >> PAGE_SHIFT;
+		atomic64_set(&sd->host_used_pages, 0);
+	}
 	sd->crc_wait = -1;
 	INIT_LIST_HEAD(&sd->points);
 	INIT_WORK(&sd->reset_work, stel_reset_work_fn);
@@ -1515,7 +1899,8 @@ static void stel_remove(struct pci_dev *pdev)
 	if (sd->lit)
 		drm_atomic_helper_shutdown(&sd->drm);
 	pci_free_irq_vectors(pdev);
-	stel_card_shut_down(sd->card);
+	if (stel_card_shut_down(sd->card))
+		stel_retire_drain(sd, U64_MAX);
 	drm_info(&sd->drm, "stel: card down\n");
 }
 
@@ -1558,3 +1943,4 @@ module_pci_driver(stel_pci_driver);
 
 MODULE_DESCRIPTION("stel: an amd gpu driver");
 MODULE_LICENSE("Dual MIT/GPL");
+MODULE_IMPORT_NS("DMA_BUF");

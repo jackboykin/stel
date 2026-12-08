@@ -171,6 +171,7 @@ pub(crate) const ASKS: &[&str] = &[
     "stel_glue_fence_bo_get",
     "stel_glue_fence_bo_put",
     "stel_glue_fence_bo_release",
+    "stel_glue_host_bytes",
     "stel_glue_open",
     "stel_glue_schedule_reset",
     "stel_glue_seq_write",

@@ -11,7 +11,6 @@ use kernel::uaccess::{UserPtr, UserSlice};
 
 use super::card::{self, Card, DrmDevice, DrmFile, Open, SubmitTry, errno};
 use super::stel::error::{Error, ErrorKind};
-use super::stel::mem::BLOCK_SIZE;
 use super::stel::pm4::{IndirectBuffer, MAX_IBS};
 use super::stel::props::DeviceProps;
 use super::stel::wire::{
@@ -24,9 +23,11 @@ const RING_FULL_WAIT_NS: u64 = 5_000_000_000;
 unsafe extern "C" {
     fn stel_glue_card(dev: *mut DrmDevice) -> *mut c_void;
     fn stel_glue_open(file: *mut DrmFile) -> *mut c_void;
+    fn stel_glue_host_bytes(dev: *mut DrmDevice) -> u64;
     fn stel_glue_bo_create(
         file: *mut DrmFile,
-        count: u32,
+        bytes: u64,
+        host: bool,
         contiguous: bool,
         uncached: bool,
         handle: *mut u32,
@@ -36,7 +37,9 @@ unsafe extern "C" {
         handle: u32,
         key: *mut u64,
         map_offset: *mut u64,
-        count: *mut u32,
+        bytes: *mut u64,
+        host: *mut bool,
+        writable: *mut bool,
     ) -> c_int;
     fn stel_glue_wait(
         dev: *mut DrmDevice,
@@ -96,9 +99,11 @@ unsafe fn parts<'a>(
     }
 }
 
-fn info(c: &Card, r: &mut Info) -> Result<(), Error> {
+fn info(c: &Card, dev: *mut DrmDevice, r: &mut Info) -> Result<(), Error> {
     let want = size_of::<DeviceProps>();
     r.free_vram = card::free_vram(c)?;
+    // SAFETY: `dev` is the ioctl's live drm device.
+    r.host_bytes = unsafe { stel_glue_host_bytes(dev) };
     if r.props == 0 && r.props_bytes == 0 {
         r.props_bytes = want as u32;
         return Ok(());
@@ -129,32 +134,50 @@ fn placement(
     file: *mut DrmFile,
     handle: u32,
 ) -> Result<Placement, Error> {
-    let (mut key, mut map_offset, mut count) = (0u64, 0u64, 0u32);
+    let (mut key, mut map_offset, mut bytes) = (0u64, 0u64, 0u64);
+    let (mut host, mut writable) = (false, true);
     // SAFETY: `file` is the call's; the outputs are writable.
-    let ret = unsafe { stel_glue_bo_lookup(file, handle, &mut key, &mut map_offset, &mut count) };
+    let ret = unsafe {
+        stel_glue_bo_lookup(
+            file,
+            handle,
+            &mut key,
+            &mut map_offset,
+            &mut bytes,
+            &mut host,
+            &mut writable,
+        )
+    };
     if ret != 0 {
         return Err(ErrorKind::InvalidArgument.at("gem handle", handle, ret as u32));
     }
+    let mut flags = 0u32;
+    if host {
+        flags |= wire::MEMORY_HOST;
+    }
+    if !writable {
+        flags |= wire::MEMORY_READ_ONLY;
+    }
     Ok(Placement {
         handle,
-        flags: 0,
+        flags,
         va: card::mapping_va(c, o, key)?,
-        bytes: u64::from(count) * BLOCK_SIZE,
+        bytes,
         map_offset,
     })
 }
 
 fn alloc(c: &Card, o: &Open, file: *mut DrmFile, r: &mut Alloc) -> Result<(), Error> {
-    if r.bytes == 0 || (r.flags & !(wire::ALLOC_CONTIGUOUS | wire::ALLOC_UNCACHED)) != 0 {
+    let allowed = wire::ALLOC_CONTIGUOUS | wire::ALLOC_UNCACHED | wire::ALLOC_HOST;
+    let host = r.flags & wire::ALLOC_HOST != 0;
+    let contiguous = r.flags & wire::ALLOC_CONTIGUOUS != 0;
+    if r.bytes == 0 || (r.flags & !allowed) != 0 || (host && contiguous) {
         return Err(ErrorKind::InvalidArgument.at("alloc args", r.bytes, r.flags));
     }
-    let count = u32::try_from(r.bytes.div_ceil(BLOCK_SIZE))
-        .map_err(|_| ErrorKind::OutOfVram.at("allocation bytes", 0u8, r.bytes))?;
     let mut handle = 0u32;
-    let contiguous = r.flags & wire::ALLOC_CONTIGUOUS != 0;
     let uncached = r.flags & wire::ALLOC_UNCACHED != 0;
     // SAFETY: `file` is the call's; `handle` is writable.
-    let ret = unsafe { stel_glue_bo_create(file, count, contiguous, uncached, &mut handle) };
+    let ret = unsafe { stel_glue_bo_create(file, r.bytes, host, contiguous, uncached, &mut handle) };
     if ret != 0 {
         return Err(from_errno("gem object create", ret));
     }
@@ -355,7 +378,7 @@ macro_rules! handler {
     };
 }
 
-handler!(do_info, Info, |c, o, dev, file, r| info(c, r));
+handler!(do_info, Info, |c, o, dev, file, r| info(c, dev, r));
 handler!(do_alloc, Alloc, |c, o, dev, file, r| alloc(c, o, file, r));
 handler!(do_memory, Memory, |c, o, dev, file, r| placement(
     c,

@@ -68,10 +68,19 @@ struct stel_mode {
 #define STEL_IRQ_BLANK (1u << 3)
 #define STEL_IRQ_VIDEO (1u << 4)
 
+struct stel_bus_run {
+	u64 bus_addr;
+	u32 pages;
+	u32 pad;
+};
+
 struct stel_card *stel_card_bring_up(struct pci_dev *pdev, struct drm_device *drm,
 				     const struct stel_bars *bars);
-/* Leave the card as power-on does; later calls fail, until stel_card_free. */
-void stel_card_shut_down(struct stel_card *card);
+/*
+ * Leave the card as power-on does; later calls fail, until stel_card_free.
+ * False if the reset failed, and the card may still reach host memory.
+ */
+bool stel_card_shut_down(struct stel_card *card);
 /*
  * For a machine going down: stop the display and take the card off the bus,
  * with no reset. Later calls fail.
@@ -83,11 +92,13 @@ u64 stel_card_gen(struct stel_card *card);
 bool stel_card_faulting(struct stel_card *card);
 /*
  * Mode1 recovery in two halves so glue.c can zap CPU mappings between them
- * without holding the card mutex: the first refuses every call and retires
- * the generation, the second shuts the card down and brings it up again.
+ * without holding the card mutex: the first refuses every call and returns
+ * the generation it ends, or 0 where no reset was needed; the second shuts
+ * the card down, sets *reset_ok if the reset went through, and brings it up
+ * again.
  */
-bool stel_card_begin_reset(struct stel_card *card);
-int stel_card_finish_reset(struct stel_card *card);
+u64 stel_card_begin_reset(struct stel_card *card);
+int stel_card_finish_reset(struct stel_card *card, bool *reset_ok);
 /* Between the two: keep the open's queues as the reset finds them. */
 void stel_open_note_end(struct stel_card *card, struct stel_open *open);
 
@@ -151,6 +162,7 @@ bool stel_card_watch(struct stel_card *card, u32 elapsed_ms);
 void stel_card_pump(struct stel_card *card);
 
 extern const u64 stel_block_bytes;
+extern const u64 stel_va_window_bytes;
 extern const u64 stel_off_fence;
 extern const u32 stel_blanks;
 
@@ -159,17 +171,25 @@ int stel_blocks_alloc(struct stel_card *card, u32 *blocks, u32 count, bool conti
 void stel_blocks_free(struct stel_card *card, const u32 *blocks, u32 count, u64 gen);
 int stel_open_map(struct stel_card *card, struct stel_open *open, u64 key, const u32 *blocks,
 		  u32 count, u64 bo_gen, bool uncached);
-/* Nonzero if the card may still reach the blocks: they must then never be freed. */
-void stel_open_unmap(struct stel_card *card, struct stel_open *open, u64 key);
+int stel_open_map_bus(struct stel_card *card, struct stel_open *open, u64 key,
+		      const struct stel_bus_run *runs, u32 run_count, u32 slots, bool writable,
+		      bool uncached);
+/*
+ * 0, or the generation whose reset must finish before the card no longer
+ * reaches the mapping.
+ */
+u64 stel_open_unmap(struct stel_card *card, struct stel_open *open, u64 key);
 
 struct stel_card *stel_glue_card(struct drm_device *dev);
 struct stel_open *stel_glue_open(struct drm_file *file);
+u64 stel_glue_host_bytes(struct drm_device *dev);
 void stel_glue_schedule_reset(struct drm_device *dev);
 /* Watch every open's queues soon, and on until none has work outstanding. */
 void stel_glue_watch(struct drm_device *dev);
-int stel_glue_bo_create(struct drm_file *file, u32 count, bool contiguous, bool uncached,
+int stel_glue_bo_create(struct drm_file *file, u64 bytes, bool host, bool contiguous, bool uncached,
 			u32 *handle);
-int stel_glue_bo_lookup(struct drm_file *file, u32 handle, u64 *key, u64 *map_offset, u32 *count);
+int stel_glue_bo_lookup(struct drm_file *file, u32 handle, u64 *key, u64 *map_offset, u64 *bytes,
+			bool *host, bool *writable);
 /*
  * Hidden 1-block gem object backing a queue: exposes only the 4 KiB fence page
  * read-only to `file` so the block outlives any process mapping of the fence.
