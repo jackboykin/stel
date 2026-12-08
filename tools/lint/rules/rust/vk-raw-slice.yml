@@ -1,0 +1,13 @@
+id: vk-raw-slice
+language: rust
+severity: error
+message: >-
+  a raw slice over a Vulkan pointer is UB when null with length zero: use `handle::slice` or
+  `handle::slice_mut`
+files:
+  - vk/src/**
+ignores:
+  - vk/src/handle.rs
+rule:
+  kind: identifier
+  regex: ^from_raw_parts(_mut)?$

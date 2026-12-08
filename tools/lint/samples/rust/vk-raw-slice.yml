@@ -1,0 +1,13 @@
+id: vk-raw-slice
+valid:
+  - "let s = unsafe { slice(p, n) };"
+  - "let s = unsafe { slice_n(p, n) };"
+  - "let s = unsafe { slice_mut(p, n) };"
+invalid:
+  - "let s = unsafe { core::slice::from_raw_parts(p, n) };"
+  - "let s = unsafe { core::slice::from_raw_parts_mut(p, n) };"
+  - "let s = unsafe { std::slice::from_raw_parts(p, n) };"
+  - "let s = unsafe { slice::from_raw_parts(p, n) };"
+  - "let s = unsafe { slice::from_raw_parts_mut(p, n) };"
+  - "use core::slice::from_raw_parts;"
+  - "let s = unsafe { from_raw_parts(p, n) };"

@@ -259,13 +259,7 @@ pub(crate) unsafe extern "system" fn cmd_clear_attachments(
     rects: *const VkClearRect,
 ) {
     // SAFETY: this driver's command buffer; the arrays hold their counts.
-    let (c, attachments, rects) = unsafe {
-        (
-            cb(h),
-            core::slice::from_raw_parts(attachments, na as usize),
-            core::slice::from_raw_parts(rects, nr as usize),
-        )
-    };
+    let (c, attachments, rects) = unsafe { (cb(h), slice(attachments, na), slice(rects, nr)) };
     let Some(r) = c.state.rendering else {
         return c.fail(VK_ERROR_UNKNOWN, "clearing attachments outside rendering");
     };

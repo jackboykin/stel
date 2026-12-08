@@ -6,7 +6,7 @@ use stel_core::gc::v12_0_rsrc::{
 };
 
 use super::device::Device;
-use super::handle::{dispatchable, drop_handle, handle, new_handle};
+use super::handle::{dispatchable, drop_handle, handle, handle_mut, new_handle, slice};
 use super::instance::find_in_chain;
 use super::memory::{Chunk, PAGE, free_run, mark};
 use super::resource::Buffer;
@@ -232,7 +232,7 @@ impl Set {
     fn words(&self) -> &[u32] {
         let n = (self.layout().bytes / 4) as usize;
         // SAFETY: the set's run of slots inside its pool's host copy.
-        unsafe { core::slice::from_raw_parts(self.mirror, n) }
+        unsafe { slice(self.mirror, n) }
     }
 
     fn slot(&self, binding: u32, index: u32) -> Option<(usize, VkDescriptorType)> {
@@ -463,7 +463,7 @@ pub(crate) unsafe extern "system" fn reset_pool(
     _flags: VkDescriptorPoolResetFlags,
 ) -> VkResult {
     // SAFETY: this driver's pool.
-    unsafe { handle::<Pool>(p).reset() };
+    unsafe { handle_mut::<Pool>(p).reset() };
     VK_SUCCESS
 }
 
@@ -475,7 +475,7 @@ pub(crate) unsafe extern "system" fn allocate_sets(
     // SAFETY: valid info naming this driver's pool and layouts; `out` holds the count.
     unsafe {
         let info = &*info;
-        let pool = handle::<Pool>(info.descriptorPool);
+        let pool = handle_mut::<Pool>(info.descriptorPool);
         let n = info.descriptorSetCount as usize;
         for i in 0..n {
             let layout = handle::<Arc<SetLayout>>(*info.pSetLayouts.add(i));
@@ -503,7 +503,7 @@ pub(crate) unsafe extern "system" fn free_sets(
 ) -> VkResult {
     // SAFETY: this driver's pool; `sets` holds `n` of its sets or nulls.
     unsafe {
-        let pool = handle::<Pool>(p);
+        let pool = handle_mut::<Pool>(p);
         for i in 0..n as usize {
             let s = *sets.add(i);
             if s != 0 {
@@ -614,8 +614,7 @@ unsafe fn write(w: &VkWriteDescriptorSet) -> Result<(), &'static str> {
             if u64::from(w.dstArrayElement) + u64::from(inline.dataSize) > u64::from(b.count) {
                 return Err("inline uniform block write past its binding");
             }
-            let src =
-                core::slice::from_raw_parts(inline.pData.cast::<u8>(), inline.dataSize as usize);
+            let src = slice(inline.pData.cast::<u8>(), inline.dataSize);
             let words: Vec<u32> = src
                 .as_chunks::<4>()
                 .0

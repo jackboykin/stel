@@ -1,5 +1,5 @@
 use core::ffi::{c_char, c_void};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use super::handle::{dispatchable, drop_dispatchable, enumerate, new_dispatchable};
 use super::physical::PhysicalDevice;
@@ -11,7 +11,7 @@ use super::vk_defs::{
 use super::{Shared, report};
 
 pub(crate) struct Instance {
-    physical: Option<VkPhysicalDevice>,
+    physical: Mutex<Option<VkPhysicalDevice>>,
 }
 
 pub(crate) unsafe extern "system" fn create_instance(
@@ -20,7 +20,11 @@ pub(crate) unsafe extern "system" fn create_instance(
     out: *mut VkInstance,
 ) -> VkResult {
     // SAFETY: the loader passes a valid out pointer.
-    unsafe { *out = new_dispatchable(Instance { physical: None }) };
+    unsafe {
+        *out = new_dispatchable(Instance {
+            physical: Mutex::new(None),
+        })
+    };
     VK_SUCCESS
 }
 
@@ -33,7 +37,12 @@ pub(crate) unsafe extern "system" fn destroy_instance(
     }
     // SAFETY: `h` is an instance this driver made.
     unsafe {
-        if let Some(p) = dispatchable::<Instance>(h).physical.take() {
+        let p = dispatchable::<Instance>(h)
+            .physical
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(p) = p {
             drop_dispatchable::<PhysicalDevice>(p);
         }
         drop_dispatchable::<Instance>(h);
@@ -47,10 +56,11 @@ pub(crate) unsafe extern "system" fn enumerate_physical_devices(
 ) -> VkResult {
     // SAFETY: `h` is an instance this driver made.
     let inst = unsafe { dispatchable::<Instance>(h) };
-    if inst.physical.is_none() {
+    let mut slot = inst.physical.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_none() {
         match Shared::open() {
             Ok(shared) => {
-                inst.physical = Some(new_dispatchable(PhysicalDevice::new(Arc::clone(&shared))))
+                *slot = Some(new_dispatchable(PhysicalDevice::new(Arc::clone(&shared))));
             }
             Err(e) => {
                 report("opening the card", &e);
@@ -58,7 +68,8 @@ pub(crate) unsafe extern "system" fn enumerate_physical_devices(
             }
         }
     }
-    let list: Vec<VkPhysicalDevice> = inst.physical.iter().copied().collect();
+    let list: Vec<VkPhysicalDevice> = slot.iter().copied().collect();
+    drop(slot);
     // SAFETY: the caller's two-call buffers.
     unsafe { enumerate(&list, count, out) }
 }

@@ -11,7 +11,8 @@ use stel_core::pm4::Pm4Builder;
 
 use super::cmd::{Ended, cb};
 use super::handle::{
-    dispatchable, drop_dispatchable, drop_handle, handle, new_dispatchable, new_handle, own, slice,
+    dispatchable, dispatchable_mut, drop_dispatchable, drop_handle, handle, new_dispatchable,
+    new_handle, own, slice,
 };
 use super::instance::find_in_chain;
 use super::internal::COPIES;
@@ -232,7 +233,7 @@ impl Device {
         // SAFETY: as in `graphics`.
         self.queues
             .iter()
-            .map(|&q| &*unsafe { dispatchable::<Queue>(q) })
+            .map(|&q| unsafe { dispatchable::<Queue>(q) })
     }
 
     /// Whatever may release a batch calls this: a submission, a signal from
@@ -498,7 +499,7 @@ pub(crate) unsafe extern "system" fn create_device(
     };
     let h = new_dispatchable(device);
     // SAFETY: just made; it stays where it is until destroyed.
-    let dev = unsafe { dispatchable::<Device>(h) };
+    let dev = unsafe { dispatchable_mut::<Device>(h) };
     // SAFETY: a valid create info, whose queue infos hold their count.
     let asked = unsafe { slice((*info).pQueueCreateInfos, (*info).queueCreateInfoCount) };
     let video = asked.iter().any(|q| q.queueFamilyIndex == VIDEO_FAMILY);
@@ -532,7 +533,7 @@ pub(crate) unsafe extern "system" fn destroy_device(
     }
     // SAFETY: this driver's device; the application has no work in flight.
     unsafe {
-        let dev = dispatchable::<Device>(h);
+        let dev = dispatchable_mut::<Device>(h);
         // A batch still held is let go before the memory it holds goes.
         for q in dev.queues() {
             drop(core::mem::take(&mut *q.held()));
@@ -812,7 +813,7 @@ pub(crate) unsafe extern "system" fn queue_submit(
 ) -> VkResult {
     // SAFETY: this driver's queue; `submits` holds `count` infos, each
     // valid and naming this driver's objects.
-    let (queue, submits) = unsafe { (&*dispatchable::<Queue>(q), slice(submits, count)) };
+    let (queue, submits) = unsafe { (dispatchable::<Queue>(q), slice(submits, count)) };
     let batches = submits.iter().map(|s| unsafe {
         let timeline = find_in_chain(
             s.pNext as *mut c_void,
@@ -859,7 +860,7 @@ pub(crate) unsafe extern "system" fn queue_submit2(
 ) -> VkResult {
     // SAFETY: this driver's queue; `submits` holds `count` infos, each
     // valid and naming this driver's objects.
-    let (queue, submits) = unsafe { (&*dispatchable::<Queue>(q), slice(submits, count)) };
+    let (queue, submits) = unsafe { (dispatchable::<Queue>(q), slice(submits, count)) };
     let batches = submits.iter().map(|s| unsafe {
         let waits = slice(s.pWaitSemaphoreInfos, s.waitSemaphoreInfoCount);
         let buffers = slice(s.pCommandBufferInfos, s.commandBufferInfoCount);

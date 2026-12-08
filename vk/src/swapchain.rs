@@ -3,7 +3,9 @@ use std::os::fd::{FromRawFd, OwnedFd};
 use std::time::{Duration, Instant};
 
 use super::device::{self, Device, Queue};
-use super::handle::{dispatchable, drop_handle, enumerate, handle, new_handle, shared, slice};
+use super::handle::{
+    dispatchable, drop_handle, enumerate, handle, handle_mut, new_handle, shared, slice,
+};
 use super::resource::{self, Image};
 use super::surface::{self, FORMATS, Surface};
 use super::sync::{self, Fence, Semaphore};
@@ -265,7 +267,7 @@ pub(crate) unsafe extern "system" fn create_swapchain(
             }
         }
         if info.oldSwapchain != 0 {
-            handle::<Swapchain>(info.oldSwapchain).retired = true;
+            handle_mut::<Swapchain>(info.oldSwapchain).retired = true;
         }
         *out = new_handle(chain);
     }
@@ -346,7 +348,7 @@ pub(crate) unsafe extern "system" fn acquire_next_image(
 ) -> VkResult {
     // SAFETY: this driver's objects; a valid out pointer.
     unsafe {
-        let i = match acquire(handle::<Swapchain>(s), timeout_ns) {
+        let i = match acquire(handle_mut::<Swapchain>(s), timeout_ns) {
             Ok(i) => i,
             Err(r) => return r,
         };
@@ -425,7 +427,7 @@ pub(crate) unsafe extern "system" fn queue_present(
         }
         let mut first = VK_SUCCESS;
         for i in 0..info.swapchainCount as usize {
-            let chain = handle::<Swapchain>(*info.pSwapchains.add(i));
+            let chain = handle_mut::<Swapchain>(*info.pSwapchains.add(i));
             let r = present(chain, *info.pImageIndices.add(i));
             if !info.pResults.is_null() {
                 *info.pResults.add(i) = r;

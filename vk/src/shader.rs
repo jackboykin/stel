@@ -7,7 +7,6 @@ use stel_compiler::{
 };
 use stel_core::discovery_defs::GC_HWID;
 use stel_core::error::{Error, ErrorKind};
-use stel_core::gc::v12_0_cb::TARGETS;
 use stel_core::gc::v12_0_regs as gc;
 use stel_core::platform::field_set;
 use stel_core::pm4::Pm4Builder;
@@ -164,7 +163,7 @@ pub(crate) unsafe extern "system" fn create_shader_module(
     // SAFETY: valid info holding `codeSize` bytes of SPIR-V; valid out pointer.
     unsafe {
         let words = (*info).codeSize / 4;
-        let spirv = core::slice::from_raw_parts((*info).pCode, words).to_vec();
+        let spirv = slice((*info).pCode, words).to_vec();
         *out = new_handle(ShaderModule { spirv });
     }
     VK_SUCCESS
@@ -182,14 +181,7 @@ unsafe fn stage_spec(s: &VkPipelineShaderStageCreateInfo) -> (Vec<SpecEntry>, &[
         let Some(info) = s.pSpecializationInfo.as_ref() else {
             return (Vec::new(), &[]);
         };
-        let slice = |p: *const u8, n: usize| match n {
-            0 => &[][..],
-            _ => core::slice::from_raw_parts(p, n),
-        };
-        let entries = match info.mapEntryCount {
-            0 => &[][..],
-            n => core::slice::from_raw_parts(info.pMapEntries, n as usize),
-        };
+        let entries = slice(info.pMapEntries, info.mapEntryCount);
         let entries = entries.iter().map(|e| SpecEntry {
             id: e.constantID,
             offset: e.offset,
@@ -208,7 +200,7 @@ unsafe fn stage_spirv(s: &VkPipelineShaderStageCreateInfo) -> &[u32] {
     // SAFETY: per the contract above.
     unsafe {
         if s.module != 0 {
-            return &(*(s.module as *const ShaderModule)).spirv;
+            return &handle::<ShaderModule>(s.module).spirv;
         }
         match super::instance::find_in_chain(
             s.pNext as *mut _,
@@ -216,7 +208,7 @@ unsafe fn stage_spirv(s: &VkPipelineShaderStageCreateInfo) -> &[u32] {
         ) {
             Some(m) => {
                 let m = &*m.cast::<VkShaderModuleCreateInfo>();
-                core::slice::from_raw_parts(m.pCode, m.codeSize / 4)
+                slice(m.pCode, m.codeSize / 4)
             }
             None => &[],
         }
@@ -402,7 +394,7 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
                 return VK_ERROR_UNKNOWN;
             }
             let layout_desc = layout.to_compiler_desc();
-            let stages = core::slice::from_raw_parts(info.pStages, info.stageCount as usize);
+            let stages = slice(info.pStages, info.stageCount);
             let mut vs_stage: Option<&VkPipelineShaderStageCreateInfo> = None;
             let mut ps_stage: Option<&VkPipelineShaderStageCreateInfo> = None;
             for s in stages {
@@ -551,10 +543,8 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
             }
 
             let states = match info.pDynamicState.as_ref() {
-                Some(ds) if !ds.pDynamicStates.is_null() => {
-                    core::slice::from_raw_parts(ds.pDynamicStates, ds.dynamicStateCount as usize)
-                }
-                _ => &[],
+                Some(ds) => slice(ds.pDynamicStates, ds.dynamicStateCount),
+                None => &[],
             };
             let dynamic = match dynamic::mask(states) {
                 Ok(m) => m,
@@ -629,21 +619,21 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
             if let Some(cb) = info.pColorBlendState.as_ref() {
                 blend.logic_op = (cb.logicOpEnable != 0).then_some(cb.logicOp);
                 blend.constants = cb.blendConstants;
-                if !cb.pAttachments.is_null() {
-                    let count = (cb.attachmentCount as usize).min(TARGETS);
-                    let atts = core::slice::from_raw_parts(cb.pAttachments, count);
-                    for (slot, a) in blend.attachments.iter_mut().zip(atts) {
-                        *slot = Attachment {
-                            enable: a.blendEnable != 0,
-                            src_color: a.srcColorBlendFactor,
-                            dst_color: a.dstColorBlendFactor,
-                            color_op: a.colorBlendOp,
-                            src_alpha: a.srcAlphaBlendFactor,
-                            dst_alpha: a.dstAlphaBlendFactor,
-                            alpha_op: a.alphaBlendOp,
-                            write_mask: a.colorWriteMask,
-                        };
-                    }
+                for (slot, a) in blend
+                    .attachments
+                    .iter_mut()
+                    .zip(slice(cb.pAttachments, cb.attachmentCount))
+                {
+                    *slot = Attachment {
+                        enable: a.blendEnable != 0,
+                        src_color: a.srcColorBlendFactor,
+                        dst_color: a.dstColorBlendFactor,
+                        color_op: a.colorBlendOp,
+                        src_alpha: a.srcAlphaBlendFactor,
+                        dst_alpha: a.dstAlphaBlendFactor,
+                        alpha_op: a.alphaBlendOp,
+                        write_mask: a.colorWriteMask,
+                    };
                 }
             }
 

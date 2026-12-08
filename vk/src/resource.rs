@@ -10,7 +10,9 @@ use super::decode::{self, Parameters, VideoSession};
 use super::device::Device;
 use super::format::{Format, format};
 use super::format_caps_defs::caps;
-use super::handle::{dispatchable, drop_handle, enumerate_into, handle, new_handle, slice};
+use super::handle::{
+    dispatchable, drop_handle, enumerate_into, handle, handle_mut, new_handle, slice,
+};
 use super::instance::find_in_chain;
 use super::memory::{Chunk, write_words};
 use super::physical::{image_format, listed_planes, modifier, tiling_of, video_profile};
@@ -276,7 +278,7 @@ unsafe fn bind_buffer(b: VkBuffer, mem: VkDeviceMemory, offset: u64) {
     // SAFETY: per the contract above.
     unsafe {
         let chunk = handle::<Chunk>(mem);
-        let buf = handle::<Buffer>(b);
+        let buf = handle_mut::<Buffer>(b);
         buf.va = chunk.va + offset;
         buf.cpu = if chunk.cpu.is_null() {
             core::ptr::null_mut()
@@ -560,7 +562,7 @@ pub(crate) unsafe extern "system" fn bind_image_memory(
     offset: VkDeviceSize,
 ) -> VkResult {
     // SAFETY: this driver's image and memory.
-    unsafe { handle::<Image>(i).va = handle::<Chunk>(mem).va + offset };
+    unsafe { handle_mut::<Image>(i).va = handle::<Chunk>(mem).va + offset };
     VK_SUCCESS
 }
 
@@ -605,7 +607,7 @@ pub(crate) unsafe extern "system" fn bind_image_memory2(
             match find_in_chain(info.pNext as *mut _, ty) {
                 Some(s) => {
                     let s = &*s.cast::<VkBindImageMemorySwapchainInfoKHR>();
-                    handle::<Image>(info.image).va =
+                    handle_mut::<Image>(info.image).va =
                         super::swapchain::image_va(s.swapchain, s.imageIndex);
                 }
                 None => {
@@ -832,7 +834,7 @@ pub(crate) unsafe extern "system" fn bind_video_session_memory(
     // SAFETY: this driver's session; `infos` holds `n` binds of this
     // driver's memory.
     unsafe {
-        let session = handle::<VideoSession>(s);
+        let session = handle_mut::<VideoSession>(s);
         for info in slice(infos, n) {
             let chunk = handle::<Chunk>(info.memory);
             session.memory = Some(chunk.va + info.memoryOffset);
@@ -914,7 +916,7 @@ pub(crate) unsafe extern "system" fn update_video_session_parameters(
         let ty = VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_SESSION_PARAMETERS_ADD_INFO_KHR;
         if let Some(a) = find_in_chain((*info).pNext as *mut c_void, ty) {
             let a = &*a.cast::<VkVideoDecodeH264SessionParametersAddInfoKHR>();
-            add_sets(handle::<Parameters>(p), a);
+            add_sets(handle_mut::<Parameters>(p), a);
         }
     }
     VK_SUCCESS

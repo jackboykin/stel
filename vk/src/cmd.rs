@@ -11,7 +11,8 @@ use super::device::Device;
 use super::draw::{DrawState, Rendering};
 use super::event::Event;
 use super::handle::{
-    dispatchable, drop_dispatchable, drop_handle, handle, new_dispatchable, new_handle, slice,
+    dispatchable, dispatchable_mut, drop_dispatchable, drop_handle, handle, handle_mut,
+    new_dispatchable, new_handle, slice, slice_mut,
 };
 use super::instance::find_in_chain;
 use super::memory::{Chunk, PAGE, write_words};
@@ -247,7 +248,7 @@ impl CommandBuffer {
 /// `h` is this driver's command buffer.
 pub(crate) unsafe fn cb<'a>(h: VkCommandBuffer) -> &'a mut CommandBuffer {
     // SAFETY: per the contract above.
-    unsafe { dispatchable::<CommandBuffer>(h) }
+    unsafe { dispatchable_mut::<CommandBuffer>(h) }
 }
 
 pub(crate) unsafe extern "system" fn create_command_pool(
@@ -316,7 +317,7 @@ pub(crate) unsafe extern "system" fn allocate_command_buffers(
 ) -> VkResult {
     // SAFETY: valid info naming this driver's pool; `out` holds the count.
     unsafe {
-        let pool = handle::<CommandPool>((*info).commandPool);
+        let pool = handle_mut::<CommandPool>((*info).commandPool);
         for i in 0..(*info).commandBufferCount as usize {
             let b = new_dispatchable(CommandBuffer {
                 device: pool.device,
@@ -344,7 +345,7 @@ pub(crate) unsafe extern "system" fn free_command_buffers(
 ) {
     // SAFETY: this driver's pool; `bufs` holds `n` of its buffers.
     unsafe {
-        let pool = handle::<CommandPool>(p);
+        let pool = handle_mut::<CommandPool>(p);
         for i in 0..n as usize {
             let b = *bufs.add(i);
             if b.is_null() {
@@ -740,11 +741,7 @@ pub(crate) unsafe extern "system" fn cmd_bind_descriptor_sets(
     // SAFETY: this driver's command buffer; `sets` holds `n` of its sets and
     // `dyn_offsets` `ndyn` offsets.
     let c = unsafe { cb(h) };
-    let offsets = if ndyn == 0 {
-        &[][..]
-    } else {
-        unsafe { core::slice::from_raw_parts(dyn_offsets, ndyn as usize) }
-    };
+    let offsets = unsafe { slice(dyn_offsets, ndyn) };
     let mut taken = 0;
     for i in 0..n as usize {
         if first as usize + i >= c.state.sets.len() {
@@ -919,7 +916,7 @@ pub(crate) unsafe extern "system" fn cmd_control_video_coding(
         let Some(session) = c.coding.map(|k| k.session) else {
             return c.fail(VK_ERROR_UNKNOWN, "a video control outside a coding scope");
         };
-        let session = &*handle::<VideoSession>(session);
+        let session = handle::<VideoSession>(session);
         record_video(c, CREATE_MESSAGE_BYTES, |va, message| {
             decode::reset(session, va, message)
         });
@@ -957,11 +954,11 @@ unsafe fn decode_video(c: &mut CommandBuffer, coding: Coding, i: &VkVideoDecodeI
     // SAFETY: per the contract above; each picture info's pointers valid,
     // its lists holding their counts.
     unsafe {
-        let session = &*handle::<VideoSession>(coding.session);
+        let session = handle::<VideoSession>(coding.session);
         if coding.parameters == 0 {
             return c.fail(VK_ERROR_UNKNOWN, "a decode without session parameters");
         }
-        let params = &*handle::<Parameters>(coding.parameters);
+        let params = handle::<Parameters>(coding.parameters);
         let codec = session.card.codec;
         let slot = |s: &VkVideoReferenceSlotInfoKHR| {
             let index = u8::try_from(s.slotIndex)
@@ -1013,8 +1010,8 @@ unsafe fn decode_video(c: &mut CommandBuffer, coding: Coding, i: &VkVideoDecodeI
                         info: std,
                         tile_info,
                         tile_sbs: (
-                            slice(tile_info.pWidthInSbsMinus1, tile_info.TileCols.into()),
-                            slice(tile_info.pHeightInSbsMinus1, tile_info.TileRows.into()),
+                            slice(tile_info.pWidthInSbsMinus1, tile_info.TileCols),
+                            slice(tile_info.pHeightInSbsMinus1, tile_info.TileRows),
                         ),
                         quantization: &*std.pQuantization,
                         segmentation: std.pSegmentation.as_ref(),
@@ -1059,7 +1056,7 @@ fn record_video(
         Err(r) => return c.fail(r, "no memory for a video message"),
     };
     // SAFETY: the upload is `bytes` long, and this recording's alone.
-    let message = unsafe { core::slice::from_raw_parts_mut(cpu, bytes) };
+    let message = unsafe { slice_mut(cpu, bytes) };
     match f(va, message) {
         Ok(package) => c.words.extend_from_slice(&package),
         Err(why) => c.fail(VK_ERROR_UNKNOWN, why),

@@ -28,22 +28,64 @@ pub(crate) fn new_dispatchable<T>(obj: T) -> *mut c_void {
     .cast()
 }
 
+pub(crate) trait Count {
+    fn count(self) -> usize;
+}
+
+impl Count for u8 {
+    fn count(self) -> usize {
+        usize::from(self)
+    }
+}
+
+impl Count for u32 {
+    fn count(self) -> usize {
+        self as usize
+    }
+}
+
+impl Count for usize {
+    fn count(self) -> usize {
+        self
+    }
+}
+
 /// An array a command is handed as a pointer and a count; none when either
-/// is null.
+/// is null or zero.
 ///
 /// # Safety
 /// A `p` that is not null holds `n` elements.
-pub(crate) unsafe fn slice<'a, T>(p: *const T, n: u32) -> &'a [T] {
+pub(crate) unsafe fn slice<'a, T>(p: *const T, n: impl Count) -> &'a [T] {
+    let n = n.count();
     if p.is_null() || n == 0 {
         return &[];
     }
     // SAFETY: per the contract above.
-    unsafe { core::slice::from_raw_parts(p, n as usize) }
+    unsafe { core::slice::from_raw_parts(p, n) }
+}
+
+/// # Safety
+/// A `p` that is not null is exclusively accessible for `n` elements.
+pub(crate) unsafe fn slice_mut<'a, T>(p: *mut T, n: impl Count) -> &'a mut [T] {
+    let n = n.count();
+    if p.is_null() || n == 0 {
+        return &mut [];
+    }
+    // SAFETY: per the contract above.
+    unsafe { core::slice::from_raw_parts_mut(p, n) }
 }
 
 /// # Safety
 /// `h` came from `new_dispatchable::<T>` and is live.
-pub(crate) unsafe fn dispatchable<'a, T>(h: *mut c_void) -> &'a mut T {
+pub(crate) unsafe fn dispatchable<'a, T>(h: *mut c_void) -> &'a T {
+    // SAFETY: per the contract above.
+    unsafe { &(*h.cast::<Dispatchable<T>>()).obj }
+}
+
+/// # Safety
+/// As `dispatchable`, and the caller holds exclusive access (Vulkan external
+/// synchronization).
+pub(crate) unsafe fn dispatchable_mut<'a, T>(h: *mut c_void) -> &'a mut T {
     // SAFETY: per the contract above.
     unsafe { &mut (*h.cast::<Dispatchable<T>>()).obj }
 }
@@ -63,7 +105,15 @@ pub(crate) fn new_handle<T>(obj: T) -> u64 {
 
 /// # Safety
 /// `h` came from `new_handle::<T>` and is live.
-pub(crate) unsafe fn handle<'a, T>(h: u64) -> &'a mut T {
+pub(crate) unsafe fn handle<'a, T>(h: u64) -> &'a T {
+    // SAFETY: per the contract above.
+    unsafe { &*(h as *const T) }
+}
+
+/// # Safety
+/// As `handle`, and the caller holds exclusive access (Vulkan external
+/// synchronization).
+pub(crate) unsafe fn handle_mut<'a, T>(h: u64) -> &'a mut T {
     // SAFETY: per the contract above.
     unsafe { &mut *(h as *mut T) }
 }
