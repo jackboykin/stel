@@ -324,6 +324,26 @@ mod tests {
     }
 
     #[test]
+    fn a_three_word_vector_moves_through_a_device_address_in_one_access() {
+        let spv = compile_glsl(
+            r#"
+            #version 450
+            #extension GL_EXT_buffer_reference : require
+            layout(local_size_x = 1) in;
+            layout(buffer_reference, std430) buffer V { uvec3 v; };
+            layout(push_constant) uniform PC { V from; V to; } pc;
+            void main() {
+                pc.to.v = pc.from.v;
+            }
+            "#,
+        );
+        let sh = compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(0, 16)).unwrap();
+        let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
+        assert!(dis.contains("global_load_b96"), "{dis}");
+        assert!(dis.contains("global_store_b96"), "{dis}");
+    }
+
+    #[test]
     fn compile_and_disassemble_all_vk_check_shaders() {
         let cases: &[(&str, &[u8], u32, u32)] = &[
             (

@@ -1053,15 +1053,8 @@ impl<'a> Emitter<'a> {
                 let sbase = self.sgpr_num(base)?;
                 let sdst = self.sgpr_num(Self::need_dst(dst, "SLoad")?)?;
                 let smem_op = match width {
-                    1 => d::OP_S_LOAD_B32,
-                    2 => d::OP_S_LOAD_B64,
-                    4 => d::OP_S_LOAD_B128,
                     8 => d::OP_S_LOAD_B256,
-                    other => {
-                        return Err(CompileError::new(format!(
-                            "unsupported SMEM load width {other}"
-                        )));
-                    }
+                    width => sized(width, "SMEM load", S_LOAD)?,
                 };
                 let cpol = cpol(coherent);
                 self.asm
@@ -1081,17 +1074,7 @@ impl<'a> Emitter<'a> {
                     None => (0, false),
                 };
                 let vdst = self.vdst_of(Self::need_dst(dst, "BufferLoad")?)?;
-                let buf_op = match width {
-                    1 => d::OP_BUFFER_LOAD_B32,
-                    2 => d::OP_BUFFER_LOAD_B64,
-                    3 => d::OP_BUFFER_LOAD_B96,
-                    4 => d::OP_BUFFER_LOAD_B128,
-                    other => {
-                        return Err(CompileError::new(format!(
-                            "unsupported buffer load width {other}"
-                        )));
-                    }
-                };
+                let buf_op = sized(width, "buffer load", BUFFER_LOAD)?;
                 let cpol = cpol(coherent);
                 self.asm.vbuffer(VBuffer {
                     op: buf_op,
@@ -1120,17 +1103,7 @@ impl<'a> Emitter<'a> {
                     None => (0, false),
                 };
                 let vdata = self.vgpr_num(data)?;
-                let buf_op = match width {
-                    1 => d::OP_BUFFER_STORE_B32,
-                    2 => d::OP_BUFFER_STORE_B64,
-                    3 => d::OP_BUFFER_STORE_B96,
-                    4 => d::OP_BUFFER_STORE_B128,
-                    other => {
-                        return Err(CompileError::new(format!(
-                            "unsupported buffer store width {other}"
-                        )));
-                    }
-                };
+                let buf_op = sized(width, "buffer store", BUFFER_STORE)?;
                 let cpol = cpol(coherent);
                 self.asm.vbuffer(VBuffer {
                     op: buf_op,
@@ -1218,17 +1191,7 @@ impl<'a> Emitter<'a> {
                 let srsrc = self.sgpr_num(rsrc)?;
                 let vidx = self.vgpr_num(vindex)?;
                 let vdst = self.vdst_of(Self::need_dst(dst, "BufferLoadFormat")?)?;
-                let buf_op = match width {
-                    1 => d::OP_BUFFER_LOAD_FORMAT_X,
-                    2 => d::OP_BUFFER_LOAD_FORMAT_XY,
-                    3 => d::OP_BUFFER_LOAD_FORMAT_XYZ,
-                    4 => d::OP_BUFFER_LOAD_FORMAT_XYZW,
-                    other => {
-                        return Err(CompileError::new(format!(
-                            "unsupported BufferLoadFormat width {other}"
-                        )));
-                    }
-                };
+                let buf_op = sized(width, "buffer format load", BUFFER_LOAD_FORMAT)?;
                 self.asm.vbuffer(VBuffer {
                     op: buf_op,
                     vdata: vdst,
@@ -1459,16 +1422,7 @@ impl<'a> Emitter<'a> {
             } => {
                 let vaddr = self.vgpr_num(addr)?;
                 let vdst = self.vdst_of(Self::need_dst(dst, "GlobalLoad")?)?;
-                let op = match width {
-                    1 => d::OP_GLOBAL_LOAD_B32,
-                    2 => d::OP_GLOBAL_LOAD_B64,
-                    4 => d::OP_GLOBAL_LOAD_B128,
-                    other => {
-                        return Err(CompileError::new(format!(
-                            "unsupported global load width {other}"
-                        )));
-                    }
-                };
+                let op = sized(width, "global load", GLOBAL_LOAD)?;
                 self.asm.vglobal(VGlobal {
                     op,
                     vdst,
@@ -1489,16 +1443,7 @@ impl<'a> Emitter<'a> {
             } => {
                 let vaddr = self.vgpr_num(addr)?;
                 let vsrc = self.vgpr_num(data)?;
-                let op = match width {
-                    1 => d::OP_GLOBAL_STORE_B32,
-                    2 => d::OP_GLOBAL_STORE_B64,
-                    4 => d::OP_GLOBAL_STORE_B128,
-                    other => {
-                        return Err(CompileError::new(format!(
-                            "unsupported global store width {other}"
-                        )));
-                    }
-                };
+                let op = sized(width, "global store", GLOBAL_STORE)?;
                 self.asm.vglobal(VGlobal {
                     op,
                     vdst: 0,
@@ -1519,16 +1464,7 @@ impl<'a> Emitter<'a> {
             } => {
                 let va = self.vgpr_num(vaddr)?;
                 let vd = self.vdst_of(Self::need_dst(dst, "DsLoad")?)?;
-                let ds_op = match width {
-                    1 => d::OP_DS_LOAD_B32,
-                    2 => d::OP_DS_LOAD_B64,
-                    4 => d::OP_DS_LOAD_B128,
-                    other => {
-                        return Err(CompileError::new(format!(
-                            "unsupported LDS load width {other}"
-                        )));
-                    }
-                };
+                let ds_op = sized(width, "LDS load", DS_LOAD)?;
                 self.asm.ds_load(ds_op, vd, va, offset);
                 self.wait.ds.issue(vd..vd + width);
             }
@@ -1540,16 +1476,7 @@ impl<'a> Emitter<'a> {
             } => {
                 let va = self.vgpr_num(vaddr)?;
                 let vdata = self.vgpr_num(data)?;
-                let ds_op = match width {
-                    1 => d::OP_DS_STORE_B32,
-                    2 => d::OP_DS_STORE_B64,
-                    4 => d::OP_DS_STORE_B128,
-                    other => {
-                        return Err(CompileError::new(format!(
-                            "unsupported LDS store width {other}"
-                        )));
-                    }
-                };
+                let ds_op = sized(width, "LDS store", DS_STORE)?;
                 self.asm.ds_store(ds_op, va, vdata, offset);
                 self.wait.ds.issue((vdata..vdata + width).chain([va]));
             }
@@ -1655,6 +1582,61 @@ impl<'a> Emitter<'a> {
             self.emit_vop3(sub + d::VOP3_FROM_VOP2, vd, a, b, zero, Vop3Mods::default());
         }
     }
+}
+
+const S_LOAD: [u32; 4] = [
+    d::OP_S_LOAD_B32,
+    d::OP_S_LOAD_B64,
+    d::OP_S_LOAD_B96,
+    d::OP_S_LOAD_B128,
+];
+const BUFFER_LOAD: [u32; 4] = [
+    d::OP_BUFFER_LOAD_B32,
+    d::OP_BUFFER_LOAD_B64,
+    d::OP_BUFFER_LOAD_B96,
+    d::OP_BUFFER_LOAD_B128,
+];
+const BUFFER_STORE: [u32; 4] = [
+    d::OP_BUFFER_STORE_B32,
+    d::OP_BUFFER_STORE_B64,
+    d::OP_BUFFER_STORE_B96,
+    d::OP_BUFFER_STORE_B128,
+];
+const BUFFER_LOAD_FORMAT: [u32; 4] = [
+    d::OP_BUFFER_LOAD_FORMAT_X,
+    d::OP_BUFFER_LOAD_FORMAT_XY,
+    d::OP_BUFFER_LOAD_FORMAT_XYZ,
+    d::OP_BUFFER_LOAD_FORMAT_XYZW,
+];
+const GLOBAL_LOAD: [u32; 4] = [
+    d::OP_GLOBAL_LOAD_B32,
+    d::OP_GLOBAL_LOAD_B64,
+    d::OP_GLOBAL_LOAD_B96,
+    d::OP_GLOBAL_LOAD_B128,
+];
+const GLOBAL_STORE: [u32; 4] = [
+    d::OP_GLOBAL_STORE_B32,
+    d::OP_GLOBAL_STORE_B64,
+    d::OP_GLOBAL_STORE_B96,
+    d::OP_GLOBAL_STORE_B128,
+];
+const DS_LOAD: [u32; 4] = [
+    d::OP_DS_LOAD_B32,
+    d::OP_DS_LOAD_B64,
+    d::OP_DS_LOAD_B96,
+    d::OP_DS_LOAD_B128,
+];
+const DS_STORE: [u32; 4] = [
+    d::OP_DS_STORE_B32,
+    d::OP_DS_STORE_B64,
+    d::OP_DS_STORE_B96,
+    d::OP_DS_STORE_B128,
+];
+
+fn sized(width: u8, what: &str, ops: [u32; 4]) -> Result<u32, CompileError> {
+    let op = usize::from(width).checked_sub(1).and_then(|k| ops.get(k));
+    op.copied()
+        .ok_or_else(|| CompileError::new(format!("unsupported {what} width {width}")))
 }
 
 fn cpol(coherent: bool) -> Cpol {

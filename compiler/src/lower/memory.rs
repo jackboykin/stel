@@ -1019,11 +1019,6 @@ impl LowerCtx<'_> {
                 self.func.emit(blk, ValInfo::vgpr(width as u8), load)
             }
             Mem::Global { base, coherent } => {
-                if width == 3 {
-                    let mut out = self.load_run(blk, mem, at.clone(), 2)?;
-                    out.extend(self.load_run(blk, mem, self.add_const_addr(at, 8), 1)?);
-                    return Ok(out);
-                }
                 let (addr_pair, offset) = self.split_global_addr(blk, base, at);
                 let addr = self.gathered(blk, &addr_pair);
                 let load = Op::GlobalLoad {
@@ -1172,10 +1167,6 @@ impl LowerCtx<'_> {
                 self.func.emit_void(blk, store);
             }
             Mem::Global { base, coherent } => {
-                if comps.len() == 3 {
-                    self.store_run(blk, mem, at.clone(), &comps[..2])?;
-                    return self.store_run(blk, mem, self.add_const_addr(at, 8), &comps[2..]);
-                }
                 let (addr_pair, offset) = self.split_global_addr(blk, base, at);
                 let addr = self.gathered(blk, &addr_pair);
                 let data = self.gathered(blk, comps);

@@ -1,0 +1,11 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) buffer Out { uint o[]; };
+shared uvec3 s[64];
+void main() {
+    uint i = gl_LocalInvocationID.x;
+    s[i] = uvec3(i, i * 2u + 1u, i * 3u + 2u);
+    barrier();
+    uvec3 v = s[63u - i];
+    o[i] = v.x + v.y * 100u + v.z * 10000u;
+}

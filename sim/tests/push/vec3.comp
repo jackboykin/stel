@@ -1,0 +1,16 @@
+#version 450
+#extension GL_EXT_scalar_block_layout : require
+layout(local_size_x = 64) in;
+// pad puts the block past the user SGPRs; scalar layout puts b at byte 76.
+layout(scalar, push_constant) uniform P {
+    uint pad[16];
+    uvec3 a;
+    uvec3 b;
+} p;
+layout(scalar, set = 0, binding = 0) buffer Out {
+    uvec3 o[];
+} dst;
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    dst.o[i] = p.a * i + p.b;
+}
