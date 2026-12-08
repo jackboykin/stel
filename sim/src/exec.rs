@@ -696,7 +696,18 @@ impl Wave {
             i.op,
             Op::BufferStoreB32 | Op::BufferStoreB64 | Op::BufferStoreB96 | Op::BufferStoreB128
         );
+        let load = matches!(
+            i.op,
+            Op::BufferLoadB32 | Op::BufferLoadB64 | Op::BufferLoadB96 | Op::BufferLoadB128
+        );
         let atomic = decode::is_buffer_atomic(i.op);
+        if !(store || load || atomic) {
+            return Err(SimError::Unsupported(format!(
+                "{} at byte {:#x}",
+                i.op.name(),
+                self.pc * 4
+            )));
+        }
         let exec = self.exec();
         for lane in (0..LANES).filter(|l| exec >> l & 1 != 0) {
             let va = usize::from(m.vaddr);
