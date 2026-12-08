@@ -1,0 +1,25 @@
+stage pixel
+entry main
+push 128
+set
+binding 0 CombinedImageSampler 1
+binding 1 CombinedImageSampler 1
+binding 2 CombinedImageSampler 1
+binding 3 SingleSlot 1
+spec 0 0 4
+spec 1 4 4
+spec 2 8 4
+spec 3 12 4
+spec 4 16 4
+spec 5 20 4
+spec 6 24 4
+spec 7 28 4
+spec 8 32 4
+spec 9 36 4
+spec 10 40 4
+spec 11 44 4
+spec 12 48 4
+spec 13 52 4
+spec 14 56 4
+spec 15 60 4
+data 8180803d8180003f0000803f0000803f0000003f0000803e00007f3f0000003b06000000000000000000803f0000803f8cae6a3f241c173ded0a803f29d2aeb9
