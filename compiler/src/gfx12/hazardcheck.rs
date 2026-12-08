@@ -312,56 +312,6 @@ fn is_image_sample(op: Op) -> bool {
     )
 }
 
-fn data_dwords(op: Op) -> u8 {
-    match op {
-        Op::BufferLoadB32
-        | Op::BufferStoreB32
-        | Op::BufferLoadFormatX
-        | Op::BufferAtomicSwapB32
-        | Op::BufferAtomicAddU32
-        | Op::BufferAtomicSubU32
-        | Op::BufferAtomicMinI32
-        | Op::BufferAtomicMaxI32
-        | Op::BufferAtomicMinU32
-        | Op::BufferAtomicMaxU32
-        | Op::BufferAtomicAndB32
-        | Op::BufferAtomicOrB32
-        | Op::BufferAtomicXorB32
-        | Op::GlobalLoadB32
-        | Op::GlobalStoreB32
-        | Op::GlobalAtomicAddU32
-        | Op::GlobalAtomicMaxU32
-        | Op::DsLoadB32
-        | Op::DsStoreB32 => 1,
-        op if decode::is_ds_atomic(op) => 1,
-        Op::BufferLoadB64
-        | Op::BufferStoreB64
-        | Op::BufferLoadFormatXy
-        | Op::BufferAtomicCmpswapB32
-        | Op::GlobalLoadB64
-        | Op::GlobalStoreB64
-        | Op::GlobalAtomicOrderedAddB64
-        | Op::DsLoadB64
-        | Op::DsStoreB64 => 2,
-        Op::BufferLoadB96
-        | Op::BufferStoreB96
-        | Op::BufferLoadFormatXyz
-        | Op::DsLoadB96
-        | Op::DsStoreB96 => 3,
-        _ => 4,
-    }
-}
-
-fn image_data_dwords(op: Op, img: decode::Img, is_store: bool) -> u8 {
-    let comps = if op == Op::ImageGather4Lz {
-        4
-    } else {
-        img.dmask.count_ones() as usize
-    };
-    let dwords = if img.d16 { comps.div_ceil(2) } else { comps };
-    (dwords + usize::from(!is_store && img.tfe)) as u8
-}
-
 fn collect_sgpr_reads(inst: &Inst, out: &mut Vec<u8>) {
     out.clear();
     let mut push = |r: u8| {
@@ -523,7 +473,7 @@ fn record_vmem_ds_vgprs(inst: &Inst, state: &mut HazardState) {
             };
             let addr_n = u8::from(inst.mem.idxen) + u8::from(inst.mem.offen);
             target.set_range(inst.mem.vaddr, addr_n);
-            let data_n = data_dwords(inst.op) + u8::from(!is_store && inst.mem.tfe);
+            let data_n = decode::data_dwords(inst.op) + u8::from(!is_store && inst.mem.tfe);
             target.set_range(inst.mem.data, data_n);
         }
         Unit::Global => {
@@ -532,7 +482,7 @@ fn record_vmem_ds_vgprs(inst: &Inst, state: &mut HazardState) {
             } else {
                 &mut state.vgpr_vmem_load
             };
-            let n = data_dwords(inst.op);
+            let n = decode::data_dwords(inst.op);
             let addr_n = if inst.mem.base == NULL { 2 } else { 1 };
             target.set_range(inst.mem.vaddr, addr_n);
             if !decode::is_global_load(inst.op) {
@@ -561,11 +511,11 @@ fn record_vmem_ds_vgprs(inst: &Inst, state: &mut HazardState) {
             if n_coords > slots {
                 target.set_range(g.addr[slots - 1], (n_coords - slots + 1) as u8);
             }
-            target.set_range(g.data, image_data_dwords(inst.op, g, is_store));
+            target.set_range(g.data, decode::image_data_dwords(inst.op, g, is_store));
         }
         Unit::Lds => {
             state.vgpr_ds.set(inst.mem.base);
-            let n = data_dwords(inst.op);
+            let n = decode::data_dwords(inst.op);
             if is_ds_store(inst.op) || decode::is_ds_atomic(inst.op) {
                 state.vgpr_ds.set_range(inst.mem.data, n);
             }

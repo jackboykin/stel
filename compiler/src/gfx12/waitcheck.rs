@@ -252,71 +252,6 @@ fn push_dst(out: &mut Vec<u16>, dst: Dst, dwords: u8) {
     }
 }
 
-fn data_dwords(op: Op) -> u8 {
-    match op {
-        Op::SLoadB32
-        | Op::BufferLoadB32
-        | Op::BufferStoreB32
-        | Op::BufferLoadFormatX
-        | Op::BufferAtomicSwapB32
-        | Op::BufferAtomicAddU32
-        | Op::BufferAtomicSubU32
-        | Op::BufferAtomicMinI32
-        | Op::BufferAtomicMaxI32
-        | Op::BufferAtomicMinU32
-        | Op::BufferAtomicMaxU32
-        | Op::BufferAtomicAndB32
-        | Op::BufferAtomicOrB32
-        | Op::BufferAtomicXorB32
-        | Op::GlobalLoadB32
-        | Op::GlobalStoreB32
-        | Op::GlobalAtomicAddU32
-        | Op::GlobalAtomicMaxU32
-        | Op::DsLoadB32
-        | Op::DsStoreB32 => 1,
-        op if decode::is_ds_atomic(op) => 1,
-        Op::SLoadB64
-        | Op::BufferLoadB64
-        | Op::BufferStoreB64
-        | Op::BufferLoadFormatXy
-        | Op::BufferAtomicCmpswapB32
-        | Op::GlobalLoadB64
-        | Op::GlobalStoreB64
-        | Op::GlobalAtomicOrderedAddB64
-        | Op::DsLoadB64
-        | Op::DsStoreB64 => 2,
-        Op::SLoadB96
-        | Op::BufferLoadB96
-        | Op::BufferStoreB96
-        | Op::BufferLoadFormatXyz
-        | Op::DsLoadB96
-        | Op::DsStoreB96 => 3,
-        Op::SLoadB128
-        | Op::BufferLoadB128
-        | Op::BufferStoreB128
-        | Op::BufferLoadFormatXyzw
-        | Op::BufferStoreFormatXyzw
-        | Op::GlobalLoadB128
-        | Op::GlobalStoreB128
-        | Op::DsLoadB128
-        | Op::DsStoreB128 => 4,
-        Op::SLoadB256 => 8,
-        Op::SLoadB512 => 16,
-        _ => 1,
-    }
-}
-
-fn image_data_dwords(op: Op, img: decode::Img, is_store: bool) -> u8 {
-    let comps = if op == Op::ImageGather4Lz {
-        4
-    } else {
-        img.dmask.count_ones() as usize
-    };
-    let dwords = if img.d16 { comps.div_ceil(2) } else { comps };
-    let extra = usize::from(!is_store && img.tfe);
-    (dwords + extra) as u8
-}
-
 fn is_buffer_store(op: Op) -> bool {
     matches!(
         op,
@@ -371,7 +306,7 @@ fn collect_reads_writes(inst: &Inst, reads: &mut Vec<u16>, writes: &mut Vec<u16>
         Unit::Smem => {
             push_src(reads, Src::Sgpr(inst.mem.base), 2);
             push_src(reads, Src::Sgpr(inst.mem.soffset), 1);
-            push_dst(writes, inst.dst, data_dwords(inst.op));
+            push_dst(writes, inst.dst, decode::data_dwords(inst.op));
         }
         Unit::Valu => {
             if inst.op != Op::VNop {
@@ -385,7 +320,7 @@ fn collect_reads_writes(inst: &Inst, reads: &mut Vec<u16>, writes: &mut Vec<u16>
         }
         Unit::Buffer => collect_buffer_rw(inst, reads, writes),
         Unit::Global => {
-            let n = data_dwords(inst.op);
+            let n = decode::data_dwords(inst.op);
             reads.push(sgpr(EXEC_LO));
             if inst.mem.base != NULL {
                 push_src(reads, Src::Sgpr(inst.mem.base), 2);
@@ -401,7 +336,7 @@ fn collect_reads_writes(inst: &Inst, reads: &mut Vec<u16>, writes: &mut Vec<u16>
         Unit::Lds => {
             reads.push(sgpr(EXEC_LO));
             reads.push(vgpr(inst.mem.base));
-            let n = data_dwords(inst.op);
+            let n = decode::data_dwords(inst.op);
             let atomic = decode::is_ds_atomic(inst.op);
             if is_ds_store(inst.op) || atomic {
                 push_src(reads, Src::Vgpr(inst.mem.data), n);
@@ -470,7 +405,7 @@ fn collect_buffer_rw(inst: &Inst, reads: &mut Vec<u16>, writes: &mut Vec<u16>) {
     if addr_n > 0 {
         push_src(reads, Src::Vgpr(inst.mem.vaddr), addr_n);
     }
-    let data_n = data_dwords(inst.op);
+    let data_n = decode::data_dwords(inst.op);
     if decode::is_buffer_atomic(inst.op) {
         push_src(reads, Src::Vgpr(inst.mem.data), data_n);
         if inst.dst != Dst::None {
@@ -513,7 +448,7 @@ fn collect_image_rw(inst: &Inst, reads: &mut Vec<u16>, writes: &mut Vec<u16>) {
         }
     }
     let is_store = inst.op == Op::ImageStore;
-    let data_n = image_data_dwords(inst.op, g, is_store);
+    let data_n = decode::image_data_dwords(inst.op, g, is_store);
     if is_store {
         push_src(reads, Src::Vgpr(g.data), data_n);
     } else {

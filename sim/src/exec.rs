@@ -266,36 +266,6 @@ fn sext16(x: u16) -> u32 {
     x as i16 as i32 as u32
 }
 
-fn data_dwords(op: decode::Op) -> usize {
-    match op {
-        Op::SLoadB32
-        | Op::BufferLoadB32
-        | Op::BufferStoreB32
-        | Op::GlobalLoadB32
-        | Op::GlobalStoreB32
-        | Op::DsLoadB32
-        | Op::DsStoreB32 => 1,
-        op if decode::is_ds_atomic(op) => 1,
-        Op::SLoadB64
-        | Op::BufferLoadB64
-        | Op::BufferStoreB64
-        | Op::GlobalLoadB64
-        | Op::GlobalStoreB64
-        | Op::DsLoadB64
-        | Op::DsStoreB64 => 2,
-        Op::SLoadB96 | Op::BufferLoadB96 | Op::BufferStoreB96 | Op::DsLoadB96 | Op::DsStoreB96 => 3,
-        Op::SLoadB128
-        | Op::BufferLoadB128
-        | Op::BufferStoreB128
-        | Op::GlobalLoadB128
-        | Op::GlobalStoreB128
-        | Op::DsLoadB128
-        | Op::DsStoreB128 => 4,
-        Op::SLoadB256 => 8,
-        _ => 16,
-    }
-}
-
 impl Wave {
     pub(crate) fn new(vgprs: usize) -> Wave {
         Wave {
@@ -595,7 +565,7 @@ impl Wave {
             .wrapping_add(i64::from(m.offset as i32) as u64)
             .wrapping_add(u64::from(soff))
             & !3;
-        let n = data_dwords(i.op);
+        let n = usize::from(decode::data_dwords(i.op));
         let mut bytes = vec![0u8; n * 4];
         mem.read(va, &mut bytes)?;
         let Dst::Sgpr(d) = i.dst else {
@@ -724,7 +694,7 @@ impl Wave {
                 self.buffer_atomic(i, oob, addr, lane, mem)?;
                 continue;
             }
-            for k in 0..data_dwords(i.op) {
+            for k in 0..usize::from(decode::data_dwords(i.op)) {
                 let off = u64::from(m.offset.wrapping_add(voff).wrapping_add(4 * k as u32));
                 let oob = rsrc.out_of_bounds(u64::from(idx), off, soff);
                 let addr = rsrc.base + soff + rsrc.stride * u64::from(idx) + off;
@@ -790,7 +760,7 @@ impl Wave {
         }
         let m = i.mem;
         let exec = self.exec();
-        let n = data_dwords(i.op);
+        let n = usize::from(decode::data_dwords(i.op));
         for lane in (0..LANES).filter(|l| exec >> l & 1 != 0) {
             let va = usize::from(m.vaddr);
             let base = if m.base != NULL {
@@ -902,7 +872,7 @@ impl Wave {
         };
         for lane in (0..LANES).filter(|l| exec >> l & 1 != 0) {
             let addr = self.v(usize::from(m.base), lane)?.wrapping_add(m.offset) as usize;
-            for k in 0..data_dwords(i.op) {
+            for k in 0..usize::from(decode::data_dwords(i.op)) {
                 let a = addr + 4 * k;
                 if decode::is_ds_atomic(i.op) {
                     let val = self.v(usize::from(m.data), lane)?;

@@ -933,6 +933,60 @@ fn exp(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
     Ok(i)
 }
 
+pub fn data_dwords(op: Op) -> u8 {
+    match op {
+        Op::SLoadB32
+        | Op::BufferLoadB32
+        | Op::BufferStoreB32
+        | Op::BufferLoadFormatX
+        | Op::GlobalLoadB32
+        | Op::GlobalStoreB32
+        | Op::GlobalAtomicAddU32
+        | Op::GlobalAtomicMaxU32
+        | Op::DsLoadB32
+        | Op::DsStoreB32 => 1,
+        Op::SLoadB64
+        | Op::BufferLoadB64
+        | Op::BufferStoreB64
+        | Op::BufferLoadFormatXy
+        | Op::BufferAtomicCmpswapB32
+        | Op::GlobalLoadB64
+        | Op::GlobalStoreB64
+        | Op::GlobalAtomicOrderedAddB64
+        | Op::DsLoadB64
+        | Op::DsStoreB64 => 2,
+        Op::SLoadB96
+        | Op::BufferLoadB96
+        | Op::BufferStoreB96
+        | Op::BufferLoadFormatXyz
+        | Op::DsLoadB96
+        | Op::DsStoreB96 => 3,
+        Op::SLoadB128
+        | Op::BufferLoadB128
+        | Op::BufferStoreB128
+        | Op::BufferLoadFormatXyzw
+        | Op::BufferStoreFormatXyzw
+        | Op::GlobalLoadB128
+        | Op::GlobalStoreB128
+        | Op::DsLoadB128
+        | Op::DsStoreB128 => 4,
+        Op::SLoadB256 => 8,
+        Op::SLoadB512 => 16,
+        op if is_buffer_atomic(op) || is_ds_atomic(op) => 1,
+        _ => 0,
+    }
+}
+
+pub fn image_data_dwords(op: Op, img: Img, is_store: bool) -> u8 {
+    let comps = if op == Op::ImageGather4Lz {
+        4
+    } else {
+        img.dmask.count_ones() as usize
+    };
+    let dwords = if img.d16 { comps.div_ceil(2) } else { comps };
+    (dwords + usize::from(!is_store && img.tfe)) as u8
+}
+
 pub fn is_buffer_atomic(op: Op) -> bool {
     matches!(
         op,
@@ -1308,29 +1362,12 @@ mod tests {
     use super::*;
     use crate::tests::assemble;
 
-    fn smem_dst(op: Op) -> &'static str {
-        match op {
-            Op::SLoadB32 => "s5",
-            Op::SLoadB64 => "s[4:5]",
-            Op::SLoadB96 => "s[4:6]",
-            Op::SLoadB128 => "s[4:7]",
-            Op::SLoadB256 => "s[8:15]",
-            _ => "s[16:31]",
-        }
-    }
-
-    fn vdata(op: Op) -> &'static str {
-        match op {
-            Op::BufferLoadFormatX => "v5",
-            Op::BufferLoadFormatXy | Op::BufferAtomicCmpswapB32 => "v[4:5]",
-            Op::BufferLoadFormatXyz => "v[4:6]",
-            Op::BufferLoadFormatXyzw | Op::BufferStoreFormatXyzw => "v[4:7]",
-            _ => match op.name().rsplit('_').next() {
-                Some("b32" | "u32" | "i32") => "v5",
-                Some("b64") => "v[4:5]",
-                Some("b96") => "v[4:6]",
-                _ => "v[4:7]",
-            },
+    fn data(file: char, op: Op) -> String {
+        let n = data_dwords(op);
+        let at = n.max(4);
+        match n {
+            1 => format!("{file}5"),
+            _ => format!("{file}[{at}:{}]", at + n - 1),
         }
     }
 
@@ -1435,13 +1472,13 @@ mod tests {
             _ if SOPC.iter().any(|t| t.1 == op) => one(format!("{n} s5, 17")),
             _ if SOPP.iter().any(|t| t.1 == op) => one(sopp_sample(op)),
             _ if SMEM.iter().any(|t| t.1 == op) => {
-                one(format!("{n} {}, s[2:3], 0x10", smem_dst(op)))
+                one(format!("{n} {}, s[2:3], 0x10", data('s', op)))
             }
             Op::GlobalLoadB32 | Op::GlobalLoadB64 | Op::GlobalLoadB128 => {
-                one(format!("{n} {}, v[2:3], off offset:16", vdata(op)))
+                one(format!("{n} {}, v[2:3], off offset:16", data('v', op)))
             }
             Op::GlobalStoreB32 | Op::GlobalStoreB64 | Op::GlobalStoreB128 => {
-                one(format!("{n} v[2:3], {}, off offset:16", vdata(op)))
+                one(format!("{n} v[2:3], {}, off offset:16", data('v', op)))
             }
             Op::GlobalAtomicAddU32 | Op::GlobalAtomicMaxU32 => {
                 one(format!("{n} v7, v5, s[8:9] offset:-4"))
@@ -1451,10 +1488,10 @@ mod tests {
             )),
             _ if VBUFFER.iter().any(|t| t.1 == op) => one(format!(
                 "{n} {}, v7, s[8:11], s3 offen offset:12",
-                vdata(op)
+                data('v', op)
             )),
-            _ if n.starts_with("ds_load") => one(format!("{n} {}, v7 offset:16", vdata(op))),
-            _ if n.starts_with("ds_store_") => one(format!("{n} v7, {} offset:16", vdata(op))),
+            _ if n.starts_with("ds_load") => one(format!("{n} {}, v7 offset:16", data('v', op))),
+            _ if n.starts_with("ds_store_") => one(format!("{n} v7, {} offset:16", data('v', op))),
             Op::DsCmpstoreRtnB32 => one(format!("{n} v5, v7, v6, v8 offset:16")),
             _ if is_ds_atomic(op) => one(format!("{n} v5, v7, v6 offset:16")),
             _ => valu_sample(op),
