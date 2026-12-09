@@ -24,7 +24,7 @@
     "OpFUnordGreaterThan", "OpFOrdLessThanEqual", "OpFUnordLessThanEqual",
     "OpFOrdGreaterThanEqual", "OpFUnordGreaterThanEqual", "OpShiftRightLogical",
     "OpShiftRightArithmetic", "OpShiftLeftLogical", "OpBitwiseOr", "OpBitwiseXor",
-    "OpBitwiseAnd", "OpNot", "OpBitFieldInsert", "OpBitFieldSExtract", "OpBitFieldUExtract",
+    "OpBitwiseAnd", "OpNot", "OpBitCount", "OpBitFieldInsert", "OpBitFieldSExtract", "OpBitFieldUExtract",
     "OpControlBarrier", "OpMemoryBarrier", "OpPhi", "OpLoopMerge", "OpSelectionMerge",
     "OpLabel", "OpBranch", "OpBranchConditional", "OpSwitch", "OpReturn", "OpReturnValue",
     "OpUnreachable", "OpTypeImage", "OpImageRead", "OpImageWrite", "OpKill",
@@ -33,7 +33,7 @@
     "OpImage", "OpImageSampleImplicitLod", "OpImageSampleExplicitLod",
     "OpImageSampleProjImplicitLod", "OpImageFetch", "OpImageGather",
     "OpImageQuerySizeLod", "OpImageQuerySize", "OpImageQueryLod", "OpImageQueryLevels", "OpCopyMemory",
-    "OpGroupNonUniformIAdd", "OpExtInstWithForwardRefsKHR", "OpDPdx", "OpDPdy", "OpFwidth",
+    "OpGroupNonUniformElect", "OpGroupNonUniformIAdd", "OpExtInstWithForwardRefsKHR", "OpDPdx", "OpDPdy", "OpFwidth",
     "OpDPdxFine", "OpDPdyFine", "OpFwidthFine", "OpDPdxCoarse", "OpDPdyCoarse",
     "OpFwidthCoarse", "OpArrayLength", "OpCopyObject", "OpCopyLogical", "OpTypeMatrix",
     "OpTranspose", "OpMatrixTimesScalar", "OpVectorTimesMatrix", "OpMatrixTimesMatrix",
@@ -87,7 +87,7 @@
         "FragDepth", "SampleId", "SamplePosition", "SampleMask", "PrimitiveId", "Layer", "ViewportIndex",
         "NumWorkgroups", "WorkgroupSize", "WorkgroupId", "LocalInvocationId",
         "GlobalInvocationId", "LocalInvocationIndex", "ViewIndex", "ClipDistance",
-        "CullDistance"
+        "CullDistance", "SubgroupSize", "NumSubgroups", "SubgroupId", "SubgroupLocalInvocationId"
       ]
     ],
     [

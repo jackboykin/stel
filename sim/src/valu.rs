@@ -358,6 +358,7 @@ fn int_op(op: Op, s: [u32; 3], lane: u32) -> Option<u32> {
         Op::VMulHiI32 => ((i64::from(a as i32) * i64::from(b as i32)) >> 32) as u32,
         Op::VLshlAddU32 => (a << (b & 31)).wrapping_add(c),
         Op::VAdd3U32 => a.wrapping_add(b).wrapping_add(c),
+        Op::VBcntU32B32 => a.count_ones().wrapping_add(b),
         Op::VMbcntLoU32B32 => (a & ((1u64 << lane) - 1) as u32).count_ones() + b,
         _ => return None,
     })

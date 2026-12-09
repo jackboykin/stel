@@ -7,7 +7,7 @@ use crate::record::{
     CompileError, ComputeUserData, MAX_COMPUTE_USER_SGPRS, MAX_SETS, PipelineLayoutDesc, PushLoc,
 };
 use crate::spirv::{Decorations, EntryPoint, Lay, SpvFunc, SpvModule, SpvType};
-use crate::spirv_defs as spv;
+use crate::{WAVE_SIZE, spirv_defs as spv};
 
 pub fn lower_compute(
     spv: &SpvModule,
@@ -712,9 +712,50 @@ impl LowerCtx<'_> {
                     None => Ok(LoweredVal::Vec(pos.to_vec())),
                 }
             }
+            spv::BUILTIN_SUBGROUPSIZE => Ok(LoweredVal::Scalar(self.emit_const_s(blk, WAVE_SIZE))),
+            spv::BUILTIN_SUBGROUPLOCALINVOCATIONID => Ok(LoweredVal::Scalar(self.func.emit(
+                blk,
+                ValInfo::V1,
+                Op::LaneId,
+            ))),
+            spv::BUILTIN_NUMSUBGROUPS => {
+                let total = self.compute_workgroup_size("NumSubgroups")?;
+                Ok(LoweredVal::Scalar(
+                    self.emit_const_s(blk, total.div_ceil(WAVE_SIZE)),
+                ))
+            }
+            spv::BUILTIN_SUBGROUPID => {
+                let total = self.compute_workgroup_size("SubgroupId")?;
+                if total <= WAVE_SIZE {
+                    return Ok(LoweredVal::Scalar(self.emit_const_s(blk, 0)));
+                }
+                let lid = self
+                    .load_builtin(blk, spv::BUILTIN_LOCALINVOCATIONINDEX, None)?
+                    .as_scalar()?;
+                let shift = self.emit_const_s(blk, WAVE_SHIFT);
+                Ok(LoweredVal::Scalar(self.func.emit(
+                    blk,
+                    ValInfo::V1,
+                    Op::Bin(BinOp::Lshr, lid, shift),
+                )))
+            }
             other => Err(CompileError::new(format!(
                 "unsupported shader builtin {other}"
             ))),
         }
     }
+
+    fn compute_workgroup_size(&self, name: &str) -> Result<u32, CompileError> {
+        let [wx, wy, wz] = self.func.workgroup;
+        if wx == 0 || wy == 0 || wz == 0 {
+            return Err(CompileError::new(format!(
+                "{name} used outside compute shader"
+            )));
+        }
+        wx.checked_mul(wy)
+            .and_then(|n| n.checked_mul(wz))
+            .ok_or_else(|| CompileError::new("workgroup size overflow"))
+    }
 }
+
+const WAVE_SHIFT: u32 = WAVE_SIZE.trailing_zeros();

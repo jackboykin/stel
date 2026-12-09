@@ -30,6 +30,9 @@ pub use record::{
 };
 pub use spec::{Spec, SpecEntry};
 
+/// The lanes of a wave, which is the subgroup.
+pub const WAVE_SIZE: u32 = 32;
+
 pub fn compile_compute(
     spirv_words: &[u32],
     entry: &str,

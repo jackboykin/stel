@@ -828,6 +828,17 @@ impl<'a> Emitter<'a> {
                             );
                             return Ok(());
                         }
+                        UnOp::BitCount => {
+                            self.emit_vop3(
+                                d::OP_V_BCNT_U32_B32,
+                                vd,
+                                sa,
+                                Src::Inline(0x80),
+                                Src::Inline(0x80),
+                                Vop3Mods::default(),
+                            );
+                            return Ok(());
+                        }
                         UnOp::Not => d::OP_V_NOT_B32,
                         UnOp::Rcp => d::OP_V_RCP_F32,
                         UnOp::Rsq => d::OP_V_RSQ_F32,

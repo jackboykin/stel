@@ -483,7 +483,8 @@ impl Walk<'_> {
             } else if let Some(res) = inst.result {
                 let d = match inst.opcode {
                     spv::OPVARIABLE => false,
-                    spv::OPIMAGEREAD
+                    spv::OPGROUPNONUNIFORMELECT
+                    | spv::OPIMAGEREAD
                     | spv::OPATOMICLOAD
                     | spv::OPATOMICEXCHANGE
                     | spv::OPATOMICCOMPAREEXCHANGE

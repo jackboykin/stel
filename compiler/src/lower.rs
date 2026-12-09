@@ -997,6 +997,20 @@ impl<'a> LowerCtx<'a> {
                 )?;
                 self.set_val(res, out);
             }
+            spv::OPGROUPNONUNIFORMELECT => {
+                let res = need_result(inst, "OpGroupNonUniformElect")?;
+                if self.scope(inst, 0)? != spv::SCOPE_SUBGROUP {
+                    return Err(CompileError::new(
+                        "OpGroupNonUniformElect requires subgroup scope",
+                    ));
+                }
+                let lane = self.func.emit(blk, ValInfo::V1, Op::LaneId);
+                let first = self.func.emit(blk, ValInfo::S1, Op::ReadFirstLane(lane));
+                let elected = self
+                    .func
+                    .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::EqU32, first, lane));
+                self.set_val(res, LoweredVal::Scalar(elected));
+            }
             spv::OPCONTROLBARRIER => {
                 let meet = self.scope(inst, 0)? == spv::SCOPE_WORKGROUP;
                 if meet || self.wider_than_a_wave(inst, 1)? {

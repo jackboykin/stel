@@ -85,7 +85,7 @@ ops! {
     VCvtPkrtzF16F32 "v_cvt_pk_rtz_f16_f32",
     VFmaF32 "v_fma_f32", VBfeU32 "v_bfe_u32", VBfeI32 "v_bfe_i32", VBfiB32 "v_bfi_b32",
     VMulLoU32 "v_mul_lo_u32", VMulHiU32 "v_mul_hi_u32", VMulHiI32 "v_mul_hi_i32",
-    VLshlAddU32 "v_lshl_add_u32", VAdd3U32 "v_add3_u32", VMbcntLoU32B32 "v_mbcnt_lo_u32_b32",
+    VLshlAddU32 "v_lshl_add_u32", VAdd3U32 "v_add3_u32", VBcntU32B32 "v_bcnt_u32_b32", VMbcntLoU32B32 "v_mbcnt_lo_u32_b32",
     VCvtPknormU16F32 "v_cvt_pk_norm_u16_f32", VCvtPknormI16F32 "v_cvt_pk_norm_i16_f32",
     VCvtPkU16U32 "v_cvt_pk_u16_u32", VCvtPkI16I32 "v_cvt_pk_i16_i32",
     VAddCoU32 "v_add_co_u32", VSubCoU32 "v_sub_co_u32",
@@ -307,6 +307,7 @@ const VOP3: &[(u32, Op)] = &[
     (d::OP_V_MUL_HI_I32, Op::VMulHiI32),
     (d::OP_V_LSHL_ADD_U32, Op::VLshlAddU32),
     (d::OP_V_ADD3_U32, Op::VAdd3U32),
+    (d::OP_V_BCNT_U32_B32, Op::VBcntU32B32),
     (d::OP_V_MBCNT_LO_U32_B32, Op::VMbcntLoU32B32),
     (d::OP_V_CVT_PK_NORM_U16_F32, Op::VCvtPknormU16F32),
     (d::OP_V_CVT_PK_NORM_I16_F32, Op::VCvtPknormI16F32),
@@ -1398,6 +1399,7 @@ mod tests {
             Op::VMulLoU32
             | Op::VMulHiU32
             | Op::VMulHiI32
+            | Op::VBcntU32B32
             | Op::VMbcntLoU32B32
             | Op::VCvtPknormU16F32
             | Op::VCvtPknormI16F32

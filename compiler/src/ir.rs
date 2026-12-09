@@ -157,6 +157,7 @@ pub enum UnOp {
     CvtF32U32,
     CvtI32F32,
     CvtU32F32,
+    BitCount,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

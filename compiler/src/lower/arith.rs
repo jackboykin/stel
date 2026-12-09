@@ -261,6 +261,7 @@ impl LowerCtx<'_> {
             spv::OPSNEGATE
             | spv::OPFNEGATE
             | spv::OPNOT
+            | spv::OPBITCOUNT
             | spv::OPLOGICALNOT
             | spv::OPCONVERTSTOF
             | spv::OPCONVERTUTOF
@@ -275,6 +276,7 @@ impl LowerCtx<'_> {
                     out.push(match op {
                         spv::OPSNEGATE => self.un(blk, int, UnOp::Neg, x),
                         spv::OPNOT => self.un(blk, int, UnOp::Not, x),
+                        spv::OPBITCOUNT => self.un(blk, V, UnOp::BitCount, x),
                         spv::OPFNEGATE => self.un(blk, V, UnOp::NegF, x),
                         spv::OPCONVERTSTOF => self.un(blk, V, UnOp::CvtF32I32, x),
                         spv::OPCONVERTUTOF => self.un(blk, V, UnOp::CvtF32U32, x),

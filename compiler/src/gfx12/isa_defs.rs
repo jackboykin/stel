@@ -150,6 +150,7 @@ pub const OP_V_MUL_HI_U32: u32 = 0x32d;
 pub const OP_V_MUL_HI_I32: u32 = 0x32e;
 pub const OP_V_LSHL_ADD_U32: u32 = 0x246;
 pub const OP_V_ADD3_U32: u32 = 0x255;
+pub const OP_V_BCNT_U32_B32: u32 = 0x31e;
 pub const OP_V_MBCNT_LO_U32_B32: u32 = 0x31f;
 pub const OP_V_CVT_PK_NORM_U16_F32: u32 = 0x322;
 pub const OP_V_CVT_PK_NORM_I16_F32: u32 = 0x321;
