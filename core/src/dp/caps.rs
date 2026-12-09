@@ -31,7 +31,7 @@ pub struct Caps {
     pub training_interval: u8,
 }
 
-fn rate_8b10b(code: u8) -> Option<u32> {
+pub(crate) fn rate_8b10b(code: u8) -> Option<u32> {
     matches!(code, 0x06 | 0x0a | 0x14 | 0x1e).then(|| u32::from(code) * 270)
 }
 
@@ -91,9 +91,20 @@ impl Caps {
     }
 }
 
-const LINK_BW_SET: u32 = 0x100;
+pub(super) const LINK_BW_SET: u32 = 0x100;
 const SET_POWER: u32 = 0x600;
+const POWER_UP: u8 = 0x1;
 const POWER_DOWN: u8 = 0x2;
+
+pub fn awake<C: Channel>(ch: &mut C) -> Result<bool, Error> {
+    let mut byte = [0];
+    aux::read(ch, SET_POWER, &mut byte)?;
+    Ok(byte[0] & 0x7 == POWER_UP)
+}
+
+pub fn power_up<C: Channel>(ch: &mut C) -> Result<(), Error> {
+    aux::write(ch, SET_POWER, &[POWER_UP])
+}
 
 pub fn power_down<C: Channel>(ch: &mut C) -> Result<(), Error> {
     aux::write(ch, SET_POWER, &[POWER_DOWN])
@@ -109,6 +120,16 @@ pub struct Link {
 }
 
 impl Link {
+    pub(crate) fn code_8b10b(self) -> Result<u8, Error> {
+        let code = u8::try_from(self.lane_mbps / 270)
+            .ok()
+            .filter(|&c| rate_8b10b(c) == Some(self.lane_mbps));
+        match (code, matches!(self.lanes, 1 | 2 | 4)) {
+            (Some(code), true) => Ok(code),
+            _ => Err(ErrorKind::InvalidArgument.at("an 8b/10b link", self.lane_mbps, self.lanes)),
+        }
+    }
+
     pub fn read<C: Channel>(ch: &mut C) -> Result<Self, Error> {
         let mut field = [0; LINK_FIELD];
         aux::read(ch, LINK_BW_SET, &mut field)?;

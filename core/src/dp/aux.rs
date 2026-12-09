@@ -147,16 +147,18 @@ pub fn read<C: Channel>(ch: &mut C, address: u32, into: &mut [u8]) -> Result<(),
 }
 
 pub fn write<C: Channel>(ch: &mut C, address: u32, bytes: &[u8]) -> Result<(), Error> {
-    for (i, chunk) in bytes.chunks(MAX_DATA).enumerate() {
+    let mut at = 0u32;
+    for chunk in bytes.chunks(MAX_DATA) {
         let request = Request {
             command: NATIVE_WRITE,
-            address: address.wrapping_add((i * MAX_DATA) as u32),
+            address: address.wrapping_add(at),
             write: chunk,
             read: 0,
         };
         if settled(ch, &request, &mut [0; MAX_DATA])? != (Reply::Ack, 0) {
             return Err(failed("sink refused a register write", &request));
         }
+        at = at.wrapping_add(chunk.len() as u32);
     }
     Ok(())
 }

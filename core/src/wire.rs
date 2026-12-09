@@ -28,7 +28,7 @@ pub struct WireError {
     pub what: [u8; WHAT_BYTES],
 }
 
-const KINDS: [ErrorKind; 29] = [
+const KINDS: [ErrorKind; 30] = [
     ErrorKind::InvalidArgument,
     ErrorKind::UnsupportedHardware,
     ErrorKind::DiscoveryInvalid,
@@ -57,6 +57,7 @@ const KINDS: [ErrorKind; 29] = [
     ErrorKind::Unsupported,
     ErrorKind::PasidsExhausted,
     ErrorKind::DisplayTimeout,
+    ErrorKind::LinkFailed,
     ErrorKind::Lost,
 ];
 

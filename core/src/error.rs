@@ -30,6 +30,7 @@ pub enum ErrorKind {
     Unsupported,
     PasidsExhausted,
     DisplayTimeout,
+    LinkFailed,
     /// The card may still reach what failed, so it is abandoned, never reused.
     Lost,
 }
@@ -116,6 +117,7 @@ impl fmt::Display for ErrorKind {
             Self::Unsupported => "not supported by this host",
             Self::PasidsExhausted => "every pasid in use",
             Self::DisplayTimeout => "display block timed out",
+            Self::LinkFailed => "link did not train",
             Self::Lost => "abandoned: the card may still reach it",
         })
     }

@@ -36,6 +36,7 @@ pub mod dp {
     pub mod aux;
     pub mod caps;
     pub mod edid;
+    pub mod train;
 }
 
 pub(crate) mod dcn {
