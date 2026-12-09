@@ -12,7 +12,7 @@ use super::format::{Format, format};
 use super::format_caps_defs::caps;
 use super::handle::{dispatchable, enumerate, enumerate_into, slice};
 use super::instance::{find_in_chain, put_chained as put};
-use super::internal::buffer_copies;
+use super::internal::{buffer_copies, unorm_of_srgb};
 use super::modifier_defs::{AMD_FMT_MOD_GFX12_64K_2D, DRM_FORMAT_MOD_LINEAR};
 use super::resource::{depth_plane, planes_of};
 use super::state_defs::{
@@ -756,10 +756,13 @@ const DEPTH_BUILT: VkFormatFeatureFlags = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACH
 const DEPTH_SAMPLED: VkFormatFeatureFlags =
     VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
 
-/// A blit samples its source and stores to its destination through a
-/// storage view (`internal.rs`), so a destination needs storage too.
-fn blit(features: VkFormatFeatureFlags) -> VkFormatFeatureFlags {
-    if features & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT == 0 {
+/// A blit stores through the format its shader writes (the unorm counterpart
+/// for sRGB), so `BLIT_DST` holds only when that storage format supports storage.
+fn blit(
+    features: VkFormatFeatureFlags,
+    store_features: VkFormatFeatureFlags,
+) -> VkFormatFeatureFlags {
+    if store_features & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT == 0 {
         features & !VK_FORMAT_FEATURE_BLIT_DST_BIT
     } else {
         features
@@ -843,9 +846,16 @@ pub(crate) fn format_features(f: VkFormat) -> VkFormatProperties {
             DEPTH_BUILT | sampled | transfer(copies)
         }
     };
+    let store = caps(unorm_of_srgb(f).0);
     VkFormatProperties {
-        linearTilingFeatures: blit(c.linear as u32 & image),
-        optimalTilingFeatures: blit(c.optimal as u32 & image),
+        linearTilingFeatures: blit(
+            c.linear as u32 & image,
+            store.map_or(0, |s| s.linear as u32) & image,
+        ),
+        optimalTilingFeatures: blit(
+            c.optimal as u32 & image,
+            store.map_or(0, |s| s.optimal as u32) & image,
+        ),
         bufferFeatures: c.buffer as u32 & BUFFER_BUILT,
     }
 }
@@ -1466,9 +1476,9 @@ mod tests {
         let bgra8 = format_features(VK_FORMAT_B8G8R8A8_UNORM);
         assert_eq!(bgra8.optimalTilingFeatures, 0xdd83);
         assert_eq!(bgra8.linearTilingFeatures, 0xdd83);
-        // No storage store writes srgb, so a blit can read it and not write it.
+        // sRGB blits encode in the shader and store through their unorm view.
         let srgb = format_features(VK_FORMAT_B8G8R8A8_SRGB).optimalTilingFeatures;
-        assert_eq!(srgb & 0xc00, 0x400);
+        assert_eq!(srgb & 0xc00, 0xc00);
         assert_eq!(
             color_encoding(VK_FORMAT_B8G8R8A8_UNORM),
             Some(ColorEncoding {

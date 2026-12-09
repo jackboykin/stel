@@ -1,5 +1,6 @@
 #version 450
 #extension GL_EXT_samplerless_texture_functions : enable
+#extension GL_GOOGLE_include_directive : require
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(push_constant) uniform PC {
     ivec2 src_offset;
@@ -13,10 +14,7 @@ layout(push_constant) uniform PC {
 layout(set = 0, binding = 0) uniform texture2DMSArray src;
 layout(set = 0, binding = 1, rgba32f) uniform writeonly image2DArray dst;
 
-float to_srgb(float c) {
-    c = clamp(c, 0.0, 1.0);
-    return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1.0 / 2.4) - 0.055;
-}
+#include "srgb.glsl"
 
 void main() {
     uvec3 at = gl_GlobalInvocationID;

@@ -160,7 +160,7 @@ impl Copy {
         PipelineLayoutDesc {
             sets: vec![SetLayoutDesc { bindings }],
             push_bytes: match self {
-                Copy::Blit => 48,
+                Copy::Blit => 52,
                 Copy::ResolveFloat => 40,
                 Copy::BufferToImage | Copy::ImageToBuffer | Copy::ImageToImageMsaa => 36,
                 Copy::ImageToImage | Copy::ResolveRaw | Copy::FillMsaa => 32,
@@ -748,8 +748,8 @@ fn blit_axis(dst: (i32, i32), src: (i32, i32)) -> (i32, u32, f32, f32) {
 }
 
 /// `vkCmdBlitImage`: sampled through the filter and stored through the
-/// destination's format, which converts. Formats the store cannot write
-/// (srgb) do not offer blits to them.
+/// destination's format, which converts; sRGB destinations encode in the
+/// shader and store through their unorm counterpart.
 pub(crate) unsafe extern "system" fn cmd_blit_image(
     h: VkCommandBuffer,
     src: VkImage,
@@ -792,9 +792,10 @@ pub(crate) unsafe extern "system" fn cmd_blit_image(
         if s.planes[0].layout.surface.dim == Dim::D3 || d.planes[0].layout.surface.dim == Dim::D3 {
             return Err((VK_ERROR_FORMAT_NOT_SUPPORTED, "3d blits"));
         }
+        let (dst_fmt, srgb) = unorm_of_srgb(d.vk_format);
         let (from, src_first, layers) =
             region_view(s, src, &reg.srcSubresource, (0, 1), s.vk_format)?;
-        let (to, dst_first, _) = region_view(d, dst, &reg.dstSubresource, (0, 1), d.vk_format)?;
+        let (to, dst_first, _) = region_view(d, dst, &reg.dstSubresource, (0, 1), dst_fmt)?;
         let (x, width, ox, sx) = blit_axis((d0.x, d1.x), (s0.x, s1.x));
         let (y, height, oy, sy) = blit_axis((d0.y, d1.y), (s0.y, s1.y));
         let level = reg.srcSubresource.mipLevel;
@@ -819,12 +820,13 @@ pub(crate) unsafe extern "system" fn cmd_blit_image(
             height,
             src_first,
             dst_first,
+            u32::from(srgb),
         ];
         dispatch_copy(c, Copy::Blit, &set, &push, [width, height, layers])
     });
 }
 
-fn unorm_of_srgb(f: VkFormat) -> (VkFormat, bool) {
+pub(crate) fn unorm_of_srgb(f: VkFormat) -> (VkFormat, bool) {
     match f {
         VK_FORMAT_R8_SRGB => (VK_FORMAT_R8_UNORM, true),
         VK_FORMAT_R8G8B8A8_SRGB => (VK_FORMAT_R8G8B8A8_UNORM, true),

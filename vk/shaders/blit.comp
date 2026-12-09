@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(push_constant) uniform PC {
     // The source point, in texels, of the destination region's first
@@ -11,9 +12,12 @@ layout(push_constant) uniform PC {
     uvec2 extent;
     int src_first;
     int dst_first;
+    uint srgb;
 } pc;
 layout(set = 0, binding = 0) uniform sampler2DArray src;
 layout(set = 0, binding = 1, rgba32f) uniform writeonly image2DArray dst;
+
+#include "srgb.glsl"
 
 void main() {
     uvec3 at = gl_GlobalInvocationID;
@@ -22,5 +26,8 @@ void main() {
     }
     vec2 p = (pc.origin + (vec2(at.xy) + 0.5) * pc.scale) * pc.inv_size;
     vec4 v = textureLod(src, vec3(p, float(pc.src_first + int(at.z))), 0.0);
+    if (pc.srgb != 0u) {
+        v.rgb = vec3(to_srgb(v.r), to_srgb(v.g), to_srgb(v.b));
+    }
     imageStore(dst, ivec3(pc.dst_offset + ivec2(at.xy), pc.dst_first + int(at.z)), v);
 }

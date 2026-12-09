@@ -1336,7 +1336,7 @@ mod tests {
                     },
                 ],
             }],
-            push_bytes: 48,
+            push_bytes: 52,
         };
         let sh = compile_compute(&spv, "main", &Spec::default(), &layout).unwrap();
         let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
