@@ -11,20 +11,30 @@ use super::vk_defs::{
     VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_STENCIL_LAYOUT,
     VK_STRUCTURE_TYPE_RENDER_PASS_ATTACHMENT_BEGIN_INFO,
     VK_STRUCTURE_TYPE_RENDER_PASS_MULTIVIEW_CREATE_INFO,
-    VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, VK_STRUCTURE_TYPE_RENDERING_INFO, VK_SUCCESS,
-    VkAllocationCallbacks, VkAttachmentDescription, VkAttachmentReference, VkAttachmentReference2,
+    VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, VK_STRUCTURE_TYPE_RENDERING_INFO,
+    VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_DEPTH_STENCIL_RESOLVE, VK_SUCCESS, VkAllocationCallbacks,
+    VkAttachmentDescription, VkAttachmentReference, VkAttachmentReference2,
     VkAttachmentReferenceStencilLayout, VkClearValue, VkCommandBuffer, VkDevice, VkExtent2D,
     VkFramebuffer, VkFramebufferCreateInfo, VkImageLayout, VkImageView, VkRect2D, VkRenderPass,
     VkRenderPassAttachmentBeginInfo, VkRenderPassBeginInfo, VkRenderPassCreateInfo,
     VkRenderPassCreateInfo2, VkRenderPassMultiviewCreateInfo, VkRenderingAreaInfo,
-    VkRenderingAttachmentInfo, VkRenderingInfo, VkResult, VkSubpassBeginInfo, VkSubpassContents,
+    VkRenderingAttachmentInfo, VkRenderingInfo, VkResolveModeFlagBits, VkResult,
+    VkSubpassBeginInfo, VkSubpassContents, VkSubpassDescriptionDepthStencilResolve,
     VkSubpassEndInfo, zeroed,
 };
+
+#[derive(Clone, Copy)]
+struct DepthResolve {
+    attachment: u32,
+    depth_mode: VkResolveModeFlagBits,
+    stencil_mode: VkResolveModeFlagBits,
+}
 
 struct Subpass {
     colors: Vec<u32>,
     resolves: Vec<u32>,
     depth: u32,
+    depth_resolve: Option<DepthResolve>,
     depth_layout: VkImageLayout,
     stencil_layout: VkImageLayout,
     view_mask: u32,
@@ -38,6 +48,7 @@ pub(crate) struct RenderPass {
 
 pub(crate) struct Framebuffer {
     views: Vec<VkImageView>,
+    layers: u32,
 }
 
 const MAX_PASS_CLEARS: usize = 16;
@@ -61,11 +72,13 @@ fn render_pass(
 ) -> RenderPass {
     let mut first_use = vec![u32::MAX; attachments.len()];
     for (i, (s, inputs)) in subpasses.iter().enumerate() {
+        let ds_resolve = s.depth_resolve.map(|r| r.attachment);
         let used = s
             .colors
             .iter()
             .chain(&s.resolves)
             .chain([&s.depth])
+            .chain(ds_resolve.as_ref())
             .chain(inputs);
         for &a in used.filter(|&&a| a != VK_ATTACHMENT_UNUSED) {
             let f = &mut first_use[a as usize];
@@ -116,6 +129,7 @@ pub(crate) unsafe extern "system" fn create_render_pass(
                         .pDepthStencilAttachment
                         .as_ref()
                         .map_or(VK_ATTACHMENT_UNUSED, |r| r.attachment),
+                    depth_resolve: None,
                     depth_layout: s.pDepthStencilAttachment.as_ref().map_or(0, |r| r.layout),
                     stencil_layout: s.pDepthStencilAttachment.as_ref().map_or(0, |r| r.layout),
                 };
@@ -145,6 +159,19 @@ pub(crate) unsafe extern "system" fn create_render_pass2(
         };
         let mut subpasses = Vec::new();
         for s in slice(info.pSubpasses, info.subpassCount) {
+            let depth_resolve = find_in_chain(
+                s.pNext as *mut c_void,
+                VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_DEPTH_STENCIL_RESOLVE,
+            )
+            .and_then(|p| {
+                let r = &*p.cast::<VkSubpassDescriptionDepthStencilResolve>();
+                let att = r.pDepthStencilResolveAttachment.as_ref()?.attachment;
+                (att != VK_ATTACHMENT_UNUSED).then_some(DepthResolve {
+                    attachment: att,
+                    depth_mode: r.depthResolveMode,
+                    stencil_mode: r.stencilResolveMode,
+                })
+            });
             let sub = Subpass {
                 view_mask: s.viewMask,
                 colors: refs(s.pColorAttachments, s.colorAttachmentCount),
@@ -157,6 +184,7 @@ pub(crate) unsafe extern "system" fn create_render_pass2(
                     .pDepthStencilAttachment
                     .as_ref()
                     .map_or(VK_ATTACHMENT_UNUSED, |r| r.attachment),
+                depth_resolve,
                 depth_layout: s.pDepthStencilAttachment.as_ref().map_or(0, |r| r.layout),
                 stencil_layout: s.pDepthStencilAttachment.as_ref().map_or(0, |r| {
                     find_in_chain(
@@ -241,7 +269,10 @@ pub(crate) unsafe extern "system" fn create_framebuffer(
         } else {
             slice(info.pAttachments, info.attachmentCount).to_vec()
         };
-        *out = new_handle(Framebuffer { views });
+        *out = new_handle(Framebuffer {
+            views,
+            layers: info.layers.max(1),
+        });
     }
     VK_SUCCESS
 }
@@ -298,25 +329,42 @@ fn begin_subpass(h: VkCommandBuffer, at: InPass) {
             info
         })
         .collect();
-    let aspects = (s.depth != VK_ATTACHMENT_UNUSED)
-        .then(|| caps(pass.attachments[s.depth as usize].format))
-        .flatten()
-        .map_or((false, false), |c| (c.depth.is_some(), c.stencil));
+    let aspects_of = |a: u32| {
+        (a != VK_ATTACHMENT_UNUSED)
+            .then(|| caps(pass.attachments[a as usize].format))
+            .flatten()
+            .map_or((false, false), |c| (c.depth.is_some(), c.stencil))
+    };
+    let (has_depth, has_stencil) = aspects_of(s.depth);
     let mut depth = attachment(&at, s.depth, false);
     depth.imageLayout = s.depth_layout;
     let mut stencil = attachment(&at, s.depth, true);
     stencil.imageLayout = s.stencil_layout;
+    if let Some(res) = s.depth_resolve {
+        let (res_depth, res_stencil) = aspects_of(res.attachment);
+        let resolve_view = attachment(&at, res.attachment, false).imageView;
+        if res_depth && res.depth_mode != 0 {
+            depth.resolveMode = res.depth_mode;
+            depth.resolveImageView = resolve_view;
+        }
+        if res_stencil && res.stencil_mode != 0 {
+            stencil.resolveMode = res.stencil_mode;
+            stencil.resolveImageView = resolve_view;
+        }
+    }
     let mut info: VkRenderingInfo = zeroed();
     info.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
     info.renderArea = at.area;
-    info.layerCount = 1;
+    // SAFETY: framebuffer outlives the recording.
+    let fb_layers = unsafe { (*at.framebuffer).layers };
+    info.layerCount = if s.view_mask != 0 { 1 } else { fb_layers };
     info.viewMask = s.view_mask;
     info.colorAttachmentCount = colors.len() as u32;
     info.pColorAttachments = colors.as_ptr();
-    if aspects.0 {
+    if has_depth {
         info.pDepthAttachment = &depth;
     }
-    if aspects.1 {
+    if has_stencil {
         info.pStencilAttachment = &stencil;
     }
     // SAFETY: the info names this driver's views, alive while it records.
@@ -445,7 +493,13 @@ mod tests {
         info.pAttachments = &d;
         info.subpassCount = 2;
         info.pSubpasses = subpasses.as_ptr();
-        let (mut pass, fb) = (0, Framebuffer { views: vec![0x77] });
+        let (mut pass, fb) = (
+            0,
+            Framebuffer {
+                views: vec![0x77],
+                layers: 1,
+            },
+        );
         // SAFETY: valid info; the handle is dropped below.
         unsafe { create_render_pass(core::ptr::null_mut(), &info, core::ptr::null(), &mut pass) };
         let at = |subpass| InPass {
