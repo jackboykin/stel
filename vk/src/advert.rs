@@ -97,12 +97,12 @@ pub(crate) const STENCIL_SAMPLED: Status = Proven;
 
 pub(crate) const MODIFIER_64K_2D: Status = Proven;
 
-pub(crate) const VIDEO: Status = Unproven;
+pub(crate) const VIDEO: Status = Proven;
 
 const REST: [Option<Status>; 5] = [
     Some(Proven),
-    Some(Unproven),
-    Some(Unproven),
+    Some(Proven),
+    Some(Proven),
     Some(Unproven),
     None,
 ];
@@ -181,12 +181,12 @@ pub(crate) const INSTANCE_EXTENSIONS: &[Extension] = &[
     ext(
         VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME,
         VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_SPEC_VERSION,
-        Unproven,
+        Proven,
     ),
     ext(
         VK_KHR_EXTERNAL_SEMAPHORE_CAPABILITIES_EXTENSION_NAME,
         VK_KHR_EXTERNAL_SEMAPHORE_CAPABILITIES_SPEC_VERSION,
-        Unproven,
+        Proven,
     ),
     ext(
         VK_KHR_SURFACE_EXTENSION_NAME,
@@ -219,7 +219,7 @@ pub(crate) const DEVICE_EXTENSIONS: &[Extension] = &[
     ext(
         VK_KHR_MAINTENANCE_1_EXTENSION_NAME,
         VK_KHR_MAINTENANCE_1_SPEC_VERSION,
-        Unproven,
+        Proven,
     ),
     ext(
         VK_KHR_MAINTENANCE_2_EXTENSION_NAME,
@@ -234,12 +234,12 @@ pub(crate) const DEVICE_EXTENSIONS: &[Extension] = &[
     ext(
         VK_KHR_MAINTENANCE_5_EXTENSION_NAME,
         VK_KHR_MAINTENANCE_5_SPEC_VERSION,
-        Unproven,
+        Proven,
     ),
     ext(
         VK_KHR_BIND_MEMORY_2_EXTENSION_NAME,
         VK_KHR_BIND_MEMORY_2_SPEC_VERSION,
-        Unproven,
+        Proven,
     ),
     ext(
         VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME,
@@ -249,7 +249,7 @@ pub(crate) const DEVICE_EXTENSIONS: &[Extension] = &[
     ext(
         VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME,
         VK_KHR_DEDICATED_ALLOCATION_SPEC_VERSION,
-        Unproven,
+        Proven,
     ),
     ext(
         VK_KHR_DESCRIPTOR_UPDATE_TEMPLATE_EXTENSION_NAME,
@@ -259,27 +259,27 @@ pub(crate) const DEVICE_EXTENSIONS: &[Extension] = &[
     ext(
         VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME,
         VK_KHR_CREATE_RENDERPASS_2_SPEC_VERSION,
-        Unproven,
+        Proven,
     ),
     ext(
         VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME,
         VK_KHR_DEPTH_STENCIL_RESOLVE_SPEC_VERSION,
-        Unproven,
+        Proven,
     ),
     ext(
         VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME,
         VK_KHR_DYNAMIC_RENDERING_SPEC_VERSION,
-        Unproven,
+        Proven,
     ),
     ext(
         VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME,
         VK_KHR_SYNCHRONIZATION_2_SPEC_VERSION,
-        Unproven,
+        Proven,
     ),
     ext(
         VK_EXT_PRIVATE_DATA_EXTENSION_NAME,
         VK_EXT_PRIVATE_DATA_SPEC_VERSION,
-        Unproven,
+        Proven,
     ),
     ext(
         VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME,
@@ -301,29 +301,29 @@ pub(crate) const DEVICE_EXTENSIONS: &[Extension] = &[
     ext(
         VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME,
         VK_KHR_EXTERNAL_MEMORY_SPEC_VERSION,
-        Unproven,
+        Proven,
     ),
     ext(
         VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
         VK_KHR_EXTERNAL_MEMORY_FD_SPEC_VERSION,
-        Unproven,
+        Proven,
     ),
     ext(
         VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME,
         VK_EXT_EXTERNAL_MEMORY_DMA_BUF_SPEC_VERSION,
-        Unproven,
+        Proven,
     ),
     ext(
         VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME,
         VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_SPEC_VERSION,
-        Unproven,
+        Proven,
     ),
     // A barrier names no queue family: handing memory to a foreign one
     // is the same barrier as any other.
     ext(
         VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME,
         VK_EXT_QUEUE_FAMILY_FOREIGN_SPEC_VERSION,
-        Unproven,
+        Proven,
     ),
     // A binary semaphore crosses as a sync file (`sync.rs`), even on a
     // host without them. zink calls these for every batch touching a shared
@@ -331,17 +331,17 @@ pub(crate) const DEVICE_EXTENSIONS: &[Extension] = &[
     ext(
         VK_KHR_EXTERNAL_SEMAPHORE_EXTENSION_NAME,
         VK_KHR_EXTERNAL_SEMAPHORE_SPEC_VERSION,
-        Unproven,
+        Proven,
     ),
     ext(
         VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME,
         VK_KHR_EXTERNAL_SEMAPHORE_FD_SPEC_VERSION,
-        Unproven,
+        Proven,
     ),
     ext(
         VK_EXT_PHYSICAL_DEVICE_DRM_EXTENSION_NAME,
         VK_EXT_PHYSICAL_DEVICE_DRM_SPEC_VERSION,
-        Unproven,
+        Proven,
     ),
     ext(
         VK_EXT_ROBUSTNESS_2_EXTENSION_NAME,
@@ -435,7 +435,7 @@ const FEATURES: &[(Feature, Status)] = &[
     // A shader reaches a buffer, and a draw its vertices, only through a
     // descriptor that bounds it: past the bound the card reads zeros and
     // drops the store.
-    (Feature::robustBufferAccess, Unproven),
+    (Feature::robustBufferAccess, Proven),
     (Feature::fullDrawIndexUint32, Proven),
     (Feature::imageCubeArray, Proven),
     (Feature::multiDrawIndirect, Proven),
@@ -455,11 +455,11 @@ const FEATURES: &[(Feature, Status)] = &[
     // tests draws with late Z.
     (Feature::fragmentStoresAndAtomics, Proven),
     (Feature::fillModeNonSolid, Unproven),
-    (Feature::wideLines, Unproven),
+    (Feature::wideLines, Proven),
     (Feature::timelineSemaphore, Proven),
-    (Feature::dynamicRendering, Unproven),
+    (Feature::dynamicRendering, Proven),
     (Feature::extendedDynamicState, Proven),
-    (Feature::maintenance5, Unproven),
+    (Feature::maintenance5, Proven),
     // Lines that end square, and lines by the diamond rule; none smoothed
     // and none stippled.
     (Feature::rectangularLines, LINES),
@@ -482,30 +482,31 @@ const FEATURES: &[(Feature, Status)] = &[
     (Feature::transformFeedback, XFB),
     (Feature::vertexAttributeInstanceRateDivisor, DIVISOR),
     (Feature::vertexAttributeInstanceRateZeroDivisor, DIVISOR),
-    (Feature::occlusionQueryPrecise, Unproven),
-    (Feature::hostQueryReset, Unproven),
+    (Feature::occlusionQueryPrecise, Proven),
+    (Feature::hostQueryReset, Proven),
     (Feature::drawIndirectCount, Unproven),
-    (Feature::imagelessFramebuffer, Unproven),
-    (Feature::separateDepthStencilLayouts, Unproven),
+    (Feature::imagelessFramebuffer, Proven),
+    (Feature::separateDepthStencilLayouts, Proven),
     // Strictly weaker than `scalarBlockLayout`, already proven.
     (Feature::uniformBufferStandardLayout, Proven),
-    (Feature::subgroupBroadcastDynamicId, Unproven),
-    (Feature::shaderSubgroupExtendedTypes, Unproven),
+    // Nothing to either while subgroup operations are basic only.
+    (Feature::subgroupBroadcastDynamicId, Proven),
+    (Feature::shaderSubgroupExtendedTypes, Proven),
     (Feature::shaderTerminateInvocation, Unproven),
     (Feature::shaderDemoteToHelperInvocation, Unproven),
-    (Feature::privateData, Unproven),
-    (Feature::pipelineCreationCacheControl, Unproven),
-    (Feature::synchronization2, Unproven),
+    (Feature::privateData, Proven),
+    (Feature::pipelineCreationCacheControl, Proven),
+    (Feature::synchronization2, Proven),
     (Feature::robustImageAccess, Unproven),
-    (Feature::subgroupSizeControl, Unproven),
+    (Feature::subgroupSizeControl, Proven),
     (Feature::computeFullSubgroups, Unproven),
     (Feature::maintenance4, Unproven),
-    (Feature::inlineUniformBlock, Unproven),
-    (Feature::shaderZeroInitializeWorkgroupMemory, Unproven),
-    (Feature::shaderIntegerDotProduct, Unproven),
+    (Feature::inlineUniformBlock, Proven),
+    (Feature::shaderZeroInitializeWorkgroupMemory, Proven),
+    (Feature::shaderIntegerDotProduct, Proven),
     (Feature::vulkanMemoryModel, Unproven),
     (Feature::vulkanMemoryModelDeviceScope, Unproven),
-    (Feature::bufferDeviceAddress, Unproven),
+    (Feature::bufferDeviceAddress, Proven),
 ];
 
 const STATUS: [Option<Status>; Feature::COUNT] = {
@@ -654,7 +655,7 @@ mod tests {
 
     #[test]
     fn a_version_is_advertised_once_nothing_of_it_is_lacking() {
-        assert_eq!((minor(&|s| s == Proven), minor(&|_| true)), (0, 3));
+        assert_eq!((minor(&|s| s == Proven), minor(&|_| true)), (2, 3));
         let built: [Vec<String>; REST.len()] = core::array::from_fn(|m| lacking(m, &|_| true));
         assert_eq!(built, LACKING.map(|names| names.to_vec()));
     }
