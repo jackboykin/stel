@@ -26,6 +26,7 @@ struct Args {
     group: u32,
     fw_dir: PathBuf,
     verbose: bool,
+    micro: bool,
     phases: Phases,
     decode: Vec<PathBuf>,
 }
@@ -43,6 +44,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         group: DEFAULT_GROUP,
         fw_dir: PathBuf::from(DEFAULT_FW_DIR),
         verbose: false,
+        micro: false,
         phases: Phases {
             hold: Duration::from_secs(3),
             busy: Duration::ZERO,
@@ -57,11 +59,13 @@ fn parse_args() -> Result<Option<Args>, String> {
             "--help" | "-h" => {
                 eprintln!(
                     "Usage: stel-vfio [--pci BDF] [--group N] [--fw-dir PATH] [--plugs S] [--hold S] [--busy S] [--verbose]\n\
-                     \x20      [--decode STREAM.h264]...\n\
+                     \x20      [--micro] [--decode STREAM.h264]...\n\
                      Defaults: --pci {DEFAULT_PCI} --group {DEFAULT_GROUP} --fw-dir {DEFAULT_FW_DIR} --plugs 0 --hold 3 --busy 0\n\
                      After bring-up the connectors' hot plug lines are listened to for --plugs seconds, then the\n\
                      card is watched idle for --hold seconds, then under pm4 load for --busy;\n\
                      each is capped at 10 s and the run stops if hotspot or memory reaches {HOT_LIMIT_C} C.\n\
+                     With --micro the display microcontroller is started on linux's firmware, asked what it is,\n\
+                     stopped and started again, and left running until the card is shut down.\n\
                      With --decode the checks give way to decoding each stream on the video block, every\n\
                      picture judged against the cpu's."
                 );
@@ -77,6 +81,7 @@ fn parse_args() -> Result<Option<Args>, String> {
                 args.fw_dir = PathBuf::from(s);
             }
             "--verbose" | "-v" => args.verbose = true,
+            "--micro" => args.micro = true,
             "--plugs" => args.phases.plugs = secs(it.next(), "--plugs")?,
             "--hold" => args.phases.hold = secs(it.next(), "--hold")?,
             "--busy" => args.phases.busy = secs(it.next(), "--busy")?,
@@ -184,6 +189,42 @@ fn listen(dev: &mut Device<VfioPlatform>, phase: Duration) -> Result<(), String>
     Ok(())
 }
 
+fn lit_link(dev: &mut Device<VfioPlatform>, when: &str) {
+    let mut status = [0; 6];
+    let read = dev.lit_connector().and_then(|connector| {
+        aux::read(&mut dev.aux(connector)?, 0x200, &mut status)?;
+        Ok(connector)
+    });
+    match read {
+        Ok(connector) => {
+            println!("  {when}: lit on connector {connector}, sink status {status:02x?}")
+        }
+        Err(e) => println!("  {when}: no lit display read back: {e}"),
+    }
+}
+
+fn run_micro(dev: &mut Device<VfioPlatform>) -> Result<(), String> {
+    println!("display microcontroller:");
+    lit_link(dev, "before");
+    for start in ["started", "stopped and started again"] {
+        let began = Instant::now();
+        dev.stop_micro()
+            .map_err(|e| format!("microcontroller stop: {e}"))?;
+        dev.start_micro()
+            .map_err(|e| format!("microcontroller start: {e}"))?;
+        let took = began.elapsed();
+        let probe = dev
+            .probe_micro()
+            .map_err(|e| format!("microcontroller probe: {e}"))?;
+        println!(
+            "  {start} in {took:?}: firmware version 0x{:08x}, boot status 0x{:08x}, feature caps {:02x?}",
+            probe.version, probe.boot_status, probe.caps
+        );
+        lit_link(dev, "after");
+    }
+    Ok(())
+}
+
 fn run(args: Args) -> Result<(), String> {
     let platform = VfioPlatform::open(args.group, &args.pci, args.fw_dir, args.verbose)
         .map_err(|e| format!("failed to open VFIO device {}: {e}", args.pci))?;
@@ -233,6 +274,9 @@ fn run(args: Args) -> Result<(), String> {
         }
     }
     listen(card.device(), args.phases.plugs)?;
+    if args.micro {
+        run_micro(card.device())?;
+    }
     let lit = props.display;
     if lit.lit {
         let (t, s) = (lit.timing, lit.surface);
