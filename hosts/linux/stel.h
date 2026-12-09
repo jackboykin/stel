@@ -69,6 +69,7 @@ struct stel_mode {
 #define STEL_IRQ_BLANK (1u << 3)
 #define STEL_IRQ_VIDEO (1u << 4)
 #define STEL_IRQ_PLUG (1u << 5)
+#define STEL_IRQ_PULSE (1u << 6)
 
 struct stel_bus_run {
 	u64 bus_addr;
@@ -119,10 +120,10 @@ int stel_card_edid(struct stel_card *card, u8 *buf, size_t len);
 /* 0 if the lit display can be retimed to mode's timing, else -errno; mode's surface is unread. */
 int stel_card_takes(struct stel_card *card, const struct stel_mode *mode);
 /*
- * Retime the lit display to mode's timing, from its next frames on: not
- * while stel_card_irq runs. A display that fails is no longer lit.
+ * Walk the display to mode's timing, or off when mode is NULL: not while
+ * stel_card_irq runs.
  */
-int stel_card_retime(struct stel_card *card, const struct stel_mode *mode);
+int stel_card_settle(struct stel_card *card, const struct stel_mode *mode);
 /*
  * The lit display's scan, from any context; each fails with -ENODEV, or
  * counts nothing, once the card has reset, which leaves nothing lit.

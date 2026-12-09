@@ -46,6 +46,7 @@ const STEL_IRQ_FAULT: u32 = 1 << 2;
 const STEL_IRQ_BLANK: u32 = 1 << 3;
 const STEL_IRQ_VIDEO: u32 = 1 << 4;
 const STEL_IRQ_PLUG: u32 = 1 << 5;
+const STEL_IRQ_PULSE: u32 = 1 << 6;
 
 /// The drm core's `struct drm_device`: a handle glue.c is handed back, never
 /// looked into from here.
@@ -631,18 +632,20 @@ extern "C" fn stel_card_irq(p: *mut Card) -> u32 {
         }
         for ev in &events[..d.events] {
             if let Some(plug) = plugs.and_then(|plugs| plugs.take(&card.bars, ev)) {
-                match plug {
+                seen |= match plug {
                     Plug::Line { connector, up: true } => {
-                        pr_info!("connector {}: sink came\n", connector)
+                        pr_info!("connector {}: sink came\n", connector);
+                        STEL_IRQ_PLUG
                     }
                     Plug::Line { connector, up: false } => {
-                        pr_info!("connector {}: sink gone\n", connector)
+                        pr_info!("connector {}: sink gone\n", connector);
+                        STEL_IRQ_PLUG
                     }
-                    Plug::Pulse { connector } => pr_info!("connector {}: sink pulsed\n", connector),
-                }
-                if matches!(plug, Plug::Line { .. }) {
-                    seen |= STEL_IRQ_PLUG;
-                }
+                    Plug::Pulse { connector } => {
+                        pr_info!("connector {}: sink pulsed\n", connector);
+                        STEL_IRQ_PULSE
+                    }
+                };
                 continue;
             }
             seen |= match scan.and_then(|scan| scan.take(&card.bars, ev)) {
@@ -820,14 +823,16 @@ extern "C" fn stel_card_takes(p: *mut Card, m: *const CMode) -> c_int {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn stel_card_retime(p: *mut Card, m: *const CMode) -> c_int {
-    // SAFETY: glue.c passes a readable mode.
-    let Some(mode) = mode_of(unsafe { &*m }) else {
-        return EINVAL.to_errno();
+extern "C" fn stel_card_settle(p: *mut Card, m: *const CMode) -> c_int {
+    // SAFETY: glue.c passes a readable mode, or none for off.
+    let mode = match unsafe { m.as_ref() }.map(mode_of) {
+        None => None,
+        Some(Some(mode)) => Some(mode),
+        Some(None) => return EINVAL.to_errno(),
     };
     let c = card(p);
     c.scanning.store(false, Ordering::Release);
-    let r = c.with(|dev, _, _| Ok((dev.settle_display(Some(&mode)).map(|_| ()), dev.scan())));
+    let r = c.with(|dev, _, _| Ok((dev.settle_display(mode.as_ref()).map(|_| ()), dev.scan())));
     let (done, scan) = match r {
         Ok(pair) => pair,
         Err(e) => return errno(&e),
@@ -839,7 +844,7 @@ extern "C" fn stel_card_retime(p: *mut Card, m: *const CMode) -> c_int {
     match done {
         Ok(()) => 0,
         Err(e) => {
-            pr_err!("retime: {}\n", Show(e));
+            pr_err!("settle: {}\n", Show(e));
             errno(&e)
         }
     }

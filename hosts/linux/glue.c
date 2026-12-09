@@ -71,6 +71,7 @@ struct stel_device {
 	struct delayed_work watch_work;
 	struct work_struct video_work;
 	struct work_struct plug_work;
+	struct work_struct pulse_work;
 	unsigned long watched_at;
 	int irq;
 	bool lit;
@@ -1083,6 +1084,10 @@ static const struct drm_mode_config_funcs stel_mode_config_funcs = {
 	.atomic_commit = drm_atomic_helper_commit,
 };
 
+static const struct drm_mode_config_helper_funcs stel_mode_config_helper_funcs = {
+	.atomic_commit_tail = drm_atomic_helper_commit_tail_rpm,
+};
+
 static int stel_plane_atomic_check(struct drm_plane *plane, struct drm_atomic_commit *state)
 {
 	struct drm_plane_state *ps = drm_atomic_get_new_plane_state(state, plane);
@@ -1210,8 +1215,6 @@ static int stel_crtc_atomic_check(struct drm_crtc *crtc, struct drm_atomic_commi
 
 	if (cs->enable && stel_crtc_mode_valid(crtc, &cs->mode) != MODE_OK)
 		return -EINVAL;
-	if (!cs->active && cs->enable)
-		return -EINVAL;
 	return 0;
 }
 
@@ -1270,41 +1273,60 @@ static void stel_crtc_atomic_flush(struct drm_crtc *crtc, struct drm_atomic_comm
 static irqreturn_t stel_irq(int irq, void *arg);
 
 /*
- * The interrupt is held off while the card rewrites the scan it hears the
- * display by, and what came meanwhile is heard after, of the new one.
+ * The interrupt is held off while the card settles the display and rewrites
+ * the scan it hears by, and what came meanwhile is heard after.
  */
-static void stel_retime(struct stel_device *sd, const struct drm_display_mode *mode)
+static void stel_settle(struct stel_device *sd, const struct drm_display_mode *mode)
 {
 	struct stel_mode m;
+	int idx;
 	int r;
 
-	stel_timing_of(mode, &m);
+	if (!drm_dev_enter(&sd->drm, &idx))
+		return;
+	if (mode)
+		stel_timing_of(mode, &m);
 	disable_irq(sd->irq);
-	r = stel_card_retime(sd->card, &m);
+	r = stel_card_settle(sd->card, mode ? &m : NULL);
 	stel_irq(sd->irq, sd);
 	enable_irq(sd->irq);
-	if (r)
-		drm_err(&sd->drm, "stel: retime to " DRM_MODE_FMT " failed: %d\n",
-			DRM_MODE_ARG(mode), r);
-	if (stel_card_mode(sd->card, &sd->mode))
-		drm_err(&sd->drm, "stel: nothing lit after a retime\n");
+	if (r) {
+		if (mode)
+			drm_err(&sd->drm, "stel: settle to " DRM_MODE_FMT " failed: %d\n",
+				DRM_MODE_ARG(mode), r);
+		else
+			drm_err(&sd->drm, "stel: settle off failed: %d\n", r);
+	}
+	if (mode && stel_card_mode(sd->card, &sd->mode))
+		drm_err(&sd->drm, "stel: nothing lit after settle\n");
+	drm_dev_exit(idx);
 }
 
 static void stel_crtc_atomic_enable(struct drm_crtc *crtc, struct drm_atomic_commit *state)
 {
 	struct drm_crtc_state *cs = drm_atomic_get_new_crtc_state(state, crtc);
 	struct stel_device *sd = to_sd(crtc->dev);
-	struct drm_display_mode live = {};
 
-	stel_fill_mode(&sd->mode, &live);
-	if (!drm_mode_match(&live, &cs->mode, DRM_MODE_MATCH_TIMINGS | DRM_MODE_MATCH_FLAGS))
-		stel_retime(sd, &cs->mode);
+	stel_settle(sd, &cs->mode);
 	drm_crtc_vblank_on(crtc);
 }
 
 static void stel_crtc_atomic_disable(struct drm_crtc *crtc, struct drm_atomic_commit *state)
 {
+	struct drm_crtc_state *cs = drm_atomic_get_new_crtc_state(state, crtc);
+	struct stel_device *sd = to_sd(crtc->dev);
+
 	drm_crtc_vblank_off(crtc);
+	if (cs->active)
+		return;
+	stel_settle(sd, NULL);
+	/* Planes are flushed only on an active crtc, so its event is told here. */
+	if (cs->event) {
+		spin_lock_irq(&crtc->dev->event_lock);
+		drm_crtc_send_vblank_event(crtc, cs->event);
+		spin_unlock_irq(&crtc->dev->event_lock);
+		cs->event = NULL;
+	}
 }
 
 static int stel_crtc_watch_blanks(struct drm_crtc *crtc, bool on)
@@ -1487,6 +1509,16 @@ static void stel_plug_work_fn(struct work_struct *work)
 	drm_connector_helper_hpd_irq_event(&sd->connector);
 }
 
+static void stel_pulse_work_fn(struct work_struct *work)
+{
+	struct stel_device *sd = container_of(work, struct stel_device, pulse_work);
+
+	drm_modeset_lock_all(&sd->drm);
+	if (sd->crtc.state && sd->crtc.state->active)
+		stel_settle(sd, &sd->crtc.state->mode);
+	drm_modeset_unlock_all(&sd->drm);
+}
+
 static const struct drm_connector_funcs stel_connector_funcs = {
 	.detect = stel_connector_detect,
 	.fill_modes = drm_helper_probe_single_connector_modes,
@@ -1611,6 +1643,7 @@ static int stel_kms_init(struct stel_device *sd)
 	if (r)
 		return r;
 	dev->mode_config.funcs = &stel_mode_config_funcs;
+	dev->mode_config.helper_private = &stel_mode_config_helper_funcs;
 	/*
 	 * A framebuffer holds the firmware's surface at least. The largest also
 	 * bounds the modes a connector lists, so it reaches the mode's size.
@@ -1733,6 +1766,8 @@ static irqreturn_t stel_irq(int irq, void *arg)
 			stel_flipped(sd);
 		if (seen & STEL_IRQ_PLUG)
 			schedule_work(&sd->plug_work);
+		if (seen & STEL_IRQ_PULSE)
+			schedule_work(&sd->pulse_work);
 	}
 	if (seen & STEL_IRQ_VIDEO)
 		schedule_work(&sd->video_work);
@@ -1882,6 +1917,7 @@ static int stel_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	INIT_DELAYED_WORK(&sd->watch_work, stel_watch_work_fn);
 	INIT_WORK(&sd->video_work, stel_video_work_fn);
 	INIT_WORK(&sd->plug_work, stel_plug_work_fn);
+	INIT_WORK(&sd->pulse_work, stel_pulse_work_fn);
 	r = stel_map_bars(pdev, &sd->bars);
 	if (r)
 		return r;
@@ -1938,6 +1974,7 @@ err_irq:
 	free_irq(sd->irq, sd);
 	cancel_work_sync(&sd->video_work);
 	cancel_work_sync(&sd->plug_work);
+	cancel_work_sync(&sd->pulse_work);
 err_vectors:
 	pci_free_irq_vectors(pdev);
 err_card:
@@ -1955,6 +1992,7 @@ static void stel_remove(struct pci_dev *pdev)
 	cancel_work_sync(&sd->reset_work);
 	cancel_work_sync(&sd->video_work);
 	cancel_work_sync(&sd->plug_work);
+	cancel_work_sync(&sd->pulse_work);
 	cancel_delayed_work_sync(&sd->watch_work);
 	if (sd->lit)
 		drm_atomic_helper_shutdown(&sd->drm);
@@ -1988,6 +2026,7 @@ static void stel_shutdown(struct pci_dev *pdev)
 	cancel_work_sync(&sd->reset_work);
 	cancel_work_sync(&sd->video_work);
 	cancel_work_sync(&sd->plug_work);
+	cancel_work_sync(&sd->pulse_work);
 	cancel_delayed_work_sync(&sd->watch_work);
 	stel_card_halt(sd->card);
 }
