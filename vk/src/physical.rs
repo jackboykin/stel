@@ -1,7 +1,7 @@
 use core::ffi::{c_char, c_void};
 use std::sync::Arc;
 
-use stel_compiler::{DESCRIPTOR_SLOT_BYTES, MAX_SET_BYTES, XFB_BUFFERS};
+use stel_compiler::{DESCRIPTOR_SLOT_BYTES, MAX_SET_BYTES, WAVE_SIZE, XFB_BUFFERS};
 use stel_core::gc::v12_0_cb::ColorEncoding;
 use stel_core::gc::v12_0_rsrc::SWIZZLE_1;
 use stel_core::gc::v12_0_surface::{MAX_SIDE, Tiling};
@@ -302,7 +302,7 @@ fn vulkan_1_1_props(p: &stel_core::props::DeviceProps) -> VkPhysicalDeviceVulkan
     v.deviceUUID[6..8].copy_from_slice(&p.device_id.to_le_bytes());
     v.driverUUID[..4].copy_from_slice(b"stel");
     v.driverUUID[4..6].copy_from_slice(&[p.isa.gfx_major, p.isa.gfx_minor]);
-    v.subgroupSize = 32;
+    v.subgroupSize = WAVE_SIZE;
     v.subgroupSupportedStages = VK_SHADER_STAGE_COMPUTE_BIT;
     v.subgroupSupportedOperations = VK_SUBGROUP_FEATURE_BASIC_BIT;
     v.pointClippingBehavior = VK_POINT_CLIPPING_BEHAVIOR_ALL_CLIP_PLANES;
@@ -337,9 +337,9 @@ fn vulkan_1_2_props(p: &stel_core::props::DeviceProps) -> VkPhysicalDeviceVulkan
 
 fn vulkan_1_3_props() -> VkPhysicalDeviceVulkan13Properties {
     let mut v: VkPhysicalDeviceVulkan13Properties = super::vk_defs::zeroed();
-    v.minSubgroupSize = 32;
-    v.maxSubgroupSize = 32;
-    v.maxComputeWorkgroupSubgroups = MAX_WORKGROUP_INVOCATIONS / 32;
+    v.minSubgroupSize = WAVE_SIZE;
+    v.maxSubgroupSize = WAVE_SIZE;
+    v.maxComputeWorkgroupSubgroups = MAX_WORKGROUP_INVOCATIONS / WAVE_SIZE;
     v.requiredSubgroupSizeStages = VK_SHADER_STAGE_COMPUTE_BIT;
     v.maxInlineUniformBlockSize = 256;
     v.maxPerStageDescriptorInlineUniformBlocks = 4;
@@ -388,9 +388,8 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES => {
                 let mut v: VkPhysicalDeviceSubgroupProperties = super::vk_defs::zeroed();
-                // Waves are 32 lanes, always; Vulkan 1.1's floor of stages
-                // and operations.
-                v.subgroupSize = 32;
+                // Vulkan 1.1's floor of stages and operations.
+                v.subgroupSize = WAVE_SIZE;
                 v.supportedStages = VK_SHADER_STAGE_COMPUTE_BIT;
                 v.supportedOperations = VK_SUBGROUP_FEATURE_BASIC_BIT;
                 put(s, v);
@@ -539,9 +538,9 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES => {
                 let mut v: VkPhysicalDeviceSubgroupSizeControlProperties = super::vk_defs::zeroed();
-                v.minSubgroupSize = 32;
-                v.maxSubgroupSize = 32;
-                v.maxComputeWorkgroupSubgroups = MAX_WORKGROUP_INVOCATIONS / 32;
+                v.minSubgroupSize = WAVE_SIZE;
+                v.maxSubgroupSize = WAVE_SIZE;
+                v.maxComputeWorkgroupSubgroups = MAX_WORKGROUP_INVOCATIONS / WAVE_SIZE;
                 v.requiredSubgroupSizeStages = VK_SHADER_STAGE_COMPUTE_BIT;
                 put(s, v);
             }
