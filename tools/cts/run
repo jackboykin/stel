@@ -40,15 +40,7 @@ suite() {
   rm -rf "$into"
   mkdir -p "$into"
   cp "$root/target/suite/libstel_mock.so" "$into/"
-  cat > "$into/icd.json" << E
-{
-    "file_format_version": "1.0.0",
-    "ICD": {
-        "library_path": "$into/libstel_mock.so",
-        "api_version": "1.4.0"
-    }
-}
-E
+  "$root/scripts/icd-json.sh" "$into/libstel_mock.so" > "$into/icd.json"
   deqp-runner run --deqp "$cts/bin/deqp-vk" --caselist "$cts"/vk-default/*.txt "$cts"/vk-default/*/*.txt \
     --output "$into" --timeout 30 --env VK_DRIVER_FILES="$into/icd.json" STEL_UNPROVEN=1 "$@"
 }

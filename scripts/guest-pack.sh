@@ -78,15 +78,7 @@ if [ -f "$repo/target/release/libstel_drm.so" ] && [ -x "$repo/target/release/st
     cp "$repo/target/release/stel-conform" "$root/bin/stel-conform"
   fi
   ln -s "$(readlink -f "$dir/tools/lib/libvulkan.so.1")" "$root/lib/libvulkan.so.1"
-  cat > "$root/etc/stel_icd.json" << 'JSON'
-{
-    "file_format_version": "1.0.0",
-    "ICD": {
-        "library_path": "/lib/libstel_drm.so",
-        "api_version": "1.1.0"
-    }
-}
-JSON
+  "$repo/scripts/icd-json.sh" /lib/libstel_drm.so > "$root/etc/stel_icd.json"
   if [ -x "$repo/target/gles-check" ]; then
     cp "$repo/target/gles-check" "$root/bin/gles-check"
   fi

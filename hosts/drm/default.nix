@@ -21,14 +21,6 @@ rustPlatform.buildRustPackage {
   doCheck = false;
   postInstall = ''
     mkdir -p $out/share/vulkan/icd.d
-    cat > $out/share/vulkan/icd.d/stel_icd.x86_64.json << JSON
-    {
-        "file_format_version": "1.0.0",
-        "ICD": {
-            "library_path": "$out/lib/libstel_drm.so",
-            "api_version": "1.1.0"
-        }
-    }
-    JSON
+    sh scripts/icd-json.sh "$out/lib/libstel_drm.so" > $out/share/vulkan/icd.d/stel_icd.x86_64.json
   '';
 }
