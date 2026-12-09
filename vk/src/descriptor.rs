@@ -66,6 +66,25 @@ impl Binding {
     fn at(&self, i: u32) -> u64 {
         self.offset + i as u64 * stride(self.ty)
     }
+
+    fn sampler_offset(&self) -> u64 {
+        if self.ty == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER {
+            SLOT
+        } else {
+            0
+        }
+    }
+
+    /// Dwords a write or copy may overwrite in one element; an immutable
+    /// sampler stays as the layout placed it.
+    fn writable_dwords(&self) -> usize {
+        let bytes = if self.immutable {
+            self.sampler_offset()
+        } else {
+            stride(self.ty)
+        };
+        (bytes / 4) as usize
+    }
 }
 
 /// Shared by the layout's handle, the sets made from it and the pipeline
@@ -140,11 +159,7 @@ impl SetLayout {
                 if is_dynamic(l.ty) {
                     dynamic.extend((0..l.count).map(|i| b.at(i)));
                 }
-                let past = if l.ty == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER {
-                    SLOT
-                } else {
-                    0
-                };
+                let past = b.sampler_offset();
                 samplers.extend(
                     l.immutable
                         .iter()
@@ -235,9 +250,18 @@ impl Set {
         unsafe { slice(self.mirror, n) }
     }
 
-    fn slot(&self, binding: u32, index: u32) -> Option<(usize, VkDescriptorType)> {
-        let b = self.layout().binding(binding)?;
-        (index < b.count).then(|| ((b.at(index) / 4) as usize, b.ty))
+    /// One element's dword offset and binding, rolling across consecutive
+    /// bindings as Vulkan writes and copies allow.
+    fn slot(&self, binding: u32, mut index: u32) -> Option<(usize, &Binding)> {
+        let bindings = &self.layout().bindings;
+        let start = bindings.iter().position(|b| b.binding == binding)?;
+        for b in &bindings[start..] {
+            if index < b.count {
+                return Some(((b.at(index) / 4) as usize, b));
+            }
+            index -= b.count;
+        }
+        None
     }
 
     /// The set with every dynamic buffer moved on by its offset, written to
@@ -417,7 +441,9 @@ pub(crate) unsafe extern "system" fn create_pool(
                 }
             })
             .sum();
-        bytes += inline_bindings * SLOT;
+        // Each inline uniform block binding takes one descriptor slot plus up to
+        // one rounding slot when its payload is not a multiple of `SLOT`.
+        bytes += inline_bindings * 2 * SLOT;
         let dev = dispatchable::<Device>(h);
         let mem = if bytes == 0 {
             None
@@ -626,18 +652,14 @@ unsafe fn write(w: &VkWriteDescriptorSet) -> Result<(), &'static str> {
             set.put(at, &words);
             return Ok(());
         }
-        let immutable = set
-            .layout()
-            .binding(w.dstBinding)
-            .is_some_and(|b| b.immutable);
         for i in 0..w.descriptorCount {
-            let (at, ty) = set
+            let (at, b) = set
                 .slot(w.dstBinding, w.dstArrayElement + i)
                 .ok_or("descriptor past its binding")?;
-            if ty != w.descriptorType {
+            if b.ty != w.descriptorType {
                 return Err("write's type differs from its binding's");
             }
-            set.put(at, &element(w, i as usize, immutable)?);
+            set.put(at, &element(w, i as usize, b.immutable)?);
         }
         Ok(())
     }
@@ -667,12 +689,12 @@ unsafe fn copy(c: &VkCopyDescriptorSet) -> Result<(), &'static str> {
     for k in 0..c.descriptorCount {
         let from = src.slot(c.srcBinding, c.srcArrayElement + k);
         let to = dst.slot(c.dstBinding, c.dstArrayElement + k);
-        let (Some((from, ty)), Some((to, _))) = (from, to) else {
+        let (Some((from, _)), Some((to, dst_b))) = (from, to) else {
             return Err("copy past its binding");
         };
-        let n = (stride(ty) / 4) as usize;
+        let n = dst_b.writable_dwords();
         let words = src.words()[from..from + n].to_vec();
-        // SAFETY: the destination binding has the same type, so the same stride.
+        // SAFETY: source and destination have the same type, and `n <= stride / 4`.
         unsafe { dst.put(to, &words) };
     }
     Ok(())
