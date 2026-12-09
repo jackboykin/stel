@@ -23,6 +23,7 @@ pub struct Sink {
     pub nacks: u32,
     pub lost: u32,
     pub garbled: u32,
+    pub live_needs: Option<(u8, u8)>,
     pub seen: Vec<Vec<u8>>,
     pub waited_us: u64,
     deferred: u32,

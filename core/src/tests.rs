@@ -1256,6 +1256,72 @@ fn the_microcontrollers_image_says_what_memory_it_wants() {
 }
 
 #[test]
+fn a_link_trains_through_the_microcontroller_and_drops_cleanly() {
+    let mock = MockPlatform::new(false, false);
+    let mut sink = super::mock::sink::Sink::monitor(vec![]);
+    sink.live_needs = Some((2, 1));
+    sink.dpcd.insert(0x600, 2);
+    mock.plug(0, 2, Some(sink));
+
+    let mut dev = Device::bring_up(mock.clone()).unwrap();
+    dev.start_micro().unwrap();
+    assert!(!dev.phy_stands(2).unwrap());
+
+    let caps = super::dp::caps::Caps::read(&mut dev.aux(2).unwrap()).unwrap();
+    let link = super::dp::caps::Link {
+        lane_mbps: 2700,
+        lanes: 4,
+    };
+    let drive = dev.train_link(2, &caps, link).unwrap();
+    assert_eq!(
+        drive,
+        super::dp::train::Drive {
+            swing: 2,
+            emphasis: 1,
+        }
+    );
+    assert!(dev.phy_stands(2).unwrap());
+    assert!(dev.link_holds(2, link).unwrap());
+    assert_eq!(mock.sink(0).unwrap().dpcd.get(&0x600), Some(&1));
+
+    dev.drop_link(2).unwrap();
+    assert!(!dev.phy_stands(2).unwrap());
+    assert!(!dev.link_holds(2, link).unwrap());
+    assert_eq!(mock.sink(0).unwrap().dpcd.get(&0x600), Some(&2));
+    dev.drop_link(2).unwrap();
+
+    assert_eq!(mock.take_refused(), None);
+    mock.assert_never_violated();
+    dev.shutdown().unwrap();
+}
+
+#[test]
+fn a_link_that_fails_or_unplugs_still_leaves_the_phy_taken_down() {
+    let mock = MockPlatform::new(false, false);
+    let mut sink = super::mock::sink::Sink::monitor(vec![]);
+    sink.live_needs = Some((3, 1));
+    mock.plug(0, 2, Some(sink));
+
+    let mut dev = Device::bring_up(mock.clone()).unwrap();
+    dev.start_micro().unwrap();
+    let caps = super::dp::caps::Caps::read(&mut dev.aux(2).unwrap()).unwrap();
+    let link = super::dp::caps::Link {
+        lane_mbps: 2700,
+        lanes: 4,
+    };
+    let err = dev.train_link(2, &caps, link).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::LinkFailed);
+    assert!(!dev.link_holds(2, link).unwrap());
+
+    mock.plug(0, 2, None);
+    dev.drop_link(2).unwrap();
+    assert!(!dev.phy_stands(2).unwrap());
+    assert_eq!(mock.take_refused(), None);
+    mock.assert_never_violated();
+    dev.shutdown().unwrap();
+}
+
+#[test]
 fn video_jobs_run_one_at_a_time_in_order() {
     let mock = MockPlatform::new(false, false);
     let mut card = Local::open(mock.clone()).unwrap();

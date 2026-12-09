@@ -79,6 +79,15 @@ impl OracleState {
         self.reg(Self::dmu_at(reg))
     }
 
+    pub(super) fn dig_be_dp_on(&self, phy: u32) -> bool {
+        let dig = |reg: Reg| self.dmu_reg(reg.after(phy * dcn::DIG_INSTANCE_DWORDS));
+        let clk = dig(dcn::DIG0_DIG_BE_CLK_CNTL);
+        let en = dig(dcn::DIG0_DIG_BE_EN_CNTL);
+        field_get(clk, dcn::DIG0_DIG_BE_CLK_CNTL_DIG_BE_CLK_EN) != 0
+            && field_get(clk, dcn::DIG0_DIG_BE_CLK_CNTL_DIG_BE_MODE) == 0
+            && field_get(en, dcn::DIG0_DIG_BE_EN_CNTL_DIG_BE_ENABLE) != 0
+    }
+
     fn scanning(&self) -> bool {
         let running = dcn::OTG0_OTG_CONTROL_OTG_CURRENT_MASTER_EN_STATE;
         !self.gone && field_get(self.reg(CONTROL), running) != 0
