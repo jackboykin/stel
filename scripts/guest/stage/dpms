@@ -1,0 +1,6 @@
+# A guest stage: the lit pipe's monitor slept and woken through kms, $cycles
+# times (3 by default), which walks the display down to a sleeping sink and
+# back up through the phy, a trained link and the stream.
+with-stel sh -c '
+  /bin/stel-drm dpms $cycles || exit 1
+  ! dmesg | grep -E "stel: settle|nothing lit"'

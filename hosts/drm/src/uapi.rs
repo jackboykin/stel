@@ -199,6 +199,41 @@ pub struct DrmModeCrtcPageFlip {
     pub user_data: u64,
 }
 
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DrmModeObjGetProperties {
+    pub props_ptr: u64,
+    pub prop_values_ptr: u64,
+    pub count_props: u32,
+    pub obj_id: u32,
+    pub obj_type: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DrmModeObjSetProperty {
+    pub value: u64,
+    pub prop_id: u32,
+    pub obj_id: u32,
+    pub obj_type: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DrmModeGetProperty {
+    pub values_ptr: u64,
+    pub enum_blob_ptr: u64,
+    pub prop_id: u32,
+    pub flags: u32,
+    pub name: [u8; 32],
+    pub count_values: u32,
+    pub count_enum_blobs: u32,
+}
+
+pub const DRM_MODE_OBJECT_CONNECTOR: u32 = 0xc0c0_c0c0;
+pub const DRM_MODE_DPMS_ON: u64 = 0;
+pub const DRM_MODE_DPMS_OFF: u64 = 3;
+
 /// `struct drm_crtc_get_sequence`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
@@ -247,6 +282,9 @@ pub const DRM_IOCTL_MODE_GETFB: c_ulong = drm_iowr::<DrmModeFbCmd>(0xad);
 pub const DRM_IOCTL_MODE_RMFB: c_ulong = drm_iowr::<c_uint>(0xaf);
 pub const DRM_IOCTL_MODE_PAGE_FLIP: c_ulong = drm_iowr::<DrmModeCrtcPageFlip>(0xb0);
 pub const DRM_IOCTL_MODE_ADDFB2: c_ulong = drm_iowr::<DrmModeFbCmd2>(0xb8);
+pub const DRM_IOCTL_MODE_GETPROPERTY: c_ulong = drm_iowr::<DrmModeGetProperty>(0xaa);
+pub const DRM_IOCTL_MODE_OBJ_GETPROPERTIES: c_ulong = drm_iowr::<DrmModeObjGetProperties>(0xb9);
+pub const DRM_IOCTL_MODE_OBJ_SETPROPERTY: c_ulong = drm_iowr::<DrmModeObjSetProperty>(0xba);
 
 pub const DRM_IOCTL_VERSION: c_ulong = drm_iowr::<DrmVersion>(0x00);
 pub const DRM_IOCTL_GEM_CLOSE: c_ulong = drm_iow::<DrmGemClose>(0x09);
@@ -349,6 +387,8 @@ impl_ioctl!(
     DrmModeFbCmd => DRM_IOCTL_MODE_GETFB,
     DrmModeFbCmd2 => DRM_IOCTL_MODE_ADDFB2,
     DrmModeCrtcPageFlip => DRM_IOCTL_MODE_PAGE_FLIP,
+    DrmModeGetProperty => DRM_IOCTL_MODE_GETPROPERTY,
+    DrmModeObjSetProperty => DRM_IOCTL_MODE_OBJ_SETPROPERTY,
 );
 
 pub fn ioctl_call<T: Ioctl>(fd: RawFd, arg: &mut T) -> Result<(), i32> {

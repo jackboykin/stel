@@ -15,6 +15,9 @@
 //!                        surfaces flipped on it, each flip's event in the blank that
 //!                        takes it and each frame's sums its surface's; then each
 //!                        painting held for the seconds, for a person to see
+//!   `stel-drm dpms [cycles]` - the lit pipe's monitor slept and woken through
+//!                        the connector's DPMS, the pipe keeping time and its
+//!                        frames summing as before each time
 //!   `stel-drm video`   - video jobs one at a time and back to back from two opens,
 //!                        waits and sync files on their points, a queue ended with
 //!                        jobs waiting, and a process killed with jobs on the ring
@@ -44,10 +47,12 @@ use stel_core::wire::{
 use stel_drm::uapi::{
     CLOCK_MONOTONIC, DRM_CRTC_SEQUENCE_RELATIVE, DRM_EVENT_CRTC_SEQUENCE, DRM_EVENT_FLIP_COMPLETE,
     DRM_EVENT_VBLANK_BYTES, DRM_IOCTL_MODE_GETCRTC, DRM_IOCTL_MODE_GETRESOURCES,
-    DRM_IOCTL_MODE_RMFB, DRM_MODE_FB_MODIFIERS, DRM_MODE_PAGE_FLIP_EVENT, DrmCrtcGetSequence,
+    DRM_IOCTL_MODE_OBJ_GETPROPERTIES, DRM_IOCTL_MODE_RMFB, DRM_MODE_DPMS_OFF, DRM_MODE_DPMS_ON,
+    DRM_MODE_FB_MODIFIERS, DRM_MODE_OBJECT_CONNECTOR, DRM_MODE_PAGE_FLIP_EVENT, DrmCrtcGetSequence,
     DrmCrtcQueueSequence, DrmGemClose, DrmModeCardRes, DrmModeCrtc, DrmModeCrtcPageFlip,
-    DrmModeFbCmd, DrmModeFbCmd2, DrmModeInfo, EBUSY, ECANCELED, EINVAL, EIO, ENODEV, ENOMEM, Ioctl,
-    MAP_FAILED, MAP_SHARED, O_NONBLOCK, POLLIN, PROT_READ, PROT_WRITE, PollFd, SYNC_IOC_FILE_INFO,
+    DrmModeFbCmd, DrmModeFbCmd2, DrmModeGetProperty, DrmModeInfo, DrmModeObjGetProperties,
+    DrmModeObjSetProperty, EBUSY, ECANCELED, EINVAL, EIO, ENODEV, ENOMEM, Ioctl, MAP_FAILED,
+    MAP_SHARED, O_NONBLOCK, POLLIN, PROT_READ, PROT_WRITE, PollFd, SYNC_IOC_FILE_INFO,
     SyncFileInfo, Timespec, clock_gettime, close, ioctl_call, ioctl_call_retry, ioctl_info_query,
     ioctl_raw, ioctl_retry, mmap, mprotect, munmap, poll, read, zeroed_info,
 };
@@ -1446,6 +1451,16 @@ struct CrtcEvent {
 }
 
 impl Lit {
+    fn of(fd: i32, crtc: u32, m: &DrmModeInfo) -> Self {
+        let line_ns = f64::from(m.htotal) * 1e6 / f64::from(m.clock);
+        Self {
+            fd,
+            crtc,
+            frame_ns: line_ns * f64::from(m.vtotal),
+            line_ns,
+        }
+    }
+
     fn event(&self, kind: u32, user_data: u64) -> Result<CrtcEvent, String> {
         let mut pfd = PollFd {
             fd: self.fd,
@@ -1598,7 +1613,7 @@ impl Sums {
 fn stage_flip(hold: Duration) -> Result<(), String> {
     let (node, mut card) = primary_node()?;
     let fd = card.raw_fd();
-    let crtc = first_crtc(fd)?;
+    let (crtc, _) = first_pipe(fd)?;
     let mut c = DrmModeCrtc {
         crtc_id: crtc,
         ..Default::default()
@@ -1618,13 +1633,7 @@ fn stage_flip(hold: Duration) -> Result<(), String> {
     };
     ioctl_call_retry(fd, &mut f).map_err(|e| format!("getfb: {e}"))?;
     let m = c.mode;
-    let line_ns = f64::from(m.htotal) * 1e6 / f64::from(m.clock);
-    let mut lit = Lit {
-        fd,
-        crtc,
-        frame_ns: line_ns * f64::from(m.vtotal),
-        line_ns,
-    };
+    let mut lit = Lit::of(fd, crtc, &m);
     println!(
         "flip: {} crtc {crtc}: {}x{} pitch {} from the firmware's fb {}, a frame {:.0} ns",
         node.display(),
@@ -1930,25 +1939,118 @@ fn primary_node() -> Result<(PathBuf, DrmCard), String> {
         .ok_or_else(|| "no stel primary node".into())
 }
 
-fn first_crtc(fd: i32) -> Result<u32, String> {
+fn first_pipe(fd: i32) -> Result<(u32, u32), String> {
     let mut res = DrmModeCardRes::default();
     // SAFETY: `res` matches `DRM_IOCTL_MODE_GETRESOURCES`; with no arrays it
     // only counts.
     unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_GETRESOURCES, &mut res) }
         .map_err(|e| format!("getresources: {e}"))?;
-    if res.count_crtcs == 0 {
-        return Err("no crtc".into());
+    if res.count_crtcs == 0 || res.count_connectors == 0 {
+        return Err("no crtc or no connector".into());
     }
     let mut crtcs = vec![0u32; res.count_crtcs as usize];
+    let mut connectors = vec![0u32; res.count_connectors as usize];
     let mut ids = DrmModeCardRes {
         crtc_id_ptr: crtcs.as_mut_ptr() as u64,
         count_crtcs: res.count_crtcs,
+        connector_id_ptr: connectors.as_mut_ptr() as u64,
+        count_connectors: res.count_connectors,
         ..Default::default()
     };
-    // SAFETY: `ids` matches the ioctl, and `crtcs` holds the count it names.
+    // SAFETY: `ids` matches the ioctl, and the arrays hold the counts it names.
     unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_GETRESOURCES, &mut ids) }
         .map_err(|e| format!("getresources: {e}"))?;
-    Ok(crtcs[0])
+    Ok((crtcs[0], connectors[0]))
+}
+
+fn connector_property(fd: i32, connector: u32, name: &str) -> Result<u32, String> {
+    let mut ids = [0u32; 64];
+    let mut values = [0u64; 64];
+    let mut req = DrmModeObjGetProperties {
+        props_ptr: ids.as_mut_ptr() as u64,
+        prop_values_ptr: values.as_mut_ptr() as u64,
+        count_props: ids.len() as u32,
+        obj_id: connector,
+        obj_type: DRM_MODE_OBJECT_CONNECTOR,
+    };
+    // SAFETY: `req` matches the ioctl, and both arrays hold the count it names.
+    unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_OBJ_GETPROPERTIES, &mut req) }
+        .map_err(|e| format!("connector {connector} properties: {e}"))?;
+    let count = (req.count_props as usize).min(ids.len());
+    for &id in &ids[..count] {
+        let mut p = DrmModeGetProperty {
+            prop_id: id,
+            ..Default::default()
+        };
+        ioctl_call_retry(fd, &mut p).map_err(|e| format!("property {id}: {e}"))?;
+        if p.name.split(|&b| b == 0).next() == Some(name.as_bytes()) {
+            return Ok(id);
+        }
+    }
+    Err(format!("connector {connector} has no property {name}"))
+}
+
+fn stage_dpms(cycles: u32) -> Result<(), String> {
+    let (node, card) = primary_node()?;
+    let fd = card.raw_fd();
+    let (crtc, connector) = first_pipe(fd)?;
+    let mut c = DrmModeCrtc {
+        crtc_id: crtc,
+        ..Default::default()
+    };
+    // SAFETY: `c` matches `DRM_IOCTL_MODE_GETCRTC`.
+    unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_GETCRTC, &mut c) }
+        .map_err(|e| format!("getcrtc: {e}"))?;
+    check(c.mode_valid != 0, &format!("crtc {crtc} shows nothing"))?;
+    let mut lit = Lit::of(fd, crtc, &c.mode);
+    let dpms = connector_property(fd, connector, "DPMS")?;
+    let set = |value: u64| {
+        let mut req = DrmModeObjSetProperty {
+            value,
+            prop_id: dpms,
+            obj_id: connector,
+            obj_type: DRM_MODE_OBJECT_CONNECTOR,
+        };
+        ioctl_call_retry(fd, &mut req).map_err(|e| format!("dpms {value}: {e}"))
+    };
+    let shown = |lit: &Lit| -> Result<Sum, String> {
+        let mut sums = Sums::watch(&node)?;
+        lit.blank(3)?;
+        let told = sums.told()?;
+        let sum = told.last().ok_or("no frame summed in three blanks")?.1;
+        check(
+            told.iter().all(|&(_, s)| s == sum),
+            &format!("a still pipe summed to more than one thing: {told:x?}"),
+        )?;
+        Ok(sum)
+    };
+    let before = shown(&lit)?;
+    println!(
+        "dpms: {} crtc {crtc} connector {connector}: frames sum to {before:x?}",
+        node.display()
+    );
+    for cycle in 1..=cycles {
+        let slept = Instant::now();
+        set(DRM_MODE_DPMS_OFF)?;
+        let off = slept.elapsed();
+        check(
+            lit.blank(1).is_err(),
+            "a blank was told of with the monitor asleep",
+        )?;
+        thread::sleep(Duration::from_secs(2));
+        let woke = Instant::now();
+        set(DRM_MODE_DPMS_ON)?;
+        let on = woke.elapsed();
+        blanks_in_turn(&mut lit)?;
+        let after = shown(&lit)?;
+        check(
+            after == before,
+            &format!("woken, frames sum to {after:x?}, and before sleeping to {before:x?}"),
+        )?;
+        println!("dpms: cycle {cycle}: asleep in {off:?}, awake in {on:?}, frames as before");
+    }
+    println!("dpms: ALL CHECKS PASSED");
+    Ok(())
 }
 
 /// Eight bars across, the other way round on `turn`, and the top row and
@@ -1981,13 +2083,17 @@ fn main() -> ExitCode {
             let seconds = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(0);
             stage_flip(Duration::from_secs(seconds))
         }
+        Some("dpms") => {
+            let cycles = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(3);
+            stage_dpms(cycles)
+        }
         Some("video") => stage_video(),
         Some("video-spin") => stage_video_spin(),
         Some("decode") => stage_decode(args.get(2..).unwrap_or_default()),
         _ => {
             eprintln!(
-                "usage: stel-drm <open|hostile|unplug [pci]|fault|hang|flip [seconds]|video|\
-                 decode stream...>"
+                "usage: stel-drm <open|hostile|unplug [pci]|fault|hang|flip [seconds]|dpms [cycles]|\
+                 video|decode stream...>"
             );
             return ExitCode::FAILURE;
         }
