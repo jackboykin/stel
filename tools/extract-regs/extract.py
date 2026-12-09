@@ -261,7 +261,8 @@ def extract_c_structs(
     """Compile a small C probe against a pinned header to emit exact sizeof,
     offsetof, and bitfield (shift, mask) constants. A field marked `width`
     also gets `<NAME>_WIDTH`, its size in bytes. A bitfield also gets
-    `<NAME>_WORD`, the byte offset of the 32-bit word holding it. A group's
+    `<NAME>_WORD`, the byte offset of the 32-bit word holding it, unless its
+    struct is marked `word`: one word, all of it bitfields. A group's
     `defines` stand in for kernel macros the header expects from elsewhere.
     A header that leans on the rest of the kernel names its `excerpt`: the
     structs and defines the probe takes from its text, in order, instead of
@@ -313,6 +314,7 @@ def extract_c_structs(
         "int main(void) {",
     ]
 
+    one_word = set()
     for v in group.get("values", []):
         probe_lines.append(
             f'    printf("VAL {v["rust"]} %llu\\n", (unsigned long long)({v["c"]}));'
@@ -346,6 +348,8 @@ def extract_c_structs(
             probe_lines.append(
                 f'    {{ {c_ty} s; memset(&s, 0, sizeof(s)); s.{c_bf} = ~0ULL; emit_bf("{prefix}_{r_bf}", &s, sizeof(s)); }}'
             )
+            if st.get("word", False):
+                one_word.add(f"{prefix}_{r_bf}")
     probe_lines.append("    return 0;")
     probe_lines.append("}")
 
@@ -376,7 +380,10 @@ def extract_c_structs(
         elif kind == "BF":
             name, word, shift, mask = parts[1], int(parts[2]), int(parts[3]), int(parts[4])
             out_lines.append(f"pub const {name}: Field = Field::extracted({shift}, 0x{mask:08x});")
-            out_lines.append(f"pub const {name}_WORD: {ty} = {word};")
+            if name not in one_word:
+                out_lines.append(f"pub const {name}_WORD: {ty} = {word};")
+            elif word != 0:
+                raise SystemExit(f"{name} is not in its struct's one word")
     return out_lines
 
 
