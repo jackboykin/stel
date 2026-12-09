@@ -1,4 +1,3 @@
-dEQP-VK.api.info.format_properties.d16_unorm,Fail
 dEQP-VK.compute.pipeline.basic.image_atomic_op_local_size_1,Fail
 dEQP-VK.compute.pipeline.basic.image_atomic_op_local_size_8,Fail
 dEQP-VK.compute.pipeline.device_group.device_index,Fail

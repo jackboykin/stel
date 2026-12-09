@@ -591,6 +591,7 @@ pub struct VkFormatProperties3 {
 // SAFETY: every field is `Zeroed`, checked at compile time below.
 unsafe impl Zeroed for VkFormatProperties3 {}
 const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<VkFormatFeatureFlags2>(); z::<VkFormatFeatureFlags2>(); z::<VkFormatFeatureFlags2>(); };
+pub type VkFormatFeatureFlagBits2 = u64;
 pub type VkFormatFeatureFlags2 = u64;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -6444,6 +6445,7 @@ pub const VK_STRUCTURE_TYPE_VIDEO_DECODE_USAGE_INFO_KHR: VkStructureType = 10000
 pub const VK_QUEUE_VIDEO_DECODE_BIT_KHR: VkQueueFlagBits = 32;
 pub const VK_PIPELINE_STAGE_2_VIDEO_DECODE_BIT_KHR: VkPipelineStageFlagBits2 = 67108864;
 pub const VK_ACCESS_2_VIDEO_DECODE_READ_BIT_KHR: VkAccessFlagBits2 = 34359738368;
+pub const VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_DEPTH_COMPARISON_BIT: VkFormatFeatureFlagBits2 = 8589934592;
 pub const VK_ACCESS_2_VIDEO_DECODE_WRITE_BIT_KHR: VkAccessFlagBits2 = 68719476736;
 pub const VK_BUFFER_USAGE_VIDEO_DECODE_SRC_BIT_KHR: VkBufferUsageFlagBits = 8192;
 pub const VK_BUFFER_USAGE_VIDEO_DECODE_DST_BIT_KHR: VkBufferUsageFlagBits = 16384;
