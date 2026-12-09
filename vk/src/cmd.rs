@@ -240,8 +240,10 @@ impl CommandBuffer {
     }
 
     pub(crate) fn fail(&mut self, r: VkResult, why: &str) {
-        eprintln!("[stel-vk] recording: {why}");
-        self.error.get_or_insert(r);
+        if self.error.is_none() {
+            eprintln!("[stel-vk] recording: {why}");
+            self.error = Some(r);
+        }
     }
 }
 
