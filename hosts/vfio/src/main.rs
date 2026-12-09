@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 use std::{env, fs, ptr, thread};
 
 use stel_core::device::{Device, Plug};
-use stel_core::dp::caps::Caps;
-use stel_core::dp::{aux, edid};
+use stel_core::dp::caps::{Caps, Link};
+use stel_core::dp::{aux, edid, train};
 use stel_core::error::Error;
 use stel_core::iface::{Blocks, Engine, IndirectBuffer, Interface, Local, MemType, Memory, Queue};
 use stel_core::ih::v7_0::{IrqEvent, PlatformIrqIo};
@@ -27,6 +27,7 @@ struct Args {
     fw_dir: PathBuf,
     verbose: bool,
     micro: bool,
+    train: bool,
     phases: Phases,
     decode: Vec<PathBuf>,
 }
@@ -45,6 +46,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         fw_dir: PathBuf::from(DEFAULT_FW_DIR),
         verbose: false,
         micro: false,
+        train: false,
         phases: Phases {
             hold: Duration::from_secs(3),
             busy: Duration::ZERO,
@@ -59,13 +61,14 @@ fn parse_args() -> Result<Option<Args>, String> {
             "--help" | "-h" => {
                 eprintln!(
                     "Usage: stel-vfio [--pci BDF] [--group N] [--fw-dir PATH] [--plugs S] [--hold S] [--busy S] [--verbose]\n\
-                     \x20      [--micro] [--decode STREAM.h264]...\n\
+                     \x20      [--micro] [--train] [--decode STREAM.h264]...\n\
                      Defaults: --pci {DEFAULT_PCI} --group {DEFAULT_GROUP} --fw-dir {DEFAULT_FW_DIR} --plugs 0 --hold 3 --busy 0\n\
                      After bring-up the connectors' hot plug lines are listened to for --plugs seconds, then the\n\
                      card is watched idle for --hold seconds, then under pm4 load for --busy;\n\
                      each is capped at 10 s and the run stops if hotspot or memory reaches {HOT_LIMIT_C} C.\n\
                      With --micro the display microcontroller is started on linux's firmware, asked what it is,\n\
                      stopped and started again, and left running until the card is shut down.\n\
+                     With --train every 8b/10b link the plugged monitor and card share is trained and taken down.\n\
                      With --decode the checks give way to decoding each stream on the video block, every\n\
                      picture judged against the cpu's."
                 );
@@ -82,6 +85,7 @@ fn parse_args() -> Result<Option<Args>, String> {
             }
             "--verbose" | "-v" => args.verbose = true,
             "--micro" => args.micro = true,
+            "--train" => args.train = true,
             "--plugs" => args.phases.plugs = secs(it.next(), "--plugs")?,
             "--hold" => args.phases.hold = secs(it.next(), "--hold")?,
             "--busy" => args.phases.busy = secs(it.next(), "--busy")?,
@@ -225,6 +229,67 @@ fn run_micro(dev: &mut Device<VfioPlatform>) -> Result<(), String> {
     Ok(())
 }
 
+fn run_train(dev: &mut Device<VfioPlatform>) -> Result<(), String> {
+    let connectors = dev.props().connectors;
+    let plugged: Vec<_> = (0..)
+        .zip(connectors.as_slice())
+        .filter(|&(i, c)| c.kind == ConnectorKind::DisplayPort && dev.plugged(i).unwrap_or(false))
+        .collect();
+    if plugged.is_empty() {
+        return Err("no plugged displayport connector".into());
+    }
+    dev.start_micro()
+        .map_err(|e| format!("microcontroller start: {e}"))?;
+    for (i, c) in plugged {
+        let caps = {
+            let mut aux = dev
+                .aux(i)
+                .map_err(|e| format!("aux on connector {i}: {e}"))?;
+            Caps::read(&mut aux).map_err(|e| format!("caps on connector {i}: {e}"))?
+        };
+        let source = Link {
+            lane_mbps: c.max_mhz.min(8100),
+            lanes: 4,
+        };
+        println!(
+            "link survey on connector {i} (phy {}, sink {} Mbps x {}, source {} Mbps x {}):",
+            (b'A' + c.phy) as char,
+            caps.lane_mbps,
+            caps.lanes,
+            source.lane_mbps,
+            source.lanes,
+        );
+        for link in train::links(&caps, source, 0, 24) {
+            let trained = dev.train_link(i, &caps, link);
+            let mut status = [0u8; 6];
+            let status_read = dev
+                .aux(i)
+                .and_then(|mut aux| aux::read(&mut aux, 0x202, &mut status));
+            let holds = dev.link_holds(i, link);
+            let up = dev.phy_stands(i);
+            let dropped = dev.drop_link(i);
+            let down = dev.phy_stands(i);
+            let status_str = match status_read {
+                Ok(()) => format!("{status:02x?}"),
+                Err(e) => format!("aux err: {e}"),
+            };
+            match trained {
+                Ok(drive) => println!(
+                    "  {:4} Mbps x {}: trained swing={} emphasis={}  dpcd[202..207]={status_str}  holds={holds:?}  phy={up:?}->{down:?}  drop={dropped:?}",
+                    link.lane_mbps, link.lanes, drive.swing, drive.emphasis
+                ),
+                Err(e) => println!(
+                    "  {:4} Mbps x {}: FAILED ({e})  dpcd[202..207]={status_str}  holds={holds:?}  phy={up:?}->{down:?}  drop={dropped:?}",
+                    link.lane_mbps, link.lanes
+                ),
+            }
+        }
+    }
+    dev.stop_micro()
+        .map_err(|e| format!("microcontroller stop: {e}"))?;
+    Ok(())
+}
+
 fn run(args: Args) -> Result<(), String> {
     let platform = VfioPlatform::open(args.group, &args.pci, args.fw_dir, args.verbose)
         .map_err(|e| format!("failed to open VFIO device {}: {e}", args.pci))?;
@@ -276,6 +341,9 @@ fn run(args: Args) -> Result<(), String> {
     listen(card.device(), args.phases.plugs)?;
     if args.micro {
         run_micro(card.device())?;
+    }
+    if args.train {
+        run_train(card.device())?;
     }
     let lit = props.display;
     if lit.lit {
