@@ -3,7 +3,10 @@ use super::fw_defs::{
     COMMON_HDR_CRC32, COMMON_HDR_HEADER_SIZE_BYTES, COMMON_HDR_HEADER_VERSION_MAJOR,
     COMMON_HDR_HEADER_VERSION_MINOR, COMMON_HDR_IP_VERSION_MAJOR, COMMON_HDR_IP_VERSION_MINOR,
     COMMON_HDR_SIZE, COMMON_HDR_SIZE_BYTES, COMMON_HDR_UCODE_ARRAY_OFFSET_BYTES,
-    COMMON_HDR_UCODE_SIZE_BYTES, COMMON_HDR_UCODE_VERSION, GFX_HDR_V2_0_DATA_OFFSET_BYTES,
+    COMMON_HDR_UCODE_SIZE_BYTES, COMMON_HDR_UCODE_VERSION, DMCUB_HDR_V1_0_BSS_DATA_BYTES,
+    DMCUB_HDR_V1_0_INST_CONST_BYTES, DMUB_FW_META_FW_REGION_SIZE, DMUB_FW_META_FW_VERSION,
+    DMUB_FW_META_MAGIC, DMUB_FW_META_MAGIC_VALUE, DMUB_FW_META_SHARED_STATE_SIZE,
+    DMUB_FW_META_SIZE, DMUB_FW_META_TRACE_BUFFER_SIZE, GFX_HDR_V2_0_DATA_OFFSET_BYTES,
     GFX_HDR_V2_0_DATA_SIZE_BYTES, GFX_HDR_V2_0_UCODE_OFFSET_BYTES, GFX_HDR_V2_0_UCODE_SIZE_BYTES,
     GFX_HDR_V2_0_UCODE_START_ADDR_HI, GFX_HDR_V2_0_UCODE_START_ADDR_LO,
     IMU_HDR_V1_0_IMU_DRAM_UCODE_SIZE_BYTES, IMU_HDR_V1_0_IMU_IRAM_UCODE_SIZE_BYTES,
@@ -12,8 +15,8 @@ use super::fw_defs::{
     MES_HDR_V1_0_MES_UCODE_DATA_OFFSET_BYTES, MES_HDR_V1_0_MES_UCODE_DATA_SIZE_BYTES,
     MES_HDR_V1_0_MES_UCODE_OFFSET_BYTES, MES_HDR_V1_0_MES_UCODE_SIZE_BYTES,
     MES_HDR_V1_0_MES_UCODE_VERSION, PSP_BIN_DESC_FW_TYPE, PSP_BIN_DESC_FW_VERSION,
-    PSP_BIN_DESC_OFFSET_BYTES, PSP_BIN_DESC_SIZE, PSP_BIN_DESC_SIZE_BYTES, PSP_HDR_V2_0_PSP_FW_BIN,
-    PSP_HDR_V2_0_PSP_FW_BIN_COUNT, PSP_HDR_V2_1_PSP_FW_BIN,
+    PSP_BIN_DESC_OFFSET_BYTES, PSP_BIN_DESC_SIZE, PSP_BIN_DESC_SIZE_BYTES, PSP_FOOTER_BYTES_256,
+    PSP_HDR_V2_0_PSP_FW_BIN, PSP_HDR_V2_0_PSP_FW_BIN_COUNT, PSP_HDR_V2_1_PSP_FW_BIN,
     RLC_HDR_V2_1_SAVE_RESTORE_LIST_GPM_OFFSET_BYTES, RLC_HDR_V2_1_SAVE_RESTORE_LIST_GPM_SIZE_BYTES,
     RLC_HDR_V2_1_SAVE_RESTORE_LIST_SRM_OFFSET_BYTES, RLC_HDR_V2_1_SAVE_RESTORE_LIST_SRM_SIZE_BYTES,
     RLC_HDR_V2_2_RLC_DRAM_UCODE_OFFSET_BYTES, RLC_HDR_V2_2_RLC_DRAM_UCODE_SIZE_BYTES,
@@ -373,6 +376,55 @@ impl<'a> MesImage<'a> {
             data_start_addr: data_lo | (data_hi << 32),
             code,
             data,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct MicroImage<'a> {
+    pub version: u32,
+    pub code: &'a [u8],
+    pub state_bytes: u32,
+    pub trace_bytes: u32,
+    pub shared_bytes: u32,
+}
+
+impl<'a> MicroImage<'a> {
+    pub fn parse(blob: &'a [u8]) -> Result<Self, Error> {
+        let common = CommonHeader::parse(blob)?;
+        common.require_major(1)?;
+        let data = u32_le(blob, DMCUB_HDR_V1_0_BSS_DATA_BYTES)?;
+        if data != 0 {
+            return Err(fw(blob)
+                .fail(
+                    "microcontroller image's own data",
+                    DMCUB_HDR_V1_0_BSS_DATA_BYTES,
+                    data,
+                )
+                .want(0u8));
+        }
+        let code = slice_range(
+            blob,
+            common.ucode_array_offset_bytes as usize,
+            u32_le(blob, DMCUB_HDR_V1_0_INST_CONST_BYTES)? as usize,
+        )?;
+        // Metadata ends up to 15 bytes before the PSP footer (`dmub_get_fw_meta_info`).
+        let says = (0..16)
+            .filter_map(|short| {
+                let end = code
+                    .len()
+                    .checked_sub(PSP_FOOTER_BYTES_256.wrapping_add(short))?;
+                let says = fw(code.get(end.checked_sub(DMUB_FW_META_SIZE)?..end)?);
+                (says.u32(DMUB_FW_META_MAGIC_VALUE) == Ok(DMUB_FW_META_MAGIC)).then_some(says)
+            })
+            .next()
+            .ok_or(fw(blob).fail("microcontroller image's word of itself", code.len(), 0u8))?;
+        Ok(Self {
+            version: says.u32(DMUB_FW_META_FW_VERSION)?,
+            code,
+            state_bytes: says.u32(DMUB_FW_META_FW_REGION_SIZE)?,
+            trace_bytes: says.u32(DMUB_FW_META_TRACE_BUFFER_SIZE)?,
+            shared_bytes: says.u32(DMUB_FW_META_SHARED_STATE_SIZE)?,
         })
     }
 }

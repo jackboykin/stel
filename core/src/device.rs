@@ -3,6 +3,8 @@ use core::mem::MaybeUninit;
 
 use super::dcn::v4_1_0::{self as dcn4, Aux, Scan};
 pub use super::dcn::v4_1_0::{Plug, Plugs};
+pub use super::dcn::v4_1_0_micro::Probe;
+use super::dcn::v4_1_0_micro::{self as micro, Micro};
 use super::discovery::discover_device;
 use super::discovery_defs::{
     DISCOVERY_TMR_OFFSET, GC_HWID, MMHUB_HWID, MP0_HWID, MP1_HWID, NBIF_HWID, OSSSYS_HWID,
@@ -14,7 +16,8 @@ use super::dp::edid;
 use super::edid::Mode;
 use super::error::{Error, ErrorKind};
 use super::fw::{
-    CommonHeader, GfxRs64Image, ImuImage, MesImage, PspPackage, RlcImage, SdmaImage, SmcImage,
+    CommonHeader, GfxRs64Image, ImuImage, MesImage, MicroImage, PspPackage, RlcImage, SdmaImage,
+    SmcImage,
 };
 use super::fw_defs::KICKER_DEVICES;
 use super::gc::v12_0::{self as gc12, Rs64StartAddrs};
@@ -142,6 +145,7 @@ pub struct Device<P: Platform> {
     smu: Option<SmuState>,
     mes: Option<MesContext>,
     vcn: Option<Vcn>,
+    micro: Option<Micro>,
     video_jobs: Waiting,
     video_queues: u32,
     irq: Option<IrqHandler>,
@@ -304,6 +308,7 @@ impl<P: Platform> Device<P> {
             (&raw mut (*ptr).smu).write(None);
             (&raw mut (*ptr).mes).write(None);
             (&raw mut (*ptr).vcn).write(None);
+            (&raw mut (*ptr).micro).write(None);
             (&raw mut (*ptr).video_queues).write(0);
             (&raw mut (*ptr).irq).write(None);
             (&raw mut (*ptr).scan).write(None);
@@ -610,6 +615,65 @@ impl<P: Platform> Device<P> {
             }
             Err(e) => Err(self.end(e)),
         }
+    }
+
+    pub fn start_micro(&mut self) -> Result<(), Error> {
+        self.live()?;
+        if self.micro.is_some() {
+            return Ok(());
+        }
+        let ips = &self.props.ips;
+        let psp = (self.psp.as_mut()).ok_or(ErrorKind::InvalidArgument.at(
+            "psp context live",
+            0u8,
+            0u8,
+        ))?;
+        let block = self.vram.alloc_block()?;
+        let staging = self
+            .platform
+            .dma_alloc(FW_STAGING_BYTES, PAGE_SIZE as usize);
+        let started = staging.and_then(|mut staging| {
+            let name = micro::FIRMWARE;
+            let started = load_fw_into(&self.platform, &mut staging, name).and_then(|len| {
+                // SAFETY: the staging buffer is this call's own.
+                let whole = unsafe { staging.as_mut_slice(FW_STAGING_BYTES)? };
+                let (blob, rest) = whole.split_at_mut_checked(len).ok_or(
+                    ErrorKind::InvalidArgument
+                        .at("microcontroller firmware length", 0u8, len)
+                        .want(FW_STAGING_BYTES),
+                )?;
+                let vbios = Vbios::read(&self.platform, ips, rest)?.image()?;
+                let image = MicroImage::parse(blob)?;
+                Micro::start(&self.platform, ips, &self.gmc, psp, block, &image, vbios)
+            });
+            self.platform.dma_free(staging);
+            started
+        });
+        match started {
+            Ok(micro) => self.micro = Some(micro),
+            Err(e) => return self.halt_micro(block).and(Err(e)),
+        }
+        Ok(())
+    }
+
+    pub fn stop_micro(&mut self) -> Result<(), Error> {
+        match self.micro.take() {
+            Some(micro) => self.halt_micro(micro.block()),
+            None => Ok(()),
+        }
+    }
+
+    /// On failure the block is kept: the microcontroller may still write it.
+    fn halt_micro(&mut self, block: VramBlock) -> Result<(), Error> {
+        Micro::stop(&self.platform, &self.props.ips)?;
+        self.vram.free_block(block);
+        Ok(())
+    }
+
+    pub fn probe_micro(&mut self) -> Result<Probe, Error> {
+        self.live()?;
+        let micro = require_micro(&mut self.micro)?;
+        micro.probe(&self.platform, &self.props.ips)
     }
 
     pub fn create_video_queue(&mut self, space: &mut AddressSpace) -> Result<VideoQueue, Error> {
@@ -1277,7 +1341,7 @@ impl<P: Platform> Device<P> {
             );
         }
         (self.mes, self.irq, self.scan, self.smu) = (None, None, None, None);
-        self.psp = None;
+        (self.psp, self.micro) = (None, None);
         self.plugs = None;
         self.darken();
         let reset = if self.stage >= BringUpStage::AlwaysOn {
@@ -1740,4 +1804,12 @@ fn load_fw_into<P: Platform>(p: &P, staging: &mut DmaBuf, name: &str) -> Result<
         p.log(LogLevel::Error, format_args!("firmware {name}: {e}"));
     }
     res
+}
+
+fn require_micro(micro: &mut Option<Micro>) -> Result<&mut Micro, Error> {
+    micro.as_mut().ok_or(ErrorKind::InvalidArgument.at(
+        "microcontroller started",
+        0u8,
+        0u8,
+    ))
 }

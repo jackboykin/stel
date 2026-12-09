@@ -1,8 +1,10 @@
-//! PSP TOC/SOS binary entry types, firmware header layouts, and kicker PCI list.
+//! PSP TOC/SOS binary entry types, firmware header layouts, what the display microcontroller's image says of itself, and kicker PCI list.
 //!
 //! Generated mechanically from Linux v7.3 (c03c1a14507dfaf8b856c2608f9ac216021fc222).
 //! Source headers:
 //! - `drivers/gpu/drm/amd/amdgpu/amdgpu_ucode.h`
+//! - `drivers/gpu/drm/amd/display/dmub/dmub_srv.h`
+//! - `drivers/gpu/drm/amd/display/dmub/inc/dmub_cmd.h`
 //! - `drivers/gpu/drm/amd/amdgpu/amdgpu_ucode.c`
 //!
 //! Upstream's copyright and license notice is in `NOTICE`.
@@ -18,6 +20,11 @@ pub const PSP_FW_TYPE_PSP_INTF_DRV: u32 = 0x00000008;
 pub const PSP_FW_TYPE_PSP_DBG_DRV: u32 = 0x00000009;
 pub const PSP_FW_TYPE_PSP_RAS_DRV: u32 = 0x0000000a;
 pub const PSP_FW_TYPE_PSP_IPKEYMGR_DRV: u32 = 0x0000000b;
+
+pub const PSP_HEADER_BYTES_256: usize = 0x00000100;
+pub const PSP_FOOTER_BYTES_256: usize = 0x00000100;
+
+pub const DMUB_FW_META_MAGIC: u32 = 0x444d5542;
 
 pub const KICKER_DEVICES: &[(u16, u8)] = &[
     (0x744b, 0x00),
@@ -74,3 +81,12 @@ pub const MES_HDR_V1_0_MES_UC_START_ADDR_LO: usize = 56;
 pub const MES_HDR_V1_0_MES_UC_START_ADDR_HI: usize = 60;
 pub const MES_HDR_V1_0_MES_DATA_START_ADDR_LO: usize = 64;
 pub const MES_HDR_V1_0_MES_DATA_START_ADDR_HI: usize = 68;
+pub const DMCUB_HDR_V1_0_INST_CONST_BYTES: usize = 32;
+pub const DMCUB_HDR_V1_0_BSS_DATA_BYTES: usize = 36;
+
+pub const DMUB_FW_META_MAGIC_VALUE: usize = 0;
+pub const DMUB_FW_META_FW_REGION_SIZE: usize = 4;
+pub const DMUB_FW_META_TRACE_BUFFER_SIZE: usize = 8;
+pub const DMUB_FW_META_FW_VERSION: usize = 12;
+pub const DMUB_FW_META_SHARED_STATE_SIZE: usize = 20;
+pub const DMUB_FW_META_SIZE: usize = 64;

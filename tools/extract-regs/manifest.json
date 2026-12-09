@@ -251,7 +251,7 @@
     },
     {
       "output": "core/src/fw_defs.rs",
-      "doc": "PSP TOC/SOS binary entry types, firmware header layouts, and kicker PCI list.",
+      "doc": "PSP TOC/SOS binary entry types, firmware header layouts, what the display microcontroller's image says of itself, and kicker PCI list.",
       "consts": [
         {
           "header": "drivers/gpu/drm/amd/amdgpu/amdgpu_ucode.h",
@@ -268,6 +268,21 @@
             "PSP_FW_TYPE_PSP_DBG_DRV",
             "PSP_FW_TYPE_PSP_RAS_DRV",
             "PSP_FW_TYPE_PSP_IPKEYMGR_DRV"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/display/dmub/dmub_srv.h",
+          "type": "usize",
+          "names": [
+            "PSP_HEADER_BYTES_256",
+            "PSP_FOOTER_BYTES_256"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/display/dmub/inc/dmub_cmd.h",
+          "type": "u32",
+          "names": [
+            "DMUB_FW_META_MAGIC"
           ]
         }
       ],
@@ -406,7 +421,42 @@
                 "mes_data_start_addr_lo",
                 "mes_data_start_addr_hi"
               ]
+            },
+            {
+              "c": "struct dmcub_firmware_header_v1_0",
+              "prefix": "DMCUB_HDR_V1_0",
+              "fields": [
+                "inst_const_bytes",
+                "bss_data_bytes"
+              ]
             }
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/display/dmub/inc/dmub_cmd.h",
+          "type": "usize",
+          "structs": [
+            {
+              "c": "struct dmub_fw_meta_info",
+              "prefix": "DMUB_FW_META",
+              "fields": [
+                "magic_value",
+                "fw_region_size",
+                "trace_buffer_size",
+                "fw_version",
+                "shared_state_size"
+              ]
+            },
+            {
+              "c": "union dmub_fw_meta",
+              "prefix": "DMUB_FW_META",
+              "size": true
+            }
+          ],
+          "excerpt": [
+            "union dmub_fw_meta_feature_bits",
+            "struct dmub_fw_meta_info",
+            "union dmub_fw_meta"
           ]
         }
       ]
@@ -451,7 +501,7 @@
         "HPD0_DC_HPD_INT_STATUS_DC_HPD_INT_STATUS",
         "HPD0_DC_HPD_INT_STATUS_DC_HPD_RX_INT_STATUS"
       ],
-      "doc": "DCN 4.1.0 display registers that guard the block's register bus, read back the display the firmware lit, flip its pipe and watch its scan, the interrupt sources of its blanks and flips, the pin registers a vbios names a connector's hot plug and ddc lines by, its hot plug detectors and their interrupts, and its aux engines with the pads they drive.",
+      "doc": "DCN 4.1.0 display registers that guard the block's register bus, read back the display the firmware lit, flip its pipe and watch its scan, the interrupt sources of its blanks and flips, the pin registers a vbios names a connector's hot plug and ddc lines by, its hot plug detectors and their interrupts, its aux engines with the pads they drive, and its microcontroller's reset, windows into memory, mailboxes and scratch words.",
       "regs": [
         {
           "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h",
@@ -686,6 +736,54 @@
             "regDSCL0_SCL_HORZ_FILTER_SCALE_RATIO",
             "regDSCL0_SCL_VERT_FILTER_SCALE_RATIO"
           ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h",
+          "names": [
+            "regDMCUB_CNTL",
+            "regDMCUB_CNTL2",
+            "regMMHUBBUB_SOFT_RESET",
+            "regDMCUB_REGION5_OFFSET",
+            "regDMCUB_REGION5_OFFSET_HIGH",
+            "regDMCUB_REGION5_TOP_ADDRESS",
+            "regDMCUB_REGION6_OFFSET",
+            "regDMCUB_REGION6_OFFSET_HIGH",
+            "regDMCUB_REGION6_TOP_ADDRESS",
+            "regDMCUB_INBOX1_BASE_ADDRESS",
+            "regDMCUB_INBOX1_SIZE",
+            "regDMCUB_INBOX1_WPTR",
+            "regDMCUB_INBOX1_RPTR",
+            "regDMCUB_OUTBOX0_BASE_ADDRESS",
+            "regDMCUB_OUTBOX0_SIZE",
+            "regDMCUB_OUTBOX0_WPTR",
+            "regDMCUB_OUTBOX0_RPTR",
+            "regDMCUB_OUTBOX1_BASE_ADDRESS",
+            "regDMCUB_OUTBOX1_SIZE",
+            "regDMCUB_OUTBOX1_WPTR",
+            "regDMCUB_OUTBOX1_RPTR",
+            "regDMCUB_SCRATCH0",
+            "regDMCUB_SCRATCH7",
+            "regDMCUB_SCRATCH14",
+            "regDMCUB_SCRATCH15",
+            "regDMCUB_GPINT_DATAIN1"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h",
+          "instances": "DMCUB_REGION3_CW",
+          "names": [
+            "regDMCUB_REGION3_CW0_BASE_ADDRESS",
+            "regDMCUB_REGION3_CW0_TOP_ADDRESS"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h",
+          "instances": "DMCUB_REGION3_CW",
+          "as": "DMCUB_REGION3_CW_OFFSET",
+          "names": [
+            "regDMCUB_REGION3_CW0_OFFSET",
+            "regDMCUB_REGION3_CW0_OFFSET_HIGH"
+          ]
         }
       ],
       "fields": [
@@ -890,7 +988,18 @@
             "HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE_HIGH__SURFACE_EARLIEST_INUSE_ADDRESS_HIGH",
             "DSCL0_SCL_MODE__DSCL_MODE",
             "DSCL0_SCL_HORZ_FILTER_SCALE_RATIO__SCL_H_SCALE_RATIO",
-            "DSCL0_SCL_VERT_FILTER_SCALE_RATIO__SCL_V_SCALE_RATIO"
+            "DSCL0_SCL_VERT_FILTER_SCALE_RATIO__SCL_V_SCALE_RATIO",
+            "DMCUB_CNTL__DMCUB_ENABLE",
+            "DMCUB_CNTL__DMCUB_TRACEPORT_EN",
+            "DMCUB_CNTL__DMCUB_PWAIT_MODE_STATUS",
+            "DMCUB_CNTL2__DMCUB_SOFT_RESET",
+            "MMHUBBUB_SOFT_RESET__DMUIF_SOFT_RESET",
+            "DMCUB_REGION3_CW0_TOP_ADDRESS__DMCUB_REGION3_CW0_TOP_ADDRESS",
+            "DMCUB_REGION3_CW0_TOP_ADDRESS__DMCUB_REGION3_CW0_ENABLE",
+            "DMCUB_REGION5_TOP_ADDRESS__DMCUB_REGION5_TOP_ADDRESS",
+            "DMCUB_REGION5_TOP_ADDRESS__DMCUB_REGION5_ENABLE",
+            "DMCUB_REGION6_TOP_ADDRESS__DMCUB_REGION6_TOP_ADDRESS",
+            "DMCUB_REGION6_TOP_ADDRESS__DMCUB_REGION6_ENABLE"
           ]
         }
       ],
@@ -916,6 +1025,94 @@
             "DCN_1_0__CTXID__DC_HPD2_RX_INT",
             "DCN_1_0__CTXID__DC_HPD3_RX_INT",
             "DCN_1_0__CTXID__DC_HPD4_RX_INT"
+          ]
+        }
+      ]
+    },
+    {
+      "output": "core/src/dcn/micro_defs.rs",
+      "crate_private": true,
+      "doc": "What the display microcontroller's firmware and a driver agree on: its windows and where they lie in its own address space, its boot status, its inbox's entries and their header, the commands and side-channel requests the core makes of it.",
+      "consts": [
+        {
+          "header": "drivers/gpu/drm/amd/display/dmub/dmub_srv.h",
+          "type": "u8",
+          "names": [
+            "DMUB_WINDOW_2_BSS_DATA",
+            "DMUB_WINDOW_3_VBIOS",
+            "DMUB_WINDOW_4_MAILBOX",
+            "DMUB_WINDOW_5_TRACEBUFF",
+            "DMUB_WINDOW_6_FW_STATE"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/display/dmub/src/dmub_srv.c",
+          "type": "u32",
+          "names": [
+            "DMUB_CW3_BASE",
+            "DMUB_CW4_BASE",
+            "DMUB_CW5_BASE",
+            "DMUB_CW6_BASE",
+            "DMUB_REGION5_BASE"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/display/dmub/inc/dmub_cmd.h",
+          "type": "u32",
+          "names": [
+            "TRACE_BUFFER_ENTRY_OFFSET",
+            "DMUB_RB_CMD_SIZE",
+            "DMUB_RB_SIZE",
+            "DMUB_FW_BOOT_STATUS_BIT_DAL_FIRMWARE",
+            "DMUB_FW_BOOT_STATUS_BIT_MAILBOX_READY",
+            "DMUB_GPINT__GET_FW_VERSION",
+            "DMUB_GPINT__STOP_FW",
+            "DMUB_GPINT__STOP_FW_RESPONSE",
+            "DMUB_CMD__QUERY_FEATURE_CAPS"
+          ]
+        }
+      ],
+      "c_structs": [
+        {
+          "header": "drivers/gpu/drm/amd/display/dmub/inc/dmub_cmd.h",
+          "type": "usize",
+          "structs": [
+            {
+              "c": "struct dmub_cmd_header",
+              "prefix": "CMD_HEADER",
+              "size": true,
+              "bitfields": [
+                "type",
+                "ret_status",
+                "payload_bytes"
+              ],
+              "word": true
+            },
+            {
+              "c": "union dmub_gpint_data_register",
+              "prefix": "GPINT",
+              "bitfields": [
+                {
+                  "c": "bits.command_code",
+                  "rust": "COMMAND_CODE"
+                },
+                {
+                  "c": "bits.status",
+                  "rust": "STATUS"
+                }
+              ],
+              "word": true
+            },
+            {
+              "c": "struct dmub_feature_caps",
+              "prefix": "FEATURE_CAPS",
+              "size": true
+            }
+          ],
+          "excerpt": [
+            "struct dmub_cmd_header",
+            "union dmub_gpint_data_register",
+            "struct dmub_feature_caps"
           ]
         }
       ]
@@ -1594,7 +1791,8 @@
             "GFX_FW_TYPE_RS64_MEC_P1_STACK",
             "GFX_FW_TYPE_REG_LIST",
             "GFX_FW_TYPE_VCN",
-            "GFX_FW_TYPE_VCN0_RAM"
+            "GFX_FW_TYPE_VCN0_RAM",
+            "GFX_FW_TYPE_DMUB"
           ]
         }
       ],

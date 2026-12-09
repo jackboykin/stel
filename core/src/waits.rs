@@ -23,6 +23,7 @@ waits! {
     VideoRing: "video ring",
     Aux: "aux",
     Display: "display",
+    Micro: "display microcontroller",
 }
 
 #[derive(Default)]

@@ -53,6 +53,7 @@ pub(crate) const GFX_FW_TYPE_RS64_MEC_P1_STACK: u32 = 0x0000005f;
 pub(crate) const GFX_FW_TYPE_REG_LIST: u32 = 0x00000043;
 pub(crate) const GFX_FW_TYPE_VCN: u32 = 0x0000000d;
 pub(crate) const GFX_FW_TYPE_VCN0_RAM: u32 = 0x00000031;
+pub(crate) const GFX_FW_TYPE_DMUB: u32 = 0x00000033;
 
 pub(crate) const PSP_CMD_RESP_SIZE: u64 = 1024;
 pub(crate) const PSP_CMD_RESP_CMD_ID: u64 = 8;

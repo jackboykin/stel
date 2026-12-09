@@ -1,4 +1,4 @@
-//! DCN 4.1.0 display registers that guard the block's register bus, read back the display the firmware lit, flip its pipe and watch its scan, the interrupt sources of its blanks and flips, the pin registers a vbios names a connector's hot plug and ddc lines by, its hot plug detectors and their interrupts, and its aux engines with the pads they drive.
+//! DCN 4.1.0 display registers that guard the block's register bus, read back the display the firmware lit, flip its pipe and watch its scan, the interrupt sources of its blanks and flips, the pin registers a vbios names a connector's hot plug and ddc lines by, its hot plug detectors and their interrupts, its aux engines with the pads they drive, and its microcontroller's reset, windows into memory, mailboxes and scratch words.
 //!
 //! Generated mechanically from Linux v7.3 (c03c1a14507dfaf8b856c2608f9ac216021fc222).
 //! Source headers:
@@ -180,6 +180,43 @@ pub(crate) const DSCL0_SCL_HORZ_FILTER_SCALE_RATIO: Reg = Reg::extracted(2, 0x0d
 pub(crate) const DSCL0_SCL_VERT_FILTER_SCALE_RATIO: Reg = Reg::extracted(2, 0x0d11);
 pub(crate) const DSCL_INSTANCES: u8 = 4;
 pub(crate) const DSCL_INSTANCE_DWORDS: u32 = 0x016b;
+
+pub(crate) const DMCUB_CNTL: Reg = Reg::extracted(2, 0x01f6);
+pub(crate) const DMCUB_CNTL2: Reg = Reg::extracted(2, 0x0200);
+pub(crate) const MMHUBBUB_SOFT_RESET: Reg = Reg::extracted(2, 0x0341);
+pub(crate) const DMCUB_REGION5_OFFSET: Reg = Reg::extracted(2, 0x0198);
+pub(crate) const DMCUB_REGION5_OFFSET_HIGH: Reg = Reg::extracted(2, 0x0199);
+pub(crate) const DMCUB_REGION5_TOP_ADDRESS: Reg = Reg::extracted(2, 0x01a2);
+pub(crate) const DMCUB_REGION6_OFFSET: Reg = Reg::extracted(2, 0x019a);
+pub(crate) const DMCUB_REGION6_OFFSET_HIGH: Reg = Reg::extracted(2, 0x019b);
+pub(crate) const DMCUB_REGION6_TOP_ADDRESS: Reg = Reg::extracted(2, 0x01a3);
+pub(crate) const DMCUB_INBOX1_BASE_ADDRESS: Reg = Reg::extracted(2, 0x01d4);
+pub(crate) const DMCUB_INBOX1_SIZE: Reg = Reg::extracted(2, 0x01d5);
+pub(crate) const DMCUB_INBOX1_WPTR: Reg = Reg::extracted(2, 0x01d6);
+pub(crate) const DMCUB_INBOX1_RPTR: Reg = Reg::extracted(2, 0x01d7);
+pub(crate) const DMCUB_OUTBOX0_BASE_ADDRESS: Reg = Reg::extracted(2, 0x01d8);
+pub(crate) const DMCUB_OUTBOX0_SIZE: Reg = Reg::extracted(2, 0x01d9);
+pub(crate) const DMCUB_OUTBOX0_WPTR: Reg = Reg::extracted(2, 0x01da);
+pub(crate) const DMCUB_OUTBOX0_RPTR: Reg = Reg::extracted(2, 0x01db);
+pub(crate) const DMCUB_OUTBOX1_BASE_ADDRESS: Reg = Reg::extracted(2, 0x01dc);
+pub(crate) const DMCUB_OUTBOX1_SIZE: Reg = Reg::extracted(2, 0x01dd);
+pub(crate) const DMCUB_OUTBOX1_WPTR: Reg = Reg::extracted(2, 0x01de);
+pub(crate) const DMCUB_OUTBOX1_RPTR: Reg = Reg::extracted(2, 0x01df);
+pub(crate) const DMCUB_SCRATCH0: Reg = Reg::extracted(2, 0x01e3);
+pub(crate) const DMCUB_SCRATCH7: Reg = Reg::extracted(2, 0x01ea);
+pub(crate) const DMCUB_SCRATCH14: Reg = Reg::extracted(2, 0x01f1);
+pub(crate) const DMCUB_SCRATCH15: Reg = Reg::extracted(2, 0x01f2);
+pub(crate) const DMCUB_GPINT_DATAIN1: Reg = Reg::extracted(2, 0x01f8);
+
+pub(crate) const DMCUB_REGION3_CW0_BASE_ADDRESS: Reg = Reg::extracted(2, 0x01a5);
+pub(crate) const DMCUB_REGION3_CW0_TOP_ADDRESS: Reg = Reg::extracted(2, 0x01ad);
+pub(crate) const DMCUB_REGION3_CW_INSTANCES: u8 = 8;
+pub(crate) const DMCUB_REGION3_CW_INSTANCE_DWORDS: u32 = 0x0001;
+
+pub(crate) const DMCUB_REGION3_CW0_OFFSET: Reg = Reg::extracted(2, 0x01b5);
+pub(crate) const DMCUB_REGION3_CW0_OFFSET_HIGH: Reg = Reg::extracted(2, 0x01b6);
+pub(crate) const DMCUB_REGION3_CW_OFFSET_INSTANCES: u8 = 8;
+pub(crate) const DMCUB_REGION3_CW_OFFSET_INSTANCE_DWORDS: u32 = 0x0002;
 
 pub(crate) const DP_AUX0_AUX_CONTROL_AUX_EN: Field = Field::extracted(0, 0x00000001);
 pub(crate) const DP_AUX0_AUX_CONTROL_AUX_RESET: Field = Field::extracted(4, 0x00000010);
@@ -386,6 +423,17 @@ pub(crate) const HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE_HIGH_SURFACE_EARLIEST_IN
 pub(crate) const DSCL0_SCL_MODE_DSCL_MODE: Field = Field::extracted(0, 0x00000007);
 pub(crate) const DSCL0_SCL_HORZ_FILTER_SCALE_RATIO_SCL_H_SCALE_RATIO: Field = Field::extracted(0, 0x07ffffff);
 pub(crate) const DSCL0_SCL_VERT_FILTER_SCALE_RATIO_SCL_V_SCALE_RATIO: Field = Field::extracted(0, 0x07ffffff);
+pub(crate) const DMCUB_CNTL_DMCUB_ENABLE: Field = Field::extracted(16, 0x00010000);
+pub(crate) const DMCUB_CNTL_DMCUB_TRACEPORT_EN: Field = Field::extracted(19, 0x00080000);
+pub(crate) const DMCUB_CNTL_DMCUB_PWAIT_MODE_STATUS: Field = Field::extracted(20, 0x00100000);
+pub(crate) const DMCUB_CNTL2_DMCUB_SOFT_RESET: Field = Field::extracted(0, 0x00000001);
+pub(crate) const MMHUBBUB_SOFT_RESET_DMUIF_SOFT_RESET: Field = Field::extracted(8, 0x00000100);
+pub(crate) const DMCUB_REGION3_CW0_TOP_ADDRESS_DMCUB_REGION3_CW0_TOP_ADDRESS: Field = Field::extracted(0, 0x1fffffff);
+pub(crate) const DMCUB_REGION3_CW0_TOP_ADDRESS_DMCUB_REGION3_CW0_ENABLE: Field = Field::extracted(31, 0x80000000);
+pub(crate) const DMCUB_REGION5_TOP_ADDRESS_DMCUB_REGION5_TOP_ADDRESS: Field = Field::extracted(0, 0x1fffffff);
+pub(crate) const DMCUB_REGION5_TOP_ADDRESS_DMCUB_REGION5_ENABLE: Field = Field::extracted(31, 0x80000000);
+pub(crate) const DMCUB_REGION6_TOP_ADDRESS_DMCUB_REGION6_TOP_ADDRESS: Field = Field::extracted(0, 0x1fffffff);
+pub(crate) const DMCUB_REGION6_TOP_ADDRESS_DMCUB_REGION6_ENABLE: Field = Field::extracted(31, 0x80000000);
 
 pub(crate) const DCN_1_0__SRCID__DC_D1_OTG_VSTARTUP: u8 = 0x3c;
 pub(crate) const DCN_1_0__SRCID__DC_D2_OTG_VSTARTUP: u8 = 0x3d;

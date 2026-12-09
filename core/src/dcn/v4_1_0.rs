@@ -38,9 +38,9 @@ use super::super::waits::Wait;
 use super::v4_1_0_regs as r;
 
 #[derive(Clone, Copy)]
-struct Row {
-    instances: u8,
-    dwords: u32,
+pub(super) struct Row {
+    pub(super) instances: u8,
+    pub(super) dwords: u32,
 }
 
 impl Row {
@@ -48,7 +48,7 @@ impl Row {
         u8::try_from(i).ok().filter(|&i| i < self.instances)
     }
 
-    fn nth(self, reg: Reg, i: u8) -> Reg {
+    pub(super) fn nth(self, reg: Reg, i: u8) -> Reg {
         reg.after(u32::from(i) * self.dwords)
     }
 }
@@ -1999,26 +1999,26 @@ impl Counts {
     }
 }
 
-struct Block<'a, P> {
-    p: &'a P,
-    ips: &'a IpTable,
+pub(super) struct Block<'a, P> {
+    pub(super) p: &'a P,
+    pub(super) ips: &'a IpTable,
 }
 
 impl<P: Platform> Block<'_, P> {
-    fn at(&self, reg: Reg) -> Result<RegAt, Error> {
+    pub(super) fn at(&self, reg: Reg) -> Result<RegAt, Error> {
         self.ips.reg_offset(DMU_HWID, reg)
     }
 
-    fn read(&self, reg: Reg) -> Result<u32, Error> {
+    pub(super) fn read(&self, reg: Reg) -> Result<u32, Error> {
         Ok(rreg32(self.p, self.at(reg)?))
     }
 
-    fn write(&self, reg: Reg, word: u32) -> Result<(), Error> {
+    pub(super) fn write(&self, reg: Reg, word: u32) -> Result<(), Error> {
         wreg32(self.p, self.at(reg)?, word);
         Ok(())
     }
 
-    fn update(&self, reg: Reg, fields: &[(Field, u32)]) -> Result<(), Error> {
+    pub(super) fn update(&self, reg: Reg, fields: &[(Field, u32)]) -> Result<(), Error> {
         let at = self.at(reg)?;
         let word = fields
             .iter()
@@ -2186,7 +2186,7 @@ fn join([lo, hi]: [u32; 2]) -> u64 {
 }
 
 /// An address as its low and high words.
-fn split(addr: u64) -> [u32; 2] {
+pub(super) fn split(addr: u64) -> [u32; 2] {
     let [a, b, c, d, e, f, g, h] = addr.to_le_bytes();
     [
         u32::from_le_bytes([a, b, c, d]),

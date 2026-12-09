@@ -119,6 +119,10 @@ impl<'a> Vbios<'a> {
         Ok(Self { image, data_tables })
     }
 
+    pub(crate) fn image(&self) -> Result<&'a [u8], Error> {
+        self.image.bytes(0, self.image.len())
+    }
+
     fn data_table(&self, entry: usize) -> Result<(Le<'a>, [u8; 2]), Error> {
         table(&self.image, self.data_tables.u16(entry)?.into())
     }
