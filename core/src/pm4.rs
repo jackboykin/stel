@@ -571,6 +571,8 @@ const MAX_UNITS: usize = RING_UNITS as usize - 1;
 /// The indirect buffers one submission may carry: two to a unit, after the
 /// preamble's.
 pub const MAX_IBS: usize = (MAX_UNITS - 1) * 2;
+pub const MAX_IB_DWORDS: u32 =
+    PFP_INDIRECT_BUFFER_IB_SIZE.1.mask() >> PFP_INDIRECT_BUFFER_IB_SIZE.1.shift();
 const _: () = assert!((GFX_RING_BYTES / 4).is_multiple_of(UNIT_DWORDS));
 
 const NOP4: [u32; 4] = [
@@ -675,10 +677,8 @@ impl Ring {
                 .at("indirect buffers per submission", 0u8, ibs.len())
                 .want(MAX_IBS));
         }
-        let max_ib_dwords =
-            PFP_INDIRECT_BUFFER_IB_SIZE.1.mask() >> PFP_INDIRECT_BUFFER_IB_SIZE.1.shift();
         for ib in ibs {
-            if ib.va & 3 != 0 || ib.dwords == 0 || ib.dwords > max_ib_dwords {
+            if ib.va & 3 != 0 || ib.dwords == 0 || ib.dwords > MAX_IB_DWORDS {
                 return Err(ErrorKind::InvalidArgument.at(
                     "indirect buffer dwords at va",
                     ib.va,

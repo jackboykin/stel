@@ -3,7 +3,8 @@ use std::sync::{Arc, Mutex};
 
 use stel_compiler::PushLoc;
 use stel_core::iface::IndirectBuffer;
-use stel_core::pm4::{FenceSignal, Pm4Builder, release_mem_fence64};
+use stel_core::mem::BLOCK_SIZE;
+use stel_core::pm4::{FenceSignal, MAX_IB_DWORDS, Pm4Builder, release_mem_fence64};
 
 use super::decode::{self, Coded, Coding, Decode, Parameters, Picture, VideoSession};
 use super::descriptor::{self, Set};
@@ -90,10 +91,17 @@ impl Default for State {
     }
 }
 
+const IB_CHUNK_DWORDS: usize = {
+    let block = (BLOCK_SIZE / 4) as usize;
+    let hw = MAX_IB_DWORDS as usize;
+    if block < hw { block } else { hw }
+};
+
 pub(crate) struct CommandBuffer {
     device: *const Device,
     pub video: bool,
     words: Vec<u32>,
+    ibs: Vec<IndirectBuffer>,
     pub state: State,
     upload: Vec<Chunk>,
     upload_used: u64,
@@ -107,7 +115,7 @@ unsafe impl Send for CommandBuffer {}
 
 pub(crate) struct Ended {
     device: *const Device,
-    pub ib: Option<IndirectBuffer>,
+    pub ibs: Vec<IndirectBuffer>,
     memory: Vec<Chunk>,
     last: Mutex<Option<Point>>,
 }
@@ -155,8 +163,38 @@ impl CommandBuffer {
         self.upload_used = 0;
         self.coding = None;
         self.words.clear();
+        self.ibs.clear();
         self.state = State::default();
         self.error = None;
+    }
+
+    fn flush_ib(&mut self) -> Result<(), VkResult> {
+        if self.words.is_empty() {
+            return Ok(());
+        }
+        dump_ib(&self.words);
+        let bytes = self.words.len() as u64 * 4;
+        let chunk = self.device().alloc(bytes, PAGE)?;
+        // SAFETY: the chunk holds `bytes`.
+        unsafe { write_words(chunk.cpu, &self.words) };
+        self.ibs.push(IndirectBuffer {
+            va: chunk.va,
+            dwords: self.words.len() as u32,
+        });
+        self.upload.push(chunk);
+        self.words.clear();
+        Ok(())
+    }
+
+    fn push_words(&mut self, dwords: &[u32]) {
+        if !self.words.is_empty()
+            && self.words.len() + dwords.len() > IB_CHUNK_DWORDS
+            && let Err(r) = self.flush_ib()
+        {
+            self.fail(r, "no memory for indirect buffer");
+            return;
+        }
+        self.words.extend_from_slice(dwords);
     }
 
     pub(crate) fn emit(
@@ -188,7 +226,7 @@ impl CommandBuffer {
         let mut buf = [0u32; 1024];
         let mut pm4 = Pm4Builder::new(&mut buf);
         match f(&mut pm4, &self.state) {
-            Ok(()) => self.words.extend_from_slice(pm4.dwords()),
+            Ok(()) => self.push_words(pm4.dwords()),
             Err(e) => {
                 report("recording", &e);
                 self.error.get_or_insert(VK_ERROR_UNKNOWN);
@@ -326,6 +364,7 @@ pub(crate) unsafe extern "system" fn allocate_command_buffers(
                 device: pool.device,
                 video: pool.video,
                 words: Vec::new(),
+                ibs: Vec::new(),
                 state: State::default(),
                 upload: Vec::new(),
                 upload_used: 0,
@@ -385,29 +424,14 @@ pub(crate) unsafe extern "system" fn end_command_buffer(h: VkCommandBuffer) -> V
     if let Some(r) = c.error {
         return r;
     }
-    let mut memory = core::mem::take(&mut c.upload);
-    let mut ib = None;
-    if !c.words.is_empty() {
-        dump_ib(&c.words);
-        let bytes = c.words.len() as u64 * 4;
-        let chunk = match c.device().alloc(bytes, PAGE) {
-            Ok(chunk) => chunk,
-            Err(r) => {
-                c.upload = memory;
-                return r;
-            }
-        };
-        // SAFETY: the chunk holds `bytes`.
-        unsafe { write_words(chunk.cpu, &c.words) };
-        ib = Some(IndirectBuffer {
-            va: chunk.va,
-            dwords: c.words.len() as u32,
-        });
-        memory.push(chunk);
+    if let Err(r) = c.flush_ib() {
+        return r;
     }
+    let memory = core::mem::take(&mut c.upload);
+    let ibs = core::mem::take(&mut c.ibs);
     c.ended = Some(Arc::new(Ended {
         device: c.device,
-        ib,
+        ibs,
         memory,
         last: Mutex::new(None),
     }));
@@ -784,8 +808,7 @@ fn cmd_write_event(h: VkCommandBuffer, e: VkEvent, value: u64) {
     // SAFETY: this driver's command buffer and event.
     let (c, va) = unsafe { (cb(h), handle::<Event>(e).va()) };
     if c.video {
-        c.words
-            .extend_from_slice(&stel_core::vcn::messages::write_memory(va, value as u32));
+        c.push_words(&stel_core::vcn::messages::write_memory(va, value as u32));
         return;
     }
     c.emit(|p| p.put(&release_mem_fence64(va, value, FenceSignal::Silent)));
@@ -1060,7 +1083,7 @@ fn record_video(
     // SAFETY: the upload is `bytes` long, and this recording's alone.
     let message = unsafe { slice_mut(cpu, bytes) };
     match f(va, message) {
-        Ok(package) => c.words.extend_from_slice(&package),
+        Ok(package) => c.push_words(&package),
         Err(why) => c.fail(VK_ERROR_UNKNOWN, why),
     }
 }

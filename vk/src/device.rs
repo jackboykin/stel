@@ -7,7 +7,7 @@ use stel_compiler::{PixelTailKey, compile_pixel_tail};
 use stel_core::error::{Error, ErrorKind};
 use stel_core::gc::v12_0_surface::{Dim, Surface, Tiling, layout};
 use stel_core::iface::{Blocks, Engine, IndirectBuffer, MemType, MemoryKind, Queue as CoreQueue};
-use stel_core::pm4::Pm4Builder;
+use stel_core::pm4::{MAX_IBS, Pm4Builder};
 
 use super::cmd::{Ended, cb};
 use super::gfx12::preamble;
@@ -171,7 +171,10 @@ impl Batch {
             // (`radv_queue.c`, the full flush preamble for a submission
             // that waits).
             let drain = queue.drain.get().filter(|_| !waits.is_empty());
-            let mut ibs: Vec<IndirectBuffer> = recordings.iter().filter_map(|r| r.ib).collect();
+            let mut ibs: Vec<IndirectBuffer> = recordings
+                .iter()
+                .flat_map(|r| r.ibs.iter().copied())
+                .collect();
             if let (false, Some(drain)) = (ibs.is_empty(), drain) {
                 ibs.insert(0, *drain);
             }
@@ -467,10 +470,20 @@ impl Queue {
 
     fn submit(&self, ibs: &[IndirectBuffer]) -> Result<u64, VkResult> {
         let dev = self.device();
-        let seq = dev.shared.card().submit(&self.handle, ibs);
-        let seq = seq.map_err(|e| dev.failed("submitting", &e))?;
-        self.last_seq.fetch_max(seq, Ordering::Release);
-        Ok(seq)
+        let mut rest = ibs;
+        loop {
+            let (chunk, tail) = rest.split_at(rest.len().min(MAX_IBS));
+            let seq = dev
+                .shared
+                .card()
+                .submit(&self.handle, chunk)
+                .map_err(|e| dev.failed("submitting", &e))?;
+            self.last_seq.fetch_max(seq, Ordering::Release);
+            if tail.is_empty() {
+                return Ok(seq);
+            }
+            rest = tail;
+        }
     }
 }
 
