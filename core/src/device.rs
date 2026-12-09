@@ -3,6 +3,7 @@ use core::mem::MaybeUninit;
 
 use super::dcn::v4_1_0::{self as dcn4, Aux, Scan};
 pub use super::dcn::v4_1_0::{Plug, Plugs};
+use super::dcn::v4_1_0_link as link;
 pub use super::dcn::v4_1_0_micro::Probe;
 use super::dcn::v4_1_0_micro::{self as micro, Micro};
 use super::discovery::discover_device;
@@ -11,8 +12,9 @@ use super::discovery_defs::{
     SDMA0_HWID, SDMA1_HWID, SMUIO_HWID, UVD_HWID,
 };
 use super::dp::aux::Channel;
-use super::dp::caps::{self, Link};
+use super::dp::caps::{self, Caps, Link};
 use super::dp::edid;
+use super::dp::train::{self, Drive};
 use super::edid::Mode;
 use super::error::{Error, ErrorKind};
 use super::fw::{
@@ -30,7 +32,7 @@ use super::mes::v12_api_defs::AMDGPU_MES_VERSION_MASK;
 use super::nbif::v6_3_1::{self as nbif6, Hdp};
 use super::platform::{DmaBuf, LogLevel, Platform};
 use super::pm4::{GfxQueue, IndirectBuffer, OFF_FENCE, QueueCtx, Ring};
-use super::props::{DeviceProps, Display, IpTable, IpVersion};
+use super::props::{Connector, DeviceProps, Display, IpTable, IpVersion};
 use super::psp::gfx_if_defs::{
     GFX_FW_TYPE_CP_MES, GFX_FW_TYPE_CP_MES_KIQ, GFX_FW_TYPE_IMU_D, GFX_FW_TYPE_IMU_I,
     GFX_FW_TYPE_MES_KIQ_STACK, GFX_FW_TYPE_MES_STACK, GFX_FW_TYPE_RLC_DRAM_BOOT, GFX_FW_TYPE_RLC_G,
@@ -828,24 +830,70 @@ impl<P: Platform> Device<P> {
             .ok_or(ErrorKind::InvalidArgument.at("irq handler live", 0u8, 0u8))
     }
 
-    pub fn plugged(&self, index: usize) -> Result<bool, Error> {
+    fn connector(&self, index: usize) -> Result<Connector, Error> {
         let connectors = self.props.connectors.as_slice();
-        let connector = connectors.get(index).ok_or(
+        connectors.get(index).copied().ok_or(
             ErrorKind::InvalidArgument
                 .at("connector index", 0u8, index)
                 .want(connectors.len()),
-        )?;
-        dcn4::plugged(&self.platform, &self.props.ips, connector)
+        )
+    }
+
+    pub fn plugged(&self, index: usize) -> Result<bool, Error> {
+        let connector = self.connector(index)?;
+        dcn4::plugged(&self.platform, &self.props.ips, &connector)
     }
 
     pub fn aux(&mut self, index: usize) -> Result<impl Channel + '_, Error> {
-        let connectors = self.props.connectors.as_slice();
-        let connector = connectors.get(index).ok_or(
-            ErrorKind::InvalidArgument
-                .at("connector index", 0u8, index)
-                .want(connectors.len()),
-        )?;
-        Aux::open(&self.platform, &self.props.ips, connector)
+        let connector = self.connector(index)?;
+        Aux::open(&self.platform, &self.props.ips, &connector)
+    }
+
+    pub fn phy_stands(&self, index: usize) -> Result<bool, Error> {
+        let connector = self.connector(index)?;
+        link::stands(&self.platform, &self.props.ips, &connector)
+    }
+
+    pub fn train_link(&mut self, index: usize, caps: &Caps, link: Link) -> Result<Drive, Error> {
+        self.live()?;
+        let connector = self.connector(index)?;
+        let micro = require_micro(&mut self.micro)?;
+        let mut aux = Aux::open(&self.platform, &self.props.ips, &connector)?;
+        link::enable(&self.platform, &self.props.ips, micro, &connector, link)?;
+        caps::power_up(&mut aux)?;
+        link::train(
+            &self.platform,
+            &self.props.ips,
+            micro,
+            &connector,
+            &mut aux,
+            caps,
+            link,
+        )
+    }
+
+    pub fn link_holds(&mut self, index: usize, link: Link) -> Result<bool, Error> {
+        self.live()?;
+        let connector = self.connector(index)?;
+        if !link::stands(&self.platform, &self.props.ips, &connector)? {
+            return Ok(false);
+        }
+        let mut aux = Aux::open(&self.platform, &self.props.ips, &connector)?;
+        train::holds(&mut aux, link)
+    }
+
+    pub fn drop_link(&mut self, index: usize) -> Result<(), Error> {
+        self.live()?;
+        let connector = self.connector(index)?;
+        let sleep = if dcn4::plugged(&self.platform, &self.props.ips, &connector)? {
+            Aux::open(&self.platform, &self.props.ips, &connector)
+                .and_then(|mut aux| caps::power_down(&mut aux))
+        } else {
+            Ok(())
+        };
+        let micro = require_micro(&mut self.micro)?;
+        let off = link::disable(&self.platform, &self.props.ips, micro, &connector);
+        off.and(sleep)
     }
 
     pub fn scan(&self) -> Option<Scan> {

@@ -571,12 +571,19 @@
           "instances": "DP",
           "names": [
             "regDP0_DP_LINK_CNTL",
+            "regDP0_DP_CONFIG",
             "regDP0_DP_VID_STREAM_CNTL",
             "regDP0_DP_PIXEL_FORMAT",
             "regDP0_DP_STEER_FIFO",
+            "regDP0_DP_DPHY_INTERNAL_CTRL",
             "regDP0_DP_VID_TIMING",
             "regDP0_DP_VID_N",
             "regDP0_DP_VID_M",
+            "regDP0_DP_LINK_FRAMING_CNTL",
+            "regDP0_DP_DPHY_CNTL",
+            "regDP0_DP_DPHY_TRAINING_PATTERN_SEL",
+            "regDP0_DP_DPHY_PRBS_CNTL",
+            "regDP0_DP_DPHY_SCRAM_CNTL",
             "regDP0_DP_MSA_TIMING_PARAM1",
             "regDP0_DP_MSA_TIMING_PARAM2",
             "regDP0_DP_MSA_TIMING_PARAM3",
@@ -851,6 +858,7 @@
             "HPD0_DC_HPD_TOGGLE_FILT_CNTL__DC_HPD_CONNECT_INT_DELAY",
             "HPD0_DC_HPD_TOGGLE_FILT_CNTL__DC_HPD_DISCONNECT_INT_DELAY",
             "DP0_DP_LINK_CNTL__DP_LINK_TRAINING_COMPLETE",
+            "DP0_DP_CONFIG__DP_UDI_LANES",
             "DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_ENABLE",
             "DP0_DP_PIXEL_FORMAT__PIXEL_ENCODING_TYPE",
             "DP0_DP_PIXEL_FORMAT__UNCOMPRESSED_PIXEL_FORMAT",
@@ -862,6 +870,14 @@
             "DP0_DP_VID_TIMING__DP_VID_M_N_GEN_EN",
             "DP0_DP_VID_N__DP_VID_N",
             "DP0_DP_VID_M__DP_VID_M",
+            "DP0_DP_LINK_FRAMING_CNTL__DP_IDLE_BS_INTERVAL",
+            "DP0_DP_LINK_FRAMING_CNTL__DP_VBID_DISABLE",
+            "DP0_DP_LINK_FRAMING_CNTL__DP_VID_ENHANCED_FRAME_MODE",
+            "DP0_DP_DPHY_CNTL__DPHY_BYPASS",
+            "DP0_DP_DPHY_TRAINING_PATTERN_SEL__DPHY_TRAINING_PATTERN_SEL",
+            "DP0_DP_DPHY_PRBS_CNTL__DPHY_PRBS_EN",
+            "DP0_DP_DPHY_SCRAM_CNTL__DPHY_SCRAMBLER_ADVANCE",
+            "DP0_DP_DPHY_SCRAM_CNTL__DPHY_SCRAMBLER_BS_COUNT",
             "DP0_DP_MSA_TIMING_PARAM1__DP_MSA_HTOTAL",
             "DP0_DP_MSA_TIMING_PARAM1__DP_MSA_VTOTAL",
             "DP0_DP_MSA_TIMING_PARAM2__DP_MSA_HSTART",
@@ -1069,7 +1085,19 @@
             "DMUB_GPINT__GET_FW_VERSION",
             "DMUB_GPINT__STOP_FW",
             "DMUB_GPINT__STOP_FW_RESPONSE",
-            "DMUB_CMD__QUERY_FEATURE_CAPS"
+            "DMUB_CMD__QUERY_FEATURE_CAPS",
+            "DMUB_CMD__VBIOS",
+            "DMUB_CMD__VBIOS_DIG1_TRANSMITTER_CONTROL"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/include/atomfirmware.h",
+          "type": "u8",
+          "names": [
+            "ATOM_ENCODER_MODE_DP",
+            "ATOM_TRANSMITTER_ACTION_DISABLE",
+            "ATOM_TRANSMITTER_ACTION_ENABLE",
+            "ATOM_TRANSMITTER_ACTION_SETUP_VSEMPH"
           ]
         }
       ],
@@ -1084,6 +1112,7 @@
               "size": true,
               "bitfields": [
                 "type",
+                "sub_type",
                 "ret_status",
                 "payload_bytes"
               ],
@@ -1108,12 +1137,38 @@
               "c": "struct dmub_feature_caps",
               "prefix": "FEATURE_CAPS",
               "size": true
+            },
+            {
+              "c": "struct dmub_dig_transmitter_control_data_v1_7",
+              "prefix": "TX_CONTROL",
+              "size": true,
+              "fields": [
+                "phyid",
+                "action",
+                {
+                  "c": "mode_laneset.digmode",
+                  "rust": "DIGMODE"
+                },
+                {
+                  "c": "mode_laneset.dplaneset",
+                  "rust": "DPLANESET"
+                },
+                "lanenum",
+                {
+                  "c": "symclk_units.symclk_10khz",
+                  "rust": "SYMCLK_10KHZ"
+                },
+                "hpdsel",
+                "digfe_sel",
+                "connobj_id"
+              ]
             }
           ],
           "excerpt": [
             "struct dmub_cmd_header",
             "union dmub_gpint_data_register",
-            "struct dmub_feature_caps"
+            "struct dmub_feature_caps",
+            "struct dmub_dig_transmitter_control_data_v1_7"
           ]
         }
       ],

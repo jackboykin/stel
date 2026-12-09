@@ -43,6 +43,7 @@ pub(crate) mod dcn {
     #[rustfmt::skip]
     pub(crate) mod micro_defs;
     pub(crate) mod v4_1_0;
+    pub(crate) mod v4_1_0_link;
     pub(crate) mod v4_1_0_micro;
     #[rustfmt::skip]
     pub(crate) mod v4_1_0_regs;

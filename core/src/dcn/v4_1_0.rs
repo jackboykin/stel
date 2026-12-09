@@ -44,7 +44,7 @@ pub(super) struct Row {
 }
 
 impl Row {
-    fn index(self, i: u32) -> Option<u8> {
+    pub(super) fn index(self, i: u32) -> Option<u8> {
         u8::try_from(i).ok().filter(|&i| i < self.instances)
     }
 
@@ -53,15 +53,15 @@ impl Row {
     }
 }
 
-const DIG: Row = Row {
+pub(super) const DIG: Row = Row {
     instances: r::DIG_INSTANCES,
     dwords: r::DIG_INSTANCE_DWORDS,
 };
-const DP: Row = Row {
+pub(super) const DP: Row = Row {
     instances: r::DP_INSTANCES,
     dwords: r::DP_INSTANCE_DWORDS,
 };
-const HPD: Row = Row {
+pub(super) const HPD: Row = Row {
     instances: r::HPD_INSTANCES,
     dwords: r::HPD_INSTANCE_DWORDS,
 };
@@ -163,7 +163,7 @@ pub(crate) const CRC_WINDOWS: [[(Reg, Field, Field); 2]; 2] = [
 ];
 const CRC_EITHER_WINDOW: u32 = 0;
 
-const DIG_BE_MODE_DP: u32 = 0;
+pub(super) const DIG_MODE_DP: u32 = 0;
 const MPCC_BOT_NONE: u32 = 0xf;
 const SURFACE_FORMAT_8888: u32 = 8;
 const CROSSBAR_BLUE_FIRST: [u32; 2] = [2, 3];
@@ -693,10 +693,18 @@ struct Chain {
     pipe: u8,
 }
 
+pub(super) fn backend_on<P: Platform>(block: &Block<'_, P>, phy: u8) -> Result<bool, Error> {
+    let clk = block.read(DIG.nth(r::DIG0_DIG_BE_CLK_CNTL, phy))?;
+    let en = block.read(DIG.nth(r::DIG0_DIG_BE_EN_CNTL, phy))?;
+    Ok(field_get(clk, r::DIG0_DIG_BE_CLK_CNTL_DIG_BE_CLK_EN) != 0
+        && field_get(clk, r::DIG0_DIG_BE_CLK_CNTL_DIG_BE_MODE) == DIG_MODE_DP
+        && field_get(en, r::DIG0_DIG_BE_EN_CNTL_DIG_BE_ENABLE) != 0)
+}
+
 fn chain_behind(read: &impl Fn(Reg) -> Option<u32>, be: u8) -> Option<Chain> {
     let clk = read(DIG.nth(r::DIG0_DIG_BE_CLK_CNTL, be))?;
     need(field_get(clk, r::DIG0_DIG_BE_CLK_CNTL_DIG_BE_CLK_EN) != 0)?;
-    need(field_get(clk, r::DIG0_DIG_BE_CLK_CNTL_DIG_BE_MODE) == DIG_BE_MODE_DP)?;
+    need(field_get(clk, r::DIG0_DIG_BE_CLK_CNTL_DIG_BE_MODE) == DIG_MODE_DP)?;
     let en = read(DIG.nth(r::DIG0_DIG_BE_EN_CNTL, be))?;
     need(field_get(en, r::DIG0_DIG_BE_EN_CNTL_DIG_BE_ENABLE) != 0)?;
 
