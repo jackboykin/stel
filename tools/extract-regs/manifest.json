@@ -1065,6 +1065,7 @@
             "DMUB_RB_SIZE",
             "DMUB_FW_BOOT_STATUS_BIT_DAL_FIRMWARE",
             "DMUB_FW_BOOT_STATUS_BIT_MAILBOX_READY",
+            "DMUB_FW_BOOT_STATUS_BIT_HW_POWER_INIT_DONE",
             "DMUB_GPINT__GET_FW_VERSION",
             "DMUB_GPINT__STOP_FW",
             "DMUB_GPINT__STOP_FW_RESPONSE",
@@ -1115,6 +1116,9 @@
             "struct dmub_feature_caps"
           ]
         }
+      ],
+      "model_only": [
+        "DMUB_FW_BOOT_STATUS_BIT_HW_POWER_INIT_DONE"
       ]
     },
     {

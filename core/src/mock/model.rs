@@ -108,6 +108,7 @@ impl OracleState {
             };
             self.regs.insert(BASE_DMU[base as usize] + offset, value);
         }
+        self.micro_found();
     }
 
     /// The card reads vram: the gpu, or a firmware.
@@ -281,6 +282,7 @@ impl OracleState {
         }
         self.regs.insert(addr, val);
         self.ih_mmio_write(addr, val);
+        self.micro_write(addr, val);
 
         // The RLC acknowledges a safe-mode request by clearing CMD, which
         // amdgpu polls for (`gfx_v12_0_set_safe_mode`, gfx_v12_0.c:4043).
@@ -554,7 +556,8 @@ impl OracleState {
                     } else {
                         self.psp_loaded_fw.push(fw_type);
                         let len = self.read_u32_vram(cmd_off + 36);
-                        if !self.vcn_load(fw_type, fw_mc.saturating_sub(MOCK_MC_BASE), len) {
+                        let at = fw_mc.saturating_sub(MOCK_MC_BASE);
+                        if !self.vcn_load(fw_type, at, len) || !self.micro_load(fw_type, at, len) {
                             status = 0x0000_dead;
                         }
                         if fw_type == GFX_FW_TYPE_SMU {
@@ -603,6 +606,7 @@ impl OracleState {
         self.rlc_autoloaded = false;
         self.smu_dpm_mask = 0;
         self.vcn_reset();
+        self.micro_reset();
         // Wipe PCI command, BARs, and PCIe DEVCTL/LNKCTL/DEVCTL2 so omitting
         // config-space restore immediately breaks MMIO decode and invariants.
         self.pci_cfg[0x04..0x06].fill(0);
@@ -801,6 +805,7 @@ impl OracleState {
             }
         }
         self.vcn_run();
+        self.micro_run();
     }
 
     /// The scheduler maps its queues again, and each takes up where its

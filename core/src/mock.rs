@@ -39,6 +39,7 @@ mod choice;
 mod firmware;
 mod hpd;
 mod ih;
+mod micro;
 mod model;
 mod scan;
 pub mod sink;
@@ -48,6 +49,7 @@ mod torn;
 mod vcn;
 
 pub use choice::{Choice, What, Which, draw};
+pub use micro::{MICRO_CAPS, MICRO_VERSION};
 pub use tlb::{Reach, Target, Walker};
 
 /// What runs the shaders the model's command processor launches. It is told
@@ -204,6 +206,7 @@ struct OracleState {
     torn: torn::Torn,
     ih: ih::Ih,
     vcn: vcn::Vcn,
+    micro: micro::Micro,
     bad_ring_headers: Vec<(u64, u32)>,
     /// The first address the running queue touched and may not, and
     /// whether a fault stopped it.
@@ -374,6 +377,7 @@ impl Default for OracleState {
             torn: torn::Torn::default(),
             ih: ih::Ih::default(),
             vcn: vcn::Vcn::default(),
+            micro: micro::Micro::default(),
             fault_va: core::cell::Cell::new(None),
             fault_stops: core::cell::Cell::new(false),
             bad_ring_headers: Vec::new(),
@@ -1617,6 +1621,7 @@ impl Platform for MockPlatform {
             "smu_14_0_3.bin" => firmware::smc(),
             "sdma_7_0_1.bin" => firmware::sdma_v3(),
             "vcn_5_0_0.bin" => firmware::vcn(),
+            "dcn_4_0_1_dmcub.bin" => firmware::micro(),
             "gc_12_0_1_imu.bin" => firmware::imu(),
             "gc_12_0_1_rlc.bin" => firmware::rlc(),
             "gc_12_0_1_pfp.bin" => firmware::rs64(pfp_ver, 0x0000_2000),

@@ -68,22 +68,32 @@ const FLIP: Event = Event {
 };
 
 impl OracleState {
+    pub(super) fn dmu_at(reg: Reg) -> u32 {
+        let Some(at) = reg.at(BASE_DMU) else {
+            panic!("the mock lists no base for the register");
+        };
+        at.dword()
+    }
+
+    pub(super) fn dmu_reg(&self, reg: Reg) -> u32 {
+        self.reg(Self::dmu_at(reg))
+    }
+
     fn scanning(&self) -> bool {
         let running = dcn::OTG0_OTG_CONTROL_OTG_CURRENT_MASTER_EN_STATE;
         !self.gone && field_get(self.reg(CONTROL), running) != 0
     }
 
     fn frame_us(&self) -> u64 {
-        let dmu = |reg: Reg| self.reg(reg.at(BASE_DMU).map_or(0, |at| at.dword()));
-        let total = |reg, field| u64::from(field_get(dmu(reg), field)) + 1;
+        let total = |reg, field| u64::from(field_get(self.dmu_reg(reg), field)) + 1;
         let pixels = total(dcn::OTG0_OTG_H_TOTAL, dcn::OTG0_OTG_H_TOTAL_OTG_H_TOTAL)
             * total(dcn::OTG0_OTG_V_TOTAL, dcn::OTG0_OTG_V_TOTAL_OTG_V_TOTAL);
         let whole = field_get(
-            dmu(dcn::OTG_PIXEL_RATE_DIV),
+            self.dmu_reg(dcn::OTG_PIXEL_RATE_DIV),
             dcn::OTG_PIXEL_RATE_DIV_DPDTO0_INT,
         );
-        let hz = u64::from(whole) * u64::from(dmu(dcn::DP_DTO0_MODULO))
-            + u64::from(dmu(dcn::DP_DTO0_PHASE));
+        let hz = u64::from(whole) * u64::from(self.dmu_reg(dcn::DP_DTO0_MODULO))
+            + u64::from(self.dmu_reg(dcn::DP_DTO0_PHASE));
         (pixels * 1_000_000 + hz / 2)
             .checked_div(hz)
             .unwrap_or(u64::MAX)

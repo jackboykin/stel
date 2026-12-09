@@ -2,10 +2,14 @@ use std::vec;
 use std::vec::Vec;
 
 use super::super::fw_defs::{
-    PSP_FW_TYPE_PSP_DBG_DRV, PSP_FW_TYPE_PSP_INTF_DRV, PSP_FW_TYPE_PSP_IPKEYMGR_DRV,
-    PSP_FW_TYPE_PSP_KDB, PSP_FW_TYPE_PSP_RAS_DRV, PSP_FW_TYPE_PSP_RL, PSP_FW_TYPE_PSP_SOC_DRV,
-    PSP_FW_TYPE_PSP_SOS, PSP_FW_TYPE_PSP_SPL, PSP_FW_TYPE_PSP_SYS_DRV, PSP_FW_TYPE_PSP_TOC,
+    DMUB_FW_META_FW_REGION_SIZE, DMUB_FW_META_FW_VERSION, DMUB_FW_META_MAGIC,
+    DMUB_FW_META_MAGIC_VALUE, DMUB_FW_META_SHARED_STATE_SIZE, DMUB_FW_META_SIZE,
+    DMUB_FW_META_TRACE_BUFFER_SIZE, PSP_FOOTER_BYTES_256, PSP_FW_TYPE_PSP_DBG_DRV,
+    PSP_FW_TYPE_PSP_INTF_DRV, PSP_FW_TYPE_PSP_IPKEYMGR_DRV, PSP_FW_TYPE_PSP_KDB,
+    PSP_FW_TYPE_PSP_RAS_DRV, PSP_FW_TYPE_PSP_RL, PSP_FW_TYPE_PSP_SOC_DRV, PSP_FW_TYPE_PSP_SOS,
+    PSP_FW_TYPE_PSP_SPL, PSP_FW_TYPE_PSP_SYS_DRV, PSP_FW_TYPE_PSP_TOC, PSP_HEADER_BYTES_256,
 };
+use super::micro::MICRO_VERSION;
 
 fn write_common_hdr(
     buf: &mut [u8],
@@ -80,6 +84,38 @@ pub(super) const VCN_BYTE: u8 = 0x77;
 pub(super) fn vcn() -> Vec<u8> {
     let mut buf = vec![VCN_BYTE; 256 + VCN_BYTES as usize];
     write_common_hdr(&mut buf, 256, 1, 0, 1, 256, VCN_BYTES);
+    buf
+}
+
+pub(super) const MICRO_CODE_AT: usize = 256;
+pub(super) const MICRO_STATE_BYTES: u32 = 0x1a240;
+pub(super) const MICRO_TRACE_BYTES: u32 = 0x10010;
+pub(super) const MICRO_SHARED_BYTES: u32 = 1280;
+
+pub(super) fn micro() -> Vec<u8> {
+    let code = PSP_HEADER_BYTES_256 + 512 + DMUB_FW_META_SIZE + 4 + PSP_FOOTER_BYTES_256;
+    let mut buf = vec![0x99; MICRO_CODE_AT + code];
+    write_common_hdr(
+        &mut buf,
+        40,
+        1,
+        0,
+        MICRO_VERSION,
+        MICRO_CODE_AT as u32,
+        code as u32,
+    );
+    buf[32..36].copy_from_slice(&(code as u32).to_le_bytes());
+    buf[36..40].copy_from_slice(&0u32.to_le_bytes());
+    let says = buf.len() - PSP_FOOTER_BYTES_256 - 4 - DMUB_FW_META_SIZE;
+    for (at, word) in [
+        (DMUB_FW_META_MAGIC_VALUE, DMUB_FW_META_MAGIC),
+        (DMUB_FW_META_FW_REGION_SIZE, MICRO_STATE_BYTES),
+        (DMUB_FW_META_TRACE_BUFFER_SIZE, MICRO_TRACE_BYTES),
+        (DMUB_FW_META_FW_VERSION, MICRO_VERSION),
+        (DMUB_FW_META_SHARED_STATE_SIZE, MICRO_SHARED_BYTES),
+    ] {
+        buf[says + at..says + at + 4].copy_from_slice(&word.to_le_bytes());
+    }
     buf
 }
 

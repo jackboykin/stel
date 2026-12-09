@@ -1,16 +1,20 @@
 use std::vec;
 use std::vec::Vec;
 
+use super::dcn::micro_defs::{
+    DMUB_CMD__QUERY_FEATURE_CAPS, DMUB_GPINT__STOP_FW, DMUB_RB_CMD_SIZE, DMUB_RB_SIZE,
+};
 use super::dcn::v4_1_0::{Plug, Scan, Seen};
 use super::dcn::v4_1_0_regs as dcn;
 use super::dcn::v4_1_0_regs::{DCN_1_0__SRCID__DC_HPD1_INT, DCN_1_0__SRCID__HUBP0_FLIP_INTERRUPT};
 use super::device::{Device, Work};
 use super::discovery::parse_discovery_binary;
-use super::discovery_defs::{GC_HWID, MMHUB_HWID, MP0_HWID, MP1_HWID, NBIF_HWID};
+use super::discovery_defs::{DMU_HWID, GC_HWID, MMHUB_HWID, MP0_HWID, MP1_HWID, NBIF_HWID};
 use super::dp::edid::{self, BLOCK};
 use super::edid::Mode;
 use super::error::{Error, ErrorKind};
-use super::fw_defs::KICKER_DEVICES;
+use super::fw::MicroImage;
+use super::fw_defs::{DMCUB_HDR_V1_0_BSS_DATA_BYTES, KICKER_DEVICES, PSP_FOOTER_BYTES_256};
 use super::gmc::v12_0::GmcConfig;
 use super::iface::{Blocks, Engine, IndirectBuffer, Interface, Local, Memory};
 use super::ih::v7_0::{IrqEvent, IrqHandler, PlatformIrqIo};
@@ -23,15 +27,15 @@ use super::mes::v12_api_defs::{
 };
 use super::mock::sink::Sink;
 use super::mock::{
-    MOCK_FB_OFFSET, MOCK_METRICS_COUNTER, MOCK_VRAM_BYTES, MockPlatform, NAVI48_DISCOVERY, What,
-    Which, vram_at,
+    MICRO_CAPS, MICRO_VERSION, MOCK_FB_OFFSET, MOCK_METRICS_COUNTER, MOCK_VRAM_BYTES, MockPlatform,
+    NAVI48_DISCOVERY, What, Which, vram_at,
 };
 use super::platform::{Bar, Platform};
 use super::pm4::{GFX_RING_BYTES, HANG_MS, Pm4Builder, Ring};
 use super::props::{Axis, ConnectorKind, DeviceProps, IpVersion, Timing};
 use super::psp::gfx_if_defs::{
-    GFX_FW_TYPE_CP_MES, GFX_FW_TYPE_CP_MES_KIQ, GFX_FW_TYPE_IMU_D, GFX_FW_TYPE_IMU_I,
-    GFX_FW_TYPE_MES_KIQ_STACK, GFX_FW_TYPE_MES_STACK, GFX_FW_TYPE_REG_LIST,
+    GFX_FW_TYPE_CP_MES, GFX_FW_TYPE_CP_MES_KIQ, GFX_FW_TYPE_DMUB, GFX_FW_TYPE_IMU_D,
+    GFX_FW_TYPE_IMU_I, GFX_FW_TYPE_MES_KIQ_STACK, GFX_FW_TYPE_MES_STACK, GFX_FW_TYPE_REG_LIST,
     GFX_FW_TYPE_RLC_DRAM_BOOT, GFX_FW_TYPE_RLC_G, GFX_FW_TYPE_RLC_IRAM,
     GFX_FW_TYPE_RLC_RESTORE_LIST_GPM_MEM, GFX_FW_TYPE_RLC_RESTORE_LIST_SRM_MEM,
     GFX_FW_TYPE_RS64_ME, GFX_FW_TYPE_RS64_ME_P0_STACK, GFX_FW_TYPE_RS64_MEC,
@@ -1129,6 +1133,126 @@ fn a_wait_for_a_number_not_submitted_is_refused() {
     );
     card.destroy_queue(queue).unwrap();
     card.close().unwrap();
+}
+
+#[test]
+fn the_microcontroller_starts_in_place_of_the_roms_and_answers() {
+    let mock = MockPlatform::new(false, true);
+    let mut dev = Device::bring_up(mock.clone()).unwrap();
+    assert!(!mock.psp_loaded_fw_types().contains(&GFX_FW_TYPE_DMUB));
+    let kind = |r: Result<_, Error>| r.map_err(|e| e.kind);
+    assert_eq!(kind(dev.probe_micro()), Err(ErrorKind::InvalidArgument));
+
+    let free = dev.free_vram_bytes();
+    dev.start_micro().unwrap();
+    assert_eq!(dev.free_vram_bytes(), free - BLOCK_SIZE);
+    let probe = dev.probe_micro().unwrap();
+    assert_eq!((probe.version, probe.caps), (MICRO_VERSION, MICRO_CAPS));
+    assert_eq!(probe.boot_status, 0x83);
+
+    dev.stop_micro().unwrap();
+    assert_eq!(dev.free_vram_bytes(), free);
+    assert_eq!(kind(dev.probe_micro()), Err(ErrorKind::InvalidArgument));
+    dev.start_micro().unwrap();
+    assert_eq!(dev.probe_micro().unwrap(), probe);
+    assert_eq!(mock.waits().1, 0, "no wait ran out");
+    mock.assert_never_violated();
+    dev.shutdown().unwrap();
+}
+
+#[test]
+fn the_microcontrollers_inbox_wraps_to_its_start() {
+    let mut dev = Device::bring_up(MockPlatform::new(false, false)).unwrap();
+    dev.start_micro().unwrap();
+    for _ in 0..DMUB_RB_SIZE / DMUB_RB_CMD_SIZE + 2 {
+        assert_eq!(dev.probe_micro().unwrap().caps, MICRO_CAPS);
+    }
+    assert_eq!(dev.platform().take_refused(), None);
+}
+
+#[test]
+fn a_microcontroller_that_never_comes_up_is_given_up_on() {
+    let mock = MockPlatform::new(false, true);
+    let mut dev = Device::bring_up(mock.clone()).unwrap();
+    let free = dev.free_vram_bytes();
+    let released = (dev.props().ips)
+        .reg_offset(DMU_HWID, dcn::DMCUB_CNTL2)
+        .unwrap();
+    mock.otherwise(
+        Which::Next(What::Write("mmio_write32", released.dword().into(), 0)),
+        1,
+    );
+    let start = dev.start_micro();
+    assert_eq!(start.map_err(|e| e.kind), Err(ErrorKind::DisplayTimeout));
+    assert_eq!(dev.free_vram_bytes(), free);
+    dev.start_micro().unwrap();
+    dev.probe_micro().unwrap();
+}
+
+#[test]
+fn a_firmware_that_will_not_halt_is_reset_as_it_runs() {
+    let mock = MockPlatform::new(false, true);
+    let mut dev = Device::bring_up(mock.clone()).unwrap();
+    mock.otherwise(
+        Which::Next(What::Firmware(
+            "microcontroller side channel",
+            DMUB_GPINT__STOP_FW,
+        )),
+        2,
+    );
+    dev.start_micro().unwrap();
+    assert_eq!(mock.waits().1, 1, "the halt was waited out");
+    assert_eq!(dev.probe_micro().unwrap().version, MICRO_VERSION);
+}
+
+#[test]
+fn a_command_the_microcontroller_does_not_answer_is_not_taken_for_answered() {
+    let ask = What::Firmware("microcontroller", DMUB_CMD__QUERY_FEATURE_CAPS);
+    let kind = |r: Result<_, Error>| r.map_err(|e| e.kind);
+    let mock = MockPlatform::new(false, false);
+    let mut dev = Device::bring_up(mock.clone()).unwrap();
+    dev.start_micro().unwrap();
+
+    mock.otherwise(Which::Next(ask), 1);
+    assert_eq!(kind(dev.probe_micro()), Err(ErrorKind::Unsupported));
+    dev.probe_micro().unwrap();
+
+    mock.otherwise(Which::Next(ask), 2);
+    let unread = dev.probe_micro().unwrap_err();
+    assert_eq!(unread.kind, ErrorKind::DisplayTimeout);
+    let behind = dev.probe_micro().unwrap_err();
+    assert_eq!((behind.kind, behind.what), (unread.kind, unread.what));
+    assert_eq!(behind.want, unread.want, "nothing more was written");
+
+    dev.stop_micro().unwrap();
+    dev.start_micro().unwrap();
+    dev.probe_micro().unwrap();
+}
+
+#[test]
+fn the_microcontrollers_image_says_what_memory_it_wants() {
+    let mut blob = vec![0; 4096];
+    let len = MockPlatform::new(false, false)
+        .load_firmware("dcn_4_0_1_dmcub.bin", &mut blob)
+        .unwrap();
+    blob.truncate(len);
+    let image = MicroImage::parse(&blob).unwrap();
+    assert_eq!(image.version, MICRO_VERSION);
+    assert_eq!(
+        (image.state_bytes, image.trace_bytes, image.shared_bytes),
+        (0x1a240, 0x10010, 1280)
+    );
+    assert_eq!(image.code.len(), len - 256);
+
+    let kind = |blob: &[u8]| MicroImage::parse(blob).map(|_| ()).map_err(|e| e.kind);
+    let mut with_data = blob.clone();
+    with_data[DMCUB_HDR_V1_0_BSS_DATA_BYTES] = 1;
+    assert_eq!(kind(&with_data), Err(ErrorKind::FirmwareMalformed));
+    let mut silent = blob.clone();
+    silent[len - PSP_FOOTER_BYTES_256 - 16..][..12].fill(0);
+    assert_eq!(kind(&silent), Ok(()), "the sizes are not the magic");
+    silent[..len - PSP_FOOTER_BYTES_256].fill(0x99);
+    assert_eq!(kind(&silent), Err(ErrorKind::FirmwareMalformed));
 }
 
 #[test]
