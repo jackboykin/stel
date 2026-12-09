@@ -22,6 +22,7 @@ use core::num::{NonZeroU32, NonZeroU64};
 
 use super::super::discovery_defs::DMU_HWID;
 use super::super::dp::aux::{Channel, Fault, MAX_DATA, Reply, Request};
+use super::super::dp::wire::Picture;
 use super::super::edid::Mode;
 use super::super::error::{Error, ErrorKind};
 use super::super::ih::v7_0::{IrqEvent, IrqIo};
@@ -73,6 +74,10 @@ const ODM: Row = Row {
     instances: r::ODM_INSTANCES,
     dwords: r::ODM_INSTANCE_DWORDS,
 };
+const DPG: Row = Row {
+    instances: r::DPG_INSTANCES,
+    dwords: r::DPG_INSTANCE_DWORDS,
+};
 const PIXEL_RATE: Row = Row {
     instances: r::OTG_PIXEL_RATE_INSTANCES,
     dwords: r::OTG_PIXEL_RATE_INSTANCE_DWORDS,
@@ -109,6 +114,7 @@ const HUBP: Row = Row {
 const _: () = assert!(
     DP.instances == DIG.instances
         && ODM.instances == OTG.instances
+        && DPG.instances == MPC_OUT.instances
         && VTG.instances == OTG.instances
         && DET.instances == HUBP.instances
         && PIXEL_RATE.instances >= OTG.instances
@@ -120,6 +126,13 @@ const DP_DTO_INT: [Field; OTG.instances as usize] = [
     r::OTG_PIXEL_RATE_DIV_DPDTO1_INT,
     r::OTG_PIXEL_RATE_DIV_DPDTO2_INT,
     r::OTG_PIXEL_RATE_DIV_DPDTO3_INT,
+];
+
+const SYMCLK: [Reg; DIG.instances as usize] = [
+    r::SYMCLKA_CLOCK_ENABLE,
+    r::SYMCLKB_CLOCK_ENABLE,
+    r::SYMCLKC_CLOCK_ENABLE,
+    r::SYMCLKD_CLOCK_ENABLE,
 ];
 
 const VSTARTUP_SRC: [u8; OTG.instances as usize] = [
@@ -665,68 +678,40 @@ fn need(holds: bool) -> Option<()> {
     holds.then_some(())
 }
 
-/// The display the firmware lit, read from the sink back to the surface,
-/// and its scan. More than one may be lit: this is the first link
-/// encoder's, and any other scans on unseen.
-///
 /// `mc_fb_base` is the GPU framebuffer aperture base (`MMMC_VM_FB_LOCATION_BASE << 24`),
 /// used to translate the surface's address into a VRAM byte offset.
 pub(crate) fn lit_display<P: Platform>(
     p: &P,
     ips: &IpTable,
+    route: Route,
     mc_fb_base: u64,
     vram_size: u64,
 ) -> Option<(Display, Scan)> {
+    need(display_live(p, ips, route))?;
     let at = |reg| ips.reg_offset(DMU_HWID, reg).ok();
     let read = |reg| Some(rreg32(p, at(reg)?));
-    (0..DIG.instances).find_map(|be| display_behind(&at, &read, be, mc_fb_base, vram_size))
+    display_on(&at, &read, route, mc_fb_base, vram_size)
 }
 
-/// The blocks a lit display runs through, by instance: its stream encoder,
-/// the timing generator that clocks it, the output pipe that generator
-/// reads, and the pipe that fetches the surface.
+/// Held across calls: phy disable clears `DIG_FE_SOURCE_SELECT`, and
+/// `DIG_SOURCE_SELECT == 0` reads the same for OTG 0 and unassigned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Chain {
+pub(crate) struct Route {
+    pub(crate) be: u8,
     fe: u8,
     otg: u8,
     opp: u8,
     pipe: u8,
 }
 
-pub(super) fn backend_on<P: Platform>(block: &Block<'_, P>, phy: u8) -> Result<bool, Error> {
-    let clk = block.read(DIG.nth(r::DIG0_DIG_BE_CLK_CNTL, phy))?;
-    let en = block.read(DIG.nth(r::DIG0_DIG_BE_EN_CNTL, phy))?;
-    Ok(field_get(clk, r::DIG0_DIG_BE_CLK_CNTL_DIG_BE_CLK_EN) != 0
-        && field_get(clk, r::DIG0_DIG_BE_CLK_CNTL_DIG_BE_MODE) == DIG_MODE_DP
-        && field_get(en, r::DIG0_DIG_BE_EN_CNTL_DIG_BE_ENABLE) != 0)
-}
-
-fn chain_behind(read: &impl Fn(Reg) -> Option<u32>, be: u8) -> Option<Chain> {
-    let clk = read(DIG.nth(r::DIG0_DIG_BE_CLK_CNTL, be))?;
-    need(field_get(clk, r::DIG0_DIG_BE_CLK_CNTL_DIG_BE_CLK_EN) != 0)?;
-    need(field_get(clk, r::DIG0_DIG_BE_CLK_CNTL_DIG_BE_MODE) == DIG_MODE_DP)?;
-    let en = read(DIG.nth(r::DIG0_DIG_BE_EN_CNTL, be))?;
-    need(field_get(en, r::DIG0_DIG_BE_EN_CNTL_DIG_BE_ENABLE) != 0)?;
-
+fn route_behind(read: &impl Fn(Reg) -> Option<u32>, be: u8) -> Option<Route> {
     let cntl = read(DIG.nth(r::DIG0_DIG_BE_CNTL, be))?;
-    let hpd = HPD.index(field_get(cntl, r::DIG0_DIG_BE_CNTL_DIG_HPD_SELECT))?;
-    let sense = read(HPD.nth(r::HPD0_DC_HPD_INT_STATUS, hpd))?;
-    need(field_get(sense, r::HPD0_DC_HPD_INT_STATUS_DC_HPD_SENSE) != 0)?;
-
     let source = field_get(cntl, r::DIG0_DIG_BE_CNTL_DIG_FE_SOURCE_SELECT);
     need(source.is_power_of_two())?;
     let fe = DIG.index(source.trailing_zeros())?;
-    let fe_en = read(DIG.nth(r::DIG0_DIG_FE_EN_CNTL, fe))?;
-    need(field_get(fe_en, r::DIG0_DIG_FE_EN_CNTL_DIG_FE_ENABLE) != 0)?;
-    let link = read(DP.nth(r::DP0_DP_LINK_CNTL, fe))?;
-    need(field_get(link, r::DP0_DP_LINK_CNTL_DP_LINK_TRAINING_COMPLETE) != 0)?;
-    let stream = read(DP.nth(r::DP0_DP_VID_STREAM_CNTL, fe))?;
-    need(field_get(stream, r::DP0_DP_VID_STREAM_CNTL_DP_VID_STREAM_ENABLE) != 0)?;
 
     let fe_cntl = read(DIG.nth(r::DIG0_DIG_FE_CNTL, fe))?;
     let otg = OTG.index(field_get(fe_cntl, r::DIG0_DIG_FE_CNTL_DIG_SOURCE_SELECT))?;
-    let control = read(OTG.nth(r::OTG0_OTG_CONTROL, otg))?;
-    need(field_get(control, r::OTG0_OTG_CONTROL_OTG_MASTER_EN) != 0)?;
     let interlace = read(OTG.nth(r::OTG0_OTG_INTERLACE_CONTROL, otg))?;
     need(
         field_get(
@@ -754,19 +739,57 @@ fn chain_behind(read: &impl Fn(Reg) -> Option<u32>, be: u8) -> Option<Chain> {
     need(field_get(bot, r::MPCC0_MPCC_BOT_SEL_MPCC_BOT_SEL) == MPCC_BOT_NONE)?;
     let top = read(MPCC.nth(r::MPCC0_MPCC_TOP_SEL, mpcc))?;
     let pipe = HUBP.index(field_get(top, r::MPCC0_MPCC_TOP_SEL_MPCC_TOP_SEL))?;
-    Some(Chain { fe, otg, opp, pipe })
+    Some(Route {
+        be,
+        fe,
+        otg,
+        opp,
+        pipe,
+    })
+}
+
+pub(super) fn backend_on<P: Platform>(block: &Block<'_, P>, phy: u8) -> Result<bool, Error> {
+    let clk = block.read(DIG.nth(r::DIG0_DIG_BE_CLK_CNTL, phy))?;
+    let en = block.read(DIG.nth(r::DIG0_DIG_BE_EN_CNTL, phy))?;
+    Ok(field_get(clk, r::DIG0_DIG_BE_CLK_CNTL_DIG_BE_CLK_EN) != 0
+        && field_get(clk, r::DIG0_DIG_BE_CLK_CNTL_DIG_BE_MODE) == DIG_MODE_DP
+        && field_get(en, r::DIG0_DIG_BE_EN_CNTL_DIG_BE_ENABLE) != 0)
+}
+
+fn display_live<P: Platform>(p: &P, ips: &IpTable, route: Route) -> bool {
+    let otg = Block { p, ips }
+        .read(OTG.nth(r::OTG0_OTG_CONTROL, route.otg))
+        .is_ok_and(|w| field_get(w, r::OTG0_OTG_CONTROL_OTG_MASTER_EN) != 0);
+    otg && stream_on(p, ips, route) == Ok(true) && picture(p, ips, route) == Ok(Picture::Live)
+}
+
+pub(crate) fn lit_route<P: Platform>(p: &P, ips: &IpTable) -> Option<Route> {
+    let block = Block { p, ips };
+    let read = |reg| block.read(reg).ok();
+    (0..DIG.instances).find_map(|be| {
+        need(backend_on(&block, be) == Ok(true))?;
+
+        let cntl = read(DIG.nth(r::DIG0_DIG_BE_CNTL, be))?;
+        let hpd = HPD.index(field_get(cntl, r::DIG0_DIG_BE_CNTL_DIG_HPD_SELECT))?;
+        let sense = read(HPD.nth(r::HPD0_DC_HPD_INT_STATUS, hpd))?;
+        need(field_get(sense, r::HPD0_DC_HPD_INT_STATUS_DC_HPD_SENSE) != 0)?;
+
+        let link = read(DP.nth(r::DP0_DP_LINK_CNTL, be))?;
+        need(field_get(link, r::DP0_DP_LINK_CNTL_DP_LINK_TRAINING_COMPLETE) != 0)?;
+
+        let route = route_behind(&read, be)?;
+        need(display_live(p, ips, route))?;
+        Some(route)
+    })
 }
 
 /// Set the lit pipe up for a memory clock that switches, which the
 /// firmware's never does: a switch may begin only where the pipe rides it
 /// out.
-pub(crate) fn adopt<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
+pub(crate) fn adopt<P: Platform>(p: &P, ips: &IpTable, route: Route) -> Result<(), Error> {
     let block = Block { p, ips };
     let read = |reg| block.read(reg).ok();
-    let Some(Chain { otg, pipe, .. }) = (0..DIG.instances).find_map(|be| chain_behind(&read, be))
-    else {
-        return Ok(());
-    };
+    let Route { otg, pipe, .. } = route;
     widen_buffer(p, ips, pipe)?;
     pass_through(&block, pipe)?;
     let lit = timing(&read, otg).map(|(t, _)| t);
@@ -895,35 +918,95 @@ fn widen_buffer<P: Platform>(p: &P, ips: &IpTable, pipe: u8) -> Result<(), Error
     Ok(())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Stream {
-    pub(crate) phy: u8,
-    pub(crate) bits: u32,
-}
-
 const PIXEL_BITS: [u32; 5] = [18, 24, 30, 36, 48];
 
-pub(crate) fn lit_stream<P: Platform>(p: &P, ips: &IpTable) -> Option<Stream> {
-    let read = |reg| Some(rreg32(p, ips.reg_offset(DMU_HWID, reg).ok()?));
-    (0..DIG.instances).find_map(|be| {
-        let Chain { fe, .. } = chain_behind(&read, be)?;
-        let format = read(DP.nth(r::DP0_DP_PIXEL_FORMAT, fe))?;
-        need(field_get(format, r::DP0_DP_PIXEL_FORMAT_PIXEL_ENCODING_TYPE) == 0)?;
-        need(field_get(format, r::DP0_DP_PIXEL_FORMAT_UNCOMPRESSED_PIXEL_FORMAT) == 0)?;
-        let depth = field_get(format, r::DP0_DP_PIXEL_FORMAT_UNCOMPRESSED_COMPONENT_DEPTH);
-        let bits = *PIXEL_BITS.get(depth as usize)?;
-        Some(Stream { phy: be, bits })
-    })
+pub(crate) fn pixel_bits<P: Platform>(p: &P, ips: &IpTable, route: Route) -> Option<u32> {
+    let format = rreg32(
+        p,
+        ips.reg_offset(DMU_HWID, DP.nth(r::DP0_DP_PIXEL_FORMAT, route.fe))
+            .ok()?,
+    );
+    need(field_get(format, r::DP0_DP_PIXEL_FORMAT_PIXEL_ENCODING_TYPE) == 0)?;
+    need(field_get(format, r::DP0_DP_PIXEL_FORMAT_UNCOMPRESSED_PIXEL_FORMAT) == 0)?;
+    let depth = field_get(format, r::DP0_DP_PIXEL_FORMAT_UNCOMPRESSED_COMPONENT_DEPTH);
+    PIXEL_BITS.get(depth as usize).copied()
 }
 
-fn display_behind(
+pub(crate) fn route_surface<P: Platform>(
+    p: &P,
+    ips: &IpTable,
+    route: Route,
+    mc_fb_base: u64,
+    vram_size: u64,
+) -> Option<Surface> {
+    let read = |reg| Some(rreg32(p, ips.reg_offset(DMU_HWID, reg).ok()?));
+    pipe_surface(&read, route.pipe, mc_fb_base, vram_size)
+}
+
+pub(crate) fn timing_mode<P: Platform>(
+    p: &P,
+    ips: &IpTable,
+    route: Route,
+) -> Result<Option<Mode>, Error> {
+    let block = Block { p, ips };
+    let otg = block.read(OTG.nth(r::OTG0_OTG_CONTROL, route.otg))?;
+    if field_get(otg, r::OTG0_OTG_CONTROL_OTG_MASTER_EN) == 0 {
+        return Ok(None);
+    }
+    let read = |reg| block.read(reg).ok();
+    Ok(
+        timing(&read, route.otg).map(|(timing, [hsync_low, vsync_low])| Mode {
+            timing,
+            hsync_low,
+            vsync_low,
+        }),
+    )
+}
+
+pub(crate) fn picture<P: Platform>(p: &P, ips: &IpTable, route: Route) -> Result<Picture, Error> {
+    let block = Block { p, ips };
+    let dpg_en = field_get(
+        block.read(DPG.nth(r::DPG0_DPG_CONTROL, route.opp))?,
+        r::DPG0_DPG_CONTROL_DPG_EN,
+    ) != 0;
+    let dpg_pending = field_get(
+        block.read(DPG.nth(r::DPG0_DPG_STATUS, route.opp))?,
+        r::DPG0_DPG_STATUS_DPG_DOUBLE_BUFFER_PENDING,
+    ) != 0;
+    let hubp_blank = field_get(
+        block.read(on_pipe(r::HUBP0_DCHUBP_CNTL, route.pipe))?,
+        r::HUBP0_DCHUBP_CNTL_HUBP_BLANK_EN,
+    ) != 0;
+    if !dpg_en && !hubp_blank {
+        Ok(Picture::Live)
+    } else if dpg_en && !dpg_pending && hubp_blank {
+        Ok(Picture::Blanked)
+    } else {
+        Ok(Picture::Partial)
+    }
+}
+
+pub(crate) fn stream_on<P: Platform>(p: &P, ips: &IpTable, route: Route) -> Result<bool, Error> {
+    let block = Block { p, ips };
+    let fe_en = field_get(
+        block.read(DIG.nth(r::DIG0_DIG_FE_EN_CNTL, route.fe))?,
+        r::DIG0_DIG_FE_EN_CNTL_DIG_FE_ENABLE,
+    ) != 0;
+    let stream = field_get(
+        block.read(DP.nth(r::DP0_DP_VID_STREAM_CNTL, route.fe))?,
+        r::DP0_DP_VID_STREAM_CNTL_DP_VID_STREAM_ENABLE,
+    ) != 0;
+    Ok(fe_en && stream)
+}
+
+fn display_on(
     at: &impl Fn(Reg) -> Option<RegAt>,
     read: &impl Fn(Reg) -> Option<u32>,
-    be: u8,
+    route: Route,
     mc_fb_base: u64,
     vram_size: u64,
 ) -> Option<(Display, Scan)> {
-    let Chain { otg, pipe, .. } = chain_behind(read, be)?;
+    let Route { otg, pipe, .. } = route;
     let (timing, [hsync_low, vsync_low]) = timing(read, otg)?;
     let h_timing = read(OTG.nth(r::OTG0_OTG_H_TIMING_CNTL, otg))?;
     let step_pixels = step_pixels(field_get(
@@ -932,7 +1015,7 @@ fn display_behind(
     ))?;
 
     let display = Display {
-        surface: surface_on(read, pipe, mc_fb_base, vram_size)?,
+        surface: pipe_surface(read, pipe, mc_fb_base, vram_size)?,
         timing,
         pipe,
         lit: true,
@@ -1251,14 +1334,12 @@ fn pixel_clock(read: &impl Fn(Reg) -> Option<u32>, otg: u8) -> Option<u32> {
     u32::try_from(hz).ok().filter(|&hz| hz != 0)
 }
 
-fn surface_on(
+fn pipe_surface(
     read: &impl Fn(Reg) -> Option<u32>,
     pipe: u8,
     mc_fb_base: u64,
     vram_size: u64,
 ) -> Option<Surface> {
-    let cntl = read(on_pipe(r::HUBP0_DCHUBP_CNTL, pipe))?;
-    need(field_get(cntl, r::HUBP0_DCHUBP_CNTL_HUBP_BLANK_EN) == 0)?;
     let config = read(on_pipe(r::HUBP0_DCSURF_SURFACE_CONFIG, pipe))?;
     let format = field_get(config, r::HUBP0_DCSURF_SURFACE_CONFIG_SURFACE_PIXEL_FORMAT);
     let turned = field_get(config, r::HUBP0_DCSURF_SURFACE_CONFIG_ROTATION_ANGLE);
@@ -1383,24 +1464,45 @@ const STREAM_OFF_AT_BLANK: u32 = 2;
 const OTG_OFF_AT_BLANK: u32 = 2;
 const DIG_FIFO_HALF: u32 = 7;
 const STREAM_N: u32 = 0x8000;
+const BLANK_POLLS: u32 = 10_200;
+const STREAM_IDLE_MS: u32 = 60;
 
-/// Have the lit display send `mode` over the link it has. All that is
-/// written is worked out first, so a mode refused leaves the display as it
-/// was. That the link carries the mode, and that the display clocks run
-/// fast enough for it, are the caller's to have made sure of.
-pub(crate) fn retime<P: Platform>(p: &P, ips: &IpTable, mode: &Mode) -> Result<(), Error> {
+// `TEST_PATTERN_MODE_HORIZONTALBARS` with zero colors outputs solid black.
+pub(crate) const DPG_SOLID_BLACK: u32 = 4;
+
+pub(crate) fn validate_timing<P: Platform>(
+    p: &P,
+    ips: &IpTable,
+    route: Route,
+    mode: &Mode,
+) -> Result<(), Error> {
+    TimingPlan::of(&Block { p, ips }, route, mode).map(|_| ())
+}
+
+pub(crate) fn start_timing<P: Platform>(
+    p: &P,
+    ips: &IpTable,
+    route: Route,
+    mode: &Mode,
+) -> Result<(), Error> {
     let block = Block { p, ips };
-    let plan = Plan::of(&block, mode)?;
-    let Chain { fe, otg, pipe, .. } = plan.chain;
+    let plan = TimingPlan::of(&block, route, mode)?;
+    let Route { otg, opp, pipe, .. } = plan.route;
     let hubp = on_pipe(r::HUBP0_DCHUBP_CNTL, pipe);
     let control = OTG.nth(r::OTG0_OTG_CONTROL, otg);
     let vtg = VTG.nth(r::VTG0_CONTROL, otg);
-    block.stop(plan.chain)?;
 
     for &(reg, word) in plan.timing.as_slice() {
         block.write(reg, word)?;
     }
-
+    block.update(
+        hubp,
+        &[
+            (r::HUBP0_DCHUBP_CNTL_HUBP_BLANK_EN, 1),
+            (r::HUBP0_DCHUBP_CNTL_HUBP_TTU_DISABLE, 0),
+        ],
+    )?;
+    block.dpg_black(opp, plan.active)?;
     block.update(vtg, &[(r::VTG0_CONTROL_VTG0_ENABLE, 1)])?;
     block.update(
         control,
@@ -1408,40 +1510,258 @@ pub(crate) fn retime<P: Platform>(p: &P, ips: &IpTable, mode: &Mode) -> Result<(
             (r::OTG0_OTG_CONTROL_OTG_DISABLE_POINT_CNTL, OTG_OFF_AT_BLANK),
             (r::OTG0_OTG_CONTROL_OTG_MASTER_EN, 1),
         ],
-    )?;
-    block.update(hubp, &[(r::HUBP0_DCHUBP_CNTL_HUBP_BLANK_EN, 0)])?;
+    )
+}
 
+pub(crate) fn stop_timing<P: Platform>(p: &P, ips: &IpTable, route: Route) -> Result<(), Error> {
+    let block = Block { p, ips };
+    let Route { otg, .. } = route;
+    let control = OTG.nth(r::OTG0_OTG_CONTROL, otg);
+    let vtg = VTG.nth(r::VTG0_CONTROL, otg);
+
+    block.update(
+        control,
+        &[
+            (r::OTG0_OTG_CONTROL_OTG_DISABLE_POINT_CNTL, OTG_OFF_AT_BLANK),
+            (r::OTG0_OTG_CONTROL_OTG_MASTER_EN, 0),
+        ],
+    )?;
+    block.update(vtg, &[(r::VTG0_CONTROL_VTG0_ENABLE, 0)])?;
+    block.wait(
+        control,
+        r::OTG0_OTG_CONTROL_OTG_CURRENT_MASTER_EN_STATE,
+        0,
+        10,
+        15_000,
+    )?;
+    block.wait(
+        OTG.nth(r::OTG0_OTG_CLOCK_CONTROL, otg),
+        r::OTG0_OTG_CLOCK_CONTROL_OTG_BUSY,
+        0,
+        1,
+        150_000,
+    )
+}
+
+pub(crate) fn blank_picture<P: Platform>(p: &P, ips: &IpTable, route: Route) -> Result<(), Error> {
+    let block = Block { p, ips };
+    let Route { otg, opp, pipe, .. } = route;
+    let read = |reg| block.read(reg).ok();
+    let (t, _) =
+        timing(&read, otg).ok_or(ErrorKind::Unsupported.at("the lit pipe's timing", otg, 0u8))?;
+    block.dpg_black(opp, (t.h.active.into(), t.v.active.into()))?;
+    block.wait(
+        DPG.nth(r::DPG0_DPG_STATUS, opp),
+        r::DPG0_DPG_STATUS_DPG_DOUBLE_BUFFER_PENDING,
+        0,
+        10,
+        BLANK_POLLS,
+    )?;
+    // Let one full black frame scan out before the stream can be cut.
+    let frames = OTG.nth(r::OTG0_OTG_STATUS_FRAME_COUNT, otg);
+    let count = r::OTG0_OTG_STATUS_FRAME_COUNT_OTG_FRAME_COUNT;
+    let before = field_get(block.read(frames)?, count);
+    block.wait_field(
+        frames,
+        count,
+        (10, BLANK_POLLS),
+        "a display frame to complete",
+        before.wrapping_add(1),
+        |got| got != before,
+    )?;
+
+    let hubp = on_pipe(r::HUBP0_DCHUBP_CNTL, pipe);
+    block.wait(
+        hubp,
+        r::HUBP0_DCHUBP_CNTL_HUBP_NO_OUTSTANDING_REQ,
+        1,
+        1,
+        100_000,
+    )?;
+    block.update(
+        hubp,
+        &[
+            (r::HUBP0_DCHUBP_CNTL_HUBP_BLANK_EN, 1),
+            (r::HUBP0_DCHUBP_CNTL_HUBP_TTU_DISABLE, 0),
+        ],
+    )
+}
+
+pub(crate) fn show_picture<P: Platform>(p: &P, ips: &IpTable, route: Route) -> Result<(), Error> {
+    let block = Block { p, ips };
+    let Route { opp, pipe, .. } = route;
+    block.update(
+        on_pipe(r::HUBP0_DCHUBP_CNTL, pipe),
+        &[(r::HUBP0_DCHUBP_CNTL_HUBP_BLANK_EN, 0)],
+    )?;
+    let dpg = |reg| DPG.nth(reg, opp);
+    block.write(dpg(r::DPG0_DPG_CONTROL), 0)?;
+    block.write(dpg(r::DPG0_DPG_COLOUR_R_CR), 0)?;
+    block.write(dpg(r::DPG0_DPG_COLOUR_G_Y), 0)?;
+    block.write(dpg(r::DPG0_DPG_COLOUR_B_CB), 0)?;
+    block.write(dpg(r::DPG0_DPG_RAMP_CONTROL), 0)
+}
+
+pub(crate) fn start_stream<P: Platform>(
+    p: &P,
+    ips: &IpTable,
+    route: Route,
+    mode: &Mode,
+    link_mbps: u32,
+) -> Result<(), Error> {
+    let block = Block { p, ips };
+    let plan = StreamPlan::of(route, mode, link_mbps)?;
+    let Route { be, fe, .. } = plan.route;
+    if let Some(&symclk) = SYMCLK.get(usize::from(fe)) {
+        block.update(
+            symclk,
+            &[
+                (r::SYMCLKA_CLOCK_ENABLE_SYMCLKA_FE_SRC_SEL, u32::from(be)),
+                (r::SYMCLKA_CLOCK_ENABLE_SYMCLKA_FE_EN, 1),
+            ],
+        )?;
+    }
+    block.update(
+        DIG.nth(r::DIG0_DIG_BE_CNTL, be),
+        &[(r::DIG0_DIG_BE_CNTL_DIG_FE_SOURCE_SELECT, 1u32 << (fe & 31))],
+    )?;
+    block.update(
+        DIG.nth(r::DIG0_DIG_FE_CLK_CNTL, fe),
+        &[
+            (r::DIG0_DIG_FE_CLK_CNTL_DIG_FE_MODE, DIG_MODE_DP),
+            (r::DIG0_DIG_FE_CLK_CNTL_DIG_FE_CLK_EN, 1),
+        ],
+    )?;
+    block.update(
+        DIG.nth(r::DIG0_DIG_FE_EN_CNTL, fe),
+        &[(r::DIG0_DIG_FE_EN_CNTL_DIG_FE_ENABLE, 1)],
+    )?;
     for (reg, word) in plan.attributes {
         block.write(reg, word)?;
     }
-    block.stream_on(fe, plan.m)
-}
 
-pub(crate) fn darken<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
-    let block = Block { p, ips };
-    let read = |reg| block.read(reg).ok();
-    match (0..DIG.instances).find_map(|be| chain_behind(&read, be)) {
-        Some(chain) => block.stop(chain),
-        None => Ok(()),
+    let timing = DP.nth(r::DP0_DP_VID_TIMING, fe);
+    block.update(timing, &[(r::DP0_DP_VID_TIMING_DP_VID_M_N_GEN_EN, 0)])?;
+    block.write(
+        DP.nth(r::DP0_DP_VID_N, fe),
+        field_set(0, r::DP0_DP_VID_N_DP_VID_N, STREAM_N),
+    )?;
+    block.write(DP.nth(r::DP0_DP_VID_M, fe), plan.m)?;
+    block.update(timing, &[(r::DP0_DP_VID_TIMING_DP_VID_M_N_GEN_EN, 1)])?;
+
+    block.stream_off(fe, 5_000)?;
+    let steer = DP.nth(r::DP0_DP_STEER_FIFO, fe);
+    p.delay_us(10);
+    block.update(steer, &[(r::DP0_DP_STEER_FIFO_DP_STEER_FIFO_RESET, 0)])?;
+    block.update(steer, &[(r::DP0_DP_STEER_FIFO_DP_STEER_FIFO_ENABLE, 1)])?;
+    let stream = DP.nth(r::DP0_DP_VID_STREAM_CNTL, fe);
+    block.update(
+        stream,
+        &[
+            (r::DP0_DP_VID_STREAM_CNTL_DP_VID_STREAM_ENABLE, 1),
+            (
+                r::DP0_DP_VID_STREAM_CNTL_DP_VID_STREAM_DIS_DEFER,
+                STREAM_OFF_AT_BLANK,
+            ),
+        ],
+    )?;
+    p.delay_us(200);
+
+    let fifo = DIG.nth(r::DIG0_DIG_FIFO_CTRL0, fe);
+    block.update(
+        fifo,
+        &[(
+            r::DIG0_DIG_FIFO_CTRL0_DIG_FIFO_READ_START_LEVEL,
+            DIG_FIFO_HALF,
+        )],
+    )?;
+    for level in [1, 0] {
+        block.update(fifo, &[(r::DIG0_DIG_FIFO_CTRL0_DIG_FIFO_RESET, level)])?;
+        block.wait(
+            fifo,
+            r::DIG0_DIG_FIFO_CTRL0_DIG_FIFO_RESET_DONE,
+            level,
+            10,
+            5_000,
+        )?;
     }
+    block.update(fifo, &[(r::DIG0_DIG_FIFO_CTRL0_DIG_FIFO_ENABLE, 1)])?;
+    p.delay_us(100);
+    block.update(
+        stream,
+        &[(r::DP0_DP_VID_STREAM_CNTL_DP_VID_STREAM_ENABLE, 1)],
+    )
 }
 
-const BLANK_POLLS: u32 = 10_200;
+pub(crate) fn stop_stream<P: Platform>(p: &P, ips: &IpTable, route: Route) -> Result<(), Error> {
+    let block = Block { p, ips };
+    let stream = DP.nth(r::DP0_DP_VID_STREAM_CNTL, route.fe);
+    if field_get(
+        block.read(stream)?,
+        r::DP0_DP_VID_STREAM_CNTL_DP_VID_STREAM_ENABLE,
+    ) == 0
+    {
+        return Ok(());
+    }
+    block.update(
+        stream,
+        &[(
+            r::DP0_DP_VID_STREAM_CNTL_DP_VID_STREAM_DIS_DEFER,
+            STREAM_OFF_AT_BLANK,
+        )],
+    )?;
+    block.stream_off(route.fe, BLANK_POLLS)?;
+    // Sinks need 60 ms on the idle pattern (`dce110_blank_stream`).
+    p.sleep_ms(STREAM_IDLE_MS);
+    Ok(())
+}
 
-struct Plan {
-    chain: Chain,
+pub(crate) fn disable_stream_encoder<P: Platform>(
+    p: &P,
+    ips: &IpTable,
+    route: Route,
+) -> Result<(), Error> {
+    let block = Block { p, ips };
+    let Route { be, fe, .. } = route;
+    block.write(DP.nth(r::DP0_DP_SEC_CNTL, fe), 0)?;
+    block.update(
+        DIG.nth(r::DIG0_DIG_FIFO_CTRL0, fe),
+        &[(r::DIG0_DIG_FIFO_CTRL0_DIG_FIFO_ENABLE, 0)],
+    )?;
+    block.update(
+        DIG.nth(r::DIG0_DIG_FE_EN_CNTL, fe),
+        &[(r::DIG0_DIG_FE_EN_CNTL_DIG_FE_ENABLE, 0)],
+    )?;
+    block.update(
+        DIG.nth(r::DIG0_DIG_FE_CLK_CNTL, fe),
+        &[(r::DIG0_DIG_FE_CLK_CNTL_DIG_FE_CLK_EN, 0)],
+    )?;
+    let be_cntl = DIG.nth(r::DIG0_DIG_BE_CNTL, be);
+    let source = r::DIG0_DIG_BE_CNTL_DIG_FE_SOURCE_SELECT;
+    let kept = field_get(block.read(be_cntl)?, source) & !(1u32 << (fe & 31));
+    block.update(be_cntl, &[(source, kept)])?;
+    if let Some(&symclk) = SYMCLK.get(usize::from(fe)) {
+        block.update(symclk, &[(r::SYMCLKA_CLOCK_ENABLE_SYMCLKA_FE_EN, 0)])?;
+    }
+    Ok(())
+}
+
+struct TimingPlan {
+    route: Route,
     timing: List<(Reg, u32), 48>,
+    active: (u32, u32),
+}
+
+struct StreamPlan {
+    route: Route,
     attributes: [(Reg, u32); 4],
     m: u32,
 }
 
-impl Plan {
-    fn of<P: Platform>(block: &Block<'_, P>, mode: &Mode) -> Result<Self, Error> {
+impl TimingPlan {
+    fn of<P: Platform>(block: &Block<'_, P>, route: Route, mode: &Mode) -> Result<Self, Error> {
         let read = |reg| block.read(reg).ok();
-        let chain = (0..DIG.instances)
-            .find_map(|be| chain_behind(&read, be))
-            .ok_or(ErrorKind::Unsupported.at("a lit pipe", 0u8, 0u8))?;
-        let Chain { fe, otg, pipe, .. } = chain;
+        let Route { otg, pipe, .. } = route;
         let g = Geometry::of(mode)?;
         let to = mode.timing;
         let refused = |what| ErrorKind::InvalidArgument.at(what, to.pixel_clock_hz, 0u8);
@@ -1577,8 +1897,25 @@ impl Plan {
                 switch_lines(block, &to)?,
             )],
         )?);
+        Ok(Self {
+            route,
+            timing,
+            active: (to.h.active.into(), to.v.active.into()),
+        })
+    }
+}
+
+impl StreamPlan {
+    fn of(route: Route, mode: &Mode, link_mbps: u32) -> Result<Self, Error> {
+        let g = Geometry::of(mode)?;
+        let to = mode.timing;
+        let refused = |what| ErrorKind::InvalidArgument.at(what, to.pixel_clock_hz, 0u8);
+        let new = |reg: Reg, fields: &[(Field, u32)]| {
+            let word = put(0, fields).ok_or(refused("a value its display register field holds"))?;
+            Ok::<_, Error>((reg, word))
+        };
         let (h, v) = (to.h, to.v);
-        let at = |reg| DP.nth(reg, fe);
+        let at = |reg| DP.nth(reg, route.fe);
         let attributes = [
             new(
                 at(r::DP0_DP_MSA_TIMING_PARAM1),
@@ -1618,19 +1955,15 @@ impl Plan {
             )?,
         ];
 
-        // Until the encoder has measured the stream's M, it is the last one
-        // scaled by the pixel rate: the link's own rate is unchanged.
-        let m = field_get(
-            read(at(r::DP0_DP_VID_M)).unwrap_or(0),
-            r::DP0_DP_VID_M_DP_VID_M,
-        );
-        let m = Follows::Time
-            .apply(m, &from, &to, rf)
+        let sym_hz = u64::from(link_mbps).saturating_mul(100_000);
+        let m = u64::from(to.pixel_clock_hz)
+            .saturating_mul(u64::from(STREAM_N))
+            .checked_div(sym_hz)
+            .and_then(|m| u32::try_from(m).ok())
             .and_then(|m| put(0, &[(r::DP0_DP_VID_M_DP_VID_M, m)]))
             .ok_or(refused("a stream the link carries"))?;
         Ok(Self {
-            chain,
-            timing,
+            route,
             attributes,
             m,
         })
@@ -1964,10 +2297,6 @@ struct Counts {
     sync_end: u32,
 }
 
-pub(crate) fn counts(mode: &Mode) -> Result<(), Error> {
-    Geometry::of(mode).map(|_| ())
-}
-
 impl Geometry {
     fn of(mode: &Mode) -> Result<Self, Error> {
         let t = mode.timing;
@@ -2036,6 +2365,25 @@ impl<P: Platform> Block<'_, P> {
     }
 
     fn wait(&self, reg: Reg, field: Field, want: u32, us: u32, polls: u32) -> Result<(), Error> {
+        self.wait_field(
+            reg,
+            field,
+            (us, polls),
+            "a display register field",
+            want,
+            |got| got == want,
+        )
+    }
+
+    fn wait_field(
+        &self,
+        reg: Reg,
+        field: Field,
+        (us, polls): (u32, u32),
+        what: &'static str,
+        want: u32,
+        done: impl Fn(u32) -> bool,
+    ) -> Result<(), Error> {
         let at = self.at(reg)?;
         let read = || field_get(rreg32(self.p, at), field);
         match until(
@@ -2043,67 +2391,33 @@ impl<P: Platform> Block<'_, P> {
             Wait::Display,
             (us, us.saturating_mul(polls)),
             read,
-            |got| got == want,
+            done,
         ) {
             Ok(_) => Ok(()),
             Err(read) => Err(ErrorKind::DisplayTimeout
-                .at("a display register field", at.dword(), read)
+                .at(what, at.dword(), read)
                 .want(want)),
         }
     }
 
-    fn stop(&self, chain: Chain) -> Result<(), Error> {
-        let Chain { fe, otg, pipe, .. } = chain;
-        let stream = DP.nth(r::DP0_DP_VID_STREAM_CNTL, fe);
-        let hubp = on_pipe(r::HUBP0_DCHUBP_CNTL, pipe);
-        let control = OTG.nth(r::OTG0_OTG_CONTROL, otg);
-        let vtg = VTG.nth(r::VTG0_CONTROL, otg);
-
-        // The stream ends at the next blank, and the encoder is told to take
-        // no more of the generator's timing (`enc1_stream_encoder_dp_blank`).
+    fn dpg_black(&self, opp: u8, (width, height): (u32, u32)) -> Result<(), Error> {
+        let dpg = |reg| DPG.nth(reg, opp);
+        let dims = field_set(
+            field_set(0, r::DPG0_DPG_DIMENSIONS_DPG_ACTIVE_WIDTH, width),
+            r::DPG0_DPG_DIMENSIONS_DPG_ACTIVE_HEIGHT,
+            height,
+        );
+        self.write(dpg(r::DPG0_DPG_DIMENSIONS), dims)?;
+        self.write(dpg(r::DPG0_DPG_OFFSET_SEGMENT), 0)?;
+        self.write(dpg(r::DPG0_DPG_COLOUR_B_CB), 0)?;
+        self.write(dpg(r::DPG0_DPG_COLOUR_G_Y), 0)?;
+        self.write(dpg(r::DPG0_DPG_COLOUR_R_CR), 0)?;
         self.update(
-            stream,
-            &[(
-                r::DP0_DP_VID_STREAM_CNTL_DP_VID_STREAM_DIS_DEFER,
-                STREAM_OFF_AT_BLANK,
-            )],
-        )?;
-        self.stream_off(fe, BLANK_POLLS)?;
-
-        // The pipe fetches nothing once its last requests are back
-        // (`hubp2_set_blank_regs`).
-        self.wait(
-            hubp,
-            r::HUBP0_DCHUBP_CNTL_HUBP_NO_OUTSTANDING_REQ,
-            1,
-            1,
-            100_000,
-        )?;
-        self.update(
-            hubp,
+            dpg(r::DPG0_DPG_CONTROL),
             &[
-                (r::HUBP0_DCHUBP_CNTL_HUBP_BLANK_EN, 1),
-                (r::HUBP0_DCHUBP_CNTL_HUBP_TTU_DISABLE, 0),
+                (r::DPG0_DPG_CONTROL_DPG_EN, 1),
+                (r::DPG0_DPG_CONTROL_DPG_MODE, DPG_SOLID_BLACK),
             ],
-        )?;
-
-        // The generator stops at its next blank (`optc401_disable_crtc`). Its
-        // output pipe stays selected, as nothing else takes it.
-        self.update(control, &[(r::OTG0_OTG_CONTROL_OTG_MASTER_EN, 0)])?;
-        self.update(vtg, &[(r::VTG0_CONTROL_VTG0_ENABLE, 0)])?;
-        self.wait(
-            control,
-            r::OTG0_OTG_CONTROL_OTG_CURRENT_MASTER_EN_STATE,
-            0,
-            10,
-            15_000,
-        )?;
-        self.wait(
-            OTG.nth(r::OTG0_OTG_CLOCK_CONTROL, otg),
-            r::OTG0_OTG_CLOCK_CONTROL_OTG_BUSY,
-            0,
-            1,
-            150_000,
         )
     }
 
@@ -2123,67 +2437,6 @@ impl<P: Platform> Block<'_, P> {
         self.update(
             DP.nth(r::DP0_DP_STEER_FIFO, fe),
             &[(r::DP0_DP_STEER_FIFO_DP_STEER_FIFO_RESET, 1)],
-        )
-    }
-
-    fn stream_on(&self, fe: u8, m: u32) -> Result<(), Error> {
-        let timing = DP.nth(r::DP0_DP_VID_TIMING, fe);
-        self.update(timing, &[(r::DP0_DP_VID_TIMING_DP_VID_M_N_GEN_EN, 0)])?;
-        self.write(
-            DP.nth(r::DP0_DP_VID_N, fe),
-            field_set(0, r::DP0_DP_VID_N_DP_VID_N, STREAM_N),
-        )?;
-        self.write(DP.nth(r::DP0_DP_VID_M, fe), m)?;
-        self.update(timing, &[(r::DP0_DP_VID_TIMING_DP_VID_M_N_GEN_EN, 1)])?;
-
-        self.stream_off(fe, 5_000)?;
-        let steer = DP.nth(r::DP0_DP_STEER_FIFO, fe);
-        self.p.delay_us(10);
-        self.update(steer, &[(r::DP0_DP_STEER_FIFO_DP_STEER_FIFO_RESET, 0)])?;
-        self.update(steer, &[(r::DP0_DP_STEER_FIFO_DP_STEER_FIFO_ENABLE, 1)])?;
-        let stream = DP.nth(r::DP0_DP_VID_STREAM_CNTL, fe);
-        self.update(
-            stream,
-            &[
-                (r::DP0_DP_VID_STREAM_CNTL_DP_VID_STREAM_ENABLE, 1),
-                (
-                    r::DP0_DP_VID_STREAM_CNTL_DP_VID_STREAM_DIS_DEFER,
-                    STREAM_OFF_AT_BLANK,
-                ),
-            ],
-        )?;
-        self.p.delay_us(200);
-
-        let fifo = DIG.nth(r::DIG0_DIG_FIFO_CTRL0, fe);
-        self.update(
-            fifo,
-            &[(
-                r::DIG0_DIG_FIFO_CTRL0_DIG_FIFO_READ_START_LEVEL,
-                DIG_FIFO_HALF,
-            )],
-        )?;
-        self.update(fifo, &[(r::DIG0_DIG_FIFO_CTRL0_DIG_FIFO_RESET, 1)])?;
-        self.wait(
-            fifo,
-            r::DIG0_DIG_FIFO_CTRL0_DIG_FIFO_RESET_DONE,
-            1,
-            10,
-            5_000,
-        )?;
-        self.update(fifo, &[(r::DIG0_DIG_FIFO_CTRL0_DIG_FIFO_RESET, 0)])?;
-        self.wait(
-            fifo,
-            r::DIG0_DIG_FIFO_CTRL0_DIG_FIFO_RESET_DONE,
-            0,
-            10,
-            5_000,
-        )?;
-        self.update(fifo, &[(r::DIG0_DIG_FIFO_CTRL0_DIG_FIFO_ENABLE, 1)])?;
-        // A few lines for the dig and the encoder to fill.
-        self.p.delay_us(100);
-        self.update(
-            stream,
-            &[(r::DP0_DP_VID_STREAM_CNTL_DP_VID_STREAM_ENABLE, 1)],
         )
     }
 }
@@ -2452,9 +2705,24 @@ mod tests {
     }
 
     fn scan_on(card: &MockPlatform) -> Option<(Display, Scan)> {
-        let mut props = DeviceProps::new();
-        parse_discovery_binary(NAVI48_DISCOVERY, &mut props).expect("navi 48's table parses");
-        lit_display(card, &props.ips, MOCK_MC_BASE, VRAM)
+        let route = lit_route(card, &ips())?;
+        lit_display(card, &ips(), route, MOCK_MC_BASE, VRAM)
+    }
+
+    fn route_on(card: &MockPlatform) -> Route {
+        lit_route(card, &ips()).expect("a lit route")
+    }
+
+    fn retime(card: &MockPlatform, mode: &Mode) -> Result<(), Error> {
+        let ips = ips();
+        let route = route_on(card);
+        validate_timing(card, &ips, route, mode)?;
+        blank_picture(card, &ips, route)?;
+        stop_stream(card, &ips, route)?;
+        stop_timing(card, &ips, route)?;
+        start_timing(card, &ips, route, mode)?;
+        start_stream(card, &ips, route, mode, 2700)?;
+        show_picture(card, &ips, route)
     }
 
     const LIT: Display = Display {
@@ -2924,7 +3192,7 @@ mod tests {
     #[test]
     fn a_retimed_display_reads_back_as_the_mode_it_was_given() {
         let card = scheduled();
-        retime(&card, &ips(), &XFA240_144).expect("retimed");
+        retime(&card, &XFA240_144).expect("retimed");
         let lit = lit_on(&card);
         assert_eq!(lit.timing, XFA240_144.timing);
         assert_eq!((lit.hsync_low, lit.vsync_low), (false, false));
@@ -2958,7 +3226,7 @@ mod tests {
     #[test]
     fn a_retimed_display_scans_at_its_new_rate() {
         let card = scheduled();
-        retime(&card, &ips(), &XFA240_144).expect("retimed");
+        retime(&card, &XFA240_144).expect("retimed");
         let (_, scan) = scan_on(&card).expect("lit");
         let io = PlatformIrqIo(&card);
         let before = scan.blanks(&io);
@@ -2987,13 +3255,13 @@ mod tests {
             sync_past_blank(XFA240_144),
         ] {
             let card = card_as(DMU_LIT);
-            assert!(retime(&card, &ips(), &mode).is_err());
+            assert!(retime(&card, &mode).is_err());
             assert_eq!(lit_on(&card), LIT);
         }
         let card = card_as(DMU_LIT);
         let mut short = XFA240_144;
         short.timing.v.total = short.timing.v.active + 13;
-        assert!(retime(&card, &ips(), &short).is_err());
+        assert!(retime(&card, &short).is_err());
         assert_eq!(lit_on(&card), LIT);
     }
 
@@ -3056,7 +3324,7 @@ mod tests {
     fn a_pipe_that_scales_keeps_its_scaler() {
         let card = card_as(DMU_LIT);
         card.display_reg(r::DSCL0_SCL_VERT_FILTER_SCALE_RATIO, |_| RATIO_ONE / 2);
-        adopt(&card, &ips()).expect("adopted");
+        adopt(&card, &ips(), route_on(&card)).expect("adopted");
         let mode = reg_on(&card, r::DSCL0_SCL_MODE);
         assert_ne!(field_get(mode, r::DSCL0_SCL_MODE_DSCL_MODE), SCALING_BYPASS);
     }
@@ -3072,22 +3340,51 @@ mod tests {
         };
         let card = card_as(DMU_LIT);
         assert_eq!(ttu(&card), (20_650, 0xe0));
-        adopt(&card, &ips()).expect("adopted");
+        adopt(&card, &ips(), route_on(&card)).expect("adopted");
         assert_eq!(ttu(&card), (9629 - 510, 0xe0));
         assert_eq!(lit_on(&card), LIT, "the display otherwise as it was");
 
         let card = scheduled();
-        retime(&card, &ips(), &XFA240_144).expect("retimed");
+        retime(&card, &XFA240_144).expect("retimed");
         assert_eq!(ttu(&card), (4110 - 510, 0xe0));
     }
 
     #[test]
-    fn a_darkened_display_is_not_lit() {
+    fn a_stopped_stream_is_not_lit_and_lights_again_on_its_route() {
         let card = scheduled();
-        assert!(scan_on(&card).is_some());
-        darken(&card, &ips()).expect("darkened");
-        assert!(scan_on(&card).is_none());
-        darken(&card, &ips()).expect("nothing to stop");
+        let ips = ips();
+        let route = route_on(&card);
+        blank_picture(&card, &ips, route).expect("blanked");
+        stop_stream(&card, &ips, route).expect("stopped");
+        stop_timing(&card, &ips, route).expect("timing off");
+        assert_eq!(lit_route(&card, &ips), None);
+        assert_eq!(lit_display(&card, &ips, route, MOCK_MC_BASE, VRAM), None);
+        stop_stream(&card, &ips, route).expect("nothing to stop");
+        start_timing(&card, &ips, route, &XFA240_144).expect("timing on");
+        start_stream(&card, &ips, route, &XFA240_144, 2700).expect("stream on");
+        show_picture(&card, &ips, route).expect("picture on");
+        assert_eq!(lit_on(&card).timing, XFA240_144.timing);
+        assert_eq!(card.take_refused(), None);
+    }
+
+    #[test]
+    fn the_mock_refuses_cutting_a_live_stream_or_stopping_otg_early() {
+        let card = scheduled();
+        let ips = ips();
+        let route = route_on(&card);
+        stop_stream(&card, &ips, route).expect("stream stopped");
+        assert_eq!(
+            card.take_refused().as_deref(),
+            Some("video stream stopped before a black frame scanned out")
+        );
+
+        let card = scheduled();
+        let route = route_on(&card);
+        stop_timing(&card, &ips, route).expect("timing stopped");
+        assert_eq!(
+            card.take_refused().as_deref(),
+            Some("timing generator stopped under an active video stream")
+        );
     }
 
     #[test]
@@ -3100,9 +3397,9 @@ mod tests {
             )
         };
         assert_eq!(kept(&card), 0);
-        adopt(&card, &ips()).expect("adopted");
+        adopt(&card, &ips(), route_on(&card)).expect("adopted");
         assert_eq!(kept(&card), 28);
-        retime(&card, &ips(), &XFA240_144).expect("retimed");
+        retime(&card, &XFA240_144).expect("retimed");
         assert_eq!(kept(&card), 64);
     }
 }

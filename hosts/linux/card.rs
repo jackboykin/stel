@@ -801,7 +801,7 @@ extern "C" fn stel_card_edid(p: *mut Card, buf: *mut u8, len: usize) -> c_int {
 
 #[unsafe(no_mangle)]
 extern "C" fn stel_card_plugged(p: *mut Card) -> c_int {
-    match card(p).with(|dev, _, _| dev.plugged(dev.lit_connector()?)) {
+    match card(p).with(|dev, _, _| dev.plugged(dev.display_connector()?)) {
         Ok(up) => up.into(),
         Err(e) => errno(&e),
     }
@@ -827,7 +827,7 @@ extern "C" fn stel_card_retime(p: *mut Card, m: *const CMode) -> c_int {
     };
     let c = card(p);
     c.scanning.store(false, Ordering::Release);
-    let r = c.with(|dev, _, _| Ok((dev.retime(&mode), dev.scan())));
+    let r = c.with(|dev, _, _| Ok((dev.settle_display(Some(&mode)).map(|_| ()), dev.scan())));
     let (done, scan) = match r {
         Ok(pair) => pair,
         Err(e) => return errno(&e),

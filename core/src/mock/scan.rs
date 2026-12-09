@@ -23,7 +23,7 @@
 //! fetched, each channel's bytes added up, and nothing unless one of the
 //! engine's windows alone is the frame's active part and no more.
 
-use super::super::dcn::v4_1_0::{CRC_WINDOWS, SCALING_BYPASS};
+use super::super::dcn::v4_1_0::{CRC_WINDOWS, DPG_SOLID_BLACK, SCALING_BYPASS};
 use super::super::dcn::v4_1_0_regs as dcn;
 use super::super::ih::v7_0_regs::SOC15_IH_CLIENTID_DCE;
 use super::super::platform::{field_get, field_set};
@@ -36,9 +36,16 @@ const SYNC: u32 = reg_addr!(BASE_DMU, dcn::OTG0_OTG_GLOBAL_SYNC_STATUS);
 const FLIPPED: u32 = reg_addr!(BASE_DMU, dcn::HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT);
 const FLIP_CONTROL: u32 = reg_addr!(BASE_DMU, dcn::HUBPREQ0_DCSURF_FLIP_CONTROL);
 const SURFACE: u32 = reg_addr!(BASE_DMU, dcn::HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS);
+const HUBP_CNTL: u32 = reg_addr!(BASE_DMU, dcn::HUBP0_DCHUBP_CNTL);
 const CONTROL: u32 = reg_addr!(BASE_DMU, dcn::OTG0_OTG_CONTROL);
 const FIFO: u32 = reg_addr!(BASE_DMU, dcn::DIG0_DIG_FIFO_CTRL0);
+const FE_CLOCK: u32 = reg_addr!(BASE_DMU, dcn::DIG0_DIG_FE_CLK_CNTL);
 const STREAM: u32 = reg_addr!(BASE_DMU, dcn::DP0_DP_VID_STREAM_CNTL);
+const DPG_CONTROL: u32 = reg_addr!(BASE_DMU, dcn::DPG0_DPG_CONTROL);
+const DPG_STATUS: u32 = reg_addr!(BASE_DMU, dcn::DPG0_DPG_STATUS);
+const DPG_R: u32 = reg_addr!(BASE_DMU, dcn::DPG0_DPG_COLOUR_R_CR);
+const DPG_G: u32 = reg_addr!(BASE_DMU, dcn::DPG0_DPG_COLOUR_G_Y);
+const DPG_B: u32 = reg_addr!(BASE_DMU, dcn::DPG0_DPG_COLOUR_B_CB);
 
 struct Event {
     at: u32,
@@ -88,6 +95,37 @@ impl OracleState {
             && field_get(en, dcn::DIG0_DIG_BE_EN_CNTL_DIG_BE_ENABLE) != 0
     }
 
+    fn hubp_blanked(&self) -> bool {
+        field_get(self.reg(HUBP_CNTL), dcn::HUBP0_DCHUBP_CNTL_HUBP_BLANK_EN) != 0
+    }
+
+    pub(super) fn scan_found(&mut self) {
+        self.dpg_black_active = self.dpg_configured_black(0);
+        self.last_frame_black = self.dpg_black_active || self.hubp_blanked();
+    }
+
+    fn dpg_configured_black(&self, opp: u32) -> bool {
+        let off = opp * dcn::DPG_INSTANCE_DWORDS;
+        let cntl = self.reg(DPG_CONTROL + off);
+        field_get(cntl, dcn::DPG0_DPG_CONTROL_DPG_EN) != 0
+            && field_get(cntl, dcn::DPG0_DPG_CONTROL_DPG_MODE) == DPG_SOLID_BLACK
+            && self.reg(DPG_R + off) == 0
+            && self.reg(DPG_G + off) == 0
+            && self.reg(DPG_B + off) == 0
+    }
+
+    fn latch_dpg(&mut self) {
+        for opp in 0..u32::from(dcn::DPG_INSTANCES) {
+            let at = DPG_STATUS + opp * dcn::DPG_INSTANCE_DWORDS;
+            let pending = dcn::DPG0_DPG_STATUS_DPG_DOUBLE_BUFFER_PENDING;
+            self.regs.insert(at, field_set(self.reg(at), pending, 0));
+        }
+        self.dpg_black_active = self.dpg_configured_black(0);
+        if !self.dpg_black_active && !self.hubp_blanked() {
+            self.last_frame_black = false;
+        }
+    }
+
     fn scanning(&self) -> bool {
         let running = dcn::OTG0_OTG_CONTROL_OTG_CURRENT_MASTER_EN_STATE;
         !self.gone && field_get(self.reg(CONTROL), running) != 0
@@ -110,6 +148,7 @@ impl OracleState {
     }
 
     fn frame_begins(&mut self) {
+        self.last_frame_black = self.dpg_black_active || self.hubp_blanked();
         let control = self.reg(CONTROL);
         let told = field_get(control, dcn::OTG0_OTG_CONTROL_OTG_MASTER_EN);
         let running = dcn::OTG0_OTG_CONTROL_OTG_CURRENT_MASTER_EN_STATE;
@@ -173,6 +212,7 @@ impl OracleState {
             }
             if reached {
                 self.occurs(&VSTARTUP);
+                self.latch_dpg();
                 self.take_flip();
             } else {
                 self.frame_begins();
@@ -188,18 +228,12 @@ impl OracleState {
     }
 
     fn sum_frame(&mut self) {
-        let dmu = |reg: Reg| {
-            let Some(at) = reg.at(BASE_DMU) else {
-                panic!("the mock lists no base for the register");
-            };
-            self.reg(at.dword())
-        };
-        let control = dmu(dcn::OTG0_OTG_CRC_CNTL);
+        let control = self.dmu_reg(dcn::OTG0_OTG_CRC_CNTL);
         if field_get(control, dcn::OTG0_OTG_CRC_CNTL_OTG_CRC_EN) == 0 {
             return;
         }
-        let h_blank = dmu(dcn::OTG0_OTG_H_BLANK_START_END);
-        let v_blank = dmu(dcn::OTG0_OTG_V_BLANK_START_END);
+        let h_blank = self.dmu_reg(dcn::OTG0_OTG_H_BLANK_START_END);
+        let v_blank = self.dmu_reg(dcn::OTG0_OTG_V_BLANK_START_END);
         let active = [
             field_get(h_blank, dcn::OTG0_OTG_H_BLANK_START_END_OTG_H_BLANK_START)
                 - field_get(h_blank, dcn::OTG0_OTG_H_BLANK_START_END_OTG_H_BLANK_END),
@@ -211,23 +245,27 @@ impl OracleState {
                 .iter()
                 .zip(active)
                 .all(|(&(reg, start, end), active)| {
-                    let extent = dmu(reg);
+                    let extent = self.dmu_reg(reg);
                     field_get(extent, start) == 0 && field_get(extent, end) == active
                 })
         });
         let either = field_get(control, dcn::OTG0_OTG_CRC_CNTL_OTG_CRC0_SELECT) == 0;
-        let mode = field_get(dmu(dcn::DSCL0_SCL_MODE), dcn::DSCL0_SCL_MODE_DSCL_MODE);
+        let mode = field_get(
+            self.dmu_reg(dcn::DSCL0_SCL_MODE),
+            dcn::DSCL0_SCL_MODE_DSCL_MODE,
+        );
         let mut sums = [0u32; 3];
-        if covered && either && mode == SCALING_BYPASS {
-            let viewport = dmu(dcn::HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION);
+        if covered && either && mode == SCALING_BYPASS && !self.dpg_black_active {
+            let viewport = self.dmu_reg(dcn::HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION);
             let width = dcn::HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION_PRI_VIEWPORT_WIDTH;
             let height = dcn::HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION_PRI_VIEWPORT_HEIGHT;
             let pitch = dcn::HUBPREQ0_DCSURF_SURFACE_PITCH_PITCH;
-            let pitch = (field_get(dmu(dcn::HUBPREQ0_DCSURF_SURFACE_PITCH), pitch) + 1) * 4;
+            let pitch =
+                (field_get(self.dmu_reg(dcn::HUBPREQ0_DCSURF_SURFACE_PITCH), pitch) + 1) * 4;
             let high = dcn::HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE_HIGH_SURFACE_EARLIEST_INUSE_ADDRESS_HIGH;
-            let surface = u64::from(dmu(dcn::HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE))
+            let surface = u64::from(self.dmu_reg(dcn::HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE))
                 | u64::from(field_get(
-                    dmu(dcn::HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE_HIGH),
+                    self.dmu_reg(dcn::HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE_HIGH),
                     high,
                 )) << 32;
             let first = (surface - MOCK_MC_BASE) as usize;
@@ -271,27 +309,123 @@ impl OracleState {
         ))
     }
 
+    fn feeds_a_live_link(&self, fe: u32) -> bool {
+        (0..u32::from(dcn::DIG_INSTANCES)).any(|be| {
+            let dig = |reg: Reg| self.dmu_reg(reg.after(be * dcn::DIG_INSTANCE_DWORDS));
+            let dp = |reg: Reg| self.dmu_reg(reg.after(be * dcn::DP_INSTANCE_DWORDS));
+            let cntl = dig(dcn::DIG0_DIG_BE_CNTL);
+            field_get(cntl, dcn::DIG0_DIG_BE_CNTL_DIG_FE_SOURCE_SELECT) >> fe & 1 != 0
+                && field_get(
+                    dig(dcn::DIG0_DIG_BE_EN_CNTL),
+                    dcn::DIG0_DIG_BE_EN_CNTL_DIG_BE_ENABLE,
+                ) != 0
+                && field_get(
+                    dp(dcn::DP0_DP_LINK_CNTL),
+                    dcn::DP0_DP_LINK_CNTL_DP_LINK_TRAINING_COMPLETE,
+                ) != 0
+                && self.sink_awake_on(field_get(cntl, dcn::DIG0_DIG_BE_CNTL_DIG_HPD_SELECT))
+        })
+    }
+
+    fn stream_active_on_otg0(&self) -> bool {
+        let fe_cntl = reg_addr!(BASE_DMU, dcn::DIG0_DIG_FE_CNTL);
+        let fe_en = reg_addr!(BASE_DMU, dcn::DIG0_DIG_FE_EN_CNTL);
+        (0..u32::from(dcn::DP_INSTANCES)).any(|i| {
+            let stream = self.reg(STREAM + i * dcn::DP_INSTANCE_DWORDS);
+            let active = field_get(stream, dcn::DP0_DP_VID_STREAM_CNTL_DP_VID_STREAM_ENABLE) != 0
+                || field_get(stream, dcn::DP0_DP_VID_STREAM_CNTL_DP_VID_STREAM_STATUS) != 0;
+            let fe_on = field_get(
+                self.reg(fe_en + i * dcn::DIG_INSTANCE_DWORDS),
+                dcn::DIG0_DIG_FE_EN_CNTL_DIG_FE_ENABLE,
+            ) != 0;
+            let otg = field_get(
+                self.reg(fe_cntl + i * dcn::DIG_INSTANCE_DWORDS),
+                dcn::DIG0_DIG_FE_CNTL_DIG_SOURCE_SELECT,
+            );
+            active && fe_on && otg == 0
+        })
+    }
+
+    fn write_otg_control(&mut self, val: u32) {
+        let was_en = field_get(self.reg(CONTROL), dcn::OTG0_OTG_CONTROL_OTG_MASTER_EN) != 0;
+        let now_en = field_get(val, dcn::OTG0_OTG_CONTROL_OTG_MASTER_EN) != 0;
+        if was_en && !now_en && self.stream_active_on_otg0() {
+            self.refused = Some("timing generator stopped under an active video stream".into());
+        }
+        if !was_en && now_en {
+            self.scan_found();
+        }
+        let running = dcn::OTG0_OTG_CONTROL_OTG_CURRENT_MASTER_EN_STATE;
+        let now = field_get(self.reg(CONTROL), running)
+            | field_get(val, dcn::OTG0_OTG_CONTROL_OTG_MASTER_EN);
+        self.regs.insert(CONTROL, field_set(val, running, now));
+    }
+
+    fn write_stream_cntl(&mut self, i: u32, val: u32) {
+        let at = STREAM + i * dcn::DP_INSTANCE_DWORDS;
+        let was_en = field_get(
+            self.reg(at),
+            dcn::DP0_DP_VID_STREAM_CNTL_DP_VID_STREAM_ENABLE,
+        ) != 0;
+        let now_en = field_get(val, dcn::DP0_DP_VID_STREAM_CNTL_DP_VID_STREAM_ENABLE) != 0;
+        if was_en && !now_en && self.scanning() && !self.last_frame_black {
+            self.refused = Some("video stream stopped before a black frame scanned out".into());
+        }
+        let status = dcn::DP0_DP_VID_STREAM_CNTL_DP_VID_STREAM_STATUS;
+        let word = field_set(val, status, field_get(self.reg(at), status));
+        self.regs.insert(at, word);
+    }
+
+    fn write_dpg_control(&mut self, opp: u32, val: u32) {
+        let at = DPG_CONTROL + opp * dcn::DPG_INSTANCE_DWORDS;
+        self.regs.insert(at, val);
+        let status_at = DPG_STATUS + opp * dcn::DPG_INSTANCE_DWORDS;
+        let pending = dcn::DPG0_DPG_STATUS_DPG_DOUBLE_BUFFER_PENDING;
+        if self.scanning() {
+            self.regs
+                .insert(status_at, field_set(self.reg(status_at), pending, 1));
+            if opp == 0 && field_get(val, dcn::DPG0_DPG_CONTROL_DPG_EN) == 0 {
+                self.last_frame_black = false;
+            }
+        } else {
+            self.regs
+                .insert(status_at, field_set(self.reg(status_at), pending, 0));
+            if opp == 0 {
+                self.dpg_black_active = self.dpg_configured_black(0);
+            }
+        }
+    }
+
     pub(super) fn scan_write(&mut self, at: u32, val: u32) -> bool {
+        let fe_enable = reg_addr!(BASE_DMU, dcn::DIG0_DIG_FE_EN_CNTL);
+        if let Some(fe) = (0..u32::from(dcn::DIG_INSTANCES)).find(|fe| {
+            at == fe_enable + fe * dcn::DIG_INSTANCE_DWORDS
+                && field_get(val, dcn::DIG0_DIG_FE_EN_CNTL_DIG_FE_ENABLE) == 0
+        }) && self.feeds_a_live_link(fe)
+        {
+            self.refused = Some("an encoder turned off under a live link".into());
+        }
         if at == CONTROL {
-            let running = dcn::OTG0_OTG_CONTROL_OTG_CURRENT_MASTER_EN_STATE;
-            let now = field_get(self.reg(at), running)
-                | field_get(val, dcn::OTG0_OTG_CONTROL_OTG_MASTER_EN);
-            self.regs.insert(at, field_set(val, running, now));
+            self.write_otg_control(val);
+        } else if let Some(opp) = (0..u32::from(dcn::DPG_INSTANCES))
+            .find(|opp| at == DPG_CONTROL + opp * dcn::DPG_INSTANCE_DWORDS)
+        {
+            self.write_dpg_control(opp, val);
         } else if let Some(i) =
             (0..u32::from(dcn::DIG_INSTANCES)).find(|i| at == FIFO + i * dcn::DIG_INSTANCE_DWORDS)
         {
+            let clock = self.reg(FE_CLOCK + i * dcn::DIG_INSTANCE_DWORDS);
+            let clocked = field_get(clock, dcn::DIG0_DIG_FE_CLK_CNTL_DIG_FE_CLK_EN);
             let reset = field_get(val, dcn::DIG0_DIG_FIFO_CTRL0_DIG_FIFO_RESET);
             let done = dcn::DIG0_DIG_FIFO_CTRL0_DIG_FIFO_RESET_DONE;
             self.regs.insert(
                 FIFO + i * dcn::DIG_INSTANCE_DWORDS,
-                field_set(val, done, reset),
+                field_set(val, done, reset & clocked),
             );
         } else if let Some(i) =
             (0..u32::from(dcn::DP_INSTANCES)).find(|i| at == STREAM + i * dcn::DP_INSTANCE_DWORDS)
         {
-            let status = dcn::DP0_DP_VID_STREAM_CNTL_DP_VID_STREAM_STATUS;
-            let word = field_set(val, status, field_get(self.reg(at), status));
-            self.regs.insert(STREAM + i * dcn::DP_INSTANCE_DWORDS, word);
+            self.write_stream_cntl(i, val);
         } else if at == FLIP_CONTROL {
             let pending = dcn::HUBPREQ0_DCSURF_FLIP_CONTROL_SURFACE_FLIP_PENDING.mask();
             self.regs

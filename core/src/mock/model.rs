@@ -109,6 +109,7 @@ impl OracleState {
             self.regs.insert(BASE_DMU[base as usize] + offset, value);
         }
         self.micro_found();
+        self.scan_found();
     }
 
     /// The card reads vram: the gpu, or a firmware.

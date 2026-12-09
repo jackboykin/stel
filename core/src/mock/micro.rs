@@ -388,8 +388,24 @@ impl OracleState {
                 );
                 let cntl_at = dig(dcn::DIG0_DIG_BE_CNTL);
                 let source = dcn::DIG0_DIG_BE_CNTL_DIG_FE_SOURCE_SELECT;
+                let sourced = field_get(self.reg(cntl_at), source);
                 self.regs
                     .insert(cntl_at, field_set(self.reg(cntl_at), source, 0));
+                for fe in (0..dcn::DIG_INSTANCES).filter(|fe| sourced >> fe & 1 != 0) {
+                    let fe_at = |reg: Reg| {
+                        Self::dmu_at(reg.after(u32::from(fe) * dcn::DIG_INSTANCE_DWORDS))
+                    };
+                    let (clock, enable) = (
+                        fe_at(dcn::DIG0_DIG_FE_CLK_CNTL),
+                        fe_at(dcn::DIG0_DIG_FE_EN_CNTL),
+                    );
+                    let off =
+                        field_set(self.reg(clock), dcn::DIG0_DIG_FE_CLK_CNTL_DIG_FE_CLK_EN, 0);
+                    self.regs.insert(clock, off);
+                    let off =
+                        field_set(self.reg(enable), dcn::DIG0_DIG_FE_EN_CNTL_DIG_FE_ENABLE, 0);
+                    self.regs.insert(enable, off);
+                }
                 self.micro.phys[usize::from(phy)] = Phy::default();
             }
             _ => {

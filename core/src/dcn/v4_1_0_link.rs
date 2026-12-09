@@ -7,7 +7,7 @@ use super::super::dp::aux::Channel;
 use super::super::dp::caps::{Caps, Link};
 use super::super::dp::train::{self, Drive, Pattern, Source};
 use super::super::error::{Error, ErrorKind};
-use super::super::platform::{Platform, field_set};
+use super::super::platform::{Platform, field_get, field_set};
 use super::super::props::{Connector, ConnectorKind, IpTable};
 use super::super::vbios_defs::CONNECTOR_OBJECT_ID_DISPLAYPORT;
 use super::micro_defs::{
@@ -102,13 +102,29 @@ fn setup_backend<P: Platform>(block: &Block<'_, P>, phy: u8) -> Result<(), Error
     )
 }
 
-pub(crate) fn stands<P: Platform>(
+pub(crate) fn lanes<P: Platform>(
+    p: &P,
+    ips: &IpTable,
+    connector: &Connector,
+) -> Result<Option<u8>, Error> {
+    let (phy, _) = check_connector(connector)?;
+    let block = Block { p, ips };
+    if !backend_on(&block, phy)? {
+        return Ok(None);
+    }
+    let cfg = block.read(DP.nth(r::DP0_DP_CONFIG, phy))?;
+    let udi = field_get(cfg, r::DP0_DP_CONFIG_DP_UDI_LANES) as u8;
+    Ok(Some(udi.wrapping_add(1)))
+}
+
+pub(crate) fn training_complete<P: Platform>(
     p: &P,
     ips: &IpTable,
     connector: &Connector,
 ) -> Result<bool, Error> {
     let (phy, _) = check_connector(connector)?;
-    backend_on(&Block { p, ips }, phy)
+    let cntl = Block { p, ips }.read(DP.nth(r::DP0_DP_LINK_CNTL, phy))?;
+    Ok(field_get(cntl, r::DP0_DP_LINK_CNTL_DP_LINK_TRAINING_COMPLETE) != 0)
 }
 
 fn clear_training<P: Platform>(p: &P, ips: &IpTable, connector: &Connector) -> Result<(), Error> {

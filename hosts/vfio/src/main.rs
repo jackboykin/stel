@@ -195,7 +195,7 @@ fn listen(dev: &mut Device<VfioPlatform>, phase: Duration) -> Result<(), String>
 
 fn lit_link(dev: &mut Device<VfioPlatform>, when: &str) {
     let mut status = [0; 6];
-    let read = dev.lit_connector().and_then(|connector| {
+    let read = dev.display_connector().and_then(|connector| {
         aux::read(&mut dev.aux(connector)?, 0x200, &mut status)?;
         Ok(connector)
     });

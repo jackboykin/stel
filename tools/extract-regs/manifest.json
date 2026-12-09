@@ -552,6 +552,7 @@
             "regDIG0_DIG_BE_CLK_CNTL",
             "regDIG0_DIG_BE_EN_CNTL",
             "regDIG0_DIG_BE_CNTL",
+            "regDIG0_DIG_FE_CLK_CNTL",
             "regDIG0_DIG_FE_EN_CNTL",
             "regDIG0_DIG_FE_CNTL",
             "regDIG0_DIG_FIFO_CTRL0"
@@ -587,7 +588,8 @@
             "regDP0_DP_MSA_TIMING_PARAM1",
             "regDP0_DP_MSA_TIMING_PARAM2",
             "regDP0_DP_MSA_TIMING_PARAM3",
-            "regDP0_DP_MSA_TIMING_PARAM4"
+            "regDP0_DP_MSA_TIMING_PARAM4",
+            "regDP0_DP_SEC_CNTL"
           ]
         },
         {
@@ -655,6 +657,15 @@
         },
         {
           "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h",
+          "names": [
+            "regSYMCLKA_CLOCK_ENABLE",
+            "regSYMCLKB_CLOCK_ENABLE",
+            "regSYMCLKC_CLOCK_ENABLE",
+            "regSYMCLKD_CLOCK_ENABLE"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h",
           "instances": "DP_DTO",
           "names": [
             "regDP_DTO0_PHASE",
@@ -665,6 +676,20 @@
           "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h",
           "names": [
             "regOTG_PIXEL_RATE_DIV"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h",
+          "instances": "DPG",
+          "names": [
+            "regDPG0_DPG_CONTROL",
+            "regDPG0_DPG_RAMP_CONTROL",
+            "regDPG0_DPG_DIMENSIONS",
+            "regDPG0_DPG_COLOUR_R_CR",
+            "regDPG0_DPG_COLOUR_G_Y",
+            "regDPG0_DPG_COLOUR_B_CB",
+            "regDPG0_DPG_OFFSET_SEGMENT",
+            "regDPG0_DPG_STATUS"
           ]
         },
         {
@@ -840,6 +865,8 @@
             "DIG0_DIG_BE_EN_CNTL__DIG_BE_ENABLE",
             "DIG0_DIG_BE_CNTL__DIG_FE_SOURCE_SELECT",
             "DIG0_DIG_BE_CNTL__DIG_HPD_SELECT",
+            "DIG0_DIG_FE_CLK_CNTL__DIG_FE_MODE",
+            "DIG0_DIG_FE_CLK_CNTL__DIG_FE_CLK_EN",
             "DIG0_DIG_FE_EN_CNTL__DIG_FE_ENABLE",
             "DIG0_DIG_FE_CNTL__DIG_SOURCE_SELECT",
             "DIG0_DIG_FIFO_CTRL0__DIG_FIFO_ENABLE",
@@ -878,6 +905,8 @@
             "DP0_DP_DPHY_PRBS_CNTL__DPHY_PRBS_EN",
             "DP0_DP_DPHY_SCRAM_CNTL__DPHY_SCRAMBLER_ADVANCE",
             "DP0_DP_DPHY_SCRAM_CNTL__DPHY_SCRAMBLER_BS_COUNT",
+            "SYMCLKA_CLOCK_ENABLE__SYMCLKA_FE_EN",
+            "SYMCLKA_CLOCK_ENABLE__SYMCLKA_FE_SRC_SEL",
             "DP0_DP_MSA_TIMING_PARAM1__DP_MSA_HTOTAL",
             "DP0_DP_MSA_TIMING_PARAM1__DP_MSA_VTOTAL",
             "DP0_DP_MSA_TIMING_PARAM2__DP_MSA_HSTART",
@@ -942,6 +971,11 @@
             "OTG_PIXEL_RATE_DIV__DPDTO3_INT",
             "ODM0_OPTC_DATA_SOURCE_SELECT__OPTC_NUM_OF_INPUT_SEGMENT",
             "ODM0_OPTC_DATA_SOURCE_SELECT__OPTC_SEG0_SRC_SEL",
+            "DPG0_DPG_CONTROL__DPG_EN",
+            "DPG0_DPG_CONTROL__DPG_MODE",
+            "DPG0_DPG_DIMENSIONS__DPG_ACTIVE_WIDTH",
+            "DPG0_DPG_DIMENSIONS__DPG_ACTIVE_HEIGHT",
+            "DPG0_DPG_STATUS__DPG_DOUBLE_BUFFER_PENDING",
             "MPC_OUT0_MUX__MPC_OUT_MUX",
             "MPCC0_MPCC_OPP_ID__MPCC_OPP_ID",
             "MPCC0_MPCC_BOT_SEL__MPCC_BOT_SEL",

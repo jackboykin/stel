@@ -1,7 +1,7 @@
 use core::fmt::{self, Write};
 use core::mem::MaybeUninit;
 
-use super::dcn::v4_1_0::{self as dcn4, Aux, Scan};
+use super::dcn::v4_1_0::{self as dcn4, Aux, Route, Scan};
 pub use super::dcn::v4_1_0::{Plug, Plugs};
 use super::dcn::v4_1_0_link as link;
 pub use super::dcn::v4_1_0_micro::Probe;
@@ -15,6 +15,7 @@ use super::dp::aux::Channel;
 use super::dp::caps::{self, Caps, Link};
 use super::dp::edid;
 use super::dp::train::{self, Drive};
+use super::dp::wire::{self, DisplayBlock, Picture, Target};
 use super::edid::Mode;
 use super::error::{Error, ErrorKind};
 use super::fw::{
@@ -151,6 +152,7 @@ pub struct Device<P: Platform> {
     video_jobs: Waiting,
     video_queues: u32,
     irq: Option<IrqHandler>,
+    route: Option<Route>,
     scan: Option<Scan>,
     plugs: Option<Plugs>,
     dummy_dma: DmaBuf,
@@ -313,6 +315,7 @@ impl<P: Platform> Device<P> {
             (&raw mut (*ptr).micro).write(None);
             (&raw mut (*ptr).video_queues).write(0);
             (&raw mut (*ptr).irq).write(None);
+            (&raw mut (*ptr).route).write(None);
             (&raw mut (*ptr).scan).write(None);
             (&raw mut (*ptr).plugs).write(None);
             (&raw mut (*ptr).dummy_dma).write(DmaBuf {
@@ -447,58 +450,141 @@ impl<P: Platform> Device<P> {
 
     pub fn edid(&mut self, into: &mut [u8]) -> Result<usize, Error> {
         self.live()?;
-        let connector = self.lit_connector()?;
+        let connector = self.display_connector()?;
         edid::read(&mut self.aux(connector)?, into)
     }
 
     pub fn takes(&mut self, mode: &Mode) -> Result<(), Error> {
         self.live()?;
-        let s = self.lit()?.surface;
+        self.links_for(mode).map(|_| ())
+    }
+
+    fn links_for(&mut self, mode: &Mode) -> Result<(Caps, List<Link, { train::TRIES }>), Error> {
+        let route = self.route()?;
+        let connector = self.connector(self.display_connector()?)?;
+        let (p, ips) = (&self.platform, &self.props.ips);
+        let s = dcn4::route_surface(p, ips, route, self.gmc.fb_base, self.props.vram_size_bytes)
+            .ok_or(ErrorKind::Unsupported.at("the route's surface", route.be, 0u8))?;
         let t = mode.timing;
         if (t.h.active, t.v.active) != (s.width, s.height) {
             return Err(ErrorKind::InvalidArgument
                 .at("a mode the lit surface's size", t.h.active, t.v.active)
                 .want(s.width));
         }
-        dcn4::counts(mode)?;
-        let stream = dcn4::lit_stream(&self.platform, &self.props.ips)
-            .ok_or(ErrorKind::Unsupported.at("the lit stream's pixel format", 0u8, 0u8))?;
-        let connector = self.lit_connector()?;
-        let link = Link::read(&mut self.aux(connector)?)?;
-        if !link.carries(t.pixel_clock_hz, stream.bits) {
+        dcn4::validate_timing(p, ips, route, mode)?;
+        let bits = dcn4::pixel_bits(p, ips, route).ok_or(ErrorKind::Unsupported.at(
+            "the route's pixel format",
+            route.be,
+            0u8,
+        ))?;
+
+        let mut aux = Aux::open(p, ips, &connector)?;
+        let caps = Caps::read(&mut aux)?;
+        let standing = match link::lanes(p, ips, &connector)? {
+            Some(_) => Link::read(&mut aux).ok(),
+            None => None,
+        };
+        let source = Link {
+            lane_mbps: connector.max_mhz.min(8100),
+            lanes: 4,
+        };
+        let links = train::tries(&caps, source, standing, t.pixel_clock_hz, bits);
+        if links.as_slice().is_empty() {
             return Err(ErrorKind::InvalidArgument
-                .at(
-                    "a pixel rate the link carries",
-                    t.pixel_clock_hz,
-                    stream.bits,
-                )
-                .want(link.lane_mbps.saturating_mul(link.lanes.into())));
+                .at("a pixel rate the link carries", t.pixel_clock_hz, bits)
+                .want(caps.lane_mbps.saturating_mul(caps.lanes.into())));
         }
-        Ok(())
+        Ok((caps, links))
     }
 
-    pub fn retime(&mut self, mode: &Mode) -> Result<(), Error> {
-        self.takes(mode)?;
-        let was = dcn4::display_clock_mhz(self.lit()?.timing.pixel_clock_hz);
+    fn settle_pipe(
+        &mut self,
+        connector: Connector,
+        route: Route,
+        target: Option<&Target>,
+    ) -> Result<(), Error> {
+        let mut pipe = DisplayPipe {
+            dev: self,
+            connector,
+            route,
+        };
+        wire::settle(&mut pipe, target)
+    }
+
+    pub fn settle_display(&mut self, mode: Option<&Mode>) -> Result<bool, Error> {
+        self.live()?;
+        let route = self.route()?;
+        let connector = self.connector(self.display_connector()?)?;
+        let plugged = dcn4::plugged(&self.platform, &self.props.ips, &connector)?;
+        let Some(mode) = mode.filter(|_| plugged) else {
+            self.settle_pipe(connector, route, None)?;
+            self.refresh_display();
+            return Ok(false);
+        };
+        let (caps, links) = self.links_for(mode)?;
+
+        let was = if self.props.display.lit {
+            dcn4::display_clock_mhz(self.props.display.timing.pixel_clock_hz)
+        } else {
+            0
+        };
         let will = dcn4::display_clock_mhz(mode.timing.pixel_clock_hz);
         if will > was {
             self.display_clocks(will)?;
         }
-        let done = dcn4::retime(&self.platform, &self.props.ips, mode);
-        let (lit, scan) = dcn4::lit_display(
-            &self.platform,
-            &self.props.ips,
-            self.gmc.fb_base,
-            self.props.vram_size_bytes,
-        )
-        .unzip();
-        (self.props.display, self.scan) = (lit.unwrap_or_default(), scan);
-        done?;
-        self.lit()?;
-        if will < was {
-            self.display_clocks(will)?;
+
+        let mut refused = None;
+        for &link in links.as_slice() {
+            let target = Target {
+                link,
+                caps,
+                mode: *mode,
+            };
+            match self.settle_pipe(connector, route, Some(&target)) {
+                Ok(()) => {
+                    self.refresh_display();
+                    if will < was {
+                        self.display_clocks(will)?;
+                    }
+                    return Ok(true);
+                }
+                Err(err) => {
+                    refused.get_or_insert(err);
+                    if err.kind != ErrorKind::LinkFailed {
+                        break;
+                    }
+                }
+            }
         }
-        Ok(())
+        if let Err(err) = self.settle_pipe(connector, route, None) {
+            self.platform.log(
+                LogLevel::Warn,
+                format_args!("display dark after link failure: {err}"),
+            );
+        }
+        self.refresh_display();
+        refused.map_or(Ok(false), Err)
+    }
+
+    fn refresh_display(&mut self) {
+        let (p, ips) = (&self.platform, &self.props.ips);
+        let (fb, vram) = (self.gmc.fb_base, self.props.vram_size_bytes);
+        let (lit, scan) = (self.route)
+            .and_then(|route| dcn4::lit_display(p, ips, route, fb, vram))
+            .unzip();
+        (self.props.display, self.scan) = (lit.unwrap_or_default(), scan);
+    }
+
+    fn route(&self) -> Result<Route, Error> {
+        self.route
+            .ok_or(ErrorKind::Unsupported.at("a display route", 0u8, 0u8))
+    }
+
+    pub fn display_connector(&self) -> Result<usize, Error> {
+        let be = self.route()?.be;
+        (self.props.connectors.as_slice().iter())
+            .position(|c| c.phy == be)
+            .ok_or(ErrorKind::Unsupported.at("a connector on the display's route", be, 0u8))
     }
 
     fn display_clocks(&self, mhz: u16) -> Result<(), Error> {
@@ -514,17 +600,6 @@ impl<P: Platform> Device<P> {
             );
         }
         Ok(())
-    }
-
-    pub fn lit_connector(&self) -> Result<usize, Error> {
-        let stream = dcn4::lit_stream(&self.platform, &self.props.ips);
-        let phy = stream.map(|s| s.phy);
-        self.props
-            .connectors
-            .as_slice()
-            .iter()
-            .position(|c| Some(c.phy) == phy)
-            .ok_or(ErrorKind::Unsupported.at("a connector the lit display is on", 0u8, 0u8))
     }
 
     fn lit(&self) -> Result<Display, Error> {
@@ -851,7 +926,7 @@ impl<P: Platform> Device<P> {
 
     pub fn phy_stands(&self, index: usize) -> Result<bool, Error> {
         let connector = self.connector(index)?;
-        link::stands(&self.platform, &self.props.ips, &connector)
+        Ok(link::lanes(&self.platform, &self.props.ips, &connector)?.is_some())
     }
 
     pub fn train_link(&mut self, index: usize, caps: &Caps, link: Link) -> Result<Drive, Error> {
@@ -875,7 +950,7 @@ impl<P: Platform> Device<P> {
     pub fn link_holds(&mut self, index: usize, link: Link) -> Result<bool, Error> {
         self.live()?;
         let connector = self.connector(index)?;
-        if !link::stands(&self.platform, &self.props.ips, &connector)? {
+        if link::lanes(&self.platform, &self.props.ips, &connector)?.is_none() {
             return Ok(false);
         }
         let mut aux = Aux::open(&self.platform, &self.props.ips, &connector)?;
@@ -1363,15 +1438,25 @@ impl<P: Platform> Device<P> {
         if !core::mem::take(&mut self.props.display).lit {
             return;
         }
-        let connector = self.lit_connector();
-        let stopped = dcn4::darken(&self.platform, &self.props.ips);
-        let slept = connector.and_then(|c| caps::power_down(&mut self.aux(c)?));
-        for e in [stopped.err(), slept.err()].into_iter().flatten() {
+        if let Err(e) = self.end_display() {
             self.platform.log(
                 LogLevel::Warn,
                 format_args!("the lit display was not ended cleanly: {e}"),
             );
         }
+    }
+
+    /// The dark plan short of the phy, which needs the microcontroller: a step
+    /// runs only once those it needs are done.
+    fn end_display(&mut self) -> Result<(), Error> {
+        let route = self.route()?;
+        dcn4::blank_picture(&self.platform, &self.props.ips, route)?;
+        dcn4::stop_stream(&self.platform, &self.props.ips, route)?;
+        let slept = self
+            .display_connector()
+            .and_then(|c| caps::power_down(&mut self.aux(c)?));
+        dcn4::stop_timing(&self.platform, &self.props.ips, route)?;
+        slept
     }
 
     /// Leave the card as power-on does. Once bring-up has written to it, a
@@ -1392,6 +1477,7 @@ impl<P: Platform> Device<P> {
         (self.psp, self.micro) = (None, None);
         self.plugs = None;
         self.darken();
+        self.route = None;
         let reset = if self.stage >= BringUpStage::AlwaysOn {
             smu14::mode1_reset(&self.platform, &self.props.ips)
         } else {
@@ -1441,16 +1527,10 @@ impl<P: Platform> Device<P> {
         self.gmc =
             gmc12::probe_aperture(&self.platform, &self.props.ips, self.props.vram_size_bytes)?;
         dcn4::guard_bus(&self.platform, &self.props.ips);
-        let (lit, scan) = dcn4::lit_display(
-            &self.platform,
-            &self.props.ips,
-            self.gmc.fb_base,
-            self.props.vram_size_bytes,
-        )
-        .unzip();
-        (self.props.display, self.scan) = (lit.unwrap_or_default(), scan);
-        if self.props.display.lit {
-            dcn4::adopt(&self.platform, &self.props.ips)?;
+        self.route = dcn4::lit_route(&self.platform, &self.props.ips);
+        self.refresh_display();
+        if let Some(route) = self.route {
+            dcn4::adopt(&self.platform, &self.props.ips, route)?;
         }
         init_vram_reservations(&mut self.vram, &self.props)?;
 
@@ -1855,9 +1935,111 @@ fn load_fw_into<P: Platform>(p: &P, staging: &mut DmaBuf, name: &str) -> Result<
 }
 
 fn require_micro(micro: &mut Option<Micro>) -> Result<&mut Micro, Error> {
-    micro.as_mut().ok_or(ErrorKind::InvalidArgument.at(
-        "microcontroller started",
-        0u8,
-        0u8,
-    ))
+    micro
+        .as_mut()
+        .ok_or(ErrorKind::InvalidArgument.at("microcontroller started", 0u8, 0u8))
+}
+
+impl<P: Platform> Device<P> {
+    fn with_micro<R>(
+        &mut self,
+        f: impl FnOnce(&P, &IpTable, &mut Micro) -> Result<R, Error>,
+    ) -> Result<R, Error> {
+        self.start_micro()?;
+        let micro = require_micro(&mut self.micro)?;
+        f(&self.platform, &self.props.ips, micro)
+    }
+}
+
+struct DisplayPipe<'a, P: Platform> {
+    dev: &'a mut Device<P>,
+    connector: Connector,
+    route: Route,
+}
+
+impl<P: Platform> DisplayBlock for DisplayPipe<'_, P> {
+    type Aux<'a>
+        = Aux<'a, P>
+    where
+        Self: 'a;
+
+    fn plugged(&mut self) -> Result<bool, Error> {
+        dcn4::plugged(&self.dev.platform, &self.dev.props.ips, &self.connector)
+    }
+
+    fn aux(&mut self) -> Result<Aux<'_, P>, Error> {
+        Aux::open(&self.dev.platform, &self.dev.props.ips, &self.connector)
+    }
+
+    fn timing_mode(&mut self) -> Result<Option<Mode>, Error> {
+        dcn4::timing_mode(&self.dev.platform, &self.dev.props.ips, self.route)
+    }
+
+    fn picture(&mut self) -> Result<Picture, Error> {
+        dcn4::picture(&self.dev.platform, &self.dev.props.ips, self.route)
+    }
+
+    fn stream_on(&mut self) -> Result<bool, Error> {
+        dcn4::stream_on(&self.dev.platform, &self.dev.props.ips, self.route)
+    }
+
+    fn phy_lanes(&mut self) -> Result<Option<u8>, Error> {
+        link::lanes(&self.dev.platform, &self.dev.props.ips, &self.connector)
+    }
+
+    fn phy_trained(&mut self) -> Result<bool, Error> {
+        link::training_complete(&self.dev.platform, &self.dev.props.ips, &self.connector)
+    }
+
+    fn start_timing(&mut self, mode: &Mode) -> Result<(), Error> {
+        dcn4::start_timing(&self.dev.platform, &self.dev.props.ips, self.route, mode)
+    }
+
+    fn stop_timing(&mut self) -> Result<(), Error> {
+        dcn4::stop_timing(&self.dev.platform, &self.dev.props.ips, self.route)
+    }
+
+    fn blank_picture(&mut self) -> Result<(), Error> {
+        dcn4::blank_picture(&self.dev.platform, &self.dev.props.ips, self.route)
+    }
+
+    fn show_picture(&mut self) -> Result<(), Error> {
+        dcn4::show_picture(&self.dev.platform, &self.dev.props.ips, self.route)
+    }
+
+    fn start_stream(&mut self, mode: &Mode, link: Link) -> Result<(), Error> {
+        dcn4::start_stream(
+            &self.dev.platform,
+            &self.dev.props.ips,
+            self.route,
+            mode,
+            link.lane_mbps,
+        )
+    }
+
+    fn stop_stream(&mut self) -> Result<(), Error> {
+        dcn4::stop_stream(&self.dev.platform, &self.dev.props.ips, self.route)
+    }
+
+    fn enable_phy(&mut self, link: Link) -> Result<(), Error> {
+        let c = self.connector;
+        self.dev
+            .with_micro(|p, ips, micro| link::enable(p, ips, micro, &c, link))
+    }
+
+    fn disable_phy(&mut self) -> Result<(), Error> {
+        let (c, route) = (self.connector, self.route);
+        self.dev.with_micro(|p, ips, micro| {
+            link::disable(p, ips, micro, &c)?;
+            dcn4::disable_stream_encoder(p, ips, route)
+        })
+    }
+
+    fn train_link(&mut self, caps: &Caps, link: Link) -> Result<(), Error> {
+        let c = self.connector;
+        self.dev.with_micro(|p, ips, micro| {
+            let mut aux = Aux::open(p, ips, &c)?;
+            link::train(p, ips, micro, &c, &mut aux, caps, link).map(|_| ())
+        })
+    }
 }

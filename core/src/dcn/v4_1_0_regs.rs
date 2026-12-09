@@ -40,6 +40,7 @@ pub(crate) const RBBMIF_TIMEOUT_DIS_2: Reg = Reg::extracted(2, 0x0184);
 pub(crate) const DIG0_DIG_BE_CLK_CNTL: Reg = Reg::extracted(2, 0x20bb);
 pub(crate) const DIG0_DIG_BE_EN_CNTL: Reg = Reg::extracted(2, 0x20bd);
 pub(crate) const DIG0_DIG_BE_CNTL: Reg = Reg::extracted(2, 0x20bc);
+pub(crate) const DIG0_DIG_FE_CLK_CNTL: Reg = Reg::extracted(2, 0x2094);
 pub(crate) const DIG0_DIG_FE_EN_CNTL: Reg = Reg::extracted(2, 0x2095);
 pub(crate) const DIG0_DIG_FE_CNTL: Reg = Reg::extracted(2, 0x2093);
 pub(crate) const DIG0_DIG_FIFO_CTRL0: Reg = Reg::extracted(2, 0x209b);
@@ -70,6 +71,7 @@ pub(crate) const DP0_DP_MSA_TIMING_PARAM1: Reg = Reg::extracted(2, 0x2162);
 pub(crate) const DP0_DP_MSA_TIMING_PARAM2: Reg = Reg::extracted(2, 0x2163);
 pub(crate) const DP0_DP_MSA_TIMING_PARAM3: Reg = Reg::extracted(2, 0x2164);
 pub(crate) const DP0_DP_MSA_TIMING_PARAM4: Reg = Reg::extracted(2, 0x2165);
+pub(crate) const DP0_DP_SEC_CNTL: Reg = Reg::extracted(2, 0x2141);
 pub(crate) const DP_INSTANCES: u8 = 4;
 pub(crate) const DP_INSTANCE_DWORDS: u32 = 0x0124;
 
@@ -119,12 +121,28 @@ pub(crate) const VTG0_CONTROL: Reg = Reg::extracted(2, 0x0530);
 pub(crate) const VTG_INSTANCES: u8 = 4;
 pub(crate) const VTG_INSTANCE_DWORDS: u32 = 0x0001;
 
+pub(crate) const SYMCLKA_CLOCK_ENABLE: Reg = Reg::extracted(1, 0x00a0);
+pub(crate) const SYMCLKB_CLOCK_ENABLE: Reg = Reg::extracted(1, 0x00a1);
+pub(crate) const SYMCLKC_CLOCK_ENABLE: Reg = Reg::extracted(1, 0x00a2);
+pub(crate) const SYMCLKD_CLOCK_ENABLE: Reg = Reg::extracted(1, 0x00a3);
+
 pub(crate) const DP_DTO0_PHASE: Reg = Reg::extracted(1, 0x0081);
 pub(crate) const DP_DTO0_MODULO: Reg = Reg::extracted(1, 0x0082);
 pub(crate) const DP_DTO_INSTANCES: u8 = 6;
 pub(crate) const DP_DTO_INSTANCE_DWORDS: u32 = 0x0004;
 
 pub(crate) const OTG_PIXEL_RATE_DIV: Reg = Reg::extracted(1, 0x006f);
+
+pub(crate) const DPG0_DPG_CONTROL: Reg = Reg::extracted(2, 0x1854);
+pub(crate) const DPG0_DPG_RAMP_CONTROL: Reg = Reg::extracted(2, 0x1855);
+pub(crate) const DPG0_DPG_DIMENSIONS: Reg = Reg::extracted(2, 0x1856);
+pub(crate) const DPG0_DPG_COLOUR_R_CR: Reg = Reg::extracted(2, 0x1857);
+pub(crate) const DPG0_DPG_COLOUR_G_Y: Reg = Reg::extracted(2, 0x1858);
+pub(crate) const DPG0_DPG_COLOUR_B_CB: Reg = Reg::extracted(2, 0x1859);
+pub(crate) const DPG0_DPG_OFFSET_SEGMENT: Reg = Reg::extracted(2, 0x185a);
+pub(crate) const DPG0_DPG_STATUS: Reg = Reg::extracted(2, 0x185b);
+pub(crate) const DPG_INSTANCES: u8 = 4;
+pub(crate) const DPG_INSTANCE_DWORDS: u32 = 0x005a;
 
 pub(crate) const ODM0_OPTC_DATA_SOURCE_SELECT: Reg = Reg::extracted(2, 0x1acb);
 pub(crate) const ODM_INSTANCES: u8 = 4;
@@ -268,6 +286,8 @@ pub(crate) const DIG0_DIG_BE_CLK_CNTL_DIG_BE_CLK_EN: Field = Field::extracted(4,
 pub(crate) const DIG0_DIG_BE_EN_CNTL_DIG_BE_ENABLE: Field = Field::extracted(0, 0x00000001);
 pub(crate) const DIG0_DIG_BE_CNTL_DIG_FE_SOURCE_SELECT: Field = Field::extracted(8, 0x00007f00);
 pub(crate) const DIG0_DIG_BE_CNTL_DIG_HPD_SELECT: Field = Field::extracted(28, 0x70000000);
+pub(crate) const DIG0_DIG_FE_CLK_CNTL_DIG_FE_MODE: Field = Field::extracted(0, 0x00000007);
+pub(crate) const DIG0_DIG_FE_CLK_CNTL_DIG_FE_CLK_EN: Field = Field::extracted(4, 0x00000010);
 pub(crate) const DIG0_DIG_FE_EN_CNTL_DIG_FE_ENABLE: Field = Field::extracted(0, 0x00000001);
 pub(crate) const DIG0_DIG_FE_CNTL_DIG_SOURCE_SELECT: Field = Field::extracted(0, 0x00000007);
 pub(crate) const DIG0_DIG_FIFO_CTRL0_DIG_FIFO_ENABLE: Field = Field::extracted(0, 0x00000001);
@@ -308,6 +328,8 @@ pub(crate) const DP0_DP_DPHY_TRAINING_PATTERN_SEL_DPHY_TRAINING_PATTERN_SEL: Fie
 pub(crate) const DP0_DP_DPHY_PRBS_CNTL_DPHY_PRBS_EN: Field = Field::extracted(0, 0x00000001);
 pub(crate) const DP0_DP_DPHY_SCRAM_CNTL_DPHY_SCRAMBLER_ADVANCE: Field = Field::extracted(4, 0x00000010);
 pub(crate) const DP0_DP_DPHY_SCRAM_CNTL_DPHY_SCRAMBLER_BS_COUNT: Field = Field::extracted(8, 0x0003ff00);
+pub(crate) const SYMCLKA_CLOCK_ENABLE_SYMCLKA_FE_EN: Field = Field::extracted(4, 0x00000010);
+pub(crate) const SYMCLKA_CLOCK_ENABLE_SYMCLKA_FE_SRC_SEL: Field = Field::extracted(8, 0x00000700);
 pub(crate) const DP0_DP_MSA_TIMING_PARAM1_DP_MSA_HTOTAL: Field = Field::extracted(16, 0xffff0000);
 pub(crate) const DP0_DP_MSA_TIMING_PARAM1_DP_MSA_VTOTAL: Field = Field::extracted(0, 0x0000ffff);
 pub(crate) const DP0_DP_MSA_TIMING_PARAM2_DP_MSA_HSTART: Field = Field::extracted(16, 0xffff0000);
@@ -374,6 +396,11 @@ pub(crate) const OTG_PIXEL_RATE_DIV_DPDTO2_INT: Field = Field::extracted(11, 0x0
 pub(crate) const OTG_PIXEL_RATE_DIV_DPDTO3_INT: Field = Field::extracted(16, 0x000f0000);
 pub(crate) const ODM0_OPTC_DATA_SOURCE_SELECT_OPTC_NUM_OF_INPUT_SEGMENT: Field = Field::extracted(0, 0x00000003);
 pub(crate) const ODM0_OPTC_DATA_SOURCE_SELECT_OPTC_SEG0_SRC_SEL: Field = Field::extracted(16, 0x000f0000);
+pub(crate) const DPG0_DPG_CONTROL_DPG_EN: Field = Field::extracted(0, 0x00000001);
+pub(crate) const DPG0_DPG_CONTROL_DPG_MODE: Field = Field::extracted(4, 0x00000070);
+pub(crate) const DPG0_DPG_DIMENSIONS_DPG_ACTIVE_WIDTH: Field = Field::extracted(16, 0x3fff0000);
+pub(crate) const DPG0_DPG_DIMENSIONS_DPG_ACTIVE_HEIGHT: Field = Field::extracted(0, 0x00003fff);
+pub(crate) const DPG0_DPG_STATUS_DPG_DOUBLE_BUFFER_PENDING: Field = Field::extracted(0, 0x00000001);
 pub(crate) const MPC_OUT0_MUX_MPC_OUT_MUX: Field = Field::extracted(0, 0x0000000f);
 pub(crate) const MPCC0_MPCC_OPP_ID_MPCC_OPP_ID: Field = Field::extracted(0, 0x0000000f);
 pub(crate) const MPCC0_MPCC_BOT_SEL_MPCC_BOT_SEL: Field = Field::extracted(0, 0x0000000f);
