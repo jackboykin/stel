@@ -116,7 +116,7 @@ pub(crate) fn offered_with(
     if usage & VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR != 0 {
         VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR
     } else {
-        offered
+        offered & !VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR
     }
 }
 
