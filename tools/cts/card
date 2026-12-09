@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# Run cases of the Vulkan conformance suite on the real card through the guest
+# (scripts/vfio-run.sh + scripts/guest.sh):
+#   tools/cts/card [--census] [--proven] [--failures] [--no-build] [--pack] [regex...]
+#
+# Inside `nix develop`, which gives the suite and deqp-runner. By default it
+# runs the groups that back what `vk/src/advert.rs` marks Proven, with
+# `card.csv` as its baseline: a case that fails must be in `card.csv`, and one
+# in `card.csv` must fail (`tools/cts/strike card` takes out passes). A regex
+# names other cases to run instead; `--failures` replays the failures of the
+# last run. With `--census` nothing is expected of the cases and the driver's
+# refusal counts are printed; with `--proven`, `STEL_UNPROVEN` is left unset.
+# `libstel_drm.so` is passed in over `/out`, so userspace edits need no repack.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../.." && pwd)
+[ -n "${STEL_SHELL:-}" ] || exec nix develop "$root" -c "$0" "$@"
+
+cts=${STEL_VULKAN_CTS:?run inside nix develop}
+runner=$(command -v deqp-runner)
+
+census=
+unproven=1
+failures=
+build=1
+pack=
+regexes=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+  --census) census=1 ;;
+  --proven) unproven= ;;
+  --failures) failures=1 ;;
+  --no-build) build= ;;
+  --pack) pack=1 ;;
+  --)
+    shift
+    regexes+=("$@")
+    break
+    ;;
+  -*)
+    echo "usage: tools/cts/card [--census] [--proven] [--failures] [--no-build] [--pack] [regex...]" >&2
+    exit 2
+    ;;
+  *) regexes+=("$1") ;;
+  esac
+  shift
+done
+
+guest_dir=$root/target/guest
+if [ -n "$build" ]; then
+  nice cargo build --quiet --release --manifest-path "$root/Cargo.toml" --package stel-drm
+fi
+if [ -n "$pack" ] || [ ! -f "$guest_dir/initrd" ] || [ ! -e "$guest_dir/bzImage" ]; then
+  "$root/scripts/guest-pack.sh" "$guest_dir"
+fi
+
+log=$root/target/cts/card.log
+work=$root/target/cts/card.d
+saved=
+if [ -n "$failures" ]; then
+  prev=$work/cts/failures.csv
+  [ -f "$prev" ] || {
+    echo "no previous failures: $prev" >&2
+    exit 1
+  }
+  saved=$(mktemp)
+  trap 'rm -f "$saved"' EXIT
+  cut -d, -f1 "$prev" | grep -v '^$' > "$saved"
+fi
+
+rm -rf "$work"
+mkdir -p "$work"
+
+if [ -n "$failures" ]; then
+  mv "$saved" "$work/caselist.txt"
+else
+  if [ ${#regexes[@]} -eq 0 ]; then
+    regexes=(
+      '^dEQP-VK\.info\.'
+      '^dEQP-VK\.api\.(info|device_init|object_management\.private_data|external|format_feature_flags2|maintenance3_check|maintenance5)\.'
+      '^dEQP-VK\.api\.command_buffers\.trim_command_pool$'
+      '^dEQP-VK\.(device_group|imageless_framebuffer|drm_format_modifiers)\.'
+      '^dEQP-VK\.memory\.(binding|requirements|allocation)\.'
+      '^dEQP-VK\.subgroups\.(basic|builtin_var|size_control)\.'
+      '^dEQP-VK\.query_pool\.occlusion_query\.'
+      '^dEQP-VK\.pipeline\.monolithic\.timestamp\.(basic|misc_tests\.[^.]*primary|calibrated)'
+      '^dEQP-VK\.pipeline\.monolithic\.creation_cache_control\.'
+      '^dEQP-VK\.draw\.renderpass\.negative_viewport_height\.'
+      '^dEQP-VK\.binding_model\.(inline_uniform_blocks|descriptor_copy|buffer_device_address\.set0)\.'
+      '^dEQP-VK\.synchronization2\.(smoke|none_stage|layout_transition)\.'
+      '^dEQP-VK\.synchronization2\.timeline_semaphore\.(one_to_n|wait_before_signal|two_queues)\.'
+      '^dEQP-VK\.renderpasses\.renderpass2\.depth_stencil_resolve\.image_2d_(17_1|32_32|8_32)\.'
+      '^dEQP-VK\.video\.(capabilities|formats|profiles|synchronization|synchronization2)\.'
+      '^dEQP-VK\.robustness\.buffer_access\.'
+      '^dEQP-VK\.spirv_assembly\.instruction\.compute\..*(sdot|udot|dot4)'
+      '^dEQP-VK\.compute\.pipeline\.zero_initialize_workgroup_memory\.'
+      '^dEQP-VK\.clipping\.clip_volume\.clipped\.wide_lines_'
+      '^dEQP-VK\.api\.copy_and_blit\.core\.blit_image\.all_formats\.color\.2d\.(r8g8b8a8_unorm|b8g8r8a8_srgb)\.(r8g8b8a8_srgb|b8g8r8a8_srgb|a8b8g8r8_srgb_pack32)\.'
+    )
+  fi
+  args=()
+  for r in "${regexes[@]}"; do
+    args+=(-e "$r")
+  done
+  find "$cts/vk-default" -name '*.txt' | sort | xargs rg --no-filename "${args[@]}" > "$work/caselist.txt" || true
+fi
+
+count=$(wc -l < "$work/caselist.txt")
+[ "$count" -gt 0 ] || {
+  echo "0 cases matched" >&2
+  exit 1
+}
+
+jobs=${STEL_CTS_JOBS:-4}
+watchdog=${WATCHDOG_SECS:-300}
+run_timeout=$((watchdog > 60 ? watchdog - 45 : watchdog))
+echo "[cts-card] $count cases (jobs=$jobs, unproven=${unproven:-0}, watchdog=${watchdog}s)"
+
+cp "$root/target/release/libstel_drm.so" "$work/libstel_drm.so"
+if [ -z "$census" ] && [ -s "$here/card.csv" ]; then
+  cp "$here/card.csv" "$work/baseline.csv"
+fi
+cat > "$work/cts.env" << ENV
+CTS=$cts
+RUNNER=$runner
+JOBS=$jobs
+RUN_TIMEOUT=$run_timeout
+UNPROVEN=$unproven
+CENSUS=$census
+ENV
+
+guest_rc=0
+WATCHDOG_SECS=$watchdog "$root/scripts/vfio-run.sh" \
+  "$root/scripts/guest.sh" "$guest_dir" cts "$log" "${PCI_ADDR:-0000:03:00.0}" || guest_rc=$?
+
+summary_src=$log
+[ -f "$work/deqp.log" ] && summary_src=$work/deqp.log
+grep -aE '^(Pass|Fail|Crash|Skip|Timeout|Unexpected|Duration|Some unexpected)' "$summary_src" | tail -n 15 || true
+if [ -s "$work/cts/failures.csv" ]; then
+  echo "[cts-card] $(wc -l < "$work/cts/failures.csv") failures -> $work/cts/failures.csv"
+fi
+if [ -n "$census" ] && ls "$work"/cts/*.log > /dev/null 2>&1; then
+  cat "$work"/cts/*.log | python3 -I "$here/census.py" "${STEL_MESA:?run inside nix develop}/src/compiler/spirv" | head -n 30
+fi
+exit "$guest_rc"

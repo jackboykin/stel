@@ -1,0 +1,29 @@
+# A guest stage: run Vulkan CTS cases through deqp-runner against libstel_drm.so.
+# Reads /out/cts.env and /out/caselist.txt written by tools/cts/card.
+with-stel sh -c '
+  . /out/cts.env
+  export HOME=/tmp
+  icd=/etc/stel_icd.json
+  if [ -f /out/libstel_drm.so ]; then
+    cp /out/libstel_drm.so /tmp/libstel_drm.so
+    sed "s|/lib/libstel_drm.so|/tmp/libstel_drm.so|" /etc/stel_icd.json > /tmp/stel_icd.json
+    icd=/tmp/stel_icd.json
+  fi
+  set -- run \
+    --deqp "$CTS/bin/deqp-vk" \
+    --caselist /out/caselist.txt \
+    --output /out/cts \
+    --jobs "${JOBS:-4}" \
+    --timeout 30 \
+    --env "VK_DRIVER_FILES=$icd"
+  [ -z "${UNPROVEN:-}" ] || set -- "$@" --env "STEL_UNPROVEN=1"
+  [ ! -f /out/baseline.csv ] || set -- "$@" --baseline /out/baseline.csv
+  rc=0
+  if [ -n "${RUN_TIMEOUT:-}" ]; then
+    timeout -s TERM -k 10 "$RUN_TIMEOUT" "$RUNNER" "$@" > /out/deqp.log 2>&1 || rc=$?
+  else
+    "$RUNNER" "$@" > /out/deqp.log 2>&1 || rc=$?
+  fi
+  echo "$rc" > /out/deqp.rc
+  [ -n "${CENSUS:-}" ] && exit 0
+  exit "$rc"'

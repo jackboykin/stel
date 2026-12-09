@@ -36,6 +36,6 @@ def alike(line):
     return line
 
 
-said = re.findall(r"\[stel-(?:vk|mock)\].*", sys.stdin.read())
+said = re.findall(r"\[stel-(?:vk|mock|drm)\].*", sys.stdin.read())
 for what, n in collections.Counter(map(alike, said)).most_common():
     print(f"{n:7} {what}")
