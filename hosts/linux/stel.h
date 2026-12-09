@@ -59,14 +59,16 @@ struct stel_mode {
 /*
  * What stel_card_irq heard: an interrupt a fence waiter may be waiting on,
  * the lit pipe taking the surface it was last flipped to, a fault, the lit
- * display's scan reaching the vertical blank's vstartup line, and the video
- * ring's trap, after which the ring may be handed its next job.
+ * display's scan reaching the vertical blank's vstartup line, the video
+ * ring's trap, after which the ring may be handed its next job, and a sink
+ * coming to a connector or going from one.
  */
 #define STEL_IRQ_FENCE (1u << 0)
 #define STEL_IRQ_FLIP (1u << 1)
 #define STEL_IRQ_FAULT (1u << 2)
 #define STEL_IRQ_BLANK (1u << 3)
 #define STEL_IRQ_VIDEO (1u << 4)
+#define STEL_IRQ_PLUG (1u << 5)
 
 struct stel_bus_run {
 	u64 bus_addr;
@@ -110,6 +112,8 @@ void stel_glue_seq_write(void *m, const char *s, size_t len);
 
 /* 0 and *mode filled if a pipe is lit, else -ENODEV. */
 int stel_card_mode(struct stel_card *card, struct stel_mode *mode);
+/* Whether the lit display's connector senses a sink: 1 or 0, or -errno. */
+int stel_card_plugged(struct stel_card *card);
 /* The edid of the lit display's monitor, as many whole blocks as fit: its length, or -errno. */
 int stel_card_edid(struct stel_card *card, u8 *buf, size_t len);
 /* 0 if the lit display can be retimed to mode's timing, else -errno; mode's surface is unread. */

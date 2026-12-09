@@ -45,6 +45,7 @@ const STEL_IRQ_FLIP: u32 = 1 << 1;
 const STEL_IRQ_FAULT: u32 = 1 << 2;
 const STEL_IRQ_BLANK: u32 = 1 << 3;
 const STEL_IRQ_VIDEO: u32 = 1 << 4;
+const STEL_IRQ_PLUG: u32 = 1 << 5;
 
 /// The drm core's `struct drm_device`: a handle glue.c is handed back, never
 /// looked into from here.
@@ -639,6 +640,9 @@ extern "C" fn stel_card_irq(p: *mut Card) -> u32 {
                     }
                     Plug::Pulse { connector } => pr_info!("connector {}: sink pulsed\n", connector),
                 }
+                if matches!(plug, Plug::Line { .. }) {
+                    seen |= STEL_IRQ_PLUG;
+                }
                 continue;
             }
             seen |= match scan.and_then(|scan| scan.take(&card.bars, ev)) {
@@ -791,6 +795,14 @@ extern "C" fn stel_card_edid(p: *mut Card, buf: *mut u8, len: usize) -> c_int {
     let into = unsafe { core::slice::from_raw_parts_mut(buf, len) };
     match card(p).with(|dev, _, _| dev.edid(into)) {
         Ok(n) => n as c_int,
+        Err(e) => errno(&e),
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn stel_card_plugged(p: *mut Card) -> c_int {
+    match card(p).with(|dev, _, _| dev.plugged(dev.lit_connector()?)) {
+        Ok(up) => up.into(),
         Err(e) => errno(&e),
     }
 }

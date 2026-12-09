@@ -509,7 +509,7 @@ impl<P: Platform> Device<P> {
         Ok(())
     }
 
-    fn lit_connector(&self) -> Result<usize, Error> {
+    pub fn lit_connector(&self) -> Result<usize, Error> {
         let stream = dcn4::lit_stream(&self.platform, &self.props.ips);
         let phy = stream.map(|s| s.phy);
         self.props

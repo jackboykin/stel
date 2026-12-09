@@ -70,6 +70,7 @@ struct stel_device {
 	/* Runs while a queue has work outstanding, so a hung one ends the card. */
 	struct delayed_work watch_work;
 	struct work_struct video_work;
+	struct work_struct plug_work;
 	unsigned long watched_at;
 	int irq;
 	bool lit;
@@ -1470,7 +1471,24 @@ static const struct drm_connector_helper_funcs stel_connector_helper_funcs = {
 	.mode_valid = stel_connector_mode_valid,
 };
 
+static enum drm_connector_status stel_connector_detect(struct drm_connector *connector, bool force)
+{
+	int r = stel_card_plugged(to_sd(connector->dev)->card);
+
+	if (r < 0)
+		return connector_status_unknown;
+	return r ? connector_status_connected : connector_status_disconnected;
+}
+
+static void stel_plug_work_fn(struct work_struct *work)
+{
+	struct stel_device *sd = container_of(work, struct stel_device, plug_work);
+
+	drm_connector_helper_hpd_irq_event(&sd->connector);
+}
+
 static const struct drm_connector_funcs stel_connector_funcs = {
+	.detect = stel_connector_detect,
 	.fill_modes = drm_helper_probe_single_connector_modes,
 	.destroy = drm_connector_cleanup,
 	.reset = drm_atomic_helper_connector_reset,
@@ -1622,6 +1640,7 @@ static int stel_kms_init(struct stel_device *sd)
 	if (r)
 		return r;
 	drm_connector_helper_add(&sd->connector, &stel_connector_helper_funcs);
+	sd->connector.polled = DRM_CONNECTOR_POLL_HPD;
 	r = drm_connector_attach_encoder(&sd->connector, &sd->encoder);
 	if (r)
 		return r;
@@ -1712,6 +1731,8 @@ static irqreturn_t stel_irq(int irq, void *arg)
 					       drm_crtc_accurate_vblank_count(&sd->crtc), sums);
 		if (seen & STEL_IRQ_FLIP)
 			stel_flipped(sd);
+		if (seen & STEL_IRQ_PLUG)
+			schedule_work(&sd->plug_work);
 	}
 	if (seen & STEL_IRQ_VIDEO)
 		schedule_work(&sd->video_work);
@@ -1860,6 +1881,7 @@ static int stel_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	INIT_WORK(&sd->reset_work, stel_reset_work_fn);
 	INIT_DELAYED_WORK(&sd->watch_work, stel_watch_work_fn);
 	INIT_WORK(&sd->video_work, stel_video_work_fn);
+	INIT_WORK(&sd->plug_work, stel_plug_work_fn);
 	r = stel_map_bars(pdev, &sd->bars);
 	if (r)
 		return r;
@@ -1915,6 +1937,7 @@ static int stel_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 err_irq:
 	free_irq(sd->irq, sd);
 	cancel_work_sync(&sd->video_work);
+	cancel_work_sync(&sd->plug_work);
 err_vectors:
 	pci_free_irq_vectors(pdev);
 err_card:
@@ -1931,6 +1954,7 @@ static void stel_remove(struct pci_dev *pdev)
 	free_irq(sd->irq, sd);
 	cancel_work_sync(&sd->reset_work);
 	cancel_work_sync(&sd->video_work);
+	cancel_work_sync(&sd->plug_work);
 	cancel_delayed_work_sync(&sd->watch_work);
 	if (sd->lit)
 		drm_atomic_helper_shutdown(&sd->drm);
@@ -1963,6 +1987,7 @@ static void stel_shutdown(struct pci_dev *pdev)
 	free_irq(sd->irq, sd);
 	cancel_work_sync(&sd->reset_work);
 	cancel_work_sync(&sd->video_work);
+	cancel_work_sync(&sd->plug_work);
 	cancel_delayed_work_sync(&sd->watch_work);
 	stel_card_halt(sd->card);
 }

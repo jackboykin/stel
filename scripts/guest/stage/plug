@@ -1,0 +1,9 @@
+# A guest stage: asked to look, the connector of the display the firmware lit
+# senses the monitor on it.
+with-stel sh -c '
+  sleep 2
+  for c in /sys/class/drm/card*-*/status; do
+    echo detect > "$c"
+    echo "plug: $c $(cat "$c")"
+  done
+  grep -qx connected /sys/class/drm/card*-*/status'
