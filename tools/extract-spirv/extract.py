@@ -257,6 +257,7 @@ def spirv_operands(grammar, out):
         "",
         "#[derive(Debug, Clone, Copy, PartialEq, Eq)]",
         "pub struct OpShape {",
+        "    pub name: &'static str,",
         "    pub has_type: bool,",
         "    pub has_result: bool,",
         "    pub prefix_len: u8,",
@@ -292,11 +293,11 @@ def spirv_operands(grammar, out):
         out += ["];", ""]
 
     out.append(f"pub const OP_SHAPES: &[(u16, OpShape)] = &[")
-    for op, has_type, has_result, prefix_len, prefix_ids, tail, _name in shapes:
+    for op, has_type, has_result, prefix_len, prefix_ids, tail, name in shapes:
         ht = "true" if has_type else "false"
         hr = "true" if has_result else "false"
         out.append(
-            f"    ({op}, OpShape {{ has_type: {ht}, has_result: {hr}, "
+            f'    ({op}, OpShape {{ name: "{name}", has_type: {ht}, has_result: {hr}, '
             f"prefix_len: {prefix_len}, prefix_ids: 0x{prefix_ids:04x}, tail: {tail} }}),"
         )
     out += [

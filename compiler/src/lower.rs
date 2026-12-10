@@ -292,6 +292,14 @@ fn need_op(ops: &[u32], idx: usize, what: &str) -> Result<u32, CompileError> {
         .ok_or_else(|| CompileError::new(format!("{what}: missing operand {idx}")))
 }
 
+fn name(op: u16) -> &'static str {
+    crate::spirv_operands::op_shape(op).map_or("an instruction not in the grammar", |s| s.name)
+}
+
+fn unsupported(op: u16) -> CompileError {
+    CompileError::new(format!("{} is not lowered", name(op)))
+}
+
 #[inline]
 fn need_result(inst: &SpvInst, what: &str) -> Result<u32, CompileError> {
     inst.result
@@ -771,8 +779,8 @@ impl<'a> LowerCtx<'a> {
             || reads.iter().any(|&id| half_float(narrow(self, id)))
         {
             return Err(CompileError::new(format!(
-                "spir-v opcode {} computes with a 16-bit float",
-                inst.opcode
+                "{} computes with a 16-bit float",
+                name(inst.opcode)
             )));
         }
         let signed = match inst.opcode {
@@ -1174,9 +1182,7 @@ impl<'a> LowerCtx<'a> {
                 self.set_val(res, out);
             }
             _ => {
-                let res = inst.result.ok_or_else(|| {
-                    CompileError::new(format!("unsupported void spir-v opcode {op}"))
-                })?;
+                let res = inst.result.ok_or_else(|| unsupported(op))?;
                 let out = self.lower_alu(blk, op, &inst.operands)?;
                 self.set_val(res, out);
             }

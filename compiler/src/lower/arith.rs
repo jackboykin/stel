@@ -1,11 +1,12 @@
 use alloc::format;
 use alloc::vec::Vec;
 
-use super::{LowerCtx, LoweredVal, need_op, need_result};
+use super::{LowerCtx, LoweredVal, need_op, need_result, unsupported};
 use crate::ir::{Bank, BinOp, BlockId, CmpOp, Op, UnOp, Val, ValInfo};
 use crate::record::CompileError;
 use crate::spirv::{SpvInst, SpvType};
 use crate::spirv_defs as spv;
+use crate::spirv_operands::{OpShape, op_shape};
 
 impl LowerCtx<'_> {
     pub(super) fn un(&mut self, blk: BlockId, info: ValInfo, op: UnOp, a: Val) -> Val {
@@ -213,11 +214,7 @@ impl LowerCtx<'_> {
                 (Some(c), _) | (None, Some(c)) => {
                     self.func.emit(blk, ValInfo::VCC, Op::Cmp(c, a, b))
                 }
-                (None, None) => {
-                    return Err(CompileError::new(format!(
-                        "unsupported binary spir-v op {op}"
-                    )));
-                }
+                (None, None) => return Err(unsupported(op)),
             },
         };
         Ok(res)
@@ -355,11 +352,9 @@ impl LowerCtx<'_> {
                 Ok(LoweredVal::Scalar(self.func.emit(blk, info, bfe)))
             }
             _ => {
-                if operands.len() < 2 {
-                    return Err(CompileError::new(format!(
-                        "unsupported spir-v opcode {op} with {} operands",
-                        operands.len()
-                    )));
+                let binary = |s: OpShape| s.prefix_len == 2 && s.prefix_ids == 0b11;
+                if !op_shape(op).is_some_and(binary) {
+                    return Err(unsupported(op));
                 }
                 if self.is_int64_id(operands[0]) {
                     return self.lower_alu64_pair(blk, op, operands);
