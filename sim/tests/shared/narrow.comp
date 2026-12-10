@@ -1,0 +1,20 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) buffer Out { uint o[]; };
+struct P { uint8_t a; uint b; int16_t c; };
+shared uint8_t s8[64];
+shared int16_t s16[64];
+shared P sp[64];
+void main() {
+    uint i = gl_LocalInvocationID.x;
+    s8[i] = uint8_t(i * 5u + 200u);
+    s16[i] = int16_t(int(i) * -700);
+    sp[i] = P(uint8_t(i + 1u), i * 0x01010101u, int16_t(-int(i)));
+    barrier();
+    uint m = 63u - i;
+    P p = sp[m];
+    o[i] = uint(s8[m]) ^ uint(int(s16[m])) * 3u ^ uint(p.a) << 24 ^ p.b * 7u
+        ^ uint(int(p.c)) * 11u;
+}

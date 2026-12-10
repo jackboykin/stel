@@ -264,8 +264,18 @@ pub(crate) struct Wave {
 
 fn moved_bytes(op: Op) -> usize {
     match op {
-        Op::BufferLoadU8 | Op::BufferStoreB8 | Op::GlobalLoadU8 | Op::GlobalStoreB8 => 1,
-        Op::BufferLoadU16 | Op::BufferStoreB16 | Op::GlobalLoadU16 | Op::GlobalStoreB16 => 2,
+        Op::BufferLoadU8
+        | Op::BufferStoreB8
+        | Op::GlobalLoadU8
+        | Op::GlobalStoreB8
+        | Op::DsLoadU8
+        | Op::DsStoreB8 => 1,
+        Op::BufferLoadU16
+        | Op::BufferStoreB16
+        | Op::GlobalLoadU16
+        | Op::GlobalStoreB16
+        | Op::DsLoadU16
+        | Op::DsStoreB16 => 2,
         _ => 4,
     }
 }
@@ -882,15 +892,21 @@ impl Wave {
         Ok(())
     }
 
-    /// DS loads and stores; out-of-range LDS reads a dword as 0 if any of
+    /// DS loads and stores; out-of-range LDS reads a value as 0 if any of
     /// its bytes is outside, and stores drop only the outside bytes
     /// (§3.3.5.1, unaligned mode, which SH_MEM_CONFIG selects).
     fn lds(&mut self, i: &Inst, lds: &mut [u8]) -> Result<(), SimError> {
         let m = i.mem;
         let store = matches!(
             i.op,
-            Op::DsStoreB32 | Op::DsStoreB64 | Op::DsStoreB96 | Op::DsStoreB128
+            Op::DsStoreB8
+                | Op::DsStoreB16
+                | Op::DsStoreB32
+                | Op::DsStoreB64
+                | Op::DsStoreB96
+                | Op::DsStoreB128
         );
+        let n = moved_bytes(i.op);
         let exec = self.exec();
         let Dst::Vgpr(vdst) = i.dst else {
             return Ok(());
@@ -918,12 +934,17 @@ impl Wave {
                 }
                 if store {
                     let x = self.v(usize::from(m.data) + k, lane)?.to_le_bytes();
-                    lds.iter_mut().skip(a).zip(x).for_each(|(d, b)| *d = b);
+                    lds.iter_mut()
+                        .skip(a)
+                        .zip(&x[..n])
+                        .for_each(|(d, b)| *d = *b);
                     continue;
                 }
-                let w = lds
-                    .get(a..a + 4)
-                    .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+                let mut w = [0; 4];
+                if let Some(b) = lds.get(a..a + n) {
+                    w[..n].copy_from_slice(b);
+                }
+                let w = u32::from_le_bytes(w);
                 self.put_v(usize::from(vdst) + k, lane, w)?;
             }
         }
