@@ -995,8 +995,8 @@ impl LowerCtx<'_> {
         width: usize,
         part: Part,
     ) -> Result<Vec<Val>, CompileError> {
-        if part != Part::Dwords && !matches!(mem, Mem::Buffer { .. } | Mem::Global { .. }) {
-            return Err(CompileError::new("a narrow value outside a storage buffer"));
+        if part != Part::Dwords && matches!(mem, Mem::PushConst) {
+            return Err(CompileError::new("a narrow value in push constants"));
         }
         let loaded = match mem {
             Mem::PushConst => {
@@ -1062,6 +1062,7 @@ impl LowerCtx<'_> {
                     vaddr,
                     offset,
                     width: width as u8,
+                    part,
                 };
                 self.func.emit(blk, ValInfo::vgpr(width as u8), load)
             }
@@ -1179,8 +1180,8 @@ impl LowerCtx<'_> {
         comps: &[Val],
         part: Part,
     ) -> Result<(), CompileError> {
-        if part != Part::Dwords && !matches!(mem, Mem::Buffer { .. } | Mem::Global { .. }) {
-            return Err(CompileError::new("a narrow value outside a storage buffer"));
+        if part != Part::Dwords && matches!(mem, Mem::PushConst) {
+            return Err(CompileError::new("a narrow value in push constants"));
         }
         let width = comps.len() as u8;
         match mem {
@@ -1220,6 +1221,7 @@ impl LowerCtx<'_> {
                     data,
                     offset,
                     width,
+                    part,
                 };
                 self.func.emit_void(blk, store);
             }

@@ -418,12 +418,14 @@ pub enum Op {
         vaddr: Val,
         offset: u16,
         width: u8,
+        part: Part,
     },
     DsStore {
         vaddr: Val,
         data: Val,
         offset: u16,
         width: u8,
+        part: Part,
     },
 
     SetM0(Val),

@@ -1514,10 +1514,15 @@ impl<'a> Emitter<'a> {
                 vaddr,
                 offset,
                 width,
+                part,
             } => {
                 let va = self.vgpr_num(vaddr)?;
                 let vd = self.vdst_of(Self::need_dst(dst, "DsLoad")?)?;
-                let ds_op = sized(width, "LDS load", DS_LOAD)?;
+                let ds_op = match part {
+                    Part::Dwords => sized(width, "LDS load", DS_LOAD)?,
+                    Part::Half => d::OP_DS_LOAD_U16,
+                    Part::Byte => d::OP_DS_LOAD_U8,
+                };
                 self.asm.ds_load(ds_op, vd, va, offset);
                 self.wait.ds.issue(vd..vd + width);
             }
@@ -1526,10 +1531,15 @@ impl<'a> Emitter<'a> {
                 data,
                 offset,
                 width,
+                part,
             } => {
                 let va = self.vgpr_num(vaddr)?;
                 let vdata = self.vgpr_num(data)?;
-                let ds_op = sized(width, "LDS store", DS_STORE)?;
+                let ds_op = match part {
+                    Part::Dwords => sized(width, "LDS store", DS_STORE)?,
+                    Part::Half => d::OP_DS_STORE_B16,
+                    Part::Byte => d::OP_DS_STORE_B8,
+                };
                 self.asm.ds_store(ds_op, va, vdata, offset);
                 self.wait.ds.issue((vdata..vdata + width).chain([va]));
             }

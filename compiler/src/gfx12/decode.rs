@@ -130,6 +130,8 @@ ops! {
     DsLoadB32 "ds_load_b32", DsLoadB64 "ds_load_b64", DsLoadB96 "ds_load_b96",
     DsLoadB128 "ds_load_b128", DsStoreB32 "ds_store_b32", DsStoreB64 "ds_store_b64",
     DsStoreB96 "ds_store_b96", DsStoreB128 "ds_store_b128",
+    DsLoadU8 "ds_load_u8", DsLoadU16 "ds_load_u16",
+    DsStoreB8 "ds_store_b8", DsStoreB16 "ds_store_b16",
     DsAddRtnU32 "ds_add_rtn_u32",
     DsSubRtnU32 "ds_sub_rtn_u32",
     DsMinRtnI32 "ds_min_rtn_i32",
@@ -416,6 +418,10 @@ const DS: &[(u32, Op)] = &[
     (d::OP_DS_LOAD_B96, Op::DsLoadB96),
     (d::OP_DS_LOAD_B128, Op::DsLoadB128),
     (d::OP_DS_STORE_B32, Op::DsStoreB32),
+    (d::OP_DS_LOAD_U8, Op::DsLoadU8),
+    (d::OP_DS_LOAD_U16, Op::DsLoadU16),
+    (d::OP_DS_STORE_B8, Op::DsStoreB8),
+    (d::OP_DS_STORE_B16, Op::DsStoreB16),
     (d::OP_DS_STORE_B64, Op::DsStoreB64),
     (d::OP_DS_STORE_B96, Op::DsStoreB96),
     (d::OP_DS_STORE_B128, Op::DsStoreB128),
@@ -967,7 +973,11 @@ pub fn data_dwords(op: Op) -> u8 {
         | Op::GlobalAtomicAddU32
         | Op::GlobalAtomicMaxU32
         | Op::DsLoadB32
-        | Op::DsStoreB32 => 1,
+        | Op::DsStoreB32
+        | Op::DsLoadU8
+        | Op::DsLoadU16
+        | Op::DsStoreB8
+        | Op::DsStoreB16 => 1,
         Op::SLoadB64
         | Op::BufferLoadB64
         | Op::BufferStoreB64

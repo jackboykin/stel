@@ -317,6 +317,7 @@ impl LowerCtx<'_> {
                 data,
                 offset: lds_dword(k),
                 width: 1,
+                part: Part::Dwords,
             };
             self.func.emit_void(blk, op);
         }
@@ -426,6 +427,7 @@ impl LowerCtx<'_> {
             vaddr: at,
             offset,
             width: 4,
+            part: Part::Dwords,
         };
         let offsets = self.func.emit(share, ValInfo::V4, ds_load(0));
         let fits = self.func.emit(share, ValInfo::V4, ds_load(16));
@@ -554,6 +556,7 @@ impl LowerCtx<'_> {
                 data,
                 offset: base,
                 width: 1,
+                part: Part::Dwords,
             };
             self.func.emit_void(at, op);
         }
@@ -657,6 +660,7 @@ impl LowerCtx<'_> {
                     vaddr: at,
                     offset: lds_dword(k),
                     width: 1,
+                    part: Part::Dwords,
                 };
                 vals.push(self.func.emit(blk, ValInfo::V1, op));
             }

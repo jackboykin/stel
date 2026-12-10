@@ -297,7 +297,12 @@ fn is_buffer_store(op: Op) -> bool {
 fn is_ds_store(op: Op) -> bool {
     matches!(
         op,
-        Op::DsStoreB32 | Op::DsStoreB64 | Op::DsStoreB96 | Op::DsStoreB128
+        Op::DsStoreB8
+            | Op::DsStoreB16
+            | Op::DsStoreB32
+            | Op::DsStoreB64
+            | Op::DsStoreB96
+            | Op::DsStoreB128
     )
 }
 
