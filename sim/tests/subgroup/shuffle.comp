@@ -1,0 +1,29 @@
+#version 450
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_KHR_shader_subgroup_shuffle_relative : require
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) buffer Out { uint o[]; };
+void main() {
+    uint i = gl_LocalInvocationID.x;
+    uint l = gl_SubgroupInvocationID;
+    uint x = i * 7u + 3u;
+    uint at = i * 9u;
+    o[at] = subgroupShuffle(x, (l * 5u) & 31u);
+    o[at + 1u] = subgroupShuffleXor(x, 6u);
+    o[at + 2u] = subgroupShuffleDown(x, 3u);
+    o[at + 3u] = subgroupShuffleUp(x, 2u);
+    o[at + 4u] = subgroupShuffle(i % 3u == 0u, 31u - l) ? 1u : 0u;
+    uvec2 f = subgroupShuffleXor(uvec2(x, ~x), 1u);
+    o[at + 5u] = f.x ^ f.y;
+    o[at + 6u] = subgroupShuffle(x, 5u) + subgroupShuffle(gl_WorkGroupID.x + 9u, l);
+    uint g = 0u;
+    if (l % 4u != 0u) {
+        g = subgroupShuffle(x, l | 1u);
+    }
+    o[at + 7u] = g;
+    uint h = 0u;
+    if (l < 8u) {
+        h = subgroupShuffleXor(x, 4u);
+    }
+    o[at + 8u] = h;
+}

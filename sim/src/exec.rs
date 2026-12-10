@@ -400,6 +400,7 @@ impl Wave {
             Unit::Smem => self.smem(&i, env.mem).map(|_| Flow::Next)?,
             Unit::Valu => self.valu(&i, prog.fp, env.approx).map(|_| Flow::Next)?,
             Unit::Buffer => self.buffer(&i, env.mem).map(|_| Flow::Next)?,
+            Unit::Lds if i.op == Op::DsBpermuteB32 => self.bpermute(&i).map(|_| Flow::Next)?,
             Unit::Lds => self.lds(&i, env.lds).map(|_| Flow::Next)?,
             Unit::Image => self.image(&i, env).map(|_| Flow::Next)?,
             Unit::Global => self.global(&i, env.mem).map(|_| Flow::Next)?,
@@ -888,6 +889,28 @@ impl Wave {
             for (k, ch) in enabled().enumerate() {
                 self.put_v(usize::from(g.data) + k, lane, c[ch])?;
             }
+        }
+        Ok(())
+    }
+
+    /// Each lane takes `data` from the lane its address names in dwords,
+    /// modulo the wave; a lane that is off gives 0 (RDNA4 ISA, DS_BPERMUTE_B32:
+    /// EXEC applies to the reads as well as the writes). LDS is not touched.
+    fn bpermute(&mut self, i: &Inst) -> Result<(), SimError> {
+        let (m, exec) = (i.mem, self.exec());
+        let Dst::Vgpr(vdst) = i.dst else {
+            return Ok(());
+        };
+        let mut got = [0; LANES];
+        for lane in (0..LANES).filter(|l| exec >> l & 1 != 0) {
+            let addr = self.v(usize::from(m.base), lane)?.wrapping_add(m.offset);
+            let from = (addr / 4) as usize % LANES;
+            if exec >> from & 1 != 0 {
+                got[lane] = self.v(usize::from(m.data), from)?;
+            }
+        }
+        for lane in (0..LANES).filter(|l| exec >> l & 1 != 0) {
+            self.put_v(usize::from(vdst), lane, got[lane])?;
         }
         Ok(())
     }
