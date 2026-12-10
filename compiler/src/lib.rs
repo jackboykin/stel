@@ -1421,6 +1421,7 @@ mod tests {
                 data,
                 offset: 0,
                 width: 1,
+                part: crate::ir::Part::Dwords,
                 coherent: false,
             };
             func.emit_void(blk, store);

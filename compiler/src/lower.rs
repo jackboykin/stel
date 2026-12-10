@@ -705,7 +705,122 @@ impl<'a> LowerCtx<'a> {
         out
     }
 
+    fn narrow_scalar(&self, ty: u32) -> Option<SpvType> {
+        let ty = match self.spv.ty(ty) {
+            Some(&SpvType::Vector { elem, .. }) => elem,
+            _ => ty,
+        };
+        match self.spv.ty(ty) {
+            Some(&SpvType::Int {
+                bits: bits @ (8 | 16),
+                signed,
+            }) => Some(SpvType::Int { bits, signed }),
+            Some(SpvType::Float { bits: 16 }) => Some(SpvType::Float { bits: 16 }),
+            _ => None,
+        }
+    }
+
+    fn component_bits(&self, ty: u32) -> u32 {
+        match self.narrow_scalar(ty) {
+            Some(SpvType::Int { bits, .. } | SpvType::Float { bits }) => bits,
+            _ => 32,
+        }
+    }
+
+    /// Readies `inst`'s 8- and 16-bit operands. Such a value is the low
+    /// bits of its register, the rest meaning nothing, so moving or
+    /// converting one needs nothing more. An instruction that computes with
+    /// a narrow integer reads it extended, by sign where it reads it as
+    /// signed, and its own narrow result is the low bits of what it
+    /// computes. The extensions stand in for the operands while `inst`
+    /// lowers; the returned slots put the operands back. Computing with a
+    /// 16-bit float is refused.
+    fn extend_narrow_reads(
+        &mut self,
+        blk: BlockId,
+        inst: &SpvInst,
+    ) -> Result<Vec<(u32, Option<LoweredVal>)>, CompileError> {
+        let moves = matches!(
+            inst.opcode,
+            spv::OPLOAD
+                | spv::OPSTORE
+                | spv::OPCOPYOBJECT
+                | spv::OPCOPYLOGICAL
+                | spv::OPCOMPOSITECONSTRUCT
+                | spv::OPCOMPOSITEEXTRACT
+                | spv::OPCOMPOSITEINSERT
+                | spv::OPVECTORSHUFFLE
+                | spv::OPSELECT
+                | spv::OPUNDEF
+                | spv::OPPHI
+                | spv::OPBITCAST
+                | spv::OPFCONVERT
+                | spv::OPUCONVERT
+                | spv::OPSCONVERT
+        );
+        if moves {
+            return Ok(Vec::new());
+        }
+        let mut reads = Vec::new();
+        inst.visit_id_operands(|id| reads.push(id));
+        reads.sort_unstable();
+        reads.dedup();
+        let narrow = |this: &Self, id| this.ty_of(id).ok().and_then(|ty| this.narrow_scalar(ty));
+        let half_float = |t: Option<SpvType>| matches!(t, Some(SpvType::Float { .. }));
+        if half_float(inst.ty.and_then(|ty| self.narrow_scalar(ty)))
+            || reads.iter().any(|&id| half_float(narrow(self, id)))
+        {
+            return Err(CompileError::new(format!(
+                "spir-v opcode {} computes with a 16-bit float",
+                inst.opcode
+            )));
+        }
+        let signed = match inst.opcode {
+            spv::OPCONVERTSTOF
+            | spv::OPSDIV
+            | spv::OPSREM
+            | spv::OPSMOD
+            | spv::OPSHIFTRIGHTARITHMETIC
+            | spv::OPSLESSTHAN
+            | spv::OPSLESSTHANEQUAL
+            | spv::OPSGREATERTHAN
+            | spv::OPSGREATERTHANEQUAL => true,
+            spv::OPEXTINST => matches!(
+                inst.operands.get(1).copied(),
+                Some(
+                    spv::GLSL_STD_450_SABS
+                        | spv::GLSL_STD_450_SSIGN
+                        | spv::GLSL_STD_450_SMIN
+                        | spv::GLSL_STD_450_SMAX
+                        | spv::GLSL_STD_450_SCLAMP
+                )
+            ),
+            _ => false,
+        };
+        let mut held = Vec::new();
+        for id in reads {
+            let Some(SpvType::Int { bits, .. }) = narrow(self, id) else {
+                continue;
+            };
+            let comps = self.get_val(blk, id)?.as_components()?;
+            let wide = comps.into_iter().map(|x| self.extend(blk, x, bits, signed));
+            let wide = LoweredVal::from_components(wide.collect());
+            held.push((id, self.val(id).cloned()));
+            self.set_val(id, wide);
+        }
+        Ok(held)
+    }
+
     fn lower_inst(&mut self, blk: BlockId, inst: &SpvInst) -> Result<BlockId, CompileError> {
+        let held = self.extend_narrow_reads(blk, inst)?;
+        let out = self.lower_op(blk, inst);
+        for (id, v) in held {
+            self.vals[id as usize] = v;
+        }
+        out
+    }
+
+    fn lower_op(&mut self, blk: BlockId, inst: &SpvInst) -> Result<BlockId, CompileError> {
         let op = inst.opcode;
         match op {
             spv::OPUNDEF => {
@@ -973,11 +1088,25 @@ impl<'a> LowerCtx<'a> {
                 }
                 self.set_val(res, LoweredVal::from_components(out));
             }
-            spv::OPBITCAST | spv::OPCONVERTUTOPTR | spv::OPCONVERTPTRTOU => {
+            spv::OPBITCAST => {
                 let res = need_result(inst, "OpBitcast")?;
+                let dst_ty = need_ty(inst, "OpBitcast")?;
                 let src_id = need_op(&inst.operands, 0, "OpBitcast")?;
+                let v = self.lower_bitcast(blk, src_id, dst_ty)?;
+                self.set_val(res, v);
+            }
+            spv::OPCONVERTUTOPTR | spv::OPCONVERTPTRTOU => {
+                let res = need_result(inst, "OpConvertUToPtr")?;
+                let src_id = need_op(&inst.operands, 0, "OpConvertUToPtr")?;
                 let v = self.get_val(blk, src_id)?;
                 self.set_val(res, v);
+            }
+            spv::OPFCONVERT => {
+                let res = need_result(inst, "OpFConvert")?;
+                let dst_ty = need_ty(inst, "OpFConvert")?;
+                let src_id = need_op(&inst.operands, 0, "OpFConvert")?;
+                let out = self.lower_float_convert(blk, res, src_id, dst_ty)?;
+                self.set_val(res, out);
             }
             spv::OPUCONVERT | spv::OPSCONVERT => {
                 let res = need_result(inst, "OpIntConvert")?;

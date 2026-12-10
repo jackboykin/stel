@@ -11,7 +11,9 @@ use crate::gfx12::encode::{
     Src, VBuffer, VGlobal, VImage, VSample, Vop3Mods,
 };
 use crate::gfx12::isa_defs as d;
-use crate::ir::{Atomic, Bank, BinOp, BlockId, BufAtomic, CmpOp, Function, Op, Term, UnOp, Val};
+use crate::ir::{
+    Atomic, Bank, BinOp, BlockId, BufAtomic, CmpOp, Function, Op, Part, Term, UnOp, Val,
+};
 use crate::lower::{LoweredCompute, LoweredPixel, LoweredVertex};
 use crate::record::{CompileError, ComputeShader, PixelShader, VertexShader};
 use crate::regalloc::{self, EdgeCopy, PhysLoc, RegAlloc};
@@ -828,6 +830,26 @@ impl<'a> Emitter<'a> {
                             );
                             return Ok(());
                         }
+                        // The half-precision side is the low half of its
+                        // register, which only the VOP3 form names for all
+                        // 256 VGPRs; a constant there would read as f16, so
+                        // one comes in through a VGPR.
+                        UnOp::CvtF16F32 => {
+                            let op = d::OP_V_CVT_F16_F32 + d::VOP3_FROM_VOP1;
+                            self.emit_vop3(op, vd, sa, zero, zero, Vop3Mods::default());
+                            return Ok(());
+                        }
+                        UnOp::CvtF32F16 => {
+                            let mut sa = sa;
+                            if !matches!(sa, Src::Vgpr(_) | Src::Sgpr(_)) {
+                                let sv = self.scratch_vgpr();
+                                self.emit_v_mov(sv, sa);
+                                sa = Src::Vgpr(sv);
+                            }
+                            let op = d::OP_V_CVT_F32_F16 + d::VOP3_FROM_VOP1;
+                            self.emit_vop3(op, vd, sa, zero, zero, Vop3Mods::default());
+                            return Ok(());
+                        }
                         UnOp::BitCount => {
                             self.emit_vop3(
                                 d::OP_V_BCNT_U32_B32,
@@ -1077,6 +1099,7 @@ impl<'a> Emitter<'a> {
                 voff,
                 offset,
                 width,
+                part,
                 coherent,
             } => {
                 let srsrc = self.sgpr_num(rsrc)?;
@@ -1085,7 +1108,11 @@ impl<'a> Emitter<'a> {
                     None => (0, false),
                 };
                 let vdst = self.vdst_of(Self::need_dst(dst, "BufferLoad")?)?;
-                let buf_op = sized(width, "buffer load", BUFFER_LOAD)?;
+                let buf_op = match part {
+                    Part::Dwords => sized(width, "buffer load", BUFFER_LOAD)?,
+                    Part::Half => d::OP_BUFFER_LOAD_U16,
+                    Part::Byte => d::OP_BUFFER_LOAD_U8,
+                };
                 let cpol = cpol(coherent);
                 self.asm.vbuffer(VBuffer {
                     op: buf_op,
@@ -1106,6 +1133,7 @@ impl<'a> Emitter<'a> {
                 data,
                 offset,
                 width,
+                part,
                 coherent,
             } => {
                 let srsrc = self.sgpr_num(rsrc)?;
@@ -1114,7 +1142,11 @@ impl<'a> Emitter<'a> {
                     None => (0, false),
                 };
                 let vdata = self.vgpr_num(data)?;
-                let buf_op = sized(width, "buffer store", BUFFER_STORE)?;
+                let buf_op = match part {
+                    Part::Dwords => sized(width, "buffer store", BUFFER_STORE)?,
+                    Part::Half => d::OP_BUFFER_STORE_B16,
+                    Part::Byte => d::OP_BUFFER_STORE_B8,
+                };
                 let cpol = cpol(coherent);
                 self.asm.vbuffer(VBuffer {
                     op: buf_op,
@@ -1429,11 +1461,16 @@ impl<'a> Emitter<'a> {
                 addr,
                 offset,
                 width,
+                part,
                 coherent,
             } => {
                 let vaddr = self.vgpr_num(addr)?;
                 let vdst = self.vdst_of(Self::need_dst(dst, "GlobalLoad")?)?;
-                let op = sized(width, "global load", GLOBAL_LOAD)?;
+                let op = match part {
+                    Part::Dwords => sized(width, "global load", GLOBAL_LOAD)?,
+                    Part::Half => d::OP_GLOBAL_LOAD_U16,
+                    Part::Byte => d::OP_GLOBAL_LOAD_U8,
+                };
                 self.asm.vglobal(VGlobal {
                     op,
                     vdst,
@@ -1450,11 +1487,16 @@ impl<'a> Emitter<'a> {
                 data,
                 offset,
                 width,
+                part,
                 coherent,
             } => {
                 let vaddr = self.vgpr_num(addr)?;
                 let vsrc = self.vgpr_num(data)?;
-                let op = sized(width, "global store", GLOBAL_STORE)?;
+                let op = match part {
+                    Part::Dwords => sized(width, "global store", GLOBAL_STORE)?,
+                    Part::Half => d::OP_GLOBAL_STORE_B16,
+                    Part::Byte => d::OP_GLOBAL_STORE_B8,
+                };
                 self.asm.vglobal(VGlobal {
                     op,
                     vdst: 0,

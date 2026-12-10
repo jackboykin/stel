@@ -157,6 +157,10 @@ pub enum UnOp {
     CvtF32U32,
     CvtI32F32,
     CvtU32F32,
+    /// The f16 lands in the low half of the register, the high half kept.
+    CvtF16F32,
+    /// Reads the f16 in the low half of its source.
+    CvtF32F16,
     BitCount,
 }
 
@@ -237,6 +241,15 @@ impl Atomic {
     }
 }
 
+/// What a buffer move carries: `width` whole dwords, or one 16- or 8-bit
+/// value in the low bits of a single dword.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Dwords,
+    Half,
+    Byte,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Op {
     Const(u32),
@@ -300,6 +313,7 @@ pub enum Op {
         voff: Option<Val>,
         offset: u32,
         width: u8,
+        part: Part,
         coherent: bool,
     },
     BufferStore {
@@ -308,6 +322,7 @@ pub enum Op {
         data: Val,
         offset: u32,
         width: u8,
+        part: Part,
         coherent: bool,
     },
     BufferAtomic {
@@ -380,6 +395,7 @@ pub enum Op {
         addr: Val,
         offset: i32,
         width: u8,
+        part: Part,
         coherent: bool,
     },
     GlobalStore {
@@ -387,6 +403,7 @@ pub enum Op {
         data: Val,
         offset: i32,
         width: u8,
+        part: Part,
         coherent: bool,
     },
     /// Change a dword of lds and return what it held. `Cmpswap` takes the

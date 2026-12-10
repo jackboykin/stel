@@ -774,6 +774,151 @@ impl LowerCtx<'_> {
             .is_some_and(|b| b == 64)
     }
 
+    pub(super) fn float_bits(&self, ty: u32) -> Option<u32> {
+        let ty = match self.spv.ty(ty) {
+            Some(&SpvType::Vector { elem, .. }) => elem,
+            _ => ty,
+        };
+        match self.spv.ty(ty) {
+            Some(&SpvType::Float { bits }) => Some(bits),
+            _ => None,
+        }
+    }
+
+    pub(super) fn lower_float_convert(
+        &mut self,
+        blk: BlockId,
+        res: u32,
+        src_id: u32,
+        dst_ty: u32,
+    ) -> Result<LoweredVal, CompileError> {
+        let src_bits = self.float_bits(self.ty_of(src_id)?);
+        let comps = self.get_val(blk, src_id)?.as_components()?;
+        let cvt = match (src_bits, self.float_bits(dst_ty)) {
+            (Some(a), Some(b)) if a == b => return Ok(LoweredVal::from_components(comps)),
+            (Some(16), Some(32)) => UnOp::CvtF32F16,
+            (Some(32), Some(16)) => UnOp::CvtF16F32,
+            (a, b) => {
+                return Err(CompileError::new(format!(
+                    "unsupported float width conversion {a:?} -> {b:?}"
+                )));
+            }
+        };
+        let rounding = self.spv.decoration(res).and_then(|d| d.fp_rounding);
+        let toward_zero = match rounding {
+            None | Some(spv::FP_ROUNDING_RTE) => false,
+            Some(spv::FP_ROUNDING_RTZ) if cvt == UnOp::CvtF16F32 => true,
+            Some(mode) => {
+                return Err(CompileError::new(format!(
+                    "a float conversion rounding by mode {mode}"
+                )));
+            }
+        };
+        let mut out = Vec::with_capacity(comps.len());
+        for x in comps {
+            let near = self.un(blk, ValInfo::V1, cvt, x);
+            out.push(match toward_zero {
+                true => self.half_toward_zero(blk, x, near),
+                false => near,
+            });
+        }
+        Ok(LoweredVal::from_components(out))
+    }
+
+    /// `near`, the half nearest `x`, as the half next toward zero where
+    /// it lies past `x`. The card converts to the nearest only. A half's
+    /// bits less one is the half next toward zero, the largest finite one
+    /// from an infinity; a NaN lies past nothing.
+    fn half_toward_zero(&mut self, blk: BlockId, x: Val, near: Val) -> Val {
+        let back = self.un(blk, ValInfo::V1, UnOp::CvtF32F16, near);
+        let size = self.emit_const_s(blk, 0x7fff_ffff);
+        let [reached, asked] = [back, x].map(|v| {
+            let v = self.ensure_vgpr(blk, v);
+            self.bin(blk, ValInfo::V1, BinOp::And, v, size)
+        });
+        let past = Op::Cmp(CmpOp::GtF32, reached, asked);
+        let past = self.func.emit(blk, ValInfo::VCC, past);
+        let one = self.emit_const_s(blk, 1);
+        let inward = self.bin(blk, ValInfo::V1, BinOp::Sub, near, one);
+        self.select(blk, ValInfo::V1, past, inward, near)
+    }
+
+    pub(super) fn extend(&mut self, blk: BlockId, x: Val, bits: u32, signed: bool) -> Val {
+        if let Some(&c) = self.consts.get(&x) {
+            let up = 32 - bits;
+            let c = if signed {
+                ((c << up) as i32 >> up) as u32
+            } else {
+                c << up >> up
+            };
+            return self.emit_const_s(blk, c);
+        }
+        let (src, offset, width) = (x, 0, bits as u8);
+        let op = if signed {
+            Op::BfeI32 { src, offset, width }
+        } else {
+            Op::BfeU32 { src, offset, width }
+        };
+        self.func.emit(blk, self.like(&[x]), op)
+    }
+
+    fn like(&self, of: &[Val]) -> ValInfo {
+        if of.iter().any(|&v| self.func.info(v).bank == Bank::Vgpr) {
+            ValInfo::V1
+        } else {
+            ValInfo::S1
+        }
+    }
+
+    pub(super) fn lower_bitcast(
+        &mut self,
+        blk: BlockId,
+        src_id: u32,
+        dst_ty: u32,
+    ) -> Result<LoweredVal, CompileError> {
+        let comps = self.get_val(blk, src_id)?.as_components()?;
+        let sb = self.component_bits(self.ty_of(src_id)?);
+        let db = self.component_bits(dst_ty);
+        let mut out = Vec::new();
+        if sb < db {
+            for group in comps.chunks((db / sb) as usize) {
+                let mut acc = None;
+                for (j, &c) in (0u32..).zip(group) {
+                    let at = j * sb;
+                    // Above the top of a dword its high bits fall away;
+                    // below, they would land on the next component's.
+                    let mut part = if at + sb < db {
+                        self.extend(blk, c, sb, false)
+                    } else {
+                        c
+                    };
+                    if at > 0 {
+                        let by = self.emit_const_s(blk, at);
+                        part = self.bin(blk, self.like(&[part]), BinOp::Shl, part, by);
+                    }
+                    acc = Some(match acc {
+                        Some(a) => self.bin(blk, self.like(&[a, part]), BinOp::Or, a, part),
+                        None => part,
+                    });
+                }
+                out.extend(acc);
+            }
+        } else {
+            for c in comps {
+                out.push(c);
+                for j in 1..sb / db {
+                    let (src, offset, width) = (c, (j * db) as u8, db as u8);
+                    out.push(self.func.emit(
+                        blk,
+                        self.like(&[c]),
+                        Op::BfeU32 { src, offset, width },
+                    ));
+                }
+            }
+        }
+        Ok(LoweredVal::from_components(out))
+    }
+
     pub(super) fn lower_int_convert(
         &mut self,
         blk: BlockId,
@@ -783,8 +928,14 @@ impl LowerCtx<'_> {
     ) -> Result<LoweredVal, CompileError> {
         let src_bits = self.int_bits(self.ty_of(src_id)?).unwrap_or(32);
         let dst_bits = self.int_bits(dst_ty).unwrap_or(32);
-        let comps = self.get_val(blk, src_id)?.as_components()?;
-        match (src_bits, dst_bits) {
+        let mut comps = self.get_val(blk, src_id)?.as_components()?;
+        if src_bits < 32 && dst_bits > src_bits {
+            for x in &mut comps {
+                *x = self.extend(blk, *x, src_bits, signed);
+            }
+        }
+        let held = |bits: u32| bits.max(32);
+        match (held(src_bits), held(dst_bits)) {
             (32, 32) | (64, 64) => Ok(LoweredVal::from_components(comps)),
             (32, 64) => {
                 let mut out = Vec::with_capacity(comps.len() * 2);

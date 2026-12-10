@@ -13,7 +13,7 @@ use alloc::vec::Vec;
 use alloc::{format, vec};
 
 use super::LowerCtx;
-use crate::ir::{Atomic, BinOp, BlockId, CmpOp, Op, Term, Val, ValInfo};
+use crate::ir::{Atomic, BinOp, BlockId, CmpOp, Op, Part, Term, Val, ValInfo};
 use crate::record::{CompileError, XFB_BUFFERS};
 use crate::spirv::{Decorations, SpvModule, SpvType};
 use crate::spirv_defs as spv;
@@ -670,6 +670,7 @@ impl LowerCtx<'_> {
                     data,
                     offset: j as u32 * cap.strides[d.buffer] + d.offset,
                     width: 1,
+                    part: Part::Dwords,
                     coherent: false,
                 };
                 self.func.emit_void(blk, op);

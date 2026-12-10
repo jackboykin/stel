@@ -288,6 +288,8 @@ fn is_buffer_store(op: Op) -> bool {
             | Op::BufferStoreB64
             | Op::BufferStoreB96
             | Op::BufferStoreB128
+            | Op::BufferStoreB8
+            | Op::BufferStoreB16
             | Op::BufferStoreFormatXyzw
     )
 }

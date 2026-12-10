@@ -2,7 +2,7 @@ use alloc::format;
 use alloc::vec::Vec;
 
 use super::{AddrExpr, LowerCtx, LoweredVal, Mem, Ptr, Slot, need_op, need_result};
-use crate::ir::{Bank, BinOp, BlockId, BufAtomic, CmpOp, Op, Val, ValInfo};
+use crate::ir::{Bank, BinOp, BlockId, BufAtomic, CmpOp, Op, Part, Val, ValInfo};
 use crate::record::{BindingKind, CompileError, DESCRIPTOR_SLOT_BYTES, PushLoc};
 use crate::spirv::{Lay, SpvInst, SpvType};
 use crate::spirv_defs as spv;
@@ -928,8 +928,8 @@ impl LowerCtx<'_> {
                 mem, offset, lay, ..
             } => {
                 let mut vs = Vec::with_capacity(width);
-                for (at, count) in self.runs(res_ty, lay, &offset)? {
-                    vs.extend(self.load_run(blk, mem, at, count)?);
+                for (at, count, part) in self.runs(res_ty, lay, &offset)? {
+                    vs.extend(self.load_run(blk, mem, at, count, part)?);
                 }
                 Ok(LoweredVal::from_components(vs))
             }
@@ -941,21 +941,28 @@ impl LowerCtx<'_> {
         ty: u32,
         lay: Lay,
         at: &AddrExpr,
-    ) -> Result<Vec<(AddrExpr, usize)>, CompileError> {
+    ) -> Result<Vec<(AddrExpr, usize, Part)>, CompileError> {
         let mut leaves = Vec::new();
         self.spv.leaves(ty, lay, 0, &mut leaves)?;
         let mut runs = Vec::with_capacity(leaves.len());
         for leaf in leaves {
             let at = |k: u32| self.add_const_addr(at.clone(), leaf.offset + k * leaf.stride);
-            if leaf.stride == leaf.size {
+            let narrow = match leaf.size {
+                1 => Some(Part::Byte),
+                2 => Some(Part::Half),
+                _ => None,
+            };
+            if let Some(part) = narrow {
+                runs.extend((0..leaf.count).map(|k| (at(k), 1, part)));
+            } else if leaf.stride == leaf.size {
                 let mut pos = 0u32;
                 while pos < leaf.count {
                     let take = (leaf.count - pos).min(4);
-                    runs.push((at(pos), take as usize));
+                    runs.push((at(pos), take as usize, Part::Dwords));
                     pos += take;
                 }
             } else {
-                runs.extend((0..leaf.count).map(|k| (at(k), 1)));
+                runs.extend((0..leaf.count).map(|k| (at(k), 1, Part::Dwords)));
             }
         }
         Ok(runs)
@@ -986,7 +993,11 @@ impl LowerCtx<'_> {
         mem: Mem,
         at: AddrExpr,
         width: usize,
+        part: Part,
     ) -> Result<Vec<Val>, CompileError> {
+        if part != Part::Dwords && !matches!(mem, Mem::Buffer { .. } | Mem::Global { .. }) {
+            return Err(CompileError::new("a narrow value outside a storage buffer"));
+        }
         let loaded = match mem {
             Mem::PushConst => {
                 let AddrExpr::Const(at) = at else {
@@ -1028,6 +1039,7 @@ impl LowerCtx<'_> {
                     voff,
                     offset,
                     width: width as u8,
+                    part,
                     coherent,
                 };
                 self.func.emit(blk, ValInfo::vgpr(width as u8), load)
@@ -1039,6 +1051,7 @@ impl LowerCtx<'_> {
                     addr,
                     offset,
                     width: width as u8,
+                    part,
                     coherent,
                 };
                 self.func.emit(blk, ValInfo::vgpr(width as u8), load)
@@ -1119,13 +1132,13 @@ impl LowerCtx<'_> {
                 let mut rest = comps.as_slice();
                 let runs = self.runs(pointee_ty, lay, &offset)?;
                 self.without_helpers(blk, |this| {
-                    for (at, count) in runs {
+                    for (at, count, part) in runs {
                         let Some((run, after)) = rest.split_at_checked(count) else {
                             return Err(CompileError::new(
                                 "a store of fewer components than its target holds",
                             ));
                         };
-                        this.store_run(blk, mem, at, run)?;
+                        this.store_run(blk, mem, at, run, part)?;
                         rest = after;
                     }
                     if !rest.is_empty() {
@@ -1164,7 +1177,11 @@ impl LowerCtx<'_> {
         mem: Mem,
         at: AddrExpr,
         comps: &[Val],
+        part: Part,
     ) -> Result<(), CompileError> {
+        if part != Part::Dwords && !matches!(mem, Mem::Buffer { .. } | Mem::Global { .. }) {
+            return Err(CompileError::new("a narrow value outside a storage buffer"));
+        }
         let width = comps.len() as u8;
         match mem {
             Mem::Buffer { rsrc, coherent } => {
@@ -1176,6 +1193,7 @@ impl LowerCtx<'_> {
                     data,
                     offset,
                     width,
+                    part,
                     coherent,
                 };
                 self.func.emit_void(blk, store);
@@ -1189,6 +1207,7 @@ impl LowerCtx<'_> {
                     data,
                     offset,
                     width,
+                    part,
                     coherent,
                 };
                 self.func.emit_void(blk, store);

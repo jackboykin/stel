@@ -1904,6 +1904,7 @@ mod tests {
                 voff: Some(lid),
                 offset: 0,
                 width: 4,
+                part: crate::ir::Part::Dwords,
                 coherent: false,
             },
         );
@@ -1916,6 +1917,7 @@ mod tests {
                 data: wide,
                 offset: 0,
                 width: 4,
+                part: crate::ir::Part::Dwords,
                 coherent: false,
             },
         );
@@ -2316,6 +2318,7 @@ mod tests {
                 voff: Some(lid),
                 offset: 0,
                 width: 2,
+                part: crate::ir::Part::Dwords,
                 coherent: false,
             },
         );
@@ -2334,6 +2337,7 @@ mod tests {
                 data: phi_w,
                 offset: 0,
                 width: 2,
+                part: crate::ir::Part::Dwords,
                 coherent: false,
             },
         );

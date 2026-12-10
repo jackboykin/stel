@@ -2,7 +2,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::ir::{Bank, BinOp, BlockId, Function, Inst, Op, Val, ValInfo};
+use crate::ir::{Bank, BinOp, BlockId, Function, Inst, Op, Part, Val, ValInfo};
 
 pub fn optimize(func: &mut Function) {
     fold_constants_and_offsets(func);
@@ -194,6 +194,7 @@ fn narrow(inst: &Inst) -> Option<(Access, u32, Val)> {
             voff,
             offset,
             width: 1,
+            part: Part::Dwords,
             coherent,
         } => (false, rsrc, voff, offset, coherent, inst.dst?),
         Op::BufferStore {
@@ -202,6 +203,7 @@ fn narrow(inst: &Inst) -> Option<(Access, u32, Val)> {
             data,
             offset,
             width: 1,
+            part: Part::Dwords,
             coherent,
         } => (true, rsrc, voff, offset, coherent, data),
         _ => return None,
@@ -267,6 +269,7 @@ fn widen_buffer_ops(func: &mut Function) {
                         data: wide,
                         offset,
                         width,
+                        part: Part::Dwords,
                         coherent,
                     },
                 });
@@ -279,6 +282,7 @@ fn widen_buffer_ops(func: &mut Function) {
                     voff,
                     offset,
                     width,
+                    part: Part::Dwords,
                     coherent,
                 },
             });

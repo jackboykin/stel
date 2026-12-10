@@ -40,6 +40,7 @@ pub struct Decorations {
     pub xfb_buffer: Option<u32>,
     pub xfb_stride: Option<u32>,
     pub stream: Option<u32>,
+    pub fp_rounding: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -837,9 +838,14 @@ impl SpvModule {
         };
         match self.ty(ty) {
             Some(SpvType::Void) => Ok(0),
-            Some(SpvType::Bool | SpvType::Int { bits: 32, .. } | SpvType::Float { bits: 32 }) => {
-                Ok(1)
-            }
+            // An 8- or 16-bit value lives in the low bits of a dword.
+            Some(
+                SpvType::Bool
+                | SpvType::Int {
+                    bits: 8 | 16 | 32, ..
+                }
+                | SpvType::Float { bits: 16 | 32 },
+            ) => Ok(1),
             Some(
                 SpvType::Int { bits: 64, .. }
                 | SpvType::Pointer {
@@ -1352,6 +1358,7 @@ fn apply_decoration(dec: &mut Decorations, kind: u32, args: &[u32]) {
         spv::DEC_XFBBUFFER => dec.xfb_buffer = args.first().copied(),
         spv::DEC_XFBSTRIDE => dec.xfb_stride = args.first().copied(),
         spv::DEC_STREAM => dec.stream = args.first().copied(),
+        spv::DEC_FPROUNDINGMODE => dec.fp_rounding = args.first().copied(),
         _ => {}
     }
 }

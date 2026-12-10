@@ -103,6 +103,8 @@ ops! {
     BufferLoadB96 "buffer_load_b96", BufferLoadB128 "buffer_load_b128",
     BufferStoreB32 "buffer_store_b32", BufferStoreB64 "buffer_store_b64",
     BufferStoreB96 "buffer_store_b96", BufferStoreB128 "buffer_store_b128",
+    BufferLoadU8 "buffer_load_u8", BufferStoreB8 "buffer_store_b8",
+    BufferLoadU16 "buffer_load_u16", BufferStoreB16 "buffer_store_b16",
     BufferLoadFormatX "buffer_load_format_x", BufferLoadFormatXy "buffer_load_format_xy",
     BufferLoadFormatXyz "buffer_load_format_xyz", BufferLoadFormatXyzw "buffer_load_format_xyzw",
     BufferStoreFormatXyzw "buffer_store_format_xyzw",
@@ -121,6 +123,8 @@ ops! {
     GlobalLoadB96 "global_load_b96", GlobalLoadB128 "global_load_b128",
     GlobalStoreB32 "global_store_b32", GlobalStoreB64 "global_store_b64",
     GlobalStoreB96 "global_store_b96", GlobalStoreB128 "global_store_b128",
+    GlobalLoadU8 "global_load_u8", GlobalStoreB8 "global_store_b8",
+    GlobalLoadU16 "global_load_u16", GlobalStoreB16 "global_store_b16",
     GlobalAtomicAddU32 "global_atomic_add_u32", GlobalAtomicMaxU32 "global_atomic_max_u32",
     GlobalAtomicOrderedAddB64 "global_atomic_ordered_add_b64",
     DsLoadB32 "ds_load_b32", DsLoadB64 "ds_load_b64", DsLoadB96 "ds_load_b96",
@@ -363,6 +367,10 @@ const VBUFFER: &[(u32, Op)] = &[
     (d::OP_BUFFER_STORE_B64, Op::BufferStoreB64),
     (d::OP_BUFFER_STORE_B96, Op::BufferStoreB96),
     (d::OP_BUFFER_STORE_B128, Op::BufferStoreB128),
+    (d::OP_BUFFER_LOAD_U8, Op::BufferLoadU8),
+    (d::OP_BUFFER_STORE_B8, Op::BufferStoreB8),
+    (d::OP_BUFFER_LOAD_U16, Op::BufferLoadU16),
+    (d::OP_BUFFER_STORE_B16, Op::BufferStoreB16),
     (d::OP_BUFFER_LOAD_FORMAT_X, Op::BufferLoadFormatX),
     (d::OP_BUFFER_LOAD_FORMAT_XY, Op::BufferLoadFormatXy),
     (d::OP_BUFFER_LOAD_FORMAT_XYZ, Op::BufferLoadFormatXyz),
@@ -390,6 +398,10 @@ const VGLOBAL: &[(u32, Op)] = &[
     (d::OP_GLOBAL_STORE_B64, Op::GlobalStoreB64),
     (d::OP_GLOBAL_STORE_B96, Op::GlobalStoreB96),
     (d::OP_GLOBAL_STORE_B128, Op::GlobalStoreB128),
+    (d::OP_GLOBAL_LOAD_U8, Op::GlobalLoadU8),
+    (d::OP_GLOBAL_STORE_B8, Op::GlobalStoreB8),
+    (d::OP_GLOBAL_LOAD_U16, Op::GlobalLoadU16),
+    (d::OP_GLOBAL_STORE_B16, Op::GlobalStoreB16),
     (d::OP_GLOBAL_ATOMIC_ADD_U32, Op::GlobalAtomicAddU32),
     (d::OP_GLOBAL_ATOMIC_MAX_U32, Op::GlobalAtomicMaxU32),
     (
@@ -941,9 +953,17 @@ pub fn data_dwords(op: Op) -> u8 {
         Op::SLoadB32
         | Op::BufferLoadB32
         | Op::BufferStoreB32
+        | Op::BufferLoadU8
+        | Op::BufferStoreB8
+        | Op::BufferLoadU16
+        | Op::BufferStoreB16
         | Op::BufferLoadFormatX
         | Op::GlobalLoadB32
         | Op::GlobalStoreB32
+        | Op::GlobalLoadU8
+        | Op::GlobalStoreB8
+        | Op::GlobalLoadU16
+        | Op::GlobalStoreB16
         | Op::GlobalAtomicAddU32
         | Op::GlobalAtomicMaxU32
         | Op::DsLoadB32
@@ -1050,14 +1070,24 @@ fn vbuffer(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
 pub fn is_global_load(op: Op) -> bool {
     matches!(
         op,
-        Op::GlobalLoadB32 | Op::GlobalLoadB64 | Op::GlobalLoadB96 | Op::GlobalLoadB128
+        Op::GlobalLoadB32
+            | Op::GlobalLoadB64
+            | Op::GlobalLoadB96
+            | Op::GlobalLoadB128
+            | Op::GlobalLoadU8
+            | Op::GlobalLoadU16
     )
 }
 
 pub fn is_global_store(op: Op) -> bool {
     matches!(
         op,
-        Op::GlobalStoreB32 | Op::GlobalStoreB64 | Op::GlobalStoreB96 | Op::GlobalStoreB128
+        Op::GlobalStoreB32
+            | Op::GlobalStoreB64
+            | Op::GlobalStoreB96
+            | Op::GlobalStoreB128
+            | Op::GlobalStoreB8
+            | Op::GlobalStoreB16
     )
 }
 
@@ -1480,10 +1510,8 @@ mod tests {
             _ if SMEM.iter().any(|t| t.1 == op) => {
                 one(format!("{n} {}, s[2:3], 0x10", data('s', op)))
             }
-            Op::GlobalLoadB32 | Op::GlobalLoadB64 | Op::GlobalLoadB96 | Op::GlobalLoadB128 => {
-                one(format!("{n} {}, v[2:3], off offset:16", data('v', op)))
-            }
-            Op::GlobalStoreB32 | Op::GlobalStoreB64 | Op::GlobalStoreB96 | Op::GlobalStoreB128 => {
+            _ if is_global_load(op) => one(format!("{n} {}, v[2:3], off offset:16", data('v', op))),
+            _ if is_global_store(op) => {
                 one(format!("{n} v[2:3], {}, off offset:16", data('v', op)))
             }
             Op::GlobalAtomicAddU32 | Op::GlobalAtomicMaxU32 => {
