@@ -33,6 +33,9 @@ fn each_register_operand(op: &Op, mut f: impl FnMut(Val)) {
         | Op::BufferLoadFormat { vindex: v, .. } => f(*v),
         Op::DsStore { vaddr, data, .. }
         | Op::DsAtomic { vaddr, data, .. }
+        | Op::Bpermute {
+            addr: vaddr, data, ..
+        }
         | Op::GlobalStore {
             addr: vaddr, data, ..
         }
@@ -1525,6 +1528,14 @@ impl<'a> Emitter<'a> {
                 };
                 self.asm.ds_load(ds_op, vd, va, offset);
                 self.wait.ds.issue(vd..vd + width);
+            }
+            Op::Bpermute { addr, data } => {
+                let va = self.vgpr_num(addr)?;
+                let vdata = self.vgpr_num(data)?;
+                let vd = self.vdst_of(Self::need_dst(dst, "Bpermute")?)?;
+                self.asm
+                    .ds_atomic(d::OP_DS_BPERMUTE_B32, vd, va, [vdata, 0], 0);
+                self.wait.ds.issue([vd, va, vdata]);
             }
             Op::DsStore {
                 vaddr,

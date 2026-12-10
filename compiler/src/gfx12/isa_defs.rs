@@ -258,6 +258,7 @@ pub const OP_DS_OR_RTN_B32: u32 = 0x02a;
 pub const OP_DS_XOR_RTN_B32: u32 = 0x02b;
 pub const OP_DS_STOREXCHG_RTN_B32: u32 = 0x02d;
 pub const OP_DS_CMPSTORE_RTN_B32: u32 = 0x030;
+pub const OP_DS_BPERMUTE_B32: u32 = 0x0b3;
 // ENC_VDSDIR
 pub const OP_DS_PARAM_LOAD: u32 = 0x000;
 pub const OP_DS_DIRECT_LOAD: u32 = 0x001;

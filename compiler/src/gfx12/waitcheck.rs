@@ -265,18 +265,6 @@ fn is_buffer_store(op: Op) -> bool {
     )
 }
 
-fn is_ds_store(op: Op) -> bool {
-    matches!(
-        op,
-        Op::DsStoreB8
-            | Op::DsStoreB16
-            | Op::DsStoreB32
-            | Op::DsStoreB64
-            | Op::DsStoreB96
-            | Op::DsStoreB128
-    )
-}
-
 fn is_image_sample(op: Op) -> bool {
     matches!(
         op,
@@ -344,14 +332,13 @@ fn collect_reads_writes(inst: &Inst, reads: &mut Vec<u16>, writes: &mut Vec<u16>
             reads.push(sgpr(EXEC_LO));
             reads.push(vgpr(inst.mem.base));
             let n = decode::data_dwords(inst.op);
-            let atomic = decode::is_ds_atomic(inst.op);
-            if is_ds_store(inst.op) || atomic {
+            if decode::ds_reads_data(inst.op) {
                 push_src(reads, Src::Vgpr(inst.mem.data), n);
             }
             if inst.op == Op::DsCmpstoreRtnB32 {
                 reads.push(vgpr(inst.mem.data1));
             }
-            if !is_ds_store(inst.op) {
+            if !decode::is_ds_store(inst.op) {
                 push_dst(writes, inst.dst, n);
             }
         }
@@ -549,7 +536,7 @@ fn check_inst_operands(
             }
         }
     }
-    let is_ds_load = inst.unit == Unit::Lds && !is_ds_store(inst.op);
+    let is_ds_load = inst.unit == Unit::Lds && !decode::is_ds_store(inst.op);
     for &w in writes {
         for (&(reg, counter), p) in &state.regs {
             if reg != w {
@@ -608,7 +595,7 @@ fn gen_inst_events(inst: &Inst, state: &mut WaitState, writes: &[u16]) {
         }
         Unit::Lds => {
             state.advance_counter(Counter::Ds, EVENT_LDS);
-            if is_ds_store(inst.op) || decode::is_ds_atomic(inst.op) {
+            if decode::is_ds_store(inst.op) || decode::is_ds_atomic(inst.op) {
                 state.lds_store = Some(0);
             }
             for &w in writes {

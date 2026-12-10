@@ -294,18 +294,6 @@ fn is_buffer_store(op: Op) -> bool {
     )
 }
 
-fn is_ds_store(op: Op) -> bool {
-    matches!(
-        op,
-        Op::DsStoreB8
-            | Op::DsStoreB16
-            | Op::DsStoreB32
-            | Op::DsStoreB64
-            | Op::DsStoreB96
-            | Op::DsStoreB128
-    )
-}
-
 fn is_image_sample(op: Op) -> bool {
     matches!(
         op,
@@ -523,13 +511,13 @@ fn record_vmem_ds_vgprs(inst: &Inst, state: &mut HazardState) {
         Unit::Lds => {
             state.vgpr_ds.set(inst.mem.base);
             let n = decode::data_dwords(inst.op);
-            if is_ds_store(inst.op) || decode::is_ds_atomic(inst.op) {
+            if decode::ds_reads_data(inst.op) {
                 state.vgpr_ds.set_range(inst.mem.data, n);
             }
             if inst.op == Op::DsCmpstoreRtnB32 {
                 state.vgpr_ds.set(inst.mem.data1);
             }
-            if let (false, Dst::Vgpr(d)) = (is_ds_store(inst.op), inst.dst) {
+            if let (false, Dst::Vgpr(d)) = (decode::is_ds_store(inst.op), inst.dst) {
                 state.vgpr_ds.set_range(d, n);
             }
         }

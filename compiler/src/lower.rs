@@ -22,6 +22,7 @@ mod memory;
 mod pixel;
 mod ssa;
 mod stage;
+mod subgroup;
 mod vertex;
 mod xfb;
 
@@ -1149,6 +1150,14 @@ impl<'a> LowerCtx<'a> {
                     .func
                     .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::EqU32, first, lane));
                 self.set_val(res, LoweredVal::Scalar(elected));
+            }
+            spv::OPGROUPNONUNIFORMSHUFFLE
+            | spv::OPGROUPNONUNIFORMSHUFFLEXOR
+            | spv::OPGROUPNONUNIFORMSHUFFLEUP
+            | spv::OPGROUPNONUNIFORMSHUFFLEDOWN => {
+                let res = need_result(inst, "OpGroupNonUniformShuffle")?;
+                let out = self.shuffle(blk, inst)?;
+                self.set_val(res, out);
             }
             spv::OPCONTROLBARRIER => {
                 let meet = self.scope(inst, 0)? == spv::SCOPE_WORKGROUP;

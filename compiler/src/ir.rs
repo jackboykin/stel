@@ -414,6 +414,12 @@ pub enum Op {
         data: Val,
         offset: u16,
     },
+    /// `data` as the lane `addr / 4` (modulo the wave) holds it, or 0 where
+    /// that lane is off.
+    Bpermute {
+        addr: Val,
+        data: Val,
+    },
     DsLoad {
         vaddr: Val,
         offset: u16,
@@ -516,6 +522,7 @@ macro_rules! each_use {
             | Op::DsAtomic {
                 vaddr: a, data: b, ..
             }
+            | Op::Bpermute { addr: a, data: b }
             | Op::GlobalStore {
                 addr: a, data: b, ..
             }
@@ -800,6 +807,7 @@ impl Function {
             | Op::DsLoad { .. }
             | Op::DsStore { .. }
             | Op::DsAtomic { .. }
+            | Op::Bpermute { .. }
             | Op::SetM0(_)
             | Op::LdsParamLoad { .. }
             | Op::LdsParamRaw { .. }

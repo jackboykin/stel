@@ -484,6 +484,10 @@ impl Walk<'_> {
                 let d = match inst.opcode {
                     spv::OPVARIABLE => false,
                     spv::OPGROUPNONUNIFORMELECT
+                    | spv::OPGROUPNONUNIFORMSHUFFLE
+                    | spv::OPGROUPNONUNIFORMSHUFFLEXOR
+                    | spv::OPGROUPNONUNIFORMSHUFFLEUP
+                    | spv::OPGROUPNONUNIFORMSHUFFLEDOWN
                     | spv::OPIMAGEREAD
                     | spv::OPATOMICLOAD
                     | spv::OPATOMICEXCHANGE

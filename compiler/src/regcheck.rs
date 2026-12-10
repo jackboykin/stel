@@ -803,7 +803,10 @@ fn check_inst_constraints(
         Op::Derivative { src, .. } | Op::DsLoad { vaddr: src, .. } => {
             require_vgpr(func, ra, block, site, *src)?;
         }
-        Op::DsStore { vaddr, data, .. } => {
+        Op::DsStore { vaddr, data, .. }
+        | Op::Bpermute {
+            addr: vaddr, data, ..
+        } => {
             require_vgpr(func, ra, block, site, *vaddr)?;
             require_vgpr(func, ra, block, site, *data)?;
         }
@@ -1161,6 +1164,7 @@ fn op_clobbers(op: &Op, dst_bank: Option<Bank>) -> Clobbers {
         | Op::DsLoad { .. }
         | Op::DsStore { .. }
         | Op::DsAtomic { .. }
+        | Op::Bpermute { .. }
         | Op::SetM0(_)
         | Op::LdsParamLoad { .. }
         | Op::LdsParamRaw { .. }
@@ -1227,6 +1231,7 @@ fn writes_scc(op: &Op, dst_bank: Option<Bank>) -> bool {
         | Op::DsLoad { .. }
         | Op::DsStore { .. }
         | Op::DsAtomic { .. }
+        | Op::Bpermute { .. }
         | Op::SetM0(_)
         | Op::LdsParamLoad { .. }
         | Op::LdsParamRaw { .. }

@@ -132,6 +132,7 @@ ops! {
     DsStoreB96 "ds_store_b96", DsStoreB128 "ds_store_b128",
     DsLoadU8 "ds_load_u8", DsLoadU16 "ds_load_u16",
     DsStoreB8 "ds_store_b8", DsStoreB16 "ds_store_b16",
+    DsBpermuteB32 "ds_bpermute_b32",
     DsAddRtnU32 "ds_add_rtn_u32",
     DsSubRtnU32 "ds_sub_rtn_u32",
     DsMinRtnI32 "ds_min_rtn_i32",
@@ -422,6 +423,7 @@ const DS: &[(u32, Op)] = &[
     (d::OP_DS_LOAD_U16, Op::DsLoadU16),
     (d::OP_DS_STORE_B8, Op::DsStoreB8),
     (d::OP_DS_STORE_B16, Op::DsStoreB16),
+    (d::OP_DS_BPERMUTE_B32, Op::DsBpermuteB32),
     (d::OP_DS_STORE_B64, Op::DsStoreB64),
     (d::OP_DS_STORE_B96, Op::DsStoreB96),
     (d::OP_DS_STORE_B128, Op::DsStoreB128),
@@ -977,7 +979,8 @@ pub fn data_dwords(op: Op) -> u8 {
         | Op::DsLoadU8
         | Op::DsLoadU16
         | Op::DsStoreB8
-        | Op::DsStoreB16 => 1,
+        | Op::DsStoreB16
+        | Op::DsBpermuteB32 => 1,
         Op::SLoadB64
         | Op::BufferLoadB64
         | Op::BufferStoreB64
@@ -1037,6 +1040,22 @@ pub fn is_buffer_atomic(op: Op) -> bool {
             | Op::BufferAtomicOrB32
             | Op::BufferAtomicXorB32
     )
+}
+
+pub fn is_ds_store(op: Op) -> bool {
+    matches!(
+        op,
+        Op::DsStoreB8
+            | Op::DsStoreB16
+            | Op::DsStoreB32
+            | Op::DsStoreB64
+            | Op::DsStoreB96
+            | Op::DsStoreB128
+    )
+}
+
+pub fn ds_reads_data(op: Op) -> bool {
+    is_ds_store(op) || is_ds_atomic(op) || op == Op::DsBpermuteB32
 }
 
 pub fn is_ds_atomic(op: Op) -> bool {
@@ -1537,7 +1556,7 @@ mod tests {
             _ if n.starts_with("ds_load") => one(format!("{n} {}, v7 offset:16", data('v', op))),
             _ if n.starts_with("ds_store_") => one(format!("{n} v7, {} offset:16", data('v', op))),
             Op::DsCmpstoreRtnB32 => one(format!("{n} v5, v7, v6, v8 offset:16")),
-            _ if is_ds_atomic(op) => one(format!("{n} v5, v7, v6 offset:16")),
+            _ if ds_reads_data(op) => one(format!("{n} v5, v7, v6 offset:16")),
             _ => valu_sample(op),
         }
     }
