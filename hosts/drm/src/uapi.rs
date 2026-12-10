@@ -231,8 +231,42 @@ pub struct DrmModeGetProperty {
 }
 
 pub const DRM_MODE_OBJECT_CONNECTOR: u32 = 0xc0c0_c0c0;
+pub const DRM_MODE_OBJECT_PLANE: u32 = 0xeeee_eeee;
+pub const DRM_PLANE_TYPE_CURSOR: u64 = 2;
 pub const DRM_MODE_DPMS_ON: u64 = 0;
 pub const DRM_MODE_DPMS_OFF: u64 = 3;
+
+/// `struct drm_set_client_cap`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DrmSetClientCap {
+    pub capability: u64,
+    pub value: u64,
+}
+
+pub const DRM_CLIENT_CAP_ATOMIC: u64 = 3;
+
+/// `struct drm_mode_get_plane_res`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DrmModeGetPlaneRes {
+    pub plane_id_ptr: u64,
+    pub count_planes: u32,
+}
+
+/// `struct drm_mode_atomic`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DrmModeAtomic {
+    pub flags: u32,
+    pub count_objs: u32,
+    pub objs_ptr: u64,
+    pub count_props_ptr: u64,
+    pub props_ptr: u64,
+    pub prop_values_ptr: u64,
+    pub reserved: u64,
+    pub user_data: u64,
+}
 
 /// `struct drm_crtc_get_sequence`.
 #[repr(C)]
@@ -285,6 +319,9 @@ pub const DRM_IOCTL_MODE_ADDFB2: c_ulong = drm_iowr::<DrmModeFbCmd2>(0xb8);
 pub const DRM_IOCTL_MODE_GETPROPERTY: c_ulong = drm_iowr::<DrmModeGetProperty>(0xaa);
 pub const DRM_IOCTL_MODE_OBJ_GETPROPERTIES: c_ulong = drm_iowr::<DrmModeObjGetProperties>(0xb9);
 pub const DRM_IOCTL_MODE_OBJ_SETPROPERTY: c_ulong = drm_iowr::<DrmModeObjSetProperty>(0xba);
+pub const DRM_IOCTL_MODE_GETPLANERESOURCES: c_ulong = drm_iowr::<DrmModeGetPlaneRes>(0xb5);
+pub const DRM_IOCTL_MODE_ATOMIC: c_ulong = drm_iowr::<DrmModeAtomic>(0xbc);
+pub const DRM_IOCTL_SET_CLIENT_CAP: c_ulong = drm_iow::<DrmSetClientCap>(0x0d);
 
 pub const DRM_IOCTL_VERSION: c_ulong = drm_iowr::<DrmVersion>(0x00);
 pub const DRM_IOCTL_GEM_CLOSE: c_ulong = drm_iow::<DrmGemClose>(0x09);
@@ -389,6 +426,7 @@ impl_ioctl!(
     DrmModeCrtcPageFlip => DRM_IOCTL_MODE_PAGE_FLIP,
     DrmModeGetProperty => DRM_IOCTL_MODE_GETPROPERTY,
     DrmModeObjSetProperty => DRM_IOCTL_MODE_OBJ_SETPROPERTY,
+    DrmSetClientCap => DRM_IOCTL_SET_CLIENT_CAP,
 );
 
 pub fn ioctl_call<T: Ioctl>(fd: RawFd, arg: &mut T) -> Result<(), i32> {
