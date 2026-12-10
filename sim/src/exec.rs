@@ -506,10 +506,10 @@ impl Wave {
             Op::SMovB32 => (Some(a), scc),
             Op::SNotB32 => nz(!a),
             Op::SAbsI32 => nz(ai.wrapping_abs() as u32),
-            Op::SCtzI32B32 => (
-                Some(if a == 0 { u32::MAX } else { a.trailing_zeros() }),
-                scc,
-            ),
+            Op::SCtzI32B32 | Op::SClzI32U32 if a == 0 => (Some(u32::MAX), scc),
+            Op::SCtzI32B32 => (Some(a.trailing_zeros()), scc),
+            Op::SClzI32U32 => (Some(a.leading_zeros()), scc),
+            Op::SBcnt1I32B32 => nz(a.count_ones()),
             Op::SAndSaveexecB32
             | Op::SOrSaveexecB32
             | Op::SXorSaveexecB32

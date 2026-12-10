@@ -1,0 +1,59 @@
+#version 450
+#extension GL_KHR_shader_subgroup_vote : require
+#extension GL_KHR_shader_subgroup_ballot : require
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) buffer Out { uint o[]; };
+uint b(bool p) { return p ? 1u : 0u; }
+void main() {
+    uint i = gl_LocalInvocationID.x;
+    uint l = gl_SubgroupInvocationID;
+    uint x = i * 7u + 3u;
+    uint at = i * 33u;
+    o[at] = b(subgroupAll(l != 40u));
+    o[at + 1u] = b(subgroupAll(l != 5u));
+    o[at + 2u] = b(subgroupAny(l == 5u));
+    o[at + 3u] = b(subgroupAny(l == 40u));
+    o[at + 4u] = b(subgroupAllEqual(i / 32u));
+    o[at + 5u] = b(subgroupAllEqual(l / 16u + 1u));
+    o[at + 6u] = b(subgroupAllEqual(vec2(0.5, float(i / 32u))));
+    o[at + 7u] = b(subgroupAllEqual(l < 40u));
+    o[at + 8u] = subgroupBroadcast(x, 5u);
+    o[at + 9u] = subgroupBroadcastFirst(x);
+    o[at + 10u] = b(subgroupBroadcast(l % 3u == 0u, 9u));
+    uvec4 v = subgroupBallot(l % 3u == 0u);
+    o[at + 11u] = v.x;
+    o[at + 12u] = v.y | v.z | v.w;
+    o[at + 13u] = b(subgroupInverseBallot(uvec4((i / 32u + 1u) * 0x9e3779b9u, 0u, 0u, 0u)));
+    uvec4 w = uvec4(0x0f0f00ffu, x, 0x80000001u, 0u);
+    o[at + 14u] = b(subgroupBallotBitExtract(w, l));
+    o[at + 15u] = b(subgroupBallotBitExtract(w, l + 32u));
+    o[at + 16u] = b(subgroupBallotBitExtract(w, 95u - l));
+    o[at + 17u] = subgroupBallotBitCount(v);
+    o[at + 18u] = subgroupBallotInclusiveBitCount(v);
+    o[at + 19u] = subgroupBallotExclusiveBitCount(v);
+    o[at + 20u] = subgroupBallotFindLSB(uvec4(0x00f00000u << (i / 32u), 0u, 0u, 0u));
+    o[at + 21u] = subgroupBallotFindMSB(uvec4(x | 1u, 0u, 0u, 0u));
+    o[at + 22u] = gl_SubgroupEqMask.x ^ gl_SubgroupEqMask.y;
+    o[at + 23u] = gl_SubgroupGeMask.x;
+    o[at + 24u] = gl_SubgroupGtMask.x;
+    o[at + 25u] = gl_SubgroupLeMask.x;
+    o[at + 26u] = gl_SubgroupLtMask.x | gl_SubgroupLtMask.w;
+    uint r = 0u, e = 0u, f = 0u;
+    if (l % 3u != 1u) {
+        r = subgroupBallot(true).x;
+        e = b(subgroupAll(l != 4u)) | b(subgroupAllEqual(l % 3u)) << 1u
+            | b(subgroupAny(l == 4u)) << 2u;
+        f = subgroupBroadcastFirst(x) ^ subgroupBallotExclusiveBitCount(subgroupBallot(true)) << 20u;
+    }
+    o[at + 27u] = r;
+    o[at + 28u] = e;
+    o[at + 29u] = f;
+    o[at + 30u] = subgroupBallotFindMSB(v);
+    o[at + 31u] = b(subgroupAllEqual(l % 2u == 0u ? 0.0 : -0.0));
+    uint g = 0u;
+    if (l % 3u != 1u) {
+        bool first = gl_WorkGroupID.x == 0u;
+        g = subgroupBallot(subgroupAll(first)).x ^ b(subgroupAll(first)) << 31u;
+    }
+    o[at + 32u] = g;
+}

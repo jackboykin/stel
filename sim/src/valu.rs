@@ -359,6 +359,10 @@ fn int_op(op: Op, s: [u32; 3], lane: u32) -> Option<u32> {
     Some(match op {
         Op::VMovB32 => a,
         Op::VNotB32 => !a,
+        Op::VClzI32U32 if a == 0 => u32::MAX,
+        Op::VClzI32U32 => a.leading_zeros(),
+        Op::VCtzI32B32 if a == 0 => u32::MAX,
+        Op::VCtzI32B32 => a.trailing_zeros(),
         Op::VCndmaskB32 => [a, b][((c >> lane) & 1) as usize],
         Op::VMinI32 => (a as i32).min(b as i32) as u32,
         Op::VMaxI32 => (a as i32).max(b as i32) as u32,

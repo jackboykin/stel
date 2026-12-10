@@ -97,3 +97,62 @@ fn folds_over_the_lanes_on_whole_and_lane_by_lane() {
         }
     }
 }
+
+#[test]
+fn votes_ballots_and_broadcasts_over_the_lanes_on() {
+    let lanes = run("ballot", 33);
+    for (i, got) in (0..LANES).zip(lanes) {
+        let (base, l) = (i - i % WAVE, i % WAVE);
+        let wave = 0..WAVE;
+        let x = |k: u32| (base + k) * 7 + 3;
+        let truth = |b: bool| u32::from(b);
+        let bit = |w: u32, k: u32| (w >> (k & 31)) & 1;
+        let lanes_where =
+            |p: &dyn Fn(u32) -> bool| wave.clone().filter(|&k| p(k)).map(|k| 1 << k).sum::<u32>();
+        let thirds = lanes_where(&|k| k % 3 == 0);
+        let on = |k: u32| k % 3 != 1;
+        let w = [0x0f0f_00ff, x(l), 0x8000_0001, 0];
+        let want = [
+            1,
+            0,
+            1,
+            0,
+            1,
+            0,
+            1,
+            1,
+            x(5),
+            x(0),
+            1,
+            thirds,
+            0,
+            bit((base / WAVE + 1).wrapping_mul(0x9e37_79b9), l),
+            bit(w[0], l),
+            bit(w[1], l),
+            bit(w[2], 95 - l),
+            thirds.count_ones(),
+            (0..=l).filter(|k| k % 3 == 0).count() as u32,
+            (0..l).filter(|k| k % 3 == 0).count() as u32,
+            20 + base / WAVE,
+            31 - (x(l) | 1).leading_zeros(),
+            1 << l,
+            u32::MAX << l,
+            !1 << l,
+            u32::MAX >> (31 - l),
+            (1 << l) - 1,
+            if on(l) { lanes_where(&on) } else { 0 },
+            truth(on(l)),
+            if on(l) {
+                x(0) ^ ((0..l).filter(|&k| on(k)).count() as u32) << 20
+            } else {
+                0
+            },
+            30,
+            1,
+            if on(l) { lanes_where(&on) ^ 1 << 31 } else { 0 },
+        ];
+        for (k, (g, w)) in got.iter().zip(want).enumerate() {
+            assert_eq!(*g, w, "lane {i} output {k}");
+        }
+    }
+}
