@@ -3,157 +3,72 @@ use alloc::vec::Vec;
 use alloc::{format, vec};
 
 use crate::gfx12::encode::{MAX_SGPRS, MAX_VGPRS};
-use crate::ir::{Bank, BlockId, Function};
+use crate::ir::{Bank, BlockId, Function, Val};
 pub use crate::ir::{EdgeCopy, PhysLoc, RegAlloc};
 use crate::record::CompileError;
 
 pub fn allocate(func: &Function) -> Result<RegAlloc, CompileError> {
-    let nvals = func.values.len();
-    let nblks = func.blocks.len();
-
-    let mut blk_start = vec![0usize; nblks];
-    let mut blk_end = vec![0usize; nblks];
-    let mut pos = 0usize;
-    for (bi, blk) in func.blocks.iter().enumerate() {
-        blk_start[bi] = pos;
-        // phi point
-        pos += 1;
-        pos += blk.insts.len();
-        // terminator point
-        pos += 1;
-        blk_end[bi] = pos;
-    }
-
-    let mut def_pos = vec![usize::MAX; nvals];
-    let mut last_use = vec![0usize; nvals];
-    let mut precolored: Vec<Option<PhysLoc>> = vec![None; nvals];
-
-    for (bi, blk) in func.blocks.iter().enumerate() {
-        let p_phi = blk_start[bi];
-        for phi in &blk.phis {
-            let idx = phi.dst.0 as usize;
-            def_pos[idx] = def_pos[idx].min(p_phi);
-            last_use[idx] = last_use[idx].max(p_phi);
-            for &(pred, iv) in &phi.incoming {
-                // Incoming phi value must be live where `pred`'s edge copies
-                // run: its terminator point, not the next block's start, or
-                // a loop entry value would look live around the loop.
-                let p_edge = blk_end[pred.0] - 1;
-                let iv_i = iv.0 as usize;
-                last_use[iv_i] = last_use[iv_i].max(p_edge);
-            }
-        }
-        for (ii, inst) in blk.insts.iter().enumerate() {
-            let p = blk_start[bi] + 1 + ii;
-            if let Some(d) = inst.dst {
-                let idx = d.0 as usize;
-                def_pos[idx] = def_pos[idx].min(p);
-                last_use[idx] = last_use[idx].max(p);
-                if let Some(fixed) = func.fixed_loc(&inst.op) {
-                    precolored[idx] = Some(fixed);
-                }
-            }
-            inst.op.visit_uses(|u| {
-                let ui = u.0 as usize;
-                last_use[ui] = last_use[ui].max(p);
-            });
-        }
-        let p_term = blk_end[bi] - 1;
-        blk.term.visit_uses(|u| {
-            let ui = u.0 as usize;
-            last_use[ui] = last_use[ui].max(p_term);
-        });
-    }
-
-    // Extend live intervals across loop back-edges (iterative fixed point):
-    // if a block `bi` jumps back to an earlier block `target <= bi`, any value
-    // defined before `blk_start[target]` and used at or after `blk_start[target]`
-    // (or live into the loop) must stay live through `blk_end[bi]`.
-    let mut back_edges = Vec::new();
-    for (bi, blk) in func.blocks.iter().enumerate() {
-        for s in blk.term.succs() {
-            if s.0 <= bi {
-                back_edges.push((s.0, bi));
-            }
+    let flow = Flow::new(func);
+    let near = flow.interference();
+    let mut loc = flow.fixed.clone();
+    let kept = (0..32u8).filter(|r| func.kept_sgprs >> r & 1 != 0);
+    let mut max = [0u32; 2];
+    for (v, l) in loc.iter().enumerate() {
+        let w = u32::from(func.values[v].width);
+        match *l {
+            Some(PhysLoc::Sgpr(r)) => max[0] = max[0].max(u32::from(r) + w),
+            Some(PhysLoc::Vgpr(r)) => max[1] = max[1].max(u32::from(r) + w),
+            Some(PhysLoc::Scc) | None => {}
         }
     }
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for &(hdr, latch) in &back_edges {
-            let h_start = blk_start[hdr];
-            let l_end = blk_end[latch];
-            for v in 0..nvals {
-                if def_pos[v] < h_start && last_use[v] >= h_start && last_use[v] < l_end {
-                    last_use[v] = l_end;
-                    changed = true;
-                }
+    for r in kept.clone() {
+        max[0] = max[0].max(u32::from(r) + 1);
+    }
+    let defs = func.blocks.iter().flat_map(|b| {
+        let phis = b.phis.iter().map(|p| p.dst);
+        phis.chain(b.insts.iter().filter_map(|i| i.dst))
+    });
+    for d in defs.filter(|d| flow.fixed[d.0 as usize].is_none()) {
+        let v = d.0 as usize;
+        let width = func.values[v].width;
+        let (f, limit, name, wrap): (usize, u8, &str, fn(u8) -> PhysLoc) = match func.values[v].bank
+        {
+            Bank::Sgpr | Bank::Vcc => (0, MAX_SGPRS - 2, "SGPR", PhysLoc::Sgpr),
+            Bank::Vgpr => (1, (MAX_VGPRS - 2) as u8, "VGPR", PhysLoc::Vgpr),
+            Bank::Scc => continue,
+        };
+        let mut busy = [false; 256];
+        let mut take = |r: u8, w: u8| {
+            let to = (usize::from(r) + usize::from(w)).min(busy.len());
+            busy[usize::from(r)..to].fill(true);
+        };
+        if f == 0 {
+            kept.clone().for_each(|r| take(r, 1));
+        }
+        for &u in &near[v] {
+            if let Some(PhysLoc::Sgpr(r) | PhysLoc::Vgpr(r)) = loc[u as usize] {
+                take(r, func.values[u as usize].width);
             }
         }
+        let align = match width {
+            0..=1 => 1,
+            2 => 2,
+            _ => 4,
+        };
+        let reg = (0..=u16::from(limit).saturating_sub(u16::from(width)))
+            .step_by(align)
+            .find(|&r| (r..r + u16::from(width)).all(|k| !busy[usize::from(k)]))
+            .ok_or_else(|| {
+                CompileError::new(format!(
+                    "out of {name} registers: {} live at once (limit {limit}, no spilling)",
+                    flow.peak(f == 1)
+                ))
+            })?;
+        let reg = reg as u8;
+        loc[v] = Some(wrap(reg));
+        max[f] = max[f].max(u32::from(reg) + u32::from(width));
     }
-
-    let mut sgpr_intervals: Vec<(usize, usize, usize, u8)> = Vec::new();
-    let mut vgpr_intervals: Vec<(usize, usize, usize, u8)> = Vec::new();
-    let mut loc: Vec<Option<PhysLoc>> = vec![None; nvals];
-
-    for v in 0..nvals {
-        if def_pos[v] == usize::MAX {
-            continue;
-        }
-        let info = func.values[v];
-        match info.bank {
-            Bank::Scc => {
-                loc[v] = Some(PhysLoc::Scc);
-            }
-            Bank::Sgpr | Bank::Vcc => {
-                if let Some(p) = precolored[v] {
-                    loc[v] = Some(p);
-                } else {
-                    sgpr_intervals.push((def_pos[v], last_use[v], v, info.width));
-                }
-            }
-            Bank::Vgpr => {
-                if let Some(p) = precolored[v] {
-                    loc[v] = Some(p);
-                } else {
-                    vgpr_intervals.push((def_pos[v], last_use[v], v, info.width));
-                }
-            }
-        }
-    }
-
-    let mut fixed_sgprs: Vec<(usize, usize, u8, u8)> = Vec::new();
-    let mut fixed_vgprs: Vec<(usize, usize, u8, u8)> = Vec::new();
-    for v in 0..nvals {
-        if let Some(p) = precolored[v] {
-            let w = func.values[v].width;
-            match p {
-                PhysLoc::Sgpr(r) => fixed_sgprs.push((0, last_use[v], r, w)),
-                PhysLoc::Vgpr(r) => fixed_vgprs.push((0, last_use[v], r, w)),
-                PhysLoc::Scc => {}
-            }
-        }
-    }
-
-    for r in (0..32u8).filter(|r| func.kept_sgprs >> r & 1 != 0) {
-        fixed_sgprs.push((0, usize::MAX, r, 1));
-    }
-    let max_sgpr = linear_scan(
-        &mut sgpr_intervals,
-        &fixed_sgprs,
-        MAX_SGPRS - 2,
-        "SGPR",
-        &mut loc,
-        PhysLoc::Sgpr,
-    )?;
-    let max_vgpr = linear_scan(
-        &mut vgpr_intervals,
-        &fixed_vgprs,
-        (MAX_VGPRS - 2) as u8,
-        "VGPR",
-        &mut loc,
-        PhysLoc::Vgpr,
-    )?;
+    let [max_sgpr, max_vgpr] = max;
 
     // Place scratch registers immediately above the allocated high-water mark so
     // small shaders keep minimal VGPR/SGPR footprint and maximal CU occupancy.
@@ -183,7 +98,7 @@ pub fn allocate(func: &Function) -> Result<RegAlloc, CompileError> {
     let scratch_vgpr = scratch_vgpr_u32 as u8;
 
     // An undefined value is whatever its phi's register holds: no copy.
-    let mut undef = vec![false; nvals];
+    let mut undef = vec![false; func.values.len()];
     for inst in func.blocks.iter().flat_map(|b| &b.insts) {
         if let (Some(d), crate::ir::Op::Undef) = (inst.dst, &inst.op) {
             undef[d.0 as usize] = true;
@@ -246,70 +161,6 @@ pub fn allocate(func: &Function) -> Result<RegAlloc, CompileError> {
     })
 }
 
-fn linear_scan(
-    intervals: &mut [(usize, usize, usize, u8)],
-    fixed: &[(usize, usize, u8, u8)],
-    limit: u8,
-    bank_name: &str,
-    loc: &mut [Option<PhysLoc>],
-    wrap: fn(u8) -> PhysLoc,
-) -> Result<u32, CompileError> {
-    intervals.sort_by_key(|&(start, end, v, _)| (start, end, v));
-    // Active intervals: `(end, reg, width)`.
-    let mut active: Vec<(usize, u8, u8)> = Vec::new();
-    let mut max_used = 0u32;
-    for &(_, _, r, w) in fixed {
-        max_used = max_used.max((r as u32) + (w as u32));
-    }
-
-    for &(start, end, v, width) in intervals.iter() {
-        active.retain(|&(a_end, _, _)| a_end > start);
-
-        let align: u16 = if width >= 3 {
-            4
-        } else if width == 2 {
-            2
-        } else {
-            1
-        };
-
-        let mut busy = [false; 256];
-        let mut take = |r: u8, w: u8| {
-            let to = (r as usize + w as usize).min(busy.len());
-            busy[r as usize..to].fill(true);
-        };
-        for &(_, r, w) in &active {
-            take(r, w);
-        }
-        for &(f_start, f_end, r, w) in fixed {
-            if f_start <= end && f_end >= start {
-                take(r, w);
-            }
-        }
-
-        let mut chosen = None;
-        let mut r = 0u16;
-        while r + (width as u16) <= limit as u16 {
-            if (0..width as u16).all(|k| !busy[(r + k) as usize]) {
-                chosen = Some(r as u8);
-                break;
-            }
-            r += align;
-        }
-
-        let reg = chosen.ok_or_else(|| {
-            CompileError::new(format!(
-                "out of {bank_name} registers allocating width-{width} interval [{start}..{end}] (limit {limit}, no spilling)"
-            ))
-        })?;
-        loc[v] = Some(wrap(reg));
-        active.push((end, reg, width));
-        max_used = max_used.max((reg as u32) + (width as u32));
-    }
-
-    Ok(max_used)
-}
-
 /// Put parallel moves `(dst, src, payload)` in an order in which no move
 /// overwrites a source another still has to read. Where every pending move
 /// is blocked the moves form a cycle, and the first one's source goes to
@@ -368,4 +219,187 @@ pub(crate) fn order_parallel_copies(
     })?;
     let copy = |(dst, src, width)| EdgeCopy { dst, src, width };
     Ok(ordered.into_iter().map(copy).collect())
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Set(Vec<u64>);
+
+impl Set {
+    fn new(n: usize) -> Self {
+        Self(vec![0; n.div_ceil(64)])
+    }
+
+    fn put(&mut self, v: usize) {
+        self.0[v / 64] |= 1 << (v % 64);
+    }
+
+    fn drop(&mut self, v: usize) {
+        self.0[v / 64] &= !(1 << (v % 64));
+    }
+
+    fn has(&self, v: usize) -> bool {
+        self.0[v / 64] >> (v % 64) & 1 != 0
+    }
+
+    fn join(&mut self, o: &Self) {
+        self.0.iter_mut().zip(&o.0).for_each(|(a, b)| *a |= b);
+    }
+
+    fn keep(&mut self, o: &Self) {
+        self.0.iter_mut().zip(&o.0).for_each(|(a, b)| *a &= b);
+    }
+
+    fn cut(&mut self, o: &Self) {
+        self.0.iter_mut().zip(&o.0).for_each(|(a, b)| *a &= !b);
+    }
+
+    fn ones(&self) -> impl Iterator<Item = usize> + '_ {
+        self.0.iter().enumerate().flat_map(|(i, &w)| {
+            let rest = |&w: &u64| Some(w & (w - 1)).filter(|&w| w != 0);
+            core::iter::successors(Some(w).filter(|&w| w != 0), rest)
+                .map(move |w| i * 64 + w.trailing_zeros() as usize)
+        })
+    }
+}
+
+/// Where each value is live, as the lanes carry it.
+///
+/// A scalar value follows the branches the wave takes. A vector value follows
+/// the lanes: into a join with vector phis only from the blocks that name it,
+/// whose copies run as the last thing their lanes do before waiting there
+/// (`lower::flow`). Copies on an edge end what they overwrite on that edge.
+struct Flow<'a> {
+    func: &'a Function,
+    fixed: Vec<Option<PhysLoc>>,
+    /// Each block's copies into phis: (phi, its block, value copied).
+    copies: Vec<Vec<(Val, BlockId, Val)>>,
+    vgprs: Set,
+    live_in: Vec<Set>,
+}
+
+impl<'a> Flow<'a> {
+    fn new(func: &'a Function) -> Self {
+        let n = func.values.len();
+        let mut fixed = vec![None; n];
+        let mut vgprs = Set::new(n);
+        for (v, info) in func.values.iter().enumerate() {
+            match info.bank {
+                Bank::Vgpr => vgprs.put(v),
+                Bank::Scc => fixed[v] = Some(PhysLoc::Scc),
+                Bank::Sgpr | Bank::Vcc => {}
+            }
+        }
+        for inst in func.blocks.iter().flat_map(|b| &b.insts) {
+            if let (Some(d), Some(at)) = (inst.dst, func.fixed_loc(&inst.op)) {
+                fixed[d.0 as usize] = Some(at);
+            }
+        }
+        let mut copies = vec![Vec::new(); func.blocks.len()];
+        for b in &func.blocks {
+            for p in &b.phis {
+                for &(from, x) in &p.incoming {
+                    copies[from.0].push((p.dst, b.id, x));
+                }
+            }
+        }
+        let mut flow = Self {
+            func,
+            fixed,
+            copies,
+            vgprs,
+            live_in: vec![Set::new(n); func.blocks.len()],
+        };
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for bi in (0..func.blocks.len()).rev() {
+                let at = flow.walk(bi, |_, _| {});
+                changed |= at != flow.live_in[bi];
+                flow.live_in[bi] = at;
+            }
+        }
+        flow
+    }
+
+    fn interference(&self) -> Vec<Vec<u32>> {
+        let vals = &self.func.values;
+        let file = |v: usize| match vals[v].bank {
+            Bank::Sgpr | Bank::Vcc => Some(false),
+            Bank::Vgpr => Some(true),
+            Bank::Scc => None,
+        };
+        let mut near = vec![Vec::new(); vals.len()];
+        for bi in 0..self.func.blocks.len() {
+            self.walk(bi, |d, live| {
+                let d = d.0 as usize;
+                for v in live.ones().filter(|&v| v != d && file(v) == file(d)) {
+                    near[d].push(v as u32);
+                    near[v].push(d as u32);
+                }
+            });
+        }
+        for n in &mut near {
+            n.sort_unstable();
+            n.dedup();
+        }
+        near
+    }
+
+    fn peak(&self, vector: bool) -> u32 {
+        let vals = &self.func.values;
+        let mut most = 0;
+        for bi in 0..self.func.blocks.len() {
+            self.walk(bi, |_, live| {
+                let held = live.ones().filter(|&v| self.vgprs.has(v) == vector);
+                let held = held.filter(|&v| vals[v].bank != Bank::Scc);
+                most = most.max(held.map(|v| u32::from(vals[v].width)).sum());
+            });
+        }
+        most
+    }
+
+    /// Walks block `bi` backward from its end, telling `def` each value it
+    /// defines with the values live just after, and returns what is live at
+    /// its start. A value with a fixed place holds it from launch, so nothing
+    /// before its last use ends it.
+    fn walk(&self, bi: usize, mut def: impl FnMut(Val, &Set)) -> Set {
+        let blk = &self.func.blocks[bi];
+        let copies = &self.copies[bi];
+        let succs = blk.term.succs();
+        let mut lanes: Vec<BlockId> = copies.iter().map(|c| c.1).collect();
+        lanes.retain(|t| !succs.contains(t));
+        lanes.sort();
+        lanes.dedup();
+        let ways = succs.iter().map(|&s| (s, false));
+        let mut after = Set::new(self.func.values.len());
+        let mut live = after.clone();
+        for (to, logical) in ways.chain(lanes.into_iter().map(|t| (t, true))) {
+            let into = copies.iter().filter(|c| c.1 == to);
+            let named = into.clone().any(|c| self.vgprs.has(c.0.0 as usize));
+            let phis = &self.func.blocks[to.0].phis;
+            let waits = phis.iter().any(|p| self.vgprs.has(p.dst.0 as usize));
+            let mut way = self.live_in[to.0].clone();
+            if logical {
+                way.keep(&self.vgprs);
+            } else if waits && !named {
+                way.cut(&self.vgprs);
+            }
+            after.join(&way);
+            into.for_each(|&(d, ..)| way.drop(d.0 as usize));
+            live.join(&way);
+        }
+        blk.term.visit_uses(|u| after.put(u.0 as usize));
+        blk.term.visit_uses(|u| live.put(u.0 as usize));
+        copies.iter().for_each(|&(d, ..)| after.put(d.0 as usize));
+        copies.iter().for_each(|&(d, ..)| def(d, &after));
+        copies.iter().for_each(|&(_, _, x)| live.put(x.0 as usize));
+        for inst in blk.insts.iter().rev() {
+            if let Some(d) = inst.dst.filter(|d| self.fixed[d.0 as usize].is_none()) {
+                live.drop(d.0 as usize);
+                def(d, &live);
+            }
+            inst.op.visit_uses(|u| live.put(u.0 as usize));
+        }
+        live
+    }
 }
