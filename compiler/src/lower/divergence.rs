@@ -510,6 +510,13 @@ impl Walk<'_> {
                     {
                         true
                     }
+                    op if super::subgroup::fold(op).is_some() => false,
+                    spv::OPGROUPNONUNIFORMALL
+                    | spv::OPGROUPNONUNIFORMANY
+                    | spv::OPGROUPNONUNIFORMALLEQUAL
+                    | spv::OPGROUPNONUNIFORMBALLOT
+                    | spv::OPGROUPNONUNIFORMBROADCAST
+                    | spv::OPGROUPNONUNIFORMBROADCASTFIRST => false,
                     spv::OPPHI => join_here || self.any_div(inst.operands.iter().step_by(2), l),
                     spv::OPLOAD => inst.operands.first().is_some_and(|&p| {
                         let root = self.root(p);
