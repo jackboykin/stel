@@ -64,8 +64,9 @@ use super::vk_defs::{
     VK_KHR_VIDEO_DECODE_QUEUE_EXTENSION_NAME, VK_KHR_VIDEO_DECODE_QUEUE_SPEC_VERSION,
     VK_KHR_VIDEO_QUEUE_EXTENSION_NAME, VK_KHR_VIDEO_QUEUE_SPEC_VERSION,
     VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME, VK_KHR_WAYLAND_SURFACE_SPEC_VERSION,
-    VK_SUBGROUP_FEATURE_ARITHMETIC_BIT, VK_SUBGROUP_FEATURE_BASIC_BIT,
-    VK_SUBGROUP_FEATURE_SHUFFLE_BIT, VK_SUBGROUP_FEATURE_SHUFFLE_RELATIVE_BIT, VkBaseOutStructure,
+    VK_SUBGROUP_FEATURE_ARITHMETIC_BIT, VK_SUBGROUP_FEATURE_BALLOT_BIT,
+    VK_SUBGROUP_FEATURE_BASIC_BIT, VK_SUBGROUP_FEATURE_SHUFFLE_BIT,
+    VK_SUBGROUP_FEATURE_SHUFFLE_RELATIVE_BIT, VK_SUBGROUP_FEATURE_VOTE_BIT, VkBaseOutStructure,
     VkBool32, VkDeviceCreateInfo, VkExtensionProperties, VkPhysicalDeviceFeatures, VkResult,
     VkStructureType, VkSubgroupFeatureFlags, zeroed,
 };
@@ -108,12 +109,14 @@ pub(crate) const MODIFIER_64K_2D: Status = Proven;
 pub(crate) const VIDEO: Status = Proven;
 
 /// Subgroup operations past the basic ones.
-const SUBGROUP: [(VkSubgroupFeatureFlags, Status); 2] = [
+const SUBGROUP: [(VkSubgroupFeatureFlags, Status); 4] = [
     (
         VK_SUBGROUP_FEATURE_SHUFFLE_BIT | VK_SUBGROUP_FEATURE_SHUFFLE_RELATIVE_BIT,
         Unproven,
     ),
     (VK_SUBGROUP_FEATURE_ARITHMETIC_BIT, Unproven),
+    (VK_SUBGROUP_FEATURE_VOTE_BIT, Unproven),
+    (VK_SUBGROUP_FEATURE_BALLOT_BIT, Unproven),
 ];
 
 pub(crate) fn subgroup_operations() -> VkSubgroupFeatureFlags {
@@ -525,8 +528,9 @@ const FEATURES: &[(Feature, Status)] = &[
     (Feature::separateDepthStencilLayouts, Proven),
     // Strictly weaker than `scalarBlockLayout`, already proven.
     (Feature::uniformBufferStandardLayout, Proven),
-    // Nothing to either: broadcasts are not offered, nor is any 8-, 16- or
-    // 64-bit type a shader computes with.
+    // A broadcast reads its lane from a scalar register, so a lane known only
+    // at run time serves as a constant does; and no 8-, 16- or 64-bit type
+    // is one a shader computes with.
     (Feature::subgroupBroadcastDynamicId, Proven),
     (Feature::shaderSubgroupExtendedTypes, Proven),
     (Feature::shaderTerminateInvocation, Unproven),
