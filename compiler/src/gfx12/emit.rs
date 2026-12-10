@@ -389,6 +389,12 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    fn emit_sop1(&mut self, op: u32, dst: Sdst, a: Src) {
+        self.haz.before_alu(&mut self.asm, false, &[a]);
+        self.asm.sop1(op, dst, a);
+        self.haz.after_salu(Some(dst), 1);
+    }
+
     fn emit_sop2(&mut self, op: u32, dst: Sdst, a: Src, b: Src) {
         let b = self.one_literal(a, b);
         self.haz.before_alu(&mut self.asm, false, &[a, b]);
@@ -875,7 +881,8 @@ impl<'a> Emitter<'a> {
                             );
                             return Ok(());
                         }
-                        UnOp::Ctz => return Err(no_form("vector", op)),
+                        UnOp::Ctz => d::OP_V_CTZ_I32_B32,
+                        UnOp::Clz => d::OP_V_CLZ_I32_U32,
                         UnOp::Not => d::OP_V_NOT_B32,
                         UnOp::Rcp => d::OP_V_RCP_F32,
                         UnOp::Rsq => d::OP_V_RSQ_F32,
@@ -898,17 +905,11 @@ impl<'a> Emitter<'a> {
                 } else {
                     let sd = self.sdst_of(d)?;
                     match op {
-                        UnOp::Not => {
-                            self.haz.before_alu(&mut self.asm, false, &[sa]);
-                            self.asm.sop1(d::OP_S_NOT_B32, sd, sa);
-                            self.haz.after_salu(Some(sd), 1);
-                        }
+                        UnOp::Not => self.emit_sop1(d::OP_S_NOT_B32, sd, sa),
                         UnOp::Neg => self.emit_sop2(d::OP_S_SUB_CO_I32, sd, Src::imm_u32(0), sa),
-                        UnOp::Ctz => {
-                            self.haz.before_alu(&mut self.asm, false, &[sa]);
-                            self.asm.sop1(d::OP_S_CTZ_I32_B32, sd, sa);
-                            self.haz.after_salu(Some(sd), 1);
-                        }
+                        UnOp::Ctz => self.emit_sop1(d::OP_S_CTZ_I32_B32, sd, sa),
+                        UnOp::Clz => self.emit_sop1(d::OP_S_CLZ_I32_U32, sd, sa),
+                        UnOp::BitCount => self.emit_sop1(d::OP_S_BCNT1_I32_B32, sd, sa),
                         _ => return Err(no_form("scalar", op)),
                     }
                 }

@@ -43,6 +43,7 @@ ops! {
     SAndSaveexecB32 "s_and_saveexec_b32", SOrSaveexecB32 "s_or_saveexec_b32",
     SXorSaveexecB32 "s_xor_saveexec_b32", SAndNot1SaveexecB32 "s_and_not1_saveexec_b32",
     SAndNot1WrexecB32 "s_and_not1_wrexec_b32", SSetpcB64 "s_setpc_b64", SCtzI32B32 "s_ctz_i32_b32",
+    SClzI32U32 "s_clz_i32_u32", SBcnt1I32B32 "s_bcnt1_i32_b32",
     SBarrierSignal "s_barrier_signal",
     SAddCoU32 "s_add_co_u32", SSubCoU32 "s_sub_co_u32", SAddCoI32 "s_add_co_i32",
     SSubCoI32 "s_sub_co_i32", SAddCoCiU32 "s_add_co_ci_u32", SSubCoCiU32 "s_sub_co_ci_u32",
@@ -74,7 +75,8 @@ ops! {
     VTruncF32 "v_trunc_f32", VCeilF32 "v_ceil_f32",
     VRndneF32 "v_rndne_f32", VFloorF32 "v_floor_f32", VExpF32 "v_exp_f32", VLogF32 "v_log_f32",
     VRcpF32 "v_rcp_f32", VRsqF32 "v_rsq_f32", VSqrtF32 "v_sqrt_f32", VSinF32 "v_sin_f32",
-    VCosF32 "v_cos_f32", VNotB32 "v_not_b32",
+    VCosF32 "v_cos_f32", VNotB32 "v_not_b32", VClzI32U32 "v_clz_i32_u32",
+    VCtzI32B32 "v_ctz_i32_b32",
     VCndmaskB32 "v_cndmask_b32", VAddF32 "v_add_f32", VSubF32 "v_sub_f32",
     VSubrevF32 "v_subrev_f32", VMulF32 "v_mul_f32", VFmacF32 "v_fmac_f32",
     VMinNumF32 "v_min_num_f32", VMaxNumF32 "v_max_num_f32", VMinI32 "v_min_i32",
@@ -168,6 +170,8 @@ const SOP1: &[(u32, Op)] = &[
     (d::OP_S_AND_NOT1_WREXEC_B32, Op::SAndNot1WrexecB32),
     (d::OP_S_SETPC_B64, Op::SSetpcB64),
     (d::OP_S_CTZ_I32_B32, Op::SCtzI32B32),
+    (d::OP_S_CLZ_I32_U32, Op::SClzI32U32),
+    (d::OP_S_BCNT1_I32_B32, Op::SBcnt1I32B32),
     (d::OP_S_BARRIER_SIGNAL, Op::SBarrierSignal),
 ];
 
@@ -278,6 +282,8 @@ const VOP1: &[(u32, Op)] = &[
     (d::OP_V_SIN_F32, Op::VSinF32),
     (d::OP_V_COS_F32, Op::VCosF32),
     (d::OP_V_NOT_B32, Op::VNotB32),
+    (d::OP_V_CLZ_I32_U32, Op::VClzI32U32),
+    (d::OP_V_CTZ_I32_B32, Op::VCtzI32B32),
 ];
 
 const VOP2: &[(u32, Op)] = &[

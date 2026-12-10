@@ -21,7 +21,7 @@ pub(crate) fn clobbers_scc(op: &Op, dst_bank: Option<Bank>) -> bool {
     let is_vgpr = dst_bank == Some(Bank::Vgpr);
     match *op {
         Op::WorkgroupId(axis) => axis != 0,
-        Op::Un(unop, _) => !is_vgpr && matches!(unop, UnOp::Not | UnOp::Neg),
+        Op::Un(unop, _) => !is_vgpr && matches!(unop, UnOp::Not | UnOp::Neg | UnOp::BitCount),
         Op::Bin(binop, _, _) => {
             !is_vgpr
                 && match binop {
