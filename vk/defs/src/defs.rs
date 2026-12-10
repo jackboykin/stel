@@ -100,6 +100,10 @@ pub const VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME: &core::ffi::CStr = c"VK_EXT_d
 pub const VK_EXT_DEPTH_CLIP_ENABLE_SPEC_VERSION: u32 = 1;
 pub const VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME: &core::ffi::CStr = c"VK_EXT_scalar_block_layout";
 pub const VK_EXT_SCALAR_BLOCK_LAYOUT_SPEC_VERSION: u32 = 1;
+pub const VK_KHR_16BIT_STORAGE_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_16bit_storage";
+pub const VK_KHR_16BIT_STORAGE_SPEC_VERSION: u32 = 1;
+pub const VK_KHR_8BIT_STORAGE_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_8bit_storage";
+pub const VK_KHR_8BIT_STORAGE_SPEC_VERSION: u32 = 1;
 pub const VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME: &core::ffi::CStr = c"VK_EXT_custom_border_color";
 pub const VK_EXT_CUSTOM_BORDER_COLOR_SPEC_VERSION: u32 = 12;
 pub const VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME: &core::ffi::CStr = c"VK_EXT_line_rasterization";
@@ -7058,6 +7062,7 @@ pub const EXTENSION_DEPENDS: &[(&str, &str)] = &[
     ("VK_KHR_external_semaphore_capabilities", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_KHR_external_semaphore", "VK_KHR_external_semaphore_capabilities"),
     ("VK_KHR_external_semaphore_fd", "VK_KHR_external_semaphore,VK_VERSION_1_1"),
+    ("VK_KHR_16bit_storage", "(VK_KHR_get_physical_device_properties2+VK_KHR_storage_buffer_storage_class),VK_VERSION_1_1"),
     ("VK_KHR_descriptor_update_template", ""),
     ("VK_EXT_depth_clip_enable", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_EXT_swapchain_colorspace", "VK_KHR_surface"),
@@ -7071,6 +7076,7 @@ pub const EXTENSION_DEPENDS: &[(&str, &str)] = &[
     ("VK_KHR_bind_memory2", ""),
     ("VK_EXT_image_drm_format_modifier", "(((VK_KHR_bind_memory2+VK_KHR_get_physical_device_properties2+VK_KHR_sampler_ycbcr_conversion),VK_VERSION_1_1)+VK_KHR_image_format_list),VK_VERSION_1_2"),
     ("VK_KHR_maintenance3", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
+    ("VK_KHR_8bit_storage", "(VK_KHR_get_physical_device_properties2+VK_KHR_storage_buffer_storage_class),VK_VERSION_1_1"),
     ("VK_EXT_vertex_attribute_divisor", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_KHR_depth_stencil_resolve", "VK_KHR_create_renderpass2,VK_VERSION_1_2"),
     ("VK_KHR_swapchain_mutable_format", "VK_KHR_swapchain+(VK_KHR_maintenance2,VK_VERSION_1_1)+(VK_KHR_image_format_list,VK_VERSION_1_2)"),
@@ -8077,7 +8083,9 @@ pub const MANDATES: &[Mandate] = &[
     Mandate { by: "VK_EXT_transform_feedback", when: &[], any: &[F::transformFeedback] },
     Mandate { by: "VK_KHR_dynamic_rendering", when: &[], any: &[F::dynamicRendering] },
     Mandate { by: "VK_KHR_multiview", when: &[], any: &[F::multiview] },
+    Mandate { by: "VK_KHR_16bit_storage", when: &[], any: &[F::storageBuffer16BitAccess] },
     Mandate { by: "VK_EXT_depth_clip_enable", when: &[], any: &[F::depthClipEnable] },
+    Mandate { by: "VK_KHR_8bit_storage", when: &[], any: &[F::storageBuffer8BitAccess] },
     Mandate { by: "VK_EXT_vertex_attribute_divisor", when: &[], any: &[F::vertexAttributeInstanceRateDivisor] },
     Mandate { by: "VK_KHR_timeline_semaphore", when: &[], any: &[F::timelineSemaphore] },
     Mandate { by: "VK_EXT_scalar_block_layout", when: &[], any: &[F::scalarBlockLayout] },

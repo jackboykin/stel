@@ -29,6 +29,8 @@ use super::vk_defs::{
     VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME, VK_EXT_SWAPCHAIN_COLOR_SPACE_SPEC_VERSION,
     VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME, VK_EXT_TRANSFORM_FEEDBACK_SPEC_VERSION,
     VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME, VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_SPEC_VERSION,
+    VK_KHR_8BIT_STORAGE_EXTENSION_NAME, VK_KHR_8BIT_STORAGE_SPEC_VERSION,
+    VK_KHR_16BIT_STORAGE_EXTENSION_NAME, VK_KHR_16BIT_STORAGE_SPEC_VERSION,
     VK_KHR_BIND_MEMORY_2_EXTENSION_NAME, VK_KHR_BIND_MEMORY_2_SPEC_VERSION,
     VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME, VK_KHR_CREATE_RENDERPASS_2_SPEC_VERSION,
     VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME, VK_KHR_DEDICATED_ALLOCATION_SPEC_VERSION,
@@ -88,6 +90,10 @@ const BORDERS: Status = Proven;
 
 /// Vertex shaders that capture their outputs, in stream 0.
 const XFB: Status = Proven;
+
+/// 16- and 8-bit values in storage buffers: moved, converted, and integers
+/// computed with; a 16-bit float computed with is refused.
+const NARROW_STORAGE: Status = Unproven;
 
 /// Attributes that step per instance by a divisor of their binding's.
 const DIVISOR: Status = Proven;
@@ -364,6 +370,16 @@ pub(crate) const DEVICE_EXTENSIONS: &[Extension] = &[
         Proven,
     ),
     ext(
+        VK_KHR_16BIT_STORAGE_EXTENSION_NAME,
+        VK_KHR_16BIT_STORAGE_SPEC_VERSION,
+        NARROW_STORAGE,
+    ),
+    ext(
+        VK_KHR_8BIT_STORAGE_EXTENSION_NAME,
+        VK_KHR_8BIT_STORAGE_SPEC_VERSION,
+        NARROW_STORAGE,
+    ),
+    ext(
         VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME,
         VK_EXT_TRANSFORM_FEEDBACK_SPEC_VERSION,
         XFB,
@@ -471,6 +487,8 @@ const FEATURES: &[(Feature, Status)] = &[
     // A shader's loads and stores go by the offsets and strides its module
     // gives, whatever rule laid them out.
     (Feature::scalarBlockLayout, Proven),
+    (Feature::storageBuffer16BitAccess, NARROW_STORAGE),
+    (Feature::storageBuffer8BitAccess, NARROW_STORAGE),
     // Whether depth is clipped, said apart from whether it is clamped.
     (Feature::depthClipEnable, Proven),
     // Null descriptors and null index buffers are zeros, which read as no
@@ -691,14 +709,12 @@ mod tests {
             "shaderInt16",
             "largePoints",
             "samplerYcbcrConversion",
-            "storageBuffer16BitAccess",
             "variablePointers",
             "variablePointersStorageBuffer",
             "samplerMirrorClampToEdge",
             "shaderUniformTexelBufferArrayDynamicIndexing",
             "shaderStorageTexelBufferArrayDynamicIndexing",
             "shaderInt8",
-            "storageBuffer8BitAccess",
             "globalPriorityQuery",
             "shaderSubgroupRotate",
             "shaderSubgroupRotateClustered",
