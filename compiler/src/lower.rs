@@ -539,7 +539,7 @@ impl<'a> LowerCtx<'a> {
         }
     }
 
-    fn ty_of(&self, id: u32) -> Result<u32, CompileError> {
+    pub(super) fn ty_of(&self, id: u32) -> Result<u32, CompileError> {
         (self.analysis.types.get(id as usize).copied().flatten())
             .or_else(|| self.spv.constant(id).map(|c| c.ty))
             .or_else(|| self.spv.global(id).map(|g| g.ptr_ty))
@@ -1061,20 +1061,7 @@ impl<'a> LowerCtx<'a> {
                 let idx_id = need_op(&inst.operands, 1, "OpVectorExtractDynamic")?;
                 let comps = self.get_val(blk, v_id)?.as_components()?;
                 let idx = self.get_val(blk, idx_id)?.as_scalar()?;
-                let (&first, rest) = comps
-                    .split_first()
-                    .ok_or_else(|| CompileError::new("OpVectorExtractDynamic of no vector"))?;
-                let mut chosen = self.ensure_vgpr(blk, first);
-                for (k, &c) in (1..).zip(rest) {
-                    let cond = self.is_element(blk, idx, k);
-                    let (if_true, if_false) = (self.ensure_vgpr(blk, c), chosen);
-                    let pick = Op::Select {
-                        cond,
-                        if_true,
-                        if_false,
-                    };
-                    chosen = self.func.emit(blk, ValInfo::V1, pick);
-                }
+                let chosen = self.pick(blk, &comps, idx)?;
                 self.set_val(res, LoweredVal::Scalar(chosen));
             }
             spv::OPVECTORINSERTDYNAMIC => {
@@ -1167,6 +1154,21 @@ impl<'a> LowerCtx<'a> {
             | spv::OPGROUPNONUNIFORMLOGICALAND
             | spv::OPGROUPNONUNIFORMLOGICALOR
             | spv::OPGROUPNONUNIFORMLOGICALXOR => return self.arithmetic(blk, inst),
+            spv::OPGROUPNONUNIFORMALL
+            | spv::OPGROUPNONUNIFORMANY
+            | spv::OPGROUPNONUNIFORMALLEQUAL
+            | spv::OPGROUPNONUNIFORMBROADCAST
+            | spv::OPGROUPNONUNIFORMBROADCASTFIRST
+            | spv::OPGROUPNONUNIFORMBALLOT
+            | spv::OPGROUPNONUNIFORMINVERSEBALLOT
+            | spv::OPGROUPNONUNIFORMBALLOTBITEXTRACT
+            | spv::OPGROUPNONUNIFORMBALLOTBITCOUNT
+            | spv::OPGROUPNONUNIFORMBALLOTFINDLSB
+            | spv::OPGROUPNONUNIFORMBALLOTFINDMSB => {
+                let res = need_result(inst, "OpGroupNonUniformBallot")?;
+                let out = self.ballot(blk, inst)?;
+                self.set_val(res, out);
+            }
             spv::OPGROUPNONUNIFORMSHUFFLE
             | spv::OPGROUPNONUNIFORMSHUFFLEXOR
             | spv::OPGROUPNONUNIFORMSHUFFLEUP

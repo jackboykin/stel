@@ -488,6 +488,7 @@ impl Walk<'_> {
                     | spv::OPGROUPNONUNIFORMSHUFFLEXOR
                     | spv::OPGROUPNONUNIFORMSHUFFLEUP
                     | spv::OPGROUPNONUNIFORMSHUFFLEDOWN
+                    | spv::OPGROUPNONUNIFORMINVERSEBALLOT
                     | spv::OPIMAGEREAD
                     | spv::OPATOMICLOAD
                     | spv::OPATOMICEXCHANGE
@@ -503,7 +504,8 @@ impl Walk<'_> {
                     | spv::OPATOMICAND
                     | spv::OPATOMICOR
                     | spv::OPATOMICXOR => true,
-                    op if super::subgroup::fold(op).is_some()
+                    op if (super::subgroup::fold(op).is_some()
+                        || op == spv::OPGROUPNONUNIFORMBALLOTBITCOUNT)
                         && inst.operands.get(1) != Some(&spv::GROUP_OP_REDUCE) =>
                     {
                         true

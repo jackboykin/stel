@@ -212,6 +212,29 @@ impl LowerCtx<'_> {
         }
     }
 
+    pub(super) fn pick(
+        &mut self,
+        blk: BlockId,
+        comps: &[Val],
+        idx: Val,
+    ) -> Result<Val, CompileError> {
+        let (&first, rest) = comps
+            .split_first()
+            .ok_or_else(|| CompileError::new("a dynamic index into no vector"))?;
+        let mut chosen = self.ensure_vgpr(blk, first);
+        for (k, &c) in (1..).zip(rest) {
+            let cond = self.is_element(blk, idx, k);
+            let (if_true, if_false) = (self.ensure_vgpr(blk, c), chosen);
+            let pick = Op::Select {
+                cond,
+                if_true,
+                if_false,
+            };
+            chosen = self.func.emit(blk, ValInfo::V1, pick);
+        }
+        Ok(chosen)
+    }
+
     /// Whether a running index names element `k`, lane by lane.
     pub(super) fn is_element(&mut self, blk: BlockId, idx: Val, k: usize) -> Val {
         let at = self.emit_const_s(blk, k as u32);

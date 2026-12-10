@@ -41,6 +41,11 @@
     "OpGroupNonUniformLogicalAnd", "OpGroupNonUniformLogicalOr",
     "OpGroupNonUniformLogicalXor", "OpGroupNonUniformShuffle",
     "OpGroupNonUniformShuffleXor", "OpGroupNonUniformShuffleUp", "OpGroupNonUniformShuffleDown",
+    "OpGroupNonUniformAll", "OpGroupNonUniformAny", "OpGroupNonUniformAllEqual",
+    "OpGroupNonUniformBroadcast", "OpGroupNonUniformBroadcastFirst", "OpGroupNonUniformBallot",
+    "OpGroupNonUniformInverseBallot", "OpGroupNonUniformBallotBitExtract",
+    "OpGroupNonUniformBallotBitCount", "OpGroupNonUniformBallotFindLSB",
+    "OpGroupNonUniformBallotFindMSB",
     "OpExtInstWithForwardRefsKHR", "OpDPdx", "OpDPdy", "OpFwidth",
     "OpDPdxFine", "OpDPdyFine", "OpFwidthFine", "OpDPdxCoarse", "OpDPdyCoarse",
     "OpFwidthCoarse", "OpArrayLength", "OpCopyObject", "OpCopyLogical", "OpTypeMatrix",
@@ -100,7 +105,8 @@
         "FragDepth", "SampleId", "SamplePosition", "SampleMask", "PrimitiveId", "Layer", "ViewportIndex",
         "NumWorkgroups", "WorkgroupSize", "WorkgroupId", "LocalInvocationId",
         "GlobalInvocationId", "LocalInvocationIndex", "ViewIndex", "ClipDistance",
-        "CullDistance", "SubgroupSize", "NumSubgroups", "SubgroupId", "SubgroupLocalInvocationId"
+        "CullDistance", "SubgroupSize", "NumSubgroups", "SubgroupId", "SubgroupLocalInvocationId",
+        "SubgroupEqMask", "SubgroupGeMask", "SubgroupGtMask", "SubgroupLeMask", "SubgroupLtMask"
       ]
     ],
     [

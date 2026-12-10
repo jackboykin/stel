@@ -720,6 +720,25 @@ impl LowerCtx<'_> {
                 ValInfo::V1,
                 Op::LaneId,
             ))),
+            spv::BUILTIN_SUBGROUPEQMASK
+            | spv::BUILTIN_SUBGROUPGEMASK
+            | spv::BUILTIN_SUBGROUPGTMASK
+            | spv::BUILTIN_SUBGROUPLEMASK
+            | spv::BUILTIN_SUBGROUPLTMASK => {
+                // The lanes past the wave's 32 are in no mask.
+                let zero = self.emit_const_s(blk, 0);
+                match comp {
+                    Some(0) => Ok(LoweredVal::Scalar(self.lane_mask(blk, bi)?)),
+                    Some(1..4) => Ok(LoweredVal::Scalar(zero)),
+                    Some(c) => Err(CompileError::new(format!(
+                        "lane mask component {c} out of range"
+                    ))),
+                    None => {
+                        let mask = self.lane_mask(blk, bi)?;
+                        Ok(LoweredVal::Vec(Vec::from([mask, zero, zero, zero])))
+                    }
+                }
+            }
             spv::BUILTIN_NUMSUBGROUPS => {
                 let total = self.compute_workgroup_size("NumSubgroups")?;
                 Ok(LoweredVal::Scalar(
