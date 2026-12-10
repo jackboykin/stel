@@ -1,10 +1,12 @@
-//! DCN 4.1.0 display registers that guard the block's register bus, read back the display the firmware lit, flip its pipe and watch its scan, the interrupt sources of its blanks and flips, the pin registers a vbios names a connector's hot plug and ddc lines by, its hot plug detectors and their interrupts, its aux engines with the pads they drive, and its microcontroller's reset, windows into memory, mailboxes and scratch words.
+//! DCN 4.1.0 display registers that guard the block's register bus, read back the display the firmware lit, flip its pipe, draw its cursor and watch its scan, the interrupt sources of its blanks and flips, the pin registers a vbios names a connector's hot plug and ddc lines by, its hot plug detectors and their interrupts, its aux engines with the pads they drive, and its microcontroller's reset, windows into memory, mailboxes and scratch words.
 //!
 //! Generated mechanically from Linux v7.3 (c03c1a14507dfaf8b856c2608f9ac216021fc222).
 //! Source headers:
 //! - `drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h`
 //! - `drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_sh_mask.h`
 //! - `drivers/gpu/drm/amd/include/ivsrcid/dcn/irqsrcs_dcn_1_0.h`
+//! - `drivers/gpu/drm/amd/display/dc/inc/hw/hubp.h`
+//! - `drivers/gpu/drm/amd/display/dc/dc_hw_types.h`
 //!
 //! Upstream's copyright and license notice is in `NOTICE`.
 
@@ -197,6 +199,7 @@ pub(crate) const HUBPREQ0_FLIP_PARAMETERS_4: Reg = Reg::extracted(2, 0x065d);
 pub(crate) const HUBPREQ0_FLIP_PARAMETERS_5: Reg = Reg::extracted(2, 0x065e);
 pub(crate) const HUBPREQ0_FLIP_PARAMETERS_6: Reg = Reg::extracted(2, 0x065f);
 pub(crate) const HUBPREQ0_DCN_GLOBAL_TTU_CNTL: Reg = Reg::extracted(2, 0x0622);
+pub(crate) const HUBPREQ0_CURSOR_SETTINGS: Reg = Reg::extracted(2, 0x0653);
 pub(crate) const HUBP_INSTANCES: u8 = 4;
 pub(crate) const HUBP_INSTANCE_DWORDS: u32 = 0x00dc;
 
@@ -205,6 +208,39 @@ pub(crate) const DSCL0_SCL_HORZ_FILTER_SCALE_RATIO: Reg = Reg::extracted(2, 0x0d
 pub(crate) const DSCL0_SCL_VERT_FILTER_SCALE_RATIO: Reg = Reg::extracted(2, 0x0d11);
 pub(crate) const DSCL_INSTANCES: u8 = 4;
 pub(crate) const DSCL_INSTANCE_DWORDS: u32 = 0x016b;
+
+pub(crate) const CURSOR0_0_CURSOR_CONTROL: Reg = Reg::extracted(2, 0x0679);
+pub(crate) const CURSOR0_0_CURSOR_SURFACE_ADDRESS: Reg = Reg::extracted(2, 0x067a);
+pub(crate) const CURSOR0_0_CURSOR_SURFACE_ADDRESS_HIGH: Reg = Reg::extracted(2, 0x067b);
+pub(crate) const CURSOR0_0_CURSOR_SIZE: Reg = Reg::extracted(2, 0x067c);
+pub(crate) const CURSOR0_0_CURSOR_POSITION: Reg = Reg::extracted(2, 0x067d);
+pub(crate) const CURSOR0_0_CURSOR_HOT_SPOT: Reg = Reg::extracted(2, 0x067e);
+pub(crate) const CURSOR0_0_CURSOR_DST_OFFSET: Reg = Reg::extracted(2, 0x0680);
+pub(crate) const CURSOR_INSTANCES: u8 = 4;
+pub(crate) const CURSOR_INSTANCE_DWORDS: u32 = 0x00dc;
+
+pub(crate) const CM0_CM_CONTROL: Reg = Reg::extracted(2, 0x0d67);
+pub(crate) const CM0_CM_POST_CSC_CONTROL: Reg = Reg::extracted(2, 0x0d68);
+pub(crate) const CM0_CM_BIAS_CR_R: Reg = Reg::extracted(2, 0x0d75);
+pub(crate) const CM0_CM_BIAS_Y_G_CB_B: Reg = Reg::extracted(2, 0x0d76);
+pub(crate) const CM0_CM_GAMCOR_CONTROL: Reg = Reg::extracted(2, 0x0d77);
+pub(crate) const CM0_CM_HDR_MULT_COEF: Reg = Reg::extracted(2, 0x0dc1);
+pub(crate) const CM0_CM_DEALPHA: Reg = Reg::extracted(2, 0x0dc5);
+pub(crate) const CM_INSTANCES: u8 = 4;
+pub(crate) const CM_INSTANCE_DWORDS: u32 = 0x016b;
+
+pub(crate) const CM_CUR0_CURSOR0_CONTROL: Reg = Reg::extracted(2, 0x0cf1);
+pub(crate) const CM_CUR_INSTANCES: u8 = 4;
+pub(crate) const CM_CUR_INSTANCE_DWORDS: u32 = 0x016b;
+
+pub(crate) const CNVC_CFG0_PRE_DEGAM: Reg = Reg::extracted(2, 0x0ced);
+pub(crate) const CNVC_CFG_INSTANCES: u8 = 4;
+pub(crate) const CNVC_CFG_INSTANCE_DWORDS: u32 = 0x016b;
+
+pub(crate) const CUR_VUPDATE_LOCK_SET0: Reg = Reg::extracted(3, 0x02c5);
+pub(crate) const CUR_VUPDATE_LOCK_SET1: Reg = Reg::extracted(3, 0x02ca);
+pub(crate) const CUR_VUPDATE_LOCK_SET2: Reg = Reg::extracted(3, 0x02cf);
+pub(crate) const CUR_VUPDATE_LOCK_SET3: Reg = Reg::extracted(3, 0x02d4);
 
 pub(crate) const DMCUB_CNTL: Reg = Reg::extracted(2, 0x01f6);
 pub(crate) const DMCUB_CNTL2: Reg = Reg::extracted(2, 0x0200);
@@ -477,6 +513,27 @@ pub(crate) const DMCUB_REGION5_TOP_ADDRESS_DMCUB_REGION5_TOP_ADDRESS: Field = Fi
 pub(crate) const DMCUB_REGION5_TOP_ADDRESS_DMCUB_REGION5_ENABLE: Field = Field::extracted(31, 0x80000000);
 pub(crate) const DMCUB_REGION6_TOP_ADDRESS_DMCUB_REGION6_TOP_ADDRESS: Field = Field::extracted(0, 0x1fffffff);
 pub(crate) const DMCUB_REGION6_TOP_ADDRESS_DMCUB_REGION6_ENABLE: Field = Field::extracted(31, 0x80000000);
+pub(crate) const CURSOR0_0_CURSOR_CONTROL_CURSOR_ENABLE: Field = Field::extracted(0, 0x00000001);
+pub(crate) const CURSOR0_0_CURSOR_CONTROL_CURSOR_MODE: Field = Field::extracted(8, 0x00000700);
+pub(crate) const CURSOR0_0_CURSOR_CONTROL_CURSOR_PITCH: Field = Field::extracted(16, 0x00030000);
+pub(crate) const CURSOR0_0_CURSOR_CONTROL_CURSOR_LINES_PER_CHUNK: Field = Field::extracted(24, 0x1f000000);
+pub(crate) const CURSOR0_0_CURSOR_SURFACE_ADDRESS_HIGH_CURSOR_SURFACE_ADDRESS_HIGH: Field = Field::extracted(0, 0x0000ffff);
+pub(crate) const CURSOR0_0_CURSOR_SIZE_CURSOR_WIDTH: Field = Field::extracted(16, 0x01ff0000);
+pub(crate) const CURSOR0_0_CURSOR_SIZE_CURSOR_HEIGHT: Field = Field::extracted(0, 0x000001ff);
+pub(crate) const CURSOR0_0_CURSOR_POSITION_CURSOR_X_POSITION: Field = Field::extracted(15, 0x3fff8000);
+pub(crate) const CURSOR0_0_CURSOR_POSITION_CURSOR_Y_POSITION: Field = Field::extracted(0, 0x00007fff);
+pub(crate) const CURSOR0_0_CURSOR_HOT_SPOT_CURSOR_HOT_SPOT_X: Field = Field::extracted(16, 0x00ff0000);
+pub(crate) const CURSOR0_0_CURSOR_HOT_SPOT_CURSOR_HOT_SPOT_Y: Field = Field::extracted(0, 0x000000ff);
+pub(crate) const HUBPREQ0_CURSOR_SETTINGS_CURSOR0_CHUNK_HDL_ADJUST: Field = Field::extracted(8, 0x00000300);
+pub(crate) const CM_CUR0_CURSOR0_CONTROL_CUR0_ENABLE: Field = Field::extracted(0, 0x00000001);
+pub(crate) const CM_CUR0_CURSOR0_CONTROL_CUR0_MODE: Field = Field::extracted(4, 0x00000070);
+pub(crate) const CM_CUR0_CURSOR0_CONTROL_CUR0_ROM_EN: Field = Field::extracted(3, 0x00000008);
+pub(crate) const CM_CUR0_CURSOR0_CONTROL_CUR0_PIX_INV_MODE: Field = Field::extracted(2, 0x00000004);
+pub(crate) const CM_CUR0_CURSOR0_CONTROL_CUR0_PIXEL_ALPHA_MOD_EN: Field = Field::extracted(7, 0x00000080);
+pub(crate) const CNVC_CFG0_PRE_DEGAM_PRE_DEGAM_MODE: Field = Field::extracted(0, 0x00000003);
+pub(crate) const CNVC_CFG0_PRE_DEGAM_PRE_DEGAM_SELECT: Field = Field::extracted(4, 0x00000070);
+pub(crate) const CUR_VUPDATE_LOCK_SET0_CUR_VUPDATE_LOCK_SET: Field = Field::extracted(0, 0x00000001);
+pub(crate) const CM0_CM_HDR_MULT_COEF_CM_HDR_MULT_COEF: Field = Field::extracted(0, 0x0007ffff);
 
 pub(crate) const DCN_1_0__SRCID__DC_D1_OTG_VSTARTUP: u8 = 0x3c;
 pub(crate) const DCN_1_0__SRCID__DC_D2_OTG_VSTARTUP: u8 = 0x3d;
@@ -495,3 +552,8 @@ pub(crate) const DCN_1_0__CTXID__DC_HPD1_RX_INT: u8 = 0x06;
 pub(crate) const DCN_1_0__CTXID__DC_HPD2_RX_INT: u8 = 0x07;
 pub(crate) const DCN_1_0__CTXID__DC_HPD3_RX_INT: u8 = 0x08;
 pub(crate) const DCN_1_0__CTXID__DC_HPD4_RX_INT: u8 = 0x09;
+
+pub(crate) const CURSOR_PITCH_64_PIXELS: u32 = 0x00000000;
+pub(crate) const CURSOR_LINE_PER_CHUNK_8: u32 = 0x00000003;
+
+pub(crate) const CURSOR_MODE_COLOR_PRE_MULTIPLIED_ALPHA: u32 = 0x00000002;

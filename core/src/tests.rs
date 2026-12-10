@@ -7,7 +7,7 @@ use super::dcn::micro_defs::{
 use super::dcn::v4_1_0::{Plug, Scan, Seen};
 use super::dcn::v4_1_0_regs as dcn;
 use super::dcn::v4_1_0_regs::{DCN_1_0__SRCID__DC_HPD1_INT, DCN_1_0__SRCID__HUBP0_FLIP_INTERRUPT};
-use super::device::{Device, Work};
+use super::device::{CURSOR_SIDE, Device, Work};
 use super::discovery::parse_discovery_binary;
 use super::discovery_defs::{DMU_HWID, GC_HWID, MMHUB_HWID, MP0_HWID, MP1_HWID, NBIF_HWID};
 use super::dp::edid::{self, BLOCK};
@@ -452,6 +452,29 @@ fn the_lit_pipe_shows_what_it_is_flipped_to_from_the_next_blank() {
     );
 }
 
+#[test]
+fn the_lit_pipe_draws_a_cursor_only_from_vram() {
+    let mut dev = Device::bring_up(MockPlatform::new(false, true)).expect("bring-up");
+    let vram = dev.props().vram_size_bytes;
+    let bytes = u64::from(CURSOR_SIDE).pow(2) * 4;
+    dev.cursor(Some((vram - bytes, -5, 7))).unwrap();
+    dev.cursor(None).unwrap();
+    for at in [vram - bytes + 4096, 256, u64::MAX - 4095] {
+        assert_eq!(
+            dev.cursor(Some((at, 0, 0))).map_err(|e| e.kind),
+            Err(ErrorKind::InvalidArgument),
+            "a cursor at {at:#x}"
+        );
+    }
+    assert_eq!(dev.platform().take_refused(), None);
+
+    let mut dark = Device::bring_up(MockPlatform::new(false, false)).expect("bring-up");
+    assert_eq!(
+        dark.cursor(None).map_err(|e| e.kind),
+        Err(ErrorKind::Unsupported)
+    );
+}
+
 fn unread(dev: &Device<MockPlatform>, irq: &mut IrqHandler) -> Vec<IrqEvent> {
     let mut events = [IrqEvent {
         client_id: 0,
@@ -687,7 +710,7 @@ fn bring_up_and_shutdown_write_the_recorded_sequence() {
         });
         (text.lines().count(), sum)
     };
-    assert_eq!(run(false), (1603, 0xc72a_abc2_0523_879d), "cold");
+    assert_eq!(run(false), (1614, 0xd99b_a7c8_e58f_abae), "cold");
     assert_eq!(run(true), (1282, 0x0ff6_8939_d739_daad), "warm");
 }
 

@@ -102,7 +102,7 @@ const DET: Row = Row {
     instances: r::DCHUBBUB_DET_INSTANCES,
     dwords: r::DCHUBBUB_DET_INSTANCE_DWORDS,
 };
-const DSCL: Row = Row {
+const DPP: Row = Row {
     instances: r::DSCL_INSTANCES,
     dwords: r::DSCL_INSTANCE_DWORDS,
 };
@@ -117,6 +117,15 @@ const _: () = assert!(
         && DPG.instances == MPC_OUT.instances
         && VTG.instances == OTG.instances
         && DET.instances == HUBP.instances
+        && DPP.instances == HUBP.instances
+        && r::CURSOR_INSTANCES == HUBP.instances
+        && r::CURSOR_INSTANCE_DWORDS == HUBP.dwords
+        && r::CM_INSTANCES == DPP.instances
+        && r::CM_INSTANCE_DWORDS == DPP.dwords
+        && r::CM_CUR_INSTANCES == DPP.instances
+        && r::CM_CUR_INSTANCE_DWORDS == DPP.dwords
+        && r::CNVC_CFG_INSTANCES == DPP.instances
+        && r::CNVC_CFG_INSTANCE_DWORDS == DPP.dwords
         && PIXEL_RATE.instances >= OTG.instances
         && DP_DTO.instances >= OTG.instances
 );
@@ -133,6 +142,13 @@ const SYMCLK: [Reg; DIG.instances as usize] = [
     r::SYMCLKB_CLOCK_ENABLE,
     r::SYMCLKC_CLOCK_ENABLE,
     r::SYMCLKD_CLOCK_ENABLE,
+];
+
+const CURSOR_LOCK: [Reg; MPC_OUT.instances as usize] = [
+    r::CUR_VUPDATE_LOCK_SET0,
+    r::CUR_VUPDATE_LOCK_SET1,
+    r::CUR_VUPDATE_LOCK_SET2,
+    r::CUR_VUPDATE_LOCK_SET3,
 ];
 
 const VSTARTUP_SRC: [u8; OTG.instances as usize] = [
@@ -790,8 +806,10 @@ pub(crate) fn adopt<P: Platform>(p: &P, ips: &IpTable, route: Route) -> Result<(
     let block = Block { p, ips };
     let read = |reg| block.read(reg).ok();
     let Route { otg, pipe, .. } = route;
+    cursor(p, ips, route, None)?;
     widen_buffer(p, ips, pipe)?;
     pass_through(&block, pipe)?;
+    color_through(&block, pipe)?;
     let lit = timing(&read, otg).map(|(t, _)| t);
     let lit = lit.ok_or(ErrorKind::Unsupported.at("the lit pipe's timing", otg, 0u8))?;
     let vstartup = field_get(
@@ -814,13 +832,37 @@ pub(crate) fn adopt<P: Platform>(p: &P, ips: &IpTable, route: Route) -> Result<(
     )
 }
 
+/// 1.0 in the hdr multiplier's float format: a 6-bit exponent biased by 31
+/// and a 12-bit mantissa.
+const HDR_MULT_ONE: u32 = 31 << 12;
+
+/// The firmware bypasses the color block, and the cursor is blended inside
+/// it. Each stage is set to pass color through, then the block is enabled.
+fn color_through<P: Platform>(block: &Block<'_, P>, pipe: u8) -> Result<(), Error> {
+    let on = |reg| DPP.nth(reg, pipe);
+    for reg in [
+        r::CM0_CM_POST_CSC_CONTROL,
+        r::CM0_CM_BIAS_CR_R,
+        r::CM0_CM_BIAS_Y_G_CB_B,
+        r::CM0_CM_GAMCOR_CONTROL,
+        r::CM0_CM_DEALPHA,
+    ] {
+        block.write(on(reg), 0)?;
+    }
+    block.set(
+        on(r::CM0_CM_HDR_MULT_COEF),
+        &[(r::CM0_CM_HDR_MULT_COEF_CM_HDR_MULT_COEF, HDR_MULT_ONE)],
+    )?;
+    block.write(on(r::CM0_CM_CONTROL), 0)
+}
+
 pub(crate) const SCALING_BYPASS: u32 = 0;
 const RATIO_ONE: u32 = 1 << 24;
 
 /// The firmware leaves the scaler on at a ratio of one, which shifts the
 /// picture a pixel right and a line down; amdgpu bypasses it there.
 fn pass_through<P: Platform>(block: &Block<'_, P>, pipe: u8) -> Result<(), Error> {
-    let on = |reg| DSCL.nth(reg, pipe);
+    let on = |reg| DPP.nth(reg, pipe);
     let h = block.read(on(r::DSCL0_SCL_HORZ_FILTER_SCALE_RATIO))?;
     let v = block.read(on(r::DSCL0_SCL_VERT_FILTER_SCALE_RATIO))?;
     if field_get(h, r::DSCL0_SCL_HORZ_FILTER_SCALE_RATIO_SCL_H_SCALE_RATIO) != RATIO_ONE
@@ -1447,6 +1489,106 @@ pub(crate) fn shows<P: Platform>(
     Ok(split(mc_addr) == [lo, hi])
 }
 
+pub const CURSOR_SIDE: u16 = 64;
+
+pub(crate) fn place(x: i32, y: i32, active: [u16; 2]) -> Option<([u32; 2], [u32; 2])> {
+    let side = i32::from(CURSOR_SIDE);
+    let [width, height] = active.map(i32::from);
+    if x <= -side || y <= -side || x >= width || y >= height {
+        return None;
+    }
+    let on = |at: i32| at.max(0).unsigned_abs();
+    let over = |at: i32| at.min(0).unsigned_abs();
+    Some(([on(x), on(y)], [over(x), over(y)]))
+}
+
+pub(crate) fn cursor<P: Platform>(
+    p: &P,
+    ips: &IpTable,
+    route: Route,
+    shown: Option<(u64, [u32; 2], [u32; 2])>,
+) -> Result<(), Error> {
+    let block = Block { p, ips };
+    let Route { opp, pipe, .. } = route;
+    let lock = *CURSOR_LOCK
+        .get(usize::from(opp))
+        .ok_or(ErrorKind::Unsupported.at("a cursor lock", opp, 0u8))?;
+    let held = |on: u32| block.set(lock, &[(r::CUR_VUPDATE_LOCK_SET0_CUR_VUPDATE_LOCK_SET, on)]);
+    let at = |reg| on_pipe(reg, pipe);
+    // The cursor joins the surface after its degamma, so it is decoded the same way.
+    let degamma = block.read(DPP.nth(r::CNVC_CFG0_PRE_DEGAM, pipe))?;
+    let srgb = field_get(degamma, r::CNVC_CFG0_PRE_DEGAM_PRE_DEGAM_MODE) == 1
+        && field_get(degamma, r::CNVC_CFG0_PRE_DEGAM_PRE_DEGAM_SELECT) == 0;
+    let mode = r::CURSOR_MODE_COLOR_PRE_MULTIPLIED_ALPHA;
+    held(1)?;
+    if let Some((mc_addr, [x, y], [hot_x, hot_y])) = shown {
+        let side = u32::from(CURSOR_SIDE);
+        let [lo, hi] = split(mc_addr);
+        block.set(
+            at(r::CURSOR0_0_CURSOR_SURFACE_ADDRESS_HIGH),
+            &[(
+                r::CURSOR0_0_CURSOR_SURFACE_ADDRESS_HIGH_CURSOR_SURFACE_ADDRESS_HIGH,
+                hi,
+            )],
+        )?;
+        block.write(at(r::CURSOR0_0_CURSOR_SURFACE_ADDRESS), lo)?;
+        block.set(
+            at(r::CURSOR0_0_CURSOR_SIZE),
+            &[
+                (r::CURSOR0_0_CURSOR_SIZE_CURSOR_WIDTH, side),
+                (r::CURSOR0_0_CURSOR_SIZE_CURSOR_HEIGHT, side),
+            ],
+        )?;
+        block.set(
+            at(r::CURSOR0_0_CURSOR_POSITION),
+            &[
+                (r::CURSOR0_0_CURSOR_POSITION_CURSOR_X_POSITION, x),
+                (r::CURSOR0_0_CURSOR_POSITION_CURSOR_Y_POSITION, y),
+            ],
+        )?;
+        block.set(
+            at(r::CURSOR0_0_CURSOR_HOT_SPOT),
+            &[
+                (r::CURSOR0_0_CURSOR_HOT_SPOT_CURSOR_HOT_SPOT_X, hot_x),
+                (r::CURSOR0_0_CURSOR_HOT_SPOT_CURSOR_HOT_SPOT_Y, hot_y),
+            ],
+        )?;
+        block.write(at(r::CURSOR0_0_CURSOR_DST_OFFSET), 0)?;
+        block.set(
+            at(r::HUBPREQ0_CURSOR_SETTINGS),
+            &[(r::HUBPREQ0_CURSOR_SETTINGS_CURSOR0_CHUNK_HDL_ADJUST, 3)],
+        )?;
+    }
+    let on = u32::from(shown.is_some());
+    block.set(
+        at(r::CURSOR0_0_CURSOR_CONTROL),
+        &[
+            (r::CURSOR0_0_CURSOR_CONTROL_CURSOR_ENABLE, on),
+            (r::CURSOR0_0_CURSOR_CONTROL_CURSOR_MODE, mode),
+            (
+                r::CURSOR0_0_CURSOR_CONTROL_CURSOR_PITCH,
+                r::CURSOR_PITCH_64_PIXELS,
+            ),
+            (
+                r::CURSOR0_0_CURSOR_CONTROL_CURSOR_LINES_PER_CHUNK,
+                r::CURSOR_LINE_PER_CHUNK_8,
+            ),
+        ],
+    )?;
+    block.set(
+        DPP.nth(r::CM_CUR0_CURSOR0_CONTROL, pipe),
+        &[
+            (r::CM_CUR0_CURSOR0_CONTROL_CUR0_ENABLE, on),
+            (r::CM_CUR0_CURSOR0_CONTROL_CUR0_MODE, mode),
+            (r::CM_CUR0_CURSOR0_CONTROL_CUR0_ROM_EN, srgb.into()),
+            // As the firmware leaves them; amdgpu never changes them.
+            (r::CM_CUR0_CURSOR0_CONTROL_CUR0_PIX_INV_MODE, 1),
+            (r::CM_CUR0_CURSOR0_CONTROL_CUR0_PIXEL_ALPHA_MOD_EN, 1),
+        ],
+    )?;
+    held(0)
+}
+
 /// The slowest the display and pipe clocks may run for `pixel_hz`, in MHz:
 /// a pixel a cycle, with 0.38 % for the spread of the clock they are
 /// divided from and 1 % for its ramping.
@@ -1642,9 +1784,9 @@ pub(crate) fn start_stream<P: Platform>(
 
     let timing = DP.nth(r::DP0_DP_VID_TIMING, fe);
     block.update(timing, &[(r::DP0_DP_VID_TIMING_DP_VID_M_N_GEN_EN, 0)])?;
-    block.write(
+    block.set(
         DP.nth(r::DP0_DP_VID_N, fe),
-        field_set(0, r::DP0_DP_VID_N_DP_VID_N, STREAM_N),
+        &[(r::DP0_DP_VID_N_DP_VID_N, STREAM_N)],
     )?;
     block.write(DP.nth(r::DP0_DP_VID_M, fe), plan.m)?;
     block.update(timing, &[(r::DP0_DP_VID_TIMING_DP_VID_M_N_GEN_EN, 1)])?;
@@ -2355,6 +2497,10 @@ impl<P: Platform> Block<'_, P> {
         Ok(())
     }
 
+    pub(super) fn set(&self, reg: Reg, fields: &[(Field, u32)]) -> Result<(), Error> {
+        self.write(reg, fields.iter().fold(0, |w, &(f, v)| field_set(w, f, v)))
+    }
+
     pub(super) fn update(&self, reg: Reg, fields: &[(Field, u32)]) -> Result<(), Error> {
         let at = self.at(reg)?;
         let word = fields
@@ -2402,12 +2548,13 @@ impl<P: Platform> Block<'_, P> {
 
     fn dpg_black(&self, opp: u8, (width, height): (u32, u32)) -> Result<(), Error> {
         let dpg = |reg| DPG.nth(reg, opp);
-        let dims = field_set(
-            field_set(0, r::DPG0_DPG_DIMENSIONS_DPG_ACTIVE_WIDTH, width),
-            r::DPG0_DPG_DIMENSIONS_DPG_ACTIVE_HEIGHT,
-            height,
-        );
-        self.write(dpg(r::DPG0_DPG_DIMENSIONS), dims)?;
+        self.set(
+            dpg(r::DPG0_DPG_DIMENSIONS),
+            &[
+                (r::DPG0_DPG_DIMENSIONS_DPG_ACTIVE_WIDTH, width),
+                (r::DPG0_DPG_DIMENSIONS_DPG_ACTIVE_HEIGHT, height),
+            ],
+        )?;
         self.write(dpg(r::DPG0_DPG_OFFSET_SEGMENT), 0)?;
         self.write(dpg(r::DPG0_DPG_COLOUR_B_CB), 0)?;
         self.write(dpg(r::DPG0_DPG_COLOUR_G_Y), 0)?;
@@ -3384,6 +3531,86 @@ mod tests {
         assert_eq!(
             card.take_refused().as_deref(),
             Some("timing generator stopped under an active video stream")
+        );
+    }
+
+    #[test]
+    fn a_cursor_over_an_edge_hangs_off_it_by_its_hot_spot() {
+        let area = [1920, 1080];
+        assert_eq!(place(10, 20, area), Some(([10, 20], [0, 0])));
+        assert_eq!(place(-10, -63, area), Some(([0, 0], [10, 63])));
+        assert_eq!(place(1919, 1079, area), Some(([1919, 1079], [0, 0])));
+        for (x, y) in [
+            (-64, 0),
+            (0, -64),
+            (1920, 0),
+            (0, 1080),
+            (i32::MIN, i32::MAX),
+        ] {
+            assert_eq!(place(x, y, area), None, "a cursor at {x}, {y}");
+        }
+    }
+
+    #[test]
+    fn a_cursor_is_written_whole_under_its_lock_and_adopting_hides_it() {
+        let card = card_as(DMU_LIT);
+        let route = route_on(&card);
+        card.display_reg(r::CURSOR0_0_CURSOR_CONTROL, |_| u32::MAX);
+        card.display_reg(r::CNVC_CFG0_PRE_DEGAM, |_| 1);
+        let mc_addr = MOCK_MC_BASE + 0x1_2345_6000;
+        cursor(&card, &ips(), route, Some((mc_addr, [0, 7], [5, 0]))).expect("drawn");
+        assert_eq!(card.take_refused(), None);
+        assert_eq!(
+            reg_on(&card, r::CURSOR0_0_CURSOR_CONTROL),
+            1 | 2 << 8 | 3 << 24,
+            "on, premultiplied, rows of 64 fetched 8 at a time, and no more"
+        );
+        assert_eq!(
+            [
+                reg_on(&card, r::CURSOR0_0_CURSOR_SURFACE_ADDRESS),
+                reg_on(&card, r::CURSOR0_0_CURSOR_SURFACE_ADDRESS_HIGH),
+            ],
+            split(mc_addr)
+        );
+        assert_eq!(reg_on(&card, r::CURSOR0_0_CURSOR_SIZE), 64 << 16 | 64);
+        assert_eq!(reg_on(&card, r::CURSOR0_0_CURSOR_POSITION), 7);
+        assert_eq!(reg_on(&card, r::CURSOR0_0_CURSOR_HOT_SPOT), 5 << 16);
+        assert_eq!(
+            reg_on(&card, r::CM_CUR0_CURSOR0_CONTROL),
+            0x84 | 1 | 1 << 3 | 2 << 4,
+            "out of srgb as the surface is"
+        );
+        assert_eq!(
+            reg_on(&card, r::CUR_VUPDATE_LOCK_SET0),
+            0,
+            "the lock let go"
+        );
+
+        card.display_reg(r::CM0_CM_CONTROL, |_| 1);
+        card.display_reg(r::CM0_CM_GAMCOR_CONTROL, |_| 1);
+        adopt(&card, &ips(), route).expect("adopted");
+        assert_eq!(card.take_refused(), None);
+        assert_eq!(
+            [
+                r::CM0_CM_CONTROL,
+                r::CM0_CM_GAMCOR_CONTROL,
+                r::CM0_CM_HDR_MULT_COEF
+            ]
+            .map(|reg| reg_on(&card, reg)),
+            [0, 0, 0x1_f000],
+            "the color block, the cursor's blend in it, let in to pass color through"
+        );
+        assert_eq!(reg_on(&card, r::CURSOR0_0_CURSOR_CONTROL), 2 << 8 | 3 << 24);
+        assert_eq!(
+            reg_on(&card, r::CM_CUR0_CURSOR0_CONTROL),
+            0x84 | 1 << 3 | 2 << 4
+        );
+
+        let at = ips().reg_offset(DMU_HWID, r::CURSOR0_0_CURSOR_POSITION);
+        wreg32(&card, at.expect("a display register"), 0);
+        assert_eq!(
+            card.take_refused().as_deref(),
+            Some("the cursor written outside its lock")
         );
     }
 

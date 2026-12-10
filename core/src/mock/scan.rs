@@ -46,6 +46,18 @@ const DPG_STATUS: u32 = reg_addr!(BASE_DMU, dcn::DPG0_DPG_STATUS);
 const DPG_R: u32 = reg_addr!(BASE_DMU, dcn::DPG0_DPG_COLOUR_R_CR);
 const DPG_G: u32 = reg_addr!(BASE_DMU, dcn::DPG0_DPG_COLOUR_G_Y);
 const DPG_B: u32 = reg_addr!(BASE_DMU, dcn::DPG0_DPG_COLOUR_B_CB);
+const CURSOR_LOCK: u32 = reg_addr!(BASE_DMU, dcn::CUR_VUPDATE_LOCK_SET0);
+const CURSOR: [u32; 9] = [
+    reg_addr!(BASE_DMU, dcn::CURSOR0_0_CURSOR_CONTROL),
+    reg_addr!(BASE_DMU, dcn::CURSOR0_0_CURSOR_SURFACE_ADDRESS),
+    reg_addr!(BASE_DMU, dcn::CURSOR0_0_CURSOR_SURFACE_ADDRESS_HIGH),
+    reg_addr!(BASE_DMU, dcn::CURSOR0_0_CURSOR_SIZE),
+    reg_addr!(BASE_DMU, dcn::CURSOR0_0_CURSOR_POSITION),
+    reg_addr!(BASE_DMU, dcn::CURSOR0_0_CURSOR_HOT_SPOT),
+    reg_addr!(BASE_DMU, dcn::CURSOR0_0_CURSOR_DST_OFFSET),
+    reg_addr!(BASE_DMU, dcn::HUBPREQ0_CURSOR_SETTINGS),
+    reg_addr!(BASE_DMU, dcn::CM_CUR0_CURSOR0_CONTROL),
+];
 
 struct Event {
     at: u32,
@@ -404,6 +416,10 @@ impl OracleState {
         }) && self.feeds_a_live_link(fe)
         {
             self.refused = Some("an encoder turned off under a live link".into());
+        }
+        let lock = dcn::CUR_VUPDATE_LOCK_SET0_CUR_VUPDATE_LOCK_SET;
+        if CURSOR.contains(&at) && self.scanning() && field_get(self.reg(CURSOR_LOCK), lock) == 0 {
+            self.refused = Some("the cursor written outside its lock".into());
         }
         if at == CONTROL {
             self.write_otg_control(val);

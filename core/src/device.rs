@@ -2,7 +2,7 @@ use core::fmt::{self, Write};
 use core::mem::MaybeUninit;
 
 use super::dcn::v4_1_0::{self as dcn4, Aux, Route, Scan};
-pub use super::dcn::v4_1_0::{Plug, Plugs};
+pub use super::dcn::v4_1_0::{CURSOR_SIDE, Plug, Plugs};
 use super::dcn::v4_1_0_link as link;
 pub use super::dcn::v4_1_0_micro::Probe;
 use super::dcn::v4_1_0_micro::{self as micro, Micro};
@@ -420,19 +420,40 @@ impl<P: Platform> Device<P> {
                 .at("pitch of the lit pipe", 0u8, pitch_bytes)
                 .want(s.pitch_bytes));
         }
-        let end = vram_offset.checked_add(s.bytes());
-        if !vram_offset.is_multiple_of(256)
+        let mc_addr = self.scanned("a surface in vram", vram_offset, 256, s.bytes())?;
+        dcn4::flip(&self.platform, &self.props.ips, lit.pipe, mc_addr)
+    }
+
+    fn scanned(
+        &self,
+        what: &'static str,
+        vram_offset: u64,
+        align: u64,
+        bytes: u64,
+    ) -> Result<u64, Error> {
+        let end = vram_offset.checked_add(bytes);
+        if !vram_offset.is_multiple_of(align)
             || end.is_none_or(|end| end > self.props.vram_size_bytes)
         {
-            return Err(ErrorKind::InvalidArgument.at("a surface in vram", 0u8, vram_offset));
+            return Err(ErrorKind::InvalidArgument.at(what, 0u8, vram_offset));
         }
         self.hdp.flush(&self.platform);
-        dcn4::flip(
-            &self.platform,
-            &self.props.ips,
-            lit.pipe,
-            self.gmc.vram_to_mc(vram_offset),
-        )
+        Ok(self.gmc.vram_to_mc(vram_offset))
+    }
+
+    pub fn cursor(&mut self, at: Option<(u64, i32, i32)>) -> Result<(), Error> {
+        self.live()?;
+        let lit = self.lit()?;
+        let route = self.route()?;
+        let Some((vram_offset, x, y)) = at else {
+            return dcn4::cursor(&self.platform, &self.props.ips, route, None);
+        };
+        let side = u64::from(CURSOR_SIDE);
+        // Page aligned, as amdgpu's cursor buffers always are.
+        let mc_addr = self.scanned("a cursor in vram", vram_offset, 4096, side * side * 4)?;
+        let active = [lit.timing.h.active, lit.timing.v.active];
+        let shown = dcn4::place(x, y, active).map(|(at, hot)| (mc_addr, at, hot));
+        dcn4::cursor(&self.platform, &self.props.ips, route, shown)
     }
 
     /// Whether the lit pipe shows the surface at `vram_offset`, with no flip
