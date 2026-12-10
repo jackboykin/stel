@@ -1,0 +1,7 @@
+# The product of f32 weights and a vector each token's layers make: 64
+# rows of 97 columns, so the last pass over a row runs out partway
+# A block of 32 is one wave. The workgroup's size is the block's, by the
+# same constant: unspecialized it is 1, and 31 partial sums are never written.
+spec 0 32
+groups 64 1 1
+push 97 97 97 64  6208 97 64  0  0 1 1 1 1
