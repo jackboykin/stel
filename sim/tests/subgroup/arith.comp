@@ -1,0 +1,49 @@
+#version 450
+#extension GL_KHR_shader_subgroup_arithmetic : require
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) buffer Out { uint o[]; };
+void main() {
+    uint i = gl_LocalInvocationID.x;
+    uint l = gl_SubgroupInvocationID;
+    uint x = i * 7u + 3u;
+    int s = int(l) - 16;
+    float f = float(s) * 0.5;
+    uint at = i * 27u;
+    o[at] = subgroupAdd(x);
+    o[at + 1u] = floatBitsToUint(subgroupAdd(f));
+    o[at + 2u] = subgroupMul(l % 3u + 1u);
+    o[at + 3u] = floatBitsToUint(subgroupMul(float(l % 2u + 1u)));
+    o[at + 4u] = uint(subgroupMin(s));
+    o[at + 5u] = subgroupMin(x);
+    o[at + 6u] = floatBitsToUint(subgroupMin(f));
+    o[at + 7u] = uint(subgroupMax(s));
+    o[at + 8u] = subgroupMax(x);
+    o[at + 9u] = floatBitsToUint(subgroupMax(f));
+    o[at + 10u] = subgroupAnd(x | 0x100u);
+    o[at + 11u] = subgroupOr(1u << l);
+    o[at + 12u] = subgroupXor(x);
+    o[at + 13u] = subgroupAnd(l != 5u) ? 1u : 0u;
+    o[at + 14u] = subgroupOr(l == 5u) ? 1u : 0u;
+    o[at + 15u] = subgroupXor(l < 3u) ? 1u : 0u;
+    o[at + 16u] = subgroupInclusiveAdd(x);
+    o[at + 17u] = subgroupExclusiveAdd(x);
+    o[at + 18u] = uint(subgroupInclusiveMax(-s));
+    o[at + 19u] = subgroupExclusiveMul(l % 3u + 1u);
+    uint r = 0u, e = 0u;
+    if (l % 3u != 1u) {
+        r = subgroupAdd(x);
+        e = subgroupExclusiveAdd(x);
+    }
+    o[at + 20u] = r;
+    o[at + 21u] = e;
+    o[at + 22u] = subgroupAdd(1u);
+    uint u = 0u;
+    if (l < 7u) {
+        u = subgroupAdd(gl_WorkGroupID.x + 1u);
+    }
+    o[at + 23u] = u;
+    uvec2 v = subgroupAdd(uvec2(x, 1u));
+    o[at + 24u] = v.x ^ (v.y << 20u);
+    o[at + 25u] = floatBitsToUint(subgroupExclusiveAdd(f));
+    o[at + 26u] = subgroupInclusiveOr(l == 9u) ? 1u : 0u;
+}

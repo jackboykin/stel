@@ -506,6 +506,10 @@ impl Wave {
             Op::SMovB32 => (Some(a), scc),
             Op::SNotB32 => nz(!a),
             Op::SAbsI32 => nz(ai.wrapping_abs() as u32),
+            Op::SCtzI32B32 => (
+                Some(if a == 0 { u32::MAX } else { a.trailing_zeros() }),
+                scc,
+            ),
             Op::SAndSaveexecB32
             | Op::SOrSaveexecB32
             | Op::SXorSaveexecB32
@@ -640,8 +644,13 @@ impl Wave {
         if i.op == Op::VNop {
             return Ok(());
         }
-        if i.op == Op::VReadfirstlaneB32 {
-            let lane = if exec == 0 { 0 } else { exec.trailing_zeros() };
+        // Lane reads ignore `exec` but for which lane comes first.
+        let one = match i.op {
+            Op::VReadfirstlaneB32 => Some(if exec == 0 { 0 } else { exec.trailing_zeros() }),
+            Op::VReadlaneB32 => Some(self.read(i.src[1], 0)? % LANES as u32),
+            _ => None,
+        };
+        if let Some(lane) = one {
             let x = self.read(i.src[0], lane as usize)?;
             self.write_s(i.dst, x);
             return Ok(());
