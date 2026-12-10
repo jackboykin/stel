@@ -259,6 +259,25 @@ fn local_array_written_and_read_by_running_indices() {
 }
 
 #[test]
+fn local_grid_written_and_read_by_two_running_indices() {
+    check("localgrid", [0, 0], |x| {
+        let mut g = [[0u32; 4]; 3];
+        for (j, row) in (0u32..).zip(&mut g) {
+            for (n, e) in (0u32..).zip(row) {
+                *e = j * 4 + n;
+                if n <= x & 3 {
+                    *e = e.wrapping_add(x >> (j + n));
+                }
+            }
+        }
+        g[(x % 3) as usize][((x >> 2) % 4) as usize] = 77;
+        g.iter()
+            .flatten()
+            .fold(0u32, |s, &e| s.wrapping_mul(31).wrapping_add(e))
+    });
+}
+
+#[test]
 fn pointers_made_in_a_loop_lanes_leave_apart_are_used_after_it() {
     // zink's shape: the chains to a push word, a buffer's first word and
     // the lane's own output are made in the loop's header, and only used

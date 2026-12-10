@@ -197,6 +197,21 @@ impl LowerCtx<'_> {
         Ok((base + before, ty))
     }
 
+    fn picked(&self, ty: u32) -> Result<(u32, usize), CompileError> {
+        match self.spv.ty(ty) {
+            Some(&SpvType::Array { elem, len_const }) => {
+                let len = self.spv.const_u32(len_const);
+                let len = len.ok_or_else(|| CompileError::new("array length is not a constant"))?;
+                Ok((elem, len as usize))
+            }
+            Some(&SpvType::Vector { elem, count }) => Ok((elem, count as usize)),
+            Some(&SpvType::Matrix { column, count }) => Ok((column, count as usize)),
+            _ => Err(CompileError::new(
+                "an index into a structure is not a constant",
+            )),
+        }
+    }
+
     /// Whether a running index names element `k`, lane by lane.
     pub(super) fn is_element(&mut self, blk: BlockId, idx: Val, k: usize) -> Val {
         let at = self.emit_const_s(blk, k as u32);
@@ -234,32 +249,12 @@ impl LowerCtx<'_> {
                         (base, pointee_ty) = self.local_step(base, pointee_ty, idx as usize)?;
                         continue;
                     }
-                    // An index known only as the shader runs picks among
-                    // an array's elements, a matrix's columns or a vector's
-                    // scalars; what follows it steps within one.
-                    let (elem, count) = match self.spv.ty(pointee_ty) {
-                        Some(&SpvType::Array { elem, len_const }) => {
-                            let len = self.spv.const_u32(len_const);
-                            (
-                                elem,
-                                len.ok_or_else(|| {
-                                    CompileError::new("array length is not a constant")
-                                })?,
-                            )
-                        }
-                        Some(&SpvType::Vector { elem, count }) => (elem, count),
-                        Some(&SpvType::Matrix { column, count }) => (column, count),
-                        _ => {
-                            return Err(CompileError::new(
-                                "an index into a structure is not a constant",
-                            ));
-                        }
-                    };
+                    let (elem, count) = self.picked(pointee_ty)?;
                     let element = Ptr::LocalElem {
                         slot,
                         base,
                         stride: self.spv.components(elem)?,
-                        count: count as usize,
+                        count,
                         idx: self.get_val(blk, idx_id)?.as_scalar()?,
                         pointee_ty: elem,
                     };
@@ -274,16 +269,35 @@ impl LowerCtx<'_> {
             Ptr::LocalElem {
                 slot,
                 mut base,
-                stride,
-                count,
-                idx,
+                mut stride,
+                mut count,
+                mut idx,
                 mut pointee_ty,
             } => {
                 for &idx_id in indices {
-                    let step = self.known(idx_id).ok_or_else(|| {
-                        CompileError::new("a second index into a local variable is not a constant")
-                    })?;
-                    (base, pointee_ty) = self.local_step(base, pointee_ty, step as usize)?;
+                    if let Some(step) = self.known(idx_id) {
+                        (base, pointee_ty) = self.local_step(base, pointee_ty, step as usize)?;
+                        continue;
+                    }
+                    // A second running index, into an element it spans
+                    // whole: the two pick one of `count * inner` parts laid
+                    // end to end, part `idx * inner + this`.
+                    let (part, inner) = self.picked(pointee_ty)?;
+                    let step = self.spv.components(part)?;
+                    if step * inner != stride {
+                        return Err(CompileError::new(
+                            "a running index into part of a local array's element",
+                        ));
+                    }
+                    let this = self.get_val(blk, idx_id)?.as_scalar()?;
+                    let rows = self.scale_by_const(blk, idx, inner as u32);
+                    let info = if self.is_divergent_bin(rows, this) {
+                        ValInfo::V1
+                    } else {
+                        ValInfo::S1
+                    };
+                    idx = self.bin(blk, info, BinOp::Add, rows, this);
+                    (stride, count, pointee_ty) = (step, count * inner, part);
                 }
                 Ok(Ptr::LocalElem {
                     slot,
