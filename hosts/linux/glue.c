@@ -27,6 +27,7 @@
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_atomic_uapi.h>
+#include <drm/drm_blend.h>
 #include <drm/drm_client.h>
 #include <drm/drm_debugfs.h>
 #include <drm/drm_debugfs_crc.h>
@@ -97,6 +98,7 @@ struct stel_device {
 	int crc_wait;
 	u32 format;
 	struct drm_plane plane;
+	struct drm_plane cursor;
 	struct drm_crtc crtc;
 	struct drm_encoder encoder;
 	struct drm_connector connector;
@@ -1059,6 +1061,11 @@ static bool stel_bo_scanout(struct stel_bo *bo)
 	return true;
 }
 
+static u64 stel_fb_vram(const struct drm_framebuffer *fb)
+{
+	return (u64)to_bo(fb->obj[0])->vram.blocks[0] * stel_block_bytes + fb->offsets[0];
+}
+
 static struct drm_framebuffer *stel_fb_create(struct drm_device *dev, struct drm_file *file,
 					      const struct drm_format_info *info,
 					      const struct drm_mode_fb_cmd2 *cmd)
@@ -1121,7 +1128,6 @@ static void stel_plane_atomic_update(struct drm_plane *plane, struct drm_atomic_
 	struct drm_plane_state *ps = drm_atomic_get_new_plane_state(state, plane);
 	struct stel_device *sd = to_sd(plane->dev);
 	u32 pitch = sd->mode.pitch_bytes;
-	struct stel_bo *bo;
 
 	/*
 	 * The pipe scans on with nothing to show, so a plane disabled shows
@@ -1131,8 +1137,7 @@ static void stel_plane_atomic_update(struct drm_plane *plane, struct drm_atomic_
 	 */
 	sd->flip_to = sd->mode.fb_offset;
 	if (ps->fb && ps->visible) {
-		bo = to_bo(ps->fb->obj[0]);
-		sd->flip_to = (u64)bo->vram.blocks[0] * stel_block_bytes + ps->fb->offsets[0];
+		sd->flip_to = stel_fb_vram(ps->fb);
 		pitch = ps->fb->pitches[0];
 	}
 	sd->flip_pitch = pitch;
@@ -1143,6 +1148,46 @@ static const struct drm_plane_helper_funcs stel_plane_helper_funcs = {
 	.atomic_check = stel_plane_atomic_check,
 	.atomic_update = stel_plane_atomic_update,
 };
+
+static int stel_cursor_atomic_check(struct drm_plane *plane, struct drm_atomic_commit *state)
+{
+	struct drm_plane_state *ps = drm_atomic_get_new_plane_state(state, plane);
+	const struct drm_framebuffer *fb = ps->fb;
+	u32 side = stel_cursor_side;
+
+	if (!fb)
+		return 0;
+	if (fb->width != side || fb->height != side || ps->crtc_w != side || ps->crtc_h != side)
+		return -EINVAL;
+	if (ps->src_x || ps->src_y || ps->src_w != side << 16 || ps->src_h != side << 16)
+		return -EINVAL;
+	if (fb->pitches[0] != side * 4 || fb->offsets[0] % 4096)
+		return -EINVAL;
+	return 0;
+}
+
+static void stel_cursor_atomic_update(struct drm_plane *plane, struct drm_atomic_commit *state)
+{
+	struct drm_plane_state *ps = drm_atomic_get_new_plane_state(state, plane);
+	struct stel_device *sd = to_sd(plane->dev);
+	struct drm_crtc_state *cs = drm_atomic_get_new_crtc_state(state, &sd->crtc);
+
+	stel_card_cursor(sd->card, ps->fb, ps->fb ? stel_fb_vram(ps->fb) : 0, ps->crtc_x,
+			 ps->crtc_y);
+	/*
+	 * The pipe takes the cursor when it takes a flip. Reflipping the current
+	 * surface lets the event wait until the cursor is on screen.
+	 */
+	if (cs && cs->event)
+		sd->flip = true;
+}
+
+static const struct drm_plane_helper_funcs stel_cursor_helper_funcs = {
+	.atomic_check = stel_cursor_atomic_check,
+	.atomic_update = stel_cursor_atomic_update,
+};
+
+static const u32 stel_cursor_formats[] = {DRM_FORMAT_ARGB8888};
 
 static const struct drm_plane_funcs stel_plane_funcs = {
 	.update_plane = drm_atomic_helper_update_plane,
@@ -1582,6 +1627,7 @@ static int stel_adopt(struct stel_device *sd)
 	struct drm_atomic_commit *state;
 	struct drm_crtc_state *cs;
 	struct drm_plane_state *ps;
+	struct drm_plane_state *cur;
 	struct drm_connector_state *ns;
 	struct drm_display_mode mode = {};
 	struct drm_framebuffer *fb;
@@ -1602,8 +1648,9 @@ static int stel_adopt(struct stel_device *sd)
 	state->acquire_ctx = &ctx;
 	cs = drm_atomic_get_crtc_state(state, &sd->crtc);
 	ps = drm_atomic_get_plane_state(state, &sd->plane);
+	cur = drm_atomic_get_plane_state(state, &sd->cursor);
 	ns = drm_atomic_get_connector_state(state, &sd->connector);
-	if (IS_ERR(cs) || IS_ERR(ps) || IS_ERR(ns)) {
+	if (IS_ERR(cs) || IS_ERR(ps) || IS_ERR(cur) || IS_ERR(ns)) {
 		r = -EINVAL;
 		goto out;
 	}
@@ -1624,6 +1671,10 @@ static int stel_adopt(struct stel_device *sd)
 	ps->crtc_h = mode.vdisplay;
 	ps->src_w = ps->fb->width << 16;
 	ps->src_h = ps->fb->height << 16;
+	r = drm_atomic_set_crtc_for_plane(cur, NULL);
+	if (r)
+		goto out;
+	drm_atomic_set_fb_for_plane(cur, NULL);
 	r = drm_atomic_set_crtc_for_connector(ns, &sd->crtc);
 	if (!r)
 		r = drm_atomic_commit(state);
@@ -1645,13 +1696,13 @@ static int stel_kms_init(struct stel_device *sd)
 	dev->mode_config.funcs = &stel_mode_config_funcs;
 	dev->mode_config.helper_private = &stel_mode_config_helper_funcs;
 	/*
-	 * A framebuffer holds the firmware's surface at least. The largest also
-	 * bounds the modes a connector lists, so it reaches the mode's size.
+	 * The largest framebuffer also bounds the modes a connector lists, so
+	 * it reaches the mode's size.
 	 */
-	dev->mode_config.min_width = sd->mode.width;
 	dev->mode_config.max_width = max(sd->mode.width, sd->mode.hdisplay);
-	dev->mode_config.min_height = sd->mode.height;
 	dev->mode_config.max_height = max(sd->mode.height, sd->mode.vdisplay);
+	dev->mode_config.cursor_width = stel_cursor_side;
+	dev->mode_config.cursor_height = stel_cursor_side;
 	dev->mode_config.preferred_depth = 24;
 
 	sd->format = sd->mode.fourcc;
@@ -1660,7 +1711,17 @@ static int stel_kms_init(struct stel_device *sd)
 	if (r)
 		return r;
 	drm_plane_helper_add(&sd->plane, &stel_plane_helper_funcs);
-	r = drm_crtc_init_with_planes(dev, &sd->crtc, &sd->plane, NULL, &stel_crtc_funcs, NULL);
+	r = drm_universal_plane_init(dev, &sd->cursor, 1, &stel_plane_funcs, stel_cursor_formats,
+				     ARRAY_SIZE(stel_cursor_formats), stel_modifiers,
+				     DRM_PLANE_TYPE_CURSOR, NULL);
+	if (r)
+		return r;
+	drm_plane_helper_add(&sd->cursor, &stel_cursor_helper_funcs);
+	r = drm_plane_create_blend_mode_property(&sd->cursor, BIT(DRM_MODE_BLEND_PREMULTI));
+	if (r)
+		return r;
+	r = drm_crtc_init_with_planes(dev, &sd->crtc, &sd->plane, &sd->cursor, &stel_crtc_funcs,
+				      NULL);
 	if (r)
 		return r;
 	drm_crtc_helper_add(&sd->crtc, &stel_crtc_helper_funcs);

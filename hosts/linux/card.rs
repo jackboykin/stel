@@ -28,7 +28,7 @@ use kernel::sync::Mutex;
 use super::platform::{Bars, Kp, Show};
 use super::stel::bits::Bits;
 use super::stel::dcn::v4_1_0::{Scan, Seen};
-use super::stel::device::{Device, Plug, Plugs, Work};
+use super::stel::device::{CURSOR_SIDE, Device, Plug, Plugs, Work};
 use super::stel::error::{Error, ErrorKind};
 use super::stel::iface::{Engine, MAX_QUEUES};
 use super::stel::ih::v7_0::{IH_RING_ENTRIES, IrqEvent, IrqHandler};
@@ -118,6 +118,8 @@ static STEL_VA_WINDOW_BYTES: u64 = VA_WINDOW_BYTES;
 static STEL_OFF_FENCE: u64 = OFF_FENCE;
 #[unsafe(export_name = "stel_blanks")]
 static STEL_BLANKS: u32 = Scan::BLANKS;
+#[unsafe(export_name = "stel_cursor_side")]
+static STEL_CURSOR_SIDE: u32 = CURSOR_SIDE as u32;
 
 /// The card's queue slots, free and taken. Those past the last there is
 /// are taken from the start.
@@ -853,6 +855,21 @@ extern "C" fn stel_card_settle(p: *mut Card, m: *const CMode) -> c_int {
 #[unsafe(no_mangle)]
 extern "C" fn stel_card_flip(p: *mut Card, vram_offset: u64, pitch_bytes: u32) -> c_int {
     match card(p).with(|dev, _, _| dev.flip(vram_offset, pitch_bytes)) {
+        Ok(()) => 0,
+        Err(e) => errno(&e),
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn stel_card_cursor(
+    p: *mut Card,
+    shown: bool,
+    vram_offset: u64,
+    x: i32,
+    y: i32,
+) -> c_int {
+    let at = shown.then_some((vram_offset, x, y));
+    match card(p).with(|dev, _, _| dev.cursor(at)) {
         Ok(()) => 0,
         Err(e) => errno(&e),
     }

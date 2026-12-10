@@ -144,6 +144,12 @@ int stel_card_watch_crc(struct stel_card *card, bool on);
 int stel_card_crc(struct stel_card *card, u32 sums[3]);
 /* The lit pipe shows the surface at vram_offset from its next vertical blank. */
 int stel_card_flip(struct stel_card *card, u64 vram_offset, u32 pitch_bytes);
+/*
+ * The lit pipe draws the cursor at vram_offset from its next vertical blank,
+ * its top left corner at x, y on the mode, or none unless shown: a square of
+ * stel_cursor_side premultiplied argb pixels, in rows as wide, on a page.
+ */
+int stel_card_cursor(struct stel_card *card, bool shown, u64 vram_offset, s32 x, s32 y);
 /* 1 once the lit pipe shows the surface at vram_offset with no flip on its way, else 0. */
 int stel_card_shows(struct stel_card *card, u64 vram_offset);
 
@@ -170,6 +176,7 @@ extern const u64 stel_block_bytes;
 extern const u64 stel_va_window_bytes;
 extern const u64 stel_off_fence;
 extern const u32 stel_blanks;
+extern const u32 stel_cursor_side;
 
 int stel_blocks_alloc(struct stel_card *card, u32 *blocks, u32 count, bool contiguous,
 		      u64 *gen_out);
