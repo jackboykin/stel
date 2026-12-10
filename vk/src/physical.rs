@@ -95,7 +95,7 @@ use super::vk_defs::{
     VK_STRUCTURE_TYPE_VIDEO_DECODE_CAPABILITIES_KHR,
     VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_CAPABILITIES_KHR,
     VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PROFILE_INFO_KHR,
-    VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR, VK_SUBGROUP_FEATURE_BASIC_BIT, VK_SUCCESS,
+    VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR, VK_SUCCESS,
     VK_VIDEO_CODEC_OPERATION_DECODE_AV1_BIT_KHR, VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR,
     VkBaseOutStructure, VkComponentMapping, VkDrmFormatModifierProperties2EXT,
     VkDrmFormatModifierPropertiesEXT, VkDrmFormatModifierPropertiesList2EXT,
@@ -304,7 +304,7 @@ fn vulkan_1_1_props(p: &stel_core::props::DeviceProps) -> VkPhysicalDeviceVulkan
     v.driverUUID[4..6].copy_from_slice(&[p.isa.gfx_major, p.isa.gfx_minor]);
     v.subgroupSize = WAVE_SIZE;
     v.subgroupSupportedStages = VK_SHADER_STAGE_COMPUTE_BIT;
-    v.subgroupSupportedOperations = VK_SUBGROUP_FEATURE_BASIC_BIT;
+    v.subgroupSupportedOperations = advert::subgroup_operations();
     v.pointClippingBehavior = VK_POINT_CLIPPING_BEHAVIOR_ALL_CLIP_PLANES;
     if advert::offers(Feature::multiview) {
         v.maxMultiviewViewCount = 32;
@@ -388,10 +388,9 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES => {
                 let mut v: VkPhysicalDeviceSubgroupProperties = super::vk_defs::zeroed();
-                // Vulkan 1.1's floor of stages and operations.
                 v.subgroupSize = WAVE_SIZE;
                 v.supportedStages = VK_SHADER_STAGE_COMPUTE_BIT;
-                v.supportedOperations = VK_SUBGROUP_FEATURE_BASIC_BIT;
+                v.supportedOperations = advert::subgroup_operations();
                 put(s, v);
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_POINT_CLIPPING_PROPERTIES => {

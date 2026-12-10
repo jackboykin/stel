@@ -63,9 +63,11 @@ use super::vk_defs::{
     VK_KHR_VIDEO_DECODE_H264_EXTENSION_NAME, VK_KHR_VIDEO_DECODE_H264_SPEC_VERSION,
     VK_KHR_VIDEO_DECODE_QUEUE_EXTENSION_NAME, VK_KHR_VIDEO_DECODE_QUEUE_SPEC_VERSION,
     VK_KHR_VIDEO_QUEUE_EXTENSION_NAME, VK_KHR_VIDEO_QUEUE_SPEC_VERSION,
-    VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME, VK_KHR_WAYLAND_SURFACE_SPEC_VERSION, VkBaseOutStructure,
-    VkBool32, VkDeviceCreateInfo, VkExtensionProperties, VkPhysicalDeviceFeatures, VkResult,
-    VkStructureType, zeroed,
+    VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME, VK_KHR_WAYLAND_SURFACE_SPEC_VERSION,
+    VK_SUBGROUP_FEATURE_BASIC_BIT, VK_SUBGROUP_FEATURE_SHUFFLE_BIT,
+    VK_SUBGROUP_FEATURE_SHUFFLE_RELATIVE_BIT, VkBaseOutStructure, VkBool32, VkDeviceCreateInfo,
+    VkExtensionProperties, VkPhysicalDeviceFeatures, VkResult, VkStructureType,
+    VkSubgroupFeatureFlags, zeroed,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -104,6 +106,19 @@ pub(crate) const STENCIL_SAMPLED: Status = Proven;
 pub(crate) const MODIFIER_64K_2D: Status = Proven;
 
 pub(crate) const VIDEO: Status = Proven;
+
+/// Subgroup operations past the basic ones.
+const SUBGROUP: [(VkSubgroupFeatureFlags, Status); 1] = [(
+    VK_SUBGROUP_FEATURE_SHUFFLE_BIT | VK_SUBGROUP_FEATURE_SHUFFLE_RELATIVE_BIT,
+    Unproven,
+)];
+
+pub(crate) fn subgroup_operations() -> VkSubgroupFeatureFlags {
+    SUBGROUP
+        .iter()
+        .filter(|&&(_, status)| shown(status))
+        .fold(VK_SUBGROUP_FEATURE_BASIC_BIT, |ops, (bits, _)| ops | bits)
+}
 
 const REST: [Option<Status>; 5] = [
     Some(Proven),
@@ -507,7 +522,8 @@ const FEATURES: &[(Feature, Status)] = &[
     (Feature::separateDepthStencilLayouts, Proven),
     // Strictly weaker than `scalarBlockLayout`, already proven.
     (Feature::uniformBufferStandardLayout, Proven),
-    // Nothing to either while subgroup operations are basic only.
+    // Nothing to either: broadcasts are not offered, nor is any 8-, 16- or
+    // 64-bit type a shader computes with.
     (Feature::subgroupBroadcastDynamicId, Proven),
     (Feature::shaderSubgroupExtendedTypes, Proven),
     (Feature::shaderTerminateInvocation, Unproven),
