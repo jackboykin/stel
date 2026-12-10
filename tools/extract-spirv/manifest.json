@@ -33,7 +33,13 @@
     "OpImage", "OpImageSampleImplicitLod", "OpImageSampleExplicitLod",
     "OpImageSampleProjImplicitLod", "OpImageFetch", "OpImageGather",
     "OpImageQuerySizeLod", "OpImageQuerySize", "OpImageQueryLod", "OpImageQueryLevels", "OpCopyMemory",
-    "OpGroupNonUniformElect", "OpGroupNonUniformIAdd", "OpGroupNonUniformShuffle",
+    "OpGroupNonUniformElect", "OpGroupNonUniformIAdd", "OpGroupNonUniformFAdd",
+    "OpGroupNonUniformIMul", "OpGroupNonUniformFMul", "OpGroupNonUniformSMin",
+    "OpGroupNonUniformUMin", "OpGroupNonUniformFMin", "OpGroupNonUniformSMax",
+    "OpGroupNonUniformUMax", "OpGroupNonUniformFMax", "OpGroupNonUniformBitwiseAnd",
+    "OpGroupNonUniformBitwiseOr", "OpGroupNonUniformBitwiseXor",
+    "OpGroupNonUniformLogicalAnd", "OpGroupNonUniformLogicalOr",
+    "OpGroupNonUniformLogicalXor", "OpGroupNonUniformShuffle",
     "OpGroupNonUniformShuffleXor", "OpGroupNonUniformShuffleUp", "OpGroupNonUniformShuffleDown",
     "OpExtInstWithForwardRefsKHR", "OpDPdx", "OpDPdy", "OpFwidth",
     "OpDPdxFine", "OpDPdyFine", "OpFwidthFine", "OpDPdxCoarse", "OpDPdyCoarse",
@@ -120,7 +126,7 @@
     [
       "GroupOperation",
       "GROUP_OP",
-      ["Reduce", "ClusteredReduce"]
+      ["Reduce", "InclusiveScan", "ExclusiveScan", "ClusteredReduce"]
     ]
   ],
   "glsl_std_450": [

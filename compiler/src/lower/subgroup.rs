@@ -1,12 +1,163 @@
+use alloc::format;
 use alloc::vec::Vec;
 
-use super::{LowerCtx, LoweredVal, name, need_op};
-use crate::ir::{BinOp, BlockId, Op, Val, ValInfo};
+use super::{LowerCtx, LoweredVal, name, need_op, need_result};
+use crate::ir::{BinOp, BlockId, CmpOp, Op, Phi, Term, UnOp, Val, ValInfo};
 use crate::record::CompileError;
 use crate::spirv::{SpvInst, SpvType};
 use crate::spirv_defs as spv;
 
+/// The operation a subgroup arithmetic instruction folds the lanes with, and
+/// the value that leaves any other unchanged under it.
+pub(super) fn fold(op: u16) -> Option<(BinOp, u32)> {
+    Some(match op {
+        spv::OPGROUPNONUNIFORMIADD => (BinOp::Add, 0),
+        spv::OPGROUPNONUNIFORMFADD => (BinOp::AddF, 0),
+        spv::OPGROUPNONUNIFORMIMUL => (BinOp::Mul, 1),
+        spv::OPGROUPNONUNIFORMFMUL => (BinOp::MulF, 1.0f32.to_bits()),
+        spv::OPGROUPNONUNIFORMSMIN => (BinOp::MinI, i32::MAX as u32),
+        spv::OPGROUPNONUNIFORMUMIN => (BinOp::MinU, u32::MAX),
+        spv::OPGROUPNONUNIFORMFMIN => (BinOp::MinF, f32::INFINITY.to_bits()),
+        spv::OPGROUPNONUNIFORMSMAX => (BinOp::MaxI, i32::MIN as u32),
+        spv::OPGROUPNONUNIFORMUMAX => (BinOp::MaxU, 0),
+        spv::OPGROUPNONUNIFORMFMAX => (BinOp::MaxF, f32::NEG_INFINITY.to_bits()),
+        // A truth value folds as 0 or 1.
+        spv::OPGROUPNONUNIFORMBITWISEAND | spv::OPGROUPNONUNIFORMLOGICALAND => {
+            (BinOp::And, u32::MAX)
+        }
+        spv::OPGROUPNONUNIFORMBITWISEOR | spv::OPGROUPNONUNIFORMLOGICALOR => (BinOp::Or, 0),
+        spv::OPGROUPNONUNIFORMBITWISEXOR | spv::OPGROUPNONUNIFORMLOGICALXOR => (BinOp::Xor, 0),
+        _ => return None,
+    })
+}
+
 impl LowerCtx<'_> {
+    /// Folds a value over the lanes that are on, in lane order. Lanes that
+    /// are off take no part, whatever their registers hold. Returns the
+    /// block the loop leaves to.
+    pub(super) fn arithmetic(
+        &mut self,
+        blk: BlockId,
+        inst: &SpvInst,
+    ) -> Result<BlockId, CompileError> {
+        if self.scope(inst, 0)? != spv::SCOPE_SUBGROUP {
+            return Err(CompileError::new(
+                "a subgroup operation wider than the subgroup",
+            ));
+        }
+        let what = name(inst.opcode);
+        let res = need_result(inst, what)?;
+        let group = need_op(&inst.operands, 1, what)?;
+        if !matches!(
+            group,
+            spv::GROUP_OP_REDUCE | spv::GROUP_OP_INCLUSIVESCAN | spv::GROUP_OP_EXCLUSIVESCAN
+        ) {
+            return Err(CompileError::new(format!(
+                "group operation {group} is not lowered"
+            )));
+        }
+        let (op, unit) = fold(inst.opcode).ok_or_else(|| CompileError::new("not a fold"))?;
+        let ty = inst
+            .ty
+            .ok_or_else(|| CompileError::new("a fold without a type"))?;
+        let truth = self.is_bool(ty);
+        let x = self.get_val(blk, need_op(&inst.operands, 2, what)?)?;
+        let xs = x.as_components()?.into_iter();
+        let xs = xs.map(|c| self.lane_word(blk, c, truth));
+        let xs = xs.collect::<Result<Vec<Val>, _>>()?;
+        let (done, folded) = self.fold_lanes(blk, &xs, op, unit, group);
+        let want = self.bank_of(res);
+        let out = folded
+            .into_iter()
+            .map(|v| match truth {
+                true => self.ensure_vcc(done, v),
+                false => self.ensure_bank(done, v, want),
+            })
+            .collect::<Vec<Val>>();
+        self.set_val(res, LoweredVal::from_components(out));
+        Ok(done)
+    }
+
+    fn fold_lanes(
+        &mut self,
+        blk: BlockId,
+        xs: &[Val],
+        op: BinOp,
+        unit: u32,
+        group: u32,
+    ) -> (BlockId, Vec<Val>) {
+        let [hdr, body, done] = [(); 3].map(|()| self.func.new_block());
+        for (from, to) in [(blk, hdr), (hdr, body), (hdr, done), (body, hdr)] {
+            self.add_ir_pred(to, from);
+            self.lpred(to, from);
+        }
+        let left = self.func.emit(blk, ValInfo::S1, Op::ExecRead);
+        let unit = self.emit_const_s(blk, unit);
+        let unit = self.func.emit(blk, ValInfo::V1, Op::Copy(unit));
+        self.func.blocks[blk.0].term = Term::Branch(hdr);
+
+        let rest = self.func.new_val(ValInfo::S1);
+        let zero = self.emit_const_s(hdr, 0);
+        let more = self
+            .func
+            .emit(hdr, ValInfo::SCC, Op::Cmp(CmpOp::NeU32, rest, zero));
+        self.func.blocks[hdr.0].term = Term::CondBranchScc {
+            cond: more,
+            if_true: body,
+            if_false: done,
+        };
+        let lane = self.func.emit(body, ValInfo::S1, Op::Un(UnOp::Ctz, rest));
+        let one = self.emit_const_s(body, 1);
+        let bit = self.bin(body, ValInfo::S1, BinOp::Shl, one, lane);
+        let rest_next = self.bin(body, ValInfo::S1, BinOp::AndN2, rest, bit);
+        let mut phis = Vec::from([Phi {
+            dst: rest,
+            incoming: Vec::from([(blk, left), (body, rest_next)]),
+        }]);
+        let here = (group != spv::GROUP_OP_REDUCE).then(|| {
+            let me = self.func.emit(body, ValInfo::V1, Op::LaneId);
+            self.func
+                .emit(body, ValInfo::VCC, Op::Cmp(CmpOp::EqU32, me, lane))
+        });
+        let mut out = Vec::with_capacity(xs.len());
+        for &x in xs {
+            let acc = self.func.new_val(ValInfo::V1);
+            let got = self
+                .func
+                .emit(body, ValInfo::S1, Op::ReadLane { src: x, lane });
+            let acc_next = self.bin(body, ValInfo::V1, op, acc, got);
+            phis.push(Phi {
+                dst: acc,
+                incoming: Vec::from([(blk, unit), (body, acc_next)]),
+            });
+            let Some(here) = here else {
+                out.push(acc);
+                continue;
+            };
+            // The lane being visited keeps the fold up to it, with or
+            // without its own value.
+            let scan = self.func.new_val(ValInfo::V1);
+            let undef = self.func.emit(blk, ValInfo::V1, Op::Undef);
+            let mine = if group == spv::GROUP_OP_INCLUSIVESCAN {
+                acc_next
+            } else {
+                acc
+            };
+            let scan_next = self.select(body, ValInfo::V1, here, mine, scan);
+            phis.push(Phi {
+                dst: scan,
+                incoming: Vec::from([(blk, undef), (body, scan_next)]),
+            });
+            out.push(scan);
+        }
+        self.func.blocks[hdr.0].phis.extend(phis);
+        self.func.blocks[body.0].term = Term::Branch(hdr);
+        for b in [hdr, body, done] {
+            self.enter(b);
+        }
+        (done, out)
+    }
+
     /// `OpGroupNonUniformShuffle` and its kin: each lane takes the value as
     /// the lane it names holds it. A lane named past the wave or off gives
     /// what SPIR-V leaves undefined.

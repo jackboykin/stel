@@ -162,6 +162,8 @@ pub enum UnOp {
     /// Reads the f16 in the low half of its source.
     CvtF32F16,
     BitCount,
+    /// The lowest set bit's index, -1 for none; scalar only.
+    Ctz,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -269,6 +271,12 @@ pub enum Op {
 
     Copy(Val),
     ReadFirstLane(Val),
+    /// `src` as the lane `lane` names holds it, whether or not that lane
+    /// is on.
+    ReadLane {
+        src: Val,
+        lane: Val,
+    },
     Combine(Vec<Val>),
     Extract(Val, u8),
 
@@ -523,6 +531,7 @@ macro_rules! each_use {
                 vaddr: a, data: b, ..
             }
             | Op::Bpermute { addr: a, data: b }
+            | Op::ReadLane { src: a, lane: b }
             | Op::GlobalStore {
                 addr: a, data: b, ..
             }
@@ -808,6 +817,7 @@ impl Function {
             | Op::DsStore { .. }
             | Op::DsAtomic { .. }
             | Op::Bpermute { .. }
+            | Op::ReadLane { .. }
             | Op::SetM0(_)
             | Op::LdsParamLoad { .. }
             | Op::LdsParamRaw { .. }

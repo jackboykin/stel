@@ -659,6 +659,13 @@ fn check_inst_constraints(
                 require_sgpr(func, ra, block, site, d, 1)?;
             }
         }
+        Op::ReadLane { src, lane } => {
+            require_vgpr(func, ra, block, site, *src)?;
+            require_sgpr(func, ra, block, site, *lane, 1)?;
+            if let Some(d) = inst.dst {
+                require_sgpr(func, ra, block, site, d, 1)?;
+            }
+        }
         Op::Combine(elems) => {
             if let Some(d) = inst.dst
                 && usize::from(func.info(d).width) != elems.len()
@@ -1165,6 +1172,7 @@ fn op_clobbers(op: &Op, dst_bank: Option<Bank>) -> Clobbers {
         | Op::DsStore { .. }
         | Op::DsAtomic { .. }
         | Op::Bpermute { .. }
+        | Op::ReadLane { .. }
         | Op::SetM0(_)
         | Op::LdsParamLoad { .. }
         | Op::LdsParamRaw { .. }
@@ -1232,6 +1240,7 @@ fn writes_scc(op: &Op, dst_bank: Option<Bank>) -> bool {
         | Op::DsStore { .. }
         | Op::DsAtomic { .. }
         | Op::Bpermute { .. }
+        | Op::ReadLane { .. }
         | Op::SetM0(_)
         | Op::LdsParamLoad { .. }
         | Op::LdsParamRaw { .. }

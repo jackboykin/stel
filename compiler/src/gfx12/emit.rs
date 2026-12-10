@@ -30,6 +30,7 @@ fn each_register_operand(op: &Op, mut f: impl FnMut(Val)) {
         | Op::GlobalLoad { addr: v, .. }
         | Op::DsLoad { vaddr: v, .. }
         | Op::ReadFirstLane(v)
+        | Op::ReadLane { src: v, .. }
         | Op::BufferLoadFormat { vindex: v, .. } => f(*v),
         Op::DsStore { vaddr, data, .. }
         | Op::DsAtomic { vaddr, data, .. }
@@ -735,6 +736,16 @@ impl<'a> Emitter<'a> {
                 self.asm.v_readfirstlane(sd, v);
                 self.haz.after_valu_sdst(sd);
             }
+            Op::ReadLane { src, lane } => {
+                let v = Src::Vgpr(self.vgpr_num(src)?);
+                let l = self.src_of(lane)?;
+                let sd = self.sdst_of(Self::need_dst(dst, "ReadLane")?)?;
+                self.haz.before_alu(&mut self.asm, true, &[v, l]);
+                let mods = Vop3Mods::default();
+                let (op, unread) = (d::OP_V_READLANE_B32, Src::Sgpr(0));
+                self.asm.vop3(op, sd.enc() as u8, v, l, unread, mods);
+                self.haz.after_valu_sdst(sd);
+            }
             Op::Combine(ref elems) => {
                 // The elements move into `base + i` in parallel: one may sit where
                 // another has to go (`Combine([v1, v2, v3, v4])` into `v[4:7]` is a shift).
@@ -864,6 +875,7 @@ impl<'a> Emitter<'a> {
                             );
                             return Ok(());
                         }
+                        UnOp::Ctz => return Err(no_form("vector", op)),
                         UnOp::Not => d::OP_V_NOT_B32,
                         UnOp::Rcp => d::OP_V_RCP_F32,
                         UnOp::Rsq => d::OP_V_RSQ_F32,
@@ -892,6 +904,11 @@ impl<'a> Emitter<'a> {
                             self.haz.after_salu(Some(sd), 1);
                         }
                         UnOp::Neg => self.emit_sop2(d::OP_S_SUB_CO_I32, sd, Src::imm_u32(0), sa),
+                        UnOp::Ctz => {
+                            self.haz.before_alu(&mut self.asm, false, &[sa]);
+                            self.asm.sop1(d::OP_S_CTZ_I32_B32, sd, sa);
+                            self.haz.after_salu(Some(sd), 1);
+                        }
                         _ => return Err(no_form("scalar", op)),
                     }
                 }

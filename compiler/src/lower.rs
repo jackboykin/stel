@@ -1151,6 +1151,22 @@ impl<'a> LowerCtx<'a> {
                     .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::EqU32, first, lane));
                 self.set_val(res, LoweredVal::Scalar(elected));
             }
+            spv::OPGROUPNONUNIFORMIADD
+            | spv::OPGROUPNONUNIFORMFADD
+            | spv::OPGROUPNONUNIFORMIMUL
+            | spv::OPGROUPNONUNIFORMFMUL
+            | spv::OPGROUPNONUNIFORMSMIN
+            | spv::OPGROUPNONUNIFORMUMIN
+            | spv::OPGROUPNONUNIFORMFMIN
+            | spv::OPGROUPNONUNIFORMSMAX
+            | spv::OPGROUPNONUNIFORMUMAX
+            | spv::OPGROUPNONUNIFORMFMAX
+            | spv::OPGROUPNONUNIFORMBITWISEAND
+            | spv::OPGROUPNONUNIFORMBITWISEOR
+            | spv::OPGROUPNONUNIFORMBITWISEXOR
+            | spv::OPGROUPNONUNIFORMLOGICALAND
+            | spv::OPGROUPNONUNIFORMLOGICALOR
+            | spv::OPGROUPNONUNIFORMLOGICALXOR => return self.arithmetic(blk, inst),
             spv::OPGROUPNONUNIFORMSHUFFLE
             | spv::OPGROUPNONUNIFORMSHUFFLEXOR
             | spv::OPGROUPNONUNIFORMSHUFFLEUP

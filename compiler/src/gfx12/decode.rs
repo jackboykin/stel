@@ -42,7 +42,7 @@ ops! {
     SAbsI32 "s_abs_i32", SWqmB32 "s_wqm_b32",
     SAndSaveexecB32 "s_and_saveexec_b32", SOrSaveexecB32 "s_or_saveexec_b32",
     SXorSaveexecB32 "s_xor_saveexec_b32", SAndNot1SaveexecB32 "s_and_not1_saveexec_b32",
-    SAndNot1WrexecB32 "s_and_not1_wrexec_b32", SSetpcB64 "s_setpc_b64",
+    SAndNot1WrexecB32 "s_and_not1_wrexec_b32", SSetpcB64 "s_setpc_b64", SCtzI32B32 "s_ctz_i32_b32",
     SBarrierSignal "s_barrier_signal",
     SAddCoU32 "s_add_co_u32", SSubCoU32 "s_sub_co_u32", SAddCoI32 "s_add_co_i32",
     SSubCoI32 "s_sub_co_i32", SAddCoCiU32 "s_add_co_ci_u32", SSubCoCiU32 "s_sub_co_ci_u32",
@@ -87,7 +87,7 @@ ops! {
     VMulLoU32 "v_mul_lo_u32", VMulHiU32 "v_mul_hi_u32", VMulHiI32 "v_mul_hi_i32",
     VLshlAddU32 "v_lshl_add_u32", VAdd3U32 "v_add3_u32", VBcntU32B32 "v_bcnt_u32_b32", VMbcntLoU32B32 "v_mbcnt_lo_u32_b32",
     VCvtPknormU16F32 "v_cvt_pk_norm_u16_f32", VCvtPknormI16F32 "v_cvt_pk_norm_i16_f32",
-    VCvtPkU16U32 "v_cvt_pk_u16_u32", VCvtPkI16I32 "v_cvt_pk_i16_i32",
+    VCvtPkU16U32 "v_cvt_pk_u16_u32", VCvtPkI16I32 "v_cvt_pk_i16_i32", VReadlaneB32 "v_readlane_b32",
     VAddCoU32 "v_add_co_u32", VSubCoU32 "v_sub_co_u32",
     VCmpEqI32 "v_cmp_eq_i32", VCmpNeI32 "v_cmp_ne_i32", VCmpLtI32 "v_cmp_lt_i32",
     VCmpLeI32 "v_cmp_le_i32", VCmpGtI32 "v_cmp_gt_i32", VCmpGeI32 "v_cmp_ge_i32",
@@ -167,6 +167,7 @@ const SOP1: &[(u32, Op)] = &[
     (d::OP_S_AND_NOT1_SAVEEXEC_B32, Op::SAndNot1SaveexecB32),
     (d::OP_S_AND_NOT1_WREXEC_B32, Op::SAndNot1WrexecB32),
     (d::OP_S_SETPC_B64, Op::SSetpcB64),
+    (d::OP_S_CTZ_I32_B32, Op::SCtzI32B32),
     (d::OP_S_BARRIER_SIGNAL, Op::SBarrierSignal),
 ];
 
@@ -320,6 +321,7 @@ const VOP3: &[(u32, Op)] = &[
     (d::OP_V_CVT_PK_NORM_I16_F32, Op::VCvtPknormI16F32),
     (d::OP_V_CVT_PK_U16_U32, Op::VCvtPkU16U32),
     (d::OP_V_CVT_PK_I16_I32, Op::VCvtPkI16I32),
+    (d::OP_V_READLANE_B32, Op::VReadlaneB32),
 ];
 
 const VOP3SD: &[(u32, Op)] = &[
@@ -892,7 +894,7 @@ fn vop3(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
     i.dst = match op {
         Op::VNop => Dst::None,
         _ if cmp => Dst::None,
-        Op::VReadfirstlaneB32 => w.sdst(vdst)?,
+        Op::VReadfirstlaneB32 | Op::VReadlaneB32 => w.sdst(vdst)?,
         _ => Dst::Vgpr(vdst as u8),
     };
     if cmp {
@@ -1451,6 +1453,7 @@ mod tests {
         match op {
             Op::VNop => vec!["v_nop".into()],
             Op::VReadfirstlaneB32 => vec![format!("{n} s5, v7")],
+            Op::VReadlaneB32 => vec![format!("{n} s5, v7, s9"), format!("{n} s5, v7, 3")],
             Op::VCndmaskB32 => vec![
                 format!("{n}_e32 v5, v7, v9, vcc_lo"),
                 format!("{n}_e64 v5, s7, v9, s11"),

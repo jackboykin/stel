@@ -97,7 +97,7 @@ impl LowerCtx<'_> {
         self.add_ir_pred(nonzero, from);
     }
 
-    fn lpred(&mut self, blk: BlockId, pred: BlockId) {
+    pub(super) fn lpred(&mut self, blk: BlockId, pred: BlockId) {
         let ps = self.lpreds.entry(blk).or_default();
         if !ps.contains(&pred) {
             ps.push(pred);
@@ -110,7 +110,7 @@ impl LowerCtx<'_> {
         b
     }
 
-    fn enter(&mut self, b: BlockId) {
+    pub(super) fn enter(&mut self, b: BlockId) {
         self.place(b);
         self.seal_block(b);
     }

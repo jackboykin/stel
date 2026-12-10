@@ -503,6 +503,11 @@ impl Walk<'_> {
                     | spv::OPATOMICAND
                     | spv::OPATOMICOR
                     | spv::OPATOMICXOR => true,
+                    op if super::subgroup::fold(op).is_some()
+                        && inst.operands.get(1) != Some(&spv::GROUP_OP_REDUCE) =>
+                    {
+                        true
+                    }
                     spv::OPPHI => join_here || self.any_div(inst.operands.iter().step_by(2), l),
                     spv::OPLOAD => inst.operands.first().is_some_and(|&p| {
                         let root = self.root(p);
