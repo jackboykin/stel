@@ -1,0 +1,20 @@
+#version 450
+#extension GL_EXT_shader_8bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) readonly buffer IA { int ia[]; };
+layout(set = 0, binding = 0) readonly buffer IB { int8_t ib[]; };
+layout(set = 0, binding = 0) readonly buffer IU { uint8_t iu[]; };
+layout(set = 0, binding = 1) buffer OA { uint oa[]; };
+layout(set = 0, binding = 1) buffer OB { uint8_t ob[]; };
+layout(push_constant) uniform P { uint pu0; uint pu1; } p;
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  i8vec4 q = unpack8(ia[i]);
+  int8_t s = ib[4u * i + 1u] >> int8_t(2);
+  uint8_t u = iu[4u * i + 2u] >> uint8_t(3);
+  int8_t m = q.z * int8_t(3) + s;
+  bool lt = ib[4u * i + 3u] < int8_t(-5);
+  oa[i] = pack32(u8vec4(u, uint8_t(m), uint8_t(lt), uint8_t(0)));
+  ob[4u * i + 3u] = uint8_t(int(float(q.x) * 0.5 + float(q.w)));
+}

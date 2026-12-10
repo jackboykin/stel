@@ -1,0 +1,18 @@
+#version 450
+#extension GL_EXT_shader_16bit_storage : require
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) readonly buffer IA { uint ia[]; };
+layout(set = 0, binding = 0) readonly buffer IU { uint16_t iu[]; };
+layout(set = 0, binding = 0) readonly buffer IS { int16_t is_[]; };
+layout(set = 0, binding = 0) readonly buffer IV { f16vec2 iv[]; };
+layout(set = 0, binding = 1) buffer OU { uint16_t ou[]; };
+layout(set = 0, binding = 1) buffer OH { float16_t oh[]; };
+layout(push_constant) uniform P { uint pu0; uint pu1; } p;
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  uint wide = (uint(int(is_[2u * i])) >> 8) ^ uint(iu[2u * i + 1u]);
+  vec2 v = vec2(iv[i]);
+  float y = isnan(v.y) ? 3.0 : v.y;
+  ou[2u * i] = uint16_t(wide + ia[i]);
+  oh[2u * i + 1u] = float16_t((v.x < 0.0 ? -y : y) * 0.5);
+}

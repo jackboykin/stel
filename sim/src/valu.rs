@@ -21,21 +21,27 @@ const DEFAULT_NAN: u32 = 0xffc0_0000;
 pub(crate) struct Fp {
     keep_in: bool,
     keep_out: bool,
+    keep_in16: bool,
+    keep_out16: bool,
 }
 
 impl Fp {
     /// From `COMPUTE_PGM_RSRC1.FLOAT_MODE`: bits 1:0 single-precision
-    /// rounding, 5:4 single-precision denormals as { allow out, allow in }.
+    /// rounding, 3:2 half- and double-precision rounding, 5:4
+    /// single-precision denormals as { allow out, allow in }, 7:6 half and
+    /// double ones the same way.
     pub(crate) fn from_float_mode(mode: u32) -> Result<Fp, SimError> {
-        if mode & 3 != 0 {
+        if mode & 0xf != 0 {
             return Err(SimError::Unsupported(format!(
-                "fp32 round mode {} (only nearest-even is modelled)",
-                mode & 3
+                "round modes {:#x} (only nearest-even is modelled)",
+                mode & 0xf
             )));
         }
         Ok(Fp {
             keep_in: mode & 0x10 != 0,
             keep_out: mode & 0x20 != 0,
+            keep_in16: mode & 0x40 != 0,
+            keep_out16: mode & 0x80 != 0,
         })
     }
 
@@ -46,6 +52,14 @@ impl Fp {
     fn output(self, x: u32) -> u32 {
         if self.keep_out { x } else { flush(x) }
     }
+
+    fn input16(self, h: u16) -> u16 {
+        if self.keep_in16 { h } else { flush16(h) }
+    }
+
+    fn output16(self, h: u16) -> u16 {
+        if self.keep_out16 { h } else { flush16(h) }
+    }
 }
 
 fn is_nan(x: u32) -> bool {
@@ -54,6 +68,10 @@ fn is_nan(x: u32) -> bool {
 
 fn flush(x: u32) -> u32 {
     if x & 0x7f80_0000 == 0 { x & SIGN } else { x }
+}
+
+fn flush16(h: u16) -> u16 {
+    if h & 0x7c00 == 0 { h & 0x8000 } else { h }
 }
 
 fn f(x: u32) -> f32 {
@@ -230,6 +248,12 @@ pub(crate) fn float_sources(op: Op) -> bool {
         || matches!(op, Op::VCvtU32F32 | Op::VCvtI32F32 | Op::VCndmaskB32)
 }
 
+/// The result is a half, written to the low half of the destination,
+/// which keeps its high half (true16).
+pub(crate) fn low_half_result(op: Op) -> bool {
+    op == Op::VCvtF16F32
+}
+
 /// Results are f32, so VOP3 omod and clamp apply.
 pub(crate) fn float_result(op: Op) -> bool {
     matches!(
@@ -305,6 +329,13 @@ fn float_op(op: Op, s: [u32; 3], fp: Fp) -> Option<u32> {
         Op::VMaxNumF32 => min_max(fp, a, b, true),
         Op::VCvtF32I32 => fp.output((a as i32 as f32).to_bits()),
         Op::VCvtF32U32 => fp.output((a as f32).to_bits()),
+        // §13.3 quiets a NaN; a half's own denormals keep or flush by the
+        // half-precision mode, and every one of them is a normal f32.
+        Op::VCvtF16F32 => u32::from(fp.output16(math::f16_of_f32(f(fp.input(a))))),
+        Op::VCvtF32F16 => {
+            let r = math::f32_of_f16(fp.input16(a as u16)).to_bits();
+            if is_nan(r) { r | QUIET } else { r }
+        }
         // §16.8: out of range saturates, NaN converts to 0; Rust's `as` is that.
         Op::VCvtU32F32 => f(fp.input(a)) as u32,
         Op::VCvtI32F32 => f(fp.input(a)) as i32 as u32,

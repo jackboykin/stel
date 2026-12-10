@@ -429,6 +429,58 @@ fn three_operands_each_a_literal_of_its_own() {
     });
 }
 
+fn half(h: u32) -> f64 {
+    let (e, m) = ((h >> 10) & 31, f64::from(h & 0x3ff));
+    let mag = match e {
+        0 => m * 2f64.powi(-24),
+        31 if m == 0.0 => f64::INFINITY,
+        31 => f64::NAN,
+        _ => (1024.0 + m) * 2f64.powi(e as i32 - 25),
+    };
+    if h & 0x8000 != 0 { -mag } else { mag }
+}
+
+fn to_half(x: f64) -> u32 {
+    let sign = if x.is_sign_negative() { 0x8000 } else { 0 };
+    let a = x.abs();
+    if a == f64::INFINITY {
+        return sign | 0x7c00;
+    }
+    let off = |k: u32| (half(k) - a).abs();
+    let best = (0..0x7c00).fold(0, |b, k| {
+        if off(k) < off(b) || off(k) == off(b) && k % 2 == 0 {
+            k
+        } else {
+            b
+        }
+    });
+    sign | best
+}
+
+#[test]
+fn halves_load_widen_narrow_and_store() {
+    check("halves", [0, 0], |x| {
+        let wide = (((x & 0xffff) as u16 as i16 as i32 as u32) >> 8) ^ (x >> 16);
+        let (vx, vy) = (half(x & 0xffff), half(x >> 16));
+        let y = if vy.is_nan() { 3.0 } else { vy };
+        let z = if vx < 0.0 { -y } else { y } * 0.5;
+        (wide.wrapping_add(x) & 0xffff) | to_half(z) << 16
+    });
+}
+
+#[test]
+fn bytes_unpack_compute_pack_and_store() {
+    check("bytes", [0, 0], |x| {
+        let b = x.to_le_bytes().map(|b| b as i8);
+        let s = b[1] >> 2;
+        let u = x.to_le_bytes()[2] >> 3;
+        let m = b[2].wrapping_mul(3).wrapping_add(s);
+        let lt = b[3] < -5;
+        let top = (f32::from(b[0]) * 0.5 + f32::from(b[3])) as i32 as u8;
+        u32::from_le_bytes([u, m as u8, lt.into(), top])
+    });
+}
+
 #[test]
 fn operations_built_of_others() {
     check("ops", [0, 0], |x| {

@@ -235,10 +235,10 @@ impl Vsharp {
         })
     }
 
-    /// Table 56 for one dword at byte `off` of record `idx`; `soff` is the
+    /// Table 56 for `bytes` at byte `off` of record `idx`; `soff` is the
     /// SGPR offset, which mode 3 takes out of num_records.
-    fn out_of_bounds(&self, idx: u64, off: u64, soff: u64) -> bool {
-        let end = off + 4;
+    fn out_of_bounds(&self, idx: u64, off: u64, soff: u64, bytes: u64) -> bool {
+        let end = off + bytes;
         self.unbound
             || match self.oob {
                 0 => idx >= self.records || end > self.stride,
@@ -260,6 +260,14 @@ pub(crate) struct Wave {
     /// The byte offset of the first instruction that read a register
     /// nothing wrote: hardware gives whatever the register last held.
     pub undefined: Cell<Option<usize>>,
+}
+
+fn moved_bytes(op: Op) -> usize {
+    match op {
+        Op::BufferLoadU8 | Op::BufferStoreB8 | Op::GlobalLoadU8 | Op::GlobalStoreB8 => 1,
+        Op::BufferLoadU16 | Op::BufferStoreB16 | Op::GlobalLoadU16 | Op::GlobalStoreB16 => 2,
+        _ => 4,
+    }
 }
 
 fn sext16(x: u16) -> u32 {
@@ -639,7 +647,12 @@ impl Wave {
             }
             mask |= u32::from(bit) << lane;
             if let Dst::Vgpr(d) = i.dst {
-                self.put_v(usize::from(d), lane, r)?;
+                let d = usize::from(d);
+                if valu::low_half_result(i.op) {
+                    let kept = self.vgpr.get(d).ok_or_else(|| self.vgpr_range(d))?[lane];
+                    r = kept & 0xffff_0000 | r & 0xffff;
+                }
+                self.put_v(d, lane, r)?;
             }
         }
         // Inactive lanes write 0 into a compare or carry mask (§7.2.3).
@@ -664,12 +677,23 @@ impl Wave {
         let soff = u64::from(self.read(Src::Sgpr(m.soffset), 0)?);
         let store = matches!(
             i.op,
-            Op::BufferStoreB32 | Op::BufferStoreB64 | Op::BufferStoreB96 | Op::BufferStoreB128
+            Op::BufferStoreB32
+                | Op::BufferStoreB64
+                | Op::BufferStoreB96
+                | Op::BufferStoreB128
+                | Op::BufferStoreB8
+                | Op::BufferStoreB16
         );
         let load = matches!(
             i.op,
-            Op::BufferLoadB32 | Op::BufferLoadB64 | Op::BufferLoadB96 | Op::BufferLoadB128
+            Op::BufferLoadB32
+                | Op::BufferLoadB64
+                | Op::BufferLoadB96
+                | Op::BufferLoadB128
+                | Op::BufferLoadU8
+                | Op::BufferLoadU16
         );
+        let bytes = moved_bytes(i.op);
         let atomic = decode::is_buffer_atomic(i.op);
         if !(store || load || atomic) {
             return Err(SimError::Unsupported(format!(
@@ -689,26 +713,26 @@ impl Wave {
             };
             if atomic {
                 let off = u64::from(m.offset.wrapping_add(voff));
-                let oob = rsrc.out_of_bounds(u64::from(idx), off, soff);
+                let oob = rsrc.out_of_bounds(u64::from(idx), off, soff, 4);
                 let addr = rsrc.base + soff + rsrc.stride * u64::from(idx) + off;
                 self.buffer_atomic(i, oob, addr, lane, mem)?;
                 continue;
             }
             for k in 0..usize::from(decode::data_dwords(i.op)) {
                 let off = u64::from(m.offset.wrapping_add(voff).wrapping_add(4 * k as u32));
-                let oob = rsrc.out_of_bounds(u64::from(idx), off, soff);
+                let oob = rsrc.out_of_bounds(u64::from(idx), off, soff, bytes as u64);
                 let addr = rsrc.base + soff + rsrc.stride * u64::from(idx) + off;
                 let reg = usize::from(m.data) + k;
                 if store {
                     let x = self.v(reg, lane)?;
                     if !oob {
-                        mem.write(addr, &x.to_le_bytes())?;
+                        mem.write(addr, &x.to_le_bytes()[..bytes])?;
                     }
                     continue;
                 }
                 let mut w = [0u8; 4];
                 if !oob {
-                    mem.read(addr, &mut w)?;
+                    mem.read(addr, &mut w[..bytes])?;
                 }
                 self.put_v(reg, lane, u32::from_le_bytes(w))?;
             }
@@ -761,6 +785,7 @@ impl Wave {
         let m = i.mem;
         let exec = self.exec();
         let n = usize::from(decode::data_dwords(i.op));
+        let bytes = moved_bytes(i.op);
         for lane in (0..LANES).filter(|l| exec >> l & 1 != 0) {
             let va = usize::from(m.vaddr);
             let base = if m.base != NULL {
@@ -774,10 +799,10 @@ impl Wave {
                 let a = addr.wrapping_add(4 * k as u64);
                 if is_store {
                     let x = self.v(usize::from(m.data) + k, lane)?;
-                    mem.write(a, &x.to_le_bytes())?;
+                    mem.write(a, &x.to_le_bytes()[..bytes])?;
                 } else if let Dst::Vgpr(vdst) = i.dst {
                     let mut w = [0u8; 4];
-                    mem.read(a, &mut w)?;
+                    mem.read(a, &mut w[..bytes])?;
                     self.put_v(usize::from(vdst) + k, lane, u32::from_le_bytes(w))?;
                 }
             }
