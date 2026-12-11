@@ -1,0 +1,13 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) readonly buffer IA { uint ia[]; };
+layout(set = 0, binding = 1) buffer OU { uint ou[]; };
+layout(push_constant) uniform P { uint pu0; uint pu1; } p;
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  uint x = ia[i];
+  vec2 h = unpackHalf2x16(x & 0xbfffbfffu);
+  int l = findLSB(x >> (x & 31u));
+  int z = findLSB(p.pu1 - 9u);
+  ou[i] = (floatBitsToUint(h.x) ^ floatBitsToUint(h.y) * 5u) + uint(l) * 19u + uint(z) * 23u;
+}

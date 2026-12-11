@@ -285,6 +285,18 @@ fn constant_tables_read_at_running_and_uniform_indices() {
 }
 
 #[test]
+fn halves_unpacked_and_lowest_set_bits() {
+    let lsb = |v: u32| if v == 0 { u32::MAX } else { v.trailing_zeros() };
+    let wide = |h: u32| (half(h & 0xffff) as f32).to_bits();
+    check("unpack", [0, 9], |x| {
+        let y = x & 0xbfff_bfff;
+        (wide(y) ^ wide(y >> 16).wrapping_mul(5))
+            .wrapping_add(lsb(x >> (x & 31)).wrapping_mul(19))
+            .wrapping_add(u32::MAX.wrapping_mul(23))
+    });
+}
+
+#[test]
 fn local_array_written_and_read_by_running_indices() {
     check("localarr", [0, 0], |x| {
         let mut a = [[0u32; 2]; 6];

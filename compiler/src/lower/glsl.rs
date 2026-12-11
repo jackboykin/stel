@@ -208,6 +208,20 @@ impl LowerCtx<'_> {
                     None => return Ok(None),
                 }
             }
+            spv::GLSL_STD_450_UNPACKHALF2X16 => {
+                let x = at(&a, 0);
+                let sixteen = self.emit_const_s(blk, 16);
+                let hi = self.bin(blk, self.like(&[x]), BinOp::Lshr, x, sixteen);
+                [x, hi]
+                    .map(|h| self.un(blk, V, UnOp::CvtF32F16, h))
+                    .to_vec()
+            }
+            spv::GLSL_STD_450_FINDILSB => {
+                let each = a
+                    .iter()
+                    .map(|&x| self.un(blk, self.like(&[x]), UnOp::Ctz, x));
+                each.collect()
+            }
             spv::GLSL_STD_450_ATAN2 => {
                 let x = arg(self, 1)?;
                 let each = a.iter().zip(&x).map(|(&y, &x)| self.atan2(blk, y, x));
