@@ -67,7 +67,8 @@ struct Walk<'a> {
     ptr_root: Vec<Option<u32>>,
     shared: Vec<bool>,
     def_loops: Vec<Vec<usize>>,
-    label_loops: Vec<Vec<usize>>,
+    /// The loops around each block a tree places; no lane runs the others.
+    label_loops: Vec<Option<Vec<usize>>>,
     frames: Vec<Frame>,
     loops: BTreeMap<usize, LoopJoins>,
     construct_exit: BTreeMap<usize, Join>,
@@ -93,7 +94,7 @@ pub(super) fn analyze<'a>(
         ptr_root: pointer_roots(n, funcs),
         shared: shared(spv, funcs),
         def_loops: vec![Vec::new(); n],
-        label_loops: vec![Vec::new(); n],
+        label_loops: vec![None; n],
         frames: Vec::new(),
         loops: BTreeMap::new(),
         construct_exit: BTreeMap::new(),
@@ -108,11 +109,7 @@ pub(super) fn analyze<'a>(
         membership(tree, &mut stack, &mut w.label_loops);
     }
     for b in funcs.iter().flat_map(|f| &f.blocks) {
-        let ls = w
-            .label_loops
-            .get(b.label as usize)
-            .cloned()
-            .unwrap_or_default();
+        let ls = (w.label_loops.get(b.label as usize).cloned().flatten()).unwrap_or_default();
         for inst in &b.insts {
             let Some(r) = inst.result else { continue };
             // An access chain is made in the loops its operands were made
@@ -234,12 +231,12 @@ fn pointer_roots(id_count: usize, funcs: &[&SpvFunc]) -> Vec<Option<u32>> {
     root
 }
 
-fn membership(b: &Body, stack: &mut Vec<usize>, out: &mut [Vec<usize>]) {
+fn membership(b: &Body, stack: &mut Vec<usize>, out: &mut [Option<Vec<usize>>]) {
     for item in &b.items {
         match item {
             Item::Block(l) => {
                 if let Some(slot) = out.get_mut(*l as usize) {
-                    *slot = stack.clone();
+                    *slot = Some(stack.clone());
                 }
             }
             Item::If(i) => {
@@ -407,7 +404,7 @@ impl Walk<'_> {
 
     /// `o` used in block `at` was last set in an iteration that differs per lane.
     fn temporal(&self, o: u32, at: u32) -> bool {
-        let (Some(def), Some(here)) = (
+        let (Some(def), Some(Some(here))) = (
             self.def_loops.get(o as usize),
             self.label_loops.get(at as usize),
         ) else {
@@ -550,10 +547,9 @@ impl Walk<'_> {
         let mut out: BTreeMap<usize, Vec<u32>> = BTreeMap::new();
         let mut seen: BTreeSet<(usize, u32)> = BTreeSet::new();
         for b in self.funcs.iter().flat_map(|f| &f.blocks) {
-            let here = self
-                .label_loops
-                .get(b.label as usize)
-                .map_or(&[][..], Vec::as_slice);
+            let Some(Some(here)) = self.label_loops.get(b.label as usize) else {
+                continue;
+            };
             for inst in &b.insts {
                 inst.visit_id_operands(|o| {
                     let Some(def) = self.def_loops.get(o as usize) else {
