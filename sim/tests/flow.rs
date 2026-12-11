@@ -222,6 +222,16 @@ fn uniform_switch_with_fallthrough() {
 }
 
 #[test]
+fn divergent_break_out_of_a_uniform_switch_that_every_lane_takes() {
+    check("swbrk", [0, 3], |x| {
+        (0..3u32)
+            .filter(|k| (x >> k) & 1 == 0 && (x >> (k + 8)) & 1 != 0)
+            .map(|k| k * k + 1)
+            .sum()
+    });
+}
+
+#[test]
 fn divergent_switch_with_fallthrough() {
     check("divsw", [0, 0], |x| match x & 3 {
         0 => 10,

@@ -962,7 +962,13 @@ impl LowerCtx<'_> {
                     self.resume.push((skip, false));
                     self.case_entry(entries[k], (k == 0, c.label, s.from), m, b0, skip)?
                 }
-                None => self.enter_join(entries[k])?,
+                None => {
+                    // Lanes that break out of a uniform switch wait at its
+                    // merge, so a case its lanes run out of goes on there:
+                    // no lane is left for the cases it would fall into.
+                    self.resume.push((self.after(last), false));
+                    self.enter_join(entries[k])?
+                }
             };
             let f = Flow {
                 fall: next.map(|n| (n, true)),
@@ -973,9 +979,7 @@ impl LowerCtx<'_> {
                 }
             };
             self.body(&c.body, cb, f)?;
-            if divergent {
-                self.resume.pop();
-            }
+            self.resume.pop();
         }
         self.frames.pop();
         self.finish(s.merge, j, mark, outside, flow)
