@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use stel_compiler::{
-    BindingDesc, BindingKind, CompileError, PipelineLayoutDesc, SetLayoutDesc, gfx12, lower, opt,
-    regalloc, regcheck, spirv,
+    BindingDesc, BindingKind, CompileError, PipelineLayoutDesc, SetLayoutDesc, gfx12, lower,
+    placed, regcheck, spirv,
 };
 
 use crate::{case, spv};
@@ -125,11 +125,8 @@ fn check_one(model: u32, words: &[u32], l: &PipelineLayoutDesc) -> CheckOutcome 
     };
     let emitted = match model {
         MODEL_VERTEX => {
-            let Ok(mut lv) = lower::lower_vertex(&module, "main", l) else {
-                return CheckOutcome::Refused;
-            };
-            opt::optimize(&mut lv.func);
-            let Ok(ra) = regalloc::allocate(&lv.func) else {
+            let lower = |rows| lower::lower_vertex(&module, "main", l, rows);
+            let Ok((lv, ra)) = placed(lower, |l| &mut l.func) else {
                 return CheckOutcome::Refused;
             };
             if let Err(e) = regcheck::check(&lv.func, &ra) {
@@ -138,11 +135,8 @@ fn check_one(model: u32, words: &[u32], l: &PipelineLayoutDesc) -> CheckOutcome 
             gfx12::emit::emit_vertex(&lv, &ra).map(|s| (s.code, s.exec_size))
         }
         MODEL_FRAGMENT => {
-            let Ok(mut lp) = lower::lower_pixel(&module, "main", l) else {
-                return CheckOutcome::Refused;
-            };
-            opt::optimize(&mut lp.func);
-            let Ok(ra) = regalloc::allocate(&lp.func) else {
+            let lower = |rows| lower::lower_pixel(&module, "main", l, rows);
+            let Ok((lp, ra)) = placed(lower, |l| &mut l.func) else {
                 return CheckOutcome::Refused;
             };
             if let Err(e) = regcheck::check(&lp.func, &ra) {
@@ -151,11 +145,8 @@ fn check_one(model: u32, words: &[u32], l: &PipelineLayoutDesc) -> CheckOutcome 
             gfx12::emit::emit_pixel(&lp, &ra).map(|s| (s.code, s.exec_size))
         }
         MODEL_COMPUTE => {
-            let Ok(mut lc) = lower::lower_compute(&module, "main", l) else {
-                return CheckOutcome::Refused;
-            };
-            opt::optimize(&mut lc.func);
-            let Ok(ra) = regalloc::allocate(&lc.func) else {
+            let lower = |rows| lower::lower_compute(&module, "main", l, rows);
+            let Ok((lc, ra)) = placed(lower, |l| &mut l.func) else {
                 return CheckOutcome::Refused;
             };
             if let Err(e) = regcheck::check(&lc.func, &ra) {

@@ -243,3 +243,36 @@ fn folds_votes_and_moves_scalars_of_every_width() {
         }
     }
 }
+
+#[test]
+fn arrays_every_lane_agrees_on_outgrow_registers() {
+    use std::num::Wrapping as W;
+    let lanes = run("rows", 5);
+    for (i, got) in (0..LANES).zip(lanes) {
+        let base = i - i % WAVE;
+        let far = |a: u32| W(a * 3 + (a ^ 0x55) * 9);
+        let mut all: Vec<[W<u32>; 4]> = (base..base + WAVE)
+            .map(|i| [i * 7 + 3, !i, i << 8, i * i].map(W))
+            .collect();
+        let mut w = [[W(3); 16], [W(5); 16]].concat();
+        w.extend([W(7), W(9)]);
+        for k in 32..96 {
+            let [x, y, z, w] = all[k - 32];
+            let k = k as u32;
+            all.push([w + W(k), z + W(1), y + far(k), x]);
+        }
+        for k in 32..96 {
+            w[k % 34] += all[k][0];
+        }
+        let s = (0..96).step_by(5).fold(far(40), |s, k| {
+            s * W(31) + all[k][1] + all[95 - k][2] + w[k % 34]
+        });
+        let mine = all[(i as usize * 5) % 96];
+        let want = [[s].as_slice(), &mine].concat();
+        assert_eq!(
+            got,
+            want.iter().map(|w| w.0).collect::<Vec<_>>(),
+            "lane {i}"
+        );
+    }
+}

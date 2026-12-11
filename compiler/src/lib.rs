@@ -37,6 +37,21 @@ pub const WAVE_SIZE: u32 = 32;
 /// arrives whole in ttmp9 for x, and in a half of ttmp7 each for y and z.
 pub const MAX_WORKGROUPS: [u32; 3] = [u32::MAX, 1 << 16, 1 << 16];
 
+/// A lowered program and a register for each of its values. Arrays every
+/// lane agrees on move to rows when registers run out.
+pub fn placed<L>(
+    lower: impl Fn(bool) -> Result<L, CompileError>,
+    func: impl Fn(&mut L) -> &mut ir::Function,
+) -> Result<(L, regalloc::RegAlloc), CompileError> {
+    let place = |rows| {
+        let mut l = lower(rows)?;
+        opt::optimize(func(&mut l));
+        let ra = regalloc::allocate(func(&mut l))?;
+        Ok((l, ra))
+    };
+    place(false).or_else(|full| place(true).map_err(|_| full))
+}
+
 pub fn compile_compute(
     spirv_words: &[u32],
     entry: &str,
@@ -44,9 +59,8 @@ pub fn compile_compute(
     layout: &PipelineLayoutDesc,
 ) -> Result<ComputeShader, CompileError> {
     let module = spirv::SpvModule::parse(spirv_words, spec)?;
-    let mut lc = lower::lower_compute(&module, entry, layout)?;
-    opt::optimize(&mut lc.func);
-    let ra = regalloc::allocate(&lc.func)?;
+    let lower = |rows| lower::lower_compute(&module, entry, layout, rows);
+    let (lc, ra) = placed(lower, |l| &mut l.func)?;
     #[cfg(debug_assertions)]
     regcheck::check(&lc.func, &ra)?;
     let sh = gfx12::emit::emit_compute(&lc, &ra)?;
@@ -65,9 +79,8 @@ pub fn compile_vertex(
     layout: &PipelineLayoutDesc,
 ) -> Result<VertexShader, CompileError> {
     let module = spirv::SpvModule::parse(spirv_words, spec)?;
-    let mut lv = lower::lower_vertex(&module, entry, layout)?;
-    opt::optimize(&mut lv.func);
-    let ra = regalloc::allocate(&lv.func)?;
+    let lower = |rows| lower::lower_vertex(&module, entry, layout, rows);
+    let (lv, ra) = placed(lower, |l| &mut l.func)?;
     #[cfg(debug_assertions)]
     regcheck::check(&lv.func, &ra)?;
     let sh = gfx12::emit::emit_vertex(&lv, &ra)?;
@@ -86,9 +99,8 @@ pub fn compile_pixel(
     layout: &PipelineLayoutDesc,
 ) -> Result<PixelShader, CompileError> {
     let module = spirv::SpvModule::parse(spirv_words, spec)?;
-    let mut lp = lower::lower_pixel(&module, entry, layout)?;
-    opt::optimize(&mut lp.func);
-    let ra = regalloc::allocate(&lp.func)?;
+    let lower = |rows| lower::lower_pixel(&module, entry, layout, rows);
+    let (lp, ra) = placed(lower, |l| &mut l.func)?;
     #[cfg(debug_assertions)]
     regcheck::check(&lp.func, &ra)?;
     let sh = gfx12::emit::emit_pixel(&lp, &ra)?;
@@ -1242,7 +1254,7 @@ mod tests {
         );
         let layout = ssbo_layout(2, 8);
         let module = spirv::SpvModule::parse(&spv, &Spec::default()).unwrap();
-        let mut lc = lower::lower_compute(&module, "main", &layout).unwrap();
+        let mut lc = lower::lower_compute(&module, "main", &layout, false).unwrap();
         opt::optimize(&mut lc.func);
         let ra = regalloc::allocate(&lc.func).unwrap();
         for blk in &lc.func.blocks {

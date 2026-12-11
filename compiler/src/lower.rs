@@ -190,8 +190,25 @@ impl LoweredVal {
     }
 }
 
+#[derive(Clone, Copy)]
 struct LocalVarInfo {
     bank: Bank,
+    rows: Option<Rows>,
+}
+
+/// Where an array every lane agrees on lives in the wave's rows: part `p` of
+/// element `e` is lane `e % 32` of row `first + p + parts * (e / 32)`.
+#[derive(Clone, Copy)]
+struct Rows {
+    first: u8,
+    parts: usize,
+    groups: usize,
+}
+
+impl Rows {
+    fn row(self, part: usize, group: usize) -> u8 {
+        self.first + (part + self.parts * group) as u8
+    }
 }
 
 fn spv_scalar_count(spv: &SpvModule, ty_id: u32) -> Result<usize, CompileError> {
@@ -453,6 +470,9 @@ struct LowerCtx<'a> {
     live_lanes: Option<Val>,
     /// Helper lanes run and the shader writes memory: `live_lanes` is kept.
     mask_helpers: bool,
+    /// The rows held so far, where arrays every lane agrees on live in rows
+    /// and not in registers.
+    rows: Option<u8>,
     local_vars: Vec<LocalVarInfo>,
     /// Per `(block, slot, comp)` current SSA value (Braun et al. SSA construction).
     var_defs: BTreeMap<(BlockId, usize, usize), Val>,
@@ -524,6 +544,7 @@ impl<'a> LowerCtx<'a> {
             whole_quads: false,
             live_lanes: None,
             mask_helpers: false,
+            rows: None,
             local_vars: Vec::new(),
             var_defs: BTreeMap::new(),
             incomplete_phis: BTreeMap::new(),

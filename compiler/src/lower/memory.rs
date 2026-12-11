@@ -1,11 +1,11 @@
 use alloc::format;
 use alloc::vec::Vec;
 
-use super::{AddrExpr, LowerCtx, LoweredVal, Mem, Ptr, Slot, need_op, need_result};
+use super::{AddrExpr, LowerCtx, LoweredVal, Mem, Ptr, Rows, Slot, need_op, need_result};
 use crate::ir::{Atomic, Bank, BinOp, BlockId, BufAtomic, CmpOp, Op, Part, Val, ValInfo};
 use crate::record::{BindingKind, CompileError, DESCRIPTOR_SLOT_BYTES, PushLoc};
 use crate::spirv::{Lay, SpvInst, SpvType};
-use crate::spirv_defs as spv;
+use crate::{WAVE_SIZE, spirv_defs as spv};
 
 impl LowerCtx<'_> {
     fn descriptor(&mut self, at: Slot, skip: u32, dwords: u8) -> Result<Val, CompileError> {
@@ -240,6 +240,30 @@ impl LowerCtx<'_> {
         let at = self.emit_const_s(blk, k as u32);
         self.func
             .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::EqU32, idx, at))
+    }
+
+    /// The rows of `slot`, where it lives in rows and `idx` steps through
+    /// its elements one for one, the same in every lane.
+    fn rows_stepped(&self, slot: usize, stride: usize, idx: Val) -> Option<Rows> {
+        let agreed = self.func.info(idx).bank == Bank::Sgpr;
+        (self.local_vars[slot].rows).filter(|rows| agreed && rows.parts == stride)
+    }
+
+    /// The lane and the group of rows that hold the element `idx` names,
+    /// counted from the one flat part `base` is in.
+    fn row_elem(&mut self, blk: BlockId, rows: Rows, base: usize, idx: Val) -> (Val, Val) {
+        let from = self.emit_const_s(blk, (base / rows.parts) as u32);
+        let elem = self.bin(blk, ValInfo::S1, BinOp::Add, idx, from);
+        let mask = self.emit_const_s(blk, WAVE_SIZE - 1);
+        let shift = self.emit_const_s(blk, WAVE_SIZE.trailing_zeros());
+        let lane = self.bin(blk, ValInfo::S1, BinOp::And, elem, mask);
+        (lane, self.bin(blk, ValInfo::S1, BinOp::Lshr, elem, shift))
+    }
+
+    fn is_group(&mut self, blk: BlockId, group: Val, g: usize) -> Val {
+        let at = self.emit_const_s(blk, g as u32);
+        let same = Op::Cmp(CmpOp::EqU32, group, at);
+        self.func.emit(blk, ValInfo::SCC, same)
     }
 
     pub(super) fn lower_access_chain(
@@ -872,6 +896,32 @@ impl LowerCtx<'_> {
                     .collect();
                 Ok(LoweredVal::from_components(vs))
             }
+            Ptr::LocalElem {
+                slot,
+                base,
+                stride,
+                idx,
+                ..
+            } if let Some(rows) = self.rows_stepped(slot, stride, idx) => {
+                let (lane, group) = self.row_elem(blk, rows, base, idx);
+                let mut vs = Vec::with_capacity(width);
+                for part in base % stride..base % stride + width {
+                    let row = rows.row(part, 0);
+                    let mut chosen = self.func.emit(blk, ValInfo::S1, Op::RowLoad { row, lane });
+                    for g in 1..rows.groups {
+                        let row = rows.row(part, g);
+                        let other = self.func.emit(blk, ValInfo::S1, Op::RowLoad { row, lane });
+                        let pick = Op::Select {
+                            cond: self.is_group(blk, group, g),
+                            if_true: other,
+                            if_false: chosen,
+                        };
+                        chosen = self.func.emit(blk, ValInfo::S1, pick);
+                    }
+                    vs.push(chosen);
+                }
+                Ok(LoweredVal::from_components(vs))
+            }
             // Every element's value, and the one the index names chosen
             // among them; an index past the end reads the first.
             Ptr::LocalElem {
@@ -1118,6 +1168,30 @@ impl LowerCtx<'_> {
             Ptr::LocalVar { slot, base, .. } => {
                 for (c, v) in comps.into_iter().enumerate() {
                     self.write_var(blk, slot, base + c, v);
+                }
+                Ok(())
+            }
+            Ptr::LocalElem {
+                slot,
+                base,
+                stride,
+                idx,
+                ..
+            } if let Some(rows) = self.rows_stepped(slot, stride, idx) => {
+                let (lane, group) = self.row_elem(blk, rows, base, idx);
+                for (part, v) in (base % stride..).zip(comps) {
+                    let v = self.ensure_bank(blk, v, Bank::Sgpr);
+                    for g in 0..rows.groups {
+                        let row = rows.row(part, g);
+                        let kept = self.func.emit(blk, ValInfo::S1, Op::RowLoad { row, lane });
+                        let pick = Op::Select {
+                            cond: self.is_group(blk, group, g),
+                            if_true: v,
+                            if_false: kept,
+                        };
+                        let data = self.func.emit(blk, ValInfo::S1, pick);
+                        self.func.emit_void(blk, Op::RowStore { row, lane, data });
+                    }
                 }
                 Ok(())
             }

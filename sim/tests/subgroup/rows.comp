@@ -1,0 +1,40 @@
+#version 450
+#extension GL_KHR_shader_subgroup_ballot : require
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) buffer Out { uint o[]; };
+
+#define R4(v) v, v, v, v
+#define R16(v) R4(v), R4(v), R4(v), R4(v)
+#define B(k) all[k] = subgroupBroadcast(x, k);
+#define B4(k) B(k) B(k + 1u) B(k + 2u) B(k + 3u)
+#define B16(k) B4(k) B4(k + 4u) B4(k + 8u) B4(k + 12u)
+
+uint w[34] = uint[34](R16(3u), R16(5u), 7u, 9u);
+
+struct Wide { uvec4 v[32]; };
+
+uint far(uint a) {
+    Wide t[2];
+    t[a & 1u].v[5].x = a * 3u;
+    t[~a & 1u].v[31].w = a ^ 0x55u;
+    return t[a & 1u].v[5].x + 9u * t[~a & 1u].v[31].w;
+}
+
+void main() {
+    uint i = gl_LocalInvocationID.x;
+    uvec4 x = uvec4(i * 7u + 3u, ~i, i << 8u, i * i);
+    uvec4 all[96];
+    B16(0u) B16(16u)
+    for (uint k = gl_SubgroupSize; k < 3u * gl_SubgroupSize; k++) {
+        all[k] = all[k - 32u].wzyx + uvec4(k, 1u, far(k), 0u);
+        w[k % 34u] += all[k].x;
+    }
+    uvec4 mine = all[(i * 5u) % 96u];
+    uint s = far(38u + gl_NumSubgroups);
+    for (uint k = 0u; k < 96u; k += 5u) s = s * 31u + all[k].y + all[95u - k].z + w[k % 34u];
+    o[i * 5u] = s;
+    o[i * 5u + 1u] = mine.x;
+    o[i * 5u + 2u] = mine.y;
+    o[i * 5u + 3u] = mine.z;
+    o[i * 5u + 4u] = mine.w;
+}

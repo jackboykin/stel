@@ -20,10 +20,8 @@ fn compile_checked(
 ) -> Result<stel_compiler::ComputeShader, Outcome> {
     let module = stel_compiler::spirv::SpvModule::parse(&case.words, &case.spec())
         .map_err(|e| Outcome::Refused(e.msg.replace('\n', " ")))?;
-    let mut lc = stel_compiler::lower::lower_compute(&module, "main", desc)
-        .map_err(|e| Outcome::Refused(e.msg.replace('\n', " ")))?;
-    stel_compiler::opt::optimize(&mut lc.func);
-    let ra = stel_compiler::regalloc::allocate(&lc.func)
+    let lower = |rows| stel_compiler::lower::lower_compute(&module, "main", desc, rows);
+    let (lc, ra) = stel_compiler::placed(lower, |l| &mut l.func)
         .map_err(|e| Outcome::Refused(e.msg.replace('\n', " ")))?;
     stel_compiler::regcheck::check(&lc.func, &ra).map_err(|e| Outcome::Failed(format!("{e}")))?;
     let sh = stel_compiler::gfx12::emit::emit_compute(&lc, &ra)

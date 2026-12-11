@@ -417,6 +417,7 @@ impl LowerCtx<'_> {
                 self.vals[r as usize] = None;
             }
         }
+        let rows = self.rows;
         self.register_function_vars(cur, f)?;
         let mark = self.bank_log.len();
         let outside = self.joins.len();
@@ -438,6 +439,7 @@ impl LowerCtx<'_> {
         self.body(&tree, cur, within)?;
         self.resume.pop();
         self.ret = outer;
+        self.rows = rows;
         let b = self.enter_join(join)?;
         let vs = (0..comps).map(|c| self.read_var(b, slot, c)).collect();
         self.set_val(res, LoweredVal::from_components(vs));

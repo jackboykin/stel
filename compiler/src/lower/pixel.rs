@@ -19,6 +19,7 @@ pub fn lower_pixel(
     spv: &SpvModule,
     entry_name: &str,
     layout: &PipelineLayoutDesc,
+    rows: bool,
 ) -> Result<LoweredPixel, CompileError> {
     let (ep, spv_fn) = entry_point(spv, spv::EXEC_MODEL_FRAGMENT, "fragment", entry_name)?;
     let analysis = analyze(spv, reach(spv, spv_fn)?)?;
@@ -324,6 +325,7 @@ pub fn lower_pixel(
         Vec::new(),
         ud.push,
     );
+    ctx.rows = rows.then_some(0);
     ctx.whole_quads = whole_quads;
     ctx.mask_helpers = whole_quads && writes_memory;
     ctx.lower_pixel_entry(
