@@ -399,6 +399,7 @@ struct LowerCtx<'a> {
     /// Per `(block, slot, comp)` current SSA value (Braun et al. SSA construction).
     var_defs: BTreeMap<(BlockId, usize, usize), Val>,
     incomplete_phis: BTreeMap<BlockId, Vec<(Val, usize, usize)>>,
+    replaced: BTreeMap<Val, Val>,
     sealed: BTreeSet<BlockId>,
     /// Linear predecessors: the branches the program takes.
     ir_preds: BTreeMap<BlockId, Vec<BlockId>>,
@@ -467,6 +468,7 @@ impl<'a> LowerCtx<'a> {
             local_vars: Vec::new(),
             var_defs: BTreeMap::new(),
             incomplete_phis: BTreeMap::new(),
+            replaced: BTreeMap::new(),
             sealed: BTreeSet::new(),
             ir_preds: BTreeMap::new(),
             lpreds: BTreeMap::new(),

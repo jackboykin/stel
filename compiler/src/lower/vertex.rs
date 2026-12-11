@@ -129,6 +129,7 @@ pub fn lower_vertex(
         ud.push,
     );
     ctx.lower_vertex_entry(&ud, &input_locs, &output_locs, &capture)?;
+    ctx.settle_phis();
 
     Ok(LoweredVertex {
         func,

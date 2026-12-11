@@ -340,6 +340,7 @@ pub fn lower_pixel(
             coverage: coverage_vgpr,
         },
     )?;
+    ctx.settle_phis();
 
     let inputs = ps_inputs
         .iter()

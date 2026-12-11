@@ -1,3 +1,4 @@
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use super::{LocalVarInfo, LowerCtx, LoweredVal, Ptr, insts};
@@ -143,7 +144,7 @@ impl LowerCtx<'_> {
 
     pub(super) fn read_var(&mut self, blk: BlockId, slot: usize, comp: usize) -> Val {
         if let Some(&v) = self.var_defs.get(&(blk, slot, comp)) {
-            return v;
+            return current(&self.replaced, v);
         }
         self.read_var_recursive(blk, slot, comp)
     }
@@ -228,19 +229,28 @@ impl LowerCtx<'_> {
                 self.func.emit(blk, info, Op::Undef)
             }
         };
-        // A recursive read around a loop may have handed out `dst` to another
-        // block's `var_defs` or phi incoming list even when `dst` does not
-        // appear in its own `incoming`; rewrite every reference to `v`.
-        for d in self.var_defs.values_mut().filter(|d| **d == dst) {
-            *d = v;
-        }
-        for b in &mut self.func.blocks {
-            for p in &mut b.phis {
-                for (_, x) in p.incoming.iter_mut().filter(|(_, x)| *x == dst) {
-                    *x = v;
-                }
-            }
-        }
+        // A read around a loop may have handed `dst` to another block's
+        // `var_defs` or to a phi. No instruction holds it: none is lowered
+        // while a read is under way. So `var_defs` gives way as it is read,
+        // and the phis once, in `settle_phis`.
+        self.replaced.insert(dst, v);
         v
     }
+
+    /// Names in every phi what its incoming values gave way to. Lowering
+    /// ends with this.
+    pub(super) fn settle_phis(&mut self) {
+        for b in &mut self.func.blocks {
+            for (_, x) in b.phis.iter_mut().flat_map(|p| &mut p.incoming) {
+                *x = current(&self.replaced, *x);
+            }
+        }
+    }
+}
+
+fn current(replaced: &BTreeMap<Val, Val>, mut v: Val) -> Val {
+    while let Some(&to) = replaced.get(&v) {
+        v = to;
+    }
+    v
 }

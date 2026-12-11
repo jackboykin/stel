@@ -88,6 +88,7 @@ pub fn lower_compute(
         user_data.push,
     );
     ctx.lower_entry(&user_data, zero_lds)?;
+    ctx.settle_phis();
     Ok(LoweredCompute { func, user_data })
 }
 
