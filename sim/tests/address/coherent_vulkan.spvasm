@@ -1,0 +1,146 @@
+               OpCapability Shader
+               OpCapability PhysicalStorageBufferAddresses
+               OpCapability VulkanMemoryModel
+          %1 = OpExtInstImport "GLSL.std.450"
+               OpMemoryModel PhysicalStorageBuffer64 Vulkan
+               OpEntryPoint GLCompute %main "main" %gl_LocalInvocationIndex %_
+               OpExecutionMode %main LocalSize 64 1 1
+               OpSource GLSL 450
+               OpSourceExtension "GL_EXT_buffer_reference"
+               OpName %main "main"
+               OpName %i "i"
+               OpName %gl_LocalInvocationIndex "gl_LocalInvocationIndex"
+               OpName %Push "Push"
+               OpMemberName %Push 0 "mb"
+               OpMemberName %Push 1 "seq"
+               OpName %Mailbox "Mailbox"
+               OpMemberName %Mailbox 0 "answer"
+               OpMemberName %Mailbox 1 "taken"
+               OpMemberName %Mailbox 2 "aside"
+               OpMemberName %Mailbox 3 "seq"
+               OpName %_ ""
+               OpName %Plain "Plain"
+               OpMemberName %Plain 0 "answer"
+               OpMemberName %Plain 1 "taken"
+               OpMemberName %Plain 2 "aside"
+               OpName %plain "plain"
+               OpDecorate %gl_LocalInvocationIndex BuiltIn LocalInvocationIndex
+               OpDecorate %Push Block
+               OpMemberDecorate %Push 0 Offset 0
+               OpMemberDecorate %Push 1 Offset 8
+               OpDecorate %_arr_uint_uint_64 ArrayStride 4
+               OpDecorate %_arr_uint_uint_64_0 ArrayStride 4
+               OpDecorate %_arr_uint_uint_64_1 ArrayStride 4
+               OpDecorate %Mailbox Block
+               OpMemberDecorate %Mailbox 0 Offset 0
+               OpMemberDecorate %Mailbox 1 Offset 256
+               OpMemberDecorate %Mailbox 2 Offset 512
+               OpMemberDecorate %Mailbox 3 Offset 768
+               OpDecorate %_arr_uint_uint_64_2 ArrayStride 4
+               OpDecorate %_arr_uint_uint_64_3 ArrayStride 4
+               OpDecorate %_arr_uint_uint_64_4 ArrayStride 4
+               OpDecorate %Plain Block
+               OpMemberDecorate %Plain 0 Offset 0
+               OpMemberDecorate %Plain 1 Offset 256
+               OpMemberDecorate %Plain 2 Offset 512
+               OpDecorate %plain AliasedPointer
+               OpDecorate %gl_WorkGroupSize BuiltIn WorkgroupSize
+       %void = OpTypeVoid
+          %3 = OpTypeFunction %void
+       %uint = OpTypeInt 32 0
+%queue_family = OpConstant %uint 5
+%_ptr_Function_uint = OpTypePointer Function %uint
+%_ptr_Input_uint = OpTypePointer Input %uint
+%gl_LocalInvocationIndex = OpVariable %_ptr_Input_uint Input
+               OpTypeForwardPointer %_ptr_PhysicalStorageBuffer_Mailbox PhysicalStorageBuffer
+       %Push = OpTypeStruct %_ptr_PhysicalStorageBuffer_Mailbox %uint
+    %uint_64 = OpConstant %uint 64
+%_arr_uint_uint_64 = OpTypeArray %uint %uint_64
+%_arr_uint_uint_64_0 = OpTypeArray %uint %uint_64
+%_arr_uint_uint_64_1 = OpTypeArray %uint %uint_64
+    %Mailbox = OpTypeStruct %_arr_uint_uint_64 %_arr_uint_uint_64_0 %_arr_uint_uint_64_1 %uint
+%_ptr_PhysicalStorageBuffer_Mailbox = OpTypePointer PhysicalStorageBuffer %Mailbox
+%_ptr_PushConstant_Push = OpTypePointer PushConstant %Push
+          %_ = OpVariable %_ptr_PushConstant_Push PushConstant
+        %int = OpTypeInt 32 1
+      %int_0 = OpConstant %int 0
+%_ptr_PushConstant__ptr_PhysicalStorageBuffer_Mailbox = OpTypePointer PushConstant %_ptr_PhysicalStorageBuffer_Mailbox
+      %int_3 = OpConstant %int 3
+%_ptr_PhysicalStorageBuffer_uint = OpTypePointer PhysicalStorageBuffer %uint
+      %int_1 = OpConstant %int 1
+%_ptr_PushConstant_uint = OpTypePointer PushConstant %uint
+       %bool = OpTypeBool
+     %uint_0 = OpConstant %uint 0
+               OpTypeForwardPointer %_ptr_PhysicalStorageBuffer_Plain PhysicalStorageBuffer
+%_arr_uint_uint_64_2 = OpTypeArray %uint %uint_64
+%_arr_uint_uint_64_3 = OpTypeArray %uint %uint_64
+%_arr_uint_uint_64_4 = OpTypeArray %uint %uint_64
+      %Plain = OpTypeStruct %_arr_uint_uint_64_2 %_arr_uint_uint_64_3 %_arr_uint_uint_64_4
+%_ptr_PhysicalStorageBuffer_Plain = OpTypePointer PhysicalStorageBuffer %Plain
+%_ptr_Function__ptr_PhysicalStorageBuffer_Plain = OpTypePointer Function %_ptr_PhysicalStorageBuffer_Plain
+      %int_2 = OpConstant %int 2
+     %uint_1 = OpConstant %uint 1
+     %v3uint = OpTypeVector %uint 3
+%gl_WorkGroupSize = OpConstantComposite %v3uint %uint_64 %uint_1 %uint_1
+       %main = OpFunction %void None %3
+          %5 = OpLabel
+          %i = OpVariable %_ptr_Function_uint Function
+      %plain = OpVariable %_ptr_Function__ptr_PhysicalStorageBuffer_Plain Function
+         %11 = OpLoad %uint %gl_LocalInvocationIndex
+               OpStore %i %11
+               OpBranch %12
+         %12 = OpLabel
+               OpLoopMerge %14 %15 None
+               OpBranch %16
+         %16 = OpLabel
+         %29 = OpAccessChain %_ptr_PushConstant__ptr_PhysicalStorageBuffer_Mailbox %_ %int_0
+         %30 = OpLoad %_ptr_PhysicalStorageBuffer_Mailbox %29
+         %33 = OpAccessChain %_ptr_PhysicalStorageBuffer_uint %30 %int_3
+         %34 = OpLoad %uint %33 Volatile|Aligned|MakePointerVisible|NonPrivatePointer 4 %queue_family
+         %37 = OpAccessChain %_ptr_PushConstant_uint %_ %int_1
+         %38 = OpLoad %uint %37
+         %40 = OpINotEqual %bool %34 %38
+               OpBranchConditional %40 %13 %14
+         %13 = OpLabel
+         %41 = OpLoad %uint %i
+         %43 = OpIEqual %bool %41 %uint_0
+               OpSelectionMerge %45 None
+               OpBranchConditional %43 %44 %45
+         %44 = OpLabel
+         %46 = OpAccessChain %_ptr_PushConstant__ptr_PhysicalStorageBuffer_Mailbox %_ %int_0
+         %47 = OpLoad %_ptr_PhysicalStorageBuffer_Mailbox %46
+         %48 = OpAccessChain %_ptr_PushConstant_uint %_ %int_1
+         %49 = OpLoad %uint %48
+         %50 = OpAccessChain %_ptr_PhysicalStorageBuffer_uint %47 %int_3
+               OpStore %50 %49 Volatile|Aligned|MakePointerAvailable|NonPrivatePointer 4 %queue_family
+               OpBranch %45
+         %45 = OpLabel
+               OpBranch %15
+         %15 = OpLabel
+               OpBranch %12
+         %14 = OpLabel
+         %51 = OpAccessChain %_ptr_PushConstant__ptr_PhysicalStorageBuffer_Mailbox %_ %int_0
+         %52 = OpLoad %_ptr_PhysicalStorageBuffer_Mailbox %51
+         %53 = OpLoad %uint %i
+         %54 = OpAccessChain %_ptr_PushConstant__ptr_PhysicalStorageBuffer_Mailbox %_ %int_0
+         %55 = OpLoad %_ptr_PhysicalStorageBuffer_Mailbox %54
+         %56 = OpLoad %uint %i
+         %57 = OpAccessChain %_ptr_PhysicalStorageBuffer_uint %55 %int_0 %56
+         %58 = OpLoad %uint %57 Volatile|Aligned|MakePointerVisible|NonPrivatePointer 4 %queue_family
+         %59 = OpAccessChain %_ptr_PhysicalStorageBuffer_uint %52 %int_1 %53
+               OpStore %59 %58 Volatile|Aligned|MakePointerAvailable|NonPrivatePointer 4 %queue_family
+         %67 = OpAccessChain %_ptr_PushConstant__ptr_PhysicalStorageBuffer_Mailbox %_ %int_0
+         %68 = OpLoad %_ptr_PhysicalStorageBuffer_Mailbox %67
+         %69 = OpBitcast %_ptr_PhysicalStorageBuffer_Plain %68
+               OpStore %plain %69
+         %70 = OpLoad %_ptr_PhysicalStorageBuffer_Plain %plain
+         %72 = OpLoad %uint %i
+         %73 = OpLoad %_ptr_PhysicalStorageBuffer_Plain %plain
+         %74 = OpLoad %uint %i
+         %75 = OpAccessChain %_ptr_PhysicalStorageBuffer_uint %73 %int_0 %74
+         %76 = OpLoad %uint %75 Aligned 4
+         %78 = OpIAdd %uint %76 %uint_1
+         %79 = OpAccessChain %_ptr_PhysicalStorageBuffer_uint %70 %int_2 %72
+               OpStore %79 %78 Aligned 4
+               OpReturn
+               OpFunctionEnd

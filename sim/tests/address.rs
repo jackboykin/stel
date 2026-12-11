@@ -1,6 +1,7 @@
 //! Memory a shader reaches by address, as rustingstrata reaches all of
 //! its buffers. Rebuild `address/*.spv` with
-//! `glslangValidator -V --target-env vulkan1.2`.
+//! which is `coherent.spv` as shaderc builds it for rustingstrata, under
+//! the Vulkan memory model, with `spirv-as --target-env vulkan1.2`.
 
 use stel_compiler::gfx12::decode::{Op, insts};
 use stel_compiler::lower::lower_compute;
@@ -196,36 +197,42 @@ fn hoisted_loads_fit_in_a_lane() {
 
 #[test]
 fn a_coherent_block_by_address_is_reached_coherently() {
-    let spv = SpvModule::parse(&module("coherent"), &Default::default()).unwrap();
-    let lowered = lower_compute(&spv, "main", &layout(), false).unwrap();
-    let insts = lowered.func.blocks.iter().flat_map(|b| &b.insts);
-    let mut reached: Vec<(&str, bool)> = insts
-        .filter_map(|inst| match inst.op {
-            ir::Op::GlobalLoad { coherent, .. } => Some(("load", coherent)),
-            ir::Op::GlobalStore { coherent, .. } => Some(("store", coherent)),
-            _ => None,
-        })
-        .collect();
-    reached.sort_unstable();
-    let wanted = [
-        ("load", false),
-        ("load", true),
-        ("load", true),
-        ("store", false),
-        ("store", true),
-        ("store", true),
-    ];
-    assert_eq!(reached, wanted);
+    for name in ["coherent", "coherent_vulkan"] {
+        let spv = SpvModule::parse(&module(name), &Default::default()).unwrap();
+        let lowered = lower_compute(&spv, "main", &layout(), false).unwrap();
+        let insts = lowered.func.blocks.iter().flat_map(|b| &b.insts);
+        let mut reached: Vec<(&str, bool)> = insts
+            .filter_map(|inst| match inst.op {
+                ir::Op::GlobalLoad { coherent, .. } => Some(("load", coherent)),
+                ir::Op::GlobalStore { coherent, .. } => Some(("store", coherent)),
+                _ => None,
+            })
+            .collect();
+        reached.sort_unstable();
+        let wanted = [
+            ("load", false),
+            ("load", true),
+            ("load", true),
+            ("store", false),
+            ("store", true),
+            ("store", true),
+        ];
+        assert_eq!(reached, wanted, "{name}");
 
-    let answer = |i: u32| i.wrapping_mul(0x9e37_79b1) | 1;
-    let seq = 7;
-    let mut mem: Vec<u32> = (0..LANES as u32).map(answer).collect();
-    mem.extend([0; 2 * LANES + 1]);
-    let out = run("coherent", &mem, seq);
-    for i in 0..LANES as u32 {
-        let k = i as usize;
-        assert_eq!(out[LANES + k], answer(i), "lane {i} took its answer");
-        assert_eq!(out[2 * LANES + k], answer(i) + 1, "lane {i} aside");
+        let answer = |i: u32| i.wrapping_mul(0x9e37_79b1) | 1;
+        let seq = 7;
+        let mut mem: Vec<u32> = (0..LANES as u32).map(answer).collect();
+        mem.extend([0; 2 * LANES + 1]);
+        let out = run(name, &mem, seq);
+        for i in 0..LANES as u32 {
+            let k = i as usize;
+            assert_eq!(
+                out[LANES + k],
+                answer(i),
+                "{name}: lane {i} took its answer"
+            );
+            assert_eq!(out[2 * LANES + k], answer(i) + 1, "{name}: lane {i} aside");
+        }
+        assert_eq!(out[3 * LANES], seq, "{name}");
     }
-    assert_eq!(out[3 * LANES], seq);
 }
