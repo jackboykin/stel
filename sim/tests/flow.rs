@@ -1524,3 +1524,33 @@ fn a_short_loop_asked_to_unroll_is_flat() {
         assert_eq!(branches.count() == 0, n == 4, "N {n}");
     }
 }
+
+fn repack(mode: u32, x: u32, flip: u32) -> u32 {
+    let b = |k: u32| i32::from((x >> (8 * k)) as u8 as i8) as u32;
+    let b2 = match (mode, x & flip != 0) {
+        (2, true) | (4, false) => b(1),
+        _ => b(2),
+    };
+    let lo = match mode {
+        3 => b(1) & 255 | (b(0) & 255) << 8,
+        1 => b(0) & 255 | b(1) << 8,
+        _ => b(0) & 255 | (b(1) & 255) << 8,
+    };
+    lo | (b2 & 255) << 16 | b(3) << 24
+}
+
+#[test]
+fn a_word_packed_from_its_own_bytes_is_the_word() {
+    let ia = inputs();
+    let flip = 1 << 5;
+    let mut sizes = Vec::new();
+    for mode in 0u32..5 {
+        let sh = check_at("repack.spv", mode, [flip, 0], |i| repack(mode, ia[i], flip));
+        sizes.push(sh.exec_size);
+    }
+    // The true pack keeps none of the dozen shifts and masks it is made of.
+    assert!(
+        sizes[1..].iter().all(|&s| sizes[0] + 12 * 4 <= s),
+        "the true pack is a copy: {sizes:?}"
+    );
+}

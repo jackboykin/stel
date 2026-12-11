@@ -1,0 +1,22 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(constant_id = 0) const uint MODE = 0;
+layout(set = 0, binding = 0) buffer I { uint ia[]; };
+layout(set = 0, binding = 1) buffer O { uint oa[]; };
+layout(push_constant) uniform P { uint flip; uint pad; } p;
+
+void main() {
+  uint i = gl_LocalInvocationID.x;
+  uint w = ia[i];
+  int b0 = (int(w) << 24) >> 24;
+  int b1 = (int(w) << 16) >> 24;
+  int b2 = MODE == 4 ? (int(w) << 16) >> 24 : (int(w) << 8) >> 24;
+  int b3 = int(w) >> 24;
+  if ((w & p.flip) != 0) {
+    b2 = MODE == 2 ? int(w << 16) >> 24 : int(w << 8) >> 24;
+  }
+  uint lo = MODE == 3 ? (uint(b1) & 255u) | (uint(b0) & 255u) << 8
+          : MODE == 1 ? (uint(b0) & 255u) | uint(b1) << 8
+          : (uint(b0) & 255u) | (uint(b1) & 255u) << 8;
+  oa[i] = lo | (uint(b2) & 255u) << 16 | uint(b3) << 24;
+}

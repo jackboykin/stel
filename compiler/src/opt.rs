@@ -7,6 +7,8 @@ use crate::ir::{Bank, BinOp, Block, BlockId, Function, Inst, Op, Part, Term, UnO
 pub fn optimize(func: &mut Function) {
     merge_straight_blocks(func);
     fold_constants_and_offsets(func);
+    bytes_reassembled(func);
+    fold_constants_and_offsets(func);
     dce(func);
     sink_loads(func);
     hoist_loads(func);
@@ -271,6 +273,115 @@ impl Fold<'_> {
             _ => Known::Nothing,
         };
         self.known[dst.0 as usize] = known;
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Byte {
+    Zero,
+    Of(Val, u8),
+    Unknown,
+}
+
+type Bytes = [Byte; 4];
+
+fn own(v: Val) -> Bytes {
+    [0, 1, 2, 3].map(|k| Byte::Of(v, k))
+}
+
+fn shifted(x: Bytes, by: i32, fill: Byte) -> Bytes {
+    core::array::from_fn(|i| {
+        let from = i as i32 - by;
+        if (0..4).contains(&from) {
+            x[from as usize]
+        } else {
+            fill
+        }
+    })
+}
+
+fn kept(x: Bytes, keep: impl Fn(usize) -> bool, fill: Byte) -> Bytes {
+    core::array::from_fn(|i| if keep(i) { x[i] } else { fill })
+}
+
+fn bytes_of(op: &Op, of: impl Fn(Val) -> Bytes, k: impl Fn(Val) -> Option<u32>) -> Option<Bytes> {
+    let byte = |c: u32, i: usize| c >> (8 * i) & 0xff;
+    let whole = |bits: u32| bits.is_multiple_of(8) && bits < 32;
+    match *op {
+        Op::Const(c) => Some(kept([Byte::Zero; 4], |i| byte(c, i) == 0, Byte::Unknown)),
+        Op::Copy(x) => Some(of(x)),
+        Op::Bin(BinOp::And, x, y) => {
+            let (x, m) = match (k(x), k(y)) {
+                (_, Some(m)) => (x, m),
+                (m, None) => (y, m?),
+            };
+            let bytewise = (0..4).all(|i| matches!(byte(m, i), 0 | 0xff));
+            bytewise.then(|| kept(of(x), |i| byte(m, i) != 0, Byte::Zero))
+        }
+        Op::Bin(op @ (BinOp::Shl | BinOp::Lshr | BinOp::Ashr), x, by) => {
+            let by = k(by).filter(|&b| whole(b))? as i32 / 8;
+            Some(match op {
+                BinOp::Shl => shifted(of(x), by, Byte::Zero),
+                BinOp::Lshr => shifted(of(x), -by, Byte::Zero),
+                _ => shifted(of(x), -by, Byte::Unknown),
+            })
+        }
+        Op::BfeU32 { src, offset, width } | Op::BfeI32 { src, offset, width } => {
+            let (offset, width) = (u32::from(offset), u32::from(width));
+            if !(whole(offset) && width.is_multiple_of(8) && offset + width <= 32) {
+                return None;
+            }
+            let fill = if matches!(op, Op::BfeU32 { .. }) {
+                Byte::Zero
+            } else {
+                Byte::Unknown
+            };
+            let low = shifted(of(src), -(offset as i32 / 8), Byte::Zero);
+            Some(kept(low, |i| i < width as usize / 8, fill))
+        }
+        Op::Bin(BinOp::Or, x, y) => {
+            let (x, y) = (of(x), of(y));
+            Some(core::array::from_fn(|i| match (x[i], y[i]) {
+                (Byte::Zero, b) | (b, Byte::Zero) => b,
+                (a, b) if a == b => a,
+                _ => Byte::Unknown,
+            }))
+        }
+        _ => None,
+    }
+}
+
+fn bytes_reassembled(func: &mut Function) {
+    let n = func.values.len();
+    let mut konst: Vec<Option<u32>> = vec![None; n];
+    let mut bytes: Vec<Option<Bytes>> = vec![None; n];
+    for blk in &mut func.blocks {
+        for phi in &blk.phis {
+            let of = |v: Val| bytes[v.0 as usize].unwrap_or_else(|| own(v));
+            let mut ways = phi.incoming.iter().map(|&(_, v)| of(v));
+            let first = ways.next().unwrap_or_else(|| own(phi.dst));
+            let common = ways.fold(first, |c, w| kept(c, |i| c[i] == w[i], Byte::Unknown));
+            bytes[phi.dst.0 as usize] = Some(common);
+        }
+        for inst in &mut blk.insts {
+            let Some(d) = inst.dst.filter(|d| func.values[d.0 as usize].width == 1) else {
+                continue;
+            };
+            if let Op::Const(c) = inst.op {
+                konst[d.0 as usize] = Some(c);
+            }
+            let of = |v: Val| bytes[v.0 as usize].unwrap_or_else(|| own(v));
+            let Some(found) = bytes_of(&inst.op, of, |v| konst[v.0 as usize]) else {
+                continue;
+            };
+            bytes[d.0 as usize] = Some(found);
+            let Byte::Of(w, 0) = found[0] else { continue };
+            let (wi, di) = (&func.values[w.0 as usize], &func.values[d.0 as usize]);
+            let fits = wi.width == 1 && (di.bank == Bank::Vgpr || wi.bank == di.bank);
+            if found == own(w) && w != d && fits {
+                inst.op = Op::Copy(w);
+            }
+        }
     }
 }
 
