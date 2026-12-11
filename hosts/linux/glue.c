@@ -68,6 +68,7 @@ struct stel_device {
 	struct list_head retiring_bos;
 	u64 reset_done_gen;
 	struct work_struct reset_work;
+	struct rw_semaphore reset_rw;
 	/* Runs while a queue has work outstanding, so a hung one ends the card. */
 	struct delayed_work watch_work;
 	struct work_struct video_work;
@@ -617,12 +618,16 @@ static struct drm_gem_object *stel_prime_import_sg_table(struct drm_device *dev,
 }
 
 /* No process sees what another left: blocks are cleared before anyone holds them. */
-static void stel_blocks_zero(struct stel_device *sd, const u32 *blocks, u32 count)
+static void stel_blocks_zero(struct stel_device *sd, const u32 *blocks, u32 count, u64 gen)
 {
 	u32 i;
 
 	for (i = 0; i < count; i++) {
-		memset_io(sd->bars.vram + (u64)blocks[i] * stel_block_bytes, 0, stel_block_bytes);
+		down_read(&sd->reset_rw);
+		if (stel_card_gen(sd->card) == gen)
+			memset_io(sd->bars.vram + (u64)blocks[i] * stel_block_bytes, 0,
+				  stel_block_bytes);
+		up_read(&sd->reset_rw);
 		cond_resched();
 	}
 	wmb();
@@ -651,7 +656,7 @@ int stel_glue_bo_create(struct drm_file *file, u64 bytes, bool host, bool contig
 		drm_gem_object_put(&bo->base);
 		return r;
 	}
-	stel_blocks_zero(sd, bo->vram.blocks, count);
+	stel_blocks_zero(sd, bo->vram.blocks, count, bo->vram.gen);
 	bo->vram.uncached = uncached;
 	r = drm_gem_create_mmap_offset(&bo->base);
 	if (!r)
@@ -676,7 +681,7 @@ int stel_glue_fence_bo_create(struct drm_file *file, u32 *block_out, u64 *map_of
 		drm_gem_object_put(&bo->base);
 		return r;
 	}
-	stel_blocks_zero(sd, bo->vram.blocks, 1);
+	stel_blocks_zero(sd, bo->vram.blocks, 1, bo->vram.gen);
 	r = drm_gem_create_mmap_offset(&bo->base);
 	if (!r)
 		r = drm_vma_node_allow(&bo->base.vma_node, file);
@@ -1734,6 +1739,9 @@ static void stel_reset_work_fn(struct work_struct *work)
 		drm_dev_exit(idx);
 		return;
 	}
+	/* Wait out every cpu write that saw the generation just ended. */
+	down_write(&sd->reset_rw);
+	up_write(&sd->reset_rw);
 	mutex_lock(&sd->drm.filelist_mutex);
 	list_for_each_entry(file, &sd->drm.filelist, lhead)
 		stel_open_note_end(sd->card, file->driver_priv);
@@ -1839,6 +1847,7 @@ static int stel_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	spin_lock_init(&sd->points_lock);
 	spin_lock_init(&sd->blank_lock);
 	spin_lock_init(&sd->retire_lock);
+	init_rwsem(&sd->reset_rw);
 	INIT_LIST_HEAD(&sd->retiring_bos);
 	{
 		u64 host_cap =
