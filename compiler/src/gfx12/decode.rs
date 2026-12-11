@@ -100,6 +100,7 @@ ops! {
     VLshlAddU32 "v_lshl_add_u32", VAdd3U32 "v_add3_u32", VBcntU32B32 "v_bcnt_u32_b32", VMbcntLoU32B32 "v_mbcnt_lo_u32_b32",
     VCvtPknormU16F32 "v_cvt_pk_norm_u16_f32", VCvtPknormI16F32 "v_cvt_pk_norm_i16_f32",
     VCvtPkU16U32 "v_cvt_pk_u16_u32", VCvtPkI16I32 "v_cvt_pk_i16_i32", VReadlaneB32 "v_readlane_b32",
+    VWritelaneB32 "v_writelane_b32",
     VAddCoU32 "v_add_co_u32", VSubCoU32 "v_sub_co_u32",
     VCmpEqI32 "v_cmp_eq_i32", VCmpNeI32 "v_cmp_ne_i32", VCmpLtI32 "v_cmp_lt_i32",
     VCmpLeI32 "v_cmp_le_i32", VCmpGtI32 "v_cmp_gt_i32", VCmpGeI32 "v_cmp_ge_i32",
@@ -411,6 +412,7 @@ const VOP3: &[(u32, Op)] = &[
     (d::OP_V_CVT_PK_U16_U32, Op::VCvtPkU16U32),
     (d::OP_V_CVT_PK_I16_I32, Op::VCvtPkI16I32),
     (d::OP_V_READLANE_B32, Op::VReadlaneB32),
+    (d::OP_V_WRITELANE_B32, Op::VWritelaneB32),
     (d::OP_V_FMA_F64, Op::VFmaF64),
     (d::OP_V_LDEXP_F32, Op::VLdexpF32),
     (d::OP_V_LDEXP_F64, Op::VLdexpF64),
@@ -1610,6 +1612,7 @@ mod tests {
             Op::VNop => vec!["v_nop".into()],
             Op::VReadfirstlaneB32 => vec![format!("{n} s5, v7")],
             Op::VReadlaneB32 => vec![format!("{n} s5, v7, s9"), format!("{n} s5, v7, 3")],
+            Op::VWritelaneB32 => vec![format!("{n} v5, s7, s9"), format!("{n} v5, 0xaf123456, 3")],
             Op::VCndmaskB32 => vec![
                 format!("{n}_e32 v5, v7, v9, vcc_lo"),
                 format!("{n}_e64 v5, s7, v9, s11"),
@@ -1797,6 +1800,9 @@ mod tests {
             i.sdst == Dst::Sgpr(VCC_LO)
         }),
         ("v_readfirstlane_b32 s5, v7", |i| i.dst == Dst::Sgpr(5)),
+        ("v_writelane_b32 v5, s7, 31", |i| {
+            i.dst == Dst::Vgpr(5) && i.src[..2] == [Src::Sgpr(7), Src::Inline(159)]
+        }),
         (
             "v_mov_b32_dpp v5, v7 quad_perm:[1,1,3,3] row_mask:0xf bank_mask:0xf",
             |i| i.dst == Dst::Vgpr(5) && i.src[0] == Src::Vgpr(7) && i.dpp && i.words == 2,

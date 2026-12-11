@@ -182,6 +182,7 @@ pub const OP_V_CVT_PK_NORM_I16_F32: u32 = 0x321;
 pub const OP_V_CVT_PK_U16_U32: u32 = 0x323;
 pub const OP_V_CVT_PK_I16_I32: u32 = 0x324;
 pub const OP_V_READLANE_B32: u32 = 0x360;
+pub const OP_V_WRITELANE_B32: u32 = 0x361;
 pub const OP_V_FMA_F64: u32 = 0x214;
 pub const OP_V_LDEXP_F32: u32 = 0x31c;
 pub const OP_V_LDEXP_F64: u32 = 0x32b;
