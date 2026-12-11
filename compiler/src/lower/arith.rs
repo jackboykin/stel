@@ -697,51 +697,31 @@ impl LowerCtx<'_> {
         }
     }
 
+    /// A float as one of another width. Its source comes as it is
+    /// computed with and its result goes to rest after, so between a
+    /// half and a single nothing is left to convert.
     pub(super) fn lower_float_convert(
         &mut self,
         blk: BlockId,
-        res: u32,
         src_id: u32,
         dst_ty: u32,
     ) -> Result<LoweredVal, CompileError> {
-        let src_bits = self.float_bits(self.ty_of(src_id)?);
-        let comps = self.get_val(blk, src_id)?.as_components()?;
-        let cvt = match (src_bits, self.float_bits(dst_ty)) {
-            (Some(a), Some(b)) if a == b => return Ok(LoweredVal::from_components(comps)),
-            (Some(16), Some(32)) => UnOp::CvtF32F16,
-            (Some(32), Some(16)) => UnOp::CvtF16F32,
-            (a, b) => {
-                return Err(CompileError::new(format!(
-                    "unsupported float width conversion {a:?} -> {b:?}"
-                )));
-            }
-        };
-        let rounding = self.spv.decoration(res).and_then(|d| d.fp_rounding);
-        let toward_zero = match rounding {
-            None | Some(spv::FP_ROUNDING_RTE) => false,
-            Some(spv::FP_ROUNDING_RTZ) if cvt == UnOp::CvtF16F32 => true,
-            Some(mode) => {
-                return Err(CompileError::new(format!(
-                    "a float conversion rounding by mode {mode}"
-                )));
-            }
-        };
-        let mut out = Vec::with_capacity(comps.len());
-        for x in comps {
-            let near = self.un(blk, ValInfo::V1, cvt, x);
-            out.push(match toward_zero {
-                true => self.half_toward_zero(blk, x, near),
-                false => near,
-            });
+        match (
+            self.float_bits(self.ty_of(src_id)?),
+            self.float_bits(dst_ty),
+        ) {
+            (Some(16 | 32), Some(16 | 32)) => self.get_val(blk, src_id),
+            (a, b) => Err(CompileError::new(format!(
+                "unsupported float width conversion {a:?} -> {b:?}"
+            ))),
         }
-        Ok(LoweredVal::from_components(out))
     }
 
     /// `near`, the half nearest `x`, as the half next toward zero where
     /// it lies past `x`. The card converts to the nearest only. A half's
     /// bits less one is the half next toward zero, the largest finite one
     /// from an infinity; a NaN lies past nothing.
-    fn half_toward_zero(&mut self, blk: BlockId, x: Val, near: Val) -> Val {
+    pub(super) fn half_toward_zero(&mut self, blk: BlockId, x: Val, near: Val) -> Val {
         let back = self.un(blk, ValInfo::V1, UnOp::CvtF32F16, near);
         let size = self.emit_const_s(blk, 0x7fff_ffff);
         let [reached, asked] = [back, x].map(|v| {

@@ -275,9 +275,11 @@ impl LowerCtx<'_> {
                     out.extend(whole);
                 } else {
                     let to = super::need_op(args, 1, "Modf")?;
-                    let LoweredVal::Ptr(to) = self.get_val(blk, to)? else {
+                    let (ty, LoweredVal::Ptr(to)) = (self.ty_of(args[0])?, self.get_val(blk, to)?)
+                    else {
                         return Err(CompileError::new("Modf stores through what is no pointer"));
                     };
+                    let whole = self.rest(blk, ty, whole, false);
                     self.lower_store(blk, to, LoweredVal::from_components(whole))?;
                 }
                 out

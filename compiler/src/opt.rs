@@ -2,7 +2,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::ir::{Bank, BinOp, BlockId, Function, Inst, Op, Part, Val, ValInfo};
+use crate::ir::{Bank, BinOp, BlockId, Function, Inst, Op, Part, UnOp, Val, ValInfo};
 
 pub fn optimize(func: &mut Function) {
     fold_constants_and_offsets(func);
@@ -117,6 +117,7 @@ impl Fold<'_> {
         let bank = self.bank(dst);
         match *op {
             Op::Copy(s) => Some(Op::Const(c(s)?)),
+            Op::Un(UnOp::CvtF32F16, h) => Some(Op::Const(single_of_half(c(h)?))),
             Op::Extract(tup, idx) => match self.known(tup) {
                 Known::Parts(parts) => Some(Op::Copy(*parts.get(idx as usize)?)),
                 _ => None,
@@ -183,6 +184,21 @@ struct Access {
     rsrc: Val,
     voff: Option<Val>,
     coherent: bool,
+}
+
+fn single_of_half(h: u32) -> u32 {
+    let (sign, exp, frac) = ((h & 0x8000) << 16, (h >> 10) & 31, h & 0x3ff);
+    sign | match (exp, frac) {
+        (0, 0) => 0,
+        // A subnormal half is `frac * 2^-24`; shifted up until its top bit
+        // is the implied one, it is a normal single.
+        (0, _) => {
+            let up = frac.leading_zeros() - 21;
+            (113 - up) << 23 | (frac << up & 0x3ff) << 13
+        }
+        (31, _) => 0x7f80_0000 | frac << 13,
+        _ => (exp + 112) << 23 | frac << 13,
+    }
 }
 
 /// A width-one buffer access, its offset, and the value it moves: a load's
