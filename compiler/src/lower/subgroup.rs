@@ -376,7 +376,7 @@ impl LowerCtx<'_> {
     fn equal_to_first(&mut self, blk: BlockId, x: &[Val], ty: u32) -> Result<Val, CompileError> {
         let truth = self.is_bool(ty);
         let cmp = match self.float_bits(ty) {
-            Some(_) => CmpOp::EqF32,
+            Some(_) => CmpOp::EqF,
             None => CmpOp::EqU32,
         };
         let mut all = self.func.emit(blk, ValInfo::S1, Op::ExecRead);

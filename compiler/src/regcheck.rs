@@ -899,7 +899,7 @@ fn check_inst_constraints(
         | Op::LaneId
         | Op::DataAddr
         | Op::VLshlAddU32 { .. }
-        | Op::VFmaF32(_, _, _)
+        | Op::VFma(_, _, _)
         | Op::LdsParamLoad { .. }
         | Op::LdsParamRaw { .. }
         | Op::Barrier { .. }
@@ -1144,7 +1144,7 @@ fn op_clobbers(op: &Op, dst_bank: Option<Bank>) -> Clobbers {
         | Op::Select { .. }
         | Op::Combine(_) => is_vgpr,
         Op::Cmp(_, _, _) => dst_bank != Some(Bank::Scc),
-        Op::VFmaF32(_, _, _) | Op::VLshlAddU32 { .. } | Op::BufferAtomic { .. } => true,
+        Op::VFma(_, _, _) | Op::VLshlAddU32 { .. } | Op::BufferAtomic { .. } => true,
         Op::Un(_, _)
         | Op::Const(_)
         | Op::Undef
@@ -1226,7 +1226,7 @@ fn writes_scc(op: &Op, dst_bank: Option<Bank>) -> bool {
         | Op::Cmp(_, _, _)
         | Op::Select { .. }
         | Op::VLshlAddU32 { .. }
-        | Op::VFmaF32(_, _, _)
+        | Op::VFma(_, _, _)
         | Op::SLoad { .. }
         | Op::BufferLoad { .. }
         | Op::BufferStore { .. }

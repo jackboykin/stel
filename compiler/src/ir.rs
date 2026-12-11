@@ -119,18 +119,18 @@ pub enum CmpOp {
     LeU32,
     GtU32,
     GeU32,
-    EqF32,
-    NeF32,
-    LtF32,
-    LeF32,
-    GtF32,
-    GeF32,
-    UnordEqF32,
-    UnordNeF32,
-    UnordLtF32,
-    UnordLeF32,
-    UnordGtF32,
-    UnordGeF32,
+    EqF,
+    NeF,
+    LtF,
+    LeF,
+    GtF,
+    GeF,
+    UnordEqF,
+    UnordNeF,
+    UnordLtF,
+    UnordLeF,
+    UnordGtF,
+    UnordGeF,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -313,7 +313,7 @@ pub enum Op {
         shift: u8,
         b: Val,
     },
-    VFmaF32(Val, Val, Val),
+    VFma(Val, Val, Val),
 
     SLoad {
         base: Val,
@@ -553,7 +553,7 @@ macro_rules! each_use {
                 if_true: b,
                 if_false: c,
             }
-            | Op::VFmaF32(a, b, c)
+            | Op::VFma(a, b, c)
             | Op::VInterpP2 { p: a, j: b, acc: c } => {
                 f(a);
                 f(b);
@@ -809,7 +809,7 @@ impl Function {
             | Op::BfeU32 { .. }
             | Op::BfeI32 { .. }
             | Op::VLshlAddU32 { .. }
-            | Op::VFmaF32(_, _, _)
+            | Op::VFma(_, _, _)
             | Op::SLoad { .. }
             | Op::BufferLoad { .. }
             | Op::BufferStore { .. }

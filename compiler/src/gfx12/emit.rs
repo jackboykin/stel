@@ -1032,9 +1032,9 @@ impl<'a> Emitter<'a> {
                     Vop3Mods::default(),
                 );
             }
-            Op::VFmaF32(a, b, c) => {
+            Op::VFma(a, b, c) => {
                 let (sa, sb, sc) = (self.src_of(a)?, self.src_of(b)?, self.src_of(c)?);
-                let vd = self.vdst_of(Self::need_dst(dst, "VFmaF32")?)?;
+                let vd = self.vdst_of(Self::need_dst(dst, "VFma")?)?;
                 self.emit_vop3(d::OP_V_FMA_F32, vd, sa, sb, sc, Vop3Mods::default());
             }
             Op::Cmp(cmp, a, b) => {
@@ -1073,18 +1073,18 @@ impl<'a> Emitter<'a> {
                     CmpOp::LeU32 => d::OP_V_CMP_LE_U32,
                     CmpOp::GtU32 => d::OP_V_CMP_GT_U32,
                     CmpOp::GeU32 => d::OP_V_CMP_GE_U32,
-                    CmpOp::EqF32 => d::OP_V_CMP_EQ_F32,
-                    CmpOp::NeF32 => d::OP_V_CMP_LG_F32,
-                    CmpOp::LtF32 => d::OP_V_CMP_LT_F32,
-                    CmpOp::LeF32 => d::OP_V_CMP_LE_F32,
-                    CmpOp::GtF32 => d::OP_V_CMP_GT_F32,
-                    CmpOp::GeF32 => d::OP_V_CMP_GE_F32,
-                    CmpOp::UnordEqF32 => d::OP_V_CMP_EQ_F32,
-                    CmpOp::UnordNeF32 => d::OP_V_CMP_NEQ_F32,
-                    CmpOp::UnordLtF32 => d::OP_V_CMP_LT_F32,
-                    CmpOp::UnordLeF32 => d::OP_V_CMP_LE_F32,
-                    CmpOp::UnordGtF32 => d::OP_V_CMP_GT_F32,
-                    CmpOp::UnordGeF32 => d::OP_V_CMP_GE_F32,
+                    CmpOp::EqF => d::OP_V_CMP_EQ_F32,
+                    CmpOp::NeF => d::OP_V_CMP_LG_F32,
+                    CmpOp::LtF => d::OP_V_CMP_LT_F32,
+                    CmpOp::LeF => d::OP_V_CMP_LE_F32,
+                    CmpOp::GtF => d::OP_V_CMP_GT_F32,
+                    CmpOp::GeF => d::OP_V_CMP_GE_F32,
+                    CmpOp::UnordEqF => d::OP_V_CMP_EQ_F32,
+                    CmpOp::UnordNeF => d::OP_V_CMP_NEQ_F32,
+                    CmpOp::UnordLtF => d::OP_V_CMP_LT_F32,
+                    CmpOp::UnordLeF => d::OP_V_CMP_LE_F32,
+                    CmpOp::UnordGtF => d::OP_V_CMP_GT_F32,
+                    CmpOp::UnordGeF => d::OP_V_CMP_GE_F32,
                 };
                 // The VOP3 form writes the mask to any sgpr and takes any operand mix.
                 self.emit_vop3(

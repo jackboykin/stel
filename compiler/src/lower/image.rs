@@ -163,15 +163,15 @@ impl LowerCtx<'_> {
         };
         let [ax, ay, az] = [x, y, z].map(|c| un(self, UnOp::AbsF, c));
         let (zero, one, two) = (k(self, 0.0), k(self, 1.0), k(self, 2.0));
-        let longer_xy = pick(self, CmpOp::GeF32, ay, ax, ay, ax);
-        let of_xy = |this: &mut Self, y, x| pick(this, CmpOp::GeF32, ay, ax, y, x);
+        let longer_xy = pick(self, CmpOp::GeF, ay, ax, ay, ax);
+        let of_xy = |this: &mut Self, y, x| pick(this, CmpOp::GeF, ay, ax, y, x);
         let of = |this: &mut Self, z, y, x| {
             let xy = of_xy(this, y, x);
-            pick(this, CmpOp::GeF32, az, longer_xy, z, xy)
+            pick(this, CmpOp::GeF, az, longer_xy, z, xy)
         };
         let major = of(self, z, y, x);
         let minus_one = k(self, -1.0);
-        let sign = pick(self, CmpOp::LtF32, major, zero, minus_one, one);
+        let sign = pick(self, CmpOp::LtF, major, zero, minus_one, one);
         let signed_x = self.bin(blk, V, BinOp::MulF, sign, x);
         let signed_z = self.bin(blk, V, BinOp::MulF, sign, z);
         let (minus_y, minus_signed_z) = (un(self, UnOp::NegF, y), un(self, UnOp::NegF, signed_z));
@@ -179,7 +179,7 @@ impl LowerCtx<'_> {
         let down = of(self, minus_y, signed_z, minus_y);
         let four = k(self, 4.0);
         let pair = of(self, four, two, zero);
-        let odd = pick(self, CmpOp::LtF32, major, zero, one, zero);
+        let odd = pick(self, CmpOp::LtF, major, zero, one, zero);
         let face = self.bin(blk, V, BinOp::AddF, pair, odd);
         let length = un(self, UnOp::AbsF, major);
         let twice = self.bin(blk, V, BinOp::MulF, length, two);

@@ -64,7 +64,7 @@ pub(crate) fn clobbers_scc(op: &Op, dst_bank: Option<Bank>) -> bool {
         | Op::Cmp(_, _, _)
         | Op::Select { .. }
         | Op::VLshlAddU32 { .. }
-        | Op::VFmaF32(_, _, _)
+        | Op::VFma(_, _, _)
         | Op::SLoad { .. }
         | Op::BufferLoad { .. }
         | Op::BufferStore { .. }

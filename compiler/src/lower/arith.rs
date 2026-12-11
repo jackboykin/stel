@@ -85,18 +85,18 @@ impl LowerCtx<'_> {
             _ => None,
         };
         let float_cmp = match op {
-            spv::OPFORDEQUAL => Some(CmpOp::EqF32),
-            spv::OPFORDNOTEQUAL => Some(CmpOp::NeF32),
-            spv::OPFORDLESSTHAN => Some(CmpOp::LtF32),
-            spv::OPFORDLESSTHANEQUAL => Some(CmpOp::LeF32),
-            spv::OPFORDGREATERTHAN => Some(CmpOp::GtF32),
-            spv::OPFORDGREATERTHANEQUAL => Some(CmpOp::GeF32),
-            spv::OPFUNORDEQUAL => Some(CmpOp::UnordEqF32),
-            spv::OPFUNORDNOTEQUAL => Some(CmpOp::UnordNeF32),
-            spv::OPFUNORDLESSTHAN => Some(CmpOp::UnordLtF32),
-            spv::OPFUNORDLESSTHANEQUAL => Some(CmpOp::UnordLeF32),
-            spv::OPFUNORDGREATERTHAN => Some(CmpOp::UnordGtF32),
-            spv::OPFUNORDGREATERTHANEQUAL => Some(CmpOp::UnordGeF32),
+            spv::OPFORDEQUAL => Some(CmpOp::EqF),
+            spv::OPFORDNOTEQUAL => Some(CmpOp::NeF),
+            spv::OPFORDLESSTHAN => Some(CmpOp::LtF),
+            spv::OPFORDLESSTHANEQUAL => Some(CmpOp::LeF),
+            spv::OPFORDGREATERTHAN => Some(CmpOp::GtF),
+            spv::OPFORDGREATERTHANEQUAL => Some(CmpOp::GeF),
+            spv::OPFUNORDEQUAL => Some(CmpOp::UnordEqF),
+            spv::OPFUNORDNOTEQUAL => Some(CmpOp::UnordNeF),
+            spv::OPFUNORDLESSTHAN => Some(CmpOp::UnordLtF),
+            spv::OPFUNORDLESSTHANEQUAL => Some(CmpOp::UnordLeF),
+            spv::OPFUNORDGREATERTHAN => Some(CmpOp::UnordGtF),
+            spv::OPFUNORDGREATERTHANEQUAL => Some(CmpOp::UnordGeF),
             _ => None,
         };
         let res = match op {
@@ -259,11 +259,11 @@ impl LowerCtx<'_> {
                 let mut out = Vec::new();
                 for x in x.as_components()? {
                     let cmp = if op == spv::OPISNAN {
-                        Op::Cmp(CmpOp::UnordNeF32, x, x)
+                        Op::Cmp(CmpOp::UnordNeF, x, x)
                     } else {
                         let size = self.un(blk, V, UnOp::AbsF, x);
                         let infinity = self.emit_const_s(blk, f32::INFINITY.to_bits());
-                        Op::Cmp(CmpOp::EqF32, size, infinity)
+                        Op::Cmp(CmpOp::EqF, size, infinity)
                     };
                     out.push(self.func.emit(blk, ValInfo::VCC, cmp));
                 }
@@ -456,7 +456,7 @@ impl LowerCtx<'_> {
             let b = self.get_val(blk, args[1])?.as_components()?;
             let c = self.get_val(blk, args[2])?.as_components()?;
             for i in 0..n {
-                let fma = Op::VFmaF32(a[i], b[i.min(b.len() - 1)], c[i.min(c.len() - 1)]);
+                let fma = Op::VFma(a[i], b[i.min(b.len() - 1)], c[i.min(c.len() - 1)]);
                 out.push(self.func.emit(blk, V, fma));
             }
         } else if ext_op == spv::GLSL_STD_450_FMIX {
@@ -465,7 +465,7 @@ impl LowerCtx<'_> {
             for i in 0..n {
                 let (x, y, t) = (a[i], y[i.min(y.len() - 1)], t[i.min(t.len() - 1)]);
                 let d = self.bin(blk, V, BinOp::SubF, y, x);
-                out.push(self.func.emit(blk, V, Op::VFmaF32(d, t, x)));
+                out.push(self.func.emit(blk, V, Op::VFma(d, t, x)));
             }
         } else if ext_op == spv::GLSL_STD_450_POW {
             // exp2(y * log2(x)): GLSL leaves x < 0, and x = 0 with y <= 0, undefined.
@@ -492,10 +492,10 @@ impl LowerCtx<'_> {
             for &x in &a {
                 let above = self
                     .func
-                    .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::GtF32, x, zero));
+                    .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::GtF, x, zero));
                 let below = self
                     .func
-                    .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::LtF32, x, zero));
+                    .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::LtF, x, zero));
                 let s = self.select(blk, V, below, minus_one, x);
                 out.push(self.select(blk, V, above, one, s));
             }
@@ -715,7 +715,7 @@ impl LowerCtx<'_> {
             let v = self.ensure_vgpr(blk, v);
             self.bin(blk, ValInfo::V1, BinOp::And, v, size)
         });
-        let past = Op::Cmp(CmpOp::GtF32, reached, asked);
+        let past = Op::Cmp(CmpOp::GtF, reached, asked);
         let past = self.func.emit(blk, ValInfo::VCC, past);
         let one = self.emit_const_s(blk, 1);
         let inward = self.bin(blk, ValInfo::V1, BinOp::Sub, near, one);
