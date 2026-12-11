@@ -33,7 +33,7 @@ use super::mes::v12_api_defs::AMDGPU_MES_VERSION_MASK;
 use super::nbif::v6_3_1::{self as nbif6, Hdp};
 use super::platform::{DmaBuf, LogLevel, Platform};
 use super::pm4::{GfxQueue, IndirectBuffer, OFF_FENCE, QueueCtx, Ring};
-use super::props::{Connector, DeviceProps, Display, IpTable, IpVersion};
+use super::props::{Connector, ConnectorKind, DeviceProps, Display, IpTable, IpVersion, Scanout};
 use super::psp::gfx_if_defs::{
     GFX_FW_TYPE_CP_MES, GFX_FW_TYPE_CP_MES_KIQ, GFX_FW_TYPE_IMU_D, GFX_FW_TYPE_IMU_I,
     GFX_FW_TYPE_MES_KIQ_STACK, GFX_FW_TYPE_MES_STACK, GFX_FW_TYPE_RLC_DRAM_BOOT, GFX_FW_TYPE_RLC_G,
@@ -406,22 +406,44 @@ impl<P: Platform> Device<P> {
     }
 
     /// Have the lit pipe show the surface at `vram_offset` from its next
-    /// vertical blank on. The pipe keeps the mode and format the firmware
-    /// gave it, so the surface's rows lie `pitch_bytes` apart as the
-    /// firmware's do, it starts on 256 bytes as a linear one must
-    /// (`amdgpu_display_verify_plane`), and it ends in vram. What the cpu
+    /// vertical blank on: one the size of that it shows, its rows
+    /// `pitch_bytes` apart, starting on 256 bytes as a linear one must
+    /// (`amdgpu_display_verify_plane`), and ending in vram. What the cpu
     /// wrote to it reaches vram first.
     pub fn flip(&mut self, vram_offset: u64, pitch_bytes: u32) -> Result<(), Error> {
         self.live()?;
         let lit = self.lit()?;
-        let s = lit.surface;
-        if pitch_bytes != s.pitch_bytes {
+        let size = [lit.surface.width, lit.surface.height];
+        let mc_addr = self.surface_at(
+            size,
+            Scanout {
+                vram_offset,
+                pitch_bytes,
+            },
+        )?;
+        dcn4::flip(
+            &self.platform,
+            &self.props.ips,
+            lit.pipe,
+            mc_addr,
+            pitch_bytes,
+        )
+    }
+
+    /// Where the pipe finds `scanout`, a surface `width` by `height`.
+    fn surface_at(&self, [width, height]: [u16; 2], scanout: Scanout) -> Result<u64, Error> {
+        let Scanout {
+            vram_offset,
+            pitch_bytes,
+        } = scanout;
+        let row = u32::from(width) * dcn4::PIXEL_BYTES;
+        if pitch_bytes < row || !pitch_bytes.is_multiple_of(256) {
             return Err(ErrorKind::InvalidArgument
-                .at("pitch of the lit pipe", 0u8, pitch_bytes)
-                .want(s.pitch_bytes));
+                .at("a pitch the pipe scans", width, pitch_bytes)
+                .want(row));
         }
-        let mc_addr = self.scanned("a surface in vram", vram_offset, 256, s.bytes())?;
-        dcn4::flip(&self.platform, &self.props.ips, lit.pipe, mc_addr)
+        let bytes = u64::from(pitch_bytes) * u64::from(height);
+        self.scanned("a surface in vram", vram_offset, 256, bytes)
     }
 
     fn scanned(
@@ -484,20 +506,9 @@ impl<P: Platform> Device<P> {
         let route = self.route()?;
         let connector = self.connector(self.display_connector()?)?;
         let (p, ips) = (&self.platform, &self.props.ips);
-        let s = dcn4::route_surface(p, ips, route, self.gmc.fb_base, self.props.vram_size_bytes)
-            .ok_or(ErrorKind::Unsupported.at("the route's surface", route.be, 0u8))?;
         let t = mode.timing;
-        if (t.h.active, t.v.active) != (s.width, s.height) {
-            return Err(ErrorKind::InvalidArgument
-                .at("a mode the lit surface's size", t.h.active, t.v.active)
-                .want(s.width));
-        }
-        dcn4::validate_timing(p, ips, route, mode)?;
-        let bits = dcn4::pixel_bits(p, ips, route).ok_or(ErrorKind::Unsupported.at(
-            "the route's pixel format",
-            route.be,
-            0u8,
-        ))?;
+        dcn4::validate_timing(route, mode)?;
+        let bits = dcn4::PIXEL_BITS;
 
         let mut aux = Aux::open(p, ips, &connector)?;
         let caps = Caps::read(&mut aux)?;
@@ -522,27 +533,53 @@ impl<P: Platform> Device<P> {
         &mut self,
         connector: Connector,
         route: Route,
-        target: Option<&Target>,
+        target: Option<(&Target, Scanout)>,
     ) -> Result<(), Error> {
+        // A picture scaled from another surface, as the firmware may leave,
+        // is blanked, for the planner to show the one asked for.
+        let (p, ips) = (&self.platform, &self.props.ips);
+        if target.is_some()
+            && dcn4::timing_mode(p, ips, route)?.is_some()
+            && dcn4::picture(p, ips, route)? == Picture::Live
+            && !dcn4::unscaled(p, ips, route)?
+        {
+            dcn4::blank_picture(p, ips, route)?;
+        }
         let mut pipe = DisplayPipe {
             dev: self,
             connector,
             route,
+            surface: target.map(|(_, scanout)| scanout),
         };
-        wire::settle(&mut pipe, target)
+        wire::settle(&mut pipe, target.map(|(target, _)| target))?;
+        // A picture already shown is of another surface.
+        match target {
+            Some((_, s)) => dcn4::flip(
+                &self.platform,
+                &self.props.ips,
+                route.pipe(),
+                self.gmc.vram_to_mc(s.vram_offset),
+                s.pitch_bytes,
+            ),
+            None => Ok(()),
+        }
     }
 
-    pub fn settle_display(&mut self, mode: Option<&Mode>) -> Result<bool, Error> {
+    /// Walk the display to `shown`'s mode, showing its surface, or dark when
+    /// there is none or no monitor to show it on.
+    pub fn settle_display(&mut self, shown: Option<(&Mode, Scanout)>) -> Result<bool, Error> {
         self.live()?;
         let route = self.route()?;
         let connector = self.connector(self.display_connector()?)?;
         let plugged = dcn4::plugged(&self.platform, &self.props.ips, &connector)?;
-        let Some(mode) = mode.filter(|_| plugged) else {
+        let Some((mode, scanout)) = shown.filter(|_| plugged) else {
             self.settle_pipe(connector, route, None)?;
             self.refresh_display();
             return Ok(false);
         };
         let (caps, links) = self.links_for(mode)?;
+        let t = mode.timing;
+        self.surface_at([t.h.active, t.v.active], scanout)?;
 
         let was = if self.props.display.lit {
             dcn4::display_clock_mhz(self.props.display.timing.pixel_clock_hz)
@@ -561,7 +598,7 @@ impl<P: Platform> Device<P> {
                 caps,
                 mode: *mode,
             };
-            match self.settle_pipe(connector, route, Some(&target)) {
+            match self.settle_pipe(connector, route, Some((&target, scanout))) {
                 Ok(()) => {
                     self.refresh_display();
                     if will < was {
@@ -594,6 +631,17 @@ impl<P: Platform> Device<P> {
             .and_then(|route| dcn4::lit_display(p, ips, route, fb, vram))
             .unzip();
         (self.props.display, self.scan) = (lit.unwrap_or_default(), scan);
+    }
+
+    /// The route of the first displayport a monitor is plugged into, else
+    /// of the first displayport.
+    fn display_route(&self) -> Option<Route> {
+        let (p, ips) = (&self.platform, &self.props.ips);
+        let mut ports = (self.props.connectors.as_slice().iter())
+            .filter(|c| c.kind == ConnectorKind::DisplayPort);
+        let first = ports.clone().next();
+        let plugged = ports.find(|c| dcn4::plugged(p, ips, c).unwrap_or(false));
+        plugged.or(first).map(|c| Route::of(c.phy))
     }
 
     fn route(&self) -> Result<Route, Error> {
@@ -1548,9 +1596,10 @@ impl<P: Platform> Device<P> {
         self.gmc =
             gmc12::probe_aperture(&self.platform, &self.props.ips, self.props.vram_size_bytes)?;
         dcn4::guard_bus(&self.platform, &self.props.ips);
-        self.route = dcn4::lit_route(&self.platform, &self.props.ips);
+        let lit = dcn4::lit_route(&self.platform, &self.props.ips);
+        self.route = lit.or_else(|| self.display_route());
         self.refresh_display();
-        if let Some(route) = self.route {
+        if let Some(route) = lit {
             dcn4::adopt(&self.platform, &self.props.ips, route)?;
         }
         init_vram_reservations(&mut self.vram, &self.props)?;
@@ -1976,6 +2025,7 @@ struct DisplayPipe<'a, P: Platform> {
     dev: &'a mut Device<P>,
     connector: Connector,
     route: Route,
+    surface: Option<Scanout>,
 }
 
 impl<P: Platform> DisplayBlock for DisplayPipe<'_, P> {
@@ -2012,7 +2062,13 @@ impl<P: Platform> DisplayBlock for DisplayPipe<'_, P> {
         link::training_complete(&self.dev.platform, &self.dev.props.ips, &self.connector)
     }
 
+    /// A reset leaves the pipe gated and the block's clocks free to stop
+    /// (`DMU_CLK_CNTL`); the microcontroller sets the block up as it boots,
+    /// as amdgpu boots it first, so it starts before the pipe powers up.
     fn start_timing(&mut self, mode: &Mode) -> Result<(), Error> {
+        if dcn4::gated(&self.dev.platform, &self.dev.props.ips, self.route)? {
+            self.dev.start_micro()?;
+        }
         dcn4::start_timing(&self.dev.platform, &self.dev.props.ips, self.route, mode)
     }
 
@@ -2025,7 +2081,14 @@ impl<P: Platform> DisplayBlock for DisplayPipe<'_, P> {
     }
 
     fn show_picture(&mut self) -> Result<(), Error> {
-        dcn4::show_picture(&self.dev.platform, &self.dev.props.ips, self.route)
+        let s = self.surface.ok_or(ErrorKind::InvalidArgument.at(
+            "a surface to show",
+            self.route.be,
+            0u8,
+        ))?;
+        let mc_addr = self.dev.gmc.vram_to_mc(s.vram_offset);
+        let (p, ips) = (&self.dev.platform, &self.dev.props.ips);
+        dcn4::show_picture(p, ips, self.route, mc_addr, s.pitch_bytes)
     }
 
     fn start_stream(&mut self, mode: &Mode, link: Link) -> Result<(), Error> {

@@ -36,7 +36,7 @@ use super::stel::mem::{BLOCK_SIZE, VramBlock};
 use super::stel::platform::Bar;
 use super::stel::pm4::{IndirectBuffer, MAX_GFX_QUEUE_SLOTS, OFF_FENCE, Ring};
 use super::stel::edid::Mode;
-use super::stel::props::{Axis, DeviceProps, Timing};
+use super::stel::props::{Axis, DeviceProps, Scanout, Timing};
 use super::stel::vm::{AddressSpace, BusRun, MemType, PagePerms, VA_WINDOW_BYTES};
 use super::stel::waits::Waits;
 
@@ -92,11 +92,8 @@ pub(crate) struct CBars {
 /// Mirrors `struct stel_mode` in `stel.h`.
 #[repr(C)]
 pub(crate) struct CMode {
-    width: u32,
-    height: u32,
-    pitch_bytes: u32,
-    fourcc: u32,
     fb_offset: u64,
+    pitch_bytes: u32,
     clock_khz: u32,
     hdisplay: u32,
     hsync_start: u32,
@@ -729,50 +726,6 @@ extern "C" fn stel_card_crc(p: *mut Card, sums: *mut [u32; 3]) -> c_int {
     0
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn stel_card_mode(p: *mut Card, out: *mut CMode) -> c_int {
-    let lit = match card(p).with(|dev, _, _| Ok(dev.props().display)) {
-        Ok(lit) => lit,
-        Err(e) => return errno(&e),
-    };
-    if !lit.lit {
-        return ENODEV.to_errno();
-    }
-    let ends = |a: Axis| {
-        let sync_start = u32::from(a.active) + u32::from(a.front_porch);
-        [
-            a.active.into(),
-            sync_start,
-            sync_start + u32::from(a.sync),
-            a.total.into(),
-        ]
-    };
-    let (s, t) = (lit.surface, lit.timing);
-    let [hdisplay, hsync_start, hsync_end, htotal] = ends(t.h);
-    let [vdisplay, vsync_start, vsync_end, vtotal] = ends(t.v);
-    let mode = CMode {
-        width: s.width.into(),
-        height: s.height.into(),
-        pitch_bytes: s.pitch_bytes,
-        fourcc: u32::from_le_bytes(*b"XR24"),
-        fb_offset: s.vram_offset,
-        clock_khz: t.pixel_clock_hz / 1000,
-        hdisplay,
-        hsync_start,
-        hsync_end,
-        htotal,
-        vdisplay,
-        vsync_start,
-        vsync_end,
-        vtotal,
-        hsync_low: lit.hsync_low,
-        vsync_low: lit.vsync_low,
-    };
-    // SAFETY: glue.c passes a writable mode.
-    unsafe { out.write(mode) };
-    0
-}
-
 fn mode_of(m: &CMode) -> Option<Mode> {
     let axis = |[active, sync_start, sync_end, total]: [u32; 4]| {
         let fit = |n: u32| u16::try_from(n).ok();
@@ -827,14 +780,25 @@ extern "C" fn stel_card_takes(p: *mut Card, m: *const CMode) -> c_int {
 #[unsafe(no_mangle)]
 extern "C" fn stel_card_settle(p: *mut Card, m: *const CMode) -> c_int {
     // SAFETY: glue.c passes a readable mode, or none for off.
-    let mode = match unsafe { m.as_ref() }.map(mode_of) {
+    let want = match unsafe { m.as_ref() } {
         None => None,
-        Some(Some(mode)) => Some(mode),
-        Some(None) => return EINVAL.to_errno(),
+        Some(m) => match mode_of(m) {
+            Some(mode) => Some((mode, m.fb_offset, m.pitch_bytes)),
+            None => return EINVAL.to_errno(),
+        },
     };
     let c = card(p);
     c.scanning.store(false, Ordering::Release);
-    let r = c.with(|dev, _, _| Ok((dev.settle_display(mode.as_ref()).map(|_| ()), dev.scan())));
+    let r = c.with(|dev, _, _| {
+        let shown = want.as_ref().map(|&(ref mode, vram_offset, pitch_bytes)| {
+            let scanout = Scanout {
+                vram_offset,
+                pitch_bytes,
+            };
+            (mode, scanout)
+        });
+        Ok((dev.settle_display(shown).map(|_| ()), dev.scan()))
+    });
     let (done, scan) = match r {
         Ok(pair) => pair,
         Err(e) => return errno(&e),

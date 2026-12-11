@@ -34,15 +34,12 @@ struct stel_bars {
 };
 
 /*
- * The lit display: the firmware's surface, and the timing its pipe scales
- * that surface to fill, as drm_display_mode has one.
+ * A display: a timing, as drm_display_mode has one, and the surface its pipe
+ * scans, of the timing's active size.
  */
 struct stel_mode {
-	u32 width;
-	u32 height;
-	u32 pitch_bytes;
-	u32 fourcc;
 	u64 fb_offset;
+	u32 pitch_bytes;
 	u32 clock_khz;
 	u32 hdisplay;
 	u32 hsync_start;
@@ -111,17 +108,15 @@ void stel_open_show(struct stel_card *card, struct stel_open *open, void *m);
 void stel_card_show_last_end(struct stel_card *card, void *m);
 void stel_glue_seq_write(void *m, const char *s, size_t len);
 
-/* 0 and *mode filled if a pipe is lit, else -ENODEV. */
-int stel_card_mode(struct stel_card *card, struct stel_mode *mode);
-/* Whether the lit display's connector senses a sink: 1 or 0, or -errno. */
+/* Whether the display's connector senses a sink: 1 or 0, or -errno. */
 int stel_card_plugged(struct stel_card *card);
-/* The edid of the lit display's monitor, as many whole blocks as fit: its length, or -errno. */
+/* The edid of the display's monitor, as many whole blocks as fit: its length, or -errno. */
 int stel_card_edid(struct stel_card *card, u8 *buf, size_t len);
-/* 0 if the lit display can be retimed to mode's timing, else -errno; mode's surface is unread. */
+/* 0 if the display can be lit at mode's timing, else -errno; mode's surface is unread. */
 int stel_card_takes(struct stel_card *card, const struct stel_mode *mode);
 /*
- * Walk the display to mode's timing, or off when mode is NULL: not while
- * stel_card_irq runs.
+ * Walk the display to mode's timing, showing its surface, or off when mode
+ * is NULL: not while stel_card_irq runs.
  */
 int stel_card_settle(struct stel_card *card, const struct stel_mode *mode);
 /*

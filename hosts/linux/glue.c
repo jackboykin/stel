@@ -75,9 +75,7 @@ struct stel_device {
 	struct work_struct pulse_work;
 	unsigned long watched_at;
 	int irq;
-	bool lit;
 	bool scans;
-	struct stel_mode mode;
 	u64 flip_to;
 	u32 flip_pitch;
 	bool flip;
@@ -96,7 +94,6 @@ struct stel_device {
 	 * less than none while none does. Under the blank lock.
 	 */
 	int crc_wait;
-	u32 format;
 	struct drm_plane plane;
 	struct drm_plane cursor;
 	struct drm_crtc crtc;
@@ -1098,27 +1095,25 @@ static const struct drm_mode_config_helper_funcs stel_mode_config_helper_funcs =
 static int stel_plane_atomic_check(struct drm_plane *plane, struct drm_atomic_commit *state)
 {
 	struct drm_plane_state *ps = drm_atomic_get_new_plane_state(state, plane);
-	const struct stel_mode *m = &to_sd(plane->dev)->mode;
 	struct drm_crtc_state *cs;
 	int r;
 
 	if (!ps->crtc)
 		return 0;
 	cs = drm_atomic_get_new_crtc_state(state, ps->crtc);
-	r = drm_atomic_helper_check_plane_state(ps, cs, 1, INT_MAX, false, false);
+	r = drm_atomic_helper_check_plane_state(ps, cs, DRM_PLANE_NO_SCALING, DRM_PLANE_NO_SCALING,
+						false, false);
 	if (r || !ps->visible)
 		return r;
 	/*
-	 * The pipe scans a whole surface of the firmware's size, from wherever
-	 * it starts in its blocks, and scales it to fill the mode as the
-	 * firmware set it to.
+	 * The pipe scans a whole surface the mode's size, unscaled, from
+	 * wherever it starts in its blocks; a linear surface's rows and start
+	 * lie on 256 bytes.
 	 */
-	if (ps->src_x || ps->src_y || ps->src_w != m->width << 16 || ps->src_h != m->height << 16)
+	if (ps->src_x || ps->src_y || ps->src_w != cs->mode.hdisplay << 16 ||
+	    ps->src_h != cs->mode.vdisplay << 16)
 		return -EINVAL;
-	if (ps->crtc_x || ps->crtc_y || ps->crtc_w != m->hdisplay || ps->crtc_h != m->vdisplay)
-		return -EINVAL;
-	/* It keeps the firmware's pitch, and a linear surface starts on 256 bytes. */
-	if (ps->fb->pitches[0] != m->pitch_bytes || ps->fb->offsets[0] % 256)
+	if (ps->fb->pitches[0] % 256 || ps->fb->offsets[0] % 256)
 		return -EINVAL;
 	return 0;
 }
@@ -1127,20 +1122,15 @@ static void stel_plane_atomic_update(struct drm_plane *plane, struct drm_atomic_
 {
 	struct drm_plane_state *ps = drm_atomic_get_new_plane_state(state, plane);
 	struct stel_device *sd = to_sd(plane->dev);
-	u32 pitch = sd->mode.pitch_bytes;
 
 	/*
-	 * The pipe scans on with nothing to show, so a plane disabled shows
-	 * the firmware's surface again, which stays reserved, before the
-	 * blocks it showed can go to anyone else. The crtc's flush flips, once
-	 * the commit's event waits for the pipe to say it has.
+	 * A lit crtc always has its plane (stel_crtc_atomic_check). The crtc's
+	 * flush flips, once the commit's event waits for the pipe to say it has.
 	 */
-	sd->flip_to = sd->mode.fb_offset;
-	if (ps->fb && ps->visible) {
-		sd->flip_to = stel_fb_vram(ps->fb);
-		pitch = ps->fb->pitches[0];
-	}
-	sd->flip_pitch = pitch;
+	if (!ps->fb || !ps->visible)
+		return;
+	sd->flip_to = stel_fb_vram(ps->fb);
+	sd->flip_pitch = ps->fb->pitches[0];
 	sd->flip = true;
 }
 
@@ -1188,6 +1178,13 @@ static const struct drm_plane_helper_funcs stel_cursor_helper_funcs = {
 };
 
 static const u32 stel_cursor_formats[] = {DRM_FORMAT_ARGB8888};
+/* What the pipe scans: one 8-bit-per-channel surface, the eighth bit unused. */
+static const u32 stel_format = DRM_FORMAT_XRGB8888;
+/*
+ * The widest and tallest a framebuffer may be. What the pipe can show is the
+ * card's to say, mode by mode (stel_card_takes).
+ */
+static const u32 stel_max_side = 16384;
 
 static const struct drm_plane_funcs stel_plane_funcs = {
 	.update_plane = drm_atomic_helper_update_plane,
@@ -1197,24 +1194,6 @@ static const struct drm_plane_funcs stel_plane_funcs = {
 	.atomic_duplicate_state = drm_atomic_helper_plane_duplicate_state,
 	.atomic_destroy_state = drm_atomic_helper_plane_destroy_state,
 };
-
-static void stel_fill_mode(const struct stel_mode *m, struct drm_display_mode *d)
-{
-	d->hdisplay = m->hdisplay;
-	d->hsync_start = m->hsync_start;
-	d->hsync_end = m->hsync_end;
-	d->htotal = m->htotal;
-	d->vdisplay = m->vdisplay;
-	d->vsync_start = m->vsync_start;
-	d->vsync_end = m->vsync_end;
-	d->vtotal = m->vtotal;
-	d->clock = m->clock_khz;
-	d->flags = m->hsync_low ? DRM_MODE_FLAG_NHSYNC : DRM_MODE_FLAG_PHSYNC;
-	d->flags |= m->vsync_low ? DRM_MODE_FLAG_NVSYNC : DRM_MODE_FLAG_PVSYNC;
-	d->type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED;
-	drm_mode_set_name(d);
-	drm_mode_set_crtcinfo(d, 0);
-}
 
 static void stel_timing_of(const struct drm_display_mode *d, struct stel_mode *m)
 {
@@ -1236,12 +1215,8 @@ static void stel_timing_of(const struct drm_display_mode *d, struct stel_mode *m
 static enum drm_mode_status stel_mode_valid(struct stel_device *sd,
 					    const struct drm_display_mode *mode)
 {
-	struct drm_display_mode live = {};
 	struct stel_mode m;
 
-	stel_fill_mode(&sd->mode, &live);
-	if (drm_mode_match(&live, mode, DRM_MODE_MATCH_TIMINGS | DRM_MODE_MATCH_FLAGS))
-		return MODE_OK;
 	if (mode->flags & (DRM_MODE_FLAG_INTERLACE | DRM_MODE_FLAG_DBLSCAN | DRM_MODE_FLAG_DBLCLK))
 		return MODE_NO_INTERLACE;
 	stel_timing_of(mode, &m);
@@ -1258,9 +1233,12 @@ static int stel_crtc_atomic_check(struct drm_crtc *crtc, struct drm_atomic_commi
 {
 	struct drm_crtc_state *cs = drm_atomic_get_new_crtc_state(state, crtc);
 
-	if (cs->enable && stel_crtc_mode_valid(crtc, &cs->mode) != MODE_OK)
+	if (!cs->enable)
+		return 0;
+	if (stel_crtc_mode_valid(crtc, &cs->mode) != MODE_OK)
 		return -EINVAL;
-	return 0;
+	/* The pipe shows a surface whenever it is lit: nothing else is there to scan. */
+	return drm_atomic_helper_check_crtc_primary_plane(cs);
 }
 
 static void stel_flipped(struct stel_device *sd)
@@ -1329,8 +1307,13 @@ static void stel_settle(struct stel_device *sd, const struct drm_display_mode *m
 
 	if (!drm_dev_enter(&sd->drm, &idx))
 		return;
-	if (mode)
+	if (mode) {
+		const struct drm_framebuffer *fb = sd->plane.state->fb;
+
 		stel_timing_of(mode, &m);
+		m.fb_offset = stel_fb_vram(fb);
+		m.pitch_bytes = fb->pitches[0];
+	}
 	disable_irq(sd->irq);
 	r = stel_card_settle(sd->card, mode ? &m : NULL);
 	stel_irq(sd->irq, sd);
@@ -1342,8 +1325,6 @@ static void stel_settle(struct stel_device *sd, const struct drm_display_mode *m
 		else
 			drm_err(&sd->drm, "stel: settle off failed: %d\n", r);
 	}
-	if (mode && stel_card_mode(sd->card, &sd->mode))
-		drm_err(&sd->drm, "stel: nothing lit after settle\n");
 	drm_dev_exit(idx);
 }
 
@@ -1502,7 +1483,6 @@ static int stel_connector_get_modes(struct drm_connector *connector)
 {
 	struct stel_device *sd = to_sd(connector->dev);
 	const struct drm_edid *edid = NULL;
-	struct drm_display_mode *d;
 	int count, n;
 	u8 *buf;
 
@@ -1516,15 +1496,7 @@ static int stel_connector_get_modes(struct drm_connector *connector)
 	drm_edid_connector_update(connector, edid);
 	count = drm_edid_connector_add_modes(connector);
 	drm_edid_free(edid);
-
-	d = drm_mode_create(connector->dev);
-	if (!d)
-		return count;
-	stel_fill_mode(&sd->mode, d);
-	if (count)
-		d->type &= ~DRM_MODE_TYPE_PREFERRED;
-	drm_mode_probed_add(connector, d);
-	return count + 1;
+	return count;
 }
 
 static enum drm_mode_status stel_connector_mode_valid(struct drm_connector *connector,
@@ -1573,115 +1545,16 @@ static const struct drm_connector_funcs stel_connector_funcs = {
 	.atomic_destroy_state = drm_atomic_helper_connector_destroy_state,
 };
 
-static struct drm_framebuffer *stel_firmware_fb(struct stel_device *sd)
-{
-	const struct stel_mode *m = &sd->mode;
-	u64 bytes = (u64)m->pitch_bytes * m->height;
-	u32 first = m->fb_offset / stel_block_bytes;
-	u32 count = DIV_ROUND_UP(m->fb_offset + bytes, stel_block_bytes) - first;
-	struct drm_mode_fb_cmd2 cmd = {
-		.width = m->width,
-		.height = m->height,
-		.pixel_format = m->fourcc,
-		.flags = DRM_MODE_FB_MODIFIERS,
-		.pitches = {m->pitch_bytes},
-		.offsets = {m->fb_offset - (u64)first * stel_block_bytes},
-		.modifier = {DRM_FORMAT_MOD_LINEAR},
-	};
-	static const struct drm_framebuffer_funcs funcs = {
-		.destroy = drm_gem_fb_destroy,
-		.create_handle = drm_gem_fb_create_handle,
-	};
-	struct drm_framebuffer *fb;
-	struct stel_bo *bo;
-	u32 i;
-	int r;
-
-	bo = stel_bo_new(sd, STEL_BO_VRAM, count, (size_t)count * stel_block_bytes);
-	if (!bo)
-		return ERR_PTR(-ENOMEM);
-	bo->vram.borrowed = true;
-	bo->vram.gen = stel_card_gen(sd->card);
-	for (i = 0; i < count; i++)
-		bo->vram.blocks[i] = first + i;
-	fb = kzalloc(sizeof(*fb), GFP_KERNEL);
-	if (!fb) {
-		drm_gem_object_put(&bo->base);
-		return ERR_PTR(-ENOMEM);
-	}
-	fb->obj[0] = &bo->base;
-	drm_helper_mode_fill_fb_struct(&sd->drm, fb, drm_format_info(m->fourcc), &cmd);
-	r = drm_framebuffer_init(&sd->drm, fb, &funcs);
-	if (r) {
-		drm_gem_object_put(&bo->base);
-		kfree(fb);
-		return ERR_PTR(r);
-	}
-	return fb;
-}
-
-static int stel_adopt(struct stel_device *sd)
+/* Turn the pipe off, leaving no client's framebuffer on it. */
+static int stel_darken(struct stel_device *sd)
 {
 	struct drm_device *dev = &sd->drm;
 	struct drm_modeset_acquire_ctx ctx;
-	struct drm_atomic_commit *state;
-	struct drm_crtc_state *cs;
-	struct drm_plane_state *ps;
-	struct drm_plane_state *cur;
-	struct drm_connector_state *ns;
-	struct drm_display_mode mode = {};
-	struct drm_framebuffer *fb;
 	int r;
 
-	fb = stel_firmware_fb(sd);
-	if (IS_ERR(fb))
-		return PTR_ERR(fb);
-	stel_fill_mode(&sd->mode, &mode);
-	state = drm_atomic_commit_alloc(dev);
-	if (!state) {
-		drm_framebuffer_put(fb);
-		return -ENOMEM;
-	}
 	DRM_MODESET_LOCK_ALL_BEGIN(dev, ctx, 0, r);
-	/* A retry after a deadlock backoff starts from no stale states. */
-	drm_atomic_commit_clear(state);
-	state->acquire_ctx = &ctx;
-	cs = drm_atomic_get_crtc_state(state, &sd->crtc);
-	ps = drm_atomic_get_plane_state(state, &sd->plane);
-	cur = drm_atomic_get_plane_state(state, &sd->cursor);
-	ns = drm_atomic_get_connector_state(state, &sd->connector);
-	if (IS_ERR(cs) || IS_ERR(ps) || IS_ERR(cur) || IS_ERR(ns)) {
-		r = -EINVAL;
-		goto out;
-	}
-	r = drm_atomic_set_mode_for_crtc(cs, &mode);
-	if (r)
-		goto out;
-	cs->active = true;
-	/*
-	 * A reset leaves the pipe dark and its blanks off without the atomic
-	 * state knowing, so adopting always modesets.
-	 */
-	cs->mode_changed = true;
-	r = drm_atomic_set_crtc_for_plane(ps, &sd->crtc);
-	if (r)
-		goto out;
-	drm_atomic_set_fb_for_plane(ps, fb);
-	ps->crtc_w = mode.hdisplay;
-	ps->crtc_h = mode.vdisplay;
-	ps->src_w = ps->fb->width << 16;
-	ps->src_h = ps->fb->height << 16;
-	r = drm_atomic_set_crtc_for_plane(cur, NULL);
-	if (r)
-		goto out;
-	drm_atomic_set_fb_for_plane(cur, NULL);
-	r = drm_atomic_set_crtc_for_connector(ns, &sd->crtc);
-	if (!r)
-		r = drm_atomic_commit(state);
-out:
+	r = drm_atomic_helper_disable_all(dev, &ctx);
 	DRM_MODESET_LOCK_ALL_END(dev, ctx, r);
-	drm_atomic_commit_put(state);
-	drm_framebuffer_put(fb);
 	return r;
 }
 
@@ -1699,14 +1572,13 @@ static int stel_kms_init(struct stel_device *sd)
 	 * The largest framebuffer also bounds the modes a connector lists, so
 	 * it reaches the mode's size.
 	 */
-	dev->mode_config.max_width = max(sd->mode.width, sd->mode.hdisplay);
-	dev->mode_config.max_height = max(sd->mode.height, sd->mode.vdisplay);
+	dev->mode_config.max_width = stel_max_side;
+	dev->mode_config.max_height = stel_max_side;
 	dev->mode_config.cursor_width = stel_cursor_side;
 	dev->mode_config.cursor_height = stel_cursor_side;
 	dev->mode_config.preferred_depth = 24;
 
-	sd->format = sd->mode.fourcc;
-	r = drm_universal_plane_init(dev, &sd->plane, 1, &stel_plane_funcs, &sd->format, 1,
+	r = drm_universal_plane_init(dev, &sd->plane, 1, &stel_plane_funcs, &stel_format, 1,
 				     stel_modifiers, DRM_PLANE_TYPE_PRIMARY, NULL);
 	if (r)
 		return r;
@@ -1750,13 +1622,13 @@ static int stel_kms_init(struct stel_device *sd)
 		return r;
 	WRITE_ONCE(sd->scans, true);
 	drm_mode_config_reset(dev);
-	return stel_adopt(sd);
+	return 0;
 }
 
 /*
- * When the last file closes, the pipe shows the firmware's surface again, as
- * fbdev restores its console: a client that closed its framebuffers and left
- * one on the pipe would otherwise hold it, and its blocks, until unload.
+ * When the last file closes, the pipe goes dark: a client that closed its
+ * framebuffers and left one on the pipe would otherwise hold it, and its
+ * blocks, until unload.
  */
 /* drm exports these to its clients, and declares them only in its own headers. */
 bool drm_master_internal_acquire(struct drm_device *dev);
@@ -1768,7 +1640,7 @@ static int stel_client_restore(struct drm_client_dev *client, bool force)
 
 	if (!drm_master_internal_acquire(client->dev))
 		return -EBUSY;
-	r = stel_adopt(to_sd(client->dev));
+	r = stel_darken(to_sd(client->dev));
 	drm_master_internal_release(client->dev);
 	return r;
 }
@@ -1865,10 +1737,8 @@ static void stel_reset_work_fn(struct work_struct *work)
 	 * may be waiting on, and no blank is counted after the last the card
 	 * can still tell of.
 	 */
-	if (sd->lit) {
-		stel_flipped(sd);
-		drm_crtc_vblank_off(&sd->crtc);
-	}
+	stel_flipped(sd);
+	drm_crtc_vblank_off(&sd->crtc);
 	/* No cpu may reach the card's memory as it shuts down, nor fresh blocks after. */
 	unmap_mapping_range(sd->drm.anon_inode->i_mapping, 0, 0, 1);
 
@@ -2007,28 +1877,21 @@ static int stel_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	stel_irq(sd->irq, sd);
 	enable_irq(sd->irq);
 
-	sd->lit = stel_card_mode(sd->card, &sd->mode) == 0;
-	if (sd->lit) {
-		r = stel_kms_init(sd);
-		if (r)
-			goto err_irq;
-	} else {
-		sd->drm.driver_features &= ~(DRIVER_MODESET | DRIVER_ATOMIC);
-	}
+	r = stel_kms_init(sd);
+	if (r)
+		goto err_irq;
 	drm_debugfs_add_file(&sd->drm, "stel_state", stel_debugfs_state, NULL);
 	drm_debugfs_add_file(&sd->drm, "stel_last_end", stel_debugfs_last_end, NULL);
 	r = drm_dev_register(&sd->drm, 0);
 	if (r)
 		goto err_irq;
-	if (sd->lit) {
-		r = drm_client_init(&sd->drm, &sd->client, "stel", &stel_client_funcs);
-		if (r) {
-			drm_dev_unregister(&sd->drm);
-			goto err_irq;
-		}
-		drm_client_register(&sd->client);
+	r = drm_client_init(&sd->drm, &sd->client, "stel", &stel_client_funcs);
+	if (r) {
+		drm_dev_unregister(&sd->drm);
+		goto err_irq;
 	}
-	drm_info(&sd->drm, "stel: card up%s\n", sd->lit ? ", pipe adopted" : "");
+	drm_client_register(&sd->client);
+	drm_info(&sd->drm, "stel: card up\n");
 	return 0;
 
 err_irq:
@@ -2055,8 +1918,7 @@ static void stel_remove(struct pci_dev *pdev)
 	cancel_work_sync(&sd->plug_work);
 	cancel_work_sync(&sd->pulse_work);
 	cancel_delayed_work_sync(&sd->watch_work);
-	if (sd->lit)
-		drm_atomic_helper_shutdown(&sd->drm);
+	drm_atomic_helper_shutdown(&sd->drm);
 	pci_free_irq_vectors(pdev);
 	if (stel_card_shut_down(sd->card))
 		stel_retire_drain(sd, U64_MAX);

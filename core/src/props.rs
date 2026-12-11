@@ -190,6 +190,14 @@ impl Surface {
     }
 }
 
+/// Where a host's surface lies for a pipe to scan, at a timing's active
+/// size: its first row's place in vram and how far apart its rows lie.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Scanout {
+    pub vram_offset: u64,
+    pub pitch_bytes: u32,
+}
+
 /// One axis of a timing, in pixels across or lines down: a period of
 /// `total`, of which `active` show, then the front porch, then the sync
 /// pulse; the rest is the back porch.
