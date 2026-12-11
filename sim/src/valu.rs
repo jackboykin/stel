@@ -16,13 +16,16 @@ const QUIET: u32 = 0x0040_0000;
 /// The NaN a float op makes from non-NaN inputs (§13.3, and every
 /// transcendental example that yields NaN).
 const DEFAULT_NAN: u32 = 0xffc0_0000;
+const SIGN64: u64 = 1 << 63;
+const QUIET64: u64 = 1 << 51;
+const DEFAULT_NAN64: u64 = 0xfff8_0000_0000_0000;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Fp {
     keep_in: bool,
     keep_out: bool,
-    keep_in16: bool,
-    keep_out16: bool,
+    keep_in_dp: bool,
+    keep_out_dp: bool,
 }
 
 impl Fp {
@@ -40,8 +43,8 @@ impl Fp {
         Ok(Fp {
             keep_in: mode & 0x10 != 0,
             keep_out: mode & 0x20 != 0,
-            keep_in16: mode & 0x40 != 0,
-            keep_out16: mode & 0x80 != 0,
+            keep_in_dp: mode & 0x40 != 0,
+            keep_out_dp: mode & 0x80 != 0,
         })
     }
 
@@ -54,11 +57,19 @@ impl Fp {
     }
 
     fn input16(self, h: u16) -> u16 {
-        if self.keep_in16 { h } else { flush16(h) }
+        if self.keep_in_dp { h } else { flush16(h) }
     }
 
     fn output16(self, h: u16) -> u16 {
-        if self.keep_out16 { h } else { flush16(h) }
+        if self.keep_out_dp { h } else { flush16(h) }
+    }
+
+    fn input64(self, x: u64) -> u64 {
+        if self.keep_in_dp { x } else { flush64(x) }
+    }
+
+    fn output64(self, x: u64) -> u64 {
+        if self.keep_out_dp { x } else { flush64(x) }
     }
 }
 
@@ -74,8 +85,20 @@ fn flush16(h: u16) -> u16 {
     if h & 0x7c00 == 0 { h & 0x8000 } else { h }
 }
 
+fn flush64(x: u64) -> u64 {
+    if x & 0x7ff0_0000_0000_0000 == 0 {
+        x & SIGN64
+    } else {
+        x
+    }
+}
+
 fn f(x: u32) -> f32 {
     f32::from_bits(x)
+}
+
+fn d(x: u64) -> f64 {
+    f64::from_bits(x)
 }
 
 /// An IEEE operation under §13.3: the first NaN source comes back quieted
@@ -165,9 +188,8 @@ fn turns(fp: Fp, a: u32, cos: bool) -> u32 {
     fp.output((v as f32).to_bits())
 }
 
-fn fcmp(fp: Fp, op: Op, a: u32, b: u32) -> bool {
+fn holds(op: Op, o: Option<core::cmp::Ordering>) -> bool {
     use core::cmp::Ordering::{Equal, Greater, Less};
-    let o = f(fp.input(a)).partial_cmp(&f(fp.input(b)));
     match op {
         Op::VCmpEqF32 => o == Some(Equal),
         Op::VCmpLgF32 => matches!(o, Some(Less | Greater)),
@@ -184,6 +206,19 @@ fn fcmp(fp: Fp, op: Op, a: u32, b: u32) -> bool {
         Op::VCmpNeqF32 => o != Some(Equal),
         _ => o != Some(Less),
     }
+}
+
+fn single_compare(op: Op) -> Option<Op> {
+    Some(match op {
+        Op::VCmpEqF64 => Op::VCmpEqF32,
+        Op::VCmpLgF64 => Op::VCmpLgF32,
+        Op::VCmpLtF64 => Op::VCmpLtF32,
+        Op::VCmpLeF64 => Op::VCmpLeF32,
+        Op::VCmpGtF64 => Op::VCmpGtF32,
+        Op::VCmpGeF64 => Op::VCmpGeF32,
+        Op::VCmpNeqF64 => Op::VCmpNeqF32,
+        _ => return None,
+    })
 }
 
 fn icmp(op: Op, a: u32, b: u32) -> bool {
@@ -246,6 +281,8 @@ pub(crate) fn float_sources(op: Op) -> bool {
     is_fcmp(op)
         || float_result(op)
         || matches!(op, Op::VCvtU32F32 | Op::VCvtI32F32 | Op::VCndmaskB32)
+        || op.valu_dwords().1 == 2
+        || op == Op::VCvtF64F32
 }
 
 /// The result is a half, written to the low half of the destination,
@@ -399,10 +436,92 @@ fn int_op(op: Op, s: [u32; 3], lane: u32) -> Option<u32> {
     })
 }
 
-pub(crate) fn eval(op: Op, s: [u32; 3], lane: u32, fp: Fp) -> Result<(u32, bool), SimError> {
+fn arith64<const N: usize>(fp: Fp, s: [u64; N], op: impl Fn([f64; N]) -> f64) -> u64 {
+    let s = s.map(|x| fp.input64(x));
+    if let Some(n) = s.iter().find(|x| d(**x).is_nan()) {
+        return n | QUIET64;
+    }
+    let r = op(s.map(d));
+    if r.is_nan() {
+        DEFAULT_NAN64
+    } else {
+        fp.output64(r.to_bits())
+    }
+}
+
+fn min_max64(fp: Fp, a: u64, b: u64, max: bool) -> u64 {
+    let (a, b) = (fp.input64(a), fp.input64(b));
+    let r = match (d(a).is_nan(), d(b).is_nan()) {
+        (true, true) => a | QUIET64,
+        (true, false) => b,
+        (false, true) => a,
+        (false, false) => {
+            let zeros = d(a) == 0.0 && d(b) == 0.0;
+            let first = if max {
+                d(a) > d(b) || (zeros && a & SIGN64 == 0 && b & SIGN64 != 0)
+            } else {
+                d(a) < d(b) || (zeros && a & SIGN64 != 0 && b & SIGN64 == 0)
+            };
+            if first { a } else { b }
+        }
+    };
+    fp.output64(r)
+}
+
+fn nan64_of(x: u32) -> u64 {
+    u64::from(x & SIGN) << 32 | DEFAULT_NAN64 & !SIGN64 | u64::from(x & 0x007f_ffff) << 29
+}
+
+fn nan32_of(x: u64) -> u32 {
+    (x >> 32) as u32 & SIGN | DEFAULT_NAN & !SIGN | (x >> 29) as u32 & 0x007f_ffff
+}
+
+fn double_op(op: Op, s: [u64; 3], fp: Fp) -> Option<(u64, bool)> {
+    let [a, b, c] = s;
+    if let Some(single) = single_compare(op) {
+        let o = d(fp.input64(a)).partial_cmp(&d(fp.input64(b)));
+        return Some((0, holds(single, o)));
+    }
+    let r = match op {
+        Op::VAddF64 => arith64(fp, [a, b], |[x, y]| x + y),
+        Op::VMulF64 => arith64(fp, [a, b], |[x, y]| x * y),
+        Op::VFmaF64 => arith64(fp, [a, b, c], |[x, y, z]| math::fma_f64(x, y, z)),
+        Op::VMinNumF64 => min_max64(fp, a, b, false),
+        Op::VMaxNumF64 => min_max64(fp, a, b, true),
+        Op::VTruncF64 => arith64(fp, [a], |[x]| math::trunc_f64(x)),
+        Op::VCeilF64 => arith64(fp, [a], |[x]| math::ceil_f64(x)),
+        Op::VRndneF64 => arith64(fp, [a], |[x]| math::round_ties_even_f64(x)),
+        Op::VFloorF64 => arith64(fp, [a], |[x]| math::floor_f64(x)),
+        Op::VCvtF64I32 => f64::from(a as i32).to_bits(),
+        Op::VCvtF64U32 => f64::from(a as u32).to_bits(),
+        Op::VCvtF64F32 => match fp.input(a as u32) {
+            x if is_nan(x) => nan64_of(x),
+            x => f64::from(f(x)).to_bits(),
+        },
+        Op::VCvtF32F64 => u64::from(match fp.input64(a) {
+            x if d(x).is_nan() => nan32_of(x),
+            x => fp.output((d(x) as f32).to_bits()),
+        }),
+        Op::VCvtU32F64 => u64::from(d(fp.input64(a)) as u32),
+        Op::VCvtI32F64 => u64::from(d(fp.input64(a)) as i32 as u32),
+        _ => return None,
+    };
+    Some((r, false))
+}
+
+pub(crate) fn eval(op: Op, s: [u64; 3], lane: u32, fp: Fp) -> Result<(u64, bool), SimError> {
+    if let Some(out) = double_op(op, s, fp) {
+        return Ok(out);
+    }
+    let (r, bit) = eval_single(op, s.map(|x| x as u32), lane, fp)?;
+    Ok((u64::from(r), bit))
+}
+
+fn eval_single(op: Op, s: [u32; 3], lane: u32, fp: Fp) -> Result<(u32, bool), SimError> {
     let [a, b, _] = s;
     if is_fcmp(op) {
-        return Ok((0, fcmp(fp, op, a, b)));
+        let o = f(fp.input(a)).partial_cmp(&f(fp.input(b)));
+        return Ok((0, holds(op, o)));
     }
     if is_icmp(op) {
         return Ok((0, icmp(op, a, b)));

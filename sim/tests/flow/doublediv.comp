@@ -1,0 +1,30 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) readonly buffer IA { uint ia[]; };
+layout(set = 0, binding = 1) buffer OU { uint ou[]; };
+layout(push_constant) uniform P { uint pu0; uint pu1; } p;
+double made(uint low, uint x, uint base) {
+  uint e = (base + ((x >> 20) & ((1u << (p.pu1 >> 22)) - 1u))) & 0x7ffu;
+  bool whole = (x & 0x3000u) == 0u;
+  return packDouble2x32(uvec2(whole ? 0u : low, (x & (whole ? 0x80000000u : 0x800fffffu)) | (e << 20)));
+}
+void main() {
+  uint i = gl_GlobalInvocationID.x; uint x = ia[i] ^ (p.pu0 * 0x9e3779b9u);
+  double a = made(x * 0x9e3779b9u, x, p.pu1 & 0x7ffu);
+  double b = made(~x * 0x85ebca6bu, (x * 0xc2b2ae35u) ^ (x >> 7), (p.pu1 >> 11) & 0x7ffu);
+  double v;
+  switch ((i + p.pu0) % 10u) {
+    case 0u: v = a / b; break;
+    case 1u: v = sqrt(a); break;
+    case 2u: v = inversesqrt(abs(a)); break;
+    case 3u: v = mod(a, b); break;
+    case 4u: v = length(dvec2(a, b)); break;
+    case 5u: v = normalize(dvec2(a, b)).y; break;
+    case 6u: v = smoothstep(a, b, a + (b - a) * 0.3lf); break;
+    case 7u: v = inverse(dmat2(a, b, 1.0lf, 3.0lf))[0][1]; break;
+    case 8u: v = 1.0lf / a; break;
+    default: v = sqrt(abs(a)) / b; break;
+  }
+  uvec2 w = unpackDouble2x32(v);
+  ou[i] = w.x; ou[64u + i] = w.y;
+}

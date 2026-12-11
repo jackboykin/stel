@@ -627,17 +627,25 @@ impl Wave {
         Ok(())
     }
 
-    /// The source values one lane reads, with VOP3 abs then neg applied.
-    fn lane_sources(&self, i: &Inst, lane: usize) -> Result<[u32; 3], SimError> {
-        let mut s = [0u32; 3];
+    fn lane_sources(&self, i: &Inst, lane: usize) -> Result<[u64; 3], SimError> {
+        let double = i.op.valu_dwords().1 == 2;
+        let sign = if double { 1 << 63 } else { u64::from(SIGN) };
+        let mut s = [0u64; 3];
         for (k, v) in s.iter_mut().enumerate() {
-            *v = self.read(i.src[k], lane)?;
+            *v = match i.src[k] {
+                Src::Vgpr(r) if double => {
+                    let [low, high] = [0, 1].map(|n| self.v(usize::from(r) + n, lane));
+                    u64::from(low?) | u64::from(high?) << 32
+                }
+                src if double => self.read64(src)?,
+                src => u64::from(self.read(src, lane)?),
+            };
             let data = i.op != Op::VCndmaskB32 || k < 2;
             if data && i.abs >> k & 1 != 0 {
-                *v &= !SIGN;
+                *v &= !sign;
             }
             if data && i.neg >> k & 1 != 0 {
-                *v ^= SIGN;
+                *v ^= sign;
             }
         }
         Ok(s)
@@ -684,7 +692,8 @@ impl Wave {
         let mut mask = 0u32;
         for lane in (0..LANES).filter(|l| exec >> l & 1 != 0) {
             let s = self.lane_sources(i, lane)?;
-            let (mut r, bit) = valu::eval(i.op, s, lane as u32, fp)?;
+            let (wide, bit) = valu::eval(i.op, s, lane as u32, fp)?;
+            let mut r = wide as u32;
             if valu::float_result(i.op) {
                 r = valu::out_mods(r, i.omod, i.clamp);
             }
@@ -696,6 +705,9 @@ impl Wave {
                     r = kept & 0xffff_0000 | r & 0xffff;
                 }
                 self.put_v(d, lane, r)?;
+                if i.op.valu_dwords().0 == 2 {
+                    self.put_v(d + 1, lane, (wide >> 32) as u32)?;
+                }
             }
         }
         // Inactive lanes write 0 into a compare or carry mask (§7.2.3).

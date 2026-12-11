@@ -1,0 +1,63 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) readonly buffer IA { uint ia[]; };
+layout(set = 0, binding = 1) buffer OU { uint ou[]; };
+layout(push_constant) uniform P { uint pu0; uint pu1; } p;
+uint bits(double v) { uvec2 w = unpackDouble2x32(isnan(v) ? 7.0lf : v); return w.x + w.y * 0x9e3779b9u; }
+uint bits(float v) { return floatBitsToUint(isnan(v) ? 7.0 : v); }
+double made(uint low, uint x) {
+  uint e = (p.pu0 + ((x >> 20) & p.pu1)) & 0x7ffu;
+  bool whole = (x & 0x3000u) == 0u;
+  return packDouble2x32(uvec2(whole ? 0u : low, (x & (whole ? 0x80000000u : 0x800fffffu)) | (e << 20)));
+}
+void main() {
+  uint i = gl_GlobalInvocationID.x; uint x = ia[i];
+  double a = made(x * 0x9e3779b9u, x), b = made(~x * 0x85ebca6bu, (x * 0xc2b2ae35u) ^ (x >> 7));
+  double k = double(p.pu1) - 3.5lf;
+  uint h = bits(a + b);
+  h = h * 31u + bits(a - b * k);
+  h = h * 31u + bits(a * b);
+  h = h * 31u + bits(fma(a, b, k));
+  h = h * 31u + bits(-a) + bits(abs(b)) * 3u + bits(sign(a)) * 5u + bits(sign(k)) * 7u;
+  h = h * 31u + bits(min(a, b)) + bits(max(a, k)) * 3u + bits(clamp(a, -abs(k), abs(k))) * 5u;
+  h = h * 31u + bits(floor(a)) + bits(ceil(b)) * 3u + bits(trunc(a * 0.375lf)) * 5u + bits(fract(b)) * 7u;
+  h = h * 31u + bits(roundEven(a)) + bits(mix(a, b, 0.3lf)) * 3u + bits(step(a, b)) * 5u + bits(round(b * 0.5lf)) * 7u;
+  h = h * 31u + (uint(a < b) | uint(a >= k) << 1 | uint(isinf(a * b)) << 2 | uint(a == -b) << 3
+    | uint(a != b) << 4 | uint(a <= b) << 5 | uint(a > k) << 6 | uint(isnan(a)) << 7
+    | uint(isnan(a - a)) << 8 | uint(b == b) << 9 | uint(isinf(b)) << 10);
+  dvec3 v = dvec3(a, b, k) * 0.5lf + dvec3(3.25lf, -1.5lf, a);
+  dvec3 c = cross(v, dvec3(k, a, b));
+  h = h * 31u + bits(dot(v, dvec3(b, a, k))) + bits(v.z) * 3u + bits(c.y) * 5u + bits(dot(v.zx, c.xz)) * 7u;
+  dmat2 m = dmat2(a, b, k, 1.5lf);
+  dvec2 mv = m * v.yz, vm = v.xy * m;
+  dmat2 mm = m * transpose(m) * 0.25lf;
+  h = h * 31u + bits(mv.x) + bits(mv.y) * 3u + bits(mm[1][0]) * 5u + bits(determinant(m)) * 7u + bits(vm.y) * 11u;
+  dvec2 whole; dvec2 part = modf(v.xy, whole);
+  bvec2 under = lessThan(v.xy, v.yz);
+  dvec2 chosen = mix(v.zx, whole, under);
+  h = h * 31u + bits(part.x) + bits(whole.y) * 3u + bits(chosen.x) * 5u + bits(chosen.y) * 7u;
+  h = h * 31u + uint(int(a)) + uint(b) * 3u + uint(int(k)) * 5u + uint(a * 1e-3lf) * 7u;
+  double near = clamp(a, -9.0e18lf, 9.0e18lf);
+  int64_t s = int64_t(near); uint64_t u = uint64_t(abs(b) * 1.0e-290lf + abs(near) * 2.0lf);
+  h = h * 31u + uint(s) + uint(s >> 32) * 3u + uint(u) * 5u + uint(u >> 32) * 7u;
+  int64_t t = int64_t(x) * 0x9e3779b97f4a7c15l; uint64_t w = (uint64_t(p.pu0) << 44) | (uint64_t(x) << 11) | 0x401ul;
+  h = h * 31u + bits(double(t)) + bits(double(uint64_t(t))) * 3u + bits(double(int(x))) * 5u + bits(double(x)) * 7u;
+  h = h * 31u + bits(float(t)) + bits(float(uint64_t(t))) * 3u + bits(float(w)) * 5u + bits(float(int64_t(w))) * 7u
+    + bits(float(-int64_t(w >> 1))) * 11u;
+  uint64_t tie = (uint64_t((x & 0xffffff00u) | 0x80000080u) << 32) | 1ul;
+  int64_t stie = int64_t((uint64_t((x & 0x7fffff80u) | 0x40000040u) << 32) | 1ul);
+  double htie = packDouble2x32(uvec2(1u, (x & 0x800ffc00u) | 0x3ff00200u));
+  h = h * 31u + bits(float(tie)) + bits(float(-stie)) * 3u + bits(float(stie)) * 5u
+    + uint(float16BitsToUint16(float16_t(htie))) * 7u;
+  uint64_t held = (uint64_t(p.pu0) << 32) | p.pu1;
+  h = h * 31u + bits(double(held)) + bits(float(held)) * 3u + bits(double(int64_t(held))) * 5u;
+  float f = uintBitsToFloat(x); float16_t hf = float16_t(a * 1e-3lf);
+  h = h * 31u + bits(double(f)) + bits(float(a)) * 3u + bits(float(b * 1.0e30lf)) * 5u
+    + uint(float16BitsToUint16(isnan(hf) ? float16_t(7) : hf)) * 7u + bits(double(float16_t(f))) * 11u;
+  int64_t fs = int64_t(clamp(f, -9.0e18, 9.0e18)); uint64_t fu = uint64_t(abs(clamp(f, -1.8e19, 1.8e19)));
+  h = h * 31u + uint(fs) + uint(fs >> 32) * 3u + uint(fu) * 5u + uint(fu >> 32) * 7u;
+  ou[i] = h;
+}

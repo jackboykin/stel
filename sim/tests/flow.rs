@@ -7,7 +7,13 @@
 //! Rebuild them with `glslangValidator -V --target-env vulkan1.0 [-Os]`.
 //! A `.spv` beside a `.spvasm` is assembled from it by `spirv-as`.
 
-use stel_compiler::{BindingDesc, BindingKind, PipelineLayoutDesc, SetLayoutDesc, compile_compute};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use stel_compiler::{
+    BindingDesc, BindingKind, ComputeShader, PipelineLayoutDesc, SetLayoutDesc, compile_compute,
+};
 use stel_sim::{Buffer, Dispatch, run_compute};
 
 const LANES: usize = 64;
@@ -48,49 +54,57 @@ fn check(name: &str, push: [u32; 2], want: impl Fn(u32) -> u32) {
 }
 
 fn run(builds: &[String], push: [u32; 2], want: impl Fn(u32) -> u32) {
-    let ia = inputs();
     for spv in builds {
+        for (i, (x, got)) in inputs().into_iter().zip(outputs(spv, push)).enumerate() {
+            assert_eq!(got, want(x), "{spv} push {push:?} lane {i} input {x:#x}");
+        }
+    }
+}
+
+fn compiled(spv: &str) -> Rc<ComputeShader> {
+    thread_local!(static MADE: RefCell<HashMap<String, Rc<ComputeShader>>> = RefCell::default());
+    let compile = || {
         let path = format!("{}/tests/flow/{spv}", env!("CARGO_MANIFEST_DIR"));
         let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
-        let words: Vec<u32> = bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
+        let words: Vec<u32> = (bytes.as_chunks::<4>().0.iter())
             .map(|c| u32::from_le_bytes(*c))
             .collect();
         let sh = compile_compute(&words, "main", &Default::default(), &layout())
             .unwrap_or_else(|e| panic!("{spv}: {e}"));
-        let d = Dispatch {
-            groups: [1, 1, 1],
-            buffers: vec![
-                Buffer {
-                    set: 0,
-                    binding: 0,
-                    element: 0,
-                    data: ia.iter().flat_map(|v| v.to_le_bytes()).collect(),
-                },
-                Buffer {
-                    set: 0,
-                    binding: 1,
-                    element: 0,
-                    data: vec![0xee; 2 * LANES * 4],
-                },
-            ],
-            images: vec![],
-            push: push.to_vec(),
-            max_steps: 1 << 20,
-        };
-        let out = run_compute(&sh, &d).unwrap_or_else(|e| panic!("{spv}: {e:?}"));
-        let ou = out.buffers[1].as_chunks::<4>().0;
-        assert!(
-            ou.len() >= ia.len(),
-            "{spv}: output holds fewer lanes than went in"
-        );
-        for (i, (&x, o)) in ia.iter().zip(ou).enumerate() {
-            let got = u32::from_le_bytes(*o);
-            assert_eq!(got, want(x), "{spv} push {push:?} lane {i} input {x:#x}");
-        }
-    }
+        Rc::new(sh)
+    };
+    MADE.with_borrow_mut(|made| made.entry(spv.into()).or_insert_with(compile).clone())
+}
+
+fn outputs(spv: &str, push: [u32; 2]) -> Vec<u32> {
+    let ia = inputs();
+    let d = Dispatch {
+        groups: [1, 1, 1],
+        buffers: vec![
+            Buffer {
+                set: 0,
+                binding: 0,
+                element: 0,
+                data: ia.iter().flat_map(|v| v.to_le_bytes()).collect(),
+            },
+            Buffer {
+                set: 0,
+                binding: 1,
+                element: 0,
+                data: vec![0xee; 2 * LANES * 4],
+            },
+        ],
+        images: vec![],
+        push: push.to_vec(),
+        max_steps: 1 << 20,
+    };
+    let out = run_compute(&compiled(spv), &d).unwrap_or_else(|e| panic!("{spv}: {e:?}"));
+    let ou = out.buffers[1].as_chunks::<4>().0;
+    assert!(
+        ou.len() >= ia.len(),
+        "{spv}: output holds fewer lanes than went in"
+    );
+    ou.iter().map(|o| u32::from_le_bytes(*o)).collect()
 }
 
 #[test]
@@ -902,4 +916,291 @@ fn operations_built_of_others() {
         };
         (dot as u32 | flags) ^ ((s / d) as u32).wrapping_mul(0x9e37_79b9) ^ ((modulo as u32) << 12)
     });
+}
+
+fn min_num(a: f64, b: f64) -> f64 {
+    match (a.is_nan(), b.is_nan()) {
+        (true, _) => b,
+        (_, true) => a,
+        _ if a == b && a.is_sign_negative() => a,
+        _ if a < b => a,
+        _ => b,
+    }
+}
+
+fn max_num(a: f64, b: f64) -> f64 {
+    -min_num(-a, -b)
+}
+
+fn single(v: f32) -> f32 {
+    if v.is_subnormal() {
+        0f32.copysign(v)
+    } else {
+        v
+    }
+}
+
+fn power_or(low: u32, x: u32, e: u32) -> f64 {
+    let (low, fraction) = if x & 0x3000 == 0 {
+        (0, 0)
+    } else {
+        (low, x & 0xf_ffff)
+    };
+    let high = x & 0x8000_0000 | (e & 0x7ff) << 20 | fraction;
+    f64::from_bits(u64::from(high) << 32 | u64::from(low))
+}
+
+#[test]
+fn doubles_computed_with() {
+    for [pu0, pu1] in [
+        [1023, 0],
+        [1017, 15],
+        [0, 0x7ff],
+        [0, 1],
+        [2045, 3],
+        [1040, 63],
+        [990, 127],
+        [883, 15],
+    ] {
+        check("double", [pu0, pu1], |x| {
+            let made = |low: u32, x: u32| power_or(low, x, pu0.wrapping_add(x >> 20 & pu1));
+            let words = |v: f64| {
+                let (low, high) = (v.to_bits() as u32, (v.to_bits() >> 32) as u32);
+                low.wrapping_add(high.wrapping_mul(0x9e37_79b9))
+            };
+            let bits = |v: f64| words(if v.is_nan() { 7.0 } else { v });
+            let bits32 = |v: f32| if v.is_nan() { 7f32 } else { v }.to_bits();
+            let step = |h: u32, t: u32| h.wrapping_mul(31).wrapping_add(t);
+            let sum = |ts: &[u32]| {
+                let weighed = ts
+                    .iter()
+                    .zip([1, 3, 5, 7, 11])
+                    .map(|(&t, w)| t.wrapping_mul(w));
+                weighed.fold(0u32, u32::wrapping_add)
+            };
+            let sign = |v: f64| {
+                if v > 0.0 {
+                    1.0
+                } else if v < 0.0 {
+                    -1.0
+                } else {
+                    v
+                }
+            };
+            let said = |ts: &[bool]| (0..).zip(ts).map(|(k, &t)| u32::from(t) << k).sum::<u32>();
+
+            let a = made(x.wrapping_mul(0x9e37_79b9), x);
+            let b = made(
+                (!x).wrapping_mul(0x85eb_ca6b),
+                x.wrapping_mul(0xc2b2_ae35) ^ x >> 7,
+            );
+            let k = f64::from(pu1) - 3.5;
+            let mut h = bits(a + b);
+            h = step(h, bits(a - b * k));
+            h = step(h, bits(a * b));
+            h = step(h, bits(a.mul_add(b, k)));
+            h = step(h, sum(&[-a, b.abs(), sign(a), sign(k)].map(bits)));
+            let clamped = min_num(max_num(a, -k.abs()), k.abs());
+            h = step(h, sum(&[min_num(a, b), max_num(a, k), clamped].map(bits)));
+            let parts = [a.floor(), b.ceil(), (a * 0.375).trunc(), b - b.floor()];
+            h = step(h, sum(&parts.map(bits)));
+            let mixed = (b - a).mul_add(0.3, a);
+            let stepped = if b < a { 0.0 } else { 1.0 };
+            let rounded = [
+                a.round_ties_even(),
+                mixed,
+                stepped,
+                (b * 0.5).round_ties_even(),
+            ];
+            h = step(h, sum(&rounded.map(bits)));
+            let compared = [
+                a < b,
+                a >= k,
+                (a * b).is_infinite(),
+                a == -b,
+                a != b,
+                a <= b,
+                a > k,
+                a.is_nan(),
+                (a - a).is_nan(),
+                b == b,
+                b.is_infinite(),
+            ];
+            h = step(h, said(&compared));
+
+            let v = [a * 0.5 + 3.25, b * 0.5 - 1.5, k * 0.5 + a];
+            let w = [k, a, b];
+            let c = [0, 1, 2].map(|n| {
+                let (i, j) = ((n + 1) % 3, (n + 2) % 3);
+                v[i] * w[j] - v[j] * w[i]
+            });
+            let dots = [
+                v[0] * b + v[1] * a + v[2] * k,
+                v[2],
+                c[1],
+                v[2] * c[0] + v[0] * c[2],
+            ];
+            h = step(h, sum(&dots.map(bits)));
+            let m = [[a, b], [k, 1.5]];
+            let mv = [0, 1].map(|r| m[0][r] * v[1] + m[1][r] * v[2]);
+            let vm = v[0] * m[1][0] + v[1] * m[1][1];
+            let mm = (m[0][0] * m[0][1] + m[1][0] * m[1][1]) * 0.25;
+            let det = m[0][0] * m[1][1] - m[0][1] * m[1][0];
+            h = step(h, sum(&[mv[0], mv[1], mm, det, vm].map(bits)));
+            let whole = [v[0].trunc(), v[1].trunc()];
+            let chosen = [
+                if v[0] < v[1] { whole[0] } else { v[2] },
+                if v[1] < v[2] { whole[1] } else { v[0] },
+            ];
+            h = step(
+                h,
+                sum(&[v[0] - whole[0], whole[1], chosen[0], chosen[1]].map(bits)),
+            );
+
+            h = step(
+                h,
+                sum(&[
+                    a as i32 as u32,
+                    b as u32,
+                    k as i32 as u32,
+                    (a * 1e-3) as u32,
+                ]),
+            );
+            let near = min_num(max_num(a, -9.0e18), 9.0e18);
+            let (s, u) = (
+                near as i64 as u64,
+                (b.abs() * 1.0e-290 + near.abs() * 2.0) as u64,
+            );
+            h = step(
+                h,
+                sum(&[s as u32, (s >> 32) as u32, u as u32, (u >> 32) as u32]),
+            );
+            let t = i64::from(x).wrapping_mul(0x9e37_79b9_7f4a_7c15u64 as i64);
+            let w = u64::from(pu0) << 44 | u64::from(x) << 11 | 0x401;
+            let longs = [t as f64, t as u64 as f64, f64::from(x as i32), f64::from(x)];
+            h = step(h, sum(&longs.map(bits)));
+            let singles = [
+                t as f32,
+                t as u64 as f32,
+                w as f32,
+                w as i64 as f32,
+                -((w >> 1) as i64) as f32,
+            ];
+            h = step(h, sum(&singles.map(bits32)));
+            let tie = u64::from(x & 0xffff_ff00 | 0x8000_0080) << 32 | 1;
+            let stie = (u64::from(x & 0x7fff_ff80 | 0x4000_0040) << 32 | 1) as i64;
+            let htie = f64::from_bits(u64::from(x & 0x800f_fc00 | 0x3ff0_0200) << 32 | 1);
+            let ties = [tie as f32, -stie as f32, stie as f32].map(bits32);
+            h = step(h, sum(&ties).wrapping_add(to_half(htie).wrapping_mul(7)));
+            let held = u64::from(pu0) << 32 | u64::from(pu1);
+            h = step(
+                h,
+                sum(&[
+                    bits(held as f64),
+                    bits32(held as f32),
+                    bits(held as i64 as f64),
+                ]),
+            );
+
+            let f = single(f32::from_bits(x));
+            let halved = |v: f64| if v.is_nan() { to_half(7.0) } else { to_half(v) };
+            let narrowed = [
+                bits(f.into()),
+                bits32(single(a as f32)),
+                bits32(single((b * 1.0e30) as f32)),
+                halved(a * 1e-3),
+                bits(half(halved(f.into()))),
+            ];
+            h = step(h, sum(&narrowed));
+            let bound = |f: f32, by: f32| min_num(max_num(f.into(), (-by).into()), by.into());
+            let (fs, fu) = (
+                bound(f, 9.0e18) as i64 as u64,
+                bound(f, 1.8e19).abs() as u64,
+            );
+            step(
+                h,
+                sum(&[fs as u32, (fs >> 32) as u32, fu as u32, (fu >> 32) as u32]),
+            )
+        });
+    }
+}
+
+fn ulps(got: f64, want: f64) -> u64 {
+    let same = got.is_nan() && want.is_nan();
+    let exact = want.is_nan() || want.is_infinite() || want == 0.0;
+    match exact || got.is_sign_negative() != want.is_sign_negative() {
+        true if same || got.to_bits() == want.to_bits() => 0,
+        true => u64::MAX,
+        false => got.to_bits().abs_diff(want.to_bits()),
+    }
+}
+
+/// A quotient or a root is the nearest double, but for a denormal
+/// quotient, which is rounded twice and may be one off.
+#[test]
+fn doubles_divided_and_rooted() {
+    let ranges = [
+        (1023, 1023, 0),
+        (1000, 1040, 6),
+        (0, 0, 11),
+        (0, 1023, 1),
+        (1023, 0, 1),
+        (2040, 3, 3),
+        (3, 2040, 3),
+        (0, 0, 2),
+        (900, 5, 7),
+        (1, 1500, 9),
+    ];
+    for (round, (ea, eb, spread)) in (0..100).zip(ranges.into_iter().cycle()) {
+        let push = [round, ea | eb << 11 | spread << 22];
+        for spv in ["doublediv.spv", "doublediv_o.spv"] {
+            let ou = outputs(spv, push);
+            for (i, x) in inputs().into_iter().enumerate() {
+                let x = x ^ round.wrapping_mul(0x9e37_79b9);
+                let made = |low: u32, x: u32, base: u32| {
+                    power_or(low, x, base.wrapping_add(x >> 20 & ((1 << spread) - 1)))
+                };
+                let a = made(x.wrapping_mul(0x9e37_79b9), x, ea);
+                let b = made(
+                    (!x).wrapping_mul(0x85eb_ca6b),
+                    x.wrapping_mul(0xc2b2_ae35) ^ x >> 7,
+                    eb,
+                );
+                let got = f64::from_bits(u64::from(ou[LANES + i]) << 32 | u64::from(ou[i]));
+                let op = (i + round as usize) % 10;
+                let within = |q: f64| if q.is_subnormal() { 1 << 16 } else { 0 };
+                let quotient = |v: f64| (v, u64::from(v.is_subnormal()));
+                let square = a * a + b * b;
+                let (want, within) = match op {
+                    0 => quotient(a / b),
+                    1 => (a.sqrt(), 0),
+                    2 => quotient(1.0 / a.abs().sqrt()),
+                    3 => (a - b * (a / b).floor(), 0),
+                    4 => (square.sqrt(), 0),
+                    5 => (b * (1.0 / square.sqrt()), 0),
+                    6 => {
+                        let over = 1.0 / (b - a);
+                        let t = (a + (b - a) * 0.3 - a) * over;
+                        let t = min_num(max_num(t, 0.0), 1.0);
+                        (t * t * (3.0 - 2.0 * t), within(over))
+                    }
+                    7 => {
+                        let over = 1.0 / (a * 3.0 - b);
+                        (-b * over, within(over))
+                    }
+                    8 => quotient(1.0 / a),
+                    _ => quotient(a.abs().sqrt() / b),
+                };
+                assert!(
+                    ulps(got, want) <= within,
+                    "{spv} push {push:?} lane {i} operation {op} of {a:e} ({:#x}) and {b:e} \
+                     ({:#x}): got {got:e} ({:#x}), want {want:e} ({:#x})",
+                    a.to_bits(),
+                    b.to_bits(),
+                    got.to_bits(),
+                    want.to_bits(),
+                );
+            }
+        }
+    }
 }

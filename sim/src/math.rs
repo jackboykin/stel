@@ -128,6 +128,24 @@ pub(crate) fn trunc_f64(x: f64) -> f64 {
     f64::from_bits(bits & !mask)
 }
 
+pub(crate) fn floor_f64(x: f64) -> f64 {
+    let t = trunc_f64(x);
+    if x < t { t - 1.0 } else { t }
+}
+
+pub(crate) fn ceil_f64(x: f64) -> f64 {
+    let t = trunc_f64(x);
+    if x > t { t + 1.0 } else { t }
+}
+
+pub(crate) fn round_ties_even_f64(x: f64) -> f64 {
+    let t = trunc_f64(x);
+    let left = x - t;
+    let odd = trunc_f64(t / 2.0) * 2.0 != t;
+    let out = left.abs() > 0.5 || (left.abs() == 0.5 && odd);
+    if out { t + 1.0f64.copysign(x) } else { t }
+}
+
 pub(crate) fn fract_f64(x: f64) -> f64 {
     x - trunc_f64(x)
 }
@@ -182,6 +200,69 @@ pub(crate) fn fma_f32(a: f32, b: f32, c: f32) -> f32 {
         }
     }
     f64::from_bits(bits) as f32
+}
+
+fn scaled(x: f64) -> (u128, i32) {
+    let bits = x.to_bits();
+    let (e, frac) = (
+        (bits >> 52 & 0x7ff) as i32,
+        u128::from(bits & ((1 << 52) - 1)),
+    );
+    if e == 0 {
+        (frac, -1074)
+    } else {
+        (frac | 1 << 52, e - 1075)
+    }
+}
+
+fn shr_sticky(x: u128, n: u32) -> u128 {
+    match n {
+        0 => x,
+        128.. => u128::from(x != 0),
+        _ => x >> n | u128::from(x << (128 - n) != 0),
+    }
+}
+
+/// Exact fused multiply-add: the product is whole in 106 bits, and the
+/// smaller term shifts down with a sticky bit, so the sum rounds once.
+pub(crate) fn fma_f64(a: f64, b: f64, c: f64) -> f64 {
+    let finite = a.is_finite() && b.is_finite();
+    if !finite || c.is_nan() || a == 0.0 || b == 0.0 {
+        return a * b + c;
+    }
+    if c.is_infinite() {
+        return c;
+    }
+    if c == 0.0 {
+        return a * b;
+    }
+    let ((am, ae), (bm, be)) = (scaled(a), scaled(b));
+    let top = |m: u128, e: i32| {
+        let up = m.leading_zeros() - 2;
+        (m << up, e - up as i32)
+    };
+    let (mut x, mut y) = (top(am * bm, ae + be), top(scaled(c).0, scaled(c).1));
+    let mut negative = a.is_sign_negative() != b.is_sign_negative();
+    let differ = negative != c.is_sign_negative();
+    if (y.1, y.0) > (x.1, x.0) {
+        (x, y) = (y, x);
+        negative = c.is_sign_negative();
+    }
+    let low = shr_sticky(y.0, (x.1 - y.1) as u32);
+    let sum = if differ { x.0 - low } else { x.0 + low };
+    if sum == 0 {
+        return 0.0;
+    }
+    let last = (x.1 + 127 - sum.leading_zeros() as i32 - 52).max(-1074);
+    let quarters = match last - 2 - x.1 {
+        down @ 0.. => shr_sticky(sum, down as u32),
+        up => sum << -up,
+    };
+    let (kept, left) = ((quarters >> 2) as u64, quarters & 3);
+    let m = kept + u64::from(left > 2 || (left == 2 && kept & 1 == 1));
+    let exponent = if m < 1 << 52 { 0 } else { (last + 1075) as u64 };
+    let bits = (exponent << 52) + (m - (exponent.min(1) << 52));
+    f64::from_bits(bits.min(f64::INFINITY.to_bits()) | u64::from(negative) << 63)
 }
 
 /// Exact IEEE 754 binary64 square root via `u128::isqrt`.
@@ -508,6 +589,98 @@ mod tests {
             assert!(same_f64(trunc_f64(d), d.trunc()));
             assert!(same_f64(fract_f64(d), d.fract()));
             assert!(same_f64(round_f64(d), d.round()));
+        }
+    }
+
+    #[test]
+    fn a_double_fma_and_rounding_match_std() {
+        let mut s = 0x0123_4567_89ab_cdefu64;
+        let mut next = || {
+            s = s.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = s;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        };
+        let near = |bits: u64, e: u64| bits & !(0x7ff << 52) | (e & 0x7ff) << 52;
+        for round in 0..300_000 {
+            let [a, b, c, e] = [(); 4].map(|()| next());
+            let (a, b, c) = match round % 4 {
+                0 => (a, b, c),
+                1 => (
+                    near(a, 1023 + e % 8),
+                    near(b, 1023 + (e >> 8) % 8),
+                    near(c, 1023 + (e >> 16) % 24),
+                ),
+                2 => (
+                    near(a, 1 + e % 60),
+                    near(b, 1023 - (e >> 8) % 60),
+                    near(c, (e >> 16) % 60),
+                ),
+                _ => (
+                    near(a, 2046 - e % 4),
+                    near(b, 1023 + (e >> 8) % 4),
+                    near(c, 2046 - (e >> 16) % 4),
+                ),
+            };
+            let few = |x: u64| {
+                if e >> 40 & 1 == 0 {
+                    x
+                } else {
+                    x & !((1 << (e >> 44 & 63).min(52)) - 1)
+                }
+            };
+            let (a, b, c) = (
+                f64::from_bits(few(a)),
+                f64::from_bits(few(b)),
+                f64::from_bits(few(c)),
+            );
+            assert!(
+                same_f64(fma_f64(a, b, c), a.mul_add(b, c)),
+                "fma({:#x}, {:#x}, {:#x}): got {:#x} want {:#x}",
+                a.to_bits(),
+                b.to_bits(),
+                c.to_bits(),
+                fma_f64(a, b, c).to_bits(),
+                a.mul_add(b, c).to_bits(),
+            );
+            for x in [a, b, c, a * 4e-16, b * 4e-300] {
+                assert!(same_f64(floor_f64(x), x.floor()), "floor_f64({x:?})");
+                assert!(same_f64(ceil_f64(x), x.ceil()), "ceil_f64({x:?})");
+                let even = round_ties_even_f64(x);
+                assert!(
+                    same_f64(even, x.round_ties_even()),
+                    "round_ties_even_f64({x:?})"
+                );
+            }
+        }
+        for x in [
+            0.5,
+            -0.5,
+            1.5,
+            -1.5,
+            2.5,
+            -2.5,
+            0.0,
+            -0.0,
+            4503599627370495.5,
+            f64::MAX,
+        ] {
+            assert!(
+                same_f64(round_ties_even_f64(x), x.round_ties_even()),
+                "{x:?}"
+            );
+            for (a, b, c) in [
+                (x, x, -x * x),
+                (x, 1.0, -x),
+                (x, -0.0, 0.0),
+                (x, f64::MIN_POSITIVE, 5e-324),
+            ] {
+                assert!(
+                    same_f64(fma_f64(a, b, c), a.mul_add(b, c)),
+                    "fma({a:?}, {b:?}, {c:?})"
+                );
+            }
         }
     }
 
