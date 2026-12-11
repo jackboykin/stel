@@ -628,10 +628,11 @@ impl Wave {
     }
 
     fn lane_sources(&self, i: &Inst, lane: usize) -> Result<[u64; 3], SimError> {
-        let double = i.op.valu_dwords().1 == 2;
-        let sign = if double { 1 << 63 } else { u64::from(SIGN) };
+        let (_, dwords) = i.op.valu_dwords();
         let mut s = [0u64; 3];
         for (k, v) in s.iter_mut().enumerate() {
+            let double = dwords[k] == 2;
+            let sign = if double { 1 << 63 } else { u64::from(SIGN) };
             *v = match i.src[k] {
                 Src::Vgpr(r) if double => {
                     let [low, high] = [0, 1].map(|n| self.v(usize::from(r) + n, lane));

@@ -604,9 +604,9 @@ fn check_and_step_ldsdir_hazards(
             let ages = state.valu_age.iter_mut().skip(usize::from(r));
             ages.take(usize::from(dwords)).for_each(|age| *age = 0);
         };
-        for &s in &inst.src {
+        for (&s, &dwords) in inst.src.iter().zip(&source) {
             if let Src::Vgpr(r) = s {
-                touch(r, source);
+                touch(r, dwords);
             }
         }
         if let Dst::Vgpr(r) = inst.dst {

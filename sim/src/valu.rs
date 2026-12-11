@@ -281,7 +281,7 @@ pub(crate) fn float_sources(op: Op) -> bool {
     is_fcmp(op)
         || float_result(op)
         || matches!(op, Op::VCvtU32F32 | Op::VCvtI32F32 | Op::VCndmaskB32)
-        || op.valu_dwords().1 == 2
+        || op.valu_dwords().1[0] == 2
         || op == Op::VCvtF64F32
 }
 

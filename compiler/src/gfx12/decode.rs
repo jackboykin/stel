@@ -175,8 +175,8 @@ impl Op {
         }
     }
 
-    pub fn valu_dwords(self) -> (u8, u8) {
-        match self {
+    pub fn valu_dwords(self) -> (u8, [u8; 3]) {
+        let (result, source) = match self {
             Op::VCvtF64I32 | Op::VCvtF64U32 | Op::VCvtF64F32 => (2, 1),
             Op::VCvtI32F64
             | Op::VCvtU32F64
@@ -198,7 +198,8 @@ impl Op {
             | Op::VMaxNumF64
             | Op::VFmaF64 => (2, 2),
             _ => (1, 1),
-        }
+        };
+        (result, [source; 3])
     }
 }
 
@@ -1537,11 +1538,16 @@ mod tests {
             1 => format!("v{r}"),
             _ => format!("v[{r}:{}]", r + dwords - 1),
         };
-        let s = |r: u8| match source {
+        let s = |r: u8, k: usize| match source[k] {
             1 => format!("s{r}"),
-            _ => format!("s[{}:{r}]", r + 1 - source),
+            n => format!("s[{}:{r}]", r + 1 - n),
         };
-        let (v5, v7, v9, v11) = (v(5, result), v(7, source), v(9, source), v(11, source));
+        let (v5, v7, v9, v11) = (
+            v(5, result),
+            v(7, source[0]),
+            v(9, source[1]),
+            v(11, source[2]),
+        );
         match op {
             Op::VNop => vec!["v_nop".into()],
             Op::VReadfirstlaneB32 => vec![format!("{n} s5, v7")],
@@ -1568,22 +1574,22 @@ mod tests {
             _ if VOP1.iter().any(|t| t.1 == op) => {
                 vec![
                     format!("{n}_e32 {v5}, {v7}"),
-                    format!("{n}_e64 {v5}, {}", s(7)),
+                    format!("{n}_e64 {v5}, {}", s(7, 0)),
                 ]
             }
             _ if VOP2.iter().any(|t| t.1 == op) => {
                 vec![
                     format!("{n}_e32 {v5}, {v7}, {v9}"),
-                    format!("{n}_e64 {v5}, {}, {v9}", s(7)),
+                    format!("{n}_e64 {v5}, {}, {v9}", s(7, 0)),
                 ]
             }
             _ if VOPC.iter().any(|t| t.1 == op) => {
                 vec![
                     format!("{n}_e32 vcc_lo, {v7}, {v9}"),
-                    format!("{n}_e64 s5, {v7}, {}", s(9)),
+                    format!("{n}_e64 s5, {v7}, {}", s(9, 1)),
                 ]
             }
-            _ => vec![format!("{n} {v5}, {v7}, {}, {v11}", s(9))],
+            _ => vec![format!("{n} {v5}, {v7}, {}, {v11}", s(9, 1))],
         }
     }
 
