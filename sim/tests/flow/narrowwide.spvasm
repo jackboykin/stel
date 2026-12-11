@@ -1,0 +1,179 @@
+; 8- and 16-bit carries, borrows, whole products and dot products, and a
+; switch on a signed byte: what GLSL has no words for.
+               OpCapability Shader
+               OpCapability Int8
+               OpCapability Int16
+               OpCapability DotProduct
+               OpCapability DotProductInputAll
+               OpCapability DotProductInput4x8Bit
+               OpCapability DotProductInput4x8BitPacked
+               OpExtension "SPV_KHR_integer_dot_product"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %gid
+               OpExecutionMode %main LocalSize 64 1 1
+               OpDecorate %gid BuiltIn GlobalInvocationId
+               OpDecorate %arr ArrayStride 4
+               OpDecorate %IA BufferBlock
+               OpMemberDecorate %IA 0 Offset 0
+               OpDecorate %ia Binding 0
+               OpDecorate %ia DescriptorSet 0
+               OpDecorate %OU BufferBlock
+               OpMemberDecorate %OU 0 Offset 0
+               OpDecorate %ou Binding 1
+               OpDecorate %ou DescriptorSet 0
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+       %uint = OpTypeInt 32 0
+        %int = OpTypeInt 32 1
+        %u16 = OpTypeInt 16 0
+        %i16 = OpTypeInt 16 1
+         %u8 = OpTypeInt 8 0
+         %i8 = OpTypeInt 8 1
+      %uvec3 = OpTypeVector %uint 3
+      %i8v4 = OpTypeVector %i8 4
+      %u8v4 = OpTypeVector %u8 4
+      %i8v2 = OpTypeVector %i8 2
+      %u8v2 = OpTypeVector %u8 2
+      %u16x2 = OpTypeStruct %u16 %u16
+       %i8x2 = OpTypeStruct %i8 %i8
+      %in_v3 = OpTypePointer Input %uvec3
+        %gid = OpVariable %in_v3 Input
+       %in_u = OpTypePointer Input %uint
+         %u0 = OpConstant %uint 0
+         %one = OpConstant %uint 1
+         %u3 = OpConstant %uint 3
+    %nearmax = OpConstant %uint 0x7fffff00
+    %signlow = OpConstant %uint 0x800000ff
+         %u8c = OpConstant %uint 8
+        %u16c = OpConstant %uint 16
+        %u31 = OpConstant %uint 31
+       %mix = OpConstant %uint 0x9e3779b9
+     %small = OpConstant %uint 0x07073f3f
+         %i0 = OpConstant %int 0
+       %five = OpConstant %i8 5
+        %arr = OpTypeRuntimeArray %uint
+         %IA = OpTypeStruct %arr
+         %OU = OpTypeStruct %arr
+       %IA_p = OpTypePointer Uniform %IA
+       %OU_p = OpTypePointer Uniform %OU
+         %ia = OpVariable %IA_p Uniform
+         %ou = OpVariable %OU_p Uniform
+      %uni_u = OpTypePointer Uniform %uint
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+         %gp = OpAccessChain %in_u %gid %u0
+          %g = OpLoad %uint %gp
+         %xp = OpAccessChain %uni_u %ia %i0 %g
+          %x = OpLoad %uint %xp
+          %y = OpIMul %uint %x %mix
+         %xh = OpShiftRightLogical %uint %x %u16c
+        %a16 = OpUConvert %u16 %x
+        %b16 = OpUConvert %u16 %xh
+       %addc = OpIAddCarry %u16x2 %a16 %b16
+       %subb = OpISubBorrow %u16x2 %a16 %b16
+       %umul = OpUMulExtended %u16x2 %a16 %b16
+         %xb = OpShiftRightLogical %uint %x %u8c
+        %ua8 = OpUConvert %u8 %x
+        %ub8 = OpUConvert %u8 %xb
+         %a8 = OpBitcast %i8 %ua8
+         %b8 = OpBitcast %i8 %ub8
+       %smul = OpSMulExtended %i8x2 %a8 %b8
+         %va = OpBitcast %i8v4 %x
+         %vb = OpBitcast %i8v4 %y
+        %uva = OpBitcast %u8v4 %x
+        %uvb = OpBitcast %u8v4 %y
+       %sdot = OpSDot %int %va %vb
+       %udot = OpUDot %uint %uva %uvb
+      %sudot = OpSUDot %int %va %uvb
+     %sdot16 = OpSDot %i16 %va %vb
+       %pdot = OpSUDot %int %x %y PackedVectorFormat4x8Bit
+       %psat = OpUDotAccSat %uint %x %y %y PackedVectorFormat4x8Bit
+        %far = OpBitwiseAnd %uint %xb %one
+       %ends = OpISub %uint %u0 %far
+       %most = OpBitwiseAnd %uint %ends %nearmax
+       %near = OpBitwiseAnd %uint %y %signlow
+      %uacc = OpBitwiseXor %uint %near %most
+        %acc = OpBitcast %int %uacc
+      %sat32 = OpSDotAccSat %int %va %vb %acc
+         %xs = OpBitwiseAnd %uint %x %small
+        %sv4 = OpBitcast %i8v4 %xs
+       %usv4 = OpBitcast %u8v4 %xs
+       %lo2 = OpVectorShuffle %i8v2 %sv4 %sv4 0 1
+       %hi2 = OpVectorShuffle %u8v2 %usv4 %usv4 2 3
+       %vb2 = OpVectorShuffle %i8v2 %vb %vb 2 3
+      %acc16 = OpBitcast %i16 %b16
+      %sat16 = OpSDotAccSat %i16 %lo2 %vb2 %acc16
+       %sat8 = OpUDotAccSat %u8 %hi2 %hi2 %ub8
+        %c0 = OpCompositeExtract %u16 %addc 0
+        %c1 = OpCompositeExtract %u16 %addc 1
+        %c2 = OpCompositeExtract %u16 %subb 0
+        %c3 = OpCompositeExtract %u16 %subb 1
+        %c4 = OpCompositeExtract %u16 %umul 0
+        %c5 = OpCompositeExtract %u16 %umul 1
+        %c6 = OpCompositeExtract %i8 %smul 0
+        %c7 = OpCompositeExtract %i8 %smul 1
+        %w0 = OpUConvert %uint %c0
+        %w1 = OpUConvert %uint %c1
+        %w2 = OpUConvert %uint %c2
+        %w3 = OpUConvert %uint %c3
+        %w4 = OpUConvert %uint %c4
+        %w5 = OpUConvert %uint %c5
+        %w6 = OpSConvert %uint %c6
+        %w7 = OpSConvert %uint %c7
+        %w8 = OpBitcast %uint %sdot
+        %w9 = OpBitcast %uint %sudot
+       %w10 = OpSConvert %uint %sdot16
+       %w11 = OpBitcast %uint %pdot
+       %w12 = OpBitcast %uint %sat32
+       %w13 = OpSConvert %uint %sat16
+       %w14 = OpUConvert %uint %sat8
+        %h0 = OpIMul %uint %w0 %u31
+        %h1 = OpIAdd %uint %h0 %w1
+        %h2 = OpIMul %uint %h1 %u31
+        %h3 = OpIAdd %uint %h2 %w2
+        %h4 = OpIMul %uint %h3 %u31
+        %h5 = OpIAdd %uint %h4 %w3
+        %h6 = OpIMul %uint %h5 %u31
+        %h7 = OpIAdd %uint %h6 %w4
+        %h8 = OpIMul %uint %h7 %u31
+        %h9 = OpIAdd %uint %h8 %w5
+       %h10 = OpIMul %uint %h9 %u31
+       %h11 = OpIAdd %uint %h10 %w6
+       %h12 = OpIMul %uint %h11 %u31
+       %h13 = OpIAdd %uint %h12 %w7
+       %h14 = OpIMul %uint %h13 %u31
+       %h15 = OpIAdd %uint %h14 %w8
+       %h16 = OpIMul %uint %h15 %u31
+       %h17 = OpIAdd %uint %h16 %udot
+       %h18 = OpIMul %uint %h17 %u31
+       %h19 = OpIAdd %uint %h18 %w9
+       %h20 = OpIMul %uint %h19 %u31
+       %h21 = OpIAdd %uint %h20 %w10
+       %h22 = OpIMul %uint %h21 %u31
+       %h23 = OpIAdd %uint %h22 %w11
+       %h24 = OpIMul %uint %h23 %u31
+       %h25 = OpIAdd %uint %h24 %psat
+       %h26 = OpIMul %uint %h25 %u31
+       %h27 = OpIAdd %uint %h26 %w12
+       %h28 = OpIMul %uint %h27 %u31
+       %h29 = OpIAdd %uint %h28 %w13
+       %h30 = OpIMul %uint %h29 %u31
+       %h31 = OpIAdd %uint %h30 %w14
+        %sel = OpShiftRightArithmetic %i8 %a8 %five
+               OpSelectionMerge %join None
+               OpSwitch %sel %other -1 %minus 2 %two
+      %minus = OpLabel
+        %m1 = OpIAdd %uint %h31 %u3
+               OpBranch %join
+        %two = OpLabel
+        %m2 = OpBitwiseXor %uint %h31 %u31
+               OpBranch %join
+      %other = OpLabel
+        %m3 = OpIMul %uint %h31 %u3
+               OpBranch %join
+       %join = OpLabel
+          %r = OpPhi %uint %m1 %minus %m2 %two %m3 %other
+         %op = OpAccessChain %uni_u %ou %i0 %g
+               OpStore %op %r
+               OpReturn
+               OpFunctionEnd

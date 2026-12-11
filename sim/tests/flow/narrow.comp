@@ -1,0 +1,36 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) readonly buffer IA { uint ia[]; };
+layout(set = 0, binding = 1) buffer OU { uint ou[]; };
+layout(push_constant) uniform P { uint pu0; uint pu1; } p;
+void main() {
+  uint i = gl_GlobalInvocationID.x; uint x = ia[i];
+  int16_t a = int16_t(x), b = int16_t(x >> 16);
+  uint16_t ua = uint16_t(x), ub = uint16_t(x >> 16);
+  int8_t c = int8_t(x >> 8); uint8_t uc = uint8_t(x >> 24);
+  int16_t d = b | int16_t(1); uint16_t ud = ub | uint16_t(1);
+  uint8_t by = uc & uint8_t(15);
+  uint h = uint(a * b + int16_t(c));
+  h = h * 31u + uint(a / d) + (uint(a % d) << 3);
+  h = h * 31u + uint(ua / ud) + (uint(ua % ud) << 5);
+  h = h * 31u + uint(a >> by) + uint(ua >> by) * 3u + uint(int16_t(a << by)) * 5u;
+  h = h * 31u + uint(min(a, b)) + uint(max(ua, ub)) * 7u;
+  h = h * 31u + uint(clamp(c, int8_t(-20), int8_t(50))) + uint(abs(a)) * 9u + uint(sign(c)) * 11u;
+  h = h * 31u + (uint(a < b) | uint(ua < ub) << 1 | uint(c >= int8_t(uc)) << 2 | uint(uc > uint8_t(c)) << 3);
+  h = h * 31u + uint(int(float(a) * 0.25 + float(uc))) + uint(int8_t(float(c) * 0.5));
+  i16vec2 v = i16vec2(a, b) * i16vec2(3, -5) - i16vec2(c);
+  u8vec2 w = u8vec2(uc, c) + u8vec2(200, 100);
+  h = h * 31u + (uint(v.x) ^ uint(v.y)) + uint(w.x) * uint(w.y);
+  int16_t u = int16_t(p.pu0); uint8_t k = uint8_t(p.pu1);
+  h = h * 31u + uint((u * u) >> k) + uint(k / (k | uint8_t(1))) + uint(-u < int16_t(k));
+  switch (int(a & int16_t(3))) {
+    case 0: h += 5u; break;
+    case 1: h ^= 0x55u;
+    case 2: h += uint(~ua); break;
+    default: h = h * 3u;
+  }
+  for (int8_t n = int8_t(0); n < int8_t(5); ++n) h += uint(n * c);
+  ou[i] = h;
+}

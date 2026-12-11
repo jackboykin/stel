@@ -5,8 +5,7 @@
 //! uniform and divergent and nested; `*_o.spv` are glslang's `-Os` builds
 //! of the same source, which reach the compiler as phis instead of variables.
 //! Rebuild them with `glslangValidator -V --target-env vulkan1.0 [-Os]`.
-//! `chainloop.spv` and `fma3.spv` are assembled from their `.spvasm` by
-//! `spirv-as`.
+//! A `.spv` beside a `.spvasm` is assembled from it by `spirv-as`.
 
 use stel_compiler::{BindingDesc, BindingKind, PipelineLayoutDesc, SetLayoutDesc, compile_compute};
 use stel_sim::{Buffer, Dispatch, run_compute};
@@ -564,6 +563,129 @@ fn bytes_unpack_compute_pack_and_store() {
         let lt = b[3] < -5;
         let top = (f32::from(b[0]) * 0.5 + f32::from(b[3])) as i32 as u8;
         u32::from_le_bytes([u, m as u8, lt.into(), top])
+    });
+}
+
+fn smod<T>(a: T, d: T) -> T
+where
+    T: Copy + PartialOrd + Default + core::ops::Rem<Output = T> + core::ops::Add<Output = T>,
+{
+    let (zero, r) = (T::default(), a % d);
+    if r != zero && (r < zero) != (d < zero) {
+        r + d
+    } else {
+        r
+    }
+}
+
+#[test]
+fn narrow_integers_computed_with() {
+    for [pu0, pu1] in [[0, 0], [0x1234_f00d, 3], [0xffff_8000, 0x10b]] {
+        check("narrow", [pu0, pu1], |x| {
+            let (a, b) = (x as i16, (x >> 16) as i16);
+            let (ua, ub) = (x as u16, (x >> 16) as u16);
+            let (c, uc) = ((x >> 8) as i8, (x >> 24) as u8);
+            let (d, ud) = (b | 1, ub | 1);
+            let by = u32::from(uc & 15);
+            let (s, s8, z) = (|v: i16| v as u32, |v: i8| v as u32, u32::from);
+            let step = |h: u32, t: u32| h.wrapping_mul(31).wrapping_add(t);
+            let mut h = s(a.wrapping_mul(b).wrapping_add(c.into()));
+            let rem = if a == i16::MIN && d == -1 {
+                0
+            } else {
+                smod(a, d)
+            };
+            h = step(h, s(a.wrapping_div(d)).wrapping_add(s(rem) << 3));
+            h = step(h, z(ua / ud) + (z(ua % ud) << 5));
+            let shifts = [s(a >> by), z(ua >> by) * 3, s(a << by).wrapping_mul(5)];
+            h = step(h, shifts.iter().fold(0, |t, &v| t.wrapping_add(v)));
+            h = step(h, s(a.min(b)).wrapping_add(z(ua.max(ub)) * 7));
+            let sized = [
+                s8(c.clamp(-20, 50)),
+                s(a.wrapping_abs()).wrapping_mul(9),
+                s8(c.signum()).wrapping_mul(11),
+            ];
+            h = step(h, sized.iter().fold(0, |t, &v| t.wrapping_add(v)));
+            let said = [a < b, ua < ub, c >= uc as i8, uc > c as u8];
+            h = step(h, (0..).zip(said).map(|(k, t)| u32::from(t) << k).sum());
+            let floats = (f32::from(a) * 0.25 + f32::from(uc)) as i32 as u32;
+            h = step(h, floats.wrapping_add(s8((f32::from(c) * 0.5) as i8)));
+            let v = [(a, 3), (b, -5)].map(|(e, by)| e.wrapping_mul(by).wrapping_sub(c.into()));
+            let w = [uc.wrapping_add(200), (c as u8).wrapping_add(100)];
+            h = step(
+                h,
+                (s(v[0]) ^ s(v[1])).wrapping_add(u32::from(w[0]) * u32::from(w[1])),
+            );
+            let (u, k) = (pu0 as i16, pu1 as u8);
+            let uniform = [
+                s(u.wrapping_mul(u) >> k),
+                u32::from(k / (k | 1)),
+                u32::from(u.wrapping_neg() < i16::from(k)),
+            ];
+            h = step(h, uniform.iter().fold(0, |t, &v| t.wrapping_add(v)));
+            h = match a & 3 {
+                0 => h.wrapping_add(5),
+                1 => (h ^ 0x55).wrapping_add(z(!ua)),
+                2 => h.wrapping_add(z(!ua)),
+                _ => h.wrapping_mul(3),
+            };
+            (0..5i8).fold(h, |h, n| h.wrapping_add(s8(n.wrapping_mul(c))))
+        });
+    }
+}
+
+#[test]
+fn narrow_carries_products_and_dot_products() {
+    run(&["narrowwide.spv".into()], [0, 0], |x| {
+        let y = x.wrapping_mul(0x9e37_79b9);
+        let (a16, b16) = (x as u16, (x >> 16) as u16);
+        let (a8, b8) = (x as i8, (x >> 8) as i8);
+        let (sum, carry) = a16.overflowing_add(b16);
+        let (diff, borrow) = a16.overflowing_sub(b16);
+        let whole = u32::from(a16) * u32::from(b16);
+        let swhole = i16::from(a8) * i16::from(b8);
+        let (s, u) = (|b: u8| i64::from(b as i8), i64::from);
+        let dot = |f: fn(u8) -> i64, g: fn(u8) -> i64, a: &[u8], b: &[u8]| -> i64 {
+            a.iter().zip(b).map(|(&a, &b)| f(a) * g(b)).sum()
+        };
+        let (va, vb) = (x.to_le_bytes(), y.to_le_bytes());
+        let (sdot, udot, sudot) = (
+            dot(s, s, &va, &vb),
+            dot(u, u, &va, &vb),
+            dot(s, u, &va, &vb),
+        );
+        let ends = if x >> 8 & 1 != 0 { 0x7fff_ff00 } else { 0 };
+        let acc = i64::from(((y & 0x8000_00ff) ^ ends) as i32);
+        let sat32 = (acc + sdot).clamp(i32::MIN.into(), i32::MAX.into());
+        let vs = (x & 0x0707_3f3f).to_le_bytes();
+        let sat16 = i64::from(b16 as i16) + dot(s, s, &vs[..2], &vb[2..]);
+        let sat16 = sat16.clamp(i16::MIN.into(), i16::MAX.into());
+        let sat8 = (u(b8 as u8) + dot(u, u, &vs[2..], &vs[2..])).min(255);
+        let terms = [
+            sum.into(),
+            carry.into(),
+            diff.into(),
+            borrow.into(),
+            whole & 0xffff,
+            whole >> 16,
+            swhole as i8 as u32,
+            (swhole >> 8) as u32,
+            sdot as u32,
+            udot as u32,
+            sudot as u32,
+            sdot as i16 as u32,
+            sudot as u32,
+            (udot + u64::from(y) as i64).min(u32::MAX.into()) as u32,
+            sat32 as u32,
+            sat16 as u32,
+            sat8 as u32,
+        ];
+        let h = (terms.iter()).fold(0u32, |h, &t| h.wrapping_mul(31).wrapping_add(t));
+        match a8 >> 5 {
+            -1 => h.wrapping_add(3),
+            2 => h ^ 31,
+            _ => h.wrapping_mul(3),
+        }
     });
 }
 
