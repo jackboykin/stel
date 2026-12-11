@@ -160,6 +160,28 @@ pub struct DrmModeCrtc {
     pub mode: DrmModeInfo,
 }
 
+/// `struct drm_mode_get_connector`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DrmModeGetConnector {
+    pub encoders_ptr: u64,
+    pub modes_ptr: u64,
+    pub props_ptr: u64,
+    pub prop_values_ptr: u64,
+    pub count_modes: u32,
+    pub count_props: u32,
+    pub count_encoders: u32,
+    pub encoder_id: u32,
+    pub connector_id: u32,
+    pub connector_type: u32,
+    pub connector_type_id: u32,
+    pub connection: u32,
+    pub mm_width: u32,
+    pub mm_height: u32,
+    pub subpixel: u32,
+    pub pad: u32,
+}
+
 /// `struct drm_mode_fb_cmd`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
@@ -300,6 +322,7 @@ pub const CLOCK_MONOTONIC: c_int = 1;
 pub const O_NONBLOCK: c_int = 0o4000;
 
 pub const DRM_MODE_FB_MODIFIERS: u32 = 1 << 1;
+pub const DRM_MODE_TYPE_PREFERRED: u32 = 1 << 3;
 pub const DRM_MODE_PAGE_FLIP_EVENT: u32 = 0x01;
 pub const DRM_CRTC_SEQUENCE_RELATIVE: u32 = 0x01;
 pub const DRM_EVENT_FLIP_COMPLETE: u32 = 0x02;
@@ -312,6 +335,8 @@ pub const DRM_IOCTL_CRTC_GET_SEQUENCE: c_ulong = drm_iowr::<DrmCrtcGetSequence>(
 pub const DRM_IOCTL_CRTC_QUEUE_SEQUENCE: c_ulong = drm_iowr::<DrmCrtcQueueSequence>(0x3c);
 pub const DRM_IOCTL_MODE_GETRESOURCES: c_ulong = drm_iowr::<DrmModeCardRes>(0xa0);
 pub const DRM_IOCTL_MODE_GETCRTC: c_ulong = drm_iowr::<DrmModeCrtc>(0xa1);
+pub const DRM_IOCTL_MODE_SETCRTC: c_ulong = drm_iowr::<DrmModeCrtc>(0xa2);
+pub const DRM_IOCTL_MODE_GETCONNECTOR: c_ulong = drm_iowr::<DrmModeGetConnector>(0xa7);
 pub const DRM_IOCTL_MODE_GETFB: c_ulong = drm_iowr::<DrmModeFbCmd>(0xad);
 pub const DRM_IOCTL_MODE_RMFB: c_ulong = drm_iowr::<c_uint>(0xaf);
 pub const DRM_IOCTL_MODE_PAGE_FLIP: c_ulong = drm_iowr::<DrmModeCrtcPageFlip>(0xb0);

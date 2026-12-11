@@ -1,7 +1,7 @@
-# A guest stage: on the pipe the firmware lit, its vertical blanks are
+# A guest stage: on the first pipe, lit, its vertical blanks are
 # counted and timed, and two painted surfaces are flipped in turn, each
 # flip's event arriving in the blank that takes it and each frame summing to
-# what its surface does; removing them shows the firmware's again. $hold then
+# what its surface does; flipped back and removed, the first shows again. $hold then
 # holds each painting that many seconds, for a person to see.
 with-stel sh -c '
   /bin/stel-drm flip $hold || exit 1

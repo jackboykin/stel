@@ -49,17 +49,19 @@ use stel_core::wire::{
 };
 use stel_drm::uapi::{
     CLOCK_MONOTONIC, DRM_CLIENT_CAP_ATOMIC, DRM_CRTC_SEQUENCE_RELATIVE, DRM_EVENT_CRTC_SEQUENCE,
-    DRM_EVENT_FLIP_COMPLETE, DRM_EVENT_VBLANK_BYTES, DRM_IOCTL_MODE_ATOMIC, DRM_IOCTL_MODE_GETCRTC,
-    DRM_IOCTL_MODE_GETPLANERESOURCES, DRM_IOCTL_MODE_GETRESOURCES,
-    DRM_IOCTL_MODE_OBJ_GETPROPERTIES, DRM_IOCTL_MODE_RMFB, DRM_MODE_DPMS_OFF, DRM_MODE_DPMS_ON,
-    DRM_MODE_FB_MODIFIERS, DRM_MODE_OBJECT_CONNECTOR, DRM_MODE_OBJECT_PLANE,
-    DRM_MODE_PAGE_FLIP_EVENT, DRM_PLANE_TYPE_CURSOR, DrmCrtcGetSequence, DrmCrtcQueueSequence,
+    DRM_EVENT_FLIP_COMPLETE, DRM_EVENT_VBLANK_BYTES, DRM_IOCTL_MODE_ATOMIC,
+    DRM_IOCTL_MODE_GETCONNECTOR, DRM_IOCTL_MODE_GETCRTC, DRM_IOCTL_MODE_GETPLANERESOURCES,
+    DRM_IOCTL_MODE_GETRESOURCES, DRM_IOCTL_MODE_OBJ_GETPROPERTIES, DRM_IOCTL_MODE_RMFB,
+    DRM_IOCTL_MODE_SETCRTC, DRM_MODE_DPMS_OFF, DRM_MODE_DPMS_ON, DRM_MODE_FB_MODIFIERS,
+    DRM_MODE_OBJECT_CONNECTOR, DRM_MODE_OBJECT_PLANE, DRM_MODE_PAGE_FLIP_EVENT,
+    DRM_MODE_TYPE_PREFERRED, DRM_PLANE_TYPE_CURSOR, DrmCrtcGetSequence, DrmCrtcQueueSequence,
     DrmGemClose, DrmModeAtomic, DrmModeCardRes, DrmModeCrtc, DrmModeCrtcPageFlip, DrmModeFbCmd,
-    DrmModeFbCmd2, DrmModeGetPlaneRes, DrmModeGetProperty, DrmModeInfo, DrmModeObjGetProperties,
-    DrmModeObjSetProperty, DrmSetClientCap, EBUSY, ECANCELED, EINVAL, EIO, ENODEV, ENOMEM, Ioctl,
-    MAP_FAILED, MAP_SHARED, O_NONBLOCK, POLLIN, PROT_READ, PROT_WRITE, PollFd, SYNC_IOC_FILE_INFO,
-    SyncFileInfo, Timespec, clock_gettime, close, ioctl_call, ioctl_call_retry, ioctl_info_query,
-    ioctl_raw, ioctl_retry, mmap, mprotect, munmap, poll, read, zeroed_info,
+    DrmModeFbCmd2, DrmModeGetConnector, DrmModeGetPlaneRes, DrmModeGetProperty, DrmModeInfo,
+    DrmModeObjGetProperties, DrmModeObjSetProperty, DrmSetClientCap, EBUSY, ECANCELED, EINVAL, EIO,
+    ENODEV, ENOMEM, Ioctl, MAP_FAILED, MAP_SHARED, O_NONBLOCK, POLLIN, PROT_READ, PROT_WRITE,
+    PollFd, SYNC_IOC_FILE_INFO, SyncFileInfo, Timespec, clock_gettime, close, ioctl_call,
+    ioctl_call_retry, ioctl_info_query, ioctl_raw, ioctl_retry, mmap, mprotect, munmap, poll, read,
+    zeroed_info,
 };
 use stel_drm::{DrmCard, find_stel_node, probe_version};
 
@@ -1417,6 +1419,7 @@ fn stage_decode(paths: &[String]) -> Result<(), String> {
 const FLIPS: usize = 120;
 const XR24: u32 = u32::from_le_bytes(*b"XR24");
 /// Eight bars across, as a test card has them, each `0x00rrggbb`.
+const GREY: u32 = 0x0080_8080;
 const BARS: [u32; 8] = [
     0x00ff_ffff,
     0x00ff_ff00,
@@ -1618,7 +1621,7 @@ impl Sums {
 fn stage_flip(hold: Duration) -> Result<(), String> {
     let (node, mut card) = primary_node()?;
     let fd = card.raw_fd();
-    let (crtc, _, c) = lit_pipe(fd)?;
+    let (crtc, _, c) = lit_pipe(&mut card)?;
     check(c.fb_id != 0, &format!("crtc {crtc} shows no framebuffer"))?;
     let mut f = DrmModeFbCmd {
         fb_id: c.fb_id,
@@ -1628,7 +1631,7 @@ fn stage_flip(hold: Duration) -> Result<(), String> {
     let m = c.mode;
     let mut lit = Lit::of(fd, crtc, &m);
     println!(
-        "flip: {} crtc {crtc}: {}x{} pitch {} from the firmware's fb {}, a frame {:.0} ns",
+        "flip: {} crtc {crtc}: {}x{} pitch {} from fb {}, a frame {:.0} ns",
         node.display(),
         f.width,
         f.height,
@@ -1651,7 +1654,7 @@ fn stage_flip(hold: Duration) -> Result<(), String> {
     }
     let fbs = [surfaces[0].0, surfaces[1].0];
 
-    let (firmware, painted) = flips_summed(&lit, &node, &f, fbs, surfaces[0].1.cpu)?;
+    let (first, painted) = flips_summed(&lit, &node, &f, fbs, surfaces[0].1.cpu)?;
     sums_from_anywhere(&lit, &node, &m, painted)?;
     flips_in_turn(&lit, fbs)?;
     if !hold.is_zero() {
@@ -1664,6 +1667,7 @@ fn stage_flip(hold: Duration) -> Result<(), String> {
             thread::sleep(hold);
         }
     }
+    lit.flip(c.fb_id, 0)?;
     for (fb, mem) in surfaces {
         let mut rm = fb;
         // SAFETY: `rm` matches `DRM_IOCTL_MODE_RMFB`.
@@ -1675,8 +1679,8 @@ fn stage_flip(hold: Duration) -> Result<(), String> {
     lit.blank(3)?;
     let shown = sums.told()?;
     check(
-        !shown.is_empty() && shown.iter().all(|&(_, sum)| sum == firmware),
-        &format!("with both removed the frames sum to {shown:x?}, the firmware's to {firmware:x?}"),
+        !shown.is_empty() && shown.iter().all(|&(_, sum)| sum == first),
+        &format!("with both removed the frames sum to {shown:x?}, the first's to {first:x?}"),
     )?;
     println!("flip: ALL CHECKS PASSED");
     Ok(())
@@ -1755,19 +1759,19 @@ fn flips_summed(
     let mut sums = Sums::watch(node)?;
     lit.blank(3)?;
     let told = sums.told()?;
-    let firmware = told.last().ok_or("no frame summed in three blanks")?.1;
+    let start = told.last().ok_or("no frame summed in three blanks")?.1;
     check(
-        told.iter().all(|&(_, sum)| sum == firmware),
-        &format!("the firmware's surface summed to more than one thing: {told:x?}"),
+        told.iter().all(|&(_, sum)| sum == start),
+        &format!("the first surface summed to more than one thing: {told:x?}"),
     )?;
 
     let mut show = |fb: u32, was: Sum| -> Result<Sum, String> {
         let flipped = lit.flip(fb, 0)?;
         taken(lit, &mut sums, flipped.blank, was)
     };
-    let bars = show(fbs[0], firmware)?;
+    let bars = show(fbs[0], start)?;
     let painted = [bars, show(fbs[1], bars)?];
-    let mut all = vec![firmware, painted[0], painted[1]];
+    let mut all = vec![start, painted[0], painted[1]];
     let (right, bottom) = (f.width - 1, f.height - 1);
     for (x, y) in [(0, 0), (right, 0), (0, bottom), (right, bottom)] {
         let at = (y as usize) * (f.pitch as usize) + (x as usize) * 4;
@@ -1781,7 +1785,7 @@ fn flips_summed(
         all.push(turned);
     }
     println!(
-        "flip: the firmware's surface sums to {:x?}, the bars to {:x?} and {:x?}, and with a pixel turned to {:x?}",
+        "flip: the first surface sums to {:x?}, the bars to {:x?} and {:x?}, and with a pixel turned to {:x?}",
         all[0],
         all[1],
         all[2],
@@ -1823,7 +1827,7 @@ fn flips_summed(
         )?;
     }
     println!("flip: 16 flips in turn, each frame summing to its surface's");
-    Ok((firmware, painted[0]))
+    Ok((start, painted[0]))
 }
 
 fn taken(lit: &Lit, sums: &mut Sums, blank: u64, was: Sum) -> Result<Sum, String> {
@@ -1941,17 +1945,93 @@ fn first_pipe(fd: i32) -> Result<(u32, u32), String> {
     Ok((crtcs[0], connectors[0]))
 }
 
-fn lit_pipe(fd: i32) -> Result<(u32, u32, DrmModeCrtc), String> {
+/// The first pipe, lit by this file if nothing lit it: at its connector's
+/// preferred mode, showing grey on a surface the mode's size, which the
+/// framebuffer holds until the file closes and the pipe goes dark.
+fn lit_pipe(card: &mut DrmCard) -> Result<(u32, u32, DrmModeCrtc), String> {
+    let fd = card.raw_fd();
     let (crtc, connector) = first_pipe(fd)?;
-    let mut c = DrmModeCrtc {
+    let get = |fd| {
+        let mut c = DrmModeCrtc {
+            crtc_id: crtc,
+            ..Default::default()
+        };
+        // SAFETY: `c` matches `DRM_IOCTL_MODE_GETCRTC`.
+        unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_GETCRTC, &mut c) }
+            .map_err(|e| format!("getcrtc: {e}"))?;
+        Ok::<_, String>(c)
+    };
+    let c = get(fd)?;
+    if c.mode_valid != 0 {
+        return Ok((crtc, connector, c));
+    }
+    let mode = preferred_mode(fd, connector)?;
+    let (width, height) = (u32::from(mode.hdisplay), u32::from(mode.vdisplay));
+    let pitch = (width * 4).next_multiple_of(256);
+    let mem = card
+        .alloc(
+            u64::from(pitch) * u64::from(height),
+            Blocks::Adjacent,
+            MemType::Nc,
+        )
+        .map_err(|e| format!("alloc: {e}"))?;
+    for row in 0..height as usize {
+        for x in 0..width as usize {
+            let at = row * pitch as usize + x * 4;
+            // SAFETY: the surface spans `pitch * height` bytes.
+            unsafe { mem.cpu.add(at).cast::<u32>().write_volatile(GREY) };
+        }
+    }
+    let mut connectors = [connector];
+    let mut set = DrmModeCrtc {
+        set_connectors_ptr: connectors.as_mut_ptr() as u64,
+        count_connectors: 1,
         crtc_id: crtc,
+        fb_id: add_fb(fd, &mem, [width, height], pitch, XR24)?,
+        mode_valid: 1,
+        mode,
         ..Default::default()
     };
-    // SAFETY: `c` matches `DRM_IOCTL_MODE_GETCRTC`.
-    unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_GETCRTC, &mut c) }
-        .map_err(|e| format!("getcrtc: {e}"))?;
-    check(c.mode_valid != 0, &format!("crtc {crtc} shows nothing"))?;
+    // SAFETY: `set` matches `DRM_IOCTL_MODE_SETCRTC`, and its connector list
+    // holds the one it counts.
+    unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_SETCRTC, &mut set) }
+        .map_err(|e| format!("setcrtc {}x{height}: {e}", mode.hdisplay))?;
+    let c = get(fd)?;
+    check(
+        c.mode_valid != 0,
+        &format!("crtc {crtc} shows nothing once lit"),
+    )?;
     Ok((crtc, connector, c))
+}
+
+/// The mode `connector`'s monitor prefers, the first it lists.
+fn preferred_mode(fd: i32, connector: u32) -> Result<DrmModeInfo, String> {
+    let mut count = DrmModeGetConnector {
+        connector_id: connector,
+        ..Default::default()
+    };
+    // SAFETY: `count` matches the ioctl; with no arrays it probes and counts.
+    unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_GETCONNECTOR, &mut count) }
+        .map_err(|e| format!("getconnector: {e}"))?;
+    let mut modes = vec![DrmModeInfo::default(); count.count_modes as usize];
+    check(
+        !modes.is_empty(),
+        &format!("connector {connector} lists no mode"),
+    )?;
+    let mut get = DrmModeGetConnector {
+        connector_id: connector,
+        modes_ptr: modes.as_mut_ptr() as u64,
+        count_modes: count.count_modes,
+        ..Default::default()
+    };
+    // SAFETY: `get` matches the ioctl, and `modes` holds the count it names.
+    unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_GETCONNECTOR, &mut get) }
+        .map_err(|e| format!("getconnector: {e}"))?;
+    modes.truncate(get.count_modes.min(count.count_modes) as usize);
+    (modes.iter().find(|m| m.kind & DRM_MODE_TYPE_PREFERRED != 0))
+        .or(modes.first())
+        .copied()
+        .ok_or_else(|| format!("connector {connector} lists no mode"))
 }
 
 fn add_fb(
@@ -2034,7 +2114,7 @@ const CURSOR_PROPS: [&str; 10] = [
 fn stage_cursor() -> Result<(), String> {
     let (node, mut card) = primary_node()?;
     let fd = card.raw_fd();
-    let (crtc, _, c) = lit_pipe(fd)?;
+    let (crtc, _, c) = lit_pipe(&mut card)?;
     let lit = Lit::of(fd, crtc, &c.mode);
     let (w, h) = (i32::from(c.mode.hdisplay), i32::from(c.mode.vdisplay));
     let mut cap = DrmSetClientCap {
@@ -2173,9 +2253,9 @@ fn stage_cursor() -> Result<(), String> {
 }
 
 fn stage_dpms(cycles: u32) -> Result<(), String> {
-    let (node, card) = primary_node()?;
+    let (node, mut card) = primary_node()?;
     let fd = card.raw_fd();
-    let (crtc, connector, c) = lit_pipe(fd)?;
+    let (crtc, connector, c) = lit_pipe(&mut card)?;
     let mut lit = Lit::of(fd, crtc, &c.mode);
     let (dpms, _) = property(fd, connector, DRM_MODE_OBJECT_CONNECTOR, "DPMS")?;
     let set = |value: u64| {

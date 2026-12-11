@@ -1,0 +1,7 @@
+# A guest stage: the flip stage on a pipe lit from nothing. stel loads and
+# unloads first, and the reset it ends with wipes the display the firmware
+# lit, so the second load finds every pipe dark and gated.
+insmod /stel.ko && rmmod stel || exit 1
+with-stel sh -c '
+  /bin/stel-drm flip $hold || exit 1
+  ! dmesg | grep "flip_done timed out"'

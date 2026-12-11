@@ -3,4 +3,4 @@
 # back up through the phy, a trained link and the stream.
 with-stel sh -c '
   /bin/stel-drm dpms $cycles || exit 1
-  ! dmesg | grep -E "stel: settle|nothing lit"'
+  ! dmesg | grep "stel: settle"'

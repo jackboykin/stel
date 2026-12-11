@@ -1,4 +1,4 @@
-# A guest stage: a cursor put on the pipe the firmware lit through atomic
+# A guest stage: a cursor put on the first pipe, lit, through atomic
 # commits, each frame from the blank its commit's event tells of summing to
 # where the cursor is, and a cursor off the mode drawn nowhere.
 with-stel sh -c '
