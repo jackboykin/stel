@@ -761,6 +761,7 @@ impl SpvModule {
         }
         module.fold_function_constants();
         module.unroll_constant_loops();
+        module.select_small_branches();
         for (ep, sizes) in local_size_ids {
             let size = |id: u32| {
                 module.const_u32(id).ok_or_else(|| {
@@ -1503,7 +1504,7 @@ pub(crate) fn decode_fn_inst(
     })
 }
 
-fn folds_in_a_body(op: u16) -> bool {
+pub(crate) fn folds_in_a_body(op: u16) -> bool {
     matches!(
         op,
         spv::OPSCONVERT

@@ -19,6 +19,7 @@ pub mod spirv;
 pub mod spirv_defs;
 #[rustfmt::skip]
 pub(crate) mod spirv_operands;
+mod select;
 pub mod structure;
 mod unroll;
 

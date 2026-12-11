@@ -1480,3 +1480,20 @@ fn a_test_a_constant_side_decides_is_decided() {
         }
     }
 }
+
+#[test]
+fn a_small_choice_is_a_select() {
+    let pick = |x: u32| {
+        let (s, m) = if x & 3 < 2 {
+            (x & 63, (x >> 8) & 63)
+        } else {
+            ((x >> 4) & 15 | 16, x >> 26)
+        };
+        s * 1000 + m
+    };
+    check("select", [0, 0], pick);
+    let masks = ops(&compiled("select_o.spv"))
+        .into_iter()
+        .filter(|op| matches!(op, Op::SAndSaveexecB32));
+    assert_eq!(masks.count(), 0, "a side is masked off");
+}
