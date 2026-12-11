@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use super::{LowerCtx, LoweredVal, need_op, need_ty};
 use crate::ir::{BinOp, BlockId, Op, UnOp, Val, ValInfo};
 use crate::record::CompileError;
-use crate::spirv::{SpvInst, SpvType};
+use crate::spirv::SpvInst;
 use crate::spirv_defs as spv;
 
 const V: ValInfo = ValInfo::V1;
@@ -29,15 +29,6 @@ impl LowerCtx<'_> {
         sum.ok_or_else(|| CompileError::new("a sum of no products"))
     }
 
-    fn matrix_shape(&self, ty: u32) -> Result<(usize, usize), CompileError> {
-        match self.spv.ty(ty) {
-            Some(&SpvType::Matrix { column, count }) => {
-                Ok((count as usize, self.spv.components(column)?))
-            }
-            _ => Err(CompileError::new("a matrix operation on what is no matrix")),
-        }
-    }
-
     pub(super) fn lower_matrix(
         &mut self,
         blk: BlockId,
@@ -50,7 +41,7 @@ impl LowerCtx<'_> {
         let a = operand(self, 0)?;
         let out = match inst.opcode {
             spv::OPTRANSPOSE => {
-                let (cols, rows) = self.matrix_shape(need_ty(inst, "OpTranspose")?)?;
+                let (cols, rows) = self.spv.matrix_shape(need_ty(inst, "OpTranspose")?)?;
                 let at = |c: usize, r: usize| a.get(r * cols + c).copied();
                 (0..cols * rows)
                     .map(|k| at(k / rows, k % rows))
@@ -77,7 +68,9 @@ impl LowerCtx<'_> {
             }
             spv::OPMATRIXTIMESMATRIX => {
                 let b = operand(self, 1)?;
-                let (cols, rows) = self.matrix_shape(need_ty(inst, "OpMatrixTimesMatrix")?)?;
+                let (cols, rows) = self
+                    .spv
+                    .matrix_shape(need_ty(inst, "OpMatrixTimesMatrix")?)?;
                 let inner = b.len().checked_div(cols).unwrap_or(0);
                 let mut out = Vec::with_capacity(cols * rows);
                 for column in b.chunks(inner.max(1)) {

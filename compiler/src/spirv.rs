@@ -830,6 +830,21 @@ impl SpvModule {
         }
     }
 
+    pub fn matrix_shape(&self, ty: u32) -> Result<(usize, usize), CompileError> {
+        let column = match self.ty(ty) {
+            Some(&SpvType::Matrix { column, count }) => Some((count, self.ty(column))),
+            _ => None,
+        };
+        match column {
+            Some((columns, Some(&SpvType::Vector { count: rows, .. }))) => {
+                Ok((columns as usize, rows as usize))
+            }
+            _ => Err(CompileError::new(format!(
+                "type {ty} is no matrix of vectors"
+            ))),
+        }
+    }
+
     pub fn components(&self, ty: u32) -> Result<usize, CompileError> {
         let many = |n: u32, of: usize| {
             (n as usize)
@@ -1011,7 +1026,7 @@ impl SpvModule {
                 Some(MatrixLay {
                     stride,
                     row_major: true,
-                }) => times(stride, self.components(column)? as u32),
+                }) => times(stride, self.matrix_shape(ty_id)?.1 as u32),
                 Some(MatrixLay { stride, .. }) => times(stride, count),
                 None => times(self.type_size_bytes(column)?, count),
             },
