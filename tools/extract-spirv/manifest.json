@@ -140,7 +140,7 @@
     "Log2", "FMin", "UMin", "SMin", "FMax", "UMax", "SMax", "FClamp", "UClamp", "SClamp",
     "Fma", "Sin", "Cos", "NMin", "NMax", "FMix", "Pow", "FSign", "Determinant", "MatrixInverse",
     "Round", "SSign", "Radians", "Degrees", "Tan", "Atan", "Atan2", "Sinh", "Cosh", "Tanh", "Asinh", "Acosh",
-    "Atanh", "Exp", "Log", "Step", "SmoothStep", "PackDouble2x32", "UnpackHalf2x16", "UnpackDouble2x32", "Length", "Distance", "Cross",
+    "Atanh", "Exp", "Log", "Step", "SmoothStep", "PackHalf2x16", "PackDouble2x32", "UnpackHalf2x16", "UnpackDouble2x32", "Length", "Distance", "Cross",
     "Normalize", "FaceForward", "FindILsb", "Reflect", "Refract", "NClamp", "Modf", "ModfStruct",
     "Asin", "Acos", "Frexp", "FrexpStruct", "Ldexp",
     "InterpolateAtCentroid", "InterpolateAtSample", "InterpolateAtOffset"

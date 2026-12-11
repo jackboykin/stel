@@ -358,6 +358,15 @@ fn halves_unpacked_and_lowest_set_bits() {
 }
 
 #[test]
+fn two_floats_pack_into_a_word_of_halves() {
+    check("pack", [0, 0], |x| {
+        let low = (x & 0xffff) as f32 * 0.0625 - 1000.0;
+        let high = (x >> 16) as f32 * -0.001;
+        to_half(low.into()) | to_half(high.into()) << 16
+    });
+}
+
+#[test]
 fn local_array_written_and_read_by_running_indices() {
     check("localarr", [0, 0], |x| {
         let mut a = [[0u32; 2]; 6];

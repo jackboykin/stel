@@ -230,6 +230,17 @@ impl LowerCtx<'_> {
                     .map(|h| self.un(blk, V, UnOp::CvtF32F16, h))
                     .to_vec()
             }
+            spv::GLSL_STD_450_PACKHALF2X16 => match a[..] {
+                [low, high] => {
+                    let [low, high] = [low, high].map(|x| self.un(blk, V, UnOp::CvtF16F32, x));
+                    let (mask, sixteen) =
+                        (self.emit_const_s(blk, 0xffff), self.emit_const_s(blk, 16));
+                    let low = self.bin(blk, V, BinOp::And, low, mask);
+                    let high = self.bin(blk, V, BinOp::Shl, high, sixteen);
+                    Vec::from([self.bin(blk, V, BinOp::Or, low, high)])
+                }
+                _ => return Err(CompileError::new("a word packed from no two halves")),
+            },
             spv::GLSL_STD_450_PACKDOUBLE2X32 => match a[..] {
                 [low, high] => Vec::from([self.double(blk, low, high)]),
                 _ => return Err(CompileError::new("a double packed from no two dwords")),
