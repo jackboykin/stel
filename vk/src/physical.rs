@@ -1,7 +1,7 @@
 use core::ffi::{c_char, c_void};
 use std::sync::Arc;
 
-use stel_compiler::{DESCRIPTOR_SLOT_BYTES, MAX_SET_BYTES, WAVE_SIZE, XFB_BUFFERS};
+use stel_compiler::{DESCRIPTOR_SLOT_BYTES, MAX_SET_BYTES, MAX_WORKGROUPS, WAVE_SIZE, XFB_BUFFERS};
 use stel_core::gc::v12_0_cb::ColorEncoding;
 use stel_core::gc::v12_0_rsrc::SWIZZLE_1;
 use stel_core::gc::v12_0_surface::{MAX_SIDE, Tiling};
@@ -228,7 +228,7 @@ fn limits(shared: &Shared) -> VkPhysicalDeviceLimits {
     l.maxComputeSharedMemorySize = p.gc.lds_size_per_cu_bytes;
     l.maxComputeWorkGroupInvocations = MAX_WORKGROUP_INVOCATIONS;
     l.maxComputeWorkGroupSize = [MAX_WORKGROUP_INVOCATIONS; 3];
-    l.maxComputeWorkGroupCount = [u32::MAX; 3];
+    l.maxComputeWorkGroupCount = MAX_WORKGROUPS;
     l.maxImageDimension1D = MAX_SIDE.min(IMAGE_MAX_WIDTH);
     l.maxImageDimension2D = max_extent();
     l.maxImageDimension3D = max_extent_3d();

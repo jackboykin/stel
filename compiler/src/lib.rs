@@ -33,6 +33,10 @@ pub use spec::{Spec, SpecEntry};
 /// The lanes of a wave, which is the subgroup.
 pub const WAVE_SIZE: u32 = 32;
 
+/// The workgroups a dispatch counts along each axis at most: a workgroup's id
+/// arrives whole in ttmp9 for x, and in a half of ttmp7 each for y and z.
+pub const MAX_WORKGROUPS: [u32; 3] = [u32::MAX, 1 << 16, 1 << 16];
+
 pub fn compile_compute(
     spirv_words: &[u32],
     entry: &str,
