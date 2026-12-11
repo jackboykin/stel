@@ -1,6 +1,49 @@
 use stel_core::error::Error;
-use stel_core::iface::{Blocks, Interface, MemType, Memory};
+use stel_core::iface::{Blocks, Interface, MemType, Memory, MemoryKind};
 use stel_core::mem::BLOCK_SIZE;
+
+use super::advert::Status;
+use super::vk_defs::{
+    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+    VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+    VkMemoryPropertyFlags,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Kind {
+    pub flags: VkMemoryPropertyFlags,
+    pub place: MemoryKind,
+    pub mtype: MemType,
+    status: Status,
+}
+
+pub(crate) const VRAM: Kind = Kind {
+    flags: VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
+        | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+        | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+    place: MemoryKind::Vram,
+    mtype: MemType::Nc,
+    status: Status::Proven,
+};
+
+pub(crate) const HOST: Kind = Kind {
+    flags: VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+        | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
+        | VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+    place: MemoryKind::Host,
+    mtype: MemType::Nc,
+    status: Status::Proven,
+};
+
+const KINDS: [Kind; 2] = [VRAM, HOST];
+
+pub(crate) fn kinds(
+    host_memory: bool,
+    shown: impl Fn(Status) -> bool,
+) -> impl Iterator<Item = Kind> {
+    let had = move |k: &Kind| (host_memory || k.place != MemoryKind::Host) && shown(k.status);
+    KINDS.into_iter().filter(had)
+}
 
 /// Carving granularity: one cpu page, which also meets every alignment the
 /// driver hands out so far.
@@ -204,6 +247,21 @@ pub(crate) fn free_run(used: &[u64], len: usize, count: usize, step: usize) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_types_run_in_vulkans_order() {
+        for host in [false, true] {
+            let kinds: Vec<Kind> = kinds(host, |_| true).collect();
+            assert_eq!(kinds[0], VRAM);
+            assert_eq!(kinds.contains(&HOST), host);
+            for (k, later) in kinds.iter().enumerate() {
+                for earlier in &kinds[..k] {
+                    let within = later.flags & earlier.flags == later.flags;
+                    assert!(!within, "{later:?} is told after {earlier:?}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn free_run_respects_use_and_alignment() {

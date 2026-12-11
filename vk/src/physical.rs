@@ -5,6 +5,7 @@ use stel_compiler::{DESCRIPTOR_SLOT_BYTES, MAX_SET_BYTES, MAX_WORKGROUPS, WAVE_S
 use stel_core::gc::v12_0_cb::ColorEncoding;
 use stel_core::gc::v12_0_rsrc::SWIZZLE_1;
 use stel_core::gc::v12_0_surface::{MAX_SIDE, Tiling};
+use stel_core::iface::MemoryKind;
 use stel_core::mem::BLOCK_SIZE;
 use stel_core::vm::VA_WINDOW_BYTES;
 
@@ -45,9 +46,7 @@ use super::vk_defs::{
     VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_USAGE_TRANSFER_DST_BIT,
     VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT,
     VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR, VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR,
-    VK_MEMORY_HEAP_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-    VK_MEMORY_PROPERTY_HOST_CACHED_BIT, VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU,
+    VK_MEMORY_HEAP_DEVICE_LOCAL_BIT, VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU,
     VK_POINT_CLIPPING_BEHAVIOR_ALL_CLIP_PLANES, VK_QUEUE_COMPUTE_BIT, VK_QUEUE_GRAPHICS_BIT,
     VK_QUEUE_TRANSFER_BIT, VK_QUEUE_VIDEO_DECODE_BIT_KHR, VK_RESOLVE_MODE_SAMPLE_ZERO_BIT,
     VK_SAMPLE_COUNT_1_BIT, VK_SAMPLE_COUNT_2_BIT, VK_SAMPLE_COUNT_4_BIT, VK_SAMPLE_COUNT_8_BIT,
@@ -602,30 +601,21 @@ pub(crate) unsafe extern "system" fn get_features2(
     }
 }
 
-/// Vram, host-visible and not cached; and where the host has it, host
-/// memory, cached.
 fn memory_properties(shared: &Shared) -> VkPhysicalDeviceMemoryProperties {
     let mut m: VkPhysicalDeviceMemoryProperties = super::vk_defs::zeroed();
-    m.memoryTypeCount = 1;
-    m.memoryTypes[0] = VkMemoryType {
-        propertyFlags: (VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
-            | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
-            | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT),
-        heapIndex: 0,
-    };
+    for (ty, kind) in m.memoryTypes.iter_mut().zip(shared.memory_kinds()) {
+        *ty = VkMemoryType {
+            propertyFlags: kind.flags,
+            heapIndex: (kind.place == MemoryKind::Host) as u32,
+        };
+        m.memoryTypeCount += 1;
+    }
     m.memoryHeapCount = 1;
     m.memoryHeaps[0] = VkMemoryHeap {
         size: shared.props.vram_size_bytes,
         flags: VK_MEMORY_HEAP_DEVICE_LOCAL_BIT,
     };
-    if shared.host_bytes > 0 {
-        m.memoryTypeCount = 2;
-        m.memoryTypes[1] = VkMemoryType {
-            propertyFlags: (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
-                | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
-                | VK_MEMORY_PROPERTY_HOST_CACHED_BIT),
-            heapIndex: 1,
-        };
+    if shared.has_host_memory() {
         m.memoryHeapCount = 2;
         m.memoryHeaps[1] = VkMemoryHeap {
             size: shared.host_bytes,

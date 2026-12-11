@@ -17,7 +17,7 @@ use super::handle::{
 };
 use super::instance::find_in_chain;
 use super::internal::COPIES;
-use super::memory::{Chunk, Heap, PAGE, write_words};
+use super::memory::{Chunk, Heap, Kind, PAGE, write_words};
 use super::physical::{GRAPHICS_FAMILY, PhysicalDevice, SHARE_HANDLES, VIDEO_FAMILY};
 use super::shader::{ComputePipeline, GraphicsPipeline, refusing, upload_code};
 use super::sync::{self, Fence, Lies, Look, Point, Semaphore, Turn};
@@ -634,22 +634,20 @@ pub(crate) unsafe extern "system" fn allocate_memory(
             Some(i) if i.handleType & !SHARE_HANDLES != 0 => Err(VK_ERROR_INVALID_EXTERNAL_HANDLE),
             Some(i) => dev.accept(i.fd),
             None => {
-                let host = match (*info).memoryTypeIndex {
-                    0 => false,
-                    1 if dev.shared.has_host_memory() => true,
-                    _ => return VK_ERROR_OUT_OF_DEVICE_MEMORY,
+                let index = (*info).memoryTypeIndex as usize;
+                let Some(kind) = dev.shared.memory_kinds().nth(index) else {
+                    return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+                };
+                let bytes = (*info).allocationSize;
+                let place = match (kind.place, export) {
+                    (MemoryKind::Host, _) => Blocks::Host,
+                    (MemoryKind::Vram, true) => Blocks::Adjacent,
+                    (MemoryKind::Vram, false) => Blocks::Any,
                 };
                 if export {
-                    let place = if host { Blocks::Host } else { Blocks::Adjacent };
-                    dev.alloc_shared((*info).allocationSize, place)
+                    dev.alloc_shared(bytes, place, kind.mtype)
                 } else {
-                    let place = if host { Blocks::Host } else { Blocks::Any };
-                    dev.alloc_placed(
-                        (*info).allocationSize,
-                        max_resource_align(),
-                        place,
-                        MemType::Nc,
-                    )
+                    dev.alloc_placed(bytes, max_resource_align(), place, kind.mtype)
                 }
             }
         };
@@ -666,8 +664,8 @@ pub(crate) unsafe extern "system" fn allocate_memory(
 impl Device {
     /// Memory another process may map. Vram comes in adjacent blocks of its
     /// own: any of it may become a surface the display scans out.
-    fn alloc_shared(&self, bytes: u64, place: Blocks) -> Result<Chunk, VkResult> {
-        let mem = self.shared.card().alloc(bytes, place, MemType::Nc);
+    fn alloc_shared(&self, bytes: u64, place: Blocks, mtype: MemType) -> Result<Chunk, VkResult> {
+        let mem = self.shared.card().alloc(bytes, place, mtype);
         mem.map(Chunk::shared).map_err(|e| {
             report("allocating shareable memory", &e);
             VK_ERROR_OUT_OF_DEVICE_MEMORY
@@ -730,11 +728,8 @@ pub(crate) unsafe extern "system" fn get_memory_fd_properties(
         let Some(kind) = dev.shared.card().accepts(fd as u32 as u64) else {
             return VK_ERROR_INVALID_EXTERNAL_HANDLE;
         };
-        (*out).memoryTypeBits = match kind {
-            MemoryKind::Vram => 1 << 0,
-            MemoryKind::Host if dev.shared.has_host_memory() => 1 << 1,
-            MemoryKind::Host => 1 << 0,
-        };
+        let of = |k: Kind| k.place == kind && k.mtype == MemType::Nc;
+        (*out).memoryTypeBits = 1 << dev.shared.memory_kinds().position(of).unwrap_or(0);
     }
     VK_SUCCESS
 }

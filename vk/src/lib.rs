@@ -96,8 +96,12 @@ impl Shared {
         self.host_bytes > 0
     }
 
+    pub(crate) fn memory_kinds(&self) -> impl Iterator<Item = memory::Kind> {
+        memory::kinds(self.has_host_memory(), advert::shown)
+    }
+
     pub(crate) fn memory_type_bits(&self) -> u32 {
-        if self.has_host_memory() { 0b11 } else { 0b01 }
+        (1 << self.memory_kinds().count()) - 1
     }
 
     /// The card, for one call. A panic elsewhere does not make it unusable.
