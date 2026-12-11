@@ -1,0 +1,18 @@
+#version 450
+layout(local_size_x = 1) in;
+layout(set = 0, binding = 0) coherent volatile buffer Mailbox {
+    uint asked;
+    uint seq;
+    uint answer;
+    uint taken;
+    uint polls;
+} mb;
+layout(push_constant) uniform Push { uint patience; };
+void main() {
+    mb.asked = 1u;
+    uint polls = 0u;
+    while (mb.seq == 0u && polls < patience)
+        polls++;
+    mb.taken = mb.answer;
+    mb.polls = polls;
+}

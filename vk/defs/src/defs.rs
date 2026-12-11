@@ -1434,6 +1434,16 @@ unsafe impl Zeroed for VkPhysicalDeviceTransformFeedbackPropertiesEXT {}
 const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); z::<u32>(); z::<u64>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<u32>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub struct VkPhysicalDeviceCoherentMemoryFeaturesAMD {
+    pub sType: VkStructureType,
+    pub pNext: *mut c_void,
+    pub deviceCoherentMemory: u32,
+}
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceCoherentMemoryFeaturesAMD {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); };
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub struct VkPipelineRasterizationStateStreamCreateInfoEXT {
     pub sType: VkStructureType,
     pub pNext: *const c_void,
@@ -5896,6 +5906,7 @@ pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES_
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES: VkStructureType = 1000190002;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT: VkStructureType = 1000028000;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT: VkStructureType = 1000028001;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COHERENT_MEMORY_FEATURES_AMD: VkStructureType = 1000229000;
 pub const VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_STREAM_CREATE_INFO_EXT: VkStructureType = 1000028002;
 pub const VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT: VkBufferUsageFlagBits = 2048;
 pub const VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_COUNTER_BUFFER_BIT_EXT: VkBufferUsageFlagBits = 4096;
@@ -9134,6 +9145,10 @@ const _: () = assert!(offset_of!(VkPhysicalDeviceTransformFeedbackPropertiesEXT,
 const _: () = assert!(offset_of!(VkPhysicalDeviceTransformFeedbackPropertiesEXT, transformFeedbackStreamsLinesTriangles) == 48);
 const _: () = assert!(offset_of!(VkPhysicalDeviceTransformFeedbackPropertiesEXT, transformFeedbackRasterizationStreamSelect) == 52);
 const _: () = assert!(offset_of!(VkPhysicalDeviceTransformFeedbackPropertiesEXT, transformFeedbackDraw) == 56);
+const _: () = assert!(size_of::<VkPhysicalDeviceCoherentMemoryFeaturesAMD>() == 24);
+const _: () = assert!(offset_of!(VkPhysicalDeviceCoherentMemoryFeaturesAMD, sType) == 0);
+const _: () = assert!(offset_of!(VkPhysicalDeviceCoherentMemoryFeaturesAMD, pNext) == 8);
+const _: () = assert!(offset_of!(VkPhysicalDeviceCoherentMemoryFeaturesAMD, deviceCoherentMemory) == 16);
 const _: () = assert!(size_of::<VkPipelineRasterizationStateStreamCreateInfoEXT>() == 24);
 const _: () = assert!(offset_of!(VkPipelineRasterizationStateStreamCreateInfoEXT, sType) == 0);
 const _: () = assert!(offset_of!(VkPipelineRasterizationStateStreamCreateInfoEXT, pNext) == 8);

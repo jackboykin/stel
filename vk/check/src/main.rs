@@ -46,14 +46,14 @@ use stel_vk_defs::{
     VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_ACCESS_HOST_READ_BIT,
     VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
     VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFORM_FEEDBACK_COUNTER_WRITE_BIT_EXT,
-    VK_ACCESS_TRANSFORM_FEEDBACK_WRITE_BIT_EXT, VK_ATTACHMENT_LOAD_OP_CLEAR,
-    VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_DONT_CARE,
-    VK_ATTACHMENT_STORE_OP_STORE, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD,
-    VK_BORDER_COLOR_FLOAT_CUSTOM_EXT, VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE,
-    VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-    VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-    VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-    VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT,
+    VK_ACCESS_TRANSFORM_FEEDBACK_WRITE_BIT_EXT, VK_AMD_DEVICE_COHERENT_MEMORY_EXTENSION_NAME,
+    VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_LOAD_OP_LOAD,
+    VK_ATTACHMENT_STORE_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_STORE, VK_BLEND_FACTOR_ONE,
+    VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD, VK_BORDER_COLOR_FLOAT_CUSTOM_EXT,
+    VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE, VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK,
+    VK_BUFFER_USAGE_INDEX_BUFFER_BIT, VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
+    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+    VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT,
     VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_COUNTER_BUFFER_BIT_EXT, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
     VK_COMMAND_BUFFER_LEVEL_PRIMARY, VK_COMPARE_OP_ALWAYS, VK_COMPARE_OP_LESS, VK_CULL_MODE_NONE,
     VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
@@ -89,7 +89,8 @@ use stel_vk_defs::{
     VK_KHR_MULTIVIEW_EXTENSION_NAME, VK_KHR_ROBUSTNESS_2_EXTENSION_NAME,
     VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME, VK_LINE_RASTERIZATION_MODE_BRESENHAM,
     VK_LINE_RASTERIZATION_MODE_RECTANGULAR, VK_LOD_CLAMP_NONE, VK_LOGIC_OP_COPY,
-    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+    VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+    VK_MEMORY_PROPERTY_DEVICE_UNCACHED_BIT_AMD, VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_PIPELINE_BIND_POINT_COMPUTE,
     VK_PIPELINE_BIND_POINT_GRAPHICS, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
@@ -121,6 +122,7 @@ use stel_vk_defs::{
     VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR, VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
     VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, VK_STRUCTURE_TYPE_MEMORY_BARRIER,
     VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COHERENT_MEMORY_FEATURES_AMD,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES,
@@ -184,13 +186,14 @@ use stel_vk_defs::{
     VkImageViewUsageCreateInfo, VkImportMemoryFdInfoKHR, VkInstance, VkInstanceCreateInfo,
     VkLineRasterizationMode, VkMemoryAllocateInfo, VkMemoryBarrier, VkMemoryDedicatedAllocateInfo,
     VkMemoryGetFdInfoKHR, VkMemoryPropertyFlags, VkMemoryRequirements, VkOffset2D, VkOffset3D,
-    VkPhysicalDevice, VkPhysicalDeviceCustomBorderColorFeaturesEXT,
-    VkPhysicalDeviceDepthClipEnableFeaturesEXT, VkPhysicalDeviceDepthStencilResolveProperties,
-    VkPhysicalDeviceDynamicRenderingFeatures, VkPhysicalDeviceExternalBufferInfo,
-    VkPhysicalDeviceExternalImageFormatInfo, VkPhysicalDeviceFeatures, VkPhysicalDeviceFeatures2,
-    VkPhysicalDeviceImageFormatInfo2, VkPhysicalDeviceLineRasterizationFeatures,
-    VkPhysicalDeviceMaintenance5Features, VkPhysicalDeviceMemoryProperties,
-    VkPhysicalDeviceMultiviewFeatures, VkPhysicalDeviceProperties, VkPhysicalDeviceProperties2,
+    VkPhysicalDevice, VkPhysicalDeviceCoherentMemoryFeaturesAMD,
+    VkPhysicalDeviceCustomBorderColorFeaturesEXT, VkPhysicalDeviceDepthClipEnableFeaturesEXT,
+    VkPhysicalDeviceDepthStencilResolveProperties, VkPhysicalDeviceDynamicRenderingFeatures,
+    VkPhysicalDeviceExternalBufferInfo, VkPhysicalDeviceExternalImageFormatInfo,
+    VkPhysicalDeviceFeatures, VkPhysicalDeviceFeatures2, VkPhysicalDeviceImageFormatInfo2,
+    VkPhysicalDeviceLineRasterizationFeatures, VkPhysicalDeviceMaintenance5Features,
+    VkPhysicalDeviceMemoryProperties, VkPhysicalDeviceMultiviewFeatures,
+    VkPhysicalDeviceProperties, VkPhysicalDeviceProperties2,
     VkPhysicalDeviceRobustness2FeaturesKHR, VkPhysicalDeviceScalarBlockLayoutFeatures,
     VkPhysicalDeviceTransformFeedbackFeaturesEXT, VkPhysicalDeviceVertexAttributeDivisorFeatures,
     VkPipeline, VkPipelineCacheCreateInfo, VkPipelineCacheHeaderVersionOne,
@@ -245,6 +248,7 @@ struct Vk {
     line_modes: bool,
     divisor: bool,
     xfb: bool,
+    coherent_memory: bool,
 }
 
 impl Vk {
@@ -288,7 +292,8 @@ const INSTANCE_EXTENSIONS: [&CStr; 2] = [
     VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME,
     VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME,
 ];
-const DEVICE_EXTENSIONS: [&CStr; 22] = [
+const DEVICE_EXTENSIONS: [&CStr; 23] = [
+    VK_AMD_DEVICE_COHERENT_MEMORY_EXTENSION_NAME,
     VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME,
     VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME,
     VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME,
@@ -466,6 +471,7 @@ fn run() -> Result<u32, String> {
         line_modes: false,
         divisor: false,
         xfb: false,
+        coherent_memory: false,
     };
     // SAFETY: every call below follows the Vulkan API with valid arguments.
     unsafe { exercise(&mut vk, &opts) }
@@ -602,6 +608,9 @@ unsafe fn exercise(vk: &mut Vk, opts: &RunOpts) -> Result<u32, String> {
         let mut tf: VkPhysicalDeviceTransformFeedbackFeaturesEXT = core::mem::zeroed();
         tf.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT;
         vd.pNext = (&raw mut tf).cast();
+        let mut cm: VkPhysicalDeviceCoherentMemoryFeaturesAMD = core::mem::zeroed();
+        cm.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COHERENT_MEMORY_FEATURES_AMD;
+        tf.pNext = (&raw mut cm).cast();
         let mut f2: VkPhysicalDeviceFeatures2 = core::mem::zeroed();
         f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
         f2.pNext = (&raw mut mv).cast();
@@ -630,6 +639,8 @@ unsafe fn exercise(vk: &mut Vk, opts: &RunOpts) -> Result<u32, String> {
             && vk.has(VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME);
         vk.xfb = tf.transformFeedback != 0 && vk.has(VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME);
         tf.geometryStreams = 0;
+        vk.coherent_memory =
+            cm.deviceCoherentMemory != 0 && vk.has(VK_AMD_DEVICE_COHERENT_MEMORY_EXTENSION_NAME);
         let mut core_features: VkPhysicalDeviceFeatures = core::mem::zeroed();
         core_features.depthClamp = f2.features.depthClamp;
         let mut features: *mut VkBaseOutStructure = null_mut();
@@ -644,6 +655,7 @@ unsafe fn exercise(vk: &mut Vk, opts: &RunOpts) -> Result<u32, String> {
             ((&raw mut lr).cast(), vk.line_modes),
             ((&raw mut vd).cast(), vk.divisor),
             ((&raw mut tf).cast(), vk.xfb),
+            ((&raw mut cm).cast(), vk.coherent_memory),
         ] {
             if on {
                 (*s).pNext = features;
@@ -871,6 +883,7 @@ unsafe fn exercise(vk: &mut Vk, opts: &RunOpts) -> Result<u32, String> {
         failures += pipeline_cache(vk)?;
         failures += draw_state(vk, &b)?;
         failures += compute_shaders(vk)?;
+        failures += mailbox(vk)?;
         failures += graphics_scenes(vk, opts)?;
         if opts.stress_secs > 0 {
             failures += stress_compute(vk, opts.stress_secs)?;
@@ -2195,6 +2208,75 @@ unsafe fn compute_shaders(vk: &Vk) -> Result<u32, String> {
         for buf in [buf0.buffer, buf1.buffer, buf2.buffer] {
             cmd!(vk, PFN_vkDestroyBuffer)(d, buf, null());
         }
+        cmd!(vk, PFN_vkFreeMemory)(d, mem.0, null());
+    }
+    Ok(failures)
+}
+
+unsafe fn mailbox(vk: &Vk) -> Result<u32, String> {
+    #[repr(C)]
+    struct Mailbox {
+        asked: u32,
+        seq: u32,
+        answer: u32,
+        taken: u32,
+        polls: u32,
+    }
+    const PATIENCE: u32 = 1 << 24;
+    if !vk.coherent_memory {
+        return Ok(0);
+    }
+    let mut failures = 0;
+    // SAFETY: `vk` holds live handles; the mapped words lie inside the page allocated here.
+    unsafe {
+        let d = vk.device;
+        let req = VkMemoryRequirements {
+            size: 4096,
+            alignment: 0,
+            memoryTypeBits: !0,
+        };
+        let coherent = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+            | VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD
+            | VK_MEMORY_PROPERTY_DEVICE_UNCACHED_BIT_AMD;
+        let mem = alloc_for(vk, &req, coherent, true, null())?;
+        let buf = buffer(vk, mem, 0, req.size)?;
+        let mb = buf.cpu.cast::<Mailbox>();
+        let (dsl, dpool, dsets) = storage_sets(vk, 1, 1)?;
+        write_ssbo(vk, dsets[0], 0, buf.buffer);
+        let pipe = compute_pipeline(vk, spv!("mailbox"), dsl, 4)?;
+        mb.write_bytes(0, 1);
+
+        begin(vk, vk.cbuf)?;
+        dispatch(vk, &pipe, dsets[0], &[PATIENCE], 1);
+        vk_ok(cmd!(vk, PFN_vkEndCommandBuffer)(vk.cbuf), "end mailbox")?;
+        submit(vk, 0)?;
+        let give_up = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let asked = || (&raw const (*mb).asked).read_volatile() == 1;
+        while !asked() && std::time::Instant::now() < give_up {
+            core::hint::spin_loop();
+        }
+        let asked = asked();
+        (&raw mut (*mb).answer).write_volatile(0x5eed);
+        (&raw mut (*mb).seq).write_volatile(1);
+        // Write-combined, the two stores could wait in the cpu while the shader polls.
+        std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+        vk_ok(cmd!(vk, PFN_vkQueueWaitIdle)(vk.queue), "wait mailbox")?;
+        check(
+            asked,
+            "the cpu sees a shader's store while the shader runs",
+            &mut failures,
+        );
+        let polls = (&raw const (*mb).polls).read_volatile();
+        check(
+            (&raw const (*mb).taken).read_volatile() == 0x5eed && polls < PATIENCE,
+            &format!("a shader polling for the cpu's store takes its answer after {polls} polls"),
+            &mut failures,
+        );
+
+        destroy_pipe(vk, pipe);
+        cmd!(vk, PFN_vkDestroyDescriptorPool)(d, dpool, null());
+        cmd!(vk, PFN_vkDestroyDescriptorSetLayout)(d, dsl, null());
+        cmd!(vk, PFN_vkDestroyBuffer)(d, buf.buffer, null());
         cmd!(vk, PFN_vkFreeMemory)(d, mem.0, null());
     }
     Ok(failures)
