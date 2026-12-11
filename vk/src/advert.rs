@@ -94,9 +94,11 @@ const BORDERS: Status = Proven;
 /// Vertex shaders that capture their outputs, in stream 0.
 const XFB: Status = Proven;
 
-/// 16- and 8-bit values in storage buffers: moved, converted, and integers
-/// computed with; a 16-bit float computed with is refused.
+/// 16- and 8-bit values in storage buffers.
 const NARROW_STORAGE: Status = Unproven;
+
+/// Integers and floats of other widths than 32 bits, computed with.
+const WIDTHS: Status = Unproven;
 
 /// Attributes that step per instance by a divisor of their binding's.
 const DIVISOR: Status = Proven;
@@ -486,6 +488,9 @@ const FEATURES: &[(Feature, Status)] = &[
     // shader that names its sample.
     (Feature::sampleRateShading, Proven),
     (Feature::textureCompressionBC, Proven),
+    (Feature::shaderFloat64, WIDTHS),
+    (Feature::shaderInt64, WIDTHS),
+    (Feature::shaderInt16, WIDTHS),
     (Feature::depthBiasClamp, Unproven),
     (Feature::depthBounds, Unproven),
     // Helper lanes are kept from memory; a writing shader without early
@@ -510,6 +515,8 @@ const FEATURES: &[(Feature, Status)] = &[
     (Feature::scalarBlockLayout, Proven),
     (Feature::storageBuffer16BitAccess, NARROW_STORAGE),
     (Feature::storageBuffer8BitAccess, NARROW_STORAGE),
+    (Feature::shaderFloat16, WIDTHS),
+    (Feature::shaderInt8, WIDTHS),
     // Whether depth is clipped, said apart from whether it is clamped.
     (Feature::depthClipEnable, Proven),
     // Null descriptors and null index buffers are zeros, which read as no
@@ -529,8 +536,8 @@ const FEATURES: &[(Feature, Status)] = &[
     // Strictly weaker than `scalarBlockLayout`, already proven.
     (Feature::uniformBufferStandardLayout, Proven),
     // A broadcast reads its lane from a scalar register, so a lane known only
-    // at run time serves as a constant does; and no 8-, 16- or 64-bit type
-    // is one a shader computes with.
+    // at run time serves as a constant does; and a subgroup operation takes
+    // an 8-, 16- or 64-bit type wherever a shader may compute with one.
     (Feature::subgroupBroadcastDynamicId, Proven),
     (Feature::shaderSubgroupExtendedTypes, Proven),
     (Feature::shaderTerminateInvocation, Unproven),
@@ -729,7 +736,6 @@ mod tests {
             "shaderStorageBufferArrayDynamicIndexing",
             "shaderStorageImageArrayDynamicIndexing",
             "shaderImageGatherExtended",
-            "shaderInt16",
             "largePoints",
             "samplerYcbcrConversion",
             "variablePointers",
@@ -737,7 +743,6 @@ mod tests {
             "samplerMirrorClampToEdge",
             "shaderUniformTexelBufferArrayDynamicIndexing",
             "shaderStorageTexelBufferArrayDynamicIndexing",
-            "shaderInt8",
             "globalPriorityQuery",
             "shaderSubgroupRotate",
             "shaderSubgroupRotateClustered",
