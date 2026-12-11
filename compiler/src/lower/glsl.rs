@@ -3,6 +3,7 @@ use alloc::vec::Vec;
 use super::{LowerCtx, LoweredVal};
 use crate::ir::{BinOp, BlockId, CmpOp, Op, UnOp, Val, ValInfo};
 use crate::record::CompileError;
+use crate::spirv::SpvType;
 use crate::spirv_defs as spv;
 
 const V: ValInfo = ValInfo::V1;
@@ -288,6 +289,36 @@ impl LowerCtx<'_> {
                     self.lower_store(blk, to, LoweredVal::from_components(whole))?;
                 }
                 out
+            }
+            spv::GLSL_STD_450_FREXP | spv::GLSL_STD_450_FREXPSTRUCT => {
+                let mut out: Vec<Val> = a
+                    .iter()
+                    .map(|&x| self.un(blk, V, UnOp::FrexpMant, x))
+                    .collect();
+                let exp: Vec<Val> = a
+                    .iter()
+                    .map(|&x| self.un(blk, V, UnOp::FrexpExp, x))
+                    .collect();
+                if op == spv::GLSL_STD_450_FREXPSTRUCT {
+                    out.extend(exp);
+                } else {
+                    let to = super::need_op(args, 1, "Frexp")?;
+                    let ty = self.ty_of(to)?;
+                    let (Some(&SpvType::Pointer { pointee, .. }), LoweredVal::Ptr(to)) =
+                        (self.spv.ty(ty), self.get_val(blk, to)?)
+                    else {
+                        return Err(CompileError::new("Frexp stores through what is no pointer"));
+                    };
+                    let exp = self.rest(blk, pointee, exp, false);
+                    self.lower_store(blk, to, LoweredVal::from_components(exp))?;
+                }
+                out
+            }
+            spv::GLSL_STD_450_LDEXP => {
+                let e = arg(self, 1)?;
+                let each = a.iter().enumerate();
+                each.map(|(k, &x)| self.bin(blk, V, BinOp::Ldexp, x, at(&e, k)))
+                    .collect()
             }
             spv::GLSL_STD_450_LENGTH => Vec::from([self.length(blk, &a)?]),
             spv::GLSL_STD_450_DISTANCE => {

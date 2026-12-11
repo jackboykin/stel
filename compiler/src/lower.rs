@@ -846,6 +846,7 @@ impl<'a> LowerCtx<'a> {
                 inst.operands.get(1).copied(),
                 Some(
                     spv::GLSL_STD_450_SABS
+                        | spv::GLSL_STD_450_LDEXP
                         | spv::GLSL_STD_450_SSIGN
                         | spv::GLSL_STD_450_SMIN
                         | spv::GLSL_STD_450_SMAX

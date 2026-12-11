@@ -152,6 +152,10 @@ pub enum UnOp {
     Ceil,
     Trunc,
     Rndne,
+    /// `x` as `m * 2^e`, `m` in [0.5, 1): `FrexpMant` is `m`, and `FrexpExp`
+    /// is `e` as a dword at any width.
+    FrexpMant,
+    FrexpExp,
     /// Conversions are named as the instruction is: result type, then source type.
     CvtF32I32,
     CvtF32U32,
@@ -197,6 +201,7 @@ pub enum BinOp {
     MulF,
     MinF,
     MaxF,
+    Ldexp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

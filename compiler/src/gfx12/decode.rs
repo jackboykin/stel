@@ -81,7 +81,9 @@ ops! {
     VCvtI32F64 "v_cvt_i32_f64", VCvtF64I32 "v_cvt_f64_i32", VCvtF32F64 "v_cvt_f32_f64",
     VCvtF64F32 "v_cvt_f64_f32", VCvtU32F64 "v_cvt_u32_f64", VCvtF64U32 "v_cvt_f64_u32",
     VTruncF64 "v_trunc_f64", VCeilF64 "v_ceil_f64", VRndneF64 "v_rndne_f64",
-    VFloorF64 "v_floor_f64",
+    VFloorF64 "v_floor_f64", VFrexpExpI32F64 "v_frexp_exp_i32_f64",
+    VFrexpMantF64 "v_frexp_mant_f64", VFrexpExpI32F32 "v_frexp_exp_i32_f32",
+    VFrexpMantF32 "v_frexp_mant_f32",
     VCndmaskB32 "v_cndmask_b32", VAddF32 "v_add_f32", VSubF32 "v_sub_f32",
     VSubrevF32 "v_subrev_f32", VMulF32 "v_mul_f32", VFmacF32 "v_fmac_f32",
     VMinNumF32 "v_min_num_f32", VMaxNumF32 "v_max_num_f32", VMinI32 "v_min_i32",
@@ -91,7 +93,8 @@ ops! {
     VSubNcU32 "v_sub_nc_u32", VSubrevNcU32 "v_subrev_nc_u32",
     VCvtPkrtzF16F32 "v_cvt_pk_rtz_f16_f32",
     VAddF64 "v_add_f64", VMulF64 "v_mul_f64", VMinNumF64 "v_min_num_f64",
-    VMaxNumF64 "v_max_num_f64", VFmaF64 "v_fma_f64",
+    VMaxNumF64 "v_max_num_f64", VFmaF64 "v_fma_f64", VLdexpF32 "v_ldexp_f32",
+    VLdexpF64 "v_ldexp_f64",
     VFmaF32 "v_fma_f32", VBfeU32 "v_bfe_u32", VBfeI32 "v_bfe_i32", VBfiB32 "v_bfi_b32",
     VMulLoU32 "v_mul_lo_u32", VMulHiU32 "v_mul_hi_u32", VMulHiI32 "v_mul_hi_i32",
     VLshlAddU32 "v_lshl_add_u32", VAdd3U32 "v_add3_u32", VBcntU32B32 "v_bcnt_u32_b32", VMbcntLoU32B32 "v_mbcnt_lo_u32_b32",
@@ -177,8 +180,10 @@ impl Op {
 
     pub fn valu_dwords(self) -> (u8, [u8; 3]) {
         let (result, source) = match self {
+            Op::VLdexpF64 => return (2, [2, 1, 1]),
             Op::VCvtF64I32 | Op::VCvtF64U32 | Op::VCvtF64F32 => (2, 1),
-            Op::VCvtI32F64
+            Op::VFrexpExpI32F64
+            | Op::VCvtI32F64
             | Op::VCvtU32F64
             | Op::VCvtF32F64
             | Op::VCmpEqF64
@@ -192,6 +197,7 @@ impl Op {
             | Op::VCeilF64
             | Op::VRndneF64
             | Op::VFloorF64
+            | Op::VFrexpMantF64
             | Op::VAddF64
             | Op::VMulF64
             | Op::VMinNumF64
@@ -343,6 +349,10 @@ const VOP1: &[(u32, Op)] = &[
     (d::OP_V_CEIL_F64, Op::VCeilF64),
     (d::OP_V_RNDNE_F64, Op::VRndneF64),
     (d::OP_V_FLOOR_F64, Op::VFloorF64),
+    (d::OP_V_FREXP_EXP_I32_F64, Op::VFrexpExpI32F64),
+    (d::OP_V_FREXP_MANT_F64, Op::VFrexpMantF64),
+    (d::OP_V_FREXP_EXP_I32_F32, Op::VFrexpExpI32F32),
+    (d::OP_V_FREXP_MANT_F32, Op::VFrexpMantF32),
 ];
 
 const VOP2: &[(u32, Op)] = &[
@@ -392,6 +402,8 @@ const VOP3: &[(u32, Op)] = &[
     (d::OP_V_CVT_PK_I16_I32, Op::VCvtPkI16I32),
     (d::OP_V_READLANE_B32, Op::VReadlaneB32),
     (d::OP_V_FMA_F64, Op::VFmaF64),
+    (d::OP_V_LDEXP_F32, Op::VLdexpF32),
+    (d::OP_V_LDEXP_F64, Op::VLdexpF64),
 ];
 
 const VOP3SD: &[(u32, Op)] = &[
@@ -1568,6 +1580,7 @@ mod tests {
                 vec![format!("{n} v5, v7, s9")]
             }
             Op::VAddCoU32 | Op::VSubCoU32 => vec![format!("{n} v5, s7, v9, 64")],
+            Op::VLdexpF32 | Op::VLdexpF64 => vec![format!("{n} {v5}, {v7}, {}", s(9, 1))],
             Op::VCvtF16F32 => vec![format!("{n}_e32 v5.l, v7"), format!("{n}_e64 v5.l, s7")],
             Op::VCvtF32F16 => vec![format!("{n}_e32 v5, v7.l"), format!("{n}_e64 v5, s7")],
             Op::VInterpP10F32 | Op::VInterpP2F32 => vec![format!("{n} v5, v7, v9, v11 wait_exp:2")],

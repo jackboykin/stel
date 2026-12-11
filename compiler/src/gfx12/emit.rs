@@ -848,6 +848,7 @@ impl<'a> Emitter<'a> {
                             UnOp::Ceil => d::OP_V_CEIL_F64,
                             UnOp::Trunc => d::OP_V_TRUNC_F64,
                             UnOp::Rndne => d::OP_V_RNDNE_F64,
+                            UnOp::FrexpMant => d::OP_V_FREXP_MANT_F64,
                             UnOp::CvtF64I32 => d::OP_V_CVT_F64_I32,
                             UnOp::CvtF64U32 => d::OP_V_CVT_F64_U32,
                             UnOp::CvtF64F32 => d::OP_V_CVT_F64_F32,
@@ -928,6 +929,9 @@ impl<'a> Emitter<'a> {
                         UnOp::Ceil => d::OP_V_CEIL_F32,
                         UnOp::Trunc => d::OP_V_TRUNC_F32,
                         UnOp::Rndne => d::OP_V_RNDNE_F32,
+                        UnOp::FrexpMant => d::OP_V_FREXP_MANT_F32,
+                        UnOp::FrexpExp if self.func.info(a).width == 2 => d::OP_V_FREXP_EXP_I32_F64,
+                        UnOp::FrexpExp => d::OP_V_FREXP_EXP_I32_F32,
                         UnOp::CvtF32I32 => d::OP_V_CVT_F32_I32,
                         UnOp::CvtF32U32 => d::OP_V_CVT_F32_U32,
                         UnOp::CvtI32F32 => d::OP_V_CVT_I32_F32,
@@ -975,6 +979,9 @@ impl<'a> Emitter<'a> {
                             BinOp::MaxF => {
                                 self.emit_valu_bin(d::OP_V_MAX_NUM_F64, vd, sa, sb, true)
                             }
+                            BinOp::Ldexp => {
+                                self.emit_vop3(d::OP_V_LDEXP_F64, vd, sa, sb, zero, mods)
+                            }
                             _ => return Err(no_form("double", op)),
                         },
                         BinOp::Add => self.emit_valu_bin(d::OP_V_ADD_NC_U32, vd, sa, sb, true),
@@ -984,6 +991,7 @@ impl<'a> Emitter<'a> {
                         BinOp::Mul => self.emit_vop3(d::OP_V_MUL_LO_U32, vd, sa, sb, zero, mods),
                         BinOp::MulHiU => self.emit_vop3(d::OP_V_MUL_HI_U32, vd, sa, sb, zero, mods),
                         BinOp::MulHiI => self.emit_vop3(d::OP_V_MUL_HI_I32, vd, sa, sb, zero, mods),
+                        BinOp::Ldexp => self.emit_vop3(d::OP_V_LDEXP_F32, vd, sa, sb, zero, mods),
                         BinOp::And => self.emit_valu_bin(d::OP_V_AND_B32, vd, sa, sb, true),
                         BinOp::Or => self.emit_valu_bin(d::OP_V_OR_B32, vd, sa, sb, true),
                         BinOp::Xor => self.emit_valu_bin(d::OP_V_XOR_B32, vd, sa, sb, true),

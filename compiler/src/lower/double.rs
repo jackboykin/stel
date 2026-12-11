@@ -51,7 +51,10 @@ impl LowerCtx<'_> {
     }
 
     pub(super) fn double_un(&mut self, blk: BlockId, op: UnOp, x: Val) -> Val {
-        let narrows = matches!(op, UnOp::CvtI32F64 | UnOp::CvtU32F64 | UnOp::CvtF32F64);
+        let narrows = matches!(
+            op,
+            UnOp::CvtI32F64 | UnOp::CvtU32F64 | UnOp::CvtF32F64 | UnOp::FrexpExp
+        );
         match op {
             UnOp::NegF | UnOp::AbsF => {
                 let [low, high] = self.dwords(blk, x);

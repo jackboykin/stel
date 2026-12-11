@@ -142,6 +142,7 @@
     "Round", "SSign", "Radians", "Degrees", "Tan", "Atan", "Atan2", "Sinh", "Cosh", "Tanh", "Asinh", "Acosh",
     "Atanh", "Exp", "Log", "Step", "SmoothStep", "PackDouble2x32", "UnpackHalf2x16", "UnpackDouble2x32", "Length", "Distance", "Cross",
     "Normalize", "FaceForward", "FindILsb", "Reflect", "Refract", "NClamp", "Modf", "ModfStruct",
+    "Frexp", "FrexpStruct", "Ldexp",
     "InterpolateAtCentroid", "InterpolateAtSample", "InterpolateAtOffset"
   ]
 }

@@ -364,6 +364,7 @@ fn float_op(op: Op, s: [u32; 3], fp: Fp) -> Option<u32> {
         Op::VFmacF32 | Op::VFmaF32 => arith(fp, [a, b, c], |[x, y, z]| math::fma_f32(x, y, z)),
         Op::VMinNumF32 => min_max(fp, a, b, false),
         Op::VMaxNumF32 => min_max(fp, a, b, true),
+        Op::VLdexpF32 => arith(fp, [a], |[x]| math::ldexp_f32(x, b as i32)),
         Op::VCvtF32I32 => fp.output((a as i32 as f32).to_bits()),
         Op::VCvtF32U32 => fp.output((a as f32).to_bits()),
         // §13.3 quiets a NaN; a half's own denormals keep or flush by the
@@ -380,6 +381,8 @@ fn float_op(op: Op, s: [u32; 3], fp: Fp) -> Option<u32> {
         Op::VCeilF32 => round(fp, a, math::ceil_f32),
         Op::VRndneF32 => round(fp, a, math::round_ties_even_f32),
         Op::VFloorF32 => round(fp, a, math::floor_f32),
+        Op::VFrexpMantF32 => arith(fp, [a], |[x]| math::frexp_f64(f64::from(x)).0 as f32),
+        Op::VFrexpExpI32F32 => math::frexp_f64(f64::from(f(fp.input(a)))).1 as u32,
         Op::VExpF32 => approx(a, math::exp2_f64),
         Op::VLogF32 => approx(a, math::log2_f64),
         Op::VRcpF32 => approx(a, |x| 1.0 / x),
@@ -492,6 +495,9 @@ fn double_op(op: Op, s: [u64; 3], fp: Fp) -> Option<(u64, bool)> {
         Op::VCeilF64 => arith64(fp, [a], |[x]| math::ceil_f64(x)),
         Op::VRndneF64 => arith64(fp, [a], |[x]| math::round_ties_even_f64(x)),
         Op::VFloorF64 => arith64(fp, [a], |[x]| math::floor_f64(x)),
+        Op::VFrexpMantF64 => arith64(fp, [a], |[x]| math::frexp_f64(x).0),
+        Op::VFrexpExpI32F64 => u64::from(math::frexp_f64(d(fp.input64(a))).1 as u32),
+        Op::VLdexpF64 => arith64(fp, [a], |[x]| math::ldexp_f64(x, b as i32)),
         Op::VCvtF64I32 => f64::from(a as i32).to_bits(),
         Op::VCvtF64U32 => f64::from(a as u32).to_bits(),
         Op::VCvtF64F32 => match fp.input(a as u32) {

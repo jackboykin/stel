@@ -301,7 +301,7 @@ pub(crate) fn sqrt_f64(x: f64) -> f64 {
 }
 
 /// `x * 2^k`, rounded once, as musl's `scalbn`.
-fn ldexp_f64(x: f64, k: i32) -> f64 {
+pub(crate) fn ldexp_f64(x: f64, k: i32) -> f64 {
     let (up, down) = (f64::from_bits(0x7fe << 52), f64::from_bits(0x036 << 52));
     let (mut x, mut k) = (x, k);
     for _ in 0..2 {
@@ -314,6 +314,25 @@ fn ldexp_f64(x: f64, k: i32) -> f64 {
         }
     }
     x * f64::from_bits(((k.clamp(-1022, 1023) + 1023) as u64) << 52)
+}
+
+/// `x * 2^k` rounded once: for `|k| <= 400` the product is exact in a
+/// double, and a larger `k` ends where 400 does.
+pub(crate) fn ldexp_f32(x: f32, k: i32) -> f32 {
+    (f64::from(x) * f64::from_bits(((k.clamp(-400, 400) + 1023) as u64) << 52)) as f32
+}
+
+pub(crate) fn frexp_f64(x: f64) -> (f64, i32) {
+    if x == 0.0 || !x.is_finite() {
+        return (x, 0);
+    }
+    let (x, below) = match x.is_subnormal() {
+        true => (x * f64::from_bits(0x435 << 52), 54),
+        false => (x, 0),
+    };
+    let b = x.to_bits();
+    let e = (b >> 52 & 0x7ff) as i32 - 1022 - below;
+    (f64::from_bits(b & !(0x7ff << 52) | 1022 << 52), e)
 }
 
 /// `2^x` in `f64` to full 53-bit precision: range-reduced to `|r| <= 0.5` so

@@ -643,7 +643,9 @@ fn widths_agree(func: &Function, inst: &Inst) -> bool {
     match inst.op {
         Op::Un(UnOp::CvtF64I32 | UnOp::CvtF64U32 | UnOp::CvtF64F32, a) => (dst, w(a)) == (2, 1),
         Op::Un(UnOp::CvtI32F64 | UnOp::CvtU32F64 | UnOp::CvtF32F64, a) => (dst, w(a)) == (1, 2),
+        Op::Un(UnOp::FrexpExp, _) => dst == 1,
         Op::Un(_, a) => w(a) == dst,
+        Op::Bin(BinOp::Ldexp, a, b) => w(a) == dst && w(b) == 1,
         Op::Bin(_, a, b) => w(a) == dst && w(b) == dst,
         Op::VFma(a, b, c) => [a, b, c].iter().all(|&v| w(v) == dst),
         Op::Cmp(_, a, b) => w(a) == w(b),

@@ -1,3 +1,4 @@
+use alloc::format;
 use alloc::vec::Vec;
 
 use super::{LowerCtx, LoweredVal, moves, need_op, need_result, unsupported};
@@ -152,10 +153,31 @@ impl LowerCtx<'_> {
                     out.extend(self.extreme64(blk, signed, true, raised, high)?);
                 }
             }
-            _ => {
+            // An exponent past a dword takes any float past its range, as the
+            // dword's own end does.
+            (_, spv::GLSL_STD_450_LDEXP) => {
+                let (top, most) = (
+                    self.emit_const_s(blk, 31),
+                    self.emit_const_s(blk, i32::MAX as u32),
+                );
+                for (&[x, _], &e) in a.iter().zip(arg(1)?) {
+                    let low_sign = self.dword(blk, BinOp::Ashr, e[0], top);
+                    let fits = self.lower_bin_elem(blk, spv::OPIEQUAL, e[1], low_sign)?;
+                    let sign = self.sign64(blk, e);
+                    let end = self.dword(blk, BinOp::Xor, sign, most);
+                    let e = self.choose(blk, fits, e[0], end)?;
+                    out.push(self.bin(blk, ValInfo::V1, BinOp::Ldexp, x, e));
+                }
+            }
+            (_, 0) => {
                 for (&x, &y) in a.iter().zip(arg(1)?) {
                     out.push(self.compare64(blk, op, x, y)?);
                 }
+            }
+            _ => {
+                return Err(CompileError::new(format!(
+                    "unsupported GLSL.std.450 op {glsl}"
+                )));
             }
         }
         self.set_val(res, LoweredVal::from_components(out));

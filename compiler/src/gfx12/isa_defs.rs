@@ -134,6 +134,10 @@ pub const OP_V_TRUNC_F64: u32 = 0x017;
 pub const OP_V_CEIL_F64: u32 = 0x018;
 pub const OP_V_RNDNE_F64: u32 = 0x019;
 pub const OP_V_FLOOR_F64: u32 = 0x01a;
+pub const OP_V_FREXP_EXP_I32_F64: u32 = 0x03c;
+pub const OP_V_FREXP_MANT_F64: u32 = 0x03d;
+pub const OP_V_FREXP_EXP_I32_F32: u32 = 0x03f;
+pub const OP_V_FREXP_MANT_F32: u32 = 0x040;
 // ENC_VOP2
 pub const OP_V_CNDMASK_B32: u32 = 0x001;
 pub const OP_V_ADD_F32: u32 = 0x003;
@@ -179,6 +183,8 @@ pub const OP_V_CVT_PK_U16_U32: u32 = 0x323;
 pub const OP_V_CVT_PK_I16_I32: u32 = 0x324;
 pub const OP_V_READLANE_B32: u32 = 0x360;
 pub const OP_V_FMA_F64: u32 = 0x214;
+pub const OP_V_LDEXP_F32: u32 = 0x31c;
+pub const OP_V_LDEXP_F64: u32 = 0x32b;
 // VOP3_SDST_ENC
 pub const OP_V_ADD_CO_U32: u32 = 0x300;
 pub const OP_V_SUB_CO_U32: u32 = 0x301;

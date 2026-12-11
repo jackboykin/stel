@@ -8,13 +8,6 @@ dEQP-VK.compute.pipeline.zero_initialize_workgroup_memory.max_workgroups.y,Timeo
 dEQP-VK.compute.pipeline.zero_initialize_workgroup_memory.max_workgroups.z,Timeout
 dEQP-VK.spirv_assembly.instruction.compute.conditional_branch.same_labels_false,Fail
 dEQP-VK.spirv_assembly.instruction.compute.conditional_branch.same_labels_true,Fail
-dEQP-VK.spirv_assembly.instruction.compute.float32.comparison_1.frexpstruct,Fail
-dEQP-VK.spirv_assembly.instruction.compute.float32.comparison_2.frexpstruct,Fail
-dEQP-VK.spirv_assembly.instruction.compute.float32.comparison_3.frexpstruct,Fail
-dEQP-VK.spirv_assembly.instruction.compute.float32.comparison_4.frexpstruct,Fail
-dEQP-VK.spirv_assembly.instruction.compute.ldexp.ldexp_f32vec2_i32vec2,Fail
-dEQP-VK.spirv_assembly.instruction.compute.ldexp.ldexp_f32vec4_i32vec4,Fail
-dEQP-VK.spirv_assembly.instruction.compute.ldexp.ldexp_float32_int32,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opphi.wide,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opquantize.exact,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opquantize.flush_to_zero,Fail
