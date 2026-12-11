@@ -1,6 +1,13 @@
 #version 450
+// Built twice: as it stands to mailbox.spv, and with -DPLAIN to
+// mailbox_plain.spv, whose block does not say that it is coherent.
+#ifdef PLAIN
+#define SAID
+#else
+#define SAID coherent volatile
+#endif
 layout(local_size_x = 1) in;
-layout(set = 0, binding = 0) coherent volatile buffer Mailbox {
+layout(set = 0, binding = 0) SAID buffer Mailbox {
     uint asked;
     uint seq;
     uint answer;

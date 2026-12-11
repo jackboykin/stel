@@ -883,7 +883,8 @@ unsafe fn exercise(vk: &mut Vk, opts: &RunOpts) -> Result<u32, String> {
         failures += pipeline_cache(vk)?;
         failures += draw_state(vk, &b)?;
         failures += compute_shaders(vk)?;
-        failures += mailbox(vk)?;
+        failures += mailbox(vk, spv!("mailbox"), "a coherent block")?;
+        failures += mailbox(vk, spv!("mailbox_plain"), "a plain block")?;
         failures += graphics_scenes(vk, opts)?;
         if opts.stress_secs > 0 {
             failures += stress_compute(vk, opts.stress_secs)?;
@@ -2213,7 +2214,7 @@ unsafe fn compute_shaders(vk: &Vk) -> Result<u32, String> {
     Ok(failures)
 }
 
-unsafe fn mailbox(vk: &Vk) -> Result<u32, String> {
+unsafe fn mailbox(vk: &Vk, spv: &[u8], block: &str) -> Result<u32, String> {
     #[repr(C)]
     struct Mailbox {
         asked: u32,
@@ -2243,7 +2244,7 @@ unsafe fn mailbox(vk: &Vk) -> Result<u32, String> {
         let mb = buf.cpu.cast::<Mailbox>();
         let (dsl, dpool, dsets) = storage_sets(vk, 1, 1)?;
         write_ssbo(vk, dsets[0], 0, buf.buffer);
-        let pipe = compute_pipeline(vk, spv!("mailbox"), dsl, 4)?;
+        let pipe = compute_pipeline(vk, spv, dsl, 4)?;
         mb.write_bytes(0, 1);
 
         begin(vk, vk.cbuf)?;
@@ -2263,13 +2264,13 @@ unsafe fn mailbox(vk: &Vk) -> Result<u32, String> {
         vk_ok(cmd!(vk, PFN_vkQueueWaitIdle)(vk.queue), "wait mailbox")?;
         check(
             asked,
-            "the cpu sees a shader's store while the shader runs",
+            &format!("{block}: the cpu sees the shader's store while the shader runs"),
             &mut failures,
         );
         let polls = (&raw const (*mb).polls).read_volatile();
         check(
             (&raw const (*mb).taken).read_volatile() == 0x5eed && polls < PATIENCE,
-            &format!("a shader polling for the cpu's store takes its answer after {polls} polls"),
+            &format!("{block}: the shader takes the answer the cpu stored, after {polls} polls"),
             &mut failures,
         );
 
