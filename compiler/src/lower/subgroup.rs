@@ -7,26 +7,44 @@ use crate::record::CompileError;
 use crate::spirv::{SpvInst, SpvType};
 use crate::spirv_defs as spv;
 
+#[derive(Clone, Copy)]
+pub(super) enum Unit {
+    Int(i64),
+    Float(f64),
+}
+
+impl Unit {
+    fn dwords(self, bits: u32) -> [u32; 2] {
+        let v = match self {
+            Unit::Int(k) => k.clamp(i64::MIN >> (64 - bits), i64::MAX >> (64 - bits)) as u64,
+            Unit::Float(k) if bits == 64 => k.to_bits(),
+            Unit::Float(k) => (k as f32).to_bits().into(),
+        };
+        [v as u32, (v >> 32) as u32]
+    }
+}
+
 /// The operation a subgroup arithmetic instruction folds the lanes with, and
-/// the value that leaves any other unchanged under it.
-pub(super) fn fold(op: u16) -> Option<(BinOp, u32)> {
+/// its unit.
+pub(super) fn fold(op: u16) -> Option<(BinOp, Unit)> {
+    use Unit::{Float, Int};
     Some(match op {
-        spv::OPGROUPNONUNIFORMIADD => (BinOp::Add, 0),
-        spv::OPGROUPNONUNIFORMFADD => (BinOp::AddF, 0),
-        spv::OPGROUPNONUNIFORMIMUL => (BinOp::Mul, 1),
-        spv::OPGROUPNONUNIFORMFMUL => (BinOp::MulF, 1.0f32.to_bits()),
-        spv::OPGROUPNONUNIFORMSMIN => (BinOp::MinI, i32::MAX as u32),
-        spv::OPGROUPNONUNIFORMUMIN => (BinOp::MinU, u32::MAX),
-        spv::OPGROUPNONUNIFORMFMIN => (BinOp::MinF, f32::INFINITY.to_bits()),
-        spv::OPGROUPNONUNIFORMSMAX => (BinOp::MaxI, i32::MIN as u32),
-        spv::OPGROUPNONUNIFORMUMAX => (BinOp::MaxU, 0),
-        spv::OPGROUPNONUNIFORMFMAX => (BinOp::MaxF, f32::NEG_INFINITY.to_bits()),
+        spv::OPGROUPNONUNIFORMIADD => (BinOp::Add, Int(0)),
+        spv::OPGROUPNONUNIFORMFADD => (BinOp::AddF, Float(0.0)),
+        spv::OPGROUPNONUNIFORMIMUL => (BinOp::Mul, Int(1)),
+        spv::OPGROUPNONUNIFORMFMUL => (BinOp::MulF, Float(1.0)),
+        spv::OPGROUPNONUNIFORMSMIN => (BinOp::MinI, Int(i64::MAX)),
+        spv::OPGROUPNONUNIFORMUMIN => (BinOp::MinU, Int(-1)),
+        spv::OPGROUPNONUNIFORMFMIN => (BinOp::MinF, Float(f64::INFINITY)),
+        spv::OPGROUPNONUNIFORMSMAX => (BinOp::MaxI, Int(i64::MIN)),
+        spv::OPGROUPNONUNIFORMUMAX => (BinOp::MaxU, Int(0)),
+        spv::OPGROUPNONUNIFORMFMAX => (BinOp::MaxF, Float(f64::NEG_INFINITY)),
         // A truth value folds as 0 or 1.
         spv::OPGROUPNONUNIFORMBITWISEAND | spv::OPGROUPNONUNIFORMLOGICALAND => {
-            (BinOp::And, u32::MAX)
+            (BinOp::And, Int(-1))
         }
-        spv::OPGROUPNONUNIFORMBITWISEOR | spv::OPGROUPNONUNIFORMLOGICALOR => (BinOp::Or, 0),
-        spv::OPGROUPNONUNIFORMBITWISEXOR | spv::OPGROUPNONUNIFORMLOGICALXOR => (BinOp::Xor, 0),
+        spv::OPGROUPNONUNIFORMBITWISEOR | spv::OPGROUPNONUNIFORMLOGICALOR => (BinOp::Or, Int(0)),
+        spv::OPGROUPNONUNIFORMBITWISEXOR | spv::OPGROUPNONUNIFORMLOGICALXOR => (BinOp::Xor, Int(0)),
         _ => return None,
     })
 }
@@ -61,39 +79,89 @@ impl LowerCtx<'_> {
             .ty
             .ok_or_else(|| CompileError::new("a fold without a type"))?;
         let truth = self.is_bool(ty);
+        let bits = self.float_bits(ty).or(self.int_bits(ty)).unwrap_or(32);
+        let double = self.float_bits(ty) == Some(64);
+        let unit = unit.dwords(bits);
+        let unit = &unit[..if bits == 64 { 2 } else { 1 }];
         let x = self.get_val(blk, need_op(&inst.operands, 2, what)?)?;
-        let xs = x.as_components()?.into_iter();
-        let xs = xs.map(|c| self.lane_word(blk, c, truth));
-        let xs = xs.collect::<Result<Vec<Val>, _>>()?;
-        let (done, folded) = self.fold_lanes(blk, &xs, op, unit, group);
+        let mut xs = Vec::new();
+        for c in x.as_components()? {
+            match double {
+                true => xs.extend(self.dwords(blk, c)),
+                false => xs.push(self.lane_word(blk, c, truth)?),
+            }
+        }
+        let (done, folded) = self.fold_lanes(blk, &xs, op, unit, group)?;
         let want = self.bank_of(res);
-        let out = folded
-            .into_iter()
-            .map(|v| match truth {
-                true => self.ensure_vcc(done, v),
-                false => self.ensure_bank(done, v, want),
-            })
-            .collect::<Vec<Val>>();
+        let out = match double {
+            true => (folded.as_chunks::<2>().0.iter())
+                .map(|&[low, high]| self.double(done, low, high))
+                .collect(),
+            false => folded
+                .into_iter()
+                .map(|v| match truth {
+                    true => self.ensure_vcc(done, v),
+                    false => self.ensure_bank(done, v, want),
+                })
+                .collect::<Vec<Val>>(),
+        };
         self.set_val(res, LoweredVal::from_components(out));
         Ok(done)
     }
 
+    fn step(
+        &mut self,
+        blk: BlockId,
+        op: BinOp,
+        a: &[Val],
+        b: &[Val],
+    ) -> Result<Vec<Val>, CompileError> {
+        let (&[a0, a1], &[b0, b1]) = (a, b) else {
+            let each = a.iter().zip(b);
+            return Ok(each
+                .map(|(&a, &b)| self.bin(blk, ValInfo::V1, op, a, b))
+                .collect());
+        };
+        let (a, b) = ([a0, a1], [b0, b1]);
+        let signed = matches!(op, BinOp::MinI | BinOp::MaxI);
+        let out = match op {
+            BinOp::Add => self.add_u64_pair(blk, a, b),
+            BinOp::Mul => self.mul_u64_pair(blk, a, b),
+            BinOp::MinI | BinOp::MinU => self.extreme64(blk, signed, true, a, b)?,
+            BinOp::MaxI | BinOp::MaxU => self.extreme64(blk, signed, false, a, b)?,
+            BinOp::And | BinOp::Or | BinOp::Xor => {
+                [0, 1].map(|k| self.bin(blk, ValInfo::V1, op, a[k], b[k]))
+            }
+            _ => {
+                let (a, b) = (self.double(blk, a0, a1), self.double(blk, b0, b1));
+                let folded = self.bin(blk, ValInfo::V2, op, a, b);
+                self.dwords(blk, folded)
+            }
+        };
+        Ok(out.to_vec())
+    }
+
+    /// Folds `xs` over the lanes that are on, in lane order: the block the
+    /// loop leaves to, and the fold's dwords.
     fn fold_lanes(
         &mut self,
         blk: BlockId,
         xs: &[Val],
         op: BinOp,
-        unit: u32,
+        unit: &[u32],
         group: u32,
-    ) -> (BlockId, Vec<Val>) {
+    ) -> Result<(BlockId, Vec<Val>), CompileError> {
         let [hdr, body, done] = [(); 3].map(|()| self.func.new_block());
         for (from, to) in [(blk, hdr), (hdr, body), (hdr, done), (body, hdr)] {
             self.add_ir_pred(to, from);
             self.lpred(to, from);
         }
         let left = self.func.emit(blk, ValInfo::S1, Op::ExecRead);
-        let unit = self.emit_const_s(blk, unit);
-        let unit = self.func.emit(blk, ValInfo::V1, Op::Copy(unit));
+        let unit = unit.iter().map(|&u| {
+            let u = self.emit_const_s(blk, u);
+            self.func.emit(blk, ValInfo::V1, Op::Copy(u))
+        });
+        let unit = unit.collect::<Vec<Val>>();
         self.func.blocks[blk.0].term = Term::Branch(hdr);
 
         let rest = self.func.new_val(ValInfo::S1);
@@ -120,42 +188,49 @@ impl LowerCtx<'_> {
                 .emit(body, ValInfo::VCC, Op::Cmp(CmpOp::EqU32, me, lane))
         });
         let mut out = Vec::with_capacity(xs.len());
-        for &x in xs {
-            let acc = self.func.new_val(ValInfo::V1);
-            let got = self
-                .func
-                .emit(body, ValInfo::S1, Op::ReadLane { src: x, lane });
-            let acc_next = self.bin(body, ValInfo::V1, op, acc, got);
-            phis.push(Phi {
-                dst: acc,
-                incoming: Vec::from([(blk, unit), (body, acc_next)]),
+        for x in xs.chunks_exact(unit.len()) {
+            let acc = unit.iter().map(|_| self.func.new_val(ValInfo::V1));
+            let acc = acc.collect::<Vec<Val>>();
+            let got = x.iter().map(|&src| {
+                self.func
+                    .emit(body, ValInfo::S1, Op::ReadLane { src, lane })
             });
+            let got = got.collect::<Vec<Val>>();
+            let acc_next = self.step(body, op, &acc, &got)?;
+            for ((&dst, &unit), &next) in acc.iter().zip(&unit).zip(&acc_next) {
+                phis.push(Phi {
+                    dst,
+                    incoming: Vec::from([(blk, unit), (body, next)]),
+                });
+            }
             let Some(here) = here else {
-                out.push(acc);
+                out.extend(acc);
                 continue;
             };
             // The lane being visited keeps the fold up to it, with or
             // without its own value.
-            let scan = self.func.new_val(ValInfo::V1);
-            let undef = self.func.emit(blk, ValInfo::V1, Op::Undef);
             let mine = if group == spv::GROUP_OP_INCLUSIVESCAN {
                 acc_next
             } else {
                 acc
             };
-            let scan_next = self.select(body, ValInfo::V1, here, mine, scan);
-            phis.push(Phi {
-                dst: scan,
-                incoming: Vec::from([(blk, undef), (body, scan_next)]),
-            });
-            out.push(scan);
+            for mine in mine {
+                let scan = self.func.new_val(ValInfo::V1);
+                let undef = self.func.emit(blk, ValInfo::V1, Op::Undef);
+                let scan_next = self.select(body, ValInfo::V1, here, mine, scan);
+                phis.push(Phi {
+                    dst: scan,
+                    incoming: Vec::from([(blk, undef), (body, scan_next)]),
+                });
+                out.push(scan);
+            }
         }
         self.func.blocks[hdr.0].phis.extend(phis);
         self.func.blocks[body.0].term = Term::Branch(hdr);
         for b in [hdr, body, done] {
             self.enter(b);
         }
-        (done, out)
+        Ok((done, out))
     }
 
     /// `OpGroupNonUniformShuffle` and its kin: each lane takes the value as
@@ -381,13 +456,25 @@ impl LowerCtx<'_> {
         };
         let mut all = self.func.emit(blk, ValInfo::S1, Op::ExecRead);
         for &c in x {
-            let c = self.lane_word(blk, c, truth)?;
-            let first = self.func.emit(blk, ValInfo::S1, Op::ReadFirstLane(c));
+            let (c, first) = match self.is_double(c) {
+                true => {
+                    let [low, high] = self.dwords(blk, c).map(|w| self.first_lane(blk, w));
+                    (c, self.double(blk, low, high))
+                }
+                false => {
+                    let c = self.lane_word(blk, c, truth)?;
+                    (c, self.first_lane(blk, c))
+                }
+            };
             let same = self.func.emit(blk, ValInfo::VCC, Op::Cmp(cmp, c, first));
             let same = self.lanes_where(blk, same);
             all = self.bin(blk, ValInfo::S1, BinOp::And, all, same);
         }
         Ok(all)
+    }
+
+    fn first_lane(&mut self, blk: BlockId, x: Val) -> Val {
+        self.func.emit(blk, ValInfo::S1, Op::ReadFirstLane(x))
     }
 
     fn has_bit(&mut self, blk: BlockId, w: Val, bit: Val) -> Val {

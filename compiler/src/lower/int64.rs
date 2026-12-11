@@ -207,7 +207,7 @@ impl LowerCtx<'_> {
         [BinOp::Mul, BinOp::MulHiU].map(|half| self.bin(blk, info, half, a, b))
     }
 
-    fn mul_u64_pair(&mut self, blk: BlockId, a: Long, b: Long) -> Long {
+    pub(super) fn mul_u64_pair(&mut self, blk: BlockId, a: Long, b: Long) -> Long {
         let info = self.like(&[a[0], a[1], b[0], b[1]]);
         let [lo, carried] = self.product(blk, info, a[0], b[0]);
         let crossed = [(0, 1), (1, 0)].map(|(i, j)| self.bin(blk, info, BinOp::Mul, a[i], b[j]));
@@ -324,7 +324,7 @@ impl LowerCtx<'_> {
         Ok(self.select(blk, ValInfo::V1, c, t, f))
     }
 
-    fn extreme64(
+    pub(super) fn extreme64(
         &mut self,
         blk: BlockId,
         signed: bool,
