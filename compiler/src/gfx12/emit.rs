@@ -978,6 +978,8 @@ impl<'a> Emitter<'a> {
                         BinOp::Add => d::OP_S_ADD_CO_U32,
                         BinOp::Sub => d::OP_S_SUB_CO_U32,
                         BinOp::Mul => d::OP_S_MUL_I32,
+                        BinOp::MulHiU => d::OP_S_MUL_HI_U32,
+                        BinOp::MulHiI => d::OP_S_MUL_HI_I32,
                         BinOp::And => d::OP_S_AND_B32,
                         BinOp::Or => d::OP_S_OR_B32,
                         BinOp::Xor => d::OP_S_XOR_B32,

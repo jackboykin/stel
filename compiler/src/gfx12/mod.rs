@@ -25,11 +25,9 @@ pub(crate) fn clobbers_scc(op: &Op, dst_bank: Option<Bank>) -> bool {
         Op::Bin(binop, _, _) => {
             !is_vgpr
                 && match binop {
-                    BinOp::Mul => false,
+                    BinOp::Mul | BinOp::MulHiU | BinOp::MulHiI => false,
                     BinOp::Add
                     | BinOp::Sub
-                    | BinOp::MulHiU
-                    | BinOp::MulHiI
                     | BinOp::And
                     | BinOp::Or
                     | BinOp::Xor

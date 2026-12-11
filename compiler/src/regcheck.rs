@@ -1198,7 +1198,7 @@ fn op_clobbers(op: &Op, dst_bank: Option<Bank>) -> Clobbers {
 
 /// Whether the code emit writes for `op` overwrites scc, a `Bank::Scc`
 /// destination aside. Each scalar alu instruction it picks does, but
-/// `s_mov_b32`, `s_mul_i32` and `s_cselect_b32`; a workgroup id's y and z are
+/// `s_mov_b32`, the multiplies and `s_cselect_b32`; a workgroup id's y and z are
 /// an `s_bfe_u32`, its x an `s_mov_b32`.
 // Kept apart from gfx12::clobbers_scc: lowering keeps a condition in scc by
 // that table, and this one checks it.
@@ -1207,7 +1207,7 @@ fn writes_scc(op: &Op, dst_bank: Option<Bank>) -> bool {
     match *op {
         Op::WorkgroupId(axis) => axis != 0,
         Op::Un(un, _) => salu && matches!(un, UnOp::Not | UnOp::Neg),
-        Op::Bin(bin, _, _) => salu && bin != BinOp::Mul,
+        Op::Bin(bin, _, _) => salu && !matches!(bin, BinOp::Mul | BinOp::MulHiU | BinOp::MulHiI),
         Op::BfeU32 { .. } | Op::BfeI32 { .. } => salu,
         Op::ExecSaveAnd(_) | Op::ExecOr(_) | Op::ExecMaskOff(_) | Op::ExecWqm | Op::DataAddr => {
             true
