@@ -19,11 +19,18 @@ trap 'rm -rf "$hpp"' EXIT
   -DGGML_VULKAN_INTEGER_DOT_GLSLC_SUPPORT -DGGML_VULKAN_BFLOAT16_GLSLC_SUPPORT \
   -DGGML_VULKAN_FLOAT_E2M1_GLSLC_SUPPORT -DGGML_VULKAN_FLOAT_E4M3_GLSLC_SUPPORT \
   $V/vulkan-shaders-gen.cpp -o gen
-for f in $V/*.comp; do
-  b=$(basename $f .comp)
-  nice ./gen --glslc $G --source $f --output-dir spv --target-hpp $hpp/$b.hpp \
-    --target-cpp $hpp/$b.cpp > /dev/null 2>&1 || echo "FAIL $b"
-done
+# The shaders are made once; the cases are laid out again each time, so one
+# added or changed here is the one that runs.
+[ -e spv/.made ] || {
+  for f in $V/*.comp; do
+    b=$(basename $f .comp)
+    nice ./gen --glslc $G --source $f --output-dir spv --target-hpp $hpp/$b.hpp \
+      --target-cpp $hpp/$b.cpp > /dev/null 2>&1 || echo "FAIL $b"
+  done
+  : > spv/.made
+}
+rm -rf run
+mkdir run
 for c in "$here"/*.case; do
   cp "$c" spv/"$(basename "$c" .case)".spv run/
 done

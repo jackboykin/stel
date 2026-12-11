@@ -14,7 +14,7 @@ nice cargo build --release -p stel-diff -p stel-vfio
 python3 -I diff/synth/gen.py --check ./target/release/stel-diff "$C/synth" > /dev/null
 python3 -I diff/synth/reduce.py "$C/reduce" > /dev/null
 ./target/release/stel-diff check "$C/reduce/spv" > /dev/null
-[ -d $C/llama/run ] || sh diff/llama/gen.sh
+sh diff/llama/gen.sh
 sets="$C/synth/spv $C/reduce/spv $C/llama/run"
 mkdir -p $O
 for s in $sets; do ./target/release/stel-diff compile "$s"; done > $O/compile.txt
