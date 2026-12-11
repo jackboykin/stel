@@ -2,7 +2,7 @@ use alloc::format;
 use alloc::vec::Vec;
 
 use super::{AddrExpr, LowerCtx, LoweredVal, Mem, Ptr, Slot, need_op, need_result};
-use crate::ir::{Bank, BinOp, BlockId, BufAtomic, CmpOp, Op, Part, Val, ValInfo};
+use crate::ir::{Atomic, Bank, BinOp, BlockId, BufAtomic, CmpOp, Op, Part, Val, ValInfo};
 use crate::record::{BindingKind, CompileError, DESCRIPTOR_SLOT_BYTES, PushLoc};
 use crate::spirv::{Lay, SpvInst, SpvType};
 use crate::spirv_defs as spv;
@@ -730,13 +730,13 @@ impl LowerCtx<'_> {
         }
         let res = need_result(inst, "OpAtomic")?;
         let Ptr::Mem {
-            mem: mem @ (Mem::Buffer { .. } | Mem::Workgroup),
+            mem: mem @ (Mem::Buffer { .. } | Mem::Global { .. } | Mem::Workgroup),
             offset,
             ..
         } = ptr
         else {
             return Err(CompileError::new(
-                "an atomic on memory that is neither a buffer's nor the workgroup's",
+                "an atomic on memory that is no buffer's, no address's and not the workgroup's",
             ));
         };
         let (op, data) = match inst.opcode {
@@ -777,37 +777,46 @@ impl LowerCtx<'_> {
                 (buf_op, self.ensure_vgpr(blk, v))
             }
         };
-        let atomic = match mem {
+        let old = match mem {
             Mem::Buffer { rsrc, .. } => {
                 let (voff, offset) = self.split_buffer_addr(blk, offset);
-                Op::BufferAtomic {
+                let atomic = Op::BufferAtomic {
                     op,
                     rsrc,
                     voff,
                     data,
                     offset,
+                };
+                let held = ValInfo::vgpr(op.dwords());
+                let held = self.without_helpers(blk, |this| this.func.emit(blk, held, atomic));
+                match op {
+                    BufAtomic::Cmpswap => self.func.emit(blk, ValInfo::V1, Op::Extract(held, 0)),
+                    _ => held,
                 }
+            }
+            Mem::Global { base, .. } => {
+                let (addr, offset) = self.split_global_addr(blk, base, offset);
+                let atomic = Op::GlobalAtomic {
+                    op: Atomic::Dword(op),
+                    base: None,
+                    addr: self.gathered(blk, &addr),
+                    data,
+                    offset,
+                };
+                self.without_helpers(blk, |this| this.func.emit(blk, ValInfo::V1, atomic))
             }
             _ => {
                 let (vaddr, offset) = self.split_ds_addr(blk, offset);
-                let old = Op::DsAtomic {
+                let atomic = Op::DsAtomic {
                     op,
                     vaddr,
                     data,
                     offset,
                 };
-                let out = self.func.emit(blk, ValInfo::V1, old);
-                self.set_val(res, LoweredVal::Scalar(out));
-                return Ok(());
+                self.func.emit(blk, ValInfo::V1, atomic)
             }
         };
-        let out = if op == BufAtomic::Cmpswap {
-            let pair = self.without_helpers(blk, |this| this.func.emit(blk, ValInfo::V2, atomic));
-            self.func.emit(blk, ValInfo::V1, Op::Extract(pair, 0))
-        } else {
-            self.without_helpers(blk, |this| this.func.emit(blk, ValInfo::V1, atomic))
-        };
-        self.set_val(res, LoweredVal::Scalar(out));
+        self.set_val(res, LoweredVal::Scalar(old));
         Ok(())
     }
 

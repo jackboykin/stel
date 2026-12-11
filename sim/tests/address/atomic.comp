@@ -1,0 +1,30 @@
+#version 450
+#extension GL_EXT_buffer_reference : require
+layout(local_size_x = 64) in;
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Mem {
+    uint a[64];
+    uint o[64];
+    uint w[64];
+    int s[64];
+    uint all;
+    uint top;
+};
+layout(push_constant) uniform Push { Mem m; uint op; };
+void main() {
+    uint i = gl_LocalInvocationIndex, x = m.a[i], old;
+    switch (op) {
+    case 0u: old = atomicAdd(m.w[i], x); break;
+    case 1u: old = atomicMin(m.w[i], x); break;
+    case 2u: old = atomicMax(m.w[i], x); break;
+    case 3u: old = atomicAnd(m.w[i], x); break;
+    case 4u: old = atomicOr(m.w[i], x); break;
+    case 5u: old = atomicXor(m.w[i], x); break;
+    case 6u: old = atomicExchange(m.w[i], x); break;
+    case 7u: old = atomicCompSwap(m.w[i], i * 0x01010101u, x); break;
+    case 8u: old = uint(atomicMin(m.s[i], int(x))); break;
+    default: old = uint(atomicMax(m.s[i], int(x))); break;
+    }
+    atomicAdd(m.all, 1u);
+    atomicMax(m.top, x);
+    m.o[i] = old;
+}
