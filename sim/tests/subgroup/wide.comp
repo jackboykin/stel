@@ -1,0 +1,77 @@
+#version 450
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_ballot : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_KHR_shader_subgroup_vote : require
+#extension GL_EXT_shader_subgroup_extended_types_int8 : require
+#extension GL_EXT_shader_subgroup_extended_types_int16 : require
+#extension GL_EXT_shader_subgroup_extended_types_int64 : require
+#extension GL_EXT_shader_subgroup_extended_types_float16 : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) buffer Out { uint o[]; };
+#define LONG(v) { uint64_t t = (v); o[at] = uint(t); o[at + 1u] = uint(t >> 32); at += 2u; }
+#define DOUBLE(v) LONG(doubleBitsToUint64(v))
+#define WORD(v) { o[at] = uint(v); at += 1u; }
+void main() {
+    uint i = gl_LocalInvocationID.x;
+    uint l = gl_SubgroupInvocationID;
+    uint at = i * 72u;
+    uint64_t w = uint64_t(i * 7u + 3u) * 0x9e3779b97f4a7c15ul;
+    int64_t s = int64_t(w) >> 3;
+    double d = double(int(l) - 16) * 0.3lf;
+    LONG(subgroupAdd(w));
+    LONG(subgroupMul(w | 1ul));
+    LONG(uint64_t(subgroupMin(s)));
+    LONG(subgroupMin(w));
+    LONG(uint64_t(subgroupMax(s)));
+    LONG(subgroupMax(w));
+    LONG(subgroupAnd(w | 0xff00000000ul));
+    LONG(subgroupOr(1ul << (l * 2u)));
+    LONG(subgroupXor(w));
+    LONG(subgroupInclusiveAdd(w));
+    LONG(subgroupExclusiveMul(w | 1ul));
+    LONG(uint64_t(subgroupExclusiveMin(s)));
+    u64vec2 v = subgroupAdd(u64vec2(w, 1ul));
+    LONG(v.x ^ (v.y << 40));
+    DOUBLE(subgroupAdd(d));
+    DOUBLE(subgroupMul(1.0lf + double(l) * 0.01lf));
+    DOUBLE(subgroupMin(d));
+    DOUBLE(subgroupMax(d));
+    DOUBLE(subgroupInclusiveAdd(d));
+    DOUBLE(subgroupExclusiveMax(d));
+    dvec2 dv = subgroupAdd(dvec2(d, 0.1lf));
+    DOUBLE(dv.x * dv.y);
+    WORD(subgroupAllEqual(d));
+    WORD(subgroupAllEqual(double(l / 32u) + 0.1lf));
+    WORD(subgroupAllEqual(uint64BitsToDouble(0x3ff0000000000000ul + uint64_t(l / 31u))));
+    WORD(subgroupAllEqual(1.0lf + double(l / 31u) * 2.0lf));
+    WORD(subgroupAllEqual(w));
+    WORD(subgroupAllEqual(uint64_t(l / 32u) + 0x500000000ul));
+    WORD(subgroupAllEqual(uint64_t(l / 31u) << 32));
+    LONG(subgroupBroadcast(w, 5u));
+    DOUBLE(subgroupBroadcastFirst(d));
+    LONG(subgroupShuffleXor(w, 6u));
+    DOUBLE(subgroupShuffle(d, (l * 5u) & 31u));
+    int8_t b = int8_t(int(l) * 9 - 100);
+    uint8_t ub = uint8_t(i * 37u);
+    int16_t h = int16_t(int(i) * 1000 - 20000);
+    WORD(int(subgroupAdd(b)));
+    WORD(int(subgroupMin(b)));
+    WORD(int(subgroupExclusiveMin(b)));
+    WORD(int(subgroupExclusiveMax(b)));
+    WORD(subgroupMax(ub));
+    WORD(subgroupExclusiveMin(ub));
+    WORD(subgroupMul(ub | uint8_t(1)));
+    WORD(int(subgroupInclusiveAdd(h)));
+    WORD(int(subgroupExclusiveMin(h)));
+    WORD(subgroupXor(uint16_t(h)));
+    WORD(int(subgroupShuffleXor(b, 3u)));
+    WORD(subgroupAllEqual(h));
+    float16_t f = float16_t(float(int(l) - 16) * 0.25);
+    WORD(floatBitsToUint(float(subgroupAdd(f))));
+    WORD(floatBitsToUint(float(subgroupMin(f))));
+    WORD(floatBitsToUint(float(subgroupExclusiveMax(f))));
+    WORD(floatBitsToUint(float(subgroupMul(float16_t(l % 4u == 0u ? 2.0 : 1.0)))));
+    WORD(floatBitsToUint(float(subgroupBroadcast(f, 3u))));
+}

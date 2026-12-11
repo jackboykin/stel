@@ -156,3 +156,90 @@ fn votes_ballots_and_broadcasts_over_the_lanes_on() {
         }
     }
 }
+
+#[test]
+fn folds_votes_and_moves_scalars_of_every_width() {
+    let lanes = run("wide", 72);
+    for (i, got) in (0..LANES).zip(lanes) {
+        let (base, l) = (i - i % WAVE, i % WAVE);
+        let wave = 0..WAVE;
+        let w = |k: u32| u64::from((base + k) * 7 + 3).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let s = |k: u32| w(k) as i64 >> 3;
+        let d = |k: u32| f64::from(k as i32 - 16) * 0.3;
+        let near = |k: u32| 1.0 + f64::from(k) * 0.01;
+        let odd = |k: u32| w(k) | 1;
+        let b = |k: u32| (k as i32 * 9 - 100) as i8;
+        let ub = |k: u32| ((base + k) * 37) as u8;
+        let h = |k: u32| ((base + k) as i32 * 1000 - 20000) as i16;
+        let f = |k: u32| (k as i32 - 16) as f32 * 0.25;
+        let single = |x: f32| u64::from(x.to_bits());
+        let truth = |yes: bool| u64::from(yes);
+        let long = |x: u64| [x & 0xffff_ffff, x >> 32];
+        let double = |x: f64| long(x.to_bits());
+        let word = |x: i64| [x as u32 as u64];
+        let longs = [
+            fold(wave.clone().map(w), 0, u64::wrapping_add),
+            fold(wave.clone().map(odd), 1, u64::wrapping_mul),
+            fold(wave.clone().map(s), i64::MAX, i64::min) as u64,
+            fold(wave.clone().map(w), u64::MAX, u64::min),
+            fold(wave.clone().map(s), i64::MIN, i64::max) as u64,
+            fold(wave.clone().map(w), 0, u64::max),
+            fold(wave.clone().map(|k| w(k) | 0xff << 32), u64::MAX, |a, b| {
+                a & b
+            }),
+            fold(wave.clone().map(|k| 1 << (k * 2)), 0, |a, b| a | b),
+            fold(wave.clone().map(w), 0, |a, b| a ^ b),
+            fold((0..=l).map(w), 0, u64::wrapping_add),
+            fold((0..l).map(odd), 1, u64::wrapping_mul),
+            fold((0..l).map(s), i64::MAX, i64::min) as u64,
+            fold(wave.clone().map(w), 0, u64::wrapping_add) ^ u64::from(WAVE) << 40,
+        ];
+        let doubles = [
+            fold(wave.clone().map(d), 0.0, |a, b| a + b),
+            fold(wave.clone().map(near), 1.0, |a, b| a * b),
+            fold(wave.clone().map(d), f64::INFINITY, f64::min),
+            fold(wave.clone().map(d), f64::NEG_INFINITY, f64::max),
+            fold((0..=l).map(d), 0.0, |a, b| a + b),
+            fold((0..l).map(d), f64::NEG_INFINITY, f64::max),
+            fold(wave.clone().map(d), 0.0, |a, b| a + b)
+                * fold(wave.clone().map(|_| 0.1), 0.0, |a, b| a + b),
+        ];
+        let votes = [false, true, false, false, false, true, false];
+        let moved = [
+            long(w(5)),
+            double(d(0)),
+            long(w(l ^ 6)),
+            double(d((l * 5) & 31)),
+        ];
+        let narrow = [
+            fold(wave.clone().map(b), 0, i8::wrapping_add).into(),
+            fold(wave.clone().map(b), i8::MAX, i8::min).into(),
+            fold((0..l).map(b), i8::MAX, i8::min).into(),
+            fold((0..l).map(b), i8::MIN, i8::max).into(),
+            fold(wave.clone().map(ub), 0, u8::max).into(),
+            fold((0..l).map(ub), u8::MAX, u8::min).into(),
+            fold(wave.clone().map(|k| ub(k) | 1), 1, u8::wrapping_mul).into(),
+            fold((0..=l).map(h), 0, i16::wrapping_add).into(),
+            fold((0..l).map(h), i16::MAX, i16::min).into(),
+            fold(wave.clone().map(|k| h(k) as u16), 0, |a, b| a ^ b).into(),
+            b(l ^ 3).into(),
+            0,
+        ];
+        let halves = [
+            fold(wave.clone().map(f), 0.0, |a, b| a + b),
+            fold(wave.clone().map(f), f32::INFINITY, f32::min),
+            fold((0..l).map(f), f32::NEG_INFINITY, f32::max),
+            256.0,
+            f(3),
+        ];
+        let want = (longs.into_iter().flat_map(long))
+            .chain(doubles.into_iter().flat_map(double))
+            .chain(votes.map(truth))
+            .chain(moved.into_iter().flatten())
+            .chain(narrow.into_iter().flat_map(word))
+            .chain(halves.map(single));
+        for (k, (g, w)) in got.iter().zip(want).enumerate() {
+            assert_eq!(u64::from(*g), w, "lane {i} output {k}");
+        }
+    }
+}
