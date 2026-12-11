@@ -12,6 +12,7 @@ pub fn optimize(func: &mut Function) {
     bytes_reassembled(func);
     fold_constants_and_offsets(func);
     global_addresses(func);
+    widen_global_loads(func);
     dce(func);
     sink_loads(func);
     hoist_loads(func);
@@ -543,6 +544,128 @@ fn readdressed(func: &mut Function, plans: Vec<(usize, usize, Address)>) {
     for (b, i, inst) in made.inserts.into_iter().rev() {
         func.blocks[b].insts.insert(i, inst);
     }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Dwords {
+    base: Option<Val>,
+    addr: Val,
+    coherent: bool,
+    offset: i32,
+    width: u8,
+}
+
+fn dwords(op: &Op) -> Option<Dwords> {
+    match *op {
+        Op::GlobalLoad {
+            base,
+            addr,
+            offset,
+            width,
+            part: Part::Dwords,
+            coherent,
+        } => Some(Dwords {
+            base,
+            addr,
+            coherent,
+            offset,
+            width,
+        }),
+        _ => None,
+    }
+}
+
+fn global_run(insts: &[Inst], i: usize) -> Option<(Vec<usize>, Dwords)> {
+    let first = dwords(&insts[i].op)?;
+    let same =
+        |d: &Dwords| (d.base, d.addr, d.coherent) == (first.base, first.addr, first.coherent);
+    let reach = insts[i + 1..].iter().position(|x| x.op.has_side_effects());
+    let end = reach.map_or(insts.len(), |n| i + 1 + n);
+    let mut span = first;
+    let mut run = vec![i];
+    while span.width < 4 {
+        let next = (i + 1..end).find_map(|j| {
+            let d = dwords(&insts[j].op).filter(|d| same(d) && !run.contains(&j))?;
+            let fits = span.width + d.width <= 4;
+            let after = d.offset == span.offset + 4 * i32::from(span.width);
+            let before = d.offset + 4 * i32::from(d.width) == span.offset;
+            (fits && (after || before)).then_some((j, d))
+        });
+        let Some((j, d)) = next else { break };
+        span.offset = span.offset.min(d.offset);
+        span.width += d.width;
+        run.push(j);
+    }
+    (run.len() > 1).then_some((run, span))
+}
+
+/// Unaligned mode (`SH_MEM_CONFIG`) lets a wide load start at any dword.
+fn widen_global_loads(func: &mut Function) {
+    for b in 0..func.blocks.len() {
+        let mut i = 0;
+        while i < func.blocks[b].insts.len() {
+            if let Some((run, span)) = global_run(&func.blocks[b].insts, i) {
+                let insts = core::mem::take(&mut func.blocks[b].insts);
+                func.blocks[b].insts = widened(func, insts, &run, span);
+            }
+            i += 1;
+        }
+    }
+}
+
+fn widened(func: &mut Function, insts: Vec<Inst>, run: &[usize], span: Dwords) -> Vec<Inst> {
+    let wide = func.new_val(ValInfo::vgpr(span.width));
+    let mut out = Vec::with_capacity(insts.len() + 2 * run.len());
+    for (j, inst) in insts.into_iter().enumerate() {
+        let (Some(d), Some(dst)) = (dwords(&inst.op).filter(|_| run.contains(&j)), inst.dst) else {
+            out.push(inst);
+            continue;
+        };
+        if j == run[0] {
+            let Dwords {
+                base,
+                addr,
+                coherent,
+                offset,
+                width,
+            } = span;
+            let op = Op::GlobalLoad {
+                base,
+                addr,
+                offset,
+                width,
+                part: Part::Dwords,
+                coherent,
+            };
+            out.push(Inst {
+                dst: Some(wide),
+                op,
+            });
+        }
+        let at = ((d.offset - span.offset) / 4) as u8;
+        if d.width == 1 {
+            out.push(Inst {
+                dst: Some(dst),
+                op: Op::Extract(wide, at),
+            });
+            continue;
+        }
+        let parts: Vec<Val> = (at..at + d.width)
+            .map(|k| {
+                let part = func.new_val(ValInfo::V1);
+                out.push(Inst {
+                    dst: Some(part),
+                    op: Op::Extract(wide, k),
+                });
+                part
+            })
+            .collect();
+        out.push(Inst {
+            dst: Some(dst),
+            op: Op::Combine(parts),
+        });
+    }
+    out
 }
 
 /// What two width-one buffer accesses must share to merge.

@@ -132,12 +132,37 @@ fn a_pointer_plus_constants_is_the_cards_sum() {
     let mix =
         |q: &[u32], m: [u32; 4]| (q.iter().zip(m)).fold(0, |a, (&x, k)| a ^ x.wrapping_mul(k));
     for i in 0..LANES {
-        let want =
-            mix(&mem[4 * i..4 * i + 4], [1, 3, 5, 7]).wrapping_add(mix(&mem[..4], [1, 11, 13, 17]));
+        let backwards: Vec<u32> = mem[..4].iter().rev().copied().collect();
+        let want = mix(&mem[4 * i..4 * i + 4], [1, 3, 5, 7])
+            .wrapping_add(mix(&backwards, [1, 11, 13, 17]));
         assert_eq!(out[256 + i], want, "lane {i}");
     }
     let carries: Vec<Op> = (ops(&compiled("quad")).into_iter())
         .filter(|op| matches!(op, Op::VCmpLtU32 | Op::SCmpLtU32))
         .collect();
     assert!(carries.is_empty(), "{carries:?}");
+}
+
+#[test]
+fn four_words_in_a_row_are_one_load() {
+    let ops = ops(&compiled("quad"));
+    let loads: Vec<&Op> = ops
+        .iter()
+        .filter(|op| op.name().starts_with("global_load"))
+        .collect();
+    assert_eq!(loads, [&Op::GlobalLoadB128; 2], "{loads:?}");
+}
+
+#[test]
+fn a_word_written_is_read_after() {
+    let mem: Vec<u32> = (0..320u32).map(|i| i.wrapping_mul(0x9e37_79b1)).collect();
+    let out = run_at("stored", &mem, |at| [at, 0]);
+    for i in 0..LANES {
+        let a = mem[2 * i];
+        assert_eq!(
+            out[256 + i],
+            a.wrapping_mul(3).wrapping_add(1) ^ a,
+            "lane {i}"
+        );
+    }
 }

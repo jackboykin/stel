@@ -10,7 +10,7 @@ void main() {
   U32 u = U32(base + uint64_t(p.d + i * 16u));
   U32 s = U32(base + uint64_t(p.d));
   uvec4 q = uvec4(u.v[0], u.v[1], u.v[2], u.v[3]);
-  uvec4 r = uvec4(s.v[0], s.v[1], s.v[2], s.v[3]);
+  uvec4 r = uvec4(s.v[3], s.v[2], s.v[1], s.v[0]);
   U32 o = U32(base + uint64_t(p.d + 1024u + i * 4u));
   o.v[0] = (q.x ^ q.y * 3u ^ q.z * 5u ^ q.w * 7u) + (r.x ^ r.y * 11u ^ r.z * 13u ^ r.w * 17u);
 }
