@@ -1,0 +1,38 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) readonly buffer IA { uint ia[]; };
+layout(set = 0, binding = 1) buffer OU { uint ou[]; };
+layout(push_constant) uniform P { uint pu0; uint pu1; } p;
+void main() {
+  uint i = gl_GlobalInvocationID.x; uint x = ia[i];
+  uint64_t u = (uint64_t(p.pu0) << 32) | p.pu1;
+  uint64_t v = u * 0x9e3779b97f4a7c15ul + (uint64_t(x) << 29) * (x + 1u);
+  int64_t s = int64_t(v) >> 3, t = int64_t(u) - (int64_t(x) << 34);
+  uint n = (x >> 5) & 63u, un = p.pu1 & 63u;
+  uint64_t h = v + u;
+  h = h * 31ul + (v - (u >> 7));
+  h = h * 31ul + ((v << n) ^ (v >> n) ^ uint64_t(s >> n));
+  h = h * 31ul + ((u << un) + (u >> un) + uint64_t(int64_t(u) >> un) + (v << un));
+  h = h * 31ul + ((v << 32) ^ (v >> 40) ^ uint64_t(s >> 33) ^ uint64_t(s >> 5) ^ (v << 7));
+  h = h * 31ul + (uint64_t(-s) + ~v);
+  h = h * 31ul + (uint64_t(abs(t)) + uint64_t(sign(t)) * 3ul + uint64_t(sign(s)) * 5ul);
+  h = h * 31ul + (min(u, v) + max(u, v) * 3ul + min(u, u * 3ul) + uint64_t(abs(int64_t(u))));
+  h = h * 31ul + (uint64_t(min(s, t)) ^ uint64_t(max(s, t)) ^ uint64_t(clamp(s, t, t + 77l)));
+  h = h * 31ul + clamp(v, u, u + (1ul << 40));
+  h = h * 31ul + uint64_t(uint(u < v) | uint(s < t) << 1 | uint(s >= t) << 2 | uint(v <= u) << 3
+    | uint(t > s) << 4 | uint(u == v) << 5 | uint(s != t) << 6 | uint(u > v) << 7
+    | uint(s <= t) << 8 | uint(v >= u) << 9 | uint(u < (u ^ 5ul)) << 10
+    | uint(int64_t(u) < int64_t(u >> 1)) << 11 | uint(int64_t(u ^ x) < int64_t(u)) << 12
+    | uint(int64_t(u ^ x) >= int64_t(u ^ (x >> 1))) << 13);
+  bvec2 lt = lessThan(u64vec2(u, v), u64vec2(v, u));
+  u64vec2 w = mix(u64vec2(u, v), u64vec2(3, 5), lt) * u64vec2(v, u) + u64vec2(h);
+  u64vec3 r = u64vec3(w.yx, h) + w.xyx * 3ul;
+  h = h * 31ul + (w.x ^ w.y) + r.x * r.z - r.y;
+  uint64_t d = (v >> (x & 31u)) | 1ul; int64_t e = t | 1l;
+  h = h * 31ul + (v / d + v % d * 5ul);
+  h = h * 31ul + (uint64_t(s / e) + uint64_t(s % e) * 7ul);
+  h = h * 31ul + (u / (uint64_t(p.pu1) + 3ul) + u % (uint64_t(p.pu0) | 1ul));
+  h = h * 31ul + (uint64_t(int(s)) + uint64_t(uint(v >> 20)) + uint64_t(int64_t(int(x))));
+  ou[i] = uint(h) ^ uint(h >> 32) * 0x9e3779b9u;
+}

@@ -1,0 +1,117 @@
+; 64-bit carries, borrows and whole products, and shifts whose base and
+; count differ in width: what GLSL has no words for.
+               OpCapability Shader
+               OpCapability Int64
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %gid
+               OpExecutionMode %main LocalSize 64 1 1
+               OpDecorate %gid BuiltIn GlobalInvocationId
+               OpDecorate %arr ArrayStride 4
+               OpDecorate %IA BufferBlock
+               OpMemberDecorate %IA 0 Offset 0
+               OpDecorate %ia Binding 0
+               OpDecorate %ia DescriptorSet 0
+               OpDecorate %OU BufferBlock
+               OpMemberDecorate %OU 0 Offset 0
+               OpDecorate %ou Binding 1
+               OpDecorate %ou DescriptorSet 0
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+       %uint = OpTypeInt 32 0
+        %int = OpTypeInt 32 1
+      %ulong = OpTypeInt 64 0
+       %long = OpTypeInt 64 1
+      %uvec3 = OpTypeVector %uint 3
+        %ux2 = OpTypeStruct %ulong %ulong
+        %sx2 = OpTypeStruct %long %long
+      %in_v3 = OpTypePointer Input %uvec3
+        %gid = OpVariable %in_v3 Input
+       %in_u = OpTypePointer Input %uint
+         %u0 = OpConstant %uint 0
+        %u31 = OpConstant %uint 31
+        %mix = OpConstant %uint 0x9e3779b9
+         %i0 = OpConstant %int 0
+        %l31 = OpConstant %ulong 31
+        %l32 = OpConstant %ulong 32
+        %u63 = OpConstant %uint 63
+       %step = OpConstant %ulong 31
+        %arr = OpTypeRuntimeArray %uint
+         %IA = OpTypeStruct %arr
+         %OU = OpTypeStruct %arr
+       %IA_p = OpTypePointer Uniform %IA
+       %OU_p = OpTypePointer Uniform %OU
+         %ia = OpVariable %IA_p Uniform
+         %ou = OpVariable %OU_p Uniform
+      %uni_u = OpTypePointer Uniform %uint
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+         %gp = OpAccessChain %in_u %gid %u0
+          %g = OpLoad %uint %gp
+         %xp = OpAccessChain %uni_u %ia %i0 %g
+          %x = OpLoad %uint %xp
+          %y = OpIMul %uint %x %mix
+         %nx = OpNot %uint %x
+         %xl = OpUConvert %ulong %x
+         %yl = OpUConvert %ulong %y
+        %nxl = OpUConvert %ulong %nx
+        %xhi = OpShiftLeftLogical %ulong %xl %l32
+        %yhi = OpShiftLeftLogical %ulong %yl %l32
+          %a = OpBitwiseOr %ulong %xhi %yl
+          %b = OpBitwiseOr %ulong %yhi %nxl
+         %sa = OpBitcast %long %a
+         %sb = OpBitcast %long %b
+       %addc = OpIAddCarry %ux2 %a %b
+       %subb = OpISubBorrow %ux2 %a %b
+       %umul = OpUMulExtended %ux2 %a %b
+       %smul = OpSMulExtended %sx2 %sa %sb
+        %by5 = OpBitwiseAnd %ulong %b %l31
+        %by6 = OpBitwiseAnd %uint %y %u31
+         %xi = OpBitcast %int %x
+        %sh0 = OpShiftLeftLogical %uint %x %by5
+        %sh1 = OpShiftRightArithmetic %int %xi %by5
+        %sh2 = OpShiftRightLogical %ulong %a %by6
+        %by7 = OpBitwiseAnd %uint %x %u63
+        %sh3 = OpShiftRightArithmetic %long %sa %by7
+         %c0 = OpCompositeExtract %ulong %addc 0
+         %c1 = OpCompositeExtract %ulong %addc 1
+         %c2 = OpCompositeExtract %ulong %subb 0
+         %c3 = OpCompositeExtract %ulong %subb 1
+         %c4 = OpCompositeExtract %ulong %umul 0
+         %c5 = OpCompositeExtract %ulong %umul 1
+         %s6 = OpCompositeExtract %long %smul 0
+         %s7 = OpCompositeExtract %long %smul 1
+         %c6 = OpBitcast %ulong %s6
+         %c7 = OpBitcast %ulong %s7
+         %c8 = OpUConvert %ulong %sh0
+         %c9 = OpSConvert %ulong %sh1
+        %c11 = OpBitcast %ulong %sh3
+         %h1 = OpIMul %ulong %c0 %step
+         %k1 = OpIAdd %ulong %h1 %c1
+         %h2 = OpIMul %ulong %k1 %step
+         %k2 = OpIAdd %ulong %h2 %c2
+         %h3 = OpIMul %ulong %k2 %step
+         %k3 = OpIAdd %ulong %h3 %c3
+         %h4 = OpIMul %ulong %k3 %step
+         %k4 = OpIAdd %ulong %h4 %c4
+         %h5 = OpIMul %ulong %k4 %step
+         %k5 = OpIAdd %ulong %h5 %c5
+         %h6 = OpIMul %ulong %k5 %step
+         %k6 = OpIAdd %ulong %h6 %c6
+         %h7 = OpIMul %ulong %k6 %step
+         %k7 = OpIAdd %ulong %h7 %c7
+         %h8 = OpIMul %ulong %k7 %step
+         %k8 = OpIAdd %ulong %h8 %c8
+         %h9 = OpIMul %ulong %k8 %step
+         %k9 = OpIAdd %ulong %h9 %c9
+        %h10 = OpIMul %ulong %k9 %step
+        %k10 = OpIAdd %ulong %h10 %sh2
+        %h11 = OpIMul %ulong %k10 %step
+        %k11 = OpIAdd %ulong %h11 %c11
+        %top = OpShiftRightLogical %ulong %k11 %l32
+        %low = OpUConvert %uint %k11
+       %high = OpUConvert %uint %top
+       %fold = OpBitwiseXor %uint %low %high
+         %op = OpAccessChain %uni_u %ou %i0 %g
+               OpStore %op %fold
+               OpReturn
+               OpFunctionEnd

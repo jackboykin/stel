@@ -621,6 +621,152 @@ where
 }
 
 #[test]
+fn long_integers_computed_with() {
+    for [pu0, pu1] in [
+        [0, 0],
+        [0x1234_f00d, 3],
+        [0xffff_8000, 0x10b],
+        [7, 0xffff_ffe1],
+    ] {
+        check("long", [pu0, pu1], |x| {
+            let u = u64::from(pu0) << 32 | u64::from(pu1);
+            let v = u
+                .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                .wrapping_add((u64::from(x) << 29).wrapping_mul(u64::from(x.wrapping_add(1))));
+            let (s, t) = (v as i64 >> 3, (u as i64).wrapping_sub(i64::from(x) << 34));
+            let (n, un) = (x >> 5 & 63, pu1 & 63);
+            let step = |h: u64, t: u64| h.wrapping_mul(31).wrapping_add(t);
+            let z = |v: i64| v as u64;
+            let mut h = v.wrapping_add(u);
+            h = step(h, v.wrapping_sub(u >> 7));
+            h = step(h, v << n ^ v >> n ^ z(s >> n));
+            h = step(
+                h,
+                (u << un)
+                    .wrapping_add(u >> un)
+                    .wrapping_add(z(u as i64 >> un))
+                    .wrapping_add(v << un),
+            );
+            h = step(h, v << 32 ^ v >> 40 ^ z(s >> 33) ^ z(s >> 5) ^ v << 7);
+            h = step(h, z(s.wrapping_neg()).wrapping_add(!v));
+            h = step(
+                h,
+                z(t.wrapping_abs())
+                    .wrapping_add(z(t.signum()).wrapping_mul(3))
+                    .wrapping_add(z(s.signum()).wrapping_mul(5)),
+            );
+            h = step(
+                h,
+                u.min(v)
+                    .wrapping_add(u.max(v).wrapping_mul(3))
+                    .wrapping_add(u.min(u.wrapping_mul(3)))
+                    .wrapping_add(z((u as i64).wrapping_abs())),
+            );
+            h = step(
+                h,
+                z(s.min(t)) ^ z(s.max(t)) ^ z(s.max(t).min(t.wrapping_add(77))),
+            );
+            h = step(h, v.max(u).min(u.wrapping_add(1 << 40)));
+            let said = [
+                u < v,
+                s < t,
+                s >= t,
+                v <= u,
+                t > s,
+                u == v,
+                s != t,
+                u > v,
+                s <= t,
+                v >= u,
+                u < u ^ 5,
+                (u as i64) < (u >> 1) as i64,
+                ((u ^ u64::from(x)) as i64) < u as i64,
+                (u ^ u64::from(x)) as i64 >= (u ^ u64::from(x >> 1)) as i64,
+            ];
+            h = step(h, (0..).zip(said).map(|(k, t)| u64::from(t) << k).sum());
+            let w = [(u, v), (v, u)].map(|(a, b)| {
+                let k = if a < b { 3 + 2 * u64::from(a == v) } else { a };
+                k.wrapping_mul(b).wrapping_add(h)
+            });
+            let r = [(w[1], w[0]), (w[0], w[1]), (h, w[0])];
+            let r = r.map(|(a, b)| a.wrapping_add(b.wrapping_mul(3)));
+            let swizzled = r[0].wrapping_mul(r[2]).wrapping_sub(r[1]);
+            h = step(h, (w[0] ^ w[1]).wrapping_add(swizzled));
+            let (d, e) = (v >> (x & 31) | 1, t | 1);
+            h = step(h, (v / d).wrapping_add((v % d).wrapping_mul(5)));
+            h = step(
+                h,
+                z(s.wrapping_div(e)).wrapping_add(z(smod(s, e)).wrapping_mul(7)),
+            );
+            h = step(
+                h,
+                (u / (u64::from(pu1) + 3)).wrapping_add(u % (u64::from(pu0) | 1)),
+            );
+            h = step(
+                h,
+                z(i64::from(s as i32))
+                    .wrapping_add(u64::from((v >> 20) as u32))
+                    .wrapping_add(z(i64::from(x as i32))),
+            );
+            h as u32 ^ ((h >> 32) as u32).wrapping_mul(0x9e37_79b9)
+        });
+    }
+}
+
+#[test]
+fn long_carries_products_and_mixed_shifts() {
+    run(&["longwide.spv".into()], [0, 0], |x| {
+        let y = x.wrapping_mul(0x9e37_79b9);
+        let (a, b) = (
+            u64::from(x) << 32 | u64::from(y),
+            u64::from(y) << 32 | u64::from(!x),
+        );
+        let (sum, carry) = a.overflowing_add(b);
+        let (diff, borrow) = a.overflowing_sub(b);
+        let whole = u128::from(a) * u128::from(b);
+        let swhole = i128::from(a as i64) * i128::from(b as i64);
+        let terms = [
+            sum,
+            carry.into(),
+            diff,
+            borrow.into(),
+            whole as u64,
+            (whole >> 64) as u64,
+            swhole as u64,
+            (swhole >> 64) as u64,
+            u64::from(x << (b & 31)),
+            i64::from(x as i32 >> (b & 31)) as u64,
+            a >> (y & 31),
+            (a as i64 >> (x & 63)) as u64,
+        ];
+        let h = terms
+            .into_iter()
+            .reduce(|h, t| h.wrapping_mul(31).wrapping_add(t))
+            .unwrap();
+        h as u32 ^ (h >> 32) as u32
+    });
+}
+
+#[test]
+fn constants_specialized_at_their_own_width() {
+    run(&["specwide.spv".into()], [0, 0], |x| {
+        let s8 = (-100i8).wrapping_add(-29);
+        let m = 0x1_0000_0001u64.wrapping_mul(0x1_0000_0001);
+        let terms = [
+            s8 as u32,
+            if s8 < -100 { 7 } else { 9 },
+            u32::from(-2i16 as u16 >> 1),
+            m as u32,
+            (m >> 32) as u32,
+            (m >> 33) as u32,
+            (-5i64 as u64 >> 40) as u32,
+            7,
+        ];
+        (terms.into_iter()).fold(x, |h, t| h.wrapping_mul(31).wrapping_add(t))
+    });
+}
+
+#[test]
 fn narrow_integers_computed_with() {
     for [pu0, pu1] in [[0, 0], [0x1234_f00d, 3], [0xffff_8000, 0x10b]] {
         check("narrow", [pu0, pu1], |x| {

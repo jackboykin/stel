@@ -1,0 +1,103 @@
+; Constants computed as the module is specialized, of 8, 16 and 64 bits:
+; each wraps, extends and compares at its own width.
+               OpCapability Shader
+               OpCapability Int8
+               OpCapability Int16
+               OpCapability Int64
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %gid
+               OpExecutionMode %main LocalSize 64 1 1
+               OpDecorate %gid BuiltIn GlobalInvocationId
+               OpDecorate %arr ArrayStride 4
+               OpDecorate %IA BufferBlock
+               OpMemberDecorate %IA 0 Offset 0
+               OpDecorate %ia Binding 0
+               OpDecorate %ia DescriptorSet 0
+               OpDecorate %OU BufferBlock
+               OpMemberDecorate %OU 0 Offset 0
+               OpDecorate %ou Binding 1
+               OpDecorate %ou DescriptorSet 0
+               OpDecorate %k8 SpecId 0
+               OpDecorate %j8 SpecId 1
+               OpDecorate %k16 SpecId 2
+               OpDecorate %k64 SpecId 3
+               OpDecorate %k32 SpecId 4
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+       %bool = OpTypeBool
+       %uint = OpTypeInt 32 0
+        %int = OpTypeInt 32 1
+         %i8 = OpTypeInt 8 1
+        %i16 = OpTypeInt 16 1
+      %ulong = OpTypeInt 64 0
+       %long = OpTypeInt 64 1
+      %uvec3 = OpTypeVector %uint 3
+      %in_v3 = OpTypePointer Input %uvec3
+        %gid = OpVariable %in_v3 Input
+       %in_u = OpTypePointer Input %uint
+         %u0 = OpConstant %uint 0
+         %u7 = OpConstant %uint 7
+         %u9 = OpConstant %uint 9
+       %step = OpConstant %uint 31
+         %i0 = OpConstant %int 0
+        %l32 = OpConstant %ulong 32
+        %l33 = OpConstant %ulong 33
+        %l40 = OpConstant %ulong 40
+       %none = OpConstant %long 0
+      %one16 = OpConstant %i16 1
+         %k8 = OpSpecConstant %i8 -100
+         %j8 = OpSpecConstant %i8 -29
+        %k16 = OpSpecConstant %i16 -2
+        %k64 = OpSpecConstant %ulong 0x100000001
+        %k32 = OpSpecConstant %int -5
+         %s8 = OpSpecConstantOp %i8 IAdd %k8 %j8
+       %less = OpSpecConstantOp %bool SLessThan %s8 %k8
+         %t0 = OpSpecConstantOp %uint SConvert %s8
+         %t1 = OpSpecConstantOp %uint Select %less %u7 %u9
+        %r16 = OpSpecConstantOp %i16 ShiftRightLogical %k16 %one16
+         %t2 = OpSpecConstantOp %uint SConvert %r16
+          %m = OpSpecConstantOp %ulong IMul %k64 %k64
+         %mh = OpSpecConstantOp %ulong ShiftRightLogical %m %l32
+        %m33 = OpSpecConstantOp %ulong ShiftRightLogical %m %l33
+         %t3 = OpSpecConstantOp %uint SConvert %m
+         %t4 = OpSpecConstantOp %uint SConvert %mh
+         %t5 = OpSpecConstantOp %uint SConvert %m33
+        %s64 = OpSpecConstantOp %long SConvert %k32
+       %s64h = OpSpecConstantOp %long ShiftRightLogical %s64 %l40
+         %t6 = OpSpecConstantOp %uint SConvert %s64h
+        %neg = OpSpecConstantOp %bool SLessThan %s64 %none
+         %t7 = OpSpecConstantOp %uint Select %neg %u7 %u9
+        %arr = OpTypeRuntimeArray %uint
+         %IA = OpTypeStruct %arr
+         %OU = OpTypeStruct %arr
+       %IA_p = OpTypePointer Uniform %IA
+       %OU_p = OpTypePointer Uniform %OU
+         %ia = OpVariable %IA_p Uniform
+         %ou = OpVariable %OU_p Uniform
+      %uni_u = OpTypePointer Uniform %uint
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+         %gp = OpAccessChain %in_u %gid %u0
+          %g = OpLoad %uint %gp
+         %xp = OpAccessChain %uni_u %ia %i0 %g
+          %x = OpLoad %uint %xp
+         %h0 = OpIMul %uint %x %step
+         %a0 = OpIAdd %uint %h0 %t0
+         %h1 = OpIMul %uint %a0 %step
+         %a1 = OpIAdd %uint %h1 %t1
+         %h2 = OpIMul %uint %a1 %step
+         %a2 = OpIAdd %uint %h2 %t2
+         %h3 = OpIMul %uint %a2 %step
+         %a3 = OpIAdd %uint %h3 %t3
+         %h4 = OpIMul %uint %a3 %step
+         %a4 = OpIAdd %uint %h4 %t4
+         %h5 = OpIMul %uint %a4 %step
+         %a5 = OpIAdd %uint %h5 %t5
+         %h6 = OpIMul %uint %a5 %step
+         %a6 = OpIAdd %uint %h6 %t6
+         %h7 = OpIMul %uint %a6 %step
+         %a7 = OpIAdd %uint %h7 %t7
+         %op = OpAccessChain %uni_u %ou %i0 %g
+               OpStore %op %a7
+               OpReturn
+               OpFunctionEnd
