@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 use alloc::{format, vec};
 
 use crate::gfx12::encode::{MAX_SGPRS, MAX_VGPRS};
-use crate::ir::{Bank, BlockId, Function, Val};
+use crate::ir::{Bank, BlockId, Function, Op, Val};
 pub use crate::ir::{EdgeCopy, PhysLoc, RegAlloc};
 use crate::record::CompileError;
 
@@ -100,7 +100,7 @@ pub fn allocate(func: &Function) -> Result<RegAlloc, CompileError> {
     // An undefined value is whatever its phi's register holds: no copy.
     let mut undef = vec![false; func.values.len()];
     for inst in func.blocks.iter().flat_map(|b| &b.insts) {
-        if let (Some(d), crate::ir::Op::Undef) = (inst.dst, &inst.op) {
+        if let (Some(d), Op::Undef) = (inst.dst, &inst.op) {
             undef[d.0 as usize] = true;
         }
     }
@@ -305,6 +305,7 @@ impl<'a> Flow<'a> {
                 }
             }
         }
+        let defined = Self::defined(func, &fixed, &copies);
         let mut flow = Self {
             func,
             fixed,
@@ -316,12 +317,53 @@ impl<'a> Flow<'a> {
         while changed {
             changed = false;
             for bi in (0..func.blocks.len()).rev() {
-                let at = flow.walk(bi, |_, _| {});
+                let mut at = flow.walk(bi, |_, _| {});
+                at.keep(&defined[bi]);
                 changed |= at != flow.live_in[bi];
                 flow.live_in[bi] = at;
             }
         }
         flow
+    }
+
+    /// The values some path defines before each block. A value is live only
+    /// there: a phi's copy can name a value on an edge it is not defined
+    /// on, for no lanes, as when exec is empty and the program skips the
+    /// region that defines it. An undefined value is defined nowhere: a
+    /// read of it may find whatever its register holds.
+    fn defined(
+        func: &Function,
+        fixed: &[Option<PhysLoc>],
+        copies: &[Vec<(Val, BlockId, Val)>],
+    ) -> Vec<Set> {
+        let n = func.values.len();
+        let mut from_launch = Set::new(n);
+        (0..n)
+            .filter(|&v| fixed[v].is_some())
+            .for_each(|v| from_launch.put(v));
+        let mut at = vec![from_launch; func.blocks.len()];
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for (bi, blk) in func.blocks.iter().enumerate() {
+                let mut out = at[bi].clone();
+                blk.phis.iter().for_each(|p| out.put(p.dst.0 as usize));
+                let made = blk.insts.iter().filter(|i| !matches!(i.op, Op::Undef));
+                made.filter_map(|i| i.dst)
+                    .for_each(|d| out.put(d.0 as usize));
+                let lanes = copies[bi].iter().map(|c| c.1);
+                for to in blk.term.succs().into_iter().chain(lanes) {
+                    let mut next = at[to.0].clone();
+                    next.join(&out);
+                    changed |= next != at[to.0];
+                    at[to.0] = next;
+                }
+            }
+        }
+        for (bi, blk) in func.blocks.iter().enumerate() {
+            blk.phis.iter().for_each(|p| at[bi].put(p.dst.0 as usize));
+        }
+        at
     }
 
     fn interference(&self) -> Vec<Vec<u32>> {

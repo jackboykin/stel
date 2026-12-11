@@ -1,0 +1,26 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) readonly buffer IA { uint ia[]; };
+layout(set = 0, binding = 1) buffer OU { uint ou[]; };
+layout(push_constant) uniform P { uint pu0; uint pu1; } p;
+// Ten regions in a row, each a fresh array the lanes loop over a different
+// number of times, so some lanes skip each region's body. No region's values
+// are live outside it, the array's unwritten start included: the regions fit
+// in the registers of one.
+#define REGION(r) { \
+  uint t[24]; \
+  [[unroll]] for (uint j = 0u; j < 24u; j++) t[j] = x >> j; \
+  for (uint k = 0u; k <= ((x >> r) & 3u); k++) \
+    for (uint n = 0u; n < p.pu1; n++) \
+      [[unroll]] for (uint j = 0u; j < 24u; j++) t[j] = t[j] * 3u + j + n; \
+  [[unroll]] for (uint j = 0u; j < 24u; j++) s = s * 31u + t[j]; \
+}
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  uint x = ia[i];
+  uint s = 0u;
+  REGION(0u) REGION(1u) REGION(2u) REGION(3u) REGION(4u)
+  REGION(5u) REGION(6u) REGION(7u) REGION(8u) REGION(9u)
+  ou[i] = s;
+}

@@ -299,6 +299,24 @@ fn bit_fields_at_running_offsets() {
 }
 
 #[test]
+fn regions_live_only_where_defined() {
+    let passes = 2;
+    check("regions", [0, passes], |x| {
+        (0..10).fold(0u32, |s, r| {
+            let mut t: [u32; 24] = core::array::from_fn(|j| x >> j);
+            for _ in 0..=(x >> r & 3) {
+                for n in 0..passes {
+                    for (j, v) in (0u32..).zip(&mut t) {
+                        *v = v.wrapping_mul(3).wrapping_add(j + n);
+                    }
+                }
+            }
+            t.iter().fold(s, |s, &v| s.wrapping_mul(31).wrapping_add(v))
+        })
+    });
+}
+
+#[test]
 fn halves_unpacked_and_lowest_set_bits() {
     let lsb = |v: u32| if v == 0 { u32::MAX } else { v.trailing_zeros() };
     let wide = |h: u32| (half(h & 0xffff) as f32).to_bits();
