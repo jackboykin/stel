@@ -676,6 +676,11 @@ impl Wave {
         if i.op == Op::VNop {
             return Ok(());
         }
+        // A lane write ignores `exec`.
+        if let (Op::VWritelaneB32, Dst::Vgpr(d)) = (i.op, i.dst) {
+            let lane = self.read(i.src[1], 0)? as usize % LANES;
+            return self.put_v(usize::from(d), lane, self.read(i.src[0], 0)?);
+        }
         // Lane reads ignore `exec` but for which lane comes first.
         let one = match i.op {
             Op::VReadfirstlaneB32 => Some(if exec == 0 { 0 } else { exec.trailing_zeros() }),
