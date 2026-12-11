@@ -100,6 +100,26 @@ fn break_out_of_a_divergent_loop() {
 }
 
 #[test]
+fn truth_values_equal_and_unequal() {
+    for [u, v] in [[0, 0], [1, 0], [7, 9]] {
+        check("truth", [u, v], |x| {
+            let bit = |k: u32| x >> k & 1 != 0;
+            let (a, u, v) = (bit(0), u != 0, v != 0);
+            let held = bit(2) && bit(3);
+            let said = [
+                a == bit(1),
+                held == a,
+                held != bit(4),
+                u == v,
+                u != v,
+                a == u,
+            ];
+            (0..).zip(said).map(|(k, t)| u32::from(t) << k).sum()
+        });
+    }
+}
+
+#[test]
 fn continue_in_a_uniform_loop_with_divergent_skips() {
     check("cont", [0, 0], |x| {
         (0..8u32)

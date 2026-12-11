@@ -32,6 +32,16 @@ impl LowerCtx<'_> {
         self.func.emit(blk, info, op)
     }
 
+    fn opposite(&mut self, blk: BlockId, x: Val) -> Val {
+        let (x, info) = match self.func.info(x).bank {
+            Bank::Vcc => return self.un(blk, ValInfo::VCC, UnOp::Not, x),
+            Bank::Vgpr => (x, ValInfo::VCC),
+            Bank::Sgpr | Bank::Scc => (self.ensure_bank(blk, x, Bank::Sgpr), ValInfo::SCC),
+        };
+        let zero = self.emit_const_s(blk, 0);
+        self.func.emit(blk, info, Op::Cmp(CmpOp::EqU32, x, zero))
+    }
+
     pub(super) fn lower_bin_elem(
         &mut self,
         blk: BlockId,
@@ -61,8 +71,8 @@ impl LowerCtx<'_> {
             return Ok(self.bin(blk, info, bop, a, b));
         }
         let int_cmp = match op {
-            spv::OPIEQUAL | spv::OPLOGICALEQUAL => Some(CmpOp::EqU32),
-            spv::OPINOTEQUAL | spv::OPLOGICALNOTEQUAL => Some(CmpOp::NeU32),
+            spv::OPIEQUAL => Some(CmpOp::EqU32),
+            spv::OPINOTEQUAL => Some(CmpOp::NeU32),
             spv::OPULESSTHAN => Some(CmpOp::LtU32),
             spv::OPULESSTHANEQUAL => Some(CmpOp::LeU32),
             spv::OPUGREATERTHAN => Some(CmpOp::GtU32),
@@ -110,14 +120,14 @@ impl LowerCtx<'_> {
                 let taken = self.bin(blk, V, BinOp::MulF, b, whole);
                 self.bin(blk, V, BinOp::SubF, a, taken)
             }
-            spv::OPLOGICALAND | spv::OPLOGICALOR => {
-                let bop = if op == spv::OPLOGICALAND {
-                    BinOp::And
-                } else {
-                    BinOp::Or
+            spv::OPLOGICALAND | spv::OPLOGICALOR | spv::OPLOGICALEQUAL | spv::OPLOGICALNOTEQUAL => {
+                let bop = match op {
+                    spv::OPLOGICALAND => BinOp::And,
+                    spv::OPLOGICALOR => BinOp::Or,
+                    _ => BinOp::Xor,
                 };
                 let per_lane = |v| matches!(self.func.info(v).bank, Bank::Vcc | Bank::Vgpr);
-                if per_lane(a) || per_lane(b) {
+                let met = if per_lane(a) || per_lane(b) {
                     let va = self.ensure_vcc(blk, a);
                     let vb = self.ensure_vcc(blk, b);
                     self.bin(blk, ValInfo::VCC, bop, va, vb)
@@ -125,6 +135,10 @@ impl LowerCtx<'_> {
                     let sa = self.ensure_bank(blk, a, Bank::Sgpr);
                     let sb = self.ensure_bank(blk, b, Bank::Sgpr);
                     self.bin(blk, ValInfo::S1, bop, sa, sb)
+                };
+                match op {
+                    spv::OPLOGICALEQUAL => self.opposite(blk, met),
+                    _ => met,
                 }
             }
             spv::OPUDIV => {
@@ -282,15 +296,7 @@ impl LowerCtx<'_> {
                         spv::OPCONVERTUTOF => self.un(blk, V, UnOp::CvtF32U32, x),
                         spv::OPCONVERTFTOS => self.un(blk, V, UnOp::CvtI32F32, x),
                         spv::OPCONVERTFTOU => self.un(blk, V, UnOp::CvtU32F32, x),
-                        _ if bank == Bank::Vcc => self.un(blk, ValInfo::VCC, UnOp::Not, x),
-                        _ => {
-                            let (x, info) = match bank {
-                                Bank::Vgpr => (x, ValInfo::VCC),
-                                _ => (self.ensure_bank(blk, x, Bank::Sgpr), ValInfo::SCC),
-                            };
-                            let z = self.emit_const_s(blk, 0);
-                            self.func.emit(blk, info, Op::Cmp(CmpOp::EqU32, x, z))
-                        }
+                        _ => self.opposite(blk, x),
                     });
                 }
                 Ok(LoweredVal::from_components(out))
