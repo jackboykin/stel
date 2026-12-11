@@ -857,7 +857,7 @@ impl LowerCtx<'_> {
         self.func.emit(blk, self.like(&[x]), op)
     }
 
-    fn like(&self, of: &[Val]) -> ValInfo {
+    pub(super) fn like(&self, of: &[Val]) -> ValInfo {
         if of.iter().any(|&v| self.func.info(v).bank == Bank::Vgpr) {
             ValInfo::V1
         } else {

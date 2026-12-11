@@ -229,6 +229,7 @@ fn back_edge_valu_reads(
 impl<'a> Emitter<'a> {
     fn new(func: &'a Function, ra: &'a RegAlloc, seed_valu_reads: Option<Vec<u64>>) -> Self {
         let mut asm = Asm::new();
+        asm.set_data(func.data.clone());
         let labels = (0..func.blocks.len()).map(|_| asm.new_label()).collect();
         let n = func.values.len();
         let mut inline_consts = vec![None; n];
@@ -715,6 +716,28 @@ impl<'a> Emitter<'a> {
                     }
                     PhysLoc::Scc => {}
                 }
+            }
+            Op::DataAddr => {
+                let v = Self::need_dst(dst, "DataAddr")?;
+                let PhysLoc::Sgpr(r) = self.ra.get(v)? else {
+                    return Err(CompileError::new("DataAddr outside scalar registers"));
+                };
+                // s_getpc_b64 gives 48 bits, which GFX12 leaves unextended.
+                self.wait.wait_sgpr(&mut self.asm, r, 2);
+                self.haz.before_alu(&mut self.asm, false, &[]);
+                let from = self.asm.getpc(r);
+                self.haz.after_salu(Some(Sdst::Sgpr(r)), 2);
+                let hi = Src::Sgpr(r + 1);
+                self.emit_sop1(d::OP_S_SEXT_I32_I16, Sdst::Sgpr(r + 1), hi);
+                self.haz.before_alu(&mut self.asm, false, &[Src::Sgpr(r)]);
+                self.asm.add_data_offset(r, from);
+                self.haz.after_salu(Some(Sdst::Sgpr(r)), 1);
+                self.emit_sop2(
+                    d::OP_S_ADD_CO_CI_U32,
+                    Sdst::Sgpr(r + 1),
+                    hi,
+                    Src::Inline(0x80),
+                );
             }
             Op::WorkgroupId(axis) => {
                 // GFX12: workgroup IDs arrive in read-only trap-temp registers:

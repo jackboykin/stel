@@ -426,6 +426,7 @@ struct LowerCtx<'a> {
     switch_exits: BTreeMap<usize, usize>,
     bank_log: Vec<usize>,
     consts: BTreeMap<Val, u32>,
+    tables: BTreeMap<Vec<u32>, u32>,
     phis_resolved: Vec<bool>,
 }
 
@@ -491,6 +492,7 @@ impl<'a> LowerCtx<'a> {
             switch_exits: BTreeMap::new(),
             bank_log: Vec::new(),
             consts: BTreeMap::new(),
+            tables: BTreeMap::new(),
             phis_resolved: vec![false; id_count],
         }
     }

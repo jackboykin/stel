@@ -285,6 +285,10 @@ pub struct Asm {
     code: Vec<u32>,
     labels: Vec<Option<usize>>,
     fixups: Vec<(usize, Label)>,
+    data: Vec<u32>,
+    /// Each literal that holds the distance from the instruction at the
+    /// second position to the data.
+    to_data: Vec<(usize, usize)>,
     /// The first operand rule an instruction broke. `finish` returns it, so
     /// no caller checks each instruction and no input can panic the encoder.
     broken: Option<&'static str>,
@@ -327,6 +331,27 @@ impl Asm {
     fn ssrc(&mut self, s: Src) -> u32 {
         self.need(!s.is_vgpr(), "scalar instruction with a vgpr source");
         self.src(s)
+    }
+
+    pub fn set_data(&mut self, data: Vec<u32>) {
+        self.data = data;
+    }
+
+    /// `s_getpc_b64 s[lo:lo+1]`, giving the address of what follows it,
+    /// which `add_data_offset` names.
+    pub fn getpc(&mut self, lo: u8) -> usize {
+        self.sop1(d::OP_S_GETPC_B64, Sdst::Sgpr(lo), Src::Sgpr(0));
+        self.code.len()
+    }
+
+    pub fn add_data_offset(&mut self, lo: u8, from: usize) {
+        self.sop2(
+            d::OP_S_ADD_CO_U32,
+            Sdst::Sgpr(lo),
+            Src::Sgpr(lo),
+            Src::Lit(0),
+        );
+        self.to_data.push((self.code.len() - 1, from));
     }
 
     pub fn bind(&mut self, label: Label) {
@@ -658,7 +683,7 @@ impl Asm {
 
     /// Resolve all symbolic branches, append `s_code_end` markers and GFX12
     /// icache prefetch padding (`ac_align_shader_binary_for_prefetch(GFX12, 3, exec_size)`),
-    /// and return `(padded_code, exec_size_bytes)`.
+    /// then the constant data, and return `(padded_code, exec_size_bytes)`.
     pub fn finish(mut self) -> Result<(Vec<u32>, usize), AsmError> {
         if let Some(rule) = self.broken {
             return Err(AsmError(rule.into()));
@@ -679,6 +704,10 @@ impl Asm {
         let padded_bytes = (exec_size + 192).next_multiple_of(128);
         let padded_dwords = (padded_bytes / 4).max(self.code.len() + 5);
         self.code.resize(padded_dwords, code_end);
+        for &(lit, from) in &self.to_data {
+            self.code[lit] = ((padded_dwords - from) * 4) as u32;
+        }
+        self.code.extend_from_slice(&self.data);
         Ok((self.code, exec_size))
     }
 }

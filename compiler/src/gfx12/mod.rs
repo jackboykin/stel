@@ -49,7 +49,9 @@ pub(crate) fn clobbers_scc(op: &Op, dst_bank: Option<Bank>) -> bool {
                 }
         }
         Op::BfeU32 { .. } | Op::BfeI32 { .. } => !is_vgpr,
-        Op::ExecSaveAnd(_) | Op::ExecOr(_) | Op::ExecMaskOff(_) | Op::ExecWqm => true,
+        Op::ExecSaveAnd(_) | Op::ExecOr(_) | Op::ExecMaskOff(_) | Op::ExecWqm | Op::DataAddr => {
+            true
+        }
         Op::Const(_)
         | Op::Undef
         | Op::UserSgpr { .. }

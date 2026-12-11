@@ -865,43 +865,12 @@ impl LowerCtx<'_> {
                 }
             }
             Ptr::ConstArray { elems, idx, comp } => {
-                let Some(idx_val) = idx else {
+                let Some(idx) = idx else {
                     let all = elems.iter().flatten();
                     let all = all.map(|&k| self.emit_const_s(blk, k)).collect();
                     return Ok(LoweredVal::from_components(all));
                 };
-                if elems.is_empty() {
-                    return Err(CompileError::new("load from uninitialized constant array"));
-                }
-                let elem_comps = elems[0].len();
-                let mut result_comps = Vec::with_capacity(elem_comps);
-                let comp_range = match comp {
-                    Some(c) => c..c + 1,
-                    None => 0..elem_comps,
-                };
-                for c in comp_range {
-                    let mut cur = self.emit_const_s(blk, elems[0].get(c).copied().unwrap_or(0));
-                    let mut cur_v = self.ensure_vgpr(blk, cur);
-                    for (ei, elem) in elems.iter().enumerate().skip(1) {
-                        let ci = self.emit_const_s(blk, ei as u32);
-                        let eq =
-                            self.func
-                                .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::EqU32, idx_val, ci));
-                        let ev = self.emit_const_s(blk, elem.get(c).copied().unwrap_or(0));
-                        cur = self.func.emit(
-                            blk,
-                            ValInfo::V1,
-                            Op::Select {
-                                cond: eq,
-                                if_false: cur_v,
-                                if_true: ev,
-                            },
-                        );
-                        cur_v = cur;
-                    }
-                    result_comps.push(cur_v);
-                }
-                Ok(LoweredVal::from_components(result_comps))
+                self.load_table(blk, &elems, idx, comp)
             }
             Ptr::OutputStruct { .. } => Err(CompileError::new(
                 "cannot load whole gl_PerVertex output struct directly",
@@ -989,6 +958,54 @@ impl LowerCtx<'_> {
             }
         }
         Ok(runs)
+    }
+
+    fn load_table(
+        &mut self,
+        blk: BlockId,
+        elems: &[Vec<u32>],
+        idx: Val,
+        comp: Option<usize>,
+    ) -> Result<LoweredVal, CompileError> {
+        let words = elems.first().map_or(0, Vec::len);
+        if words == 0 || elems.iter().any(|e| e.len() != words) {
+            return Err(CompileError::new(
+                "a constant table of uneven or empty elements",
+            ));
+        }
+        let flat: Vec<u32> = elems.concat();
+        let at = match self.tables.get(&flat) {
+            Some(&at) => at,
+            None => {
+                let at = (self.func.data.len() * 4) as u32;
+                self.func.data.extend_from_slice(&flat);
+                self.tables.insert(flat, at);
+                at
+            }
+        };
+        let last = self.emit_const_s(blk, (elems.len() - 1) as u32);
+        let idx = self.bin(blk, self.like(&[idx]), BinOp::MinU, idx, last);
+        let scaled = self.scale_by_const(blk, idx, (words * 4) as u32);
+        let base = self.func.emit(blk, ValInfo::sgpr(2), Op::DataAddr);
+        let base = [0, 1].map(|k| self.func.emit(blk, ValInfo::S1, Op::Extract(base, k)));
+        let (first, count) = match comp {
+            Some(c) => (c, 1),
+            None => (0, words),
+        };
+        let mut vs = Vec::with_capacity(count);
+        let mut k = 0;
+        while k < count {
+            let take = (count - k).min(4);
+            let off = at + ((first + k) * 4) as u32;
+            let run = AddrExpr::Dyn(scaled, off);
+            let mem = Mem::Global {
+                base,
+                coherent: false,
+            };
+            vs.extend(self.load_run(blk, mem, run, take, Part::Dwords)?);
+            k += take;
+        }
+        Ok(LoweredVal::from_components(vs))
     }
 
     fn split_global_addr(&mut self, blk: BlockId, base: [Val; 2], at: AddrExpr) -> ([Val; 2], i32) {

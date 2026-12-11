@@ -270,6 +270,9 @@ pub enum Op {
     /// Hardware packed `LocalInvocationId` in `v0` (`[9:0]=x, [19:10]=y, [29:20]=z`).
     LocalIdPacked,
     LaneId,
+    /// The 64-bit address of the function's `data`, which the code carries
+    /// after itself.
+    DataAddr,
 
     Copy(Val),
     ReadFirstLane(Val),
@@ -502,6 +505,7 @@ macro_rules! each_use {
             | Op::WorkgroupId(_)
             | Op::LocalIdPacked
             | Op::LaneId
+            | Op::DataAddr
             | Op::LdsParamLoad { .. }
             | Op::LdsParamRaw { .. }
             | Op::Barrier { .. }
@@ -752,6 +756,8 @@ pub struct Function {
     /// System SGPRs the program never writes, held from its start to its
     /// end: a mask over s0..s31.
     pub kept_sgprs: u32,
+    /// Read-only dwords the program reads at `Op::DataAddr`.
+    pub data: Vec<u32>,
 }
 
 impl Function {
@@ -767,6 +773,7 @@ impl Function {
             uses_tidig: [false; 3],
             lds_bytes: 0,
             kept_sgprs: 0,
+            data: Vec::new(),
         }
     }
 
@@ -790,6 +797,7 @@ impl Function {
             | Op::Undef
             | Op::WorkgroupId(_)
             | Op::LaneId
+            | Op::DataAddr
             | Op::Copy(_)
             | Op::ReadFirstLane(_)
             | Op::Combine(_)

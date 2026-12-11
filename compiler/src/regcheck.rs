@@ -897,6 +897,7 @@ fn check_inst_constraints(
         | Op::WorkgroupId(_)
         | Op::LocalIdPacked
         | Op::LaneId
+        | Op::DataAddr
         | Op::VLshlAddU32 { .. }
         | Op::VFmaF32(_, _, _)
         | Op::LdsParamLoad { .. }
@@ -1153,6 +1154,7 @@ fn op_clobbers(op: &Op, dst_bank: Option<Bank>) -> Clobbers {
         | Op::WorkgroupId(_)
         | Op::LocalIdPacked
         | Op::LaneId
+        | Op::DataAddr
         | Op::Copy(_)
         | Op::ReadFirstLane(_)
         | Op::Extract(_, _)
@@ -1207,7 +1209,9 @@ fn writes_scc(op: &Op, dst_bank: Option<Bank>) -> bool {
         Op::Un(un, _) => salu && matches!(un, UnOp::Not | UnOp::Neg),
         Op::Bin(bin, _, _) => salu && bin != BinOp::Mul,
         Op::BfeU32 { .. } | Op::BfeI32 { .. } => salu,
-        Op::ExecSaveAnd(_) | Op::ExecOr(_) | Op::ExecMaskOff(_) | Op::ExecWqm => true,
+        Op::ExecSaveAnd(_) | Op::ExecOr(_) | Op::ExecMaskOff(_) | Op::ExecWqm | Op::DataAddr => {
+            true
+        }
         Op::Const(_)
         | Op::Undef
         | Op::UserSgpr { .. }

@@ -56,7 +56,11 @@ impl LowerCtx<'_> {
         for inst in insts(&self.analysis.funcs) {
             let to = inst.operands.first().filter(|p| within.contains(p));
             match (inst.opcode, to) {
-                (spv::OPSTORE, Some(&to)) if to == var && written.is_none() => {
+                // Each store of the whole variable must give it one value:
+                // glslang stores a table's initializer again where it starts.
+                (spv::OPSTORE, Some(&to))
+                    if to == var && written.is_none_or(|w| inst.operands.get(1) == Some(&w)) =>
+                {
                     written = inst.operands.get(1).copied();
                 }
                 (spv::OPSTORE | spv::OPCOPYMEMORY, Some(_)) => return None,
