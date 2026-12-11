@@ -116,11 +116,33 @@ struct Layout {
 }
 
 impl Layout {
-    fn map(&mut self, bytes: Vec<u8>) -> u64 {
+    fn new() -> Self {
+        Layout {
+            mem: Memory::default(),
+            next: BASE_VA,
+        }
+    }
+
+    fn reserve(&mut self, bytes: usize) -> u64 {
         let va = self.next;
-        self.next = (va + bytes.len() as u64 + 1).next_multiple_of(REGION_ALIGN);
+        self.next = (va + bytes as u64 + 1).next_multiple_of(REGION_ALIGN);
+        va
+    }
+
+    fn map(&mut self, bytes: Vec<u8>) -> u64 {
+        let va = self.reserve(bytes.len());
         self.mem.regions.push((va, bytes));
         va
+    }
+}
+
+impl Dispatch {
+    /// Where `run_compute` maps each buffer, as `vkGetBufferDeviceAddress`
+    /// would say.
+    pub fn addresses(&self) -> Vec<u64> {
+        let mut l = Layout::new();
+        let lens = self.buffers.iter().map(|b| b.data.len());
+        lens.map(|n| l.reserve(n)).collect()
     }
 }
 
@@ -424,10 +446,7 @@ pub fn launch(l: &Launch, mem: &mut dyn Space) -> Result<Notes, SimError> {
 }
 
 pub fn run_compute(sh: &ComputeShader, d: &Dispatch) -> Result<Output, SimError> {
-    let mut l = Layout {
-        mem: Memory::default(),
-        next: BASE_VA,
-    };
+    let mut l = Layout::new();
     let vas: Vec<u64> = d.buffers.iter().map(|b| l.map(b.data.clone())).collect();
     let (mut surfaces, mut views) = (Vec::new(), Vec::new());
     for im in &d.images {

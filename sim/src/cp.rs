@@ -235,10 +235,7 @@ mod tests {
             push: vec![],
             max_steps: 0,
         };
-        let mut l = Layout {
-            mem: Memory::default(),
-            next: BASE_VA,
-        };
+        let mut l = Layout::new();
         let vas: Vec<u64> = d.buffers.iter().map(|b| l.map(b.data.clone())).collect();
         let sets = map_sets(&mut l, &descriptors(&d, &vas, &[]));
         let user = user_data(&sh, &d, &mut l, &sets);
