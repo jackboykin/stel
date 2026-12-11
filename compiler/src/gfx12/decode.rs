@@ -42,8 +42,9 @@ ops! {
     SAbsI32 "s_abs_i32", SWqmB32 "s_wqm_b32",
     SAndSaveexecB32 "s_and_saveexec_b32", SOrSaveexecB32 "s_or_saveexec_b32",
     SXorSaveexecB32 "s_xor_saveexec_b32", SAndNot1SaveexecB32 "s_and_not1_saveexec_b32",
-    SAndNot1WrexecB32 "s_and_not1_wrexec_b32", SSetpcB64 "s_setpc_b64", SCtzI32B32 "s_ctz_i32_b32",
-    SClzI32U32 "s_clz_i32_u32", SBcnt1I32B32 "s_bcnt1_i32_b32",
+    SAndNot1WrexecB32 "s_and_not1_wrexec_b32", SGetpcB64 "s_getpc_b64", SSetpcB64 "s_setpc_b64",
+    SCtzI32B32 "s_ctz_i32_b32", SClzI32U32 "s_clz_i32_u32", SBcnt1I32B32 "s_bcnt1_i32_b32",
+    SSextI32I16 "s_sext_i32_i16",
     SBarrierSignal "s_barrier_signal",
     SAddCoU32 "s_add_co_u32", SSubCoU32 "s_sub_co_u32", SAddCoI32 "s_add_co_i32",
     SSubCoI32 "s_sub_co_i32", SAddCoCiU32 "s_add_co_ci_u32", SSubCoCiU32 "s_sub_co_ci_u32",
@@ -156,6 +157,16 @@ ops! {
     Exp "export",
 }
 
+impl Op {
+    pub fn sdst_width(self) -> u8 {
+        if matches!(self, Op::SMovB64 | Op::SNotB64 | Op::SGetpcB64) {
+            2
+        } else {
+            1
+        }
+    }
+}
+
 const SOP1: &[(u32, Op)] = &[
     (d::OP_S_MOV_B32, Op::SMovB32),
     (d::OP_S_MOV_B64, Op::SMovB64),
@@ -168,10 +179,12 @@ const SOP1: &[(u32, Op)] = &[
     (d::OP_S_XOR_SAVEEXEC_B32, Op::SXorSaveexecB32),
     (d::OP_S_AND_NOT1_SAVEEXEC_B32, Op::SAndNot1SaveexecB32),
     (d::OP_S_AND_NOT1_WREXEC_B32, Op::SAndNot1WrexecB32),
+    (d::OP_S_GETPC_B64, Op::SGetpcB64),
     (d::OP_S_SETPC_B64, Op::SSetpcB64),
     (d::OP_S_CTZ_I32_B32, Op::SCtzI32B32),
     (d::OP_S_CLZ_I32_U32, Op::SClzI32U32),
     (d::OP_S_BCNT1_I32_B32, Op::SBcnt1I32B32),
+    (d::OP_S_SEXT_I32_I16, Op::SSextI32I16),
     (d::OP_S_BARRIER_SIGNAL, Op::SBarrierSignal),
 ];
 
@@ -733,7 +746,12 @@ fn sop1(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
     } else {
         Some(bits(w0, 22, 16))
     };
-    salu(w, op, 1, &[bits(w0, 7, 0)], dst)
+    let srcs: &[u32] = if op == Op::SGetpcB64 {
+        &[]
+    } else {
+        &[bits(w0, 7, 0)]
+    };
+    salu(w, op, 1, srcs, dst)
 }
 
 fn sop2(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
@@ -1500,7 +1518,7 @@ mod tests {
         let one = |s: String| vec![s];
         match op {
             Op::SMovB64 | Op::SNotB64 => one(format!("{n} s[4:5], s[6:7]")),
-            Op::SSetpcB64 => one(format!("{n} s[4:5]")),
+            Op::SSetpcB64 | Op::SGetpcB64 => one(format!("{n} s[4:5]")),
             Op::SBarrierSignal => one(format!("{n} -1")),
             Op::ImageLoad => one(format!(
                 "{n} v[4:7], [v1, v2, v3], s[8:15] dmask:0xf dim:SQ_RSRC_IMG_2D_ARRAY"

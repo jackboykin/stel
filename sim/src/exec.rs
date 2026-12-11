@@ -121,10 +121,17 @@ impl<'a> Program<'a> {
             Code::Words(words) => words,
             Code::At(va) => {
                 let mut step = [0u8; CODE_STEP];
-                while self.read.len() < pc + LONGEST
-                    && mem.read(va + 4 * self.read.len() as u64, &mut step).is_ok()
-                {
-                    let words = step.as_chunks::<4>().0;
+                let mut word = [0u8; 4];
+                while self.read.len() < pc + LONGEST {
+                    let at = va + 4 * self.read.len() as u64;
+                    let got = if mem.read(at, &mut step).is_ok() {
+                        &step[..]
+                    } else if mem.read(at, &mut word).is_ok() {
+                        &word[..]
+                    } else {
+                        break;
+                    };
+                    let words = got.as_chunks::<4>().0;
                     self.read
                         .extend(words.iter().map(|w| u32::from_le_bytes(*w)));
                 }
@@ -395,6 +402,21 @@ impl Wave {
         self.steps += 1;
         let next = self.pc + usize::from(i.words);
         let flow = match i.unit {
+            Unit::Salu if i.op == Op::SGetpcB64 => {
+                let Code::At(va) = prog.code else {
+                    return Err(SimError::Unsupported(format!(
+                        "s_getpc_b64 in code not in memory, at byte {:#x}",
+                        self.pc * 4
+                    )));
+                };
+                // The next instruction's address in 48 bits, unextended.
+                let pc = (va + 4 * next as u64) & ((1 << 48) - 1);
+                self.write_s(i.dst, pc as u32);
+                if let Dst::Sgpr(n) = i.dst {
+                    self.write_s(Dst::Sgpr(n + 1), (pc >> 32) as u32);
+                }
+                Flow::Next
+            }
             Unit::Salu => self.salu(&i)?,
             Unit::Sopp => return self.sopp(&i),
             Unit::Smem => self.smem(&i, env.mem).map(|_| Flow::Next)?,
@@ -510,6 +532,7 @@ impl Wave {
             Op::SCtzI32B32 => (Some(a.trailing_zeros()), scc),
             Op::SClzI32U32 => (Some(a.leading_zeros()), scc),
             Op::SBcnt1I32B32 => nz(a.count_ones()),
+            Op::SSextI32I16 => (Some(a as u16 as i16 as i32 as u32), scc),
             Op::SAndSaveexecB32
             | Op::SOrSaveexecB32
             | Op::SXorSaveexecB32

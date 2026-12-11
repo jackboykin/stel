@@ -437,8 +437,9 @@ pub fn run_compute(sh: &ComputeShader, d: &Dispatch) -> Result<Output, SimError>
         surfaces.push(surface);
     }
     let sets = map_sets(&mut l, &descriptors(d, &vas, &views));
+    let code = l.map(sh.code.iter().flat_map(|w| w.to_le_bytes()).collect());
     let launched = Launch {
-        code: Code::Words(&sh.code[..(sh.exec_size / 4).min(sh.code.len())]),
+        code: Code::At(code),
         rsrc: sh.rsrc,
         workgroup: sh.workgroup,
         user: user_data(sh, d, &mut l, &sets),

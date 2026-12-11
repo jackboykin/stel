@@ -386,7 +386,7 @@ fn collect_salu_rw(inst: &Inst, reads: &mut Vec<u16>, writes: &mut Vec<u16>) {
             for &s in &inst.src {
                 push_src(reads, s, 1);
             }
-            push_dst(writes, inst.dst, 1);
+            push_dst(writes, inst.dst, inst.op.sdst_width());
         }
     }
 }

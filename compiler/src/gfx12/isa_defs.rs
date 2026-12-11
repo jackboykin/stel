@@ -19,10 +19,12 @@ pub const OP_S_XOR_SAVEEXEC_B32: u32 = 0x024;
 pub const OP_S_AND_NOT1_SAVEEXEC_B32: u32 = 0x030;
 pub const OP_S_AND_NOT1_WREXEC_B32: u32 = 0x036;
 pub const OP_S_BARRIER_SIGNAL: u32 = 0x04e;
+pub const OP_S_GETPC_B64: u32 = 0x047;
 pub const OP_S_SETPC_B64: u32 = 0x048;
 pub const OP_S_CTZ_I32_B32: u32 = 0x008;
 pub const OP_S_CLZ_I32_U32: u32 = 0x00a;
 pub const OP_S_BCNT1_I32_B32: u32 = 0x018;
+pub const OP_S_SEXT_I32_I16: u32 = 0x00f;
 // ENC_SOP2
 pub const OP_S_ADD_CO_U32: u32 = 0x000;
 pub const OP_S_SUB_CO_U32: u32 = 0x001;
