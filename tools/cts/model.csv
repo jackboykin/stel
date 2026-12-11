@@ -33,3 +33,15 @@ dEQP-VK.spirv_assembly.instruction.compute.opundef.sampler,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opunreachable.unreachable-switch-merge-in-loop,Fail
 dEQP-VK.spirv_assembly.instruction.compute.signed_op.glsl_int_findumsb,Fail
 dEQP-VK.spirv_assembly.instruction.compute.signed_op.glsl_uint_findsmsb,Fail
+dEQP-VK.subgroups.ballot_broadcast.compute.subgroupbroadcast_bvec2,Fail
+dEQP-VK.subgroups.ballot_broadcast.compute.subgroupbroadcast_bvec3,Fail
+dEQP-VK.subgroups.ballot_broadcast.compute.subgroupbroadcast_bvec4,Fail
+dEQP-VK.subgroups.ballot_broadcast.compute.subgroupbroadcast_ivec2,Fail
+dEQP-VK.subgroups.ballot_broadcast.compute.subgroupbroadcast_ivec3,Fail
+dEQP-VK.subgroups.ballot_broadcast.compute.subgroupbroadcast_ivec4,Fail
+dEQP-VK.subgroups.ballot_broadcast.compute.subgroupbroadcast_uvec2,Fail
+dEQP-VK.subgroups.ballot_broadcast.compute.subgroupbroadcast_uvec3,Fail
+dEQP-VK.subgroups.ballot_broadcast.compute.subgroupbroadcast_uvec4,Fail
+dEQP-VK.subgroups.ballot_broadcast.compute.subgroupbroadcast_vec2,Fail
+dEQP-VK.subgroups.ballot_broadcast.compute.subgroupbroadcast_vec3,Fail
+dEQP-VK.subgroups.ballot_broadcast.compute.subgroupbroadcast_vec4,Fail

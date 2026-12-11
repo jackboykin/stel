@@ -6,8 +6,8 @@
 # draws nothing, and its host computes (`hosts/mock`), so it can judge a
 # case that asks, or computes, and never looks at what was drawn: by
 # default the device-information cases, which hold every limit and format
-# a version requires, the compute cases, and the storage buffer layouts of
-# one basic type. A regex names other cases to run instead, for what the
+# a version requires, the compute cases, the subgroup operations in compute
+# shaders, and the storage buffer layouts of one basic type. A regex names other cases to run instead, for what the
 # driver says of them.
 #
 # A case that fails must be in model.csv, and a case in model.csv must
@@ -30,7 +30,7 @@ census=
   census=1
   shift
 }
-[ $# -gt 0 ] || set -- 'dEQP-VK\.((api\.)?info|compute\.pipeline|spirv_assembly\.instruction\.compute|ssbo\.layout\.single_basic_type)\.'
+[ $# -gt 0 ] || set -- 'dEQP-VK\.((api\.)?info|compute\.pipeline|spirv_assembly\.instruction\.compute|ssbo\.layout\.single_basic_type|subgroups\.[a-z_]+\.compute)\.'
 cargo build --quiet --profile suite --manifest-path "$root/Cargo.toml" --package stel-mock
 # A run judges its own copy of the driver: a build beside it rewrites the
 # library under target/suite.
