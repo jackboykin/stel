@@ -1063,6 +1063,11 @@ static u64 stel_fb_vram(const struct drm_framebuffer *fb)
 	return (u64)to_bo(fb->obj[0])->vram.blocks[0] * stel_block_bytes + fb->offsets[0];
 }
 
+static bool stel_fb_stale(const struct drm_framebuffer *fb)
+{
+	return to_bo(fb->obj[0])->vram.gen != stel_card_gen(to_sd(fb->dev)->card);
+}
+
 static struct drm_framebuffer *stel_fb_create(struct drm_device *dev, struct drm_file *file,
 					      const struct drm_format_info *info,
 					      const struct drm_mode_fb_cmd2 *cmd)
@@ -1115,6 +1120,8 @@ static int stel_plane_atomic_check(struct drm_plane *plane, struct drm_atomic_co
 		return -EINVAL;
 	if (ps->fb->pitches[0] % 256 || ps->fb->offsets[0] % 256)
 		return -EINVAL;
+	if (stel_fb_stale(ps->fb))
+		return -EINVAL;
 	return 0;
 }
 
@@ -1151,7 +1158,7 @@ static int stel_cursor_atomic_check(struct drm_plane *plane, struct drm_atomic_c
 		return -EINVAL;
 	if (ps->src_x || ps->src_y || ps->src_w != side << 16 || ps->src_h != side << 16)
 		return -EINVAL;
-	if (fb->pitches[0] != side * 4 || fb->offsets[0] % 4096)
+	if (fb->pitches[0] != side * 4 || fb->offsets[0] % 4096 || stel_fb_stale(fb))
 		return -EINVAL;
 	return 0;
 }
