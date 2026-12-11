@@ -17,6 +17,7 @@ mod divergence;
 mod flow;
 mod glsl;
 mod image;
+mod int64;
 mod matrix;
 mod memory;
 mod pixel;
@@ -1006,7 +1007,12 @@ impl<'a> LowerCtx<'a> {
             | spv::OPATOMICUMAX
             | spv::OPATOMICAND
             | spv::OPATOMICOR
-            | spv::OPATOMICXOR => self.lower_atomic(blk, inst)?,
+            | spv::OPATOMICXOR => {
+                if self.takes_long(inst) {
+                    return Err(CompileError::new("an atomic operation on 64 bits"));
+                }
+                self.lower_atomic(blk, inst)?;
+            }
             spv::OPIMAGEREAD
             | spv::OPIMAGEWRITE
             | spv::OPSAMPLEDIMAGE
@@ -1038,7 +1044,9 @@ impl<'a> LowerCtx<'a> {
                 let cur = self.func.emit(blk, ValInfo::S1, Op::ExecRead);
                 self.func.emit_void(blk, Op::ExecMaskOff(cur));
             }
-            spv::OPIADDCARRY | spv::OPISUBBORROW | spv::OPUMULEXTENDED | spv::OPSMULEXTENDED => {
+            spv::OPIADDCARRY | spv::OPISUBBORROW | spv::OPUMULEXTENDED | spv::OPSMULEXTENDED
+                if !self.long(inst) =>
+            {
                 let res = need_result(inst, "a wide integer operation")?;
                 let out = self.lower_wide(blk, op, &inst.operands)?;
                 self.set_val(res, out);
@@ -1050,6 +1058,9 @@ impl<'a> LowerCtx<'a> {
             | spv::OPUDOTACCSAT
             | spv::OPSUDOTACCSAT => {
                 let res = need_result(inst, "an integer dot product")?;
+                if self.takes_long(inst) {
+                    return Err(CompileError::new("an integer dot product of 64 bits"));
+                }
                 let out = self.lower_idot(blk, op, &inst.operands)?;
                 self.set_val(res, out);
             }
@@ -1170,14 +1181,14 @@ impl<'a> LowerCtx<'a> {
                 let new_id = need_op(&inst.operands, 1, "OpVectorInsertDynamic")?;
                 let idx_id = need_op(&inst.operands, 2, "OpVectorInsertDynamic")?;
                 let comps = self.get_val(blk, v_id)?.as_components()?;
-                let new = self.get_val(blk, new_id)?.as_scalar()?;
-                let idx = self.get_val(blk, idx_id)?.as_scalar()?;
+                let new = self.get_val(blk, new_id)?.as_components()?;
+                let idx = self.index(blk, idx_id)?;
                 let mut out = Vec::with_capacity(comps.len());
                 for (k, c) in comps.into_iter().enumerate() {
-                    let cond = self.is_element(blk, idx, k);
+                    let cond = self.is_element(blk, idx, k / new.len());
                     let pick = Op::Select {
                         cond,
-                        if_true: new,
+                        if_true: new[k % new.len()],
                         if_false: self.ensure_vgpr(blk, c),
                     };
                     out.push(self.func.emit(blk, ValInfo::V1, pick));
@@ -1213,16 +1224,17 @@ impl<'a> LowerCtx<'a> {
             }
             spv::OPPTREQUAL | spv::OPPTRNOTEQUAL => {
                 let res = need_result(inst, "OpPtrCmp")?;
-                let out = self.lower_alu64_pair(
-                    blk,
-                    if op == spv::OPPTREQUAL {
-                        spv::OPIEQUAL
-                    } else {
-                        spv::OPINOTEQUAL
-                    },
-                    &inst.operands,
-                )?;
-                self.set_val(res, out);
+                let mut at = [[Val(0); 2]; 2];
+                for (at, &id) in at.iter_mut().zip(&inst.operands) {
+                    at.copy_from_slice(&self.get_val(blk, id)?.as_components()?);
+                }
+                let same = if op == spv::OPPTREQUAL {
+                    spv::OPIEQUAL
+                } else {
+                    spv::OPINOTEQUAL
+                };
+                let out = self.compare64(blk, same, at[0], at[1])?;
+                self.set_val(res, LoweredVal::Scalar(out));
             }
             spv::OPGROUPNONUNIFORMELECT => {
                 let res = need_result(inst, "OpGroupNonUniformElect")?;
@@ -1288,7 +1300,7 @@ impl<'a> LowerCtx<'a> {
                     self.func.emit_void(blk, Op::Barrier { meet: false });
                 }
             }
-            spv::OPEXTINST => {
+            spv::OPEXTINST if !self.long(inst) => {
                 let res = need_result(inst, "OpExtInst")?;
                 let set_id = need_op(&inst.operands, 0, "OpExtInst")?;
                 if self.spv.glsl_std_450 != Some(set_id) {
@@ -1308,6 +1320,7 @@ impl<'a> LowerCtx<'a> {
                 };
                 self.set_val(res, out);
             }
+            _ if self.long(inst) => return self.lower_long(blk, inst),
             _ => {
                 let res = inst.result.ok_or_else(|| unsupported(op))?;
                 let out = self.lower_alu(blk, op, &inst.operands)?;

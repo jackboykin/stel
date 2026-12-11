@@ -309,19 +309,9 @@ impl LowerCtx<'_> {
                     return Err(CompileError::new("OpSelect operand width mismatch"));
                 }
                 let mut out = Vec::with_capacity(ts.len());
-                for i in 0..ts.len() {
-                    let (c, t, f) = (conds[i.min(conds.len() - 1)], ts[i], fs[i]);
-                    let bank = |v| self.func.info(v).bank;
-                    out.push(
-                        if bank(c) == Bank::Scc && bank(t) == Bank::Sgpr && bank(f) == Bank::Sgpr {
-                            let c = self.scc_cond(blk, c)?;
-                            self.select(blk, ValInfo::S1, c, t, f)
-                        } else {
-                            let vcc = self.ensure_vcc(blk, c);
-                            let vf = self.ensure_vgpr(blk, f);
-                            self.select(blk, V, vcc, t, vf)
-                        },
-                    );
+                for (i, (&t, &f)) in ts.iter().zip(&fs).enumerate() {
+                    let c = conds[i * conds.len() / ts.len()];
+                    out.push(self.choose(blk, c, t, f)?);
                 }
                 Ok(LoweredVal::from_components(out))
             }
@@ -366,9 +356,6 @@ impl LowerCtx<'_> {
                 let binary = |s: OpShape| s.prefix_len == 2 && s.prefix_ids == 0b11;
                 if !op_shape(op).is_some_and(binary) {
                     return Err(unsupported(op));
-                }
-                if self.is_int64_id(operands[0]) {
-                    return self.lower_alu64_pair(blk, op, operands);
                 }
                 let a = self.get_val(blk, operands[0])?.as_components()?;
                 let b = self.get_val(blk, operands[1])?.as_components()?;
@@ -668,7 +655,7 @@ impl LowerCtx<'_> {
         })
     }
 
-    fn int_bits(&self, ty: u32) -> Option<u32> {
+    pub(super) fn int_bits(&self, ty: u32) -> Option<u32> {
         match self.spv.ty(ty) {
             Some(&SpvType::Int { bits, .. }) => Some(bits),
             Some(&SpvType::Vector { elem, .. }) => match self.spv.ty(elem) {
@@ -679,7 +666,7 @@ impl LowerCtx<'_> {
         }
     }
 
-    fn is_int64_id(&self, id: u32) -> bool {
+    pub(super) fn is_int64_id(&self, id: u32) -> bool {
         self.ty_of(id)
             .ok()
             .and_then(|t| self.int_bits(t))
@@ -860,98 +847,5 @@ impl LowerCtx<'_> {
                 "unsupported integer width conversion {src_bits} -> {dst_bits}"
             ))),
         }
-    }
-
-    pub(super) fn lower_alu64_pair(
-        &mut self,
-        blk: BlockId,
-        op: u16,
-        operands: &[u32],
-    ) -> Result<LoweredVal, CompileError> {
-        let a = self.get_val(blk, operands[0])?.as_components()?;
-        let b = self.get_val(blk, operands[1])?.as_components()?;
-        if a.len() < 2 || b.len() < 2 || a.len() % 2 != 0 || b.len() % 2 != 0 {
-            return Err(CompileError::new("64-bit ALU operand width mismatch"));
-        }
-        let n = (a.len() / 2).max(b.len() / 2);
-        let mut out = Vec::new();
-        for i in 0..n {
-            let ai = (i * 2).min(a.len() - 2);
-            let bi = (i * 2).min(b.len() - 2);
-            let ap = [a[ai], a[ai + 1]];
-            let bp = [b[bi], b[bi + 1]];
-            match op {
-                spv::OPIADD => out.extend(self.add_u64_pair(blk, ap, bp)),
-                spv::OPISUB => out.extend(self.sub_u64_pair(blk, ap, bp)),
-                spv::OPIMUL => out.extend(self.mul_u64_pair(blk, ap, bp)),
-                spv::OPBITWISEAND | spv::OPBITWISEOR | spv::OPBITWISEXOR => {
-                    out.push(self.lower_bin_elem(blk, op, ap[0], bp[0])?);
-                    out.push(self.lower_bin_elem(blk, op, ap[1], bp[1])?);
-                }
-                spv::OPIEQUAL | spv::OPINOTEQUAL => {
-                    let lo_c = self.lower_bin_elem(blk, op, ap[0], bp[0])?;
-                    let hi_c = self.lower_bin_elem(blk, op, ap[1], bp[1])?;
-                    let join = if op == spv::OPIEQUAL {
-                        spv::OPLOGICALAND
-                    } else {
-                        spv::OPLOGICALOR
-                    };
-                    out.push(self.lower_bin_elem(blk, join, lo_c, hi_c)?);
-                }
-                spv::OPULESSTHAN
-                | spv::OPULESSTHANEQUAL
-                | spv::OPUGREATERTHAN
-                | spv::OPUGREATERTHANEQUAL => {
-                    let hi_strict = match op {
-                        spv::OPULESSTHAN | spv::OPULESSTHANEQUAL => spv::OPULESSTHAN,
-                        _ => spv::OPUGREATERTHAN,
-                    };
-                    let hi_lt = self.lower_bin_elem(blk, hi_strict, ap[1], bp[1])?;
-                    let hi_eq = self.lower_bin_elem(blk, spv::OPIEQUAL, ap[1], bp[1])?;
-                    let lo_cmp = self.lower_bin_elem(blk, op, ap[0], bp[0])?;
-                    let eq_and_lo = self.lower_bin_elem(blk, spv::OPLOGICALAND, hi_eq, lo_cmp)?;
-                    out.push(self.lower_bin_elem(blk, spv::OPLOGICALOR, hi_lt, eq_and_lo)?);
-                }
-                _ => {
-                    return Err(CompileError::new(format!(
-                        "unsupported 64-bit spir-v op {op}"
-                    )));
-                }
-            }
-        }
-        Ok(LoweredVal::from_components(out))
-    }
-
-    fn sub_u64_pair(&mut self, blk: BlockId, a: [Val; 2], b: [Val; 2]) -> [Val; 2] {
-        let div = self.is_divergent_bin(a[0], b[0]) || self.is_divergent_bin(a[1], b[1]);
-        let info = if div { ValInfo::V1 } else { ValInfo::S1 };
-        let lo = self.bin(blk, info, BinOp::Sub, a[0], b[0]);
-        let cmp_info = if div { ValInfo::VCC } else { ValInfo::SCC };
-        let borrow_b = self
-            .func
-            .emit(blk, cmp_info, Op::Cmp(CmpOp::LtU32, a[0], b[0]));
-        let one = self.emit_const_s(blk, 1);
-        let zero = self.emit_const_s(blk, 0);
-        let borrow = if div {
-            let vz = self.ensure_vgpr(blk, zero);
-            self.select(blk, ValInfo::V1, borrow_b, one, vz)
-        } else {
-            self.select(blk, ValInfo::S1, borrow_b, one, zero)
-        };
-        let hi0 = self.bin(blk, info, BinOp::Sub, a[1], b[1]);
-        let hi = self.bin(blk, info, BinOp::Sub, hi0, borrow);
-        [lo, hi]
-    }
-
-    fn mul_u64_pair(&mut self, blk: BlockId, a: [Val; 2], b: [Val; 2]) -> [Val; 2] {
-        let div = self.is_divergent_bin(a[0], b[0]) || self.is_divergent_bin(a[1], b[1]);
-        let info = if div { ValInfo::V1 } else { ValInfo::S1 };
-        let lo = self.bin(blk, info, BinOp::Mul, a[0], b[0]);
-        let hi0 = self.bin(blk, info, BinOp::MulHiU, a[0], b[0]);
-        let hi1 = self.bin(blk, info, BinOp::Mul, a[0], b[1]);
-        let hi2 = self.bin(blk, info, BinOp::Mul, a[1], b[0]);
-        let hi_a = self.bin(blk, info, BinOp::Add, hi0, hi1);
-        let hi = self.bin(blk, info, BinOp::Add, hi_a, hi2);
-        [lo, hi]
     }
 }

@@ -558,27 +558,6 @@ impl LowerCtx<'_> {
         }
     }
 
-    pub(super) fn add_u64_pair(&mut self, blk: BlockId, a: [Val; 2], b: [Val; 2]) -> [Val; 2] {
-        let div = self.is_divergent_bin(a[0], b[0]) || self.is_divergent_bin(a[1], b[1]);
-        let info = if div { ValInfo::V1 } else { ValInfo::S1 };
-        let lo = self.bin(blk, info, BinOp::Add, a[0], b[0]);
-        let cmp_info = if div { ValInfo::VCC } else { ValInfo::SCC };
-        let carry_b = self
-            .func
-            .emit(blk, cmp_info, Op::Cmp(CmpOp::LtU32, lo, a[0]));
-        let one = self.emit_const_s(blk, 1);
-        let zero = self.emit_const_s(blk, 0);
-        let carry = if div {
-            let vz = self.ensure_vgpr(blk, zero);
-            self.select(blk, ValInfo::V1, carry_b, one, vz)
-        } else {
-            self.select(blk, ValInfo::S1, carry_b, one, zero)
-        };
-        let hi0 = self.bin(blk, info, BinOp::Add, a[1], b[1]);
-        let hi = self.bin(blk, info, BinOp::Add, hi0, carry);
-        [lo, hi]
-    }
-
     fn scale_ptr_index(
         &mut self,
         blk: BlockId,
