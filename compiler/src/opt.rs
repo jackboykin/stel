@@ -2,9 +2,10 @@ use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::ir::{Bank, BinOp, BlockId, Function, Inst, Op, Part, UnOp, Val, ValInfo};
+use crate::ir::{Bank, BinOp, Block, BlockId, Function, Inst, Op, Part, Term, UnOp, Val, ValInfo};
 
 pub fn optimize(func: &mut Function) {
+    merge_straight_blocks(func);
     fold_constants_and_offsets(func);
     dce(func);
     sink_loads(func);
@@ -12,6 +13,83 @@ pub fn optimize(func: &mut Function) {
     sink_stores(func);
     widen_buffer_ops(func);
     dce(func);
+}
+
+fn merge_straight_blocks(func: &mut Function) {
+    let n = func.blocks.len();
+    let mut reached = vec![false; n];
+    let mut work = vec![0];
+    while let Some(b) = work.pop() {
+        if !core::mem::replace(&mut reached[b], true) {
+            work.extend(func.blocks[b].term.succs().into_iter().map(|s| s.0));
+        }
+    }
+    for blk in &mut func.blocks {
+        for p in &mut blk.phis {
+            p.incoming.retain(|w| reached[w.0.0]);
+        }
+    }
+    let mut entries = vec![0usize; n];
+    for b in (0..n).filter(|&b| reached[b]) {
+        for s in func.blocks[b].term.succs() {
+            entries[s.0] += 1;
+        }
+    }
+    // A phi may still choose among blocks before its edge, and its copy runs
+    // under the lanes of the block it names, so a block joins the one before
+    // only with phis of one way and the same lanes.
+    let single = |b: &Block| b.phis.iter().all(|p| p.incoming.len() == 1);
+    let same_lanes = |b: &Block| !b.insts.iter().any(|i| i.op.writes_exec());
+    let mut into: Vec<Option<usize>> = (0..n).map(|b| reached[b].then_some(b)).collect();
+    let mut b = 0;
+    while b < n {
+        let next = (b + 1..n).find(|&k| reached[k]);
+        match (func.blocks[b].term.clone(), next) {
+            (Term::Branch(BlockId(t)), Some(k))
+                if t == k
+                    && entries[t] == 1
+                    && single(&func.blocks[t])
+                    && same_lanes(&func.blocks[t]) =>
+            {
+                let empty = Block {
+                    id: BlockId(t),
+                    phis: Vec::new(),
+                    insts: Vec::new(),
+                    term: Term::EndPgm,
+                };
+                let taken = core::mem::replace(&mut func.blocks[t], empty);
+                let copies = (taken.phis.into_iter()).map(|p| Inst {
+                    dst: Some(p.dst),
+                    op: Op::Copy(p.incoming[0].1),
+                });
+                func.blocks[b].insts.extend(copies.chain(taken.insts));
+                func.blocks[b].term = taken.term;
+                reached[t] = false;
+                into[t] = Some(b);
+            }
+            (_, next) => b = next.unwrap_or(n),
+        }
+    }
+    // A phi names the block that now holds its way's code.
+    let home = |mut b: usize| {
+        while let Some(i) = into[b].filter(|&i| i != b) {
+            b = i;
+        }
+        into[b].map(BlockId)
+    };
+    for blk in &mut func.blocks {
+        for p in &mut blk.phis {
+            let ways = core::mem::take(&mut p.incoming).into_iter();
+            p.incoming = ways.filter_map(|(b, v)| Some((home(b.0)?, v))).collect();
+        }
+    }
+    let kept: Vec<BlockId> = (0..n)
+        .filter(|&b| into[b] == Some(b))
+        .map(BlockId)
+        .collect();
+    if kept.len() < n {
+        func.reorder_blocks(&kept);
+    }
 }
 
 /// What the pass knows of a value from its one definition.
@@ -610,5 +688,30 @@ fn dce(func: &mut Function) {
         blk.insts.retain(|inst| {
             inst.op.has_side_effects() || inst.dst.is_some_and(|d| used[d.0 as usize])
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::Phi;
+
+    #[test]
+    fn a_way_from_nowhere_keeps_no_blocks_apart() {
+        let mut f = Function::new(0, 0, 0);
+        let [first, dead, join] = [0; 3].map(|_| f.new_block());
+        let [x, y] = [first, dead].map(|b| f.emit(b, ValInfo::V1, Op::Const(b.0 as u32)));
+        f.blocks[first.0].term = Term::Branch(join);
+        f.blocks[dead.0].term = Term::Branch(join);
+        let p = f.new_val(ValInfo::V1);
+        let incoming = vec![(first, x), (dead, y)];
+        f.blocks[join.0].phis.push(Phi { dst: p, incoming });
+        merge_straight_blocks(&mut f);
+        assert_eq!(f.blocks.len(), 1, "blocks kept apart");
+        let copied = f.blocks[0]
+            .insts
+            .iter()
+            .any(|i| i.dst == Some(p) && matches!(i.op, Op::Copy(v) if v == x));
+        assert!(copied, "the phi is not what the one way hands it");
     }
 }

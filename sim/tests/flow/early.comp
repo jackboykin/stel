@@ -1,0 +1,16 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(constant_id = 0) const uint K = 1;
+layout(set = 0, binding = 0) readonly buffer IA { uint ia[]; };
+layout(set = 0, binding = 1) buffer OU { uint ou[]; };
+uint pick(uint x) {
+  if (K == 1u) return x * 3u;
+  uint y = x;
+  for (uint k = 0u; k < (x & 7u); k++) y = y * 31u + k;
+  return y;
+}
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  uint x = ia[i];
+  ou[i] = pick(x) + pick(x ^ 5u);
+}

@@ -675,6 +675,17 @@ impl Op {
         )
     }
 
+    pub fn writes_exec(&self) -> bool {
+        matches!(
+            self,
+            Self::ExecSaveAnd(_)
+                | Self::ExecSet(_)
+                | Self::ExecOr(_)
+                | Self::ExecMaskOff(_)
+                | Self::ExecWqm
+        )
+    }
+
     pub fn is_load(&self) -> bool {
         matches!(
             self,

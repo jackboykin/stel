@@ -1497,3 +1497,14 @@ fn a_small_choice_is_a_select() {
         .filter(|op| matches!(op, Op::SAndSaveexecB32));
     assert_eq!(masks.count(), 0, "a side is masked off");
 }
+
+#[test]
+fn what_nothing_reaches_is_left_out() {
+    let ia = inputs();
+    let sh = check_at("early_o.spv", 1, [0, 0], |i| {
+        let x = ia[i];
+        x.wrapping_mul(3).wrapping_add((x ^ 5).wrapping_mul(3))
+    });
+    let branches = ops(&sh).into_iter().filter(|op| matches!(op, Op::SBranch));
+    assert_eq!(branches.count(), 0, "a branch is left around nothing");
+}
