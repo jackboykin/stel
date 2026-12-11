@@ -873,6 +873,44 @@ fn a_side_the_module_rules_out_is_left_out() {
     }
 }
 
+fn ruledsw(mode: u32, ia: &[u32], i: usize, pu0: u32) -> u32 {
+    let x = ia[i];
+    match mode {
+        0 => x.wrapping_add(pu0),
+        1 => {
+            let mut r = x;
+            for k in 0..x & 15 {
+                r = r
+                    .wrapping_mul(2_654_435_761)
+                    .wrapping_add(ia[(i + k as usize) & 63]);
+            }
+            r ^= r >> 13;
+            r = r.wrapping_mul(0x85eb_ca6b);
+            r ^ (r >> 16)
+        }
+        2 => x.wrapping_mul(3).wrapping_add(7),
+        3 => x.wrapping_add(7),
+        _ => !x,
+    }
+}
+
+#[test]
+fn a_switch_the_module_decides_holds_only_its_case() {
+    let ia = inputs();
+    for spv in ["ruledsw.spv", "ruledsw_o.spv"] {
+        let mut sizes = Vec::new();
+        for mode in 0u32..5 {
+            let pu0 = 0x1234_5678;
+            let sh = check_at(spv, mode, [pu0, 0], |i| ruledsw(mode, &ia, i, pu0));
+            sizes.push(sh.exec_size);
+        }
+        assert!(
+            sizes[0] < sizes[1],
+            "mode 0 carries mode 1's case: {sizes:?}"
+        );
+    }
+}
+
 #[test]
 fn narrow_integers_computed_with() {
     for [pu0, pu1] in [[0, 0], [0x1234_f00d, 3], [0xffff_8000, 0x10b]] {

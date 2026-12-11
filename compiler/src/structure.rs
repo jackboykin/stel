@@ -27,6 +27,25 @@ impl Body {
             && self.items.iter().all(|i| matches!(i, Item::Block(_)))
     }
 
+    fn falls(&self) -> bool {
+        let to_next = |m: &Merge| *m == Merge::To(Target::Fall);
+        matches!(
+            self.end,
+            End::Jump {
+                to: Target::Fall,
+                ..
+            }
+        ) || self.items.iter().any(|item| match item {
+            Item::Block(_) => false,
+            Item::If(i) => to_next(&i.merge) || i.then.falls() || i.els.falls(),
+            Item::Loop(l) => {
+                to_next(&l.merge) || l.body.falls() || l.cont.as_ref().is_some_and(Body::falls)
+            }
+            Item::Switch(s) => to_next(&s.merge),
+            Item::CondJump { to, .. } => *to == Target::Fall,
+        })
+    }
+
     fn untaken() -> Self {
         Body {
             items: Vec::new(),
@@ -164,7 +183,7 @@ struct Builder<'a> {
     merges: Vec<u32>,
     next_id: usize,
     sel_bits: &'a dyn Fn(u32) -> Option<u32>,
-    known: &'a dyn Fn(u32) -> Option<bool>,
+    known: &'a dyn Fn(u32) -> Option<u32>,
 }
 
 /// Build the tree of `f`. `sel_bits` gives the bit width of an integer id,
@@ -176,7 +195,7 @@ pub fn build(
     f: &SpvFunc,
     id_count: usize,
     sel_bits: &dyn Fn(u32) -> Option<u32>,
-    known: &dyn Fn(u32) -> Option<bool>,
+    known: &dyn Fn(u32) -> Option<u32>,
     next_id: &mut usize,
 ) -> Result<Body, CompileError> {
     let first = f
@@ -380,7 +399,7 @@ impl<'a> Builder<'a> {
         let (merge, inner) = self.merge_of(m, s)?;
         self.merges.push(m);
         let mut arm = |to: u32, taken: bool| match (self.known)(cond) {
-            Some(k) if k != taken => Ok(Body::untaken()),
+            Some(k) if (k != 0) != taken => Ok(Body::untaken()),
             _ => self.go(to, lbl, inner),
         };
         let then = arm(t, true)?;
@@ -408,7 +427,7 @@ impl<'a> Builder<'a> {
             return self.branch(lbl, t, s);
         }
         if let Some(k) = (self.known)(cond) {
-            return self.branch(lbl, if k { t } else { f }, s);
+            return self.branch(lbl, if k != 0 { t } else { f }, s);
         }
         let dest = |d: Dest| match d {
             Dest::Flow => Some(Target::Flow),
@@ -499,11 +518,11 @@ impl<'a> Builder<'a> {
         items: &mut Vec<Item>,
     ) -> Result<Step, CompileError> {
         let sel = op(term, 0)?;
-        if !matches!((self.sel_bits)(sel), Some(8 | 16 | 32)) {
+        let Some(bits @ (8 | 16 | 32)) = (self.sel_bits)(sel) else {
             return Err(CompileError::new(format!(
                 "OpSwitch in %{lbl} on a selector that is no integer of one word"
             )));
-        }
+        };
         let (merge, mut inner) = self.merge_of(m, s)?;
         let id = self.next_id;
         self.next_id += 1;
@@ -530,6 +549,23 @@ impl<'a> Builder<'a> {
             }
             !to_merge
         });
+        let known = (self.known)(sel);
+        if let Some(v) = known {
+            let mask = u32::MAX >> (32 - bits);
+            let hit = |lits: &[u32]| lits.iter().any(|&l| l & mask == v & mask);
+            let taken = (order.iter().position(|c| hit(&c.1)))
+                .or_else(|| (!hit(&merge_lits)).then(|| order.iter().position(|c| c.2))?);
+            // Only the taken case is entered: the ones before it are never
+            // reached, and the ones after it only while each falls into the
+            // next.
+            order.drain(..taken.unwrap_or(order.len()));
+            for (k, (_, lits, default)) in order.iter_mut().enumerate() {
+                lits.clear();
+                *default = k == 0;
+            }
+            merge_lits.clear();
+            merge_default = order.is_empty();
+        }
         self.merges.push(m);
         let mut cases = Vec::with_capacity(order.len());
         for k in 0..order.len() {
@@ -539,12 +575,16 @@ impl<'a> Builder<'a> {
                 ..inner
             };
             let body = self.region(label, Some(lbl), scope, false)?;
+            let last = known.is_some() && !body.falls();
             cases.push(Case {
                 label,
                 lits: lits.clone(),
                 default,
                 body,
             });
+            if last {
+                break;
+            }
         }
         self.merges.pop();
         items.push(Item::Switch(Box::new(Switch {
