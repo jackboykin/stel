@@ -20,6 +20,21 @@ pub struct Body {
     pub end: End,
 }
 
+impl Body {
+    /// No lane runs a body that only goes on to be unreachable.
+    pub fn dead(&self) -> bool {
+        matches!(self.end, End::Unreachable)
+            && self.items.iter().all(|i| matches!(i, Item::Block(_)))
+    }
+
+    fn untaken() -> Self {
+        Body {
+            items: Vec::new(),
+            end: End::Unreachable,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum Item {
     Block(u32),
@@ -149,16 +164,19 @@ struct Builder<'a> {
     merges: Vec<u32>,
     next_id: usize,
     sel_bits: &'a dyn Fn(u32) -> Option<u32>,
+    known: &'a dyn Fn(u32) -> Option<bool>,
 }
 
 /// Build the tree of `f`. `sel_bits` gives the bit width of an integer id,
-/// needed to read `OpSwitch` literals. Loops and switches are numbered from
-/// `next_id`, which is left past the last, so the trees of a module's
+/// needed to read `OpSwitch` literals, and `known` a condition the module
+/// fixes, whose other side is then left out. Loops and switches are numbered
+/// from `next_id`, which is left past the last, so the trees of a module's
 /// functions share no number.
 pub fn build(
     f: &SpvFunc,
     id_count: usize,
     sel_bits: &dyn Fn(u32) -> Option<u32>,
+    known: &dyn Fn(u32) -> Option<bool>,
     next_id: &mut usize,
 ) -> Result<Body, CompileError> {
     let first = f
@@ -179,6 +197,7 @@ pub fn build(
         merges: Vec::new(),
         next_id: *next_id,
         sel_bits,
+        known,
     };
     let body = b.region(first, None, Scope::default(), false)?;
     *next_id = b.next_id;
@@ -360,8 +379,12 @@ impl<'a> Builder<'a> {
         let (cond, t, f) = (op(term, 0)?, op(term, 1)?, op(term, 2)?);
         let (merge, inner) = self.merge_of(m, s)?;
         self.merges.push(m);
-        let then = self.go(t, lbl, inner)?;
-        let els = self.go(f, lbl, inner)?;
+        let mut arm = |to: u32, taken: bool| match (self.known)(cond) {
+            Some(k) if k != taken => Ok(Body::untaken()),
+            _ => self.go(to, lbl, inner),
+        };
+        let then = arm(t, true)?;
+        let els = arm(f, false)?;
         self.merges.pop();
         items.push(Item::If(Box::new(If {
             from: lbl,
@@ -383,6 +406,9 @@ impl<'a> Builder<'a> {
         let (cond, t, f) = (op(term, 0)?, op(term, 1)?, op(term, 2)?);
         if t == f {
             return self.branch(lbl, t, s);
+        }
+        if let Some(k) = (self.known)(cond) {
+            return self.branch(lbl, if k { t } else { f }, s);
         }
         let dest = |d: Dest| match d {
             Dest::Flow => Some(Target::Flow),

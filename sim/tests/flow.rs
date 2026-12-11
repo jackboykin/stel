@@ -12,7 +12,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use stel_compiler::{
-    BindingDesc, BindingKind, ComputeShader, PipelineLayoutDesc, SetLayoutDesc, compile_compute,
+    BindingDesc, BindingKind, ComputeShader, PipelineLayoutDesc, SetLayoutDesc, Spec, SpecEntry,
+    compile_compute,
 };
 use stel_sim::{Buffer, Dispatch, run_compute};
 
@@ -61,22 +62,26 @@ fn run(builds: &[String], push: [u32; 2], want: impl Fn(u32) -> u32) {
     }
 }
 
+fn compile(spv: &str, spec: &Spec) -> ComputeShader {
+    let path = format!("{}/tests/flow/{spv}", env!("CARGO_MANIFEST_DIR"));
+    let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let words: Vec<u32> = (bytes.as_chunks::<4>().0.iter())
+        .map(|c| u32::from_le_bytes(*c))
+        .collect();
+    compile_compute(&words, "main", spec, &layout()).unwrap_or_else(|e| panic!("{spv}: {e}"))
+}
+
 fn compiled(spv: &str) -> Rc<ComputeShader> {
     thread_local!(static MADE: RefCell<HashMap<String, Rc<ComputeShader>>> = RefCell::default());
-    let compile = || {
-        let path = format!("{}/tests/flow/{spv}", env!("CARGO_MANIFEST_DIR"));
-        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
-        let words: Vec<u32> = (bytes.as_chunks::<4>().0.iter())
-            .map(|c| u32::from_le_bytes(*c))
-            .collect();
-        let sh = compile_compute(&words, "main", &Default::default(), &layout())
-            .unwrap_or_else(|e| panic!("{spv}: {e}"));
-        Rc::new(sh)
-    };
+    let compile = || Rc::new(compile(spv, &Spec::default()));
     MADE.with_borrow_mut(|made| made.entry(spv.into()).or_insert_with(compile).clone())
 }
 
 fn outputs(spv: &str, push: [u32; 2]) -> Vec<u32> {
+    lanes(&compiled(spv), spv, push)
+}
+
+fn lanes(sh: &ComputeShader, spv: &str, push: [u32; 2]) -> Vec<u32> {
     let ia = inputs();
     let d = Dispatch {
         groups: [1, 1, 1],
@@ -98,7 +103,7 @@ fn outputs(spv: &str, push: [u32; 2]) -> Vec<u32> {
         push: push.to_vec(),
         max_steps: 1 << 20,
     };
-    let out = run_compute(&compiled(spv), &d).unwrap_or_else(|e| panic!("{spv}: {e:?}"));
+    let out = run_compute(sh, &d).unwrap_or_else(|e| panic!("{spv}: {e:?}"));
     let ou = out.buffers[1].as_chunks::<4>().0;
     assert!(
         ou.len() >= ia.len(),
@@ -789,6 +794,70 @@ fn constants_specialized_at_their_own_width() {
         ];
         (terms.into_iter()).fold(x, |h, t| h.wrapping_mul(31).wrapping_add(t))
     });
+}
+
+fn churn(mut h: u32) -> u32 {
+    for k in 0..6 {
+        h = (h ^ (h >> 3)).wrapping_mul(0x9e37_79b1).wrapping_add(k);
+        h = h.count_ones().wrapping_add(h.rotate_left(7));
+        h ^= (h >> 13).wrapping_mul(0x85eb_ca6b);
+    }
+    h
+}
+
+/// What `ruled.comp` makes of lane `i` in each of its modes.
+fn ruled(mode: u32, ia: &[u32], i: usize, [u, v]: [u32; 2]) -> u32 {
+    let x = ia[i];
+    let mut r = match mode {
+        1 => churn(churn(x) ^ u).wrapping_add(churn(x.wrapping_add(v))),
+        _ => x.wrapping_mul(3).wrapping_add(u),
+    };
+    for k in 0..x & 7 {
+        if mode != 1 {
+            r = r.wrapping_add(k);
+        } else {
+            r ^= ia[(i + k as usize) & 63];
+            if r & 16 != 0 {
+                break;
+            }
+        }
+        if mode == 2 {
+            break;
+        }
+    }
+    if x & 8 != 0 {
+        r = if mode == 0 { !r } else { r.wrapping_add(v) };
+    }
+    r
+}
+
+#[test]
+fn a_side_the_module_rules_out_is_left_out() {
+    let ia = inputs();
+    let mut sizes = Vec::new();
+    for spv in ["ruled.spv", "ruled_o.spv", "ruledptr.spv"] {
+        for mode in 0u32..3 {
+            let entries = [SpecEntry {
+                id: 0,
+                offset: 0,
+                size: 4,
+            }];
+            let spec = Spec {
+                entries: &entries,
+                data: &mode.to_le_bytes(),
+            };
+            let sh = compile(spv, &spec);
+            let [u, v] = [0x1234_5678, 0x9abc_def1];
+            for (i, (&x, got)) in ia.iter().zip(lanes(&sh, spv, [u, v])).enumerate() {
+                let want = ruled(mode, &ia, i, [u, v]);
+                assert_eq!(got, want, "{spv} mode {mode} lane {i} input {x:#x}");
+            }
+            sizes.push(sh.code.len());
+        }
+    }
+    for s in sizes.chunks(3) {
+        assert!(s[0] < s[1], "mode 0 carries mode 1's side: {s:?}");
+    }
 }
 
 #[test]

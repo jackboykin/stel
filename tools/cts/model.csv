@@ -6,8 +6,6 @@ dEQP-VK.compute.pipeline.zero_initialize_workgroup_memory.max_workgroup_memory.6
 dEQP-VK.compute.pipeline.zero_initialize_workgroup_memory.max_workgroups.x,Timeout
 dEQP-VK.compute.pipeline.zero_initialize_workgroup_memory.max_workgroups.y,Timeout
 dEQP-VK.compute.pipeline.zero_initialize_workgroup_memory.max_workgroups.z,Timeout
-dEQP-VK.spirv_assembly.instruction.compute.conditional_branch.same_labels_false,Fail
-dEQP-VK.spirv_assembly.instruction.compute.conditional_branch.same_labels_true,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opphi.wide,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opquantize.exact,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opquantize.flush_to_zero,Fail

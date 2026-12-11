@@ -346,10 +346,14 @@ fn analyze<'a>(spv: &'a SpvModule, funcs: Vec<&'a SpvFunc>) -> Result<Analysis<'
             _ => None,
         }
     };
+    let known = |id: u32| match spv.constant(id)?.val {
+        SpvConst::Bool(b) => Some(b),
+        _ => None,
+    };
     let mut trees = vec![None; spv.id_count];
     let mut constructs = 0;
     for f in &funcs {
-        let tree = structure::build(f, spv.id_count, &bits, &mut constructs)?;
+        let tree = structure::build(f, spv.id_count, &bits, &known, &mut constructs)?;
         trees[f.id as usize] = Some(Rc::new(tree));
     }
     let div = divergence::analyze(spv, &funcs, &blocks, &trees);

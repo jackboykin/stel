@@ -650,13 +650,46 @@ impl LowerCtx<'_> {
         i: &If,
         flow: Flow,
     ) -> Result<Option<BlockId>, CompileError> {
-        let (c, divergent) = self.divergent_cond(b0, i.cond)?;
         let mark = self.bank_log.len();
         let outside = self.joins.len();
         let j = self.merge_join(i.merge, flow, b0)?;
         let last = Self::last_flow(i.merge, j, flow);
-        let then_blk = self.open(b0);
         let else_blk = self.open(b0);
+        let els = if i.then.dead() || i.els.dead() {
+            // No lane takes a dead side, so every lane here takes the other.
+            self.link(b0, else_blk);
+            self.frames.push(Frame::Sel(false));
+            if i.els.dead() { &i.then } else { &i.els }
+        } else {
+            self.split(b0, i, j, else_blk, flow, last)?;
+            &i.els
+        };
+        self.enter(else_blk);
+        let own = matches!(i.merge, Merge::Own(_));
+        if own {
+            self.resume.push((self.joins[j].blk, false));
+        }
+        self.body(els, else_blk, last)?;
+        if own {
+            self.resume.pop();
+        }
+        self.frames.pop();
+        self.finish(i.merge, j, mark, outside, flow)
+    }
+
+    /// Send the lanes of `i.then` through it, and leave those of its other
+    /// side to enter `else_blk`.
+    fn split(
+        &mut self,
+        b0: BlockId,
+        i: &If,
+        j: usize,
+        else_blk: BlockId,
+        flow: Flow,
+        last: Flow,
+    ) -> Result<(), CompileError> {
+        let (c, divergent) = self.divergent_cond(b0, i.cond)?;
+        let then_blk = self.open(b0);
         if divergent {
             let c = self.ensure_vcc(b0, c);
             let saved = self.func.emit(b0, ValInfo::S1, Op::ExecSaveAnd(c));
@@ -692,17 +725,7 @@ impl LowerCtx<'_> {
             self.enter(then_blk);
             self.body(&i.then, then_blk, Self::inner_flow(j, flow))?;
         }
-        self.enter(else_blk);
-        let own = matches!(i.merge, Merge::Own(_));
-        if own {
-            self.resume.push((self.joins[j].blk, false));
-        }
-        self.body(&i.els, else_blk, last)?;
-        if own {
-            self.resume.pop();
-        }
-        self.frames.pop();
-        self.finish(i.merge, j, mark, outside, flow)
+        Ok(())
     }
 
     fn cond_jump(

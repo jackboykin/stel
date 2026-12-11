@@ -1,0 +1,37 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(constant_id = 0) const uint MODE = 0u;
+layout(set = 0, binding = 0) readonly buffer I { uint a[]; };
+layout(set = 0, binding = 1) buffer O { uint o[]; };
+layout(push_constant) uniform P { uint u; uint v; };
+
+uint churn(uint h) {
+    for (uint k = 0u; k < 6u; k++) {
+        h = (h ^ (h >> 3)) * 0x9e3779b1u + k;
+        h = bitCount(h) + (h << 7 | h >> 25);
+        h ^= (h >> 13) * 0x85ebca6bu;
+    }
+    return h;
+}
+
+void main() {
+    uint i = gl_LocalInvocationIndex;
+    uint x = a[i];
+    uint r;
+    if (MODE == 1u) r = churn(churn(x) ^ u) + churn(x + v);
+    else r = x * 3u + u;
+    for (uint k = 0u; k < (x & 7u); k++) {
+        if (MODE != 1u) {
+            r += k;
+        } else {
+            r ^= a[(i + k) & 63u];
+            if ((r & 16u) != 0u) break;
+        }
+        if (MODE == 2u) break;
+    }
+    if ((x & 8u) != 0u) {
+        if (MODE == 0u) r = ~r;
+        else r += v;
+    }
+    o[i] = r;
+}
