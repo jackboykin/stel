@@ -1793,6 +1793,26 @@ static int stel_fbdev_probe(struct drm_fb_helper *helper, struct drm_fb_helper_s
 	}
 	return r;
 }
+
+static void stel_fbdev_reback(struct stel_device *sd)
+{
+	struct drm_fb_helper *helper = sd->drm.fb_helper;
+	struct drm_framebuffer *fb = helper ? helper->fb : NULL;
+	struct stel_bo *bo;
+
+	if (!fb)
+		return;
+	bo = to_bo(fb->obj[0]);
+	down_write(&sd->reset_rw);
+	if (stel_blocks_alloc(sd->card, bo->vram.blocks, bo->vram.count, true, &bo->vram.gen))
+		bo->vram.gen = 0;
+	up_write(&sd->reset_rw);
+	stel_fbdev_dirty(helper, &(struct drm_clip_rect){.x2 = fb->width, .y2 = fb->height});
+}
+#else
+static void stel_fbdev_reback(struct stel_device *sd)
+{
+}
 #endif
 
 /* Also runs at once if registering it fails, while the card is still up. */
@@ -1895,6 +1915,12 @@ static void stel_reset_work_fn(struct work_struct *work)
 	}
 	enable_irq(sd->irq);
 	stel_wake(sd);
+	/* kms still thinks the pipe lit; say it is dark and let clients relight it. */
+	if (!r) {
+		stel_fbdev_reback(sd);
+		stel_darken(sd);
+		drm_kms_helper_hotplug_event(&sd->drm);
+	}
 	drm_dev_exit(idx);
 }
 

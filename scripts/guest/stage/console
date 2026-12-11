@@ -1,5 +1,5 @@
 # A guest stage: the console lights a pipe stel left dark, shows what is
-# written to it, and comes back after a kms client.
+# written to it, and comes back after a kms client and after a reset.
 insmod /stel.ko && rmmod stel || exit 1
 with-stel sh -c '
   sleep 2
@@ -32,4 +32,10 @@ with-stel sh -c '
   c=$(sums)
   echo "console: after a client $c"
   [ "$c" = "$b" ] || exit 1
+  /bin/stel-drm fault || exit 1
+  sleep 1
+  grep -q "active=1" "$dri/state" || { echo "console: not back after a reset"; exit 1; }
+  d=$(sums)
+  echo "console: after a reset $d"
+  [ "$d" = "$b" ] || exit 1
   ! dmesg | grep "flip_done timed out"'
