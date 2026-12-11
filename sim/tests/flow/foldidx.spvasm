@@ -1,0 +1,65 @@
+; A function's own array read at `1 + 2`, a sum the body computes of
+; constants: the read is of element 3, not a choice among the four.
+               OpCapability Shader
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %gid
+               OpExecutionMode %main LocalSize 64 1 1
+               OpDecorate %gid BuiltIn GlobalInvocationId
+               OpDecorate %arr ArrayStride 4
+               OpDecorate %IA BufferBlock
+               OpMemberDecorate %IA 0 Offset 0
+               OpDecorate %ia Binding 0
+               OpDecorate %ia DescriptorSet 0
+               OpDecorate %OU BufferBlock
+               OpMemberDecorate %OU 0 Offset 0
+               OpDecorate %ou Binding 1
+               OpDecorate %ou DescriptorSet 0
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+       %uint = OpTypeInt 32 0
+     %v3uint = OpTypeVector %uint 3
+    %p_in_v3 = OpTypePointer Input %v3uint
+     %p_in_u = OpTypePointer Input %uint
+        %gid = OpVariable %p_in_v3 Input
+        %arr = OpTypeRuntimeArray %uint
+         %IA = OpTypeStruct %arr
+         %OU = OpTypeStruct %arr
+       %p_IA = OpTypePointer Uniform %IA
+       %p_OU = OpTypePointer Uniform %OU
+        %p_u = OpTypePointer Uniform %uint
+         %ia = OpVariable %p_IA Uniform
+         %ou = OpVariable %p_OU Uniform
+         %c0 = OpConstant %uint 0
+         %c1 = OpConstant %uint 1
+         %c2 = OpConstant %uint 2
+         %c3 = OpConstant %uint 3
+         %c4 = OpConstant %uint 4
+         %c5 = OpConstant %uint 5
+         %a4 = OpTypeArray %uint %c4
+      %p_fa = OpTypePointer Function %a4
+      %p_fu = OpTypePointer Function %uint
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+          %v = OpVariable %p_fa Function
+         %xp = OpAccessChain %p_in_u %gid %c0
+          %i = OpLoad %uint %xp
+         %ip = OpAccessChain %p_u %ia %c0 %i
+          %x = OpLoad %uint %ip
+         %e0 = OpAccessChain %p_fu %v %c0
+               OpStore %e0 %x
+         %x1 = OpIAdd %uint %x %c1
+         %e1 = OpAccessChain %p_fu %v %c1
+               OpStore %e1 %x1
+         %x2 = OpBitwiseXor %uint %x %c5
+         %e2 = OpAccessChain %p_fu %v %c2
+               OpStore %e2 %x2
+         %x3 = OpIMul %uint %x %c3
+         %e3 = OpAccessChain %p_fu %v %c3
+               OpStore %e3 %x3
+          %k = OpIAdd %uint %c1 %c2
+         %ek = OpAccessChain %p_fu %v %k
+          %r = OpLoad %uint %ek
+         %op = OpAccessChain %p_u %ou %c0 %i
+               OpStore %op %r
+               OpReturn
+               OpFunctionEnd

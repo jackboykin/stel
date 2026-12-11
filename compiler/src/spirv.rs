@@ -739,6 +739,7 @@ impl SpvModule {
             let val = module.fold(&inst)?;
             module.constants[id as usize] = Some(Constant { ty, val });
         }
+        module.fold_function_constants();
         for (ep, sizes) in local_size_ids {
             let size = |id: u32| {
                 module.const_u32(id).ok_or_else(|| {
@@ -820,6 +821,52 @@ impl SpvModule {
             let (before, ty) = self.step(ty, idx as usize)?;
             Ok((base + before, ty))
         })
+    }
+
+    fn fold_function_constants(&mut self) {
+        let mut found = Vec::new();
+        loop {
+            for f in self.functions.iter().flatten() {
+                for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+                    let (Some(ty), Some(id)) = (inst.ty, inst.result) else {
+                        continue;
+                    };
+                    let known =
+                        |&o: &u32| self.constants.get(o as usize).is_some_and(Option::is_some);
+                    if !folds_in_a_body(inst.opcode)
+                        || known(&id)
+                        || !inst.operands.iter().all(known)
+                    {
+                        continue;
+                    }
+                    let op = SpvInst {
+                        operands: [&[u32::from(inst.opcode)], &inst.operands[..]].concat(),
+                        ..inst.clone()
+                    };
+                    if let Ok(val) = self.fold(&op) {
+                        found.push((id, Constant { ty, val }));
+                    }
+                }
+            }
+            if found.is_empty() {
+                break;
+            }
+            for (id, c) in found.drain(..) {
+                self.constants[id as usize] = Some(c);
+            }
+        }
+        // A folded id is a constant now and must not be defined twice.
+        let constants = &self.constants;
+        let folded = |i: &SpvInst| {
+            folds_in_a_body(i.opcode)
+                && i.result
+                    .is_some_and(|r| constants.get(r as usize).is_some_and(Option::is_some))
+        };
+        for f in self.functions.iter_mut().flatten() {
+            for b in &mut f.blocks {
+                b.insts.retain(|i| !folded(i));
+            }
+        }
     }
 
     pub fn const_u32(&self, id: u32) -> Option<u32> {
@@ -1415,6 +1462,46 @@ pub(crate) fn decode_fn_inst(
         result,
         operands: ops[idx..].to_vec(),
     })
+}
+
+fn folds_in_a_body(op: u16) -> bool {
+    matches!(
+        op,
+        spv::OPSCONVERT
+            | spv::OPUCONVERT
+            | spv::OPSNEGATE
+            | spv::OPNOT
+            | spv::OPIADD
+            | spv::OPISUB
+            | spv::OPIMUL
+            | spv::OPUDIV
+            | spv::OPSDIV
+            | spv::OPUMOD
+            | spv::OPSREM
+            | spv::OPSMOD
+            | spv::OPSHIFTRIGHTLOGICAL
+            | spv::OPSHIFTRIGHTARITHMETIC
+            | spv::OPSHIFTLEFTLOGICAL
+            | spv::OPBITWISEOR
+            | spv::OPBITWISEXOR
+            | spv::OPBITWISEAND
+            | spv::OPLOGICALOR
+            | spv::OPLOGICALAND
+            | spv::OPLOGICALNOT
+            | spv::OPLOGICALEQUAL
+            | spv::OPLOGICALNOTEQUAL
+            | spv::OPSELECT
+            | spv::OPIEQUAL
+            | spv::OPINOTEQUAL
+            | spv::OPULESSTHAN
+            | spv::OPSLESSTHAN
+            | spv::OPUGREATERTHAN
+            | spv::OPSGREATERTHAN
+            | spv::OPULESSTHANEQUAL
+            | spv::OPSLESSTHANEQUAL
+            | spv::OPUGREATERTHANEQUAL
+            | spv::OPSGREATERTHANEQUAL
+    )
 }
 
 #[cfg(test)]

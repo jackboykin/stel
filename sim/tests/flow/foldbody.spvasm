@@ -1,0 +1,81 @@
+; A specialization constant compared in the body, as spirv-opt leaves an
+; unrolled loop's test: `2 < ROWS` picks the heavy arm, and `ROWS + 3 == 7`,
+; folded through the add, a light one.
+               OpCapability Shader
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %gid
+               OpExecutionMode %main LocalSize 64 1 1
+               OpDecorate %gid BuiltIn GlobalInvocationId
+               OpDecorate %rows SpecId 0
+               OpDecorate %arr ArrayStride 4
+               OpDecorate %IA BufferBlock
+               OpMemberDecorate %IA 0 Offset 0
+               OpDecorate %ia Binding 0
+               OpDecorate %ia DescriptorSet 0
+               OpDecorate %OU BufferBlock
+               OpMemberDecorate %OU 0 Offset 0
+               OpDecorate %ou Binding 1
+               OpDecorate %ou DescriptorSet 0
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+       %uint = OpTypeInt 32 0
+       %bool = OpTypeBool
+     %v3uint = OpTypeVector %uint 3
+    %p_in_v3 = OpTypePointer Input %v3uint
+     %p_in_u = OpTypePointer Input %uint
+        %gid = OpVariable %p_in_v3 Input
+        %arr = OpTypeRuntimeArray %uint
+         %IA = OpTypeStruct %arr
+         %OU = OpTypeStruct %arr
+       %p_IA = OpTypePointer Uniform %IA
+       %p_OU = OpTypePointer Uniform %OU
+        %p_u = OpTypePointer Uniform %uint
+         %ia = OpVariable %p_IA Uniform
+         %ou = OpVariable %p_OU Uniform
+         %c0 = OpConstant %uint 0
+         %c2 = OpConstant %uint 2
+         %c3 = OpConstant %uint 3
+         %c7 = OpConstant %uint 7
+       %c255 = OpConstant %uint 255
+        %cm1 = OpConstant %uint 2654435761
+        %cm2 = OpConstant %uint 2246822519
+        %c13 = OpConstant %uint 13
+       %rows = OpSpecConstant %uint 1
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+         %xp = OpAccessChain %p_in_u %gid %c0
+          %i = OpLoad %uint %xp
+         %ip = OpAccessChain %p_u %ia %c0 %i
+          %x = OpLoad %uint %ip
+      %heavy = OpULessThan %bool %c2 %rows
+       %sum4 = OpIAdd %uint %rows %c3
+       %four = OpIEqual %bool %sum4 %c7
+               OpSelectionMerge %m1 None
+               OpBranchConditional %heavy %h %l
+          %h = OpLabel
+         %a1 = OpIMul %uint %x %cm1
+         %a2 = OpShiftRightLogical %uint %a1 %c13
+         %a3 = OpBitwiseXor %uint %a1 %a2
+         %a4 = OpIMul %uint %a3 %cm2
+         %a5 = OpShiftRightLogical %uint %a4 %c13
+         %a6 = OpBitwiseXor %uint %a4 %a5
+         %a7 = OpIMul %uint %a6 %cm1
+         %a8 = OpShiftRightLogical %uint %a7 %c13
+         %a9 = OpBitwiseXor %uint %a7 %a8
+               OpBranch %m1
+          %l = OpLabel
+         %b1 = OpIAdd %uint %x %c7
+               OpBranch %m1
+         %m1 = OpLabel
+         %r1 = OpPhi %uint %a9 %h %b1 %l
+               OpSelectionMerge %m2 None
+               OpBranchConditional %four %f %m2
+          %f = OpLabel
+         %r2 = OpBitwiseXor %uint %r1 %c255
+               OpBranch %m2
+         %m2 = OpLabel
+          %r = OpPhi %uint %r1 %m1 %r2 %f
+         %op = OpAccessChain %p_u %ou %c0 %i
+               OpStore %op %r
+               OpReturn
+               OpFunctionEnd

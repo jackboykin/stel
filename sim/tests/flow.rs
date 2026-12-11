@@ -11,6 +11,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use stel_compiler::gfx12::decode::{Op, insts};
 use stel_compiler::{
     BindingDesc, BindingKind, ComputeShader, PipelineLayoutDesc, SetLayoutDesc, Spec, SpecEntry,
     compile_compute,
@@ -86,6 +87,16 @@ fn check_at(spv: &str, v: u32, push: [u32; 2], want: impl Fn(usize) -> u32) -> C
         assert_eq!(got, want(i), "{spv} at {v} push {push:?} lane {i}");
     }
     sh
+}
+
+fn ops(sh: &ComputeShader) -> Vec<Op> {
+    let each = insts(&sh.code[..sh.exec_size / 4]);
+    let each = each.map(|i| i.unwrap_or_else(|e| panic!("{e}")));
+    each.map(|(_, i)| i.op).collect()
+}
+
+fn chooses(sh: &ComputeShader) -> bool {
+    ops(sh).iter().any(|op| matches!(op, Op::VCmpEqU32))
 }
 
 fn compiled(spv: &str) -> Rc<ComputeShader> {
@@ -911,6 +922,33 @@ fn a_switch_the_module_decides_holds_only_its_case() {
     }
 }
 
+fn foldbody(rows: u32, x: u32) -> u32 {
+    let mix = |a: u32, m: u32| {
+        let a = a.wrapping_mul(m);
+        a ^ (a >> 13)
+    };
+    let r = if 2 < rows {
+        mix(mix(mix(x, 2_654_435_761), 2_246_822_519), 2_654_435_761)
+    } else {
+        x.wrapping_add(7)
+    };
+    if rows + 3 == 7 { r ^ 255 } else { r }
+}
+
+#[test]
+fn a_body_comparing_constants_decides_its_branch() {
+    let ia = inputs();
+    let mut sizes = Vec::new();
+    for rows in [1u32, 4] {
+        let sh = check_at("foldbody.spv", rows, [0, 0], |i| foldbody(rows, ia[i]));
+        sizes.push(sh.exec_size);
+    }
+    assert!(
+        sizes[0] < sizes[1],
+        "one row carries the heavy arm: {sizes:?}"
+    );
+}
+
 #[test]
 fn a_constant_divisor_is_exact() {
     for [pu0, pu1] in [
@@ -1362,4 +1400,13 @@ fn doubles_divided_and_rooted() {
             }
         }
     }
+}
+
+#[test]
+fn an_index_summed_of_constants_names_its_element() {
+    run(&["foldidx.spv".into()], [0, 0], |x| x.wrapping_mul(3));
+    assert!(
+        !chooses(&compiled("foldidx.spv")),
+        "the read chooses by compares"
+    );
 }
