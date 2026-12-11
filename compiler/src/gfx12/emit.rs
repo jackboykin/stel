@@ -843,6 +843,16 @@ impl<'a> Emitter<'a> {
                     let vd = self.vdst_of(d)?;
                     let zero = Src::imm_u32(0);
                     let vop1 = match op {
+                        _ if self.func.info(d).width == 2 => match op {
+                            UnOp::Floor => d::OP_V_FLOOR_F64,
+                            UnOp::Ceil => d::OP_V_CEIL_F64,
+                            UnOp::Trunc => d::OP_V_TRUNC_F64,
+                            UnOp::Rndne => d::OP_V_RNDNE_F64,
+                            UnOp::CvtF64I32 => d::OP_V_CVT_F64_I32,
+                            UnOp::CvtF64U32 => d::OP_V_CVT_F64_U32,
+                            UnOp::CvtF64F32 => d::OP_V_CVT_F64_F32,
+                            _ => return Err(no_form("double", op)),
+                        },
                         UnOp::Neg => {
                             self.emit_valu_bin(d::OP_V_SUB_NC_U32, vd, zero, sa, false);
                             return Ok(());
@@ -922,6 +932,12 @@ impl<'a> Emitter<'a> {
                         UnOp::CvtF32U32 => d::OP_V_CVT_F32_U32,
                         UnOp::CvtI32F32 => d::OP_V_CVT_I32_F32,
                         UnOp::CvtU32F32 => d::OP_V_CVT_U32_F32,
+                        UnOp::CvtI32F64 => d::OP_V_CVT_I32_F64,
+                        UnOp::CvtU32F64 => d::OP_V_CVT_U32_F64,
+                        UnOp::CvtF32F64 => d::OP_V_CVT_F32_F64,
+                        UnOp::CvtF64I32 | UnOp::CvtF64U32 | UnOp::CvtF64F32 => {
+                            return Err(no_form("single", op));
+                        }
                     };
                     self.haz.before_alu(&mut self.asm, true, &[sa]);
                     self.asm.vop1(vop1, vd, sa);
@@ -945,6 +961,22 @@ impl<'a> Emitter<'a> {
                     let zero = Src::imm_u32(0);
                     let mods = Vop3Mods::default();
                     match op {
+                        _ if self.func.info(d).width == 2 => match op {
+                            BinOp::AddF => self.emit_valu_bin(d::OP_V_ADD_F64, vd, sa, sb, true),
+                            BinOp::SubF => {
+                                let op = d::OP_V_ADD_F64 + d::VOP3_FROM_VOP2;
+                                let neg = [false, true, false];
+                                self.emit_vop3(op, vd, sa, sb, zero, Vop3Mods { neg, ..mods });
+                            }
+                            BinOp::MulF => self.emit_valu_bin(d::OP_V_MUL_F64, vd, sa, sb, true),
+                            BinOp::MinF => {
+                                self.emit_valu_bin(d::OP_V_MIN_NUM_F64, vd, sa, sb, true)
+                            }
+                            BinOp::MaxF => {
+                                self.emit_valu_bin(d::OP_V_MAX_NUM_F64, vd, sa, sb, true)
+                            }
+                            _ => return Err(no_form("double", op)),
+                        },
                         BinOp::Add => self.emit_valu_bin(d::OP_V_ADD_NC_U32, vd, sa, sb, true),
                         BinOp::Sub => {
                             self.emit_v_sub(d::OP_V_SUB_NC_U32, d::OP_V_SUBREV_NC_U32, vd, sa, sb)
@@ -1034,8 +1066,13 @@ impl<'a> Emitter<'a> {
             }
             Op::VFma(a, b, c) => {
                 let (sa, sb, sc) = (self.src_of(a)?, self.src_of(b)?, self.src_of(c)?);
-                let vd = self.vdst_of(Self::need_dst(dst, "VFma")?)?;
-                self.emit_vop3(d::OP_V_FMA_F32, vd, sa, sb, sc, Vop3Mods::default());
+                let d = Self::need_dst(dst, "VFma")?;
+                let vd = self.vdst_of(d)?;
+                let op = match self.func.info(d).width {
+                    2 => d::OP_V_FMA_F64,
+                    _ => d::OP_V_FMA_F32,
+                };
+                self.emit_vop3(op, vd, sa, sb, sc, Vop3Mods::default());
             }
             Op::Cmp(cmp, a, b) => {
                 let (sa, sb) = (self.src_of(a)?, self.src_of(b)?);
@@ -1061,6 +1098,16 @@ impl<'a> Emitter<'a> {
                 }
                 let sd = self.sdst_of(d)?;
                 let vopc_op = match cmp {
+                    _ if self.func.info(a).width == 2 => match cmp {
+                        CmpOp::EqF | CmpOp::UnordEqF => d::OP_V_CMP_EQ_F64,
+                        CmpOp::NeF => d::OP_V_CMP_LG_F64,
+                        CmpOp::UnordNeF => d::OP_V_CMP_NEQ_F64,
+                        CmpOp::LtF | CmpOp::UnordLtF => d::OP_V_CMP_LT_F64,
+                        CmpOp::LeF | CmpOp::UnordLeF => d::OP_V_CMP_LE_F64,
+                        CmpOp::GtF | CmpOp::UnordGtF => d::OP_V_CMP_GT_F64,
+                        CmpOp::GeF | CmpOp::UnordGeF => d::OP_V_CMP_GE_F64,
+                        _ => return Err(no_form("double", cmp)),
+                    },
                     CmpOp::EqI32 => d::OP_V_CMP_EQ_I32,
                     CmpOp::NeI32 => d::OP_V_CMP_NE_I32,
                     CmpOp::LtI32 => d::OP_V_CMP_LT_I32,

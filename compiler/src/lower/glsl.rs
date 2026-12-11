@@ -216,6 +216,11 @@ impl LowerCtx<'_> {
                     .map(|h| self.un(blk, V, UnOp::CvtF32F16, h))
                     .to_vec()
             }
+            spv::GLSL_STD_450_PACKDOUBLE2X32 => match a[..] {
+                [low, high] => Vec::from([self.double(blk, low, high)]),
+                _ => return Err(CompileError::new("a double packed from no two dwords")),
+            },
+            spv::GLSL_STD_450_UNPACKDOUBLE2X32 => self.dwords(blk, at(&a, 0)).to_vec(),
             spv::GLSL_STD_450_FINDILSB => {
                 let each = a
                     .iter()
@@ -238,7 +243,7 @@ impl LowerCtx<'_> {
             }
             spv::GLSL_STD_450_STEP => {
                 let x = arg(self, 1)?;
-                let (zero, one) = (self.float(blk, 0.0), self.float(blk, 1.0));
+                let [zero, one] = [0.0, 1.0].map(|k| self.float_like(blk, at(&x, 0), k));
                 let one = self.ensure_vgpr(blk, one);
                 let mut out = Vec::with_capacity(x.len());
                 for (k, &x) in x.iter().enumerate() {
@@ -250,7 +255,7 @@ impl LowerCtx<'_> {
             }
             spv::GLSL_STD_450_SMOOTHSTEP => {
                 let (to, x) = (arg(self, 1)?, arg(self, 2)?);
-                let consts = [0.0, 1.0, 2.0, 3.0].map(|k| self.float(blk, k));
+                let consts = [0.0, 1.0, 2.0, 3.0].map(|k| self.float_like(blk, at(&x, 0), k));
                 let [zero, one, two, three] = consts;
                 let mut out = Vec::with_capacity(x.len());
                 for (k, &x) in x.iter().enumerate() {
@@ -312,7 +317,7 @@ impl LowerCtx<'_> {
             spv::GLSL_STD_450_FACEFORWARD => {
                 let (i, nref) = (arg(self, 1)?, arg(self, 2)?);
                 let facing = self.sum_of_products(blk, nref.into_iter().zip(i))?;
-                let zero = self.float(blk, 0.0);
+                let zero = self.float_like(blk, facing, 0.0);
                 let opposed = Op::Cmp(CmpOp::LtF, facing, zero);
                 let opposed = self.func.emit(blk, ValInfo::VCC, opposed);
                 let mut out = Vec::with_capacity(a.len());
@@ -338,7 +343,7 @@ impl LowerCtx<'_> {
                 let (n, eta) = (arg(self, 1)?, arg(self, 2)?);
                 let eta = at(&eta, 0);
                 let d = self.sum_of_products(blk, n.iter().copied().zip(a.iter().copied()))?;
-                let (zero, one) = (self.float(blk, 0.0), self.float(blk, 1.0));
+                let [zero, one] = [0.0, 1.0].map(|k| self.float_like(blk, d, k));
                 let dd = self.mulf(blk, d, d);
                 let rest = self.bin(blk, V, BinOp::SubF, one, dd);
                 let ee = self.mulf(blk, eta, eta);

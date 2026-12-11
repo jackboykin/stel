@@ -14,6 +14,7 @@ use crate::structure::{self, Body};
 
 mod arith;
 mod divergence;
+mod double;
 mod flow;
 mod glsl;
 mod image;
@@ -369,6 +370,7 @@ enum Held {
     Whole,
     Narrow(u32),
     Half,
+    Double,
 }
 
 fn moves(op: u16) -> bool {
@@ -799,6 +801,7 @@ impl<'a> LowerCtx<'a> {
         match self.spv.ty(ty) {
             Some(&SpvType::Int { bits, .. }) if bits < 32 => out.push(Held::Narrow(bits)),
             Some(SpvType::Float { bits: 16 }) => out.push(Held::Half),
+            Some(SpvType::Float { bits: 64 }) => out.push(Held::Double),
             Some(&SpvType::Vector { elem, count }) => many(count, elem, out),
             Some(&SpvType::Matrix { column, count }) => many(count, column, out),
             Some(&SpvType::Array { elem, len_const }) => {
@@ -856,11 +859,15 @@ impl<'a> LowerCtx<'a> {
             if how.iter().all(|&h| h == Held::Whole) {
                 continue;
             }
-            let rest = self.get_val(blk, id)?.as_components()?;
-            let wide = rest.into_iter().zip(&how).map(|(x, &h)| match h {
-                Held::Whole => x,
-                Held::Narrow(bits) => self.extend(blk, x, bits, signed),
-                Held::Half => self.un(blk, ValInfo::V1, UnOp::CvtF32F16, x),
+            let mut rest = self.get_val(blk, id)?.as_components()?.into_iter();
+            let wide = how.iter().map_while(|&h| {
+                let x = rest.next()?;
+                Some(match h {
+                    Held::Whole => x,
+                    Held::Narrow(bits) => self.extend(blk, x, bits, signed),
+                    Held::Half => self.un(blk, ValInfo::V1, UnOp::CvtF32F16, x),
+                    Held::Double => self.double(blk, x, rest.next()?),
+                })
             });
             let wide = LoweredVal::from_components(wide.collect());
             held.push((id, self.val(id).cloned()));
@@ -873,19 +880,27 @@ impl<'a> LowerCtx<'a> {
         &mut self,
         blk: BlockId,
         ty: u32,
-        mut comps: Vec<Val>,
+        comps: Vec<Val>,
         toward_zero: bool,
     ) -> Vec<Val> {
         let mut how = Vec::new();
         self.held(ty, &mut how);
-        for (x, _) in comps.iter_mut().zip(how).filter(|&(_, h)| h == Held::Half) {
-            let near = self.un(blk, ValInfo::V1, UnOp::CvtF16F32, *x);
-            *x = match toward_zero {
-                true => self.half_toward_zero(blk, *x, near),
-                false => near,
-            };
+        let how = how.into_iter().chain(core::iter::repeat(Held::Whole));
+        let mut out = Vec::with_capacity(comps.len());
+        for (x, h) in comps.into_iter().zip(how) {
+            match h {
+                Held::Whole | Held::Narrow(_) => out.push(x),
+                Held::Half => {
+                    let near = self.un(blk, ValInfo::V1, UnOp::CvtF16F32, x);
+                    out.push(match toward_zero {
+                        true => self.half_toward_zero(blk, x, near),
+                        false => near,
+                    });
+                }
+                Held::Double => out.extend(self.dwords(blk, x)),
+            }
         }
-        comps
+        out
     }
 
     fn rest_result(&mut self, blk: BlockId, inst: &SpvInst) -> Result<(), CompileError> {
@@ -1081,10 +1096,7 @@ impl<'a> LowerCtx<'a> {
                 let sc = self.get_val(blk, sc_id)?.as_scalar()?;
                 let out: Vec<Val> = vec
                     .into_iter()
-                    .map(|v| {
-                        self.func
-                            .emit(blk, ValInfo::V1, Op::Bin(BinOp::MulF, v, sc))
-                    })
+                    .map(|v| self.bin(blk, ValInfo::V1, BinOp::MulF, v, sc))
                     .collect();
                 self.set_val(res, LoweredVal::from_components(out));
             }
@@ -1213,6 +1225,11 @@ impl<'a> LowerCtx<'a> {
                 let dst_ty = need_ty(inst, "OpFConvert")?;
                 let src_id = need_op(&inst.operands, 0, "OpFConvert")?;
                 let out = self.lower_float_convert(blk, src_id, dst_ty)?;
+                self.set_val(res, out);
+            }
+            spv::OPCONVERTSTOF | spv::OPCONVERTUTOF | spv::OPCONVERTFTOS | spv::OPCONVERTFTOU => {
+                let res = need_result(inst, "OpConvert")?;
+                let out = self.lower_convert(blk, inst)?;
                 self.set_val(res, out);
             }
             spv::OPUCONVERT | spv::OPSCONVERT => {

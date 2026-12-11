@@ -863,6 +863,7 @@ impl SpvModule {
             ) => Ok(1),
             Some(
                 SpvType::Int { bits: 64, .. }
+                | SpvType::Float { bits: 64 }
                 | SpvType::Pointer {
                     storage: spv::STORAGE_PHYSICALSTORAGEBUFFER,
                     ..

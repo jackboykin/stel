@@ -237,12 +237,12 @@ impl LowerCtx<'_> {
         ([lo, mid], high)
     }
 
-    fn sign64(&mut self, blk: BlockId, x: Long) -> Val {
+    pub(super) fn sign64(&mut self, blk: BlockId, x: Long) -> Val {
         let top = self.emit_const_s(blk, 31);
         self.dword(blk, BinOp::Ashr, x[1], top)
     }
 
-    fn negated_where64(&mut self, blk: BlockId, x: Long, sign: Val) -> Long {
+    pub(super) fn negated_where64(&mut self, blk: BlockId, x: Long, sign: Val) -> Long {
         let flipped = x.map(|half| self.dword(blk, BinOp::Xor, half, sign));
         self.sub_u64_pair(blk, flipped, [sign; 2])
     }

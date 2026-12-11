@@ -157,6 +157,12 @@ pub enum UnOp {
     CvtF32U32,
     CvtI32F32,
     CvtU32F32,
+    CvtF64I32,
+    CvtF64U32,
+    CvtF64F32,
+    CvtI32F64,
+    CvtU32F64,
+    CvtF32F64,
     /// The f16 lands in the low half of the register, the high half kept.
     CvtF16F32,
     /// Reads the f16 in the low half of its source.

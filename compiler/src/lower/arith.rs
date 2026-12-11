@@ -10,10 +10,17 @@ use crate::spirv_operands::{OpShape, op_shape};
 
 impl LowerCtx<'_> {
     pub(super) fn un(&mut self, blk: BlockId, info: ValInfo, op: UnOp, a: Val) -> Val {
+        if self.is_double(a) {
+            return self.double_un(blk, op, a);
+        }
         self.func.emit(blk, info, Op::Un(op, a))
     }
 
     pub(super) fn bin(&mut self, blk: BlockId, info: ValInfo, op: BinOp, a: Val, b: Val) -> Val {
+        let info = match self.is_double(a) || self.is_double(b) {
+            true => ValInfo::V2,
+            false => info,
+        };
         self.func.emit(blk, info, Op::Bin(op, a, b))
     }
 
@@ -25,6 +32,11 @@ impl LowerCtx<'_> {
         if_true: Val,
         if_false: Val,
     ) -> Val {
+        if self.is_double(if_true) {
+            let (t, f) = (self.dwords(blk, if_true), self.dwords(blk, if_false));
+            let [low, high] = [0, 1].map(|k| self.select(blk, ValInfo::V1, cond, t[k], f[k]));
+            return self.double(blk, low, high);
+        }
         let op = Op::Select {
             cond,
             if_true,
@@ -100,24 +112,16 @@ impl LowerCtx<'_> {
             _ => None,
         };
         let res = match op {
-            spv::OPFDIV => {
-                let rcp = self.un(blk, V, UnOp::Rcp, b);
-                self.bin(blk, V, BinOp::MulF, a, rcp)
-            }
+            spv::OPFDIV => self.quotient(blk, a, b),
             // a - b * floor(a / b), as SPIR-V defines it: the remainder
-            // takes the sign of b. The quotient is a times b's reciprocal,
-            // as a division is.
-            spv::OPFREM => {
-                let rcp = self.un(blk, V, UnOp::Rcp, b);
-                let q = self.bin(blk, V, BinOp::MulF, a, rcp);
-                let whole = self.un(blk, V, UnOp::Trunc, q);
-                let taken = self.bin(blk, V, BinOp::MulF, b, whole);
-                self.bin(blk, V, BinOp::SubF, a, taken)
-            }
-            spv::OPFMOD => {
-                let rcp = self.un(blk, V, UnOp::Rcp, b);
-                let q = self.bin(blk, V, BinOp::MulF, a, rcp);
-                let whole = self.un(blk, V, UnOp::Floor, q);
+            // takes the sign of b.
+            spv::OPFREM | spv::OPFMOD => {
+                let q = self.quotient(blk, a, b);
+                let cut = match op {
+                    spv::OPFREM => UnOp::Trunc,
+                    _ => UnOp::Floor,
+                };
+                let whole = self.un(blk, V, cut, q);
                 let taken = self.bin(blk, V, BinOp::MulF, b, whole);
                 self.bin(blk, V, BinOp::SubF, a, taken)
             }
@@ -262,22 +266,14 @@ impl LowerCtx<'_> {
                         Op::Cmp(CmpOp::UnordNeF, x, x)
                     } else {
                         let size = self.un(blk, V, UnOp::AbsF, x);
-                        let infinity = self.emit_const_s(blk, f32::INFINITY.to_bits());
+                        let infinity = self.float_like(blk, x, f64::INFINITY);
                         Op::Cmp(CmpOp::EqF, size, infinity)
                     };
                     out.push(self.func.emit(blk, ValInfo::VCC, cmp));
                 }
                 Ok(LoweredVal::from_components(out))
             }
-            spv::OPSNEGATE
-            | spv::OPFNEGATE
-            | spv::OPNOT
-            | spv::OPBITCOUNT
-            | spv::OPLOGICALNOT
-            | spv::OPCONVERTSTOF
-            | spv::OPCONVERTUTOF
-            | spv::OPCONVERTFTOS
-            | spv::OPCONVERTFTOU => {
+            spv::OPSNEGATE | spv::OPFNEGATE | spv::OPNOT | spv::OPBITCOUNT | spv::OPLOGICALNOT => {
                 let x_id = need_op(operands, 0, "unary ALU")?;
                 let xs = self.get_val(blk, x_id)?.as_components()?;
                 let mut out = Vec::with_capacity(xs.len());
@@ -289,10 +285,6 @@ impl LowerCtx<'_> {
                         spv::OPNOT => self.un(blk, int, UnOp::Not, x),
                         spv::OPBITCOUNT => self.un(blk, V, UnOp::BitCount, x),
                         spv::OPFNEGATE => self.un(blk, V, UnOp::NegF, x),
-                        spv::OPCONVERTSTOF => self.un(blk, V, UnOp::CvtF32I32, x),
-                        spv::OPCONVERTUTOF => self.un(blk, V, UnOp::CvtF32U32, x),
-                        spv::OPCONVERTFTOS => self.un(blk, V, UnOp::CvtI32F32, x),
-                        spv::OPCONVERTFTOU => self.un(blk, V, UnOp::CvtU32F32, x),
                         _ => self.opposite(blk, x),
                     });
                 }
@@ -456,8 +448,7 @@ impl LowerCtx<'_> {
             let b = self.get_val(blk, args[1])?.as_components()?;
             let c = self.get_val(blk, args[2])?.as_components()?;
             for i in 0..n {
-                let fma = Op::VFma(a[i], b[i.min(b.len() - 1)], c[i.min(c.len() - 1)]);
-                out.push(self.func.emit(blk, V, fma));
+                out.push(self.fma(blk, a[i], b[i.min(b.len() - 1)], c[i.min(c.len() - 1)]));
             }
         } else if ext_op == spv::GLSL_STD_450_FMIX {
             let y = self.get_val(blk, args[1])?.as_components()?;
@@ -465,7 +456,7 @@ impl LowerCtx<'_> {
             for i in 0..n {
                 let (x, y, t) = (a[i], y[i.min(y.len() - 1)], t[i.min(t.len() - 1)]);
                 let d = self.bin(blk, V, BinOp::SubF, y, x);
-                out.push(self.func.emit(blk, V, Op::VFma(d, t, x)));
+                out.push(self.fma(blk, d, t, x));
             }
         } else if ext_op == spv::GLSL_STD_450_POW {
             // exp2(y * log2(x)): GLSL leaves x < 0, and x = 0 with y <= 0, undefined.
@@ -486,10 +477,8 @@ impl LowerCtx<'_> {
         } else if ext_op == spv::GLSL_STD_450_FSIGN {
             // 1.0 above zero, -1.0 below, and x itself otherwise: zeros keep
             // their sign and NaN stays NaN.
-            let zero = self.emit_const_s(blk, 0);
-            let one = self.emit_const_s(blk, 1.0f32.to_bits());
-            let minus_one = self.emit_const_s(blk, (-1.0f32).to_bits());
             for &x in &a {
+                let [zero, one, minus_one] = [0.0, 1.0, -1.0].map(|k| self.float_like(blk, x, k));
                 let above = self
                     .func
                     .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::GtF, x, zero));
@@ -681,26 +670,6 @@ impl LowerCtx<'_> {
         match self.spv.ty(ty) {
             Some(&SpvType::Float { bits }) => Some(bits),
             _ => None,
-        }
-    }
-
-    /// A float as one of another width. Its source comes as it is
-    /// computed with and its result goes to rest after, so between a
-    /// half and a single nothing is left to convert.
-    pub(super) fn lower_float_convert(
-        &mut self,
-        blk: BlockId,
-        src_id: u32,
-        dst_ty: u32,
-    ) -> Result<LoweredVal, CompileError> {
-        match (
-            self.float_bits(self.ty_of(src_id)?),
-            self.float_bits(dst_ty),
-        ) {
-            (Some(16 | 32), Some(16 | 32)) => self.get_val(blk, src_id),
-            (a, b) => Err(CompileError::new(format!(
-                "unsupported float width conversion {a:?} -> {b:?}"
-            ))),
         }
     }
 
