@@ -63,7 +63,16 @@ impl SpvModule {
                 .ok_or_else(|| refuse("an operand that is no constant of words"))
         };
         let n = self.components(ty)?;
-        let at = |ws: &[u32], k: usize| ws.get(k.min(ws.len().saturating_sub(1))).copied();
+        let dwords = |bits: u32| if bits == 64 { 2 } else { 1 };
+        let per = dwords(self.scalar_bits(ty));
+        let scalars = |k: usize| {
+            let bits = (operands.get(k))
+                .and_then(|&id| self.constant(id))
+                .map_or(32, |c| self.scalar_bits(c.ty));
+            let whole = |c: &[u32]| c.iter().rev().fold(0, |v, &w| v << 32 | u64::from(w));
+            let each: Vec<u64> = words(k)?.chunks(dwords(bits)).map(whole).collect();
+            Ok::<_, CompileError>((bits, each))
+        };
         let out: Option<Vec<u32>> = match op {
             spv::OPCOMPOSITEEXTRACT => {
                 let whole = words(0)?;
@@ -84,10 +93,10 @@ impl SpvModule {
             spv::OPVECTORSHUFFLE => {
                 let both = [words(0)?, words(1)?].concat();
                 let picks = operands.get(2..).unwrap_or(&[]);
+                let from = |&k: &u32| (0..per).map(move |word| k as usize * per + word);
                 Some(
-                    picks
-                        .iter()
-                        .map(|&k| both.get(k as usize).copied().unwrap_or(0))
+                    (picks.iter().flat_map(from))
+                        .map(|k| both.get(k).copied().unwrap_or(0))
                         .collect(),
                 )
             }
@@ -95,61 +104,91 @@ impl SpvModule {
                 let (c, t, f) = (words(0)?, words(1)?, words(2)?);
                 (0..n)
                     .map(|k| {
-                        Some(if at(&c, k)? != 0 {
-                            at(&t, k)?
+                        Some(if *c.get(k * c.len() / n)? != 0 {
+                            *t.get(k)?
                         } else {
-                            at(&f, k)?
+                            *f.get(k)?
                         })
                     })
                     .collect()
             }
-            spv::OPSNEGATE | spv::OPNOT | spv::OPLOGICALNOT | spv::OPSCONVERT | spv::OPUCONVERT => {
-                let a = words(0)?;
-                let one = |x: u32| match op {
-                    spv::OPSNEGATE => x.wrapping_neg(),
-                    spv::OPNOT => !x,
-                    spv::OPLOGICALNOT => u32::from(x == 0),
-                    _ => x,
-                };
-                (0..n).map(|k| Some(one(at(&a, k)?))).collect()
-            }
             _ => {
-                let (a, b) = (words(0)?, words(1)?);
-                (0..n)
-                    .map(|k| two(op, at(&a, k)?, at(&b, k)?))
-                    .collect::<Option<_>>()
-                    .ok_or_else(|| refuse(&format!("operation {op} is not done")))
-                    .map(Some)?
+                let (bits, a) = scalars(0)?;
+                let unary = matches!(
+                    op,
+                    spv::OPSNEGATE
+                        | spv::OPNOT
+                        | spv::OPLOGICALNOT
+                        | spv::OPSCONVERT
+                        | spv::OPUCONVERT
+                );
+                let (by_bits, b) = if unary {
+                    (bits, a.clone())
+                } else {
+                    scalars(1)?
+                };
+                let folded: Option<Vec<u64>> = (a.iter().zip(&b))
+                    .map(|(&a, &b)| fold_scalar(op, bits, a, by_bits, b))
+                    .collect();
+                let folded =
+                    folded.ok_or_else(|| refuse(&format!("operation {op} is not done")))?;
+                Some(
+                    (folded.iter())
+                        .flat_map(|&v| [v as u32, (v >> 32) as u32].into_iter().take(per))
+                        .collect(),
+                )
             }
         };
         let out = out.ok_or_else(|| refuse("operands of another shape"))?;
         Ok(match (self.ty(ty), out.as_slice()) {
             (Some(SpvType::Bool), &[b]) => SpvConst::Bool(b != 0),
             (Some(SpvType::Int { .. } | SpvType::Float { .. }), &[v]) => SpvConst::Scalar(v),
+            (Some(SpvType::Int { .. } | SpvType::Float { .. }), &[lo, hi]) => {
+                SpvConst::Scalar64(u64::from(hi) << 32 | u64::from(lo))
+            }
             _ => SpvConst::Words(out),
         })
     }
 }
 
-/// An operation of two 32-bit operands. What SPIR-V leaves undefined, a
-/// division by zero or a shift by the width or more, is zero.
-fn two(op: u16, a: u32, b: u32) -> Option<u32> {
-    let (sa, sb) = (a as i32, b as i32);
-    let is = u32::from;
+impl SpvModule {
+    fn scalar_bits(&self, ty: u32) -> u32 {
+        match self.ty(ty) {
+            Some(&SpvType::Vector { elem, .. }) => self.scalar_bits(elem),
+            Some(&SpvType::Int { bits, .. } | &SpvType::Float { bits }) => bits,
+            _ => 32,
+        }
+    }
+}
+
+/// Folds `op` over `a` and `b`, of `bits` and `by_bits`. What SPIR-V leaves
+/// undefined, a division by zero or a shift by the width or more, is zero.
+fn fold_scalar(op: u16, bits: u32, a: u64, by_bits: u32, b: u64) -> Option<u64> {
+    let unsigned = |x: u64, bits: u32| x << (64 - bits) >> (64 - bits);
+    let signed = |x: u64, bits: u32| (x << (64 - bits)) as i64 >> (64 - bits);
+    let (sa, sb) = (signed(a, bits), signed(b, by_bits));
+    let (a, b) = (unsigned(a, bits), unsigned(b, by_bits));
+    let is = u64::from;
+    let by = u32::try_from(b).ok().filter(|&by| by < bits);
     Some(match op {
+        spv::OPSNEGATE => a.wrapping_neg(),
+        spv::OPNOT => !a,
+        spv::OPLOGICALNOT => is(a == 0),
+        spv::OPSCONVERT => sa as u64,
+        spv::OPUCONVERT => a,
         spv::OPIADD => a.wrapping_add(b),
         spv::OPISUB => a.wrapping_sub(b),
         spv::OPIMUL => a.wrapping_mul(b),
         spv::OPUDIV => a.checked_div(b).unwrap_or(0),
         spv::OPUMOD => a.checked_rem(b).unwrap_or(0),
-        spv::OPSDIV => sa.checked_div(sb).unwrap_or(0) as u32,
-        spv::OPSREM => sa.checked_rem(sb).unwrap_or(0) as u32,
+        spv::OPSDIV => sa.checked_div(sb).unwrap_or(0) as u64,
+        spv::OPSREM => sa.checked_rem(sb).unwrap_or(0) as u64,
         spv::OPSMOD => sa
             .checked_rem_euclid(sb)
-            .map_or(0, |r| if r != 0 && sb < 0 { r + sb } else { r }) as u32,
-        spv::OPSHIFTRIGHTLOGICAL => a.checked_shr(b).unwrap_or(0),
-        spv::OPSHIFTRIGHTARITHMETIC => sa.checked_shr(b).unwrap_or(0) as u32,
-        spv::OPSHIFTLEFTLOGICAL => a.checked_shl(b).unwrap_or(0),
+            .map_or(0, |r| if r != 0 && sb < 0 { r + sb } else { r }) as u64,
+        spv::OPSHIFTRIGHTLOGICAL => by.map_or(0, |by| a >> by),
+        spv::OPSHIFTRIGHTARITHMETIC => by.map_or(0, |by| (sa >> by) as u64),
+        spv::OPSHIFTLEFTLOGICAL => by.map_or(0, |by| a << by),
         spv::OPBITWISEOR | spv::OPLOGICALOR => a | b,
         spv::OPBITWISEXOR => a ^ b,
         spv::OPBITWISEAND | spv::OPLOGICALAND => a & b,
