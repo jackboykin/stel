@@ -574,6 +574,28 @@ fn validate_inst_static(
     check_inst_constraints(func, ra, block, ii, inst)
 }
 
+fn global_address(
+    func: &Function,
+    ra: &RegAlloc,
+    block: BlockId,
+    site: Site,
+    base: Option<Val>,
+    addr: Val,
+) -> Result<(), CheckError> {
+    if let Some(base) = base {
+        require_sgpr(func, ra, block, site, base, 2)?;
+    }
+    require_vgpr(func, ra, block, site, addr)?;
+    if func.info(addr).width != if base.is_some() { 1 } else { 2 } {
+        return Err(CheckError::InvalidOperand {
+            block,
+            site,
+            msg: "a global address is a dword under a base and two without",
+        });
+    }
+    Ok(())
+}
+
 fn require_sgpr(
     func: &Function,
     ra: &RegAlloc,
@@ -873,26 +895,12 @@ fn check_inst_constraints(
                 });
             }
         }
-        Op::GlobalLoad { addr, .. } => {
-            require_vgpr(func, ra, block, site, *addr)?;
-            if func.info(*addr).width != 2 {
-                return Err(CheckError::InvalidOperand {
-                    block,
-                    site,
-                    msg: "GlobalLoad addr must be width 2",
-                });
-            }
-        }
-        Op::GlobalStore { addr, data, .. } => {
-            require_vgpr(func, ra, block, site, *addr)?;
+        Op::GlobalLoad { base, addr, .. } => global_address(func, ra, block, site, *base, *addr)?,
+        Op::GlobalStore {
+            base, addr, data, ..
+        } => {
+            global_address(func, ra, block, site, *base, *addr)?;
             require_vgpr(func, ra, block, site, *data)?;
-            if func.info(*addr).width != 2 {
-                return Err(CheckError::InvalidOperand {
-                    block,
-                    site,
-                    msg: "GlobalStore addr must be width 2",
-                });
-            }
         }
         Op::GlobalAtomic {
             op,
@@ -901,18 +909,8 @@ fn check_inst_constraints(
             data,
             ..
         } => {
-            if let Some(base) = base {
-                require_sgpr(func, ra, block, site, *base, 2)?;
-            }
-            require_vgpr(func, ra, block, site, *addr)?;
+            global_address(func, ra, block, site, *base, *addr)?;
             require_vgpr(func, ra, block, site, *data)?;
-            if func.info(*addr).width != if base.is_some() { 1 } else { 2 } {
-                return Err(CheckError::InvalidOperand {
-                    block,
-                    site,
-                    msg: "GlobalAtomic addr must be a dword under a base and two without",
-                });
-            }
             let ret = inst.dst.is_none_or(|d| func.info(d).width == op.returned());
             if func.info(*data).width != op.dwords() || !ret {
                 return Err(CheckError::InvalidOperand {

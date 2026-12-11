@@ -819,13 +819,13 @@ impl LowerCtx<'_> {
                 }
             }
             Mem::Global { base, .. } => {
-                let (addr, offset) = self.split_global_addr(blk, base, offset);
+                let addr = self.global_addr(blk, base, offset);
                 let atomic = Op::GlobalAtomic {
                     op: Atomic::Dword(op),
                     base: None,
-                    addr: self.gathered(blk, &addr),
+                    addr,
                     data,
-                    offset,
+                    offset: 0,
                 };
                 self.without_helpers(blk, |this| this.func.emit(blk, ValInfo::V1, atomic))
             }
@@ -1046,23 +1046,23 @@ impl LowerCtx<'_> {
         Ok(LoweredVal::from_components(vs))
     }
 
-    fn split_global_addr(&mut self, blk: BlockId, base: [Val; 2], at: AddrExpr) -> ([Val; 2], i32) {
+    /// The whole sum; `opt::global_addresses` splits it into saddr, word and
+    /// offset.
+    fn global_addr(&mut self, blk: BlockId, base: [Val; 2], at: AddrExpr) -> Val {
+        let (part, c) = match at {
+            AddrExpr::Const(c) => (None, c),
+            AddrExpr::Dyn(v, c) => (Some(v), c),
+        };
         let zero = self.emit_const_s(blk, 0);
-        match at {
-            AddrExpr::Const(c) if c < (1 << 23) => (base, c as i32),
-            AddrExpr::Const(c) => {
-                let cv = self.emit_const_s(blk, c);
-                (self.add_u64_pair(blk, base, [cv, zero]), 0)
-            }
-            AddrExpr::Dyn(v, c) if c < (1 << 23) => {
-                (self.add_u64_pair(blk, base, [v, zero]), c as i32)
-            }
-            AddrExpr::Dyn(v, c) => {
-                let a = self.add_u64_pair(blk, base, [v, zero]);
-                let cv = self.emit_const_s(blk, c);
-                (self.add_u64_pair(blk, a, [cv, zero]), 0)
-            }
+        let mut addr = base;
+        if let Some(v) = part {
+            addr = self.add_u64_pair(blk, addr, [v, zero]);
         }
+        if c != 0 {
+            let cv = self.emit_const_s(blk, c);
+            addr = self.add_u64_pair(blk, addr, [cv, zero]);
+        }
+        self.gathered(blk, &addr)
     }
 
     fn load_run(
@@ -1123,11 +1123,11 @@ impl LowerCtx<'_> {
                 self.func.emit(blk, ValInfo::vgpr(width as u8), load)
             }
             Mem::Global { base, coherent } => {
-                let (addr_pair, offset) = self.split_global_addr(blk, base, at);
-                let addr = self.gathered(blk, &addr_pair);
+                let addr = self.global_addr(blk, base, at);
                 let load = Op::GlobalLoad {
+                    base: None,
                     addr,
-                    offset,
+                    offset: 0,
                     width: width as u8,
                     part,
                     coherent,
@@ -1302,13 +1302,13 @@ impl LowerCtx<'_> {
                 self.func.emit_void(blk, store);
             }
             Mem::Global { base, coherent } => {
-                let (addr_pair, offset) = self.split_global_addr(blk, base, at);
-                let addr = self.gathered(blk, &addr_pair);
+                let addr = self.global_addr(blk, base, at);
                 let data = self.gathered(blk, comps);
                 let store = Op::GlobalStore {
+                    base: None,
                     addr,
                     data,
-                    offset,
+                    offset: 0,
                     width,
                     part,
                     coherent,

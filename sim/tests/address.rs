@@ -2,7 +2,8 @@
 //! its buffers. Rebuild `address/*.spv` with
 //! `glslangValidator -V --target-env vulkan1.2`.
 
-use stel_compiler::{PipelineLayoutDesc, compile_compute};
+use stel_compiler::gfx12::decode::{Op, insts};
+use stel_compiler::{ComputeShader, PipelineLayoutDesc, compile_compute};
 use stel_sim::{Buffer, Dispatch, run_compute};
 
 const LANES: usize = 64;
@@ -12,17 +13,31 @@ fn words(bytes: &[u8]) -> Vec<u32> {
     words.map(|c| u32::from_le_bytes(*c)).collect()
 }
 
-/// The words `tests/address/{name}.spv` leaves of `mem`, which it is handed
-/// the address of in its first two push words and `op` in the third.
-fn run(name: &str, mem: &[u32], op: u32) -> Vec<u32> {
+fn compiled(name: &str) -> ComputeShader {
     let layout = PipelineLayoutDesc {
         sets: vec![],
         push_bytes: 16,
     };
     let path = format!("{}/tests/address/{name}.spv", env!("CARGO_MANIFEST_DIR"));
     let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
-    let sh = compile_compute(&words(&bytes), "main", &Default::default(), &layout)
-        .unwrap_or_else(|e| panic!("{path}: {e}"));
+    compile_compute(&words(&bytes), "main", &Default::default(), &layout)
+        .unwrap_or_else(|e| panic!("{path}: {e}"))
+}
+
+fn ops(sh: &ComputeShader) -> Vec<Op> {
+    let each = insts(&sh.code[..sh.exec_size / 4]);
+    let each = each.map(|i| i.unwrap_or_else(|e| panic!("{e}")));
+    each.map(|(_, i)| i.op).collect()
+}
+
+/// The words `tests/address/{name}.spv` leaves of `mem`, which it is handed
+/// the address of in its first two push words and `op` in the third.
+fn run(name: &str, mem: &[u32], op: u32) -> Vec<u32> {
+    run_at(name, mem, |at| [at, u64::from(op)])
+}
+
+fn run_at(name: &str, mem: &[u32], push: impl Fn(u64) -> [u64; 2]) -> Vec<u32> {
+    let sh = compiled(name);
     let mut d = Dispatch {
         groups: [1, 1, 1],
         buffers: vec![Buffer {
@@ -35,9 +50,9 @@ fn run(name: &str, mem: &[u32], op: u32) -> Vec<u32> {
         push: vec![],
         max_steps: 1 << 20,
     };
-    let at = d.addresses()[0];
-    d.push = vec![at as u32, (at >> 32) as u32, op, 0];
-    let out = run_compute(&sh, &d).unwrap_or_else(|e| panic!("{path}: {e:?}"));
+    let [at, word] = push(d.addresses()[0]);
+    d.push = vec![at as u32, (at >> 32) as u32, word as u32, 0];
+    let out = run_compute(&sh, &d).unwrap_or_else(|e| panic!("{name}: {e:?}"));
     words(&out.buffers[0])
 }
 
@@ -87,4 +102,42 @@ fn atomics_on_memory_reached_by_address() {
         let top = (0..LANES as u32).map(input).max();
         assert_eq!(rest, [LANES as u32, top.unwrap_or(0)], "op {op} shared");
     }
+}
+
+#[test]
+fn an_index_past_a_low_word_carries() {
+    let mem: Vec<u32> = (0..128u32).map(|i| i.wrapping_mul(0x9e37_79b1)).collect();
+    let out = run_at("carry", &mem, |at| {
+        let d = (at & 0xffff_ffff) + 16;
+        [at - d, d]
+    });
+    for i in 0..LANES {
+        assert_eq!(
+            out[64 + i],
+            mem[i].wrapping_mul(3).wrapping_add(1),
+            "lane {i}"
+        );
+    }
+}
+
+#[test]
+fn a_pointer_plus_constants_is_the_cards_sum() {
+    let mem: Vec<u32> = (0..320u32)
+        .map(|i| i.wrapping_mul(0x9e37_79b1) ^ i << 7)
+        .collect();
+    let out = run_at("quad", &mem, |at| {
+        let d = (at & 0xffff_ffff) + 16;
+        [at - d, d]
+    });
+    let mix =
+        |q: &[u32], m: [u32; 4]| (q.iter().zip(m)).fold(0, |a, (&x, k)| a ^ x.wrapping_mul(k));
+    for i in 0..LANES {
+        let want =
+            mix(&mem[4 * i..4 * i + 4], [1, 3, 5, 7]).wrapping_add(mix(&mem[..4], [1, 11, 13, 17]));
+        assert_eq!(out[256 + i], want, "lane {i}");
+    }
+    let carries: Vec<Op> = (ops(&compiled("quad")).into_iter())
+        .filter(|op| matches!(op, Op::VCmpLtU32 | Op::SCmpLtU32))
+        .collect();
+    assert!(carries.is_empty(), "{carries:?}");
 }

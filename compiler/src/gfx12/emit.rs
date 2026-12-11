@@ -324,6 +324,10 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    fn saddr(&mut self, base: Option<Val>) -> Result<Sdst, CompileError> {
+        base.map_or(Ok(Sdst::Null), |b| Ok(Sdst::Sgpr(self.sgpr_num(b)?)))
+    }
+
     fn sgpr_num(&mut self, v: Val) -> Result<u8, CompileError> {
         let w = self.func.info(v).width;
         match self.ra.get(v)? {
@@ -1546,10 +1550,7 @@ impl<'a> Emitter<'a> {
                 data,
                 offset,
             } => {
-                let saddr = match base {
-                    Some(base) => Sdst::Sgpr(self.sgpr_num(base)?),
-                    None => Sdst::Null,
-                };
+                let saddr = self.saddr(base)?;
                 let vaddr = self.vgpr_num(addr)?;
                 let vsrc = self.vgpr_num(data)?;
                 let (vdst, cpol) = match dst {
@@ -1590,12 +1591,14 @@ impl<'a> Emitter<'a> {
                 }
             }
             Op::GlobalLoad {
+                base,
                 addr,
                 offset,
                 width,
                 part,
                 coherent,
             } => {
+                let saddr = self.saddr(base)?;
                 let vaddr = self.vgpr_num(addr)?;
                 let vdst = self.vdst_of(Self::need_dst(dst, "GlobalLoad")?)?;
                 let op = match part {
@@ -1608,13 +1611,14 @@ impl<'a> Emitter<'a> {
                     vdst,
                     vaddr,
                     vsrc: 0,
-                    saddr: Sdst::Null,
+                    saddr,
                     offset,
                     cpol: cpol(coherent),
                 });
                 self.wait.load.issue(vdst..vdst + width);
             }
             Op::GlobalStore {
+                base,
                 addr,
                 data,
                 offset,
@@ -1622,6 +1626,7 @@ impl<'a> Emitter<'a> {
                 part,
                 coherent,
             } => {
+                let saddr = self.saddr(base)?;
                 let vaddr = self.vgpr_num(addr)?;
                 let vsrc = self.vgpr_num(data)?;
                 let op = match part {
@@ -1634,13 +1639,12 @@ impl<'a> Emitter<'a> {
                     vdst: 0,
                     vaddr,
                     vsrc,
-                    saddr: Sdst::Null,
+                    saddr,
                     offset,
                     cpol: cpol(coherent),
                 });
-                self.wait
-                    .store
-                    .issue((vsrc..vsrc + width).chain(vaddr..vaddr + 2));
+                let addr = vaddr..=vaddr + u8::from(base.is_none());
+                self.wait.store.issue((vsrc..vsrc + width).chain(addr));
             }
             Op::DsLoad {
                 vaddr,

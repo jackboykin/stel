@@ -2,13 +2,16 @@ use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::ir::{Bank, BinOp, Block, BlockId, Function, Inst, Op, Part, Term, UnOp, Val, ValInfo};
+use crate::ir::{
+    Bank, BinOp, Block, BlockId, CmpOp, Function, Inst, Op, Part, Term, UnOp, Val, ValInfo,
+};
 
 pub fn optimize(func: &mut Function) {
     merge_straight_blocks(func);
     fold_constants_and_offsets(func);
     bytes_reassembled(func);
     fold_constants_and_offsets(func);
+    global_addresses(func);
     dce(func);
     sink_loads(func);
     hoist_loads(func);
@@ -382,6 +385,163 @@ fn bytes_reassembled(func: &mut Function) {
                 inst.op = Op::Copy(w);
             }
         }
+    }
+}
+
+struct Address {
+    root: [Val; 2],
+    word: Option<Val>,
+    offset: i32,
+}
+
+fn global_addresses(func: &mut Function) {
+    let mut def: Vec<Option<Op>> = vec![None; func.values.len()];
+    for inst in func.blocks.iter().flat_map(|b| &b.insts) {
+        if let Some(d) = inst.dst {
+            def[d.0 as usize] = Some(inst.op.clone());
+        }
+    }
+    let op = |v: Val| def[v.0 as usize].as_ref();
+    let uniform = |v: Val| func.values[v.0 as usize].bank == Bank::Sgpr;
+    let konst = |v: Val| match op(v) {
+        Some(&Op::Const(k)) => Some(k),
+        _ => None,
+    };
+    let scalar = |v: Val| match op(v) {
+        Some(&Op::Copy(s)) if uniform(s) => s,
+        _ => v,
+    };
+    // `lo = x + y` and `hi = h + (lo < x)`: the pair `(h:x)` and `y`.
+    let carried = |lo: Val, hi: Val| -> Option<([Val; 2], Val)> {
+        let Some(&Op::Bin(BinOp::Add, p, q)) = op(lo) else {
+            return None;
+        };
+        let Some(&Op::Bin(BinOp::Add, r, t)) = op(hi) else {
+            return None;
+        };
+        let carry = |c: Val, x: Val| match op(c) {
+            Some(&Op::Select {
+                cond,
+                if_true,
+                if_false,
+            }) => {
+                konst(if_true) == Some(1)
+                    && konst(if_false) == Some(0)
+                    && matches!(op(cond), Some(&Op::Cmp(CmpOp::LtU32, l, b)) if l == lo && b == x)
+            }
+            _ => false,
+        };
+        [(p, q), (q, p)].into_iter().find_map(|(x, y)| {
+            let h = [(r, t), (t, r)].into_iter().find(|&(_, c)| carry(c, x))?.0;
+            Some(([x, h], y))
+        })
+    };
+    let found = |addr: Val, offset: i32| -> Option<Address> {
+        let Some(Op::Combine(parts)) = op(addr) else {
+            return None;
+        };
+        let &[lo, hi] = &parts[..] else { return None };
+        let (mut lo, mut hi, mut offset) = (scalar(lo), scalar(hi), offset);
+        while let Some(([x, h], y)) = carried(lo, hi) {
+            let [x, h] = [scalar(x), scalar(h)];
+            match konst(y).and_then(|c| offset.checked_add(i32::try_from(c).ok()?)) {
+                Some(o) if o < 1 << 23 => (lo, hi, offset) = (x, h, o),
+                _ if uniform(x) && uniform(h) => {
+                    return Some(Address {
+                        root: [x, h],
+                        word: Some(y),
+                        offset,
+                    });
+                }
+                _ => break,
+            }
+        }
+        Some(Address {
+            root: [lo, hi],
+            word: None,
+            offset,
+        })
+    };
+    let mut plans = Vec::new();
+    for (b, blk) in func.blocks.iter_mut().enumerate() {
+        for (i, inst) in blk.insts.iter_mut().enumerate() {
+            if let Some((None, &mut addr, &mut offset)) = inst.op.global_address()
+                && let Some(at) = found(addr, offset)
+            {
+                plans.push((b, i, at));
+            }
+        }
+    }
+    readdressed(func, plans);
+}
+
+#[derive(Default)]
+struct Made {
+    vals: BTreeMap<(usize, bool, Vec<Val>), Val>,
+    inserts: Vec<(usize, usize, Inst)>,
+}
+
+impl Made {
+    fn of(
+        &mut self,
+        func: &mut Function,
+        (b, i): (usize, usize),
+        scalar: bool,
+        parts: Vec<Val>,
+    ) -> Val {
+        *self
+            .vals
+            .entry((b, scalar, parts.clone()))
+            .or_insert_with(|| {
+                let width = parts.len().max(1) as u8;
+                let v = func.new_val(if scalar {
+                    ValInfo::sgpr(width)
+                } else {
+                    ValInfo::vgpr(width)
+                });
+                let op = match parts[..] {
+                    [] => Op::Const(0),
+                    [one] => Op::Copy(one),
+                    _ => Op::Combine(parts),
+                };
+                self.inserts.push((b, i, Inst { dst: Some(v), op }));
+                v
+            })
+    }
+}
+
+fn readdressed(func: &mut Function, plans: Vec<(usize, usize, Address)>) {
+    let mut made = Made::default();
+    let mut edits = Vec::new();
+    for (b, i, at) in plans {
+        let bank = |func: &Function, v: Val| func.values[v.0 as usize].bank;
+        let root = at.root.to_vec();
+        let (base, addr) = match at.word {
+            Some(w) => {
+                let base = made.of(func, (b, i), true, root);
+                let w = if bank(func, w) == Bank::Vgpr {
+                    w
+                } else {
+                    made.of(func, (b, i), false, vec![w])
+                };
+                (Some(base), w)
+            }
+            None if at.root.iter().all(|&v| bank(func, v) == Bank::Sgpr) => (
+                Some(made.of(func, (b, i), true, root)),
+                made.of(func, (b, i), false, Vec::new()),
+            ),
+            None => (None, made.of(func, (b, i), false, root)),
+        };
+        edits.push((b, i, base, addr, at.offset));
+    }
+    for (b, i, new_base, new_addr, new_offset) in edits {
+        if let Some((base, addr, offset)) = func.blocks[b].insts[i].op.global_address() {
+            (*base, *addr, *offset) = (new_base, new_addr, new_offset);
+        }
+    }
+    made.inserts.sort_by_key(|&(b, i, _)| (b, i));
+    for (b, i, inst) in made.inserts.into_iter().rev() {
+        func.blocks[b].insts.insert(i, inst);
     }
 }
 

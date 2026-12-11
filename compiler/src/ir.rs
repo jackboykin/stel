@@ -444,6 +444,7 @@ pub enum Op {
         offset: i32,
     },
     GlobalLoad {
+        base: Option<Val>,
         addr: Val,
         offset: i32,
         width: u8,
@@ -451,6 +452,7 @@ pub enum Op {
         coherent: bool,
     },
     GlobalStore {
+        base: Option<Val>,
         addr: Val,
         data: Val,
         offset: i32,
@@ -557,7 +559,6 @@ macro_rules! each_use {
             | Op::BfeU32 { src: a, .. }
             | Op::BfeI32 { src: a, .. }
             | Op::SLoad { base: a, .. }
-            | Op::GlobalLoad { addr: a, .. }
             | Op::DsLoad { vaddr: a, .. }
             | Op::Derivative { src: a, .. }
             | Op::SetM0(a)
@@ -580,9 +581,6 @@ macro_rules! each_use {
             | Op::ReadLane { src: a, lane: b }
             | Op::RowStore {
                 lane: a, data: b, ..
-            }
-            | Op::GlobalStore {
-                addr: a, data: b, ..
             }
             | Op::BufferLoadFormat {
                 rsrc: a, vindex: b, ..
@@ -647,7 +645,14 @@ macro_rules! each_use {
                 f(samp);
                 coords.$iter().for_each(f);
             }
-            Op::GlobalAtomic {
+            Op::GlobalLoad { base, addr, .. } => {
+                base.$iter().for_each(&mut f);
+                f(addr);
+            }
+            Op::GlobalStore {
+                base, addr, data, ..
+            }
+            | Op::GlobalAtomic {
                 base, addr, data, ..
             } => {
                 base.$iter().for_each(&mut f);
@@ -705,6 +710,21 @@ impl Op {
                 | Self::GlobalLoad { .. }
                 | Self::DsLoad { .. }
         )
+    }
+
+    pub fn global_address(&mut self) -> Option<(&mut Option<Val>, &mut Val, &mut i32)> {
+        match self {
+            Self::GlobalLoad {
+                base, addr, offset, ..
+            }
+            | Self::GlobalStore {
+                base, addr, offset, ..
+            }
+            | Self::GlobalAtomic {
+                base, addr, offset, ..
+            } => Some((base, addr, offset)),
+            _ => None,
+        }
     }
 
     pub fn visit_uses(&self, mut f: impl FnMut(Val)) {
