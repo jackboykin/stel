@@ -844,30 +844,48 @@ impl SpvModule {
         })
     }
 
+    fn decided(&self, inst: &SpvInst, ty: u32) -> Option<SpvConst> {
+        let any = |k: u32| inst.operands.iter().any(|&o| self.const_u32(o) == Some(k));
+        let word = matches!(self.ty(ty), Some(SpvType::Int { bits: 32, .. }));
+        match inst.opcode {
+            spv::OPLOGICALAND if any(0) => Some(SpvConst::Bool(false)),
+            spv::OPLOGICALOR if any(1) => Some(SpvConst::Bool(true)),
+            spv::OPBITWISEAND | spv::OPIMUL if word && any(0) => Some(SpvConst::Scalar(0)),
+            spv::OPSELECT => {
+                let &[cond, t, e] = &inst.operands[..] else {
+                    return None;
+                };
+                let chosen = if self.const_u32(cond)? != 0 { t } else { e };
+                Some(self.constants.get(chosen as usize)?.as_ref()?.val.clone())
+            }
+            _ => None,
+        }
+    }
+
+    fn folded(&self, inst: &SpvInst) -> Option<(u32, Constant)> {
+        let (ty, id) = (inst.ty?, inst.result?);
+        let known = |&o: &u32| self.constants.get(o as usize).is_some_and(Option::is_some);
+        if !folds_in_a_body(inst.opcode) || known(&id) {
+            return None;
+        }
+        let val = if inst.operands.iter().all(known) {
+            let op = SpvInst {
+                operands: [&[u32::from(inst.opcode)], &inst.operands[..]].concat(),
+                ..inst.clone()
+            };
+            self.fold(&op).ok()?
+        } else {
+            self.decided(inst, ty)?
+        };
+        Some((id, Constant { ty, val }))
+    }
+
     pub(crate) fn fold_function_constants(&mut self) {
         let mut found = Vec::new();
         loop {
             for f in self.functions.iter().flatten() {
-                for inst in f.blocks.iter().flat_map(|b| &b.insts) {
-                    let (Some(ty), Some(id)) = (inst.ty, inst.result) else {
-                        continue;
-                    };
-                    let known =
-                        |&o: &u32| self.constants.get(o as usize).is_some_and(Option::is_some);
-                    if !folds_in_a_body(inst.opcode)
-                        || known(&id)
-                        || !inst.operands.iter().all(known)
-                    {
-                        continue;
-                    }
-                    let op = SpvInst {
-                        operands: [&[u32::from(inst.opcode)], &inst.operands[..]].concat(),
-                        ..inst.clone()
-                    };
-                    if let Ok(val) = self.fold(&op) {
-                        found.push((id, Constant { ty, val }));
-                    }
-                }
+                let insts = f.blocks.iter().flat_map(|b| &b.insts);
+                found.extend(insts.filter_map(|i| self.folded(i)));
             }
             if found.is_empty() {
                 break;

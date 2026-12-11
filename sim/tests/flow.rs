@@ -1453,3 +1453,30 @@ fn a_loop_continued_from_within_stays_a_loop() {
         }
     }
 }
+
+fn decided(s: u32, x: u32) -> u32 {
+    let mut r = x.wrapping_add(7);
+    if x != 0 && s == 7 {
+        for _ in 0..x & 7 {
+            r = r.wrapping_mul(2_654_435_761) ^ (r >> 13);
+        }
+    }
+    if x == 0 || s != 7 {
+        r ^= 255;
+    }
+    r
+}
+
+#[test]
+fn a_test_a_constant_side_decides_is_decided() {
+    let ia = inputs();
+    for spv in ["decided.spv", "decided_o.spv"] {
+        for s in [1, 7] {
+            let sh = check_at(spv, s, [0, 0], |i| decided(s, ia[i]));
+            let masks = ops(&sh)
+                .into_iter()
+                .filter(|op| matches!(op, Op::SAndSaveexecB32));
+            assert_eq!(masks.count() == 0, s != 7, "{spv} S {s}: lanes masked off");
+        }
+    }
+}
