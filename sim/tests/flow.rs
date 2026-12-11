@@ -113,6 +113,17 @@ fn break_out_of_a_divergent_loop() {
 }
 
 #[test]
+fn a_uniform_truth_value_chosen_per_lane() {
+    for pu0 in [3, 9] {
+        run(&["boolsel.spv".into()], [pu0, 0x55], |x| {
+            let acc = (0..x & 3).fold(0u32, |a, k| a.wrapping_add(k ^ 0x55));
+            let r = if x & 4 != 0 { pu0 < 5 } else { x & 8 != 0 };
+            u32::from(r) | acc << 1
+        });
+    }
+}
+
+#[test]
 fn truth_values_equal_and_unequal() {
     for [u, v] in [[0, 0], [1, 0], [7, 9]] {
         check("truth", [u, v], |x| {

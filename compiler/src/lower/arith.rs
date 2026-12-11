@@ -37,6 +37,11 @@ impl LowerCtx<'_> {
             let [low, high] = [0, 1].map(|k| self.select(blk, ValInfo::V1, cond, t[k], f[k]));
             return self.double(blk, low, high);
         }
+        // A truth value held as a condition is no operand: it becomes 1 or 0.
+        let [if_true, if_false] = [if_true, if_false].map(|v| match self.func.info(v).bank {
+            Bank::Scc | Bank::Vcc => self.ensure_vgpr(blk, v),
+            _ => v,
+        });
         let op = Op::Select {
             cond,
             if_true,
