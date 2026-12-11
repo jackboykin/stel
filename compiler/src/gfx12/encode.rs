@@ -487,6 +487,23 @@ impl Asm {
             .push((0b0111111u32 << 25) | ((vdst as u32) << 17) | ((op & 0xff) << 9) | DPP16_SRC);
         self.dpp16(src0, perm);
     }
+    pub fn vop3p(&mut self, op: u32, dst: u8, src: [Src; 3], neg_lo: [bool; 3], clamp: bool) {
+        let neg = (neg_lo[0] as u32) | ((neg_lo[1] as u32) << 1) | ((neg_lo[2] as u32) << 2);
+        // op_sel_hi is set for every source, as llvm writes it.
+        let dw0 = (0b1100_1100u32 << 24)
+            | ((op & 0x7f) << 16)
+            | ((clamp as u32) << 15)
+            | (1 << 14)
+            | (dst as u32);
+        let dw1 = (neg << 29)
+            | (0b11 << 27)
+            | ((self.src(src[2]) & 0x1ff) << 18)
+            | ((self.src(src[1]) & 0x1ff) << 9)
+            | (self.src(src[0]) & 0x1ff);
+        self.code.push(dw0);
+        self.code.push(dw1);
+        self.emit_lit(&src);
+    }
 
     /// VOP3 (`e64`): `vop3_op` is the full 10-bit VOP3 opcode:
     /// - native VOP3: `d::OP_*` as extracted

@@ -652,6 +652,53 @@ impl Wave {
         Ok(s)
     }
 
+    fn dot4(&mut self, i: &Inst) -> Result<(), SimError> {
+        let signed_sum = i.op == Op::VDot4I32Iu8;
+        if i.abs != 0 || i.omod != 0 || i.neg >> 2 != 0 || (!signed_sum && i.neg != 0) {
+            return Err(SimError::Unsupported(format!(
+                "{} with modifiers abs {} neg {} omod {} at byte {:#x}",
+                i.op.name(),
+                i.abs,
+                i.neg,
+                i.omod,
+                self.pc * 4
+            )));
+        }
+        let Dst::Vgpr(d) = i.dst else {
+            return Err(SimError::Unsupported(
+                "a dot without a vector destination".into(),
+            ));
+        };
+        let byte = |x: u32, k: u32, signed: bool| {
+            let b = (x >> (8 * k)) as u8;
+            if signed {
+                i64::from(b as i8)
+            } else {
+                i64::from(b)
+            }
+        };
+        let exec = self.exec();
+        for lane in (0..LANES).filter(|l| exec >> l & 1 != 0) {
+            let [a, b, c] = [0, 1, 2].map(|k| self.read(i.src[k], lane));
+            let (a, b, c) = (a?, b?, c?);
+            let acc = if signed_sum {
+                i64::from(c as i32)
+            } else {
+                i64::from(c)
+            };
+            let sum = (0..4).fold(acc, |t, k| {
+                t + byte(a, k, i.neg & 1 != 0) * byte(b, k, i.neg & 2 != 0)
+            });
+            let r = match (i.clamp, signed_sum) {
+                (false, _) => sum as u32,
+                (true, true) => sum.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32 as u32,
+                (true, false) => sum.clamp(0, i64::from(u32::MAX)) as u32,
+            };
+            self.put_v(usize::from(d), lane, r)?;
+        }
+        Ok(())
+    }
+
     fn check_mods(&self, i: &Inst) -> Result<(), SimError> {
         let bad_in = (i.abs | i.neg) != 0 && !valu::float_sources(i.op);
         let bad_out = (i.omod != 0 || i.clamp) && !valu::float_result(i.op);
@@ -671,6 +718,9 @@ impl Wave {
     }
 
     fn valu(&mut self, i: &Inst, fp: Fp, approx: &mut Vec<&'static str>) -> Result<(), SimError> {
+        if let Op::VDot4I32Iu8 | Op::VDot4U32U8 = i.op {
+            return self.dot4(i);
+        }
         self.check_mods(i)?;
         let exec = self.exec();
         if i.op == Op::VNop {

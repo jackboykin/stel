@@ -607,20 +607,23 @@ impl LowerCtx<'_> {
             spv::OPUDOTACCSAT => (false, false, true),
             _ => (true, false, true),
         };
-        let v1 = self.dot_terms(blk, ops[0], a_signed)?;
-        let v2 = self.dot_terms(blk, ops[1], b_signed)?;
-        if v1.len() != v2.len() {
-            return Err(CompileError::new("mismatched integer dot product operands"));
-        }
-        let mut dot = None;
-        for (a, b) in v1.into_iter().zip(v2) {
-            let product = self.bin(blk, V, BinOp::Mul, a, b);
-            dot = Some(match dot {
-                Some(sum) => self.bin(blk, V, BinOp::Add, sum, product),
-                None => product,
-            });
-        }
-        let dot = dot.ok_or_else(|| CompileError::new("an integer dot product of no terms"))?;
+        let dot = match self.packed_pair(blk, ops)? {
+            Some([a, b]) => {
+                let zero = self.emit_const_s(blk, 0);
+                let signed = [a_signed, b_signed];
+                (self.func).emit(
+                    blk,
+                    V,
+                    Op::Dot4 {
+                        a,
+                        b,
+                        acc: zero,
+                        signed,
+                    },
+                )
+            }
+            None => self.dot_of_terms(blk, ops, [a_signed, b_signed])?,
+        };
         if !sat {
             return Ok(LoweredVal::Scalar(dot));
         }
@@ -664,6 +667,41 @@ impl LowerCtx<'_> {
             }
         };
         Ok(LoweredVal::Scalar(out))
+    }
+
+    fn packed_pair(&mut self, blk: BlockId, ops: &[u32]) -> Result<Option<[Val; 2]>, CompileError> {
+        let packed = |this: &Self, id: u32| {
+            let ty = this.ty_of(id)?;
+            Ok::<_, CompileError>(!matches!(this.spv.ty(ty), Some(SpvType::Vector { .. })))
+        };
+        if !(packed(self, ops[0])? && packed(self, ops[1])?) {
+            return Ok(None);
+        }
+        let a = self.get_val(blk, ops[0])?.as_scalar()?;
+        let b = self.get_val(blk, ops[1])?.as_scalar()?;
+        Ok(Some([a, b]))
+    }
+
+    fn dot_of_terms(
+        &mut self,
+        blk: BlockId,
+        ops: &[u32],
+        signed: [bool; 2],
+    ) -> Result<Val, CompileError> {
+        let v1 = self.dot_terms(blk, ops[0], signed[0])?;
+        let v2 = self.dot_terms(blk, ops[1], signed[1])?;
+        if v1.len() != v2.len() {
+            return Err(CompileError::new("mismatched integer dot product operands"));
+        }
+        let mut dot = None;
+        for (a, b) in v1.into_iter().zip(v2) {
+            let product = self.bin(blk, ValInfo::V1, BinOp::Mul, a, b);
+            dot = Some(match dot {
+                Some(sum) => self.bin(blk, ValInfo::V1, BinOp::Add, sum, product),
+                None => product,
+            });
+        }
+        dot.ok_or_else(|| CompileError::new("an integer dot product of no terms"))
     }
 
     fn dot_terms(&mut self, blk: BlockId, id: u32, signed: bool) -> Result<Vec<Val>, CompileError> {

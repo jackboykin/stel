@@ -448,15 +448,12 @@ impl<'a> Emitter<'a> {
     /// that one goes to the scratch sgpr, which the bus then has room for.
     /// The third operand may be a lane mask (`v_cndmask_b32`), which must stay
     /// scalar, so it takes its place on the bus first.
-    fn emit_vop3(
-        &mut self,
-        vop3_op: u32,
-        dst: u8,
-        mut a: Src,
-        mut b: Src,
-        mut c: Src,
-        mods: Vop3Mods,
-    ) {
+    fn emit_vop3(&mut self, vop3_op: u32, dst: u8, a: Src, b: Src, c: Src, mods: Vop3Mods) {
+        let [a, b, c] = self.valu_sources([a, b, c]);
+        self.asm.vop3(vop3_op, dst, a, b, c, mods);
+    }
+
+    fn valu_sources(&mut self, [mut a, mut b, mut c]: [Src; 3]) -> [Src; 3] {
         let is_const_bus = |s: Src| {
             matches!(
                 s,
@@ -483,7 +480,7 @@ impl<'a> Emitter<'a> {
             bus_count += is_const_bus(*s) as u32;
         }
         self.haz.before_alu(&mut self.asm, true, &[a, b, c]);
-        self.asm.vop3(vop3_op, dst, a, b, c, mods);
+        [a, b, c]
     }
 
     /// Put each output in the vgpr the tail expects, registers as one
@@ -1085,6 +1082,13 @@ impl<'a> Emitter<'a> {
                     sb,
                     Vop3Mods::default(),
                 );
+            }
+            Op::Dot4 { a, b, acc, signed } => {
+                let src = [self.src_of(a)?, self.src_of(b)?, self.src_of(acc)?];
+                let vd = self.vdst_of(Self::need_dst(dst, "Dot4")?)?;
+                let src = self.valu_sources(src);
+                let neg_lo = [signed[0], signed[1], false];
+                self.asm.vop3p(d::OP_V_DOT4_I32_IU8, vd, src, neg_lo, false);
             }
             Op::VFma(a, b, c) => {
                 let (sa, sb, sc) = (self.src_of(a)?, self.src_of(b)?, self.src_of(c)?);

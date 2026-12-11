@@ -344,6 +344,14 @@ pub enum Op {
         b: Val,
     },
     VFma(Val, Val, Val),
+    /// The four byte products of `a` and `b` summed onto `acc`; `signed`
+    /// says which of `a` and `b` hold signed bytes.
+    Dot4 {
+        a: Val,
+        b: Val,
+        acc: Val,
+        signed: [bool; 2],
+    },
 
     SLoad {
         base: Val,
@@ -589,6 +597,7 @@ macro_rules! each_use {
                 if_false: c,
             }
             | Op::VFma(a, b, c)
+            | Op::Dot4 { a, b, acc: c, .. }
             | Op::VInterpP2 { p: a, j: b, acc: c } => {
                 f(a);
                 f(b);
@@ -861,6 +870,7 @@ impl Function {
             | Op::BfeI32 { .. }
             | Op::VLshlAddU32 { .. }
             | Op::VFma(_, _, _)
+            | Op::Dot4 { .. }
             | Op::SLoad { .. }
             | Op::BufferLoad { .. }
             | Op::BufferStore { .. }

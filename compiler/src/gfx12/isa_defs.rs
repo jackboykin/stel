@@ -192,6 +192,8 @@ pub const OP_V_SUB_CO_U32: u32 = 0x301;
 // ENC_VOP3P
 pub const OP_V_WMMA_F32_16X16X16_F16: u32 = 0x040;
 pub const OP_V_WMMA_F32_16X16X16_BF16: u32 = 0x041;
+pub const OP_V_DOT4_I32_IU8: u32 = 0x016;
+pub const OP_V_DOT4_U32_U8: u32 = 0x017;
 // ENC_VOPC
 pub const OP_V_CMP_EQ_I32: u32 = 0x042;
 pub const OP_V_CMP_NE_I32: u32 = 0x045;

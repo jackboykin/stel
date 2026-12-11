@@ -649,6 +649,7 @@ fn widths_agree(func: &Function, inst: &Inst) -> bool {
         Op::Bin(BinOp::Ldexp, a, b) => w(a) == dst && w(b) == 1,
         Op::Bin(_, a, b) => w(a) == dst && w(b) == dst,
         Op::VFma(a, b, c) => [a, b, c].iter().all(|&v| w(v) == dst),
+        Op::Dot4 { a, b, acc, .. } => [a, b, acc].iter().all(|&v| w(v) == 1) && dst == 1,
         Op::Cmp(_, a, b) => w(a) == w(b),
         _ => true,
     }
@@ -949,6 +950,7 @@ fn check_inst_constraints(
         | Op::DataAddr
         | Op::VLshlAddU32 { .. }
         | Op::VFma(_, _, _)
+        | Op::Dot4 { .. }
         | Op::LdsParamLoad { .. }
         | Op::LdsParamRaw { .. }
         | Op::Barrier { .. }
@@ -1193,7 +1195,9 @@ fn op_clobbers(op: &Op, dst_bank: Option<Bank>) -> Clobbers {
         | Op::Select { .. }
         | Op::Combine(_) => is_vgpr,
         Op::Cmp(_, _, _) => dst_bank != Some(Bank::Scc),
-        Op::VFma(_, _, _) | Op::VLshlAddU32 { .. } | Op::BufferAtomic { .. } => true,
+        Op::VFma(_, _, _) | Op::Dot4 { .. } | Op::VLshlAddU32 { .. } | Op::BufferAtomic { .. } => {
+            true
+        }
         Op::Un(_, _)
         | Op::Const(_)
         | Op::Undef
@@ -1278,6 +1282,7 @@ fn writes_scc(op: &Op, dst_bank: Option<Bank>) -> bool {
         | Op::Select { .. }
         | Op::VLshlAddU32 { .. }
         | Op::VFma(_, _, _)
+        | Op::Dot4 { .. }
         | Op::SLoad { .. }
         | Op::BufferLoad { .. }
         | Op::BufferStore { .. }
