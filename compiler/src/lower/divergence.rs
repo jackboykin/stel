@@ -199,7 +199,11 @@ fn seed(spv: &SpvModule) -> Vec<bool> {
         let uniform_input = matches!(
             bi,
             Some(
-                spv::BUILTIN_WORKGROUPID | spv::BUILTIN_NUMWORKGROUPS | spv::BUILTIN_WORKGROUPSIZE
+                spv::BUILTIN_WORKGROUPID
+                    | spv::BUILTIN_NUMWORKGROUPS
+                    | spv::BUILTIN_WORKGROUPSIZE
+                    | spv::BUILTIN_SUBGROUPSIZE
+                    | spv::BUILTIN_NUMSUBGROUPS
             )
         );
         if (g.storage == spv::STORAGE_INPUT && !uniform_input)
