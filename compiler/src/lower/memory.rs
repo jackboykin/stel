@@ -362,15 +362,20 @@ impl LowerCtx<'_> {
                 lay,
             } => {
                 let mut at = (pointee_ty, lay);
+                let mut coherent = false;
                 for &idx_id in indices {
-                    (offset, at) = self.step_offset(blk, offset, at, idx_id)?;
+                    (offset, at) = self.step_offset(blk, offset, at, idx_id, &mut coherent)?;
                 }
-                Ok(Ptr::Mem {
+                let mut ptr = Ptr::Mem {
                     mem,
                     offset,
                     pointee_ty: at.0,
                     lay: at.1,
-                })
+                };
+                if coherent {
+                    ptr.make_coherent();
+                }
+                Ok(ptr)
             }
             Ptr::StageInput {
                 vals,
@@ -481,11 +486,14 @@ impl LowerCtx<'_> {
         cur: AddrExpr,
         (ty_id, lay): (u32, Lay),
         idx_id: u32,
+        coherent: &mut bool,
     ) -> Result<(AddrExpr, (u32, Lay)), CompileError> {
         if let Some(SpvType::Struct { fields }) = self.spv.ty(ty_id) {
             let idx = self
                 .known(idx_id)
                 .ok_or_else(|| CompileError::new("struct member index must be constant"))?;
+            let dec = self.spv.member_decorations.get(&(ty_id, idx));
+            *coherent |= dec.is_some_and(|d| d.coherent);
             let off = self.spv.member_offset(ty_id, idx)?;
             let next_ty = *fields
                 .get(idx as usize)
@@ -571,7 +579,7 @@ impl LowerCtx<'_> {
                 Ok(Ptr::Mem {
                     mem: Mem::Global {
                         base: [vs[0], vs[1]],
-                        coherent: false,
+                        coherent: self.coherent_ptrs.contains(&id),
                     },
                     offset: AddrExpr::Const(0),
                     pointee_ty: pointee,
@@ -630,6 +638,7 @@ impl LowerCtx<'_> {
     pub(super) fn lower_phys_access_chain(
         &mut self,
         blk: BlockId,
+        res: u32,
         base_id: u32,
         indices: &[u32],
         ptr_elem: bool,
@@ -661,8 +670,12 @@ impl LowerCtx<'_> {
         }
         let mut offset = AddrExpr::Const(0);
         let mut at = (pointee, Lay::default());
+        let mut coherent = self.coherent_ptrs.contains(&base_id);
         for &idx_id in rest {
-            (offset, at) = self.step_offset(blk, offset, at, idx_id)?;
+            (offset, at) = self.step_offset(blk, offset, at, idx_id, &mut coherent)?;
+        }
+        if coherent {
+            self.coherent_ptrs.insert(res);
         }
         let addr = self.apply_addr_expr_u64(blk, addr, offset);
         Ok(LoweredVal::Vec(Vec::from(addr)))

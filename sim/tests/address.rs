@@ -3,7 +3,9 @@
 //! `glslangValidator -V --target-env vulkan1.2`.
 
 use stel_compiler::gfx12::decode::{Op, insts};
-use stel_compiler::{ComputeShader, PipelineLayoutDesc, compile_compute};
+use stel_compiler::lower::lower_compute;
+use stel_compiler::spirv::SpvModule;
+use stel_compiler::{ComputeShader, PipelineLayoutDesc, compile_compute, ir};
 use stel_sim::{Buffer, Dispatch, run_compute};
 
 const LANES: usize = 64;
@@ -13,15 +15,21 @@ fn words(bytes: &[u8]) -> Vec<u32> {
     words.map(|c| u32::from_le_bytes(*c)).collect()
 }
 
-fn compiled(name: &str) -> ComputeShader {
-    let layout = PipelineLayoutDesc {
+fn layout() -> PipelineLayoutDesc {
+    PipelineLayoutDesc {
         sets: vec![],
         push_bytes: 16,
-    };
+    }
+}
+
+fn module(name: &str) -> Vec<u32> {
     let path = format!("{}/tests/address/{name}.spv", env!("CARGO_MANIFEST_DIR"));
-    let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
-    compile_compute(&words(&bytes), "main", &Default::default(), &layout)
-        .unwrap_or_else(|e| panic!("{path}: {e}"))
+    words(&std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}")))
+}
+
+fn compiled(name: &str) -> ComputeShader {
+    compile_compute(&module(name), "main", &Default::default(), &layout())
+        .unwrap_or_else(|e| panic!("{name}: {e}"))
 }
 
 fn ops(sh: &ComputeShader) -> Vec<Op> {
@@ -184,4 +192,40 @@ fn hoisted_loads_fit_in_a_lane() {
             assert_eq!(out[16384 + i], want, "{name} lane {i}");
         }
     }
+}
+
+#[test]
+fn a_coherent_block_by_address_is_reached_coherently() {
+    let spv = SpvModule::parse(&module("coherent"), &Default::default()).unwrap();
+    let lowered = lower_compute(&spv, "main", &layout(), false).unwrap();
+    let insts = lowered.func.blocks.iter().flat_map(|b| &b.insts);
+    let mut reached: Vec<(&str, bool)> = insts
+        .filter_map(|inst| match inst.op {
+            ir::Op::GlobalLoad { coherent, .. } => Some(("load", coherent)),
+            ir::Op::GlobalStore { coherent, .. } => Some(("store", coherent)),
+            _ => None,
+        })
+        .collect();
+    reached.sort_unstable();
+    let wanted = [
+        ("load", false),
+        ("load", true),
+        ("load", true),
+        ("store", false),
+        ("store", true),
+        ("store", true),
+    ];
+    assert_eq!(reached, wanted);
+
+    let answer = |i: u32| i.wrapping_mul(0x9e37_79b1) | 1;
+    let seq = 7;
+    let mut mem: Vec<u32> = (0..LANES as u32).map(answer).collect();
+    mem.extend([0; 2 * LANES + 1]);
+    let out = run("coherent", &mem, seq);
+    for i in 0..LANES as u32 {
+        let k = i as usize;
+        assert_eq!(out[LANES + k], answer(i), "lane {i} took its answer");
+        assert_eq!(out[2 * LANES + k], answer(i) + 1, "lane {i} aside");
+    }
+    assert_eq!(out[3 * LANES], seq);
 }

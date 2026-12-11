@@ -1,0 +1,23 @@
+#version 450
+#extension GL_EXT_buffer_reference : require
+layout(local_size_x = 64) in;
+layout(buffer_reference, std430, buffer_reference_align = 4) coherent volatile buffer Mailbox {
+    uint answer[64];
+    uint taken[64];
+    uint aside[64];
+    uint seq;
+};
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Plain {
+    uint answer[64];
+    uint taken[64];
+    uint aside[64];
+};
+layout(push_constant) uniform Push { Mailbox mb; uint seq; };
+void main() {
+    uint i = gl_LocalInvocationIndex;
+    while (mb.seq != seq)
+        if (i == 0u) mb.seq = seq;
+    mb.taken[i] = mb.answer[i];
+    Plain plain = Plain(mb);
+    plain.aside[i] = plain.answer[i] + 1u;
+}

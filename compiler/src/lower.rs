@@ -505,6 +505,9 @@ struct LowerCtx<'a> {
     bank_log: Vec<usize>,
     consts: BTreeMap<Val, u32>,
     tables: BTreeMap<Vec<u32>, u32>,
+    /// Pointers held as addresses that entered a coherent member, by id: an
+    /// address has nowhere to say so.
+    coherent_ptrs: BTreeSet<u32>,
     phis_resolved: Vec<bool>,
 }
 
@@ -572,6 +575,7 @@ impl<'a> LowerCtx<'a> {
             bank_log: Vec::new(),
             consts: BTreeMap::new(),
             tables: BTreeMap::new(),
+            coherent_ptrs: BTreeSet::new(),
             phis_resolved: vec![false; id_count],
         }
     }
@@ -998,8 +1002,8 @@ impl<'a> LowerCtx<'a> {
                 let base_id = need_op(&inst.operands, 0, "OpAccessChain")?;
                 let ptr_elem = matches!(op, spv::OPPTRACCESSCHAIN | spv::OPINBOUNDSPTRACCESSCHAIN);
                 if self.is_phys_ptr_id(base_id) {
-                    let v =
-                        self.lower_phys_access_chain(blk, base_id, &inst.operands[1..], ptr_elem)?;
+                    let indices = &inst.operands[1..];
+                    let v = self.lower_phys_access_chain(blk, res, base_id, indices, ptr_elem)?;
                     self.set_val(res, v);
                 } else {
                     let ptr = self.resolve_ptr(blk, base_id)?;
