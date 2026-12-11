@@ -1,0 +1,22 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) readonly buffer IA { uint ia[]; };
+layout(set = 0, binding = 1) buffer OU { uint ou[]; };
+layout(push_constant) uniform P { uint pu0; uint pu1; } p;
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  uint v[8];
+  for (uint r = 0u; r < 8u; r++) v[r] = ia[(i + r * 7u) & 63u] >> r;
+  uint best = 0u, at = 0u;
+  for (uint r = 0u; r < 8u; r++) {
+    if (v[r] > best) { best = v[r]; at = r; }
+  }
+  uint s = best ^ at;
+  if (p.pu0 != 0u) {
+    for (uint r = 0u; r < 8u; r++) {
+      if ((v[r] & 1u) != 0u) continue;
+      s = s * 31u + v[r];
+    }
+  }
+  ou[i] = s;
+}

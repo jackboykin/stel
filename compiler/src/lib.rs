@@ -20,6 +20,7 @@ pub mod spirv_defs;
 #[rustfmt::skip]
 pub(crate) mod spirv_operands;
 pub mod structure;
+mod unroll;
 
 pub use record::{
     BindingDesc, BindingKind, CompileError, ComputeShader, ComputeUserData, DESCRIPTOR_SLOT_BYTES,

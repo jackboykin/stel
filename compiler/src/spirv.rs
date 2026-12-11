@@ -157,6 +157,19 @@ impl SpvInst {
         }
     }
 
+    pub(crate) fn targets(&self) -> Vec<u32> {
+        let o = &self.operands;
+        match self.opcode {
+            spv::OPBRANCH => Vec::from([o[0]]),
+            spv::OPBRANCHCONDITIONAL => o[1..3].to_vec(),
+            spv::OPSWITCH => {
+                let cases = o[2..].chunks(2).filter_map(|c| c.get(1).copied());
+                core::iter::once(o[1]).chain(cases).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
     pub fn map_id_operands(&mut self, mut f: impl FnMut(&mut u32)) {
         if let Some(shape) = spv_ops::op_shape(self.opcode) {
             let cells = Cell::from_mut(self.operands.as_mut_slice()).as_slice_of_cells();
@@ -323,6 +336,13 @@ pub struct SpvFunc {
     pub fn_ty: u32,
     pub params: Vec<Param>,
     pub blocks: Vec<SpvBlock>,
+}
+
+impl SpvFunc {
+    pub(crate) fn places(&self) -> BTreeMap<u32, usize> {
+        let each = self.blocks.iter().enumerate();
+        each.map(|(i, b)| (b.label, i)).collect()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -740,6 +760,7 @@ impl SpvModule {
             module.constants[id as usize] = Some(Constant { ty, val });
         }
         module.fold_function_constants();
+        module.unroll_constant_loops();
         for (ep, sizes) in local_size_ids {
             let size = |id: u32| {
                 module.const_u32(id).ok_or_else(|| {
@@ -823,7 +844,7 @@ impl SpvModule {
         })
     }
 
-    fn fold_function_constants(&mut self) {
+    pub(crate) fn fold_function_constants(&mut self) {
         let mut found = Vec::new();
         loop {
             for f in self.functions.iter().flatten() {

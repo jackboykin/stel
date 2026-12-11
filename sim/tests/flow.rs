@@ -1410,3 +1410,46 @@ fn an_index_summed_of_constants_names_its_element() {
         "the read chooses by compares"
     );
 }
+
+fn unrolled(ia: &[u32], i: usize) -> (u32, [u32; 8]) {
+    let v: [u32; 8] = std::array::from_fn(|r| ia[(i + r * 7) & 63] >> r);
+    let (at, best) = (v.iter().enumerate()).fold(
+        (0, 0),
+        |(a, b), (r, &x)| if x > b { (r, x) } else { (a, b) },
+    );
+    (best ^ at as u32, v)
+}
+
+#[test]
+fn a_loop_over_its_own_array_is_laid_out_flat() {
+    let ia = inputs();
+    for spv in ["unroll.spv", "unroll_o.spv"] {
+        let got = outputs(spv, [0, 0]);
+        for (i, &got) in got.iter().enumerate().take(LANES) {
+            assert_eq!(got, unrolled(&ia, i).0, "{spv} lane {i}");
+        }
+    }
+    assert!(
+        !chooses(&compiled("unroll_o.spv")),
+        "a read chooses by compares"
+    );
+}
+
+fn continued(ia: &[u32], i: usize, pu0: u32) -> u32 {
+    let (s, v) = unrolled(ia, i);
+    let even = v.into_iter().filter(|x| x & 1 == 0 && pu0 != 0);
+    even.fold(s, |s, x| s.wrapping_mul(31).wrapping_add(x))
+}
+
+#[test]
+fn a_loop_continued_from_within_stays_a_loop() {
+    let ia = inputs();
+    for spv in ["unrollcont.spv", "unrollcont_o.spv"] {
+        for pu0 in [0, 1] {
+            let got = outputs(spv, [pu0, 0]);
+            for (i, &got) in got.iter().enumerate().take(LANES) {
+                assert_eq!(got, continued(&ia, i, pu0), "{spv} pu0 {pu0} lane {i}");
+            }
+        }
+    }
+}
