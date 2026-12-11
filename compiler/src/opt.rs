@@ -25,6 +25,8 @@ enum Known {
     ShiftedPlus(Val, u32, u32),
     /// The parts a `Combine` made.
     Parts(Vec<Val>),
+    /// The part an `Extract` took, of the whole it took it from.
+    Part(Val, u8),
 }
 
 struct Fold<'a> {
@@ -84,6 +86,17 @@ impl Fold<'_> {
             v = src;
         }
         v
+    }
+
+    fn whole(&self, dst: Val, parts: &[Val]) -> Option<Val> {
+        let &Known::Part(whole, 0) = self.known(*parts.first()?) else {
+            return None;
+        };
+        let in_order = (0..).zip(parts).all(|(k, &p)| match *self.known(p) {
+            Known::Part(of, at) => (of, at) == (whole, k),
+            _ => false,
+        });
+        (in_order && self.values[whole.0 as usize] == self.values[dst.0 as usize]).then_some(whole)
     }
 
     /// Moves what is known of a buffer access's address into its offset.
@@ -155,7 +168,13 @@ impl Fold<'_> {
                 self.copy_of[dst.0 as usize] = Some(s);
                 self.known(s).clone()
             }
-            Op::Combine(ref parts) => Known::Parts(parts.clone()),
+            Op::Combine(ref parts) => {
+                if let Some(whole) = self.whole(dst, parts) {
+                    self.copy_of[dst.0 as usize] = Some(whole);
+                }
+                Known::Parts(parts.clone())
+            }
+            Op::Extract(tup, idx) => Known::Part(tup, idx),
             Op::Bin(BinOp::Add, a, b) => match (self.constant(a), self.constant(b)) {
                 (Some(c), None) => Known::Plus(b, c),
                 (None, Some(c)) => Known::Plus(a, c),
