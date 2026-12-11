@@ -381,6 +381,8 @@ fn moves(op: u16) -> bool {
             | spv::OPCOMPOSITEEXTRACT
             | spv::OPCOMPOSITEINSERT
             | spv::OPVECTORSHUFFLE
+            | spv::OPVECTOREXTRACTDYNAMIC
+            | spv::OPVECTORINSERTDYNAMIC
             | spv::OPSELECT
             | spv::OPUNDEF
             | spv::OPPHI
@@ -778,6 +780,19 @@ impl<'a> LowerCtx<'a> {
         }
     }
 
+    /// The dword an index operand names an element by: its low one, and
+    /// a narrow index extended as its type reads.
+    fn index(&mut self, blk: BlockId, id: u32) -> Result<Val, CompileError> {
+        let comps = self.get_val(blk, id)?.as_components()?;
+        let low = *comps
+            .first()
+            .ok_or_else(|| CompileError::new("an index of no dwords"))?;
+        Ok(match self.narrow_scalar(self.ty_of(id)?) {
+            Some(SpvType::Int { bits, signed }) => self.extend(blk, low, bits, signed),
+            _ => low,
+        })
+    }
+
     fn held(&self, ty: u32, out: &mut Vec<Held>) {
         let many = |n: u32, of: u32, out: &mut Vec<Held>| (0..n).for_each(|_| self.held(of, out));
         match self.spv.ty(ty) {
@@ -1117,19 +1132,18 @@ impl<'a> LowerCtx<'a> {
                 let res = need_result(inst, "OpVectorShuffle")?;
                 let a_id = need_op(&inst.operands, 0, "OpVectorShuffle")?;
                 let b_id = need_op(&inst.operands, 1, "OpVectorShuffle")?;
-                let a = self.get_val(blk, a_id)?.as_components()?;
-                let b = self.get_val(blk, b_id)?.as_components()?;
-                let mut out = Vec::with_capacity(inst.operands.len() - 2);
-                for &idx in &inst.operands[2..] {
-                    let i = idx as usize;
-                    let v = if i < a.len() {
-                        a[i]
-                    } else if i - a.len() < b.len() {
-                        b[i - a.len()]
-                    } else {
-                        self.func.emit(blk, ValInfo::S1, Op::Undef)
-                    };
-                    out.push(v);
+                let mut from = self.get_val(blk, a_id)?.as_components()?;
+                from.extend(self.get_val(blk, b_id)?.as_components()?);
+                let picked = &inst.operands[2..];
+                let words = self.spv.components(need_ty(inst, "OpVectorShuffle")?)? / picked.len();
+                let mut out = Vec::with_capacity(picked.len() * words);
+                for &idx in picked {
+                    for word in idx as usize * words..(idx as usize + 1) * words {
+                        out.push(match from.get(word) {
+                            Some(&v) => v,
+                            None => self.func.emit(blk, ValInfo::S1, Op::Undef),
+                        });
+                    }
                 }
                 self.set_val(res, LoweredVal::Vec(out));
             }
@@ -1138,9 +1152,17 @@ impl<'a> LowerCtx<'a> {
                 let v_id = need_op(&inst.operands, 0, "OpVectorExtractDynamic")?;
                 let idx_id = need_op(&inst.operands, 1, "OpVectorExtractDynamic")?;
                 let comps = self.get_val(blk, v_id)?.as_components()?;
-                let idx = self.get_val(blk, idx_id)?.as_scalar()?;
-                let chosen = self.pick(blk, &comps, idx)?;
-                self.set_val(res, LoweredVal::Scalar(chosen));
+                let idx = self.index(blk, idx_id)?;
+                let words = self
+                    .spv
+                    .components(need_ty(inst, "OpVectorExtractDynamic")?)?;
+                let mut out = Vec::with_capacity(words);
+                for word in 0..words {
+                    let of_each: Vec<Val> =
+                        comps.iter().copied().skip(word).step_by(words).collect();
+                    out.push(self.pick(blk, &of_each, idx)?);
+                }
+                self.set_val(res, LoweredVal::from_components(out));
             }
             spv::OPVECTORINSERTDYNAMIC => {
                 let res = need_result(inst, "OpVectorInsertDynamic")?;
