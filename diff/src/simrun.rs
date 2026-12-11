@@ -15,10 +15,10 @@ enum Outcome {
 }
 
 fn compile_checked(
-    words: &[u32],
+    case: &case::Case,
     desc: &stel_compiler::PipelineLayoutDesc,
 ) -> Result<stel_compiler::ComputeShader, Outcome> {
-    let module = stel_compiler::spirv::SpvModule::parse(words, &Default::default())
+    let module = stel_compiler::spirv::SpvModule::parse(&case.words, &case.spec())
         .map_err(|e| Outcome::Refused(e.msg.replace('\n', " ")))?;
     let mut lc = stel_compiler::lower::lower_compute(&module, "main", desc)
         .map_err(|e| Outcome::Refused(e.msg.replace('\n', " ")))?;
@@ -39,7 +39,7 @@ fn run_case(case: &case::Case) -> Outcome {
         return Outcome::Failed("images and samplers are not seeded".into());
     }
     let desc = crate::layout_desc(case);
-    let sh = match catch_unwind(|| compile_checked(&case.words, &desc)) {
+    let sh = match catch_unwind(AssertUnwindSafe(|| compile_checked(case, &desc))) {
         Ok(Ok(sh)) => sh,
         Ok(Err(outcome)) => return outcome,
         Err(p) => return Outcome::Refused(format!("panic {}", crate::panic_text(p))),

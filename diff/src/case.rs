@@ -26,6 +26,8 @@ pub struct Case {
     pub buffers: Vec<Buffer>,
     pub groups: [u32; 3],
     pub push: Vec<u32>,
+    pub spec_entries: Vec<stel_compiler::SpecEntry>,
+    pub spec_data: Vec<u8>,
 }
 
 pub(crate) fn splitmix(x: &mut u64) -> u64 {
@@ -37,6 +39,13 @@ pub(crate) fn splitmix(x: &mut u64) -> u64 {
 }
 
 impl Case {
+    pub fn spec(&self) -> stel_compiler::Spec<'_> {
+        stel_compiler::Spec {
+            entries: &self.spec_entries,
+            data: &self.spec_data,
+        }
+    }
+
     pub fn load(spv_path: &Path) -> Result<Case, String> {
         let name = spv_path
             .file_stem()
@@ -59,6 +68,8 @@ impl Case {
             iface,
             groups: [1, 1, 1],
             push: Vec::new(),
+            spec_entries: Vec::new(),
+            spec_data: Vec::new(),
         };
         let side = spv_path.with_extension("case");
         if let Ok(text) = std::fs::read_to_string(&side) {
@@ -84,6 +95,18 @@ impl Case {
                     self.groups = [g[0], *g.get(1).unwrap_or(&1), *g.get(2).unwrap_or(&1)];
                 }
                 "push" => self.push = nums(f)?,
+                "spec" => {
+                    let v = nums(f)?;
+                    let &[id, value] = v.as_slice() else {
+                        return Err("spec takes an id and a value".into());
+                    };
+                    self.spec_entries.push(stel_compiler::SpecEntry {
+                        id,
+                        offset: self.spec_data.len() as u32,
+                        size: 4,
+                    });
+                    self.spec_data.extend(value.to_le_bytes());
+                }
                 "size" => {
                     let v = nums(f)?;
                     self.buffer(v[0], v[1])?.bytes = v[2];

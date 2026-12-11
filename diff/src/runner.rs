@@ -50,7 +50,8 @@ use stel_vk_defs::{
     VkMemoryType, VkPhysicalDevice, VkPhysicalDeviceFeatures2, VkPhysicalDeviceMemoryProperties,
     VkPhysicalDeviceProperties, VkPipeline, VkPipelineLayout, VkPipelineLayoutCreateInfo,
     VkPipelineShaderStageCreateInfo, VkPushConstantRange, VkQueue, VkResult, VkShaderModule,
-    VkShaderModuleCreateInfo, VkSubmitInfo, VkWriteDescriptorSet,
+    VkShaderModuleCreateInfo, VkSpecializationInfo, VkSpecializationMapEntry, VkSubmitInfo,
+    VkWriteDescriptorSet,
 };
 
 use crate::case::{self, Case};
@@ -657,6 +658,18 @@ unsafe fn dispatch_case(
             (vk.f.create_shader_module)(d, &smci, null(), &mut o.module),
             "shader module",
         )?;
+        let entries = case.spec_entries.iter().map(|e| VkSpecializationMapEntry {
+            constantID: e.id,
+            offset: e.offset,
+            size: e.size as usize,
+        });
+        let entries = entries.collect::<Vec<_>>();
+        let spec = VkSpecializationInfo {
+            mapEntryCount: entries.len() as u32,
+            pMapEntries: entries.as_ptr(),
+            dataSize: case.spec_data.len(),
+            pData: case.spec_data.as_ptr().cast(),
+        };
         let cpci = VkComputePipelineCreateInfo {
             sType: VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
             pNext: null(),
@@ -668,7 +681,7 @@ unsafe fn dispatch_case(
                 stage: VK_SHADER_STAGE_COMPUTE_BIT,
                 module: o.module,
                 pName: c"main".as_ptr(),
-                pSpecializationInfo: null(),
+                pSpecializationInfo: &spec,
             },
             layout: o.pipeline_layout,
             basePipelineHandle: 0,
