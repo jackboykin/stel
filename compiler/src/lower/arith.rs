@@ -329,15 +329,26 @@ impl LowerCtx<'_> {
                 let base_id = need_op(operands, 0, "OpBitFieldExtract")?;
                 let off_id = need_op(operands, 1, "OpBitFieldExtract")?;
                 let cnt_id = need_op(operands, 2, "OpBitFieldExtract")?;
-                let src = self.get_val(blk, base_id)?.as_scalar()?;
-                let offset = self
-                    .known(off_id)
-                    .ok_or_else(|| CompileError::new("dynamic bitfield offset unsupported"))?
-                    as u8;
                 let width = self
                     .known(cnt_id)
-                    .ok_or_else(|| CompileError::new("dynamic bitfield count unsupported"))?
-                    as u8;
+                    .ok_or_else(|| CompileError::new("dynamic bitfield count unsupported"))?;
+                let base = self.get_val(blk, base_id)?.as_scalar()?;
+                // The extract's offset field takes only a constant: a running
+                // offset shifts the field down to bit 0 first.
+                let (src, offset) = match self.known(off_id) {
+                    Some(o) => (base, o as u8),
+                    None => {
+                        let off = self.get_val(blk, off_id)?.as_scalar()?;
+                        let down = self.lower_bin_elem(blk, spv::OPSHIFTRIGHTLOGICAL, base, off)?;
+                        (down, 0)
+                    }
+                };
+                // The width field holds 0..=31. A field of all 32 bits
+                // starts at 0 and is the value itself.
+                if width >= 32 {
+                    return Ok(LoweredVal::Scalar(src));
+                }
+                let width = width as u8;
                 let unsigned = op == spv::OPBITFIELDUEXTRACT;
                 let info = if unsigned && self.func.info(src).bank == Bank::Sgpr {
                     ValInfo::S1

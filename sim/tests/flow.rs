@@ -285,6 +285,20 @@ fn constant_tables_read_at_running_and_uniform_indices() {
 }
 
 #[test]
+fn bit_fields_at_running_offsets() {
+    let sext = |v: u32, bits: u32| ((v << (32 - bits)) as i32 >> (32 - bits)) as u32;
+    let (w, at) = (0xdead_beef_u32, 9);
+    check("bits", [w, at], |x| {
+        let o = x % 29;
+        ((x >> o) & 7)
+            .wrapping_add(sext(x >> (o + 1), 3).wrapping_mul(7))
+            .wrapping_add(((w >> at) & 31) * 13)
+            .wrapping_add(sext(w >> (at + 2), 6).wrapping_mul(17))
+            .wrapping_add(x.wrapping_mul(3))
+    });
+}
+
+#[test]
 fn halves_unpacked_and_lowest_set_bits() {
     let lsb = |v: u32| if v == 0 { u32::MAX } else { v.trailing_zeros() };
     let wide = |h: u32| (half(h & 0xffff) as f32).to_bits();
