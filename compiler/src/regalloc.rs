@@ -268,6 +268,9 @@ impl Set {
 /// the lanes: into a join with vector phis only from the blocks that name it,
 /// whose copies run as the last thing their lanes do before waiting there
 /// (`lower::flow`). Copies on an edge end what they overwrite on that edge.
+/// Lanes leaving for a join further on are the only ones running at their
+/// copies, so those copies keep clear of what those lanes carry there and
+/// nothing else: the waiting lanes' registers are not theirs to write.
 struct Flow<'a> {
     func: &'a Function,
     fixed: Vec<Option<PhysLoc>>,
@@ -372,8 +375,9 @@ impl<'a> Flow<'a> {
         lanes.dedup();
         let ways = succs.iter().map(|&s| (s, false));
         let mut after = Set::new(self.func.values.len());
+        let mut leaving = after.clone();
         let mut live = after.clone();
-        for (to, logical) in ways.chain(lanes.into_iter().map(|t| (t, true))) {
+        for (to, logical) in ways.chain(lanes.iter().map(|&t| (t, true))) {
             let into = copies.iter().filter(|c| c.1 == to);
             let named = into.clone().any(|c| self.vgprs.has(c.0.0 as usize));
             let phis = &self.func.blocks[to.0].phis;
@@ -381,6 +385,7 @@ impl<'a> Flow<'a> {
             let mut way = self.live_in[to.0].clone();
             if logical {
                 way.keep(&self.vgprs);
+                leaving.join(&way);
             } else if waits && !named {
                 way.cut(&self.vgprs);
             }
@@ -390,8 +395,21 @@ impl<'a> Flow<'a> {
         }
         blk.term.visit_uses(|u| after.put(u.0 as usize));
         blk.term.visit_uses(|u| live.put(u.0 as usize));
-        copies.iter().for_each(|&(d, ..)| after.put(d.0 as usize));
-        copies.iter().for_each(|&(d, ..)| def(d, &after));
+        blk.term.visit_uses(|u| leaving.put(u.0 as usize));
+        for &(d, ..) in copies {
+            after.put(d.0 as usize);
+            leaving.put(d.0 as usize);
+        }
+        for &(d, to, _) in copies {
+            def(
+                d,
+                if lanes.contains(&to) {
+                    &leaving
+                } else {
+                    &after
+                },
+            );
+        }
         copies.iter().for_each(|&(_, _, x)| live.put(x.0 as usize));
         for inst in blk.insts.iter().rev() {
             if let Some(d) = inst.dst.filter(|d| self.fixed[d.0 as usize].is_none()) {

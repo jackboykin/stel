@@ -130,6 +130,26 @@ fn continue_in_a_uniform_loop_with_divergent_skips() {
 }
 
 #[test]
+fn more_values_than_fit_twice_carried_past_a_divergent_continue() {
+    check("wide", [0, 0], |x| {
+        let mut a: Vec<[u32; 4]> = (0..40u32)
+            .map(|j| core::array::from_fn(|c| x.wrapping_mul(4 * j + 1 + c as u32)))
+            .collect();
+        for k in (0..8u32).filter(|k| (x >> k) & 1 == 0) {
+            for j in 0..40 {
+                let next = a[(j + 1) % 40];
+                for c in 0..4 {
+                    a[j][c] = a[j][c].wrapping_mul(31).wrapping_add(k ^ (next[c] >> 3));
+                }
+            }
+        }
+        a.iter().fold(0u32, |h, v| {
+            (h ^ v[0] ^ (v[1] << 1) ^ (v[2] << 2) ^ (v[3] << 3)).wrapping_mul(16_777_619)
+        })
+    });
+}
+
+#[test]
 fn inner_break_and_continue_and_outer_continue() {
     check("nest", [0, 0], |x| {
         let mut a = 0u32;
