@@ -1420,6 +1420,33 @@ fn the_display_wire_handles_retime_dpms_pulse_replug_and_link_upgrade() {
 }
 
 #[test]
+fn a_mode_is_checked_against_the_sink_as_last_probed() {
+    use super::mock::sink::Sink;
+    let mock = MockPlatform::new(false, true);
+    mock.plug(0, 2, Some(Sink::monitor(Sink::edid_of(2))));
+    let mut dev = Device::bring_up(mock.clone()).unwrap();
+    let mut fast = SVGA_72;
+    fast.timing.pixel_clock_hz = 240_000_000;
+    dev.takes(&fast).unwrap();
+
+    // A sink of one lane, which carries SVGA_72 but not `fast`, unprobed.
+    let mut narrow = Sink::monitor(Sink::edid_of(2));
+    narrow.dpcd.insert(0x002, 0x81);
+    mock.plug(0, 2, Some(narrow));
+    dev.platform().delay_us(80_000);
+    dev.takes(&fast).unwrap();
+
+    dev.edid(&mut [0; 256]).unwrap();
+    let err = dev.takes(&fast).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::InvalidArgument);
+    dev.takes(&SVGA_72).unwrap();
+
+    assert_eq!(mock.take_refused(), None);
+    mock.assert_never_violated();
+    dev.shutdown().unwrap();
+}
+
+#[test]
 fn a_display_whose_links_all_refuse_to_train_settles_back_dark() {
     let mock = MockPlatform::new(false, true);
     let mut sink = super::mock::sink::Sink::monitor(super::mock::sink::Sink::edid_of(2));

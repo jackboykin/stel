@@ -155,6 +155,8 @@ pub struct Device<P: Platform> {
     route: Option<Route>,
     scan: Option<Scan>,
     plugs: Option<Plugs>,
+    /// The display's sink as last read (`sink`).
+    sink: Option<Caps>,
     dummy_dma: DmaBuf,
     hdp: Hdp,
     pasids: PasidMap,
@@ -318,6 +320,7 @@ impl<P: Platform> Device<P> {
             (&raw mut (*ptr).route).write(None);
             (&raw mut (*ptr).scan).write(None);
             (&raw mut (*ptr).plugs).write(None);
+            (&raw mut (*ptr).sink).write(None);
             (&raw mut (*ptr).dummy_dma).write(DmaBuf {
                 cpu_ptr: core::ptr::null_mut(),
                 device_addr: 0,
@@ -491,31 +494,52 @@ impl<P: Platform> Device<P> {
         )
     }
 
+    /// The sink's edid. A probe begins here, so the sink is read anew after.
     pub fn edid(&mut self, into: &mut [u8]) -> Result<usize, Error> {
         self.live()?;
         let connector = self.display_connector()?;
+        self.sink = None;
         edid::read(&mut self.aux(connector)?, into)
     }
 
     pub fn takes(&mut self, mode: &Mode) -> Result<(), Error> {
         self.live()?;
-        self.links_for(mode).map(|_| ())
+        let caps = self.sink()?;
+        self.links_for(mode, caps, None).map(|_| ())
     }
 
-    fn links_for(&mut self, mode: &Mode) -> Result<(Caps, List<Link, { train::TRIES }>), Error> {
+    /// The display's sink. Its caps change only with a plug or a pulse, and
+    /// each is followed by a probe or a settle, which forget it.
+    fn sink(&mut self) -> Result<Caps, Error> {
+        if let Some(caps) = self.sink {
+            return Ok(caps);
+        }
+        let connector = self.display_connector()?;
+        let caps = Caps::read(&mut self.aux(connector)?)?;
+        self.sink = Some(caps);
+        Ok(caps)
+    }
+
+    /// The link the display stands on, if the sink holds one.
+    fn standing(&mut self) -> Result<Option<Link>, Error> {
+        let connector = self.display_connector()?;
+        if !self.phy_stands(connector)? {
+            return Ok(None);
+        }
+        Ok(Link::read(&mut self.aux(connector)?).ok())
+    }
+
+    fn links_for(
+        &self,
+        mode: &Mode,
+        caps: Caps,
+        standing: Option<Link>,
+    ) -> Result<List<Link, { train::TRIES }>, Error> {
         let route = self.route()?;
         let connector = self.connector(self.display_connector()?)?;
-        let (p, ips) = (&self.platform, &self.props.ips);
         let t = mode.timing;
         dcn4::validate_timing(route, mode)?;
         let bits = dcn4::PIXEL_BITS;
-
-        let mut aux = Aux::open(p, ips, &connector)?;
-        let caps = Caps::read(&mut aux)?;
-        let standing = match link::lanes(p, ips, &connector)? {
-            Some(_) => Link::read(&mut aux).ok(),
-            None => None,
-        };
         let source = Link {
             lane_mbps: connector.max_mhz.min(8100),
             lanes: 4,
@@ -526,7 +550,7 @@ impl<P: Platform> Device<P> {
                 .at("a pixel rate the link carries", t.pixel_clock_hz, bits)
                 .want(caps.lane_mbps.saturating_mul(caps.lanes.into())));
         }
-        Ok((caps, links))
+        Ok(links)
     }
 
     fn settle_pipe(
@@ -577,7 +601,10 @@ impl<P: Platform> Device<P> {
             self.refresh_display();
             return Ok(false);
         };
-        let (caps, links) = self.links_for(mode)?;
+        self.sink = None;
+        let caps = self.sink()?;
+        let standing = self.standing()?;
+        let links = self.links_for(mode, caps, standing)?;
         let t = mode.timing;
         self.surface_at([t.h.active, t.v.active], scanout)?;
 
