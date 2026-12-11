@@ -116,6 +116,17 @@ impl LowerCtx<'_> {
                 let one = k(self, 1.0);
                 self.atan2(blk, x, one)
             }
+            // Vulkan defines their precision as atan2(x, sqrt(1 - x²)) and
+            // atan2(sqrt(1 - x²), x).
+            spv::GLSL_STD_450_ASIN | spv::GLSL_STD_450_ACOS => {
+                let (one, minus) = (k(self, 1.0), self.un(blk, V, UnOp::NegF, x));
+                let under = self.fma(blk, minus, x, one);
+                let root = self.un(blk, V, UnOp::Sqrt, under);
+                match op {
+                    spv::GLSL_STD_450_ASIN => self.atan2(blk, x, root),
+                    _ => self.atan2(blk, root, x),
+                }
+            }
             spv::GLSL_STD_450_EXP => self.exp(blk, x),
             spv::GLSL_STD_450_LOG => self.ln(blk, x),
             spv::GLSL_STD_450_SINH | spv::GLSL_STD_450_COSH => {
@@ -194,6 +205,8 @@ impl LowerCtx<'_> {
             spv::GLSL_STD_450_RADIANS
             | spv::GLSL_STD_450_DEGREES
             | spv::GLSL_STD_450_TAN
+            | spv::GLSL_STD_450_ASIN
+            | spv::GLSL_STD_450_ACOS
             | spv::GLSL_STD_450_ATAN
             | spv::GLSL_STD_450_EXP
             | spv::GLSL_STD_450_LOG
