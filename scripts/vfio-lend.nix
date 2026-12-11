@@ -1,7 +1,7 @@
 # The NixOS half of scripts/vfio-run.sh: the unit that lends a card, and leave
-# for one user to start it. As root it runs vfio-lend.sh, pinned here, to bind
-# vfio-pci and to give the card back; the payload between is a file the user
-# writes, run as that user.
+# for one user to start it. As root it runs vfio-lend.sh and card.sh, pinned
+# here, to bind vfio-pci and to give the card back; the payload between is a
+# file the user writes, run as that user.
 {
   config,
   lib,
@@ -28,7 +28,10 @@ in {
     systemd.services.stel-vfio-lend = {
       description = "the card at ${cfg.address}, lent to vfio-pci for one payload";
       path = [pkgs.kmod];
-      environment.PCI_ADDR = cfg.address;
+      environment = {
+        PCI_ADDR = cfg.address;
+        CARD = "${./card.sh}";
+      };
       serviceConfig = {
         Type = "oneshot";
         User = cfg.user;
