@@ -1346,15 +1346,24 @@ extern "C" fn stel_open_note_end(p: *mut Card, o: *mut Open) {
 
 #[unsafe(no_mangle)]
 extern "C" fn stel_card_show(p: *mut Card, m: *mut c_void) {
-    let g = card(p).inner.lock();
+    let mut g = card(p).inner.lock();
     let mut out = Seq(m);
     if !g.live || g.resetting {
         _ = writeln!(out, "down");
         return;
     }
     // SAFETY: `g.dev` is initialized while `g.live` is true.
-    let dev = unsafe { g.dev.assume_init_ref() };
+    let dev = unsafe { g.dev.assume_init_mut() };
     _ = writeln!(out, "{}", dev.state());
+    match dev.read_metrics() {
+        Ok(s) => _ = writeln!(
+            out,
+            "gfxclk {} MHz (average {} before deep sleep, {} after), uclk {} MHz, fclk {} MHz, gfx {}% busy, {} W",
+            s.gfxclk_mhz, s.gfxclk_pre_ds_mhz, s.gfxclk_post_ds_mhz, s.uclk_mhz, s.fclk_mhz,
+            s.gfx_activity_pct, s.socket_power_w,
+        ),
+        Err(e) => _ = writeln!(out, "smu metrics unread: {e}"),
+    }
     _ = write!(out, "{}{}", card(p).befell, card(p).waits);
 }
 

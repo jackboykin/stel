@@ -136,6 +136,7 @@ pub(crate) const ASKS: &[&str] = &[
     "<str as core::fmt::Display>::fmt",
     "<u16 as core::fmt::Display>::fmt",
     "<u16 as kernel::fmt::Display>::fmt",
+    "<u32 as core::fmt::Display>::fmt",
     "<u32 as core::fmt::LowerHex>::fmt",
     "<u64 as core::fmt::Display>::fmt",
     "<u64 as core::fmt::LowerHex>::fmt",
