@@ -33,7 +33,7 @@ use alloc::{format, vec};
 use super::{LowerCtx, LoweredVal, need_op, need_result, need_ty};
 use crate::ir::{Bank, BinOp, BlockId, CmpOp, Op, Phi, Term, UnOp, Val, ValInfo};
 use crate::record::CompileError;
-use crate::spirv::SpvInst;
+use crate::spirv::{SpvInst, SpvType};
 use crate::spirv_defs as spv;
 use crate::structure::{Body, End, If, Item, Loop, Merge, Switch, Target};
 
@@ -929,7 +929,10 @@ impl LowerCtx<'_> {
         s: &Switch,
         flow: Flow,
     ) -> Result<Option<BlockId>, CompileError> {
-        let (sel, divergent) = self.divergent_cond(b0, s.sel)?;
+        let (mut sel, divergent) = self.divergent_cond(b0, s.sel)?;
+        if let Some(SpvType::Int { bits, signed }) = self.narrow_scalar(self.ty_of(s.sel)?) {
+            sel = self.extend(b0, sel, bits, signed);
+        }
         let mark = self.bank_log.len();
         let outside = self.joins.len();
         let j = self.merge_join(s.merge, flow, b0)?;

@@ -473,9 +473,9 @@ impl<'a> Builder<'a> {
         items: &mut Vec<Item>,
     ) -> Result<Step, CompileError> {
         let sel = op(term, 0)?;
-        if (self.sel_bits)(sel) != Some(32) {
+        if !matches!((self.sel_bits)(sel), Some(8 | 16 | 32)) {
             return Err(CompileError::new(format!(
-                "OpSwitch in %{lbl} on a selector that is not a 32-bit integer"
+                "OpSwitch in %{lbl} on a selector that is no integer of one word"
             )));
         }
         let (merge, mut inner) = self.merge_of(m, s)?;
