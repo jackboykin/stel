@@ -1,0 +1,27 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) readonly buffer IA { uint ia[]; };
+layout(set = 0, binding = 1) buffer OU { uint ou[]; };
+layout(push_constant) uniform P { uint pu0; uint pu1; } p;
+uint bits(float16_t v) { return uint(halfBitsToUint16(isnan(v) ? float16_t(7) : v)); }
+void main() {
+  uint i = gl_GlobalInvocationID.x; uint x = ia[i] & 0xfbfffbffu;
+  float16_t a = uint16BitsToHalf(uint16_t(x)), b = uint16BitsToHalf(uint16_t(x >> 16));
+  float16_t k = float16_t(p.pu0);
+  uint h = bits(a + b);
+  h = h * 31u + bits(a - b * k);
+  h = h * 31u + bits(a * b);
+  h = h * 31u + bits(a / b);
+  h = h * 31u + bits(sqrt(abs(a)));
+  h = h * 31u + bits(fma(a, b, k));
+  h = h * 31u + bits(min(a, b)) + bits(max(a, k)) * 3u + bits(clamp(a, -k, k)) * 5u;
+  h = h * 31u + bits(floor(a)) + bits(ceil(b)) * 3u + bits(trunc(a * float16_t(0.375))) * 5u + bits(fract(b)) * 7u;
+  h = h * 31u + bits(sign(a)) + bits(mix(a, b, float16_t(0.25))) * 3u + bits(step(a, b)) * 5u;
+  h = h * 31u + (uint(a < b) | uint(a >= k) << 1 | uint(isinf(a * b)) << 2 | uint(a == -b) << 3);
+  f16vec2 v = f16vec2(a, b) * float16_t(0.5) + f16vec2(3.25, -1.5);
+  h = h * 31u + bits(dot(v, f16vec2(b, a))) + bits(v.x) * 3u;
+  h = h * 31u + uint(int(clamp(a, float16_t(-1000), float16_t(1000)))) + bits(float16_t(int16_t(x >> 3))) * 3u + bits(float16_t(float(b) * 1.0001));
+  ou[i] = h;
+}

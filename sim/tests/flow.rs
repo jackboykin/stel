@@ -528,18 +528,12 @@ fn half(h: u32) -> f64 {
 fn to_half(x: f64) -> u32 {
     let sign = if x.is_sign_negative() { 0x8000 } else { 0 };
     let a = x.abs();
-    if a == f64::INFINITY {
+    if a >= 65520.0 {
         return sign | 0x7c00;
     }
-    let off = |k: u32| (half(k) - a).abs();
-    let best = (0..0x7c00).fold(0, |b, k| {
-        if off(k) < off(b) || off(k) == off(b) && k % 2 == 0 {
-            k
-        } else {
-            b
-        }
-    });
-    sign | best
+    let e = (a.log2().floor() as i32).max(-14);
+    let steps = (a * 2f64.powi(10 - e)).round_ties_even() as u32;
+    sign | ((((e + 14) as u32) << 10) + steps)
 }
 
 #[test]
@@ -551,6 +545,54 @@ fn halves_load_widen_narrow_and_store() {
         let z = if vx < 0.0 { -y } else { y } * 0.5;
         (wide.wrapping_add(x) & 0xffff) | to_half(z) << 16
     });
+}
+
+#[test]
+fn halves_computed_with() {
+    for pu0 in [3, 100, 70000] {
+        check("halfmath", [pu0, 0], |x| {
+            let x = x & 0xfbff_fbff;
+            let r = |v: f64| half(to_half(v));
+            let bits = |v: f64| if v.is_nan() { to_half(7.0) } else { to_half(v) };
+            let single = |v: f64| v as f32;
+            let (a, b, k) = (half(x & 0xffff), half(x >> 16), r(f64::from(pu0)));
+            let step = |h: u32, t: u32| h.wrapping_mul(31).wrapping_add(t);
+            let sum = |ts: &[u32]| {
+                let weighed = ts.iter().zip([1, 3, 5, 7]).map(|(&t, w)| t.wrapping_mul(w));
+                weighed.fold(0u32, u32::wrapping_add)
+            };
+            let mut h = bits(a + b);
+            h = step(h, bits(a - r(b * k)));
+            h = step(h, bits(a * b));
+            h = step(h, bits((single(a) * (1.0 / single(b))).into()));
+            h = step(h, bits(a.abs().sqrt()));
+            h = step(h, bits(single(a).mul_add(single(b), single(k)).into()));
+            let clamped = a.max(-k).min(k);
+            h = step(h, sum(&[bits(a.min(b)), bits(a.max(k)), bits(clamped)]));
+            let whole = r(a * 0.375).trunc();
+            let rounded = [a.floor(), b.ceil(), whole, b - b.floor()];
+            h = step(h, sum(&rounded.map(bits)));
+            let sign = if a > 0.0 {
+                1.0
+            } else if a < 0.0 {
+                -1.0
+            } else {
+                a
+            };
+            let mixed = (single(b) - single(a)).mul_add(0.25, single(a));
+            let stepped = if b < a { 0.0 } else { 1.0 };
+            h = step(h, sum(&[bits(sign), bits(mixed.into()), bits(stepped)]));
+            let said = [a < b, a >= k, r(a * b).is_infinite(), a == -b];
+            h = step(h, (0..).zip(said).map(|(n, t)| u32::from(t) << n).sum());
+            let v = [r(r(a * 0.5) + 3.25), r(r(b * 0.5) - 1.5)];
+            let dot = single(v[0]) * single(b) + single(v[1]) * single(a);
+            h = step(h, sum(&[bits(dot.into()), bits(v[0])]));
+            let whole = a.clamp(-1000.0, 1000.0) as i32 as u32;
+            let narrowed = bits((single(b) * 1.0001).into());
+            let converted = sum(&[whole, bits(f64::from((x >> 3) as i16))]);
+            step(h, converted.wrapping_add(narrowed))
+        });
+    }
 }
 
 #[test]
