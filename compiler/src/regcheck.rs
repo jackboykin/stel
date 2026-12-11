@@ -637,6 +637,20 @@ fn require_scc(
     }
 }
 
+fn widths_agree(func: &Function, inst: &Inst) -> bool {
+    let w = |v: Val| func.info(v).width;
+    let dst = inst.dst.map_or(1, w);
+    match inst.op {
+        Op::Un(UnOp::CvtF64I32 | UnOp::CvtF64U32 | UnOp::CvtF64F32, a) => (dst, w(a)) == (2, 1),
+        Op::Un(UnOp::CvtI32F64 | UnOp::CvtU32F64 | UnOp::CvtF32F64, a) => (dst, w(a)) == (1, 2),
+        Op::Un(_, a) => w(a) == dst,
+        Op::Bin(_, a, b) => w(a) == dst && w(b) == dst,
+        Op::VFma(a, b, c) => [a, b, c].iter().all(|&v| w(v) == dst),
+        Op::Cmp(_, a, b) => w(a) == w(b),
+        _ => true,
+    }
+}
+
 fn check_inst_constraints(
     func: &Function,
     ra: &RegAlloc,
@@ -647,6 +661,13 @@ fn check_inst_constraints(
     let site = Site::Inst(ii);
     let dst_bank = inst.dst.map(|d| func.info(d).bank);
     let is_scalar_dst = matches!(dst_bank, Some(Bank::Sgpr | Bank::Vcc));
+    if !widths_agree(func, inst) {
+        return Err(CheckError::InvalidOperand {
+            block,
+            site,
+            msg: "an operand is not as wide as its operation reads it",
+        });
+    }
     match &inst.op {
         Op::Copy(s) => {
             if is_scalar_dst {
