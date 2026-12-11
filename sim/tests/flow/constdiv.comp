@@ -1,0 +1,14 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) readonly buffer IA { uint ia[]; };
+layout(set = 0, binding = 1) buffer OU { uint ou[]; };
+layout(push_constant) uniform P { uint pu0; uint pu1; } p;
+void main() {
+  uint i = gl_GlobalInvocationID.x; uint x = ia[i]; uint u = p.pu0;
+  uint h = x / 2u + (x % 32u) * 3u;
+  h = h * 31u + x / 3u + x % 7u;
+  h = h * 31u + x / 7u + x / 10u + x % 641u;
+  h = h * 31u + x / 0x7fffffffu + x / 0x80000001u + x / 0xffffffffu + x % 0x80000000u;
+  h = h * 31u + u / 3u + u % 256u + u / 0x9e3779b9u + (u ^ x) / 1000000007u;
+  ou[i] = h;
+}

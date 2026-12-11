@@ -151,6 +151,15 @@ impl LowerCtx<'_> {
                     _ => met,
                 }
             }
+            spv::OPUDIV | spv::OPUMOD if self.consts.get(&b).is_some_and(|&d| d != 0) => {
+                let d = self.consts[&b];
+                let q = self.divided_by(blk, int, a, d);
+                if op == spv::OPUDIV {
+                    return Ok(q);
+                }
+                let qd = self.bin(blk, int, BinOp::Mul, q, b);
+                self.bin(blk, int, BinOp::Sub, a, qd)
+            }
             spv::OPUDIV => {
                 // Exact for every b != 0:
                 // 1) `r = floor(rcp(b) * (2^32 - 2048))` keeps `b * r <= 2^32` even with the
@@ -227,6 +236,29 @@ impl LowerCtx<'_> {
             },
         };
         Ok(res)
+    }
+
+    fn divided_by(&mut self, blk: BlockId, info: ValInfo, a: Val, d: u32) -> Val {
+        let mut k = |c: u32| self.emit_const_s(blk, c);
+        match DivPlan::of(d) {
+            DivPlan::Shift(s) => {
+                let s = k(s);
+                self.bin(blk, info, BinOp::Lshr, a, s)
+            }
+            DivPlan::High { m, s } => {
+                let (m, s) = (k(m), k(s));
+                let t = self.bin(blk, info, BinOp::MulHiU, a, m);
+                self.bin(blk, info, BinOp::Lshr, t, s)
+            }
+            DivPlan::HighAdd { m, s } => {
+                let (m, one, s) = (k(m), k(1), k(s - 1));
+                let t = self.bin(blk, info, BinOp::MulHiU, a, m);
+                let rest = self.bin(blk, info, BinOp::Sub, a, t);
+                let half = self.bin(blk, info, BinOp::Lshr, rest, one);
+                let sum = self.bin(blk, info, BinOp::Add, half, t);
+                self.bin(blk, info, BinOp::Lshr, sum, s)
+            }
+        }
     }
 
     fn negated_where(&mut self, blk: BlockId, x: Val, sign: Val) -> Val {
@@ -820,6 +852,83 @@ impl LowerCtx<'_> {
             _ => Err(CompileError::new(format!(
                 "unsupported integer width conversion {src_bits} -> {dst_bits}"
             ))),
+        }
+    }
+}
+
+/// How a dword divides by a constant `d > 0` (Granlund and Montgomery,
+/// "Division by invariant integers using multiplication"). With
+/// `s = ceil(log2 d)` and `m = ceil(2^(32+s) / d)`, `m*d` exceeds
+/// `2^(32+s)` by less than `d <= 2^s`, which is what makes
+/// `a*m >> (32+s)` the quotient for every dword `a`. When `m` needs a
+/// 33rd bit, its low 32 are multiplied and the `2^32 * a` added back
+/// halved, so nothing overflows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DivPlan {
+    Shift(u32),
+    High { m: u32, s: u32 },
+    HighAdd { m: u32, s: u32 },
+}
+
+impl DivPlan {
+    pub(crate) fn of(d: u32) -> Self {
+        if d.is_power_of_two() {
+            return Self::Shift(d.trailing_zeros());
+        }
+        let s = 32 - (d - 1).leading_zeros();
+        let m = ((1u128 << (32 + s)) + u128::from(d) - 1) / u128::from(d);
+        match u32::try_from(m) {
+            Ok(m) => Self::High { m, s },
+            Err(_) => Self::HighAdd { m: m as u32, s },
+        }
+    }
+
+    #[cfg(test)]
+    fn apply(self, a: u32) -> u32 {
+        let hi = |m: u32| ((u64::from(a) * u64::from(m)) >> 32) as u32;
+        match self {
+            Self::Shift(s) => a >> s,
+            Self::High { m, s } => hi(m) >> s,
+            Self::HighAdd { m, s } => {
+                let t = hi(m);
+                (t + ((a - t) >> 1)) >> (s - 1)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DivPlan;
+
+    #[test]
+    fn a_constant_divides_exactly() {
+        let wide = (0..32).flat_map(|k| {
+            [
+                1u32 << k,
+                (1u32 << k) - 1,
+                (1u32 << k) + 1,
+                0xffff_ffff >> k,
+            ]
+        });
+        let divisors = (1..=1 << 16)
+            .chain(wide)
+            .chain((1..2000).map(|k| 0x9e37_79b9u32.wrapping_mul(k) | 1));
+        for d in divisors.filter(|&d| d != 0) {
+            let plan = DivPlan::of(d);
+            let near = (0..64u32).flat_map(|k| {
+                let q = (u32::MAX / d).wrapping_mul(k) / 64;
+                let at = q.wrapping_mul(d);
+                [
+                    at,
+                    at.wrapping_sub(1),
+                    at.wrapping_add(1),
+                    at.wrapping_add(d - 1),
+                ]
+            });
+            for a in near.chain([0, 1, u32::MAX, u32::MAX - 1, u32::MAX - d + 1]) {
+                assert_eq!(plan.apply(a), a / d, "{a} / {d} by {plan:?}");
+            }
         }
     }
 }

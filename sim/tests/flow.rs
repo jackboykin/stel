@@ -912,6 +912,34 @@ fn a_switch_the_module_decides_holds_only_its_case() {
 }
 
 #[test]
+fn a_constant_divisor_is_exact() {
+    for [pu0, pu1] in [
+        [0, 0],
+        [u32::MAX, 0],
+        [0x8000_0000, 0],
+        [0x9e37_79b9, 0],
+        [1_000_000_006, 0],
+    ] {
+        check("constdiv", [pu0, pu1], |x| {
+            let u = pu0;
+            let step = |h: u32, t: u32| h.wrapping_mul(31).wrapping_add(t);
+            let mut h = (x / 2).wrapping_add((x % 32) * 3);
+            h = step(h, x / 3 + x % 7);
+            h = step(h, (x / 7).wrapping_add(x / 10).wrapping_add(x % 641));
+            h = step(
+                h,
+                x / 0x7fff_ffff + x / 0x8000_0001 + x / 0xffff_ffff + x % 0x8000_0000,
+            );
+            h = step(
+                h,
+                (u / 3).wrapping_add(u % 256 + u / 0x9e37_79b9 + (u ^ x) / 1_000_000_007),
+            );
+            h
+        });
+    }
+}
+
+#[test]
 fn narrow_integers_computed_with() {
     for [pu0, pu1] in [[0, 0], [0x1234_f00d, 3], [0xffff_8000, 0x10b]] {
         check("narrow", [pu0, pu1], |x| {

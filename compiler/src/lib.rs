@@ -569,7 +569,7 @@ mod tests {
             layout(set = 0, binding = 1) buffer Out { uint ou[]; };
             void main() {
                 uint i = gl_GlobalInvocationID.x;
-                ou[i] = ia[i] / 1u;
+                ou[i] = ia[i] / ia[0];
             }
             "#,
         );
