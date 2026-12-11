@@ -301,6 +301,17 @@ pub enum Op {
         src: Val,
         lane: Val,
     },
+    /// The dword of row `row` that `lane` names. A row is a register a wave
+    /// holds as 32 dwords of its own, whichever lanes run.
+    RowLoad {
+        row: u8,
+        lane: Val,
+    },
+    RowStore {
+        row: u8,
+        lane: Val,
+        data: Val,
+    },
     Combine(Vec<Val>),
     Extract(Val, u8),
 
@@ -545,7 +556,8 @@ macro_rules! each_use {
             | Op::ExecSaveAnd(a)
             | Op::ExecOr(a)
             | Op::ExecSet(a)
-            | Op::ExecMaskOff(a) => f(a),
+            | Op::ExecMaskOff(a)
+            | Op::RowLoad { lane: a, .. } => f(a),
             Op::Combine(vs) => vs.$iter().for_each(f),
             Op::Bin(_, a, b)
             | Op::Cmp(_, a, b)
@@ -558,6 +570,9 @@ macro_rules! each_use {
             }
             | Op::Bpermute { addr: a, data: b }
             | Op::ReadLane { src: a, lane: b }
+            | Op::RowStore {
+                lane: a, data: b, ..
+            }
             | Op::GlobalStore {
                 addr: a, data: b, ..
             }
@@ -647,6 +662,7 @@ impl Op {
                 | Self::GlobalStore { .. }
                 | Self::DsStore { .. }
                 | Self::DsAtomic { .. }
+                | Self::RowStore { .. }
                 | Self::SetM0(_)
                 | Self::Exp { .. }
                 | Self::Barrier { .. }
@@ -778,6 +794,9 @@ pub struct Function {
     pub kept_sgprs: u32,
     /// Read-only dwords the program reads at `Op::DataAddr`.
     pub data: Vec<u32>,
+    /// How many rows the program holds, each a VGPR counted down from the
+    /// last.
+    pub rows: u8,
 }
 
 impl Function {
@@ -794,6 +813,7 @@ impl Function {
             lds_bytes: 0,
             kept_sgprs: 0,
             data: Vec::new(),
+            rows: 0,
         }
     }
 
@@ -848,6 +868,8 @@ impl Function {
             | Op::DsAtomic { .. }
             | Op::Bpermute { .. }
             | Op::ReadLane { .. }
+            | Op::RowLoad { .. }
+            | Op::RowStore { .. }
             | Op::SetM0(_)
             | Op::LdsParamLoad { .. }
             | Op::LdsParamRaw { .. }

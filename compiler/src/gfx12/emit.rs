@@ -296,6 +296,17 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    fn read_lane(&mut self, v: u8, lane: Val, dst: Option<Val>) -> Result<(), CompileError> {
+        let (v, l) = (Src::Vgpr(v), self.src_of(lane)?);
+        let sd = self.sdst_of(Self::need_dst(dst, "a lane read")?)?;
+        self.haz.before_alu(&mut self.asm, true, &[v, l]);
+        let (op, unread) = (d::OP_V_READLANE_B32, Src::Sgpr(0));
+        self.asm
+            .vop3(op, sd.enc() as u8, v, l, unread, Vop3Mods::default());
+        self.haz.after_valu_sdst(sd);
+        Ok(())
+    }
+
     fn sdst_of(&mut self, v: Val) -> Result<Sdst, CompileError> {
         Ok(Sdst::Sgpr(self.sgpr_num(v)?))
     }
@@ -766,14 +777,17 @@ impl<'a> Emitter<'a> {
                 self.haz.after_valu_sdst(sd);
             }
             Op::ReadLane { src, lane } => {
-                let v = Src::Vgpr(self.vgpr_num(src)?);
-                let l = self.src_of(lane)?;
-                let sd = self.sdst_of(Self::need_dst(dst, "ReadLane")?)?;
-                self.haz.before_alu(&mut self.asm, true, &[v, l]);
+                let v = self.vgpr_num(src)?;
+                self.read_lane(v, lane, dst)?;
+            }
+            Op::RowLoad { row, lane } => self.read_lane(regalloc::row_vgpr(row), lane, dst)?,
+            Op::RowStore { row, lane, data } => {
+                let (x, l) = (self.src_of(data)?, self.src_of(lane)?);
+                self.haz.before_alu(&mut self.asm, true, &[x, l]);
+                let (op, unread) = (d::OP_V_WRITELANE_B32, Src::Sgpr(0));
                 let mods = Vop3Mods::default();
-                let (op, unread) = (d::OP_V_READLANE_B32, Src::Sgpr(0));
-                self.asm.vop3(op, sd.enc() as u8, v, l, unread, mods);
-                self.haz.after_valu_sdst(sd);
+                self.asm
+                    .vop3(op, regalloc::row_vgpr(row), x, l, unread, mods);
             }
             Op::Combine(ref elems) => {
                 // The elements move into `base + i` in parallel: one may sit where

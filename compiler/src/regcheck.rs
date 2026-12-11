@@ -435,7 +435,7 @@ fn check_val_loc(func: &Function, ra: &RegAlloc, val: Val) -> Result<PhysLoc, Ch
         }
         (Bank::Vgpr, PhysLoc::Vgpr(r)) => {
             let end = u32::from(r) + u32::from(info.width);
-            if end > u32::from(MAX_VGPRS) || end > ra.num_vgprs {
+            if end > u32::from(MAX_VGPRS) - u32::from(func.rows) || end > ra.num_vgprs {
                 return Err(CheckError::OutOfRange {
                     val,
                     loc,
@@ -469,7 +469,8 @@ fn validate_static(func: &Function, ra: &RegAlloc) -> Result<(ScalarKnown, RegMa
             loc: PhysLoc::Sgpr(ra.scratch_sgpr),
         });
     }
-    if u16::from(ra.scratch_vgpr) >= MAX_VGPRS || ra.num_vgprs > u32::from(MAX_VGPRS) {
+    let below_rows = MAX_VGPRS - u16::from(func.rows);
+    if u16::from(ra.scratch_vgpr) >= below_rows || ra.num_vgprs > u32::from(MAX_VGPRS) {
         return Err(CheckError::ScratchOutOfRange {
             loc: PhysLoc::Vgpr(ra.scratch_vgpr),
         });
@@ -687,6 +688,23 @@ fn check_inst_constraints(
             require_sgpr(func, ra, block, site, *lane, 1)?;
             if let Some(d) = inst.dst {
                 require_sgpr(func, ra, block, site, d, 1)?;
+            }
+        }
+        Op::RowLoad { row, lane } | Op::RowStore { row, lane, .. } => {
+            if *row >= func.rows {
+                return Err(CheckError::InvalidOperand {
+                    block,
+                    site,
+                    msg: "a row the program does not hold",
+                });
+            }
+            require_sgpr(func, ra, block, site, *lane, 1)?;
+            let other = match inst.op {
+                Op::RowStore { data, .. } => Some(data),
+                _ => inst.dst,
+            };
+            if let Some(v) = other {
+                require_sgpr(func, ra, block, site, v, 1)?;
             }
         }
         Op::Combine(elems) => {
@@ -1206,6 +1224,8 @@ fn op_clobbers(op: &Op, dst_bank: Option<Bank>) -> Clobbers {
         | Op::DsAtomic { .. }
         | Op::Bpermute { .. }
         | Op::ReadLane { .. }
+        | Op::RowLoad { .. }
+        | Op::RowStore { .. }
         | Op::SetM0(_)
         | Op::LdsParamLoad { .. }
         | Op::LdsParamRaw { .. }
@@ -1276,6 +1296,8 @@ fn writes_scc(op: &Op, dst_bank: Option<Bank>) -> bool {
         | Op::DsAtomic { .. }
         | Op::Bpermute { .. }
         | Op::ReadLane { .. }
+        | Op::RowLoad { .. }
+        | Op::RowStore { .. }
         | Op::SetM0(_)
         | Op::LdsParamLoad { .. }
         | Op::LdsParamRaw { .. }
@@ -2024,6 +2046,33 @@ mod tests {
                 ..
             }) if val == cmp
         ));
+    }
+
+    #[test]
+    fn values_and_scratch_stay_below_the_rows() {
+        let (mut func, a, _) = add_func();
+        func.rows = 250;
+        let mut ra = regalloc::allocate(&func).unwrap();
+        assert_eq!(check(&func, &ra), Ok(()));
+        assert_eq!(ra.num_vgprs, u32::from(MAX_VGPRS));
+
+        let row = Some(PhysLoc::Vgpr(regalloc::row_vgpr(249)));
+        let below = core::mem::replace(&mut ra.loc[a.0 as usize], row);
+        assert!(matches!(
+            check(&func, &ra),
+            Err(CheckError::OutOfRange { val, .. }) if val == a
+        ));
+        ra.loc[a.0 as usize] = below;
+        ra.scratch_vgpr = regalloc::row_vgpr(249);
+        assert!(matches!(
+            check(&func, &ra),
+            Err(CheckError::ScratchOutOfRange { .. })
+        ));
+
+        func.rows = 254;
+        assert!(regalloc::allocate(&func).is_err());
+        (func.rows, func.min_vgprs) = (250, 8);
+        assert!(regalloc::allocate(&func).is_err());
     }
 
     #[test]

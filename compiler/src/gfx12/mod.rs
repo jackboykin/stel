@@ -83,6 +83,8 @@ pub(crate) fn clobbers_scc(op: &Op, dst_bank: Option<Bank>) -> bool {
         | Op::DsAtomic { .. }
         | Op::Bpermute { .. }
         | Op::ReadLane { .. }
+        | Op::RowLoad { .. }
+        | Op::RowStore { .. }
         | Op::SetM0(_)
         | Op::LdsParamLoad { .. }
         | Op::LdsParamRaw { .. }

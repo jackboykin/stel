@@ -7,7 +7,12 @@ use crate::ir::{Bank, BlockId, Function, Op, Val};
 pub use crate::ir::{EdgeCopy, PhysLoc, RegAlloc};
 use crate::record::CompileError;
 
+pub fn row_vgpr(row: u8) -> u8 {
+    (MAX_VGPRS - 1) as u8 - row
+}
+
 pub fn allocate(func: &Function) -> Result<RegAlloc, CompileError> {
+    let vgprs = MAX_VGPRS - u16::from(func.rows);
     let flow = Flow::new(func);
     let near = flow.interference();
     let mut loc = flow.fixed.clone();
@@ -34,7 +39,7 @@ pub fn allocate(func: &Function) -> Result<RegAlloc, CompileError> {
         let (f, limit, name, wrap): (usize, u8, &str, fn(u8) -> PhysLoc) = match func.values[v].bank
         {
             Bank::Sgpr | Bank::Vcc => (0, MAX_SGPRS - 2, "SGPR", PhysLoc::Sgpr),
-            Bank::Vgpr => (1, (MAX_VGPRS - 2) as u8, "VGPR", PhysLoc::Vgpr),
+            Bank::Vgpr => (1, vgprs.saturating_sub(2) as u8, "VGPR", PhysLoc::Vgpr),
             Bank::Scc => continue,
         };
         let mut busy = [false; 256];
@@ -83,7 +88,7 @@ pub fn allocate(func: &Function) -> Result<RegAlloc, CompileError> {
     let scratch_sgpr_u32 = max_sgpr.max(func.min_sgprs);
     let scratch_vgpr_u32 = max_vgpr.max(min_vgpr);
     let max_scratch_sgpr = u32::from(MAX_SGPRS - 1);
-    let max_scratch_vgpr = u32::from(MAX_VGPRS - 1);
+    let max_scratch_vgpr = u32::from(vgprs.saturating_sub(1));
     if scratch_sgpr_u32 >= max_scratch_sgpr {
         return Err(CompileError::new(format!(
             "SGPR register allocation exhausted: needed {scratch_sgpr_u32} + scratch (limit {max_scratch_sgpr}, no spilling)"
@@ -149,7 +154,12 @@ pub fn allocate(func: &Function) -> Result<RegAlloc, CompileError> {
     }
 
     let num_sgprs = (max_sgpr.max(func.min_sgprs) + u32::from(used_scratch_s)).max(1);
-    let num_vgprs = (max_vgpr.max(min_vgpr) + u32::from(used_scratch_v)).max(1);
+    let rows_end = if func.rows > 0 {
+        u32::from(MAX_VGPRS)
+    } else {
+        1
+    };
+    let num_vgprs = (max_vgpr.max(min_vgpr) + u32::from(used_scratch_v)).max(rows_end);
 
     Ok(RegAlloc {
         loc,
