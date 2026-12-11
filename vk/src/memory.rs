@@ -2,9 +2,10 @@ use stel_core::error::Error;
 use stel_core::iface::{Blocks, Interface, MemType, Memory, MemoryKind};
 use stel_core::mem::BLOCK_SIZE;
 
-use super::advert::Status;
+use super::advert::{COHERENT_MEMORY, Status};
 use super::vk_defs::{
-    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+    VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+    VK_MEMORY_PROPERTY_DEVICE_UNCACHED_BIT_AMD, VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
     VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
     VkMemoryPropertyFlags,
 };
@@ -35,7 +36,17 @@ pub(crate) const HOST: Kind = Kind {
     status: Status::Proven,
 };
 
-const KINDS: [Kind; 2] = [VRAM, HOST];
+const COHERENT: Kind = Kind {
+    flags: VRAM.flags
+        | VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD
+        | VK_MEMORY_PROPERTY_DEVICE_UNCACHED_BIT_AMD,
+    place: MemoryKind::Vram,
+    mtype: MemType::Uc,
+    status: COHERENT_MEMORY,
+};
+
+/// Vram is type 0 on every card.
+const KINDS: [Kind; 3] = [VRAM, HOST, COHERENT];
 
 pub(crate) fn kinds(
     host_memory: bool,
@@ -248,18 +259,34 @@ pub(crate) fn free_run(used: &[u64], len: usize, count: usize, step: usize) -> O
 mod tests {
     use super::*;
 
+    const AROUND: VkMemoryPropertyFlags =
+        VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD | VK_MEMORY_PROPERTY_DEVICE_UNCACHED_BIT_AMD;
+
     #[test]
     fn memory_types_run_in_vulkans_order() {
-        for host in [false, true] {
-            let kinds: Vec<Kind> = kinds(host, |_| true).collect();
+        for (host, unproven) in [(false, false), (false, true), (true, false), (true, true)] {
+            let shown = |s| unproven || s == Status::Proven;
+            let kinds: Vec<Kind> = kinds(host, shown).collect();
             assert_eq!(kinds[0], VRAM);
             assert_eq!(kinds.contains(&HOST), host);
+            assert_eq!(kinds.contains(&COHERENT), shown(COHERENT_MEMORY));
             for (k, later) in kinds.iter().enumerate() {
                 for earlier in &kinds[..k] {
                     let within = later.flags & earlier.flags == later.flags;
                     assert!(!within, "{later:?} is told after {earlier:?}");
+                    let around = earlier.flags & AROUND != 0 && later.flags & AROUND == 0;
+                    assert!(!around, "{later:?} is told after {earlier:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_coherent_type_is_mapped_around_the_l2() {
+        for kind in KINDS {
+            let says = kind.flags & AROUND;
+            assert!(says == 0 || says == AROUND, "{kind:?}");
+            assert_eq!(says != 0, kind.mtype == MemType::Uc, "{kind:?}");
         }
     }
 

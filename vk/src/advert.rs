@@ -14,6 +14,7 @@ use std::sync::OnceLock;
 use super::icd::has_command;
 use super::vk_defs::{
     CORE_FEATURES, FEATURE_STRUCTS, Feature, MANDATES, Mandate, REQUIRES, Term,
+    VK_AMD_DEVICE_COHERENT_MEMORY_EXTENSION_NAME, VK_AMD_DEVICE_COHERENT_MEMORY_SPEC_VERSION,
     VK_ERROR_EXTENSION_NOT_PRESENT, VK_ERROR_FEATURE_NOT_PRESENT,
     VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME, VK_EXT_CUSTOM_BORDER_COLOR_SPEC_VERSION,
     VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME, VK_EXT_DEPTH_CLIP_ENABLE_SPEC_VERSION,
@@ -99,6 +100,8 @@ const NARROW_STORAGE: Status = Unproven;
 
 /// Integers and floats of other widths than 32 bits, computed with.
 const WIDTHS: Status = Unproven;
+
+pub(crate) const COHERENT_MEMORY: Status = Unproven;
 
 /// Attributes that step per instance by a divisor of their binding's.
 const DIVISOR: Status = Proven;
@@ -403,6 +406,11 @@ pub(crate) const DEVICE_EXTENSIONS: &[Extension] = &[
         NARROW_STORAGE,
     ),
     ext(
+        VK_AMD_DEVICE_COHERENT_MEMORY_EXTENSION_NAME,
+        VK_AMD_DEVICE_COHERENT_MEMORY_SPEC_VERSION,
+        COHERENT_MEMORY,
+    ),
+    ext(
         VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME,
         VK_EXT_TRANSFORM_FEEDBACK_SPEC_VERSION,
         XFB,
@@ -517,6 +525,7 @@ const FEATURES: &[(Feature, Status)] = &[
     (Feature::storageBuffer8BitAccess, NARROW_STORAGE),
     (Feature::shaderFloat16, WIDTHS),
     (Feature::shaderInt8, WIDTHS),
+    (Feature::deviceCoherentMemory, COHERENT_MEMORY),
     // Whether depth is clipped, said apart from whether it is clamped.
     (Feature::depthClipEnable, Proven),
     // Null descriptors and null index buffers are zeros, which read as no
