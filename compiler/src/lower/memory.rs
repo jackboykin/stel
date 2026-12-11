@@ -278,7 +278,7 @@ impl LowerCtx<'_> {
                         base,
                         stride: self.spv.components(elem)?,
                         count,
-                        idx: self.get_val(blk, idx_id)?.as_scalar()?,
+                        idx: self.index(blk, idx_id)?,
                         pointee_ty: elem,
                     };
                     return self.lower_access_chain(blk, element, &indices[n + 1..]);
@@ -312,7 +312,7 @@ impl LowerCtx<'_> {
                             "a running index into part of a local array's element",
                         ));
                     }
-                    let this = self.get_val(blk, idx_id)?.as_scalar()?;
+                    let this = self.index(blk, idx_id)?;
                     let rows = self.scale_by_const(blk, idx, inner as u32);
                     let info = if self.is_divergent_bin(rows, this) {
                         ValInfo::V1
@@ -409,7 +409,7 @@ impl LowerCtx<'_> {
             } => {
                 let mut pos = 0;
                 if idx.is_none() && pos < indices.len() {
-                    let v = self.get_val(blk, indices[pos])?.as_scalar()?;
+                    let v = self.index(blk, indices[pos])?;
                     idx = Some(v);
                     pos += 1;
                 }
@@ -473,7 +473,7 @@ impl LowerCtx<'_> {
         let next = if let Some(c) = self.known(idx_id) {
             self.add_const_addr(cur, c.wrapping_mul(stride))
         } else {
-            let idx_v = self.get_val(blk, idx_id)?.as_scalar()?;
+            let idx_v = self.index(blk, idx_id)?;
             let scaled = self.scale_by_const(blk, idx_v, stride);
             self.add_dyn_addr(blk, cur, scaled)
         };
@@ -687,7 +687,7 @@ impl LowerCtx<'_> {
         let next = if let Some(c) = self.known(first) {
             self.add_const_addr(offset, c.wrapping_mul(stride))
         } else {
-            let idx_v = self.get_val(blk, first)?.as_scalar()?;
+            let idx_v = self.index(blk, first)?;
             let scaled = self.scale_by_const(blk, idx_v, stride);
             self.add_dyn_addr(blk, offset, scaled)
         };

@@ -246,9 +246,7 @@ impl LowerCtx<'_> {
         }
         let what = name(inst.opcode);
         let x = self.get_val(blk, need_op(&inst.operands, 1, what)?)?;
-        let by = self
-            .get_val(blk, need_op(&inst.operands, 2, what)?)?
-            .as_scalar()?;
+        let by = self.index(blk, need_op(&inst.operands, 2, what)?)?;
         let by = self.ensure_vgpr(blk, by);
         let lane = match inst.opcode {
             spv::OPGROUPNONUNIFORMSHUFFLE => by,
@@ -347,7 +345,7 @@ impl LowerCtx<'_> {
                 let lane = match op {
                     spv::OPGROUPNONUNIFORMBROADCAST => {
                         let id = need_op(&inst.operands, 2, what)?;
-                        let id = self.get_val(blk, id)?.as_scalar()?;
+                        let id = self.index(blk, id)?;
                         Some(self.ensure_bank(blk, id, Bank::Sgpr))
                     }
                     _ => None,
@@ -367,7 +365,7 @@ impl LowerCtx<'_> {
             }
             spv::OPGROUPNONUNIFORMBALLOTBITEXTRACT => {
                 let idx = need_op(&inst.operands, 2, what)?;
-                let idx = self.get_val(blk, idx)?.as_scalar()?;
+                let idx = self.index(blk, idx)?;
                 let idx = self.ensure_vgpr(blk, idx);
                 let five = self.emit_const_s(blk, 5);
                 let at = self.bin(blk, ValInfo::V1, BinOp::Lshr, idx, five);

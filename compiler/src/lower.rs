@@ -789,8 +789,10 @@ impl<'a> LowerCtx<'a> {
         }
     }
 
-    /// The dword an index operand names an element by: its low one, and
-    /// a narrow index extended as its type reads.
+    /// The dword an index operand names an element or a lane by: its low
+    /// one, and a narrow index extended as its type reads. An index in
+    /// bounds is below 2^32, and robust access lets one out of them name
+    /// any element of what it indexes.
     fn index(&mut self, blk: BlockId, id: u32) -> Result<Val, CompileError> {
         let comps = self.get_val(blk, id)?.as_components()?;
         let low = *comps
