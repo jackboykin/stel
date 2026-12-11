@@ -825,6 +825,14 @@ extern "C" fn stel_card_flip(p: *mut Card, vram_offset: u64, pitch_bytes: u32) -
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn stel_card_flush_hdp(p: *mut Card) -> c_int {
+    match flush_hdp(card(p)) {
+        Ok(()) => 0,
+        Err(e) => errno(&e),
+    }
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn stel_card_cursor(
     p: *mut Card,
     shown: bool,

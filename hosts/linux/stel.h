@@ -139,6 +139,7 @@ int stel_card_watch_crc(struct stel_card *card, bool on);
 int stel_card_crc(struct stel_card *card, u32 sums[3]);
 /* The lit pipe shows the surface at vram_offset from its next vertical blank. */
 int stel_card_flip(struct stel_card *card, u64 vram_offset, u32 pitch_bytes);
+int stel_card_flush_hdp(struct stel_card *card);
 /*
  * The lit pipe draws the cursor at vram_offset from its next vertical blank,
  * its top left corner at x, y on the mode, or none unless shown: a square of

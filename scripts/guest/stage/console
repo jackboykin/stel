@@ -1,0 +1,35 @@
+# A guest stage: the console lights a pipe stel left dark, shows what is
+# written to it, and comes back after a kms client.
+insmod /stel.ko && rmmod stel || exit 1
+with-stel sh -c '
+  sleep 2
+  for v in /sys/class/vtconsole/vtcon*; do
+    grep -q "frame buffer" "$v/name" && echo 1 > "$v/bind"
+  done
+  for d in /sys/kernel/debug/dri/[0-9]*; do
+    [ "$(cut -d" " -f1 "$d/name")" = stel ] && dri=$d
+  done
+  grep -q steldrmfb /sys/class/graphics/fb*/name || { echo "console: no framebuffer"; exit 1; }
+  grep -q "active=1" "$dri/state" || { echo "console: the pipe is dark"; exit 1; }
+  echo N > /sys/module/printk/parameters/ignore_loglevel
+  dmesg -n 1
+  echo 0 > /sys/class/graphics/fbcon/cursor_blink
+  echo auto > "$dri/crtc-0/crc/control"
+  # drm ends each line with a nul.
+  sums() { head -n 6 "$dri/crtc-0/crc/data" | tr -d "\000" | tail -n 1 | cut -d" " -f2-; }
+  printf "\033[?25l\033[2J" > /dev/tty1
+  sleep 1
+  a=$(sums)
+  i=0
+  while [ $i -lt 40 ]; do echo "stel console line $i" > /dev/tty1; i=$((i + 1)); done
+  sleep 1
+  b=$(sums)
+  echo "console: cleared $a, written $b"
+  [ "$a" != "$b" ] || exit 1
+  /bin/stel-drm flip || exit 1
+  sleep 1
+  grep -q "active=1" "$dri/state" || { echo "console: not back after a client"; exit 1; }
+  c=$(sums)
+  echo "console: after a client $c"
+  [ "$c" = "$b" ] || exit 1
+  ! dmesg | grep "flip_done timed out"'

@@ -7,6 +7,10 @@ leak=/sys/kernel/debug/kmemleak
 dmesg -c > /dev/null
 echo clear > "$leak" || exit 1
 insmod /stel.ko || exit 1
+# The console would change the frames a stage sums whenever the kernel logs.
+for v in /sys/class/vtconsole/vtcon*; do
+  grep -q "frame buffer" "$v/name" && echo 0 > "$v/bind" && sleep 1
+done
 bad=0
 "$@" || bad=1
 rmmod stel || bad=1

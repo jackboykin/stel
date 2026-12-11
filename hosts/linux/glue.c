@@ -24,6 +24,7 @@
 #include <linux/wait.h>
 #include <linux/workqueue.h>
 
+#include <drm/clients/drm_client_setup.h>
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_atomic_uapi.h>
@@ -34,6 +35,7 @@
 #include <drm/drm_drv.h>
 #include <drm/drm_dumb_buffers.h>
 #include <drm/drm_edid.h>
+#include <drm/drm_fb_helper.h>
 #include <drm/drm_file.h>
 #include <drm/drm_fourcc.h>
 #include <drm/drm_framebuffer.h>
@@ -1020,6 +1022,12 @@ static int stel_dumb_create(struct drm_file *file, struct drm_device *dev,
 	return stel_glue_bo_create(file, args->size, false, true, false, &args->handle);
 }
 
+#ifdef CONFIG_DRM_FBDEV_EMULATION
+static int stel_fbdev_probe(struct drm_fb_helper *helper, struct drm_fb_helper_surface_size *sizes);
+#else
+#define stel_fbdev_probe NULL
+#endif
+
 /* Not const: the ioctl count and version are Rust's, known at load. */
 static struct drm_driver stel_driver = {
 	.driver_features = DRIVER_GEM | DRIVER_MODESET | DRIVER_ATOMIC | DRIVER_RENDER,
@@ -1027,6 +1035,7 @@ static struct drm_driver stel_driver = {
 	.postclose = stel_drm_postclose,
 	.ioctls = stel_ioctls,
 	.dumb_create = stel_dumb_create,
+	.fbdev_probe = stel_fbdev_probe,
 	.gem_prime_import_sg_table = stel_prime_import_sg_table,
 	.fops = &stel_fops,
 	.name = "stel",
@@ -1638,9 +1647,9 @@ static int stel_kms_init(struct stel_device *sd)
 }
 
 /*
- * When the last file closes, the pipe goes dark: a client that closed its
- * framebuffers and left one on the pipe would otherwise hold it, and its
- * blocks, until unload.
+ * When the last file closes, the pipe shows the console, or goes dark with
+ * none: a client that closed its framebuffers and left one on the pipe
+ * would otherwise hold it, and its blocks, until unload.
  */
 /* drm exports these to its clients, and declares them only in its own headers. */
 bool drm_master_internal_acquire(struct drm_device *dev);
@@ -1650,6 +1659,8 @@ static int stel_client_restore(struct drm_client_dev *client, bool force)
 {
 	int r;
 
+	if (client->dev->fb_helper && client->dev->fb_helper->fb)
+		return -EAGAIN;
 	if (!drm_master_internal_acquire(client->dev))
 		return -EBUSY;
 	r = stel_darken(to_sd(client->dev));
@@ -1668,6 +1679,121 @@ static const struct drm_client_funcs stel_client_funcs = {
 	.restore = stel_client_restore,
 	.unregister = stel_client_unregister,
 };
+
+#ifdef CONFIG_DRM_FBDEV_EMULATION
+static int stel_fbdev_dirty(struct drm_fb_helper *helper, struct drm_clip_rect *clip)
+{
+	struct stel_device *sd = to_sd(helper->dev);
+	struct drm_framebuffer *fb = helper->fb;
+	u32 pitch = fb->pitches[0];
+	u32 cpp = fb->format->cpp[0];
+	size_t at, len;
+	const u8 *src;
+	u8 __iomem *dst;
+	int idx;
+	u32 y;
+
+	if (clip->x1 >= clip->x2 || clip->y1 >= clip->y2 || !drm_dev_enter(helper->dev, &idx))
+		return 0;
+	at = (size_t)clip->y1 * pitch + clip->x1 * cpp;
+	len = (size_t)(clip->x2 - clip->x1) * cpp;
+	src = (const u8 *)helper->info->screen_buffer + at;
+	down_read(&sd->reset_rw);
+	if (!stel_fb_stale(fb)) {
+		dst = sd->bars.vram + stel_fb_vram(fb) + at;
+		for (y = clip->y1; y < clip->y2; y++, src += pitch, dst += pitch)
+			memcpy_toio(dst, src, len);
+		stel_card_flush_hdp(sd->card);
+	}
+	up_read(&sd->reset_rw);
+	drm_dev_exit(idx);
+	return 0;
+}
+
+static const struct drm_fb_helper_funcs stel_fbdev_helper_funcs = {
+	.fb_dirty = stel_fbdev_dirty,
+};
+
+/* No owner, which fbcon would pin: only an open file holds stel loaded. */
+static int stel_fbdev_open(struct fb_info *info, int user)
+{
+	if (user && !try_module_get(THIS_MODULE))
+		return -ENODEV;
+	return 0;
+}
+
+static int stel_fbdev_release(struct fb_info *info, int user)
+{
+	if (user)
+		module_put(THIS_MODULE);
+	return 0;
+}
+
+FB_GEN_DEFAULT_DEFERRED_SYSMEM_OPS(stel_fbdev, drm_fb_helper_damage_range,
+				   drm_fb_helper_damage_area);
+
+static void stel_fbdev_destroy(struct fb_info *info)
+{
+	struct drm_fb_helper *helper = info->par;
+	void *shadow = info->screen_buffer;
+
+	if (!helper->dev)
+		return;
+	fb_deferred_io_cleanup(info);
+	drm_fb_helper_fini(helper);
+	vfree(shadow);
+	drm_client_buffer_delete(helper->buffer);
+	drm_client_release(&helper->client);
+}
+
+static const struct fb_ops stel_fbdev_ops = {
+	.fb_open = stel_fbdev_open,
+	.fb_release = stel_fbdev_release,
+	FB_DEFAULT_DEFERRED_OPS(stel_fbdev),
+	DRM_FB_HELPER_DEFAULT_OPS,
+	.fb_destroy = stel_fbdev_destroy,
+};
+
+static int stel_fbdev_probe(struct drm_fb_helper *helper, struct drm_fb_helper_surface_size *sizes)
+{
+	struct fb_info *info = helper->info;
+	u32 format =
+		drm_driver_legacy_fb_format(helper->dev, sizes->surface_bpp, sizes->surface_depth);
+	struct drm_client_buffer *buffer = drm_client_buffer_create_dumb(
+		&helper->client, sizes->surface_width, sizes->surface_height, format);
+	size_t size;
+	void *shadow;
+	int r;
+
+	if (IS_ERR(buffer))
+		return PTR_ERR(buffer);
+	size = (size_t)buffer->fb->pitches[0] * buffer->fb->height;
+	shadow = vzalloc(size);
+	if (!shadow) {
+		drm_client_buffer_delete(buffer);
+		return -ENOMEM;
+	}
+	helper->funcs = &stel_fbdev_helper_funcs;
+	helper->buffer = buffer;
+	helper->fb = buffer->fb;
+	drm_fb_helper_fill_info(info, helper, sizes);
+	info->fbops = &stel_fbdev_ops;
+	info->flags |= FBINFO_VIRTFB | FBINFO_READS_FAST;
+	info->screen_buffer = shadow;
+	info->fix.smem_len = size;
+	helper->fbdefio.delay = HZ / 20;
+	helper->fbdefio.deferred_io = drm_fb_helper_deferred_io;
+	info->fbdefio = &helper->fbdefio;
+	r = fb_deferred_io_init(info);
+	if (r) {
+		vfree(shadow);
+		helper->fb = NULL;
+		helper->buffer = NULL;
+		drm_client_buffer_delete(buffer);
+	}
+	return r;
+}
+#endif
 
 /* Also runs at once if registering it fails, while the card is still up. */
 static void stel_card_release(struct drm_device *dev, void *card)
@@ -1907,6 +2033,7 @@ static int stel_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 		goto err_irq;
 	}
 	drm_client_register(&sd->client);
+	drm_client_setup(&sd->drm, NULL);
 	drm_info(&sd->drm, "stel: card up\n");
 	return 0;
 
