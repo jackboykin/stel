@@ -1,0 +1,12 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 64) in;
+layout(constant_id = 0) const uint N = 4;
+layout(set = 0, binding = 0) readonly buffer IA { uint ia[]; };
+layout(set = 0, binding = 1) buffer OU { uint ou[]; };
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  uint acc = 0u;
+  [[unroll]] for (uint j = 0u; j < N; j++) acc = acc * 31u + ia[(i + j) & 63u];
+  ou[i] = acc;
+}

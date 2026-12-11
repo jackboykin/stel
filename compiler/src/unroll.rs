@@ -12,7 +12,9 @@ use crate::spirv_defs as spv;
 const MOST_TRIPS: u32 = 32;
 const MOST_GROWN: usize = 1 << 17;
 
+const UNROLL: u32 = 0x1;
 const DONT_UNROLL: u32 = 0x2;
+const MOST_ASKED: (u32, usize) = (8, 4096);
 
 struct Plan {
     header: usize,
@@ -116,7 +118,9 @@ impl SpvModule {
                 return None;
             }
         }
-        (trips <= 1 || indexes_own_array(f, &blocks, counter)).then_some(Plan {
+        let laid = self.live_size(f, &blocks, body) * trips as usize;
+        let asked = control & UNROLL != 0 && trips <= MOST_ASKED.0 && laid <= MOST_ASKED.1;
+        (trips <= 1 || asked || indexes_own_array(f, &blocks, counter)).then_some(Plan {
             header: h,
             blocks,
             merge,
@@ -125,6 +129,37 @@ impl SpvModule {
             preheader,
             trips,
         })
+    }
+
+    fn live_size(&self, f: &SpvFunc, blocks: &[usize], body: u32) -> usize {
+        let at: BTreeMap<u32, usize> = blocks.iter().map(|&b| (f.blocks[b].label, b)).collect();
+        let mut seen = BTreeSet::new();
+        let mut work = Vec::from([body]);
+        while let Some(l) = work.pop() {
+            let Some(&b) = at.get(&l).filter(|_| seen.insert(l)) else {
+                continue;
+            };
+            let Some(t) = f.blocks[b].insts.last() else {
+                continue;
+            };
+            let known = t.operands.first().and_then(|&c| self.const_u32(c));
+            match (t.opcode, known) {
+                (spv::OPBRANCHCONDITIONAL, Some(c)) => {
+                    work.push(t.operands[if c != 0 { 1 } else { 2 }])
+                }
+                (spv::OPSWITCH, Some(v)) => {
+                    let case = t.operands[2..]
+                        .chunks(2)
+                        .find(|c| c[0] == v && c.len() == 2);
+                    work.push(case.map_or(t.operands[1], |c| c[1]));
+                }
+                _ => work.extend(t.targets()),
+            }
+        }
+        seen.iter()
+            .filter_map(|l| at.get(l))
+            .map(|&b| f.blocks[b].insts.len())
+            .sum()
     }
 
     fn lay_out(&mut self, f: &mut SpvFunc, plan: &Plan) {

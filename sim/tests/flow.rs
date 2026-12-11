@@ -1508,3 +1508,19 @@ fn what_nothing_reaches_is_left_out() {
     let branches = ops(&sh).into_iter().filter(|op| matches!(op, Op::SBranch));
     assert_eq!(branches.count(), 0, "a branch is left around nothing");
 }
+
+#[test]
+fn a_short_loop_asked_to_unroll_is_flat() {
+    let ia = inputs();
+    for n in [4, 16] {
+        let sh = check_at("asked_o.spv", n, [0, 0], |i| {
+            (0..n as usize).fold(0u32, |a, j| {
+                a.wrapping_mul(31).wrapping_add(ia[(i + j) & 63])
+            })
+        });
+        let branches = ops(&sh)
+            .into_iter()
+            .filter(|op| op.name().starts_with("s_cbranch") || *op == Op::SBranch);
+        assert_eq!(branches.count() == 0, n == 4, "N {n}");
+    }
+}
