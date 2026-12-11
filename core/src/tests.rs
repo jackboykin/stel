@@ -188,7 +188,9 @@ fn gfx12_page_tables_map_2mib_huge_pdes_and_reject_conflicts() {
         | AMDGPU_PTE_READABLE
         | AMDGPU_PTE_WRITEABLE
         | AMDGPU_PTE_EXECUTABLE
-        | (MTYPE_UC << 54);
+        | (MTYPE_UC << 54)
+        // 2 MiB is 4 KiB << 9, in the fragment field at bit 7.
+        | (9 << 7);
     assert_eq!(pde0, gmc.vram_to_phys(b0.offset()) | expected_flags);
     assert_eq!(pde1, gmc.vram_to_phys(b1.offset()) | expected_flags);
     assert_ne!(MTYPE_NC, MTYPE_UC);
@@ -711,8 +713,8 @@ fn bring_up_and_shutdown_write_the_recorded_sequence() {
         });
         (text.lines().count(), sum)
     };
-    assert_eq!(run(false), (1660, 0xce96_b8a7_4d3b_642b), "cold");
-    assert_eq!(run(true), (1282, 0x0ff6_8939_d739_daad), "warm");
+    assert_eq!(run(false), (1660, 0xf2f1_a26f_a88a_c15a), "cold");
+    assert_eq!(run(true), (1282, 0x7910_e3c8_e2f1_57ee), "warm");
 }
 
 #[test]

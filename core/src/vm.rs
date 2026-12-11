@@ -80,6 +80,13 @@ pub enum Frame {
 
 const PTE_ADDR_MASK: u64 = 0x0000_ffff_ffff_f000;
 const HUGE_ADDR_MASK: u64 = 0x0000_ffff_ffe0_0000;
+
+/// The PTE fragment field (`amdgpu_vm.h`, bits 7..12). Each cu's l1 tlb
+/// caches a leaf at this size, not its level's, so a 2 MiB leaf says 2 MiB.
+const fn fragment(mask: u64) -> u64 {
+    let log2_pages = (!mask & PTE_ADDR_MASK).count_ones() as u64;
+    log2_pages << 7
+}
 const BUS_ADDR_LIMIT: u64 = 1u64 << 48;
 
 pub(super) struct BusCursor<'a> {
@@ -453,6 +460,7 @@ impl AddressSpace {
             Frame::Bus(bus) => (bus, AMDGPU_PTE_SYSTEM | AMDGPU_PTE_SNOOPED),
         };
         (addr & mask)
+            | fragment(mask)
             | AMDGPU_PTE_IS_PTE
             | AMDGPU_PTE_VALID
             | system
