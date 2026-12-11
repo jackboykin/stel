@@ -300,20 +300,20 @@ pub(crate) fn sqrt_f64(x: f64) -> f64 {
     f64::from_bits((((out_exp + 1023) as u64) << 52) | (m & ((1u64 << 52) - 1)))
 }
 
+/// `x * 2^k`, rounded once, as musl's `scalbn`.
 fn ldexp_f64(x: f64, k: i32) -> f64 {
-    if k >= 1024 {
-        return x * f64::INFINITY;
+    let (up, down) = (f64::from_bits(0x7fe << 52), f64::from_bits(0x036 << 52));
+    let (mut x, mut k) = (x, k);
+    for _ in 0..2 {
+        if k > 1023 {
+            x *= up;
+            k -= 1023;
+        } else if k < -1022 {
+            x *= down;
+            k += 969;
+        }
     }
-    if k <= -1075 {
-        return x * 0.0;
-    }
-    if k >= -1022 {
-        return x * f64::from_bits(((k + 1023) as u64) << 52);
-    }
-    let half = k / 2;
-    let s1 = f64::from_bits(((half + 1023) as u64) << 52);
-    let s2 = f64::from_bits(((k - half + 1023) as u64) << 52);
-    (x * s1) * s2
+    x * f64::from_bits(((k.clamp(-1022, 1023) + 1023) as u64) << 52)
 }
 
 /// `2^x` in `f64` to full 53-bit precision: range-reduced to `|r| <= 0.5` so
