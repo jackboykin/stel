@@ -543,11 +543,17 @@ impl<'a> LowerCtx<'a> {
     }
 
     fn known(&self, id: u32) -> Option<u32> {
-        let v = match self.val(id) {
-            Some(v) => v.as_scalar().ok()?,
-            None => return self.spv.const_u32(id),
-        };
-        self.consts.get(&v).copied()
+        let known = |v: &Val| self.consts.get(v).copied();
+        match self.val(id) {
+            None => self.spv.const_u32(id),
+            Some(LoweredVal::Scalar(v)) => known(v),
+            Some(LoweredVal::Vec(vs)) => match vs[..] {
+                [v] => known(&v),
+                [low, high] if self.is_int64_id(id) && known(&high) == Some(0) => known(&low),
+                _ => None,
+            },
+            Some(LoweredVal::Ptr(_)) => None,
+        }
     }
 
     fn val(&self, id: u32) -> Option<&LoweredVal> {
