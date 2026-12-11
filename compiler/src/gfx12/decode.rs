@@ -78,6 +78,10 @@ ops! {
     VRcpF32 "v_rcp_f32", VRsqF32 "v_rsq_f32", VSqrtF32 "v_sqrt_f32", VSinF32 "v_sin_f32",
     VCosF32 "v_cos_f32", VNotB32 "v_not_b32", VClzI32U32 "v_clz_i32_u32",
     VCtzI32B32 "v_ctz_i32_b32",
+    VCvtI32F64 "v_cvt_i32_f64", VCvtF64I32 "v_cvt_f64_i32", VCvtF32F64 "v_cvt_f32_f64",
+    VCvtF64F32 "v_cvt_f64_f32", VCvtU32F64 "v_cvt_u32_f64", VCvtF64U32 "v_cvt_f64_u32",
+    VTruncF64 "v_trunc_f64", VCeilF64 "v_ceil_f64", VRndneF64 "v_rndne_f64",
+    VFloorF64 "v_floor_f64",
     VCndmaskB32 "v_cndmask_b32", VAddF32 "v_add_f32", VSubF32 "v_sub_f32",
     VSubrevF32 "v_subrev_f32", VMulF32 "v_mul_f32", VFmacF32 "v_fmac_f32",
     VMinNumF32 "v_min_num_f32", VMaxNumF32 "v_max_num_f32", VMinI32 "v_min_i32",
@@ -86,6 +90,8 @@ ops! {
     VAndB32 "v_and_b32", VOrB32 "v_or_b32", VXorB32 "v_xor_b32", VAddNcU32 "v_add_nc_u32",
     VSubNcU32 "v_sub_nc_u32", VSubrevNcU32 "v_subrev_nc_u32",
     VCvtPkrtzF16F32 "v_cvt_pk_rtz_f16_f32",
+    VAddF64 "v_add_f64", VMulF64 "v_mul_f64", VMinNumF64 "v_min_num_f64",
+    VMaxNumF64 "v_max_num_f64", VFmaF64 "v_fma_f64",
     VFmaF32 "v_fma_f32", VBfeU32 "v_bfe_u32", VBfeI32 "v_bfe_i32", VBfiB32 "v_bfi_b32",
     VMulLoU32 "v_mul_lo_u32", VMulHiU32 "v_mul_hi_u32", VMulHiI32 "v_mul_hi_i32",
     VLshlAddU32 "v_lshl_add_u32", VAdd3U32 "v_add3_u32", VBcntU32B32 "v_bcnt_u32_b32", VMbcntLoU32B32 "v_mbcnt_lo_u32_b32",
@@ -101,6 +107,9 @@ ops! {
     VCmpOF32 "v_cmp_o_f32", VCmpUF32 "v_cmp_u_f32", VCmpNgeF32 "v_cmp_nge_f32",
     VCmpNlgF32 "v_cmp_nlg_f32", VCmpNgtF32 "v_cmp_ngt_f32", VCmpNleF32 "v_cmp_nle_f32",
     VCmpNeqF32 "v_cmp_neq_f32", VCmpNltF32 "v_cmp_nlt_f32",
+    VCmpEqF64 "v_cmp_eq_f64", VCmpLgF64 "v_cmp_lg_f64", VCmpLtF64 "v_cmp_lt_f64",
+    VCmpLeF64 "v_cmp_le_f64", VCmpGtF64 "v_cmp_gt_f64", VCmpGeF64 "v_cmp_ge_f64",
+    VCmpNeqF64 "v_cmp_neq_f64",
     VInterpP10F32 "v_interp_p10_f32", VInterpP2F32 "v_interp_p2_f32",
     BufferLoadB32 "buffer_load_b32", BufferLoadB64 "buffer_load_b64",
     BufferLoadB96 "buffer_load_b96", BufferLoadB128 "buffer_load_b128",
@@ -163,6 +172,32 @@ impl Op {
             2
         } else {
             1
+        }
+    }
+
+    pub fn valu_dwords(self) -> (u8, u8) {
+        match self {
+            Op::VCvtF64I32 | Op::VCvtF64U32 | Op::VCvtF64F32 => (2, 1),
+            Op::VCvtI32F64
+            | Op::VCvtU32F64
+            | Op::VCvtF32F64
+            | Op::VCmpEqF64
+            | Op::VCmpLgF64
+            | Op::VCmpLtF64
+            | Op::VCmpLeF64
+            | Op::VCmpGtF64
+            | Op::VCmpGeF64
+            | Op::VCmpNeqF64 => (1, 2),
+            Op::VTruncF64
+            | Op::VCeilF64
+            | Op::VRndneF64
+            | Op::VFloorF64
+            | Op::VAddF64
+            | Op::VMulF64
+            | Op::VMinNumF64
+            | Op::VMaxNumF64
+            | Op::VFmaF64 => (2, 2),
+            _ => (1, 1),
         }
     }
 }
@@ -297,6 +332,16 @@ const VOP1: &[(u32, Op)] = &[
     (d::OP_V_NOT_B32, Op::VNotB32),
     (d::OP_V_CLZ_I32_U32, Op::VClzI32U32),
     (d::OP_V_CTZ_I32_B32, Op::VCtzI32B32),
+    (d::OP_V_CVT_I32_F64, Op::VCvtI32F64),
+    (d::OP_V_CVT_F64_I32, Op::VCvtF64I32),
+    (d::OP_V_CVT_F32_F64, Op::VCvtF32F64),
+    (d::OP_V_CVT_F64_F32, Op::VCvtF64F32),
+    (d::OP_V_CVT_U32_F64, Op::VCvtU32F64),
+    (d::OP_V_CVT_F64_U32, Op::VCvtF64U32),
+    (d::OP_V_TRUNC_F64, Op::VTruncF64),
+    (d::OP_V_CEIL_F64, Op::VCeilF64),
+    (d::OP_V_RNDNE_F64, Op::VRndneF64),
+    (d::OP_V_FLOOR_F64, Op::VFloorF64),
 ];
 
 const VOP2: &[(u32, Op)] = &[
@@ -322,6 +367,10 @@ const VOP2: &[(u32, Op)] = &[
     (d::OP_V_SUB_NC_U32, Op::VSubNcU32),
     (d::OP_V_SUBREV_NC_U32, Op::VSubrevNcU32),
     (d::OP_V_CVT_PK_RTZ_F16_F32, Op::VCvtPkrtzF16F32),
+    (d::OP_V_ADD_F64, Op::VAddF64),
+    (d::OP_V_MUL_F64, Op::VMulF64),
+    (d::OP_V_MIN_NUM_F64, Op::VMinNumF64),
+    (d::OP_V_MAX_NUM_F64, Op::VMaxNumF64),
 ];
 
 const VOP3: &[(u32, Op)] = &[
@@ -341,6 +390,7 @@ const VOP3: &[(u32, Op)] = &[
     (d::OP_V_CVT_PK_U16_U32, Op::VCvtPkU16U32),
     (d::OP_V_CVT_PK_I16_I32, Op::VCvtPkI16I32),
     (d::OP_V_READLANE_B32, Op::VReadlaneB32),
+    (d::OP_V_FMA_F64, Op::VFmaF64),
 ];
 
 const VOP3SD: &[(u32, Op)] = &[
@@ -375,6 +425,13 @@ const VOPC: &[(u32, Op)] = &[
     (d::OP_V_CMP_NLE_F32, Op::VCmpNleF32),
     (d::OP_V_CMP_NEQ_F32, Op::VCmpNeqF32),
     (d::OP_V_CMP_NLT_F32, Op::VCmpNltF32),
+    (d::OP_V_CMP_EQ_F64, Op::VCmpEqF64),
+    (d::OP_V_CMP_LG_F64, Op::VCmpLgF64),
+    (d::OP_V_CMP_LT_F64, Op::VCmpLtF64),
+    (d::OP_V_CMP_LE_F64, Op::VCmpLeF64),
+    (d::OP_V_CMP_GT_F64, Op::VCmpGtF64),
+    (d::OP_V_CMP_GE_F64, Op::VCmpGeF64),
+    (d::OP_V_CMP_NEQ_F64, Op::VCmpNeqF64),
 ];
 
 const VINTERP: &[(u32, Op)] = &[
@@ -865,6 +922,7 @@ fn vop3_op(code: u32, pc: usize) -> Result<(Op, usize), DecodeError> {
     let arity = |op: Op| match op {
         Op::VNop => 0,
         Op::VFmaF32
+        | Op::VFmaF64
         | Op::VBfeU32
         | Op::VBfeI32
         | Op::VBfiB32
@@ -1474,6 +1532,16 @@ mod tests {
 
     fn valu_sample(op: Op) -> Vec<String> {
         let n = op.name();
+        let (result, source) = op.valu_dwords();
+        let v = |r: u8, dwords: u8| match dwords {
+            1 => format!("v{r}"),
+            _ => format!("v[{r}:{}]", r + dwords - 1),
+        };
+        let s = |r: u8| match source {
+            1 => format!("s{r}"),
+            _ => format!("s[{}:{r}]", r + 1 - source),
+        };
+        let (v5, v7, v9, v11) = (v(5, result), v(7, source), v(9, source), v(11, source));
         match op {
             Op::VNop => vec!["v_nop".into()],
             Op::VReadfirstlaneB32 => vec![format!("{n} s5, v7")],
@@ -1498,18 +1566,24 @@ mod tests {
             Op::VCvtF32F16 => vec![format!("{n}_e32 v5, v7.l"), format!("{n}_e64 v5, s7")],
             Op::VInterpP10F32 | Op::VInterpP2F32 => vec![format!("{n} v5, v7, v9, v11 wait_exp:2")],
             _ if VOP1.iter().any(|t| t.1 == op) => {
-                vec![format!("{n}_e32 v5, v7"), format!("{n}_e64 v5, s7")]
+                vec![
+                    format!("{n}_e32 {v5}, {v7}"),
+                    format!("{n}_e64 {v5}, {}", s(7)),
+                ]
             }
             _ if VOP2.iter().any(|t| t.1 == op) => {
-                vec![format!("{n}_e32 v5, v7, v9"), format!("{n}_e64 v5, s7, v9")]
+                vec![
+                    format!("{n}_e32 {v5}, {v7}, {v9}"),
+                    format!("{n}_e64 {v5}, {}, {v9}", s(7)),
+                ]
             }
             _ if VOPC.iter().any(|t| t.1 == op) => {
                 vec![
-                    format!("{n}_e32 vcc_lo, v5, v7"),
-                    format!("{n}_e64 s5, v7, s9"),
+                    format!("{n}_e32 vcc_lo, {v7}, {v9}"),
+                    format!("{n}_e64 s5, {v7}, {}", s(9)),
                 ]
             }
-            _ => vec![format!("{n} v5, v7, s9, v11")],
+            _ => vec![format!("{n} {v5}, {v7}, {}, {v11}", s(9))],
         }
     }
 
@@ -1667,6 +1741,9 @@ mod tests {
                     && i.words == 2
             },
         ),
+        ("v_add_f64 v[5:6], v[7:8], -v[9:10]", |i| {
+            i.dst == Dst::Vgpr(5) && i.src[..2] == [Src::Vgpr(7), Src::Vgpr(9)] && i.neg == 2
+        }),
         ("v_interp_p10_f32 v5, v7, v9, v11 wait_exp:3", |i| {
             i.dst == Dst::Vgpr(5)
                 && i.src == [Src::Vgpr(7), Src::Vgpr(9), Src::Vgpr(11)]

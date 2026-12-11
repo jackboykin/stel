@@ -305,11 +305,12 @@ fn collect_reads_writes(inst: &Inst, reads: &mut Vec<u16>, writes: &mut Vec<u16>
         }
         Unit::Valu => {
             if inst.op != Op::VNop {
+                let (result, source) = inst.op.valu_dwords();
                 reads.push(sgpr(EXEC_LO));
                 for &s in &inst.src {
-                    push_src(reads, s, 1);
+                    push_src(reads, s, source);
                 }
-                push_dst(writes, inst.dst, 1);
+                push_dst(writes, inst.dst, result);
                 push_dst(writes, inst.sdst, 1);
             }
         }

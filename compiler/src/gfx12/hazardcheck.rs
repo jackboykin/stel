@@ -599,13 +599,18 @@ fn check_and_step_ldsdir_hazards(
                 *age = if trans { 0 } else { *age + 1 };
             }
         }
+        let (result, source) = inst.op.valu_dwords();
+        let mut touch = |r: u8, dwords: u8| {
+            let ages = state.valu_age.iter_mut().skip(usize::from(r));
+            ages.take(usize::from(dwords)).for_each(|age| *age = 0);
+        };
         for &s in &inst.src {
             if let Src::Vgpr(r) = s {
-                state.valu_age[usize::from(r)] = 0;
+                touch(r, source);
             }
         }
         if let Dst::Vgpr(r) = inst.dst {
-            state.valu_age[usize::from(r)] = 0;
+            touch(r, result);
         }
     }
 
