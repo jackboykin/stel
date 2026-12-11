@@ -129,6 +129,18 @@ enum Mem {
     Workgroup,
 }
 
+impl Ptr {
+    fn make_coherent(&mut self) {
+        if let Ptr::Mem {
+            mem: Mem::Buffer { coherent, .. } | Mem::Global { coherent, .. },
+            ..
+        } = self
+        {
+            *coherent = true;
+        }
+    }
+}
+
 pub struct LoweredCompute {
     pub func: Function,
     pub user_data: ComputeUserData,
@@ -1009,12 +1021,8 @@ impl<'a> LowerCtx<'a> {
                 if mem_mask
                     & (spv::MEM_ACCESS_MAKEPOINTERVISIBLE | spv::MEM_ACCESS_NONPRIVATEPOINTER)
                     != 0
-                    && let Ptr::Mem {
-                        mem: Mem::Buffer { coherent, .. } | Mem::Global { coherent, .. },
-                        ..
-                    } = &mut ptr
                 {
-                    *coherent = true;
+                    ptr.make_coherent();
                 }
                 let loaded = self.lower_load(blk, ptr, res_ty)?;
                 self.set_val(res, loaded);
@@ -1027,12 +1035,8 @@ impl<'a> LowerCtx<'a> {
                 if mem_mask
                     & (spv::MEM_ACCESS_MAKEPOINTERAVAILABLE | spv::MEM_ACCESS_NONPRIVATEPOINTER)
                     != 0
-                    && let Ptr::Mem {
-                        mem: Mem::Buffer { coherent, .. } | Mem::Global { coherent, .. },
-                        ..
-                    } = &mut ptr
                 {
-                    *coherent = true;
+                    ptr.make_coherent();
                 }
                 if !matches!(ptr, Ptr::ConstArray { .. }) {
                     let val = self.get_val(blk, val_id)?;

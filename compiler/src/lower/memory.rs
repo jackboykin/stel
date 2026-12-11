@@ -731,13 +731,7 @@ impl LowerCtx<'_> {
     ) -> Result<(), CompileError> {
         let ptr_id = need_op(&inst.operands, 0, "OpAtomic")?;
         let mut ptr = self.resolve_ptr(blk, ptr_id)?;
-        if let Ptr::Mem {
-            mem: Mem::Buffer { coherent, .. } | Mem::Global { coherent, .. },
-            ..
-        } = &mut ptr
-        {
-            *coherent = true;
-        }
+        ptr.make_coherent();
         if inst.opcode == spv::OPATOMICLOAD {
             let res = need_result(inst, "OpAtomicLoad")?;
             let res_ty = inst
