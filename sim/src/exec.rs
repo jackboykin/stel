@@ -831,7 +831,8 @@ impl Wave {
     fn global(&mut self, i: &Inst, mem: &mut dyn Space) -> Result<(), SimError> {
         let is_load = decode::is_global_load(i.op);
         let is_store = decode::is_global_store(i.op);
-        if !is_load && !is_store {
+        let is_atomic = decode::is_global_atomic(i.op);
+        if !(is_load || is_store || is_atomic) {
             return Err(SimError::Unsupported(format!(
                 "{} at byte {:#x}",
                 i.op.name(),
@@ -851,6 +852,24 @@ impl Wave {
                 u64::from(self.v(va, lane)?) | (u64::from(self.v(va + 1, lane)?) << 32)
             };
             let addr = base.wrapping_add(i64::from(m.offset as i32) as u64);
+            if is_atomic {
+                let src = usize::from(m.data);
+                let mut w = [0u8; 4];
+                mem.read(addr, &mut w)?;
+                let old = u32::from_le_bytes(w);
+                let cmp = match i.op {
+                    Op::GlobalAtomicCmpswapB32 => self.v(src + 1, lane)?,
+                    _ => old,
+                };
+                if old == cmp {
+                    let new = atomic(i.op, old, self.v(src, lane)?);
+                    mem.write(addr, &new.to_le_bytes())?;
+                }
+                if let Dst::Vgpr(vdst) = i.dst {
+                    self.put_v(usize::from(vdst), lane, old)?;
+                }
+                continue;
+            }
             for k in 0..n {
                 let a = addr.wrapping_add(4 * k as u64);
                 if is_store {
@@ -1022,15 +1041,19 @@ impl Wave {
 
 fn atomic(op: Op, old: u32, val: u32) -> u32 {
     match op {
-        Op::BufferAtomicAddU32 | Op::DsAddRtnU32 => old.wrapping_add(val),
-        Op::BufferAtomicSubU32 | Op::DsSubRtnU32 => old.wrapping_sub(val),
-        Op::BufferAtomicMinI32 | Op::DsMinRtnI32 => (old as i32).min(val as i32) as u32,
-        Op::BufferAtomicMaxI32 | Op::DsMaxRtnI32 => (old as i32).max(val as i32) as u32,
-        Op::BufferAtomicMinU32 | Op::DsMinRtnU32 => old.min(val),
-        Op::BufferAtomicMaxU32 | Op::DsMaxRtnU32 => old.max(val),
-        Op::BufferAtomicAndB32 | Op::DsAndRtnB32 => old & val,
-        Op::BufferAtomicOrB32 | Op::DsOrRtnB32 => old | val,
-        Op::BufferAtomicXorB32 | Op::DsXorRtnB32 => old ^ val,
+        Op::BufferAtomicAddU32 | Op::GlobalAtomicAddU32 | Op::DsAddRtnU32 => old.wrapping_add(val),
+        Op::BufferAtomicSubU32 | Op::GlobalAtomicSubU32 | Op::DsSubRtnU32 => old.wrapping_sub(val),
+        Op::BufferAtomicMinI32 | Op::GlobalAtomicMinI32 | Op::DsMinRtnI32 => {
+            (old as i32).min(val as i32) as u32
+        }
+        Op::BufferAtomicMaxI32 | Op::GlobalAtomicMaxI32 | Op::DsMaxRtnI32 => {
+            (old as i32).max(val as i32) as u32
+        }
+        Op::BufferAtomicMinU32 | Op::GlobalAtomicMinU32 | Op::DsMinRtnU32 => old.min(val),
+        Op::BufferAtomicMaxU32 | Op::GlobalAtomicMaxU32 | Op::DsMaxRtnU32 => old.max(val),
+        Op::BufferAtomicAndB32 | Op::GlobalAtomicAndB32 | Op::DsAndRtnB32 => old & val,
+        Op::BufferAtomicOrB32 | Op::GlobalAtomicOrB32 | Op::DsOrRtnB32 => old | val,
+        Op::BufferAtomicXorB32 | Op::GlobalAtomicXorB32 | Op::DsXorRtnB32 => old ^ val,
         _ => val,
     }
 }
