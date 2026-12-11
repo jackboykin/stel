@@ -41,7 +41,7 @@ fn each_register_operand(op: &Op, mut f: impl FnMut(Val)) {
             addr: vaddr, data, ..
         }
         | Op::GlobalAtomic {
-            voff: vaddr, data, ..
+            addr: vaddr, data, ..
         } => {
             f(*vaddr);
             f(*data);
@@ -1524,38 +1524,51 @@ impl<'a> Emitter<'a> {
             Op::GlobalAtomic {
                 op,
                 base,
-                voff,
+                addr,
                 data,
                 offset,
             } => {
-                let saddr = self.sgpr_num(base)?;
-                let vaddr = self.vgpr_num(voff)?;
+                let saddr = match base {
+                    Some(base) => Sdst::Sgpr(self.sgpr_num(base)?),
+                    None => Sdst::Null,
+                };
+                let vaddr = self.vgpr_num(addr)?;
                 let vsrc = self.vgpr_num(data)?;
-                let w = op.dwords();
                 let (vdst, cpol) = match dst {
                     Some(d) => (self.vdst_of(d)?, Cpol::ATOMIC_RETURN),
                     None => (0, Cpol::DEFAULT),
                 };
-                let op = match op {
-                    Atomic::AddU32 => d::OP_GLOBAL_ATOMIC_ADD_U32,
-                    Atomic::MaxU32 => d::OP_GLOBAL_ATOMIC_MAX_U32,
-                    Atomic::OrderedAddB64 => d::OP_GLOBAL_ATOMIC_ORDERED_ADD_B64,
-                };
                 self.asm.vglobal(VGlobal {
-                    op,
+                    op: match op {
+                        Atomic::Dword(BufAtomic::Swap) => d::OP_GLOBAL_ATOMIC_SWAP_B32,
+                        Atomic::Dword(BufAtomic::Cmpswap) => d::OP_GLOBAL_ATOMIC_CMPSWAP_B32,
+                        Atomic::Dword(BufAtomic::AddU32) => d::OP_GLOBAL_ATOMIC_ADD_U32,
+                        Atomic::Dword(BufAtomic::SubU32) => d::OP_GLOBAL_ATOMIC_SUB_U32,
+                        Atomic::Dword(BufAtomic::MinI32) => d::OP_GLOBAL_ATOMIC_MIN_I32,
+                        Atomic::Dword(BufAtomic::MaxI32) => d::OP_GLOBAL_ATOMIC_MAX_I32,
+                        Atomic::Dword(BufAtomic::MinU32) => d::OP_GLOBAL_ATOMIC_MIN_U32,
+                        Atomic::Dword(BufAtomic::MaxU32) => d::OP_GLOBAL_ATOMIC_MAX_U32,
+                        Atomic::Dword(BufAtomic::And) => d::OP_GLOBAL_ATOMIC_AND_B32,
+                        Atomic::Dword(BufAtomic::Or) => d::OP_GLOBAL_ATOMIC_OR_B32,
+                        Atomic::Dword(BufAtomic::Xor) => d::OP_GLOBAL_ATOMIC_XOR_B32,
+                        Atomic::OrderedAddB64 => d::OP_GLOBAL_ATOMIC_ORDERED_ADD_B64,
+                    },
                     vdst,
                     vaddr,
                     vsrc,
-                    saddr: Sdst::Sgpr(saddr),
+                    saddr,
                     offset,
                     cpol,
                 });
                 // One that returns is counted as a load, one that does not
                 // as a store.
                 if dst.is_some() {
-                    self.wait.load.issue(vdst..vdst + w);
+                    self.wait.load.issue(vdst..vdst + op.returned());
                 } else {
-                    self.wait.store.issue((vsrc..vsrc + w).chain([vaddr]));
+                    let addr = vaddr..=vaddr + u8::from(base.is_none());
+                    self.wait
+                        .store
+                        .issue((vsrc..vsrc + op.dwords()).chain(addr));
                 }
             }
             Op::GlobalLoad {

@@ -478,7 +478,7 @@ fn record_vmem_ds_vgprs(inst: &Inst, state: &mut HazardState) {
                 target.set_range(inst.mem.data, n);
             }
             if let Dst::Vgpr(d) = inst.dst {
-                target.set_range(d, n);
+                target.set_range(d, decode::returned_dwords(inst.op));
             }
         }
         Unit::Image => {

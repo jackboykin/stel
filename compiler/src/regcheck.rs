@@ -878,16 +878,24 @@ fn check_inst_constraints(
         Op::GlobalAtomic {
             op,
             base,
-            voff,
+            addr,
             data,
             ..
         } => {
-            require_sgpr(func, ra, block, site, *base, 2)?;
-            require_vgpr(func, ra, block, site, *voff)?;
+            if let Some(base) = base {
+                require_sgpr(func, ra, block, site, *base, 2)?;
+            }
+            require_vgpr(func, ra, block, site, *addr)?;
             require_vgpr(func, ra, block, site, *data)?;
-            let w = op.dwords();
-            let ret = inst.dst.is_none_or(|d| func.info(d).width == w);
-            if func.info(*data).width != w || !ret {
+            if func.info(*addr).width != if base.is_some() { 1 } else { 2 } {
+                return Err(CheckError::InvalidOperand {
+                    block,
+                    site,
+                    msg: "GlobalAtomic addr must be a dword under a base and two without",
+                });
+            }
+            let ret = inst.dst.is_none_or(|d| func.info(d).width == op.returned());
+            if func.info(*data).width != op.dwords() || !ret {
                 return Err(CheckError::InvalidOperand {
                     block,
                     site,

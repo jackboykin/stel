@@ -240,17 +240,25 @@ impl BufAtomic {
 /// What a global atomic does to the memory it names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Atomic {
-    AddU32,
-    MaxU32,
+    Dword(BufAtomic),
     /// Over a pair `(id, value)` in memory: adds the source's high dword
     /// to `value` if its low dword equals `id`.
     OrderedAddB64,
 }
 
 impl Atomic {
+    /// The dwords it takes.
     pub const fn dwords(self) -> u8 {
         match self {
-            Self::AddU32 | Self::MaxU32 => 1,
+            Self::Dword(op) => op.dwords(),
+            Self::OrderedAddB64 => 2,
+        }
+    }
+
+    /// The dwords of what memory held before.
+    pub const fn returned(self) -> u8 {
+        match self {
+            Self::Dword(_) => 1,
             Self::OrderedAddB64 => 2,
         }
     }
@@ -406,12 +414,13 @@ pub enum Op {
         sub: u8,
         spread: u8,
     },
-    /// `op` on memory at `base + voff + offset`, `base` a 64-bit address.
-    /// With a destination it returns what memory held before.
+    /// `op` on memory at `addr + offset`: `addr` is a 64-bit address, or
+    /// under a `base` a dword added to that 64-bit address. With a
+    /// destination it returns what memory held before.
     GlobalAtomic {
         op: Atomic,
-        base: Val,
-        voff: Val,
+        base: Option<Val>,
+        addr: Val,
         data: Val,
         offset: i32,
     },
@@ -615,10 +624,10 @@ macro_rules! each_use {
                 coords.$iter().for_each(f);
             }
             Op::GlobalAtomic {
-                base, voff, data, ..
+                base, addr, data, ..
             } => {
-                f(base);
-                f(voff);
+                base.$iter().for_each(&mut f);
+                f(addr);
                 f(data);
             }
             Op::Exp { srcs, .. } => srcs.$iter().flatten().for_each(f),

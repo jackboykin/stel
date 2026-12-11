@@ -140,7 +140,17 @@ ops! {
     GlobalStoreB96 "global_store_b96", GlobalStoreB128 "global_store_b128",
     GlobalLoadU8 "global_load_u8", GlobalStoreB8 "global_store_b8",
     GlobalLoadU16 "global_load_u16", GlobalStoreB16 "global_store_b16",
-    GlobalAtomicAddU32 "global_atomic_add_u32", GlobalAtomicMaxU32 "global_atomic_max_u32",
+    GlobalAtomicSwapB32 "global_atomic_swap_b32",
+    GlobalAtomicCmpswapB32 "global_atomic_cmpswap_b32",
+    GlobalAtomicAddU32 "global_atomic_add_u32",
+    GlobalAtomicSubU32 "global_atomic_sub_u32",
+    GlobalAtomicMinI32 "global_atomic_min_i32",
+    GlobalAtomicMaxI32 "global_atomic_max_i32",
+    GlobalAtomicMinU32 "global_atomic_min_u32",
+    GlobalAtomicMaxU32 "global_atomic_max_u32",
+    GlobalAtomicAndB32 "global_atomic_and_b32",
+    GlobalAtomicOrB32 "global_atomic_or_b32",
+    GlobalAtomicXorB32 "global_atomic_xor_b32",
     GlobalAtomicOrderedAddB64 "global_atomic_ordered_add_b64",
     DsLoadB32 "ds_load_b32", DsLoadB64 "ds_load_b64", DsLoadB96 "ds_load_b96",
     DsLoadB128 "ds_load_b128", DsStoreB32 "ds_store_b32", DsStoreB64 "ds_store_b64",
@@ -496,8 +506,17 @@ const VGLOBAL: &[(u32, Op)] = &[
     (d::OP_GLOBAL_STORE_B8, Op::GlobalStoreB8),
     (d::OP_GLOBAL_LOAD_U16, Op::GlobalLoadU16),
     (d::OP_GLOBAL_STORE_B16, Op::GlobalStoreB16),
+    (d::OP_GLOBAL_ATOMIC_SWAP_B32, Op::GlobalAtomicSwapB32),
+    (d::OP_GLOBAL_ATOMIC_CMPSWAP_B32, Op::GlobalAtomicCmpswapB32),
     (d::OP_GLOBAL_ATOMIC_ADD_U32, Op::GlobalAtomicAddU32),
+    (d::OP_GLOBAL_ATOMIC_SUB_U32, Op::GlobalAtomicSubU32),
+    (d::OP_GLOBAL_ATOMIC_MIN_I32, Op::GlobalAtomicMinI32),
+    (d::OP_GLOBAL_ATOMIC_MAX_I32, Op::GlobalAtomicMaxI32),
+    (d::OP_GLOBAL_ATOMIC_MIN_U32, Op::GlobalAtomicMinU32),
     (d::OP_GLOBAL_ATOMIC_MAX_U32, Op::GlobalAtomicMaxU32),
+    (d::OP_GLOBAL_ATOMIC_AND_B32, Op::GlobalAtomicAndB32),
+    (d::OP_GLOBAL_ATOMIC_OR_B32, Op::GlobalAtomicOrB32),
+    (d::OP_GLOBAL_ATOMIC_XOR_B32, Op::GlobalAtomicXorB32),
     (
         d::OP_GLOBAL_ATOMIC_ORDERED_ADD_B64,
         Op::GlobalAtomicOrderedAddB64,
@@ -1069,8 +1088,6 @@ pub fn data_dwords(op: Op) -> u8 {
         | Op::GlobalStoreB8
         | Op::GlobalLoadU16
         | Op::GlobalStoreB16
-        | Op::GlobalAtomicAddU32
-        | Op::GlobalAtomicMaxU32
         | Op::DsLoadB32
         | Op::DsStoreB32
         | Op::DsLoadU8
@@ -1083,6 +1100,7 @@ pub fn data_dwords(op: Op) -> u8 {
         | Op::BufferStoreB64
         | Op::BufferLoadFormatXy
         | Op::BufferAtomicCmpswapB32
+        | Op::GlobalAtomicCmpswapB32
         | Op::GlobalLoadB64
         | Op::GlobalStoreB64
         | Op::GlobalAtomicOrderedAddB64
@@ -1107,8 +1125,17 @@ pub fn data_dwords(op: Op) -> u8 {
         | Op::DsStoreB128 => 4,
         Op::SLoadB256 => 8,
         Op::SLoadB512 => 16,
-        op if is_buffer_atomic(op) || is_ds_atomic(op) => 1,
+        op if is_buffer_atomic(op) || is_global_atomic(op) || is_ds_atomic(op) => 1,
         _ => 0,
+    }
+}
+
+/// The dwords an instruction writes to its destination: those of its data,
+/// but for a global compare and swap, which takes two and returns one.
+pub fn returned_dwords(op: Op) -> u8 {
+    match op {
+        Op::GlobalAtomicCmpswapB32 => 1,
+        op => data_dwords(op),
     }
 }
 
@@ -1136,6 +1163,25 @@ pub fn is_buffer_atomic(op: Op) -> bool {
             | Op::BufferAtomicAndB32
             | Op::BufferAtomicOrB32
             | Op::BufferAtomicXorB32
+    )
+}
+
+/// The global atomics on one dword, which do to it what the buffer atomic
+/// of the same name does.
+pub fn is_global_atomic(op: Op) -> bool {
+    matches!(
+        op,
+        Op::GlobalAtomicSwapB32
+            | Op::GlobalAtomicCmpswapB32
+            | Op::GlobalAtomicAddU32
+            | Op::GlobalAtomicSubU32
+            | Op::GlobalAtomicMinI32
+            | Op::GlobalAtomicMaxI32
+            | Op::GlobalAtomicMinU32
+            | Op::GlobalAtomicMaxU32
+            | Op::GlobalAtomicAndB32
+            | Op::GlobalAtomicOrB32
+            | Op::GlobalAtomicXorB32
     )
 }
 
@@ -1663,9 +1709,13 @@ mod tests {
             _ if is_global_store(op) => {
                 one(format!("{n} v[2:3], {}, off offset:16", data('v', op)))
             }
-            Op::GlobalAtomicAddU32 | Op::GlobalAtomicMaxU32 => {
-                one(format!("{n} v7, v5, s[8:9] offset:-4"))
-            }
+            Op::GlobalAtomicCmpswapB32 => one(format!(
+                "{n} v9, v[2:3], v[4:5], off offset:16 th:TH_ATOMIC_RETURN"
+            )),
+            _ if is_global_atomic(op) => vec![
+                format!("{n} v7, v5, s[8:9] offset:-4"),
+                format!("{n} v9, v[2:3], v5, off th:TH_ATOMIC_RETURN"),
+            ],
             Op::GlobalAtomicOrderedAddB64 => one(format!(
                 "{n} v[2:3], v7, v[4:5], s[8:9] th:TH_ATOMIC_RETURN"
             )),

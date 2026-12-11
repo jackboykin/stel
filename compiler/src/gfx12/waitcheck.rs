@@ -327,7 +327,7 @@ fn collect_reads_writes(inst: &Inst, reads: &mut Vec<u16>, writes: &mut Vec<u16>
             if !decode::is_global_load(inst.op) {
                 push_src(reads, Src::Vgpr(inst.mem.data), n);
             }
-            push_dst(writes, inst.dst, n);
+            push_dst(writes, inst.dst, decode::returned_dwords(inst.op));
         }
         Unit::Lds => {
             reads.push(sgpr(EXEC_LO));

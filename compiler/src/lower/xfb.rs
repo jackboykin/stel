@@ -13,7 +13,7 @@ use alloc::vec::Vec;
 use alloc::{format, vec};
 
 use super::LowerCtx;
-use crate::ir::{Atomic, BinOp, BlockId, CmpOp, Op, Part, Term, Val, ValInfo};
+use crate::ir::{Atomic, BinOp, BlockId, BufAtomic, CmpOp, Op, Part, Term, Val, ValInfo};
 use crate::record::{CompileError, XFB_BUFFERS};
 use crate::spirv::{Decorations, SpvModule, SpvType};
 use crate::spirv_defs as spv;
@@ -519,8 +519,8 @@ impl LowerCtx<'_> {
         // claimed theirs.
         let add = Op::GlobalAtomic {
             op: Atomic::OrderedAddB64,
-            base: feed.state,
-            voff,
+            base: Some(feed.state),
+            addr: voff,
             data,
             offset: 0,
         };
@@ -607,13 +607,13 @@ impl LowerCtx<'_> {
         let two = self.emit_const_s(blk, 2);
         let word = self.bin(blk, V, BinOp::Shl, lane, two);
         for (op, voff, data, offset) in [
-            (Atomic::AddU32, pair, back, 4),
-            (Atomic::MaxU32, word, end, STATE_ENDS),
+            (BufAtomic::AddU32, pair, back, 4),
+            (BufAtomic::MaxU32, word, end, STATE_ENDS),
         ] {
             let op = Op::GlobalAtomic {
-                op,
-                base: feed.state,
-                voff,
+                op: Atomic::Dword(op),
+                base: Some(feed.state),
+                addr: voff,
                 data,
                 offset,
             };
