@@ -205,7 +205,7 @@ struct Access {
     coherent: bool,
 }
 
-fn single_of_half(h: u32) -> u32 {
+pub(crate) fn single_of_half(h: u32) -> u32 {
     let (sign, exp, frac) = ((h & 0x8000) << 16, (h >> 10) & 31, h & 0x3ff);
     sign | match (exp, frac) {
         (0, 0) => 0,

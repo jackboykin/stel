@@ -1,6 +1,7 @@
 use alloc::format;
 use alloc::vec::Vec;
 
+use crate::opt::single_of_half;
 use crate::record::CompileError;
 use crate::spirv::{SpvConst, SpvInst, SpvModule, SpvType};
 use crate::spirv_defs as spv;
@@ -121,6 +122,7 @@ impl SpvModule {
                         | spv::OPLOGICALNOT
                         | spv::OPSCONVERT
                         | spv::OPUCONVERT
+                        | spv::OPFCONVERT
                 );
                 let (by_bits, b) = if unary {
                     (bits, a.clone())
@@ -128,7 +130,7 @@ impl SpvModule {
                     scalars(1)?
                 };
                 let folded: Option<Vec<u64>> = (a.iter().zip(&b))
-                    .map(|(&a, &b)| fold_scalar(op, bits, a, by_bits, b))
+                    .map(|(&a, &b)| fold_scalar(op, bits, a, by_bits, b, self.scalar_bits(ty)))
                     .collect();
                 let folded =
                     folded.ok_or_else(|| refuse(&format!("operation {op} is not done")))?;
@@ -161,9 +163,10 @@ impl SpvModule {
     }
 }
 
-/// Folds `op` over `a` and `b`, of `bits` and `by_bits`. What SPIR-V leaves
-/// undefined, a division by zero or a shift by the width or more, is zero.
-fn fold_scalar(op: u16, bits: u32, a: u64, by_bits: u32, b: u64) -> Option<u64> {
+/// Folds `op` over `a` and `b`, of `bits` and `by_bits`, to `to` bits.
+/// What SPIR-V leaves undefined, a division by zero or a shift by the
+/// width or more, is zero.
+fn fold_scalar(op: u16, bits: u32, a: u64, by_bits: u32, b: u64, to: u32) -> Option<u64> {
     let unsigned = |x: u64, bits: u32| x << (64 - bits) >> (64 - bits);
     let signed = |x: u64, bits: u32| (x << (64 - bits)) as i64 >> (64 - bits);
     let (sa, sb) = (signed(a, bits), signed(b, by_bits));
@@ -176,6 +179,7 @@ fn fold_scalar(op: u16, bits: u32, a: u64, by_bits: u32, b: u64) -> Option<u64> 
         spv::OPLOGICALNOT => is(a == 0),
         spv::OPSCONVERT => sa as u64,
         spv::OPUCONVERT => a,
+        spv::OPFCONVERT => float_at(to, float_of(bits, a)),
         spv::OPIADD => a.wrapping_add(b),
         spv::OPISUB => a.wrapping_sub(b),
         spv::OPIMUL => a.wrapping_mul(b),
@@ -204,4 +208,42 @@ fn fold_scalar(op: u16, bits: u32, a: u64, by_bits: u32, b: u64) -> Option<u64> 
         spv::OPSGREATERTHANEQUAL => is(sa >= sb),
         _ => return None,
     })
+}
+
+fn float_of(bits: u32, x: u64) -> f64 {
+    match bits {
+        16 => f64::from(f32::from_bits(single_of_half(x as u32))),
+        32 => f64::from(f32::from_bits(x as u32)),
+        _ => f64::from_bits(x),
+    }
+}
+
+fn float_at(bits: u32, x: f64) -> u64 {
+    match bits {
+        16 => half_of(x),
+        32 => u64::from((x as f32).to_bits()),
+        _ => x.to_bits(),
+    }
+}
+
+fn half_of(x: f64) -> u64 {
+    let b = x.to_bits();
+    let sign = b >> 48 & 0x8000;
+    let (exp, frac) = ((b >> 52 & 0x7ff) as i32, b & ((1 << 52) - 1));
+    if exp == 0x7ff {
+        return sign | 0x7c00 | if frac != 0 { 0x200 } else { 0 };
+    }
+    let e = exp - 1008;
+    if e >= 31 {
+        return sign | 0x7c00;
+    }
+    let shift = if e >= 1 { 42 } else { 43 - e };
+    if exp == 0 || shift > 54 {
+        return sign;
+    }
+    let m = frac | 1 << 52;
+    let (kept, lost, half) = (m >> shift, m & ((1 << shift) - 1), 1 << (shift - 1));
+    let up = lost > half || (lost == half && kept & 1 == 1);
+    let base = if e >= 1 { (e as u64 - 1) << 10 } else { 0 };
+    sign | (base + kept + u64::from(up))
 }
