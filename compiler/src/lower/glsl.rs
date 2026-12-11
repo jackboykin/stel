@@ -386,27 +386,31 @@ impl LowerCtx<'_> {
             this.get_val(blk, id)?.as_components()
         };
         let (a, b) = (operand(self, 0)?, operand(self, 1)?);
+        // Narrow operands come extended, so their whole sum or product is
+        // in the dword: its bits above their width are the high half.
+        let bits = self.component_bits(self.ty_of(operands[0])?);
         let (mut low, mut high) = (Vec::new(), Vec::new());
         for (&a, &b) in a.iter().zip(&b) {
-            let (l, h) = match op {
-                spv::OPIADDCARRY => {
-                    let sum = self.bin(blk, V, BinOp::Add, a, b);
-                    let wrapped = Op::Cmp(CmpOp::LtU32, sum, a);
-                    (sum, self.func.emit(blk, ValInfo::VCC, wrapped))
-                }
-                spv::OPISUBBORROW => {
-                    let diff = self.bin(blk, V, BinOp::Sub, a, b);
-                    let borrows = Op::Cmp(CmpOp::LtU32, a, b);
-                    (diff, self.func.emit(blk, ValInfo::VCC, borrows))
-                }
-                spv::OPUMULEXTENDED => (
-                    self.bin(blk, V, BinOp::Mul, a, b),
-                    self.bin(blk, V, BinOp::MulHiU, a, b),
-                ),
-                _ => (
-                    self.bin(blk, V, BinOp::Mul, a, b),
-                    self.bin(blk, V, BinOp::MulHiI, a, b),
-                ),
+            let whole = match op {
+                spv::OPIADDCARRY => BinOp::Add,
+                spv::OPISUBBORROW => BinOp::Sub,
+                _ => BinOp::Mul,
+            };
+            let l = self.bin(blk, V, whole, a, b);
+            let cmp = |this: &mut Self, x, y| {
+                (this.func).emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::LtU32, x, y))
+            };
+            let above = |this: &mut Self, shift| {
+                let by = this.emit_const_s(blk, bits);
+                this.bin(blk, V, shift, l, by)
+            };
+            let h = match (op, bits) {
+                (spv::OPISUBBORROW, _) => cmp(self, a, b),
+                (spv::OPIADDCARRY, 32) => cmp(self, l, a),
+                (spv::OPUMULEXTENDED, 32) => self.bin(blk, V, BinOp::MulHiU, a, b),
+                (spv::OPSMULEXTENDED, 32) => self.bin(blk, V, BinOp::MulHiI, a, b),
+                (spv::OPSMULEXTENDED, _) => above(self, BinOp::Ashr),
+                _ => above(self, BinOp::Lshr),
             };
             low.push(l);
             high.push(self.ensure_vgpr(blk, h));

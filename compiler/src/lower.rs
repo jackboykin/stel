@@ -768,6 +768,18 @@ impl<'a> LowerCtx<'a> {
                 | spv::OPFCONVERT
                 | spv::OPUCONVERT
                 | spv::OPSCONVERT
+                | spv::OPGROUPNONUNIFORMBROADCAST
+                | spv::OPGROUPNONUNIFORMBROADCASTFIRST
+                | spv::OPGROUPNONUNIFORMSHUFFLE
+                | spv::OPGROUPNONUNIFORMSHUFFLEXOR
+                | spv::OPGROUPNONUNIFORMSHUFFLEUP
+                | spv::OPGROUPNONUNIFORMSHUFFLEDOWN
+                | spv::OPSDOT
+                | spv::OPUDOT
+                | spv::OPSUDOT
+                | spv::OPSDOTACCSAT
+                | spv::OPUDOTACCSAT
+                | spv::OPSUDOTACCSAT
         );
         if moves {
             return Ok(Vec::new());
@@ -791,6 +803,9 @@ impl<'a> LowerCtx<'a> {
             | spv::OPSDIV
             | spv::OPSREM
             | spv::OPSMOD
+            | spv::OPSMULEXTENDED
+            | spv::OPGROUPNONUNIFORMSMIN
+            | spv::OPGROUPNONUNIFORMSMAX
             | spv::OPSHIFTRIGHTARITHMETIC
             | spv::OPSLESSTHAN
             | spv::OPSLESSTHANEQUAL
