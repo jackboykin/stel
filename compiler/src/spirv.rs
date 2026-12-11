@@ -824,8 +824,13 @@ impl SpvModule {
 
     pub fn const_u32(&self, id: u32) -> Option<u32> {
         match &self.constant(id)?.val {
+            SpvConst::Bool(b) => Some(u32::from(*b)),
             SpvConst::Scalar(v) => Some(*v),
             SpvConst::Scalar64(v) => u32::try_from(*v).ok(),
+            SpvConst::Words(ws) => match ws[..] {
+                [w] => Some(w),
+                _ => None,
+            },
             SpvConst::Null => Some(0),
             _ => None,
         }

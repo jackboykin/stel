@@ -363,11 +363,7 @@ fn analyze<'a>(spv: &'a SpvModule, funcs: Vec<&'a SpvFunc>) -> Result<Analysis<'
             _ => None,
         }
     };
-    let known = |id: u32| match spv.constant(id)?.val {
-        SpvConst::Bool(b) => Some(u32::from(b)),
-        SpvConst::Scalar(v) => Some(v),
-        _ => None,
-    };
+    let known = |id: u32| spv.const_u32(id);
     let mut trees = vec![None; spv.id_count];
     let mut constructs = 0;
     for f in &funcs {
