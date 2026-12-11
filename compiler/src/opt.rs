@@ -1,4 +1,4 @@
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -964,47 +964,113 @@ fn sink_loads(func: &mut Function) {
     }
 }
 
-/// Pass 4: Hoist memory loads as early as their operand definitions and any
-/// preceding memory store / barrier / EXEC mutation allow within each block,
-/// letting memory latency overlap with ALU before the first consumer's waitcnt.
 fn hoist_loads(func: &mut Function) {
+    let banks: Vec<Bank> = func.values.iter().map(|v| v.bank).collect();
+    let widths: Vec<u8> = func.values.iter().map(|v| v.width).collect();
     for blk in &mut func.blocks {
+        let mut term_reads = Vec::new();
+        blk.term.visit_uses(|u| term_reads.push(u));
         let mut i = 0;
         while i < blk.insts.len() {
-            if !blk.insts[i].op.is_load() {
-                i += 1;
-                continue;
-            }
-            let mut deps = Vec::new();
-            blk.insts[i].op.visit_uses(|u| {
-                deps.push(u);
-            });
-            let mut target = i;
-            let mut k = i;
-            while k > 0 {
-                k -= 1;
-                let prev = &blk.insts[k];
-                if prev.op.has_side_effects() {
-                    break;
-                }
-                if let Some(d) = prev.dst
-                    && deps.contains(&d)
-                {
-                    break;
-                }
-                // Keep relative order of loads so waitcnt FIFO counters stay monotonic.
-                if prev.op.is_load() {
-                    break;
-                }
-                target = k;
-            }
-            if target < i {
-                let inst = blk.insts.remove(i);
-                blk.insts.insert(target, inst);
+            if blk.insts[i].op.is_load() {
+                hoist_cone(&mut blk.insts, i, &widths, &banks, &term_reads);
             }
             i += 1;
         }
     }
+}
+
+/// Past this many dwords waiting, a hoist holds more registers than it
+/// hides latency.
+const MOST_IN_FLIGHT: usize = 64;
+
+fn in_flight(insts: &[Inst], at: usize, widths: &[u8]) -> usize {
+    let mut read = BTreeSet::new();
+    let mut dwords = 0;
+    for inst in insts[..at].iter().rev() {
+        if let Some(d) = inst.dst.filter(|d| inst.op.is_load() && !read.contains(d)) {
+            dwords += usize::from(widths[d.0 as usize]);
+        }
+        inst.op.visit_uses(|u| {
+            read.insert(u);
+        });
+    }
+    dwords
+}
+
+fn scc_kept(window: &[&Inst], later: &BTreeSet<Val>, banks: &[Bank]) -> bool {
+    let in_scc = |v: Val| banks[v.0 as usize] == Bank::Scc;
+    let mut pending: BTreeMap<Val, usize> = BTreeMap::new();
+    for inst in window {
+        inst.op.visit_uses(|u| {
+            if in_scc(u) {
+                *pending.entry(u).or_default() += 1;
+            }
+        });
+    }
+    for &v in later.iter().filter(|&&v| in_scc(v)) {
+        *pending.entry(v).or_default() += 1;
+    }
+    let made: BTreeSet<Val> = window.iter().filter_map(|i| i.dst).collect();
+    let mut live: Option<Val> = pending.keys().copied().find(|v| !made.contains(v));
+    for inst in window {
+        inst.op.visit_uses(|u| {
+            if let Some(n) = pending.get_mut(&u) {
+                *n -= 1;
+            }
+        });
+        let open = live.is_some_and(|v| pending.get(&v).is_some_and(|&n| n > 0));
+        let dst = inst.dst.map(|d| banks[d.0 as usize]);
+        let writes = dst == Some(Bank::Scc) || crate::gfx12::clobbers_scc(&inst.op, dst);
+        if writes && open {
+            return false;
+        }
+        if dst == Some(Bank::Scc) {
+            live = inst.dst;
+        }
+    }
+    true
+}
+
+fn hoist_cone(insts: &mut Vec<Inst>, i: usize, widths: &[u8], banks: &[Bank], term_reads: &[Val]) {
+    let fence = |x: &Inst| x.op.is_load() || x.op.has_side_effects();
+    let start = insts[..i].iter().rposition(fence).map_or(0, |k| k + 1);
+    let width = insts[i]
+        .dst
+        .map_or(0, |d| usize::from(widths[d.0 as usize]));
+    if in_flight(insts, start, widths) + width > MOST_IN_FLIGHT {
+        return;
+    }
+    let mut needed: Vec<Val> = Vec::new();
+    insts[i].op.visit_uses(|u| needed.push(u));
+    let mut cone = vec![false; i - start];
+    for k in (start..i).rev() {
+        if insts[k].dst.is_some_and(|d| needed.contains(&d)) {
+            cone[k - start] = true;
+            insts[k].op.visit_uses(|u| needed.push(u));
+        }
+    }
+    if cone.iter().all(|&c| c) {
+        return;
+    }
+    let first = |k: usize| k == i - start || cone[k];
+    let order: Vec<usize> = (0..=i - start)
+        .filter(|&k| first(k))
+        .chain((0..=i - start).filter(|&k| !first(k)))
+        .collect();
+    let mut later: BTreeSet<Val> = term_reads.iter().copied().collect();
+    for inst in &insts[i + 1..] {
+        inst.op.visit_uses(|u| {
+            later.insert(u);
+        });
+    }
+    let window: Vec<&Inst> = order.iter().map(|&k| &insts[start + k]).collect();
+    if !scc_kept(&window, &later, banks) {
+        return;
+    }
+    let mut taken: Vec<Option<Inst>> = insts.drain(start..=i).map(Some).collect();
+    let moved = order.iter().filter_map(|&k| taken[k].take());
+    insts.splice(start..start, moved.collect::<Vec<_>>());
 }
 
 /// Pass 4b: Sink buffer stores past subsequent pure ALU instructions within
@@ -1089,6 +1155,59 @@ fn dce(func: &mut Function) {
 mod tests {
     use super::*;
     use crate::ir::Phi;
+
+    fn load(f: &mut Function, b: BlockId, base: Val, addr: Val) -> Val {
+        let op = Op::GlobalLoad {
+            base: Some(base),
+            addr,
+            offset: 0,
+            width: 1,
+            part: Part::Dwords,
+            coherent: false,
+        };
+        f.emit(b, ValInfo::V1, op)
+    }
+
+    #[test]
+    fn a_hoist_leaves_scc_until_it_is_read() {
+        let mut f = Function::new(0, 0, 0);
+        let b = f.new_block();
+        let [s0, s1] = [0, 1].map(|idx| f.emit(b, ValInfo::S1, Op::UserSgpr { idx, width: 1 }));
+        let base = f.emit(b, ValInfo::sgpr(2), Op::UserSgpr { idx: 2, width: 2 });
+        let zero = f.emit(b, ValInfo::V1, Op::Const(0));
+        let c = f.emit(b, ValInfo::SCC, Op::Cmp(CmpOp::LtU32, s0, s1));
+        let store = Op::GlobalStore {
+            base: Some(base),
+            addr: zero,
+            data: zero,
+            offset: 0,
+            width: 1,
+            part: Part::Dwords,
+            coherent: false,
+        };
+        f.emit_void(b, store);
+        load(&mut f, b, base, zero);
+        let pick = Op::Select {
+            cond: c,
+            if_true: s0,
+            if_false: s1,
+        };
+        let picked = f.emit(b, ValInfo::S1, pick);
+        let sum = f.emit(b, ValInfo::S1, Op::Bin(BinOp::Add, s0, s1));
+        let word = f.emit(b, ValInfo::V1, Op::Copy(sum));
+        load(&mut f, b, base, word);
+        hoist_loads(&mut f);
+        let at = |v: Val| f.blocks[0].insts.iter().position(|i| i.dst == Some(v));
+        let [made, read] = [c, picked].map(|v| at(v).unwrap_or(0));
+        let between = &f.blocks[0].insts[made + 1..read];
+        let writes = |i: &Inst| {
+            crate::gfx12::clobbers_scc(&i.op, i.dst.map(|d| f.values[d.0 as usize].bank))
+        };
+        assert!(
+            !between.iter().any(writes),
+            "scc is written before it is read"
+        );
+    }
 
     #[test]
     fn a_way_from_nowhere_keeps_no_blocks_apart() {

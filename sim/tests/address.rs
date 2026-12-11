@@ -166,3 +166,22 @@ fn a_word_written_is_read_after() {
         );
     }
 }
+
+#[test]
+fn hoisted_loads_fit_in_a_lane() {
+    let mem: Vec<u32> = (0..16384 + 64u32)
+        .map(|i| i.wrapping_mul(0x9e37_79b1) ^ i >> 3)
+        .collect();
+    for name in ["flight", "flight_o"] {
+        let out = run_at(name, &mem, |at| [at, 0]);
+        for i in 0..LANES {
+            let quad = |k: usize| &mem[4 * (k * 64 + i)..4 * (k * 64 + i) + 4];
+            let mixed = |acc: u32, q: &[u32]| {
+                acc.wrapping_mul(31)
+                    .wrapping_add((q[0] ^ q[1]).wrapping_add(q[2].wrapping_mul(q[3])))
+            };
+            let want = (0..64).fold(0, |acc, k| mixed(acc, quad(k)));
+            assert_eq!(out[16384 + i], want, "{name} lane {i}");
+        }
+    }
+}
