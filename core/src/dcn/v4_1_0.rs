@@ -864,10 +864,8 @@ pub(crate) fn adopt<P: Platform>(p: &P, ips: &IpTable, route: Route) -> Result<(
     let read = |reg| block.read(reg).ok();
     let Route { otg, pipe, .. } = route;
     cursor(p, ips, route, None)?;
-    hub(&block)?;
-    widen_buffer(p, ips, pipe)?;
+    rest(&block, route)?;
     pass_through(&block, pipe)?;
-    color_through(&block, pipe)?;
     let lit = timing(&read, otg).map(|(t, _)| t);
     let lit = lit.ok_or(ErrorKind::Unsupported.at("the lit pipe's timing", otg, 0u8))?;
     let vstartup = field_get(
