@@ -701,31 +701,15 @@ pub fn check(code: &[u32]) -> Result<(), CompileError> {
 #[cfg(test)]
 mod tests {
     use alloc::vec;
-    use alloc::vec::Vec;
 
     use super::*;
-    use crate::tests::assemble;
+    use crate::tests::{assemble, replace_first_op};
     use crate::{
         BindingDesc, BindingKind, PipelineLayoutDesc, SetLayoutDesc, compile_compute,
         compile_pixel, compile_vertex,
     };
 
     const S_NOP_0: u32 = 0xbf80_0000;
-
-    fn replace_first_op(code: &[u32], target: Op, replacement: u32) -> Vec<u32> {
-        let mut out = code.to_vec();
-        let mut pc = 0;
-        while pc < out.len() {
-            let inst = decode::decode(&out, pc).unwrap();
-            if inst.op == target {
-                assert_eq!(inst.words, 1);
-                out[pc] = replacement;
-                return out;
-            }
-            pc += usize::from(inst.words);
-        }
-        panic!("did not find {} in shader", target.name());
-    }
 
     fn ssbo_layout(n_bindings: u32, push_bytes: u32) -> PipelineLayoutDesc {
         PipelineLayoutDesc {
@@ -772,10 +756,8 @@ mod tests {
         check(exec).unwrap();
 
         // Replace every s_wait_dscnt one by one and confirm each is caught.
-        let mut pc = 0;
         let mut tested = 0;
-        while pc < exec.len() {
-            let inst = decode::decode(exec, pc).unwrap();
+        for (pc, inst) in decode::insts(exec).map(Result::unwrap) {
             if inst.op == Op::SWaitDscnt {
                 let mut mutated = exec.to_vec();
                 mutated[pc] = S_NOP_0;
@@ -786,7 +768,6 @@ mod tests {
                 );
                 tested += 1;
             }
-            pc += usize::from(inst.words);
         }
         assert!(tested >= 2, "expected at least store+load dscnt waits");
     }
@@ -824,18 +805,11 @@ mod tests {
         check(ps_exec).unwrap();
         // Mutate the first v_interp_p10_f32's wait_exp field from 0 to 7 (no wait).
         let mut no_ps_exp = ps_exec.to_vec();
-        let mut pc = 0;
-        let mut patched = false;
-        while pc < no_ps_exp.len() {
-            let inst = decode::decode(&no_ps_exp, pc).unwrap();
-            if inst.op == Op::VInterpP10F32 {
-                no_ps_exp[pc] = (no_ps_exp[pc] & !(0x7 << 8)) | (0x7 << 8);
-                patched = true;
-                break;
-            }
-            pc += usize::from(inst.words);
-        }
-        assert!(patched, "expected v_interp_p10_f32 in tri_rgb.frag");
+        let (pc, _) = decode::insts(ps_exec)
+            .map(Result::unwrap)
+            .find(|(_, i)| i.op == Op::VInterpP10F32)
+            .expect("expected v_interp_p10_f32 in tri_rgb.frag");
+        no_ps_exp[pc] |= 0x7 << 8;
         let err = check(&no_ps_exp).unwrap_err();
         assert!(
             err.msg.contains("expcnt"),

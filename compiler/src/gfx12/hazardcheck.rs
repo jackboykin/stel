@@ -683,28 +683,11 @@ pub fn check(code: &[u32]) -> Result<(), CompileError> {
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec::Vec;
-
     use super::*;
     use crate::compile_compute;
-    use crate::tests::{assemble, ssbo_layout, words};
+    use crate::tests::{assemble, replace_first_op, ssbo_layout, words};
 
     const S_NOP_0: u32 = 0xbf80_0000;
-
-    fn replace_first_op(code: &[u32], target: Op, replacement: u32) -> Vec<u32> {
-        let mut out = code.to_vec();
-        let mut pc = 0;
-        while pc < out.len() {
-            let inst = decode::decode(&out, pc).unwrap();
-            if inst.op == target {
-                assert_eq!(inst.words, 1);
-                out[pc] = replacement;
-                return out;
-            }
-            pc += usize::from(inst.words);
-        }
-        panic!("did not find {} in shader", target.name());
-    }
 
     #[test]
     fn plant_stripped_wait_alu_on_compiled_shader() {

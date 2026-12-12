@@ -782,6 +782,20 @@ impl Words<'_> {
     }
 }
 
+pub fn insts(code: &[u32]) -> impl Iterator<Item = Result<(usize, Inst), DecodeError>> + '_ {
+    let mut pc = 0;
+    core::iter::from_fn(move || {
+        let at = pc;
+        (at < code.len()).then(|| {
+            let inst = decode(code, at);
+            pc = inst
+                .as_ref()
+                .map_or(code.len(), |i| at + usize::from(i.words));
+            inst.map(|i| (at, i))
+        })
+    })
+}
+
 pub fn decode(code: &[u32], pc: usize) -> Result<Inst, DecodeError> {
     let w = Words { code, pc };
     let w0 = w.at(0)?;
@@ -1405,15 +1419,12 @@ pub(crate) fn build_cfg(code: &[u32]) -> Result<MachineCfg, DecodeError> {
     if code.is_empty() {
         return Err(DecodeError("empty shader code".into()));
     }
-    let mut insts = Vec::new();
+    let insts: Vec<DecodedInst> = insts(code)
+        .map(|r| r.map(|(pc, inst)| DecodedInst { pc, inst }))
+        .collect::<Result<_, _>>()?;
     let mut word_to_idx: Vec<Option<usize>> = vec![None; code.len()];
-    let mut pc = 0usize;
-    while pc < code.len() {
-        let inst = decode(code, pc)?;
-        let idx = insts.len();
-        word_to_idx[pc] = Some(idx);
-        insts.push(DecodedInst { pc, inst });
-        pc += usize::from(inst.words);
+    for (idx, di) in insts.iter().enumerate() {
+        word_to_idx[di.pc] = Some(idx);
     }
 
     let mut is_leader = vec![false; insts.len()];
@@ -1747,14 +1758,8 @@ mod tests {
     }
 
     fn decode_all(words: &[u32]) -> Vec<Inst> {
-        let mut out = Vec::new();
-        let mut pc = 0;
-        while pc < words.len() {
-            let i = decode(words, pc).unwrap_or_else(|e| panic!("instruction {}: {e}", out.len()));
-            pc += usize::from(i.words);
-            out.push(i);
-        }
-        out
+        let each = insts(words).map(|r| r.unwrap_or_else(|e| panic!("{e}")).1);
+        each.collect()
     }
 
     #[test]

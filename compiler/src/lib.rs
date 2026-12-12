@@ -224,6 +224,22 @@ mod tests {
         text
     }
 
+    pub(crate) fn replace_first_op(
+        code: &[u32],
+        target: gfx12::decode::Op,
+        replacement: u32,
+    ) -> Vec<u32> {
+        let found = gfx12::decode::insts(code)
+            .map(Result::unwrap)
+            .find(|(_, i)| i.op == target);
+        let (pc, inst) =
+            found.unwrap_or_else(|| panic!("did not find {} in shader", target.name()));
+        assert_eq!(inst.words, 1);
+        let mut out = code.to_vec();
+        out[pc] = replacement;
+        out
+    }
+
     pub(crate) fn ssbo_layout(n_bindings: u32, push_bytes: u32) -> PipelineLayoutDesc {
         PipelineLayoutDesc {
             sets: vec![SetLayoutDesc {
