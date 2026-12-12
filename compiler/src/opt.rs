@@ -353,6 +353,19 @@ fn bytes_of(op: &Op, of: impl Fn(Val) -> Bytes, k: impl Fn(Val) -> Option<u32>) 
     }
 }
 
+/// The low bytes a narrow load fills. The card zeroes the rest.
+fn loaded_bytes(op: &Op) -> Option<usize> {
+    let (Op::BufferLoad { part, .. } | Op::GlobalLoad { part, .. } | Op::DsLoad { part, .. }) = *op
+    else {
+        return None;
+    };
+    match part {
+        Part::Dwords => None,
+        Part::Half => Some(2),
+        Part::Byte => Some(1),
+    }
+}
+
 fn bytes_reassembled(func: &mut Function) {
     let n = func.values.len();
     let mut konst: Vec<Option<u32>> = vec![None; n];
@@ -373,14 +386,20 @@ fn bytes_reassembled(func: &mut Function) {
                 konst[d.0 as usize] = Some(c);
             }
             let of = |v: Val| bytes[v.0 as usize].unwrap_or_else(|| own(v));
-            let Some(found) = bytes_of(&inst.op, of, |v| konst[v.0 as usize]) else {
-                continue;
+            let found = match loaded_bytes(&inst.op) {
+                Some(n) => Some(kept(own(d), |i| i < n, Byte::Zero)),
+                None => bytes_of(&inst.op, of, |v| konst[v.0 as usize]),
+            };
+            let Some(found) = found else { continue };
+            let whole = match found[0] {
+                Byte::Of(w, 0) if found == of(w) => Some(w),
+                _ => None,
             };
             bytes[d.0 as usize] = Some(found);
-            let Byte::Of(w, 0) = found[0] else { continue };
+            let Some(w) = whole else { continue };
             let (wi, di) = (&func.values[w.0 as usize], &func.values[d.0 as usize]);
             let fits = wi.width == 1 && (di.bank == Bank::Vgpr || wi.bank == di.bank);
-            if found == own(w) && w != d && fits {
+            if w != d && fits {
                 inst.op = Op::Copy(w);
             }
         }
@@ -1233,6 +1252,46 @@ mod tests {
         assert!(
             at(first) < at(plain) && at(plain) < at(gathered),
             "a load whose address is ready waits behind one that reads a load"
+        );
+    }
+
+    #[test]
+    fn a_narrow_load_is_its_own_low_bits() {
+        let mut f = Function::new(0, 0, 0);
+        let b = f.new_block();
+        let at = f.emit(b, ValInfo::V1, Op::Const(0));
+        let half = Op::DsLoad {
+            vaddr: at,
+            offset: 0,
+            width: 1,
+            part: Part::Half,
+        };
+        let half = f.emit(b, ValInfo::V1, half);
+        let [low, byte] = [16, 8].map(|width| {
+            let src = half;
+            f.emit(
+                b,
+                ValInfo::V1,
+                Op::BfeU32 {
+                    src,
+                    offset: 0,
+                    width,
+                },
+            )
+        });
+        bytes_reassembled(&mut f);
+        let op = |v: Val| {
+            f.blocks[0]
+                .insts
+                .iter()
+                .find(|i| i.dst == Some(v))
+                .map(|i| &i.op)
+        };
+        assert_eq!(op(low), Some(&Op::Copy(half)));
+        assert!(
+            matches!(op(byte), Some(Op::BfeU32 { .. })),
+            "{:?}",
+            op(byte)
         );
     }
 
