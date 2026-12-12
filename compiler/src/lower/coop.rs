@@ -26,9 +26,11 @@ impl LowerCtx<'_> {
         match inst.opcode {
             spv::OPCOOPERATIVEMATRIXMULADDKHR => {
                 let res = need_result(inst, "OpCooperativeMatrixMulAddKHR")?;
-                if ops.get(3).is_some_and(|&how| how != 0) {
+                // Sign bits only matter for integers; a float product ignores them.
+                let saturates = spv::COOP_OPERANDS_SATURATINGACCUMULATIONKHR;
+                if ops.get(3).is_some_and(|&how| how & saturates != 0) {
                     return Err(CompileError::new(
-                        "a cooperative matrix product of signed or saturating elements",
+                        "a cooperative matrix product that saturates",
                     ));
                 }
                 let mut whole = |k: usize| {
