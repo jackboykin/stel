@@ -1015,6 +1015,7 @@ fn sink_loads(func: &mut Function) {
 
 /// A load goes out ahead of loads that wait on a load, into registers to spare.
 fn hoist_loads(func: &mut Function) {
+    let room = MOST_IN_FLIGHT.min(crate::regalloc::spare_vgprs(func));
     let banks: Vec<Bank> = func.values.iter().map(|v| v.bank).collect();
     let widths: Vec<u8> = func.values.iter().map(|v| v.width).collect();
     let mut waits = vec![0u32; func.values.len()];
@@ -1032,7 +1033,15 @@ fn hoist_loads(func: &mut Function) {
         let mut i = 0;
         while i < blk.insts.len() {
             if blk.insts[i].op.is_load() {
-                hoist_cone(&mut blk.insts, i, &widths, &banks, &waits, &term_reads);
+                hoist_cone(
+                    &mut blk.insts,
+                    i,
+                    room,
+                    &widths,
+                    &banks,
+                    &waits,
+                    &term_reads,
+                );
             }
             i += 1;
         }
@@ -1041,7 +1050,6 @@ fn hoist_loads(func: &mut Function) {
 }
 
 /// Past this many dwords waiting, a hoist holds more registers than it
-/// hides latency.
 const MOST_IN_FLIGHT: usize = 64;
 
 fn in_flight(insts: &[Inst], at: usize, widths: &[u8]) -> usize {
@@ -1095,6 +1103,7 @@ fn scc_kept(window: &[&Inst], later: &BTreeSet<Val>, banks: &[Bank]) -> bool {
 fn hoist_cone(
     insts: &mut Vec<Inst>,
     i: usize,
+    room: usize,
     widths: &[u8],
     banks: &[Bank],
     waits: &[u32],
@@ -1107,7 +1116,7 @@ fn hoist_cone(
     let width = insts[i]
         .dst
         .map_or(0, |d| usize::from(widths[d.0 as usize]));
-    if in_flight(insts, start, widths) + width > MOST_IN_FLIGHT {
+    if in_flight(insts, start, widths) + width > room {
         return;
     }
     let mut needed: Vec<Val> = Vec::new();
