@@ -1281,6 +1281,27 @@ impl<'a> LowerCtx<'a> {
                 let out = self.lower_float_convert(blk, src_id, dst_ty)?;
                 self.set_val(res, out);
             }
+            // To a half and back rounds to nearest, overflows to an
+            // infinity and keeps a NaN. A subnormal half is neither the
+            // value nor zero, the only two the result may be, so it flushes.
+            spv::OPQUANTIZETOF16 => {
+                let res = need_result(inst, "OpQuantizeToF16")?;
+                let src = self.get_val(blk, need_op(&inst.operands, 0, "OpQuantizeToF16")?)?;
+                let [mag, sign, normal] =
+                    [0x7fff_ffff, 0x8000_0000, 0x3880_0000].map(|k| self.emit_const_s(blk, k));
+                let out = (src.as_components()?.into_iter())
+                    .map(|x| {
+                        let h = self.un(blk, ValInfo::V1, UnOp::CvtF16F32, x);
+                        let q = self.un(blk, ValInfo::V1, UnOp::CvtF32F16, h);
+                        let m = self.bin(blk, ValInfo::V1, BinOp::And, q, mag);
+                        let tiny =
+                            (self.func).emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::LtU32, m, normal));
+                        let zero = self.bin(blk, ValInfo::V1, BinOp::And, q, sign);
+                        self.select(blk, ValInfo::V1, tiny, zero, q)
+                    })
+                    .collect();
+                self.set_val(res, LoweredVal::from_components(out));
+            }
             spv::OPCONVERTSTOF | spv::OPCONVERTUTOF | spv::OPCONVERTFTOS | spv::OPCONVERTFTOU => {
                 let res = need_result(inst, "OpConvert")?;
                 let out = self.lower_convert(blk, inst)?;

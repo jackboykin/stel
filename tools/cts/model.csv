@@ -4,16 +4,6 @@ dEQP-VK.compute.pipeline.device_group.device_index,Fail
 dEQP-VK.compute.pipeline.zero_initialize_workgroup_memory.max_workgroup_memory.128,Timeout
 dEQP-VK.compute.pipeline.zero_initialize_workgroup_memory.max_workgroup_memory.64,Timeout
 dEQP-VK.spirv_assembly.instruction.compute.opphi.wide,Fail
-dEQP-VK.spirv_assembly.instruction.compute.opquantize.exact,Fail
-dEQP-VK.spirv_assembly.instruction.compute.opquantize.flush_to_zero,Fail
-dEQP-VK.spirv_assembly.instruction.compute.opquantize.infinities,Fail
-dEQP-VK.spirv_assembly.instruction.compute.opquantize.propagated_nans,Fail
-dEQP-VK.spirv_assembly.instruction.compute.opquantize.rounded,Fail
-dEQP-VK.spirv_assembly.instruction.compute.opquantize_vec4.exact,Fail
-dEQP-VK.spirv_assembly.instruction.compute.opquantize_vec4.flush_to_zero,Fail
-dEQP-VK.spirv_assembly.instruction.compute.opquantize_vec4.infinities,Fail
-dEQP-VK.spirv_assembly.instruction.compute.opquantize_vec4.propagated_nans,Fail
-dEQP-VK.spirv_assembly.instruction.compute.opquantize_vec4.rounded,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opundef.image,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opundef.runtimearray,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opundef.sampledimage,Fail

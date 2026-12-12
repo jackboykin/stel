@@ -13,7 +13,7 @@
     "OpDecorate", "OpMemberDecorate", "OpVectorShuffle",
     "OpCompositeConstruct", "OpCompositeExtract", "OpCompositeInsert", "OpConvertFToU",
     "OpConvertFToS", "OpConvertSToF", "OpConvertUToF", "OpUConvert", "OpSConvert",
-    "OpFConvert", "OpBitcast", "OpSNegate", "OpFNegate", "OpIAdd", "OpFAdd", "OpISub",
+    "OpFConvert", "OpQuantizeToF16", "OpBitcast", "OpSNegate", "OpFNegate", "OpIAdd", "OpFAdd", "OpISub",
     "OpFSub", "OpIMul", "OpFMul", "OpUDiv", "OpSDiv", "OpFDiv", "OpUMod", "OpSRem", "OpSMod", "OpFMod",
     "OpDot", "OpAny", "OpAll", "OpIsNan", "OpIsInf",
     "OpSelect", "OpLogicalEqual", "OpLogicalNotEqual", "OpLogicalOr", "OpLogicalAnd",

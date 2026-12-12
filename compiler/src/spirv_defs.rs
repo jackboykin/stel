@@ -58,6 +58,7 @@ pub const OPCONVERTUTOF: u16 = 112;
 pub const OPUCONVERT: u16 = 113;
 pub const OPSCONVERT: u16 = 114;
 pub const OPFCONVERT: u16 = 115;
+pub const OPQUANTIZETOF16: u16 = 116;
 pub const OPBITCAST: u16 = 124;
 pub const OPSNEGATE: u16 = 126;
 pub const OPFNEGATE: u16 = 127;
