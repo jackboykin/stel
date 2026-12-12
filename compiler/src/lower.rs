@@ -1138,9 +1138,13 @@ impl<'a> LowerCtx<'a> {
                 let sc_id = need_op(&inst.operands, 1, "OpVectorTimesScalar")?;
                 let vec = self.get_val(blk, vec_id)?.as_components()?;
                 let sc = self.get_val(blk, sc_id)?.as_scalar()?;
+                let mul = match self.spv.ty(self.ty_of(sc_id)?) {
+                    Some(SpvType::Int { .. }) => BinOp::Mul,
+                    _ => BinOp::MulF,
+                };
                 let out: Vec<Val> = vec
                     .into_iter()
-                    .map(|v| self.bin(blk, ValInfo::V1, BinOp::MulF, v, sc))
+                    .map(|v| self.bin(blk, ValInfo::V1, mul, v, sc))
                     .collect();
                 self.set_val(res, LoweredVal::from_components(out));
             }
