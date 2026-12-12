@@ -193,6 +193,7 @@ pub(crate) fn emit_dispatch(
     user.set_push(p, ips, ud.push, st, push_va)?;
 
     let initiator = gc::COMPUTE_DISPATCH_INITIATOR_COMPUTE_SHADER_EN.mask()
+        | gc::COMPUTE_DISPATCH_INITIATOR_ORDER_MODE.mask()
         | gc::COMPUTE_DISPATCH_INITIATOR_CS_W32_EN.mask();
     let from_zero = gc::COMPUTE_DISPATCH_INITIATOR_FORCE_START_AT_000.mask();
     match groups {
@@ -375,6 +376,7 @@ mod tests {
             .dword()
             - PACKET3_SET_SH_REG_START;
         let initiator = gc::COMPUTE_DISPATCH_INITIATOR_COMPUTE_SHADER_EN.mask()
+            | gc::COMPUTE_DISPATCH_INITIATOR_ORDER_MODE.mask()
             | gc::COMPUTE_DISPATCH_INITIATOR_CS_W32_EN.mask()
             | gc::COMPUTE_DISPATCH_INITIATOR_FORCE_START_AT_000.mask();
         let tail = [

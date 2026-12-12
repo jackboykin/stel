@@ -365,6 +365,7 @@ pub const SDMA0_RLC_CGCG_CTRL_CGCG_INT_ENABLE: Field = Field::extracted(1, 0x000
 pub const SDMA1_RLC_CGCG_CTRL_CGCG_INT_ENABLE: Field = Field::extracted(1, 0x00000002);
 pub const COMPUTE_DISPATCH_INITIATOR_COMPUTE_SHADER_EN: Field = Field::extracted(0, 0x00000001);
 pub const COMPUTE_DISPATCH_INITIATOR_FORCE_START_AT_000: Field = Field::extracted(2, 0x00000004);
+pub const COMPUTE_DISPATCH_INITIATOR_ORDER_MODE: Field = Field::extracted(6, 0x00000040);
 pub const COMPUTE_DISPATCH_INITIATOR_CS_W32_EN: Field = Field::extracted(15, 0x00008000);
 pub const CB_COLOR0_INFO_FORMAT: Field = Field::extracted(0, 0x0000001f);
 pub const CB_COLOR0_INFO_NUMBER_TYPE: Field = Field::extracted(8, 0x00000700);
