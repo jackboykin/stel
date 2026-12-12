@@ -104,7 +104,8 @@ const WIDTHS: Status = Unproven;
 
 pub(crate) const COHERENT_MEMORY: Status = Unproven;
 
-/// A subgroup's 16x16 matrices: two of halves multiplied onto one of floats.
+/// A subgroup's 16x16 matrices: two of halves multiplied onto one of floats,
+/// or two of bytes onto one of 32-bit integers.
 pub(crate) const MATRICES: Status = Unproven;
 
 /// Attributes that step per instance by a divisor of their binding's.

@@ -98,7 +98,7 @@ use super::vk_defs::{
     VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PROFILE_INFO_KHR,
     VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR, VK_SUCCESS,
     VK_VIDEO_CODEC_OPERATION_DECODE_AV1_BIT_KHR, VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR,
-    VkBaseOutStructure, VkComponentMapping, VkCooperativeMatrixPropertiesKHR,
+    VkBaseOutStructure, VkComponentMapping, VkComponentTypeKHR, VkCooperativeMatrixPropertiesKHR,
     VkDrmFormatModifierProperties2EXT, VkDrmFormatModifierPropertiesEXT,
     VkDrmFormatModifierPropertiesList2EXT, VkDrmFormatModifierPropertiesListEXT,
     VkExtensionProperties, VkExtent3D, VkExternalBufferProperties, VkExternalFenceProperties,
@@ -587,21 +587,48 @@ pub(crate) unsafe extern "system" fn get_tool_properties(
     unsafe { enumerate::<VkPhysicalDeviceToolProperties>(&[], count, out) }
 }
 
-/// The one product the compiler lowers: a subgroup's 16x16 halves by 16x16
-/// halves, added onto 16x16 floats.
+/// The products the compiler lowers, each a subgroup's 16x16 by 16x16 added
+/// onto 16x16, as what the two multiplied and what they are added onto hold:
+/// halves onto floats, and bytes of either signedness onto 32-bit integers
+/// of either, wrapping.
+const PRODUCTS: [(VkComponentTypeKHR, VkComponentTypeKHR, VkComponentTypeKHR); 9] = {
+    use super::vk_defs::{
+        VK_COMPONENT_TYPE_SINT8_KHR as S8, VK_COMPONENT_TYPE_SINT32_KHR as S32,
+        VK_COMPONENT_TYPE_UINT8_KHR as U8, VK_COMPONENT_TYPE_UINT32_KHR as U32,
+    };
+    [
+        (
+            VK_COMPONENT_TYPE_FLOAT16_KHR,
+            VK_COMPONENT_TYPE_FLOAT16_KHR,
+            VK_COMPONENT_TYPE_FLOAT32_KHR,
+        ),
+        (S8, S8, S32),
+        (S8, U8, S32),
+        (U8, S8, S32),
+        (U8, U8, S32),
+        (S8, S8, U32),
+        (S8, U8, U32),
+        (U8, S8, U32),
+        (U8, U8, U32),
+    ]
+};
+
 pub(crate) unsafe extern "system" fn get_cooperative_matrix_properties(
     _h: VkPhysicalDevice,
     count: *mut u32,
     out: *mut VkCooperativeMatrixPropertiesKHR,
 ) -> VkResult {
-    let n = advert::shown(advert::MATRICES) as usize;
+    let n = if advert::shown(advert::MATRICES) {
+        PRODUCTS.len()
+    } else {
+        0
+    };
     // SAFETY: two-call buffers; the caller fills each sType and pNext.
     unsafe {
-        enumerate_into(n, count, out, |_, to| {
+        enumerate_into(n, count, out, |i, to| {
+            let (a, b, c) = PRODUCTS[i];
             (to.MSize, to.NSize, to.KSize) = (16, 16, 16);
-            (to.AType, to.BType) = (VK_COMPONENT_TYPE_FLOAT16_KHR, VK_COMPONENT_TYPE_FLOAT16_KHR);
-            (to.CType, to.ResultType) =
-                (VK_COMPONENT_TYPE_FLOAT32_KHR, VK_COMPONENT_TYPE_FLOAT32_KHR);
+            (to.AType, to.BType, to.CType, to.ResultType) = (a, b, c, c);
             to.saturatingAccumulation = 0;
             to.scope = VK_SCOPE_SUBGROUP_KHR;
         })
