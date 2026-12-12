@@ -1161,6 +1161,10 @@ fn reach(op: &Op, dst: Bank, bank: impl Fn(Val) -> Bank) -> Option<Reach> {
             | Op::VLshlAddU32 { .. }
             | Op::VFma(_, _, _)
             | Op::Dot4 { .. }
+            | Op::SLoad {
+                coherent: false,
+                ..
+            }
     );
     if !decided_by_operands {
         return None;
