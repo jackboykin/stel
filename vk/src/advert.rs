@@ -97,16 +97,16 @@ const BORDERS: Status = Proven;
 const XFB: Status = Proven;
 
 /// 16- and 8-bit values in storage buffers.
-const NARROW_STORAGE: Status = Unproven;
+const NARROW_STORAGE: Status = Proven;
 
 /// Integers and floats of other widths than 32 bits, computed with.
-const WIDTHS: Status = Unproven;
+const WIDTHS: Status = Proven;
 
 pub(crate) const COHERENT_MEMORY: Status = Unproven;
 
 /// A subgroup's 16x16 matrices: two of halves multiplied onto one of floats,
 /// or two of bytes onto one of 32-bit integers.
-pub(crate) const MATRICES: Status = Unproven;
+pub(crate) const MATRICES: Status = Proven;
 
 /// Attributes that step per instance by a divisor of their binding's.
 const DIVISOR: Status = Proven;
