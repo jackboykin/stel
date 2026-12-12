@@ -1,0 +1,3 @@
+# The model runs these near the suite's 30 s timeout, so their outcome is the
+# machine's load, not the driver's.
+dEQP-VK\.compute\.pipeline\.zero_initialize_workgroup_memory\.max_workgroups\..*

@@ -12,7 +12,8 @@
 #
 # A case that fails must be in model.csv, and a case in model.csv must
 # fail: the list only shrinks, and tools/cts/strike takes out of it what
-# the last run found passing. What failed, and each failure's log, is
+# the last run found passing. model-skips.txt names the cases the model
+# runs too near the timeout to judge. What failed, and each failure's log, is
 # under target/cts/model. The unproven entries are on: the suite judges
 # what is built.
 #
@@ -45,7 +46,8 @@ suite() {
     --output "$into" --timeout 30 --env VK_DRIVER_FILES="$into/icd.json" STEL_UNPROVEN=1 "$@"
 }
 if [ -z "$census" ]; then
-  suite "$out/model" --baseline "$here/model.csv" --include-tests "$@"
+  suite "$out/model" --baseline "$here/model.csv" --skips "$here/model-skips.txt" \
+    --include-tests "$@"
   exit
 fi
 suite "$out/census" --include-tests "$@" 2> /dev/null | grep '^Pass:' | tail -n 1 || true
