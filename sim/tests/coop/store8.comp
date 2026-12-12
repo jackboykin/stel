@@ -1,0 +1,21 @@
+#version 450
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+#extension GL_EXT_shader_8bit_storage : require
+layout(local_size_x = 32) in;
+layout(set = 0, binding = 0) buffer Out { int8_t o[]; };
+shared int8_t s[16 * 16];
+void main() {
+    for (uint k = 0; k < 8; k++) {
+        uint e = gl_LocalInvocationID.x * 8 + k;
+        s[e] = int8_t(int(e) - 128);
+    }
+    barrier();
+    coopmat<int8_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> a;
+    coopmat<int8_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> b;
+    coopMatLoad(a, s, 0, 16, gl_CooperativeMatrixLayoutRowMajor);
+    coopMatLoad(b, s, 0, 16, gl_CooperativeMatrixLayoutRowMajor);
+    coopMatStore(a, o, 0, 16, gl_CooperativeMatrixLayoutRowMajor);
+    coopMatStore(b, o, 256, 16, gl_CooperativeMatrixLayoutRowMajor);
+}

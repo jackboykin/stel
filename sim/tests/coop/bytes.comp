@@ -1,0 +1,35 @@
+#version 450
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+layout(local_size_x = 32) in;
+layout(set = 0, binding = 0) buffer Out { int o[]; };
+shared uint sa[4 + 16 * 8];
+shared uint8_t sb[16 * 32];
+shared int sc[16 * 20];
+int ea(uint r, uint c) { return int((r * 7 + c * 5) % 61) - 30; }
+void main() {
+    uint t = gl_LocalInvocationID.x;
+    for (uint k = 0; k < 2; k++) {
+        uint w = t * 2 + k, r = w >> 2, c = (w & 3) * 4;
+        uint packed = 0;
+        for (uint j = 0; j < 4; j++) {
+            packed |= (uint(ea(r, c + j)) & 0xff) << (8 * j);
+        }
+        sa[4 + r * 8 + (w & 3)] = packed;
+    }
+    for (uint k = 0; k < 8; k++) {
+        uint e = t * 8 + k, r = e >> 4, c = e & 15;
+        sb[r * 32 + c] = uint8_t((r * 13 + c * 29) % 256);
+        sc[c * 20 + r] = int(e) - 100;
+    }
+    barrier();
+    coopmat<int8_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> a;
+    coopmat<uint8_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> b;
+    coopmat<int, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> c;
+    coopMatLoad(a, sa, 4, 8, gl_CooperativeMatrixLayoutRowMajor);
+    coopMatLoad(b, sb, 0, 32, gl_CooperativeMatrixLayoutRowMajor);
+    coopMatLoad(c, sc, 0, 20, gl_CooperativeMatrixLayoutColumnMajor);
+    c = coopMatMulAdd(a, b, c);
+    coopMatStore(c, o, 0, 16, gl_CooperativeMatrixLayoutRowMajor);
+}

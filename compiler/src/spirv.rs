@@ -886,12 +886,16 @@ impl SpvModule {
         };
         let [scope, rows, columns, usage] =
             [scope, rows, columns, usage].map(|k| self.const_u32(k));
-        let bits = match (self.ty(elem), usage) {
-            (
-                Some(SpvType::Float { bits: 16 }),
-                Some(spv::COOP_USE_MATRIXAKHR | spv::COOP_USE_MATRIXBKHR),
-            ) => Some(16),
-            (Some(SpvType::Float { bits: 32 }), Some(spv::COOP_USE_MATRIXACCUMULATORKHR)) => {
+        let factor = matches!(
+            usage,
+            Some(spv::COOP_USE_MATRIXAKHR | spv::COOP_USE_MATRIXBKHR)
+        );
+        let bits = match (self.ty(elem), factor) {
+            (Some(SpvType::Float { bits: 16 }), true) => Some(16),
+            (Some(SpvType::Int { bits: 8, .. }), true) => Some(8),
+            (Some(SpvType::Float { bits: 32 } | SpvType::Int { bits: 32, .. }), false)
+                if usage.is_some() =>
+            {
                 Some(32)
             }
             _ => None,
@@ -901,7 +905,7 @@ impl SpvModule {
                 Ok(Some(Coop { elem, bits, usage }))
             }
             _ => Err(CompileError::new(format!(
-                "cooperative matrix type {ty} is not a subgroup's 16x16 of halves to multiply or of floats to add to"
+                "cooperative matrix type {ty} is not a subgroup's 16x16 of halves or bytes to multiply or of 32-bit values to add to"
             ))),
         }
     }

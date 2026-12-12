@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 use super::{AddrExpr, LowerCtx, LoweredVal, Mem, Ptr, need_op, need_result, need_ty};
 use crate::ir::{BinOp, BlockId, Factors, Op, Part, Val, ValInfo};
 use crate::record::CompileError;
-use crate::spirv::{Coop, SpvInst};
+use crate::spirv::{Coop, SpvInst, SpvType};
 use crate::spirv_defs as spv;
 
 type Runs = Vec<(AddrExpr, usize, Part)>;
@@ -28,27 +28,35 @@ impl LowerCtx<'_> {
         match inst.opcode {
             spv::OPCOOPERATIVEMATRIXMULADDKHR => {
                 let res = need_result(inst, "OpCooperativeMatrixMulAddKHR")?;
-                // Sign bits only matter for integers; a float product ignores them.
-                let saturates = spv::COOP_OPERANDS_SATURATINGACCUMULATIONKHR;
-                if ops.get(3).is_some_and(|&how| how & saturates != 0) {
-                    return Err(CompileError::new(
-                        "a cooperative matrix product that saturates",
-                    ));
-                }
-                let mut whole = |k: usize| {
+                let how = ops.get(3).copied().unwrap_or(0);
+                let mut kinds = [(0, false); 3];
+                let mut words = [Val(0); 3];
+                for (k, (kind, word)) in kinds.iter_mut().zip(&mut words).enumerate() {
                     let id = need_op(ops, k, "OpCooperativeMatrixMulAddKHR")?;
                     let coop = self.coop_of(self.ty_of(id)?)?;
+                    let float = matches!(self.spv.ty(coop.elem), Some(SpvType::Float { .. }));
                     let comps = self.get_val(blk, id)?.as_components()?;
-                    let words = self.packed(blk, coop.bits, &comps);
-                    Ok::<_, CompileError>((self.gathered(blk, &words), words.len()))
-                };
-                let ((a, wa), (b, wb), (acc, wc)) = (whole(0)?, whole(1)?, whole(2)?);
-                if [wa, wb, wc] != [4, 4, 8] {
-                    return Err(CompileError::new(
-                        "a cooperative matrix product not of halves onto floats",
-                    ));
+                    let packed = self.packed(blk, coop.bits, &comps);
+                    (*kind, *word) = ((coop.bits, float), self.gathered(blk, &packed));
                 }
-                let of = Factors::Halves;
+                let signed = [
+                    spv::COOP_OPERANDS_MATRIXASIGNEDCOMPONENTSKHR,
+                    spv::COOP_OPERANDS_MATRIXBSIGNEDCOMPONENTSKHR,
+                ];
+                let of = match kinds {
+                    _ if how & spv::COOP_OPERANDS_SATURATINGACCUMULATIONKHR != 0 => None,
+                    [(16, true), (16, true), (32, true)] => Some(Factors::Halves),
+                    [(8, false), (8, false), (32, false)] => Some(Factors::Bytes {
+                        signed: signed.map(|bit| how & bit != 0),
+                    }),
+                    _ => None,
+                };
+                let Some(of) = of else {
+                    return Err(CompileError::new(
+                        "a cooperative matrix product neither of halves onto floats nor of bytes onto integers, wrapping",
+                    ));
+                };
+                let [a, b, acc] = words;
                 let sum = (self.func).emit(blk, ValInfo::vgpr(8), Op::Wmma { a, b, acc, of });
                 let comps = (0..8).map(|k| self.func.emit(blk, ValInfo::V1, Op::Extract(sum, k)));
                 let comps = LoweredVal::Vec(comps.collect());
@@ -172,6 +180,7 @@ impl LowerCtx<'_> {
             return Ok((mem, runs.collect()));
         }
         let part = match size {
+            1 => Part::Byte,
             2 => Part::Half,
             _ => Part::Dwords,
         };

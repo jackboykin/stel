@@ -106,3 +106,52 @@ fn a_loop_over_a_matrixs_length_is_flat() {
         each.filter(|(_, i)| i.op.name().starts_with("s_cbranch") || i.op == Op::SBranch);
     assert_eq!(branches.count(), 0, "a trip is branched to");
 }
+
+type Ints = [[i32; 16]; 16];
+
+#[test]
+fn signed_bytes_by_unsigned_bytes_multiply_onto_ints() {
+    let got = common::run("coop/bytes", [1, 1, 1], 256);
+    let a = |r: usize, c: usize| ((r * 7 + c * 5) % 61) as i32 - 30;
+    let b = |r: usize, c: usize| ((r * 13 + c * 29) % 256) as i32;
+    let want: Ints = core::array::from_fn(|r| {
+        core::array::from_fn(|c| {
+            let acc = (r * 16 + c) as i32 - 100;
+            (0..16).fold(acc, |t, k| t + a(r, k) * b(k, c))
+        })
+    });
+    for (r, c) in (0..16).flat_map(|r| (0..16).map(move |c| (r, c))) {
+        assert_eq!(got[r * 16 + c] as i32, want[r][c], "row {r} column {c}");
+    }
+}
+
+#[test]
+fn a_matrix_of_bytes_is_stored_as_it_was_loaded() {
+    let words = common::run("coop/store8", [1, 1, 1], 128);
+    let got: Vec<i8> = words
+        .iter()
+        .flat_map(|w| w.to_le_bytes())
+        .map(|b| b as i8)
+        .collect();
+    for (r, c) in (0..16).flat_map(|r| (0..16).map(move |c| (r, c))) {
+        let want = (r * 16 + c) as i32 - 128;
+        // The first matrix's lane holds a row, laid out by rows; the second's
+        // a column, laid out across.
+        let (along, across) = (got[r * 16 + c], got[256 + r * 16 + c]);
+        assert_eq!(
+            [along, across].map(i32::from),
+            [want; 2],
+            "row {r} column {c}"
+        );
+    }
+}
+
+#[test]
+fn matrices_of_one_byte_each_multiply_onto_ints() {
+    let got = common::run("coop/filled8", [1, 1, 1], 256);
+    // The fills read 0xee bytes: 0xee & 0xfa unsigned, by -7, onto 0xee & 5.
+    let want = 16 * 0xea * -7 + 4;
+    for (e, &w) in got.iter().enumerate() {
+        assert_eq!(w as i32, want, "element {e}");
+    }
+}
