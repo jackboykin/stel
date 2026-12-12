@@ -305,8 +305,15 @@ const uvec2 big[300] = uvec2[](
   uvec2(747874314u, 2779096207u),
   uvec2(3402310075u, 2779096206u));
 const uint small[4] = uint[](3u, 1u, 4u, 1u);
+struct Nest { uvec2 a; uint b[3]; };
+const Nest nest[3] = Nest[](
+  Nest(uvec2(5u, 6u), uint[](7u, 8u, 9u)),
+  Nest(uvec2(10u, 11u), uint[](12u, 13u, 14u)),
+  Nest(uvec2(15u, 16u), uint[](17u, 18u, 19u)));
 void main() {
   uint i = gl_GlobalInvocationID.x; uint x = ia[i];
   uvec2 e = big[x % 300u];
-  ou[i] = e.x + big[(x >> 9) % 300u].y * 3u + (big[p.pu0].x ^ small[x & 3u]) + e.y;
+  uint n = x % 3u;
+  ou[i] = e.x + big[(x >> 9) % 300u].y * 3u + (big[p.pu0].x ^ small[x & 3u]) + e.y
+      + nest[n].b[2] * 100u + nest[n].a.y * 10000u;
 }

@@ -87,7 +87,8 @@ impl LowerCtx<'_> {
             let table = Ptr::ConstArray {
                 elems,
                 idx: None,
-                comp: None,
+                first: 0,
+                ty: pointee,
             };
             self.set_val(var, LoweredVal::Ptr(table));
             return Ok(());

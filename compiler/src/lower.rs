@@ -108,10 +108,13 @@ enum Ptr {
     OutputStruct {
         struct_ty: u32,
     },
+    /// Into a constant table: element `idx`, and within it the value of
+    /// type `ty` that starts at component `first`.
     ConstArray {
         elems: Vec<Vec<u32>>,
         idx: Option<Val>,
-        comp: Option<usize>,
+        first: usize,
+        ty: u32,
     },
 }
 

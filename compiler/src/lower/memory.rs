@@ -438,21 +438,27 @@ impl LowerCtx<'_> {
             Ptr::ConstArray {
                 elems,
                 mut idx,
-                mut comp,
+                mut first,
+                mut ty,
             } => {
-                let mut pos = 0;
-                if idx.is_none() && pos < indices.len() {
-                    let v = self.index(blk, indices[pos])?;
-                    idx = Some(v);
-                    pos += 1;
+                let mut rest = indices;
+                if let (None, [at, after @ ..]) = (idx, indices) {
+                    idx = Some(self.index(blk, *at)?);
+                    (_, ty) = self.spv.step(ty, 0)?;
+                    rest = after;
                 }
-                if pos < indices.len() {
-                    let c = self.known(indices[pos]).ok_or_else(|| {
-                        CompileError::new("dynamic component index on constant array unsupported")
+                for &k in rest {
+                    let k = self.known(k).ok_or_else(|| {
+                        CompileError::new("a constant table's element indexed as the shader runs")
                     })?;
-                    comp = Some(c as usize);
+                    (first, ty) = self.local_step(first, ty, k as usize)?;
                 }
-                Ok(Ptr::ConstArray { elems, idx, comp })
+                Ok(Ptr::ConstArray {
+                    elems,
+                    idx,
+                    first,
+                    ty,
+                })
             }
             Ptr::Bindings {
                 storage,
@@ -887,13 +893,19 @@ impl LowerCtx<'_> {
                     Ok(LoweredVal::Vec(vals))
                 }
             }
-            Ptr::ConstArray { elems, idx, comp } => {
+            Ptr::ConstArray {
+                elems,
+                idx,
+                first,
+                ty,
+            } => {
                 let Some(idx) = idx else {
                     let all = elems.iter().flatten();
                     let all = all.map(|&k| self.emit_const_s(blk, k)).collect();
                     return Ok(LoweredVal::from_components(all));
                 };
-                self.load_table(blk, &elems, idx, comp)
+                let count = self.spv.components(ty)?;
+                self.load_table(blk, &elems, idx, first..first + count)
             }
             Ptr::OutputStruct { .. } => Err(CompileError::new(
                 "cannot load whole gl_PerVertex output struct directly",
@@ -1014,12 +1026,12 @@ impl LowerCtx<'_> {
         blk: BlockId,
         elems: &[Vec<u32>],
         idx: Val,
-        comp: Option<usize>,
+        part: core::ops::Range<usize>,
     ) -> Result<LoweredVal, CompileError> {
         let words = elems.first().map_or(0, Vec::len);
-        if words == 0 || elems.iter().any(|e| e.len() != words) {
+        if words == 0 || part.end > words || elems.iter().any(|e| e.len() != words) {
             return Err(CompileError::new(
-                "a constant table of uneven or empty elements",
+                "a constant table of uneven or empty elements, or read past one",
             ));
         }
         let flat: Vec<u32> = elems.concat();
@@ -1037,10 +1049,7 @@ impl LowerCtx<'_> {
         let scaled = self.scale_by_const(blk, idx, (words * 4) as u32);
         let base = self.func.emit(blk, ValInfo::sgpr(2), Op::DataAddr);
         let base = [0, 1].map(|k| self.func.emit(blk, ValInfo::S1, Op::Extract(base, k)));
-        let (first, count) = match comp {
-            Some(c) => (c, 1),
-            None => (0, words),
-        };
+        let (first, count) = (part.start, part.len());
         let mut vs = Vec::with_capacity(count);
         let mut k = 0;
         while k < count {

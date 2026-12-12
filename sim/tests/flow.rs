@@ -333,11 +333,14 @@ fn return_and_continue_in_one_loop() {
 fn constant_tables_read_at_running_and_uniform_indices() {
     let big = |k: u32| [k.wrapping_mul(2_654_435_761), k ^ 0xa5a5_a5a5];
     let small = [3, 1, 4, 1];
+    let nest = |n: u32| (5 * n + 6, 5 * n + 9);
     check("table", [17, 0], |x| {
         let e = big(x % 300);
+        let (ay, b2) = nest(x % 3);
         e[0].wrapping_add(big((x >> 9) % 300)[1].wrapping_mul(3))
             .wrapping_add(big(17)[0] ^ small[(x & 3) as usize])
             .wrapping_add(e[1])
+            .wrapping_add(b2 * 100 + ay * 10000)
     });
 }
 
