@@ -354,6 +354,11 @@ fn vulkan_1_3_props() -> VkPhysicalDeviceVulkan13Properties {
     v.uniformTexelBufferOffsetAlignmentBytes = 4;
     v.uniformTexelBufferOffsetSingleTexelAlignment = 1;
     v.maxBufferSize = VA_WINDOW_BYTES;
+    // Four packed bytes against four, of any signedness, are one
+    // `v_dot4_i32_iu8`.
+    v.integerDotProduct4x8BitPackedUnsignedAccelerated = 1;
+    v.integerDotProduct4x8BitPackedSignedAccelerated = 1;
+    v.integerDotProduct4x8BitPackedMixedSignednessAccelerated = 1;
     v
 }
 
@@ -569,10 +574,18 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
                 v.uniformTexelBufferOffsetSingleTexelAlignment = 1;
                 put(s, v);
             }
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_PROPERTIES => put(
-                s,
-                super::vk_defs::zeroed::<VkPhysicalDeviceShaderIntegerDotProductProperties>(),
-            ),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_PROPERTIES => {
+                let p = vulkan_1_3_props();
+                let mut v: VkPhysicalDeviceShaderIntegerDotProductProperties =
+                    super::vk_defs::zeroed();
+                v.integerDotProduct4x8BitPackedUnsignedAccelerated =
+                    p.integerDotProduct4x8BitPackedUnsignedAccelerated;
+                v.integerDotProduct4x8BitPackedSignedAccelerated =
+                    p.integerDotProduct4x8BitPackedSignedAccelerated;
+                v.integerDotProduct4x8BitPackedMixedSignednessAccelerated =
+                    p.integerDotProduct4x8BitPackedMixedSignednessAccelerated;
+                put(s, v);
+            }
             _ => {}
         }
     }
