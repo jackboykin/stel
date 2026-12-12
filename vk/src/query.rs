@@ -338,17 +338,15 @@ pub(crate) unsafe extern "system" fn cmd_reset_query_pool(
     if count == 0 {
         return;
     }
-    let mut dst = pool.slot_va(first);
-    let mut left = u64::from(count) * pool.stride;
+    let (at, bytes) = (pool.slot_va(first), u64::from(count) * pool.stride);
     let fill = u64::from(pool.fill_word());
+    let fills = (0..bytes).step_by(DMA_CHUNK as usize).map(|done| {
+        let chunk = (bytes - done).min(DMA_CHUNK);
+        (at + done, fill, chunk as u32, true)
+    });
     c.emit(|p| {
         p.graphics_barrier()?;
-        while left > 0 {
-            let chunk = left.min(DMA_CHUNK);
-            p.dma_data(dst, fill, chunk as u32, true, true)?;
-            dst += chunk;
-            left -= chunk;
-        }
+        p.cp_dma(fills)?;
         p.compute_barrier()
     });
 }

@@ -488,14 +488,12 @@ pub(crate) unsafe extern "system" fn cmd_fill_buffer(
     } else {
         size
     };
-    let mut done = 0;
-    while done < size {
+    let chunks = (0..size).step_by(DMA_MAX as usize);
+    let fills = chunks.map(|done| {
         let n = (size - done).min(DMA_MAX);
-        let at = b.va + offset + done;
-        done += n;
-        let last = done == size;
-        c.emit(|p| p.dma_data(at, data as u64, n as u32, true, last));
-    }
+        (b.va + offset + done, data as u64, n as u32, true)
+    });
+    c.emit(|p| p.cp_dma(fills));
 }
 
 pub(crate) unsafe extern "system" fn cmd_copy_buffer(
@@ -507,18 +505,16 @@ pub(crate) unsafe extern "system" fn cmd_copy_buffer(
 ) {
     // SAFETY: this driver's objects; `regions` holds `n` copies.
     let (c, s, d) = unsafe { (cb(h), handle::<Buffer>(src), handle::<Buffer>(dst)) };
-    for i in 0..n as usize {
-        // SAFETY: as above.
-        let r = unsafe { *regions.add(i) };
-        let mut done = 0;
-        while done < r.size {
+    // SAFETY: `regions` holds `n` copies.
+    let regions = unsafe { slice(regions, n) };
+    let copies = regions.iter().flat_map(|r| {
+        (0..r.size).step_by(DMA_MAX as usize).map(move |done| {
             let len = (r.size - done).min(DMA_MAX);
             let (from, to) = (s.va + r.srcOffset + done, d.va + r.dstOffset + done);
-            done += len;
-            let last = i + 1 == n as usize && done == r.size;
-            c.emit(|p| p.dma_data(to, from, len as u32, false, last));
-        }
-    }
+            (to, from, len as u32, false)
+        })
+    });
+    c.emit(|p| p.cp_dma(copies));
 }
 
 pub(crate) unsafe extern "system" fn cmd_copy_buffer2(
@@ -567,7 +563,7 @@ pub(crate) unsafe extern "system" fn cmd_update_buffer(
         Err(r) => return c.fail(r, "no memory for buffer update data"),
     };
     let to = b.va + offset;
-    c.emit(|p| p.dma_data(to, from, size as u32, false, true));
+    c.emit(|p| p.cp_dma([(to, from, size as u32, false)]));
 }
 
 /// Emit a GFX12 pipeline barrier: fast compute barrier for pure compute/transfer

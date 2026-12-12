@@ -267,32 +267,47 @@ impl<'a> Pm4Builder<'a> {
         ])
     }
 
-    /// The caches the gpu reads data through, written back and dropped: the
-    /// l2 and the vector and scalar l0, as amdgpu's `gfx_v12_0_emit_mem_sync`
-    /// asks less the instruction cache, and the glm and gl1, which gfx12
-    /// does not have (`ac_barrier.c`).
-    pub const DATA_CACHES: u32 = {
+    /// The caches a compute unit reads through ahead of the l2, where
+    /// shaders meet (`ac_barrier.c`).
+    pub const LANE_CACHES: u32 = {
         let gcr = field_set(0, GCR_CNTL_GLK_INV, 1);
-        let gcr = field_set(gcr, GCR_CNTL_GLV_INV, 1);
-        let gcr = field_set(gcr, GCR_CNTL_GL2_INV, 1);
-        field_set(gcr, GCR_CNTL_GL2_WB, 1)
+        field_set(gcr, GCR_CNTL_GLV_INV, 1)
     };
 
-    /// Every cache the gpu reads memory through: the data caches and the
-    /// instruction cache.
-    pub const EVERY_CACHE: u32 = field_set(Self::DATA_CACHES, GCR_CNTL_GLI_INV, GLI_ALL);
+    pub const L2_OUT: u32 = field_set(0, GCR_CNTL_GL2_WB, 1);
 
-    /// Emit a GFX12 compute barrier: wait for all in-flight compute waves
-    /// (`CS_PARTIAL_FLUSH`), then write back and invalidate L2 and invalidate
-    /// the L0 vector and scalar caches (`ac_gfx10_emit_barrier` for GFX12).
-    /// Waves write no code, and what the cpu wrote a submission's first unit
-    /// drops, so the instruction cache is kept, as radv keeps it.
+    pub const L2_THROUGH: u32 = field_set(Self::L2_OUT, GCR_CNTL_GL2_INV, 1);
+
+    pub const EVERY_CACHE: u32 = field_set(
+        Self::LANE_CACHES | Self::L2_THROUGH,
+        GCR_CNTL_GLI_INV,
+        GLI_ALL,
+    );
+
+    /// Waits for the compute waves before (`CS_PARTIAL_FLUSH`), then drops the
+    /// l0 caches (`ac_gfx10_emit_barrier` for GFX12). The l2 is kept: the cp's
+    /// dma, the one writer past it, keeps it in step itself (`cp_dma`).
     pub fn compute_barrier(&mut self) -> Result<(), Error> {
         self.event_write(
             CS_PARTIAL_FLUSH,
             PACKET3_EVENT_WRITE__EVENT_INDEX__CS_PARTIAL_FLUSH,
         )?;
-        self.put(&acquire_mem_gcr(Self::DATA_CACHES))
+        self.put(&acquire_mem_gcr(Self::LANE_CACHES))
+    }
+
+    /// The cp's dma reads and writes at system scope, past the l2
+    /// (`cp_sdma_ge_use_system_memory_scope`): the l2 is written back before
+    /// `copies` and dropped after. Only the last copy is waited for.
+    pub fn cp_dma(
+        &mut self,
+        copies: impl IntoIterator<Item = (u64, u64, u32, bool)>,
+    ) -> Result<(), Error> {
+        self.put(&acquire_mem_gcr(Self::L2_OUT))?;
+        let mut copies = copies.into_iter().peekable();
+        while let Some((dst, src, bytes, fill)) = copies.next() {
+            self.dma_data(dst, src, bytes, fill, copies.peek().is_none())?;
+        }
+        self.put(&acquire_mem_gcr(Self::L2_THROUGH))
     }
 
     /// Emit a full GFX12 graphics + compute barrier using PWS
