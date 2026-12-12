@@ -2,7 +2,9 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::ir::{Bank, BinOp, Block, BlockId, Function, Inst, Op, Part, Term, UnOp, Val, ValInfo};
+use crate::ir::{
+    Bank, BinOp, Block, BlockId, CmpOp, Function, Inst, Op, Part, Term, UnOp, Val, ValInfo,
+};
 
 pub fn optimize(func: &mut Function) {
     merge_straight_blocks(func);
@@ -110,6 +112,7 @@ enum Known {
     Parts(Vec<Val>),
     /// The part an `Extract` took, of the whole it took it from.
     Part(Val, u8),
+    Found(bool),
 }
 
 struct Fold<'a> {
@@ -218,6 +221,18 @@ impl Fold<'_> {
                 Known::Parts(parts) => Some(Op::Copy(*parts.get(idx as usize)?)),
                 _ => None,
             },
+            Op::Select {
+                cond,
+                if_true,
+                if_false,
+            } => {
+                let &Known::Found(found) = self.known(cond) else {
+                    return None;
+                };
+                let picked = if found { if_true } else { if_false };
+                let fits = self.values[picked.0 as usize] == self.values[dst.0 as usize];
+                (fits || bank != Bank::Vcc && c(picked).is_some()).then_some(Op::Copy(picked))
+            }
             Op::Bin(bin, a, b) => match (bin, c(a), c(b)) {
                 (BinOp::Add, Some(x), Some(y)) => Some(Op::Const(x.wrapping_add(y))),
                 (BinOp::Sub, Some(x), Some(y)) => Some(Op::Const(x.wrapping_sub(y))),
@@ -258,6 +273,10 @@ impl Fold<'_> {
                 Known::Parts(parts.clone())
             }
             Op::Extract(tup, idx) => Known::Part(tup, idx),
+            Op::Cmp(cmp, a, b) => match (self.constant(a), self.constant(b)) {
+                (Some(x), Some(y)) => found(cmp, x, y).map_or(Known::Nothing, Known::Found),
+                _ => Known::Nothing,
+            },
             Op::Bin(BinOp::Add, a, b) => match (self.constant(a), self.constant(b)) {
                 (Some(c), None) => Known::Plus(b, c),
                 (None, Some(c)) => Known::Plus(a, c),
@@ -277,6 +296,23 @@ impl Fold<'_> {
         };
         self.known[dst.0 as usize] = known;
     }
+}
+
+fn found(cmp: CmpOp, x: u32, y: u32) -> Option<bool> {
+    let (i, j) = (x as i32, y as i32);
+    Some(match cmp {
+        CmpOp::EqI32 | CmpOp::EqU32 => x == y,
+        CmpOp::NeI32 | CmpOp::NeU32 => x != y,
+        CmpOp::LtI32 => i < j,
+        CmpOp::LeI32 => i <= j,
+        CmpOp::GtI32 => i > j,
+        CmpOp::GeI32 => i >= j,
+        CmpOp::LtU32 => x < y,
+        CmpOp::LeU32 => x <= y,
+        CmpOp::GtU32 => x > y,
+        CmpOp::GeU32 => x >= y,
+        _ => return None,
+    })
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1424,6 +1460,24 @@ mod tests {
             "{:?}",
             op(byte)
         );
+    }
+
+    #[test]
+    fn a_select_on_a_compare_of_constants_is_the_side_it_picks() {
+        let mut f = Function::new(0, 0, 0);
+        let b = f.new_block();
+        let [zero, one] = [0, 1].map(|c| f.emit(b, ValInfo::S1, Op::Const(c)));
+        let [x, y] = [0; 2].map(|_| f.emit(b, ValInfo::V1, Op::LaneId));
+        let cond = f.emit(b, ValInfo::VCC, Op::Cmp(CmpOp::LtU32, zero, one));
+        let pick = Op::Select {
+            cond,
+            if_true: x,
+            if_false: y,
+        };
+        let picked = f.emit(b, ValInfo::V1, pick);
+        fold_constants_and_offsets(&mut f);
+        let made = f.blocks[0].insts.iter().find(|i| i.dst == Some(picked));
+        assert_eq!(made.map(|i| &i.op), Some(&Op::Copy(x)));
     }
 
     #[test]
