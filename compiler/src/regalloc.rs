@@ -73,7 +73,25 @@ pub fn allocate(func: &Function) -> Result<RegAlloc, CompileError> {
                     && (r..r + u16::from(width)).all(|k| !busy[usize::from(k)])
             })
         };
-        let base = (0..=u16::from(limit)).find(|&b| fits(b)).ok_or_else(|| {
+        let mut wished = Vec::new();
+        for &m in web {
+            for &(u, by) in &webs.wish[m as usize] {
+                if let Some(PhysLoc::Sgpr(r) | PhysLoc::Vgpr(r)) = loc[u as usize] {
+                    let base = i32::from(r) + by - i32::from(webs.home[m as usize].1);
+                    wished.extend(u16::try_from(base));
+                }
+            }
+        }
+        let ends = |b: u16| {
+            let end =
+                |&m: &u32| b + webs.home[m as usize].1 + u16::from(func.values[m as usize].width);
+            web.iter().map(end).max().unwrap_or(b)
+        };
+        let granted = wished
+            .into_iter()
+            .find(|&b| fits(b) && u32::from(ends(b)) <= max[f]);
+        let first = || (0..=u16::from(limit)).find(|&b| fits(b));
+        let base = granted.or_else(first).ok_or_else(|| {
             CompileError::new(format!(
                 "out of {name} registers: {} live at once (limit {limit}, no spilling)",
                 flow.peak(f == 1)
@@ -314,12 +332,23 @@ fn repeats(inst: &Inst) -> Vec<Tie> {
     }
 }
 
-/// The values that share registers. A web is placed as one: each member
-/// sits its own count of registers above the web's base.
+fn wishes(func: &Function) -> Vec<Tie> {
+    let phis = func.blocks.iter().flat_map(|b| &b.phis);
+    let ties = phis.flat_map(|phi| {
+        phi.incoming.iter().map(|&(_, x)| Tie {
+            part: x,
+            whole: phi.dst,
+            at: 0,
+        })
+    });
+    ties.collect()
+}
+
 struct Webs {
     near: Vec<Vec<u32>>,
     home: Vec<(u32, u16)>,
     members: Vec<Vec<u32>>,
+    wish: Vec<Vec<(u32, i32)>>,
 }
 
 impl Webs {
@@ -358,6 +387,7 @@ impl Webs {
             near,
             home: (0..n as u32).map(|v| (v, 0)).collect(),
             members: (0..n as u32).map(|v| vec![v]).collect(),
+            wish: vec![Vec::new(); n],
         };
         let aligned = |x: u32, y: u32, by: i32| {
             let places = |p, w| {
@@ -372,7 +402,11 @@ impl Webs {
         for t in insts.flat_map(repeats).filter(apt) {
             webs.tie(func, &t, &aligned);
         }
-        // What an instruction repeats outside its web is a neighbour after all.
+        for t in wishes(func).iter().filter(|t| apt(t)) {
+            let (p, w, by) = (t.part.0, t.whole.0, i32::from(t.at));
+            webs.wish[p as usize].push((w, by));
+            webs.wish[w as usize].push((p, -by));
+        }
         for &(p, w, _) in &same {
             if webs.home[p as usize].0 != webs.home[w as usize].0 {
                 webs.near[p as usize].push(w);
@@ -627,7 +661,7 @@ impl<'a> Flow<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::{BinOp, Term, ValInfo};
+    use crate::ir::{BinOp, CmpOp, Phi, Term, ValInfo};
     use crate::regcheck;
 
     fn reg(ra: &RegAlloc, v: Val) -> u8 {
@@ -673,5 +707,37 @@ mod tests {
         let ra = allocate(&func).unwrap();
         assert_eq!(regcheck::check(&func, &ra), Ok(()));
         assert!(reg(&ra, t).abs_diff(reg(&ra, u)) >= 2);
+    }
+
+    #[test]
+    fn a_phi_takes_the_register_of_what_it_carries() {
+        let mut func = Function::new(0, 1, 1);
+        let b0 = func.new_block();
+        let b1 = func.new_block();
+        let b2 = func.new_block();
+        let s0 = func.emit(b0, ValInfo::S1, Op::UserSgpr { idx: 0, width: 1 });
+        let c1 = func.emit(b0, ValInfo::S1, Op::Const(1));
+        let low = func.emit(b0, ValInfo::S1, Op::Bin(BinOp::Add, s0, c1));
+        let first = func.emit(b0, ValInfo::S1, Op::Bin(BinOp::Add, low, s0));
+        func.emit(b0, ValInfo::S1, Op::Bin(BinOp::Xor, low, first));
+        func.blocks[b0.0].term = Term::Branch(b1);
+
+        let i = func.new_val(ValInfo::S1);
+        let next = func.emit(b1, ValInfo::S1, Op::Bin(BinOp::Add, i, c1));
+        let incoming = vec![(b0, first), (b1, next)];
+        func.blocks[b1.0].phis.push(Phi { dst: i, incoming });
+        let done = func.emit(b1, ValInfo::SCC, Op::Cmp(CmpOp::EqU32, next, s0));
+        func.blocks[b1.0].term = Term::CondBranchScc {
+            cond: done,
+            if_true: b2,
+            if_false: b1,
+        };
+        func.blocks[b2.0].term = Term::EndPgm;
+
+        let ra = allocate(&func).unwrap();
+        assert_eq!(regcheck::check(&func, &ra), Ok(()));
+        assert_eq!(reg(&ra, first), reg(&ra, i));
+        assert_eq!(reg(&ra, next), reg(&ra, i));
+        assert!(ra.edge_copies.is_empty());
     }
 }
