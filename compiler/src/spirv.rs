@@ -90,6 +90,35 @@ pub enum SpvType {
         ret: u32,
         params: Vec<u32>,
     },
+    CoopMatrix {
+        elem: u32,
+        scope: u32,
+        rows: u32,
+        columns: u32,
+        usage: u32,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Coop {
+    pub elem: u32,
+    pub bits: u32,
+    pub usage: u32,
+}
+
+impl Coop {
+    /// The dwords of a lane.
+    pub fn dwords(self) -> usize {
+        (self.bits / 4) as usize
+    }
+
+    pub fn filled(self, w: u32) -> Vec<u32> {
+        let each = match self.bits {
+            16 => (w & 0xffff) * 0x1_0001,
+            _ => w,
+        };
+        alloc::vec![each; self.dwords()]
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -647,6 +676,18 @@ impl SpvModule {
                         },
                     );
                 }
+                spv::OPTYPECOOPERATIVEMATRIXKHR => {
+                    m.types.insert(
+                        need(ops, 0)?,
+                        SpvType::CoopMatrix {
+                            elem: need(ops, 1)?,
+                            scope: need(ops, 2)?,
+                            rows: need(ops, 3)?,
+                            columns: need(ops, 4)?,
+                            usage: need(ops, 5)?,
+                        },
+                    );
+                }
                 spv::OPTYPEFUNCTION => {
                     let id = need(ops, 0)?;
                     let ret = need(ops, 1)?;
@@ -832,8 +873,47 @@ impl SpvModule {
                 let before = fields[..idx].iter().map(|&f| self.components(f));
                 Ok((before.sum::<Result<usize, _>>()?, field))
             }
+            Some(SpvType::CoopMatrix { .. }) => match self.coop(ty)? {
+                Some(Coop { elem, bits: 32, .. }) => Ok((idx, elem)),
+                _ => Err(CompileError::new(
+                    "a step into a cooperative matrix that packs its elements",
+                )),
+            },
             other => Err(CompileError::new(format!(
                 "no step into a value of type {ty}: {other:?}"
+            ))),
+        }
+    }
+
+    pub fn coop(&self, ty: u32) -> Result<Option<Coop>, CompileError> {
+        let Some(&SpvType::CoopMatrix {
+            elem,
+            scope,
+            rows,
+            columns,
+            usage,
+        }) = self.ty(ty)
+        else {
+            return Ok(None);
+        };
+        let [scope, rows, columns, usage] =
+            [scope, rows, columns, usage].map(|k| self.const_u32(k));
+        let bits = match (self.ty(elem), usage) {
+            (
+                Some(SpvType::Float { bits: 16 }),
+                Some(spv::COOP_USE_MATRIXAKHR | spv::COOP_USE_MATRIXBKHR),
+            ) => Some(16),
+            (Some(SpvType::Float { bits: 32 }), Some(spv::COOP_USE_MATRIXACCUMULATORKHR)) => {
+                Some(32)
+            }
+            _ => None,
+        };
+        match (bits, usage, [scope, rows, columns]) {
+            (Some(bits), Some(usage), [Some(spv::SCOPE_SUBGROUP), Some(16), Some(16)]) => {
+                Ok(Some(Coop { elem, bits, usage }))
+            }
+            _ => Err(CompileError::new(format!(
+                "cooperative matrix type {ty} is not a subgroup's 16x16 of halves to multiply or of floats to add to"
             ))),
         }
     }
@@ -971,6 +1051,7 @@ impl SpvModule {
                 many(len, self.components(elem)?)
             }
             Some(SpvType::Struct { fields }) => fields.iter().map(|&f| self.components(f)).sum(),
+            Some(SpvType::CoopMatrix { .. }) => Ok(self.coop(ty)?.map_or(0, Coop::dwords)),
             other => Err(CompileError::new(format!(
                 "no value of type {ty} is taken: {other:?}"
             ))),
@@ -1415,6 +1496,19 @@ fn remap_type(t: SpvType, remap: impl Fn(u32) -> u32) -> SpvType {
         SpvType::Function { ret, params } => SpvType::Function {
             ret: remap(ret),
             params: params.into_iter().map(remap).collect(),
+        },
+        SpvType::CoopMatrix {
+            elem,
+            scope,
+            rows,
+            columns,
+            usage,
+        } => SpvType::CoopMatrix {
+            elem: remap(elem),
+            scope: remap(scope),
+            rows: remap(rows),
+            columns: remap(columns),
+            usage: remap(usage),
         },
     }
 }

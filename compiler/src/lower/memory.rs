@@ -206,6 +206,10 @@ impl LowerCtx<'_> {
             }
             Some(&SpvType::Vector { elem, count }) => Ok((elem, count as usize)),
             Some(&SpvType::Matrix { column, count }) => Ok((column, count as usize)),
+            Some(SpvType::CoopMatrix { .. }) => {
+                let (_, elem) = self.spv.step(ty, 0)?;
+                Ok((elem, super::coop::PER_LANE))
+            }
             _ => Err(CompileError::new(
                 "an index into a structure is not a constant",
             )),
@@ -292,6 +296,14 @@ impl LowerCtx<'_> {
                 mut pointee_ty,
             } => {
                 for (n, &idx_id) in indices.iter().enumerate() {
+                    if self.packs_halves(pointee_ty)? {
+                        let whole = Ptr::LocalVar {
+                            slot,
+                            base,
+                            pointee_ty,
+                        };
+                        return self.local_half(blk, whole, pointee_ty, &indices[n..]);
+                    }
                     if let Some(idx) = self.known(idx_id) {
                         (base, pointee_ty) = self.local_step(base, pointee_ty, idx as usize)?;
                         continue;
@@ -321,7 +333,18 @@ impl LowerCtx<'_> {
                 mut idx,
                 mut pointee_ty,
             } => {
-                for &idx_id in indices {
+                for (n, &idx_id) in indices.iter().enumerate() {
+                    if self.packs_halves(pointee_ty)? {
+                        let whole = Ptr::LocalElem {
+                            slot,
+                            base,
+                            stride,
+                            count,
+                            idx,
+                            pointee_ty,
+                        };
+                        return self.local_half(blk, whole, pointee_ty, &indices[n..]);
+                    }
                     if let Some(step) = self.known(idx_id) {
                         (base, pointee_ty) = self.local_step(base, pointee_ty, step as usize)?;
                         continue;
@@ -477,6 +500,7 @@ impl LowerCtx<'_> {
                     "cannot OpAccessChain an image or sampler handle",
                 ))
             }
+            Ptr::LocalHalf { .. } => Err(CompileError::new("a step into a scalar")),
         }
     }
 
@@ -512,14 +536,14 @@ impl LowerCtx<'_> {
         Ok((next, (next_ty, next_lay)))
     }
 
-    fn add_const_addr(&self, cur: AddrExpr, add: u32) -> AddrExpr {
+    pub(super) fn add_const_addr(&self, cur: AddrExpr, add: u32) -> AddrExpr {
         match cur {
             AddrExpr::Const(c) => AddrExpr::Const(c.wrapping_add(add)),
             AddrExpr::Dyn(v, c) => AddrExpr::Dyn(v, c.wrapping_add(add)),
         }
     }
 
-    fn add_dyn_addr(&mut self, blk: BlockId, cur: AddrExpr, add: Val) -> AddrExpr {
+    pub(super) fn add_dyn_addr(&mut self, blk: BlockId, cur: AddrExpr, add: Val) -> AddrExpr {
         match cur {
             AddrExpr::Const(c) => AddrExpr::Dyn(add, c),
             AddrExpr::Dyn(v, c) => {
@@ -534,7 +558,7 @@ impl LowerCtx<'_> {
         }
     }
 
-    fn scale_by_const(&mut self, blk: BlockId, idx: Val, stride: u32) -> Val {
+    pub(super) fn scale_by_const(&mut self, blk: BlockId, idx: Val, stride: u32) -> Val {
         if stride == 1 {
             return idx;
         }
@@ -903,6 +927,10 @@ impl LowerCtx<'_> {
                     .collect();
                 Ok(LoweredVal::from_components(vs))
             }
+            Ptr::LocalHalf { whole, ty, idx } => {
+                let words = self.lower_load(blk, *whole, ty)?.as_components()?;
+                Ok(LoweredVal::Scalar(self.half_of(blk, &words, idx)?))
+            }
             Ptr::LocalElem {
                 slot,
                 base,
@@ -1072,7 +1100,7 @@ impl LowerCtx<'_> {
         self.gathered(blk, &addr)
     }
 
-    fn load_run(
+    pub(super) fn load_run(
         &mut self,
         blk: BlockId,
         mem: Mem,
@@ -1178,6 +1206,13 @@ impl LowerCtx<'_> {
                 }
                 Ok(())
             }
+            Ptr::LocalHalf { whole, ty, idx } => {
+                let mut words = self
+                    .lower_load(blk, (*whole).clone(), ty)?
+                    .as_components()?;
+                self.put_half(blk, &mut words, idx, val.as_scalar()?);
+                self.lower_store(blk, *whole, LoweredVal::Vec(words))
+            }
             Ptr::LocalElem {
                 slot,
                 base,
@@ -1273,7 +1308,7 @@ impl LowerCtx<'_> {
         }
     }
 
-    fn gathered(&mut self, blk: BlockId, comps: &[Val]) -> Val {
+    pub(super) fn gathered(&mut self, blk: BlockId, comps: &[Val]) -> Val {
         let vcomps: Vec<Val> = comps.iter().map(|&v| self.ensure_vgpr(blk, v)).collect();
         match vcomps[..] {
             [one] => one,
@@ -1281,7 +1316,7 @@ impl LowerCtx<'_> {
         }
     }
 
-    fn store_run(
+    pub(super) fn store_run(
         &mut self,
         blk: BlockId,
         mem: Mem,

@@ -38,6 +38,12 @@ impl SpvModule {
             SpvConst::Bool(b) => Some(Vec::from([u32::from(*b)])),
             SpvConst::Scalar(v) => Some(Vec::from([*v])),
             SpvConst::Words(ws) => Some(ws.clone()),
+            SpvConst::Composite(parts) if let Ok(Some(coop)) = self.coop(c.ty) => {
+                match self.const_words(*parts.first()?)?[..] {
+                    [w] => Some(coop.filled(w)),
+                    _ => None,
+                }
+            }
             SpvConst::Composite(parts) => {
                 let mut ws = Vec::new();
                 for &p in parts {

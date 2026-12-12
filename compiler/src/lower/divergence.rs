@@ -505,6 +505,7 @@ impl Walk<'_> {
                     | spv::OPATOMICAND
                     | spv::OPATOMICOR
                     | spv::OPATOMICXOR => true,
+                    spv::OPCOOPERATIVEMATRIXLOADKHR | spv::OPCOOPERATIVEMATRIXMULADDKHR => true,
                     op if (super::subgroup::fold(op).is_some()
                         || op == spv::OPGROUPNONUNIFORMBALLOTBITCOUNT)
                         && inst.operands.get(1) != Some(&spv::GROUP_OP_REDUCE) =>

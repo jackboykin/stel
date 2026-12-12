@@ -1,0 +1,92 @@
+//! Rebuild `coop/*.spv` with `glslangValidator -V --target-env vulkan1.3`.
+//!
+//! Every element here is a small whole number, so a sum of products is the
+//! same in whatever order and rounding the hardware takes it.
+
+mod common;
+
+type Matrix = [[f32; 16]; 16];
+
+fn run(name: &str, slots: usize) -> Vec<f32> {
+    let words = common::run(&format!("coop/{name}"), [1, 1, 1], slots);
+    words.into_iter().map(f32::from_bits).collect()
+}
+
+fn matrix(of: impl Fn(usize, usize) -> f32) -> Matrix {
+    core::array::from_fn(|r| core::array::from_fn(|c| of(r, c)))
+}
+
+fn mul_add(a: &Matrix, b: &Matrix, c: &Matrix) -> Matrix {
+    matrix(|r, col| (0..16).fold(c[r][col], |t, k| t + a[r][k] * b[k][col]))
+}
+
+fn product() -> Matrix {
+    let a = matrix(|r, c| (r * 3 + c) as f32 - 20.0);
+    let b = matrix(|r, c| r as f32 - (c * 2) as f32 + 7.0);
+    let c = matrix(|r, c| (r * 16 + c) as f32 * 0.5);
+    mul_add(&a, &b, &c)
+}
+
+#[test]
+fn halves_laid_out_by_rows_or_columns_multiply_onto_floats() {
+    let want = product();
+    type At = fn(usize, usize) -> usize;
+    let layouts = [
+        ("rows", 4 + 16 * 20, (|r, c| 4 + r * 20 + c) as At),
+        ("columns", 16 * 20, |r, c| c * 20 + r),
+    ];
+    for (name, slots, at) in layouts {
+        let got = run(name, slots);
+        for (r, c) in (0..16).flat_map(|r| (0..16).map(move |c| (r, c))) {
+            assert_eq!(got[at(r, c)], want[r][c], "{name} row {r} column {c}");
+        }
+    }
+}
+
+#[test]
+fn a_matrix_of_halves_is_stored_as_it_was_loaded() {
+    let got = run("store", 512);
+    for e in 0..256 {
+        let want = e as f32 - 100.0;
+        assert_eq!([got[e], got[256 + e]], [want, want], "element {e}");
+    }
+}
+
+#[test]
+fn an_array_of_matrices_is_indexed_as_the_shader_runs() {
+    let got = run("array", 512);
+    let a = matrix(|r, c| ((r * 16 + c) % 23) as f32 - 11.0);
+    let b = [
+        matrix(|r, c| ((c * 16 + r) % 7) as f32 - 3.0),
+        matrix(|r, c| ((c * 16 + r) % 5) as f32 + 1.0),
+    ];
+    let acc = [matrix(|_, _| 0.0), matrix(|_, _| 3.0)];
+    for d in 0..2 {
+        let want = mul_add(&a, &b[d], &acc[d]);
+        for (lane, i) in (0..32).flat_map(|l| (0..8).map(move |i| (l, i))) {
+            let (r, c) = (lane / 16 * 8 + i, lane % 16);
+            assert_eq!(
+                got[(d * 32 + lane) * 8 + i],
+                want[r][c],
+                "matrix {d} lane {lane} element {i}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_halves_of_a_matrix_are_written_and_read_one_by_one() {
+    let got = run("halves", 512);
+    let held = |lane: usize, i: usize| {
+        let x = (lane * 8 + i) as f32 - 50.0;
+        if i % 3 == 1 { -x } else { x }
+    };
+    let rows: Vec<f32> = (0..16)
+        .map(|r| (0..16).map(|c| held(c / 8 * 16 + r, c % 8)).sum())
+        .collect();
+    for (lane, i) in (0..32).flat_map(|l| (0..8).map(move |i| (l, i))) {
+        assert_eq!(got[lane * 8 + i], held(lane, i), "lane {lane} half {i}");
+        let want = 9.0 * rows[lane / 16 * 8 + i];
+        assert_eq!(got[256 + lane * 8 + i], want, "lane {lane} sum {i}");
+    }
+}
