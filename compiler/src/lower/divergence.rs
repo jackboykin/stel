@@ -2,10 +2,12 @@
 //!
 //! A value is divergent if a lane-varying input reaches it through its
 //! operands, or if it is decided by where lanes have been: a phi at a join
-//! that lanes reach along different paths, a variable stored where only some
-//! lanes are, or a value used after a loop that lanes leave at different
-//! iterations. The analysis runs to a fixed point over the structured tree,
-//! because conditions decide joins and joins decide conditions.
+//! that lanes reach along different paths, a lane's own variable stored
+//! where only some lanes are, or a value used after a loop that lanes leave
+//! at different iterations. Memory the lanes share is no lane's own: what a
+//! wave loads from it differs by lane only where the address does. The
+//! analysis runs to a fixed point over the structured tree, because
+//! conditions decide joins and joins decide conditions.
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
@@ -206,9 +208,7 @@ fn seed(spv: &SpvModule) -> Vec<bool> {
                     | spv::BUILTIN_NUMSUBGROUPS
             )
         );
-        if (g.storage == spv::STORAGE_INPUT && !uniform_input)
-            || g.storage == spv::STORAGE_WORKGROUP
-        {
+        if g.storage == spv::STORAGE_INPUT && !uniform_input {
             ids[gid as usize] = true;
         }
     }
@@ -453,8 +453,12 @@ impl Walk<'_> {
         self.body(tree, self.exit, None);
         (self.exit, self.ret) = outer;
         for (p, &a) in f.params.iter().zip(args) {
-            if self.div(p.id) && matches!(spv.ty(p.ty), Some(SpvType::Pointer { .. })) {
-                self.mark(self.root(a));
+            let root = self.root(a);
+            if self.div(p.id)
+                && !self.shared[root as usize]
+                && matches!(spv.ty(p.ty), Some(SpvType::Pointer { .. }))
+            {
+                self.mark(root);
             }
         }
     }
@@ -541,7 +545,9 @@ impl Walk<'_> {
                 && let (Some(&p), Some(&v)) = (inst.operands.first(), inst.operands.get(1))
             {
                 let root = self.root(p);
-                if split || self.div(v) || self.temporal(v, l) || self.div(p) {
+                if !self.shared[root as usize]
+                    && (split || self.div(v) || self.temporal(v, l) || self.div(p))
+                {
                     self.mark(root);
                 }
             }

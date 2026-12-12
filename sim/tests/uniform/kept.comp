@@ -1,0 +1,16 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) buffer Out { uint o[]; };
+shared uint s[64];
+void main() {
+    uint i = gl_LocalInvocationID.x;
+    uint x = 3u;
+    if (i % 3u == 0u) x = 6u;
+    if (i == 9u) s[0] = 4u;
+    barrier();
+    uint acc = i;
+    for (uint k = 0u; k < x; k++) acc = acc * 3u + s[0];
+    uint n = 0u;
+    while (true) { n++; if (n * n > i) break; }
+    o[i] = acc + n * 1000u;
+}
