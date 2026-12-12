@@ -54,6 +54,8 @@
     "OpSpecConstantTrue", "OpSpecConstantFalse", "OpSpecConstant", "OpSpecConstantComposite",
     "OpSpecConstantOp", "OpIAddCarry", "OpISubBorrow", "OpUMulExtended", "OpSMulExtended",
     "OpSDot", "OpUDot", "OpSUDot", "OpSDotAccSat", "OpUDotAccSat", "OpSUDotAccSat",
+    "OpTypeCooperativeMatrixKHR", "OpCooperativeMatrixLoadKHR", "OpCooperativeMatrixStoreKHR",
+    "OpCooperativeMatrixMulAddKHR", "OpCooperativeMatrixLengthKHR",
     "OpAtomicLoad", "OpAtomicStore", "OpAtomicExchange", "OpAtomicCompareExchange",
     "OpAtomicIIncrement", "OpAtomicIDecrement", "OpAtomicIAdd", "OpAtomicISub",
     "OpAtomicSMin", "OpAtomicUMin", "OpAtomicSMax", "OpAtomicUMax",
@@ -133,6 +135,16 @@
       "GroupOperation",
       "GROUP_OP",
       ["Reduce", "InclusiveScan", "ExclusiveScan", "ClusteredReduce"]
+    ],
+    [
+      "CooperativeMatrixLayout",
+      "COOP_LAYOUT",
+      ["RowMajorKHR", "ColumnMajorKHR"]
+    ],
+    [
+      "CooperativeMatrixUse",
+      "COOP_USE",
+      ["MatrixAKHR", "MatrixBKHR", "MatrixAccumulatorKHR"]
     ]
   ],
   "glsl_std_450": [
