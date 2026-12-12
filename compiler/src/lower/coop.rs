@@ -1,10 +1,12 @@
 //! Cooperative matrices. A wave of 32 holds a 16x16 matrix eight elements
-//! to a lane, in the registers `v_wmma` takes it in: lane `l` has elements
-//! `8 * (l / 16)` and the seven after of line `l % 16`, a line being a row
-//! of a product's first matrix and a column of any other. Halves rest two
-//! to a dword, the lower first.
+//! to a lane: lane `l` has elements `8 * (l / 16)` and the seven after of
+//! line `l % 16`, a line being a row of a product's first matrix and a
+//! column of any other. A lane's elements are its components, each at rest
+//! in a dword as any scalar of its type is, so arithmetic, steps, copies and
+//! constants take a matrix as they take a vector. They are packed, the
+//! lower first, only where `v_wmma` reads them and where memory lays them
+//! along a lane's line.
 
-use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use super::{AddrExpr, LowerCtx, LoweredVal, Mem, Ptr, need_op, need_result, need_ty};
@@ -35,8 +37,10 @@ impl LowerCtx<'_> {
                 }
                 let mut whole = |k: usize| {
                     let id = need_op(ops, k, "OpCooperativeMatrixMulAddKHR")?;
+                    let coop = self.coop_of(self.ty_of(id)?)?;
                     let comps = self.get_val(blk, id)?.as_components()?;
-                    Ok::<_, CompileError>((self.gathered(blk, &comps), comps.len()))
+                    let words = self.packed(blk, coop.bits, &comps);
+                    Ok::<_, CompileError>((self.gathered(blk, &words), words.len()))
                 };
                 let ((a, wa), (b, wb), (acc, wc)) = (whole(0)?, whole(1)?, whole(2)?);
                 if [wa, wb, wc] != [4, 4, 8] {
@@ -58,18 +62,11 @@ impl LowerCtx<'_> {
                 let (mem, runs) = self.coop_runs(blk, coop, ptr, &ops[1..])?;
                 let mut comps = Vec::with_capacity(Coop::PER_LANE);
                 for (at, count, part) in runs {
-                    comps.extend(self.load_run(blk, mem, at, count, part)?);
-                }
-                if comps.len() != coop.dwords() {
-                    let pair = |c: &[Val]| Op::VLshlAddU32 {
-                        a: c[1],
-                        shift: 16,
-                        b: c[0],
-                    };
-                    let packed = comps
-                        .chunks(2)
-                        .map(|c| self.func.emit(blk, ValInfo::V1, pair(c)));
-                    comps = packed.collect();
+                    let run = self.load_run(blk, mem, at, count, part)?;
+                    comps.extend(match part {
+                        Part::Dwords => self.unpacked(blk, coop.bits, &run),
+                        _ => run,
+                    });
                 }
                 self.set_val(res, LoweredVal::Vec(comps));
             }
@@ -81,10 +78,8 @@ impl LowerCtx<'_> {
                 coherent(&mut ptr, ops.get(4), spv::MEM_ACCESS_MAKEPOINTERAVAILABLE);
                 let (mem, runs) = self.coop_runs(blk, coop, ptr, &ops[2..])?;
                 let mut comps = self.get_val(blk, obj)?.as_components()?;
-                if runs.len() > comps.len() {
-                    let by = self.emit_const_s(blk, 16);
-                    let upper = |this: &mut Self, w| this.bin(blk, ValInfo::V1, BinOp::Lshr, w, by);
-                    comps = (comps.iter()).flat_map(|&w| [w, upper(self, w)]).collect();
+                if runs.first().is_some_and(|r| r.2 == Part::Dwords) {
+                    comps = self.packed(blk, coop.bits, &comps);
                 }
                 let mut rest = comps.as_slice();
                 for (at, count, part) in runs {
@@ -100,10 +95,6 @@ impl LowerCtx<'_> {
     fn coop_of(&self, ty: u32) -> Result<Coop, CompileError> {
         (self.spv.coop(ty)?)
             .ok_or_else(|| CompileError::new("a cooperative matrix of another type"))
-    }
-
-    pub(super) fn packs_halves(&self, ty: u32) -> Result<bool, CompileError> {
-        Ok(matches!(self.spv.coop(ty)?, Some(Coop { bits: 16, .. })))
     }
 
     /// Where memory keeps what a lane holds of a matrix, by the layout and
@@ -172,8 +163,11 @@ impl LowerCtx<'_> {
         let at = self.add_dyn_addr(blk, offset, stepped);
         let at = self.add_dyn_addr(blk, at, along);
         if on_end {
-            let runs = (0..coop.dwords() as u32).step_by(4);
-            let runs = runs.map(|k| (self.add_const_addr(at.clone(), 4 * k), 4, Part::Dwords));
+            let words = Coop::PER_LANE as u32 * coop.bits / 32;
+            let runs = (0..words).step_by(4).map(|k| {
+                let n = (words - k).min(4) as usize;
+                (self.add_const_addr(at.clone(), 4 * k), n, Part::Dwords)
+            });
             return Ok((mem, runs.collect()));
         }
         let part = match size {
@@ -195,102 +189,54 @@ impl LowerCtx<'_> {
         Ok((mem, runs))
     }
 
-    pub(super) fn coop_filled(
-        &mut self,
-        blk: BlockId,
-        coop: Coop,
-        comps: &[Val],
-    ) -> Result<Vec<Val>, CompileError> {
-        let &[x] = comps else {
-            return Err(CompileError::new(
+    pub(super) fn coop_filled(&self, comps: &[Val]) -> Result<Vec<Val>, CompileError> {
+        match *comps {
+            [x] => Ok(alloc::vec![x; Coop::PER_LANE]),
+            _ => Err(CompileError::new(
                 "a cooperative matrix made of more than one scalar",
-            ));
-        };
-        let each = match coop.bits {
-            16 => {
-                let (a, b) = (self.ensure_vgpr(blk, x), self.extend(blk, x, 16, false));
-                let both = Op::VLshlAddU32 { a, shift: 16, b };
-                self.func.emit(blk, ValInfo::V1, both)
+            )),
+        }
+    }
+
+    fn packed(&mut self, blk: BlockId, bits: u32, elems: &[Val]) -> Vec<Val> {
+        if bits == 32 {
+            return elems.to_vec();
+        }
+        let low = self.emit_const_s(blk, (1 << bits) - 1);
+        let per = (32 / bits) as usize;
+        let mut words = Vec::with_capacity(elems.len() / per);
+        for word in elems.chunks(per) {
+            let mut at = word.len();
+            let mut w = self.ensure_vgpr(blk, word[at - 1]);
+            while at > 1 {
+                at -= 1;
+                let b = self.bin(blk, ValInfo::V1, BinOp::And, word[at - 1], low);
+                let shift = bits as u8;
+                w = self
+                    .func
+                    .emit(blk, ValInfo::V1, Op::VLshlAddU32 { a: w, shift, b });
             }
-            _ => x,
-        };
-        Ok(alloc::vec![each; coop.dwords()])
-    }
-
-    pub(super) fn local_half(
-        &mut self,
-        blk: BlockId,
-        whole: Ptr,
-        ty: u32,
-        indices: &[u32],
-    ) -> Result<Ptr, CompileError> {
-        let &[idx] = indices else {
-            return Err(CompileError::new(
-                "a step into an element of a cooperative matrix",
-            ));
-        };
-        Ok(Ptr::LocalHalf {
-            whole: Box::new(whole),
-            ty,
-            idx: self.index(blk, idx)?,
-        })
-    }
-
-    fn half_place(&mut self, blk: BlockId, idx: Val) -> (Val, Val) {
-        if let Some(&k) = self.consts.get(&idx) {
-            return (
-                self.emit_const_s(blk, k / 2),
-                self.emit_const_s(blk, 16 * (k % 2)),
-            );
+            words.push(w);
         }
-        let (one, four) = (self.emit_const_s(blk, 1), self.emit_const_s(blk, 4));
-        let info = self.like(&[idx]);
-        let word = self.bin(blk, info, BinOp::Lshr, idx, one);
-        let odd = self.bin(blk, info, BinOp::And, idx, one);
-        (word, self.bin(blk, info, BinOp::Shl, odd, four))
+        words
     }
 
-    pub(super) fn half_of(
-        &mut self,
-        blk: BlockId,
-        words: &[Val],
-        idx: Val,
-    ) -> Result<Val, CompileError> {
-        let (word, bit) = self.half_place(blk, idx);
-        let within = match self.consts.get(&word) {
-            Some(&k) => *words
-                .get(k as usize)
-                .ok_or_else(|| CompileError::new("an element past a cooperative matrix's last"))?,
-            None => self.pick(blk, words, word)?,
-        };
-        if self.consts.get(&bit) == Some(&0) {
-            return Ok(within);
+    fn unpacked(&mut self, blk: BlockId, bits: u32, words: &[Val]) -> Vec<Val> {
+        if bits == 32 {
+            return words.to_vec();
         }
-        Ok(self.bin(blk, self.like(&[within, bit]), BinOp::Lshr, within, bit))
-    }
-
-    pub(super) fn put_half(&mut self, blk: BlockId, words: &mut [Val], idx: Val, half: Val) {
-        let (word, bit) = self.half_place(blk, idx);
-        let other = self.emit_const_s(blk, 0xffff_0000);
-        let other = self.bin(blk, self.like(&[bit]), BinOp::Lshr, other, bit);
-        let low = self.extend(blk, half, 16, false);
-        let put = self.bin(blk, self.like(&[low, bit]), BinOp::Shl, low, bit);
-        let named = self.consts.get(&word).copied();
-        for (k, w) in words.iter_mut().enumerate() {
-            if named.is_some_and(|n| n as usize != k) {
-                continue;
+        let low = self.emit_const_s(blk, (1 << bits) - 1);
+        let mut elems = Vec::with_capacity(words.len() * (32 / bits) as usize);
+        for &w in words {
+            for k in 0..32 / bits {
+                let by = self.emit_const_s(blk, k * bits);
+                let x = self.bin(blk, ValInfo::V1, BinOp::Lshr, w, by);
+                elems.push(match k + 1 == 32 / bits {
+                    true => x,
+                    false => self.bin(blk, ValInfo::V1, BinOp::And, x, low),
+                });
             }
-            let info = self.like(&[*w, other, put]);
-            let kept = self.bin(blk, info, BinOp::And, *w, other);
-            let now = self.bin(blk, info, BinOp::Or, kept, put);
-            *w = match named {
-                Some(_) => now,
-                None => {
-                    let here = self.is_element(blk, word, k);
-                    let (now, was) = (self.ensure_vgpr(blk, now), self.ensure_vgpr(blk, *w));
-                    self.select(blk, ValInfo::V1, here, now, was)
-                }
-            };
         }
+        elems
     }
 }

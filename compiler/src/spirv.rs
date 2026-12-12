@@ -109,16 +109,8 @@ pub struct Coop {
 impl Coop {
     pub const PER_LANE: usize = 8;
 
-    pub fn dwords(self) -> usize {
-        (self.bits / 4) as usize
-    }
-
     pub fn filled(self, w: u32) -> Vec<u32> {
-        let each = match self.bits {
-            16 => (w & 0xffff) * 0x1_0001,
-            _ => w,
-        };
-        alloc::vec![each; self.dwords()]
+        alloc::vec![w; Self::PER_LANE]
     }
 }
 
@@ -874,12 +866,7 @@ impl SpvModule {
                 let before = fields[..idx].iter().map(|&f| self.components(f));
                 Ok((before.sum::<Result<usize, _>>()?, field))
             }
-            Some(SpvType::CoopMatrix { .. }) => match self.coop(ty)? {
-                Some(Coop { elem, bits: 32, .. }) => Ok((idx, elem)),
-                _ => Err(CompileError::new(
-                    "a step into a cooperative matrix that packs its elements",
-                )),
-            },
+            Some(&SpvType::CoopMatrix { elem, .. }) => Ok((idx, elem)),
             other => Err(CompileError::new(format!(
                 "no step into a value of type {ty}: {other:?}"
             ))),
@@ -1056,7 +1043,7 @@ impl SpvModule {
                 many(len, self.components(elem)?)
             }
             Some(SpvType::Struct { fields }) => fields.iter().map(|&f| self.components(f)).sum(),
-            Some(SpvType::CoopMatrix { .. }) => Ok(self.coop(ty)?.map_or(0, Coop::dwords)),
+            Some(SpvType::CoopMatrix { .. }) => Ok(self.coop(ty)?.map_or(0, |_| Coop::PER_LANE)),
             other => Err(CompileError::new(format!(
                 "no value of type {ty} is taken: {other:?}"
             ))),

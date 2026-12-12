@@ -296,14 +296,6 @@ impl LowerCtx<'_> {
                 mut pointee_ty,
             } => {
                 for (n, &idx_id) in indices.iter().enumerate() {
-                    if self.packs_halves(pointee_ty)? {
-                        let whole = Ptr::LocalVar {
-                            slot,
-                            base,
-                            pointee_ty,
-                        };
-                        return self.local_half(blk, whole, pointee_ty, &indices[n..]);
-                    }
                     if let Some(idx) = self.known(idx_id) {
                         (base, pointee_ty) = self.local_step(base, pointee_ty, idx as usize)?;
                         continue;
@@ -333,18 +325,7 @@ impl LowerCtx<'_> {
                 mut idx,
                 mut pointee_ty,
             } => {
-                for (n, &idx_id) in indices.iter().enumerate() {
-                    if self.packs_halves(pointee_ty)? {
-                        let whole = Ptr::LocalElem {
-                            slot,
-                            base,
-                            stride,
-                            count,
-                            idx,
-                            pointee_ty,
-                        };
-                        return self.local_half(blk, whole, pointee_ty, &indices[n..]);
-                    }
+                for &idx_id in indices {
                     if let Some(step) = self.known(idx_id) {
                         (base, pointee_ty) = self.local_step(base, pointee_ty, step as usize)?;
                         continue;
@@ -500,7 +481,6 @@ impl LowerCtx<'_> {
                     "cannot OpAccessChain an image or sampler handle",
                 ))
             }
-            Ptr::LocalHalf { .. } => Err(CompileError::new("a step into a scalar")),
         }
     }
 
@@ -927,10 +907,6 @@ impl LowerCtx<'_> {
                     .collect();
                 Ok(LoweredVal::from_components(vs))
             }
-            Ptr::LocalHalf { whole, ty, idx } => {
-                let words = self.lower_load(blk, *whole, ty)?.as_components()?;
-                Ok(LoweredVal::Scalar(self.half_of(blk, &words, idx)?))
-            }
             Ptr::LocalElem {
                 slot,
                 base,
@@ -1205,13 +1181,6 @@ impl LowerCtx<'_> {
                     self.write_var(blk, slot, base + c, v);
                 }
                 Ok(())
-            }
-            Ptr::LocalHalf { whole, ty, idx } => {
-                let mut words = self
-                    .lower_load(blk, (*whole).clone(), ty)?
-                    .as_components()?;
-                self.put_half(blk, &mut words, idx, val.as_scalar()?);
-                self.lower_store(blk, *whole, LoweredVal::Vec(words))
             }
             Ptr::LocalElem {
                 slot,

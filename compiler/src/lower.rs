@@ -1,4 +1,3 @@
-use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -9,7 +8,7 @@ use crate::record::{
     CompileError, ComputeUserData, MAX_SETS, PipelineLayoutDesc, PixelUserData, PsInput, PushLoc,
     VertexUserData,
 };
-use crate::spirv::{Constant, Lay, SpvBlock, SpvConst, SpvFunc, SpvInst, SpvModule, SpvType};
+use crate::spirv::{Constant, Coop, Lay, SpvBlock, SpvConst, SpvFunc, SpvInst, SpvModule, SpvType};
 use crate::spirv_defs as spv;
 use crate::structure::{self, Body};
 
@@ -96,11 +95,6 @@ enum Ptr {
         count: usize,
         idx: Val,
         pointee_ty: u32,
-    },
-    LocalHalf {
-        whole: Box<Ptr>,
-        ty: u32,
-        idx: Val,
     },
     Builtin {
         builtin: u32,
@@ -864,6 +858,7 @@ impl<'a> LowerCtx<'a> {
                 many(self.spv.const_u32(len_const).unwrap_or(0), elem, out)
             }
             Some(SpvType::Struct { fields }) => fields.iter().for_each(|&f| self.held(f, out)),
+            Some(&SpvType::CoopMatrix { elem, .. }) => many(Coop::PER_LANE as u32, elem, out),
             _ => out.extend((0..self.spv.components(ty).unwrap_or(0)).map(|_| Held::Whole)),
         }
     }
@@ -984,9 +979,6 @@ impl<'a> LowerCtx<'a> {
     fn lower_inst(&mut self, blk: BlockId, inst: &SpvInst) -> Result<BlockId, CompileError> {
         if moves(inst.opcode) {
             return self.lower_op(blk, inst);
-        }
-        if let Some(SpvType::CoopMatrix { .. }) = inst.ty.and_then(|ty| self.spv.ty(ty)) {
-            return Err(CompileError::new("arithmetic on a cooperative matrix"));
         }
         let held = self.widen_reads(blk, inst)?;
         let out = self.lower_op(blk, inst);
@@ -1161,8 +1153,12 @@ impl<'a> LowerCtx<'a> {
                 for &oid in &inst.operands {
                     comps.extend(self.get_val(blk, oid)?.as_components()?);
                 }
-                if let Some(coop) = self.spv.coop(need_ty(inst, "OpCompositeConstruct")?)? {
-                    comps = self.coop_filled(blk, coop, &comps)?;
+                if self
+                    .spv
+                    .coop(need_ty(inst, "OpCompositeConstruct")?)?
+                    .is_some()
+                {
+                    comps = self.coop_filled(&comps)?;
                 }
                 self.set_val(res, LoweredVal::from_components(comps));
             }
