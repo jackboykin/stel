@@ -13,11 +13,6 @@ use crate::record::CompileError;
 use crate::spirv::{Coop, SpvInst};
 use crate::spirv_defs as spv;
 
-/// The elements of a matrix a lane holds.
-pub(super) const PER_LANE: usize = 8;
-
-/// Where each stretch of a lane's elements starts in memory, how many
-/// components it is, and what part of a dword each takes.
 type Runs = Vec<(AddrExpr, usize, Part)>;
 
 impl LowerCtx<'_> {
@@ -29,11 +24,6 @@ impl LowerCtx<'_> {
             }
         };
         match inst.opcode {
-            spv::OPCOOPERATIVEMATRIXLENGTHKHR => {
-                let res = need_result(inst, "OpCooperativeMatrixLengthKHR")?;
-                let len = self.emit_const_s(blk, PER_LANE as u32);
-                self.set_val(res, LoweredVal::Scalar(len));
-            }
             spv::OPCOOPERATIVEMATRIXMULADDKHR => {
                 let res = need_result(inst, "OpCooperativeMatrixMulAddKHR")?;
                 if ops.get(3).is_some_and(|&how| how != 0) {
@@ -64,7 +54,7 @@ impl LowerCtx<'_> {
                     self.resolve_ptr(blk, need_op(ops, 0, "OpCooperativeMatrixLoadKHR")?)?;
                 coherent(&mut ptr, ops.get(3), spv::MEM_ACCESS_MAKEPOINTERVISIBLE);
                 let (mem, runs) = self.coop_runs(blk, coop, ptr, &ops[1..])?;
-                let mut comps = Vec::with_capacity(PER_LANE);
+                let mut comps = Vec::with_capacity(Coop::PER_LANE);
                 for (at, count, part) in runs {
                     comps.extend(self.load_run(blk, mem, at, count, part)?);
                 }
@@ -156,7 +146,7 @@ impl LowerCtx<'_> {
         let (low, four) = (self.emit_const_s(blk, 15), self.emit_const_s(blk, 4));
         let line = self.bin(blk, ValInfo::V1, BinOp::And, lane, low);
         let upper = self.bin(blk, ValInfo::V1, BinOp::Lshr, lane, four);
-        let per = PER_LANE as u32;
+        let per = Coop::PER_LANE as u32;
         let (stepped, steps, along, run) = if on_end {
             (line, 1, upper, per)
         } else {
@@ -188,8 +178,8 @@ impl LowerCtx<'_> {
             2 => Part::Half,
             _ => Part::Dwords,
         };
-        let mut runs = Vec::with_capacity(PER_LANE);
-        for k in 0..PER_LANE as u32 {
+        let mut runs = Vec::with_capacity(Coop::PER_LANE);
+        for k in 0..Coop::PER_LANE as u32 {
             let at = match (known, pitch) {
                 (Some(pitch), _) => self.add_const_addr(at.clone(), k.wrapping_mul(pitch)),
                 (None, Some(pitch)) => {

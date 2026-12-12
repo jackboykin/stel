@@ -1,7 +1,8 @@
-//! Rebuild `coop/*.spv` with `glslangValidator -V --target-env vulkan1.3`.
-//!
-//! Every element here is a small whole number, so a sum of products is the
-//! same in whatever order and rounding the hardware takes it.
+//! Rebuild `coop/*.spv` with `glslangValidator -V --target-env vulkan1.3`;
+//! a `.spv` beside a `.spvasm` with `spirv-as`. Every element is a small
+//! whole number, so any summation order gives the same result.
+
+use stel_compiler::gfx12::decode::{Op, insts};
 
 mod common;
 
@@ -89,4 +90,19 @@ fn the_halves_of_a_matrix_are_written_and_read_one_by_one() {
         let want = 9.0 * rows[lane / 16 * 8 + i];
         assert_eq!(got[256 + lane * 8 + i], want, "lane {lane} sum {i}");
     }
+}
+
+#[test]
+fn a_loop_over_a_matrixs_length_is_flat() {
+    let got = run("scaled", 256);
+    for (lane, i) in (0..32).flat_map(|l| (0..8).map(move |i| (l, i))) {
+        let (r, c) = (lane / 16 * 8 + i, lane % 16);
+        let want = (3 * (lane * 8 + i) * (i + 1)) as f32;
+        assert_eq!(got[r * 16 + c], want, "lane {lane} element {i}");
+    }
+    let sh = common::compiled("coop/scaled");
+    let each = insts(&sh.code[..sh.exec_size / 4]).map(|i| i.unwrap_or_else(|e| panic!("{e}")));
+    let branches =
+        each.filter(|(_, i)| i.op.name().starts_with("s_cbranch") || i.op == Op::SBranch);
+    assert_eq!(branches.count(), 0, "a trip is branched to");
 }

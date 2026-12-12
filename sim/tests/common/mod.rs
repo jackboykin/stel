@@ -1,9 +1,9 @@
-use stel_compiler::{BindingDesc, BindingKind, PipelineLayoutDesc, SetLayoutDesc, compile_compute};
+use stel_compiler::{
+    BindingDesc, BindingKind, ComputeShader, PipelineLayoutDesc, SetLayoutDesc, compile_compute,
+};
 use stel_sim::{Buffer, Dispatch, run_compute};
 
-/// The words `tests/{path}.spv` leaves in its one buffer, `slots` words at
-/// binding 0, run over `groups` workgroups.
-pub(crate) fn run(path: &str, groups: [u32; 3], slots: usize) -> Vec<u32> {
+pub(crate) fn compiled(path: &str) -> ComputeShader {
     let layout = PipelineLayoutDesc {
         sets: vec![SetLayoutDesc {
             bindings: vec![BindingDesc {
@@ -18,8 +18,12 @@ pub(crate) fn run(path: &str, groups: [u32; 3], slots: usize) -> Vec<u32> {
     let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
     let words = bytes.as_chunks::<4>().0.iter();
     let words: Vec<u32> = words.map(|c| u32::from_le_bytes(*c)).collect();
-    let sh = compile_compute(&words, "main", &Default::default(), &layout)
-        .unwrap_or_else(|e| panic!("{path}: {e}"));
+    compile_compute(&words, "main", &Default::default(), &layout)
+        .unwrap_or_else(|e| panic!("{path}: {e}"))
+}
+
+pub(crate) fn run(path: &str, groups: [u32; 3], slots: usize) -> Vec<u32> {
+    let sh = compiled(path);
     let d = Dispatch {
         groups,
         buffers: vec![Buffer {

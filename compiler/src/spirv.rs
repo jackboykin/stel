@@ -107,7 +107,8 @@ pub struct Coop {
 }
 
 impl Coop {
-    /// The dwords of a lane.
+    pub const PER_LANE: usize = 8;
+
     pub fn dwords(self) -> usize {
         (self.bits / 4) as usize
     }
@@ -939,6 +940,10 @@ impl SpvModule {
                 let chosen = if self.const_u32(cond)? != 0 { t } else { e };
                 Some(self.constants.get(chosen as usize)?.as_ref()?.val.clone())
             }
+            spv::OPCOOPERATIVEMATRIXLENGTHKHR => {
+                let held = self.coop(*inst.operands.first()?).ok()?;
+                held.map(|_| SpvConst::Scalar(Coop::PER_LANE as u32))
+            }
             _ => None,
         }
     }
@@ -1635,6 +1640,7 @@ pub(crate) fn folds_in_a_body(op: u16) -> bool {
             | spv::OPSLESSTHANEQUAL
             | spv::OPUGREATERTHANEQUAL
             | spv::OPSGREATERTHANEQUAL
+            | spv::OPCOOPERATIVEMATRIXLENGTHKHR
     )
 }
 

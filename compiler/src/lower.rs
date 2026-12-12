@@ -444,7 +444,6 @@ fn moves(op: u16) -> bool {
             | spv::OPCOOPERATIVEMATRIXLOADKHR
             | spv::OPCOOPERATIVEMATRIXSTOREKHR
             | spv::OPCOOPERATIVEMATRIXMULADDKHR
-            | spv::OPCOOPERATIVEMATRIXLENGTHKHR
     )
 }
 
@@ -1155,8 +1154,7 @@ impl<'a> LowerCtx<'a> {
             }
             spv::OPCOOPERATIVEMATRIXLOADKHR
             | spv::OPCOOPERATIVEMATRIXSTOREKHR
-            | spv::OPCOOPERATIVEMATRIXMULADDKHR
-            | spv::OPCOOPERATIVEMATRIXLENGTHKHR => self.lower_coop(blk, inst)?,
+            | spv::OPCOOPERATIVEMATRIXMULADDKHR => self.lower_coop(blk, inst)?,
             spv::OPCOMPOSITECONSTRUCT => {
                 let res = need_result(inst, "OpCompositeConstruct")?;
                 let mut comps = Vec::new();

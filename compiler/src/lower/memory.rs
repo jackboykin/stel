@@ -208,7 +208,7 @@ impl LowerCtx<'_> {
             Some(&SpvType::Matrix { column, count }) => Ok((column, count as usize)),
             Some(SpvType::CoopMatrix { .. }) => {
                 let (_, elem) = self.spv.step(ty, 0)?;
-                Ok((elem, super::coop::PER_LANE))
+                Ok((elem, crate::spirv::Coop::PER_LANE))
             }
             _ => Err(CompileError::new(
                 "an index into a structure is not a constant",

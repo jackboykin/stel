@@ -1,0 +1,113 @@
+; As glslc -O builds this, the length a uint where it is compared:
+;   layout(set = 0, binding = 0) buffer Out { float o[]; };
+;   void main() {
+;       // A factor the shader finds as it runs.
+;       float three = float(gl_NumWorkGroups.x * 3);
+;       coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> acc;
+;       [[unroll]] for (uint i = 0; i < acc.length(); i++)
+;           acc[i] = three * float(gl_LocalInvocationID.x * 8 + i);
+;       [[unroll]] for (uint i = 0; i < acc.length(); i++)
+;           acc[i] *= float(i + 1);
+;       coopMatStore(acc, o, 0, 16, gl_CooperativeMatrixLayoutRowMajor);
+;   }
+               OpCapability Shader
+               OpCapability VulkanMemoryModel
+               OpCapability CooperativeMatrixKHR
+               OpExtension "SPV_KHR_cooperative_matrix"
+          %1 = OpExtInstImport "GLSL.std.450"
+               OpMemoryModel Logical Vulkan
+               OpEntryPoint GLCompute %main "main" %gl_NumWorkGroups %gl_LocalInvocationID %_
+               OpExecutionMode %main LocalSize 32 1 1
+               OpSource GLSL 450
+               OpSourceExtension "GL_EXT_control_flow_attributes"
+               OpSourceExtension "GL_KHR_cooperative_matrix"
+               OpSourceExtension "GL_KHR_memory_scope_semantics"
+               OpName %main "main"
+               OpName %gl_NumWorkGroups "gl_NumWorkGroups"
+               OpName %acc "acc"
+               OpName %gl_LocalInvocationID "gl_LocalInvocationID"
+               OpName %Out "Out"
+               OpMemberName %Out 0 "o"
+               OpName %_ ""
+               OpDecorate %gl_NumWorkGroups BuiltIn NumWorkgroups
+               OpDecorate %gl_LocalInvocationID BuiltIn LocalInvocationId
+               OpDecorate %_runtimearr_float ArrayStride 4
+               OpDecorate %Out Block
+               OpMemberDecorate %Out 0 Offset 0
+               OpDecorate %_ Binding 0
+               OpDecorate %_ DescriptorSet 0
+       %void = OpTypeVoid
+          %3 = OpTypeFunction %void
+      %float = OpTypeFloat 32
+%_ptr_Function_float = OpTypePointer Function %float
+       %uint = OpTypeInt 32 0
+     %v3uint = OpTypeVector %uint 3
+%_ptr_Input_v3uint = OpTypePointer Input %v3uint
+%gl_NumWorkGroups = OpVariable %_ptr_Input_v3uint Input
+     %uint_0 = OpConstant %uint 0
+%_ptr_Input_uint = OpTypePointer Input %uint
+     %uint_3 = OpConstant %uint 3
+    %uint_16 = OpConstant %uint 16
+     %uint_2 = OpConstant %uint 2
+         %30 = OpTypeCooperativeMatrixKHR %float %uint_3 %uint_16 %uint_16 %uint_2
+        %int = OpTypeInt 32 1
+       %bool = OpTypeBool
+%_ptr_Function_30 = OpTypePointer Function %30
+%gl_LocalInvocationID = OpVariable %_ptr_Input_v3uint Input
+     %uint_8 = OpConstant %uint 8
+      %int_1 = OpConstant %int 1
+     %uint_1 = OpConstant %uint 1
+%_runtimearr_float = OpTypeRuntimeArray %float
+        %Out = OpTypeStruct %_runtimearr_float
+%_ptr_StorageBuffer_Out = OpTypePointer StorageBuffer %Out
+          %_ = OpVariable %_ptr_StorageBuffer_Out StorageBuffer
+      %int_0 = OpConstant %int 0
+%_ptr_StorageBuffer_float = OpTypePointer StorageBuffer %float
+       %main = OpFunction %void None %3
+          %5 = OpLabel
+        %acc = OpVariable %_ptr_Function_30 Function
+         %15 = OpAccessChain %_ptr_Input_uint %gl_NumWorkGroups %uint_0
+         %16 = OpLoad %uint %15
+         %18 = OpIMul %uint %16 %uint_3
+         %19 = OpConvertUToF %float %18
+               OpBranch %22
+         %22 = OpLabel
+         %86 = OpPhi %uint %uint_0 %5 %53 %23
+         %31 = OpCooperativeMatrixLengthKHR %uint %30
+         %36 = OpULessThan %bool %86 %31
+               OpLoopMerge %24 %23 Unroll
+               OpBranchConditional %36 %23 %24
+         %23 = OpLabel
+         %42 = OpAccessChain %_ptr_Input_uint %gl_LocalInvocationID %uint_0
+         %43 = OpLoad %uint %42
+         %45 = OpIMul %uint %43 %uint_8
+         %47 = OpIAdd %uint %45 %86
+         %48 = OpConvertUToF %float %47
+         %49 = OpFMul %float %19 %48
+         %50 = OpAccessChain %_ptr_Function_float %acc %86
+               OpStore %50 %49
+         %53 = OpIAdd %uint %86 %int_1
+               OpBranch %22
+         %24 = OpLabel
+               OpBranch %55
+         %55 = OpLabel
+         %87 = OpPhi %uint %uint_0 %24 %75 %56
+         %61 = OpCooperativeMatrixLengthKHR %uint %30
+         %64 = OpULessThan %bool %87 %61
+               OpLoopMerge %57 %56 Unroll
+               OpBranchConditional %64 %56 %57
+         %56 = OpLabel
+         %68 = OpIAdd %uint %87 %uint_1
+         %69 = OpConvertUToF %float %68
+         %70 = OpAccessChain %_ptr_Function_float %acc %87
+         %71 = OpLoad %float %70
+         %72 = OpFMul %float %71 %69
+               OpStore %70 %72
+         %75 = OpIAdd %uint %87 %int_1
+               OpBranch %55
+         %57 = OpLabel
+         %76 = OpLoad %30 %acc
+         %83 = OpAccessChain %_ptr_StorageBuffer_float %_ %int_0 %uint_0
+               OpCooperativeMatrixStoreKHR %83 %76 %int_0 %uint_16 None
+               OpReturn
+               OpFunctionEnd
