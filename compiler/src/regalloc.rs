@@ -4,7 +4,7 @@ use alloc::{format, vec};
 use core::ops::Range;
 
 use crate::gfx12::encode::{MAX_SGPRS, MAX_VGPRS};
-use crate::ir::{Bank, BlockId, Function, Inst, Op, Val};
+use crate::ir::{Bank, BlockId, Function, Inst, Op, Val, ValInfo};
 pub use crate::ir::{EdgeCopy, PhysLoc, RegAlloc};
 use crate::record::CompileError;
 
@@ -73,7 +73,7 @@ pub fn allocate(func: &Function) -> Result<RegAlloc, CompileError> {
             web.iter().zip(&taken).all(|(&m, busy)| {
                 let width = func.values[m as usize].width;
                 let r = base + webs.home[m as usize].1;
-                r.is_multiple_of(u16::from(align(width)))
+                r.is_multiple_of(u16::from(align(func.values[m as usize])))
                     && r + u16::from(width) <= u16::from(limit)
                     && (r..r + u16::from(width)).all(|k| !busy[usize::from(k)])
             })
@@ -307,11 +307,14 @@ impl Set {
     }
 }
 
-fn align(width: u8) -> u8 {
-    match width {
-        0..=1 => 1,
-        2 => 2,
-        _ => 4,
+/// Only scalar tuples are aligned: a pair on an even register, a power of
+/// two from four on a fourth (aco's `get_stride`).
+fn align(v: ValInfo) -> u8 {
+    match (v.bank, v.width) {
+        (Bank::Vgpr, _) => 1,
+        (_, 2) => 2,
+        (_, w) if w >= 4 && w.is_power_of_two() => 4,
+        _ => 1,
     }
 }
 
@@ -444,7 +447,7 @@ impl Webs {
         let all = || joining.iter().chain(&there);
         let room = all().all(|(_, r)| r.end <= i32::from(MAX_VGPRS));
         let rung = |b: i32, (v, r): &(u32, Range<i32>)| {
-            (b + r.start) % i32::from(align(func.values[*v as usize].width)) == 0
+            (b + r.start) % i32::from(align(func.values[*v as usize])) == 0
         };
         let lines = (0..4).any(|b| all().all(|m| rung(b, m)));
         if !room || !lines || !joining.iter().all(|x| there.iter().all(|y| apart(x, y))) {
