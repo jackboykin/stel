@@ -386,6 +386,13 @@ fn bytes_of(op: &Op, of: impl Fn(Val) -> Bytes, k: impl Fn(Val) -> Option<u32>) 
                 _ => Byte::Unknown,
             }))
         }
+        // A sum of two words that share no byte is their or.
+        Op::VLshlAddU32 { a, shift, b } if whole(shift.into()) => {
+            let (x, y) = (shifted(of(a), i32::from(shift) / 8, Byte::Zero), of(b));
+            (0..4)
+                .all(|i| x[i] == Byte::Zero || y[i] == Byte::Zero)
+                .then(|| core::array::from_fn(|i| if x[i] == Byte::Zero { y[i] } else { x[i] }))
+        }
         _ => None,
     }
 }
