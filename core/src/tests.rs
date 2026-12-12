@@ -2154,7 +2154,7 @@ fn compute_barrier_matches_mesas_gfx12_sequence() {
     let mut pm4 = super::pm4::Pm4Builder::new(&mut words);
     pm4.compute_barrier().unwrap();
     // EVENT_WRITE(CS_PARTIAL_FLUSH=7, EVENT_INDEX=4) followed by
-    // ACQUIRE_MEM(ME, full range, GCR_CNTL = GLI_INV(ALL)|GLK_INV|GLV_INV|GL2_INV|GL2_WB).
+    // ACQUIRE_MEM(ME, full range, GCR_CNTL = GLK_INV|GLV_INV|GL2_INV|GL2_WB).
     assert_eq!(
         pm4.dwords(),
         &[
@@ -2167,7 +2167,7 @@ fn compute_barrier_matches_mesas_gfx12_sequence() {
             0x0000_0000,
             0x0000_0000,
             0x0000_000a,
-            0x0000_c181,
+            0x0000_c180,
         ]
     );
 }

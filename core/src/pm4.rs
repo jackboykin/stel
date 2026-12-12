@@ -267,34 +267,38 @@ impl<'a> Pm4Builder<'a> {
         ])
     }
 
-    /// The caches the gpu reads memory through, all written back and
-    /// dropped: the l2, the vector and scalar l0 and the instruction cache,
-    /// as amdgpu's `gfx_v12_0_emit_mem_sync` asks less the glm and gl1,
-    /// which gfx12 does not have (`ac_barrier.c`).
-    pub const EVERY_CACHE: u32 = {
-        let gcr = field_set(0, GCR_CNTL_GLI_INV, GLI_ALL);
-        let gcr = field_set(gcr, GCR_CNTL_GLK_INV, 1);
+    /// The caches the gpu reads data through, written back and dropped: the
+    /// l2 and the vector and scalar l0, as amdgpu's `gfx_v12_0_emit_mem_sync`
+    /// asks less the instruction cache, and the glm and gl1, which gfx12
+    /// does not have (`ac_barrier.c`).
+    pub const DATA_CACHES: u32 = {
+        let gcr = field_set(0, GCR_CNTL_GLK_INV, 1);
         let gcr = field_set(gcr, GCR_CNTL_GLV_INV, 1);
         let gcr = field_set(gcr, GCR_CNTL_GL2_INV, 1);
         field_set(gcr, GCR_CNTL_GL2_WB, 1)
     };
 
-    /// Emit a full GFX12 compute barrier: wait for all in-flight compute waves
+    /// Every cache the gpu reads memory through: the data caches and the
+    /// instruction cache.
+    pub const EVERY_CACHE: u32 = field_set(Self::DATA_CACHES, GCR_CNTL_GLI_INV, GLI_ALL);
+
+    /// Emit a GFX12 compute barrier: wait for all in-flight compute waves
     /// (`CS_PARTIAL_FLUSH`), then write back and invalidate L2 and invalidate
-    /// L0 vector/scalar and instruction caches (`ac_gfx10_emit_barrier` for GFX12).
+    /// the L0 vector and scalar caches (`ac_gfx10_emit_barrier` for GFX12).
+    /// Waves write no code, and what the cpu wrote a submission's first unit
+    /// drops, so the instruction cache is kept, as radv keeps it.
     pub fn compute_barrier(&mut self) -> Result<(), Error> {
         self.event_write(
             CS_PARTIAL_FLUSH,
             PACKET3_EVENT_WRITE__EVENT_INDEX__CS_PARTIAL_FLUSH,
         )?;
-        self.put(&acquire_mem_gcr(Self::EVERY_CACHE))
+        self.put(&acquire_mem_gcr(Self::DATA_CACHES))
     }
 
     /// Emit a full GFX12 graphics + compute barrier using PWS
     /// (`ac_emit_cp_release_mem_pws` + `ac_emit_cp_acquire_mem_pws` for GFX12):
     /// drain compute waves, flush and invalidate CB/DB and L2/L0/K$ at EOP via
-    /// `CACHE_FLUSH_AND_INV_TS_EVENT`, then stall PFP until the event finishes
-    /// and invalidate instruction cache.
+    /// `CACHE_FLUSH_AND_INV_TS_EVENT`, then stall PFP until the event finishes.
     pub fn graphics_barrier(&mut self) -> Result<(), Error> {
         self.event_write(
             CS_PARTIAL_FLUSH,
@@ -325,7 +329,6 @@ impl<'a> Pm4Builder<'a> {
         );
         acq_dw1 = field_set(acq_dw1, PFP_ACQUIRE_MEM_PWS_ENA2.1, 1);
         let acq_dw6 = field_set(0, PFP_ACQUIRE_MEM_PWS_ENA.1, 1);
-        let gcr = field_set(0, GCR_CNTL_GLI_INV, GLI_ALL);
 
         self.push(Self::type3_header(PACKET3_ACQUIRE_MEM, 7))?;
         self.push(acq_dw1)?;
@@ -334,7 +337,7 @@ impl<'a> Pm4Builder<'a> {
         self.push(0)?;
         self.push(0)?;
         self.push(acq_dw6)?;
-        self.push(gcr)
+        self.push(0)
     }
 
     pub fn num_instances(&mut self, count: u32) -> Result<(), Error> {

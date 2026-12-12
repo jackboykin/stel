@@ -571,7 +571,7 @@ pub(crate) unsafe extern "system" fn cmd_update_buffer(
 }
 
 /// Emit a GFX12 pipeline barrier: fast compute barrier for pure compute/transfer
-/// synchronization, and full PWS CB/DB + L2/L0/I$ graphics barrier whenever any
+/// synchronization, and full PWS CB/DB + L2/L0 graphics barrier whenever any
 /// graphics stage or catch-all stage is involved.
 pub(crate) unsafe extern "system" fn cmd_pipeline_barrier(
     h: VkCommandBuffer,
@@ -590,7 +590,7 @@ pub(crate) unsafe extern "system" fn cmd_pipeline_barrier(
 }
 
 /// Everything recorded before is done and its writes seen by what follows,
-/// with every cache dropped, through the stages `stages` names.
+/// with every data cache dropped, through the stages `stages` names.
 fn barrier(c: &mut CommandBuffer, stages: VkPipelineStageFlags) {
     const PURE_COMPUTE_OR_TRANSFER: VkPipelineStageFlags = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
         | VK_PIPELINE_STAGE_TRANSFER_BIT
