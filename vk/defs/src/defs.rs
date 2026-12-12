@@ -106,6 +106,8 @@ pub const VK_KHR_8BIT_STORAGE_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_8bit_s
 pub const VK_KHR_8BIT_STORAGE_SPEC_VERSION: u32 = 1;
 pub const VK_AMD_DEVICE_COHERENT_MEMORY_EXTENSION_NAME: &core::ffi::CStr = c"VK_AMD_device_coherent_memory";
 pub const VK_AMD_DEVICE_COHERENT_MEMORY_SPEC_VERSION: u32 = 1;
+pub const VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_cooperative_matrix";
+pub const VK_KHR_COOPERATIVE_MATRIX_SPEC_VERSION: u32 = 2;
 pub const VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME: &core::ffi::CStr = c"VK_EXT_custom_border_color";
 pub const VK_EXT_CUSTOM_BORDER_COLOR_SPEC_VERSION: u32 = 12;
 pub const VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME: &core::ffi::CStr = c"VK_EXT_line_rasterization";
@@ -4032,6 +4034,36 @@ unsafe impl Zeroed for VkPhysicalDeviceSubgroupSizeControlProperties {}
 const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<VkShaderStageFlags>(); };
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub struct VkPhysicalDeviceCooperativeMatrixPropertiesKHR {
+    pub sType: VkStructureType,
+    pub pNext: *mut c_void,
+    pub cooperativeMatrixSupportedStages: VkShaderStageFlags,
+}
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkPhysicalDeviceCooperativeMatrixPropertiesKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<VkShaderStageFlags>(); };
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkCooperativeMatrixPropertiesKHR {
+    pub sType: VkStructureType,
+    pub pNext: *mut c_void,
+    pub MSize: u32,
+    pub NSize: u32,
+    pub KSize: u32,
+    pub AType: VkComponentTypeKHR,
+    pub BType: VkComponentTypeKHR,
+    pub CType: VkComponentTypeKHR,
+    pub ResultType: VkComponentTypeKHR,
+    pub saturatingAccumulation: u32,
+    pub scope: VkScopeKHR,
+}
+// SAFETY: every field is `Zeroed`, checked at compile time below.
+unsafe impl Zeroed for VkCooperativeMatrixPropertiesKHR {}
+const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*mut c_void>(); z::<u32>(); z::<u32>(); z::<u32>(); z::<VkComponentTypeKHR>(); z::<VkComponentTypeKHR>(); z::<VkComponentTypeKHR>(); z::<VkComponentTypeKHR>(); z::<u32>(); z::<VkScopeKHR>(); };
+pub type VkComponentTypeKHR = i32;
+pub type VkScopeKHR = i32;
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceInlineUniformBlockProperties {
     pub sType: VkStructureType,
     pub pNext: *mut c_void,
@@ -6437,6 +6469,11 @@ pub const VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES: VkStructureType = 54;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_PROPERTIES: VkStructureType = 1000413001;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES: VkStructureType = 1000225000;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_PROPERTIES_KHR: VkStructureType = 1000506002;
+pub const VK_STRUCTURE_TYPE_COOPERATIVE_MATRIX_PROPERTIES_KHR: VkStructureType = 1000506001;
+pub const VK_COMPONENT_TYPE_FLOAT16_KHR: VkComponentTypeKHR = 0;
+pub const VK_COMPONENT_TYPE_FLOAT32_KHR: VkComponentTypeKHR = 1;
+pub const VK_SCOPE_SUBGROUP_KHR: VkScopeKHR = 3;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INLINE_UNIFORM_BLOCK_PROPERTIES: VkStructureType = 1000138001;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TEXEL_BUFFER_ALIGNMENT_PROPERTIES: VkStructureType = 1000281001;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_PROPERTIES: VkStructureType = 1000280001;
@@ -6909,6 +6946,7 @@ pub type PFN_vkGetDeviceGroupSurfacePresentModesKHR = unsafe extern "system" fn(
 pub type PFN_vkGetPhysicalDevicePresentRectanglesKHR = unsafe extern "system" fn(physicalDevice: VkPhysicalDevice, surface: VkSurfaceKHR, pRectCount: *mut u32, pRects: *mut VkRect2D) -> VkResult;
 pub type PFN_vkAcquireNextImage2KHR = unsafe extern "system" fn(device: VkDevice, pAcquireInfo: *const VkAcquireNextImageInfoKHR, pImageIndex: *mut u32) -> VkResult;
 pub type PFN_vkGetPhysicalDeviceToolProperties = unsafe extern "system" fn(physicalDevice: VkPhysicalDevice, pToolCount: *mut u32, pToolProperties: *mut VkPhysicalDeviceToolProperties) -> VkResult;
+pub type PFN_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR = unsafe extern "system" fn(physicalDevice: VkPhysicalDevice, pPropertyCount: *mut u32, pProperties: *mut VkCooperativeMatrixPropertiesKHR) -> VkResult;
 pub type PFN_vkCreatePrivateDataSlot = unsafe extern "system" fn(device: VkDevice, pCreateInfo: *const VkPrivateDataSlotCreateInfo, pAllocator: *const VkAllocationCallbacks, pPrivateDataSlot: *mut VkPrivateDataSlot) -> VkResult;
 pub type PFN_vkDestroyPrivateDataSlot = unsafe extern "system" fn(device: VkDevice, privateDataSlot: VkPrivateDataSlot, pAllocator: *const VkAllocationCallbacks);
 pub type PFN_vkSetPrivateData = unsafe extern "system" fn(device: VkDevice, objectType: VkObjectType, objectHandle: u64, privateDataSlot: VkPrivateDataSlot, data: u64) -> VkResult;
@@ -7061,6 +7099,7 @@ pub const REQUIRES: &[Require] = &[
     Require { by: "VK_EXT_private_data", depends: "", instance: &[], device: &["vkCreatePrivateDataSlotEXT", "vkDestroyPrivateDataSlotEXT", "vkSetPrivateDataEXT", "vkGetPrivateDataEXT"] },
     Require { by: "VK_KHR_synchronization2", depends: "", instance: &[], device: &["vkCmdSetEvent2KHR", "vkCmdResetEvent2KHR", "vkCmdWaitEvents2KHR", "vkCmdPipelineBarrier2KHR", "vkCmdWriteTimestamp2KHR", "vkQueueSubmit2KHR"] },
     Require { by: "VK_KHR_maintenance5", depends: "", instance: &[], device: &["vkCmdBindIndexBuffer2KHR", "vkGetRenderingAreaGranularityKHR", "vkGetDeviceImageSubresourceLayoutKHR", "vkGetImageSubresourceLayout2KHR"] },
+    Require { by: "VK_KHR_cooperative_matrix", depends: "", instance: &["vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR"], device: &[] },
 ];
 
 /// What an extension needs beside it, as a vk.xml expression.
@@ -7111,6 +7150,7 @@ pub const EXTENSION_DEPENDS: &[(&str, &str)] = &[
     ("VK_KHR_synchronization2", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_EXT_physical_device_drm", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_KHR_maintenance5", "(VK_VERSION_1_1+VK_KHR_dynamic_rendering),VK_VERSION_1_3"),
+    ("VK_KHR_cooperative_matrix", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_KHR_video_decode_av1", "VK_KHR_video_decode_queue"),
     ("VK_KHR_vertex_attribute_divisor", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_KHR_robustness2", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
@@ -8118,6 +8158,7 @@ pub const MANDATES: &[Mandate] = &[
     Mandate { by: "VK_EXT_private_data", when: &[], any: &[F::privateData] },
     Mandate { by: "VK_KHR_synchronization2", when: &[], any: &[F::synchronization2] },
     Mandate { by: "VK_KHR_maintenance5", when: &[], any: &[F::maintenance5] },
+    Mandate { by: "VK_KHR_cooperative_matrix", when: &[], any: &[F::cooperativeMatrix_KHR] },
     Mandate { by: "VK_KHR_vertex_attribute_divisor", when: &[], any: &[F::vertexAttributeInstanceRateDivisor] },
     Mandate { by: "VK_KHR_robustness2", when: &[], any: &[F::robustBufferAccess2, F::robustImageAccess2, F::nullDescriptor] },
 ];
@@ -10525,6 +10566,22 @@ const _: () = assert!(offset_of!(VkPhysicalDeviceSubgroupSizeControlProperties, 
 const _: () = assert!(offset_of!(VkPhysicalDeviceSubgroupSizeControlProperties, maxSubgroupSize) == 20);
 const _: () = assert!(offset_of!(VkPhysicalDeviceSubgroupSizeControlProperties, maxComputeWorkgroupSubgroups) == 24);
 const _: () = assert!(offset_of!(VkPhysicalDeviceSubgroupSizeControlProperties, requiredSubgroupSizeStages) == 28);
+const _: () = assert!(size_of::<VkPhysicalDeviceCooperativeMatrixPropertiesKHR>() == 24);
+const _: () = assert!(offset_of!(VkPhysicalDeviceCooperativeMatrixPropertiesKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkPhysicalDeviceCooperativeMatrixPropertiesKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkPhysicalDeviceCooperativeMatrixPropertiesKHR, cooperativeMatrixSupportedStages) == 16);
+const _: () = assert!(size_of::<VkCooperativeMatrixPropertiesKHR>() == 56);
+const _: () = assert!(offset_of!(VkCooperativeMatrixPropertiesKHR, sType) == 0);
+const _: () = assert!(offset_of!(VkCooperativeMatrixPropertiesKHR, pNext) == 8);
+const _: () = assert!(offset_of!(VkCooperativeMatrixPropertiesKHR, MSize) == 16);
+const _: () = assert!(offset_of!(VkCooperativeMatrixPropertiesKHR, NSize) == 20);
+const _: () = assert!(offset_of!(VkCooperativeMatrixPropertiesKHR, KSize) == 24);
+const _: () = assert!(offset_of!(VkCooperativeMatrixPropertiesKHR, AType) == 28);
+const _: () = assert!(offset_of!(VkCooperativeMatrixPropertiesKHR, BType) == 32);
+const _: () = assert!(offset_of!(VkCooperativeMatrixPropertiesKHR, CType) == 36);
+const _: () = assert!(offset_of!(VkCooperativeMatrixPropertiesKHR, ResultType) == 40);
+const _: () = assert!(offset_of!(VkCooperativeMatrixPropertiesKHR, saturatingAccumulation) == 44);
+const _: () = assert!(offset_of!(VkCooperativeMatrixPropertiesKHR, scope) == 48);
 const _: () = assert!(size_of::<VkPhysicalDeviceInlineUniformBlockProperties>() == 40);
 const _: () = assert!(offset_of!(VkPhysicalDeviceInlineUniformBlockProperties, sType) == 0);
 const _: () = assert!(offset_of!(VkPhysicalDeviceInlineUniformBlockProperties, pNext) == 8);

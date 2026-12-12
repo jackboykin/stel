@@ -40,6 +40,7 @@ table!(instance_command {
     PFN_vkGetPhysicalDeviceProperties2 => physical::get_properties2,
     PFN_vkGetPhysicalDeviceProperties2KHR => physical::get_properties2,
     PFN_vkGetPhysicalDeviceToolProperties => physical::get_tool_properties,
+    PFN_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR => physical::get_cooperative_matrix_properties,
     PFN_vkGetPhysicalDeviceFeatures => physical::get_features,
     PFN_vkGetPhysicalDeviceFeatures2 => physical::get_features2,
     PFN_vkGetPhysicalDeviceFeatures2KHR => physical::get_features2,

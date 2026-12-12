@@ -33,6 +33,7 @@ use super::vk_defs::{
     VK_KHR_8BIT_STORAGE_EXTENSION_NAME, VK_KHR_8BIT_STORAGE_SPEC_VERSION,
     VK_KHR_16BIT_STORAGE_EXTENSION_NAME, VK_KHR_16BIT_STORAGE_SPEC_VERSION,
     VK_KHR_BIND_MEMORY_2_EXTENSION_NAME, VK_KHR_BIND_MEMORY_2_SPEC_VERSION,
+    VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME, VK_KHR_COOPERATIVE_MATRIX_SPEC_VERSION,
     VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME, VK_KHR_CREATE_RENDERPASS_2_SPEC_VERSION,
     VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME, VK_KHR_DEDICATED_ALLOCATION_SPEC_VERSION,
     VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME, VK_KHR_DEPTH_STENCIL_RESOLVE_SPEC_VERSION,
@@ -102,6 +103,9 @@ const NARROW_STORAGE: Status = Unproven;
 const WIDTHS: Status = Unproven;
 
 pub(crate) const COHERENT_MEMORY: Status = Unproven;
+
+/// A subgroup's 16x16 matrices: two of halves multiplied onto one of floats.
+pub(crate) const MATRICES: Status = Unproven;
 
 /// Attributes that step per instance by a divisor of their binding's.
 const DIVISOR: Status = Proven;
@@ -411,6 +415,11 @@ pub(crate) const DEVICE_EXTENSIONS: &[Extension] = &[
         COHERENT_MEMORY,
     ),
     ext(
+        VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME,
+        VK_KHR_COOPERATIVE_MATRIX_SPEC_VERSION,
+        MATRICES,
+    ),
+    ext(
         VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME,
         VK_EXT_TRANSFORM_FEEDBACK_SPEC_VERSION,
         XFB,
@@ -526,6 +535,7 @@ const FEATURES: &[(Feature, Status)] = &[
     (Feature::shaderFloat16, WIDTHS),
     (Feature::shaderInt8, WIDTHS),
     (Feature::deviceCoherentMemory, COHERENT_MEMORY),
+    (Feature::cooperativeMatrix_KHR, MATRICES),
     // Whether depth is clipped, said apart from whether it is clamped.
     (Feature::depthClipEnable, Proven),
     // Null descriptors and null index buffers are zeros, which read as no

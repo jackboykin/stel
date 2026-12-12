@@ -23,11 +23,12 @@ use super::sync::SYNC_FD;
 use super::video::Codec;
 use super::view::Borders;
 use super::vk_defs::{
-    Feature, VK_COMPONENT_SWIZZLE_IDENTITY, VK_DRIVER_ID_AMD_OPEN_SOURCE,
-    VK_ERROR_FORMAT_NOT_SUPPORTED, VK_ERROR_IMAGE_USAGE_NOT_SUPPORTED_KHR,
-    VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT, VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT,
-    VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT,
-    VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT, VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT,
+    Feature, VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_TYPE_FLOAT16_KHR,
+    VK_COMPONENT_TYPE_FLOAT32_KHR, VK_DRIVER_ID_AMD_OPEN_SOURCE, VK_ERROR_FORMAT_NOT_SUPPORTED,
+    VK_ERROR_IMAGE_USAGE_NOT_SUPPORTED_KHR, VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT,
+    VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+    VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT, VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT,
+    VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT,
     VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_DEPTH_COMPARISON_BIT, VK_FORMAT_FEATURE_BLIT_DST_BIT,
     VK_FORMAT_FEATURE_BLIT_SRC_BIT, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT,
     VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT,
@@ -50,12 +51,13 @@ use super::vk_defs::{
     VK_POINT_CLIPPING_BEHAVIOR_ALL_CLIP_PLANES, VK_QUEUE_COMPUTE_BIT, VK_QUEUE_GRAPHICS_BIT,
     VK_QUEUE_TRANSFER_BIT, VK_QUEUE_VIDEO_DECODE_BIT_KHR, VK_RESOLVE_MODE_SAMPLE_ZERO_BIT,
     VK_SAMPLE_COUNT_1_BIT, VK_SAMPLE_COUNT_2_BIT, VK_SAMPLE_COUNT_4_BIT, VK_SAMPLE_COUNT_8_BIT,
-    VK_SEMAPHORE_TYPE_TIMELINE, VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE,
+    VK_SCOPE_SUBGROUP_KHR, VK_SEMAPHORE_TYPE_TIMELINE, VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE,
     VK_SHADER_STAGE_COMPUTE_BIT, VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_2_EXT,
     VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT,
     VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES, VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3,
     VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
     VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_PROPERTIES_KHR,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_PROPERTIES_EXT,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES,
@@ -96,16 +98,17 @@ use super::vk_defs::{
     VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PROFILE_INFO_KHR,
     VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR, VK_SUCCESS,
     VK_VIDEO_CODEC_OPERATION_DECODE_AV1_BIT_KHR, VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR,
-    VkBaseOutStructure, VkComponentMapping, VkDrmFormatModifierProperties2EXT,
-    VkDrmFormatModifierPropertiesEXT, VkDrmFormatModifierPropertiesList2EXT,
-    VkDrmFormatModifierPropertiesListEXT, VkExtensionProperties, VkExtent3D,
-    VkExternalBufferProperties, VkExternalFenceProperties, VkExternalImageFormatProperties,
-    VkExternalMemoryHandleTypeFlagBits, VkExternalMemoryHandleTypeFlags,
-    VkExternalMemoryProperties, VkExternalSemaphoreProperties, VkFormat, VkFormatFeatureFlags,
-    VkFormatProperties, VkFormatProperties2, VkFormatProperties3, VkImageCreateFlags,
-    VkImageDrmFormatModifierExplicitCreateInfoEXT, VkImageDrmFormatModifierListCreateInfoEXT,
-    VkImageFormatProperties, VkImageFormatProperties2, VkImageTiling, VkImageType,
-    VkImageUsageFlags, VkInstance, VkMemoryHeap, VkMemoryType, VkOffset2D, VkPhysicalDevice,
+    VkBaseOutStructure, VkComponentMapping, VkCooperativeMatrixPropertiesKHR,
+    VkDrmFormatModifierProperties2EXT, VkDrmFormatModifierPropertiesEXT,
+    VkDrmFormatModifierPropertiesList2EXT, VkDrmFormatModifierPropertiesListEXT,
+    VkExtensionProperties, VkExtent3D, VkExternalBufferProperties, VkExternalFenceProperties,
+    VkExternalImageFormatProperties, VkExternalMemoryHandleTypeFlagBits,
+    VkExternalMemoryHandleTypeFlags, VkExternalMemoryProperties, VkExternalSemaphoreProperties,
+    VkFormat, VkFormatFeatureFlags, VkFormatProperties, VkFormatProperties2, VkFormatProperties3,
+    VkImageCreateFlags, VkImageDrmFormatModifierExplicitCreateInfoEXT,
+    VkImageDrmFormatModifierListCreateInfoEXT, VkImageFormatProperties, VkImageFormatProperties2,
+    VkImageTiling, VkImageType, VkImageUsageFlags, VkInstance, VkMemoryHeap, VkMemoryType,
+    VkOffset2D, VkPhysicalDevice, VkPhysicalDeviceCooperativeMatrixPropertiesKHR,
     VkPhysicalDeviceCustomBorderColorPropertiesEXT, VkPhysicalDeviceDepthStencilResolveProperties,
     VkPhysicalDeviceDescriptorIndexingProperties, VkPhysicalDeviceDriverProperties,
     VkPhysicalDeviceDrmPropertiesEXT, VkPhysicalDeviceExternalBufferInfo,
@@ -542,6 +545,12 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
                 v.requiredSubgroupSizeStages = VK_SHADER_STAGE_COMPUTE_BIT;
                 put(s, v);
             }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_PROPERTIES_KHR => {
+                let mut v: VkPhysicalDeviceCooperativeMatrixPropertiesKHR =
+                    super::vk_defs::zeroed();
+                v.cooperativeMatrixSupportedStages = VK_SHADER_STAGE_COMPUTE_BIT;
+                put(s, v);
+            }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INLINE_UNIFORM_BLOCK_PROPERTIES => {
                 let mut v: VkPhysicalDeviceInlineUniformBlockProperties = super::vk_defs::zeroed();
                 v.maxInlineUniformBlockSize = 256;
@@ -576,6 +585,27 @@ pub(crate) unsafe extern "system" fn get_tool_properties(
 ) -> VkResult {
     // SAFETY: valid count and optional out array.
     unsafe { enumerate::<VkPhysicalDeviceToolProperties>(&[], count, out) }
+}
+
+/// The one product the compiler lowers: a subgroup's 16x16 halves by 16x16
+/// halves, added onto 16x16 floats.
+pub(crate) unsafe extern "system" fn get_cooperative_matrix_properties(
+    _h: VkPhysicalDevice,
+    count: *mut u32,
+    out: *mut VkCooperativeMatrixPropertiesKHR,
+) -> VkResult {
+    let n = advert::shown(advert::MATRICES) as usize;
+    // SAFETY: two-call buffers; the caller fills each sType and pNext.
+    unsafe {
+        enumerate_into(n, count, out, |_, to| {
+            (to.MSize, to.NSize, to.KSize) = (16, 16, 16);
+            (to.AType, to.BType) = (VK_COMPONENT_TYPE_FLOAT16_KHR, VK_COMPONENT_TYPE_FLOAT16_KHR);
+            (to.CType, to.ResultType) =
+                (VK_COMPONENT_TYPE_FLOAT32_KHR, VK_COMPONENT_TYPE_FLOAT32_KHR);
+            to.saturatingAccumulation = 0;
+            to.scope = VK_SCOPE_SUBGROUP_KHR;
+        })
+    }
 }
 
 pub(crate) unsafe extern "system" fn get_features(
