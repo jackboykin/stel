@@ -1,9 +1,10 @@
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 use alloc::{format, vec};
+use core::ops::Range;
 
 use crate::gfx12::encode::{MAX_SGPRS, MAX_VGPRS};
-use crate::ir::{Bank, BlockId, Function, Op, Val};
+use crate::ir::{Bank, BlockId, Function, Inst, Op, Val};
 pub use crate::ir::{EdgeCopy, PhysLoc, RegAlloc};
 use crate::record::CompileError;
 
@@ -14,7 +15,7 @@ pub fn row_vgpr(row: u8) -> u8 {
 pub fn allocate(func: &Function) -> Result<RegAlloc, CompileError> {
     let vgprs = MAX_VGPRS - u16::from(func.rows);
     let flow = Flow::new(func);
-    let near = flow.interference();
+    let webs = Webs::new(&flow);
     let mut loc = flow.fixed.clone();
     let kept = (0..32u8).filter(|r| func.kept_sgprs >> r & 1 != 0);
     let mut max = [0u32; 2];
@@ -35,43 +36,54 @@ pub fn allocate(func: &Function) -> Result<RegAlloc, CompileError> {
     });
     for d in defs.filter(|d| flow.fixed[d.0 as usize].is_none()) {
         let v = d.0 as usize;
-        let width = func.values[v].width;
+        if loc[v].is_some() {
+            continue;
+        }
         let (f, limit, name, wrap): (usize, u8, &str, fn(u8) -> PhysLoc) = match func.values[v].bank
         {
             Bank::Sgpr | Bank::Vcc => (0, MAX_SGPRS - 2, "SGPR", PhysLoc::Sgpr),
             Bank::Vgpr => (1, vgprs.saturating_sub(2) as u8, "VGPR", PhysLoc::Vgpr),
             Bank::Scc => continue,
         };
-        let mut busy = [false; 256];
-        let mut take = |r: u8, w: u8| {
-            let to = (usize::from(r) + usize::from(w)).min(busy.len());
-            busy[usize::from(r)..to].fill(true);
+        let web = &webs.members[webs.home[v].0 as usize];
+        let taken: Vec<[bool; 256]> = (web.iter())
+            .map(|&m| {
+                let mut busy = [false; 256];
+                let mut take = |r: u8, w: u8| {
+                    let to = (usize::from(r) + usize::from(w)).min(busy.len());
+                    busy[usize::from(r)..to].fill(true);
+                };
+                if f == 0 {
+                    kept.clone().for_each(|r| take(r, 1));
+                }
+                for &u in &webs.near[m as usize] {
+                    if let Some(PhysLoc::Sgpr(r) | PhysLoc::Vgpr(r)) = loc[u as usize] {
+                        take(r, func.values[u as usize].width);
+                    }
+                }
+                busy
+            })
+            .collect();
+        let fits = |base: u16| {
+            web.iter().zip(&taken).all(|(&m, busy)| {
+                let width = func.values[m as usize].width;
+                let r = base + webs.home[m as usize].1;
+                r.is_multiple_of(u16::from(align(width)))
+                    && r + u16::from(width) <= u16::from(limit)
+                    && (r..r + u16::from(width)).all(|k| !busy[usize::from(k)])
+            })
         };
-        if f == 0 {
-            kept.clone().for_each(|r| take(r, 1));
+        let base = (0..=u16::from(limit)).find(|&b| fits(b)).ok_or_else(|| {
+            CompileError::new(format!(
+                "out of {name} registers: {} live at once (limit {limit}, no spilling)",
+                flow.peak(f == 1)
+            ))
+        })?;
+        for &m in web {
+            let reg = (base + webs.home[m as usize].1) as u8;
+            loc[m as usize] = Some(wrap(reg));
+            max[f] = max[f].max(u32::from(reg) + u32::from(func.values[m as usize].width));
         }
-        for &u in &near[v] {
-            if let Some(PhysLoc::Sgpr(r) | PhysLoc::Vgpr(r)) = loc[u as usize] {
-                take(r, func.values[u as usize].width);
-            }
-        }
-        let align = match width {
-            0..=1 => 1,
-            2 => 2,
-            _ => 4,
-        };
-        let reg = (0..=u16::from(limit).saturating_sub(u16::from(width)))
-            .step_by(align)
-            .find(|&r| (r..r + u16::from(width)).all(|k| !busy[usize::from(k)]))
-            .ok_or_else(|| {
-                CompileError::new(format!(
-                    "out of {name} registers: {} live at once (limit {limit}, no spilling)",
-                    flow.peak(f == 1)
-                ))
-            })?;
-        let reg = reg as u8;
-        loc[v] = Some(wrap(reg));
-        max[f] = max[f].max(u32::from(reg) + u32::from(width));
     }
     let [max_sgpr, max_vgpr] = max;
 
@@ -272,6 +284,143 @@ impl Set {
     }
 }
 
+fn align(width: u8) -> u8 {
+    match width {
+        0..=1 => 1,
+        2 => 2,
+        _ => 4,
+    }
+}
+
+struct Tie {
+    part: Val,
+    whole: Val,
+    at: u8,
+}
+
+/// The ties of an instruction whose result repeats its operands unchanged:
+/// where they share registers it writes nothing, so its own definition
+/// keeps them no further apart.
+fn repeats(inst: &Inst) -> Vec<Tie> {
+    let Some(d) = inst.dst else {
+        return Vec::new();
+    };
+    let tie = |part, whole, at| Tie { part, whole, at };
+    match inst.op {
+        Op::Copy(s) => vec![tie(d, s, 0)],
+        Op::Extract(t, i) => vec![tie(d, t, i)],
+        Op::Combine(ref parts) => (0..).zip(parts).map(|(i, &p)| tie(p, d, i)).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The values that share registers. A web is placed as one: each member
+/// sits its own count of registers above the web's base.
+struct Webs {
+    near: Vec<Vec<u32>>,
+    home: Vec<(u32, u16)>,
+    members: Vec<Vec<u32>>,
+}
+
+impl Webs {
+    fn new(flow: &Flow) -> Self {
+        let func = flow.func;
+        let n = func.values.len();
+        let mut made: Vec<Option<&Op>> = vec![None; n];
+        for inst in func.blocks.iter().flat_map(|b| &b.insts) {
+            if let Some(d) = inst.dst {
+                made[d.0 as usize] = Some(&inst.op);
+            }
+        }
+        let bank = |v: Val| func.info(v).bank;
+        let free = |v: Val| {
+            let held = !matches!(made[v.0 as usize], Some(Op::Const(_) | Op::Undef));
+            held && flow.fixed[v.0 as usize].is_none()
+        };
+        let apt = |t: &Tie| {
+            let within = u16::from(t.at) + u16::from(func.info(t.part).width)
+                <= u16::from(func.info(t.whole).width);
+            let file = matches!(bank(t.part), Bank::Sgpr | Bank::Vgpr);
+            file && bank(t.part) == bank(t.whole) && within && free(t.part) && free(t.whole)
+        };
+        let insts = func.blocks.iter().flat_map(|b| &b.insts);
+        let same: BTreeSet<(u32, u32, u8)> = (insts.flat_map(repeats).filter(apt))
+            .map(|t| (t.part.0, t.whole.0, t.at))
+            .collect();
+        let near = flow.interference(|d, v| match made[d as usize] {
+            Some(Op::Combine(_)) => same.range((v, d, 0)..=(v, d, u8::MAX)).next().is_some(),
+            Some(Op::Copy(_) | Op::Extract(..)) => {
+                same.range((d, v, 0)..=(d, v, u8::MAX)).next().is_some()
+            }
+            _ => false,
+        });
+        let mut webs = Self {
+            near,
+            home: (0..n as u32).map(|v| (v, 0)).collect(),
+            members: (0..n as u32).map(|v| vec![v]).collect(),
+        };
+        let aligned = |x: u32, y: u32, by: i32| {
+            let places = |p, w| {
+                same.range((p, w, 0)..=(p, w, u8::MAX))
+                    .map(|t| i32::from(t.2))
+            };
+            let (mut down, mut up) = (places(x, y), places(y, x));
+            let tied = down.clone().chain(up.clone()).next().is_some();
+            !tied || down.any(|at| at == by) || up.any(|at| at == -by)
+        };
+        let insts = func.blocks.iter().flat_map(|b| &b.insts);
+        for t in insts.flat_map(repeats).filter(apt) {
+            webs.tie(func, &t, &aligned);
+        }
+        // What an instruction repeats outside its web is a neighbour after all.
+        for &(p, w, _) in &same {
+            if webs.home[p as usize].0 != webs.home[w as usize].0 {
+                webs.near[p as usize].push(w);
+                webs.near[w as usize].push(p);
+            }
+        }
+        webs
+    }
+
+    fn tie(&mut self, func: &Function, t: &Tie, aligned: &impl Fn(u32, u32, i32) -> bool) {
+        let (from, at) = self.home[t.part.0 as usize];
+        let (to, whole) = self.home[t.whole.0 as usize];
+        if from == to {
+            return;
+        }
+        let shift = i32::from(whole) + i32::from(t.at) - i32::from(at);
+        let lift = (-shift).max(0);
+        let spans = |web: u32, by: i32| -> Vec<(u32, Range<i32>)> {
+            let span = |&v: &u32| {
+                let r = i32::from(self.home[v as usize].1) + by;
+                (v, r..r + i32::from(func.values[v as usize].width))
+            };
+            self.members[web as usize].iter().map(span).collect()
+        };
+        let (joining, there) = (spans(from, shift + lift), spans(to, lift));
+        let apart = |(x, rx): &(u32, Range<i32>), (y, ry): &(u32, Range<i32>)| {
+            let strangers = self.near[*x as usize].binary_search(y).is_err();
+            rx.end <= ry.start
+                || ry.end <= rx.start
+                || (strangers && aligned(*x, *y, rx.start - ry.start))
+        };
+        let all = || joining.iter().chain(&there);
+        let room = all().all(|(_, r)| r.end <= i32::from(MAX_VGPRS));
+        let rung = |b: i32, (v, r): &(u32, Range<i32>)| {
+            (b + r.start) % i32::from(align(func.values[*v as usize].width)) == 0
+        };
+        let lines = (0..4).any(|b| all().all(|m| rung(b, m)));
+        if !room || !lines || !joining.iter().all(|x| there.iter().all(|y| apart(x, y))) {
+            return;
+        }
+        self.members[from as usize].clear();
+        self.members[to as usize] = all().map(|m| m.0).collect();
+        for (v, r) in joining.into_iter().chain(there) {
+            self.home[v as usize] = (to, r.start as u16);
+        }
+    }
+}
+
 /// Where each value is live, as the lanes carry it.
 ///
 /// A scalar value follows the branches the wave takes. A vector value follows
@@ -376,7 +525,7 @@ impl<'a> Flow<'a> {
         at
     }
 
-    fn interference(&self) -> Vec<Vec<u32>> {
+    fn interference(&self, spared: impl Fn(u32, u32) -> bool) -> Vec<Vec<u32>> {
         let vals = &self.func.values;
         let file = |v: usize| match vals[v].bank {
             Bank::Sgpr | Bank::Vcc => Some(false),
@@ -387,7 +536,8 @@ impl<'a> Flow<'a> {
         for bi in 0..self.func.blocks.len() {
             self.walk(bi, |d, live| {
                 let d = d.0 as usize;
-                for v in live.ones().filter(|&v| v != d && file(v) == file(d)) {
+                let near_d = live.ones().filter(|&v| v != d && file(v) == file(d));
+                for v in near_d.filter(|&v| !spared(d as u32, v as u32)) {
                     near[d].push(v as u32);
                     near[v].push(d as u32);
                 }
@@ -471,5 +621,57 @@ impl<'a> Flow<'a> {
             inst.op.visit_uses(|u| live.put(u.0 as usize));
         }
         live
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::{BinOp, Term, ValInfo};
+    use crate::regcheck;
+
+    fn reg(ra: &RegAlloc, v: Val) -> u8 {
+        match ra.loc[v.0 as usize] {
+            Some(PhysLoc::Sgpr(r) | PhysLoc::Vgpr(r)) => r,
+            at => panic!("{v:?} is at {at:?}"),
+        }
+    }
+
+    #[test]
+    fn a_part_and_its_whole_share_registers() {
+        let mut func = Function::new(0, 0, 1);
+        let b0 = func.new_block();
+        let lid = func.emit(b0, ValInfo::V1, Op::LocalIdPacked);
+        let a = func.emit(b0, ValInfo::V1, Op::Bin(BinOp::Add, lid, lid));
+        let b = func.emit(b0, ValInfo::V1, Op::Bin(BinOp::Mul, lid, a));
+        let t = func.emit(b0, ValInfo::V2, Op::Combine(vec![a, b]));
+        let e = func.emit(b0, ValInfo::V1, Op::Extract(t, 1));
+        func.emit(b0, ValInfo::V1, Op::Bin(BinOp::Add, e, e));
+        func.blocks[b0.0].term = Term::EndPgm;
+
+        let ra = allocate(&func).unwrap();
+        assert_eq!(regcheck::check(&func, &ra), Ok(()));
+        assert_eq!(reg(&ra, a), reg(&ra, t));
+        assert_eq!(reg(&ra, b), reg(&ra, t) + 1);
+        assert_eq!(reg(&ra, e), reg(&ra, b));
+    }
+
+    #[test]
+    fn a_part_sits_in_one_of_two_live_wholes() {
+        let mut func = Function::new(0, 0, 1);
+        let b0 = func.new_block();
+        let lid = func.emit(b0, ValInfo::V1, Op::LocalIdPacked);
+        let p = func.emit(b0, ValInfo::V1, Op::Bin(BinOp::Add, lid, lid));
+        let q = func.emit(b0, ValInfo::V1, Op::Bin(BinOp::Mul, lid, p));
+        let t = func.emit(b0, ValInfo::V2, Op::Combine(vec![p, q]));
+        let u = func.emit(b0, ValInfo::V2, Op::Combine(vec![q, p]));
+        let x = func.emit(b0, ValInfo::V1, Op::Extract(t, 0));
+        let y = func.emit(b0, ValInfo::V1, Op::Extract(u, 0));
+        func.emit(b0, ValInfo::V1, Op::Bin(BinOp::Add, x, y));
+        func.blocks[b0.0].term = Term::EndPgm;
+
+        let ra = allocate(&func).unwrap();
+        assert_eq!(regcheck::check(&func, &ra), Ok(()));
+        assert!(reg(&ra, t).abs_diff(reg(&ra, u)) >= 2);
     }
 }
