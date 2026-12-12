@@ -206,6 +206,21 @@ fn a_word_written_is_read_after() {
 }
 
 #[test]
+fn a_bound_every_lane_reads_at_one_address_is_one_bound() {
+    let mut mem: Vec<u32> = (0..128u32).map(|i| i.wrapping_mul(0x9e37_79b1)).collect();
+    mem[0] = 5;
+    let out = run_at("bound", &mem, |at| [at, 0]);
+    for i in 0..LANES {
+        let want = (1..6).fold(i as u32, |acc, k| acc.wrapping_mul(31).wrapping_add(mem[k]));
+        assert_eq!(out[64 + i], want, "lane {i}");
+    }
+    let spv = SpvModule::parse(&module("bound"), &Default::default()).unwrap();
+    let lowered = lower_compute(&spv, "main", &layout(), false).unwrap();
+    let mut terms = lowered.func.blocks.iter().map(|b| &b.term);
+    assert!(terms.all(|t| !matches!(t, ir::Term::CondBranchExecZ { .. })));
+}
+
+#[test]
 fn hoisted_loads_fit_in_a_lane() {
     let mem: Vec<u32> = (0..16384 + 64u32)
         .map(|i| i.wrapping_mul(0x9e37_79b1) ^ i >> 3)
