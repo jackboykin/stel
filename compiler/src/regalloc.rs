@@ -670,7 +670,7 @@ impl<'a> Flow<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::{BinOp, CmpOp, Phi, Term, ValInfo};
+    use crate::ir::{BinOp, CmpOp, Factors, Phi, Term, ValInfo};
     use crate::regcheck;
 
     fn reg(ra: &RegAlloc, v: Val) -> u8 {
@@ -733,8 +733,10 @@ mod tests {
         };
         let (a, b) = (wide(&mut func, 4), wide(&mut func, 4));
         let (kept, spent) = (wide(&mut func, 8), wide(&mut func, 8));
-        let wmma =
-            |func: &mut Function, acc| func.emit(b0, ValInfo::vgpr(8), Op::Wmma { a, b, acc });
+        let wmma = |func: &mut Function, acc| {
+            let of = Factors::Halves;
+            func.emit(b0, ValInfo::vgpr(8), Op::Wmma { a, b, acc, of })
+        };
         let apart = wmma(&mut func, kept);
         let over = wmma(&mut func, spent);
         let last = wmma(&mut func, over);

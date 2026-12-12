@@ -10,7 +10,7 @@
 use alloc::vec::Vec;
 
 use super::{AddrExpr, LowerCtx, LoweredVal, Mem, Ptr, need_op, need_result, need_ty};
-use crate::ir::{BinOp, BlockId, Op, Part, Val, ValInfo};
+use crate::ir::{BinOp, BlockId, Factors, Op, Part, Val, ValInfo};
 use crate::record::CompileError;
 use crate::spirv::{Coop, SpvInst};
 use crate::spirv_defs as spv;
@@ -48,7 +48,8 @@ impl LowerCtx<'_> {
                         "a cooperative matrix product not of halves onto floats",
                     ));
                 }
-                let sum = (self.func).emit(blk, ValInfo::vgpr(8), Op::Wmma { a, b, acc });
+                let of = Factors::Halves;
+                let sum = (self.func).emit(blk, ValInfo::vgpr(8), Op::Wmma { a, b, acc, of });
                 let comps = (0..8).map(|k| self.func.emit(blk, ValInfo::V1, Op::Extract(sum, k)));
                 let comps = LoweredVal::Vec(comps.collect());
                 self.set_val(res, comps);

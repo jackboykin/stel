@@ -632,7 +632,7 @@ fn check_and_step_wmma(
         return Ok(());
     }
     let wrote = core::mem::replace(&mut state.vgpr_wmma, VgprSet::EMPTY);
-    if inst.op != Op::VWmmaF32F16 {
+    if !matches!(inst.op, Op::VWmmaF32F16 | Op::VWmmaI32Iu8) {
         return Ok(());
     }
     let (result, source) = inst.op.valu_dwords();
@@ -954,5 +954,19 @@ mod tests {
             "#,
         );
         check(&settled).unwrap();
+
+        // A product of bytes reads two registers of each matrix.
+        let bytes = |b: &str| {
+            assemble(&format!(
+                r#"
+                v_wmma_i32_16x16x16_iu8 v[0:7], v[8:9], v[10:11], v[0:7]
+                v_wmma_i32_16x16x16_iu8 v[20:27], v[12:13], {b}, v[20:27]
+                s_endpgm
+                "#
+            ))
+        };
+        let err = check(&bytes("v[6:7]")).unwrap_err();
+        assert!(err.msg.contains("v6"), "got: {err}");
+        check(&bytes("v[14:15]")).unwrap();
     }
 }

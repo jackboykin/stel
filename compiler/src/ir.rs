@@ -273,6 +273,23 @@ pub enum Part {
     Byte,
 }
 
+/// What the two matrices a `v_wmma` multiplies hold: halves, summed as
+/// floats, or bytes, each signed or not, summed as 32-bit integers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Factors {
+    Halves,
+    Bytes { signed: [bool; 2] },
+}
+
+impl Factors {
+    pub fn dwords(self) -> u8 {
+        match self {
+            Factors::Halves => 4,
+            Factors::Bytes { .. } => 2,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Op {
     Const(u32),
@@ -355,11 +372,13 @@ pub enum Op {
         acc: Val,
         signed: [bool; 2],
     },
-    /// `acc` plus the product of the 16x16 half matrices `a` and `b`.
+    /// `acc` plus the product of the 16x16 matrices `a` and `b`, of what `of`
+    /// says.
     Wmma {
         a: Val,
         b: Val,
         acc: Val,
+        of: Factors,
     },
 
     SLoad {
@@ -606,7 +625,7 @@ macro_rules! each_use {
             }
             | Op::VFma(a, b, c)
             | Op::Dot4 { a, b, acc: c, .. }
-            | Op::Wmma { a, b, acc: c }
+            | Op::Wmma { a, b, acc: c, .. }
             | Op::VInterpP2 { p: a, j: b, acc: c } => {
                 f(a);
                 f(b);

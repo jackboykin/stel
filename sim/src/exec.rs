@@ -717,10 +717,14 @@ impl Wave {
         Ok(())
     }
 
-    /// Products are summed in order onto the accumulator, each rounded; the
+    /// Bytes sum exactly, wrapping; `neg_lo` marks the signed byte matrices.
+    /// Halves are summed in order onto the accumulator, each rounded; the
     /// card's order and rounding are not known, so its last bits may differ.
     fn wmma(&mut self, i: &Inst) -> Result<(), SimError> {
-        let whole = self.exec() == u32::MAX && i.abs == 0 && i.neg == 0 && i.omod == 0 && !i.clamp;
+        let bytes = i.op == Op::VWmmaI32Iu8;
+        let signs = if bytes { 0b11 } else { 0 };
+        let whole =
+            self.exec() == u32::MAX && i.abs == 0 && i.neg & !signs == 0 && i.omod == 0 && !i.clamp;
         let (Dst::Vgpr(d), [Src::Vgpr(a), Src::Vgpr(b), Src::Vgpr(c)], true) =
             (i.dst, i.src, whole)
         else {
@@ -730,25 +734,40 @@ impl Wave {
                 self.pc * 4
             )));
         };
-        let half = |sim: &Self, r: u8, lane: usize, k: usize| {
-            let x = sim.v(usize::from(r) + k / 2, lane)?;
-            Ok::<f32, SimError>(crate::math::f32_of_f16((x >> (16 * (k % 2))) as u16))
+        let bits = if bytes { 8 } else { 16 };
+        let elem = |sim: &Self, r: u8, lane: usize, k: usize| {
+            let x = sim.v(usize::from(r) + k * bits / 32, lane)?;
+            Ok::<u32, SimError>((x >> (k * bits % 32)) & ((1 << bits) - 1))
         };
-        let (mut ma, mut mb, mut mc) = ([[0f32; 16]; 16], [[0f32; 16]; 16], [[0f32; 16]; 16]);
+        let (mut ma, mut mb, mut mc) = ([[0u32; 16]; 16], [[0u32; 16]; 16], [[0u32; 16]; 16]);
         for lane in 0..LANES {
             let (line, base) = (lane % 16, lane / 16 * 8);
             for k in 0..8 {
-                ma[line][base + k] = half(self, a, lane, k)?;
-                mb[base + k][line] = half(self, b, lane, k)?;
-                mc[base + k][line] = f32::from_bits(self.v(usize::from(c) + k, lane)?);
+                ma[line][base + k] = elem(self, a, lane, k)?;
+                mb[base + k][line] = elem(self, b, lane, k)?;
+                mc[base + k][line] = self.v(usize::from(c) + k, lane)?;
             }
         }
+        let byte = |x: u32, which: u8| match i.neg >> which & 1 {
+            1 => i32::from(x as u8 as i8),
+            _ => x as i32,
+        };
+        let half = |x: u32| crate::math::f32_of_f16(x as u16);
         for lane in 0..LANES {
             let (col, base) = (lane % 16, lane / 16 * 8);
             for k in 0..8 {
                 let row = base + k;
-                let sum = (0..16).fold(mc[row][col], |t, j| t + ma[row][j] * mb[j][col]);
-                self.put_v(usize::from(d) + k, lane, sum.to_bits())?;
+                let (ar, acc) = (&ma[row], mc[row][col]);
+                let sum = if bytes {
+                    let term = |j: usize| byte(ar[j], 0).wrapping_mul(byte(mb[j][col], 1));
+                    (0..16).fold(acc as i32, |t, j| t.wrapping_add(term(j))) as u32
+                } else {
+                    let term = |j: usize| half(ar[j]) * half(mb[j][col]);
+                    (0..16)
+                        .fold(f32::from_bits(acc), |t, j| t + term(j))
+                        .to_bits()
+                };
+                self.put_v(usize::from(d) + k, lane, sum)?;
             }
         }
         Ok(())
@@ -758,7 +777,7 @@ impl Wave {
         if let Op::VDot4I32Iu8 | Op::VDot4U32U8 = i.op {
             return self.dot4(i);
         }
-        if i.op == Op::VWmmaF32F16 {
+        if let Op::VWmmaF32F16 | Op::VWmmaI32Iu8 = i.op {
             return self.wmma(i);
         }
         self.check_mods(i)?;

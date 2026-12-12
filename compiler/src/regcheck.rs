@@ -673,7 +673,10 @@ fn widths_agree(func: &Function, inst: &Inst) -> bool {
         Op::AddU64(a, b) => dst == 2 && a.iter().chain(&b).all(|&v| w(v) == 1),
         Op::VFma(a, b, c) => [a, b, c].iter().all(|&v| w(v) == dst),
         Op::Dot4 { a, b, acc, .. } => [a, b, acc].iter().all(|&v| w(v) == 1) && dst == 1,
-        Op::Wmma { a, b, acc } => [w(a), w(b), w(acc), dst] == [4, 4, 8, 8],
+        Op::Wmma { a, b, acc, of } => {
+            let n = of.dwords();
+            [w(a), w(b), w(acc), dst] == [n, n, 8, 8]
+        }
         Op::Cmp(_, a, b) => w(a) == w(b),
         _ => true,
     }
@@ -929,12 +932,13 @@ fn check_inst_constraints(
                 });
             }
         }
-        Op::Wmma { a, b, acc } => {
+        Op::Wmma { a, b, acc, of } => {
             let at = |v: Val| require_vgpr(func, ra, block, site, v).map(u16::from);
             let (a, b, acc) = (at(*a)?, at(*b)?, at(*acc)?);
             let d = inst.dst.map_or(Ok(acc), at)?;
             let apart = |r: u16, n: u16| r + n <= d || d + 8 <= r;
-            if !(apart(a, 4) && apart(b, 4) && (acc == d || apart(acc, 8))) {
+            let n = u16::from(of.dwords());
+            if !(apart(a, n) && apart(b, n) && (acc == d || apart(acc, 8))) {
                 return Err(CheckError::InvalidOperand {
                     block,
                     site,
