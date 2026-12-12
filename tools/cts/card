@@ -143,4 +143,8 @@ fi
 if [ -n "$census" ] && ls "$work"/cts/*.log > /dev/null 2>&1; then
   cat "$work"/cts/*.log | python3 -I "$here/census.py" "${STEL_MESA:?run inside nix develop}/src/compiler/spirv" | head -n 30
 fi
+[ -f "$work/cts/results.csv" ] || {
+  echo "[cts-card] no results: the suite did not run (see $summary_src)" >&2
+  exit 1
+}
 exit "$guest_rc"
