@@ -755,10 +755,12 @@ impl LowerCtx<'_> {
                 let lid = self
                     .load_builtin(blk, spv::BUILTIN_LOCALINVOCATIONINDEX, None)?
                     .as_scalar()?;
+                // A wave holds 32 consecutive invocations.
+                let lid = self.func.emit(blk, ValInfo::S1, Op::ReadFirstLane(lid));
                 let shift = self.emit_const_s(blk, WAVE_SHIFT);
                 Ok(LoweredVal::Scalar(self.func.emit(
                     blk,
-                    ValInfo::V1,
+                    ValInfo::S1,
                     Op::Bin(BinOp::Lshr, lid, shift),
                 )))
             }

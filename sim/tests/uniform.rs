@@ -43,6 +43,16 @@ fn a_bound_loaded_at_one_address_is_one_bound() {
 }
 
 #[test]
+fn a_subgroup_id_is_one_value_in_its_wave() {
+    for (i, got) in (0..128).zip(run("wave", 128)) {
+        let wave = i / 32;
+        let want = chain(i, wave + 1, |acc, _| acc.wrapping_mul(5).wrapping_add(wave));
+        assert_eq!(got, want, "lane {i}");
+    }
+    assert!(!masks("wave"));
+}
+
+#[test]
 fn what_only_some_lanes_set_still_differs_by_lane() {
     for name in ["kept", "kept_o"] {
         for (i, got) in (0..LANES).zip(run(name, LANES)) {

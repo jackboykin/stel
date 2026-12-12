@@ -206,6 +206,7 @@ fn seed(spv: &SpvModule) -> Vec<bool> {
                     | spv::BUILTIN_WORKGROUPSIZE
                     | spv::BUILTIN_SUBGROUPSIZE
                     | spv::BUILTIN_NUMSUBGROUPS
+                    | spv::BUILTIN_SUBGROUPID
             )
         );
         if g.storage == spv::STORAGE_INPUT && !uniform_input {
