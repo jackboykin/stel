@@ -23,13 +23,22 @@ fn chain(start: u32, count: u32, step: impl Fn(u32, u32) -> u32) -> u32 {
 }
 
 #[test]
-fn a_bound_read_from_workgroup_memory_at_one_address_is_one_bound() {
-    for name in ["shared", "shared_o"] {
-        for (i, got) in (0..LANES).zip(run(name, LANES)) {
-            let want = chain(i, 7, |acc, k| acc.wrapping_mul(31).wrapping_add(3 * k + 1));
-            assert_eq!(got, want, "{name} lane {i}");
+fn a_bound_loaded_at_one_address_is_one_bound() {
+    type Step = fn(u32, u32) -> u32;
+    let cases = [
+        (
+            "shared",
+            (|acc, k| acc.wrapping_mul(31).wrapping_add(3 * k + 1)) as Step,
+        ),
+        ("atomic", |acc, k| acc.wrapping_mul(7).wrapping_add(k)),
+    ];
+    for (base, step) in cases {
+        for name in [base.to_string(), format!("{base}_o")] {
+            for (i, got) in (0..LANES).zip(run(&name, LANES)) {
+                assert_eq!(got, chain(i, 7, step), "{name} lane {i}");
+            }
+            assert!(!masks(&name), "{name}");
         }
-        assert!(!masks(name), "{name}");
     }
 }
 
