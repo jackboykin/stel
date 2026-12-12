@@ -1186,6 +1186,14 @@ mod tests {
     }
 
     #[test]
+    fn a_matrix_multiply_is_the_words_llvm_writes() {
+        let mut a = Asm::new();
+        let src = [Src::Vgpr(8), Src::Vgpr(12), Src::Vgpr(0)];
+        a.vop3p(d::OP_V_WMMA_F32_16X16X16_F16, 0, src, [false; 3], false);
+        assert_eq!(a.dwords(), [0xcc40_4000, 0x1c02_1908]);
+    }
+
+    #[test]
     fn a_broken_operand_rule_is_an_error_at_finish() {
         let mut a = Asm::new();
         a.sop1(d::OP_S_MOV_B32, Sdst::Sgpr(106), Src::Vgpr(0));

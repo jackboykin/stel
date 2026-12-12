@@ -673,6 +673,7 @@ fn widths_agree(func: &Function, inst: &Inst) -> bool {
         Op::AddU64(a, b) => dst == 2 && a.iter().chain(&b).all(|&v| w(v) == 1),
         Op::VFma(a, b, c) => [a, b, c].iter().all(|&v| w(v) == dst),
         Op::Dot4 { a, b, acc, .. } => [a, b, acc].iter().all(|&v| w(v) == 1) && dst == 1,
+        Op::Wmma { a, b, acc } => [w(a), w(b), w(acc), dst] == [4, 4, 8, 8],
         Op::Cmp(_, a, b) => w(a) == w(b),
         _ => true,
     }
@@ -925,6 +926,19 @@ fn check_inst_constraints(
                     block,
                     site,
                     msg: "GlobalAtomic width differs from its operation's",
+                });
+            }
+        }
+        Op::Wmma { a, b, acc } => {
+            let at = |v: Val| require_vgpr(func, ra, block, site, v).map(u16::from);
+            let (a, b, acc) = (at(*a)?, at(*b)?, at(*acc)?);
+            let d = inst.dst.map_or(Ok(acc), at)?;
+            let apart = |r: u16, n: u16| r + n <= d || d + 8 <= r;
+            if !(apart(a, 4) && apart(b, 4) && (acc == d || apart(acc, 8))) {
+                return Err(CheckError::InvalidOperand {
+                    block,
+                    site,
+                    msg: "v_wmma writes over a matrix it reads",
                 });
             }
         }
@@ -1218,6 +1232,7 @@ fn op_clobbers(op: &Op, dst_bank: Option<Bank>) -> Clobbers {
         | Op::Copy(_)
         | Op::ReadFirstLane(_)
         | Op::Extract(_, _)
+        | Op::Wmma { .. }
         | Op::SLoad { .. }
         | Op::BufferLoad { .. }
         | Op::BufferStore { .. }
@@ -1290,6 +1305,7 @@ fn writes_scc(op: &Op, dst_bank: Option<Bank>) -> bool {
         | Op::VLshlAddU32 { .. }
         | Op::VFma(_, _, _)
         | Op::Dot4 { .. }
+        | Op::Wmma { .. }
         | Op::SLoad { .. }
         | Op::BufferLoad { .. }
         | Op::BufferStore { .. }

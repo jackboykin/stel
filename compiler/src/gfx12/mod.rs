@@ -66,6 +66,7 @@ pub(crate) fn clobbers_scc(op: &Op, dst_bank: Option<Bank>) -> bool {
         | Op::VLshlAddU32 { .. }
         | Op::VFma(_, _, _)
         | Op::Dot4 { .. }
+        | Op::Wmma { .. }
         | Op::SLoad { .. }
         | Op::BufferLoad { .. }
         | Op::BufferStore { .. }

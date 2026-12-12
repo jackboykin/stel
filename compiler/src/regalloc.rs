@@ -650,6 +650,10 @@ impl<'a> Flow<'a> {
         for inst in blk.insts.iter().rev() {
             if let Some(d) = inst.dst.filter(|d| self.fixed[d.0 as usize].is_none()) {
                 live.drop(d.0 as usize);
+                // `v_wmma` writes its result while it reads its matrices.
+                if let Op::Wmma { .. } = inst.op {
+                    inst.op.visit_uses(|u| live.put(u.0 as usize));
+                }
                 def(d, &live);
             }
             inst.op.visit_uses(|u| live.put(u.0 as usize));

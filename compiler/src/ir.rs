@@ -355,6 +355,12 @@ pub enum Op {
         acc: Val,
         signed: [bool; 2],
     },
+    /// `acc` plus the product of the 16x16 half matrices `a` and `b`.
+    Wmma {
+        a: Val,
+        b: Val,
+        acc: Val,
+    },
 
     SLoad {
         base: Val,
@@ -600,6 +606,7 @@ macro_rules! each_use {
             }
             | Op::VFma(a, b, c)
             | Op::Dot4 { a, b, acc: c, .. }
+            | Op::Wmma { a, b, acc: c }
             | Op::VInterpP2 { p: a, j: b, acc: c } => {
                 f(a);
                 f(b);
@@ -896,6 +903,7 @@ impl Function {
             | Op::VLshlAddU32 { .. }
             | Op::VFma(_, _, _)
             | Op::Dot4 { .. }
+            | Op::Wmma { .. }
             | Op::SLoad { .. }
             | Op::BufferLoad { .. }
             | Op::BufferStore { .. }

@@ -20,6 +20,8 @@
 //!   an intervening `va_vdst(0)` wait).
 //! - `SendmsgDeallocVgprsHazard`: `s_sendmsg sendmsg(MSG_DEALLOC_VGPRS)`
 //!   requires an immediately preceding `s_nop`.
+//! - `WMMAHazard`: a `v_wmma` reading as a matrix a VGPR the `v_wmma`
+//!   before it wrote requires a VALU instruction between the two.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -191,6 +193,7 @@ struct HazardState {
     /// Minimum non-transcendental VALU instructions since the last VALU read or
     /// write of each VGPR (`0..16`, `16` = safe) for `LdsDirectVALUHazard`.
     valu_age: [u8; NUM_VGPRS],
+    vgpr_wmma: VgprSet,
     /// True iff the immediately preceding instruction on all paths was `s_nop`.
     prev_is_snop: bool,
 }
@@ -206,6 +209,7 @@ impl Default for HazardState {
             vgpr_vmem_store: VgprSet::EMPTY,
             vgpr_ds: VgprSet::EMPTY,
             valu_age: [VALU_AGE_SAFE; NUM_VGPRS],
+            vgpr_wmma: VgprSet::EMPTY,
             prev_is_snop: false,
         }
     }
@@ -238,6 +242,7 @@ impl HazardState {
                 changed = true;
             }
         }
+        changed |= self.vgpr_wmma.join(&other.vgpr_wmma);
         if self.prev_is_snop && !other.prev_is_snop {
             self.prev_is_snop = false;
             changed = true;
@@ -617,6 +622,39 @@ fn check_and_step_ldsdir_hazards(
     Ok(())
 }
 
+fn check_and_step_wmma(
+    pc: usize,
+    inst: &Inst,
+    state: &mut HazardState,
+    verify: bool,
+) -> Result<(), CompileError> {
+    if inst.unit != Unit::Valu {
+        return Ok(());
+    }
+    let wrote = core::mem::replace(&mut state.vgpr_wmma, VgprSet::EMPTY);
+    if inst.op != Op::VWmmaF32F16 {
+        return Ok(());
+    }
+    let (result, source) = inst.op.valu_dwords();
+    for (&s, &dwords) in inst.src.iter().zip(&source).take(2) {
+        if let Src::Vgpr(r) = s
+            && let Some(k) = (0..dwords).find(|&k| wrote.contains(r.saturating_add(k)))
+            && verify
+        {
+            return Err(CompileError::new(format!(
+                "hazardcheck: word {pc} (byte {:#x}) {} reads v{} written by the v_wmma before it (WMMAHazard, need a VALU instruction between)",
+                pc * 4,
+                inst.op.name(),
+                r.saturating_add(k),
+            )));
+        }
+    }
+    if let Dst::Vgpr(d) = inst.dst {
+        state.vgpr_wmma.set_range(d, result);
+    }
+    Ok(())
+}
+
 fn step_block(
     cfg: &decode::MachineCfg,
     blk_idx: usize,
@@ -640,6 +678,7 @@ fn step_block(
         let wait = parse_depctr_wait(inst);
         check_and_step_valu_read_sgpr(di.pc, inst, wait, state, verify)?;
         check_and_step_ldsdir_hazards(di.pc, inst, wait, state, verify)?;
+        check_and_step_wmma(di.pc, inst, state, verify)?;
         state.prev_is_snop = inst.op == Op::SNop;
     }
     Ok(())
@@ -880,5 +919,40 @@ mod tests {
         );
         let err = check(&dealloc_bad).unwrap_err();
         assert!(err.msg.contains("MSG_DEALLOC_VGPRS"), "got: {err}");
+    }
+
+    #[test]
+    fn plant_wmma_reading_the_wmma_before_it() {
+        let program = |between: &str| {
+            assemble(&format!(
+                r#"
+                v_wmma_f32_16x16x16_f16 v[0:7], v[8:11], v[12:15], v[0:7]
+                s_cbranch_execz .Ljoin
+                ds_load_b128 v[4:7], v16
+                {between}
+            .Ljoin:
+                v_wmma_f32_16x16x16_f16 v[20:27], v[4:7], v[12:15], v[20:27]
+                s_endpgm
+                "#
+            ))
+        };
+        let err = check(&program("s_nop 0")).unwrap_err();
+        assert!(
+            err.msg.contains("WMMAHazard") && err.msg.contains("v4"),
+            "got: {err}"
+        );
+        check(&program("v_nop")).unwrap_err();
+
+        let settled = assemble(
+            r#"
+            v_wmma_f32_16x16x16_f16 v[0:7], v[8:11], v[12:15], v[0:7]
+            ds_load_b128 v[4:7], v16
+            v_nop
+            v_wmma_f32_16x16x16_f16 v[20:27], v[4:7], v[12:15], v[20:27]
+            v_wmma_f32_16x16x16_f16 v[0:7], v[8:11], v[12:15], v[20:27]
+            s_endpgm
+            "#,
+        );
+        check(&settled).unwrap();
     }
 }

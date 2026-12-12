@@ -1,6 +1,7 @@
 use alloc::vec::Vec;
 use alloc::{format, vec};
 
+use super::decode::{self, Unit};
 use super::hazard::HazardState;
 use super::rsrc::{
     ComputeRsrcConfig, compute_pgm_rsrc, compute_resource_limits, gs_pgm_rsrc, ps_pgm_rsrc,
@@ -64,6 +65,7 @@ fn each_register_operand(op: &Op, mut f: impl FnMut(Val)) {
             f(*data);
         }
         Op::Exp { srcs, .. } => srcs.iter().flatten().for_each(|v| f(*v)),
+        Op::Wmma { a, b, acc } => [a, b, acc].into_iter().for_each(|v| f(*v)),
         _ => {}
     }
 }
@@ -187,6 +189,8 @@ struct Emitter<'a> {
     labels: Vec<Label>,
     wait: WaitState,
     haz: HazardState,
+    wmma_from: usize,
+    wmma_wrote: Option<u8>,
     used_scratch_sgpr: bool,
     used_scratch_vgpr: bool,
     inline_consts: Vec<Option<u32>>,
@@ -262,6 +266,8 @@ impl<'a> Emitter<'a> {
             labels,
             wait: WaitState::default(),
             haz: HazardState::default(),
+            wmma_from: 0,
+            wmma_wrote: None,
             used_scratch_sgpr: false,
             used_scratch_vgpr: false,
             inline_consts,
@@ -538,6 +544,7 @@ impl<'a> Emitter<'a> {
             // pending waits and resolved hazards before jumping.
             self.wait.clear_all();
             self.haz.clear_all();
+            (self.wmma_from, self.wmma_wrote) = (self.asm.dwords().len(), None);
             if let Some(seed) = &self.seed_valu_reads {
                 self.haz.add_read_pairs(seed[bi]);
             }
@@ -1140,6 +1147,15 @@ impl<'a> Emitter<'a> {
                 let src = self.valu_sources(src);
                 let neg_lo = [signed[0], signed[1], false];
                 self.asm.vop3p(d::OP_V_DOT4_I32_IU8, vd, src, neg_lo, false);
+            }
+            Op::Wmma { a, b, acc } => {
+                let (va, vb, vc) = (self.vgpr_num(a)?, self.vgpr_num(b)?, self.vgpr_num(acc)?);
+                let vd = self.vdst_of(Self::need_dst(dst, "Wmma")?)?;
+                self.settle_wmma([va, vb]);
+                let src = [va, vb, vc].map(Src::Vgpr);
+                let op = d::OP_V_WMMA_F32_16X16X16_F16;
+                self.asm.vop3p(op, vd, src, [false; 3], false);
+                (self.wmma_from, self.wmma_wrote) = (self.asm.dwords().len(), Some(vd));
             }
             Op::VFma(a, b, c) => {
                 let (sa, sb, sc) = (self.src_of(a)?, self.src_of(b)?, self.src_of(c)?);
@@ -1805,6 +1821,22 @@ impl<'a> Emitter<'a> {
             }
         }
         Ok(())
+    }
+
+    /// WMMAHazard (`aco_insert_NOPs.cpp:1743`): a `v_wmma` must not read as a
+    /// matrix what the `v_wmma` before it wrote, unless a VALU ran between.
+    fn settle_wmma(&mut self, read: [u8; 2]) {
+        let since = &self.asm.dwords()[self.wmma_from..];
+        let valu = |(_, i): (usize, decode::Inst)| i.unit == Unit::Valu;
+        let settled = decode::insts(since).map_while(Result::ok).any(valu);
+        let (from, to) = (|r: u8| u16::from(r), |r: u8, n: u16| u16::from(r) + n);
+        let read = |d: u8| {
+            read.iter()
+                .any(|&r| from(r) < to(d, 8) && from(d) < to(r, 4))
+        };
+        if !settled && self.wmma_wrote.is_none_or(read) {
+            self.asm.vop1(d::OP_V_NOP, 0, Src::Sgpr(0));
+        }
     }
 
     fn copy_vgpr_range(&mut self, dst: u8, src: u8, width: u8) {

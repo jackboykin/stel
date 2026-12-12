@@ -717,9 +717,49 @@ impl Wave {
         Ok(())
     }
 
+    /// Products are summed in order onto the accumulator, each rounded; the
+    /// card's order and rounding are not known, so its last bits may differ.
+    fn wmma(&mut self, i: &Inst) -> Result<(), SimError> {
+        let whole = self.exec() == u32::MAX && i.abs == 0 && i.neg == 0 && i.omod == 0 && !i.clamp;
+        let (Dst::Vgpr(d), [Src::Vgpr(a), Src::Vgpr(b), Src::Vgpr(c)], true) =
+            (i.dst, i.src, whole)
+        else {
+            return Err(SimError::Unsupported(format!(
+                "{} over part of a wave, with modifiers or on constants at byte {:#x}",
+                i.op.name(),
+                self.pc * 4
+            )));
+        };
+        let half = |sim: &Self, r: u8, lane: usize, k: usize| {
+            let x = sim.v(usize::from(r) + k / 2, lane)?;
+            Ok::<f32, SimError>(crate::math::f32_of_f16((x >> (16 * (k % 2))) as u16))
+        };
+        let (mut ma, mut mb, mut mc) = ([[0f32; 16]; 16], [[0f32; 16]; 16], [[0f32; 16]; 16]);
+        for lane in 0..LANES {
+            let (line, base) = (lane % 16, lane / 16 * 8);
+            for k in 0..8 {
+                ma[line][base + k] = half(self, a, lane, k)?;
+                mb[base + k][line] = half(self, b, lane, k)?;
+                mc[base + k][line] = f32::from_bits(self.v(usize::from(c) + k, lane)?);
+            }
+        }
+        for lane in 0..LANES {
+            let (col, base) = (lane % 16, lane / 16 * 8);
+            for k in 0..8 {
+                let row = base + k;
+                let sum = (0..16).fold(mc[row][col], |t, j| t + ma[row][j] * mb[j][col]);
+                self.put_v(usize::from(d) + k, lane, sum.to_bits())?;
+            }
+        }
+        Ok(())
+    }
+
     fn valu(&mut self, i: &Inst, fp: Fp, approx: &mut Vec<&'static str>) -> Result<(), SimError> {
         if let Op::VDot4I32Iu8 | Op::VDot4U32U8 = i.op {
             return self.dot4(i);
+        }
+        if i.op == Op::VWmmaF32F16 {
+            return self.wmma(i);
         }
         self.check_mods(i)?;
         let exec = self.exec();
