@@ -46,7 +46,7 @@ pub(crate) fn clobbers_scc(op: &Op, dst_bank: Option<Bank>) -> bool {
                     | BinOp::MaxF => true,
                 }
         }
-        Op::BfeU32 { .. } | Op::BfeI32 { .. } => !is_vgpr,
+        Op::AddU64(_, _) | Op::BfeU32 { .. } | Op::BfeI32 { .. } => !is_vgpr,
         Op::ExecSaveAnd(_) | Op::ExecOr(_) | Op::ExecMaskOff(_) | Op::ExecWqm | Op::DataAddr => {
             true
         }

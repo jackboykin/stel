@@ -2,9 +2,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::ir::{
-    Bank, BinOp, Block, BlockId, CmpOp, Function, Inst, Op, Part, Term, UnOp, Val, ValInfo,
-};
+use crate::ir::{Bank, BinOp, Block, BlockId, Function, Inst, Op, Part, Term, UnOp, Val, ValInfo};
 
 pub fn optimize(func: &mut Function) {
     merge_straight_blocks(func);
@@ -412,44 +410,36 @@ fn global_addresses(func: &mut Function) {
         Some(&Op::Copy(s)) if uniform(s) => s,
         _ => v,
     };
-    // `lo = x + y` and `hi = h + (lo < x)`: the pair `(h:x)` and `y`.
-    let carried = |lo: Val, hi: Val| -> Option<([Val; 2], Val)> {
-        let Some(&Op::Bin(BinOp::Add, p, q)) = op(lo) else {
-            return None;
-        };
-        let Some(&Op::Bin(BinOp::Add, r, t)) = op(hi) else {
-            return None;
-        };
-        let carry = |c: Val, x: Val| match op(c) {
-            Some(&Op::Select {
-                cond,
-                if_true,
-                if_false,
-            }) => {
-                konst(if_true) == Some(1)
-                    && konst(if_false) == Some(0)
-                    && matches!(op(cond), Some(&Op::Cmp(CmpOp::LtU32, l, b)) if l == lo && b == x)
-            }
-            _ => false,
-        };
-        [(p, q), (q, p)].into_iter().find_map(|(x, y)| {
-            let h = [(r, t), (t, r)].into_iter().find(|&(_, c)| carry(c, x))?.0;
-            Some(([x, h], y))
-        })
+    let widened = |v: Val| match op(v) {
+        Some(&Op::AddU64(a, b)) => [(a, b), (b, a)]
+            .into_iter()
+            .find_map(|(x, [y, g])| (konst(g) == Some(0)).then_some((x, y))),
+        _ => None,
+    };
+    let halves = |lo: Val, hi: Val| match (op(lo), op(hi)) {
+        (Some(&Op::Extract(s, 0)), Some(&Op::Extract(t, 1))) if s == t => Some(s),
+        _ => None,
     };
     let found = |addr: Val, offset: i32| -> Option<Address> {
-        let Some(Op::Combine(parts)) = op(addr) else {
-            return None;
+        let (mut root, mut sum) = match op(addr) {
+            Some(Op::Combine(parts)) => {
+                let &[lo, hi] = &parts[..] else { return None };
+                let root = [scalar(lo), scalar(hi)];
+                (Some(root), halves(root[0], root[1]))
+            }
+            Some(Op::AddU64(..)) => (None, Some(addr)),
+            _ => return None,
         };
-        let &[lo, hi] = &parts[..] else { return None };
-        let (mut lo, mut hi, mut offset) = (scalar(lo), scalar(hi), offset);
-        while let Some(([x, h], y)) = carried(lo, hi) {
-            let [x, h] = [scalar(x), scalar(h)];
+        let mut offset = offset;
+        while let Some((x, y)) = sum.and_then(widened) {
+            let x = x.map(scalar);
             match konst(y).and_then(|c| offset.checked_add(i32::try_from(c).ok()?)) {
-                Some(o) if o < 1 << 23 => (lo, hi, offset) = (x, h, o),
-                _ if uniform(x) && uniform(h) => {
+                Some(o) if o < 1 << 23 => {
+                    (root, sum, offset) = (Some(x), halves(x[0], x[1]), o);
+                }
+                _ if uniform(x[0]) && uniform(x[1]) => {
                     return Some(Address {
-                        root: [x, h],
+                        root: x,
                         word: Some(y),
                         offset,
                     });
@@ -458,7 +448,7 @@ fn global_addresses(func: &mut Function) {
             }
         }
         Some(Address {
-            root: [lo, hi],
+            root: root?,
             word: None,
             offset,
         })
@@ -1174,7 +1164,7 @@ fn dce(func: &mut Function) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::Phi;
+    use crate::ir::{CmpOp, Phi};
 
     fn load(f: &mut Function, b: BlockId, base: Val, addr: Val) -> Val {
         let op = Op::GlobalLoad {

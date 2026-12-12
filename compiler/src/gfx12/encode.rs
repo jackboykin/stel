@@ -528,6 +528,18 @@ impl Asm {
         self.emit_lit(&[src0, src1, src2]);
     }
 
+    /// VOP3 with a lane mask out, `sdst` where VOP3 has its source modifiers.
+    pub fn vop3_sdst(&mut self, vop3_op: u32, vdst: u8, sdst: Sdst, src: [Src; 3]) {
+        let dw0 = (0b110101u32 << 26)
+            | ((vop3_op & 0x3ff) << 16)
+            | (self.sdst(sdst) << 8)
+            | (vdst as u32);
+        let [s0, s1, s2] = src.map(|s| self.src(s) & 0x1ff);
+        self.code.push(dw0);
+        self.code.push((s2 << 18) | (s1 << 9) | s0);
+        self.emit_lit(&src);
+    }
+
     pub fn vbuffer(&mut self, i: VBuffer) {
         let VBuffer {
             op,
@@ -841,6 +853,19 @@ mod tests {
             Vop3Mods::default(),
         );
         a.v_readfirstlane(Sdst::Sgpr(7), 0);
+        a.vop3_sdst(
+            d::OP_V_ADD_CO_U32,
+            5,
+            Sdst::VccLo,
+            [Src::Sgpr(7), Src::Vgpr(9), Src::imm_u32(0)],
+        );
+        a.vop2(d::OP_V_ADD_CO_CI_U32, 6, Src::imm_u32(0), 4);
+        a.vop3_sdst(
+            d::OP_V_ADD_CO_CI_U32 + d::VOP3_FROM_VOP2,
+            6,
+            Sdst::VccLo,
+            [Src::Sgpr(3), Src::imm_u32(0), Src::VccLo],
+        );
 
         a.bind(l_loop);
         a.vbuffer(VBuffer {
@@ -934,6 +959,9 @@ mod tests {
             v_cndmask_b32 v7, v1, v2, vcc_lo
             v_cndmask_b32_e64 v7, v1, v2, s6
             v_readfirstlane_b32 s7, v0
+            v_add_co_u32 v5, vcc_lo, s7, v9
+            v_add_co_ci_u32_e32 v6, vcc_lo, 0, v4, vcc_lo
+            v_add_co_ci_u32_e64 v6, vcc_lo, s3, 0, vcc_lo
         .Lloop:
             buffer_load_b32 v4, v1, s[8:11], null offen offset:16
             s_wait_loadcnt 0

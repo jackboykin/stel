@@ -319,6 +319,9 @@ pub enum Op {
     /// Two-operand arithmetic: the vector instruction where the result is a
     /// `Vgpr`, the scalar one elsewhere (a uniform value or a lane mask).
     Bin(BinOp, Val, Val),
+    /// The 64-bit sum of two pairs of dwords, low first, its carry passed in
+    /// `vcc` or `scc` and no register of the program's.
+    AddU64([Val; 2], [Val; 2]),
     Cmp(CmpOp, Val, Val),
     /// `cond ? if_true : if_false`: on `scc` for a scalar result (`s_cselect_b32`,
     /// which reads the `scc` the instruction before it left), per lane on a
@@ -568,6 +571,7 @@ macro_rules! each_use {
             | Op::ExecMaskOff(a)
             | Op::RowLoad { lane: a, .. } => f(a),
             Op::Combine(vs) => vs.$iter().for_each(f),
+            Op::AddU64(a, b) => a.$iter().chain(b.$iter()).for_each(f),
             Op::Bin(_, a, b)
             | Op::Cmp(_, a, b)
             | Op::VLshlAddU32 { a, b, .. }
@@ -884,6 +888,7 @@ impl Function {
             | Op::Extract(_, _)
             | Op::Un(_, _)
             | Op::Bin(_, _, _)
+            | Op::AddU64(_, _)
             | Op::Cmp(_, _, _)
             | Op::Select { .. }
             | Op::BfeU32 { .. }

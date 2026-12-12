@@ -1060,6 +1060,44 @@ impl<'a> Emitter<'a> {
                     self.emit_sop2(sop2, sd, sa, sb);
                 }
             }
+            Op::AddU64(a, b) => {
+                let d = Self::need_dst(dst, "AddU64")?;
+                let [x, y, h, g] = [a[0], b[0], a[1], b[1]].map(|v| self.src_of(v));
+                let (x, y, h, g) = (x?, y?, h?, g?);
+                if self.func.info(d).bank == Bank::Vgpr {
+                    let vd = self.vdst_of(d)?;
+                    // The high add reads its sources after the low sum lands.
+                    let clash = [h, g].contains(&Src::Vgpr(vd));
+                    let lo = if clash { self.scratch_vgpr() } else { vd };
+                    let low = self.valu_sources([x, y, Src::imm_u32(0)]);
+                    self.asm.vop3_sdst(d::OP_V_ADD_CO_U32, lo, Sdst::VccLo, low);
+                    self.haz.after_valu_sdst(Sdst::VccLo);
+                    let ci = d::OP_V_ADD_CO_CI_U32;
+                    let in_vgpr = |a: Src, b: Src| Some((a, b.vgpr_index()?));
+                    if let Some((s0, v1)) = in_vgpr(h, g).or(in_vgpr(g, h)) {
+                        self.haz.before_alu(&mut self.asm, true, &[s0, Src::VccLo]);
+                        self.asm.vop2(ci, vd + 1, s0, v1);
+                    } else {
+                        let srcs = self.valu_sources([h, g, Src::VccLo]);
+                        let ci = ci + d::VOP3_FROM_VOP2;
+                        self.asm.vop3_sdst(ci, vd + 1, Sdst::VccLo, srcs);
+                    }
+                    self.haz.after_valu_sdst(Sdst::VccLo);
+                    if clash {
+                        self.emit_v_mov(vd, Src::Vgpr(lo));
+                    }
+                } else {
+                    let sd = self.sgpr_num(d)?;
+                    let clash = [h, g].contains(&Src::Sgpr(sd));
+                    let lo = if clash { self.ra.scratch_sgpr } else { sd };
+                    self.used_scratch_sgpr |= clash;
+                    self.emit_sop2(d::OP_S_ADD_CO_U32, Sdst::Sgpr(lo), x, y);
+                    self.emit_sop2(d::OP_S_ADD_CO_CI_U32, Sdst::Sgpr(sd + 1), h, g);
+                    if clash {
+                        self.emit_s_mov(Sdst::Sgpr(sd), Src::Sgpr(lo));
+                    }
+                }
+            }
             Op::BfeU32 { src, offset, width } | Op::BfeI32 { src, offset, width } => {
                 let signed = matches!(op, Op::BfeI32 { .. });
                 let sa = self.src_of(src)?;

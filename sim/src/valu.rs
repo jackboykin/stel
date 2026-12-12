@@ -524,7 +524,7 @@ pub(crate) fn eval(op: Op, s: [u64; 3], lane: u32, fp: Fp) -> Result<(u64, bool)
 }
 
 fn eval_single(op: Op, s: [u32; 3], lane: u32, fp: Fp) -> Result<(u32, bool), SimError> {
-    let [a, b, _] = s;
+    let [a, b, c] = s;
     if is_fcmp(op) {
         let o = f(fp.input(a)).partial_cmp(&f(fp.input(b)));
         return Ok((0, holds(op, o)));
@@ -535,6 +535,11 @@ fn eval_single(op: Op, s: [u32; 3], lane: u32, fp: Fp) -> Result<(u32, bool), Si
     match op {
         Op::VAddCoU32 => return Ok((a.wrapping_add(b), a.checked_add(b).is_none())),
         Op::VSubCoU32 => return Ok((a.wrapping_sub(b), b > a)),
+        Op::VAddCoCiU32 => {
+            let (sum, over) = a.overflowing_add(b);
+            let (sum, more) = sum.overflowing_add(c >> lane & 1);
+            return Ok((sum, over | more));
+        }
         _ => {}
     }
     float_op(op, s, fp)

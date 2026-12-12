@@ -130,6 +130,35 @@ fn an_index_past_a_low_word_carries() {
 }
 
 #[test]
+fn a_sum_of_longs_a_lane_holds_carries() {
+    let a = |i: u64| match i % 2 {
+        0 => i,
+        _ => i.wrapping_mul(0x9e37_79b9_7f4a_7c15),
+    };
+    let b = |i: u64| (4 * i).wrapping_sub(a(i));
+    let dwords = |x: u64| [x as u32, (x >> 32) as u32];
+    let mut mem: Vec<u32> = (0..256u32).map(|i| i.wrapping_mul(0x9e37_79b1)).collect();
+    mem.extend((0..LANES as u64).flat_map(|i| dwords(a(i))));
+    mem.extend((0..LANES as u64).flat_map(|i| dwords(b(i))));
+    mem.extend([0; LANES]);
+    let out = run_at("sum", &mem, |at| {
+        let d = (at & 0xffff_ffff) + 16;
+        [at - d, d]
+    });
+    for i in 0..LANES {
+        assert_eq!(
+            out[512 + i],
+            mem[i].wrapping_mul(3).wrapping_add(1),
+            "lane {i}"
+        );
+    }
+    let ops = ops(&compiled("sum"));
+    let carried = |op| ops.iter().filter(|&&o| o == op).count();
+    assert_eq!(carried(Op::VAddCoU32), carried(Op::VAddCoCiU32));
+    assert_ne!(carried(Op::VAddCoCiU32), 0, "{ops:?}");
+}
+
+#[test]
 fn a_pointer_plus_constants_is_the_cards_sum() {
     let mem: Vec<u32> = (0..320u32)
         .map(|i| i.wrapping_mul(0x9e37_79b1) ^ i << 7)

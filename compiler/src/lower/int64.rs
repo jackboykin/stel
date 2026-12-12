@@ -210,11 +210,14 @@ impl LowerCtx<'_> {
     }
 
     pub(super) fn add_u64_pair(&mut self, blk: BlockId, a: Long, b: Long) -> Long {
+        let known = |v: Val| self.consts.get(&v).copied();
+        if b.map(known) == [Some(0); 2] {
+            return a;
+        }
         let info = self.like(&[a[0], a[1], b[0], b[1]]);
-        let lo = self.bin(blk, info, BinOp::Add, a[0], b[0]);
-        let carry = self.flag(blk, info, CmpOp::LtU32, lo, a[0]);
-        let hi = self.bin(blk, info, BinOp::Add, a[1], b[1]);
-        [lo, self.bin(blk, info, BinOp::Add, hi, carry)]
+        let pair = ValInfo { width: 2, ..info };
+        let sum = self.func.emit(blk, pair, Op::AddU64(a, b));
+        [0, 1].map(|k| self.func.emit(blk, info, Op::Extract(sum, k)))
     }
 
     fn sub_u64_pair(&mut self, blk: BlockId, a: Long, b: Long) -> Long {

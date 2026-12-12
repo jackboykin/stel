@@ -160,6 +160,7 @@ pub const OP_V_XOR_B32: u32 = 0x01d;
 pub const OP_V_ADD_NC_U32: u32 = 0x025;
 pub const OP_V_SUB_NC_U32: u32 = 0x026;
 pub const OP_V_SUBREV_NC_U32: u32 = 0x027;
+pub const OP_V_ADD_CO_CI_U32: u32 = 0x020;
 pub const OP_V_CVT_PK_RTZ_F16_F32: u32 = 0x02f;
 pub const OP_V_ADD_F64: u32 = 0x002;
 pub const OP_V_MUL_F64: u32 = 0x006;

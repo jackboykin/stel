@@ -90,7 +90,7 @@ ops! {
     VMaxI32 "v_max_i32", VMinU32 "v_min_u32", VMaxU32 "v_max_u32",
     VLshlrevB32 "v_lshlrev_b32", VLshrrevB32 "v_lshrrev_b32", VAshrrevI32 "v_ashrrev_i32",
     VAndB32 "v_and_b32", VOrB32 "v_or_b32", VXorB32 "v_xor_b32", VAddNcU32 "v_add_nc_u32",
-    VSubNcU32 "v_sub_nc_u32", VSubrevNcU32 "v_subrev_nc_u32",
+    VSubNcU32 "v_sub_nc_u32", VSubrevNcU32 "v_subrev_nc_u32", VAddCoCiU32 "v_add_co_ci_u32",
     VCvtPkrtzF16F32 "v_cvt_pk_rtz_f16_f32",
     VAddF64 "v_add_f64", VMulF64 "v_mul_f64", VMinNumF64 "v_min_num_f64",
     VMaxNumF64 "v_max_num_f64", VFmaF64 "v_fma_f64", VLdexpF32 "v_ldexp_f32",
@@ -389,6 +389,7 @@ const VOP2: &[(u32, Op)] = &[
     (d::OP_V_ADD_NC_U32, Op::VAddNcU32),
     (d::OP_V_SUB_NC_U32, Op::VSubNcU32),
     (d::OP_V_SUBREV_NC_U32, Op::VSubrevNcU32),
+    (d::OP_V_ADD_CO_CI_U32, Op::VAddCoCiU32),
     (d::OP_V_CVT_PK_RTZ_F16_F32, Op::VCvtPkrtzF16F32),
     (d::OP_V_ADD_F64, Op::VAddF64),
     (d::OP_V_MUL_F64, Op::VMulF64),
@@ -955,10 +956,13 @@ fn vop2(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
     i.src[1] = Src::Vgpr(bits(w0, 16, 9) as u8);
     i.dst = Dst::Vgpr(vdst);
     i.src[2] = match op {
-        Op::VCndmaskB32 => Src::Sgpr(VCC_LO),
+        Op::VCndmaskB32 | Op::VAddCoCiU32 => Src::Sgpr(VCC_LO),
         Op::VFmacF32 => Src::Vgpr(vdst),
         _ => Src::Inline(128),
     };
+    if op == Op::VAddCoCiU32 {
+        i.sdst = Dst::Sgpr(VCC_LO);
+    }
     Ok(i)
 }
 
@@ -983,7 +987,8 @@ fn vop3_op(code: u32, pc: usize) -> Result<(Op, usize), DecodeError> {
         | Op::VBfiB32
         | Op::VLshlAddU32
         | Op::VAdd3U32
-        | Op::VCndmaskB32 => 3,
+        | Op::VCndmaskB32
+        | Op::VAddCoCiU32 => 3,
         _ => 2,
     };
     let op = match code {
@@ -1020,7 +1025,7 @@ fn vop3(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
     i.omod = bits(w1, 28, 27) as u8;
     i.clamp = bits(w0, 15, 15) != 0;
     let vdst = bits(w0, 7, 0);
-    let sd = VOP3SD.iter().any(|(_, o)| *o == op);
+    let sd = op == Op::VAddCoCiU32 || VOP3SD.iter().any(|(_, o)| *o == op);
     if sd {
         i.sdst = w.sdst(bits(w0, 14, 8))?;
     } else {
@@ -1650,6 +1655,10 @@ mod tests {
                 format!("{n}_e32 v5, v7, v9, vcc_lo"),
                 format!("{n}_e64 v5, s7, v9, s11"),
             ],
+            Op::VAddCoCiU32 => vec![
+                format!("{n}_e32 v5, vcc_lo, v7, v9, vcc_lo"),
+                format!("{n}_e64 v5, s13, s7, v9, s11"),
+            ],
             Op::VMulLoU32
             | Op::VMulHiU32
             | Op::VMulHiI32
@@ -1821,6 +1830,13 @@ mod tests {
         }),
         ("v_cndmask_b32_e32 v5, v7, v9, vcc_lo", |i| {
             i.src[2] == Src::Sgpr(VCC_LO)
+        }),
+        ("v_add_co_ci_u32_e32 v5, vcc_lo, 3, v9, vcc_lo", |i| {
+            i.sdst == Dst::Sgpr(VCC_LO)
+                && i.src == [Src::Inline(131), Src::Vgpr(9), Src::Sgpr(VCC_LO)]
+        }),
+        ("v_add_co_ci_u32_e64 v5, s13, s7, v9, s11", |i| {
+            i.sdst == Dst::Sgpr(13) && i.src == [Src::Sgpr(7), Src::Vgpr(9), Src::Sgpr(11)]
         }),
         ("v_fmac_f32_e32 v5, s7, v9", |i| {
             i.src == [Src::Sgpr(7), Src::Vgpr(9), Src::Vgpr(5)]

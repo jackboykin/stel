@@ -670,6 +670,7 @@ fn widths_agree(func: &Function, inst: &Inst) -> bool {
         Op::Un(_, a) => w(a) == dst,
         Op::Bin(BinOp::Ldexp, a, b) => w(a) == dst && w(b) == 1,
         Op::Bin(_, a, b) => w(a) == dst && w(b) == dst,
+        Op::AddU64(a, b) => dst == 2 && a.iter().chain(&b).all(|&v| w(v) == 1),
         Op::VFma(a, b, c) => [a, b, c].iter().all(|&v| w(v) == dst),
         Op::Dot4 { a, b, acc, .. } => [a, b, acc].iter().all(|&v| w(v) == 1) && dst == 1,
         Op::Cmp(_, a, b) => w(a) == w(b),
@@ -767,6 +768,13 @@ fn check_inst_constraints(
             if is_scalar_dst {
                 require_sgpr(func, ra, block, site, *a, 1)?;
                 require_sgpr(func, ra, block, site, *b, 1)?;
+            }
+        }
+        Op::AddU64(a, b) => {
+            if is_scalar_dst {
+                for &v in a.iter().chain(b) {
+                    require_sgpr(func, ra, block, site, v, 1)?;
+                }
             }
         }
         Op::Cmp(_, a, b) => {
@@ -1184,10 +1192,11 @@ struct Clobbers {
 /// Implicit register writes of each IR op under GFX12 lowering.
 fn op_clobbers(op: &Op, dst_bank: Option<Bank>) -> Clobbers {
     let is_vgpr = dst_bank == Some(Bank::Vgpr);
-    let scratch_sgpr = matches!(*op, Op::Combine(_)) && !is_vgpr;
+    let scratch_sgpr = matches!(*op, Op::Combine(_) | Op::AddU64(_, _)) && !is_vgpr;
     let scratch_vgpr = match *op {
         Op::Un(UnOp::Abs, _) => is_vgpr,
         Op::Bin(_, _, _)
+        | Op::AddU64(_, _)
         | Op::BfeU32 { .. }
         | Op::BfeI32 { .. }
         | Op::Select { .. }
@@ -1261,7 +1270,7 @@ fn writes_scc(op: &Op, dst_bank: Option<Bank>) -> bool {
         Op::WorkgroupId(axis) => axis != 0,
         Op::Un(un, _) => salu && matches!(un, UnOp::Not | UnOp::Neg),
         Op::Bin(bin, _, _) => salu && !matches!(bin, BinOp::Mul | BinOp::MulHiU | BinOp::MulHiI),
-        Op::BfeU32 { .. } | Op::BfeI32 { .. } => salu,
+        Op::AddU64(_, _) | Op::BfeU32 { .. } | Op::BfeI32 { .. } => salu,
         Op::ExecSaveAnd(_) | Op::ExecOr(_) | Op::ExecMaskOff(_) | Op::ExecWqm | Op::DataAddr => {
             true
         }
