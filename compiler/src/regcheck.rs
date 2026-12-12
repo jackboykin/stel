@@ -1389,17 +1389,16 @@ impl Ctx<'_> {
             return;
         }
         let w = self.func.info(dst).width;
-        let alias_src = match inst.op {
-            Op::Copy(s) => self.ra.loc[s.0 as usize].map(|loc| (loc, 0u8)),
-            Op::Extract(tup, idx) => self.ra.loc[tup.0 as usize].map(|loc| (loc, idx)),
+        let loc = |v: Val| self.ra.loc[v.0 as usize];
+        let alias_src: Option<Vec<(PhysLoc, u8)>> = match inst.op {
+            Op::Copy(s) => loc(s).map(|l| (0..w).map(|sub| (l, sub)).collect()),
+            Op::Extract(tup, idx) => loc(tup).map(|l| (0..w).map(|sub| (l, idx + sub)).collect()),
+            Op::Combine(ref parts) => parts.iter().map(|&p| Some((loc(p)?, 0))).collect(),
             _ => None,
         };
-        let copied: Vec<Vec<SlotVal>> = match alias_src {
-            Some((src_loc, base_sub)) => (0..w)
-                .map(|sub| read_slot_vals(&wave.scalar, &wave.vector, src_loc, base_sub + sub))
-                .collect(),
-            None => Vec::new(),
-        };
+        let copied: Vec<Vec<SlotVal>> = (alias_src.into_iter().flatten())
+            .map(|(src_loc, sub)| read_slot_vals(&wave.scalar, &wave.vector, src_loc, sub))
+            .collect();
         if let ScalarState::Known(sk) = &mut wave.scalar {
             sk.remove_val(dst);
         }
