@@ -321,9 +321,6 @@ struct Tie {
     at: u8,
 }
 
-/// The ties of an instruction whose result repeats its operands unchanged:
-/// where they share registers it writes nothing, so its own definition
-/// keeps them no further apart.
 fn repeats(inst: &Inst) -> Vec<Tie> {
     let Some(d) = inst.dst else {
         return Vec::new();
@@ -333,6 +330,7 @@ fn repeats(inst: &Inst) -> Vec<Tie> {
         Op::Copy(s) => vec![tie(d, s, 0)],
         Op::Extract(t, i) => vec![tie(d, t, i)],
         Op::Combine(ref parts) => (0..).zip(parts).map(|(i, &p)| tie(p, d, i)).collect(),
+        Op::Wmma { acc, .. } => vec![tie(d, acc, 0)],
         _ => Vec::new(),
     }
 }
@@ -655,9 +653,8 @@ impl<'a> Flow<'a> {
         for inst in blk.insts.iter().rev() {
             if let Some(d) = inst.dst.filter(|d| self.fixed[d.0 as usize].is_none()) {
                 live.drop(d.0 as usize);
-                // `v_wmma` writes its result while it reads its matrices.
-                if let Op::Wmma { .. } = inst.op {
-                    inst.op.visit_uses(|u| live.put(u.0 as usize));
+                if let Op::Wmma { a, b, .. } = inst.op {
+                    [a, b].iter().for_each(|u| live.put(u.0 as usize));
                 }
                 def(d, &live);
             }
@@ -716,6 +713,38 @@ mod tests {
         let ra = allocate(&func).unwrap();
         assert_eq!(regcheck::check(&func, &ra), Ok(()));
         assert!(reg(&ra, t).abs_diff(reg(&ra, u)) >= 2);
+    }
+
+    #[test]
+    fn a_wmma_sums_over_an_accumulator_read_no_more() {
+        let mut func = Function::new(0, 0, 1);
+        let b0 = func.new_block();
+        let lid = func.emit(b0, ValInfo::V1, Op::LocalIdPacked);
+        let wide = |func: &mut Function, n: u8| {
+            let part = func.emit(b0, ValInfo::V1, Op::Bin(BinOp::Add, lid, lid));
+            func.emit(
+                b0,
+                ValInfo::vgpr(n),
+                Op::Combine(vec![part; usize::from(n)]),
+            )
+        };
+        let (a, b) = (wide(&mut func, 4), wide(&mut func, 4));
+        let (kept, spent) = (wide(&mut func, 8), wide(&mut func, 8));
+        let wmma =
+            |func: &mut Function, acc| func.emit(b0, ValInfo::vgpr(8), Op::Wmma { a, b, acc });
+        let apart = wmma(&mut func, kept);
+        let over = wmma(&mut func, spent);
+        let last = wmma(&mut func, over);
+        func.emit(b0, ValInfo::V1, Op::Extract(kept, 0));
+        func.emit(b0, ValInfo::V1, Op::Extract(apart, 0));
+        func.emit(b0, ValInfo::V1, Op::Extract(last, 0));
+        func.blocks[b0.0].term = Term::EndPgm;
+
+        let ra = allocate(&func).unwrap();
+        assert_eq!(regcheck::check(&func, &ra), Ok(()));
+        assert!(reg(&ra, apart).abs_diff(reg(&ra, kept)) >= 8);
+        assert_eq!(reg(&ra, over), reg(&ra, spent));
+        assert_eq!(reg(&ra, last), reg(&ra, spent));
     }
 
     #[test]
