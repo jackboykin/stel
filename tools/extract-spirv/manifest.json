@@ -145,6 +145,11 @@
       "CooperativeMatrixUse",
       "COOP_USE",
       ["MatrixAKHR", "MatrixBKHR", "MatrixAccumulatorKHR"]
+    ],
+    [
+      "CooperativeMatrixOperands",
+      "COOP_OPERANDS",
+      ["MatrixASignedComponentsKHR", "MatrixBSignedComponentsKHR", "SaturatingAccumulationKHR"]
     ]
   ],
   "glsl_std_450": [
