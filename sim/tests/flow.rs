@@ -71,6 +71,23 @@ fn compile(spv: &str, spec: &Spec) -> ComputeShader {
     compile_compute(&words, "main", spec, &layout()).unwrap_or_else(|e| panic!("{spv}: {e}"))
 }
 
+fn check_at(spv: &str, v: u32, push: [u32; 2], want: impl Fn(usize) -> u32) -> ComputeShader {
+    let entries = [SpecEntry {
+        id: 0,
+        offset: 0,
+        size: 4,
+    }];
+    let spec = Spec {
+        entries: &entries,
+        data: &v.to_le_bytes(),
+    };
+    let sh = compile(spv, &spec);
+    for (i, got) in lanes(&sh, spv, push).into_iter().enumerate().take(LANES) {
+        assert_eq!(got, want(i), "{spv} at {v} push {push:?} lane {i}");
+    }
+    sh
+}
+
 fn compiled(spv: &str) -> Rc<ComputeShader> {
     thread_local!(static MADE: RefCell<HashMap<String, Rc<ComputeShader>>> = RefCell::default());
     let compile = || Rc::new(compile(spv, &Spec::default()));
@@ -846,21 +863,8 @@ fn a_side_the_module_rules_out_is_left_out() {
     let mut sizes = Vec::new();
     for spv in ["ruled.spv", "ruled_o.spv", "ruledptr.spv"] {
         for mode in 0u32..3 {
-            let entries = [SpecEntry {
-                id: 0,
-                offset: 0,
-                size: 4,
-            }];
-            let spec = Spec {
-                entries: &entries,
-                data: &mode.to_le_bytes(),
-            };
-            let sh = compile(spv, &spec);
-            let [u, v] = [0x1234_5678, 0x9abc_def1];
-            for (i, (&x, got)) in ia.iter().zip(lanes(&sh, spv, [u, v])).enumerate() {
-                let want = ruled(mode, &ia, i, [u, v]);
-                assert_eq!(got, want, "{spv} mode {mode} lane {i} input {x:#x}");
-            }
+            let push = [0x1234_5678, 0x9abc_def1];
+            let sh = check_at(spv, mode, push, |i| ruled(mode, &ia, i, push));
             sizes.push(sh.code.len());
         }
     }
