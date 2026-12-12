@@ -45,6 +45,7 @@ pub(super) fn compute_pgm_rsrc(cfg: &ComputeRsrcConfig) -> [u32; 3] {
     // GFX12: FWD_PROGRESS = 1 (`ac_shader_util.c` / RDNA forward progress);
     // MEM_ORDERED is not used on GFX12 (`radv_shader.c:2508`).
     rsrc1 = field_set(rsrc1, d::COMPUTE_PGM_RSRC1_FWD_PROGRESS, 1);
+    rsrc1 = field_set(rsrc1, d::COMPUTE_PGM_RSRC1_WGP_MODE, 1);
 
     // GFX12 encodes LDS size in 512-byte granules (`ac_shader_util.h:364`).
     let lds_blocks = cfg.lds_bytes.div_ceil(512);
