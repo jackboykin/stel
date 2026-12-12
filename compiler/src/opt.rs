@@ -11,6 +11,7 @@ pub fn optimize(func: &mut Function) {
     fold_constants_and_offsets(func);
     global_addresses(func);
     widen_global_loads(func);
+    share_values(func);
     dce(func);
     sink_loads(func);
     hoist_loads(func);
@@ -811,6 +812,15 @@ fn widen_buffer_ops(func: &mut Function) {
     }
 }
 
+fn edges(func: &Function) -> (Vec<Vec<BlockId>>, Vec<Vec<usize>>) {
+    let succs: Vec<_> = func.blocks.iter().map(|b| b.term.succs()).collect();
+    let mut preds = vec![Vec::new(); succs.len()];
+    for (b, to) in succs.iter().enumerate() {
+        to.iter().for_each(|s| preds[s.0].push(b));
+    }
+    (succs, preds)
+}
+
 const UNREACHED: usize = usize::MAX;
 
 fn meet(idom: &[usize], num: &[usize], mut a: usize, mut b: usize) -> usize {
@@ -892,13 +902,7 @@ fn looped(succs: &[Vec<BlockId>], preds: &[Vec<usize>], idom: &[usize]) -> Vec<b
 /// everything before its use.
 fn sink_loads(func: &mut Function) {
     let n = func.values.len();
-    let succs: Vec<_> = func.blocks.iter().map(|b| b.term.succs()).collect();
-    let mut preds = vec![Vec::new(); succs.len()];
-    for (b, to) in succs.iter().enumerate() {
-        for s in to {
-            preds[s.0].push(b);
-        }
-    }
+    let (succs, preds) = edges(func);
     let (idom, num) = dominators(&succs, &preds);
     let looped = looped(&succs, &preds, &idom);
     let mut home = vec![UNREACHED; n];
@@ -1131,6 +1135,129 @@ fn sink_stores(func: &mut Function) {
     }
 }
 
+enum Reach {
+    Dominated,
+    Lanes,
+    Exec,
+}
+
+fn reach(op: &Op, dst: Bank, bank: impl Fn(Val) -> Bank) -> Option<Reach> {
+    let decided_by_operands = matches!(
+        op,
+        Op::Const(_)
+            | Op::WorkgroupId(_)
+            | Op::LaneId
+            | Op::DataAddr
+            | Op::Copy(_)
+            | Op::ReadFirstLane(_)
+            | Op::Combine(_)
+            | Op::Extract(_, _)
+            | Op::Un(_, _)
+            | Op::Bin(_, _, _)
+            | Op::Cmp(_, _, _)
+            | Op::Select { .. }
+            | Op::BfeU32 { .. }
+            | Op::BfeI32 { .. }
+            | Op::VLshlAddU32 { .. }
+            | Op::VFma(_, _, _)
+            | Op::Dot4 { .. }
+    );
+    if !decided_by_operands {
+        return None;
+    }
+    if dst == Bank::Vgpr {
+        return Some(Reach::Lanes);
+    }
+    let mut lanes = match op {
+        Op::Cmp(_, _, _) => dst == Bank::Vcc,
+        _ => matches!(op, Op::ReadFirstLane(_)),
+    };
+    op.visit_uses(|u| lanes |= bank(u) == Bank::Vgpr);
+    Some(if lanes { Reach::Exec } else { Reach::Dominated })
+}
+
+struct First {
+    val: Val,
+    block: usize,
+    stretch: usize,
+}
+
+/// Computes once what the program would compute again.
+fn share_values(func: &mut Function) {
+    let (succs, preds) = edges(func);
+    let (idom, _) = dominators(&succs, &preds);
+    let dominates = |a: usize, mut b: usize| {
+        while b != a && b != 0 && b != UNREACHED {
+            b = idom[b];
+        }
+        b == a
+    };
+    let Function { values, blocks, .. } = func;
+    let bank = |v: Val| values[v.0 as usize].bank;
+    let mut again: Vec<Option<Val>> = vec![None; values.len()];
+    let mut instead = again.clone();
+    let mut firsts: BTreeMap<(ValInfo, Op), Vec<First>> = BTreeMap::new();
+    let mut left: Vec<Option<usize>> = vec![None; blocks.len()];
+    let mut among: Vec<Option<usize>> = Vec::new();
+    for (b, blk) in blocks.iter_mut().enumerate() {
+        let joined = blk.phis.iter().any(|p| bank(p.dst) == Bank::Vgpr);
+        let mut now = match preds[b][..] {
+            [p] if !joined => left[p],
+            _ => None,
+        }
+        .unwrap_or_else(|| {
+            among.push(None);
+            among.len() - 1
+        });
+        for inst in &mut blk.insts {
+            let mut kind = inst.op.clone();
+            kind.map_uses(|u| *u = again[u.0 as usize].unwrap_or(*u));
+            if kind.writes_exec() {
+                let fewer = matches!(kind, Op::ExecSaveAnd(_) | Op::ExecMaskOff(_));
+                among.push(fewer.then_some(now));
+                now = among.len() - 1;
+            }
+            let Some(dst) = inst.dst else { continue };
+            let Some(reach) = reach(&kind, bank(dst), bank) else {
+                continue;
+            };
+            let reaches = |first: &&First| {
+                dominates(first.block, b)
+                    && match reach {
+                        Reach::Dominated => true,
+                        Reach::Lanes => core::iter::successors(Some(now), |&s| among[s])
+                            .any(|s| s == first.stretch),
+                        Reach::Exec => first.stretch == now,
+                    }
+            };
+            let shared = bank(dst) != Bank::Scc && !matches!(kind, Op::Const(_));
+            let firsts = firsts.entry((values[dst.0 as usize], kind)).or_default();
+            match firsts.iter().find(reaches) {
+                Some(first) => {
+                    again[dst.0 as usize] = Some(first.val);
+                    instead[dst.0 as usize] = shared.then_some(first.val);
+                }
+                None => firsts.push(First {
+                    val: dst,
+                    block: b,
+                    stretch: now,
+                }),
+            }
+        }
+        left[b] = Some(now);
+    }
+    let read = |v: &mut Val| *v = instead[v.0 as usize].unwrap_or(*v);
+    for blk in blocks {
+        blk.insts
+            .retain(|i| i.dst.is_none_or(|d| instead[d.0 as usize].is_none()));
+        for phi in &mut blk.phis {
+            phi.incoming.iter_mut().for_each(|(_, v)| read(v));
+        }
+        blk.insts.iter_mut().for_each(|i| i.op.map_uses(read));
+        blk.term.map_uses(read);
+    }
+}
+
 fn dce(func: &mut Function) {
     let n = func.values.len();
     let mut used: Vec<bool> = vec![false; n];
@@ -1293,6 +1420,23 @@ mod tests {
             "{:?}",
             op(byte)
         );
+    }
+
+    #[test]
+    fn a_sum_is_shared_by_the_lanes_it_was_made_for() {
+        let mut f = Function::new(0, 0, 0);
+        let b = f.new_block();
+        let x = f.emit(b, ValInfo::V1, Op::LaneId);
+        let twice = |f: &mut Function| f.emit(b, ValInfo::V1, Op::Bin(BinOp::Add, x, x));
+        let some = f.emit(b, ValInfo::VCC, Op::Cmp(CmpOp::LtU32, x, x));
+        let all = f.emit(b, ValInfo::S1, Op::ExecSaveAnd(some));
+        let [few, again] = [0; 2].map(|_| twice(&mut f));
+        f.emit_void(b, Op::ExecSet(all));
+        let every = twice(&mut f);
+        share_values(&mut f);
+        let made = |v: Val| f.blocks[0].insts.iter().any(|i| i.dst == Some(v));
+        assert!(made(few) && !made(again), "made twice for the same lanes");
+        assert!(made(every), "lanes that were off are handed nothing");
     }
 
     #[test]

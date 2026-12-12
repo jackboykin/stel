@@ -42,7 +42,7 @@ pub struct Val(pub u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct BlockId(pub usize);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Bank {
     Sgpr,
     Vgpr,
@@ -50,7 +50,7 @@ pub enum Bank {
     Vcc,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ValInfo {
     pub bank: Bank,
     pub width: u8,
@@ -105,7 +105,7 @@ impl ValInfo {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CmpOp {
     EqI32,
     NeI32,
@@ -133,7 +133,7 @@ pub enum CmpOp {
     UnordGeF,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum UnOp {
     Not,
     Neg,
@@ -178,7 +178,7 @@ pub enum UnOp {
     Clz,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum BinOp {
     Add,
     Sub,
@@ -204,7 +204,7 @@ pub enum BinOp {
     Ldexp,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum BufAtomic {
     Swap,
     Cmpswap,
@@ -238,7 +238,7 @@ impl BufAtomic {
 }
 
 /// What a global atomic does to the memory it names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Atomic {
     Dword(BufAtomic),
     /// Over a pair `(id, value)` in memory: adds the source's high dword
@@ -266,14 +266,14 @@ impl Atomic {
 
 /// What a buffer move carries: `width` whole dwords, or one 16- or 8-bit
 /// value in the low bits of a single dword.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Part {
     Dwords,
     Half,
     Byte,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Op {
     Const(u32),
     Undef,
