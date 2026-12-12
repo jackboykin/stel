@@ -280,8 +280,11 @@ impl<'a> Emitter<'a> {
         if let Some(c) = self.inline_consts[v.0 as usize] {
             return Ok(Src::imm_u32(c));
         }
-        let w = self.func.info(v).width;
-        match self.ra.get(v)? {
+        self.read(self.ra.get(v)?, self.func.info(v).width)
+    }
+
+    fn read(&mut self, at: PhysLoc, w: u8) -> Result<Src, CompileError> {
+        match at {
             PhysLoc::Sgpr(r) => {
                 self.wait.wait_sgpr(&mut self.asm, r, w);
                 Ok(Src::Sgpr(r))
@@ -290,10 +293,14 @@ impl<'a> Emitter<'a> {
                 self.wait.wait_vgpr_read(&mut self.asm, r, w);
                 Ok(Src::Vgpr(r))
             }
-            PhysLoc::Scc => Err(CompileError::new(format!(
-                "gfx12 emit: cannot read Scc directly as Src ({v:?})"
-            ))),
+            PhysLoc::Scc => Err(CompileError::new(
+                "gfx12 emit: cannot read Scc directly as Src",
+            )),
         }
+    }
+
+    fn rests(&self, v: Val, at: PhysLoc) -> Result<bool, CompileError> {
+        Ok(self.inline_consts[v.0 as usize].is_none() && self.ra.get(v)? == at)
     }
 
     fn read_lane(&mut self, v: u8, lane: Val, dst: Option<Val>) -> Result<(), CompileError> {
@@ -768,8 +775,10 @@ impl<'a> Emitter<'a> {
             }
             Op::Copy(s) => {
                 let d = Self::need_dst(dst, "Copy")?;
-                let src = self.src_of(s)?;
-                self.emit_move_into(d, src)?;
+                if !self.rests(s, self.ra.get(d)?)? {
+                    let src = self.src_of(s)?;
+                    self.emit_move_into(d, src)?;
+                }
             }
             Op::ReadFirstLane(s) => {
                 let v = self.vgpr_num(s)?;
@@ -794,27 +803,32 @@ impl<'a> Emitter<'a> {
                 // The elements move into `base + i` in parallel: one may sit where
                 // another has to go (`Combine([v1, v2, v3, v4])` into `v[4:7]` is a shift).
                 let d = Self::need_dst(dst, "Combine")?;
-                let n = elems.len() as u8;
                 let (base, vector) = match self.ra.get(d)? {
-                    PhysLoc::Vgpr(base) => {
-                        self.wait.wait_vgpr_write(&mut self.asm, base, n);
-                        (base, true)
-                    }
-                    PhysLoc::Sgpr(base) => {
-                        self.wait.wait_sgpr(&mut self.asm, base, n);
-                        (base, false)
-                    }
+                    PhysLoc::Vgpr(base) => (base, true),
+                    PhysLoc::Sgpr(base) => (base, false),
                     PhysLoc::Scc => {
                         return Err(CompileError::new("gfx12 emit: Combine cannot target Scc"));
                     }
                 };
                 let reg = |r| if vector { Src::Vgpr(r) } else { Src::Sgpr(r) };
-                let mut moves = Vec::new();
-                for (i, &ev) in elems.iter().enumerate() {
-                    let (to, from) = (reg(base + i as u8), self.src_of(ev)?);
-                    if from != to {
-                        moves.push((to, from, ()));
+                let at = |r| {
+                    if vector {
+                        PhysLoc::Vgpr(r)
+                    } else {
+                        PhysLoc::Sgpr(r)
                     }
+                };
+                let mut moves = Vec::new();
+                for (r, &ev) in (base..).zip(elems) {
+                    if self.rests(ev, at(r))? {
+                        continue;
+                    }
+                    if vector {
+                        self.wait.wait_vgpr_write(&mut self.asm, r, 1);
+                    } else {
+                        self.wait.wait_sgpr(&mut self.asm, r, 1);
+                    }
+                    moves.push((reg(r), self.src_of(ev)?, ()));
                 }
                 let (scratch, used) = if vector {
                     (self.ra.scratch_vgpr, &mut self.used_scratch_vgpr)
@@ -835,20 +849,15 @@ impl<'a> Emitter<'a> {
             }
             Op::Extract(tup, idx) => {
                 let d = Self::need_dst(dst, "Extract")?;
-                let src = match self.ra.get(tup)? {
-                    PhysLoc::Sgpr(r) => {
-                        self.wait.wait_sgpr(&mut self.asm, r + idx, 1);
-                        Src::Sgpr(r + idx)
-                    }
-                    PhysLoc::Vgpr(r) => {
-                        self.wait.wait_vgpr_read(&mut self.asm, r + idx, 1);
-                        Src::Vgpr(r + idx)
-                    }
-                    PhysLoc::Scc => {
-                        return Err(CompileError::new("gfx12 emit: Extract cannot read Scc"));
-                    }
+                let part = match self.ra.get(tup)? {
+                    PhysLoc::Sgpr(r) => PhysLoc::Sgpr(r + idx),
+                    PhysLoc::Vgpr(r) => PhysLoc::Vgpr(r + idx),
+                    PhysLoc::Scc => PhysLoc::Scc,
                 };
-                self.emit_move_into(d, src)?;
+                if self.ra.get(d)? != part {
+                    let src = self.read(part, 1)?;
+                    self.emit_move_into(d, src)?;
+                }
             }
 
             Op::Un(op, a) => {
