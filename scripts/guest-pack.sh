@@ -71,18 +71,16 @@ done
 if [ -x "$repo/target/release/stel-drm" ]; then
   cp "$repo/target/release/stel-drm" "$root/bin/stel-drm"
 fi
-if [ -f "$repo/target/release/libstel_drm.so" ] && [ -x "$repo/target/release/stel-vk-check" ]; then
+if [ -f "$repo/target/release/libstel_drm.so" ]; then
   cp "$repo/target/release/libstel_drm.so" "$root/lib/libstel_drm.so"
-  cp "$repo/target/release/stel-vk-check" "$root/bin/stel-vk-check"
-  if [ -x "$repo/target/release/stel-conform" ]; then
-    cp "$repo/target/release/stel-conform" "$root/bin/stel-conform"
-  fi
   ln -s "$(readlink -f "$dir/tools/lib/libvulkan.so.1")" "$root/lib/libvulkan.so.1"
   "$repo/scripts/icd-json.sh" /lib/libstel_drm.so > "$root/etc/stel_icd.json"
-  if [ -x "$repo/target/gles-check" ]; then
-    cp "$repo/target/gles-check" "$root/bin/gles-check"
-  fi
 fi
+for tool in release/stel-vk-check release/stel-conform gles-check; do
+  if [ -x "$repo/target/$tool" ]; then
+    cp "$repo/target/$tool" "$root/bin/${tool#release/}"
+  fi
+done
 # glvnd's libEGL finds mesa through the vendor file.
 cat > "$root/etc/egl_mesa.json" << JSON
 {
