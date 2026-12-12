@@ -964,19 +964,30 @@ fn sink_loads(func: &mut Function) {
     }
 }
 
+/// A load goes out ahead of loads that wait on a load, into registers to spare.
 fn hoist_loads(func: &mut Function) {
     let banks: Vec<Bank> = func.values.iter().map(|v| v.bank).collect();
     let widths: Vec<u8> = func.values.iter().map(|v| v.width).collect();
+    let mut waits = vec![0u32; func.values.len()];
     for blk in &mut func.blocks {
+        let made: Vec<Val> = blk.insts.iter().filter_map(|i| i.dst).collect();
+        for inst in &blk.insts {
+            let mut most = 0;
+            inst.op.visit_uses(|u| most = most.max(waits[u.0 as usize]));
+            if let Some(d) = inst.dst {
+                waits[d.0 as usize] = most + u32::from(inst.op.is_load());
+            }
+        }
         let mut term_reads = Vec::new();
         blk.term.visit_uses(|u| term_reads.push(u));
         let mut i = 0;
         while i < blk.insts.len() {
             if blk.insts[i].op.is_load() {
-                hoist_cone(&mut blk.insts, i, &widths, &banks, &term_reads);
+                hoist_cone(&mut blk.insts, i, &widths, &banks, &waits, &term_reads);
             }
             i += 1;
         }
+        made.iter().for_each(|d| waits[d.0 as usize] = 0);
     }
 }
 
@@ -1032,8 +1043,17 @@ fn scc_kept(window: &[&Inst], later: &BTreeSet<Val>, banks: &[Bank]) -> bool {
     true
 }
 
-fn hoist_cone(insts: &mut Vec<Inst>, i: usize, widths: &[u8], banks: &[Bank], term_reads: &[Val]) {
-    let fence = |x: &Inst| x.op.is_load() || x.op.has_side_effects();
+fn hoist_cone(
+    insts: &mut Vec<Inst>,
+    i: usize,
+    widths: &[u8],
+    banks: &[Bank],
+    waits: &[u32],
+    term_reads: &[Val],
+) {
+    let wait = |x: &Inst| x.dst.map_or(0, |d| waits[d.0 as usize]);
+    let mine = wait(&insts[i]);
+    let fence = |x: &Inst| x.op.has_side_effects() || x.op.is_load() && wait(x) <= mine;
     let start = insts[..i].iter().rposition(fence).map_or(0, |k| k + 1);
     let width = insts[i]
         .dst
@@ -1206,6 +1226,23 @@ mod tests {
         assert!(
             !between.iter().any(writes),
             "scc is written before it is read"
+        );
+    }
+
+    #[test]
+    fn a_load_goes_out_ahead_of_one_that_waits_on_a_load() {
+        let mut f = Function::new(0, 0, 0);
+        let b = f.new_block();
+        let base = f.emit(b, ValInfo::sgpr(2), Op::UserSgpr { idx: 0, width: 2 });
+        let [x, y] = [0, 4].map(|k| f.emit(b, ValInfo::V1, Op::Const(k)));
+        let first = load(&mut f, b, base, x);
+        let gathered = load(&mut f, b, base, first);
+        let plain = load(&mut f, b, base, y);
+        hoist_loads(&mut f);
+        let at = |v: Val| f.blocks[0].insts.iter().position(|i| i.dst == Some(v));
+        assert!(
+            at(first) < at(plain) && at(plain) < at(gathered),
+            "a load whose address is ready waits behind one that reads a load"
         );
     }
 
