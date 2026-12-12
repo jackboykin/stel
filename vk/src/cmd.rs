@@ -34,8 +34,7 @@ use super::vk_defs::{
     VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_PIPELINE_STAGE_2_BLIT_BIT,
     VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
     VK_PIPELINE_STAGE_2_COPY_BIT, VK_PIPELINE_STAGE_2_HOST_BIT, VK_PIPELINE_STAGE_2_RESOLVE_BIT,
-    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
-    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_PICTURE_INFO_KHR,
+    VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_PICTURE_INFO_KHR,
     VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_DPB_SLOT_INFO_KHR,
     VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PICTURE_INFO_KHR, VK_SUCCESS,
     VK_VIDEO_CODING_CONTROL_RESET_BIT_KHR, VK_WHOLE_SIZE, VkAllocationCallbacks, VkBuffer,
@@ -582,15 +581,20 @@ pub(crate) unsafe extern "system" fn cmd_pipeline_barrier(
     _i: *const VkImageMemoryBarrier,
 ) {
     // SAFETY: this driver's command buffer.
-    barrier(unsafe { cb(h) }, src | dst);
+    barrier(unsafe { cb(h) }, (src | dst).into());
 }
 
 /// Everything recorded before is done and its writes seen by what follows,
-/// with every data cache dropped, through the stages `stages` names.
-fn barrier(c: &mut CommandBuffer, stages: VkPipelineStageFlags) {
-    const PURE_COMPUTE_OR_TRANSFER: VkPipelineStageFlags = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
-        | VK_PIPELINE_STAGE_TRANSFER_BIT
-        | VK_PIPELINE_STAGE_HOST_BIT;
+/// through the stages `stages` names. The first stage flags are the low
+/// bits of the second.
+fn barrier(c: &mut CommandBuffer, stages: VkPipelineStageFlags2) {
+    const PURE_COMPUTE_OR_TRANSFER: VkPipelineStageFlags2 = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
+        | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT
+        | VK_PIPELINE_STAGE_2_COPY_BIT
+        | VK_PIPELINE_STAGE_2_BLIT_BIT
+        | VK_PIPELINE_STAGE_2_RESOLVE_BIT
+        | VK_PIPELINE_STAGE_2_CLEAR_BIT
+        | VK_PIPELINE_STAGE_2_HOST_BIT;
     emit_barrier(c, stages != 0 && (stages & !PURE_COMPUTE_OR_TRANSFER) == 0);
 }
 
@@ -626,23 +630,12 @@ fn dep_stages(dep: &VkDependencyInfo) -> VkPipelineStageFlags2 {
     stages
 }
 
-fn barrier2(c: &mut CommandBuffer, stages: VkPipelineStageFlags2) {
-    const PURE_COMPUTE_OR_TRANSFER: VkPipelineStageFlags2 = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
-        | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT
-        | VK_PIPELINE_STAGE_2_COPY_BIT
-        | VK_PIPELINE_STAGE_2_BLIT_BIT
-        | VK_PIPELINE_STAGE_2_RESOLVE_BIT
-        | VK_PIPELINE_STAGE_2_CLEAR_BIT
-        | VK_PIPELINE_STAGE_2_HOST_BIT;
-    emit_barrier(c, stages != 0 && (stages & !PURE_COMPUTE_OR_TRANSFER) == 0);
-}
-
 pub(crate) unsafe extern "system" fn cmd_pipeline_barrier2(
     h: VkCommandBuffer,
     dep: *const VkDependencyInfo,
 ) {
     // SAFETY: this driver's command buffer; valid dependency info.
-    unsafe { barrier2(cb(h), dep_stages(&*dep)) };
+    unsafe { barrier(cb(h), dep_stages(&*dep)) };
 }
 
 pub(crate) unsafe extern "system" fn cmd_bind_pipeline(
@@ -857,7 +850,7 @@ pub(crate) unsafe extern "system" fn cmd_wait_events(
         let va = unsafe { handle::<Event>(*events.add(i)) }.va();
         wait_event(c, va);
     }
-    barrier(c, src | dst);
+    barrier(c, (src | dst).into());
 }
 
 pub(crate) unsafe extern "system" fn cmd_set_event2(
@@ -893,7 +886,7 @@ pub(crate) unsafe extern "system" fn cmd_wait_events2(
             stages |= dep_stages(&*deps.add(i));
         }
     }
-    barrier2(c, stages);
+    barrier(c, stages);
 }
 
 pub(crate) unsafe extern "system" fn cmd_begin_video_coding(
