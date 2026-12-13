@@ -6,26 +6,119 @@ use crate::ir::{Bank, Block, BlockId, Function, Inst, Op, Part, Term, Val, ValIn
 use crate::record::CompileError;
 use crate::regalloc::Flow;
 
-/// Spills VGPR values to per-lane scratch memory until peak live VGPR pressure
-/// drops to `target` (or, if already `<= target`, spills the best single
-/// candidate to relieve coloring fragmentation). Returns `Ok(true)` if at
-/// least one value was spilled.
-pub(crate) fn spill_vgprs(
-    func: &mut Function,
-    target: u32,
-    unspillable: &mut Vec<bool>,
-) -> Result<bool, CompileError> {
-    if unspillable.len() < func.values.len() {
-        unspillable.resize(func.values.len(), false);
+#[derive(Default)]
+pub(crate) struct Spiller {
+    /// The values spilling made, each alive for one use.
+    unspillable: Vec<bool>,
+    tails: Vec<Tail>,
+}
+
+/// What a block's lanes do last, for the joins they go to: reload into the
+/// phis that kept a register, then move into the slots of the spilled ones.
+/// The moves of an edge are one parallel copy between slots. They are kept
+/// here and written again after each round, a slot at a time through one
+/// register, so no round's order of spilling leaves every reload of an edge
+/// alive at once.
+#[derive(Default)]
+struct Tail {
+    /// Where the block's own instructions end and these begin.
+    at: usize,
+    loads: Vec<(Val, i32)>,
+    moves: Vec<Move>,
+}
+
+struct Move {
+    slot: i32,
+    width: u8,
+    src: Src,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Src {
+    Val(Val),
+    Slot(i32),
+    Const(u32),
+}
+
+impl Spiller {
+    /// Spills VGPR values to per-lane scratch memory until peak live VGPR
+    /// pressure drops to `target` (or, if already `<= target`, spills the
+    /// best single candidate to relieve coloring fragmentation). Returns
+    /// `Ok(true)` if at least one value was spilled.
+    pub(crate) fn spill_vgprs(
+        &mut self,
+        func: &mut Function,
+        target: u32,
+    ) -> Result<bool, CompileError> {
+        self.unspillable.resize(func.values.len(), false);
+        let victims = pick_victims(func, target, &self.unspillable);
+        if victims.is_empty() {
+            return Ok(false);
+        }
+        for (blk, tail) in func.blocks.iter_mut().zip(&self.tails) {
+            blk.insts.truncate(tail.at);
+        }
+        for v in victims {
+            self.spill_one(func, v)?;
+        }
+        self.tails.resize_with(func.blocks.len(), Tail::default);
+        for (bi, tail) in self.tails.iter_mut().enumerate() {
+            tail.at = func.blocks[bi].insts.len();
+            let mut out = Vec::new();
+            tail.emit(func, &mut out, &mut self.unspillable);
+            func.blocks[bi].insts.extend(out);
+        }
+        Ok(true)
     }
-    let victims = pick_victims(func, target, unspillable);
-    if victims.is_empty() {
-        return Ok(false);
+
+    fn tail(&mut self, blk: BlockId) -> &mut Tail {
+        if self.tails.len() <= blk.0 {
+            self.tails.resize_with(blk.0 + 1, Tail::default);
+        }
+        &mut self.tails[blk.0]
     }
-    for v in victims {
-        spill_one(func, v, unspillable)?;
+
+    fn resource(&mut self, v: Val, src: Src) {
+        let moves = self.tails.iter_mut().flat_map(|t| &mut t.moves);
+        moves
+            .filter(|m| m.src == Src::Val(v))
+            .for_each(|m| m.src = src);
     }
-    Ok(true)
+}
+
+impl Tail {
+    fn emit(&self, func: &mut Function, out: &mut Vec<Inst>, unspillable: &mut Vec<bool>) {
+        for &(r, slot) in &self.loads {
+            load_into(func, out, r, slot, unspillable);
+        }
+        let mut left: Vec<(i32, u8, Src)> =
+            (self.moves.iter().map(|m| (m.slot, m.width, m.src))).collect();
+        while !left.is_empty() {
+            let read = |slot: i32| left.iter().any(|m| m.2 == Src::Slot(slot));
+            let Some(free) = left.iter().position(|m| !read(m.0)) else {
+                // Every slot left is read by another move: a cycle. One slot
+                // waits in a register for the move that reads it.
+                let (slot, width, _) = left[0];
+                let held = emit_scratch_load(func, out, slot, width, unspillable);
+                let reads = left.iter_mut().filter(|m| m.2 == Src::Slot(slot));
+                reads.for_each(|m| m.2 = Src::Val(held));
+                continue;
+            };
+            let (slot, width, src) = left.remove(free);
+            let data = match src {
+                Src::Val(v) => v,
+                Src::Slot(from) => emit_scratch_load(func, out, from, width, unspillable),
+                Src::Const(c) => {
+                    let r = func.new_val(ValInfo::V1);
+                    unspillable.push(true);
+                    let op = Op::Const(c);
+                    out.push(Inst { dst: Some(r), op });
+                    r
+                }
+            };
+            emit_scratch_store(func, out, data, slot, width, unspillable);
+        }
+    }
 }
 
 pub(crate) fn vgpr_limit(func: &Function) -> u32 {
@@ -169,212 +262,233 @@ fn is_undef_val(func: &Function, v: Val) -> bool {
         .any(|i| i.dst == Some(v) && matches!(i.op, Op::Undef))
 }
 
-fn spill_one(func: &mut Function, v: Val, unspillable: &mut Vec<bool>) -> Result<(), CompileError> {
-    let Some(def) = find_def(func, v) else {
-        return Ok(());
-    };
-    let width = func.values[v.0 as usize].width;
-    if let DefSite::Inst { blk, idx } = def
-        && let Op::Const(c) = func.blocks[blk].insts[idx].op
-    {
-        rematerialize_const(func, v, c, unspillable);
-        return Ok(());
-    }
-    let slot = func.alloc_scratch(4 * u32::from(width))?;
-    match def {
-        DefSite::Inst { blk, idx } => {
-            rewrite_uses_with_reload(func, v, slot, width, None, unspillable);
-            let mut stores = Vec::new();
-            emit_scratch_store(func, &mut stores, v, slot, width, unspillable);
-            let at = func.blocks[blk]
-                .insts
-                .iter()
-                .position(|i| i.dst == Some(v))
-                .unwrap_or(idx);
-            func.blocks[blk].insts.splice(at + 1..at + 1, stores);
+impl Spiller {
+    fn spill_one(&mut self, func: &mut Function, v: Val) -> Result<(), CompileError> {
+        let Some(def) = find_def(func, v) else {
+            return Ok(());
+        };
+        let width = func.values[v.0 as usize].width;
+        if let DefSite::Inst { blk, idx } = def
+            && let Op::Const(c) = func.blocks[blk].insts[idx].op
+        {
+            self.rematerialize_const(func, v, c);
+            return Ok(());
         }
-        DefSite::Phi { blk, idx } => {
-            rewrite_uses_with_reload(func, v, slot, width, Some((blk, idx)), unspillable);
-            let phi = func.blocks[blk].phis.remove(idx);
-            let def_blk = BlockId(blk);
-            for (pred, incoming_val) in phi.incoming {
-                if incoming_val == v || is_undef_val(func, incoming_val) {
-                    continue;
-                }
-                let target = store_block_for_edge(func, pred, def_blk);
+        let slot = func.alloc_scratch(4 * u32::from(width))?;
+        match def {
+            DefSite::Inst { blk, idx } => {
+                self.rewrite_uses_with_reload(func, v, slot, width, None);
                 let mut stores = Vec::new();
-                emit_scratch_store(func, &mut stores, incoming_val, slot, width, unspillable);
-                func.blocks[target.0].insts.extend(stores);
+                emit_scratch_store(func, &mut stores, v, slot, width, &mut self.unspillable);
+                let at = func.blocks[blk]
+                    .insts
+                    .iter()
+                    .position(|i| i.dst == Some(v))
+                    .unwrap_or(idx);
+                func.blocks[blk].insts.splice(at + 1..at + 1, stores);
             }
-        }
-    }
-    Ok(())
-}
-
-fn rematerialize_const(func: &mut Function, v: Val, c: u32, unspillable: &mut Vec<bool>) {
-    let mut phi_reloads: Vec<(usize, usize, usize, BlockId)> = Vec::new();
-    for (bi, blk) in func.blocks.iter().enumerate() {
-        for (pi, phi) in blk.phis.iter().enumerate() {
-            for (ii, &(pred, iv)) in phi.incoming.iter().enumerate() {
-                if iv == v {
-                    phi_reloads.push((bi, pi, ii, pred));
+            DefSite::Phi { blk, idx } => {
+                self.rewrite_uses_with_reload(func, v, slot, width, Some((blk, idx)));
+                let phi = func.blocks[blk].phis.remove(idx);
+                let def_blk = BlockId(blk);
+                for (pred, incoming_val) in phi.incoming {
+                    if incoming_val == v || is_undef_val(func, incoming_val) {
+                        continue;
+                    }
+                    let loads = &mut self.tail(pred).loads;
+                    let src = match loads.iter().position(|l| l.0 == incoming_val) {
+                        Some(at) => Src::Slot(loads.remove(at).1),
+                        None => Src::Val(incoming_val),
+                    };
+                    let target = self.store_block_for_edge(func, pred, def_blk);
+                    self.tail(target).moves.push(Move { slot, width, src });
                 }
             }
         }
+        Ok(())
     }
-    for (bi, pi, ii, pred) in phi_reloads {
-        let r = func.new_val(ValInfo::V1);
-        unspillable.push(true);
-        func.blocks[pred.0].insts.push(Inst {
-            dst: Some(r),
-            op: Op::Const(c),
-        });
-        func.blocks[bi].phis[pi].incoming[ii].1 = r;
-    }
-    for bi in 0..func.blocks.len() {
-        let old = core::mem::take(&mut func.blocks[bi].insts);
-        let mut out = Vec::with_capacity(old.len());
-        for mut inst in old {
-            let mut reads = false;
-            inst.op.visit_uses(|u| reads |= u == v);
-            if reads {
+
+    fn rematerialize_const(&mut self, func: &mut Function, v: Val, c: u32) {
+        self.resource(v, Src::Const(c));
+        let unspillable = &mut self.unspillable;
+        let mut phi_reloads: Vec<(usize, usize, usize, BlockId)> = Vec::new();
+        for (bi, blk) in func.blocks.iter().enumerate() {
+            for (pi, phi) in blk.phis.iter().enumerate() {
+                for (ii, &(pred, iv)) in phi.incoming.iter().enumerate() {
+                    if iv == v {
+                        phi_reloads.push((bi, pi, ii, pred));
+                    }
+                }
+            }
+        }
+        for (bi, pi, ii, pred) in phi_reloads {
+            let r = func.new_val(ValInfo::V1);
+            unspillable.push(true);
+            func.blocks[pred.0].insts.push(Inst {
+                dst: Some(r),
+                op: Op::Const(c),
+            });
+            func.blocks[bi].phis[pi].incoming[ii].1 = r;
+        }
+        for bi in 0..func.blocks.len() {
+            let old = core::mem::take(&mut func.blocks[bi].insts);
+            let mut out = Vec::with_capacity(old.len());
+            for mut inst in old {
+                let mut reads = false;
+                inst.op.visit_uses(|u| reads |= u == v);
+                if reads {
+                    let r = func.new_val(ValInfo::V1);
+                    unspillable.push(true);
+                    out.push(Inst {
+                        dst: Some(r),
+                        op: Op::Const(c),
+                    });
+                    inst.op.map_uses(|u| {
+                        if *u == v {
+                            *u = r;
+                        }
+                    });
+                }
+                out.push(inst);
+            }
+            let mut term_reads = false;
+            func.blocks[bi].term.visit_uses(|u| term_reads |= u == v);
+            if term_reads {
                 let r = func.new_val(ValInfo::V1);
                 unspillable.push(true);
                 out.push(Inst {
                     dst: Some(r),
                     op: Op::Const(c),
                 });
-                inst.op.map_uses(|u| {
+                func.blocks[bi].term.map_uses(|u| {
                     if *u == v {
                         *u = r;
                     }
                 });
             }
-            out.push(inst);
+            func.blocks[bi].insts = out;
         }
-        let mut term_reads = false;
-        func.blocks[bi].term.visit_uses(|u| term_reads |= u == v);
-        if term_reads {
-            let r = func.new_val(ValInfo::V1);
-            unspillable.push(true);
-            out.push(Inst {
-                dst: Some(r),
-                op: Op::Const(c),
-            });
-            func.blocks[bi].term.map_uses(|u| {
-                if *u == v {
-                    *u = r;
-                }
-            });
-        }
-        func.blocks[bi].insts = out;
     }
-}
 
-fn rewrite_uses_with_reload(
-    func: &mut Function,
-    v: Val,
-    slot: i32,
-    width: u8,
-    skip_phi: Option<(usize, usize)>,
-    unspillable: &mut Vec<bool>,
-) {
-    let mut phi_uses: Vec<(usize, usize, usize, BlockId)> = Vec::new();
-    for (bi, blk) in func.blocks.iter().enumerate() {
-        for (pi, phi) in blk.phis.iter().enumerate() {
-            if skip_phi == Some((bi, pi)) {
-                continue;
-            }
-            for (ii, &(pred, iv)) in phi.incoming.iter().enumerate() {
-                if iv == v {
-                    phi_uses.push((bi, pi, ii, pred));
+    fn rewrite_uses_with_reload(
+        &mut self,
+        func: &mut Function,
+        v: Val,
+        slot: i32,
+        width: u8,
+        skip_phi: Option<(usize, usize)>,
+    ) {
+        self.resource(v, Src::Slot(slot));
+        let mut phi_uses: Vec<(usize, usize, usize, BlockId)> = Vec::new();
+        for (bi, blk) in func.blocks.iter().enumerate() {
+            for (pi, phi) in blk.phis.iter().enumerate() {
+                if skip_phi == Some((bi, pi)) {
+                    continue;
+                }
+                for (ii, &(pred, iv)) in phi.incoming.iter().enumerate() {
+                    if iv == v {
+                        phi_uses.push((bi, pi, ii, pred));
+                    }
                 }
             }
         }
-    }
-    for (bi, pi, ii, pred) in phi_uses {
-        let mut loads = Vec::new();
-        let r = emit_scratch_load(func, &mut loads, slot, width, unspillable);
-        func.blocks[pred.0].insts.extend(loads);
-        func.blocks[bi].phis[pi].incoming[ii].1 = r;
-    }
-    for bi in 0..func.blocks.len() {
-        let old = core::mem::take(&mut func.blocks[bi].insts);
-        let mut out = Vec::with_capacity(old.len());
-        for mut inst in old {
-            let mut reads = false;
-            inst.op.visit_uses(|u| reads |= u == v);
-            if reads {
+        for (bi, pi, ii, pred) in phi_uses {
+            let r = func.new_val(ValInfo::vgpr(width));
+            self.unspillable.push(true);
+            self.tail(pred).loads.push((r, slot));
+            func.blocks[bi].phis[pi].incoming[ii].1 = r;
+        }
+        let unspillable = &mut self.unspillable;
+        for bi in 0..func.blocks.len() {
+            let old = core::mem::take(&mut func.blocks[bi].insts);
+            let mut out = Vec::with_capacity(old.len());
+            for mut inst in old {
+                let mut reads = false;
+                inst.op.visit_uses(|u| reads |= u == v);
+                if reads {
+                    let r = emit_scratch_load(func, &mut out, slot, width, unspillable);
+                    inst.op.map_uses(|u| {
+                        if *u == v {
+                            *u = r;
+                        }
+                    });
+                }
+                out.push(inst);
+            }
+            let mut term_reads = false;
+            func.blocks[bi].term.visit_uses(|u| term_reads |= u == v);
+            if term_reads {
                 let r = emit_scratch_load(func, &mut out, slot, width, unspillable);
-                inst.op.map_uses(|u| {
+                func.blocks[bi].term.map_uses(|u| {
                     if *u == v {
                         *u = r;
                     }
                 });
             }
-            out.push(inst);
+            func.blocks[bi].insts = out;
         }
-        let mut term_reads = false;
-        func.blocks[bi].term.visit_uses(|u| term_reads |= u == v);
-        if term_reads {
-            let r = emit_scratch_load(func, &mut out, slot, width, unspillable);
-            func.blocks[bi].term.map_uses(|u| {
-                if *u == v {
-                    *u = r;
-                }
-            });
-        }
-        func.blocks[bi].insts = out;
     }
 }
 
-/// Returns the block where a phi-spill store for `(pred -> def_blk)` belongs,
-/// splitting critical conditional-branch edges so stores only run on the edge
-/// taken.
-fn store_block_for_edge(func: &mut Function, pred: BlockId, def_blk: BlockId) -> BlockId {
-    let succs = func.blocks[pred.0].term.succs();
-    if succs.len() <= 1 || !succs.contains(&def_blk) {
-        return pred;
-    }
-    let edge = BlockId(func.blocks.len());
-    func.blocks.push(Block {
-        id: edge,
-        phis: Vec::new(),
-        insts: Vec::new(),
-        term: Term::Branch(def_blk),
-    });
-    match &mut func.blocks[pred.0].term {
-        Term::CondBranchScc {
-            if_true, if_false, ..
-        } => {
-            if *if_true == def_blk {
-                *if_true = edge;
+impl Spiller {
+    /// Returns the block where a phi-spill store for `(pred -> def_blk)` belongs,
+    /// splitting critical conditional-branch edges so stores only run on the edge
+    /// taken. The reloads `pred` made for that edge go with it.
+    fn store_block_for_edge(
+        &mut self,
+        func: &mut Function,
+        pred: BlockId,
+        def_blk: BlockId,
+    ) -> BlockId {
+        let succs = func.blocks[pred.0].term.succs();
+        if succs.len() <= 1 || !succs.contains(&def_blk) {
+            return pred;
+        }
+        let edge = BlockId(func.blocks.len());
+        func.blocks.push(Block {
+            id: edge,
+            phis: Vec::new(),
+            insts: Vec::new(),
+            term: Term::Branch(def_blk),
+        });
+        match &mut func.blocks[pred.0].term {
+            Term::CondBranchScc {
+                if_true, if_false, ..
+            } => {
+                if *if_true == def_blk {
+                    *if_true = edge;
+                }
+                if *if_false == def_blk {
+                    *if_false = edge;
+                }
             }
-            if *if_false == def_blk {
-                *if_false = edge;
+            Term::CondBranchExecZ {
+                if_zero,
+                if_nonzero,
+            } => {
+                if *if_zero == def_blk {
+                    *if_zero = edge;
+                }
+                if *if_nonzero == def_blk {
+                    *if_nonzero = edge;
+                }
+            }
+            Term::Branch(_) | Term::TailJump { .. } | Term::EndPgm => {}
+        }
+        let mut across = Vec::new();
+        for phi in &mut func.blocks[def_blk.0].phis {
+            for (p, x) in &mut phi.incoming {
+                if *p == pred {
+                    *p = edge;
+                    across.push(*x);
+                }
             }
         }
-        Term::CondBranchExecZ {
-            if_zero,
-            if_nonzero,
-        } => {
-            if *if_zero == def_blk {
-                *if_zero = edge;
-            }
-            if *if_nonzero == def_blk {
-                *if_nonzero = edge;
-            }
-        }
-        Term::Branch(_) | Term::TailJump { .. } | Term::EndPgm => {}
+        let loads = &mut self.tail(pred).loads;
+        let moved = loads.extract_if(.., |l| across.contains(&l.0)).collect();
+        self.tail(edge).loads = moved;
+        edge
     }
-    for phi in &mut func.blocks[def_blk.0].phis {
-        for (p, _) in &mut phi.incoming {
-            if *p == pred {
-                *p = edge;
-            }
-        }
-    }
-    edge
 }
 
 fn emit_scratch_store(
@@ -443,11 +557,23 @@ fn emit_scratch_load(
     width: u8,
     unspillable: &mut Vec<bool>,
 ) -> Val {
+    let r = func.new_val(ValInfo::vgpr(width));
+    unspillable.push(true);
+    load_into(func, out, r, slot, unspillable);
+    r
+}
+
+fn load_into(
+    func: &mut Function,
+    out: &mut Vec<Inst>,
+    whole: Val,
+    slot: i32,
+    unspillable: &mut Vec<bool>,
+) {
+    let width = func.values[whole.0 as usize].width;
     if width <= 4 {
-        let r = func.new_val(ValInfo::vgpr(width));
-        unspillable.push(true);
         out.push(Inst {
-            dst: Some(r),
+            dst: Some(whole),
             op: Op::ScratchLoad {
                 voff: None,
                 offset: slot,
@@ -455,7 +581,7 @@ fn emit_scratch_load(
                 part: Part::Dwords,
             },
         });
-        return r;
+        return;
     }
     let mut parts = Vec::with_capacity(usize::from(width));
     let mut at = 0u8;
@@ -487,13 +613,10 @@ fn emit_scratch_load(
         }
         at += chunk;
     }
-    let whole = func.new_val(ValInfo::vgpr(width));
-    unspillable.push(true);
     out.push(Inst {
         dst: Some(whole),
         op: Op::Combine(parts),
     });
-    whole
 }
 
 #[cfg(test)]
@@ -501,6 +624,66 @@ mod tests {
     use super::*;
     use crate::ir::BinOp;
     use crate::{regalloc, regcheck};
+
+    fn run_tail(moves: &[(i32, Src)]) -> (Vec<u32>, usize) {
+        let mut func = Function::new(0, 0, 1);
+        let kept = func.new_val(ValInfo::V1);
+        let moves = moves.iter().map(|&(slot, src)| Move {
+            slot,
+            width: 1,
+            src: if src == Src::Val(Val(0)) {
+                Src::Val(kept)
+            } else {
+                src
+            },
+        });
+        let tail = Tail {
+            at: 0,
+            loads: Vec::new(),
+            moves: moves.collect(),
+        };
+        let mut out = Vec::new();
+        tail.emit(&mut func, &mut out, &mut Vec::new());
+        let mut slots: Vec<u32> = (0..8).map(|i| 4 * i).collect();
+        let mut vals = vec![0u32; func.values.len()];
+        vals[kept.0 as usize] = 99;
+        let (mut live, mut peak) = (0usize, 0usize);
+        for inst in &out {
+            match inst.op {
+                Op::ScratchLoad { offset, .. } => {
+                    vals[inst.dst.unwrap().0 as usize] = slots[offset as usize / 4];
+                    live += 1;
+                }
+                Op::Const(c) => {
+                    vals[inst.dst.unwrap().0 as usize] = c;
+                    live += 1;
+                }
+                Op::ScratchStore { data, offset, .. } => {
+                    slots[offset as usize / 4] = vals[data.0 as usize];
+                    live -= usize::from(data != kept);
+                }
+                ref op => panic!("unexpected {op:?}"),
+            }
+            peak = peak.max(live);
+        }
+        (slots, peak)
+    }
+
+    #[test]
+    fn a_tail_moves_its_slots_as_one_parallel_copy_through_two_registers() {
+        let (slots, peak) = run_tail(&[
+            (0, Src::Slot(4)),
+            (4, Src::Slot(8)),
+            (8, Src::Slot(0)),
+            (12, Src::Slot(0)),
+            (16, Src::Slot(20)),
+            (20, Src::Slot(16)),
+            (24, Src::Const(7)),
+            (28, Src::Val(Val(0))),
+        ]);
+        assert_eq!(slots, [4, 8, 0, 0, 20, 16, 7, 99]);
+        assert!(peak <= 2, "{peak} registers at once");
+    }
 
     #[test]
     fn allocate_or_spill_handles_300_live_vgprs_including_wide_tuples() {

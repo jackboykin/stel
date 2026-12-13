@@ -22,7 +22,7 @@ pub fn allocate(func: &Function) -> Result<RegAlloc, CompileError> {
 }
 
 pub fn allocate_or_spill(func: &mut Function) -> Result<RegAlloc, CompileError> {
-    let mut unspillable = vec![false; func.values.len()];
+    let mut spiller = crate::spill::Spiller::default();
     let limit = crate::spill::vgpr_limit(func);
     let mut target = limit.saturating_sub(8);
     for _ in 0..32 {
@@ -30,7 +30,7 @@ pub fn allocate_or_spill(func: &mut Function) -> Result<RegAlloc, CompileError> 
             Ok(ra) => return Ok(ra),
             Err((false, e)) => return Err(e),
             Err((true, e)) => {
-                if !crate::spill::spill_vgprs(func, target, &mut unspillable)? {
+                if !spiller.spill_vgprs(func, target)? {
                     return Err(e);
                 }
                 target = target.saturating_sub(8).max(32);

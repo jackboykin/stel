@@ -217,3 +217,88 @@ fn vgpr_spilling_preserves_values_across_loops_and_divergence() {
         assert_eq!(g, acc, "lane {i}");
     }
 }
+
+#[test]
+fn vgpr_spilling_survives_a_rotation_inside_a_nested_divergent_loop() {
+    const M: usize = 64;
+    let (mut decls, mut rot, mut inner, mut reduce) =
+        (String::new(), String::new(), String::new(), String::new());
+    for k in 0..M {
+        decls += &format!(
+            "uvec4 v{k} = uvec4(i * {}u + {k}u, i + {k}u, {k}u, i ^ {k}u);\n",
+            k % 7 + 1
+        );
+        inner += &format!("v{k}.{} += u + t + {k}u;\n", ["x", "y", "z", "w"][k % 4]);
+        reduce += &format!(
+            "acc = (acc * 3u) ^ v{k}.x ^ (v{k}.y << 1) ^ (v{k}.z << 2) ^ (v{k}.w << 3);\n"
+        );
+    }
+    rot += "uvec4 r0 = v0;\n";
+    for k in 0..M - 1 {
+        rot += &format!("v{k} = v{};\n", k + 1);
+    }
+    rot += &format!("v{} = r0;\n", M - 1);
+    let glsl = format!(
+        r#"
+        #version 450
+        layout(local_size_x = 32) in;
+        layout(set = 0, binding = 0) buffer Out {{ uint dst[]; }};
+        void main() {{
+            uint i = gl_GlobalInvocationID.x;
+            {decls}
+            for (uint t = 0u; t < (i & 3u) + 1u; t++) {{
+                for (uint u = 0u; u < ((i >> 2) & 3u); u++) {{
+                    {inner}
+                    if ((u ^ i) % 3u == 0u) {{ {rot} }}
+                }}
+                {rot}
+            }}
+            uint acc = 0u;
+            {reduce}
+            dst[i] = acc;
+        }}
+        "#
+    );
+    let sh = compile_glsl(&glsl, 1, 0);
+    assert!(sh.scratch_bytes_per_wave > 0, "256 live VGPRs must spill");
+    let d = Dispatch {
+        groups: [1, 1, 1],
+        buffers: vec![Buffer {
+            set: 0,
+            binding: 0,
+            element: 0,
+            data: vec![0u8; 32 * 4],
+        }],
+        images: vec![],
+        push: vec![],
+        max_steps: 5_000_000,
+    };
+    let out = run_compute(&sh, &d).unwrap_or_else(|e| panic!("sim failed: {e:?}"));
+    assert!(
+        out.undefined.is_empty(),
+        "undefined reads: {:?}",
+        out.undefined
+    );
+    let got = out.buffers[0].as_chunks::<4>().0.iter();
+    for (i, g) in got.map(|c| u32::from_le_bytes(*c)).enumerate() {
+        let i = i as u32;
+        let mut v: Vec<[u32; 4]> = (0..M as u32)
+            .map(|k| [i.wrapping_mul(k % 7 + 1).wrapping_add(k), i + k, k, i ^ k])
+            .collect();
+        for t in 0..(i & 3) + 1 {
+            for u in 0..((i >> 2) & 3) {
+                for (k, x) in v.iter_mut().enumerate() {
+                    x[k % 4] = x[k % 4].wrapping_add(u + t + k as u32);
+                }
+                if (u ^ i).is_multiple_of(3) {
+                    v.rotate_left(1);
+                }
+            }
+            v.rotate_left(1);
+        }
+        let acc = v.iter().fold(0u32, |a, x| {
+            a.wrapping_mul(3) ^ x[0] ^ (x[1] << 1) ^ (x[2] << 2) ^ (x[3] << 3)
+        });
+        assert_eq!(g, acc, "lane {i}");
+    }
+}
