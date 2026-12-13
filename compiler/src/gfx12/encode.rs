@@ -832,6 +832,48 @@ impl Asm {
         Ok(true)
     }
 
+    /// Puts an `s_delay_alu` before each ALU instruction that waits on
+    /// another's result (`delay::plan`), so the SIMD runs other waves
+    /// meanwhile. A label keeps naming what it named, hint first.
+    pub fn delay_alu(&mut self) -> Result<(), AsmError> {
+        let mut jumps = alloc::collections::BTreeMap::new();
+        for &(pos, label) in &self.fixups {
+            let target = self.labels[label.0];
+            jumps.insert(
+                pos,
+                target.ok_or_else(|| AsmError(format!("unbound label {}", label.0)))?,
+            );
+        }
+        let plan = super::delay::plan(&self.code, &jumps).map_err(|e| AsmError(e.0))?;
+        if plan.is_empty() {
+            return Ok(());
+        }
+        let before = |p: usize| plan.partition_point(|&(at, _)| at < p);
+        let through = |p: usize| plan.partition_point(|&(at, _)| at <= p);
+        for l in self.labels.iter_mut().flatten() {
+            *l += before(*l);
+        }
+        for f in &mut self.fixups {
+            f.0 += through(f.0);
+        }
+        for (lit, from) in &mut self.to_data {
+            *lit += through(*lit);
+            *from += before(*from);
+        }
+        let hint = (0b101111111u32 << 23) | (d::OP_S_DELAY_ALU << 16);
+        let mut code = Vec::with_capacity(self.code.len() + plan.len());
+        let mut next = plan.iter().peekable();
+        for (at, &w) in self.code.iter().enumerate() {
+            if let Some(&&(_, imm)) = next.peek().filter(|p| p.0 == at) {
+                code.push(hint | u32::from(imm));
+                next.next();
+            }
+            code.push(w);
+        }
+        self.code = code;
+        Ok(())
+    }
+
     /// Resolve all symbolic branches, append `s_code_end` markers and GFX12
     /// icache prefetch padding (`ac_align_shader_binary_for_prefetch(GFX12, 3, exec_size)`),
     /// then the constant data, and return `(padded_code, exec_size_bytes)`.

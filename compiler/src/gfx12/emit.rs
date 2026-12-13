@@ -163,7 +163,7 @@ fn emit_raw(func: &Function, ra: &RegAlloc) -> Result<(Vec<u32>, usize, u32, u32
     let n = func.blocks.len();
     let mut seed_wait = vec![WaitState::default(); n];
     let mut seed_reads: Option<Vec<u64>> = None;
-    let e = loop {
+    let mut e = loop {
         let mut e = Emitter::new(func, ra, seed_reads.clone(), seed_wait.clone());
         e.emit_function()?;
         let mut changed = false;
@@ -180,10 +180,9 @@ fn emit_raw(func: &Function, ra: &RegAlloc) -> Result<(Vec<u32>, usize, u32, u32
     };
     let used_scratch_vgpr = e.used_scratch_vgpr;
     let used_scratch_sgpr = e.used_scratch_sgpr;
-    let (code, exec_size) = e
-        .asm
-        .finish()
-        .map_err(|err| CompileError::new(format!("gfx12 assembly failed: {err}")))?;
+    let assembled = |err| CompileError::new(format!("gfx12 assembly failed: {err}"));
+    e.asm.delay_alu().map_err(assembled)?;
+    let (code, exec_size) = e.asm.finish().map_err(assembled)?;
 
     let num_vgprs = if used_scratch_vgpr {
         ra.num_vgprs.max(ra.scratch_vgpr as u32 + 1)
