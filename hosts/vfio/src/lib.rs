@@ -61,20 +61,10 @@ impl Opened {
             .ok_or(ErrorKind::Lost.at("card closed", 0u8, 0u8))
     }
 
-    fn log_metrics(&mut self, when: &str) -> Result<u32, Error> {
+    fn log_metrics(&mut self, when: &str) -> Result<(), Error> {
         let m = self.card()?.device().read_metrics()?;
-        eprintln!(
-            "[stel-vfio] {when}: gfxclk {}/{} MHz (pre/post deep sleep), uclk {} MHz, fclk {} MHz, gfx {}%, {} W, hotspot {} C, mem {} C",
-            m.gfxclk_pre_ds_mhz,
-            m.gfxclk_post_ds_mhz,
-            m.uclk_mhz,
-            m.fclk_mhz,
-            m.gfx_activity_pct,
-            m.socket_power_w,
-            m.temp_hotspot_c,
-            m.temp_mem_c
-        );
-        Ok(m.temp_hotspot_c.max(m.temp_mem_c))
+        eprintln!("[stel-vfio] {when}: {m}");
+        Ok(())
     }
 
     fn guard(&mut self) -> Result<(), Error> {
@@ -85,18 +75,7 @@ impl Opened {
         let m = self.card()?.device().read_metrics()?;
         if self.log_periodic {
             let ms = self.started.elapsed().as_millis();
-            eprintln!(
-                "[stel-vfio] t+{ms}ms: gfxclk {}/{} MHz (pre/post deep sleep), uclk {} MHz, fclk {} MHz, gfx {}%, {} W, vddgfx {} mV, hotspot {} C, mem {} C",
-                m.gfxclk_pre_ds_mhz,
-                m.gfxclk_post_ds_mhz,
-                m.uclk_mhz,
-                m.fclk_mhz,
-                m.gfx_activity_pct,
-                m.socket_power_w,
-                m.vdd_gfx_mv,
-                m.temp_hotspot_c,
-                m.temp_mem_c
-            );
+            eprintln!("[stel-vfio] t+{ms}ms: {m}");
         }
         let hottest = m.temp_hotspot_c.max(m.temp_mem_c);
         if hottest >= HOT_LIMIT_C {

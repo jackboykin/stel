@@ -179,6 +179,24 @@ pub struct SmuMetrics {
     pub counter: u32,
 }
 
+impl core::fmt::Display for SmuMetrics {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "gfxclk {}/{} MHz (pre/post deep sleep), uclk {} MHz, fclk {} MHz, gfx {}%, {} W, vddgfx {} mV, hotspot {} C, mem {} C",
+            self.gfxclk_pre_ds_mhz,
+            self.gfxclk_post_ds_mhz,
+            self.uclk_mhz,
+            self.fclk_mhz,
+            self.gfx_activity_pct,
+            self.socket_power_w,
+            self.vdd_gfx_mv,
+            self.temp_hotspot_c,
+            self.temp_mem_c
+        )
+    }
+}
+
 impl SmuState {
     /// Have the smu copy its metrics table into the driver table
     /// (`TransferTableSmu2Dram`) and read it there. HDP 7.0 keeps
