@@ -716,8 +716,9 @@ impl Wave {
         };
         let exec = self.exec();
         for lane in (0..LANES).filter(|l| exec >> l & 1 != 0) {
-            let [a, b, c] = [0, 1, 2].map(|k| self.read(i.src[k], lane));
-            let (a, b, c) = (a?, b?, c?);
+            let a = self.read(i.src[0], lane)?;
+            let b = self.read(i.src[1], lane)?;
+            let c = self.read(i.src[2], lane)?;
             let acc = if signed_sum {
                 i64::from(c as i32)
             } else {
@@ -762,21 +763,27 @@ impl Wave {
         let signs = if bytes { 0b11 } else { 0 };
         let whole =
             self.exec() == u32::MAX && i.abs == 0 && i.neg & !signs == 0 && i.omod == 0 && !i.clamp;
-        let (Dst::Vgpr(d), [Src::Vgpr(a), Src::Vgpr(b), Src::Vgpr(c)], true) =
-            (i.dst, i.src, whole)
-        else {
-            return Err(SimError::Unsupported(format!(
+        let bad = || {
+            SimError::Unsupported(format!(
                 "{} over part of a wave, with modifiers or on constants at byte {:#x}",
                 i.op.name(),
                 self.pc * 4
-            )));
+            ))
+        };
+        if !whole {
+            return Err(bad());
+        }
+        let (Dst::Vgpr(d), [Src::Vgpr(a), Src::Vgpr(b), Src::Vgpr(c)]) = (i.dst, i.src) else {
+            return Err(bad());
         };
         let bits = if bytes { 8 } else { 16 };
         let elem = |sim: &Self, r: u8, lane: usize, k: usize| {
             let x = sim.v(usize::from(r) + k * bits / 32, lane)?;
             Ok::<u32, SimError>((x >> (k * bits % 32)) & ((1 << bits) - 1))
         };
-        let (mut ma, mut mb, mut mc) = ([[0u32; 16]; 16], [[0u32; 16]; 16], [[0u32; 16]; 16]);
+        let mut ma = [[0u32; 16]; 16];
+        let mut mb = [[0u32; 16]; 16];
+        let mut mc = [[0u32; 16]; 16];
         for lane in 0..LANES {
             let (line, base) = (lane % 16, lane / 16 * 8);
             for k in 0..8 {
@@ -863,7 +870,7 @@ impl Wave {
             self.write_s(i.dst, x);
             return Ok(());
         }
-        if valu::approximate(i.op) && exec != 0 && !approx.contains(&i.op.name()) {
+        if decode::is_trans(i.op) && exec != 0 && !approx.contains(&i.op.name()) {
             approx.push(i.op.name());
         }
         let mut mask = 0u32;
@@ -1338,7 +1345,9 @@ mod tests {
         let dir =
             std::env::temp_dir().join(format!("stel_sim_{}_{}", std::process::id(), lines.len()));
         std::fs::create_dir_all(&dir).unwrap();
-        let (s, o, b) = (dir.join("t.s"), dir.join("t.o"), dir.join("t.bin"));
+        let s = dir.join("t.s");
+        let o = dir.join("t.o");
+        let b = dir.join("t.bin");
         std::fs::write(&s, format!(".text\n{}\n", lines.join("\n"))).unwrap();
         let ok = |c: &mut Command| {
             let name = c.get_program().to_string_lossy().into_owned();

@@ -268,6 +268,24 @@ impl VfioPlatform {
     }
 }
 
+impl VfioPlatform {
+    fn pci_write_bytes<const N: usize>(&self, offset: u16, buf: [u8; N]) -> Result<(), Error> {
+        // SAFETY: `buf` holds `N` readable bytes and `dev_fd` is a live VFIO device fd.
+        let n = unsafe {
+            pwrite(
+                self.dev_fd.as_raw_fd(),
+                buf.as_ptr().cast::<c_void>(),
+                N,
+                self.config_offset + offset as i64,
+            )
+        };
+        if n != N as isize {
+            return Err(os_error("pci config write (errno)", offset));
+        }
+        Ok(())
+    }
+}
+
 impl Platform for VfioPlatform {
     fn pci_read_u16(&self, offset: u16) -> Result<u16, Error> {
         let mut buf = [0u8; 2];
@@ -292,37 +310,11 @@ impl Platform for VfioPlatform {
     }
 
     fn pci_write_u16(&self, offset: u16, val: u16) -> Result<(), Error> {
-        let buf = val.to_le_bytes();
-        // SAFETY: `buf` holds 2 readable bytes and `dev_fd` is a live VFIO device fd.
-        let n = unsafe {
-            pwrite(
-                self.dev_fd.as_raw_fd(),
-                buf.as_ptr().cast::<c_void>(),
-                2,
-                self.config_offset + offset as i64,
-            )
-        };
-        if n != 2 {
-            return Err(os_error("pci config write (errno)", offset));
-        }
-        Ok(())
+        self.pci_write_bytes(offset, val.to_le_bytes())
     }
 
     fn pci_write_u32(&self, offset: u16, val: u32) -> Result<(), Error> {
-        let buf = val.to_le_bytes();
-        // SAFETY: `buf` holds 4 readable bytes and `dev_fd` is a live VFIO device fd.
-        let n = unsafe {
-            pwrite(
-                self.dev_fd.as_raw_fd(),
-                buf.as_ptr().cast::<c_void>(),
-                4,
-                self.config_offset + offset as i64,
-            )
-        };
-        if n != 4 {
-            return Err(os_error("pci config write (errno)", offset));
-        }
-        Ok(())
+        self.pci_write_bytes(offset, val.to_le_bytes())
     }
 
     fn mmio_read32(&self, at: RegAt) -> u32 {

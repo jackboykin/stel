@@ -7,7 +7,7 @@
 
 use alloc::format;
 
-use stel_compiler::gfx12::decode::Op;
+use stel_compiler::gfx12::decode::{self, Op};
 
 use crate::{SimError, math};
 
@@ -309,20 +309,7 @@ pub(crate) fn float_result(op: Op) -> bool {
             | Op::VCeilF32
             | Op::VRndneF32
             | Op::VFloorF32
-    ) || approximate(op)
-}
-
-pub(crate) fn approximate(op: Op) -> bool {
-    matches!(
-        op,
-        Op::VExpF32
-            | Op::VLogF32
-            | Op::VRcpF32
-            | Op::VRsqF32
-            | Op::VSqrtF32
-            | Op::VSinF32
-            | Op::VCosF32
-    )
+    ) || decode::is_trans(op)
 }
 
 /// Output modifiers of §7.2.3.1: omod scales (and flushes denormals,

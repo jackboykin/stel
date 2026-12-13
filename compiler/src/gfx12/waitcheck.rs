@@ -10,9 +10,9 @@
 //! `aco_insert_waitcnt.cpp` and `aco_ir.cpp` (never `gfx12/wait.rs`).
 
 use alloc::collections::BTreeMap;
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use alloc::{format, vec};
 
 use super::decode::{self, Dst, EXEC_LO, Inst, M0, NULL, Op, Src, Unit, VCC_LO};
 use crate::record::CompileError;
@@ -252,32 +252,6 @@ fn push_dst(out: &mut Vec<u16>, dst: Dst, dwords: u8) {
     }
 }
 
-fn is_buffer_store(op: Op) -> bool {
-    matches!(
-        op,
-        Op::BufferStoreB32
-            | Op::BufferStoreB64
-            | Op::BufferStoreB96
-            | Op::BufferStoreB128
-            | Op::BufferStoreB8
-            | Op::BufferStoreB16
-            | Op::BufferStoreFormatXyzw
-    )
-}
-
-fn is_image_sample(op: Op) -> bool {
-    matches!(
-        op,
-        Op::ImageSample
-            | Op::ImageSampleL
-            | Op::ImageSampleLz
-            | Op::ImageSampleD
-            | Op::ImageSampleB
-            | Op::ImageGetLod
-            | Op::ImageGather4Lz
-    )
-}
-
 fn exp_event(target: u8) -> u32 {
     match target {
         0..=9 => EVENT_EXP_MRT_NULL,
@@ -425,7 +399,7 @@ fn collect_buffer_rw(inst: &Inst, reads: &mut Vec<u16>, writes: &mut Vec<u16>) {
         if inst.dst != Dst::None {
             push_dst(writes, inst.dst, 1);
         }
-    } else if is_buffer_store(inst.op) {
+    } else if decode::is_buffer_store(inst.op) {
         push_src(reads, Src::Vgpr(inst.mem.data), data_n);
     } else {
         push_dst(
@@ -441,7 +415,7 @@ fn collect_image_rw(inst: &Inst, reads: &mut Vec<u16>, writes: &mut Vec<u16>) {
     reads.push(sgpr(EXEC_LO));
     let rsrc_n = if g.r128 { 4 } else { 8 };
     push_src(reads, Src::Sgpr(g.rsrc), rsrc_n);
-    if is_image_sample(inst.op) {
+    if decode::is_image_sample(inst.op) {
         push_src(reads, Src::Sgpr(g.samp), 4);
     }
     let raw_coords = decode::image_coord_count(inst.op, g.dim);
@@ -450,7 +424,11 @@ fn collect_image_rw(inst: &Inst, reads: &mut Vec<u16>, writes: &mut Vec<u16>) {
     } else {
         raw_coords
     };
-    let slots = if is_image_sample(inst.op) { 4 } else { 5 };
+    let slots = if decode::is_image_sample(inst.op) {
+        4
+    } else {
+        5
+    };
     let direct = n_coords.min(slots);
     for &v in &g.addr[..direct] {
         reads.push(vgpr(v));
@@ -588,7 +566,7 @@ fn gen_inst_events(inst: &Inst, state: &mut WaitState, writes: &[u16]) {
             }
         }
         Unit::Buffer => {
-            let is_store = is_buffer_store(inst.op)
+            let is_store = decode::is_buffer_store(inst.op)
                 || (decode::is_buffer_atomic(inst.op) && inst.dst == Dst::None);
             if is_store {
                 state.advance_counter(Counter::Store, EVENT_VMEM_STORE);
@@ -626,7 +604,7 @@ fn gen_inst_events(inst: &Inst, state: &mut WaitState, writes: &[u16]) {
             if inst.op == Op::ImageStore {
                 state.advance_counter(Counter::Store, EVENT_VMEM_STORE);
                 state.vmem_store = Some(0);
-            } else if is_image_sample(inst.op) {
+            } else if decode::is_image_sample(inst.op) {
                 state.advance_counter(Counter::Sample, EVENT_VMEM_SAMPLE);
                 for &w in writes {
                     state.record_reg(w, Counter::Sample, EVENT_VMEM_SAMPLE, true);
@@ -684,66 +662,16 @@ fn step_block(
 /// Verify GFX12 wait-counter safety over the emitted executable words
 /// (`&code[..exec_size / 4]`).
 pub fn check(code: &[u32]) -> Result<(), CompileError> {
-    let cfg =
-        decode::build_cfg(code).map_err(|e| CompileError::new(format!("waitcheck decode: {e}")))?;
-    let mut in_states: Vec<Option<WaitState>> = vec![None; cfg.blocks.len()];
-    in_states[0] = Some(WaitState::default());
-
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for &b in &cfg.rpo {
-            let Some(mut state) = in_states[b].clone() else {
-                continue;
-            };
-            step_block(&cfg, b, &mut state, false)?;
-            for &succ in &cfg.blocks[b].succs {
-                match &mut in_states[succ] {
-                    Some(cur) => changed |= cur.join(&state),
-                    None => {
-                        in_states[succ] = Some(state.clone());
-                        changed = true;
-                    }
-                }
-            }
-        }
-    }
-
-    for &b in &cfg.rpo {
-        if let Some(mut state) = in_states[b].clone() {
-            step_block(&cfg, b, &mut state, true)?;
-        }
-    }
-    Ok(())
+    super::check_cfg("waitcheck", code, WaitState::join, step_block)
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec;
-
     use super::*;
-    use crate::tests::{assemble, replace_first_op};
-    use crate::{
-        BindingDesc, BindingKind, PipelineLayoutDesc, SetLayoutDesc, compile_compute,
-        compile_pixel, compile_vertex,
-    };
+    use crate::tests::{assemble, replace_first_op, ssbo_layout};
+    use crate::{PipelineLayoutDesc, compile_compute, compile_pixel, compile_vertex};
 
     const S_NOP_0: u32 = 0xbf80_0000;
-
-    fn ssbo_layout(n_bindings: u32, push_bytes: u32) -> PipelineLayoutDesc {
-        PipelineLayoutDesc {
-            sets: vec![SetLayoutDesc {
-                bindings: (0..n_bindings)
-                    .map(|b| BindingDesc {
-                        binding: b,
-                        kind: BindingKind::SingleSlot,
-                        count: 1,
-                    })
-                    .collect(),
-            }],
-            push_bytes,
-        }
-    }
 
     #[test]
     fn plant_dropped_kmcnt_and_loadcnt_on_compiled_shader() {

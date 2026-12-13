@@ -13,7 +13,50 @@ pub mod isa_defs;
 #[rustfmt::skip]
 pub mod rsrc_defs;
 
+use alloc::vec::Vec;
+use alloc::{format, vec};
+
+use crate::CompileError;
 use crate::ir::{Bank, BinOp, Op, UnOp};
+
+pub(super) fn check_cfg<S: Clone + Default>(
+    pass: &str,
+    code: &[u32],
+    mut join: impl FnMut(&mut S, &S) -> bool,
+    mut step: impl FnMut(&decode::MachineCfg, usize, &mut S, bool) -> Result<(), CompileError>,
+) -> Result<(), CompileError> {
+    let cfg =
+        decode::build_cfg(code).map_err(|e| CompileError::new(format!("{pass} decode: {e}")))?;
+    let mut in_states: Vec<Option<S>> = vec![None; cfg.blocks.len()];
+    in_states[0] = Some(S::default());
+
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &b in &cfg.rpo {
+            let Some(mut state) = in_states[b].clone() else {
+                continue;
+            };
+            step(&cfg, b, &mut state, false)?;
+            for &succ in &cfg.blocks[b].succs {
+                match &mut in_states[succ] {
+                    Some(cur) => changed |= join(cur, &state),
+                    None => {
+                        in_states[succ] = Some(state.clone());
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+
+    for &b in &cfg.rpo {
+        if let Some(mut state) = in_states[b].clone() {
+            step(&cfg, b, &mut state, true)?;
+        }
+    }
+    Ok(())
+}
 
 /// Whether lowering `op` onto GFX12 implicitly overwrites `scc` (besides an
 /// explicit `Bank::Scc` destination). Scalar ALU ops except `s_mul_i32`,

@@ -23,9 +23,9 @@
 //! - `WMMAHazard`: a `v_wmma` reading as a matrix a VGPR the `v_wmma`
 //!   before it wrote requires a VALU instruction between the two.
 
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use alloc::{format, vec};
 
 use super::decode::{self, Dst, EXEC_HI, EXEC_LO, Inst, M0, NULL, Op, Src, Unit, VCC_HI, VCC_LO};
 use crate::record::CompileError;
@@ -272,45 +272,6 @@ fn sgpr_name(r: u8) -> String {
     }
 }
 
-fn is_trans(op: Op) -> bool {
-    matches!(
-        op,
-        Op::VExpF32
-            | Op::VLogF32
-            | Op::VRcpF32
-            | Op::VRsqF32
-            | Op::VSqrtF32
-            | Op::VSinF32
-            | Op::VCosF32
-    )
-}
-
-fn is_buffer_store(op: Op) -> bool {
-    matches!(
-        op,
-        Op::BufferStoreB32
-            | Op::BufferStoreB64
-            | Op::BufferStoreB96
-            | Op::BufferStoreB128
-            | Op::BufferStoreB8
-            | Op::BufferStoreB16
-            | Op::BufferStoreFormatXyzw
-    )
-}
-
-fn is_image_sample(op: Op) -> bool {
-    matches!(
-        op,
-        Op::ImageSample
-            | Op::ImageSampleL
-            | Op::ImageSampleLz
-            | Op::ImageSampleD
-            | Op::ImageSampleB
-            | Op::ImageGetLod
-            | Op::ImageGather4Lz
-    )
-}
-
 fn collect_sgpr_reads(inst: &Inst, out: &mut Vec<u8>) {
     out.clear();
     let mut push = |r: u8| {
@@ -458,7 +419,7 @@ fn check_sgpr_read(
 fn record_vmem_ds_vgprs(inst: &Inst, state: &mut HazardState) {
     match inst.unit {
         Unit::Buffer => {
-            let is_store = is_buffer_store(inst.op)
+            let is_store = decode::is_buffer_store(inst.op)
                 || (decode::is_buffer_atomic(inst.op) && inst.dst == Dst::None);
             let target = if is_store {
                 &mut state.vgpr_vmem_store
@@ -508,14 +469,18 @@ fn record_vmem_ds_vgprs(inst: &Inst, state: &mut HazardState) {
             let is_store = inst.op == Op::ImageStore;
             let target = if is_store {
                 &mut state.vgpr_vmem_store
-            } else if is_image_sample(inst.op) {
+            } else if decode::is_image_sample(inst.op) {
                 &mut state.vgpr_vmem_sample
             } else {
                 &mut state.vgpr_vmem_load
             };
             let raw = decode::image_coord_count(inst.op, g.dim);
             let n_coords = if g.a16 { raw.div_ceil(2) } else { raw };
-            let slots = if is_image_sample(inst.op) { 4 } else { 5 };
+            let slots = if decode::is_image_sample(inst.op) {
+                4
+            } else {
+                5
+            };
             for &v in &g.addr[..n_coords.min(slots)] {
                 target.set(v);
             }
@@ -615,7 +580,7 @@ fn check_and_step_ldsdir_hazards(
     if wait.va_vdst == 0 {
         state.valu_age.fill(VALU_AGE_SAFE);
     } else if inst.unit == Unit::Valu && inst.op != Op::VNop {
-        let trans = is_trans(inst.op);
+        let trans = decode::is_trans(inst.op);
         for age in &mut state.valu_age {
             if *age < VALU_AGE_SAFE {
                 *age = if trans { 0 } else { *age + 1 };
@@ -704,37 +669,7 @@ fn step_block(
 /// Verify GFX12 hardware hazard mitigations over the emitted executable words
 /// (`&code[..exec_size / 4]`).
 pub fn check(code: &[u32]) -> Result<(), CompileError> {
-    let cfg = decode::build_cfg(code)
-        .map_err(|e| CompileError::new(format!("hazardcheck decode: {e}")))?;
-    let mut in_states: Vec<Option<HazardState>> = vec![None; cfg.blocks.len()];
-    in_states[0] = Some(HazardState::default());
-
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for &b in &cfg.rpo {
-            let Some(mut state) = in_states[b].clone() else {
-                continue;
-            };
-            step_block(&cfg, b, &mut state, false)?;
-            for &succ in &cfg.blocks[b].succs {
-                match &mut in_states[succ] {
-                    Some(cur) => changed |= cur.join(&state),
-                    None => {
-                        in_states[succ] = Some(state.clone());
-                        changed = true;
-                    }
-                }
-            }
-        }
-    }
-
-    for &b in &cfg.rpo {
-        if let Some(mut state) = in_states[b].clone() {
-            step_block(&cfg, b, &mut state, true)?;
-        }
-    }
-    Ok(())
+    super::check_cfg("hazardcheck", code, HazardState::join, step_block)
 }
 
 #[cfg(test)]

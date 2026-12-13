@@ -134,7 +134,9 @@ fn placement(
     file: *mut DrmFile,
     handle: u32,
 ) -> Result<Placement, Error> {
-    let (mut key, mut map_offset, mut bytes) = (0u64, 0u64, 0u64);
+    let mut key = 0u64;
+    let mut map_offset = 0u64;
+    let mut bytes = 0u64;
     let (mut host, mut writable) = (false, true);
     // SAFETY: `file` is the call's; the outputs are writable.
     let ret = unsafe {
@@ -376,6 +378,27 @@ macro_rules! handler {
             finish(res, &mut $r.err)
         }
     };
+    (raw $name:ident, $rec:ty, $func:ident) => {
+        unsafe extern "C" fn $name(
+            dev: *mut bindings::drm_device,
+            data: *mut c_void,
+            file: *mut bindings::drm_file,
+        ) -> c_int {
+            // SAFETY: the drm core copied in a record of this call's size.
+            let r = unsafe { &mut *data.cast::<$rec>() };
+            let (dev, file) = (dev.cast::<DrmDevice>(), file.cast::<DrmFile>());
+            // SAFETY: the drm core passes its device and file.
+            let (c, o) = unsafe { parts(dev, file) };
+            match $func(c, o, dev, r) {
+                Ok(()) => 0,
+                Err((Some(e), code)) => {
+                    r.err = WireError::new(e);
+                    code
+                }
+                Err((None, code)) => code,
+            }
+        }
+    };
 }
 
 handler!(do_info, Info, |c, o, dev, file, r| info(c, dev, r));
@@ -400,46 +423,8 @@ handler!(do_flush_hdp, FlushHdp, |c, o, dev, file, r| {
     let _ = r;
     card::flush_hdp(c)
 });
-
-unsafe extern "C" fn do_submit(
-    dev: *mut bindings::drm_device,
-    data: *mut c_void,
-    file: *mut bindings::drm_file,
-) -> c_int {
-    // SAFETY: the drm core copied in a `Submit` record.
-    let r = unsafe { &mut *data.cast::<Submit>() };
-    let (dev, file) = (dev.cast::<DrmDevice>(), file.cast::<DrmFile>());
-    // SAFETY: the drm core passes its device and file.
-    let (c, o) = unsafe { parts(dev, file) };
-    match submit(c, o, dev, r) {
-        Ok(()) => 0,
-        Err((Some(e), code)) => {
-            r.err = WireError::new(e);
-            code
-        }
-        Err((None, code)) => code,
-    }
-}
-
-unsafe extern "C" fn do_wait(
-    dev: *mut bindings::drm_device,
-    data: *mut c_void,
-    file: *mut bindings::drm_file,
-) -> c_int {
-    // SAFETY: the drm core copied in a `Wait` record.
-    let r = unsafe { &mut *data.cast::<Wait>() };
-    let (dev, file) = (dev.cast::<DrmDevice>(), file.cast::<DrmFile>());
-    // SAFETY: the drm core passes its device and file.
-    let (c, o) = unsafe { parts(dev, file) };
-    match wait(c, o, dev, r) {
-        Ok(()) => 0,
-        Err((Some(e), code)) => {
-            r.err = WireError::new(e);
-            code
-        }
-        Err((None, code)) => code,
-    }
-}
+handler!(raw do_submit, Submit, submit);
+handler!(raw do_wait, Wait, wait);
 
 type Handler =
     unsafe extern "C" fn(*mut bindings::drm_device, *mut c_void, *mut bindings::drm_file) -> c_int;

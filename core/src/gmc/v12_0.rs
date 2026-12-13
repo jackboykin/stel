@@ -5,7 +5,7 @@ use super::super::error::{Error, ErrorKind};
 use super::super::mem::Page;
 use super::super::platform::{Platform, field_get, field_set, rreg32, until, wreg32};
 use super::super::props::IpTable;
-use super::super::reg::{Reg, RegAt};
+use super::super::reg::{Field, Reg, RegAt};
 use super::super::state::{At, Block, Shown, shown};
 use super::super::vm::MAX_VM_PFN;
 use super::super::vm_defs::{AMDGPU_PTE_VALID, MTYPE_UC};
@@ -95,6 +95,199 @@ fn check_hub_inputs(cfg: &GmcConfig, dummy_page_dma_addr: u64) -> Result<(), Err
     }
 }
 
+struct HubRegs {
+    hw_id: u16,
+    agp_base: Reg,
+    agp_bot: Reg,
+    agp_top: Reg,
+    sys_low: Reg,
+    sys_high: Reg,
+    sys_default_lsb: Reg,
+    sys_default_msb: Reg,
+    pf_default_lo: Reg,
+    pf_default_hi: Reg,
+    pf_cntl2: Reg,
+    pf_cntl2_retry: Field,
+    l1_cntl: Reg,
+    l1_enable: Field,
+    l1_sys_access: Field,
+    l1_unmapped: Field,
+    l1_adv_model: Field,
+    l1_mtype: Field,
+    l2_cntl: Reg,
+    l2_enable: Field,
+    l2_frag: Field,
+    l2_default_sys: Field,
+    l2_pde0_tag: Field,
+    l2_pde_fault: Field,
+    l2_ctx1_id: Field,
+    l2_id_frag: Field,
+    l2_cntl2: Reg,
+    l2_inv_l1: Field,
+    l2_inv_l2: Field,
+    l2_cntl3: Reg,
+    l2_cntl3_default: u32,
+    l2_bank_select: Field,
+    l2_bigk_frag: Field,
+    l2_cntl4: Reg,
+    l2_cntl4_default: u32,
+    l2_tap_pde: Field,
+    l2_tap_pte: Field,
+    l2_cntl5: Reg,
+    l2_cntl5_default: u32,
+    l2_smallk_frag: Field,
+    identity_aperture: [Reg; 6],
+    ctx0_start_lo: Reg,
+    ctx0_start_hi: Reg,
+    ctx0_end_lo: Reg,
+    ctx0_end_hi: Reg,
+    ctx0_base_lo: Reg,
+    ctx0_base_hi: Reg,
+    ctx0_cntl: Reg,
+    ctx0_enable: Field,
+    ctx0_depth: Field,
+    ctx0_retry: Field,
+    ctx1_cntl: Reg,
+    ctx1_start_lo: Reg,
+    ctx1_start_hi: Reg,
+    ctx1_end_lo: Reg,
+    ctx1_end_hi: Reg,
+}
+
+const MMHUB_REGS: HubRegs = HubRegs {
+    hw_id: MMHUB_HWID,
+    agp_base: mh::MMMC_VM_AGP_BASE,
+    agp_bot: mh::MMMC_VM_AGP_BOT,
+    agp_top: mh::MMMC_VM_AGP_TOP,
+    sys_low: mh::MMMC_VM_SYSTEM_APERTURE_LOW_ADDR,
+    sys_high: mh::MMMC_VM_SYSTEM_APERTURE_HIGH_ADDR,
+    sys_default_lsb: mh::MMMC_VM_SYSTEM_APERTURE_DEFAULT_ADDR_LSB,
+    sys_default_msb: mh::MMMC_VM_SYSTEM_APERTURE_DEFAULT_ADDR_MSB,
+    pf_default_lo: mh::MMVM_L2_PROTECTION_FAULT_DEFAULT_ADDR_LO32,
+    pf_default_hi: mh::MMVM_L2_PROTECTION_FAULT_DEFAULT_ADDR_HI32,
+    pf_cntl2: mh::MMVM_L2_PROTECTION_FAULT_CNTL2,
+    pf_cntl2_retry: mh::MMVM_L2_PROTECTION_FAULT_CNTL2_ACTIVE_PAGE_MIGRATION_PTE_READ_RETRY,
+    l1_cntl: mh::MMMC_VM_MX_L1_TLB_CNTL,
+    l1_enable: mh::MMMC_VM_MX_L1_TLB_CNTL_ENABLE_L1_TLB,
+    l1_sys_access: mh::MMMC_VM_MX_L1_TLB_CNTL_SYSTEM_ACCESS_MODE,
+    l1_unmapped: mh::MMMC_VM_MX_L1_TLB_CNTL_SYSTEM_APERTURE_UNMAPPED_ACCESS,
+    l1_adv_model: mh::MMMC_VM_MX_L1_TLB_CNTL_ENABLE_ADVANCED_DRIVER_MODEL,
+    l1_mtype: mh::MMMC_VM_MX_L1_TLB_CNTL_MTYPE,
+    l2_cntl: mh::MMVM_L2_CNTL,
+    l2_enable: mh::MMVM_L2_CNTL_ENABLE_L2_CACHE,
+    l2_frag: mh::MMVM_L2_CNTL_ENABLE_L2_FRAGMENT_PROCESSING,
+    l2_default_sys: mh::MMVM_L2_CNTL_ENABLE_DEFAULT_PAGE_OUT_TO_SYSTEM_MEMORY,
+    l2_pde0_tag: mh::MMVM_L2_CNTL_L2_PDE0_CACHE_TAG_GENERATION_MODE,
+    l2_pde_fault: mh::MMVM_L2_CNTL_PDE_FAULT_CLASSIFICATION,
+    l2_ctx1_id: mh::MMVM_L2_CNTL_CONTEXT1_IDENTITY_ACCESS_MODE,
+    l2_id_frag: mh::MMVM_L2_CNTL_IDENTITY_MODE_FRAGMENT_SIZE,
+    l2_cntl2: mh::MMVM_L2_CNTL2,
+    l2_inv_l1: mh::MMVM_L2_CNTL2_INVALIDATE_ALL_L1_TLBS,
+    l2_inv_l2: mh::MMVM_L2_CNTL2_INVALIDATE_L2_CACHE,
+    l2_cntl3: mh::MMVM_L2_CNTL3,
+    l2_cntl3_default: mh::MMVM_L2_CNTL3_DEFAULT,
+    l2_bank_select: mh::MMVM_L2_CNTL3_BANK_SELECT,
+    l2_bigk_frag: mh::MMVM_L2_CNTL3_L2_CACHE_BIGK_FRAGMENT_SIZE,
+    l2_cntl4: mh::MMVM_L2_CNTL4,
+    l2_cntl4_default: mh::MMVM_L2_CNTL4_DEFAULT,
+    l2_tap_pde: mh::MMVM_L2_CNTL4_VMC_TAP_PDE_REQUEST_PHYSICAL,
+    l2_tap_pte: mh::MMVM_L2_CNTL4_VMC_TAP_PTE_REQUEST_PHYSICAL,
+    l2_cntl5: mh::MMVM_L2_CNTL5,
+    l2_cntl5_default: mh::MMVM_L2_CNTL5_DEFAULT,
+    l2_smallk_frag: mh::MMVM_L2_CNTL5_L2_CACHE_SMALLK_FRAGMENT_SIZE,
+    identity_aperture: [
+        mh::MMVM_L2_CONTEXT1_IDENTITY_APERTURE_LOW_ADDR_LO32,
+        mh::MMVM_L2_CONTEXT1_IDENTITY_APERTURE_LOW_ADDR_HI32,
+        mh::MMVM_L2_CONTEXT1_IDENTITY_APERTURE_HIGH_ADDR_LO32,
+        mh::MMVM_L2_CONTEXT1_IDENTITY_APERTURE_HIGH_ADDR_HI32,
+        mh::MMVM_L2_CONTEXT_IDENTITY_PHYSICAL_OFFSET_LO32,
+        mh::MMVM_L2_CONTEXT_IDENTITY_PHYSICAL_OFFSET_HI32,
+    ],
+    ctx0_start_lo: mh::MMVM_CONTEXT0_PAGE_TABLE_START_ADDR_LO32,
+    ctx0_start_hi: mh::MMVM_CONTEXT0_PAGE_TABLE_START_ADDR_HI32,
+    ctx0_end_lo: mh::MMVM_CONTEXT0_PAGE_TABLE_END_ADDR_LO32,
+    ctx0_end_hi: mh::MMVM_CONTEXT0_PAGE_TABLE_END_ADDR_HI32,
+    ctx0_base_lo: mh::MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32,
+    ctx0_base_hi: mh::MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32,
+    ctx0_cntl: mh::MMVM_CONTEXT0_CNTL,
+    ctx0_enable: mh::MMVM_CONTEXT0_CNTL_ENABLE_CONTEXT,
+    ctx0_depth: mh::MMVM_CONTEXT0_CNTL_PAGE_TABLE_DEPTH,
+    ctx0_retry: mh::MMVM_CONTEXT0_CNTL_RETRY_PERMISSION_OR_INVALID_PAGE_FAULT,
+    ctx1_cntl: mh::MMVM_CONTEXT1_CNTL,
+    ctx1_start_lo: mh::MMVM_CONTEXT1_PAGE_TABLE_START_ADDR_LO32,
+    ctx1_start_hi: mh::MMVM_CONTEXT1_PAGE_TABLE_START_ADDR_HI32,
+    ctx1_end_lo: mh::MMVM_CONTEXT1_PAGE_TABLE_END_ADDR_LO32,
+    ctx1_end_hi: mh::MMVM_CONTEXT1_PAGE_TABLE_END_ADDR_HI32,
+};
+
+// Bare-metal GFXHUB leaves GCMC_VM_FB_LOCATION_BASE/TOP/OFFSET as programmed
+// by VBIOS/IFWI (`gfxhub_v12_0.c:368` writes them only under SR-IOV).
+const GFXHUB_REGS: HubRegs = HubRegs {
+    hw_id: GC_HWID,
+    agp_base: gh::GCMC_VM_AGP_BASE,
+    agp_bot: gh::GCMC_VM_AGP_BOT,
+    agp_top: gh::GCMC_VM_AGP_TOP,
+    sys_low: gh::GCMC_VM_SYSTEM_APERTURE_LOW_ADDR,
+    sys_high: gh::GCMC_VM_SYSTEM_APERTURE_HIGH_ADDR,
+    sys_default_lsb: gh::GCMC_VM_SYSTEM_APERTURE_DEFAULT_ADDR_LSB,
+    sys_default_msb: gh::GCMC_VM_SYSTEM_APERTURE_DEFAULT_ADDR_MSB,
+    pf_default_lo: gh::GCVM_L2_PROTECTION_FAULT_DEFAULT_ADDR_LO32,
+    pf_default_hi: gh::GCVM_L2_PROTECTION_FAULT_DEFAULT_ADDR_HI32,
+    pf_cntl2: gh::GCVM_L2_PROTECTION_FAULT_CNTL2,
+    pf_cntl2_retry: gh::GCVM_L2_PROTECTION_FAULT_CNTL2_ACTIVE_PAGE_MIGRATION_PTE_READ_RETRY,
+    l1_cntl: gh::GCMC_VM_MX_L1_TLB_CNTL,
+    l1_enable: gh::GCMC_VM_MX_L1_TLB_CNTL_ENABLE_L1_TLB,
+    l1_sys_access: gh::GCMC_VM_MX_L1_TLB_CNTL_SYSTEM_ACCESS_MODE,
+    l1_unmapped: gh::GCMC_VM_MX_L1_TLB_CNTL_SYSTEM_APERTURE_UNMAPPED_ACCESS,
+    l1_adv_model: gh::GCMC_VM_MX_L1_TLB_CNTL_ENABLE_ADVANCED_DRIVER_MODEL,
+    l1_mtype: gh::GCMC_VM_MX_L1_TLB_CNTL_MTYPE,
+    l2_cntl: gh::GCVM_L2_CNTL,
+    l2_enable: gh::GCVM_L2_CNTL_ENABLE_L2_CACHE,
+    l2_frag: gh::GCVM_L2_CNTL_ENABLE_L2_FRAGMENT_PROCESSING,
+    l2_default_sys: gh::GCVM_L2_CNTL_ENABLE_DEFAULT_PAGE_OUT_TO_SYSTEM_MEMORY,
+    l2_pde0_tag: gh::GCVM_L2_CNTL_L2_PDE0_CACHE_TAG_GENERATION_MODE,
+    l2_pde_fault: gh::GCVM_L2_CNTL_PDE_FAULT_CLASSIFICATION,
+    l2_ctx1_id: gh::GCVM_L2_CNTL_CONTEXT1_IDENTITY_ACCESS_MODE,
+    l2_id_frag: gh::GCVM_L2_CNTL_IDENTITY_MODE_FRAGMENT_SIZE,
+    l2_cntl2: gh::GCVM_L2_CNTL2,
+    l2_inv_l1: gh::GCVM_L2_CNTL2_INVALIDATE_ALL_L1_TLBS,
+    l2_inv_l2: gh::GCVM_L2_CNTL2_INVALIDATE_L2_CACHE,
+    l2_cntl3: gh::GCVM_L2_CNTL3,
+    l2_cntl3_default: gh::GCVM_L2_CNTL3_DEFAULT,
+    l2_bank_select: gh::GCVM_L2_CNTL3_BANK_SELECT,
+    l2_bigk_frag: gh::GCVM_L2_CNTL3_L2_CACHE_BIGK_FRAGMENT_SIZE,
+    l2_cntl4: gh::GCVM_L2_CNTL4,
+    l2_cntl4_default: gh::GCVM_L2_CNTL4_DEFAULT,
+    l2_tap_pde: gh::GCVM_L2_CNTL4_VMC_TAP_PDE_REQUEST_PHYSICAL,
+    l2_tap_pte: gh::GCVM_L2_CNTL4_VMC_TAP_PTE_REQUEST_PHYSICAL,
+    l2_cntl5: gh::GCVM_L2_CNTL5,
+    l2_cntl5_default: gh::GCVM_L2_CNTL5_DEFAULT,
+    l2_smallk_frag: gh::GCVM_L2_CNTL5_L2_CACHE_SMALLK_FRAGMENT_SIZE,
+    identity_aperture: [
+        gh::GCVM_L2_CONTEXT1_IDENTITY_APERTURE_LOW_ADDR_LO32,
+        gh::GCVM_L2_CONTEXT1_IDENTITY_APERTURE_LOW_ADDR_HI32,
+        gh::GCVM_L2_CONTEXT1_IDENTITY_APERTURE_HIGH_ADDR_LO32,
+        gh::GCVM_L2_CONTEXT1_IDENTITY_APERTURE_HIGH_ADDR_HI32,
+        gh::GCVM_L2_CONTEXT_IDENTITY_PHYSICAL_OFFSET_LO32,
+        gh::GCVM_L2_CONTEXT_IDENTITY_PHYSICAL_OFFSET_HI32,
+    ],
+    ctx0_start_lo: gh::GCVM_CONTEXT0_PAGE_TABLE_START_ADDR_LO32,
+    ctx0_start_hi: gh::GCVM_CONTEXT0_PAGE_TABLE_START_ADDR_HI32,
+    ctx0_end_lo: gh::GCVM_CONTEXT0_PAGE_TABLE_END_ADDR_LO32,
+    ctx0_end_hi: gh::GCVM_CONTEXT0_PAGE_TABLE_END_ADDR_HI32,
+    ctx0_base_lo: gh::GCVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32,
+    ctx0_base_hi: gh::GCVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32,
+    ctx0_cntl: gh::GCVM_CONTEXT0_CNTL,
+    ctx0_enable: gh::GCVM_CONTEXT0_CNTL_ENABLE_CONTEXT,
+    ctx0_depth: gh::GCVM_CONTEXT0_CNTL_PAGE_TABLE_DEPTH,
+    ctx0_retry: gh::GCVM_CONTEXT0_CNTL_RETRY_PERMISSION_OR_INVALID_PAGE_FAULT,
+    ctx1_cntl: gh::GCVM_CONTEXT1_CNTL,
+    ctx1_start_lo: gh::GCVM_CONTEXT1_PAGE_TABLE_START_ADDR_LO32,
+    ctx1_start_hi: gh::GCVM_CONTEXT1_PAGE_TABLE_START_ADDR_HI32,
+    ctx1_end_lo: gh::GCVM_CONTEXT1_PAGE_TABLE_END_ADDR_LO32,
+    ctx1_end_hi: gh::GCVM_CONTEXT1_PAGE_TABLE_END_ADDR_HI32,
+};
+
 pub(crate) fn init_mmhub<P: Platform>(
     p: &P,
     ips: &IpTable,
@@ -103,212 +296,15 @@ pub(crate) fn init_mmhub<P: Platform>(
     vmid0_pt: Page,
     dummy_page_dma_addr: u64,
 ) -> Result<(), Error> {
-    check_hub_inputs(cfg, dummy_page_dma_addr)?;
-    init_mmhub_apertures(p, ips, cfg, scratch, dummy_page_dma_addr)?;
-    init_mmhub_cache(p, ips)?;
-    init_mmhub_contexts(p, ips, cfg, vmid0_pt)
-}
-
-fn init_mmhub_apertures<P: Platform>(
-    p: &P,
-    ips: &IpTable,
-    cfg: &GmcConfig,
-    scratch: Page,
-    dummy_page_dma_addr: u64,
-) -> Result<(), Error> {
-    let fb_end = cfg.fb_base + cfg.vram_size - 1;
-    // Disable AGP aperture by placing BOT > TOP (matches amdgpu no-AGP).
-    wreg32(p, ips.reg_offset(MMHUB_HWID, mh::MMMC_VM_AGP_BASE)?, 0);
-    wreg32(
-        p,
-        ips.reg_offset(MMHUB_HWID, mh::MMMC_VM_AGP_BOT)?,
-        0x00ff_ffff,
-    );
-    wreg32(p, ips.reg_offset(MMHUB_HWID, mh::MMMC_VM_AGP_TOP)?, 0);
-
-    wreg32(
-        p,
-        ips.reg_offset(MMHUB_HWID, mh::MMMC_VM_SYSTEM_APERTURE_LOW_ADDR)?,
-        (cfg.fb_base >> 18) as u32,
-    );
-    wreg32(
-        p,
-        ips.reg_offset(MMHUB_HWID, mh::MMMC_VM_SYSTEM_APERTURE_HIGH_ADDR)?,
-        (fb_end >> 18) as u32,
-    );
-
-    let default_addr = cfg.vram_to_phys(scratch.offset());
-    wreg32(
-        p,
-        ips.reg_offset(MMHUB_HWID, mh::MMMC_VM_SYSTEM_APERTURE_DEFAULT_ADDR_LSB)?,
-        (default_addr >> 12) as u32,
-    );
-    wreg32(
-        p,
-        ips.reg_offset(MMHUB_HWID, mh::MMMC_VM_SYSTEM_APERTURE_DEFAULT_ADDR_MSB)?,
-        (default_addr >> 44) as u32,
-    );
-
-    // Redirect protection faults to host DMA dummy page (never VRAM 0 / scanout).
-    wreg32(
-        p,
-        ips.reg_offset(MMHUB_HWID, mh::MMVM_L2_PROTECTION_FAULT_DEFAULT_ADDR_LO32)?,
-        (dummy_page_dma_addr >> 12) as u32,
-    );
-    wreg32(
-        p,
-        ips.reg_offset(MMHUB_HWID, mh::MMVM_L2_PROTECTION_FAULT_DEFAULT_ADDR_HI32)?,
-        (dummy_page_dma_addr >> 44) as u32,
-    );
-    let pf2_reg = ips.reg_offset(MMHUB_HWID, mh::MMVM_L2_PROTECTION_FAULT_CNTL2)?;
-    let pf2 = field_set(
-        rreg32(p, pf2_reg),
-        mh::MMVM_L2_PROTECTION_FAULT_CNTL2_ACTIVE_PAGE_MIGRATION_PTE_READ_RETRY,
-        1,
-    );
-    wreg32(p, pf2_reg, pf2);
-    Ok(())
-}
-
-fn init_mmhub_cache<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
-    let l1_reg = ips.reg_offset(MMHUB_HWID, mh::MMMC_VM_MX_L1_TLB_CNTL)?;
-    let mut l1 = rreg32(p, l1_reg);
-    l1 = field_set(l1, mh::MMMC_VM_MX_L1_TLB_CNTL_ENABLE_L1_TLB, 1);
-    l1 = field_set(l1, mh::MMMC_VM_MX_L1_TLB_CNTL_SYSTEM_ACCESS_MODE, 3);
-    l1 = field_set(
-        l1,
-        mh::MMMC_VM_MX_L1_TLB_CNTL_SYSTEM_APERTURE_UNMAPPED_ACCESS,
-        0,
-    );
-    l1 = field_set(
-        l1,
-        mh::MMMC_VM_MX_L1_TLB_CNTL_ENABLE_ADVANCED_DRIVER_MODEL,
-        1,
-    );
-    l1 = field_set(l1, mh::MMMC_VM_MX_L1_TLB_CNTL_MTYPE, MTYPE_UC as u32);
-    wreg32(p, l1_reg, l1);
-
-    let l2_reg = ips.reg_offset(MMHUB_HWID, mh::MMVM_L2_CNTL)?;
-    let mut l2 = rreg32(p, l2_reg);
-    l2 = field_set(l2, mh::MMVM_L2_CNTL_ENABLE_L2_CACHE, 1);
-    l2 = field_set(l2, mh::MMVM_L2_CNTL_ENABLE_L2_FRAGMENT_PROCESSING, 0);
-    l2 = field_set(
-        l2,
-        mh::MMVM_L2_CNTL_ENABLE_DEFAULT_PAGE_OUT_TO_SYSTEM_MEMORY,
-        1,
-    );
-    l2 = field_set(l2, mh::MMVM_L2_CNTL_L2_PDE0_CACHE_TAG_GENERATION_MODE, 0);
-    l2 = field_set(l2, mh::MMVM_L2_CNTL_PDE_FAULT_CLASSIFICATION, 0);
-    l2 = field_set(l2, mh::MMVM_L2_CNTL_CONTEXT1_IDENTITY_ACCESS_MODE, 1);
-    l2 = field_set(l2, mh::MMVM_L2_CNTL_IDENTITY_MODE_FRAGMENT_SIZE, 0);
-    wreg32(p, l2_reg, l2);
-
-    let l2_2_reg = ips.reg_offset(MMHUB_HWID, mh::MMVM_L2_CNTL2)?;
-    let mut l2_2 = rreg32(p, l2_2_reg);
-    l2_2 = field_set(l2_2, mh::MMVM_L2_CNTL2_INVALIDATE_ALL_L1_TLBS, 1);
-    l2_2 = field_set(l2_2, mh::MMVM_L2_CNTL2_INVALIDATE_L2_CACHE, 1);
-    wreg32(p, l2_2_reg, l2_2);
-
-    let mut l2_3 = mh::MMVM_L2_CNTL3_DEFAULT;
-    l2_3 = field_set(l2_3, mh::MMVM_L2_CNTL3_BANK_SELECT, 9);
-    l2_3 = field_set(l2_3, mh::MMVM_L2_CNTL3_L2_CACHE_BIGK_FRAGMENT_SIZE, 6);
-    wreg32(p, ips.reg_offset(MMHUB_HWID, mh::MMVM_L2_CNTL3)?, l2_3);
-
-    let mut l2_4 = mh::MMVM_L2_CNTL4_DEFAULT;
-    l2_4 = field_set(l2_4, mh::MMVM_L2_CNTL4_VMC_TAP_PDE_REQUEST_PHYSICAL, 0);
-    l2_4 = field_set(l2_4, mh::MMVM_L2_CNTL4_VMC_TAP_PTE_REQUEST_PHYSICAL, 0);
-    wreg32(p, ips.reg_offset(MMHUB_HWID, mh::MMVM_L2_CNTL4)?, l2_4);
-
-    let l2_5 = field_set(
-        mh::MMVM_L2_CNTL5_DEFAULT,
-        mh::MMVM_L2_CNTL5_L2_CACHE_SMALLK_FRAGMENT_SIZE,
-        0,
-    );
-    wreg32(p, ips.reg_offset(MMHUB_HWID, mh::MMVM_L2_CNTL5)?, l2_5);
-
-    disable_identity_aperture(
+    init_hub(
+        &MMHUB_REGS,
         p,
         ips,
-        MMHUB_HWID,
-        [
-            mh::MMVM_L2_CONTEXT1_IDENTITY_APERTURE_LOW_ADDR_LO32,
-            mh::MMVM_L2_CONTEXT1_IDENTITY_APERTURE_LOW_ADDR_HI32,
-            mh::MMVM_L2_CONTEXT1_IDENTITY_APERTURE_HIGH_ADDR_LO32,
-            mh::MMVM_L2_CONTEXT1_IDENTITY_APERTURE_HIGH_ADDR_HI32,
-            mh::MMVM_L2_CONTEXT_IDENTITY_PHYSICAL_OFFSET_LO32,
-            mh::MMVM_L2_CONTEXT_IDENTITY_PHYSICAL_OFFSET_HI32,
-        ],
+        cfg,
+        scratch,
+        vmid0_pt,
+        dummy_page_dma_addr,
     )
-}
-
-fn init_mmhub_contexts<P: Platform>(
-    p: &P,
-    ips: &IpTable,
-    cfg: &GmcConfig,
-    vmid0_pt: Page,
-) -> Result<(), Error> {
-    // Point VMID 0 at a real zeroed 4 KiB flat page table (`START=0, END=0`,
-    // `PAGE_TABLE_DEPTH=0`, `BASE=vram_to_phys(vmid0_pt) | VALID`), matching
-    // `mmhub_v4_1_0.c:135-150` and `amdgpu_gmc_pd_addr` (`gmc_v12_0.c:488-490`).
-    // VRAM MC addresses in `[fb_base, fb_end]` stay outside `[0, 4 KiB)` and hit flat VRAM.
-    let pt_base = cfg.vram_to_phys(vmid0_pt.offset()) | AMDGPU_PTE_VALID;
-    wreg32(
-        p,
-        ips.reg_offset(MMHUB_HWID, mh::MMVM_CONTEXT0_PAGE_TABLE_START_ADDR_LO32)?,
-        0,
-    );
-    wreg32(
-        p,
-        ips.reg_offset(MMHUB_HWID, mh::MMVM_CONTEXT0_PAGE_TABLE_START_ADDR_HI32)?,
-        0,
-    );
-    wreg32(
-        p,
-        ips.reg_offset(MMHUB_HWID, mh::MMVM_CONTEXT0_PAGE_TABLE_END_ADDR_LO32)?,
-        0,
-    );
-    wreg32(
-        p,
-        ips.reg_offset(MMHUB_HWID, mh::MMVM_CONTEXT0_PAGE_TABLE_END_ADDR_HI32)?,
-        0,
-    );
-    wreg32(
-        p,
-        ips.reg_offset(MMHUB_HWID, mh::MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32)?,
-        pt_base as u32,
-    );
-    wreg32(
-        p,
-        ips.reg_offset(MMHUB_HWID, mh::MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32)?,
-        (pt_base >> 32) as u32,
-    );
-
-    let ctx0_reg = ips.reg_offset(MMHUB_HWID, mh::MMVM_CONTEXT0_CNTL)?;
-    let mut ctx0 = rreg32(p, ctx0_reg);
-    ctx0 = field_set(ctx0, mh::MMVM_CONTEXT0_CNTL_ENABLE_CONTEXT, 1);
-    ctx0 = field_set(ctx0, mh::MMVM_CONTEXT0_CNTL_PAGE_TABLE_DEPTH, 0);
-    ctx0 = field_set(
-        ctx0,
-        mh::MMVM_CONTEXT0_CNTL_RETRY_PERMISSION_OR_INVALID_PAGE_FAULT,
-        0,
-    );
-    wreg32(p, ctx0_reg, ctx0);
-
-    let ctx1_base = ips.reg_offset(MMHUB_HWID, mh::MMVM_CONTEXT1_CNTL)?;
-    let start_lo = ips.reg_offset(MMHUB_HWID, mh::MMVM_CONTEXT1_PAGE_TABLE_START_ADDR_LO32)?;
-    let start_hi = ips.reg_offset(MMHUB_HWID, mh::MMVM_CONTEXT1_PAGE_TABLE_START_ADDR_HI32)?;
-    let end_lo = ips.reg_offset(MMHUB_HWID, mh::MMVM_CONTEXT1_PAGE_TABLE_END_ADDR_LO32)?;
-    let end_hi = ips.reg_offset(MMHUB_HWID, mh::MMVM_CONTEXT1_PAGE_TABLE_END_ADDR_HI32)?;
-    let max_pfn = MAX_VM_PFN - 1;
-
-    for i in 0..15u32 {
-        wreg32(p, ctx1_base.after(i), cfg.vm_cntx_cntl);
-        wreg32(p, start_lo.after(i * 2), 0);
-        wreg32(p, start_hi.after(i * 2), 0);
-        wreg32(p, end_lo.after(i * 2), max_pfn as u32);
-        wreg32(p, end_hi.after(i * 2), (max_pfn >> 32) as u32);
-    }
-    Ok(())
 }
 
 pub(crate) fn init_gfxhub<P: Platform>(
@@ -319,212 +315,169 @@ pub(crate) fn init_gfxhub<P: Platform>(
     vmid0_pt: Page,
     dummy_page_dma_addr: u64,
 ) -> Result<(), Error> {
-    check_hub_inputs(cfg, dummy_page_dma_addr)?;
-    init_gfxhub_apertures(p, ips, cfg, scratch, dummy_page_dma_addr)?;
-    init_gfxhub_cache(p, ips)?;
-    init_gfxhub_contexts(p, ips, cfg, vmid0_pt)?;
+    init_hub(
+        &GFXHUB_REGS,
+        p,
+        ips,
+        cfg,
+        scratch,
+        vmid0_pt,
+        dummy_page_dma_addr,
+    )?;
     flush_gfxhub_tlb(p, ips, 0xffff)
 }
 
-fn init_gfxhub_apertures<P: Platform>(
+fn init_hub<P: Platform>(
+    r: &HubRegs,
+    p: &P,
+    ips: &IpTable,
+    cfg: &GmcConfig,
+    scratch: Page,
+    vmid0_pt: Page,
+    dummy_page_dma_addr: u64,
+) -> Result<(), Error> {
+    check_hub_inputs(cfg, dummy_page_dma_addr)?;
+    init_hub_apertures(r, p, ips, cfg, scratch, dummy_page_dma_addr)?;
+    init_hub_cache(r, p, ips)?;
+    init_hub_contexts(r, p, ips, cfg, vmid0_pt)
+}
+
+fn init_hub_apertures<P: Platform>(
+    r: &HubRegs,
     p: &P,
     ips: &IpTable,
     cfg: &GmcConfig,
     scratch: Page,
     dummy_page_dma_addr: u64,
 ) -> Result<(), Error> {
-    // Bare-metal GFXHUB leaves GCMC_VM_FB_LOCATION_BASE/TOP/OFFSET as programmed
-    // by VBIOS/IFWI (`gfxhub_v12_0.c:368` writes them only under SR-IOV).
     let fb_end = cfg.fb_base + cfg.vram_size - 1;
-    wreg32(p, ips.reg_offset(GC_HWID, gh::GCMC_VM_AGP_BASE)?, 0);
-    wreg32(
-        p,
-        ips.reg_offset(GC_HWID, gh::GCMC_VM_AGP_BOT)?,
-        0x00ff_ffff,
-    );
-    wreg32(p, ips.reg_offset(GC_HWID, gh::GCMC_VM_AGP_TOP)?, 0);
+    // Disable AGP aperture by placing BOT > TOP (matches amdgpu no-AGP).
+    wreg32(p, ips.reg_offset(r.hw_id, r.agp_base)?, 0);
+    wreg32(p, ips.reg_offset(r.hw_id, r.agp_bot)?, 0x00ff_ffff);
+    wreg32(p, ips.reg_offset(r.hw_id, r.agp_top)?, 0);
 
     wreg32(
         p,
-        ips.reg_offset(GC_HWID, gh::GCMC_VM_SYSTEM_APERTURE_LOW_ADDR)?,
+        ips.reg_offset(r.hw_id, r.sys_low)?,
         (cfg.fb_base >> 18) as u32,
     );
     wreg32(
         p,
-        ips.reg_offset(GC_HWID, gh::GCMC_VM_SYSTEM_APERTURE_HIGH_ADDR)?,
+        ips.reg_offset(r.hw_id, r.sys_high)?,
         (fb_end >> 18) as u32,
     );
 
     let default_addr = cfg.vram_to_phys(scratch.offset());
     wreg32(
         p,
-        ips.reg_offset(GC_HWID, gh::GCMC_VM_SYSTEM_APERTURE_DEFAULT_ADDR_LSB)?,
+        ips.reg_offset(r.hw_id, r.sys_default_lsb)?,
         (default_addr >> 12) as u32,
     );
     wreg32(
         p,
-        ips.reg_offset(GC_HWID, gh::GCMC_VM_SYSTEM_APERTURE_DEFAULT_ADDR_MSB)?,
+        ips.reg_offset(r.hw_id, r.sys_default_msb)?,
         (default_addr >> 44) as u32,
     );
 
+    // Redirect protection faults to host DMA dummy page (never VRAM 0 / scanout).
     wreg32(
         p,
-        ips.reg_offset(GC_HWID, gh::GCVM_L2_PROTECTION_FAULT_DEFAULT_ADDR_LO32)?,
+        ips.reg_offset(r.hw_id, r.pf_default_lo)?,
         (dummy_page_dma_addr >> 12) as u32,
     );
     wreg32(
         p,
-        ips.reg_offset(GC_HWID, gh::GCVM_L2_PROTECTION_FAULT_DEFAULT_ADDR_HI32)?,
+        ips.reg_offset(r.hw_id, r.pf_default_hi)?,
         (dummy_page_dma_addr >> 44) as u32,
     );
-    let pf2_reg = ips.reg_offset(GC_HWID, gh::GCVM_L2_PROTECTION_FAULT_CNTL2)?;
-    let pf2 = field_set(
-        rreg32(p, pf2_reg),
-        gh::GCVM_L2_PROTECTION_FAULT_CNTL2_ACTIVE_PAGE_MIGRATION_PTE_READ_RETRY,
-        1,
-    );
+    let pf2_reg = ips.reg_offset(r.hw_id, r.pf_cntl2)?;
+    let pf2 = field_set(rreg32(p, pf2_reg), r.pf_cntl2_retry, 1);
     wreg32(p, pf2_reg, pf2);
     Ok(())
 }
 
-fn init_gfxhub_cache<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
-    let l1_reg = ips.reg_offset(GC_HWID, gh::GCMC_VM_MX_L1_TLB_CNTL)?;
+fn init_hub_cache<P: Platform>(r: &HubRegs, p: &P, ips: &IpTable) -> Result<(), Error> {
+    let l1_reg = ips.reg_offset(r.hw_id, r.l1_cntl)?;
     let mut l1 = rreg32(p, l1_reg);
-    l1 = field_set(l1, gh::GCMC_VM_MX_L1_TLB_CNTL_ENABLE_L1_TLB, 1);
-    l1 = field_set(l1, gh::GCMC_VM_MX_L1_TLB_CNTL_SYSTEM_ACCESS_MODE, 3);
-    l1 = field_set(
-        l1,
-        gh::GCMC_VM_MX_L1_TLB_CNTL_SYSTEM_APERTURE_UNMAPPED_ACCESS,
-        0,
-    );
-    l1 = field_set(
-        l1,
-        gh::GCMC_VM_MX_L1_TLB_CNTL_ENABLE_ADVANCED_DRIVER_MODEL,
-        1,
-    );
-    l1 = field_set(l1, gh::GCMC_VM_MX_L1_TLB_CNTL_MTYPE, MTYPE_UC as u32);
+    l1 = field_set(l1, r.l1_enable, 1);
+    l1 = field_set(l1, r.l1_sys_access, 3);
+    l1 = field_set(l1, r.l1_unmapped, 0);
+    l1 = field_set(l1, r.l1_adv_model, 1);
+    l1 = field_set(l1, r.l1_mtype, MTYPE_UC as u32);
     wreg32(p, l1_reg, l1);
 
-    let l2_reg = ips.reg_offset(GC_HWID, gh::GCVM_L2_CNTL)?;
+    let l2_reg = ips.reg_offset(r.hw_id, r.l2_cntl)?;
     let mut l2 = rreg32(p, l2_reg);
-    l2 = field_set(l2, gh::GCVM_L2_CNTL_ENABLE_L2_CACHE, 1);
-    l2 = field_set(l2, gh::GCVM_L2_CNTL_ENABLE_L2_FRAGMENT_PROCESSING, 0);
-    l2 = field_set(
-        l2,
-        gh::GCVM_L2_CNTL_ENABLE_DEFAULT_PAGE_OUT_TO_SYSTEM_MEMORY,
-        1,
-    );
-    l2 = field_set(l2, gh::GCVM_L2_CNTL_L2_PDE0_CACHE_TAG_GENERATION_MODE, 0);
-    l2 = field_set(l2, gh::GCVM_L2_CNTL_PDE_FAULT_CLASSIFICATION, 0);
-    l2 = field_set(l2, gh::GCVM_L2_CNTL_CONTEXT1_IDENTITY_ACCESS_MODE, 1);
-    l2 = field_set(l2, gh::GCVM_L2_CNTL_IDENTITY_MODE_FRAGMENT_SIZE, 0);
+    l2 = field_set(l2, r.l2_enable, 1);
+    l2 = field_set(l2, r.l2_frag, 0);
+    l2 = field_set(l2, r.l2_default_sys, 1);
+    l2 = field_set(l2, r.l2_pde0_tag, 0);
+    l2 = field_set(l2, r.l2_pde_fault, 0);
+    l2 = field_set(l2, r.l2_ctx1_id, 1);
+    l2 = field_set(l2, r.l2_id_frag, 0);
     wreg32(p, l2_reg, l2);
 
-    let l2_2_reg = ips.reg_offset(GC_HWID, gh::GCVM_L2_CNTL2)?;
+    let l2_2_reg = ips.reg_offset(r.hw_id, r.l2_cntl2)?;
     let mut l2_2 = rreg32(p, l2_2_reg);
-    l2_2 = field_set(l2_2, gh::GCVM_L2_CNTL2_INVALIDATE_ALL_L1_TLBS, 1);
-    l2_2 = field_set(l2_2, gh::GCVM_L2_CNTL2_INVALIDATE_L2_CACHE, 1);
+    l2_2 = field_set(l2_2, r.l2_inv_l1, 1);
+    l2_2 = field_set(l2_2, r.l2_inv_l2, 1);
     wreg32(p, l2_2_reg, l2_2);
 
-    let mut l2_3 = gh::GCVM_L2_CNTL3_DEFAULT;
-    l2_3 = field_set(l2_3, gh::GCVM_L2_CNTL3_BANK_SELECT, 9);
-    l2_3 = field_set(l2_3, gh::GCVM_L2_CNTL3_L2_CACHE_BIGK_FRAGMENT_SIZE, 6);
-    wreg32(p, ips.reg_offset(GC_HWID, gh::GCVM_L2_CNTL3)?, l2_3);
+    let mut l2_3 = r.l2_cntl3_default;
+    l2_3 = field_set(l2_3, r.l2_bank_select, 9);
+    l2_3 = field_set(l2_3, r.l2_bigk_frag, 6);
+    wreg32(p, ips.reg_offset(r.hw_id, r.l2_cntl3)?, l2_3);
 
-    let mut l2_4 = gh::GCVM_L2_CNTL4_DEFAULT;
-    l2_4 = field_set(l2_4, gh::GCVM_L2_CNTL4_VMC_TAP_PDE_REQUEST_PHYSICAL, 0);
-    l2_4 = field_set(l2_4, gh::GCVM_L2_CNTL4_VMC_TAP_PTE_REQUEST_PHYSICAL, 0);
-    wreg32(p, ips.reg_offset(GC_HWID, gh::GCVM_L2_CNTL4)?, l2_4);
+    let mut l2_4 = r.l2_cntl4_default;
+    l2_4 = field_set(l2_4, r.l2_tap_pde, 0);
+    l2_4 = field_set(l2_4, r.l2_tap_pte, 0);
+    wreg32(p, ips.reg_offset(r.hw_id, r.l2_cntl4)?, l2_4);
 
-    let l2_5 = field_set(
-        gh::GCVM_L2_CNTL5_DEFAULT,
-        gh::GCVM_L2_CNTL5_L2_CACHE_SMALLK_FRAGMENT_SIZE,
-        0,
-    );
-    wreg32(p, ips.reg_offset(GC_HWID, gh::GCVM_L2_CNTL5)?, l2_5);
+    let l2_5 = field_set(r.l2_cntl5_default, r.l2_smallk_frag, 0);
+    wreg32(p, ips.reg_offset(r.hw_id, r.l2_cntl5)?, l2_5);
 
-    disable_identity_aperture(
-        p,
-        ips,
-        GC_HWID,
-        [
-            gh::GCVM_L2_CONTEXT1_IDENTITY_APERTURE_LOW_ADDR_LO32,
-            gh::GCVM_L2_CONTEXT1_IDENTITY_APERTURE_LOW_ADDR_HI32,
-            gh::GCVM_L2_CONTEXT1_IDENTITY_APERTURE_HIGH_ADDR_LO32,
-            gh::GCVM_L2_CONTEXT1_IDENTITY_APERTURE_HIGH_ADDR_HI32,
-            gh::GCVM_L2_CONTEXT_IDENTITY_PHYSICAL_OFFSET_LO32,
-            gh::GCVM_L2_CONTEXT_IDENTITY_PHYSICAL_OFFSET_HI32,
-        ],
-    )
-}
-
-fn disable_identity_aperture<P: Platform>(
-    p: &P,
-    ips: &IpTable,
-    hw_id: u16,
-    regs: [Reg; 6],
-) -> Result<(), Error> {
     const VALS: [u32; 6] = [0xffff_ffff, 0x0000_000f, 0, 0, 0, 0];
-    for (reg, val) in regs.into_iter().zip(VALS) {
-        wreg32(p, ips.reg_offset(hw_id, reg)?, val);
+    for (reg, val) in r.identity_aperture.into_iter().zip(VALS) {
+        wreg32(p, ips.reg_offset(r.hw_id, reg)?, val);
     }
     Ok(())
 }
 
-fn init_gfxhub_contexts<P: Platform>(
+fn init_hub_contexts<P: Platform>(
+    r: &HubRegs,
     p: &P,
     ips: &IpTable,
     cfg: &GmcConfig,
     vmid0_pt: Page,
 ) -> Result<(), Error> {
+    // Point VMID 0 at a real zeroed 4 KiB flat page table (`START=0, END=0`,
+    // `PAGE_TABLE_DEPTH=0`, `BASE=vram_to_phys(vmid0_pt) | VALID`), matching
+    // `mmhub_v4_1_0.c:135-150` and `amdgpu_gmc_pd_addr` (`gmc_v12_0.c:488-490`).
+    // VRAM MC addresses in `[fb_base, fb_end]` stay outside `[0, 4 KiB)` and hit flat VRAM.
     let pt_base = cfg.vram_to_phys(vmid0_pt.offset()) | AMDGPU_PTE_VALID;
+    wreg32(p, ips.reg_offset(r.hw_id, r.ctx0_start_lo)?, 0);
+    wreg32(p, ips.reg_offset(r.hw_id, r.ctx0_start_hi)?, 0);
+    wreg32(p, ips.reg_offset(r.hw_id, r.ctx0_end_lo)?, 0);
+    wreg32(p, ips.reg_offset(r.hw_id, r.ctx0_end_hi)?, 0);
+    wreg32(p, ips.reg_offset(r.hw_id, r.ctx0_base_lo)?, pt_base as u32);
     wreg32(
         p,
-        ips.reg_offset(GC_HWID, gh::GCVM_CONTEXT0_PAGE_TABLE_START_ADDR_LO32)?,
-        0,
-    );
-    wreg32(
-        p,
-        ips.reg_offset(GC_HWID, gh::GCVM_CONTEXT0_PAGE_TABLE_START_ADDR_HI32)?,
-        0,
-    );
-    wreg32(
-        p,
-        ips.reg_offset(GC_HWID, gh::GCVM_CONTEXT0_PAGE_TABLE_END_ADDR_LO32)?,
-        0,
-    );
-    wreg32(
-        p,
-        ips.reg_offset(GC_HWID, gh::GCVM_CONTEXT0_PAGE_TABLE_END_ADDR_HI32)?,
-        0,
-    );
-    wreg32(
-        p,
-        ips.reg_offset(GC_HWID, gh::GCVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32)?,
-        pt_base as u32,
-    );
-    wreg32(
-        p,
-        ips.reg_offset(GC_HWID, gh::GCVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32)?,
+        ips.reg_offset(r.hw_id, r.ctx0_base_hi)?,
         (pt_base >> 32) as u32,
     );
 
-    let ctx0_reg = ips.reg_offset(GC_HWID, gh::GCVM_CONTEXT0_CNTL)?;
+    let ctx0_reg = ips.reg_offset(r.hw_id, r.ctx0_cntl)?;
     let mut ctx0 = rreg32(p, ctx0_reg);
-    ctx0 = field_set(ctx0, gh::GCVM_CONTEXT0_CNTL_ENABLE_CONTEXT, 1);
-    ctx0 = field_set(ctx0, gh::GCVM_CONTEXT0_CNTL_PAGE_TABLE_DEPTH, 0);
-    ctx0 = field_set(
-        ctx0,
-        gh::GCVM_CONTEXT0_CNTL_RETRY_PERMISSION_OR_INVALID_PAGE_FAULT,
-        0,
-    );
+    ctx0 = field_set(ctx0, r.ctx0_enable, 1);
+    ctx0 = field_set(ctx0, r.ctx0_depth, 0);
+    ctx0 = field_set(ctx0, r.ctx0_retry, 0);
     wreg32(p, ctx0_reg, ctx0);
 
-    let ctx1_base = ips.reg_offset(GC_HWID, gh::GCVM_CONTEXT1_CNTL)?;
-    let start_lo = ips.reg_offset(GC_HWID, gh::GCVM_CONTEXT1_PAGE_TABLE_START_ADDR_LO32)?;
-    let start_hi = ips.reg_offset(GC_HWID, gh::GCVM_CONTEXT1_PAGE_TABLE_START_ADDR_HI32)?;
-    let end_lo = ips.reg_offset(GC_HWID, gh::GCVM_CONTEXT1_PAGE_TABLE_END_ADDR_LO32)?;
-    let end_hi = ips.reg_offset(GC_HWID, gh::GCVM_CONTEXT1_PAGE_TABLE_END_ADDR_HI32)?;
+    let ctx1_base = ips.reg_offset(r.hw_id, r.ctx1_cntl)?;
+    let start_lo = ips.reg_offset(r.hw_id, r.ctx1_start_lo)?;
+    let start_hi = ips.reg_offset(r.hw_id, r.ctx1_start_hi)?;
+    let end_lo = ips.reg_offset(r.hw_id, r.ctx1_end_lo)?;
+    let end_hi = ips.reg_offset(r.hw_id, r.ctx1_end_hi)?;
     let max_pfn = MAX_VM_PFN - 1;
 
     for i in 0..15u32 {

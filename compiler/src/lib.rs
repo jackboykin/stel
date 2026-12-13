@@ -58,24 +58,44 @@ pub fn placed<L>(
     Ok((l_rows, ra))
 }
 
+fn compile_stage<L, S>(
+    spirv_words: &[u32],
+    spec: &Spec,
+    lower: impl Fn(&spirv::SpvModule, bool) -> Result<L, CompileError>,
+    func: impl Fn(&mut L) -> &mut ir::Function,
+    emit: impl FnOnce(&L, &regalloc::RegAlloc) -> Result<S, CompileError>,
+    exec_words: impl FnOnce(&S) -> &[u32],
+) -> Result<S, CompileError> {
+    let module = spirv::SpvModule::parse(spirv_words, spec)?;
+    let (mut lowered, ra) = placed(|rows| lower(&module, rows), &func)?;
+    #[cfg(debug_assertions)]
+    regcheck::check(func(&mut lowered), &ra)?;
+    let sh = emit(&lowered, &ra)?;
+    #[cfg(debug_assertions)]
+    {
+        let words = exec_words(&sh);
+        gfx12::waitcheck::check(words)?;
+        gfx12::hazardcheck::check(words)?;
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = exec_words;
+    Ok(sh)
+}
+
 pub fn compile_compute(
     spirv_words: &[u32],
     entry: &str,
     spec: &Spec,
     layout: &PipelineLayoutDesc,
 ) -> Result<ComputeShader, CompileError> {
-    let module = spirv::SpvModule::parse(spirv_words, spec)?;
-    let lower = |rows| lower::lower_compute(&module, entry, layout, rows);
-    let (lc, ra) = placed(lower, |l| &mut l.func)?;
-    #[cfg(debug_assertions)]
-    regcheck::check(&lc.func, &ra)?;
-    let sh = gfx12::emit::emit_compute(&lc, &ra)?;
-    #[cfg(debug_assertions)]
-    {
-        gfx12::waitcheck::check(&sh.code[..sh.exec_size / 4])?;
-        gfx12::hazardcheck::check(&sh.code[..sh.exec_size / 4])?;
-    }
-    Ok(sh)
+    compile_stage(
+        spirv_words,
+        spec,
+        |m, rows| lower::lower_compute(m, entry, layout, rows),
+        |l| &mut l.func,
+        gfx12::emit::emit_compute,
+        |sh| &sh.code[..sh.exec_size / 4],
+    )
 }
 
 pub fn compile_vertex(
@@ -84,18 +104,14 @@ pub fn compile_vertex(
     spec: &Spec,
     layout: &PipelineLayoutDesc,
 ) -> Result<VertexShader, CompileError> {
-    let module = spirv::SpvModule::parse(spirv_words, spec)?;
-    let lower = |rows| lower::lower_vertex(&module, entry, layout, rows);
-    let (lv, ra) = placed(lower, |l| &mut l.func)?;
-    #[cfg(debug_assertions)]
-    regcheck::check(&lv.func, &ra)?;
-    let sh = gfx12::emit::emit_vertex(&lv, &ra)?;
-    #[cfg(debug_assertions)]
-    {
-        gfx12::waitcheck::check(&sh.code[..sh.exec_size / 4])?;
-        gfx12::hazardcheck::check(&sh.code[..sh.exec_size / 4])?;
-    }
-    Ok(sh)
+    compile_stage(
+        spirv_words,
+        spec,
+        |m, rows| lower::lower_vertex(m, entry, layout, rows),
+        |l| &mut l.func,
+        gfx12::emit::emit_vertex,
+        |sh| &sh.code[..sh.exec_size / 4],
+    )
 }
 
 pub fn compile_pixel(
@@ -104,18 +120,14 @@ pub fn compile_pixel(
     spec: &Spec,
     layout: &PipelineLayoutDesc,
 ) -> Result<PixelShader, CompileError> {
-    let module = spirv::SpvModule::parse(spirv_words, spec)?;
-    let lower = |rows| lower::lower_pixel(&module, entry, layout, rows);
-    let (lp, ra) = placed(lower, |l| &mut l.func)?;
-    #[cfg(debug_assertions)]
-    regcheck::check(&lp.func, &ra)?;
-    let sh = gfx12::emit::emit_pixel(&lp, &ra)?;
-    #[cfg(debug_assertions)]
-    {
-        gfx12::waitcheck::check(&sh.code[..sh.exec_size / 4])?;
-        gfx12::hazardcheck::check(&sh.code[..sh.exec_size / 4])?;
-    }
-    Ok(sh)
+    compile_stage(
+        spirv_words,
+        spec,
+        |m, rows| lower::lower_pixel(m, entry, layout, rows),
+        |l| &mut l.func,
+        gfx12::emit::emit_pixel,
+        |sh| &sh.code[..sh.exec_size / 4],
+    )
 }
 
 pub fn compile_pixel_tail(key: &PixelTailKey) -> Result<PixelTail, CompileError> {
@@ -184,7 +196,9 @@ mod tests {
     }
 
     pub(crate) fn assemble(text: &str) -> Vec<u32> {
-        let (asm, obj, bin) = (scratch("s"), scratch("o"), scratch("bin"));
+        let asm = scratch("s");
+        let obj = scratch("o");
+        let bin = scratch("bin");
         std::fs::write(&asm, format!(".text\n{text}\n")).unwrap();
         run(Command::new("clang")
             .args(["-target", "amdgcn-amd-amdhsa", "-mcpu=gfx1201", "-c"])
@@ -386,61 +400,67 @@ mod tests {
 
     #[test]
     fn compile_and_disassemble_all_vk_check_shaders() {
-        let cases: &[(&str, &[u8], u32, u32)] = &[
-            (
-                "const_store",
-                include_bytes!("../../vk/check/shaders/const_store.spv"),
-                2,
-                0,
-            ),
-            (
-                "lds_reverse",
-                include_bytes!("../../vk/check/shaders/lds_reverse.spv"),
-                2,
-                0,
-            ),
-            (
-                "grid_store",
-                include_bytes!("../../vk/check/shaders/grid_store.spv"),
-                2,
-                0,
-            ),
-            (
-                "arith_loop",
-                include_bytes!("../../vk/check/shaders/arith_loop.spv"),
-                2,
-                16,
-            ),
-            (
-                "wide_copy",
-                include_bytes!("../../vk/check/shaders/wide_copy.spv"),
-                2,
-                0,
-            ),
-            (
-                "stress_fma",
-                include_bytes!("../../vk/check/shaders/stress_fma.spv"),
-                1,
-                16,
-            ),
-            (
-                "indirect_push",
-                include_bytes!("../../vk/check/shaders/indirect_push.spv"),
-                1,
-                128,
-            ),
+        struct VkCheckShader {
+            name: &'static str,
+            spv: &'static [u8],
+            bindings: u32,
+            push_bytes: u32,
+        }
+        let cases: &[VkCheckShader] = &[
+            VkCheckShader {
+                name: "const_store",
+                spv: include_bytes!("../../vk/check/shaders/const_store.spv"),
+                bindings: 2,
+                push_bytes: 0,
+            },
+            VkCheckShader {
+                name: "lds_reverse",
+                spv: include_bytes!("../../vk/check/shaders/lds_reverse.spv"),
+                bindings: 2,
+                push_bytes: 0,
+            },
+            VkCheckShader {
+                name: "grid_store",
+                spv: include_bytes!("../../vk/check/shaders/grid_store.spv"),
+                bindings: 2,
+                push_bytes: 0,
+            },
+            VkCheckShader {
+                name: "arith_loop",
+                spv: include_bytes!("../../vk/check/shaders/arith_loop.spv"),
+                bindings: 2,
+                push_bytes: 16,
+            },
+            VkCheckShader {
+                name: "wide_copy",
+                spv: include_bytes!("../../vk/check/shaders/wide_copy.spv"),
+                bindings: 2,
+                push_bytes: 0,
+            },
+            VkCheckShader {
+                name: "stress_fma",
+                spv: include_bytes!("../../vk/check/shaders/stress_fma.spv"),
+                bindings: 1,
+                push_bytes: 16,
+            },
+            VkCheckShader {
+                name: "indirect_push",
+                spv: include_bytes!("../../vk/check/shaders/indirect_push.spv"),
+                bindings: 1,
+                push_bytes: 128,
+            },
         ];
-        for &(name, bytes, bindings, push_bytes) in cases {
+        for case in cases {
             let sh = compile_compute(
-                &words(bytes),
+                &words(case.spv),
                 "main",
                 &Spec::default(),
-                &ssbo_layout(bindings, push_bytes),
+                &ssbo_layout(case.bindings, case.push_bytes),
             )
-            .unwrap_or_else(|e| panic!("{name} failed to compile: {e}"));
+            .unwrap_or_else(|e| panic!("{} failed to compile: {e}", case.name));
             assert!(sh.user_data.count <= MAX_COMPUTE_USER_SGPRS);
             let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
-            assert!(dis.contains("s_endpgm"), "{name} missing s_endpgm");
+            assert!(dis.contains("s_endpgm"), "{} missing s_endpgm", case.name);
         }
     }
 

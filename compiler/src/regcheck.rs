@@ -272,13 +272,29 @@ impl ScalarKnown {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum ScalarState {
-    Top,
-    Known(ScalarKnown),
+trait Meet: Clone + PartialEq {
+    fn meet_with(&mut self, other: &Self);
 }
 
-impl ScalarState {
+impl Meet for RegMap {
+    fn meet_with(&mut self, other: &Self) {
+        RegMap::meet_with(self, other);
+    }
+}
+
+impl Meet for ScalarKnown {
+    fn meet_with(&mut self, other: &Self) {
+        ScalarKnown::meet_with(self, other);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Lattice<T> {
+    Top,
+    Known(T),
+}
+
+impl<T: Meet> Lattice<T> {
     fn meet_with(&mut self, other: &Self) -> bool {
         match (self, other) {
             (_, Self::Top) => false,
@@ -295,28 +311,8 @@ impl ScalarState {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum VectorState {
-    Top,
-    Known(RegMap),
-}
-
-impl VectorState {
-    fn meet_with(&mut self, other: &Self) -> bool {
-        match (self, other) {
-            (_, Self::Top) => false,
-            (this @ Self::Top, Self::Known(ok)) => {
-                *this = Self::Known(ok.clone());
-                true
-            }
-            (Self::Known(me), Self::Known(ok)) => {
-                let before = me.clone();
-                me.meet_with(ok);
-                *me != before
-            }
-        }
-    }
-}
+type ScalarState = Lattice<ScalarKnown>;
+type VectorState = Lattice<RegMap>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct WaveState {
@@ -963,7 +959,9 @@ fn check_inst_constraints(
         }
         Op::Wmma { a, b, acc, of } => {
             let at = |v: Val| require_vgpr(func, ra, block, site, v).map(u16::from);
-            let (a, b, acc) = (at(*a)?, at(*b)?, at(*acc)?);
+            let a = at(*a)?;
+            let b = at(*b)?;
+            let acc = at(*acc)?;
             let d = inst.dst.map_or(Ok(acc), at)?;
             let apart = |r: u16, n: u16| r + n <= d || d + 8 <= r;
             let n = u16::from(of.dwords());
@@ -2002,7 +2000,13 @@ mod tests {
     use crate::ir::{BinOp, CmpOp, UnOp, ValInfo};
     use crate::regalloc;
 
-    fn add_func() -> (Function, Val, Val) {
+    struct AddFuncFixture {
+        func: Function,
+        a: Val,
+        b: Val,
+    }
+
+    fn add_func() -> AddFuncFixture {
         let mut func = Function::new(0, 0, 1);
         let b0 = func.new_block();
         let lid = func.emit(b0, ValInfo::V1, Op::LocalIdPacked);
@@ -2012,12 +2016,12 @@ mod tests {
         let sum = func.emit(b0, ValInfo::V1, Op::Bin(BinOp::Add, a, b));
         func.blocks[b0.0].term = Term::EndPgm;
         let _ = sum;
-        (func, a, b)
+        AddFuncFixture { func, a, b }
     }
 
     #[test]
     fn plant_wrong_register_on_use() {
-        let (func, a, b) = add_func();
+        let AddFuncFixture { func, a, b } = add_func();
         let mut ra = regalloc::allocate(&func).unwrap();
         assert_eq!(check(&func, &ra), Ok(()));
 
@@ -2121,7 +2125,7 @@ mod tests {
 
     #[test]
     fn values_and_scratch_stay_below_the_rows() {
-        let (mut func, a, _) = add_func();
+        let AddFuncFixture { mut func, a, .. } = add_func();
         func.rows = 250;
         let mut ra = regalloc::allocate(&func).unwrap();
         assert_eq!(check(&func, &ra), Ok(()));
@@ -2428,7 +2432,7 @@ mod tests {
         ));
 
         // BankMismatch and OutOfRange.
-        let (func, a, _) = add_func();
+        let AddFuncFixture { func, a, .. } = add_func();
         let mut ra = regalloc::allocate(&func).unwrap();
         ra.num_sgprs = 4;
         ra.loc[a.0 as usize] = Some(PhysLoc::Sgpr(0));

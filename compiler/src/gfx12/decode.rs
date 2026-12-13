@@ -1288,6 +1288,45 @@ pub fn is_smem_buffer(op: Op) -> bool {
     )
 }
 
+pub fn is_buffer_store(op: Op) -> bool {
+    matches!(
+        op,
+        Op::BufferStoreB32
+            | Op::BufferStoreB64
+            | Op::BufferStoreB96
+            | Op::BufferStoreB128
+            | Op::BufferStoreB8
+            | Op::BufferStoreB16
+            | Op::BufferStoreFormatXyzw
+    )
+}
+
+pub fn is_image_sample(op: Op) -> bool {
+    matches!(
+        op,
+        Op::ImageSample
+            | Op::ImageSampleL
+            | Op::ImageSampleLz
+            | Op::ImageSampleD
+            | Op::ImageSampleB
+            | Op::ImageGetLod
+            | Op::ImageGather4Lz
+    )
+}
+
+pub fn is_trans(op: Op) -> bool {
+    matches!(
+        op,
+        Op::VExpF32
+            | Op::VLogF32
+            | Op::VRcpF32
+            | Op::VRsqF32
+            | Op::VSqrtF32
+            | Op::VSinF32
+            | Op::VCosF32
+    )
+}
+
 pub fn is_buffer_atomic(op: Op) -> bool {
     matches!(
         op,
@@ -1779,12 +1818,10 @@ mod tests {
             1 => format!("s{r}"),
             n => format!("s[{}:{r}]", r + 1 - n),
         };
-        let (v5, v7, v9, v11) = (
-            v(5, result),
-            v(7, source[0]),
-            v(9, source[1]),
-            v(11, source[2]),
-        );
+        let v5 = v(5, result);
+        let v7 = v(7, source[0]);
+        let v9 = v(9, source[1]);
+        let v11 = v(11, source[2]);
         match op {
             Op::VNop => vec!["v_nop".into()],
             Op::VReadfirstlaneB32 => vec![format!("{n} s5, v7")],
@@ -1974,7 +2011,9 @@ mod tests {
         ("v_fma_f32 v5, -v7, |s9|, 0x40490fdb", |i| {
             i.dst == Dst::Vgpr(5)
                 && i.src == [Src::Vgpr(7), Src::Sgpr(9), Src::Lit(0x4049_0fdb)]
-                && (i.neg, i.abs, i.words) == (1, 2, 3)
+                && i.neg == 1
+                && i.abs == 2
+                && i.words == 3
         }),
         ("v_cmp_lt_f32_e64 s5, v7, 1.0", |i| {
             i.sdst == Dst::Sgpr(5) && i.src[..2] == [Src::Vgpr(7), Src::Inline(242)]
@@ -2099,20 +2138,25 @@ mod tests {
             "global_atomic_ordered_add_b64 v[2:3], v7, v[4:5], s[8:9] offset:-16 th:TH_ATOMIC_RETURN",
             |i| {
                 i.dst == Dst::Vgpr(2)
-                    && (i.mem.base, i.mem.vaddr, i.mem.data) == (8, 7, 4)
+                    && i.mem.base == 8
+                    && i.mem.vaddr == 7
+                    && i.mem.data == 4
                     && i.mem.offset == (-16i32) as u32
             },
         ),
         ("global_atomic_add_u32 v7, v5, s[8:9] offset:4", |i| {
             i.dst == Dst::None
-                && (i.mem.base, i.mem.vaddr, i.mem.data, i.mem.offset) == (8, 7, 5, 4)
+                && i.mem.base == 8
+                && i.mem.vaddr == 7
+                && i.mem.data == 5
+                && i.mem.offset == 4
         }),
         ("ds_store_b64 v7, v[8:9] offset:516", |i| {
-            (i.mem.base, i.mem.data, i.mem.offset) == (7, 8, 516)
+            i.mem.base == 7 && i.mem.data == 8 && i.mem.offset == 516
         }),
         ("ds_cmpstore_rtn_b32 v5, v7, v6, v8 offset:16", |i| {
             let m = i.mem;
-            i.dst == Dst::Vgpr(5) && (m.base, m.data, m.data1, m.offset) == (7, 6, 8, 16)
+            i.dst == Dst::Vgpr(5) && m.base == 7 && m.data == 6 && m.data1 == 8 && m.offset == 16
         }),
         ("ds_load_b128 v[12:15], v7 offset:65535", |i| {
             i.dst == Dst::Vgpr(12) && (i.mem.base, i.mem.offset) == (7, 65535)
@@ -2121,22 +2165,23 @@ mod tests {
             "image_load v[4:5], [v1, v2, v3], s[8:15] dmask:0x9 dim:SQ_RSRC_IMG_2D_ARRAY",
             |i| {
                 let m = i.img;
-                (m.rsrc, &m.addr[..3], m.data, m.dmask, m.dim)
-                    == (8, &[1, 2, 3][..], 4, 9, DIM_2D_ARRAY)
+                m.rsrc == 8
+                    && m.addr[..3] == [1, 2, 3]
+                    && m.data == 4
+                    && m.dmask == 9
+                    && m.dim == DIM_2D_ARRAY
             },
         ),
         (
             "image_sample_lz v5, [v1, v2], s[12:19], s[20:23] dmask:0x2 dim:SQ_RSRC_IMG_2D",
             |i| {
                 let m = i.img;
-                (
-                    m.rsrc,
-                    m.samp,
-                    m.addr[..2] == [1, 2],
-                    m.data,
-                    m.dmask,
-                    m.dim,
-                ) == (12, 20, true, 5, 2, DIM_2D)
+                m.rsrc == 12
+                    && m.samp == 20
+                    && m.addr[..2] == [1, 2]
+                    && m.data == 5
+                    && m.dmask == 2
+                    && m.dim == DIM_2D
             },
         ),
     ];
