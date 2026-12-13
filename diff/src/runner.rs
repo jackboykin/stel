@@ -194,6 +194,7 @@ struct Opts {
     skip_done: bool,
     timeout_ms: u64,
     repeat: u32,
+    rounds: u32,
     paths: Vec<String>,
 }
 
@@ -205,6 +206,7 @@ fn opts(args: &[String]) -> Result<Opts, String> {
         skip_done: false,
         timeout_ms: 2000,
         repeat: 1,
+        rounds: 1,
         paths: Vec::new(),
     };
     let mut it = args.iter();
@@ -216,6 +218,7 @@ fn opts(args: &[String]) -> Result<Opts, String> {
             "--out" => o.out = PathBuf::from(val()?),
             "--timeout-ms" => o.timeout_ms = val()?.parse().map_err(|_| "bad --timeout-ms")?,
             "--repeat" => o.repeat = val()?.parse().map_err(|_| "bad --repeat")?,
+            "--rounds" => o.rounds = val()?.parse().map_err(|_| "bad --rounds")?,
             "--skip-done" => o.skip_done = true,
             p => o.paths.push(p.to_string()),
         }
@@ -291,7 +294,7 @@ pub(crate) fn run(args: &[String]) -> Result<u32, String> {
         };
         log(format!("begin {name}"))?;
         // SAFETY: as above.
-        match unsafe { run_case(&vk, &case, o.timeout_ms, o.repeat) } {
+        match unsafe { run_case(&vk, &case, o.timeout_ms, (o.repeat, o.rounds)) } {
             Ok(Outcome::Ran(bytes)) => {
                 std::fs::write(o.out.join(format!("{name}.bin")), bytes)
                     .map_err(|e| e.to_string())?;
@@ -565,7 +568,12 @@ unsafe fn destroy(vk: &Vk, o: &Objects) {
     }
 }
 
-unsafe fn run_case(vk: &Vk, case: &Case, timeout_ms: u64, repeat: u32) -> Result<Outcome, String> {
+unsafe fn run_case(
+    vk: &Vk,
+    case: &Case,
+    timeout_ms: u64,
+    times: (u32, u32),
+) -> Result<Outcome, String> {
     if case.iface.uses_images {
         return Ok(Outcome::Skipped(
             "images and samplers are not seeded".into(),
@@ -573,7 +581,7 @@ unsafe fn run_case(vk: &Vk, case: &Case, timeout_ms: u64, repeat: u32) -> Result
     }
     let mut o = Objects::default();
     // SAFETY: as for the batch.
-    let r = unsafe { dispatch_case(vk, case, timeout_ms, repeat, &mut o) };
+    let r = unsafe { dispatch_case(vk, case, timeout_ms, times, &mut o) };
     if !matches!(r, Ok(Outcome::Hung) | Err(_)) {
         // SAFETY: the queue is idle (the fence signalled or nothing ran).
         unsafe { destroy(vk, &o) };
@@ -593,7 +601,7 @@ unsafe fn dispatch_case(
     vk: &Vk,
     case: &Case,
     timeout_ms: u64,
-    repeat: u32,
+    (repeat, rounds): (u32, u32),
     o: &mut Objects,
 ) -> Result<Outcome, String> {
     // SAFETY: `vk` holds a live device and pool; all Vulkan pointers are valid for each call.
@@ -699,7 +707,12 @@ unsafe fn dispatch_case(
             )));
         }
         let sets = bind_buffers(vk, case, o)?;
-        record_and_wait(vk, case, o, &sets, timeout_ms, repeat)
+        for _ in 1..rounds {
+            if let Outcome::Hung = record_and_wait(vk, case, o, &sets, timeout_ms, repeat, false)? {
+                return Ok(Outcome::Hung);
+            }
+        }
+        record_and_wait(vk, case, o, &sets, timeout_ms, repeat, true)
     }
 }
 
@@ -817,6 +830,7 @@ unsafe fn record_and_wait(
     sets: &[VkDescriptorSet],
     timeout_ms: u64,
     repeat: u32,
+    read: bool,
 ) -> Result<Outcome, String> {
     // SAFETY: `vk`, `pipe`, `layout`, and `sets` are live on `vk.device`.
     unsafe {
@@ -896,6 +910,9 @@ unsafe fn record_and_wait(
         if repeat > 1 {
             let us = start.elapsed().as_micros();
             println!("time {} x{repeat} {us} us", case.name);
+        }
+        if !read {
+            return Ok(Outcome::Ran(Vec::new()));
         }
         if !vk.coherent {
             let r = VkMappedMemoryRange {
