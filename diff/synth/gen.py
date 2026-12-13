@@ -360,7 +360,7 @@ shader(
     extra="shared uvec4 shv[64];\n",
 )
 
-for n in (8, 16, 32, 48, 64, 96, 128, 192, 256):
+for n in (8, 16, 32, 48, 64, 96, 128, 192, 256, 384):
     decl = "\n".join(f"  uint v{k} = ia[i + {k}u] * {2 * k + 1}u;" for k in range(n))
     mix = "\n".join(f"  v{k} ^= v{(k * 7 + 3) % n} >> {k % 31 + 1};" for k in range(n))
     tail = " + ".join(f"v{k} * {k + 1}u" for k in range(n))
@@ -372,6 +372,26 @@ for n in (8, 16, 32, 48, 64, 96, 128, 192, 256):
     shader(
         f"rpl_{n}",
         f"{decl}\n  for (uint t = 0u; t < (ia[i] & 3u) + 1u; t++) {{\n{lbody}\n  }}\n  ou[i] = {tail};",
+    )
+    # radv runs out of memory compiling the 384 of this.
+    if n in (192, 256):
+        rot = (
+            f"uint r = v0;"
+            + "".join(f" v{k} = v{k + 1};" for k in range(n - 1))
+            + f" v{n - 1} = r;"
+        )
+        shader(
+            f"rpn_{n}",
+            f"{decl}\n  for (uint t = 0u; t < (ia[i] & 3u) + 1u; t++) {{\n"
+            f"    for (uint u = 0u; u < ((ia[i] >> 2) & 3u); u++) {{\n{lbody}\n"
+            f"      if ((u ^ i) % 3u == 0u) {{ {rot} }}\n    }}\n    {rot}\n  }}\n  ou[i] = {tail};",
+        )
+
+for n in (24, 64, 300):
+    shader(
+        f"arr_{n}",
+        f"  uint a[{n}];\n  for (uint k = 0u; k < {n}u; k++) a[(k + ia[i]) % {n}u] = ia[i + k] + k;\n"
+        f"  uint acc = 0u;\n  for (uint k = 0u; k < {n}u; k++) acc = acc * 3u ^ a[(k * 7u + i) % {n}u];\n  ou[i] = acc;",
     )
 
 fails = 0
