@@ -327,6 +327,31 @@ pub(crate) fn approximate(op: Op) -> bool {
 
 /// Output modifiers of §7.2.3.1: omod scales (and flushes denormals,
 /// -0 becoming +0), then clamp to [0, 1] with NaN to 0.
+pub(crate) fn fma_mix(s: [u32; 3], opsel: u8, abs: u8, neg: u8, clamp: bool, fp: Fp) -> u32 {
+    let vals: [u32; 3] = core::array::from_fn(|k| {
+        let mut bits = if opsel >> (3 + k) & 1 != 0 {
+            let h = if opsel >> k & 1 != 0 {
+                (s[k] >> 16) as u16
+            } else {
+                s[k] as u16
+            };
+            let r = math::f32_of_f16(fp.input16(h)).to_bits();
+            if is_nan(r) { r | QUIET } else { r }
+        } else {
+            s[k]
+        };
+        if abs >> k & 1 != 0 {
+            bits &= !SIGN;
+        }
+        if neg >> k & 1 != 0 {
+            bits ^= SIGN;
+        }
+        bits
+    });
+    let res = arith(fp, vals, |[x, y, z]| math::fma_f32(x, y, z));
+    out_mods(res, 0, clamp)
+}
+
 pub(crate) fn out_mods(x: u32, omod: u8, clamp: bool) -> u32 {
     let mut r = x;
     if omod != 0 && !is_nan(r) {

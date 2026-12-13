@@ -111,6 +111,27 @@ impl Cpol {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Vop3pMods {
+    pub op_sel: [bool; 3],
+    pub op_sel_hi: [bool; 3],
+    pub neg_lo: [bool; 3],
+    pub neg_hi: [bool; 3],
+    pub clamp: bool,
+}
+
+impl Default for Vop3pMods {
+    fn default() -> Self {
+        Self {
+            op_sel: [false; 3],
+            op_sel_hi: [true; 3],
+            neg_lo: [false; 3],
+            neg_hi: [false; 3],
+            clamp: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Vop3Mods {
     pub abs: [bool; 3],
@@ -487,16 +508,18 @@ impl Asm {
             .push((0b0111111u32 << 25) | ((vdst as u32) << 17) | ((op & 0xff) << 9) | DPP16_SRC);
         self.dpp16(src0, perm);
     }
-    pub fn vop3p(&mut self, op: u32, dst: u8, src: [Src; 3], neg_lo: [bool; 3], clamp: bool) {
-        let neg = (neg_lo[0] as u32) | ((neg_lo[1] as u32) << 1) | ((neg_lo[2] as u32) << 2);
-        // op_sel_hi is set for every source, as llvm writes it.
+    pub fn vop3p(&mut self, op: u32, dst: u8, src: [Src; 3], mods: Vop3pMods) {
+        let bits3 = |b: [bool; 3]| (b[0] as u32) | ((b[1] as u32) << 1) | ((b[2] as u32) << 2);
         let dw0 = (0b1100_1100u32 << 24)
             | ((op & 0x7f) << 16)
-            | ((clamp as u32) << 15)
-            | (1 << 14)
+            | ((mods.clamp as u32) << 15)
+            | ((mods.op_sel_hi[2] as u32) << 14)
+            | (bits3(mods.op_sel) << 11)
+            | (bits3(mods.neg_hi) << 8)
             | (dst as u32);
-        let dw1 = (neg << 29)
-            | (0b11 << 27)
+        let dw1 = (bits3(mods.neg_lo) << 29)
+            | ((mods.op_sel_hi[1] as u32) << 28)
+            | ((mods.op_sel_hi[0] as u32) << 27)
             | ((self.src(src[2]) & 0x1ff) << 18)
             | ((self.src(src[1]) & 0x1ff) << 9)
             | (self.src(src[0]) & 0x1ff);
@@ -1189,7 +1212,7 @@ mod tests {
     fn a_matrix_multiply_is_the_words_llvm_writes() {
         let mut a = Asm::new();
         let src = [Src::Vgpr(8), Src::Vgpr(12), Src::Vgpr(0)];
-        a.vop3p(d::OP_V_WMMA_F32_16X16X16_F16, 0, src, [false; 3], false);
+        a.vop3p(d::OP_V_WMMA_F32_16X16X16_F16, 0, src, Vop3pMods::default());
         assert_eq!(a.dwords(), [0xcc40_4000, 0x1c02_1908]);
         let mut a = Asm::new();
         let src = [Src::Vgpr(8), Src::Vgpr(10), Src::Vgpr(0)];
@@ -1197,8 +1220,10 @@ mod tests {
             d::OP_V_WMMA_I32_16X16X16_IU8,
             0,
             src,
-            [true, false, false],
-            false,
+            Vop3pMods {
+                neg_lo: [true, false, false],
+                ..Vop3pMods::default()
+            },
         );
         // `v_wmma_i32_16x16x16_iu8 v[0:7], v[8:9], v[10:11], v[0:7] neg_lo:[1,0,0]`.
         assert_eq!(a.dwords(), [0xcc44_4000, 0x3c02_1508]);

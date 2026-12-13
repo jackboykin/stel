@@ -1619,4 +1619,34 @@ mod tests {
             "expected global_store_b128 widen:\n{dis}"
         );
     }
+
+    #[test]
+    fn half_unpack_fuses_into_v_fma_mix_f32() {
+        let spv = compile_glsl(
+            r#"
+            #version 450
+            layout(local_size_x = 32) in;
+            layout(set = 0, binding = 0) readonly buffer In { uint pk[]; };
+            layout(set = 0, binding = 1) writeonly buffer Out { float dst[]; };
+            void main() {
+                uint i = gl_GlobalInvocationID.x;
+                vec2 a = unpackHalf2x16(pk[2u * i]);
+                vec2 b = unpackHalf2x16(pk[2u * i + 1u]);
+                float acc = fma(a.x, b.x, 0.0);
+                acc = fma(a.y, b.y, acc);
+                dst[i] = acc + a.y;
+            }
+            "#,
+        );
+        let sh = compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(2, 0)).unwrap();
+        let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
+        assert!(
+            dis.contains("v_fma_mix_f32"),
+            "expected v_fma_mix_f32:\n{dis}"
+        );
+        assert!(
+            !dis.contains("v_cvt_f32_f16"),
+            "unexpected unfused v_cvt_f32_f16:\n{dis}"
+        );
+    }
 }

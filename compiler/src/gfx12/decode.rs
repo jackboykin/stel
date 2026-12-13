@@ -103,6 +103,7 @@ ops! {
     VFmaF32 "v_fma_f32", VBfeU32 "v_bfe_u32", VBfeI32 "v_bfe_i32", VBfiB32 "v_bfi_b32",
     VMulLoU32 "v_mul_lo_u32", VMulHiU32 "v_mul_hi_u32", VMulHiI32 "v_mul_hi_i32",
     VDot4I32Iu8 "v_dot4_i32_iu8", VDot4U32U8 "v_dot4_u32_u8",
+    VFmaMixF32 "v_fma_mix_f32",
     VWmmaF32F16 "v_wmma_f32_16x16x16_f16", VWmmaI32Iu8 "v_wmma_i32_16x16x16_iu8",
     VLshlAddU32 "v_lshl_add_u32", VAdd3U32 "v_add3_u32", VBcntU32B32 "v_bcnt_u32_b32", VMbcntLoU32B32 "v_mbcnt_lo_u32_b32",
     VCvtPknormU16F32 "v_cvt_pk_norm_u16_f32", VCvtPknormI16F32 "v_cvt_pk_norm_i16_f32",
@@ -482,6 +483,7 @@ const VOPC: &[(u32, Op)] = &[
 const VOP3P: &[(u32, Op)] = &[
     (d::OP_V_DOT4_I32_IU8, Op::VDot4I32Iu8),
     (d::OP_V_DOT4_U32_U8, Op::VDot4U32U8),
+    (d::OP_V_FMA_MIX_F32, Op::VFmaMixF32),
     (d::OP_V_WMMA_F32_16X16X16_F16, Op::VWmmaF32F16),
     (d::OP_V_WMMA_I32_16X16X16_IU8, Op::VWmmaI32Iu8),
 ];
@@ -1075,6 +1077,8 @@ fn vop3p(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
     for (k, s) in i.src.iter_mut().enumerate() {
         *s = w.src(bits(w1, 9 * k as u32 + 8, 9 * k as u32), 2, &mut lit)?;
     }
+    i.abs = bits(w0, 10, 8) as u8;
+    i.opsel = (bits(w0, 13, 11) | (bits(w1, 28, 27) << 3) | (bits(w0, 14, 14) << 5)) as u8;
     i.neg = bits(w1, 31, 29) as u8;
     i.clamp = bits(w0, 15, 15) != 0;
     i.words += u8::from(lit);
@@ -1719,6 +1723,9 @@ mod tests {
             Op::VInterpP10F32 | Op::VInterpP2F32 => vec![format!("{n} v5, v7, v9, v11 wait_exp:2")],
             Op::VDot4I32Iu8 => vec![format!("{n} v5, v7, v9, v11 neg_lo:[1,0,0]")],
             Op::VDot4U32U8 => vec![format!("{n} v5, v7, v9, v11")],
+            Op::VFmaMixF32 => vec![format!(
+                "{n} v5, v7, v9, v11 op_sel:[1,0,0] op_sel_hi:[1,1,0]"
+            )],
             Op::VWmmaF32F16 => vec![format!("{n} {v5}, {v7}, {v9}, {v11}")],
             Op::VWmmaI32Iu8 => vec![format!("{n} {v5}, {v7}, {v9}, {v11} neg_lo:[1,0,0]")],
             _ if VOP1.iter().any(|t| t.1 == op) => {

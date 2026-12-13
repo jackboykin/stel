@@ -17,6 +17,7 @@ pub fn optimize(func: &mut Function) {
     share_values(func);
     dce(func);
     fuse_lshl_add(func);
+    fuse_fma_mix(func);
     sink_loads(func);
     hoist_loads(func);
     sink_stores(func);
@@ -1419,6 +1420,7 @@ fn reach(op: &Op, dst: Bank, bank: impl Fn(Val) -> Bank) -> Option<Reach> {
             | Op::BfeI32 { .. }
             | Op::VLshlAddU32 { .. }
             | Op::VFma(_, _, _)
+            | Op::VFmaMix { .. }
             | Op::Dot4 { .. }
             | Op::SLoad {
                 coherent: false,
@@ -1572,6 +1574,99 @@ fn fuse_lshl_add(func: &mut Function) {
                 inst.op = op;
             }
         }
+    }
+}
+
+/// Fuses f16-to-f32 conversions (including high-half extraction) into
+/// `VFma` and `AddF`, emitting `v_fma_mix_f32`.
+fn fuse_fma_mix(func: &mut Function) {
+    let n = func.values.len();
+    let mut konst: Vec<Option<u32>> = vec![None; n];
+    let mut lshr16: Vec<Option<Val>> = vec![None; n];
+    let mut cvt_f16: Vec<Option<(Val, bool)>> = vec![None; n];
+    let reg = |v: Val, values: &[ValInfo]| {
+        values[v.0 as usize].width == 1
+            && matches!(values[v.0 as usize].bank, Bank::Sgpr | Bank::Vgpr)
+    };
+    for blk in &func.blocks {
+        for inst in &blk.insts {
+            let Some(d) = inst.dst else { continue };
+            match inst.op {
+                Op::Const(c) => konst[d.0 as usize] = Some(c),
+                Op::Bin(BinOp::Lshr, w, k)
+                    if konst[k.0 as usize] == Some(16)
+                        && reg(w, &func.values)
+                        && konst[w.0 as usize].is_none() =>
+                {
+                    lshr16[d.0 as usize] = Some(w);
+                }
+                Op::BfeU32 {
+                    src: w,
+                    offset: 16,
+                    width: 16,
+                } if reg(w, &func.values) && konst[w.0 as usize].is_none() => {
+                    lshr16[d.0 as usize] = Some(w);
+                }
+                Op::Un(UnOp::CvtF32F16, h) if konst[h.0 as usize].is_none() => {
+                    if let Some(w) = lshr16[h.0 as usize] {
+                        cvt_f16[d.0 as usize] = Some((w, true));
+                    } else if reg(h, &func.values) {
+                        cvt_f16[d.0 as usize] = Some((h, false));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mix = |ops: [Val; 3]| -> Option<Op> {
+        let mut src = ops;
+        let mut f16 = 0u8;
+        let mut hi = 0u8;
+        for (k, v) in src.iter_mut().enumerate() {
+            if let Some((w, is_hi)) = cvt_f16.get(v.0 as usize).copied().flatten() {
+                *v = w;
+                f16 |= 1 << k;
+                if is_hi {
+                    hi |= 1 << k;
+                }
+            }
+        }
+        (f16 != 0).then_some(Op::VFmaMix { src, f16, hi })
+    };
+    for bi in 0..func.blocks.len() {
+        let old = core::mem::take(&mut func.blocks[bi].insts);
+        let mut out = Vec::with_capacity(old.len());
+        for mut inst in old {
+            let v1 = inst
+                .dst
+                .is_some_and(|d| func.values[d.0 as usize] == ValInfo::V1);
+            if !v1 {
+                out.push(inst);
+                continue;
+            }
+            match inst.op {
+                Op::VFma(a, b, c) => {
+                    if let Some(op) = mix([a, b, c]) {
+                        inst.op = op;
+                    }
+                }
+                Op::Bin(BinOp::AddF, a, b)
+                    if cvt_f16[a.0 as usize].is_some() || cvt_f16[b.0 as usize].is_some() =>
+                {
+                    let one = func.new_val(ValInfo::S1);
+                    out.push(Inst {
+                        dst: Some(one),
+                        op: Op::Const(1.0f32.to_bits()),
+                    });
+                    if let Some(op) = mix([a, one, b]) {
+                        inst.op = op;
+                    }
+                }
+                _ => {}
+            }
+            out.push(inst);
+        }
+        func.blocks[bi].insts = out;
     }
 }
 

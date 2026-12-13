@@ -364,6 +364,13 @@ pub enum Op {
         b: Val,
     },
     VFma(Val, Val, Val),
+    /// Mixed f16/f32 fused multiply-add (`v_fma_mix_f32`): operand `k` is f16
+    /// when `f16 & (1 << k) != 0`, taking the high half when `hi & (1 << k) != 0`.
+    VFmaMix {
+        src: [Val; 3],
+        f16: u8,
+        hi: u8,
+    },
     /// The four byte products of `a` and `b` summed onto `acc`; `signed`
     /// says which of `a` and `b` hold signed bytes.
     Dot4 {
@@ -625,6 +632,7 @@ macro_rules! each_use {
                 if_false: c,
             }
             | Op::VFma(a, b, c)
+            | Op::VFmaMix { src: [a, b, c], .. }
             | Op::Dot4 { a, b, acc: c, .. }
             | Op::Wmma { a, b, acc: c, .. }
             | Op::VInterpP2 { p: a, j: b, acc: c } => {
@@ -926,6 +934,7 @@ impl Function {
             | Op::BfeI32 { .. }
             | Op::VLshlAddU32 { .. }
             | Op::VFma(_, _, _)
+            | Op::VFmaMix { .. }
             | Op::Dot4 { .. }
             | Op::Wmma { .. }
             | Op::SLoad { .. }

@@ -801,12 +801,37 @@ impl Wave {
         Ok(())
     }
 
+    fn fma_mix(&mut self, i: &Inst, fp: Fp) -> Result<(), SimError> {
+        let Dst::Vgpr(d) = i.dst else {
+            return Err(SimError::Unsupported(format!(
+                "{} destination {:?} at byte {:#x}",
+                i.op.name(),
+                i.dst,
+                self.pc * 4
+            )));
+        };
+        let exec = self.exec();
+        for lane in (0..LANES).filter(|l| exec >> l & 1 != 0) {
+            let s = [
+                self.read(i.src[0], lane)?,
+                self.read(i.src[1], lane)?,
+                self.read(i.src[2], lane)?,
+            ];
+            let res = valu::fma_mix(s, i.opsel, i.abs, i.neg, i.clamp, fp);
+            self.put_v(usize::from(d), lane, res)?;
+        }
+        Ok(())
+    }
+
     fn valu(&mut self, i: &Inst, fp: Fp, approx: &mut Vec<&'static str>) -> Result<(), SimError> {
         if let Op::VDot4I32Iu8 | Op::VDot4U32U8 = i.op {
             return self.dot4(i);
         }
         if let Op::VWmmaF32F16 | Op::VWmmaI32Iu8 = i.op {
             return self.wmma(i);
+        }
+        if i.op == Op::VFmaMixF32 {
+            return self.fma_mix(i, fp);
         }
         self.check_mods(i)?;
         let exec = self.exec();
@@ -1342,5 +1367,34 @@ mod tests {
         assert_eq!(wave.s(12), 0x8877);
         assert_eq!(wave.s(13), 0x66);
         assert_eq!(wave.s(14), 0x8877);
+    }
+
+    #[test]
+    fn fma_mix_selects_low_and_high_halves() {
+        let lines: Vec<String> = [
+            "v_fma_mix_f32 v3, v0, v1, v2 op_sel:[0,0,0] op_sel_hi:[1,1,0]",
+            "v_fma_mix_f32 v4, v0, v1, v3 op_sel:[1,1,0] op_sel_hi:[1,1,0]",
+            "s_endpgm",
+        ]
+        .map(String::from)
+        .to_vec();
+        let words = assemble(&lines);
+        let mut prog = Program::new(Code::Words(&words), Fp::from_float_mode(0).unwrap());
+        let mut mem = Memory::default();
+        let mut wave = Wave::new(5);
+        wave.set_sgpr(decode::EXEC_LO, 1);
+        // f16(1.5) = 0x3e00, f16(-2.0) = 0xc000; f16(3.0) = 0x4200, f16(4.0) = 0x4400
+        wave.set_vgpr(0, 0, 0xc000_3e00);
+        wave.set_vgpr(1, 0, 0x4400_4200);
+        wave.set_vgpr(2, 0, 0.5f32.to_bits());
+        let mut approx = Vec::new();
+        let mut env = Env {
+            mem: &mut mem,
+            lds: &mut [],
+            approx: &mut approx,
+        };
+        while wave.step(&mut prog, &mut env).unwrap() != Flow::End {}
+        assert_eq!(f32::from_bits(wave.v(3, 0).unwrap()), 5.0);
+        assert_eq!(f32::from_bits(wave.v(4, 0).unwrap()), -3.0);
     }
 }

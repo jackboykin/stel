@@ -9,7 +9,7 @@ use super::rsrc::{
 use super::wait::WaitState;
 use crate::gfx12::encode::{
     Asm, BARRIER_WORKGROUP_IMM, BARRIER_WORKGROUP_SRC, Cpol, Label, MAX_SGPRS, MAX_VGPRS, Sdst,
-    Src, VBuffer, VGlobal, VImage, VSample, Vop3Mods,
+    Src, VBuffer, VGlobal, VImage, VSample, Vop3Mods, Vop3pMods,
 };
 use crate::gfx12::isa_defs as d;
 use crate::ir::{
@@ -1167,8 +1167,11 @@ impl<'a> Emitter<'a> {
                 let src = [self.src_of(a)?, self.src_of(b)?, self.src_of(acc)?];
                 let vd = self.vdst_of(Self::need_dst(dst, "Dot4")?)?;
                 let src = self.valu_sources(src);
-                let neg_lo = [signed[0], signed[1], false];
-                self.asm.vop3p(d::OP_V_DOT4_I32_IU8, vd, src, neg_lo, false);
+                let mods = Vop3pMods {
+                    neg_lo: [signed[0], signed[1], false],
+                    ..Vop3pMods::default()
+                };
+                self.asm.vop3p(d::OP_V_DOT4_I32_IU8, vd, src, mods);
             }
             Op::Wmma { a, b, acc, of } => {
                 let (va, vb, vc) = (self.vgpr_num(a)?, self.vgpr_num(b)?, self.vgpr_num(acc)?);
@@ -1181,7 +1184,11 @@ impl<'a> Emitter<'a> {
                         (d::OP_V_WMMA_I32_16X16X16_IU8, [a, b, false])
                     }
                 };
-                self.asm.vop3p(op, vd, src, neg_lo, false);
+                let mods = Vop3pMods {
+                    neg_lo,
+                    ..Vop3pMods::default()
+                };
+                self.asm.vop3p(op, vd, src, mods);
                 (self.wmma_from, self.wmma_wrote) = (self.asm.dwords().len(), Some(vd));
             }
             Op::VFma(a, b, c) => {
@@ -1193,6 +1200,22 @@ impl<'a> Emitter<'a> {
                     _ => d::OP_V_FMA_F32,
                 };
                 self.emit_vop3(op, vd, sa, sb, sc, Vop3Mods::default());
+            }
+            Op::VFmaMix { src, f16, hi } => {
+                let srcs = [
+                    self.src_of(src[0])?,
+                    self.src_of(src[1])?,
+                    self.src_of(src[2])?,
+                ];
+                let vd = self.vdst_of(Self::need_dst(dst, "VFmaMix")?)?;
+                let srcs = self.valu_sources(srcs);
+                let bit = |m: u8, k: u8| m >> k & 1 != 0;
+                let mods = Vop3pMods {
+                    op_sel: [bit(hi, 0), bit(hi, 1), bit(hi, 2)],
+                    op_sel_hi: [bit(f16, 0), bit(f16, 1), bit(f16, 2)],
+                    ..Vop3pMods::default()
+                };
+                self.asm.vop3p(d::OP_V_FMA_MIX_F32, vd, srcs, mods);
             }
             Op::Cmp(cmp, a, b) => {
                 let (sa, sb) = (self.src_of(a)?, self.src_of(b)?);
