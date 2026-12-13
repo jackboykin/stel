@@ -123,15 +123,26 @@ static STEL_CURSOR_SIDE: u32 = CURSOR_SIDE as u32;
 type Slots = Bits<2>;
 const _: () = assert!(MAX_GFX_QUEUE_SLOTS <= 2 * 64);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CardState {
+    Down,
+    Live,
+    Dead,
+    Resetting,
+    Failed,
+}
+
+impl CardState {
+    const fn has_dev(self) -> bool {
+        matches!(self, Self::Live | Self::Dead | Self::Resetting)
+    }
+}
+
 struct Inner {
     /// Initialized in place by `Device::bring_up_in_place` and torn down in
     /// place at shutdown/reset so the several-KiB device never lives on the stack.
     dev: MaybeUninit<Device<Kp>>,
-    live: bool,
-    /// Mes stopped answering or recovery failed. Every later call fails at once
-    /// until mode1 recovery brings a fresh generation up.
-    dead: bool,
-    resetting: bool,
+    state: CardState,
     /// Monotonic generation bumped on every mode1 reset; pre-reset opens and
     /// BOs see a mismatch and never touch the new generation's hardware state.
     epoch: u64,
@@ -143,42 +154,36 @@ impl Inner {
     /// Shut a live device down, which resets the card. Whether the card was
     /// reset, or was down already, and so reaches no host memory.
     fn shut_down(&mut self) -> bool {
-        if !self.live {
+        if !self.state.has_dev() {
             return true;
         }
-        // SAFETY: `dev` is initialized while `live` is true.
-        let ok = match unsafe { self.dev.assume_init_mut() }.shutdown_in_place() {
+        self.state = CardState::Down;
+        // SAFETY: `dev` was initialized by `bring_up_in_place` while `state.has_dev()`.
+        match unsafe { Device::shutdown_in_place(&mut self.dev) } {
             Ok(()) => true,
             Err(e) => {
                 pr_err!("shutdown: {}\n", Show(e));
                 false
             }
-        };
-        self.live = false;
-        // SAFETY: `dev` is torn down and no longer live.
-        unsafe { core::ptr::drop_in_place(self.dev.as_mut_ptr()) };
-        ok
+        }
     }
-}
-
-impl Inner {
     fn halt(&mut self) {
-        if !self.live {
+        if !self.state.has_dev() {
             return;
         }
-        // SAFETY: `dev` is initialized while `live` is true.
+        // SAFETY: `dev` is initialized while `state.has_dev()` is true.
         if let Err(e) = unsafe { self.dev.assume_init_mut() }.halt() {
             pr_err!("halt: {}\n", Show(e));
         }
-        self.dead = true;
+        self.state = CardState::Dead;
     }
 }
 
 impl Drop for Inner {
     fn drop(&mut self) {
-        if self.live {
-            self.live = false;
-            // SAFETY: `dev` is initialized while `live` is true.
+        if self.state.has_dev() {
+            self.state = CardState::Down;
+            // SAFETY: `dev` is initialized while `state.has_dev()` is true.
             unsafe { core::ptr::drop_in_place(self.dev.as_mut_ptr()) };
         }
     }
@@ -302,31 +307,31 @@ impl Card {
         let mut g = self.inner.lock();
         let Inner {
             dev,
-            live,
-            dead,
-            resetting,
+            state,
             epoch,
             queue_slots,
             ..
         } = &mut *g;
-        if *resetting || *dead || self.fault_pending.load(Ordering::Acquire) {
+        if matches!(state, CardState::Resetting | CardState::Dead | CardState::Failed)
+            || self.fault_pending.load(Ordering::Acquire)
+        {
             return Err(ErrorKind::Lost.at("card healthy", 0u8, 0u8));
         }
-        if !*live {
+        if *state == CardState::Down {
             return Err(ErrorKind::InvalidArgument.at("card is up", 0u8, 0u8));
         }
-        // SAFETY: `dev` is initialized while `live` is true.
+        // SAFETY: `dev` is initialized while `state` is `CardState::Live`.
         let dev = unsafe { dev.assume_init_mut() };
         let r = f(dev, queue_slots, *epoch);
-        self.ended(dead, dev.ended());
+        self.ended(state, dev.ended());
         r
     }
 
     /// Once the core's device has ended (`Device::ended`), this generation
     /// of the card is asked nothing more and a reset is scheduled.
-    fn ended(&self, dead: &mut bool, ended: bool) {
-        if ended && !*dead {
-            *dead = true;
+    fn ended(&self, state: &mut CardState, ended: bool) {
+        if ended && *state == CardState::Live {
+            *state = CardState::Dead;
             self.fault_pending.store(true, Ordering::Release);
             // SAFETY: `self.drm` outlives `Card`.
             unsafe { stel_glue_schedule_reset(self.drm) };
@@ -391,21 +396,31 @@ fn open<'a>(p: *mut Open) -> &'a Open {
     unsafe { &*p }
 }
 
+struct BroughtUp {
+    irq: IrqHandler,
+    scan: Option<Scan>,
+    plugs: Plugs,
+}
+
 #[inline(never)]
 fn bring_up_into(
     inner: &mut Inner,
     props_out: Option<*mut DeviceProps>,
     kp: Kp,
-) -> Result<(IrqHandler, Option<Scan>, Option<Plugs>), Error> {
+) -> Result<BroughtUp, Error> {
     Device::bring_up_in_place(&mut inner.dev, kp)?;
-    inner.live = true;
+    inner.state = CardState::Live;
     // SAFETY: `inner.dev` was just initialized by `bring_up_in_place`.
     let dev = unsafe { inner.dev.assume_init_ref() };
     if let Some(out) = props_out {
         // SAFETY: `out` points to `Card.props`, exclusive before initial publication.
         unsafe { core::ptr::copy_nonoverlapping(dev.props(), out, 1) };
     }
-    Ok((dev.irq_handler()?, dev.scan(), dev.plugs()))
+    Ok(BroughtUp {
+        irq: dev.irq_handler(),
+        scan: dev.scan(),
+        plugs: dev.plugs(),
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -428,9 +443,7 @@ extern "C" fn stel_card_bring_up(
     let init = pin_init!(Card {
         inner <- kernel::new_mutex!(Inner {
             dev: MaybeUninit::uninit(),
-            live: false,
-            dead: false,
-            resetting: false,
+            state: CardState::Down,
             epoch: 1,
             queue_slots: Slots::clear_below(MAX_GFX_QUEUE_SLOTS),
             last_end: KVec::new(),
@@ -463,10 +476,14 @@ extern "C" fn stel_card_bring_up(
             waits: &raw const c.waits,
         });
     match up {
-        Ok((irq, scan, plugs)) => {
+        Ok(BroughtUp { irq, scan, plugs }) => {
             // SAFETY: the interrupt is not requested until this returns, and
             // the card is not yet published.
-            unsafe { (*c.irq.get(), *c.scan.get(), *c.plugs.get()) = (Some(irq), scan, plugs) };
+            unsafe {
+                *c.irq.get() = Some(irq);
+                *c.scan.get() = scan;
+                *c.plugs.get() = Some(plugs);
+            };
             c.scanning.store(scan.is_some(), Ordering::Release);
             p
         }
@@ -491,19 +508,20 @@ extern "C" fn stel_card_faulting(p: *mut Card) -> bool {
 extern "C" fn stel_card_begin_reset(p: *mut Card) -> u64 {
     let c = card(p);
     let mut g = c.inner.lock();
-    if !g.live || (!g.dead && !c.fault_pending.load(Ordering::Acquire)) {
+    let faulted = c.fault_pending.load(Ordering::Acquire);
+    if !g.state.has_dev() || (g.state != CardState::Dead && !faulted) {
         return 0;
     }
     let Inner {
         dev,
-        dead,
+        state: card_state,
         last_end,
         ..
     } = &mut *g;
-    // SAFETY: `dev` is initialized while `live` is true.
+    // SAFETY: `dev` is initialized while `card_state.has_dev()` is true.
     let dev = unsafe { dev.assume_init_ref() };
     let state = dev.state();
-    let why = match (state.cause, *dead) {
+    let why = match (state.cause, *card_state == CardState::Dead) {
         (Some(e), _) => Why::EndedBy(e),
         (None, false) => Why::Fault,
         (None, true) => Why::Ended,
@@ -521,7 +539,7 @@ extern "C" fn stel_card_begin_reset(p: *mut Card) -> u64 {
     let retired = g.epoch;
     g.epoch = g.epoch.wrapping_add(1);
     c.live_gen.store(g.epoch, Ordering::Release);
-    g.resetting = true;
+    g.state = CardState::Resetting;
     retired
 }
 
@@ -529,7 +547,7 @@ extern "C" fn stel_card_begin_reset(p: *mut Card) -> u64 {
 extern "C" fn stel_card_finish_reset(p: *mut Card, reset_ok: *mut bool) -> c_int {
     let c = card(p);
     let mut g = c.inner.lock();
-    if !g.resetting {
+    if g.state != CardState::Resetting {
         // SAFETY: glue.c passes a writable `reset_ok`.
         unsafe { reset_ok.write(false) };
         return EINVAL.to_errno();
@@ -541,23 +559,20 @@ extern "C" fn stel_card_finish_reset(p: *mut Card, reset_ok: *mut bool) -> c_int
     // SAFETY: glue.c passes a writable `reset_ok`.
     unsafe { reset_ok.write(ok) };
     g.queue_slots = Slots::clear_below(MAX_GFX_QUEUE_SLOTS);
-    g.dead = false;
     let kp = Kp {
         pdev: c.pdev,
         bars: c.bars,
         waits: &raw const c.waits,
     };
     match bring_up_into(&mut g, None, kp) {
-        Ok((irq, _, plugs)) => {
+        Ok(BroughtUp { irq, plugs, .. }) => {
             // SAFETY: caller disabled the card's IRQ line across reset.
-            unsafe { (*c.irq.get(), *c.plugs.get()) = (Some(irq), plugs) };
-            g.resetting = false;
+            unsafe { (*c.irq.get(), *c.plugs.get()) = (Some(irq), Some(plugs)) };
             c.fault_pending.store(false, Ordering::Release);
             0
         }
         Err(e) => {
-            g.dead = true;
-            g.resetting = false;
+            g.state = CardState::Failed;
             c.fault_pending.store(false, Ordering::Release);
             errno(&e)
         }
@@ -930,15 +945,13 @@ extern "C" fn stel_open_quiesce(p: *mut Card, o: *mut Open, file: *mut DrmFile) 
         let mut g = c.inner.lock();
         // SAFETY: an open's state is reached only under the card's mutex.
         let st = unsafe { &mut *open(o).st.get() };
-        let same_gen = g.live
-            && !g.dead
-            && !g.resetting
+        let same_gen = g.state == CardState::Live
             && !c.fault_pending.load(Ordering::Acquire)
             && st.usable(g.epoch);
         if same_gen {
             let Inner {
                 dev,
-                dead,
+                state,
                 queue_slots,
                 ..
             } = &mut *g;
@@ -950,7 +963,7 @@ extern "C" fn stel_open_quiesce(p: *mut Card, o: *mut Open, file: *mut DrmFile) 
                     release[i] = Some(lq.fence_bo);
                     if let Err(e) = lq.end(dev, queue_slots, space) {
                         pr_debug!("close queue: {}\n", Show(e));
-                        c.ended(dead, dev.ended());
+                        c.ended(state, dev.ended());
                     }
                 }
             }
@@ -985,7 +998,10 @@ extern "C" fn stel_open_free(p: *mut Card, o: *mut Open, file: *mut DrmFile) {
     if st.state == SpaceState::Live {
         let c = card(p);
         let mut g = c.inner.lock();
-        if g.live && !g.dead && !g.resetting && !c.fault_pending.load(Ordering::Acquire) && st.usable(g.epoch) {
+        if g.state == CardState::Live
+            && !c.fault_pending.load(Ordering::Acquire)
+            && st.usable(g.epoch)
+        {
             // SAFETY: `g.dev` is live and `st.space` is live in the same generation.
             let dev = unsafe { g.dev.assume_init_mut() };
             if let Err(e) = dev.destroy_address_space_in_place(unsafe { st.space.assume_init_mut() }) {
@@ -1030,7 +1046,7 @@ extern "C" fn stel_blocks_alloc(
 extern "C" fn stel_blocks_free(p: *mut Card, blocks: *const u32, count: u32, epoch: u64) {
     let c = card(p);
     let mut g = c.inner.lock();
-    if g.live && !g.resetting && g.epoch == epoch {
+    if matches!(g.state, CardState::Live | CardState::Dead) && g.epoch == epoch {
         // SAFETY: `g.dev` is live and `blocks` belong to this generation's allocator.
         let dev = unsafe { g.dev.assume_init_mut() };
         dev.free_blocks(blocks_of(blocks, count));
@@ -1129,7 +1145,7 @@ extern "C" fn stel_open_unmap(p: *mut Card, o: *mut Open, key: u64) -> u64 {
         return 0;
     };
     let map_gen = st.epoch;
-    let healthy = g.live && !g.resetting && !g.dead && !c.fault_pending.load(Ordering::Acquire);
+    let healthy = g.state == CardState::Live && !c.fault_pending.load(Ordering::Acquire);
     if !healthy || !st.usable(g.epoch) {
         return map_gen;
     }
@@ -1144,7 +1160,7 @@ extern "C" fn stel_open_unmap(p: *mut Card, o: *mut Open, key: u64) -> u64 {
         }
     };
     let ended = dev.ended();
-    c.ended(&mut g.dead, ended);
+    c.ended(&mut g.state, ended);
     if unmapped { 0 } else { map_gen }
 }
 
@@ -1323,7 +1339,7 @@ pub(crate) fn open_from_c<'a>(p: *mut Open) -> &'a Open {
 #[unsafe(no_mangle)]
 extern "C" fn stel_open_note_end(p: *mut Card, o: *mut Open) {
     let mut g = card(p).inner.lock();
-    if !g.resetting {
+    if g.state != CardState::Resetting {
         return;
     }
     // SAFETY: an open's state is reached only under the card's mutex.
@@ -1348,7 +1364,7 @@ extern "C" fn stel_open_note_end(p: *mut Card, o: *mut Open) {
 extern "C" fn stel_card_show(p: *mut Card, m: *mut c_void) {
     let mut g = card(p).inner.lock();
     let mut out = Seq(m);
-    if !g.live || g.resetting {
+    if !matches!(g.state, CardState::Live | CardState::Dead) {
         _ = writeln!(out, "down");
         return;
     }
@@ -1372,7 +1388,7 @@ extern "C" fn stel_open_show(p: *mut Card, o: *mut Open, m: *mut c_void) {
     let g = card(p).inner.lock();
     // SAFETY: an open's state is reached only under the card's mutex.
     let st = unsafe { &*open(o).st.get() };
-    if !g.live || g.resetting || !st.usable(g.epoch) {
+    if !matches!(g.state, CardState::Live | CardState::Dead) || !st.usable(g.epoch) {
         return;
     }
     // SAFETY: `g.dev` is initialized while `g.live` is true; `st.space` while the space is usable.

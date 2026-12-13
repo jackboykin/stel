@@ -1,3 +1,5 @@
+use core::marker::PhantomData;
+
 use super::error::{Error, ErrorKind};
 use super::gc::v12_0_cb_defs::{DI_SRC_SEL_AUTO_INDEX, DI_SRC_SEL_DMA};
 use super::gc::v12_0_regs::{
@@ -458,14 +460,21 @@ impl<'a> Pm4Builder<'a> {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct GfxQueue {
+#[derive(Debug)]
+pub struct Active;
+
+#[derive(Debug)]
+pub struct Removed;
+
+#[derive(Debug)]
+pub struct GfxQueue<S = Active> {
     pub mem_block: VramBlock,
     pub base_va: u64,
     pub mqd: Page,
     pub gang_ctx: Page,
     /// The doorbell slot it was made on, below `MAX_GFX_QUEUE_SLOTS`.
     pub slot: u8,
+    _state: PhantomData<S>,
 }
 const _: () = assert!(MAX_GFX_QUEUE_SLOTS <= 1 << u8::BITS);
 
@@ -809,6 +818,7 @@ impl GfxQueue {
             mqd,
             gang_ctx,
             slot: queue_slot as u8,
+            _state: PhantomData,
         };
 
         // Uncached (MTYPE_UC) 4 KiB PTEs so CPU-polled rptr/fence and GPU-polled
@@ -866,10 +876,10 @@ impl GfxQueue {
     }
 
     pub fn remove<P: Platform>(
-        &self,
+        self,
         ctx: &mut QueueCtx<'_, P>,
         space: &mut AddressSpace,
-    ) -> Result<(), Error> {
+    ) -> Result<GfxQueue<Removed>, Error> {
         ctx.mes.remove_gfx_queue(
             ctx.p,
             ctx.gmc,
@@ -877,9 +887,18 @@ impl GfxQueue {
             ctx.gmc.vram_to_mc(self.gang_ctx.offset()),
         )?;
         space.note_queue_removed();
-        Ok(())
+        Ok(GfxQueue {
+            mem_block: self.mem_block,
+            base_va: self.base_va,
+            mqd: self.mqd,
+            gang_ctx: self.gang_ctx,
+            slot: self.slot,
+            _state: PhantomData,
+        })
     }
+}
 
+impl GfxQueue<Removed> {
     pub fn release<P: Platform>(self, ctx: &mut QueueCtx<'_, P>) -> VramBlock {
         for page in [self.gang_ctx, self.mqd] {
             ctx.carver.free_page(ctx.vram, page);

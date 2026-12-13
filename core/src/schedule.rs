@@ -199,7 +199,7 @@ impl World {
     pub(super) fn new(seed: u64, other: Option<(Which, u64)>) -> World {
         let dev = Device::bring_up(MockPlatform::new(false, false)).expect("cold bring-up");
         let baseline = dev.free_vram_bytes();
-        let irq = dev.irq_handler().expect("brought up");
+        let irq = dev.irq_handler();
         dev.platform().seeded(seed);
         if let Some((which, way)) = other {
             dev.platform().otherwise(which, way);

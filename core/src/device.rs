@@ -1,4 +1,5 @@
 use core::fmt::{self, Write};
+use core::marker::PhantomData;
 use core::mem::MaybeUninit;
 
 use super::dcn::v4_1_0::{self as dcn4, Aux, Route, Scan};
@@ -47,7 +48,7 @@ use super::psp::v14_0::{self as psp14, PspContext};
 use super::smu::v14_0_2::{self as smu14, DisplayClock, SmuMetrics, SmuState};
 use super::state::{self, QueueState, State};
 use super::vbios::{self, Vbios};
-use super::vcn::v5_0_0::{Job, MAX_VIDEO_QUEUES, Vcn, Waiting};
+use super::vcn::v5_0_0::{Job, MAX_VIDEO_QUEUES, Vcn, VcnPowered, Waiting};
 use super::vm::{
     AddressSpace, BusCursor, BusRun, Frame, MemType, PagePerms, PasidMap, check_block_span,
     validate_bus_runs,
@@ -66,15 +67,71 @@ const MIN_PFP_USERQ_VERSION: u32 = 3190;
 const MIN_MEC_USERQ_VERSION: u32 = 3450;
 const MIN_UNI_MES_USERQ_VERSION: u32 = 147;
 
-/// How far bring-up has come: whether it has written to the card, which
-/// shutting down then undoes, and which blocks an error's register dump may
-/// read without touching one unpowered.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum BringUpStage {
-    Discovery,
-    AlwaysOn,
-    GcPowered,
-    MesStarted,
+trait Stage {
+    const BLOCKS: usize;
+    const NEEDS_RESET: bool;
+}
+
+struct Discovery;
+impl Stage for Discovery {
+    const BLOCKS: usize = 0;
+    const NEEDS_RESET: bool = false;
+}
+
+struct AlwaysOn;
+impl Stage for AlwaysOn {
+    const BLOCKS: usize = state::ALWAYS_ON;
+    const NEEDS_RESET: bool = true;
+}
+
+struct GcPowered;
+impl Stage for GcPowered {
+    const BLOCKS: usize = state::GC_POWERED;
+    const NEEDS_RESET: bool = true;
+}
+
+struct MesStarted;
+impl Stage for MesStarted {
+    const BLOCKS: usize = state::GC_POWERED;
+    const NEEDS_RESET: bool = true;
+}
+
+struct BringUp<'a, P: Platform, S: Stage> {
+    core: &'a mut Core<P>,
+    _stage: PhantomData<S>,
+}
+
+struct Subsystems<'a> {
+    psp: &'a mut MaybeUninit<PspContext>,
+    smu: &'a mut MaybeUninit<SmuState>,
+    plugs: &'a mut MaybeUninit<Plugs>,
+    irq: &'a mut MaybeUninit<IrqHandler>,
+    mes: &'a mut MaybeUninit<MesContext>,
+}
+
+struct FailedBringUp<'a, P: Platform> {
+    core: &'a mut Core<P>,
+    blocks: usize,
+    needs_reset: bool,
+    error: Error,
+}
+
+impl<'a, P: Platform, S: Stage> BringUp<'a, P, S> {
+    fn advance<Next: Stage>(self) -> BringUp<'a, P, Next> {
+        BringUp {
+            core: self.core,
+            _stage: PhantomData,
+        }
+    }
+
+    fn fail(self, error: Error) -> FailedBringUp<'a, P> {
+        FailedBringUp {
+            core: self.core,
+            blocks: S::BLOCKS,
+            needs_reset: S::NEEDS_RESET,
+            error,
+        }
+    }
 }
 
 /// No process's tables map its block: the card writes the fence through
@@ -132,35 +189,38 @@ impl Work {
     }
 }
 
+struct Core<P: Platform> {
+    platform: P,
+    props: DeviceProps,
+    gmc: GmcConfig,
+    vram: BlockAllocator,
+    carver: PageCarver,
+    route: Option<Route>,
+    scan: Option<Scan>,
+    dummy_dma: DmaBuf,
+    hdp: Hdp,
+    reset_performed: bool,
+}
+
 /// Live control-half GPU device state.
 ///
 /// Constructed in place in caller storage by `Device::bring_up_in_place` (or
 /// `Device::bring_up`) and torn down in place by `Device::shutdown_in_place`
 /// (or `Device::shutdown`) so the several-KiB device never moves on the stack.
 pub struct Device<P: Platform> {
-    platform: P,
-    stage: BringUpStage,
-    props: DeviceProps,
-    gmc: GmcConfig,
-    vram: BlockAllocator,
-    carver: PageCarver,
-    psp: Option<PspContext>,
-    smu: Option<SmuState>,
-    mes: Option<MesContext>,
+    core: Core<P>,
+    psp: PspContext,
+    smu: SmuState,
+    plugs: Plugs,
+    irq: IrqHandler,
+    mes: MesContext,
     vcn: Option<Vcn>,
     micro: Option<Micro>,
     video_jobs: Waiting,
     video_queues: u32,
-    irq: Option<IrqHandler>,
-    route: Option<Route>,
-    scan: Option<Scan>,
-    plugs: Option<Plugs>,
     /// The display's sink as last read (`sink`).
     sink: Option<Caps>,
-    dummy_dma: DmaBuf,
-    hdp: Hdp,
     pasids: PasidMap,
-    reset_performed: bool,
 }
 
 struct FwName(List<u8, 48>);
@@ -293,119 +353,100 @@ impl<P: Platform> Device<P> {
     /// Execute the single core bring-up path directly into caller storage `slot`
     /// without placing a `Device<P>` on the stack.
     ///
-    /// On `Err`, the card is left as power-on does (`shutdown_in_place`), dma is freed,
-    /// `platform` is dropped, and `slot` must be treated as uninitialized.
+    /// On `Err`, the card is left as power-on does, dma is freed, `platform` is
+    /// dropped, and `slot` must be treated as uninitialized.
     #[inline(never)]
     pub fn bring_up_in_place(slot: &mut MaybeUninit<Self>, platform: P) -> Result<(), Error> {
         let ptr = slot.as_mut_ptr();
-        // SAFETY: initialize every field of `*ptr` in place before forming `&mut Device<P>`.
-        // Plain numeric/array sub-structs (`props`, `gmc`, `hdp`, `vram`, `carver`,
-        // `video_jobs`) are zero-valid; `platform` and typed fields are written
-        // explicitly so `Option` discriminants and `DeviceProps` defaults are exact.
+        // SAFETY: initialize `(*ptr).core` in place before forming `&mut Core<P>`;
+        // plain numeric/array fields (`props`, `gmc`, `hdp`, `vram`, `carver`,
+        // `video_jobs`) are zero-valid and typed fields are written explicitly.
         unsafe {
             core::ptr::write_bytes(ptr, 0, 1);
-            (&raw mut (*ptr).platform).write(platform);
-            (&raw mut (*ptr).stage).write(BringUpStage::Discovery);
-            (&raw mut (*ptr).props.gc.wave_size).write(32);
-            (&raw mut (*ptr).props.gc.lds_size_per_cu_bytes).write(65536);
-            (&raw mut (*ptr).props.gc.max_waves_per_simd).write(16);
-            (&raw mut (*ptr).props.gc.num_simds_per_cu).write(2);
-            (&raw mut (*ptr).psp).write(None);
-            (&raw mut (*ptr).smu).write(None);
-            (&raw mut (*ptr).mes).write(None);
-            (&raw mut (*ptr).vcn).write(None);
-            (&raw mut (*ptr).micro).write(None);
-            (&raw mut (*ptr).video_queues).write(0);
-            (&raw mut (*ptr).irq).write(None);
-            (&raw mut (*ptr).route).write(None);
-            (&raw mut (*ptr).scan).write(None);
-            (&raw mut (*ptr).plugs).write(None);
-            (&raw mut (*ptr).sink).write(None);
-            (&raw mut (*ptr).dummy_dma).write(DmaBuf {
+            let core_ptr = &raw mut (*ptr).core;
+            (&raw mut (*core_ptr).platform).write(platform);
+            (&raw mut (*core_ptr).props.gc.wave_size).write(32);
+            (&raw mut (*core_ptr).props.gc.lds_size_per_cu_bytes).write(65536);
+            (&raw mut (*core_ptr).props.gc.max_waves_per_simd).write(16);
+            (&raw mut (*core_ptr).props.gc.num_simds_per_cu).write(2);
+            (&raw mut (*core_ptr).route).write(None);
+            (&raw mut (*core_ptr).scan).write(None);
+            (&raw mut (*core_ptr).dummy_dma).write(DmaBuf {
                 cpu_ptr: core::ptr::null_mut(),
                 device_addr: 0,
                 size: 0,
             });
-            (&raw mut (*ptr).pasids).write(PasidMap::new());
-            (&raw mut (*ptr).reset_performed).write(false);
+            (&raw mut (*core_ptr).reset_performed).write(false);
         }
-        // SAFETY: every field of `*ptr` is now initialized.
-        let dev = unsafe { &mut *ptr };
-        if let Err(e) = dev.bring_up_body() {
-            let state = dev.state_over(Some(e));
-            dev.log_state(format_args!("bring-up failed: {e}"), &state);
-            if let Err(t) = dev.shutdown_in_place() {
-                dev.platform.log(
+        // SAFETY: every field of `(*ptr).core` is initialized, and the five
+        // subsystem slots are disjoint `MaybeUninit`-compatible fields of `*ptr`.
+        let (core, subs) = unsafe {
+            (
+                &mut (*ptr).core,
+                Subsystems {
+                    psp: &mut *(&raw mut (*ptr).psp).cast::<MaybeUninit<PspContext>>(),
+                    smu: &mut *(&raw mut (*ptr).smu).cast::<MaybeUninit<SmuState>>(),
+                    plugs: &mut *(&raw mut (*ptr).plugs).cast::<MaybeUninit<Plugs>>(),
+                    irq: &mut *(&raw mut (*ptr).irq).cast::<MaybeUninit<IrqHandler>>(),
+                    mes: &mut *(&raw mut (*ptr).mes).cast::<MaybeUninit<MesContext>>(),
+                },
+            )
+        };
+        let up = BringUp::<'_, P, Discovery> {
+            core,
+            _stage: PhantomData,
+        };
+        if let Err(failed) = up.run(subs) {
+            let state = failed.core.state_over(Some(failed.error), failed.blocks);
+            failed
+                .core
+                .log_state(format_args!("bring-up failed: {}", failed.error), &state);
+            if let Err(t) = failed.core.shutdown_core(failed.needs_reset) {
+                failed.core.platform.log(
                     LogLevel::Error,
                     format_args!("shutdown after the failed bring-up: {t}"),
                 );
             }
-            // SAFETY: caller treats `slot` as uninitialized on `Err`.
-            unsafe { core::ptr::drop_in_place(ptr) };
-            return Err(e);
+            // SAFETY: only `(*ptr).core` is initialized on `Err`; none of the
+            // subsystem types have `Drop`, and caller treats `slot` as uninit.
+            unsafe { core::ptr::drop_in_place(&raw mut (*ptr).core) };
+            return Err(failed.error);
         }
-        Ok(())
-    }
-
-    #[inline(never)]
-    fn bring_up_body(&mut self) -> Result<(), Error> {
-        let mut staging = self
-            .platform
-            .dma_alloc(FW_STAGING_BYTES, PAGE_SIZE as usize)?;
-        let dummy_dma = match self
-            .platform
-            .dma_alloc(PAGE_SIZE as usize, PAGE_SIZE as usize)
-        {
-            Ok(d) => d,
-            Err(e) => {
-                self.platform.dma_free(staging);
-                return Err(e);
-            }
-        };
-        if let Err(e) = dummy_dma.zero(0, PAGE_SIZE as usize) {
-            self.platform.dma_free(dummy_dma);
-            self.platform.dma_free(staging);
-            return Err(e);
-        }
-        self.dummy_dma = dummy_dma;
-
-        let res = self.bring_up_stages(&mut staging);
-        self.platform.dma_free(staging);
-        res?;
-
-        if self.smu.is_none() || self.irq.is_none() || self.mes.is_none() {
-            return Err(ErrorKind::InvalidArgument.at(
-                "bring-up finished every stage",
-                0u8,
-                self.stage as u8,
-            ));
+        // SAFETY: `BringUp::run` initialized `psp`, `smu`, `plugs`, `irq`, and `mes`
+        // on `Ok`; writing the remaining empty fields completes `*ptr`.
+        unsafe {
+            (&raw mut (*ptr).vcn).write(None);
+            (&raw mut (*ptr).micro).write(None);
+            (&raw mut (*ptr).video_queues).write(0);
+            (&raw mut (*ptr).sink).write(None);
+            (&raw mut (*ptr).pasids).write(PasidMap::new());
         }
         Ok(())
     }
 
     pub fn props(&self) -> &DeviceProps {
-        &self.props
+        &self.core.props
     }
 
     pub fn platform(&self) -> &P {
-        &self.platform
+        &self.core.platform
     }
 
     pub fn platform_mut(&mut self) -> &mut P {
-        &mut self.platform
+        &mut self.core.platform
     }
 
     pub fn free_vram_bytes(&self) -> u64 {
-        self.vram.free_bytes()
+        self.core.vram.free_bytes()
     }
 
     pub fn reset_performed(&self) -> bool {
-        self.reset_performed
+        self.core.reset_performed
     }
 
     /// Flush the HDP write buffer so CPU writes to VRAM are visible to the GPU.
     pub fn flush_hdp(&self) {
-        self.hdp.flush(&self.platform);
+        self.core.hdp.flush(&self.core.platform);
     }
 
     /// Have the lit pipe show the surface at `vram_offset` from its next
@@ -425,8 +466,8 @@ impl<P: Platform> Device<P> {
             },
         )?;
         dcn4::flip(
-            &self.platform,
-            &self.props.ips,
+            &self.core.platform,
+            &self.core.props.ips,
             lit.pipe,
             mc_addr,
             pitch_bytes,
@@ -458,27 +499,27 @@ impl<P: Platform> Device<P> {
     ) -> Result<u64, Error> {
         let end = vram_offset.checked_add(bytes);
         if !vram_offset.is_multiple_of(align)
-            || end.is_none_or(|end| end > self.props.vram_size_bytes)
+            || end.is_none_or(|end| end > self.core.props.vram_size_bytes)
         {
             return Err(ErrorKind::InvalidArgument.at(what, 0u8, vram_offset));
         }
-        self.hdp.flush(&self.platform);
-        Ok(self.gmc.vram_to_mc(vram_offset))
+        self.core.hdp.flush(&self.core.platform);
+        Ok(self.core.gmc.vram_to_mc(vram_offset))
     }
 
     pub fn cursor(&mut self, at: Option<(u64, i32, i32)>) -> Result<(), Error> {
         self.live()?;
         let lit = self.lit()?;
-        let route = self.route()?;
+        let route = self.core.route()?;
         let Some((vram_offset, x, y)) = at else {
-            return dcn4::cursor(&self.platform, &self.props.ips, route, None);
+            return dcn4::cursor(&self.core.platform, &self.core.props.ips, route, None);
         };
         let side = u64::from(CURSOR_SIDE);
         // Page aligned, as amdgpu's cursor buffers always are.
         let mc_addr = self.scanned("a cursor in vram", vram_offset, 4096, side * side * 4)?;
         let active = [lit.timing.h.active, lit.timing.v.active];
         let shown = dcn4::place(x, y, active).map(|(at, hot)| (mc_addr, at, hot));
-        dcn4::cursor(&self.platform, &self.props.ips, route, shown)
+        dcn4::cursor(&self.core.platform, &self.core.props.ips, route, shown)
     }
 
     /// Whether the lit pipe shows the surface at `vram_offset`, with no flip
@@ -487,10 +528,10 @@ impl<P: Platform> Device<P> {
         self.live()?;
         let lit = self.lit()?;
         dcn4::shows(
-            &self.platform,
-            &self.props.ips,
+            &self.core.platform,
+            &self.core.props.ips,
             lit.pipe,
-            self.gmc.vram_to_mc(vram_offset),
+            self.core.gmc.vram_to_mc(vram_offset),
         )
     }
 
@@ -535,8 +576,8 @@ impl<P: Platform> Device<P> {
         caps: Caps,
         standing: Option<Link>,
     ) -> Result<List<Link, { train::TRIES }>, Error> {
-        let route = self.route()?;
-        let connector = self.connector(self.display_connector()?)?;
+        let route = self.core.route()?;
+        let connector = self.core.connector(self.display_connector()?)?;
         let t = mode.timing;
         dcn4::validate_timing(route, mode)?;
         let bits = dcn4::PIXEL_BITS;
@@ -561,7 +602,7 @@ impl<P: Platform> Device<P> {
     ) -> Result<(), Error> {
         // A picture scaled from another surface, as the firmware may leave,
         // is blanked, for the planner to show the one asked for.
-        let (p, ips) = (&self.platform, &self.props.ips);
+        let (p, ips) = (&self.core.platform, &self.core.props.ips);
         if target.is_some()
             && dcn4::timing_mode(p, ips, route)?.is_some()
             && dcn4::picture(p, ips, route)? == Picture::Live
@@ -579,10 +620,10 @@ impl<P: Platform> Device<P> {
         // A picture already shown is of another surface.
         match target {
             Some((_, s)) => dcn4::flip(
-                &self.platform,
-                &self.props.ips,
+                &self.core.platform,
+                &self.core.props.ips,
                 route.pipe(),
-                self.gmc.vram_to_mc(s.vram_offset),
+                self.core.gmc.vram_to_mc(s.vram_offset),
                 s.pitch_bytes,
             ),
             None => Ok(()),
@@ -593,12 +634,12 @@ impl<P: Platform> Device<P> {
     /// there is none or no monitor to show it on.
     pub fn settle_display(&mut self, shown: Option<(&Mode, Scanout)>) -> Result<bool, Error> {
         self.live()?;
-        let route = self.route()?;
-        let connector = self.connector(self.display_connector()?)?;
-        let plugged = dcn4::plugged(&self.platform, &self.props.ips, &connector)?;
+        let route = self.core.route()?;
+        let connector = self.core.connector(self.display_connector()?)?;
+        let plugged = dcn4::plugged(&self.core.platform, &self.core.props.ips, &connector)?;
         let Some((mode, scanout)) = shown.filter(|_| plugged) else {
             self.settle_pipe(connector, route, None)?;
-            self.refresh_display();
+            self.core.refresh_display();
             return Ok(false);
         };
         self.sink = None;
@@ -608,8 +649,8 @@ impl<P: Platform> Device<P> {
         let t = mode.timing;
         self.surface_at([t.h.active, t.v.active], scanout)?;
 
-        let was = if self.props.display.lit {
-            dcn4::display_clock_mhz(self.props.display.timing.pixel_clock_hz)
+        let was = if self.core.props.display.lit {
+            dcn4::display_clock_mhz(self.core.props.display.timing.pixel_clock_hz)
         } else {
             0
         };
@@ -627,7 +668,7 @@ impl<P: Platform> Device<P> {
             };
             match self.settle_pipe(connector, route, Some((&target, scanout))) {
                 Ok(()) => {
-                    self.refresh_display();
+                    self.core.refresh_display();
                     if will < was {
                         self.display_clocks(will)?;
                     }
@@ -642,55 +683,32 @@ impl<P: Platform> Device<P> {
             }
         }
         if let Err(err) = self.settle_pipe(connector, route, None) {
-            self.platform.log(
+            self.core.platform.log(
                 LogLevel::Warn,
                 format_args!("display dark after link failure: {err}"),
             );
         }
-        self.refresh_display();
+        self.core.refresh_display();
         refused.map_or(Ok(false), Err)
     }
 
-    fn refresh_display(&mut self) {
-        let (p, ips) = (&self.platform, &self.props.ips);
-        let (fb, vram) = (self.gmc.fb_base, self.props.vram_size_bytes);
-        let (lit, scan) = (self.route)
-            .and_then(|route| dcn4::lit_display(p, ips, route, fb, vram))
-            .unzip();
-        (self.props.display, self.scan) = (lit.unwrap_or_default(), scan);
-    }
-
-    /// The route of the first displayport a monitor is plugged into, else
-    /// of the first displayport.
-    fn display_route(&self) -> Option<Route> {
-        let (p, ips) = (&self.platform, &self.props.ips);
-        let mut ports = (self.props.connectors.as_slice().iter())
-            .filter(|c| c.kind == ConnectorKind::DisplayPort);
-        let first = ports.clone().next();
-        let plugged = ports.find(|c| dcn4::plugged(p, ips, c).unwrap_or(false));
-        plugged.or(first).map(|c| Route::of(c.phy))
-    }
-
-    fn route(&self) -> Result<Route, Error> {
-        self.route
-            .ok_or(ErrorKind::Unsupported.at("a display route", 0u8, 0u8))
-    }
-
     pub fn display_connector(&self) -> Result<usize, Error> {
-        let be = self.route()?.be;
-        (self.props.connectors.as_slice().iter())
-            .position(|c| c.phy == be)
-            .ok_or(ErrorKind::Unsupported.at("a connector on the display's route", be, 0u8))
+        self.core.display_connector()
     }
 
     fn display_clocks(&self, mhz: u16) -> Result<(), Error> {
         for clock in [DisplayClock::Disp, DisplayClock::Dpp] {
-            let runs = smu14::display_clock_at_least(&self.platform, &self.props.ips, clock, mhz)?;
+            let runs = smu14::display_clock_at_least(
+                &self.core.platform,
+                &self.core.props.ips,
+                clock,
+                mhz,
+            )?;
             let name = match clock {
                 DisplayClock::Disp => "display",
                 DisplayClock::Dpp => "pipe",
             };
-            self.platform.log(
+            self.core.platform.log(
                 LogLevel::Info,
                 format_args!("{name} clock at least {mhz} MHz, now {}", u64::from(runs)),
             );
@@ -699,7 +717,7 @@ impl<P: Platform> Device<P> {
     }
 
     fn lit(&self) -> Result<Display, Error> {
-        let lit = self.props.display;
+        let lit = self.core.props.display;
         if !lit.lit {
             return Err(ErrorKind::Unsupported.at("a lit pipe", 0u8, 0u8));
         }
@@ -708,7 +726,7 @@ impl<P: Platform> Device<P> {
 
     /// Hand `ibs` to `ring`'s queue (`Ring::submit`).
     pub fn submit(&self, ring: &mut Ring, ibs: &[IndirectBuffer]) -> Result<u64, Error> {
-        ring.submit(&self.platform, self.hdp, ibs)
+        ring.submit(&self.core.platform, self.core.hdp, ibs)
     }
 
     /// Tell the core `elapsed_ms` passed since `ring` was last watched:
@@ -717,73 +735,82 @@ impl<P: Platform> Device<P> {
     /// device, since only a reset takes a queue back from the card.
     pub fn watch(&mut self, ring: &mut Ring, elapsed_ms: u32) -> Result<bool, Error> {
         self.live()?;
-        ring.watch(&self.platform, elapsed_ms)
+        ring.watch(&self.core.platform, elapsed_ms)
             .map_err(|e| self.end(e))
     }
 
     pub fn read_metrics(&mut self) -> Result<SmuMetrics, Error> {
-        let smu =
-            self.smu
-                .as_mut()
-                .ok_or(ErrorKind::InvalidArgument.at("smu context live", 0u8, 0u8))?;
-        smu.read_metrics(&self.platform, &self.props.ips)
+        self.smu
+            .read_metrics(&self.core.platform, &self.core.props.ips)
     }
 
     fn start_video(&mut self) -> Result<(), Error> {
         if self.vcn.is_some() {
             return Ok(());
         }
-        let ips = &self.props.ips;
-        let live = ErrorKind::InvalidArgument.at("psp and smu contexts live", 0u8, 0u8);
-        let (Some(psp), Some(smu)) = (self.psp.as_mut(), self.smu.as_mut()) else {
-            return Err(live);
-        };
+        let ips = &self.core.props.ips;
         let version = ips
             .version(UVD_HWID, 0)
             .ok_or(ErrorKind::UnsupportedHardware.at("ip block in discovery", UVD_HWID, 0u8))?;
         let name = FwName::format("vcn", version, None)?;
         let mut staging = self
+            .core
             .platform
             .dma_alloc(FW_STAGING_BYTES, PAGE_SIZE as usize)?;
-        let loaded = load_fw_into(&self.platform, &mut staging, name.as_str()).and_then(|len| {
-            // SAFETY: the staging buffer is this call's own.
-            let blob = unsafe { staging.as_mut_slice(len)? };
-            let firmware = CommonHeader::parse(blob)?.payload(blob)?;
-            psp.load_ip_fw(&self.platform, ips, &self.gmc, GFX_FW_TYPE_VCN, firmware)
-        });
-        self.platform.dma_free(staging);
+        let loaded =
+            load_fw_into(&self.core.platform, &mut staging, name.as_str()).and_then(|len| {
+                // SAFETY: the staging buffer is this call's own.
+                let blob = unsafe { staging.as_mut_slice(len)? };
+                let firmware = CommonHeader::parse(blob)?.payload(blob)?;
+                self.psp.load_ip_fw(
+                    &self.core.platform,
+                    ips,
+                    &self.core.gmc,
+                    GFX_FW_TYPE_VCN,
+                    firmware,
+                )
+            });
+        self.core.platform.dma_free(staging);
         loaded?;
-        let block = self.vram.alloc_block()?;
-        let gb_addr_config = self.props.gc.gb_addr_config;
-        match Vcn::start(
-            &self.platform,
+        let block = self.core.vram.alloc_block()?;
+        let gb_addr_config = self.core.props.gc.gb_addr_config;
+        let powered = match VcnPowered::power_up(&self.core.platform, ips, &self.smu, block) {
+            Ok(p) => p,
+            Err(e) => {
+                self.core.vram.free_block(block);
+                return Err(e);
+            }
+        };
+        match powered.start(
+            &self.core.platform,
             ips,
-            &self.gmc,
-            psp,
-            smu,
-            block,
+            &self.core.gmc,
+            &mut self.psp,
             gb_addr_config,
         ) {
             Ok(vcn) => self.vcn = Some(vcn),
-            Err(e) => return self.power_down_video(block).and(Err(e)),
+            Err((powered, e)) => {
+                let res = powered.power_down(&self.core.platform, &self.core.props.ips, &self.smu);
+                return self.finish_video_stop(res).and(Err(e));
+            }
         }
         Ok(())
     }
 
     fn stop_video(&mut self) -> Result<(), Error> {
-        match self.vcn.take() {
-            Some(vcn) => self.power_down_video(vcn.block()),
-            None => Ok(()),
-        }
+        let Some(vcn) = self.vcn.take() else {
+            return Ok(());
+        };
+        let res = vcn.stop(&self.core.platform, &self.core.props.ips, &self.smu);
+        self.finish_video_stop(res)
     }
 
     /// On failure the block is kept: the video block may still write to it
     /// until the reset frees it.
-    fn power_down_video(&mut self, block: VramBlock) -> Result<(), Error> {
-        let smu = (self.smu.as_mut()).ok_or(ErrorKind::InvalidArgument.at("smu live", 0u8, 0u8));
-        match smu.and_then(|smu| Vcn::stop(&self.platform, &self.props.ips, smu)) {
-            Ok(()) => {
-                self.vram.free_block(block);
+    fn finish_video_stop(&mut self, res: Result<VramBlock, Error>) -> Result<(), Error> {
+        match res {
+            Ok(block) => {
+                self.core.vram.free_block(block);
                 Ok(())
             }
             Err(e) => Err(self.end(e)),
@@ -795,19 +822,15 @@ impl<P: Platform> Device<P> {
         if self.micro.is_some() {
             return Ok(());
         }
-        let ips = &self.props.ips;
-        let psp = (self.psp.as_mut()).ok_or(ErrorKind::InvalidArgument.at(
-            "psp context live",
-            0u8,
-            0u8,
-        ))?;
-        let block = self.vram.alloc_block()?;
+        let ips = &self.core.props.ips;
+        let block = self.core.vram.alloc_block()?;
         let staging = self
+            .core
             .platform
             .dma_alloc(FW_STAGING_BYTES, PAGE_SIZE as usize);
         let started = staging.and_then(|mut staging| {
             let name = micro::FIRMWARE;
-            let started = load_fw_into(&self.platform, &mut staging, name).and_then(|len| {
+            let started = load_fw_into(&self.core.platform, &mut staging, name).and_then(|len| {
                 // SAFETY: the staging buffer is this call's own.
                 let whole = unsafe { staging.as_mut_slice(FW_STAGING_BYTES)? };
                 let (blob, rest) = whole.split_at_mut_checked(len).ok_or(
@@ -815,11 +838,19 @@ impl<P: Platform> Device<P> {
                         .at("microcontroller firmware length", 0u8, len)
                         .want(FW_STAGING_BYTES),
                 )?;
-                let vbios = Vbios::read(&self.platform, ips, rest)?.image()?;
+                let vbios = Vbios::read(&self.core.platform, ips, rest)?.image()?;
                 let image = MicroImage::parse(blob)?;
-                Micro::start(&self.platform, ips, &self.gmc, psp, block, &image, vbios)
+                Micro::start(
+                    &self.core.platform,
+                    ips,
+                    &self.core.gmc,
+                    &mut self.psp,
+                    block,
+                    &image,
+                    vbios,
+                )
             });
-            self.platform.dma_free(staging);
+            self.core.platform.dma_free(staging);
             started
         });
         match started {
@@ -838,22 +869,22 @@ impl<P: Platform> Device<P> {
 
     /// On failure the block is kept: the microcontroller may still write it.
     fn halt_micro(&mut self, block: VramBlock) -> Result<(), Error> {
-        Micro::stop(&self.platform, &self.props.ips)?;
-        self.vram.free_block(block);
+        Micro::stop(&self.core.platform, &self.core.props.ips)?;
+        self.core.vram.free_block(block);
         Ok(())
     }
 
     pub fn probe_micro(&mut self) -> Result<Probe, Error> {
         self.live()?;
         let micro = require_micro(&mut self.micro)?;
-        micro.probe(&self.platform, &self.props.ips)
+        micro.probe(&self.core.platform, &self.core.props.ips)
     }
 
     pub fn create_video_queue(&mut self, space: &mut AddressSpace) -> Result<VideoQueue, Error> {
         self.live()?;
-        let block = self.vram.alloc_block()?;
+        let block = self.core.vram.alloc_block()?;
         self.create_video_queue_with_block(space, block)
-            .inspect_err(|_| self.vram.free_block(block))
+            .inspect_err(|_| self.core.vram.free_block(block))
     }
 
     pub fn create_video_queue_with_block(
@@ -870,7 +901,11 @@ impl<P: Platform> Device<P> {
         self.start_video()?;
         let held = match (space.video_context(), &mut self.vcn) {
             (Some(context), _) => Ok(context),
-            (None, Some(vcn)) => vcn.hold(&self.platform, &self.props.ips, space.root_pd_addr()),
+            (None, Some(vcn)) => vcn.hold(
+                &self.core.platform,
+                &self.core.props.ips,
+                space.root_pd_addr(),
+            ),
             (None, None) => Err(ErrorKind::InvalidArgument.at("video block live", 0u8, 0u8)),
         };
         let context = match held {
@@ -883,9 +918,10 @@ impl<P: Platform> Device<P> {
             }
         };
         self.video_queues = self.video_queues.saturating_add(1);
-        self.platform
+        self.core
+            .platform
             .vram_zero(block.at(OFF_FENCE), PAGE_SIZE as usize);
-        self.hdp.flush(&self.platform);
+        self.core.hdp.flush(&self.core.platform);
         space.note_video_queue_added(context);
         Ok(VideoQueue {
             block,
@@ -929,8 +965,8 @@ impl<P: Platform> Device<P> {
         let Some(vcn) = &mut self.vcn else {
             return Ok(false);
         };
-        let (p, ips) = (&self.platform, &self.props.ips);
-        vcn.pump(p, ips, &self.gmc, &mut self.video_jobs)
+        let (p, ips) = (&self.core.platform, &self.core.props.ips);
+        vcn.pump(p, ips, &self.core.gmc, &mut self.video_jobs)
             .map_err(|e| self.end(e))
     }
 
@@ -943,8 +979,8 @@ impl<P: Platform> Device<P> {
         let Some(vcn) = &mut self.vcn else {
             return Ok(false);
         };
-        let (p, ips) = (&self.platform, &self.props.ips);
-        vcn.watch(p, ips, &self.gmc, &mut self.video_jobs, elapsed_ms)
+        let (p, ips) = (&self.core.platform, &self.core.props.ips);
+        vcn.watch(p, ips, &self.core.gmc, &mut self.video_jobs, elapsed_ms)
             .map_err(|e| self.end(e))
     }
 
@@ -953,7 +989,7 @@ impl<P: Platform> Device<P> {
     /// device.
     pub fn settle_video(&mut self) -> Result<(), Error> {
         let Some(vcn) = &self.vcn else { return Ok(()) };
-        vcn.drain(&self.platform, &self.props.ips)
+        vcn.drain(&self.core.platform, &self.core.props.ips)
             .map_err(|e| self.end(e))
     }
 
@@ -963,7 +999,7 @@ impl<P: Platform> Device<P> {
         space: &mut AddressSpace,
     ) -> Result<(), Error> {
         let block = self.destroy_video_queue_unmapped(queue, space)?;
-        self.vram.free_block(block);
+        self.core.vram.free_block(block);
         Ok(())
     }
 
@@ -981,7 +1017,7 @@ impl<P: Platform> Device<P> {
             && !self.ended()
             && self.vcn.is_some()
         {
-            gmc12::flush_mmhub_tlb(&self.platform, &self.props.ips, context.mask())
+            gmc12::flush_mmhub_tlb(&self.core.platform, &self.core.props.ips, context.mask())
                 .map_err(|e| self.end(e))?;
         }
         if let Some(context) = space.note_video_queue_removed()
@@ -996,45 +1032,40 @@ impl<P: Platform> Device<P> {
         Ok(queue.block)
     }
 
-    pub fn irq_handler(&self) -> Result<IrqHandler, Error> {
+    pub fn irq_handler(&self) -> IrqHandler {
         self.irq
-            .ok_or(ErrorKind::InvalidArgument.at("irq handler live", 0u8, 0u8))
-    }
-
-    fn connector(&self, index: usize) -> Result<Connector, Error> {
-        let connectors = self.props.connectors.as_slice();
-        connectors.get(index).copied().ok_or(
-            ErrorKind::InvalidArgument
-                .at("connector index", 0u8, index)
-                .want(connectors.len()),
-        )
     }
 
     pub fn plugged(&self, index: usize) -> Result<bool, Error> {
-        let connector = self.connector(index)?;
-        dcn4::plugged(&self.platform, &self.props.ips, &connector)
+        let connector = self.core.connector(index)?;
+        dcn4::plugged(&self.core.platform, &self.core.props.ips, &connector)
     }
 
     pub fn aux(&mut self, index: usize) -> Result<impl Channel + '_, Error> {
-        let connector = self.connector(index)?;
-        Aux::open(&self.platform, &self.props.ips, &connector)
+        self.core.aux(index)
     }
 
     pub fn phy_stands(&self, index: usize) -> Result<bool, Error> {
-        let connector = self.connector(index)?;
-        Ok(link::lanes(&self.platform, &self.props.ips, &connector)?.is_some())
+        let connector = self.core.connector(index)?;
+        Ok(link::lanes(&self.core.platform, &self.core.props.ips, &connector)?.is_some())
     }
 
     pub fn train_link(&mut self, index: usize, caps: &Caps, link: Link) -> Result<Drive, Error> {
         self.live()?;
-        let connector = self.connector(index)?;
+        let connector = self.core.connector(index)?;
         let micro = require_micro(&mut self.micro)?;
-        let mut aux = Aux::open(&self.platform, &self.props.ips, &connector)?;
-        link::enable(&self.platform, &self.props.ips, micro, &connector, link)?;
+        let mut aux = Aux::open(&self.core.platform, &self.core.props.ips, &connector)?;
+        link::enable(
+            &self.core.platform,
+            &self.core.props.ips,
+            micro,
+            &connector,
+            link,
+        )?;
         caps::power_up(&mut aux)?;
         link::train(
-            &self.platform,
-            &self.props.ips,
+            &self.core.platform,
+            &self.core.props.ips,
             micro,
             &connector,
             &mut aux,
@@ -1045,33 +1076,33 @@ impl<P: Platform> Device<P> {
 
     pub fn link_holds(&mut self, index: usize, link: Link) -> Result<bool, Error> {
         self.live()?;
-        let connector = self.connector(index)?;
-        if link::lanes(&self.platform, &self.props.ips, &connector)?.is_none() {
+        let connector = self.core.connector(index)?;
+        if link::lanes(&self.core.platform, &self.core.props.ips, &connector)?.is_none() {
             return Ok(false);
         }
-        let mut aux = Aux::open(&self.platform, &self.props.ips, &connector)?;
+        let mut aux = Aux::open(&self.core.platform, &self.core.props.ips, &connector)?;
         train::holds(&mut aux, link)
     }
 
     pub fn drop_link(&mut self, index: usize) -> Result<(), Error> {
         self.live()?;
-        let connector = self.connector(index)?;
-        let sleep = if dcn4::plugged(&self.platform, &self.props.ips, &connector)? {
-            Aux::open(&self.platform, &self.props.ips, &connector)
+        let connector = self.core.connector(index)?;
+        let sleep = if dcn4::plugged(&self.core.platform, &self.core.props.ips, &connector)? {
+            Aux::open(&self.core.platform, &self.core.props.ips, &connector)
                 .and_then(|mut aux| caps::power_down(&mut aux))
         } else {
             Ok(())
         };
         let micro = require_micro(&mut self.micro)?;
-        let off = link::disable(&self.platform, &self.props.ips, micro, &connector);
+        let off = link::disable(&self.core.platform, &self.core.props.ips, micro, &connector);
         off.and(sleep)
     }
 
     pub fn scan(&self) -> Option<Scan> {
-        self.scan
+        self.core.scan
     }
 
-    pub fn plugs(&self) -> Option<Plugs> {
+    pub fn plugs(&self) -> Plugs {
         self.plugs
     }
 
@@ -1091,10 +1122,10 @@ impl<P: Platform> Device<P> {
         let pasid = self.pasids.alloc()?;
         AddressSpace::init_in_place(
             slot,
-            &self.platform,
-            &self.gmc,
-            &mut self.vram,
-            &mut self.carver,
+            &self.core.platform,
+            &self.core.gmc,
+            &mut self.core.vram,
+            &mut self.core.carver,
             pasid,
         )
         .inspect_err(|_| self.pasids.free(pasid))
@@ -1108,27 +1139,17 @@ impl<P: Platform> Device<P> {
     /// anything, is refused until the host resets the card. What is given
     /// back to an ended device is simply never reused.
     pub fn ended(&self) -> bool {
-        self.mes.as_ref().is_none_or(MesContext::ended)
+        self.mes.ended()
     }
 
     pub fn cause(&self) -> Option<Error> {
-        self.mes.as_ref().and_then(MesContext::cause)
+        self.mes.cause()
     }
 
     /// Reading moves the command processor's packet logs on, so a host reads
     /// it where it would show it, not to look.
     pub fn state(&self) -> State {
-        self.state_over(self.cause())
-    }
-
-    fn state_over(&self, cause: Option<Error>) -> State {
-        let blocks = match self.stage {
-            _ if self.props.ips.entries().is_empty() => 0,
-            BringUpStage::Discovery => 0,
-            BringUpStage::AlwaysOn => state::ALWAYS_ON,
-            BringUpStage::GcPowered | BringUpStage::MesStarted => state::GC_POWERED,
-        };
-        State::read(&self.platform, &self.props.ips, cause, blocks)
+        self.core.state_over(self.cause(), state::GC_POWERED)
     }
 
     pub fn queue_state(&self, space: &AddressSpace, work: &Work) -> QueueState {
@@ -1136,7 +1157,7 @@ impl<P: Platform> Device<P> {
             pasid: space.pasid,
             video: matches!(work, Work::Video(_)),
             submitted: work.submitted(),
-            done: work.completed(&self.platform),
+            done: work.completed(&self.core.platform),
             stood_ms: match work {
                 Work::Graphics(ring) => ring.stood_ms(),
                 Work::Video(_) => None,
@@ -1145,11 +1166,7 @@ impl<P: Platform> Device<P> {
     }
 
     pub fn log_state(&self, heading: fmt::Arguments<'_>, state: &State) {
-        let p = &self.platform;
-        p.log(LogLevel::Error, heading);
-        for line in state.lines() {
-            p.log(LogLevel::Error, format_args!("{line}"));
-        }
+        self.core.log_state(heading, state);
     }
 
     fn live(&self) -> Result<(), Error> {
@@ -1161,25 +1178,19 @@ impl<P: Platform> Device<P> {
 
     /// End the device over `e`, which is what the caller then returns.
     fn end(&mut self, e: Error) -> Error {
-        if let Some(mes) = &mut self.mes {
-            mes.end(e);
-        }
+        self.mes.end(e);
         e
     }
 
     /// What a queue is made and unmade with, of a device that has not ended.
     fn queue_ctx(&mut self) -> Result<QueueCtx<'_, P>, Error> {
         self.live()?;
-        let mes =
-            self.mes
-                .as_mut()
-                .ok_or(ErrorKind::InvalidArgument.at("mes context live", 0u8, 0u8))?;
         Ok(QueueCtx {
-            p: &self.platform,
-            gmc: &self.gmc,
-            vram: &mut self.vram,
-            carver: &mut self.carver,
-            mes,
+            p: &self.core.platform,
+            gmc: &self.core.gmc,
+            vram: &mut self.core.vram,
+            carver: &mut self.core.carver,
+            mes: &mut self.mes,
         })
     }
 
@@ -1211,10 +1222,15 @@ impl<P: Platform> Device<P> {
             // The free count said these were to be had.
             let block = match run {
                 Some(first) => VramBlock(first.0 + i),
-                None => self.vram.alloc_block().map_err(|e| self.end(e))?,
+                None => self.core.vram.alloc_block().map_err(|e| self.end(e))?,
             };
             space
-                .map_block(&self.platform, va + i as u64 * BLOCK_SIZE, block, mtype)
+                .map_block(
+                    &self.core.platform,
+                    va + i as u64 * BLOCK_SIZE,
+                    block,
+                    mtype,
+                )
                 .map_err(|e| self.end(e))?;
         }
         self.show_mappings(space)?;
@@ -1232,18 +1248,18 @@ impl<P: Platform> Device<P> {
         contiguous: bool,
     ) -> Result<Option<VramBlock>, Error> {
         space.ensure_tables(
-            &self.platform,
-            &mut self.vram,
-            &mut self.carver,
+            &self.core.platform,
+            &mut self.core.vram,
+            &mut self.core.carver,
             va,
             count as usize,
         )?;
         if contiguous {
-            return self.vram.alloc_contiguous(count).map(Some);
+            return self.core.vram.alloc_contiguous(count).map(Some);
         }
-        if count > self.vram.free_blocks() {
+        if count > self.core.vram.free_blocks() {
             return Err(ErrorKind::OutOfVram
-                .at("free vram blocks", 0u8, self.vram.free_blocks())
+                .at("free vram blocks", 0u8, self.core.vram.free_blocks())
                 .want(count));
         }
         Ok(None)
@@ -1251,12 +1267,9 @@ impl<P: Platform> Device<P> {
 
     /// Let the gpu see the entries just written for `space`.
     fn show_mappings(&mut self, space: &AddressSpace) -> Result<(), Error> {
-        self.hdp.flush(&self.platform);
-        let mes =
-            self.mes
-                .as_mut()
-                .ok_or(ErrorKind::InvalidArgument.at("mes context live", 0u8, 0u8))?;
-        mes.invalidate_tlbs(&self.platform, &self.gmc, space.pasid)
+        self.core.hdp.flush(&self.core.platform);
+        self.mes
+            .invalidate_tlbs(&self.core.platform, &self.core.gmc, space.pasid)
     }
 
     /// Unmap and free `count` blocks mapped from `va`, which the page tables
@@ -1278,7 +1291,7 @@ impl<P: Platform> Device<P> {
             for (i, slot) in blocks.iter_mut().take(batch as usize).enumerate() {
                 let at = from + i as u64 * BLOCK_SIZE;
                 *slot = space
-                    .mapped_block(&self.platform, at)?
+                    .mapped_block(&self.core.platform, at)?
                     .ok_or(ErrorKind::InvalidArgument.at("mapped block at va", at, 0u8))?;
             }
             self.unmap(space, from, batch)?;
@@ -1292,14 +1305,14 @@ impl<P: Platform> Device<P> {
     /// a surface the display scans out must be.
     pub fn alloc_blocks(&mut self, out: &mut [VramBlock], contiguous: bool) -> Result<(), Error> {
         self.live()?;
-        let free = self.vram.free_blocks();
+        let free = self.core.vram.free_blocks();
         let count = u32::try_from(out.len()).ok().filter(|&n| n <= free).ok_or(
             ErrorKind::OutOfVram
                 .at("free vram blocks", 0u8, free)
                 .want(out.len()),
         )?;
         if contiguous {
-            let first = self.vram.alloc_contiguous(count)?;
+            let first = self.core.vram.alloc_contiguous(count)?;
             for (i, b) in out.iter_mut().enumerate() {
                 *b = VramBlock(first.0 + i as u32);
             }
@@ -1307,7 +1320,7 @@ impl<P: Platform> Device<P> {
         }
         for slot in out {
             // The free count said these were to be had.
-            *slot = self.vram.alloc_block().map_err(|e| self.end(e))?;
+            *slot = self.core.vram.alloc_block().map_err(|e| self.end(e))?;
         }
         Ok(())
     }
@@ -1315,7 +1328,7 @@ impl<P: Platform> Device<P> {
     /// Give `blocks` back, which no space maps any more.
     pub fn free_blocks(&mut self, blocks: &[VramBlock]) {
         for &b in blocks {
-            self.vram.free_block(b);
+            self.core.vram.free_block(b);
         }
     }
 
@@ -1331,9 +1344,9 @@ impl<P: Platform> Device<P> {
         self.live()?;
         let va = space.reserve_va(blocks.len())?;
         let tables = space.ensure_tables(
-            &self.platform,
-            &mut self.vram,
-            &mut self.carver,
+            &self.core.platform,
+            &mut self.core.vram,
+            &mut self.core.carver,
             va,
             blocks.len(),
         );
@@ -1343,7 +1356,12 @@ impl<P: Platform> Device<P> {
         }
         for (i, &block) in blocks.iter().enumerate() {
             space
-                .map_block(&self.platform, va + i as u64 * BLOCK_SIZE, block, mtype)
+                .map_block(
+                    &self.core.platform,
+                    va + i as u64 * BLOCK_SIZE,
+                    block,
+                    mtype,
+                )
                 .map_err(|e| self.end(e))?;
         }
         self.show_mappings(space)?;
@@ -1365,9 +1383,15 @@ impl<P: Platform> Device<P> {
         let (slots, ptbs_needed) = validate_bus_runs(runs)?;
         let va = space.reserve_va(slots)?;
         let ready = space
-            .ensure_tables(&self.platform, &mut self.vram, &mut self.carver, va, slots)
+            .ensure_tables(
+                &self.core.platform,
+                &mut self.core.vram,
+                &mut self.core.carver,
+                va,
+                slots,
+            )
             .and_then(|()| {
-                let avail = self.carver.available_pages(&self.vram);
+                let avail = self.core.carver.available_pages(&self.core.vram);
                 if avail < ptbs_needed {
                     Err(ErrorKind::OutOfVram
                         .at("ptb pages", 0u8, avail)
@@ -1384,15 +1408,18 @@ impl<P: Platform> Device<P> {
         for s in 0..slots {
             let slot_va = va.wrapping_add((s as u64) * BLOCK_SIZE);
             let mapped = match cursor.take_huge() {
-                Some(bus) => space.map_leaf(&self.platform, slot_va, Frame::Bus(bus), perms, mtype),
+                Some(bus) => {
+                    space.map_leaf(&self.core.platform, slot_va, Frame::Bus(bus), perms, mtype)
+                }
                 None => {
                     let ptb = self
+                        .core
                         .carver
-                        .alloc_page(&mut self.vram)
+                        .alloc_page(&mut self.core.vram)
                         .map_err(|e| self.end(e))?;
                     let pages = core::iter::from_fn(|| cursor.next_page())
                         .map(|bus| Some((Frame::Bus(bus), perms)));
-                    space.map_table(&self.platform, slot_va, ptb, mtype, pages)
+                    space.map_table(&self.core.platform, slot_va, ptb, mtype, pages)
                 }
             };
             mapped.map_err(|e| self.end(e))?;
@@ -1413,26 +1440,31 @@ impl<P: Platform> Device<P> {
             let mut ptbs = List::<Page, FREE_BATCH>::new(Page::holding(0));
             for i in 0..batch {
                 if let Some(ptb) = space
-                    .mapped_ptb(&self.platform, from.wrapping_add(u64::from(i) * BLOCK_SIZE))
+                    .mapped_ptb(
+                        &self.core.platform,
+                        from.wrapping_add(u64::from(i) * BLOCK_SIZE),
+                    )
                     .map_err(|e| self.end(e))?
                 {
                     ptbs.push(ptb);
                 }
             }
-            let mes = self.mes.as_mut().ok_or(ErrorKind::InvalidArgument.at(
-                "mes context live",
-                0u8,
-                0u8,
-            ))?;
-            mes.revoke(&self.platform, &self.gmc, space, from, batch as usize)
+            self.mes
+                .revoke(
+                    &self.core.platform,
+                    &self.core.gmc,
+                    space,
+                    from,
+                    batch as usize,
+                )
                 .map_err(|e| self.end(e))?;
             if let Some(context) = space.video_context() {
                 self.settle_video()?;
-                gmc12::flush_mmhub_tlb(&self.platform, &self.props.ips, context.mask())
+                gmc12::flush_mmhub_tlb(&self.core.platform, &self.core.props.ips, context.mask())
                     .map_err(|e| self.end(e))?;
             }
             for &ptb in ptbs.as_slice() {
-                self.carver.free_page(&mut self.vram, ptb);
+                self.core.carver.free_page(&mut self.core.vram, ptb);
             }
             done = done.wrapping_add(batch);
         }
@@ -1457,7 +1489,7 @@ impl<P: Platform> Device<P> {
     }
 
     pub fn fault_held(&self) -> bool {
-        gmc12::fault_held(&self.platform, &self.props.ips)
+        gmc12::fault_held(&self.core.platform, &self.core.props.ips)
     }
 
     pub fn destroy_gfx_queue(
@@ -1466,7 +1498,7 @@ impl<P: Platform> Device<P> {
         space: &mut AddressSpace,
     ) -> Result<(), Error> {
         let block = self.destroy_gfx_queue_unmapped(queue, space)?;
-        self.vram.free_block(block);
+        self.core.vram.free_block(block);
         Ok(())
     }
 
@@ -1475,9 +1507,9 @@ impl<P: Platform> Device<P> {
         queue: GfxQueue,
         space: &mut AddressSpace,
     ) -> Result<VramBlock, Error> {
-        queue.remove(&mut self.queue_ctx()?, space)?;
-        self.unmap(space, queue.base_va, 1)?;
-        Ok(queue.release(&mut self.queue_ctx()?))
+        let removed = queue.remove(&mut self.queue_ctx()?, space)?;
+        self.unmap(space, removed.base_va, 1)?;
+        Ok(removed.release(&mut self.queue_ctx()?))
     }
 
     /// Give back a space's tables and its pasid. Refused, the space keeps
@@ -1502,16 +1534,28 @@ impl<P: Platform> Device<P> {
             ));
         }
         if !self.ended() {
-            space.release_ptbs(&self.platform, &mut self.vram, &mut self.carver);
+            space.release_ptbs(
+                &self.core.platform,
+                &mut self.core.vram,
+                &mut self.core.carver,
+            );
         }
         self.pasids.free(core::mem::take(&mut space.pasid));
-        space.destroy_in_place(&mut self.vram, &mut self.carver);
+        space.destroy_in_place(&mut self.core.vram, &mut self.core.carver);
         Ok(())
     }
 
     pub fn shutdown(mut self) -> Result<P, Error> {
-        self.shutdown_in_place()?;
-        Ok(self.platform)
+        self.teardown()?;
+        Ok(self.core.platform)
+    }
+
+    pub(crate) fn shutdown_logging(mut self, what: &str) {
+        if let Err(t) = self.teardown() {
+            self.core
+                .platform
+                .log(LogLevel::Error, format_args!("{what}: {t}"));
+        }
     }
 
     /// Stop what the card shows and reaches, for a host that is about to
@@ -1519,15 +1563,106 @@ impl<P: Platform> Device<P> {
     /// taken off the bus, and the device is ended. Nothing is reset; a card
     /// found still running is reset at the next bring-up.
     pub fn halt(&mut self) -> Result<(), Error> {
-        self.scan = None;
-        self.darken();
-        if let Some(mes) = &mut self.mes {
-            mes.end(ErrorKind::Lost.at("card, halted by its host", 0u8, 0u8));
+        self.core.scan = None;
+        self.core.darken();
+        self.mes
+            .end(ErrorKind::Lost.at("card, halted by its host", 0u8, 0u8));
+        nbif6::set_bus_master(&self.core.platform, false)
+    }
+
+    /// Leave the card as power-on does and drop the device in place without
+    /// moving it on the stack.
+    ///
+    /// # Safety
+    /// `slot` must have been initialized by `bring_up_in_place` and must be
+    /// treated as uninitialized after this call returns.
+    #[inline(never)]
+    pub unsafe fn shutdown_in_place(slot: &mut MaybeUninit<Self>) -> Result<(), Error> {
+        // SAFETY: caller guarantees `slot` is initialized and will not use it after.
+        unsafe {
+            let res = slot.assume_init_mut().teardown();
+            core::ptr::drop_in_place(slot.as_mut_ptr());
+            res
         }
-        if self.stage < BringUpStage::AlwaysOn {
-            return Ok(());
+    }
+
+    #[inline(never)]
+    fn teardown(&mut self) -> Result<(), Error> {
+        if let Some(vcn) = self.vcn.take()
+            && let Err(e) = vcn.stop(&self.core.platform, &self.core.props.ips, &self.smu)
+        {
+            self.core.platform.log(
+                LogLevel::Error,
+                format_args!("video block at shutdown: {e}"),
+            );
         }
-        nbif6::set_bus_master(&self.platform, false)
+        self.micro = None;
+        self.core.shutdown_core(true)
+    }
+}
+
+impl<P: Platform> Core<P> {
+    fn connector(&self, index: usize) -> Result<Connector, Error> {
+        let connectors = self.props.connectors.as_slice();
+        connectors.get(index).copied().ok_or(
+            ErrorKind::InvalidArgument
+                .at("connector index", 0u8, index)
+                .want(connectors.len()),
+        )
+    }
+
+    fn aux(&mut self, index: usize) -> Result<Aux<'_, P>, Error> {
+        let connector = self.connector(index)?;
+        Aux::open(&self.platform, &self.props.ips, &connector)
+    }
+
+    fn route(&self) -> Result<Route, Error> {
+        self.route
+            .ok_or(ErrorKind::Unsupported.at("a display route", 0u8, 0u8))
+    }
+
+    fn display_connector(&self) -> Result<usize, Error> {
+        let be = self.route()?.be;
+        (self.props.connectors.as_slice().iter())
+            .position(|c| c.phy == be)
+            .ok_or(ErrorKind::Unsupported.at("a connector on the display's route", be, 0u8))
+    }
+
+    fn refresh_display(&mut self) {
+        let (p, ips) = (&self.platform, &self.props.ips);
+        let (fb, vram) = (self.gmc.fb_base, self.props.vram_size_bytes);
+        let (lit, scan) = (self.route)
+            .and_then(|route| dcn4::lit_display(p, ips, route, fb, vram))
+            .unzip();
+        (self.props.display, self.scan) = (lit.unwrap_or_default(), scan);
+    }
+
+    /// The route of the first displayport a monitor is plugged into, else
+    /// of the first displayport.
+    fn display_route(&self) -> Option<Route> {
+        let (p, ips) = (&self.platform, &self.props.ips);
+        let mut ports = (self.props.connectors.as_slice().iter())
+            .filter(|c| c.kind == ConnectorKind::DisplayPort);
+        let first = ports.clone().next();
+        let plugged = ports.find(|c| dcn4::plugged(p, ips, c).unwrap_or(false));
+        plugged.or(first).map(|c| Route::of(c.phy))
+    }
+
+    fn state_over(&self, cause: Option<Error>, blocks: usize) -> State {
+        let blocks = if self.props.ips.entries().is_empty() {
+            0
+        } else {
+            blocks
+        };
+        State::read(&self.platform, &self.props.ips, cause, blocks)
+    }
+
+    fn log_state(&self, heading: fmt::Arguments<'_>, state: &State) {
+        let p = &self.platform;
+        p.log(LogLevel::Error, heading);
+        for line in state.lines() {
+            p.log(LogLevel::Error, format_args!("{line}"));
+        }
     }
 
     fn darken(&mut self) {
@@ -1555,31 +1690,16 @@ impl<P: Platform> Device<P> {
         slept
     }
 
-    /// Leave the card as power-on does. Once bring-up has written to it, a
-    /// mode1 reset stops every engine and the secure os, whatever the device
-    /// was doing and however it ended, and the card reaches no host memory
-    /// after: the dma memory it was handed goes back to the host.
     #[inline(never)]
-    pub fn shutdown_in_place(&mut self) -> Result<(), Error> {
-        if let (Some(_), Some(smu)) = (self.vcn.take(), self.smu.as_mut())
-            && let Err(e) = Vcn::stop(&self.platform, &self.props.ips, smu)
-        {
-            self.platform.log(
-                LogLevel::Error,
-                format_args!("video block at shutdown: {e}"),
-            );
-        }
-        (self.mes, self.irq, self.scan, self.smu) = (None, None, None, None);
-        (self.psp, self.micro) = (None, None);
-        self.plugs = None;
+    fn shutdown_core(&mut self, needs_reset: bool) -> Result<(), Error> {
+        self.scan = None;
         self.darken();
         self.route = None;
-        let reset = if self.stage >= BringUpStage::AlwaysOn {
+        let reset = if needs_reset {
             smu14::mode1_reset(&self.platform, &self.props.ips)
         } else {
             Ok(())
         };
-        self.stage = BringUpStage::Discovery;
         let dummy = core::mem::replace(
             &mut self.dummy_dma,
             DmaBuf {
@@ -1591,34 +1711,187 @@ impl<P: Platform> Device<P> {
         self.platform.dma_free(dummy);
         reset
     }
+}
+
+impl<'a, P: Platform> BringUp<'a, P, Discovery> {
+    #[inline(never)]
+    fn run(self, subs: Subsystems<'_>) -> Result<BringUp<'a, P, MesStarted>, FailedBringUp<'a, P>> {
+        let mut staging = match self
+            .core
+            .platform
+            .dma_alloc(FW_STAGING_BYTES, PAGE_SIZE as usize)
+        {
+            Ok(s) => s,
+            Err(e) => return Err(self.fail(e)),
+        };
+        let dummy_dma = match self
+            .core
+            .platform
+            .dma_alloc(PAGE_SIZE as usize, PAGE_SIZE as usize)
+        {
+            Ok(d) => d,
+            Err(e) => {
+                self.core.platform.dma_free(staging);
+                return Err(self.fail(e));
+            }
+        };
+        if let Err(e) = dummy_dma.zero(0, PAGE_SIZE as usize) {
+            self.core.platform.dma_free(dummy_dma);
+            self.core.platform.dma_free(staging);
+            return Err(self.fail(e));
+        }
+        self.core.dummy_dma = dummy_dma;
+
+        let res = self.run_stages(&mut staging, subs);
+        match res {
+            Ok(done) => {
+                done.core.platform.dma_free(staging);
+                Ok(done)
+            }
+            Err(failed) => {
+                failed.core.platform.dma_free(staging);
+                Err(failed)
+            }
+        }
+    }
+
+    fn run_stages(
+        self,
+        staging: &mut DmaBuf,
+        subs: Subsystems<'_>,
+    ) -> Result<BringUp<'a, P, MesStarted>, FailedBringUp<'a, P>> {
+        let always_on = self
+            .discover_and_check(staging)?
+            .reset_if_sos_alive(staging)?;
+        let gc = always_on.bring_up_always_on(staging, subs.psp, subs.smu, subs.plugs)?;
+        let done = gc
+            .up
+            .bring_up_gc_ih_mes(gc.fw_out, gc.own, gc.plugs, subs.irq, subs.mes)?;
+        done.core.platform.log(
+            LogLevel::Info,
+            format_args!(
+                "bring-up complete: {} MiB VRAM ({} MiB free), GFXCLK {}..{} MHz, UCLK {}..{} MHz, MES sched=0x{:x} kiq=0x{:x}",
+                done.core.props.vram_size_bytes >> 20,
+                done.core.vram.free_bytes() >> 20,
+                done.core.props.clocks.gfxclk.min_mhz,
+                done.core.props.clocks.gfxclk.max_mhz,
+                done.core.props.clocks.uclk.min_mhz,
+                done.core.props.clocks.uclk.max_mhz,
+                done.core.props.mes_sched_version,
+                done.core.props.mes_kiq_version,
+            ),
+        );
+        Ok(done)
+    }
+
+    fn discover_and_check(
+        self,
+        staging: &mut DmaBuf,
+    ) -> Result<BringUp<'a, P, AlwaysOn>, FailedBringUp<'a, P>> {
+        if let Err(e) = discover_into(&self.core.platform, staging, &mut self.core.props)
+            .and_then(|()| check_supported_device(&self.core.props))
+        {
+            return Err(self.fail(e));
+        }
+        Ok(self.advance())
+    }
+}
+
+struct GcReady<'a, P: Platform> {
+    up: BringUp<'a, P, GcPowered>,
+    fw_out: FwLoadOut,
+    own: OwnPages,
+    plugs: Plugs,
+}
+
+impl<'a, P: Platform> BringUp<'a, P, AlwaysOn> {
+    /// Single entry path: if PSP sOS is alive, issue SMU Mode1Reset (without
+    /// touching potentially power-gated GC registers) and re-run IP discovery.
+    fn reset_if_sos_alive(
+        self,
+        staging: &mut DmaBuf,
+    ) -> Result<BringUp<'a, P, AlwaysOn>, FailedBringUp<'a, P>> {
+        let alive = match psp14::is_sos_alive(&self.core.platform, &self.core.props.ips) {
+            Ok(a) => a,
+            Err(e) => return Err(self.fail(e)),
+        };
+        if !alive {
+            return Ok(self);
+        }
+        self.core.platform.log(
+            LogLevel::Info,
+            format_args!("psp sOS already alive (MPASP C2PMSG_81 != 0); issuing mode1 reset"),
+        );
+        let reset = self.advance::<Discovery>();
+        if let Err(e) = smu14::mode1_reset(&reset.core.platform, &reset.core.props.ips) {
+            return Err(reset.fail(e));
+        }
+        reset.core.reset_performed = true;
+        reset.discover_and_check(staging)
+    }
 
     #[inline(never)]
-    fn bring_up_stages(&mut self, staging: &mut DmaBuf) -> Result<(), Error> {
-        discover_into(&self.platform, staging, &mut self.props)?;
-        check_supported_device(&self.props)?;
-        self.stage = BringUpStage::AlwaysOn;
-
-        // Single entry path: if PSP sOS is alive, issue SMU Mode1Reset (without
-        // touching potentially power-gated GC registers) and re-run IP discovery.
-        if psp14::is_sos_alive(&self.platform, &self.props.ips)? {
-            self.platform.log(
-                LogLevel::Info,
-                format_args!("psp sOS already alive (MPASP C2PMSG_81 != 0); issuing mode1 reset"),
-            );
-            self.stage = BringUpStage::Discovery;
-            smu14::mode1_reset(&self.platform, &self.props.ips)?;
-            self.reset_performed = true;
-            discover_into(&self.platform, staging, &mut self.props)?;
-            check_supported_device(&self.props)?;
-            self.stage = BringUpStage::AlwaysOn;
+    fn bring_up_always_on(
+        self,
+        staging: &mut DmaBuf,
+        psp_slot: &mut MaybeUninit<PspContext>,
+        smu_slot: &mut MaybeUninit<SmuState>,
+        plugs_slot: &mut MaybeUninit<Plugs>,
+    ) -> Result<GcReady<'a, P>, FailedBringUp<'a, P>> {
+        match self
+            .core
+            .bring_up_always_on_body(staging, psp_slot, smu_slot, plugs_slot)
+        {
+            Ok(out) => Ok(GcReady {
+                up: self.advance(),
+                fw_out: out.fw_out,
+                own: out.own,
+                plugs: out.plugs,
+            }),
+            Err(e) => Err(self.fail(e)),
         }
+    }
+}
 
+impl<'a, P: Platform> BringUp<'a, P, GcPowered> {
+    #[inline(never)]
+    fn bring_up_gc_ih_mes(
+        self,
+        fw_out: FwLoadOut,
+        own: OwnPages,
+        plugs: Plugs,
+        irq_slot: &mut MaybeUninit<IrqHandler>,
+        mes_slot: &mut MaybeUninit<MesContext>,
+    ) -> Result<BringUp<'a, P, MesStarted>, FailedBringUp<'a, P>> {
+        if let Err(e) = self.core.bring_up_gc_and_ih(fw_out, own, plugs, irq_slot) {
+            return Err(self.fail(e));
+        }
+        let mes_started = self.advance::<MesStarted>();
+        if let Err(e) = mes_started.core.bring_up_mes(fw_out, mes_slot) {
+            return Err(mes_started.fail(e));
+        }
+        Ok(mes_started)
+    }
+}
+
+struct AlwaysOnOut {
+    fw_out: FwLoadOut,
+    own: OwnPages,
+    plugs: Plugs,
+}
+
+impl<P: Platform> Core<P> {
+    fn bring_up_always_on_body(
+        &mut self,
+        staging: &mut DmaBuf,
+        psp_slot: &mut MaybeUninit<PspContext>,
+        smu_slot: &mut MaybeUninit<SmuState>,
+        plugs_slot: &mut MaybeUninit<Plugs>,
+    ) -> Result<AlwaysOnOut, Error> {
         nbif6::init(&self.platform, &self.props.ips)?;
         read_connectors(&self.platform, staging, &mut self.props)?;
-        self.plugs = Some(dcn4::plugs(
-            &self.props.ips,
-            self.props.connectors.as_slice(),
-        )?);
+        let plugs = dcn4::plugs(&self.props.ips, self.props.connectors.as_slice())?;
+        plugs_slot.write(plugs);
         self.hdp = Hdp::find(&self.props.ips)?;
         self.gmc =
             gmc12::probe_aperture(&self.platform, &self.props.ips, self.props.vram_size_bytes)?;
@@ -1661,38 +1934,25 @@ impl<P: Platform> Device<P> {
             &mut psp,
             sos_name.as_str(),
         )?;
-        self.psp = Some(psp);
+        psp_slot.write(psp);
 
-        let (smu, smu_ver, clocks) =
+        let smu_init =
             smu14::init_and_enable_dpm(&self.platform, &self.props.ips, &self.gmc, own.smu_table)?;
-        self.smu = Some(smu);
-        self.props.smu_version = smu_ver;
-        self.props.clocks = clocks;
+        smu_slot.write(smu_init.smu);
+        self.props.smu_version = smu_init.version;
+        self.props.clocks = smu_init.clocks;
 
         gc12::wait_rlc_autoload(&self.platform, &self.props.ips)?;
-        self.stage = BringUpStage::GcPowered;
-
-        self.bring_up_gc_ih_mes(fw_out, own)?;
-
-        self.platform.log(
-            LogLevel::Info,
-            format_args!(
-                "bring-up complete: {} MiB VRAM ({} MiB free), GFXCLK {}..{} MHz, UCLK {}..{} MHz, MES sched=0x{:x} kiq=0x{:x}",
-                self.props.vram_size_bytes >> 20,
-                self.vram.free_bytes() >> 20,
-                self.props.clocks.gfxclk.min_mhz,
-                self.props.clocks.gfxclk.max_mhz,
-                self.props.clocks.uclk.min_mhz,
-                self.props.clocks.uclk.max_mhz,
-                self.props.mes_sched_version,
-                self.props.mes_kiq_version,
-            ),
-        );
-        Ok(())
+        Ok(AlwaysOnOut { fw_out, own, plugs })
     }
 
-    #[inline(never)]
-    fn bring_up_gc_ih_mes(&mut self, fw_out: FwLoadOut, own: OwnPages) -> Result<(), Error> {
+    fn bring_up_gc_and_ih(
+        &mut self,
+        fw_out: FwLoadOut,
+        own: OwnPages,
+        plugs: Plugs,
+        irq_slot: &mut MaybeUninit<IrqHandler>,
+    ) -> Result<(), Error> {
         let p = &self.platform;
         self.props.gc.gb_addr_config = gc12::read_gb_addr_config(p, &self.props.ips)?;
         self.props.gc.conformant_trunc_coord =
@@ -1712,7 +1972,7 @@ impl<P: Platform> Device<P> {
         gc12::finish_init(p, &self.props.ips)?;
 
         nbif6::init_ih_control(p, &self.props.ips, self.dummy_dma.device_addr)?;
-        self.irq = Some(ih7::init(
+        irq_slot.write(ih7::init(
             p,
             &self.props.ips,
             &self.gmc,
@@ -1722,11 +1982,16 @@ impl<P: Platform> Device<P> {
         if let Some(scan) = self.scan {
             scan.watch_flips(&PlatformIrqIo(p));
         }
-        if let Some(plugs) = self.plugs {
-            plugs.watch(&PlatformIrqIo(p), true);
-        }
+        plugs.watch(&PlatformIrqIo(p), true);
+        Ok(())
+    }
 
-        self.stage = BringUpStage::MesStarted;
+    fn bring_up_mes(
+        &mut self,
+        fw_out: FwLoadOut,
+        mes_slot: &mut MaybeUninit<MesContext>,
+    ) -> Result<(), Error> {
+        let p = &self.platform;
         let mes = MesContext::init(
             p,
             &self.props.ips,
@@ -1737,7 +2002,7 @@ impl<P: Platform> Device<P> {
         )?;
         self.props.mes_sched_version = mes.sched_version;
         self.props.mes_kiq_version = mes.kiq_version;
-        self.mes = Some(mes);
+        mes_slot.write(mes);
 
         // amdgpu gates gfx clocks at late init, once every engine is up.
         gc12::enable_clock_gating(
@@ -2044,7 +2309,7 @@ impl<P: Platform> Device<P> {
     ) -> Result<R, Error> {
         self.start_micro()?;
         let micro = require_micro(&mut self.micro)?;
-        f(&self.platform, &self.props.ips, micro)
+        f(&self.core.platform, &self.core.props.ips, micro)
     }
 }
 
@@ -2062,49 +2327,94 @@ impl<P: Platform> DisplayBlock for DisplayPipe<'_, P> {
         Self: 'a;
 
     fn plugged(&mut self) -> Result<bool, Error> {
-        dcn4::plugged(&self.dev.platform, &self.dev.props.ips, &self.connector)
+        dcn4::plugged(
+            &self.dev.core.platform,
+            &self.dev.core.props.ips,
+            &self.connector,
+        )
     }
 
     fn aux(&mut self) -> Result<Aux<'_, P>, Error> {
-        Aux::open(&self.dev.platform, &self.dev.props.ips, &self.connector)
+        Aux::open(
+            &self.dev.core.platform,
+            &self.dev.core.props.ips,
+            &self.connector,
+        )
     }
 
     fn timing_mode(&mut self) -> Result<Option<Mode>, Error> {
-        dcn4::timing_mode(&self.dev.platform, &self.dev.props.ips, self.route)
+        dcn4::timing_mode(
+            &self.dev.core.platform,
+            &self.dev.core.props.ips,
+            self.route,
+        )
     }
 
     fn picture(&mut self) -> Result<Picture, Error> {
-        dcn4::picture(&self.dev.platform, &self.dev.props.ips, self.route)
+        dcn4::picture(
+            &self.dev.core.platform,
+            &self.dev.core.props.ips,
+            self.route,
+        )
     }
 
     fn stream_on(&mut self) -> Result<bool, Error> {
-        dcn4::stream_on(&self.dev.platform, &self.dev.props.ips, self.route)
+        dcn4::stream_on(
+            &self.dev.core.platform,
+            &self.dev.core.props.ips,
+            self.route,
+        )
     }
 
     fn phy_lanes(&mut self) -> Result<Option<u8>, Error> {
-        link::lanes(&self.dev.platform, &self.dev.props.ips, &self.connector)
+        link::lanes(
+            &self.dev.core.platform,
+            &self.dev.core.props.ips,
+            &self.connector,
+        )
     }
 
     fn phy_trained(&mut self) -> Result<bool, Error> {
-        link::training_complete(&self.dev.platform, &self.dev.props.ips, &self.connector)
+        link::training_complete(
+            &self.dev.core.platform,
+            &self.dev.core.props.ips,
+            &self.connector,
+        )
     }
 
     /// A reset leaves the pipe gated and the block's clocks free to stop
     /// (`DMU_CLK_CNTL`); the microcontroller sets the block up as it boots,
     /// as amdgpu boots it first, so it starts before the pipe powers up.
     fn start_timing(&mut self, mode: &Mode) -> Result<(), Error> {
-        if dcn4::gated(&self.dev.platform, &self.dev.props.ips, self.route)? {
+        if dcn4::gated(
+            &self.dev.core.platform,
+            &self.dev.core.props.ips,
+            self.route,
+        )? {
             self.dev.start_micro()?;
         }
-        dcn4::start_timing(&self.dev.platform, &self.dev.props.ips, self.route, mode)
+        dcn4::start_timing(
+            &self.dev.core.platform,
+            &self.dev.core.props.ips,
+            self.route,
+            mode,
+        )
     }
 
     fn stop_timing(&mut self) -> Result<(), Error> {
-        dcn4::stop_timing(&self.dev.platform, &self.dev.props.ips, self.route)
+        dcn4::stop_timing(
+            &self.dev.core.platform,
+            &self.dev.core.props.ips,
+            self.route,
+        )
     }
 
     fn blank_picture(&mut self) -> Result<(), Error> {
-        dcn4::blank_picture(&self.dev.platform, &self.dev.props.ips, self.route)
+        dcn4::blank_picture(
+            &self.dev.core.platform,
+            &self.dev.core.props.ips,
+            self.route,
+        )
     }
 
     fn show_picture(&mut self) -> Result<(), Error> {
@@ -2113,15 +2423,15 @@ impl<P: Platform> DisplayBlock for DisplayPipe<'_, P> {
             self.route.be,
             0u8,
         ))?;
-        let mc_addr = self.dev.gmc.vram_to_mc(s.vram_offset);
-        let (p, ips) = (&self.dev.platform, &self.dev.props.ips);
+        let mc_addr = self.dev.core.gmc.vram_to_mc(s.vram_offset);
+        let (p, ips) = (&self.dev.core.platform, &self.dev.core.props.ips);
         dcn4::show_picture(p, ips, self.route, mc_addr, s.pitch_bytes)
     }
 
     fn start_stream(&mut self, mode: &Mode, link: Link) -> Result<(), Error> {
         dcn4::start_stream(
-            &self.dev.platform,
-            &self.dev.props.ips,
+            &self.dev.core.platform,
+            &self.dev.core.props.ips,
             self.route,
             mode,
             link.lane_mbps,
@@ -2129,7 +2439,11 @@ impl<P: Platform> DisplayBlock for DisplayPipe<'_, P> {
     }
 
     fn stop_stream(&mut self) -> Result<(), Error> {
-        dcn4::stop_stream(&self.dev.platform, &self.dev.props.ips, self.route)
+        dcn4::stop_stream(
+            &self.dev.core.platform,
+            &self.dev.core.props.ips,
+            self.route,
+        )
     }
 
     fn enable_phy(&mut self, link: Link) -> Result<(), Error> {

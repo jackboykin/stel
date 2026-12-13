@@ -1,3 +1,5 @@
+use core::marker::PhantomData;
+
 use super::super::discovery_defs::{MMRCC_CONFIG_MEMSIZE, MP0_HWID, MP1_HWID};
 use super::super::error::{Error, ErrorKind};
 use super::super::gmc::v12_0::GmcConfig;
@@ -78,65 +80,93 @@ struct SavedPciState {
     rebar_bar0: Option<SavedRebarBar0>,
 }
 
-/// Runtime mailbox state for SMU 14.0.x.
-///
-/// Tracks `first_msg_pending` matching `SMU_FW_INIT` in `amdgpu_smu.c:1924`:
-/// after cold SMU firmware load, `C2PMSG_90` starts at 0, so the very first
-/// message must skip the pre-poll of `C2PMSG_90 != 0`.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct SmuState {
-    first_msg_pending: bool,
+#[derive(Debug)]
+pub(crate) struct Cold;
+
+#[derive(Debug)]
+pub(crate) struct Ready;
+
+#[derive(Debug)]
+pub(crate) struct SmuState<S = Ready> {
     /// The page the smu copies its tables to for the driver to read.
     driver_table: Page,
+    _state: PhantomData<S>,
 }
 
-impl SmuState {
+fn send_mailbox<P: Platform, const POLL_IDLE: bool>(
+    p: &P,
+    ips: &IpTable,
+    msg: u32,
+    arg: Option<u32>,
+) -> Result<u32, Error> {
+    let r_msg = ips.reg_offset(MP1_HWID, MP1_SMN_C2PMSG_66)?;
+    let r_arg = ips.reg_offset(MP1_HWID, MP1_SMN_C2PMSG_82)?;
+    let r_resp = ips.reg_offset(MP1_HWID, MP1_SMN_C2PMSG_90)?;
+
+    if POLL_IDLE && wait_nonzero(p, r_resp, 2000) == 0 {
+        return Err(ErrorKind::SmuTimeout.at("smu mailbox idle before message", msg, 0u8));
+    }
+
+    wreg32(p, r_resp, 0);
+    wreg32(p, r_arg, arg.unwrap_or(0));
+    wreg32(p, r_msg, msg);
+
+    let resp = wait_nonzero(p, r_resp, 2000);
+    if resp == 0 {
+        return Err(ErrorKind::SmuTimeout.at("smu response to message", msg, 0u8));
+    }
+    if resp != PPSMC_RESULT_OK {
+        return Err(ErrorKind::SmuFailed
+            .at("smu response to message", msg, resp)
+            .want(PPSMC_RESULT_OK));
+    }
+    Ok(rreg32(p, r_arg))
+}
+
+impl SmuState<Cold> {
     pub(crate) const fn after_fw_load(driver_table: Page) -> Self {
         Self {
-            first_msg_pending: true,
             driver_table,
+            _state: PhantomData,
         }
     }
 
+    /// Cold firmware load leaves `C2PMSG_90 == 0`, so the first message skips the idle poll (`amdgpu_smu.c:1924`).
+    fn first_msg<P: Platform>(
+        self,
+        p: &P,
+        ips: &IpTable,
+        msg: u32,
+        arg: Option<u32>,
+    ) -> Result<(SmuState<Ready>, u32), Error> {
+        let resp = send_mailbox::<P, false>(p, ips, msg, arg)?;
+        Ok((
+            SmuState {
+                driver_table: self.driver_table,
+                _state: PhantomData,
+            },
+            resp,
+        ))
+    }
+}
+
+impl SmuState<Ready> {
     /// Send a message on the MP1 normal mailbox (`C2PMSG_66` msg, `82` arg, `90` resp).
     ///
     /// Always writes `C2PMSG_82` (`0` when `arg` is `None`), matching
     /// `__smu_msg_v1_send` (`smu_cmn.c:316-326`), so stale arguments never leak.
     pub(crate) fn send_msg<P: Platform>(
-        &mut self,
+        &self,
         p: &P,
         ips: &IpTable,
         msg: u32,
         arg: Option<u32>,
     ) -> Result<u32, Error> {
-        let r_msg = ips.reg_offset(MP1_HWID, MP1_SMN_C2PMSG_66)?;
-        let r_arg = ips.reg_offset(MP1_HWID, MP1_SMN_C2PMSG_82)?;
-        let r_resp = ips.reg_offset(MP1_HWID, MP1_SMN_C2PMSG_90)?;
-
-        if self.first_msg_pending {
-            self.first_msg_pending = false;
-        } else if wait_nonzero(p, r_resp, 2000) == 0 {
-            return Err(ErrorKind::SmuTimeout.at("smu mailbox idle before message", msg, 0u8));
-        }
-
-        wreg32(p, r_resp, 0);
-        wreg32(p, r_arg, arg.unwrap_or(0));
-        wreg32(p, r_msg, msg);
-
-        let resp = wait_nonzero(p, r_resp, 2000);
-        if resp == 0 {
-            return Err(ErrorKind::SmuTimeout.at("smu response to message", msg, 0u8));
-        }
-        if resp != PPSMC_RESULT_OK {
-            return Err(ErrorKind::SmuFailed
-                .at("smu response to message", msg, resp)
-                .want(PPSMC_RESULT_OK));
-        }
-        Ok(rreg32(p, r_arg))
+        send_mailbox::<P, true>(p, ips, msg, arg)
     }
 
     fn send_msg_allow_prereq<P: Platform>(
-        &mut self,
+        &self,
         p: &P,
         ips: &IpTable,
         msg: u32,
@@ -202,7 +232,7 @@ impl SmuState {
     /// (`TransferTableSmu2Dram`) and read it there. HDP 7.0 keeps
     /// no read cache to invalidate first (`hdp_v7_0_funcs`).
     pub(crate) fn read_metrics<P: Platform>(
-        &mut self,
+        &self,
         p: &P,
         ips: &IpTable,
     ) -> Result<SmuMetrics, Error> {
@@ -554,16 +584,22 @@ fn verify_vram_bar_spans<P: Platform>(
     Ok(())
 }
 
+pub(crate) struct SmuInit {
+    pub smu: SmuState,
+    pub version: u32,
+    pub clocks: ClockCaps,
+}
+
 pub(crate) fn init_and_enable_dpm<P: Platform>(
     p: &P,
     ips: &IpTable,
     gmc: &GmcConfig,
     driver_table: Page,
-) -> Result<(SmuState, u32, ClockCaps), Error> {
+) -> Result<SmuInit, Error> {
     wait_fw_interrupts_enabled(p, ips)?;
 
-    let mut smu = SmuState::after_fw_load(driver_table);
-    let smu_version = smu.send_msg(p, ips, PPSMC_MSG_GETSMUVERSION, None)?;
+    let (smu, smu_version) =
+        SmuState::after_fw_load(driver_table).first_msg(p, ips, PPSMC_MSG_GETSMUVERSION, None)?;
 
     let table_mc = gmc.vram_to_mc(driver_table.offset());
     smu.send_msg(
@@ -620,10 +656,10 @@ pub(crate) fn init_and_enable_dpm<P: Platform>(
         );
     }
 
-    let gfxclk = query_and_unclamp_clock(&mut smu, p, ips, PPCLK_GFXCLK)?;
-    let uclk = query_and_unclamp_clock(&mut smu, p, ips, PPCLK_UCLK)?;
-    let fclk = query_and_unclamp_clock(&mut smu, p, ips, PPCLK_FCLK)?;
-    let socclk = query_and_unclamp_clock(&mut smu, p, ips, PPCLK_SOCCLK)?;
+    let gfxclk = query_and_unclamp_clock(&smu, p, ips, PPCLK_GFXCLK)?;
+    let uclk = query_and_unclamp_clock(&smu, p, ips, PPCLK_UCLK)?;
+    let fclk = query_and_unclamp_clock(&smu, p, ips, PPCLK_FCLK)?;
+    let socclk = query_and_unclamp_clock(&smu, p, ips, PPCLK_SOCCLK)?;
 
     let clocks = ClockCaps {
         gfxclk,
@@ -633,7 +669,11 @@ pub(crate) fn init_and_enable_dpm<P: Platform>(
         dpm_features_enabled: enabled_mask,
     };
 
-    Ok((smu, smu_version, clocks))
+    Ok(SmuInit {
+        smu,
+        version: smu_version,
+        clocks,
+    })
 }
 
 fn wait_fw_interrupts_enabled<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
@@ -651,7 +691,7 @@ fn wait_fw_interrupts_enabled<P: Platform>(p: &P, ips: &IpTable) -> Result<(), E
 }
 
 fn query_and_unclamp_clock<P: Platform>(
-    smu: &mut SmuState,
+    smu: &SmuState,
     p: &P,
     ips: &IpTable,
     clk_id: u32,

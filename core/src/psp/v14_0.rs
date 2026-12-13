@@ -1,3 +1,5 @@
+use core::marker::PhantomData;
+
 use super::super::discovery_defs::MP0_HWID;
 use super::super::error::{Error, ErrorKind};
 use super::super::fw::PspPackage;
@@ -41,14 +43,24 @@ const PSP_RING_SIZE: u32 = PAGE_SIZE as u32;
 const MIN_SOS_VER_FW_RESERV_14_0_2: u32 = 0x003b_0e0d;
 const MIN_SOS_VER_FW_RESERV_14_0_3: u32 = 0x003a_0e14;
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct PspContext {
+#[derive(Debug)]
+struct Allocated;
+
+#[derive(Debug)]
+struct SosReady;
+
+#[derive(Debug)]
+pub(crate) struct Ready;
+
+#[derive(Debug)]
+pub(crate) struct PspContext<S = Ready> {
     /// 2 MiB VRAM staging block (naturally 1 MiB aligned for `C2PMSG_36 >> 20`).
     fw_pri_block: VramBlock,
     ring_vram_offset: Page,
     cmd_vram_offset: Page,
     fence_vram_offset: Page,
     fence_seq: u32,
+    _state: PhantomData<S>,
 }
 
 /// Firmware VRAM reservation reported by `GFX_CMD_ID_FB_FW_RESERV[_EXT]_ADDR`.
@@ -79,7 +91,7 @@ pub(crate) const SHOWN: Block = Block::new(
     ],
 );
 
-impl PspContext {
+impl<S> PspContext<S> {
     fn stage<P: Platform>(
         &self,
         p: &P,
@@ -96,20 +108,19 @@ impl PspContext {
         Ok(())
     }
 
-    pub(crate) fn start<P: Platform>(
-        p: &P,
-        ips: &IpTable,
-        gmc: &GmcConfig,
-        vram: &mut BlockAllocator,
-        carver: &mut PageCarver,
-        sos_blob: &[u8],
-        pkg: &PspPackage,
-    ) -> Result<(Self, Option<[FwReserveRegion; 2]>), Error> {
-        let mut ctx = Self::alloc(p, vram, carver)?;
-        let reserves = ctx.start_inner(p, ips, gmc, sos_blob, pkg)?;
-        Ok((ctx, reserves))
+    fn into_state<Next>(self) -> PspContext<Next> {
+        PspContext {
+            fw_pri_block: self.fw_pri_block,
+            ring_vram_offset: self.ring_vram_offset,
+            cmd_vram_offset: self.cmd_vram_offset,
+            fence_vram_offset: self.fence_vram_offset,
+            fence_seq: self.fence_seq,
+            _state: PhantomData,
+        }
     }
+}
 
+impl PspContext<Allocated> {
     fn alloc<P: Platform>(
         p: &P,
         vram: &mut BlockAllocator,
@@ -130,82 +141,22 @@ impl PspContext {
             cmd_vram_offset,
             fence_vram_offset,
             fence_seq: 0,
+            _state: PhantomData,
         })
     }
 
-    fn start_inner<P: Platform>(
-        &mut self,
+    fn boot_sos_if_needed<P: Platform>(
+        self,
         p: &P,
         ips: &IpTable,
         gmc: &GmcConfig,
         sos_blob: &[u8],
         pkg: &PspPackage,
-    ) -> Result<Option<[FwReserveRegion; 2]>, Error> {
+    ) -> Result<PspContext<SosReady>, Error> {
         if !is_sos_alive(p, ips)? {
             self.boot_sos_chain(p, ips, gmc, sos_blob, pkg)?;
         }
-        self.create_km_ring(p, ips, gmc)?;
-        let reserves = self.query_fw_reserves(p, ips, gmc, sos_blob, pkg)?;
-        if let Some(toc) = pkg.entry_bytes(sos_blob, PSP_FW_TYPE_PSP_TOC)? {
-            self.load_toc(p, ips, gmc, toc)?;
-        }
-        Ok(reserves)
-    }
-
-    pub(crate) fn load_ip_fw<P: Platform>(
-        &mut self,
-        p: &P,
-        ips: &IpTable,
-        gmc: &GmcConfig,
-        fw_type: u32,
-        bytes: &[u8],
-    ) -> Result<(), Error> {
-        self.stage(p, "ip firmware size", fw_type, bytes)?;
-        let mc = gmc.vram_to_mc(self.fw_pri_block.offset());
-        self.prepare_cmd(p, GFX_CMD_ID_LOAD_IP_FW);
-        p.vram_write32(
-            self.cmd_vram_offset.at(PSP_CMD_RESP_LOAD_IP_FW_ADDR_LO),
-            mc as u32,
-        );
-        p.vram_write32(
-            self.cmd_vram_offset.at(PSP_CMD_RESP_LOAD_IP_FW_ADDR_HI),
-            (mc >> 32) as u32,
-        );
-        p.vram_write32(
-            self.cmd_vram_offset.at(PSP_CMD_RESP_LOAD_IP_FW_SIZE),
-            bytes.len() as u32,
-        );
-        p.vram_write32(
-            self.cmd_vram_offset.at(PSP_CMD_RESP_LOAD_IP_FW_TYPE),
-            fw_type,
-        );
-
-        self.submit_cmd(p, ips, gmc)
-    }
-
-    pub(crate) fn autoload_rlc<P: Platform>(
-        &mut self,
-        p: &P,
-        ips: &IpTable,
-        gmc: &GmcConfig,
-    ) -> Result<(), Error> {
-        self.prepare_cmd(p, GFX_CMD_ID_AUTOLOAD_RLC);
-        self.submit_cmd(p, ips, gmc)
-    }
-
-    /// Load the PSP register list (`RL`) after RLC autoload (`amdgpu_psp.c:3627`).
-    pub(crate) fn load_reg_list<P: Platform>(
-        &mut self,
-        p: &P,
-        ips: &IpTable,
-        gmc: &GmcConfig,
-        sos_blob: &[u8],
-        pkg: &PspPackage,
-    ) -> Result<(), Error> {
-        if let Some(rl) = pkg.entry_bytes(sos_blob, PSP_FW_TYPE_PSP_RL)? {
-            self.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_REG_LIST, rl)?;
-        }
-        Ok(())
+        Ok(self.into_state())
     }
 
     fn boot_sos_chain<P: Platform>(
@@ -314,13 +265,15 @@ impl PspContext {
         }
         Err(ErrorKind::PspTimeout.at("psp sOS alive after load (C2PMSG_81)", c81, rreg32(p, c81)))
     }
+}
 
+impl PspContext<SosReady> {
     fn create_km_ring<P: Platform>(
-        &mut self,
+        self,
         p: &P,
         ips: &IpTable,
         gmc: &GmcConfig,
-    ) -> Result<(), Error> {
+    ) -> Result<PspContext<Ready>, Error> {
         let c64 = ips.reg_offset(MP0_HWID, MPASP_SMN_C2PMSG_64)?;
         let c69 = ips.reg_offset(MP0_HWID, MPASP_SMN_C2PMSG_69)?;
         let c70 = ips.reg_offset(MP0_HWID, MPASP_SMN_C2PMSG_70)?;
@@ -359,7 +312,85 @@ impl PspContext {
             c64,
             MBOX_TOS_RESP_FLAG,
             MBOX_TOS_RESP_MASK,
-        )
+        )?;
+        Ok(self.into_state())
+    }
+}
+
+impl PspContext<Ready> {
+    pub(crate) fn start<P: Platform>(
+        p: &P,
+        ips: &IpTable,
+        gmc: &GmcConfig,
+        vram: &mut BlockAllocator,
+        carver: &mut PageCarver,
+        sos_blob: &[u8],
+        pkg: &PspPackage,
+    ) -> Result<(Self, Option<[FwReserveRegion; 2]>), Error> {
+        let mut ctx = PspContext::<Allocated>::alloc(p, vram, carver)?
+            .boot_sos_if_needed(p, ips, gmc, sos_blob, pkg)?
+            .create_km_ring(p, ips, gmc)?;
+        let reserves = ctx.query_fw_reserves(p, ips, gmc, sos_blob, pkg)?;
+        if let Some(toc) = pkg.entry_bytes(sos_blob, PSP_FW_TYPE_PSP_TOC)? {
+            ctx.load_toc(p, ips, gmc, toc)?;
+        }
+        Ok((ctx, reserves))
+    }
+
+    pub(crate) fn load_ip_fw<P: Platform>(
+        &mut self,
+        p: &P,
+        ips: &IpTable,
+        gmc: &GmcConfig,
+        fw_type: u32,
+        bytes: &[u8],
+    ) -> Result<(), Error> {
+        self.stage(p, "ip firmware size", fw_type, bytes)?;
+        let mc = gmc.vram_to_mc(self.fw_pri_block.offset());
+        self.prepare_cmd(p, GFX_CMD_ID_LOAD_IP_FW);
+        p.vram_write32(
+            self.cmd_vram_offset.at(PSP_CMD_RESP_LOAD_IP_FW_ADDR_LO),
+            mc as u32,
+        );
+        p.vram_write32(
+            self.cmd_vram_offset.at(PSP_CMD_RESP_LOAD_IP_FW_ADDR_HI),
+            (mc >> 32) as u32,
+        );
+        p.vram_write32(
+            self.cmd_vram_offset.at(PSP_CMD_RESP_LOAD_IP_FW_SIZE),
+            bytes.len() as u32,
+        );
+        p.vram_write32(
+            self.cmd_vram_offset.at(PSP_CMD_RESP_LOAD_IP_FW_TYPE),
+            fw_type,
+        );
+
+        self.submit_cmd(p, ips, gmc)
+    }
+
+    pub(crate) fn autoload_rlc<P: Platform>(
+        &mut self,
+        p: &P,
+        ips: &IpTable,
+        gmc: &GmcConfig,
+    ) -> Result<(), Error> {
+        self.prepare_cmd(p, GFX_CMD_ID_AUTOLOAD_RLC);
+        self.submit_cmd(p, ips, gmc)
+    }
+
+    /// Load the PSP register list (`RL`) after RLC autoload (`amdgpu_psp.c:3627`).
+    pub(crate) fn load_reg_list<P: Platform>(
+        &mut self,
+        p: &P,
+        ips: &IpTable,
+        gmc: &GmcConfig,
+        sos_blob: &[u8],
+        pkg: &PspPackage,
+    ) -> Result<(), Error> {
+        if let Some(rl) = pkg.entry_bytes(sos_blob, PSP_FW_TYPE_PSP_RL)? {
+            self.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_REG_LIST, rl)?;
+        }
+        Ok(())
     }
 
     /// The vram the firmware keeps for itself, where it can say: `None` from

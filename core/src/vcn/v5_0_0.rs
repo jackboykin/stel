@@ -169,15 +169,16 @@ fn within(ips: &IpTable, reg: Reg) -> Result<u32, Error> {
         ))
 }
 
-impl Vcn {
-    pub(crate) fn start<P: Platform>(
+pub(crate) struct VcnPowered {
+    block: VramBlock,
+}
+
+impl VcnPowered {
+    pub(crate) fn power_up<P: Platform>(
         p: &P,
         ips: &IpTable,
-        gmc: &GmcConfig,
-        psp: &mut PspContext,
-        smu: &mut SmuState,
+        smu: &SmuState,
         block: VramBlock,
-        gb_addr_config: u32,
     ) -> Result<Self, Error> {
         p.vram_zero(block.at(0), (RING_AT + PAGE_SIZE) as usize);
         p.vram_write32(
@@ -186,22 +187,54 @@ impl Vcn {
         );
         p.vram_write_bytes(block.at(SHARED_AT + FW_SHARED_SQ_IS_ENABLED), &[1]);
         smu.send_msg(p, ips, PPSMC_MSG_POWERUPVCN, Some(0))?;
-        Self::start_powered(p, ips, gmc, psp, block, gb_addr_config)
+        Ok(Self { block })
     }
 
-    pub(crate) const fn block(&self) -> VramBlock {
-        self.block
+    pub(crate) fn start<P: Platform>(
+        self,
+        p: &P,
+        ips: &IpTable,
+        gmc: &GmcConfig,
+        psp: &mut PspContext,
+        gb_addr_config: u32,
+    ) -> Result<Vcn, (Self, Error)> {
+        match Vcn::start_powered(p, ips, gmc, psp, self.block, gb_addr_config) {
+            Ok(vcn) => Ok(vcn),
+            Err(e) => Err((self, e)),
+        }
     }
 
-    pub(crate) fn stop<P: Platform>(p: &P, ips: &IpTable, smu: &mut SmuState) -> Result<(), Error> {
-        let power = ips.reg_offset(UVD_HWID, UVD_POWER_STATUS)?;
-        wreg32(
-            p,
-            power,
-            rreg32(p, power) & !UVD_POWER_STATUS_UVD_PG_MODE.mask(),
-        );
-        smu.send_msg(p, ips, PPSMC_MSG_POWERDOWNVCN, Some(0))
-            .map(|_| ())
+    pub(crate) fn power_down<P: Platform>(
+        self,
+        p: &P,
+        ips: &IpTable,
+        smu: &SmuState,
+    ) -> Result<VramBlock, Error> {
+        power_down_vcn(p, ips, smu)?;
+        Ok(self.block)
+    }
+}
+
+fn power_down_vcn<P: Platform>(p: &P, ips: &IpTable, smu: &SmuState) -> Result<(), Error> {
+    let power = ips.reg_offset(UVD_HWID, UVD_POWER_STATUS)?;
+    wreg32(
+        p,
+        power,
+        rreg32(p, power) & !UVD_POWER_STATUS_UVD_PG_MODE.mask(),
+    );
+    smu.send_msg(p, ips, PPSMC_MSG_POWERDOWNVCN, Some(0))
+        .map(|_| ())
+}
+
+impl Vcn {
+    pub(crate) fn stop<P: Platform>(
+        self,
+        p: &P,
+        ips: &IpTable,
+        smu: &SmuState,
+    ) -> Result<VramBlock, Error> {
+        power_down_vcn(p, ips, smu)?;
+        Ok(self.block)
     }
 
     fn start_powered<P: Platform>(

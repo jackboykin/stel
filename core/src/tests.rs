@@ -370,7 +370,7 @@ fn cold_bring_up_satisfies_oracle_invariants_and_lands_pm4_write() {
     }
 
     // The fence's end-of-pipe interrupt, as the card writes it.
-    let mut irq = dev.irq_handler().unwrap();
+    let mut irq = dev.irq_handler();
     let mut events = [IrqEvent {
         client_id: 0,
         src_id: 0,
@@ -504,7 +504,7 @@ fn seen(dev: &Device<MockPlatform>, irq: &mut IrqHandler, scan: &Scan) -> Vec<Se
 fn the_lit_display_tells_of_each_blank_while_watched_and_of_each_flip() {
     let mut dev = Device::bring_up(MockPlatform::new(false, true)).expect("bring-up");
     let scan = dev.scan().expect("a lit display has a scan");
-    let mut irq = dev.irq_handler().unwrap();
+    let mut irq = dev.irq_handler();
     let frame = |dev: &Device<MockPlatform>| dev.platform().delay_us(16_667);
     let watch = |dev: &Device<MockPlatform>, on| {
         scan.watch_blanks(&PlatformIrqIo(dev.platform()), on);
@@ -741,7 +741,7 @@ fn a_device_reaches_the_sink_on_a_connector_over_aux() {
 }
 
 fn heard(dev: &Device<MockPlatform>, irq: &mut IrqHandler) -> Vec<Plug> {
-    let plugs = dev.plugs().expect("bring-up watches the detectors");
+    let plugs = dev.plugs();
     let io = PlatformIrqIo(dev.platform());
     unread(dev, irq)
         .iter()
@@ -754,7 +754,7 @@ fn watching() -> (Device<MockPlatform>, IrqHandler, Sink) {
     let monitor = Sink::monitor(Sink::edid_of(2));
     card.plug(0, 2, Some(monitor.clone()));
     let dev = Device::bring_up(card).expect("bring-up");
-    let irq = dev.irq_handler().unwrap();
+    let irq = dev.irq_handler();
     (dev, irq, monitor)
 }
 
@@ -800,7 +800,7 @@ fn a_sinks_short_pulses_are_heard_each_on_its_connector() {
     card.plug(0, 2, Some(Sink::monitor(Sink::edid_of(2))));
     card.pulse(2);
     let dev = Device::bring_up(card).expect("bring-up");
-    let mut irq = dev.irq_handler().unwrap();
+    let mut irq = dev.irq_handler();
     assert_eq!(heard(&dev, &mut irq), []);
     let pulse = Plug::Pulse { connector: 2 };
     dev.platform().pulse(2);
@@ -813,7 +813,7 @@ fn a_sinks_short_pulses_are_heard_each_on_its_connector() {
 #[test]
 fn detectors_no_longer_watched_raise_nothing() {
     let (dev, mut irq, _) = watching();
-    let plugs = dev.plugs().unwrap();
+    let plugs = dev.plugs();
     let io = PlatformIrqIo(dev.platform());
     plugs.watch(&io, false);
     let late = IrqEvent {
@@ -837,7 +837,7 @@ fn detectors_no_longer_watched_raise_nothing() {
 #[test]
 fn an_event_is_taken_only_for_a_connectors_detector() {
     let (dev, _, _) = watching();
-    let plugs = dev.plugs().unwrap();
+    let plugs = dev.plugs();
     let io = PlatformIrqIo(dev.platform());
     let event = |client_id, src_id, context| IrqEvent {
         client_id,
@@ -1544,7 +1544,7 @@ fn video_jobs_wait_their_turn() {
     assert_eq!(a.submitted(), 3);
 
     let p = dev.platform().clone();
-    let mut irq = dev.irq_handler().unwrap();
+    let mut irq = dev.irq_handler();
     let mut done = Vec::new();
     while dev.pump_video().unwrap() {
         p.run_gpu();
@@ -2817,7 +2817,7 @@ fn host_pages_map_scatter_and_huge_and_fault_past_end_or_on_ro() {
     ib.write_data(host_va + 3 * 4096, &[0xdead_beef], false)
         .unwrap();
     run_ib(&mut dev, &mut ring, ib.dwords());
-    let mut irq = dev.irq_handler().unwrap();
+    let mut irq = dev.irq_handler();
     let mut events = [IrqEvent {
         client_id: 0,
         src_id: 0,

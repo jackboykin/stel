@@ -218,12 +218,7 @@ impl<P: Platform> Local<P> {
         let space = match dev.create_address_space() {
             Ok(s) => s,
             Err(e) => {
-                if let Err(t) = dev.shutdown_in_place() {
-                    dev.platform().log(
-                        LogLevel::Error,
-                        format_args!("shutdown after the failed open: {t}"),
-                    );
-                }
+                dev.shutdown_logging("shutdown after the failed open");
                 return Err(e);
             }
         };

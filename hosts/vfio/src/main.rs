@@ -161,8 +161,8 @@ fn listen(dev: &mut Device<VfioPlatform>, phase: Duration) -> Result<(), String>
     if phase.is_zero() {
         return Ok(());
     }
-    let plugs = dev.plugs().ok_or("no hot plug detectors watched")?;
-    let mut irq = dev.irq_handler().map_err(|e| format!("hot plug: {e}"))?;
+    let plugs = dev.plugs();
+    let mut irq = dev.irq_handler();
     let mut events = [IrqEvent {
         client_id: 0,
         src_id: 0,
