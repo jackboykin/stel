@@ -770,6 +770,68 @@ impl Asm {
         self.code.push(dw2);
     }
 
+    fn rel(&self, pos: usize, label: Label) -> Result<isize, AsmError> {
+        let target =
+            self.labels[label.0].ok_or_else(|| AsmError(format!("unbound label {}", label.0)))?;
+        Ok(target as isize - pos as isize - 1)
+    }
+
+    /// A branch reaches 16 bits of dwords. The first that goes further is
+    /// sent by way of an `s_branch` put after another branch on its way, as
+    /// far along as it reaches: after an `s_branch` nothing falls into it,
+    /// and after a conditional one a jump over it is put first. Returns
+    /// whether one was put, which may leave another out of reach.
+    fn shorten(&mut self) -> Result<bool, AsmError> {
+        const REACH: isize = i16::MAX as isize;
+        let mut far = None;
+        for (i, &(pos, label)) in self.fixups.iter().enumerate() {
+            let rel = self.rel(pos, label)?;
+            if i16::try_from(rel).is_err() {
+                far = Some((i, pos, rel));
+                break;
+            }
+        }
+        let Some((i, pos, rel)) = far else {
+            return Ok(false);
+        };
+        let jump = (0b101111111u32 << 23) | (d::OP_S_BRANCH << 16);
+        let sites = self.fixups.iter().filter_map(|&(q, _)| {
+            let at = q + 1;
+            let over = usize::from(self.code[q] & 0xffff_0000 != jump);
+            // Where the new branch stands from the far one, once both have moved.
+            let gone = if at > pos {
+                (at + over) as isize - pos as isize - 1
+            } else {
+                at as isize - pos as isize - 2
+            };
+            let on_the_way = gone != 0 && gone.signum() == rel.signum() && gone.abs() < rel.abs();
+            (on_the_way && gone.abs() <= REACH).then_some((
+                over == 0 && 2 * gone.abs() > REACH,
+                gone.abs(),
+                at,
+                over,
+            ))
+        });
+        let Some((.., at, over)) = sites.max() else {
+            return Err(AsmError(format!("branch offset {rel} exceeds i16")));
+        };
+        let n = 1 + over;
+        let moved = |p: &mut usize| *p += if *p >= at { n } else { 0 };
+        self.labels.iter_mut().flatten().for_each(moved);
+        self.fixups.iter_mut().for_each(|f| moved(&mut f.0));
+        self.to_data.iter_mut().for_each(|(lit, from)| {
+            moved(lit);
+            moved(from);
+        });
+        let island = [jump | 1, jump];
+        self.code.splice(at..at, island[1 - over..].iter().copied());
+        let by_way = self.new_label();
+        self.labels[by_way.0] = Some(at + over);
+        self.fixups.push((at + over, self.fixups[i].1));
+        self.fixups[i].1 = by_way;
+        Ok(true)
+    }
+
     /// Resolve all symbolic branches, append `s_code_end` markers and GFX12
     /// icache prefetch padding (`ac_align_shader_binary_for_prefetch(GFX12, 3, exec_size)`),
     /// then the constant data, and return `(padded_code, exec_size_bytes)`.
@@ -777,13 +839,10 @@ impl Asm {
         if let Some(rule) = self.broken {
             return Err(AsmError(rule.into()));
         }
+        while self.shorten()? {}
         for &(pos, label) in &self.fixups {
-            let target = self.labels[label.0]
-                .ok_or_else(|| AsmError(format!("unbound label {}", label.0)))?;
-            let rel = (target as isize) - (pos as isize) - 1;
-            let imm = i16::try_from(rel)
-                .map_err(|_| AsmError(format!("branch offset {rel} exceeds i16")))?;
-            self.code[pos] = (self.code[pos] & 0xffff_0000) | ((imm as u16) as u32);
+            let imm = self.rel(pos, label)? as u16;
+            self.code[pos] = (self.code[pos] & 0xffff_0000) | u32::from(imm);
         }
         let exec_size = self.code.len() * 4;
         // GFX12 prefetch alignment (`ac_binary.c:137-138`):
@@ -812,6 +871,59 @@ pub const EXP_DUAL_SRC_BLEND1: u8 = 22;
 mod tests {
     use super::*;
     use crate::tests::assemble;
+
+    fn lands(code: &[u32], pos: usize) -> usize {
+        let jump = (0b101111111u32 << 23) | (d::OP_S_BRANCH << 16);
+        let mut at = (pos as isize + 1 + (code[pos] as u16 as i16) as isize) as usize;
+        while code[at] & 0xffff_0000 == jump {
+            at = (at as isize + 1 + (code[at] as u16 as i16) as isize) as usize;
+        }
+        at
+    }
+
+    #[test]
+    fn a_branch_out_of_reach_goes_by_way_of_nearer_ones() {
+        let mut a = Asm::new();
+        let (top, bottom, mut near) = (a.new_label(), a.new_label(), a.new_label());
+        a.bind(top);
+        a.sopp(d::OP_S_NOP, 1);
+        a.sopp_branch(d::OP_S_CBRANCH_SCC0, bottom);
+        for k in 0..100_000u32 {
+            match k % 9000 {
+                100 => a.sopp_branch(d::OP_S_CBRANCH_SCC1, near),
+                101 => a.bind(near),
+                4000 => {
+                    near = a.new_label();
+                    a.sopp_branch(d::OP_S_BRANCH, near);
+                }
+                4002 => {
+                    a.bind(near);
+                    near = a.new_label();
+                }
+                _ => a.sopp(d::OP_S_NOP, 2),
+            }
+        }
+        a.sopp_branch(d::OP_S_CBRANCH_SCC1, top);
+        a.bind(bottom);
+        a.sopp(d::OP_S_NOP, 3);
+        let (code, exec) = a.finish().unwrap();
+        let nop = |n: u32| (0b101111111u32 << 23) | n;
+        assert_eq!(code[lands(&code, 1)], nop(3), "forward");
+        let back = exec / 4 - 2;
+        assert_eq!(lands(&code, back), 0, "backward");
+        let jump = (0b101111111u32 << 23) | (d::OP_S_BRANCH << 16);
+        let mut at = 2;
+        let mut passed = 0;
+        while at < back {
+            if code[at] & 0xffff_0000 == jump {
+                at = lands(&code, at);
+            } else {
+                passed += u32::from(code[at] == nop(2));
+                at += 1;
+            }
+        }
+        assert_eq!(passed, 100_000 - 46 - 11, "fallthrough path");
+    }
 
     #[test]
     fn encode_matches_llvm_every_format() {
