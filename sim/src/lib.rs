@@ -552,6 +552,7 @@ mod tests {
             workgroup: [1, 1, 1],
             user_data: Default::default(),
             lds_bytes: 0,
+            scratch_bytes_per_wave: 0,
             num_sgprs: 0,
             num_vgprs: 1,
         };

@@ -31,6 +31,7 @@ pub(super) struct ComputeRsrcConfig {
     pub uses_tgid: [bool; 3],
     pub uses_tidig: [bool; 3],
     pub lds_bytes: u32,
+    pub scratch: bool,
     pub exec_size_bytes: usize,
 }
 
@@ -57,6 +58,7 @@ pub(super) fn compute_pgm_rsrc(cfg: &ComputeRsrcConfig) -> [u32; 3] {
         0
     };
     let mut rsrc2 = 0u32;
+    rsrc2 = field_set(rsrc2, d::COMPUTE_PGM_RSRC2_SCRATCH_EN, cfg.scratch as u32);
     rsrc2 = field_set(rsrc2, d::COMPUTE_PGM_RSRC2_USER_SGPR, cfg.user_sgprs);
     rsrc2 = field_set(
         rsrc2,
@@ -109,6 +111,7 @@ pub(super) fn gs_pgm_rsrc(
     user_sgprs: u32,
     uses_instance_id: bool,
     lds_bytes: u32,
+    scratch: bool,
     exec_size_bytes: usize,
 ) -> [u32; 3] {
     let mut rsrc1 = 0u32;
@@ -121,6 +124,7 @@ pub(super) fn gs_pgm_rsrc(
     rsrc1 = field_set(rsrc1, d::SPI_SHADER_PGM_RSRC1_GS_FWD_PROGRESS, 1);
 
     let mut rsrc2 = 0u32;
+    rsrc2 = field_set(rsrc2, d::SPI_SHADER_PGM_RSRC2_GS_SCRATCH_EN, scratch as u32);
     rsrc2 = field_set(
         rsrc2,
         d::SPI_SHADER_PGM_RSRC2_GS_USER_SGPR,
@@ -154,7 +158,12 @@ pub(super) fn gs_pgm_rsrc(
     [rsrc1, rsrc2, rsrc4]
 }
 
-pub(super) fn ps_pgm_rsrc(num_vgprs: u32, user_sgprs: u32, exec_size_bytes: usize) -> [u32; 3] {
+pub(super) fn ps_pgm_rsrc(
+    num_vgprs: u32,
+    user_sgprs: u32,
+    scratch: bool,
+    exec_size_bytes: usize,
+) -> [u32; 3] {
     let mut rsrc1 = 0u32;
     rsrc1 = field_set(
         rsrc1,
@@ -165,6 +174,7 @@ pub(super) fn ps_pgm_rsrc(num_vgprs: u32, user_sgprs: u32, exec_size_bytes: usiz
     rsrc1 = field_set(rsrc1, d::SPI_SHADER_PGM_RSRC1_PS_FWD_PROGRESS, 1);
 
     let mut rsrc2 = 0u32;
+    rsrc2 = field_set(rsrc2, d::SPI_SHADER_PGM_RSRC2_PS_SCRATCH_EN, scratch as u32);
     rsrc2 = field_set(
         rsrc2,
         d::SPI_SHADER_PGM_RSRC2_PS_USER_SGPR,

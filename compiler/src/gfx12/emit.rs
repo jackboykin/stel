@@ -9,7 +9,7 @@ use super::rsrc::{
 use super::wait::WaitState;
 use crate::gfx12::encode::{
     Asm, BARRIER_WORKGROUP_IMM, BARRIER_WORKGROUP_SRC, Cpol, Label, MAX_SGPRS, MAX_VGPRS, Sdst,
-    Src, VBuffer, VGlobal, VImage, VSample, Vop3Mods, Vop3pMods,
+    Src, VBuffer, VGlobal, VImage, VSample, VScratch, Vop3Mods, Vop3pMods,
 };
 use crate::gfx12::isa_defs as d;
 use crate::ir::{
@@ -23,12 +23,15 @@ use crate::regalloc::{self, EdgeCopy, PhysLoc, RegAlloc};
 /// inline.
 fn each_register_operand(op: &Op, mut f: impl FnMut(Val)) {
     match op {
-        Op::BufferStore { data, voff, .. } | Op::BufferAtomic { data, voff, .. } => {
+        Op::BufferStore { data, voff, .. }
+        | Op::BufferAtomic { data, voff, .. }
+        | Op::ScratchStore { data, voff, .. } => {
             f(*data);
             voff.iter().for_each(|v| f(*v));
         }
         Op::BufferLoad { voff: Some(v), .. }
         | Op::GlobalLoad { addr: v, .. }
+        | Op::ScratchLoad { voff: Some(v), .. }
         | Op::DsLoad { vaddr: v, .. }
         | Op::ReadFirstLane(v)
         | Op::ReadLane { src: v, .. }
@@ -72,6 +75,7 @@ fn each_register_operand(op: &Op, mut f: impl FnMut(Val)) {
 
 pub fn emit_compute(lc: &LoweredCompute, ra: &RegAlloc) -> Result<ComputeShader, CompileError> {
     let func = &lc.func;
+    let scratch_bytes_per_wave = func.scratch_bytes_per_wave()?;
     let (code, exec_size, num_sgprs, num_vgprs) = emit_raw(func, ra)?;
     let rsrc = compute_pgm_rsrc(&ComputeRsrcConfig {
         num_vgprs,
@@ -79,6 +83,7 @@ pub fn emit_compute(lc: &LoweredCompute, ra: &RegAlloc) -> Result<ComputeShader,
         uses_tgid: func.uses_tgid,
         uses_tidig: func.uses_tidig,
         lds_bytes: func.lds_bytes,
+        scratch: scratch_bytes_per_wave > 0,
         exec_size_bytes: exec_size,
     });
     let resource_limits = compute_resource_limits(func.workgroup);
@@ -91,12 +96,14 @@ pub fn emit_compute(lc: &LoweredCompute, ra: &RegAlloc) -> Result<ComputeShader,
         workgroup: func.workgroup,
         user_data: lc.user_data,
         lds_bytes: func.lds_bytes,
+        scratch_bytes_per_wave,
         num_sgprs,
         num_vgprs,
     })
 }
 
 pub fn emit_vertex(lv: &LoweredVertex, ra: &RegAlloc) -> Result<VertexShader, CompileError> {
+    let scratch_bytes_per_wave = lv.func.scratch_bytes_per_wave()?;
     let (code, exec_size, num_sgprs, num_vgprs) = emit_raw(&lv.func, ra)?;
     let user_sgprs = lv.user_data.count as u32;
     let rsrc = gs_pgm_rsrc(
@@ -104,6 +111,7 @@ pub fn emit_vertex(lv: &LoweredVertex, ra: &RegAlloc) -> Result<VertexShader, Co
         user_sgprs,
         lv.uses_instance_id,
         lv.func.lds_bytes,
+        scratch_bytes_per_wave > 0,
         exec_size,
     );
     Ok(VertexShader {
@@ -114,14 +122,21 @@ pub fn emit_vertex(lv: &LoweredVertex, ra: &RegAlloc) -> Result<VertexShader, Co
         inputs: lv.inputs,
         outputs: lv.outputs.clone(),
         subgroup_verts: lv.subgroup_verts,
+        scratch_bytes_per_wave,
         num_sgprs,
         num_vgprs,
     })
 }
 
 pub fn emit_pixel(lp: &LoweredPixel, ra: &RegAlloc) -> Result<PixelShader, CompileError> {
+    let scratch_bytes_per_wave = lp.func.scratch_bytes_per_wave()?;
     let (code, exec_size, num_sgprs, num_vgprs) = emit_raw(&lp.func, ra)?;
-    let rsrc = ps_pgm_rsrc(num_vgprs, lp.user_data.count as u32, exec_size);
+    let rsrc = ps_pgm_rsrc(
+        num_vgprs,
+        lp.user_data.count as u32,
+        scratch_bytes_per_wave > 0,
+        exec_size,
+    );
     Ok(PixelShader {
         code,
         exec_size,
@@ -138,6 +153,7 @@ pub fn emit_pixel(lp: &LoweredPixel, ra: &RegAlloc) -> Result<PixelShader, Compi
         early_fragment_tests: lp.early_fragment_tests,
         writes_memory: lp.writes_memory,
         per_sample: lp.per_sample,
+        scratch_bytes_per_wave,
         num_sgprs,
         num_vgprs,
     })
@@ -1788,6 +1804,55 @@ impl<'a> Emitter<'a> {
                 let addr = vaddr..=vaddr + u8::from(base.is_none());
                 self.wait.store.issue((vsrc..vsrc + width).chain(addr));
             }
+            Op::ScratchLoad {
+                voff,
+                offset,
+                width,
+                part,
+            } => {
+                let vaddr = voff.map(|v| self.vgpr_num(v)).transpose()?;
+                let vdst = self.vdst_of(Self::need_dst(dst, "ScratchLoad")?)?;
+                let op = match part {
+                    Part::Dwords => sized(width, "scratch load", SCRATCH_LOAD)?,
+                    Part::Half => d::OP_SCRATCH_LOAD_U16,
+                    Part::Byte => d::OP_SCRATCH_LOAD_U8,
+                };
+                self.asm.vscratch(VScratch {
+                    op,
+                    vdst,
+                    vaddr,
+                    vsrc: 0,
+                    saddr: Sdst::Null,
+                    offset,
+                    cpol: Cpol::DEFAULT,
+                });
+                self.wait.load.issue(vdst..vdst + width);
+            }
+            Op::ScratchStore {
+                voff,
+                data,
+                offset,
+                width,
+                part,
+            } => {
+                let vaddr = voff.map(|v| self.vgpr_num(v)).transpose()?;
+                let vsrc = self.vgpr_num(data)?;
+                let op = match part {
+                    Part::Dwords => sized(width, "scratch store", SCRATCH_STORE)?,
+                    Part::Half => d::OP_SCRATCH_STORE_B16,
+                    Part::Byte => d::OP_SCRATCH_STORE_B8,
+                };
+                self.asm.vscratch(VScratch {
+                    op,
+                    vdst: 0,
+                    vaddr,
+                    vsrc,
+                    saddr: Sdst::Null,
+                    offset,
+                    cpol: Cpol::DEFAULT,
+                });
+                self.wait.store.issue((vsrc..vsrc + width).chain(vaddr));
+            }
             Op::DsLoad {
                 vaddr,
                 offset,
@@ -1990,6 +2055,18 @@ const GLOBAL_STORE: [u32; 4] = [
     d::OP_GLOBAL_STORE_B64,
     d::OP_GLOBAL_STORE_B96,
     d::OP_GLOBAL_STORE_B128,
+];
+const SCRATCH_LOAD: [u32; 4] = [
+    d::OP_SCRATCH_LOAD_B32,
+    d::OP_SCRATCH_LOAD_B64,
+    d::OP_SCRATCH_LOAD_B96,
+    d::OP_SCRATCH_LOAD_B128,
+];
+const SCRATCH_STORE: [u32; 4] = [
+    d::OP_SCRATCH_STORE_B32,
+    d::OP_SCRATCH_STORE_B64,
+    d::OP_SCRATCH_STORE_B96,
+    d::OP_SCRATCH_STORE_B128,
 ];
 const DS_LOAD: [u32; 4] = [
     d::OP_DS_LOAD_B32,

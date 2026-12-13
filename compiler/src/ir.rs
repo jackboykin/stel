@@ -509,6 +509,19 @@ pub enum Op {
         part: Part,
         coherent: bool,
     },
+    ScratchLoad {
+        voff: Option<Val>,
+        offset: i32,
+        width: u8,
+        part: Part,
+    },
+    ScratchStore {
+        voff: Option<Val>,
+        data: Val,
+        offset: i32,
+        width: u8,
+        part: Part,
+    },
     /// Change a dword of lds and return what it held. `Cmpswap` takes the
     /// value to store and the one to compare with as two dwords.
     DsAtomic {
@@ -715,6 +728,11 @@ macro_rules! each_use {
                 f(addr);
                 f(data);
             }
+            Op::ScratchLoad { voff, .. } => voff.$iter().for_each(f),
+            Op::ScratchStore { voff, data, .. } => {
+                voff.$iter().for_each(&mut f);
+                f(data);
+            }
             Op::Exp { srcs, .. } => srcs.$iter().flatten().for_each(f),
         }
     }};
@@ -730,6 +748,7 @@ impl Op {
                 | Self::ImageStore { .. }
                 | Self::GlobalAtomic { .. }
                 | Self::GlobalStore { .. }
+                | Self::ScratchStore { .. }
                 | Self::DsStore { .. }
                 | Self::DsAtomic { .. }
                 | Self::RowStore { .. }
@@ -764,6 +783,7 @@ impl Op {
                 | Self::BufferLoadFormat { .. }
                 | Self::ImageLoad { .. }
                 | Self::GlobalLoad { .. }
+                | Self::ScratchLoad { .. }
                 | Self::DsLoad { .. }
         )
     }
@@ -893,6 +913,8 @@ pub struct Function {
     /// How many rows the program holds, each a VGPR counted down from the
     /// last.
     pub rows: u8,
+    /// Per-lane scratch memory in bytes.
+    pub scratch_bytes: u32,
 }
 
 impl Function {
@@ -910,7 +932,36 @@ impl Function {
             kept_sgprs: 0,
             data: Vec::new(),
             rows: 0,
+            scratch_bytes: 0,
         }
+    }
+
+    pub fn alloc_scratch(&mut self, bytes: u32) -> Result<i32, CompileError> {
+        let off = self
+            .scratch_bytes
+            .checked_next_multiple_of(4)
+            .ok_or_else(|| CompileError::new("scratch frame overflow"))?;
+        let end = off
+            .checked_add(bytes)
+            .ok_or_else(|| CompileError::new("scratch frame overflow"))?;
+        if end >= (1 << 23) {
+            return Err(CompileError::new(format!(
+                "scratch frame {end} bytes exceeds 8 MiB per-lane limit"
+            )));
+        }
+        self.scratch_bytes = end;
+        Ok(off as i32)
+    }
+
+    /// Per-wave scratch size on GFX12 (wave32, 256-byte granularity).
+    pub fn scratch_bytes_per_wave(&self) -> Result<u32, CompileError> {
+        if self.scratch_bytes == 0 {
+            return Ok(0);
+        }
+        self.scratch_bytes
+            .checked_mul(crate::WAVE_SIZE)
+            .and_then(|b| b.checked_next_multiple_of(256))
+            .ok_or_else(|| CompileError::new("per-wave scratch size overflow"))
     }
 
     pub fn new_val(&mut self, info: ValInfo) -> Val {
@@ -964,6 +1015,8 @@ impl Function {
             | Op::GlobalAtomic { .. }
             | Op::GlobalLoad { .. }
             | Op::GlobalStore { .. }
+            | Op::ScratchLoad { .. }
+            | Op::ScratchStore { .. }
             | Op::DsLoad { .. }
             | Op::DsStore { .. }
             | Op::DsAtomic { .. }

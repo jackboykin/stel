@@ -129,6 +129,7 @@ pub struct ComputeShader {
     pub workgroup: [u32; 3],
     pub user_data: ComputeUserData,
     pub lds_bytes: u32,
+    pub scratch_bytes_per_wave: u32,
     pub num_sgprs: u32,
     pub num_vgprs: u32,
 }
@@ -173,6 +174,7 @@ pub struct VertexShader {
     /// 128, unless the lds transform feedback takes for each vertex allows
     /// fewer. `GE_CNTL` and `GE_MAX_OUTPUT_PER_SUBGROUP` are set from it.
     pub subgroup_verts: u32,
+    pub scratch_bytes_per_wave: u32,
     pub num_sgprs: u32,
     pub num_vgprs: u32,
 }
@@ -249,6 +251,7 @@ pub struct PixelShader {
     /// True if the shader runs once per sample: it reads `SampleId` or
     /// `SamplePosition`, or interpolates an input at its sample.
     pub per_sample: bool,
+    pub scratch_bytes_per_wave: u32,
     pub num_sgprs: u32,
     pub num_vgprs: u32,
 }

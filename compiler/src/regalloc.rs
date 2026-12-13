@@ -18,19 +18,48 @@ pub(crate) fn spare_vgprs(func: &Function) -> usize {
 }
 
 pub fn allocate(func: &Function) -> Result<RegAlloc, CompileError> {
+    allocate_inner(func).map_err(|(_, e)| e)
+}
+
+pub fn allocate_or_spill(func: &mut Function) -> Result<RegAlloc, CompileError> {
+    let mut unspillable = vec![false; func.values.len()];
+    let limit = crate::spill::vgpr_limit(func);
+    let mut target = limit.saturating_sub(8);
+    for _ in 0..32 {
+        match allocate_inner(func) {
+            Ok(ra) => return Ok(ra),
+            Err((false, e)) => return Err(e),
+            Err((true, e)) => {
+                if !crate::spill::spill_vgprs(func, target, &mut unspillable)? {
+                    return Err(e);
+                }
+                target = target.saturating_sub(8).max(32);
+            }
+        }
+    }
+    allocate(func)
+}
+
+fn allocate_inner(func: &Function) -> Result<RegAlloc, (bool, CompileError)> {
     let vgprs = MAX_VGPRS - u16::from(func.rows);
     let flow = Flow::new(func);
     let sgpr_limit = u32::from(MAX_SGPRS - 2);
     if let Some(live) = flow.over_limit(false, sgpr_limit) {
-        return Err(CompileError::new(format!(
-            "out of SGPR registers: at least {live} live at once (limit {sgpr_limit}, no spilling)"
-        )));
+        return Err((
+            false,
+            CompileError::new(format!(
+                "out of SGPR registers: at least {live} live at once (limit {sgpr_limit}, no spilling)"
+            )),
+        ));
     }
     let vgpr_limit = u32::from(vgprs.saturating_sub(2));
     if let Some(live) = flow.over_limit(true, vgpr_limit) {
-        return Err(CompileError::new(format!(
-            "out of VGPR registers: at least {live} live at once (limit {vgpr_limit}, no spilling)"
-        )));
+        return Err((
+            true,
+            CompileError::new(format!(
+                "out of VGPR registers: at least {live} live at once (limit {vgpr_limit}, no spilling)"
+            )),
+        ));
     }
     let webs = Webs::new(&flow);
     let mut loc = flow.fixed.clone();
@@ -109,10 +138,13 @@ pub fn allocate(func: &Function) -> Result<RegAlloc, CompileError> {
             .find(|&b| fits(b) && u32::from(ends(b)) <= max[f]);
         let first = || (0..=u16::from(limit)).find(|&b| fits(b));
         let base = granted.or_else(first).ok_or_else(|| {
-            CompileError::new(format!(
-                "out of {name} registers: {} live at once (limit {limit}, no spilling)",
-                flow.peak(f == 1)
-            ))
+            (
+                f == 1,
+                CompileError::new(format!(
+                    "out of {name} registers: {} live at once (limit {limit}, no spilling)",
+                    flow.peak(f == 1)
+                )),
+            )
         })?;
         for &m in web {
             let reg = (base + webs.home[m as usize].1) as u8;
@@ -137,14 +169,20 @@ pub fn allocate(func: &Function) -> Result<RegAlloc, CompileError> {
     let max_scratch_sgpr = u32::from(MAX_SGPRS - 1);
     let max_scratch_vgpr = u32::from(vgprs.saturating_sub(1));
     if scratch_sgpr_u32 >= max_scratch_sgpr {
-        return Err(CompileError::new(format!(
-            "SGPR register allocation exhausted: needed {scratch_sgpr_u32} + scratch (limit {max_scratch_sgpr}, no spilling)"
-        )));
+        return Err((
+            false,
+            CompileError::new(format!(
+                "SGPR register allocation exhausted: needed {scratch_sgpr_u32} + scratch (limit {max_scratch_sgpr}, no spilling)"
+            )),
+        ));
     }
     if scratch_vgpr_u32 >= max_scratch_vgpr {
-        return Err(CompileError::new(format!(
-            "VGPR register allocation exhausted: needed {scratch_vgpr_u32} + scratch (limit {max_scratch_vgpr}, no spilling)"
-        )));
+        return Err((
+            true,
+            CompileError::new(format!(
+                "VGPR register allocation exhausted: needed {scratch_vgpr_u32} + scratch (limit {max_scratch_vgpr}, no spilling)"
+            )),
+        ));
     }
     let scratch_sgpr = scratch_sgpr_u32 as u8;
     let scratch_vgpr = scratch_vgpr_u32 as u8;
@@ -173,10 +211,13 @@ pub fn allocate(func: &Function) -> Result<RegAlloc, CompileError> {
             let width = func.info(phi.dst).width;
             for &(pred, iv) in &phi.incoming {
                 let src_loc = loc[iv.0 as usize].ok_or_else(|| {
-                    CompileError::new(format!(
-                        "regalloc: unallocated phi incoming {iv:?} for {:?} in bb{bi} from bb{}",
-                        phi.dst, pred.0
-                    ))
+                    (
+                        false,
+                        CompileError::new(format!(
+                            "regalloc: unallocated phi incoming {iv:?} for {:?} in bb{bi} from bb{}",
+                            phi.dst, pred.0
+                        )),
+                    )
                 })?;
                 if dst_loc != src_loc && !undef[iv.0 as usize] {
                     by_pred
@@ -193,7 +234,8 @@ pub fn allocate(func: &Function) -> Result<RegAlloc, CompileError> {
                 scratch_vgpr,
                 &mut used_scratch_s,
                 &mut used_scratch_v,
-            )?;
+            )
+            .map_err(|e| (false, e))?;
             if !ordered.is_empty() {
                 edge_copies.insert((pred, succ), ordered);
             }
@@ -279,7 +321,7 @@ pub(crate) fn order_parallel_copies(
 }
 
 #[derive(Clone, PartialEq, Eq)]
-struct Set(Vec<u64>);
+pub(crate) struct Set(Vec<u64>);
 
 impl Set {
     fn new(n: usize) -> Self {
@@ -294,7 +336,7 @@ impl Set {
         self.0[v / 64] &= !(1 << (v % 64));
     }
 
-    fn has(&self, v: usize) -> bool {
+    pub(crate) fn has(&self, v: usize) -> bool {
         self.0[v / 64] >> (v % 64) & 1 != 0
     }
 
@@ -310,7 +352,7 @@ impl Set {
         self.0.iter_mut().zip(&o.0).for_each(|(a, b)| *a &= !b);
     }
 
-    fn ones(&self) -> impl Iterator<Item = usize> + '_ {
+    pub(crate) fn ones(&self) -> impl Iterator<Item = usize> + '_ {
         self.0.iter().enumerate().flat_map(|(i, &w)| {
             let rest = |&w: &u64| Some(w & (w - 1)).filter(|&w| w != 0);
             core::iter::successors(Some(w).filter(|&w| w != 0), rest)
@@ -482,17 +524,17 @@ impl Webs {
 /// Lanes leaving for a join further on are the only ones running at their
 /// copies, so those copies keep clear of what those lanes carry there and
 /// nothing else: the waiting lanes' registers are not theirs to write.
-struct Flow<'a> {
+pub(crate) struct Flow<'a> {
     func: &'a Function,
-    fixed: Vec<Option<PhysLoc>>,
+    pub(crate) fixed: Vec<Option<PhysLoc>>,
     /// Each block's copies into phis: (phi, its block, value copied).
     copies: Vec<Vec<(Val, BlockId, Val)>>,
-    vgprs: Set,
+    pub(crate) vgprs: Set,
     live_in: Vec<Set>,
 }
 
 impl<'a> Flow<'a> {
-    fn new(func: &'a Function) -> Self {
+    pub(crate) fn new(func: &'a Function) -> Self {
         let n = func.values.len();
         let mut fixed = vec![None; n];
         let mut vgprs = Set::new(n);
@@ -667,7 +709,7 @@ impl<'a> Flow<'a> {
     /// defines with the values live just after, and returns what is live at
     /// its start. A value with a fixed place holds it from launch, so nothing
     /// before its last use ends it.
-    fn walk(&self, bi: usize, mut def: impl FnMut(Val, &Set, bool)) -> Set {
+    pub(crate) fn walk(&self, bi: usize, mut def: impl FnMut(Val, &Set, bool)) -> Set {
         let blk = &self.func.blocks[bi];
         let copies = &self.copies[bi];
         let succs = blk.term.succs();

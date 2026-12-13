@@ -932,6 +932,17 @@ fn check_inst_constraints(
             global_address(func, ra, block, site, *base, *addr)?;
             require_vgpr(func, ra, block, site, *data)?;
         }
+        Op::ScratchLoad { voff, .. } => {
+            if let Some(v) = voff {
+                require_vgpr(func, ra, block, site, *v)?;
+            }
+        }
+        Op::ScratchStore { voff, data, .. } => {
+            if let Some(v) = voff {
+                require_vgpr(func, ra, block, site, *v)?;
+            }
+            require_vgpr(func, ra, block, site, *data)?;
+        }
         Op::GlobalAtomic {
             op,
             base,
@@ -1272,6 +1283,8 @@ fn op_clobbers(op: &Op, dst_bank: Option<Bank>) -> Clobbers {
         | Op::GlobalAtomic { .. }
         | Op::GlobalLoad { .. }
         | Op::GlobalStore { .. }
+        | Op::ScratchLoad { .. }
+        | Op::ScratchStore { .. }
         | Op::DsLoad { .. }
         | Op::DsStore { .. }
         | Op::DsAtomic { .. }
@@ -1348,6 +1361,8 @@ fn writes_scc(op: &Op, dst_bank: Option<Bank>) -> bool {
         | Op::GlobalAtomic { .. }
         | Op::GlobalLoad { .. }
         | Op::GlobalStore { .. }
+        | Op::ScratchLoad { .. }
+        | Op::ScratchStore { .. }
         | Op::DsLoad { .. }
         | Op::DsStore { .. }
         | Op::DsAtomic { .. }

@@ -14,6 +14,7 @@ pub mod record;
 pub mod regalloc;
 pub mod regcheck;
 pub mod spec;
+mod spill;
 pub mod spirv;
 #[rustfmt::skip]
 pub mod spirv_defs;
@@ -40,18 +41,21 @@ pub const WAVE_SIZE: u32 = 32;
 pub const MAX_WORKGROUPS: [u32; 3] = [u32::MAX, 1 << 16, 1 << 16];
 
 /// A lowered program and a register for each of its values. Arrays every
-/// lane agrees on move to rows when registers run out.
+/// lane agrees on move to rows when registers run out, and any remaining
+/// VGPR overflow spills to per-lane scratch memory.
 pub fn placed<L>(
     lower: impl Fn(bool) -> Result<L, CompileError>,
     func: impl Fn(&mut L) -> &mut ir::Function,
 ) -> Result<(L, regalloc::RegAlloc), CompileError> {
-    let place = |rows| {
-        let mut l = lower(rows)?;
-        opt::optimize(func(&mut l));
-        let ra = regalloc::allocate(func(&mut l))?;
-        Ok((l, ra))
-    };
-    place(false).or_else(|full| place(true).map_err(|_| full))
+    let mut l = lower(false)?;
+    opt::optimize(func(&mut l));
+    if let Ok(ra) = regalloc::allocate(func(&mut l)) {
+        return Ok((l, ra));
+    }
+    let mut l_rows = lower(true)?;
+    opt::optimize(func(&mut l_rows));
+    let ra = regalloc::allocate_or_spill(func(&mut l_rows))?;
+    Ok((l_rows, ra))
 }
 
 pub fn compile_compute(

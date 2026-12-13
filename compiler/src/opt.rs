@@ -280,6 +280,27 @@ impl Fold {
             }
             return;
         }
+        if let Op::ScratchLoad { voff, offset, .. } | Op::ScratchStore { voff, offset, .. } = op {
+            let Some(vo) = *voff else { return };
+            let vgpr = |v: Val| bank(v) == Bank::Vgpr;
+            let (base, bytes) = match *self.known(vo) {
+                Known::Const(c) => (None, c),
+                Known::Plus(base, c) if vgpr(base) => (Some(base), c),
+                Known::ShiftedPlus(base, k, bytes) => match self.shifts.get(&(base, k)) {
+                    Some(&shifted) if vgpr(shifted) => (Some(shifted), bytes),
+                    _ => return,
+                },
+                _ => return,
+            };
+            if let Ok(add) = i32::try_from(bytes)
+                && let Some(sum) = offset.checked_add(add)
+                && (0..1 << 23).contains(&sum)
+            {
+                *offset = sum;
+                *voff = base;
+            }
+            return;
+        }
         let (Op::BufferLoad { voff, offset, .. } | Op::BufferStore { voff, offset, .. }) = op
         else {
             return;
@@ -591,6 +612,7 @@ fn loaded_bytes(op: &Op) -> Option<usize> {
     let (Op::SLoad { part, .. }
     | Op::BufferLoad { part, .. }
     | Op::GlobalLoad { part, .. }
+    | Op::ScratchLoad { part, .. }
     | Op::DsLoad { part, .. }) = *op
     else {
         return None;
@@ -840,6 +862,9 @@ enum LoadKey {
     Ds {
         vaddr: Val,
     },
+    Scratch {
+        voff: Option<Val>,
+    },
     SLoad {
         base: Val,
         soffset: Option<Val>,
@@ -853,15 +878,17 @@ impl LoadKey {
             Self::Global { .. } => (-(1 << 23)..(1 << 23)).contains(&off),
             Self::Buffer { .. } => (0..(1 << 24)).contains(&off),
             Self::Ds { .. } => (0..=i64::from(u16::MAX)).contains(&off),
+            Self::Scratch { .. } => (0..(1 << 23)).contains(&off),
             Self::SLoad { .. } => (0..(1 << 23)).contains(&off),
         }
     }
 
     fn valid_span(self, bytes: u32) -> Option<(Part, u8)> {
         match (self, bytes) {
-            (Self::Global { .. } | Self::Buffer { .. } | Self::Ds { .. }, 2) => {
-                Some((Part::Half, 1))
-            }
+            (
+                Self::Global { .. } | Self::Buffer { .. } | Self::Ds { .. } | Self::Scratch { .. },
+                2,
+            ) => Some((Part::Half, 1)),
             (_, 4) => Some((Part::Dwords, 1)),
             (_, 8) => Some((Part::Dwords, 2)),
             (_, 12) => Some((Part::Dwords, 3)),
@@ -902,6 +929,12 @@ impl LoadKey {
                 width,
                 part,
             },
+            Self::Scratch { voff } => Op::ScratchLoad {
+                voff,
+                offset: offset as i32,
+                width,
+                part,
+            },
             Self::SLoad {
                 base,
                 soffset,
@@ -920,7 +953,9 @@ impl LoadKey {
     fn val_info(self, width: u8) -> ValInfo {
         match self {
             Self::SLoad { .. } => ValInfo::sgpr(width),
-            Self::Global { .. } | Self::Buffer { .. } | Self::Ds { .. } => ValInfo::vgpr(width),
+            Self::Global { .. } | Self::Buffer { .. } | Self::Ds { .. } | Self::Scratch { .. } => {
+                ValInfo::vgpr(width)
+            }
         }
     }
 }
@@ -984,6 +1019,12 @@ fn load_info(op: &Op) -> Option<LoadInfo> {
             width,
             part,
         } => (LoadKey::Ds { vaddr }, i64::from(offset), part, width),
+        Op::ScratchLoad {
+            voff,
+            offset,
+            width,
+            part,
+        } => (LoadKey::Scratch { voff }, i64::from(offset), part, width),
         Op::SLoad {
             base,
             soffset,
@@ -1500,7 +1541,7 @@ fn sink_stores(func: &mut Function) {
             i -= 1;
             if !matches!(
                 blk.insts[i].op,
-                Op::BufferStore { .. } | Op::GlobalStore { .. }
+                Op::BufferStore { .. } | Op::GlobalStore { .. } | Op::ScratchStore { .. }
             ) {
                 continue;
             }
@@ -1667,6 +1708,7 @@ fn is_u24_op(op: &Op, u24: &[bool], konst: &[Option<u32>]) -> bool {
         Op::SLoad { part, .. }
         | Op::BufferLoad { part, .. }
         | Op::GlobalLoad { part, .. }
+        | Op::ScratchLoad { part, .. }
         | Op::DsLoad { part, .. } => matches!(part, Part::Byte | Part::Half),
         _ => false,
     }
@@ -1966,6 +2008,9 @@ enum StoreKey {
         addr: Val,
         coherent: bool,
     },
+    Scratch {
+        voff: Option<Val>,
+    },
 }
 
 fn narrow_store(inst: &Inst) -> Option<(StoreKey, i64, Val)> {
@@ -2004,6 +2049,13 @@ fn narrow_store(inst: &Inst) -> Option<(StoreKey, i64, Val)> {
             i64::from(offset),
             data,
         )),
+        Op::ScratchStore {
+            voff,
+            data,
+            offset,
+            width: 1,
+            part: Part::Dwords,
+        } => Some((StoreKey::Scratch { voff }, i64::from(offset), data)),
         _ => None,
     }
 }
@@ -2066,6 +2118,13 @@ fn widen_stores(func: &mut Function) {
                     width,
                     part: Part::Dwords,
                     coherent,
+                },
+                StoreKey::Scratch { voff } => Op::ScratchStore {
+                    voff,
+                    data: wide,
+                    offset: offset as i32,
+                    width,
+                    part: Part::Dwords,
                 },
             };
             out.push(Inst { dst: None, op });

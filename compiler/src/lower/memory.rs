@@ -1008,6 +1008,31 @@ impl LowerCtx<'_> {
                 slot,
                 base,
                 stride,
+                count,
+                idx,
+                ..
+            } if let Some(sbase) = self.local_vars[slot].scratch => {
+                let voff = self.scratch_elem_voff(blk, idx, count, stride);
+                let mut vs = Vec::with_capacity(width);
+                for c in 0..width {
+                    let offset = (sbase + 4 * (base + c) as u32) as i32;
+                    vs.push(self.func.emit(
+                        blk,
+                        ValInfo::V1,
+                        Op::ScratchLoad {
+                            voff: Some(voff),
+                            offset,
+                            width: 1,
+                            part: Part::Dwords,
+                        },
+                    ));
+                }
+                Ok(LoweredVal::from_components(vs))
+            }
+            Ptr::LocalElem {
+                slot,
+                base,
+                stride,
                 idx,
                 ..
             } if let Some(rows) = self.rows_stepped(slot, stride, idx) => {
@@ -1310,6 +1335,22 @@ impl LowerCtx<'_> {
             .collect())
     }
 
+    fn scratch_elem_voff(&mut self, blk: BlockId, idx: Val, count: usize, stride: usize) -> Val {
+        let clamped = if count > 0 {
+            let bound = self.emit_const_s(blk, (count - 1) as u32);
+            let info = if self.func.info(idx).bank == Bank::Vgpr {
+                ValInfo::V1
+            } else {
+                ValInfo::S1
+            };
+            self.bin(blk, info, BinOp::MinU, idx, bound)
+        } else {
+            idx
+        };
+        let scaled = self.scale_by_const(blk, clamped, (stride * 4) as u32);
+        self.ensure_vgpr(blk, scaled)
+    }
+
     pub(super) fn lower_store(
         &mut self,
         blk: BlockId,
@@ -1321,6 +1362,31 @@ impl LowerCtx<'_> {
             Ptr::LocalVar { slot, base, .. } => {
                 for (c, v) in comps.into_iter().enumerate() {
                     self.write_var(blk, slot, base + c, v);
+                }
+                Ok(())
+            }
+            Ptr::LocalElem {
+                slot,
+                base,
+                stride,
+                count,
+                idx,
+                ..
+            } if let Some(sbase) = self.local_vars[slot].scratch => {
+                let voff = self.scratch_elem_voff(blk, idx, count, stride);
+                for (c, v) in comps.into_iter().enumerate() {
+                    let data = self.ensure_vgpr(blk, v);
+                    let offset = (sbase + 4 * (base + c) as u32) as i32;
+                    self.func.emit_void(
+                        blk,
+                        Op::ScratchStore {
+                            voff: Some(voff),
+                            data,
+                            offset,
+                            width: 1,
+                            part: Part::Dwords,
+                        },
+                    );
                 }
                 Ok(())
             }

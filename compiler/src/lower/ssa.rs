@@ -16,7 +16,11 @@ impl LowerCtx<'_> {
         init_val: Option<u32>,
     ) -> usize {
         let slot = self.local_vars.len();
-        self.local_vars.push(LocalVarInfo { bank, rows: None });
+        self.local_vars.push(LocalVarInfo {
+            bank,
+            rows: None,
+            scratch: None,
+        });
         for c in 0..comps {
             let v = match init_val {
                 Some(bits) => {
@@ -97,20 +101,38 @@ impl LowerCtx<'_> {
         let array = matches!(self.spv.ty(pointee), Some(SpvType::Array { .. }));
         let agreed = self.bank_of(var) == Bank::Sgpr;
         let rows = match self.rows {
-            Some(first) if array && agreed && comps > 0 => Some(self.hold_rows(first, pointee)?),
+            Some(first) if array && agreed && comps > 0 => self.hold_rows(first, pointee),
             _ => None,
+        };
+        let scratch = if rows.is_none()
+            && (!agreed || self.rows.is_some())
+            && array
+            && comps > 0
+            && (comps > 256 || (comps > 16 && self.has_dynamic_index(var)))
+        {
+            let bytes = u32::try_from(comps)
+                .ok()
+                .and_then(|n| n.checked_mul(4))
+                .ok_or_else(|| CompileError::new("local array size overflow"))?;
+            Some(self.func.alloc_scratch(bytes)? as u32)
+        } else {
+            None
         };
         let bank = if array && rows.is_none() {
             Bank::Vgpr
         } else {
             self.bank_of(var)
         };
-        let slot = match (init, rows) {
-            (None, None) => self.alloc_local_var(init_blk, bank, comps, None),
+        let slot = match (init, rows, scratch) {
+            (None, None, None) => self.alloc_local_var(init_blk, bank, comps, None),
             _ => {
                 let made = init.map(|init| self.get_val(init_blk, init)?.as_components());
                 let slot = self.local_vars.len();
-                self.local_vars.push(LocalVarInfo { bank, rows });
+                self.local_vars.push(LocalVarInfo {
+                    bank,
+                    rows,
+                    scratch,
+                });
                 for (c, v) in made.transpose()?.into_iter().flatten().enumerate() {
                     self.write_var(init_blk, slot, c, v);
                 }
@@ -126,21 +148,35 @@ impl LowerCtx<'_> {
         Ok(())
     }
 
+    fn has_dynamic_index(&self, var: u32) -> bool {
+        let within = self.within(var);
+        for inst in insts(&self.analysis.funcs) {
+            if matches!(inst.opcode, spv::OPACCESSCHAIN | spv::OPINBOUNDSACCESSCHAIN)
+                && inst.operands.first().is_some_and(|p| within.contains(p))
+                && inst.operands[1..]
+                    .iter()
+                    .any(|&idx| self.spv.const_u32(idx).is_none())
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Rows from `first` up for the array `ty`, one for each part of each
-    /// 32 of its elements.
-    fn hold_rows(&mut self, first: u8, ty: u32) -> Result<Rows, CompileError> {
+    /// 32 of its elements. Returns `None` if the array does not fit in rows.
+    fn hold_rows(&mut self, first: u8, ty: u32) -> Option<Rows> {
         let mut elem = ty;
         while let Some(&SpvType::Array { elem: of, .. }) = self.spv.ty(elem) {
             elem = of;
         }
-        let parts = self.spv.components(elem)?;
-        let elems = self.spv.components(ty)? / parts;
+        let parts = self.spv.components(elem).ok()?;
+        let elems = self.spv.components(ty).ok()? / parts;
         let groups = elems.div_ceil(WAVE_SIZE as usize);
-        let held = u8::try_from(usize::from(first) + parts * groups)
-            .map_err(|_| CompileError::new("an array wider than a wave's rows"))?;
+        let held = u8::try_from(usize::from(first) + parts * groups).ok()?;
         self.rows = Some(held);
         self.func.rows = self.func.rows.max(held);
-        Ok(Rows {
+        Some(Rows {
             first,
             parts,
             groups,
@@ -178,9 +214,25 @@ impl LowerCtx<'_> {
     }
 
     pub(super) fn write_var(&mut self, blk: BlockId, slot: usize, comp: usize, val: Val) {
-        let LocalVarInfo { bank, rows } = self.local_vars[slot];
+        let LocalVarInfo {
+            bank,
+            rows,
+            scratch,
+        } = self.local_vars[slot];
         let data = self.ensure_bank(blk, val, bank);
-        if let Some(rows) = rows {
+        if let Some(base) = scratch {
+            let offset = (base + 4 * comp as u32) as i32;
+            self.func.emit_void(
+                blk,
+                Op::ScratchStore {
+                    voff: None,
+                    data,
+                    offset,
+                    width: 1,
+                    part: crate::ir::Part::Dwords,
+                },
+            );
+        } else if let Some(rows) = rows {
             let (row, lane) = self.row_of(blk, rows, comp);
             self.func.emit_void(blk, Op::RowStore { row, lane, data });
         } else {
@@ -189,6 +241,19 @@ impl LowerCtx<'_> {
     }
 
     pub(super) fn read_var(&mut self, blk: BlockId, slot: usize, comp: usize) -> Val {
+        if let Some(base) = self.local_vars[slot].scratch {
+            let offset = (base + 4 * comp as u32) as i32;
+            return self.func.emit(
+                blk,
+                ValInfo::V1,
+                Op::ScratchLoad {
+                    voff: None,
+                    offset,
+                    width: 1,
+                    part: crate::ir::Part::Dwords,
+                },
+            );
+        }
         if let Some(rows) = self.local_vars[slot].rows {
             let (row, lane) = self.row_of(blk, rows, comp);
             return self.func.emit(blk, ValInfo::S1, Op::RowLoad { row, lane });

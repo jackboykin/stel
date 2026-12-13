@@ -251,6 +251,7 @@ impl LoweredVal {
 struct LocalVarInfo {
     bank: Bank,
     rows: Option<Rows>,
+    scratch: Option<u32>,
 }
 
 /// Where an array every lane agrees on lives in the wave's rows: part `p` of

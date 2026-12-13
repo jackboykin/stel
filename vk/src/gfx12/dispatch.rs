@@ -260,6 +260,7 @@ mod tests {
             workgroup: [64, 1, 1],
             user_data,
             lds_bytes: 0,
+            scratch_bytes_per_wave: 0,
             num_sgprs: 16,
             num_vgprs: 8,
         }
