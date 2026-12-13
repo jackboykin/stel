@@ -172,6 +172,17 @@ pub struct VGlobal {
     pub cpol: Cpol,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct VScratch {
+    pub op: u32,
+    pub vdst: u8,
+    pub vaddr: Option<u8>,
+    pub vsrc: u8,
+    pub saddr: Sdst,
+    pub offset: i32,
+    pub cpol: Cpol,
+}
+
 /// An `image_load` or `image_store` (`VIMAGE`, 3 dwords). `dim`: 0 = 1D,
 /// 1 = 2D, 2 = 3D, 3 = CUBE, 4 = 1D_ARRAY, 5 = 2D_ARRAY. `srsrc` is the
 /// first of the image's 8 sgprs (4-aligned); `vaddrs` up to 5 coordinate
@@ -611,6 +622,32 @@ impl Asm {
         let dw0 = (0b1110_1110u32 << 24) | ((op & 0xff) << 14) | (self.sdst(saddr) & 0x7f);
         let dw1 = ((vsrc as u32) << 23) | (cpol.enc() << 18) | (vdst as u32);
         let dw2 = (((offset as u32) & 0x00ff_ffff) << 8) | (vaddr as u32);
+        self.code.push(dw0);
+        self.code.push(dw1);
+        self.code.push(dw2);
+    }
+
+    pub fn vscratch(&mut self, i: VScratch) {
+        let VScratch {
+            op,
+            vdst,
+            vaddr,
+            vsrc,
+            saddr,
+            offset,
+            cpol,
+        } = i;
+        self.need(
+            (-(1 << 23)..(1 << 23)).contains(&offset),
+            "scratch offset outside signed 24 bits",
+        );
+        let (sve, va) = match vaddr {
+            Some(v) => (1u32, v),
+            None => (0u32, 0),
+        };
+        let dw0 = (0b1110_1101u32 << 24) | ((op & 0xff) << 14) | (self.sdst(saddr) & 0x7f);
+        let dw1 = ((vsrc as u32) << 23) | (cpol.enc() << 18) | (sve << 17) | (vdst as u32);
+        let dw2 = (((offset as u32) & 0x00ff_ffff) << 8) | (va as u32);
         self.code.push(dw0);
         self.code.push(dw1);
         self.code.push(dw2);

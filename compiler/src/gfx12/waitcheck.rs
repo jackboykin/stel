@@ -334,6 +334,20 @@ fn collect_reads_writes(inst: &Inst, reads: &mut Vec<u16>, writes: &mut Vec<u16>
             }
             push_dst(writes, inst.dst, decode::returned_dwords(inst.op));
         }
+        Unit::Scratch => {
+            let n = decode::data_dwords(inst.op);
+            reads.push(sgpr(EXEC_LO));
+            if inst.mem.base != NULL {
+                push_src(reads, Src::Sgpr(inst.mem.base), 1);
+            }
+            if inst.mem.offen {
+                push_src(reads, Src::Vgpr(inst.mem.vaddr), 1);
+            }
+            if decode::is_scratch_store(inst.op) {
+                push_src(reads, Src::Vgpr(inst.mem.data), n);
+            }
+            push_dst(writes, inst.dst, decode::returned_dwords(inst.op));
+        }
         Unit::Lds => {
             reads.push(sgpr(EXEC_LO));
             reads.push(vgpr(inst.mem.base));
@@ -588,7 +602,7 @@ fn gen_inst_events(inst: &Inst, state: &mut WaitState, writes: &[u16]) {
         }
         // An atomic that returns counts as a load, one that does not as a
         // store (`aco_insert_waitcnt.cpp`, `get_vmem_event`).
-        Unit::Global => {
+        Unit::Global | Unit::Scratch => {
             if inst.dst == Dst::None {
                 state.advance_counter(Counter::Store, EVENT_VMEM_STORE);
                 state.vmem_store = Some(0);

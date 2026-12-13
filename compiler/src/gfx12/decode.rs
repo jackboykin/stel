@@ -163,6 +163,12 @@ ops! {
     GlobalAtomicOrB32 "global_atomic_or_b32",
     GlobalAtomicXorB32 "global_atomic_xor_b32",
     GlobalAtomicOrderedAddB64 "global_atomic_ordered_add_b64",
+    ScratchLoadB32 "scratch_load_b32", ScratchLoadB64 "scratch_load_b64",
+    ScratchLoadB96 "scratch_load_b96", ScratchLoadB128 "scratch_load_b128",
+    ScratchStoreB32 "scratch_store_b32", ScratchStoreB64 "scratch_store_b64",
+    ScratchStoreB96 "scratch_store_b96", ScratchStoreB128 "scratch_store_b128",
+    ScratchLoadU8 "scratch_load_u8", ScratchStoreB8 "scratch_store_b8",
+    ScratchLoadU16 "scratch_load_u16", ScratchStoreB16 "scratch_store_b16",
     DsLoadB32 "ds_load_b32", DsLoadB64 "ds_load_b64", DsLoadB96 "ds_load_b96",
     DsLoadB128 "ds_load_b128", DsStoreB32 "ds_store_b32", DsStoreB64 "ds_store_b64",
     DsStoreB96 "ds_store_b96", DsStoreB128 "ds_store_b128",
@@ -562,6 +568,21 @@ const VGLOBAL: &[(u32, Op)] = &[
     ),
 ];
 
+const VSCRATCH: &[(u32, Op)] = &[
+    (d::OP_SCRATCH_LOAD_B32, Op::ScratchLoadB32),
+    (d::OP_SCRATCH_LOAD_B64, Op::ScratchLoadB64),
+    (d::OP_SCRATCH_LOAD_B96, Op::ScratchLoadB96),
+    (d::OP_SCRATCH_LOAD_B128, Op::ScratchLoadB128),
+    (d::OP_SCRATCH_STORE_B32, Op::ScratchStoreB32),
+    (d::OP_SCRATCH_STORE_B64, Op::ScratchStoreB64),
+    (d::OP_SCRATCH_STORE_B96, Op::ScratchStoreB96),
+    (d::OP_SCRATCH_STORE_B128, Op::ScratchStoreB128),
+    (d::OP_SCRATCH_LOAD_U8, Op::ScratchLoadU8),
+    (d::OP_SCRATCH_STORE_B8, Op::ScratchStoreB8),
+    (d::OP_SCRATCH_LOAD_U16, Op::ScratchLoadU16),
+    (d::OP_SCRATCH_STORE_B16, Op::ScratchStoreB16),
+];
+
 const DS: &[(u32, Op)] = &[
     (d::OP_DS_LOAD_B32, Op::DsLoadB32),
     (d::OP_DS_LOAD_B64, Op::DsLoadB64),
@@ -703,6 +724,9 @@ pub enum Unit {
     /// A `global_*` instruction: `mem.base` its 64-bit base, `mem.vaddr`
     /// its offset, `mem.data` its source, `dst` what it returns if anything.
     Global,
+    /// A `scratch_*` instruction: per-lane private memory at
+    /// `(mem.vaddr if mem.offen) + (mem.base if != NULL) + mem.offset`.
+    Scratch,
     Lds,
     Image,
     Export,
@@ -850,6 +874,7 @@ pub fn decode(code: &[u32], pc: usize) -> Result<Inst, DecodeError> {
         (_, _, _, 0b11_1110, ..) => exp(&w, w0),
         (_, _, _, 0b11_0001, ..) => vbuffer(&w, w0),
         (_, 0b1110_1110, ..) => vglobal(&w, w0),
+        (_, 0b1110_1101, ..) => vscratch(&w, w0),
         (_, _, _, 0b11_0110, ..) => ds(&w, w0),
         (_, _, _, 0b11_0100, ..) => vimage(&w, w0),
         (_, _, _, 0b11_1001, ..) => vsample(&w, w0),
@@ -1173,6 +1198,12 @@ pub fn data_dwords(op: Op) -> u8 {
         | Op::GlobalStoreB8
         | Op::GlobalLoadU16
         | Op::GlobalStoreB16
+        | Op::ScratchLoadB32
+        | Op::ScratchStoreB32
+        | Op::ScratchLoadU8
+        | Op::ScratchStoreB8
+        | Op::ScratchLoadU16
+        | Op::ScratchStoreB16
         | Op::DsLoadB32
         | Op::DsStoreB32
         | Op::DsLoadU8
@@ -1190,6 +1221,8 @@ pub fn data_dwords(op: Op) -> u8 {
         | Op::GlobalLoadB64
         | Op::GlobalStoreB64
         | Op::GlobalAtomicOrderedAddB64
+        | Op::ScratchLoadB64
+        | Op::ScratchStoreB64
         | Op::DsLoadB64
         | Op::DsStoreB64 => 2,
         Op::SLoadB96
@@ -1199,6 +1232,8 @@ pub fn data_dwords(op: Op) -> u8 {
         | Op::BufferLoadFormatXyz
         | Op::GlobalLoadB96
         | Op::GlobalStoreB96
+        | Op::ScratchLoadB96
+        | Op::ScratchStoreB96
         | Op::DsLoadB96
         | Op::DsStoreB96 => 3,
         Op::SLoadB128
@@ -1209,6 +1244,8 @@ pub fn data_dwords(op: Op) -> u8 {
         | Op::BufferStoreFormatXyzw
         | Op::GlobalLoadB128
         | Op::GlobalStoreB128
+        | Op::ScratchLoadB128
+        | Op::ScratchStoreB128
         | Op::DsLoadB128
         | Op::DsStoreB128 => 4,
         Op::SLoadB256 | Op::SBufferLoadB256 => 8,
@@ -1379,6 +1416,49 @@ fn vglobal(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
     };
     // Loads always write vdst; atomics return when TH_ATOMIC_RETURN is set.
     if is_global_load(op) || (!is_global_store(op) && bits(w1, 20, 20) != 0) {
+        i.dst = Dst::Vgpr(bits(w1, 7, 0) as u8);
+    }
+    Ok(i)
+}
+
+pub fn is_scratch_load(op: Op) -> bool {
+    matches!(
+        op,
+        Op::ScratchLoadB32
+            | Op::ScratchLoadB64
+            | Op::ScratchLoadB96
+            | Op::ScratchLoadB128
+            | Op::ScratchLoadU8
+            | Op::ScratchLoadU16
+    )
+}
+
+pub fn is_scratch_store(op: Op) -> bool {
+    matches!(
+        op,
+        Op::ScratchStoreB32
+            | Op::ScratchStoreB64
+            | Op::ScratchStoreB96
+            | Op::ScratchStoreB128
+            | Op::ScratchStoreB8
+            | Op::ScratchStoreB16
+    )
+}
+
+fn vscratch(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
+    let op = find(VSCRATCH, bits(w0, 21, 14), "VSCRATCH", w.pc)?;
+    let (w1, w2) = (w.at(1)?, w.at(2)?);
+    let mut i = Inst::new(op, Unit::Scratch, 3);
+    i.mem = Mem {
+        base: bits(w0, 6, 0) as u8,
+        soffset: NULL,
+        vaddr: bits(w2, 7, 0) as u8,
+        data: bits(w1, 30, 23) as u8,
+        offset: ((w2 as i32) >> 8) as u32,
+        offen: bits(w1, 17, 17) != 0,
+        ..Mem::default()
+    };
+    if is_scratch_load(op) {
         i.dst = Dst::Vgpr(bits(w1, 7, 0) as u8);
     }
     Ok(i)
@@ -1825,6 +1905,14 @@ mod tests {
             _ if is_global_store(op) => {
                 one(format!("{n} v[2:3], {}, off offset:16", data('v', op)))
             }
+            _ if is_scratch_load(op) => vec![
+                format!("{n} {}, off, off offset:16", data('v', op)),
+                format!("{n} {}, v7, s9 offset:-16", data('v', op)),
+            ],
+            _ if is_scratch_store(op) => vec![
+                format!("{n} off, {}, off offset:16", data('v', op)),
+                format!("{n} v7, {}, s9 offset:-16", data('v', op)),
+            ],
             Op::GlobalAtomicCmpswapB32 => one(format!(
                 "{n} v9, v[2:3], v[4:5], off offset:16 th:TH_ATOMIC_RETURN"
             )),

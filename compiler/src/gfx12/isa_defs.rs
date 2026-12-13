@@ -301,6 +301,19 @@ pub const OP_GLOBAL_ATOMIC_AND_B32: u32 = 0x03c;
 pub const OP_GLOBAL_ATOMIC_OR_B32: u32 = 0x03d;
 pub const OP_GLOBAL_ATOMIC_XOR_B32: u32 = 0x03e;
 pub const OP_GLOBAL_ATOMIC_ORDERED_ADD_B64: u32 = 0x073;
+// ENC_VSCRATCH
+pub const OP_SCRATCH_LOAD_B32: u32 = 0x014;
+pub const OP_SCRATCH_LOAD_B64: u32 = 0x015;
+pub const OP_SCRATCH_LOAD_B96: u32 = 0x016;
+pub const OP_SCRATCH_LOAD_B128: u32 = 0x017;
+pub const OP_SCRATCH_STORE_B32: u32 = 0x01a;
+pub const OP_SCRATCH_STORE_B64: u32 = 0x01b;
+pub const OP_SCRATCH_STORE_B96: u32 = 0x01c;
+pub const OP_SCRATCH_STORE_B128: u32 = 0x01d;
+pub const OP_SCRATCH_LOAD_U8: u32 = 0x010;
+pub const OP_SCRATCH_STORE_B8: u32 = 0x018;
+pub const OP_SCRATCH_LOAD_U16: u32 = 0x012;
+pub const OP_SCRATCH_STORE_B16: u32 = 0x019;
 // ENC_VDS
 pub const OP_DS_LOAD_B32: u32 = 0x036;
 pub const OP_DS_LOAD_B64: u32 = 0x076;

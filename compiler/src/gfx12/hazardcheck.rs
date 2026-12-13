@@ -71,7 +71,7 @@ impl DepctrWait {
 fn parse_depctr_wait(inst: &Inst) -> DepctrWait {
     let mut w = DepctrWait::NONE;
     match inst.unit {
-        Unit::Buffer | Unit::Global | Unit::Image => {
+        Unit::Buffer | Unit::Global | Unit::Scratch | Unit::Image => {
             w.va_vdst = 0;
             w.sa_sdst = 0;
             w.va_sdst = 0;
@@ -484,6 +484,23 @@ fn record_vmem_ds_vgprs(inst: &Inst, state: &mut HazardState) {
             }
             if let Dst::Vgpr(d) = inst.dst {
                 target.set_range(d, decode::returned_dwords(inst.op));
+            }
+        }
+        Unit::Scratch => {
+            let target = if inst.dst == Dst::None {
+                &mut state.vgpr_vmem_store
+            } else {
+                &mut state.vgpr_vmem_load
+            };
+            let n = decode::data_dwords(inst.op);
+            if inst.mem.offen {
+                target.set_range(inst.mem.vaddr, 1);
+            }
+            if decode::is_scratch_store(inst.op) {
+                target.set_range(inst.mem.data, n);
+            }
+            if let Dst::Vgpr(d) = inst.dst {
+                target.set_range(d, n);
             }
         }
         Unit::Image => {

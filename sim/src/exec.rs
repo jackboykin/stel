@@ -261,6 +261,8 @@ pub(crate) struct Wave {
     vgpr: Vec<[u32; LANES]>,
     sdef: u128,
     vdef: Vec<u32>,
+    scratch_en: bool,
+    scratch: [Vec<u8>; LANES],
     scc: bool,
     pc: usize,
     pub steps: u64,
@@ -277,6 +279,8 @@ fn moved_bytes(op: Op) -> usize {
         | Op::BufferStoreB8
         | Op::GlobalLoadU8
         | Op::GlobalStoreB8
+        | Op::ScratchLoadU8
+        | Op::ScratchStoreB8
         | Op::DsLoadU8
         | Op::DsStoreB8 => 1,
         Op::SLoadU16
@@ -285,6 +289,8 @@ fn moved_bytes(op: Op) -> usize {
         | Op::BufferStoreB16
         | Op::GlobalLoadU16
         | Op::GlobalStoreB16
+        | Op::ScratchLoadU16
+        | Op::ScratchStoreB16
         | Op::DsLoadU16
         | Op::DsStoreB16 => 2,
         _ => 4,
@@ -296,12 +302,14 @@ fn sext16(x: u16) -> u32 {
 }
 
 impl Wave {
-    pub(crate) fn new(vgprs: usize) -> Wave {
+    pub(crate) fn new(vgprs: usize, scratch_en: bool) -> Wave {
         Wave {
             sgpr: [0; 128],
             vgpr: vec![[0; LANES]; vgprs],
             sdef: 1 << NULL,
             vdef: vec![0; vgprs],
+            scratch_en,
+            scratch: core::array::from_fn(|_| Vec::new()),
             scc: false,
             pc: 0,
             steps: 0,
@@ -430,6 +438,7 @@ impl Wave {
             Unit::Lds => self.lds(&i, env.lds).map(|_| Flow::Next)?,
             Unit::Image => self.image(&i, env).map(|_| Flow::Next)?,
             Unit::Global => self.global(&i, env.mem).map(|_| Flow::Next)?,
+            Unit::Scratch => self.scratch(&i).map(|_| Flow::Next)?,
             Unit::Export | Unit::LdsDir => {
                 return Err(SimError::Unsupported(format!(
                     "{} at byte {:#x}",
@@ -1052,6 +1061,59 @@ impl Wave {
         Ok(())
     }
 
+    fn scratch(&mut self, i: &Inst) -> Result<(), SimError> {
+        const MAX_SCRATCH_PER_LANE: usize = 16 * 1024 * 1024;
+        if !self.scratch_en {
+            return Err(SimError::Unsupported(format!(
+                "{} without SCRATCH_EN at byte {:#x}",
+                i.op.name(),
+                self.pc * 4
+            )));
+        }
+        let is_store = decode::is_scratch_store(i.op);
+        let m = i.mem;
+        let exec = self.exec();
+        let n = usize::from(decode::data_dwords(i.op));
+        let bytes = moved_bytes(i.op);
+        let soff = if m.base != NULL {
+            self.read(Src::Sgpr(m.base), 0)?
+        } else {
+            0
+        };
+        for lane in (0..LANES).filter(|l| exec >> l & 1 != 0) {
+            let voff = if m.offen {
+                self.v(usize::from(m.vaddr), lane)?
+            } else {
+                0
+            };
+            let base = soff.wrapping_add(voff).wrapping_add(m.offset) as usize;
+            let end = base.saturating_add(4 * n);
+            if end > MAX_SCRATCH_PER_LANE {
+                return Err(SimError::Unsupported(format!(
+                    "{} offset {base:#x} exceeds simulator scratch cap",
+                    i.op.name()
+                )));
+            }
+            if is_store && self.scratch[lane].len() < end {
+                self.scratch[lane].resize(end, 0);
+            }
+            for k in 0..n {
+                let a = base + 4 * k;
+                if is_store {
+                    let x = self.v(usize::from(m.data) + k, lane)?;
+                    self.scratch[lane][a..a + bytes].copy_from_slice(&x.to_le_bytes()[..bytes]);
+                } else if let Dst::Vgpr(vdst) = i.dst {
+                    let mut w = [0u8; 4];
+                    if let Some(src) = self.scratch[lane].get(a..a + bytes) {
+                        w[..bytes].copy_from_slice(src);
+                    }
+                    self.put_v(usize::from(vdst) + k, lane, u32::from_le_bytes(w))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Image loads, stores and samples. The components DMASK enables sit in
     /// consecutive data VGPRs; a store writes 0 for those it leaves out
     /// (the ISA's description of DMASK).
@@ -1346,7 +1408,7 @@ mod tests {
             ],
         ));
         let rsrc = stel_core::gc::v12_0_rsrc::raw_buffer(va, 12);
-        let mut wave = Wave::new(1);
+        let mut wave = Wave::new(1, false);
         wave.set_sgpr(0, va as u32);
         wave.set_sgpr(1, (va >> 32) as u32);
         wave.set_sgpr(2, 4);
@@ -1381,7 +1443,7 @@ mod tests {
         let words = assemble(&lines);
         let mut prog = Program::new(Code::Words(&words), Fp::from_float_mode(0).unwrap());
         let mut mem = Memory::default();
-        let mut wave = Wave::new(5);
+        let mut wave = Wave::new(5, false);
         wave.set_sgpr(decode::EXEC_LO, 1);
         // f16(1.5) = 0x3e00, f16(-2.0) = 0xc000; f16(3.0) = 0x4200, f16(4.0) = 0x4400
         wave.set_vgpr(0, 0, 0xc000_3e00);
@@ -1396,5 +1458,43 @@ mod tests {
         while wave.step(&mut prog, &mut env).unwrap() != Flow::End {}
         assert_eq!(f32::from_bits(wave.v(3, 0).unwrap()), 5.0);
         assert_eq!(f32::from_bits(wave.v(4, 0).unwrap()), -3.0);
+    }
+
+    #[test]
+    fn scratch_store_and_load_are_private_per_lane() {
+        let lines: Vec<String> = [
+            "scratch_store_b32 off, v0, off offset:8",
+            "scratch_store_b16 v1, v2, off offset:4",
+            "scratch_load_b32 v3, off, off offset:8",
+            "scratch_load_u16 v4, v1, off offset:4",
+            "scratch_load_u8 v5, v1, off offset:5",
+            "s_endpgm",
+        ]
+        .map(String::from)
+        .to_vec();
+        let words = assemble(&lines);
+        let mut prog = Program::new(Code::Words(&words), Fp::from_float_mode(0).unwrap());
+        let mut mem = Memory::default();
+        let mut wave = Wave::new(6, true);
+        wave.set_sgpr(decode::EXEC_LO, 0b11);
+        wave.set_vgpr(0, 0, 0x1111_2222);
+        wave.set_vgpr(0, 1, 0x3333_4444);
+        wave.set_vgpr(1, 0, 16);
+        wave.set_vgpr(1, 1, 20);
+        wave.set_vgpr(2, 0, 0xabcd);
+        wave.set_vgpr(2, 1, 0x1234);
+        let mut approx = Vec::new();
+        let mut env = Env {
+            mem: &mut mem,
+            lds: &mut [],
+            approx: &mut approx,
+        };
+        while wave.step(&mut prog, &mut env).unwrap() != Flow::End {}
+        assert_eq!(wave.v(3, 0).unwrap(), 0x1111_2222);
+        assert_eq!(wave.v(3, 1).unwrap(), 0x3333_4444);
+        assert_eq!(wave.v(4, 0).unwrap(), 0xabcd);
+        assert_eq!(wave.v(4, 1).unwrap(), 0x1234);
+        assert_eq!(wave.v(5, 0).unwrap(), 0xab);
+        assert_eq!(wave.v(5, 1).unwrap(), 0x12);
     }
 }

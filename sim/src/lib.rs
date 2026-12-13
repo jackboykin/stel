@@ -258,6 +258,7 @@ struct Config {
     tgid: [bool; 3],
     tidig: u32,
     lds_bytes: usize,
+    scratch: bool,
 }
 
 fn config(l: &Launch) -> Result<Config, SimError> {
@@ -268,9 +269,6 @@ fn config(l: &Launch) -> Result<Config, SimError> {
             "workgroup {:?}",
             l.workgroup
         )));
-    }
-    if field(r2, d::COMPUTE_PGM_RSRC2_SCRATCH_EN) != 0 {
-        return Err(SimError::Unsupported("scratch".into()));
     }
     if field(r2, d::COMPUTE_PGM_RSRC2_TG_SIZE_EN) != 0 {
         return Err(SimError::Unsupported("the tg_size SGPR".into()));
@@ -288,6 +286,7 @@ fn config(l: &Launch) -> Result<Config, SimError> {
         ],
         tidig: field(r2, d::COMPUTE_PGM_RSRC2_TIDIG_COMP_CNT),
         lds_bytes: lds.next_multiple_of(1024),
+        scratch: field(r2, d::COMPUTE_PGM_RSRC2_SCRATCH_EN) != 0,
     })
 }
 
@@ -300,7 +299,7 @@ fn waves(l: &Launch, c: &Config, group: [u32; 3]) -> Vec<Wave> {
     let keep = [true, c.tidig >= 1, c.tidig >= 2];
     (0..threads.div_ceil(LANES))
         .map(|w| {
-            let mut wave = Wave::new(c.vgprs);
+            let mut wave = Wave::new(c.vgprs, c.scratch);
             for (i, &u) in l.user.iter().enumerate().take(c.user_sgprs) {
                 wave.set_sgpr(i as u8, u);
             }
