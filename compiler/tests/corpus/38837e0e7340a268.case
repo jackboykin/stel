@@ -1,0 +1,20 @@
+stage compute
+entry main
+push 52
+set
+binding 0 SingleSlot 1
+binding 1 SingleSlot 1
+binding 2 SingleSlot 1
+binding 3 SingleSlot 1
+binding 4 SingleSlot 1
+binding 5 SingleSlot 1
+binding 6 SingleSlot 1
+binding 7 SingleSlot 1
+binding 8 SingleSlot 1
+binding 9 SingleSlot 1
+binding 10 SingleSlot 1
+binding 11 SingleSlot 1
+spec 0 0 4
+spec 1 4 4
+spec 2 8 4
+data 200000000100000002000000

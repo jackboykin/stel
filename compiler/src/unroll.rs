@@ -338,13 +338,24 @@ fn loop_blocks(f: &SpvFunc, h: usize, body: u32, merge: u32) -> Option<Vec<usize
         if !seen.insert(b) {
             continue;
         }
-        for t in f.blocks[b].insts.last()?.targets() {
+        let insts = &f.blocks[b].insts;
+        for t in insts.last()?.targets() {
             if t == merge {
                 return None;
             }
             if t != header {
                 work.push(*at.get(&t)?);
             }
+        }
+        // A construct inside owns its merge block even when nothing reaches
+        // it, and each copy of the construct needs its own.
+        let own = insts
+            .iter()
+            .rev()
+            .nth(1)
+            .filter(|i| b != h && matches!(i.opcode, spv::OPSELECTIONMERGE | spv::OPLOOPMERGE));
+        if let Some(m) = own {
+            work.push(*at.get(&m.operands[0])?);
         }
     }
     let mut blocks: Vec<usize> = seen.into_iter().collect();
