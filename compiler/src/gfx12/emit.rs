@@ -1042,6 +1042,7 @@ impl<'a> Emitter<'a> {
                             self.emit_v_sub(d::OP_V_SUB_NC_U32, d::OP_V_SUBREV_NC_U32, vd, sa, sb)
                         }
                         BinOp::Mul => self.emit_vop3(d::OP_V_MUL_LO_U32, vd, sa, sb, zero, mods),
+                        BinOp::MulU24 => self.emit_valu_bin(d::OP_V_MUL_U32_U24, vd, sa, sb, true),
                         BinOp::MulHiU => self.emit_vop3(d::OP_V_MUL_HI_U32, vd, sa, sb, zero, mods),
                         BinOp::MulHiI => self.emit_vop3(d::OP_V_MUL_HI_I32, vd, sa, sb, zero, mods),
                         BinOp::Ldexp => self.emit_vop3(d::OP_V_LDEXP_F32, vd, sa, sb, zero, mods),
@@ -1070,7 +1071,7 @@ impl<'a> Emitter<'a> {
                     let sop2 = match op {
                         BinOp::Add => d::OP_S_ADD_CO_U32,
                         BinOp::Sub => d::OP_S_SUB_CO_U32,
-                        BinOp::Mul => d::OP_S_MUL_I32,
+                        BinOp::Mul | BinOp::MulU24 => d::OP_S_MUL_I32,
                         BinOp::MulHiU => d::OP_S_MUL_HI_U32,
                         BinOp::MulHiI => d::OP_S_MUL_HI_I32,
                         BinOp::And => d::OP_S_AND_B32,
@@ -1162,6 +1163,19 @@ impl<'a> Emitter<'a> {
                     sb,
                     Vop3Mods::default(),
                 );
+            }
+            Op::VTern(op, a, b, c) => {
+                let (sa, sb, sc) = (self.src_of(a)?, self.src_of(b)?, self.src_of(c)?);
+                let vd = self.vdst_of(Self::need_dst(dst, "VTern")?)?;
+                let hw = match op {
+                    crate::ir::TernOp::Add3 => d::OP_V_ADD3_U32,
+                    crate::ir::TernOp::Or3 => d::OP_V_OR3_B32,
+                    crate::ir::TernOp::AndOr => d::OP_V_AND_OR_B32,
+                    crate::ir::TernOp::LshlOr => d::OP_V_LSHL_OR_B32,
+                    crate::ir::TernOp::AddLshl => d::OP_V_ADD_LSHL_U32,
+                    crate::ir::TernOp::MadU24 => d::OP_V_MAD_U32_U24,
+                };
+                self.emit_vop3(hw, vd, sa, sb, sc, Vop3Mods::default());
             }
             Op::Dot4 { a, b, acc, signed } => {
                 let src = [self.src_of(a)?, self.src_of(b)?, self.src_of(acc)?];

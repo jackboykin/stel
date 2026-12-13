@@ -96,7 +96,7 @@ ops! {
     VLshlrevB32 "v_lshlrev_b32", VLshrrevB32 "v_lshrrev_b32", VAshrrevI32 "v_ashrrev_i32",
     VAndB32 "v_and_b32", VOrB32 "v_or_b32", VXorB32 "v_xor_b32", VAddNcU32 "v_add_nc_u32",
     VSubNcU32 "v_sub_nc_u32", VSubrevNcU32 "v_subrev_nc_u32", VAddCoCiU32 "v_add_co_ci_u32",
-    VCvtPkrtzF16F32 "v_cvt_pk_rtz_f16_f32",
+    VMulU32U24 "v_mul_u32_u24", VCvtPkrtzF16F32 "v_cvt_pk_rtz_f16_f32",
     VAddF64 "v_add_f64", VMulF64 "v_mul_f64", VMinNumF64 "v_min_num_f64",
     VMaxNumF64 "v_max_num_f64", VFmaF64 "v_fma_f64", VLdexpF32 "v_ldexp_f32",
     VLdexpF64 "v_ldexp_f64",
@@ -105,7 +105,9 @@ ops! {
     VDot4I32Iu8 "v_dot4_i32_iu8", VDot4U32U8 "v_dot4_u32_u8",
     VFmaMixF32 "v_fma_mix_f32",
     VWmmaF32F16 "v_wmma_f32_16x16x16_f16", VWmmaI32Iu8 "v_wmma_i32_16x16x16_iu8",
-    VLshlAddU32 "v_lshl_add_u32", VAdd3U32 "v_add3_u32", VBcntU32B32 "v_bcnt_u32_b32", VMbcntLoU32B32 "v_mbcnt_lo_u32_b32",
+    VLshlAddU32 "v_lshl_add_u32", VAdd3U32 "v_add3_u32", VLshlOrB32 "v_lshl_or_b32",
+    VAndOrB32 "v_and_or_b32", VOr3B32 "v_or3_b32", VAddLshlU32 "v_add_lshl_u32",
+    VMadU32U24 "v_mad_u32_u24", VBcntU32B32 "v_bcnt_u32_b32", VMbcntLoU32B32 "v_mbcnt_lo_u32_b32",
     VCvtPknormU16F32 "v_cvt_pk_norm_u16_f32", VCvtPknormI16F32 "v_cvt_pk_norm_i16_f32",
     VCvtPkU16U32 "v_cvt_pk_u16_u32", VCvtPkI16I32 "v_cvt_pk_i16_i32", VReadlaneB32 "v_readlane_b32",
     VWritelaneB32 "v_writelane_b32",
@@ -409,6 +411,7 @@ const VOP2: &[(u32, Op)] = &[
     (d::OP_V_SUB_NC_U32, Op::VSubNcU32),
     (d::OP_V_SUBREV_NC_U32, Op::VSubrevNcU32),
     (d::OP_V_ADD_CO_CI_U32, Op::VAddCoCiU32),
+    (d::OP_V_MUL_U32_U24, Op::VMulU32U24),
     (d::OP_V_CVT_PK_RTZ_F16_F32, Op::VCvtPkrtzF16F32),
     (d::OP_V_ADD_F64, Op::VAddF64),
     (d::OP_V_MUL_F64, Op::VMulF64),
@@ -426,6 +429,11 @@ const VOP3: &[(u32, Op)] = &[
     (d::OP_V_MUL_HI_I32, Op::VMulHiI32),
     (d::OP_V_LSHL_ADD_U32, Op::VLshlAddU32),
     (d::OP_V_ADD3_U32, Op::VAdd3U32),
+    (d::OP_V_LSHL_OR_B32, Op::VLshlOrB32),
+    (d::OP_V_AND_OR_B32, Op::VAndOrB32),
+    (d::OP_V_OR3_B32, Op::VOr3B32),
+    (d::OP_V_ADD_LSHL_U32, Op::VAddLshlU32),
+    (d::OP_V_MAD_U32_U24, Op::VMadU32U24),
     (d::OP_V_BCNT_U32_B32, Op::VBcntU32B32),
     (d::OP_V_MBCNT_LO_U32_B32, Op::VMbcntLoU32B32),
     (d::OP_V_CVT_PK_NORM_U16_F32, Op::VCvtPknormU16F32),
@@ -1009,6 +1017,11 @@ fn vop3_op(code: u32, pc: usize) -> Result<(Op, usize), DecodeError> {
         | Op::VBfiB32
         | Op::VLshlAddU32
         | Op::VAdd3U32
+        | Op::VLshlOrB32
+        | Op::VAndOrB32
+        | Op::VOr3B32
+        | Op::VAddLshlU32
+        | Op::VMadU32U24
         | Op::VCndmaskB32
         | Op::VAddCoCiU32 => 3,
         _ => 2,

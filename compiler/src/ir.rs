@@ -183,6 +183,7 @@ pub enum BinOp {
     Add,
     Sub,
     Mul,
+    MulU24,
     MulHiU,
     MulHiI,
     And,
@@ -202,6 +203,16 @@ pub enum BinOp {
     MinF,
     MaxF,
     Ldexp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TernOp {
+    Add3,
+    Or3,
+    AndOr,
+    LshlOr,
+    AddLshl,
+    MadU24,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -363,6 +374,7 @@ pub enum Op {
         shift: u8,
         b: Val,
     },
+    VTern(TernOp, Val, Val, Val),
     VFma(Val, Val, Val),
     /// Mixed f16/f32 fused multiply-add (`v_fma_mix_f32`): operand `k` is f16
     /// when `f16 & (1 << k) != 0`, taking the high half when `hi & (1 << k) != 0`.
@@ -631,6 +643,7 @@ macro_rules! each_use {
                 if_true: b,
                 if_false: c,
             }
+            | Op::VTern(_, a, b, c)
             | Op::VFma(a, b, c)
             | Op::VFmaMix { src: [a, b, c], .. }
             | Op::Dot4 { a, b, acc: c, .. }
@@ -933,6 +946,7 @@ impl Function {
             | Op::BfeU32 { .. }
             | Op::BfeI32 { .. }
             | Op::VLshlAddU32 { .. }
+            | Op::VTern(_, _, _, _)
             | Op::VFma(_, _, _)
             | Op::VFmaMix { .. }
             | Op::Dot4 { .. }

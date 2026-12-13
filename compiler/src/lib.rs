@@ -1702,4 +1702,49 @@ mod tests {
             "expected widened halves to fuse straight into v_fma_mix_f32:\n{dis}"
         );
     }
+
+    #[test]
+    fn integer_valu_chains_fuse_into_vop3_and_u24_ops() {
+        let spv = compile_glsl(
+            r#"
+            #version 450
+            layout(local_size_x = 32) in;
+            layout(set = 0, binding = 0) readonly buffer In { uint src[]; };
+            layout(set = 0, binding = 1) writeonly buffer Out { uint dst[]; };
+            void main() {
+                uint i = gl_GlobalInvocationID.x;
+                uint li = gl_LocalInvocationID.x;
+                uint a = src[3u * i + 0u];
+                uint b = src[3u * i + 1u];
+                uint c = src[3u * i + 2u];
+                uint t0 = (a + b) + c;
+                uint t1 = (a << (b & 7u)) | c;
+                uint t2 = (a & b) | c;
+                uint t3 = a | b | c;
+                uint t4 = (a + c) << (b & 7u);
+                uint t5 = (li * 13u) + c;
+                uint t6 = (a & 0xffu) * (b & 0xffu);
+                dst[i] = t0 ^ t1 ^ t2 ^ t3 ^ t4 ^ t5 ^ t6;
+            }
+            "#,
+        );
+        let sh = compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(2, 0)).unwrap();
+        let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
+        for mnem in [
+            "buffer_load_b96",
+            "v_add3_u32",
+            "v_lshl_or_b32",
+            "v_and_or_b32",
+            "v_or3_b32",
+            "v_add_lshl_u32",
+            "v_mad_u32_u24",
+            "v_mul_u32_u24",
+        ] {
+            assert!(dis.contains(mnem), "expected {mnem}:\n{dis}");
+        }
+        assert!(
+            !dis.contains("v_mul_lo_u32"),
+            "unexpected quarter-rate v_mul_lo_u32:\n{dis}"
+        );
+    }
 }

@@ -991,6 +991,7 @@ fn check_inst_constraints(
         | Op::LaneId
         | Op::DataAddr
         | Op::VLshlAddU32 { .. }
+        | Op::VTern(_, _, _, _)
         | Op::VFma(_, _, _)
         | Op::VFmaMix { .. }
         | Op::Dot4 { .. }
@@ -1243,6 +1244,7 @@ fn op_clobbers(op: &Op, dst_bank: Option<Bank>) -> Clobbers {
         | Op::VFmaMix { .. }
         | Op::Dot4 { .. }
         | Op::VLshlAddU32 { .. }
+        | Op::VTern(_, _, _, _)
         | Op::BufferAtomic { .. } => true,
         Op::Un(_, _)
         | Op::Const(_)
@@ -1328,6 +1330,7 @@ fn writes_scc(op: &Op, dst_bank: Option<Bank>) -> bool {
         | Op::Cmp(_, _, _)
         | Op::Select { .. }
         | Op::VLshlAddU32 { .. }
+        | Op::VTern(_, _, _, _)
         | Op::VFma(_, _, _)
         | Op::VFmaMix { .. }
         | Op::Dot4 { .. }

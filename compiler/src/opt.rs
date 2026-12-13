@@ -3,13 +3,14 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::ir::{
-    Bank, BinOp, Block, BlockId, CmpOp, Function, Inst, Op, Part, Term, UnOp, Val, ValInfo,
+    Bank, BinOp, Block, BlockId, CmpOp, Function, Inst, Op, Part, Term, TernOp, UnOp, Val, ValInfo,
 };
 
 pub fn optimize(func: &mut Function) {
     merge_straight_blocks(func);
     fold_constants_and_offsets(func);
     bytes_reassembled(func);
+    share_values(func);
     fold_constants_and_offsets(func);
     global_addresses(func);
     fold_constants_and_offsets(func);
@@ -18,7 +19,7 @@ pub fn optimize(func: &mut Function) {
     fold_constants_and_offsets(func);
     share_values(func);
     dce(func);
-    fuse_lshl_add(func);
+    fuse_valu_ops(func);
     fuse_fma_mix(func);
     sink_loads(func);
     hoist_loads(func);
@@ -1545,6 +1546,7 @@ fn reach(op: &Op, dst: Bank, bank: impl Fn(Val) -> Bank) -> Option<Reach> {
             | Op::BfeU32 { .. }
             | Op::BfeI32 { .. }
             | Op::VLshlAddU32 { .. }
+            | Op::VTern(_, _, _, _)
             | Op::VFma(_, _, _)
             | Op::VFmaMix { .. }
             | Op::Dot4 { .. }
@@ -1649,55 +1651,183 @@ fn share_values(func: &mut Function) {
     }
 }
 
-/// Fuses single-use `Shl(a, k)` added to `b` on a vector register into one
-/// `VLshlAddU32`.
-fn fuse_lshl_add(func: &mut Function) {
-    let n = func.values.len();
-    let mut uses = vec![0u32; n];
-    let mut konst: Vec<Option<u32>> = vec![None; n];
-    let mut shl: Vec<Option<(Val, u8)>> = vec![None; n];
-    for blk in &func.blocks {
-        for phi in &blk.phis {
-            for &(_, v) in &phi.incoming {
-                uses[v.0 as usize] += 1;
-            }
+fn is_u24_op(op: &Op, u24: &[bool], konst: &[Option<u32>]) -> bool {
+    let small = |v: Val| u24[v.0 as usize];
+    match *op {
+        Op::Const(c) => c <= 0xff_ffff,
+        Op::LaneId | Op::Un(UnOp::BitCount, _) => true,
+        Op::Copy(x) => small(x),
+        Op::BfeU32 { width, .. } => width <= 24,
+        Op::Bin(BinOp::And | BinOp::MinU, x, y) => small(x) || small(y),
+        Op::Bin(BinOp::Or | BinOp::Xor | BinOp::MaxU, x, y) => small(x) && small(y),
+        Op::Bin(BinOp::Lshr, _, k) => konst[k.0 as usize].is_some_and(|s| s >= 8),
+        Op::Select {
+            if_true, if_false, ..
+        } => small(if_true) && small(if_false),
+        Op::SLoad { part, .. }
+        | Op::BufferLoad { part, .. }
+        | Op::GlobalLoad { part, .. }
+        | Op::DsLoad { part, .. } => matches!(part, Part::Byte | Part::Half),
+        _ => false,
+    }
+}
+
+/// True when the three operands fit in one GFX12 VOP3 instruction without
+/// needing a scratch move (at most 1 non-inline literal and at most 2
+/// distinct constant-bus entries).
+fn fits_vop3(ops: [Val; 3], values: &[ValInfo], konst: &[Option<u32>]) -> bool {
+    let mut lits = [None; 2];
+    let mut lit_count = 0usize;
+    let mut sgprs = [None; 3];
+    let mut sgpr_count = 0usize;
+    for v in ops {
+        let info = values[v.0 as usize];
+        if info.width != 1 || !matches!(info.bank, Bank::Sgpr | Bank::Vgpr) {
+            return false;
         }
-        for inst in &blk.insts {
-            inst.op.visit_uses(|u| uses[u.0 as usize] += 1);
-            let Some(d) = inst.dst else { continue };
-            match inst.op {
-                Op::Const(c) => konst[d.0 as usize] = Some(c),
-                Op::Bin(BinOp::Shl, a, k)
-                    if func.values[a.0 as usize].width == 1
-                        && matches!(func.values[a.0 as usize].bank, Bank::Sgpr | Bank::Vgpr) =>
-                {
-                    if let Some(s) = konst[k.0 as usize].filter(|&s| s < 32) {
-                        shl[d.0 as usize] = Some((a, s as u8));
+        if let Some(c) = konst[v.0 as usize] {
+            if !(-16..=64).contains(&(c as i32)) && !lits[..lit_count].contains(&Some(c)) {
+                if lit_count >= 1 {
+                    return false;
+                }
+                lits[lit_count] = Some(c);
+                lit_count += 1;
+            }
+        } else if info.bank == Bank::Sgpr && !sgprs[..sgpr_count].contains(&Some(v)) {
+            sgprs[sgpr_count] = Some(v);
+            sgpr_count += 1;
+        }
+    }
+    sgpr_count + lit_count <= 2
+}
+
+struct ValuInfo {
+    uses: Vec<u32>,
+    konst: Vec<Option<u32>>,
+    u24: Vec<bool>,
+    bin: Vec<Option<(BinOp, Val, Val)>>,
+}
+
+impl ValuInfo {
+    fn analyze(func: &Function) -> Self {
+        let n = func.values.len();
+        let mut info = Self {
+            uses: vec![0; n],
+            konst: vec![None; n],
+            u24: vec![false; n],
+            bin: vec![None; n],
+        };
+        for blk in &func.blocks {
+            for phi in &blk.phis {
+                for &(_, v) in &phi.incoming {
+                    info.uses[v.0 as usize] += 1;
+                }
+            }
+            for inst in &blk.insts {
+                inst.op.visit_uses(|u| info.uses[u.0 as usize] += 1);
+                let Some(d) = inst.dst else { continue };
+                if let Op::Const(c) = inst.op {
+                    info.konst[d.0 as usize] = Some(c);
+                }
+                if is_u24_op(&inst.op, &info.u24, &info.konst) {
+                    info.u24[d.0 as usize] = true;
+                }
+                if let Op::Bin(op, a, b) = inst.op {
+                    info.bin[d.0 as usize] = Some((op, a, b));
+                }
+            }
+            blk.term.visit_uses(|u| info.uses[u.0 as usize] += 1);
+        }
+        info
+    }
+
+    fn single_bin(&self, v: Val) -> Option<(BinOp, Val, Val)> {
+        (self.uses[v.0 as usize] == 1)
+            .then(|| self.bin[v.0 as usize])
+            .flatten()
+    }
+
+    fn fuse_add(&self, values: &[ValInfo], x: Val, y: Val) -> Option<Op> {
+        for (s, other) in [(x, y), (y, x)] {
+            let Some((op, a, b)) = self.single_bin(s) else {
+                continue;
+            };
+            match op {
+                BinOp::Shl => {
+                    let Some(shift) = self.konst[b.0 as usize].filter(|&k| k < 32) else {
+                        continue;
+                    };
+                    if fits_vop3([a, b, other], values, &self.konst) {
+                        return Some(Op::VLshlAddU32 {
+                            a,
+                            shift: shift as u8,
+                            b: other,
+                        });
                     }
+                }
+                BinOp::Mul | BinOp::MulU24
+                    if self.u24[a.0 as usize]
+                        && self.u24[b.0 as usize]
+                        && fits_vop3([a, b, other], values, &self.konst) =>
+                {
+                    return Some(Op::VTern(TernOp::MadU24, a, b, other));
+                }
+                BinOp::Add if fits_vop3([a, b, other], values, &self.konst) => {
+                    return Some(Op::VTern(TernOp::Add3, a, b, other));
                 }
                 _ => {}
             }
         }
-        blk.term.visit_uses(|u| uses[u.0 as usize] += 1);
+        None
     }
+
+    fn fuse_or(&self, values: &[ValInfo], x: Val, y: Val) -> Option<Op> {
+        for (s, other) in [(x, y), (y, x)] {
+            let Some((op, a, b)) = self.single_bin(s) else {
+                continue;
+            };
+            let tern = match op {
+                BinOp::Shl => TernOp::LshlOr,
+                BinOp::And => TernOp::AndOr,
+                BinOp::Or => TernOp::Or3,
+                _ => continue,
+            };
+            if fits_vop3([a, b, other], values, &self.konst) {
+                return Some(Op::VTern(tern, a, b, other));
+            }
+        }
+        None
+    }
+}
+
+fn fuse_valu_ops(func: &mut Function) {
+    let mut info = ValuInfo::analyze(func);
     for blk in &mut func.blocks {
         for inst in &mut blk.insts {
             let Some(d) = inst.dst else { continue };
             if func.values[d.0 as usize] != ValInfo::V1 {
                 continue;
             }
-            let Op::Bin(BinOp::Add, x, y) = inst.op else {
+            let Op::Bin(op, x, y) = inst.op else {
                 continue;
             };
-            let fused = [(x, y), (y, x)].into_iter().find_map(|(s, b)| {
-                let (a, shift) = shl[s.0 as usize]?;
-                (uses[s.0 as usize] == 1
-                    && func.values[b.0 as usize].width == 1
-                    && matches!(func.values[b.0 as usize].bank, Bank::Sgpr | Bank::Vgpr))
-                .then_some(Op::VLshlAddU32 { a, shift, b })
-            });
-            if let Some(op) = fused {
-                inst.op = op;
+            let fused = match op {
+                BinOp::Add => info.fuse_add(&func.values, x, y),
+                BinOp::Or => info.fuse_or(&func.values, x, y),
+                BinOp::Shl => info.single_bin(x).and_then(|(inner, a, b)| {
+                    (inner == BinOp::Add && fits_vop3([a, b, y], &func.values, &info.konst))
+                        .then_some(Op::VTern(TernOp::AddLshl, a, b, y))
+                }),
+                BinOp::Mul if info.u24[x.0 as usize] && info.u24[y.0 as usize] => {
+                    Some(Op::Bin(BinOp::MulU24, x, y))
+                }
+                _ => None,
+            };
+            if let Some(new_op) = fused {
+                inst.op = new_op;
+                if !matches!(inst.op, Op::Bin(..)) {
+                    info.bin[d.0 as usize] = None;
+                }
             }
         }
     }

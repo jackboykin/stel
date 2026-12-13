@@ -992,9 +992,12 @@ gl_PointSize = 1.0;
         assert_eq!(count("ds_store_b32"), 8 + 2);
         // A vertex's place in lds, where it is stored and for each vertex
         // of a primitive: nine dwords apart.
-        let places = lines
-            .iter()
-            .filter(|(_, l)| l.starts_with("v_mul_lo_u32") && l.ends_with(", 36"));
+        let places = lines.iter().filter(|(_, l)| {
+            (l.starts_with("v_mul_lo_u32")
+                || l.starts_with("v_mul_u32_u24")
+                || l.starts_with("v_mad_u32_u24"))
+                && (l.ends_with(", 36") || l.contains(", 36,"))
+        });
         assert_eq!(places.count(), 4);
         let prim = at("export prim").unwrap();
         let prim_check = lines[..prim]
