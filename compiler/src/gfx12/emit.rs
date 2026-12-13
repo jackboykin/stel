@@ -1360,15 +1360,10 @@ impl<'a> Emitter<'a> {
                 let smem_op = match (buffer, part, width) {
                     (false, Part::Dwords, 8) => d::OP_S_LOAD_B256,
                     (false, Part::Dwords, 16) => d::OP_S_LOAD_B512,
-                    (false, Part::Dwords, w) => sized(w, "SMEM load", S_LOAD)?,
-                    (false, Part::Half, 1) => d::OP_S_LOAD_U16,
-                    (false, Part::Byte, 1) => d::OP_S_LOAD_U8,
                     (true, Part::Dwords, 8) => d::OP_S_BUFFER_LOAD_B256,
                     (true, Part::Dwords, 16) => d::OP_S_BUFFER_LOAD_B512,
-                    (true, Part::Dwords, w) => sized(w, "SMEM buffer load", S_BUFFER_LOAD)?,
-                    (true, Part::Half, 1) => d::OP_S_BUFFER_LOAD_U16,
-                    (true, Part::Byte, 1) => d::OP_S_BUFFER_LOAD_U8,
-                    _ => return Err(CompileError::new("unsupported SMEM load width")),
+                    (false, ..) => moving(part, width, "SMEM load", S_LOAD)?,
+                    (true, ..) => moving(part, width, "SMEM buffer load", S_BUFFER_LOAD)?,
                 };
                 let cpol = cpol(coherent);
                 self.asm.smem_load(smem_op, sdst, sbase, offset, soff, cpol);
@@ -1388,11 +1383,7 @@ impl<'a> Emitter<'a> {
                     None => (0, false),
                 };
                 let vdst = self.vdst_of(Self::need_dst(dst, "BufferLoad")?)?;
-                let buf_op = match part {
-                    Part::Dwords => sized(width, "buffer load", BUFFER_LOAD)?,
-                    Part::Half => d::OP_BUFFER_LOAD_U16,
-                    Part::Byte => d::OP_BUFFER_LOAD_U8,
-                };
+                let buf_op = moving(part, width, "buffer load", BUFFER_LOAD)?;
                 let cpol = cpol(coherent);
                 self.asm.vbuffer(VBuffer {
                     op: buf_op,
@@ -1422,11 +1413,7 @@ impl<'a> Emitter<'a> {
                     None => (0, false),
                 };
                 let vdata = self.vgpr_num(data)?;
-                let buf_op = match part {
-                    Part::Dwords => sized(width, "buffer store", BUFFER_STORE)?,
-                    Part::Half => d::OP_BUFFER_STORE_B16,
-                    Part::Byte => d::OP_BUFFER_STORE_B8,
-                };
+                let buf_op = moving(part, width, "buffer store", BUFFER_STORE)?;
                 let cpol = cpol(coherent);
                 self.asm.vbuffer(VBuffer {
                     op: buf_op,
@@ -1514,7 +1501,7 @@ impl<'a> Emitter<'a> {
                 let srsrc = self.sgpr_num(rsrc)?;
                 let vidx = self.vgpr_num(vindex)?;
                 let vdst = self.vdst_of(Self::need_dst(dst, "BufferLoadFormat")?)?;
-                let buf_op = sized(width, "buffer format load", BUFFER_LOAD_FORMAT)?;
+                let buf_op = sized(width, "buffer format load", &BUFFER_LOAD_FORMAT)?;
                 self.asm.vbuffer(VBuffer {
                     op: buf_op,
                     vdata: vdst,
@@ -1758,11 +1745,7 @@ impl<'a> Emitter<'a> {
                 let saddr = self.saddr(base)?;
                 let vaddr = self.vgpr_num(addr)?;
                 let vdst = self.vdst_of(Self::need_dst(dst, "GlobalLoad")?)?;
-                let op = match part {
-                    Part::Dwords => sized(width, "global load", GLOBAL_LOAD)?,
-                    Part::Half => d::OP_GLOBAL_LOAD_U16,
-                    Part::Byte => d::OP_GLOBAL_LOAD_U8,
-                };
+                let op = moving(part, width, "global load", GLOBAL_LOAD)?;
                 self.asm.vglobal(VGlobal {
                     op,
                     vdst,
@@ -1786,11 +1769,7 @@ impl<'a> Emitter<'a> {
                 let saddr = self.saddr(base)?;
                 let vaddr = self.vgpr_num(addr)?;
                 let vsrc = self.vgpr_num(data)?;
-                let op = match part {
-                    Part::Dwords => sized(width, "global store", GLOBAL_STORE)?,
-                    Part::Half => d::OP_GLOBAL_STORE_B16,
-                    Part::Byte => d::OP_GLOBAL_STORE_B8,
-                };
+                let op = moving(part, width, "global store", GLOBAL_STORE)?;
                 self.asm.vglobal(VGlobal {
                     op,
                     vdst: 0,
@@ -1811,11 +1790,7 @@ impl<'a> Emitter<'a> {
             } => {
                 let vaddr = voff.map(|v| self.vgpr_num(v)).transpose()?;
                 let vdst = self.vdst_of(Self::need_dst(dst, "ScratchLoad")?)?;
-                let op = match part {
-                    Part::Dwords => sized(width, "scratch load", SCRATCH_LOAD)?,
-                    Part::Half => d::OP_SCRATCH_LOAD_U16,
-                    Part::Byte => d::OP_SCRATCH_LOAD_U8,
-                };
+                let op = moving(part, width, "scratch load", SCRATCH_LOAD)?;
                 self.asm.vscratch(VScratch {
                     op,
                     vdst,
@@ -1836,11 +1811,7 @@ impl<'a> Emitter<'a> {
             } => {
                 let vaddr = voff.map(|v| self.vgpr_num(v)).transpose()?;
                 let vsrc = self.vgpr_num(data)?;
-                let op = match part {
-                    Part::Dwords => sized(width, "scratch store", SCRATCH_STORE)?,
-                    Part::Half => d::OP_SCRATCH_STORE_B16,
-                    Part::Byte => d::OP_SCRATCH_STORE_B8,
-                };
+                let op = moving(part, width, "scratch store", SCRATCH_STORE)?;
                 self.asm.vscratch(VScratch {
                     op,
                     vdst: 0,
@@ -1860,11 +1831,7 @@ impl<'a> Emitter<'a> {
             } => {
                 let va = self.vgpr_num(vaddr)?;
                 let vd = self.vdst_of(Self::need_dst(dst, "DsLoad")?)?;
-                let ds_op = match part {
-                    Part::Dwords => sized(width, "LDS load", DS_LOAD)?,
-                    Part::Half => d::OP_DS_LOAD_U16,
-                    Part::Byte => d::OP_DS_LOAD_U8,
-                };
+                let ds_op = moving(part, width, "LDS load", DS_LOAD)?;
                 self.asm.ds_load(ds_op, vd, va, offset);
                 self.wait.ds.issue(vd..vd + width);
             }
@@ -1885,11 +1852,7 @@ impl<'a> Emitter<'a> {
             } => {
                 let va = self.vgpr_num(vaddr)?;
                 let vdata = self.vgpr_num(data)?;
-                let ds_op = match part {
-                    Part::Dwords => sized(width, "LDS store", DS_STORE)?,
-                    Part::Half => d::OP_DS_STORE_B16,
-                    Part::Byte => d::OP_DS_STORE_B8,
-                };
+                let ds_op = moving(part, width, "LDS store", DS_STORE)?;
                 self.asm.ds_store(ds_op, va, vdata, offset);
                 self.wait.ds.issue((vdata..vdata + width).chain([va]));
             }
@@ -2013,29 +1976,37 @@ impl<'a> Emitter<'a> {
     }
 }
 
-const S_LOAD: [u32; 4] = [
+const S_LOAD: Row = [
     d::OP_S_LOAD_B32,
     d::OP_S_LOAD_B64,
     d::OP_S_LOAD_B96,
     d::OP_S_LOAD_B128,
+    d::OP_S_LOAD_U16,
+    d::OP_S_LOAD_U8,
 ];
-const S_BUFFER_LOAD: [u32; 4] = [
+const S_BUFFER_LOAD: Row = [
     d::OP_S_BUFFER_LOAD_B32,
     d::OP_S_BUFFER_LOAD_B64,
     d::OP_S_BUFFER_LOAD_B96,
     d::OP_S_BUFFER_LOAD_B128,
+    d::OP_S_BUFFER_LOAD_U16,
+    d::OP_S_BUFFER_LOAD_U8,
 ];
-const BUFFER_LOAD: [u32; 4] = [
+const BUFFER_LOAD: Row = [
     d::OP_BUFFER_LOAD_B32,
     d::OP_BUFFER_LOAD_B64,
     d::OP_BUFFER_LOAD_B96,
     d::OP_BUFFER_LOAD_B128,
+    d::OP_BUFFER_LOAD_U16,
+    d::OP_BUFFER_LOAD_U8,
 ];
-const BUFFER_STORE: [u32; 4] = [
+const BUFFER_STORE: Row = [
     d::OP_BUFFER_STORE_B32,
     d::OP_BUFFER_STORE_B64,
     d::OP_BUFFER_STORE_B96,
     d::OP_BUFFER_STORE_B128,
+    d::OP_BUFFER_STORE_B16,
+    d::OP_BUFFER_STORE_B8,
 ];
 const BUFFER_LOAD_FORMAT: [u32; 4] = [
     d::OP_BUFFER_LOAD_FORMAT_X,
@@ -2043,44 +2014,67 @@ const BUFFER_LOAD_FORMAT: [u32; 4] = [
     d::OP_BUFFER_LOAD_FORMAT_XYZ,
     d::OP_BUFFER_LOAD_FORMAT_XYZW,
 ];
-const GLOBAL_LOAD: [u32; 4] = [
+const GLOBAL_LOAD: Row = [
     d::OP_GLOBAL_LOAD_B32,
     d::OP_GLOBAL_LOAD_B64,
     d::OP_GLOBAL_LOAD_B96,
     d::OP_GLOBAL_LOAD_B128,
+    d::OP_GLOBAL_LOAD_U16,
+    d::OP_GLOBAL_LOAD_U8,
 ];
-const GLOBAL_STORE: [u32; 4] = [
+const GLOBAL_STORE: Row = [
     d::OP_GLOBAL_STORE_B32,
     d::OP_GLOBAL_STORE_B64,
     d::OP_GLOBAL_STORE_B96,
     d::OP_GLOBAL_STORE_B128,
+    d::OP_GLOBAL_STORE_B16,
+    d::OP_GLOBAL_STORE_B8,
 ];
-const SCRATCH_LOAD: [u32; 4] = [
+const SCRATCH_LOAD: Row = [
     d::OP_SCRATCH_LOAD_B32,
     d::OP_SCRATCH_LOAD_B64,
     d::OP_SCRATCH_LOAD_B96,
     d::OP_SCRATCH_LOAD_B128,
+    d::OP_SCRATCH_LOAD_U16,
+    d::OP_SCRATCH_LOAD_U8,
 ];
-const SCRATCH_STORE: [u32; 4] = [
+const SCRATCH_STORE: Row = [
     d::OP_SCRATCH_STORE_B32,
     d::OP_SCRATCH_STORE_B64,
     d::OP_SCRATCH_STORE_B96,
     d::OP_SCRATCH_STORE_B128,
+    d::OP_SCRATCH_STORE_B16,
+    d::OP_SCRATCH_STORE_B8,
 ];
-const DS_LOAD: [u32; 4] = [
+const DS_LOAD: Row = [
     d::OP_DS_LOAD_B32,
     d::OP_DS_LOAD_B64,
     d::OP_DS_LOAD_B96,
     d::OP_DS_LOAD_B128,
+    d::OP_DS_LOAD_U16,
+    d::OP_DS_LOAD_U8,
 ];
-const DS_STORE: [u32; 4] = [
+const DS_STORE: Row = [
     d::OP_DS_STORE_B32,
     d::OP_DS_STORE_B64,
     d::OP_DS_STORE_B96,
     d::OP_DS_STORE_B128,
+    d::OP_DS_STORE_B16,
+    d::OP_DS_STORE_B8,
 ];
 
-fn sized(width: u8, what: &str, ops: [u32; 4]) -> Result<u32, CompileError> {
+/// The ops that move one to four dwords, then a half, then a byte.
+type Row = [u32; 6];
+
+fn moving(part: Part, width: u8, what: &str, row: Row) -> Result<u32, CompileError> {
+    match part {
+        Part::Dwords => sized(width, what, &row[..4]),
+        Part::Half => Ok(row[4]),
+        Part::Byte => Ok(row[5]),
+    }
+}
+
+fn sized(width: u8, what: &str, ops: &[u32]) -> Result<u32, CompileError> {
     let op = usize::from(width).checked_sub(1).and_then(|k| ops.get(k));
     op.copied()
         .ok_or_else(|| CompileError::new(format!("unsupported {what} width {width}")))
