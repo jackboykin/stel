@@ -1579,4 +1579,44 @@ mod tests {
             "store at end of loop drained before back-edge branch:\n{dis}"
         );
     }
+
+    #[test]
+    fn small_muls_and_shifted_adds_use_lshl_add_and_global_stores_widen() {
+        let spv = compile_glsl(
+            r#"
+            #version 450
+            #extension GL_EXT_buffer_reference : require
+            #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+            layout(local_size_x = 32) in;
+            layout(buffer_reference, std430, buffer_reference_align = 4) buffer Out { uint dst[]; };
+            layout(push_constant) uniform PC { uint64_t ptr; } pc;
+            void main() {
+                uint i = gl_GlobalInvocationID.x;
+                uint j = gl_LocalInvocationID.x;
+                uint a = i * 5u;
+                uint b = (i << 3u) + j;
+                Out o = Out(pc.ptr);
+                uint base = i * 4u;
+                o.dst[base + 0u] = a;
+                o.dst[base + 1u] = b;
+                o.dst[base + 2u] = a + 1u;
+                o.dst[base + 3u] = b + 2u;
+            }
+            "#,
+        );
+        let sh = compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(0, 8)).unwrap();
+        let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
+        assert!(
+            dis.contains("v_lshl_add_u32"),
+            "expected v_lshl_add_u32:\n{dis}"
+        );
+        assert!(
+            !dis.contains("v_mul_lo_u32"),
+            "unexpected v_mul_lo_u32:\n{dis}"
+        );
+        assert!(
+            dis.contains("global_store_b128"),
+            "expected global_store_b128 widen:\n{dis}"
+        );
+    }
 }

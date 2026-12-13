@@ -657,6 +657,45 @@ impl LowerCtx<'_> {
             ]);
         }
         let comps = self.get_val(blk, idx_id)?.as_components()?;
+        if stride.is_power_of_two() {
+            let k = stride.trailing_zeros();
+            if comps.len() == 2 {
+                if k == 0 {
+                    return Ok([comps[0], comps[1]]);
+                }
+                let div = self.func.info(comps[0]).bank == Bank::Vgpr
+                    || self.func.info(comps[1]).bank == Bank::Vgpr;
+                let info = if div { ValInfo::V1 } else { ValInfo::S1 };
+                let sk = self.emit_const_s(blk, k);
+                let sr = self.emit_const_s(blk, 32 - k);
+                let lo = self.bin(blk, info, BinOp::Shl, comps[0], sk);
+                let hi0 = self.bin(blk, info, BinOp::Shl, comps[1], sk);
+                let hi1 = self.bin(blk, info, BinOp::Lshr, comps[0], sr);
+                let hi = self.bin(blk, info, BinOp::Or, hi0, hi1);
+                return Ok([lo, hi]);
+            }
+            let idx = comps[0];
+            let info = if self.func.info(idx).bank == Bank::Vgpr {
+                ValInfo::V1
+            } else {
+                ValInfo::S1
+            };
+            if k == 0 {
+                let hi = if signed {
+                    let s31 = self.emit_const_s(blk, 31);
+                    self.bin(blk, info, BinOp::Ashr, idx, s31)
+                } else {
+                    self.emit_const_s(blk, 0)
+                };
+                return Ok([idx, hi]);
+            }
+            let sk = self.emit_const_s(blk, k);
+            let sr = self.emit_const_s(blk, 32 - k);
+            let lo = self.bin(blk, info, BinOp::Shl, idx, sk);
+            let hi_op = if signed { BinOp::Ashr } else { BinOp::Lshr };
+            let hi = self.bin(blk, info, hi_op, idx, sr);
+            return Ok([lo, hi]);
+        }
         let cs = self.emit_const_s(blk, stride);
         if comps.len() == 2 {
             let div = self.func.info(comps[0]).bank == Bank::Vgpr

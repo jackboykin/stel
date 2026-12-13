@@ -12,13 +12,16 @@ pub fn optimize(func: &mut Function) {
     bytes_reassembled(func);
     fold_constants_and_offsets(func);
     global_addresses(func);
+    fold_constants_and_offsets(func);
     widen_global_loads(func);
     share_values(func);
     dce(func);
+    fuse_lshl_add(func);
     sink_loads(func);
     hoist_loads(func);
     sink_stores(func);
     widen_buffer_ops(func);
+    widen_global_stores(func);
     dce(func);
 }
 
@@ -115,8 +118,7 @@ enum Known {
     Found(bool),
 }
 
-struct Fold<'a> {
-    values: &'a [ValInfo],
+struct Fold {
     known: Vec<Known>,
     copy_of: Vec<Option<Val>>,
     /// `(base, k)` to the value `base << k` defined in this block, so
@@ -128,29 +130,44 @@ struct Fold<'a> {
 fn fold_constants_and_offsets(func: &mut Function) {
     let n = func.values.len();
     let mut fold = Fold {
-        values: &func.values,
         known: vec![Known::Nothing; n],
         copy_of: vec![None; n],
         shifts: BTreeMap::new(),
     };
-    for blk in &mut func.blocks {
+    for bi in 0..func.blocks.len() {
         fold.shifts.clear();
-        for inst in &mut blk.insts {
-            inst.op.map_uses(|u| *u = fold.source(*u));
-            fold.offset(&mut inst.op);
-            let Some(dst) = inst.dst else { continue };
-            while let Some(simpler) = fold.simplify(dst, &inst.op) {
+        let old = core::mem::take(&mut func.blocks[bi].insts);
+        let mut out = Vec::with_capacity(old.len());
+        for mut inst in old {
+            inst.op.map_uses(|u| *u = fold.source(&func.values, *u));
+            fold.offset(&func.values, &mut inst.op);
+            let Some(dst) = inst.dst else {
+                out.push(inst);
+                continue;
+            };
+            while let Some(simpler) = fold.simplify(func, &mut out, dst, &inst.op) {
                 inst.op = simpler;
             }
-            fold.learn(dst, &inst.op);
+            fold.learn(&func.values, dst, &inst.op);
+            out.push(inst);
         }
-        blk.term.map_uses(|u| *u = fold.source(*u));
+        func.blocks[bi].insts = out;
+        func.blocks[bi]
+            .term
+            .map_uses(|u| *u = fold.source(&func.values, *u));
     }
 }
 
-impl Fold<'_> {
-    fn bank(&self, v: Val) -> Bank {
-        self.values[v.0 as usize].bank
+impl Fold {
+    fn emit_const(&mut self, func: &mut Function, out: &mut Vec<Inst>, c: u32) -> Val {
+        let v = func.new_val(ValInfo::S1);
+        self.known.push(Known::Const(c));
+        self.copy_of.push(None);
+        out.push(Inst {
+            dst: Some(v),
+            op: Op::Const(c),
+        });
+        v
     }
 
     fn known(&self, v: Val) -> &Known {
@@ -165,16 +182,16 @@ impl Fold<'_> {
     }
 
     /// The value `v` copies, through every copy within its bank.
-    fn source(&self, mut v: Val) -> Val {
+    fn source(&self, values: &[ValInfo], mut v: Val) -> Val {
         while let Some(src) = self.copy_of[v.0 as usize]
-            && self.bank(src) == self.bank(v)
+            && values[src.0 as usize].bank == values[v.0 as usize].bank
         {
             v = src;
         }
         v
     }
 
-    fn whole(&self, dst: Val, parts: &[Val]) -> Option<Val> {
+    fn whole(&self, values: &[ValInfo], dst: Val, parts: &[Val]) -> Option<Val> {
         let &Known::Part(whole, 0) = self.known(*parts.first()?) else {
             return None;
         };
@@ -182,16 +199,17 @@ impl Fold<'_> {
             Known::Part(of, at) => (of, at) == (whole, k),
             _ => false,
         });
-        (in_order && self.values[whole.0 as usize] == self.values[dst.0 as usize]).then_some(whole)
+        (in_order && values[whole.0 as usize] == values[dst.0 as usize]).then_some(whole)
     }
 
-    fn offset(&self, op: &mut Op) {
+    fn offset(&self, values: &[ValInfo], op: &mut Op) {
+        let bank = |v: Val| values[v.0 as usize].bank;
         if let Op::SLoad {
             soffset, offset, ..
         } = op
         {
             let Some(so) = *soffset else { return };
-            let sgpr = |v: Val| self.bank(v) == Bank::Sgpr;
+            let sgpr = |v: Val| bank(v) == Bank::Sgpr;
             let (base, bytes) = match *self.known(so) {
                 Known::Const(c) => (None, c),
                 Known::Plus(base, c) if sgpr(base) => (Some(base), c),
@@ -210,12 +228,43 @@ impl Fold<'_> {
             }
             return;
         }
+        if let Op::GlobalLoad {
+            base: Some(_),
+            addr,
+            offset,
+            ..
+        }
+        | Op::GlobalStore {
+            base: Some(_),
+            addr,
+            offset,
+            ..
+        } = op
+        {
+            let vgpr = |v: Val| bank(v) == Bank::Vgpr;
+            let (base, bytes) = match *self.known(*addr) {
+                Known::Plus(base, c) if vgpr(base) => (base, c),
+                Known::ShiftedPlus(base, k, bytes) => match self.shifts.get(&(base, k)) {
+                    Some(&shifted) if vgpr(shifted) => (shifted, bytes),
+                    _ => return,
+                },
+                _ => return,
+            };
+            if let Ok(add) = i32::try_from(bytes)
+                && let Some(sum) = offset.checked_add(add)
+                && (0..1 << 23).contains(&sum)
+            {
+                *offset = sum;
+                *addr = base;
+            }
+            return;
+        }
         let (Op::BufferLoad { voff, offset, .. } | Op::BufferStore { voff, offset, .. }) = op
         else {
             return;
         };
         let Some(vo) = *voff else { return };
-        let vgpr = |v: Val| self.bank(v) == Bank::Vgpr;
+        let vgpr = |v: Val| bank(v) == Bank::Vgpr;
         let (base, bytes) = match *self.known(vo) {
             Known::Const(c) => (None, c),
             Known::Plus(base, c) if vgpr(base) => (Some(base), c),
@@ -234,12 +283,17 @@ impl Fold<'_> {
     }
 
     /// An op that computes what `op` does more simply, if there is one.
-    fn simplify(&self, dst: Val, op: &Op) -> Option<Op> {
-        let c = |v: Val| self.constant(v);
-        let bank = self.bank(dst);
+    fn simplify(
+        &mut self,
+        func: &mut Function,
+        out: &mut Vec<Inst>,
+        dst: Val,
+        op: &Op,
+    ) -> Option<Op> {
+        let bank = func.values[dst.0 as usize].bank;
         match *op {
-            Op::Copy(s) => Some(Op::Const(c(s)?)),
-            Op::Un(UnOp::CvtF32F16, h) => Some(Op::Const(single_of_half(c(h)?))),
+            Op::Copy(s) => Some(Op::Const(self.constant(s)?)),
+            Op::Un(UnOp::CvtF32F16, h) => Some(Op::Const(single_of_half(self.constant(h)?))),
             Op::Extract(tup, idx) => match self.known(tup) {
                 Known::Parts(parts) => Some(Op::Copy(*parts.get(idx as usize)?)),
                 _ => None,
@@ -253,36 +307,106 @@ impl Fold<'_> {
                     return None;
                 };
                 let picked = if found { if_true } else { if_false };
-                let fits = self.values[picked.0 as usize] == self.values[dst.0 as usize];
-                (fits || bank != Bank::Vcc && c(picked).is_some()).then_some(Op::Copy(picked))
+                let fits = func.values[picked.0 as usize] == func.values[dst.0 as usize];
+                (fits || bank != Bank::Vcc && self.constant(picked).is_some())
+                    .then_some(Op::Copy(picked))
             }
-            Op::Bin(bin, a, b) => match (bin, c(a), c(b)) {
-                (BinOp::Add, Some(x), Some(y)) => Some(Op::Const(x.wrapping_add(y))),
-                (BinOp::Sub, Some(x), Some(y)) => Some(Op::Const(x.wrapping_sub(y))),
-                (BinOp::Mul, Some(x), Some(y)) => Some(Op::Const(x.wrapping_mul(y))),
-                (BinOp::Shl, Some(x), Some(y)) => Some(Op::Const(x.wrapping_shl(y & 31))),
-                (BinOp::AddF, Some(x), Some(y)) if bank == Bank::Vgpr => {
-                    Some(Op::Const((f32::from_bits(x) + f32::from_bits(y)).to_bits()))
+            Op::Bin(bin, a, b) => self.simplify_bin(func, out, dst, bin, a, b),
+            _ => None,
+        }
+    }
+
+    fn simplify_bin(
+        &mut self,
+        func: &mut Function,
+        out: &mut Vec<Inst>,
+        dst: Val,
+        bin: BinOp,
+        a: Val,
+        b: Val,
+    ) -> Option<Op> {
+        let bank = func.values[dst.0 as usize].bank;
+        let (ca, cb) = (self.constant(a), self.constant(b));
+        if let (Some(x), Some(y)) = (ca, cb) {
+            return fold_bin_const(bank, bin, x, y).map(Op::Const);
+        }
+        if a == b && func.values[dst.0 as usize].width == 1 {
+            match bin {
+                BinOp::Sub | BinOp::Xor => return Some(Op::Const(0)),
+                BinOp::And | BinOp::Or => return Some(Op::Copy(a)),
+                _ => {}
+            }
+        }
+        match (bin, ca, cb) {
+            (BinOp::Mul | BinOp::And, Some(0), _) | (BinOp::Mul | BinOp::And, _, Some(0)) => {
+                Some(Op::Const(0))
+            }
+            (BinOp::Or, Some(u32::MAX), _) | (BinOp::Or, _, Some(u32::MAX)) => {
+                Some(Op::Const(u32::MAX))
+            }
+            (BinOp::Add | BinOp::Or | BinOp::Xor, Some(0), None)
+            | (BinOp::Mul, Some(1), None)
+            | (BinOp::And, Some(u32::MAX), None) => Some(Op::Copy(b)),
+            (
+                BinOp::Add
+                | BinOp::Sub
+                | BinOp::Or
+                | BinOp::Xor
+                | BinOp::Shl
+                | BinOp::Lshr
+                | BinOp::Ashr,
+                None,
+                Some(0),
+            )
+            | (BinOp::Mul, None, Some(1))
+            | (BinOp::And, None, Some(u32::MAX)) => Some(Op::Copy(a)),
+            (BinOp::Add, None, Some(c2)) => {
+                let Known::Plus(x, c1) = *self.known(a) else {
+                    return None;
+                };
+                if bank == Bank::Vgpr || func.values[x.0 as usize].bank == bank {
+                    let sum = self.emit_const(func, out, c1.wrapping_add(c2));
+                    Some(Op::Bin(BinOp::Add, x, sum))
+                } else {
+                    None
                 }
-                (BinOp::MulF, Some(x), Some(y)) if bank == Bank::Vgpr => {
-                    Some(Op::Const((f32::from_bits(x) * f32::from_bits(y)).to_bits()))
+            }
+            (BinOp::Add, Some(c2), None) => {
+                let Known::Plus(x, c1) = *self.known(b) else {
+                    return None;
+                };
+                if bank == Bank::Vgpr || func.values[x.0 as usize].bank == bank {
+                    let sum = self.emit_const(func, out, c1.wrapping_add(c2));
+                    Some(Op::Bin(BinOp::Add, x, sum))
+                } else {
+                    None
                 }
-                (BinOp::Mul, Some(0), _) | (BinOp::Mul, _, Some(0)) => Some(Op::Const(0)),
-                (BinOp::Add, Some(0), None) | (BinOp::Mul, Some(1), None) => Some(Op::Copy(b)),
-                (BinOp::Add | BinOp::Sub | BinOp::Shl, None, Some(0))
-                | (BinOp::Mul, None, Some(1)) => Some(Op::Copy(a)),
-                (BinOp::Shl, _, Some(k)) if k < 31 && !matches!(self.known(a), Known::Plus(..)) => {
-                    let &prev = self.shifts.get(&(a, k))?;
-                    (self.bank(prev) == bank).then_some(Op::Copy(prev))
-                }
-                _ => None,
-            },
+            }
+            (BinOp::Mul, Some(m), None) | (BinOp::Mul, None, Some(m)) if m.is_power_of_two() => {
+                let x = if ca.is_some() { b } else { a };
+                let sh = self.emit_const(func, out, m.trailing_zeros());
+                Some(Op::Bin(BinOp::Shl, x, sh))
+            }
+            (BinOp::Mul, Some(m), None) | (BinOp::Mul, None, Some(m))
+                if bank == Bank::Vgpr && matches!(m, 3 | 5 | 9 | 17) =>
+            {
+                let x = if ca.is_some() { b } else { a };
+                Some(Op::VLshlAddU32 {
+                    a: x,
+                    shift: (m - 1).trailing_zeros() as u8,
+                    b: x,
+                })
+            }
+            (BinOp::Shl, _, Some(k)) if k < 31 && !matches!(self.known(a), Known::Plus(..)) => {
+                let &prev = self.shifts.get(&(a, k))?;
+                (func.values[prev.0 as usize].bank == bank).then_some(Op::Copy(prev))
+            }
             _ => None,
         }
     }
 
     /// Records what `op`, as simple as it will get, says of `dst`.
-    fn learn(&mut self, dst: Val, op: &Op) {
+    fn learn(&mut self, values: &[ValInfo], dst: Val, op: &Op) {
         let known = match *op {
             Op::Const(c) => Known::Const(c),
             Op::Copy(s) => {
@@ -290,7 +414,7 @@ impl Fold<'_> {
                 self.known(s).clone()
             }
             Op::Combine(ref parts) => {
-                if let Some(whole) = self.whole(dst, parts) {
+                if let Some(whole) = self.whole(values, dst, parts) {
                     self.copy_of[dst.0 as usize] = Some(whole);
                 }
                 Known::Parts(parts.clone())
@@ -319,6 +443,27 @@ impl Fold<'_> {
         };
         self.known[dst.0 as usize] = known;
     }
+}
+
+fn fold_bin_const(bank: Bank, bin: BinOp, x: u32, y: u32) -> Option<u32> {
+    Some(match bin {
+        BinOp::Add => x.wrapping_add(y),
+        BinOp::Sub => x.wrapping_sub(y),
+        BinOp::Mul => x.wrapping_mul(y),
+        BinOp::And => x & y,
+        BinOp::Or => x | y,
+        BinOp::Xor => x ^ y,
+        BinOp::Shl => x.wrapping_shl(y & 31),
+        BinOp::Lshr => x.wrapping_shr(y & 31),
+        BinOp::Ashr => ((x as i32).wrapping_shr(y & 31)) as u32,
+        BinOp::MinI => (x as i32).min(y as i32) as u32,
+        BinOp::MaxI => (x as i32).max(y as i32) as u32,
+        BinOp::MinU => x.min(y),
+        BinOp::MaxU => x.max(y),
+        BinOp::AddF if bank == Bank::Vgpr => (f32::from_bits(x) + f32::from_bits(y)).to_bits(),
+        BinOp::MulF if bank == Bank::Vgpr => (f32::from_bits(x) * f32::from_bits(y)).to_bits(),
+        _ => return None,
+    })
 }
 
 fn found(cmp: CmpOp, x: u32, y: u32) -> Option<bool> {
@@ -1218,15 +1363,17 @@ fn hoist_cone(
     insts.splice(start..start, moved.collect::<Vec<_>>());
 }
 
-/// Pass 4b: Sink buffer stores past subsequent pure ALU instructions within
-/// each block (never past loads, other stores, barriers, or EXEC mutations) so
-/// adjacent stores cluster together for `b64`/`b128` widening.
+/// Sinks each store past the pure ALU instructions after it, so stores
+/// that are neighbours in memory meet and widen.
 fn sink_stores(func: &mut Function) {
     for blk in &mut func.blocks {
         let mut i = blk.insts.len();
         while i > 0 {
             i -= 1;
-            if !matches!(blk.insts[i].op, Op::BufferStore { .. }) {
+            if !matches!(
+                blk.insts[i].op,
+                Op::BufferStore { .. } | Op::GlobalStore { .. }
+            ) {
                 continue;
             }
             let mut target = i;
@@ -1371,6 +1518,128 @@ fn share_values(func: &mut Function) {
         }
         blk.insts.iter_mut().for_each(|i| i.op.map_uses(read));
         blk.term.map_uses(read);
+    }
+}
+
+/// Fuses single-use `Shl(a, k)` added to `b` on a vector register into one
+/// `VLshlAddU32`.
+fn fuse_lshl_add(func: &mut Function) {
+    let n = func.values.len();
+    let mut uses = vec![0u32; n];
+    let mut konst: Vec<Option<u32>> = vec![None; n];
+    let mut shl: Vec<Option<(Val, u8)>> = vec![None; n];
+    for blk in &func.blocks {
+        for phi in &blk.phis {
+            for &(_, v) in &phi.incoming {
+                uses[v.0 as usize] += 1;
+            }
+        }
+        for inst in &blk.insts {
+            inst.op.visit_uses(|u| uses[u.0 as usize] += 1);
+            let Some(d) = inst.dst else { continue };
+            match inst.op {
+                Op::Const(c) => konst[d.0 as usize] = Some(c),
+                Op::Bin(BinOp::Shl, a, k)
+                    if func.values[a.0 as usize].width == 1
+                        && matches!(func.values[a.0 as usize].bank, Bank::Sgpr | Bank::Vgpr) =>
+                {
+                    if let Some(s) = konst[k.0 as usize].filter(|&s| s < 32) {
+                        shl[d.0 as usize] = Some((a, s as u8));
+                    }
+                }
+                _ => {}
+            }
+        }
+        blk.term.visit_uses(|u| uses[u.0 as usize] += 1);
+    }
+    for blk in &mut func.blocks {
+        for inst in &mut blk.insts {
+            let Some(d) = inst.dst else { continue };
+            if func.values[d.0 as usize] != ValInfo::V1 {
+                continue;
+            }
+            let Op::Bin(BinOp::Add, x, y) = inst.op else {
+                continue;
+            };
+            let fused = [(x, y), (y, x)].into_iter().find_map(|(s, b)| {
+                let (a, shift) = shl[s.0 as usize]?;
+                (uses[s.0 as usize] == 1
+                    && func.values[b.0 as usize].width == 1
+                    && matches!(func.values[b.0 as usize].bank, Bank::Sgpr | Bank::Vgpr))
+                .then_some(Op::VLshlAddU32 { a, shift, b })
+            });
+            if let Some(op) = fused {
+                inst.op = op;
+            }
+        }
+    }
+}
+
+fn narrow_global_store(inst: &Inst) -> Option<(Option<Val>, Val, bool, i32, Val)> {
+    match inst.op {
+        Op::GlobalStore {
+            base,
+            addr,
+            data,
+            offset,
+            width: 1,
+            part: Part::Dwords,
+            coherent,
+        } => Some((base, addr, coherent, offset, data)),
+        _ => None,
+    }
+}
+
+/// Merges runs of consecutive width-one global stores into one `b64`/`b96`/`b128` store.
+fn widen_global_stores(func: &mut Function) {
+    for bi in 0..func.blocks.len() {
+        let old = core::mem::take(&mut func.blocks[bi].insts);
+        let mut out: Vec<Inst> = Vec::with_capacity(old.len());
+        let mut i = 0;
+        while i < old.len() {
+            let Some((base, addr, coherent, offset, first)) = narrow_global_store(&old[i]) else {
+                out.push(old[i].clone());
+                i += 1;
+                continue;
+            };
+            let mut vals = vec![first];
+            for inst in old[i + 1..].iter().take(3) {
+                match narrow_global_store(inst) {
+                    Some((b, a, c, o, v))
+                        if (b, a, c) == (base, addr, coherent)
+                            && o == offset + vals.len() as i32 * 4 =>
+                    {
+                        vals.push(v);
+                    }
+                    _ => break,
+                }
+            }
+            if vals.len() == 1 {
+                out.push(old[i].clone());
+                i += 1;
+                continue;
+            }
+            i += vals.len();
+            let width = vals.len() as u8;
+            let wide = func.new_val(ValInfo::vgpr(width));
+            out.push(Inst {
+                dst: Some(wide),
+                op: Op::Combine(vals),
+            });
+            out.push(Inst {
+                dst: None,
+                op: Op::GlobalStore {
+                    base,
+                    addr,
+                    data: wide,
+                    offset,
+                    width,
+                    part: Part::Dwords,
+                    coherent,
+                },
+            });
+        }
+        func.blocks[bi].insts = out;
     }
 }
 
