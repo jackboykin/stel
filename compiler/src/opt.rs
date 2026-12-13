@@ -13,7 +13,9 @@ pub fn optimize(func: &mut Function) {
     fold_constants_and_offsets(func);
     global_addresses(func);
     fold_constants_and_offsets(func);
-    widen_global_loads(func);
+    widen_loads(func);
+    bytes_reassembled(func);
+    fold_constants_and_offsets(func);
     share_values(func);
     dce(func);
     fuse_lshl_add(func);
@@ -21,8 +23,7 @@ pub fn optimize(func: &mut Function) {
     sink_loads(func);
     hoist_loads(func);
     sink_stores(func);
-    widen_buffer_ops(func);
-    widen_global_stores(func);
+    widen_stores(func);
     dce(func);
 }
 
@@ -257,6 +258,24 @@ impl Fold {
             {
                 *offset = sum;
                 *addr = base;
+            }
+            return;
+        }
+        if let Op::DsLoad { vaddr, offset, .. } | Op::DsStore { vaddr, offset, .. } = op {
+            let vgpr = |v: Val| bank(v) == Bank::Vgpr;
+            let (base, bytes) = match *self.known(*vaddr) {
+                Known::Plus(base, c) if vgpr(base) => (base, c),
+                Known::ShiftedPlus(base, k, bytes) => match self.shifts.get(&(base, k)) {
+                    Some(&shifted) if vgpr(shifted) => (shifted, bytes),
+                    _ => return,
+                },
+                _ => return,
+            };
+            if let Ok(add) = u16::try_from(bytes)
+                && let Some(sum) = offset.checked_add(add)
+            {
+                *offset = sum;
+                *vaddr = base;
             }
             return;
         }
@@ -805,135 +824,352 @@ fn readdressed(
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-struct Dwords {
-    base: Option<Val>,
-    addr: Val,
-    coherent: bool,
-    offset: i32,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LoadKey {
+    Global {
+        base: Option<Val>,
+        addr: Val,
+        coherent: bool,
+    },
+    Buffer {
+        rsrc: Val,
+        voff: Option<Val>,
+        coherent: bool,
+    },
+    Ds {
+        vaddr: Val,
+    },
+    SLoad {
+        base: Val,
+        soffset: Option<Val>,
+        coherent: bool,
+    },
+}
+
+impl LoadKey {
+    fn valid_offset(self, off: i64) -> bool {
+        match self {
+            Self::Global { .. } => (-(1 << 23)..(1 << 23)).contains(&off),
+            Self::Buffer { .. } => (0..(1 << 24)).contains(&off),
+            Self::Ds { .. } => (0..=i64::from(u16::MAX)).contains(&off),
+            Self::SLoad { .. } => (0..(1 << 23)).contains(&off),
+        }
+    }
+
+    fn valid_span(self, bytes: u32) -> Option<(Part, u8)> {
+        match (self, bytes) {
+            (Self::Global { .. } | Self::Buffer { .. } | Self::Ds { .. }, 2) => {
+                Some((Part::Half, 1))
+            }
+            (_, 4) => Some((Part::Dwords, 1)),
+            (_, 8) => Some((Part::Dwords, 2)),
+            (_, 12) => Some((Part::Dwords, 3)),
+            (_, 16) => Some((Part::Dwords, 4)),
+            _ => None,
+        }
+    }
+
+    fn make_op(self, offset: i64, part: Part, width: u8) -> Op {
+        match self {
+            Self::Global {
+                base,
+                addr,
+                coherent,
+            } => Op::GlobalLoad {
+                base,
+                addr,
+                offset: offset as i32,
+                width,
+                part,
+                coherent,
+            },
+            Self::Buffer {
+                rsrc,
+                voff,
+                coherent,
+            } => Op::BufferLoad {
+                rsrc,
+                voff,
+                offset: offset as u32,
+                width,
+                part,
+                coherent,
+            },
+            Self::Ds { vaddr } => Op::DsLoad {
+                vaddr,
+                offset: offset as u16,
+                width,
+                part,
+            },
+            Self::SLoad {
+                base,
+                soffset,
+                coherent,
+            } => Op::SLoad {
+                base,
+                soffset,
+                offset: offset as i32,
+                width,
+                part,
+                coherent,
+            },
+        }
+    }
+
+    fn val_info(self, width: u8) -> ValInfo {
+        match self {
+            Self::SLoad { .. } => ValInfo::sgpr(width),
+            Self::Global { .. } | Self::Buffer { .. } | Self::Ds { .. } => ValInfo::vgpr(width),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct LoadInfo {
+    key: LoadKey,
+    offset: i64,
+    bytes: u32,
+    part: Part,
     width: u8,
 }
 
-fn dwords(op: &Op) -> Option<Dwords> {
-    match *op {
+fn part_bytes(part: Part, width: u8) -> u32 {
+    match part {
+        Part::Byte => 1,
+        Part::Half => 2,
+        Part::Dwords => 4 * u32::from(width),
+    }
+}
+
+fn load_info(op: &Op) -> Option<LoadInfo> {
+    let (key, offset, part, width) = match *op {
         Op::GlobalLoad {
             base,
             addr,
             offset,
             width,
-            part: Part::Dwords,
+            part,
             coherent,
-        } => Some(Dwords {
-            base,
-            addr,
-            coherent,
+        } => (
+            LoadKey::Global {
+                base,
+                addr,
+                coherent,
+            },
+            i64::from(offset),
+            part,
+            width,
+        ),
+        Op::BufferLoad {
+            rsrc,
+            voff,
             offset,
             width,
-        }),
-        _ => None,
-    }
+            part,
+            coherent,
+        } => (
+            LoadKey::Buffer {
+                rsrc,
+                voff,
+                coherent,
+            },
+            i64::from(offset),
+            part,
+            width,
+        ),
+        Op::DsLoad {
+            vaddr,
+            offset,
+            width,
+            part,
+        } => (LoadKey::Ds { vaddr }, i64::from(offset), part, width),
+        Op::SLoad {
+            base,
+            soffset,
+            offset,
+            width,
+            part: Part::Dwords,
+            coherent,
+        } if width <= 4 => (
+            LoadKey::SLoad {
+                base,
+                soffset,
+                coherent,
+            },
+            i64::from(offset),
+            Part::Dwords,
+            width,
+        ),
+        _ => return None,
+    };
+    Some(LoadInfo {
+        key,
+        offset,
+        bytes: part_bytes(part, width),
+        part,
+        width,
+    })
 }
 
-fn global_run(insts: &[Inst], i: usize) -> Option<(Vec<usize>, Dwords)> {
-    let first = dwords(&insts[i].op)?;
-    let same =
-        |d: &Dwords| (d.base, d.addr, d.coherent) == (first.base, first.addr, first.coherent);
+fn no_straddle(run: &[(usize, LoadInfo)], start: i64) -> bool {
+    run.iter().all(|&(_, d)| {
+        let rel = (d.offset - start) as u32;
+        match d.part {
+            Part::Dwords => rel.is_multiple_of(4),
+            Part::Half => rel % 4 <= 2,
+            Part::Byte => true,
+        }
+    })
+}
+
+struct WideSpan {
+    key: LoadKey,
+    offset: i64,
+    part: Part,
+    width: u8,
+}
+
+fn load_run(insts: &[Inst], i: usize) -> Option<(Vec<usize>, WideSpan)> {
+    let first = load_info(&insts[i].op)?;
+    if first.bytes >= 16 {
+        return None;
+    }
     let reach = insts[i + 1..].iter().position(|x| x.op.has_side_effects());
     let end = reach.map_or(insts.len(), |n| i + 1 + n);
-    let mut span = first;
-    let mut run = vec![i];
-    while span.width < 4 {
+    let mut start = first.offset;
+    let mut len = first.bytes;
+    let mut run = vec![(i, first)];
+    let mut best: Option<(Vec<usize>, WideSpan)> = None;
+    while len < 16 {
         let next = (i + 1..end).find_map(|j| {
-            let d = dwords(&insts[j].op).filter(|d| same(d) && !run.contains(&j))?;
-            let fits = span.width + d.width <= 4;
-            let after = d.offset == span.offset + 4 * i32::from(span.width);
-            let before = d.offset + 4 * i32::from(d.width) == span.offset;
+            let d = load_info(&insts[j].op)
+                .filter(|d| d.key == first.key && !run.iter().any(|&(k, _)| k == j))?;
+            let fits = len + d.bytes <= 16;
+            let after = d.offset == start + i64::from(len);
+            let before = d.offset + i64::from(d.bytes) == start;
             (fits && (after || before)).then_some((j, d))
         });
         let Some((j, d)) = next else { break };
-        span.offset = span.offset.min(d.offset);
-        span.width += d.width;
-        run.push(j);
+        start = start.min(d.offset);
+        len += d.bytes;
+        run.push((j, d));
+        if first.key.valid_offset(start)
+            && let Some((part, width)) = first.key.valid_span(len)
+            && no_straddle(&run, start)
+        {
+            let idxs = run.iter().map(|&(k, _)| k).collect();
+            best = Some((
+                idxs,
+                WideSpan {
+                    key: first.key,
+                    offset: start,
+                    part,
+                    width,
+                },
+            ));
+        }
     }
-    (run.len() > 1).then_some((run, span))
+    best
 }
 
-/// Unaligned mode (`SH_MEM_CONFIG`) lets a wide load start at any dword.
-fn widen_global_loads(func: &mut Function) {
+/// Unaligned mode (`SH_MEM_CONFIG`) lets a vector load start at any byte.
+fn widen_loads(func: &mut Function) {
     for b in 0..func.blocks.len() {
         let mut i = 0;
         while i < func.blocks[b].insts.len() {
-            if let Some((run, span)) = global_run(&func.blocks[b].insts, i) {
+            if let Some((run, span)) = load_run(&func.blocks[b].insts, i) {
                 let insts = core::mem::take(&mut func.blocks[b].insts);
-                func.blocks[b].insts = widened(func, insts, &run, span);
+                func.blocks[b].insts = emit_widened_load(func, insts, &run, span);
             }
             i += 1;
         }
     }
 }
 
-fn widened(func: &mut Function, insts: Vec<Inst>, run: &[usize], span: Dwords) -> Vec<Inst> {
-    let wide = func.new_val(ValInfo::vgpr(span.width));
+fn extract_widened_part(
+    func: &mut Function,
+    out: &mut Vec<Inst>,
+    wide: Val,
+    span: &WideSpan,
+    d: LoadInfo,
+    dst: Val,
+) {
+    let rel = (d.offset - span.offset) as u32;
+    let word = (rel / 4) as u8;
+    let bit_off = ((rel % 4) * 8) as u8;
+    let elem_info = span.key.val_info(1);
+    match d.part {
+        Part::Dwords if d.width == 1 => {
+            let op = if span.width == 1 {
+                Op::Copy(wide)
+            } else {
+                Op::Extract(wide, word)
+            };
+            out.push(Inst { dst: Some(dst), op });
+        }
+        Part::Dwords => {
+            let parts: Vec<Val> = (word..word + d.width)
+                .map(|k| {
+                    let part = func.new_val(elem_info);
+                    out.push(Inst {
+                        dst: Some(part),
+                        op: Op::Extract(wide, k),
+                    });
+                    part
+                })
+                .collect();
+            out.push(Inst {
+                dst: Some(dst),
+                op: Op::Combine(parts),
+            });
+        }
+        Part::Byte | Part::Half => {
+            let src = if span.width == 1 {
+                wide
+            } else {
+                let part = func.new_val(elem_info);
+                out.push(Inst {
+                    dst: Some(part),
+                    op: Op::Extract(wide, word),
+                });
+                part
+            };
+            let bits = if d.part == Part::Byte { 8 } else { 16 };
+            out.push(Inst {
+                dst: Some(dst),
+                op: Op::BfeU32 {
+                    src,
+                    offset: bit_off,
+                    width: bits,
+                },
+            });
+        }
+    }
+}
+
+fn emit_widened_load(
+    func: &mut Function,
+    insts: Vec<Inst>,
+    run: &[usize],
+    span: WideSpan,
+) -> Vec<Inst> {
+    let wide = func.new_val(span.key.val_info(span.width));
     let mut out = Vec::with_capacity(insts.len() + 2 * run.len());
     for (j, inst) in insts.into_iter().enumerate() {
-        let (Some(d), Some(dst)) = (dwords(&inst.op).filter(|_| run.contains(&j)), inst.dst) else {
+        let (Some(d), Some(dst)) = (load_info(&inst.op).filter(|_| run.contains(&j)), inst.dst)
+        else {
             out.push(inst);
             continue;
         };
         if j == run[0] {
-            let Dwords {
-                base,
-                addr,
-                coherent,
-                offset,
-                width,
-            } = span;
-            let op = Op::GlobalLoad {
-                base,
-                addr,
-                offset,
-                width,
-                part: Part::Dwords,
-                coherent,
-            };
             out.push(Inst {
                 dst: Some(wide),
-                op,
+                op: span.key.make_op(span.offset, span.part, span.width),
             });
         }
-        let at = ((d.offset - span.offset) / 4) as u8;
-        if d.width == 1 {
-            out.push(Inst {
-                dst: Some(dst),
-                op: Op::Extract(wide, at),
-            });
-            continue;
-        }
-        let parts: Vec<Val> = (at..at + d.width)
-            .map(|k| {
-                let part = func.new_val(ValInfo::V1);
-                out.push(Inst {
-                    dst: Some(part),
-                    op: Op::Extract(wide, k),
-                });
-                part
-            })
-            .collect();
-        out.push(Inst {
-            dst: Some(dst),
-            op: Op::Combine(parts),
-        });
+        extract_widened_part(func, &mut out, wide, &span, d, dst);
     }
     out
-}
-
-/// What two width-one buffer accesses must share to merge.
-#[derive(Clone, Copy, PartialEq)]
-struct Access {
-    store: bool,
-    rsrc: Val,
-    voff: Option<Val>,
-    coherent: bool,
 }
 
 pub(crate) fn single_of_half(h: u32) -> u32 {
@@ -948,116 +1184,6 @@ pub(crate) fn single_of_half(h: u32) -> u32 {
         }
         (31, _) => 0x7f80_0000 | frac << 13,
         _ => (exp + 112) << 23 | frac << 13,
-    }
-}
-
-/// A width-one buffer access, its offset, and the value it moves: a load's
-/// destination or a store's data.
-fn narrow(inst: &Inst) -> Option<(Access, u32, Val)> {
-    let (store, rsrc, voff, offset, coherent, val) = match inst.op {
-        Op::BufferLoad {
-            rsrc,
-            voff,
-            offset,
-            width: 1,
-            part: Part::Dwords,
-            coherent,
-        } => (false, rsrc, voff, offset, coherent, inst.dst?),
-        Op::BufferStore {
-            rsrc,
-            voff,
-            data,
-            offset,
-            width: 1,
-            part: Part::Dwords,
-            coherent,
-        } => (true, rsrc, voff, offset, coherent, data),
-        _ => return None,
-    };
-    let access = Access {
-        store,
-        rsrc,
-        voff,
-        coherent,
-    };
-    Some((access, offset, val))
-}
-
-/// Merges runs of width-one buffer accesses at consecutive dwords into one
-/// access of two or four.
-fn widen_buffer_ops(func: &mut Function) {
-    for bi in 0..func.blocks.len() {
-        let old = core::mem::take(&mut func.blocks[bi].insts);
-        let mut out: Vec<Inst> = Vec::with_capacity(old.len());
-        let mut i = 0;
-        while i < old.len() {
-            let Some((access, offset, first)) = narrow(&old[i]) else {
-                out.push(old[i].clone());
-                i += 1;
-                continue;
-            };
-            let mut vals = vec![first];
-            for inst in old[i + 1..].iter().take(3) {
-                match narrow(inst) {
-                    Some((a, o, v)) if a == access && o == offset + vals.len() as u32 * 4 => {
-                        vals.push(v);
-                    }
-                    _ => break,
-                }
-            }
-            if vals.len() == 3 {
-                vals.pop();
-            }
-            if vals.len() == 1 {
-                out.push(old[i].clone());
-                i += 1;
-                continue;
-            }
-            i += vals.len();
-            let width = vals.len() as u8;
-            let wide = func.new_val(ValInfo::vgpr(width));
-            let Access {
-                store,
-                rsrc,
-                voff,
-                coherent,
-            } = access;
-            if store {
-                out.push(Inst {
-                    dst: Some(wide),
-                    op: Op::Combine(vals),
-                });
-                out.push(Inst {
-                    dst: None,
-                    op: Op::BufferStore {
-                        rsrc,
-                        voff,
-                        data: wide,
-                        offset,
-                        width,
-                        part: Part::Dwords,
-                        coherent,
-                    },
-                });
-                continue;
-            }
-            out.push(Inst {
-                dst: Some(wide),
-                op: Op::BufferLoad {
-                    rsrc,
-                    voff,
-                    offset,
-                    width,
-                    part: Part::Dwords,
-                    coherent,
-                },
-            });
-            out.extend(vals.iter().enumerate().map(|(k, &v)| Inst {
-                dst: Some(v),
-                op: Op::Extract(wide, k as u8),
-            }));
-        }
-        func.blocks[bi].insts = out;
     }
 }
 
@@ -1577,12 +1703,11 @@ fn fuse_lshl_add(func: &mut Function) {
     }
 }
 
-/// Fuses f16-to-f32 conversions (including high-half extraction) into
-/// `VFma` and `AddF`, emitting `v_fma_mix_f32`.
 fn fuse_fma_mix(func: &mut Function) {
     let n = func.values.len();
     let mut konst: Vec<Option<u32>> = vec![None; n];
-    let mut lshr16: Vec<Option<Val>> = vec![None; n];
+    let mut lo16: Vec<Option<Val>> = vec![None; n];
+    let mut hi16: Vec<Option<Val>> = vec![None; n];
     let mut cvt_f16: Vec<Option<(Val, bool)>> = vec![None; n];
     let reg = |v: Val, values: &[ValInfo]| {
         values[v.0 as usize].width == 1
@@ -1598,18 +1723,42 @@ fn fuse_fma_mix(func: &mut Function) {
                         && reg(w, &func.values)
                         && konst[w.0 as usize].is_none() =>
                 {
-                    lshr16[d.0 as usize] = Some(w);
+                    hi16[d.0 as usize] = Some(w);
                 }
                 Op::BfeU32 {
                     src: w,
                     offset: 16,
                     width: 16,
                 } if reg(w, &func.values) && konst[w.0 as usize].is_none() => {
-                    lshr16[d.0 as usize] = Some(w);
+                    hi16[d.0 as usize] = Some(w);
+                }
+                Op::BfeU32 {
+                    src: w,
+                    offset: 0,
+                    width: 16,
+                } if reg(w, &func.values) && konst[w.0 as usize].is_none() => {
+                    lo16[d.0 as usize] = Some(w);
+                }
+                Op::Bin(BinOp::And, x, y) => {
+                    let w = if konst[y.0 as usize] == Some(0xffff) {
+                        Some(x)
+                    } else if konst[x.0 as usize] == Some(0xffff) {
+                        Some(y)
+                    } else {
+                        None
+                    };
+                    if let Some(w) = w
+                        && reg(w, &func.values)
+                        && konst[w.0 as usize].is_none()
+                    {
+                        lo16[d.0 as usize] = Some(w);
+                    }
                 }
                 Op::Un(UnOp::CvtF32F16, h) if konst[h.0 as usize].is_none() => {
-                    if let Some(w) = lshr16[h.0 as usize] {
+                    if let Some(w) = hi16[h.0 as usize] {
                         cvt_f16[d.0 as usize] = Some((w, true));
+                    } else if let Some(w) = lo16[h.0 as usize] {
+                        cvt_f16[d.0 as usize] = Some((w, false));
                     } else if reg(h, &func.values) {
                         cvt_f16[d.0 as usize] = Some((h, false));
                     }
@@ -1645,6 +1794,11 @@ fn fuse_fma_mix(func: &mut Function) {
                 continue;
             }
             match inst.op {
+                Op::Un(UnOp::CvtF32F16, h) if lo16[h.0 as usize].is_some() => {
+                    if let Some(w) = lo16[h.0 as usize] {
+                        inst.op = Op::Un(UnOp::CvtF32F16, w);
+                    }
+                }
                 Op::VFma(a, b, c) => {
                     if let Some(op) = mix([a, b, c]) {
                         inst.op = op;
@@ -1670,8 +1824,39 @@ fn fuse_fma_mix(func: &mut Function) {
     }
 }
 
-fn narrow_global_store(inst: &Inst) -> Option<(Option<Val>, Val, bool, i32, Val)> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StoreKey {
+    Buffer {
+        rsrc: Val,
+        voff: Option<Val>,
+        coherent: bool,
+    },
+    Global {
+        base: Option<Val>,
+        addr: Val,
+        coherent: bool,
+    },
+}
+
+fn narrow_store(inst: &Inst) -> Option<(StoreKey, i64, Val)> {
     match inst.op {
+        Op::BufferStore {
+            rsrc,
+            voff,
+            data,
+            offset,
+            width: 1,
+            part: Part::Dwords,
+            coherent,
+        } => Some((
+            StoreKey::Buffer {
+                rsrc,
+                voff,
+                coherent,
+            },
+            i64::from(offset),
+            data,
+        )),
         Op::GlobalStore {
             base,
             addr,
@@ -1680,30 +1865,34 @@ fn narrow_global_store(inst: &Inst) -> Option<(Option<Val>, Val, bool, i32, Val)
             width: 1,
             part: Part::Dwords,
             coherent,
-        } => Some((base, addr, coherent, offset, data)),
+        } => Some((
+            StoreKey::Global {
+                base,
+                addr,
+                coherent,
+            },
+            i64::from(offset),
+            data,
+        )),
         _ => None,
     }
 }
 
-/// Merges runs of consecutive width-one global stores into one `b64`/`b96`/`b128` store.
-fn widen_global_stores(func: &mut Function) {
+fn widen_stores(func: &mut Function) {
     for bi in 0..func.blocks.len() {
         let old = core::mem::take(&mut func.blocks[bi].insts);
         let mut out: Vec<Inst> = Vec::with_capacity(old.len());
         let mut i = 0;
         while i < old.len() {
-            let Some((base, addr, coherent, offset, first)) = narrow_global_store(&old[i]) else {
+            let Some((key, offset, first)) = narrow_store(&old[i]) else {
                 out.push(old[i].clone());
                 i += 1;
                 continue;
             };
             let mut vals = vec![first];
             for inst in old[i + 1..].iter().take(3) {
-                match narrow_global_store(inst) {
-                    Some((b, a, c, o, v))
-                        if (b, a, c) == (base, addr, coherent)
-                            && o == offset + vals.len() as i32 * 4 =>
-                    {
+                match narrow_store(inst) {
+                    Some((k, o, v)) if k == key && o == offset + vals.len() as i64 * 4 => {
                         vals.push(v);
                     }
                     _ => break,
@@ -1721,18 +1910,35 @@ fn widen_global_stores(func: &mut Function) {
                 dst: Some(wide),
                 op: Op::Combine(vals),
             });
-            out.push(Inst {
-                dst: None,
-                op: Op::GlobalStore {
-                    base,
-                    addr,
+            let op = match key {
+                StoreKey::Buffer {
+                    rsrc,
+                    voff,
+                    coherent,
+                } => Op::BufferStore {
+                    rsrc,
+                    voff,
                     data: wide,
-                    offset,
+                    offset: offset as u32,
                     width,
                     part: Part::Dwords,
                     coherent,
                 },
-            });
+                StoreKey::Global {
+                    base,
+                    addr,
+                    coherent,
+                } => Op::GlobalStore {
+                    base,
+                    addr,
+                    data: wide,
+                    offset: offset as i32,
+                    width,
+                    part: Part::Dwords,
+                    coherent,
+                },
+            };
+            out.push(Inst { dst: None, op });
         }
         func.blocks[bi].insts = out;
     }

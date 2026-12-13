@@ -1649,4 +1649,57 @@ mod tests {
             "unexpected unfused v_cvt_f32_f16:\n{dis}"
         );
     }
+
+    #[test]
+    fn narrow_loads_widen_across_global_buffer_and_lds() {
+        let spv = compile_glsl(
+            r#"
+            #version 450
+            #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+            #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+            #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+            #extension GL_EXT_buffer_reference : require
+            layout(local_size_x = 32) in;
+            layout(buffer_reference, std430, buffer_reference_align = 1) readonly buffer Bytes { uint8_t b[]; };
+            layout(set = 0, binding = 0) readonly buffer Halves { float16_t h[]; };
+            layout(set = 0, binding = 1) writeonly buffer Out { uint dst[]; };
+            layout(push_constant) uniform PC { uint64_t ptr; } pc;
+            shared float16_t smem[64];
+            void main() {
+                uint i = gl_GlobalInvocationID.x;
+                uint li = gl_LocalInvocationID.x;
+                Bytes p = Bytes(pc.ptr);
+                uint q = uint(p.b[4u * i + 0u])
+                       | (uint(p.b[4u * i + 1u]) << 8u)
+                       | (uint(p.b[4u * i + 2u]) << 16u)
+                       | (uint(p.b[4u * i + 3u]) << 24u);
+                float acc = fma(float(h[4u * i + 0u]), float(h[4u * i + 1u]), 0.0);
+                acc = fma(float(h[4u * i + 2u]), float(h[4u * i + 3u]), acc);
+                smem[2u * li + 0u] = float16_t(acc);
+                smem[2u * li + 1u] = float16_t(acc + 1.0);
+                barrier();
+                float s = float(smem[2u * li + 0u]) + float(smem[2u * li + 1u]);
+                dst[i] = q ^ floatBitsToUint(s);
+            }
+            "#,
+        );
+        let sh = compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(2, 8)).unwrap();
+        let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
+        assert!(
+            dis.contains("global_load_b32") && !dis.contains("global_load_u8"),
+            "expected widened global_load_b32 for 4 bytes:\n{dis}"
+        );
+        assert!(
+            dis.contains("buffer_load_b64") && !dis.contains("buffer_load_u16"),
+            "expected widened buffer_load_b64 for 4 halves:\n{dis}"
+        );
+        assert!(
+            dis.contains("ds_load_b32") && !dis.contains("ds_load_u16"),
+            "expected widened ds_load_b32 for 2 LDS halves:\n{dis}"
+        );
+        assert!(
+            !dis.contains("v_cvt_f32_f16") && dis.contains("v_fma_mix_f32"),
+            "expected widened halves to fuse straight into v_fma_mix_f32:\n{dis}"
+        );
+    }
 }
