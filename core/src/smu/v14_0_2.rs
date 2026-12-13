@@ -156,7 +156,7 @@ impl SmuState<Ready> {
     /// Always writes `C2PMSG_82` (`0` when `arg` is `None`), matching
     /// `__smu_msg_v1_send` (`smu_cmn.c:316-326`), so stale arguments never leak.
     pub(crate) fn send_msg<P: Platform>(
-        &self,
+        &mut self,
         p: &P,
         ips: &IpTable,
         msg: u32,
@@ -166,7 +166,7 @@ impl SmuState<Ready> {
     }
 
     fn send_msg_allow_prereq<P: Platform>(
-        &self,
+        &mut self,
         p: &P,
         ips: &IpTable,
         msg: u32,
@@ -232,7 +232,7 @@ impl SmuState {
     /// (`TransferTableSmu2Dram`) and read it there. HDP 7.0 keeps
     /// no read cache to invalidate first (`hdp_v7_0_funcs`).
     pub(crate) fn read_metrics<P: Platform>(
-        &self,
+        &mut self,
         p: &P,
         ips: &IpTable,
     ) -> Result<SmuMetrics, Error> {
@@ -598,7 +598,7 @@ pub(crate) fn init_and_enable_dpm<P: Platform>(
 ) -> Result<SmuInit, Error> {
     wait_fw_interrupts_enabled(p, ips)?;
 
-    let (smu, smu_version) =
+    let (mut smu, smu_version) =
         SmuState::after_fw_load(driver_table).first_msg(p, ips, PPSMC_MSG_GETSMUVERSION, None)?;
 
     let table_mc = gmc.vram_to_mc(driver_table.offset());
@@ -656,10 +656,10 @@ pub(crate) fn init_and_enable_dpm<P: Platform>(
         );
     }
 
-    let gfxclk = query_and_unclamp_clock(&smu, p, ips, PPCLK_GFXCLK)?;
-    let uclk = query_and_unclamp_clock(&smu, p, ips, PPCLK_UCLK)?;
-    let fclk = query_and_unclamp_clock(&smu, p, ips, PPCLK_FCLK)?;
-    let socclk = query_and_unclamp_clock(&smu, p, ips, PPCLK_SOCCLK)?;
+    let gfxclk = query_and_unclamp_clock(&mut smu, p, ips, PPCLK_GFXCLK)?;
+    let uclk = query_and_unclamp_clock(&mut smu, p, ips, PPCLK_UCLK)?;
+    let fclk = query_and_unclamp_clock(&mut smu, p, ips, PPCLK_FCLK)?;
+    let socclk = query_and_unclamp_clock(&mut smu, p, ips, PPCLK_SOCCLK)?;
 
     let clocks = ClockCaps {
         gfxclk,
@@ -691,7 +691,7 @@ fn wait_fw_interrupts_enabled<P: Platform>(p: &P, ips: &IpTable) -> Result<(), E
 }
 
 fn query_and_unclamp_clock<P: Platform>(
-    smu: &SmuState,
+    smu: &mut SmuState,
     p: &P,
     ips: &IpTable,
     clk_id: u32,

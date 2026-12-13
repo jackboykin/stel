@@ -781,8 +781,8 @@ impl<P: Platform> Device<P> {
         loaded?;
         let block = self.core.vram.alloc_block()?;
         let gb_addr_config = self.core.props.gc.gb_addr_config;
-        let started =
-            VcnPowered::power_up(&self.core.platform, ips, &self.smu, block).and_then(|powered| {
+        let started = VcnPowered::power_up(&self.core.platform, ips, &mut self.smu, block)
+            .and_then(|powered| {
                 powered.start(
                     &self.core.platform,
                     ips,
@@ -794,7 +794,8 @@ impl<P: Platform> Device<P> {
         match started {
             Ok(vcn) => self.vcn = Some(vcn),
             Err((powered, e)) => {
-                let res = powered.power_down(&self.core.platform, &self.core.props.ips, &self.smu);
+                let res =
+                    powered.power_down(&self.core.platform, &self.core.props.ips, &mut self.smu);
                 return self.finish_video_stop(res).and(Err(e));
             }
         }
@@ -805,7 +806,7 @@ impl<P: Platform> Device<P> {
         let Some(vcn) = self.vcn.take() else {
             return Ok(());
         };
-        let res = vcn.stop(&self.core.platform, &self.core.props.ips, &self.smu);
+        let res = vcn.stop(&self.core.platform, &self.core.props.ips, &mut self.smu);
         self.finish_video_stop(res)
     }
 
@@ -1593,7 +1594,7 @@ impl<P: Platform> Device<P> {
     #[inline(never)]
     fn teardown(&mut self) -> Result<(), Error> {
         if let Some(vcn) = self.vcn.take()
-            && let Err(e) = vcn.stop(&self.core.platform, &self.core.props.ips, &self.smu)
+            && let Err(e) = vcn.stop(&self.core.platform, &self.core.props.ips, &mut self.smu)
         {
             self.core.platform.log(
                 LogLevel::Error,

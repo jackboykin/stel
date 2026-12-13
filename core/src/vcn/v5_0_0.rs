@@ -177,7 +177,7 @@ impl VcnPowered {
     pub(crate) fn power_up<P: Platform>(
         p: &P,
         ips: &IpTable,
-        smu: &SmuState,
+        smu: &mut SmuState,
         block: VramBlock,
     ) -> Result<Self, (Self, Error)> {
         p.vram_zero(block.at(0), (RING_AT + PAGE_SIZE) as usize);
@@ -211,14 +211,14 @@ impl VcnPowered {
         self,
         p: &P,
         ips: &IpTable,
-        smu: &SmuState,
+        smu: &mut SmuState,
     ) -> Result<VramBlock, Error> {
         power_down_vcn(p, ips, smu)?;
         Ok(self.block)
     }
 }
 
-fn power_down_vcn<P: Platform>(p: &P, ips: &IpTable, smu: &SmuState) -> Result<(), Error> {
+fn power_down_vcn<P: Platform>(p: &P, ips: &IpTable, smu: &mut SmuState) -> Result<(), Error> {
     let power = ips.reg_offset(UVD_HWID, UVD_POWER_STATUS)?;
     wreg32(
         p,
@@ -234,7 +234,7 @@ impl Vcn {
         self,
         p: &P,
         ips: &IpTable,
-        smu: &SmuState,
+        smu: &mut SmuState,
     ) -> Result<VramBlock, Error> {
         power_down_vcn(p, ips, smu)?;
         Ok(self.block)
