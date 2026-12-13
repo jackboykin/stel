@@ -52,11 +52,9 @@ pub(crate) struct InternalPipelines {
     pub copies: [Option<Box<ComputePipeline>>; COPIES],
 }
 
-#[derive(Default)]
-pub(crate) struct ScratchSlot {
-    cur: Option<(Chunk, ScratchRing, u32)>,
-    retired: Vec<Chunk>,
-}
+/// A scratch ring and the bytes each wave has of it. Each recording that
+/// names the ring shares it, so its memory goes with the last of them.
+type ScratchSlot = Option<(Arc<Chunk>, ScratchRing, u32)>;
 
 #[derive(Default)]
 pub(crate) struct ScratchRings {
@@ -79,14 +77,14 @@ pub(crate) struct Device {
 
 impl Device {
     /// Ensures the compute or graphics scratch ring holds at least
-    /// `bytes_per_wave` per wave. Growing allocates a fresh ring and retires
-    /// the old one until device destruction so in-flight work stays valid
-    /// (`ac_shader_util.c:ac_get_scratch_tmpring_size`).
+    /// `bytes_per_wave` per wave. Growing allocates a fresh ring; the old one
+    /// lasts as long as the recordings that name it, which is why the caller
+    /// keeps the memory returned (`ac_shader_util.c:ac_get_scratch_tmpring_size`).
     pub(crate) fn ensure_scratch(
         &self,
         compute: bool,
         bytes_per_wave: u32,
-    ) -> Result<Option<ScratchRing>, VkResult> {
+    ) -> Result<Option<(ScratchRing, Arc<Chunk>)>, VkResult> {
         if bytes_per_wave == 0 {
             return Ok(None);
         }
@@ -96,10 +94,10 @@ impl Device {
         } else {
             &mut rings.graphics
         };
-        if let Some((_, ring, held)) = slot.cur
-            && held >= bytes_per_wave
+        if let Some((chunk, ring, held)) = slot
+            && *held >= bytes_per_wave
         {
-            return Ok(Some(ring));
+            return Ok(Some((*ring, chunk.clone())));
         }
         let gc = self.shared.props.gc;
         let num_se = gc.num_shader_engines.max(1);
@@ -111,12 +109,18 @@ impl Device {
         let budget_waves = (budget / per_se_wave) as u32;
         let waves_per_se = max_waves_per_se.min(budget_waves.max(min_waves)).min(0xfff);
         let total_bytes = per_se_wave * u64::from(waves_per_se);
-        let chunk = self.alloc(total_bytes, PAGE)?;
+        let chunk = Arc::new(self.alloc(total_bytes, PAGE)?);
         let ring = ScratchRing::new(chunk.va, waves_per_se, bytes_per_wave);
-        if let Some((old, _, _)) = slot.cur.replace((chunk, ring, bytes_per_wave)) {
-            slot.retired.push(old);
+        if let Some((old, _, _)) = slot.replace((chunk.clone(), ring, bytes_per_wave)) {
+            self.release_scratch(old);
         }
-        Ok(Some(ring))
+        Ok(Some((ring, chunk)))
+    }
+
+    pub(crate) fn release_scratch(&self, ring: Arc<Chunk>) {
+        if let Some(chunk) = Arc::into_inner(ring) {
+            self.free(chunk);
+        }
     }
 }
 
@@ -629,11 +633,11 @@ pub(crate) unsafe extern "system" fn destroy_device(
             }
             let scratch =
                 core::mem::take(&mut *dev.scratch.lock().unwrap_or_else(|e| e.into_inner()));
-            for slot in [scratch.compute, scratch.graphics] {
-                for chunk in slot.cur.map(|(c, _, _)| c).into_iter().chain(slot.retired) {
-                    if let Err(e) = dev.heap().free(&mut **card, chunk) {
-                        report("freeing a scratch ring", &e);
-                    }
+            for (ring, _, _) in [scratch.compute, scratch.graphics].into_iter().flatten() {
+                if let Some(chunk) = Arc::into_inner(ring)
+                    && let Err(e) = dev.heap().free(&mut **card, chunk)
+                {
+                    report("freeing a scratch ring", &e);
                 }
             }
             dev.heap().release(&mut **card);

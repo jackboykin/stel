@@ -97,7 +97,7 @@ pub(crate) fn record_draw_on(c: &mut CommandBuffer, draw: Draw) {
         .vs
         .scratch_bytes_per_wave
         .max(pipe.ps.scratch_bytes_per_wave);
-    let scratch = match c.device().ensure_scratch(false, scratch_bytes) {
+    let scratch = match c.scratch(false, scratch_bytes) {
         Ok(s) => s,
         Err(r) => return c.fail(r, "no memory for graphics scratch ring"),
     };

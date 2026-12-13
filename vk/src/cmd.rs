@@ -11,7 +11,7 @@ use super::descriptor::{self, Set};
 use super::device::Device;
 use super::draw::{DrawState, Rendering};
 use super::event::Event;
-use super::gfx12::dispatch::{DispatchShader, Grid, Groups, emit_dispatch};
+use super::gfx12::dispatch::{DispatchShader, Grid, Groups, ScratchRing, emit_dispatch};
 use super::handle::{
     dispatchable, dispatchable_mut, drop_dispatchable, drop_handle, handle, handle_mut,
     new_dispatchable, new_handle, slice, slice_mut,
@@ -104,6 +104,7 @@ pub(crate) struct CommandBuffer {
     pub state: State,
     upload: Vec<Chunk>,
     upload_used: u64,
+    scratch: Vec<Arc<Chunk>>,
     pub ended: Option<Arc<Ended>>,
     coding: Option<Coding>,
     error: Option<VkResult>,
@@ -116,6 +117,7 @@ pub(crate) struct Ended {
     device: *const Device,
     pub ibs: Vec<IndirectBuffer>,
     memory: Vec<Chunk>,
+    scratch: Vec<Arc<Chunk>>,
     last: Mutex<Option<Point>>,
 }
 
@@ -144,6 +146,10 @@ impl Drop for Ended {
             // SAFETY: see the Send impl.
             unsafe { (*self.device).free(c) };
         }
+        for r in self.scratch.drain(..) {
+            // SAFETY: see the Send impl.
+            unsafe { (*self.device).release_scratch(r) };
+        }
     }
 }
 
@@ -160,6 +166,10 @@ impl CommandBuffer {
             unsafe { (*self.device).free(c) };
         }
         self.upload_used = 0;
+        for r in self.scratch.drain(..) {
+            // SAFETY: see the Send impl.
+            unsafe { (*self.device).release_scratch(r) };
+        }
         self.coding = None;
         self.words.clear();
         self.ibs.clear();
@@ -276,6 +286,22 @@ impl CommandBuffer {
         }
     }
 
+    /// The compute or graphics scratch ring with `bytes_per_wave` for each
+    /// wave, kept until this recording and its last submission are gone.
+    pub(crate) fn scratch(
+        &mut self,
+        compute: bool,
+        bytes_per_wave: u32,
+    ) -> Result<Option<ScratchRing>, VkResult> {
+        let Some((ring, chunk)) = self.device().ensure_scratch(compute, bytes_per_wave)? else {
+            return Ok(None);
+        };
+        if !self.scratch.iter().any(|c| Arc::ptr_eq(c, &chunk)) {
+            self.scratch.push(chunk);
+        }
+        Ok(Some(ring))
+    }
+
     pub(crate) fn fail(&mut self, r: VkResult, why: &str) {
         if self.error.is_none() {
             eprintln!("[stel-vk] recording: {why}");
@@ -367,6 +393,7 @@ pub(crate) unsafe extern "system" fn allocate_command_buffers(
                 state: State::default(),
                 upload: Vec::new(),
                 upload_used: 0,
+                scratch: Vec::new(),
                 ended: None,
                 coding: None,
                 error: None,
@@ -428,10 +455,12 @@ pub(crate) unsafe extern "system" fn end_command_buffer(h: VkCommandBuffer) -> V
     }
     let memory = core::mem::take(&mut c.upload);
     let ibs = core::mem::take(&mut c.ibs);
+    let scratch = core::mem::take(&mut c.scratch);
     c.ended = Some(Arc::new(Ended {
         device: c.device,
         ibs,
         memory,
+        scratch,
         last: Mutex::new(None),
     }));
     VK_SUCCESS
@@ -739,10 +768,7 @@ unsafe fn dispatch(h: VkCommandBuffer, groups: Groups) {
     let Ok(push_va) = c.upload_push(pipe.shader.user_data.push) else {
         return;
     };
-    let scratch = match c
-        .device()
-        .ensure_scratch(true, pipe.shader.scratch_bytes_per_wave)
-    {
+    let scratch = match c.scratch(true, pipe.shader.scratch_bytes_per_wave) {
         Ok(s) => s,
         Err(r) => return c.fail(r, "no memory for compute scratch ring"),
     };
