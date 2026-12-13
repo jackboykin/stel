@@ -3,6 +3,7 @@ use stel_core::gc::v12_0_db::DepthTarget;
 
 use super::blend::Blend;
 use super::depth::{DepthBias, DepthStencil};
+use super::gfx12::dispatch::ScratchRing;
 use super::gfx12::export::PixelExportState;
 use super::shader::GraphicsPipeline;
 use super::vertex::VertexInput;
@@ -172,6 +173,7 @@ pub(crate) struct DrawResources<'a> {
     pub rendering: Rendering,
     pub rings_va: u64,
     pub rings_bytes: u32,
+    pub scratch: Option<ScratchRing>,
     pub vertex_table_va: u64,
     pub xfb_table_va: u64,
     pub vs_push_va: Option<u64>,

@@ -14,7 +14,7 @@ use super::depth::{DepthStencil, StencilFace};
 use super::device::Device;
 use super::draw::{Draw, DrawState, Multisample, Rendering};
 use super::format::{Number, format as format_info};
-use super::gfx12::dispatch::emit_dispatch;
+use super::gfx12::dispatch::{DispatchShader, emit_dispatch};
 use super::gfx12::view::{image_view, sampler};
 use super::handle::{handle, slice};
 use super::render::record_draw_on;
@@ -524,17 +524,13 @@ fn dispatch_copy(
     }
     let groups = [extent[0].div_ceil(8), extent[1].div_ceil(8), extent[2]];
     let ips = c.device().shared.props.ips;
-    c.emit(|p| {
-        emit_dispatch(
-            p,
-            &ips,
-            pipe.code.va,
-            &pipe.shader,
-            &st,
-            None,
-            groups.into(),
-        )
-    });
+    let ds = DispatchShader {
+        code_va: pipe.code.va,
+        shader: &pipe.shader,
+        push_va: None,
+        scratch: None,
+    };
+    c.emit(|p| emit_dispatch(p, &ips, &ds, &st, groups.into()));
     Ok(())
 }
 

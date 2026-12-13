@@ -10,6 +10,7 @@ use stel_core::iface::{Blocks, Engine, IndirectBuffer, MemType, MemoryKind, Queu
 use stel_core::pm4::{MAX_IBS, Pm4Builder};
 
 use super::cmd::{Ended, cb};
+use super::gfx12::dispatch::ScratchRing;
 use super::gfx12::preamble;
 use super::handle::{
     dispatchable, dispatchable_mut, drop_dispatchable, drop_handle, handle, new_dispatchable,
@@ -51,6 +52,18 @@ pub(crate) struct InternalPipelines {
     pub copies: [Option<Box<ComputePipeline>>; COPIES],
 }
 
+#[derive(Default)]
+pub(crate) struct ScratchSlot {
+    cur: Option<(Chunk, ScratchRing, u32)>,
+    retired: Vec<Chunk>,
+}
+
+#[derive(Default)]
+pub(crate) struct ScratchRings {
+    compute: ScratchSlot,
+    graphics: ScratchSlot,
+}
+
 pub(crate) struct Device {
     pub shared: Arc<Shared>,
     lost: AtomicBool,
@@ -58,9 +71,53 @@ pub(crate) struct Device {
     pub queues: Vec<VkQueue>,
     pub turn: Turn,
     pub rings: OnceLock<(Chunk, u32)>,
+    pub scratch: Mutex<ScratchRings>,
     pub pixel_tails: Mutex<HashMap<PixelTailKey, CachedTail>>,
     pub internal: Mutex<InternalPipelines>,
     pub borders: Mutex<Borders>,
+}
+
+impl Device {
+    /// Ensures the compute or graphics scratch ring holds at least
+    /// `bytes_per_wave` per wave. Growing allocates a fresh ring and retires
+    /// the old one until device destruction so in-flight work stays valid
+    /// (`ac_shader_util.c:ac_get_scratch_tmpring_size`).
+    pub(crate) fn ensure_scratch(
+        &self,
+        compute: bool,
+        bytes_per_wave: u32,
+    ) -> Result<Option<ScratchRing>, VkResult> {
+        if bytes_per_wave == 0 {
+            return Ok(None);
+        }
+        let mut rings = self.scratch.lock().unwrap_or_else(|e| e.into_inner());
+        let slot = if compute {
+            &mut rings.compute
+        } else {
+            &mut rings.graphics
+        };
+        if let Some((_, ring, held)) = slot.cur
+            && held >= bytes_per_wave
+        {
+            return Ok(Some(ring));
+        }
+        let gc = self.shared.props.gc;
+        let num_se = gc.num_shader_engines.max(1);
+        let max_waves_per_se = (32 * gc.max_cu_per_sh * gc.num_shader_arrays_per_se).max(32);
+        let vram = self.shared.props.vram_size_bytes;
+        let budget = (64u64 << 20).min((vram / 8).max(256 << 10));
+        let per_se_wave = u64::from(num_se) * u64::from(bytes_per_wave);
+        let min_waves = if vram >= (256 << 20) { 32 } else { 1 };
+        let budget_waves = (budget / per_se_wave) as u32;
+        let waves_per_se = max_waves_per_se.min(budget_waves.max(min_waves)).min(0xfff);
+        let total_bytes = per_se_wave * u64::from(waves_per_se);
+        let chunk = self.alloc(total_bytes, PAGE)?;
+        let ring = ScratchRing::new(chunk.va, waves_per_se, bytes_per_wave);
+        if let Some((old, _, _)) = slot.cur.replace((chunk, ring, bytes_per_wave)) {
+            slot.retired.push(old);
+        }
+        Ok(Some(ring))
+    }
 }
 
 /// Give the queue its rings and run its preamble, before anything else is
@@ -507,6 +564,7 @@ pub(crate) unsafe extern "system" fn create_device(
         queues: Vec::new(),
         turn: Turn::default(),
         rings: OnceLock::new(),
+        scratch: Mutex::new(ScratchRings::default()),
         pixel_tails: Mutex::new(HashMap::new()),
         internal: Mutex::new(InternalPipelines::default()),
         borders: Mutex::new(Borders::default()),
@@ -568,6 +626,15 @@ pub(crate) unsafe extern "system" fn destroy_device(
                 && let Err(e) = dev.heap().free(&mut **card, rings)
             {
                 report("freeing the geometry rings", &e);
+            }
+            let scratch =
+                core::mem::take(&mut *dev.scratch.lock().unwrap_or_else(|e| e.into_inner()));
+            for slot in [scratch.compute, scratch.graphics] {
+                for chunk in slot.cur.map(|(c, _, _)| c).into_iter().chain(slot.retired) {
+                    if let Err(e) = dev.heap().free(&mut **card, chunk) {
+                        report("freeing a scratch ring", &e);
+                    }
+                }
             }
             dev.heap().release(&mut **card);
         }

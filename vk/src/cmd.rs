@@ -11,7 +11,7 @@ use super::descriptor::{self, Set};
 use super::device::Device;
 use super::draw::{DrawState, Rendering};
 use super::event::Event;
-use super::gfx12::dispatch::{Grid, Groups, emit_dispatch};
+use super::gfx12::dispatch::{DispatchShader, Grid, Groups, emit_dispatch};
 use super::handle::{
     dispatchable, dispatchable_mut, drop_dispatchable, drop_handle, handle, handle_mut,
     new_dispatchable, new_handle, slice, slice_mut,
@@ -739,9 +739,22 @@ unsafe fn dispatch(h: VkCommandBuffer, groups: Groups) {
     let Ok(push_va) = c.upload_push(pipe.shader.user_data.push) else {
         return;
     };
+    let scratch = match c
+        .device()
+        .ensure_scratch(true, pipe.shader.scratch_bytes_per_wave)
+    {
+        Ok(s) => s,
+        Err(r) => return c.fail(r, "no memory for compute scratch ring"),
+    };
     let ips = c.device().shared.props.ips;
     let state = c.state;
-    c.emit(|p| emit_dispatch(p, &ips, pipe.code.va, &pipe.shader, &state, push_va, groups));
+    let ds = DispatchShader {
+        code_va: pipe.code.va,
+        shader: &pipe.shader,
+        push_va,
+        scratch,
+    };
+    c.emit(|p| emit_dispatch(p, &ips, &ds, &state, groups));
 }
 
 pub(crate) unsafe extern "system" fn cmd_bind_descriptor_sets(

@@ -73,6 +73,14 @@ fn emit_shaders_and_draw(
     let ps = &pipe.ps;
 
     let vs_va = pipe.vs_code.va;
+    if let Some(sr) = res.scratch {
+        set(
+            p,
+            ips,
+            r::SPI_TMPRING_SIZE,
+            &[sr.tmpring_size, (sr.va >> 8) as u32, (sr.va >> 40) as u32],
+        )?;
+    }
     set_sh(p, ips, r::SPI_SHADER_PGM_HI_ES, &[(vs_va >> 40) as u32])?;
     set_sh(p, ips, r::SPI_SHADER_PGM_LO_ES, &[(vs_va >> 8) as u32])?;
     set_sh(p, ips, r::SPI_SHADER_PGM_RSRC1_GS, &vs.rsrc[..2])?;

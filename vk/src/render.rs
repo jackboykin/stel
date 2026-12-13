@@ -93,11 +93,20 @@ pub(crate) fn record_draw_on(c: &mut CommandBuffer, draw: Draw) {
         }
     };
     let (rings_va, rings_bytes) = c.device().rings.get().map_or((0, 0), |(r, n)| (r.va, *n));
+    let scratch_bytes = pipe
+        .vs
+        .scratch_bytes_per_wave
+        .max(pipe.ps.scratch_bytes_per_wave);
+    let scratch = match c.device().ensure_scratch(false, scratch_bytes) {
+        Ok(s) => s,
+        Err(r) => return c.fail(r, "no memory for graphics scratch ring"),
+    };
     let res = DrawResources {
         pipe,
         rendering,
         rings_va,
         rings_bytes,
+        scratch,
         vertex_table_va,
         xfb_table_va,
         vs_push_va,

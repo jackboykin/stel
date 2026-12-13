@@ -154,15 +154,41 @@ impl UserData {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ScratchRing {
+    pub va: u64,
+    pub tmpring_size: u32,
+}
+
+impl ScratchRing {
+    /// Encodes `COMPUTE_TMPRING_SIZE` / `SPI_TMPRING_SIZE` for GFX12
+    /// (`ac_get_scratch_tmpring_size`: WAVES per SE, WAVESIZE in 256-byte units).
+    pub(crate) fn new(va: u64, waves_per_se: u32, bytes_per_wave: u32) -> Self {
+        let mut tmpring_size = field_set(0, gc::COMPUTE_TMPRING_SIZE_WAVES, waves_per_se);
+        tmpring_size = field_set(
+            tmpring_size,
+            gc::COMPUTE_TMPRING_SIZE_WAVESIZE,
+            bytes_per_wave >> 8,
+        );
+        Self { va, tmpring_size }
+    }
+}
+
+pub(crate) struct DispatchShader<'a> {
+    pub code_va: u64,
+    pub shader: &'a ComputeShader,
+    pub push_va: Option<u64>,
+    pub scratch: Option<ScratchRing>,
+}
+
 pub(crate) fn emit_dispatch(
     p: &mut Pm4Builder,
     ips: &IpTable,
-    code_va: u64,
-    s: &ComputeShader,
+    ds: &DispatchShader<'_>,
     st: &State,
-    push_va: Option<u64>,
     groups: Groups,
 ) -> Result<(), Error> {
+    let s = ds.shader;
     if s.user_data.count > MAX_COMPUTE_USER_SGPRS {
         return Err(ErrorKind::InvalidArgument.at(
             "compute user sgpr count exceeds COMPUTE_USER_DATA_0..15",
@@ -170,7 +196,7 @@ pub(crate) fn emit_dispatch(
             s.user_data.count,
         ));
     }
-    let va = code_va;
+    let va = ds.code_va;
     set_sh(
         p,
         ips,
@@ -181,8 +207,17 @@ pub(crate) fn emit_dispatch(
     set_sh(p, ips, gc::COMPUTE_PGM_RSRC3, &s.rsrc[2..])?;
     set_sh(p, ips, gc::COMPUTE_RESOURCE_LIMITS, &[s.resource_limits])?;
     set_sh(p, ips, gc::COMPUTE_NUM_THREAD_X, &s.workgroup)?;
-    // No shader has scratch memory: the compiler does not spill.
-    set_sh(p, ips, gc::COMPUTE_TMPRING_SIZE, &[0])?;
+    if let Some(sr) = ds.scratch {
+        set_sh(
+            p,
+            ips,
+            gc::COMPUTE_DISPATCH_SCRATCH_BASE_LO,
+            &[(sr.va >> 8) as u32, (sr.va >> 40) as u32],
+        )?;
+        set_sh(p, ips, gc::COMPUTE_TMPRING_SIZE, &[sr.tmpring_size])?;
+    } else {
+        set_sh(p, ips, gc::COMPUTE_TMPRING_SIZE, &[0])?;
+    }
 
     let user = UserData {
         reg0: gc::COMPUTE_USER_DATA_0,
@@ -190,7 +225,7 @@ pub(crate) fn emit_dispatch(
     };
     let ud = &s.user_data;
     user.set_sets(p, ips, &ud.sets, st)?;
-    user.set_push(p, ips, ud.push, st, push_va)?;
+    user.set_push(p, ips, ud.push, st, ds.push_va)?;
 
     let initiator = gc::COMPUTE_DISPATCH_INITIATOR_COMPUTE_SHADER_EN.mask()
         | gc::COMPUTE_DISPATCH_INITIATOR_ORDER_MODE.mask()
@@ -289,10 +324,13 @@ mod tests {
         emit_dispatch(
             &mut pm4,
             &props.ips,
-            0x1_0000_0000,
-            &shader,
+            &DispatchShader {
+                code_va: 0x1_0000_0000,
+                shader: &shader,
+                push_va: None,
+                scratch: None,
+            },
             &st,
-            None,
             [3, 2, 1].into(),
         )
         .unwrap();
@@ -363,7 +401,19 @@ mod tests {
             let mut pm4 = Pm4Builder::new(&mut buf);
             let groups = Groups::At(0x2_0000_0040);
             let st = State::default();
-            emit_dispatch(&mut pm4, &props.ips, 1 << 32, &shader, &st, None, groups).unwrap();
+            emit_dispatch(
+                &mut pm4,
+                &props.ips,
+                &DispatchShader {
+                    code_va: 1 << 32,
+                    shader: &shader,
+                    push_va: None,
+                    scratch: None,
+                },
+                &st,
+                groups,
+            )
+            .unwrap();
             let all: Vec<(u32, Vec<u32>)> = (packets(pm4.dwords()).iter())
                 .filter(|p| p.1 != PACKET3_SET_SH_REG)
                 .map(|p| (p.0, p.2.to_vec()))
@@ -404,10 +454,13 @@ mod tests {
         emit_dispatch(
             &mut pm4,
             &props.ips,
-            0x1_0000_0000,
-            &shader,
+            &DispatchShader {
+                code_va: 0x1_0000_0000,
+                shader: &shader,
+                push_va: Some(0x0000_0099_abcd_ef00),
+                scratch: None,
+            },
             &st,
-            Some(0x0000_0099_abcd_ef00),
             [1, 1, 1].into(),
         )
         .unwrap();
@@ -422,6 +475,44 @@ mod tests {
             pk.iter()
                 .any(|p| p.1 == PACKET3_SET_SH_REG && p.2 == [user0 + 2, 0xabcd_ef00, 0x99]),
             "indirect push VA written to sgprs 2..3"
+        );
+    }
+
+    #[test]
+    fn dispatch_writes_scratch_base_and_tmpring_size() {
+        let props = navi48();
+        let shader = base_shader(ComputeUserData::default());
+        let st = State::default();
+        let sr = ScratchRing::new(0x0000_0881_2345_6700, 512, 4096);
+        let mut buf = [0u32; 160];
+        let mut pm4 = Pm4Builder::new(&mut buf);
+        emit_dispatch(
+            &mut pm4,
+            &props.ips,
+            &DispatchShader {
+                code_va: 0x1_0000_0000,
+                shader: &shader,
+                push_va: None,
+                scratch: Some(sr),
+            },
+            &st,
+            [1, 1, 1].into(),
+        )
+        .unwrap();
+        let sh_off =
+            |reg| props.ips.reg_offset(GC_HWID, reg).unwrap().dword() - PACKET3_SET_SH_REG_START;
+        let base_lo = sh_off(gc::COMPUTE_DISPATCH_SCRATCH_BASE_LO);
+        let tmpring = sh_off(gc::COMPUTE_TMPRING_SIZE);
+        let pk = packets(pm4.dwords());
+        assert!(
+            pk.iter()
+                .any(|p| p.1 == PACKET3_SET_SH_REG && p.2 == [base_lo, 0x8123_4567, 0x8]),
+            "COMPUTE_DISPATCH_SCRATCH_BASE_LO/HI"
+        );
+        assert!(
+            pk.iter()
+                .any(|p| p.1 == PACKET3_SET_SH_REG && p.2 == [tmpring, 0x0001_0200]),
+            "COMPUTE_TMPRING_SIZE"
         );
     }
 }
