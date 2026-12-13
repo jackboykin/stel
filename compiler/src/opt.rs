@@ -185,8 +185,31 @@ impl Fold<'_> {
         (in_order && self.values[whole.0 as usize] == self.values[dst.0 as usize]).then_some(whole)
     }
 
-    /// Moves what is known of a buffer access's address into its offset.
     fn offset(&self, op: &mut Op) {
+        if let Op::SLoad {
+            soffset, offset, ..
+        } = op
+        {
+            let Some(so) = *soffset else { return };
+            let sgpr = |v: Val| self.bank(v) == Bank::Sgpr;
+            let (base, bytes) = match *self.known(so) {
+                Known::Const(c) => (None, c),
+                Known::Plus(base, c) if sgpr(base) => (Some(base), c),
+                Known::ShiftedPlus(base, k, bytes) => match self.shifts.get(&(base, k)) {
+                    Some(&shifted) if sgpr(shifted) => (Some(shifted), bytes),
+                    _ => return,
+                },
+                _ => return,
+            };
+            if let Ok(add) = i32::try_from(bytes)
+                && let Some(sum) = offset.checked_add(add)
+                && (0..1 << 23).contains(&sum)
+            {
+                *offset = sum;
+                *soffset = base;
+            }
+            return;
+        }
         let (Op::BufferLoad { voff, offset, .. } | Op::BufferStore { voff, offset, .. }) = op
         else {
             return;
@@ -399,7 +422,10 @@ fn bytes_of(op: &Op, of: impl Fn(Val) -> Bytes, k: impl Fn(Val) -> Option<u32>) 
 
 /// The low bytes a narrow load fills. The card zeroes the rest.
 fn loaded_bytes(op: &Op) -> Option<usize> {
-    let (Op::BufferLoad { part, .. } | Op::GlobalLoad { part, .. } | Op::DsLoad { part, .. }) = *op
+    let (Op::SLoad { part, .. }
+    | Op::BufferLoad { part, .. }
+    | Op::GlobalLoad { part, .. }
+    | Op::DsLoad { part, .. }) = *op
     else {
         return None;
     };
@@ -517,16 +543,30 @@ fn global_addresses(func: &mut Function) {
         })
     };
     let mut plans = Vec::new();
+    let mut splans = Vec::new();
     for (b, blk) in func.blocks.iter_mut().enumerate() {
         for (i, inst) in blk.insts.iter_mut().enumerate() {
             if let Some((None, &mut addr, &mut offset)) = inst.op.global_address()
                 && let Some(at) = found(addr, offset)
             {
                 plans.push((b, i, at));
+            } else if let Op::SLoad {
+                base,
+                soffset: None,
+                offset,
+                ..
+            } = inst.op
+                && func.values[base.0 as usize].width == 2
+                && let Some(at) = found(base, offset)
+                && (at.word.is_some() || at.offset != offset)
+                && at.root.iter().all(|&v| uniform(v))
+                && at.word.is_none_or(uniform)
+            {
+                splans.push((b, i, at));
             }
         }
     }
-    readdressed(func, plans);
+    readdressed(func, plans, splans);
 }
 
 #[derive(Default)]
@@ -564,7 +604,11 @@ impl Made {
     }
 }
 
-fn readdressed(func: &mut Function, plans: Vec<(usize, usize, Address)>) {
+fn readdressed(
+    func: &mut Function,
+    plans: Vec<(usize, usize, Address)>,
+    splans: Vec<(usize, usize, Address)>,
+) {
     let mut made = Made::default();
     let mut edits = Vec::new();
     for (b, i, at) in plans {
@@ -588,9 +632,25 @@ fn readdressed(func: &mut Function, plans: Vec<(usize, usize, Address)>) {
         };
         edits.push((b, i, base, addr, at.offset));
     }
+    let mut sedits = Vec::new();
+    for (b, i, at) in splans {
+        let base = made.of(func, (b, i), true, at.root.to_vec());
+        sedits.push((b, i, base, at.word, at.offset));
+    }
     for (b, i, new_base, new_addr, new_offset) in edits {
         if let Some((base, addr, offset)) = func.blocks[b].insts[i].op.global_address() {
             (*base, *addr, *offset) = (new_base, new_addr, new_offset);
+        }
+    }
+    for (b, i, new_base, new_soff, new_offset) in sedits {
+        if let Op::SLoad {
+            base,
+            soffset,
+            offset,
+            ..
+        } = &mut func.blocks[b].insts[i].op
+        {
+            (*base, *soffset, *offset) = (new_base, new_soff, new_offset);
         }
     }
     made.inserts.sort_by_key(|&(b, i, _)| (b, i));

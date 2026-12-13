@@ -252,8 +252,10 @@ impl LowerCtx<'_> {
                         ValInfo::S4,
                         Op::SLoad {
                             base: vt_va,
+                            soffset: None,
                             offset,
                             width: 4,
+                            part: crate::ir::Part::Dwords,
                             coherent: false,
                         },
                     )

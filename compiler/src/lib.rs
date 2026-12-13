@@ -1440,8 +1440,10 @@ mod tests {
         let mut load = |offset| {
             let op = ir::Op::SLoad {
                 base,
+                soffset: None,
                 offset,
                 width: 4,
+                part: ir::Part::Dwords,
                 coherent: false,
             };
             func.emit(b0, ir::ValInfo::S4, op)
@@ -1474,6 +1476,80 @@ mod tests {
         assert_eq!(
             [loads(b0), loads(b1), loads(b2)],
             [vec![looped], vec![], vec![after]]
+        );
+    }
+
+    #[test]
+    fn uniform_readonly_loads_use_scalar_memory() {
+        let spv = compile_glsl(
+            r#"
+            #version 450
+            #extension GL_EXT_buffer_reference : require
+            #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+            layout(local_size_x = 32) in;
+            layout(set = 0, binding = 0) uniform U { uint a; vec3 v; } ubo;
+            layout(set = 0, binding = 1) readonly buffer R { uint r[]; };
+            layout(set = 0, binding = 2) writeonly buffer W { uint w[]; };
+            layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer B { uint b[]; };
+            layout(push_constant) uniform PC { uint64_t ptr; uint idx; } pc;
+            void main() {
+                const uint tbl[4] = uint[](10u, 20u, 30u, 40u);
+                B ref = B(pc.ptr);
+                vec3 v = ubo.v;
+                uint s = ubo.a + floatBitsToUint(v.x + v.y + v.z) + r[pc.idx] + ref.b[pc.idx] + tbl[pc.idx];
+                w[gl_LocalInvocationID.x] = s;
+            }
+            "#,
+        );
+        let sh = compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(3, 12)).unwrap();
+        let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
+        assert!(
+            dis.contains("s_buffer_load_b32"),
+            "expected s_buffer_load_b32:\n{dis}"
+        );
+        assert!(
+            dis.contains("s_buffer_load_b96"),
+            "expected s_buffer_load_b96:\n{dis}"
+        );
+        assert!(
+            !dis.contains("\tbuffer_load_"),
+            "unexpected vector buffer load:\n{dis}"
+        );
+        assert!(
+            !dis.contains("\tglobal_load_"),
+            "unexpected vector global load:\n{dis}"
+        );
+    }
+
+    #[test]
+    fn writable_and_unaligned_loads_stay_off_scalar_memory() {
+        let spv = compile_glsl(
+            r#"
+            #version 450
+            #extension GL_EXT_buffer_reference : require
+            #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+            layout(local_size_x = 32) in;
+            layout(set = 0, binding = 0) buffer RW { uint rw[]; };
+            layout(buffer_reference, std430, buffer_reference_align = 1) readonly buffer U { uint u; };
+            layout(push_constant) uniform PC { uint64_t ptr; } pc;
+            void main() {
+                rw[gl_LocalInvocationID.x] = U(pc.ptr).u + rw[0];
+            }
+            "#,
+        );
+        let sh = compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(1, 8)).unwrap();
+        let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
+        assert!(
+            !dis.contains("s_buffer_load"),
+            "writable SSBO must not use SMEM:\n{dis}"
+        );
+        assert!(
+            dis.contains("buffer_load_b32"),
+            "expected vector buffer_load_b32:\n{dis}"
+        );
+        assert!(
+            dis.contains("global_load_b32"),
+            "align-1 BDA load must not use SMEM:\n{dis}"
         );
     }
 }

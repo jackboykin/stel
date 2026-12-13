@@ -383,8 +383,10 @@ pub enum Op {
 
     SLoad {
         base: Val,
+        soffset: Option<Val>,
         offset: i32,
         width: u8,
+        part: Part,
         coherent: bool,
     },
     BufferLoad {
@@ -586,7 +588,6 @@ macro_rules! each_use {
             | Op::Un(_, a)
             | Op::BfeU32 { src: a, .. }
             | Op::BfeI32 { src: a, .. }
-            | Op::SLoad { base: a, .. }
             | Op::DsLoad { vaddr: a, .. }
             | Op::Derivative { src: a, .. }
             | Op::SetM0(a)
@@ -630,6 +631,10 @@ macro_rules! each_use {
                 f(a);
                 f(b);
                 f(c);
+            }
+            Op::SLoad { base, soffset, .. } => {
+                f(base);
+                soffset.$iter().for_each(f);
             }
             Op::BufferLoad { rsrc, voff, .. } => {
                 f(rsrc);

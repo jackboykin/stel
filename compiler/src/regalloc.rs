@@ -307,13 +307,13 @@ impl Set {
     }
 }
 
-/// Only scalar tuples are aligned: a pair on an even register, a power of
-/// two from four on a fourth (aco's `get_stride`).
+/// Only scalar tuples are aligned: a pair on an even register, three or
+/// more on a fourth (aco's `get_stride`; `s_load_b96` needs 4-alignment).
 fn align(v: ValInfo) -> u8 {
     match (v.bank, v.width) {
         (Bank::Vgpr, _) => 1,
         (_, 2) => 2,
-        (_, w) if w >= 4 && w.is_power_of_two() => 4,
+        (_, w) if w >= 3 => 4,
         _ => 1,
     }
 }

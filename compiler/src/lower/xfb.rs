@@ -267,8 +267,10 @@ impl LowerCtx<'_> {
         let mut load = |offset: i32, width: u8| {
             let op = Op::SLoad {
                 base,
+                soffset: None,
                 offset,
                 width,
+                part: crate::ir::Part::Dwords,
                 coherent: false,
             };
             self.func.emit(blk, ValInfo::sgpr(width), op)

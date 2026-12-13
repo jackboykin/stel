@@ -1270,19 +1270,34 @@ impl<'a> Emitter<'a> {
 
             Op::SLoad {
                 base,
+                soffset,
                 offset,
                 width,
+                part,
                 coherent,
             } => {
                 let sbase = self.sgpr_num(base)?;
+                let buffer = self.func.info(base).width == 4;
+                let soff = match soffset {
+                    Some(s) => Sdst::Sgpr(self.sgpr_num(s)?),
+                    None => Sdst::Null,
+                };
                 let sdst = self.sgpr_num(Self::need_dst(dst, "SLoad")?)?;
-                let smem_op = match width {
-                    8 => d::OP_S_LOAD_B256,
-                    width => sized(width, "SMEM load", S_LOAD)?,
+                let smem_op = match (buffer, part, width) {
+                    (false, Part::Dwords, 8) => d::OP_S_LOAD_B256,
+                    (false, Part::Dwords, 16) => d::OP_S_LOAD_B512,
+                    (false, Part::Dwords, w) => sized(w, "SMEM load", S_LOAD)?,
+                    (false, Part::Half, 1) => d::OP_S_LOAD_U16,
+                    (false, Part::Byte, 1) => d::OP_S_LOAD_U8,
+                    (true, Part::Dwords, 8) => d::OP_S_BUFFER_LOAD_B256,
+                    (true, Part::Dwords, 16) => d::OP_S_BUFFER_LOAD_B512,
+                    (true, Part::Dwords, w) => sized(w, "SMEM buffer load", S_BUFFER_LOAD)?,
+                    (true, Part::Half, 1) => d::OP_S_BUFFER_LOAD_U16,
+                    (true, Part::Byte, 1) => d::OP_S_BUFFER_LOAD_U8,
+                    _ => return Err(CompileError::new("unsupported SMEM load width")),
                 };
                 let cpol = cpol(coherent);
-                self.asm
-                    .smem_load(smem_op, sdst, sbase, offset, Sdst::Null, cpol);
+                self.asm.smem_load(smem_op, sdst, sbase, offset, soff, cpol);
                 self.wait.km.issue(sdst..sdst + width);
             }
             Op::BufferLoad {
@@ -1880,6 +1895,12 @@ const S_LOAD: [u32; 4] = [
     d::OP_S_LOAD_B64,
     d::OP_S_LOAD_B96,
     d::OP_S_LOAD_B128,
+];
+const S_BUFFER_LOAD: [u32; 4] = [
+    d::OP_S_BUFFER_LOAD_B32,
+    d::OP_S_BUFFER_LOAD_B64,
+    d::OP_S_BUFFER_LOAD_B96,
+    d::OP_S_BUFFER_LOAD_B128,
 ];
 const BUFFER_LOAD: [u32; 4] = [
     d::OP_BUFFER_LOAD_B32,

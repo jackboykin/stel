@@ -129,7 +129,7 @@
     [
       "MemoryAccess",
       "MEM_ACCESS",
-      ["Aligned", "MakePointerAvailable", "MakePointerVisible", "NonPrivatePointer"]
+      ["Volatile", "Aligned", "MakePointerAvailable", "MakePointerVisible", "NonPrivatePointer"]
     ],
     [
       "GroupOperation",

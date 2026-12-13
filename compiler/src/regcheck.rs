@@ -800,10 +800,27 @@ fn check_inst_constraints(
                 require_sgpr(func, ra, block, site, *cond, 1)?;
             }
         }
-        Op::SLoad { base, .. } => {
-            require_sgpr(func, ra, block, site, *base, 2)?;
+        Op::SLoad {
+            base,
+            soffset,
+            width,
+            ..
+        } => {
+            let base_align = match func.info(*base).width {
+                4 => 4,
+                _ => 2,
+            };
+            require_sgpr(func, ra, block, site, *base, base_align)?;
+            if let Some(s) = soffset {
+                require_sgpr(func, ra, block, site, *s, 1)?;
+            }
             if let Some(d) = inst.dst {
-                require_sgpr(func, ra, block, site, d, 1)?;
+                let dst_align = match *width {
+                    0 | 1 => 1,
+                    2 => 2,
+                    _ => 4,
+                };
+                require_sgpr(func, ra, block, site, d, dst_align)?;
             }
         }
         Op::BufferLoad { rsrc, voff, .. } => {
@@ -2340,8 +2357,10 @@ mod tests {
             ValInfo::S1,
             Op::SLoad {
                 base: base_p,
+                soffset: None,
                 offset: 0,
                 width: 1,
+                part: crate::ir::Part::Dwords,
                 coherent: false,
             },
         );
@@ -2368,8 +2387,10 @@ mod tests {
             ValInfo::S1,
             Op::SLoad {
                 base: pair,
+                soffset: None,
                 offset: 0,
                 width: 1,
+                part: crate::ir::Part::Dwords,
                 coherent: false,
             },
         );

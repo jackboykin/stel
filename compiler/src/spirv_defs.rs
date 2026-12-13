@@ -342,6 +342,7 @@ pub const SCOPE_DEVICE: u32 = 1;
 pub const SCOPE_WORKGROUP: u32 = 2;
 pub const SCOPE_SUBGROUP: u32 = 3;
 pub const SCOPE_INVOCATION: u32 = 4;
+pub const MEM_ACCESS_VOLATILE: u32 = 1;
 pub const MEM_ACCESS_ALIGNED: u32 = 2;
 pub const MEM_ACCESS_MAKEPOINTERAVAILABLE: u32 = 8;
 pub const MEM_ACCESS_MAKEPOINTERVISIBLE: u32 = 16;

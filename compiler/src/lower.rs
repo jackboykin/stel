@@ -62,6 +62,7 @@ enum Ptr {
         binding: u32,
         elem_ty: u32,
         coherent: bool,
+        readonly: bool,
     },
     Image {
         rsrc: Val,
@@ -127,8 +128,17 @@ struct Slot {
 
 #[derive(Debug, Clone, Copy)]
 enum Mem {
-    Buffer { rsrc: Val, coherent: bool },
-    Global { base: [Val; 2], coherent: bool },
+    Buffer {
+        rsrc: Val,
+        coherent: bool,
+        readonly: bool,
+    },
+    Global {
+        base: [Val; 2],
+        coherent: bool,
+        readonly: bool,
+        align: u32,
+    },
     PushConst,
     Workgroup,
 }
@@ -141,6 +151,26 @@ impl Ptr {
         } = self
         {
             *coherent = true;
+        }
+    }
+
+    fn make_readonly(&mut self) {
+        if let Ptr::Mem {
+            mem: Mem::Buffer { readonly, .. } | Mem::Global { readonly, .. },
+            ..
+        } = self
+        {
+            *readonly = true;
+        }
+    }
+
+    fn set_align(&mut self, a: u32) {
+        if let Ptr::Mem {
+            mem: Mem::Global { align, .. },
+            ..
+        } = self
+        {
+            *align = a;
         }
     }
 }
@@ -178,7 +208,18 @@ pub struct LoweredPixel {
 #[derive(Debug, Clone)]
 enum AddrExpr {
     Const(u32),
-    Dyn(Val, u32),
+    Dyn { val: Val, offset: u32, align: u32 },
+}
+
+impl AddrExpr {
+    fn aligned(&self, need: u32) -> bool {
+        match *self {
+            AddrExpr::Const(c) => c.is_multiple_of(need),
+            AddrExpr::Dyn { offset, align, .. } => {
+                offset.is_multiple_of(need) && align.is_multiple_of(need)
+            }
+        }
+    }
 }
 
 impl LoweredVal {
@@ -515,6 +556,7 @@ struct LowerCtx<'a> {
     /// Pointers held as addresses that entered a coherent member, by id: an
     /// address has nowhere to say so.
     coherent_ptrs: BTreeSet<u32>,
+    readonly_ptrs: BTreeSet<u32>,
     phis_resolved: Vec<bool>,
 }
 
@@ -583,6 +625,7 @@ impl<'a> LowerCtx<'a> {
             consts: BTreeMap::new(),
             tables: BTreeMap::new(),
             coherent_ptrs: BTreeSet::new(),
+            readonly_ptrs: BTreeSet::new(),
             phis_resolved: vec![false; id_count],
         }
     }
@@ -1031,10 +1074,17 @@ impl<'a> LowerCtx<'a> {
                 let mut ptr = self.resolve_ptr(blk, ptr_id)?;
                 let mem_mask = inst.operands.get(1).copied().unwrap_or(0);
                 if mem_mask
-                    & (spv::MEM_ACCESS_MAKEPOINTERVISIBLE | spv::MEM_ACCESS_NONPRIVATEPOINTER)
+                    & (spv::MEM_ACCESS_VOLATILE
+                        | spv::MEM_ACCESS_MAKEPOINTERVISIBLE
+                        | spv::MEM_ACCESS_NONPRIVATEPOINTER)
                     != 0
                 {
                     ptr.make_coherent();
+                }
+                if mem_mask & spv::MEM_ACCESS_ALIGNED != 0
+                    && let Some(&align) = inst.operands.get(2)
+                {
+                    ptr.set_align(align);
                 }
                 let loaded = self.lower_load(blk, ptr, res_ty)?;
                 self.set_val(res, loaded);

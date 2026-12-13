@@ -35,8 +35,10 @@ impl LowerCtx<'_> {
         let offset = first + elem * held.kind.stride_bytes() + skip;
         let load = Op::SLoad {
             base,
+            soffset: None,
             offset: offset as i32,
             width: dwords,
+            part: Part::Dwords,
             coherent: false,
         };
         let v = self.func.emit(self.entry_blk, ValInfo::sgpr(dwords), load);
@@ -50,13 +52,18 @@ impl LowerCtx<'_> {
         at: Slot,
         ty: u32,
         coherent: bool,
+        readonly: bool,
     ) -> Result<Option<Ptr>, CompileError> {
         if storage == spv::STORAGE_UNIFORMCONSTANT {
             return self.bind_image_or_sampler(at, ty, coherent);
         }
         let rsrc = self.descriptor(at, 0, 4)?;
         Ok(Some(Ptr::Mem {
-            mem: Mem::Buffer { rsrc, coherent },
+            mem: Mem::Buffer {
+                rsrc,
+                coherent,
+                readonly,
+            },
             offset: AddrExpr::Const(0),
             pointee_ty: ty,
             lay: Lay::default(),
@@ -366,9 +373,9 @@ impl LowerCtx<'_> {
                 lay,
             } => {
                 let mut at = (pointee_ty, lay);
-                let mut coherent = false;
+                let mut flags = (false, false);
                 for &idx_id in indices {
-                    (offset, at) = self.step_offset(blk, offset, at, idx_id, &mut coherent)?;
+                    (offset, at) = self.step_offset(blk, offset, at, idx_id, &mut flags)?;
                 }
                 let mut ptr = Ptr::Mem {
                     mem,
@@ -376,8 +383,11 @@ impl LowerCtx<'_> {
                     pointee_ty: at.0,
                     lay: at.1,
                 };
-                if coherent {
+                if flags.0 {
                     ptr.make_coherent();
+                }
+                if flags.1 {
+                    ptr.make_readonly();
                 }
                 Ok(ptr)
             }
@@ -466,6 +476,7 @@ impl LowerCtx<'_> {
                 binding,
                 elem_ty,
                 coherent,
+                readonly,
             } => {
                 let (&first, rest) = indices
                     .split_first()
@@ -474,9 +485,11 @@ impl LowerCtx<'_> {
                     CompileError::new("a binding's descriptors indexed as the shader runs")
                 })?;
                 let at = Slot { set, binding, elem };
-                let one = self.bind(storage, at, elem_ty, coherent)?.ok_or_else(|| {
-                    CompileError::new("descriptors of what is no buffer, image or sampler")
-                })?;
+                let one = self
+                    .bind(storage, at, elem_ty, coherent, readonly)?
+                    .ok_or_else(|| {
+                        CompileError::new("descriptors of what is no buffer, image or sampler")
+                    })?;
                 match rest {
                     [] => Ok(one),
                     _ => self.lower_access_chain(blk, one, rest),
@@ -496,14 +509,15 @@ impl LowerCtx<'_> {
         cur: AddrExpr,
         (ty_id, lay): (u32, Lay),
         idx_id: u32,
-        coherent: &mut bool,
+        flags: &mut (bool, bool),
     ) -> Result<(AddrExpr, (u32, Lay)), CompileError> {
         if let Some(SpvType::Struct { fields }) = self.spv.ty(ty_id) {
             let idx = self
                 .known(idx_id)
                 .ok_or_else(|| CompileError::new("struct member index must be constant"))?;
             let dec = self.spv.member_decorations.get(&(ty_id, idx));
-            *coherent |= dec.is_some_and(|d| d.coherent);
+            flags.0 |= dec.is_some_and(|d| d.coherent);
+            flags.1 |= dec.is_some_and(|d| d.non_writable);
             let off = self.spv.member_offset(ty_id, idx)?;
             let next_ty = *fields
                 .get(idx as usize)
@@ -517,7 +531,7 @@ impl LowerCtx<'_> {
         } else {
             let idx_v = self.index(blk, idx_id)?;
             let scaled = self.scale_by_const(blk, idx_v, stride);
-            self.add_dyn_addr(blk, cur, scaled)
+            self.add_dyn_addr(blk, cur, scaled, stride)
         };
         Ok((next, (next_ty, next_lay)))
     }
@@ -525,21 +539,40 @@ impl LowerCtx<'_> {
     pub(super) fn add_const_addr(&self, cur: AddrExpr, add: u32) -> AddrExpr {
         match cur {
             AddrExpr::Const(c) => AddrExpr::Const(c.wrapping_add(add)),
-            AddrExpr::Dyn(v, c) => AddrExpr::Dyn(v, c.wrapping_add(add)),
+            AddrExpr::Dyn { val, offset, align } => AddrExpr::Dyn {
+                val,
+                offset: offset.wrapping_add(add),
+                align,
+            },
         }
     }
 
-    pub(super) fn add_dyn_addr(&mut self, blk: BlockId, cur: AddrExpr, add: Val) -> AddrExpr {
+    pub(super) fn add_dyn_addr(
+        &mut self,
+        blk: BlockId,
+        cur: AddrExpr,
+        add: Val,
+        add_align: u32,
+    ) -> AddrExpr {
+        let a = 1u32 << add_align.trailing_zeros().min(2);
         match cur {
-            AddrExpr::Const(c) => AddrExpr::Dyn(add, c),
-            AddrExpr::Dyn(v, c) => {
-                let info = if self.is_divergent_bin(v, add) {
+            AddrExpr::Const(offset) => AddrExpr::Dyn {
+                val: add,
+                offset,
+                align: a,
+            },
+            AddrExpr::Dyn { val, offset, align } => {
+                let info = if self.is_divergent_bin(val, add) {
                     ValInfo::V1
                 } else {
                     ValInfo::S1
                 };
-                let sum = self.bin(blk, info, BinOp::Add, v, add);
-                AddrExpr::Dyn(sum, c)
+                let sum = self.bin(blk, info, BinOp::Add, val, add);
+                AddrExpr::Dyn {
+                    val: sum,
+                    offset,
+                    align: align.min(a),
+                }
             }
         }
     }
@@ -590,6 +623,8 @@ impl LowerCtx<'_> {
                     mem: Mem::Global {
                         base: [vs[0], vs[1]],
                         coherent: self.coherent_ptrs.contains(&id),
+                        readonly: self.readonly_ptrs.contains(&id),
+                        align: 1,
                     },
                     offset: AddrExpr::Const(0),
                     pointee_ty: pointee,
@@ -680,12 +715,19 @@ impl LowerCtx<'_> {
         }
         let mut offset = AddrExpr::Const(0);
         let mut at = (pointee, Lay::default());
-        let mut coherent = self.coherent_ptrs.contains(&base_id);
+        let mut flags = (
+            self.coherent_ptrs.contains(&base_id),
+            self.readonly_ptrs.contains(&base_id)
+                || self.spv.decoration(base_id).is_some_and(|d| d.non_writable),
+        );
         for &idx_id in rest {
-            (offset, at) = self.step_offset(blk, offset, at, idx_id, &mut coherent)?;
+            (offset, at) = self.step_offset(blk, offset, at, idx_id, &mut flags)?;
         }
-        if coherent {
+        if flags.0 {
             self.coherent_ptrs.insert(res);
+        }
+        if flags.1 {
+            self.readonly_ptrs.insert(res);
         }
         let addr = self.apply_addr_expr_u64(blk, addr, offset);
         Ok(LoweredVal::Vec(Vec::from(addr)))
@@ -699,8 +741,12 @@ impl LowerCtx<'_> {
                 let cv = self.emit_const_s(blk, c);
                 self.add_u64_pair(blk, base, [cv, zero])
             }
-            AddrExpr::Dyn(v, 0) => self.add_u64_pair(blk, base, [v, zero]),
-            AddrExpr::Dyn(v, c) => {
+            AddrExpr::Dyn {
+                val: v, offset: 0, ..
+            } => self.add_u64_pair(blk, base, [v, zero]),
+            AddrExpr::Dyn {
+                val: v, offset: c, ..
+            } => {
                 let a = self.add_u64_pair(blk, base, [v, zero]);
                 let cv = self.emit_const_s(blk, c);
                 self.add_u64_pair(blk, a, [cv, zero])
@@ -736,7 +782,7 @@ impl LowerCtx<'_> {
         } else {
             let idx_v = self.index(blk, first)?;
             let scaled = self.scale_by_const(blk, idx_v, stride);
-            self.add_dyn_addr(blk, offset, scaled)
+            self.add_dyn_addr(blk, offset, scaled, stride)
         };
         let stepped = Ptr::Mem {
             mem,
@@ -1055,10 +1101,16 @@ impl LowerCtx<'_> {
         while k < count {
             let take = (count - k).min(4);
             let off = at + ((first + k) * 4) as u32;
-            let run = AddrExpr::Dyn(scaled, off);
+            let run = AddrExpr::Dyn {
+                val: scaled,
+                offset: off,
+                align: 4,
+            };
             let mem = Mem::Global {
                 base,
                 coherent: false,
+                readonly: true,
+                align: 4,
             };
             vs.extend(self.load_run(blk, mem, run, take, Part::Dwords)?);
             k += take;
@@ -1071,7 +1123,7 @@ impl LowerCtx<'_> {
     fn global_addr(&mut self, blk: BlockId, base: [Val; 2], at: AddrExpr) -> Val {
         let (part, c) = match at {
             AddrExpr::Const(c) => (None, c),
-            AddrExpr::Dyn(v, c) => (Some(v), c),
+            AddrExpr::Dyn { val, offset, .. } => (Some(val), offset),
         };
         let zero = self.emit_const_s(blk, 0);
         let mut addr = base;
@@ -1119,8 +1171,10 @@ impl LowerCtx<'_> {
                         })?;
                         let load = Op::SLoad {
                             base,
+                            soffset: None,
                             offset: at as i32,
                             width: width as u8,
+                            part: Part::Dwords,
                             coherent: false,
                         };
                         self.func.emit(blk, ValInfo::sgpr(width as u8), load)
@@ -1130,29 +1184,69 @@ impl LowerCtx<'_> {
                     }
                 }
             }
-            Mem::Buffer { rsrc, coherent } => {
-                let (voff, offset) = self.split_buffer_addr(blk, at);
-                let load = Op::BufferLoad {
-                    rsrc,
-                    voff,
-                    offset,
-                    width: width as u8,
-                    part,
-                    coherent,
-                };
-                self.func.emit(blk, ValInfo::vgpr(width as u8), load)
+            Mem::Buffer {
+                rsrc,
+                coherent,
+                readonly,
+            } => {
+                if let Some((soffset, offset)) = self.smem_offset(readonly, coherent, part, &at) {
+                    let load = Op::SLoad {
+                        base: rsrc,
+                        soffset,
+                        offset,
+                        width: width as u8,
+                        part,
+                        coherent: false,
+                    };
+                    self.func.emit(blk, ValInfo::sgpr(width as u8), load)
+                } else {
+                    let (voff, offset) = self.split_buffer_addr(blk, at);
+                    let load = Op::BufferLoad {
+                        rsrc,
+                        voff,
+                        offset,
+                        width: width as u8,
+                        part,
+                        coherent,
+                    };
+                    self.func.emit(blk, ValInfo::vgpr(width as u8), load)
+                }
             }
-            Mem::Global { base, coherent } => {
-                let addr = self.global_addr(blk, base, at);
-                let load = Op::GlobalLoad {
-                    base: None,
-                    addr,
-                    offset: 0,
-                    width: width as u8,
-                    part,
-                    coherent,
-                };
-                self.func.emit(blk, ValInfo::vgpr(width as u8), load)
+            Mem::Global {
+                base,
+                coherent,
+                readonly,
+                align,
+            } => {
+                let uniform = base.iter().all(|&b| self.func.info(b).bank == Bank::Sgpr);
+                if uniform
+                    && align >= part_align(part)
+                    && let Some((soffset, offset)) = self.smem_offset(readonly, coherent, part, &at)
+                {
+                    let base = self
+                        .func
+                        .emit(blk, ValInfo::S2, Op::Combine(Vec::from(base)));
+                    let load = Op::SLoad {
+                        base,
+                        soffset,
+                        offset,
+                        width: width as u8,
+                        part,
+                        coherent: false,
+                    };
+                    self.func.emit(blk, ValInfo::sgpr(width as u8), load)
+                } else {
+                    let addr = self.global_addr(blk, base, at);
+                    let load = Op::GlobalLoad {
+                        base: None,
+                        addr,
+                        offset: 0,
+                        width: width as u8,
+                        part,
+                        coherent,
+                    };
+                    self.func.emit(blk, ValInfo::vgpr(width as u8), load)
+                }
             }
             Mem::Workgroup => {
                 let (vaddr, offset) = self.split_ds_addr(blk, at);
@@ -1307,7 +1401,7 @@ impl LowerCtx<'_> {
         }
         let width = comps.len() as u8;
         match mem {
-            Mem::Buffer { rsrc, coherent } => {
+            Mem::Buffer { rsrc, coherent, .. } => {
                 let (voff, offset) = self.split_buffer_addr(blk, at);
                 let data = self.gathered(blk, comps);
                 let store = Op::BufferStore {
@@ -1321,7 +1415,7 @@ impl LowerCtx<'_> {
                 };
                 self.func.emit_void(blk, store);
             }
-            Mem::Global { base, coherent } => {
+            Mem::Global { base, coherent, .. } => {
                 let addr = self.global_addr(blk, base, at);
                 let data = self.gathered(blk, comps);
                 let store = Op::GlobalStore {
@@ -1356,6 +1450,27 @@ impl LowerCtx<'_> {
         Ok(())
     }
 
+    fn smem_offset(
+        &self,
+        readonly: bool,
+        coherent: bool,
+        part: Part,
+        at: &AddrExpr,
+    ) -> Option<(Option<Val>, i32)> {
+        if !readonly || coherent || !at.aligned(part_align(part)) {
+            return None;
+        }
+        match *at {
+            AddrExpr::Const(c) if c < (1 << 23) => Some((None, c as i32)),
+            AddrExpr::Dyn { val, offset, .. }
+                if self.func.info(val).bank == Bank::Sgpr && offset < (1 << 23) =>
+            {
+                Some((Some(val), offset as i32))
+            }
+            _ => None,
+        }
+    }
+
     fn split_buffer_addr(&mut self, blk: BlockId, addr: AddrExpr) -> (Option<Val>, u32) {
         match addr {
             AddrExpr::Const(c) if c < (1 << 24) => (None, c),
@@ -1363,10 +1478,14 @@ impl LowerCtx<'_> {
                 let cv = self.emit_const_s(blk, c);
                 (Some(self.ensure_vgpr(blk, cv)), 0)
             }
-            AddrExpr::Dyn(v, c) if c < (1 << 24) => (Some(self.ensure_vgpr(blk, v)), c),
-            AddrExpr::Dyn(v, c) => {
-                let cv = self.emit_const_s(blk, c);
-                let sum = self.func.emit(blk, ValInfo::V1, Op::Bin(BinOp::Add, v, cv));
+            AddrExpr::Dyn { val, offset, .. } if offset < (1 << 24) => {
+                (Some(self.ensure_vgpr(blk, val)), offset)
+            }
+            AddrExpr::Dyn { val, offset, .. } => {
+                let cv = self.emit_const_s(blk, offset);
+                let sum = self
+                    .func
+                    .emit(blk, ValInfo::V1, Op::Bin(BinOp::Add, val, cv));
                 (Some(sum), 0)
             }
         }
@@ -1382,12 +1501,24 @@ impl LowerCtx<'_> {
                 let cv = self.emit_const_s(blk, c);
                 (self.ensure_vgpr(blk, cv), 0)
             }
-            AddrExpr::Dyn(v, c) if c <= u16::MAX as u32 => (self.ensure_vgpr(blk, v), c as u16),
-            AddrExpr::Dyn(v, c) => {
-                let cv = self.emit_const_s(blk, c);
-                let sum = self.func.emit(blk, ValInfo::V1, Op::Bin(BinOp::Add, v, cv));
+            AddrExpr::Dyn { val, offset, .. } if offset <= u16::MAX as u32 => {
+                (self.ensure_vgpr(blk, val), offset as u16)
+            }
+            AddrExpr::Dyn { val, offset, .. } => {
+                let cv = self.emit_const_s(blk, offset);
+                let sum = self
+                    .func
+                    .emit(blk, ValInfo::V1, Op::Bin(BinOp::Add, val, cv));
                 (sum, 0)
             }
         }
+    }
+}
+
+fn part_align(part: Part) -> u32 {
+    match part {
+        Part::Byte => 1,
+        Part::Half => 2,
+        Part::Dwords => 4,
     }
 }

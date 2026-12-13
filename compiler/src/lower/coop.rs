@@ -169,8 +169,8 @@ impl LowerCtx<'_> {
             }
         };
         let along = self.scale_by_const(blk, along, run * size);
-        let at = self.add_dyn_addr(blk, offset, stepped);
-        let at = self.add_dyn_addr(blk, at, along);
+        let at = self.add_dyn_addr(blk, offset, stepped, 1);
+        let at = self.add_dyn_addr(blk, at, along, 1);
         if on_end {
             let words = Coop::PER_LANE as u32 * coop.bits / 32;
             let runs = (0..words).step_by(4).map(|k| {
@@ -190,7 +190,7 @@ impl LowerCtx<'_> {
                 (Some(pitch), _) => self.add_const_addr(at.clone(), k.wrapping_mul(pitch)),
                 (None, Some(pitch)) => {
                     let over = self.scale_by_const(blk, pitch, k);
-                    self.add_dyn_addr(blk, at.clone(), over)
+                    self.add_dyn_addr(blk, at.clone(), over, 1)
                 }
                 (None, None) => at.clone(),
             };
