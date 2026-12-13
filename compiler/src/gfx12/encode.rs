@@ -436,8 +436,7 @@ impl Asm {
     }
 
     pub fn sopp(&mut self, op: u32, imm16: u16) {
-        let w = (0b101111111u32 << 23) | ((op & 0x7f) << 16) | (imm16 as u32);
-        self.code.push(w);
+        self.code.push(sopp(op, imm16));
     }
 
     pub fn sopp_branch(&mut self, op: u32, target: Label) {
@@ -794,7 +793,7 @@ impl Asm {
         let Some((i, pos, rel)) = far else {
             return Ok(false);
         };
-        let jump = (0b101111111u32 << 23) | (d::OP_S_BRANCH << 16);
+        let jump = sopp(d::OP_S_BRANCH, 0);
         let sites = self.fixups.iter().filter_map(|&(q, _)| {
             let at = q + 1;
             let over = usize::from(self.code[q] & 0xffff_0000 != jump);
@@ -860,12 +859,11 @@ impl Asm {
             *lit += through(*lit);
             *from += before(*from);
         }
-        let hint = (0b101111111u32 << 23) | (d::OP_S_DELAY_ALU << 16);
         let mut code = Vec::with_capacity(self.code.len() + plan.len());
         let mut next = plan.iter().peekable();
         for (at, &w) in self.code.iter().enumerate() {
             if let Some(&&(_, imm)) = next.peek().filter(|p| p.0 == at) {
-                code.push(hint | u32::from(imm));
+                code.push(sopp(d::OP_S_DELAY_ALU, imm));
                 next.next();
             }
             code.push(w);
@@ -890,7 +888,7 @@ impl Asm {
         // GFX12 prefetch alignment (`ac_binary.c:137-138`):
         // SQ prefetches up to 3 * 64 = 192 bytes past PC; pad with `s_code_end`
         // (`0xbf9f_0000`) to a 128-byte boundary at least 192 bytes past `exec_size`.
-        let code_end = (0b101111111u32 << 23) | (d::OP_S_CODE_END << 16);
+        let code_end = sopp(d::OP_S_CODE_END, 0);
         let padded_bytes = (exec_size + 192).next_multiple_of(128);
         let padded_dwords = (padded_bytes / 4).max(self.code.len() + 5);
         self.code.resize(padded_dwords, code_end);
@@ -900,6 +898,10 @@ impl Asm {
         self.code.extend_from_slice(&self.data);
         Ok((self.code, exec_size))
     }
+}
+
+const fn sopp(op: u32, imm16: u16) -> u32 {
+    (0b101111111 << 23) | ((op & 0x7f) << 16) | imm16 as u32
 }
 
 pub const EXP_MRT0: u8 = 0;
@@ -915,7 +917,7 @@ mod tests {
     use crate::tests::assemble;
 
     fn lands(code: &[u32], pos: usize) -> usize {
-        let jump = (0b101111111u32 << 23) | (d::OP_S_BRANCH << 16);
+        let jump = sopp(d::OP_S_BRANCH, 0);
         let mut at = (pos as isize + 1 + (code[pos] as u16 as i16) as isize) as usize;
         while code[at] & 0xffff_0000 == jump {
             at = (at as isize + 1 + (code[at] as u16 as i16) as isize) as usize;
@@ -949,11 +951,11 @@ mod tests {
         a.bind(bottom);
         a.sopp(d::OP_S_NOP, 3);
         let (code, exec) = a.finish().unwrap();
-        let nop = |n: u32| (0b101111111u32 << 23) | n;
+        let nop = |n: u16| sopp(d::OP_S_NOP, n);
         assert_eq!(code[lands(&code, 1)], nop(3), "forward");
         let back = exec / 4 - 2;
         assert_eq!(lands(&code, back), 0, "backward");
-        let jump = (0b101111111u32 << 23) | (d::OP_S_BRANCH << 16);
+        let jump = sopp(d::OP_S_BRANCH, 0);
         let mut at = 2;
         let mut passed = 0;
         while at < back {
