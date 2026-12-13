@@ -44,7 +44,9 @@ use super::psp::gfx_if_defs::{
     PSP_BL__LOAD_SYSDRV,
 };
 use super::smu::v14_0_2::DALSMC_MSG_SET_HARD_MIN_BY_FREQ;
-use super::smu::v14_0_2_defs::{PPCLK_DISPCLK, PPCLK_DPPCLK};
+use super::smu::v14_0_2_defs::{
+    PPCLK_DISPCLK, PPCLK_DPPCLK, PPSMC_MSG_POWERDOWNVCN, PPSMC_MSG_POWERUPVCN,
+};
 use super::vcn::messages::{framed, write_memory};
 use super::vcn::messages_defs as msg;
 use super::vm::{AddressSpace, BusRun, MemType, PagePerms, USER_VA_BASE};
@@ -1548,6 +1550,37 @@ fn a_display_whose_links_all_refuse_to_train_settles_back_dark() {
     assert_eq!(mock.take_refused(), None);
     mock.assert_never_violated();
     dev.shutdown().unwrap();
+}
+
+/// A video block the smu would not power up is powered down again, since
+/// the smu may have powered it all the same; one it cannot power down ends
+/// the device.
+#[test]
+fn a_video_block_that_fails_to_power_up_is_powered_down() {
+    let up = What::Firmware("smu", PPSMC_MSG_POWERUPVCN);
+    let down = What::Firmware("smu", PPSMC_MSG_POWERDOWNVCN);
+    let downs = |mock: &MockPlatform| mock.choices().iter().filter(|c| c.what == down).count();
+
+    let mock = MockPlatform::new(false, false);
+    let mut dev = Device::bring_up(mock.clone()).unwrap();
+    let mut space = dev.create_address_space().unwrap();
+    let free = dev.free_vram_bytes();
+    mock.otherwise(Which::Next(up), 1);
+    let refused = dev.create_video_queue(&mut space).err().map(|e| e.kind);
+    assert_eq!(refused, Some(ErrorKind::SmuFailed));
+    assert_eq!(downs(&mock), 1);
+    assert!(!dev.ended());
+    assert_eq!(dev.free_vram_bytes(), free);
+    let queue = dev.create_video_queue(&mut space).unwrap();
+    dev.destroy_video_queue(queue, &mut space).unwrap();
+
+    let mock = MockPlatform::new(false, false);
+    let mut dev = Device::bring_up(mock.clone()).unwrap();
+    let mut space = dev.create_address_space().unwrap();
+    mock.otherwise(Which::Next(up), 2);
+    let silent = dev.create_video_queue(&mut space).err().map(|e| e.kind);
+    assert_eq!(silent, Some(ErrorKind::SmuTimeout));
+    assert!(dev.ended());
 }
 
 #[test]

@@ -179,15 +179,18 @@ impl VcnPowered {
         ips: &IpTable,
         smu: &SmuState,
         block: VramBlock,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, (Self, Error)> {
         p.vram_zero(block.at(0), (RING_AT + PAGE_SIZE) as usize);
         p.vram_write32(
             block.at(SHARED_AT + FW_SHARED_PRESENT_FLAG_0),
             AMDGPU_FW_SHARED_FLAG_0_UNIFIED_QUEUE | AMDGPU_VCN_SMU_DPM_INTERFACE_FLAG,
         );
         p.vram_write_bytes(block.at(SHARED_AT + FW_SHARED_SQ_IS_ENABLED), &[1]);
-        smu.send_msg(p, ips, PPSMC_MSG_POWERUPVCN, Some(0))?;
-        Ok(Self { block })
+        let powered = Self { block };
+        match smu.send_msg(p, ips, PPSMC_MSG_POWERUPVCN, Some(0)) {
+            Ok(_) => Ok(powered),
+            Err(e) => Err((powered, e)),
+        }
     }
 
     pub(crate) fn start<P: Platform>(

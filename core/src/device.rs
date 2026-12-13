@@ -781,20 +781,17 @@ impl<P: Platform> Device<P> {
         loaded?;
         let block = self.core.vram.alloc_block()?;
         let gb_addr_config = self.core.props.gc.gb_addr_config;
-        let powered = match VcnPowered::power_up(&self.core.platform, ips, &self.smu, block) {
-            Ok(p) => p,
-            Err(e) => {
-                self.core.vram.free_block(block);
-                return Err(e);
-            }
-        };
-        match powered.start(
-            &self.core.platform,
-            ips,
-            &self.core.gmc,
-            &mut self.psp,
-            gb_addr_config,
-        ) {
+        let started =
+            VcnPowered::power_up(&self.core.platform, ips, &self.smu, block).and_then(|powered| {
+                powered.start(
+                    &self.core.platform,
+                    ips,
+                    &self.core.gmc,
+                    &mut self.psp,
+                    gb_addr_config,
+                )
+            });
+        match started {
             Ok(vcn) => self.vcn = Some(vcn),
             Err((powered, e)) => {
                 let res = powered.power_down(&self.core.platform, &self.core.props.ips, &self.smu);
