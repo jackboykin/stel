@@ -20,6 +20,18 @@ pub(crate) fn spare_vgprs(func: &Function) -> usize {
 pub fn allocate(func: &Function) -> Result<RegAlloc, CompileError> {
     let vgprs = MAX_VGPRS - u16::from(func.rows);
     let flow = Flow::new(func);
+    let sgpr_limit = u32::from(MAX_SGPRS - 2);
+    if let Some(live) = flow.over_limit(false, sgpr_limit) {
+        return Err(CompileError::new(format!(
+            "out of SGPR registers: at least {live} live at once (limit {sgpr_limit}, no spilling)"
+        )));
+    }
+    let vgpr_limit = u32::from(vgprs.saturating_sub(2));
+    if let Some(live) = flow.over_limit(true, vgpr_limit) {
+        return Err(CompileError::new(format!(
+            "out of VGPR registers: at least {live} live at once (limit {vgpr_limit}, no spilling)"
+        )));
+    }
     let webs = Webs::new(&flow);
     let mut loc = flow.fixed.clone();
     let kept = (0..32u8).filter(|r| func.kept_sgprs >> r & 1 != 0);
@@ -516,7 +528,7 @@ impl<'a> Flow<'a> {
         while changed {
             changed = false;
             for bi in (0..func.blocks.len()).rev() {
-                let mut at = flow.walk(bi, |_, _| {});
+                let mut at = flow.walk(bi, |_, _, _| {});
                 at.keep(&defined[bi]);
                 changed |= at != flow.live_in[bi];
                 flow.live_in[bi] = at;
@@ -574,7 +586,7 @@ impl<'a> Flow<'a> {
         };
         let mut near = vec![Vec::new(); vals.len()];
         for bi in 0..self.func.blocks.len() {
-            self.walk(bi, |d, live| {
+            self.walk(bi, |d, live, _| {
                 let d = d.0 as usize;
                 let near_d = live.ones().filter(|&v| v != d && file(v) == file(d));
                 for v in near_d.filter(|&v| !spared(d as u32, v as u32)) {
@@ -590,11 +602,59 @@ impl<'a> Flow<'a> {
         near
     }
 
+    /// Lower bound on simultaneously live values that cannot coalesce
+    /// (excluding copies, extracts, combines, wmma, constants and undefs).
+    /// Stops at the first count past `limit` so huge shaders refuse at once.
+    fn over_limit(&self, vector: bool, limit: u32) -> Option<u32> {
+        let vals = &self.func.values;
+        let mut independent = Set::new(vals.len());
+        for (v, info) in vals.iter().enumerate() {
+            if self.vgprs.has(v) == vector && info.bank != Bank::Scc {
+                independent.put(v);
+            }
+        }
+        for inst in self.func.blocks.iter().flat_map(|b| &b.insts) {
+            if let Some(d) = inst.dst
+                && matches!(
+                    inst.op,
+                    Op::Copy(_)
+                        | Op::Extract(..)
+                        | Op::Combine(_)
+                        | Op::Wmma { .. }
+                        | Op::Const(_)
+                        | Op::Undef
+                )
+            {
+                independent.drop(d.0 as usize);
+            }
+        }
+        let mut over = None;
+        for bi in 0..self.func.blocks.len() {
+            self.walk(bi, |_, live, at_inst| {
+                if !at_inst || over.is_some() {
+                    return;
+                }
+                let mut count = 0u32;
+                for v in live.ones().filter(|&v| independent.has(v)) {
+                    count += u32::from(vals[v].width);
+                    if count > limit {
+                        over = Some(count);
+                        return;
+                    }
+                }
+            });
+            if over.is_some() {
+                return over;
+            }
+        }
+        None
+    }
+
     fn peak(&self, vector: bool) -> u32 {
         let vals = &self.func.values;
         let mut most = 0;
         for bi in 0..self.func.blocks.len() {
-            self.walk(bi, |_, live| {
+            self.walk(bi, |_, live, _| {
                 let held = live.ones().filter(|&v| self.vgprs.has(v) == vector);
                 let held = held.filter(|&v| vals[v].bank != Bank::Scc);
                 most = most.max(held.map(|v| u32::from(vals[v].width)).sum());
@@ -607,7 +667,7 @@ impl<'a> Flow<'a> {
     /// defines with the values live just after, and returns what is live at
     /// its start. A value with a fixed place holds it from launch, so nothing
     /// before its last use ends it.
-    fn walk(&self, bi: usize, mut def: impl FnMut(Val, &Set)) -> Set {
+    fn walk(&self, bi: usize, mut def: impl FnMut(Val, &Set, bool)) -> Set {
         let blk = &self.func.blocks[bi];
         let copies = &self.copies[bi];
         let succs = blk.term.succs();
@@ -650,6 +710,7 @@ impl<'a> Flow<'a> {
                 } else {
                     &after
                 },
+                false,
             );
         }
         copies.iter().for_each(|&(_, _, x)| live.put(x.0 as usize));
@@ -659,7 +720,7 @@ impl<'a> Flow<'a> {
                 if let Op::Wmma { a, b, .. } = inst.op {
                     [a, b].iter().for_each(|u| live.put(u.0 as usize));
                 }
-                def(d, &live);
+                def(d, &live, true);
             }
             inst.op.visit_uses(|u| live.put(u.0 as usize));
         }
@@ -782,5 +843,25 @@ mod tests {
         assert_eq!(reg(&ra, first), reg(&ra, i));
         assert_eq!(reg(&ra, next), reg(&ra, i));
         assert!(ra.edge_copies.is_empty());
+    }
+
+    #[test]
+    fn huge_register_pressure_refuses_immediately() {
+        let mut func = Function::new(0, 0, 1);
+        let b0 = func.new_block();
+        let lid = func.emit(b0, ValInfo::V1, Op::LocalIdPacked);
+        let c1 = func.emit(b0, ValInfo::S1, Op::Const(1));
+        let mut vals = Vec::with_capacity(4096);
+        for _ in 0..4096 {
+            vals.push(func.emit(b0, ValInfo::V1, Op::Bin(BinOp::Add, lid, c1)));
+        }
+        let mut acc = vals[0];
+        for &v in &vals[1..] {
+            acc = func.emit(b0, ValInfo::V1, Op::Bin(BinOp::Add, acc, v));
+        }
+        let _ = acc;
+        func.blocks[b0.0].term = Term::EndPgm;
+        let err = allocate(&func).err().expect("4096 live VGPRs must fail");
+        assert!(err.msg.contains("VGPR"), "got: {}", err.msg);
     }
 }
