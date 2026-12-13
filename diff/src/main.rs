@@ -5,13 +5,15 @@
 //! stel-diff stages [--dump DIR] <spv or dir>...      the same, any stage, layout from the module
 //! stel-diff check <spv or dir>...                    run compiler checkers on every allocated shader
 //! stel-diff tails --dump DIR                         a pixel tail per export format
-//! stel-diff run --loader L --icd J --out DIR [--skip-done] <spv or dir>...
+//! stel-diff run --loader L --icd J --out DIR [--skip-done] [--repeat N] <spv or dir>...
 //! stel-diff compare <ref DIR> <test DIR> <spv or dir>...
 //! stel-diff sim --out DIR [--ref DIR]... <spv or dir>...   the cases in the simulator, compared
 //! ```
 //!
 //! `run` writes `DIR/<name>.bin` (every writable buffer after the dispatch,
 //! in binding order) and appends a line per shader to `DIR/status`.
+//! `--repeat N` dispatches each case N times in its one submission and prints
+//! how long that took, for timing one driver against another.
 //! `--dump` writes each compiled record whole as `DIR/<name>.txt` and its
 //! executable bytes as `DIR/<name>.bin` for `dis.sh`; two dumps of one
 //! corpus differ exactly where the compiler's output does.
