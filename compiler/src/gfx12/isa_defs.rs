@@ -100,6 +100,16 @@ pub const OP_S_LOAD_B128: u32 = 0x002;
 pub const OP_S_LOAD_B256: u32 = 0x003;
 pub const OP_S_LOAD_B96: u32 = 0x005;
 pub const OP_S_LOAD_B512: u32 = 0x004;
+pub const OP_S_LOAD_U8: u32 = 0x009;
+pub const OP_S_LOAD_U16: u32 = 0x00b;
+pub const OP_S_BUFFER_LOAD_B32: u32 = 0x010;
+pub const OP_S_BUFFER_LOAD_B64: u32 = 0x011;
+pub const OP_S_BUFFER_LOAD_B128: u32 = 0x012;
+pub const OP_S_BUFFER_LOAD_B256: u32 = 0x013;
+pub const OP_S_BUFFER_LOAD_B96: u32 = 0x015;
+pub const OP_S_BUFFER_LOAD_B512: u32 = 0x014;
+pub const OP_S_BUFFER_LOAD_U8: u32 = 0x019;
+pub const OP_S_BUFFER_LOAD_U16: u32 = 0x01b;
 // ENC_VOP1
 pub const OP_V_NOP: u32 = 0x000;
 pub const OP_V_MOV_B32: u32 = 0x001;

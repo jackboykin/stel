@@ -299,7 +299,12 @@ fn collect_reads_writes(inst: &Inst, reads: &mut Vec<u16>, writes: &mut Vec<u16>
             _ => {}
         },
         Unit::Smem => {
-            push_src(reads, Src::Sgpr(inst.mem.base), 2);
+            let base_dwords = if decode::is_smem_buffer(inst.op) {
+                4
+            } else {
+                2
+            };
+            push_src(reads, Src::Sgpr(inst.mem.base), base_dwords);
             push_src(reads, Src::Sgpr(inst.mem.soffset), 1);
             push_dst(writes, inst.dst, decode::data_dwords(inst.op));
         }

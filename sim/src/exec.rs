@@ -271,13 +271,17 @@ pub(crate) struct Wave {
 
 fn moved_bytes(op: Op) -> usize {
     match op {
-        Op::BufferLoadU8
+        Op::SLoadU8
+        | Op::SBufferLoadU8
+        | Op::BufferLoadU8
         | Op::BufferStoreB8
         | Op::GlobalLoadU8
         | Op::GlobalStoreB8
         | Op::DsLoadU8
         | Op::DsStoreB8 => 1,
-        Op::BufferLoadU16
+        Op::SLoadU16
+        | Op::SBufferLoadU16
+        | Op::BufferLoadU16
         | Op::BufferStoreB16
         | Op::GlobalLoadU16
         | Op::GlobalStoreB16
@@ -605,23 +609,47 @@ impl Wave {
 
     fn smem(&mut self, i: &Inst, mem: &dyn Space) -> Result<(), SimError> {
         let m = i.mem;
-        let base = self.read64(Src::Sgpr(m.base))? & 0xffff_ffff_ffff;
-        let soff = self.read(Src::Sgpr(m.soffset), 0)?;
-        let va = base
-            .wrapping_add(i64::from(m.offset as i32) as u64)
-            .wrapping_add(u64::from(soff))
-            & !3;
+        let soff = u64::from(self.read(Src::Sgpr(m.soffset), 0)?);
+        let bytes = moved_bytes(i.op);
+        let align = u64::from((bytes as u32) - 1);
         let n = usize::from(decode::data_dwords(i.op));
-        let mut bytes = vec![0u8; n * 4];
-        mem.read(va, &mut bytes)?;
         let Dst::Sgpr(d) = i.dst else {
             return Ok(());
         };
-        // SMEM cannot load into NULL, M0 or EXEC (§3.3.1.3).
-        for (k, c) in bytes.as_chunks::<4>().0.iter().enumerate() {
+        if decode::is_smem_buffer(i.op) {
+            let rsrc = Vsharp::parse(self.descriptor(m.base)?)?;
+            let off = i64::from(m.offset as i32);
+            if off < 0 {
+                return Err(SimError::Unsupported(format!(
+                    "negative s_buffer_load offset {off} at byte {:#x}",
+                    self.pc * 4
+                )));
+            }
+            let base_off = (off as u64).wrapping_add(soff) & !align;
+            for k in 0..n {
+                let at = base_off.wrapping_add(4 * k as u64);
+                let mut w = [0u8; 4];
+                if !rsrc.out_of_bounds(0, at, 0, bytes as u64) {
+                    mem.read(rsrc.base.wrapping_add(at), &mut w[..bytes])?;
+                }
+                let r = d.saturating_add(k as u8);
+                if r < NULL {
+                    self.write_s(Dst::Sgpr(r), u32::from_le_bytes(w));
+                }
+            }
+            return Ok(());
+        }
+        let base = self.read64(Src::Sgpr(m.base))? & 0xffff_ffff_ffff;
+        let va = base
+            .wrapping_add(i64::from(m.offset as i32) as u64)
+            .wrapping_add(soff)
+            & !align;
+        for k in 0..n {
+            let mut w = [0u8; 4];
+            mem.read(va.wrapping_add(4 * k as u64), &mut w[..bytes])?;
             let r = d.saturating_add(k as u8);
             if r < NULL {
-                self.write_s(Dst::Sgpr(r), u32::from_le_bytes(*c));
+                self.write_s(Dst::Sgpr(r), u32::from_le_bytes(w));
             }
         }
         Ok(())
@@ -1266,5 +1294,53 @@ mod tests {
             let e = prog.fetch(3 * k, &none);
             assert!(matches!(e, Err(SimError::Unsupported(_))), "{line}: {e:?}");
         }
+    }
+
+    #[test]
+    fn smem_buffer_and_narrow_loads() {
+        let lines: Vec<String> = [
+            "s_buffer_load_b32 s8, s[4:7], 0x4",
+            "s_buffer_load_b32 s9, s[4:7], s2 offset:0x4",
+            "s_buffer_load_b32 s10, s[4:7], 0x10",
+            "s_buffer_load_u8 s11, s[4:7], 0x5",
+            "s_buffer_load_u16 s12, s[4:7], 0x6",
+            "s_load_u8 s13, s[0:1], 0x5",
+            "s_load_u16 s14, s[0:1], 0x6",
+            "s_endpgm",
+        ]
+        .map(String::from)
+        .to_vec();
+        let words = assemble(&lines);
+        let mut prog = Program::new(Code::Words(&words), Fp::from_float_mode(0).unwrap());
+        let mut mem = Memory::default();
+        let va = 0x10000u64;
+        mem.regions.push((
+            va,
+            vec![
+                0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc,
+            ],
+        ));
+        let rsrc = stel_core::gc::v12_0_rsrc::raw_buffer(va, 12);
+        let mut wave = Wave::new(1);
+        wave.set_sgpr(0, va as u32);
+        wave.set_sgpr(1, (va >> 32) as u32);
+        wave.set_sgpr(2, 4);
+        for (k, w) in rsrc.into_iter().enumerate() {
+            wave.set_sgpr(4 + k as u8, w);
+        }
+        let mut approx = Vec::new();
+        let mut env = Env {
+            mem: &mut mem,
+            lds: &mut [],
+            approx: &mut approx,
+        };
+        while wave.step(&mut prog, &mut env).unwrap() != Flow::End {}
+        assert_eq!(wave.s(8), 0x8877_6655);
+        assert_eq!(wave.s(9), 0xccbb_aa99);
+        assert_eq!(wave.s(10), 0);
+        assert_eq!(wave.s(11), 0x66);
+        assert_eq!(wave.s(12), 0x8877);
+        assert_eq!(wave.s(13), 0x66);
+        assert_eq!(wave.s(14), 0x8877);
     }
 }

@@ -70,6 +70,11 @@ ops! {
     SSendmsg "s_sendmsg",
     SLoadB32 "s_load_b32", SLoadB64 "s_load_b64", SLoadB96 "s_load_b96",
     SLoadB128 "s_load_b128", SLoadB256 "s_load_b256", SLoadB512 "s_load_b512",
+    SLoadU8 "s_load_u8", SLoadU16 "s_load_u16",
+    SBufferLoadB32 "s_buffer_load_b32", SBufferLoadB64 "s_buffer_load_b64",
+    SBufferLoadB96 "s_buffer_load_b96", SBufferLoadB128 "s_buffer_load_b128",
+    SBufferLoadB256 "s_buffer_load_b256", SBufferLoadB512 "s_buffer_load_b512",
+    SBufferLoadU8 "s_buffer_load_u8", SBufferLoadU16 "s_buffer_load_u16",
     VNop "v_nop", VMovB32 "v_mov_b32", VReadfirstlaneB32 "v_readfirstlane_b32",
     VCvtF32I32 "v_cvt_f32_i32", VCvtF32U32 "v_cvt_f32_u32", VCvtU32F32 "v_cvt_u32_f32",
     VCvtI32F32 "v_cvt_i32_f32", VCvtF16F32 "v_cvt_f16_f32", VCvtF32F16 "v_cvt_f32_f16",
@@ -328,6 +333,16 @@ const SMEM: &[(u32, Op)] = &[
     (d::OP_S_LOAD_B256, Op::SLoadB256),
     (d::OP_S_LOAD_B512, Op::SLoadB512),
     (d::OP_S_LOAD_B96, Op::SLoadB96),
+    (d::OP_S_LOAD_U8, Op::SLoadU8),
+    (d::OP_S_LOAD_U16, Op::SLoadU16),
+    (d::OP_S_BUFFER_LOAD_B32, Op::SBufferLoadB32),
+    (d::OP_S_BUFFER_LOAD_B64, Op::SBufferLoadB64),
+    (d::OP_S_BUFFER_LOAD_B128, Op::SBufferLoadB128),
+    (d::OP_S_BUFFER_LOAD_B256, Op::SBufferLoadB256),
+    (d::OP_S_BUFFER_LOAD_B512, Op::SBufferLoadB512),
+    (d::OP_S_BUFFER_LOAD_B96, Op::SBufferLoadB96),
+    (d::OP_S_BUFFER_LOAD_U8, Op::SBufferLoadU8),
+    (d::OP_S_BUFFER_LOAD_U16, Op::SBufferLoadU16),
 ];
 
 const VOP1: &[(u32, Op)] = &[
@@ -1123,6 +1138,11 @@ fn exp(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
 pub fn data_dwords(op: Op) -> u8 {
     match op {
         Op::SLoadB32
+        | Op::SLoadU8
+        | Op::SLoadU16
+        | Op::SBufferLoadB32
+        | Op::SBufferLoadU8
+        | Op::SBufferLoadU16
         | Op::BufferLoadB32
         | Op::BufferStoreB32
         | Op::BufferLoadU8
@@ -1144,6 +1164,7 @@ pub fn data_dwords(op: Op) -> u8 {
         | Op::DsStoreB16
         | Op::DsBpermuteB32 => 1,
         Op::SLoadB64
+        | Op::SBufferLoadB64
         | Op::BufferLoadB64
         | Op::BufferStoreB64
         | Op::BufferLoadFormatXy
@@ -1155,6 +1176,7 @@ pub fn data_dwords(op: Op) -> u8 {
         | Op::DsLoadB64
         | Op::DsStoreB64 => 2,
         Op::SLoadB96
+        | Op::SBufferLoadB96
         | Op::BufferLoadB96
         | Op::BufferStoreB96
         | Op::BufferLoadFormatXyz
@@ -1163,6 +1185,7 @@ pub fn data_dwords(op: Op) -> u8 {
         | Op::DsLoadB96
         | Op::DsStoreB96 => 3,
         Op::SLoadB128
+        | Op::SBufferLoadB128
         | Op::BufferLoadB128
         | Op::BufferStoreB128
         | Op::BufferLoadFormatXyzw
@@ -1171,8 +1194,8 @@ pub fn data_dwords(op: Op) -> u8 {
         | Op::GlobalStoreB128
         | Op::DsLoadB128
         | Op::DsStoreB128 => 4,
-        Op::SLoadB256 => 8,
-        Op::SLoadB512 => 16,
+        Op::SLoadB256 | Op::SBufferLoadB256 => 8,
+        Op::SLoadB512 | Op::SBufferLoadB512 => 16,
         op if is_buffer_atomic(op) || is_global_atomic(op) || is_ds_atomic(op) => 1,
         _ => 0,
     }
@@ -1195,6 +1218,20 @@ pub fn image_data_dwords(op: Op, img: Img, is_store: bool) -> u8 {
     };
     let dwords = if img.d16 { comps.div_ceil(2) } else { comps };
     (dwords + usize::from(!is_store && img.tfe)) as u8
+}
+
+pub fn is_smem_buffer(op: Op) -> bool {
+    matches!(
+        op,
+        Op::SBufferLoadB32
+            | Op::SBufferLoadB64
+            | Op::SBufferLoadB96
+            | Op::SBufferLoadB128
+            | Op::SBufferLoadB256
+            | Op::SBufferLoadB512
+            | Op::SBufferLoadU8
+            | Op::SBufferLoadU16
+    )
 }
 
 pub fn is_buffer_atomic(op: Op) -> bool {
@@ -1757,7 +1794,12 @@ mod tests {
             _ if SOPC.iter().any(|t| t.1 == op) => one(format!("{n} s5, 17")),
             _ if SOPP.iter().any(|t| t.1 == op) => one(sopp_sample(op)),
             _ if SMEM.iter().any(|t| t.1 == op) => {
-                one(format!("{n} {}, s[2:3], 0x10", data('s', op)))
+                let base = if is_smem_buffer(op) {
+                    "s[4:7]"
+                } else {
+                    "s[2:3]"
+                };
+                one(format!("{n} {}, {base}, 0x10", data('s', op)))
             }
             _ if is_global_load(op) => one(format!("{n} {}, v[2:3], off offset:16", data('v', op))),
             _ if is_global_store(op) => {
