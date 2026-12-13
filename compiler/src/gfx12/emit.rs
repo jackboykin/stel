@@ -144,12 +144,24 @@ pub fn emit_pixel(lp: &LoweredPixel, ra: &RegAlloc) -> Result<PixelShader, Compi
 }
 
 fn emit_raw(func: &Function, ra: &RegAlloc) -> Result<(Vec<u32>, usize, u32, u32), CompileError> {
-    let mut e = Emitter::new(func, ra, None);
-    e.emit_function()?;
-    if let Some(seed_in) = back_edge_valu_reads(func, &e.block_entry_reads, &e.block_gen_reads) {
-        e = Emitter::new(func, ra, Some(seed_in));
+    let n = func.blocks.len();
+    let mut seed_wait = vec![WaitState::default(); n];
+    let mut seed_reads: Option<Vec<u64>> = None;
+    let e = loop {
+        let mut e = Emitter::new(func, ra, seed_reads.clone(), seed_wait.clone());
         e.emit_function()?;
-    }
+        let mut changed = false;
+        for (target, out) in &e.edge_wait {
+            changed |= seed_wait[target.0].join(out);
+        }
+        if let Some(reads) = back_edge_valu_reads(func, &e.block_entry_reads, &e.block_gen_reads) {
+            seed_reads = Some(reads);
+            changed = true;
+        }
+        if !changed {
+            break e;
+        }
+    };
     let used_scratch_vgpr = e.used_scratch_vgpr;
     let used_scratch_sgpr = e.used_scratch_sgpr;
     let (code, exec_size) = e
@@ -196,6 +208,8 @@ struct Emitter<'a> {
     inline_consts: Vec<Option<u32>>,
     materialized_consts: Vec<bool>,
     seed_valu_reads: Option<Vec<u64>>,
+    seed_wait: Vec<WaitState>,
+    edge_wait: Vec<(BlockId, WaitState)>,
     block_entry_reads: Vec<u64>,
     block_gen_reads: Vec<u64>,
 }
@@ -231,7 +245,12 @@ fn back_edge_valu_reads(
 }
 
 impl<'a> Emitter<'a> {
-    fn new(func: &'a Function, ra: &'a RegAlloc, seed_valu_reads: Option<Vec<u64>>) -> Self {
+    fn new(
+        func: &'a Function,
+        ra: &'a RegAlloc,
+        seed_valu_reads: Option<Vec<u64>>,
+        seed_wait: Vec<WaitState>,
+    ) -> Self {
         let mut asm = Asm::new();
         asm.set_data(func.data.clone());
         let labels = (0..func.blocks.len()).map(|_| asm.new_label()).collect();
@@ -273,6 +292,8 @@ impl<'a> Emitter<'a> {
             inline_consts,
             materialized_consts,
             seed_valu_reads,
+            seed_wait,
+            edge_wait: Vec::new(),
             block_entry_reads: vec![0; nblks],
             block_gen_reads: vec![0; nblks],
         }
@@ -540,9 +561,7 @@ impl<'a> Emitter<'a> {
         let nblks = self.func.blocks.len();
         for bi in 0..nblks {
             self.asm.bind(self.labels[bi]);
-            // Conservative cross-block state reset: every predecessor drained
-            // pending waits and resolved hazards before jumping.
-            self.wait.clear_all();
+            self.wait = self.seed_wait[bi].clone();
             self.haz.clear_all();
             (self.wmma_from, self.wmma_wrote) = (self.asm.dwords().len(), None);
             if let Some(seed) = &self.seed_valu_reads {
@@ -574,7 +593,7 @@ impl<'a> Emitter<'a> {
                 Term::Branch(target) => {
                     let target = *target;
                     self.emit_edge_copies(cur, target)?;
-                    self.wait.drain_all_for_barrier(&mut self.asm);
+                    self.edge_wait.push((target, self.wait.clone()));
                     self.haz.resolve_at_branch(&mut self.asm);
                     if next_fallthrough != Some(target) {
                         self.asm.sopp_branch(d::OP_S_BRANCH, self.labels[target.0]);
@@ -617,10 +636,11 @@ impl<'a> Emitter<'a> {
     ) -> Result<(), CompileError> {
         let copies_a = self.ra.edge_copies.get(&(cur, a.1)).cloned();
         let copies_b = self.ra.edge_copies.get(&(cur, b.1)).cloned();
-        self.wait.drain_all_for_barrier(&mut self.asm);
         self.haz.resolve_at_branch(&mut self.asm);
         let (label_a, label_b) = (self.labels[a.1.0], self.labels[b.1.0]);
         if copies_a.is_none() && copies_b.is_none() {
+            self.edge_wait.push((a.1, self.wait.clone()));
+            self.edge_wait.push((b.1, self.wait.clone()));
             if next == Some(b.1) {
                 self.asm.sopp_branch(a.0, label_a);
             } else if next == Some(a.1) {
@@ -631,20 +651,22 @@ impl<'a> Emitter<'a> {
             }
             return Ok(());
         }
+        let at_branch = self.wait.clone();
         let on_b = self.asm.new_label();
         self.asm.sopp_branch(b.0, on_b);
         if let Some(cs) = copies_a {
             self.emit_copy_list(&cs)?;
-            self.wait.drain_all_for_barrier(&mut self.asm);
             self.haz.resolve_at_branch(&mut self.asm);
         }
+        self.edge_wait.push((a.1, self.wait.clone()));
         self.asm.sopp_branch(d::OP_S_BRANCH, label_a);
         self.asm.bind(on_b);
+        self.wait = at_branch;
         if let Some(cs) = copies_b {
             self.emit_copy_list(&cs)?;
-            self.wait.drain_all_for_barrier(&mut self.asm);
             self.haz.resolve_at_branch(&mut self.asm);
         }
+        self.edge_wait.push((b.1, self.wait.clone()));
         if next != Some(b.1) {
             self.asm.sopp_branch(d::OP_S_BRANCH, label_b);
         }

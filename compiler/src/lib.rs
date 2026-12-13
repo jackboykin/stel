@@ -1552,4 +1552,31 @@ mod tests {
             "align-1 BDA load must not use SMEM:\n{dis}"
         );
     }
+
+    #[test]
+    fn loads_and_stores_flow_across_branches_without_draining() {
+        let spv = compile_glsl(
+            r#"
+            #version 450
+            layout(local_size_x = 32) in;
+            layout(set = 0, binding = 0) readonly buffer In { uint src[]; };
+            layout(set = 0, binding = 1) writeonly buffer Out { uint dst[]; };
+            layout(push_constant) uniform PC { uint n; } pc;
+            void main() {
+                uint i = gl_GlobalInvocationID.x;
+                for (uint k = 0u; k < pc.n; k++) {
+                    dst[i + k * 32u] = src[i + k * 32u] + k;
+                }
+            }
+            "#,
+        );
+        let sh = compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(2, 4)).unwrap();
+        let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
+        let store = dis.find("buffer_store_b32").unwrap();
+        let branch = store + dis[store..].find("s_branch").unwrap();
+        assert!(
+            !dis[store..branch].contains("s_wait_storecnt"),
+            "store at end of loop drained before back-edge branch:\n{dis}"
+        );
+    }
 }

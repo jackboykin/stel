@@ -1,42 +1,52 @@
 use crate::gfx12::encode::Asm;
 use crate::gfx12::isa_defs as d;
 
-/// One of the counters of memory operations still in flight. Each operation
-/// takes a ticket, and a register keeps the ticket of the last operation
-/// that will write it (for stores, that still reads it).
+const NONE: u8 = u8::MAX;
+
+/// One of the counters of memory operations still in flight. Each register
+/// holds the smallest `s_wait_*` count that guarantees its pending operation
+/// has completed (`NONE` when no operation on this counter touches it).
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct Counter {
     wait: u32,
-    issued: u64,
-    ticket: [u64; 256],
+    cap: u8,
+    ordered: bool,
+    rem: [u8; 256],
 }
 
 impl Counter {
-    pub(super) fn new(wait: u32) -> Self {
+    pub(super) fn new(wait: u32, cap: u8, ordered: bool) -> Self {
         Self {
             wait,
-            issued: 0,
-            ticket: [0; 256],
+            cap,
+            ordered,
+            rem: [NONE; 256],
         }
     }
 
     pub(super) fn issue(&mut self, regs: impl IntoIterator<Item = u8>) {
-        self.issued += 1;
+        if self.ordered {
+            for x in &mut self.rem {
+                if *x != NONE {
+                    *x = x.saturating_add(1).min(self.cap);
+                }
+            }
+        }
         for r in regs {
-            self.ticket[r as usize] = self.issued;
+            self.rem[r as usize] = 0;
         }
     }
 
     pub(super) fn remaining(&self, r: u8, w: u8) -> Option<u16> {
-        let end = (r as usize + w as usize).min(self.ticket.len());
-        let need = *self.ticket[r as usize..end].iter().max()?;
-        (need > 0).then(|| self.issued.saturating_sub(need).min(62) as u16)
+        let end = (r as usize + w as usize).min(self.rem.len());
+        let need = *self.rem[r as usize..end].iter().min()?;
+        (need != NONE).then_some(u16::from(need))
     }
 
     pub(super) fn settle(&mut self, remaining: u16) {
-        let done = self.issued.saturating_sub(remaining as u64);
-        for t in &mut self.ticket {
-            if *t <= done {
-                *t = 0;
+        for x in &mut self.rem {
+            if *x != NONE && u16::from(*x) >= remaining {
+                *x = NONE;
             }
         }
     }
@@ -47,10 +57,23 @@ impl Counter {
     }
 
     pub(super) fn pending(&self) -> bool {
-        self.ticket.iter().any(|&t| t > 0)
+        self.rem.iter().any(|&x| x != NONE)
+    }
+
+    pub(super) fn join(&mut self, other: &Self) -> bool {
+        let mut changed = false;
+        for (a, &b) in self.rem.iter_mut().zip(&other.rem) {
+            let m = (*a).min(b);
+            if m != *a {
+                *a = m;
+                changed = true;
+            }
+        }
+        changed
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct WaitState {
     pub(super) km: Counter,
     pub(super) load: Counter,
@@ -69,11 +92,11 @@ pub(super) struct WaitState {
 impl Default for WaitState {
     fn default() -> Self {
         Self {
-            km: Counter::new(d::OP_S_WAIT_KMCNT),
-            load: Counter::new(d::OP_S_WAIT_LOADCNT),
-            sample: Counter::new(d::OP_S_WAIT_SAMPLECNT),
-            store: Counter::new(d::OP_S_WAIT_STORECNT),
-            ds: Counter::new(d::OP_S_WAIT_DSCNT),
+            km: Counter::new(d::OP_S_WAIT_KMCNT, 30, false),
+            load: Counter::new(d::OP_S_WAIT_LOADCNT, 62, true),
+            sample: Counter::new(d::OP_S_WAIT_SAMPLECNT, 62, true),
+            store: Counter::new(d::OP_S_WAIT_STORECNT, 62, true),
+            ds: Counter::new(d::OP_S_WAIT_DSCNT, 62, true),
             vgpr_exp: [false; 256],
             exp_pending: false,
         }
@@ -81,6 +104,26 @@ impl Default for WaitState {
 }
 
 impl WaitState {
+    pub(super) fn join(&mut self, other: &Self) -> bool {
+        let mut changed = false;
+        changed |= self.km.join(&other.km);
+        changed |= self.load.join(&other.load);
+        changed |= self.sample.join(&other.sample);
+        changed |= self.store.join(&other.store);
+        changed |= self.ds.join(&other.ds);
+        for (a, &b) in self.vgpr_exp.iter_mut().zip(&other.vgpr_exp) {
+            if b && !*a {
+                *a = true;
+                changed = true;
+            }
+        }
+        if other.exp_pending && !self.exp_pending {
+            self.exp_pending = true;
+            changed = true;
+        }
+        changed
+    }
+
     pub(super) fn wait_sgpr(&mut self, asm: &mut Asm, r: u8, w: u8) {
         // SMEM returns out of order on GFX12 (`aco_insert_waitcnt.cpp:unordered_events`),
         // so any pending s_load destination requires `s_wait_kmcnt 0`.
@@ -134,19 +177,6 @@ impl WaitState {
         if let Some(rem) = self.store.remaining(r, w) {
             self.store.drain(asm, rem);
         }
-    }
-
-    pub(super) fn clear_all(&mut self) {
-        for c in [
-            &mut self.km,
-            &mut self.load,
-            &mut self.sample,
-            &mut self.store,
-            &mut self.ds,
-        ] {
-            c.ticket.fill(0);
-        }
-        self.forget_exp();
     }
 
     pub(super) fn drain_all_for_barrier(&mut self, asm: &mut Asm) {
